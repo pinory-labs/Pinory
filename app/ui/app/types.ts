@@ -1,0 +1,398 @@
+export type DialogKey =
+  | "newSession"
+  | "fork"
+  | "compact"
+  | "modelManager"
+  | "skillManager"
+  | "settings"
+  | "toolPreset"
+  | "commandList"
+  | null;
+
+export type TopPanelKey = "branches" | "system";
+
+export type Project = {
+  id: string;
+  name: string;
+  path: string;
+  summary: string;
+};
+
+export type Session = {
+  id: string;
+  projectId: string;
+  title: string;
+  time: string;
+  branch: string;
+  depth: number;
+  parentSessionId?: string;
+  path?: string;
+};
+
+export type ProjectFile = {
+  name: string;
+  type: "file" | "folder";
+  depth: number;
+  path: string;
+  meta?: string;
+};
+
+export type ResourceItem = {
+  name: string;
+  scope: "builtin" | "global" | "project";
+  type: "skill" | "prompt" | "extension";
+  path: string;
+  enabled: boolean;
+  globalEnabled?: boolean;
+  projectEnabled?: boolean;
+  description?: string;
+};
+
+export type SkillItem = {
+  name: string;
+  description: string;
+  filePath: string;
+  baseDir: string;
+  disableModelInvocation: boolean;
+  sourceInfo: {
+    source?: string;
+    scope?: "builtin" | "user" | "project" | "temporary";
+  };
+};
+
+export type ToolEntry = {
+  name: string;
+  description: string;
+  active: boolean;
+};
+
+export type FilePreview = {
+  kind: "text" | "image" | "audio" | "pdf" | "docx" | "binary";
+  path: string;
+  name: string;
+  size: number;
+  mime: string;
+  language: string;
+  content?: string;
+  contentBase64?: string;
+  truncated?: boolean;
+  message?: string;
+};
+
+export type ConfigSummary = {
+  projectRoot: string;
+  resourcesDir: string;
+  userDataDir: string;
+  agentDir: string;
+  projectDir: string;
+  globalSettingsPath: string;
+  projectSettingsPath: string;
+  modelsPath: string;
+  hasGlobalSettings: boolean;
+  hasProjectSettings: boolean;
+  hasModels: boolean;
+};
+
+export type PromptFile = {
+  label: string;
+  path: string;
+  scope: "builtin" | "global" | "project";
+  exists: boolean;
+  content: string;
+};
+
+export type TaskKind = "heartbeat" | "dream" | "agent" | "reminder" | "todo";
+export type TaskRunStatus = "queued" | "success" | "skipped" | "error" | "dry-run";
+export type TaskScheduleKind = "none" | "once" | "interval" | "preset" | "cron";
+export type TaskDelivery = "headless" | "current-session" | "new-session" | "none";
+export type TaskSchedulePreset = "every-morning" | "every-evening" | "hourly" | "weekdays" | "weekly" | "monthly";
+
+export type TaskItem = {
+  id: string;
+  title: string;
+  kind: TaskKind;
+  builtIn: boolean;
+  enabled: boolean;
+  intervalMs: number | null;
+  firstDelayMs: number | null;
+  onceAt: string;
+  scheduleKind: TaskScheduleKind;
+  schedulePreset: TaskSchedulePreset | "";
+  scheduleCronExpr: string;
+  scheduleCronTz: string;
+  delivery: TaskDelivery;
+  maxFailures: number;
+  prompt: string;
+  completed: boolean;
+  govern?: boolean;
+  discover?: boolean;
+  lastRunAt: string;
+  nextRunAt: string;
+  lastStatus: string;
+  lastError: string;
+  failureCount: number;
+  triggerCount: number;
+};
+
+export type TaskRun = {
+  runId: string;
+  taskId: string;
+  taskTitle: string;
+  taskKind: TaskKind;
+  trigger: "auto" | "manual";
+  status: TaskRunStatus;
+  message: string;
+  createdAt: string;
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number | null;
+  projectCwd: string;
+  projectKey: string;
+  delivery: "current-session" | "headless" | "new-session" | "none";
+  displayed: boolean | null;
+  exitCode: number | null;
+  signal: string | null;
+};
+
+export type TasksConfig = {
+  enabled: boolean;
+  tickIntervalMs: number;
+  maxDuePerTick: number;
+  displayTriggeredMessages: boolean;
+  dryRun: boolean;
+  projectKey: string;
+  dataDir: string;
+  projectSettingsPath: string;
+  promptsOverridePath: string;
+  tasks: TaskItem[];
+  runs: TaskRun[];
+};
+
+export type TaskDraft = {
+  source: "ai" | "rules";
+  originalText: string;
+  title: string;
+  mode: "todo" | "reminder" | "agent";
+  scheduleKind: TaskScheduleKind;
+  onceAt: string;
+  everyMs: number | null;
+  firstDelayMs: number | null;
+  schedulePreset: TaskSchedulePreset | "";
+  cronExpr: string;
+  cronTz: string;
+  delivery: TaskDelivery;
+  prompt: string;
+  confidence: "low" | "medium" | "high";
+  notes: string[];
+};
+
+export type Model = {
+  id: string;
+  label: string;
+  provider: string;
+  modelId: string;
+  api: string;
+  note: string;
+  reasoning: boolean;
+  thinkingLevelMap: ThinkingLevelMap;
+};
+
+export type ThinkingCompatFormat = "" | "deepseek" | "openrouter" | "qwen" | "together";
+
+export type ThinkingLevelId = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+
+export type ThinkingLevelMap = Partial<Record<ThinkingLevelId, string | null>>;
+
+export type ModelDeveloperRoleMode = "inherit" | "supported" | "unsupported";
+
+export type MaxTokensFieldMode = "" | "max_completion_tokens" | "max_tokens";
+
+export type ModelConfigModel = {
+  id: string;
+  name: string;
+  api: string;
+  baseUrl: string;
+  reasoning: boolean;
+  thinkingCompat: ThinkingCompatFormat;
+  thinkingLevelMap: ThinkingLevelMap;
+  developerRoleMode: ModelDeveloperRoleMode;
+  maxTokensField: MaxTokensFieldMode;
+  input: string[];
+  contextWindow: number | null;
+  maxTokens: number | null;
+};
+
+export type ModelConfigProvider = {
+  name: string;
+  displayName: string;
+  baseUrl: string;
+  api: string;
+  apiKey: string;
+  authHeader: boolean;
+  supportsDeveloperRole: boolean;
+  models: ModelConfigModel[];
+};
+
+export type ModelsConfigResponse = {
+  path: string;
+  exists: boolean;
+  providers: ModelConfigProvider[];
+};
+
+export type AgentState = {
+  model?: {
+    id?: string;
+    provider?: string;
+    name?: string;
+  };
+  thinkingLevel: string;
+  isStreaming: boolean;
+  isCompacting: boolean;
+  steeringMode: "all" | "one-at-a-time";
+  followUpMode: "all" | "one-at-a-time";
+  sessionFile?: string;
+  sessionId: string;
+  sessionName?: string;
+  systemPrompt?: string;
+  autoCompactionEnabled: boolean;
+  messageCount: number;
+  pendingMessageCount: number;
+  contextUsage?: {
+    percent?: number;
+    percentage?: number;
+    contextWindow?: number;
+    tokens?: number | null;
+  } | null;
+};
+
+export type SessionStats = {
+  sessionFile?: string;
+  sessionId: string;
+  totalMessages: number;
+  userMessages: number;
+  assistantMessages: number;
+  toolCalls: number;
+  toolResults: number;
+  tokens: {
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+    total: number;
+  };
+  cost: number;
+  contextUsage?: {
+    percentage?: number;
+    usedTokens?: number;
+    maxTokens?: number;
+  };
+};
+
+export type ThinkingLevel = {
+  id: ThinkingLevelId;
+  label: string;
+};
+
+export type AgentHealth = {
+  ok: boolean;
+  status: "starting" | "ready" | "stopped" | "error";
+  piVersion?: string;
+  cwd: string;
+  agentDir: string;
+  sessionDir: string;
+  error?: string;
+};
+
+export type ChatMessage = {
+  id: string;
+  role: "user" | "assistant" | "tool" | "system";
+  text: string;
+  blocks?: ChatMessageBlock[];
+  time?: string;
+  provider?: string;
+  model?: string;
+  api?: string;
+  stopReason?: string;
+  errorMessage?: string;
+  toolName?: string;
+  toolCallId?: string;
+  isError?: boolean;
+  usage?: ChatMessageUsage;
+  status?: "pending" | "failed";
+  error?: string;
+};
+
+export type ChatMessageBlock =
+  | { type: "text"; text: string }
+  | { type: "thinking"; text: string }
+  | { type: "toolCall"; toolCallId: string; toolName: string; input: Record<string, unknown> };
+
+export type ChatMessageUsage = {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  cost?: {
+    total: number;
+  };
+};
+
+export type MessagePage = {
+  messages: ChatMessage[];
+  total: number;
+  offset: number;
+  limit: number;
+  hasMoreBefore: boolean;
+};
+
+export type SlashCommand = {
+  name: string;
+  description?: string;
+  source?: string;
+};
+
+export type ForkMessage = {
+  entryId: string;
+  text: string;
+};
+
+export type Attachment = {
+  id: string;
+  name: string;
+  path: string;
+  mimeType: string;
+  contentBase64: string;
+};
+
+export type BootstrapData = {
+  health: AgentHealth;
+  projects: Project[];
+  sessions: Session[];
+  files: ProjectFile[];
+  messages: ChatMessage[];
+  messagePage: MessagePage;
+};
+
+export type SessionTreeEntry = {
+  id: string;
+  type: string;
+  timestamp?: string;
+  message?: {
+    role?: string;
+    content?: unknown;
+    errorMessage?: string;
+    toolName?: string;
+  };
+  summary?: string;
+  tokensBefore?: number;
+  modelId?: string;
+  thinkingLevel?: string;
+  label?: string;
+  customType?: string;
+};
+
+export type SessionTreeNode = {
+  entry: SessionTreeEntry;
+  children: SessionTreeNode[];
+  label?: string;
+};

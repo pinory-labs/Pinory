@@ -1,0 +1,992 @@
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { agentDir } from "./paths.ts";
+
+type JsonObject = Record<string, unknown>;
+type TaskKind = "heartbeat" | "dream" | "agent" | "reminder" | "todo";
+type ScheduleKind = "interval" | "once" | "preset" | "cron";
+type TaskDelivery = "headless" | "current-session" | "new-session" | "none";
+type SchedulePreset = "every-morning" | "every-evening" | "hourly" | "weekdays" | "weekly" | "monthly";
+
+type TaskState = {
+  lastRunAt?: string;
+  nextRunAt?: string;
+  lastStatus?: string;
+  lastError?: string;
+  failureCount?: number;
+  triggerCount?: number;
+};
+
+type TaskConfig = {
+  enabled: boolean;
+  tickIntervalMs: number;
+  maxDuePerTick: number;
+  displayTriggeredMessages: boolean;
+  dryRun: boolean;
+  heartbeat: {
+    enabled: boolean;
+    intervalMs: number;
+    firstDelayMs: number;
+    maxFailures: number;
+    prompt: string;
+  };
+  dream: {
+    enabled: boolean;
+    intervalMs: number;
+    firstDelayMs: number;
+    maxFailures: number;
+    prompt: string;
+    govern: boolean;
+    discover: boolean;
+  };
+};
+
+type CustomTask = {
+  id: string;
+  title: string;
+  kind: TaskKind;
+  enabled: boolean;
+  builtIn: boolean;
+  prompt: string;
+  completed: boolean;
+  schedule?: {
+    kind?: ScheduleKind;
+    everyMs?: number;
+    at?: string;
+    firstDelayMs?: number;
+    preset?: SchedulePreset;
+    expr?: string;
+    tz?: string;
+  };
+  delivery: TaskDelivery;
+  maxFailures: number;
+};
+
+type TaskRunStatus = "queued" | "success" | "skipped" | "error" | "dry-run";
+
+export type UiTaskRun = {
+  runId: string;
+  taskId: string;
+  taskTitle: string;
+  taskKind: TaskKind;
+  trigger: "auto" | "manual";
+  status: TaskRunStatus;
+  message: string;
+  createdAt: string;
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number | null;
+  projectCwd: string;
+  projectKey: string;
+  delivery: "current-session" | "headless" | "new-session" | "none";
+  displayed: boolean | null;
+  exitCode: number | null;
+  signal: string | null;
+};
+
+export type UiTaskItem = {
+  id: string;
+  title: string;
+  kind: TaskKind;
+  builtIn: boolean;
+  enabled: boolean;
+  intervalMs: number | null;
+  firstDelayMs: number | null;
+  onceAt: string;
+  scheduleKind: "none" | ScheduleKind;
+  schedulePreset: SchedulePreset | "";
+  scheduleCronExpr: string;
+  scheduleCronTz: string;
+  delivery: TaskDelivery;
+  maxFailures: number;
+  prompt: string;
+  completed: boolean;
+  govern?: boolean;
+  discover?: boolean;
+  lastRunAt: string;
+  nextRunAt: string;
+  lastStatus: string;
+  lastError: string;
+  failureCount: number;
+  triggerCount: number;
+};
+
+export type UiTasksConfig = {
+  enabled: boolean;
+  tickIntervalMs: number;
+  maxDuePerTick: number;
+  displayTriggeredMessages: boolean;
+  dryRun: boolean;
+  projectKey: string;
+  dataDir: string;
+  projectSettingsPath: string;
+  promptsOverridePath: string;
+  tasks: UiTaskItem[];
+  runs: UiTaskRun[];
+};
+
+export type UiTaskDraft = {
+  source: "ai" | "rules";
+  originalText: string;
+  title: string;
+  mode: "todo" | "reminder" | "agent";
+  scheduleKind: "none" | ScheduleKind;
+  onceAt: string;
+  everyMs: number | null;
+  firstDelayMs: number | null;
+  schedulePreset: SchedulePreset | "";
+  cronExpr: string;
+  cronTz: string;
+  delivery: TaskDelivery;
+  prompt: string;
+  confidence: "low" | "medium" | "high";
+  notes: string[];
+};
+
+const PLUGIN_NAME = "pi-tasks";
+const MIN_TICK_INTERVAL_MS = 5_000;
+const DEFAULT_TICK_INTERVAL_MS = 60_000;
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 15 * 60_000;
+const DEFAULT_DREAM_INTERVAL_MS = 24 * 60 * 60_000;
+
+const DEFAULT_HEARTBEAT_PROMPT = [
+  "你是 Pi 项目心跳巡检器，不是后台任务执行器。",
+  "只检查计划任务运行状态、连续失败、反复跳过、梦境结果，以及确实需要用户注意的后台事项。",
+  "没有需要用户处理的事情时，只输出 HEARTBEAT_OK。需要提醒时，输出一段简短、可执行的提醒。",
+  "不要从旧聊天里脑补任务，不要执行重活，不要进行破坏性修改。"
+].join("\n");
+
+const DEFAULT_DREAM_PROMPT = [
+  "你是 Pi 长期记忆治理器，不是聊天总结器。",
+  "",
+  "只根据本次任务消息里启用的梦境模式执行：",
+  "- 整理记忆：检查已有 local/global 记忆，合并重复、冲突、过细的长期记忆。",
+  "- 挖掘信息：从最近会话中提取稳定偏好、长期项目决策、可复用流程。",
+  "",
+  "每次梦境任务最多执行 3 条长期记忆写入、修改、合并或删除操作。优先使用 mempalace_maintain / mempalace_remember 工具；MemPalace 未启用或不可用时跳过相关步骤，不要报错中断。",
+  "不要记录临时排错细节、失败命令、日志、路径噪声，也不要记录 token、cookie、密码、私钥、API key 等敏感信息。",
+  "无治理价值或无新增长期记忆时，输出一句简短说明。"
+].join("\n");
+
+const DEFAULT_CONFIG: TaskConfig = {
+  enabled: false,
+  tickIntervalMs: DEFAULT_TICK_INTERVAL_MS,
+  maxDuePerTick: 1,
+  displayTriggeredMessages: true,
+  dryRun: false,
+  heartbeat: {
+    enabled: false,
+    intervalMs: DEFAULT_HEARTBEAT_INTERVAL_MS,
+    firstDelayMs: DEFAULT_HEARTBEAT_INTERVAL_MS,
+    maxFailures: 3,
+    prompt: DEFAULT_HEARTBEAT_PROMPT
+  },
+  dream: {
+    enabled: false,
+    intervalMs: DEFAULT_DREAM_INTERVAL_MS,
+    firstDelayMs: DEFAULT_DREAM_INTERVAL_MS,
+    maxFailures: 3,
+    prompt: DEFAULT_DREAM_PROMPT,
+    govern: true,
+    discover: false
+  }
+};
+
+export function readPiTasksConfig(projectDir: string): UiTasksConfig {
+  const normalizedProjectDir = resolve(projectDir);
+  const config = loadConfig(normalizedProjectDir);
+  const state = loadState(normalizedProjectDir);
+  const tasks = [
+    toUiTask({
+      id: "heartbeat",
+      title: "Heartbeat",
+      kind: "heartbeat",
+      builtIn: true,
+      enabled: config.heartbeat.enabled,
+      prompt: config.heartbeat.prompt,
+      completed: false,
+      schedule: { kind: "interval", everyMs: config.heartbeat.intervalMs, firstDelayMs: config.heartbeat.firstDelayMs },
+      delivery: "headless",
+      maxFailures: config.heartbeat.maxFailures
+    }, state.heartbeat),
+    toUiTask({
+      id: "dream",
+      title: "Dream",
+      kind: "dream",
+      builtIn: true,
+      enabled: config.dream.enabled,
+      prompt: config.dream.prompt,
+      completed: false,
+      schedule: { kind: "interval", everyMs: config.dream.intervalMs, firstDelayMs: config.dream.firstDelayMs },
+      delivery: "headless",
+      maxFailures: config.dream.maxFailures
+    }, state.dream, { govern: config.dream.govern, discover: config.dream.discover }),
+    ...loadCustomTasks(normalizedProjectDir).map((task) => toUiTask(task, state[task.id]))
+  ];
+
+  return {
+    enabled: config.enabled,
+    tickIntervalMs: config.tickIntervalMs,
+    maxDuePerTick: config.maxDuePerTick,
+    displayTriggeredMessages: config.displayTriggeredMessages,
+    dryRun: config.dryRun,
+    projectKey: projectKey(normalizedProjectDir),
+    dataDir: dataDir(normalizedProjectDir),
+    projectSettingsPath: projectSettingsPath(normalizedProjectDir),
+    promptsOverridePath: promptsOverridePath(normalizedProjectDir),
+    tasks,
+    runs: loadRuns(normalizedProjectDir, new Set(tasks.map((task) => task.id)))
+  };
+}
+
+export function writePiTasksConfig(projectDir: string, patch: JsonObject): UiTasksConfig {
+  const normalizedProjectDir = resolve(projectDir);
+  const settingsPath = projectSettingsPath(normalizedProjectDir);
+  const settings = readJsonObject(settingsPath);
+  const plugins = isObject(settings.plugins) ? settings.plugins : {};
+  const plugin = isObject(plugins[PLUGIN_NAME]) ? plugins[PLUGIN_NAME] : {};
+
+  assignOptionalNumber(plugin, patch, "tickIntervalMs", MIN_TICK_INTERVAL_MS, 24 * 60 * 60_000);
+  assignOptionalNumber(plugin, patch, "maxDuePerTick", 1, 20);
+  assignOptionalBoolean(plugin, patch, "displayTriggeredMessages");
+  assignOptionalBoolean(plugin, patch, "dryRun");
+
+  const heartbeatPatch = readOptionalObject(patch, "heartbeat");
+  if (heartbeatPatch) {
+    const heartbeat = isObject(plugin.heartbeat) ? plugin.heartbeat : {};
+    assignOptionalBoolean(heartbeat, heartbeatPatch, "enabled");
+    assignOptionalNumber(heartbeat, heartbeatPatch, "intervalMs", MIN_TICK_INTERVAL_MS, 365 * 24 * 60 * 60_000);
+    assignOptionalNumber(heartbeat, heartbeatPatch, "firstDelayMs", 0, 365 * 24 * 60 * 60_000);
+    assignOptionalNumber(heartbeat, heartbeatPatch, "maxFailures", 0, 100);
+    plugin.heartbeat = heartbeat;
+
+    if (heartbeatPatch.resetPrompt === true) {
+      const overrides = readPromptsOverride(normalizedProjectDir);
+      delete overrides.heartbeat;
+      writePromptsOverride(normalizedProjectDir, overrides);
+      delete heartbeat.prompt;
+    } else if (typeof heartbeatPatch.prompt === "string") {
+      const prompt = heartbeatPatch.prompt.trim();
+      if (!prompt) throw new Error("heartbeat prompt 不能为空");
+      const overrides = readPromptsOverride(normalizedProjectDir);
+      overrides.heartbeat = prompt;
+      writePromptsOverride(normalizedProjectDir, overrides);
+      delete heartbeat.prompt;
+    }
+  }
+
+  const dreamPatch = readOptionalObject(patch, "dream");
+  if (dreamPatch) {
+    const dream = isObject(plugin.dream) ? plugin.dream : {};
+    assignOptionalBoolean(dream, dreamPatch, "enabled");
+    assignOptionalNumber(dream, dreamPatch, "intervalMs", MIN_TICK_INTERVAL_MS, 365 * 24 * 60 * 60_000);
+    assignOptionalNumber(dream, dreamPatch, "firstDelayMs", 0, 365 * 24 * 60 * 60_000);
+    assignOptionalNumber(dream, dreamPatch, "maxFailures", 0, 100);
+    assignOptionalBoolean(dream, dreamPatch, "govern");
+    assignOptionalBoolean(dream, dreamPatch, "discover");
+    plugin.dream = dream;
+
+    if (dreamPatch.resetPrompt === true) {
+      const overrides = readPromptsOverride(normalizedProjectDir);
+      delete overrides.dream;
+      writePromptsOverride(normalizedProjectDir, overrides);
+      delete dream.prompt;
+    } else if (typeof dreamPatch.prompt === "string") {
+      const prompt = dreamPatch.prompt.trim();
+      if (!prompt) throw new Error("dream prompt 不能为空");
+      const overrides = readPromptsOverride(normalizedProjectDir);
+      overrides.dream = prompt;
+      writePromptsOverride(normalizedProjectDir, overrides);
+      delete dream.prompt;
+    }
+  }
+
+  plugins[PLUGIN_NAME] = plugin;
+  settings.plugins = plugins;
+  mkdirSync(dirname(settingsPath), { recursive: true });
+  writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
+  return readPiTasksConfig(normalizedProjectDir);
+}
+
+export function createPiTask(projectDir: string, draftInput: unknown): UiTasksConfig {
+  const normalizedProjectDir = resolve(projectDir);
+  const draft = normalizePiTaskDraft(draftInput);
+  const title = draft.title.trim();
+  if (!title) throw new Error("任务内容不能为空");
+  const tasks = loadCustomTasks(normalizedProjectDir);
+  const schedule = scheduleFromDraft(draft);
+  const kind = taskKindFromDraft(draft);
+  const task: CustomTask = {
+    id: uniqueTaskId(tasks),
+    title,
+    kind,
+    enabled: kind !== "todo" && schedule !== undefined,
+    builtIn: false,
+    prompt: kind === "agent" ? (draft.prompt.trim() || title) : "",
+    completed: false,
+    schedule,
+    delivery: deliveryFromDraft(draft, kind),
+    maxFailures: 3
+  };
+  writeCustomTasks(normalizedProjectDir, [task, ...tasks]);
+  return readPiTasksConfig(normalizedProjectDir);
+}
+
+export function createPiTodo(projectDir: string, textInput: unknown): UiTasksConfig {
+  const normalizedProjectDir = resolve(projectDir);
+  const title = stringValue(textInput, "").trim();
+  if (!title) throw new Error("事项内容不能为空");
+  const tasks = loadCustomTasks(normalizedProjectDir);
+  const task: CustomTask = {
+    id: uniqueTaskId(tasks),
+    title,
+    kind: "todo",
+    enabled: false,
+    builtIn: false,
+    prompt: "",
+    completed: false,
+    delivery: "none",
+    maxFailures: 3
+  };
+  writeCustomTasks(normalizedProjectDir, [task, ...tasks]);
+  return readPiTasksConfig(normalizedProjectDir);
+}
+
+export function inferPiTaskDraft(text: string, note?: string): UiTaskDraft {
+  const title = text.trim();
+  if (!title) throw new Error("任务内容不能为空");
+  const inferred = inferTask(title);
+  const schedule = inferred.schedule;
+  return {
+    source: "rules",
+    originalText: title,
+    title,
+    mode: inferred.executable ? "agent" : schedule ? "reminder" : "todo",
+    scheduleKind: schedule?.kind ?? "none",
+    onceAt: schedule?.kind === "once" && typeof schedule.at === "string" ? schedule.at : "",
+    everyMs: schedule?.kind === "interval" ? numberOrNull(schedule.everyMs) : null,
+    firstDelayMs: schedule?.kind === "interval" ? numberOrNull(schedule.firstDelayMs) : null,
+    schedulePreset: schedule?.kind === "preset" ? normalizeSchedulePreset(schedule.preset) : "",
+    cronExpr: schedule?.kind === "cron" && typeof schedule.expr === "string" ? schedule.expr : "",
+    cronTz: schedule?.kind === "cron" && typeof schedule.tz === "string" ? schedule.tz : "",
+    delivery: inferred.executable ? "headless" : schedule ? "current-session" : "none",
+    prompt: inferred.executable ? title : "",
+    confidence: "low",
+    notes: [note ?? "AI 转换不可用，已用本地规则生成低置信度草案，请确认。"]
+  };
+}
+
+export function normalizePiTaskDraft(value: unknown): UiTaskDraft {
+  if (!isObject(value)) throw new Error("任务草案必须是对象");
+  const originalText = stringValue(value.originalText, stringValue(value.title, "")).trim();
+  const title = stringValue(value.title, originalText).trim();
+  const mode = value.mode === "agent" || value.mode === "reminder" ? value.mode : "todo";
+  const scheduleKind = normalizeDraftScheduleKind(value.scheduleKind);
+  const notes = Array.isArray(value.notes)
+    ? value.notes.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((item) => item.trim()).slice(0, 5)
+    : [];
+  const confidence = value.confidence === "high" || value.confidence === "medium" ? value.confidence : "low";
+  return {
+    source: value.source === "ai" ? "ai" : "rules",
+    originalText,
+    title,
+    mode,
+    scheduleKind,
+    onceAt: typeof value.onceAt === "string" ? value.onceAt.trim() : "",
+    everyMs: numberOrNull(value.everyMs),
+    firstDelayMs: numberOrNull(value.firstDelayMs),
+    schedulePreset: normalizeSchedulePreset(value.schedulePreset),
+    cronExpr: typeof value.cronExpr === "string" ? value.cronExpr.trim() : "",
+    cronTz: typeof value.cronTz === "string" ? value.cronTz.trim() : "",
+    delivery: normalizeTaskDelivery(value.delivery),
+    prompt: typeof value.prompt === "string" ? value.prompt.trim() : "",
+    confidence,
+    notes
+  };
+}
+
+export function updatePiTask(projectDir: string, taskId: string, patch: JsonObject): UiTasksConfig {
+  const normalizedProjectDir = resolve(projectDir);
+  const safeTaskId = safeId(taskId);
+  if (!safeTaskId) throw new Error("任务不存在");
+  const tasks = loadCustomTasks(normalizedProjectDir);
+  const index = tasks.findIndex((task) => task.id === safeTaskId);
+  if (index < 0) throw new Error("任务不存在");
+  const task = { ...tasks[index] };
+  if (typeof patch.title === "string" && patch.title.trim()) task.title = patch.title.trim();
+  if (patch.draft !== undefined) {
+    const draft = normalizePiTaskDraft(patch.draft);
+    const title = draft.title.trim();
+    if (!title) throw new Error("任务内容不能为空");
+    const schedule = scheduleFromDraft(draft);
+    const kind = taskKindFromDraft(draft);
+    task.title = title;
+    task.kind = kind;
+    task.prompt = kind === "agent" ? (draft.prompt.trim() || title) : "";
+    task.schedule = schedule;
+    task.delivery = deliveryFromDraft(draft, kind);
+    task.enabled = !task.completed && kind !== "todo" && schedule !== undefined;
+  }
+  if (typeof patch.completed === "boolean") {
+    task.completed = patch.completed;
+    if (task.completed) {
+      task.enabled = false;
+    } else if (task.kind !== "todo" && task.schedule) {
+      task.enabled = true;
+    }
+  }
+  if (typeof patch.enabled === "boolean") task.enabled = task.completed ? false : patch.enabled;
+  tasks[index] = task;
+  writeCustomTasks(normalizedProjectDir, tasks);
+  clearTaskState(normalizedProjectDir, safeTaskId);
+  return readPiTasksConfig(normalizedProjectDir);
+}
+
+export function deletePiTask(projectDir: string, taskId: string): UiTasksConfig {
+  const normalizedProjectDir = resolve(projectDir);
+  const safeTaskId = safeId(taskId);
+  const tasks = loadCustomTasks(normalizedProjectDir).filter((task) => task.id !== safeTaskId);
+  writeCustomTasks(normalizedProjectDir, tasks);
+  clearTaskState(normalizedProjectDir, safeTaskId);
+  removeTaskRuns(normalizedProjectDir, safeTaskId);
+  return readPiTasksConfig(normalizedProjectDir);
+}
+
+function loadConfig(projectDir: string): TaskConfig {
+  const projectSettings = readJsonObject(projectSettingsPath(projectDir));
+  const mergedSettings = deepMerge(readJsonObject(join(agentDir, "settings.json")), projectSettings);
+  const rawPluginSettings = deepMerge(DEFAULT_CONFIG as unknown as JsonObject, pluginSettingsFrom(mergedSettings));
+  const projectPluginSettings = pluginSettingsFrom(projectSettings);
+  rawPluginSettings.enabled = typeof projectPluginSettings.enabled === "boolean" ? projectPluginSettings.enabled : DEFAULT_CONFIG.enabled;
+  const config = normalizeConfig(rawPluginSettings);
+  const prompts = readPromptsOverride(projectDir);
+  if (typeof prompts.heartbeat === "string" && prompts.heartbeat.trim()) config.heartbeat.prompt = prompts.heartbeat.trim();
+  if (typeof prompts.dream === "string" && prompts.dream.trim()) config.dream.prompt = prompts.dream.trim();
+  return config;
+}
+
+function normalizeConfig(raw: JsonObject): TaskConfig {
+  const heartbeat = readOptionalObject(raw, "heartbeat") ?? {};
+  const dream = readOptionalObject(raw, "dream") ?? {};
+  return {
+    enabled: booleanValue(raw.enabled, DEFAULT_CONFIG.enabled),
+    tickIntervalMs: numberValue(raw.tickIntervalMs, DEFAULT_CONFIG.tickIntervalMs, MIN_TICK_INTERVAL_MS, 24 * 60 * 60_000),
+    maxDuePerTick: numberValue(raw.maxDuePerTick, DEFAULT_CONFIG.maxDuePerTick, 1, 20),
+    displayTriggeredMessages: booleanValue(raw.displayTriggeredMessages, DEFAULT_CONFIG.displayTriggeredMessages),
+    dryRun: booleanValue(raw.dryRun, DEFAULT_CONFIG.dryRun),
+    heartbeat: {
+      enabled: booleanValue(heartbeat.enabled, DEFAULT_CONFIG.heartbeat.enabled),
+      intervalMs: numberValue(heartbeat.intervalMs, DEFAULT_CONFIG.heartbeat.intervalMs, MIN_TICK_INTERVAL_MS, 365 * 24 * 60 * 60_000),
+      firstDelayMs: numberValue(heartbeat.firstDelayMs, DEFAULT_CONFIG.heartbeat.firstDelayMs, 0, 365 * 24 * 60 * 60_000),
+      maxFailures: numberValue(heartbeat.maxFailures, DEFAULT_CONFIG.heartbeat.maxFailures, 0, 100),
+      prompt: DEFAULT_CONFIG.heartbeat.prompt
+    },
+    dream: {
+      enabled: booleanValue(dream.enabled, DEFAULT_CONFIG.dream.enabled),
+      intervalMs: numberValue(dream.intervalMs, DEFAULT_CONFIG.dream.intervalMs, MIN_TICK_INTERVAL_MS, 365 * 24 * 60 * 60_000),
+      firstDelayMs: numberValue(dream.firstDelayMs, DEFAULT_CONFIG.dream.firstDelayMs, 0, 365 * 24 * 60 * 60_000),
+      maxFailures: numberValue(dream.maxFailures, DEFAULT_CONFIG.dream.maxFailures, 0, 100),
+      prompt: DEFAULT_CONFIG.dream.prompt,
+      govern: booleanValue(dream.govern, DEFAULT_CONFIG.dream.govern),
+      discover: booleanValue(dream.discover, DEFAULT_CONFIG.dream.discover)
+    }
+  };
+}
+
+function toUiTask(task: CustomTask, state: TaskState | undefined, extra: Pick<UiTaskItem, "govern" | "discover"> = {}): UiTaskItem {
+  const schedule = task.schedule ?? {};
+  const isOnce = schedule.kind === "once";
+  const scheduleKind = task.schedule?.kind ?? "none";
+  return {
+    id: task.id,
+    title: task.title,
+    kind: task.kind,
+    builtIn: task.builtIn,
+    enabled: task.enabled,
+    intervalMs: isOnce ? null : numberOrNull(schedule.everyMs),
+    firstDelayMs: isOnce ? null : numberOrNull(schedule.firstDelayMs),
+    onceAt: isOnce && typeof schedule.at === "string" ? schedule.at : "",
+    scheduleKind,
+    schedulePreset: schedule.kind === "preset" ? normalizeSchedulePreset(schedule.preset) : "",
+    scheduleCronExpr: schedule.kind === "cron" && typeof schedule.expr === "string" ? schedule.expr : "",
+    scheduleCronTz: schedule.kind === "cron" && typeof schedule.tz === "string" ? schedule.tz : "",
+    delivery: task.delivery,
+    maxFailures: task.maxFailures,
+    prompt: task.prompt,
+    completed: task.completed,
+    lastRunAt: state?.lastRunAt ?? "",
+    nextRunAt: state?.nextRunAt ?? "",
+    lastStatus: state?.lastStatus ?? "",
+    lastError: state?.lastError ?? "",
+    failureCount: state?.failureCount ?? 0,
+    triggerCount: state?.triggerCount ?? 0,
+    ...extra
+  };
+}
+
+function loadCustomTasks(projectDir: string): CustomTask[] {
+  const store = readJsonObject(customTasksPath(projectDir));
+  const rawTasks = Array.isArray(store.tasks) ? store.tasks : [];
+  const tasks: CustomTask[] = [];
+  for (const item of rawTasks) {
+    if (!isObject(item)) continue;
+    const id = stringValue(item.id, "");
+    const kind: TaskKind = item.kind === "todo" ? "todo" : item.kind === "reminder" ? "reminder" : "agent";
+    const prompt = stringValue(item.prompt, "");
+    if (!id || (kind === "agent" && !prompt)) continue;
+    const schedule = isObject(item.schedule) ? item.schedule : {};
+    const scheduleKind = normalizeStoredScheduleKind(schedule.kind);
+    const hasSchedule = hasStoredSchedule(schedule, scheduleKind);
+    tasks.push({
+      id,
+      title: stringValue(item.title, id),
+      kind,
+      enabled: kind !== "todo" && booleanValue(item.enabled, true),
+      builtIn: false,
+      prompt,
+      completed: booleanValue(item.completed, false),
+      schedule: hasSchedule ? normalizeStoredSchedule(schedule, scheduleKind) : undefined,
+      delivery: normalizeTaskDeliveryForKind(item.delivery, kind),
+      maxFailures: numberValue(item.maxFailures, 3, 0, 100)
+    });
+  }
+  return tasks;
+}
+
+function writeCustomTasks(projectDir: string, tasks: CustomTask[]): void {
+  const filePath = customTasksPath(projectDir);
+  if (tasks.length === 0) {
+    rmSync(filePath, { force: true });
+    return;
+  }
+  mkdirSync(dirname(filePath), { recursive: true });
+  writeFileSync(filePath, `${JSON.stringify({ tasks }, null, 2)}\n`, "utf8");
+}
+
+function clearTaskState(projectDir: string, taskId: string): void {
+  const filePath = statePath(projectDir);
+  const state = readJsonObject(filePath);
+  if (!isObject(state.tasks) || !isObject(state.tasks[taskId])) return;
+  delete state.tasks[taskId];
+  mkdirSync(dirname(filePath), { recursive: true });
+  writeFileSync(filePath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+}
+
+function loadState(projectDir: string): Record<string, TaskState> {
+  const raw = readJsonObject(statePath(projectDir)).tasks;
+  if (!isObject(raw)) return {};
+  const state: Record<string, TaskState> = {};
+  for (const [id, value] of Object.entries(raw)) {
+    if (!isObject(value)) continue;
+    state[id] = {
+      lastRunAt: typeof value.lastRunAt === "string" ? value.lastRunAt : undefined,
+      nextRunAt: typeof value.nextRunAt === "string" ? value.nextRunAt : undefined,
+      lastStatus: typeof value.lastStatus === "string" ? value.lastStatus : undefined,
+      lastError: typeof value.lastError === "string" ? value.lastError : undefined,
+      failureCount: numberOrNull(value.failureCount) ?? 0,
+      triggerCount: numberOrNull(value.triggerCount) ?? 0
+    };
+  }
+  return state;
+}
+
+function loadRuns(projectDir: string, visibleTaskIds: ReadonlySet<string>): UiTaskRun[] {
+  const filePath = runsPath(projectDir);
+  if (!existsSync(filePath)) return [];
+  const lines = readFileSync(filePath, "utf8").split(/\r?\n/).filter(Boolean);
+  return lines
+    .slice(-100)
+    .map((line) => {
+      try {
+        return normalizeRun(JSON.parse(line) as unknown, projectDir);
+      } catch {
+        return null;
+      }
+    })
+    .filter((item): item is UiTaskRun => item !== null && visibleTaskIds.has(item.taskId))
+    .reverse();
+}
+
+function removeTaskRuns(projectDir: string, taskId: string): void {
+  const filePath = runsPath(projectDir);
+  if (!existsSync(filePath)) return;
+  const lines = readFileSync(filePath, "utf8").split(/\r?\n/).filter(Boolean);
+  const kept = lines.filter((line) => {
+    try {
+      const value = JSON.parse(line) as unknown;
+      return !isObject(value) || stringValue(value.taskId, "") !== taskId;
+    } catch {
+      return true;
+    }
+  });
+  if (kept.length === lines.length) return;
+  if (kept.length === 0) {
+    rmSync(filePath, { force: true });
+    return;
+  }
+  writeFileSync(filePath, `${kept.join("\n")}\n`, "utf8");
+}
+
+function normalizeRun(value: unknown, projectDir: string): UiTaskRun | null {
+  if (!isObject(value)) return null;
+  const taskId = stringValue(value.taskId, "");
+  if (!taskId) return null;
+  const createdAt = stringValue(value.createdAt, "");
+  const legacyStatus = stringValue(value.status, "queued");
+  const status = normalizeRunStatus(legacyStatus);
+  return {
+    runId: stringValue(value.runId, `${taskId}-${createdAt}`),
+    taskId,
+    taskTitle: stringValue(value.taskTitle, taskId),
+    taskKind: normalizeTaskKind(value.taskKind),
+    trigger: value.trigger === "manual" ? "manual" : "auto",
+    status,
+    message: stringValue(value.message, ""),
+    createdAt,
+    startedAt: stringValue(value.startedAt, createdAt),
+    finishedAt: stringValue(value.finishedAt, status === "queued" ? "" : createdAt),
+    durationMs: numberOrNull(value.durationMs),
+    projectCwd: stringValue(value.projectCwd, projectDir),
+    projectKey: stringValue(value.projectKey, projectKey(projectDir)),
+    delivery: normalizeDelivery(value.delivery),
+    displayed: typeof value.displayed === "boolean" ? value.displayed : null,
+    exitCode: numberOrNull(value.exitCode),
+    signal: typeof value.signal === "string" ? value.signal : null
+  };
+}
+
+function normalizeRunStatus(value: string): TaskRunStatus {
+  if (value === "success" || value === "skipped" || value === "error" || value === "dry-run" || value === "queued") return value;
+  if (value === "triggered" || value === "running") return "queued";
+  return "queued";
+}
+
+function normalizeTaskKind(value: unknown): TaskKind {
+  if (value === "heartbeat" || value === "dream" || value === "agent" || value === "reminder" || value === "todo") return value;
+  return "agent";
+}
+
+function normalizeDelivery(value: unknown): UiTaskRun["delivery"] {
+  if (value === "current-session" || value === "headless" || value === "new-session" || value === "none") return value;
+  return "none";
+}
+
+function readPromptsOverride(projectDir: string): Record<string, string> {
+  const raw = readJsonObject(promptsOverridePath(projectDir));
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value === "string" && value.trim()) result[key] = value.trim();
+  }
+  return result;
+}
+
+function writePromptsOverride(projectDir: string, overrides: Record<string, string>): void {
+  const filePath = promptsOverridePath(projectDir);
+  if (Object.keys(overrides).length === 0) {
+    rmSync(filePath, { force: true });
+    return;
+  }
+  mkdirSync(dirname(filePath), { recursive: true });
+  writeFileSync(filePath, `${JSON.stringify(overrides, null, 2)}\n`, "utf8");
+}
+
+function readJsonObject(filePath: string): JsonObject {
+  if (!existsSync(filePath)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
+    return isObject(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function projectSettingsPath(projectDir: string): string {
+  return join(projectDir, ".pi", "settings.json");
+}
+
+function dataDir(projectDir: string): string {
+  return join(projectDir, ".pi", "data", PLUGIN_NAME);
+}
+
+function customTasksPath(projectDir: string): string {
+  return join(dataDir(projectDir), "custom-tasks.json");
+}
+
+function statePath(projectDir: string): string {
+  return join(dataDir(projectDir), "state.json");
+}
+
+function runsPath(projectDir: string): string {
+  return join(dataDir(projectDir), "runs.jsonl");
+}
+
+function promptsOverridePath(projectDir: string): string {
+  return join(dataDir(projectDir), "prompts-override.json");
+}
+
+function projectKey(projectDir: string): string {
+  const base = basename(projectDir).replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 48) || "pi-project";
+  const hash = createHash("sha1").update(resolve(projectDir).toLowerCase()).digest("hex").slice(0, 10);
+  return `${base}-${hash}`;
+}
+
+function scheduleFromDraft(draft: UiTaskDraft): CustomTask["schedule"] | undefined {
+  if (draft.scheduleKind === "once") {
+    const at = draft.onceAt.trim();
+    if (!at) return undefined;
+    const timestamp = Date.parse(at);
+    if (!Number.isFinite(timestamp)) throw new Error("一次性任务时间格式无效");
+    return { kind: "once", at: new Date(timestamp).toISOString() };
+  }
+
+  if (draft.scheduleKind === "interval") {
+    const everyMs = draft.everyMs ?? 0;
+    if (!Number.isFinite(everyMs) || everyMs < MIN_TICK_INTERVAL_MS) throw new Error("周期任务间隔过短");
+    const firstDelayMs = draft.firstDelayMs === null || draft.firstDelayMs === undefined
+      ? everyMs
+      : Math.max(0, Math.floor(draft.firstDelayMs));
+    return { kind: "interval", everyMs: Math.floor(everyMs), firstDelayMs };
+  }
+
+  if (draft.scheduleKind === "preset") {
+    const preset = normalizeSchedulePreset(draft.schedulePreset);
+    if (!preset) throw new Error("预设任务必须选择预设");
+    return { kind: "preset", preset };
+  }
+
+  if (draft.scheduleKind === "cron") {
+    const expr = draft.cronExpr.trim();
+    if (!isValidCronExpression(expr)) throw new Error("cron 表达式必须是 5 段");
+    return { kind: "cron", expr, tz: draft.cronTz.trim() };
+  }
+
+  return undefined;
+}
+
+function taskKindFromDraft(draft: UiTaskDraft): TaskKind {
+  if (draft.mode === "agent") return "agent";
+  if (draft.mode === "reminder") return "reminder";
+  return "todo";
+}
+
+function deliveryFromDraft(draft: UiTaskDraft, kind: TaskKind): TaskDelivery {
+  if (kind === "todo") return "none";
+  if (kind === "reminder") return "current-session";
+  const delivery = normalizeTaskDelivery(draft.delivery);
+  return delivery === "none" ? "headless" : delivery;
+}
+
+function normalizeDraftScheduleKind(value: unknown): UiTaskDraft["scheduleKind"] {
+  if (value === "once" || value === "interval" || value === "preset" || value === "cron") return value;
+  return "none";
+}
+
+function normalizeSchedulePreset(value: unknown): SchedulePreset | "" {
+  if (value === "every-morning" || value === "every-evening" || value === "hourly" || value === "weekdays" || value === "weekly" || value === "monthly") return value;
+  return "";
+}
+
+function normalizeStoredScheduleKind(value: unknown): ScheduleKind {
+  if (value === "once" || value === "interval" || value === "preset" || value === "cron") return value;
+  return "interval";
+}
+
+function hasStoredSchedule(schedule: JsonObject, kind: ScheduleKind): boolean {
+  if (kind === "once") return typeof schedule.at === "string" && schedule.at.trim().length > 0;
+  if (kind === "interval") return schedule.everyMs !== undefined || schedule.firstDelayMs !== undefined;
+  if (kind === "preset") return Boolean(normalizeSchedulePreset(schedule.preset));
+  return typeof schedule.expr === "string" && isValidCronExpression(schedule.expr);
+}
+
+function normalizeStoredSchedule(schedule: JsonObject, kind: ScheduleKind): NonNullable<CustomTask["schedule"]> {
+  if (kind === "once") {
+    return { kind, at: typeof schedule.at === "string" ? schedule.at : "" };
+  }
+  if (kind === "interval") {
+    return {
+      kind,
+      everyMs: numberOrNull(schedule.everyMs) ?? 60 * 60_000,
+      firstDelayMs: numberOrNull(schedule.firstDelayMs) ?? numberOrNull(schedule.everyMs) ?? 60 * 60_000
+    };
+  }
+  if (kind === "preset") {
+    return { kind, preset: normalizeSchedulePreset(schedule.preset) || "every-morning" };
+  }
+  return { kind, expr: typeof schedule.expr === "string" ? schedule.expr.trim() : "", tz: typeof schedule.tz === "string" ? schedule.tz.trim() : "" };
+}
+
+function normalizeTaskDelivery(value: unknown): TaskDelivery {
+  if (value === "current-session" || value === "new-session" || value === "none") return value;
+  return "headless";
+}
+
+function normalizeTaskDeliveryForKind(value: unknown, kind: TaskKind): TaskDelivery {
+  if (kind === "todo") return "none";
+  if (kind === "reminder") return "current-session";
+  return normalizeTaskDelivery(value);
+}
+
+function isValidCronExpression(value: string): boolean {
+  return value.trim().split(/\s+/).length === 5;
+}
+
+function inferTask(text: string): { executable: boolean; schedule?: CustomTask["schedule"] } {
+  const schedule = inferSchedule(text);
+  const asksReminder = /提醒|记得/.test(text);
+  const executable = Boolean(schedule) && !asksReminder && /自动|执行|检查|整理|总结|运行|生成|写|更新/.test(text);
+  return { executable, schedule };
+}
+
+function inferSchedule(text: string): CustomTask["schedule"] | undefined {
+  const time = inferTimeOfDay(text);
+  if (/每天|每日/.test(text)) {
+    return { kind: "cron", expr: `${time?.minute ?? 0} ${time?.hour ?? 9} * * *`, tz: "Asia/Shanghai" };
+  }
+  if (/每周|每星期/.test(text)) {
+    const weekday = inferWeekday(text);
+    return { kind: "cron", expr: `${time?.minute ?? 0} ${time?.hour ?? 9} * * ${weekday ?? new Date().getDay()}`, tz: "Asia/Shanghai" };
+  }
+  if (/每月/.test(text)) {
+    const monthlyWeekday = inferMonthlyWeekday(text);
+    if (monthlyWeekday) {
+      const range = monthlyWeekday.ordinal === -1 ? "22-31" : `${(monthlyWeekday.ordinal - 1) * 7 + 1}-${monthlyWeekday.ordinal * 7}`;
+      return { kind: "cron", expr: `${time?.minute ?? 0} ${time?.hour ?? 9} ${range} * ${monthlyWeekday.weekday}`, tz: "Asia/Shanghai" };
+    }
+    const monthDay = inferMonthDay(text);
+    return { kind: "cron", expr: `${time?.minute ?? 0} ${time?.hour ?? 9} ${monthDay ?? new Date().getDate()} * *`, tz: "Asia/Shanghai" };
+  }
+  if (!time) return undefined;
+  const dayOffset = text.includes("后天") ? 2 : text.includes("明天") ? 1 : text.includes("今天") ? 0 : undefined;
+  if (dayOffset === undefined) return undefined;
+  const at = new Date();
+  at.setDate(at.getDate() + dayOffset);
+  at.setHours(time.hour, time.minute, 0, 0);
+  if (at.getTime() <= Date.now()) return undefined;
+  return { kind: "once", at: at.toISOString() };
+}
+
+function inferWeekday(text: string): number | undefined {
+  const values: Array<[RegExp, number]> = [
+    [/周日|星期日|礼拜日|周天|星期天|礼拜天/, 0],
+    [/周一|星期一|礼拜一/, 1],
+    [/周二|星期二|礼拜二/, 2],
+    [/周三|星期三|礼拜三/, 3],
+    [/周四|星期四|礼拜四/, 4],
+    [/周五|星期五|礼拜五/, 5],
+    [/周六|星期六|礼拜六/, 6]
+  ];
+  return values.find(([pattern]) => pattern.test(text))?.[1];
+}
+
+function inferMonthDay(text: string): number | undefined {
+  const match = /每月\s*(\d{1,2})\s*(?:号|日)?/.exec(text);
+  if (!match) return undefined;
+  const day = Number(match[1]);
+  return Number.isInteger(day) && day >= 1 && day <= 31 ? day : undefined;
+}
+
+function inferMonthlyWeekday(text: string): { ordinal: number; weekday: number } | undefined {
+  const weekday = inferWeekday(text);
+  if (weekday === undefined) return undefined;
+  const ordinalPatterns: Array<[RegExp, number]> = [
+    [/第\s*一\s*个|第\s*1\s*个|首个/, 1],
+    [/第\s*二\s*个|第\s*2\s*个/, 2],
+    [/第\s*三\s*个|第\s*3\s*个/, 3],
+    [/第\s*四\s*个|第\s*4\s*个/, 4],
+    [/最后\s*一?\s*个|末个/, -1]
+  ];
+  const ordinal = ordinalPatterns.find(([pattern]) => pattern.test(text))?.[1];
+  return ordinal === undefined ? undefined : { ordinal, weekday };
+}
+
+function inferTimeOfDay(text: string): { hour: number; minute: number } | undefined {
+  const match = /(?:(凌晨|早上|上午|中午|下午|晚上)\s*(\d{1,2})(?:点(?:(\d{1,2})分?)?|[:：](\d{1,2}))?|(\d{1,2})(?:[:：](\d{1,2})|点(?:(\d{1,2})分?)?))/.exec(text);
+  if (!match) return undefined;
+  const period = match[1] ?? "";
+  let hour = Number(match[2] ?? match[5]);
+  const minute = Number(match[3] ?? match[4] ?? match[6] ?? match[7] ?? 0);
+  if (!Number.isInteger(hour) || !Number.isInteger(minute) || minute < 0 || minute > 59) return undefined;
+  if (/下午|晚上/.test(period) && hour < 12) hour += 12;
+  if (/中午/.test(period) && hour < 11) hour += 12;
+  if (hour < 0 || hour > 23) return undefined;
+  return { hour, minute };
+}
+
+function msUntilNextTime(hour: number, minute: number): number {
+  const next = new Date();
+  next.setHours(hour, minute, 0, 0);
+  if (next.getTime() <= Date.now()) next.setDate(next.getDate() + 1);
+  return Math.max(MIN_TICK_INTERVAL_MS, next.getTime() - Date.now());
+}
+
+function uniqueTaskId(tasks: CustomTask[]): string {
+  const existing = new Set(tasks.map((task) => task.id));
+  for (let index = 0; index < 1000; index += 1) {
+    const id = safeId(`task-${Date.now().toString(36)}${index ? `-${index}` : ""}`);
+    if (!existing.has(id)) return id;
+  }
+  throw new Error("无法创建任务 id");
+}
+
+function safeId(value: string): string {
+  return value.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
+}
+
+function pluginSettingsFrom(settings: JsonObject): JsonObject {
+  const plugins = settings.plugins;
+  if (!isObject(plugins)) return {};
+  const plugin = plugins[PLUGIN_NAME];
+  return isObject(plugin) ? plugin : {};
+}
+
+function deepMerge(base: JsonObject, override: JsonObject): JsonObject {
+  const result: JsonObject = { ...base };
+  for (const [key, value] of Object.entries(override)) {
+    const oldValue = result[key];
+    result[key] = isObject(oldValue) && isObject(value) ? deepMerge(oldValue, value) : value;
+  }
+  return result;
+}
+
+function readOptionalObject(body: JsonObject, key: string): JsonObject | undefined {
+  const value = body[key];
+  if (value === undefined) return undefined;
+  if (!isObject(value)) throw new Error(`${key} 必须是对象`);
+  return value;
+}
+
+function assignOptionalBoolean(target: JsonObject, source: JsonObject, key: string): void {
+  if (source[key] === undefined) return;
+  if (typeof source[key] !== "boolean") throw new Error(`${key} 必须是布尔值`);
+  target[key] = source[key];
+}
+
+function assignOptionalNumber(target: JsonObject, source: JsonObject, key: string, min: number, max: number): void {
+  if (source[key] === undefined) return;
+  const value = source[key];
+  if (typeof value !== "number" || !Number.isFinite(value)) throw new Error(`${key} 必须是数字`);
+  target[key] = Math.min(max, Math.max(min, Math.floor(value)));
+}
+
+function booleanValue(value: unknown, fallback: boolean): boolean {
+  return typeof value === "boolean" ? value : fallback;
+}
+
+function numberValue(value: unknown, fallback: number, min: number, max: number): number {
+  const number = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
+  if (!Number.isFinite(number)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(number)));
+}
+
+function numberOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function stringValue(value: unknown, fallback: string): string {
+  return typeof value === "string" && value.trim() ? value : fallback;
+}
+
+function isObject(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
