@@ -6,7 +6,7 @@ import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Unsafe } from "typebox";
 
@@ -24,6 +24,7 @@ type McpServerConfig = {
   url?: string;
   headers?: Record<string, string>;
   connectionTimeoutMs?: number;
+  idleTimeoutMs?: number;
   tools?: McpToolPlan[];
 };
 
@@ -53,16 +54,20 @@ type ActiveMcpServer = {
   plan: McpServerPlan;
   client: Client;
   transport: Transport;
+  idleTimer: ReturnType<typeof setTimeout> | undefined;
 };
 
 const defaultConnectionTimeoutMs = 15_000;
+const defaultIdleTimeoutMs = 3 * 60_000;
 
 export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
   const activeServers = new Map<string, ActiveMcpServer>();
   const startingServers = new Map<string, Promise<ActiveMcpServer>>();
   const registeredTools = new Set<string>();
+  let generation = 0;
 
   pi.on("session_start", async (_event, ctx) => {
+    generation += 1;
     await stopAllMcpServers();
     startingServers.clear();
     registeredTools.clear();
@@ -70,13 +75,15 @@ export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
     if (!plan || plan.servers.length === 0) return;
 
     for (const serverPlan of plan.servers) {
-      for (const tool of serverPlan.config.tools ?? []) {
-        registerMcpTool(pi, registeredTools, serverPlan, tool, async () => getMcpServer(serverPlan));
+      const tools = await resolveMcpToolsForSession(serverPlan);
+      for (const tool of tools) {
+        registerMcpTool(pi, registeredTools, serverPlan, tool, async () => getMcpServer(serverPlan), scheduleMcpIdleStop);
       }
     }
   });
 
   pi.on("session_shutdown", async () => {
+    generation += 1;
     await stopAllMcpServers();
     startingServers.clear();
     registeredTools.clear();
@@ -85,14 +92,25 @@ export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
   async function getMcpServer(plan: McpServerPlan): Promise<ActiveMcpServer> {
     const key = mcpServerKey(plan);
     const active = activeServers.get(key);
-    if (active) return active;
+    if (active) {
+      clearMcpIdleTimer(active);
+      return active;
+    }
     const starting = startingServers.get(key);
     if (starting) return starting;
 
-    const serverPromise = startMcpServer(plan).then((server) => {
+    const serverGeneration = generation;
+    const serverPromise = startMcpServer(plan).then(async (server) => {
+      if (serverGeneration !== generation) {
+        await stopMcpServer(server);
+        throw new Error(`MCP server was closed before it finished starting: ${plan.serverName}`);
+      }
       activeServers.set(key, server);
-      startingServers.delete(key);
       return server;
+    }).finally(() => {
+      if (startingServers.get(key) === serverPromise) {
+        startingServers.delete(key);
+      }
     });
     startingServers.set(key, serverPromise);
     return serverPromise;
@@ -101,8 +119,36 @@ export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
   async function stopAllMcpServers(): Promise<void> {
     const servers = [...activeServers.values()];
     activeServers.clear();
-    await Promise.allSettled(servers.map((server) => server.client.close()));
-    await Promise.allSettled(servers.map((server) => server.transport.close()));
+    await Promise.allSettled(servers.map((server) => stopMcpServer(server)));
+  }
+
+  function scheduleMcpIdleStop(server: ActiveMcpServer): void {
+    clearMcpIdleTimer(server);
+    server.idleTimer = setTimeout(() => {
+      const key = mcpServerKey(server.plan);
+      if (activeServers.get(key) !== server) return;
+      activeServers.delete(key);
+      void stopMcpServer(server);
+    }, mcpIdleTimeoutMs(server.plan));
+  }
+}
+
+async function resolveMcpToolsForSession(plan: McpServerPlan): Promise<McpToolPlan[]> {
+  if ((plan.config.tools?.length ?? 0) > 0) return plan.config.tools ?? [];
+  try {
+    const server = await startMcpServer(plan);
+    try {
+      const listed = await server.client.listTools(
+        {},
+        { timeout: plan.config.connectionTimeoutMs ?? defaultConnectionTimeoutMs }
+      );
+      return listed.tools.map(toMcpToolPlan);
+    } finally {
+      await stopMcpServer(server);
+    }
+  } catch (error) {
+    console.warn(`Could not list MCP tools for ${plan.pluginId}/${plan.serverName}: ${formatError(error)}`);
+    return [];
   }
 }
 
@@ -122,7 +168,18 @@ async function startMcpServer(plan: McpServerPlan): Promise<ActiveMcpServer> {
     plan.config.connectionTimeoutMs ?? defaultConnectionTimeoutMs,
     `MCP server connection timed out: ${plan.serverName}`
   );
-  return { plan, client, transport };
+  return { plan, client, transport, idleTimer: undefined };
+}
+
+async function stopMcpServer(server: ActiveMcpServer): Promise<void> {
+  clearMcpIdleTimer(server);
+  await Promise.allSettled([server.client.close(), server.transport.close()]);
+}
+
+function clearMcpIdleTimer(server: ActiveMcpServer): void {
+  if (!server.idleTimer) return;
+  clearTimeout(server.idleTimer);
+  server.idleTimer = undefined;
 }
 
 function createTransport(config: McpServerConfig): Transport {
@@ -153,7 +210,8 @@ function registerMcpTool(
   registeredTools: Set<string>,
   plan: McpServerPlan,
   tool: McpToolPlan,
-  getServer: () => Promise<ActiveMcpServer>
+  getServer: () => Promise<ActiveMcpServer>,
+  scheduleIdleStop: (server: ActiveMcpServer) => void
 ): void {
   const toolName = `${plan.toolPrefix}${sanitizeToolName(tool.name)}`;
   if (registeredTools.has(toolName)) return;
@@ -165,21 +223,29 @@ function registerMcpTool(
     description: tool.description ?? `MCP tool ${tool.name} from ${plan.serverName}`,
     promptSnippet: `Call MCP tool ${tool.name} from ${plan.serverName}`,
     parameters: Unsafe(normalizeInputSchema(tool.inputSchema)),
+    prepareArguments(args) {
+      return prepareMcpArguments(args, tool.inputSchema);
+    },
     async execute(_toolCallId, params, signal) {
       if (signal?.aborted) throw new Error("MCP tool call aborted");
+      const toolArguments = prepareMcpArguments(params, tool.inputSchema);
       const server = await getServer();
-      const result = await server.client.callTool(
-        {
-          name: tool.name,
-          arguments: params as JsonObject
-        },
-        undefined,
-        {
-          timeout: server.plan.config.connectionTimeoutMs ?? defaultConnectionTimeoutMs,
-          signal
-        }
-      );
-      return toPiToolResult(normalizeCallToolResult(result), server.plan, tool.name);
+      try {
+        const result = await server.client.callTool(
+          {
+            name: tool.name,
+            arguments: toolArguments
+          },
+          undefined,
+          {
+            timeout: server.plan.config.connectionTimeoutMs ?? defaultConnectionTimeoutMs,
+            signal
+          }
+        );
+        return toPiToolResult(normalizeCallToolResult(result), server.plan, tool.name);
+      } finally {
+        scheduleIdleStop(server);
+      }
     }
   });
 }
@@ -194,6 +260,85 @@ function normalizeCallToolResult(result: unknown): CallToolResult {
 function normalizeInputSchema(schema: JsonValue): Record<string, unknown> {
   if (!isObject(schema)) return { type: "object", properties: {} };
   return schema;
+}
+
+function prepareMcpArguments(args: unknown, schema: JsonValue): JsonObject {
+  if (isObject(args)) return args;
+  const propertyName = singleObjectSchemaProperty(schema);
+  if (!propertyName) return {};
+  return {
+    [propertyName]: coerceMcpValue(args, objectSchemaProperty(schema, propertyName))
+  };
+}
+
+function singleObjectSchemaProperty(schema: JsonValue): string | undefined {
+  if (!isObject(schema) || !schemaHasType(schema, "object") || !isObject(schema.properties)) return undefined;
+  const propertyNames = Object.keys(schema.properties);
+  if (propertyNames.length === 0) return undefined;
+  if (Array.isArray(schema.required)) {
+    const requiredNames = schema.required.filter((item): item is string => typeof item === "string");
+    if (requiredNames.length === 1 && propertyNames.includes(requiredNames[0])) return requiredNames[0];
+  }
+  return propertyNames.length === 1 ? propertyNames[0] : undefined;
+}
+
+function objectSchemaProperty(schema: JsonValue, propertyName: string): JsonValue | undefined {
+  if (!isObject(schema) || !isObject(schema.properties)) return undefined;
+  const value = schema.properties[propertyName];
+  return isJsonValue(value) ? value : undefined;
+}
+
+function coerceMcpValue(value: unknown, schema: JsonValue | undefined): JsonValue {
+  if (schema && isObject(schema)) {
+    if (schemaHasType(schema, "string") && (typeof value === "number" || typeof value === "boolean")) return String(value);
+    if (schemaHasType(schema, "number") || schemaHasType(schema, "integer")) {
+      if (typeof value === "string" && value.trim() !== "") {
+        const parsed = Number(value);
+        if (Number.isFinite(parsed)) return parsed;
+      }
+    }
+    if (schemaHasType(schema, "boolean") && typeof value === "string") {
+      const normalized = value.trim().toLowerCase();
+      if (normalized === "true") return true;
+      if (normalized === "false") return false;
+    }
+  }
+  return toJsonValue(value) ?? null;
+}
+
+function schemaHasType(schema: JsonObject, typeName: string): boolean {
+  return schema.type === typeName || (Array.isArray(schema.type) && schema.type.includes(typeName));
+}
+
+function isJsonValue(value: unknown): value is JsonValue {
+  return toJsonValue(value) !== undefined;
+}
+
+function toMcpToolPlan(tool: Tool): McpToolPlan {
+  return {
+    name: tool.name,
+    title: typeof tool.title === "string" ? tool.title : undefined,
+    description: typeof tool.description === "string" ? tool.description : undefined,
+    inputSchema: toJsonValue(tool.inputSchema) ?? { type: "object", properties: {} }
+  };
+}
+
+function toJsonValue(value: unknown): JsonValue | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || typeof value === "boolean" || typeof value === "number" || typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    const items = value
+      .map((item) => toJsonValue(item))
+      .filter((item): item is JsonValue => item !== undefined);
+    return items;
+  }
+  if (!isObject(value)) return undefined;
+  const result: Record<string, JsonValue> = {};
+  for (const [key, item] of Object.entries(value)) {
+    const jsonValue = toJsonValue(item);
+    if (jsonValue !== undefined) result[key] = jsonValue;
+  }
+  return result;
 }
 
 function toPiToolResult(result: CallToolResult, plan: McpServerPlan, toolName: string) {
@@ -279,6 +424,11 @@ function sanitizeToolName(name: string): string {
 
 function mcpServerKey(plan: McpServerPlan): string {
   return `${plan.pluginId}:${plan.serverName}`;
+}
+
+function mcpIdleTimeoutMs(plan: McpServerPlan): number {
+  const value = plan.config.idleTimeoutMs;
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : defaultIdleTimeoutMs;
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {

@@ -1,16 +1,27 @@
 # 架构
 
-PiAgentUI 是一个图形界面和后端适配层。它把底层会话运行能力作为依赖接入，但对外只暴露 PiAgentUI 自己的项目、会话、模型、插件和任务模型。
+PiAgentUI 是一套轻量的 agent 外壳。它把底层会话运行能力作为依赖接入，但对外只暴露 PiAgentUI 自己的项目、会话、模型、插件和任务模型。
 
 ## 组成
 
 ```text
 app\ui       前端界面，负责三栏布局、聊天、项目、模型、插件、任务设置
-app\server   后端适配层，负责 HTTP API、RPC 会话、资源加载、文件预览
-resources    PiAgentUI 内置默认资源
+app\core     后台运行核心，负责项目、会话、资源、模型、插件、任务、MCP
+app\server   HTTP API 适配层，负责路由、请求解析、响应返回、文件预览
+resources    PiAgentUI 内置默认资源，随 core 一起提供运行默认值
 userdata     用户配置、会话、项目、插件数据
 runtime      绿色运行时，例如 node / git / python
 ```
+
+PiAgentUI 按“核心 + 适配器 + 前端”设计：
+
+```text
+后台核心：app\core + resources，负责真实运行能力
+接口适配：app\server、未来 app\tui，负责把不同入口接到 core
+前端界面：app\ui，以及以后可能出现的桌面壳、手机壳
+```
+
+Web 前台不是唯一入口，只是后台核心的一个客户端。TUI 也应该接入同一套 core 能力，不应该绕开会话运行通道。
 
 ## 端口
 
@@ -55,6 +66,12 @@ PATCH  /api/tasks-config
 ```
 
 管理接口不应该直接触发模型回复。
+
+## Channel 边界
+
+当前方向：Web 前端独立于 core，通过 HTTP/API 接入 core。channel 先作为插件可以实现的一类外部入口能力处理，例如微信、飞书、HTTP webhook，不在 core 里预置统一 ChannelService。
+
+channel 插件必须绑定明确的项目上下文。项目插件配置保存在项目目录；外部消息投递时必须带项目 cwd、项目会话 id 或由插件明确创建项目会话，不能依赖 Web 当前选中的项目。插件未启用时，不加载、不监听、不连接外部平台。PiAgentUI 不接管 PiAgent 原生 hook。
 
 ## 资源合成
 

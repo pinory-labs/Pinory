@@ -1,5 +1,8 @@
 # PiAgentUI 后端接口说明
 
+`app\server` 只负责 HTTP API 适配：路由、请求解析、响应返回和面向 Web 的文件预览。
+项目、会话、资源、模型、插件、任务、MCP 等运行能力放在 `app\core`，以后 TUI 也应复用 core，而不是复制一套运行逻辑。
+
 PiAgentUI 只保留一套 PiWeb 风格的会话运行通道。
 
 会话运行接口：

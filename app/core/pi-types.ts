@@ -35,6 +35,7 @@ export type AgentSessionLike = AgentSession & {
 
   subscribe(listener: (event: AgentSessionEvent) => void): () => void;
   bindExtensions(bindings: Record<string, never>): Promise<void>;
+  dispose(): void;
   prompt(text: string, options?: { images?: Array<{ type: "image"; data: string; mimeType: string }>; streamingBehavior?: "steer" | "followUp" }): Promise<void>;
   abort(): Promise<void>;
   setModel(model: ModelLike): Promise<void>;

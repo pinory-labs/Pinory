@@ -43,6 +43,7 @@ export class AgentSessionWrapper {
   private unsubscribe: (() => void) | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private onDestroyCallback: (() => void) | null = null;
+  private destroyPromise: Promise<void> | null = null;
   private _alive = true;
   readonly inner: AgentSessionLike;
 
@@ -73,7 +74,7 @@ export class AgentSessionWrapper {
 
   private resetIdleTimer(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer);
-    this.idleTimer = setTimeout(() => this.destroy(), 10 * 60 * 1000);
+    this.idleTimer = setTimeout(() => void this.destroy(), 10 * 60 * 1000);
   }
 
   onEvent(listener: EventListener): () => void {
@@ -186,7 +187,7 @@ export class AgentSessionWrapper {
 
         const newSessionId = SessionManager.open(newSessionFile, sessionManager.getSessionDir()).getSessionId();
         cacheSessionPath(newSessionId, newSessionFile);
-        this.destroy();
+        await this.destroy();
         return { cancelled: false, newSessionId };
       }
       case "navigate_tree":
@@ -204,7 +205,7 @@ export class AgentSessionWrapper {
 
         const newSessionId = SessionManager.open(newSessionFile, sessionManager.getSessionDir()).getSessionId();
         cacheSessionPath(newSessionId, newSessionFile);
-        this.destroy();
+        await this.destroy();
         return { cancelled: false, newSessionId, sessionId: newSessionId, sessionFile: newSessionFile };
       }
       case "new_session":
@@ -237,15 +238,27 @@ export class AgentSessionWrapper {
     }
   }
 
-  destroy(): void {
-    if (!this._alive) return;
+  destroy(): Promise<void> {
+    if (this.destroyPromise) return this.destroyPromise;
     this._alive = false;
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.unsubscribe?.();
-    this.inner.abortRetry();
-    this.inner.abortCompaction();
-    this.inner.abortBash();
-    this.onDestroyCallback?.();
+    this.destroyPromise = this.destroyInner();
+    return this.destroyPromise;
+  }
+
+  private async destroyInner(): Promise<void> {
+    try {
+      if (this.inner.extensionRunner.hasHandlers("session_shutdown")) {
+        await this.inner.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+      }
+    } finally {
+      try {
+        this.inner.dispose();
+      } finally {
+        this.onDestroyCallback?.();
+      }
+    }
   }
 
   private setThinkingLevel(level: ThinkingLevel): void {
@@ -283,7 +296,7 @@ declare global {
 function getRegistry(): Map<string, AgentSessionWrapper> {
   if (!globalThis.__piSessions) {
     globalThis.__piSessions = new Map();
-    const cleanup = () => globalThis.__piSessions?.forEach((session) => session.destroy());
+    const cleanup = () => globalThis.__piSessions?.forEach((session) => void session.destroy());
     process.once("exit", cleanup);
     process.once("SIGINT", cleanup);
     process.once("SIGTERM", cleanup);
@@ -300,10 +313,8 @@ export function getRpcSession(sessionId: string): AgentSessionWrapper | undefine
   return getRegistry().get(sessionId);
 }
 
-export function destroyAllRpcSessions(): void {
-  for (const session of getRegistry().values()) {
-    session.destroy();
-  }
+export async function destroyAllRpcSessions(): Promise<void> {
+  await Promise.allSettled([...getRegistry().values()].map((session) => session.destroy()));
   getRegistry().clear();
 }
 
@@ -389,7 +400,6 @@ function preparePiAgentUiEnvironment(cwd: string): void {
   process.env.PIAGENTUI_MEMPALACE_COMMAND ??= join(resourcesDir, "apps", "mempalace", "Scripts", "mempalace.exe");
   process.env.PI_OFFLINE = process.env.PI_OFFLINE ?? "1";
 }
-
 function getSessionState(session: AgentSession): JsonValue {
   const contextUsage = session.getContextUsage();
   return {

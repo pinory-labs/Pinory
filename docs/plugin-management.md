@@ -73,7 +73,15 @@ channel 自动注册
 
 OpenClaw 插件和 Skill 的兼容应该发生在安装或导入阶段。导入后必须转成 PiAgentUI 自己的目录规则。
 
-MCP 是例外：PiAgentUI 直接采用 `mcp.servers` 声明格式，但加载行为仍由 PiAgentUI 接管。插件未启用时，MCP server 不启动、不连接、不注册工具；插件启用并重载后才注册为 `mcp__<plugin-id>__<server-name>__<tool-name>`。
+MCP 是例外：PiAgentUI 直接采用 `mcp.servers` 声明格式，但加载行为仍由 PiAgentUI 接管。插件未启用时，MCP server 不启动、不连接、不注册工具；插件启用并重载后只注册缓存里的工具名，真正调用工具时才连接 MCP server。连接默认空闲 3 分钟关闭，会话销毁或重载时立即关闭。
+
+Provider、channel、hook 不自动接管 OpenClaw 插件语义：
+
+```text
+provider：模型供应商统一由 PiAgentUI 模型设置管理。
+channel：作为 PiAgentUI 后台运行层能力单独设计，不直接加载 OpenClaw channel 插件。
+hook：只按具体需求开放明确事件，不做通用 hook relay。
+```
 
 ## 导入和迁移
 

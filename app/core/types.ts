@@ -125,6 +125,7 @@ export type UiMcpServerConfig = {
   url?: string;
   headers?: Record<string, string>;
   connectionTimeoutMs?: number;
+  idleTimeoutMs?: number;
   tools?: UiMcpToolConfig[];
 };
 

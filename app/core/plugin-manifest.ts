@@ -269,6 +269,7 @@ function readMcpServerConfig(raw: SettingsRecord): UiMcpServerConfig | undefined
       env: readStringRecord(raw.env),
       cwd: readNonEmptyString(raw.cwd) ?? readNonEmptyString(raw.workingDirectory),
       connectionTimeoutMs: readPositiveNumber(raw.connectionTimeoutMs),
+      idleTimeoutMs: readPositiveNumber(raw.idleTimeoutMs),
       tools: readMcpTools(raw.tools)
     };
   }
@@ -279,6 +280,7 @@ function readMcpServerConfig(raw: SettingsRecord): UiMcpServerConfig | undefined
     url,
     headers: readStringRecord(raw.headers),
     connectionTimeoutMs: readPositiveNumber(raw.connectionTimeoutMs),
+    idleTimeoutMs: readPositiveNumber(raw.idleTimeoutMs),
     tools: readMcpTools(raw.tools)
   };
 }

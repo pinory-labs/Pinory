@@ -7,7 +7,7 @@ import { basename, extname, isAbsolute, join, normalize, relative, resolve } fro
 import mammoth from "mammoth";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { AuthStorage, DefaultResourceLoader, ModelRegistry, buildSessionContext, parseFrontmatter, SessionManager, SettingsManager, VERSION, type SessionEntry, type Skill } from "@earendil-works/pi-coding-agent";
-import { fetchProviderModelIds, readModelsConfig, saveProviderConfig, testProviderModel, type UiModelConfigModel } from "./model-config.ts";
+import { fetchProviderModelIds, readModelsConfig, saveProviderConfig, testProviderModel, type UiModelConfigModel } from "../core/model-config.ts";
 import {
   agentDir,
   appHomeDir,
@@ -18,15 +18,12 @@ import {
   resourcePromptsDir,
   resourcesDir,
   resourceSkillsDir,
-  runtimeGitDir,
-  runtimeNodeDir,
-  nodeExe,
   piCli,
   piPackageDir,
   sessionDir,
   sessionTrashDir,
   uploadsDir
-} from "./paths.ts";
+} from "../core/paths.ts";
 import {
   addProject,
   findProject,
@@ -35,7 +32,7 @@ import {
   listSessions,
   normalizeRpcMessages,
   renameProject
-} from "./project-store.ts";
+} from "../core/project-store.ts";
 import {
   extensionPluginName,
   isExtensionAllowedByPluginSettings,
@@ -45,17 +42,17 @@ import {
   normalizePluginConfigPatch,
   setPluginEnabled,
   setPluginConfig
-} from "./plugin-manifest.ts";
-import { discoverPluginResources } from "./plugin-discovery.ts";
-import { createPiAgentUiResourceOptions } from "./resource-policy.ts";
-import { refreshMcpToolCaches } from "./mcp-cache.ts";
-import { collectMcpServerPlans } from "./mcp-plan.ts";
-import { applyResourceImport, previewResourceImport, type ResourceImportKind, type ResourceImportScope } from "./resource-import.ts";
-import { destroyAllRpcSessions, getRpcSession, startRpcSession } from "./rpc-manager.ts";
-import { invalidateSessionPathCache, resolveSessionPath } from "./session-reader.ts";
-import { createPiTask, createPiTodo, deletePiTask, readPiTasksConfig, updatePiTask, writePiTasksConfig } from "./task-config.ts";
-import { createTaskDraft } from "./task-draft.ts";
-import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiFilePreview, UiMessage, UiMessagePage, UiPromptFile, UiResourceItem, UiSkillItem } from "./types.ts";
+} from "../core/plugin-manifest.ts";
+import { discoverPluginResources } from "../core/plugin-discovery.ts";
+import { createPiAgentUiResourceOptions } from "../core/resource-policy.ts";
+import { refreshMcpToolCaches } from "../core/mcp-cache.ts";
+import { collectMcpServerPlans } from "../core/mcp-plan.ts";
+import { applyResourceImport, previewResourceImport, type ResourceImportKind, type ResourceImportScope } from "../core/resource-import.ts";
+import { destroyAllRpcSessions, getRpcSession, startRpcSession } from "../core/rpc-manager.ts";
+import { invalidateSessionPathCache, resolveSessionPath } from "../core/session-reader.ts";
+import { createPiTask, createPiTodo, deletePiTask, readPiTasksConfig, updatePiTask, writePiTasksConfig } from "../core/task-config.ts";
+import { createTaskDraft } from "../core/task-draft.ts";
+import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiFilePreview, UiMessage, UiMessagePage, UiPromptFile, UiResourceItem, UiSkillItem } from "../core/types.ts";
 
 const host = process.env.PIAGENTUI_HOST ?? "127.0.0.1";
 const port = Number.parseInt(process.env.PIAGENTUI_PORT ?? "30143", 10);
@@ -76,8 +73,8 @@ server.listen(port, host, () => {
   console.log(`PiAgentUI server listening on http://${host}:${port}`);
 });
 
-process.on("SIGINT", () => shutdown());
-process.on("SIGTERM", () => shutdown());
+process.on("SIGINT", () => void shutdown());
+process.on("SIGTERM", () => void shutdown());
 
 async function route(request: IncomingMessage, response: ServerResponse): Promise<void> {
   const url = new URL(request.url ?? "/", `http://${request.headers.host ?? `${host}:${port}`}`);
@@ -162,7 +159,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const body = await readJsonBody(request);
     const projectId = readString(body, "projectId");
     const projects = renameProject(projectId, readString(body, "name"));
-    destroyAllRpcSessions();
+    await destroyAllRpcSessions();
     sendJson(response, 200, { projects });
     return;
   }
@@ -197,6 +194,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     sendJson(response, 200, { resources: project ? await listResources(project.path) : [] });
     return;
   }
+
 
   if (pathname === "/api/resources/import/preview" && request.method === "POST") {
     const body = await readJsonBody(request);
@@ -237,7 +235,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       ...importOptions,
       overwrite: readOptionalBoolean(body, "overwrite") ?? false
     });
-    destroyAllRpcSessions();
+    await destroyAllRpcSessions();
     sendJson(response, 200, {
       preview,
       resources: await listResources(project.path),
@@ -289,7 +287,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       ...extensionConfigPatches.map((patch) => patch.path)
     ];
     const mcpToolCache = await refreshProjectMcpToolCaches(project.path, changedExtensionPaths);
-    destroyAllRpcSessions();
+    await destroyAllRpcSessions();
     sendJson(response, 200, { resources: await listResources(project.path), mcpToolCache });
     return;
   }
@@ -302,7 +300,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       return;
     }
     const mcpToolCache = await forceRefreshProjectMcpToolCaches(project.path);
-    destroyAllRpcSessions();
+    await destroyAllRpcSessions();
     sendJson(response, 200, { mcpToolCache, resources: await listResources(project.path) });
     return;
   }
@@ -351,7 +349,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       return;
     }
     const nextConfig = writePiTasksConfig(project.path, body);
-    destroyAllRpcSessions();
+    await destroyAllRpcSessions();
     sendJson(response, 200, nextConfig);
     return;
   }
@@ -475,7 +473,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       supportsDeveloperRole: readOptionalBoolean(body, "supportsDeveloperRole"),
       models: readModelConfigModels(body, "models")
     });
-    destroyAllRpcSessions();
+    await destroyAllRpcSessions();
     sendJson(response, 200, { config });
     return;
   }
@@ -655,7 +653,7 @@ async function handleSessionFileRequest(request: IncomingMessage, response: Serv
     }
 
     if (request.method === "DELETE") {
-      const archivedPath = deleteSessionFile(sessionId, filePath);
+      const archivedPath = await deleteSessionFile(sessionId, filePath);
       sendJson(response, 200, { ok: true, archivedPath });
       return;
     }
@@ -943,7 +941,7 @@ async function handleSessionExport(response: ServerResponse, sessionId: string):
   mkdirSync(outputDir, { recursive: true });
   const outputPath = join(outputDir, `${randomUUID()}.html`);
   try {
-    await runProcess(nodeExe, [piCli, "--export", filePath, outputPath], projectRoot);
+    await runProcess(process.execPath, [piCli, "--export", filePath, outputPath], projectRoot);
     sendHtmlDownload(response, outputPath, `pi-session-${basename(filePath, ".jsonl")}.html`);
   } finally {
     rmSync(outputPath, { force: true });
@@ -1108,7 +1106,7 @@ function readSafeSessionPath(body: Record<string, unknown>): string | null {
   return existsSync(resolvedSession) ? resolvedSession : null;
 }
 
-function deleteSessionFile(sessionId: string, filePath: string): string {
+async function deleteSessionFile(sessionId: string, filePath: string): Promise<string> {
   const resolvedSession = resolve(filePath);
   const resolvedSessionDir = resolve(sessionDir);
   if (!isPathInside(resolvedSession, resolvedSessionDir)) {
@@ -1120,7 +1118,7 @@ function deleteSessionFile(sessionId: string, filePath: string): string {
 
   const parentSessionPath = readParentSessionPath(resolvedSession);
   reparentDirectChildSessions(resolvedSession, parentSessionPath);
-  getRpcSession(sessionId)?.destroy();
+  await getRpcSession(sessionId)?.destroy();
 
   mkdirSync(sessionTrashDir, { recursive: true });
   const targetPath = join(sessionTrashDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${basename(resolvedSession)}`);
@@ -1593,7 +1591,7 @@ async function searchSkills(query: string, limit: number): Promise<SkillSearchRe
 async function installSkill(pkg: string, scope: "global" | "project", projectDir: string | undefined): Promise<void> {
   const trimmed = pkg.trim();
   if (!trimmed) throw new Error("package 不能为空");
-  const npmCmd = join(runtimeNodeDir, "npm.cmd");
+  const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
   const args = ["exec", "--yes", "skills", "--", "add", trimmed, "-y", "--agent", "pi"];
   if (scope === "global") args.push("-g");
   const output = await runProcess(npmCmd, args, scope === "project" && projectDir ? projectDir : projectRoot);
@@ -1608,7 +1606,6 @@ function runProcess(command: string, args: string[], cwd: string): Promise<strin
       cwd,
       env: {
         ...process.env,
-        PATH: `${runtimeNodeDir};${runtimeGitDir}\\bin;${runtimeGitDir}\\cmd;${runtimeGitDir}\\usr\\bin;${process.env.PATH ?? ""}`,
         HOME: appHomeDir,
         USERPROFILE: appHomeDir,
         PI_CODING_AGENT_DIR: agentDir,
@@ -2180,7 +2177,7 @@ function sanitizeUploadName(name: string): string {
   return safeName || "attachment";
 }
 
-function shutdown(): void {
-  destroyAllRpcSessions();
+async function shutdown(): Promise<void> {
+  await destroyAllRpcSessions();
   server.close(() => process.exit(0));
 }

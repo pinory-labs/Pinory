@@ -17,8 +17,7 @@ $targets = Get-CimInstance Win32_Process | Where-Object {
   }
   $commandLine.Contains("\app\server\server.ts") -or
     $commandLine.Contains("\node_modules\vite\bin\vite.js") -or
-    $commandLine.Contains("\runtime\node\node_modules\npm\bin\npm-cli.js") -or
-    $commandLine.Contains("\start.cmd")
+    $commandLine.Contains("\runtime\node\node_modules\npm\bin\npm-cli.js")
 }
 
 foreach ($process in $targets) {

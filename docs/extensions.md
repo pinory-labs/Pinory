@@ -50,6 +50,7 @@ PiAgentUI 接管插件加载：
 - 项目启用：打开该项目时加载插件。
 
 如果一个后台任务属于项目 B，那么任务执行时应按项目 B 的插件启用状态加载，而不是按当前前台项目 A。
+channel 插件同样按项目上下文运行。外部平台消息进入插件后，插件必须明确使用对应项目的 cwd、项目会话 id，或自己为该项目创建会话，不能依赖 Web 当前选中的项目。
 
 ## 插件配置
 
@@ -111,7 +112,7 @@ sse
 streamable-http
 ```
 
-MCP 也遵循插件加载语义。插件未启用时，不启动 MCP 进程，不连接 HTTP/SSE，不拉取工具列表，也不注册任何 MCP 工具。插件启用并重载会话后，MCP 工具注册为：
+MCP 也遵循插件加载语义。插件未启用时，不启动 MCP 进程，不连接 HTTP/SSE，不拉取工具列表，也不注册任何 MCP 工具。插件启用并重载会话后，MCP 工具只从缓存注册，真正执行工具时才连接 MCP server。工具调用后默认空闲 3 分钟关闭；会话销毁或重载时立即关闭。MCP 工具注册为：
 
 ```text
 mcp__<plugin-id>__<server-name>__<tool-name>
@@ -164,7 +165,7 @@ userdata\.pi\agent\extensions\<plugin-id>
 <cwd>\.pi\extensions\<plugin-id>
 ```
 
-如果来源是 OpenClaw 插件，导入时会转换为 `plugin.json`。`mcp.servers` 会保留并按 PiAgentUI 的插件启用规则加载；OpenClaw runtime hook、provider、channel 暂不接管。
+如果来源是 OpenClaw 插件，导入时会转换为 `plugin.json`。`mcp.servers` 会保留并按 PiAgentUI 的插件启用规则加载；OpenClaw runtime hook、provider、channel 暂不直接接管。channel 以后按 PiAgentUI 插件能力单独设计，不提前在 core 里放空服务。
 
 内容型数据放：
 

@@ -7,8 +7,10 @@ PiAgentUI 的目录原则是：程序、内置资源、用户数据、绿色运�
 ```text
 F:\PiAgentUI
   app\                         PiAgentUI 程序代码
+    core\                      后台运行核心
+      pi-extensions\           注入 PiAgent 会话的内部扩展
     ui\                        前端界面
-    server\                    后端适配层
+    server\                    HTTP API 适配层
   resources\                   PiAgentUI 内置默认资源
     prompts\
     skills\
@@ -65,13 +67,13 @@ userdata\
 ```text
 resources\prompts             内置默认提示词
 resources\skills              内置默认 skills
-resources\extensions          内置插件桥接代码
+resources\extensions          内置系统插件
 resources\apps                内置插件依赖应用
 resources\themes              内置主题
 resources\presets             内置预设
 ```
 
-内置插件放在 `resources\extensions` 只代表“可用”，不代表自动加载。
+内置系统插件放在 `resources\extensions` 只代表“可用”，不代表自动加载。`app\core\pi-extensions` 是 PiAgentUI core 自己注入 PiAgent 会话的内部桥接扩展，不给用户安装插件使用。
 
 ## runtime
 

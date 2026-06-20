@@ -24,7 +24,7 @@ export type McpRuntimePlan = {
 };
 
 export const mcpPlanDir = join(appHomeDir, ".piagentui", "mcp-plans");
-export const mcpBridgeExtensionDir = join(appDir, "server", "mcp-bridge-extension");
+export const mcpBridgeExtensionDir = join(appDir, "core", "pi-extensions", "mcp-bridge");
 
 export async function collectMcpServerPlans(options: {
   cwd: string;
@@ -98,8 +98,8 @@ function sanitizeToolSegment(value: string): string {
   return value.trim().replace(/[^a-zA-Z0-9_]+/g, "_").replace(/^_+|_+$/g, "") || "server";
 }
 
-export function hasMcpTools(servers: McpServerPlan[]): boolean {
-  return servers.some((server) => (server.config.tools?.length ?? 0) > 0);
+export function hasMcpServers(servers: McpServerPlan[]): boolean {
+  return servers.length > 0;
 }
 
 export function defaultMcpPlanPath(): string {

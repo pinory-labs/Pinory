@@ -100,6 +100,7 @@ const markdown = new MarkdownIt({
 });
 
 const messagePageSize = 200;
+const activeProjectStorageKey = "piagentui.activeProjectId";
 
 function apiUrl(path: string): string {
   return path;
@@ -1089,6 +1090,7 @@ export default defineComponent({
           activeProjectId.value = projects.value.some((project) => project.id === previousProjectId)
             ? previousProjectId
             : projects.value[0]?.id ?? "";
+          storeActiveProjectId(activeProjectId.value);
         }
         if (activeProjectId.value) {
           await fetch("/api/active-project", {
@@ -1126,17 +1128,27 @@ export default defineComponent({
         const data = (await response.json()) as BootstrapData;
         agentHealth.value = data.health;
         projects.value = data.projects;
-        sessions.value = data.sessions;
-        projectFiles.value = data.files;
-        applyMessagePage(data.messagePage ?? {
-          messages: data.messages,
-          total: data.messages.length,
-          offset: 0,
-          limit: data.messages.length,
-          hasMoreBefore: false
-        });
-        activeProjectId.value = data.projects[0]?.id ?? "";
-        activeSessionId.value = data.sessions[0]?.id ?? "";
+        const initialProjectId = resolveInitialProjectId(data.projects);
+        activeProjectId.value = initialProjectId;
+        storeActiveProjectId(initialProjectId);
+        if (initialProjectId && initialProjectId === data.projects[0]?.id) {
+          sessions.value = data.sessions;
+          projectFiles.value = data.files;
+          applyMessagePage(data.messagePage ?? {
+            messages: data.messages,
+            total: data.messages.length,
+            offset: 0,
+            limit: data.messages.length,
+            hasMoreBefore: false
+          });
+          activeSessionId.value = data.sessions[0]?.id ?? "";
+        } else {
+          sessions.value = [];
+          projectFiles.value = [];
+          activeSessionId.value = "";
+          applyMessagePage({ messages: [], total: 0, offset: 0, limit: 0, hasMoreBefore: false });
+          await loadProjectDetails(initialProjectId);
+        }
         notice.value = data.health.ok
           ? `已连接 PiAgent ${data.health.piVersion ?? ""}，数据目录：${data.health.agentDir}`
           : `PiAgent 状态：${data.health.status}`;
@@ -2390,6 +2402,7 @@ export default defineComponent({
 
     async function selectProject(projectId: string) {
       activeProjectId.value = projectId;
+      storeActiveProjectId(projectId);
       isBlankSession.value = false;
       blankSessionId.value = "";
       pendingMessages.value = [];
@@ -2532,6 +2545,7 @@ export default defineComponent({
       const data = (await response.json()) as { project: Project };
       projects.value = [data.project, ...projects.value.filter((project) => project.id !== data.project.id)];
       activeProjectId.value = data.project.id;
+      storeActiveProjectId(data.project.id);
       expandedProjectFilePaths.value = {};
       isProjectMenuOpen.value = false;
       isCustomProjectOpen.value = false;
@@ -5478,6 +5492,20 @@ function readStoredNumber(key: string, fallback: number): number {
   if (value === null) return fallback;
   const parsed = Number.parseInt(value, 10);
   return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function resolveInitialProjectId(projects: Project[]): string {
+  const storedProjectId = window.localStorage.getItem(activeProjectStorageKey);
+  if (storedProjectId && projects.some((project) => project.id === storedProjectId)) return storedProjectId;
+  return projects[0]?.id ?? "";
+}
+
+function storeActiveProjectId(projectId: string): void {
+  if (projectId) {
+    window.localStorage.setItem(activeProjectStorageKey, projectId);
+  } else {
+    window.localStorage.removeItem(activeProjectStorageKey);
+  }
 }
 
 function clampNumber(value: number, min: number, max: number): number {

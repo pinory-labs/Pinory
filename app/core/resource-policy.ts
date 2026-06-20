@@ -16,7 +16,7 @@ import {
   resourceSkillsDir,
   resourceThemesDir
 } from "./paths.ts";
-import { collectMcpServerPlans, defaultMcpPlanPath, hasMcpTools, mcpBridgeExtensionDir, writeMcpRuntimePlan } from "./mcp-plan.ts";
+import { collectMcpServerPlans, defaultMcpPlanPath, hasMcpServers, mcpBridgeExtensionDir, writeMcpRuntimePlan } from "./mcp-plan.ts";
 import { discoverPluginResources } from "./plugin-discovery.ts";
 import { isExtensionAllowedByPluginSettings, readPluginSkillPaths } from "./plugin-manifest.ts";
 import { findProjectNameByPath } from "./project-store.ts";
@@ -58,7 +58,7 @@ export async function createPiAgentUiResourceOptions(options: {
     noExtensions: true,
     additionalExtensionPaths: dedupePaths([
       ...enabledExtensionPaths,
-      ...(hasMcpTools(mcpServerPlans) ? [mcpBridgeExtensionDir] : []),
+      ...(hasMcpServers(mcpServerPlans) ? [mcpBridgeExtensionDir] : []),
       ...resourceExtensionPaths
     ]),
     additionalSkillPaths: dedupePaths([

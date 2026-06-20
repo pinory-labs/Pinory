@@ -1,6 +1,6 @@
 # 启动和运行时
 
-PiAgentUI 默认使用项目内置绿色运行时启动，不依赖旧安装目录。
+PiAgentUI 的绿色运行时由启动脚本处理，不由 core 决定。
 
 ## 一键启动
 
@@ -29,9 +29,9 @@ runtime\node\npm.cmd run dev
 后端：30143
 ```
 
-## 运行时优先级
+## 运行时边界
 
-启动脚本应优先使用：
+如果使用便携版，`start.cmd` 负责把这些目录放进当前进程环境：
 
 ```text
 runtime\node
@@ -39,17 +39,17 @@ runtime\git
 runtime\python
 ```
 
-只有明确没有绿色运行时时，才考虑系统环境。
+如果不用便携启动脚本，就按系统环境运行。core 只继承当前进程环境，不再根据 `runtime` 目录自动切换 Node/Git。
 
 ## Git Bash
 
-需要 bash/git 时优先使用：
+需要 bash/git 时，也由启动脚本或系统 PATH 决定：
 
 ```text
 runtime\git
 ```
 
-不要默认走系统 Git Bash。系统环境可能被 WSL、PATH 或其它软件污染，导致工具执行不稳定。
+core 不拼接 Git Bash 路径。这样可以避免换机器、换启动方式时出现两套环境规则互相覆盖。
 
 ## 脚本边界
 
