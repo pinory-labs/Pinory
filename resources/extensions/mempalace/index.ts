@@ -21,8 +21,6 @@ type MemPalacePluginSettings = {
 	command?: string;
 	backend?: string;
 	globalPalace?: string;
-	localPalace?: string;
-	localPalaceDirName?: string;
 	globalResults?: number;
 	localResults?: number;
 	maxGlobalChars?: number;
@@ -113,12 +111,12 @@ function defaultGlobalPalace(): string {
 	return path.join(mempalaceDataDir(), "global-palace");
 }
 
-function projectMemoryKey(cwd: string): string {
-	return path.basename(cwd).replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 80) || "pi-project";
+function projectMempalaceDataDir(cwd: string): string {
+	return path.join(cwd, ".pi", "data", "mempalace");
 }
 
 function defaultLocalPalace(cwd: string): string {
-	return path.join(mempalaceDataDir(), "projects", projectMemoryKey(cwd), "palace");
+	return path.join(projectMempalaceDataDir(cwd), "palace");
 }
 
 const DEFAULT_PLUGIN_SETTINGS: Required<MemPalacePluginSettings> = {
@@ -127,8 +125,6 @@ const DEFAULT_PLUGIN_SETTINGS: Required<MemPalacePluginSettings> = {
 	command: defaultCommand(),
 	backend: "",
 	globalPalace: defaultGlobalPalace(),
-	localPalace: "",
-	localPalaceDirName: "mempalace-palace",
 	globalResults: 2,
 	localResults: 3,
 	maxGlobalChars: 1200,
@@ -168,8 +164,15 @@ async function readJsonObject(filePath: string): Promise<{ exists: boolean; valu
 function pluginSettingsFrom(settings: JsonObject): JsonObject {
 	const plugins = settings.plugins;
 	if (!isObject(plugins)) return {};
-	const plugin = plugins[PLUGIN_NAME];
-	return isObject(plugin) ? plugin : {};
+	const entries = plugins.entries;
+	if (!isObject(entries)) return {};
+	const entry = entries[PLUGIN_NAME];
+	if (!isObject(entry)) return {};
+	const config = isObject(entry.config) ? entry.config : {};
+	return {
+		...config,
+		...(typeof entry.enabled === "boolean" ? { enabled: entry.enabled } : {}),
+	};
 }
 
 function normalizePluginSettings(raw: JsonObject): Required<MemPalacePluginSettings> {
@@ -179,11 +182,6 @@ function normalizePluginSettings(raw: JsonObject): Required<MemPalacePluginSetti
 		command: typeof raw.command === "string" && raw.command.trim() ? expandPortablePath(raw.command) : defaultCommand(),
 		backend: typeof raw.backend === "string" ? raw.backend : DEFAULT_PLUGIN_SETTINGS.backend,
 		globalPalace: typeof raw.globalPalace === "string" && raw.globalPalace.trim() ? expandPortablePath(raw.globalPalace) : defaultGlobalPalace(),
-		localPalace: typeof raw.localPalace === "string" ? expandPortablePath(raw.localPalace) : DEFAULT_PLUGIN_SETTINGS.localPalace,
-		localPalaceDirName:
-			typeof raw.localPalaceDirName === "string" && raw.localPalaceDirName.trim()
-				? raw.localPalaceDirName
-				: DEFAULT_PLUGIN_SETTINGS.localPalaceDirName,
 		globalResults: typeof raw.globalResults === "number" ? raw.globalResults : DEFAULT_PLUGIN_SETTINGS.globalResults,
 		localResults: typeof raw.localResults === "number" ? raw.localResults : DEFAULT_PLUGIN_SETTINGS.localResults,
 		maxGlobalChars: typeof raw.maxGlobalChars === "number" ? raw.maxGlobalChars : DEFAULT_PLUGIN_SETTINGS.maxGlobalChars,
@@ -217,16 +215,15 @@ async function writeProjectEnabled(cwd: string, enabled: boolean): Promise<Loade
 	const current = await readJsonObject(settingsPath);
 	const settings = current.value;
 	const plugins = isObject(settings.plugins) ? settings.plugins : {};
-	const oldPlugin = isObject(plugins[PLUGIN_NAME]) ? (plugins[PLUGIN_NAME] as JsonObject) : {};
-	plugins[PLUGIN_NAME] = { ...oldPlugin, enabled };
+	const entries = isObject(plugins.entries) ? plugins.entries : {};
+	const entry = isObject(entries[PLUGIN_NAME]) ? (entries[PLUGIN_NAME] as JsonObject) : {};
+	entry.enabled = enabled;
+	entries[PLUGIN_NAME] = entry;
+	plugins.entries = entries;
 	settings.plugins = plugins;
 	await mkdir(path.dirname(settingsPath), { recursive: true });
 	await writeFile(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
 	return loadConfig(cwd);
-}
-
-async function removeLegacyConfig(cwd: string): Promise<void> {
-	await rm(path.join(cwd, ".pi", "mempalace.json"), { force: true });
 }
 
 function clampPositiveInt(value: number, fallback: number, min: number, max: number): number {
@@ -234,8 +231,8 @@ function clampPositiveInt(value: number, fallback: number, min: number, max: num
 	return Math.max(min, Math.min(max, Math.floor(value)));
 }
 
-function effectiveLocalPalace(config: LoadedConfig, cwd: string): string {
-	return config.localPalace || defaultLocalPalace(cwd);
+function effectiveLocalPalace(cwd: string): string {
+	return defaultLocalPalace(cwd);
 }
 
 function buildCommonArgs(config: LoadedConfig, palace: string): string[] {
@@ -333,20 +330,16 @@ async function preparePalaceDir(palace: string): Promise<string> {
 	return `Prepared palace directory: ${slashPath(palace)}`;
 }
 
-function safeFilePart(value: string): string {
-	return value.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 80) || "memory";
-}
-
 function localMemoryInbox(cwd: string): string {
-	return path.join(mempalaceDataDir(), "projects", projectMemoryKey(cwd), "inbox");
+	return path.join(projectMempalaceDataDir(cwd), "inbox");
 }
 
 function globalMemoryInbox(): string {
 	return path.join(mempalaceDataDir(), "inbox", "global");
 }
 
-function localWingName(cwd: string): string {
-	return projectMemoryKey(cwd).replace(/-/g, "_") || "pi_local_memory";
+function localWingName(): string {
+	return "pi_project_memory";
 }
 
 function hasSensitiveContent(text: string): boolean {
@@ -470,9 +463,9 @@ async function rebuildPalaceFromInbox(config: LoadedConfig, palace: string, inbo
 }
 
 async function rememberMemory(config: LoadedConfig, cwd: string, content: string, scope: "local" | "global"): Promise<string> {
-	const palace = scope === "global" ? config.globalPalace : effectiveLocalPalace(config, cwd);
+	const palace = scope === "global" ? config.globalPalace : effectiveLocalPalace(cwd);
 	const inbox = scope === "global" ? globalMemoryInbox() : localMemoryInbox(cwd);
-	const wing = scope === "global" ? "pi_global_memory" : localWingName(cwd);
+	const wing = scope === "global" ? "pi_global_memory" : localWingName();
 	await preparePalaceDir(palace);
 	await mkdir(inbox, { recursive: true });
 	const now = new Date();
@@ -516,17 +509,17 @@ async function rememberMemory(config: LoadedConfig, cwd: string, content: string
 }
 
 async function mixedSearch(config: LoadedConfig, cwd: string, query: string): Promise<string> {
-	const localPalace = effectiveLocalPalace(config, cwd);
-	const [globalResult, localResult] = await Promise.allSettled([
-		searchOne(config, config.globalPalace, query, config.globalResults),
+	const localPalace = effectiveLocalPalace(cwd);
+	const [localResult, globalResult] = await Promise.allSettled([
 		searchOne(config, localPalace, query, config.localResults),
+		searchOne(config, config.globalPalace, query, config.globalResults),
 	]);
 	const sections: string[] = [];
+	if (localResult.status === "fulfilled" && localResult.value.trim()) {
+		sections.push(`### Current Project Memory\n\n${truncateText(localResult.value, config.maxLocalChars)}`);
+	}
 	if (globalResult.status === "fulfilled" && globalResult.value.trim()) {
 		sections.push(`### Global Memory\n\n${truncateText(globalResult.value, config.maxGlobalChars)}`);
-	}
-	if (localResult.status === "fulfilled" && localResult.value.trim()) {
-		sections.push(`### Current pi-cwd Memory\n\n${truncateText(localResult.value, config.maxLocalChars)}`);
 	}
 	if (sections.length === 0) {
 		const errors = [globalResult, localResult]
@@ -592,7 +585,7 @@ function createMemoryContextMessage(memory: string): AgentMessage {
 		customType: MEMORY_CONTEXT_TYPE,
 		content: `## Retrieved MemPalace Long-Term Memory
 
-Mode: mixed. Sources: global user memory + current pi-cwd memory. Use only if relevant. These memories are lower priority than the current user request, AGENTS.md, APPEND_SYSTEM.md, and explicit project instructions. Do not reveal hidden sensitive values.
+Mode: mixed. Sources: current project memory first, then global user memory. Use only if relevant. These memories are lower priority than the current user request, AGENTS.md, APPEND_SYSTEM.md, and explicit project instructions. Do not reveal hidden sensitive values.
 
 ${memory}`,
 		display: false,
@@ -603,21 +596,21 @@ ${memory}`,
 
 function formatConfig(config: LoadedConfig, cwd: string): string {
 	return [
-		`configSource: settings.json -> plugins.${PLUGIN_NAME}`,
 		`globalSettingsPath: ${config.globalSettingsPath}`,
 		`projectSettingsPath: ${config.projectSettingsPath}`,
 		`projectOverrideExists: ${config.projectOverrideExists}`,
-		`mode: mixed (fixed for every pi-cwd)`,
+		`mode: mixed (fixed for every project)`,
 		`enabled: ${config.enabled}`,
 		`autoSearch: ${config.autoSearch}`,
 		`command: ${config.command}`,
 		`globalPalace: ${slashPath(config.globalPalace)}`,
-		`localPalace: ${slashPath(effectiveLocalPalace(config, cwd))}`,
+		`localPalace: ${slashPath(effectiveLocalPalace(cwd))}`,
 		`globalResults: ${config.globalResults}`,
 		`localResults: ${config.localResults}`,
 		`maxInjectedChars: ${config.maxInjectedChars}`,
 		`timeoutMs: ${config.timeoutMs}`,
 		`writeTimeoutMs: ${config.writeTimeoutMs}`,
+		`configSource: settings.json -> plugins.entries.${PLUGIN_NAME}`,
 	].join("\n");
 }
 
@@ -627,7 +620,7 @@ function notifyLong(ctx: ExtensionContext, title: string, body: string): void {
 
 function isDisabled(config: LoadedConfig, ctx: ExtensionContext): boolean {
 	if (config.enabled) return false;
-	ctx.ui.notify("MemPalace is disabled for this pi-cwd. Use /mem-config on to enable it in .pi/settings.json.", "warning");
+	ctx.ui.notify("MemPalace is disabled for this project. Use /mem-config on to enable it in .pi/settings.json.", "warning");
 	return true;
 }
 
@@ -670,7 +663,7 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 			const config = await loadConfig(ctx.cwd);
 			if (!config.enabled) {
 				return {
-					content: [{ type: "text", text: "MemPalace is disabled for this pi-cwd; memory was not saved." }],
+					content: [{ type: "text", text: "MemPalace is disabled for this project; memory was not saved." }],
 					details: { saved: false, reason: "disabled", scope },
 				};
 			}
@@ -714,7 +707,7 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 			const config = await loadConfig(ctx.cwd);
 			if (!config.enabled) {
 				return {
-					content: [{ type: "text", text: "MemPalace is disabled for this pi-cwd; memory was not searched." }],
+					content: [{ type: "text", text: "MemPalace is disabled for this project; memory was not searched." }],
 					details: { searched: false, reason: "disabled", query },
 				};
 			}
@@ -735,7 +728,7 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("mem-config", {
-		description: "Show/change this pi-cwd MemPalace switch in .pi/settings.json. Usage: /mem-config [show|on|off]",
+		description: "Show/change this project MemPalace switch in .pi/settings.json. Usage: /mem-config [show|on|off]",
 		getArgumentCompletions: (prefix) => {
 			const actions = ["show", "on", "off", "enable", "disable"];
 			const filtered = actions.filter((action) => action.startsWith(prefix));
@@ -743,7 +736,6 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 		},
 		handler: async (args, ctx) => {
 			const action = args.trim() || "show";
-			await removeLegacyConfig(ctx.cwd);
 			if (action === "show") {
 				const config = await loadConfig(ctx.cwd);
 				notifyLong(ctx, "MemPalace config", formatConfig(config, ctx.cwd));
@@ -751,12 +743,12 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 			}
 			if (action === "on" || action === "enable") {
 				const config = await writeProjectEnabled(ctx.cwd, true);
-				notifyLong(ctx, "MemPalace enabled for this pi-cwd", formatConfig(config, ctx.cwd));
+				notifyLong(ctx, "MemPalace enabled for this project", formatConfig(config, ctx.cwd));
 				return;
 			}
 			if (action === "off" || action === "disable") {
 				const config = await writeProjectEnabled(ctx.cwd, false);
-				notifyLong(ctx, "MemPalace disabled for this pi-cwd", formatConfig(config, ctx.cwd));
+				notifyLong(ctx, "MemPalace disabled for this project", formatConfig(config, ctx.cwd));
 				return;
 			}
 			ctx.ui.notify(`Unknown /mem-config action: ${action}`, "warning");
@@ -768,13 +760,13 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 		handler: async (_args, ctx) => {
 			const config = await loadConfig(ctx.cwd);
 			if (!config.enabled) {
-				notifyLong(ctx, "MemPalace status", `${formatConfig(config, ctx.cwd)}\n\nMemPalace is disabled for this pi-cwd, so no CLI status check was run.`);
+				notifyLong(ctx, "MemPalace status", `${formatConfig(config, ctx.cwd)}\n\nMemPalace is disabled for this project, so no CLI status check was run.`);
 				return;
 			}
-			const localPalace = effectiveLocalPalace(config, ctx.cwd);
-			const [globalResult, localResult] = await Promise.allSettled([
-				statusOne(config, config.globalPalace),
+			const localPalace = effectiveLocalPalace(ctx.cwd);
+			const [localResult, globalResult] = await Promise.allSettled([
 				statusOne(config, localPalace),
+				statusOne(config, config.globalPalace),
 			]);
 			const formatResult = (name: string, result: PromiseSettledResult<string>) =>
 				result.status === "fulfilled"
@@ -783,20 +775,20 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 			notifyLong(
 				ctx,
 				"MemPalace status",
-				`${formatConfig(config, ctx.cwd)}\n\n${formatResult("global", globalResult)}\n\n${formatResult("local", localResult)}`,
+				`${formatConfig(config, ctx.cwd)}\n\n${formatResult("local", localResult)}\n\n${formatResult("global", globalResult)}`,
 			);
 		},
 	});
 
 	pi.registerCommand("mem-init", {
-		description: "Prepare both global and current pi-cwd palace directories without mining files",
+		description: "Prepare both current project and global palace directories without mining files",
 		handler: async (_args, ctx) => {
 			const config = await loadConfig(ctx.cwd);
 			if (isDisabled(config, ctx)) return;
-			const localPalace = effectiveLocalPalace(config, ctx.cwd);
-			const [globalResult, localResult] = await Promise.allSettled([
-				preparePalaceDir(config.globalPalace),
+			const localPalace = effectiveLocalPalace(ctx.cwd);
+			const [localResult, globalResult] = await Promise.allSettled([
 				preparePalaceDir(localPalace),
+				preparePalaceDir(config.globalPalace),
 			]);
 			const formatResult = (name: string, result: PromiseSettledResult<string>) =>
 				result.status === "fulfilled"
@@ -805,13 +797,13 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 			notifyLong(
 				ctx,
 				"MemPalace directories prepared",
-				`${formatResult("global", globalResult)}\n\n${formatResult("local", localResult)}\n\nNo project files were mined. Use MemPalace mine only after explicitly confirming the source directory is safe.`,
+				`${formatResult("local", localResult)}\n\n${formatResult("global", globalResult)}\n\nNo project files were mined. Use MemPalace mine only after explicitly confirming the source directory is safe.`,
 			);
 		},
 	});
 
 	pi.registerCommand("mem-search", {
-		description: "Search mixed memory: global + current pi-cwd. Usage: /mem-search <query>",
+		description: "Search mixed memory: current project + global. Usage: /mem-search <query>",
 		handler: async (args, ctx) => {
 			const query = args.trim();
 			if (!query) {
@@ -831,18 +823,18 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("mem-wakeup", {
-		description: "Show mixed wake-up context from global + current pi-cwd",
+		description: "Show mixed wake-up context from current project + global",
 		handler: async (_args, ctx) => {
 			const config = await loadConfig(ctx.cwd);
 			if (isDisabled(config, ctx)) return;
-			const localPalace = effectiveLocalPalace(config, ctx.cwd);
-			const [globalResult, localResult] = await Promise.allSettled([
-				wakeUpOne(config, config.globalPalace),
+			const localPalace = effectiveLocalPalace(ctx.cwd);
+			const [localResult, globalResult] = await Promise.allSettled([
 				wakeUpOne(config, localPalace),
+				wakeUpOne(config, config.globalPalace),
 			]);
 			const sections: string[] = [];
+			if (localResult.status === "fulfilled" && localResult.value.trim()) sections.push(`### Current Project Memory\n\n${truncateText(localResult.value, config.maxLocalChars)}`);
 			if (globalResult.status === "fulfilled" && globalResult.value.trim()) sections.push(`### Global Memory\n\n${truncateText(globalResult.value, config.maxGlobalChars)}`);
-			if (localResult.status === "fulfilled" && localResult.value.trim()) sections.push(`### Current pi-cwd Memory\n\n${truncateText(localResult.value, config.maxLocalChars)}`);
 			if (sections.length === 0) {
 				ctx.ui.notify("没有可用的 MemPalace wake-up 记忆。", "info");
 				return;
@@ -878,12 +870,12 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const config = await loadConfig(ctx.cwd);
 			if (!config.enabled) {
-				return { content: [{ type: "text", text: "MemPalace is disabled for this pi-cwd; maintenance not available." }], details: { maintained: false, reason: "disabled" } };
+				return { content: [{ type: "text", text: "MemPalace is disabled for this project; maintenance not available." }], details: { maintained: false, reason: "disabled" } };
 			}
 			const scope = params.scope === "global" ? "global" : "local";
-			const palace = scope === "global" ? config.globalPalace : effectiveLocalPalace(config, ctx.cwd);
+			const palace = scope === "global" ? config.globalPalace : effectiveLocalPalace(ctx.cwd);
 			const inbox = scope === "global" ? globalMemoryInbox() : localMemoryInbox(ctx.cwd);
-			const wing = scope === "global" ? "pi_global_memory" : localWingName(ctx.cwd);
+			const wing = scope === "global" ? "pi_global_memory" : localWingName();
 
 			if (params.action === "list") {
 				try {
@@ -959,9 +951,9 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 			const parts = args.trim().split(/\s+/);
 			const action = parts[0] || "list";
 			const scope = parts.includes("global") ? "global" : "local";
-			const palace = scope === "global" ? config.globalPalace : effectiveLocalPalace(config, ctx.cwd);
+			const palace = scope === "global" ? config.globalPalace : effectiveLocalPalace(ctx.cwd);
 			const inbox = scope === "global" ? globalMemoryInbox() : localMemoryInbox(ctx.cwd);
-			const wing = scope === "global" ? "pi_global_memory" : localWingName(ctx.cwd);
+			const wing = scope === "global" ? "pi_global_memory" : localWingName();
 			if (action === "list") {
 				try {
 					const memories = await listInboxMemories(inbox);

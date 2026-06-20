@@ -1,0 +1,548 @@
+﻿import { mkdirSync } from "node:fs";
+import { basename, dirname, extname, join } from "node:path";
+import {
+  AuthStorage,
+  createAgentSessionFromServices,
+  createAgentSessionServices,
+  SessionManager,
+  SettingsManager,
+  type AgentSession
+} from "@earendil-works/pi-coding-agent";
+import { clampThinkingLevel as clampModelThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-ai";
+import {
+  agentDir,
+  appHomeDir,
+  piPackageDir,
+  resourcesDir,
+  runtimeGitDir,
+  runtimeNodeDir,
+  sessionDir
+} from "./paths.ts";
+import { extensionPluginName, readPluginEnableState } from "./plugin-manifest.ts";
+import { createPiAgentUiResourceOptions } from "./resource-policy.ts";
+import { cacheSessionPath } from "./session-reader.ts";
+import type { JsonValue, RpcCommand } from "./types.ts";
+import type { AgentSessionLike } from "./pi-types.ts";
+
+type CommandBody = RpcCommand extends infer Command ? Command extends RpcCommand ? Omit<Command, "id"> : never : never;
+export interface AgentEvent {
+  type: string;
+  [key: string]: unknown;
+}
+export type PiRpcEvent = AgentEvent;
+type EventListener = (event: AgentEvent) => void;
+type ThinkingLevel = ModelThinkingLevel;
+const allCodingToolNames = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+const allCodingToolNameSet = new Set<string>(allCodingToolNames);
+// AgentSessionWrapper
+// Wraps AgentSession with the same interface the rest of the app expects
+// ============================================================================
+
+export class AgentSessionWrapper {
+  private listeners: EventListener[] = [];
+  private unsubscribe: (() => void) | null = null;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private onDestroyCallback: (() => void) | null = null;
+  private _alive = true;
+  readonly inner: AgentSessionLike;
+
+  constructor(inner: AgentSessionLike) {
+    this.inner = inner;
+  }
+
+  get sessionId(): string {
+    return this.inner.sessionId;
+  }
+
+  get sessionFile(): string {
+    return this.inner.sessionFile ?? "";
+  }
+
+  isAlive(): boolean {
+    return this._alive;
+  }
+
+  start(): void {
+    this.unsubscribe = this.inner.subscribe((event) => {
+      const normalized = event as AgentEvent;
+      this.resetIdleTimer();
+      for (const listener of this.listeners) listener(normalized);
+    });
+    this.resetIdleTimer();
+  }
+
+  private resetIdleTimer(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => this.destroy(), 10 * 60 * 1000);
+  }
+
+  onEvent(listener: EventListener): () => void {
+    this.listeners.push(listener);
+    return () => {
+      const index = this.listeners.indexOf(listener);
+      if (index !== -1) this.listeners.splice(index, 1);
+    };
+  }
+
+  onDestroy(callback: () => void): void {
+    this.onDestroyCallback = callback;
+  }
+
+  async send(command: CommandBody | Record<string, unknown>): Promise<JsonValue | undefined> {
+    this.resetIdleTimer();
+
+    const typedCommand = command as CommandBody;
+    switch (typedCommand.type) {
+      case "prompt": {
+        this.clampCurrentThinkingLevel();
+        const options: Parameters<AgentSessionLike["prompt"]>[1] = {};
+        if (typedCommand.images && typedCommand.images.length > 0) {
+          options.images = typedCommand.images;
+        }
+        if (typedCommand.streamingBehavior) {
+          options.streamingBehavior = typedCommand.streamingBehavior;
+        }
+        void this.inner.prompt(typedCommand.message, options).catch(() => {});
+        return null;
+      }
+      case "steer":
+        this.clampCurrentThinkingLevel();
+        await this.inner.steer(typedCommand.message, typedCommand.images ?? []);
+        return null;
+      case "follow_up":
+        this.clampCurrentThinkingLevel();
+        await this.inner.followUp(typedCommand.message, typedCommand.images ?? []);
+        return null;
+      case "abort":
+        await this.inner.abort();
+        return null;
+      case "get_state":
+        return getSessionState(this.inner);
+      case "set_model": {
+        const model = this.inner.modelRegistry.find(typedCommand.provider, typedCommand.modelId);
+        if (!model) throw new Error(`Model not found: ${typedCommand.provider}/${typedCommand.modelId}`);
+        await this.inner.setModel(model);
+        this.clampCurrentThinkingLevel();
+        return cloneToJsonValue(model);
+      }
+      case "cycle_model":
+        return cloneToJsonValue(await this.inner.cycleModel());
+      case "set_thinking_level":
+        this.setThinkingLevel(readThinkingLevel(typedCommand.level));
+        return null;
+      case "cycle_thinking_level":
+        return cloneToJsonValue(this.inner.cycleThinkingLevel() ?? null);
+      case "set_steering_mode":
+        this.inner.setSteeringMode(typedCommand.mode);
+        return null;
+      case "set_follow_up_mode":
+        this.inner.setFollowUpMode(typedCommand.mode);
+        return null;
+      case "compact":
+        return cloneToJsonValue(await this.inner.compact(typedCommand.customInstructions));
+      case "abort_compaction":
+        this.inner.abortCompaction();
+        return null;
+      case "set_auto_compaction":
+        this.inner.setAutoCompactionEnabled(typedCommand.enabled);
+        return null;
+      case "set_auto_retry":
+        this.inner.setAutoRetryEnabled(typedCommand.enabled);
+        return null;
+      case "abort_retry":
+        this.inner.abortRetry();
+        return null;
+      case "bash":
+        return cloneToJsonValue(await this.inner.executeBash(typedCommand.command, undefined, {
+          excludeFromContext: typedCommand.excludeFromContext
+        }));
+      case "abort_bash":
+        this.inner.abortBash();
+        return null;
+      case "get_session_stats":
+        return normalizeSessionStats(this.inner.getSessionStats());
+      case "export_html":
+        return { path: await this.inner.exportToHtml(typedCommand.outputPath) };
+      case "fork": {
+        const sessionManager = this.inner.sessionManager;
+        const currentSessionFile = this.inner.sessionFile;
+        if (!sessionManager.isPersisted()) return { cancelled: true };
+        if (!currentSessionFile) throw new Error("Persisted session is missing a session file");
+
+        const entry = sessionManager.getEntry(typedCommand.entryId);
+        if (!entry) throw new Error("Invalid entry ID for forking");
+
+        let newSessionFile: string | undefined;
+        if (!entry.parentId) {
+          const newManager = SessionManager.create(sessionManager.getCwd(), sessionManager.getSessionDir(), {
+            parentSession: currentSessionFile
+          });
+          newSessionFile = newManager.getSessionFile();
+        } else {
+          const sourceManager = SessionManager.open(currentSessionFile, sessionManager.getSessionDir());
+          newSessionFile = sourceManager.createBranchedSession(entry.parentId);
+        }
+        if (!newSessionFile) throw new Error("Failed to create forked session");
+
+        const newSessionId = SessionManager.open(newSessionFile, sessionManager.getSessionDir()).getSessionId();
+        cacheSessionPath(newSessionId, newSessionFile);
+        this.destroy();
+        return { cancelled: false, newSessionId };
+      }
+      case "navigate_tree":
+        return cloneToJsonValue(await this.inner.navigateTree(typedCommand.targetId, {}));
+      case "clone": {
+        const sessionManager = this.inner.sessionManager;
+        const currentSessionFile = this.inner.sessionFile;
+        const leafId = sessionManager.getLeafId();
+        if (!sessionManager.isPersisted()) return { cancelled: true };
+        if (!currentSessionFile) throw new Error("Persisted session is missing a session file");
+        if (!leafId) throw new Error("Cannot clone session: no current entry selected");
+
+        const newSessionFile = sessionManager.createBranchedSession(leafId);
+        if (!newSessionFile) throw new Error("Failed to clone session");
+
+        const newSessionId = SessionManager.open(newSessionFile, sessionManager.getSessionDir()).getSessionId();
+        cacheSessionPath(newSessionId, newSessionFile);
+        this.destroy();
+        return { cancelled: false, newSessionId, sessionId: newSessionId, sessionFile: newSessionFile };
+      }
+      case "new_session":
+      case "switch_session":
+        throw new Error(`Unsupported command: ${typedCommand.type}`);
+      case "get_session_tree":
+        return {
+          tree: cloneToJsonValue(this.inner.sessionManager.getTree()),
+          leafId: this.inner.sessionManager.getLeafId(),
+          systemPrompt: this.inner.systemPrompt ?? ""
+        };
+      case "get_branch_messages":
+        return getBranchMessages(this.inner);
+      case "get_fork_messages":
+        return { messages: this.inner.getUserMessagesForForking() };
+      case "get_last_assistant_text":
+        return { text: this.inner.getLastAssistantText() ?? "" };
+      case "get_messages":
+        return cloneToJsonValue({ messages: this.inner.messages });
+      case "get_commands":
+        return getCommands(this.inner);
+      case "get_tools":
+        return getTools(this.inner);
+      case "set_tools":
+        this.inner.setActiveToolsByName(expandToolPresetNames(this.inner, typedCommand.toolNames));
+        return getTools(this.inner);
+      case "set_session_name":
+        this.inner.setSessionName(typedCommand.name);
+        return null;
+    }
+  }
+
+  destroy(): void {
+    if (!this._alive) return;
+    this._alive = false;
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.unsubscribe?.();
+    this.inner.abortRetry();
+    this.inner.abortCompaction();
+    this.inner.abortBash();
+    this.onDestroyCallback?.();
+  }
+
+  private setThinkingLevel(level: ThinkingLevel): void {
+    const clampedLevel = this.clampThinkingLevel(level);
+    this.inner.setThinkingLevel(clampedLevel);
+    const model = this.inner.model as { compat?: { thinkingFormat?: string } } | undefined;
+    if (clampedLevel === "xhigh" && model?.compat?.thinkingFormat === "deepseek" && this.inner.agent?.state) {
+      this.inner.agent.state.thinkingLevel = "xhigh";
+    }
+  }
+
+  private clampCurrentThinkingLevel(): void {
+    const currentLevel = readThinkingLevel(this.inner.thinkingLevel);
+    const clampedLevel = this.clampThinkingLevel(currentLevel);
+    if (clampedLevel !== currentLevel) {
+      this.inner.setThinkingLevel(clampedLevel);
+    }
+  }
+
+  private clampThinkingLevel(level: ThinkingLevel): ThinkingLevel {
+    const model = this.inner.model;
+    return model ? clampModelThinkingLevel(model, level) : level;
+  }
+}
+
+// ============================================================================
+// Session registry
+// ============================================================================
+
+declare global {
+  var __piSessions: Map<string, AgentSessionWrapper> | undefined;
+  var __piStartLocks: Map<string, Promise<{ session: AgentSessionWrapper; realSessionId: string }>> | undefined;
+}
+
+function getRegistry(): Map<string, AgentSessionWrapper> {
+  if (!globalThis.__piSessions) {
+    globalThis.__piSessions = new Map();
+    const cleanup = () => globalThis.__piSessions?.forEach((session) => session.destroy());
+    process.once("exit", cleanup);
+    process.once("SIGINT", cleanup);
+    process.once("SIGTERM", cleanup);
+  }
+  return globalThis.__piSessions;
+}
+
+function getLocks(): Map<string, Promise<{ session: AgentSessionWrapper; realSessionId: string }>> {
+  if (!globalThis.__piStartLocks) globalThis.__piStartLocks = new Map();
+  return globalThis.__piStartLocks;
+}
+
+export function getRpcSession(sessionId: string): AgentSessionWrapper | undefined {
+  return getRegistry().get(sessionId);
+}
+
+export function destroyAllRpcSessions(): void {
+  for (const session of getRegistry().values()) {
+    session.destroy();
+  }
+  getRegistry().clear();
+}
+
+export async function startRpcSession(
+  sessionId: string,
+  sessionFile: string,
+  cwd: string,
+  toolNames?: string[]
+): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
+  preparePiAgentUiEnvironment(cwd);
+  const registry = getRegistry();
+  const locks = getLocks();
+
+  const existing = registry.get(sessionId);
+  if (existing?.isAlive()) return { session: existing, realSessionId: sessionId };
+
+  const inflight = locks.get(sessionId);
+  if (inflight) return inflight;
+
+  const starting = (async () => {
+    const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: true });
+    const resourceLoaderOptions = await createPiAgentUiResourceOptions({
+      cwd,
+      agentDir,
+      settingsManager
+    });
+    const authStorage = AuthStorage.create(join(agentDir, "auth.json"));
+    const services = await createAgentSessionServices({
+      cwd,
+      agentDir,
+      authStorage,
+      settingsManager,
+      resourceLoaderOptions
+    });
+    const sessionManager = sessionFile
+      ? SessionManager.open(sessionFile, sessionDir)
+      : SessionManager.create(cwd, sessionDir);
+
+    const initialTools = toolNames?.length === 0 ? [] : undefined;
+    const { session: inner } = await createAgentSessionFromServices({
+      services,
+      sessionManager,
+      ...(initialTools !== undefined ? { tools: initialTools } : {})
+    });
+    await (inner as AgentSessionLike).bindExtensions({});
+
+    if (toolNames && toolNames.length > 0) {
+      inner.setActiveToolsByName(expandToolPresetNames(inner as AgentSessionLike, toolNames));
+    }
+    if (toolNames?.length === 0) {
+      inner.agent.state.systemPrompt = "";
+    }
+
+    const wrapper = new AgentSessionWrapper(inner as AgentSessionLike);
+    wrapper.start();
+
+    const realSessionId = inner.sessionId;
+    const realSessionFile = inner.sessionFile;
+    if (realSessionFile) cacheSessionPath(realSessionId, realSessionFile);
+
+    wrapper.onDestroy(() => registry.delete(realSessionId));
+    registry.set(realSessionId, wrapper);
+    if (sessionId !== realSessionId) registry.delete(sessionId);
+
+    return { session: wrapper, realSessionId };
+  })().finally(() => locks.delete(sessionId));
+
+  locks.set(sessionId, starting);
+  return starting;
+}
+
+function preparePiAgentUiEnvironment(cwd: string): void {
+  mkdirSync(agentDir, { recursive: true });
+  mkdirSync(sessionDir, { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+  process.env.PATH = `${runtimeNodeDir};${runtimeGitDir}\\bin;${runtimeGitDir}\\cmd;${runtimeGitDir}\\usr\\bin;${process.env.PATH ?? ""}`;
+  process.env.HOME = appHomeDir;
+  process.env.USERPROFILE = appHomeDir;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  process.env.PI_CODING_AGENT_SESSION_DIR = sessionDir;
+  process.env.PI_PACKAGE_DIR = piPackageDir;
+  process.env.PIAGENTUI_RESOURCES_DIR = resourcesDir;
+  process.env.PIAGENTUI_MEMPALACE_COMMAND ??= join(resourcesDir, "apps", "mempalace", "Scripts", "mempalace.exe");
+  process.env.PI_OFFLINE = process.env.PI_OFFLINE ?? "1";
+}
+
+function getSessionState(session: AgentSession): JsonValue {
+  const contextUsage = session.getContextUsage();
+  return {
+    model: cloneToJsonValue(session.model),
+    thinkingLevel: session.thinkingLevel,
+    isStreaming: session.isStreaming,
+    isCompacting: session.isCompacting,
+    steeringMode: session.steeringMode,
+    followUpMode: session.followUpMode,
+    sessionFile: session.sessionFile ?? "",
+    sessionId: session.sessionId,
+    sessionName: session.sessionName ?? "",
+    systemPrompt: session.systemPrompt ?? "",
+    autoCompactionEnabled: session.autoCompactionEnabled,
+    autoRetryEnabled: session.autoRetryEnabled,
+    messageCount: session.messages.length,
+    pendingMessageCount: session.pendingMessageCount,
+    contextUsage: contextUsage
+      ? {
+          percent: contextUsage.percent,
+          percentage: contextUsage.percent,
+          contextWindow: contextUsage.contextWindow,
+          tokens: contextUsage.tokens
+        }
+      : null
+  };
+}
+
+function getBranchMessages(session: AgentSession): JsonValue {
+  return cloneToJsonValue({
+    messages: session.sessionManager.getBranch().flatMap((entry) => {
+      if (entry.type !== "message") return [];
+      return {
+        ...entry.message,
+        id: entry.id,
+        entryId: entry.id
+      };
+    })
+  });
+}
+
+function normalizeSessionStats(stats: ReturnType<AgentSession["getSessionStats"]>): JsonValue {
+  const contextUsage = stats.contextUsage;
+  return {
+    ...cloneJsonRecord(stats),
+    contextUsage: contextUsage
+      ? {
+          ...cloneJsonRecord(contextUsage),
+          percentage: contextUsage.percent
+        }
+      : null
+  };
+}
+
+function getCommands(session: AgentSession): JsonValue {
+  const commands = [
+    ...session.extensionRunner.getRegisteredCommands().map((command) => ({
+      name: command.invocationName,
+      description: command.description ?? "",
+      source: "extension"
+    })),
+    ...session.promptTemplates.map((template) => ({
+      name: template.name,
+      description: template.description ?? "",
+      source: "prompt"
+    })),
+    ...session.resourceLoader.getSkills().skills.map((skill) => ({
+      name: `skill:${skill.name}`,
+      description: skill.description ?? "",
+      source: "skill"
+    }))
+  ];
+  return { commands };
+}
+
+function getTools(session: AgentSession): JsonValue {
+  const activeNames = new Set(session.getActiveToolNames());
+  const tools = session.getAllTools().map((tool) => ({
+    name: tool.name,
+    description: tool.description ?? "",
+    active: activeNames.has(tool.name)
+  }));
+  return { tools };
+}
+
+function expandToolPresetNames(session: AgentSessionLike, toolNames: string[]): string[] {
+  if (toolNames.length === 0) return [];
+  const names = new Set(toolNames);
+  const cwd = session.sessionManager.getCwd();
+  for (const tool of session.getAllTools()) {
+    if (!allCodingToolNameSet.has(tool.name) && isToolEnabledForProject(tool, cwd)) names.add(tool.name);
+  }
+  return [...names];
+}
+
+function isToolEnabledForProject(tool: { name: string; sourceInfo?: { path?: string; source?: string } }, cwd: string): boolean {
+  const sourcePath = tool.sourceInfo?.path;
+  const sourceName = tool.sourceInfo?.source;
+  const pluginName = sourcePath ? extensionNameFromSourcePath(sourcePath) : sourceName?.startsWith("extension:") ? sourceName.slice("extension:".length) : "";
+  if (!pluginName) return true;
+  const state = readPluginEnableState(cwd, agentDir, pluginName);
+  if (!state.globalConfigured && !state.projectConfigured) return true;
+  return state.projectEnabled;
+}
+
+function extensionNameFromSourcePath(sourcePath: string): string {
+  const fileName = basename(sourcePath, extname(sourcePath));
+  return fileName === "index" ? extensionPluginName(dirname(sourcePath)) : extensionPluginName(sourcePath);
+}
+
+function readThinkingLevel(value: string): ThinkingLevel {
+  if (value === "off" || value === "minimal" || value === "low" || value === "medium" || value === "high" || value === "xhigh") {
+    return value;
+  }
+  throw new Error(`Unsupported thinking level: ${value}`);
+}
+
+function cloneToJsonValue(value: unknown): JsonValue {
+  if (value === undefined) return null;
+  try {
+    const parsed = JSON.parse(JSON.stringify(value)) as unknown;
+    return toJsonValue(parsed) ?? null;
+  } catch {
+    return typeof value === "string" ? value : String(value);
+  }
+}
+
+function cloneJsonRecord(value: unknown): Record<string, JsonValue> {
+  const cloned = cloneToJsonValue(value);
+  return isJsonRecord(cloned) ? cloned : {};
+}
+
+function toJsonValue(value: unknown): JsonValue | undefined {
+  if (value === null || typeof value === "boolean" || typeof value === "number" || typeof value === "string") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    const result: JsonValue[] = [];
+    for (const item of value) {
+      const jsonItem = toJsonValue(item);
+      if (jsonItem !== undefined) result.push(jsonItem);
+    }
+    return result;
+  }
+  if (typeof value !== "object") return undefined;
+  const result: Record<string, JsonValue> = {};
+  for (const [key, item] of Object.entries(value)) {
+    const jsonItem = toJsonValue(item);
+    if (jsonItem !== undefined) result[key] = jsonItem;
+  }
+  return result;
+}
+
+function isJsonRecord(value: JsonValue | undefined): value is Record<string, JsonValue> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

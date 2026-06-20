@@ -1,0 +1,67 @@
+{
+  "id": "mempalace",
+  "name": "MemPalace",
+  "description": "长期记忆插件，支持项目记忆、全局记忆、自动搜索和记忆治理。",
+  "version": "1.0.0",
+  "uiHints": {
+    "autoSearch": {
+      "label": "自动搜索记忆",
+      "help": "发送消息前自动搜索当前项目记忆和全局记忆，并把相关记忆注入上下文。"
+    },
+    "command": {
+      "label": "MemPalace 命令",
+      "help": "mempalace 可执行文件路径。便携版默认使用 resources/apps/mempalace/Scripts/mempalace.exe。"
+    },
+    "backend": {
+      "label": "后端",
+      "help": "传给 mempalace 的 backend 参数。留空使用 MemPalace 默认值。"
+    },
+    "globalPalace": {
+      "label": "全局记忆库",
+      "help": "跨项目共享的记忆库目录。项目本地记忆固定放在项目 .pi/data/mempalace。"
+    },
+    "globalResults": {
+      "label": "全局结果数"
+    },
+    "localResults": {
+      "label": "项目结果数"
+    },
+    "maxGlobalChars": {
+      "label": "全局记忆字符上限",
+      "advanced": true
+    },
+    "maxLocalChars": {
+      "label": "项目记忆字符上限",
+      "advanced": true
+    },
+    "maxInjectedChars": {
+      "label": "注入上下文字符上限",
+      "advanced": true
+    },
+    "timeoutMs": {
+      "label": "搜索超时毫秒",
+      "advanced": true
+    },
+    "writeTimeoutMs": {
+      "label": "写入超时毫秒",
+      "advanced": true
+    }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "autoSearch": { "type": "boolean", "default": true },
+      "command": { "type": "string" },
+      "backend": { "type": "string" },
+      "globalPalace": { "type": "string" },
+      "globalResults": { "type": "integer", "minimum": 1, "maximum": 10, "default": 2 },
+      "localResults": { "type": "integer", "minimum": 1, "maximum": 10, "default": 3 },
+      "maxGlobalChars": { "type": "integer", "minimum": 100, "maximum": 20000, "default": 1200 },
+      "maxLocalChars": { "type": "integer", "minimum": 100, "maximum": 20000, "default": 1800 },
+      "maxInjectedChars": { "type": "integer", "minimum": 100, "maximum": 50000, "default": 3000 },
+      "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 120000, "default": 8000 },
+      "writeTimeoutMs": { "type": "integer", "minimum": 1000, "maximum": 300000, "default": 60000 }
+    }
+  }
+}

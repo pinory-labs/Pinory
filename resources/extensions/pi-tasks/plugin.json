@@ -1,0 +1,34 @@
+{
+  "id": "pi-tasks",
+  "name": "任务",
+  "description": "项目任务插件，提供待办、定时任务、心跳和梦境。",
+  "version": "1.0.0",
+  "uiHints": {
+    "tickIntervalMs": {
+      "label": "检查间隔毫秒",
+      "advanced": true
+    },
+    "maxDuePerTick": {
+      "label": "每次最多触发任务数",
+      "advanced": true
+    },
+    "displayTriggeredMessages": {
+      "label": "显示触发消息",
+      "advanced": true
+    },
+    "dryRun": {
+      "label": "只记录不执行",
+      "advanced": true
+    }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "tickIntervalMs": { "type": "integer", "minimum": 5000, "maximum": 86400000, "default": 60000 },
+      "maxDuePerTick": { "type": "integer", "minimum": 1, "maximum": 20, "default": 1 },
+      "displayTriggeredMessages": { "type": "boolean", "default": true },
+      "dryRun": { "type": "boolean", "default": false }
+    }
+  }
+}

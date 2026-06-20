@@ -12,7 +12,8 @@ MemPalace CLI app:
 resources/apps/mempalace
 
 Plugin data:
-userdata/.pi/agent/data/mempalace
+userdata/.pi/agent/data/mempalace for global memory and runtime cache
+<project>/.pi/data/mempalace for project-local memory
 ```
 
 The extension is discoverable from `resources/extensions`, but PiAgentUI does not load it until the user enables it in `Skill/插件 -> 插件`.
@@ -31,7 +32,7 @@ Follow pi's native conventions first.
 
 If pi already provides a standard mechanism, use that mechanism. Only use custom files/config/workflows when pi has no native mechanism for the need.
 
-For plugin settings, use pi's unified settings files and the standard `plugins` object. Do **not** create a separate per-plugin file such as `<pi-cwd>/.pi/mempalace.json`.
+For plugin settings, use PiAgentUI's unified settings files and `plugins.entries.mempalace`. Do **not** create a separate per-plugin file such as `<project>/.pi/mempalace.json`.
 
 Prefer portable paths. Use relative paths in project `.pi/settings.json`, and use `~`/`HOME`-derived paths for global resources.
 
@@ -43,7 +44,7 @@ Keep runtime and application layers separate:
 ~/runtimes/<language>/   reusable language/runtime layer
 ~/apps/<app>/            portable application layer
 ~/agent/                 pi coding-agent layer in this portable install
-<pi-cwd>/.pi/            project-local pi layer
+<project>/.pi/           project-local pi layer
 ```
 
 MemPalace is an application, not a Python runtime. Its portable app/environment directory is:
@@ -68,19 +69,19 @@ The pi bridge extension code is available but not auto-loaded from:
 ~/agent/available-extensions/mempalace/index.ts
 ```
 
-MemPalace is disabled globally by default. A pi-cwd must explicitly load and enable it before the extension calls the MemPalace CLI or injects memory.
+MemPalace is disabled globally by default. A project must explicitly load and enable it before the extension calls the MemPalace CLI or injects memory.
 
 This preserves pi's small, on-demand extension style:
 
 ```text
 global default = not auto-loaded + disabled
-per pi-cwd opt-in = loaded + enabled
+per-project opt-in = loaded + enabled
 ```
 
-When enabled for a pi-cwd, MemPalace uses fixed mixed mode:
+When enabled for a project, MemPalace uses fixed mixed mode:
 
 ```text
-mixed = global user memory + current pi-cwd local memory
+mixed = current project memory first + global user memory
 ```
 
 ## Settings files
@@ -91,7 +92,7 @@ Configuration lives in pi's unified settings files:
 Global settings:
 ~/agent/settings.json
 
-Project/current pi-cwd settings:
+Project settings:
 .pi/settings.json
 ```
 
@@ -100,18 +101,21 @@ Project/current pi-cwd settings:
 ```json
 {
   "plugins": {
-    "mempalace": {
-      "enabled": false,
-      "autoSearch": true,
-      "command": "~/apps/mempalace/Scripts/mempalace.exe",
-      "globalPalace": "$PI_CODING_AGENT_DIR/data/mempalace/global-palace",
-      "localPalaceDirName": "mempalace-palace",
-      "globalResults": 2,
-      "localResults": 3,
-      "maxGlobalChars": 1200,
-      "maxLocalChars": 1800,
-      "maxInjectedChars": 3000,
-      "timeoutMs": 8000
+    "entries": {
+      "mempalace": {
+        "enabled": false,
+        "config": {
+          "autoSearch": true,
+          "command": "~/apps/mempalace/Scripts/mempalace.exe",
+          "globalPalace": "$PI_CODING_AGENT_DIR/data/mempalace/global-palace",
+          "globalResults": 2,
+          "localResults": 3,
+          "maxGlobalChars": 1200,
+          "maxLocalChars": 1800,
+          "maxInjectedChars": 3000,
+          "timeoutMs": 8000
+        }
+      }
     }
   }
 }
@@ -119,9 +123,9 @@ Project/current pi-cwd settings:
 
 The extension expands `~` and `$HOME` using `os.homedir()`.
 
-## Per pi-cwd opt-in
+## Per-project opt-in
 
-Enable the extension in a specific pi-cwd by adding it to that directory's `.pi/settings.json`:
+Enable the extension in a specific project by adding it to that directory's `.pi/settings.json`:
 
 ```json
 {
@@ -129,8 +133,10 @@ Enable the extension in a specific pi-cwd by adding it to that directory's `.pi/
     "../../agent/available-extensions/mempalace"
   ],
   "plugins": {
-    "mempalace": {
-      "enabled": true
+    "entries": {
+      "mempalace": {
+        "enabled": true
+      }
     }
   }
 }
@@ -150,8 +156,11 @@ MemPalace CLI:
 Global shared memory managed by pi:
 $PI_CODING_AGENT_DIR/data/mempalace/global-palace
 
-Current pi-cwd local memory:
-$PI_CODING_AGENT_DIR/data/mempalace/projects/<pi-cwd-name>/palace
+Current project local memory:
+<project>/.pi/data/mempalace/palace
+
+Current project local memory inbox:
+<project>/.pi/data/mempalace/inbox
 
 MemPalace runtime HOME for native locks/cache:
 $PI_CODING_AGENT_DIR/data/mempalace/runtime-home
@@ -191,13 +200,13 @@ Slash commands remain available for debugging and maintenance.
 
 ## Commands
 
-- `/mem-config` — show effective config for this pi-cwd
-- `/mem-config on` — write `plugins.mempalace.enabled=true` to current `.pi/settings.json`
-- `/mem-config off` — write `plugins.mempalace.enabled=false` to current `.pi/settings.json`
-- `/mem-status` — when enabled, show MemPalace CLI status for global + local palaces; when disabled, only show config and skip CLI calls
-- `/mem-init` — prepare global + local palace directories, only when enabled; does not mine files and does not run `mempalace init`
-- `/mem-search <query>` — search global + local memories, only when enabled
-- `/mem-wakeup` — show wake-up context from global + local memories, only when enabled
+- `/mem-config` — show effective config for this project
+- `/mem-config on` — write `plugins.entries.mempalace.enabled=true` to current `.pi/settings.json`
+- `/mem-config off` — write `plugins.entries.mempalace.enabled=false` to current `.pi/settings.json`
+- `/mem-status` — when enabled, show MemPalace CLI status for local + global palaces; when disabled, only show config and skip CLI calls
+- `/mem-init` — prepare local + global palace directories, only when enabled; does not mine files and does not run `mempalace init`
+- `/mem-search <query>` — search local + global memories, only when enabled
+- `/mem-wakeup` — show wake-up context from local + global memories, only when enabled
 
 Legacy aliases:
 
@@ -206,7 +215,7 @@ Legacy aliases:
 
 ## Token policy
 
-Automatic injection is controlled by `plugins.mempalace.autoSearch` and capped by `maxInjectedChars`.
+Automatic injection is controlled by `plugins.entries.mempalace.config.autoSearch` and capped by `maxInjectedChars`.
 The current default is:
 
 ```json
@@ -217,12 +226,12 @@ Recommended workflow:
 
 1. Install MemPalace with the portable install commands.
 2. Run `/reload`.
-3. In a pi-cwd that should use memory, add the extension path to `.pi/settings.json` and set `plugins.mempalace.enabled=true`.
+3. In a project that should use memory, add the extension path to `.pi/settings.json` and set `plugins.entries.mempalace.enabled=true`.
 4. Run `/mem-status`.
 5. Run `/mem-init` if needed. This only prepares directories.
 6. Mine files only after explicitly confirming the source directory has no sensitive data.
 7. Test manually with `/mem-search <query>`.
-8. Disable `autoSearch` only for debugging or if a specific pi-cwd should use manual/tool-triggered memory retrieval only.
+8. Disable `autoSearch` only for debugging or if a specific project should use manual/tool-triggered memory retrieval only.
 
 ## Official sources
 

@@ -404,8 +404,15 @@ async function registerProject(cwd: string): Promise<ProjectRegistry> {
 function pluginSettingsFrom(settings: JsonObject): JsonObject {
 	const plugins = settings.plugins;
 	if (!isObject(plugins)) return {};
-	const plugin = plugins[PLUGIN_NAME];
-	return isObject(plugin) ? plugin : {};
+	const entries = plugins.entries;
+	if (!isObject(entries)) return {};
+	const entry = entries[PLUGIN_NAME];
+	if (!isObject(entry)) return {};
+	const config = isObject(entry.config) ? entry.config : {};
+	return {
+		...config,
+		...(typeof entry.enabled === "boolean" ? { enabled: entry.enabled } : {}),
+	};
 }
 
 function numberInRange(value: unknown, fallback: number, min: number, max: number): number {
@@ -1271,8 +1278,12 @@ async function updateBuiltInTask(cwd: string, id: string, patch: JsonObject): Pr
 	const settings = settingsFile.value;
 	if (!isObject(settings.plugins)) settings.plugins = {};
 	const plugins = settings.plugins as JsonObject;
-	if (!isObject(plugins[PLUGIN_NAME])) plugins[PLUGIN_NAME] = {};
-	const plugin = plugins[PLUGIN_NAME] as JsonObject;
+	if (!isObject(plugins.entries)) plugins.entries = {};
+	const entries = plugins.entries as JsonObject;
+	if (!isObject(entries[PLUGIN_NAME])) entries[PLUGIN_NAME] = {};
+	const entry = entries[PLUGIN_NAME] as JsonObject;
+	if (!isObject(entry.config)) entry.config = {};
+	const plugin = entry.config as JsonObject;
 	if (!isObject(plugin[id])) plugin[id] = {};
 	const target = plugin[id] as JsonObject;
 

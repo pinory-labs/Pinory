@@ -23,7 +23,7 @@ PiAgent 计划任务扩展：统一管理定时 heartbeat、定时 dream，以�
 
 - 这是一个 PiAgent extension，不修改 PiAgent / PiWeb 本体。
 - 原生 Pi 可放在 `~/.pi/agent/extensions/pi-tasks`，但 PiAgentUI 会关闭默认自动加载，由自己的插件启用清单决定是否加载。
-- 各项目是否执行任务由自己的 `plugins.pi-tasks.enabled` 控制。
+- 各项目是否执行任务由自己的 `plugins.entries.pi-tasks.enabled` 控制。
 - 项目数据放在当前项目自己的 `.pi/data/pi-tasks/`。
 - 全局目录只保留项目登记表 `~/.pi/agent/data/pi-tasks/projects.json`，用于默认多项目后台调度。
 
@@ -52,9 +52,13 @@ PiAgent 计划任务扩展：统一管理定时 heartbeat、定时 dream，以�
 ```json
 {
   "plugins": {
-    "pi-tasks": {
-      "heartbeat": {},
-      "dream": {}
+    "entries": {
+      "pi-tasks": {
+        "config": {
+          "heartbeat": {},
+          "dream": {}
+        }
+      }
     }
   }
 }
@@ -113,7 +117,7 @@ PiAgentUI 不单独做混合运行记录页。运行记录跟着具体计划显�
 当前实现：
 
 - PiAgentUI 启动后，当前项目会写入 `~/.pi/agent/data/pi-tasks/projects.json`。
-- 调度器读取 `projects.json`，为所有已登记且仍启用 `plugins.pi-tasks.enabled=true` 的项目启动后台 scheduler。
+- 调度器读取 `projects.json`，为所有已登记且仍启用 `plugins.entries.pi-tasks.enabled=true` 的项目启动后台 scheduler。
 - scheduler 只判断任务是否到期，不直接在当前聊天里执行任务。
 - 任务到期后，为目标项目启动独立 headless Pi CLI 子进程：
 
@@ -121,7 +125,7 @@ PiAgentUI 不单独做混合运行记录页。运行记录跟着具体计划显�
 node <pi-coding-agent>/dist/cli.js --print --mode text --session-id pi-tasks-<project>-<task> "<task prompt>"
 ```
 
-- 子进程 cwd 是目标项目目录，所以加载目标项目自己的 `.pi/settings.json`、extensions、skills、prompt、AGENTS.md 等。
+- 子进程 cwd 是目标项目目录，所以加载目标项目自己的 `.pi/settings.json`、extensions、skills、prompt、`.pi/AGENTS.md` 等。PiAgentUI 忽略项目根目录 `AGENTS.md`。
 - 子进程设置 `PI_TASKS_WORKER=1`，防止子进程再启动 scheduler 造成递归。
 - 子进程执行完成后退出，结果写入该项目自己的 `.pi/data/pi-tasks/runs.jsonl` / `.pi/data/pi-tasks/state.json`。
 
@@ -144,8 +148,10 @@ node <pi-coding-agent>/dist/cli.js --print --mode text --session-id pi-tasks-<pr
 ```json
 {
   "plugins": {
-    "pi-tasks": {
-      "enabled": false
+    "entries": {
+      "pi-tasks": {
+        "enabled": false
+      }
     }
   }
 }
@@ -156,19 +162,23 @@ node <pi-coding-agent>/dist/cli.js --print --mode text --session-id pi-tasks-<pr
 ```json
 {
   "plugins": {
-    "pi-tasks": {
-      "enabled": true,
-      "tickIntervalMs": 60000,
-      "maxDuePerTick": 1,
-      "heartbeat": {
+    "entries": {
+      "pi-tasks": {
         "enabled": true,
-        "intervalMs": 900000,
-        "firstDelayMs": 900000
-      },
-      "dream": {
-        "enabled": true,
-        "intervalMs": 86400000,
-        "firstDelayMs": 86400000
+        "config": {
+          "tickIntervalMs": 60000,
+          "maxDuePerTick": 1,
+          "heartbeat": {
+            "enabled": true,
+            "intervalMs": 900000,
+            "firstDelayMs": 900000
+          },
+          "dream": {
+            "enabled": true,
+            "intervalMs": 86400000,
+            "firstDelayMs": 86400000
+          }
+        }
       }
     }
   }

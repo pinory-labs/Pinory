@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { appHomeDir, defaultProjectDir, projectRoot, projectsFile, sessionDir, sessionTrashDir } from "./paths.ts";
-import type { JsonValue, UiMessage, UiMessageBlock, UiProject, UiProjectFile, UiSession } from "./types.ts";
+import { appHomeDir, defaultProjectDir, projectRoot, projectsFile, sessionDir } from "./paths.ts";
+import type { JsonValue, UiMessage, UiMessageBlock, UiMessageContent, UiMessageContentBlock, UiMessageImageContent, UiProject, UiProjectFile, UiSession } from "./types.ts";
 
 type StoredProjects = {
   projects: UiProject[];
@@ -27,9 +27,6 @@ export type SessionCompactionMarker = {
 };
 
 const ignoredNames = new Set([".git", "node_modules", "runtime", "piagent", "userdata", "dist", ".vite"]);
-const identityStartMarker = "<!-- PIAGENTUI_ASSISTANT_IDENTITY_START -->";
-const identityEndMarker = "<!-- PIAGENTUI_ASSISTANT_IDENTITY_END -->";
-
 export function listProjects(): UiProject[] {
   ensureUserdata();
   if (!existsSync(projectsFile)) {
@@ -68,10 +65,8 @@ export function addProject(path: string, name?: string): UiProject {
     if (projectName && existing.name !== projectName) {
       const updatedProject = { ...existing, name: projectName };
       writeProjects(projects.map((project) => (project.id === existing.id ? updatedProject : project)));
-      syncProjectAssistantIdentity(updatedProject.path, updatedProject.name);
       return updatedProject;
     }
-    syncProjectAssistantIdentity(existing.path, existing.name);
     return existing;
   }
 
@@ -82,12 +77,16 @@ export function addProject(path: string, name?: string): UiProject {
     summary: "项目助手"
   };
   writeProjects([project, ...projects]);
-  syncProjectAssistantIdentity(project.path, project.name);
   return project;
 }
 
 export function findProject(projectId: string): UiProject | undefined {
   return listProjects().find((project) => project.id === projectId);
+}
+
+export function findProjectNameByPath(projectPath: string): string | undefined {
+  const resolvedPath = resolve(projectPath).toLowerCase();
+  return listProjects().find((project) => resolve(project.path).toLowerCase() === resolvedPath)?.name;
 }
 
 export function renameProject(projectId: string, name: string): UiProject[] {
@@ -96,44 +95,11 @@ export function renameProject(projectId: string, name: string): UiProject[] {
     project.id === projectId && projectName ? { ...project, name: projectName } : project
   );
   writeProjects(nextProjects);
-  const project = nextProjects.find((item) => item.id === projectId);
-  if (project) syncProjectAssistantIdentity(project.path, project.name);
   return nextProjects;
-}
-
-export function syncProjectAssistantIdentity(projectPath: string, name: string): void {
-  const assistantName = normalizeAssistantName(name);
-  if (!assistantName) return;
-
-  const piDir = join(resolve(projectPath), ".pi");
-  mkdirSync(piDir, { recursive: true });
-  const promptPath = join(piDir, "APPEND_SYSTEM.md");
-  const previous = existsSync(promptPath) ? readFileSync(promptPath, "utf8") : "";
-  const block = [
-    identityStartMarker,
-    `你是这个项目的项目助手，名字是：${assistantName}。`,
-    identityEndMarker
-  ].join("\n");
-  const markerPattern = new RegExp(`${escapeRegExp(identityStartMarker)}[\\s\\S]*?${escapeRegExp(identityEndMarker)}`);
-  const next = markerPattern.test(previous) ? previous.replace(markerPattern, block) : appendIdentityBlock(previous, block);
-  if (next !== previous) {
-    writeFileSync(promptPath, next.endsWith("\n") ? next : `${next}\n`, "utf8");
-  }
-}
-
-function appendIdentityBlock(previous: string, block: string): string {
-  if (!previous.trim()) return `${block}\n`;
-  if (previous.endsWith("\n\n")) return `${previous}${block}\n`;
-  if (previous.endsWith("\n")) return `${previous}\n${block}\n`;
-  return `${previous}\n\n${block}\n`;
 }
 
 function normalizeAssistantName(name: string | undefined): string {
   return name?.replace(/\s+/g, " ").trim() ?? "";
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 export function listProjectFiles(projectId: string): UiProjectFile[] {
@@ -189,28 +155,6 @@ export function listSessions(projectId: string): UiSession[] {
   return flattenSessionTree(sessions);
 }
 
-export function mergeCurrentSession(sessions: UiSession[], projectId: string, state: JsonValue | undefined): UiSession[] {
-  if (!state || typeof state !== "object" || Array.isArray(state)) return sessions;
-  const sessionFile = typeof state.sessionFile === "string" ? state.sessionFile : undefined;
-  if (!sessionFile) return sessions;
-  if (sessions.some((session) => session.path?.toLowerCase() === sessionFile.toLowerCase())) return sessions;
-  const id = typeof state.sessionId === "string" ? state.sessionId : basename(sessionFile, ".jsonl");
-  const title = typeof state.sessionName === "string" ? state.sessionName : "当前会话";
-  const time = existsSync(sessionFile) ? formatTime(statSync(sessionFile).mtime) : "";
-  return [
-    {
-      id,
-      projectId,
-      title,
-      time,
-      branch: "主线",
-      depth: 0,
-      path: sessionFile
-    },
-    ...sessions
-  ];
-}
-
 export function readSessionMessages(sessionPath?: string): UiMessage[] {
   if (!sessionPath || !existsSync(sessionPath)) return [];
   const lines = readFileSync(sessionPath, "utf8").split(/\r?\n/).filter(Boolean);
@@ -244,21 +188,6 @@ export function readSessionCompactionMarkers(sessionPath?: string): SessionCompa
     }
   }
   return markers;
-}
-
-export function archiveSession(sessionPath: string): string {
-  const resolvedSession = resolve(sessionPath);
-  const resolvedSessionDir = resolve(sessionDir);
-  if (!resolvedSession.toLowerCase().startsWith(`${resolvedSessionDir.toLowerCase()}\\`)) {
-    throw new Error("只能归档 PiAgent 会话目录内的会话文件");
-  }
-  if (!existsSync(resolvedSession)) {
-    throw new Error("会话文件不存在");
-  }
-  mkdirSync(sessionTrashDir, { recursive: true });
-  const targetPath = join(sessionTrashDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${basename(resolvedSession)}`);
-  renameSync(resolvedSession, targetPath);
-  return targetPath;
 }
 
 export function normalizeRpcMessages(value: JsonValue | undefined): UiMessage[] {
@@ -467,7 +396,9 @@ function normalizeMessage(value: unknown, fallbackId: string): UiMessage | null 
   const blocks = contentToBlocks(record.content);
   return {
     id: readId(record) ?? fallbackId,
+    entryId: typeof record.entryId === "string" ? record.entryId : fallbackId,
     role,
+    content: normalizeMessageContent(record.content),
     text: blocksToText(blocks),
     blocks: blocks.length > 0 ? blocks : undefined,
     time: typeof record.timestamp === "number" ? formatTime(new Date(record.timestamp)) : undefined,
@@ -519,13 +450,73 @@ function contentToBlocks(content: unknown): UiMessageBlock[] {
     }
     if (record.type === "thinking") {
       const thinkingText = readBlockText(record, "thinking");
-      if (thinkingText) blocks.push({ type: "thinking", text: thinkingText });
+      if (thinkingText) blocks.push({ type: "thinking", thinking: thinkingText });
       continue;
     }
     const text = readBlockText(record, "text");
     if (text) blocks.push({ type: "text", text });
   }
   return blocks;
+}
+
+function normalizeMessageContent(content: unknown): UiMessageContent | undefined {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return undefined;
+  const blocks = content
+    .map((item) => normalizeMessageContentBlock(item))
+    .filter((item): item is UiMessageContentBlock => item !== null);
+  return blocks.length > 0 ? blocks : undefined;
+}
+
+function normalizeMessageContentBlock(value: unknown): UiMessageContentBlock | null {
+  if (typeof value === "string") return value ? { type: "text", text: value } : null;
+  if (typeof value !== "object" || value === null) return null;
+  const record = value as Record<string, unknown>;
+
+  if (record.type === "text") {
+    const text = readBlockText(record, "text");
+    return text ? { type: "text", text } : null;
+  }
+  if (record.type === "thinking") {
+    const thinking = readBlockText(record, "thinking");
+    return thinking ? { type: "thinking", thinking } : null;
+  }
+  if (record.type === "toolCall") {
+    return {
+      type: "toolCall",
+      toolCallId: readToolCallId(record),
+      toolName: readToolName(record),
+      input: readToolInput(record)
+    };
+  }
+  if (record.type === "image") return normalizeImageContent(record);
+
+  const text = readBlockText(record, "text");
+  return text ? { type: "text", text } : null;
+}
+
+function isJsonRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function normalizeImageContent(record: Record<string, unknown>): UiMessageImageContent | null {
+  if (isJsonRecord(record.source)) {
+    const type = record.source.type === "url" ? "url" : record.source.type === "base64" ? "base64" : null;
+    if (!type) return null;
+    return {
+      type: "image",
+      source: {
+        type,
+        media_type: typeof record.source.media_type === "string" ? record.source.media_type : undefined,
+        data: typeof record.source.data === "string" ? record.source.data : undefined,
+        url: typeof record.source.url === "string" ? record.source.url : undefined
+      }
+    };
+  }
+
+  const data = typeof record.data === "string" ? record.data : undefined;
+  const mimeType = typeof record.mimeType === "string" ? record.mimeType : undefined;
+  return data || mimeType ? { type: "image", data, mimeType } : null;
 }
 
 function blocksToText(blocks: UiMessageBlock[]): string {

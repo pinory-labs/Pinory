@@ -1,0 +1,154 @@
+# 目录规范
+
+PiAgentUI 的目录原则是：程序、内置资源、用户数据、绿色运行时分离。升级程序时不覆盖用户数据。
+
+## 总体结构
+
+```text
+F:\PiAgentUI
+  app\                         PiAgentUI 程序代码
+    ui\                        前端界面
+    server\                    后端适配层
+  resources\                   PiAgentUI 内置默认资源
+    prompts\
+    skills\
+    extensions\
+    apps\
+    themes\
+    presets\
+  docs\                        PiAgentUI 文档
+  scripts\                     启动、停止、诊断脚本
+  node_modules\                程序主体依赖
+  runtime\                     绿色运行环境
+  userdata\                    用户数据总入口
+  start.cmd
+```
+
+## userdata
+
+`userdata` 是用户资产根目录，备份和迁移时优先保留。
+
+```text
+userdata\
+  .pi\agent\                  用户全局配置、模型、会话
+  default\                    默认项目工作目录
+  projects.json               PiAgentUI 项目助手列表
+  uploads\                    上传文件
+  logs\                       日志
+  tool-cache\                 工具缓存
+```
+
+`userdata\.pi\agent` 是用户全局配置/数据目录，不是某个名叫 `agent` 的项目助手目录。
+
+## 项目目录
+
+项目边界由 cwd 决定。项目级配置放在当前项目的 `.pi` 目录：
+
+```text
+<cwd>\.pi
+  settings.json
+  AGENTS.md
+  SYSTEM.md
+  APPEND_SYSTEM.md
+  skills\
+  prompts\
+  extensions\
+  data\
+```
+
+项目根目录 `AGENTS.md` 在 PiAgentUI 中忽略。项目规则写入 `<cwd>\.pi\AGENTS.md`。
+
+## resources
+
+`resources` 只放 PiAgentUI 内置资源，不放用户数据。
+
+```text
+resources\prompts             内置默认提示词
+resources\skills              内置默认 skills
+resources\extensions          内置插件桥接代码
+resources\apps                内置插件依赖应用
+resources\themes              内置主题
+resources\presets             内置预设
+```
+
+内置插件放在 `resources\extensions` 只代表“可用”，不代表自动加载。
+
+## runtime
+
+`runtime` 是绿色运行工具层。
+
+```text
+runtime\node
+runtime\git
+runtime\python
+```
+
+这里的 `git` 是 Git Bash / Git 工具层；`node` 是 Node.js runtime。它们不是 package 存储目录。
+
+## package 与 runtime 的区别
+
+package 存储：
+
+```text
+userdata\.pi\agent\npm
+userdata\.pi\agent\git
+<cwd>\.pi\npm
+<cwd>\.pi\git
+```
+
+runtime：
+
+```text
+runtime\node
+runtime\git
+runtime\python
+```
+
+一句话：`.pi\npm` / `.pi\git` 是可加载资源包来源缓存，`runtime` 是运行工具。
+
+## Git 边界
+
+纳入 Git：
+
+```text
+app\
+resources\
+scripts\
+docs\
+package.json
+package-lock.json
+vite.config.ts
+tsconfig.json
+README.md
+start.cmd
+```
+
+不纳入 Git：
+
+```text
+node_modules\
+runtime\
+userdata\
+dist\
+.vite\
+*.log
+```
+
+## 删除规范
+
+删除用户数据前先改名，不直接删除：
+
+```text
+xxx -> xxx.old-YYYYMMDD
+```
+
+尤其不要直接删除：
+
+```text
+userdata\.pi\agent\sessions
+userdata\.pi\agent\models.json
+userdata\.pi\agent\settings.json
+userdata\.pi\agent\data
+<cwd>\.pi\settings.json
+<cwd>\.pi\data
+```

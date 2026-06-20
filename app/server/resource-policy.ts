@@ -8,6 +8,7 @@ import {
 import {
   globalAppendSystemPromptFile,
   globalSystemPromptFile,
+  projectRoot,
   resourceExtensionsDir,
   resourcePromptsDir,
   resourceSettingsFile,
@@ -15,11 +16,13 @@ import {
   resourceSkillsDir,
   resourceThemesDir
 } from "./paths.ts";
-import { isExtensionAllowedByPluginSettings } from "./plugin-settings.ts";
+import { collectMcpServerPlans, defaultMcpPlanPath, hasMcpTools, mcpBridgeExtensionDir, writeMcpRuntimePlan } from "./mcp-plan.ts";
+import { discoverPluginResources } from "./plugin-discovery.ts";
+import { isExtensionAllowedByPluginSettings, readPluginSkillPaths } from "./plugin-manifest.ts";
+import { findProjectNameByPath } from "./project-store.ts";
 
 type ResourceLoaderOptions = NonNullable<CreateAgentSessionServicesOptions["resourceLoaderOptions"]>;
 type AgentsFilesOverride = NonNullable<ResourceLoaderOptions["agentsFilesOverride"]>;
-type AgentsFilesInput = Parameters<AgentsFilesOverride>[0];
 
 interface PiAgentUiResourceSettings {
   extensions?: string[];
@@ -31,6 +34,8 @@ interface PiAgentUiResourceSettings {
 const systemPromptNames = ["SYSTEM.md", "system.md"];
 const appendSystemPromptNames = ["APPEND_SYSTEM.md", "append_system.md"];
 const agentsFileNames = ["AGENTS.md", "agents.md"];
+const identityStartMarker = "<!-- PIAGENTUI_ASSISTANT_IDENTITY_START -->";
+const identityEndMarker = "<!-- PIAGENTUI_ASSISTANT_IDENTITY_END -->";
 const windowsAbsolutePathPattern = /^[A-Za-z]:[\\/]/;
 
 export async function createPiAgentUiResourceOptions(options: {
@@ -42,14 +47,24 @@ export async function createPiAgentUiResourceOptions(options: {
 
   const resourceSettings = readResourceSettings();
   const enabledExtensionPaths = await collectEnabledExtensionPaths(options.cwd, options.agentDir, options.settingsManager);
+  const mcpServerPlans = await collectMcpServerPlans(options);
+  process.env.PIAGENTUI_MCP_PLAN_DIR = defaultMcpPlanPath();
+  writeMcpRuntimePlan(options.cwd, mcpServerPlans);
   const resourceExtensionPaths = resolveConfiguredResourcePaths(resourceSettings.extensions, resourcesDir);
   const systemPrompt = buildSystemPrompt(options.cwd, options.agentDir);
   const appendSystemPrompt = buildAppendSystemPrompt(options.cwd, options.agentDir);
 
   const resourceOptions: ResourceLoaderOptions = {
     noExtensions: true,
-    additionalExtensionPaths: dedupePaths([...enabledExtensionPaths, ...resourceExtensionPaths]),
-    additionalSkillPaths: collectBuiltInResourcePaths(resourceSkillsDir, resourceSettings.skills),
+    additionalExtensionPaths: dedupePaths([
+      ...enabledExtensionPaths,
+      ...(hasMcpTools(mcpServerPlans) ? [mcpBridgeExtensionDir] : []),
+      ...resourceExtensionPaths
+    ]),
+    additionalSkillPaths: dedupePaths([
+      ...collectBuiltInResourcePaths(resourceSkillsDir, resourceSettings.skills),
+      ...enabledExtensionPaths.flatMap((extensionPath) => readPluginSkillPaths(extensionPath))
+    ]),
     additionalPromptTemplatePaths: collectBuiltInResourcePaths(resourcePromptsDir, resourceSettings.prompts),
     additionalThemePaths: collectBuiltInResourcePaths(resourceThemesDir, resourceSettings.themes),
     agentsFilesOverride: createAgentsFilesOverride()
@@ -72,13 +87,16 @@ async function collectEnabledExtensionPaths(
 ): Promise<string[]> {
   const packageManager = new DefaultPackageManager({ cwd, agentDir, settingsManager });
   const resolvedPaths = await packageManager.resolve();
-  return resolvedPaths.extensions
-    .filter((resource) =>
-      resource.enabled &&
-      resource.metadata.source !== "auto" &&
-      isExtensionAllowedByPluginSettings(cwd, agentDir, resource.path)
-    )
-    .map((resource) => resource.path);
+  return dedupePaths([
+    ...resolvedPaths.extensions
+      .filter((resource) =>
+        resource.enabled &&
+        resource.metadata.source !== "auto" &&
+        isExtensionAllowedByPluginSettings(cwd, agentDir, resource.path)
+      )
+      .map((resource) => resource.path),
+    ...discoverPluginResources({ cwd, agentDir }).map((resource) => resource.path)
+  ]);
 }
 
 function buildSystemPrompt(cwd: string, agentDir: string): string | undefined {
@@ -92,25 +110,38 @@ function buildSystemPrompt(cwd: string, agentDir: string): string | undefined {
 }
 
 function buildAppendSystemPrompt(cwd: string, agentDir: string): string[] {
-  return readPromptSections([
+  const appendSections = readPromptSections([
     findExistingFile(resourcePromptsDir, appendSystemPromptNames),
     findExistingFile(agentDir, appendSystemPromptNames) ?? globalAppendSystemPromptFile,
     findExistingFile(join(cwd, ".pi"), appendSystemPromptNames)
-  ]);
+  ]).map(stripLegacyIdentityBlock).filter((section) => section.trim().length > 0);
+  const agentSections = buildAgentsPromptSections(cwd, agentDir);
+  const assistantIdentity = buildAssistantIdentity(cwd);
+  return [
+    ...appendSections,
+    ...(assistantIdentity ? [assistantIdentity] : []),
+    ...agentSections
+  ];
+}
+
+function buildAgentsPromptSections(cwd: string, agentDir: string): string[] {
+  const configuredSections = readPromptSections([
+    findExistingFile(agentDir, agentsFileNames),
+    findExistingFile(join(cwd, ".pi"), agentsFileNames)
+  ]).map(stripLegacyIdentityBlock).filter((section) => section.trim().length > 0);
+  if (configuredSections.length > 0) return configuredSections;
+  return readPromptSections([
+    findExistingFile(resourcePromptsDir, agentsFileNames)
+  ]).map(stripLegacyIdentityBlock).filter((section) => section.trim().length > 0);
+}
+
+function buildAssistantIdentity(cwd: string): string | undefined {
+  const name = findProjectNameByPath(cwd);
+  return name ? `你的名字是：${name}。` : undefined;
 }
 
 function createAgentsFilesOverride(): AgentsFilesOverride {
-  return (base: AgentsFilesInput) => {
-    const resourceAgentsFile = findExistingFile(resourcesDir, agentsFileNames);
-    if (!resourceAgentsFile) return base;
-
-    const content = readTextFile(resourceAgentsFile);
-    if (!content) return base;
-
-    return {
-      agentsFiles: dedupeAgentFiles([{ path: resourceAgentsFile, content }, ...base.agentsFiles])
-    };
-  };
+  return () => ({ agentsFiles: [] });
 }
 
 function collectBuiltInResourcePaths(defaultDir: string, configuredPaths: string[] | undefined): string[] {
@@ -196,26 +227,23 @@ function readTextFile(filePath: string): string | undefined {
   }
 }
 
+function stripLegacyIdentityBlock(content: string): string {
+  const markerPattern = new RegExp(`${escapeRegExp(identityStartMarker)}[\\s\\S]*?${escapeRegExp(identityEndMarker)}`, "g");
+  return content.replace(markerPattern, "").trim();
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function dedupePaths(paths: string[]): string[] {
   const result: string[] = [];
   const seen = new Set<string>();
   for (const path of paths) {
-    const key = resolveResourcePath(path, process.cwd()).toLowerCase();
+    const key = resolveResourcePath(path, projectRoot).toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
     result.push(path);
-  }
-  return result;
-}
-
-function dedupeAgentFiles(files: AgentsFilesInput["agentsFiles"]): AgentsFilesInput["agentsFiles"] {
-  const result: AgentsFilesInput["agentsFiles"] = [];
-  const seen = new Set<string>();
-  for (const file of files) {
-    const key = resolve(file.path).toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push(file);
   }
   return result;
 }

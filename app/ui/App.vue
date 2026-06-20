@@ -8,12 +8,17 @@
               <span class="brand-title">PiAgentUI</span>
             </button>
             <button class="new-button" type="button" title="新建会话" @click="createNewSession">新建</button>
-            <button class="refresh-button" :class="{ spinning: isRefreshingAll }" type="button" title="刷新" aria-label="刷新" :disabled="isRefreshingAll" @click="refreshAll">
+            <button class="refresh-button" :class="{ spinning: isRefreshingAll, done: refreshAllDone }" type="button" :title="refreshAllDone ? '已刷新' : '刷新'" aria-label="刷新" :disabled="isRefreshingAll" @click="refreshAll">
               <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M21 12a9 9 0 0 1-15.4 6.4"></path>
-                <path d="M3 12A9 9 0 0 1 18.4 5.6"></path>
-                <path d="M18 2v4h-4"></path>
-                <path d="M6 22v-4h4"></path>
+                <template v-if="refreshAllDone">
+                  <path d="M20 6 9 17l-5-5"></path>
+                </template>
+                <template v-else>
+                  <path d="M21 12a9 9 0 0 1-15.4 6.4"></path>
+                  <path d="M3 12A9 9 0 0 1 18.4 5.6"></path>
+                  <path d="M18 2v4h-4"></path>
+                  <path d="M6 22v-4h4"></path>
+                </template>
               </svg>
             </button>
           </div>
@@ -118,7 +123,7 @@
               >
                 <template v-if="deletingSessionId === session.id">
                   <span class="session-delete-text">删除“{{ session.title }}”？</span>
-                  <span class="session-inline-actions">
+                  <span class="session-inline-actions" @click.stop @mousedown.stop>
                     <button type="button" @click.stop="void confirmDeleteSession(session.id)">删除</button>
                     <button type="button" @click.stop="cancelDeleteSession">取消</button>
                   </span>
@@ -184,12 +189,17 @@
                   <span :class="{ open: isExplorerOpen }">▸</span>
                   <strong>工作目录</strong>
                 </button>
-                <button class="explorer-refresh-button" :class="{ spinning: isRefreshingFiles }" type="button" title="刷新工作目录" aria-label="刷新工作目录" :disabled="isRefreshingFiles" @click="refreshProjectFiles">
+                <button class="explorer-refresh-button" :class="{ spinning: isRefreshingFiles, done: refreshFilesDone }" type="button" :title="refreshFilesDone ? '工作目录已刷新' : '刷新工作目录'" aria-label="刷新工作目录" :disabled="isRefreshingFiles" @click="refreshProjectFiles">
                   <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M21 12a9 9 0 0 1-15.4 6.4"></path>
-                    <path d="M3 12A9 9 0 0 1 18.4 5.6"></path>
-                    <path d="M18 2v4h-4"></path>
-                    <path d="M6 22v-4h4"></path>
+                    <template v-if="refreshFilesDone">
+                      <path d="M20 6 9 17l-5-5"></path>
+                    </template>
+                    <template v-else>
+                      <path d="M21 12a9 9 0 0 1-15.4 6.4"></path>
+                      <path d="M3 12A9 9 0 0 1 18.4 5.6"></path>
+                      <path d="M18 2v4h-4"></path>
+                      <path d="M6 22v-4h4"></path>
+                    </template>
                   </svg>
                 </button>
               </div>
@@ -423,12 +433,15 @@
                   <small v-if="message.error">{{ message.error }}</small>
                 </div>
                 <div class="message-actions user-actions">
-                  <button type="button" title="复制消息" @click="void copyMessage(message)">
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <button type="button" :class="{ copied: copiedMessageId === message.id }" :title="copiedMessageId === message.id ? '已复制' : '复制消息'" @click="void copyMessage(message)">
+                    <svg v-if="copiedMessageId === message.id" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M20 6 9 17l-5-5"></path>
+                    </svg>
+                    <svg v-else viewBox="0 0 24 24" aria-hidden="true">
                       <rect x="9" y="9" width="13" height="13" rx="2"></rect>
                       <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
                     </svg>
-                    <span>复制</span>
+                    <span>{{ copiedMessageId === message.id ? '已复制' : '复制' }}</span>
                   </button>
                   <button v-if="canEditFromMessage(message)" type="button" title="从这里编辑" @click="editFromMessage(message)">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -437,7 +450,7 @@
                     </svg>
                     <span>从这里编辑</span>
                   </button>
-                  <button v-if="canForkFromMessage(message)" type="button" title="从这里创建子会话" @click="void forkFromMessage(message.id)">
+                  <button v-if="canForkFromMessage(message)" type="button" title="从这里创建子会话" @click="void forkFromMessage(message)">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M6 3v12"></path>
                       <circle cx="18" cy="6" r="3"></circle>
@@ -490,7 +503,7 @@
                 <div class="assistant-meta">
                   <span>{{ message.role === 'system' ? systemMetaLabel(message) : assistantMetaLabel(message) }}</span>
                   <span
-                    v-if="message.id === streamingMessage?.id && streamingTokenStats.estimatedTokens > 0"
+                    v-if="message.id === visibleStreamingMessage?.id && streamingTokenStats.estimatedTokens > 0"
                     class="stream-token-stats"
                     title="预估 token 数（流式接收中）"
                   >
@@ -505,7 +518,7 @@
                       :class="streamSpeedClass(streamingTokenStats.tokensPerSecond)"
                     >{{ formatStreamingSpeed(streamingTokenStats.tokensPerSecond) }}</em>
                   </span>
-                  <span v-if="message.id === streamingMessage?.id" class="streaming">正在生成</span>
+                  <span v-if="message.id === visibleStreamingMessage?.id" class="streaming">正在生成</span>
                 </div>
                 <div class="assistant-content">
                   <template v-if="message.role === 'assistant'">
@@ -513,7 +526,7 @@
                       <p v-if="block.type === 'text'" class="message-text">{{ block.text }}</p>
                       <details v-else-if="block.type === 'thinking'" class="thinking-block">
                         <summary>思考</summary>
-                        <pre>{{ block.text }}</pre>
+                        <pre>{{ block.thinking }}</pre>
                       </details>
                       <div
                         v-else-if="block.type === 'toolCall'"
@@ -528,7 +541,14 @@
                             <path d="M2 3.5 5 6.5 8 3.5"></path>
                           </svg>
                         </button>
-                        <pre v-if="isToolCallBlockExpanded(message, block)" class="tool-run-output">{{ toolCallResultText(block) }}</pre>
+                        <div v-if="isToolCallBlockExpanded(message, block)" class="tool-run-details">
+                          <pre class="tool-run-output tool-run-input">{{ toolCallInputText(block) }}</pre>
+                          <pre
+                            v-if="hasToolCallResult(block)"
+                            class="tool-run-output tool-run-result"
+                            :class="{ empty: isToolCallResultEmpty(block) }"
+                          >{{ toolCallResultText(block) }}</pre>
+                        </div>
                       </div>
                     </template>
                   </template>
@@ -541,12 +561,15 @@
                 <div v-if="message.role === 'system' || shouldShowAssistantFooter(message)" class="assistant-footer">
                   <span v-if="message.role === 'system'">{{ systemMetaLabel(message) }}</span>
                   <span v-if="message.usage && shouldShowAssistantUsage(message)">{{ formatUsage(message.usage) }}</span>
-                  <button type="button" title="复制消息" @click="void copyMessage(message)">
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <button type="button" :class="{ copied: copiedMessageId === message.id }" :title="copiedMessageId === message.id ? '已复制' : '复制消息'" @click="void copyMessage(message)">
+                    <svg v-if="copiedMessageId === message.id" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M20 6 9 17l-5-5"></path>
+                    </svg>
+                    <svg v-else viewBox="0 0 24 24" aria-hidden="true">
                       <rect x="9" y="9" width="13" height="13" rx="2"></rect>
                       <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
                     </svg>
-                    <span>复制</span>
+                    <span>{{ copiedMessageId === message.id ? '已复制' : '复制' }}</span>
                   </button>
                   <em v-if="shouldShowAssistantTime(message)">{{ message.time ?? '' }}</em>
                 </div>
@@ -556,11 +579,8 @@
             <article
               v-if="visibleStreamingMessage"
               :key="visibleStreamingMessage.id"
-              class="message assistant-message"
-              :class="{
-                'message-error': isAssistantMessageError(visibleStreamingMessage),
-                'message-failed': visibleStreamingMessage.status === 'failed'
-              }"
+              class="message assistant-message streaming-message"
+              :data-message-id="visibleStreamingMessage.id"
             >
               <div class="assistant-meta">
                 <span>{{ assistantMetaLabel(visibleStreamingMessage) }}</span>
@@ -583,34 +603,34 @@
                 <span class="streaming">正在生成</span>
               </div>
               <div class="assistant-content">
-                <details v-if="streamThinkingVisible" class="thinking-block">
-                  <summary>思考</summary>
-                  <pre :ref="bindStreamThinkingElement"></pre>
-                </details>
-                <p v-if="streamTextVisible" :ref="bindStreamTextElement" class="message-text stream-direct-text"></p>
-                <template>
-                  <template v-for="(block, index) in assistantOrderedBlocks(visibleStreamingMessage)" :key="block.type + '-' + index">
-                    <p v-if="block.type === 'text' && !streamTextVisible" class="message-text">{{ block.text }}</p>
-                    <details v-else-if="block.type === 'thinking' && !streamThinkingVisible" class="thinking-block">
-                      <summary>思考</summary>
-                      <pre>{{ block.text }}</pre>
-                    </details>
-                    <div
-                      v-else-if="block.type === 'toolCall'"
-                      class="tool-run"
-                      :class="{ 'tool-run-error': isToolCallError(block) }"
-                    >
-                      <button class="tool-run-head" type="button" @click="toggleToolCallBlock(visibleStreamingMessage, block)">
-                        <strong>{{ toolCallTitle(block) }}</strong>
-                        <span>{{ toolCallPreview(block) }}</span>
-                        <em>{{ toolCallStatus(block) }}</em>
-                        <svg viewBox="0 0 10 10" aria-hidden="true">
-                          <path d="M2 3.5 5 6.5 8 3.5"></path>
-                        </svg>
-                      </button>
-                      <pre v-if="isToolCallBlockExpanded(visibleStreamingMessage, block)" class="tool-run-output">{{ toolCallResultText(block) }}</pre>
+                <template v-for="(block, index) in assistantOrderedBlocks(visibleStreamingMessage)" :key="block.type + '-' + index">
+                  <p v-if="block.type === 'text'" class="message-text">{{ block.text }}</p>
+                  <details v-else-if="block.type === 'thinking'" class="thinking-block">
+                    <summary>思考</summary>
+                    <pre>{{ block.thinking }}</pre>
+                  </details>
+                  <div
+                    v-else-if="block.type === 'toolCall'"
+                    class="tool-run"
+                    :class="{ 'tool-run-error': isToolCallError(block) }"
+                  >
+                    <button class="tool-run-head" type="button" @click="toggleToolCallBlock(visibleStreamingMessage, block)">
+                      <strong>{{ toolCallTitle(block) }}</strong>
+                      <span>{{ toolCallPreview(block) }}</span>
+                      <em>{{ toolCallStatus(block) }}</em>
+                      <svg viewBox="0 0 10 10" aria-hidden="true">
+                        <path d="M2 3.5 5 6.5 8 3.5"></path>
+                      </svg>
+                    </button>
+                    <div v-if="isToolCallBlockExpanded(visibleStreamingMessage, block)" class="tool-run-details">
+                      <pre class="tool-run-output tool-run-input">{{ toolCallInputText(block) }}</pre>
+                      <pre
+                        v-if="hasToolCallResult(block)"
+                        class="tool-run-output tool-run-result"
+                        :class="{ empty: isToolCallResultEmpty(block) }"
+                      >{{ toolCallResultText(block) }}</pre>
                     </div>
-                  </template>
+                  </div>
                 </template>
                 <div v-if="isAssistantMessageError(visibleStreamingMessage)" class="assistant-error-block">
                   <strong>{{ assistantErrorTitle(visibleStreamingMessage) }}</strong>
@@ -622,8 +642,12 @@
             <div v-if="shouldHoldStreamScroll && !visibleStreamingMessage" class="agent-phase-line">
               <span>{{ phaseLabel(agentPhase) }}</span>
             </div>
-
-            <div v-if="shouldHoldStreamScroll" class="stream-spacer" :style="{ height: streamSpacerHeight + 'px' }" aria-hidden="true"></div>
+            <div
+              v-if="shouldHoldStreamScroll"
+              class="stream-spacer"
+              :style="{ height: streamSpacerHeight + 'px' }"
+              aria-hidden="true"
+            ></div>
           </div>
 
           <form class="composer" @submit.prevent="submitPrompt">
@@ -672,46 +696,7 @@
                   </svg>
                 </button>
                 <div class="composer-popover-anchor">
-                  <button class="composer-tool-button" type="button" title="命令" @click="toggleCommandDropdown">
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="m4 17 6-6-6-6"></path>
-                      <path d="M12 19h8"></path>
-                    </svg>
-                    <span>命令</span>
-                  </button>
-                  <div v-if="isCommandDropdownOpen" class="composer-popover command-popover menu-wide">
-                    <div v-if="hasPiAgentCommands" class="command-menu-label">PiAgent 命令</div>
-                    <button
-                      v-for="(command, index) in commandSuggestions.filter((item) => item.kind === 'piagent')"
-                      :key="command.id"
-                      class="command-menu-item"
-                      :class="{ active: commandSuggestions.indexOf(command) === highlightedCommandIndex }"
-                      type="button"
-                      @mouseenter="highlightedCommandIndex = commandSuggestions.indexOf(command)"
-                      @click="void selectCommandSuggestion(command)"
-                    >
-                      <span>{{ command.label }}</span>
-                      <em>{{ command.description }}</em>
-                    </button>
-                    <div v-if="hasPiAgentCommands && hasBuiltinCommandSuggestions" class="command-menu-divider"></div>
-                    <div v-if="hasBuiltinCommandSuggestions" class="command-menu-label">界面动作</div>
-                    <button
-                      v-for="command in commandSuggestions.filter((item) => item.kind === 'builtin')"
-                      :key="command.id"
-                      class="command-menu-item"
-                      :class="{ active: commandSuggestions.indexOf(command) === highlightedCommandIndex }"
-                      type="button"
-                      @mouseenter="highlightedCommandIndex = commandSuggestions.indexOf(command)"
-                      @click="void selectCommandSuggestion(command)"
-                    >
-                      <span>{{ command.label }}</span>
-                      <em>{{ command.description }}</em>
-                    </button>
-                    <div v-if="commandSuggestions.length === 0" class="composer-menu-empty">没有匹配的命令。</div>
-                  </div>
-                </div>
-                <div class="composer-popover-anchor">
-                  <button class="composer-model-chip" type="button" title="切换模型" @click="isModelDropdownOpen = !isModelDropdownOpen">
+                  <button class="composer-model-chip" type="button" title="切换模型" @click="toggleModelDropdown">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       <rect x="4" y="4" width="16" height="16" rx="2"></rect>
                       <rect x="9" y="9" width="6" height="6"></rect>
@@ -740,7 +725,7 @@
               </div>
               <div class="composer-right">
                 <div class="composer-popover-anchor">
-                  <button class="composer-tool-button" type="button" title="切换思考等级" @click="isThinkingDropdownOpen = !isThinkingDropdownOpen">
+                  <button class="composer-tool-button" type="button" title="切换思考等级" @click="toggleThinkingDropdown">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M9.5 2A5.5 5.5 0 0 0 4 7.5c0 1.7.78 3.21 2 4.21V14a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1v-2.29c1.22-1 2-2.51 2-4.21A5.5 5.5 0 0 0 9.5 2z"></path>
                       <path d="M7 18h5"></path>
@@ -763,7 +748,7 @@
                   </div>
                 </div>
                 <div class="composer-popover-anchor">
-                  <button class="composer-tool-button" type="button" title="工具预设" @click="isToolPresetOpen = !isToolPresetOpen">
+                  <button class="composer-tool-button" type="button" title="工具预设" @click="toggleToolPresetDropdown">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path>
                     </svg>
@@ -781,7 +766,7 @@
                       <span>{{ preset.label }}</span>
                       <em>{{ preset.description }}</em>
                     </button>
-                    <span v-if="currentToolPreset === 'custom'" class="tool-preset-desc">当前是自定义工具组合。</span>
+                    <span class="tool-preset-desc">{{ activeToolSummary }}</span>
                   </div>
                 </div>
                 <div class="composer-popover-anchor">
@@ -892,8 +877,6 @@
               <strong v-else-if="activeDialog === 'modelManager'">模型</strong>
               <strong v-else-if="activeDialog === 'skillManager'">Skill/插件</strong>
               <strong v-else-if="activeDialog === 'settings'">任务</strong>
-              <strong v-else-if="activeDialog === 'toolPreset'">工具预设</strong>
-              <strong v-else-if="activeDialog === 'commandList'">命令</strong>
               <strong v-else-if="activeDialog === 'fork'">从当前消息分叉</strong>
               <strong v-else>总结会话</strong>
               <code v-if="activeDialog === 'modelManager'">~/.pi/agent/models.json</code>
@@ -1135,33 +1118,32 @@
                   <div v-if="isLoadingSkills" class="manager-empty">正在加载 Skill...</div>
                   <div v-else-if="skillError" class="manager-empty error">{{ skillError }}</div>
                   <template v-else>
-                    <template v-for="group in skillGroups" :key="group.id">
-                      <span class="manager-group-label">{{ group.label }}</span>
-                      <button
-                        v-for="skill in group.skills"
-                        :key="skill.filePath"
-                        class="manager-list-item skill-list-item"
-                        :class="{ active: selectedSkillPath === skill.filePath, muted: skill.disableModelInvocation }"
-                        type="button"
-                        @click="selectedSkillPath = skill.filePath; skillAddMode = false; skillPluginMode = false"
-                      >
-                        <span class="skill-status-dot"></span>
-                        <strong>{{ skill.name }}</strong>
-                      </button>
-                    </template>
+                    <button
+                      v-for="skill in skills"
+                      :key="skill.filePath"
+                      class="manager-list-item skill-list-item"
+                      :class="{ active: selectedSkillPath === skill.filePath, muted: skill.disableModelInvocation }"
+                      type="button"
+                      @click="selectedSkillPath = skill.filePath; skillAddMode = false; skillPluginMode = false"
+                    >
+                      <span class="skill-status-dot"></span>
+                      <strong>{{ skill.name }}</strong>
+                    </button>
                     <div v-if="skills.length === 0" class="manager-empty">当前没有 Skill。</div>
                   </template>
                   <span class="manager-group-label">插件</span>
                   <button
+                    v-for="resource in extensionResources"
+                    :key="resource.path"
                     class="manager-list-item skill-list-item"
-                    :class="{ active: skillPluginMode }"
+                    :class="{ active: skillPluginMode && selectedExtensionPath === resource.path }"
                     type="button"
-                    @click="skillPluginMode = true; skillAddMode = false; selectedSkillPath = ''"
+                    @click="selectExtensionResource(resource)"
                   >
-                    <span class="skill-status-dot"></span>
-                    <strong>插件</strong>
-                    <span>加载 {{ enabledExtensionCount }} 个，共 {{ extensionResources.length }} 个</span>
+                    <span class="skill-status-dot" :class="{ muted: !resource.enabled }"></span>
+                    <strong>{{ resource.name }}</strong>
                   </button>
+                  <div v-if="extensionResources.length === 0" class="manager-empty">没有扫描到插件。</div>
                   <button
                     class="manager-list-item skill-add-item"
                     :class="{ active: skillAddMode }"
@@ -1173,45 +1155,133 @@
                 </aside>
                 <section class="manager-detail">
                   <template v-if="skillPluginMode">
-                    <div class="manager-title skill-detail-title">
-                      <span>
-                        <strong>插件</strong>
-                        <em>全局负责加载，项目负责当前项目是否生效</em>
-                      </span>
-                    </div>
                     <div v-if="extensionError" class="manager-empty error">{{ extensionError }}</div>
-                    <div v-if="extensionResources.length > 0" class="extension-list">
-                      <div v-for="resource in extensionResources" :key="resource.path" class="list-row extension-row">
+                    <div v-if="selectedExtension" class="extension-detail">
+                      <div class="manager-title skill-detail-title">
                         <span>
-                          <strong>{{ resource.name }}</strong>
-                          <em>{{ resourceScopeLabel(resource.scope) }} · {{ extensionStatusLabel(resource) }} · {{ shortPath(resource.path) }}</em>
-                          <small v-if="resource.description">{{ resource.description }}</small>
+                          <strong>{{ selectedExtension.name }}</strong>
+                          <em>{{ extensionLevelLabel(selectedExtension) }} · {{ selectedExtension.manifest?.format === 'openclaw' ? 'OpenClaw manifest' : selectedExtension.manifest?.format === 'plugin' ? 'plugin.json' : '无 manifest' }} · {{ shortPath(selectedExtension.path) }}</em>
                         </span>
                         <span class="extension-toggle-group">
                           <button
+                            v-if="extensionCanUseGlobalScope(selectedExtension)"
                             class="skill-toggle labeled"
-                            :class="{ active: extensionGlobalEnabled(resource) }"
+                            :class="{ active: extensionGlobalEnabled(selectedExtension) }"
                             type="button"
                             :disabled="isSavingExtensions"
-                            :title="extensionGlobalEnabled(resource) ? '关闭全局启用' : '打开全局启用'"
-                            @click="void toggleExtensionResource(resource, 'global')"
+                            :title="extensionGlobalEnabled(selectedExtension) ? '关闭全局启用' : '打开全局启用'"
+                            @click="void toggleExtensionResource(selectedExtension, 'global')"
                           >
                             <em>全局</em>
                             <span></span>
                           </button>
                           <button
                             class="skill-toggle labeled"
-                            :class="{ active: extensionProjectEnabled(resource) }"
+                            :class="{ active: extensionProjectEnabled(selectedExtension) }"
                             type="button"
                             :disabled="isSavingExtensions"
-                            :title="extensionProjectEnabled(resource) ? '关闭当前项目启用' : '打开当前项目启用'"
-                            @click="void toggleExtensionResource(resource, 'project')"
+                            :title="extensionProjectEnabled(selectedExtension) ? '关闭当前项目启用' : '打开当前项目启用'"
+                            @click="void toggleExtensionResource(selectedExtension, 'project')"
                           >
                             <em>项目</em>
                             <span></span>
                           </button>
                         </span>
                       </div>
+                      <div class="extension-summary">
+                        <p v-if="selectedExtension.description">{{ selectedExtension.description }}</p>
+                        <div class="list-row"><strong>配置位置</strong><span>{{ extensionConfigScopeFor(selectedExtension) === 'project' ? '.pi/settings.json' : '~/.pi/agent/settings.json' }} · plugins.entries.{{ selectedExtension.pluginId || selectedExtension.manifest?.id }}.config</span></div>
+                        <div v-if="selectedExtension.manifest?.skills?.length" class="list-row"><strong>附带 Skill</strong><span>{{ selectedExtension.manifest.skills.join('、') }}</span></div>
+                      </div>
+                      <div v-if="selectedExtension.manifest?.mcp?.servers" class="extension-mcp-list">
+                        <div class="extension-config-head compact">
+                          <span>
+                            <strong>MCP</strong>
+                            <em>随插件启用加载，停用时不启动、不注册工具</em>
+                          </span>
+                        </div>
+                        <div
+                          v-for="(server, serverName) in selectedExtension.manifest.mcp.servers"
+                          :key="serverName"
+                          class="extension-mcp-card"
+                        >
+                          <span>
+                            <strong>{{ serverName }}</strong>
+                            <em>{{ server.transport }}</em>
+                          </span>
+                          <code>{{ mcpServerSummary(server) }}</code>
+                          <small>{{ selectedExtension.enabled ? '保存并重载后生效' : '插件未启用，不会加载' }}</small>
+                        </div>
+                      </div>
+                      <div class="extension-config-head">
+                        <span>
+                          <strong>插件配置</strong>
+                          <em>{{ extensionConfigScopeFor(selectedExtension) === 'project' ? '当前项目生效值，保存时只写项目差异' : '全局生效值，保存时只写全局差异' }}</em>
+                        </span>
+                        <span v-if="extensionCanUseGlobalScope(selectedExtension)" class="skill-scope-tabs">
+                          <button type="button" :class="{ active: extensionConfigScope === 'project' }" @click="extensionConfigScope = 'project'">项目</button>
+                          <button type="button" :class="{ active: extensionConfigScope === 'global' }" @click="extensionConfigScope = 'global'">全局</button>
+                        </span>
+                        <button v-if="hiddenExtensionFieldCount > 0" class="manager-add compact-add extension-advanced-toggle" type="button" @click="extensionAdvancedOpen = !extensionAdvancedOpen">
+                          {{ extensionAdvancedOpen ? '收起高级配置' : '显示高级配置' }}
+                        </button>
+                      </div>
+                      <div v-if="selectedExtensionHasConfig" class="plugin-config-form">
+                        <label v-for="field in visibleExtensionFields" :key="field.path" class="plugin-config-field" :class="{ wide: field.type === 'object' || field.type === 'array' || field.type === 'json' }">
+                          <span>
+                            <strong>{{ field.label }}</strong>
+                            <em v-if="field.help">{{ field.help }}</em>
+                          </span>
+                          <input
+                            v-if="field.type === 'boolean'"
+                            type="checkbox"
+                            :checked="Boolean(field.value)"
+                            @change="updateExtensionConfigField(field, $event)"
+                          />
+                          <select
+                            v-else-if="field.type === 'enum'"
+                            :value="pluginConfigFieldTextValue(field)"
+                            @change="updateExtensionConfigField(field, $event)"
+                          >
+                            <option value="">默认</option>
+                            <option v-for="item in field.enumValues" :key="item" :value="item">{{ item }}</option>
+                          </select>
+                          <input
+                            v-else-if="field.type === 'number' || field.type === 'integer'"
+                            type="number"
+                            :value="pluginConfigFieldTextValue(field)"
+                            @input="updateExtensionConfigField(field, $event)"
+                          />
+                          <span v-else-if="field.sensitive" class="secret-input">
+                            <input
+                              :type="visibleSecretFields[field.path] ? 'text' : 'password'"
+                              :value="pluginConfigFieldTextValue(field)"
+                              :placeholder="field.placeholder"
+                              @input="updateExtensionConfigField(field, $event)"
+                            />
+                            <button type="button" :title="visibleSecretFields[field.path] ? '隐藏' : '显示'" @click="toggleSecretField(field.path)">
+                              <svg viewBox="0 0 24 24" aria-hidden="true">
+                                <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"></path>
+                                <circle cx="12" cy="12" r="3"></circle>
+                              </svg>
+                            </button>
+                          </span>
+                          <textarea
+                            v-else-if="field.type === 'object' || field.type === 'array' || field.type === 'json'"
+                            rows="5"
+                            :value="pluginConfigFieldTextValue(field)"
+                            @input="updateExtensionConfigField(field, $event)"
+                          ></textarea>
+                          <input
+                            v-else
+                            type="text"
+                            :value="pluginConfigFieldTextValue(field)"
+                            :placeholder="field.placeholder"
+                            @input="updateExtensionConfigField(field, $event)"
+                          />
+                        </label>
+                      </div>
+                      <div v-else class="manager-empty detail">这个插件没有声明可配置项。</div>
                     </div>
                     <div v-else class="manager-empty detail">没有扫描到插件。</div>
                   </template>
@@ -1255,6 +1325,61 @@
                       </div>
                     </div>
                     <div v-else-if="!skillSearchError" class="manager-empty detail">搜索并安装 Skill。安装动作会调用 skills 工具，不会写进 PiAgentUI 自己的依赖。</div>
+                    <div class="resource-import-panel">
+                      <div class="extension-config-head">
+                        <span>
+                          <strong>本地导入</strong>
+                          <em>OpenClaw 来源会迁移到 PiAgentUI 目录规则，不会运行时扫描原路径。</em>
+                        </span>
+                      </div>
+                      <div class="resource-import-controls">
+                        <span class="skill-scope-tabs">
+                          <button type="button" :class="{ active: resourceImportKind === 'skill' }" @click="setResourceImportKind('skill')">Skill</button>
+                          <button type="button" :class="{ active: resourceImportKind === 'plugin' }" @click="setResourceImportKind('plugin')">插件</button>
+                        </span>
+                        <span class="skill-scope-tabs">
+                          <button type="button" :class="{ active: resourceImportScope === 'project' }" @click="setResourceImportScope('project')">项目</button>
+                          <button type="button" :class="{ active: resourceImportScope === 'global' }" @click="setResourceImportScope('global')">全局</button>
+                        </span>
+                      </div>
+                      <div class="skill-search-row resource-import-row">
+                        <input
+                          v-model="resourceImportPath"
+                          type="text"
+                          :placeholder="resourceImportKind === 'plugin' ? '插件目录、plugin.json 所在目录，或单个 .ts/.js 文件' : 'SKILL.md 文件或包含 SKILL.md 的目录'"
+                          @input="resourceImportPreview = null; resourceImportError = ''"
+                          @keydown.enter="previewResourceImport"
+                        />
+                        <button type="button" :disabled="isPreviewingResourceImport || !resourceImportPath.trim()" @click="void previewResourceImport()">
+                          {{ isPreviewingResourceImport ? '预检中' : '预检' }}
+                        </button>
+                      </div>
+                      <div v-if="resourceImportError" class="manager-empty error">{{ resourceImportError }}</div>
+                      <div v-if="resourceImportPreview" class="resource-import-preview">
+                        <div class="list-row"><strong>名称</strong><span>{{ resourceImportPreview.name }}</span></div>
+                        <div class="list-row"><strong>来源</strong><span>{{ resourceImportPreview.manifestFormat === 'openclaw' ? 'OpenClaw manifest' : resourceImportPreview.kind === 'plugin' ? 'plugin.json' : 'SKILL.md' }}</span></div>
+                        <div class="list-row"><strong>目标</strong><span>{{ resourceImportPreview.targetLabel }}</span></div>
+                        <div v-if="resourceImportPreview.skills.length" class="list-row"><strong>附带 Skill</strong><span>{{ resourceImportPreview.skills.join('、') }}</span></div>
+                        <div class="resource-import-actions">
+                          <span>
+                            <small v-for="action in resourceImportPreview.actions" :key="action">{{ action }}</small>
+                          </span>
+                          <label v-if="resourceImportPreview.exists" class="check-line compact-check">
+                            <input v-model="resourceImportOverwrite" type="checkbox" />
+                            <span>覆盖已存在目标</span>
+                          </label>
+                          <button
+                            class="primary"
+                            type="button"
+                            :disabled="isApplyingResourceImport || (resourceImportPreview.exists && !resourceImportOverwrite)"
+                            @click="void applyResourceImport()"
+                          >
+                            {{ isApplyingResourceImport ? '导入中' : '确认导入' }}
+                          </button>
+                        </div>
+                        <p v-for="warning in resourceImportPreview.warnings" :key="warning" class="settings-note">{{ warning }}</p>
+                      </div>
+                    </div>
                   </template>
                   <template v-else-if="selectedSkill">
                     <div class="manager-title skill-detail-title">
@@ -1266,8 +1391,8 @@
                         class="skill-toggle"
                         :class="{ active: !selectedSkill.disableModelInvocation }"
                         type="button"
-                        :disabled="skillTogglePath === selectedSkill.filePath"
-                        :title="selectedSkill.disableModelInvocation ? '允许模型自动看到该 Skill' : '从模型提示词隐藏该 Skill'"
+                        :disabled="skillTogglePath === selectedSkill.filePath || !skillCanToggleModelInvocation(selectedSkill)"
+                        :title="skillToggleTitle(selectedSkill)"
                         @click="void toggleSkillModelInvocation(selectedSkill)"
                       >
                         <span></span>
@@ -1277,10 +1402,6 @@
                     <div class="skill-detail-block">
                       <small>路径</small>
                       <code>{{ shortPath(selectedSkill.filePath) }}</code>
-                    </div>
-                    <div class="skill-detail-block">
-                      <small>名称</small>
-                      <span>{{ selectedSkill.name }}</span>
                     </div>
                     <div class="skill-detail-block">
                       <small>描述</small>
@@ -1482,7 +1603,7 @@
                             </div>
                             <div class="task-note-meta">
                               <span class="task-note-info">
-                                <em>{{ taskScheduleLabel(task) }}</em>
+                                <em>{{ taskTimelineLabel(task) }}</em>
                                 <span class="task-note-badges">
                                   <small v-for="label in taskBadgeLabels(task)" :key="label" :class="taskBadgeClass(label)">{{ label }}</small>
                                 </span>
@@ -1597,40 +1718,6 @@
                 </section>
               </div>
             </template>
-            <template v-else-if="activeDialog === 'toolPreset'">
-              <div class="manager-layout compact">
-                <aside class="manager-list">
-                  <button class="manager-list-item active" type="button"><strong>默认</strong><span>按项目权限</span></button>
-                  <button class="manager-list-item" type="button"><strong>只读</strong><span>禁止写入</span></button>
-                  <button class="manager-list-item" type="button"><strong>编辑</strong><span>允许改文件</span></button>
-                </aside>
-                <section class="manager-detail">
-                  <div class="list-row"><strong>启动权限</strong><span>当前 RPC 以 --approve 启动，PiAgent 会按项目规则和自身安全策略执行工具。</span></div>
-                  <div class="list-row"><strong>上下文文件</strong><span>当前会加载全局和项目/父目录的 AGENTS.md、CLAUDE.md；不需要项目规则时不创建这些文件即可。</span></div>
-                  <div class="list-row"><strong>项目规则</strong><span>{{ activeProject.path }}\\.pi 决定项目级 skill、prompt、extension；AGENTS.md/CLAUDE.md 提供项目上下文规则。</span></div>
-                  <div class="list-row"><strong>说明</strong><span>PiAgent RPC 当前没有暴露完整工具预设写入接口，这里只展示真实运行策略，不做假开关。</span></div>
-                </section>
-              </div>
-            </template>
-            <template v-else-if="activeDialog === 'commandList'">
-              <div v-if="commands.length > 0" class="command-list">
-                <button
-                  v-for="command in commands"
-                  :key="(command.source || 'command') + '-' + command.name"
-                  class="command-list-item"
-                  type="button"
-                  @click="insertCommand(command)"
-                >
-                  <strong>/{{ command.name }}</strong>
-                  <span>{{ command.description || '无说明' }}</span>
-                  <em>{{ command.source || 'command' }}</em>
-                </button>
-              </div>
-              <div v-else class="dialog-empty">
-                <strong>没有可用命令</strong>
-                <span>当前项目还没有启用扩展命令、Prompt 模板或 Skill 命令。</span>
-              </div>
-            </template>
             <template v-else-if="activeDialog === 'fork'">
               <div v-if="forkMessages.length > 0" class="fork-list">
                 <button
@@ -1651,7 +1738,7 @@
             </template>
             <p v-else-if="activeDialog === 'compact'">总结对应 compact，可以减少长会话上下文占用。</p>
             <p v-else>新会话对应 new_session，会继承当前项目配置。</p>
-            <template v-if="activeDialog !== 'modelManager' && activeDialog !== 'skillManager' && activeDialog !== 'settings' && activeDialog !== 'commandList'">
+            <template v-if="activeDialog !== 'modelManager' && activeDialog !== 'skillManager' && activeDialog !== 'settings'">
               <div class="list-row"><strong>项目</strong><span>{{ activeProject.name }}</span></div>
               <div class="list-row"><strong>路径</strong><span>{{ activeProject.path }}</span></div>
             </template>
@@ -1675,9 +1762,6 @@
               >
                 {{ isSavingExtensions ? '保存中' : '保存并重载' }}
               </button>
-            </template>
-            <template v-else-if="activeDialog === 'commandList'">
-              <button type="button" @click="closeDialog">关闭</button>
             </template>
             <template v-else>
               <button type="button" @click="closeDialog">取消</button>

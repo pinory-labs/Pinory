@@ -5,8 +5,6 @@ export type DialogKey =
   | "modelManager"
   | "skillManager"
   | "settings"
-  | "toolPreset"
-  | "commandList"
   | null;
 
 export type TopPanelKey = "branches" | "system";
@@ -43,9 +41,65 @@ export type ResourceItem = {
   type: "skill" | "prompt" | "extension";
   path: string;
   enabled: boolean;
+  extensionLevel?: "system" | "global" | "project";
+  canEnableGlobally?: boolean;
+  canEnableForProject?: boolean;
+  canUninstall?: boolean;
+  systemPlugin?: boolean;
   globalEnabled?: boolean;
   projectEnabled?: boolean;
   description?: string;
+  pluginId?: string;
+  manifest?: PluginManifest;
+  config?: PluginConfigState;
+};
+
+export type PluginManifest = {
+  id: string;
+  name?: string;
+  description?: string;
+  version?: string;
+  format: "plugin" | "openclaw" | "none";
+  manifestPath?: string;
+  skills: string[];
+  mcp?: PluginMcpManifest;
+  configSchema?: unknown;
+  uiHints: Record<string, PluginConfigUiHint>;
+};
+
+export type PluginMcpManifest = {
+  servers: Record<string, McpServerConfig>;
+};
+
+export type McpServerTransport = "stdio" | "sse" | "streamable-http";
+
+export type McpServerConfig = {
+  transport: McpServerTransport;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  cwd?: string;
+  url?: string;
+  headers?: Record<string, string>;
+  connectionTimeoutMs?: number;
+};
+
+export type PluginConfigUiHint = {
+  label?: string;
+  help?: string;
+  placeholder?: string;
+  sensitive?: boolean;
+  advanced?: boolean;
+};
+
+export type PluginConfigState = {
+  system: Record<string, unknown>;
+  global: Record<string, unknown>;
+  project: Record<string, unknown>;
+  globalEffective: Record<string, unknown>;
+  effective: Record<string, unknown>;
+  globalSettingsPath: string;
+  projectSettingsPath: string;
 };
 
 export type SkillItem = {
@@ -58,6 +112,28 @@ export type SkillItem = {
     source?: string;
     scope?: "builtin" | "user" | "project" | "temporary";
   };
+};
+
+export type ResourceImportKind = "plugin" | "skill";
+
+export type ResourceImportScope = "global" | "project";
+
+export type ResourceImportPreview = {
+  kind: ResourceImportKind;
+  scope: ResourceImportScope;
+  sourcePath: string;
+  sourceType: "directory" | "file";
+  name: string;
+  id: string;
+  manifestFormat: "plugin" | "openclaw" | "none";
+  targetPath: string;
+  detailPath: string;
+  targetLabel: string;
+  exists: boolean;
+  openClawMigration: boolean;
+  actions: string[];
+  warnings: string[];
+  skills: string[];
 };
 
 export type ToolEntry = {
@@ -111,6 +187,8 @@ export type TaskItem = {
   id: string;
   title: string;
   kind: TaskKind;
+  createdAt: string;
+  completedAt: string;
   builtIn: boolean;
   enabled: boolean;
   intervalMs: number | null;
@@ -305,7 +383,9 @@ export type AgentHealth = {
 
 export type ChatMessage = {
   id: string;
+  entryId?: string;
   role: "user" | "assistant" | "tool" | "system";
+  content?: ChatMessageContent;
   text: string;
   blocks?: ChatMessageBlock[];
   time?: string;
@@ -322,10 +402,36 @@ export type ChatMessage = {
   error?: string;
 };
 
+export type ChatMessageContent = string | ChatMessageContentBlock[];
+
+export type ChatMessageContentBlock =
+  | ChatTextContent
+  | ChatImageContent
+  | ChatThinkingContent
+  | ChatToolCallContent;
+
+export type ChatTextContent = { type: "text"; text: string };
+
+export type ChatImageContent = {
+  type: "image";
+  source?: {
+    type: "base64" | "url";
+    media_type?: string;
+    data?: string;
+    url?: string;
+  };
+  data?: string;
+  mimeType?: string;
+};
+
+export type ChatThinkingContent = { type: "thinking"; thinking: string };
+
+export type ChatToolCallContent = { type: "toolCall"; toolCallId: string; toolName: string; input: Record<string, unknown> };
+
 export type ChatMessageBlock =
-  | { type: "text"; text: string }
-  | { type: "thinking"; text: string }
-  | { type: "toolCall"; toolCallId: string; toolName: string; input: Record<string, unknown> };
+  | ChatTextContent
+  | ChatThinkingContent
+  | ChatToolCallContent;
 
 export type ChatMessageUsage = {
   input: number;
@@ -343,12 +449,6 @@ export type MessagePage = {
   offset: number;
   limit: number;
   hasMoreBefore: boolean;
-};
-
-export type SlashCommand = {
-  name: string;
-  description?: string;
-  source?: string;
 };
 
 export type ForkMessage = {

@@ -1,7 +1,7 @@
 import { computed, defineComponent, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import MarkdownIt from "markdown-it";
 import { thinkingLevels } from "./app/constants";
-import type { AgentHealth, AgentState, Attachment, BootstrapData, ChatMessage, ChatMessageBlock, ChatMessageUsage, ConfigSummary, DialogKey, FilePreview, ForkMessage, MessagePage, Model, ModelConfigModel, ModelConfigProvider, ModelsConfigResponse, Project, ProjectFile, PromptFile, ResourceItem, Session, SessionStats, SessionTreeEntry, SessionTreeNode, SkillItem, SlashCommand, TaskDelivery, TaskDraft, TaskItem, TaskRun, TaskScheduleKind, TasksConfig, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./app/types";
+import type { AgentHealth, AgentState, Attachment, BootstrapData, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ConfigSummary, DialogKey, FilePreview, ForkMessage, McpServerConfig, MessagePage, Model, ModelConfigModel, ModelConfigProvider, ModelsConfigResponse, Project, ProjectFile, PromptFile, ResourceImportKind, ResourceImportPreview, ResourceImportScope, ResourceItem, Session, SessionStats, SessionTreeEntry, SessionTreeNode, SkillItem, TaskDelivery, TaskDraft, TaskItem, TaskRun, TaskScheduleKind, TasksConfig, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./app/types";
 
 type BranchTreeRow = {
   id: string;
@@ -14,14 +14,13 @@ type BranchTreeRow = {
   isOnPath: boolean;
 };
 
-type ToolPresetId = "none" | "default" | "full" | "custom";
+type ToolPresetId = "none" | "default" | "full";
 type SendThinkingLevelId = "auto" | ThinkingLevelId;
 type SendThinkingLevelOption = {
   id: SendThinkingLevelId;
   label: string;
   description: string;
 };
-type BuiltinCommandId = "slash" | "referencePreview" | "skills" | "systemPrompt" | "exportHtml" | "compact";
 type AgentPhase =
   | { kind: "waiting_model" }
   | { kind: "running_tools"; tools: Array<{ id: string; name: string }> }
@@ -42,12 +41,8 @@ type StreamingState = {
 type StreamAction =
   | { type: "start" }
   | { type: "update"; message: ChatMessage }
-  | { type: "finish_message" }
   | { type: "end" }
   | { type: "reset" };
-type CommandSuggestion =
-  | { kind: "piagent"; id: string; label: string; description: string; command: SlashCommand }
-  | { kind: "builtin"; id: BuiltinCommandId; label: string; description: string };
 type PlanTaskId = "heartbeat" | "dream";
 type UserTaskPanelId = "custom" | "open" | "completed" | "recurring";
 type PlanPanelId = PlanTaskId | UserTaskPanelId;
@@ -55,6 +50,22 @@ type TaskDraftMode = TaskDraft["mode"];
 type ExtensionDraft = {
   globalEnabled: boolean;
   projectEnabled: boolean;
+  globalConfig: Record<string, unknown>;
+  projectConfig: Record<string, unknown>;
+};
+type PluginConfigScope = "global" | "project";
+type PluginSchemaField = {
+  path: string;
+  key: string;
+  label: string;
+  help: string;
+  placeholder: string;
+  sensitive: boolean;
+  advanced: boolean;
+  type: "string" | "number" | "integer" | "boolean" | "enum" | "object" | "array" | "json";
+  enumValues: string[];
+  value: unknown;
+  defaultValue: unknown;
 };
 type PlanForm = {
   tickIntervalMs: number;
@@ -88,21 +99,40 @@ const markdown = new MarkdownIt({
   breaks: true
 });
 
-const serverOrigin =
-  window.location.port === "30142"
-    ? `${window.location.protocol}//${window.location.hostname}:30143`
-    : window.location.origin;
 const messagePageSize = 200;
 
 function apiUrl(path: string): string {
-  return `${serverOrigin}${path}`;
+  return path;
 }
 
-const toolPresetOptions: Array<{ id: Exclude<ToolPresetId, "custom">; label: string; description: string; tools: string[] }> = [
+function eventStreamUrl(sessionId: string): string {
+  const path = `/api/agent/${encodeURIComponent(sessionId)}/events`;
+  const { hostname, port, protocol } = window.location;
+  if ((hostname === "127.0.0.1" || hostname === "localhost") && port && port !== "30143") {
+    return `${protocol}//127.0.0.1:30143${path}`;
+  }
+  return apiUrl(path);
+}
+
+async function sendAgentCommand<T = unknown>(sessionId: string, command: Record<string, unknown>): Promise<T> {
+  const response = await fetch(apiUrl(`/api/agent/${encodeURIComponent(sessionId)}`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(command)
+  });
+  const body = (await response.json().catch(() => ({}))) as { success?: boolean; data?: T; error?: string };
+  if (!response.ok || body.error) {
+    throw new Error(body.error ?? `HTTP ${response.status}`);
+  }
+  return body.data as T;
+}
+
+const toolPresetOptions: Array<{ id: ToolPresetId; label: string; description: string; tools: string[] }> = [
   { id: "none", label: "关闭", description: "不启用工具，纯聊天", tools: [] },
-  { id: "default", label: "低", description: "read · bash · edit · write", tools: ["read", "bash", "edit", "write"] },
-  { id: "full", label: "高", description: "read · bash · edit · write · grep · find · ls", tools: ["bash", "read", "edit", "write", "grep", "find", "ls"] }
+  { id: "default", label: "默认", description: "read、bash、edit、write", tools: ["read", "bash", "edit", "write"] },
+  { id: "full", label: "完整", description: "read、bash、edit、write、grep、find、ls", tools: ["bash", "read", "edit", "write", "grep", "find", "ls"] }
 ];
+const builtInToolNames = new Set(toolPresetOptions.flatMap((preset) => preset.tools));
 
 const thinkingLevelDescriptions: Record<string, string> = {
   off: "关闭",
@@ -122,15 +152,6 @@ const taskSchedulePresetOptions = [
   { id: "monthly", label: "每月1号", cron: "0 9 1 * *" }
 ] as const;
 
-const builtinCommands: Array<{ id: BuiltinCommandId; label: string; description: string }> = [
-  { id: "slash", label: "插入 /", description: "输入 PiAgent slash 命令" },
-  { id: "referencePreview", label: "引用当前文件", description: "把右侧预览文件加入输入框" },
-  { id: "skills", label: "Skill", description: "打开 Skill 管理" },
-  { id: "systemPrompt", label: "提示词", description: "查看当前提示词" },
-  { id: "exportHtml", label: "导出", description: "导出当前会话 HTML" },
-  { id: "compact", label: "总结", description: "压缩当前上下文" }
-];
-
 type SettingsPanelId = "runtime" | "model" | "resources" | "about";
 
 export default defineComponent({
@@ -142,7 +163,6 @@ export default defineComponent({
     const messages = ref<ChatMessage[]>([]);
     const pendingMessages = ref<ChatMessage[]>([]);
     const models = ref<Model[]>([]);
-    const commands = ref<SlashCommand[]>([]);
     const attachments = ref<Attachment[]>([]);
     const forkMessages = ref<ForkMessage[]>([]);
     const resources = ref<ResourceItem[]>([]);
@@ -159,11 +179,23 @@ export default defineComponent({
     const isSearchingSkills = ref(false);
     const skillSearchError = ref("");
     const installingSkillPackage = ref("");
+    const resourceImportKind = ref<ResourceImportKind>("skill");
+    const resourceImportScope = ref<ResourceImportScope>("project");
+    const resourceImportPath = ref("");
+    const resourceImportPreview = ref<ResourceImportPreview | null>(null);
+    const resourceImportOverwrite = ref(false);
+    const resourceImportError = ref("");
+    const isPreviewingResourceImport = ref(false);
+    const isApplyingResourceImport = ref(false);
     const extensionTogglePath = ref("");
     const extensionError = ref("");
     const extensionDrafts = ref<Record<string, ExtensionDraft>>({});
     const isSavingExtensions = ref(false);
     const extensionSaveStatus = ref("");
+    const selectedExtensionPath = ref("");
+    const extensionConfigScope = ref<PluginConfigScope>("project");
+    const extensionAdvancedOpen = ref(false);
+    const visibleSecretFields = ref<Record<string, boolean>>({});
     const promptFiles = ref<PromptFile[]>([]);
     const configSummary = ref<ConfigSummary | null>(null);
     const tasksConfig = ref<TasksConfig | null>(null);
@@ -230,6 +262,8 @@ export default defineComponent({
     const isExplorerOpen = ref(true);
     const isRefreshingAll = ref(false);
     const isRefreshingFiles = ref(false);
+    const refreshAllDone = ref(false);
+    const refreshFilesDone = ref(false);
     const isSidebarVisible = ref(true);
     const isRightPanelVisible = ref(false);
     const sidebarWidth = ref(readStoredNumber("piagentui.sidebarWidth", 260));
@@ -240,23 +274,11 @@ export default defineComponent({
     const isModelDropdownOpen = ref(false);
     const isThinkingDropdownOpen = ref(false);
     const isToolPresetOpen = ref(false);
-    const isCommandDropdownOpen = ref(false);
-    const commandQuery = ref("");
-    const highlightedCommandIndex = ref(0);
+    const selectedToolPreset = ref<ToolPresetId>("default");
     const isStreaming = ref(false);
     const shouldHoldStreamScroll = ref(false);
     const streamState = ref<StreamingState>({ isStreaming: false, streamingMessage: null });
-    const streamingMessage = computed(() => streamState.value.streamingMessage);
-    const streamTextVisible = ref(false);
-    const streamThinkingVisible = ref(false);
-    const streamTextElement = ref<HTMLElement | null>(null);
-    const streamThinkingElement = ref<HTMLElement | null>(null);
-    const streamApproxChars = ref(0);
-    const streamSpacerHeight = ref(240);
-    const streamAccumulator = ref<ChatMessage | null>(null);
-    const streamTargetMessage = ref<ChatMessage | null>(null);
-    const shouldRefreshAfterStream = ref(false);
-    const postAgentRefreshTimer = ref<number | null>(null);
+    const streamSpacerHeight = ref(0);
     const streamStartedAt = ref<number | null>(null);
     const streamStatsUpdatedAt = ref(Date.now());
     const streamStatsTimer = ref<number | null>(null);
@@ -274,6 +296,9 @@ export default defineComponent({
     const previewMode = ref<"source" | "preview">("source");
     const previewWrapLines = ref(true);
     const expandedToolMessageId = ref<string | null>(null);
+    const copiedMessageId = ref("");
+    const copyFeedbackTimer = ref<number | null>(null);
+    const refreshFeedbackTimer = ref<number | null>(null);
     const eventSource = ref<EventSource | null>(null);
     const refreshTimer = ref<number | null>(null);
     const messageList = ref<HTMLElement | null>(null);
@@ -294,9 +319,6 @@ export default defineComponent({
     const lastDraftCompositionEndAt = ref(0);
     const notice = ref("正在连接 PiAgent...");
     const agentHealth = ref<AgentHealth | null>(null);
-    let directStreamText = "";
-    let directStreamThinking = "";
-    let directStreamApproxChars = 0;
     const fallbackProject: Project = { id: "", name: "未选择项目", path: "", summary: "" };
     const fallbackSession: Session = { id: "", projectId: "", title: "新会话", time: "", branch: "主线", depth: 0 };
     const fallbackModel: Model = { id: "", label: "未配置模型", provider: "", modelId: "", api: "", note: "", reasoning: false, thinkingLevelMap: {} };
@@ -318,16 +340,22 @@ export default defineComponent({
     const activeProjectFiles = computed(() => visibleProjectFiles(projectFiles.value, expandedProjectFilePaths.value));
     const skillResources = computed(() => resources.value.filter((resource) => resource.type === "skill"));
     const selectedSkill = computed(() => skills.value.find((skill) => skill.filePath === selectedSkillPath.value) ?? skills.value[0] ?? null);
-    const skillGroups = computed(() => [
-      { id: "project", label: "项目", skills: skills.value.filter((skill) => skillSourceLabel(skill) === "项目") },
-      { id: "global", label: "全局", skills: skills.value.filter((skill) => skillSourceLabel(skill) === "全局") },
-      { id: "builtin", label: "内置", skills: skills.value.filter((skill) => skillSourceLabel(skill) === "内置") },
-      { id: "path", label: "路径", skills: skills.value.filter((skill) => skillSourceLabel(skill) === "路径") }
-    ].filter((group) => group.skills.length > 0));
     const promptResources = computed(() => resources.value.filter((resource) => resource.type === "prompt"));
     const extensionResources = computed(() => resources.value.filter((resource) => resource.type === "extension"));
     const enabledExtensionCount = computed(() => extensionResources.value.filter((resource) => resource.enabled).length);
     const hasExtensionDraftChanges = computed(() => extensionResources.value.some((resource) => extensionDraftChanged(resource)));
+    const selectedExtension = computed(() => extensionResources.value.find((resource) => resource.path === selectedExtensionPath.value) ?? extensionResources.value[0] ?? null);
+    const selectedExtensionDraft = computed(() => selectedExtension.value ? extensionDraft(selectedExtension.value) : null);
+    const selectedExtensionConfig = computed(() => {
+      const draft = selectedExtensionDraft.value;
+      const resource = selectedExtension.value;
+      if (!draft || !resource) return {};
+      return extensionConfigScopeFor(resource) === "global" ? draft.globalConfig : draft.projectConfig;
+    });
+    const selectedExtensionFields = computed(() => selectedExtension.value ? pluginSchemaFields(selectedExtension.value, selectedExtensionConfig.value) : []);
+    const visibleExtensionFields = computed(() => selectedExtensionFields.value.filter((field) => extensionAdvancedOpen.value || !field.advanced));
+    const hiddenExtensionFieldCount = computed(() => selectedExtensionFields.value.filter((field) => field.advanced).length);
+    const selectedExtensionHasConfig = computed(() => selectedExtensionFields.value.length > 0);
     const settingsResourceCount = computed(() => resources.value.length);
     const existingPromptFiles = computed(() => promptFiles.value.filter((file) => file.exists));
     const heartbeatTask = computed(() => tasksConfig.value?.tasks.find((task) => task.id === "heartbeat") ?? null);
@@ -407,6 +435,53 @@ export default defineComponent({
         ...pendingMessages.value.filter((pending) => !hasMatchingRealMessage(pending))
       ];
     });
+    const currentSessionStats = computed<SessionStats>(() => {
+      const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+      let cost = 0;
+      let assistantMessages = 0;
+      let toolCalls = 0;
+      let toolResults = 0;
+      for (const message of messages.value) {
+        if (message.role === "assistant") {
+          assistantMessages += 1;
+          for (const block of assistantOrderedBlocks(message)) {
+            if (block.type === "toolCall") toolCalls += 1;
+          }
+          const usage = message.usage;
+          if (usage) {
+            tokens.input += usage.input ?? 0;
+            tokens.output += usage.output ?? 0;
+            tokens.cacheRead += usage.cacheRead ?? 0;
+            tokens.cacheWrite += usage.cacheWrite ?? 0;
+            cost += usage.cost?.total ?? 0;
+          }
+        } else if (message.role === "tool") {
+          toolResults += 1;
+        }
+      }
+      tokens.total = tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite;
+      return {
+        sessionFile: agentState.value?.sessionFile,
+        sessionId: activeSessionId.value,
+        totalMessages: messageWindowTotal.value || messages.value.length,
+        userMessages: messages.value.filter((message) => message.role === "user").length,
+        assistantMessages,
+        toolCalls,
+        toolResults,
+        tokens,
+        cost,
+        contextUsage: agentState.value?.contextUsage
+          ? {
+              percentage: agentState.value.contextUsage.percentage ?? agentState.value.contextUsage.percent,
+              usedTokens: agentState.value.contextUsage.tokens ?? undefined,
+              maxTokens: agentState.value.contextUsage.contextWindow
+            }
+          : undefined
+      };
+    });
+    const currentSessionContextPercent = computed(() =>
+      currentSessionStats.value.contextUsage?.percentage ?? agentState.value?.contextUsage?.percentage ?? agentState.value?.contextUsage?.percent
+    );
     const hasEarlierMessages = computed(() => messageWindowOffset.value > 0);
     const messageWindowSummary = computed(() => (
       messageWindowTotal.value > messages.value.length
@@ -414,15 +489,14 @@ export default defineComponent({
         : ""
     ));
     const visibleStreamingMessage = computed(() => {
-      const message = streamingMessage.value;
+      const message = streamState.value.streamingMessage;
       if (!message) return null;
-      if (streamTextVisible.value || streamThinkingVisible.value) return message;
       return shouldShowMessage(message, collectToolCallIds(messages.value)) ? message : null;
     });
     const streamingTokenStats = computed(() => {
-      const message = streamTargetMessage.value ?? streamingMessage.value;
+      const message = visibleStreamingMessage.value;
       if (!message) return { estimatedTokens: 0, tokensPerSecond: null as number | null };
-      const estimatedTokens = Math.round(streamApproxChars.value / 4);
+      const estimatedTokens = Math.round(messageApproxChars(message) / 4);
       const startedAt = streamStartedAt.value ?? streamStatsUpdatedAt.value;
       const elapsedSeconds = Math.max(0, (streamStatsUpdatedAt.value - startedAt) / 1000);
       const tokensPerSecond = estimatedTokens > 0 && elapsedSeconds > 0.5 ? estimatedTokens / elapsedSeconds : null;
@@ -451,41 +525,25 @@ export default defineComponent({
     const selectedFetchedModelCount = computed(() =>
       fetchedProviderModelIds.value.filter((modelId) => selectedFetchedModelIds.value[modelId]).length
     );
-    const currentToolPreset = computed<ToolPresetId>(() => {
-      const activeNames = tools.value.filter((tool) => tool.active).map((tool) => tool.name).sort().join(",");
-      for (const preset of toolPresetOptions) {
-        if ([...preset.tools].sort().join(",") === activeNames) return preset.id;
-      }
-      return activeNames ? "custom" : "none";
-    });
+    const currentToolPreset = computed<ToolPresetId>(() => selectedToolPreset.value);
     const currentToolPresetLabel = computed(() => {
-      if (currentToolPreset.value === "custom") return "自定义";
-      return toolPresetOptions.find((preset) => preset.id === currentToolPreset.value)?.label ?? "低";
+      return toolPresetOptions.find((preset) => preset.id === currentToolPreset.value)?.label ?? "默认";
     });
-    const commandSuggestions = computed<CommandSuggestion[]>(() => {
-      const query = commandQuery.value.trim().replace(/^\/+/, "").toLowerCase();
-      const piagentCommands = commands.value.map((command) => ({
-        kind: "piagent" as const,
-        id: `${command.source || "command"}:${command.name}`,
-        label: `/${command.name}`,
-        description: command.description || command.source || "PiAgent 命令",
-        command
-      }));
-      const uiCommands = builtinCommands.map((command) => ({
-        kind: "builtin" as const,
-        id: command.id,
-        label: command.label,
-        description: command.description
-      }));
-      const allSuggestions: CommandSuggestion[] = [...piagentCommands, ...uiCommands];
-      if (!query) return allSuggestions;
-      return allSuggestions.filter((item) => {
-        const text = `${item.label} ${item.description}`.toLowerCase();
-        return text.includes(query);
-      });
+    const activeToolSummary = computed(() => {
+      const presetTools = toolPresetOptions.find((preset) => preset.id === selectedToolPreset.value)?.tools ?? [];
+      if (isBlankSession.value) {
+        return presetTools.length === 0 ? "新会话将不启用工具。" : `新会话将启用：${presetTools.join("、")}`;
+      }
+      const activeNames = tools.value.length > 0
+        ? tools.value.filter((tool) => tool.active).map((tool) => tool.name)
+        : presetTools;
+      if (activeNames.length === 0) return "当前没有启用工具。";
+      return `当前启用：${activeNames.join("、")}`;
     });
-    const hasPiAgentCommands = computed(() => commandSuggestions.value.some((command) => command.kind === "piagent"));
-    const hasBuiltinCommandSuggestions = computed(() => commandSuggestions.value.some((command) => command.kind === "builtin"));
+    function activeToolNamesForNewSession() {
+      const presetTools = toolPresetOptions.find((preset) => preset.id === selectedToolPreset.value)?.tools;
+      return presetTools ? [...presetTools] : [];
+    }
     const previewDataUrl = computed(() => {
       const preview = previewResource.value;
       if (!preview?.contentBase64) return "";
@@ -527,10 +585,10 @@ export default defineComponent({
     const rightPanelToggleTitle = computed(() => (isRightPanelVisible.value ? "隐藏右侧栏" : "显示右侧栏"));
     const themeToggleTitle = computed(() => (isDarkMode.value ? "切换浅色模式" : "切换深色模式"));
     const topbarStats = computed(() => [
-      { label: "消息", value: formatStat(sessionStats.value?.totalMessages ?? agentState.value?.messageCount ?? 0) },
-      { label: "输入", value: formatStat(sessionStats.value?.tokens.input ?? 0) },
-      { label: "输出", value: formatStat(sessionStats.value?.tokens.output ?? 0) },
-      { label: "上下文", value: formatContextPercent(sessionStats.value?.contextUsage?.percentage) }
+      { label: "消息", value: formatStat(currentSessionStats.value.totalMessages) },
+      { label: "输入", value: formatStat(currentSessionStats.value.tokens.input) },
+      { label: "输出", value: formatStat(currentSessionStats.value.tokens.output) },
+      { label: "上下文", value: formatContextPercent(currentSessionContextPercent.value) }
     ]);
     const modelSetupHint = computed(() => {
       if (models.value.length > 0) return "";
@@ -663,13 +721,20 @@ export default defineComponent({
 
     function taskScheduleLabel(task: TaskItem | null) {
       if (!task) return "";
-      if (task.kind === "todo") return task.completed ? "已完成" : "待办";
+      if (task.kind === "todo") return "待办";
       if (task.onceAt) return `一次性：${formatPlanTime(task.onceAt)}`;
       if (task.scheduleKind === "preset") return taskPresetLabel(task.schedulePreset);
       if (task.scheduleKind === "cron") return `cron：${task.scheduleCronExpr || "-"}`;
       const interval = task.intervalMs ? formatDurationLabel(task.intervalMs) : "-";
       const firstDelay = task.firstDelayMs ? formatDurationLabel(task.firstDelayMs) : "立即";
       return `每 ${interval}，首次 ${firstDelay}`;
+    }
+
+    function taskTimelineLabel(task: TaskItem) {
+      if (!task.completed) return taskScheduleLabel(task);
+      const started = task.createdAt ? `开始 ${formatPlanTime(task.createdAt)}` : "";
+      const completed = task.completedAt ? `完成 ${formatPlanTime(task.completedAt)}` : "已完成";
+      return [started, completed].filter(Boolean).join(" · ");
     }
 
     function taskDraftModeLabel(draft: TaskDraft | null) {
@@ -785,7 +850,7 @@ export default defineComponent({
     }
 
     function taskBadgeLabels(task: TaskItem) {
-      const labels = task.completed ? ["已完成"] : [];
+      const labels: string[] = [];
       if (task.kind === "agent") labels.push("自动任务");
       if (task.kind === "reminder") labels.push("提醒");
       if (isRecurringTask(task)) labels.push("周期");
@@ -972,6 +1037,19 @@ export default defineComponent({
       );
     }
 
+    function thinkingLevelMapFromLevels(levels: string[]): ThinkingLevelMap {
+      const available = new Set(levels);
+      return Object.fromEntries(
+        thinkingLevels.map((level) => [level.id, available.has(level.id) ? level.id : null])
+      ) as ThinkingLevelMap;
+    }
+
+    function compactModelLabel(provider: string, name: string, modelId: string): string {
+      const displayName = name || modelId;
+      const prefix = `${provider}/`;
+      return provider && displayName.startsWith(prefix) ? displayName.slice(prefix.length) : displayName;
+    }
+
     function clampActiveThinkingLevel() {
       if (availableThinkingLevels.value.some((level) => level.id === activeThinkingLevel.value)) return;
       activeThinkingLevel.value = availableThinkingLevels.value[0]?.id ?? "off";
@@ -999,6 +1077,7 @@ export default defineComponent({
 
     async function refreshAll() {
       if (isRefreshingAll.value) return;
+      clearRefreshFeedback();
       isRefreshingAll.value = true;
       notice.value = "正在刷新...";
       try {
@@ -1032,6 +1111,7 @@ export default defineComponent({
           loadSessionTree()
         ]);
         notice.value = "已刷新。";
+        markRefreshDone("all");
       } catch (error) {
         notice.value = `刷新失败：${error instanceof Error ? error.message : String(error)}`;
       } finally {
@@ -1099,7 +1179,10 @@ export default defineComponent({
         const data = (await response.json()) as { files: ProjectFile[] };
         if (activeProjectId.value === projectId) {
           projectFiles.value = data.files;
-          if (announce) notice.value = "工作目录已刷新。";
+          if (announce) {
+            notice.value = "工作目录已刷新。";
+            markRefreshDone("files");
+          }
         }
       } catch (error) {
         if (activeProjectId.value === projectId) {
@@ -1109,6 +1192,31 @@ export default defineComponent({
         if (activeProjectId.value === projectId) {
           isRefreshingFiles.value = false;
         }
+      }
+    }
+
+    function markRefreshDone(kind: "all" | "files") {
+      if (kind === "all") {
+        refreshAllDone.value = true;
+      } else {
+        refreshFilesDone.value = true;
+      }
+      if (refreshFeedbackTimer.value !== null) {
+        window.clearTimeout(refreshFeedbackTimer.value);
+      }
+      refreshFeedbackTimer.value = window.setTimeout(() => {
+        refreshAllDone.value = false;
+        refreshFilesDone.value = false;
+        refreshFeedbackTimer.value = null;
+      }, 1500);
+    }
+
+    function clearRefreshFeedback() {
+      refreshAllDone.value = false;
+      refreshFilesDone.value = false;
+      if (refreshFeedbackTimer.value !== null) {
+        window.clearTimeout(refreshFeedbackTimer.value);
+        refreshFeedbackTimer.value = null;
       }
     }
 
@@ -1135,12 +1243,31 @@ export default defineComponent({
     }
 
     async function loadMessages(session?: Session) {
-      const sessionPath = session?.path;
-      const url = buildMessagesUrl(sessionPath, undefined, messagePageSize);
+      const sessionId = session?.id ?? activeSessionId.value;
+      if (!sessionId) {
+        applyMessagePage({ messages: [], total: 0, offset: 0, limit: 0, hasMoreBefore: false });
+        return;
+      }
+      const url = apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}`);
       const response = await fetch(url);
       if (!response.ok) return;
-      const data = (await response.json()) as MessagePage;
-      applyMessagePage(data);
+      const data = (await response.json()) as {
+        leafId?: string | null;
+        tree?: SessionTreeNode[];
+        messagePage?: MessagePage;
+      };
+      if (data.leafId !== undefined) activeLeafId.value = data.leafId;
+      if (data.tree) sessionTree.value = data.tree;
+      applyMessagePage(data.messagePage ?? { messages: [], total: 0, offset: 0, limit: 0, hasMoreBefore: false });
+      clearResolvedPendingMessages();
+    }
+
+    async function loadContext(sessionId: string, leafId: string | null) {
+      const response = await fetch(buildContextUrl(sessionId, leafId, undefined, messagePageSize));
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = (await response.json()) as { messagePage?: MessagePage };
+      activeLeafId.value = leafId;
+      applyMessagePage(data.messagePage ?? { messages: [], total: 0, offset: 0, limit: 0, hasMoreBefore: false });
       clearResolvedPendingMessages();
     }
 
@@ -1148,17 +1275,16 @@ export default defineComponent({
       if (isLoadingEarlierMessages.value || !hasEarlierMessages.value) return;
       isLoadingEarlierMessages.value = true;
       try {
-        const sessionPath = activeSession.value.path;
         const nextLimit = Math.min(messagePageSize, messageWindowOffset.value);
         const nextOffset = Math.max(0, messageWindowOffset.value - nextLimit);
-        const response = await fetch(buildMessagesUrl(sessionPath, nextOffset, nextLimit));
+        const response = await fetch(buildContextUrl(activeSessionId.value, activeLeafId.value, nextOffset, nextLimit));
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = (await response.json()) as MessagePage;
+        const data = (await response.json()) as { messagePage?: MessagePage };
         const container = messageList.value;
         const previousScrollHeight = container?.scrollHeight ?? 0;
         const previousScrollTop = container?.scrollTop ?? 0;
         isPreservingMessageScroll.value = true;
-        applyMessagePage(data, "prepend");
+        applyMessagePage(data.messagePage ?? { messages: [], total: 0, offset: 0, limit: 0, hasMoreBefore: false }, "prepend");
         scrollAfterRender(() => {
           const currentContainer = messageList.value;
           if (container && currentContainer === container) {
@@ -1175,17 +1301,18 @@ export default defineComponent({
       }
     }
 
-    function buildMessagesUrl(sessionPath: string | undefined, offset: number | undefined, limit: number) {
+    function buildContextUrl(sessionId: string | undefined, leafId: string | null | undefined, offset: number | undefined, limit: number) {
+      if (!sessionId) return apiUrl("/api/sessions//context");
       const params = new URLSearchParams({ limit: String(limit) });
-      if (sessionPath) params.set("sessionPath", sessionPath);
+      if (leafId) params.set("leafId", leafId);
       if (offset !== undefined) params.set("offset", String(offset));
-      return `/api/messages?${params.toString()}`;
+      return apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/context?${params.toString()}`);
     }
 
     function applyMessagePage(page: MessagePage, mode: "replace" | "prepend" = "replace") {
       if (mode === "prepend") {
-        const existingIds = new Set(messages.value.map((message) => message.id));
-        const olderMessages = page.messages.filter((message) => !existingIds.has(message.id));
+        const existingIds = new Set(messages.value.map((message) => messageKey(message)));
+        const olderMessages = page.messages.filter((message) => !existingIds.has(messageKey(message)));
         messages.value = [...olderMessages, ...messages.value];
       } else {
         messages.value = page.messages;
@@ -1211,9 +1338,9 @@ export default defineComponent({
     }
 
     function appendRuntimeMessage(message: ChatMessage) {
-      const index = messages.value.findIndex((item) => item.id === message.id);
+      const index = messages.value.findIndex((item) => messageKey(item) === messageKey(message));
       if (index >= 0) {
-        messages.value = messages.value.map((item) => (item.id === message.id ? message : item));
+        messages.value = messages.value.map((item) => (messageKey(item) === messageKey(message) ? message : item));
       } else {
         messages.value = [...messages.value, message];
         messageWindowTotal.value = Math.max(messageWindowTotal.value + 1, messages.value.length);
@@ -1221,8 +1348,16 @@ export default defineComponent({
       clearResolvedPendingMessages();
     }
 
+    function messageKey(message: ChatMessage) {
+      return message.entryId || message.id;
+    }
+
     function hasMatchingRealMessage(pending: ChatMessage) {
-      return messages.value.some((message) => (
+      return hasMatchingRealMessageFrom(messages.value, pending);
+    }
+
+    function hasMatchingRealMessageFrom(sourceMessages: ChatMessage[], pending: ChatMessage) {
+      return sourceMessages.some((message) => (
         message.role === pending.role &&
         normalizeMessageText(message.text) === normalizeMessageText(pending.text)
       ));
@@ -1277,10 +1412,16 @@ export default defineComponent({
       return text.trim().replace(/\r\n/g, "\n");
     }
 
+    function trimSessionTitle(text: string) {
+      const normalized = normalizeMessageText(text).replace(/\s+/g, " ");
+      return normalized.length > 50 ? `${normalized.slice(0, 50)}...` : normalized;
+    }
+
     function collectToolCallIds(items: ChatMessage[]) {
       const ids = new Set<string>();
       for (const message of items) {
-        for (const block of message.blocks ?? []) {
+        if (message.role !== "assistant") continue;
+        for (const block of assistantOrderedBlocks(message)) {
           if (block.type === "toolCall" && block.toolCallId) ids.add(block.toolCallId);
         }
       }
@@ -1291,106 +1432,92 @@ export default defineComponent({
       if (message.role === "tool" && message.toolCallId && pairedToolCallIds.has(message.toolCallId)) return false;
       if (message.role !== "assistant") return true;
       if (message.errorMessage || message.stopReason === "error") return true;
-      if ((message.blocks ?? []).some((block) => block.type === "thinking" || block.type === "toolCall")) return true;
+      if (assistantOrderedBlocks(message).some((block) => block.type === "thinking" || block.type === "toolCall")) return true;
       return message.text.trim().length > 0;
     }
 
     function assistantOrderedBlocks(message: ChatMessage) {
+      const contentBlocks = contentToMessageBlocks(message.content);
+      if (contentBlocks.length > 0) return contentBlocks;
       if (message.blocks && message.blocks.length > 0) return message.blocks;
       return message.text ? [{ type: "text" as const, text: message.text }] : [];
     }
 
-    function dispatchStream(action: StreamAction) {
-      const now = Date.now();
+    function startStreamingDisplay() {
+      isStreaming.value = true;
+      streamDispatch({ type: "start" });
+      shouldHoldStreamScroll.value = true;
+      updateStreamSpacerHeight();
+      streamStartedAt.value = null;
+      streamStatsUpdatedAt.value = Date.now();
+      scheduleStreamStatsRefresh();
+    }
+
+    function updateStreamingMessage(message: ChatMessage) {
+      if (streamStartedAt.value === null) {
+        streamStartedAt.value = Date.now();
+      }
+      streamDispatch({ type: "update", message: { ...message, id: "streaming-message" } });
+      clearResolvedPendingMessages();
+      scheduleStreamStatsRefresh();
+    }
+
+    function finishStreamingMessage(message?: ChatMessage | null) {
+      if (message && message.role !== "user") {
+        appendRuntimeMessage(message);
+      }
+      clearStreamingMessage();
+    }
+
+    function endStreamingDisplay() {
+      clearStreamingMessage();
+      isStreaming.value = false;
+      streamDispatch({ type: "end" });
+      shouldHoldStreamScroll.value = false;
+      streamSpacerHeight.value = 0;
+      stopStreamStatsRefresh();
+      streamStartedAt.value = null;
+      streamStatsUpdatedAt.value = Date.now();
+    }
+
+    function clearStreamingMessage() {
+      streamDispatch({ type: "reset" });
+    }
+
+    function streamDispatch(action: StreamAction) {
+      streamState.value = streamReducer(streamState.value, action);
+    }
+
+    function streamReducer(state: StreamingState, action: StreamAction): StreamingState {
       switch (action.type) {
         case "start":
-          stopPostAgentRefreshTimer();
-          resetDirectStreamText();
-          streamAccumulator.value = null;
-          streamTargetMessage.value = null;
-          shouldRefreshAfterStream.value = false;
-          updateStreamSpacerHeight();
-          shouldHoldStreamScroll.value = true;
-          streamState.value = { isStreaming: true, streamingMessage: null };
-          streamStartedAt.value = null;
-          streamStatsUpdatedAt.value = now;
-          return;
+          return { isStreaming: true, streamingMessage: null };
         case "update":
-          stopPostAgentRefreshTimer();
-          if (streamStartedAt.value === null) {
-            streamStartedAt.value = now;
-          }
-          streamTargetMessage.value = action.message;
-          streamState.value = { isStreaming: true, streamingMessage: action.message };
-          scheduleStreamStatsRefresh();
-          return;
-        case "finish_message":
-          stopPostAgentRefreshTimer();
-          stopStreamStatsRefresh();
-          resetDirectStreamText();
-          streamAccumulator.value = null;
-          streamTargetMessage.value = null;
-          shouldRefreshAfterStream.value = false;
-          streamState.value = { isStreaming: false, streamingMessage: null };
-          streamStartedAt.value = null;
-          streamStatsUpdatedAt.value = now;
-          return;
+          return { isStreaming: true, streamingMessage: action.message };
         case "end":
         case "reset":
-          stopPostAgentRefreshTimer();
-          stopStreamStatsRefresh();
-          resetDirectStreamText();
-          streamAccumulator.value = null;
-          streamTargetMessage.value = null;
-          shouldRefreshAfterStream.value = false;
-          shouldHoldStreamScroll.value = false;
-          streamState.value = { isStreaming: false, streamingMessage: null };
-          streamStartedAt.value = null;
-          streamStatsUpdatedAt.value = now;
-          return;
+          return { isStreaming: false, streamingMessage: null };
       }
     }
 
-    function resetDirectStreamText() {
-      streamTextVisible.value = false;
-      streamThinkingVisible.value = false;
-      streamApproxChars.value = 0;
-      directStreamApproxChars = 0;
-      directStreamText = "";
-      directStreamThinking = "";
-      if (streamTextElement.value) {
-        streamTextElement.value.textContent = "";
+    function messageApproxChars(message: ChatMessage) {
+      let chars = 0;
+      for (const block of assistantOrderedBlocks(message)) {
+        if (block.type === "text") {
+          chars += block.text.length;
+        } else if (block.type === "thinking") {
+          chars += block.thinking.length;
+        } else if (block.type === "toolCall") {
+          chars += JSON.stringify(block.input ?? {}).length;
+        }
       }
-      if (streamThinkingElement.value) {
-        streamThinkingElement.value.textContent = "";
-      }
-    }
-
-    function appendDirectStreamText(delta: string) {
-      if (!delta) return;
-      if (!streamTextVisible.value) streamTextVisible.value = true;
-      directStreamText += delta;
-      directStreamApproxChars += delta.length;
-      if (streamTextElement.value) {
-        streamTextElement.value.textContent = directStreamText;
-      }
-    }
-
-    function appendDirectStreamThinking(delta: string) {
-      if (!delta) return;
-      if (!streamThinkingVisible.value) streamThinkingVisible.value = true;
-      directStreamThinking += delta;
-      directStreamApproxChars += delta.length;
-      if (streamThinkingElement.value) {
-        streamThinkingElement.value.textContent = directStreamThinking;
-      }
+      return chars;
     }
 
     function scheduleStreamStatsRefresh() {
       if (streamStatsTimer.value !== null) return;
       streamStatsTimer.value = window.setTimeout(() => {
         streamStatsTimer.value = null;
-        streamApproxChars.value = directStreamApproxChars;
         streamStatsUpdatedAt.value = Date.now();
         if (isStreaming.value) scheduleStreamStatsRefresh();
       }, 300);
@@ -1400,35 +1527,6 @@ export default defineComponent({
       if (streamStatsTimer.value === null) return;
       window.clearTimeout(streamStatsTimer.value);
       streamStatsTimer.value = null;
-    }
-
-    function bindStreamTextElement(element: unknown) {
-      streamTextElement.value = element instanceof HTMLElement ? element : null;
-      if (streamTextElement.value) streamTextElement.value.textContent = directStreamText;
-    }
-
-    function bindStreamThinkingElement(element: unknown) {
-      streamThinkingElement.value = element instanceof HTMLElement ? element : null;
-      if (streamThinkingElement.value) streamThinkingElement.value.textContent = directStreamThinking;
-    }
-
-    function schedulePostAgentRefresh() {
-      if (postAgentRefreshTimer.value !== null) return;
-      postAgentRefreshTimer.value = window.setTimeout(() => {
-        postAgentRefreshTimer.value = null;
-        if (streamTargetMessage.value) {
-          appendRuntimeMessage(streamTargetMessage.value);
-        }
-        dispatchStream({ type: "end" });
-        shouldHoldStreamScroll.value = false;
-        void refreshActiveRuntime();
-      }, 300);
-    }
-
-    function stopPostAgentRefreshTimer() {
-      if (postAgentRefreshTimer.value === null) return;
-      window.clearTimeout(postAgentRefreshTimer.value);
-      postAgentRefreshTimer.value = null;
     }
 
     function formatStreamingSpeed(value: number | null) {
@@ -1482,10 +1580,9 @@ export default defineComponent({
     }
 
     function toolCallPreview(block: ToolCallMessageBlock) {
-      const input = formatToolCallInput(block);
-      if (!input || input === "{}") return "无参数";
-      const normalized = input.replace(/\s+/g, " ").trim();
-      return normalized.length > 180 ? `${normalized.slice(0, 180)}...` : normalized;
+      const input = block.input;
+      const preview = pickToolPreviewValue(input);
+      return preview ? trimToolPreview(preview, 120) : "";
     }
 
     function toolCallStatus(block: ToolCallMessageBlock) {
@@ -1496,8 +1593,34 @@ export default defineComponent({
 
     function toolCallResultText(block: ToolCallMessageBlock) {
       const result = toolResultForCall(block.toolCallId);
-      if (result) return result.text || "无输出";
+      if (result) return toolResultText(result);
       return formatToolCallInput(block);
+    }
+
+    function toolCallInputText(block: ToolCallMessageBlock) {
+      return formatToolCallInput(block);
+    }
+
+    function hasToolCallResult(block: ToolCallMessageBlock) {
+      return toolResultForCall(block.toolCallId) !== null;
+    }
+
+    function toolResultText(message: ChatMessage) {
+      const blocks = contentToMessageBlocks(message.content).filter(isTextMessageBlock);
+      const text = blocks.length > 0
+        ? blocks.map((block) => block.text).join("\n")
+        : message.text;
+      return text.trim().length > 0 ? text : "(no output)";
+    }
+
+    function isToolResultEmpty(message: ChatMessage) {
+      const text = toolResultText(message).trim();
+      return text === "" || text === "(no output)";
+    }
+
+    function isToolCallResultEmpty(block: ToolCallMessageBlock) {
+      const result = toolResultForCall(block.toolCallId);
+      return result ? isToolResultEmpty(result) : false;
     }
 
     function isToolCallError(block: ToolCallMessageBlock) {
@@ -1513,44 +1636,64 @@ export default defineComponent({
       }
     }
 
+    function pickToolPreviewValue(input: Record<string, unknown>) {
+      for (const key of ["command", "path", "file_path", "pattern", "query"]) {
+        if (key in input) return String(input[key]);
+      }
+      const firstKey = Object.keys(input)[0];
+      return firstKey ? String(input[firstKey]) : "";
+    }
+
+    function trimToolPreview(value: string, maxLength: number) {
+      const normalized = value.replace(/\s+/g, " ").trim();
+      return normalized.length > maxLength ? `${normalized.slice(0, maxLength)}...` : normalized;
+    }
+
     async function loadModels() {
       const response = await fetch("/api/models");
       if (!response.ok) return;
       const data = (await response.json()) as {
-        models?: Array<{
+        modelList?: Array<{
           id: string;
-          provider?: string;
-          api?: string;
-          name?: string;
-          reasoning?: boolean;
-          thinkingLevelMap?: unknown;
+          name: string;
+          provider: string;
         }>;
+        defaultModel?: { provider: string; modelId: string } | null;
+        thinkingLevels?: Record<string, string[]>;
+        thinkingLevelMaps?: Record<string, unknown>;
       };
-      const nextModels = (data.models ?? []).map((model) => ({
-        id: `${model.provider ?? ""}:${model.id}`,
-        provider: model.provider ?? "",
-        modelId: model.id,
-        label: `${model.provider ?? "provider"} / ${model.name ?? model.id}`,
-        api: model.api ?? "",
-        note: "",
-        reasoning: "reasoning" in model && typeof model.reasoning === "boolean" ? model.reasoning : false,
-        thinkingLevelMap: "thinkingLevelMap" in model && isThinkingLevelMap(model.thinkingLevelMap) ? model.thinkingLevelMap : {}
-      }));
+      const nextModels = (data.modelList ?? []).map((model) => {
+        const key = `${model.provider}:${model.id}`;
+        const rawMap = data.thinkingLevelMaps?.[key];
+        const explicitMap = isThinkingLevelMap(rawMap) ? rawMap : null;
+        const supportedLevels = data.thinkingLevels?.[key] ?? [];
+        const thinkingLevelMap = explicitMap ?? thinkingLevelMapFromLevels(supportedLevels);
+        const reasoning = thinkingLevels.some((level) => level.id !== "off" && isThinkingLevelAvailable(thinkingLevelMap, level.id));
+        return {
+          id: key,
+          provider: model.provider,
+          modelId: model.id,
+          label: compactModelLabel(model.provider, model.name, model.id),
+          api: "",
+          note: model.provider,
+          reasoning,
+          thinkingLevelMap
+        };
+      });
       models.value = nextModels;
+      const defaultModelId = data.defaultModel
+        ? `${data.defaultModel.provider}:${data.defaultModel.modelId}`
+        : "";
       if (!nextModels.some((model) => model.id === activeModelId.value)) {
-        activeModelId.value = nextModels[0]?.id ?? "";
+        activeModelId.value = nextModels.some((model) => model.id === defaultModelId)
+          ? defaultModelId
+          : nextModels[0]?.id ?? "";
       }
       if (!nextModels.some((model) => model.id === sendModelId.value)) {
-        sendModelId.value = activeModelId.value || nextModels[0]?.id || "";
+        sendModelId.value = activeModelId.value || defaultModelId || nextModels[0]?.id || "";
       }
       clampActiveThinkingLevel();
-    }
-
-    async function loadCommands() {
-      const response = await fetch("/api/commands");
-      if (!response.ok) return;
-      const data = (await response.json()) as { commands?: SlashCommand[] };
-      commands.value = data.commands ?? [];
+      clampSendThinkingLevel();
     }
 
     async function loadResources() {
@@ -1560,6 +1703,11 @@ export default defineComponent({
       const data = (await response.json()) as { resources?: ResourceItem[] };
       resources.value = data.resources ?? [];
       resetExtensionDrafts();
+      if (extensionResources.value.length === 0) {
+        selectedExtensionPath.value = "";
+      } else if (!extensionResources.value.some((resource) => resource.path === selectedExtensionPath.value)) {
+        selectedExtensionPath.value = extensionResources.value[0].path;
+      }
     }
 
     async function loadSkills() {
@@ -1587,10 +1735,18 @@ export default defineComponent({
     }
 
     async function loadTools() {
-      const response = await fetch("/api/tools");
-      if (!response.ok) return;
-      const data = (await response.json()) as { tools?: ToolEntry[] };
-      tools.value = data.tools ?? [];
+      const sid = activeSessionId.value;
+      if (!sid || isBlankSession.value) {
+        return;
+      }
+      try {
+        const data = await sendAgentCommand<ToolEntry[] | { tools?: ToolEntry[] }>(sid, { type: "get_tools" });
+        const loadedTools = normalizeToolEntries(data);
+        tools.value = loadedTools;
+        selectedToolPreset.value = inferToolPreset(loadedTools);
+      } catch {
+        tools.value = [];
+      }
     }
 
     async function loadConfigSummary() {
@@ -1659,7 +1815,7 @@ export default defineComponent({
         const data = (await response.json()) as TasksConfig;
         tasksConfig.value = data;
         planForm.value = createPlanForm(data);
-        await Promise.all([loadResources(), loadCommands(), loadTools(), loadRuntimeState()]);
+        await Promise.all([loadResources(), loadTools(), loadRuntimeState()]);
         planSaveStatus.value = "已保存并重载";
       } catch (error) {
         planError.value = error instanceof Error ? error.message : String(error);
@@ -1691,7 +1847,7 @@ export default defineComponent({
         tasksConfig.value = data;
         planForm.value = createPlanForm(data);
         isDreamPromptEditorOpen.value = false;
-        await Promise.all([loadResources(), loadCommands(), loadTools(), loadRuntimeState()]);
+        await Promise.all([loadResources(), loadTools(), loadRuntimeState()]);
         planSaveStatus.value = "梦境提示词已恢复默认";
       } catch (error) {
         planError.value = error instanceof Error ? error.message : String(error);
@@ -1993,35 +2149,42 @@ export default defineComponent({
     }
 
     async function loadRuntimeState(): Promise<AgentState | null> {
-      const [stateResponse, statsResponse] = await Promise.all([
-        fetch("/api/state"),
-        fetch("/api/session-stats")
-      ]);
-      let runtimeState: AgentState | null = null;
-      if (stateResponse.ok) {
-        const data = (await stateResponse.json()) as AgentState;
-        runtimeState = data;
-        agentState.value = data;
-        systemPrompt.value = typeof data.systemPrompt === "string" ? data.systemPrompt : null;
-        isStreaming.value = data.isStreaming;
-        isCompacting.value = data.isCompacting;
-        if (isThinkingLevelId(data.thinkingLevel)) {
-          activeThinkingLevel.value = data.thinkingLevel;
-        }
-        if (data.model?.id) {
-          const model = models.value.find((item) => item.provider === data.model?.provider && item.modelId === data.model?.id);
-          if (model) {
-            activeModelId.value = model.id;
-            sendModelId.value = model.id;
-          }
-        }
-        clampActiveThinkingLevel();
-        clampSendThinkingLevel();
+      if (!activeSessionId.value || isBlankSession.value) {
+        agentState.value = null;
+        sessionStats.value = null;
+        endStreamingDisplay();
+        isCompacting.value = false;
+        return null;
       }
-      if (statsResponse.ok) {
-        sessionStats.value = (await statsResponse.json()) as SessionStats;
+      const stateResponse = await fetch(apiUrl(`/api/agent/${encodeURIComponent(activeSessionId.value)}`));
+      if (!stateResponse.ok) return null;
+      const agent = (await stateResponse.json()) as { running?: boolean; state?: AgentState; error?: string };
+      if (!agent.running || !agent.state) {
+        agentState.value = null;
+        sessionStats.value = null;
+        endStreamingDisplay();
+        isCompacting.value = false;
+        return null;
       }
-      return runtimeState;
+      const data = agent.state;
+      agentState.value = data;
+      sessionStats.value = currentSessionStats.value;
+      systemPrompt.value = typeof data.systemPrompt === "string" ? data.systemPrompt : null;
+      isStreaming.value = data.isStreaming;
+      isCompacting.value = data.isCompacting;
+      if (isThinkingLevelId(data.thinkingLevel)) {
+        activeThinkingLevel.value = data.thinkingLevel;
+      }
+      if (data.model?.id) {
+        const model = models.value.find((item) => item.provider === data.model?.provider && item.modelId === data.model?.id);
+        if (model) {
+          activeModelId.value = model.id;
+          sendModelId.value = model.id;
+        }
+      }
+      clampActiveThinkingLevel();
+      clampSendThinkingLevel();
+      return data;
     }
 
     async function loadSessionTree() {
@@ -2032,29 +2195,44 @@ export default defineComponent({
         return;
       }
 
-      const response = await fetch("/api/session-tree");
-      if (!response.ok) {
+      const sid = activeSessionId.value;
+      if (!sid) {
         sessionTree.value = [];
         activeLeafId.value = null;
         systemPrompt.value = agentState.value?.systemPrompt ?? null;
         return;
       }
 
-      const data = (await response.json()) as { tree?: SessionTreeNode[]; leafId?: string | null; systemPrompt?: string };
-      sessionTree.value = data.tree ?? [];
-      activeLeafId.value = typeof data.leafId === "string" ? data.leafId : null;
-      systemPrompt.value = typeof data.systemPrompt === "string" ? data.systemPrompt : null;
+      try {
+        const data = await sendAgentCommand<{ tree?: SessionTreeNode[]; leafId?: string | null; systemPrompt?: string }>(sid, { type: "get_session_tree" });
+        sessionTree.value = data.tree ?? [];
+        activeLeafId.value = typeof data.leafId === "string" ? data.leafId : null;
+        systemPrompt.value = typeof data.systemPrompt === "string" ? data.systemPrompt : null;
+      } catch {
+        sessionTree.value = [];
+        activeLeafId.value = null;
+        systemPrompt.value = agentState.value?.systemPrompt ?? null;
+      }
     }
 
-    function connectEvents() {
-      if (eventSource.value) return;
-      const source = new EventSource(apiUrl("/api/events"));
+    function connectEvents(sessionId = activeSessionId.value) {
+      if (!sessionId) return;
+      eventSource.value?.close();
+      const source = new EventSource(eventStreamUrl(sessionId));
       eventSource.value = source;
-      source.addEventListener("piagent", (event) => {
+      source.onmessage = (event) => {
         handlePiAgentEvent(event);
-      });
+      };
       source.addEventListener("error", () => {
-        notice.value = "PiAgent 事件通道已断开，正在等待浏览器重连。";
+        if (eventSource.value === source && isStreaming.value) {
+          source.close();
+          eventSource.value = null;
+          window.setTimeout(() => {
+            if (isStreaming.value && activeSessionId.value === sessionId) connectEvents(sessionId);
+          }, 1000);
+        } else {
+          notice.value = "PiAgent 事件通道已断开。";
+        }
       });
     }
 
@@ -2064,71 +2242,40 @@ export default defineComponent({
       try {
         data = JSON.parse(messageEvent.data) as RuntimeEventPayload;
       } catch {
-        scheduleRuntimeRefresh();
         return;
       }
 
       switch (data.type) {
         case "agent_start":
-          isStreaming.value = true;
+          startStreamingDisplay();
           agentPhase.value = { kind: "waiting_model" };
-          dispatchStream({ type: "start" });
           break;
         case "agent_end":
-          isStreaming.value = false;
           agentPhase.value = null;
-          shouldRefreshAfterStream.value = true;
-          if (streamTargetMessage.value) {
-            appendRuntimeMessage(streamTargetMessage.value);
-          }
-          dispatchStream({ type: "end" });
-          scheduleMessagesBottomScroll("smooth");
-          void refreshActiveRuntime();
+          endStreamingDisplay();
+          void refreshActiveRuntime().finally(() => {
+            scheduleMessagesBottomScroll("smooth");
+          });
           break;
-        case "message_start": {
-          const normalized = normalizeEventMessage(data.message, "streaming-message");
-          streamAccumulator.value = normalized?.role === "user" ? null : normalized;
-          if (streamAccumulator.value) {
-            isStreaming.value = true;
-            resetDirectStreamText();
-            dispatchStream({ type: "update", message: streamAccumulator.value });
-            agentPhase.value = null;
-          }
-          break;
-        }
+        case "message_start":
         case "message_update": {
-          const assistantEvent = data.assistantMessageEvent as { type?: string; delta?: unknown } | undefined;
-          if (assistantEvent?.type === "text_delta") {
-            appendDirectStreamText(typeof assistantEvent.delta === "string" ? assistantEvent.delta : "");
-            isStreaming.value = true;
+          const msg = isRecord(data.assistantMessageEvent) && isRecord(data.assistantMessageEvent.partial)
+            ? data.assistantMessageEvent.partial
+            : data.message;
+          if (!isRecord(msg) || msg.role === "user") break;
+          const normalized = normalizeEventMessage(msg, "streaming-message");
+          if (normalized && normalized.role !== "user") {
+            updateStreamingMessage(normalized);
             agentPhase.value = null;
-            break;
-          } else if (assistantEvent?.type === "thinking_delta") {
-            appendDirectStreamThinking(typeof assistantEvent.delta === "string" ? assistantEvent.delta : "");
-            isStreaming.value = true;
-            agentPhase.value = null;
-            break;
           }
-          const normalized = normalizeStreamEventMessage(
-            data.message,
-            data.assistantMessageEvent,
-            streamAccumulator.value,
-            "streaming-message"
-          );
-          if (!normalized || normalized.role === "user") break;
-          streamAccumulator.value = normalized;
-          isStreaming.value = true;
-          dispatchStream({ type: "update", message: streamAccumulator.value });
-          agentPhase.value = null;
           break;
         }
         case "message_end": {
           const completed = normalizeEventMessage(data.message, `stream-${Date.now()}`);
+          clearStreamingMessage();
           if (completed && completed.role !== "user") {
             appendRuntimeMessage(completed);
           }
-          streamAccumulator.value = null;
-          dispatchStream({ type: "finish_message" });
           agentPhase.value = { kind: "waiting_model" };
           break;
         }
@@ -2142,16 +2289,8 @@ export default defineComponent({
           agentPhase.value = { kind: "running_tools", tools: currentTools };
           break;
         }
-        case "tool_execution_update": {
-          const toolCallId = typeof data.toolCallId === "string" ? data.toolCallId : `tool-${Date.now()}`;
-          const toolName = typeof data.toolName === "string" ? data.toolName : "tool";
-          const currentTools = agentPhase.value?.kind === "running_tools" ? [...agentPhase.value.tools] : [];
-          if (!currentTools.some((tool) => tool.id === toolCallId)) {
-            currentTools.push({ id: toolCallId, name: toolName });
-          }
-          agentPhase.value = { kind: "running_tools", tools: currentTools };
+        case "tool_execution_update":
           break;
-        }
         case "tool_execution_end": {
           const toolCallId = typeof data.toolCallId === "string" ? data.toolCallId : "";
           if (agentPhase.value?.kind !== "running_tools") break;
@@ -2184,27 +2323,26 @@ export default defineComponent({
             clearCompactError();
             setCompactStatus("已总结", "success", true);
             notice.value = "已总结会话。";
-            void refreshActiveRuntime();
+            void refreshActiveRuntime({ mergeMessages: true });
           }
           break;
       }
     }
-
     function scheduleRuntimeRefresh() {
       if (refreshTimer.value !== null) return;
       refreshTimer.value = window.setTimeout(() => {
         refreshTimer.value = null;
-        void refreshActiveRuntime();
+        void refreshActiveRuntime({ mergeMessages: true });
       }, 350);
     }
 
-    async function refreshActiveRuntime() {
+    async function refreshActiveRuntime(options: { mergeMessages?: boolean } = {}) {
       await loadRuntimeState();
       if (isBlankSession.value) {
         messages.value = [];
         resetMessageWindow();
       } else {
-        await loadMessages(activeSession.value.path ? activeSession.value : undefined);
+        await loadMessages(activeSession.value);
       }
       await loadSessionTree();
       if (activeProjectId.value) {
@@ -2698,18 +2836,6 @@ export default defineComponent({
       deletingSessionId.value = null;
       const session = sessions.value.find((item) => item.id === sessionId);
       if (!session) return;
-      if (session.path) {
-        const response = await fetch("/api/switch-session", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sessionPath: session.path })
-        });
-        if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
-          notice.value = `切换会话失败：${data.error ?? `HTTP ${response.status}`}`;
-          return;
-        }
-      }
       await loadMessages(session);
       await loadRuntimeState();
       await loadSessionTree();
@@ -2745,29 +2871,19 @@ export default defineComponent({
       const session = sessions.value.find((item) => item.id === sessionId);
       try {
         if (sessionId !== activeSessionId.value) {
-          if (!session?.path) throw new Error("这个会话还没有可切换的会话文件。");
-          const switchResponse = await fetch("/api/switch-session", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ sessionPath: session.path })
-          });
-          if (!switchResponse.ok) {
-            const data = (await switchResponse.json()) as { error?: string };
-            throw new Error(data.error ?? `HTTP ${switchResponse.status}`);
-          }
           activeSessionId.value = sessionId;
           await loadMessages(session);
           await loadRuntimeState();
           await loadSessionTree();
         }
 
-        const response = await fetch("/api/session-name", {
-          method: "POST",
+        const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+          method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ name })
         });
         if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
+          const data = (await response.json().catch(() => ({}))) as { error?: string };
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
 
@@ -2791,28 +2907,35 @@ export default defineComponent({
 
     async function confirmDeleteSession(sessionId: string) {
       const session = sessions.value.find((item) => item.id === sessionId);
-      if (!session?.path) {
-        notice.value = "这个会话还没有可归档的文件。";
+      if (!session) {
+        notice.value = "会话不存在。";
         deletingSessionId.value = null;
         return;
       }
-      const response = await fetch("/api/archive-session", {
-        method: "POST",
+      const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+        method: "DELETE",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sessionPath: session.path })
       });
       if (!response.ok) {
         const data = (await response.json()) as { error?: string };
-        notice.value = `归档会话失败：${data.error ?? `HTTP ${response.status}`}`;
+        notice.value = `删除会话失败：${data.error ?? `HTTP ${response.status}`}`;
         return;
       }
       sessions.value = sessions.value.filter((item) => item.id !== sessionId);
       deletingSessionId.value = null;
       if (activeSessionId.value === sessionId) {
         activeSessionId.value = visibleSessions.value[0]?.id ?? sessions.value[0]?.id ?? "";
-        await loadMessages(sessions.value.find((item) => item.id === activeSessionId.value));
+        const nextSession = sessions.value.find((item) => item.id === activeSessionId.value);
+        if (nextSession) {
+          await loadMessages(nextSession);
+        } else {
+          messages.value = [];
+          resetMessageWindow();
+        }
       }
-      notice.value = "会话已移到 sessions-trash。";
+      await loadProjectSessions(activeProjectId.value, false);
+      notice.value = "会话已删除。";
     }
 
     function toggleSidebar() {
@@ -2849,11 +2972,7 @@ export default defineComponent({
       }
       notice.value = "正在导出 HTML...";
       try {
-        const response = await fetch("/api/export-html", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({})
-        });
+        const response = await fetch(`/api/sessions/${encodeURIComponent(activeSessionId.value)}/export`);
         if (!response.ok) {
           const data = (await response.json()) as { error?: string };
           throw new Error(data.error ?? `HTTP ${response.status}`);
@@ -2874,6 +2993,7 @@ export default defineComponent({
         void loadResources();
         void loadSkills();
         void loadConfigSummary();
+        resetResourceImportPreview();
       } else if (dialog === "modelManager") {
         void loadConfigSummary();
         void loadModelsConfig();
@@ -2893,6 +3013,7 @@ export default defineComponent({
     function closeDialog() {
       if (activeDialog.value === "skillManager") {
         resetExtensionDrafts();
+        resetResourceImportPreview();
       }
       activeDialog.value = null;
     }
@@ -2915,62 +3036,40 @@ export default defineComponent({
       messages.value = [];
       resetMessageWindow();
       pendingMessages.value = [];
-      dispatchStream({ type: "reset" });
+      clearStreamingMessage();
+      endStreamingDisplay();
       sessionTree.value = [];
       activeLeafId.value = null;
       systemPrompt.value = null;
+      selectedToolPreset.value = "default";
       closeDialog();
       notice.value = "已准备空白会话，发送第一条消息后创建。";
       void focusDraftInput();
     }
 
-    async function ensureRuntimeSessionForPrompt() {
-      if (!isBlankSession.value) return;
-
-      notice.value = "正在创建空白会话...";
-      const response = await fetch("/api/new-session", { method: "POST" });
-      if (!response.ok) {
-        const data = (await response.json()) as { error?: string };
-        throw new Error(data.error ?? `HTTP ${response.status}`);
-      }
-      const data = (await response.json()) as { cancelled?: boolean; sessionId?: string; sessionFile?: string };
-      if (data.cancelled) throw new Error("空白会话创建已取消");
-
-      isBlankSession.value = false;
-      blankSessionId.value = "";
-      if (data.sessionId) {
-        activeSessionId.value = data.sessionId;
-      }
-    }
-
     async function loadForkMessages() {
-      const response = await fetch("/api/fork-messages");
-      if (!response.ok) {
+      const sid = activeSessionId.value;
+      if (!sid || isBlankSession.value) {
         forkMessages.value = [];
         return;
       }
-      const data = (await response.json()) as { messages?: ForkMessage[] };
+      const data = await sendAgentCommand<{ messages?: ForkMessage[] }>(sid, { type: "get_fork_messages" });
       forkMessages.value = data.messages ?? [];
     }
 
-    async function forkFromMessage(entryId: string) {
+    async function forkFromMessage(messageOrEntryId: ChatMessage | string) {
+      const entryId = typeof messageOrEntryId === "string" ? messageOrEntryId : messageOrEntryId.entryId ?? messageOrEntryId.id;
+      if (!entryId) return;
       notice.value = "正在创建子会话...";
       try {
-        const response = await fetch("/api/fork", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ entryId })
-        });
-        if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-        const data = (await response.json()) as {
+        const sid = activeSessionId.value;
+        if (!sid) throw new Error("No active session");
+        const data = await sendAgentCommand<{
           cancelled?: boolean;
           newSessionId?: string;
           sessionId?: string;
           sessionFile?: string;
-        };
+        }>(sid, { type: "fork", entryId });
         if (data.cancelled) {
           notice.value = "子会话已取消。";
           return;
@@ -3000,15 +3099,20 @@ export default defineComponent({
     async function cloneSession() {
       notice.value = "正在克隆当前会话...";
       try {
-        const response = await fetch("/api/clone-session", { method: "POST" });
-        if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
+        const sid = activeSessionId.value;
+        if (!sid) throw new Error("No active session");
+        const data = await sendAgentCommand<{ cancelled?: boolean; newSessionId?: string; sessionId?: string; sessionFile?: string }>(sid, { type: "clone" });
+        if (data.cancelled) {
+          notice.value = "克隆已取消。";
+          return;
+        }
+        const newSessionId = data.newSessionId ?? data.sessionId;
+        if (newSessionId) {
+          await selectRuntimeSession(newSessionId, data.sessionFile);
+        } else {
+          await refreshActiveRuntime();
         }
         closeDialog();
-        await loadProjectDetails(activeProjectId.value);
-        await loadRuntimeState();
-        await loadSessionTree();
         notice.value = "已克隆当前会话。";
       } catch (error) {
         notice.value = `克隆失败：${error instanceof Error ? error.message : String(error)}`;
@@ -3025,15 +3129,9 @@ export default defineComponent({
       setCompactStatus("正在总结...", "working");
       notice.value = "正在总结会话...";
       try {
-        const response = await fetch("/api/compact", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({})
-        });
-        if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
+        const sid = activeSessionId.value;
+        if (!sid) throw new Error("No active session");
+        await sendAgentCommand(sid, { type: "compact" });
         closeDialog();
         await refreshActiveRuntime();
         setCompactStatus("已总结", "success", true);
@@ -3050,11 +3148,9 @@ export default defineComponent({
 
     async function abortCompaction() {
       try {
-        const response = await fetch("/api/abort-compaction", { method: "POST" });
-        if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
+        const sid = activeSessionId.value;
+        if (!sid) throw new Error("No active session");
+        await sendAgentCommand(sid, { type: "abort_compaction" });
         isCompacting.value = false;
         setCompactStatus("已停止总结", "success", true);
         notice.value = "已停止总结。";
@@ -3108,14 +3204,15 @@ export default defineComponent({
         return;
       }
       notice.value = `正在切换模型：${model.label}`;
-      const response = await fetch("/api/model", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider: model.provider, modelId: model.modelId })
-      });
-      if (!response.ok) {
-        const data = (await response.json()) as { error?: string };
-        notice.value = `模型切换失败：${data.error ?? `HTTP ${response.status}`}`;
+      const sid = activeSessionId.value;
+      if (!sid) {
+        notice.value = "当前没有活动会话。";
+        return;
+      }
+      try {
+        await sendAgentCommand(sid, { type: "set_model", provider: model.provider, modelId: model.modelId });
+      } catch (error) {
+        notice.value = `模型切换失败：${error instanceof Error ? error.message : String(error)}`;
         return;
       }
       activeModelId.value = sendModelId.value;
@@ -3132,14 +3229,15 @@ export default defineComponent({
       }
       activeThinkingLevel.value = level;
       notice.value = `正在切换思考等级：${thinkingLabel.value}`;
-      const response = await fetch("/api/thinking", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ level })
-      });
-      if (!response.ok) {
-        const data = (await response.json()) as { error?: string };
-        notice.value = `思考等级切换失败：${data.error ?? `HTTP ${response.status}`}`;
+      const sid = activeSessionId.value;
+      if (!sid) {
+        notice.value = "当前没有活动会话。";
+        return;
+      }
+      try {
+        await sendAgentCommand(sid, { type: "set_thinking_level", level });
+      } catch (error) {
+        notice.value = `思考等级切换失败：${error instanceof Error ? error.message : String(error)}`;
         return;
       }
       isThinkingDropdownOpen.value = false;
@@ -3147,14 +3245,12 @@ export default defineComponent({
     }
 
     async function setAutoCompaction(enabled: boolean) {
-      const response = await fetch("/api/auto-compaction", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled })
-      });
-      if (!response.ok) {
-        const data = (await response.json()) as { error?: string };
-        notice.value = `自动总结设置失败：${data.error ?? `HTTP ${response.status}`}`;
+      const sid = activeSessionId.value;
+      if (!sid) return;
+      try {
+        await sendAgentCommand(sid, { type: "set_auto_compaction", enabled });
+      } catch (error) {
+        notice.value = `自动总结设置失败：${error instanceof Error ? error.message : String(error)}`;
         await loadRuntimeState();
         return;
       }
@@ -3163,14 +3259,12 @@ export default defineComponent({
     }
 
     async function setAutoRetry(enabled: boolean) {
-      const response = await fetch("/api/auto-retry", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled })
-      });
-      if (!response.ok) {
-        const data = (await response.json()) as { error?: string };
-        notice.value = `自动重试设置失败：${data.error ?? `HTTP ${response.status}`}`;
+      const sid = activeSessionId.value;
+      if (!sid) return;
+      try {
+        await sendAgentCommand(sid, { type: "set_auto_retry", enabled });
+      } catch (error) {
+        notice.value = `自动重试设置失败：${error instanceof Error ? error.message : String(error)}`;
         await loadRuntimeState();
         return;
       }
@@ -3179,10 +3273,12 @@ export default defineComponent({
     }
 
     async function abortRetry() {
-      const response = await fetch("/api/abort-retry", { method: "POST" });
-      if (!response.ok) {
-        const data = (await response.json()) as { error?: string };
-        notice.value = `取消重试失败：${data.error ?? `HTTP ${response.status}`}`;
+      const sid = activeSessionId.value;
+      if (!sid) return;
+      try {
+        await sendAgentCommand(sid, { type: "abort_retry" });
+      } catch (error) {
+        notice.value = `取消重试失败：${error instanceof Error ? error.message : String(error)}`;
         return;
       }
       await loadRuntimeState();
@@ -3190,14 +3286,12 @@ export default defineComponent({
     }
 
     async function setQueueMode(kind: "steering" | "followUp", mode: "all" | "one-at-a-time") {
-      const response = await fetch(kind === "steering" ? "/api/steering-mode" : "/api/follow-up-mode", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode })
-      });
-      if (!response.ok) {
-        const data = (await response.json()) as { error?: string };
-        notice.value = `队列模式设置失败：${data.error ?? `HTTP ${response.status}`}`;
+      const sid = activeSessionId.value;
+      if (!sid) return;
+      try {
+        await sendAgentCommand(sid, { type: kind === "steering" ? "set_steering_mode" : "set_follow_up_mode", mode });
+      } catch (error) {
+        notice.value = `队列模式设置失败：${error instanceof Error ? error.message : String(error)}`;
         await loadRuntimeState();
         return;
       }
@@ -3222,12 +3316,24 @@ export default defineComponent({
     }
 
     async function copyMessage(message: ChatMessage) {
-      await navigator.clipboard.writeText(messageDisplayText(message));
-      notice.value = "已复制消息。";
+      try {
+        await writeClipboardText(messageDisplayText(message));
+        copiedMessageId.value = message.id;
+        if (copyFeedbackTimer.value !== null) {
+          window.clearTimeout(copyFeedbackTimer.value);
+        }
+        copyFeedbackTimer.value = window.setTimeout(() => {
+          if (copiedMessageId.value === message.id) copiedMessageId.value = "";
+          copyFeedbackTimer.value = null;
+        }, 1500);
+        notice.value = "已复制消息。";
+      } catch (error) {
+        notice.value = `复制失败：${error instanceof Error ? error.message : String(error)}`;
+      }
     }
 
     async function editFromMessage(message: ChatMessage) {
-      const targetId = previousAssistantMessageId(message);
+      const targetId = previousAssistantEntryId(message);
       if (!targetId) {
         draft.value = message.text;
         notice.value = "这条消息不能分支，已放回输入框。";
@@ -3236,23 +3342,17 @@ export default defineComponent({
       }
       notice.value = "正在回到这条消息...";
       try {
-        const response = await fetch("/api/navigate-tree", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ targetId })
-        });
-        if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-        const data = (await response.json()) as { cancelled?: boolean; editorText?: string };
+        const sid = activeSessionId.value;
+        if (!sid) throw new Error("No active session");
+        activeLeafId.value = targetId;
+        const data = await sendAgentCommand<{ cancelled?: boolean; editorText?: string }>(sid, { type: "navigate_tree", targetId });
         if (data.cancelled) {
           notice.value = "编辑已取消。";
           return;
         }
-        draft.value = data.editorText || message.text;
+        draft.value = message.text;
         pendingMessages.value = [];
-        await syncSessionListToRuntime();
+        await loadContext(sid, targetId);
         await loadSessionTree();
         await focusDraftInput();
         notice.value = "已回到这条消息之前，内容已放回输入框。";
@@ -3270,7 +3370,7 @@ export default defineComponent({
     }
 
     function canEditFromMessage(message: ChatMessage) {
-      return previousAssistantMessageId(message) !== null;
+      return previousAssistantEntryId(message) !== null;
     }
 
     async function selectBranchLeaf(leafId: string) {
@@ -3280,23 +3380,18 @@ export default defineComponent({
       }
       notice.value = "正在切换分支...";
       try {
-        const response = await fetch("/api/navigate-tree", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ targetId: leafId })
-        });
-        if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-        const data = (await response.json()) as { cancelled?: boolean };
+        const sid = activeSessionId.value;
+        if (!sid) throw new Error("No active session");
+        activeLeafId.value = leafId;
+        const data = await sendAgentCommand<{ cancelled?: boolean }>(sid, { type: "navigate_tree", targetId: leafId });
         if (data.cancelled) {
           notice.value = "分支切换已取消。";
           return;
         }
         activeTopPanel.value = null;
         pendingMessages.value = [];
-        await refreshActiveRuntime();
+        await loadContext(sid, leafId);
+        await loadSessionTree();
         notice.value = "已切换分支。";
       } catch (error) {
         notice.value = `切换分支失败：${error instanceof Error ? error.message : String(error)}`;
@@ -3306,8 +3401,8 @@ export default defineComponent({
     function canForkFromMessage(message: ChatMessage) {
       if (isStreaming.value) return false;
       if (message.role !== "user") return false;
-      if (!message.id || message.id.startsWith("pending-")) return false;
-      const index = messages.value.findIndex((item) => item.id === message.id);
+      if (!message.entryId || message.entryId.startsWith("pending-")) return false;
+      const index = messages.value.findIndex((item) => messageKey(item) === messageKey(message));
       return index > 0;
     }
 
@@ -3322,12 +3417,12 @@ export default defineComponent({
       };
     }
 
-    function previousAssistantMessageId(message: ChatMessage) {
-      if (isStreaming.value || message.role !== "user" || !message.id || message.id.startsWith("pending-")) return null;
-      const index = messages.value.findIndex((item) => item.id === message.id);
+    function previousAssistantEntryId(message: ChatMessage) {
+      if (isStreaming.value || message.role !== "user" || !message.entryId || message.entryId.startsWith("pending-")) return null;
+      const index = messages.value.findIndex((item) => messageKey(item) === messageKey(message));
       if (index <= 0) return null;
       const previous = messages.value[index - 1];
-      return previous?.role === "assistant" ? previous.id : null;
+      return previous?.role === "assistant" ? previous.entryId ?? null : null;
     }
 
     function shouldShowAssistantFooter(message: ChatMessage) {
@@ -3404,7 +3499,7 @@ export default defineComponent({
     }
 
     function isCompactMarker(message: ChatMessage) {
-      return message.role === "system" && (message.id.startsWith("local-compact-") || message.id.startsWith("compaction-"));
+      return message.role === "system" && message.id.startsWith("compaction-");
     }
 
     function compactMarkerText(message: ChatMessage) {
@@ -3431,130 +3526,57 @@ export default defineComponent({
     }
 
     function messageDisplayText(message: ChatMessage) {
-      return message.text || message.errorMessage || message.error || "";
+      const text = contentToMessageBlocks(message.content)
+        .filter(isTextMessageBlock)
+        .map((block) => block.text)
+        .filter(Boolean)
+        .join("\n");
+      return text || message.text || message.errorMessage || message.error || "";
     }
 
-    function openCommandDialog() {
-      isCommandDropdownOpen.value = true;
-      updateCommandQueryFromDraft();
-      highlightedCommandIndex.value = 0;
-      void loadCommands();
-    }
-
-    function toggleCommandDropdown() {
-      isCommandDropdownOpen.value = !isCommandDropdownOpen.value;
-      if (isCommandDropdownOpen.value) {
-        isModelDropdownOpen.value = false;
-        isThinkingDropdownOpen.value = false;
-        isToolPresetOpen.value = false;
-        updateCommandQueryFromDraft();
-        highlightedCommandIndex.value = 0;
-        void loadCommands();
-      }
-    }
-
-    function insertCommand(command: SlashCommand) {
-      applyCommandText(`/${command.name} `);
-      activeDialog.value = null;
-      isCommandDropdownOpen.value = false;
-      void nextTick(() => {
-        resizeDraftInput();
-        draftInput.value?.focus();
-      });
-    }
-
-    async function selectCommandSuggestion(suggestion: CommandSuggestion) {
-      if (suggestion.kind === "piagent") {
-        insertCommand(suggestion.command);
+    async function writeClipboardText(text: string): Promise<void> {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
         return;
       }
-      await runBuiltinCommand(suggestion.id);
+      const textarea = document.createElement("textarea");
+      textarea.value = text;
+      textarea.setAttribute("readonly", "true");
+      textarea.style.position = "fixed";
+      textarea.style.left = "-9999px";
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        if (!document.execCommand("copy")) throw new Error("clipboard unavailable");
+      } finally {
+        textarea.remove();
+      }
     }
 
-    function updateCommandQueryFromDraft() {
-      const input = draftInput.value;
-      const cursor = input?.selectionStart ?? draft.value.length;
-      const textBeforeCursor = draft.value.slice(0, cursor);
-      const currentLine = textBeforeCursor.slice(textBeforeCursor.lastIndexOf("\n") + 1);
-      if (!currentLine.startsWith("/") || currentLine.includes(" ")) {
-        commandQuery.value = "";
-        return;
-      }
-      commandQuery.value = currentLine.slice(1);
+    function closeComposerPopovers() {
+      isModelDropdownOpen.value = false;
+      isThinkingDropdownOpen.value = false;
+      isToolPresetOpen.value = false;
     }
 
-    function shouldShowCommandAutocomplete() {
-      const input = draftInput.value;
-      const cursor = input?.selectionStart ?? draft.value.length;
-      const textBeforeCursor = draft.value.slice(0, cursor);
-      const currentLine = textBeforeCursor.slice(textBeforeCursor.lastIndexOf("\n") + 1);
-      return currentLine.startsWith("/") && !currentLine.includes(" ");
+    function toggleModelDropdown() {
+      const nextOpen = !isModelDropdownOpen.value;
+      closeComposerPopovers();
+      isModelDropdownOpen.value = nextOpen;
     }
 
-    function applyCommandText(commandText: string) {
-      const input = draftInput.value;
-      const cursor = input?.selectionStart ?? draft.value.length;
-      const beforeCursor = draft.value.slice(0, cursor);
-      const afterCursor = draft.value.slice(input?.selectionEnd ?? cursor);
-      const lineStart = beforeCursor.lastIndexOf("\n") + 1;
-      const currentLine = beforeCursor.slice(lineStart);
-      const beforeLine = beforeCursor.slice(0, lineStart);
-      const replacement = currentLine.startsWith("/") && !currentLine.includes(" ")
-        ? commandText
-        : `${draft.value.trimEnd() ? "\n" : ""}${commandText}`;
-      const nextValue = currentLine.startsWith("/") && !currentLine.includes(" ")
-        ? `${beforeLine}${replacement}${afterCursor}`
-        : `${draft.value.trimEnd()}${replacement}`;
-      const nextCursor = currentLine.startsWith("/") && !currentLine.includes(" ")
-        ? beforeLine.length + replacement.length
-        : nextValue.length;
-      draft.value = nextValue;
-      void nextTick(() => {
-        resizeDraftInput();
-        draftInput.value?.focus();
-        draftInput.value?.setSelectionRange(nextCursor, nextCursor);
-      });
+    function toggleThinkingDropdown() {
+      const nextOpen = !isThinkingDropdownOpen.value;
+      closeComposerPopovers();
+      isThinkingDropdownOpen.value = nextOpen;
     }
 
-    async function runBuiltinCommand(commandId: BuiltinCommandId) {
-      isCommandDropdownOpen.value = false;
-      if (commandId === "slash") {
-        applyCommandText("/");
-        await focusDraftInput();
-        return;
-      }
-      if (commandId === "referencePreview") {
-        if (!previewResource.value) {
-          notice.value = "右侧没有打开文件。";
-          return;
-        }
-        referencePreviewResource();
-        return;
-      }
-      if (commandId === "skills") {
-        openDialog("skillManager");
-        return;
-      }
-      if (commandId === "systemPrompt") {
-        toggleTopPanel("system");
-        return;
-      }
-      if (commandId === "exportHtml") {
-        await exportHtml();
-        return;
-      }
-      await compactSession();
+    function toggleToolPresetDropdown() {
+      const nextOpen = !isToolPresetOpen.value;
+      closeComposerPopovers();
+      isToolPresetOpen.value = nextOpen;
     }
 
-    function appendLocalSystemMessage(text: string) {
-      const message: ChatMessage = {
-        id: `local-compact-${Date.now()}`,
-        role: "system",
-        text,
-        time: formatDisplayTime(new Date())
-      };
-      messages.value = [...messages.value, message];
-    }
 
     function referencePreviewResource() {
       const preview = previewResource.value;
@@ -3724,28 +3746,41 @@ export default defineComponent({
       previewWrapLines.value = !previewWrapLines.value;
     }
 
-    async function applyToolPreset(presetId: Exclude<ToolPresetId, "custom">) {
+    async function applyToolPreset(presetId: ToolPresetId) {
       const preset = toolPresetOptions.find((item) => item.id === presetId);
       if (!preset) return;
-      const availableNames = new Set(tools.value.map((tool) => tool.name));
-      const toolNames = preset.tools.filter((name) => availableNames.has(name));
-      const response = await fetch("/api/tools", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ toolNames })
-      });
-      if (!response.ok) {
-        const data = (await response.json()) as { error?: string };
-        notice.value = `工具预设设置失败：${data.error ?? `HTTP ${response.status}`}`;
+      const toolNames = [...preset.tools];
+      selectedToolPreset.value = preset.id;
+      tools.value = applyToolSelection(tools.value, toolNames);
+      await applyToolNames(toolNames, `工具预设已切换为：${preset.label}。`);
+    }
+
+    async function applyToolNames(toolNames: string[], successMessage: string) {
+      const sid = activeSessionId.value;
+      if (!sid || isBlankSession.value) {
+        isToolPresetOpen.value = false;
+        notice.value = successMessage;
         return;
       }
-      const data = (await response.json()) as { tools?: ToolEntry[] };
-      tools.value = data.tools ?? tools.value.map((tool) => ({ ...tool, active: toolNames.includes(tool.name) }));
+      try {
+        const data = await sendAgentCommand<ToolEntry[] | { tools?: ToolEntry[] }>(sid, { type: "set_tools", toolNames });
+        const nextTools = normalizeToolEntries(data);
+        tools.value = nextTools.length > 0 ? nextTools : applyToolSelection(tools.value, toolNames);
+        selectedToolPreset.value = inferToolPreset(tools.value);
+      } catch (error) {
+        notice.value = `工具预设设置失败：${error instanceof Error ? error.message : String(error)}`;
+        selectedToolPreset.value = inferToolPreset(tools.value);
+        return;
+      }
       isToolPresetOpen.value = false;
-      notice.value = `工具预设已切换为：${preset.label}。`;
+      notice.value = successMessage;
     }
 
     async function toggleSkillModelInvocation(skill: SkillItem) {
+      if (!skillCanToggleModelInvocation(skill)) {
+        skillError.value = "系统内置 Skill 不能在这里直接修改；如需调整，请复制到全局或项目 Skill 后再改。";
+        return;
+      }
       skillTogglePath.value = skill.filePath;
       skillError.value = "";
       const nextDisabled = !skill.disableModelInvocation;
@@ -3820,29 +3855,143 @@ export default defineComponent({
       }
     }
 
+    function resetResourceImportPreview() {
+      resourceImportPreview.value = null;
+      resourceImportOverwrite.value = false;
+      resourceImportError.value = "";
+    }
+
+    function setResourceImportKind(kind: ResourceImportKind) {
+      resourceImportKind.value = kind;
+      resetResourceImportPreview();
+    }
+
+    function setResourceImportScope(scope: ResourceImportScope) {
+      resourceImportScope.value = scope;
+      resetResourceImportPreview();
+    }
+
+    async function previewResourceImport() {
+      if (!activeProjectId.value) return;
+      const sourcePath = resourceImportPath.value.trim();
+      if (!sourcePath) {
+        resourceImportError.value = "先填写本地来源路径。";
+        return;
+      }
+      isPreviewingResourceImport.value = true;
+      resourceImportError.value = "";
+      resourceImportPreview.value = null;
+      resourceImportOverwrite.value = false;
+      try {
+        const response = await fetch("/api/resources/import/preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            projectId: activeProjectId.value,
+            kind: resourceImportKind.value,
+            scope: resourceImportScope.value,
+            sourcePath
+          })
+        });
+        const data = (await response.json()) as { preview?: ResourceImportPreview; error?: string };
+        if (!response.ok || !data.preview) {
+          throw new Error(data.error ?? `HTTP ${response.status}`);
+        }
+        resourceImportPreview.value = data.preview;
+        resourceImportOverwrite.value = false;
+      } catch (error) {
+        resourceImportError.value = error instanceof Error ? error.message : String(error);
+      } finally {
+        isPreviewingResourceImport.value = false;
+      }
+    }
+
+    async function applyResourceImport() {
+      if (!activeProjectId.value || !resourceImportPreview.value) return;
+      if (resourceImportPreview.value.exists && !resourceImportOverwrite.value) {
+        resourceImportError.value = "目标已存在，勾选覆盖后再导入。";
+        return;
+      }
+      isApplyingResourceImport.value = true;
+      resourceImportError.value = "";
+      try {
+        const response = await fetch("/api/resources/import/apply", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            projectId: activeProjectId.value,
+            kind: resourceImportPreview.value.kind,
+            scope: resourceImportPreview.value.scope,
+            sourcePath: resourceImportPreview.value.sourcePath,
+            overwrite: resourceImportOverwrite.value
+          })
+        });
+        const data = (await response.json()) as {
+          preview?: ResourceImportPreview;
+          resources?: ResourceItem[];
+          skills?: SkillItem[];
+          error?: string;
+        };
+        if (!response.ok || !data.preview) {
+          throw new Error(data.error ?? `HTTP ${response.status}`);
+        }
+        resources.value = data.resources ?? resources.value;
+        skills.value = data.skills ?? skills.value;
+        resetExtensionDrafts();
+        if (data.preview.kind === "plugin") {
+          skillPluginMode.value = true;
+          skillAddMode.value = false;
+          selectedSkillPath.value = "";
+          selectedExtensionPath.value = data.preview.targetPath;
+        } else {
+          skillPluginMode.value = false;
+          skillAddMode.value = false;
+          selectedSkillPath.value = data.preview.detailPath;
+        }
+        resourceImportPreview.value = null;
+        resourceImportPath.value = "";
+        resourceImportOverwrite.value = false;
+        await Promise.all([loadSkills(), loadResources(), loadTools(), loadRuntimeState()]);
+        notice.value = `已导入${data.preview.kind === "plugin" ? "插件" : "Skill"}：${data.preview.name}`;
+      } catch (error) {
+        resourceImportError.value = error instanceof Error ? error.message : String(error);
+      } finally {
+        isApplyingResourceImport.value = false;
+      }
+    }
+
     function resetExtensionDrafts() {
       const next: Record<string, ExtensionDraft> = {};
       for (const resource of extensionResources.value) {
         next[resource.path] = {
           globalEnabled: resource.globalEnabled ?? false,
-          projectEnabled: resource.projectEnabled ?? false
+          projectEnabled: resource.projectEnabled ?? false,
+          globalConfig: cloneConfig(resource.config?.globalEffective ?? resource.config?.global ?? {}),
+          projectConfig: cloneConfig(resource.config?.effective ?? resource.config?.project ?? {})
         };
       }
       extensionDrafts.value = next;
+      if (!selectedExtensionPath.value && extensionResources.value.length > 0) {
+        selectedExtensionPath.value = extensionResources.value[0].path;
+      }
       extensionSaveStatus.value = "";
     }
 
     function extensionDraft(resource: ResourceItem): ExtensionDraft {
       return extensionDrafts.value[resource.path] ?? {
         globalEnabled: resource.globalEnabled ?? false,
-        projectEnabled: resource.projectEnabled ?? false
+        projectEnabled: resource.projectEnabled ?? false,
+        globalConfig: cloneConfig(resource.config?.globalEffective ?? resource.config?.global ?? {}),
+        projectConfig: cloneConfig(resource.config?.effective ?? resource.config?.project ?? {})
       };
     }
 
     function extensionDraftChanged(resource: ResourceItem) {
       const draft = extensionDraft(resource);
-      return draft.globalEnabled !== (resource.globalEnabled ?? false) ||
-        draft.projectEnabled !== (resource.projectEnabled ?? false);
+      return (extensionCanUseGlobalScope(resource) && draft.globalEnabled !== (resource.globalEnabled ?? false)) ||
+        draft.projectEnabled !== (resource.projectEnabled ?? false) ||
+        (extensionCanUseGlobalScope(resource) && !sameJsonObject(draft.globalConfig, resource.config?.globalEffective ?? resource.config?.global ?? {})) ||
+        !sameJsonObject(draft.projectConfig, resource.config?.effective ?? resource.config?.project ?? {});
     }
 
     function extensionGlobalEnabled(resource: ResourceItem) {
@@ -3856,6 +4005,10 @@ export default defineComponent({
     function toggleExtensionResource(resource: ResourceItem, targetScope: "global" | "project") {
       extensionError.value = "";
       extensionSaveStatus.value = "";
+      if (targetScope === "global" && !extensionCanUseGlobalScope(resource)) {
+        extensionError.value = "项目插件只能在当前项目启用。";
+        return;
+      }
       const draft = extensionDraft(resource);
       extensionDrafts.value = {
         ...extensionDrafts.value,
@@ -3864,6 +4017,41 @@ export default defineComponent({
           [targetScope === "global" ? "globalEnabled" : "projectEnabled"]:
             targetScope === "global" ? !draft.globalEnabled : !draft.projectEnabled
         }
+      };
+    }
+
+    function selectExtensionResource(resource: ResourceItem) {
+      selectedExtensionPath.value = resource.path;
+      if (!extensionCanUseGlobalScope(resource)) {
+        extensionConfigScope.value = "project";
+      }
+      skillPluginMode.value = true;
+      skillAddMode.value = false;
+      selectedSkillPath.value = "";
+    }
+
+    function updateExtensionConfigField(field: PluginSchemaField, event: Event) {
+      const resource = selectedExtension.value;
+      if (!resource) return;
+      const draft = extensionDraft(resource);
+      const input = event.target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+      const value = readPluginFieldInputValue(field, input);
+      const scope = extensionConfigScopeFor(resource);
+      const targetConfig = scope === "global" ? draft.globalConfig : draft.projectConfig;
+      const nextConfig = setNestedConfigValue(targetConfig, field.path, value);
+      extensionDrafts.value = {
+        ...extensionDrafts.value,
+        [resource.path]: {
+          ...draft,
+          [scope === "global" ? "globalConfig" : "projectConfig"]: nextConfig
+        }
+      };
+    }
+
+    function toggleSecretField(path: string) {
+      visibleSecretFields.value = {
+        ...visibleSecretFields.value,
+        [path]: !visibleSecretFields.value[path]
       };
     }
 
@@ -3877,7 +4065,7 @@ export default defineComponent({
         const changes = extensionResources.value.flatMap((resource) => {
           const draft = extensionDraft(resource);
           const result: Array<{ path: string; enabled: boolean; targetScope: "global" | "project" }> = [];
-          if (draft.globalEnabled !== (resource.globalEnabled ?? false)) {
+          if (extensionCanUseGlobalScope(resource) && draft.globalEnabled !== (resource.globalEnabled ?? false)) {
             result.push({ path: resource.path, enabled: draft.globalEnabled, targetScope: "global" });
           }
           if (draft.projectEnabled !== (resource.projectEnabled ?? false)) {
@@ -3885,13 +4073,25 @@ export default defineComponent({
           }
           return result;
         });
-        if (changes.length === 0) return;
+        const configPatches = extensionResources.value.flatMap((resource) => {
+          const draft = extensionDraft(resource);
+          const result: Array<{ path: string; config: Record<string, unknown>; targetScope: "global" | "project" }> = [];
+          if (extensionCanUseGlobalScope(resource) && !sameJsonObject(draft.globalConfig, resource.config?.globalEffective ?? resource.config?.global ?? {})) {
+            result.push({ path: resource.path, config: draft.globalConfig, targetScope: "global" });
+          }
+          if (!sameJsonObject(draft.projectConfig, resource.config?.effective ?? resource.config?.project ?? {})) {
+            result.push({ path: resource.path, config: draft.projectConfig, targetScope: "project" });
+          }
+          return result;
+        });
+        if (changes.length === 0 && configPatches.length === 0) return;
         const response = await fetch("/api/extensions", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             projectId: activeProjectId.value,
-            changes
+            changes,
+            configPatches
           })
         });
         if (!response.ok) {
@@ -3919,15 +4119,41 @@ export default defineComponent({
       return "路径";
     }
 
+    function skillCanToggleModelInvocation(skill: SkillItem) {
+      return skill.sourceInfo.scope !== "builtin";
+    }
+
+    function skillToggleTitle(skill: SkillItem) {
+      if (!skillCanToggleModelInvocation(skill)) return "系统内置 Skill 只读，不能直接修改";
+      return skill.disableModelInvocation ? "允许模型自动看到该 Skill" : "从模型提示词隐藏该 Skill";
+    }
+
     function resourceScopeLabel(scope: ResourceItem["scope"]) {
       if (scope === "project") return "项目";
       if (scope === "global") return "全局";
       return "内置";
     }
 
+    function extensionLevelLabel(resource: ResourceItem) {
+      if (resource.extensionLevel === "project") return "项目插件";
+      if (resource.extensionLevel === "global") return "全局插件";
+      return "系统插件";
+    }
+
+    function extensionCanUseGlobalScope(resource: ResourceItem) {
+      return resource.canEnableGlobally !== false;
+    }
+
+    function extensionConfigScopeFor(resource: ResourceItem): PluginConfigScope {
+      return extensionCanUseGlobalScope(resource) ? extensionConfigScope.value : "project";
+    }
+
     function extensionStatusLabel(resource: ResourceItem) {
       const draft = extensionDraft(resource);
       const prefix = extensionDraftChanged(resource) ? "待保存：" : "";
+      if (!extensionCanUseGlobalScope(resource)) {
+        return `${prefix}${draft.projectEnabled ? resource.enabled ? "本项目启用" : "本项目启用，未加载" : "本项目停用"}`;
+      }
       if (draft.projectEnabled) return `${prefix}${resource.enabled ? "本项目启用" : "本项目启用，未加载"}`;
       if (draft.globalEnabled) return `${prefix}${resource.enabled ? "已全局加载，本项目未启用" : "全局启用，未加载"}`;
       return `${prefix}${resource.enabled ? "已加载" : "未加载"}`;
@@ -3945,6 +4171,13 @@ export default defineComponent({
       return path;
     }
 
+    function mcpServerSummary(server: McpServerConfig): string {
+      if (server.transport === "stdio") {
+        return [server.command, ...(server.args ?? [])].filter(Boolean).join(" ");
+      }
+      return server.url ?? "";
+    }
+
     function resizeDraftInput() {
       const textarea = draftInput.value;
       if (!textarea) return;
@@ -3958,19 +4191,6 @@ export default defineComponent({
 
     function handleDraftInput() {
       resizeDraftInput();
-      if (shouldShowCommandAutocomplete()) {
-        updateCommandQueryFromDraft();
-        isCommandDropdownOpen.value = true;
-        isModelDropdownOpen.value = false;
-        isThinkingDropdownOpen.value = false;
-        isToolPresetOpen.value = false;
-        highlightedCommandIndex.value = 0;
-        void loadCommands();
-        return;
-      }
-      if (isCommandDropdownOpen.value) {
-        isCommandDropdownOpen.value = false;
-      }
     }
 
     function handleDraftCompositionStart() {
@@ -3983,41 +4203,6 @@ export default defineComponent({
     }
 
     function handleDraftKeydown(event: KeyboardEvent) {
-      if (isCommandDropdownOpen.value) {
-        if (event.key === "ArrowDown") {
-          event.preventDefault();
-          highlightedCommandIndex.value = commandSuggestions.value.length === 0
-            ? 0
-            : (highlightedCommandIndex.value + 1) % commandSuggestions.value.length;
-          return;
-        }
-        if (event.key === "ArrowUp") {
-          event.preventDefault();
-          highlightedCommandIndex.value = commandSuggestions.value.length === 0
-            ? 0
-            : (highlightedCommandIndex.value - 1 + commandSuggestions.value.length) % commandSuggestions.value.length;
-          return;
-        }
-        if (event.key === "Escape") {
-          event.preventDefault();
-          isCommandDropdownOpen.value = false;
-          return;
-        }
-        if (event.key === "Tab") {
-          event.preventDefault();
-          const suggestion = commandSuggestions.value[highlightedCommandIndex.value];
-          if (suggestion) void selectCommandSuggestion(suggestion);
-          return;
-        }
-        if (event.key === "Enter" && !event.shiftKey) {
-          const suggestion = commandSuggestions.value[highlightedCommandIndex.value];
-          if (suggestion && shouldShowCommandAutocomplete()) {
-            event.preventDefault();
-            void selectCommandSuggestion(suggestion);
-            return;
-          }
-        }
-      }
       if (event.key !== "Enter" || event.shiftKey) return;
       if (event.ctrlKey || event.altKey || event.metaKey) return;
       if (event.isComposing || isDraftComposing.value || event.keyCode === 229) return;
@@ -4033,17 +4218,12 @@ export default defineComponent({
     async function sendSteer() {
       const message = buildPromptMessage();
       if (!message) return;
+      closeComposerPopovers();
       const images = buildPromptImages();
+      const sid = activeSessionId.value;
+      if (!sid) return;
       const wasStreaming = isStreaming.value;
       if (!wasStreaming && !ensureModelReady()) return;
-      if (!wasStreaming) {
-        try {
-          await ensureRuntimeSessionForPrompt();
-        } catch (error) {
-          notice.value = `创建会话失败：${error instanceof Error ? error.message : String(error)}`;
-          return;
-        }
-      }
       const pendingMessage = createPendingMessage(message);
       pendingMessage.time = "引导中";
       pendingMessages.value = [...pendingMessages.value, pendingMessage];
@@ -4051,15 +4231,10 @@ export default defineComponent({
       attachments.value = [];
       notice.value = "正在发送引导...";
       try {
-        const response = await fetch(wasStreaming ? "/api/steer" : "/api/prompt", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(wasStreaming ? { message, images } : { message, images, streamingBehavior: "steer" })
-        });
-        if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
+        connectEvents(sid);
+        await sendAgentCommand(sid, wasStreaming
+          ? { type: "steer", message, images }
+          : { type: "prompt", message, images, streamingBehavior: "steer" });
         notice.value = "已发送引导。";
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
@@ -4071,7 +4246,10 @@ export default defineComponent({
     async function sendFollowUp() {
       const message = buildPromptMessage();
       if (!message) return;
+      closeComposerPopovers();
       const images = buildPromptImages();
+      const sid = activeSessionId.value;
+      if (!sid) return;
       const pendingMessage = createPendingMessage(message);
       pendingMessage.time = "跟进排队";
       pendingMessages.value = [...pendingMessages.value, pendingMessage];
@@ -4079,15 +4257,10 @@ export default defineComponent({
       attachments.value = [];
       notice.value = "正在发送跟进...";
       try {
-        const response = await fetch(isStreaming.value ? "/api/follow-up" : "/api/prompt", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(isStreaming.value ? { message, images } : { message, images, streamingBehavior: "followUp" })
-        });
-        if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
+        connectEvents(sid);
+        await sendAgentCommand(sid, isStreaming.value
+          ? { type: "follow_up", message, images }
+          : { type: "prompt", message, images, streamingBehavior: "followUp" });
         notice.value = "已发送跟进。";
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
@@ -4097,10 +4270,11 @@ export default defineComponent({
     }
 
     function stopGeneration() {
-      isStreaming.value = false;
-      shouldHoldStreamScroll.value = false;
+      const sid = activeSessionId.value;
+      if (!sid) return;
+      endStreamingDisplay();
       notice.value = "正在停止生成...";
-      void fetch("/api/abort", { method: "POST" }).finally(() => {
+      void sendAgentCommand(sid, { type: "abort" }).finally(() => {
         void refreshActiveRuntime();
         notice.value = "已停止生成。";
       });
@@ -4114,54 +4288,73 @@ export default defineComponent({
       const message = buildPromptMessage();
       if (!message) return;
       if (!ensureModelReady()) return;
+      closeComposerPopovers();
       const pendingAttachments = [...attachments.value];
       const images = buildPromptImages();
       const localUserMessage = createLocalUserMessage(message);
       appendRuntimeMessage(localUserMessage);
       draft.value = "";
       attachments.value = [];
-      isStreaming.value = true;
+      startStreamingDisplay();
       agentPhase.value = { kind: "waiting_model" };
-      dispatchStream({ type: "start" });
       scheduleUserMessageTopScroll(localUserMessage.id);
       try {
-        await ensureRuntimeSessionForPrompt();
+        if (isBlankSession.value) {
+          const response = await fetch(apiUrl("/api/agent/new"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              cwd: activeProject.value.path,
+              type: "prompt",
+              message,
+              images,
+              provider: sendModel.value.provider,
+              modelId: sendModel.value.modelId,
+              toolNames: activeToolNamesForNewSession(),
+              ...(sendThinkingLevel.value !== "auto" ? { thinkingLevel: sendThinkingLevel.value } : {})
+            })
+          });
+          const body = (await response.json().catch(() => ({}))) as { sessionId?: string; sessionPath?: string; error?: string };
+          if (!response.ok || body.error || !body.sessionId) throw new Error(body.error ?? `HTTP ${response.status}`);
+          isBlankSession.value = false;
+          blankSessionId.value = "";
+          activeSessionId.value = body.sessionId;
+          if (body.sessionPath) {
+            const localSession: Session = {
+              id: body.sessionId,
+              projectId: activeProjectId.value,
+              title: trimSessionTitle(message),
+              time: formatEventTime(Date.now()),
+              branch: "主线",
+              depth: 0,
+              path: body.sessionPath
+            };
+            const existingSession = sessions.value.some((item) => item.id === body.sessionId);
+            sessions.value = existingSession
+              ? sessions.value.map((item) => (item.id === body.sessionId ? { ...item, ...localSession } : item))
+              : [localSession, ...sessions.value];
+          }
+          connectEvents(body.sessionId);
+        } else {
+          const sid = activeSessionId.value;
+          if (!sid) throw new Error("No active session");
+          connectEvents(sid);
+          await sendAgentCommand(sid, { type: "prompt", message, images });
+        }
+        notice.value = `已发送，模型：${sendModel.value.label || "未配置"}`;
       } catch (error) {
-        isStreaming.value = false;
-        shouldHoldStreamScroll.value = false;
+        endStreamingDisplay();
         agentPhase.value = null;
-        dispatchStream({ type: "end" });
+        finishStreamingMessage(null);
         const errorMessage = error instanceof Error ? error.message : String(error);
         failLocalMessage(localUserMessage.id, errorMessage);
         if (!draft.value) {
           draft.value = message;
           attachments.value = pendingAttachments;
         }
-        notice.value = `创建会话失败：${errorMessage}`;
-        return;
-      }
-      try {
-        const response = await fetch("/api/prompt", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message, images })
-        });
-        if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-        notice.value = `已发送，模型：${sendModel.value.label || "未配置"}`;
-      } catch (error) {
-        isStreaming.value = false;
-        shouldHoldStreamScroll.value = false;
-        agentPhase.value = null;
-        dispatchStream({ type: "end" });
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        failLocalMessage(localUserMessage.id, errorMessage);
         notice.value = `发送失败：${errorMessage}`;
       }
     }
-
     function ensureModelReady() {
       if (sendModel.value.provider && sendModel.value.modelId) return true;
       notice.value = modelSetupHint.value || "当前没有可用模型，先在“模型”里保存可用配置。";
@@ -4211,14 +4404,17 @@ export default defineComponent({
       pendingScrollToUserMessageId.value = messageId;
       scrollAfterRender(() => {
         updateStreamSpacerHeight();
+        scrollMessageToTop(messageId, "instant");
         scrollAfterRender(() => {
-          if (pendingScrollToUserMessageId.value === messageId) {
-            pendingScrollToUserMessageId.value = "";
-          }
           initialMessageScrollDone.value = true;
-          scrollLatestUserMessageToTop("instant");
-          window.requestAnimationFrame(() => {
+          pendingScrollToUserMessageId.value = "";
+          if (!scrollMessageToTop(messageId, "instant")) {
             scrollLatestUserMessageToTop("instant");
+          }
+          window.requestAnimationFrame(() => {
+            if (!scrollMessageToTop(messageId, "instant")) {
+              scrollLatestUserMessageToTop("instant");
+            }
           });
         });
       });
@@ -4230,6 +4426,12 @@ export default defineComponent({
       });
     }
 
+    function updateStreamSpacerHeight() {
+      const element = messageList.value;
+      const fallback = Math.round(window.innerHeight * 0.75);
+      streamSpacerHeight.value = Math.max(element?.clientHeight ?? 0, fallback, 320);
+    }
+
     function scrollAfterRender(action: () => void) {
       void nextTick(() => {
         window.requestAnimationFrame(() => {
@@ -4238,11 +4440,6 @@ export default defineComponent({
       });
     }
 
-    function updateStreamSpacerHeight() {
-      const element = messageList.value;
-      const fallbackHeight = Math.round(window.innerHeight * 0.8);
-      streamSpacerHeight.value = Math.max(element?.clientHeight ?? fallbackHeight, 240);
-    }
 
     function scrollMessagesToBottom(behavior: ScrollBehavior = "instant") {
       const element = messageList.value;
@@ -4262,11 +4459,12 @@ export default defineComponent({
 
     function scrollMessageToTop(messageId: string, behavior: ScrollBehavior = "smooth") {
       const container = messageList.value;
-      if (!container) return;
+      if (!container) return false;
       const target = Array.from(container.querySelectorAll<HTMLElement>(".message"))
         .find((element) => element.dataset.messageId === messageId);
-      if (!target) return;
+      if (!target) return false;
       scrollElementToTop(container, target, behavior);
+      return true;
     }
 
     function scrollElementToTop(container: HTMLElement, target: HTMLElement, behavior: ScrollBehavior) {
@@ -4276,8 +4474,6 @@ export default defineComponent({
 
     void nextTick(resizeDraftInput);
     void loadBootstrap();
-    connectEvents();
-
     onBeforeUnmount(() => {
       eventSource.value?.close();
       if (refreshTimer.value !== null) {
@@ -4289,7 +4485,13 @@ export default defineComponent({
       if (compactErrorTimer.value !== null) {
         window.clearTimeout(compactErrorTimer.value);
       }
-      stopPostAgentRefreshTimer();
+      if (copyFeedbackTimer.value !== null) {
+        window.clearTimeout(copyFeedbackTimer.value);
+      }
+      if (refreshFeedbackTimer.value !== null) {
+        window.clearTimeout(refreshFeedbackTimer.value);
+      }
+      stopStreamStatsRefresh();
       stopColumnResize();
     });
 
@@ -4312,8 +4514,6 @@ export default defineComponent({
       cancelDeleteSession,
       cancelRenameProject,
       cancelRenameSession,
-      commands,
-      commandSuggestions,
       attachments,
       availableThinkingLevels,
       availableSendThinkingLevels,
@@ -4341,9 +4541,6 @@ export default defineComponent({
       confirmDeleteSession,
       fetchedProviderModelIds,
       hasFetchedProviderModels,
-      hasBuiltinCommandSuggestions,
-      hasPiAgentCommands,
-      highlightedCommandIndex,
       isExplorerOpen,
       hasEarlierMessages,
       isBlankSession,
@@ -4362,19 +4559,22 @@ export default defineComponent({
       isUserTaskPanel,
       planRunStats,
       isFetchingProviderModels,
-      isCommandDropdownOpen,
+      copiedMessageId,
       isProjectMenuOpen,
       isLoadingSkills,
       isLoadingPlan,
       isModelDropdownOpen,
       isRefreshingAll,
       isRefreshingFiles,
+      refreshAllDone,
+      refreshFilesDone,
       isRightPanelVisible,
       isSidebarVisible,
       isThinkingDropdownOpen,
       isToolPresetOpen,
       isStreaming,
       shouldHoldStreamScroll,
+      streamSpacerHeight,
       loadProjectDetails,
       loadEarlierMessages,
       loadPromptFiles,
@@ -4452,9 +4652,10 @@ export default defineComponent({
       selectedSkill,
       selectedSkillPath,
       skillPluginMode,
-      skillGroups,
       skillError,
       skillTogglePath,
+      skillCanToggleModelInvocation,
+      skillToggleTitle,
       taskMutationId,
       taskDraftModeLabel,
       taskDraftScheduleLabel,
@@ -4476,6 +4677,14 @@ export default defineComponent({
       skillSearchQuery,
       skillSearchResults,
       skillSearchError,
+      resourceImportKind,
+      resourceImportScope,
+      resourceImportPath,
+      resourceImportPreview,
+      resourceImportOverwrite,
+      resourceImportError,
+      isPreviewingResourceImport,
+      isApplyingResourceImport,
       isSearchingSkills,
       isSavingPlan,
       isDreamPromptEditorOpen,
@@ -4488,6 +4697,7 @@ export default defineComponent({
       toolPresetOptions,
       currentToolPreset,
       currentToolPresetLabel,
+      activeToolSummary,
       phaseLabel,
       topbarStats,
       lastVisibleMessageId,
@@ -4539,20 +4749,22 @@ export default defineComponent({
       handleQueueModeChange,
       openDefaultProject,
       openCustomProject,
-      openCommandDialog,
       openDialog,
-      toggleCommandDropdown,
+      toggleModelDropdown,
+      toggleThinkingDropdown,
+      toggleToolPresetDropdown,
       cloneSession,
       copyMessage,
       editFromMessage,
       referenceProjectFile,
       handleProjectFileClick,
       handleAttachmentChange,
-      insertCommand,
-      runBuiltinCommand,
-      builtinCommands,
       searchSkills,
       installSkillPackage,
+      setResourceImportKind,
+      setResourceImportScope,
+      previewResourceImport,
+      applyResourceImport,
       toggleExtensionResource,
       saveExtensionChanges,
       resetExtensionDrafts,
@@ -4563,8 +4775,25 @@ export default defineComponent({
       extensionTogglePath,
       extensionError,
       extensionSaveStatus,
+      selectedExtension,
+      selectedExtensionPath,
+      extensionConfigScope,
+      extensionAdvancedOpen,
+      selectedExtensionFields,
+      visibleExtensionFields,
+      hiddenExtensionFieldCount,
+      selectedExtensionHasConfig,
+      visibleSecretFields,
       resourceScopeLabel,
+      extensionLevelLabel,
+      extensionCanUseGlobalScope,
+      extensionConfigScopeFor,
       extensionStatusLabel,
+      mcpServerSummary,
+      selectExtensionResource,
+      updateExtensionConfigField,
+      toggleSecretField,
+      pluginConfigFieldTextValue,
       applyToolPreset,
       refreshAll,
       refreshSettingsData,
@@ -4573,7 +4802,6 @@ export default defineComponent({
       scrollMessagesToBottom,
       selectProject,
       selectSession,
-      selectCommandSuggestion,
       sendSteer,
       sendFollowUp,
       setAutoRetry,
@@ -4589,13 +4817,7 @@ export default defineComponent({
       stopGeneration,
       submitPrompt,
       streamSpeedClass,
-      streamTextVisible,
-      streamThinkingVisible,
-      streamSpacerHeight,
-      streamingMessage,
       streamingTokenStats,
-      bindStreamTextElement,
-      bindStreamThinkingElement,
       toggleSkillModelInvocation,
       testSelectedModel,
       themeToggleTitle,
@@ -4631,6 +4853,9 @@ export default defineComponent({
       isToolCallBlockExpanded,
       isToolCallError,
       toggleToolCallBlock,
+      hasToolCallResult,
+      isToolCallResultEmpty,
+      toolCallInputText,
       toolCallPreview,
       toolCallResultText,
       toolCallStatus,
@@ -4639,6 +4864,7 @@ export default defineComponent({
       toolMessageStatus,
       toolMessageTitle,
       taskScheduleLabel,
+      taskTimelineLabel,
       taskStatusLabel,
       planRunsForTask,
       runDeliveryLabel,
@@ -4806,11 +5032,13 @@ function normalizeEventMessage(value: unknown, fallbackId: string): ChatMessage 
   const role = normalizeMessageRole(value.role);
   if (!role) return null;
 
-  const blocks = contentToMessageBlocks(value.content);
+  const content = normalizeMessageContent(value.content);
+  const blocks = contentToMessageBlocks(content);
   const usage = readMessageUsage(value.usage);
   return {
     id: readMessageId(value, fallbackId),
     role,
+    content,
     text: blocksToMessageText(blocks),
     blocks: blocks.length > 0 ? blocks : undefined,
     time: typeof value.timestamp === "number" ? formatEventTime(value.timestamp) : undefined,
@@ -4824,77 +5052,6 @@ function normalizeEventMessage(value: unknown, fallbackId: string): ChatMessage 
     isError: typeof value.isError === "boolean" ? value.isError : undefined,
     usage
   };
-}
-
-function normalizeStreamEventMessage(
-  rawMessage: unknown,
-  rawAssistantEvent: unknown,
-  previous: ChatMessage | null,
-  fallbackId: string
-): ChatMessage | null {
-  const normalized = normalizeEventMessage(rawMessage, fallbackId);
-  if (!normalized || normalized.role !== "assistant") return normalized;
-  if (!isRecord(rawAssistantEvent) || typeof rawAssistantEvent.type !== "string") return normalized;
-
-  const event = rawAssistantEvent;
-  const eventType = event.type;
-  if (
-    eventType !== "text_start" &&
-    eventType !== "text_delta" &&
-    eventType !== "text_end" &&
-    eventType !== "thinking_start" &&
-    eventType !== "thinking_delta" &&
-    eventType !== "thinking_end" &&
-    eventType !== "toolcall_start" &&
-    eventType !== "toolcall_delta" &&
-    eventType !== "toolcall_end"
-  ) {
-    return normalized;
-  }
-
-  const blocks = previous?.role === "assistant"
-    ? cloneMessageBlocks(previous.blocks ?? [])
-    : [];
-  const base = {
-    ...normalized,
-    id: previous?.id ?? normalized.id
-  };
-
-  if (eventType.startsWith("text_")) {
-    const index = readContentIndex(event, blocks.length);
-    const text =
-      eventType === "text_end"
-        ? readBlockText(event, "content")
-        : eventType === "text_delta"
-          ? readOptionalString(event.delta) ?? ""
-          : "";
-    const nextBlocks =
-      eventType === "text_delta"
-        ? appendTextBlockAt(blocks, index, text)
-        : setTextBlockAt(blocks, index, text);
-    return messageWithBlocks(base, nextBlocks);
-  }
-
-  if (eventType.startsWith("thinking_")) {
-    const index = readContentIndex(event, blocks.length);
-    const text =
-      eventType === "thinking_end"
-        ? readBlockText(event, "content")
-        : eventType === "thinking_delta"
-          ? readOptionalString(event.delta) ?? ""
-          : "";
-    const nextBlocks =
-      eventType === "thinking_delta"
-        ? appendThinkingBlockAt(blocks, index, text)
-        : setThinkingBlockAt(blocks, index, text);
-    return messageWithBlocks(base, nextBlocks);
-  }
-
-  const index = readContentIndex(event, blocks.length);
-  const toolBlock = eventType === "toolcall_end" && isRecord(event.toolCall)
-    ? toolCallEventToBlock(event.toolCall)
-    : readToolCallFromPartial(event, index);
-  return messageWithBlocks(base, setToolCallBlockAt(blocks, index, toolBlock));
 }
 
 function normalizeMessageRole(value: unknown): ChatMessage["role"] | null {
@@ -4924,8 +5081,8 @@ function contentToMessageBlocks(content: unknown): ChatMessageBlock[] {
       continue;
     }
     if (item.type === "thinking") {
-      const text = readBlockText(item, "thinking");
-      if (text) blocks.push({ type: "thinking", text });
+      const thinking = readBlockText(item, "thinking");
+      if (thinking) blocks.push({ type: "thinking", thinking });
       continue;
     }
     const text = readBlockText(item, "text");
@@ -4934,106 +5091,60 @@ function contentToMessageBlocks(content: unknown): ChatMessageBlock[] {
   return blocks;
 }
 
-function cloneMessageBlocks(blocks: ChatMessageBlock[]): ChatMessageBlock[] {
-  return blocks.map((block) => {
-    if (block.type === "toolCall") {
-      return { ...block, input: { ...block.input } };
-    }
-    return { ...block };
-  });
+function normalizeMessageContent(content: unknown): ChatMessageContent | undefined {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return undefined;
+  const blocks = content
+    .map((item) => normalizeMessageContentBlock(item))
+    .filter((item): item is ChatMessageContentBlock => item !== null);
+  return blocks.length > 0 ? blocks : undefined;
 }
 
-function messageWithBlocks(message: ChatMessage, blocks: ChatMessageBlock[]): ChatMessage {
-  return {
-    ...message,
-    text: blocksToMessageText(blocks),
-    blocks: blocks.length > 0 ? blocks : undefined
-  };
-}
+function normalizeMessageContentBlock(value: unknown): ChatMessageContentBlock | null {
+  if (typeof value === "string") return value ? { type: "text", text: value } : null;
+  if (!isRecord(value)) return null;
 
-function readContentIndex(record: Record<string, unknown>, fallback: number): number {
-  return typeof record.contentIndex === "number" && Number.isInteger(record.contentIndex) && record.contentIndex >= 0
-    ? record.contentIndex
-    : fallback;
-}
-
-function setTextBlockAt(blocks: ChatMessageBlock[], index: number, text: string): ChatMessageBlock[] {
-  const next = ensureBlockIndex(blocks, index);
-  next[index] = { type: "text", text };
-  return trimEmptyTrailingBlocks(next);
-}
-
-function appendTextBlockAt(blocks: ChatMessageBlock[], index: number, text: string): ChatMessageBlock[] {
-  const next = ensureBlockIndex(blocks, index);
-  const current = next[index];
-  const currentText = current?.type === "text" ? current.text : "";
-  next[index] = { type: "text", text: `${currentText}${text}` };
-  return trimEmptyTrailingBlocks(next);
-}
-
-function setThinkingBlockAt(blocks: ChatMessageBlock[], index: number, text: string): ChatMessageBlock[] {
-  const next = ensureBlockIndex(blocks, index);
-  next[index] = { type: "thinking", text };
-  return trimEmptyTrailingBlocks(next);
-}
-
-function appendThinkingBlockAt(blocks: ChatMessageBlock[], index: number, text: string): ChatMessageBlock[] {
-  const next = ensureBlockIndex(blocks, index);
-  const current = next[index];
-  const currentText = current?.type === "thinking" ? current.text : "";
-  next[index] = { type: "thinking", text: `${currentText}${text}` };
-  return trimEmptyTrailingBlocks(next);
-}
-
-function setToolCallBlockAt(blocks: ChatMessageBlock[], index: number, block: ToolCallMessageBlock): ChatMessageBlock[] {
-  const next = ensureBlockIndex(blocks, index);
-  next[index] = block;
-  return trimEmptyTrailingBlocks(next);
-}
-
-function ensureBlockIndex(blocks: ChatMessageBlock[], index: number): ChatMessageBlock[] {
-  const next = [...blocks];
-  while (next.length <= index) {
-    next.push({ type: "text", text: "" });
+  if (value.type === "text") {
+    const text = readBlockText(value, "text");
+    return text ? { type: "text", text } : null;
   }
-  return next;
-}
-
-function trimEmptyTrailingBlocks(blocks: ChatMessageBlock[]): ChatMessageBlock[] {
-  const next = [...blocks];
-  while (next.length > 0) {
-    const last = next[next.length - 1];
-    if (last.type === "text" && !last.text) {
-      next.pop();
-      continue;
-    }
-    if (last.type === "thinking" && !last.text) {
-      next.pop();
-      continue;
-    }
-    break;
+  if (value.type === "thinking") {
+    const thinking = readBlockText(value, "thinking");
+    return thinking ? { type: "thinking", thinking } : null;
   }
-  return next;
+  if (value.type === "toolCall") {
+    return {
+      type: "toolCall",
+      toolCallId: readToolCallId(value),
+      toolName: readToolName(value),
+      input: readToolInput(value)
+    };
+  }
+  if (value.type === "image") {
+    return normalizeImageContent(value);
+  }
+
+  const text = readBlockText(value, "text");
+  return text ? { type: "text", text } : null;
 }
 
-function readToolCallFromPartial(record: Record<string, unknown>, index: number): ToolCallMessageBlock {
-  const block = readPartialContentBlock(record, index);
-  return block ? toolCallEventToBlock(block) : { type: "toolCall", toolCallId: "", toolName: "", input: {} };
-}
-
-function readPartialContentBlock(record: Record<string, unknown>, index: number): Record<string, unknown> | null {
-  if (!isRecord(record.partial) || !Array.isArray(record.partial.content)) return null;
-  const block = record.partial.content[index];
-  return isRecord(block) ? block : null;
-}
-
-function toolCallEventToBlock(record: Record<string, unknown>): ToolCallMessageBlock {
-  return {
-    type: "toolCall",
-    toolCallId: readToolCallId(record),
-    toolName: readToolName(record),
-    input: readToolInput(record)
-  };
+function normalizeImageContent(value: Record<string, unknown>): ChatMessageContentBlock | null {
+  if (isRecord(value.source)) {
+    const sourceType = value.source.type === "url" ? "url" : value.source.type === "base64" ? "base64" : null;
+    if (!sourceType) return null;
+    return {
+      type: "image",
+      source: {
+        type: sourceType,
+        media_type: typeof value.source.media_type === "string" ? value.source.media_type : undefined,
+        data: typeof value.source.data === "string" ? value.source.data : undefined,
+        url: typeof value.source.url === "string" ? value.source.url : undefined
+      }
+    };
+  }
+  const data = typeof value.data === "string" ? value.data : undefined;
+  const mimeType = typeof value.mimeType === "string" ? value.mimeType : undefined;
+  return data || mimeType ? { type: "image", data, mimeType } : null;
 }
 
 function blocksToMessageText(blocks: ChatMessageBlock[]): string {
@@ -5147,6 +5258,160 @@ function readNumber(value: unknown): number {
 
 function isThinkingLevelId(value: unknown): value is ThinkingLevelId {
   return typeof value === "string" && thinkingLevels.some((level) => level.id === value);
+}
+
+function normalizeToolEntries(value: ToolEntry[] | { tools?: ToolEntry[] } | undefined): ToolEntry[] {
+  if (Array.isArray(value)) return value;
+  return value?.tools ?? [];
+}
+
+function pluginSchemaFields(resource: ResourceItem, config: Record<string, unknown>): PluginSchemaField[] {
+  const schema = resource.manifest?.configSchema;
+  if (!isRecord(schema) || !isRecord(schema.properties)) return [];
+  return flattenPluginSchemaFields(schema.properties, resource.manifest?.uiHints ?? {}, config, "");
+}
+
+function flattenPluginSchemaFields(
+  properties: Record<string, unknown>,
+  hints: Record<string, { label?: string; help?: string; placeholder?: string; sensitive?: boolean; advanced?: boolean }>,
+  config: Record<string, unknown>,
+  prefix: string
+): PluginSchemaField[] {
+  const fields: PluginSchemaField[] = [];
+  for (const [key, rawSchema] of Object.entries(properties)) {
+    if (!isRecord(rawSchema)) continue;
+    const path = prefix ? `${prefix}.${key}` : key;
+    const hint = hints[path] ?? {};
+    const type = pluginSchemaFieldType(rawSchema);
+    const configValue = readNestedConfigValue(config, path);
+    const defaultValue = rawSchema.default;
+    const value = configValue === undefined ? defaultValue : configValue;
+    if (type === "object" && isRecord(rawSchema.properties)) {
+      fields.push(...flattenPluginSchemaFields(rawSchema.properties, hints, config, path));
+      continue;
+    }
+    fields.push({
+      path,
+      key,
+      label: hint.label ?? (typeof rawSchema.title === "string" ? rawSchema.title : path),
+      help: hint.help ?? (typeof rawSchema.description === "string" ? rawSchema.description : ""),
+      placeholder: hint.placeholder ?? "",
+      sensitive: hint.sensitive === true || /(?:api|token|secret|password|key)$/i.test(path),
+      advanced: hint.advanced === true,
+      type,
+      enumValues: Array.isArray(rawSchema.enum) ? rawSchema.enum.filter((item): item is string => typeof item === "string") : [],
+      value,
+      defaultValue
+    });
+  }
+  return fields;
+}
+
+function pluginSchemaFieldType(schema: Record<string, unknown>): PluginSchemaField["type"] {
+  if (Array.isArray(schema.enum)) return "enum";
+  const rawType = Array.isArray(schema.type) ? schema.type.find((item) => typeof item === "string" && item !== "null") : schema.type;
+  if (rawType === "boolean") return "boolean";
+  if (rawType === "number") return "number";
+  if (rawType === "integer") return "integer";
+  if (rawType === "object") return "object";
+  if (rawType === "array") return "array";
+  if (rawType === "string") return "string";
+  return "json";
+}
+
+function readNestedConfigValue(config: Record<string, unknown>, path: string): unknown {
+  let current: unknown = config;
+  for (const part of path.split(".")) {
+    if (!isRecord(current)) return undefined;
+    current = current[part];
+  }
+  return current;
+}
+
+function setNestedConfigValue(config: Record<string, unknown>, path: string, value: unknown): Record<string, unknown> {
+  const parts = path.split(".");
+  const result = cloneConfig(config);
+  let current: Record<string, unknown> = result;
+  for (const part of parts.slice(0, -1)) {
+    const next = current[part];
+    const nextObject = isRecord(next) ? { ...next } : {};
+    current[part] = nextObject;
+    current = nextObject;
+  }
+  const key = parts[parts.length - 1];
+  if (value === undefined || value === "") {
+    delete current[key];
+  } else {
+    current[key] = value;
+  }
+  return pruneEmptyObjects(result);
+}
+
+function readPluginFieldInputValue(field: PluginSchemaField, input: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement): unknown {
+  if (field.type === "boolean") {
+    return input instanceof HTMLInputElement ? input.checked : input.value === "true";
+  }
+  if (field.type === "number" || field.type === "integer") {
+    if (!input.value.trim()) return undefined;
+    const parsed = Number(input.value);
+    if (!Number.isFinite(parsed)) return undefined;
+    return field.type === "integer" ? Math.floor(parsed) : parsed;
+  }
+  if (field.type === "array" || field.type === "object" || field.type === "json") {
+    if (!input.value.trim()) return undefined;
+    try {
+      return JSON.parse(input.value) as unknown;
+    } catch {
+      return input.value;
+    }
+  }
+  return input.value;
+}
+
+function cloneConfig(config: Record<string, unknown>): Record<string, unknown> {
+  return JSON.parse(JSON.stringify(config)) as Record<string, unknown>;
+}
+
+function sameJsonObject(left: Record<string, unknown>, right: Record<string, unknown>): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function pruneEmptyObjects(value: Record<string, unknown>): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (isRecord(item)) {
+      const pruned = pruneEmptyObjects(item);
+      if (Object.keys(pruned).length > 0) result[key] = pruned;
+    } else if (item !== undefined) {
+      result[key] = item;
+    }
+  }
+  return result;
+}
+
+function pluginConfigFieldTextValue(field: PluginSchemaField): string {
+  if (field.value === undefined || field.value === null) return "";
+  if (field.type === "array" || field.type === "object" || field.type === "json") {
+    return typeof field.value === "string" ? field.value : JSON.stringify(field.value, null, 2);
+  }
+  return String(field.value);
+}
+
+function inferToolPreset(tools: ToolEntry[]): ToolPresetId {
+  const activeNames = tools.filter((tool) => tool.active && builtInToolNames.has(tool.name)).map((tool) => tool.name).sort();
+  if (activeNames.length === 0) return "none";
+  for (const preset of toolPresetOptions) {
+    if (activeNames.join(",") === [...preset.tools].sort().join(",")) return preset.id;
+  }
+  return "default";
+}
+
+function applyToolSelection(tools: ToolEntry[], toolNames: string[]): ToolEntry[] {
+  const selectedNames = new Set(toolNames);
+  return tools.map((tool) => ({
+    ...tool,
+    active: builtInToolNames.has(tool.name) ? selectedNames.has(tool.name) : tool.active
+  }));
 }
 
 function isTextMessageBlock(block: ChatMessageBlock): block is TextMessageBlock {

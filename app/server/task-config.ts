@@ -46,6 +46,8 @@ type CustomTask = {
   id: string;
   title: string;
   kind: TaskKind;
+  createdAt?: string;
+  completedAt?: string;
   enabled: boolean;
   builtIn: boolean;
   prompt: string;
@@ -89,6 +91,8 @@ export type UiTaskItem = {
   id: string;
   title: string;
   kind: TaskKind;
+  createdAt: string;
+  completedAt: string;
   builtIn: boolean;
   enabled: boolean;
   intervalMs: number | null;
@@ -245,7 +249,9 @@ export function writePiTasksConfig(projectDir: string, patch: JsonObject): UiTas
   const settingsPath = projectSettingsPath(normalizedProjectDir);
   const settings = readJsonObject(settingsPath);
   const plugins = isObject(settings.plugins) ? settings.plugins : {};
-  const plugin = isObject(plugins[PLUGIN_NAME]) ? plugins[PLUGIN_NAME] : {};
+  const entries = isObject(plugins.entries) ? plugins.entries : {};
+  const entry = isObject(entries[PLUGIN_NAME]) ? entries[PLUGIN_NAME] : {};
+  const plugin = isObject(entry.config) ? entry.config : {};
 
   assignOptionalNumber(plugin, patch, "tickIntervalMs", MIN_TICK_INTERVAL_MS, 24 * 60 * 60_000);
   assignOptionalNumber(plugin, patch, "maxDuePerTick", 1, 20);
@@ -302,7 +308,9 @@ export function writePiTasksConfig(projectDir: string, patch: JsonObject): UiTas
     }
   }
 
-  plugins[PLUGIN_NAME] = plugin;
+  entry.config = plugin;
+  entries[PLUGIN_NAME] = entry;
+  plugins.entries = entries;
   settings.plugins = plugins;
   mkdirSync(dirname(settingsPath), { recursive: true });
   writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
@@ -317,10 +325,13 @@ export function createPiTask(projectDir: string, draftInput: unknown): UiTasksCo
   const tasks = loadCustomTasks(normalizedProjectDir);
   const schedule = scheduleFromDraft(draft);
   const kind = taskKindFromDraft(draft);
+  const now = new Date().toISOString();
   const task: CustomTask = {
     id: uniqueTaskId(tasks),
     title,
     kind,
+    createdAt: now,
+    completedAt: "",
     enabled: kind !== "todo" && schedule !== undefined,
     builtIn: false,
     prompt: kind === "agent" ? (draft.prompt.trim() || title) : "",
@@ -338,10 +349,13 @@ export function createPiTodo(projectDir: string, textInput: unknown): UiTasksCon
   const title = stringValue(textInput, "").trim();
   if (!title) throw new Error("事项内容不能为空");
   const tasks = loadCustomTasks(normalizedProjectDir);
+  const now = new Date().toISOString();
   const task: CustomTask = {
     id: uniqueTaskId(tasks),
     title,
     kind: "todo",
+    createdAt: now,
+    completedAt: "",
     enabled: false,
     builtIn: false,
     prompt: "",
@@ -429,11 +443,16 @@ export function updatePiTask(projectDir: string, taskId: string, patch: JsonObje
     task.enabled = !task.completed && kind !== "todo" && schedule !== undefined;
   }
   if (typeof patch.completed === "boolean") {
+    const wasCompleted = task.completed;
     task.completed = patch.completed;
     if (task.completed) {
       task.enabled = false;
+      if (!wasCompleted || !task.completedAt) task.completedAt = new Date().toISOString();
     } else if (task.kind !== "todo" && task.schedule) {
       task.enabled = true;
+      task.completedAt = "";
+    } else {
+      task.completedAt = "";
     }
   }
   if (typeof patch.enabled === "boolean") task.enabled = task.completed ? false : patch.enabled;
@@ -502,6 +521,8 @@ function toUiTask(task: CustomTask, state: TaskState | undefined, extra: Pick<Ui
     id: task.id,
     title: task.title,
     kind: task.kind,
+    createdAt: task.createdAt ?? "",
+    completedAt: task.completedAt ?? "",
     builtIn: task.builtIn,
     enabled: task.enabled,
     intervalMs: isOnce ? null : numberOrNull(schedule.everyMs),
@@ -542,6 +563,8 @@ function loadCustomTasks(projectDir: string): CustomTask[] {
       id,
       title: stringValue(item.title, id),
       kind,
+      createdAt: stringValue(item.createdAt, ""),
+      completedAt: stringValue(item.completedAt, ""),
       enabled: kind !== "todo" && booleanValue(item.enabled, true),
       builtIn: false,
       prompt,
@@ -936,8 +959,15 @@ function safeId(value: string): string {
 function pluginSettingsFrom(settings: JsonObject): JsonObject {
   const plugins = settings.plugins;
   if (!isObject(plugins)) return {};
-  const plugin = plugins[PLUGIN_NAME];
-  return isObject(plugin) ? plugin : {};
+  const entries = plugins.entries;
+  if (!isObject(entries)) return {};
+  const entry = entries[PLUGIN_NAME];
+  if (!isObject(entry)) return {};
+  const config = isObject(entry.config) ? entry.config : {};
+  return {
+    ...config,
+    ...(typeof entry.enabled === "boolean" ? { enabled: entry.enabled } : {})
+  };
 }
 
 function deepMerge(base: JsonObject, override: JsonObject): JsonObject {

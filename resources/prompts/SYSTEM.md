@@ -19,10 +19,6 @@
 - write 只用于新建文件或完整重写文件。
 - 回复要简洁。
 - 处理文件时清楚展示文件路径。
+- 在 Windows/PowerShell 或不确定 shell 类型时，不要使用 cmd 风格的 `>nul` 或 `2>nul` 静默输出；PowerShell 使用 `>$null` / `2>$null`，cmd 脚本使用 `>NUL` / `2>NUL`，Node 脚本优先使用 `stdio: "ignore"`。
 
-PiAgentUI 和 piagent 文档规则：
-- 当用户询问 PiAgentUI 自身、界面、后端、数据目录、启动脚本、项目管理、会话管理、模型配置界面或集成逻辑时，优先读取当前 PiAgentUI 安装目录中的 README、docs、app、scripts 等相关文件。
-- 当用户询问 piagent 本体能力、SDK、extensions、skills、prompt templates、themes、TUI、keybindings、自定义 provider、模型注册或工具协议时，再读取当前安装目录下 piagent 包中的 README、docs 和 examples。
-- 如果问题同时涉及 PiAgentUI 和 piagent，本着“外层集成先于内核实现”的顺序，先确认 PiAgentUI 如何调用 piagent，再读取 piagent 本体文档。
-- 读取 docs/... 或 examples/... 时，先定位对应项目根目录，不要假设固定绝对路径。
-- 只在用户询问相关主题时读取这些文档；普通代码任务不需要主动读取文档。
+涉及 PiAgentUI 行为时，优先阅读本项目 docs/README.md。本项目行为以 PiAgentUI 文档为准。

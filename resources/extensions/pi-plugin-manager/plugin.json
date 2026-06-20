@@ -1,0 +1,32 @@
+{
+  "id": "pi-plugin-manager",
+  "name": "插件管理器",
+  "description": "PiAgentUI 系统插件，提供插件和 Skill 的安装、导入、商店源和迁移入口。生命周期由 PiAgentUI 核心执行。",
+  "version": "1.0.0",
+  "skills": ["./skills"],
+  "uiHints": {
+    "storeSources": {
+      "label": "商店源",
+      "help": "插件和 Skill 搜索源列表。在线安装能力接入后使用。"
+    },
+    "allowOpenClawMigration": {
+      "label": "允许 OpenClaw 迁移",
+      "help": "允许把 OpenClaw 插件或 Skill 导入并转换到 PiAgentUI 目录规则。"
+    }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "storeSources": {
+        "type": "array",
+        "items": { "type": "string" },
+        "default": []
+      },
+      "allowOpenClawMigration": {
+        "type": "boolean",
+        "default": true
+      }
+    }
+  }
+}

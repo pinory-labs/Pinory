@@ -1,11 +1,12 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
+import { basename, extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import mammoth from "mammoth";
-import { DefaultResourceLoader, parseFrontmatter, SettingsManager, VERSION, type Skill } from "@earendil-works/pi-coding-agent";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
+import { AuthStorage, DefaultResourceLoader, ModelRegistry, buildSessionContext, parseFrontmatter, SessionManager, SettingsManager, VERSION, type SessionEntry, type Skill } from "@earendil-works/pi-coding-agent";
 import { fetchProviderModelIds, readModelsConfig, saveProviderConfig, testProviderModel, type UiModelConfigModel } from "./model-config.ts";
 import {
   agentDir,
@@ -17,42 +18,49 @@ import {
   resourcePromptsDir,
   resourcesDir,
   resourceSkillsDir,
+  runtimeGitDir,
   runtimeNodeDir,
+  nodeExe,
+  piCli,
+  piPackageDir,
   sessionDir,
+  sessionTrashDir,
   uploadsDir
 } from "./paths.ts";
 import {
   addProject,
-  archiveSession,
   findProject,
   listProjectFiles,
   listProjects,
   listSessions,
-  mergeCurrentSession,
   normalizeRpcMessages,
-  readSessionCompactionMarkers,
-  readSessionMessages,
-  renameProject,
-  syncProjectAssistantIdentity,
-  type SessionCompactionMarker
+  renameProject
 } from "./project-store.ts";
-import { extensionPluginName, isExtensionAllowedByPluginSettings, readPluginEnableState, setPluginEnabled } from "./plugin-settings.ts";
+import {
+  extensionPluginName,
+  isExtensionAllowedByPluginSettings,
+  readPluginConfigState,
+  readPluginEnableState,
+  readPluginManifest,
+  normalizePluginConfigPatch,
+  setPluginEnabled,
+  setPluginConfig
+} from "./plugin-manifest.ts";
+import { discoverPluginResources } from "./plugin-discovery.ts";
 import { createPiAgentUiResourceOptions } from "./resource-policy.ts";
-import { PiRpcClient } from "./rpc-client.ts";
+import { refreshMcpToolCaches } from "./mcp-cache.ts";
+import { collectMcpServerPlans } from "./mcp-plan.ts";
+import { applyResourceImport, previewResourceImport, type ResourceImportKind, type ResourceImportScope } from "./resource-import.ts";
+import { destroyAllRpcSessions, getRpcSession, startRpcSession } from "./rpc-manager.ts";
+import { invalidateSessionPathCache, resolveSessionPath } from "./session-reader.ts";
 import { createPiTask, createPiTodo, deletePiTask, readPiTasksConfig, updatePiTask, writePiTasksConfig } from "./task-config.ts";
 import { createTaskDraft } from "./task-draft.ts";
-import type { BootstrapResponse, HealthResponse, JsonValue, RpcEvent, UiConfigSummary, UiFilePreview, UiImageContent, UiMessage, UiMessagePage, UiPromptFile, UiResourceItem, UiSkillItem } from "./types.ts";
+import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiFilePreview, UiMessage, UiMessagePage, UiPromptFile, UiResourceItem, UiSkillItem } from "./types.ts";
 
 const host = process.env.PIAGENTUI_HOST ?? "127.0.0.1";
 const port = Number.parseInt(process.env.PIAGENTUI_PORT ?? "30143", 10);
 const defaultMessageLimit = 200;
 const maxMessageLimit = 1000;
-const client = new PiRpcClient();
-const sseClients = new Set<ServerResponse>();
-
-client.onEvent((event) => {
-  broadcast("piagent", event);
-});
 
 const server = createServer(async (request, response) => {
   try {
@@ -75,10 +83,6 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   const url = new URL(request.url ?? "/", `http://${request.headers.host ?? `${host}:${port}`}`);
   const pathname = url.pathname;
 
-  if (pathname === "/api/events" && request.method === "GET") {
-    openEventStream(response);
-    return;
-  }
 
   if (pathname === "/api/health" && request.method === "GET") {
     sendJson(response, 200, await getHealth());
@@ -88,17 +92,31 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   if (pathname === "/api/bootstrap" && request.method === "GET") {
     const projects = listProjects();
     const activeProject = projects[0];
-    if (activeProject) {
-      syncProjectAssistantIdentity(activeProject.path, activeProject.name);
-      await client.setCwd(activeProject.path);
-    }
     const health = await getHealth();
-    const stateResponse = await client.request({ type: "get_state" }, 60000);
-    const sessions = activeProject ? mergeCurrentSession(listSessions(activeProject.id), activeProject.id, stateResponse.data) : [];
+    const sessions = activeProject ? listSessions(activeProject.id) : [];
     const files = activeProject ? listProjectFiles(activeProject.id) : [];
-    const messagePage = await readMessagePage(sessions[0]?.path, undefined, defaultMessageLimit);
+    const messagePage = sessions[0]?.id
+      ? (await readSessionContextById(sessions[0].id, undefined, undefined, defaultMessageLimit)).messagePage
+      : createMessagePage([], undefined, defaultMessageLimit);
     const bootstrap: BootstrapResponse = { health, projects, sessions, files, messages: messagePage.messages, messagePage };
     sendJson(response, 200, bootstrap);
+    return;
+  }
+
+  if (pathname === "/api/agent/new" && request.method === "POST") {
+    await handleNewAgentSession(request, response);
+    return;
+  }
+
+  const agentSessionEventMatch = pathname.match(/^\/api\/agent\/([^/]+)\/events$/);
+  if (agentSessionEventMatch && request.method === "GET") {
+    await handleAgentSessionEvents(decodeURIComponent(agentSessionEventMatch[1]), request, response);
+    return;
+  }
+
+  const agentSessionMatch = pathname.match(/^\/api\/agent\/([^/]+)$/);
+  if (agentSessionMatch && (request.method === "GET" || request.method === "POST")) {
+    await handleAgentSessionRequest(request, response, decodeURIComponent(agentSessionMatch[1]));
     return;
   }
 
@@ -144,11 +162,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const body = await readJsonBody(request);
     const projectId = readString(body, "projectId");
     const projects = renameProject(projectId, readString(body, "name"));
-    const project = projects.find((item) => item.id === projectId);
-    if (project && project.path.toLowerCase() === client.getCwd().toLowerCase()) {
-      await client.stop();
-      await client.ensureStarted();
-    }
+    destroyAllRpcSessions();
     sendJson(response, 200, { projects });
     return;
   }
@@ -184,6 +198,54 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
 
+  if (pathname === "/api/resources/import/preview" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
+    if (!project) {
+      sendJson(response, 404, { error: "项目不存在" });
+      return;
+    }
+    const preview = previewResourceImport({
+      kind: readResourceImportKind(body),
+      scope: readResourceImportScope(body),
+      sourcePath: readString(body, "sourcePath"),
+      projectDir: project.path
+    });
+    assertOpenClawMigrationAllowed(project.path, preview.openClawMigration);
+    sendJson(response, 200, {
+      preview
+    });
+    return;
+  }
+
+  if (pathname === "/api/resources/import/apply" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
+    if (!project) {
+      sendJson(response, 404, { error: "项目不存在" });
+      return;
+    }
+    const importOptions = {
+      kind: readResourceImportKind(body),
+      scope: readResourceImportScope(body),
+      sourcePath: readString(body, "sourcePath"),
+      projectDir: project.path
+    };
+    const importPreview = previewResourceImport(importOptions);
+    assertOpenClawMigrationAllowed(project.path, importPreview.openClawMigration);
+    const preview = applyResourceImport({
+      ...importOptions,
+      overwrite: readOptionalBoolean(body, "overwrite") ?? false
+    });
+    destroyAllRpcSessions();
+    sendJson(response, 200, {
+      preview,
+      resources: await listResources(project.path),
+      skills: await listSkills(project.path)
+    });
+    return;
+  }
+
   if (pathname === "/api/skills" && request.method === "GET") {
     const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
     sendJson(response, 200, { skills: project ? await listSkills(project.path) : [] });
@@ -204,7 +266,9 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       sendJson(response, 404, { error: "项目不存在" });
       return;
     }
-    for (const change of readExtensionChanges(body)) {
+    const extensionChanges = readExtensionChanges(body);
+    const extensionConfigPatches = readExtensionConfigPatches(body);
+    for (const change of extensionChanges) {
       updateExtensionEnabled({
         path: change.path,
         enabled: change.enabled,
@@ -212,9 +276,34 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
         projectDir: project.path
       });
     }
-    await client.stop();
-    await client.ensureStarted();
-    sendJson(response, 200, { resources: await listResources(project.path) });
+    for (const patch of extensionConfigPatches) {
+      updateExtensionConfig({
+        path: patch.path,
+        config: patch.config,
+        targetScope: patch.targetScope,
+        projectDir: project.path
+      });
+    }
+    const changedExtensionPaths = [
+      ...extensionChanges.map((change) => change.path),
+      ...extensionConfigPatches.map((patch) => patch.path)
+    ];
+    const mcpToolCache = await refreshProjectMcpToolCaches(project.path, changedExtensionPaths);
+    destroyAllRpcSessions();
+    sendJson(response, 200, { resources: await listResources(project.path), mcpToolCache });
+    return;
+  }
+
+  if (pathname === "/api/mcp-tools/refresh" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
+    if (!project) {
+      sendJson(response, 404, { error: "项目不存在" });
+      return;
+    }
+    const mcpToolCache = await forceRefreshProjectMcpToolCaches(project.path);
+    destroyAllRpcSessions();
+    sendJson(response, 200, { mcpToolCache, resources: await listResources(project.path) });
     return;
   }
 
@@ -234,7 +323,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/config-summary" && request.method === "GET") {
     const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
-    sendJson(response, 200, readConfigSummary(project?.path ?? client.getCwd()));
+    sendJson(response, 200, readConfigSummary(project?.path ?? appHomeDir));
     return;
   }
 
@@ -262,8 +351,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       return;
     }
     const nextConfig = writePiTasksConfig(project.path, body);
-    await client.stop();
-    await client.ensureStarted();
+    destroyAllRpcSessions();
     sendJson(response, 200, nextConfig);
     return;
   }
@@ -275,9 +363,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       sendJson(response, 404, { error: "项目不存在" });
       return;
     }
-    const stateResponse = await client.request({ type: "get_state" }, 60000);
     sendJson(response, 200, {
-      draft: await createTaskDraft(readString(body, "text"), readPreferredTaskDraftModel(stateResponse.data))
+      draft: await createTaskDraft(readString(body, "text"))
     });
     return;
   }
@@ -337,31 +424,36 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       sendJson(response, 404, { error: "项目不存在" });
       return;
     }
-    syncProjectAssistantIdentity(project.path, project.name);
-    await client.setCwd(project.path);
-    sendJson(response, 200, { project, cwd: client.getCwd() });
+    sendJson(response, 200, { project, cwd: project.path });
     return;
   }
 
   if (pathname === "/api/sessions" && request.method === "GET") {
     const projectId = url.searchParams.get("projectId") ?? "";
-    const stateResponse = await client.request({ type: "get_state" }, 60000);
-    sendJson(response, 200, { sessions: mergeCurrentSession(listSessions(projectId), projectId, stateResponse.data) });
+    sendJson(response, 200, { sessions: listSessions(projectId) });
     return;
   }
 
-  if (pathname === "/api/state" && request.method === "GET") {
-    sendRpcResponse(response, await client.request({ type: "get_state" }, 60000));
+  const sessionContextMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/context$/);
+  if (sessionContextMatch && request.method === "GET") {
+    await handleSessionContextRequest(url, response, decodeURIComponent(sessionContextMatch[1]));
     return;
   }
 
-  if (pathname === "/api/session-stats" && request.method === "GET") {
-    sendRpcResponse(response, await client.request({ type: "get_session_stats" }, 60000));
+  const sessionMatch = pathname.match(/^\/api\/sessions\/([^/]+)$/);
+  if (sessionMatch && (request.method === "GET" || request.method === "PATCH" || request.method === "DELETE")) {
+    await handleSessionFileRequest(request, response, decodeURIComponent(sessionMatch[1]), url);
+    return;
+  }
+
+  const sessionExportMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/export$/);
+  if (sessionExportMatch && request.method === "GET") {
+    await handleSessionExport(response, decodeURIComponent(sessionExportMatch[1]));
     return;
   }
 
   if (pathname === "/api/models" && request.method === "GET") {
-    sendRpcResponse(response, await client.request({ type: "get_available_models" }, 60000));
+    sendJson(response, 200, readAvailableModels());
     return;
   }
 
@@ -383,8 +475,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       supportsDeveloperRole: readOptionalBoolean(body, "supportsDeveloperRole"),
       models: readModelConfigModels(body, "models")
     });
-    await client.stop();
-    await client.ensureStarted();
+    destroyAllRpcSessions();
     sendJson(response, 200, { config });
     return;
   }
@@ -406,65 +497,6 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
 
-  if (pathname === "/api/reload-agent" && request.method === "POST") {
-    await client.stop();
-    await client.ensureStarted();
-    sendJson(response, 200, { ok: true });
-    return;
-  }
-
-  if (pathname === "/api/model" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    sendRpcResponse(response, await client.request({
-      type: "set_model",
-      provider: readString(body, "provider"),
-      modelId: readString(body, "modelId")
-    }, 60000));
-    return;
-  }
-
-  if (pathname === "/api/thinking" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    sendRpcResponse(response, await client.request({ type: "set_thinking_level", level: readString(body, "level") }, 60000));
-    return;
-  }
-
-  if (pathname === "/api/steering-mode" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    sendRpcResponse(response, await client.request({ type: "set_steering_mode", mode: readQueueMode(body, "mode") }, 60000));
-    return;
-  }
-
-  if (pathname === "/api/follow-up-mode" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    sendRpcResponse(response, await client.request({ type: "set_follow_up_mode", mode: readQueueMode(body, "mode") }, 60000));
-    return;
-  }
-
-  if (pathname === "/api/messages" && request.method === "GET") {
-    const sessionPath = url.searchParams.get("sessionPath") ?? undefined;
-    const offset = readIntegerQuery(url, "offset");
-    const limit = readIntegerQuery(url, "limit") ?? defaultMessageLimit;
-    sendJson(response, 200, await readMessagePage(sessionPath, offset, limit));
-    return;
-  }
-
-  if (pathname === "/api/commands" && request.method === "GET") {
-    sendRpcResponse(response, await client.request({ type: "get_commands" }, 60000));
-    return;
-  }
-
-  if (pathname === "/api/tools" && request.method === "GET") {
-    sendRpcResponse(response, await client.request({ type: "get_tools" }, 60000));
-    return;
-  }
-
-  if (pathname === "/api/tools" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    sendRpcResponse(response, await client.request({ type: "set_tools", toolNames: readStringArray(body, "toolNames") }, 60000));
-    return;
-  }
-
   if (pathname === "/api/upload" && request.method === "POST") {
     const body = await readJsonBody(request);
     const name = sanitizeUploadName(readString(body, "name"));
@@ -478,150 +510,6 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
 
-  if (pathname === "/api/prompt" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    const message = readString(body, "message");
-    const images = readImages(body, "images");
-    const streamingBehavior = readPromptStreamingBehavior(body, "streamingBehavior");
-    if (!message.trim()) {
-      sendJson(response, 400, { error: "message 不能为空" });
-      return;
-    }
-    const command =
-      streamingBehavior === "steer" || streamingBehavior === "followUp"
-        ? { type: "prompt" as const, message, images, streamingBehavior }
-        : { type: "prompt" as const, message, images };
-    sendRpcResponse(response, await client.request(command, 60000));
-    return;
-  }
-
-  if (pathname === "/api/steer" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    sendRpcResponse(response, await client.request({ type: "steer", message: readString(body, "message"), images: readImages(body, "images") }, 60000));
-    return;
-  }
-
-  if (pathname === "/api/follow-up" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    sendRpcResponse(response, await client.request({ type: "follow_up", message: readString(body, "message"), images: readImages(body, "images") }, 60000));
-    return;
-  }
-
-  if (pathname === "/api/abort" && request.method === "POST") {
-    sendRpcResponse(response, await client.request({ type: "abort" }));
-    return;
-  }
-
-  if (pathname === "/api/new-session" && request.method === "POST") {
-    sendRpcResponse(response, await client.request({ type: "new_session" }, 60000));
-    return;
-  }
-
-  if (pathname === "/api/switch-session" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    sendRpcResponse(response, await client.request({ type: "switch_session", sessionPath: readString(body, "sessionPath") }, 60000));
-    return;
-  }
-
-  if (pathname === "/api/fork-messages" && request.method === "GET") {
-    sendRpcResponse(response, await client.request({ type: "get_fork_messages" }, 60000));
-    return;
-  }
-
-  if (pathname === "/api/session-tree" && request.method === "GET") {
-    sendRpcResponse(response, await client.request({ type: "get_session_tree" }, 60000));
-    return;
-  }
-
-  if (pathname === "/api/fork" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    sendRpcResponse(response, await client.request({ type: "fork", entryId: readString(body, "entryId") }, 60000));
-    return;
-  }
-
-  if (pathname === "/api/navigate-tree" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    sendRpcResponse(response, await client.request({ type: "navigate_tree", targetId: readString(body, "targetId") }, 60000));
-    return;
-  }
-
-  if (pathname === "/api/clone-session" && request.method === "POST") {
-    sendRpcResponse(response, await client.request({ type: "clone" }, 60000));
-    return;
-  }
-
-  if (pathname === "/api/compact" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    const customInstructions = readOptionalString(body, "customInstructions");
-    sendRpcResponse(response, await client.request({ type: "compact", customInstructions }, 120000));
-    return;
-  }
-
-  if (pathname === "/api/abort-compaction" && request.method === "POST") {
-    sendRpcResponse(response, await client.request({ type: "abort_compaction" }, 60000));
-    return;
-  }
-
-  if (pathname === "/api/auto-compaction" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    sendRpcResponse(response, await client.request({ type: "set_auto_compaction", enabled: readBoolean(body, "enabled") }, 60000));
-    return;
-  }
-
-  if (pathname === "/api/auto-retry" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    sendRpcResponse(response, await client.request({ type: "set_auto_retry", enabled: readBoolean(body, "enabled") }, 60000));
-    return;
-  }
-
-  if (pathname === "/api/abort-retry" && request.method === "POST") {
-    sendRpcResponse(response, await client.request({ type: "abort_retry" }, 60000));
-    return;
-  }
-
-  if (pathname === "/api/session-name" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    sendRpcResponse(response, await client.request({ type: "set_session_name", name: readString(body, "name") }));
-    return;
-  }
-
-  if (pathname === "/api/archive-session" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    const archivedPath = archiveSession(readString(body, "sessionPath"));
-    sendJson(response, 200, { archivedPath });
-    return;
-  }
-
-  if (pathname === "/api/export-html" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    const requestedOutputPath = readOptionalString(body, "outputPath");
-    const outputPath = requestedOutputPath ?? join(tmpdir(), "piagentui-export", `${randomUUID()}.html`);
-    mkdirSync(dirname(outputPath), { recursive: true });
-    const rpcResponse = await client.request({ type: "export_html", outputPath }, 120000);
-    if (!rpcResponse.success) {
-      sendJson(response, 400, { error: rpcResponse.error ?? "PiAgent RPC 调用失败" });
-      return;
-    }
-    const filePath = isJsonRecord(rpcResponse.data) && typeof rpcResponse.data.path === "string"
-      ? rpcResponse.data.path
-      : outputPath;
-    if (!existsSync(filePath)) {
-      sendJson(response, 500, { error: "导出文件没有生成" });
-      return;
-    }
-    sendHtmlDownload(response, filePath, `pi-session-${Date.now()}.html`);
-    if (!requestedOutputPath) {
-      rmSync(filePath, { force: true });
-    }
-    return;
-  }
-
-  if (pathname === "/api/stop" && request.method === "POST") {
-    await client.stop();
-    sendJson(response, 200, { ok: true });
-    return;
-  }
-
   if (request.method === "GET") {
     serveStatic(pathname, response);
     return;
@@ -631,97 +519,513 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 }
 
 async function getHealth(): Promise<HealthResponse> {
-  if (client.getStatus() === "stopped" || client.getStatus() === "starting") {
-    await client.ensureStarted();
-  }
-  const status = client.getStatus();
-
+  const cwd = listProjects()[0]?.path ?? appHomeDir;
   return {
-    ok: status === "ready",
-    status,
+    ok: true,
+    status: "ready",
     piVersion: VERSION,
-    cwd: client.getCwd(),
+    cwd,
     agentDir,
-    sessionDir,
-    error: client.getError()
+    sessionDir
   };
 }
 
-function openEventStream(response: ServerResponse): void {
-  response.socket?.setNoDelay(true);
-  response.socket?.setKeepAlive(true);
+type AvailableModelItem = {
+  id: string;
+  name: string;
+  provider: string;
+};
+
+type ModelsResponse = {
+  models: Record<string, string>;
+  modelList: AvailableModelItem[];
+  defaultModel: { provider: string; modelId: string } | null;
+  thinkingLevels: Record<string, string[]>;
+  thinkingLevelMaps: Record<string, Record<string, string | null>>;
+};
+
+function readAvailableModels(): ModelsResponse {
+  const names = new Map<string, string>();
+  const modelList: AvailableModelItem[] = [];
+  const thinkingLevels: Record<string, string[]> = {};
+  const thinkingLevelMaps: Record<string, Record<string, string | null>> = {};
+  let defaultModel: ModelsResponse["defaultModel"] = null;
+
+  try {
+    const authStorage = AuthStorage.create(join(agentDir, "auth.json"));
+    const registry = ModelRegistry.create(authStorage, globalModelsFile);
+    const available = registry.getAvailable();
+
+    for (const model of available) {
+      const key = `${model.provider}:${model.id}`;
+      names.set(key, model.name);
+      modelList.push({
+        id: model.id,
+        name: model.name,
+        provider: model.provider
+      });
+
+      thinkingLevels[key] = getSupportedThinkingLevels(model);
+      if (model.thinkingLevelMap) {
+        thinkingLevelMaps[key] = model.thinkingLevelMap;
+      }
+    }
+
+    const settings = SettingsManager.create(listProjects()[0]?.path ?? appHomeDir, agentDir, { projectTrusted: true });
+    const provider = settings.getDefaultProvider();
+    const modelId = settings.getDefaultModel();
+    if (provider) {
+      defaultModel = { provider, modelId: modelId ?? available[0]?.id ?? "" };
+    }
+  } catch {
+    // Keep the model menu usable even if models.json is temporarily invalid.
+  }
+
+  return {
+    models: Object.fromEntries(names),
+    modelList,
+    defaultModel,
+    thinkingLevels,
+    thinkingLevelMaps
+  };
+}
+
+async function handleNewAgentSession(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  try {
+    const body = await readJsonBody(request);
+    const cwd = readOptionalString(body, "cwd");
+    if (!cwd) {
+      sendJson(response, 400, { error: "cwd is required" });
+      return;
+    }
+    if (!existsSync(cwd)) {
+      sendJson(response, 400, { error: `Directory does not exist: ${cwd}` });
+      return;
+    }
+
+    const provider = readOptionalString(body, "provider");
+    const modelId = readOptionalString(body, "modelId");
+    const toolNames = readOptionalStringArray(body, "toolNames");
+    const thinkingLevel = readOptionalString(body, "thinkingLevel");
+    const command = omitKeys(body, ["cwd", "provider", "modelId", "toolNames", "thinkingLevel"]);
+    const tempKey = `__new__${Date.now()}`;
+    const { session, realSessionId } = await startRpcSession(tempKey, "", cwd, toolNames);
+
+    if (provider && modelId) {
+      await session.send({ type: "set_model", provider, modelId });
+    }
+    if (thinkingLevel) {
+      await session.send({ type: "set_thinking_level", level: thinkingLevel });
+    }
+
+    const result = await session.send(command);
+    sendJson(response, 200, { success: true, sessionId: realSessionId, sessionPath: session.sessionFile, data: result ?? null });
+  } catch (error) {
+    sendJson(response, 500, { error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+async function handleSessionFileRequest(request: IncomingMessage, response: ServerResponse, sessionId: string, url?: URL): Promise<void> {
+  try {
+    if (request.method === "GET") {
+      const filePath = await resolveSessionPath(sessionId);
+      if (!filePath) {
+        sendJson(response, 404, { error: "Session not found" });
+        return;
+      }
+      const data = await readSessionData(sessionId, filePath, url?.searchParams.has("includeState") ?? false);
+      sendJson(response, 200, data);
+      return;
+    }
+
+    const body = request.method === "PATCH" || request.method === "DELETE" ? await readJsonBody(request) : {};
+    const filePath = await resolveSessionPath(sessionId) ?? readSafeSessionPath(body);
+    if (!filePath) {
+      sendJson(response, 404, { error: "Session not found" });
+      return;
+    }
+
+    if (request.method === "PATCH") {
+      const name = readString(body, "name").trim();
+      const manager = SessionManager.open(filePath, sessionDir);
+      manager.appendSessionInfo(name);
+      getRpcSession(sessionId)?.send({ type: "set_session_name", name }).catch(() => {});
+      sendJson(response, 200, { ok: true });
+      return;
+    }
+
+    if (request.method === "DELETE") {
+      const archivedPath = deleteSessionFile(sessionId, filePath);
+      sendJson(response, 200, { ok: true, archivedPath });
+      return;
+    }
+
+    sendJson(response, 405, { error: "Method not allowed" });
+  } catch (error) {
+    sendJson(response, 500, { error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+async function handleSessionContextRequest(url: URL, response: ServerResponse, sessionId: string): Promise<void> {
+  try {
+    const leafId = url.searchParams.has("leafId") ? url.searchParams.get("leafId") : undefined;
+    const offset = readIntegerQuery(url, "offset");
+    const limit = readIntegerQuery(url, "limit");
+    sendJson(response, 200, await readSessionContextById(sessionId, leafId, offset, limit));
+  } catch (error) {
+    sendJson(response, 500, { error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+async function readSessionContextById(sessionId: string, leafId: string | null | undefined, offset: number | undefined, limit: number | undefined): Promise<{
+  context: Record<string, JsonValue>;
+  messagePage: UiMessagePage;
+  total: number;
+  offset: number;
+  limit: number;
+  hasMoreBefore: boolean;
+  entryIds: string[];
+}> {
+  const filePath = await resolveSessionPath(sessionId);
+  if (!filePath) throw new Error("Session not found");
+  return readSessionContextData(filePath, leafId, offset, limit);
+}
+
+async function readSessionData(sessionId: string, filePath: string, includeState: boolean): Promise<Record<string, JsonValue>> {
+  const sessionManager = SessionManager.open(filePath, sessionDir);
+  const entries = sessionManager.getEntries();
+  const leafId = sessionManager.getLeafId() ?? entries[entries.length - 1]?.id ?? null;
+  const contextData = readSessionContextData(filePath, leafId, undefined, defaultMessageLimit);
+  const context = isRecord(contextData.context) ? contextData.context : {};
+  const header = sessionManager.getHeader();
+  const stats = statSync(filePath);
+  const firstMessage = Array.isArray(context.messages)
+    ? context.messages.find((message) => isRecord(message) && message.role === "user")
+    : undefined;
+  const info = header
+    ? {
+        path: filePath,
+        id: header.id,
+        cwd: header.cwd ?? "",
+        name: sessionManager.getSessionName() ?? "",
+        created: header.timestamp,
+        modified: stats.mtime.toISOString(),
+        messageCount: Array.isArray(context.messages) ? context.messages.length : 0,
+        firstMessage: firstMessage ? messageContentText((firstMessage as { content?: unknown }).content) || "(no messages)" : "(no messages)"
+      }
+    : null;
+  const runningSession = getRpcSession(sessionId);
+  const agentState = includeState
+    ? runningSession?.isAlive()
+      ? { running: true, state: await runningSession.send({ type: "get_state" }) ?? null }
+      : { running: false }
+    : undefined;
+
+  const result: Record<string, JsonValue> = {
+    sessionId,
+    filePath,
+    info: info as JsonValue,
+    tree: sessionManager.getTree() as unknown as JsonValue,
+    leafId,
+    context,
+    messagePage: contextData.messagePage,
+    entryIds: contextData.entryIds
+  };
+  if (agentState !== undefined) {
+    result.agentState = agentState as JsonValue;
+  }
+  return result;
+}
+
+function readSessionContextData(filePath: string, leafId: string | null | undefined, offset: number | undefined, limit: number | undefined): {
+  context: Record<string, JsonValue>;
+  messagePage: UiMessagePage;
+  total: number;
+  offset: number;
+  limit: number;
+  hasMoreBefore: boolean;
+  entryIds: string[];
+} {
+  const sessionManager = SessionManager.open(filePath, sessionDir);
+  const entries = sessionManager.getEntries();
+  const context = buildSessionContextFromEntries(entries, leafId);
+  const messages = normalizeSessionPathMessages(entries, leafId, context.messages);
+  const entryIds = messages.map((message) => message.entryId ?? message.id);
+  const messagePage = createMessagePage(messages, offset, limit);
+  const pageEntryIds = entryIds.slice(messagePage.offset, messagePage.offset + messagePage.limit);
+  return {
+    context: {
+      messages: messagePage.messages,
+      entryIds: pageEntryIds,
+      thinkingLevel: context.thinkingLevel,
+      model: context.model ? cloneJsonValue(context.model) : null
+    },
+    messagePage,
+    total: messagePage.total,
+    offset: messagePage.offset,
+    limit: messagePage.limit,
+    hasMoreBefore: messagePage.hasMoreBefore,
+    entryIds
+  };
+}
+
+function buildSessionContextFromEntries(entries: SessionEntry[], leafId: string | null | undefined) {
+  const byId = new Map<string, SessionEntry>();
+  for (const entry of entries) byId.set(entry.id, entry);
+  return buildSessionContext(entries, leafId, byId);
+}
+
+function normalizeSessionPathMessages(entries: SessionEntry[], leafId: string | null | undefined, contextMessages: unknown[]): UiMessage[] {
+  const path = buildSessionPath(entries, leafId);
+  if (path.length === 0) return [];
+
+  const contextByEntryId = new Map<string, unknown>();
+  for (const message of contextMessages) {
+    const entryId = readContextMessageEntryId(message);
+    if (entryId) contextByEntryId.set(entryId, message);
+  }
+
+  const normalized: UiMessage[] = [];
+  for (const entry of path) {
+    if (entry.type === "compaction") {
+      const converted = normalizeCompactionEntry(entry);
+      if (converted) normalized.push(converted);
+      continue;
+    }
+    if (entry.type !== "message") continue;
+    const message = contextByEntryId.get(entry.id) ?? entry.message;
+    const converted = normalizeContextMessage(message, entry.id);
+    if (converted) normalized.push(converted);
+  }
+  return normalized;
+}
+
+function normalizeCompactionEntry(entry: SessionEntry): UiMessage {
+  const record = entry as unknown as Record<string, unknown>;
+  const action = record.fromHook === true ? "自动总结" : "总结";
+  const text = `已在这里${action}上下文${formatCompactionTokens(record.tokensBefore)}。`;
+  const timestamp = readTimestamp(record.timestamp);
+  return {
+    id: `compaction-${entry.id}`,
+    entryId: entry.id,
+    role: "system",
+    content: [{ type: "text", text }],
+    text,
+    blocks: [{ type: "text", text }],
+    time: timestamp ? formatDisplayTime(timestamp) : undefined
+  };
+}
+
+function buildSessionPath(entries: SessionEntry[], leafId: string | null | undefined): SessionEntry[] {
+  const byId = new Map<string, SessionEntry>();
+  for (const entry of entries) byId.set(entry.id, entry);
+
+  let targetLeaf: SessionEntry | undefined;
+  if (leafId === null) return [];
+  if (leafId) targetLeaf = byId.get(leafId);
+  if (!targetLeaf) targetLeaf = entries[entries.length - 1];
+  if (!targetLeaf) return [];
+
+  const path: SessionEntry[] = [];
+  let current: SessionEntry | undefined = targetLeaf;
+  while (current) {
+    path.unshift(current);
+    current = current.parentId ? byId.get(current.parentId) : undefined;
+  }
+
+  return path;
+}
+
+function readContextMessageEntryId(value: unknown): string | undefined {
+  if (!isRecord(value)) return undefined;
+  if (typeof value.entryId === "string") return value.entryId;
+  if (typeof value.id === "string") return value.id;
+  return undefined;
+}
+
+function normalizeContextMessage(value: unknown, fallbackId: string): UiMessage | null {
+  if (isCompactionSummary(value)) {
+    const text = `已在这里总结上下文${formatCompactionTokens(value.tokensBefore)}。`;
+    return {
+      id: fallbackId.startsWith("compaction-") ? fallbackId : `compaction-${fallbackId}`,
+      entryId: fallbackId,
+      role: "system",
+      content: [{ type: "text", text }],
+      text,
+      blocks: [{ type: "text", text }]
+    };
+  }
+  const normalized = normalizeRpcMessages({ messages: [cloneJsonValue(value)] })[0];
+  if (!normalized) return null;
+  const normalizedId = normalized.id.startsWith("rpc-") ? fallbackId : normalized.id;
+  const entryId = !normalized.entryId || normalized.entryId.startsWith("rpc-")
+    ? normalizedId
+    : normalized.entryId;
+  return {
+    ...normalized,
+    id: normalizedId,
+    entryId
+  };
+}
+
+function isCompactionSummary(value: unknown): value is { role: "compactionSummary"; tokensBefore?: unknown } {
+  return typeof value === "object" && value !== null && !Array.isArray(value) &&
+    (value as Record<string, unknown>).role === "compactionSummary";
+}
+
+function formatCompactionTokens(value: unknown): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "";
+  return `，总结前约 ${formatTokenCount(value)} tokens`;
+}
+
+function formatTokenCount(tokens: number): string {
+  return tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens);
+}
+
+function readTimestamp(value: unknown): Date | undefined {
+  const date = typeof value === "number"
+    ? new Date(value)
+    : typeof value === "string"
+      ? new Date(value)
+      : undefined;
+  return date && !Number.isNaN(date.getTime()) ? date : undefined;
+}
+
+function formatDisplayTime(date: Date): string {
+  const now = new Date();
+  const isToday =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (isToday) {
+    return new Intl.DateTimeFormat("zh-CN", {
+      hour: "2-digit",
+      minute: "2-digit"
+    }).format(date);
+  }
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit"
+  }).format(date);
+}
+
+function messageContentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((item) => {
+      if (typeof item === "string") return item;
+      if (isRecord(item) && typeof item.text === "string") return item.text;
+      return "";
+    })
+    .filter(Boolean)
+    .join(" ");
+}
+
+function cloneJsonValue(value: unknown): JsonValue {
+  return JSON.parse(JSON.stringify(value)) as JsonValue;
+}
+
+async function handleSessionExport(response: ServerResponse, sessionId: string): Promise<void> {
+  const filePath = await resolveSessionPath(sessionId);
+  if (!filePath) {
+    sendJson(response, 404, { error: "Session not found" });
+    return;
+  }
+  if (!existsSync(piCli)) {
+    sendJson(response, 500, { error: "PiAgent CLI not found" });
+    return;
+  }
+
+  const outputDir = join(tmpdir(), "piagentui-export");
+  mkdirSync(outputDir, { recursive: true });
+  const outputPath = join(outputDir, `${randomUUID()}.html`);
+  try {
+    await runProcess(nodeExe, [piCli, "--export", filePath, outputPath], projectRoot);
+    sendHtmlDownload(response, outputPath, `pi-session-${basename(filePath, ".jsonl")}.html`);
+  } finally {
+    rmSync(outputPath, { force: true });
+  }
+}
+
+async function handleAgentSessionRequest(request: IncomingMessage, response: ServerResponse, sessionId: string): Promise<void> {
+  try {
+    if (request.method === "GET") {
+      const session = getRpcSession(sessionId);
+      if (!session?.isAlive()) {
+        sendJson(response, 200, { running: false });
+        return;
+      }
+      sendJson(response, 200, { running: true, state: await session.send({ type: "get_state" }) ?? null });
+      return;
+    }
+
+    const body = await readJsonBody(request);
+    const existing = getRpcSession(sessionId);
+    if (existing?.isAlive()) {
+      sendJson(response, 200, { success: true, data: await existing.send(body) ?? null });
+      return;
+    }
+
+    const filePath = await resolveSessionPath(sessionId);
+    if (!filePath) {
+      sendJson(response, 404, { error: "Session not found" });
+      return;
+    }
+
+    const cwd = SessionManager.open(filePath, sessionDir).getHeader()?.cwd ?? process.cwd();
+    const { session } = await startRpcSession(sessionId, filePath, cwd);
+    sendJson(response, 200, { success: true, data: await session.send(body) ?? null });
+  } catch (error) {
+    sendJson(response, 500, { error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+async function handleAgentSessionEvents(sessionId: string, request: IncomingMessage, response: ServerResponse): Promise<void> {
+  let session = getRpcSession(sessionId);
+  if (!session?.isAlive()) {
+    const filePath = await resolveSessionPath(sessionId);
+    if (!filePath) {
+      sendText(response, 404, "Session not found");
+      return;
+    }
+    const cwd = SessionManager.open(filePath, sessionDir).getHeader()?.cwd ?? process.cwd();
+    try {
+      ({ session } = await startRpcSession(sessionId, filePath, cwd));
+    } catch (error) {
+      sendText(response, 500, `Failed to start agent: ${error instanceof Error ? error.message : String(error)}`);
+      return;
+    }
+  }
+
+  const origin = request.headers.origin;
   response.writeHead(200, {
     "Content-Type": "text/event-stream; charset=utf-8",
     "Cache-Control": "no-cache, no-transform",
     Connection: "keep-alive",
-    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Origin": typeof origin === "string" ? origin : "*",
+    Vary: "Origin",
     "X-Accel-Buffering": "no"
   });
-  response.flushHeaders();
-  response.write("event: connected\n");
-  response.write(`data: ${JSON.stringify({ ok: true })}\n\n`);
+  response.write(`data: ${JSON.stringify({ type: "connected", sessionId })}\n\n`);
+
+  const unsubscribe = session.onEvent((event) => {
+    response.write(`data: ${JSON.stringify(event)}\n\n`);
+  });
   const heartbeat = setInterval(() => {
     response.write(":\n\n");
-  }, 30000);
-  sseClients.add(response);
-  response.on("close", () => {
+  }, 30_000);
+  let closed = false;
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
     clearInterval(heartbeat);
-    sseClients.delete(response);
-  });
-}
-
-function broadcast(eventName: string, data: RpcEvent): void {
-  if (sseClients.size === 0) return;
-  for (const response of sseClients) {
-    response.write(`event: ${eventName}\n`);
-    response.write(`data: ${JSON.stringify(data)}\n\n`);
-  }
-}
-
-async function readMessagesForSession(sessionPath?: string): Promise<UiMessage[]> {
-  const stateResponse = await client.request({ type: "get_state" }, 60000);
-  const currentSessionFile = stateResponse.success && isJsonRecord(stateResponse.data) && typeof stateResponse.data.sessionFile === "string"
-    ? stateResponse.data.sessionFile
-    : undefined;
-
-  if (!sessionPath || (currentSessionFile && sessionPath.toLowerCase() === currentSessionFile.toLowerCase())) {
-    const branchResponse = await client.request({ type: "get_branch_messages" }, 60000);
-    if (!branchResponse.success) {
-      throw new Error(branchResponse.error ?? "PiAgent RPC 调用失败");
-    }
-    return mergeCompactionMarkers(normalizeRpcMessages(branchResponse.data), readSessionCompactionMarkers(sessionPath));
-  }
-
-  return readSessionMessages(sessionPath);
-}
-
-function mergeCompactionMarkers(messages: UiMessage[], markers: SessionCompactionMarker[]): UiMessage[] {
-  if (markers.length === 0) return messages;
-  const markersByParentId = new Map<string, UiMessage[]>();
-  for (const marker of markers) {
-    if (!marker.parentId) continue;
-    const list = markersByParentId.get(marker.parentId) ?? [];
-    list.push(marker.message);
-    markersByParentId.set(marker.parentId, list);
-  }
-  if (markersByParentId.size === 0) return messages;
-  const merged: UiMessage[] = [];
-  const insertedIds = new Set<string>();
-  for (const message of messages) {
-    merged.push(message);
-    const after = markersByParentId.get(message.id);
-    if (!after) continue;
-    for (const marker of after) {
-      if (insertedIds.has(marker.id)) continue;
-      merged.push(marker);
-      insertedIds.add(marker.id);
-    }
-  }
-  return merged;
-}
-
-async function readMessagePage(sessionPath: string | undefined, offset: number | undefined, limit: number | undefined): Promise<UiMessagePage> {
-  return createMessagePage(await readMessagesForSession(sessionPath), offset, limit);
+    unsubscribe();
+    response.end();
+  };
+  request.on("close", cleanup);
 }
 
 function createMessagePage(messages: UiMessage[], requestedOffset: number | undefined, requestedLimit: number | undefined): UiMessagePage {
@@ -749,14 +1053,6 @@ function readIntegerQuery(url: URL, key: string): number | undefined {
 
 function clampInteger(value: number, min: number, max: number): number {
   return Math.min(Math.max(Math.trunc(value), min), max);
-}
-
-function sendRpcResponse(response: ServerResponse, rpcResponse: { success: boolean; data?: JsonValue; error?: string }): void {
-  if (!rpcResponse.success) {
-    sendJson(response, 400, { error: rpcResponse.error ?? "PiAgent RPC 调用失败" });
-    return;
-  }
-  sendJson(response, 200, rpcResponse.data ?? { ok: true });
 }
 
 function sendHtmlDownload(response: ServerResponse, filePath: string, fileName: string): void {
@@ -803,6 +1099,77 @@ function normalizeCwd(cwd: string): string {
   return isAbsolute(cwd) ? resolve(cwd) : resolve(cwd);
 }
 
+function readSafeSessionPath(body: Record<string, unknown>): string | null {
+  const value = readOptionalString(body, "sessionPath");
+  if (!value) return null;
+  const resolvedSession = resolve(value);
+  const resolvedSessionDir = resolve(sessionDir);
+  if (!isPathInside(resolvedSession, resolvedSessionDir)) return null;
+  return existsSync(resolvedSession) ? resolvedSession : null;
+}
+
+function deleteSessionFile(sessionId: string, filePath: string): string {
+  const resolvedSession = resolve(filePath);
+  const resolvedSessionDir = resolve(sessionDir);
+  if (!isPathInside(resolvedSession, resolvedSessionDir)) {
+    throw new Error("只能删除 PiAgent 会话目录内的会话文件");
+  }
+  if (!existsSync(resolvedSession)) {
+    throw new Error("会话文件不存在");
+  }
+
+  const parentSessionPath = readParentSessionPath(resolvedSession);
+  reparentDirectChildSessions(resolvedSession, parentSessionPath);
+  getRpcSession(sessionId)?.destroy();
+
+  mkdirSync(sessionTrashDir, { recursive: true });
+  const targetPath = join(sessionTrashDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${basename(resolvedSession)}`);
+  renameSync(resolvedSession, targetPath);
+  invalidateSessionPathCache(sessionId);
+  invalidateSessionPathCache(basename(resolvedSession, ".jsonl"));
+  return targetPath;
+}
+
+function readParentSessionPath(filePath: string): string | undefined {
+  try {
+    const firstLine = readFileSync(filePath, "utf8").split(/\r?\n/, 1)[0];
+    const header = JSON.parse(firstLine) as { type?: string; parentSession?: string };
+    return header.type === "session" && typeof header.parentSession === "string" ? header.parentSession : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function reparentDirectChildSessions(deletedSessionPath: string, nextParentSessionPath: string | undefined): void {
+  const normalizedDeletedPath = resolve(deletedSessionPath);
+  for (const entry of readdirSync(sessionDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
+    const childPath = join(sessionDir, entry.name);
+    if (resolve(childPath).toLowerCase() === normalizedDeletedPath.toLowerCase()) continue;
+    try {
+      const lines = readFileSync(childPath, "utf8").split(/\r?\n/);
+      if (!lines[0]) continue;
+      const header = JSON.parse(lines[0]) as { type?: string; parentSession?: string };
+      if (header.type !== "session" || !header.parentSession) continue;
+      if (resolve(header.parentSession).toLowerCase() !== normalizedDeletedPath.toLowerCase()) continue;
+      if (nextParentSessionPath) {
+        header.parentSession = nextParentSessionPath;
+      } else {
+        delete header.parentSession;
+      }
+      lines[0] = JSON.stringify(header);
+      writeFileSync(childPath, lines.join("\n"), "utf8");
+    } catch {
+      continue;
+    }
+  }
+}
+
+function isPathInside(targetPath: string, parentPath: string): boolean {
+  const relativePath = relative(parentPath, targetPath);
+  return relativePath === "" || (!relativePath.startsWith("..") && !isAbsolute(relativePath));
+}
+
 function sendJson(response: ServerResponse, statusCode: number, data: JsonValue): void {
   response.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
@@ -811,15 +1178,12 @@ function sendJson(response: ServerResponse, statusCode: number, data: JsonValue)
   response.end(JSON.stringify(data));
 }
 
-function isJsonRecord(value: JsonValue | undefined): value is Record<string, JsonValue> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function readPreferredTaskDraftModel(data: JsonValue | undefined): { provider?: string; modelId?: string } | undefined {
-  if (!isJsonRecord(data) || !isJsonRecord(data.model)) return undefined;
-  const provider = typeof data.model.provider === "string" ? data.model.provider : undefined;
-  const modelId = typeof data.model.id === "string" ? data.model.id : undefined;
-  return provider && modelId ? { provider, modelId } : undefined;
+function sendText(response: ServerResponse, statusCode: number, data: string): void {
+  response.writeHead(statusCode, {
+    "Content-Type": "text/plain; charset=utf-8",
+    "Cache-Control": "no-store"
+  });
+  response.end(data);
 }
 
 function serveStatic(pathname: string, response: ServerResponse): void {
@@ -876,17 +1240,51 @@ async function listResources(projectDir: string): Promise<UiResourceItem[]> {
     ...readResourceDir(join(agentDir, "extensions"), "global", "extension", extensionEnabled),
     ...readResourceDir(join(projectDir, ".pi", "extensions"), "project", "extension", extensionEnabled)
   ];
-  return resources.map((resource) => withExtensionEnableState(resource, projectDir));
+  const discoveredPlugins = new Map(
+    discoverPluginResources({ cwd: projectDir, agentDir, includeDisabled: true })
+      .map((resource) => [normalizePathForCompare(resource.path), resource.enabled])
+  );
+  return resources.map((resource) => withExtensionEnableState(resource, projectDir, discoveredPlugins));
 }
 
-function withExtensionEnableState(resource: UiResourceItem, projectDir: string): UiResourceItem {
+function withExtensionEnableState(resource: UiResourceItem, projectDir: string, discoveredPlugins: Map<string, boolean>): UiResourceItem {
   if (resource.type !== "extension") return resource;
-  const state = readPluginEnableState(projectDir, agentDir, extensionPluginName(resource.path));
+  const manifest = readPluginManifest(resource.path);
+  const pluginId = manifest.id || extensionPluginName(resource.path);
+  const state = readPluginEnableState(projectDir, agentDir, pluginId);
+  const extensionLevel = extensionLevelForScope(resource.scope);
+  const canEnableGlobally = extensionLevel !== "project";
+  const pluginEnabled = discoveredPlugins.get(normalizePathForCompare(resource.path)) ?? resource.enabled;
   return {
     ...resource,
+    enabled: pluginEnabled,
+    name: manifest.name ?? resource.name,
+    description: manifest.description ?? resource.description,
+    extensionLevel,
+    canEnableGlobally,
+    canEnableForProject: true,
+    canUninstall: extensionLevel !== "system",
+    systemPlugin: extensionLevel === "system",
+    pluginId,
+    manifest,
+    config: readPluginConfigState(projectDir, pluginId, manifest),
     globalEnabled: state.globalEnabled,
     projectEnabled: state.projectEnabled
   };
+}
+
+function extensionLevelForScope(scope: UiResourceItem["scope"]): "system" | "global" | "project" {
+  if (scope === "builtin") return "system";
+  return scope;
+}
+
+function assertOpenClawMigrationAllowed(projectDir: string, requiresMigration: boolean): void {
+  if (!requiresMigration) return;
+  const config = readPluginConfigState(projectDir, "pi-plugin-manager", readPluginManifest(join(resourceExtensionsDir, "pi-plugin-manager")));
+  const value = config.effective.allowOpenClawMigration;
+  if (value === false) {
+    throw new Error("插件管理器已关闭 OpenClaw 迁移");
+  }
 }
 
 async function listSkills(projectDir: string): Promise<UiSkillItem[]> {
@@ -979,6 +1377,7 @@ function updateExtensionEnabled(options: {
   targetScope: "global" | "project";
   projectDir: string;
 }): void {
+  assertExtensionScopeWritable(options.path, options.projectDir, options.targetScope);
   const baseDir = options.targetScope === "project" ? join(options.projectDir, ".pi") : agentDir;
   const settingsPath = join(baseDir, "settings.json");
   const settings = readSettingsRecord(settingsPath);
@@ -1004,6 +1403,34 @@ function updateExtensionEnabled(options: {
   writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
 }
 
+function updateExtensionConfig(options: {
+  path: string;
+  config: Record<string, JsonValue>;
+  targetScope: "global" | "project";
+  projectDir: string;
+}): void {
+  assertExtensionScopeWritable(options.path, options.projectDir, options.targetScope);
+  const baseDir = options.targetScope === "project" ? join(options.projectDir, ".pi") : agentDir;
+  const settingsPath = join(baseDir, "settings.json");
+  const settings = readSettingsRecord(settingsPath);
+  setPluginConfig(settings, extensionPluginName(options.path), normalizePluginConfigPatch(options.projectDir, {
+    path: options.path,
+    targetScope: options.targetScope,
+    config: options.config
+  }));
+  mkdirSync(baseDir, { recursive: true });
+  writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
+}
+
+function assertExtensionScopeWritable(path: string, projectDir: string, targetScope: "global" | "project"): void {
+  if (targetScope !== "global") return;
+  const normalizedPath = normalizePathForCompare(path);
+  const projectExtensionsDir = normalizePathForCompare(join(projectDir, ".pi", "extensions"));
+  if (normalizedPath === projectExtensionsDir || normalizedPath.startsWith(`${projectExtensionsDir}\\`)) {
+    throw new Error("项目插件不能写入全局启用或全局配置");
+  }
+}
+
 function readExtensionTargetScope(body: Record<string, unknown>): "global" | "project" {
   const value = readOptionalString(body, "targetScope");
   if (value === undefined || value === "global") return "global";
@@ -1017,9 +1444,16 @@ type ExtensionChange = {
   targetScope: "global" | "project";
 };
 
+type ExtensionConfigPatch = {
+  path: string;
+  config: Record<string, JsonValue>;
+  targetScope: "global" | "project";
+};
+
 function readExtensionChanges(body: Record<string, unknown>): ExtensionChange[] {
   const changes = body.changes;
   if (changes === undefined) {
+    if (body.path === undefined && body.enabled === undefined) return [];
     return [{
       path: readString(body, "path"),
       enabled: readBoolean(body, "enabled"),
@@ -1035,6 +1469,44 @@ function readExtensionChanges(body: Record<string, unknown>): ExtensionChange[] 
       targetScope: readExtensionTargetScope(change)
     };
   });
+}
+
+function readExtensionConfigPatches(body: Record<string, unknown>): ExtensionConfigPatch[] {
+  const patches = body.configPatches;
+  if (patches === undefined) return [];
+  if (!Array.isArray(patches)) throw new Error("configPatches 必须是数组");
+  return patches.map((patch) => {
+    if (!isRecord(patch)) throw new Error("configPatches 每一项必须是对象");
+    return {
+      path: readString(patch, "path"),
+      targetScope: readExtensionTargetScope(patch),
+      config: readJsonObjectValue(patch, "config")
+    };
+  });
+}
+
+function readJsonObjectValue(body: Record<string, unknown>, key: string): Record<string, JsonValue> {
+  const value = body[key];
+  if (!isRecord(value)) throw new Error(`${key} 必须是对象`);
+  const result: Record<string, JsonValue> = {};
+  for (const [entryKey, entryValue] of Object.entries(value)) {
+    const jsonValue = toJsonValue(entryValue);
+    if (jsonValue !== undefined) {
+      result[entryKey] = jsonValue;
+    }
+  }
+  return result;
+}
+
+function toJsonValue(value: unknown): JsonValue | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || typeof value === "boolean" || typeof value === "number" || typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    const items = value.map((item) => toJsonValue(item)).filter((item): item is JsonValue => item !== undefined);
+    return items;
+  }
+  if (!isRecord(value)) return undefined;
+  return readJsonObjectValue({ value }, "value");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -1136,7 +1608,15 @@ function runProcess(command: string, args: string[], cwd: string): Promise<strin
       cwd,
       env: {
         ...process.env,
-        PATH: `${runtimeNodeDir};${process.env.PATH ?? ""}`,
+        PATH: `${runtimeNodeDir};${runtimeGitDir}\\bin;${runtimeGitDir}\\cmd;${runtimeGitDir}\\usr\\bin;${process.env.PATH ?? ""}`,
+        HOME: appHomeDir,
+        USERPROFILE: appHomeDir,
+        PI_CODING_AGENT_DIR: agentDir,
+        PI_CODING_AGENT_SESSION_DIR: sessionDir,
+        PI_PACKAGE_DIR: piPackageDir,
+        PIAGENTUI_RESOURCES_DIR: resourcesDir,
+        PI_OFFLINE: process.env.PI_OFFLINE ?? "1",
+        PI_SKIP_VERSION_CHECK: process.env.PI_SKIP_VERSION_CHECK ?? "1",
         FORCE_COLOR: "0"
       },
       windowsHide: true
@@ -1247,13 +1727,12 @@ function readConfigSummary(projectDir: string): UiConfigSummary {
 
 function readPromptFiles(projectDir: string): UiPromptFile[] {
   const candidates: Array<{ label: string; path: string; scope: UiPromptFile["scope"] }> = [
-    { label: "内置 AGENTS.md", path: join(resourcesDir, "AGENTS.md"), scope: "builtin" },
+    { label: "内置 AGENTS.md", path: join(resourcePromptsDir, "AGENTS.md"), scope: "builtin" },
     { label: "内置 SYSTEM.md", path: join(resourcePromptsDir, "SYSTEM.md"), scope: "builtin" },
     { label: "内置 APPEND_SYSTEM.md", path: join(resourcePromptsDir, "APPEND_SYSTEM.md"), scope: "builtin" },
     { label: "全局 AGENTS.md", path: join(agentDir, "AGENTS.md"), scope: "global" },
     { label: "全局 SYSTEM.md", path: join(agentDir, "SYSTEM.md"), scope: "global" },
     { label: "全局 APPEND_SYSTEM.md", path: join(agentDir, "APPEND_SYSTEM.md"), scope: "global" },
-    { label: "项目 AGENTS.md", path: join(projectDir, "AGENTS.md"), scope: "project" },
     { label: "项目 .pi/AGENTS.md", path: join(projectDir, ".pi", "AGENTS.md"), scope: "project" },
     { label: "项目 .pi/SYSTEM.md", path: join(projectDir, ".pi", "SYSTEM.md"), scope: "project" },
     { label: "项目 .pi/APPEND_SYSTEM.md", path: join(projectDir, ".pi", "APPEND_SYSTEM.md"), scope: "project" }
@@ -1276,6 +1755,35 @@ async function createResourceLoaderOptions(projectDir: string) {
     agentDir,
     settingsManager
   });
+}
+
+async function refreshProjectMcpToolCaches(projectDir: string, extensionPaths?: string[]) {
+  const settingsManager = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
+  const plans = await collectMcpServerPlans({
+    cwd: projectDir,
+    agentDir,
+    settingsManager,
+    includeCachedTools: false
+  });
+  const changedPlans = filterMcpPlansByExtensionPaths(plans, extensionPaths);
+  return refreshMcpToolCaches(changedPlans);
+}
+
+async function forceRefreshProjectMcpToolCaches(projectDir: string) {
+  const settingsManager = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
+  const plans = await collectMcpServerPlans({
+    cwd: projectDir,
+    agentDir,
+    settingsManager,
+    includeCachedTools: false
+  });
+  return refreshMcpToolCaches(plans, { force: true });
+}
+
+function filterMcpPlansByExtensionPaths(plans: Awaited<ReturnType<typeof collectMcpServerPlans>>, extensionPaths: string[] | undefined) {
+  if (!extensionPaths || extensionPaths.length === 0) return plans;
+  const changedPathKeys = new Set(extensionPaths.map((path) => normalizePathForCompare(path)));
+  return plans.filter((plan) => changedPathKeys.has(normalizePathForCompare(plan.pluginPath)));
 }
 
 function createResourceEnabledChecker(enabledPaths: string[], projectDir: string): (path: string) => boolean {
@@ -1641,38 +2149,30 @@ function readStringArray(body: Record<string, unknown>, key: string): string[] {
   return value;
 }
 
-function readImages(body: Record<string, unknown>, key: string): UiImageContent[] | undefined {
+function readOptionalStringArray(body: Record<string, unknown>, key: string): string[] | undefined {
   const value = body[key];
   if (value === undefined) return undefined;
-  if (!Array.isArray(value)) {
-    throw new Error(`${key} 必须是数组`);
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+    throw new Error(`${key} 必须是字符串数组`);
   }
-  return value.map((item, index) => {
-    if (typeof item !== "object" || item === null || Array.isArray(item)) {
-      throw new Error(`${key}[${index}] 必须是对象`);
-    }
-    const record = item as Record<string, unknown>;
-    return {
-      type: "image",
-      data: readString(record, "data"),
-      mimeType: readString(record, "mimeType")
-    };
-  });
+  return value;
 }
 
-function readQueueMode(body: Record<string, unknown>, key: string): "all" | "one-at-a-time" {
-  const value = readString(body, key);
-  if (value === "all" || value === "one-at-a-time") return value;
-  throw new Error(`${key} 必须是 all 或 one-at-a-time`);
+function readResourceImportKind(body: Record<string, unknown>): ResourceImportKind {
+  const value = readString(body, "kind");
+  if (value === "plugin" || value === "skill") return value;
+  throw new Error("kind 必须是 plugin 或 skill");
 }
 
-function readPromptStreamingBehavior(
-  body: Record<string, unknown>,
-  key: string
-): "steer" | "followUp" | undefined {
-  const value = readOptionalString(body, key);
-  if (value === undefined || value === "steer" || value === "followUp") return value;
-  throw new Error(`${key} 必须是 steer 或 followUp`);
+function readResourceImportScope(body: Record<string, unknown>): ResourceImportScope {
+  const value = readOptionalString(body, "scope") ?? "project";
+  if (value === "global" || value === "project") return value;
+  throw new Error("scope 必须是 global 或 project");
+}
+
+function omitKeys(body: Record<string, unknown>, keys: string[]): Record<string, unknown> {
+  const omitted = new Set(keys);
+  return Object.fromEntries(Object.entries(body).filter(([key]) => !omitted.has(key)));
 }
 
 function sanitizeUploadName(name: string): string {
@@ -1681,7 +2181,6 @@ function sanitizeUploadName(name: string): string {
 }
 
 function shutdown(): void {
-  void client.stop().finally(() => {
-    server.close(() => process.exit(0));
-  });
+  destroyAllRpcSessions();
+  server.close(() => process.exit(0));
 }
