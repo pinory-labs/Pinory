@@ -1,8 +1,35 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export type JsonRecord = Record<string, unknown>;
+
+export type WechatCdnMedia = {
+  encrypt_query_param?: string;
+  aes_key?: string;
+  encrypt_type?: number;
+} & JsonRecord;
+
+export type WechatSavedMessageResource = {
+  status: "saved";
+  path: string;
+  contentType: string;
+  fileName: string;
+  resourceType: "image" | "voice" | "file" | "video";
+  byteLength: number;
+};
+
+export type WechatFailedMessageResource = {
+  status: "failed";
+  resourceType: "image" | "voice" | "file" | "video";
+  fileName: string;
+  message: string;
+};
+
+export type WechatMessageResourceResult = {
+  saved: WechatSavedMessageResource[];
+  failed: WechatFailedMessageResource[];
+};
 
 export type WechatAccount = {
   accountId: string;
@@ -24,10 +51,36 @@ export type LoginSession = {
 export type WechatMessageItem = {
   type?: number;
   text_item?: { text?: string };
-  voice_item?: { text?: string; duration?: number };
-  image_item?: JsonRecord;
-  file_item?: { file_name?: string; file_size?: number } & JsonRecord;
-  video_item?: JsonRecord;
+  voice_item?: {
+    media?: WechatCdnMedia;
+    text?: string;
+    duration?: number;
+    playtime?: number;
+    encode_type?: number;
+    file_size?: number;
+  } & JsonRecord;
+  image_item?: {
+    media?: WechatCdnMedia;
+    thumb_media?: WechatCdnMedia;
+    aeskey?: string;
+    aes_key?: string;
+    url?: string;
+    mid_size?: number;
+    hd_size?: number;
+    thumb_size?: number;
+  } & JsonRecord;
+  file_item?: {
+    media?: WechatCdnMedia;
+    file_name?: string;
+    file_size?: number;
+    len?: string;
+  } & JsonRecord;
+  video_item?: {
+    media?: WechatCdnMedia;
+    thumb_media?: WechatCdnMedia;
+    video_size?: number;
+    play_length?: number;
+  } & JsonRecord;
   ref_msg?: {
     title?: string;
     message_item?: WechatMessageItem;
@@ -71,6 +124,7 @@ type QrStatusResponse = {
 };
 
 const defaultBaseUrl = "https://ilinkai.weixin.qq.com";
+const defaultCdnBaseUrl = "https://novac2c.cdn.weixin.qq.com/c2c";
 const channelVersion = "0.1.0";
 const ilinkAppId = "bot";
 const ilinkClientVersion = String((0 << 24) | (1 << 16) | (0 << 8) | 0);
@@ -255,8 +309,184 @@ export async function sendTextMessage(params: {
   });
 }
 
+export async function saveWechatMessageResources(params: {
+  dataDir: string;
+  message: WechatMessage;
+  maxBytes?: number;
+}): Promise<WechatMessageResourceResult> {
+  const refs = readWechatMessageResourceRefs(params.message);
+  if (refs.length === 0) return { saved: [], failed: [] };
+  const saved: WechatSavedMessageResource[] = [];
+  const failed: WechatFailedMessageResource[] = [];
+  for (const ref of refs.slice(0, 4)) {
+    try {
+      saved.push(await saveWechatMessageResource({
+        dataDir: params.dataDir,
+        ref,
+        maxBytes: params.maxBytes ?? 30 * 1024 * 1024
+      }));
+    } catch (error) {
+      failed.push({
+        status: "failed",
+        resourceType: ref.resourceType,
+        fileName: ref.fileName,
+        message: error instanceof Error ? error.message : String(error)
+      });
+    }
+  }
+  return { saved, failed };
+}
+
 export function extractText(message: WechatMessage): string {
   return bodyFromItemList(message.item_list).trim();
+}
+
+type WechatMessageResourceRef = {
+  resourceType: "image" | "voice" | "file" | "video";
+  fileName: string;
+  encryptedQueryParam: string;
+  aesKeyBase64: string;
+};
+
+async function saveWechatMessageResource(params: {
+  dataDir: string;
+  ref: WechatMessageResourceRef;
+  maxBytes: number;
+}): Promise<WechatSavedMessageResource> {
+  const url = buildCdnDownloadUrl(params.ref.encryptedQueryParam, defaultCdnBaseUrl);
+  const downloaded = await fetchCdnBytes(url, params.maxBytes);
+  const decrypted = decryptAesEcb(downloaded.buffer, parseAesKey(params.ref.aesKeyBase64));
+  if (decrypted.byteLength > params.maxBytes) {
+    throw new Error(`微信媒体超过 ${Math.floor(params.maxBytes / 1024 / 1024)}MB`);
+  }
+  const fileName = normalizeDownloadFileName(params.ref.fileName);
+  const mediaDir = join(params.dataDir, "media");
+  mkdirSync(mediaDir, { recursive: true });
+  const outputPath = join(mediaDir, `${Date.now()}-${randomUUID()}-${fileName}`);
+  writeFileSync(outputPath, decrypted);
+  return {
+    status: "saved",
+    path: outputPath,
+    contentType: downloaded.contentType,
+    fileName,
+    resourceType: params.ref.resourceType,
+    byteLength: decrypted.byteLength
+  };
+}
+
+function readWechatMessageResourceRefs(message: WechatMessage): WechatMessageResourceRef[] {
+  const refs: WechatMessageResourceRef[] = [];
+  for (const item of message.item_list ?? []) {
+    const ref = readWechatMessageResourceRef(item);
+    if (ref) refs.push(ref);
+  }
+  return refs;
+}
+
+function readWechatMessageResourceRef(item: WechatMessageItem): WechatMessageResourceRef | null {
+  if (item.type === 2 && item.image_item?.media?.encrypt_query_param) {
+    const aesKeyBase64 = aesKeyBase64FromHex(item.image_item.aeskey || item.image_item.aes_key) ||
+      item.image_item.media.aes_key;
+    if (!aesKeyBase64) return null;
+    return {
+      resourceType: "image",
+      fileName: `image${extensionFromUrl(item.image_item.url) || ".jpg"}`,
+      encryptedQueryParam: item.image_item.media.encrypt_query_param,
+      aesKeyBase64
+    };
+  }
+  if (item.type === 3 && item.voice_item?.media?.encrypt_query_param && item.voice_item.media.aes_key) {
+    return {
+      resourceType: "voice",
+      fileName: `voice${extensionFromVoiceEncoding(item.voice_item.encode_type)}`,
+      encryptedQueryParam: item.voice_item.media.encrypt_query_param,
+      aesKeyBase64: item.voice_item.media.aes_key
+    };
+  }
+  if (item.type === 4 && item.file_item?.media?.encrypt_query_param && item.file_item.media.aes_key) {
+    return {
+      resourceType: "file",
+      fileName: item.file_item.file_name || "file.bin",
+      encryptedQueryParam: item.file_item.media.encrypt_query_param,
+      aesKeyBase64: item.file_item.media.aes_key
+    };
+  }
+  if (item.type === 5 && item.video_item?.media?.encrypt_query_param && item.video_item.media.aes_key) {
+    return {
+      resourceType: "video",
+      fileName: "video.mp4",
+      encryptedQueryParam: item.video_item.media.encrypt_query_param,
+      aesKeyBase64: item.video_item.media.aes_key
+    };
+  }
+  return null;
+}
+
+async function fetchCdnBytes(url: string, maxBytes: number): Promise<{ buffer: Buffer; contentType: string }> {
+  const response = await fetchWithTimeout(new URL(url), { method: "GET", timeoutMs: 60_000 });
+  if (!response.ok) {
+    const body = await response.text().catch(() => "");
+    throw new Error(`微信 CDN 下载失败：HTTP ${response.status} ${body.slice(0, 240)}`.trim());
+  }
+  const contentLength = Number(response.headers.get("content-length") ?? "");
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    throw new Error(`微信媒体超过 ${Math.floor(maxBytes / 1024 / 1024)}MB`);
+  }
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (buffer.byteLength > maxBytes) {
+    throw new Error(`微信媒体超过 ${Math.floor(maxBytes / 1024 / 1024)}MB`);
+  }
+  return {
+    buffer,
+    contentType: response.headers.get("content-type") ?? ""
+  };
+}
+
+function buildCdnDownloadUrl(encryptedQueryParam: string, cdnBaseUrl: string): string {
+  return `${cdnBaseUrl}/download?encrypted_query_param=${encodeURIComponent(encryptedQueryParam)}`;
+}
+
+function parseAesKey(aesKeyBase64: string): Buffer {
+  const decoded = Buffer.from(aesKeyBase64, "base64");
+  if (decoded.length === 16) return decoded;
+  if (decoded.length === 32 && /^[0-9a-fA-F]{32}$/.test(decoded.toString("ascii"))) {
+    return Buffer.from(decoded.toString("ascii"), "hex");
+  }
+  throw new Error(`微信媒体 aes_key 长度异常：${decoded.length}`);
+}
+
+function decryptAesEcb(ciphertext: Buffer, key: Buffer): Buffer {
+  const decipher = createDecipheriv("aes-128-ecb", key, null);
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+}
+
+function aesKeyBase64FromHex(value: string | undefined): string {
+  if (!value || !/^[0-9a-fA-F]{32}$/.test(value)) return "";
+  return Buffer.from(value, "hex").toString("base64");
+}
+
+function extensionFromUrl(url: string | undefined): string {
+  if (!url) return "";
+  try {
+    const pathname = new URL(url).pathname;
+    const match = pathname.match(/\.[a-zA-Z0-9]{1,8}$/);
+    return match?.[0] ?? "";
+  } catch {
+    const match = url.match(/\.[a-zA-Z0-9]{1,8}(?:\?|#|$)/);
+    return match?.[0].replace(/[?#].*$/, "") ?? "";
+  }
+}
+
+function extensionFromVoiceEncoding(value: number | undefined): string {
+  if (value === 5) return ".amr";
+  if (value === 6) return ".silk";
+  if (value === 7) return ".mp3";
+  if (value === 8) return ".ogg";
+  return ".audio";
+}
+
+function normalizeDownloadFileName(value: string): string {
+  return value.trim().replace(/[<>:"/\\|?*\x00-\x1F]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 120) || "resource.bin";
 }
 
 function bodyFromItemList(itemList: WechatMessageItem[] | undefined): string {

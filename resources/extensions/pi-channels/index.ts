@@ -35,10 +35,12 @@ import {
   notifyStart,
   notifyStop,
   readAccount,
+  saveWechatMessageResources,
   saveGetUpdatesBuf,
   sendTextMessage,
   type WechatAccount,
-  type WechatMessage
+  type WechatMessage,
+  type WechatMessageResourceResult
 } from "./lib/wechat-api.ts";
 
 type JsonRecord = Record<string, unknown>;
@@ -270,7 +272,11 @@ async function handleWechatInboundMessage(
     ctx.ui?.setStatus(pluginId, groupId ? `微信：已忽略群聊 ${groupId}` : `微信：已忽略 ${from}`);
     return;
   }
-  if (!text && mediaKind) {
+  const mediaResources = mediaKind
+    ? await collectWechatMessageResources(dir, message)
+    : emptyWechatMessageResourceResult();
+  const inboundText = wechatInboundText(text, mediaResources);
+  if (!inboundText.trim() && mediaKind) {
     await sendTextMessage({
       account,
       to: groupId || from,
@@ -286,12 +292,14 @@ async function handleWechatInboundMessage(
       from,
       groupId,
       mediaKind,
+      mediaSaved: mediaResources.saved.length,
+      mediaFailed: mediaResources.failed.length,
       messageKey
     });
-    ctx.ui?.setStatus(pluginId, `微信：已提示媒体暂不支持 ${from}`);
+    ctx.ui?.setStatus(pluginId, `微信：已提示媒体无法处理 ${from}`);
     return;
   }
-  if (!text) {
+  if (!inboundText.trim()) {
     appendChannelRun(dir, {
       status: "ignored",
       reason: "empty-message",
@@ -307,7 +315,7 @@ async function handleWechatInboundMessage(
     senderId: from,
     groupId,
     participantId: route.participantId,
-    text
+    text: inboundText
   }, config);
   if (!reply.trim()) {
     appendChannelRun(dir, {
@@ -337,7 +345,9 @@ async function handleWechatInboundMessage(
     groupId,
     participantId: route.participantId,
     messageKey,
-    inputChars: text.length,
+    mediaSaved: mediaResources.saved.length,
+    mediaFailed: mediaResources.failed.length,
+    inputChars: inboundText.length,
     outputChars: output.length
   });
 }
@@ -710,6 +720,47 @@ function runFeishuReply(
   });
 }
 
+async function collectWechatMessageResources(
+  dir: string,
+  message: WechatMessage
+): Promise<WechatMessageResourceResult> {
+  try {
+    return await saveWechatMessageResources({ dataDir: dir, message });
+  } catch (error) {
+    return {
+      saved: [],
+      failed: [{
+        status: "failed",
+        resourceType: "file",
+        fileName: "",
+        message: error instanceof Error ? error.message : String(error)
+      }]
+    };
+  }
+}
+
+function emptyWechatMessageResourceResult(): WechatMessageResourceResult {
+  return { saved: [], failed: [] };
+}
+
+function wechatInboundText(text: string, resources: WechatMessageResourceResult): string {
+  const lines = [text.trim()].filter(Boolean);
+  for (const item of resources.saved) {
+    lines.push(`[已保存${wechatResourceLabel(item.resourceType)}：${item.path}${item.contentType ? `，类型：${item.contentType}` : ""}]`);
+  }
+  for (const item of resources.failed) {
+    lines.push(`[${wechatResourceLabel(item.resourceType)}保存失败：${item.message}]`);
+  }
+  return lines.join("\n");
+}
+
+function wechatResourceLabel(resourceType: string): string {
+  if (resourceType === "image") return "图片";
+  if (resourceType === "voice") return "语音";
+  if (resourceType === "video") return "视频";
+  return "文件";
+}
+
 async function collectFeishuMessageResources(
   dir: string,
   config: FeishuConfig,
@@ -843,11 +894,11 @@ function detectWechatMediaKind(message: WechatMessage): string {
 }
 
 function wechatMediaUnsupportedText(mediaKind: string): string {
-  if (mediaKind === "image") return "当前微信通道已收到图片，但暂时不能读取图片内容。请用文字补充说明。";
-  if (mediaKind === "file") return "当前微信通道已收到文件，但暂时不能下载读取文件内容。请用文字补充说明。";
-  if (mediaKind === "video") return "当前微信通道已收到视频，但暂时不能读取视频内容。请用文字补充说明。";
+  if (mediaKind === "image") return "当前微信通道已收到图片，但这条消息没有可用的下载参数或保存失败。请用文字补充说明。";
+  if (mediaKind === "file") return "当前微信通道已收到文件，但这条消息没有可用的下载参数或保存失败。请用文字补充说明。";
+  if (mediaKind === "video") return "当前微信通道已收到视频，但这条消息没有可用的下载参数或保存失败。请用文字补充说明。";
   if (mediaKind === "voice") return "当前微信通道已收到语音，但这条语音没有可用的转文字内容。请改用文字发送。";
-  return "当前微信通道暂时不能读取这类消息内容。请改用文字发送。";
+  return "当前微信通道收到的消息没有可用文本或下载参数。请改用文字发送。";
 }
 
 type GroupRoute = {
