@@ -27,6 +27,25 @@
       padding: 10px;
     }
 
+    .tabs,
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .tab {
+      height: 28px;
+      padding: 0 12px;
+      border-radius: 999px;
+    }
+
+    .tab.active {
+      color: #ffffff;
+      background: #1f2937;
+      border-color: #1f2937;
+    }
+
     .head {
       display: flex;
       align-items: center;
@@ -53,6 +72,20 @@
       line-height: 1.45;
     }
 
+    code {
+      display: block;
+      max-width: 100%;
+      padding: 7px 8px;
+      overflow: auto;
+      color: #344054;
+      background: #f8fafc;
+      border: 1px solid #dfe5ee;
+      border-radius: 7px;
+      font-family: Consolas, "SFMono-Regular", monospace;
+      font-size: 11px;
+      white-space: nowrap;
+    }
+
     .badge {
       flex: 0 0 auto;
       padding: 3px 7px;
@@ -65,12 +98,6 @@
     .badge.bound {
       color: #067647;
       background: #dcfae6;
-    }
-
-    .actions {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
     }
 
     button {
@@ -127,6 +154,15 @@
       min-width: 0;
     }
 
+    .channel {
+      display: grid;
+      gap: 10px;
+    }
+
+    .channel[hidden] {
+      display: none;
+    }
+
     .error {
       color: #b42318;
     }
@@ -143,6 +179,12 @@
       em,
       .muted {
         color: #cbd5e1;
+      }
+
+      code {
+        color: #e5e7eb;
+        background: #111827;
+        border-color: #263244;
       }
 
       .badge {
@@ -173,6 +215,12 @@
         border-color: #7f1d1d;
       }
 
+      .tab.active {
+        color: #111827;
+        background: #e5e7eb;
+        border-color: #e5e7eb;
+      }
+
       .result {
         background: #111827;
         border-color: #263244;
@@ -182,52 +230,104 @@
 </head>
 <body>
   <main class="panel">
-    <section class="head">
-      <span class="title">
-        <strong>微信通道</strong>
-        <em id="summary">正在读取当前项目绑定状态</em>
-      </span>
-      <span id="badge" class="badge">未绑定</span>
+    <section class="tabs">
+      <button id="wechatTab" type="button" class="tab active">微信</button>
+      <button id="feishuTab" type="button" class="tab">飞书</button>
     </section>
-    <section class="actions">
-      <button id="start" type="button" class="primary">扫码绑定</button>
-      <button id="disconnect" type="button" class="danger">解除绑定</button>
-      <button id="refresh" type="button">刷新状态</button>
+
+    <section id="wechatPanel" class="channel">
+      <section class="head">
+        <span class="title">
+          <strong>微信通道</strong>
+          <em id="wechatSummary">正在读取当前项目绑定状态</em>
+        </span>
+        <span id="wechatBadge" class="badge">未绑定</span>
+      </section>
+      <section class="actions">
+        <button id="wechatStart" type="button" class="primary">扫码绑定</button>
+        <button id="wechatDisconnect" type="button" class="danger">解除绑定</button>
+        <button id="wechatRefresh" type="button">刷新状态</button>
+      </section>
+      <section id="wechatResult" class="result" hidden>
+        <img id="wechatQr" alt="微信扫码绑定二维码" hidden>
+        <span class="result-text">
+          <strong id="wechatResultTitle">等待操作</strong>
+          <span id="wechatMessage" class="muted"></span>
+        </span>
+      </section>
     </section>
-    <section id="result" class="result" hidden>
-      <img id="qr" alt="微信扫码绑定二维码" hidden>
-      <span class="result-text">
-        <strong id="resultTitle">等待操作</strong>
-        <span id="message" class="muted"></span>
-      </span>
+
+    <section id="feishuPanel" class="channel" hidden>
+      <section class="head">
+        <span class="title">
+          <strong>飞书通道</strong>
+          <em id="feishuSummary">正在读取当前项目配置状态</em>
+        </span>
+        <span id="feishuBadge" class="badge">未配置</span>
+      </section>
+      <code id="feishuCallback">-</code>
+      <section class="actions">
+        <button id="feishuTest" type="button" class="primary">测试凭据</button>
+        <button id="feishuRefresh" type="button">刷新状态</button>
+      </section>
+      <section id="feishuResult" class="result" hidden>
+        <span class="result-text">
+          <strong id="feishuResultTitle">飞书通道</strong>
+          <span id="feishuMessage" class="muted"></span>
+        </span>
+      </section>
     </section>
   </main>
   <script>
     const params = new URLSearchParams(location.search);
     const projectId = params.get("projectId") || "";
     const path = params.get("path") || "";
-    const summary = document.getElementById("summary");
-    const badge = document.getElementById("badge");
-    const result = document.getElementById("result");
-    const qr = document.getElementById("qr");
-    const resultTitle = document.getElementById("resultTitle");
-    const message = document.getElementById("message");
-    const startButton = document.getElementById("start");
-    const disconnectButton = document.getElementById("disconnect");
-    const refreshButton = document.getElementById("refresh");
+
+    const wechatTab = document.getElementById("wechatTab");
+    const feishuTab = document.getElementById("feishuTab");
+    const wechatPanel = document.getElementById("wechatPanel");
+    const feishuPanel = document.getElementById("feishuPanel");
+
+    const wechatSummary = document.getElementById("wechatSummary");
+    const wechatBadge = document.getElementById("wechatBadge");
+    const wechatResult = document.getElementById("wechatResult");
+    const wechatQr = document.getElementById("wechatQr");
+    const wechatResultTitle = document.getElementById("wechatResultTitle");
+    const wechatMessage = document.getElementById("wechatMessage");
+    const wechatStartButton = document.getElementById("wechatStart");
+    const wechatDisconnectButton = document.getElementById("wechatDisconnect");
+    const wechatRefreshButton = document.getElementById("wechatRefresh");
+
+    const feishuSummary = document.getElementById("feishuSummary");
+    const feishuBadge = document.getElementById("feishuBadge");
+    const feishuCallback = document.getElementById("feishuCallback");
+    const feishuResult = document.getElementById("feishuResult");
+    const feishuResultTitle = document.getElementById("feishuResultTitle");
+    const feishuMessage = document.getElementById("feishuMessage");
+    const feishuTestButton = document.getElementById("feishuTest");
+    const feishuRefreshButton = document.getElementById("feishuRefresh");
     let pollTimer = 0;
 
-    startButton.addEventListener("click", () => {
-      void startLogin();
+    wechatTab.addEventListener("click", () => switchChannel("wechat"));
+    feishuTab.addEventListener("click", () => switchChannel("feishu"));
+    wechatStartButton.addEventListener("click", () => {
+      void startWechatLogin();
     });
-    disconnectButton.addEventListener("click", () => {
-      void disconnect();
+    wechatDisconnectButton.addEventListener("click", () => {
+      void disconnectWechat();
     });
-    refreshButton.addEventListener("click", () => {
-      void refreshStatus();
+    wechatRefreshButton.addEventListener("click", () => {
+      void refreshWechatStatus();
+    });
+    feishuRefreshButton.addEventListener("click", () => {
+      void refreshFeishuStatus();
+    });
+    feishuTestButton.addEventListener("click", () => {
+      void testFeishuToken();
     });
 
-    void refreshStatus();
+    void refreshWechatStatus();
+    void refreshFeishuStatus();
 
     async function rpc(method, payload = {}) {
       const response = await fetch("/api/extensions/config-panel/rpc", {
@@ -242,88 +342,146 @@
       return data;
     }
 
-    async function refreshStatus() {
+    function switchChannel(channel) {
+      const feishu = channel === "feishu";
+      wechatTab.classList.toggle("active", !feishu);
+      feishuTab.classList.toggle("active", feishu);
+      wechatPanel.hidden = feishu;
+      feishuPanel.hidden = !feishu;
       stopPolling();
-      setBusy(true);
-      try {
-        render(await rpc("wechat-status"));
-      } catch (error) {
-        renderError(error);
-      } finally {
-        setBusy(false);
-      }
     }
 
-    async function startLogin() {
+    async function refreshWechatStatus() {
       stopPolling();
-      setBusy(true);
+      setWechatBusy(true);
       try {
-        render(await rpc("wechat-login-start"));
+        renderWechat(await rpc("wechat-status"));
       } catch (error) {
-        renderError(error);
+        renderWechatError(error);
       } finally {
-        setBusy(false);
+        setWechatBusy(false);
       }
     }
 
-    async function waitLogin(poll) {
-      setBusy(true);
-      try {
-        render(await rpc(poll.method, poll.payload || {}));
-      } catch (error) {
-        renderError(error);
-      } finally {
-        setBusy(false);
-      }
-    }
-
-    async function disconnect() {
+    async function startWechatLogin() {
       stopPolling();
-      setBusy(true);
+      setWechatBusy(true);
       try {
-        render(await rpc("wechat-disconnect"));
+        renderWechat(await rpc("wechat-login-start"));
       } catch (error) {
-        renderError(error);
+        renderWechatError(error);
       } finally {
-        setBusy(false);
+        setWechatBusy(false);
       }
     }
 
-    function render(data) {
+    async function waitWechatLogin(poll) {
+      setWechatBusy(true);
+      try {
+        renderWechat(await rpc(poll.method, poll.payload || {}));
+      } catch (error) {
+        renderWechatError(error);
+      } finally {
+        setWechatBusy(false);
+      }
+    }
+
+    async function disconnectWechat() {
+      stopPolling();
+      setWechatBusy(true);
+      try {
+        renderWechat(await rpc("wechat-disconnect"));
+      } catch (error) {
+        renderWechatError(error);
+      } finally {
+        setWechatBusy(false);
+      }
+    }
+
+    async function refreshFeishuStatus() {
+      setFeishuBusy(true);
+      try {
+        renderFeishu(await rpc("feishu-status"));
+      } catch (error) {
+        renderFeishuError(error);
+      } finally {
+        setFeishuBusy(false);
+      }
+    }
+
+    async function testFeishuToken() {
+      setFeishuBusy(true);
+      try {
+        renderFeishu(await rpc("feishu-test-token"));
+      } catch (error) {
+        renderFeishuError(error);
+      } finally {
+        setFeishuBusy(false);
+      }
+    }
+
+    function renderWechat(data) {
       const bound = data.bound === true;
-      badge.textContent = bound ? "已绑定" : "未绑定";
-      badge.classList.toggle("bound", bound);
-      summary.textContent = data.account
+      wechatBadge.textContent = bound ? "已绑定" : "未绑定";
+      wechatBadge.classList.toggle("bound", bound);
+      wechatSummary.textContent = data.account
         ? `账号 ${data.account.accountId}${data.account.userId ? ` · ${data.account.userId}` : ""}`
         : data.message || "当前项目未绑定微信";
-      result.hidden = false;
-      qr.hidden = !data.qrCodeUrl;
-      if (data.qrCodeUrl) qr.src = data.qrCodeUrl;
-      resultTitle.textContent = data.status === "pending" ? "等待扫码确认" : bound ? "绑定状态" : "微信通道";
-      message.textContent = data.message || "";
-      message.classList.toggle("error", data.status === "error");
+      wechatResult.hidden = false;
+      wechatQr.hidden = !data.qrCodeUrl;
+      if (data.qrCodeUrl) wechatQr.src = data.qrCodeUrl;
+      wechatResultTitle.textContent = data.status === "pending" ? "等待扫码确认" : bound ? "绑定状态" : "微信通道";
+      wechatMessage.textContent = data.message || "";
+      wechatMessage.classList.toggle("error", data.status === "error");
       if (data.poll && data.status === "pending") {
         pollTimer = window.setTimeout(() => {
-          void waitLogin(data.poll);
+          void waitWechatLogin(data.poll);
         }, Math.max(1000, Number(data.poll.intervalMs || 2000)));
       }
     }
 
-    function renderError(error) {
-      result.hidden = false;
-      qr.hidden = true;
-      badge.textContent = "异常";
-      badge.classList.remove("bound");
-      summary.textContent = "配置面板执行失败";
-      resultTitle.textContent = "执行失败";
-      message.textContent = error instanceof Error ? error.message : String(error);
-      message.classList.add("error");
+    function renderFeishu(data) {
+      const configured = data.configured === true;
+      feishuBadge.textContent = configured ? "已配置" : "未配置";
+      feishuBadge.classList.toggle("bound", configured);
+      feishuCallback.textContent = data.callbackUrl || "-";
+      feishuSummary.textContent = configured ? "保存并重载后开始监听飞书事件" : "填写飞书配置后保存并重载";
+      feishuResult.hidden = false;
+      feishuResultTitle.textContent = configured ? "飞书通道" : "等待配置";
+      feishuMessage.textContent = data.message || "";
+      feishuMessage.classList.toggle("error", data.status === "error");
     }
 
-    function setBusy(busy) {
-      startButton.disabled = busy;
-      disconnectButton.disabled = busy;
-      refreshButton.disabled = busy;
+    function renderWechatError(error) {
+      wechatResult.hidden = false;
+      wechatQr.hidden = true;
+      wechatBadge.textContent = "异常";
+      wechatBadge.classList.remove("bound");
+      wechatSummary.textContent = "配置面板执行失败";
+      wechatResultTitle.textContent = "执行失败";
+      wechatMessage.textContent = error instanceof Error ? error.message : String(error);
+      wechatMessage.classList.add("error");
+    }
+
+    function renderFeishuError(error) {
+      feishuResult.hidden = false;
+      feishuBadge.textContent = "异常";
+      feishuBadge.classList.remove("bound");
+      feishuSummary.textContent = "配置面板执行失败";
+      feishuResultTitle.textContent = "执行失败";
+      feishuMessage.textContent = error instanceof Error ? error.message : String(error);
+      feishuMessage.classList.add("error");
+    }
+
+    function setWechatBusy(busy) {
+      wechatStartButton.disabled = busy;
+      wechatDisconnectButton.disabled = busy;
+      wechatRefreshButton.disabled = busy;
+    }
+
+    function setFeishuBusy(busy) {
+      feishuTestButton.disabled = busy;
+      feishuRefreshButton.disabled = busy;
     }
 
     function stopPolling() {

@@ -6,7 +6,7 @@
   "configPanel": {
     "entry": "./panel/index.html",
     "rpcEntry": "./panel/rpc.ts",
-    "height": 244,
+    "height": 360,
     "timeoutMs": 45000
   },
   "uiHints": {
@@ -15,19 +15,63 @@
       "help": "插件启用且项目已绑定后，打开项目会话时自动监听微信消息。"
     },
     "wechat.replyPrefix": {
-      "label": "回复前缀",
+      "label": "微信回复前缀",
       "help": "发送到微信前追加在回复开头，默认不追加。"
     },
     "wechat.pollTimeoutMs": {
-      "label": "轮询超时毫秒",
+      "label": "微信轮询超时毫秒",
       "advanced": true
     },
     "wechat.workerTimeoutMs": {
-      "label": "回复超时毫秒",
+      "label": "微信回复超时毫秒",
       "advanced": true
     },
     "wechat.sessionPrefix": {
-      "label": "会话前缀",
+      "label": "微信会话前缀",
+      "advanced": true
+    },
+    "feishu.autoStart": {
+      "label": "飞书自动监听",
+      "help": "插件启用且飞书配置完整后，打开项目会话时启动飞书事件回调监听。"
+    },
+    "feishu.baseUrl": {
+      "label": "飞书 API 地址",
+      "advanced": true
+    },
+    "feishu.appId": {
+      "label": "飞书 App ID"
+    },
+    "feishu.appSecret": {
+      "label": "飞书 App Secret",
+      "sensitive": true
+    },
+    "feishu.verificationToken": {
+      "label": "飞书 Verification Token",
+      "sensitive": true
+    },
+    "feishu.callbackHost": {
+      "label": "飞书监听地址",
+      "advanced": true
+    },
+    "feishu.callbackPort": {
+      "label": "飞书监听端口"
+    },
+    "feishu.callbackPath": {
+      "label": "飞书回调路径"
+    },
+    "feishu.groupPolicy": {
+      "label": "飞书群聊策略",
+      "help": "ignore=忽略群聊，notice=回复暂未启用群聊，reply=允许群聊回复。"
+    },
+    "feishu.replyPrefix": {
+      "label": "飞书回复前缀"
+    },
+    "feishu.workerTimeoutMs": {
+      "label": "飞书回复超时毫秒",
+      "advanced": true
+    },
+    "feishu.sessionPrefix": {
+      "label": "飞书会话前缀",
       "advanced": true
     }
   },
@@ -44,6 +88,24 @@
           "pollTimeoutMs": { "type": "integer", "minimum": 5000, "maximum": 120000, "default": 35000 },
           "workerTimeoutMs": { "type": "integer", "minimum": 30000, "maximum": 1800000, "default": 300000 },
           "sessionPrefix": { "type": "string", "default": "wechat" }
+        }
+      },
+      "feishu": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "autoStart": { "type": "boolean", "default": false },
+          "baseUrl": { "type": "string", "default": "https://open.feishu.cn" },
+          "appId": { "type": "string", "default": "" },
+          "appSecret": { "type": "string", "default": "" },
+          "verificationToken": { "type": "string", "default": "" },
+          "callbackHost": { "type": "string", "default": "127.0.0.1" },
+          "callbackPort": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 30231 },
+          "callbackPath": { "type": "string", "default": "/pi-channels/feishu" },
+          "groupPolicy": { "type": "string", "default": "ignore", "enum": ["ignore", "notice", "reply"] },
+          "replyPrefix": { "type": "string", "default": "" },
+          "workerTimeoutMs": { "type": "integer", "minimum": 30000, "maximum": 1800000, "default": 300000 },
+          "sessionPrefix": { "type": "string", "default": "feishu" }
         }
       }
     }

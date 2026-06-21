@@ -80,7 +80,7 @@ PATCH  /api/tasks-config
 
 channel 插件必须绑定明确的项目上下文。外部消息投递时必须带项目 cwd、项目会话 id 或由插件明确创建项目会话，不能依赖 Web 当前选中的项目。插件未启用时，不加载、不监听、不连接外部平台。PiAgentUI 不接管 PiAgent 原生 hook。
 
-扫码绑定、状态检查这类复杂配置交互通过插件自带 `configPanel` 实现。HTTP server 只提供面板容器和受管 RPC 通道，不把微信、飞书等具体平台 API 写进 server；简单配置仍走 `configSchema + uiHints` 自动表单。
+扫码绑定、状态检查、凭据测试这类复杂配置交互通过插件自带 `configPanel` 实现。HTTP server 只提供面板容器和受管 RPC 通道，不把微信、飞书等具体平台 API 写进 server；简单配置仍走 `configSchema + uiHints` 自动表单。微信平台连接在插件里轮询 iLink；飞书平台连接在插件里启动项目级事件回调监听。
 
 OpenClaw hook relay 指把外部消息、模型请求、工具调用和回复发送等事件转发给 OpenClaw 风格 hook，让 hook 有机会观察、改写或拦截流程。PiAgentUI 当前不接入这层 relay；channel 插件先直接完成自己的消息收发和项目路由，不把 hook 作为默认依赖。
 
