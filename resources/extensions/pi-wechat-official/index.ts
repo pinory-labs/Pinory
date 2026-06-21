@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
@@ -30,6 +30,8 @@ type MonitorState = {
   cwd: string;
   controller: AbortController;
   running: boolean;
+  refCount: number;
+  signature: string;
 };
 
 const pluginId = "pi-wechat-official";
@@ -42,7 +44,7 @@ const defaultConfig: PluginConfig = {
   sessionPrefix: "wechat"
 };
 
-let currentMonitor: MonitorState | null = null;
+const projectMonitors = new Map<string, MonitorState>();
 
 export default function (pi: ExtensionAPI) {
   pi.on("session_start", async (_event, ctx) => {
@@ -50,7 +52,6 @@ export default function (pi: ExtensionAPI) {
       ctx.ui?.setStatus(pluginId, "微信：worker 模式，不监听");
       return;
     }
-    await stopMonitor();
     const cwd = ctx.cwd ?? process.cwd();
     const config = loadConfig(cwd);
     if (!config.autoStart) {
@@ -62,20 +63,47 @@ export default function (pi: ExtensionAPI) {
       ctx.ui?.setStatus(pluginId, "微信：未绑定");
       return;
     }
-    currentMonitor = {
-      cwd,
-      controller: new AbortController(),
-      running: true
-    };
+    const startedMonitor = await startMonitor(ctx, cwd, account, config);
     ctx.ui?.setStatus(pluginId, `微信：监听 ${account.accountId}`);
-    void monitorProject(ctx, cwd, account, config, currentMonitor.controller).catch((error) => {
-      ctx.ui?.setStatus(pluginId, `微信：${error instanceof Error ? error.message : String(error)}`);
-    });
+    if (startedMonitor.started) {
+      void monitorProject(ctx, cwd, account, config, startedMonitor.monitor).catch((error) => {
+        ctx.ui?.setStatus(pluginId, `微信：${error instanceof Error ? error.message : String(error)}`);
+      });
+    }
   });
 
-  pi.on("session_shutdown", () => {
-    void stopMonitor();
+  pi.on("session_shutdown", (_event, ctx) => {
+    if (process.env[workerEnv]) return;
+    void stopMonitor(ctx.cwd ?? process.cwd());
   });
+}
+
+async function startMonitor(
+  ctx: ExtensionContext,
+  cwd: string,
+  account: WechatAccount,
+  config: PluginConfig
+): Promise<{ monitor: MonitorState; started: boolean }> {
+  const key = monitorKey(cwd);
+  const signature = monitorSignature(account, config);
+  const existing = projectMonitors.get(key);
+  if (existing?.running && existing.signature === signature) {
+    existing.refCount += 1;
+    ctx.ui?.setStatus(pluginId, `微信：已监听 ${account.accountId}`);
+    return { monitor: existing, started: false };
+  }
+  if (existing) {
+    await stopMonitor(cwd, true);
+  }
+  const monitor: MonitorState = {
+    cwd,
+    controller: new AbortController(),
+    running: true,
+    refCount: 1,
+    signature
+  };
+  projectMonitors.set(key, monitor);
+  return { monitor, started: true };
 }
 
 async function monitorProject(
@@ -83,19 +111,20 @@ async function monitorProject(
   cwd: string,
   account: WechatAccount,
   config: PluginConfig,
-  controller: AbortController
+  monitor: MonitorState
 ): Promise<void> {
   const dir = dataDir(cwd);
   mkdirSync(dir, { recursive: true });
   let getUpdatesBuf = loadGetUpdatesBuf(dir);
+  const processedMessages = loadProcessedMessages(dir);
   await ignoreErrors(() => notifyStart(account));
   try {
-    while (!controller.signal.aborted) {
+    while (!monitor.controller.signal.aborted) {
       const response = await getUpdates({
         account,
         getUpdatesBuf,
         timeoutMs: config.pollTimeoutMs,
-        signal: controller.signal
+        signal: monitor.controller.signal
       });
       if (response.get_updates_buf) {
         getUpdatesBuf = response.get_updates_buf;
@@ -105,12 +134,14 @@ async function monitorProject(
         throw new Error(response.errmsg || `微信轮询失败：${response.errcode ?? response.ret}`);
       }
       for (const message of response.msgs ?? []) {
+        if (!markMessageProcessed(dir, processedMessages, message)) continue;
         await handleInboundMessage(ctx, cwd, account, config, message);
       }
     }
   } finally {
     await ignoreErrors(() => notifyStop(account));
-    if (currentMonitor?.cwd === cwd) currentMonitor = null;
+    const key = monitorKey(cwd);
+    if (projectMonitors.get(key) === monitor) projectMonitors.delete(key);
   }
 }
 
@@ -123,11 +154,71 @@ async function handleInboundMessage(
 ): Promise<void> {
   if (message.message_type !== 1) return;
   const from = message.from_user_id?.trim();
+  const groupId = message.group_id?.trim();
+  if (groupId) {
+    appendRun(dataDir(cwd), {
+      status: "ignored",
+      reason: "group-not-supported",
+      accountId: account.accountId,
+      from,
+      groupId,
+      messageKey: messageKey(message)
+    });
+    ctx.ui?.setStatus(pluginId, `微信：已忽略群聊 ${groupId}`);
+    return;
+  }
   const text = extractText(message);
-  if (!from || !text) return;
+  const mediaKind = detectMediaKind(message);
+  if (!from) {
+    appendRun(dataDir(cwd), {
+      status: "ignored",
+      reason: "missing-sender",
+      accountId: account.accountId,
+      messageKey: messageKey(message)
+    });
+    return;
+  }
+  if (!text && mediaKind) {
+    await sendTextMessage({
+      account,
+      to: from,
+      text: "当前微信通道暂时只支持文字消息，图片、语音、文件和视频会在后续版本支持。",
+      contextToken: message.context_token,
+      runId: randomUUID()
+    });
+    appendRun(dataDir(cwd), {
+      status: "ignored",
+      reason: "media-not-supported",
+      accountId: account.accountId,
+      from,
+      mediaKind,
+      messageKey: messageKey(message)
+    });
+    ctx.ui?.setStatus(pluginId, `微信：已提示媒体暂不支持 ${from}`);
+    return;
+  }
+  if (!text) {
+    appendRun(dataDir(cwd), {
+      status: "ignored",
+      reason: "empty-message",
+      accountId: account.accountId,
+      from,
+      messageKey: messageKey(message)
+    });
+    return;
+  }
   ctx.ui?.setStatus(pluginId, `微信：收到 ${from}`);
   const reply = await runHeadlessReply(cwd, from, text, config);
-  if (!reply.trim()) return;
+  if (!reply.trim()) {
+    appendRun(dataDir(cwd), {
+      status: "ignored",
+      reason: "empty-reply",
+      accountId: account.accountId,
+      from,
+      messageKey: messageKey(message)
+    });
+    return;
+  }
   const output = config.replyPrefix ? `${config.replyPrefix}${reply}` : reply;
   await sendTextMessage({
     account,
@@ -137,6 +228,14 @@ async function handleInboundMessage(
     runId: randomUUID()
   });
   ctx.ui?.setStatus(pluginId, `微信：已回复 ${from}`);
+  appendRun(dataDir(cwd), {
+    status: "replied",
+    accountId: account.accountId,
+    from,
+    messageKey: messageKey(message),
+    inputChars: text.length,
+    outputChars: output.length
+  });
 }
 
 function runHeadlessReply(cwd: string, from: string, text: string, config: PluginConfig): Promise<string> {
@@ -194,11 +293,84 @@ function runHeadlessReply(cwd: string, from: string, text: string, config: Plugi
   });
 }
 
-async function stopMonitor(): Promise<void> {
-  if (!currentMonitor) return;
-  currentMonitor.controller.abort();
-  currentMonitor.running = false;
-  currentMonitor = null;
+async function stopMonitor(cwd: string, force = false): Promise<void> {
+  const key = monitorKey(cwd);
+  const monitor = projectMonitors.get(key);
+  if (!monitor) return;
+  if (!force) {
+    monitor.refCount -= 1;
+    if (monitor.refCount > 0) return;
+  }
+  monitor.controller.abort();
+  monitor.running = false;
+  projectMonitors.delete(key);
+}
+
+function monitorKey(cwd: string): string {
+  return path.resolve(cwd).toLowerCase();
+}
+
+function monitorSignature(account: WechatAccount, config: PluginConfig): string {
+  return JSON.stringify({
+    accountId: account.accountId,
+    token: account.token.slice(-8),
+    baseUrl: account.baseUrl,
+    autoStart: config.autoStart,
+    replyPrefix: config.replyPrefix,
+    pollTimeoutMs: config.pollTimeoutMs,
+    workerTimeoutMs: config.workerTimeoutMs,
+    sessionPrefix: config.sessionPrefix
+  });
+}
+
+function loadProcessedMessages(dir: string): Set<string> {
+  const parsed = readJsonFile<string[]>(path.join(dir, "processed-messages.json"));
+  return new Set(Array.isArray(parsed) ? parsed.filter((item) => typeof item === "string") : []);
+}
+
+function markMessageProcessed(dir: string, processed: Set<string>, message: WechatMessage): boolean {
+  const key = messageKey(message);
+  if (processed.has(key)) return false;
+  processed.add(key);
+  while (processed.size > 500) {
+    const oldest = processed.values().next().value as string | undefined;
+    if (!oldest) break;
+    processed.delete(oldest);
+  }
+  writeFileSync(path.join(dir, "processed-messages.json"), `${JSON.stringify([...processed], null, 2)}\n`, "utf8");
+  return true;
+}
+
+function messageKey(message: WechatMessage): string {
+  if (message.message_id !== undefined) return `id:${message.message_id}`;
+  if (message.seq !== undefined) return `seq:${message.seq}`;
+  return `hash:${createHash("sha1").update(JSON.stringify({
+    from: message.from_user_id,
+    to: message.to_user_id,
+    group: message.group_id,
+    session: message.session_id,
+    type: message.message_type,
+    state: message.message_state,
+    items: message.item_list
+  })).digest("hex")}`;
+}
+
+function detectMediaKind(message: WechatMessage): string {
+  for (const item of message.item_list ?? []) {
+    if (item.type === 2) return "image";
+    if (item.type === 3) return "voice";
+    if (item.type === 4) return "file";
+    if (item.type === 5) return "video";
+  }
+  return "";
+}
+
+function appendRun(dir: string, run: JsonRecord): void {
+  mkdirSync(dir, { recursive: true });
+  appendFileSync(path.join(dir, "runs.jsonl"), `${JSON.stringify({
+    createdAt: new Date().toISOString(),
+    ...run
+  })}\n`, "utf8");
 }
 
 function loadConfig(cwd: string): PluginConfig {
@@ -237,6 +409,15 @@ function readSettings(filePath: string): JsonRecord {
     return isRecord(parsed) ? parsed : {};
   } catch {
     return {};
+  }
+}
+
+function readJsonFile<T>(filePath: string): T | null {
+  if (!existsSync(filePath)) return null;
+  try {
+    return JSON.parse(readFileSync(filePath, "utf8")) as T;
+  } catch {
+    return null;
   }
 }
 

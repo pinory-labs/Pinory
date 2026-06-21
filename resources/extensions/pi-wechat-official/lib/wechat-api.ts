@@ -24,11 +24,20 @@ export type LoginSession = {
 export type WechatMessageItem = {
   type?: number;
   text_item?: { text?: string };
+  voice_item?: { text?: string };
+  ref_msg?: {
+    title?: string;
+    message_item?: WechatMessageItem;
+  };
 };
 
 export type WechatMessage = {
+  seq?: number;
+  message_id?: number;
   from_user_id?: string;
   to_user_id?: string;
+  session_id?: string;
+  group_id?: string;
   message_type?: number;
   message_state?: number;
   item_list?: WechatMessageItem[];
@@ -242,8 +251,32 @@ export async function sendTextMessage(params: {
 }
 
 export function extractText(message: WechatMessage): string {
-  const item = message.item_list?.find((entry) => entry.type === 1 && typeof entry.text_item?.text === "string");
-  return item?.text_item?.text?.trim() ?? "";
+  return bodyFromItemList(message.item_list).trim();
+}
+
+function bodyFromItemList(itemList: WechatMessageItem[] | undefined): string {
+  if (!itemList?.length) return "";
+  for (const item of itemList) {
+    if (item.type === 1 && typeof item.text_item?.text === "string") {
+      const text = item.text_item.text;
+      const quoted = quotedText(item);
+      return quoted ? `${quoted}\n${text}` : text;
+    }
+    if (item.type === 3 && typeof item.voice_item?.text === "string") {
+      return item.voice_item.text;
+    }
+  }
+  return "";
+}
+
+function quotedText(item: WechatMessageItem): string {
+  const ref = item.ref_msg;
+  if (!ref) return "";
+  const parts = [
+    ref.title,
+    ref.message_item ? bodyFromItemList([ref.message_item]) : ""
+  ].filter((part): part is string => typeof part === "string" && part.trim().length > 0);
+  return parts.length > 0 ? `[引用: ${parts.join(" | ")}]` : "";
 }
 
 function writeLoginSession(dataDir: string, session: LoginSession): void {

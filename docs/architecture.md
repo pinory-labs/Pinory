@@ -75,6 +75,8 @@ channel 插件必须绑定明确的项目上下文。项目插件配置保存在
 
 扫码绑定、状态检查这类复杂配置交互通过插件自带 `configPanel` 实现。HTTP server 只提供面板容器和受管 RPC 通道，不把微信、飞书等具体 channel 逻辑写进 core 或 server；简单配置仍走 `configSchema + uiHints` 自动表单。
 
+OpenClaw hook relay 指把外部消息、模型请求、工具调用和回复发送等事件转发给 OpenClaw 风格 hook，让 hook 有机会观察、改写或拦截流程。PiAgentUI 当前不接入这层 relay；channel 插件先直接完成自己的消息收发和项目路由，不把 hook 作为默认依赖。
+
 ## 资源合成
 
 PiAgentUI 在运行时把三层资源合成为一次会话使用的配置：
