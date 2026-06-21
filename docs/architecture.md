@@ -69,11 +69,18 @@ PATCH  /api/tasks-config
 
 ## Channel 边界
 
-当前方向：Web 前端独立于 core，通过 HTTP/API 接入 core。channel 先作为插件可以实现的一类外部入口能力处理，例如微信、飞书、HTTP webhook，不在 core 里预置统一 ChannelService。
+当前方向：Web 前端独立于 core，通过 HTTP/API 接入 core。channel 是 core 里的外部消息入口运行能力，负责会话空间、去重、运行记录、媒体落盘和后台回复 worker；微信、飞书、HTTP webhook 等具体平台连接由系统插件实现。
 
-channel 插件必须绑定明确的项目上下文。项目插件配置保存在项目目录；外部消息投递时必须带项目 cwd、项目会话 id 或由插件明确创建项目会话，不能依赖 Web 当前选中的项目。插件未启用时，不加载、不监听、不连接外部平台。PiAgentUI 不接管 PiAgent 原生 hook。
+内置 `pi-channels` 是系统 channel 插件，一个项目可以同时绑定多个 channel。每个 channel 共享同一个项目运行环境，但使用独立会话空间和数据子目录，例如：
 
-扫码绑定、状态检查这类复杂配置交互通过插件自带 `configPanel` 实现。HTTP server 只提供面板容器和受管 RPC 通道，不把微信、飞书等具体 channel 逻辑写进 core 或 server；简单配置仍走 `configSchema + uiHints` 自动表单。
+```text
+<cwd>\.pi\data\pi-channels\wechat
+<cwd>\.pi\data\pi-channels\feishu
+```
+
+channel 插件必须绑定明确的项目上下文。外部消息投递时必须带项目 cwd、项目会话 id 或由插件明确创建项目会话，不能依赖 Web 当前选中的项目。插件未启用时，不加载、不监听、不连接外部平台。PiAgentUI 不接管 PiAgent 原生 hook。
+
+扫码绑定、状态检查这类复杂配置交互通过插件自带 `configPanel` 实现。HTTP server 只提供面板容器和受管 RPC 通道，不把微信、飞书等具体平台 API 写进 server；简单配置仍走 `configSchema + uiHints` 自动表单。
 
 OpenClaw hook relay 指把外部消息、模型请求、工具调用和回复发送等事件转发给 OpenClaw 风格 hook，让 hook 有机会观察、改写或拦截流程。PiAgentUI 当前不接入这层 relay；channel 插件先直接完成自己的消息收发和项目路由，不把 hook 作为默认依赖。
 

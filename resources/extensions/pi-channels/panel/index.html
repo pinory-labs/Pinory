@@ -184,7 +184,7 @@
   <main class="panel">
     <section class="head">
       <span class="title">
-        <strong>微信绑定</strong>
+        <strong>微信通道</strong>
         <em id="summary">正在读取当前项目绑定状态</em>
       </span>
       <span id="badge" class="badge">未绑定</span>
@@ -299,7 +299,7 @@
       result.hidden = false;
       qr.hidden = !data.qrCodeUrl;
       if (data.qrCodeUrl) qr.src = data.qrCodeUrl;
-      resultTitle.textContent = data.status === "pending" ? "等待扫码确认" : bound ? "绑定状态" : "微信绑定";
+      resultTitle.textContent = data.status === "pending" ? "等待扫码确认" : bound ? "绑定状态" : "微信通道";
       message.textContent = data.message || "";
       message.classList.toggle("error", data.status === "error");
       if (data.poll && data.status === "pending") {

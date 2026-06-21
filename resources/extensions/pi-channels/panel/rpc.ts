@@ -1,4 +1,5 @@
 import QRCode from "qrcode-svg";
+import { join } from "node:path";
 import {
   clearAccount,
   readAccount,
@@ -35,7 +36,7 @@ const result = await handlePanelRequest(request);
 process.stdout.write(JSON.stringify(result));
 
 async function handlePanelRequest(request: PanelRequest): Promise<PanelResult> {
-  const dataDir = readRequiredString(request.dataDir, "dataDir");
+  const dataDir = join(readRequiredString(request.dataDir, "dataDir"), "wechat");
   if (request.method === "wechat-status") {
     return statusResult(dataDir);
   }
