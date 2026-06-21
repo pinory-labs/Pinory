@@ -19,11 +19,13 @@ import {
   normalizeFeishuConfig,
   parseFeishuMessageEvent,
   readFeishuChallenge,
+  saveFeishuMessageResources,
   sendFeishuTextReply,
   unsupportedFeishuMessageText,
   verifyFeishuToken,
   type FeishuConfig,
-  type FeishuMessageEvent
+  type FeishuMessageEvent,
+  type FeishuMessageResourceResult
 } from "./lib/feishu-api.ts";
 import { createFeishuWsMonitor, type FeishuWsMonitor } from "./lib/feishu-ws.ts";
 import {
@@ -40,10 +42,15 @@ import {
 } from "./lib/wechat-api.ts";
 
 type JsonRecord = Record<string, unknown>;
+type GroupPolicy = "ignore" | "notice" | "reply";
+type GroupSessionMode = "group" | "group-user";
 
 type WechatConfig = {
   autoStart: boolean;
   replyPrefix: string;
+  groupPolicy: GroupPolicy;
+  groupSessionMode: GroupSessionMode;
+  allowedGroups: string;
   pollTimeoutMs: number;
   workerTimeoutMs: number;
   sessionPrefix: string;
@@ -78,6 +85,9 @@ const workerEnv = "PI_CHANNELS_WORKER";
 const defaultWechatConfig: WechatConfig = {
   autoStart: true,
   replyPrefix: "",
+  groupPolicy: "ignore",
+  groupSessionMode: "group",
+  allowedGroups: "",
   pollTimeoutMs: 35_000,
   workerTimeoutMs: 300_000,
   sessionPrefix: "wechat"
@@ -94,6 +104,8 @@ const defaultFeishuConfig: FeishuConfig = {
   callbackPort: 30231,
   callbackPath: "/pi-channels/feishu",
   groupPolicy: "ignore",
+  groupSessionMode: "group",
+  allowedGroups: "",
   replyPrefix: "",
   workerTimeoutMs: 300_000,
   sessionPrefix: "feishu",
@@ -215,24 +227,13 @@ async function handleWechatInboundMessage(
   messageKey: string
 ): Promise<void> {
   if (message.message_type !== 1) return;
+  const dir = wechatDataDir(cwd);
   const from = message.from_user_id?.trim();
   const groupId = message.group_id?.trim();
-  if (groupId) {
-    appendChannelRun(wechatDataDir(cwd), {
-      status: "ignored",
-      reason: "group-not-supported",
-      accountId: account.accountId,
-      from,
-      groupId,
-      messageKey
-    });
-    ctx.ui?.setStatus(pluginId, `微信：已忽略群聊 ${groupId}`);
-    return;
-  }
   const text = extractText(message);
   const mediaKind = detectWechatMediaKind(message);
   if (!from) {
-    appendChannelRun(wechatDataDir(cwd), {
+    appendChannelRun(dir, {
       status: "ignored",
       reason: "missing-sender",
       accountId: account.accountId,
@@ -240,19 +241,50 @@ async function handleWechatInboundMessage(
     });
     return;
   }
+  const route = resolveGroupRoute({
+    groupId,
+    senderId: from,
+    policy: config.groupPolicy,
+    sessionMode: config.groupSessionMode,
+    allowedGroups: config.allowedGroups
+  });
+  if (route.ignored) {
+    if (route.notice) {
+      await sendTextMessage({
+        account,
+        to: groupId || from,
+        groupId,
+        text: route.notice,
+        contextToken: message.context_token,
+        runId: randomUUID()
+      });
+    }
+    appendChannelRun(dir, {
+      status: "ignored",
+      reason: route.reason,
+      accountId: account.accountId,
+      from,
+      groupId,
+      messageKey
+    });
+    ctx.ui?.setStatus(pluginId, groupId ? `微信：已忽略群聊 ${groupId}` : `微信：已忽略 ${from}`);
+    return;
+  }
   if (!text && mediaKind) {
     await sendTextMessage({
       account,
-      to: from,
-      text: "当前微信通道暂时只支持文字消息，图片、语音、文件和视频会在后续版本支持。",
+      to: groupId || from,
+      groupId,
+      text: wechatMediaUnsupportedText(mediaKind),
       contextToken: message.context_token,
       runId: randomUUID()
     });
-    appendChannelRun(wechatDataDir(cwd), {
+    appendChannelRun(dir, {
       status: "ignored",
       reason: "media-not-supported",
       accountId: account.accountId,
       from,
+      groupId,
       mediaKind,
       messageKey
     });
@@ -260,23 +292,30 @@ async function handleWechatInboundMessage(
     return;
   }
   if (!text) {
-    appendChannelRun(wechatDataDir(cwd), {
+    appendChannelRun(dir, {
       status: "ignored",
       reason: "empty-message",
       accountId: account.accountId,
       from,
+      groupId,
       messageKey
     });
     return;
   }
   ctx.ui?.setStatus(pluginId, `微信：收到 ${from}`);
-  const reply = await runWechatReply(cwd, from, text, config);
+  const reply = await runWechatReply(cwd, {
+    senderId: from,
+    groupId,
+    participantId: route.participantId,
+    text
+  }, config);
   if (!reply.trim()) {
-    appendChannelRun(wechatDataDir(cwd), {
+    appendChannelRun(dir, {
       status: "ignored",
       reason: "empty-reply",
       accountId: account.accountId,
       from,
+      groupId,
       messageKey
     });
     return;
@@ -284,35 +323,48 @@ async function handleWechatInboundMessage(
   const output = config.replyPrefix ? `${config.replyPrefix}${reply}` : reply;
   await sendTextMessage({
     account,
-    to: from,
+    to: groupId || from,
+    groupId,
     text: output,
     contextToken: message.context_token,
     runId: randomUUID()
   });
   ctx.ui?.setStatus(pluginId, `微信：已回复 ${from}`);
-  appendChannelRun(wechatDataDir(cwd), {
+  appendChannelRun(dir, {
     status: "replied",
     accountId: account.accountId,
     from,
+    groupId,
+    participantId: route.participantId,
     messageKey,
     inputChars: text.length,
     outputChars: output.length
   });
 }
 
-function runWechatReply(cwd: string, from: string, text: string, config: WechatConfig): Promise<string> {
+function runWechatReply(
+  cwd: string,
+  message: {
+    senderId: string;
+    groupId?: string;
+    participantId: string;
+    text: string;
+  },
+  config: WechatConfig
+): Promise<string> {
   const prompt = [
     "你正在通过微信官方 channel 回复用户。",
     "请直接输出要发回微信的正文，不要输出通道说明、JSON 或 Markdown 包装。",
     "",
-    `微信用户：${from}`,
+    `微信用户：${message.senderId}`,
+    message.groupId ? `微信群聊：${message.groupId}` : "",
     "",
-    text
-  ].join("\n");
+    message.text
+  ].filter(Boolean).join("\n");
   return runChannelTextReply({
     cwd,
     channelId: wechatChannelId,
-    participantId: from,
+    participantId: message.participantId,
     prompt,
     sessionPrefix: config.sessionPrefix,
     timeoutMs: config.workerTimeoutMs,
@@ -523,20 +575,28 @@ async function handleFeishuInboundMessage(
   messageKey: string
 ): Promise<void> {
   const dir = feishuDataDir(cwd);
-  const groupMessage = event.chatType && event.chatType !== "p2p";
-  if (groupMessage && config.groupPolicy !== "reply") {
-    if (config.groupPolicy === "notice") {
+  const groupMessage = Boolean(event.chatType && event.chatType !== "p2p");
+  const route = resolveGroupRoute({
+    groupId: groupMessage ? event.chatId : undefined,
+    senderId: event.senderId,
+    policy: config.groupPolicy,
+    sessionMode: config.groupSessionMode,
+    allowedGroups: config.allowedGroups
+  });
+  if (route.ignored) {
+    if (route.notice) {
       await sendFeishuTextReply({
         dataDir: dir,
         config,
         messageId: event.messageId,
-        text: "当前飞书通道暂时没有启用群聊回复。"
+        text: route.notice
       });
     }
     appendChannelRun(dir, {
       status: "ignored",
       channel: feishuChannelId,
-      reason: "group-not-enabled",
+      reason: route.reason,
+      senderId: event.senderId,
       chatId: event.chatId,
       chatType: event.chatType,
       messageKey
@@ -545,7 +605,12 @@ async function handleFeishuInboundMessage(
     return;
   }
 
-  if (event.messageType !== "text") {
+  const mediaResources = event.messageType === "text"
+    ? emptyFeishuMessageResourceResult()
+    : await collectFeishuMessageResources(dir, config, event);
+  const inboundText = feishuInboundText(event.text, mediaResources);
+
+  if (!inboundText.trim() && event.messageType !== "text") {
     await sendFeishuTextReply({
       dataDir: dir,
       config,
@@ -559,13 +624,15 @@ async function handleFeishuInboundMessage(
       messageType: event.messageType,
       senderId: event.senderId,
       chatId: event.chatId,
+      mediaSaved: mediaResources.saved.length,
+      mediaFailed: mediaResources.failed.length,
       messageKey
     });
     ctx.ui?.setStatus(pluginId, `飞书：已提示暂不支持 ${event.messageType}`);
     return;
   }
 
-  if (!event.text.trim()) {
+  if (!inboundText.trim()) {
     appendChannelRun(dir, {
       status: "ignored",
       channel: feishuChannelId,
@@ -578,7 +645,7 @@ async function handleFeishuInboundMessage(
   }
 
   ctx.ui?.setStatus(pluginId, `飞书：收到 ${event.senderId}`);
-  const reply = await runFeishuReply(cwd, event, config);
+  const reply = await runFeishuReply(cwd, event, route.participantId, inboundText, config);
   if (!reply.trim()) {
     appendChannelRun(dir, {
       status: "ignored",
@@ -603,23 +670,34 @@ async function handleFeishuInboundMessage(
     senderId: event.senderId,
     chatId: event.chatId,
     chatType: event.chatType,
+    participantId: route.participantId,
+    messageType: event.messageType,
+    mediaSaved: mediaResources.saved.length,
+    mediaFailed: mediaResources.failed.length,
     messageKey,
-    inputChars: event.text.length,
+    inputChars: inboundText.length,
     outputChars: output.length
   });
   ctx.ui?.setStatus(pluginId, `飞书：已回复 ${event.senderId}`);
 }
 
-function runFeishuReply(cwd: string, event: FeishuMessageEvent, config: FeishuConfig): Promise<string> {
-  const participantId = event.chatType && event.chatType !== "p2p" ? event.chatId : event.senderId;
+function runFeishuReply(
+  cwd: string,
+  event: FeishuMessageEvent,
+  participantId: string,
+  inboundText: string,
+  config: FeishuConfig
+): Promise<string> {
   const prompt = [
     "你正在通过飞书官方 channel 回复用户。",
     "请直接输出要发回飞书的正文，不要输出通道说明、JSON 或 Markdown 包装。",
     "",
     `飞书用户：${event.senderId}`,
+    event.chatId && event.chatType !== "p2p" ? `飞书群聊：${event.chatId}` : "",
     event.chatType ? `飞书会话类型：${event.chatType}` : "",
+    event.messageType !== "text" ? `消息类型：${event.messageType}` : "",
     "",
-    event.text
+    inboundText
   ].filter(Boolean).join("\n");
   return runChannelTextReply({
     cwd,
@@ -630,6 +708,42 @@ function runFeishuReply(cwd: string, event: FeishuMessageEvent, config: FeishuCo
     timeoutMs: config.workerTimeoutMs,
     workerEnv
   });
+}
+
+async function collectFeishuMessageResources(
+  dir: string,
+  config: FeishuConfig,
+  event: FeishuMessageEvent
+): Promise<FeishuMessageResourceResult> {
+  try {
+    return await saveFeishuMessageResources({ dataDir: dir, config, event });
+  } catch (error) {
+    return {
+      saved: [],
+      failed: [{
+        status: "failed",
+        resourceType: event.messageType,
+        fileKey: "",
+        fileName: "",
+        message: error instanceof Error ? error.message : String(error)
+      }]
+    };
+  }
+}
+
+function emptyFeishuMessageResourceResult(): FeishuMessageResourceResult {
+  return { saved: [], failed: [] };
+}
+
+function feishuInboundText(text: string, resources: FeishuMessageResourceResult): string {
+  const lines = [text.trim()].filter(Boolean);
+  for (const item of resources.saved) {
+    lines.push(`[已保存${item.resourceType}：${item.path}${item.contentType ? `，类型：${item.contentType}` : ""}]`);
+  }
+  for (const item of resources.failed) {
+    lines.push(`[${item.resourceType || "媒体"}保存失败：${item.message}]`);
+  }
+  return lines.join("\n");
 }
 
 async function stopWechatMonitor(cwd: string, force = false): Promise<void> {
@@ -667,6 +781,9 @@ function wechatMonitorSignature(account: WechatAccount, config: WechatConfig): s
     baseUrl: account.baseUrl,
     autoStart: config.autoStart,
     replyPrefix: config.replyPrefix,
+    groupPolicy: config.groupPolicy,
+    groupSessionMode: config.groupSessionMode,
+    allowedGroups: config.allowedGroups,
     pollTimeoutMs: config.pollTimeoutMs,
     workerTimeoutMs: config.workerTimeoutMs,
     sessionPrefix: config.sessionPrefix
@@ -684,6 +801,8 @@ function feishuMonitorSignature(config: FeishuConfig): string {
     callbackPort: config.callbackPort,
     callbackPath: config.callbackPath,
     groupPolicy: config.groupPolicy,
+    groupSessionMode: config.groupSessionMode,
+    allowedGroups: config.allowedGroups,
     replyPrefix: config.replyPrefix,
     workerTimeoutMs: config.workerTimeoutMs,
     sessionPrefix: config.sessionPrefix
@@ -723,6 +842,78 @@ function detectWechatMediaKind(message: WechatMessage): string {
   return "";
 }
 
+function wechatMediaUnsupportedText(mediaKind: string): string {
+  if (mediaKind === "image") return "当前微信通道已收到图片，但暂时不能读取图片内容。请用文字补充说明。";
+  if (mediaKind === "file") return "当前微信通道已收到文件，但暂时不能下载读取文件内容。请用文字补充说明。";
+  if (mediaKind === "video") return "当前微信通道已收到视频，但暂时不能读取视频内容。请用文字补充说明。";
+  if (mediaKind === "voice") return "当前微信通道已收到语音，但这条语音没有可用的转文字内容。请改用文字发送。";
+  return "当前微信通道暂时不能读取这类消息内容。请改用文字发送。";
+}
+
+type GroupRoute = {
+  ignored: boolean;
+  participantId: string;
+  reason?: string;
+  notice?: string;
+};
+
+function resolveGroupRoute(params: {
+  groupId?: string;
+  senderId: string;
+  policy: GroupPolicy;
+  sessionMode: GroupSessionMode;
+  allowedGroups: string;
+}): GroupRoute {
+  if (!params.groupId) {
+    return {
+      ignored: false,
+      participantId: params.senderId
+    };
+  }
+  if (params.policy === "ignore") {
+    return {
+      ignored: true,
+      participantId: groupParticipantId(params.groupId, params.senderId, params.sessionMode),
+      reason: "group-ignored"
+    };
+  }
+  if (!groupAllowed(params.allowedGroups, params.groupId)) {
+    return {
+      ignored: true,
+      participantId: groupParticipantId(params.groupId, params.senderId, params.sessionMode),
+      reason: "group-not-allowed"
+    };
+  }
+  if (params.policy === "notice") {
+    return {
+      ignored: true,
+      participantId: groupParticipantId(params.groupId, params.senderId, params.sessionMode),
+      reason: "group-notice-only",
+      notice: "当前项目已收到群聊消息，但没有启用群聊自动回复。"
+    };
+  }
+  return {
+    ignored: false,
+    participantId: groupParticipantId(params.groupId, params.senderId, params.sessionMode)
+  };
+}
+
+function groupParticipantId(groupId: string, senderId: string, sessionMode: GroupSessionMode): string {
+  return sessionMode === "group-user" ? `group:${groupId}:user:${senderId}` : `group:${groupId}`;
+}
+
+function groupAllowed(allowedGroups: string, groupId: string): boolean {
+  const allowed = splitList(allowedGroups);
+  return allowed.length === 0 || allowed.includes(groupId);
+}
+
+function splitList(value: string): string[] {
+  return value
+    .split(/[\n,，;；]+/g)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
 function loadConfig(cwd: string): ChannelsConfig {
   const globalSettings = readSettings(path.join(agentDir(), "settings.json"));
   const projectSettings = readSettings(path.join(cwd, ".pi", "settings.json"));
@@ -744,12 +935,25 @@ function normalizeWechatConfig(raw: JsonRecord): WechatConfig {
   return {
     autoStart: raw.autoStart !== false,
     replyPrefix: typeof raw.replyPrefix === "string" ? raw.replyPrefix : defaultWechatConfig.replyPrefix,
+    groupPolicy: normalizeGroupPolicy(raw.groupPolicy, defaultWechatConfig.groupPolicy),
+    groupSessionMode: normalizeGroupSessionMode(raw.groupSessionMode, defaultWechatConfig.groupSessionMode),
+    allowedGroups: typeof raw.allowedGroups === "string" ? raw.allowedGroups : defaultWechatConfig.allowedGroups,
     pollTimeoutMs: clampInt(raw.pollTimeoutMs, 5000, 120000, defaultWechatConfig.pollTimeoutMs),
     workerTimeoutMs: clampInt(raw.workerTimeoutMs, 30000, 1800000, defaultWechatConfig.workerTimeoutMs),
     sessionPrefix: typeof raw.sessionPrefix === "string" && raw.sessionPrefix.trim()
       ? raw.sessionPrefix.trim()
       : defaultWechatConfig.sessionPrefix
   };
+}
+
+function normalizeGroupPolicy(value: unknown, fallback: GroupPolicy): GroupPolicy {
+  if (value === "ignore" || value === "notice" || value === "reply") return value;
+  return fallback;
+}
+
+function normalizeGroupSessionMode(value: unknown, fallback: GroupSessionMode): GroupSessionMode {
+  if (value === "group" || value === "group-user") return value;
+  return fallback;
 }
 
 function channelConfig(settings: JsonRecord, channelId: string): JsonRecord {

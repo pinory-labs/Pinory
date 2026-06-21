@@ -24,7 +24,10 @@ export type LoginSession = {
 export type WechatMessageItem = {
   type?: number;
   text_item?: { text?: string };
-  voice_item?: { text?: string };
+  voice_item?: { text?: string; duration?: number };
+  image_item?: JsonRecord;
+  file_item?: { file_name?: string; file_size?: number } & JsonRecord;
+  video_item?: JsonRecord;
   ref_msg?: {
     title?: string;
     message_item?: WechatMessageItem;
@@ -225,6 +228,7 @@ export async function sendTextMessage(params: {
   account: WechatAccount;
   to: string;
   text: string;
+  groupId?: string;
   contextToken?: string;
   runId?: string;
 }): Promise<void> {
@@ -236,6 +240,7 @@ export async function sendTextMessage(params: {
       msg: {
         from_user_id: "",
         to_user_id: params.to,
+        group_id: params.groupId,
         client_id: `piagentui-wechat-${randomUUID()}`,
         message_type: 2,
         message_state: 2,
@@ -263,7 +268,7 @@ function bodyFromItemList(itemList: WechatMessageItem[] | undefined): string {
       return quoted ? `${quoted}\n${text}` : text;
     }
     if (item.type === 3 && typeof item.voice_item?.text === "string") {
-      return item.voice_item.text;
+      return `[语音转文字]\n${item.voice_item.text}`;
     }
   }
   return "";

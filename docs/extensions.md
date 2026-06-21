@@ -66,7 +66,25 @@ channel 插件同样按项目上下文运行。外部平台消息进入插件后
 <cwd>\.pi\data\pi-channels\feishu
 ```
 
-插件启用并重载后才会监听对应 channel。禁用时不轮询、不监听端口、不连接外部平台、不启动回复 worker。不同 channel 在同一项目内使用各自的会话空间和数据子目录。当前版本提供微信和飞书私聊文本消息闭环：不同项目使用各自的绑定凭据、监听状态和回复会话。媒体消息会被识别并回复暂不支持提示；微信群聊默认忽略，飞书群聊按 `feishu.groupPolicy` 处理。飞书默认使用 WebSocket，不需要用户手动配置公网回调；Webhook 只作为高级备用方式，当前支持未加密事件回调。如果飞书应用开启了 Encrypt Key，需要后续补解密。OpenClaw hook relay 不接入，后续如需兼容 hook 插件，再按插件边界单独设计。
+插件启用并重载后才会监听对应 channel。禁用时不轮询、不监听端口、不连接外部平台、不启动回复 worker。不同 channel 在同一项目内使用各自的会话空间和数据子目录。当前版本提供微信和飞书文本消息闭环：不同项目使用各自的绑定凭据、监听状态和回复会话。
+
+群聊由插件配置控制：
+
+```text
+<channel>.groupPolicy       ignore / notice / reply
+<channel>.groupSessionMode  group / group-user
+<channel>.allowedGroups     一行或逗号分隔；留空表示所有群
+```
+
+`ignore` 不处理群聊；`notice` 只回复未启用提示；`reply` 允许群聊进入项目助手。`group` 表示整个群共用一个会话，`group-user` 表示同一个群里每个发言人独立会话。
+
+媒体消息按平台能力处理：微信语音如果带转文字内容，会作为文字消息进入助手；微信图片、文件、视频当前只识别并提示不能读取内容，不猜测未验证的 iLink 下载接口。飞书图片、文件、音频、视频会优先下载到：
+
+```text
+<cwd>\.pi\data\pi-channels\feishu\media
+```
+
+下载成功时，本地路径会作为消息上下文交给助手；下载失败时记录失败原因并继续处理可用文本。飞书默认使用 WebSocket，不需要用户手动配置公网回调；Webhook 只作为高级备用方式，当前支持未加密事件回调。如果飞书应用开启了 Encrypt Key，需要后续补解密。OpenClaw hook relay 不接入，后续如需兼容 hook 插件，再按插件边界单独设计。
 
 ## 插件配置
 

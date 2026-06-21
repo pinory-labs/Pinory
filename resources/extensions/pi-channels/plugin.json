@@ -72,7 +72,7 @@
     },
     "feishu.groupPolicy": {
       "label": "飞书群聊策略",
-      "help": "ignore=忽略群聊，notice=回复暂未启用群聊，reply=允许群聊回复。"
+      "help": "忽略=不处理群聊；提示=只回复未启用提示；回复=允许群聊进入项目助手。"
     },
     "feishu.replyPrefix": {
       "label": "飞书回复前缀"
@@ -84,6 +84,28 @@
     "feishu.sessionPrefix": {
       "label": "飞书会话前缀",
       "advanced": true
+    },
+    "wechat.groupPolicy": {
+      "label": "微信群聊策略",
+      "help": "忽略=不处理群聊；提示=只回复未启用提示；回复=允许群聊进入项目助手。"
+    },
+    "wechat.groupSessionMode": {
+      "label": "微信群会话",
+      "help": "按群=整个群共用一个会话；按群成员=每个发言人独立会话。"
+    },
+    "wechat.allowedGroups": {
+      "label": "微信允许群 ID",
+      "help": "一行或逗号分隔。留空表示所有群都按群聊策略处理。",
+      "placeholder": "留空表示所有群"
+    },
+    "feishu.groupSessionMode": {
+      "label": "飞书群会话",
+      "help": "按群=整个群共用一个会话；按群成员=每个发言人独立会话。"
+    },
+    "feishu.allowedGroups": {
+      "label": "飞书允许群 ID",
+      "help": "一行或逗号分隔。留空表示所有群都按群聊策略处理。",
+      "placeholder": "留空表示所有群"
     }
   },
   "configSchema": {
@@ -94,31 +116,138 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "autoStart": { "type": "boolean", "default": true },
-          "replyPrefix": { "type": "string", "default": "" },
-          "pollTimeoutMs": { "type": "integer", "minimum": 5000, "maximum": 120000, "default": 35000 },
-          "workerTimeoutMs": { "type": "integer", "minimum": 30000, "maximum": 1800000, "default": 300000 },
-          "sessionPrefix": { "type": "string", "default": "wechat" }
+          "autoStart": {
+            "type": "boolean",
+            "default": true
+          },
+          "replyPrefix": {
+            "type": "string",
+            "default": ""
+          },
+          "pollTimeoutMs": {
+            "type": "integer",
+            "minimum": 5000,
+            "maximum": 120000,
+            "default": 35000
+          },
+          "workerTimeoutMs": {
+            "type": "integer",
+            "minimum": 30000,
+            "maximum": 1800000,
+            "default": 300000
+          },
+          "sessionPrefix": {
+            "type": "string",
+            "default": "wechat"
+          },
+          "groupPolicy": {
+            "type": "string",
+            "default": "ignore",
+            "enum": [
+              "ignore",
+              "notice",
+              "reply"
+            ]
+          },
+          "groupSessionMode": {
+            "type": "string",
+            "default": "group",
+            "enum": [
+              "group",
+              "group-user"
+            ]
+          },
+          "allowedGroups": {
+            "type": "string",
+            "default": ""
+          }
         }
       },
       "feishu": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "autoStart": { "type": "boolean", "default": false },
-          "transport": { "type": "string", "default": "websocket", "enum": ["websocket", "webhook"] },
-          "baseUrl": { "type": "string", "default": "https://open.feishu.cn" },
-          "accountsUrl": { "type": "string", "default": "https://accounts.feishu.cn" },
-          "appId": { "type": "string", "default": "" },
-          "appSecret": { "type": "string", "default": "" },
-          "verificationToken": { "type": "string", "default": "" },
-          "callbackHost": { "type": "string", "default": "127.0.0.1" },
-          "callbackPort": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 30231 },
-          "callbackPath": { "type": "string", "default": "/pi-channels/feishu" },
-          "groupPolicy": { "type": "string", "default": "ignore", "enum": ["ignore", "notice", "reply"] },
-          "replyPrefix": { "type": "string", "default": "" },
-          "workerTimeoutMs": { "type": "integer", "minimum": 30000, "maximum": 1800000, "default": 300000 },
-          "sessionPrefix": { "type": "string", "default": "feishu" }
+          "autoStart": {
+            "type": "boolean",
+            "default": false
+          },
+          "transport": {
+            "type": "string",
+            "default": "websocket",
+            "enum": [
+              "websocket",
+              "webhook"
+            ]
+          },
+          "baseUrl": {
+            "type": "string",
+            "default": "https://open.feishu.cn"
+          },
+          "accountsUrl": {
+            "type": "string",
+            "default": "https://accounts.feishu.cn"
+          },
+          "appId": {
+            "type": "string",
+            "default": ""
+          },
+          "appSecret": {
+            "type": "string",
+            "default": ""
+          },
+          "verificationToken": {
+            "type": "string",
+            "default": ""
+          },
+          "callbackHost": {
+            "type": "string",
+            "default": "127.0.0.1"
+          },
+          "callbackPort": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "default": 30231
+          },
+          "callbackPath": {
+            "type": "string",
+            "default": "/pi-channels/feishu"
+          },
+          "groupPolicy": {
+            "type": "string",
+            "default": "ignore",
+            "enum": [
+              "ignore",
+              "notice",
+              "reply"
+            ]
+          },
+          "replyPrefix": {
+            "type": "string",
+            "default": ""
+          },
+          "workerTimeoutMs": {
+            "type": "integer",
+            "minimum": 30000,
+            "maximum": 1800000,
+            "default": 300000
+          },
+          "sessionPrefix": {
+            "type": "string",
+            "default": "feishu"
+          },
+          "groupSessionMode": {
+            "type": "string",
+            "default": "group",
+            "enum": [
+              "group",
+              "group-user"
+            ]
+          },
+          "allowedGroups": {
+            "type": "string",
+            "default": ""
+          }
         }
       }
     }

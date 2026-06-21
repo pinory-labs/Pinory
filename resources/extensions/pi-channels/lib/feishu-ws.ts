@@ -1,5 +1,5 @@
 import * as Lark from "@larksuiteoapi/node-sdk";
-import type { FeishuConfig, FeishuMessageEvent, JsonRecord } from "./feishu-api.ts";
+import { parseFeishuContent, type FeishuConfig, type FeishuMessageEvent, type JsonRecord } from "./feishu-api.ts";
 
 type FeishuSdkMessageEvent = {
   event_id?: string;
@@ -16,6 +16,9 @@ type FeishuSdkMessageEvent = {
     chat_type?: string;
     message_type?: string;
     content?: string;
+    root_id?: string;
+    parent_id?: string;
+    thread_id?: string;
   };
 };
 
@@ -87,6 +90,7 @@ function normalizeSdkMessageEvent(rawEvent: FeishuSdkMessageEvent): FeishuMessag
   const chatId = message?.chat_id ?? "";
   if (!messageId || (!senderId && !chatId)) return null;
   const messageType = message?.message_type || "unknown";
+  const content = message?.content ?? "";
   const raw = rawEvent as JsonRecord;
   return {
     eventId: rawEvent.event_id || messageId,
@@ -95,31 +99,17 @@ function normalizeSdkMessageEvent(rawEvent: FeishuSdkMessageEvent): FeishuMessag
     chatId,
     chatType: message?.chat_type || "",
     messageType,
-    text: messageType === "text" ? parseFeishuText(message?.content ?? "") : "",
+    text: parseFeishuContent(content, messageType),
+    content,
+    rootId: message?.root_id ?? "",
+    parentId: message?.parent_id ?? "",
+    threadId: message?.thread_id ?? "",
     raw
   };
-}
-
-function parseFeishuText(rawContent: string): string {
-  if (!rawContent) return "";
-  try {
-    const parsed = JSON.parse(rawContent) as unknown;
-    if (isRecord(parsed)) {
-      const text = parsed.text;
-      return typeof text === "string" ? text.trim() : "";
-    }
-  } catch {
-    return rawContent.trim();
-  }
-  return "";
 }
 
 function resolveLarkDomain(baseUrl: string): Lark.Domain | string {
   if (baseUrl.includes("larksuite.com")) return Lark.Domain.Lark;
   if (baseUrl.includes("feishu.cn")) return Lark.Domain.Feishu;
   return baseUrl;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

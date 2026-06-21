@@ -256,6 +256,8 @@ function loadFeishuConfig(request: PanelRequest): FeishuConfig {
     callbackPort: 30231,
     callbackPath: "/pi-channels/feishu",
     groupPolicy: "ignore",
+    groupSessionMode: "group",
+    allowedGroups: "",
     replyPrefix: "",
     workerTimeoutMs: 300_000,
     sessionPrefix: "feishu",

@@ -14,7 +14,9 @@ export type FeishuConfig = {
   callbackHost: string;
   callbackPort: number;
   callbackPath: string;
-  groupPolicy: "ignore" | "reply" | "notice";
+  groupPolicy: "ignore" | "notice" | "reply";
+  groupSessionMode: "group" | "group-user";
+  allowedGroups: string;
   replyPrefix: string;
   workerTimeoutMs: number;
   sessionPrefix: string;
@@ -29,7 +31,33 @@ export type FeishuMessageEvent = {
   chatType: string;
   messageType: string;
   text: string;
+  content: string;
+  rootId: string;
+  parentId: string;
+  threadId: string;
   raw: JsonRecord;
+};
+
+export type FeishuSavedMessageResource = {
+  status: "saved";
+  path: string;
+  contentType: string;
+  fileName: string;
+  resourceType: string;
+  fileKey: string;
+};
+
+export type FeishuFailedMessageResource = {
+  status: "failed";
+  resourceType: string;
+  fileKey: string;
+  fileName: string;
+  message: string;
+};
+
+export type FeishuMessageResourceResult = {
+  saved: FeishuSavedMessageResource[];
+  failed: FeishuFailedMessageResource[];
 };
 
 type TokenCache = {
@@ -106,6 +134,8 @@ export function normalizeFeishuConfig(raw: JsonRecord, defaults: FeishuConfig): 
     callbackPort: clampInt(raw.callbackPort, 1, 65535, defaults.callbackPort),
     callbackPath: normalizeCallbackPath(nonEmptyString(raw.callbackPath) ?? defaults.callbackPath),
     groupPolicy: normalizeGroupPolicy(raw.groupPolicy, defaults.groupPolicy),
+    groupSessionMode: normalizeGroupSessionMode(raw.groupSessionMode, defaults.groupSessionMode),
+    allowedGroups: typeof raw.allowedGroups === "string" ? raw.allowedGroups : defaults.allowedGroups,
     replyPrefix: typeof raw.replyPrefix === "string" ? raw.replyPrefix : defaults.replyPrefix,
     workerTimeoutMs: clampInt(raw.workerTimeoutMs, 30_000, 1_800_000, defaults.workerTimeoutMs),
     sessionPrefix: nonEmptyString(raw.sessionPrefix) ?? defaults.sessionPrefix,
@@ -240,6 +270,7 @@ export function parseFeishuMessageEvent(payload: JsonRecord): FeishuMessageEvent
   if (!messageId || (!senderId && !chatId)) return null;
 
   const messageType = readString(message, "message_type") || "unknown";
+  const content = readString(message, "content");
   return {
     eventId: readString(header, "event_id") || messageId,
     messageId,
@@ -247,7 +278,11 @@ export function parseFeishuMessageEvent(payload: JsonRecord): FeishuMessageEvent
     chatId,
     chatType: readString(message, "chat_type") || "",
     messageType,
-    text: messageType === "text" ? parseFeishuText(readString(message, "content")) : "",
+    text: parseFeishuContent(content, messageType),
+    content,
+    rootId: readString(message, "root_id"),
+    parentId: readString(message, "parent_id"),
+    threadId: readString(message, "thread_id"),
     raw: payload
   };
 }
@@ -275,6 +310,40 @@ export async function sendFeishuTextReply(params: {
   }
 }
 
+export async function saveFeishuMessageResources(params: {
+  dataDir: string;
+  config: FeishuConfig;
+  event: FeishuMessageEvent;
+  maxBytes?: number;
+}): Promise<FeishuMessageResourceResult> {
+  const refs = readFeishuMessageResourceRefs(params.event.content, params.event.messageType);
+  if (refs.length === 0) return { saved: [], failed: [] };
+  const token = await getAppAccessToken(params.dataDir, params.config);
+  const saved: FeishuSavedMessageResource[] = [];
+  const failed: FeishuFailedMessageResource[] = [];
+  for (const ref of refs.slice(0, 4)) {
+    try {
+      saved.push(await saveFeishuMessageResource({
+        dataDir: params.dataDir,
+        config: params.config,
+        token,
+        messageId: params.event.messageId,
+        ref,
+        maxBytes: params.maxBytes ?? 30 * 1024 * 1024
+      }));
+    } catch (error) {
+      failed.push({
+        status: "failed",
+        resourceType: ref.resourceType,
+        fileKey: ref.fileKey,
+        fileName: ref.fileName,
+        message: error instanceof Error ? error.message : String(error)
+      });
+    }
+  }
+  return { saved, failed };
+}
+
 export async function testFeishuAppAccessToken(dataDir: string, config: FeishuConfig): Promise<void> {
   await getAppAccessToken(dataDir, config, true);
 }
@@ -289,7 +358,7 @@ export function feishuAccountsUrlForDomain(domain: "feishu" | "lark" | undefined
 
 export function unsupportedFeishuMessageText(messageType: string): string {
   const label = messageType || "unknown";
-  return `当前飞书通道暂时只支持文字消息，收到的消息类型是 ${label}。`;
+  return `当前飞书通道已收到 ${label} 消息，但暂时只能把媒体信息转成文字上下文处理。`;
 }
 
 async function getAppAccessToken(dataDir: string, config: FeishuConfig, forceRefresh = false): Promise<string> {
@@ -376,15 +445,197 @@ async function fetchWithTimeout(url: URL, options: RequestInit & { timeoutMs?: n
   }
 }
 
-function parseFeishuText(rawContent: string): string {
+export function parseFeishuContent(rawContent: string, messageType: string): string {
   if (!rawContent) return "";
   try {
     const parsed = JSON.parse(rawContent) as unknown;
-    if (isRecord(parsed)) return readString(parsed, "text").trim();
+    if (!isRecord(parsed)) return rawContent.trim();
+    if (messageType === "text") return readString(parsed, "text").trim();
+    if (messageType === "post") return parseFeishuPostText(parsed).trim();
+    if (messageType === "audio") {
+      const speechToText = readString(parsed, "speech_to_text").trim();
+      return speechToText ? `[语音转文字]\n${speechToText}` : mediaPlaceholder(parsed, "音频");
+    }
+    if (messageType === "image") return mediaPlaceholder(parsed, "图片");
+    if (messageType === "file") return mediaPlaceholder(parsed, "文件");
+    if (messageType === "video" || messageType === "media") return mediaPlaceholder(parsed, "视频");
+    if (messageType === "sticker") return mediaPlaceholder(parsed, "表情");
+    if (messageType === "share_chat") {
+      return readString(parsed, "body") ||
+        readString(parsed, "summary") ||
+        (readString(parsed, "share_chat_id") ? `[转发会话: ${readString(parsed, "share_chat_id")}]` : "[转发会话]");
+    }
+    if (messageType === "merge_forward") return "[合并转发消息]";
   } catch {
     return rawContent.trim();
   }
-  return "";
+  return rawContent.trim();
+}
+
+type FeishuMessageResourceRef = {
+  fileKey: string;
+  fileName: string;
+  resourceType: string;
+  apiTypes: string[];
+};
+
+async function saveFeishuMessageResource(params: {
+  dataDir: string;
+  config: FeishuConfig;
+  token: string;
+  messageId: string;
+  ref: FeishuMessageResourceRef;
+  maxBytes: number;
+}): Promise<FeishuSavedMessageResource> {
+  const attempts = params.ref.apiTypes.length > 0 ? params.ref.apiTypes : ["file"];
+  let lastError: Error | null = null;
+  for (const apiType of attempts) {
+    try {
+      return await saveFeishuMessageResourceWithType({
+        ...params,
+        apiType
+      });
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error(String(error));
+    }
+  }
+  throw lastError ?? new Error("飞书资源下载失败");
+}
+
+async function saveFeishuMessageResourceWithType(params: {
+  dataDir: string;
+  config: FeishuConfig;
+  token: string;
+  messageId: string;
+  ref: FeishuMessageResourceRef;
+  maxBytes: number;
+  apiType: string;
+}): Promise<FeishuSavedMessageResource> {
+  const url = new URL(
+    `open-apis/im/v1/messages/${encodeURIComponent(params.messageId)}/resources/${encodeURIComponent(params.ref.fileKey)}`,
+    ensureTrailingSlash(params.config.baseUrl || defaultBaseUrl)
+  );
+  url.searchParams.set("type", params.apiType);
+  const response = await fetchWithTimeout(url, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${params.token}` },
+    timeoutMs: 60_000
+  });
+  if (!response.ok) {
+    const body = await response.text();
+    throw new Error(`飞书资源下载失败：HTTP ${response.status} ${body.slice(0, 240)}`.trim());
+  }
+  const contentLength = Number(response.headers.get("content-length") ?? "");
+  if (Number.isFinite(contentLength) && contentLength > params.maxBytes) {
+    throw new Error(`飞书资源超过 ${Math.floor(params.maxBytes / 1024 / 1024)}MB`);
+  }
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (buffer.byteLength > params.maxBytes) {
+    throw new Error(`飞书资源超过 ${Math.floor(params.maxBytes / 1024 / 1024)}MB`);
+  }
+  const contentType = response.headers.get("content-type") ?? "";
+  const fileName = normalizeDownloadFileName(
+    params.ref.fileName ||
+      readContentDispositionFileName(response.headers.get("content-disposition") ?? "") ||
+      `${params.ref.resourceType}-${randomUUID()}${extensionFromContentType(contentType)}`
+  );
+  const mediaDir = join(params.dataDir, "media");
+  mkdirSync(mediaDir, { recursive: true });
+  const outputPath = join(mediaDir, `${Date.now()}-${randomUUID()}-${fileName}`);
+  writeFileSync(outputPath, buffer);
+  return {
+    status: "saved",
+    path: outputPath,
+    contentType,
+    fileName,
+    resourceType: params.ref.resourceType,
+    fileKey: params.ref.fileKey
+  };
+}
+
+function readFeishuMessageResourceRefs(rawContent: string, messageType: string): FeishuMessageResourceRef[] {
+  if (!rawContent) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawContent) as unknown;
+  } catch {
+    return [];
+  }
+  if (!isRecord(parsed)) return [];
+  const fileName = readString(parsed, "file_name") || readString(parsed, "name");
+  const imageKey = readString(parsed, "image_key");
+  const fileKey = readString(parsed, "file_key");
+  if (messageType === "image" && imageKey) {
+    return [{ fileKey: imageKey, fileName, resourceType: "image", apiTypes: ["image"] }];
+  }
+  if ((messageType === "file" || messageType === "audio" || messageType === "sticker") && fileKey) {
+    return [{ fileKey, fileName, resourceType: messageType, apiTypes: ["file"] }];
+  }
+  if ((messageType === "video" || messageType === "media") && fileKey) {
+    return [{ fileKey, fileName, resourceType: "video", apiTypes: ["file", "media"] }];
+  }
+  return [];
+}
+
+function readContentDispositionFileName(value: string): string {
+  const utf8Match = value.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim().replace(/^"(.*)"$/, "$1"));
+    } catch {
+      return utf8Match[1].trim().replace(/^"(.*)"$/, "$1");
+    }
+  }
+  return value.match(/filename="?([^";]+)"?/i)?.[1]?.trim() ?? "";
+}
+
+function normalizeDownloadFileName(value: string): string {
+  return value.trim().replace(/[<>:"/\\|?*\x00-\x1F]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 120) || "resource.bin";
+}
+
+function extensionFromContentType(contentType: string): string {
+  const normalized = contentType.split(";")[0]?.trim().toLowerCase();
+  if (normalized === "image/png") return ".png";
+  if (normalized === "image/jpeg") return ".jpg";
+  if (normalized === "image/gif") return ".gif";
+  if (normalized === "image/webp") return ".webp";
+  if (normalized === "audio/mpeg") return ".mp3";
+  if (normalized === "audio/ogg") return ".ogg";
+  if (normalized === "video/mp4") return ".mp4";
+  if (normalized === "application/pdf") return ".pdf";
+  return ".bin";
+}
+
+function parseFeishuPostText(record: JsonRecord): string {
+  const content = record.content;
+  if (!Array.isArray(content)) return "";
+  const lines: string[] = [];
+  for (const row of content) {
+    if (!Array.isArray(row)) continue;
+    const parts: string[] = [];
+    for (const item of row) {
+      if (!isRecord(item)) continue;
+      const tag = readString(item, "tag");
+      if (tag === "text" || tag === "a" || tag === "at") {
+        const text = readString(item, "text") || readString(item, "name");
+        if (text.trim()) parts.push(text.trim());
+      } else if (tag === "img") {
+        parts.push("[图片]");
+      } else if (tag === "media") {
+        parts.push("[媒体]");
+      }
+    }
+    if (parts.length > 0) lines.push(parts.join(""));
+  }
+  return lines.join("\n");
+}
+
+function mediaPlaceholder(record: JsonRecord, label: string): string {
+  const fileName = readString(record, "file_name") || readString(record, "name");
+  const imageKey = readString(record, "image_key");
+  const fileKey = readString(record, "file_key");
+  const keyText = imageKey || fileKey ? `，资源 key：${imageKey || fileKey}` : "";
+  return fileName ? `[${label}: ${fileName}${keyText}]` : `[${label}${keyText}]`;
 }
 
 function readSenderId(senderId: JsonRecord): string {
@@ -400,6 +651,14 @@ function normalizeCallbackPath(value: string): string {
 
 function normalizeGroupPolicy(value: unknown, fallback: FeishuConfig["groupPolicy"]): FeishuConfig["groupPolicy"] {
   if (value === "ignore" || value === "reply" || value === "notice") return value;
+  return fallback;
+}
+
+function normalizeGroupSessionMode(
+  value: unknown,
+  fallback: FeishuConfig["groupSessionMode"]
+): FeishuConfig["groupSessionMode"] {
+  if (value === "group" || value === "group-user") return value;
   return fallback;
 }
 
