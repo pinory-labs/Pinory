@@ -610,9 +610,6 @@ function getAuthStatus(request: IncomingMessage): JsonValue {
     mode: settings.mode,
     localBypass
   };
-  if (settings.mode === "password") {
-    status.username = settings.username;
-  }
   return status;
 }
 

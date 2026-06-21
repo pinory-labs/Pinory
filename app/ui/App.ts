@@ -21,7 +21,6 @@ type AuthStatus = {
   authenticated: boolean;
   mode: AuthMode;
   localBypass: boolean;
-  username?: string;
 };
 type SendThinkingLevelId = "auto" | ThinkingLevelId;
 type SendThinkingLevelOption = {
@@ -235,7 +234,7 @@ export default defineComponent({
     const isAuthChecking = ref(true);
     const isLoggingIn = ref(false);
     const authToken = ref("");
-    const authUsername = ref("admin");
+    const authUsername = ref("");
     const authPassword = ref("");
     const authError = ref("");
     const activeLeafId = ref<string | null>(null);
@@ -1111,7 +1110,6 @@ export default defineComponent({
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = (await response.json()) as AuthStatus;
         authStatus.value = data;
-        if (data.username) authUsername.value = data.username;
         return data.authenticated;
       } catch (error) {
         authError.value = `认证状态读取失败：${error instanceof Error ? error.message : String(error)}`;
