@@ -51,7 +51,7 @@ runtime\node\npm.cmd run dev
 本机访问 `127.0.0.1` / `localhost` 默认免登录。非本机访问默认使用 Token 登录，配置文件在：
 
 ```text
-userdata\piagentui-auth.json
+userdata\.pi\agent\web-auth.json
 ```
 
 `mode` 支持三种：`none`、`token`、`password`。`none` 表示非本机访问也不限制；`token` 使用明文 token；`password` 使用账号和密码哈希。

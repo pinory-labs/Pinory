@@ -53,7 +53,7 @@ import { destroyAllRpcSessions, getRpcSession, startRpcSession } from "../core/r
 import { invalidateSessionPathCache, resolveSessionPath } from "../core/session-reader.ts";
 import { createPiTask, createPiTodo, deletePiTask, readPiTasksConfig, updatePiTask, writePiTasksConfig } from "../core/task-config.ts";
 import { createTaskDraft } from "../core/task-draft.ts";
-import { authSettingsFile, readAppAuthSettings, verifyAppPassword, verifyAuthToken, type AppAuthSettings } from "../core/auth-settings.ts";
+import { readAppAuthSettings, verifyAppPassword, verifyAuthToken, type AppAuthSettings } from "../core/auth-settings.ts";
 import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiFilePreview, UiMessage, UiMessagePage, UiPluginConfigPanel, UiPromptFile, UiResourceItem, UiSkillItem } from "../core/types.ts";
 
 const host = process.env.PIAGENTUI_HOST ?? "127.0.0.1";
@@ -608,8 +608,7 @@ function getAuthStatus(request: IncomingMessage): JsonValue {
     required: settings.mode !== "none" && !localBypass,
     authenticated,
     mode: settings.mode,
-    localBypass,
-    authConfigPath: authSettingsFile
+    localBypass
   };
   if (settings.mode === "password") {
     status.username = settings.username;

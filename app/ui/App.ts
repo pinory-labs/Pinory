@@ -22,7 +22,6 @@ type AuthStatus = {
   mode: AuthMode;
   localBypass: boolean;
   username?: string;
-  authConfigPath: string;
 };
 type SendThinkingLevelId = "auto" | ThinkingLevelId;
 type SendThinkingLevelOption = {
@@ -1116,7 +1115,7 @@ export default defineComponent({
         return data.authenticated;
       } catch (error) {
         authError.value = `认证状态读取失败：${error instanceof Error ? error.message : String(error)}`;
-        authStatus.value = { required: true, authenticated: false, mode: "token", localBypass: false, authConfigPath: "" };
+        authStatus.value = { required: true, authenticated: false, mode: "token", localBypass: false };
         return false;
       } finally {
         isAuthChecking.value = false;

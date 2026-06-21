@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pbkdf2Sync, randomBytes, timingSafeEqual } from "node:crypto";
-import { appHomeDir } from "./paths.ts";
+import { agentDir } from "./paths.ts";
 
 export type AppAuthMode = "none" | "token" | "password";
 
@@ -14,7 +14,7 @@ export type AppAuthSettings = {
   sessionSecret: string;
 };
 
-export const authSettingsFile = join(appHomeDir, "piagentui-auth.json");
+export const authSettingsFile = join(agentDir, "web-auth.json");
 
 const defaultUsername = "admin";
 const defaultPassword = "admin123";

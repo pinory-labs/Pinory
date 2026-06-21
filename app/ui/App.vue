@@ -28,7 +28,6 @@
               <input v-model="authToken" autocomplete="current-password" type="password" />
             </label>
           </template>
-          <p v-if="authStatus?.authConfigPath">配置文件：{{ authStatus.authConfigPath }}</p>
           <p v-if="authError" class="auth-error">{{ authError }}</p>
           <button class="primary" type="submit" :disabled="isLoggingIn">{{ isLoggingIn ? '登录中' : '登录' }}</button>
         </form>
