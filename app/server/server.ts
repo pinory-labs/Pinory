@@ -1,5 +1,5 @@
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { randomUUID } from "node:crypto";
+import { createServer, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
+import { createHmac, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -47,17 +47,20 @@ import { discoverPluginResources } from "../core/plugin-discovery.ts";
 import { createPiAgentUiResourceOptions } from "../core/resource-policy.ts";
 import { refreshMcpToolCaches } from "../core/mcp-cache.ts";
 import { collectMcpServerPlans } from "../core/mcp-plan.ts";
+import { isDirectoryRestrictionMode, readProjectRuntimeSettings, writeProjectRuntimeSettings } from "../core/project-settings.ts";
 import { applyResourceImport, previewResourceImport, type ResourceImportKind, type ResourceImportScope } from "../core/resource-import.ts";
 import { destroyAllRpcSessions, getRpcSession, startRpcSession } from "../core/rpc-manager.ts";
 import { invalidateSessionPathCache, resolveSessionPath } from "../core/session-reader.ts";
 import { createPiTask, createPiTodo, deletePiTask, readPiTasksConfig, updatePiTask, writePiTasksConfig } from "../core/task-config.ts";
 import { createTaskDraft } from "../core/task-draft.ts";
+import { authSettingsFile, readAppAuthSettings, verifyAppPassword, verifyAuthToken, type AppAuthSettings } from "../core/auth-settings.ts";
 import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiFilePreview, UiMessage, UiMessagePage, UiPluginConfigPanel, UiPromptFile, UiResourceItem, UiSkillItem } from "../core/types.ts";
 
 const host = process.env.PIAGENTUI_HOST ?? "127.0.0.1";
 const port = Number.parseInt(process.env.PIAGENTUI_PORT ?? "30143", 10);
 const defaultMessageLimit = 200;
 const maxMessageLimit = 1000;
+const authCookieName = "piagentui_auth";
 
 const server = createServer(async (request, response) => {
   try {
@@ -80,6 +83,27 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   const url = new URL(request.url ?? "/", `http://${request.headers.host ?? `${host}:${port}`}`);
   const pathname = url.pathname;
 
+  if (pathname === "/api/auth/status" && request.method === "GET") {
+    sendJson(response, 200, getAuthStatus(request));
+    return;
+  }
+
+  if (pathname === "/api/auth/login" && request.method === "POST") {
+    await handleAuthLogin(request, response);
+    return;
+  }
+
+  if (pathname === "/api/auth/logout" && request.method === "POST") {
+    sendJson(response, 200, { success: true }, {
+      "Set-Cookie": clearAuthCookie()
+    });
+    return;
+  }
+
+  if (pathname.startsWith("/api/") && !isRequestAuthenticated(request)) {
+    sendJson(response, 401, { error: "未登录", authRequired: true });
+    return;
+  }
 
   if (pathname === "/api/health" && request.method === "GET") {
     sendJson(response, 200, await getHealth());
@@ -355,6 +379,24 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
 
+  if (pathname === "/api/project-runtime-settings" && request.method === "PATCH") {
+    const body = await readJsonBody(request);
+    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
+    if (!project) {
+      sendJson(response, 404, { error: "项目不存在" });
+      return;
+    }
+    const directoryRestriction = readOptionalString(body, "directoryRestriction");
+    if (directoryRestriction !== undefined && !isDirectoryRestrictionMode(directoryRestriction)) {
+      sendJson(response, 400, { error: "directoryRestriction 必须是 unrestricted 或 project" });
+      return;
+    }
+    const settings = writeProjectRuntimeSettings(project.path, { directoryRestriction });
+    await destroyAllRpcSessions();
+    sendJson(response, 200, settings);
+    return;
+  }
+
   if (pathname === "/api/prompt-files" && request.method === "GET") {
     const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
     sendJson(response, 200, { files: project ? readPromptFiles(project.path) : [] });
@@ -556,6 +598,127 @@ async function getHealth(): Promise<HealthResponse> {
     agentDir,
     sessionDir
   };
+}
+
+function getAuthStatus(request: IncomingMessage): JsonValue {
+  const settings = readAppAuthSettings();
+  const localBypass = isLocalRequest(request);
+  const authenticated = settings.mode === "none" || localBypass || isAuthCookieValid(request, settings);
+  const status: Record<string, JsonValue> = {
+    required: settings.mode !== "none" && !localBypass,
+    authenticated,
+    mode: settings.mode,
+    localBypass,
+    authConfigPath: authSettingsFile
+  };
+  if (settings.mode === "password") {
+    status.username = settings.username;
+  }
+  return status;
+}
+
+async function handleAuthLogin(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  const settings = readAppAuthSettings();
+  const body = await readJsonBody(request);
+  if (settings.mode === "none" || isLocalRequest(request)) {
+    sendJson(response, 200, { success: true, mode: settings.mode });
+    return;
+  }
+
+  if (settings.mode === "token") {
+    const token = readOptionalString(body, "token") ?? "";
+    if (!verifyAuthToken(settings, token)) {
+      sendJson(response, 401, { error: "Token 不正确" });
+      return;
+    }
+    sendJson(response, 200, { success: true, mode: settings.mode }, {
+      "Set-Cookie": createAuthCookie(createTokenCookieValue(token))
+    });
+    return;
+  }
+
+  const username = readOptionalString(body, "username") ?? "";
+  const password = readOptionalString(body, "password") ?? "";
+  if (!verifyAppPassword(settings, username, password)) {
+    sendJson(response, 401, { error: "账号或密码不正确" });
+    return;
+  }
+  sendJson(response, 200, { success: true, mode: settings.mode }, {
+    "Set-Cookie": createAuthCookie(createPasswordCookieValue(settings, username))
+  });
+}
+
+function isRequestAuthenticated(request: IncomingMessage): boolean {
+  const settings = readAppAuthSettings();
+  return settings.mode === "none" || isLocalRequest(request) || isAuthCookieValid(request, settings);
+}
+
+function isAuthCookieValid(request: IncomingMessage, settings: AppAuthSettings): boolean {
+  const cookie = parseCookies(request.headers.cookie ?? "")[authCookieName];
+  if (!cookie) return false;
+  if (settings.mode === "token") {
+    return cookie.startsWith("token:") && verifyAuthToken(settings, cookie.slice("token:".length));
+  }
+  if (settings.mode === "password") {
+    const prefix = "password:";
+    if (!cookie.startsWith(prefix)) return false;
+    const [username, signature] = cookie.slice(prefix.length).split(":", 2);
+    return username === settings.username && signature === signSession(settings, username);
+  }
+  return true;
+}
+
+function createTokenCookieValue(token: string): string {
+  return `token:${token}`;
+}
+
+function createPasswordCookieValue(settings: AppAuthSettings, username: string): string {
+  return `password:${username}:${signSession(settings, username)}`;
+}
+
+function signSession(settings: AppAuthSettings, username: string): string {
+  return createHmac("sha256", settings.sessionSecret).update(username).digest("hex");
+}
+
+function createAuthCookie(value: string): string {
+  return `${authCookieName}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax`;
+}
+
+function clearAuthCookie(): string {
+  return `${authCookieName}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+}
+
+function parseCookies(header: string): Record<string, string> {
+  const cookies: Record<string, string> = {};
+  for (const part of header.split(";")) {
+    const index = part.indexOf("=");
+    if (index === -1) continue;
+    const key = part.slice(0, index).trim();
+    const value = part.slice(index + 1).trim();
+    if (!key) continue;
+    cookies[key] = decodeURIComponent(value);
+  }
+  return cookies;
+}
+
+function isLocalRequest(request: IncomingMessage): boolean {
+  return isLocalAddress(clientAddress(request));
+}
+
+function clientAddress(request: IncomingMessage): string {
+  const forwardedFor = request.headers["x-forwarded-for"];
+  if (typeof forwardedFor === "string" && forwardedFor.trim()) {
+    return forwardedFor.split(",")[0]?.trim() ?? "";
+  }
+  if (Array.isArray(forwardedFor) && forwardedFor[0]) {
+    return forwardedFor[0].split(",")[0]?.trim() ?? "";
+  }
+  return request.socket.remoteAddress ?? "";
+}
+
+function isLocalAddress(address: string): boolean {
+  const normalized = address.replace(/^::ffff:/, "");
+  return normalized === "127.0.0.1" || normalized === "::1" || normalized === "localhost";
 }
 
 type AvailableModelItem = {
@@ -1198,10 +1361,11 @@ function isPathInside(targetPath: string, parentPath: string): boolean {
   return relativePath === "" || (!relativePath.startsWith("..") && !isAbsolute(relativePath));
 }
 
-function sendJson(response: ServerResponse, statusCode: number, data: JsonValue): void {
+function sendJson(response: ServerResponse, statusCode: number, data: JsonValue, headers: OutgoingHttpHeaders = {}): void {
   response.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-store"
+    "Cache-Control": "no-store",
+    ...headers
   });
   response.end(JSON.stringify(data));
 }
@@ -1879,12 +2043,14 @@ function readResourceDescription(path: string, type: "skill" | "prompt" | "exten
 
 function readConfigSummary(projectDir: string): UiConfigSummary {
   const projectSettingsPath = join(projectDir, ".pi", "settings.json");
+  const runtimeSettings = readProjectRuntimeSettings(projectDir);
   return {
     projectRoot,
     resourcesDir,
     userDataDir: appHomeDir,
     agentDir,
     projectDir,
+    directoryRestriction: runtimeSettings.directoryRestriction,
     globalSettingsPath: globalSettingsFile,
     projectSettingsPath,
     modelsPath: globalModelsFile,
@@ -2173,13 +2339,14 @@ function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>
       }
     });
     request.on("end", () => {
-      if (!body.trim()) {
+      const jsonBody = body.replace(/^\uFEFF/, "");
+      if (!jsonBody.trim()) {
         resolve({});
         return;
       }
 
       try {
-        const parsed = JSON.parse(body) as unknown;
+        const parsed = JSON.parse(jsonBody) as unknown;
         if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
           resolve(parsed as Record<string, unknown>);
           return;

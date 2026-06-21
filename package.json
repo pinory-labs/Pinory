@@ -4,10 +4,10 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --host 127.0.0.1 --port 30142",
+    "dev": "vite --host 0.0.0.0 --port 30142",
     "dev:server": "node --experimental-strip-types ./app/server/server.ts",
     "server": "node --experimental-strip-types ./app/server/server.ts",
-    "preview": "vite preview --host 127.0.0.1 --port 30142",
+    "preview": "vite preview --host 0.0.0.0 --port 30142",
     "check": "node ./node_modules/vue-tsc/bin/vue-tsc.js --noEmit"
   },
   "dependencies": {

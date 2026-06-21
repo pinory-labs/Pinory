@@ -20,7 +20,7 @@ if exist "%ROOT%\runtime\git\bin\bash.exe" (
 set "NPM_CONFIG_CACHE=%USERDATA%\tool-cache\npm-cache"
 set "NPM_CONFIG_PREFIX=%USERDATA%\tool-cache\npm-global"
 set "COREPACK_HOME=%USERDATA%\tool-cache\corepack"
-set "PIAGENTUI_HOST=127.0.0.1"
+set "PIAGENTUI_HOST=0.0.0.0"
 set "PIAGENTUI_PORT=30143"
 set "NEXT_TELEMETRY_DISABLED=1"
 
@@ -32,7 +32,7 @@ if not exist "%ROOT%\node_modules" (
 )
 
 start "PiAgentUI Server" /min "%NODE_DIR%\node.exe" --experimental-strip-types "%ROOT%\app\server\server.ts"
-"%NODE_DIR%\node.exe" "%ROOT%\node_modules\vite\bin\vite.js" --host 127.0.0.1 --port 30142
+"%NODE_DIR%\node.exe" "%ROOT%\node_modules\vite\bin\vite.js" --host 0.0.0.0 --port 30142
 set "EXIT_CODE=%ERRORLEVEL%"
 
 powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\stop-piagentui.ps1" >NUL 2>NUL

@@ -19,6 +19,7 @@ import {
 import { collectMcpServerPlans, defaultMcpPlanPath, hasMcpServers, mcpBridgeExtensionDir, writeMcpRuntimePlan } from "./mcp-plan.ts";
 import { discoverPluginResources } from "./plugin-discovery.ts";
 import { isExtensionAllowedByPluginSettings, readPluginSkillPaths } from "./plugin-manifest.ts";
+import { buildDirectoryRestrictionPrompt } from "./project-settings.ts";
 import { findProjectNameByPath } from "./project-store.ts";
 
 type ResourceLoaderOptions = NonNullable<CreateAgentSessionServicesOptions["resourceLoaderOptions"]>;
@@ -117,10 +118,12 @@ function buildAppendSystemPrompt(cwd: string, agentDir: string): string[] {
   ]).map(stripLegacyIdentityBlock).filter((section) => section.trim().length > 0);
   const agentSections = buildAgentsPromptSections(cwd, agentDir);
   const assistantIdentity = buildAssistantIdentity(cwd);
+  const directoryRestrictionPrompt = buildDirectoryRestrictionPrompt(cwd);
   return [
     ...appendSections,
     ...(assistantIdentity ? [assistantIdentity] : []),
-    ...agentSections
+    ...agentSections,
+    ...(directoryRestrictionPrompt ? [directoryRestrictionPrompt] : [])
   ];
 }
 

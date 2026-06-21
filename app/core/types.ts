@@ -1,5 +1,7 @@
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
+export type DirectoryRestrictionMode = "unrestricted" | "project";
+
 export type RpcCommand =
   | { id?: string; type: "prompt"; message: string; images?: UiImageContent[]; streamingBehavior?: "steer" | "followUp" }
   | { id?: string; type: "steer"; message: string; images?: UiImageContent[] }
@@ -199,6 +201,7 @@ export type UiConfigSummary = {
   userDataDir: string;
   agentDir: string;
   projectDir: string;
+  directoryRestriction: DirectoryRestrictionMode;
   globalSettingsPath: string;
   projectSettingsPath: string;
   modelsPath: string;

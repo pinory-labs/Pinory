@@ -126,6 +126,8 @@ export type ResourceImportKind = "plugin" | "skill";
 
 export type ResourceImportScope = "global" | "project";
 
+export type DirectoryRestrictionMode = "unrestricted" | "project";
+
 export type ResourceImportPreview = {
   kind: ResourceImportKind;
   scope: ResourceImportScope;
@@ -169,6 +171,7 @@ export type ConfigSummary = {
   userDataDir: string;
   agentDir: string;
   projectDir: string;
+  directoryRestriction: DirectoryRestrictionMode;
   globalSettingsPath: string;
   projectSettingsPath: string;
   modelsPath: string;

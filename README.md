@@ -25,6 +25,12 @@ start.cmd
 http://127.0.0.1:30142
 ```
 
+局域网访问使用本机 IP：
+
+```text
+http://<本机IP>:30142
+```
+
 开发时也可以分开启动：
 
 ```cmd
@@ -36,9 +42,19 @@ runtime\node\npm.cmd run dev
 默认地址：
 
 ```text
-前端：http://127.0.0.1:30142
-后端：http://127.0.0.1:30143
+前端：http://0.0.0.0:30142
+后端：http://0.0.0.0:30143
 ```
+
+## 登录
+
+本机访问 `127.0.0.1` / `localhost` 默认免登录。非本机访问默认使用 Token 登录，配置文件在：
+
+```text
+userdata\piagentui-auth.json
+```
+
+`mode` 支持三种：`none`、`token`、`password`。`none` 表示非本机访问也不限制；`token` 使用明文 token；`password` 使用账号和密码哈希。
 
 ## 文档
 

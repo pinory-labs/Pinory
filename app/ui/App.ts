@@ -1,7 +1,7 @@
 import { computed, defineComponent, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import MarkdownIt from "markdown-it";
 import { thinkingLevels } from "./app/constants";
-import type { AgentHealth, AgentState, Attachment, BootstrapData, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ConfigSummary, DialogKey, FilePreview, ForkMessage, McpServerConfig, MessagePage, Model, ModelConfigModel, ModelConfigProvider, ModelsConfigResponse, Project, ProjectFile, PromptFile, ResourceImportKind, ResourceImportPreview, ResourceImportScope, ResourceItem, Session, SessionStats, SessionTreeEntry, SessionTreeNode, SkillItem, TaskDelivery, TaskDraft, TaskItem, TaskRun, TaskScheduleKind, TasksConfig, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./app/types";
+import type { AgentHealth, AgentState, Attachment, BootstrapData, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ConfigSummary, DialogKey, DirectoryRestrictionMode, FilePreview, ForkMessage, McpServerConfig, MessagePage, Model, ModelConfigModel, ModelConfigProvider, ModelsConfigResponse, Project, ProjectFile, PromptFile, ResourceImportKind, ResourceImportPreview, ResourceImportScope, ResourceItem, Session, SessionStats, SessionTreeEntry, SessionTreeNode, SkillItem, TaskDelivery, TaskDraft, TaskItem, TaskRun, TaskScheduleKind, TasksConfig, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./app/types";
 
 type BranchTreeRow = {
   id: string;
@@ -15,6 +15,15 @@ type BranchTreeRow = {
 };
 
 type ToolPresetId = "none" | "default" | "full";
+type AuthMode = "none" | "token" | "password";
+type AuthStatus = {
+  required: boolean;
+  authenticated: boolean;
+  mode: AuthMode;
+  localBypass: boolean;
+  username?: string;
+  authConfigPath: string;
+};
 type SendThinkingLevelId = "auto" | ThinkingLevelId;
 type SendThinkingLevelOption = {
   id: SendThinkingLevelId;
@@ -134,6 +143,10 @@ const toolPresetOptions: Array<{ id: ToolPresetId; label: string; description: s
   { id: "full", label: "完整", description: "read、bash、edit、write、grep、find、ls", tools: ["bash", "read", "edit", "write", "grep", "find", "ls"] }
 ];
 const builtInToolNames = new Set(toolPresetOptions.flatMap((preset) => preset.tools));
+const directoryRestrictionOptions: Array<{ id: DirectoryRestrictionMode; label: string; description: string }> = [
+  { id: "unrestricted", label: "无限制", description: "不追加项目目录边界" },
+  { id: "project", label: "项目目录", description: "限制在本 agent 的项目目录内操作" }
+];
 
 const thinkingLevelDescriptions: Record<string, string> = {
   off: "关闭",
@@ -219,6 +232,13 @@ export default defineComponent({
     const agentState = ref<AgentState | null>(null);
     const sessionStats = ref<SessionStats | null>(null);
     const sessionTree = ref<SessionTreeNode[]>([]);
+    const authStatus = ref<AuthStatus | null>(null);
+    const isAuthChecking = ref(true);
+    const isLoggingIn = ref(false);
+    const authToken = ref("");
+    const authUsername = ref("admin");
+    const authPassword = ref("");
+    const authError = ref("");
     const activeLeafId = ref<string | null>(null);
     const systemPrompt = ref<string | null>(null);
     const activeProjectId = ref("");
@@ -230,6 +250,7 @@ export default defineComponent({
     const sendModelId = ref("");
     const activeThinkingLevel = ref<ThinkingLevelId>("off");
     const sendThinkingLevel = ref<SendThinkingLevelId>("auto");
+    const directoryRestriction = ref<DirectoryRestrictionMode>("unrestricted");
     const activeDialog = ref<DialogKey>(null);
     const settingsPanel = ref<SettingsPanelId>("runtime");
     const isProjectMenuOpen = ref(false);
@@ -274,7 +295,9 @@ export default defineComponent({
     const activeTopPanel = ref<TopPanelKey | null>(null);
     const isModelDropdownOpen = ref(false);
     const isThinkingDropdownOpen = ref(false);
+    const isDirectoryRestrictionOpen = ref(false);
     const isToolPresetOpen = ref(false);
+    const isSavingDirectoryRestriction = ref(false);
     const selectedToolPreset = ref<ToolPresetId>("default");
     const isStreaming = ref(false);
     const shouldHoldStreamScroll = ref(false);
@@ -357,6 +380,14 @@ export default defineComponent({
     const visibleExtensionFields = computed(() => selectedExtensionFields.value.filter((field) => extensionAdvancedOpen.value || !field.advanced));
     const hiddenExtensionFieldCount = computed(() => selectedExtensionFields.value.filter((field) => field.advanced).length);
     const selectedExtensionHasConfig = computed(() => selectedExtensionFields.value.length > 0);
+    const authRequired = computed(() => authStatus.value?.required === true);
+    const authAuthenticated = computed(() => authStatus.value?.authenticated === true);
+    const authMode = computed<AuthMode>(() => authStatus.value?.mode ?? "token");
+    const authModeLabel = computed(() => {
+      if (authMode.value === "password") return "账号密码登录";
+      if (authMode.value === "none") return "无限制";
+      return "Token 登录";
+    });
     const settingsResourceCount = computed(() => resources.value.length);
     const existingPromptFiles = computed(() => promptFiles.value.filter((file) => file.exists));
     const heartbeatTask = computed(() => tasksConfig.value?.tasks.find((task) => task.id === "heartbeat") ?? null);
@@ -526,6 +557,10 @@ export default defineComponent({
     const selectedFetchedModelCount = computed(() =>
       fetchedProviderModelIds.value.filter((modelId) => selectedFetchedModelIds.value[modelId]).length
     );
+    const selectedDirectoryRestrictionOption = computed(() =>
+      directoryRestrictionOptions.find((option) => option.id === directoryRestriction.value) ?? directoryRestrictionOptions[0]
+    );
+    const directoryRestrictionLabel = computed(() => selectedDirectoryRestrictionOption.value.label);
     const currentToolPreset = computed<ToolPresetId>(() => selectedToolPreset.value);
     const currentToolPresetLabel = computed(() => {
       return toolPresetOptions.find((preset) => preset.id === currentToolPreset.value)?.label ?? "默认";
@@ -1060,6 +1095,59 @@ export default defineComponent({
       if (sendThinkingLevel.value === "auto") return;
       if (availableThinkingLevels.value.some((level) => level.id === sendThinkingLevel.value)) return;
       sendThinkingLevel.value = "auto";
+    }
+
+    async function initializeApp() {
+      const authenticated = await loadAuthStatus();
+      if (authenticated) {
+        await loadBootstrap();
+      }
+    }
+
+    async function loadAuthStatus() {
+      isAuthChecking.value = true;
+      authError.value = "";
+      try {
+        const response = await fetch("/api/auth/status");
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = (await response.json()) as AuthStatus;
+        authStatus.value = data;
+        if (data.username) authUsername.value = data.username;
+        return data.authenticated;
+      } catch (error) {
+        authError.value = `认证状态读取失败：${error instanceof Error ? error.message : String(error)}`;
+        authStatus.value = { required: true, authenticated: false, mode: "token", localBypass: false, authConfigPath: "" };
+        return false;
+      } finally {
+        isAuthChecking.value = false;
+      }
+    }
+
+    async function submitLogin() {
+      if (isLoggingIn.value) return;
+      isLoggingIn.value = true;
+      authError.value = "";
+      try {
+        const response = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(authMode.value === "password"
+            ? { username: authUsername.value.trim(), password: authPassword.value }
+            : { token: authToken.value.trim() })
+        });
+        const data = (await response.json().catch(() => ({}))) as { error?: string };
+        if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
+        authToken.value = "";
+        authPassword.value = "";
+        const authenticated = await loadAuthStatus();
+        if (authenticated) {
+          await loadBootstrap();
+        }
+      } catch (error) {
+        authError.value = error instanceof Error ? error.message : String(error);
+      } finally {
+        isLoggingIn.value = false;
+      }
     }
 
     async function refreshHealth() {
@@ -1765,7 +1853,9 @@ export default defineComponent({
       if (!activeProjectId.value) return;
       const response = await fetch(`/api/config-summary?projectId=${encodeURIComponent(activeProjectId.value)}`);
       if (!response.ok) return;
-      configSummary.value = (await response.json()) as ConfigSummary;
+      const data = (await response.json()) as ConfigSummary;
+      configSummary.value = data;
+      directoryRestriction.value = data.directoryRestriction;
     }
 
     async function loadPromptFiles() {
@@ -2603,6 +2693,7 @@ export default defineComponent({
       if (!target.closest(".composer-popover-anchor")) {
         isModelDropdownOpen.value = false;
         isThinkingDropdownOpen.value = false;
+        isDirectoryRestrictionOpen.value = false;
         isToolPresetOpen.value = false;
       }
     }
@@ -3570,6 +3661,7 @@ export default defineComponent({
     function closeComposerPopovers() {
       isModelDropdownOpen.value = false;
       isThinkingDropdownOpen.value = false;
+      isDirectoryRestrictionOpen.value = false;
       isToolPresetOpen.value = false;
     }
 
@@ -3583,6 +3675,12 @@ export default defineComponent({
       const nextOpen = !isThinkingDropdownOpen.value;
       closeComposerPopovers();
       isThinkingDropdownOpen.value = nextOpen;
+    }
+
+    function toggleDirectoryRestrictionDropdown() {
+      const nextOpen = !isDirectoryRestrictionOpen.value;
+      closeComposerPopovers();
+      isDirectoryRestrictionOpen.value = nextOpen;
     }
 
     function toggleToolPresetDropdown() {
@@ -3758,6 +3856,41 @@ export default defineComponent({
 
     function togglePreviewWrapLines() {
       previewWrapLines.value = !previewWrapLines.value;
+    }
+
+    async function applyDirectoryRestriction(mode: DirectoryRestrictionMode) {
+      if (mode === directoryRestriction.value) {
+        isDirectoryRestrictionOpen.value = false;
+        return;
+      }
+      if (isStreaming.value) {
+        notice.value = "生成中不能切换目录限制。";
+        isDirectoryRestrictionOpen.value = false;
+        return;
+      }
+      const previous = directoryRestriction.value;
+      directoryRestriction.value = mode;
+      isDirectoryRestrictionOpen.value = false;
+      isSavingDirectoryRestriction.value = true;
+      try {
+        const response = await fetch("/api/project-runtime-settings", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectId: activeProjectId.value, directoryRestriction: mode })
+        });
+        const data = (await response.json().catch(() => ({}))) as { directoryRestriction?: DirectoryRestrictionMode; error?: string };
+        if (!response.ok || data.error || !data.directoryRestriction) throw new Error(data.error ?? `HTTP ${response.status}`);
+        directoryRestriction.value = data.directoryRestriction;
+        if (configSummary.value) {
+          configSummary.value = { ...configSummary.value, directoryRestriction: data.directoryRestriction };
+        }
+        notice.value = `目录限制已切换为：${directoryRestrictionLabel.value}。`;
+      } catch (error) {
+        directoryRestriction.value = previous;
+        notice.value = `目录限制设置失败：${error instanceof Error ? error.message : String(error)}`;
+      } finally {
+        isSavingDirectoryRestriction.value = false;
+      }
     }
 
     async function applyToolPreset(presetId: ToolPresetId) {
@@ -4501,7 +4634,7 @@ export default defineComponent({
     }
 
     void nextTick(resizeDraftInput);
-    void loadBootstrap();
+    void initializeApp();
     onBeforeUnmount(() => {
       eventSource.value?.close();
       if (refreshTimer.value !== null) {
@@ -4525,6 +4658,17 @@ export default defineComponent({
 
     return {
       activeDialog,
+      authStatus,
+      authRequired,
+      authAuthenticated,
+      authMode,
+      authModeLabel,
+      isAuthChecking,
+      isLoggingIn,
+      authToken,
+      authUsername,
+      authPassword,
+      authError,
       agentPhase,
       abortCompaction,
       apiKeyInput,
@@ -4720,6 +4864,11 @@ export default defineComponent({
       thinkingLabel,
       thinkingLevels,
       thinkingLevelDescriptions,
+      directoryRestriction,
+      directoryRestrictionOptions,
+      directoryRestrictionLabel,
+      isDirectoryRestrictionOpen,
+      isSavingDirectoryRestriction,
       testingModelKey,
       tools,
       toolPresetOptions,
@@ -4780,6 +4929,7 @@ export default defineComponent({
       openDialog,
       toggleModelDropdown,
       toggleThinkingDropdown,
+      toggleDirectoryRestrictionDropdown,
       toggleToolPresetDropdown,
       cloneSession,
       copyMessage,
@@ -4824,6 +4974,7 @@ export default defineComponent({
       updateExtensionConfigField,
       toggleSecretField,
       pluginConfigFieldTextValue,
+      applyDirectoryRestriction,
       applyToolPreset,
       refreshAll,
       refreshSettingsData,
@@ -4845,6 +4996,7 @@ export default defineComponent({
       startRenameProject,
       startRenameSession,
       stopGeneration,
+      submitLogin,
       submitPrompt,
       streamSpeedClass,
       streamingTokenStats,

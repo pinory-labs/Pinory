@@ -9,10 +9,13 @@ export default defineConfig({
     __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: false
   },
   server: {
-    host: "127.0.0.1",
+    host: process.env.PIAGENTUI_WEB_HOST ?? "0.0.0.0",
     port: 30142,
     proxy: {
-      "/api": "http://127.0.0.1:30143"
+      "/api": {
+        target: "http://127.0.0.1:30143",
+        xfwd: true
+      }
     }
   }
 });

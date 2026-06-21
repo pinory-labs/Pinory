@@ -1,6 +1,39 @@
 <template>
     <div class="app-shell" :class="{ dark: isDarkMode }" @pointerdown.capture="handlePointerDown">
-      <main class="workspace" :class="{ 'sidebar-hidden': !isSidebarVisible, 'right-panel-hidden': !isRightPanelVisible }" :style="workspaceStyle">
+      <section v-if="isAuthChecking" class="auth-screen">
+        <div class="auth-card">
+          <strong>PiAgentUI</strong>
+          <span>正在检查登录状态...</span>
+        </div>
+      </section>
+      <section v-else-if="authRequired && !authAuthenticated" class="auth-screen">
+        <form class="auth-card" @submit.prevent="void submitLogin()">
+          <div class="auth-head">
+            <strong>PiAgentUI</strong>
+            <span>{{ authModeLabel }}</span>
+          </div>
+          <template v-if="authMode === 'password'">
+            <label>
+              账号
+              <input v-model="authUsername" autocomplete="username" type="text" />
+            </label>
+            <label>
+              密码
+              <input v-model="authPassword" autocomplete="current-password" type="password" />
+            </label>
+          </template>
+          <template v-else>
+            <label>
+              Token
+              <input v-model="authToken" autocomplete="current-password" type="password" />
+            </label>
+          </template>
+          <p v-if="authStatus?.authConfigPath">配置文件：{{ authStatus.authConfigPath }}</p>
+          <p v-if="authError" class="auth-error">{{ authError }}</p>
+          <button class="primary" type="submit" :disabled="isLoggingIn">{{ isLoggingIn ? '登录中' : '登录' }}</button>
+        </form>
+      </section>
+      <main v-else class="workspace" :class="{ 'sidebar-hidden': !isSidebarVisible, 'right-panel-hidden': !isRightPanelVisible }" :style="workspaceStyle">
         <aside v-if="isSidebarVisible" class="sidebar">
           <div class="sidebar-top">
             <button class="brand-button" type="button" @click="openDialog('settings')">
@@ -722,8 +755,6 @@
                     <div v-if="models.length === 0" class="composer-menu-empty">未配置模型</div>
                   </div>
                 </div>
-              </div>
-              <div class="composer-right">
                 <div class="composer-popover-anchor">
                   <button class="composer-tool-button" type="button" title="切换思考等级" @click="toggleThinkingDropdown">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -744,6 +775,36 @@
                     >
                       <span>{{ level.label }}</span>
                       <em>{{ level.description }}</em>
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div class="composer-right">
+                <div class="composer-popover-anchor">
+                  <button
+                    class="composer-tool-button"
+                    type="button"
+                    title="目录限制"
+                    :disabled="isSavingDirectoryRestriction || isStreaming"
+                    @click="toggleDirectoryRestrictionDropdown"
+                  >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M3 6h5l2 2h11v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+                      <path d="M3 6v12"></path>
+                    </svg>
+                    <span>{{ directoryRestrictionLabel }}</span>
+                  </button>
+                  <div v-if="isDirectoryRestrictionOpen" class="composer-popover tool-preset-popover">
+                    <button
+                      v-for="option in directoryRestrictionOptions"
+                      :key="option.id"
+                      class="tool-preset-option"
+                      :class="{ active: directoryRestriction === option.id }"
+                      type="button"
+                      @click="void applyDirectoryRestriction(option.id)"
+                    >
+                      <span>{{ option.label }}</span>
+                      <em>{{ option.description }}</em>
                     </button>
                   </div>
                 </div>

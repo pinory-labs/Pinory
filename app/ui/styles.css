@@ -78,6 +78,99 @@ button {
   background: #0f141d;
 }
 
+.auth-screen {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: #eef2f7;
+}
+
+.auth-card {
+  width: min(360px, 100%);
+  display: grid;
+  gap: 14px;
+  padding: 22px;
+  color: #1f2937;
+  background: #ffffff;
+  border: 1px solid #dfe5ee;
+  border-radius: 8px;
+  box-shadow: 0 18px 50px rgba(15, 23, 42, 0.12);
+}
+
+.auth-head {
+  display: grid;
+  gap: 3px;
+}
+
+.auth-card strong {
+  font-size: 18px;
+}
+
+.auth-card span,
+.auth-card p {
+  margin: 0;
+  color: #667085;
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-all;
+}
+
+.auth-card label {
+  display: grid;
+  gap: 6px;
+  color: #475467;
+  font-size: 12px;
+}
+
+.auth-card input {
+  height: 34px;
+  padding: 0 10px;
+  color: #1f2937;
+  background: #f8fafc;
+  border: 1px solid #d0d7e2;
+  border-radius: 6px;
+  outline: 0;
+}
+
+.auth-card input:focus {
+  border-color: #4f7cff;
+  box-shadow: 0 0 0 3px rgba(79, 124, 255, 0.14);
+}
+
+.auth-card button {
+  height: 34px;
+  color: #ffffff;
+  background: #2563eb;
+  border-radius: 6px;
+  font-weight: 600;
+}
+
+.auth-card button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.auth-error {
+  color: #b91c1c !important;
+}
+
+.app-shell.dark .auth-screen {
+  background: #0f141d;
+}
+
+.app-shell.dark .auth-card {
+  color: #e5edf7;
+  background: #17212b;
+  border-color: #293746;
+}
+
+.app-shell.dark .auth-card input {
+  color: #e5edf7;
+  background: #101820;
+  border-color: #334155;
+}
+
 .app-shell.dark .sidebar,
 .app-shell.dark .chat-panel,
 .app-shell.dark .right-panel,
