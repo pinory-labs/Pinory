@@ -1,11 +1,13 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 export type JsonRecord = Record<string, unknown>;
 
 export type FeishuConfig = {
   autoStart: boolean;
   baseUrl: string;
+  accountsUrl: string;
   appId: string;
   appSecret: string;
   verificationToken: string;
@@ -16,6 +18,7 @@ export type FeishuConfig = {
   replyPrefix: string;
   workerTimeoutMs: number;
   sessionPrefix: string;
+  transport: "websocket" | "webhook";
 };
 
 export type FeishuMessageEvent = {
@@ -46,12 +49,56 @@ type FeishuApiResponse = {
   msg?: string;
 };
 
+export type FeishuScanSession = {
+  sessionKey: string;
+  deviceCode: string;
+  qrUrl: string;
+  userCode: string;
+  intervalSeconds: number;
+  expiresAt: number;
+  startedAt: number;
+  accountsUrl: string;
+};
+
+export type FeishuScanResult =
+  | { status: "pending"; message: string; session: FeishuScanSession }
+  | { status: "success"; message: string; appId: string; appSecret: string; openId?: string; domain?: "feishu" | "lark" }
+  | { status: "error"; message: string };
+
+type AppRegistrationInitResponse = {
+  supported_auth_methods?: string[];
+};
+
+type AppRegistrationBeginResponse = {
+  device_code?: string;
+  verification_uri_complete?: string;
+  user_code?: string;
+  interval?: number;
+  expire_in?: number;
+};
+
+type AppRegistrationPollResponse = {
+  client_id?: string;
+  client_secret?: string;
+  user_info?: {
+    open_id?: string;
+    tenant_brand?: "feishu" | "lark";
+  };
+  error?: string;
+  error_description?: string;
+};
+
 const defaultBaseUrl = "https://open.feishu.cn";
+const defaultAccountsUrl = "https://accounts.feishu.cn";
+const larkBaseUrl = "https://open.larksuite.com";
+const larkAccountsUrl = "https://accounts.larksuite.com";
+const registrationPath = "/oauth/v1/app/registration";
 
 export function normalizeFeishuConfig(raw: JsonRecord, defaults: FeishuConfig): FeishuConfig {
   return {
     autoStart: raw.autoStart === true,
     baseUrl: nonEmptyString(raw.baseUrl) ?? defaults.baseUrl,
+    accountsUrl: nonEmptyString(raw.accountsUrl) ?? defaults.accountsUrl,
     appId: nonEmptyString(raw.appId) ?? defaults.appId,
     appSecret: nonEmptyString(raw.appSecret) ?? defaults.appSecret,
     verificationToken: nonEmptyString(raw.verificationToken) ?? defaults.verificationToken,
@@ -61,7 +108,8 @@ export function normalizeFeishuConfig(raw: JsonRecord, defaults: FeishuConfig): 
     groupPolicy: normalizeGroupPolicy(raw.groupPolicy, defaults.groupPolicy),
     replyPrefix: typeof raw.replyPrefix === "string" ? raw.replyPrefix : defaults.replyPrefix,
     workerTimeoutMs: clampInt(raw.workerTimeoutMs, 30_000, 1_800_000, defaults.workerTimeoutMs),
-    sessionPrefix: nonEmptyString(raw.sessionPrefix) ?? defaults.sessionPrefix
+    sessionPrefix: nonEmptyString(raw.sessionPrefix) ?? defaults.sessionPrefix,
+    transport: raw.transport === "webhook" ? "webhook" : "websocket"
   };
 }
 
@@ -70,7 +118,91 @@ export function feishuCallbackUrl(config: FeishuConfig): string {
 }
 
 export function hasFeishuCredentials(config: FeishuConfig): boolean {
+  return Boolean(config.appId && config.appSecret);
+}
+
+export function hasFeishuWebhookCredentials(config: FeishuConfig): boolean {
   return Boolean(config.appId && config.appSecret && config.verificationToken);
+}
+
+export async function startFeishuScan(dataDir: string, config: FeishuConfig): Promise<FeishuScanSession> {
+  mkdirSync(join(dataDir, "scan-sessions"), { recursive: true });
+  const init = await registrationPost<AppRegistrationInitResponse>(config.accountsUrl, { action: "init" });
+  if (!init.supported_auth_methods?.includes("client_secret")) {
+    throw new Error("当前飞书环境不支持扫码创建应用");
+  }
+  const begin = await registrationPost<AppRegistrationBeginResponse>(config.accountsUrl, {
+    action: "begin",
+    archetype: "PersonalAgent",
+    auth_method: "client_secret",
+    request_user_info: "open_id"
+  });
+  if (!begin.device_code || !begin.verification_uri_complete) {
+    throw new Error("飞书没有返回可扫码的应用注册二维码");
+  }
+  const qrUrl = new URL(begin.verification_uri_complete);
+  qrUrl.searchParams.set("from", "piagentui_onboard");
+  qrUrl.searchParams.set("tp", "ob_cli_app");
+  const intervalSeconds = clampInt(begin.interval, 1, 30, 5);
+  const expireSeconds = clampInt(begin.expire_in, 60, 3600, 600);
+  const session: FeishuScanSession = {
+    sessionKey: cryptoRandomId(),
+    deviceCode: begin.device_code,
+    qrUrl: qrUrl.toString(),
+    userCode: begin.user_code ?? "",
+    intervalSeconds,
+    expiresAt: Date.now() + expireSeconds * 1000,
+    startedAt: Date.now(),
+    accountsUrl: config.accountsUrl
+  };
+  writeJsonFile(scanSessionPath(dataDir, session.sessionKey), session);
+  return session;
+}
+
+export async function waitFeishuScan(dataDir: string, sessionKey: string): Promise<FeishuScanResult> {
+  const session = readJsonFile<FeishuScanSession>(scanSessionPath(dataDir, sessionKey));
+  if (!session) return { status: "error", message: "飞书扫码会话不存在，请重新生成二维码" };
+  if (Date.now() > session.expiresAt) {
+    return { status: "error", message: "飞书二维码已过期，请重新扫码" };
+  }
+  let response = await registrationPost<AppRegistrationPollResponse>(session.accountsUrl, {
+    action: "poll",
+    device_code: session.deviceCode,
+    tp: "ob_cli_app"
+  });
+  if (response.user_info?.tenant_brand === "lark" && session.accountsUrl !== larkAccountsUrl) {
+    session.accountsUrl = larkAccountsUrl;
+    writeJsonFile(scanSessionPath(dataDir, session.sessionKey), session);
+    response = await registrationPost<AppRegistrationPollResponse>(session.accountsUrl, {
+      action: "poll",
+      device_code: session.deviceCode,
+      tp: "ob_cli_app"
+    });
+  }
+  if (response.client_id && response.client_secret) {
+    return {
+      status: "success",
+      message: "飞书扫码绑定完成，已写入当前项目配置",
+      appId: response.client_id,
+      appSecret: response.client_secret,
+      openId: response.user_info?.open_id,
+      domain: response.user_info?.tenant_brand
+    };
+  }
+  if (!response.error || response.error === "authorization_pending") {
+    return { status: "pending", message: "请在手机飞书里确认授权", session };
+  }
+  if (response.error === "slow_down") {
+    session.intervalSeconds += 5;
+    writeJsonFile(scanSessionPath(dataDir, session.sessionKey), session);
+    return { status: "pending", message: "飞书要求降低轮询频率，继续等待确认", session };
+  }
+  if (response.error === "access_denied") return { status: "error", message: "飞书扫码授权已拒绝" };
+  if (response.error === "expired_token") return { status: "error", message: "飞书二维码已过期，请重新扫码" };
+  return {
+    status: "error",
+    message: `${response.error}: ${response.error_description ?? "unknown"}`
+  };
 }
 
 export function isFeishuUrlVerification(payload: JsonRecord): boolean {
@@ -147,6 +279,14 @@ export async function testFeishuAppAccessToken(dataDir: string, config: FeishuCo
   await getAppAccessToken(dataDir, config, true);
 }
 
+export function feishuBaseUrlForDomain(domain: "feishu" | "lark" | undefined): string {
+  return domain === "lark" ? larkBaseUrl : defaultBaseUrl;
+}
+
+export function feishuAccountsUrlForDomain(domain: "feishu" | "lark" | undefined): string {
+  return domain === "lark" ? larkAccountsUrl : defaultAccountsUrl;
+}
+
 export function unsupportedFeishuMessageText(messageType: string): string {
   const label = messageType || "unknown";
   return `当前飞书通道暂时只支持文字消息，收到的消息类型是 ${label}。`;
@@ -154,7 +294,7 @@ export function unsupportedFeishuMessageText(messageType: string): string {
 
 async function getAppAccessToken(dataDir: string, config: FeishuConfig, forceRefresh = false): Promise<string> {
   if (!hasFeishuCredentials(config)) {
-    throw new Error("飞书 App ID、App Secret 和 Verification Token 都需要先配置");
+    throw new Error("飞书 App ID 和 App Secret 需要先配置");
   }
   const cachePath = join(dataDir, "app-access-token.json");
   const cached = forceRefresh ? null : readJsonFile<TokenCache>(cachePath);
@@ -181,6 +321,21 @@ async function getAppAccessToken(dataDir: string, config: FeishuConfig, forceRef
   mkdirSync(dataDir, { recursive: true });
   writeFileSync(cachePath, `${JSON.stringify({ token: response.app_access_token, expiresAt }, null, 2)}\n`, "utf8");
   return response.app_access_token;
+}
+
+async function registrationPost<T>(accountsUrl: string, body: Record<string, string>): Promise<T> {
+  const response = await fetchWithTimeout(new URL(registrationPath, ensureTrailingSlash(accountsUrl || defaultAccountsUrl)), {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams(body).toString(),
+    timeoutMs: 10_000
+  });
+  const text = await response.text();
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Error(`飞书扫码接口返回异常：${text.slice(0, 500) || response.status}`);
+  }
 }
 
 async function apiPost<T>(params: {
@@ -278,6 +433,19 @@ function readJsonFile<T>(filePath: string): T | null {
   } catch {
     return null;
   }
+}
+
+function writeJsonFile(filePath: string, value: unknown): void {
+  mkdirSync(dirname(filePath), { recursive: true });
+  writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+}
+
+function scanSessionPath(dataDir: string, sessionKey: string): string {
+  return join(dataDir, "scan-sessions", `${sessionKey.replace(/[^a-zA-Z0-9_.-]+/g, "-")}.json`);
+}
+
+function cryptoRandomId(): string {
+  return randomUUID();
 }
 
 function isRecord(value: unknown): value is JsonRecord {

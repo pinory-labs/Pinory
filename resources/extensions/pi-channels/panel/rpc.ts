@@ -1,11 +1,15 @@
 import QRCode from "qrcode-svg";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  feishuAccountsUrlForDomain,
+  feishuBaseUrlForDomain,
   feishuCallbackUrl,
   hasFeishuCredentials,
   normalizeFeishuConfig,
+  startFeishuScan,
   testFeishuAppAccessToken,
+  waitFeishuScan,
   type FeishuConfig,
   type JsonRecord
 } from "../lib/feishu-api.ts";
@@ -31,6 +35,7 @@ type PanelResult = {
   bound?: boolean;
   configured?: boolean;
   callbackUrl?: string;
+  transport?: FeishuConfig["transport"];
   account?: {
     accountId: string;
     userId: string;
@@ -114,15 +119,76 @@ async function handlePanelRequest(request: PanelRequest): Promise<PanelResult> {
   if (request.method === "feishu-status") {
     return feishuStatusResult(request);
   }
+  if (request.method === "feishu-scan-start") {
+    const config = loadFeishuConfig(request);
+    const session = await startFeishuScan(feishuDataDir, config);
+    return {
+      status: "pending",
+      channel: "feishu",
+      message: session.userCode ? `请用手机飞书扫码确认，验证码 ${session.userCode}` : "请用手机飞书扫码确认",
+      configured: false,
+      callbackUrl: feishuCallbackUrl(config),
+      transport: "websocket",
+      qrCodeUrl: qrDataUrl(session.qrUrl),
+      poll: {
+        method: "feishu-scan-wait",
+        intervalMs: session.intervalSeconds * 1000,
+        payload: { sessionKey: session.sessionKey }
+      }
+    };
+  }
+  if (request.method === "feishu-scan-wait") {
+    const sessionKey = readRequiredString(request.payload?.sessionKey, "sessionKey");
+    const scan = await waitFeishuScan(feishuDataDir, sessionKey);
+    if (scan.status === "pending") {
+      return {
+        status: "pending",
+        channel: "feishu",
+        message: scan.message,
+        configured: false,
+        transport: "websocket",
+        qrCodeUrl: scan.session ? qrDataUrl(scan.session.qrUrl) : undefined,
+        poll: {
+          method: "feishu-scan-wait",
+          intervalMs: Math.max(1000, scan.session.intervalSeconds * 1000),
+          payload: { sessionKey }
+        }
+      };
+    }
+    if (scan.status === "success") {
+      saveProjectFeishuBinding(request, {
+        appId: scan.appId,
+        appSecret: scan.appSecret,
+        domain: scan.domain
+      });
+      const config = loadFeishuConfig(request);
+      return {
+        status: "success",
+        channel: "feishu",
+        message: "飞书扫码绑定完成。保存并重载后开始监听。",
+        configured: true,
+        callbackUrl: feishuCallbackUrl(config),
+        transport: config.transport
+      };
+    }
+    return {
+      status: "error",
+      channel: "feishu",
+      message: scan.message,
+      configured: false,
+      transport: "websocket"
+    };
+  }
   if (request.method === "feishu-test-token") {
     const config = loadFeishuConfig(request);
     if (!hasFeishuCredentials(config)) {
       return {
         status: "error",
         channel: "feishu",
-        message: "请先在插件配置里填写飞书 App ID、App Secret 和 Verification Token",
+        message: "请先扫码绑定，或在插件配置里填写飞书 App ID 和 App Secret",
         configured: false,
-        callbackUrl: feishuCallbackUrl(config)
+        callbackUrl: feishuCallbackUrl(config),
+        transport: config.transport
       };
     }
     await testFeishuAppAccessToken(feishuDataDir, config);
@@ -131,7 +197,8 @@ async function handlePanelRequest(request: PanelRequest): Promise<PanelResult> {
       channel: "feishu",
       message: "飞书 App 凭据可用",
       configured: true,
-      callbackUrl: feishuCallbackUrl(config)
+      callbackUrl: feishuCallbackUrl(config),
+      transport: config.transport
     };
   }
   return { status: "error", message: `未知配置面板方法：${request.method ?? ""}` };
@@ -167,10 +234,13 @@ function feishuStatusResult(request: PanelRequest): PanelResult {
     status: configured ? "success" : "idle",
     channel: "feishu",
     message: configured
-      ? `飞书回调地址：${feishuCallbackUrl(config)}`
-      : "请先在插件配置里填写飞书 App ID、App Secret 和 Verification Token",
+      ? config.transport === "webhook"
+        ? `飞书 Webhook：${feishuCallbackUrl(config)}`
+        : "当前项目已绑定飞书，默认使用 WebSocket 监听。"
+      : "当前项目未绑定飞书，可直接扫码绑定。",
     configured,
-    callbackUrl: feishuCallbackUrl(config)
+    callbackUrl: feishuCallbackUrl(config),
+    transport: config.transport
   };
 }
 
@@ -178,6 +248,7 @@ function loadFeishuConfig(request: PanelRequest): FeishuConfig {
   const defaults: FeishuConfig = {
     autoStart: false,
     baseUrl: "https://open.feishu.cn",
+    accountsUrl: "https://accounts.feishu.cn",
     appId: "",
     appSecret: "",
     verificationToken: "",
@@ -187,7 +258,8 @@ function loadFeishuConfig(request: PanelRequest): FeishuConfig {
     groupPolicy: "ignore",
     replyPrefix: "",
     workerTimeoutMs: 300_000,
-    sessionPrefix: "feishu"
+    sessionPrefix: "feishu",
+    transport: "websocket"
   };
   const agentDir = readRequiredString(request.agentDir, "agentDir");
   const projectDir = readRequiredString(request.projectDir, "projectDir");
@@ -196,6 +268,36 @@ function loadFeishuConfig(request: PanelRequest): FeishuConfig {
     ...channelConfig(readSettings(join(agentDir, "settings.json")), feishuChannelId),
     ...channelConfig(readSettings(join(projectDir, ".pi", "settings.json")), feishuChannelId)
   }, defaults);
+}
+
+function saveProjectFeishuBinding(request: PanelRequest, binding: {
+  appId: string;
+  appSecret: string;
+  domain?: "feishu" | "lark";
+}): void {
+  const projectDir = readRequiredString(request.projectDir, "projectDir");
+  const settingsPath = join(projectDir, ".pi", "settings.json");
+  const settings = readSettings(settingsPath);
+  const plugins = isRecord(settings.plugins) ? settings.plugins : {};
+  const entries = isRecord(plugins.entries) ? plugins.entries : {};
+  const entry = isRecord(entries[pluginId]) ? entries[pluginId] : {};
+  const config = isRecord(entry.config) ? entry.config : {};
+  const oldFeishu = isRecord(config[feishuChannelId]) ? config[feishuChannelId] : {};
+  config[feishuChannelId] = {
+    ...oldFeishu,
+    autoStart: true,
+    transport: "websocket",
+    baseUrl: feishuBaseUrlForDomain(binding.domain),
+    accountsUrl: feishuAccountsUrlForDomain(binding.domain),
+    appId: binding.appId,
+    appSecret: binding.appSecret
+  };
+  entry.config = config;
+  entries[pluginId] = entry;
+  plugins.entries = entries;
+  settings.plugins = plugins;
+  mkdirSync(join(projectDir, ".pi"), { recursive: true });
+  writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
 }
 
 function channelConfig(settings: JsonRecord, channelId: string): JsonRecord {

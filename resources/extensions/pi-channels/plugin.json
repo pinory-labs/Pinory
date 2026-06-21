@@ -32,10 +32,18 @@
     },
     "feishu.autoStart": {
       "label": "飞书自动监听",
-      "help": "插件启用且飞书配置完整后，打开项目会话时启动飞书事件回调监听。"
+      "help": "插件启用且当前项目已绑定后，打开项目会话时自动监听飞书消息。"
+    },
+    "feishu.transport": {
+      "label": "飞书接入方式",
+      "help": "默认使用扫码绑定后的 WebSocket。Webhook 只作为高级备用方式。"
     },
     "feishu.baseUrl": {
       "label": "飞书 API 地址",
+      "advanced": true
+    },
+    "feishu.accountsUrl": {
+      "label": "飞书扫码地址",
       "advanced": true
     },
     "feishu.appId": {
@@ -47,17 +55,20 @@
     },
     "feishu.verificationToken": {
       "label": "飞书 Verification Token",
-      "sensitive": true
+      "sensitive": true,
+      "advanced": true
     },
     "feishu.callbackHost": {
       "label": "飞书监听地址",
       "advanced": true
     },
     "feishu.callbackPort": {
-      "label": "飞书监听端口"
+      "label": "飞书监听端口",
+      "advanced": true
     },
     "feishu.callbackPath": {
-      "label": "飞书回调路径"
+      "label": "飞书回调路径",
+      "advanced": true
     },
     "feishu.groupPolicy": {
       "label": "飞书群聊策略",
@@ -95,7 +106,9 @@
         "additionalProperties": false,
         "properties": {
           "autoStart": { "type": "boolean", "default": false },
+          "transport": { "type": "string", "default": "websocket", "enum": ["websocket", "webhook"] },
           "baseUrl": { "type": "string", "default": "https://open.feishu.cn" },
+          "accountsUrl": { "type": "string", "default": "https://accounts.feishu.cn" },
           "appId": { "type": "string", "default": "" },
           "appSecret": { "type": "string", "default": "" },
           "verificationToken": { "type": "string", "default": "" },

@@ -13,6 +13,7 @@
   "dependencies": {
     "@earendil-works/pi-ai": "0.79.1",
     "@earendil-works/pi-coding-agent": "0.79.1",
+    "@larksuiteoapi/node-sdk": "1.66.0",
     "@modelcontextprotocol/sdk": "1.25.2",
     "@types/node": "24.12.4",
     "@vitejs/plugin-vue": "6.0.1",

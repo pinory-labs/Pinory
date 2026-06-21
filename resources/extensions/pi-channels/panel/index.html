@@ -267,10 +267,12 @@
       </section>
       <code id="feishuCallback">-</code>
       <section class="actions">
-        <button id="feishuTest" type="button" class="primary">测试凭据</button>
+        <button id="feishuStart" type="button" class="primary">扫码绑定</button>
+        <button id="feishuTest" type="button">测试凭据</button>
         <button id="feishuRefresh" type="button">刷新状态</button>
       </section>
       <section id="feishuResult" class="result" hidden>
+        <img id="feishuQr" alt="飞书扫码绑定二维码" hidden>
         <span class="result-text">
           <strong id="feishuResultTitle">飞书通道</strong>
           <span id="feishuMessage" class="muted"></span>
@@ -302,8 +304,10 @@
     const feishuBadge = document.getElementById("feishuBadge");
     const feishuCallback = document.getElementById("feishuCallback");
     const feishuResult = document.getElementById("feishuResult");
+    const feishuQr = document.getElementById("feishuQr");
     const feishuResultTitle = document.getElementById("feishuResultTitle");
     const feishuMessage = document.getElementById("feishuMessage");
+    const feishuStartButton = document.getElementById("feishuStart");
     const feishuTestButton = document.getElementById("feishuTest");
     const feishuRefreshButton = document.getElementById("feishuRefresh");
     let pollTimer = 0;
@@ -321,6 +325,9 @@
     });
     feishuRefreshButton.addEventListener("click", () => {
       void refreshFeishuStatus();
+    });
+    feishuStartButton.addEventListener("click", () => {
+      void startFeishuScan();
     });
     feishuTestButton.addEventListener("click", () => {
       void testFeishuToken();
@@ -399,9 +406,33 @@
     }
 
     async function refreshFeishuStatus() {
+      stopPolling();
       setFeishuBusy(true);
       try {
         renderFeishu(await rpc("feishu-status"));
+      } catch (error) {
+        renderFeishuError(error);
+      } finally {
+        setFeishuBusy(false);
+      }
+    }
+
+    async function startFeishuScan() {
+      stopPolling();
+      setFeishuBusy(true);
+      try {
+        renderFeishu(await rpc("feishu-scan-start"));
+      } catch (error) {
+        renderFeishuError(error);
+      } finally {
+        setFeishuBusy(false);
+      }
+    }
+
+    async function waitFeishuScan(poll) {
+      setFeishuBusy(true);
+      try {
+        renderFeishu(await rpc(poll.method, poll.payload || {}));
       } catch (error) {
         renderFeishuError(error);
       } finally {
@@ -444,12 +475,23 @@
       const configured = data.configured === true;
       feishuBadge.textContent = configured ? "已配置" : "未配置";
       feishuBadge.classList.toggle("bound", configured);
-      feishuCallback.textContent = data.callbackUrl || "-";
-      feishuSummary.textContent = configured ? "保存并重载后开始监听飞书事件" : "填写飞书配置后保存并重载";
+      feishuCallback.textContent = data.transport === "webhook" ? data.callbackUrl || "-" : "WebSocket 监听";
+      feishuSummary.textContent = data.status === "pending"
+        ? "等待手机飞书确认"
+        : configured
+          ? "保存并重载后开始监听飞书消息"
+          : "当前项目未绑定飞书";
       feishuResult.hidden = false;
-      feishuResultTitle.textContent = configured ? "飞书通道" : "等待配置";
+      feishuQr.hidden = !data.qrCodeUrl;
+      if (data.qrCodeUrl) feishuQr.src = data.qrCodeUrl;
+      feishuResultTitle.textContent = data.status === "pending" ? "等待扫码确认" : configured ? "飞书通道" : "等待绑定";
       feishuMessage.textContent = data.message || "";
       feishuMessage.classList.toggle("error", data.status === "error");
+      if (data.poll && data.status === "pending") {
+        pollTimer = window.setTimeout(() => {
+          void waitFeishuScan(data.poll);
+        }, Math.max(1000, Number(data.poll.intervalMs || 2000)));
+      }
     }
 
     function renderWechatError(error) {
@@ -465,6 +507,7 @@
 
     function renderFeishuError(error) {
       feishuResult.hidden = false;
+      feishuQr.hidden = true;
       feishuBadge.textContent = "异常";
       feishuBadge.classList.remove("bound");
       feishuSummary.textContent = "配置面板执行失败";
@@ -480,6 +523,7 @@
     }
 
     function setFeishuBusy(busy) {
+      feishuStartButton.disabled = busy;
       feishuTestButton.disabled = busy;
       feishuRefreshButton.disabled = busy;
     }

@@ -14,6 +14,7 @@ import {
 import {
   feishuCallbackUrl,
   hasFeishuCredentials,
+  hasFeishuWebhookCredentials,
   isFeishuUrlVerification,
   normalizeFeishuConfig,
   parseFeishuMessageEvent,
@@ -24,6 +25,7 @@ import {
   type FeishuConfig,
   type FeishuMessageEvent
 } from "./lib/feishu-api.ts";
+import { createFeishuWsMonitor, type FeishuWsMonitor } from "./lib/feishu-ws.ts";
 import {
   extractText,
   getUpdates,
@@ -59,8 +61,10 @@ type WechatMonitorState = {
   signature: string;
 };
 
-type FeishuServerState = {
-  server: Server;
+type FeishuMonitorState = {
+  controller?: AbortController;
+  server?: Server;
+  ws?: FeishuWsMonitor;
   running: boolean;
   refCount: number;
   signature: string;
@@ -82,6 +86,7 @@ const defaultWechatConfig: WechatConfig = {
 const defaultFeishuConfig: FeishuConfig = {
   autoStart: false,
   baseUrl: "https://open.feishu.cn",
+  accountsUrl: "https://accounts.feishu.cn",
   appId: "",
   appSecret: "",
   verificationToken: "",
@@ -91,11 +96,12 @@ const defaultFeishuConfig: FeishuConfig = {
   groupPolicy: "ignore",
   replyPrefix: "",
   workerTimeoutMs: 300_000,
-  sessionPrefix: "feishu"
+  sessionPrefix: "feishu",
+  transport: "websocket"
 };
 
 const wechatMonitors = new Map<string, WechatMonitorState>();
-const feishuServers = new Map<string, FeishuServerState>();
+const feishuMonitors = new Map<string, FeishuMonitorState>();
 
 export default function (pi: ExtensionAPI) {
   pi.on("session_start", async (_event, ctx) => {
@@ -116,7 +122,7 @@ export default function (pi: ExtensionAPI) {
     if (process.env[workerEnv]) return;
     const cwd = ctx.cwd ?? process.cwd();
     void stopWechatMonitor(cwd);
-    void stopFeishuServer(cwd);
+    void stopFeishuMonitor(cwd);
   });
 }
 
@@ -318,11 +324,19 @@ async function startFeishuChannel(ctx: ExtensionContext, cwd: string, config: Fe
   if (!config.autoStart) return "飞书：未启动";
   if (!hasFeishuCredentials(config)) return "飞书：未配置";
   try {
-    const startedServer = await startFeishuServer(ctx, cwd, config);
-    if (startedServer.started) {
-      ctx.ui?.setStatus(pluginId, `飞书：监听 ${feishuCallbackUrl(config)}`);
+    if (config.transport === "webhook") {
+      if (!hasFeishuWebhookCredentials(config)) return "飞书：Webhook 未配置";
+      const startedMonitor = await startFeishuWebhookMonitor(ctx, cwd, config);
+      if (startedMonitor.started) {
+        ctx.ui?.setStatus(pluginId, `飞书：Webhook ${feishuCallbackUrl(config)}`);
+      }
+      return `飞书：Webhook ${config.callbackHost}:${config.callbackPort}`;
     }
-    return `飞书：监听 ${config.callbackHost}:${config.callbackPort}`;
+    const startedMonitor = await startFeishuWsMonitor(ctx, cwd, config);
+    if (startedMonitor.started) {
+      ctx.ui?.setStatus(pluginId, "飞书：WebSocket 连接中");
+    }
+    return "飞书：WebSocket";
   } catch (error) {
     appendChannelRun(feishuDataDir(cwd), {
       status: "error",
@@ -334,21 +348,81 @@ async function startFeishuChannel(ctx: ExtensionContext, cwd: string, config: Fe
   }
 }
 
-async function startFeishuServer(
+async function startFeishuWsMonitor(
   ctx: ExtensionContext,
   cwd: string,
   config: FeishuConfig
-): Promise<{ server: FeishuServerState; started: boolean }> {
+): Promise<{ monitor: FeishuMonitorState; started: boolean }> {
   const key = projectKey(cwd);
-  const signature = feishuServerSignature(config);
-  const existing = feishuServers.get(key);
+  const signature = feishuMonitorSignature(config);
+  const existing = feishuMonitors.get(key);
+  if (existing?.running && existing.signature === signature) {
+    existing.refCount += 1;
+    ctx.ui?.setStatus(pluginId, "飞书：WebSocket 已启动");
+    return { monitor: existing, started: false };
+  }
+  if (existing) {
+    await stopFeishuMonitor(cwd, true);
+  }
+
+  const controller = new AbortController();
+  const ws = createFeishuWsMonitor({
+    config,
+    signal: controller.signal,
+    onStatus: (message) => ctx.ui?.setStatus(pluginId, message),
+    onError: (error) => {
+      appendChannelRun(feishuDataDir(cwd), {
+        status: "error",
+        channel: feishuChannelId,
+        reason: "websocket-failed",
+        message: error.message
+      });
+      ctx.ui?.setStatus(pluginId, `飞书：${error.message}`);
+    },
+    onMessage: async (event) => {
+      const dir = feishuDataDir(cwd);
+      const processedMessages = readProcessedMessageKeys(dir);
+      const messageKey = feishuMessageKey(event);
+      if (markMessageProcessed(dir, processedMessages, messageKey)) {
+        await handleFeishuInboundMessage(ctx, cwd, config, event, messageKey);
+      }
+    }
+  });
+  const monitor: FeishuMonitorState = {
+    controller,
+    ws,
+    running: true,
+    refCount: 1,
+    signature
+  };
+  feishuMonitors.set(key, monitor);
+  void ws.start().catch((error) => {
+    appendChannelRun(feishuDataDir(cwd), {
+      status: "error",
+      channel: feishuChannelId,
+      reason: "websocket-start-failed",
+      message: error instanceof Error ? error.message : String(error)
+    });
+    ctx.ui?.setStatus(pluginId, `飞书：${error instanceof Error ? error.message : String(error)}`);
+  });
+  return { monitor, started: true };
+}
+
+async function startFeishuWebhookMonitor(
+  ctx: ExtensionContext,
+  cwd: string,
+  config: FeishuConfig
+): Promise<{ monitor: FeishuMonitorState; started: boolean }> {
+  const key = projectKey(cwd);
+  const signature = feishuMonitorSignature(config);
+  const existing = feishuMonitors.get(key);
   if (existing?.running && existing.signature === signature) {
     existing.refCount += 1;
     ctx.ui?.setStatus(pluginId, `飞书：已监听 ${feishuCallbackUrl(config)}`);
-    return { server: existing, started: false };
+    return { monitor: existing, started: false };
   }
   if (existing) {
-    await stopFeishuServer(cwd, true);
+    await stopFeishuMonitor(cwd, true);
   }
 
   const server = createServer((request, response) => {
@@ -364,14 +438,14 @@ async function startFeishuServer(
   });
 
   await listen(server, config.callbackPort, config.callbackHost);
-  const state: FeishuServerState = {
+  const state: FeishuMonitorState = {
     server,
     running: true,
     refCount: 1,
     signature
   };
-  feishuServers.set(key, state);
-  return { server: state, started: true };
+  feishuMonitors.set(key, state);
+  return { monitor: state, started: true };
 }
 
 async function handleFeishuHttpRequest(
@@ -571,17 +645,19 @@ async function stopWechatMonitor(cwd: string, force = false): Promise<void> {
   wechatMonitors.delete(key);
 }
 
-async function stopFeishuServer(cwd: string, force = false): Promise<void> {
+async function stopFeishuMonitor(cwd: string, force = false): Promise<void> {
   const key = projectKey(cwd);
-  const state = feishuServers.get(key);
+  const state = feishuMonitors.get(key);
   if (!state) return;
   if (!force) {
     state.refCount -= 1;
     if (state.refCount > 0) return;
   }
   state.running = false;
-  feishuServers.delete(key);
-  await closeServer(state.server);
+  feishuMonitors.delete(key);
+  state.controller?.abort();
+  state.ws?.close();
+  if (state.server) await closeServer(state.server);
 }
 
 function wechatMonitorSignature(account: WechatAccount, config: WechatConfig): string {
@@ -597,10 +673,12 @@ function wechatMonitorSignature(account: WechatAccount, config: WechatConfig): s
   });
 }
 
-function feishuServerSignature(config: FeishuConfig): string {
+function feishuMonitorSignature(config: FeishuConfig): string {
   return JSON.stringify({
+    transport: config.transport,
     appId: config.appId,
     appSecret: config.appSecret.slice(-8),
+    baseUrl: config.baseUrl,
     verificationToken: config.verificationToken.slice(-8),
     callbackHost: config.callbackHost,
     callbackPort: config.callbackPort,
