@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import mammoth from "mammoth";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { AuthStorage, DefaultResourceLoader, ModelRegistry, buildSessionContext, parseFrontmatter, SessionManager, SettingsManager, VERSION, type SessionEntry, type Skill } from "@earendil-works/pi-coding-agent";
@@ -52,7 +52,7 @@ import { destroyAllRpcSessions, getRpcSession, startRpcSession } from "../core/r
 import { invalidateSessionPathCache, resolveSessionPath } from "../core/session-reader.ts";
 import { createPiTask, createPiTodo, deletePiTask, readPiTasksConfig, updatePiTask, writePiTasksConfig } from "../core/task-config.ts";
 import { createTaskDraft } from "../core/task-draft.ts";
-import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiFilePreview, UiMessage, UiMessagePage, UiPromptFile, UiResourceItem, UiSkillItem } from "../core/types.ts";
+import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiFilePreview, UiMessage, UiMessagePage, UiPluginActionManifest, UiPluginActionResult, UiPromptFile, UiResourceItem, UiSkillItem } from "../core/types.ts";
 
 const host = process.env.PIAGENTUI_HOST ?? "127.0.0.1";
 const port = Number.parseInt(process.env.PIAGENTUI_PORT ?? "30143", 10);
@@ -289,6 +289,23 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const mcpToolCache = await refreshProjectMcpToolCaches(project.path, changedExtensionPaths);
     await destroyAllRpcSessions();
     sendJson(response, 200, { resources: await listResources(project.path), mcpToolCache });
+    return;
+  }
+
+  if (pathname === "/api/extensions/action" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
+    if (!project) {
+      sendJson(response, 404, { error: "项目不存在" });
+      return;
+    }
+    const result = await runExtensionAction({
+      projectDir: project.path,
+      extensionPath: readString(body, "path"),
+      actionId: readString(body, "actionId"),
+      payload: readOptionalJsonObject(body, "payload") ?? {}
+    });
+    sendJson(response, 200, result as JsonValue);
     return;
   }
 
@@ -1429,6 +1446,118 @@ function assertExtensionScopeWritable(path: string, projectDir: string, targetSc
   }
 }
 
+async function runExtensionAction(options: {
+  projectDir: string;
+  extensionPath: string;
+  actionId: string;
+  payload: Record<string, JsonValue>;
+}): Promise<UiPluginActionResult> {
+  const resource = findDeclaredExtension(options.projectDir, options.extensionPath);
+  const rootPath = extensionRootPath(resource.path);
+  const manifest = readPluginManifest(resource.path);
+  const action = manifest.actions.find((item) => item.id === options.actionId);
+  if (!action) throw new Error(`插件未声明 action：${options.actionId}`);
+  const entryPath = resolve(rootPath, action.entry);
+  if (!isUnderDirectory(entryPath, rootPath) || !existsSync(entryPath)) {
+    throw new Error(`插件 action 入口无效：${action.entry}`);
+  }
+
+  const dataDir = join(options.projectDir, ".pi", "data", manifest.id || extensionPluginName(resource.path));
+  mkdirSync(dataDir, { recursive: true });
+  const output = await runPluginActionProcess(entryPath, {
+    actionId: action.id,
+    projectDir: options.projectDir,
+    pluginDir: rootPath,
+    dataDir,
+    agentDir,
+    payload: options.payload
+  }, action);
+  return parsePluginActionOutput(output);
+}
+
+function findDeclaredExtension(projectDir: string, extensionPath: string): { path: string } {
+  const normalized = normalizePathForCompare(extensionPath);
+  const match = discoverPluginResources({ cwd: projectDir, agentDir, includeDisabled: true })
+    .find((resource) => normalizePathForCompare(resource.path) === normalized);
+  if (!match) throw new Error("插件不在 PiAgentUI 管理目录内");
+  return match;
+}
+
+function extensionRootPath(extensionPath: string): string {
+  if (!existsSync(extensionPath)) return extensionPath;
+  return statSync(extensionPath).isDirectory() ? extensionPath : dirname(extensionPath);
+}
+
+function runPluginActionProcess(
+  entryPath: string,
+  input: Record<string, JsonValue>,
+  action: UiPluginActionManifest
+): Promise<string> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(process.execPath, ["--experimental-strip-types", entryPath], {
+      cwd: dirname(entryPath),
+      env: {
+        ...process.env,
+        HOME: appHomeDir,
+        USERPROFILE: appHomeDir,
+        PI_CODING_AGENT_DIR: agentDir,
+        PI_CODING_AGENT_SESSION_DIR: sessionDir,
+        PI_PACKAGE_DIR: piPackageDir,
+        PIAGENTUI_RESOURCES_DIR: resourcesDir,
+        PI_OFFLINE: process.env.PI_OFFLINE ?? "1",
+        PI_SKIP_VERSION_CHECK: process.env.PI_SKIP_VERSION_CHECK ?? "1",
+        FORCE_COLOR: "0"
+      },
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"]
+    });
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const timeoutMs = action.timeoutMs ?? 120_000;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill();
+      rejectPromise(new Error(`插件 action 超时：${action.id}`));
+    }, timeoutMs);
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+      if (stdout.length > 2 * 1024 * 1024) child.kill();
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("error", (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      rejectPromise(error);
+    });
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (code === 0) {
+        resolvePromise(stdout);
+        return;
+      }
+      rejectPromise(new Error((stderr || stdout).slice(-1000) || `插件 action 退出：${code}`));
+    });
+    child.stdin.end(`${JSON.stringify(input)}\n`, "utf8");
+  });
+}
+
+function parsePluginActionOutput(output: string): UiPluginActionResult {
+  const trimmed = output.trim();
+  if (!trimmed) return { status: "success" };
+  const parsed = JSON.parse(trimmed) as unknown;
+  const json = toJsonValue(parsed);
+  if (!isRecord(json)) throw new Error("插件 action 输出必须是 JSON 对象");
+  return json as UiPluginActionResult;
+}
+
 function readExtensionTargetScope(body: Record<string, unknown>): "global" | "project" {
   const value = readOptionalString(body, "targetScope");
   if (value === undefined || value === "global") return "global";
@@ -1494,6 +1623,11 @@ function readJsonObjectValue(body: Record<string, unknown>, key: string): Record
     }
   }
   return result;
+}
+
+function readOptionalJsonObject(body: Record<string, unknown>, key: string): Record<string, JsonValue> | undefined {
+  if (body[key] === undefined) return undefined;
+  return readJsonObjectValue(body, key);
 }
 
 function toJsonValue(value: unknown): JsonValue | undefined {

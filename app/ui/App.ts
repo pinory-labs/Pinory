@@ -1,7 +1,7 @@
 import { computed, defineComponent, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import MarkdownIt from "markdown-it";
 import { thinkingLevels } from "./app/constants";
-import type { AgentHealth, AgentState, Attachment, BootstrapData, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ConfigSummary, DialogKey, FilePreview, ForkMessage, McpServerConfig, MessagePage, Model, ModelConfigModel, ModelConfigProvider, ModelsConfigResponse, Project, ProjectFile, PromptFile, ResourceImportKind, ResourceImportPreview, ResourceImportScope, ResourceItem, Session, SessionStats, SessionTreeEntry, SessionTreeNode, SkillItem, TaskDelivery, TaskDraft, TaskItem, TaskRun, TaskScheduleKind, TasksConfig, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./app/types";
+import type { AgentHealth, AgentState, Attachment, BootstrapData, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ConfigSummary, DialogKey, FilePreview, ForkMessage, McpServerConfig, MessagePage, Model, ModelConfigModel, ModelConfigProvider, ModelsConfigResponse, PluginActionManifest, PluginActionResult, Project, ProjectFile, PromptFile, ResourceImportKind, ResourceImportPreview, ResourceImportScope, ResourceItem, Session, SessionStats, SessionTreeEntry, SessionTreeNode, SkillItem, TaskDelivery, TaskDraft, TaskItem, TaskRun, TaskScheduleKind, TasksConfig, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./app/types";
 
 type BranchTreeRow = {
   id: string;
@@ -196,7 +196,10 @@ export default defineComponent({
     const selectedExtensionPath = ref("");
     const extensionConfigScope = ref<PluginConfigScope>("project");
     const extensionAdvancedOpen = ref(false);
+    const extensionActionRunningId = ref("");
+    const extensionActionResult = ref<PluginActionResult | null>(null);
     const visibleSecretFields = ref<Record<string, boolean>>({});
+    let extensionActionPollTimer: number | undefined;
     const promptFiles = ref<PromptFile[]>([]);
     const configSummary = ref<ConfigSummary | null>(null);
     const tasksConfig = ref<TasksConfig | null>(null);
@@ -4039,9 +4042,61 @@ export default defineComponent({
       if (!extensionCanUseGlobalScope(resource)) {
         extensionConfigScope.value = "project";
       }
+      clearExtensionActionPoll();
+      extensionActionResult.value = null;
       skillPluginMode.value = true;
       skillAddMode.value = false;
       selectedSkillPath.value = "";
+    }
+
+    function visibleExtensionActions(resource: ResourceItem): PluginActionManifest[] {
+      return resource.manifest?.actions?.filter((action) => !action.hidden) ?? [];
+    }
+
+    function clearExtensionActionPoll() {
+      if (extensionActionPollTimer !== undefined) {
+        window.clearTimeout(extensionActionPollTimer);
+        extensionActionPollTimer = undefined;
+      }
+    }
+
+    async function runExtensionAction(resource: ResourceItem, actionId: string, payload: Record<string, unknown> = {}, polling = false) {
+      if (!activeProjectId.value) return;
+      clearExtensionActionPoll();
+      extensionActionRunningId.value = actionId;
+      if (!polling) extensionActionResult.value = null;
+      extensionError.value = "";
+      try {
+        const response = await fetch("/api/extensions/action", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            projectId: activeProjectId.value,
+            path: resource.path,
+            actionId,
+            payload
+          })
+        });
+        const result = (await response.json()) as PluginActionResult & { error?: string };
+        if (!response.ok || result.error) {
+          throw new Error(result.error ?? `HTTP ${response.status}`);
+        }
+        extensionActionResult.value = result;
+        if (result.poll?.actionId && result.status === "pending") {
+          const intervalMs = Math.max(1000, Number(result.poll.intervalMs ?? 2000));
+          const nextPayload = isRecord(result.poll.payload) ? result.poll.payload : {};
+          extensionActionPollTimer = window.setTimeout(() => {
+            void runExtensionAction(resource, result.poll!.actionId, nextPayload, true);
+          }, intervalMs);
+        } else if (result.status === "success") {
+          await loadResources();
+        }
+      } catch (error) {
+        extensionError.value = error instanceof Error ? error.message : String(error);
+        extensionActionResult.value = { status: "error", message: extensionError.value };
+      } finally {
+        extensionActionRunningId.value = "";
+      }
     }
 
     function updateExtensionConfigField(field: PluginSchemaField, event: Event) {
@@ -4505,6 +4560,7 @@ export default defineComponent({
       if (refreshFeedbackTimer.value !== null) {
         window.clearTimeout(refreshFeedbackTimer.value);
       }
+      clearExtensionActionPoll();
       stopStreamStatsRefresh();
       stopColumnResize();
     });
@@ -4789,6 +4845,8 @@ export default defineComponent({
       extensionTogglePath,
       extensionError,
       extensionSaveStatus,
+      extensionActionRunningId,
+      extensionActionResult,
       selectedExtension,
       selectedExtensionPath,
       extensionConfigScope,
@@ -4805,6 +4863,8 @@ export default defineComponent({
       extensionStatusLabel,
       mcpServerSummary,
       selectExtensionResource,
+      visibleExtensionActions,
+      runExtensionAction,
       updateExtensionConfigField,
       toggleSecretField,
       pluginConfigFieldTextValue,

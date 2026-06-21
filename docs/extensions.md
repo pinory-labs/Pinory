@@ -52,6 +52,14 @@ PiAgentUI 接管插件加载：
 如果一个后台任务属于项目 B，那么任务执行时应按项目 B 的插件启用状态加载，而不是按当前前台项目 A。
 channel 插件同样按项目上下文运行。外部平台消息进入插件后，插件必须明确使用对应项目的 cwd、项目会话 id，或自己为该项目创建会话，不能依赖 Web 当前选中的项目。
 
+内置 `pi-wechat-official` 是微信 iLink 官方通道插件。它通过插件 action 做扫码绑定，凭据和轮询状态写入：
+
+```text
+<cwd>\.pi\data\pi-wechat-official
+```
+
+插件启用并重载后才会监听微信。禁用时不轮询、不连接微信、不启动回复 worker。当前版本先提供文本消息闭环，媒体、群聊复杂路由和 OpenClaw hook relay 后续再按插件边界扩展。
+
 ## 插件配置
 
 插件开关和轻配置放：
@@ -87,6 +95,23 @@ openclaw.plugin.json
 优先读取 `plugin.json`；没有时读取 `openclaw.plugin.json`。Manifest 里的 `configSchema` 用来生成插件配置表单，`uiHints` 用来显示字段名、说明、占位符、敏感字段等。
 
 插件可以通过 `skills` 声明附带 Skill 目录。路径相对插件根目录，只有插件启用后才加载。
+
+插件可以通过 `actions` 声明配置面板里的轻操作按钮。PiAgentUI 只负责按 manifest 执行插件目录内声明的入口，并通过 stdin/stdout 传 JSON，不 import 插件 action 代码：
+
+```json
+{
+  "actions": [
+    {
+      "id": "wechat-login-start",
+      "label": "扫码绑定",
+      "entry": "./actions/login.ts",
+      "variant": "primary"
+    }
+  ]
+}
+```
+
+action 入口必须位于插件根目录内。运行时会收到项目目录、插件目录、项目数据目录和 payload。action 结果可以返回 `message`、`qrCodeUrl`、`poll` 等字段，前端只做通用展示和轮询。
 
 插件可以通过 `mcp.servers` 声明 MCP server。PiAgentUI 只读取这一种结构，不另建 `mcpServers` 等自定义字段：
 

@@ -1193,6 +1193,29 @@
                         <div class="list-row"><strong>配置位置</strong><span>{{ extensionConfigScopeFor(selectedExtension) === 'project' ? '.pi/settings.json' : '~/.pi/agent/settings.json' }} · plugins.entries.{{ selectedExtension.pluginId || selectedExtension.manifest?.id }}.config</span></div>
                         <div v-if="selectedExtension.manifest?.skills?.length" class="list-row"><strong>附带 Skill</strong><span>{{ selectedExtension.manifest.skills.join('、') }}</span></div>
                       </div>
+                      <div v-if="visibleExtensionActions(selectedExtension).length" class="extension-action-panel">
+                        <div class="extension-action-buttons">
+                          <button
+                            v-for="action in visibleExtensionActions(selectedExtension)"
+                            :key="action.id"
+                            type="button"
+                            class="extension-action-button"
+                            :class="action.variant || 'default'"
+                            :disabled="!!extensionActionRunningId"
+                            :title="action.description"
+                            @click="void runExtensionAction(selectedExtension, action.id)"
+                          >
+                            {{ extensionActionRunningId === action.id ? '处理中' : action.label }}
+                          </button>
+                        </div>
+                        <div v-if="extensionActionResult" class="extension-action-result" :class="extensionActionResult.status || 'success'">
+                          <img v-if="extensionActionResult.qrCodeUrl" :src="extensionActionResult.qrCodeUrl" alt="微信扫码绑定二维码" />
+                          <span>
+                            <strong>{{ extensionActionResult.status === 'pending' ? '等待扫码' : extensionActionResult.status === 'error' ? '执行失败' : '执行完成' }}</strong>
+                            <em v-if="extensionActionResult.message">{{ extensionActionResult.message }}</em>
+                          </span>
+                        </div>
+                      </div>
                       <div v-if="selectedExtension.manifest?.mcp?.servers" class="extension-mcp-list">
                         <div class="extension-config-head compact">
                           <span>

@@ -73,6 +73,8 @@ PATCH  /api/tasks-config
 
 channel 插件必须绑定明确的项目上下文。项目插件配置保存在项目目录；外部消息投递时必须带项目 cwd、项目会话 id 或由插件明确创建项目会话，不能依赖 Web 当前选中的项目。插件未启用时，不加载、不监听、不连接外部平台。PiAgentUI 不接管 PiAgent 原生 hook。
 
+扫码绑定、状态检查这类插件侧轻操作通过 manifest `actions` 暴露给管理界面。HTTP server 只运行插件声明的 action 入口，不把微信、飞书等具体 channel 逻辑写进 core 或 server。
+
 ## 资源合成
 
 PiAgentUI 在运行时把三层资源合成为一次会话使用的配置：

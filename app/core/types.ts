@@ -105,9 +105,32 @@ export type UiPluginManifest = {
   format: "plugin" | "openclaw" | "none";
   manifestPath?: string;
   skills: string[];
+  actions: UiPluginActionManifest[];
   mcp?: UiPluginMcpManifest;
   configSchema?: JsonValue;
   uiHints: Record<string, UiPluginConfigUiHint>;
+};
+
+export type UiPluginActionManifest = {
+  id: string;
+  label: string;
+  description?: string;
+  entry: string;
+  hidden?: boolean;
+  variant?: "default" | "primary" | "danger";
+  timeoutMs?: number;
+};
+
+export type UiPluginActionResult = {
+  status?: "pending" | "success" | "error";
+  message?: string;
+  qrCodeUrl?: string;
+  poll?: {
+    actionId: string;
+    intervalMs?: number;
+    payload?: Record<string, JsonValue>;
+  };
+  details?: JsonValue;
 };
 
 export type UiPluginMcpManifest = {
