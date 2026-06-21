@@ -62,32 +62,17 @@ export type PluginManifest = {
   format: "plugin" | "openclaw" | "none";
   manifestPath?: string;
   skills: string[];
-  actions: PluginActionManifest[];
+  configPanel?: PluginConfigPanel;
   mcp?: PluginMcpManifest;
   configSchema?: unknown;
   uiHints: Record<string, PluginConfigUiHint>;
 };
 
-export type PluginActionManifest = {
-  id: string;
-  label: string;
-  description?: string;
+export type PluginConfigPanel = {
   entry: string;
-  hidden?: boolean;
-  variant?: "default" | "primary" | "danger";
+  rpcEntry?: string;
+  height?: number;
   timeoutMs?: number;
-};
-
-export type PluginActionResult = {
-  status?: "pending" | "success" | "error";
-  message?: string;
-  qrCodeUrl?: string;
-  poll?: {
-    actionId: string;
-    intervalMs?: number;
-    payload?: Record<string, unknown>;
-  };
-  details?: unknown;
 };
 
 export type PluginMcpManifest = {

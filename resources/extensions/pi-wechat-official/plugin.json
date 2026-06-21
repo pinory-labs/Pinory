@@ -3,31 +3,12 @@
   "name": "微信官方 Channel",
   "description": "通过微信 iLink 官方通道扫码绑定，把微信消息接入当前项目助手。",
   "version": "0.1.0",
-  "actions": [
-    {
-      "id": "wechat-login-start",
-      "label": "扫码绑定",
-      "description": "生成微信扫码绑定二维码。",
-      "entry": "./actions/login.ts",
-      "variant": "primary",
-      "timeoutMs": 30000
-    },
-    {
-      "id": "wechat-login-wait",
-      "label": "等待扫码",
-      "entry": "./actions/login.ts",
-      "hidden": true,
-      "timeoutMs": 45000
-    },
-    {
-      "id": "wechat-disconnect",
-      "label": "解除绑定",
-      "description": "删除当前项目保存的微信绑定凭据。",
-      "entry": "./actions/login.ts",
-      "variant": "danger",
-      "timeoutMs": 15000
-    }
-  ],
+  "configPanel": {
+    "entry": "./panel/index.html",
+    "rpcEntry": "./panel/rpc.ts",
+    "height": 244,
+    "timeoutMs": 45000
+  },
   "uiHints": {
     "autoStart": {
       "label": "自动监听",

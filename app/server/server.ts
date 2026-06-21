@@ -52,7 +52,7 @@ import { destroyAllRpcSessions, getRpcSession, startRpcSession } from "../core/r
 import { invalidateSessionPathCache, resolveSessionPath } from "../core/session-reader.ts";
 import { createPiTask, createPiTodo, deletePiTask, readPiTasksConfig, updatePiTask, writePiTasksConfig } from "../core/task-config.ts";
 import { createTaskDraft } from "../core/task-draft.ts";
-import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiFilePreview, UiMessage, UiMessagePage, UiPluginActionManifest, UiPluginActionResult, UiPromptFile, UiResourceItem, UiSkillItem } from "../core/types.ts";
+import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiFilePreview, UiMessage, UiMessagePage, UiPluginConfigPanel, UiPromptFile, UiResourceItem, UiSkillItem } from "../core/types.ts";
 
 const host = process.env.PIAGENTUI_HOST ?? "127.0.0.1";
 const port = Number.parseInt(process.env.PIAGENTUI_PORT ?? "30143", 10);
@@ -292,17 +292,30 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
 
-  if (pathname === "/api/extensions/action" && request.method === "POST") {
+  if (pathname === "/api/extensions/config-panel" && request.method === "GET") {
+    const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
+    if (!project) {
+      sendJson(response, 404, { error: "项目不存在" });
+      return;
+    }
+    sendExtensionConfigPanel({
+      projectDir: project.path,
+      extensionPath: url.searchParams.get("path") ?? ""
+    }, response);
+    return;
+  }
+
+  if (pathname === "/api/extensions/config-panel/rpc" && request.method === "POST") {
     const body = await readJsonBody(request);
     const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
     if (!project) {
       sendJson(response, 404, { error: "项目不存在" });
       return;
     }
-    const result = await runExtensionAction({
+    const result = await runExtensionConfigPanelRpc({
       projectDir: project.path,
       extensionPath: readString(body, "path"),
-      actionId: readString(body, "actionId"),
+      method: readString(body, "method"),
       payload: readOptionalJsonObject(body, "payload") ?? {}
     });
     sendJson(response, 200, result as JsonValue);
@@ -1201,6 +1214,14 @@ function sendText(response: ServerResponse, statusCode: number, data: string): v
   response.end(data);
 }
 
+function sendHtml(response: ServerResponse, statusCode: number, data: string): void {
+  response.writeHead(statusCode, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store"
+  });
+  response.end(data);
+}
+
 function serveStatic(pathname: string, response: ServerResponse): void {
   const normalized = normalize(pathname === "/" ? "/index.html" : pathname).replace(/^([/\\])+/, "");
   const filePath = join(projectRoot, "dist", normalized);
@@ -1446,33 +1467,50 @@ function assertExtensionScopeWritable(path: string, projectDir: string, targetSc
   }
 }
 
-async function runExtensionAction(options: {
+function sendExtensionConfigPanel(options: {
   projectDir: string;
   extensionPath: string;
-  actionId: string;
-  payload: Record<string, JsonValue>;
-}): Promise<UiPluginActionResult> {
+}, response: ServerResponse): void {
   const resource = findDeclaredExtension(options.projectDir, options.extensionPath);
   const rootPath = extensionRootPath(resource.path);
   const manifest = readPluginManifest(resource.path);
-  const action = manifest.actions.find((item) => item.id === options.actionId);
-  if (!action) throw new Error(`插件未声明 action：${options.actionId}`);
-  const entryPath = resolve(rootPath, action.entry);
+  const panel = manifest.configPanel;
+  if (!panel) throw new Error("插件没有声明配置面板");
+  const entryPath = resolve(rootPath, panel.entry);
   if (!isUnderDirectory(entryPath, rootPath) || !existsSync(entryPath)) {
-    throw new Error(`插件 action 入口无效：${action.entry}`);
+    throw new Error(`插件配置面板入口无效：${panel.entry}`);
+  }
+
+  sendHtml(response, 200, readFileSync(entryPath, "utf8"));
+}
+
+async function runExtensionConfigPanelRpc(options: {
+  projectDir: string;
+  extensionPath: string;
+  method: string;
+  payload: Record<string, JsonValue>;
+}): Promise<JsonValue> {
+  const resource = findDeclaredExtension(options.projectDir, options.extensionPath);
+  const rootPath = extensionRootPath(resource.path);
+  const manifest = readPluginManifest(resource.path);
+  const panel = manifest.configPanel;
+  if (!panel?.rpcEntry) throw new Error("插件配置面板没有声明 RPC 入口");
+  const entryPath = resolve(rootPath, panel.rpcEntry);
+  if (!isUnderDirectory(entryPath, rootPath) || !existsSync(entryPath)) {
+    throw new Error(`插件配置面板 RPC 入口无效：${panel.rpcEntry}`);
   }
 
   const dataDir = join(options.projectDir, ".pi", "data", manifest.id || extensionPluginName(resource.path));
   mkdirSync(dataDir, { recursive: true });
-  const output = await runPluginActionProcess(entryPath, {
-    actionId: action.id,
+  const output = await runPluginConfigPanelProcess(entryPath, {
+    method: options.method,
     projectDir: options.projectDir,
     pluginDir: rootPath,
     dataDir,
     agentDir,
     payload: options.payload
-  }, action);
-  return parsePluginActionOutput(output);
+  }, panel);
+  return parsePluginConfigPanelOutput(output);
 }
 
 function findDeclaredExtension(projectDir: string, extensionPath: string): { path: string } {
@@ -1488,10 +1526,10 @@ function extensionRootPath(extensionPath: string): string {
   return statSync(extensionPath).isDirectory() ? extensionPath : dirname(extensionPath);
 }
 
-function runPluginActionProcess(
+function runPluginConfigPanelProcess(
   entryPath: string,
   input: Record<string, JsonValue>,
-  action: UiPluginActionManifest
+  panel: UiPluginConfigPanel
 ): Promise<string> {
   return new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(process.execPath, ["--experimental-strip-types", entryPath], {
@@ -1514,12 +1552,12 @@ function runPluginActionProcess(
     let stdout = "";
     let stderr = "";
     let settled = false;
-    const timeoutMs = action.timeoutMs ?? 120_000;
+    const timeoutMs = panel.timeoutMs ?? 120_000;
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
       child.kill();
-      rejectPromise(new Error(`插件 action 超时：${action.id}`));
+      rejectPromise(new Error("插件配置面板 RPC 超时"));
     }, timeoutMs);
 
     child.stdout.on("data", (chunk: Buffer) => {
@@ -1543,19 +1581,19 @@ function runPluginActionProcess(
         resolvePromise(stdout);
         return;
       }
-      rejectPromise(new Error((stderr || stdout).slice(-1000) || `插件 action 退出：${code}`));
+      rejectPromise(new Error((stderr || stdout).slice(-1000) || `插件配置面板 RPC 退出：${code}`));
     });
     child.stdin.end(`${JSON.stringify(input)}\n`, "utf8");
   });
 }
 
-function parsePluginActionOutput(output: string): UiPluginActionResult {
+function parsePluginConfigPanelOutput(output: string): JsonValue {
   const trimmed = output.trim();
   if (!trimmed) return { status: "success" };
   const parsed = JSON.parse(trimmed) as unknown;
   const json = toJsonValue(parsed);
-  if (!isRecord(json)) throw new Error("插件 action 输出必须是 JSON 对象");
-  return json as UiPluginActionResult;
+  if (json === undefined) throw new Error("插件配置面板 RPC 输出必须是 JSON");
+  return json;
 }
 
 function readExtensionTargetScope(body: Record<string, unknown>): "global" | "project" {

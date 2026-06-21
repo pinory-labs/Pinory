@@ -626,45 +626,9 @@ button {
   background: #202b3a;
 }
 
-.app-shell.dark .extension-action-button {
-  color: #d1d5db;
-  background: #202b3a;
-  border-color: #334155;
-}
-
-.app-shell.dark .extension-action-button.primary {
-  color: #ffffff;
-  background: #2563eb;
-  border-color: #2563eb;
-}
-
-.app-shell.dark .extension-action-button.danger {
-  color: #fecaca;
-  background: #3b1f26;
-  border-color: #7f1d1d;
-}
-
-.app-shell.dark .extension-action-result {
+.app-shell.dark .extension-panel-host {
   background: #111827;
   border-color: #263244;
-}
-
-.app-shell.dark .extension-action-result.error {
-  background: #3b1f26;
-  border-color: #7f1d1d;
-}
-
-.app-shell.dark .extension-action-result img {
-  background: #ffffff;
-  border-color: #334155;
-}
-
-.app-shell.dark .extension-action-result strong {
-  color: #f3f4f6;
-}
-
-.app-shell.dark .extension-action-result em {
-  color: #cbd5e1;
 }
 
 .app-shell.dark .plugin-config-field input:not([type="checkbox"]),
@@ -4589,88 +4553,19 @@ textarea {
   gap: 7px;
 }
 
-.extension-action-panel {
-  display: grid;
-  gap: 8px;
-}
-
-.extension-action-buttons {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.extension-action-button {
-  height: 30px;
-  padding: 0 12px;
-  color: #374151;
-  background: #f8fafc;
-  border: 1px solid #cfd7e3;
-  border-radius: 7px;
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.extension-action-button.primary {
-  color: #ffffff;
-  background: #2563eb;
-  border-color: #2563eb;
-}
-
-.extension-action-button.danger {
-  color: #b42318;
-  background: #fff7f7;
-  border-color: #fecaca;
-}
-
-.extension-action-button:disabled {
-  cursor: default;
-  opacity: 0.65;
-}
-
-.extension-action-result {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+.extension-panel-host {
   min-width: 0;
-  padding: 9px;
+  overflow: hidden;
   background: #f8fafc;
   border: 1px solid #dfe5ee;
   border-radius: 7px;
 }
 
-.extension-action-result.error {
-  background: #fff7f7;
-  border-color: #fecaca;
-}
-
-.extension-action-result img {
-  width: 132px;
-  height: 132px;
-  object-fit: contain;
-  background: #ffffff;
-  border: 1px solid #e5e7eb;
-  border-radius: 6px;
-}
-
-.extension-action-result span {
-  display: grid;
-  gap: 3px;
-  min-width: 0;
-}
-
-.extension-action-result strong {
-  color: #374151;
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.extension-action-result em {
-  color: #667085;
-  font-size: 12px;
-  font-style: normal;
-  line-height: 1.45;
+.extension-config-panel-frame {
+  display: block;
+  width: 100%;
+  min-height: 180px;
+  border: 0;
 }
 
 .extension-mcp-card {

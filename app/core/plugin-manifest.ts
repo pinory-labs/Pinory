@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import { agentDir } from "./paths.ts";
-import type { JsonValue, UiMcpServerConfig, UiMcpToolConfig, UiPluginActionManifest, UiPluginConfigState, UiPluginConfigUiHint, UiPluginManifest } from "./types.ts";
+import type { JsonValue, UiMcpServerConfig, UiMcpToolConfig, UiPluginConfigPanel, UiPluginConfigState, UiPluginConfigUiHint, UiPluginManifest } from "./types.ts";
 
 export type SettingsRecord = Record<string, unknown>;
 
@@ -45,7 +45,7 @@ export function readPluginManifest(extensionPath: string): UiPluginManifest {
       format: fileName === "openclaw.plugin.json" ? "openclaw" : "plugin",
       manifestPath,
       skills: readStringArray(raw.skills),
-      actions: readPluginActions(raw.actions),
+      configPanel: readPluginConfigPanel(raw.configPanel),
       mcp: readMcpManifest(raw.mcp),
       configSchema: toJsonValue(raw.configSchema),
       uiHints: readUiHints(raw.uiHints)
@@ -57,7 +57,6 @@ export function readPluginManifest(extensionPath: string): UiPluginManifest {
     id: fallbackId,
     format: "none",
     skills: [],
-    actions: [],
     uiHints: {}
   };
 }
@@ -256,28 +255,16 @@ function readMcpManifest(value: unknown): { servers: Record<string, UiMcpServerC
   return Object.keys(servers).length > 0 ? { servers } : undefined;
 }
 
-function readPluginActions(value: unknown): UiPluginActionManifest[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((item): UiPluginActionManifest[] => {
-    if (!isRecord(item)) return [];
-    const id = readNonEmptyString(item.id);
-    const entry = readNonEmptyString(item.entry);
-    if (!id || !entry) return [];
-    return [{
-      id,
-      entry,
-      label: readNonEmptyString(item.label) ?? id,
-      description: readNonEmptyString(item.description),
-      hidden: typeof item.hidden === "boolean" ? item.hidden : undefined,
-      variant: readPluginActionVariant(item.variant),
-      timeoutMs: readPositiveNumber(item.timeoutMs)
-    }];
-  });
-}
-
-function readPluginActionVariant(value: unknown): UiPluginActionManifest["variant"] | undefined {
-  if (value === "default" || value === "primary" || value === "danger") return value;
-  return undefined;
+function readPluginConfigPanel(value: unknown): UiPluginConfigPanel | undefined {
+  if (!isRecord(value)) return undefined;
+  const entry = readNonEmptyString(value.entry);
+  if (!entry) return undefined;
+  return {
+    entry,
+    rpcEntry: readNonEmptyString(value.rpcEntry),
+    height: readPositiveNumber(value.height),
+    timeoutMs: readPositiveNumber(value.timeoutMs)
+  };
 }
 
 function readMcpServerConfig(raw: SettingsRecord): UiMcpServerConfig | undefined {

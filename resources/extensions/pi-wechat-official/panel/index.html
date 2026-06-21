@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    :root {
+      color-scheme: light dark;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 12px;
+      color: #374151;
+      background: transparent;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      background: transparent;
+    }
+
+    .panel {
+      display: grid;
+      gap: 10px;
+      padding: 10px;
+    }
+
+    .head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .title {
+      display: grid;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    strong {
+      color: #1f2937;
+      font-size: 13px;
+      font-weight: 500;
+    }
+
+    em,
+    .muted {
+      color: #667085;
+      font-style: normal;
+      line-height: 1.45;
+    }
+
+    .badge {
+      flex: 0 0 auto;
+      padding: 3px 7px;
+      color: #667085;
+      background: #eef2f7;
+      border-radius: 999px;
+      font-size: 11px;
+    }
+
+    .badge.bound {
+      color: #067647;
+      background: #dcfae6;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    button {
+      height: 30px;
+      padding: 0 12px;
+      color: #344054;
+      background: #ffffff;
+      border: 1px solid #cfd7e3;
+      border-radius: 7px;
+      font: inherit;
+      cursor: pointer;
+    }
+
+    button.primary {
+      color: #ffffff;
+      background: #2563eb;
+      border-color: #2563eb;
+    }
+
+    button.danger {
+      color: #b42318;
+      background: #fff7f7;
+      border-color: #fecaca;
+    }
+
+    button:disabled {
+      cursor: default;
+      opacity: 0.65;
+    }
+
+    .result {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 72px;
+      padding: 9px;
+      background: #ffffff;
+      border: 1px solid #dfe5ee;
+      border-radius: 7px;
+    }
+
+    .result img {
+      width: 132px;
+      height: 132px;
+      object-fit: contain;
+      background: #ffffff;
+      border: 1px solid #e5e7eb;
+      border-radius: 6px;
+    }
+
+    .result-text {
+      display: grid;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .error {
+      color: #b42318;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        color: #d1d5db;
+      }
+
+      strong {
+        color: #f3f4f6;
+      }
+
+      em,
+      .muted {
+        color: #cbd5e1;
+      }
+
+      .badge {
+        color: #cbd5e1;
+        background: #202b3a;
+      }
+
+      .badge.bound {
+        color: #86efac;
+        background: #064e3b;
+      }
+
+      button {
+        color: #d1d5db;
+        background: #202b3a;
+        border-color: #334155;
+      }
+
+      button.primary {
+        color: #ffffff;
+        background: #2563eb;
+        border-color: #2563eb;
+      }
+
+      button.danger {
+        color: #fecaca;
+        background: #3b1f26;
+        border-color: #7f1d1d;
+      }
+
+      .result {
+        background: #111827;
+        border-color: #263244;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="panel">
+    <section class="head">
+      <span class="title">
+        <strong>微信绑定</strong>
+        <em id="summary">正在读取当前项目绑定状态</em>
+      </span>
+      <span id="badge" class="badge">未绑定</span>
+    </section>
+    <section class="actions">
+      <button id="start" type="button" class="primary">扫码绑定</button>
+      <button id="disconnect" type="button" class="danger">解除绑定</button>
+      <button id="refresh" type="button">刷新状态</button>
+    </section>
+    <section id="result" class="result" hidden>
+      <img id="qr" alt="微信扫码绑定二维码" hidden>
+      <span class="result-text">
+        <strong id="resultTitle">等待操作</strong>
+        <span id="message" class="muted"></span>
+      </span>
+    </section>
+  </main>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const projectId = params.get("projectId") || "";
+    const path = params.get("path") || "";
+    const summary = document.getElementById("summary");
+    const badge = document.getElementById("badge");
+    const result = document.getElementById("result");
+    const qr = document.getElementById("qr");
+    const resultTitle = document.getElementById("resultTitle");
+    const message = document.getElementById("message");
+    const startButton = document.getElementById("start");
+    const disconnectButton = document.getElementById("disconnect");
+    const refreshButton = document.getElementById("refresh");
+    let pollTimer = 0;
+
+    startButton.addEventListener("click", () => {
+      void startLogin();
+    });
+    disconnectButton.addEventListener("click", () => {
+      void disconnect();
+    });
+    refreshButton.addEventListener("click", () => {
+      void refreshStatus();
+    });
+
+    void refreshStatus();
+
+    async function rpc(method, payload = {}) {
+      const response = await fetch("/api/extensions/config-panel/rpc", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId, path, method, payload })
+      });
+      const data = await response.json();
+      if (!response.ok || data.error) {
+        throw new Error(data.error || `HTTP ${response.status}`);
+      }
+      return data;
+    }
+
+    async function refreshStatus() {
+      stopPolling();
+      setBusy(true);
+      try {
+        render(await rpc("wechat-status"));
+      } catch (error) {
+        renderError(error);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function startLogin() {
+      stopPolling();
+      setBusy(true);
+      try {
+        render(await rpc("wechat-login-start"));
+      } catch (error) {
+        renderError(error);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function waitLogin(poll) {
+      setBusy(true);
+      try {
+        render(await rpc(poll.method, poll.payload || {}));
+      } catch (error) {
+        renderError(error);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function disconnect() {
+      stopPolling();
+      setBusy(true);
+      try {
+        render(await rpc("wechat-disconnect"));
+      } catch (error) {
+        renderError(error);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    function render(data) {
+      const bound = data.bound === true;
+      badge.textContent = bound ? "已绑定" : "未绑定";
+      badge.classList.toggle("bound", bound);
+      summary.textContent = data.account
+        ? `账号 ${data.account.accountId}${data.account.userId ? ` · ${data.account.userId}` : ""}`
+        : data.message || "当前项目未绑定微信";
+      result.hidden = false;
+      qr.hidden = !data.qrCodeUrl;
+      if (data.qrCodeUrl) qr.src = data.qrCodeUrl;
+      resultTitle.textContent = data.status === "pending" ? "等待扫码确认" : bound ? "绑定状态" : "微信绑定";
+      message.textContent = data.message || "";
+      message.classList.toggle("error", data.status === "error");
+      if (data.poll && data.status === "pending") {
+        pollTimer = window.setTimeout(() => {
+          void waitLogin(data.poll);
+        }, Math.max(1000, Number(data.poll.intervalMs || 2000)));
+      }
+    }
+
+    function renderError(error) {
+      result.hidden = false;
+      qr.hidden = true;
+      badge.textContent = "异常";
+      badge.classList.remove("bound");
+      summary.textContent = "配置面板执行失败";
+      resultTitle.textContent = "执行失败";
+      message.textContent = error instanceof Error ? error.message : String(error);
+      message.classList.add("error");
+    }
+
+    function setBusy(busy) {
+      startButton.disabled = busy;
+      disconnectButton.disabled = busy;
+      refreshButton.disabled = busy;
+    }
+
+    function stopPolling() {
+      if (pollTimer) {
+        window.clearTimeout(pollTimer);
+        pollTimer = 0;
+      }
+    }
+  </script>
+</body>
+</html>
