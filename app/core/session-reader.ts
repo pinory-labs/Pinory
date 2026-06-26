@@ -1,20 +1,34 @@
 import { existsSync } from "node:fs";
-import { basename } from "node:path";
-import { SessionManager, buildSessionContext as piBuildSessionContext } from "@earendil-works/pi-coding-agent";
+import { basename, join } from "node:path";
+import type * as PiCodingAgentModule from "@earendil-works/pi-coding-agent";
 import { sessionDir } from "./paths.ts";
 
 declare global {
   var __piSessionPathCache: Map<string, string> | undefined;
 }
 
+type SessionManager = PiCodingAgentModule.SessionManager;
 type SessionEntry = ReturnType<SessionManager["getEntries"]>[number];
+
+let piCodingAgentPromise: Promise<typeof PiCodingAgentModule> | undefined;
 
 function getPathCache(): Map<string, string> {
   if (!globalThis.__piSessionPathCache) globalThis.__piSessionPathCache = new Map();
   return globalThis.__piSessionPathCache;
 }
 
+function loadPiCodingAgent(): Promise<typeof PiCodingAgentModule> {
+  if (!piCodingAgentPromise) {
+    piCodingAgentPromise = import("@earendil-works/pi-coding-agent").catch((error: unknown) => {
+      piCodingAgentPromise = undefined;
+      throw error;
+    });
+  }
+  return piCodingAgentPromise;
+}
+
 export async function listAllSessions() {
+  const { SessionManager } = await loadPiCodingAgent();
   const piSessions = await SessionManager.listAll(sessionDir);
   const cache = getPathCache();
   for (const session of piSessions) {
@@ -31,7 +45,7 @@ export async function resolveSessionPath(sessionId: string): Promise<string | nu
   const scanned = getPathCache().get(sessionId);
   if (scanned && existsSync(scanned)) return scanned;
 
-  const fallback = `${sessionDir}\\${sessionId.endsWith(".jsonl") ? sessionId : `${sessionId}.jsonl`}`;
+  const fallback = join(sessionDir, sessionId.endsWith(".jsonl") ? sessionId : `${sessionId}.jsonl`);
   return existsSync(fallback) ? fallback : null;
 }
 
@@ -44,11 +58,13 @@ export function invalidateSessionPathCache(sessionId: string): void {
   getPathCache().delete(sessionId);
 }
 
-export function getSessionEntries(filePath: string): SessionEntry[] {
+export async function getSessionEntries(filePath: string): Promise<SessionEntry[]> {
+  const { SessionManager } = await loadPiCodingAgent();
   return SessionManager.open(filePath, sessionDir).getEntries();
 }
 
-export function buildSessionContext(entries: SessionEntry[], leafId?: string | null) {
+export async function buildSessionContext(entries: SessionEntry[], leafId?: string | null) {
+  const { buildSessionContext: piBuildSessionContext } = await loadPiCodingAgent();
   const byId = new Map<string, SessionEntry>();
   for (const entry of entries) byId.set(entry.id, entry);
   return piBuildSessionContext(entries, leafId, byId);
