@@ -1,0 +1,13 @@
+node_modules
+runtime
+userdata
+dist
+.vite
+docs/reference
+resources/apps/mempalace
+*.log
+*.tmp
+.git
+.gitignore
+Dockerfile
+docker-compose.yml

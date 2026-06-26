@@ -91,6 +91,12 @@ PiAgent 计划任务扩展：统一管理定时 heartbeat、定时 dream，以�
 /task-run <id>
 ```
 
+长任务命令示例：
+
+```text
+/task-add {"id":"ad-check","title":"检查广告异常","prompt":"检查广告表现，发现异常后持续排查原因并给出建议","schedule":{"kind":"cron","expr":"0 9 * * *","tz":"Asia/Shanghai"},"delivery":"headless","executionMode":"loop","loop":{"maxSteps":5,"maxMinutes":15}}
+```
+
 LLM 可用工具：
 
 ```text
@@ -106,9 +112,11 @@ pi_tasks
 ```text
 <project>/.pi/data/pi-tasks/runs.jsonl
 <project>/.pi/data/pi-tasks/state.json
+<project>/.pi/data/pi-tasks/loop-events/<runId>.jsonl
+<project>/.pi/data/pi-tasks/loop-control/<runId>.json
 ```
 
-PiAgentUI 不单独做混合运行记录页。运行记录跟着具体计划显示：心跳详情看心跳记录，梦境详情看梦境记录，自定义任务下面看自己的最近记录。自动后台任务不会把 B 项目的结果塞进 A 项目的聊天；需要用户处理的事项应通过心跳或通知状态提醒。
+PiAgentUI 不单独做混合运行记录页。运行记录跟着具体计划显示：心跳详情看心跳记录，梦境详情看梦境记录，自定义任务下面看自己的最近记录。自动后台任务不会把 B 项目的结果塞进 A 项目的聊天；只提醒任务通过 pi-channels 投递到任务保存时固定的指定 channel 目标，没有可投递目标时只写运行记录。
 
 安全原则：任务必须在所属项目自己的 Pi runtime 环境里执行。
 
@@ -128,6 +136,17 @@ node <pi-coding-agent>/dist/cli.js --print --mode text --session-id pi-tasks-<pr
 - 子进程 cwd 是目标项目目录，所以加载目标项目自己的 `.pi/settings.json`、extensions、skills、prompt、`.pi/AGENTS.md` 等。PiAgentUI 忽略项目根目录 `AGENTS.md`。
 - 子进程设置 `PI_TASKS_WORKER=1`，防止子进程再启动 scheduler 造成递归。
 - 子进程执行完成后退出，结果写入该项目自己的 `.pi/data/pi-tasks/runs.jsonl` / `.pi/data/pi-tasks/state.json`。
+
+长任务：
+
+- 自定义 `agent` 任务可以设置 `executionMode: "loop"`。
+- 长任务不是新的调度器；仍由 scheduler 到点触发。
+- 长任务每轮仍调用同一个 Pi runtime，只是由 pi-tasks 外层限制最多轮次和最长时间。
+- 每轮事件写入 `loop-events/<runId>.jsonl`，最终摘要写入 `runs.jsonl`。
+- 前台控制写入 `loop-control/<runId>.json`。暂停会在当前轮结束后生效，继续会解除暂停，取消会尝试停止当前子进程并在下一轮前退出。
+- 前台不单独开运行区；正在运行的长任务在任务列表内置顶并高亮，控制按钮跟随该任务自己的运行记录。
+- 默认预算是 5 轮 / 15 分钟。
+- 当前第一版只用于后台 headless / 新会话执行；当前会话执行保持普通 follow-up 语义。
 
 保护当前聊天：
 

@@ -10,7 +10,7 @@
     },
     "command": {
       "label": "MemPalace 命令",
-      "help": "mempalace 可执行文件路径。便携版默认使用 resources/apps/mempalace/Scripts/mempalace.exe。"
+      "help": "mempalace 可执行命令或路径。Linux/Docker 默认使用 PATH 里的 mempalace；Windows 便携包默认使用内置 exe，也可由启动器或环境变量指定。"
     },
     "backend": {
       "label": "后端",

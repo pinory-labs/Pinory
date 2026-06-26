@@ -1,6 +1,6 @@
 # 插件管理
 
-本文档定义 PiAgentUI 的插件管理边界。插件生命周期归 PiAgentUI 核心管理，插件管理器只是系统插件入口。
+本文档定义 PiAgentUI 的插件管理边界。插件加载、启停和少数后台服务由 PiAgentUI 核心管理，插件管理器只是系统插件入口。
 
 ## 插件级别
 
@@ -20,7 +20,7 @@ PiAgentUI 核心：扫描、启停、安装、卸载、权限、依赖、目录�
 普通插件：声明配置、Skill、工具和运行能力
 ```
 
-插件管理器位于 `resources\extensions\pi-plugin-manager`，属于系统插件，不能删除或卸载。它不能另起一套插件生命周期规则。
+插件管理器位于 `resources\extensions\pi-plugin-manager`，属于系统插件，不能删除或卸载。它不能另起一套插件加载或后台服务规则。
 
 ## 启用规则
 
@@ -35,6 +35,19 @@ PiAgentUI 核心：扫描、启停、安装、卸载、权限、依赖、目录�
 
 插件目录存在不等于加载。只有启用清单里的插件才会进入会话运行环境。禁用插件应做到不 import、不进内存、不注册工具。
 
+## 运行注册规则
+
+普通插件不需要声明后台生命周期。插件启用并进入会话运行环境后，可以注册配置、Skill、MCP、命令和会话事件等能力：
+
+```text
+配置界面：plugin.json configPanel
+Skill：plugin.json skills
+MCP：plugin.json mcp.servers
+命令和会话事件：插件入口代码注册
+```
+
+后台服务不是 `plugin.json` 字段，也不是用户配置项。它是少数内置系统插件使用的内部入口，只有确实需要监听、长连接或调度时才应该接入；服务必须提供可停止的 `stop`，并用配置签名控制是否需要重启。禁用插件时仍然必须做到不加载、不监听、不连接、不占用资源。用户调用和注册细则见 `background-services.md`。
+
 ## Skill 边界
 
 普通 Skill 和插件附带 Skill 是两条通道：
@@ -48,7 +61,7 @@ OpenClaw 的 `workspace\skills` 不作为 PiAgentUI 运行时扫描目录。需�
 
 ## OpenClaw 兼容
 
-PiAgentUI 可以吸收 OpenClaw 的声明格式，但不能照搬 OpenClaw 的运行时目录和生命周期。
+PiAgentUI 可以吸收 OpenClaw 的声明格式，但不能照搬 OpenClaw 的运行时目录、hook 或后台服务生命周期。
 
 当前支持：
 
@@ -67,7 +80,7 @@ mcp.servers
 workspace\skills 运行时扫描
 runtime hook 自动接管
 provider 自动注册
-channel 自动注册
+OpenClaw channel runtime 自动接管
 安装管理和权限策略自动接管
 ```
 
@@ -79,7 +92,7 @@ Provider、channel、hook 不自动接管 OpenClaw 插件语义：
 
 ```text
 provider：模型供应商统一由 PiAgentUI 模型设置管理。
-channel：作为 PiAgentUI 后台运行层能力单独设计，不直接加载 OpenClaw channel 插件。
+channel：作为 PiAgentUI 项目级外部消息入口单独设计；内置 channel 监听由轻量 supervisor 管理，不直接加载 OpenClaw channel runtime。
 hook：只按具体需求开放明确事件，不做通用 hook relay。
 ```
 
@@ -110,7 +123,7 @@ SKILL.md 文件
 OpenClaw workspace\skills 下的 Skill 目录作为迁移来源
 ```
 
-OpenClaw 迁移只发生在导入阶段。迁移后会落到 PiAgentUI 自己的目录规则里，不会把 OpenClaw workspace 作为运行时扫描目录。插件管理器配置项 `allowOpenClawMigration` 控制是否允许这类迁移，默认允许；关闭后后端会拒绝 OpenClaw 来源导入。
+OpenClaw 迁移只发生在导入阶段。迁移后会落到 PiAgentUI 自己的目录规则里，不会把 OpenClaw workspace 作为运行时扫描目录。插件管理器本身就是 OpenClaw 生态兼容入口，不再提供额外的“允许迁移”开关。
 
 ## 配置保存
 
@@ -131,14 +144,34 @@ OpenClaw 迁移只发生在导入阶段。迁移后会落到 PiAgentUI 自己的
 
 这样系统默认变化时，全局和项目不会因为保存过完整配置而被无意义固定住。
 
-## 后续功能
+## OpenClaw 在线商店
+
+现有界面里的 Skill 搜索安装属于 piagent Skill 安装线，继续走 `/api/skills/search` 和 `/api/skills/install`。插件管理器的在线安装器主要面向 SkillHub、ClawHub、ClawHub 镜像等 OpenClaw 生态商店。
+
+插件管理器负责 OpenClaw 商店入口，但不直接执行任意外部脚本。在线安装应统一走 PiAgentUI 核心 API：
+
+```text
+配置商店源
+搜索 Skill 或插件
+安装前预检
+下载到临时目录
+校验 manifest 和目录结构
+必要时执行 OpenClaw 转译
+写入全局或项目目录
+选择是否启用
+保存并重载
+```
+
+当前后端已补齐 OpenClaw 商店安装闭环：`/api/openclaw-store/search`、`/api/openclaw-store/inspect`、`/api/openclaw-store/install`。商店源由插件管理器配置：`enabledSources` 多选内置 ClawHub 源，`customSources` 按行填写自定义源。安装时使用商店下载包；包内有 `plugin.json/openclaw.plugin.json` 就安装为插件，只有 `SKILL.md` 就安装为完整 Skill。SkillHub API 和插件安装界面还需要继续补齐。完整方案见 `plugin-stores.md`。
 
 插件管理器后续可以承载：
 
 ```text
 商店源管理
 在线安装插件
-在线安装 Skill
+在线迁移安装 OpenClaw Skill
+兼容级别检查
+OpenClaw 转译预览
 冲突处理
 依赖检查
 卸载和数据清理确认

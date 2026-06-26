@@ -12,7 +12,7 @@
   "uiHints": {
     "wechat.autoStart": {
       "label": "微信自动监听",
-      "help": "插件启用且项目已绑定后，打开项目会话时自动监听微信消息。"
+      "help": "插件启用并保存重载后按项目启动微信监听。扫码绑定成功会自动开启；关闭后需保存并重载才会停止已运行监听。"
     },
     "wechat.replyPrefix": {
       "label": "微信回复前缀",
@@ -30,9 +30,19 @@
       "label": "微信会话前缀",
       "advanced": true
     },
+    "wechat.model.primary": {
+      "label": "微信主力模型",
+      "help": "格式 provider/model；留空表示使用默认模型。",
+      "placeholder": "deepseek/deepseek-v4-flash"
+    },
+    "wechat.model.fallbacks": {
+      "label": "微信备用模型",
+      "help": "一行或顿号分隔；主力模型失败后按顺序重试。",
+      "placeholder": "sub2api/gpt-5.5、sub2api/gpt-5.4-mini"
+    },
     "feishu.autoStart": {
       "label": "飞书自动监听",
-      "help": "插件启用且当前项目已绑定后，打开项目会话时自动监听飞书消息。"
+      "help": "插件启用并保存重载后按项目启动飞书监听。扫码绑定成功会自动开启；关闭后需保存并重载才会停止已运行监听。"
     },
     "feishu.transport": {
       "label": "飞书接入方式",
@@ -72,7 +82,12 @@
     },
     "feishu.groupPolicy": {
       "label": "飞书群聊策略",
-      "help": "忽略=不处理群聊；提示=只回复未启用提示；回复=允许群聊进入项目助手。"
+      "help": "忽略=不处理群聊；提示=只回复未启用提示；回复=允许群聊进入项目助手。",
+      "enumLabels": {
+        "ignore": "忽略",
+        "notice": "提示",
+        "reply": "回复"
+      }
     },
     "feishu.replyPrefix": {
       "label": "飞书回复前缀"
@@ -85,13 +100,32 @@
       "label": "飞书会话前缀",
       "advanced": true
     },
+    "feishu.model.primary": {
+      "label": "飞书主力模型",
+      "help": "格式 provider/model；留空表示使用默认模型。",
+      "placeholder": "deepseek/deepseek-v4-flash"
+    },
+    "feishu.model.fallbacks": {
+      "label": "飞书备用模型",
+      "help": "一行或顿号分隔；主力模型失败后按顺序重试。",
+      "placeholder": "sub2api/gpt-5.5、sub2api/gpt-5.4-mini"
+    },
     "wechat.groupPolicy": {
       "label": "微信群聊策略",
-      "help": "忽略=不处理群聊；提示=只回复未启用提示；回复=允许群聊进入项目助手。"
+      "help": "忽略=不处理群聊；提示=只回复未启用提示；回复=允许群聊进入项目助手。",
+      "enumLabels": {
+        "ignore": "忽略",
+        "notice": "提示",
+        "reply": "回复"
+      }
     },
     "wechat.groupSessionMode": {
       "label": "微信群会话",
-      "help": "按群=整个群共用一个会话；按群成员=每个发言人独立会话。"
+      "help": "按群=整个群共用一个会话；按群成员=每个发言人独立会话。",
+      "enumLabels": {
+        "group": "按群",
+        "group-user": "按群成员"
+      }
     },
     "wechat.allowedGroups": {
       "label": "微信允许群 ID",
@@ -100,7 +134,11 @@
     },
     "feishu.groupSessionMode": {
       "label": "飞书群会话",
-      "help": "按群=整个群共用一个会话；按群成员=每个发言人独立会话。"
+      "help": "按群=整个群共用一个会话；按群成员=每个发言人独立会话。",
+      "enumLabels": {
+        "group": "按群",
+        "group-user": "按群成员"
+      }
     },
     "feishu.allowedGroups": {
       "label": "飞书允许群 ID",
@@ -139,6 +177,20 @@
           "sessionPrefix": {
             "type": "string",
             "default": "wechat"
+          },
+          "model": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "primary": {
+                "type": "string",
+                "default": ""
+              },
+              "fallbacks": {
+                "type": "string",
+                "default": ""
+              }
+            }
           },
           "groupPolicy": {
             "type": "string",
@@ -235,6 +287,20 @@
           "sessionPrefix": {
             "type": "string",
             "default": "feishu"
+          },
+          "model": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "primary": {
+                "type": "string",
+                "default": ""
+              },
+              "fallbacks": {
+                "type": "string",
+                "default": ""
+              }
+            }
           },
           "groupSessionMode": {
             "type": "string",

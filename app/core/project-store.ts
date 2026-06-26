@@ -1,11 +1,15 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, join, parse, relative, resolve } from "node:path";
 import { appHomeDir, defaultProjectDir, projectRoot, projectsFile, sessionDir } from "./paths.ts";
+import { isPathInsideDirectory, isSameOrInsideDirectory, normalizeRelativePathForCompare, pathKey, pathsEqual } from "./path-utils.ts";
 import type { JsonValue, UiMessage, UiMessageBlock, UiMessageContent, UiMessageContentBlock, UiMessageImageContent, UiProject, UiProjectFile, UiSession } from "./types.ts";
 
 type StoredProjects = {
   projects: UiProject[];
 };
+
+export type DeleteProjectMode = "keepData" | "deleteData";
 
 type SessionFileInfo = {
   id?: string;
@@ -36,20 +40,7 @@ export function listProjects(): UiProject[] {
   }
 
   const parsed = JSON.parse(stripJsonBom(readFileSync(projectsFile, "utf8"))) as StoredProjects;
-  const projects = parsed.projects.map((project) => {
-    const resolvedPath = resolve(project.path);
-    const defaultProjectsPath = resolve(appHomeDir, "projects", "default");
-    const shouldMoveToDefault =
-      resolvedPath.toLowerCase() === projectRoot.toLowerCase() ||
-      resolvedPath.toLowerCase() === defaultProjectsPath.toLowerCase();
-    return {
-      ...project,
-      id: shouldMoveToDefault ? "default" : project.id,
-      name: shouldMoveToDefault ? "默认项目" : project.name,
-      path: shouldMoveToDefault ? defaultProjectDir : resolvedPath,
-      summary: shouldMoveToDefault ? "默认工作目录" : project.summary
-    };
-  });
+  const projects = normalizeStoredProjects(parsed.projects);
   if (JSON.stringify(parsed.projects) !== JSON.stringify(projects)) {
     writeProjects(projects);
   }
@@ -57,9 +48,9 @@ export function listProjects(): UiProject[] {
 }
 
 export function addProject(path: string, name?: string): UiProject {
-  const projectPath = resolve(path);
+  const projectPath = normalizeProjectPath(path);
   const projects = listProjects();
-  const existing = projects.find((project) => project.path.toLowerCase() === projectPath.toLowerCase());
+  const existing = projects.find((project) => pathsEqual(project.path, projectPath));
   const projectName = normalizeAssistantName(name);
   if (existing) {
     if (projectName && existing.name !== projectName) {
@@ -85,8 +76,7 @@ export function findProject(projectId: string): UiProject | undefined {
 }
 
 export function findProjectNameByPath(projectPath: string): string | undefined {
-  const resolvedPath = resolve(projectPath).toLowerCase();
-  return listProjects().find((project) => resolve(project.path).toLowerCase() === resolvedPath)?.name;
+  return listProjects().find((project) => pathsEqual(project.path, projectPath))?.name;
 }
 
 export function renameProject(projectId: string, name: string): UiProject[] {
@@ -96,6 +86,21 @@ export function renameProject(projectId: string, name: string): UiProject[] {
   );
   writeProjects(nextProjects);
   return nextProjects;
+}
+
+export function deleteProject(projectId: string, mode: DeleteProjectMode): UiProject[] {
+  const projects = listProjects();
+  const target = projects.find((project) => project.id === projectId);
+  if (!target) throw new Error("项目不存在");
+
+  if (mode === "deleteData") {
+    deleteProjectData(target.path);
+  }
+
+  const nextProjects = projects.filter((project) => project.id !== projectId);
+  const finalProjects = nextProjects.length > 0 ? nextProjects : [createDefaultProject()];
+  writeProjects(finalProjects);
+  return finalProjects;
 }
 
 function normalizeAssistantName(name: string | undefined): string {
@@ -112,7 +117,7 @@ export function listSessions(projectId: string): UiSession[] {
   const project = listProjects().find((item) => item.id === projectId) ?? listProjects()[0];
   if (!project || !existsSync(sessionDir)) return [];
 
-  const projectPath = resolve(project.path).toLowerCase();
+  const projectPath = pathKey(project.path);
   const records = readdirSync(sessionDir, { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
     .map((entry) => join(sessionDir, entry.name))
@@ -135,10 +140,10 @@ export function listSessions(projectId: string): UiSession[] {
       depth: 0,
       path: record.filePath
     }));
-  const idByPath = new Map(records.map((record) => [resolve(record.filePath).toLowerCase(), record.id]));
+  const idByPath = new Map(records.map((record) => [pathKey(record.filePath), record.id]));
   const sessions = records.map((record): SessionListItem => {
     const parentSessionPath = record.sessionInfo.parentSessionPath ? resolve(record.sessionInfo.parentSessionPath) : undefined;
-    const parentSessionId = parentSessionPath ? idByPath.get(parentSessionPath.toLowerCase()) : undefined;
+    const parentSessionId = parentSessionPath ? idByPath.get(pathKey(parentSessionPath)) : undefined;
     return {
       id: record.id,
       projectId: record.projectId,
@@ -212,6 +217,91 @@ function writeProjects(projects: UiProject[]): void {
   writeFileSync(projectsFile, `${JSON.stringify({ projects }, null, 2)}\n`, "utf8");
 }
 
+function normalizeStoredProjects(rawProjects: UiProject[]): UiProject[] {
+  const projects: UiProject[] = [];
+  const seenPaths = new Set<string>();
+  for (const rawProject of rawProjects) {
+    const project = normalizeStoredProject(rawProject);
+    const currentPathKey = pathKey(project.path);
+    if (seenPaths.has(currentPathKey)) continue;
+    seenPaths.add(currentPathKey);
+    projects.push(project);
+  }
+  return projects.length > 0 ? projects : [createDefaultProject()];
+}
+
+function normalizeStoredProject(project: UiProject): UiProject {
+  const projectPath = normalizeProjectPath(project.path);
+  const isDefault = isDefaultProjectPath(projectPath);
+  return {
+    id: createProjectId(projectPath),
+    name: normalizeAssistantName(project.name) || (isDefault ? "默认项目" : basename(projectPath) || "项目助手"),
+    path: projectPath,
+    summary: project.summary || (isDefault ? "默认工作目录" : "项目助手")
+  };
+}
+
+function normalizeProjectPath(projectPath: string): string {
+  return resolve(projectPath);
+}
+
+function deleteProjectData(projectPath: string): void {
+  const resolvedPath = resolve(projectPath);
+  assertDeletableProjectPath(resolvedPath);
+  deleteProjectSessions(resolvedPath);
+  if (existsSync(resolvedPath)) {
+    rmSync(resolvedPath, { recursive: true, force: true });
+  }
+}
+
+function deleteProjectSessions(projectPath: string): void {
+  if (!existsSync(sessionDir)) return;
+  const targetProjectPathKey = pathKey(projectPath);
+  for (const entry of readdirSync(sessionDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
+    const filePath = join(sessionDir, entry.name);
+    if (sessionBelongsToProject(readSessionInfo(filePath), targetProjectPathKey)) {
+      rmSync(filePath, { force: true });
+    }
+  }
+}
+
+function assertDeletableProjectPath(projectPath: string): void {
+  if (isFilesystemRoot(projectPath)) {
+    throw new Error("不能删除磁盘根目录");
+  }
+
+  if (isSameOrParent(projectPath, projectRoot)) {
+    throw new Error("不能删除 PiAgentUI 安装目录或它的上级目录");
+  }
+
+  if (isPathInsideDirectory(projectRoot, projectPath) && !isPathInsideDirectory(appHomeDir, projectPath)) {
+    throw new Error("不能删除 PiAgentUI 程序目录内的非 userdata 路径");
+  }
+
+  if (isSameOrParent(projectPath, appHomeDir)) {
+    throw new Error("不能删除 userdata 根目录或它的上级目录");
+  }
+
+  if (isPathInsideDirectory(join(appHomeDir, ".pi"), projectPath)) {
+    throw new Error("不能删除 PiAgentUI 全局配置目录");
+  }
+}
+
+function isFilesystemRoot(filePath: string): boolean {
+  const normalizedPath = pathKey(filePath);
+  const root = pathKey(parse(filePath).root);
+  return normalizedPath === root;
+}
+
+function isSameOrParent(candidatePath: string, targetPath: string): boolean {
+  return isSameOrInsideDirectory(candidatePath, targetPath);
+}
+
+function isDefaultProjectPath(projectPath: string): boolean {
+  return pathsEqual(projectPath, defaultProjectDir);
+}
+
 function stripJsonBom(value: string): string {
   return value.charCodeAt(0) === 0xfeff ? value.slice(1) : value;
 }
@@ -238,8 +328,8 @@ function readDirectory(dir: string, rootDir: string, depth: number, limit: numbe
       name: entry.name,
       type: entry.isDirectory() ? "folder" : "file",
       depth,
-      meta: entry.isDirectory() ? undefined : formatBytes(statSync(join(dir, entry.name)).size),
-      path: join(dir, entry.name).slice(rootDir.length).replace(/^[/\\]/, "")
+      path: join(dir, entry.name).slice(rootDir.length).replace(/^[/\\]/, ""),
+      canDelete: isDeletableProjectFilePath(rootDir, join(dir, entry.name))
     });
     if (entry.isDirectory() && depth < maxDepth) {
       rows.push(...readDirectory(join(dir, entry.name), rootDir, depth + 1, limit - rows.length, maxDepth));
@@ -248,9 +338,14 @@ function readDirectory(dir: string, rootDir: string, depth: number, limit: numbe
   return rows;
 }
 
+function isDeletableProjectFilePath(rootDir: string, filePath: string): boolean {
+  const relativePath = normalizeRelativePathForCompare(relative(rootDir, filePath));
+  return relativePath !== "" && relativePath !== ".pi" && !relativePath.startsWith(".pi/");
+}
+
 function sessionBelongsToProject(sessionInfo: SessionFileInfo, projectPath: string): boolean {
   if (!sessionInfo.cwd) return false;
-  return resolve(sessionInfo.cwd).toLowerCase() === projectPath;
+  return pathKey(sessionInfo.cwd) === projectPath;
 }
 
 function readSessionInfo(filePath: string): SessionFileInfo {
@@ -628,7 +723,9 @@ function createTemporaryId(): string {
 }
 
 function createProjectId(projectPath: string): string {
-  return `project-${Buffer.from(projectPath.toLowerCase()).toString("hex").slice(0, 16)}`;
+  const normalizedPath = normalizeProjectPath(projectPath);
+  if (isDefaultProjectPath(normalizedPath)) return "default";
+  return `project-${createHash("sha256").update(pathKey(normalizedPath)).digest("hex")}`;
 }
 
 function formatTime(date: Date): string {
@@ -649,12 +746,6 @@ function formatTime(date: Date): string {
     hour: "2-digit",
     minute: "2-digit"
   }).format(date);
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
 function formatTokenCount(tokens: number): string {

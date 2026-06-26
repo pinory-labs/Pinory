@@ -163,7 +163,10 @@ export async function startLogin(dataDir: string): Promise<LoginSession> {
   const response = await apiPost<QrCodeResponse>({
     baseUrl: defaultBaseUrl,
     endpoint: "ilink/bot/get_bot_qrcode?bot_type=3",
-    body: { local_token_list: existingToken ? [existingToken] : [] },
+    body: {
+      local_token_list: existingToken ? [existingToken] : [],
+      base_info: baseInfo()
+    },
     label: "get_bot_qrcode"
   });
   if (!response.qrcode || !response.qrcode_img_content) {

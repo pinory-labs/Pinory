@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 12px;
+      color: #334155;
+      background: transparent;
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; background: transparent; }
+
+    .panel {
+      display: grid;
+      gap: 10px;
+      padding: 10px;
+    }
+
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .summary {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .metric {
+      display: grid;
+      gap: 3px;
+      padding: 8px;
+      background: #ffffff;
+      border: 1px solid #dbe3ee;
+      border-radius: 7px;
+    }
+
+    .metric strong {
+      color: #0f172a;
+      font-size: 15px;
+      font-weight: 600;
+    }
+
+    .metric span,
+    .muted {
+      color: #64748b;
+    }
+
+    button {
+      flex: 0 0 auto;
+      height: 30px;
+      padding: 0 12px;
+      color: #334155;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 7px;
+      font: inherit;
+      cursor: pointer;
+    }
+
+    button.primary {
+      color: #ffffff;
+      background: #2563eb;
+      border-color: #2563eb;
+    }
+
+    button:disabled {
+      cursor: default;
+      opacity: 0.62;
+    }
+
+    code {
+      display: block;
+      min-width: 0;
+      padding: 7px 8px;
+      overflow: auto;
+      color: #334155;
+      background: #f8fafc;
+      border: 1px solid #dbe3ee;
+      border-radius: 7px;
+      white-space: nowrap;
+    }
+
+    .message {
+      min-height: 18px;
+      color: #475569;
+    }
+
+    .message.error {
+      color: #b42318;
+    }
+
+  </style>
+</head>
+<body>
+  <main class="panel">
+    <section class="summary">
+      <span class="metric">
+        <strong id="documentCount">0</strong>
+        <span>文档</span>
+      </span>
+      <span class="metric">
+        <strong id="chunkCount">0</strong>
+        <span>片段</span>
+      </span>
+      <span class="metric">
+        <strong id="indexedState">未索引</strong>
+        <span id="indexedAt">-</span>
+      </span>
+      <span class="metric">
+        <strong id="embeddingMode">本地哈希</strong>
+        <span id="embeddingModel">-</span>
+      </span>
+    </section>
+
+    <code id="sourcePath">-</code>
+
+    <section class="row">
+      <button id="refresh" type="button">刷新状态</button>
+      <button id="index" type="button" class="primary">更新索引</button>
+      <button id="rebuild" type="button">重建索引</button>
+      <span id="message" class="message"></span>
+    </section>
+  </main>
+
+  <script>
+    const params = new URLSearchParams(location.search);
+    const projectId = params.get("projectId") || "";
+    const path = params.get("path") || "";
+    const documentCount = document.getElementById("documentCount");
+    const chunkCount = document.getElementById("chunkCount");
+    const indexedState = document.getElementById("indexedState");
+    const indexedAt = document.getElementById("indexedAt");
+    const embeddingMode = document.getElementById("embeddingMode");
+    const embeddingModel = document.getElementById("embeddingModel");
+    const sourcePath = document.getElementById("sourcePath");
+    const message = document.getElementById("message");
+    const buttons = [
+      document.getElementById("refresh"),
+      document.getElementById("index"),
+      document.getElementById("rebuild")
+    ];
+
+    document.getElementById("refresh").addEventListener("click", () => {
+      void refreshStatus();
+    });
+    document.getElementById("index").addEventListener("click", () => {
+      void runIndex("index");
+    });
+    document.getElementById("rebuild").addEventListener("click", () => {
+      void runIndex("rebuild");
+    });
+    void refreshStatus();
+
+    async function rpc(method, payload = {}) {
+      setBusy(true);
+      try {
+        const response = await fetch("/api/extensions/config-panel/rpc", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectId, path, method, payload })
+        });
+        const data = await response.json();
+        if (!response.ok || data.error) {
+          throw new Error(data.error || `HTTP ${response.status}`);
+        }
+        applyHostHints(data);
+        return data;
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function refreshStatus() {
+      try {
+        render(await rpc("status"));
+      } catch (error) {
+        renderError(error);
+      }
+    }
+
+    async function runIndex(method) {
+      try {
+        render(await rpc(method));
+      } catch (error) {
+        renderError(error);
+      }
+    }
+
+    function render(data) {
+      const knowledge = data.knowledge || {};
+      documentCount.textContent = formatCount(knowledge.documentCount);
+      chunkCount.textContent = formatCount(knowledge.chunkCount);
+      indexedState.textContent = knowledge.indexed ? "已索引" : "未索引";
+      indexedAt.textContent = knowledge.indexedAt ? new Date(knowledge.indexedAt).toLocaleString() : "-";
+      embeddingMode.textContent = knowledge.embeddingMode === "model" ? "Embedding 模型" : "本地哈希";
+      embeddingModel.textContent = knowledge.embeddingMode === "model" ? (knowledge.embeddingModel || "未选择") : "零配置";
+      sourcePath.textContent = knowledge.sourceDir || "-";
+      message.textContent = data.message || "";
+      message.classList.remove("error");
+    }
+
+    function renderError(error) {
+      message.textContent = error instanceof Error ? error.message : String(error);
+      message.classList.add("error");
+    }
+
+    function applyHostHints(data) {
+      if (data && data.host && data.host.needsReload === true) {
+        window.parent.postMessage({
+          type: "piagentui:extension-config-dirty",
+          path
+        }, location.origin);
+      }
+    }
+
+    function setBusy(busy) {
+      for (const button of buttons) button.disabled = busy;
+    }
+
+    function formatCount(value) {
+      return Number(value || 0).toLocaleString("zh-CN");
+    }
+  </script>
+</body>
+</html>

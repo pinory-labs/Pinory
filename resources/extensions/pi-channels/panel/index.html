@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <style>
     :root {
-      color-scheme: light dark;
+      color-scheme: light;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       font-size: 12px;
       color: #374151;
@@ -41,9 +41,9 @@
     }
 
     .tab.active {
-      color: #ffffff;
-      background: #1f2937;
-      border-color: #1f2937;
+      color: #1d4ed8;
+      background: #eff6ff;
+      border-color: #bfdbfe;
     }
 
     .head {
@@ -167,65 +167,6 @@
       color: #b42318;
     }
 
-    @media (prefers-color-scheme: dark) {
-      :root {
-        color: #d1d5db;
-      }
-
-      strong {
-        color: #f3f4f6;
-      }
-
-      em,
-      .muted {
-        color: #cbd5e1;
-      }
-
-      code {
-        color: #e5e7eb;
-        background: #111827;
-        border-color: #263244;
-      }
-
-      .badge {
-        color: #cbd5e1;
-        background: #202b3a;
-      }
-
-      .badge.bound {
-        color: #86efac;
-        background: #064e3b;
-      }
-
-      button {
-        color: #d1d5db;
-        background: #202b3a;
-        border-color: #334155;
-      }
-
-      button.primary {
-        color: #ffffff;
-        background: #2563eb;
-        border-color: #2563eb;
-      }
-
-      button.danger {
-        color: #fecaca;
-        background: #3b1f26;
-        border-color: #7f1d1d;
-      }
-
-      .tab.active {
-        color: #111827;
-        background: #e5e7eb;
-        border-color: #e5e7eb;
-      }
-
-      .result {
-        background: #111827;
-        border-color: #263244;
-      }
-    }
   </style>
 </head>
 <body>
@@ -314,6 +255,12 @@
 
     wechatTab.addEventListener("click", () => switchChannel("wechat"));
     feishuTab.addEventListener("click", () => switchChannel("feishu"));
+    window.addEventListener("message", (event) => {
+      if (event.origin !== location.origin) return;
+      const data = event.data || {};
+      if (data.type !== "piagentui:extension-config-group" || data.path !== path) return;
+      if (data.groupId === "wechat" || data.groupId === "feishu") switchChannel(data.groupId, false);
+    });
     wechatStartButton.addEventListener("click", () => {
       void startWechatLogin();
     });
@@ -335,6 +282,7 @@
 
     void refreshWechatStatus();
     void refreshFeishuStatus();
+    notifyParentChannel("wechat");
 
     async function rpc(method, payload = {}) {
       const response = await fetch("/api/extensions/config-panel/rpc", {
@@ -346,16 +294,39 @@
       if (!response.ok || data.error) {
         throw new Error(data.error || `HTTP ${response.status}`);
       }
+      applyHostHints(data);
       return data;
     }
 
-    function switchChannel(channel) {
+    function switchChannel(channel, notify = true) {
       const feishu = channel === "feishu";
       wechatTab.classList.toggle("active", !feishu);
       feishuTab.classList.toggle("active", feishu);
       wechatPanel.hidden = feishu;
       feishuPanel.hidden = !feishu;
       stopPolling();
+      if (notify) notifyParentChannel(channel);
+    }
+
+    function notifyParentChannel(channel) {
+      window.parent.postMessage({
+        type: "piagentui:extension-config-group",
+        path,
+        groupId: channel
+      }, location.origin);
+    }
+
+    function notifyParentNeedsReload() {
+      window.parent.postMessage({
+        type: "piagentui:extension-config-dirty",
+        path
+      }, location.origin);
+    }
+
+    function applyHostHints(data) {
+      if (data && data.host && data.host.needsReload === true) {
+        notifyParentNeedsReload();
+      }
     }
 
     async function refreshWechatStatus() {

@@ -14,7 +14,7 @@ type JsonObject = Record<string, unknown>;
 const TASK_DRAFT_SYSTEM_PROMPT = [
   "你是 PiAgentUI 的任务语义转换器，只把用户的一句话转换成任务草案，不执行任务，不写入数据。",
   "只输出一个 JSON 对象，不要 Markdown，不要解释。",
-  "字段固定为：title, mode, scheduleKind, onceAt, everyMs, firstDelayMs, schedulePreset, cronExpr, cronTz, delivery, prompt, confidence, notes。",
+  "字段固定为：title, mode, scheduleKind, onceAt, everyMs, firstDelayMs, schedulePreset, cronExpr, cronTz, delivery, channelTarget, executionMode, loopMaxSteps, loopMaxMinutes, prompt, confidence, notes。",
   "mode 只能是 todo、reminder、agent。",
   "todo 表示普通待办，不提醒也不执行。",
   "reminder 表示到点提醒用户，不执行 agent。",
@@ -26,7 +26,10 @@ const TASK_DRAFT_SYSTEM_PROMPT = [
   "cronExpr 是 5 段 cron 表达式；只在 scheduleKind=cron 使用，否则为空字符串。",
   "cronTz 是可选时区，例如 Asia/Shanghai；无法确定时用空字符串。",
   "常见时间优先用 preset；复杂时间用 cron。例如每月第一个周三 09:00 用 cronExpr=0 9 1-7 * 3。",
-  "delivery 只能是 headless、current-session、new-session、none。agent 默认 headless，reminder 默认 current-session，todo 默认 none。",
+  "delivery 只能是 headless、current-session、new-session、channel、none。agent 默认 headless，reminder 默认 channel，todo 默认 none。",
+  "channelTarget 只能是 wechat、feishu 或空字符串。reminder 默认 wechat，其他模式用空字符串。",
+  "executionMode 只能是 single、loop。默认 single；只有任务明确需要持续排查、失败后继续、直到完成/通过/找到原因时才用 loop。",
+  "loopMaxSteps 默认 5，范围 1-20；loopMaxMinutes 默认 15，范围 1-180。非 loop 也必须输出默认值。",
   "prompt 只在 mode=agent 时填写，写清楚后台要执行什么；其他模式为空字符串。",
   "confidence 只能是 low、medium、high。",
   "如果语义不确定，优先输出 mode=todo、confidence=low，并在 notes 写明需要用户确认。",
@@ -121,6 +124,10 @@ function normalizeAiDraft(value: JsonObject, originalText: string): UiTaskDraft 
     cronExpr,
     cronTz,
     delivery: readDelivery(value.delivery, mode),
+    channelTarget: readChannelTarget(value.channelTarget, mode),
+    executionMode: readExecutionMode(value.executionMode, mode),
+    loopMaxSteps: readBoundedInteger(value.loopMaxSteps, 5, 1, 20),
+    loopMaxMinutes: readBoundedInteger(value.loopMaxMinutes, 15, 1, 180),
     prompt: mode === "agent" ? readString(value.prompt, originalText) : "",
     confidence: value.confidence === "high" || value.confidence === "medium" ? value.confidence : "low",
     notes: readNotes(value.notes)
@@ -138,10 +145,20 @@ function readScheduleKind(value: unknown): UiTaskDraft["scheduleKind"] {
 }
 
 function readDelivery(value: unknown, mode: UiTaskDraft["mode"]): UiTaskDraft["delivery"] {
-  if (value === "headless" || value === "current-session" || value === "new-session" || value === "none") return value;
+  if (value === "headless" || value === "current-session" || value === "new-session" || value === "channel" || value === "none") return value;
   if (mode === "agent") return "headless";
-  if (mode === "reminder") return "current-session";
+  if (mode === "reminder") return "channel";
   return "none";
+}
+
+function readChannelTarget(value: unknown, mode: UiTaskDraft["mode"]): UiTaskDraft["channelTarget"] {
+  if (mode !== "reminder") return "";
+  if (value === "wechat" || value === "feishu") return value;
+  return "wechat";
+}
+
+function readExecutionMode(value: unknown, mode: UiTaskDraft["mode"]): UiTaskDraft["executionMode"] {
+  return mode === "agent" && value === "loop" ? "loop" : "single";
 }
 
 function normalizeOnceAt(value: unknown): string {
@@ -153,6 +170,12 @@ function normalizeOnceAt(value: unknown): string {
 function readPositiveNumber(value: unknown): number | null {
   const number = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
   return Number.isFinite(number) && number > 0 ? Math.floor(number) : null;
+}
+
+function readBoundedInteger(value: unknown, fallback: number, min: number, max: number): number {
+  const number = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
+  if (!Number.isFinite(number)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(number)));
 }
 
 function readNonNegativeNumber(value: unknown): number | null {

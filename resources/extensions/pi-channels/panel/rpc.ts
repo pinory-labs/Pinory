@@ -42,6 +42,9 @@ type PanelResult = {
     savedAt: string;
   };
   qrCodeUrl?: string;
+  host?: {
+    needsReload?: boolean;
+  };
   poll?: {
     method: string;
     intervalMs: number;
@@ -99,6 +102,7 @@ async function handlePanelRequest(request: PanelRequest): Promise<PanelResult> {
       channel: "wechat",
       message: login.message,
       bound: login.status === "success" ? true : undefined,
+      host: login.status === "success" ? { needsReload: true } : undefined,
       account: login.account ? {
         accountId: login.account.accountId,
         userId: login.account.userId ?? "",
@@ -113,7 +117,8 @@ async function handlePanelRequest(request: PanelRequest): Promise<PanelResult> {
       status: "success",
       channel: "wechat",
       message: oldAccount ? "已解除当前项目的微信绑定" : "当前项目没有微信绑定",
-      bound: false
+      bound: false,
+      host: oldAccount ? { needsReload: true } : undefined
     };
   }
   if (request.method === "feishu-status") {
@@ -168,7 +173,8 @@ async function handlePanelRequest(request: PanelRequest): Promise<PanelResult> {
         message: "飞书扫码绑定完成。保存并重载后开始监听。",
         configured: true,
         callbackUrl: feishuCallbackUrl(config),
-        transport: config.transport
+        transport: config.transport,
+        host: { needsReload: true }
       };
     }
     return {
@@ -261,7 +267,11 @@ function loadFeishuConfig(request: PanelRequest): FeishuConfig {
     replyPrefix: "",
     workerTimeoutMs: 300_000,
     sessionPrefix: "feishu",
-    transport: "websocket"
+    transport: "websocket",
+    model: {
+      primary: "",
+      fallbacks: ""
+    }
   };
   const agentDir = readRequiredString(request.agentDir, "agentDir");
   const projectDir = readRequiredString(request.projectDir, "projectDir");

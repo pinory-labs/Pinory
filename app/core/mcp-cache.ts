@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -9,6 +9,7 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { appHomeDir } from "./paths.ts";
 import type { McpServerPlan } from "./mcp-plan.ts";
+import { pathKey } from "./path-utils.ts";
 import type { JsonValue, UiMcpServerConfig, UiMcpToolConfig } from "./types.ts";
 
 type JsonObject = Record<string, unknown>;
@@ -166,12 +167,12 @@ function mcpToolCacheFileForPlan(plan: McpServerPlan): string {
 function mcpServerPlanHash(plan: McpServerPlan): string {
   const hashInput = JSON.stringify({
     pluginId: plan.pluginId,
-    pluginPath: resolve(plan.pluginPath).toLowerCase(),
+    pluginPath: pathKey(plan.pluginPath),
     serverName: plan.serverName,
     transport: plan.config.transport,
     command: plan.config.command,
     args: plan.config.args,
-    cwd: plan.config.cwd ? resolve(plan.config.cwd).toLowerCase() : undefined,
+    cwd: plan.config.cwd ? pathKey(plan.config.cwd) : undefined,
     url: plan.config.url,
     headers: plan.config.headers,
     env: plan.config.env

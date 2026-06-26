@@ -1,7 +1,7 @@
 import { computed, defineComponent, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import MarkdownIt from "markdown-it";
 import { thinkingLevels } from "./app/constants";
-import type { AgentHealth, AgentState, Attachment, BootstrapData, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ConfigSummary, DialogKey, DirectoryRestrictionMode, FilePreview, ForkMessage, McpServerConfig, MessagePage, Model, ModelConfigModel, ModelConfigProvider, ModelsConfigResponse, Project, ProjectFile, PromptFile, ResourceImportKind, ResourceImportPreview, ResourceImportScope, ResourceItem, Session, SessionStats, SessionTreeEntry, SessionTreeNode, SkillItem, TaskDelivery, TaskDraft, TaskItem, TaskRun, TaskScheduleKind, TasksConfig, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./app/types";
+import type { AgentHealth, AgentState, Attachment, BootstrapData, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ConfigSummary, DialogKey, DirectoryRestrictionMode, FilePreview, ForkMessage, LoopControlAction, LoopEvent, McpServerConfig, MessagePage, Model, ModelConfigModel, ModelConfigProvider, ModelsConfigResponse, Project, ProjectFile, PromptFile, ResourceImportKind, ResourceImportPreview, ResourceImportScope, ResourceItem, Session, SessionStats, SessionTreeEntry, SessionTreeNode, SkillItem, TaskDelivery, TaskDraft, TaskItem, TaskRun, TaskScheduleKind, TasksConfig, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./app/types";
 
 type BranchTreeRow = {
   id: string;
@@ -15,6 +15,7 @@ type BranchTreeRow = {
 };
 
 type ToolPresetId = "none" | "default" | "full";
+type ProjectDeleteMode = "keepData" | "deleteData";
 type AuthMode = "none" | "token" | "password";
 type AuthStatus = {
   required: boolean;
@@ -69,10 +70,33 @@ type PluginSchemaField = {
   placeholder: string;
   sensitive: boolean;
   advanced: boolean;
+  multiline: boolean;
   type: "string" | "number" | "integer" | "boolean" | "enum" | "object" | "array" | "json";
   enumValues: string[];
+  enumLabels: Record<string, string>;
+  itemEnumValues: string[];
+  itemEnumLabels: Record<string, string>;
   value: unknown;
   defaultValue: unknown;
+};
+type PluginConfigHint = {
+  label?: string;
+  help?: string;
+  placeholder?: string;
+  sensitive?: boolean;
+  advanced?: boolean;
+  multiline?: boolean;
+  enumLabels?: Record<string, string>;
+  itemEnumLabels?: Record<string, string>;
+};
+type PluginConfigGroup = {
+  id: string;
+  label: string;
+};
+type ModelPatternOption = {
+  value: string;
+  label: string;
+  provider: string;
 };
 type PlanForm = {
   tickIntervalMs: number;
@@ -204,8 +228,10 @@ export default defineComponent({
     const extensionDrafts = ref<Record<string, ExtensionDraft>>({});
     const isSavingExtensions = ref(false);
     const extensionSaveStatus = ref("");
+    const extensionPanelNeedsReload = ref(false);
     const selectedExtensionPath = ref("");
     const extensionConfigScope = ref<PluginConfigScope>("project");
+    const extensionConfigGroupId = ref("");
     const extensionAdvancedOpen = ref(false);
     const visibleSecretFields = ref<Record<string, boolean>>({});
     const promptFiles = ref<PromptFile[]>([]);
@@ -216,6 +242,9 @@ export default defineComponent({
     const taskDraft = ref<TaskDraft | null>(null);
     const taskDraftTargetId = ref("");
     const taskMutationId = ref("");
+    const loopRunMutationId = ref("");
+    const expandedLoopRunId = ref("");
+    const tasksPollTimer = ref<number | null>(null);
     const editingTaskId = ref("");
     const taskTitleDraft = ref("");
     const deletingTaskId = ref("");
@@ -254,6 +283,7 @@ export default defineComponent({
     const isProjectMenuOpen = ref(false);
     const isCustomProjectOpen = ref(false);
     const editingProjectId = ref<string | null>(null);
+    const deletingProjectId = ref<string | null>(null);
     const projectNameDraft = ref("");
     const renamingSessionId = ref<string | null>(null);
     const deletingSessionId = ref<string | null>(null);
@@ -317,6 +347,10 @@ export default defineComponent({
     const previewResource = ref<FilePreview | null>(null);
     const previewMode = ref<"source" | "preview">("source");
     const previewWrapLines = ref(true);
+    const previewEditContent = ref("");
+    const isPreviewEditing = ref(false);
+    const isSavingPreview = ref(false);
+    const deletingProjectFilePath = ref("");
     const expandedToolMessageId = ref<string | null>(null);
     const copiedMessageId = ref("");
     const copyFeedbackTimer = ref<number | null>(null);
@@ -331,6 +365,8 @@ export default defineComponent({
     const apiKeyInput = ref<HTMLInputElement | null>(null);
     const fileInput = ref<HTMLInputElement | null>(null);
     const customProjectInput = ref<HTMLInputElement | null>(null);
+    const topPanelTriggerGroup = ref<HTMLElement | null>(null);
+    const topPanelPopover = ref<HTMLElement | null>(null);
     const newProjectName = ref("");
     const customProjectPath = ref("");
     const customProjectError = ref("");
@@ -343,7 +379,7 @@ export default defineComponent({
     const agentHealth = ref<AgentHealth | null>(null);
     const fallbackProject: Project = { id: "", name: "未选择项目", path: "", summary: "" };
     const fallbackSession: Session = { id: "", projectId: "", title: "新会话", time: "", branch: "主线", depth: 0 };
-    const fallbackModel: Model = { id: "", label: "未配置模型", provider: "", modelId: "", api: "", note: "", reasoning: false, thinkingLevelMap: {} };
+    const fallbackModel: Model = { id: "", label: "未配置模型", provider: "", modelId: "", api: "", note: "", reasoning: false, thinkingLevelMap: {}, input: ["text"] };
     const apiOptions = [
       { id: "openai-completions", label: "OpenAI Chat Completions" },
       { id: "openai-responses", label: "OpenAI Responses" },
@@ -365,7 +401,9 @@ export default defineComponent({
     const promptResources = computed(() => resources.value.filter((resource) => resource.type === "prompt"));
     const extensionResources = computed(() => resources.value.filter((resource) => resource.type === "extension"));
     const enabledExtensionCount = computed(() => extensionResources.value.filter((resource) => resource.enabled).length);
-    const hasExtensionDraftChanges = computed(() => extensionResources.value.some((resource) => extensionDraftChanged(resource)));
+    const hasExtensionDraftChanges = computed(() =>
+      extensionPanelNeedsReload.value || extensionResources.value.some((resource) => extensionDraftChanged(resource))
+    );
     const selectedExtension = computed(() => extensionResources.value.find((resource) => resource.path === selectedExtensionPath.value) ?? extensionResources.value[0] ?? null);
     const selectedExtensionDraft = computed(() => selectedExtension.value ? extensionDraft(selectedExtension.value) : null);
     const selectedExtensionConfig = computed(() => {
@@ -375,8 +413,20 @@ export default defineComponent({
       return extensionConfigScopeFor(resource) === "global" ? draft.globalConfig : draft.projectConfig;
     });
     const selectedExtensionFields = computed(() => selectedExtension.value ? pluginSchemaFields(selectedExtension.value, selectedExtensionConfig.value) : []);
-    const visibleExtensionFields = computed(() => selectedExtensionFields.value.filter((field) => extensionAdvancedOpen.value || !field.advanced));
-    const hiddenExtensionFieldCount = computed(() => selectedExtensionFields.value.filter((field) => field.advanced).length);
+    const extensionConfigGroups = computed(() => selectedExtension.value ? pluginConfigGroups(selectedExtension.value, selectedExtensionFields.value) : []);
+    const activeExtensionConfigGroupId = computed(() => {
+      if (extensionConfigGroups.value.length < 2) return "";
+      return extensionConfigGroups.value.some((group) => group.id === extensionConfigGroupId.value)
+        ? extensionConfigGroupId.value
+        : extensionConfigGroups.value[0]?.id ?? "";
+    });
+    const groupedExtensionFields = computed(() => {
+      const activeGroup = activeExtensionConfigGroupId.value;
+      if (!activeGroup) return selectedExtensionFields.value;
+      return selectedExtensionFields.value.filter((field) => pluginFieldRoot(field.path) === activeGroup);
+    });
+    const visibleExtensionFields = computed(() => groupedExtensionFields.value.filter((field) => extensionAdvancedOpen.value || !field.advanced));
+    const hiddenExtensionFieldCount = computed(() => groupedExtensionFields.value.filter((field) => field.advanced).length);
     const selectedExtensionHasConfig = computed(() => selectedExtensionFields.value.length > 0);
     const authRequired = computed(() => authStatus.value?.required === true);
     const authAuthenticated = computed(() => authStatus.value?.authenticated === true);
@@ -391,16 +441,31 @@ export default defineComponent({
     const heartbeatTask = computed(() => tasksConfig.value?.tasks.find((task) => task.id === "heartbeat") ?? null);
     const dreamTask = computed(() => tasksConfig.value?.tasks.find((task) => task.id === "dream") ?? null);
     const customPlanTasks = computed(() => tasksConfig.value?.tasks.filter((task) => !task.builtIn) ?? []);
-    const openUserTasks = computed(() => customPlanTasks.value.filter((task) => !task.completed));
+    const unfinishedUserTasks = computed(() => customPlanTasks.value.filter((task) => !task.completed));
+    const openUserTasks = computed(() => unfinishedUserTasks.value);
     const completedUserTasks = computed(() => customPlanTasks.value.filter((task) => task.completed));
-    const openTaskItems = computed(() => openUserTasks.value.filter((task) => isExecutableTask(task)));
-    const recurringUserTasks = computed(() => openUserTasks.value.filter((task) => isRecurringTask(task)));
-    const visibleUserTasks = computed(() => {
-      if (selectedPlanTaskId.value === "open") return openTaskItems.value;
-      if (selectedPlanTaskId.value === "completed") return completedUserTasks.value;
-      if (selectedPlanTaskId.value === "recurring") return recurringUserTasks.value;
-      return openUserTasks.value;
+    const openTaskItems = computed(() => unfinishedUserTasks.value.filter((task) => isExecutableTask(task)));
+    const recurringUserTasks = computed(() => openTaskItems.value.filter((task) => isRecurringTask(task)));
+    const planRuns = computed(() => tasksConfig.value?.runs ?? []);
+    const activeLoopRunByTaskId = computed(() => {
+      const result = new Map<string, TaskRun>();
+      for (const run of planRuns.value) {
+        if (!isActiveLoopRun(run)) continue;
+        const existing = result.get(run.taskId);
+        if (!existing || runSortTime(run) > runSortTime(existing)) result.set(run.taskId, run);
+      }
+      return result;
     });
+    const visibleUserTasks = computed(() => {
+      if (selectedPlanTaskId.value === "open") return sortUserTasksByRunState(openTaskItems.value);
+      if (selectedPlanTaskId.value === "completed") return sortUserTasksByRunState(completedUserTasks.value);
+      if (selectedPlanTaskId.value === "recurring") return sortUserTasksByRunState(recurringUserTasks.value);
+      return sortUserTasksByRunState(openUserTasks.value);
+    });
+    const isTaskDraftVisible = computed(() => Boolean(
+      taskDraft.value &&
+      (!taskDraftTargetId.value || visibleUserTasks.value.some((task) => task.id === taskDraftTargetId.value))
+    ));
     const selectedUserTaskPanelTitle = computed(() => {
       if (selectedPlanTaskId.value === "open") return "未完成任务";
       if (selectedPlanTaskId.value === "completed") return "已完成事项";
@@ -409,13 +474,13 @@ export default defineComponent({
     });
     const selectedUserTaskPanelCount = computed(() => visibleUserTasks.value.length);
     const isUserTaskPanel = computed(() => selectedPlanTaskId.value === "custom" || selectedPlanTaskId.value === "open" || selectedPlanTaskId.value === "completed" || selectedPlanTaskId.value === "recurring");
-    const planRuns = computed(() => tasksConfig.value?.runs ?? []);
     const planRunStats = computed(() => ({
       total: planRuns.value.length,
       errors: planRuns.value.filter((run) => run.status === "error").length,
       success: planRuns.value.filter((run) => run.status === "success").length,
       skipped: planRuns.value.filter((run) => run.status === "skipped").length
     }));
+    const hasActiveLoopRun = computed(() => activeLoopRunByTaskId.value.size > 0);
     const activeBranchPathIds = computed(() => buildActivePath(sessionTree.value, activeLeafId.value));
     const branchRootNode = computed(() => {
       if (sessionTree.value.length === 0) return null;
@@ -457,6 +522,7 @@ export default defineComponent({
     });
     const activeModel = computed(() => models.value.find((model) => model.id === activeModelId.value) ?? models.value[0] ?? fallbackModel);
     const sendModel = computed(() => models.value.find((model) => model.id === sendModelId.value) ?? models.value[0] ?? fallbackModel);
+    const pluginModelOptions = computed(() => createModelPatternOptions(models.value));
     const visibleMessages = computed(() => {
       const pairedToolCallIds = collectToolCallIds(messages.value);
       const displayMessages = messages.value.filter((message) => shouldShowMessage(message, pairedToolCallIds));
@@ -523,6 +589,9 @@ export default defineComponent({
       if (!message) return null;
       return shouldShowMessage(message, collectToolCallIds(messages.value)) ? message : null;
     });
+    const isBlankSessionStart = computed(() =>
+      isBlankSession.value && visibleMessages.value.length === 0 && !visibleStreamingMessage.value && !isStreaming.value
+    );
     const streamingTokenStats = computed(() => {
       const message = visibleStreamingMessage.value;
       if (!message) return { estimatedTokens: 0, tokensPerSecond: null as number | null };
@@ -590,6 +659,7 @@ export default defineComponent({
     const isPreviewMarkdown = computed(() => previewResource.value?.kind === "text" && previewResource.value.language === "markdown");
     const isPreviewHtml = computed(() => previewResource.value?.kind === "text" && previewResource.value.language === "html");
     const previewLineCount = computed(() => (previewResource.value?.content ?? "").split(/\r?\n/).length);
+    const canEditPreviewText = computed(() => previewResource.value?.kind === "text" && previewResource.value.truncated !== true);
     const workspaceStyle = computed(() => {
       if (isSidebarVisible.value && isRightPanelVisible.value) {
         return {
@@ -863,6 +933,10 @@ export default defineComponent({
         draft.cronExpr = "0 9 * * *";
         draft.cronTz = draft.cronTz || "Asia/Shanghai";
       }
+      draft.executionMode = normalizeTaskExecutionMode(draft.executionMode, draft.mode);
+      draft.channelTarget = normalizeTaskChannelTarget(draft.channelTarget, draft.mode);
+      draft.loopMaxSteps = normalizeLoopBudget(draft.loopMaxSteps, 5, 1, 20);
+      draft.loopMaxMinutes = normalizeLoopBudget(draft.loopMaxMinutes, 15, 1, 180);
     }
 
     function normalizeTaskScheduleKind(value: unknown): TaskScheduleKind {
@@ -886,21 +960,38 @@ export default defineComponent({
     function taskBadgeLabels(task: TaskItem) {
       const labels: string[] = [];
       if (task.kind === "agent") labels.push("自动任务");
-      if (task.kind === "reminder") labels.push("提醒");
+      if (task.executionMode === "loop") labels.push("长任务");
+      if (task.kind === "reminder") labels.push(taskChannelTargetLabel(task.channelTarget, task.channelTargetLabel));
       if (isRecurringTask(task)) labels.push("周期");
       if (!task.enabled && task.kind !== "todo" && !task.completed) labels.push("未启用");
-      if (task.lastStatus === "queued") labels.push("执行中");
+      if (hasActiveTaskRun(task) || task.lastStatus === "running" || task.lastStatus === "queued") labels.push("运行中");
       if (task.lastStatus === "error" || task.lastError) labels.push("执行失败");
       return Array.from(new Set(labels));
     }
 
     function taskBadgeClass(label: string) {
       if (label === "执行失败") return "error";
-      if (label === "执行中") return "running";
+      if (label === "运行中" || label === "执行中") return "running";
       if (label === "已完成") return "done";
       if (label === "周期") return "cycle";
       if (label === "自动任务") return "agent";
+      if (label === "长任务") return "agent";
       return "";
+    }
+
+    function sortUserTasksByRunState(tasks: TaskItem[]) {
+      return [...tasks].sort((a, b) => {
+        const aRun = activeLoopRunByTaskId.value.get(a.id);
+        const bRun = activeLoopRunByTaskId.value.get(b.id);
+        if (aRun && bRun) return runSortTime(bRun) - runSortTime(aRun);
+        if (aRun) return -1;
+        if (bRun) return 1;
+        return 0;
+      });
+    }
+
+    function hasActiveTaskRun(task: TaskItem) {
+      return activeLoopRunByTaskId.value.has(task.id);
     }
 
     function isExecutableTask(task: TaskItem) {
@@ -924,6 +1015,11 @@ export default defineComponent({
       if (run.status === "error") return "失败";
       if (run.status === "skipped") return "跳过";
       if (run.status === "dry-run") return "演练";
+      if (isActiveLoopRun(run)) {
+        if (run.loopControl === "pause") return "暂停中";
+        if (run.loopControl === "cancel") return "取消中";
+        return "运行中";
+      }
       return "已投递";
     }
 
@@ -933,6 +1029,8 @@ export default defineComponent({
 
     function runDeliveryLabel(run: TaskRun) {
       if (run.delivery === "headless") return "后台";
+      if (run.delivery === "new-session") return "新会话";
+      if (run.delivery === "channel") return "通道";
       if (run.delivery === "current-session") return run.displayed === false ? "当前会话-隐藏" : "当前会话";
       return "不投递";
     }
@@ -958,6 +1056,67 @@ export default defineComponent({
     function runMessagePreview(run: TaskRun) {
       const text = run.message.trim().replace(/\s+/g, " ");
       return text.length > 180 ? `${text.slice(0, 180)}...` : text;
+    }
+
+    function isActiveLoopRun(run: TaskRun) {
+      return run.executionMode === "loop" && run.status === "queued" && !run.finishedAt;
+    }
+
+    function runSortTime(run: TaskRun) {
+      const time = Date.parse(run.startedAt || run.createdAt);
+      return Number.isFinite(time) ? time : 0;
+    }
+
+    function loopRunSummary(run: TaskRun) {
+      const stepCount = run.loopStepCount ?? run.loopEvents.filter((event) => event.status !== "running").length;
+      const outcome = loopOutcomeLabel(run.loopOutcome);
+      const control = run.loopControl === "pause" ? " · 已请求暂停" : run.loopControl === "cancel" ? " · 已请求取消" : "";
+      return [`长任务`, stepCount > 0 ? `${stepCount} 轮` : "等待开始", outcome].filter(Boolean).join(" · ") + control;
+    }
+
+    function loopOutcomeLabel(outcome: string) {
+      if (outcome === "done") return "已完成";
+      if (outcome === "waiting") return "等待确认";
+      if (outcome === "paused") return "已暂停";
+      if (outcome === "cancelled") return "已取消";
+      if (outcome === "budget-exhausted") return "达到预算";
+      if (outcome === "error") return "执行失败";
+      return "";
+    }
+
+    function loopEventStatusLabel(event: LoopEvent) {
+      if (event.status === "running") return "执行中";
+      if (event.status === "success") return "完成";
+      if (event.status === "error") return "失败";
+      if (event.status === "waiting") return "等待";
+      if (event.status === "paused") return "暂停";
+      if (event.status === "cancelled") return "取消";
+      return "预算";
+    }
+
+    function loopEventPreview(event: LoopEvent) {
+      const text = event.message.trim().replace(/\s+/g, " ");
+      return text.length > 220 ? `${text.slice(0, 220)}...` : text;
+    }
+
+    function isLoopRunExpanded(run: TaskRun) {
+      return expandedLoopRunId.value === run.runId;
+    }
+
+    function toggleLoopRunExpanded(run: TaskRun) {
+      expandedLoopRunId.value = isLoopRunExpanded(run) ? "" : run.runId;
+    }
+
+    function canPauseLoopRun(run: TaskRun) {
+      return isActiveLoopRun(run) && run.loopControl !== "pause" && run.loopControl !== "cancel";
+    }
+
+    function canResumeLoopRun(run: TaskRun) {
+      return isActiveLoopRun(run) && run.loopControl === "pause";
+    }
+
+    function canCancelLoopRun(run: TaskRun) {
+      return isActiveLoopRun(run) && run.loopControl !== "cancel";
     }
 
     function createModelDraft(model: Partial<ModelConfigModel> = {}): ModelConfigModel {
@@ -1216,24 +1375,12 @@ export default defineComponent({
         const initialProjectId = resolveInitialProjectId(data.projects);
         activeProjectId.value = initialProjectId;
         storeActiveProjectId(initialProjectId);
-        if (initialProjectId && initialProjectId === data.projects[0]?.id) {
-          sessions.value = data.sessions;
-          projectFiles.value = data.files;
-          applyMessagePage(data.messagePage ?? {
-            messages: data.messages,
-            total: data.messages.length,
-            offset: 0,
-            limit: data.messages.length,
-            hasMoreBefore: false
-          });
-          activeSessionId.value = data.sessions[0]?.id ?? "";
-        } else {
-          sessions.value = [];
-          projectFiles.value = [];
-          activeSessionId.value = "";
-          applyMessagePage({ messages: [], total: 0, offset: 0, limit: 0, hasMoreBefore: false });
-          await loadProjectDetails(initialProjectId);
-        }
+        const bootstrapMatchesProject = Boolean(initialProjectId && initialProjectId === data.projects[0]?.id);
+        sessions.value = bootstrapMatchesProject ? data.sessions : [];
+        projectFiles.value = bootstrapMatchesProject ? data.files : [];
+        activeSessionId.value = bootstrapMatchesProject ? data.sessions[0]?.id ?? "" : "";
+        applyMessagePage({ messages: [], total: 0, offset: 0, limit: 0, hasMoreBefore: false });
+        await loadProjectDetails(initialProjectId);
         notice.value = data.health.ok
           ? `已连接 PiAgent ${data.health.piVersion ?? ""}，数据目录：${data.health.agentDir}`
           : `PiAgent 状态：${data.health.status}`;
@@ -1465,21 +1612,25 @@ export default defineComponent({
       pendingMessages.value = pendingMessages.value.filter((message) => !hasMatchingRealMessage(message));
     }
 
-    function createPendingMessage(text: string): ChatMessage {
+    function createPendingMessage(text: string, imageAttachments: Attachment[] = []): ChatMessage {
+      const displayText = displayPromptFileBlocks(text);
       return {
         id: `pending-${Date.now()}-${Math.random().toString(36).slice(2)}`,
         role: "user",
-        text,
+        text: displayText,
+        blocks: createDisplayBlocks(displayText, imageAttachments),
         time: "发送中",
         status: "pending"
       };
     }
 
-    function createLocalUserMessage(text: string): ChatMessage {
+    function createLocalUserMessage(text: string, imageAttachments: Attachment[] = []): ChatMessage {
+      const displayText = displayPromptFileBlocks(text);
       return {
         id: `local-user-${Date.now()}-${Math.random().toString(36).slice(2)}`,
         role: "user",
-        text,
+        text: displayText,
+        blocks: createDisplayBlocks(displayText, imageAttachments),
         time: formatEventTime(Date.now())
       };
     }
@@ -1529,15 +1680,12 @@ export default defineComponent({
       if (message.role === "tool" && message.toolCallId && pairedToolCallIds.has(message.toolCallId)) return false;
       if (message.role !== "assistant") return true;
       if (message.errorMessage || message.stopReason === "error") return true;
-      if (assistantOrderedBlocks(message).some((block) => block.type === "thinking" || block.type === "toolCall")) return true;
+      if (assistantOrderedBlocks(message).some((block) => block.type === "thinking" || block.type === "toolCall" || block.type === "image")) return true;
       return message.text.trim().length > 0;
     }
 
     function assistantOrderedBlocks(message: ChatMessage) {
-      const contentBlocks = contentToMessageBlocks(message.content);
-      if (contentBlocks.length > 0) return contentBlocks;
-      if (message.blocks && message.blocks.length > 0) return message.blocks;
-      return message.text ? [{ type: "text" as const, text: message.text }] : [];
+      return messageDisplayBlocks(message);
     }
 
     function startStreamingDisplay() {
@@ -1754,6 +1902,7 @@ export default defineComponent({
           id: string;
           name: string;
           provider: string;
+          input?: string[];
         }>;
         defaultModel?: { provider: string; modelId: string } | null;
         thinkingLevels?: Record<string, string[]>;
@@ -1774,7 +1923,8 @@ export default defineComponent({
           api: "",
           note: model.provider,
           reasoning,
-          thinkingLevelMap
+          thinkingLevelMap,
+          input: normalizeModelInput(model.input)
         };
       });
       models.value = nextModels;
@@ -1863,10 +2013,12 @@ export default defineComponent({
       promptFiles.value = data.files ?? [];
     }
 
-    async function loadTasksConfig() {
+    async function loadTasksConfig(options: { silent?: boolean } = {}) {
       if (!activeProjectId.value) return;
-      isLoadingPlan.value = true;
-      planError.value = "";
+      if (!options.silent) {
+        isLoadingPlan.value = true;
+        planError.value = "";
+      }
       try {
         const response = await fetch(`/api/tasks-config?projectId=${encodeURIComponent(activeProjectId.value)}`);
         if (!response.ok) {
@@ -1883,10 +2035,54 @@ export default defineComponent({
           selectedPlanTaskId.value = "heartbeat";
         }
       } catch (error) {
-        tasksConfig.value = null;
+        if (!options.silent) tasksConfig.value = null;
         planError.value = error instanceof Error ? error.message : String(error);
       } finally {
-        isLoadingPlan.value = false;
+        if (!options.silent) isLoadingPlan.value = false;
+        scheduleTasksPolling();
+      }
+    }
+
+    function scheduleTasksPolling() {
+      if (tasksPollTimer.value !== null) return;
+      if (activeDialog.value !== "settings" || !hasActiveLoopRun.value) return;
+      tasksPollTimer.value = window.setTimeout(() => {
+        tasksPollTimer.value = null;
+        if (activeDialog.value !== "settings") return;
+        void loadTasksConfig({ silent: true });
+      }, 3000);
+    }
+
+    function stopTasksPolling() {
+      if (tasksPollTimer.value === null) return;
+      window.clearTimeout(tasksPollTimer.value);
+      tasksPollTimer.value = null;
+    }
+
+    async function controlLoopRun(run: TaskRun, action: LoopControlAction) {
+      if (!activeProjectId.value || !isActiveLoopRun(run)) return;
+      loopRunMutationId.value = `${run.runId}:${action}`;
+      planError.value = "";
+      try {
+        const response = await fetch("/api/tasks/run-control", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            projectId: activeProjectId.value,
+            runId: run.runId,
+            action
+          })
+        });
+        if (!response.ok) {
+          const data = (await response.json()) as { error?: string };
+          throw new Error(data.error ?? `HTTP ${response.status}`);
+        }
+        tasksConfig.value = (await response.json()) as TasksConfig;
+        scheduleTasksPolling();
+      } catch (error) {
+        planError.value = error instanceof Error ? error.message : String(error);
+      } finally {
+        loopRunMutationId.value = "";
       }
     }
 
@@ -1971,6 +2167,10 @@ export default defineComponent({
         cronExpr: task.scheduleCronExpr,
         cronTz: task.scheduleCronTz,
         delivery: task.delivery,
+        channelTarget: task.channelTarget,
+        executionMode: task.executionMode,
+        loopMaxSteps: task.loopMaxSteps,
+        loopMaxMinutes: task.loopMaxMinutes,
         prompt: task.prompt || task.title || task.id,
         confidence: "high",
         notes: []
@@ -1980,6 +2180,7 @@ export default defineComponent({
     function normalizeTaskDraftForForm(draft: TaskDraft, fallbackTitle: string): TaskDraft {
       const title = draft.title.trim() || fallbackTitle.trim();
       const mode: TaskDraftMode = draft.mode === "reminder" ? "reminder" : "agent";
+      const executionMode = normalizeTaskExecutionMode(draft.executionMode, mode);
       return {
         ...draft,
         title,
@@ -1991,7 +2192,11 @@ export default defineComponent({
         schedulePreset: draft.schedulePreset,
         cronExpr: draft.cronExpr,
         cronTz: draft.cronTz,
-        delivery: normalizeTaskDelivery(draft.delivery, mode),
+        delivery: normalizeTaskDeliveryForExecution(draft.delivery, mode, executionMode),
+        channelTarget: normalizeTaskChannelTarget(draft.channelTarget, mode),
+        executionMode,
+        loopMaxSteps: normalizeLoopBudget(draft.loopMaxSteps, 5, 1, 20),
+        loopMaxMinutes: normalizeLoopBudget(draft.loopMaxMinutes, 15, 1, 180),
         prompt: title,
         notes: draft.notes
       };
@@ -2000,6 +2205,7 @@ export default defineComponent({
     function prepareTaskDraftForSave(draft: TaskDraft): TaskDraft {
       const title = draft.title.trim();
       const mode = draft.mode;
+      const executionMode = normalizeTaskExecutionMode(draft.executionMode, mode);
       return {
         ...draft,
         title,
@@ -2011,16 +2217,48 @@ export default defineComponent({
         schedulePreset: draft.scheduleKind === "preset" ? draft.schedulePreset : "",
         cronExpr: draft.scheduleKind === "cron" ? draft.cronExpr.trim() : "",
         cronTz: draft.scheduleKind === "cron" ? draft.cronTz.trim() : "",
-        delivery: normalizeTaskDelivery(draft.delivery, mode),
+        delivery: normalizeTaskDeliveryForExecution(draft.delivery, mode, executionMode),
+        channelTarget: normalizeTaskChannelTarget(draft.channelTarget, mode),
+        executionMode,
+        loopMaxSteps: normalizeLoopBudget(draft.loopMaxSteps, 5, 1, 20),
+        loopMaxMinutes: normalizeLoopBudget(draft.loopMaxMinutes, 15, 1, 180),
         prompt: mode === "agent" ? title : ""
       };
     }
 
     function normalizeTaskDelivery(value: unknown, mode: TaskDraftMode): TaskDelivery {
       if (mode === "todo") return "none";
-      if (mode === "reminder") return "current-session";
+      if (mode === "reminder") return "channel";
       if (value === "current-session" || value === "new-session") return value;
       return "headless";
+    }
+
+    function normalizeTaskExecutionMode(value: unknown, mode: TaskDraftMode): TaskDraft["executionMode"] {
+      return mode === "agent" && value === "loop" ? "loop" : "single";
+    }
+
+    function normalizeTaskChannelTarget(value: unknown, mode: TaskDraftMode): TaskDraft["channelTarget"] {
+      if (mode !== "reminder") return "";
+      if (value === "wechat" || value === "feishu") return value;
+      return "wechat";
+    }
+
+    function taskChannelTargetLabel(value: TaskDraft["channelTarget"], targetLabel = "") {
+      const suffix = targetLabel ? `：${targetLabel}` : "";
+      if (value === "feishu") return `飞书提醒${suffix}`;
+      if (value === "wechat") return `微信提醒${suffix}`;
+      return "未指定提醒";
+    }
+
+    function normalizeTaskDeliveryForExecution(value: unknown, mode: TaskDraftMode, executionMode: TaskDraft["executionMode"]): TaskDelivery {
+      const delivery = normalizeTaskDelivery(value, mode);
+      return executionMode === "loop" && delivery === "current-session" ? "headless" : delivery;
+    }
+
+    function normalizeLoopBudget(value: unknown, fallback: number, min: number, max: number) {
+      const number = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
+      if (!Number.isFinite(number)) return fallback;
+      return Math.min(max, Math.max(min, Math.floor(number)));
     }
 
     async function createUserTask() {
@@ -2286,6 +2524,19 @@ export default defineComponent({
       return data;
     }
 
+    function resetRuntimeView(): void {
+      eventSource.value?.close();
+      eventSource.value = null;
+      agentState.value = null;
+      sessionStats.value = null;
+      sessionTree.value = [];
+      activeLeafId.value = null;
+      systemPrompt.value = null;
+      endStreamingDisplay();
+      isStreaming.value = false;
+      isCompacting.value = false;
+    }
+
     async function loadSessionTree() {
       if (isBlankSession.value) {
         sessionTree.value = [];
@@ -2298,19 +2549,19 @@ export default defineComponent({
       if (!sid) {
         sessionTree.value = [];
         activeLeafId.value = null;
-        systemPrompt.value = agentState.value?.systemPrompt ?? null;
+        systemPrompt.value = null;
         return;
       }
 
       try {
-        const data = await sendAgentCommand<{ tree?: SessionTreeNode[]; leafId?: string | null; systemPrompt?: string }>(sid, { type: "get_session_tree" });
+        const response = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(sid)}`));
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = (await response.json()) as { tree?: SessionTreeNode[]; leafId?: string | null };
         sessionTree.value = data.tree ?? [];
         activeLeafId.value = typeof data.leafId === "string" ? data.leafId : null;
-        systemPrompt.value = typeof data.systemPrompt === "string" ? data.systemPrompt : null;
       } catch {
         sessionTree.value = [];
         activeLeafId.value = null;
-        systemPrompt.value = agentState.value?.systemPrompt ?? null;
       }
     }
 
@@ -2488,10 +2739,12 @@ export default defineComponent({
     }
 
     async function selectProject(projectId: string) {
+      resetRuntimeView();
       activeProjectId.value = projectId;
       storeActiveProjectId(projectId);
       isBlankSession.value = false;
       blankSessionId.value = "";
+      activeSessionId.value = "";
       pendingMessages.value = [];
       projectFiles.value = [];
       sessions.value = [];
@@ -2534,13 +2787,17 @@ export default defineComponent({
 
     function toggleProjectMenu() {
       isProjectMenuOpen.value = !isProjectMenuOpen.value;
-      if (!isProjectMenuOpen.value) isCustomProjectOpen.value = false;
+      if (!isProjectMenuOpen.value) {
+        isCustomProjectOpen.value = false;
+        deletingProjectId.value = null;
+      }
     }
 
     async function openDefaultProject() {
       isCustomProjectOpen.value = true;
       customProjectMode.value = "default";
       editingProjectId.value = null;
+      deletingProjectId.value = null;
       newProjectName.value = "";
       customProjectPath.value = "";
       customProjectError.value = "";
@@ -2576,6 +2833,7 @@ export default defineComponent({
       isCustomProjectOpen.value = true;
       customProjectMode.value = "custom";
       editingProjectId.value = null;
+      deletingProjectId.value = null;
       newProjectName.value = "";
       customProjectPath.value = "";
       customProjectError.value = "";
@@ -2661,6 +2919,7 @@ export default defineComponent({
 
     function startRenameProject(project: Project) {
       editingProjectId.value = project.id;
+      deletingProjectId.value = null;
       isCustomProjectOpen.value = false;
       projectNameDraft.value = project.name;
       void nextTick(() => {
@@ -2675,6 +2934,55 @@ export default defineComponent({
       projectNameDraft.value = "";
     }
 
+    function startDeleteProject(project: Project) {
+      deletingProjectId.value = project.id;
+      editingProjectId.value = null;
+      isCustomProjectOpen.value = false;
+    }
+
+    function cancelDeleteProject() {
+      deletingProjectId.value = null;
+    }
+
+    async function confirmDeleteProject(projectId: string, mode: ProjectDeleteMode) {
+      const wasActiveProject = projectId === activeProjectId.value;
+      deletingProjectId.value = null;
+      try {
+        const response = await fetch("/api/project-delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectId, mode })
+        });
+        const data = (await response.json().catch(() => ({}))) as { projects?: Project[]; error?: string };
+        if (!response.ok || !data.projects) {
+          throw new Error(data.error ?? `HTTP ${response.status}`);
+        }
+        projects.value = data.projects;
+        isProjectMenuOpen.value = false;
+
+        const activeProjectStillExists = projects.value.some((project) => project.id === activeProjectId.value);
+        if (wasActiveProject || !activeProjectStillExists) {
+          const nextProjectId = projects.value[0]?.id ?? "";
+          if (nextProjectId) {
+            await selectProject(nextProjectId);
+          } else {
+            activeProjectId.value = "";
+            storeActiveProjectId("");
+            resetRuntimeView();
+            activeSessionId.value = "";
+            sessions.value = [];
+            projectFiles.value = [];
+            messages.value = [];
+            resetMessageWindow();
+          }
+        }
+
+        notice.value = mode === "deleteData" ? "已完全删除项目。" : "已删除项目，数据已保留。";
+      } catch (error) {
+        notice.value = `删除项目失败：${error instanceof Error ? error.message : String(error)}`;
+      }
+    }
+
     function handlePointerDown(event: PointerEvent) {
       const target = event.target;
       if (!(target instanceof Element)) return;
@@ -2685,6 +2993,14 @@ export default defineComponent({
 
       if (renamingSessionId.value && !target.closest(".session-rename-input")) {
         void applyRenameSession();
+      }
+
+      if (
+        deletingProjectId.value &&
+        !target.closest(".project-delete-confirm") &&
+        !target.closest(".project-delete-trigger")
+      ) {
+        deletingProjectId.value = null;
       }
 
       if (!target.closest(".composer-popover-anchor")) {
@@ -2923,6 +3239,34 @@ export default defineComponent({
       throw lastError instanceof Error ? lastError : new Error(String(lastError));
     }
 
+    async function refreshRuntimeAfterFileReload() {
+      await Promise.all([
+        loadModels(),
+        loadResources(),
+        loadSkills(),
+        loadConfigSummary(),
+        loadPromptFiles()
+      ]);
+      if (activeSessionId.value && !isBlankSession.value) {
+        connectEvents(activeSessionId.value);
+        let reloaded = false;
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          const state = await loadRuntimeState();
+          if (state) {
+            reloaded = true;
+            await loadSessionTree();
+            break;
+          }
+          await wait(250);
+        }
+        if (!reloaded) {
+          await loadSessionTree();
+        }
+      } else {
+        await loadRuntimeState();
+      }
+    }
+
     function wait(ms: number) {
       return new Promise<void>((resolve) => {
         window.setTimeout(resolve, ms);
@@ -3066,6 +3410,20 @@ export default defineComponent({
       }
     }
 
+    function closeTopPanelIfOutside(target: EventTarget | null) {
+      if (!activeTopPanel.value || !(target instanceof Node)) return;
+      if (topPanelTriggerGroup.value?.contains(target) || topPanelPopover.value?.contains(target)) return;
+      activeTopPanel.value = null;
+    }
+
+    function handleTopPanelPointerDown(event: PointerEvent) {
+      closeTopPanelIfOutside(event.target);
+    }
+
+    function handleTopPanelFocusIn(event: FocusEvent) {
+      closeTopPanelIfOutside(event.target);
+    }
+
     async function exportHtml() {
       activeTopPanel.value = null;
       if (isBlankSession.value) {
@@ -3116,6 +3474,9 @@ export default defineComponent({
       if (activeDialog.value === "skillManager") {
         resetExtensionDrafts();
         resetResourceImportPreview();
+      }
+      if (activeDialog.value === "settings") {
+        stopTasksPolling();
       }
       activeDialog.value = null;
     }
@@ -3633,7 +3994,7 @@ export default defineComponent({
         .map((block) => block.text)
         .filter(Boolean)
         .join("\n");
-      return text || message.text || message.errorMessage || message.error || "";
+      return displayPromptFileBlocks(text || message.text || message.errorMessage || message.error || "");
     }
 
     async function writeClipboardText(text: string): Promise<void> {
@@ -3691,7 +4052,7 @@ export default defineComponent({
       const preview = previewResource.value;
       if (!preview) return;
       const prefix = draft.value.trimEnd() ? "\n" : "";
-      draft.value = `${draft.value.trimEnd()}${prefix}@${preview.path}`;
+      draft.value = `${draft.value.trimEnd()}${prefix}@${projectRelativePreviewPath(preview)}`;
       notice.value = `已引用 ${preview.name}。`;
       void focusDraftInput();
     }
@@ -3763,7 +4124,7 @@ export default defineComponent({
       if (attachments.value.length === 0) return message;
       const attachmentLines = attachments.value
         .filter((attachment) => !attachment.mimeType.startsWith("image/"))
-        .map((attachment) => `@${attachment.path}`);
+        .map(formatAttachmentForPrompt);
       if (attachmentLines.length === 0) return message || "请查看随消息附带的图片。";
       return `${message}${message ? "\n\n" : ""}${attachmentLines.join("\n")}`;
     }
@@ -3779,8 +4140,22 @@ export default defineComponent({
       return images.length > 0 ? images : undefined;
     }
 
+    function hasImageAttachments() {
+      return attachments.value.some((attachment) => attachment.mimeType.startsWith("image/"));
+    }
+
+    function currentModelSupportsImages() {
+      return sendModel.value.input.includes("image");
+    }
+
+    function ensureImageAttachmentsSupported() {
+      if (!hasImageAttachments() || currentModelSupportsImages()) return true;
+      notice.value = `当前模型 ${sendModel.value.label || "未配置模型"} 不支持图像输入，请切换支持图片的模型，或先在模型设置里启用“支持图像输入”。`;
+      return false;
+    }
+
     function isProjectFileExpanded(file: ProjectFile) {
-      return expandedProjectFilePaths.value[file.path] ?? file.depth < 1;
+      return expandedProjectFilePaths.value[file.path] ?? shouldProjectFileExpandByDefault(file);
     }
 
     function toggleProjectFile(file: ProjectFile) {
@@ -3799,19 +4174,42 @@ export default defineComponent({
       void previewProjectFile(file);
     }
 
-    function getProjectFileFullPath(file: ProjectFile) {
-      const separator = activeProject.value.path.includes("/") ? "/" : "\\";
-      return `${activeProject.value.path.replace(/[\\/]+$/, "")}${separator}${file.path}`;
-    }
-
     function referenceProjectFile(file: ProjectFile) {
       const prefix = draft.value.trimEnd() ? "\n" : "";
-      draft.value = `${draft.value.trimEnd()}${prefix}@${getProjectFileFullPath(file)}`;
+      draft.value = `${draft.value.trimEnd()}${prefix}@${file.path}`;
       notice.value = `已引用 ${file.name}。`;
       void nextTick(() => {
         resizeDraftInput();
         draftInput.value?.focus();
       });
+    }
+
+    async function deleteProjectFile(file: ProjectFile) {
+      if (!file.canDelete) {
+        notice.value = "该路径受保护，不能删除。";
+        return;
+      }
+      const label = file.type === "folder" ? "文件夹" : "文件";
+      if (!window.confirm(`删除${label}“${file.name}”？`)) return;
+      deletingProjectFilePath.value = file.path;
+      try {
+        const response = await fetch("/api/file-delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectId: activeProjectId.value, path: file.path })
+        });
+        const data = (await response.json().catch(() => ({}))) as { files?: ProjectFile[]; error?: string };
+        if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
+        projectFiles.value = data.files ?? projectFiles.value.filter((item) => item.path !== file.path);
+        if (previewResource.value && projectRelativePreviewPath(previewResource.value) === file.path) {
+          closePreviewResource();
+        }
+        notice.value = `已删除 ${file.name}。`;
+      } catch (error) {
+        notice.value = `删除失败：${error instanceof Error ? error.message : String(error)}`;
+      } finally {
+        deletingProjectFilePath.value = "";
+      }
     }
 
     async function previewProjectFile(file: ProjectFile) {
@@ -3829,12 +4227,16 @@ export default defineComponent({
       previewResource.value = data;
       previewMode.value = data.language === "markdown" || data.kind === "docx" ? "preview" : "source";
       previewWrapLines.value = true;
+      isPreviewEditing.value = false;
+      previewEditContent.value = data.kind === "text" ? data.content ?? "" : "";
       if (!isRightPanelVisible.value) isRightPanelVisible.value = true;
       notice.value = `已打开 ${file.name}。`;
     }
 
     function closePreviewResource() {
       previewResource.value = null;
+      isPreviewEditing.value = false;
+      previewEditContent.value = "";
       isRightPanelVisible.value = false;
     }
 
@@ -3847,12 +4249,57 @@ export default defineComponent({
 
     function projectRelativePreviewPath(preview: FilePreview) {
       const projectPath = activeProject.value.path.replace(/[\\/]+$/, "");
-      if (!preview.path.toLowerCase().startsWith(projectPath.toLowerCase())) return preview.path;
+      if (!isSameOrChildDisplayPath(preview.path, projectPath)) return preview.path;
       return preview.path.slice(projectPath.length).replace(/^[/\\]+/, "");
     }
 
     function togglePreviewWrapLines() {
       previewWrapLines.value = !previewWrapLines.value;
+    }
+
+    function startPreviewEdit() {
+      if (!canEditPreviewText.value || !previewResource.value) return;
+      previewEditContent.value = previewResource.value.content ?? "";
+      isPreviewEditing.value = true;
+      previewMode.value = "source";
+    }
+
+    function cancelPreviewEdit() {
+      previewEditContent.value = previewResource.value?.content ?? "";
+      isPreviewEditing.value = false;
+    }
+
+    async function savePreviewEdit() {
+      const preview = previewResource.value;
+      if (!preview || !canEditPreviewText.value) return;
+      isSavingPreview.value = true;
+      try {
+        const response = await fetch("/api/file-text", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            projectId: activeProjectId.value,
+            path: projectRelativePreviewPath(preview),
+            content: previewEditContent.value
+          })
+        });
+        const data = (await response.json().catch(() => ({}))) as { preview?: FilePreview; error?: string; reloaded?: boolean };
+        if (!response.ok || data.error || !data.preview) throw new Error(data.error ?? `HTTP ${response.status}`);
+        previewResource.value = data.preview;
+        previewEditContent.value = data.preview.content ?? "";
+        isPreviewEditing.value = false;
+        await loadProjectFiles(activeProjectId.value);
+        if (data.reloaded) {
+          await refreshRuntimeAfterFileReload();
+          notice.value = `已保存 ${data.preview.name}，并重载当前会话。`;
+        } else {
+          notice.value = `已保存 ${data.preview.name}。`;
+        }
+      } catch (error) {
+        notice.value = `保存失败：${error instanceof Error ? error.message : String(error)}`;
+      } finally {
+        isSavingPreview.value = false;
+      }
     }
 
     async function applyDirectoryRestriction(mode: DirectoryRestrictionMode) {
@@ -4118,6 +4565,7 @@ export default defineComponent({
       if (!selectedExtensionPath.value && extensionResources.value.length > 0) {
         selectedExtensionPath.value = extensionResources.value[0].path;
       }
+      extensionPanelNeedsReload.value = false;
       extensionSaveStatus.value = "";
     }
 
@@ -4166,6 +4614,8 @@ export default defineComponent({
 
     function selectExtensionResource(resource: ResourceItem) {
       selectedExtensionPath.value = resource.path;
+      extensionConfigGroupId.value = "";
+      extensionAdvancedOpen.value = false;
       if (!extensionCanUseGlobalScope(resource)) {
         extensionConfigScope.value = "project";
       }
@@ -4189,11 +4639,15 @@ export default defineComponent({
     }
 
     function updateExtensionConfigField(field: PluginSchemaField, event: Event) {
+      const input = event.target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+      const value = readPluginFieldInputValue(field, input);
+      updateExtensionConfigFieldValue(field, value);
+    }
+
+    function updateExtensionConfigFieldValue(field: PluginSchemaField, value: unknown) {
       const resource = selectedExtension.value;
       if (!resource) return;
       const draft = extensionDraft(resource);
-      const input = event.target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
-      const value = readPluginFieldInputValue(field, input);
       const scope = extensionConfigScopeFor(resource);
       const targetConfig = scope === "global" ? draft.globalConfig : draft.projectConfig;
       const nextConfig = setNestedConfigValue(targetConfig, field.path, value);
@@ -4204,6 +4658,76 @@ export default defineComponent({
           [scope === "global" ? "globalConfig" : "projectConfig"]: nextConfig
         }
       };
+    }
+
+    function updatePluginPrimaryModelField(field: PluginSchemaField, event: Event) {
+      const input = event.target as HTMLSelectElement;
+      updateExtensionConfigFieldValue(field, input.value);
+    }
+
+    function updatePluginFallbackModelField(field: PluginSchemaField, value: string, event: Event) {
+      const input = event.target as HTMLInputElement;
+      const selected = splitPluginModelPatterns(pluginConfigFieldTextValue(field));
+      const next = input.checked
+        ? [...selected.filter((item) => item !== value), value]
+        : selected.filter((item) => item !== value);
+      updateExtensionConfigFieldValue(field, next.join("、"));
+    }
+
+    function pluginModelOptionsForSelectedField(field: PluginSchemaField) {
+      return pluginModelOptionsForField(field, pluginModelOptions.value);
+    }
+
+    function pluginFallbackModelSummary(field: PluginSchemaField) {
+      const selected = splitPluginModelPatterns(pluginConfigFieldTextValue(field));
+      if (selected.length === 0) return "未选择备用模型";
+      const labelByValue = new Map(pluginModelOptionsForSelectedField(field).map((option) => [option.value, option.label]));
+      const labels = selected.map((value) => labelByValue.get(value) ?? value);
+      return labels.length <= 2 ? labels.join("、") : `已选 ${labels.length} 个：${labels.slice(0, 2).join("、")}...`;
+    }
+
+    function pluginEnumLabel(field: PluginSchemaField, value: string) {
+      return field.enumLabels[value] ?? value;
+    }
+
+    function pluginItemEnumLabel(field: PluginSchemaField, value: string) {
+      return field.itemEnumLabels[value] ?? value;
+    }
+
+    function pluginArrayEnumSelected(field: PluginSchemaField, value: string) {
+      return Array.isArray(field.value) && field.value.includes(value);
+    }
+
+    function updatePluginArrayEnumField(field: PluginSchemaField, value: string, event: Event) {
+      const input = event.target as HTMLInputElement;
+      const selected = Array.isArray(field.value) ? field.value.filter((item): item is string => typeof item === "string") : [];
+      const next = input.checked
+        ? [...selected.filter((item) => item !== value), value]
+        : selected.filter((item) => item !== value);
+      updateExtensionConfigFieldValue(field, next);
+    }
+
+    function pluginModelOptionLabel(option: ModelPatternOption) {
+      return `${option.label} · ${option.provider}`;
+    }
+
+    function handleExtensionConfigPanelMessage(event: MessageEvent) {
+      if (event.origin !== window.location.origin) return;
+      const data = event.data as unknown;
+      if (!isRecord(data)) return;
+      if (data.type === "piagentui:extension-config-dirty") {
+        const resource = selectedExtension.value;
+        if (!resource || data.path !== resource.path) return;
+        extensionPanelNeedsReload.value = true;
+        extensionSaveStatus.value = "待保存并重载";
+        return;
+      }
+      if (data.type !== "piagentui:extension-config-group") return;
+      const resource = selectedExtension.value;
+      if (!resource || data.path !== resource.path || typeof data.groupId !== "string") return;
+      if (!extensionConfigGroups.value.some((group) => group.id === data.groupId)) return;
+      extensionConfigGroupId.value = data.groupId;
+      extensionAdvancedOpen.value = false;
     }
 
     function toggleSecretField(path: string) {
@@ -4242,14 +4766,14 @@ export default defineComponent({
           }
           return result;
         });
-        if (changes.length === 0 && configPatches.length === 0) return;
         const response = await fetch("/api/extensions", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             projectId: activeProjectId.value,
             changes,
-            configPatches
+            configPatches,
+            reload: extensionPanelNeedsReload.value
           })
         });
         if (!response.ok) {
@@ -4259,7 +4783,14 @@ export default defineComponent({
         const data = (await response.json()) as { resources?: ResourceItem[] };
         resources.value = data.resources ?? [];
         resetExtensionDrafts();
-        await Promise.all([loadSkills(), loadTools(), loadRuntimeState()]);
+        await Promise.all([loadSkills(), loadTools()]);
+        if (activeSessionId.value && !isBlankSession.value) {
+          await sendAgentCommand(activeSessionId.value, { type: "get_state" });
+          connectEvents(activeSessionId.value);
+          await loadRuntimeState();
+        } else {
+          await loadRuntimeState();
+        }
         extensionSaveStatus.value = "已保存并重载";
         notice.value = "插件设置已保存并重载。";
       } catch (error) {
@@ -4319,14 +4850,27 @@ export default defineComponent({
 
     function shortPath(path: string) {
       const projectPath = activeProject.value.path.replace(/[\\/]+$/, "");
-      if (path.toLowerCase().startsWith(`${projectPath.toLowerCase()}\\`)) {
+      if (isSameOrChildDisplayPath(path, projectPath)) {
         return `.${path.slice(projectPath.length)}`;
       }
       const agentPath = configSummary.value?.agentDir.replace(/[\\/]+$/, "");
-      if (agentPath && path.toLowerCase().startsWith(`${agentPath.toLowerCase()}\\`)) {
+      if (agentPath && isSameOrChildDisplayPath(path, agentPath)) {
         return `~/.pi/agent${path.slice(agentPath.length)}`;
       }
       return path;
+    }
+
+    function isSameOrChildDisplayPath(path: string, root: string): boolean {
+      const normalizedPath = trimDisplayPath(path).replace(/\\/g, "/");
+      const normalizedRoot = trimDisplayPath(root).replace(/\\/g, "/");
+      const caseInsensitive = /^[A-Za-z]:\//.test(normalizedRoot) || normalizedRoot.startsWith("//");
+      const left = caseInsensitive ? normalizedPath.toLowerCase() : normalizedPath;
+      const right = caseInsensitive ? normalizedRoot.toLowerCase() : normalizedRoot;
+      return left === right || left.startsWith(`${right}/`);
+    }
+
+    function trimDisplayPath(path: string): string {
+      return path.replace(/[\\/]+$/, "");
     }
 
     function mcpServerSummary(server: McpServerConfig): string {
@@ -4382,7 +4926,8 @@ export default defineComponent({
       if (!sid) return;
       const wasStreaming = isStreaming.value;
       if (!wasStreaming && !ensureModelReady()) return;
-      const pendingMessage = createPendingMessage(message);
+      if (!ensureImageAttachmentsSupported()) return;
+      const pendingMessage = createPendingMessage(message, attachments.value);
       pendingMessage.time = "引导中";
       pendingMessages.value = [...pendingMessages.value, pendingMessage];
       draft.value = "";
@@ -4408,7 +4953,8 @@ export default defineComponent({
       const images = buildPromptImages();
       const sid = activeSessionId.value;
       if (!sid) return;
-      const pendingMessage = createPendingMessage(message);
+      if (!ensureImageAttachmentsSupported()) return;
+      const pendingMessage = createPendingMessage(message, attachments.value);
       pendingMessage.time = "跟进排队";
       pendingMessages.value = [...pendingMessages.value, pendingMessage];
       draft.value = "";
@@ -4446,10 +4992,11 @@ export default defineComponent({
       const message = buildPromptMessage();
       if (!message) return;
       if (!ensureModelReady()) return;
+      if (!ensureImageAttachmentsSupported()) return;
       closeComposerPopovers();
       const pendingAttachments = [...attachments.value];
       const images = buildPromptImages();
-      const localUserMessage = createLocalUserMessage(message);
+      const localUserMessage = createLocalUserMessage(message, pendingAttachments);
       appendRuntimeMessage(localUserMessage);
       draft.value = "";
       attachments.value = [];
@@ -4527,6 +5074,14 @@ export default defineComponent({
     watch(sendModelId, () => {
       clampActiveThinkingLevel();
       clampSendThinkingLevel();
+    });
+
+    watch([activeDialog, hasActiveLoopRun], () => {
+      if (activeDialog.value === "settings" && hasActiveLoopRun.value) {
+        scheduleTasksPolling();
+      } else {
+        stopTasksPolling();
+      }
     });
 
     watch(
@@ -4630,9 +5185,15 @@ export default defineComponent({
       container.scrollTo({ top: Math.max(targetTop - 16, 0), behavior });
     }
 
+    window.addEventListener("message", handleExtensionConfigPanelMessage);
+    document.addEventListener("pointerdown", handleTopPanelPointerDown);
+    document.addEventListener("focusin", handleTopPanelFocusIn);
     void nextTick(resizeDraftInput);
     void initializeApp();
     onBeforeUnmount(() => {
+      window.removeEventListener("message", handleExtensionConfigPanelMessage);
+      document.removeEventListener("pointerdown", handleTopPanelPointerDown);
+      document.removeEventListener("focusin", handleTopPanelFocusIn);
       eventSource.value?.close();
       if (refreshTimer.value !== null) {
         window.clearTimeout(refreshTimer.value);
@@ -4649,6 +5210,7 @@ export default defineComponent({
       if (refreshFeedbackTimer.value !== null) {
         window.clearTimeout(refreshFeedbackTimer.value);
       }
+      stopTasksPolling();
       stopStreamStatsRefresh();
       stopColumnResize();
     });
@@ -4669,6 +5231,8 @@ export default defineComponent({
       agentPhase,
       abortCompaction,
       apiKeyInput,
+      topPanelTriggerGroup,
+      topPanelPopover,
       agentHealth,
       activeModel,
       activeProject,
@@ -4713,6 +5277,7 @@ export default defineComponent({
       isExplorerOpen,
       hasEarlierMessages,
       isBlankSession,
+      isBlankSessionStart,
       isCompacting,
       isCustomProjectOpen,
       isDarkMode,
@@ -4729,6 +5294,7 @@ export default defineComponent({
       planRunStats,
       isFetchingProviderModels,
       copiedMessageId,
+      loopRunMutationId,
       isProjectMenuOpen,
       isLoadingSkills,
       isLoadingPlan,
@@ -4766,6 +5332,7 @@ export default defineComponent({
       newTaskText,
       taskDraft,
       taskDraftTargetId,
+      isTaskDraftVisible,
       editingTaskId,
       taskTitleDraft,
       deletingTaskId,
@@ -4783,9 +5350,15 @@ export default defineComponent({
       previewResource,
       previewDataUrl,
       previewDownloadUrl,
+      previewEditContent,
       previewMode,
       previewResourceMeta,
       previewWrapLines,
+      isPreviewEditing,
+      isSavingPreview,
+      canEditPreviewText,
+      deletingProjectFilePath,
+      deletingProjectId,
       projectNameDraft,
       providerApiKey,
       providerApiType,
@@ -4840,6 +5413,7 @@ export default defineComponent({
       setTaskDraftCronTz,
       taskBadgeLabels,
       taskBadgeClass,
+      hasActiveTaskRun,
       isExecutableTask,
       skillAddMode,
       skillInstallScope,
@@ -4884,10 +5458,12 @@ export default defineComponent({
       applyRenameSession,
       applyThinkingInline,
       applyCustomProject,
+      cancelDeleteProject,
       cancelCustomProject,
       closeDialog,
       compactSession,
       createNewSession,
+      confirmDeleteProject,
       fetchProviderModels,
       saveModelProvider,
       saveTasksConfig,
@@ -4895,6 +5471,7 @@ export default defineComponent({
       createUserTask,
       createTaskDraftFromTask,
       confirmTaskDraft,
+      controlLoopRun,
       cancelTaskDraft,
       startTaskTitleEdit,
       cancelTaskTitleEdit,
@@ -4909,6 +5486,7 @@ export default defineComponent({
       setPlanTickMinutes,
       setUserTaskCompleted,
       setUserTaskCompletedFromEvent,
+      startDeleteProject,
       forkFromMessage,
       forkMessages,
       handlePointerDown,
@@ -4932,6 +5510,7 @@ export default defineComponent({
       copyMessage,
       editFromMessage,
       referenceProjectFile,
+      deleteProjectFile,
       handleProjectFileClick,
       handleAttachmentChange,
       searchSkills,
@@ -4969,8 +5548,20 @@ export default defineComponent({
       extensionConfigPanelUrl,
       extensionConfigPanelHeight,
       updateExtensionConfigField,
+      updatePluginPrimaryModelField,
+      updatePluginFallbackModelField,
+      updatePluginArrayEnumField,
       toggleSecretField,
       pluginConfigFieldTextValue,
+      pluginModelOptionsForField: pluginModelOptionsForSelectedField,
+      pluginEnumLabel,
+      pluginItemEnumLabel,
+      pluginArrayEnumSelected,
+      pluginModelOptionLabel,
+      pluginFallbackModelSelected,
+      pluginFallbackModelSummary,
+      isModelPrimaryPluginField,
+      isModelFallbackPluginField,
       applyDirectoryRestriction,
       applyToolPreset,
       refreshAll,
@@ -5012,6 +5603,9 @@ export default defineComponent({
       toggleToolMessage,
       closePreviewResource,
       togglePreviewWrapLines,
+      startPreviewEdit,
+      cancelPreviewEdit,
+      savePreviewEdit,
       isAssistantMessageError,
       isToolMessageError,
       canEditFromMessage,
@@ -5019,6 +5613,8 @@ export default defineComponent({
       hasSessionChildren,
       toggleSessionCollapsed,
       assistantOrderedBlocks,
+      messageDisplayBlocks,
+      messageImageSrc,
       assistantMetaLabel,
       formatStreamingSpeed,
       systemMetaLabel,
@@ -5045,9 +5641,18 @@ export default defineComponent({
       taskScheduleLabel,
       taskTimelineLabel,
       taskStatusLabel,
+      normalizeTaskDraftSchedule,
       planRunsForTask,
       runDeliveryLabel,
       runDurationLabel,
+      loopEventPreview,
+      loopEventStatusLabel,
+      loopRunSummary,
+      isLoopRunExpanded,
+      toggleLoopRunExpanded,
+      canPauseLoopRun,
+      canResumeLoopRun,
+      canCancelLoopRun,
       runMessagePreview,
       runStatusClass,
       runStatusLabel,
@@ -5070,6 +5675,7 @@ export default defineComponent({
 });
 
 type TextMessageBlock = Extract<ChatMessageBlock, { type: "text" }>;
+type ImageMessageBlock = Extract<ChatMessageBlock, { type: "image" }>;
 type ToolCallMessageBlock = Extract<ChatMessageBlock, { type: "toolCall" }>;
 
 function downloadBlob(blob: Blob, fileName: string): void {
@@ -5239,6 +5845,19 @@ function normalizeMessageRole(value: unknown): ChatMessage["role"] | null {
   return null;
 }
 
+function messageDisplayBlocks(message: ChatMessage): ChatMessageBlock[] {
+  const contentBlocks = contentToMessageBlocks(message.content);
+  if (contentBlocks.length > 0) return displayMessageBlocks(contentBlocks);
+  if (message.blocks && message.blocks.length > 0) return displayMessageBlocks(message.blocks);
+  return message.text ? [{ type: "text", text: message.text }] : [];
+}
+
+function displayMessageBlocks(blocks: ChatMessageBlock[]): ChatMessageBlock[] {
+  return blocks
+    .flatMap((block) => block.type === "text" ? displayTextAsBlocks(block.text) : [block])
+    .filter((block) => block.type !== "text" || block.text.length > 0);
+}
+
 function contentToMessageBlocks(content: unknown): ChatMessageBlock[] {
   if (typeof content === "string") return content ? [{ type: "text", text: content }] : [];
   if (!Array.isArray(content)) return [];
@@ -5262,6 +5881,11 @@ function contentToMessageBlocks(content: unknown): ChatMessageBlock[] {
     if (item.type === "thinking") {
       const thinking = readBlockText(item, "thinking");
       if (thinking) blocks.push({ type: "thinking", thinking });
+      continue;
+    }
+    if (item.type === "image") {
+      const image = normalizeImageContent(item);
+      if (image) blocks.push(image);
       continue;
     }
     const text = readBlockText(item, "text");
@@ -5327,11 +5951,31 @@ function normalizeImageContent(value: Record<string, unknown>): ChatMessageConte
 }
 
 function blocksToMessageText(blocks: ChatMessageBlock[]): string {
-  return blocks
+  const text = blocks
     .filter(isTextMessageBlock)
     .map((block) => block.text)
     .filter(Boolean)
     .join("\n");
+  return displayPromptFileBlocks(text);
+}
+
+function createDisplayBlocks(text: string, imageAttachments: Attachment[]): ChatMessageBlock[] | undefined {
+  const blocks: ChatMessageBlock[] = text ? displayTextAsBlocks(text) : [];
+  for (const attachment of imageAttachments) {
+    if (!attachment.mimeType.startsWith("image/")) continue;
+    blocks.push({ type: "image", data: attachment.contentBase64, mimeType: attachment.mimeType });
+  }
+  return blocks.length > 0 ? blocks : undefined;
+}
+
+function messageImageSrc(block: ImageMessageBlock): string {
+  if (block.source?.type === "url") return block.source.url ?? "";
+  if (block.source?.type === "base64") {
+    const mimeType = block.source.media_type ?? "image/png";
+    return block.source.data ? `data:${mimeType};base64,${block.source.data}` : "";
+  }
+  const mimeType = block.mimeType ?? "image/png";
+  return block.data ? `data:${mimeType};base64,${block.data}` : "";
 }
 
 function readBlockText(record: Record<string, unknown>, primaryKey: string): string {
@@ -5422,13 +6066,17 @@ function visibleProjectFiles(files: ProjectFile[], expandedPaths: Record<string,
     if (collapsedDepths.length > 0) continue;
 
     result.push(file);
-    const isExpanded = expandedPaths[file.path] ?? file.depth < 1;
+    const isExpanded = expandedPaths[file.path] ?? shouldProjectFileExpandByDefault(file);
     if (file.type === "folder" && !isExpanded) {
       collapsedDepths.push(file.depth);
     }
   }
 
   return result;
+}
+
+function shouldProjectFileExpandByDefault(file: ProjectFile): boolean {
+  return file.depth < 1 && file.path.replace(/\\/g, "/").toLowerCase() !== ".pi";
 }
 
 function readNumber(value: unknown): number {
@@ -5450,9 +6098,81 @@ function pluginSchemaFields(resource: ResourceItem, config: Record<string, unkno
   return flattenPluginSchemaFields(schema.properties, resource.manifest?.uiHints ?? {}, config, "");
 }
 
+function pluginConfigGroups(resource: ResourceItem, fields: PluginSchemaField[]): PluginConfigGroup[] {
+  if (fields.some((field) => !field.path.includes("."))) return [];
+  const roots = fields.map((field) => pluginFieldRoot(field.path)).filter(Boolean);
+  const uniqueRoots = [...new Set(roots)];
+  if (uniqueRoots.length < 2) return [];
+  return uniqueRoots.map((id) => ({
+    id,
+    label: pluginConfigGroupLabel(resource, id)
+  }));
+}
+
+function pluginConfigGroupLabel(resource: ResourceItem, groupId: string): string {
+  const hint = resource.manifest?.uiHints?.[groupId];
+  if (hint?.label) return hint.label;
+  if (groupId === "wechat") return "微信";
+  if (groupId === "feishu") return "飞书";
+  return groupId;
+}
+
+function pluginFieldRoot(path: string): string {
+  return path.split(".")[0] ?? "";
+}
+
+function createModelPatternOptions(models: Model[]): ModelPatternOption[] {
+  return models
+    .filter((model) => model.provider && model.modelId)
+    .map((model) => ({
+      value: `${model.provider}/${model.modelId}`,
+      label: model.label || `${model.provider}/${model.modelId}`,
+      provider: model.provider
+    }));
+}
+
+function pluginModelOptionsForField(field: PluginSchemaField, options: ModelPatternOption[]): ModelPatternOption[] {
+  const knownValues = new Set(options.map((option) => option.value));
+  const currentValues = isModelFallbackPluginField(field)
+    ? splitPluginModelPatterns(pluginConfigFieldTextValue(field))
+    : [pluginConfigFieldTextValue(field).trim()].filter(Boolean);
+  const missingOptions = currentValues
+    .filter((value) => !knownValues.has(value))
+    .map((value) => ({
+      value,
+      label: `当前值：${value}`,
+      provider: "手动"
+    }));
+  return [...missingOptions, ...options];
+}
+
+function pluginFallbackModelSelected(field: PluginSchemaField, value: string): boolean {
+  return splitPluginModelPatterns(pluginConfigFieldTextValue(field)).includes(value);
+}
+
+function isModelPrimaryPluginField(field: PluginSchemaField): boolean {
+  return field.path.endsWith(".model.primary");
+}
+
+function isModelFallbackPluginField(field: PluginSchemaField): boolean {
+  return field.path.endsWith(".model.fallbacks");
+}
+
+function splitPluginModelPatterns(value: string): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const item of value.split(/[\n,，;；]+/)) {
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+  }
+  return result;
+}
+
 function flattenPluginSchemaFields(
   properties: Record<string, unknown>,
-  hints: Record<string, { label?: string; help?: string; placeholder?: string; sensitive?: boolean; advanced?: boolean }>,
+  hints: Record<string, PluginConfigHint>,
   config: Record<string, unknown>,
   prefix: string
 ): PluginSchemaField[] {
@@ -5465,6 +6185,7 @@ function flattenPluginSchemaFields(
     const configValue = readNestedConfigValue(config, path);
     const defaultValue = rawSchema.default;
     const value = configValue === undefined ? defaultValue : configValue;
+    const itemSchema = isRecord(rawSchema.items) ? rawSchema.items : {};
     if (type === "object" && isRecord(rawSchema.properties)) {
       fields.push(...flattenPluginSchemaFields(rawSchema.properties, hints, config, path));
       continue;
@@ -5477,13 +6198,29 @@ function flattenPluginSchemaFields(
       placeholder: hint.placeholder ?? "",
       sensitive: hint.sensitive === true || /(?:api|token|secret|password|key)$/i.test(path),
       advanced: hint.advanced === true,
+      multiline: hint.multiline === true,
       type,
       enumValues: Array.isArray(rawSchema.enum) ? rawSchema.enum.filter((item): item is string => typeof item === "string") : [],
+      enumLabels: normalizePluginEnumLabels(hint),
+      itemEnumValues: Array.isArray(itemSchema.enum) ? itemSchema.enum.filter((item): item is string => typeof item === "string") : [],
+      itemEnumLabels: normalizePluginItemEnumLabels(hint),
       value,
       defaultValue
     });
   }
   return fields;
+}
+
+function normalizePluginEnumLabels(hint: PluginConfigHint): Record<string, string> {
+  return hint.enumLabels && isRecord(hint.enumLabels)
+    ? Object.fromEntries(Object.entries(hint.enumLabels).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
+    : {};
+}
+
+function normalizePluginItemEnumLabels(hint: PluginConfigHint): Record<string, string> {
+  return hint.itemEnumLabels && isRecord(hint.itemEnumLabels)
+    ? Object.fromEntries(Object.entries(hint.itemEnumLabels).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
+    : {};
 }
 
 function pluginSchemaFieldType(schema: Record<string, unknown>): PluginSchemaField["type"] {
@@ -5599,6 +6336,149 @@ function isTextMessageBlock(block: ChatMessageBlock): block is TextMessageBlock 
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const inlineAttachmentMaxChars = 120_000;
+const inlineTextAttachmentExtensions = new Set([
+  ".bat",
+  ".c",
+  ".cmd",
+  ".cpp",
+  ".cs",
+  ".css",
+  ".csv",
+  ".go",
+  ".h",
+  ".hpp",
+  ".html",
+  ".ini",
+  ".java",
+  ".js",
+  ".json",
+  ".jsx",
+  ".log",
+  ".md",
+  ".php",
+  ".ps1",
+  ".py",
+  ".rb",
+  ".rs",
+  ".sh",
+  ".sql",
+  ".toml",
+  ".ts",
+  ".tsx",
+  ".txt",
+  ".xml",
+  ".yaml",
+  ".yml"
+]);
+const inlineTextAttachmentMimeTypes = new Set([
+  "application/json",
+  "application/javascript",
+  "application/typescript",
+  "application/xml",
+  "application/x-yaml",
+  "application/yaml",
+  "text/csv",
+  "text/html",
+  "text/javascript",
+  "text/markdown",
+  "text/plain",
+  "text/xml",
+  "text/yaml"
+]);
+
+function displayPromptFileBlocks(text: string): string {
+  if (!text.includes("<file")) return text;
+  return text
+    .replace(/<file\s+name="([^"]*)"[^>]*>[\s\S]*?<\/file>/g, (_match, encodedName: string) => {
+      const fileName = basenameForDisplay(unescapeXmlAttribute(encodedName));
+      return `附件：${fileName || "文件"}`;
+    })
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function displayTextAsBlocks(text: string): ChatMessageBlock[] {
+  if (!text.includes("<file")) return text ? [{ type: "text", text }] : [];
+  const blocks: ChatMessageBlock[] = [];
+  const pattern = /<file\s+name="([^"]*)"[^>]*>[\s\S]*?<\/file>/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    const before = text.slice(lastIndex, match.index).replace(/\n{3,}/g, "\n\n").trim();
+    if (before) blocks.push({ type: "text", text: before });
+    const path = unescapeXmlAttribute(match[1] ?? "");
+    blocks.push({ type: "attachment", name: basenameForDisplay(path) || "文件", path });
+    lastIndex = pattern.lastIndex;
+  }
+  const after = text.slice(lastIndex).replace(/\n{3,}/g, "\n\n").trim();
+  if (after) blocks.push({ type: "text", text: after });
+  return blocks.length > 0 ? blocks : [{ type: "text", text: displayPromptFileBlocks(text) }];
+}
+
+function basenameForDisplay(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, "/");
+  const name = normalized.split("/").filter(Boolean).pop() ?? filePath;
+  return name.replace(/^\d{10,}-(.+)$/u, "$1");
+}
+
+function unescapeXmlAttribute(value: string): string {
+  return value
+    .replace(/&quot;/g, "\"")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+function normalizeModelInput(value: string[] | undefined): string[] {
+  const normalized = (value ?? ["text"]).filter((item) => item === "text" || item === "image");
+  return normalized.length > 0 ? Array.from(new Set(normalized)) : ["text"];
+}
+
+function formatAttachmentForPrompt(attachment: Attachment): string {
+  if (isInlineTextAttachment(attachment)) {
+    const text = decodeAttachmentText(attachment.contentBase64);
+    if (text !== null) {
+      const normalized = text.replace(/\r\n/g, "\n");
+      const truncated = normalized.length > inlineAttachmentMaxChars;
+      const content = truncated
+        ? `${normalized.slice(0, inlineAttachmentMaxChars)}\n\n[Attachment truncated: original length ${normalized.length} characters.]`
+        : normalized;
+      return `<file name="${escapeXmlAttribute(attachment.path)}">\n${content}\n</file>`;
+    }
+  }
+  return `<file name="${escapeXmlAttribute(attachment.path)}">[附件已上传到此路径，内容未内联。需要查看时请读取这个文件。]</file>`;
+}
+
+function isInlineTextAttachment(attachment: Attachment): boolean {
+  const mimeType = attachment.mimeType.toLowerCase();
+  if (mimeType.startsWith("text/") || inlineTextAttachmentMimeTypes.has(mimeType)) return true;
+  const name = attachment.name.toLowerCase();
+  const dotIndex = name.lastIndexOf(".");
+  return dotIndex !== -1 && inlineTextAttachmentExtensions.has(name.slice(dotIndex));
+}
+
+function decodeAttachmentText(contentBase64: string): string | null {
+  try {
+    const binary = globalThis.atob(contentBase64);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    return new TextDecoder("utf-8").decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function escapeXmlAttribute(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
 }
 
 function readFileAsBase64(file: File): Promise<string> {

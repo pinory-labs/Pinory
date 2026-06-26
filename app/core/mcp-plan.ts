@@ -6,6 +6,7 @@ import { appDir, appHomeDir } from "./paths.ts";
 import { readCachedMcpTools } from "./mcp-cache.ts";
 import { discoverPluginResources } from "./plugin-discovery.ts";
 import { readPluginManifest } from "./plugin-manifest.ts";
+import { pathKey } from "./path-utils.ts";
 import type { UiMcpServerConfig } from "./types.ts";
 
 export type McpServerPlan = {
@@ -107,6 +108,6 @@ export function defaultMcpPlanPath(): string {
 }
 
 export function mcpPlanFileForCwd(cwd: string): string {
-  const hash = createHash("sha1").update(resolve(cwd).toLowerCase()).digest("hex").slice(0, 16);
+  const hash = createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16);
   return join(mcpPlanDir, `${hash}.json`);
 }

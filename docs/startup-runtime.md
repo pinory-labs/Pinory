@@ -22,6 +22,13 @@ runtime\node\npm.cmd run server
 runtime\node\npm.cmd run dev
 ```
 
+Linux 或系统 Node 环境：
+
+```bash
+npm run server
+npm run dev
+```
+
 默认端口：
 
 ```text
@@ -40,6 +47,24 @@ runtime\python
 ```
 
 如果不用便携启动脚本，就按系统环境运行。core 只继承当前进程环境，不再根据 `runtime` 目录自动切换 Node/Git。
+
+core 只补 PiAgentUI 自己必须的通用环境变量，例如 `PI_CODING_AGENT_DIR`、`PI_CODING_AGENT_SESSION_DIR`、`PI_PACKAGE_DIR` 和 `PIAGENTUI_RESOURCES_DIR`。Node、Git、Python、MemPalace 等可执行文件来自启动器、系统 PATH 或 Docker 镜像。
+
+## Docker
+
+Docker 生产镜像由后端直接服务 `dist`：
+
+```bash
+docker compose up --build
+```
+
+默认端口：
+
+```text
+30143
+```
+
+容器内 `/app` 是程序目录，`/data` 是用户数据目录。详见 `docker.md`。
 
 ## Git Bash
 

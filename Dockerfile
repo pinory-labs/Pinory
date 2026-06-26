@@ -1,0 +1,42 @@
+FROM node:22-bookworm-slim AS deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts
+
+FROM deps AS build
+COPY . .
+RUN npm run check
+RUN npm run build
+
+FROM node:22-bookworm-slim AS runtime
+WORKDIR /app
+
+ENV NODE_ENV=production \
+    PIAGENTUI_HOME=/data \
+    PIAGENTUI_HOST=0.0.0.0 \
+    PIAGENTUI_PORT=30143 \
+    PI_OFFLINE=1 \
+    PI_SKIP_VERSION_CHECK=1
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates git python3 python3-venv \
+    && python3 -m venv /opt/mempalace \
+    && /opt/mempalace/bin/pip install --no-cache-dir --upgrade pip \
+    && /opt/mempalace/bin/pip install --no-cache-dir mempalace \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV PATH="/opt/mempalace/bin:${PATH}"
+
+COPY --from=build /app/app ./app
+COPY --from=build /app/resources ./resources
+COPY --from=build /app/dist ./dist
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/package.json ./package.json
+COPY docker/entrypoint.sh /usr/local/bin/piagentui-entrypoint
+
+RUN chmod +x /usr/local/bin/piagentui-entrypoint
+
+VOLUME ["/data"]
+EXPOSE 30143
+ENTRYPOINT ["piagentui-entrypoint"]

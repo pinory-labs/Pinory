@@ -18,10 +18,13 @@ userdata/.pi/agent/data/mempalace for global memory and runtime cache
 
 The extension is discoverable from `resources/extensions`, but PiAgentUI does not load it until the user enables it in `Skill/插件 -> 插件`.
 
-PiAgentUI sets `PIAGENTUI_MEMPALACE_COMMAND` to:
+PiAgentUI core does not set a MemPalace-specific command. Command resolution is:
 
 ```text
-resources/apps/mempalace/Scripts/mempalace.exe
+plugin config command
+PIAGENTUI_MEMPALACE_COMMAND
+Windows bundled resources/apps/mempalace/Scripts/mempalace.exe
+Linux/Docker PATH command: mempalace
 ```
 
 Global available pi extension that bridges pi to a portable local `mempalace` CLI.

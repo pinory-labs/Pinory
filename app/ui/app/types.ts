@@ -32,7 +32,7 @@ export type ProjectFile = {
   type: "file" | "folder";
   depth: number;
   path: string;
-  meta?: string;
+  canDelete: boolean;
 };
 
 export type ResourceItem = {
@@ -98,6 +98,7 @@ export type PluginConfigUiHint = {
   placeholder?: string;
   sensitive?: boolean;
   advanced?: boolean;
+  enumLabels?: Record<string, string>;
 };
 
 export type PluginConfigState = {
@@ -191,8 +192,22 @@ export type PromptFile = {
 export type TaskKind = "heartbeat" | "dream" | "agent" | "reminder" | "todo";
 export type TaskRunStatus = "queued" | "success" | "skipped" | "error" | "dry-run";
 export type TaskScheduleKind = "none" | "once" | "interval" | "preset" | "cron";
-export type TaskDelivery = "headless" | "current-session" | "new-session" | "none";
+export type TaskDelivery = "headless" | "current-session" | "new-session" | "channel" | "none";
+export type TaskExecutionMode = "single" | "loop";
+export type TaskChannelTarget = "" | "wechat" | "feishu";
 export type TaskSchedulePreset = "every-morning" | "every-evening" | "hourly" | "weekdays" | "weekly" | "monthly";
+export type LoopControlAction = "pause" | "resume" | "cancel";
+
+export type LoopEvent = {
+  runId: string;
+  step: number;
+  status: "running" | "success" | "error" | "waiting" | "paused" | "cancelled" | "budget-exhausted";
+  message: string;
+  createdAt: string;
+  durationMs: number | null;
+  exitCode: number | null;
+  signal: string | null;
+};
 
 export type TaskItem = {
   id: string;
@@ -210,6 +225,11 @@ export type TaskItem = {
   scheduleCronExpr: string;
   scheduleCronTz: string;
   delivery: TaskDelivery;
+  channelTarget: TaskChannelTarget;
+  channelTargetLabel: string;
+  executionMode: TaskExecutionMode;
+  loopMaxSteps: number;
+  loopMaxMinutes: number;
   maxFailures: number;
   prompt: string;
   completed: boolean;
@@ -237,7 +257,12 @@ export type TaskRun = {
   durationMs: number | null;
   projectCwd: string;
   projectKey: string;
-  delivery: "current-session" | "headless" | "new-session" | "none";
+  delivery: "current-session" | "headless" | "new-session" | "channel" | "none";
+  executionMode: TaskExecutionMode;
+  loopStepCount: number | null;
+  loopOutcome: string;
+  loopControl: LoopControlAction | "";
+  loopEvents: LoopEvent[];
   displayed: boolean | null;
   exitCode: number | null;
   signal: string | null;
@@ -270,6 +295,10 @@ export type TaskDraft = {
   cronExpr: string;
   cronTz: string;
   delivery: TaskDelivery;
+  channelTarget: TaskChannelTarget;
+  executionMode: TaskExecutionMode;
+  loopMaxSteps: number;
+  loopMaxMinutes: number;
   prompt: string;
   confidence: "low" | "medium" | "high";
   notes: string[];
@@ -284,6 +313,7 @@ export type Model = {
   note: string;
   reasoning: boolean;
   thinkingLevelMap: ThinkingLevelMap;
+  input: string[];
 };
 
 export type ThinkingCompatFormat = "" | "deepseek" | "openrouter" | "qwen" | "together";
@@ -435,12 +465,16 @@ export type ChatImageContent = {
   mimeType?: string;
 };
 
+export type ChatAttachmentContent = { type: "attachment"; name: string; path?: string };
+
 export type ChatThinkingContent = { type: "thinking"; thinking: string };
 
 export type ChatToolCallContent = { type: "toolCall"; toolCallId: string; toolName: string; input: Record<string, unknown> };
 
 export type ChatMessageBlock =
   | ChatTextContent
+  | ChatImageContent
+  | ChatAttachmentContent
   | ChatThinkingContent
   | ChatToolCallContent;
 

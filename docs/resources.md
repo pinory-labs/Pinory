@@ -120,9 +120,19 @@ userdata\.pi\agent\themes
 
 ## 资源启用声明
 
-`resources\settings.json` 用来声明 PiAgentUI 主动启用的内置资源。
+系统插件放在：
 
-没有写入启用声明的内置 extension，即使放在 `resources\extensions`，也不会自动加载。
+```text
+resources\extensions
+```
+
+目录存在只代表插件可用，不代表自动加载。系统插件、全局插件、项目插件的启用状态统一写在对应作用域 `settings.json` 的：
+
+```text
+plugins.entries.<plugin-id>.enabled
+```
+
+`settings.extensions` 只给用户手写的 Pi 原生 extension 路径使用。PiAgentUI 管理的插件不写入 `settings.extensions`，也不会把 `resources\extensions` 的绝对路径写进用户或项目配置。
 
 ## 插件 Manifest
 

@@ -62,7 +62,17 @@
             </button>
             <div v-if="isProjectMenuOpen" class="project-menu">
               <div v-for="project in projects" :key="project.id" class="project-menu-row">
-                <template v-if="editingProjectId === project.id">
+                <template v-if="deletingProjectId === project.id">
+                  <span class="project-delete-confirm">
+                    <span class="project-delete-title">删除项目？</span>
+                    <span class="project-delete-actions" @click.stop @mousedown.stop>
+                      <button type="button" @click.stop="void confirmDeleteProject(project.id, 'keepData')">保留数据</button>
+                      <button class="danger" type="button" @click.stop="void confirmDeleteProject(project.id, 'deleteData')">完全删除</button>
+                      <button type="button" @click.stop="cancelDeleteProject">取消</button>
+                    </span>
+                  </span>
+                </template>
+                <template v-else-if="editingProjectId === project.id">
                   <input
                     v-model="projectNameDraft"
                     class="project-custom-input project-rename-input"
@@ -90,6 +100,15 @@
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M12 20h9"></path>
                       <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"></path>
+                    </svg>
+                  </button>
+                  <button class="project-icon-action danger project-delete-trigger" type="button" title="删除项目" aria-label="删除项目" @click.stop="startDeleteProject(project)">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M3 6h18"></path>
+                      <path d="M8 6V4h8v2"></path>
+                      <path d="M19 6l-1 15H6L5 6"></path>
+                      <path d="M10 11v6"></path>
+                      <path d="M14 11v6"></path>
                     </svg>
                   </button>
                 </template>
@@ -257,8 +276,29 @@
                     </svg>
                   </span>
                   <strong>{{ file.name }}</strong>
-                  <em v-if="file.meta">{{ file.meta }}</em>
-                  <button class="explorer-reference-button" type="button" @click.stop="referenceProjectFile(file)">引用</button>
+                  <button
+                    v-if="file.canDelete"
+                    class="explorer-icon-button danger"
+                    type="button"
+                    title="删除"
+                    aria-label="删除"
+                    :disabled="deletingProjectFilePath === file.path"
+                    @click.stop="void deleteProjectFile(file)"
+                  >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M3 6h18"></path>
+                      <path d="M8 6V4h8v2"></path>
+                      <path d="M19 6l-1 15H6L5 6"></path>
+                      <path d="M10 11v6"></path>
+                      <path d="M14 11v6"></path>
+                    </svg>
+                  </button>
+                  <button class="explorer-icon-button" type="button" title="引用" aria-label="引用" @click.stop="referenceProjectFile(file)">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M10 13a5 5 0 0 0 7.1 0l2.1-2.1a5 5 0 0 0-7.1-7.1L11 4.9"></path>
+                      <path d="M14 11a5 5 0 0 0-7.1 0l-2.1 2.1a5 5 0 0 0 7.1 7.1L13 19.1"></path>
+                    </svg>
+                  </button>
                 </div>
               </div>
             </div>
@@ -282,7 +322,7 @@
           @pointerdown.stop="startColumnResize('sidebar', $event)"
         ></div>
 
-        <section class="chat-panel">
+        <section class="chat-panel" :class="{ 'blank-session-start': isBlankSessionStart }">
           <div class="chat-topbar">
             <button
               class="topbar-icon-button"
@@ -327,7 +367,7 @@
               </svg>
             </button>
 
-            <div class="topbar-session-tools">
+            <div ref="topPanelTriggerGroup" class="topbar-session-tools">
               <button class="topbar-text-button" type="button" title="导出 HTML" :disabled="isBlankSession" @click="exportHtml">
                 <svg viewBox="0 0 24 24" aria-hidden="true">
                   <path d="M12 3v12"></path>
@@ -393,7 +433,7 @@
             </button>
           </div>
 
-          <div v-if="activeTopPanel" class="topbar-popover">
+          <div v-if="activeTopPanel" ref="topPanelPopover" class="topbar-popover">
             <template v-if="activeTopPanel === 'branches'">
               <div v-if="branchRows.length > 0" class="branch-tree-list">
                 <button
@@ -438,7 +478,7 @@
               </button>
               <span v-if="messageWindowSummary">{{ messageWindowSummary }}</span>
             </div>
-            <div v-if="visibleMessages.length === 0" class="empty-messages">
+            <div v-if="visibleMessages.length === 0 && !isBlankSessionStart" class="empty-messages">
               <strong>暂无消息</strong>
               <span>发送第一条消息开始会话。</span>
             </div>
@@ -461,7 +501,17 @@
             >
               <template v-if="message.role === 'user'">
                 <div class="user-bubble">
-                  <p class="message-text">{{ message.text }}</p>
+                  <template v-for="(block, index) in messageDisplayBlocks(message)" :key="block.type + '-' + index">
+                    <p v-if="block.type === 'text'" class="message-text">{{ block.text }}</p>
+                    <img v-else-if="block.type === 'image' && messageImageSrc(block)" class="message-image" :src="messageImageSrc(block)" alt="图片附件" />
+                    <span v-else-if="block.type === 'attachment'" class="message-attachment">
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                        <path d="M14 2v6h6"></path>
+                      </svg>
+                      <span>{{ block.name }}</span>
+                    </span>
+                  </template>
                   <small v-if="message.error">{{ message.error }}</small>
                 </div>
                 <div class="message-actions user-actions">
@@ -556,6 +606,14 @@
                   <template v-if="message.role === 'assistant'">
                     <template v-for="(block, index) in assistantOrderedBlocks(message)" :key="block.type + '-' + index">
                       <p v-if="block.type === 'text'" class="message-text">{{ block.text }}</p>
+                      <img v-else-if="block.type === 'image' && messageImageSrc(block)" class="message-image" :src="messageImageSrc(block)" alt="图片附件" />
+                      <span v-else-if="block.type === 'attachment'" class="message-attachment">
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                          <path d="M14 2v6h6"></path>
+                        </svg>
+                        <span>{{ block.name }}</span>
+                      </span>
                       <details v-else-if="block.type === 'thinking'" class="thinking-block">
                         <summary>思考</summary>
                         <pre>{{ block.thinking }}</pre>
@@ -637,6 +695,14 @@
               <div class="assistant-content">
                 <template v-for="(block, index) in assistantOrderedBlocks(visibleStreamingMessage)" :key="block.type + '-' + index">
                   <p v-if="block.type === 'text'" class="message-text">{{ block.text }}</p>
+                  <img v-else-if="block.type === 'image' && messageImageSrc(block)" class="message-image" :src="messageImageSrc(block)" alt="图片附件" />
+                  <span v-else-if="block.type === 'attachment'" class="message-attachment">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                      <path d="M14 2v6h6"></path>
+                    </svg>
+                    <span>{{ block.name }}</span>
+                  </span>
                   <details v-else-if="block.type === 'thinking'" class="thinking-block">
                     <summary>思考</summary>
                     <pre>{{ block.thinking }}</pre>
@@ -682,7 +748,15 @@
             ></div>
           </div>
 
-          <form class="composer" @submit.prevent="submitPrompt">
+          <div class="composer-shell">
+            <div v-if="isBlankSessionStart" class="blank-session-brand" aria-label="新会话">
+              <div>
+                <span class="blank-session-mark">π</span>
+                <strong>PiAgentUI</strong>
+                <em>新会话</em>
+              </div>
+            </div>
+            <form class="composer" @submit.prevent="submitPrompt">
             <input ref="fileInput" class="composer-file-input" type="file" multiple @change="void handleAttachmentChange($event)" />
             <div class="composer-input-row">
               <div class="composer-body">
@@ -866,7 +940,8 @@
                 </button>
               </div>
             </div>
-          </form>
+            </form>
+          </div>
         </section>
 
         <div
@@ -893,6 +968,25 @@
                     <path d="M12 15V3"></path>
                   </svg>
                 </a>
+                <template v-if="canEditPreviewText">
+                  <button v-if="!isPreviewEditing" type="button" title="编辑文本" @click="startPreviewEdit">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M12 20h9"></path>
+                      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"></path>
+                    </svg>
+                  </button>
+                  <button v-else type="button" title="保存" :disabled="isSavingPreview" @click="void savePreviewEdit()">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M20 6 9 17l-5-5"></path>
+                    </svg>
+                  </button>
+                  <button v-if="isPreviewEditing" type="button" title="取消编辑" :disabled="isSavingPreview" @click="cancelPreviewEdit">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M18 6 6 18"></path>
+                      <path d="m6 6 12 12"></path>
+                    </svg>
+                  </button>
+                </template>
                 <button v-if="previewResource.kind === 'text' && !isPreviewMarkdown && !isPreviewHtml" type="button" :title="previewWrapLines ? '关闭自动换行' : '开启自动换行'" @click="togglePreviewWrapLines">
                   <span>{{ previewWrapLines ? '换行' : '不换行' }}</span>
                 </button>
@@ -907,7 +1001,14 @@
                 </button>
               </div>
               <div class="right-panel-preview-content">
-                <div v-if="isPreviewMarkdown && previewMode === 'preview'" class="markdown-preview" v-html="renderMarkdownPreview(previewResource.content)"></div>
+                <textarea
+                  v-if="isPreviewEditing"
+                  v-model="previewEditContent"
+                  class="preview-editor"
+                  :class="{ nowrap: !previewWrapLines }"
+                  spellcheck="false"
+                ></textarea>
+                <div v-else-if="isPreviewMarkdown && previewMode === 'preview'" class="markdown-preview" v-html="renderMarkdownPreview(previewResource.content)"></div>
                 <iframe v-else-if="isPreviewHtml && previewMode === 'preview'" :srcdoc="previewResource.content" sandbox="allow-scripts" :title="previewResource.name"></iframe>
                 <div v-else-if="previewResource.kind === 'docx' && previewMode === 'preview'" class="docx-preview" v-html="previewResource.content || previewResource.message"></div>
                 <pre v-else-if="previewResource.kind === 'text'" :class="{ nowrap: !previewWrapLines }">{{ previewResource.content }}</pre>
@@ -1253,15 +1354,6 @@
                         <div class="list-row"><strong>配置位置</strong><span>{{ extensionConfigScopeFor(selectedExtension) === 'project' ? '.pi/settings.json' : '~/.pi/agent/settings.json' }} · plugins.entries.{{ selectedExtension.pluginId || selectedExtension.manifest?.id }}.config</span></div>
                         <div v-if="selectedExtension.manifest?.skills?.length" class="list-row"><strong>附带 Skill</strong><span>{{ selectedExtension.manifest.skills.join('、') }}</span></div>
                       </div>
-                      <div v-if="selectedExtension.manifest?.configPanel" class="extension-panel-host">
-                        <iframe
-                          class="extension-config-panel-frame"
-                          :src="extensionConfigPanelUrl(selectedExtension)"
-                          :style="{ height: extensionConfigPanelHeight(selectedExtension) }"
-                          title="插件配置面板"
-                          sandbox="allow-scripts allow-forms allow-same-origin"
-                        ></iframe>
-                      </div>
                       <div v-if="selectedExtension.manifest?.mcp?.servers" class="extension-mcp-list">
                         <div class="extension-config-head compact">
                           <span>
@@ -1295,8 +1387,17 @@
                           {{ extensionAdvancedOpen ? '收起高级配置' : '显示高级配置' }}
                         </button>
                       </div>
+                      <div v-if="selectedExtension.manifest?.configPanel" class="extension-panel-host">
+                        <iframe
+                          class="extension-config-panel-frame"
+                          :src="extensionConfigPanelUrl(selectedExtension)"
+                          :style="{ height: extensionConfigPanelHeight(selectedExtension) }"
+                          title="插件配置面板"
+                          sandbox="allow-scripts allow-forms allow-same-origin"
+                        ></iframe>
+                      </div>
                       <div v-if="selectedExtensionHasConfig" class="plugin-config-form">
-                        <label v-for="field in visibleExtensionFields" :key="field.path" class="plugin-config-field" :class="{ wide: field.type === 'object' || field.type === 'array' || field.type === 'json' }">
+                        <div v-for="field in visibleExtensionFields" :key="field.path" class="plugin-config-field" :class="{ boolean: field.type === 'boolean', wide: field.type === 'object' || field.type === 'array' || field.type === 'json' || field.help.length > 16 || field.path === 'sourceDir' || field.path.endsWith('.sourceDir') }">
                           <span>
                             <strong>{{ field.label }}</strong>
                             <em v-if="field.help">{{ field.help }}</em>
@@ -1313,14 +1414,57 @@
                             @change="updateExtensionConfigField(field, $event)"
                           >
                             <option value="">默认</option>
-                            <option v-for="item in field.enumValues" :key="item" :value="item">{{ item }}</option>
+                            <option v-for="item in field.enumValues" :key="item" :value="item">{{ pluginEnumLabel(field, item) }}</option>
                           </select>
+                          <div v-else-if="field.type === 'array' && field.itemEnumValues.length > 0" class="plugin-model-checklist plugin-array-checklist">
+                            <label v-for="item in field.itemEnumValues" :key="item">
+                              <input
+                                type="checkbox"
+                                :checked="pluginArrayEnumSelected(field, item)"
+                                @change="updatePluginArrayEnumField(field, item, $event)"
+                              />
+                              <span>{{ pluginItemEnumLabel(field, item) }}</span>
+                              <em>{{ item }}</em>
+                            </label>
+                          </div>
                           <input
                             v-else-if="field.type === 'number' || field.type === 'integer'"
                             type="number"
                             :value="pluginConfigFieldTextValue(field)"
                             @input="updateExtensionConfigField(field, $event)"
                           />
+                          <select
+                            v-else-if="isModelPrimaryPluginField(field)"
+                            :value="pluginConfigFieldTextValue(field)"
+                            @change="updatePluginPrimaryModelField(field, $event)"
+                          >
+                            <option value="">默认模型</option>
+                            <option v-for="option in pluginModelOptionsForField(field)" :key="option.value" :value="option.value">
+                              {{ pluginModelOptionLabel(option) }}
+                            </option>
+                          </select>
+                          <details v-else-if="isModelFallbackPluginField(field)" class="plugin-model-multiselect">
+                            <summary>{{ pluginFallbackModelSummary(field) }}</summary>
+                            <div class="plugin-model-checklist">
+                              <label v-for="option in pluginModelOptionsForField(field)" :key="option.value">
+                                <input
+                                  type="checkbox"
+                                  :checked="pluginFallbackModelSelected(field, option.value)"
+                                  @change="updatePluginFallbackModelField(field, option.value, $event)"
+                                />
+                                <span>{{ option.label }}</span>
+                                <em>{{ option.value }}</em>
+                              </label>
+                              <small v-if="pluginModelOptionsForField(field).length === 0">还没有可选模型。</small>
+                            </div>
+                          </details>
+                          <textarea
+                            v-else-if="field.multiline"
+                            rows="4"
+                            :value="pluginConfigFieldTextValue(field)"
+                            :placeholder="field.placeholder"
+                            @input="updateExtensionConfigField(field, $event)"
+                          ></textarea>
                           <span v-else-if="field.sensitive" class="secret-input">
                             <input
                               :type="visibleSecretFields[field.path] ? 'text' : 'password'"
@@ -1348,7 +1492,7 @@
                             :placeholder="field.placeholder"
                             @input="updateExtensionConfigField(field, $event)"
                           />
-                        </label>
+                        </div>
                       </div>
                       <div v-else class="manager-empty detail">这个插件没有声明可配置项。</div>
                     </div>
@@ -1457,13 +1601,14 @@
                         <em>{{ skillSourceLabel(selectedSkill) }}</em>
                       </span>
                       <button
-                        class="skill-toggle"
+                        class="skill-toggle labeled"
                         :class="{ active: !selectedSkill.disableModelInvocation }"
                         type="button"
                         :disabled="skillTogglePath === selectedSkill.filePath || !skillCanToggleModelInvocation(selectedSkill)"
                         :title="skillToggleTitle(selectedSkill)"
                         @click="void toggleSkillModelInvocation(selectedSkill)"
                       >
+                        <em>{{ selectedSkill.disableModelInvocation ? '关闭' : '开启' }}</em>
                         <span></span>
                       </button>
                     </div>
@@ -1493,11 +1638,11 @@
                       <strong>待办事项</strong>
                       <span>{{ openUserTasks.length }} 条</span>
                     </button>
-                    <button class="manager-list-item" :class="{ active: selectedPlanTaskId === 'open' }" type="button" @click="selectedPlanTaskId = 'open'">
+                    <button class="manager-list-item task-filter-item" :class="{ active: selectedPlanTaskId === 'open' }" type="button" @click="selectedPlanTaskId = 'open'">
                       <strong>未完成任务</strong>
                       <span>{{ openTaskItems.length }} 条</span>
                     </button>
-                    <button class="manager-list-item" :class="{ active: selectedPlanTaskId === 'recurring' }" type="button" @click="selectedPlanTaskId = 'recurring'">
+                    <button class="manager-list-item task-filter-item" :class="{ active: selectedPlanTaskId === 'recurring' }" type="button" @click="selectedPlanTaskId = 'recurring'">
                       <strong>周期任务</strong>
                       <span>{{ recurringUserTasks.length }} 条</span>
                     </button>
@@ -1640,14 +1785,14 @@
                     </template>
 
                     <template v-else>
-                      <div class="settings-section task-board-section" :class="{ 'with-entry': selectedPlanTaskId === 'custom' }">
+                      <div class="settings-section task-board-section" :class="{ 'with-entry': selectedPlanTaskId === 'custom' || isTaskDraftVisible }">
                         <div class="settings-section-head">
                           <strong>{{ selectedUserTaskPanelTitle }}</strong>
                           <span>{{ selectedUserTaskPanelCount }} 条</span>
                         </div>
                         <div v-if="visibleUserTasks.length === 0" class="manager-empty detail">暂无任务。</div>
                         <div v-else class="settings-resource-list task-list">
-                          <div v-for="task in visibleUserTasks" :key="task.id" class="task-note-row" :class="{ completed: task.completed }">
+                          <div v-for="task in visibleUserTasks" :key="task.id" class="task-note-row" :class="{ completed: task.completed, running: hasActiveTaskRun(task) }">
                             <div class="task-note-head">
                               <form v-if="editingTaskId === task.id" class="task-title-edit" @submit.prevent="void saveTaskTitleEdit(task)">
                                 <input v-model="taskTitleDraft" type="text" />
@@ -1696,6 +1841,27 @@
                                 <strong>{{ runTimeLabel(run) }}</strong>
                                 <em>{{ runTriggerLabel(run) }} · {{ runDeliveryLabel(run) }} · {{ runDurationLabel(run) }}</em>
                                 <p>{{ runMessagePreview(run) || '无输出' }}</p>
+                                <div v-if="run.executionMode === 'loop'" class="plan-loop-run">
+                                  <div class="plan-loop-head">
+                                    <span>{{ loopRunSummary(run) }}</span>
+                                    <span class="plan-loop-actions">
+                                      <button type="button" :disabled="loopRunMutationId.startsWith(run.runId)" @click="toggleLoopRunExpanded(run)">
+                                        {{ isLoopRunExpanded(run) ? '收起' : '过程' }}
+                                      </button>
+                                      <button v-if="canPauseLoopRun(run)" type="button" :disabled="loopRunMutationId.startsWith(run.runId)" @click="void controlLoopRun(run, 'pause')">暂停</button>
+                                      <button v-if="canResumeLoopRun(run)" type="button" class="primary" :disabled="loopRunMutationId.startsWith(run.runId)" @click="void controlLoopRun(run, 'resume')">继续</button>
+                                      <button v-if="canCancelLoopRun(run)" type="button" class="danger" :disabled="loopRunMutationId.startsWith(run.runId)" @click="void controlLoopRun(run, 'cancel')">取消</button>
+                                    </span>
+                                  </div>
+                                  <div v-if="isLoopRunExpanded(run)" class="plan-loop-events">
+                                    <div v-if="run.loopEvents.length === 0" class="plan-loop-empty">暂无轮次记录</div>
+                                    <div v-for="event in run.loopEvents" :key="`${event.runId}-${event.step}-${event.createdAt}-${event.status}`" class="plan-loop-event" :class="event.status">
+                                      <span>第 {{ event.step }} 轮 · {{ loopEventStatusLabel(event) }}</span>
+                                      <em>{{ event.durationMs === null ? '-' : runDurationLabel({ ...run, durationMs: event.durationMs }) }}</em>
+                                      <p>{{ loopEventPreview(event) || '无输出' }}</p>
+                                    </div>
+                                  </div>
+                                </div>
                               </div>
                             </div>
                           </div>
@@ -1707,78 +1873,100 @@
                               {{ taskMutationId === 'draft' ? '解析中' : '提交' }}
                             </button>
                           </form>
-                          <div v-if="taskDraft" class="task-draft-card">
-                            <div class="task-draft-head">
-                              <strong>解析确认</strong>
-                              <span>{{ taskDraftSourceLabel(taskDraft) }}</span>
+                        </div>
+                        <div v-if="taskDraft && isTaskDraftVisible" class="task-draft-card">
+                          <div class="task-draft-head">
+                            <strong>解析确认</strong>
+                            <span>{{ taskDraftSourceLabel(taskDraft) }}</span>
+                          </div>
+                          <div class="task-draft-grid">
+                            <label class="wide">
+                              <strong>任务内容</strong>
+                              <input v-model="taskDraft.title" type="text" />
+                            </label>
+                            <label>
+                              <strong>类型</strong>
+                              <select v-model="taskDraft.mode" @change="normalizeTaskDraftSchedule()">
+                                <option value="agent">自动任务</option>
+                                <option value="reminder">提醒</option>
+                                <option value="todo">待办事项（不提醒不执行）</option>
+                              </select>
+                            </label>
+                            <label v-if="taskDraft.mode !== 'todo'">
+                              <strong>时间</strong>
+                              <select :value="taskDraft.scheduleKind" @change="setTaskDraftScheduleKind($event)">
+                                <option value="none">无时间</option>
+                                <option value="once">一次性</option>
+                                <option value="interval">间隔周期</option>
+                                <option value="preset">常用预设</option>
+                                <option value="cron">高级 cron</option>
+                              </select>
+                            </label>
+                            <label v-if="taskDraft.mode !== 'todo' && taskDraft.scheduleKind === 'once'">
+                              <strong>一次性时间</strong>
+                              <input :value="taskDraftOnceLocalValue()" type="datetime-local" @input="setTaskDraftOnceAt($event)" />
+                            </label>
+                            <label v-if="taskDraft.mode !== 'todo' && taskDraft.scheduleKind === 'interval'">
+                              <strong>周期分钟</strong>
+                              <input :value="taskDraftEveryMinutes()" type="number" min="1" step="1" @input="setTaskDraftEveryMinutes($event)" />
+                            </label>
+                            <label v-if="taskDraft.mode === 'agent'">
+                              <strong>执行方式</strong>
+                              <select v-model="taskDraft.delivery">
+                                <option value="headless">后台执行</option>
+                                <option value="new-session">新会话执行</option>
+                                <option v-if="taskDraft.executionMode !== 'loop'" value="current-session">当前会话执行</option>
+                              </select>
+                            </label>
+                            <label v-if="taskDraft.mode === 'reminder'">
+                              <strong>提醒通道</strong>
+                              <select v-model="taskDraft.channelTarget">
+                                <option value="wechat">微信</option>
+                                <option value="feishu">飞书</option>
+                              </select>
+                            </label>
+                            <label v-if="taskDraft.mode === 'agent'">
+                              <strong>执行策略</strong>
+                              <select v-model="taskDraft.executionMode">
+                                <option value="single">普通执行</option>
+                                <option value="loop">长任务</option>
+                              </select>
+                            </label>
+                            <label v-if="taskDraft.mode === 'agent' && taskDraft.executionMode === 'loop'">
+                              <strong>最大轮次</strong>
+                              <input v-model.number="taskDraft.loopMaxSteps" type="number" min="1" max="20" step="1" />
+                            </label>
+                            <label v-if="taskDraft.mode === 'agent' && taskDraft.executionMode === 'loop'">
+                              <strong>最长分钟</strong>
+                              <input v-model.number="taskDraft.loopMaxMinutes" type="number" min="1" max="180" step="1" />
+                            </label>
+                            <div v-if="taskDraft.mode !== 'todo' && taskDraft.scheduleKind === 'preset'" class="wide task-choice-grid compact">
+                              <strong>预设</strong>
+                              <span>
+                                <button
+                                  v-for="preset in taskSchedulePresetOptions"
+                                  :key="preset.id"
+                                  type="button"
+                                  :class="{ active: taskDraft.schedulePreset === preset.id }"
+                                  @click="setTaskDraftPreset(preset.id)"
+                                >{{ preset.label }}</button>
+                              </span>
                             </div>
-                            <div class="task-draft-grid">
-                              <label class="wide">
-                                <strong>任务内容</strong>
-                                <input v-model="taskDraft.title" type="text" />
-                              </label>
-                              <label>
-                                <strong>类型</strong>
-                                <select v-model="taskDraft.mode">
-                                  <option value="agent">自动任务</option>
-                                  <option value="reminder">提醒</option>
-                                  <option value="todo">待办事项（不提醒不执行）</option>
-                                </select>
-                              </label>
-                              <label v-if="taskDraft.mode !== 'todo'">
-                                <strong>时间</strong>
-                                <select :value="taskDraft.scheduleKind" @change="setTaskDraftScheduleKind($event)">
-                                  <option value="none">无时间</option>
-                                  <option value="once">一次性</option>
-                                  <option value="interval">间隔周期</option>
-                                  <option value="preset">常用预设</option>
-                                  <option value="cron">高级 cron</option>
-                                </select>
-                              </label>
-                              <label v-if="taskDraft.mode !== 'todo' && taskDraft.scheduleKind === 'once'">
-                                <strong>一次性时间</strong>
-                                <input :value="taskDraftOnceLocalValue()" type="datetime-local" @input="setTaskDraftOnceAt($event)" />
-                              </label>
-                              <label v-if="taskDraft.mode !== 'todo' && taskDraft.scheduleKind === 'interval'">
-                                <strong>周期分钟</strong>
-                                <input :value="taskDraftEveryMinutes()" type="number" min="1" step="1" @input="setTaskDraftEveryMinutes($event)" />
-                              </label>
-                              <label v-if="taskDraft.mode === 'agent'">
-                                <strong>执行方式</strong>
-                                <select v-model="taskDraft.delivery">
-                                  <option value="headless">后台执行</option>
-                                  <option value="new-session">新会话执行</option>
-                                  <option value="current-session">当前会话执行</option>
-                                </select>
-                              </label>
-                              <div v-if="taskDraft.mode !== 'todo' && taskDraft.scheduleKind === 'preset'" class="wide task-choice-grid compact">
-                                <strong>预设</strong>
-                                <span>
-                                  <button
-                                    v-for="preset in taskSchedulePresetOptions"
-                                    :key="preset.id"
-                                    type="button"
-                                    :class="{ active: taskDraft.schedulePreset === preset.id }"
-                                    @click="setTaskDraftPreset(preset.id)"
-                                  >{{ preset.label }}</button>
-                                </span>
-                              </div>
-                              <label v-if="taskDraft.mode !== 'todo' && taskDraft.scheduleKind === 'cron'" class="wide">
-                                <strong>cron 表达式</strong>
-                                <input :value="taskDraft.cronExpr" type="text" placeholder="0 9 * * *" @input="setTaskDraftCronExpr($event)" />
-                              </label>
-                              <label v-if="taskDraft.mode !== 'todo' && taskDraft.scheduleKind === 'cron'">
-                                <strong>时区</strong>
-                                <input :value="taskDraft.cronTz" type="text" placeholder="Asia/Shanghai" @input="setTaskDraftCronTz($event)" />
-                              </label>
-                              <div v-if="taskDraft.notes.length > 0" class="wide"><strong>备注</strong><span>{{ taskDraft.notes.join('；') }}</span></div>
-                            </div>
-                            <div class="task-draft-actions">
-                              <button type="button" :disabled="taskMutationId === 'confirm'" @click="cancelTaskDraft()">取消</button>
-                              <button class="primary" type="button" :disabled="taskMutationId === 'confirm'" @click="void confirmTaskDraft()">
-                                {{ taskMutationId === 'confirm' ? '保存中' : '确认保存' }}
-                              </button>
-                            </div>
+                            <label v-if="taskDraft.mode !== 'todo' && taskDraft.scheduleKind === 'cron'" class="wide">
+                              <strong>cron 表达式</strong>
+                              <input :value="taskDraft.cronExpr" type="text" placeholder="0 9 * * *" @input="setTaskDraftCronExpr($event)" />
+                            </label>
+                            <label v-if="taskDraft.mode !== 'todo' && taskDraft.scheduleKind === 'cron'">
+                              <strong>时区</strong>
+                              <input :value="taskDraft.cronTz" type="text" placeholder="Asia/Shanghai" @input="setTaskDraftCronTz($event)" />
+                            </label>
+                            <div v-if="taskDraft.notes.length > 0" class="wide"><strong>备注</strong><span>{{ taskDraft.notes.join('；') }}</span></div>
+                          </div>
+                          <div class="task-draft-actions">
+                            <button type="button" :disabled="taskMutationId === 'confirm'" @click="cancelTaskDraft()">取消</button>
+                            <button class="primary" type="button" :disabled="taskMutationId === 'confirm'" @click="void confirmTaskDraft()">
+                              {{ taskMutationId === 'confirm' ? '保存中' : '确认保存' }}
+                            </button>
                           </div>
                         </div>
                       </div>

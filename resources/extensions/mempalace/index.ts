@@ -94,6 +94,7 @@ function expandPortablePath(value: string): string {
 function defaultCommand(): string {
 	const explicit = process.env[ENV_PIAGENTUI_MEMPALACE_COMMAND]?.trim();
 	if (explicit) return expandPortablePath(explicit);
+	if (process.platform !== "win32") return "mempalace";
 	const resourcesDir = process.env[ENV_PIAGENTUI_RESOURCES_DIR]?.trim();
 	if (resourcesDir) return path.join(resourcesDir, "apps", "mempalace", "Scripts", "mempalace.exe");
 	return path.join(portableDataRoot(), "apps", "mempalace", "Scripts", "mempalace.exe");

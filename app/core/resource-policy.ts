@@ -16,6 +16,7 @@ import {
   resourceSkillsDir,
   resourceThemesDir
 } from "./paths.ts";
+import { directoryGuardExtensionDir, isDirectoryRestrictionEnabled } from "./directory-guard.ts";
 import { collectMcpServerPlans, defaultMcpPlanPath, hasMcpServers, mcpBridgeExtensionDir, writeMcpRuntimePlan } from "./mcp-plan.ts";
 import { discoverPluginResources } from "./plugin-discovery.ts";
 import { isExtensionAllowedByPluginSettings, readPluginSkillPaths } from "./plugin-manifest.ts";
@@ -58,6 +59,7 @@ export async function createPiAgentUiResourceOptions(options: {
   const resourceOptions: ResourceLoaderOptions = {
     noExtensions: true,
     additionalExtensionPaths: dedupePaths([
+      ...(isDirectoryRestrictionEnabled(options.cwd) ? [directoryGuardExtensionDir] : []),
       ...enabledExtensionPaths,
       ...(hasMcpServers(mcpServerPlans) ? [mcpBridgeExtensionDir] : []),
       ...resourceExtensionPaths

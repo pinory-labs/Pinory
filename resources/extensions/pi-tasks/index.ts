@@ -6,6 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { CHANNEL_NOTIFY_EVENT, type ChannelNotificationTarget, type ChannelNotifyRequest, type ChannelNotifyResult } from "../../../app/core/channel/index.ts";
+import { runLoop, type LoopControlAction, type LoopEvent } from "./lib/loop.ts";
 
 const PLUGIN_NAME = "pi-tasks";
 const MESSAGE_TYPE = "pi-tasks";
@@ -19,12 +21,21 @@ const DEFAULT_DREAM_INTERVAL_MS = 24 * 60 * 60_000;
 const MAX_RUN_LOG_ITEMS = 200;
 const SUBPROCESS_TIMEOUT_MS = 30 * 60_000;
 const MAX_SUBPROCESS_OUTPUT_CHARS = 12_000;
+const DEFAULT_LOOP_MAX_STEPS = 5;
+const DEFAULT_LOOP_MAX_MINUTES = 15;
+const CHANNEL_NOTIFY_TIMEOUT_MS = 45_000;
 
 type JsonObject = Record<string, unknown>;
 type TaskKind = "heartbeat" | "dream" | "agent" | "reminder" | "todo";
 type ScheduleKind = "interval" | "once" | "preset" | "cron";
 type SchedulePreset = "every-morning" | "every-evening" | "hourly" | "weekdays" | "weekly" | "monthly";
-type TaskDelivery = "current-session" | "headless" | "new-session" | "none";
+type TaskDelivery = "current-session" | "headless" | "new-session" | "channel" | "none";
+type TaskChannelTarget = "" | "wechat" | "feishu";
+type TaskExecutionMode = "single" | "loop";
+type TaskLoopPolicy = {
+	maxSteps: number;
+	maxMinutes: number;
+};
 
 type Schedule = {
 	kind: ScheduleKind;
@@ -61,6 +72,10 @@ type Task = {
 	prompt: string;
 	schedule: Schedule;
 	delivery: TaskDelivery;
+	channelTarget: TaskChannelTarget;
+	channelNotificationTarget?: ChannelNotificationTarget;
+	executionMode: TaskExecutionMode;
+	loop: TaskLoopPolicy;
 	maxFailures: number;
 	conditions: TaskConditions;
 	completed?: boolean;
@@ -96,9 +111,17 @@ type RunRecord = {
 	projectCwd: string;
 	projectKey: string;
 	delivery: TaskDelivery;
+	executionMode?: TaskExecutionMode;
+	loopStepCount?: number;
+	loopOutcome?: string;
 	displayed?: boolean;
 	exitCode?: number | null;
 	signal?: string | null;
+};
+
+type PiPrintOptions = {
+	isolateRun?: boolean;
+	isCancelRequested?: () => Promise<boolean>;
 };
 
 type DynamicTaskStore = {
@@ -312,6 +335,22 @@ function statePath(cwd: string): string {
 
 function runsPath(cwd: string): string {
 	return path.join(dataDir(cwd), "runs.jsonl");
+}
+
+function loopEventsDir(cwd: string): string {
+	return path.join(dataDir(cwd), "loop-events");
+}
+
+function loopEventsPath(cwd: string, runIdValue: string): string {
+	return path.join(loopEventsDir(cwd), `${safeId(runIdValue) || "run"}.jsonl`);
+}
+
+function loopControlDir(cwd: string): string {
+	return path.join(dataDir(cwd), "loop-control");
+}
+
+function loopControlPath(cwd: string, runIdValue: string): string {
+	return path.join(loopControlDir(cwd), `${safeId(runIdValue) || "run"}.json`);
 }
 
 function promptsOverridePath(cwd: string): string {
@@ -548,6 +587,46 @@ async function appendRun(cwd: string, record: RunRecord): Promise<void> {
 	await appendFile(runsPath(cwd), `${JSON.stringify(record)}\n`, "utf8");
 }
 
+async function saveRunRecord(cwd: string, record: RunRecord): Promise<void> {
+	const filePath = runsPath(cwd);
+	let lines: string[] = [];
+	if (existsSync(filePath)) {
+		lines = readFileSync(filePath, "utf8").split(/\r?\n/).filter(Boolean);
+	}
+	let replaced = false;
+	const next = lines.map((line) => {
+		try {
+			const value = JSON.parse(line) as unknown;
+			if (isObject(value) && stringValue(value.runId, "") === record.runId) {
+				replaced = true;
+				return JSON.stringify(record);
+			}
+		} catch {
+			// Keep corrupt rows untouched.
+		}
+		return line;
+	});
+	if (!replaced) next.push(JSON.stringify(record));
+	await mkdir(dataDir(cwd), { recursive: true });
+	await writeFile(filePath, `${next.slice(-MAX_RUN_LOG_ITEMS).join("\n")}\n`, "utf8");
+}
+
+async function appendLoopEvent(cwd: string, event: LoopEvent): Promise<void> {
+	await mkdir(loopEventsDir(cwd), { recursive: true });
+	await appendFile(loopEventsPath(cwd, event.runId), `${JSON.stringify(event)}\n`, "utf8");
+}
+
+async function readLoopControl(cwd: string, runIdValue: string): Promise<LoopControlAction> {
+	const file = await readJsonObject(loopControlPath(cwd, runIdValue));
+	const action = file.value.action;
+	if (action === "pause" || action === "cancel") return action;
+	return "none";
+}
+
+async function clearLoopControl(cwd: string, runIdValue: string): Promise<void> {
+	await rm(loopControlPath(cwd, runIdValue), { force: true });
+}
+
 function removeTaskRuns(cwd: string, taskId: string): void {
 	const filePath = runsPath(cwd);
 	if (!existsSync(filePath)) return;
@@ -563,9 +642,27 @@ function removeTaskRuns(cwd: string, taskId: string): void {
 	if (kept.length === lines.length) return;
 	if (kept.length === 0) {
 		rmSync(filePath, { force: true });
+		removeTaskLoopEvents(cwd, taskId, lines);
 		return;
 	}
 	writeFileSync(filePath, `${kept.join("\n")}\n`, "utf8");
+	removeTaskLoopEvents(cwd, taskId, lines.filter((line) => !kept.includes(line)));
+}
+
+function removeTaskLoopEvents(cwd: string, taskId: string, lines: string[]): void {
+	for (const line of lines) {
+		try {
+			const value = JSON.parse(line) as unknown;
+			if (!isObject(value) || stringValue(value.taskId, "") !== taskId) continue;
+			const id = stringValue(value.runId, "");
+			if (id) {
+				rmSync(loopEventsPath(cwd, id), { force: true });
+				rmSync(loopControlPath(cwd, id), { force: true });
+			}
+		} catch {
+			// Ignore corrupt run rows while deleting task-owned event files.
+		}
+	}
 }
 
 function safeId(value: string): string {
@@ -596,9 +693,51 @@ function normalizeScheduleKind(value: unknown): ScheduleKind {
 
 function normalizeTaskDelivery(value: unknown, kind: TaskKind): TaskDelivery {
 	if (kind === "todo") return "none";
-	if (kind === "reminder") return "current-session";
-	if (value === "current-session" || value === "new-session" || value === "none") return value;
+	if (kind === "reminder") return "channel";
+	if (value === "current-session" || value === "new-session" || value === "channel" || value === "none") return value;
 	return "headless";
+}
+
+function normalizeDeliveryForExecution(value: unknown, kind: TaskKind, executionMode: TaskExecutionMode): TaskDelivery {
+	const delivery = normalizeTaskDelivery(value, kind);
+	return executionMode === "loop" && delivery === "current-session" ? "headless" : delivery;
+}
+
+function normalizeChannelTarget(value: unknown, kind: TaskKind): TaskChannelTarget {
+	if (kind !== "reminder") return "";
+	if (value === "wechat" || value === "feishu") return value;
+	return "wechat";
+}
+
+function normalizeChannelNotificationTarget(value: unknown, channelTarget: TaskChannelTarget): ChannelNotificationTarget | undefined {
+	if (!channelTarget || !isObject(value)) return undefined;
+	if (value.channelId !== channelTarget) return undefined;
+	if (typeof value.targetId !== "string" || !value.targetId.trim()) return undefined;
+	if (typeof value.participantId !== "string" || !value.participantId.trim()) return undefined;
+	if (typeof value.updatedAt !== "string" || !value.updatedAt.trim()) return undefined;
+	return {
+		channelId: channelTarget,
+		targetId: value.targetId,
+		participantId: value.participantId,
+		updatedAt: value.updatedAt,
+		groupId: typeof value.groupId === "string" && value.groupId.trim() ? value.groupId : undefined,
+		contextToken: typeof value.contextToken === "string" && value.contextToken.trim() ? value.contextToken : undefined,
+		lastMessageId: typeof value.lastMessageId === "string" && value.lastMessageId.trim() ? value.lastMessageId : undefined,
+		targetLabel: typeof value.targetLabel === "string" && value.targetLabel.trim() ? value.targetLabel : undefined,
+	};
+}
+
+function normalizeExecutionMode(value: unknown, kind: TaskKind): TaskExecutionMode {
+	if (kind !== "agent") return "single";
+	return value === "loop" ? "loop" : "single";
+}
+
+function normalizeLoopPolicy(raw: unknown): TaskLoopPolicy {
+	const value = isObject(raw) ? raw : {};
+	return {
+		maxSteps: numberInRange(value.maxSteps, DEFAULT_LOOP_MAX_STEPS, 1, 20),
+		maxMinutes: numberInRange(value.maxMinutes, DEFAULT_LOOP_MAX_MINUTES, 1, 180),
+	};
 }
 
 function normalizeSchedulePreset(value: unknown): SchedulePreset | undefined {
@@ -613,6 +752,7 @@ function normalizeCustomTask(raw: unknown): Task | null {
 	const kind: TaskKind = raw.kind === "todo" ? "todo" : raw.kind === "reminder" ? "reminder" : "agent";
 	const prompt = stringValue(raw.prompt, "");
 	if (kind === "agent" && !prompt) return null;
+	const executionMode = normalizeExecutionMode(raw.executionMode, kind);
 	return {
 		id,
 		title: stringValue(raw.title, id),
@@ -621,7 +761,11 @@ function normalizeCustomTask(raw: unknown): Task | null {
 		builtIn: false,
 		prompt,
 		schedule: normalizeSchedule(raw.schedule, 60 * 60_000),
-		delivery: normalizeTaskDelivery(raw.delivery, kind),
+		delivery: normalizeDeliveryForExecution(raw.delivery, kind, executionMode),
+		channelTarget: normalizeChannelTarget(raw.channelTarget, kind),
+		channelNotificationTarget: normalizeChannelNotificationTarget(raw.channelNotificationTarget, normalizeChannelTarget(raw.channelTarget, kind)),
+		executionMode,
+		loop: normalizeLoopPolicy(raw.loop),
 		maxFailures: numberInRange(raw.maxFailures, 3, 0, 100),
 		conditions: normalizeConditions(raw.conditions),
 		completed: boolValue(raw.completed, false),
@@ -640,6 +784,9 @@ function builtInTasks(config: LoadedConfig): Task[] {
 			prompt: config.heartbeat.prompt,
 			schedule: { kind: "interval", everyMs: config.heartbeat.intervalMs, firstDelayMs: config.heartbeat.firstDelayMs },
 			delivery: "headless",
+			channelTarget: "",
+			executionMode: "single",
+			loop: normalizeLoopPolicy(undefined),
 			maxFailures: config.heartbeat.maxFailures,
 			conditions: config.heartbeat.conditions,
 		},
@@ -652,6 +799,9 @@ function builtInTasks(config: LoadedConfig): Task[] {
 			prompt: config.dream.prompt,
 			schedule: { kind: "interval", everyMs: config.dream.intervalMs, firstDelayMs: config.dream.firstDelayMs },
 			delivery: "headless",
+			channelTarget: "",
+			executionMode: "single",
+			loop: normalizeLoopPolicy(undefined),
 			maxFailures: config.dream.maxFailures,
 			conditions: config.dream.conditions,
 			dreamModes: {
@@ -883,6 +1033,7 @@ function taskMessage(task: Task, trigger: "auto" | "manual", cwd: string): strin
 	const lines = [
 		`[pi-tasks] ${trigger === "auto" ? "自动" : "手动"}触发计划任务：${task.id} - ${task.title}`,
 		`任务类型：${task.kind}`,
+		`执行策略：${task.executionMode === "loop" ? `长任务，最多 ${task.loop.maxSteps} 轮 / ${task.loop.maxMinutes} 分钟` : "普通执行"}`,
 		`项目：${cwd}`,
 		`项目Key：${projectKey(cwd)}`,
 	];
@@ -893,27 +1044,101 @@ function taskMessage(task: Task, trigger: "auto" | "manual", cwd: string): strin
 	return lines.join("\n");
 }
 
+function sendChannelReminder(pi: ExtensionAPI, request: Omit<ChannelNotifyRequest, "respond">): Promise<ChannelNotifyResult> {
+	return new Promise((resolve) => {
+		let settled = false;
+		const timer = setTimeout(() => {
+			if (settled) return;
+			settled = true;
+			resolve({
+				delivered: false,
+				message: "channel notification timed out",
+				deliveries: [],
+			});
+		}, CHANNEL_NOTIFY_TIMEOUT_MS);
+		const respond = (result: ChannelNotifyResult) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			resolve(result);
+		};
+		const emitted = pi.events.emit(CHANNEL_NOTIFY_EVENT, { ...request, respond });
+		if (!emitted) {
+			settled = true;
+			clearTimeout(timer);
+			resolve({
+				delivered: false,
+				message: "channel plugin is not enabled",
+				deliveries: [],
+			});
+		}
+	});
+}
+
 async function triggerTask(pi: ExtensionAPI, cwd: string, config: LoadedConfig, task: Task, trigger: "auto" | "manual"): Promise<RunRecord> {
 	const now = isoNow();
 	const state = await loadState(cwd);
 	const old = state.tasks[task.id] ?? {};
 	const displayMessage = trigger === "manual" || config.displayTriggeredMessages;
 	const triggersAgentTurn = task.kind !== "reminder" && task.delivery !== "none";
+	if (!triggersAgentTurn) {
+		const notification: ChannelNotifyResult = config.dryRun
+			? { delivered: false, message: "dry-run: channel reminder not sent", deliveries: [] }
+			: await sendChannelReminder(pi, {
+				cwd,
+				text: `[pi-tasks] 提醒：${task.title}`,
+				channelId: task.channelTarget,
+				target: task.channelNotificationTarget,
+				taskId: task.id,
+			});
+		const status = config.dryRun ? "dry-run" : notification.delivered ? "success" : "skipped";
+		const record: RunRecord = {
+			runId: runId(task.id),
+			taskId: task.id,
+			taskTitle: task.title,
+			taskKind: task.kind,
+			trigger,
+			status,
+			message: notification.message,
+			createdAt: now,
+			startedAt: now,
+			finishedAt: now,
+			durationMs: 0,
+			projectCwd: cwd,
+			projectKey: projectKey(cwd),
+			delivery: config.dryRun ? "none" : "channel",
+			executionMode: task.executionMode,
+			displayed: false,
+		};
+
+		state.tasks[task.id] = {
+			...old,
+			lastRunAt: now,
+			nextRunAt: computeFollowingRun(task),
+			lastStatus: status,
+			lastError: status === "skipped" ? notification.message : undefined,
+			failureCount: old.failureCount ?? 0,
+			triggerCount: (old.triggerCount ?? 0) + 1,
+			updatedAt: now,
+		};
+		await saveState(cwd, state);
+		await appendRun(cwd, record);
+		return record;
+	}
 	const record: RunRecord = {
 		runId: runId(task.id),
 		taskId: task.id,
 		taskTitle: task.title,
 		taskKind: task.kind,
 		trigger,
-		status: config.dryRun ? "dry-run" : triggersAgentTurn ? "queued" : "success",
-		message: config.dryRun ? "dry-run: not sent to agent" : triggersAgentTurn ? "sent to current session as followUp message" : "reminder displayed in current session",
+		status: config.dryRun ? "dry-run" : "queued",
+		message: config.dryRun ? "dry-run: not sent to agent" : "sent to current session as followUp message",
 		createdAt: now,
 		startedAt: now,
-		finishedAt: triggersAgentTurn || config.dryRun ? undefined : now,
-		durationMs: triggersAgentTurn || config.dryRun ? undefined : 0,
 		projectCwd: cwd,
 		projectKey: projectKey(cwd),
 		delivery: config.dryRun ? "none" : "current-session",
+		executionMode: task.executionMode,
 		displayed: displayMessage,
 	};
 
@@ -921,7 +1146,7 @@ async function triggerTask(pi: ExtensionAPI, cwd: string, config: LoadedConfig, 
 		...old,
 		lastRunAt: now,
 		nextRunAt: computeFollowingRun(task),
-		lastStatus: config.dryRun ? "dry-run" : triggersAgentTurn ? "queued" : "success",
+		lastStatus: config.dryRun ? "dry-run" : "queued",
 		lastError: undefined,
 		failureCount: old.failureCount ?? 0,
 		triggerCount: (old.triggerCount ?? 0) + 1,
@@ -933,15 +1158,11 @@ async function triggerTask(pi: ExtensionAPI, cwd: string, config: LoadedConfig, 
 	if (!config.dryRun) {
 		const message = {
 			customType: MESSAGE_TYPE,
-			content: triggersAgentTurn ? taskMessage(task, trigger, cwd) : `[pi-tasks] 提醒：${task.title}`,
+			content: taskMessage(task, trigger, cwd),
 			display: displayMessage,
 			details: { taskId: task.id, taskTitle: task.title, taskKind: task.kind, trigger, runId: record.runId, projectCwd: cwd, projectKey: projectKey(cwd) },
 		};
-		if (triggersAgentTurn) {
-			pi.sendMessage(message, { triggerTurn: true, deliverAs: "followUp" });
-		} else {
-			pi.sendMessage(message);
-		}
+		pi.sendMessage(message, { triggerTurn: true, deliverAs: "followUp" });
 	}
 	return record;
 }
@@ -974,12 +1195,16 @@ function taskWorkerPrompt(task: Task, cwd: string): string {
 	].join("\n");
 }
 
-async function runPiPrint(cwd: string, task: Task, runIdValue: string): Promise<{ ok: boolean; message: string; durationMs: number; exitCode: number | null; signal: string | null }> {
+function taskSessionId(cwd: string, task: Task, runIdValue: string, isolateRun: boolean): string {
+	if (task.delivery === "new-session" || isolateRun) {
+		return `pi-tasks-${safeId(projectKey(cwd))}-${safeId(task.id)}-${safeId(runIdValue)}`;
+	}
+	return `pi-tasks-${safeId(projectKey(cwd))}-${safeId(task.id)}`;
+}
+
+async function runPiPrint(cwd: string, task: Task, runIdValue: string, prompt: string, options: PiPrintOptions = {}): Promise<{ ok: boolean; message: string; durationMs: number; exitCode: number | null; signal: string | null }> {
 	const cli = piCliPath();
-	const sessionId = task.delivery === "new-session"
-		? `pi-tasks-${safeId(projectKey(cwd))}-${safeId(task.id)}-${safeId(runIdValue)}`
-		: `pi-tasks-${safeId(projectKey(cwd))}-${safeId(task.id)}`;
-	const args = [cli, "--print", "--mode", "text", "--session-id", sessionId, taskWorkerPrompt(task, cwd)];
+	const args = [cli, "--print", "--mode", "text", "--session-id", taskSessionId(cwd, task, runIdValue, Boolean(options.isolateRun)), prompt];
 	const env = {
 		...process.env,
 		[ENV_WORKER]: "1",
@@ -991,12 +1216,15 @@ async function runPiPrint(cwd: string, task: Task, runIdValue: string): Promise<
 		let stderr = "";
 		let settled = false;
 		let timedOut = false;
+		let cancelCheckRunning = false;
+		let cancelTimer: ReturnType<typeof setInterval> | null = null;
 		const startedAt = Date.now();
 		const child = spawn(process.execPath, args, { cwd, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
 		const finish = (ok: boolean, message: string, exitCode: number | null = null, signal: string | null = null) => {
 			if (settled) return;
 			settled = true;
 			clearTimeout(timeout);
+			if (cancelTimer) clearInterval(cancelTimer);
 			resolve({ ok, message, durationMs: Date.now() - startedAt, exitCode, signal });
 		};
 		const timeout = setTimeout(() => {
@@ -1007,6 +1235,26 @@ async function runPiPrint(cwd: string, task: Task, runIdValue: string): Promise<
 				// Child process may already be gone.
 			}
 		}, SUBPROCESS_TIMEOUT_MS);
+		const isCancelRequested = options.isCancelRequested;
+		cancelTimer = isCancelRequested
+			? setInterval(() => {
+				if (settled || cancelCheckRunning) return;
+				cancelCheckRunning = true;
+				void isCancelRequested()
+					.then((cancelled) => {
+						if (!cancelled || settled) return;
+						try {
+							child.kill();
+						} catch {
+							// Child process may already be gone.
+						}
+						finish(false, "用户已取消长任务", null, "SIGTERM");
+					})
+					.finally(() => {
+						cancelCheckRunning = false;
+					});
+			}, 1_000)
+			: null;
 		child.stdout?.on("data", (chunk) => { stdout += String(chunk); });
 		child.stderr?.on("data", (chunk) => { stderr += String(chunk); });
 		child.on("error", (error) => finish(false, `spawn failed: ${error.message}`));
@@ -1017,6 +1265,32 @@ async function runPiPrint(cwd: string, task: Task, runIdValue: string): Promise<
 			return finish(false, `exit code ${code}${signal ? ` signal ${signal}` : ""}${output ? `\n${output}` : ""}`, code, signal);
 		});
 	});
+}
+
+async function runTaskExecution(cwd: string, task: Task, runIdValue: string): Promise<{ ok: boolean; message: string; durationMs: number; exitCode: number | null; signal: string | null; loopStepCount?: number; loopOutcome?: string }> {
+	const prompt = taskWorkerPrompt(task, cwd);
+	if (task.executionMode !== "loop") return runPiPrint(cwd, task, runIdValue, prompt);
+	const result = await runLoop({
+		runId: runIdValue,
+		initialPrompt: prompt,
+		maxSteps: task.loop.maxSteps,
+		maxMinutes: task.loop.maxMinutes,
+		runStep: (stepPrompt) => runPiPrint(cwd, task, runIdValue, stepPrompt, {
+			isolateRun: true,
+			isCancelRequested: async () => (await readLoopControl(cwd, runIdValue)) === "cancel",
+		}),
+		writeEvent: (event) => appendLoopEvent(cwd, event),
+		readControl: () => readLoopControl(cwd, runIdValue),
+	});
+	return {
+		ok: result.ok,
+		message: result.message,
+		durationMs: result.durationMs,
+		exitCode: result.exitCode,
+		signal: result.signal,
+		loopStepCount: result.stepCount,
+		loopOutcome: result.outcome,
+	};
 }
 
 async function triggerTaskSubprocess(cwd: string, config: LoadedConfig, task: Task): Promise<RunRecord> {
@@ -1031,12 +1305,13 @@ async function triggerTaskSubprocess(cwd: string, config: LoadedConfig, task: Ta
 		taskKind: task.kind,
 		trigger: "auto",
 		status: config.dryRun ? "dry-run" : "queued",
-		message: config.dryRun ? "dry-run: subprocess not started" : "started isolated headless pi subprocess",
+		message: config.dryRun ? "dry-run: subprocess not started" : task.executionMode === "loop" ? "started isolated headless pi loop" : "started isolated headless pi subprocess",
 		createdAt: now,
 		startedAt: now,
 		projectCwd: cwd,
 		projectKey: projectKey(cwd),
 		delivery: config.dryRun ? "none" : task.delivery === "new-session" ? "new-session" : "headless",
+		executionMode: task.executionMode,
 	};
 
 	state.tasks[task.id] = {
@@ -1050,27 +1325,32 @@ async function triggerTaskSubprocess(cwd: string, config: LoadedConfig, task: Ta
 		updatedAt: now,
 	};
 	await saveState(cwd, state);
+	await saveRunRecord(cwd, record);
 
 	if (!config.dryRun) {
-		const result = await runPiPrint(cwd, task, recordRunId);
-		record.status = result.ok ? "success" : "error";
+		const result = await runTaskExecution(cwd, task, recordRunId);
+		const cancelled = result.loopOutcome === "cancelled";
+		record.status = result.ok ? "success" : cancelled ? "skipped" : "error";
 		record.message = result.message;
 		record.finishedAt = isoNow();
 		record.durationMs = result.durationMs;
 		record.exitCode = result.exitCode;
 		record.signal = result.signal;
+		record.loopStepCount = result.loopStepCount;
+		record.loopOutcome = result.loopOutcome;
 		const latest = await loadState(cwd);
 		const previous = latest.tasks[task.id] ?? state.tasks[task.id] ?? {};
 		latest.tasks[task.id] = {
 			...previous,
-			lastStatus: result.ok ? "success" : "error",
-			lastError: result.ok ? undefined : result.message,
-			failureCount: result.ok ? (previous.failureCount ?? 0) : (previous.failureCount ?? 0) + 1,
+			lastStatus: result.ok ? "success" : cancelled ? "skipped" : "error",
+			lastError: result.ok || cancelled ? undefined : result.message,
+			failureCount: result.ok || cancelled ? (previous.failureCount ?? 0) : (previous.failureCount ?? 0) + 1,
 			updatedAt: isoNow(),
 		};
 		await saveState(cwd, latest);
 	}
-	await appendRun(cwd, record);
+	await clearLoopControl(cwd, recordRunId);
+	await saveRunRecord(cwd, record);
 	return record;
 }
 
@@ -1111,7 +1391,9 @@ async function schedulerTick(pi: ExtensionAPI, cwd: string): Promise<void> {
 				await skipTask(scheduler.cwd, task, skipReason, nowMs);
 				continue;
 			}
-			if (task.kind === "reminder" || task.delivery === "current-session") {
+			if (task.kind === "reminder") {
+				await triggerTask(pi, scheduler.cwd, config, task, "auto");
+			} else if (task.delivery === "current-session") {
 				if (!scheduler.context) {
 					await skipTask(scheduler.cwd, task, "current session delivery requires this project to be open; postponed", nowMs);
 					continue;
@@ -1240,6 +1522,7 @@ function taskFromAddPayload(payload: JsonObject): Task {
 		: onceAt
 			? { kind: "once" as const, at: onceAt }
 			: { kind: "interval" as const, everyMs: intervalMs, firstDelayMs: numberInRange(payload.firstDelayMs, intervalMs, 0, 365 * 24 * 60 * 60_000) };
+	const executionMode = normalizeExecutionMode(payload.executionMode, "agent");
 	return {
 		id,
 		title: stringValue(payload.title, id),
@@ -1248,7 +1531,10 @@ function taskFromAddPayload(payload: JsonObject): Task {
 		builtIn: false,
 		prompt,
 		schedule,
-		delivery: normalizeTaskDelivery(payload.delivery, "agent"),
+		delivery: normalizeDeliveryForExecution(payload.delivery, "agent", executionMode),
+		channelTarget: "",
+		executionMode,
+		loop: normalizeLoopPolicy(payload.loop),
 		maxFailures: numberInRange(payload.maxFailures, 3, 0, 100),
 		conditions: normalizeConditions(payload.conditions),
 		deleteAfterRun: boolValue(payload.deleteAfterRun, false),
@@ -1591,6 +1877,11 @@ export default function (pi: ExtensionAPI) {
 			maxFailures: Type.Optional(Type.Number()),
 			conditions: Type.Optional(Type.Any()),
 			deleteAfterRun: Type.Optional(Type.Boolean()),
+			executionMode: Type.Optional(Type.Union([Type.Literal("single"), Type.Literal("loop")])),
+			loop: Type.Optional(Type.Object({
+				maxSteps: Type.Optional(Type.Number()),
+				maxMinutes: Type.Optional(Type.Number()),
+			})),
 			resetPrompt: Type.Optional(Type.Boolean()),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {

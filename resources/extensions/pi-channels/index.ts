@@ -1,16 +1,30 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
+  CHANNEL_NOTIFY_EVENT,
   appendChannelRun,
+  claimMessageForProcessing,
   channelDataDir,
   channelMessageKey,
-  markMessageProcessed,
-  readProcessedMessageKeys,
-  runChannelTextReply
+  resetChannelSession,
+  runChannelCompact,
+  runChannelTextReply,
+  shutdownChannelReplyWorkers,
+  writeChannelNotificationTarget,
+  type ChannelNotificationTarget,
+  type ChannelNotifyRequest,
+  type ChannelNotifyResult
 } from "../../../app/core/channel/index.ts";
+import { parseChannelSlashCommand, type ChannelSlashCommand } from "../../../app/core/channel/slash-commands.ts";
+import {
+  startBackgroundService,
+  stopBackgroundServices,
+  type BackgroundServiceHandle,
+  type BackgroundServiceStopReason
+} from "../../../app/core/background-service-host.ts";
 import {
   feishuCallbackUrl,
   hasFeishuCredentials,
@@ -20,6 +34,7 @@ import {
   parseFeishuMessageEvent,
   readFeishuChallenge,
   saveFeishuMessageResources,
+  sendFeishuTextMessage,
   sendFeishuTextReply,
   unsupportedFeishuMessageText,
   verifyFeishuToken,
@@ -46,6 +61,10 @@ import {
 type JsonRecord = Record<string, unknown>;
 type GroupPolicy = "ignore" | "notice" | "reply";
 type GroupSessionMode = "group" | "group-user";
+type ChannelModelConfig = {
+  primary: string;
+  fallbacks: string;
+};
 
 type WechatConfig = {
   autoStart: boolean;
@@ -56,6 +75,7 @@ type WechatConfig = {
   pollTimeoutMs: number;
   workerTimeoutMs: number;
   sessionPrefix: string;
+  model: ChannelModelConfig;
 };
 
 type ChannelsConfig = {
@@ -83,6 +103,14 @@ const pluginId = "pi-channels";
 const wechatChannelId = "wechat";
 const feishuChannelId = "feishu";
 const workerEnv = "PI_CHANNELS_WORKER";
+const genericWorkerEnv = "PIAGENTUI_CHANNEL_WORKER";
+const wechatMonitorRetryBaseMs = 1000;
+const wechatMonitorRetryMaxMs = 30000;
+
+const defaultChannelModelConfig: ChannelModelConfig = {
+  primary: "",
+  fallbacks: ""
+};
 
 const defaultWechatConfig: WechatConfig = {
   autoStart: true,
@@ -92,7 +120,8 @@ const defaultWechatConfig: WechatConfig = {
   allowedGroups: "",
   pollTimeoutMs: 35_000,
   workerTimeoutMs: 300_000,
-  sessionPrefix: "wechat"
+  sessionPrefix: "wechat",
+  model: { ...defaultChannelModelConfig }
 };
 
 const defaultFeishuConfig: FeishuConfig = {
@@ -111,60 +140,288 @@ const defaultFeishuConfig: FeishuConfig = {
   replyPrefix: "",
   workerTimeoutMs: 300_000,
   sessionPrefix: "feishu",
-  transport: "websocket"
+  transport: "websocket",
+  model: { ...defaultChannelModelConfig }
 };
 
-const wechatMonitors = new Map<string, WechatMonitorState>();
-const feishuMonitors = new Map<string, FeishuMonitorState>();
+declare global {
+  var __piAgentUiChannelWechatMonitors: Map<string, WechatMonitorState> | undefined;
+  var __piAgentUiChannelFeishuMonitors: Map<string, FeishuMonitorState> | undefined;
+  var __piAgentUiChannelNotifyEvents: object | undefined;
+}
+
+function wechatMonitorRegistry(): Map<string, WechatMonitorState> {
+  if (!globalThis.__piAgentUiChannelWechatMonitors) {
+    globalThis.__piAgentUiChannelWechatMonitors = new Map();
+  }
+  return globalThis.__piAgentUiChannelWechatMonitors;
+}
+
+function feishuMonitorRegistry(): Map<string, FeishuMonitorState> {
+  if (!globalThis.__piAgentUiChannelFeishuMonitors) {
+    globalThis.__piAgentUiChannelFeishuMonitors = new Map();
+  }
+  return globalThis.__piAgentUiChannelFeishuMonitors;
+}
 
 export default function (pi: ExtensionAPI) {
+  if (globalThis.__piAgentUiChannelNotifyEvents !== pi.events) {
+    globalThis.__piAgentUiChannelNotifyEvents = pi.events;
+    pi.events.on(CHANNEL_NOTIFY_EVENT, (payload) => {
+      void handleChannelNotifyEvent(payload);
+    });
+  }
+
   pi.on("session_start", async (_event, ctx) => {
-    if (process.env[workerEnv]) {
+    if (isChannelReplyWorker()) {
       ctx.ui?.setStatus(pluginId, "通道：worker 模式，不监听");
       return;
     }
     const cwd = ctx.cwd ?? process.cwd();
-    const config = loadConfig(cwd);
-    const statuses = await Promise.all([
-      startWechatChannel(ctx, cwd, config.wechat),
-      startFeishuChannel(ctx, cwd, config.feishu)
-    ]);
+    const statuses = await startPiChannelsProject(cwd);
     ctx.ui?.setStatus(pluginId, statuses.filter(Boolean).join(" | ") || "通道：未启动");
-  });
-
-  pi.on("session_shutdown", (_event, ctx) => {
-    if (process.env[workerEnv]) return;
-    const cwd = ctx.cwd ?? process.cwd();
-    void stopWechatMonitor(cwd);
-    void stopFeishuMonitor(cwd);
   });
 }
 
-async function startWechatChannel(ctx: ExtensionContext, cwd: string, config: WechatConfig): Promise<string> {
+export async function startPiChannelsProject(cwd: string): Promise<string[]> {
+  if (isChannelReplyWorker()) return ["通道：worker 模式，不监听"];
+  const config = loadConfig(cwd);
+  return startChannelBackgroundServices(cwd, config);
+}
+
+export async function stopPiChannelsProject(
+  cwd: string,
+  reason: BackgroundServiceStopReason = "shutdown"
+): Promise<void> {
+  await stopBackgroundServices({ cwd, pluginId, reason, force: true });
+  shutdownChannelReplyWorkers(cwd);
+}
+
+async function startChannelBackgroundServices(cwd: string, config: ChannelsConfig): Promise<string[]> {
+  const results = await Promise.all([
+    startBackgroundService({
+      cwd,
+      pluginId,
+      serviceId: "wechat-listener",
+      signature: wechatServiceSignature(cwd, config.wechat),
+      start: () => startWechatBackgroundService(cwd, config.wechat)
+    }),
+    startBackgroundService({
+      cwd,
+      pluginId,
+      serviceId: "feishu-listener",
+      signature: feishuMonitorSignature(config.feishu),
+      start: () => startFeishuBackgroundService(cwd, config.feishu)
+    })
+  ]);
+  return results.map((result) => result.status);
+}
+
+async function startWechatBackgroundService(cwd: string, config: WechatConfig): Promise<BackgroundServiceHandle> {
+  const status = await startWechatChannel(cwd, config);
+  return {
+    status,
+    stop: () => stopWechatMonitor(cwd, true)
+  };
+}
+
+async function startFeishuBackgroundService(cwd: string, config: FeishuConfig): Promise<BackgroundServiceHandle> {
+  const status = await startFeishuChannel(cwd, config);
+  return {
+    status,
+    stop: () => stopFeishuMonitor(cwd, true)
+  };
+}
+
+async function handleChannelNotifyEvent(payload: unknown): Promise<void> {
+  if (!isChannelNotifyRequest(payload)) return;
+  try {
+    payload.respond?.(await sendProjectChannelNotification(payload.cwd, payload.text, payload.channelId, payload.target));
+  } catch (error) {
+    payload.respond?.({
+      delivered: false,
+      message: error instanceof Error ? error.message : String(error),
+      deliveries: []
+    });
+  }
+}
+
+function isChannelNotifyRequest(value: unknown): value is ChannelNotifyRequest {
+  if (!isRecord(value)) return false;
+  if (typeof value.cwd !== "string" || typeof value.text !== "string") return false;
+  if (value.channelId !== undefined && typeof value.channelId !== "string") return false;
+  if (value.target !== undefined && !isRecord(value.target)) return false;
+  return value.respond === undefined || typeof value.respond === "function";
+}
+
+function isChannelReplyWorker(): boolean {
+  return Boolean(process.env[workerEnv] || process.env[genericWorkerEnv]);
+}
+
+async function sendProjectChannelNotification(
+  cwd: string,
+  text: string,
+  channelId: string | undefined,
+  target: ChannelNotificationTarget | undefined
+): Promise<ChannelNotifyResult> {
+  const config = loadConfig(cwd);
+  const deliveries: ChannelNotifyResult["deliveries"] = [];
+  const targetChannelId = normalizeNotificationChannelId(channelId);
+  if (!targetChannelId) {
+    return { delivered: false, message: "未指定提醒 channel", deliveries };
+  }
+  if (targetChannelId === wechatChannelId) {
+    deliveries.push(await sendWechatNotification(cwd, config.wechat, text, target));
+  }
+  if (targetChannelId === feishuChannelId) {
+    deliveries.push(await sendFeishuNotification(cwd, config.feishu, text, target));
+  }
+  if (deliveries.length === 0) {
+    return { delivered: false, message: `未知提醒 channel：${channelId ?? ""}`, deliveries };
+  }
+  const sent = deliveries.filter((item) => item.status === "sent");
+  return {
+    delivered: sent.length > 0,
+    message: sent.length > 0
+      ? `已发送到 ${sent.map((item) => item.targetLabel || item.channelId).join("、")}`
+      : deliveries.map((item) => item.message).join("；"),
+    deliveries
+  };
+}
+
+function normalizeNotificationChannelId(value: string | undefined): string {
+  if (value === wechatChannelId || value === feishuChannelId) return value;
+  return "";
+}
+
+async function sendWechatNotification(
+  cwd: string,
+  config: WechatConfig,
+  text: string,
+  target: ChannelNotificationTarget | undefined
+): Promise<ChannelNotifyResult["deliveries"][number]> {
+  if (!config.autoStart) {
+    return { channelId: wechatChannelId, status: "skipped", message: "微信 channel 未启用" };
+  }
+  const dir = wechatDataDir(cwd);
+  const account = readAccount(dir);
+  if (!account) {
+    return { channelId: wechatChannelId, status: "skipped", message: "微信未绑定" };
+  }
+  if (!isChannelTarget(target, wechatChannelId)) {
+    return { channelId: wechatChannelId, status: "skipped", message: "微信提醒目标未指定" };
+  }
+  try {
+    await sendTextMessage({
+      account,
+      to: target.targetId,
+      groupId: target.groupId,
+      text,
+      contextToken: target.contextToken,
+      runId: randomUUID()
+    });
+    appendChannelRun(dir, {
+      status: "notification-sent",
+      channel: wechatChannelId,
+      targetId: target.targetId,
+      groupId: target.groupId,
+      participantId: target.participantId
+    });
+    return {
+      channelId: wechatChannelId,
+      status: "sent",
+      message: "微信提醒已发送",
+      targetId: target.targetId,
+      targetLabel: target.targetLabel
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    appendChannelRun(dir, {
+      status: "error",
+      channel: wechatChannelId,
+      reason: "notification-failed",
+      targetId: target.targetId,
+      message
+    });
+    return { channelId: wechatChannelId, status: "error", message: `微信发送失败：${message}`, targetId: target.targetId };
+  }
+}
+
+async function sendFeishuNotification(
+  cwd: string,
+  config: FeishuConfig,
+  text: string,
+  target: ChannelNotificationTarget | undefined
+): Promise<ChannelNotifyResult["deliveries"][number]> {
+  if (!config.autoStart) {
+    return { channelId: feishuChannelId, status: "skipped", message: "飞书 channel 未启用" };
+  }
+  const dir = feishuDataDir(cwd);
+  if (!hasFeishuCredentials(config)) {
+    return { channelId: feishuChannelId, status: "skipped", message: "飞书未配置" };
+  }
+  if (!isChannelTarget(target, feishuChannelId)) {
+    return { channelId: feishuChannelId, status: "skipped", message: "飞书提醒目标未指定" };
+  }
+  try {
+    await sendFeishuTextMessage({
+      dataDir: dir,
+      config,
+      chatId: target.targetId,
+      text
+    });
+    appendChannelRun(dir, {
+      status: "notification-sent",
+      channel: feishuChannelId,
+      targetId: target.targetId,
+      participantId: target.participantId
+    });
+    return {
+      channelId: feishuChannelId,
+      status: "sent",
+      message: "飞书提醒已发送",
+      targetId: target.targetId,
+      targetLabel: target.targetLabel
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    appendChannelRun(dir, {
+      status: "error",
+      channel: feishuChannelId,
+      reason: "notification-failed",
+      targetId: target.targetId,
+      message
+    });
+    return { channelId: feishuChannelId, status: "error", message: `飞书发送失败：${message}`, targetId: target.targetId };
+  }
+}
+
+function isChannelTarget(target: ChannelNotificationTarget | null | undefined, channelId: string): target is ChannelNotificationTarget {
+  return Boolean(target?.channelId === channelId && target.targetId.trim() && target.participantId.trim());
+}
+
+async function startWechatChannel(cwd: string, config: WechatConfig): Promise<string> {
   if (!config.autoStart) return "微信：未启动";
   const account = readAccount(wechatDataDir(cwd));
   if (!account) return "微信：未绑定";
-  const startedMonitor = await startWechatMonitor(ctx, cwd, account, config);
+  const startedMonitor = await startWechatMonitor(cwd, account, config);
   if (startedMonitor.started) {
-    void monitorWechatProject(ctx, cwd, account, config, startedMonitor.monitor).catch((error) => {
-      ctx.ui?.setStatus(pluginId, `微信：${error instanceof Error ? error.message : String(error)}`);
-    });
+    void monitorWechatProjectWithRetry(cwd, account, config, startedMonitor.monitor);
   }
   return `微信：监听 ${account.accountId}`;
 }
 
 async function startWechatMonitor(
-  ctx: ExtensionContext,
   cwd: string,
   account: WechatAccount,
   config: WechatConfig
 ): Promise<{ monitor: WechatMonitorState; started: boolean }> {
   const key = projectKey(cwd);
   const signature = wechatMonitorSignature(account, config);
-  const existing = wechatMonitors.get(key);
+  const registry = wechatMonitorRegistry();
+  const existing = registry.get(key);
   if (existing?.running && existing.signature === signature) {
     existing.refCount += 1;
-    ctx.ui?.setStatus(pluginId, `微信：已监听 ${account.accountId}`);
     return { monitor: existing, started: false };
   }
   if (existing) {
@@ -176,12 +433,58 @@ async function startWechatMonitor(
     refCount: 1,
     signature
   };
-  wechatMonitors.set(key, monitor);
+  registry.set(key, monitor);
   return { monitor, started: true };
 }
 
+async function monitorWechatProjectWithRetry(
+  cwd: string,
+  account: WechatAccount,
+  config: WechatConfig,
+  monitor: WechatMonitorState
+): Promise<void> {
+  const dir = wechatDataDir(cwd);
+  let retryCount = 0;
+  while (!monitor.controller.signal.aborted) {
+    appendChannelRun(dir, {
+      status: "monitor-started",
+      channel: wechatChannelId,
+      accountId: account.accountId,
+      retryCount
+    });
+    try {
+      await monitorWechatProject(cwd, account, config, monitor);
+      break;
+    } catch (error) {
+      if (monitor.controller.signal.aborted) break;
+      retryCount += 1;
+      const delayMs = Math.min(wechatMonitorRetryMaxMs, wechatMonitorRetryBaseMs * (2 ** Math.min(retryCount - 1, 5)));
+      appendChannelRun(dir, {
+        status: "error",
+        channel: wechatChannelId,
+        reason: "monitor-failed",
+        retryCount,
+        retryDelayMs: delayMs,
+        message: error instanceof Error ? error.message : String(error)
+      });
+      appendChannelRun(dir, {
+        status: "monitor-retry",
+        channel: wechatChannelId,
+        retryCount,
+        retryDelayMs: delayMs
+      });
+      await waitForMonitorRetry(monitor.controller.signal, delayMs);
+    }
+  }
+  appendChannelRun(dir, {
+    status: "monitor-stopped",
+    channel: wechatChannelId,
+    accountId: account.accountId,
+    aborted: monitor.controller.signal.aborted
+  });
+}
+
 async function monitorWechatProject(
-  ctx: ExtensionContext,
   cwd: string,
   account: WechatAccount,
   config: WechatConfig,
@@ -190,7 +493,6 @@ async function monitorWechatProject(
   const dir = wechatDataDir(cwd);
   mkdirSync(dir, { recursive: true });
   let getUpdatesBuf = loadGetUpdatesBuf(dir);
-  const processedMessages = readProcessedMessageKeys(dir);
   await ignoreErrors(() => notifyStart(account));
   try {
     while (!monitor.controller.signal.aborted) {
@@ -209,19 +511,92 @@ async function monitorWechatProject(
       }
       for (const message of response.msgs ?? []) {
         const key = wechatMessageKey(message);
-        if (!markMessageProcessed(dir, processedMessages, key)) continue;
-        await handleWechatInboundMessage(ctx, cwd, account, config, message, key);
+        if (!claimMessageForProcessing(dir, key)) continue;
+        void handleWechatInboundMessage(cwd, account, config, message, key).catch((error: unknown) => {
+          appendChannelRun(dir, {
+            status: "error",
+            reason: "handler-failed",
+            messageKey: key,
+            message: error instanceof Error ? error.message : String(error)
+          });
+        });
       }
     }
   } finally {
     await ignoreErrors(() => notifyStop(account));
-    const key = projectKey(cwd);
-    if (wechatMonitors.get(key) === monitor) wechatMonitors.delete(key);
   }
 }
 
+type ChannelSlashCommandRuntime = {
+  cwd: string;
+  dir: string;
+  channelId: string;
+  participantId: string;
+  sessionPrefix: string;
+  model: ChannelModelConfig;
+  timeoutMs: number;
+  workerEnv: string;
+};
+
+async function runChannelSlashCommand(
+  runtime: ChannelSlashCommandRuntime,
+  text: string
+): Promise<{ reply: string; command: ChannelSlashCommand } | null> {
+  const command = parseChannelSlashCommand(text);
+  if (!command) return null;
+
+  const sessionScope = currentChannelSessionScope(runtime.dir, runtime.sessionPrefix, runtime.participantId);
+  switch (command.name) {
+    case "help":
+      return { command, reply: channelSlashCommandHelpText() };
+    case "new":
+      advanceChannelSessionScope(runtime.dir, runtime.sessionPrefix, runtime.participantId);
+      return { command, reply: "已开启新会话。" };
+    case "reset": {
+      const reset = await resetChannelSession({
+        cwd: runtime.cwd,
+        channelId: runtime.channelId,
+        participantId: runtime.participantId,
+        timeoutMs: runtime.timeoutMs,
+        sessionPrefix: runtime.sessionPrefix,
+        sessionScope,
+        workerEnv: runtime.workerEnv
+      });
+      return { command, reply: reset ? "当前会话已清空。" : "当前会话已经是空的。" };
+    }
+    case "stop":
+      shutdownChannelReplyWorkers(runtime.cwd, runtime.workerEnv);
+      return { command, reply: "已停止当前回复。" };
+    case "compact":
+      return {
+        command,
+        reply: await runChannelCompact({
+          cwd: runtime.cwd,
+          channelId: runtime.channelId,
+          participantId: runtime.participantId,
+          timeoutMs: runtime.timeoutMs,
+          modelPatterns: channelModelPatterns(runtime.model),
+          sessionPrefix: runtime.sessionPrefix,
+          sessionScope,
+          workerEnv: runtime.workerEnv
+        })
+      };
+  }
+  return null;
+}
+
+function channelSlashCommandHelpText(): string {
+  return [
+    "可用命令：",
+    "/new 开启新会话",
+    "/reset 清空当前会话",
+    "/stop 停止当前回复",
+    "/compact 总结当前会话",
+    "/help 查看命令"
+  ].join("\n");
+}
+
 async function handleWechatInboundMessage(
-  ctx: ExtensionContext,
   cwd: string,
   account: WechatAccount,
   config: WechatConfig,
@@ -269,7 +644,44 @@ async function handleWechatInboundMessage(
       groupId,
       messageKey
     });
-    ctx.ui?.setStatus(pluginId, groupId ? `微信：已忽略群聊 ${groupId}` : `微信：已忽略 ${from}`);
+    return;
+  }
+  rememberWechatNotificationTarget(dir, {
+    senderId: from,
+    groupId,
+    participantId: route.participantId,
+    contextToken: message.context_token
+  });
+  const commandResult = await runChannelSlashCommand({
+    cwd,
+    dir,
+    channelId: wechatChannelId,
+    participantId: route.participantId,
+    sessionPrefix: config.sessionPrefix,
+    model: config.model,
+    timeoutMs: config.workerTimeoutMs,
+    workerEnv
+  }, text);
+  if (commandResult) {
+    const output = config.replyPrefix ? `${config.replyPrefix}${commandResult.reply}` : commandResult.reply;
+    await sendTextMessage({
+      account,
+      to: groupId || from,
+      groupId,
+      text: output,
+      contextToken: message.context_token,
+      runId: randomUUID()
+    });
+    appendChannelRun(dir, {
+      status: "command",
+      command: commandResult.command.name,
+      accountId: account.accountId,
+      from,
+      groupId,
+      participantId: route.participantId,
+      messageKey,
+      outputChars: output.length
+    });
     return;
   }
   const mediaResources = mediaKind
@@ -296,7 +708,6 @@ async function handleWechatInboundMessage(
       mediaFailed: mediaResources.failed.length,
       messageKey
     });
-    ctx.ui?.setStatus(pluginId, `微信：已提示媒体无法处理 ${from}`);
     return;
   }
   if (!inboundText.trim()) {
@@ -310,12 +721,12 @@ async function handleWechatInboundMessage(
     });
     return;
   }
-  ctx.ui?.setStatus(pluginId, `微信：收到 ${from}`);
   const reply = await runWechatReply(cwd, {
     senderId: from,
     groupId,
     participantId: route.participantId,
-    text: inboundText
+    text: inboundText,
+    sessionScope: currentChannelSessionScope(dir, config.sessionPrefix, route.participantId)
   }, config);
   if (!reply.trim()) {
     appendChannelRun(dir, {
@@ -337,7 +748,6 @@ async function handleWechatInboundMessage(
     contextToken: message.context_token,
     runId: randomUUID()
   });
-  ctx.ui?.setStatus(pluginId, `微信：已回复 ${from}`);
   appendChannelRun(dir, {
     status: "replied",
     accountId: account.accountId,
@@ -359,6 +769,7 @@ function runWechatReply(
     groupId?: string;
     participantId: string;
     text: string;
+    sessionScope?: string;
   },
   config: WechatConfig
 ): Promise<string> {
@@ -376,28 +787,44 @@ function runWechatReply(
     channelId: wechatChannelId,
     participantId: message.participantId,
     prompt,
+    modelPatterns: channelModelPatterns(config.model),
     sessionPrefix: config.sessionPrefix,
+    sessionScope: message.sessionScope,
     timeoutMs: config.workerTimeoutMs,
     workerEnv
   });
 }
 
-async function startFeishuChannel(ctx: ExtensionContext, cwd: string, config: FeishuConfig): Promise<string> {
+function rememberWechatNotificationTarget(
+  dir: string,
+  target: {
+    senderId: string;
+    participantId: string;
+    groupId?: string;
+    contextToken?: string;
+  }
+): void {
+  writeChannelNotificationTarget(dir, {
+    channelId: wechatChannelId,
+    targetId: target.groupId || target.senderId,
+    groupId: target.groupId,
+    participantId: target.participantId,
+    contextToken: target.contextToken,
+    targetLabel: target.groupId ? `微信群 ${target.groupId}` : `微信用户 ${target.senderId}`,
+    updatedAt: new Date().toISOString()
+  });
+}
+
+async function startFeishuChannel(cwd: string, config: FeishuConfig): Promise<string> {
   if (!config.autoStart) return "飞书：未启动";
   if (!hasFeishuCredentials(config)) return "飞书：未配置";
   try {
     if (config.transport === "webhook") {
       if (!hasFeishuWebhookCredentials(config)) return "飞书：Webhook 未配置";
-      const startedMonitor = await startFeishuWebhookMonitor(ctx, cwd, config);
-      if (startedMonitor.started) {
-        ctx.ui?.setStatus(pluginId, `飞书：Webhook ${feishuCallbackUrl(config)}`);
-      }
+      await startFeishuWebhookMonitor(cwd, config);
       return `飞书：Webhook ${config.callbackHost}:${config.callbackPort}`;
     }
-    const startedMonitor = await startFeishuWsMonitor(ctx, cwd, config);
-    if (startedMonitor.started) {
-      ctx.ui?.setStatus(pluginId, "飞书：WebSocket 连接中");
-    }
+    await startFeishuWsMonitor(cwd, config);
     return "飞书：WebSocket";
   } catch (error) {
     appendChannelRun(feishuDataDir(cwd), {
@@ -411,16 +838,15 @@ async function startFeishuChannel(ctx: ExtensionContext, cwd: string, config: Fe
 }
 
 async function startFeishuWsMonitor(
-  ctx: ExtensionContext,
   cwd: string,
   config: FeishuConfig
 ): Promise<{ monitor: FeishuMonitorState; started: boolean }> {
   const key = projectKey(cwd);
   const signature = feishuMonitorSignature(config);
-  const existing = feishuMonitors.get(key);
+  const registry = feishuMonitorRegistry();
+  const existing = registry.get(key);
   if (existing?.running && existing.signature === signature) {
     existing.refCount += 1;
-    ctx.ui?.setStatus(pluginId, "飞书：WebSocket 已启动");
     return { monitor: existing, started: false };
   }
   if (existing) {
@@ -431,7 +857,13 @@ async function startFeishuWsMonitor(
   const ws = createFeishuWsMonitor({
     config,
     signal: controller.signal,
-    onStatus: (message) => ctx.ui?.setStatus(pluginId, message),
+    onStatus: (message) => {
+      appendChannelRun(feishuDataDir(cwd), {
+        status: "status",
+        channel: feishuChannelId,
+        message
+      });
+    },
     onError: (error) => {
       appendChannelRun(feishuDataDir(cwd), {
         status: "error",
@@ -439,14 +871,12 @@ async function startFeishuWsMonitor(
         reason: "websocket-failed",
         message: error.message
       });
-      ctx.ui?.setStatus(pluginId, `飞书：${error.message}`);
     },
     onMessage: async (event) => {
       const dir = feishuDataDir(cwd);
-      const processedMessages = readProcessedMessageKeys(dir);
       const messageKey = feishuMessageKey(event);
-      if (markMessageProcessed(dir, processedMessages, messageKey)) {
-        await handleFeishuInboundMessage(ctx, cwd, config, event, messageKey);
+      if (claimMessageForProcessing(dir, messageKey)) {
+        await handleFeishuInboundMessage(cwd, config, event, messageKey);
       }
     }
   });
@@ -457,7 +887,7 @@ async function startFeishuWsMonitor(
     refCount: 1,
     signature
   };
-  feishuMonitors.set(key, monitor);
+  registry.set(key, monitor);
   void ws.start().catch((error) => {
     appendChannelRun(feishuDataDir(cwd), {
       status: "error",
@@ -465,22 +895,20 @@ async function startFeishuWsMonitor(
       reason: "websocket-start-failed",
       message: error instanceof Error ? error.message : String(error)
     });
-    ctx.ui?.setStatus(pluginId, `飞书：${error instanceof Error ? error.message : String(error)}`);
   });
   return { monitor, started: true };
 }
 
 async function startFeishuWebhookMonitor(
-  ctx: ExtensionContext,
   cwd: string,
   config: FeishuConfig
 ): Promise<{ monitor: FeishuMonitorState; started: boolean }> {
   const key = projectKey(cwd);
   const signature = feishuMonitorSignature(config);
-  const existing = feishuMonitors.get(key);
+  const registry = feishuMonitorRegistry();
+  const existing = registry.get(key);
   if (existing?.running && existing.signature === signature) {
     existing.refCount += 1;
-    ctx.ui?.setStatus(pluginId, `飞书：已监听 ${feishuCallbackUrl(config)}`);
     return { monitor: existing, started: false };
   }
   if (existing) {
@@ -488,7 +916,7 @@ async function startFeishuWebhookMonitor(
   }
 
   const server = createServer((request, response) => {
-    void handleFeishuHttpRequest(ctx, cwd, config, request, response).catch((error) => {
+    void handleFeishuHttpRequest(cwd, config, request, response).catch((error) => {
       appendChannelRun(feishuDataDir(cwd), {
         status: "error",
         channel: feishuChannelId,
@@ -506,12 +934,11 @@ async function startFeishuWebhookMonitor(
     refCount: 1,
     signature
   };
-  feishuMonitors.set(key, state);
+  registry.set(key, state);
   return { monitor: state, started: true };
 }
 
 async function handleFeishuHttpRequest(
-  ctx: ExtensionContext,
   cwd: string,
   config: FeishuConfig,
   request: IncomingMessage,
@@ -560,10 +987,9 @@ async function handleFeishuHttpRequest(
   }
 
   const dir = feishuDataDir(cwd);
-  const processedMessages = readProcessedMessageKeys(dir);
   const messageKey = feishuMessageKey(event);
-  if (markMessageProcessed(dir, processedMessages, messageKey)) {
-    void handleFeishuInboundMessage(ctx, cwd, config, event, messageKey).catch((error) => {
+  if (claimMessageForProcessing(dir, messageKey)) {
+    void handleFeishuInboundMessage(cwd, config, event, messageKey).catch((error) => {
       appendChannelRun(dir, {
         status: "error",
         channel: feishuChannelId,
@@ -571,14 +997,12 @@ async function handleFeishuHttpRequest(
         messageId: event.messageId,
         message: error instanceof Error ? error.message : String(error)
       });
-      ctx.ui?.setStatus(pluginId, `飞书：${error instanceof Error ? error.message : String(error)}`);
     });
   }
   sendJson(response, 200, { code: 0 });
 }
 
 async function handleFeishuInboundMessage(
-  ctx: ExtensionContext,
   cwd: string,
   config: FeishuConfig,
   event: FeishuMessageEvent,
@@ -611,7 +1035,41 @@ async function handleFeishuInboundMessage(
       chatType: event.chatType,
       messageKey
     });
-    ctx.ui?.setStatus(pluginId, `飞书：已忽略群聊 ${event.chatId}`);
+    return;
+  }
+  if (event.chatId) {
+    rememberFeishuNotificationTarget(dir, event, route.participantId);
+  }
+
+  const commandResult = await runChannelSlashCommand({
+    cwd,
+    dir,
+    channelId: feishuChannelId,
+    participantId: route.participantId,
+    sessionPrefix: config.sessionPrefix,
+    model: config.model,
+    timeoutMs: config.workerTimeoutMs,
+    workerEnv
+  }, event.text);
+  if (commandResult) {
+    const output = config.replyPrefix ? `${config.replyPrefix}${commandResult.reply}` : commandResult.reply;
+    await sendFeishuTextReply({
+      dataDir: dir,
+      config,
+      messageId: event.messageId,
+      text: output
+    });
+    appendChannelRun(dir, {
+      status: "command",
+      channel: feishuChannelId,
+      command: commandResult.command.name,
+      senderId: event.senderId,
+      chatId: event.chatId,
+      chatType: event.chatType,
+      participantId: route.participantId,
+      messageKey,
+      outputChars: output.length
+    });
     return;
   }
 
@@ -638,7 +1096,6 @@ async function handleFeishuInboundMessage(
       mediaFailed: mediaResources.failed.length,
       messageKey
     });
-    ctx.ui?.setStatus(pluginId, `飞书：已提示暂不支持 ${event.messageType}`);
     return;
   }
 
@@ -654,8 +1111,14 @@ async function handleFeishuInboundMessage(
     return;
   }
 
-  ctx.ui?.setStatus(pluginId, `飞书：收到 ${event.senderId}`);
-  const reply = await runFeishuReply(cwd, event, route.participantId, inboundText, config);
+  const reply = await runFeishuReply(
+    cwd,
+    event,
+    route.participantId,
+    inboundText,
+    config,
+    currentChannelSessionScope(dir, config.sessionPrefix, route.participantId)
+  );
   if (!reply.trim()) {
     appendChannelRun(dir, {
       status: "ignored",
@@ -688,7 +1151,6 @@ async function handleFeishuInboundMessage(
     inputChars: inboundText.length,
     outputChars: output.length
   });
-  ctx.ui?.setStatus(pluginId, `飞书：已回复 ${event.senderId}`);
 }
 
 function runFeishuReply(
@@ -696,7 +1158,8 @@ function runFeishuReply(
   event: FeishuMessageEvent,
   participantId: string,
   inboundText: string,
-  config: FeishuConfig
+  config: FeishuConfig,
+  sessionScope: string | undefined
 ): Promise<string> {
   const prompt = [
     "你正在通过飞书官方 channel 回复用户。",
@@ -714,9 +1177,22 @@ function runFeishuReply(
     channelId: feishuChannelId,
     participantId,
     prompt,
+    modelPatterns: channelModelPatterns(config.model),
     sessionPrefix: config.sessionPrefix,
+    sessionScope,
     timeoutMs: config.workerTimeoutMs,
     workerEnv
+  });
+}
+
+function rememberFeishuNotificationTarget(dir: string, event: FeishuMessageEvent, participantId: string): void {
+  writeChannelNotificationTarget(dir, {
+    channelId: feishuChannelId,
+    targetId: event.chatId,
+    participantId,
+    lastMessageId: event.messageId,
+    targetLabel: event.chatType && event.chatType !== "p2p" ? `飞书群 ${event.chatId}` : `飞书用户 ${event.senderId}`,
+    updatedAt: new Date().toISOString()
   });
 }
 
@@ -799,7 +1275,8 @@ function feishuInboundText(text: string, resources: FeishuMessageResourceResult)
 
 async function stopWechatMonitor(cwd: string, force = false): Promise<void> {
   const key = projectKey(cwd);
-  const monitor = wechatMonitors.get(key);
+  const registry = wechatMonitorRegistry();
+  const monitor = registry.get(key);
   if (!monitor) return;
   if (!force) {
     monitor.refCount -= 1;
@@ -807,19 +1284,20 @@ async function stopWechatMonitor(cwd: string, force = false): Promise<void> {
   }
   monitor.controller.abort();
   monitor.running = false;
-  wechatMonitors.delete(key);
+  registry.delete(key);
 }
 
 async function stopFeishuMonitor(cwd: string, force = false): Promise<void> {
   const key = projectKey(cwd);
-  const state = feishuMonitors.get(key);
+  const registry = feishuMonitorRegistry();
+  const state = registry.get(key);
   if (!state) return;
   if (!force) {
     state.refCount -= 1;
     if (state.refCount > 0) return;
   }
   state.running = false;
-  feishuMonitors.delete(key);
+  registry.delete(key);
   state.controller?.abort();
   state.ws?.close();
   if (state.server) await closeServer(state.server);
@@ -837,7 +1315,17 @@ function wechatMonitorSignature(account: WechatAccount, config: WechatConfig): s
     allowedGroups: config.allowedGroups,
     pollTimeoutMs: config.pollTimeoutMs,
     workerTimeoutMs: config.workerTimeoutMs,
-    sessionPrefix: config.sessionPrefix
+    sessionPrefix: config.sessionPrefix,
+    model: config.model
+  });
+}
+
+function wechatServiceSignature(cwd: string, config: WechatConfig): string {
+  const account = readAccount(wechatDataDir(cwd));
+  return account ? wechatMonitorSignature(account, config) : JSON.stringify({
+    autoStart: config.autoStart,
+    accountId: "",
+    pollTimeoutMs: config.pollTimeoutMs
   });
 }
 
@@ -856,7 +1344,8 @@ function feishuMonitorSignature(config: FeishuConfig): string {
     allowedGroups: config.allowedGroups,
     replyPrefix: config.replyPrefix,
     workerTimeoutMs: config.workerTimeoutMs,
-    sessionPrefix: config.sessionPrefix
+    sessionPrefix: config.sessionPrefix,
+    model: config.model
   });
 }
 
@@ -993,8 +1482,23 @@ function normalizeWechatConfig(raw: JsonRecord): WechatConfig {
     workerTimeoutMs: clampInt(raw.workerTimeoutMs, 30000, 1800000, defaultWechatConfig.workerTimeoutMs),
     sessionPrefix: typeof raw.sessionPrefix === "string" && raw.sessionPrefix.trim()
       ? raw.sessionPrefix.trim()
-      : defaultWechatConfig.sessionPrefix
+      : defaultWechatConfig.sessionPrefix,
+    model: normalizeChannelModelConfig(raw.model, defaultWechatConfig.model)
   };
+}
+
+function normalizeChannelModelConfig(value: unknown, fallback: ChannelModelConfig): ChannelModelConfig {
+  const raw = isRecord(value) ? value : {};
+  return {
+    primary: typeof raw.primary === "string" ? raw.primary.trim() : fallback.primary,
+    fallbacks: typeof raw.fallbacks === "string" ? raw.fallbacks : fallback.fallbacks
+  };
+}
+
+function channelModelPatterns(config: ChannelModelConfig): string[] {
+  return [config.primary, ...splitList(config.fallbacks)]
+    .map((item) => item.trim())
+    .filter(Boolean);
 }
 
 function normalizeGroupPolicy(value: unknown, fallback: GroupPolicy): GroupPolicy {
@@ -1023,6 +1527,61 @@ function readSettings(filePath: string): JsonRecord {
   } catch {
     return {};
   }
+}
+
+type ChannelSessionState = {
+  sessions: Record<string, ChannelParticipantSessionState>;
+};
+
+type ChannelParticipantSessionState = {
+  epoch: number;
+  updatedAt: string;
+};
+
+function currentChannelSessionScope(dir: string, sessionPrefix: string, participantId: string): string | undefined {
+  const state = readChannelSessionState(dir);
+  const epoch = state.sessions[channelSessionStateKey(sessionPrefix, participantId)]?.epoch ?? 0;
+  return epoch > 0 ? `s${epoch}` : undefined;
+}
+
+function advanceChannelSessionScope(dir: string, sessionPrefix: string, participantId: string): string {
+  const state = readChannelSessionState(dir);
+  const key = channelSessionStateKey(sessionPrefix, participantId);
+  const current = state.sessions[key]?.epoch ?? 0;
+  const next = current + 1;
+  state.sessions[key] = {
+    epoch: next,
+    updatedAt: new Date().toISOString()
+  };
+  writeChannelSessionState(dir, state);
+  return `s${next}`;
+}
+
+function readChannelSessionState(dir: string): ChannelSessionState {
+  const raw = readSettings(path.join(dir, "session-state.json"));
+  const rawSessions = isRecord(raw.sessions) ? raw.sessions : {};
+  const sessions: Record<string, ChannelParticipantSessionState> = {};
+  for (const [key, value] of Object.entries(rawSessions)) {
+    if (!isRecord(value)) continue;
+    const epoch = typeof value.epoch === "number" && Number.isInteger(value.epoch) && value.epoch > 0
+      ? value.epoch
+      : 0;
+    if (epoch <= 0) continue;
+    sessions[key] = {
+      epoch,
+      updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : ""
+    };
+  }
+  return { sessions };
+}
+
+function writeChannelSessionState(dir: string, state: ChannelSessionState): void {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "session-state.json"), `${JSON.stringify(state, null, 2)}\n`, "utf8");
+}
+
+function channelSessionStateKey(sessionPrefix: string, participantId: string): string {
+  return `${sessionPrefix || "default"}\n${participantId}`;
 }
 
 function wechatDataDir(cwd: string): string {
@@ -1123,6 +1682,30 @@ async function ignoreErrors(action: () => Promise<void>): Promise<void> {
   try {
     await action();
   } catch {
-    // Best effort lifecycle notice only.
+    // Best effort background service notice only.
   }
+}
+
+function waitForMonitorRetry(signal: AbortSignal, delayMs: number): Promise<void> {
+  return new Promise((resolvePromise) => {
+    if (signal.aborted) {
+      resolvePromise();
+      return;
+    }
+    let onAbort: () => void;
+    let timer: ReturnType<typeof setTimeout>;
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      resolvePromise();
+    };
+    onAbort = () => {
+      clearTimeout(timer);
+      done();
+    };
+    timer = setTimeout(done, delayMs);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }

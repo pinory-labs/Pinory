@@ -137,7 +137,7 @@ export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
       thinkingLevelMap: model.reasoning ? normalizeThinkingLevelMap(model.thinkingLevelMap) : {},
       developerRoleMode: normalizeDeveloperRoleMode(model.developerRoleMode),
       maxTokensField: normalizeMaxTokensField(model.maxTokensField),
-      input: normalizeModelInput(model.input),
+      input: normalizeRuntimeModelInput(providerName, baseUrl, model.id, model.input),
       contextWindow: normalizeOptionalNumber(model.contextWindow),
       maxTokens: normalizeOptionalNumber(model.maxTokens)
     }))
@@ -332,7 +332,7 @@ function toUiProvider(providerName: string, providerConfig: StoredProviderConfig
       thinkingLevelMap: readThinkingLevelMap(model.thinkingLevelMap),
       developerRoleMode: readDeveloperRoleMode(model.compat),
       maxTokensField: readMaxTokensField(model.compat),
-      input: normalizeModelInput(model.input),
+      input: normalizeRuntimeModelInput(providerName, providerConfig.baseUrl, model.id, model.input),
       contextWindow: model.contextWindow ?? null,
       maxTokens: model.maxTokens ?? null
     }))
@@ -398,6 +398,17 @@ function normalizeModelInput(value: string[] | undefined): string[] {
   const allowed = new Set(["text", "image"]);
   const normalized = (value ?? ["text"]).filter((item) => allowed.has(item));
   return normalized.length > 0 ? Array.from(new Set(normalized)) : ["text"];
+}
+
+export function normalizeRuntimeModelInput(providerName: string, baseUrl: string | undefined, modelId: string, value: string[] | undefined): string[] {
+  const normalized = normalizeModelInput(value);
+  if (isKnownTextOnlyVisionIncompatibleModel(providerName, baseUrl, modelId)) return ["text"];
+  return normalized;
+}
+
+function isKnownTextOnlyVisionIncompatibleModel(providerName: string, baseUrl: string | undefined, modelId: string): boolean {
+  const value = `${providerName} ${baseUrl ?? ""} ${modelId}`.toLowerCase();
+  return value.includes("deepseek");
 }
 
 function normalizeThinkingCompatFormat(value: string): UiThinkingCompatFormat {

@@ -10,7 +10,8 @@ export default function pluginManager(pi: ExtensionAPI) {
         [
           "插件管理器是 PiAgentUI 系统插件。",
           "插件扫描、安装、卸载、启停、权限和依赖处理由 PiAgentUI 核心执行。",
-          "OpenClaw 插件和 Skill 只能通过导入迁移到 PiAgentUI 目录规则，不能作为运行时目录直接扫描。"
+          "piagent Skill 搜索安装走现有 Skill 入口；OpenClaw 生态商店安装和迁移走插件管理器。",
+          "OpenClaw 插件和 Skill 只能通过导入或商店安装迁移到 PiAgentUI 目录规则，不能作为运行时目录直接扫描。"
         ].join("\n"),
         "info"
       );

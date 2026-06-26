@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { extname, join, resolve } from "node:path";
+import { extname, join } from "node:path";
 import { resourceExtensionsDir } from "./paths.ts";
+import { pathKey } from "./path-utils.ts";
 import { isExtensionAllowedByPluginSettings } from "./plugin-manifest.ts";
 
 export type PluginScope = "system" | "global" | "project";
@@ -25,7 +26,7 @@ export function discoverPluginResources(options: {
   const resources: PluginResource[] = [];
 
   for (const candidate of candidates) {
-    const key = normalizePathKey(candidate.path);
+    const key = pathKey(candidate.path);
     if (seen.has(key)) continue;
     seen.add(key);
     const enabled = isExtensionAllowedByPluginSettings(options.cwd, options.agentDir, candidate.path);
@@ -57,8 +58,4 @@ function isPluginEntry(dir: string, name: string, isDirectory: boolean, isFile: 
   } catch {
     return false;
   }
-}
-
-function normalizePathKey(path: string): string {
-  return resolve(path).replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
 }

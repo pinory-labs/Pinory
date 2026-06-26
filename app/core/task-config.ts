@@ -1,13 +1,22 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { pathKey } from "./path-utils.ts";
+import { channelDataDir, readChannelNotificationTarget, type ChannelNotificationTarget } from "./channel/index.ts";
 import { agentDir } from "./paths.ts";
 
 type JsonObject = Record<string, unknown>;
 type TaskKind = "heartbeat" | "dream" | "agent" | "reminder" | "todo";
 type ScheduleKind = "interval" | "once" | "preset" | "cron";
-type TaskDelivery = "headless" | "current-session" | "new-session" | "none";
+type TaskDelivery = "headless" | "current-session" | "new-session" | "channel" | "none";
+type TaskChannelTarget = "" | "wechat" | "feishu";
 type SchedulePreset = "every-morning" | "every-evening" | "hourly" | "weekdays" | "weekly" | "monthly";
+type TaskExecutionMode = "single" | "loop";
+type LoopControlAction = "pause" | "resume" | "cancel";
+type TaskLoopPolicy = {
+  maxSteps: number;
+  maxMinutes: number;
+};
 
 type TaskState = {
   lastRunAt?: string;
@@ -62,10 +71,25 @@ type CustomTask = {
     tz?: string;
   };
   delivery: TaskDelivery;
+  channelTarget: TaskChannelTarget;
+  channelNotificationTarget?: ChannelNotificationTarget;
+  executionMode: TaskExecutionMode;
+  loop: TaskLoopPolicy;
   maxFailures: number;
 };
 
 type TaskRunStatus = "queued" | "success" | "skipped" | "error" | "dry-run";
+
+export type UiLoopEvent = {
+  runId: string;
+  step: number;
+  status: "running" | "success" | "error" | "waiting" | "paused" | "cancelled" | "budget-exhausted";
+  message: string;
+  createdAt: string;
+  durationMs: number | null;
+  exitCode: number | null;
+  signal: string | null;
+};
 
 export type UiTaskRun = {
   runId: string;
@@ -81,7 +105,12 @@ export type UiTaskRun = {
   durationMs: number | null;
   projectCwd: string;
   projectKey: string;
-  delivery: "current-session" | "headless" | "new-session" | "none";
+  delivery: "current-session" | "headless" | "new-session" | "channel" | "none";
+  executionMode: TaskExecutionMode;
+  loopStepCount: number | null;
+  loopOutcome: string;
+  loopControl: LoopControlAction | "";
+  loopEvents: UiLoopEvent[];
   displayed: boolean | null;
   exitCode: number | null;
   signal: string | null;
@@ -103,6 +132,11 @@ export type UiTaskItem = {
   scheduleCronExpr: string;
   scheduleCronTz: string;
   delivery: TaskDelivery;
+  channelTarget: TaskChannelTarget;
+  channelTargetLabel: string;
+  executionMode: TaskExecutionMode;
+  loopMaxSteps: number;
+  loopMaxMinutes: number;
   maxFailures: number;
   prompt: string;
   completed: boolean;
@@ -143,6 +177,10 @@ export type UiTaskDraft = {
   cronExpr: string;
   cronTz: string;
   delivery: TaskDelivery;
+  channelTarget: TaskChannelTarget;
+  executionMode: TaskExecutionMode;
+  loopMaxSteps: number;
+  loopMaxMinutes: number;
   prompt: string;
   confidence: "low" | "medium" | "high";
   notes: string[];
@@ -153,6 +191,8 @@ const MIN_TICK_INTERVAL_MS = 5_000;
 const DEFAULT_TICK_INTERVAL_MS = 60_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 15 * 60_000;
 const DEFAULT_DREAM_INTERVAL_MS = 24 * 60 * 60_000;
+const DEFAULT_LOOP_MAX_STEPS = 5;
+const DEFAULT_LOOP_MAX_MINUTES = 15;
 
 const DEFAULT_HEARTBEAT_PROMPT = [
   "你是 Pi 项目心跳巡检器，不是后台任务执行器。",
@@ -168,7 +208,7 @@ const DEFAULT_DREAM_PROMPT = [
   "- 整理记忆：检查已有 local/global 记忆，合并重复、冲突、过细的长期记忆。",
   "- 挖掘信息：从最近会话中提取稳定偏好、长期项目决策、可复用流程。",
   "",
-  "每次梦境任务最多执行 3 条长期记忆写入、修改、合并或删除操作。优先使用 mempalace_maintain / mempalace_remember 工具；MemPalace 未启用或不可用时跳过相关步骤，不要报错中断。",
+  "每次梦境任务最多执行 3 条长期记忆写入、修改、合并或删除操作。优先使用当前项目已启用的长期记忆工具；没有可用记忆工具时跳过相关步骤，不要报错中断。",
   "不要记录临时排错细节、失败命令、日志、路径噪声，也不要记录 token、cookie、密码、私钥、API key 等敏感信息。",
   "无治理价值或无新增长期记忆时，输出一句简短说明。"
 ].join("\n");
@@ -212,6 +252,9 @@ export function readPiTasksConfig(projectDir: string): UiTasksConfig {
       completed: false,
       schedule: { kind: "interval", everyMs: config.heartbeat.intervalMs, firstDelayMs: config.heartbeat.firstDelayMs },
       delivery: "headless",
+      channelTarget: "",
+      executionMode: "single",
+      loop: normalizeLoopPolicy(undefined),
       maxFailures: config.heartbeat.maxFailures
     }, state.heartbeat),
     toUiTask({
@@ -224,6 +267,9 @@ export function readPiTasksConfig(projectDir: string): UiTasksConfig {
       completed: false,
       schedule: { kind: "interval", everyMs: config.dream.intervalMs, firstDelayMs: config.dream.firstDelayMs },
       delivery: "headless",
+      channelTarget: "",
+      executionMode: "single",
+      loop: normalizeLoopPolicy(undefined),
       maxFailures: config.dream.maxFailures
     }, state.dream, { govern: config.dream.govern, discover: config.dream.discover }),
     ...loadCustomTasks(normalizedProjectDir).map((task) => toUiTask(task, state[task.id]))
@@ -338,6 +384,10 @@ export function createPiTask(projectDir: string, draftInput: unknown): UiTasksCo
     completed: false,
     schedule,
     delivery: deliveryFromDraft(draft, kind),
+    channelTarget: channelTargetFromDraft(draft, kind),
+    channelNotificationTarget: channelNotificationTargetFromDraft(normalizedProjectDir, draft, kind),
+    executionMode: executionModeFromDraft(draft, kind),
+    loop: loopPolicyFromDraft(draft),
     maxFailures: 3
   };
   writeCustomTasks(normalizedProjectDir, [task, ...tasks]);
@@ -361,6 +411,9 @@ export function createPiTodo(projectDir: string, textInput: unknown): UiTasksCon
     prompt: "",
     completed: false,
     delivery: "none",
+    channelTarget: "",
+    executionMode: "single",
+    loop: normalizeLoopPolicy(undefined),
     maxFailures: 3
   };
   writeCustomTasks(normalizedProjectDir, [task, ...tasks]);
@@ -384,7 +437,11 @@ export function inferPiTaskDraft(text: string, note?: string): UiTaskDraft {
     schedulePreset: schedule?.kind === "preset" ? normalizeSchedulePreset(schedule.preset) : "",
     cronExpr: schedule?.kind === "cron" && typeof schedule.expr === "string" ? schedule.expr : "",
     cronTz: schedule?.kind === "cron" && typeof schedule.tz === "string" ? schedule.tz : "",
-    delivery: inferred.executable ? "headless" : schedule ? "current-session" : "none",
+    delivery: inferred.executable ? "headless" : schedule ? "channel" : "none",
+    channelTarget: inferred.executable ? "" : schedule ? "wechat" : "",
+    executionMode: "single",
+    loopMaxSteps: DEFAULT_LOOP_MAX_STEPS,
+    loopMaxMinutes: DEFAULT_LOOP_MAX_MINUTES,
     prompt: inferred.executable ? title : "",
     confidence: "low",
     notes: [note ?? "AI 转换不可用，已用本地规则生成低置信度草案，请确认。"]
@@ -414,6 +471,10 @@ export function normalizePiTaskDraft(value: unknown): UiTaskDraft {
     cronExpr: typeof value.cronExpr === "string" ? value.cronExpr.trim() : "",
     cronTz: typeof value.cronTz === "string" ? value.cronTz.trim() : "",
     delivery: normalizeTaskDelivery(value.delivery),
+    channelTarget: normalizeChannelTarget(value.channelTarget, mode),
+    executionMode: normalizeExecutionMode(value.executionMode, mode),
+    loopMaxSteps: numberValue(value.loopMaxSteps, DEFAULT_LOOP_MAX_STEPS, 1, 20),
+    loopMaxMinutes: numberValue(value.loopMaxMinutes, DEFAULT_LOOP_MAX_MINUTES, 1, 180),
     prompt: typeof value.prompt === "string" ? value.prompt.trim() : "",
     confidence,
     notes
@@ -440,6 +501,10 @@ export function updatePiTask(projectDir: string, taskId: string, patch: JsonObje
     task.prompt = kind === "agent" ? (draft.prompt.trim() || title) : "";
     task.schedule = schedule;
     task.delivery = deliveryFromDraft(draft, kind);
+    task.channelTarget = channelTargetFromDraft(draft, kind);
+    task.channelNotificationTarget = channelNotificationTargetFromDraft(normalizedProjectDir, draft, kind);
+    task.executionMode = executionModeFromDraft(draft, kind);
+    task.loop = loopPolicyFromDraft(draft);
     task.enabled = !task.completed && kind !== "todo" && schedule !== undefined;
   }
   if (typeof patch.completed === "boolean") {
@@ -469,6 +534,17 @@ export function deletePiTask(projectDir: string, taskId: string): UiTasksConfig 
   writeCustomTasks(normalizedProjectDir, tasks);
   clearTaskState(normalizedProjectDir, safeTaskId);
   removeTaskRuns(normalizedProjectDir, safeTaskId);
+  return readPiTasksConfig(normalizedProjectDir);
+}
+
+export function controlPiTaskRun(projectDir: string, runId: string, action: unknown): UiTasksConfig {
+  const normalizedProjectDir = resolve(projectDir);
+  const safeRunId = safeId(runId);
+  if (!safeRunId) throw new Error("运行记录不存在");
+  const controlAction = normalizeLoopControlAction(action);
+  const filePath = loopControlPath(normalizedProjectDir, safeRunId);
+  mkdirSync(dirname(filePath), { recursive: true });
+  writeFileSync(filePath, `${JSON.stringify({ action: controlAction, updatedAt: new Date().toISOString() }, null, 2)}\n`, "utf8");
   return readPiTasksConfig(normalizedProjectDir);
 }
 
@@ -533,6 +609,11 @@ function toUiTask(task: CustomTask, state: TaskState | undefined, extra: Pick<Ui
     scheduleCronExpr: schedule.kind === "cron" && typeof schedule.expr === "string" ? schedule.expr : "",
     scheduleCronTz: schedule.kind === "cron" && typeof schedule.tz === "string" ? schedule.tz : "",
     delivery: task.delivery,
+    channelTarget: task.channelTarget,
+    channelTargetLabel: channelTargetLabel(task),
+    executionMode: task.executionMode,
+    loopMaxSteps: task.loop.maxSteps,
+    loopMaxMinutes: task.loop.maxMinutes,
     maxFailures: task.maxFailures,
     prompt: task.prompt,
     completed: task.completed,
@@ -556,6 +637,7 @@ function loadCustomTasks(projectDir: string): CustomTask[] {
     const kind: TaskKind = item.kind === "todo" ? "todo" : item.kind === "reminder" ? "reminder" : "agent";
     const prompt = stringValue(item.prompt, "");
     if (!id || (kind === "agent" && !prompt)) continue;
+    const executionMode = normalizeExecutionMode(item.executionMode, kind);
     const schedule = isObject(item.schedule) ? item.schedule : {};
     const scheduleKind = normalizeStoredScheduleKind(schedule.kind);
     const hasSchedule = hasStoredSchedule(schedule, scheduleKind);
@@ -570,7 +652,11 @@ function loadCustomTasks(projectDir: string): CustomTask[] {
       prompt,
       completed: booleanValue(item.completed, false),
       schedule: hasSchedule ? normalizeStoredSchedule(schedule, scheduleKind) : undefined,
-      delivery: normalizeTaskDeliveryForKind(item.delivery, kind),
+      delivery: normalizeDeliveryForExecution(item.delivery, kind, executionMode),
+      channelTarget: normalizeChannelTarget(item.channelTarget, kind),
+      channelNotificationTarget: normalizeChannelNotificationTarget(item.channelNotificationTarget, normalizeChannelTarget(item.channelTarget, kind)),
+      executionMode,
+      loop: normalizeLoopPolicy(item.loop),
       maxFailures: numberValue(item.maxFailures, 3, 0, 100)
     });
   }
@@ -646,9 +732,26 @@ function removeTaskRuns(projectDir: string, taskId: string): void {
   if (kept.length === lines.length) return;
   if (kept.length === 0) {
     rmSync(filePath, { force: true });
+    removeTaskLoopFiles(projectDir, taskId, lines);
     return;
   }
   writeFileSync(filePath, `${kept.join("\n")}\n`, "utf8");
+  removeTaskLoopFiles(projectDir, taskId, lines.filter((line) => !kept.includes(line)));
+}
+
+function removeTaskLoopFiles(projectDir: string, taskId: string, lines: string[]): void {
+  for (const line of lines) {
+    try {
+      const value = JSON.parse(line) as unknown;
+      if (!isObject(value) || stringValue(value.taskId, "") !== taskId) continue;
+      const runId = stringValue(value.runId, "");
+      if (!runId) continue;
+      rmSync(loopEventsPath(projectDir, runId), { force: true });
+      rmSync(loopControlPath(projectDir, runId), { force: true });
+    } catch {
+      // Ignore corrupt run rows while deleting task-owned loop files.
+    }
+  }
 }
 
 function normalizeRun(value: unknown, projectDir: string): UiTaskRun | null {
@@ -658,8 +761,10 @@ function normalizeRun(value: unknown, projectDir: string): UiTaskRun | null {
   const createdAt = stringValue(value.createdAt, "");
   const legacyStatus = stringValue(value.status, "queued");
   const status = normalizeRunStatus(legacyStatus);
+  const normalizedRunId = stringValue(value.runId, `${taskId}-${createdAt}`);
+  const executionMode = normalizeExecutionMode(value.executionMode, "agent");
   return {
-    runId: stringValue(value.runId, `${taskId}-${createdAt}`),
+    runId: normalizedRunId,
     taskId,
     taskTitle: stringValue(value.taskTitle, taskId),
     taskKind: normalizeTaskKind(value.taskKind),
@@ -673,10 +778,65 @@ function normalizeRun(value: unknown, projectDir: string): UiTaskRun | null {
     projectCwd: stringValue(value.projectCwd, projectDir),
     projectKey: stringValue(value.projectKey, projectKey(projectDir)),
     delivery: normalizeDelivery(value.delivery),
+    executionMode,
+    loopStepCount: numberOrNull(value.loopStepCount),
+    loopOutcome: typeof value.loopOutcome === "string" ? value.loopOutcome : "",
+    loopControl: executionMode === "loop" && status === "queued" ? readLoopControl(projectDir, normalizedRunId) : "",
+    loopEvents: executionMode === "loop" ? loadLoopEvents(projectDir, normalizedRunId) : [],
     displayed: typeof value.displayed === "boolean" ? value.displayed : null,
     exitCode: numberOrNull(value.exitCode),
     signal: typeof value.signal === "string" ? value.signal : null
   };
+}
+
+function loadLoopEvents(projectDir: string, runId: string): UiLoopEvent[] {
+  const filePath = loopEventsPath(projectDir, runId);
+  if (!existsSync(filePath)) return [];
+  const lines = readFileSync(filePath, "utf8").split(/\r?\n/).filter(Boolean).slice(-40);
+  const events: UiLoopEvent[] = [];
+  for (const line of lines) {
+    try {
+      const event = normalizeLoopEvent(JSON.parse(line) as unknown);
+      if (event) events.push(event);
+    } catch {
+      // Ignore corrupt loop event rows.
+    }
+  }
+  return events;
+}
+
+function normalizeLoopEvent(value: unknown): UiLoopEvent | null {
+  if (!isObject(value)) return null;
+  const runId = stringValue(value.runId, "");
+  if (!runId) return null;
+  return {
+    runId,
+    step: numberValue(value.step, 0, 0, 10_000),
+    status: normalizeLoopEventStatus(value.status),
+    message: stringValue(value.message, ""),
+    createdAt: stringValue(value.createdAt, ""),
+    durationMs: numberOrNull(value.durationMs),
+    exitCode: numberOrNull(value.exitCode),
+    signal: typeof value.signal === "string" ? value.signal : null
+  };
+}
+
+function normalizeLoopEventStatus(value: unknown): UiLoopEvent["status"] {
+  if (
+    value === "running" ||
+    value === "success" ||
+    value === "error" ||
+    value === "waiting" ||
+    value === "paused" ||
+    value === "cancelled" ||
+    value === "budget-exhausted"
+  ) return value;
+  return "running";
+}
+
+function readLoopControl(projectDir: string, runId: string): LoopControlAction | "" {
+  const control = readJsonObject(loopControlPath(projectDir, runId));
+  return normalizeLoopControlActionOrEmpty(control.action);
 }
 
 function normalizeRunStatus(value: string): TaskRunStatus {
@@ -691,7 +851,7 @@ function normalizeTaskKind(value: unknown): TaskKind {
 }
 
 function normalizeDelivery(value: unknown): UiTaskRun["delivery"] {
-  if (value === "current-session" || value === "headless" || value === "new-session" || value === "none") return value;
+  if (value === "current-session" || value === "headless" || value === "new-session" || value === "channel" || value === "none") return value;
   return "none";
 }
 
@@ -744,13 +904,21 @@ function runsPath(projectDir: string): string {
   return join(dataDir(projectDir), "runs.jsonl");
 }
 
+function loopEventsPath(projectDir: string, runId: string): string {
+  return join(dataDir(projectDir), "loop-events", `${safeId(runId) || "run"}.jsonl`);
+}
+
+function loopControlPath(projectDir: string, runId: string): string {
+  return join(dataDir(projectDir), "loop-control", `${safeId(runId) || "run"}.json`);
+}
+
 function promptsOverridePath(projectDir: string): string {
   return join(dataDir(projectDir), "prompts-override.json");
 }
 
 function projectKey(projectDir: string): string {
   const base = basename(projectDir).replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 48) || "pi-project";
-  const hash = createHash("sha1").update(resolve(projectDir).toLowerCase()).digest("hex").slice(0, 10);
+  const hash = createHash("sha1").update(pathKey(projectDir)).digest("hex").slice(0, 10);
   return `${base}-${hash}`;
 }
 
@@ -795,9 +963,83 @@ function taskKindFromDraft(draft: UiTaskDraft): TaskKind {
 
 function deliveryFromDraft(draft: UiTaskDraft, kind: TaskKind): TaskDelivery {
   if (kind === "todo") return "none";
-  if (kind === "reminder") return "current-session";
+  if (kind === "reminder") return "channel";
   const delivery = normalizeTaskDelivery(draft.delivery);
+  if (executionModeFromDraft(draft, kind) === "loop" && delivery === "current-session") return "headless";
   return delivery === "none" ? "headless" : delivery;
+}
+
+function channelTargetFromDraft(draft: UiTaskDraft, kind: TaskKind): TaskChannelTarget {
+  return kind === "reminder" ? normalizeChannelTarget(draft.channelTarget, kind) : "";
+}
+
+function channelNotificationTargetFromDraft(projectDir: string, draft: UiTaskDraft, kind: TaskKind): ChannelNotificationTarget | undefined {
+  const target = channelTargetFromDraft(draft, kind);
+  if (!target) return undefined;
+  return readChannelNotificationTarget(channelDataDir(projectDir, "pi-channels", target)) ?? undefined;
+}
+
+function normalizeChannelNotificationTarget(value: unknown, channelTarget: TaskChannelTarget): ChannelNotificationTarget | undefined {
+  if (!channelTarget || !isObject(value)) return undefined;
+  if (value.channelId !== channelTarget) return undefined;
+  if (typeof value.targetId !== "string" || !value.targetId.trim()) return undefined;
+  if (typeof value.participantId !== "string" || !value.participantId.trim()) return undefined;
+  if (typeof value.updatedAt !== "string" || !value.updatedAt.trim()) return undefined;
+  return {
+    channelId: channelTarget,
+    targetId: value.targetId,
+    participantId: value.participantId,
+    updatedAt: value.updatedAt,
+    groupId: typeof value.groupId === "string" && value.groupId.trim() ? value.groupId : undefined,
+    contextToken: typeof value.contextToken === "string" && value.contextToken.trim() ? value.contextToken : undefined,
+    lastMessageId: typeof value.lastMessageId === "string" && value.lastMessageId.trim() ? value.lastMessageId : undefined,
+    targetLabel: typeof value.targetLabel === "string" && value.targetLabel.trim() ? value.targetLabel : undefined
+  };
+}
+
+function channelTargetLabel(task: CustomTask): string {
+  if (task.kind !== "reminder") return "";
+  if (task.channelNotificationTarget?.targetLabel) return task.channelNotificationTarget.targetLabel;
+  if (task.channelTarget === "feishu") return "飞书";
+  if (task.channelTarget === "wechat") return "微信";
+  return "";
+}
+
+function executionModeFromDraft(draft: UiTaskDraft, kind: TaskKind): TaskExecutionMode {
+  return kind === "agent" && draft.executionMode === "loop" ? "loop" : "single";
+}
+
+function loopPolicyFromDraft(draft: UiTaskDraft): TaskLoopPolicy {
+  return {
+    maxSteps: numberValue(draft.loopMaxSteps, DEFAULT_LOOP_MAX_STEPS, 1, 20),
+    maxMinutes: numberValue(draft.loopMaxMinutes, DEFAULT_LOOP_MAX_MINUTES, 1, 180)
+  };
+}
+
+function normalizeExecutionMode(value: unknown, kind: TaskKind): TaskExecutionMode {
+  return kind === "agent" && value === "loop" ? "loop" : "single";
+}
+
+function normalizeDeliveryForExecution(value: unknown, kind: TaskKind, executionMode: TaskExecutionMode): TaskDelivery {
+  const delivery = normalizeTaskDeliveryForKind(value, kind);
+  return executionMode === "loop" && delivery === "current-session" ? "headless" : delivery;
+}
+
+function normalizeLoopControlAction(value: unknown): LoopControlAction {
+  if (value === "pause" || value === "resume" || value === "cancel") return value;
+  throw new Error("长任务控制动作必须是 pause、resume 或 cancel");
+}
+
+function normalizeLoopControlActionOrEmpty(value: unknown): LoopControlAction | "" {
+  return value === "pause" || value === "resume" || value === "cancel" ? value : "";
+}
+
+function normalizeLoopPolicy(raw: unknown): TaskLoopPolicy {
+  const value = isObject(raw) ? raw : {};
+  return {
+    maxSteps: numberValue(value.maxSteps, DEFAULT_LOOP_MAX_STEPS, 1, 20),
+    maxMinutes: numberValue(value.maxMinutes, DEFAULT_LOOP_MAX_MINUTES, 1, 180)
+  };
 }
 
 function normalizeDraftScheduleKind(value: unknown): UiTaskDraft["scheduleKind"] {
@@ -840,14 +1082,20 @@ function normalizeStoredSchedule(schedule: JsonObject, kind: ScheduleKind): NonN
 }
 
 function normalizeTaskDelivery(value: unknown): TaskDelivery {
-  if (value === "current-session" || value === "new-session" || value === "none") return value;
+  if (value === "current-session" || value === "new-session" || value === "channel" || value === "none") return value;
   return "headless";
 }
 
 function normalizeTaskDeliveryForKind(value: unknown, kind: TaskKind): TaskDelivery {
   if (kind === "todo") return "none";
-  if (kind === "reminder") return "current-session";
+  if (kind === "reminder") return "channel";
   return normalizeTaskDelivery(value);
+}
+
+function normalizeChannelTarget(value: unknown, kind: TaskKind): TaskChannelTarget {
+  if (kind !== "reminder") return "";
+  if (value === "wechat" || value === "feishu") return value;
+  return "wechat";
 }
 
 function isValidCronExpression(value: string): boolean {

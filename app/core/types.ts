@@ -77,7 +77,7 @@ export type UiProjectFile = {
   type: "file" | "folder";
   depth: number;
   path: string;
-  meta?: string;
+  canDelete: boolean;
 };
 
 export type UiResourceItem = {
@@ -152,6 +152,9 @@ export type UiPluginConfigUiHint = {
   placeholder?: string;
   sensitive?: boolean;
   advanced?: boolean;
+  multiline?: boolean;
+  enumLabels?: Record<string, string>;
+  itemEnumLabels?: Record<string, string>;
 };
 
 export type UiPluginConfigState = {

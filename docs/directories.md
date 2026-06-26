@@ -26,6 +26,15 @@ F:\PiAgentUI
   start.cmd
 ```
 
+Docker / Linux 生产部署中的对应结构：
+
+```text
+/app                          PiAgentUI 程序、resources、dist、node_modules
+/data                         用户数据总入口，对应 PIAGENTUI_HOME
+```
+
+Windows 便携包可以带 `runtime`；Linux/Docker 默认使用系统或镜像中的 Node/Git/Python。
+
 ## userdata
 
 `userdata` 是用户资产根目录，备份和迁移时优先保留。
@@ -108,6 +117,8 @@ runtime\python
 
 一句话：`.pi\npm` / `.pi\git` 是可加载资源包来源缓存，`runtime` 是运行工具。
 
+core 不根据 `runtime` 目录修改 PATH。是否使用便携 Node/Git/Python 由启动脚本或部署环境决定。
+
 ## Git 边界
 
 纳入 Git：
@@ -135,6 +146,8 @@ dist\
 .vite\
 *.log
 ```
+
+Docker 部署时 `/data` 是容器数据卷，也属于用户数据，不纳入程序 Git。
 
 ## 删除规范
 

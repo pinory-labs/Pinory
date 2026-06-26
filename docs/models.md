@@ -16,6 +16,29 @@ userdata\.pi\agent\models.json
 userdata\.pi\agent\auth.json
 ```
 
+默认模型保存在：
+
+```text
+userdata\.pi\agent\settings.json
+defaultProvider
+defaultModel
+```
+
+Web 输入框新建会话会显式使用当前下拉选择的模型。微信、飞书等 channel 后台回复不读取 Web 当前下拉选择；未配置 channel 模型时，使用 PiAgentUI 项目会话默认模型，也就是 `userdata\.pi\agent\settings.json` 里的 `defaultProvider` / `defaultModel`。channel 回复 worker 会按对应项目 cwd 启动同一套 PiAgentUI 会话核心，因此项目提示词、插件、Skill、MCP 和目录限制都与 Web 项目会话一致；worker 不常驻预热，外部消息进入时按需启动，插件停用、项目关闭或保存并重载时退出。
+
+channel 可以在插件配置里设置主力模型和备用模型：
+
+```text
+wechat.model.primary
+wechat.model.fallbacks
+feishu.model.primary
+feishu.model.fallbacks
+```
+
+模型格式使用 `provider/model`，也可以带思考等级后缀，例如 `provider/model:high`。备用模型用逗号、分号或换行分隔。后台回复先使用主力模型；主力模型会话失败时，按备用模型顺序重试。
+
+界面配置时，主力模型使用当前可用模型下拉选择，备用模型使用下拉多选。保存后仍写入上面的 `*.model.primary` / `*.model.fallbacks` 字段。
+
 ## 供应商和模型
 
 模型设置界面按供应商分组。
@@ -57,6 +80,8 @@ contextWindow
 maxTokens
 maxTokensField
 ```
+
+`input` 用来声明模型实际支持的输入类型。普通文本模型只写 `text`；只有确认 provider 和上游模型都支持图片时才加入 `image`。OpenAI 兼容接口不等于一定支持图片，如果上游返回 `unknown variant image_url` 或类似错误，应取消该模型的“支持图像输入”。
 
 ## 思考等级
 

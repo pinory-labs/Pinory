@@ -1,7 +1,15 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import { agentDir } from "./paths.ts";
-import type { JsonValue, UiMcpServerConfig, UiMcpToolConfig, UiPluginConfigPanel, UiPluginConfigState, UiPluginConfigUiHint, UiPluginManifest } from "./types.ts";
+import type {
+  JsonValue,
+  UiMcpServerConfig,
+  UiMcpToolConfig,
+  UiPluginConfigPanel,
+  UiPluginConfigState,
+  UiPluginConfigUiHint,
+  UiPluginManifest,
+} from "./types.ts";
 
 export type SettingsRecord = Record<string, unknown>;
 
@@ -237,7 +245,10 @@ function readUiHints(value: unknown): Record<string, UiPluginConfigUiHint> {
       help: readNonEmptyString(rawHint.help),
       placeholder: readNonEmptyString(rawHint.placeholder),
       sensitive: typeof rawHint.sensitive === "boolean" ? rawHint.sensitive : undefined,
-      advanced: typeof rawHint.advanced === "boolean" ? rawHint.advanced : undefined
+      advanced: typeof rawHint.advanced === "boolean" ? rawHint.advanced : undefined,
+      multiline: typeof rawHint.multiline === "boolean" ? rawHint.multiline : undefined,
+      enumLabels: readStringRecord(rawHint.enumLabels),
+      itemEnumLabels: readStringRecord(rawHint.itemEnumLabels)
     };
   }
   return result;

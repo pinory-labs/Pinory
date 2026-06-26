@@ -1,31 +1,56 @@
 {
   "id": "pi-plugin-manager",
   "name": "插件管理器",
-  "description": "PiAgentUI 系统插件，提供插件和 Skill 的安装、导入、商店源和迁移入口。生命周期由 PiAgentUI 核心执行。",
+  "description": "PiAgentUI 系统插件，提供插件启停、本地导入、OpenClaw 生态商店源和迁移安装入口。",
   "version": "1.0.0",
   "skills": ["./skills"],
   "uiHints": {
-    "storeSources": {
-      "label": "商店源",
-      "help": "插件和 Skill 搜索源列表。在线安装能力接入后使用。"
+    "enabledSources": {
+      "label": "内置商店源",
+      "help": "可同时选择多个源；搜索时默认并发搜索已选源，也可以让 agent 指定某个 sourceId。",
+      "itemEnumLabels": {
+        "clawhub-cn": "ClawHub 中国镜像",
+        "clawhub": "ClawHub 官方"
+      }
     },
-    "allowOpenClawMigration": {
-      "label": "允许 OpenClaw 迁移",
-      "help": "允许把 OpenClaw 插件或 Skill 导入并转换到 PiAgentUI 目录规则。"
+    "customSources": {
+      "label": "自定义商店源",
+      "help": "一行一个源，格式为 id:https://example.com；留空只使用已选内置源。",
+      "placeholder": "my-clawhub:https://example.com",
+      "multiline": true
+    },
+    "securityScanDefault": {
+      "label": "安装前安全扫描",
+      "help": "OpenClaw 商店在线安装前扫描包内脚本、依赖、权限和高风险代码。关闭后仍保留路径越界和 manifest 合法性等硬检查。"
+    },
+    "aiSecurityAnalysisDefault": {
+      "label": "AI 深度分析",
+      "help": "基于安全扫描报告做额外风险分析。默认关闭；Agent 在线安装时也可以由对话单次开启。"
     }
   },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
     "properties": {
-      "storeSources": {
+      "enabledSources": {
         "type": "array",
-        "items": { "type": "string" },
-        "default": []
+        "items": {
+          "type": "string",
+          "enum": ["clawhub-cn", "clawhub"]
+        },
+        "default": ["clawhub-cn", "clawhub"]
       },
-      "allowOpenClawMigration": {
+      "customSources": {
+        "type": "string",
+        "default": ""
+      },
+      "securityScanDefault": {
         "type": "boolean",
         "default": true
+      },
+      "aiSecurityAnalysisDefault": {
+        "type": "boolean",
+        "default": false
       }
     }
   }

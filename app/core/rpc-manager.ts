@@ -11,20 +11,21 @@ import {
 import { clampThinkingLevel as clampModelThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import {
   agentDir,
-  appHomeDir,
-  piPackageDir,
-  resourcesDir,
-  runtimeGitDir,
-  runtimeNodeDir,
   sessionDir
 } from "./paths.ts";
+import { assertCommandAllowedByDirectoryRestriction } from "./directory-guard.ts";
 import { extensionPluginName, readPluginEnableState } from "./plugin-manifest.ts";
 import { createPiAgentUiResourceOptions } from "./resource-policy.ts";
+import { applyPiAgentUiEnvironment } from "./runtime-env.ts";
 import { cacheSessionPath } from "./session-reader.ts";
 import type { JsonValue, RpcCommand } from "./types.ts";
 import type { AgentSessionLike } from "./pi-types.ts";
 
 type CommandBody = RpcCommand extends infer Command ? Command extends RpcCommand ? Omit<Command, "id"> : never : never;
+type StartRpcSessionOptions = {
+  newSessionId?: string;
+};
+
 export interface AgentEvent {
   type: string;
   [key: string]: unknown;
@@ -154,6 +155,7 @@ export class AgentSessionWrapper {
         this.inner.abortRetry();
         return null;
       case "bash":
+        assertCommandAllowedByDirectoryRestriction(this.inner.sessionManager.getCwd(), typedCommand.command);
         return cloneToJsonValue(await this.inner.executeBash(typedCommand.command, undefined, {
           excludeFromContext: typedCommand.excludeFromContext
         }));
@@ -322,7 +324,8 @@ export async function startRpcSession(
   sessionId: string,
   sessionFile: string,
   cwd: string,
-  toolNames?: string[]
+  toolNames?: string[],
+  options: StartRpcSessionOptions = {}
 ): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
   preparePiAgentUiEnvironment(cwd);
   const registry = getRegistry();
@@ -351,7 +354,7 @@ export async function startRpcSession(
     });
     const sessionManager = sessionFile
       ? SessionManager.open(sessionFile, sessionDir)
-      : SessionManager.create(cwd, sessionDir);
+      : SessionManager.create(cwd, sessionDir, options.newSessionId ? { id: options.newSessionId } : undefined);
 
     const initialTools = toolNames?.length === 0 ? [] : undefined;
     const { session: inner } = await createAgentSessionFromServices({
@@ -387,18 +390,7 @@ export async function startRpcSession(
 }
 
 function preparePiAgentUiEnvironment(cwd: string): void {
-  mkdirSync(agentDir, { recursive: true });
-  mkdirSync(sessionDir, { recursive: true });
-  mkdirSync(cwd, { recursive: true });
-  process.env.PATH = `${runtimeNodeDir};${runtimeGitDir}\\bin;${runtimeGitDir}\\cmd;${runtimeGitDir}\\usr\\bin;${process.env.PATH ?? ""}`;
-  process.env.HOME = appHomeDir;
-  process.env.USERPROFILE = appHomeDir;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  process.env.PI_CODING_AGENT_SESSION_DIR = sessionDir;
-  process.env.PI_PACKAGE_DIR = piPackageDir;
-  process.env.PIAGENTUI_RESOURCES_DIR = resourcesDir;
-  process.env.PIAGENTUI_MEMPALACE_COMMAND ??= join(resourcesDir, "apps", "mempalace", "Scripts", "mempalace.exe");
-  process.env.PI_OFFLINE = process.env.PI_OFFLINE ?? "1";
+  applyPiAgentUiEnvironment(cwd);
 }
 function getSessionState(session: AgentSession): JsonValue {
   const contextUsage = session.getContextUsage();

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { pathKey } from "../../path-utils.ts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -386,7 +387,7 @@ function readRuntimePlan(cwd: string): McpRuntimePlan | undefined {
 function runtimePlanFileForCwd(cwd: string): string {
   const planDir = process.env.PIAGENTUI_MCP_PLAN_DIR;
   if (!planDir) return "";
-  const hash = createHash("sha1").update(resolve(cwd).toLowerCase()).digest("hex").slice(0, 16);
+  const hash = createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16);
   return join(planDir, `${hash}.json`);
 }
 

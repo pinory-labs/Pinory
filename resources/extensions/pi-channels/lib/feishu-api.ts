@@ -4,6 +4,11 @@ import { dirname, join } from "node:path";
 
 export type JsonRecord = Record<string, unknown>;
 
+export type ChannelModelConfig = {
+  primary: string;
+  fallbacks: string;
+};
+
 export type FeishuConfig = {
   autoStart: boolean;
   baseUrl: string;
@@ -21,6 +26,7 @@ export type FeishuConfig = {
   workerTimeoutMs: number;
   sessionPrefix: string;
   transport: "websocket" | "webhook";
+  model: ChannelModelConfig;
 };
 
 export type FeishuMessageEvent = {
@@ -139,7 +145,16 @@ export function normalizeFeishuConfig(raw: JsonRecord, defaults: FeishuConfig): 
     replyPrefix: typeof raw.replyPrefix === "string" ? raw.replyPrefix : defaults.replyPrefix,
     workerTimeoutMs: clampInt(raw.workerTimeoutMs, 30_000, 1_800_000, defaults.workerTimeoutMs),
     sessionPrefix: nonEmptyString(raw.sessionPrefix) ?? defaults.sessionPrefix,
-    transport: raw.transport === "webhook" ? "webhook" : "websocket"
+    transport: raw.transport === "webhook" ? "webhook" : "websocket",
+    model: normalizeChannelModelConfig(raw.model, defaults.model)
+  };
+}
+
+function normalizeChannelModelConfig(value: unknown, fallback: ChannelModelConfig): ChannelModelConfig {
+  const raw = isRecord(value) ? value : {};
+  return {
+    primary: typeof raw.primary === "string" ? raw.primary.trim() : fallback.primary,
+    fallbacks: typeof raw.fallbacks === "string" ? raw.fallbacks : fallback.fallbacks
   };
 }
 
@@ -307,6 +322,30 @@ export async function sendFeishuTextReply(params: {
   });
   if (response.code !== undefined && response.code !== 0) {
     throw new Error(`feishu message reply failed: ${response.code} ${response.msg ?? ""}`.trim());
+  }
+}
+
+export async function sendFeishuTextMessage(params: {
+  dataDir: string;
+  config: FeishuConfig;
+  chatId: string;
+  text: string;
+}): Promise<void> {
+  const token = await getAppAccessToken(params.dataDir, params.config);
+  const response = await apiPost<FeishuApiResponse>({
+    baseUrl: params.config.baseUrl,
+    endpoint: "open-apis/im/v1/messages?receive_id_type=chat_id",
+    token,
+    body: {
+      receive_id: params.chatId,
+      msg_type: "text",
+      content: JSON.stringify({ text: params.text })
+    },
+    label: "feishu message send",
+    timeoutMs: 15_000
+  });
+  if (response.code !== undefined && response.code !== 0) {
+    throw new Error(`feishu message send failed: ${response.code} ${response.msg ?? ""}`.trim());
   }
 }
 
