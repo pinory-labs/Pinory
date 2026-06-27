@@ -1,6 +1,7 @@
 node_modules
 runtime
 userdata
+release
 dist
 .vite
 docs/reference
