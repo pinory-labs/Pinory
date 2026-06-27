@@ -1,6 +1,9 @@
 services:
   piagentui:
-    build: .
+    build:
+      context: .
+      args:
+        NODE_IMAGE: ${PIAGENTUI_DOCKER_NODE_IMAGE:-docker.m.daocloud.io/node:22-bookworm-slim}
     ports:
       - "30143:30143"
     volumes:

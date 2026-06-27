@@ -1,4 +1,5 @@
-FROM node:22-bookworm-slim AS deps
+ARG NODE_IMAGE=docker.m.daocloud.io/node:22-bookworm-slim
+FROM ${NODE_IMAGE} AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
@@ -8,7 +9,7 @@ COPY . .
 RUN npm run check
 RUN npm run build
 
-FROM node:22-bookworm-slim AS runtime
+FROM ${NODE_IMAGE} AS runtime
 WORKDIR /app
 
 ENV NODE_ENV=production \
@@ -40,3 +41,4 @@ RUN chmod +x /usr/local/bin/piagentui-entrypoint
 VOLUME ["/data"]
 EXPOSE 30143
 ENTRYPOINT ["piagentui-entrypoint"]
+

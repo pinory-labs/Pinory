@@ -1,29 +1,52 @@
 # Linux 和 Docker 部署
 
-PiAgentUI 使用同一套源码支持 Windows 便携版、Linux 系统环境和 Docker。差异只在启动器和打包层，不写进 core。
+PiAgentUI 核心仍以 `@earendil-works/pi-coding-agent` 为基础。
+这里讨论的是部署层，不是把核心能力下掉。
 
-## Docker 运行
+## Docker 镜像源（已支持国内源）
+
+默认镜像在 `docker-compose.yml` 内为：
+
+- `docker.m.daocloud.io/node:22-bookworm-slim`
+
+启动：
 
 ```bash
 docker compose up --build
 ```
 
-默认访问：
+如果想切回官方 Hub 或其他镜像仓库：
 
-```text
-http://127.0.0.1:30143
+```bash
+PIAGENTUI_DOCKER_NODE_IMAGE=node:22-bookworm-slim docker compose up --build
 ```
 
-容器内目录：
+PowerShell：
 
-```text
-/app    程序、resources、node_modules、dist
-/data   用户数据，对应 PIAGENTUI_HOME
+```powershell
+$env:PIAGENTUI_DOCKER_NODE_IMAGE = "node:22-bookworm-slim"
+docker compose up --build
 ```
 
-`docker-compose.yml` 默认把宿主机 `./userdata` 挂载到容器 `/data`。迁移容器时优先备份这个目录。
+## WSL 内 Docker 权限（如果用 WSL）
 
-## 系统启动
+如果出现 `permission denied while trying to connect to the docker API`，说明当前 WSL 用户不在 docker 组。
+可先用 root 验证：
+
+```bash
+wsl -d Ubuntu -u root -e sh -lc "cd /mnt/f/PiAgentUI && docker compose up --build"
+```
+
+## 容器路径
+
+```text
+/app   项目内容（app/resources/node_modules/dist）
+/data  用户数据，对应 PIAGENTUI_HOME
+```
+
+默认将宿主机 `./userdata` 映射到容器 `/data`。迁移容器时优先备份这个目录。
+
+## Linux 系统运行
 
 Linux 或服务器环境建议使用系统 Node/Git/Python：
 
@@ -57,4 +80,4 @@ core 不拼接 `runtime/node`、`runtime/git`、`runtime/python` 到 `PATH`。�
 
 Docker 镜像会安装 `mempalace` 到 PATH。MemPalace 插件在 Linux/Docker 下默认执行 `mempalace`，不需要 core 写死命令路径。
 
-Windows 便携版可以继续使用 `resources/apps/mempalace/Scripts/mempalace.exe`，或者由启动器设置 `PIAGENTUI_MEMPALACE_COMMAND` 覆盖。
+Windows 便携版可以继续使用 `resources/apps/mempalace/Scripts/mempalace.exe`，也可以由启动器设置 `PIAGENTUI_MEMPALACE_COMMAND` 覆盖。
