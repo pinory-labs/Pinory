@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -41,7 +42,6 @@ const PLUGIN_NAME = "mempalace";
 const MEMORY_CONTEXT_TYPE = "mempalace-context";
 const ENV_AGENT_DIR = "PI_CODING_AGENT_DIR";
 const ENV_PIAGENTUI_RESOURCES_DIR = "PIAGENTUI_RESOURCES_DIR";
-const ENV_PIAGENTUI_MEMPALACE_COMMAND = "PIAGENTUI_MEMPALACE_COMMAND";
 const MAX_AUTO_SEARCH_CACHE = 64;
 const autoSearchCache = new Map<string, string>();
 
@@ -93,14 +93,12 @@ function expandPortablePath(value: string): string {
 }
 
 function defaultCommand(): string {
-	const explicit = process.env[ENV_PIAGENTUI_MEMPALACE_COMMAND]?.trim();
-	if (explicit) return expandPortablePath(explicit);
-	if (process.platform !== "win32") return "mempalace";
 	const resourcesDir = process.env[ENV_PIAGENTUI_RESOURCES_DIR]?.trim();
-	const resourceCommand = resourcesDir ? path.join(resourcesDir, "apps", "mempalace", "Scripts", "mempalace.exe") : "";
-	if (resourceCommand && existsSync(resourceCommand)) return resourceCommand;
-	const portableCommand = path.join(portableDataRoot(), "apps", "mempalace", "Scripts", "mempalace.exe");
-	return existsSync(portableCommand) ? portableCommand : "mempalace";
+	const extensionDir = resourcesDir ? path.join(resourcesDir, "extensions", "mempalace") : path.dirname(fileURLToPath(import.meta.url));
+	const vendorCommand = process.platform === "win32"
+		? path.join(extensionDir, "vendor", "Scripts", "mempalace.exe")
+		: path.join(extensionDir, "vendor", "bin", "mempalace");
+	return existsSync(vendorCommand) ? vendorCommand : "mempalace";
 }
 
 function mempalaceDataDir(): string {

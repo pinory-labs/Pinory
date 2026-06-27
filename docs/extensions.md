@@ -302,16 +302,16 @@ PiAgentUI 根目录 `node_modules` 只属于程序主体。用户插件不要把
 
 ## 内置插件应用
 
-插件需要独立应用时，放：
+插件需要自带可执行依赖或离线程序时，放在插件自己的目录下：
 
 ```text
-resources\apps\<app-name>
+resources\extensions\<plugin-id>\vendor
 ```
 
-例如 MemPalace 的应用环境放：
+例如 MemPalace 的内置可执行依赖放：
 
 ```text
-resources\apps\mempalace
+resources\extensions\mempalace\vendor
 ```
 
 插件运行数据仍然放项目或用户数据目录，不放 `resources`。

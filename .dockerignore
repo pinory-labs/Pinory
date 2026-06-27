@@ -6,7 +6,7 @@ dist
 build
 .vite
 docs/reference
-resources/apps/mempalace
+resources/extensions/mempalace/vendor
 *.log
 *.tmp
 .git

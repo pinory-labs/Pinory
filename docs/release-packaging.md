@@ -70,12 +70,11 @@ Exclude:
 ```text
 app/
 runtime/
-resources/apps/
 docs/reference/
 real userdata/
 ```
 
-`resources/apps/mempalace` contains a local Python environment and must not be shipped in the normal Windows release. If MemPalace is needed, install `mempalace` into PATH or set `PIAGENTUI_MEMPALACE_COMMAND`.
+Do not exclude `resources/extensions/mempalace/vendor` from the Windows package when it is present. It belongs to the built-in MemPalace plugin, not to the root `runtime/` layer. The plugin can still be overridden with `plugins.entries.mempalace.config.command`.
 
 ## Docker Package
 
@@ -145,7 +144,6 @@ Unexpected:
 ```text
 app/
 runtime/
-resources/apps/
 real userdata files
 ```
 

@@ -77,7 +77,6 @@ userdata\
 resources\prompts             内置默认提示词
 resources\skills              内置默认 skills
 resources\extensions          内置系统插件
-resources\apps                内置插件依赖应用
 resources\themes              内置主题
 resources\presets             内置预设
 ```

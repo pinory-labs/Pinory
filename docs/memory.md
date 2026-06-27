@@ -15,7 +15,7 @@ resources\extensions\mempalace
 应用环境：
 
 ```text
-resources\apps\mempalace
+resources\extensions\mempalace\vendor
 ```
 
 ## 数据目录

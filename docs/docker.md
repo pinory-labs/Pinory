@@ -84,4 +84,4 @@ core 不拼接 `runtime/node`、`runtime/git`、`runtime/python` 到 `PATH`。�
 
 Docker 镜像会安装 `mempalace` 到 PATH。MemPalace 插件在 Linux/Docker 下默认执行 `mempalace`，不需要 core 写死命令路径。
 
-Windows normal release 不打包 Python venv，也不打包 `resources/apps/mempalace`。如需使用 MemPalace，请把 `mempalace` 安装到 PATH，或设置 `PIAGENTUI_MEMPALACE_COMMAND` 指向可执行文件。
+Windows normal release 可以随内置 MemPalace 插件携带 `resources/extensions/mempalace/vendor`。Docker 镜像不使用这份 vendor，而是在镜像内安装 `mempalace` 并走 PATH。需要覆盖时，在插件配置 `plugins.entries.mempalace.config.command` 里指定可执行文件。
