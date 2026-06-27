@@ -7,7 +7,9 @@
     "dev": "vite --host 0.0.0.0 --port 30142",
     "dev:server": "node --experimental-strip-types ./app/server/server.ts",
     "server": "node --experimental-strip-types ./app/server/server.ts",
-    "build": "vite build",
+    "build": "npm run build:web && npm run build:server",
+    "build:web": "vite build",
+    "build:server": "node esbuild.server.mjs",
     "preview": "vite preview --host 0.0.0.0 --port 30142",
     "check": "node ./node_modules/vue-tsc/bin/vue-tsc.js --noEmit"
   },
@@ -28,6 +30,7 @@
     "vue-tsc": "3.1.8"
   },
   "devDependencies": {
-    "@types/markdown-it": "14.1.2"
+    "@types/markdown-it": "14.1.2",
+    "esbuild": "0.27.3"
   }
 }

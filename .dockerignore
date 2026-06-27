@@ -3,6 +3,7 @@ runtime
 userdata
 release
 dist
+build
 .vite
 docs/reference
 resources/apps/mempalace

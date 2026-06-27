@@ -1,4 +1,5 @@
 import { execFile, type ExecFileException } from "node:child_process";
+import { existsSync } from "node:fs";
 import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -96,8 +97,10 @@ function defaultCommand(): string {
 	if (explicit) return expandPortablePath(explicit);
 	if (process.platform !== "win32") return "mempalace";
 	const resourcesDir = process.env[ENV_PIAGENTUI_RESOURCES_DIR]?.trim();
-	if (resourcesDir) return path.join(resourcesDir, "apps", "mempalace", "Scripts", "mempalace.exe");
-	return path.join(portableDataRoot(), "apps", "mempalace", "Scripts", "mempalace.exe");
+	const resourceCommand = resourcesDir ? path.join(resourcesDir, "apps", "mempalace", "Scripts", "mempalace.exe") : "";
+	if (resourceCommand && existsSync(resourceCommand)) return resourceCommand;
+	const portableCommand = path.join(portableDataRoot(), "apps", "mempalace", "Scripts", "mempalace.exe");
+	return existsSync(portableCommand) ? portableCommand : "mempalace";
 }
 
 function mempalaceDataDir(): string {

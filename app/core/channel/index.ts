@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { invalidateSessionPathCache, resolveSessionPath } from "../session-reader.ts";
-import { appDir } from "../paths.ts";
+import { appDir, buildDir } from "../paths.ts";
 import { pathKey } from "../path-utils.ts";
 import { createPiAgentUiEnvironment } from "../runtime-env.ts";
 
@@ -100,6 +100,10 @@ type ChannelReplyWorker = {
   idleTimer: ReturnType<typeof setTimeout> | null;
   holdCount: number;
   closed: boolean;
+};
+
+type ChannelWorkerExecutable = {
+  args: string[];
 };
 
 const channelReplyWorkers = new Map<string, ChannelReplyWorker>();
@@ -230,9 +234,9 @@ export async function resetChannelSession(options: ChannelControlOptions): Promi
 }
 
 function getChannelReplyWorker(options: ChannelReplyWorkerRetainOptions): ChannelReplyWorker {
-  const workerPath = path.join(appDir, "core", "channel", "worker.ts");
-  if (!existsSync(workerPath)) {
-    throw new Error("PiAgentUI channel worker 不存在");
+  const executable = resolveChannelWorkerExecutable();
+  if (!executable) {
+    throw new Error("PiAgentUI channel worker does not exist");
   }
 
   const key = channelReplyWorkerKey(options);
@@ -242,7 +246,7 @@ function getChannelReplyWorker(options: ChannelReplyWorkerRetainOptions): Channe
     return existing;
   }
 
-  const child = spawn(process.execPath, ["--experimental-strip-types", workerPath], {
+  const child = spawn(process.execPath, executable.args, {
     cwd: options.cwd,
     env: channelWorkerEnv(options.workerEnv),
     windowsHide: true,
@@ -278,6 +282,14 @@ function getChannelReplyWorker(options: ChannelReplyWorkerRetainOptions): Channe
   return worker;
 }
 
+function resolveChannelWorkerExecutable(): ChannelWorkerExecutable | undefined {
+  const compiledPath = path.join(buildDir, "server", "channel-worker.js");
+  if (existsSync(compiledPath)) return { args: [compiledPath] };
+  const sourcePath = path.join(appDir, "core", "channel", "worker.ts");
+  if (existsSync(sourcePath)) return { args: ["--experimental-strip-types", sourcePath] };
+  return undefined;
+}
+
 export function retainChannelReplyWorker(options: ChannelReplyWorkerRetainOptions): () => void {
   const worker = getChannelReplyWorker(options);
   worker.holdCount += 1;
@@ -299,7 +311,7 @@ function sendChannelWorkerRequest(
 ): Promise<string> {
   return new Promise((resolvePromise, rejectPromise) => {
     if (worker.closed || worker.child.exitCode !== null || worker.child.stdin.destroyed) {
-      rejectPromise(new Error("channel 回复 worker 已关闭"));
+      rejectPromise(new Error("channel reply worker is closed"));
       return;
     }
 
@@ -394,7 +406,7 @@ function stopChannelReplyWorker(worker: ChannelReplyWorker): void {
   channelReplyWorkers.delete(worker.key);
   for (const pending of worker.pending.values()) {
     clearTimeout(pending.timer);
-    pending.reject(new Error("channel 回复 worker 已关闭"));
+    pending.reject(new Error("channel reply worker is closed"));
   }
   worker.pending.clear();
   worker.child.kill();

@@ -1,9 +1,8 @@
 # Linux 和 Docker 部署
 
-PiAgentUI 核心仍以 `@earendil-works/pi-coding-agent` 为基础。
-这里讨论的是部署层，不是把核心能力下掉。
+PiAgentUI 核心仍以 `@earendil-works/pi-coding-agent` 为基础。这里讨论的是部署层，不是把核心能力下掉。
 
-## Docker 镜像源（已支持国内源）
+## Docker 镜像源
 
 默认镜像在 `docker-compose.yml` 内为：
 
@@ -15,7 +14,7 @@ PiAgentUI 核心仍以 `@earendil-works/pi-coding-agent` 为基础。
 docker compose up --build
 ```
 
-如果想切回官方 Hub 或其他镜像仓库：
+如果想切回官方 Docker Hub 或其他镜像仓库：
 
 ```bash
 PIAGENTUI_DOCKER_NODE_IMAGE=node:22-bookworm-slim docker compose up --build
@@ -28,19 +27,24 @@ $env:PIAGENTUI_DOCKER_NODE_IMAGE = "node:22-bookworm-slim"
 docker compose up --build
 ```
 
-## WSL 内 Docker 权限（如果用 WSL）
+## WSL 内 Docker 权限
 
-如果出现 `permission denied while trying to connect to the docker API`，说明当前 WSL 用户不在 docker 组。
-可先用 root 验证：
+如果出现 `permission denied while trying to connect to the docker API`，说明当前 WSL 用户不在 docker 组。可先用 root 验证：
 
 ```bash
 wsl -d Ubuntu -u root -e sh -lc "cd /mnt/f/PiAgentUI && docker compose up --build"
 ```
 
+打包脚本优先使用 `C:\Program Files\WSL\wsl.exe`。如果机器上有多个 WSL 入口，可以用 `PIAGENTUI_WSL_EXE` 指定：
+
+```powershell
+$env:PIAGENTUI_WSL_EXE = "C:\Program Files\WSL\wsl.exe"
+```
+
 ## 容器路径
 
 ```text
-/app   项目内容（app/resources/node_modules/dist）
+/app   应用内容（build/dist/resources/node_modules/scripts）
 /data  用户数据，对应 PIAGENTUI_HOME
 ```
 
@@ -54,7 +58,7 @@ Linux 或服务器环境建议使用系统 Node/Git/Python：
 npm ci --ignore-scripts
 npm run build
 PIAGENTUI_HOME=/data PIAGENTUI_HOST=0.0.0.0 PIAGENTUI_PORT=30143 \
-  node --experimental-strip-types ./app/server/server.ts
+  node build/server/server.js
 ```
 
 `PIAGENTUI_HOST=0.0.0.0` 允许局域网或容器端口访问。只允许本机访问时使用默认 `127.0.0.1`。
@@ -80,4 +84,4 @@ core 不拼接 `runtime/node`、`runtime/git`、`runtime/python` 到 `PATH`。�
 
 Docker 镜像会安装 `mempalace` 到 PATH。MemPalace 插件在 Linux/Docker 下默认执行 `mempalace`，不需要 core 写死命令路径。
 
-Windows 便携版可以继续使用 `resources/apps/mempalace/Scripts/mempalace.exe`，也可以由启动器设置 `PIAGENTUI_MEMPALACE_COMMAND` 覆盖。
+Windows normal release 不打包 Python venv，也不打包 `resources/apps/mempalace`。如需使用 MemPalace，请把 `mempalace` 安装到 PATH，或设置 `PIAGENTUI_MEMPALACE_COMMAND` 指向可执行文件。

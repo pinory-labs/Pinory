@@ -29,7 +29,7 @@ RUN apt-get update \
 
 ENV PATH="/opt/mempalace/bin:${PATH}"
 
-COPY --from=build /app/app ./app
+COPY --from=build /app/build ./build
 COPY --from=build /app/resources ./resources
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/node_modules ./node_modules

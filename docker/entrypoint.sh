@@ -8,4 +8,4 @@ export PI_OFFLINE="${PI_OFFLINE:-1}"
 export PI_SKIP_VERSION_CHECK="${PI_SKIP_VERSION_CHECK:-1}"
 
 mkdir -p "$PIAGENTUI_HOME"
-exec node --experimental-strip-types /app/app/server/server.ts
+exec node /app/build/server/server.js

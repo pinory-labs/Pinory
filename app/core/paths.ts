@@ -5,6 +5,7 @@ const currentFile = fileURLToPath(import.meta.url);
 
 export const projectRoot = resolve(dirname(currentFile), "../..");
 export const appDir = join(projectRoot, "app");
+export const buildDir = join(projectRoot, "build");
 export const resourcesDir = join(projectRoot, "resources");
 export const resourceSettingsFile = join(resourcesDir, "settings.json");
 export const resourceSkillsDir = join(resourcesDir, "skills");
