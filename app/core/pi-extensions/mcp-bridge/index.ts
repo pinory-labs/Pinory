@@ -7,7 +7,7 @@ import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Unsafe } from "typebox";
 
@@ -135,22 +135,7 @@ export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
 }
 
 async function resolveMcpToolsForSession(plan: McpServerPlan): Promise<McpToolPlan[]> {
-  if ((plan.config.tools?.length ?? 0) > 0) return plan.config.tools ?? [];
-  try {
-    const server = await startMcpServer(plan);
-    try {
-      const listed = await server.client.listTools(
-        {},
-        { timeout: plan.config.connectionTimeoutMs ?? defaultConnectionTimeoutMs }
-      );
-      return listed.tools.map(toMcpToolPlan);
-    } finally {
-      await stopMcpServer(server);
-    }
-  } catch (error) {
-    console.warn(`Could not list MCP tools for ${plan.pluginId}/${plan.serverName}: ${formatError(error)}`);
-    return [];
-  }
+  return plan.config.tools ?? [];
 }
 
 async function startMcpServer(plan: McpServerPlan): Promise<ActiveMcpServer> {
@@ -313,15 +298,6 @@ function schemaHasType(schema: JsonObject, typeName: string): boolean {
 
 function isJsonValue(value: unknown): value is JsonValue {
   return toJsonValue(value) !== undefined;
-}
-
-function toMcpToolPlan(tool: Tool): McpToolPlan {
-  return {
-    name: tool.name,
-    title: typeof tool.title === "string" ? tool.title : undefined,
-    description: typeof tool.description === "string" ? tool.description : undefined,
-    inputSchema: toJsonValue(tool.inputSchema) ?? { type: "object", properties: {} }
-  };
 }
 
 function toJsonValue(value: unknown): JsonValue | undefined {

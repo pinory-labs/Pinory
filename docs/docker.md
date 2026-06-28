@@ -48,7 +48,9 @@ $env:PIAGENTUI_WSL_EXE = "C:\Program Files\WSL\wsl.exe"
 /data  用户数据，对应 PIAGENTUI_HOME
 ```
 
-默认将宿主机 `./userdata` 映射到容器 `/data`。迁移容器时优先备份这个目录。
+源码根目录的 `docker-compose.yml` 是开发/验证用配置，默认将宿主机 `./docker-data/userdata` 映射到容器 `/data`。不要把 Windows 本机运行用的 `./userdata` 挂进 Linux/WSL/Docker 运行态，否则 Linux 会把 Windows 路径当作普通字符串规范化，污染 `projects.json`。
+
+发布包里的 `docker-compose.yml` 是安装用配置，仍然将解压目录下的 `./userdata` 映射到容器 `/data`。迁移 Docker 安装时优先备份发布包解压目录里的 `userdata`。
 
 ## Linux 系统运行
 
@@ -79,6 +81,8 @@ PI_SKIP_VERSION_CHECK
 ```
 
 core 不拼接 `runtime/node`、`runtime/git`、`runtime/python` 到 `PATH`。便携 runtime 由 Windows 启动脚本处理；Linux/Docker 由系统环境或镜像处理。
+
+Docker 镜像会直接安装 `fd` 和 `ripgrep`，保证 PiAgentUI 的基础搜索能力可用，不依赖启动时联网下载。
 
 ## MemPalace
 

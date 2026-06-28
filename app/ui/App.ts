@@ -35,6 +35,10 @@ type AgentPhase =
   | null;
 type RuntimeEventPayload = {
   type?: string;
+  sessionId?: unknown;
+  reason?: unknown;
+  changedAt?: unknown;
+  sessionSource?: unknown;
   message?: unknown;
   assistantMessageEvent?: unknown;
   toolCallId?: unknown;
@@ -51,13 +55,16 @@ type StreamAction =
   | { type: "update"; message: ChatMessage }
   | { type: "end" }
   | { type: "reset" };
+type NormalizeEventMessageOptions = {
+  cacheDisplayBlocks?: boolean;
+};
 type PlanTaskId = "heartbeat" | "dream";
 type UserTaskPanelId = "custom" | "open" | "completed" | "recurring";
 type PlanPanelId = PlanTaskId | UserTaskPanelId;
 type TaskDraftMode = TaskDraft["mode"];
 type ExtensionDraft = {
   globalEnabled: boolean;
-  projectEnabled: boolean;
+  projectEnabled: boolean | null;
   globalConfig: Record<string, unknown>;
   projectConfig: Record<string, unknown>;
 };
@@ -90,6 +97,10 @@ type PluginConfigHint = {
   itemEnumLabels?: Record<string, string>;
 };
 type PluginConfigGroup = {
+  id: string;
+  label: string;
+};
+type TaskChannelOption = {
   id: string;
   label: string;
 };
@@ -132,6 +143,8 @@ const markdown = new MarkdownIt({
 
 const messagePageSize = 200;
 const activeProjectStorageKey = "piagentui.activeProjectId";
+const tasksPluginId = "pi-tasks";
+const tasksApiId = "tasks";
 
 function apiUrl(path: string): string {
   return path;
@@ -334,6 +347,12 @@ export default defineComponent({
     const streamStartedAt = ref<number | null>(null);
     const streamStatsUpdatedAt = ref(Date.now());
     const streamStatsTimer = ref<number | null>(null);
+    const streamUpdateFrame = ref<number | null>(null);
+    const pendingStreamingMessage = ref<ChatMessage | null>(null);
+    const streamCurrentChars = ref(0);
+    const streamLastSampleAt = ref(Date.now());
+    const streamLastSampleChars = ref(0);
+    const streamSpeedTps = ref<number | null>(null);
     const agentPhase = ref<AgentPhase>(null);
     const isCompacting = ref(false);
     const compactError = ref("");
@@ -343,7 +362,9 @@ export default defineComponent({
     const compactStatusTimer = ref<number | null>(null);
     const messageWindowTotal = ref(0);
     const messageWindowOffset = ref(0);
+    const isLoadingMessages = ref(false);
     const isLoadingEarlierMessages = ref(false);
+    let backgroundMessageLoadToken = 0;
     const previewResource = ref<FilePreview | null>(null);
     const previewMode = ref<"source" | "preview">("source");
     const previewWrapLines = ref(true);
@@ -353,7 +374,9 @@ export default defineComponent({
     const deletingProjectFilePath = ref("");
     const expandedToolMessageId = ref<string | null>(null);
     const copiedMessageId = ref("");
+    const copiedCodeBlockId = ref("");
     const copyFeedbackTimer = ref<number | null>(null);
+    const codeCopyFeedbackTimer = ref<number | null>(null);
     const refreshFeedbackTimer = ref<number | null>(null);
     const eventSource = ref<EventSource | null>(null);
     const refreshTimer = ref<number | null>(null);
@@ -428,6 +451,14 @@ export default defineComponent({
     const visibleExtensionFields = computed(() => groupedExtensionFields.value.filter((field) => extensionAdvancedOpen.value || !field.advanced));
     const hiddenExtensionFieldCount = computed(() => groupedExtensionFields.value.filter((field) => field.advanced).length);
     const selectedExtensionHasConfig = computed(() => selectedExtensionFields.value.length > 0);
+    const tasksPluginResource = computed(() => extensionResources.value.find((resource) => resource.pluginId === tasksPluginId || resource.manifest?.id === tasksPluginId) ?? null);
+    const isTasksPluginEnabled = computed(() => tasksPluginResource.value?.enabled === true);
+    const tasksDisabledMessage = computed(() =>
+      tasksPluginResource.value
+        ? "\u5f53\u524d\u9879\u76ee\u672a\u542f\u7528\u4efb\u52a1\u63d2\u4ef6\u3002\u8bf7\u5728 Skill/\u63d2\u4ef6 \u4e2d\u542f\u7528\u4efb\u52a1\u63d2\u4ef6\u5e76\u4fdd\u5b58\u91cd\u8f7d\u540e\u518d\u4f7f\u7528\u3002"
+        : "\u6ca1\u6709\u626b\u63cf\u5230\u4efb\u52a1\u63d2\u4ef6\u3002"
+    );
+    const taskChannelOptions = computed(() => createTaskChannelOptions(extensionResources.value));
     const authRequired = computed(() => authStatus.value?.required === true);
     const authAuthenticated = computed(() => authStatus.value?.authenticated === true);
     const authMode = computed<AuthMode>(() => authStatus.value?.mode ?? "token");
@@ -596,10 +627,7 @@ export default defineComponent({
       const message = visibleStreamingMessage.value;
       if (!message) return { estimatedTokens: 0, tokensPerSecond: null as number | null };
       const estimatedTokens = Math.round(messageApproxChars(message) / 4);
-      const startedAt = streamStartedAt.value ?? streamStatsUpdatedAt.value;
-      const elapsedSeconds = Math.max(0, (streamStatsUpdatedAt.value - startedAt) / 1000);
-      const tokensPerSecond = estimatedTokens > 0 && elapsedSeconds > 0.5 ? estimatedTokens / elapsedSeconds : null;
-      return { estimatedTokens, tokensPerSecond };
+      return { estimatedTokens, tokensPerSecond: streamSpeedTps.value };
     });
     const lastVisibleMessageId = computed(() => {
       const list = visibleMessages.value;
@@ -1352,10 +1380,10 @@ export default defineComponent({
           loadTools(),
           loadConfigSummary(),
           loadPromptFiles(),
-          loadTasksConfig(),
           loadRuntimeState(),
           loadSessionTree()
         ]);
+        await loadTasksConfig();
         notice.value = "已刷新。";
         markRefreshDone("all");
       } catch (error) {
@@ -1380,7 +1408,7 @@ export default defineComponent({
         projectFiles.value = bootstrapMatchesProject ? data.files : [];
         activeSessionId.value = bootstrapMatchesProject ? data.sessions[0]?.id ?? "" : "";
         applyMessagePage({ messages: [], total: 0, offset: 0, limit: 0, hasMoreBefore: false });
-        await loadProjectDetails(initialProjectId);
+        await loadInitialProjectDetails(initialProjectId, bootstrapMatchesProject);
         notice.value = data.health.ok
           ? `已连接 PiAgent ${data.health.piVersion ?? ""}，数据目录：${data.health.agentDir}`
           : `PiAgent 状态：${data.health.status}`;
@@ -1388,16 +1416,32 @@ export default defineComponent({
         if (models.value.length === 0) {
           await loadModelsConfig();
         }
-        await loadRuntimeState();
-        await loadSessionTree();
-        await loadResources();
-        await loadSkills();
+        await Promise.all([
+          loadRuntimeState(),
+          loadResources(),
+          loadSkills(),
+          loadConfigSummary(),
+          loadPromptFiles()
+        ]);
         await loadTools();
-        await loadConfigSummary();
-        await loadPromptFiles();
         await loadTasksConfig();
       } catch (error) {
         notice.value = `初始化失败：${error instanceof Error ? error.message : String(error)}`;
+      }
+    }
+
+    async function loadInitialProjectDetails(projectId: string, bootstrapMatchesProject: boolean) {
+      if (!projectId) return;
+      if (!bootstrapMatchesProject) {
+        await loadProjectDetails(projectId);
+        return;
+      }
+      if (!isBlankSession.value) {
+        const targetSession = sessions.value.find((session) => session.id === activeSessionId.value) ?? sessions.value[0];
+        loadMessagesInBackground(targetSession);
+      }
+      if (activeSessionId.value && !isBlankSession.value) {
+        connectEvents(activeSessionId.value);
       }
     }
 
@@ -1483,15 +1527,19 @@ export default defineComponent({
       if (loadMessagesAfter) {
         await loadMessages(targetSession);
       }
+      if (activeSessionId.value && !isBlankSession.value) {
+        connectEvents(activeSessionId.value);
+      }
       return targetSession;
     }
 
-    async function loadMessages(session?: Session) {
+    async function loadMessages(session?: Session, options: { guard?: () => boolean } = {}) {
       const sessionId = session?.id ?? activeSessionId.value;
       if (!sessionId) {
         applyMessagePage({ messages: [], total: 0, offset: 0, limit: 0, hasMoreBefore: false });
         return;
       }
+      const requestProjectId = session?.projectId ?? activeProjectId.value;
       const url = apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}`);
       const response = await fetch(url);
       if (!response.ok) return;
@@ -1500,10 +1548,42 @@ export default defineComponent({
         tree?: SessionTreeNode[];
         messagePage?: MessagePage;
       };
+      if (options.guard && !options.guard()) return;
+      if (activeSessionId.value !== sessionId || activeProjectId.value !== requestProjectId) return;
       if (data.leafId !== undefined) activeLeafId.value = data.leafId;
       if (data.tree) sessionTree.value = data.tree;
       applyMessagePage(data.messagePage ?? { messages: [], total: 0, offset: 0, limit: 0, hasMoreBefore: false });
       clearResolvedPendingMessages();
+    }
+
+    function loadMessagesInBackground(session?: Session) {
+      const sessionId = session?.id ?? activeSessionId.value;
+      if (!sessionId) return;
+      const loadToken = ++backgroundMessageLoadToken;
+      isLoadingMessages.value = true;
+      void loadMessages(session, {
+        guard: () =>
+          backgroundMessageLoadToken === loadToken &&
+          messages.value.length === 0 &&
+          pendingMessages.value.length === 0 &&
+          !isStreaming.value &&
+          !streamState.value.streamingMessage
+      })
+        .catch((error: unknown) => {
+          if (backgroundMessageLoadToken === loadToken && activeSessionId.value === sessionId) {
+            notice.value = `加载消息失败：${error instanceof Error ? error.message : String(error)}`;
+          }
+        })
+        .finally(() => {
+          if (backgroundMessageLoadToken === loadToken) {
+            isLoadingMessages.value = false;
+          }
+        });
+    }
+
+    function cancelBackgroundMessageLoad() {
+      backgroundMessageLoadToken += 1;
+      isLoadingMessages.value = false;
     }
 
     async function loadContext(sessionId: string, leafId: string | null) {
@@ -1614,11 +1694,13 @@ export default defineComponent({
 
     function createPendingMessage(text: string, imageAttachments: Attachment[] = []): ChatMessage {
       const displayText = displayPromptFileBlocks(text);
+      const displayBlocks = createDisplayBlocks(displayText, imageAttachments);
       return {
         id: `pending-${Date.now()}-${Math.random().toString(36).slice(2)}`,
         role: "user",
         text: displayText,
-        blocks: createDisplayBlocks(displayText, imageAttachments),
+        blocks: displayBlocks,
+        displayBlocks,
         time: "发送中",
         status: "pending"
       };
@@ -1626,11 +1708,13 @@ export default defineComponent({
 
     function createLocalUserMessage(text: string, imageAttachments: Attachment[] = []): ChatMessage {
       const displayText = displayPromptFileBlocks(text);
+      const displayBlocks = createDisplayBlocks(displayText, imageAttachments);
       return {
         id: `local-user-${Date.now()}-${Math.random().toString(36).slice(2)}`,
         role: "user",
         text: displayText,
-        blocks: createDisplayBlocks(displayText, imageAttachments),
+        blocks: displayBlocks,
+        displayBlocks,
         time: formatEventTime(Date.now())
       };
     }
@@ -1690,6 +1774,7 @@ export default defineComponent({
 
     function startStreamingDisplay() {
       isStreaming.value = true;
+      resetStreamMetrics();
       streamDispatch({ type: "start" });
       shouldHoldStreamScroll.value = true;
       updateStreamSpacerHeight();
@@ -1702,8 +1787,10 @@ export default defineComponent({
       if (streamStartedAt.value === null) {
         streamStartedAt.value = Date.now();
       }
-      streamDispatch({ type: "update", message: { ...message, id: "streaming-message" } });
-      clearResolvedPendingMessages();
+      const nextMessage = { ...message, id: "streaming-message" };
+      recordStreamMessageSample(nextMessage);
+      pendingStreamingMessage.value = nextMessage;
+      scheduleStreamingMessageFlush();
       scheduleStreamStatsRefresh();
     }
 
@@ -1721,12 +1808,37 @@ export default defineComponent({
       shouldHoldStreamScroll.value = false;
       streamSpacerHeight.value = 0;
       stopStreamStatsRefresh();
+      cancelStreamingMessageFlush();
       streamStartedAt.value = null;
       streamStatsUpdatedAt.value = Date.now();
     }
 
     function clearStreamingMessage() {
+      cancelStreamingMessageFlush();
+      pendingStreamingMessage.value = null;
       streamDispatch({ type: "reset" });
+    }
+
+    function scheduleStreamingMessageFlush() {
+      if (streamUpdateFrame.value !== null) return;
+      streamUpdateFrame.value = window.requestAnimationFrame(() => {
+        streamUpdateFrame.value = null;
+        flushPendingStreamingMessage();
+      });
+    }
+
+    function flushPendingStreamingMessage() {
+      const message = pendingStreamingMessage.value;
+      if (!message) return;
+      pendingStreamingMessage.value = null;
+      streamDispatch({ type: "update", message: ensureDisplayBlocks(message) });
+      clearResolvedPendingMessages();
+    }
+
+    function cancelStreamingMessageFlush() {
+      if (streamUpdateFrame.value === null) return;
+      window.cancelAnimationFrame(streamUpdateFrame.value);
+      streamUpdateFrame.value = null;
     }
 
     function streamDispatch(action: StreamAction) {
@@ -1745,18 +1857,81 @@ export default defineComponent({
       }
     }
 
+    function ensureDisplayBlocks(message: ChatMessage): ChatMessage {
+      if (message.displayBlocks && message.displayBlocks.length > 0) return message;
+      const displayBlocks = messageDisplayBlocks(message);
+      return displayBlocks.length > 0 ? { ...message, displayBlocks } : message;
+    }
+
     function messageApproxChars(message: ChatMessage) {
+      if (message.content !== undefined) return contentApproxChars(message.content);
+      if (message.blocks && message.blocks.length > 0) return blocksApproxChars(message.blocks);
+      return message.text.length;
+    }
+
+    function contentApproxChars(content: ChatMessageContent): number {
+      if (typeof content === "string") return content.length;
       let chars = 0;
-      for (const block of assistantOrderedBlocks(message)) {
+      for (const item of content) {
+        if (item.type === "text") {
+          chars += item.text.length;
+        } else if (item.type === "thinking") {
+          chars += item.thinking.length;
+        } else if (item.type === "code") {
+          chars += item.code.length;
+        } else if (item.type === "toolCall") {
+          chars += JSON.stringify(item.input ?? {}).length;
+        } else if (item.type === "attachment") {
+          chars += item.name.length;
+        }
+      }
+      return chars;
+    }
+
+    function blocksApproxChars(blocks: ChatMessageBlock[]): number {
+      let chars = 0;
+      for (const block of blocks) {
         if (block.type === "text") {
           chars += block.text.length;
         } else if (block.type === "thinking") {
           chars += block.thinking.length;
+        } else if (block.type === "code") {
+          chars += block.code.length;
         } else if (block.type === "toolCall") {
           chars += JSON.stringify(block.input ?? {}).length;
+        } else if (block.type === "attachment") {
+          chars += block.name.length;
         }
       }
       return chars;
+    }
+
+    function resetStreamMetrics() {
+      const now = Date.now();
+      streamCurrentChars.value = 0;
+      streamLastSampleAt.value = now;
+      streamLastSampleChars.value = 0;
+      streamSpeedTps.value = null;
+    }
+
+    function recordStreamMessageSample(message: ChatMessage) {
+      const now = Date.now();
+      const chars = messageApproxChars(message);
+      streamCurrentChars.value = chars;
+      const deltaChars = Math.max(0, chars - streamLastSampleChars.value);
+      const deltaSeconds = Math.max(0, (now - streamLastSampleAt.value) / 1000);
+      if (deltaChars > 0 && deltaSeconds >= 0.15) {
+        const latestTps = deltaChars / 4 / deltaSeconds;
+        streamSpeedTps.value = streamSpeedTps.value === null
+          ? latestTps
+          : streamSpeedTps.value * 0.65 + latestTps * 0.35;
+        streamLastSampleAt.value = now;
+        streamLastSampleChars.value = chars;
+      } else if (chars < streamLastSampleChars.value) {
+        streamLastSampleAt.value = now;
+        streamLastSampleChars.value = chars;
+        streamSpeedTps.value = null;
+      }
     }
 
     function scheduleStreamStatsRefresh() {
@@ -1764,6 +1939,9 @@ export default defineComponent({
       streamStatsTimer.value = window.setTimeout(() => {
         streamStatsTimer.value = null;
         streamStatsUpdatedAt.value = Date.now();
+        if (streamCurrentChars.value === streamLastSampleChars.value && Date.now() - streamLastSampleAt.value > 1600) {
+          streamSpeedTps.value = null;
+        }
         if (isStreaming.value) scheduleStreamStatsRefresh();
       }, 300);
     }
@@ -1772,6 +1950,7 @@ export default defineComponent({
       if (streamStatsTimer.value === null) return;
       window.clearTimeout(streamStatsTimer.value);
       streamStatsTimer.value = null;
+      streamSpeedTps.value = null;
     }
 
     function formatStreamingSpeed(value: number | null) {
@@ -2013,19 +2192,40 @@ export default defineComponent({
       promptFiles.value = data.files ?? [];
     }
 
+    async function callPluginApi<T>(pluginId: string, apiId: string, body: Record<string, unknown>): Promise<T> {
+      if (!activeProjectId.value) throw new Error("Project not found");
+      const response = await fetch("/api/plugin-api", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          projectId: activeProjectId.value,
+          pluginId,
+          apiId,
+          ...body
+        })
+      });
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok || data.error) {
+        throw new Error(data.error ?? `HTTP ${response.status}`);
+      }
+      return data as T;
+    }
+
     async function loadTasksConfig(options: { silent?: boolean } = {}) {
       if (!activeProjectId.value) return;
+      if (!isTasksPluginEnabled.value) {
+        tasksConfig.value = null;
+        planError.value = "";
+        stopTasksPolling();
+        if (!options.silent) isLoadingPlan.value = false;
+        return;
+      }
       if (!options.silent) {
         isLoadingPlan.value = true;
         planError.value = "";
       }
       try {
-        const response = await fetch(`/api/tasks-config?projectId=${encodeURIComponent(activeProjectId.value)}`);
-        if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-        const data = (await response.json()) as TasksConfig;
+        const data = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, { action: "read-config" });
         tasksConfig.value = data;
         planForm.value = createPlanForm(data);
         if (
@@ -2045,6 +2245,7 @@ export default defineComponent({
 
     function scheduleTasksPolling() {
       if (tasksPollTimer.value !== null) return;
+      if (!isTasksPluginEnabled.value) return;
       if (activeDialog.value !== "settings" || !hasActiveLoopRun.value) return;
       tasksPollTimer.value = window.setTimeout(() => {
         tasksPollTimer.value = null;
@@ -2059,25 +2260,23 @@ export default defineComponent({
       tasksPollTimer.value = null;
     }
 
+    function ensureTasksPluginEnabled() {
+      if (isTasksPluginEnabled.value) return true;
+      planError.value = tasksDisabledMessage.value;
+      return false;
+    }
+
     async function controlLoopRun(run: TaskRun, action: LoopControlAction) {
+      if (!ensureTasksPluginEnabled()) return;
       if (!activeProjectId.value || !isActiveLoopRun(run)) return;
       loopRunMutationId.value = `${run.runId}:${action}`;
       planError.value = "";
       try {
-        const response = await fetch("/api/tasks/run-control", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            projectId: activeProjectId.value,
-            runId: run.runId,
-            action
-          })
+        tasksConfig.value = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, {
+          action: "run-control",
+          runId: run.runId,
+          actionValue: action
         });
-        if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-        tasksConfig.value = (await response.json()) as TasksConfig;
         scheduleTasksPolling();
       } catch (error) {
         planError.value = error instanceof Error ? error.message : String(error);
@@ -2087,6 +2286,7 @@ export default defineComponent({
     }
 
     async function saveTasksConfig() {
+      if (!ensureTasksPluginEnabled()) return;
       if (!activeProjectId.value) return;
       isSavingPlan.value = true;
       planError.value = "";
@@ -2095,19 +2295,10 @@ export default defineComponent({
         const normalized = normalizePlanForm(planForm.value);
         const payload: PlanSavePayload = { ...normalized, dream: { ...normalized.dream } };
         if (!isDreamPromptEditorOpen.value) delete payload.dream.prompt;
-        const response = await fetch("/api/tasks-config", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            projectId: activeProjectId.value,
-            ...payload
-          })
+        const data = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, {
+          action: "write-config",
+          ...payload
         });
-        if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-        const data = (await response.json()) as TasksConfig;
         tasksConfig.value = data;
         planForm.value = createPlanForm(data);
         await Promise.all([loadResources(), loadTools(), loadRuntimeState()]);
@@ -2121,24 +2312,16 @@ export default defineComponent({
     }
 
     async function resetDreamPrompt() {
+      if (!ensureTasksPluginEnabled()) return;
       if (!activeProjectId.value) return;
       isSavingPlan.value = true;
       planError.value = "";
       planSaveStatus.value = "";
       try {
-        const response = await fetch("/api/tasks-config", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            projectId: activeProjectId.value,
-            dream: { resetPrompt: true }
-          })
+        const data = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, {
+          action: "write-config",
+          dream: { resetPrompt: true }
         });
-        if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-        const data = (await response.json()) as TasksConfig;
         tasksConfig.value = data;
         planForm.value = createPlanForm(data);
         isDreamPromptEditorOpen.value = false;
@@ -2239,15 +2422,16 @@ export default defineComponent({
 
     function normalizeTaskChannelTarget(value: unknown, mode: TaskDraftMode): TaskDraft["channelTarget"] {
       if (mode !== "reminder") return "";
-      if (value === "wechat" || value === "feishu") return value;
-      return "wechat";
+      const options = taskChannelOptions.value;
+      const stringValue = typeof value === "string" ? value : "";
+      if (options.some((option) => option.id === stringValue)) return stringValue;
+      return options[0]?.id ?? "";
     }
 
     function taskChannelTargetLabel(value: TaskDraft["channelTarget"], targetLabel = "") {
       const suffix = targetLabel ? `：${targetLabel}` : "";
-      if (value === "feishu") return `飞书提醒${suffix}`;
-      if (value === "wechat") return `微信提醒${suffix}`;
-      return "未指定提醒";
+      const channelLabel = taskChannelOptions.value.find((option) => option.id === value)?.label || value;
+      return channelLabel ? `${channelLabel}提醒${suffix}` : "未指定提醒";
     }
 
     function normalizeTaskDeliveryForExecution(value: unknown, mode: TaskDraftMode, executionMode: TaskDraft["executionMode"]): TaskDelivery {
@@ -2263,20 +2447,15 @@ export default defineComponent({
 
     async function createUserTask() {
       const text = newTaskText.value.trim();
+      if (!ensureTasksPluginEnabled()) return;
       if (!activeProjectId.value || !text) return;
       taskMutationId.value = "create";
       planError.value = "";
       try {
-        const response = await fetch("/api/tasks/todo", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ projectId: activeProjectId.value, text })
+        tasksConfig.value = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, {
+          action: "create-todo",
+          text
         });
-        if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-        tasksConfig.value = (await response.json()) as TasksConfig;
         newTaskText.value = "";
       } catch (error) {
         planError.value = error instanceof Error ? error.message : String(error);
@@ -2286,6 +2465,7 @@ export default defineComponent({
     }
 
     async function createTaskDraftFromTask(task: TaskItem) {
+      if (!ensureTasksPluginEnabled()) return;
       if (!activeProjectId.value || task.builtIn) return;
       if (isExecutableTask(task)) {
         taskDraftTargetId.value = task.id;
@@ -2297,16 +2477,10 @@ export default defineComponent({
       taskDraftTargetId.value = task.id;
       planError.value = "";
       try {
-        const response = await fetch("/api/tasks/draft", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ projectId: activeProjectId.value, text: task.title || task.id })
+        const data = await callPluginApi<{ draft: TaskDraft }>(tasksPluginId, tasksApiId, {
+          action: "create-draft",
+          text: task.title || task.id
         });
-        if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-        const data = (await response.json()) as { draft: TaskDraft };
         taskDraft.value = normalizeTaskDraftForForm(data.draft, task.title || task.id);
         normalizeTaskDraftSchedule();
       } catch (error) {
@@ -2318,26 +2492,22 @@ export default defineComponent({
     }
 
     async function confirmTaskDraft() {
+      if (!ensureTasksPluginEnabled()) return;
       if (!activeProjectId.value || !taskDraft.value) return;
+      if (taskDraft.value.mode === "reminder" && taskChannelOptions.value.length === 0) {
+        planError.value = "没有可用提醒通道。请先启用通道插件并完成通道配置。";
+        return;
+      }
       taskMutationId.value = "confirm";
       planError.value = "";
       try {
         const hasTarget = Boolean(taskDraftTargetId.value);
         const draft = prepareTaskDraftForSave(taskDraft.value);
-        const response = await fetch("/api/tasks", {
-          method: hasTarget ? "PATCH" : "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            projectId: activeProjectId.value,
-            taskId: taskDraftTargetId.value,
-            draft
-          })
+        tasksConfig.value = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, {
+          action: hasTarget ? "update-task" : "create-task",
+          taskId: taskDraftTargetId.value,
+          draft
         });
-        if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-        tasksConfig.value = (await response.json()) as TasksConfig;
         newTaskText.value = "";
         taskDraft.value = null;
         taskDraftTargetId.value = "";
@@ -2354,6 +2524,7 @@ export default defineComponent({
     }
 
     async function setUserTaskCompleted(task: TaskItem, completed: boolean) {
+      if (!ensureTasksPluginEnabled()) return;
       await patchUserTask(task, { completed });
     }
 
@@ -2363,6 +2534,7 @@ export default defineComponent({
     }
 
     function startTaskTitleEdit(task: TaskItem) {
+      if (!ensureTasksPluginEnabled()) return;
       if (task.builtIn) return;
       editingTaskId.value = task.id;
       taskTitleDraft.value = task.title || task.id;
@@ -2375,12 +2547,14 @@ export default defineComponent({
 
     async function saveTaskTitleEdit(task: TaskItem) {
       const title = taskTitleDraft.value.trim();
+      if (!ensureTasksPluginEnabled()) return;
       if (!title) return;
       await patchUserTask(task, { title });
       cancelTaskTitleEdit();
     }
 
     function startDeleteUserTask(task: TaskItem) {
+      if (!ensureTasksPluginEnabled()) return;
       if (task.builtIn) return;
       deletingTaskId.value = task.id;
     }
@@ -2390,20 +2564,15 @@ export default defineComponent({
     }
 
     async function confirmDeleteUserTask(task: TaskItem) {
+      if (!ensureTasksPluginEnabled()) return;
       if (!activeProjectId.value || task.builtIn) return;
       taskMutationId.value = task.id;
       planError.value = "";
       try {
-        const response = await fetch("/api/tasks", {
-          method: "DELETE",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ projectId: activeProjectId.value, taskId: task.id })
+        tasksConfig.value = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, {
+          action: "delete-task",
+          taskId: task.id
         });
-        if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-        tasksConfig.value = (await response.json()) as TasksConfig;
         if (deletingTaskId.value === task.id) deletingTaskId.value = "";
       } catch (error) {
         planError.value = error instanceof Error ? error.message : String(error);
@@ -2413,20 +2582,16 @@ export default defineComponent({
     }
 
     async function patchUserTask(task: TaskItem, patch: Record<string, unknown>) {
+      if (!ensureTasksPluginEnabled()) return;
       if (!activeProjectId.value || task.builtIn) return;
       taskMutationId.value = task.id;
       planError.value = "";
       try {
-        const response = await fetch("/api/tasks", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ projectId: activeProjectId.value, taskId: task.id, ...patch })
+        tasksConfig.value = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, {
+          action: "update-task",
+          taskId: task.id,
+          ...patch
         });
-        if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-        tasksConfig.value = (await response.json()) as TasksConfig;
       } catch (error) {
         planError.value = error instanceof Error ? error.message : String(error);
       } finally {
@@ -2596,6 +2761,14 @@ export default defineComponent({
       }
 
       switch (data.type) {
+        case "session_file_changed":
+          if (data.sessionId !== activeSessionId.value) break;
+          if (isStreaming.value) {
+            scheduleRuntimeRefresh();
+          } else {
+            void refreshActiveRuntime({ mergeMessages: true });
+          }
+          break;
         case "agent_start":
           startStreamingDisplay();
           agentPhase.value = { kind: "waiting_model" };
@@ -2613,7 +2786,7 @@ export default defineComponent({
             ? data.assistantMessageEvent.partial
             : data.message;
           if (!isRecord(msg) || msg.role === "user") break;
-          const normalized = normalizeEventMessage(msg, "streaming-message");
+          const normalized = normalizeEventMessage(msg, "streaming-message", { cacheDisplayBlocks: false });
           if (normalized && normalized.role !== "user") {
             updateStreamingMessage(normalized);
             agentPhase.value = null;
@@ -2623,7 +2796,7 @@ export default defineComponent({
         case "message_end": {
           const completed = normalizeEventMessage(data.message, `stream-${Date.now()}`);
           clearStreamingMessage();
-          if (completed && completed.role !== "user") {
+          if (completed && (completed.role !== "user" || data.sessionSource === "channel")) {
             appendRuntimeMessage(completed);
           }
           agentPhase.value = { kind: "waiting_model" };
@@ -2721,6 +2894,7 @@ export default defineComponent({
     }
 
     async function selectRuntimeSession(sessionId: string, sessionFile?: string) {
+      cancelBackgroundMessageLoad();
       isBlankSession.value = false;
       blankSessionId.value = "";
       await loadRuntimeState();
@@ -2736,9 +2910,11 @@ export default defineComponent({
       activeSessionId.value = targetSession?.id ?? sessionId;
       await loadMessages(targetSession);
       await loadSessionTree();
+      connectEvents(activeSessionId.value);
     }
 
     async function selectProject(projectId: string) {
+      cancelBackgroundMessageLoad();
       resetRuntimeView();
       activeProjectId.value = projectId;
       storeActiveProjectId(projectId);
@@ -2779,6 +2955,7 @@ export default defineComponent({
           filesPromise,
           targetSession && !isBlankSession.value ? loadMessages(targetSession) : Promise.resolve()
         ]);
+        await loadTasksConfig();
         notice.value = "已切换项目。";
       } catch (error) {
         notice.value = `切换项目失败：${error instanceof Error ? error.message : String(error)}`;
@@ -3274,6 +3451,7 @@ export default defineComponent({
     }
 
     async function selectSession(sessionId: string) {
+      cancelBackgroundMessageLoad();
       isBlankSession.value = false;
       blankSessionId.value = "";
       activeSessionId.value = sessionId;
@@ -3285,6 +3463,7 @@ export default defineComponent({
       await loadMessages(session);
       await loadRuntimeState();
       await loadSessionTree();
+      connectEvents(sessionId);
       notice.value = "已切换会话。";
     }
 
@@ -3466,7 +3645,6 @@ export default defineComponent({
       } else if (dialog === "settings") {
         selectedPlanTaskId.value = "custom";
         void refreshSettingsData();
-        void loadTasksConfig();
       }
     }
 
@@ -3487,12 +3665,13 @@ export default defineComponent({
         loadConfigSummary(),
         loadResources(),
         loadPromptFiles(),
-        loadTasksConfig(),
         loadRuntimeState()
       ]);
+      await loadTasksConfig();
     }
 
     function createNewSession() {
+      cancelBackgroundMessageLoad();
       isBlankSession.value = true;
       blankSessionId.value = createClientSessionId();
       activeSessionId.value = blankSessionId.value;
@@ -3795,6 +3974,23 @@ export default defineComponent({
       }
     }
 
+    async function copyCodeBlock(message: ChatMessage, block: Extract<ChatMessageBlock, { type: "code" }>, index: number) {
+      const id = codeBlockId(message, index);
+      try {
+        await writeClipboardText(block.code);
+        copiedCodeBlockId.value = id;
+        if (codeCopyFeedbackTimer.value !== null) {
+          window.clearTimeout(codeCopyFeedbackTimer.value);
+        }
+        codeCopyFeedbackTimer.value = window.setTimeout(() => {
+          if (copiedCodeBlockId.value === id) copiedCodeBlockId.value = "";
+          codeCopyFeedbackTimer.value = null;
+        }, 1500);
+      } catch (error) {
+        notice.value = `复制代码失败：${error instanceof Error ? error.message : String(error)}`;
+      }
+    }
+
     async function editFromMessage(message: ChatMessage) {
       const targetId = previousAssistantEntryId(message);
       if (!targetId) {
@@ -3989,11 +4185,7 @@ export default defineComponent({
     }
 
     function messageDisplayText(message: ChatMessage) {
-      const text = contentToMessageBlocks(message.content)
-        .filter(isTextMessageBlock)
-        .map((block) => block.text)
-        .filter(Boolean)
-        .join("\n");
+      const text = blocksToMessageText(messageDisplayBlocks(message));
       return displayPromptFileBlocks(text || message.text || message.errorMessage || message.error || "");
     }
 
@@ -4079,7 +4271,7 @@ export default defineComponent({
         const response = await fetch("/api/upload", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: file.name, contentBase64, mimeType: file.type })
+          body: JSON.stringify({ projectId: activeProjectId.value, name: file.name, contentBase64, mimeType: file.type })
         });
         if (!response.ok) {
           const data = (await response.json()) as { error?: string };
@@ -4123,9 +4315,7 @@ export default defineComponent({
       if (!message && attachments.value.length === 0) return "";
       if (attachments.value.length === 0) return message;
       const attachmentLines = attachments.value
-        .filter((attachment) => !attachment.mimeType.startsWith("image/"))
         .map(formatAttachmentForPrompt);
-      if (attachmentLines.length === 0) return message || "请查看随消息附带的图片。";
       return `${message}${message ? "\n\n" : ""}${attachmentLines.join("\n")}`;
     }
 
@@ -4556,7 +4746,7 @@ export default defineComponent({
       for (const resource of extensionResources.value) {
         next[resource.path] = {
           globalEnabled: resource.globalEnabled ?? false,
-          projectEnabled: resource.projectEnabled ?? false,
+          projectEnabled: resource.projectConfigured ? resource.projectEnabled ?? false : null,
           globalConfig: cloneConfig(resource.config?.globalEffective ?? resource.config?.global ?? {}),
           projectConfig: cloneConfig(resource.config?.effective ?? resource.config?.project ?? {})
         };
@@ -4572,7 +4762,7 @@ export default defineComponent({
     function extensionDraft(resource: ResourceItem): ExtensionDraft {
       return extensionDrafts.value[resource.path] ?? {
         globalEnabled: resource.globalEnabled ?? false,
-        projectEnabled: resource.projectEnabled ?? false,
+        projectEnabled: resource.projectConfigured ? resource.projectEnabled ?? false : null,
         globalConfig: cloneConfig(resource.config?.globalEffective ?? resource.config?.global ?? {}),
         projectConfig: cloneConfig(resource.config?.effective ?? resource.config?.project ?? {})
       };
@@ -4580,8 +4770,9 @@ export default defineComponent({
 
     function extensionDraftChanged(resource: ResourceItem) {
       const draft = extensionDraft(resource);
+      const originalProjectEnabled = resource.projectConfigured ? resource.projectEnabled ?? false : null;
       return (extensionCanUseGlobalScope(resource) && draft.globalEnabled !== (resource.globalEnabled ?? false)) ||
-        draft.projectEnabled !== (resource.projectEnabled ?? false) ||
+        draft.projectEnabled !== originalProjectEnabled ||
         (extensionCanUseGlobalScope(resource) && !sameJsonObject(draft.globalConfig, resource.config?.globalEffective ?? resource.config?.global ?? {})) ||
         !sameJsonObject(draft.projectConfig, resource.config?.effective ?? resource.config?.project ?? {});
     }
@@ -4591,7 +4782,12 @@ export default defineComponent({
     }
 
     function extensionProjectEnabled(resource: ResourceItem) {
-      return extensionDraft(resource).projectEnabled;
+      return extensionEffectiveEnabled(resource);
+    }
+
+    function extensionEffectiveEnabled(resource: ResourceItem) {
+      const draft = extensionDraft(resource);
+      return draft.projectEnabled ?? draft.globalEnabled;
     }
 
     function toggleExtensionResource(resource: ResourceItem, targetScope: "global" | "project") {
@@ -4602,12 +4798,13 @@ export default defineComponent({
         return;
       }
       const draft = extensionDraft(resource);
+      const nextProjectEnabled = draft.projectEnabled === null ? !draft.globalEnabled : !draft.projectEnabled;
       extensionDrafts.value = {
         ...extensionDrafts.value,
         [resource.path]: {
           ...draft,
           [targetScope === "global" ? "globalEnabled" : "projectEnabled"]:
-            targetScope === "global" ? !draft.globalEnabled : !draft.projectEnabled
+            targetScope === "global" ? !draft.globalEnabled : nextProjectEnabled
         }
       };
     }
@@ -4750,7 +4947,8 @@ export default defineComponent({
           if (extensionCanUseGlobalScope(resource) && draft.globalEnabled !== (resource.globalEnabled ?? false)) {
             result.push({ path: resource.path, enabled: draft.globalEnabled, targetScope: "global" });
           }
-          if (draft.projectEnabled !== (resource.projectEnabled ?? false)) {
+          const originalProjectEnabled = resource.projectConfigured ? resource.projectEnabled ?? false : null;
+          if (draft.projectEnabled !== null && draft.projectEnabled !== originalProjectEnabled) {
             result.push({ path: resource.path, enabled: draft.projectEnabled, targetScope: "project" });
           }
           return result;
@@ -4841,11 +5039,12 @@ export default defineComponent({
       const draft = extensionDraft(resource);
       const prefix = extensionDraftChanged(resource) ? "待保存：" : "";
       if (!extensionCanUseGlobalScope(resource)) {
-        return `${prefix}${draft.projectEnabled ? resource.enabled ? "本项目启用" : "本项目启用，未加载" : "本项目停用"}`;
+        return prefix + (draft.projectEnabled ? "本项目启用" : "本项目停用");
       }
-      if (draft.projectEnabled) return `${prefix}${resource.enabled ? "本项目启用" : "本项目启用，未加载"}`;
-      if (draft.globalEnabled) return `${prefix}${resource.enabled ? "已全局加载，本项目未启用" : "全局启用，未加载"}`;
-      return `${prefix}${resource.enabled ? "已加载" : "未加载"}`;
+      if (draft.projectEnabled === true) return prefix + "本项目启用";
+      if (draft.projectEnabled === false) return prefix + "本项目停用";
+      if (draft.globalEnabled) return prefix + "继承全局启用";
+      return prefix + "未启用";
     }
 
     function shortPath(path: string) {
@@ -4920,6 +5119,7 @@ export default defineComponent({
     async function sendSteer() {
       const message = buildPromptMessage();
       if (!message) return;
+      cancelBackgroundMessageLoad();
       closeComposerPopovers();
       const images = buildPromptImages();
       const sid = activeSessionId.value;
@@ -4949,6 +5149,7 @@ export default defineComponent({
     async function sendFollowUp() {
       const message = buildPromptMessage();
       if (!message) return;
+      cancelBackgroundMessageLoad();
       closeComposerPopovers();
       const images = buildPromptImages();
       const sid = activeSessionId.value;
@@ -4991,6 +5192,7 @@ export default defineComponent({
       }
       const message = buildPromptMessage();
       if (!message) return;
+      cancelBackgroundMessageLoad();
       if (!ensureModelReady()) return;
       if (!ensureImageAttachmentsSupported()) return;
       closeComposerPopovers();
@@ -5044,7 +5246,7 @@ export default defineComponent({
           const sid = activeSessionId.value;
           if (!sid) throw new Error("No active session");
           connectEvents(sid);
-          await sendAgentCommand(sid, { type: "prompt", message, images });
+          await sendAgentCommand(sid, { type: "prompt", message, images, targetId: activeLeafId.value });
         }
         notice.value = `已发送，模型：${sendModel.value.label || "未配置"}`;
       } catch (error) {
@@ -5207,6 +5409,9 @@ export default defineComponent({
       if (copyFeedbackTimer.value !== null) {
         window.clearTimeout(copyFeedbackTimer.value);
       }
+      if (codeCopyFeedbackTimer.value !== null) {
+        window.clearTimeout(codeCopyFeedbackTimer.value);
+      }
       if (refreshFeedbackTimer.value !== null) {
         window.clearTimeout(refreshFeedbackTimer.value);
       }
@@ -5297,7 +5502,9 @@ export default defineComponent({
       loopRunMutationId,
       isProjectMenuOpen,
       isLoadingSkills,
+      isLoadingMessages,
       isLoadingPlan,
+      isTasksPluginEnabled,
       isModelDropdownOpen,
       isRefreshingAll,
       isRefreshingFiles,
@@ -5332,6 +5539,8 @@ export default defineComponent({
       newTaskText,
       taskDraft,
       taskDraftTargetId,
+      tasksDisabledMessage,
+      taskChannelOptions,
       isTaskDraftVisible,
       editingTaskId,
       taskTitleDraft,
@@ -5508,6 +5717,8 @@ export default defineComponent({
       toggleToolPresetDropdown,
       cloneSession,
       copyMessage,
+      copyCodeBlock,
+      copiedCodeBlockId,
       editFromMessage,
       referenceProjectFile,
       deleteProjectFile,
@@ -5614,6 +5825,8 @@ export default defineComponent({
       toggleSessionCollapsed,
       assistantOrderedBlocks,
       messageDisplayBlocks,
+      codeBlockId,
+      codeBlockLanguage,
       messageImageSrc,
       assistantMetaLabel,
       formatStreamingSpeed,
@@ -5812,13 +6025,14 @@ function trimBranchLabel(text: string): string {
   return normalized.length > 40 ? `${normalized.slice(0, 40)}...` : normalized;
 }
 
-function normalizeEventMessage(value: unknown, fallbackId: string): ChatMessage | null {
+function normalizeEventMessage(value: unknown, fallbackId: string, options: NormalizeEventMessageOptions = {}): ChatMessage | null {
   if (!isRecord(value)) return null;
   const role = normalizeMessageRole(value.role);
   if (!role) return null;
 
   const content = normalizeMessageContent(value.content);
   const blocks = contentToMessageBlocks(content);
+  const displayBlocks = options.cacheDisplayBlocks === false ? [] : displayMessageBlocks(blocks);
   const usage = readMessageUsage(value.usage);
   return {
     id: readMessageId(value, fallbackId),
@@ -5826,6 +6040,7 @@ function normalizeEventMessage(value: unknown, fallbackId: string): ChatMessage 
     content,
     text: blocksToMessageText(blocks),
     blocks: blocks.length > 0 ? blocks : undefined,
+    displayBlocks: displayBlocks.length > 0 ? displayBlocks : undefined,
     time: typeof value.timestamp === "number" ? formatEventTime(value.timestamp) : undefined,
     provider: readOptionalString(value.provider),
     model: readOptionalString(value.model),
@@ -5846,9 +6061,10 @@ function normalizeMessageRole(value: unknown): ChatMessage["role"] | null {
 }
 
 function messageDisplayBlocks(message: ChatMessage): ChatMessageBlock[] {
+  if (message.displayBlocks && message.displayBlocks.length > 0) return message.displayBlocks;
+  if (message.blocks && message.blocks.length > 0) return displayMessageBlocks(message.blocks);
   const contentBlocks = contentToMessageBlocks(message.content);
   if (contentBlocks.length > 0) return displayMessageBlocks(contentBlocks);
-  if (message.blocks && message.blocks.length > 0) return displayMessageBlocks(message.blocks);
   return message.text ? [{ type: "text", text: message.text }] : [];
 }
 
@@ -5883,6 +6099,16 @@ function contentToMessageBlocks(content: unknown): ChatMessageBlock[] {
       if (thinking) blocks.push({ type: "thinking", thinking });
       continue;
     }
+    if (item.type === "code") {
+      const code = readBlockText(item, "code");
+      if (code) blocks.push({ type: "code", code, language: readOptionalString(item.language) });
+      continue;
+    }
+    if (item.type === "attachment") {
+      const attachment = normalizeAttachmentContent(item);
+      if (attachment) blocks.push(attachment);
+      continue;
+    }
     if (item.type === "image") {
       const image = normalizeImageContent(item);
       if (image) blocks.push(image);
@@ -5914,6 +6140,13 @@ function normalizeMessageContentBlock(value: unknown): ChatMessageContentBlock |
   if (value.type === "thinking") {
     const thinking = readBlockText(value, "thinking");
     return thinking ? { type: "thinking", thinking } : null;
+  }
+  if (value.type === "code") {
+    const code = readBlockText(value, "code");
+    return code ? { type: "code", code, language: readOptionalString(value.language) } : null;
+  }
+  if (value.type === "attachment") {
+    return normalizeAttachmentContent(value);
   }
   if (value.type === "toolCall") {
     return {
@@ -5950,12 +6183,29 @@ function normalizeImageContent(value: Record<string, unknown>): ChatMessageConte
   return data || mimeType ? { type: "image", data, mimeType } : null;
 }
 
+function normalizeAttachmentContent(value: Record<string, unknown>): ChatMessageContentBlock | null {
+  const name = readOptionalString(value.name) || basenameForDisplay(readOptionalString(value.path) || "");
+  if (!name) return null;
+  return {
+    type: "attachment",
+    name,
+    path: readOptionalString(value.path)
+  };
+}
+
 function blocksToMessageText(blocks: ChatMessageBlock[]): string {
   const text = blocks
-    .filter(isTextMessageBlock)
-    .map((block) => block.text)
+    .map((block) => {
+      if (block.type === "text") return block.text;
+      if (block.type === "code") {
+        const language = block.language?.trim();
+        return language ? `\`\`\`${language}\n${block.code}\n\`\`\`` : `\`\`\`\n${block.code}\n\`\`\``;
+      }
+      if (block.type === "attachment") return `附件：${block.name}`;
+      return "";
+    })
     .filter(Boolean)
-    .join("\n");
+    .join("\n\n");
   return displayPromptFileBlocks(text);
 }
 
@@ -5976,6 +6226,14 @@ function messageImageSrc(block: ImageMessageBlock): string {
   }
   const mimeType = block.mimeType ?? "image/png";
   return block.data ? `data:${mimeType};base64,${block.data}` : "";
+}
+
+function codeBlockId(message: ChatMessage, index: number): string {
+  return `${message.id}-code-${index}`;
+}
+
+function codeBlockLanguage(block: Extract<ChatMessageBlock, { type: "code" }>): string {
+  return block.language?.trim() || "code";
 }
 
 function readBlockText(record: Record<string, unknown>, primaryKey: string): string {
@@ -6092,6 +6350,21 @@ function normalizeToolEntries(value: ToolEntry[] | { tools?: ToolEntry[] } | und
   return value?.tools ?? [];
 }
 
+function createTaskChannelOptions(resources: ResourceItem[]): TaskChannelOption[] {
+  const result: TaskChannelOption[] = [];
+  const seen = new Set<string>();
+  for (const resource of resources) {
+    if (!resource.enabled) continue;
+    const channels = resource.manifest?.channels ?? {};
+    for (const [id, channel] of Object.entries(channels)) {
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      result.push({ id, label: channel.label || id });
+    }
+  }
+  return result;
+}
+
 function pluginSchemaFields(resource: ResourceItem, config: Record<string, unknown>): PluginSchemaField[] {
   const schema = resource.manifest?.configSchema;
   if (!isRecord(schema) || !isRecord(schema.properties)) return [];
@@ -6112,8 +6385,6 @@ function pluginConfigGroups(resource: ResourceItem, fields: PluginSchemaField[])
 function pluginConfigGroupLabel(resource: ResourceItem, groupId: string): string {
   const hint = resource.manifest?.uiHints?.[groupId];
   if (hint?.label) return hint.label;
-  if (groupId === "wechat") return "微信";
-  if (groupId === "feishu") return "飞书";
   return groupId;
 }
 
@@ -6401,21 +6672,74 @@ function displayPromptFileBlocks(text: string): string {
 }
 
 function displayTextAsBlocks(text: string): ChatMessageBlock[] {
-  if (!text.includes("<file")) return text ? [{ type: "text", text }] : [];
+  if (!text) return [];
+  if (!text.includes("<file")) return splitMarkdownCodeBlocks(text);
   const blocks: ChatMessageBlock[] = [];
   const pattern = /<file\s+name="([^"]*)"[^>]*>[\s\S]*?<\/file>/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(text)) !== null) {
-    const before = text.slice(lastIndex, match.index).replace(/\n{3,}/g, "\n\n").trim();
-    if (before) blocks.push({ type: "text", text: before });
+    blocks.push(...splitMarkdownCodeBlocks(text.slice(lastIndex, match.index)));
     const path = unescapeXmlAttribute(match[1] ?? "");
     blocks.push({ type: "attachment", name: basenameForDisplay(path) || "文件", path });
     lastIndex = pattern.lastIndex;
   }
-  const after = text.slice(lastIndex).replace(/\n{3,}/g, "\n\n").trim();
-  if (after) blocks.push({ type: "text", text: after });
-  return blocks.length > 0 ? blocks : [{ type: "text", text: displayPromptFileBlocks(text) }];
+  blocks.push(...splitMarkdownCodeBlocks(text.slice(lastIndex)));
+  return blocks.length > 0 ? blocks : [{ type: "text", text }];
+}
+
+function splitMarkdownCodeBlocks(text: string): ChatMessageBlock[] {
+  if (!text) return [];
+
+  const blocks: ChatMessageBlock[] = [];
+  const lines = text.split(/\r?\n/);
+  const textLines: string[] = [];
+  let codeFence: { marker: string; size: number; language: string } | null = null;
+  let codeLines: string[] = [];
+
+  const flushText = () => {
+    const value = textLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    if (value) blocks.push({ type: "text", text: value });
+    textLines.length = 0;
+  };
+
+  const flushCode = () => {
+    const code = codeLines.join("\n").replace(/\s+$/u, "");
+    blocks.push({ type: "code", code, language: codeFence?.language || undefined });
+    codeLines = [];
+  };
+
+  for (const line of lines) {
+    if (!codeFence) {
+      const openMatch = line.match(/^ {0,3}((`{3,})|(~{3,}))\s*(.*)$/);
+      if (openMatch) {
+        flushText();
+        const fence = openMatch[1];
+        const info = openMatch[4]?.trim() ?? "";
+        codeFence = {
+          marker: fence[0] ?? "`",
+          size: fence.length,
+          language: info.split(/\s+/)[0] ?? ""
+        };
+        codeLines = [];
+        continue;
+      }
+      textLines.push(line);
+      continue;
+    }
+
+    const closeMatch = line.match(/^ {0,3}((`{3,})|(~{3,}))\s*$/);
+    if (closeMatch && closeMatch[1][0] === codeFence.marker && closeMatch[1].length >= codeFence.size) {
+      flushCode();
+      codeFence = null;
+      continue;
+    }
+    codeLines.push(line);
+  }
+
+  if (codeFence) flushCode();
+  flushText();
+  return blocks;
 }
 
 function basenameForDisplay(filePath: string): string {
@@ -6438,6 +6762,9 @@ function normalizeModelInput(value: string[] | undefined): string[] {
 }
 
 function formatAttachmentForPrompt(attachment: Attachment): string {
+  if (attachment.mimeType.toLowerCase().startsWith("image/")) {
+    return `<file name="${escapeXmlAttribute(attachment.path)}">[图片已上传到此路径。支持图片输入的模型会同时收到图片内容；否则需要查看时请读取这个文件。]</file>`;
+  }
   if (isInlineTextAttachment(attachment)) {
     const text = decodeAttachmentText(attachment.contentBase64);
     if (text !== null) {

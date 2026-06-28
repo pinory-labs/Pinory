@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import {
-  DefaultPackageManager,
   type CreateAgentSessionServicesOptions,
   type SettingsManager
 } from "@earendil-works/pi-coding-agent";
@@ -9,7 +8,6 @@ import {
   globalAppendSystemPromptFile,
   globalSystemPromptFile,
   projectRoot,
-  resourceExtensionsDir,
   resourcePromptsDir,
   resourceSettingsFile,
   resourcesDir,
@@ -19,7 +17,7 @@ import {
 import { directoryGuardExtensionDir, isDirectoryRestrictionEnabled } from "./directory-guard.ts";
 import { collectMcpServerPlans, defaultMcpPlanPath, hasMcpServers, mcpBridgeExtensionDir, writeMcpRuntimePlan } from "./mcp-plan.ts";
 import { discoverPluginResources } from "./plugin-discovery.ts";
-import { isExtensionAllowedByPluginSettings, readPluginSkillPaths } from "./plugin-manifest.ts";
+import { readPluginSkillPaths } from "./plugin-manifest.ts";
 import { buildDirectoryRestrictionPrompt } from "./project-settings.ts";
 import { findProjectNameByPath } from "./project-store.ts";
 
@@ -27,7 +25,6 @@ type ResourceLoaderOptions = NonNullable<CreateAgentSessionServicesOptions["reso
 type AgentsFilesOverride = NonNullable<ResourceLoaderOptions["agentsFilesOverride"]>;
 
 interface PiAgentUiResourceSettings {
-  extensions?: string[];
   skills?: string[];
   prompts?: string[];
   themes?: string[];
@@ -52,7 +49,6 @@ export async function createPiAgentUiResourceOptions(options: {
   const mcpServerPlans = await collectMcpServerPlans(options);
   process.env.PIAGENTUI_MCP_PLAN_DIR = defaultMcpPlanPath();
   writeMcpRuntimePlan(options.cwd, mcpServerPlans);
-  const resourceExtensionPaths = resolveConfiguredResourcePaths(resourceSettings.extensions, resourcesDir);
   const systemPrompt = buildSystemPrompt(options.cwd, options.agentDir);
   const appendSystemPrompt = buildAppendSystemPrompt(options.cwd, options.agentDir);
 
@@ -61,8 +57,7 @@ export async function createPiAgentUiResourceOptions(options: {
     additionalExtensionPaths: dedupePaths([
       ...(isDirectoryRestrictionEnabled(options.cwd) ? [directoryGuardExtensionDir] : []),
       ...enabledExtensionPaths,
-      ...(hasMcpServers(mcpServerPlans) ? [mcpBridgeExtensionDir] : []),
-      ...resourceExtensionPaths
+      ...(hasMcpServers(mcpServerPlans) ? [mcpBridgeExtensionDir] : [])
     ]),
     additionalSkillPaths: dedupePaths([
       ...collectBuiltInResourcePaths(resourceSkillsDir, resourceSettings.skills),
@@ -86,18 +81,9 @@ export async function createPiAgentUiResourceOptions(options: {
 async function collectEnabledExtensionPaths(
   cwd: string,
   agentDir: string,
-  settingsManager: SettingsManager
+  _settingsManager: SettingsManager
 ): Promise<string[]> {
-  const packageManager = new DefaultPackageManager({ cwd, agentDir, settingsManager });
-  const resolvedPaths = await packageManager.resolve();
   return dedupePaths([
-    ...resolvedPaths.extensions
-      .filter((resource) =>
-        resource.enabled &&
-        resource.metadata.source !== "auto" &&
-        isExtensionAllowedByPluginSettings(cwd, agentDir, resource.path)
-      )
-      .map((resource) => resource.path),
     ...discoverPluginResources({ cwd, agentDir }).map((resource) => resource.path)
   ]);
 }
@@ -177,7 +163,6 @@ function readResourceSettings(): PiAgentUiResourceSettings {
     const parsed = JSON.parse(raw) as unknown;
     if (!isRecord(parsed)) return {};
     return {
-      extensions: readStringArray(parsed, "extensions"),
       skills: readStringArray(parsed, "skills"),
       prompts: readStringArray(parsed, "prompts"),
       themes: readStringArray(parsed, "themes")

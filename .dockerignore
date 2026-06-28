@@ -1,6 +1,7 @@
 node_modules
 runtime
 userdata
+docker-data
 release
 dist
 build

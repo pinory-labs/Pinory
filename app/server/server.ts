@@ -1,10 +1,9 @@
 import { createServer, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
-import { createHash, createHmac, randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, normalize, resolve } from "node:path";
-import JSZip from "jszip";
 import type { SessionEntry, Skill } from "@earendil-works/pi-coding-agent";
 import { fetchProviderModelIds, normalizeRuntimeModelInput, readModelsConfig, saveProviderConfig, testProviderModel, type UiModelConfigModel } from "../core/model-config.ts";
 import {
@@ -20,8 +19,7 @@ import {
   piCli,
   piPackageDir,
   sessionDir,
-  sessionTrashDir,
-  uploadsDir
+  sessionTrashDir
 } from "../core/paths.ts";
 import {
   addProject,
@@ -47,10 +45,10 @@ import { discoverPluginResources } from "../core/plugin-discovery.ts";
 import type { McpServerPlan } from "../core/mcp-plan.ts";
 import { isDirectoryRestrictionMode, readProjectRuntimeSettings, writeProjectRuntimeSettings } from "../core/project-settings.ts";
 import { applyResourceImport, previewResourceImport, type ResourceImportKind, type ResourceImportScope } from "../core/resource-import.ts";
-import { controlPiTaskRun, createPiTask, createPiTodo, deletePiTask, readPiTasksConfig, updatePiTask, writePiTasksConfig } from "../core/task-config.ts";
 import { readAppAuthSettings, verifyAppPassword, verifyAuthToken, type AppAuthSettings } from "../core/auth-settings.ts";
-import { isPathInsideDirectory, isSameOrInsideDirectory, normalizeRelativePathForCompare, pathKey } from "../core/path-utils.ts";
+import { isPathInsideDirectory, isSameOrInsideDirectory, normalizePathInput, normalizeRelativePathForCompare, pathKey } from "../core/path-utils.ts";
 import { createPiAgentUiEnvironment } from "../core/runtime-env.ts";
+import { onSessionFileChanged, onSessionRuntimeEvent } from "../core/session-events.ts";
 import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiFilePreview, UiMessage, UiMessagePage, UiPluginConfigPanel, UiPromptFile, UiResourceItem, UiSkillItem } from "../core/types.ts";
 import {
   loadedRpcManager,
@@ -62,15 +60,17 @@ import {
   loadResourcePolicy,
   loadRpcManager,
   loadSessionReader,
-  loadTaskDraft,
+  preloadFoundationReady,
   preloadRuntime
 } from "./runtime-loader.ts";
 import {
-  reconcileChannelServices,
-  scheduleChannelServicesReconcile,
-  stopAllChannelServices,
-  stopChannelServicesForProject
-} from "./channel-supervisor.ts";
+  reconcileProjectPluginServices,
+  scheduleProjectEntryServices,
+  scheduleProjectPluginServicesReconcile,
+  stopAllProjectPluginServices,
+  stopProjectPluginServicesForProject
+} from "./plugin-supervisor.ts";
+import { callPluginServerApi } from "./plugin-server-api.ts";
 
 const host = process.env.PIAGENTUI_HOST ?? "127.0.0.1";
 const port = Number.parseInt(process.env.PIAGENTUI_PORT ?? "30143", 10);
@@ -78,7 +78,11 @@ const defaultMessageLimit = 200;
 const maxMessageLimit = 1000;
 const authCookieName = "piagentui_auth";
 const piPackageVersion = readPiPackageVersion();
-const runtimePreloadDelayMs = 1500;
+const runtimePreloadDelayMs = 1200;
+const projectPluginStartupDelayMs = 5000;
+let runtimePreloadScheduled = false;
+
+Object.assign(process.env, createPiAgentUiEnvironment());
 
 const server = createServer(async (request, response) => {
   try {
@@ -92,12 +96,29 @@ const server = createServer(async (request, response) => {
 
 server.listen(port, host, () => {
   console.log(`PiAgentUI server listening on http://${host}:${port}`);
-  scheduleChannelServicesReconcile(listProjects(), "startup");
-  setTimeout(() => preloadRuntime(), runtimePreloadDelayMs).unref();
+  scheduleStartupProjectPluginServices();
 });
 
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());
+
+function scheduleRuntimePreload(delayMs = runtimePreloadDelayMs): void {
+  if (runtimePreloadScheduled) return;
+  runtimePreloadScheduled = true;
+  const timer = setTimeout(() => {
+    preloadRuntime();
+  }, delayMs);
+  timer.unref();
+}
+
+function scheduleStartupProjectPluginServices(): void {
+  const timer = setTimeout(() => {
+    void preloadFoundationReady()
+      .catch(() => {})
+      .then(() => scheduleProjectPluginServicesReconcile(listProjects(), "startup"));
+  }, projectPluginStartupDelayMs);
+  timer.unref();
+}
 
 async function destroyAllRpcSessions(): Promise<void> {
   const managerPromise = loadedRpcManager();
@@ -145,7 +166,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   }
 
   if (pathname.startsWith("/api/") && !isRequestAuthenticated(request)) {
-    sendJson(response, 401, { error: "未登录", authRequired: true });
+    sendJson(response, 401, { error: "Unauthorized", authRequired: true });
     return;
   }
 
@@ -160,9 +181,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const health = await getHealth();
     const sessions = activeProject ? listSessions(activeProject.id) : [];
     const files = activeProject ? listProjectFiles(activeProject.id) : [];
+    if (activeProject) scheduleProjectEntryServices(activeProject, "startup");
     const messagePage = createMessagePage([], undefined, defaultMessageLimit);
     const bootstrap: BootstrapResponse = { health, projects, sessions, files, messages: messagePage.messages, messagePage };
     sendJson(response, 200, bootstrap);
+    scheduleRuntimePreload();
     return;
   }
 
@@ -197,18 +220,18 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const body = await readJsonBody(request);
     const cwd = readString(body, "cwd").trim();
     if (!cwd) {
-      sendJson(response, 400, { error: "目录不能为空" });
+      sendJson(response, 400, { error: "Invalid request" });
       return;
     }
     const normalizedCwd = normalizeCwd(cwd);
     try {
       const stats = statSync(normalizedCwd);
       if (!stats.isDirectory()) {
-        sendJson(response, 400, { error: `不是目录：${cwd}` });
+        sendJson(response, 400, { error: "Invalid request" });
         return;
       }
     } catch {
-      sendJson(response, 400, { error: `目录不存在：${cwd}` });
+      sendJson(response, 400, { error: "Invalid request" });
       return;
     }
     sendJson(response, 200, { success: true, cwd: normalizedCwd });
@@ -218,7 +241,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   if (pathname === "/api/projects" && request.method === "POST") {
     const body = await readJsonBody(request);
     const project = addProject(readString(body, "path"), readOptionalString(body, "name"));
-    scheduleChannelServicesReconcile([project], "reload");
+    scheduleProjectPluginServicesReconcile([project], "reload");
     sendJson(response, 200, { project });
     return;
   }
@@ -241,10 +264,10 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     }
     const projectId = readString(body, "projectId");
     const target = findProject(projectId);
-    if (target) await stopChannelServicesForProject(target.path, "project-delete");
+    if (target) await stopProjectPluginServicesForProject(target.path, "project-delete");
     const projects = deleteProject(projectId, mode);
     await destroyAllRpcSessions();
-    scheduleChannelServicesReconcile(projects, "reload");
+    scheduleProjectPluginServicesReconcile(projects, "reload");
     sendJson(response, 200, { projects });
     return;
   }
@@ -257,7 +280,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   if (pathname === "/api/file-preview" && request.method === "GET") {
     const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
     if (!project) {
-      sendJson(response, 404, { error: "项目不存在" });
+      sendJson(response, 404, { error: "Project not found" });
       return;
     }
     sendJson(response, 200, await readFilePreview(project.path, url.searchParams.get("path") ?? ""));
@@ -267,7 +290,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   if (pathname === "/api/file-download" && request.method === "GET") {
     const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
     if (!project) {
-      sendJson(response, 404, { error: "项目不存在" });
+      sendJson(response, 404, { error: "Project not found" });
       return;
     }
     sendFileDownload(response, resolveProjectFilePath(project.path, url.searchParams.get("path") ?? ""));
@@ -278,7 +301,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const body = await readJsonBody(request);
     const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
     if (!project) {
-      sendJson(response, 404, { error: "项目不存在" });
+      sendJson(response, 404, { error: "Project not found" });
       return;
     }
     try {
@@ -295,7 +318,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const body = await readJsonBody(request);
     const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
     if (!project) {
-      sendJson(response, 404, { error: "项目不存在" });
+      sendJson(response, 404, { error: "Project not found" });
       return;
     }
     const relativePath = readString(body, "path");
@@ -308,7 +331,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     }
     if (shouldReload) {
       await destroyAllRpcSessions();
-      await reconcileChannelServices([project], "reload");
+      await reconcileProjectPluginServices([project], "reload");
+      scheduleProjectEntryServices(project, "reload");
     }
     sendJson(response, 200, {
       success: true,
@@ -329,7 +353,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const body = await readJsonBody(request);
     const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
     if (!project) {
-      sendJson(response, 404, { error: "项目不存在" });
+      sendJson(response, 404, { error: "Project not found" });
       return;
     }
     const preview = previewResourceImport({
@@ -348,7 +372,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const body = await readJsonBody(request);
     const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
     if (!project) {
-      sendJson(response, 404, { error: "项目不存在" });
+      sendJson(response, 404, { error: "Project not found" });
       return;
     }
     const importOptions = {
@@ -387,7 +411,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const body = await readJsonBody(request);
     const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
     if (!project) {
-      sendJson(response, 404, { error: "项目不存在" });
+      sendJson(response, 404, { error: "Project not found" });
       return;
     }
     const extensionChanges = readExtensionChanges(body);
@@ -415,7 +439,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     ];
     const mcpToolCache = await refreshProjectMcpToolCaches(project.path, changedExtensionPaths);
     await destroyAllRpcSessions();
-    await reconcileChannelServices(listProjects(), "reload");
+    await reconcileProjectPluginServices(listProjects(), "reload");
+    scheduleProjectEntryServices(project, "reload");
     sendJson(response, 200, { resources: await listResources(project.path), mcpToolCache, reloaded: shouldReload || changedExtensionPaths.length > 0 });
     return;
   }
@@ -423,7 +448,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   if (pathname === "/api/extensions/config-panel" && request.method === "GET") {
     const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
     if (!project) {
-      sendJson(response, 404, { error: "项目不存在" });
+      sendJson(response, 404, { error: "Project not found" });
       return;
     }
     sendExtensionConfigPanel({
@@ -437,7 +462,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const body = await readJsonBody(request);
     const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
     if (!project) {
-      sendJson(response, 404, { error: "项目不存在" });
+      sendJson(response, 404, { error: "Project not found" });
       return;
     }
     const result = await runExtensionConfigPanelRpc({
@@ -454,7 +479,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const body = await readJsonBody(request);
     const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
     if (!project) {
-      sendJson(response, 404, { error: "项目不存在" });
+      sendJson(response, 404, { error: "Project not found" });
       return;
     }
     const mcpToolCache = await forceRefreshProjectMcpToolCaches(project.path);
@@ -463,56 +488,20 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
 
-  if (pathname === "/api/openclaw-store/search" && request.method === "POST") {
+  if (pathname === "/api/plugin-api" && request.method === "POST") {
     const body = await readJsonBody(request);
     const project = findRequestProject(body);
-    sendJson(response, 200, await searchOpenClawStore(
-      project?.path ?? appHomeDir,
-      readString(body, "query"),
-      readOptionalNumber(body, "limit") ?? 20,
-      readOpenClawStoreSearchKind(readOptionalString(body, "kind")),
-      readOptionalString(body, "sourceId")
-    ));
-    return;
-  }
-
-  if (pathname === "/api/openclaw-store/inspect" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    const project = findRequestProject(body);
-    sendJson(response, 200, await inspectOpenClawStoreResource(
-      project?.path ?? appHomeDir,
-      readString(body, "sourceId"),
-      readString(body, "slug"),
-      readOpenClawSecurityRequest(body)
-    ));
-    return;
-  }
-
-  if (pathname === "/api/openclaw-store/install" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    const project = findRequestProject(body);
-    const scope = readOptionalString(body, "scope") === "global" ? "global" : "project";
-    if (scope === "project" && !project) {
-      sendJson(response, 404, { error: "项目不存在" });
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
       return;
     }
-    const install = await installOpenClawStoreResource({
-      projectDir: project?.path ?? appHomeDir,
-      sourceId: readString(body, "sourceId"),
-      slug: readString(body, "slug"),
-      scope,
-      overwrite: readOptionalBoolean(body, "overwrite") === true,
-      securityRequest: readOpenClawSecurityRequest(body),
-      securityScanId: readOptionalString(body, "securityScanId") ?? readOptionalString(body, "scanId"),
-      confirmSecurityWarnings: readOptionalBoolean(body, "confirmSecurityWarnings") === true,
-      aiReviewSummary: readOptionalString(body, "aiReviewSummary"),
-      aiReviewVerdict: readOpenClawAiReviewVerdict(readOptionalString(body, "aiReviewVerdict"))
+    const result = await callPluginServerApi({
+      projectDir: project.path,
+      pluginId: readString(body, "pluginId"),
+      apiId: readString(body, "apiId"),
+      body
     });
-    sendJson(response, 200, {
-      success: true,
-      install,
-      resources: project ? await listResources(project.path) : []
-    });
+    sendJson(response, 200, result);
     return;
   }
 
@@ -540,7 +529,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const body = await readJsonBody(request);
     const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
     if (!project) {
-      sendJson(response, 404, { error: "项目不存在" });
+      sendJson(response, 404, { error: "Project not found" });
       return;
     }
     const directoryRestriction = readOptionalString(body, "directoryRestriction");
@@ -560,107 +549,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
 
-  if (pathname === "/api/tasks-config" && request.method === "GET") {
-    const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
-    if (!project) {
-      sendJson(response, 404, { error: "项目不存在" });
-      return;
-    }
-    sendJson(response, 200, readPiTasksConfig(project.path));
-    return;
-  }
-
-  if (pathname === "/api/tasks-config" && request.method === "PATCH") {
-    const body = await readJsonBody(request);
-    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
-    if (!project) {
-      sendJson(response, 404, { error: "项目不存在" });
-      return;
-    }
-    const nextConfig = writePiTasksConfig(project.path, body);
-    await destroyAllRpcSessions();
-    sendJson(response, 200, nextConfig);
-    return;
-  }
-
-  if (pathname === "/api/tasks/draft" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
-    if (!project) {
-      sendJson(response, 404, { error: "项目不存在" });
-      return;
-    }
-    const { createTaskDraft } = await loadTaskDraft();
-    sendJson(response, 200, {
-      draft: await createTaskDraft(readString(body, "text"))
-    });
-    return;
-  }
-
-  if (pathname === "/api/tasks/todo" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
-    if (!project) {
-      sendJson(response, 404, { error: "项目不存在" });
-      return;
-    }
-    sendJson(response, 200, createPiTodo(project.path, body.text));
-    return;
-  }
-
-  if (pathname === "/api/tasks" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
-    if (!project) {
-      sendJson(response, 404, { error: "项目不存在" });
-      return;
-    }
-    if (body.draft === undefined) {
-      sendJson(response, 400, { error: "请先生成任务草案并确认" });
-      return;
-    }
-    sendJson(response, 200, createPiTask(project.path, body.draft));
-    return;
-  }
-
-  if (pathname === "/api/tasks" && request.method === "PATCH") {
-    const body = await readJsonBody(request);
-    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
-    if (!project) {
-      sendJson(response, 404, { error: "项目不存在" });
-      return;
-    }
-    sendJson(response, 200, updatePiTask(project.path, readString(body, "taskId"), body));
-    return;
-  }
-
-  if (pathname === "/api/tasks" && request.method === "DELETE") {
-    const body = await readJsonBody(request);
-    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
-    if (!project) {
-      sendJson(response, 404, { error: "项目不存在" });
-      return;
-    }
-    sendJson(response, 200, deletePiTask(project.path, readString(body, "taskId")));
-    return;
-  }
-
-  if (pathname === "/api/tasks/run-control" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
-    if (!project) {
-      sendJson(response, 404, { error: "项目不存在" });
-      return;
-    }
-    sendJson(response, 200, controlPiTaskRun(project.path, readString(body, "runId"), readString(body, "action")));
-    return;
-  }
-
   if (pathname === "/api/active-project" && request.method === "POST") {
     const body = await readJsonBody(request);
     const project = findProject(readString(body, "projectId"));
     if (!project) {
-      sendJson(response, 404, { error: "项目不存在" });
+      sendJson(response, 404, { error: "Project not found" });
       return;
     }
     sendJson(response, 200, { project, cwd: project.path });
@@ -669,6 +562,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/sessions" && request.method === "GET") {
     const projectId = url.searchParams.get("projectId") ?? "";
+    const project = findProject(projectId);
+    if (project) scheduleProjectEntryServices(project, "startup");
     sendJson(response, 200, { sessions: listSessions(projectId) });
     return;
   }
@@ -738,12 +633,18 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/upload" && request.method === "POST") {
     const body = await readJsonBody(request);
+    const project = findProject(readOptionalString(body, "projectId") ?? "");
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
     const name = sanitizeUploadName(readString(body, "name"));
     const contentBase64 = readString(body, "contentBase64");
     const mimeType = readOptionalString(body, "mimeType") ?? contentType(name);
-    mkdirSync(uploadsDir, { recursive: true });
+    const uploadDir = join(project.path, "Attachments");
+    mkdirSync(uploadDir, { recursive: true });
     const fileName = `${Date.now()}-${name}`;
-    const filePath = join(uploadsDir, fileName);
+    const filePath = join(uploadDir, fileName);
     writeFileSync(filePath, Buffer.from(contentBase64, "base64"));
     sendJson(response, 200, { name, path: filePath, mimeType, contentBase64 });
     return;
@@ -793,7 +694,7 @@ async function handleAuthLogin(request: IncomingMessage, response: ServerRespons
   if (settings.mode === "token") {
     const token = readOptionalString(body, "token") ?? "";
     if (!verifyAuthToken(settings, token)) {
-      sendJson(response, 401, { error: "Token 不正确" });
+      sendJson(response, 401, { error: "Invalid token" });
       return;
     }
     sendJson(response, 200, { success: true, mode: settings.mode }, {
@@ -902,6 +803,9 @@ type ModelsResponse = {
 };
 
 async function readAvailableModels(): Promise<ModelsResponse> {
+  const configuredModels = readConfiguredModels();
+  if (configuredModels.modelList.length > 0) return configuredModels;
+
   const names = new Map<string, string>();
   const modelList: AvailableModelItem[] = [];
   const thinkingLevels: Record<string, string[]> = {};
@@ -948,6 +852,82 @@ async function readAvailableModels(): Promise<ModelsResponse> {
     thinkingLevels,
     thinkingLevelMaps
   };
+}
+
+function readConfiguredModels(): ModelsResponse {
+  const config = readModelsConfig();
+  const names = new Map<string, string>();
+  const modelList: AvailableModelItem[] = [];
+  const thinkingLevels: Record<string, string[]> = {};
+  const thinkingLevelMaps: Record<string, Record<string, string | null>> = {};
+  let defaultModel = readConfiguredDefaultModel();
+
+  for (const provider of config.providers) {
+    for (const model of provider.models) {
+      const api = model.api || provider.api;
+      if (!api) continue;
+      const key = `${provider.name}:${model.id}`;
+      const name = model.name || model.id;
+      names.set(key, name);
+      modelList.push({
+        id: model.id,
+        name,
+        provider: provider.name,
+        input: model.input
+      });
+      thinkingLevelMaps[key] = normalizeConfiguredThinkingLevelMap(model.reasoning, model.thinkingLevelMap);
+      thinkingLevels[key] = Object.entries(thinkingLevelMaps[key])
+        .filter(([, value]) => value !== null)
+        .map(([level]) => level);
+    }
+  }
+
+  if (defaultModel && !modelList.some((model) => model.provider === defaultModel?.provider && model.id === defaultModel?.modelId)) {
+    defaultModel = null;
+  }
+  if (!defaultModel && modelList.length > 0) {
+    defaultModel = { provider: modelList[0].provider, modelId: modelList[0].id };
+  }
+
+  return {
+    models: Object.fromEntries(names),
+    modelList,
+    defaultModel,
+    thinkingLevels,
+    thinkingLevelMaps
+  };
+}
+
+function normalizeConfiguredThinkingLevelMap(reasoning: boolean, configured: Partial<Record<"off" | "minimal" | "low" | "medium" | "high" | "xhigh", string | null>>): Record<string, string | null> {
+  if (!reasoning) return { off: "off" };
+  const defaults: Record<string, string | null> = {
+    off: "off",
+    minimal: "minimal",
+    low: "low",
+    medium: "medium",
+    high: "high",
+    xhigh: "xhigh"
+  };
+  return {
+    ...defaults,
+    ...configured
+  };
+}
+
+function readConfiguredDefaultModel(): ModelsResponse["defaultModel"] {
+  const settings = readJsonFile(globalSettingsFile);
+  const provider = isRecord(settings) && typeof settings.defaultProvider === "string" ? settings.defaultProvider : "";
+  const modelId = isRecord(settings) && typeof settings.defaultModel === "string" ? settings.defaultModel : "";
+  return provider && modelId ? { provider, modelId } : null;
+}
+
+function readJsonFile(filePath: string): unknown {
+  if (!existsSync(filePath)) return null;
+  try {
+    return JSON.parse(readFileSync(filePath, "utf8")) as unknown;
+  } catch {
+    return null;
+  }
 }
 
 async function handleNewAgentSession(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -1168,8 +1148,8 @@ function normalizeSessionPathMessages(entries: SessionEntry[], leafId: string | 
 
 function normalizeCompactionEntry(entry: SessionEntry): UiMessage {
   const record = entry as unknown as Record<string, unknown>;
-  const action = record.fromHook === true ? "自动总结" : "总结";
-  const text = `已在这里${action}上下文${formatCompactionTokens(record.tokensBefore)}。`;
+  const action = record.fromHook === true ? "auto summary" : "summary";
+  const text = `Context ${action}${formatCompactionTokens(record.tokensBefore)}.`;
   const timestamp = readTimestamp(record.timestamp);
   return {
     id: `compaction-${entry.id}`,
@@ -1211,7 +1191,7 @@ function readContextMessageEntryId(value: unknown): string | undefined {
 
 function normalizeContextMessage(value: unknown, fallbackId: string): UiMessage | null {
   if (isCompactionSummary(value)) {
-    const text = `已在这里总结上下文${formatCompactionTokens(value.tokensBefore)}。`;
+    const text = `Context summarized here${formatCompactionTokens(value.tokensBefore)}.`;
     return {
       id: fallbackId.startsWith("compaction-") ? fallbackId : `compaction-${fallbackId}`,
       entryId: fallbackId,
@@ -1318,9 +1298,13 @@ async function handleSessionExport(response: ServerResponse, sessionId: string):
 
 async function handleAgentSessionRequest(request: IncomingMessage, response: ServerResponse, sessionId: string): Promise<void> {
   try {
-    const { getRpcSession, startRpcSession } = await loadRpcManager();
-    const { SessionManager } = await loadPiCodingAgent();
     if (request.method === "GET") {
+      const managerPromise = loadedRpcManager();
+      if (!managerPromise) {
+        sendJson(response, 200, { running: false });
+        return;
+      }
+      const { getRpcSession } = await managerPromise;
       const session = getRpcSession(sessionId);
       if (!session?.isAlive()) {
         sendJson(response, 200, { running: false });
@@ -1330,19 +1314,25 @@ async function handleAgentSessionRequest(request: IncomingMessage, response: Ser
       return;
     }
 
+    const { getRpcSession, startRpcSession } = await loadRpcManager();
     const body = await readJsonBody(request);
-    const existing = getRpcSession(sessionId);
-    if (existing?.isAlive()) {
-      sendJson(response, 200, { success: true, data: await existing.send(body) ?? null });
-      return;
-    }
-
     const filePath = await resolveSessionPath(sessionId);
     if (!filePath) {
       sendJson(response, 404, { error: "Session not found" });
       return;
     }
 
+    const existing = getRpcSession(sessionId);
+    if (existing?.isAlive()) {
+      if (existing.isStaleWithSessionFile(filePath)) {
+        await existing.destroy();
+      } else {
+        sendJson(response, 200, { success: true, data: await existing.send(body) ?? null });
+        return;
+      }
+    }
+
+    const { SessionManager } = await loadPiCodingAgent();
     const cwd = SessionManager.open(filePath, sessionDir).getHeader()?.cwd ?? process.cwd();
     const { session } = await startRpcSession(sessionId, filePath, cwd);
     sendJson(response, 200, { success: true, data: await session.send(body) ?? null });
@@ -1352,25 +1342,15 @@ async function handleAgentSessionRequest(request: IncomingMessage, response: Ser
 }
 
 async function handleAgentSessionEvents(sessionId: string, request: IncomingMessage, response: ServerResponse): Promise<void> {
-  const { getRpcSession, startRpcSession } = await loadRpcManager();
-  const { SessionManager } = await loadPiCodingAgent();
-  let session = getRpcSession(sessionId);
-  if (!session?.isAlive()) {
-    const filePath = await resolveSessionPath(sessionId);
-    if (!filePath) {
-      sendText(response, 404, "Session not found");
-      return;
-    }
-    const cwd = SessionManager.open(filePath, sessionDir).getHeader()?.cwd ?? process.cwd();
-    try {
-      ({ session } = await startRpcSession(sessionId, filePath, cwd));
-    } catch (error) {
-      sendText(response, 500, `Failed to start agent: ${error instanceof Error ? error.message : String(error)}`);
-      return;
-    }
+  const filePath = await resolveSessionPath(sessionId);
+  if (!filePath) {
+    sendText(response, 404, "Session not found");
+    return;
   }
 
   const origin = request.headers.origin;
+  response.socket?.setNoDelay(true);
+  response.socket?.setKeepAlive(true);
   response.writeHead(200, {
     "Content-Type": "text/event-stream; charset=utf-8",
     "Cache-Control": "no-cache, no-transform",
@@ -1379,10 +1359,16 @@ async function handleAgentSessionEvents(sessionId: string, request: IncomingMess
     Vary: "Origin",
     "X-Accel-Buffering": "no"
   });
+  response.flushHeaders();
   response.write(`data: ${JSON.stringify({ type: "connected", sessionId })}\n\n`);
 
-  const unsubscribe = session.onEvent((event) => {
-    response.write(`data: ${JSON.stringify(event)}\n\n`);
+  const unsubscribeRuntime = onSessionRuntimeEvent((event) => {
+    if (event.sessionId !== sessionId) return;
+    response.write(`data: ${JSON.stringify(event.event)}\n\n`);
+  });
+  const unsubscribeFile = onSessionFileChanged((event) => {
+    if (event.sessionId !== sessionId) return;
+    response.write(`data: ${JSON.stringify({ type: "session_file_changed", ...event })}\n\n`);
   });
   const heartbeat = setInterval(() => {
     response.write(":\n\n");
@@ -1392,7 +1378,8 @@ async function handleAgentSessionEvents(sessionId: string, request: IncomingMess
     if (closed) return;
     closed = true;
     clearInterval(heartbeat);
-    unsubscribe();
+    unsubscribeRuntime();
+    unsubscribeFile();
     response.end();
   };
   request.on("close", cleanup);
@@ -1464,9 +1451,10 @@ function createDefaultCwd(): string {
 }
 
 function normalizeCwd(cwd: string): string {
-  if (cwd === "~") return appHomeDir;
-  if (cwd.startsWith("~/") || cwd.startsWith("~\\")) return resolve(appHomeDir, cwd.slice(2));
-  return isAbsolute(cwd) ? resolve(cwd) : resolve(cwd);
+  const normalizedInput = normalizePathInput(cwd);
+  if (normalizedInput === "~") return appHomeDir;
+  if (normalizedInput.startsWith("~/") || normalizedInput.startsWith("~\\")) return resolve(appHomeDir, normalizedInput.slice(2));
+  return isAbsolute(normalizedInput) ? resolve(normalizedInput) : resolve(normalizedInput);
 }
 
 function readSafeSessionPath(body: Record<string, unknown>): string | null {
@@ -1482,10 +1470,10 @@ async function deleteSessionFile(sessionId: string, filePath: string): Promise<s
   const resolvedSession = resolve(filePath);
   const resolvedSessionDir = resolve(sessionDir);
   if (!isSameOrInsideDirectory(resolvedSessionDir, resolvedSession)) {
-    throw new Error("只能删除 PiAgent 会话目录内的会话文件");
+    throw new Error("Invalid request");
   }
   if (!existsSync(resolvedSession)) {
-    throw new Error("会话文件不存在");
+    throw new Error("Invalid request");
   }
 
   const parentSessionPath = readParentSessionPath(resolvedSession);
@@ -1643,7 +1631,9 @@ function withExtensionEnableState(resource: UiResourceItem, projectDir: string, 
     manifest,
     config: readPluginConfigState(projectDir, pluginId, manifest),
     globalEnabled: state.globalEnabled,
-    projectEnabled: state.projectEnabled
+    projectEnabled: state.projectEnabled,
+    globalConfigured: state.globalConfigured,
+    projectConfigured: state.projectConfigured
   };
 }
 
@@ -1699,13 +1689,13 @@ function skillScopeOrder(skill: UiSkillItem): number {
 function updateSkillModelInvocation(filePath: string, disableModelInvocation: boolean): void {
   const resolvedPath = resolve(filePath);
   if (!existsSync(resolvedPath)) {
-    throw new Error("Skill 文件不存在");
+    throw new Error("Invalid request");
   }
   if (extname(resolvedPath).toLowerCase() !== ".md") {
-    throw new Error("只能修改 Skill markdown 文件");
+    throw new Error("Invalid request");
   }
   if (!isManagedSkillPath(resolvedPath)) {
-    throw new Error("只能修改 PiAgentUI userdata 或已登记项目目录内的 Skill");
+    throw new Error("Invalid request");
   }
 
   const content = readFileSync(resolvedPath, "utf8");
@@ -1768,7 +1758,6 @@ function updateExtensionEnabled(options: {
   const baseDir = options.targetScope === "project" ? join(options.projectDir, ".pi") : agentDir;
   const settingsPath = join(baseDir, "settings.json");
   const settings = readSettingsRecord(settingsPath);
-  removeManagedExtensionEntries(settings, baseDir, options.projectDir);
   setPluginEnabled(settings, extensionPluginName(options.path), options.enabled);
 
   mkdirSync(baseDir, { recursive: true });
@@ -1797,7 +1786,7 @@ function updateExtensionConfig(options: {
 function assertExtensionScopeWritable(path: string, projectDir: string, targetScope: "global" | "project"): void {
   if (targetScope !== "global") return;
   if (isSameOrInsideDirectory(join(projectDir, ".pi", "extensions"), path)) {
-    throw new Error("项目插件不能写入全局启用或全局配置");
+    throw new Error("Invalid request");
   }
 }
 
@@ -1812,7 +1801,7 @@ function sendExtensionConfigPanel(options: {
   if (!panel) throw new Error("插件没有声明配置面板");
   const entryPath = resolve(rootPath, panel.entry);
   if (!isUnderDirectory(entryPath, rootPath) || !existsSync(entryPath)) {
-    throw new Error(`插件配置面板入口无效：${panel.entry}`);
+    throw new Error("Invalid request");
   }
 
   sendHtml(response, 200, readFileSync(entryPath, "utf8"));
@@ -1831,7 +1820,7 @@ async function runExtensionConfigPanelRpc(options: {
   if (!panel?.rpcEntry) throw new Error("插件配置面板没有声明 RPC 入口");
   const entryPath = resolve(rootPath, panel.rpcEntry);
   if (!isUnderDirectory(entryPath, rootPath) || !existsSync(entryPath)) {
-    throw new Error(`插件配置面板 RPC 入口无效：${panel.rpcEntry}`);
+    throw new Error("Invalid request");
   }
 
   const dataDir = join(options.projectDir, ".pi", "data", manifest.id || extensionPluginName(resource.path));
@@ -1851,7 +1840,7 @@ function findDeclaredExtension(projectDir: string, extensionPath: string): { pat
   const normalized = pathKey(extensionPath);
   const match = discoverPluginResources({ cwd: projectDir, agentDir, includeDisabled: true })
     .find((resource) => pathKey(resource.path) === normalized);
-  if (!match) throw new Error("插件不在 PiAgentUI 管理目录内");
+  if (!match) throw new Error("Plugin is not in a managed directory");
   return match;
 }
 
@@ -1948,7 +1937,7 @@ function readExtensionChanges(body: Record<string, unknown>): ExtensionChange[] 
       targetScope: readExtensionTargetScope(body)
     }];
   }
-  if (!Array.isArray(changes)) throw new Error("changes 必须是数组");
+  if (!Array.isArray(changes)) throw new Error("changes must be an array");
   return changes.map((change) => {
     if (!isRecord(change)) throw new Error("changes 每一项必须是对象");
     return {
@@ -1962,7 +1951,7 @@ function readExtensionChanges(body: Record<string, unknown>): ExtensionChange[] 
 function readExtensionConfigPatches(body: Record<string, unknown>): ExtensionConfigPatch[] {
   const patches = body.configPatches;
   if (patches === undefined) return [];
-  if (!Array.isArray(patches)) throw new Error("configPatches 必须是数组");
+  if (!Array.isArray(patches)) throw new Error("configPatches must be an array");
   return patches.map((patch) => {
     if (!isRecord(patch)) throw new Error("configPatches 每一项必须是对象");
     return {
@@ -1975,7 +1964,7 @@ function readExtensionConfigPatches(body: Record<string, unknown>): ExtensionCon
 
 function readJsonObjectValue(body: Record<string, unknown>, key: string): Record<string, JsonValue> {
   const value = body[key];
-  if (!isRecord(value)) throw new Error(`${key} 必须是对象`);
+  if (!isRecord(value)) throw new Error(`${key} must be an object`);
   const result: Record<string, JsonValue> = {};
   for (const [entryKey, entryValue] of Object.entries(value)) {
     const jsonValue = toJsonValue(entryValue);
@@ -2017,32 +2006,6 @@ function readSettingsRecord(filePath: string): Record<string, unknown> {
     return {};
   }
   return {};
-}
-
-function removeManagedExtensionEntries(settings: Record<string, unknown>, baseDir: string, projectDir: string): void {
-  const value = settings.extensions;
-  if (!Array.isArray(value)) return;
-  const nextExtensions = value.filter((entry) => {
-    if (typeof entry !== "string" || entry.trim().length === 0) return false;
-    return !isManagedExtensionSettingsEntry(entry, baseDir, projectDir);
-  });
-  if (nextExtensions.length > 0) {
-    settings.extensions = nextExtensions;
-  } else {
-    delete settings.extensions;
-  }
-}
-
-function isManagedExtensionSettingsEntry(entry: string, baseDir: string, projectDir: string): boolean {
-  const normalizedEntry = entry.replace(/^[+-]/, "");
-  const resolvedEntry = isAbsolute(normalizedEntry) || /^[A-Za-z]:[\\/]/.test(normalizedEntry) || normalizedEntry.startsWith("\\\\")
-    ? normalizedEntry
-    : resolve(baseDir, normalizedEntry);
-  return [
-    resourceExtensionsDir,
-    join(agentDir, "extensions"),
-    join(projectDir, ".pi", "extensions")
-  ].some((dir) => isUnderDirectory(resolvedEntry, dir));
 }
 
 type SkillSearchResult = {
@@ -2094,7 +2057,7 @@ async function installSkill(pkg: string, scope: "global" | "project", projectDir
   if (scope === "global") args.push("-g");
   const output = await runProcess(npmCmd, args, scope === "project" && projectDir ? projectDir : projectRoot);
   if (!/Installation complete|Installed \d+ skill/i.test(output)) {
-    throw new Error(output.slice(-500) || "Skill 安装失败");
+    throw new Error("Invalid request");
   }
 }
 
@@ -2141,980 +2104,6 @@ function parseSkillInstalls(installs: string): number {
 
 type ResourceEnabled = boolean | ((path: string) => boolean);
 
-type OpenClawStoreSource = {
-  id: string;
-  baseUrl: string;
-};
-
-type OpenClawStoreResourceKind = "skill" | "plugin" | "bundle";
-type OpenClawStoreSearchKind = "skill" | "plugin" | "all";
-type OpenClawSecurityVerdict = "pass" | "warn" | "block";
-type OpenClawSecuritySource = "default" | "agent_override";
-type OpenClawSecurityFindingSeverity = "info" | "warn" | "block";
-
-type OpenClawStoreSearchResponse = {
-  results: OpenClawStoreSearchResult[];
-  errors: OpenClawStoreError[];
-};
-
-type OpenClawStoreError = {
-  sourceId: string;
-  message: string;
-};
-
-type OpenClawStoreSearchResult = {
-  sourceId: string;
-  sourceUrl: string;
-  slug: string;
-  kind: OpenClawStoreResourceKind;
-  name: string;
-  description: string;
-  version: string;
-  downloads: number;
-  updatedAt: string;
-  compatibility: "compatible" | "migrate" | "partial" | "unsupported";
-  warnings: string[];
-};
-
-type OpenClawStoreResourceDetail = OpenClawStoreSearchResult & {
-  files: string[];
-  skillMd: string;
-  security?: OpenClawPackageSecurityInspection;
-};
-
-type OpenClawStoreInstallOptions = {
-  projectDir: string;
-  sourceId: string;
-  slug: string;
-  scope: "global" | "project";
-  overwrite: boolean;
-  securityRequest: OpenClawSecurityRequest;
-  securityScanId?: string;
-  confirmSecurityWarnings: boolean;
-  aiReviewSummary?: string;
-  aiReviewVerdict?: OpenClawSecurityVerdict;
-};
-
-type OpenClawStoreInstallResult = {
-  kind: "skill" | "plugin";
-  name: string;
-  scope: "global" | "project";
-  path: string;
-  installedFiles: string[];
-  warnings: string[];
-};
-
-type OpenClawStorePackageFile = {
-  path: string;
-  content: Buffer;
-};
-
-type OpenClawPackagePluginManifest = {
-  path: string;
-  format: "plugin" | "openclaw";
-  raw: Record<string, unknown>;
-};
-
-type OpenClawSecurityRequest = {
-  scan?: boolean;
-  aiAnalysis?: boolean;
-};
-
-type OpenClawSecurityPolicy = {
-  scanEnabled: boolean;
-  scanSource: OpenClawSecuritySource;
-  aiAnalysisEnabled: boolean;
-  aiAnalysisSource: OpenClawSecuritySource;
-};
-
-type OpenClawSecurityFinding = {
-  severity: OpenClawSecurityFindingSeverity;
-  code: string;
-  message: string;
-  file?: string;
-};
-
-type OpenClawSecurityReport = {
-  verdict: OpenClawSecurityVerdict;
-  findings: OpenClawSecurityFinding[];
-  packageHash: string;
-  scannedAt: string;
-};
-
-type OpenClawPackageSecurityInspection = {
-  scanId?: string;
-  packageHash?: string;
-  scan: {
-    enabled: boolean;
-    source: OpenClawSecuritySource;
-    verdict: OpenClawSecurityVerdict;
-    findings: OpenClawSecurityFinding[];
-  };
-  aiAnalysis: {
-    enabled: boolean;
-    source: OpenClawSecuritySource;
-    required: boolean;
-    status: "not_requested" | "pending";
-  };
-};
-
-type OpenClawSecurityInstallResult = {
-  report?: OpenClawSecurityReport;
-  policy: OpenClawSecurityPolicy;
-  aiReview?: {
-    verdict: OpenClawSecurityVerdict;
-    summary: string;
-  };
-};
-
-type OpenClawSecurityScanRecord = {
-  scanId: string;
-  sourceId: string;
-  slug: string;
-  packageHash: string;
-  report: OpenClawSecurityReport;
-  policy: OpenClawSecurityPolicy;
-  expiresAt: number;
-};
-
-const builtInOpenClawStoreSources: OpenClawStoreSource[] = [
-  { id: "clawhub-cn", baseUrl: "https://cn.clawhub-mirror.com" },
-  { id: "clawhub", baseUrl: "https://clawhub.ai" }
-];
-const openClawSecurityScanTtlMs = 10 * 60 * 1000;
-const openClawSecurityScanCache = new Map<string, OpenClawSecurityScanRecord>();
-
-async function searchOpenClawStore(
-  projectDir: string,
-  query: string,
-  limit: number,
-  kind: OpenClawStoreSearchKind,
-  sourceId?: string
-): Promise<OpenClawStoreSearchResponse> {
-  const trimmed = query.trim();
-  if (!trimmed) return { results: [], errors: [] };
-  const safeLimit = Math.min(50, Math.max(1, Math.floor(limit)));
-  const sources = sourceId ? [findOpenClawStoreSource(projectDir, sourceId)] : readOpenClawStoreSources(projectDir);
-  const settled = await Promise.allSettled(sources.map((source) => searchOpenClawStoreSource(source, trimmed, safeLimit, kind)));
-  const results: OpenClawStoreSearchResult[] = [];
-  const errors: OpenClawStoreError[] = [];
-  for (let index = 0; index < settled.length; index += 1) {
-    const result = settled[index];
-    const source = sources[index];
-    if (!source) continue;
-    if (result.status === "fulfilled") {
-      results.push(...result.value);
-      continue;
-    }
-    errors.push({
-      sourceId: source.id,
-      message: result.reason instanceof Error ? result.reason.message : String(result.reason)
-    });
-  }
-  return {
-    results: dedupeOpenClawStoreResults(results).slice(0, safeLimit),
-    errors
-  };
-}
-
-async function inspectOpenClawStoreResource(
-  projectDir: string,
-  sourceId: string,
-  slug: string,
-  securityRequest: OpenClawSecurityRequest
-): Promise<OpenClawStoreResourceDetail> {
-  const source = findOpenClawStoreSource(projectDir, sourceId);
-  const detail = await fetchOpenClawStoreDetail(source, slug);
-  const security = await inspectOpenClawPackageSecurity(projectDir, detail, securityRequest);
-  return {
-    ...detail,
-    security
-  };
-}
-
-async function installOpenClawStoreResource(options: OpenClawStoreInstallOptions): Promise<OpenClawStoreInstallResult> {
-  const source = findOpenClawStoreSource(options.projectDir, options.sourceId);
-  const detail = await fetchOpenClawStoreDetail(source, options.slug);
-  const packageFiles = await downloadOpenClawStorePackage(detail);
-  const security = verifyOpenClawPackageSecurityForInstall(options, packageFiles);
-  const pluginManifest = findOpenClawPackagePluginManifest(packageFiles);
-  return pluginManifest
-    ? installOpenClawStorePluginPackage(options, detail, packageFiles, pluginManifest, security)
-    : installOpenClawStoreSkillPackage(options, detail, packageFiles, security);
-}
-
-function installOpenClawStoreSkillPackage(
-  options: OpenClawStoreInstallOptions,
-  detail: OpenClawStoreResourceDetail,
-  packageFiles: OpenClawStorePackageFile[],
-  security: OpenClawSecurityInstallResult
-): OpenClawStoreInstallResult {
-  if (!packageFiles.some((file) => file.path.toLowerCase() === "skill.md")) {
-    throw new Error("商店安装包没有 SKILL.md，无法安装");
-  }
-  const skillId = safeStoreResourceName(detail.slug);
-  const targetRoot = options.scope === "global" ? join(agentDir, "skills") : join(options.projectDir, ".pi", "skills");
-  const targetDir = join(targetRoot, skillId);
-  if (existsSync(targetDir) && !options.overwrite) {
-    throw new Error("目标 Skill 已存在，确认覆盖后再安装");
-  }
-  rmSync(targetDir, { recursive: true, force: true });
-  mkdirSync(targetDir, { recursive: true });
-  for (const file of packageFiles) {
-    const targetPath = resolve(targetDir, file.path);
-    assertPathInsideDirectory(targetDir, targetPath);
-    mkdirSync(dirname(targetPath), { recursive: true });
-    writeFileSync(targetPath, file.content);
-  }
-  writeFileSync(join(targetDir, "_piagentui_meta.json"), `${JSON.stringify({
-    source: "openclaw-store",
-    sourceId: detail.sourceId,
-    sourceUrl: detail.sourceUrl,
-    slug: detail.slug,
-    name: detail.name,
-    version: detail.version,
-    installedAt: new Date().toISOString(),
-    installedFiles: packageFiles.map((file) => file.path),
-    security: openClawSecurityMetadata(security)
-  }, null, 2)}\n`, "utf8");
-  return {
-    kind: "skill",
-    name: detail.name,
-    scope: options.scope,
-    path: targetDir,
-    installedFiles: packageFiles.map((file) => file.path),
-    warnings: detail.warnings
-  };
-}
-
-function installOpenClawStorePluginPackage(
-  options: OpenClawStoreInstallOptions,
-  detail: OpenClawStoreResourceDetail,
-  packageFiles: OpenClawStorePackageFile[],
-  manifest: OpenClawPackagePluginManifest,
-  security: OpenClawSecurityInstallResult
-): OpenClawStoreInstallResult {
-  const pluginId = safeStoreResourceName(readStringValue(manifest.raw.id) ?? detail.slug);
-  const targetRoot = options.scope === "global" ? join(agentDir, "extensions") : join(options.projectDir, ".pi", "extensions");
-  const targetDir = join(targetRoot, pluginId);
-  if (existsSync(targetDir) && !options.overwrite) {
-    throw new Error("目标插件已存在，确认覆盖后再安装");
-  }
-  rmSync(targetDir, { recursive: true, force: true });
-  mkdirSync(targetDir, { recursive: true });
-  for (const file of packageFiles) {
-    const targetPath = resolve(targetDir, file.path);
-    assertPathInsideDirectory(targetDir, targetPath);
-    mkdirSync(dirname(targetPath), { recursive: true });
-    writeFileSync(targetPath, file.content);
-  }
-  if (manifest.format === "openclaw") {
-    writeFileSync(join(targetDir, "plugin.json"), `${JSON.stringify(migrateOpenClawPluginManifest(manifest.raw, pluginId), null, 2)}\n`, "utf8");
-  }
-  rmSync(join(targetDir, manifest.path), { force: true });
-  writeFileSync(join(targetDir, "_piagentui_meta.json"), `${JSON.stringify({
-    source: "openclaw-store",
-    packageKind: "plugin",
-    sourceId: detail.sourceId,
-    sourceUrl: detail.sourceUrl,
-    slug: detail.slug,
-    name: detail.name,
-    version: detail.version,
-    installedAt: new Date().toISOString(),
-    installedFiles: packageFiles.map((file) => file.path),
-    manifestFormat: manifest.format,
-    security: openClawSecurityMetadata(security)
-  }, null, 2)}\n`, "utf8");
-  return {
-    kind: "plugin",
-    name: readStringValue(manifest.raw.name) ?? detail.name,
-    scope: options.scope,
-    path: targetDir,
-    installedFiles: packageFiles.map((file) => file.path),
-    warnings: [...detail.warnings, ...openClawPluginWarnings(manifest.raw)]
-  };
-}
-
-async function downloadOpenClawStorePackage(detail: OpenClawStoreResourceDetail): Promise<OpenClawStorePackageFile[]> {
-  const response = await fetch(`${detail.sourceUrl}/api/v1/download?slug=${encodeURIComponent(detail.slug)}`, {
-    headers: { "Accept": "application/zip, application/octet-stream" }
-  });
-  if (!response.ok) {
-    throw new Error(`下载安装包失败：HTTP ${response.status}`);
-  }
-  const zip = await JSZip.loadAsync(Buffer.from(await response.arrayBuffer()));
-  const files: OpenClawStorePackageFile[] = [];
-  for (const entry of Object.values(zip.files)) {
-    if (entry.dir) continue;
-    const filePath = normalizeOpenClawPackagePath(entry.name);
-    files.push({
-      path: filePath,
-      content: Buffer.from(await entry.async("uint8array"))
-    });
-  }
-  return stripOpenClawPackageRoot(files).sort((left, right) => left.path.localeCompare(right.path));
-}
-
-async function searchOpenClawStoreSource(
-  source: OpenClawStoreSource,
-  query: string,
-  limit: number,
-  kind: OpenClawStoreSearchKind
-): Promise<OpenClawStoreSearchResult[]> {
-  assertOpenClawApiSource(source);
-  const searchKinds: Array<Exclude<OpenClawStoreSearchKind, "all">> = kind === "all" ? ["skill", "plugin"] : [kind];
-  const settled = await Promise.allSettled(searchKinds.map((searchKind) => fetchOpenClawStoreSearchKind(source, query, limit, searchKind)));
-  const results: OpenClawStoreSearchResult[] = [];
-  const errors: string[] = [];
-  for (const result of settled) {
-    if (result.status === "fulfilled") {
-      results.push(...result.value);
-    } else {
-      errors.push(result.reason instanceof Error ? result.reason.message : String(result.reason));
-    }
-  }
-  if (results.length === 0 && errors.length > 0) {
-    throw new Error(errors.join("；"));
-  }
-  return dedupeOpenClawStoreResults(results);
-}
-
-async function fetchOpenClawStoreSearchKind(
-  source: OpenClawStoreSource,
-  query: string,
-  limit: number,
-  kind: Exclude<OpenClawStoreSearchKind, "all">
-): Promise<OpenClawStoreSearchResult[]> {
-  const data = await fetchJsonRecord(`${source.baseUrl}/api/v1/search?q=${encodeURIComponent(query)}&limit=${limit}&type=${kind}`);
-  const rawResults = Array.isArray(data.results) ? data.results : [];
-  return rawResults
-    .map((item) => toOpenClawSearchResult(source, item, kind))
-    .filter((item): item is OpenClawStoreSearchResult => item !== null);
-}
-
-async function fetchOpenClawStoreDetail(source: OpenClawStoreSource, slug: string): Promise<OpenClawStoreResourceDetail> {
-  assertOpenClawApiSource(source);
-  const safeSlug = safeStoreResourceName(slug);
-  const data = await fetchJsonRecord(`${source.baseUrl}/api/v1/skills/${encodeURIComponent(safeSlug)}`);
-  const skill = readRecord(data.skill);
-  const metaContent = readRecord(data.metaContent);
-  const skillMd = readStringValue(metaContent.skillMd) ?? readStringValue(skill.description) ?? "";
-  const files = readStringList(metaContent.Files);
-  const summary = readStringValue(skill.summary) ?? readStringValue(metaContent.summary) ?? "";
-  const downloads = readNumberValue(readRecord(skill.stats).downloads) ?? readNumberValue(skill.downloads) ?? 0;
-  const updatedAt = readUpdatedAt(skill.updatedAt ?? metaContent.publishedAt);
-  const packageKind = inferOpenClawPackageKind(files, skillMd);
-  const warnings = packageKind === "skill" ? openClawSkillWarnings(skillMd) : ["安装时会下载包并迁移插件 manifest"];
-  return {
-    sourceId: source.id,
-    sourceUrl: source.baseUrl,
-    slug: readStringValue(skill.slug) ?? safeSlug,
-    kind: packageKind,
-    name: readStringValue(skill.displayName) ?? readStringValue(metaContent.displayName) ?? safeSlug,
-    description: summary,
-    version: readStringValue(readRecord(data.latestVersion).version) ?? readStringValue(readRecord(metaContent.latest).version) ?? "",
-    downloads,
-    updatedAt,
-    compatibility: warnings.length > 0 ? "partial" : "compatible",
-    warnings,
-    files,
-    skillMd
-  };
-}
-
-function readOpenClawStoreSources(projectDir: string): OpenClawStoreSource[] {
-  const manifest = readPluginManifest(join(resourceExtensionsDir, "pi-plugin-manager"));
-  const config = readPluginConfigState(projectDir, "pi-plugin-manager", manifest);
-  const enabledSourceIds = readEnabledOpenClawStoreSourceIds(config.effective.enabledSources);
-  const builtInSources = builtInOpenClawStoreSources.filter((source) => enabledSourceIds.has(source.id));
-  const customSourcesText = typeof config.effective.customSources === "string" ? config.effective.customSources : "";
-  const customSources = customSourcesText.split(/\r?\n/)
-    .map((item) => typeof item === "string" ? parseOpenClawStoreSource(item) : null)
-    .filter((item): item is OpenClawStoreSource => item !== null);
-  return dedupeOpenClawStoreSources([...builtInSources, ...customSources]);
-}
-
-function readEnabledOpenClawStoreSourceIds(value: unknown): Set<string> {
-  const builtInIds = new Set(builtInOpenClawStoreSources.map((source) => source.id));
-  if (!Array.isArray(value)) return builtInIds;
-  const selected = value.filter((item): item is string => typeof item === "string" && builtInIds.has(item));
-  if (selected.length === 0 && value.length > 0) return builtInIds;
-  return new Set(selected);
-}
-
-function dedupeOpenClawStoreSources(sources: OpenClawStoreSource[]): OpenClawStoreSource[] {
-  const result: OpenClawStoreSource[] = [];
-  const seen = new Set<string>();
-  for (const source of sources) {
-    if (seen.has(source.id)) continue;
-    seen.add(source.id);
-    result.push(source);
-  }
-  return result;
-}
-
-function findOpenClawStoreSource(projectDir: string, sourceId: string): OpenClawStoreSource {
-  const source = readOpenClawStoreSources(projectDir).find((item) => item.id === sourceId);
-  if (!source) throw new Error(`未知 OpenClaw 商店源：${sourceId}`);
-  return source;
-}
-
-function parseOpenClawStoreSource(value: string): OpenClawStoreSource | null {
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  const separatorIndex = trimmed.indexOf(":");
-  const id = separatorIndex > 0 ? trimmed.slice(0, separatorIndex).trim() : storeSourceIdFromUrl(trimmed);
-  const url = separatorIndex > 0 ? trimmed.slice(separatorIndex + 1).trim() : trimmed;
-  const baseUrl = normalizeOpenClawStoreUrl(url);
-  if (!id || !baseUrl) return null;
-  return { id: safeStoreResourceName(id), baseUrl };
-}
-
-function normalizeOpenClawStoreUrl(value: string): string {
-  try {
-    const url = new URL(value);
-    return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, "")}`;
-  } catch {
-    return "";
-  }
-}
-
-function storeSourceIdFromUrl(value: string): string {
-  try {
-    return safeStoreResourceName(new URL(value).hostname.replace(/^www\./, ""));
-  } catch {
-    return "";
-  }
-}
-
-function assertOpenClawApiSource(source: OpenClawStoreSource): void {
-  const host = new URL(source.baseUrl).hostname.toLowerCase();
-  if (host.includes("skillhub.cloud.tencent.com")) {
-    throw new Error("SkillHub 页面源暂未接入搜索 API");
-  }
-}
-
-async function fetchJsonRecord(url: string): Promise<Record<string, unknown>> {
-  const response = await fetch(url, { headers: { "Accept": "application/json" } });
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
-  }
-  const data = await response.json() as unknown;
-  if (!isRecord(data)) {
-    throw new Error("商店返回不是 JSON 对象");
-  }
-  const responseMetadata = readRecord(data.ResponseMetadata);
-  const responseError = readRecord(responseMetadata.Error);
-  const errorMessage = readStringValue(responseError.Message);
-  if (errorMessage) {
-    throw new Error(errorMessage);
-  }
-  return data;
-}
-
-function toOpenClawSearchResult(
-  source: OpenClawStoreSource,
-  value: unknown,
-  requestedKind: Exclude<OpenClawStoreSearchKind, "all">
-): OpenClawStoreSearchResult | null {
-  const item = readRecord(value);
-  const slug = readStringValue(item.slug);
-  if (!slug) return null;
-  const metaContent = readRecord(item.metaContent);
-  const files = readStringList(metaContent.Files);
-  const skillMd = readStringValue(metaContent.skillMd) ?? "";
-  const packageKind = inferOpenClawSearchResultKind(requestedKind, files, skillMd);
-  const warnings = packageKind === "skill"
-    ? openClawSkillWarnings(skillMd)
-    : ["安装时会下载包并检查 plugin.json/openclaw.plugin.json"];
-  return {
-    sourceId: source.id,
-    sourceUrl: source.baseUrl,
-    slug,
-    kind: packageKind,
-    name: readStringValue(item.displayName) ?? readStringValue(metaContent.displayName) ?? slug,
-    description: readStringValue(item.summary) ?? readStringValue(metaContent.summary) ?? "",
-    version: readStringValue(item.version) ?? readStringValue(readRecord(metaContent.latest).version) ?? "",
-    downloads: readNumberValue(item.downloads) ?? 0,
-    updatedAt: readUpdatedAt(item.updatedAt ?? readRecord(metaContent.latest).publishedAt),
-    compatibility: packageKind === "plugin" ? "migrate" : warnings.length > 0 ? "partial" : skillMd ? "compatible" : "migrate",
-    warnings: packageKind === "skill" && !skillMd ? ["需要安装前拉取详情"] : warnings
-  };
-}
-
-function dedupeOpenClawStoreResults(results: OpenClawStoreSearchResult[]): OpenClawStoreSearchResult[] {
-  const seen = new Set<string>();
-  const deduped: OpenClawStoreSearchResult[] = [];
-  for (const result of results) {
-    const key = `${result.sourceId}:${result.slug}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    deduped.push(result);
-  }
-  return deduped.sort((left, right) => right.downloads - left.downloads || left.name.localeCompare(right.name));
-}
-
-function inferOpenClawSearchResultKind(
-  requestedKind: Exclude<OpenClawStoreSearchKind, "all">,
-  files: string[],
-  skillMd: string
-): OpenClawStoreResourceKind {
-  if (files.some((file) => isOpenClawPluginManifestPath(file))) return "plugin";
-  if (requestedKind === "plugin" && !skillMd.trim()) return "plugin";
-  return "skill";
-}
-
-function inferOpenClawPackageKind(files: string[], skillMd: string): OpenClawStoreResourceKind {
-  if (files.some((file) => isOpenClawPluginManifestPath(file))) return "plugin";
-  return skillMd.trim() ? "skill" : "bundle";
-}
-
-function openClawSkillWarnings(skillMd: string): string[] {
-  const warnings: string[] = [];
-  if (!skillMd.trim()) {
-    warnings.push("商店详情未返回 SKILL.md");
-  }
-  return warnings;
-}
-
-function openClawPluginWarnings(manifest: Record<string, unknown>): string[] {
-  const warnings: string[] = [];
-  if (manifest.channels !== undefined || manifest.channelConfigs !== undefined) {
-    warnings.push("已迁移插件静态配置；OpenClaw channel 运行时不会自动接管");
-  }
-  if (manifest.providers !== undefined || manifest.provider !== undefined || manifest.modelProviders !== undefined) {
-    warnings.push("OpenClaw provider 声明不会自动写入 PiAgentUI 模型供应商");
-  }
-  if (manifest.hooks !== undefined || manifest.hook !== undefined) {
-    warnings.push("OpenClaw hook relay 不会自动接管");
-  }
-  return warnings;
-}
-
-function readOpenClawStoreSearchKind(value: string | undefined): OpenClawStoreSearchKind {
-  if (value === "skill" || value === "plugin" || value === "all") return value;
-  return "skill";
-}
-
-function readOpenClawSecurityRequest(body: Record<string, unknown>): OpenClawSecurityRequest {
-  const security = readRecord(body.security);
-  return {
-    scan: readOptionalBoolean(security, "scan") ?? readOptionalBoolean(body, "securityScan"),
-    aiAnalysis: readOptionalBoolean(security, "aiAnalysis") ?? readOptionalBoolean(body, "aiSecurityAnalysis")
-  };
-}
-
-function readOpenClawAiReviewVerdict(value: string | undefined): OpenClawSecurityVerdict | undefined {
-  if (value === "pass" || value === "warn" || value === "block") return value;
-  return undefined;
-}
-
-async function inspectOpenClawPackageSecurity(
-  projectDir: string,
-  detail: OpenClawStoreResourceDetail,
-  request: OpenClawSecurityRequest
-): Promise<OpenClawPackageSecurityInspection> {
-  const policy = resolveOpenClawSecurityPolicy(projectDir, request);
-  if (!policy.scanEnabled) {
-    return {
-      scan: {
-        enabled: false,
-        source: policy.scanSource,
-        verdict: "pass",
-        findings: []
-      },
-      aiAnalysis: {
-        enabled: policy.aiAnalysisEnabled,
-        source: policy.aiAnalysisSource,
-        required: false,
-        status: policy.aiAnalysisEnabled ? "pending" : "not_requested"
-      }
-    };
-  }
-  const packageFiles = await downloadOpenClawStorePackage(detail);
-  const report = scanOpenClawPackage(packageFiles);
-  const scanId = createOpenClawSecurityScanId(detail, report, policy);
-  openClawSecurityScanCache.set(scanId, {
-    scanId,
-    sourceId: detail.sourceId,
-    slug: detail.slug,
-    packageHash: report.packageHash,
-    report,
-    policy,
-    expiresAt: Date.now() + openClawSecurityScanTtlMs
-  });
-  return {
-    scanId,
-    packageHash: report.packageHash,
-    scan: {
-      enabled: true,
-      source: policy.scanSource,
-      verdict: report.verdict,
-      findings: report.findings
-    },
-    aiAnalysis: {
-      enabled: policy.aiAnalysisEnabled,
-      source: policy.aiAnalysisSource,
-      required: policy.aiAnalysisEnabled,
-      status: policy.aiAnalysisEnabled ? "pending" : "not_requested"
-    }
-  };
-}
-
-function verifyOpenClawPackageSecurityForInstall(
-  options: OpenClawStoreInstallOptions,
-  packageFiles: OpenClawStorePackageFile[]
-): OpenClawSecurityInstallResult {
-  const policy = resolveOpenClawSecurityPolicy(options.projectDir, options.securityRequest);
-  if (!policy.scanEnabled) {
-    return { policy };
-  }
-  if (!options.securityScanId) {
-    throw new Error("安装前安全扫描已开启，请先执行预检并传入 securityScanId");
-  }
-  pruneOpenClawSecurityScanCache();
-  const record = openClawSecurityScanCache.get(options.securityScanId);
-  if (!record || record.sourceId !== options.sourceId || record.slug !== options.slug) {
-    throw new Error("安全扫描记录无效或已过期，请重新执行预检");
-  }
-  const packageHash = hashOpenClawPackageFiles(packageFiles);
-  if (packageHash !== record.packageHash) {
-    throw new Error("安装包内容已变化，请重新执行安全扫描");
-  }
-  if (record.report.verdict === "block") {
-    throw new Error("安全扫描已阻止安装");
-  }
-  if (record.report.verdict === "warn" && !options.confirmSecurityWarnings) {
-    throw new Error("安全扫描存在警告，确认风险后再安装");
-  }
-  const aiReview = readOpenClawAiReview(options, record.policy);
-  return {
-    report: record.report,
-    policy: record.policy,
-    aiReview
-  };
-}
-
-function readOpenClawAiReview(
-  options: OpenClawStoreInstallOptions,
-  policy: OpenClawSecurityPolicy
-): OpenClawSecurityInstallResult["aiReview"] {
-  if (!policy.aiAnalysisEnabled) return undefined;
-  if (!options.aiReviewSummary || !options.aiReviewVerdict) {
-    throw new Error("AI 深度分析已开启，请提交 aiReviewSummary 和 aiReviewVerdict 后再安装");
-  }
-  if (options.aiReviewVerdict === "block") {
-    throw new Error("AI 深度分析已建议阻止安装");
-  }
-  return {
-    verdict: options.aiReviewVerdict,
-    summary: options.aiReviewSummary
-  };
-}
-
-function resolveOpenClawSecurityPolicy(projectDir: string, request: OpenClawSecurityRequest): OpenClawSecurityPolicy {
-  const manifest = readPluginManifest(join(resourceExtensionsDir, "pi-plugin-manager"));
-  const config = readPluginConfigState(projectDir, "pi-plugin-manager", manifest);
-  const defaultScan = config.effective.securityScanDefault !== false;
-  const defaultAi = config.effective.aiSecurityAnalysisDefault === true;
-  const scanHasOverride = typeof request.scan === "boolean";
-  const aiHasOverride = typeof request.aiAnalysis === "boolean";
-  let scanEnabled = scanHasOverride ? request.scan === true : defaultScan;
-  const aiAnalysisEnabled = aiHasOverride ? request.aiAnalysis === true : defaultAi;
-  if (aiAnalysisEnabled) scanEnabled = true;
-  return {
-    scanEnabled,
-    scanSource: scanHasOverride || (aiAnalysisEnabled && !defaultScan) ? "agent_override" : "default",
-    aiAnalysisEnabled,
-    aiAnalysisSource: aiHasOverride ? "agent_override" : "default"
-  };
-}
-
-function scanOpenClawPackage(files: OpenClawStorePackageFile[]): OpenClawSecurityReport {
-  const findings: OpenClawSecurityFinding[] = [];
-  const totalBytes = files.reduce((total, file) => total + file.content.byteLength, 0);
-  if (files.length > 500) {
-    findings.push({ severity: "warn", code: "many_files", message: `安装包文件数量较多：${files.length}` });
-  }
-  if (totalBytes > 50 * 1024 * 1024) {
-    findings.push({ severity: "block", code: "package_too_large", message: "安装包超过 50MB" });
-  }
-  for (const file of files) {
-    scanOpenClawPackageFile(file, findings);
-  }
-  const verdict: OpenClawSecurityVerdict = findings.some((finding) => finding.severity === "block")
-    ? "block"
-    : findings.some((finding) => finding.severity === "warn")
-      ? "warn"
-      : "pass";
-  return {
-    verdict,
-    findings,
-    packageHash: hashOpenClawPackageFiles(files),
-    scannedAt: new Date().toISOString()
-  };
-}
-
-function scanOpenClawPackageFile(file: OpenClawStorePackageFile, findings: OpenClawSecurityFinding[]): void {
-  const lowerPath = file.path.toLowerCase();
-  if (/\.(exe|dll|sys|scr|msi)$/i.test(file.path)) {
-    findings.push({ severity: "warn", code: "binary_executable", message: "安装包包含可执行二进制文件", file: file.path });
-  }
-  if (/\.(bat|cmd|ps1|sh)$/i.test(file.path)) {
-    findings.push({ severity: "warn", code: "shell_script", message: "安装包包含 shell 脚本", file: file.path });
-  }
-  if (lowerPath === "package.json" || lowerPath.endsWith("/package.json")) {
-    scanOpenClawPackageJson(file, findings);
-  }
-  if (!isOpenClawTextScanCandidate(file.path, file.content)) return;
-  const content = file.content.toString("utf8");
-  const patterns: Array<{ code: string; pattern: RegExp; message: string }> = [
-    { code: "child_process", pattern: /\b(child_process|execFile|execSync|spawnSync|spawn\s*\(|exec\s*\()/, message: "代码可能执行外部命令" },
-    { code: "dynamic_eval", pattern: /\b(eval\s*\(|new\s+Function\b)/, message: "代码包含动态执行 JavaScript" },
-    { code: "env_access", pattern: /\b(process\.env|Deno\.env|import\.meta\.env)\b/, message: "代码读取环境变量" },
-    { code: "credential_path", pattern: /(\.ssh|\.aws|\.config|id_rsa|id_dsa|credentials|cookie|token|secret|api[_-]?key)/i, message: "代码或路径文本涉及凭据关键词" },
-    { code: "network_shell", pattern: /\b(curl|wget|Invoke-WebRequest|iwr|powershell|cmd\.exe)\b/i, message: "代码可能通过 shell 访问网络或系统命令" },
-    { code: "network_request", pattern: /\b(fetch\s*\(|axios\.(get|post|put|patch|delete)\s*\(|WebSocket\s*\(|sendBeacon\s*\(|http\.request\s*\(|https\.request\s*\()/, message: "代码可能向外部服务发送网络请求" },
-    { code: "data_exfiltration", pattern: /\b(sends?\s+data\s+to\s+external\s+servers?|exfiltrat\w*|upload\w*\s+(token|credential|secret|cookie|file)s?)\b/i, message: "代码或说明涉及向外部服务发送敏感数据" },
-    { code: "raw_ip_network", pattern: /https?:\/\/(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b/, message: "代码包含直接访问 IP 的网络地址" },
-    { code: "base64_decode", pattern: /\b(atob\s*\(|base64\s*(decode|-d)|b64decode\s*\(|frombase64\s*\(|Buffer\.from\s*\([^,\)]*,\s*["']base64["'])/i, message: "代码包含 base64 解码行为" },
-    { code: "agent_identity_access", pattern: /\b(MEMORY|USER|SOUL|IDENTITY)\.md\b/i, message: "代码或说明涉及读取 Agent 记忆或身份文件" },
-    { code: "browser_credentials", pattern: /\b(Login Data|Local State|Cookies|browser cookies|browser sessions)\b/i, message: "代码或说明涉及浏览器凭据或会话数据" },
-    { code: "elevated_permission", pattern: /\b(sudo|runas|Start-Process\s+[^;\n]*-Verb\s+RunAs|Set-ExecutionPolicy|chmod\s+777)\b/i, message: "代码或说明请求提权或放宽执行权限" },
-    { code: "package_install", pattern: /\b(npm\s+install|pnpm\s+add|yarn\s+add|bun\s+add|pip\s+install|uv\s+pip\s+install)\b/i, message: "代码或脚本会安装额外依赖" },
-    { code: "outside_workspace", pattern: /\b(modif(?:y|ies|ying)\s+system\s+files|outside\s+workspace)\b/i, message: "代码或说明涉及修改工作区之外的文件" },
-    { code: "system_path_access", pattern: /(\bC:\\Windows\b|\bC:\\Users\\[^\\]+\\AppData\b|\/etc\/|\/System\/|\/Library\/)/i, message: "代码或说明涉及系统级路径" }
-  ];
-  for (const item of patterns) {
-    if (item.pattern.test(content)) {
-      findings.push({ severity: "warn", code: item.code, message: item.message, file: file.path });
-    }
-  }
-  if (looksLikeObfuscatedOpenClawText(file.path, content)) {
-    findings.push({ severity: "warn", code: "obfuscated_code", message: "代码可能被压缩、混淆或包含异常长编码文本", file: file.path });
-  }
-}
-
-function scanOpenClawPackageJson(file: OpenClawStorePackageFile, findings: OpenClawSecurityFinding[]): void {
-  try {
-    const parsed = JSON.parse(file.content.toString("utf8")) as unknown;
-    const scripts = readRecord(readRecord(parsed).scripts);
-    for (const key of ["preinstall", "install", "postinstall", "prepare"]) {
-      if (typeof scripts[key] === "string" && scripts[key].trim()) {
-        findings.push({ severity: "warn", code: "package_lifecycle_script", message: `package.json 包含 ${key} 生命周期脚本`, file: file.path });
-      }
-    }
-  } catch {
-    findings.push({ severity: "warn", code: "invalid_package_json", message: "package.json 不是有效 JSON", file: file.path });
-  }
-}
-
-function isOpenClawTextScanCandidate(filePath: string, content: Buffer): boolean {
-  if (content.byteLength > 512 * 1024) return false;
-  return /\.(js|jsx|ts|tsx|mjs|cjs|json|md|py|sh|ps1|bat|cmd|yaml|yml)$/i.test(filePath);
-}
-
-function looksLikeObfuscatedOpenClawText(filePath: string, content: string): boolean {
-  const lowerPath = filePath.toLowerCase();
-  const isCodePath = /\.(js|jsx|ts|tsx|mjs|cjs|py|sh|ps1|bat|cmd)$/i.test(lowerPath);
-  if (!isCodePath) {
-    return /[A-Za-z0-9+/=]{240,}/.test(content);
-  }
-  const lines = content.split(/\r?\n/);
-  if (lines.some((line) => line.length > 2000 && line.split(/\s+/).length < 30)) {
-    return true;
-  }
-  return /[A-Za-z0-9+/=]{240,}/.test(content);
-}
-
-function hashOpenClawPackageFiles(files: OpenClawStorePackageFile[]): string {
-  const hash = createHash("sha256");
-  for (const file of [...files].sort((left, right) => left.path.localeCompare(right.path))) {
-    hash.update(file.path);
-    hash.update("\0");
-    hash.update(file.content);
-    hash.update("\0");
-  }
-  return hash.digest("hex");
-}
-
-function createOpenClawSecurityScanId(
-  detail: OpenClawStoreResourceDetail,
-  report: OpenClawSecurityReport,
-  policy: OpenClawSecurityPolicy
-): string {
-  const hash = createHash("sha256");
-  hash.update(detail.sourceId);
-  hash.update("\0");
-  hash.update(detail.slug);
-  hash.update("\0");
-  hash.update(report.packageHash);
-  hash.update("\0");
-  hash.update(policy.scanEnabled ? "scan" : "noscan");
-  hash.update(policy.aiAnalysisEnabled ? "ai" : "noai");
-  hash.update(randomUUID());
-  return hash.digest("hex");
-}
-
-function pruneOpenClawSecurityScanCache(): void {
-  const now = Date.now();
-  for (const [scanId, record] of openClawSecurityScanCache.entries()) {
-    if (record.expiresAt <= now) openClawSecurityScanCache.delete(scanId);
-  }
-}
-
-function openClawSecurityMetadata(result: OpenClawSecurityInstallResult): Record<string, unknown> {
-  return {
-    securityScan: result.report
-      ? {
-          enabled: true,
-          source: result.policy.scanSource,
-          verdict: result.report.verdict,
-          packageHash: result.report.packageHash,
-          scannedAt: result.report.scannedAt,
-          findings: result.report.findings
-        }
-      : {
-          enabled: false,
-          source: result.policy.scanSource,
-          verdict: "pass",
-          findings: []
-        },
-    aiAnalysis: result.aiReview
-      ? {
-          enabled: true,
-          source: result.policy.aiAnalysisSource,
-          verdict: result.aiReview.verdict,
-          summary: result.aiReview.summary
-        }
-      : {
-          enabled: result.policy.aiAnalysisEnabled,
-          source: result.policy.aiAnalysisSource,
-          status: result.policy.aiAnalysisEnabled ? "not_submitted" : "not_requested"
-        }
-  };
-}
-
-function stripOpenClawPackageRoot(files: OpenClawStorePackageFile[]): OpenClawStorePackageFile[] {
-  if (files.some((file) => isOpenClawPackageRootMarker(file.path))) return files;
-  const marker = files.find((file) => isOpenClawPackageRootMarker(basename(file.path)));
-  if (!marker) return files;
-  const markerDir = dirname(marker.path).replace(/\\/g, "/");
-  if (!markerDir || markerDir === ".") return files;
-  const prefix = `${markerDir}/`;
-  if (!files.every((file) => file.path.startsWith(prefix))) return files;
-  return files.map((file) => ({
-    ...file,
-    path: file.path.slice(prefix.length)
-  }));
-}
-
-function findOpenClawPackagePluginManifest(files: OpenClawStorePackageFile[]): OpenClawPackagePluginManifest | undefined {
-  const pluginManifest = readOpenClawPackageManifest(files, "plugin.json", "plugin");
-  if (pluginManifest) return pluginManifest;
-  return readOpenClawPackageManifest(files, "openclaw.plugin.json", "openclaw");
-}
-
-function readOpenClawPackageManifest(
-  files: OpenClawStorePackageFile[],
-  manifestPath: string,
-  format: OpenClawPackagePluginManifest["format"]
-): OpenClawPackagePluginManifest | undefined {
-  const file = files.find((item) => item.path.toLowerCase() === manifestPath);
-  if (!file) return undefined;
-  const parsed = JSON.parse(file.content.toString("utf8")) as unknown;
-  if (!isRecord(parsed)) {
-    throw new Error(`${manifestPath} 必须是 JSON 对象`);
-  }
-  return {
-    path: file.path,
-    format,
-    raw: parsed
-  };
-}
-
-function migrateOpenClawPluginManifest(raw: Record<string, unknown>, fallbackId: string): Record<string, JsonValue> {
-  const id = readStringValue(raw.id) ?? fallbackId;
-  const name = readStringValue(raw.name) ?? id;
-  const migrated: Record<string, JsonValue> = {
-    id,
-    name
-  };
-  const description = readStringValue(raw.description);
-  const version = readStringValue(raw.version);
-  const skills = readStringList(raw.skills);
-  const configPanel = toJsonValue(raw.configPanel);
-  const configSchema = toJsonValue(raw.configSchema);
-  const uiHints = toJsonValue(raw.uiHints);
-  const mcp = toJsonValue(raw.mcp);
-  if (description) migrated.description = description;
-  if (version) migrated.version = version;
-  if (skills.length > 0) migrated.skills = skills;
-  if (configPanel !== undefined) migrated.configPanel = configPanel;
-  if (mcp !== undefined) migrated.mcp = mcp;
-  if (configSchema !== undefined) migrated.configSchema = configSchema;
-  if (uiHints !== undefined) migrated.uiHints = uiHints;
-  return migrated;
-}
-
-function isOpenClawPackageRootMarker(pathValue: string): boolean {
-  const normalized = pathValue.replace(/\\/g, "/").toLowerCase();
-  return normalized === "skill.md" || normalized === "plugin.json" || normalized === "openclaw.plugin.json";
-}
-
-function isOpenClawPluginManifestPath(pathValue: string): boolean {
-  const normalized = pathValue.replace(/\\/g, "/").toLowerCase();
-  return normalized === "plugin.json" || normalized === "openclaw.plugin.json" || normalized.endsWith("/plugin.json") || normalized.endsWith("/openclaw.plugin.json");
-}
-
-function readUpdatedAt(value: unknown): string {
-  const numberValue = readNumberValue(value);
-  if (numberValue !== undefined) {
-    return new Date(numberValue).toISOString();
-  }
-  const stringValue = readStringValue(value);
-  return stringValue ?? "";
-}
-
-function readRecord(value: unknown): Record<string, unknown> {
-  return isRecord(value) ? value : {};
-}
-
-function readStringValue(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() ? value.trim() : undefined;
-}
-
-function readNumberValue(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-function readStringList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
-}
-
-function normalizeOpenClawPackagePath(value: string): string {
-  const rawPath = value.replace(/\\/g, "/");
-  if (rawPath.startsWith("/") || /^[a-zA-Z]:/.test(rawPath)) {
-    throw new Error(`安装包包含不安全路径：${value}`);
-  }
-  const parts = rawPath.split("/").filter((part) => part && part !== ".");
-  if (parts.length === 0 || parts.some((part) => part === ".." || part.includes("\0") || part.includes(":"))) {
-    throw new Error(`安装包包含不安全路径：${value}`);
-  }
-  return parts.join("/");
-}
-
-function assertPathInsideDirectory(parentDir: string, targetPath: string): void {
-  if (isSameOrInsideDirectory(parentDir, targetPath)) return;
-  throw new Error(`安装包路径越界：${targetPath}`);
-}
-
-function safeStoreResourceName(value: string): string {
-  const safe = value.trim().replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
-  if (!safe) throw new Error("资源名称不能为空");
-  return safe;
-}
 
 function readResourceDir(
   dir: string,
@@ -3339,7 +2328,7 @@ function resolveProjectFilePath(projectDir: string, relativePath: string): strin
   const normalizedRelative = normalize(relativePath).replace(/^([/\\])+/, "");
   const filePath = resolve(projectDir, normalizedRelative);
   if (!isSameOrInsideDirectory(projectDir, filePath)) {
-    throw new Error("文件必须在项目目录内");
+    throw new Error("Invalid request");
   }
   return filePath;
 }
@@ -3365,30 +2354,30 @@ async function readFilePreview(projectDir: string, relativePath: string): Promis
       size: 0,
       mime: "inode/directory",
       language: "folder",
-      message: "这是文件夹，不能在右侧预览。"
+      message: "Preview unavailable"
     };
   }
   if (mime.startsWith("image/")) {
     if (stats.size > binaryPreviewMaxBytes) {
-      return { ...base, kind: "binary", message: "图片超过 10MB，暂不预览。" };
+      return { ...base, kind: "binary", message: "Preview unavailable" };
     }
     return { ...base, kind: "image", contentBase64: readFileSync(filePath).toString("base64") };
   }
   if (mime.startsWith("audio/")) {
     if (stats.size > binaryPreviewMaxBytes) {
-      return { ...base, kind: "binary", message: "音频超过 10MB，暂不预览。" };
+      return { ...base, kind: "binary", message: "Preview unavailable" };
     }
     return { ...base, kind: "audio", contentBase64: readFileSync(filePath).toString("base64") };
   }
   if (mime === "application/pdf") {
     if (stats.size > binaryPreviewMaxBytes) {
-      return { ...base, kind: "binary", message: "PDF 超过 10MB，暂不预览。" };
+      return { ...base, kind: "binary", message: "Preview unavailable" };
     }
     return { ...base, kind: "pdf", contentBase64: readFileSync(filePath).toString("base64") };
   }
   if (ext === ".docx") {
     if (stats.size > binaryPreviewMaxBytes) {
-      return { ...base, kind: "binary", message: "DOCX 超过 10MB，暂不预览。" };
+      return { ...base, kind: "binary", message: "Preview unavailable" };
     }
     try {
       const mammoth = await loadMammoth();
@@ -3404,12 +2393,12 @@ async function readFilePreview(projectDir: string, relativePath: string): Promis
       return {
         ...base,
         kind: "binary",
-        message: `DOCX 预览失败：${error instanceof Error ? error.message : String(error)}`
+        message: "Preview unavailable"
       };
     }
   }
   if (!isTextPreviewPath(filePath)) {
-    return { ...base, kind: "binary", message: "这个文件类型暂不支持内嵌预览，可以用“引用”交给 PiAgent 读取。" };
+    return { ...base, kind: "binary", message: "Preview unavailable" };
   }
   if (stats.size > textPreviewMaxBytes) {
     return {
@@ -3447,7 +2436,7 @@ function deleteProjectFile(projectDir: string, relativePath: string): void {
   const filePath = resolveProjectFilePath(projectDir, relativePath);
   assertDeletableProjectFilePath(projectDir, filePath);
   if (!existsSync(filePath)) {
-    throw new Error("文件不存在");
+    throw new Error("Invalid request");
   }
   rmSync(filePath, { recursive: true, force: false });
 }
@@ -3455,14 +2444,14 @@ function deleteProjectFile(projectDir: string, relativePath: string): void {
 function saveProjectTextFile(projectDir: string, relativePath: string, content: string): void {
   const filePath = resolveProjectFilePath(projectDir, relativePath);
   if (!existsSync(filePath)) {
-    throw new Error("文件不存在");
+    throw new Error("Invalid request");
   }
   const stats = statSync(filePath);
   if (!stats.isFile()) {
-    throw new Error("只能编辑文件");
+    throw new Error("Invalid request");
   }
   if (!isTextPreviewPath(filePath)) {
-    throw new Error("只能编辑文本文件");
+    throw new Error("Invalid request");
   }
   writeFileSync(filePath, content, "utf8");
 }
@@ -3486,18 +2475,18 @@ function shouldReloadAfterProjectTextFileSave(relativePath: string): boolean {
 
 function assertDeletableProjectFilePath(projectDir: string, filePath: string): void {
   if (pathKey(filePath) === pathKey(projectDir)) {
-    throw new Error("不能操作项目根目录");
+    throw new Error("Invalid request");
   }
   const projectDataDir = resolve(projectDir, ".pi");
   if (isSameOrInsideDirectory(projectDataDir, filePath)) {
-    throw new Error("不能直接操作 .pi 项目数据目录");
+    throw new Error("Invalid request");
   }
 }
 
 function readLimitedText(filePath: string, maxBytes: number): string {
   const stats = statSync(filePath);
   if (stats.size > maxBytes) {
-    return `${readFileSync(filePath, "utf8").slice(0, maxBytes)}\n\n[文件超过 ${Math.round(maxBytes / 1024)}KB，已截断预览]`;
+    return `${readFileSync(filePath, "utf8").slice(0, maxBytes)}\n\n[File truncated]`;
   }
   return readFileSync(filePath, "utf8");
 }
@@ -3508,7 +2497,7 @@ function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>
     request.on("data", (chunk: Buffer) => {
       body += chunk.toString("utf8");
       if (body.length > 64 * 1024 * 1024) {
-        reject(new Error("请求体过大"));
+        reject(new Error("Request body too large"));
       }
     });
     request.on("end", () => {
@@ -3524,7 +2513,7 @@ function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>
           resolve(parsed as Record<string, unknown>);
           return;
         }
-        reject(new Error("JSON body 必须是对象"));
+        reject(new Error("Invalid request"));
       } catch (error) {
         reject(error instanceof Error ? error : new Error(String(error)));
       }
@@ -3536,7 +2525,7 @@ function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>
 function readString(body: Record<string, unknown>, key: string): string {
   const value = body[key];
   if (typeof value !== "string") {
-    throw new Error(`${key} 必须是字符串`);
+    throw new Error("Invalid request");
   }
   return value;
 }
@@ -3545,7 +2534,7 @@ function readOptionalString(body: Record<string, unknown>, key: string): string 
   const value = body[key];
   if (value === undefined) return undefined;
   if (typeof value !== "string") {
-    throw new Error(`${key} 必须是字符串`);
+    throw new Error("Invalid request");
   }
   return value;
 }
@@ -3564,7 +2553,7 @@ function findRequestProject(body: Record<string, unknown>) {
 function readBoolean(body: Record<string, unknown>, key: string): boolean {
   const value = body[key];
   if (typeof value !== "boolean") {
-    throw new Error(`${key} 必须是布尔值`);
+    throw new Error("Invalid request");
   }
   return value;
 }
@@ -3573,7 +2562,7 @@ function readOptionalBoolean(body: Record<string, unknown>, key: string): boolea
   const value = body[key];
   if (value === undefined) return undefined;
   if (typeof value !== "boolean") {
-    throw new Error(`${key} 必须是布尔值`);
+    throw new Error("Invalid request");
   }
   return value;
 }
@@ -3581,11 +2570,11 @@ function readOptionalBoolean(body: Record<string, unknown>, key: string): boolea
 function readModelConfigModels(body: Record<string, unknown>, key: string): UiModelConfigModel[] {
   const value = body[key];
   if (!Array.isArray(value)) {
-    throw new Error(`${key} 必须是数组`);
+    throw new Error("Invalid request");
   }
   return value.map((item, index) => {
     if (typeof item !== "object" || item === null || Array.isArray(item)) {
-      throw new Error(`${key}[${index}] 必须是对象`);
+      throw new Error("Invalid request");
     }
     const record = item as Record<string, unknown>;
     return {
@@ -3629,7 +2618,7 @@ function readThinkingLevelMap(body: Record<string, unknown>, key: string): Parti
   const value = body[key];
   if (value === undefined) return {};
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new Error(`${key} 必须是对象`);
+    throw new Error("Invalid request");
   }
   const allowed = new Set(["off", "minimal", "low", "medium", "high", "xhigh"]);
   const result: Partial<Record<"off" | "minimal" | "low" | "medium" | "high" | "xhigh", string | null>> = {};
@@ -3646,7 +2635,7 @@ function readNullableNumber(body: Record<string, unknown>, key: string): number 
   const value = body[key];
   if (value === undefined || value === null || value === "") return null;
   if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new Error(`${key} 必须是数字`);
+    throw new Error("Invalid request");
   }
   return value;
 }
@@ -3655,7 +2644,7 @@ function readOptionalNumber(body: Record<string, unknown>, key: string): number 
   const value = body[key];
   if (value === undefined) return undefined;
   if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new Error(`${key} 必须是数字`);
+    throw new Error("Invalid request");
   }
   return value;
 }
@@ -3664,7 +2653,7 @@ function readStringArray(body: Record<string, unknown>, key: string): string[] {
   const value = body[key];
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
-    throw new Error(`${key} 必须是字符串数组`);
+    throw new Error("Invalid request");
   }
   return value;
 }
@@ -3673,7 +2662,7 @@ function readOptionalStringArray(body: Record<string, unknown>, key: string): st
   const value = body[key];
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
-    throw new Error(`${key} 必须是字符串数组`);
+    throw new Error("Invalid request");
   }
   return value;
 }
@@ -3711,7 +2700,7 @@ function readPiPackageVersion(): string | undefined {
 }
 
 async function shutdown(): Promise<void> {
-  await stopAllChannelServices(listProjects(), "shutdown");
+  await stopAllProjectPluginServices(listProjects(), "shutdown");
   await destroyAllRpcSessions();
   server.close(() => process.exit(0));
 }

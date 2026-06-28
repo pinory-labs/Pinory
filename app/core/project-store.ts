@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, parse, relative, resolve } from "node:path";
 import { appHomeDir, defaultProjectDir, projectRoot, projectsFile, sessionDir } from "./paths.ts";
-import { isPathInsideDirectory, isSameOrInsideDirectory, normalizeRelativePathForCompare, pathKey, pathsEqual } from "./path-utils.ts";
+import { isPathInsideDirectory, isSameOrInsideDirectory, normalizePathInput, normalizeRelativePathForCompare, pathKey, pathsEqual } from "./path-utils.ts";
 import type { JsonValue, UiMessage, UiMessageBlock, UiMessageContent, UiMessageContentBlock, UiMessageImageContent, UiProject, UiProjectFile, UiSession } from "./types.ts";
 
 type StoredProjects = {
@@ -25,24 +25,51 @@ type SessionListItem = UiSession & {
   modifiedMs: number;
 };
 
+type ProjectsCache = {
+  exists: boolean;
+  mtimeMs: number;
+  size: number;
+  projects: UiProject[];
+};
+
+type SessionListCache = {
+  projectId: string;
+  projectPathKey: string;
+  signature: string;
+  sessions: UiSession[];
+};
+
 export type SessionCompactionMarker = {
   parentId?: string;
   message: UiMessage;
 };
 
 const ignoredNames = new Set([".git", "node_modules", "runtime", "piagent", "userdata", "dist", ".vite"]);
+const sessionInfoPrefixBytes = 256 * 1024;
+const sessionInfoTailBytes = 64 * 1024;
+let projectsCache: ProjectsCache | undefined;
+const sessionsCache = new Map<string, SessionListCache>();
+
 export function listProjects(): UiProject[] {
   ensureUserdata();
   if (!existsSync(projectsFile)) {
     const defaults: StoredProjects = { projects: [createDefaultProject()] };
     writeFileSync(projectsFile, `${JSON.stringify(defaults, null, 2)}\n`, "utf8");
+    projectsCache = readProjectsCacheEntry(defaults.projects);
     return defaults.projects;
+  }
+
+  const stats = statSync(projectsFile);
+  if (projectsCache && projectsCache.exists && projectsCache.mtimeMs === stats.mtimeMs && projectsCache.size === stats.size) {
+    return projectsCache.projects;
   }
 
   const parsed = JSON.parse(stripJsonBom(readFileSync(projectsFile, "utf8"))) as StoredProjects;
   const projects = normalizeStoredProjects(parsed.projects);
   if (JSON.stringify(parsed.projects) !== JSON.stringify(projects)) {
     writeProjects(projects);
+  } else {
+    projectsCache = readProjectsCacheEntry(projects);
   }
   return projects;
 }
@@ -118,9 +145,17 @@ export function listSessions(projectId: string): UiSession[] {
   if (!project || !existsSync(sessionDir)) return [];
 
   const projectPath = pathKey(project.path);
-  const records = readdirSync(sessionDir, { withFileTypes: true })
+  const sessionFiles = readdirSync(sessionDir, { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
-    .map((entry) => join(sessionDir, entry.name))
+    .map((entry) => join(sessionDir, entry.name));
+  const signature = sessionFilesSignature(sessionFiles);
+  const cacheKey = `${project.id}|${projectPath}`;
+  const cached = sessionsCache.get(cacheKey);
+  if (cached && cached.signature === signature && cached.projectPathKey === projectPath) {
+    return cached.sessions;
+  }
+
+  const records = sessionFiles
     .map((filePath) => ({
       filePath,
       sessionInfo: readSessionInfo(filePath),
@@ -157,7 +192,14 @@ export function listSessions(projectId: string): UiSession[] {
       modifiedMs: record.modifiedMs
     };
   });
-  return flattenSessionTree(sessions);
+  const result = flattenSessionTree(sessions);
+  sessionsCache.set(cacheKey, {
+    projectId: project.id,
+    projectPathKey: projectPath,
+    signature,
+    sessions: result
+  });
+  return result;
 }
 
 export function readSessionMessages(sessionPath?: string): UiMessage[] {
@@ -215,6 +257,31 @@ function ensureUserdata(): void {
 function writeProjects(projects: UiProject[]): void {
   ensureUserdata();
   writeFileSync(projectsFile, `${JSON.stringify({ projects }, null, 2)}\n`, "utf8");
+  projectsCache = readProjectsCacheEntry(projects);
+  sessionsCache.clear();
+}
+
+function readProjectsCacheEntry(projects: UiProject[]): ProjectsCache {
+  if (!existsSync(projectsFile)) {
+    return { exists: false, mtimeMs: 0, size: 0, projects };
+  }
+  const stats = statSync(projectsFile);
+  return {
+    exists: true,
+    mtimeMs: stats.mtimeMs,
+    size: stats.size,
+    projects
+  };
+}
+
+function sessionFilesSignature(filePaths: string[]): string {
+  return filePaths
+    .map((filePath) => {
+      const stats = statSync(filePath);
+      return `${basename(filePath)}:${stats.mtimeMs}:${stats.size}`;
+    })
+    .sort()
+    .join("|");
 }
 
 function normalizeStoredProjects(rawProjects: UiProject[]): UiProject[] {
@@ -242,7 +309,7 @@ function normalizeStoredProject(project: UiProject): UiProject {
 }
 
 function normalizeProjectPath(projectPath: string): string {
-  return resolve(projectPath);
+  return resolve(normalizePathInput(projectPath));
 }
 
 function deleteProjectData(projectPath: string): void {
@@ -349,7 +416,7 @@ function sessionBelongsToProject(sessionInfo: SessionFileInfo, projectPath: stri
 }
 
 function readSessionInfo(filePath: string): SessionFileInfo {
-  const lines = readFileSync(filePath, "utf8").split(/\r?\n/).filter(Boolean);
+  const lines = readSessionInfoLines(filePath);
   let id: string | undefined;
   let name: string | undefined;
   let cwd: string | undefined;
@@ -388,6 +455,30 @@ function readSessionInfo(filePath: string): SessionFileInfo {
     }
   }
   return { id, name, cwd, firstMessage, parentSessionPath };
+}
+
+function readSessionInfoLines(filePath: string): string[] {
+  const stats = statSync(filePath);
+  const readLimit = sessionInfoPrefixBytes + sessionInfoTailBytes;
+  if (stats.size <= readLimit) {
+    return readFileSync(filePath, "utf8").split(/\r?\n/).filter(Boolean);
+  }
+
+  const prefix = readFileChunk(filePath, 0, sessionInfoPrefixBytes);
+  const tailOffset = Math.max(0, stats.size - sessionInfoTailBytes);
+  const tail = readFileChunk(filePath, tailOffset, sessionInfoTailBytes);
+  return `${prefix}\n${tail}`.split(/\r?\n/).filter(Boolean);
+}
+
+function readFileChunk(filePath: string, position: number, length: number): string {
+  const fd = openSync(filePath, "r");
+  try {
+    const buffer = Buffer.allocUnsafe(length);
+    const bytesRead = readSync(fd, buffer, 0, length, position);
+    return buffer.subarray(0, bytesRead).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function getSessionTitle(sessionInfo: SessionFileInfo, fallbackId: string): string {

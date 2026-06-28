@@ -104,6 +104,31 @@ Example project opt-in:
 }
 ```
 
+LLM-assisted refinement is controlled by plugin config and is disabled by default:
+
+```json
+{
+  "plugins": {
+    "entries": {
+      "mempalace": {
+        "config": {
+          "llm": {
+            "enabled": false,
+            "model": {
+              "primary": "provider/model"
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+When `llm.enabled` is `false`, MemPalace init/rebuild always runs with `--no-llm` and will not fall back to local Ollama.
+
+When `llm.enabled` is `true`, MemPalace uses the selected PiAgentUI provider/model through OpenAI-compatible chat completions. Missing model selection, missing provider, missing `baseUrl`, missing API key environment variables, or unsupported API types fail fast with a clear error instead of silently falling back to Ollama.
+
 ## Windows Vendor Install
 
 For a Windows packaged build, install the MemPalace executable dependency inside the plugin boundary from the PiAgentUI root:
@@ -157,6 +182,16 @@ Automatic injection is controlled by:
 ```text
 plugins.entries.mempalace.config.autoSearch
 ```
+
+Automatic injection should not make every chat request wait for the full manual search timeout. It uses a separate short timeout:
+
+```text
+plugins.entries.mempalace.config.autoSearchTimeoutMs
+```
+
+The default is 2500 ms. If automatic search times out, this chat turn simply skips memory injection. Manual `/mem-search`, `mempalace_search`, memory writes, and rebuild/maintenance commands still use the normal search/write timeouts.
+
+Search uses MemPalace's MCP process first, not a fresh CLI process per request. The worker is managed by the PiAgentUI background service host under the `mempalace` plugin ID. It starts only when the plugin is enabled, automatic search is enabled, and a searchable palace exists, then is reused for later searches while the project remains active. It is local stdio only, has no network listener, and is stopped on plugin disable, automatic search disable, project reload, project delete, or app shutdown. Empty palaces without `chroma.sqlite3` are skipped without starting MemPalace. Automatic injection does not fall back to the slower CLI path; manual search commands can still use CLI fallback for diagnostics.
 
 ## Sources
 

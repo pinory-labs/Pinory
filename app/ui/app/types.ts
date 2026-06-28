@@ -48,6 +48,8 @@ export type ResourceItem = {
   systemPlugin?: boolean;
   globalEnabled?: boolean;
   projectEnabled?: boolean;
+  globalConfigured?: boolean;
+  projectConfigured?: boolean;
   description?: string;
   pluginId?: string;
   manifest?: PluginManifest;
@@ -59,13 +61,27 @@ export type PluginManifest = {
   name?: string;
   description?: string;
   version?: string;
+  lifecycle: "static" | "lazy" | "project";
   format: "plugin" | "openclaw" | "none";
   manifestPath?: string;
   skills: string[];
+  projectServices: Record<string, PluginProjectService>;
   configPanel?: PluginConfigPanel;
   mcp?: PluginMcpManifest;
+  channels: Record<string, PluginChannel>;
   configSchema?: unknown;
   uiHints: Record<string, PluginConfigUiHint>;
+};
+
+export type PluginProjectService = {
+  entry: string;
+  start: string;
+  stop?: string;
+};
+
+export type PluginChannel = {
+  label?: string;
+  description?: string;
 };
 
 export type PluginConfigPanel = {
@@ -194,7 +210,7 @@ export type TaskRunStatus = "queued" | "success" | "skipped" | "error" | "dry-ru
 export type TaskScheduleKind = "none" | "once" | "interval" | "preset" | "cron";
 export type TaskDelivery = "headless" | "current-session" | "new-session" | "channel" | "none";
 export type TaskExecutionMode = "single" | "loop";
-export type TaskChannelTarget = "" | "wechat" | "feishu";
+export type TaskChannelTarget = string;
 export type TaskSchedulePreset = "every-morning" | "every-evening" | "hourly" | "weekdays" | "weekly" | "monthly";
 export type LoopControlAction = "pause" | "resume" | "cancel";
 
@@ -429,6 +445,7 @@ export type ChatMessage = {
   content?: ChatMessageContent;
   text: string;
   blocks?: ChatMessageBlock[];
+  displayBlocks?: ChatMessageBlock[];
   time?: string;
   provider?: string;
   model?: string;
@@ -448,6 +465,8 @@ export type ChatMessageContent = string | ChatMessageContentBlock[];
 export type ChatMessageContentBlock =
   | ChatTextContent
   | ChatImageContent
+  | ChatAttachmentContent
+  | ChatCodeContent
   | ChatThinkingContent
   | ChatToolCallContent;
 
@@ -467,6 +486,8 @@ export type ChatImageContent = {
 
 export type ChatAttachmentContent = { type: "attachment"; name: string; path?: string };
 
+export type ChatCodeContent = { type: "code"; code: string; language?: string };
+
 export type ChatThinkingContent = { type: "thinking"; thinking: string };
 
 export type ChatToolCallContent = { type: "toolCall"; toolCallId: string; toolName: string; input: Record<string, unknown> };
@@ -475,6 +496,7 @@ export type ChatMessageBlock =
   | ChatTextContent
   | ChatImageContent
   | ChatAttachmentContent
+  | ChatCodeContent
   | ChatThinkingContent
   | ChatToolCallContent;
 

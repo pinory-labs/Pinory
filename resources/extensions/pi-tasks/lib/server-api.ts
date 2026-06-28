@@ -1,0 +1,43 @@
+import type { JsonValue, PluginServerApiRequest } from "../../../plugin-runtime/piagentui-host.ts";
+import {
+  controlPiTaskRun,
+  createPiTask,
+  createPiTodo,
+  deletePiTask,
+  readPiTasksConfig,
+  updatePiTask,
+  writePiTasksConfig
+} from "./task-config.ts";
+import { createTaskDraft } from "./task-draft.ts";
+
+export async function handleTaskServerApi(request: PluginServerApiRequest): Promise<JsonValue> {
+  const action = readString(request.body, "action");
+  const projectDir = request.context.projectDir;
+  switch (action) {
+    case "read-config":
+      return readPiTasksConfig(projectDir);
+    case "write-config":
+      return writePiTasksConfig(projectDir, request.body);
+    case "create-draft":
+      return { draft: await createTaskDraft(readString(request.body, "text")) };
+    case "create-todo":
+      return createPiTodo(projectDir, request.body.text);
+    case "create-task":
+      if (request.body.draft === undefined) throw new Error("Invalid request");
+      return createPiTask(projectDir, request.body.draft);
+    case "update-task":
+      return updatePiTask(projectDir, readString(request.body, "taskId"), request.body);
+    case "delete-task":
+      return deletePiTask(projectDir, readString(request.body, "taskId"));
+    case "run-control":
+      return controlPiTaskRun(projectDir, readString(request.body, "runId"), readString(request.body, "actionValue"));
+    default:
+      throw new Error("Invalid request");
+  }
+}
+
+function readString(body: Record<string, unknown>, key: string): string {
+  const value = body[key];
+  if (typeof value !== "string") throw new Error("Invalid request");
+  return value;
+}

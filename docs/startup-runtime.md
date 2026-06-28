@@ -44,11 +44,42 @@ npm run dev
 runtime\node
 runtime\git
 runtime\python
+resources\tools\win32
 ```
 
 如果不用便携启动脚本，就按系统环境运行。core 只继承当前进程环境，不再根据 `runtime` 目录自动切换 Node/Git。
 
-core 只补 PiAgentUI 自己必须的通用环境变量，例如 `PI_CODING_AGENT_DIR`、`PI_CODING_AGENT_SESSION_DIR`、`PI_PACKAGE_DIR` 和 `PIAGENTUI_RESOURCES_DIR`。Node、Git、Python、MemPalace 等可执行文件来自启动器、系统 PATH 或 Docker 镜像。
+core 只补 PiAgentUI 自己必须的通用环境变量，例如 `PI_CODING_AGENT_DIR`、`PI_CODING_AGENT_SESSION_DIR`、`PI_PACKAGE_DIR` 和 `PIAGENTUI_RESOURCES_DIR`。Node、Git、Python、MemPalace、fd、rg 等可执行文件来自启动器、系统 PATH、`resources/tools` 或 Docker 镜像。
+
+## 启动预热
+
+后端监听端口后会立即异步预热 PiAgent 基础运行时。HTTP 端口不等待预热完成，但项目插件服务会排在基础运行时预热之后，避免插件后台服务和 PiAgent 基础包同时抢启动资源。预热只做通用模块缓存，不启动未启用插件，也不改变插件生命周期规则。
+
+预热顺序按轻重分开：
+
+```text
+模型配置基础包
+PiAgent 会话基础包
+目录限制 / 资源策略
+RPC 会话管理
+会话读取
+```
+
+如果用户先发起对话，请求路径会直接按需加载缺失模块；后台预热失败只记录警告，不影响 Web 先打开。
+
+## 加载顺序
+
+启动加载分三层：
+
+```text
+1. 必须先可用：HTTP server、认证、项目列表、静态配置读取。
+2. 基础运行时顺序预热：@earendil-works/pi-ai -> @earendil-works/pi-coding-agent。
+3. 热路径后台预热：resource-policy -> rpc-manager -> session-reader。
+```
+
+第 1 层不等 PiAgent 包导入，保证 Web 可以先打开。第 2 层是会话运行基础，项目级插件服务只等这一层完成后再排队启动，避免插件后台服务和 PiAgent 基础包同时抢启动资源。第 3 层不阻塞项目插件服务；如果用户先发送消息，会话路径会直接按需加载并复用同一份 Promise。
+
+项目级插件服务的导入和 start 走后台队列。队列只等待短时间来避免启动风暴；插件自己的长期监听、MCP worker 预热、知识库索引必须在插件内部异步启动，并且 stop/reload 时可取消。禁用的插件不进入队列、不 import、不连接外部服务。
 
 ## Docker
 

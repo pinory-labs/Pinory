@@ -4,6 +4,7 @@ import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { resolveSessionPath } from "../session-reader.ts";
 import { startRpcSession } from "../rpc-manager.ts";
+import { runWithChannelTurnContext } from "./context.ts";
 
 type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
 
@@ -13,6 +14,7 @@ type ChannelWorkerRequest = {
   cwd: string;
   sessionId: string;
   prompt?: string;
+  systemPrompt?: string;
   modelPattern?: string;
 };
 
@@ -55,6 +57,9 @@ async function runRequest(request: ChannelWorkerRequest): Promise<string> {
   const { session } = await startRpcSession(request.sessionId, sessionFile ?? "", request.cwd, undefined, {
     newSessionId: request.sessionId
   });
+  const unsubscribe = session.onEvent((event) => {
+    writeResponse({ id: request.id, event: { ...event, sessionSource: "channel" } });
+  });
 
   try {
     if (request.modelPattern) {
@@ -64,10 +69,15 @@ async function runRequest(request: ChannelWorkerRequest): Promise<string> {
       const result = await session.send({ type: "compact" });
       return formatCompactResult(result);
     }
-    if (!request.prompt) throw new Error("Invalid channel worker field: prompt");
-    await session.inner.prompt(request.prompt);
+    const prompt = request.prompt;
+    if (!prompt) throw new Error("Invalid channel worker field: prompt");
+    await runWithChannelTurnContext(
+      { systemPrompt: request.systemPrompt },
+      () => session.inner.prompt(prompt, { source: "extension", expandPromptTemplates: false })
+    );
     return (session.inner.getLastAssistantText() ?? "").trim();
   } finally {
+    unsubscribe();
     await session.destroy();
   }
 }
@@ -151,10 +161,13 @@ function parseRequest(raw: string): ChannelWorkerRequest {
   const cwd = readRequiredString(parsed, "cwd");
   const sessionId = readRequiredString(parsed, "sessionId");
   const prompt = command === "prompt" ? readRequiredString(parsed, "prompt") : undefined;
+  const systemPrompt = command === "prompt" && typeof parsed.systemPrompt === "string" && parsed.systemPrompt.trim()
+    ? parsed.systemPrompt.trim()
+    : undefined;
   const modelPattern = typeof parsed.modelPattern === "string" && parsed.modelPattern.trim()
     ? parsed.modelPattern.trim()
     : undefined;
-  return { id, command, cwd, sessionId, prompt, modelPattern };
+  return { id, command, cwd, sessionId, prompt, systemPrompt, modelPattern };
 }
 
 function readRequiredString(record: Record<string, unknown>, key: string): string {
@@ -167,7 +180,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function writeResponse(response: { id: string; ok: true; text: string } | { id: string; ok: false; error: string }): void {
+function writeResponse(
+  response:
+    | { id: string; ok: true; text: string }
+    | { id: string; ok: false; error: string }
+    | { id: string; event: Record<string, unknown> }
+): void {
   process.stdout.write(`${JSON.stringify(response)}\n`);
 }
 

@@ -30,7 +30,7 @@ description: Use when the user wants to install, import, migrate, enable, disabl
 - 不需要检查“允许 OpenClaw 迁移”开关；插件管理器本身就是 OpenClaw 兼容入口。
 
 安全规则：
-- Agent 在线安装必须先调用 `POST /api/openclaw-store/inspect`，不能直接调用 install 裸装。
+- Agent 在线安装必须先调用 `POST /api/plugin-api`，并传 `pluginId=pi-plugin-manager`、`apiId=manager`、`action=openclaw-store-inspect`，不能直接 install 裸装。
 - 用户说“安全扫描”“检查风险”“AI 分析”等表达时，在 inspect 里传 `security.scan=true` 或 `security.aiAnalysis=true`；AI 分析会自动要求扫描。
 - inspect 返回 `security.scanId`、`security.scan.verdict` 和 `security.scan.findings` 后，必须先向用户展示风险摘要。
 - 风险摘要要包含来源、下载量/更新时间、文件数量、红旗项、权限范围和最终风险等级。
@@ -41,10 +41,10 @@ description: Use when the user wants to install, import, migrate, enable, disabl
 
 OpenClaw 商店 Skill 安装流程：
 0. 调用本地 PiAgentUI 后端 API，默认地址是 `http://127.0.0.1:30143`。
-1. 调用 `POST /api/openclaw-store/search` 搜索，参数包含 `query`、`limit`，并传 `projectId` 或 `cwd` 定位项目；用户指定来源时额外传 `sourceId`，指定类型时传 `kind`。
+1. 调用 `POST /api/plugin-api` 搜索，参数包含 `pluginId=pi-plugin-manager`、`apiId=manager`、`action=openclaw-store-search`、`query`、`limit`，并传 `projectId` 或 `cwd` 定位项目；用户指定来源时额外传 `sourceId`，指定类型时传 `kind`。
 2. 展示候选项的 `sourceId`、`slug`、`name`、`description`、`compatibility`、`warnings`。
-3. 用户确认候选后调用 `POST /api/openclaw-store/inspect` 查看安装前详情和安全扫描，参数包含 `sourceId`、`slug`，并传 `projectId` 或 `cwd`。
-4. 用户确认风险和目标作用域后调用 `POST /api/openclaw-store/install`，参数包含 `sourceId`、`slug`、`scope`、`overwrite`、`securityScanId`、`confirmSecurityWarnings`，并传 `projectId` 或 `cwd`；AI 分析开启时还要传 `aiReviewSummary` 和 `aiReviewVerdict`。
+3. 用户确认候选后调用 `POST /api/plugin-api` 查看安装前详情和安全扫描，参数包含 `action=openclaw-store-inspect`、`sourceId`、`slug`，并传 `projectId` 或 `cwd`。
+4. 用户确认风险和目标作用域后调用 `POST /api/plugin-api` 安装，参数包含 `action=openclaw-store-install`、`sourceId`、`slug`、`scope`、`overwrite`、`securityScanId`、`confirmSecurityWarnings`，并传 `projectId` 或 `cwd`；AI 分析开启时还要传 `aiReviewSummary` 和 `aiReviewVerdict`。
 5. 安装完成后展示 `install.path`、`install.installedFiles` 和 `install.warnings`。
 
 OpenClaw 安装必须优先使用商店下载包。包里有 `plugin.json/openclaw.plugin.json` 时安装为插件，落到 extensions 目录；`openclaw.plugin.json` 会转译为 PiAgentUI `plugin.json`。包里只有 `SKILL.md` 时安装为 Skill，完整写入 `SKILL.md`、references、assets、agents、scripts 等包内文件。不要只复制 `SKILL.md` 冒充完整安装，也不要把插件包当普通 Skill 目录硬装。

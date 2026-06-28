@@ -6,8 +6,6 @@ import type * as McpPlanModule from "../core/mcp-plan.ts";
 import type * as ResourcePolicyModule from "../core/resource-policy.ts";
 import type * as RpcManagerModule from "../core/rpc-manager.ts";
 import type * as SessionReaderModule from "../core/session-reader.ts";
-import type * as TaskDraftModule from "../core/task-draft.ts";
-import type * as PiChannelsModule from "../../resources/extensions/pi-channels/index.ts";
 
 let mammothPromise: Promise<typeof MammothModule> | undefined;
 let piAiPromise: Promise<typeof PiAiModule> | undefined;
@@ -17,9 +15,9 @@ let mcpPlanPromise: Promise<typeof McpPlanModule> | undefined;
 let resourcePolicyPromise: Promise<typeof ResourcePolicyModule> | undefined;
 let rpcManagerPromise: Promise<typeof RpcManagerModule> | undefined;
 let sessionReaderPromise: Promise<typeof SessionReaderModule> | undefined;
-let taskDraftPromise: Promise<typeof TaskDraftModule> | undefined;
-let piChannelsPromise: Promise<typeof PiChannelsModule> | undefined;
-let preloadStarted = false;
+let preloadFoundationPromise: Promise<void> | undefined;
+let preloadRuntimePromise: Promise<void> | undefined;
+const preloadGapMs = 700;
 
 export function loadMammoth(): Promise<typeof MammothModule> {
   if (!mammothPromise) {
@@ -105,47 +103,49 @@ export function loadSessionReader(): Promise<typeof SessionReaderModule> {
   return sessionReaderPromise;
 }
 
-export function loadTaskDraft(): Promise<typeof TaskDraftModule> {
-  if (!taskDraftPromise) {
-    taskDraftPromise = import("../core/task-draft.ts").catch((error: unknown) => {
-      taskDraftPromise = undefined;
-      throw error;
-    });
-  }
-  return taskDraftPromise;
-}
-
-export function loadPiChannels(): Promise<typeof PiChannelsModule> {
-  if (!piChannelsPromise) {
-    piChannelsPromise = import("../../resources/extensions/pi-channels/index.ts").catch((error: unknown) => {
-      piChannelsPromise = undefined;
-      throw error;
-    });
-  }
-  return piChannelsPromise;
-}
-
-export function loadedPiChannels(): Promise<typeof PiChannelsModule> | undefined {
-  return piChannelsPromise;
-}
-
 export function preloadRuntime(): void {
-  if (preloadStarted) return;
-  preloadStarted = true;
+  void preloadRuntimeReady();
+}
 
-  const modules: Array<[string, Promise<unknown>]> = [
-    ["@earendil-works/pi-ai", loadPiAi()],
-    ["@earendil-works/pi-coding-agent", loadPiCodingAgent()],
-    ["rpc-manager", loadRpcManager()],
-    ["session-reader", loadSessionReader()],
-    ["resource-policy", loadResourcePolicy()]
-  ];
-
-  for (const [name, promise] of modules) {
-    promise.catch((error: unknown) => {
-      console.warn(`[PiAgentUI] runtime preload failed: ${name}: ${formatRuntimeLoadError(error)}`);
-    });
+export function preloadFoundationReady(): Promise<void> {
+  if (!preloadFoundationPromise) {
+    preloadFoundationPromise = preloadRuntimeModules([
+      ["@earendil-works/pi-ai", loadPiAi],
+      ["@earendil-works/pi-coding-agent", loadPiCodingAgent]
+    ]);
   }
+  return preloadFoundationPromise;
+}
+
+export function preloadRuntimeReady(): Promise<void> {
+  if (preloadRuntimePromise) return preloadRuntimePromise;
+
+  preloadRuntimePromise = preloadFoundationReady()
+    .then(() => delay(preloadGapMs))
+    .then(() => preloadRuntimeModules([
+      ["resource-policy", loadResourcePolicy],
+      ["rpc-manager", loadRpcManager],
+      ["session-reader", loadSessionReader]
+    ]));
+  return preloadRuntimePromise;
+}
+
+async function preloadRuntimeModules(modules: Array<[string, () => Promise<unknown>]>): Promise<void> {
+  for (const [name, load] of modules) {
+    try {
+      await load();
+    } catch (error) {
+      console.warn(`[PiAgentUI] runtime preload failed: ${name}: ${formatRuntimeLoadError(error)}`);
+    }
+    await delay(preloadGapMs);
+  }
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref();
+  });
 }
 
 function formatRuntimeLoadError(error: unknown): string {

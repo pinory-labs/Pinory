@@ -5,10 +5,14 @@ import type {
   JsonValue,
   UiMcpServerConfig,
   UiMcpToolConfig,
+  UiPluginChannel,
   UiPluginConfigPanel,
   UiPluginConfigState,
   UiPluginConfigUiHint,
+  UiPluginLifecycle,
   UiPluginManifest,
+  UiPluginProjectService,
+  UiPluginServerApi
 } from "./types.ts";
 
 export type SettingsRecord = Record<string, unknown>;
@@ -50,11 +54,15 @@ export function readPluginManifest(extensionPath: string): UiPluginManifest {
       name: readNonEmptyString(raw.name),
       description: readNonEmptyString(raw.description),
       version: readNonEmptyString(raw.version),
+      lifecycle: readPluginLifecycle(raw.lifecycle),
       format: fileName === "openclaw.plugin.json" ? "openclaw" : "plugin",
       manifestPath,
       skills: readStringArray(raw.skills),
+      projectServices: readProjectServices(raw.projectServices),
+      serverApis: readServerApis(raw.serverApis),
       configPanel: readPluginConfigPanel(raw.configPanel),
       mcp: readMcpManifest(raw.mcp),
+      channels: readPluginChannels(raw.channels),
       configSchema: toJsonValue(raw.configSchema),
       uiHints: readUiHints(raw.uiHints)
     };
@@ -63,8 +71,12 @@ export function readPluginManifest(extensionPath: string): UiPluginManifest {
   const fallbackId = basename(rootPath);
   return {
     id: fallbackId,
+    lifecycle: "lazy",
     format: "none",
     skills: [],
+    projectServices: {},
+    serverApis: {},
+    channels: {},
     uiHints: {}
   };
 }
@@ -110,10 +122,11 @@ export function isExtensionAllowedByPluginSettings(cwd: string, agentDirPath: st
 export function readPluginEnableState(cwd: string, agentDirPath: string, pluginId: string): PluginEnableState {
   const globalEnabled = readPluginEnabled(readSettingsRecord(join(agentDirPath, "settings.json")), pluginId);
   const projectEnabled = readPluginEnabled(readSettingsRecord(join(cwd, ".pi", "settings.json")), pluginId);
+  const loadEnabled = projectEnabled !== undefined ? projectEnabled : globalEnabled === true;
   return {
     globalEnabled: globalEnabled === true,
     projectEnabled: projectEnabled === true,
-    loadEnabled: globalEnabled === true || projectEnabled === true,
+    loadEnabled,
     globalConfigured: globalEnabled !== undefined,
     projectConfigured: projectEnabled !== undefined
   };
@@ -200,7 +213,7 @@ function readPluginConfigDefaults(schema: JsonValue | undefined): Record<string,
 
 function readSchemaDefaults(schema: Record<string, JsonValue>): Record<string, JsonValue> {
   if (Object.prototype.hasOwnProperty.call(schema, "default")) {
-    const defaultValue = schema.default as JsonValue;
+    const defaultValue = schema.default;
     return isJsonRecord(defaultValue) ? defaultValue : {};
   }
   const properties = schema.properties;
@@ -210,8 +223,7 @@ function readSchemaDefaults(schema: Record<string, JsonValue>): Record<string, J
   for (const [key, childSchema] of Object.entries(properties)) {
     if (!isJsonRecord(childSchema)) continue;
     if (Object.prototype.hasOwnProperty.call(childSchema, "default")) {
-      const childDefault = childSchema.default as JsonValue;
-      result[key] = childDefault;
+      result[key] = childSchema.default;
       continue;
     }
     const nestedDefaults = readSchemaDefaults(childSchema);
@@ -276,6 +288,62 @@ function readPluginConfigPanel(value: unknown): UiPluginConfigPanel | undefined 
     height: readPositiveNumber(value.height),
     timeoutMs: readPositiveNumber(value.timeoutMs)
   };
+}
+
+function readPluginLifecycle(value: unknown): UiPluginLifecycle {
+  if (value === "static" || value === "lazy" || value === "project") return value;
+  return "lazy";
+}
+
+function readProjectServices(value: unknown): Record<string, UiPluginProjectService> {
+  if (!isRecord(value)) return {};
+  const result: Record<string, UiPluginProjectService> = {};
+  for (const [serviceId, rawService] of Object.entries(value)) {
+    const normalizedServiceId = normalizeServiceId(serviceId);
+    if (!normalizedServiceId || !isRecord(rawService)) continue;
+    const entry = readNonEmptyString(rawService.entry);
+    const start = readNonEmptyString(rawService.start);
+    if (!entry || !start) continue;
+    result[normalizedServiceId] = {
+      entry,
+      start,
+      stop: readNonEmptyString(rawService.stop)
+    };
+  }
+  return result;
+}
+
+function readServerApis(value: unknown): Record<string, UiPluginServerApi> {
+  if (!isRecord(value)) return {};
+  const result: Record<string, UiPluginServerApi> = {};
+  for (const [apiId, rawApi] of Object.entries(value)) {
+    const normalizedApiId = normalizeServiceId(apiId);
+    if (!normalizedApiId || !isRecord(rawApi)) continue;
+    const entry = readNonEmptyString(rawApi.entry);
+    const handler = readNonEmptyString(rawApi.handler);
+    if (!entry || !handler) continue;
+    result[normalizedApiId] = { entry, handler };
+  }
+  return result;
+}
+
+function readPluginChannels(value: unknown): Record<string, UiPluginChannel> {
+  if (!isRecord(value)) return {};
+  const result: Record<string, UiPluginChannel> = {};
+  for (const [channelId, rawChannel] of Object.entries(value)) {
+    const normalizedChannelId = normalizeServiceId(channelId);
+    if (!normalizedChannelId || !isRecord(rawChannel)) continue;
+    result[normalizedChannelId] = {
+      label: readNonEmptyString(rawChannel.label),
+      description: readNonEmptyString(rawChannel.description)
+    };
+  }
+  return result;
+}
+
+function normalizeServiceId(value: string): string | undefined {
+  const normalized = value.trim().replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+  return normalized.length > 0 ? normalized : undefined;
 }
 
 function readMcpServerConfig(raw: SettingsRecord): UiMcpServerConfig | undefined {
@@ -367,10 +435,9 @@ function toJsonValue(value: unknown): JsonValue | undefined {
   if (value === undefined) return undefined;
   if (value === null || typeof value === "boolean" || typeof value === "number" || typeof value === "string") return value;
   if (Array.isArray(value)) {
-    const items = value
+    return value
       .map((item) => toJsonValue(item))
       .filter((item): item is JsonValue => item !== undefined);
-    return items;
   }
   if (!isRecord(value)) return undefined;
   return sanitizeJsonObject(value);

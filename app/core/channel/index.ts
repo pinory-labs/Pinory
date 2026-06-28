@@ -3,13 +3,13 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { invalidateSessionPathCache, resolveSessionPath } from "../session-reader.ts";
+import { notifySessionFileChanged, notifySessionRuntimeEvent } from "../session-events.ts";
 import { appDir, buildDir } from "../paths.ts";
 import { pathKey } from "../path-utils.ts";
 import { createPiAgentUiEnvironment } from "../runtime-env.ts";
+import { getChannelTurnContext } from "./context.ts";
 
 export type ChannelRunRecord = Record<string, unknown>;
-
-export const CHANNEL_NOTIFY_EVENT = "piagentui:channel-notify";
 
 export type ChannelNotifyDelivery = {
   channelId: string;
@@ -32,10 +32,18 @@ export type ChannelNotifyRequest = {
   target?: ChannelNotificationTarget;
   taskId?: string;
   runId?: string;
-  respond?: (result: ChannelNotifyResult) => void;
+};
+
+export type ChannelNotifyHandler = (request: ChannelNotifyRequest) => Promise<ChannelNotifyResult>;
+
+type ChannelNotifyHandlerEntry = {
+  cwd: string;
+  pluginId: string;
+  handler: ChannelNotifyHandler;
 };
 
 export type ChannelNotificationTarget = {
+  pluginId?: string;
   channelId: string;
   targetId: string;
   participantId: string;
@@ -51,6 +59,7 @@ export type ChannelTextReplyOptions = {
   channelId: string;
   participantId: string;
   prompt: string;
+  systemPrompt?: string;
   timeoutMs: number;
   modelPatterns?: string[];
   sessionPrefix?: string;
@@ -69,6 +78,17 @@ export type ChannelControlOptions = {
   workerEnv?: string;
 };
 
+export type ChannelSlashCommandName = "help" | "new" | "reset" | "stop" | "compact";
+
+export type ChannelSlashCommand = {
+  name: ChannelSlashCommandName;
+  args: string;
+};
+
+export type ChannelTurnContext = {
+  systemPrompt?: string;
+};
+
 export type ChannelReplyWorkerRetainOptions = {
   cwd: string;
   workerEnv?: string;
@@ -79,6 +99,7 @@ type ChannelWorkerResponse = {
   ok?: unknown;
   text?: unknown;
   error?: unknown;
+  event?: unknown;
 };
 
 type ChannelWorkerCommand = "prompt" | "compact";
@@ -87,6 +108,7 @@ type PendingReply = {
   resolve: (text: string) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
+  sessionId: string;
 };
 
 type ChannelReplyWorker = {
@@ -106,9 +128,14 @@ type ChannelWorkerExecutable = {
   args: string[];
 };
 
+declare global {
+  var __piAgentUiChannelNotifyHandlers: Map<string, ChannelNotifyHandlerEntry> | undefined;
+}
+
 const channelReplyWorkers = new Map<string, ChannelReplyWorker>();
 const channelReplyWorkerIdleMs = 300_000;
 const maxWorkerStderrLength = 4000;
+const channelSlashCommandNames = new Set<ChannelSlashCommandName>(["help", "new", "reset", "stop", "compact"]);
 
 export function channelDataDir(cwd: string, pluginId: string, channelId: string): string {
   return path.join(cwd, ".pi", "data", pluginId, safeId(channelId));
@@ -124,6 +151,58 @@ export function readChannelNotificationTarget(dir: string): ChannelNotificationT
 export function writeChannelNotificationTarget(dir: string, target: ChannelNotificationTarget): void {
   mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, "notification-target.json"), `${JSON.stringify(target, null, 2)}\n`, "utf8");
+}
+
+export function registerChannelNotifyHandler(options: {
+  cwd: string;
+  pluginId: string;
+  handler: ChannelNotifyHandler;
+}): () => void {
+  const key = channelNotifyHandlerKey(options.cwd, options.pluginId);
+  channelNotifyHandlers().set(key, {
+    cwd: path.resolve(options.cwd),
+    pluginId: options.pluginId,
+    handler: options.handler
+  });
+  return () => {
+    channelNotifyHandlers().delete(key);
+  };
+}
+
+export function unregisterChannelNotifyHandler(options: {
+  cwd: string;
+  pluginId: string;
+}): void {
+  channelNotifyHandlers().delete(channelNotifyHandlerKey(options.cwd, options.pluginId));
+}
+
+export async function sendChannelNotification(request: ChannelNotifyRequest): Promise<ChannelNotifyResult> {
+  const targetPluginId = request.target?.pluginId?.trim();
+  const handlers = [...channelNotifyHandlers().values()].filter((entry) => {
+    if (pathKey(entry.cwd) !== pathKey(request.cwd)) return false;
+    return !targetPluginId || entry.pluginId === targetPluginId;
+  });
+  if (handlers.length === 0) {
+    return { delivered: false, message: "channel plugin is not enabled", deliveries: [] };
+  }
+
+  const results = await Promise.allSettled(handlers.map((entry) => entry.handler(request)));
+  const deliveries: ChannelNotifyDelivery[] = [];
+  const messages: string[] = [];
+  for (const result of results) {
+    if (result.status === "fulfilled") {
+      deliveries.push(...result.value.deliveries);
+      if (result.value.message) messages.push(result.value.message);
+      continue;
+    }
+    messages.push(result.reason instanceof Error ? result.reason.message : String(result.reason));
+  }
+  const delivered = deliveries.some((item) => item.status === "sent");
+  return {
+    delivered,
+    message: messages.filter(Boolean).join("; ") || (delivered ? "channel notification sent" : "channel notification skipped"),
+    deliveries
+  };
 }
 
 function readProcessedMessageKeys(dir: string): Set<string> {
@@ -328,14 +407,14 @@ function sendChannelWorkerRequest(
       rejectPromise(new Error("channel 回复超时"));
       stopChannelReplyWorker(worker);
     }, options.timeoutMs);
-    worker.pending.set(id, { resolve: resolvePromise, reject: rejectPromise, timer });
+    worker.pending.set(id, { resolve: resolvePromise, reject: rejectPromise, timer, sessionId });
 
     const payload = JSON.stringify({
       id,
       command,
       cwd: options.cwd,
       sessionId,
-      ...("prompt" in options ? { prompt: options.prompt } : {}),
+      ...("prompt" in options ? { prompt: options.prompt, systemPrompt: options.systemPrompt } : {}),
       modelPattern
     });
 
@@ -376,11 +455,21 @@ function handleChannelWorkerLine(worker: ChannelReplyWorker, line: string): void
   if (typeof response.id !== "string") return;
   const pending = worker.pending.get(response.id);
   if (!pending) return;
+
+  if (isRecord(response.event)) {
+    notifySessionRuntimeEvent({
+      sessionId: pending.sessionId,
+      event: response.event
+    });
+    return;
+  }
+
   worker.pending.delete(response.id);
   clearTimeout(pending.timer);
   scheduleChannelReplyWorkerIdle(worker);
 
   if (response.ok === true) {
+    notifySessionFileChanged({ sessionId: pending.sessionId, reason: "channel" });
     pending.resolve(typeof response.text === "string" ? response.text : "");
     return;
   }
@@ -434,6 +523,22 @@ export function shutdownChannelReplyWorkers(cwd?: string, workerEnv?: string): v
     if (expectedKey && worker.key !== expectedKey) continue;
     stopChannelReplyWorker(worker);
   }
+}
+
+export function parseChannelSlashCommand(text: string): ChannelSlashCommand | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("/")) return null;
+
+  const match = /^\/([A-Za-z][A-Za-z0-9_-]*)(?:\s+([\s\S]*))?$/u.exec(trimmed);
+  if (!match) return null;
+
+  const name = match[1]?.toLowerCase();
+  if (!isChannelSlashCommandName(name)) return null;
+
+  return {
+    name,
+    args: match[2]?.trim() ?? ""
+  };
 }
 
 function channelReplyWorkerKey(options: ChannelReplyWorkerRetainOptions): string {
@@ -492,4 +597,23 @@ function readJsonFile<T>(filePath: string): T | null {
   } catch {
     return null;
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isChannelSlashCommandName(value: string | undefined): value is ChannelSlashCommandName {
+  return Boolean(value && channelSlashCommandNames.has(value as ChannelSlashCommandName));
+}
+
+function channelNotifyHandlers(): Map<string, ChannelNotifyHandlerEntry> {
+  if (!globalThis.__piAgentUiChannelNotifyHandlers) {
+    globalThis.__piAgentUiChannelNotifyHandlers = new Map();
+  }
+  return globalThis.__piAgentUiChannelNotifyHandlers;
+}
+
+function channelNotifyHandlerKey(cwd: string, pluginId: string): string {
+  return `${pathKey(cwd)}|${pluginId}`;
 }

@@ -3,13 +3,37 @@
   "name": "通道",
   "description": "统一管理微信、飞书等外部消息通道，把外部消息接入当前项目助手。",
   "version": "0.1.0",
+  "lifecycle": "project",
+  "projectServices": {
+    "listener": {
+      "entry": "./index.ts",
+      "start": "startPiChannelsProject",
+      "stop": "stopPiChannelsProject"
+    }
+  },
   "configPanel": {
     "entry": "./panel/index.html",
     "rpcEntry": "./panel/rpc.ts",
     "height": 360,
     "timeoutMs": 45000
   },
+  "channels": {
+    "wechat": {
+      "label": "微信",
+      "description": "微信官方 channel"
+    },
+    "feishu": {
+      "label": "飞书",
+      "description": "飞书官方 channel"
+    }
+  },
   "uiHints": {
+    "wechat": {
+      "label": "微信"
+    },
+    "feishu": {
+      "label": "飞书"
+    },
     "wechat.autoStart": {
       "label": "微信自动监听",
       "help": "插件启用并保存重载后按项目启动微信监听。扫码绑定成功会自动开启；关闭后需保存并重载才会停止已运行监听。"

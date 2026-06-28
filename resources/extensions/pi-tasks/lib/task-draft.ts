@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { complete, type Api, type AssistantMessage, type Message, type Model } from "@earendil-works/pi-ai";
 import { AuthStorage, ModelRegistry } from "@earendil-works/pi-coding-agent";
-import { agentDir, globalModelsFile } from "./paths.ts";
+import { getPiAgentUIHostApi } from "../../../plugin-runtime/piagentui-host.ts";
 import { inferPiTaskDraft, normalizePiTaskDraft, type UiTaskDraft } from "./task-config.ts";
 
 type PreferredTaskDraftModel = {
@@ -27,7 +27,7 @@ const TASK_DRAFT_SYSTEM_PROMPT = [
   "cronTz 是可选时区，例如 Asia/Shanghai；无法确定时用空字符串。",
   "常见时间优先用 preset；复杂时间用 cron。例如每月第一个周三 09:00 用 cronExpr=0 9 1-7 * 3。",
   "delivery 只能是 headless、current-session、new-session、channel、none。agent 默认 headless，reminder 默认 channel，todo 默认 none。",
-  "channelTarget 只能是 wechat、feishu 或空字符串。reminder 默认 wechat，其他模式用空字符串。",
+  "channelTarget 是提醒通道 ID；无法确定时用空字符串，由用户确认时选择。",
   "executionMode 只能是 single、loop。默认 single；只有任务明确需要持续排查、失败后继续、直到完成/通过/找到原因时才用 loop。",
   "loopMaxSteps 默认 5，范围 1-20；loopMaxMinutes 默认 15，范围 1-180。非 loop 也必须输出默认值。",
   "prompt 只在 mode=agent 时填写，写清楚后台要执行什么；其他模式为空字符串。",
@@ -48,8 +48,9 @@ export async function createTaskDraft(text: string, preferredModel?: PreferredTa
 }
 
 async function createAiTaskDraft(text: string, preferredModel: PreferredTaskDraftModel | undefined): Promise<UiTaskDraft> {
-  const authStorage = AuthStorage.create(join(agentDir, "auth.json"));
-  const modelRegistry = ModelRegistry.create(authStorage, globalModelsFile);
+  const api = getPiAgentUIHostApi("pi-tasks");
+  const authStorage = AuthStorage.create(join(api.paths.agentDir, "auth.json"));
+  const modelRegistry = ModelRegistry.create(authStorage, api.paths.globalModelsFile);
   const model = selectModel(modelRegistry, preferredModel);
   if (!model) throw new Error("没有可用模型");
   const auth = await modelRegistry.getApiKeyAndHeaders(model);
@@ -153,8 +154,7 @@ function readDelivery(value: unknown, mode: UiTaskDraft["mode"]): UiTaskDraft["d
 
 function readChannelTarget(value: unknown, mode: UiTaskDraft["mode"]): UiTaskDraft["channelTarget"] {
   if (mode !== "reminder") return "";
-  if (value === "wechat" || value === "feishu") return value;
-  return "wechat";
+  return typeof value === "string" ? value.trim() : "";
 }
 
 function readExecutionMode(value: unknown, mode: UiTaskDraft["mode"]): UiTaskDraft["executionMode"] {

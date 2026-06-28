@@ -12,7 +12,7 @@ resources  <  userdata/.pi/agent  <  当前项目/.pi
 
 系统插件放在 `resources/extensions`，但启用状态不写绝对路径。PiAgentUI 只通过各作用域 `settings.json` 里的 `plugins.entries.<plugin-id>.enabled` 判断是否加载系统、全局或项目插件。
 
-`settings.extensions` 只保留给用户手写的 Pi 原生 extension 路径。PiAgentUI 管理的插件不写入这里，避免便携版换目录后失效。
+PiAgentUI 不通过 `settings.extensions` 加载插件。所有插件都必须放在系统、全局或项目插件目录，并通过 `plugins.entries.<plugin-id>.enabled` 启用。
 
 内置提示词统一放在 `resources/prompts`。例如内置 `SYSTEM.md` 应放在 `resources/prompts/SYSTEM.md`，不要放在 `resources` 根目录。
 

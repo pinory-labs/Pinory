@@ -11,6 +11,23 @@ import type { KnowledgeStatus, LoadedKnowledgeConfig } from "./lib/types.ts";
 const autoSearchCacheLimit = 64;
 const autoSearchCache = new Map<string, string>();
 const indexingByProject = new Map<string, Promise<void>>();
+const indexingTokens = new Map<string, symbol>();
+const backgroundIndexDelayMs = 1500;
+
+export async function startPiKnowledgeProject(request: { cwd: string }): Promise<void> {
+  const projectDir = request.cwd;
+  const config = loadConfig(projectDir);
+  await ensureKnowledgeDirectories(config);
+  if (config.autoIndex) {
+    scheduleBackgroundIndex(config);
+  }
+}
+
+export async function stopPiKnowledgeProject(request: { cwd: string; reason?: "reload" | "shutdown" }): Promise<void> {
+  const projectDir = request.cwd;
+  indexingByProject.delete(projectDir);
+  indexingTokens.delete(projectDir);
+}
 
 export default function piKnowledge(pi: ExtensionAPI): void {
   pi.registerTool({
@@ -101,9 +118,6 @@ export default function piKnowledge(pi: ExtensionAPI): void {
     await ensureKnowledgeDirectories(config);
     const status = await readKnowledgeStatus(config);
     setStatus(ctx, status);
-    if (config.autoIndex) {
-      scheduleBackgroundIndex(config, ctx);
-    }
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
@@ -145,20 +159,34 @@ async function ensureIndexReady(config: LoadedKnowledgeConfig): Promise<void> {
   await runKnowledgeIndex(config);
 }
 
-function scheduleBackgroundIndex(config: LoadedKnowledgeConfig, ctx: ExtensionContext): void {
+function scheduleBackgroundIndex(config: LoadedKnowledgeConfig, ctx?: ExtensionContext): void {
   const old = indexingByProject.get(config.projectDir);
   if (old) return;
-  const task = runKnowledgeIndex(config)
+  const token = Symbol(config.projectDir);
+  indexingTokens.set(config.projectDir, token);
+  const task = delay(backgroundIndexDelayMs)
+    .then(() => {
+      if (indexingTokens.get(config.projectDir) !== token) return undefined;
+      return runKnowledgeIndex(config);
+    })
     .then((status) => {
-      setStatus(ctx, status);
+      if (!status) return;
+      if (ctx) setStatus(ctx, status);
     })
     .catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
+      if (!ctx) {
+        console.warn(`[PiAgentUI] knowledge auto index failed: ${message}`);
+        return;
+      }
       ctx.ui.setStatus(pluginId, "知识库：索引失败");
       ctx.ui.notify(`知识库自动索引失败：${message}`, "warning");
     })
     .finally(() => {
-      indexingByProject.delete(config.projectDir);
+      if (indexingTokens.get(config.projectDir) === token) {
+        indexingTokens.delete(config.projectDir);
+        indexingByProject.delete(config.projectDir);
+      }
     });
   indexingByProject.set(config.projectDir, task);
 }
@@ -177,6 +205,13 @@ async function searchContextWithTimeout(config: LoadedKnowledgeConfig, query: st
 function timeout(ms: number): Promise<string> {
   return new Promise((resolvePromise) => {
     setTimeout(() => resolvePromise(""), ms);
+  });
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolvePromise) => {
+    const timer = setTimeout(resolvePromise, ms);
+    timer.unref();
   });
 }
 

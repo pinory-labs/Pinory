@@ -7,7 +7,7 @@ PiAgentUI 把 MCP 作为插件能力处理，不作为独立的常驻系统。
 ```text
 插件未启用：不加载插件，不启动 MCP，不连接 HTTP/SSE，不注册工具。
 插件启用：只允许该插件的 MCP 进入可用范围。
-开会话：只读取本地 MCP 工具清单缓存，不主动连接 MCP server。
+开会话：只读取 manifest 静态工具声明或本地 MCP 工具清单缓存，不主动连接 MCP server。
 调用工具：只有真正执行 MCP 工具时，才连接对应 MCP server。
 工具调用结束：连接进入空闲复用状态，默认 3 分钟无调用后关闭。
 会话销毁或重载：立即关闭本会话按需启动过的 MCP 连接。
@@ -95,4 +95,4 @@ MCP 工具在 PiAgentUI 运行时注册为：
 mcp__<plugin-id>__<server-name>__<tool-name>
 ```
 
-只有存在工具清单的 MCP server 才会挂载 MCP bridge。没有工具清单时，不注册占位工具，也不为了探测而拖慢会话启动。
+只有存在工具清单的 MCP server 才会挂载 MCP bridge。没有工具清单时，不注册占位工具，也不为了探测而拖慢会话启动；需要工具清单时走“刷新 MCP 工具清单”入口，由刷新流程单独连接一次 MCP server 并写入缓存。

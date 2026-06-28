@@ -78,32 +78,29 @@ GET    /api/models-config
 POST   /api/models-config/provider
 GET    /api/resources
 PATCH  /api/extensions
-GET    /api/tasks-config
-PATCH  /api/tasks-config
+POST   /api/plugin-api
 ```
 
-管理接口不应该直接触发模型回复。
+管理接口不应该直接触发模型回复。插件专属管理能力统一走 `/api/plugin-api`，由插件在 `plugin.json.serverApis` 声明 `entry` 和 `handler`。`app\server` 只负责通用分发，不写任务、商店、记忆等插件专属路由；`app\core` 只放资源合成、生命周期、MCP、会话等通用机制，不 import 具体插件实现。
+
+Web 前端同样遵守插件边界：除任务面板这个产品级特例外，主 UI 不能为具体插件 ID、通道名或插件业务写专属逻辑。插件配置、配置面板、Server API 和通道显示名都必须来自 manifest 和通用资源接口。
 
 ## Channel 边界
 
-当前方向：Web 前端独立于 core，通过 HTTP/API 接入 core。channel 是项目级外部消息入口运行能力，负责会话空间、去重、运行记录、媒体落盘和外部平台投递；微信、飞书、HTTP webhook 等具体平台连接由系统插件实现。server 只提供轻量 channel supervisor，根据项目插件启用状态启动或停止监听，不接管普通会话资源加载。
+Web 前端独立于 core，通过 HTTP/API 接入 core。channel 是项目级外部消息入口能力，例如微信、飞书、HTTP webhook。具体平台连接由系统插件实现；当前内置插件是 `resources\extensions\pi-channels`。
 
-内置 `pi-channels` 是系统 channel 插件，一个项目可以同时绑定多个 channel。每个 channel 共享同一个项目运行环境，但使用独立会话空间和数据子目录，例如：
+一个项目可以同时绑定多个 channel。每个 channel 共享同一个项目运行环境，但使用独立会话空间和数据子目录，例如：
 
 ```text
 <cwd>\.pi\data\pi-channels\wechat
 <cwd>\.pi\data\pi-channels\feishu
 ```
 
-channel 插件必须绑定明确的项目上下文。外部消息投递时必须带项目 cwd、项目会话 id 或由插件明确创建项目会话，不能依赖 Web 当前选中的项目。插件未启用时，不动态加载、不监听、不连接外部平台。PiAgentUI 不接管 PiAgent 原生 hook。
+channel 插件必须绑定明确的项目上下文。外部消息投递时必须带项目 cwd、项目会话 id 或由插件明确创建项目会话，不能依赖 Web 当前选中的项目。插件未启用时，不动态加载、不监听、不连接外部平台。
 
-channel 后台回复不读取 Web 当前模型下拉框。收到外部消息后，回复路径会按对应项目 cwd 启动同一套 PiAgentUI 项目会话，所以提示词、插件、Skill、MCP、目录限制和 Web 项目会话一致。回复 worker 不作为 channel 常驻后台服务预热；插件停用、项目删除、保存并重载或应用退出时会停止监听并清理已有回复 worker。没有显式 channel 模型配置时，使用 `userdata\.pi\agent\settings.json` 的 `defaultProvider` / `defaultModel`。如果插件配置了 channel 主力模型和备用模型，worker 会在项目会话里切换到指定模型；主力模型失败后按备用模型顺序重试。
+channel 后台回复按对应项目 cwd 启动同一套 PiAgentUI 项目会话，所以提示词、插件、Skill、MCP、目录限制和 Web 项目会话一致。回复 worker 不作为 channel 常驻后台服务预热；插件停用、项目删除、保存并重载或应用退出时会停止监听并清理已有回复 worker。
 
-channel 命令在进入模型前处理，不写入普通对话提示词。`/new` 通过通道数据目录的 `session-state.json` 为当前参与者切换会话轮次；`/reset` 删除当前参与者对应的 channel 会话文件并清理路径缓存，但保持同一个 channel 会话身份；`/stop` 只停止当前回复 worker，不停止监听服务；`/compact` 复用同一 worker 协议执行当前 channel 会话总结。
-
-扫码绑定、状态检查、凭据测试这类复杂配置交互通过插件自带 `configPanel` 实现。HTTP server 只提供面板容器和受管 RPC 通道，不把微信、飞书等具体平台 API 写进 server；简单配置仍走 `configSchema + uiHints` 自动表单。微信平台连接在插件里轮询 iLink；飞书平台连接在插件里启动项目级事件回调监听。
-
-OpenClaw hook relay 指把外部消息、模型请求、工具调用和回复发送等事件转发给 OpenClaw 风格 hook，让 hook 有机会观察、改写或拦截流程。PiAgentUI 当前不接入这层 relay；channel 插件先直接完成自己的消息收发和项目路由，不把 hook 作为默认依赖。
+`app\core\channel` 当前只保留 channel 会话运行和任务通知需要的内部共享桥。微信、飞书等平台 API 仍在 `pi-channels` 插件内，不写进 core。更细的插件生命周期和 channel 边界见 `plugin-management.md`。
 
 ## 资源合成
 

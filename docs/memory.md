@@ -70,6 +70,12 @@ userdata\.pi\agent\data\mempalace
 
 如果搜索结果为空，工具应该返回空结果，而不是以错误码失败。
 
+## LLM 精炼
+
+MemPalace 的 LLM-assisted refinement 默认关闭。关闭时，插件在 init/rebuild 时强制传 `--no-llm`，不会访问本机 Ollama，也不会调用外部模型。
+
+需要开启时，在 MemPalace 插件配置里打开 `llm.enabled`，并从 PiAgentUI 已配置模型中选择 `llm.model.primary`。当前只支持 OpenAI-compatible Chat Completions 模型；配置不完整时应直接报错，不允许静默回退到 Ollama。
+
 ## 梦境任务
 
 梦境负责长期记忆治理，不是聊天总结器。

@@ -7,7 +7,7 @@ services:
     ports:
       - "30143:30143"
     volumes:
-      - ./userdata:/data
+      - ./docker-data/userdata:/data
     environment:
       PIAGENTUI_HOME: /data
       PIAGENTUI_HOST: 0.0.0.0

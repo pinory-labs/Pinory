@@ -38,13 +38,7 @@ POST   /api/skills/search
 POST   /api/skills/install
 GET    /api/config-summary
 GET    /api/prompt-files
-GET    /api/tasks-config
-PATCH  /api/tasks-config
-POST   /api/tasks/draft
-POST   /api/tasks/todo
-POST   /api/tasks
-PATCH  /api/tasks
-DELETE /api/tasks
+POST   /api/plugin-api
 GET    /api/sessions
 GET    /api/sessions/:id
 GET    /api/sessions/:id/context
@@ -66,3 +60,4 @@ POST   /api/upload
 - 运行时状态只来自当前 session。
 - 模型、插件、任务配置变更后销毁当前运行 session，下次按新配置重新启动。
 - 用户数据放在 `userdata`，内置资源放在 `resources`，不修改 PiAgent 本体。
+- 插件专属能力必须通过 `POST /api/plugin-api` 调用插件在 `plugin.json.serverApis` 声明的入口；`app\server` 不新增插件专属路由，`app\core` 不 import 具体插件实现。

@@ -133,7 +133,7 @@ function previewPluginImport(
   actions.push("复制整个插件目录");
   if (manifest.format === "openclaw") {
     actions.push("转换 openclaw.plugin.json 为 plugin.json");
-    warnings.push("OpenClaw 插件只做目录迁移；MCP 声明会保留，runtime hook、provider、channel 暂不接管");
+    warnings.push("OpenClaw 插件只做目录迁移；MCP 和 channels 声明会保留，runtime hook、provider、OpenClaw channel runtime 暂不接管");
   }
   if (manifest.skills.length > 0) {
     actions.push("保留 manifest skills 声明的插件附带 Skill");
@@ -235,12 +235,22 @@ function writeMigratedPluginManifest(targetPath: string, sourcePath: string): vo
   };
   const description = readNonEmptyString(raw.description);
   const version = readNonEmptyString(raw.version);
+  const lifecycle = toJsonValue(raw.lifecycle);
+  const projectServices = toJsonValue(raw.projectServices);
+  const serverApis = toJsonValue(raw.serverApis);
+  const configPanel = toJsonValue(raw.configPanel);
   const configSchema = toJsonValue(raw.configSchema);
   const uiHints = toJsonValue(raw.uiHints);
   const mcp = toJsonValue(raw.mcp);
+  const channels = toJsonValue(raw.channels);
   if (description) migrated.description = description;
   if (version) migrated.version = version;
+  if (lifecycle !== undefined) migrated.lifecycle = lifecycle;
+  if (projectServices !== undefined) migrated.projectServices = projectServices;
+  if (serverApis !== undefined) migrated.serverApis = serverApis;
+  if (configPanel !== undefined) migrated.configPanel = configPanel;
   if (mcp !== undefined) migrated.mcp = mcp;
+  if (channels !== undefined) migrated.channels = channels;
   if (configSchema !== undefined) migrated.configSchema = configSchema;
   if (uiHints !== undefined) migrated.uiHints = uiHints;
 

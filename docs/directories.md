@@ -44,7 +44,6 @@ userdata\
   .pi\agent\                  用户全局配置、模型、会话
   default\                    默认项目工作目录
   projects.json               PiAgentUI 项目助手列表
-  uploads\                    上传文件
   logs\                       日志
   tool-cache\                 工具缓存
 ```
@@ -65,6 +64,12 @@ userdata\
   prompts\
   extensions\
   data\
+```
+
+普通项目资源放在项目根目录下，不写入 `.pi`。浏览器上传的附件默认保存到：
+
+```text
+<cwd>\Attachments
 ```
 
 项目根目录 `AGENTS.md` 在 PiAgentUI 中忽略。项目规则写入 `<cwd>\.pi\AGENTS.md`。

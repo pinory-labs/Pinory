@@ -132,7 +132,7 @@ resources\extensions
 plugins.entries.<plugin-id>.enabled
 ```
 
-`settings.extensions` 只给用户手写的 Pi 原生 extension 路径使用。PiAgentUI 管理的插件不写入 `settings.extensions`，也不会把 `resources\extensions` 的绝对路径写进用户或项目配置。
+PiAgentUI 不再通过 `settings.extensions` 或 `resources\settings.json` 的 `extensions` 字段加载插件。所有插件都必须放在系统、全局或项目插件目录，并通过 `plugins.entries.<plugin-id>.enabled` 启用。
 
 ## 插件 Manifest
 

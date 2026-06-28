@@ -20,14 +20,15 @@ ENV NODE_ENV=production \
     PI_SKIP_VERSION_CHECK=1
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates git python3 python3-venv \
+    && apt-get install -y --no-install-recommends ca-certificates git python3 python3-venv ripgrep fd-find \
+    && ln -sf /usr/bin/fdfind /usr/local/bin/fd \
     && python3 -m venv /opt/mempalace \
     && /opt/mempalace/bin/pip install --no-cache-dir --upgrade pip \
     && /opt/mempalace/bin/pip install --no-cache-dir mempalace \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-ENV PATH="/opt/mempalace/bin:${PATH}"
+ENV PATH="/opt/mempalace/bin:/usr/bin:${PATH}"
 
 COPY --from=build /app/build ./build
 COPY --from=build /app/resources ./resources

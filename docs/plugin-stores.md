@@ -30,9 +30,10 @@ https://cn.clawhub-mirror.com/
 当前已实现安装闭环：
 
 ```text
-POST /api/openclaw-store/search
-POST /api/openclaw-store/inspect
-POST /api/openclaw-store/install
+POST /api/plugin-api
+pluginId: pi-plugin-manager
+apiId: manager
+action: openclaw-store-search | openclaw-store-inspect | openclaw-store-install
 ```
 
 当前支持 ClawHub 官方源和 `cn.clawhub-mirror.com` 镜像源的 OpenClaw 搜索、预检和安装。安装时使用商店下载包，按包内容识别类型：
@@ -210,7 +211,9 @@ openclaw.plugin.json -> plugin.json
 workspace\skills\<name> -> .pi\skills\<name>
 manifest skills -> plugin.json skills
 mcp.servers -> plugin.json mcp.servers
-configSchema / uiHints -> 原样保留
+serverApis / projectServices -> 原样保留
+configSchema / uiHints / configPanel -> 原样保留
+channels -> plugin.json channels
 ```
 
 需要适配的后台能力：
@@ -219,7 +222,7 @@ configSchema / uiHints -> 原样保留
 OpenClaw channel / service 注册 API
 ```
 
-这类插件可以在迁移时生成 PiAgentUI 入口或挂接薄适配层，把 OpenClaw 风格注册映射到 PiAgentUI 的后台服务宿主。适配层只翻译可自然映射的能力，不接管完整 OpenClaw runtime。
+这类插件可以在迁移时生成 PiAgentUI 入口或挂接薄适配层，把 OpenClaw 风格注册映射到 PiAgentUI 的项目级插件服务规则。适配层只翻译可自然映射的能力，不接管完整 OpenClaw runtime。具体生命周期边界见 `plugin-management.md`。
 
 不自动兼容：
 
@@ -237,11 +240,11 @@ OpenClaw 安装管理和账号体系
 
 ```text
 1. 使用本地 PiAgentUI 后端 API，默认 http://127.0.0.1:30143。
-2. 调用 /api/openclaw-store/search，传 query、limit、projectId 或 cwd；需要限定类型时传 kind=skill/plugin/all。
+2. 调用 /api/plugin-api，传 pluginId=pi-plugin-manager、apiId=manager、action=openclaw-store-search、query、limit、projectId 或 cwd；需要限定类型时传 kind=skill/plugin/all。
 3. 展示候选结果、来源、版本、兼容级别和警告。
 4. 用户确认目标和安装作用域。
-5. 调用 /api/openclaw-store/inspect，展示安装前详情和 securityReport；用户要求扫描或 AI 分析时传 security.scan=true / security.aiAnalysis=true。
-6. 调用 /api/openclaw-store/install，传 sourceId、slug、scope、overwrite、projectId 或 cwd，以及 securityScanId、confirmSecurityWarnings、aiReviewSummary、aiReviewVerdict。
+5. 调用 /api/plugin-api，传 action=openclaw-store-inspect，展示安装前详情和 securityReport；用户要求扫描或 AI 分析时传 security.scan=true / security.aiAnalysis=true。
+6. 调用 /api/plugin-api，传 action=openclaw-store-install、sourceId、slug、scope、overwrite、projectId 或 cwd，以及 securityScanId、confirmSecurityWarnings、aiReviewSummary、aiReviewVerdict。
 7. 展示 install.path、install.installedFiles 和 install.warnings。
 8. 如安装的是插件，再询问是否启用；Skill 安装到目录后随资源刷新可用。
 ```
@@ -253,16 +256,15 @@ OpenClaw 安装管理和账号体系
 插件管理器已补齐 OpenClaw 商店安装接口：
 
 ```text
-POST   /api/openclaw-store/search
-POST   /api/openclaw-store/inspect
-POST   /api/openclaw-store/install
+POST   /api/plugin-api
+body:  { pluginId: "pi-plugin-manager", apiId: "manager", action: "openclaw-store-search" }
+body:  { pluginId: "pi-plugin-manager", apiId: "manager", action: "openclaw-store-inspect" }
+body:  { pluginId: "pi-plugin-manager", apiId: "manager", action: "openclaw-store-install" }
 ```
 
 后续再补：
 
 ```text
-GET    /api/openclaw-stores
-PATCH  /api/openclaw-stores
 OpenClaw 插件包安装界面
 SkillHub API 适配
 ```

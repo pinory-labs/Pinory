@@ -3,7 +3,9 @@
   "name": "插件管理器",
   "description": "PiAgentUI 系统插件，提供插件启停、本地导入、OpenClaw 生态商店源和迁移安装入口。",
   "version": "1.0.0",
-  "skills": ["./skills"],
+  "skills": [
+    "./skills"
+  ],
   "uiHints": {
     "enabledSources": {
       "label": "内置商店源",
@@ -36,9 +38,15 @@
         "type": "array",
         "items": {
           "type": "string",
-          "enum": ["clawhub-cn", "clawhub"]
+          "enum": [
+            "clawhub-cn",
+            "clawhub"
+          ]
         },
-        "default": ["clawhub-cn", "clawhub"]
+        "default": [
+          "clawhub-cn",
+          "clawhub"
+        ]
       },
       "customSources": {
         "type": "string",
@@ -52,6 +60,12 @@
         "type": "boolean",
         "default": false
       }
+    }
+  },
+  "serverApis": {
+    "manager": {
+      "entry": "./lib/server-api.ts",
+      "handler": "handlePluginManagerServerApi"
     }
   }
 }

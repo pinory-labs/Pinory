@@ -18,9 +18,8 @@
 | 模型供应商、模型列表、思考等级、兼容项 | `models.md` |
 | SYSTEM / AGENTS / APPEND_SYSTEM 合成规则 | `prompts.md` |
 | skill / prompt / theme 资源层级 | `resources.md` |
-| 插件加载、启用、依赖、数据目录 | `extensions.md` |
+| 插件加载、启用、配置、后台生命周期、依赖、OpenClaw 兼容 | `plugin-management.md` |
 | OpenClaw 商店、SkillHub / ClawHub 搜索、迁移安装 | `plugin-stores.md` |
-| 后台服务宿主、常驻监听、按需后台资源 | `background-services.md` |
 | MCP 工具、工具清单缓存、按需连接 | `mcp.md` |
 | 长期记忆、MemPalace、全局/项目记忆 | `memory.md` |
 | 任务、心跳、梦境、后台执行、结果反馈 | `tasks.md` |
@@ -31,14 +30,12 @@
 插件主题容易拆散，按下面顺序读：
 
 ```text
-extensions.md              插件运行边界、启用规则、配置合并、依赖、内置插件
-plugin-management.md       插件管理器边界、系统/全局/项目插件、OpenClaw 兼容边界
+plugin-management.md       插件主规则：级别、启用、配置、生命周期、依赖、OpenClaw 兼容
 plugin-stores.md           OpenClaw 商店、SkillHub / ClawHub 搜索和迁移安装
-background-services.md     少数内置常驻服务的用户调用和注册规则
 mcp.md                     MCP 声明、缓存、按需连接和关闭规则
 ```
 
-任务主题直接读 `tasks.md`；记忆相关直接读 `memory.md`。不再保留单独的旧扩展指南或旧任务指南。
+任务主题直接读 `tasks.md`；记忆相关直接读 `memory.md`。不再保留单独的旧扩展指南、旧任务指南或单独后台服务文档。
 
 ## 文档原则
 

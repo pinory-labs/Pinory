@@ -13,6 +13,7 @@ export type BackgroundServiceStartOptions = {
   pluginId: string;
   serviceId: string;
   signature: string;
+  idleTimeoutMs?: number;
   start: () => BackgroundServiceHandle | Promise<BackgroundServiceHandle>;
 };
 
@@ -20,14 +21,12 @@ export type BackgroundServiceStopOptions = {
   cwd: string;
   pluginId: string;
   serviceId: string;
-  force?: boolean;
   reason?: BackgroundServiceStopReason;
 };
 
 export type BackgroundServicesStopOptions = {
   cwd?: string;
   pluginId?: string;
-  force?: boolean;
   reason?: BackgroundServiceStopReason;
 };
 
@@ -42,9 +41,11 @@ type BackgroundServiceEntry = {
   pluginId: string;
   serviceId: string;
   signature: string;
-  refCount: number;
   status: string;
   stopping: boolean;
+  lastUsedAt: number;
+  idleTimeoutMs?: number;
+  idleTimer?: ReturnType<typeof setTimeout>;
   handle?: BackgroundServiceHandle;
   ready: Promise<void>;
 };
@@ -53,12 +54,16 @@ declare global {
   var __piAgentUiBackgroundServices: Map<string, BackgroundServiceEntry> | undefined;
 }
 
+const stopReadyWaitMs = 3000;
+
 export async function startBackgroundService(options: BackgroundServiceStartOptions): Promise<BackgroundServiceStartResult> {
   const key = serviceKey(options.cwd, options.pluginId, options.serviceId);
   const registry = backgroundServiceRegistry();
   const existing = registry.get(key);
   if (existing && existing.signature === options.signature && !existing.stopping) {
-    existing.refCount += 1;
+    existing.lastUsedAt = Date.now();
+    existing.idleTimeoutMs = options.idleTimeoutMs;
+    scheduleIdleStop(existing);
     await existing.ready;
     return { started: false, status: existing.status };
   }
@@ -72,9 +77,10 @@ export async function startBackgroundService(options: BackgroundServiceStartOpti
     pluginId: options.pluginId,
     serviceId: options.serviceId,
     signature: options.signature,
-    refCount: 1,
     status: "starting",
     stopping: false,
+    lastUsedAt: Date.now(),
+    idleTimeoutMs: options.idleTimeoutMs,
     ready: Promise.resolve()
   };
   entry.ready = Promise.resolve()
@@ -82,6 +88,7 @@ export async function startBackgroundService(options: BackgroundServiceStartOpti
     .then((handle) => {
       entry.handle = handle;
       entry.status = handle.status ?? "running";
+      scheduleIdleStop(entry);
     })
     .catch((error: unknown) => {
       registry.delete(key);
@@ -93,10 +100,33 @@ export async function startBackgroundService(options: BackgroundServiceStartOpti
   return { started: true, status: entry.status };
 }
 
+export function getBackgroundServiceHandle<T extends BackgroundServiceHandle = BackgroundServiceHandle>(options: {
+  cwd: string;
+  pluginId: string;
+  serviceId: string;
+}): T | undefined {
+  const entry = backgroundServiceRegistry().get(serviceKey(options.cwd, options.pluginId, options.serviceId));
+  return entry?.handle as T | undefined;
+}
+
+export function touchBackgroundService(options: {
+  cwd: string;
+  pluginId: string;
+  serviceId: string;
+  idleTimeoutMs?: number;
+}): boolean {
+  const entry = backgroundServiceRegistry().get(serviceKey(options.cwd, options.pluginId, options.serviceId));
+  if (!entry || entry.stopping) return false;
+  entry.lastUsedAt = Date.now();
+  if (options.idleTimeoutMs !== undefined) entry.idleTimeoutMs = options.idleTimeoutMs;
+  scheduleIdleStop(entry);
+  return true;
+}
+
 export async function stopBackgroundService(options: BackgroundServiceStopOptions): Promise<void> {
   const entry = backgroundServiceRegistry().get(serviceKey(options.cwd, options.pluginId, options.serviceId));
   if (!entry) return;
-  await releaseBackgroundServiceEntry(entry, options.reason ?? "shutdown", options.force === true);
+  await releaseBackgroundServiceEntry(entry, options.reason ?? "shutdown");
 }
 
 export async function stopBackgroundServices(options: BackgroundServicesStopOptions = {}): Promise<void> {
@@ -107,7 +137,7 @@ export async function stopBackgroundServices(options: BackgroundServicesStopOpti
     return true;
   });
   await Promise.allSettled(
-    entries.map((entry) => releaseBackgroundServiceEntry(entry, options.reason ?? "shutdown", options.force === true))
+    entries.map((entry) => releaseBackgroundServiceEntry(entry, options.reason ?? "shutdown"))
   );
 }
 
@@ -121,25 +151,47 @@ function backgroundServiceRegistry(): Map<string, BackgroundServiceEntry> {
 async function stopBackgroundServiceEntry(entry: BackgroundServiceEntry, reason: BackgroundServiceStopReason): Promise<void> {
   if (entry.stopping) return;
   entry.stopping = true;
+  if (entry.idleTimer) clearTimeout(entry.idleTimer);
   backgroundServiceRegistry().delete(entry.key);
-  try {
-    await entry.ready.catch(() => {});
-    await entry.handle?.stop(reason);
-  } finally {
-    entry.refCount = 0;
-  }
+  await waitForReadyDuringStop(entry);
+  await entry.handle?.stop(reason);
 }
 
-async function releaseBackgroundServiceEntry(
-  entry: BackgroundServiceEntry,
-  reason: BackgroundServiceStopReason,
-  force: boolean
-): Promise<void> {
-  if (!force) {
-    entry.refCount -= 1;
-    if (entry.refCount > 0) return;
-  }
+async function releaseBackgroundServiceEntry(entry: BackgroundServiceEntry, reason: BackgroundServiceStopReason): Promise<void> {
   await stopBackgroundServiceEntry(entry, reason);
+}
+
+function scheduleIdleStop(entry: BackgroundServiceEntry): void {
+  if (entry.idleTimer) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = undefined;
+  }
+  const timeoutMs = entry.idleTimeoutMs;
+  if (!timeoutMs || timeoutMs <= 0 || entry.stopping) return;
+  entry.idleTimer = setTimeout(() => {
+    const idleMs = Date.now() - entry.lastUsedAt;
+    if (idleMs >= timeoutMs) {
+      void stopBackgroundServiceEntry(entry, "idle");
+      return;
+    }
+    scheduleIdleStop(entry);
+  }, timeoutMs);
+  entry.idleTimer.unref();
+}
+
+async function waitForReadyDuringStop(entry: BackgroundServiceEntry): Promise<void> {
+  if (entry.handle) return;
+  await Promise.race([
+    entry.ready.catch(() => {}),
+    delay(stopReadyWaitMs)
+  ]);
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolveDelay) => {
+    const timer = setTimeout(resolveDelay, ms);
+    timer.unref();
+  });
 }
 
 function serviceKey(cwd: string, pluginId: string, serviceId: string): string {

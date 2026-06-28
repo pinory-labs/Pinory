@@ -1,15 +1,13 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { pathKey } from "./path-utils.ts";
-import { channelDataDir, readChannelNotificationTarget, type ChannelNotificationTarget } from "./channel/index.ts";
-import { agentDir } from "./paths.ts";
+import { getPiAgentUIHostApi, type ChannelNotificationTarget } from "../../../plugin-runtime/piagentui-host.ts";
 
 type JsonObject = Record<string, unknown>;
 type TaskKind = "heartbeat" | "dream" | "agent" | "reminder" | "todo";
 type ScheduleKind = "interval" | "once" | "preset" | "cron";
 type TaskDelivery = "headless" | "current-session" | "new-session" | "channel" | "none";
-type TaskChannelTarget = "" | "wechat" | "feishu";
+type TaskChannelTarget = string;
 type SchedulePreset = "every-morning" | "every-evening" | "hourly" | "weekdays" | "weekly" | "monthly";
 type TaskExecutionMode = "single" | "loop";
 type LoopControlAction = "pause" | "resume" | "cancel";
@@ -438,7 +436,7 @@ export function inferPiTaskDraft(text: string, note?: string): UiTaskDraft {
     cronExpr: schedule?.kind === "cron" && typeof schedule.expr === "string" ? schedule.expr : "",
     cronTz: schedule?.kind === "cron" && typeof schedule.tz === "string" ? schedule.tz : "",
     delivery: inferred.executable ? "headless" : schedule ? "channel" : "none",
-    channelTarget: inferred.executable ? "" : schedule ? "wechat" : "",
+    channelTarget: "",
     executionMode: "single",
     loopMaxSteps: DEFAULT_LOOP_MAX_STEPS,
     loopMaxMinutes: DEFAULT_LOOP_MAX_MINUTES,
@@ -549,8 +547,9 @@ export function controlPiTaskRun(projectDir: string, runId: string, action: unkn
 }
 
 function loadConfig(projectDir: string): TaskConfig {
+  const api = getPiAgentUIHostApi(PLUGIN_NAME, projectDir);
   const projectSettings = readJsonObject(projectSettingsPath(projectDir));
-  const mergedSettings = deepMerge(readJsonObject(join(agentDir, "settings.json")), projectSettings);
+  const mergedSettings = deepMerge(readJsonObject(join(api.paths.agentDir, "settings.json")), projectSettings);
   const rawPluginSettings = deepMerge(DEFAULT_CONFIG as unknown as JsonObject, pluginSettingsFrom(mergedSettings));
   const projectPluginSettings = pluginSettingsFrom(projectSettings);
   rawPluginSettings.enabled = typeof projectPluginSettings.enabled === "boolean" ? projectPluginSettings.enabled : DEFAULT_CONFIG.enabled;
@@ -918,7 +917,7 @@ function promptsOverridePath(projectDir: string): string {
 
 function projectKey(projectDir: string): string {
   const base = basename(projectDir).replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 48) || "pi-project";
-  const hash = createHash("sha1").update(pathKey(projectDir)).digest("hex").slice(0, 10);
+  const hash = createHash("sha1").update(getPiAgentUIHostApi(PLUGIN_NAME, projectDir).path.key(projectDir)).digest("hex").slice(0, 10);
   return `${base}-${hash}`;
 }
 
@@ -976,7 +975,33 @@ function channelTargetFromDraft(draft: UiTaskDraft, kind: TaskKind): TaskChannel
 function channelNotificationTargetFromDraft(projectDir: string, draft: UiTaskDraft, kind: TaskKind): ChannelNotificationTarget | undefined {
   const target = channelTargetFromDraft(draft, kind);
   if (!target) return undefined;
-  return readChannelNotificationTarget(channelDataDir(projectDir, "pi-channels", target)) ?? undefined;
+  return readLatestChannelNotificationTarget(projectDir, target);
+}
+
+function readLatestChannelNotificationTarget(projectDir: string, channelId: string): ChannelNotificationTarget | undefined {
+  let latest: ChannelNotificationTarget | undefined;
+  const api = getPiAgentUIHostApi(PLUGIN_NAME, projectDir);
+  for (const provider of channelProviders(projectDir, channelId)) {
+    const target = api.channel.readNotificationTarget(api.channel.dataDir(projectDir, provider.pluginId, channelId));
+    if (!target) continue;
+    const candidate: ChannelNotificationTarget = { ...target, pluginId: target.pluginId ?? provider.pluginId };
+    if (!latest || Date.parse(candidate.updatedAt) > Date.parse(latest.updatedAt)) {
+      latest = candidate;
+    }
+  }
+  return latest;
+}
+
+function channelProviders(projectDir: string, channelId: string): Array<{ pluginId: string }> {
+  const providers: Array<{ pluginId: string }> = [];
+  const api = getPiAgentUIHostApi(PLUGIN_NAME, projectDir);
+  for (const resource of api.plugins.discoverResources({ cwd: projectDir, agentDir: api.paths.agentDir, includeDisabled: false })) {
+    const manifest = api.plugins.readManifest(resource.path);
+    if (Object.prototype.hasOwnProperty.call(manifest.channels, channelId)) {
+      providers.push({ pluginId: manifest.id });
+    }
+  }
+  return providers;
 }
 
 function normalizeChannelNotificationTarget(value: unknown, channelTarget: TaskChannelTarget): ChannelNotificationTarget | undefined {
@@ -986,6 +1011,7 @@ function normalizeChannelNotificationTarget(value: unknown, channelTarget: TaskC
   if (typeof value.participantId !== "string" || !value.participantId.trim()) return undefined;
   if (typeof value.updatedAt !== "string" || !value.updatedAt.trim()) return undefined;
   return {
+    pluginId: typeof value.pluginId === "string" && value.pluginId.trim() ? value.pluginId : undefined,
     channelId: channelTarget,
     targetId: value.targetId,
     participantId: value.participantId,
@@ -1000,9 +1026,7 @@ function normalizeChannelNotificationTarget(value: unknown, channelTarget: TaskC
 function channelTargetLabel(task: CustomTask): string {
   if (task.kind !== "reminder") return "";
   if (task.channelNotificationTarget?.targetLabel) return task.channelNotificationTarget.targetLabel;
-  if (task.channelTarget === "feishu") return "飞书";
-  if (task.channelTarget === "wechat") return "微信";
-  return "";
+  return task.channelTarget;
 }
 
 function executionModeFromDraft(draft: UiTaskDraft, kind: TaskKind): TaskExecutionMode {
@@ -1094,8 +1118,7 @@ function normalizeTaskDeliveryForKind(value: unknown, kind: TaskKind): TaskDeliv
 
 function normalizeChannelTarget(value: unknown, kind: TaskKind): TaskChannelTarget {
   if (kind !== "reminder") return "";
-  if (value === "wechat" || value === "feishu") return value;
-  return "wechat";
+  return typeof value === "string" ? value.trim() : "";
 }
 
 function isValidCronExpression(value: string): boolean {

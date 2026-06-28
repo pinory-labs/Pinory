@@ -3,6 +3,14 @@
   "name": "知识库",
   "description": "项目级轻量知识库，默认索引项目 Knowledge 目录，支持子目录和本地混合检索。",
   "version": "0.1.0",
+  "lifecycle": "project",
+  "projectServices": {
+    "indexer": {
+      "entry": "./index.ts",
+      "start": "startPiKnowledgeProject",
+      "stop": "stopPiKnowledgeProject"
+    }
+  },
   "configPanel": {
     "entry": "./panel/index.html",
     "rpcEntry": "./panel/rpc.ts",

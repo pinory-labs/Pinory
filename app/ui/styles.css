@@ -279,6 +279,17 @@ button {
   background: #4b5563;
 }
 
+.app-shell.dark .dialog header button.dialog-save-button,
+.app-shell.dark .dialog footer button.dialog-save-button {
+  color: #dbeafe;
+  background: #1d4ed8;
+}
+
+.app-shell.dark .dialog header button.dialog-save-button:hover:not(:disabled),
+.app-shell.dark .dialog footer button.dialog-save-button:hover:not(:disabled) {
+  background: #2563eb;
+}
+
 .app-shell.dark .muted,
 .app-shell.dark .session-item span,
 .app-shell.dark .project-select span,
@@ -2626,7 +2637,7 @@ button {
   margin-left: 3px;
   padding: 1px 6px;
   color: #fff;
-  background: #e01a4f;
+  background: #64748b;
   border-radius: 4px;
   font-size: 11px;
   font-style: normal;
@@ -2647,7 +2658,7 @@ button {
 }
 
 .stream-token-speed.very-slow {
-  background: #e01a4f;
+  background: #64748b;
 }
 
 .agent-phase-line {
@@ -2732,6 +2743,106 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.message-code {
+  display: grid;
+  width: min(100%, 860px);
+  min-width: 0;
+  overflow: hidden;
+  margin: 10px 0;
+  color: #d6deea;
+  background: #0f172a;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16);
+}
+
+.message-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 6px 9px 6px 12px;
+  color: #94a3b8;
+  background: #111827;
+  border-bottom: 1px solid #1e293b;
+  font-size: 11px;
+}
+
+.message-code-language {
+  min-width: 0;
+  overflow: hidden;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.message-code-head button {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  color: #cbd5e1;
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  font-size: 11px;
+  opacity: 1;
+}
+
+.message-code-head button:hover {
+  color: #ffffff;
+  background: #273449;
+}
+
+.message-code-head button.copied {
+  color: #86efac;
+  background: #0f2f2e;
+  border-color: #0f766e;
+}
+
+.message-code-head button svg {
+  width: 11px;
+  height: 11px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.message-code-body {
+  max-height: 460px;
+  margin: 0;
+  overflow: auto;
+  padding: 12px 14px;
+  color: inherit;
+  background:
+    linear-gradient(90deg, rgba(148, 163, 184, 0.08) 0 1px, transparent 1px 100%) 0 0 / 44px 100%,
+    #0f172a;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 12.75px;
+  line-height: 1.6;
+  white-space: pre;
+  word-break: normal;
+  tab-size: 2;
+}
+
+.message-code-body code {
+  font: inherit;
+}
+
+.user-bubble .message-code {
+  margin-left: auto;
 }
 
 .user-bubble .message-image {
@@ -3877,6 +3988,40 @@ textarea {
   color: #d6deea;
   background: rgba(30, 41, 59, 0.88);
   border-color: rgba(148, 163, 184, 0.24);
+}
+
+.app-shell.dark .message-code {
+  color: #d6deea;
+  background: #111827;
+  border-color: #334155;
+}
+
+.app-shell.dark .message-code-head {
+  color: #cbd5e1;
+  background: #172033;
+  border-bottom-color: #334155;
+}
+
+.app-shell.dark .message-code-head button {
+  color: #cbd5e1;
+  background: #1f2937;
+  border-color: #334155;
+}
+
+.app-shell.dark .message-code-head button:hover {
+  color: #ffffff;
+  background: #273449;
+}
+
+.app-shell.dark .message-code-head button.copied {
+  color: #86efac;
+  background: #0f2f2e;
+  border-color: #0f766e;
+}
+
+.app-shell.dark .message-code-body {
+  color: #e5e7eb;
+  background: #111827;
 }
 
 .app-shell.dark .thinking-block {
@@ -5748,6 +5893,24 @@ textarea {
 .dialog footer .primary {
   color: #ffffff;
   background: #4b5563;
+}
+
+.dialog header button.dialog-save-button,
+.dialog footer button.dialog-save-button {
+  color: #ffffff;
+  background: #2563eb;
+  border-color: transparent;
+}
+
+.dialog header button.dialog-save-button:hover:not(:disabled),
+.dialog footer button.dialog-save-button:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.dialog header button.dialog-save-button:disabled,
+.dialog footer button.dialog-save-button:disabled {
+  color: #94a3b8;
+  background: #e2e8f0;
 }
 
 .dialog-status {

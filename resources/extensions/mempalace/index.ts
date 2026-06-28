@@ -6,12 +6,28 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Client as McpSdkClient } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { Type } from "typebox";
+import {
+	type BackgroundServiceHandle,
+	type BackgroundServiceStopReason,
+	getPiAgentUIHostApi,
+} from "../../plugin-runtime/piagentui-host.ts";
 
 type JsonObject = Record<string, unknown>;
 
 type MemPalaceRunOptions = {
 	emptyOk?: boolean;
+};
+
+type SearchOptions = {
+	allowCliFallback?: boolean;
+};
+
+type MemPalaceMcpWorker = BackgroundServiceHandle & {
+	search: (query: string, results: number, timeoutMs: number) => Promise<string>;
 };
 
 type MemPalacePluginSettings = {
@@ -22,14 +38,23 @@ type MemPalacePluginSettings = {
 	autoSearch?: boolean;
 	command?: string;
 	backend?: string;
+	llm?: MemPalaceLlmSettings;
 	globalPalace?: string;
 	globalResults?: number;
 	localResults?: number;
 	maxGlobalChars?: number;
 	maxLocalChars?: number;
 	maxInjectedChars?: number;
+	autoSearchTimeoutMs?: number;
 	timeoutMs?: number;
 	writeTimeoutMs?: number;
+};
+
+type MemPalaceLlmSettings = {
+	enabled?: boolean;
+	model?: {
+		primary?: string;
+	};
 };
 
 type LoadedConfig = Required<MemPalacePluginSettings> & {
@@ -38,12 +63,33 @@ type LoadedConfig = Required<MemPalacePluginSettings> & {
 	projectOverrideExists: boolean;
 };
 
+type StoredModelConfig = {
+	id: string;
+	api: string;
+	baseUrl: string;
+};
+
+type StoredProviderConfig = {
+	baseUrl: string;
+	apiKey: string;
+	api: string;
+	authHeader: boolean;
+	models: StoredModelConfig[];
+};
+
+type LlmEndpoint = {
+	baseUrl: string;
+	modelId: string;
+	apiKey: string;
+};
+
 const PLUGIN_NAME = "mempalace";
 const MEMORY_CONTEXT_TYPE = "mempalace-context";
 const ENV_AGENT_DIR = "PI_CODING_AGENT_DIR";
 const ENV_PIAGENTUI_RESOURCES_DIR = "PIAGENTUI_RESOURCES_DIR";
 const MAX_AUTO_SEARCH_CACHE = 64;
 const autoSearchCache = new Map<string, string>();
+const warmTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 function slashPath(p: string): string {
 	return p.replace(/\\/g, "/");
@@ -101,6 +147,19 @@ function defaultCommand(): string {
 	return existsSync(vendorCommand) ? vendorCommand : "mempalace";
 }
 
+function mcpCommandFrom(command: string): string {
+	const executableName = process.platform === "win32" ? "mempalace.exe" : "mempalace";
+	const mcpName = process.platform === "win32" ? "mempalace-mcp.exe" : "mempalace-mcp";
+	const baseName = path.basename(command).toLowerCase();
+	if (baseName === executableName) {
+		const sibling = path.join(path.dirname(command), mcpName);
+		if (existsSync(sibling)) return sibling;
+	}
+	if (baseName === "mempalace") return "mempalace-mcp";
+	const sibling = path.join(path.dirname(command), mcpName);
+	return existsSync(sibling) ? sibling : "mempalace-mcp";
+}
+
 function mempalaceDataDir(): string {
 	return path.join(agentDir(), "data", "mempalace");
 }
@@ -126,12 +185,19 @@ const DEFAULT_PLUGIN_SETTINGS: Required<MemPalacePluginSettings> = {
 	autoSearch: true,
 	command: defaultCommand(),
 	backend: "",
+	llm: {
+		enabled: false,
+		model: {
+			primary: "",
+		},
+	},
 	globalPalace: defaultGlobalPalace(),
 	globalResults: 2,
 	localResults: 3,
 	maxGlobalChars: 1200,
 	maxLocalChars: 1800,
 	maxInjectedChars: 3000,
+	autoSearchTimeoutMs: 2500,
 	timeoutMs: 8000,
 	writeTimeoutMs: 60000,
 };
@@ -156,7 +222,7 @@ function deepMerge(base: JsonObject, override: JsonObject): JsonObject {
 async function readJsonObject(filePath: string): Promise<{ exists: boolean; value: JsonObject }> {
 	try {
 		const raw = await readFile(filePath, "utf8");
-		const parsed = JSON.parse(raw) as unknown;
+		const parsed = JSON.parse(stripBom(stripJsonComments(raw))) as unknown;
 		return { exists: true, value: isObject(parsed) ? parsed : {} };
 	} catch {
 		return { exists: false, value: {} };
@@ -183,6 +249,7 @@ function normalizePluginSettings(raw: JsonObject): Required<MemPalacePluginSetti
 		autoSearch: typeof raw.autoSearch === "boolean" ? raw.autoSearch : DEFAULT_PLUGIN_SETTINGS.autoSearch,
 		command: typeof raw.command === "string" && raw.command.trim() ? expandPortablePath(raw.command) : defaultCommand(),
 		backend: typeof raw.backend === "string" ? raw.backend : DEFAULT_PLUGIN_SETTINGS.backend,
+		llm: normalizeLlmSettings(raw.llm),
 		globalPalace: typeof raw.globalPalace === "string" && raw.globalPalace.trim() ? expandPortablePath(raw.globalPalace) : defaultGlobalPalace(),
 		globalResults: typeof raw.globalResults === "number" ? raw.globalResults : DEFAULT_PLUGIN_SETTINGS.globalResults,
 		localResults: typeof raw.localResults === "number" ? raw.localResults : DEFAULT_PLUGIN_SETTINGS.localResults,
@@ -190,8 +257,21 @@ function normalizePluginSettings(raw: JsonObject): Required<MemPalacePluginSetti
 		maxLocalChars: typeof raw.maxLocalChars === "number" ? raw.maxLocalChars : DEFAULT_PLUGIN_SETTINGS.maxLocalChars,
 		maxInjectedChars:
 			typeof raw.maxInjectedChars === "number" ? raw.maxInjectedChars : DEFAULT_PLUGIN_SETTINGS.maxInjectedChars,
+		autoSearchTimeoutMs:
+			typeof raw.autoSearchTimeoutMs === "number" ? raw.autoSearchTimeoutMs : DEFAULT_PLUGIN_SETTINGS.autoSearchTimeoutMs,
 		timeoutMs: typeof raw.timeoutMs === "number" ? raw.timeoutMs : DEFAULT_PLUGIN_SETTINGS.timeoutMs,
 		writeTimeoutMs: typeof raw.writeTimeoutMs === "number" ? raw.writeTimeoutMs : DEFAULT_PLUGIN_SETTINGS.writeTimeoutMs,
+	};
+}
+
+function normalizeLlmSettings(value: unknown): Required<MemPalaceLlmSettings> {
+	const raw = isObject(value) ? value : {};
+	const model = isObject(raw.model) ? raw.model : {};
+	return {
+		enabled: typeof raw.enabled === "boolean" ? raw.enabled : false,
+		model: {
+			primary: typeof model.primary === "string" ? model.primary.trim() : "",
+		},
 	};
 }
 
@@ -267,12 +347,33 @@ function formatExecFailure(error: ExecFileException, output: string): string {
 	return `${status}${signal}${output ? `\n${output}` : ""}`;
 }
 
-async function runMemPalace(config: LoadedConfig, args: string[], timeoutMs = config.timeoutMs, options: MemPalaceRunOptions = {}): Promise<string> {
-	const timeout = clampPositiveInt(timeoutMs, DEFAULT_PLUGIN_SETTINGS.timeoutMs, 1000, 120000);
+async function ensureRuntimeDirs(): Promise<{ runtimeHome: string; runtimeCache: string }> {
 	const runtimeHome = mempalaceRuntimeHome();
 	const runtimeCache = path.join(runtimeHome, ".cache");
 	await mkdir(runtimeHome, { recursive: true });
 	await mkdir(runtimeCache, { recursive: true });
+	return { runtimeHome, runtimeCache };
+}
+
+function mempalaceEnv(runtimeHome: string, runtimeCache: string): Record<string, string> {
+	const env: Record<string, string> = {};
+	for (const [key, value] of Object.entries(process.env)) {
+		if (typeof value === "string") env[key] = value;
+	}
+	return {
+		...env,
+		HOME: runtimeHome,
+		USERPROFILE: runtimeHome,
+		XDG_CACHE_HOME: runtimeCache,
+		HF_HOME: path.join(runtimeCache, "huggingface"),
+		PYTHONIOENCODING: "utf-8",
+		MEMPALACE_MCP_IDLE_HOURS: "0",
+	};
+}
+
+async function runMemPalace(config: LoadedConfig, args: string[], timeoutMs = config.timeoutMs, options: MemPalaceRunOptions = {}): Promise<string> {
+	const timeout = clampPositiveInt(timeoutMs, DEFAULT_PLUGIN_SETTINGS.timeoutMs, 1000, 120000);
+	const { runtimeHome, runtimeCache } = await ensureRuntimeDirs();
 	return new Promise((resolve, reject) => {
 		execFile(
 			config.command,
@@ -280,14 +381,7 @@ async function runMemPalace(config: LoadedConfig, args: string[], timeoutMs = co
 			{
 				timeout,
 				windowsHide: true,
-				env: {
-					...process.env,
-					HOME: runtimeHome,
-					USERPROFILE: runtimeHome,
-					XDG_CACHE_HOME: runtimeCache,
-					HF_HOME: path.join(runtimeCache, "huggingface"),
-					PYTHONIOENCODING: "utf-8",
-				},
+				env: mempalaceEnv(runtimeHome, runtimeCache),
 				maxBuffer: 1024 * 1024,
 			},
 			(error, stdout, stderr) => {
@@ -308,15 +402,160 @@ async function runMemPalace(config: LoadedConfig, args: string[], timeoutMs = co
 	});
 }
 
-async function searchOne(config: LoadedConfig, palace: string, query: string, results: number): Promise<string> {
+function hasSearchablePalace(palace: string): boolean {
+	return existsSync(path.join(palace, "chroma.sqlite3"));
+}
+
+function mcpServiceId(scope: "local" | "global"): string {
+	return `mcp-${scope}`;
+}
+
+function mcpServiceSignature(config: LoadedConfig, palace: string): string {
+	return JSON.stringify({
+		command: mcpCommandFrom(config.command),
+		backend: config.backend,
+		palace: path.resolve(palace),
+	});
+}
+
+function serviceOptions(cwd: string, serviceId: string): { cwd: string; pluginId: string; serviceId: string } {
+	return { cwd, pluginId: PLUGIN_NAME, serviceId };
+}
+
+async function startMcpWorker(config: LoadedConfig, cwd: string, palace: string, serviceId: string, waitMs: number): Promise<MemPalaceMcpWorker> {
+	const service = serviceOptions(cwd, serviceId);
+	const api = getPiAgentUIHostApi(PLUGIN_NAME, cwd);
+	const existing = api.background.getServiceHandle<MemPalaceMcpWorker>(service);
+	if (existing) {
+		return existing;
+	}
+	await withTimeout(api.background.startService({
+		...service,
+		signature: mcpServiceSignature(config, palace),
+		start: () => createMcpWorker(config, palace),
+	}), waitMs, "MemPalace MCP startup");
+	const started = api.background.getServiceHandle<MemPalaceMcpWorker>(service);
+	if (!started) throw new Error("MemPalace MCP worker did not start.");
+	return started;
+}
+
+async function createMcpWorker(config: LoadedConfig, palace: string): Promise<MemPalaceMcpWorker> {
+	const { runtimeHome, runtimeCache } = await ensureRuntimeDirs();
+	const args = ["--palace", palace];
+	if (config.backend) args.push("--backend", config.backend);
+	const transport = new StdioClientTransport({
+		command: mcpCommandFrom(config.command),
+		args,
+		env: mempalaceEnv(runtimeHome, runtimeCache),
+		stderr: "pipe",
+	});
+	const client = new McpSdkClient(
+		{ name: "piagentui-mempalace", version: "0.1.0" },
+		{ capabilities: {} },
+	);
+	await client.connect(transport);
+	let closed = false;
+	return {
+		status: `MemPalace MCP: ${slashPath(palace)}`,
+		async search(query, results, timeoutMs) {
+			const timeout = clampPositiveInt(timeoutMs, DEFAULT_PLUGIN_SETTINGS.timeoutMs, 500, 120000);
+			const response = await client.callTool({
+				name: "mempalace_search",
+				arguments: {
+					query,
+					limit: clampPositiveInt(results, 3, 1, 10),
+				},
+			}, undefined, { timeout });
+			return formatMcpSearchPayload(mcpToolText(response));
+		},
+		async stop() {
+			if (closed) return;
+			closed = true;
+			await Promise.allSettled([client.close(), transport.close()]);
+		},
+	};
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+	const timeout = clampPositiveInt(timeoutMs, DEFAULT_PLUGIN_SETTINGS.timeoutMs, 500, 120000);
+	return new Promise((resolve, reject) => {
+		const timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeout} ms.`)), timeout);
+		promise.then(
+			(value) => {
+				clearTimeout(timer);
+				resolve(value);
+			},
+			(error: unknown) => {
+				clearTimeout(timer);
+				reject(error instanceof Error ? error : new Error(String(error)));
+			},
+		);
+	});
+}
+
+function mcpToolText(response: unknown): string {
+	if (!isObject(response)) return "";
+	const content = response.content;
+	if (!Array.isArray(content)) return "";
+	for (const part of content) {
+		if (isObject(part) && part.type === "text" && typeof part.text === "string") {
+			return part.text;
+		}
+	}
+	return "";
+}
+
+function formatMcpSearchPayload(raw: string): string {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw) as unknown;
+	} catch {
+		return raw.trim();
+	}
+	if (!isObject(parsed)) return raw.trim();
+	const error = parsed.error;
+	if (typeof error === "string") {
+		return isBenignEmptyOutput(error) ? "" : error;
+	}
+	const results = parsed.results;
+	if (!Array.isArray(results) || results.length === 0) return "";
+	const sections: string[] = [];
+	for (let index = 0; index < results.length; index++) {
+		const item = results[index];
+		if (!isObject(item)) continue;
+		const text = readString(item.text).trim();
+		if (!text) continue;
+		const wing = readString(item.wing);
+		const room = readString(item.room);
+		const sourceFile = readString(item.source_file);
+		const distance = typeof item.distance === "number" ? ` distance=${item.distance.toFixed(4)}` : "";
+		const location = [wing, room].filter(Boolean).join("/");
+		const meta = [location, sourceFile].filter(Boolean).join(" · ");
+		sections.push(`Result ${index + 1}${meta ? ` (${meta}${distance})` : distance}\n${text}`);
+	}
+	return sections.join("\n\n");
+}
+
+async function searchOneViaMcp(config: LoadedConfig, cwd: string, palace: string, serviceId: string, query: string, results: number, timeoutMs: number): Promise<string> {
+	if (!hasSearchablePalace(palace)) return "";
+	const worker = await startMcpWorker(config, cwd, palace, serviceId, timeoutMs);
+	return worker.search(query, results, timeoutMs);
+}
+
+async function searchOne(config: LoadedConfig, cwd: string, palace: string, serviceId: string, query: string, results: number, timeoutMs = config.timeoutMs, options: SearchOptions = {}): Promise<string> {
 	const safeResults = clampPositiveInt(results, 3, 1, 10);
-	return runMemPalace(config, [
-		...buildCommonArgs(config, palace),
-		"search",
-		query,
-		"--results",
-		String(safeResults),
-	], config.timeoutMs, { emptyOk: true });
+	try {
+		return await searchOneViaMcp(config, cwd, palace, serviceId, query, safeResults, timeoutMs);
+	} catch {
+		if (options.allowCliFallback === false) throw new Error("MemPalace MCP search was not ready.");
+		return runMemPalace(config, [
+			...buildCommonArgs(config, palace),
+			"search",
+			query,
+			"--results",
+			String(safeResults),
+		], timeoutMs, { emptyOk: true });
+	}
 }
 
 async function statusOne(config: LoadedConfig, palace: string): Promise<string> {
@@ -342,6 +581,142 @@ function globalMemoryInbox(): string {
 
 function localWingName(): string {
 	return "pi_project_memory";
+}
+
+async function buildInitLlmArgs(config: LoadedConfig): Promise<string[]> {
+	if (!config.llm.enabled) return ["--no-llm"];
+	const endpoint = await resolveLlmEndpoint(config);
+	return [
+		"--llm-provider",
+		"openai-compat",
+		"--llm-endpoint",
+		endpoint.baseUrl,
+		"--llm-model",
+		endpoint.modelId,
+		...(endpoint.apiKey ? ["--llm-api-key", endpoint.apiKey] : []),
+		"--accept-external-llm",
+	];
+}
+
+async function resolveLlmEndpoint(config: LoadedConfig): Promise<LlmEndpoint> {
+	const [providerName, modelId] = splitModelPattern(config.llm.model?.primary ?? "");
+	if (!providerName || !modelId) {
+		throw new Error("MemPalace LLM 精炼已开启，但没有选择精炼模型。请在插件配置里选择 llm.model.primary，或关闭 LLM 精炼。");
+	}
+	const providers = await readModelsConfig(path.join(agentDir(), "models.json"));
+	const provider = providers[providerName];
+	if (!provider) throw new Error(`MemPalace LLM 精炼 provider 不存在：${providerName}`);
+	const model = provider.models.find((item) => item.id === modelId);
+	if (!model) throw new Error(`MemPalace LLM 精炼模型不存在：${providerName}/${modelId}`);
+	const api = model.api || provider.api;
+	if (api && api !== "openai-completions") {
+		throw new Error(`MemPalace LLM 精炼只支持 OpenAI-compatible Chat Completions 模型：${providerName}/${modelId}`);
+	}
+	const baseUrl = (model.baseUrl || provider.baseUrl).trim().replace(/\/+$/, "");
+	if (!baseUrl) throw new Error(`MemPalace LLM 精炼 provider 缺少 baseUrl：${providerName}`);
+	if (provider.apiKey && !provider.authHeader) {
+		throw new Error(`MemPalace LLM 精炼暂不支持非 Authorization 头认证：${providerName}`);
+	}
+	const apiKey = provider.apiKey ? resolveTemplateValue(provider.apiKey) : "";
+	return {
+		baseUrl,
+		modelId,
+		apiKey,
+	};
+}
+
+async function readModelsConfig(filePath: string): Promise<Record<string, StoredProviderConfig>> {
+	const loaded = await readJsonObject(filePath);
+	const providers = isObject(loaded.value.providers) ? loaded.value.providers : {};
+	const result: Record<string, StoredProviderConfig> = {};
+	for (const [name, value] of Object.entries(providers)) {
+		if (!isObject(value)) continue;
+		result[name] = {
+			baseUrl: readString(value.baseUrl),
+			apiKey: readString(value.apiKey),
+			api: readString(value.api),
+			authHeader: typeof value.authHeader === "boolean" ? value.authHeader : true,
+			models: Array.isArray(value.models)
+				? value.models.flatMap((model) => isObject(model) ? [readStoredModel(model)] : [])
+				: [],
+		};
+	}
+	return result;
+}
+
+function readStoredModel(value: JsonObject): StoredModelConfig {
+	return {
+		id: readString(value.id),
+		api: readString(value.api),
+		baseUrl: readString(value.baseUrl),
+	};
+}
+
+function splitModelPattern(value: string): [string, string] {
+	const separatorIndex = value.indexOf("/");
+	if (separatorIndex <= 0 || separatorIndex >= value.length - 1) return ["", ""];
+	return [value.slice(0, separatorIndex), value.slice(separatorIndex + 1)];
+}
+
+function resolveTemplateValue(value: string): string {
+	if (!value) return "";
+	if (value.startsWith("!")) {
+		throw new Error("MemPalace LLM 精炼暂不执行命令型 API Key，请改用明文或 $ENV 环境变量。");
+	}
+	return value.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (match, name: string) => {
+		const envValue = process.env[name];
+		if (envValue === undefined) throw new Error(`环境变量 ${name} 未设置`);
+		return envValue;
+	});
+}
+
+function readString(value: unknown): string {
+	return typeof value === "string" ? value : "";
+}
+
+function stripBom(value: string): string {
+	return value.charCodeAt(0) === 0xfeff ? value.slice(1) : value;
+}
+
+function stripJsonComments(value: string): string {
+	let result = "";
+	let inString = false;
+	let escaped = false;
+	for (let index = 0; index < value.length; index++) {
+		const char = value[index];
+		const next = value[index + 1];
+		if (inString) {
+			result += char;
+			if (escaped) {
+				escaped = false;
+				continue;
+			}
+			if (char === "\\") {
+				escaped = true;
+				continue;
+			}
+			if (char === "\"") inString = false;
+			continue;
+		}
+		if (char === "\"") {
+			inString = true;
+			result += char;
+			continue;
+		}
+		if (char === "/" && next === "/") {
+			while (index < value.length && value[index] !== "\n") index++;
+			result += "\n";
+			continue;
+		}
+		if (char === "/" && next === "*") {
+			index += 2;
+			while (index < value.length && !(value[index] === "*" && value[index + 1] === "/")) index++;
+			index++;
+			continue;
+		}
+		result += char;
+	}
+	return result;
 }
 
 function hasSensitiveContent(text: string): boolean {
@@ -446,7 +821,7 @@ async function clearPalaceContents(palacePath: string): Promise<string> {
 }
 
 async function rebuildPalaceFromInbox(config: LoadedConfig, palace: string, inboxDir: string, wing: string): Promise<string> {
-	await runMemPalace(config, [...buildCommonArgs(config, palace), "init", palace], config.writeTimeoutMs);
+	await runMemPalace(config, [...buildCommonArgs(config, palace), "init", palace, ...await buildInitLlmArgs(config)], config.writeTimeoutMs);
 	let inboxFiles: string[] = [];
 	try { inboxFiles = (await readdir(inboxDir)).filter((f) => f.endsWith(".jsonl") && !f.startsWith(".")); } catch { }
 	if (inboxFiles.length === 0) return "Init OK. No inbox files to mine; palace will be empty.";
@@ -507,14 +882,15 @@ async function rememberMemory(config: LoadedConfig, cwd: string, content: string
 		],
 		config.writeTimeoutMs,
 	);
+	await stopProjectMcpWorkers(cwd, "reload");
 	return `Saved ${scope} memory to ${slashPath(palace)}\nSource: ${slashPath(filePath)}\n\n${truncateText(output, 2000)}`;
 }
 
-async function mixedSearch(config: LoadedConfig, cwd: string, query: string): Promise<string> {
+async function mixedSearch(config: LoadedConfig, cwd: string, query: string, timeoutMs = config.timeoutMs, options: SearchOptions = {}): Promise<string> {
 	const localPalace = effectiveLocalPalace(cwd);
 	const [localResult, globalResult] = await Promise.allSettled([
-		searchOne(config, localPalace, query, config.localResults),
-		searchOne(config, config.globalPalace, query, config.globalResults),
+		searchOne(config, cwd, localPalace, mcpServiceId("local"), query, config.localResults, timeoutMs, options),
+		searchOne(config, cwd, config.globalPalace, mcpServiceId("global"), query, config.globalResults, timeoutMs, options),
 	]);
 	const sections: string[] = [];
 	if (localResult.status === "fulfilled" && localResult.value.trim()) {
@@ -532,6 +908,68 @@ async function mixedSearch(config: LoadedConfig, cwd: string, query: string): Pr
 		return "";
 	}
 	return truncateText(sections.join("\n\n"), config.maxInjectedChars);
+}
+
+async function warmMcpWorkers(config: LoadedConfig, cwd: string): Promise<void> {
+	if (!config.enabled || !config.autoSearch) return;
+	const localPalace = effectiveLocalPalace(cwd);
+	await Promise.allSettled([
+		hasSearchablePalace(localPalace)
+			? startMcpWorker(config, cwd, localPalace, mcpServiceId("local"), config.timeoutMs)
+			: Promise.resolve(),
+		hasSearchablePalace(config.globalPalace)
+			? startMcpWorker(config, cwd, config.globalPalace, mcpServiceId("global"), config.timeoutMs)
+			: Promise.resolve(),
+	]);
+}
+
+function scheduleWarmMcpWorkers(config: LoadedConfig, cwd: string): void {
+	cancelWarmMcpWorkers(cwd);
+	const key = warmProjectKey(cwd);
+	const timer = setTimeout(() => {
+		if (warmTimers.get(key) !== timer) return;
+		warmTimers.delete(key);
+		void warmMcpWorkers(config, cwd).catch((error: unknown) => {
+			console.warn(`[PiAgentUI] MemPalace MCP warm failed: ${error instanceof Error ? error.message : String(error)}`);
+		});
+	}, 1000);
+	warmTimers.set(key, timer);
+	timer.unref();
+}
+
+function cancelWarmMcpWorkers(cwd: string): void {
+	const key = warmProjectKey(cwd);
+	const timer = warmTimers.get(key);
+	if (!timer) return;
+	clearTimeout(timer);
+	warmTimers.delete(key);
+}
+
+function warmProjectKey(cwd: string): string {
+	return path.resolve(cwd).toLowerCase();
+}
+
+async function stopProjectMcpWorkers(cwd: string, reason: BackgroundServiceStopReason): Promise<void> {
+	await getPiAgentUIHostApi(PLUGIN_NAME, cwd).background.stopServices({ cwd, pluginId: PLUGIN_NAME, reason });
+}
+
+export async function startMemPalaceProject(request: { cwd: string }): Promise<void> {
+	const cwd = request.cwd;
+	const config = await loadConfig(cwd);
+	if (!config.enabled || !config.autoSearch) {
+		await stopMemPalaceProject({ cwd, reason: "reload" });
+		return;
+	}
+	scheduleWarmMcpWorkers(config, cwd);
+}
+
+export async function stopMemPalaceProject(
+	request: { cwd: string; reason?: BackgroundServiceStopReason },
+): Promise<void> {
+	const cwd = request.cwd;
+	const stopReason = request.reason ?? "shutdown";
+	cancelWarmMcpWorkers(cwd);
+	await stopProjectMcpWorkers(cwd, stopReason);
 }
 
 function isTextPart(value: unknown): value is { type: "text"; text: string } {
@@ -605,11 +1043,14 @@ function formatConfig(config: LoadedConfig, cwd: string): string {
 		`enabled: ${config.enabled}`,
 		`autoSearch: ${config.autoSearch}`,
 		`command: ${config.command}`,
+		`llmRefinement: ${config.llm.enabled ? "enabled" : "disabled"}`,
+		`llmModel: ${config.llm.model?.primary || ""}`,
 		`globalPalace: ${slashPath(config.globalPalace)}`,
 		`localPalace: ${slashPath(effectiveLocalPalace(cwd))}`,
 		`globalResults: ${config.globalResults}`,
 		`localResults: ${config.localResults}`,
 		`maxInjectedChars: ${config.maxInjectedChars}`,
+		`autoSearchTimeoutMs: ${config.autoSearchTimeoutMs}`,
 		`timeoutMs: ${config.timeoutMs}`,
 		`writeTimeoutMs: ${config.writeTimeoutMs}`,
 		`configSource: settings.json -> plugins.entries.${PLUGIN_NAME}`,
@@ -627,6 +1068,16 @@ function isDisabled(config: LoadedConfig, ctx: ExtensionContext): boolean {
 }
 
 export default function mempalaceMemory(pi: ExtensionAPI) {
+	pi.on("session_start", async (_event, ctx) => {
+		const cwd = ctx.cwd ?? process.cwd();
+		const config = await loadConfig(cwd);
+		if (!config.enabled) {
+			ctx.ui?.setStatus?.(PLUGIN_NAME, "MemPalace: disabled");
+			return;
+		}
+		ctx.ui?.setStatus?.(PLUGIN_NAME, config.autoSearch ? "MemPalace: ready" : "MemPalace: auto search off");
+	});
+
 	pi.registerTool({
 		name: "mempalace_remember",
 		label: "Remember",
@@ -919,6 +1370,7 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 						await clearPalaceContents(palace);
 						const rebuildResult = await rebuildPalaceFromInbox(config, palace, inbox, wing);
 						parts.push(`Palace rebuilt. ${rebuildResult}`);
+						await stopProjectMcpWorkers(ctx.cwd, "reload");
 					} else {
 						parts.push("Skipped palace rebuild. Run rebuild action later to apply changes.");
 					}
@@ -934,6 +1386,7 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 					const backupResult = await backupPalace(palace);
 					await clearPalaceContents(palace);
 					const rebuildResult = await rebuildPalaceFromInbox(config, palace, inbox, wing);
+					await stopProjectMcpWorkers(ctx.cwd, "reload");
 					return { content: [{ type: "text", text: `${backupResult}\n\n${rebuildResult}` }], details: { maintained: true, action: "rebuild", scope } };
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error);
@@ -979,6 +1432,7 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 					const backup = await backupPalace(palace);
 					await clearPalaceContents(palace);
 					const rebuild = await rebuildPalaceFromInbox(config, palace, inbox, wing);
+					await stopProjectMcpWorkers(ctx.cwd, "reload");
 					notifyLong(ctx, "Palace rebuild", `${backup}\n\n${rebuild}`);
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error);
@@ -1011,7 +1465,7 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 			return { messages };
 		}
 		try {
-			const memory = await mixedSearch(config, ctx.cwd, latest.query);
+			const memory = await mixedSearch(config, ctx.cwd, latest.query, config.autoSearchTimeoutMs, { allowCliFallback: false });
 			if (!memory) return;
 			setCachedAutoSearch(key, memory);
 			const messages = [...event.messages];

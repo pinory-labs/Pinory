@@ -55,6 +55,7 @@ dist/
 docs/
 node_modules/
 resources/
+resources/tools/
 scripts/
 package.json
 package-lock.json
@@ -74,7 +75,11 @@ docs/reference/
 real userdata/
 ```
 
+Packaged plugins must not depend on excluded `app/` source files. `resources/extensions/**` may import the public host helper under `resources/plugin-runtime/`, but must not import `app/core`, `app/server`, or `app/plugin-api`. The packaging script rejects those imports before creating release archives.
+
 Do not exclude `resources/extensions/mempalace/vendor` from the Windows package when it is present. It belongs to the built-in MemPalace plugin, not to the root `runtime/` layer. The plugin can still be overridden with `plugins.entries.mempalace.config.command`.
+
+Do not exclude `resources/tools/` either. It carries the packaged `fd` and `rg` binaries used by the app runtime.
 
 ## Docker Package
 
@@ -97,6 +102,28 @@ docker save -o piagentui-v<version>.tar piagentui:<version>
 ```
 
 Do not export a stale image just because one already exists locally.
+
+The source-tree `docker-compose.yml` is for development and packaging verification. It must mount `./docker-data/userdata` to `/data`, not the Windows runtime `./userdata`. A Linux/WSL/Docker process that reads the Windows `userdata/projects.json` can treat Windows paths as relative POSIX strings and write back corrupted cwd values such as `/mnt/f/.../F:\...`.
+
+The Docker release zip is different: its bundled `docker-compose.yml` mounts the extracted package's own `./userdata` to `/data`. That directory belongs to that Docker installation and starts empty unless the user migrates data intentionally.
+
+## Docker Save Trap
+
+When Docker is only available inside WSL, avoid writing `docker save` directly to a Windows mounted path if it hangs or leaves files such as:
+
+```text
+.tmp-piagentui-v<version>.tar*
+BUILD_IMAGE.txt
+```
+
+Use the WSL filesystem as the temporary target, then copy the completed tar back to the release stage:
+
+```bash
+docker save -o /tmp/piagentui-v<version>.tar piagentui:<version>
+cp /tmp/piagentui-v<version>.tar /mnt/f/PiAgentUI/release/stage/PiAgentUI-docker-v<version>/piagentui-v<version>.tar
+```
+
+The final Docker zip must contain `piagentui-v<version>.tar`, not `.tmp-*` and not `BUILD_IMAGE.txt`.
 
 ## WSL Path Trap
 

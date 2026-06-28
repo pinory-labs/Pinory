@@ -3,7 +3,7 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | { [key:
 export type DirectoryRestrictionMode = "unrestricted" | "project";
 
 export type RpcCommand =
-  | { id?: string; type: "prompt"; message: string; images?: UiImageContent[]; streamingBehavior?: "steer" | "followUp" }
+  | { id?: string; type: "prompt"; message: string; images?: UiImageContent[]; streamingBehavior?: "steer" | "followUp"; targetId?: string | null }
   | { id?: string; type: "steer"; message: string; images?: UiImageContent[] }
   | { id?: string; type: "follow_up"; message: string; images?: UiImageContent[] }
   | { id?: string; type: "abort" }
@@ -93,6 +93,8 @@ export type UiResourceItem = {
   systemPlugin?: boolean;
   globalEnabled?: boolean;
   projectEnabled?: boolean;
+  globalConfigured?: boolean;
+  projectConfigured?: boolean;
   description?: string;
   pluginId?: string;
   manifest?: UiPluginManifest;
@@ -104,13 +106,35 @@ export type UiPluginManifest = {
   name?: string;
   description?: string;
   version?: string;
+  lifecycle: UiPluginLifecycle;
   format: "plugin" | "openclaw" | "none";
   manifestPath?: string;
   skills: string[];
+  projectServices: Record<string, UiPluginProjectService>;
+  serverApis: Record<string, UiPluginServerApi>;
   configPanel?: UiPluginConfigPanel;
   mcp?: UiPluginMcpManifest;
+  channels: Record<string, UiPluginChannel>;
   configSchema?: JsonValue;
   uiHints: Record<string, UiPluginConfigUiHint>;
+};
+
+export type UiPluginLifecycle = "static" | "lazy" | "project";
+
+export type UiPluginProjectService = {
+  entry: string;
+  start: string;
+  stop?: string;
+};
+
+export type UiPluginServerApi = {
+  entry: string;
+  handler: string;
+};
+
+export type UiPluginChannel = {
+  label?: string;
+  description?: string;
 };
 
 export type UiPluginConfigPanel = {

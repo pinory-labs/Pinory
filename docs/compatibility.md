@@ -61,7 +61,7 @@ OpenClaw hook relay
 
 当前方向：Web 前端独立于 core，通过 HTTP/API 接入 core。channel 是项目级外部消息入口能力，例如微信、飞书、HTTP webhook。
 
-PiAgentUI 有轻量的项目级 channel supervisor，只负责按项目插件启用状态启动或停止内置 channel 监听。插件禁用时不动态加载、不监听、不连接外部平台。PiAgentUI 不提供完整 OpenClaw channel runtime，也不做通用 hook relay；以后迁移 OpenClaw channel 插件，优先通过插件管理器转换成 PiAgentUI 插件或简单 channel adapter。channel 回复必须走对应项目的会话运行路径，提示词、Skill、插件、MCP、目录限制和 Web 项目会话一致，不能依赖 Web 当前选中的项目。
+PiAgentUI 不提供完整 OpenClaw channel runtime，也不做通用 hook relay。channel 平台逻辑由 `pi-channels` 这类插件实现；内部只保留项目会话回复和任务通知需要的共享桥。channel 回复必须走对应项目的会话运行路径，提示词、Skill、插件、MCP、目录限制和 Web 项目会话一致，不能依赖 Web 当前选中的项目。更细边界见 `plugin-management.md`。
 
 配置保存路径采用 OpenClaw 风格：
 
@@ -70,7 +70,7 @@ plugins.entries.<plugin-id>.enabled
 plugins.entries.<plugin-id>.config
 ```
 
-PiAgentUI 管理的系统、全局、项目插件只使用 `plugins.entries` 保存启用状态和配置。`settings.extensions` 只保留给用户手写的 Pi 原生 extension 路径；系统插件来自 `resources\extensions`，不会以绝对路径写入用户或项目 `settings.json`。
+PiAgentUI 管理的系统、全局、项目插件只使用 `plugins.entries` 保存启用状态和配置。`settings.extensions` 不再作为插件加载入口；系统插件来自 `resources\extensions`，不会以绝对路径写入用户或项目 `settings.json`。
 
 这样做的目的不是把 PiAgentUI 变成 OpenClaw，而是让以后迁移 OpenClaw 插件和 Skill 时，配置声明、字段 UI 和一部分目录结构可以复用。配置值仍按 PiAgentUI 的三层差异语义保存：系统默认来自 manifest，全局和项目只保存覆盖差异。
 

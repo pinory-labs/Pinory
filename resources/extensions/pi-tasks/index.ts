@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { CHANNEL_NOTIFY_EVENT, type ChannelNotificationTarget, type ChannelNotifyRequest, type ChannelNotifyResult } from "../../../app/core/channel/index.ts";
+import { getPiAgentUIHostApi, type ChannelNotificationTarget, type ChannelNotifyResult } from "../../plugin-runtime/piagentui-host.ts";
 import { runLoop, type LoopControlAction, type LoopEvent } from "./lib/loop.ts";
 
 const PLUGIN_NAME = "pi-tasks";
@@ -23,14 +23,13 @@ const SUBPROCESS_TIMEOUT_MS = 30 * 60_000;
 const MAX_SUBPROCESS_OUTPUT_CHARS = 12_000;
 const DEFAULT_LOOP_MAX_STEPS = 5;
 const DEFAULT_LOOP_MAX_MINUTES = 15;
-const CHANNEL_NOTIFY_TIMEOUT_MS = 45_000;
 
 type JsonObject = Record<string, unknown>;
 type TaskKind = "heartbeat" | "dream" | "agent" | "reminder" | "todo";
 type ScheduleKind = "interval" | "once" | "preset" | "cron";
 type SchedulePreset = "every-morning" | "every-evening" | "hourly" | "weekdays" | "weekly" | "monthly";
 type TaskDelivery = "current-session" | "headless" | "new-session" | "channel" | "none";
-type TaskChannelTarget = "" | "wechat" | "feishu";
+type TaskChannelTarget = string;
 type TaskExecutionMode = "single" | "loop";
 type TaskLoopPolicy = {
 	maxSteps: number;
@@ -132,17 +131,6 @@ type StateStore = {
 	tasks: Record<string, TaskState>;
 };
 
-type RegisteredProject = {
-	cwd: string;
-	key: string;
-	addedAt: string;
-	updatedAt: string;
-};
-
-type ProjectRegistry = {
-	projects: RegisteredProject[];
-};
-
 type PluginConfig = {
 	enabled: boolean;
 	tickIntervalMs: number;
@@ -223,7 +211,6 @@ type ProjectScheduler = {
 	cwd: string;
 	timer: ReturnType<typeof setInterval> | null;
 	running: boolean;
-	context: ExtensionContext | null;
 	config: LoadedConfig | null;
 };
 
@@ -297,7 +284,7 @@ function getScheduler(cwd: string): ProjectScheduler {
 	const key = schedulerKey(normalized);
 	let scheduler = schedulers.get(key);
 	if (!scheduler) {
-		scheduler = { cwd: normalized, timer: null, running: false, context: null, config: null };
+		scheduler = { cwd: normalized, timer: null, running: false, config: null };
 		schedulers.set(key, scheduler);
 	}
 	return scheduler;
@@ -357,10 +344,6 @@ function promptsOverridePath(cwd: string): string {
 	return path.join(dataDir(cwd), "prompts-override.json");
 }
 
-function projectRegistryPath(cwd = currentCwd): string {
-	return path.join(agentDir(cwd), "data", PLUGIN_NAME, "projects.json");
-}
-
 async function readJsonObject(filePath: string): Promise<{ exists: boolean; value: JsonObject }> {
 	try {
 		const raw = await readFile(filePath, "utf8");
@@ -369,33 +352,6 @@ async function readJsonObject(filePath: string): Promise<{ exists: boolean; valu
 	} catch {
 		return { exists: false, value: {} };
 	}
-}
-
-async function loadProjectRegistry(cwd = currentCwd): Promise<ProjectRegistry> {
-	const file = await readJsonObject(projectRegistryPath(cwd));
-	const rawProjects = Array.isArray(file.value.projects) ? file.value.projects : [];
-	const projects = rawProjects
-		.filter(isObject)
-		.map((item): RegisteredProject | null => {
-			const projectCwd = typeof item.cwd === "string" && item.cwd.trim() ? normalizeCwd(item.cwd) : "";
-			if (!projectCwd) return null;
-			return {
-				cwd: projectCwd,
-				key: typeof item.key === "string" && item.key.trim() ? item.key : projectKey(projectCwd),
-				addedAt: typeof item.addedAt === "string" && item.addedAt.trim() ? item.addedAt : isoNow(),
-				updatedAt: typeof item.updatedAt === "string" && item.updatedAt.trim() ? item.updatedAt : isoNow(),
-			};
-		})
-		.filter((item): item is RegisteredProject => item !== null);
-	const deduped = new Map<string, RegisteredProject>();
-	for (const item of projects) deduped.set(schedulerKey(item.cwd), item);
-	return { projects: [...deduped.values()] };
-}
-
-async function saveProjectRegistry(cwd: string, registry: ProjectRegistry): Promise<void> {
-	const filePath = projectRegistryPath(cwd);
-	await mkdir(path.dirname(filePath), { recursive: true });
-	await writeFile(filePath, `${JSON.stringify(registry, null, 2)}\n`, "utf8");
 }
 
 async function readPromptsOverride(cwd: string): Promise<Record<string, string>> {
@@ -420,24 +376,6 @@ async function savePromptsOverride(cwd: string, overrides: Record<string, string
 		return;
 	}
 	await writeFile(filePath, `${JSON.stringify(cleaned, null, 2)}\n`, "utf8");
-}
-
-async function registerProject(cwd: string): Promise<ProjectRegistry> {
-	const normalized = normalizeCwd(cwd);
-	const registry = await loadProjectRegistry(normalized);
-	const key = schedulerKey(normalized);
-	const now = isoNow();
-	const existing = registry.projects.find((item) => schedulerKey(item.cwd) === key);
-	if (existing) {
-		existing.cwd = normalized;
-		existing.key = projectKey(normalized);
-		existing.updatedAt = now;
-	} else {
-		registry.projects.push({ cwd: normalized, key: projectKey(normalized), addedAt: now, updatedAt: now });
-	}
-	registry.projects.sort((a, b) => a.key.localeCompare(b.key));
-	await saveProjectRegistry(normalized, registry);
-	return registry;
 }
 
 function pluginSettingsFrom(settings: JsonObject): JsonObject {
@@ -705,8 +643,7 @@ function normalizeDeliveryForExecution(value: unknown, kind: TaskKind, execution
 
 function normalizeChannelTarget(value: unknown, kind: TaskKind): TaskChannelTarget {
 	if (kind !== "reminder") return "";
-	if (value === "wechat" || value === "feishu") return value;
-	return "wechat";
+	return typeof value === "string" ? value.trim() : "";
 }
 
 function normalizeChannelNotificationTarget(value: unknown, channelTarget: TaskChannelTarget): ChannelNotificationTarget | undefined {
@@ -716,6 +653,7 @@ function normalizeChannelNotificationTarget(value: unknown, channelTarget: TaskC
 	if (typeof value.participantId !== "string" || !value.participantId.trim()) return undefined;
 	if (typeof value.updatedAt !== "string" || !value.updatedAt.trim()) return undefined;
 	return {
+		pluginId: typeof value.pluginId === "string" && value.pluginId.trim() ? value.pluginId : undefined,
 		channelId: channelTarget,
 		targetId: value.targetId,
 		participantId: value.participantId,
@@ -1044,37 +982,6 @@ function taskMessage(task: Task, trigger: "auto" | "manual", cwd: string): strin
 	return lines.join("\n");
 }
 
-function sendChannelReminder(pi: ExtensionAPI, request: Omit<ChannelNotifyRequest, "respond">): Promise<ChannelNotifyResult> {
-	return new Promise((resolve) => {
-		let settled = false;
-		const timer = setTimeout(() => {
-			if (settled) return;
-			settled = true;
-			resolve({
-				delivered: false,
-				message: "channel notification timed out",
-				deliveries: [],
-			});
-		}, CHANNEL_NOTIFY_TIMEOUT_MS);
-		const respond = (result: ChannelNotifyResult) => {
-			if (settled) return;
-			settled = true;
-			clearTimeout(timer);
-			resolve(result);
-		};
-		const emitted = pi.events.emit(CHANNEL_NOTIFY_EVENT, { ...request, respond });
-		if (!emitted) {
-			settled = true;
-			clearTimeout(timer);
-			resolve({
-				delivered: false,
-				message: "channel plugin is not enabled",
-				deliveries: [],
-			});
-		}
-	});
-}
-
 async function triggerTask(pi: ExtensionAPI, cwd: string, config: LoadedConfig, task: Task, trigger: "auto" | "manual"): Promise<RunRecord> {
 	const now = isoNow();
 	const state = await loadState(cwd);
@@ -1082,48 +989,7 @@ async function triggerTask(pi: ExtensionAPI, cwd: string, config: LoadedConfig, 
 	const displayMessage = trigger === "manual" || config.displayTriggeredMessages;
 	const triggersAgentTurn = task.kind !== "reminder" && task.delivery !== "none";
 	if (!triggersAgentTurn) {
-		const notification: ChannelNotifyResult = config.dryRun
-			? { delivered: false, message: "dry-run: channel reminder not sent", deliveries: [] }
-			: await sendChannelReminder(pi, {
-				cwd,
-				text: `[pi-tasks] 提醒：${task.title}`,
-				channelId: task.channelTarget,
-				target: task.channelNotificationTarget,
-				taskId: task.id,
-			});
-		const status = config.dryRun ? "dry-run" : notification.delivered ? "success" : "skipped";
-		const record: RunRecord = {
-			runId: runId(task.id),
-			taskId: task.id,
-			taskTitle: task.title,
-			taskKind: task.kind,
-			trigger,
-			status,
-			message: notification.message,
-			createdAt: now,
-			startedAt: now,
-			finishedAt: now,
-			durationMs: 0,
-			projectCwd: cwd,
-			projectKey: projectKey(cwd),
-			delivery: config.dryRun ? "none" : "channel",
-			executionMode: task.executionMode,
-			displayed: false,
-		};
-
-		state.tasks[task.id] = {
-			...old,
-			lastRunAt: now,
-			nextRunAt: computeFollowingRun(task),
-			lastStatus: status,
-			lastError: status === "skipped" ? notification.message : undefined,
-			failureCount: old.failureCount ?? 0,
-			triggerCount: (old.triggerCount ?? 0) + 1,
-			updatedAt: now,
-		};
-		await saveState(cwd, state);
-		await appendRun(cwd, record);
-		return record;
+		return triggerTaskReminder(cwd, config, task, trigger);
 	}
 	const record: RunRecord = {
 		runId: runId(task.id),
@@ -1164,6 +1030,54 @@ async function triggerTask(pi: ExtensionAPI, cwd: string, config: LoadedConfig, 
 		};
 		pi.sendMessage(message, { triggerTurn: true, deliverAs: "followUp" });
 	}
+	return record;
+}
+
+async function triggerTaskReminder(cwd: string, config: LoadedConfig, task: Task, trigger: "auto" | "manual"): Promise<RunRecord> {
+	const now = isoNow();
+	const state = await loadState(cwd);
+	const old = state.tasks[task.id] ?? {};
+	const notification: ChannelNotifyResult = config.dryRun
+		? { delivered: false, message: "dry-run: channel reminder not sent", deliveries: [] }
+		: await getPiAgentUIHostApi(PLUGIN_NAME, cwd).channel.sendNotification({
+			cwd,
+			text: `[pi-tasks] ${task.title}`,
+			channelId: task.channelTarget,
+			target: task.channelNotificationTarget,
+			taskId: task.id,
+		});
+	const status = config.dryRun ? "dry-run" : notification.delivered ? "success" : "skipped";
+	const record: RunRecord = {
+		runId: runId(task.id),
+		taskId: task.id,
+		taskTitle: task.title,
+		taskKind: task.kind,
+		trigger,
+		status,
+		message: notification.message,
+		createdAt: now,
+		startedAt: now,
+		finishedAt: now,
+		durationMs: 0,
+		projectCwd: cwd,
+		projectKey: projectKey(cwd),
+		delivery: config.dryRun ? "none" : "channel",
+		executionMode: task.executionMode,
+		displayed: false,
+	};
+
+	state.tasks[task.id] = {
+		...old,
+		lastRunAt: now,
+		nextRunAt: computeFollowingRun(task),
+		lastStatus: status,
+		lastError: status === "skipped" ? notification.message : undefined,
+		failureCount: old.failureCount ?? 0,
+		triggerCount: (old.triggerCount ?? 0) + 1,
+		updatedAt: now,
+	};
+	await saveState(cwd, state);
+	await appendRun(cwd, record);
 	return record;
 }
 
@@ -1354,15 +1268,7 @@ async function triggerTaskSubprocess(cwd: string, config: LoadedConfig, task: Ta
 	return record;
 }
 
-function currentSessionBusy(): boolean {
-	try {
-		return Boolean(lastContext && (!lastContext.isIdle() || lastContext.hasPendingMessages()));
-	} catch {
-		return false;
-	}
-}
-
-async function schedulerTick(pi: ExtensionAPI, cwd: string): Promise<void> {
+async function schedulerTick(cwd: string): Promise<void> {
 	const scheduler = getScheduler(cwd);
 	if (scheduler.running) return;
 	scheduler.running = true;
@@ -1386,23 +1292,16 @@ async function schedulerTick(pi: ExtensionAPI, cwd: string): Promise<void> {
 		const due = tasks.filter((task) => isDue(task, state.tasks[task.id], nowMs));
 		let triggered = 0;
 		for (const task of due) {
-			const skipReason = conditionSkipReason(task, scheduler.cwd, scheduler.context, nowMs);
+			const skipReason = conditionSkipReason(task, scheduler.cwd, null, nowMs);
 			if (skipReason) {
 				await skipTask(scheduler.cwd, task, skipReason, nowMs);
 				continue;
 			}
 			if (task.kind === "reminder") {
-				await triggerTask(pi, scheduler.cwd, config, task, "auto");
+				await triggerTaskReminder(scheduler.cwd, config, task, "auto");
 			} else if (task.delivery === "current-session") {
-				if (!scheduler.context) {
-					await skipTask(scheduler.cwd, task, "current session delivery requires this project to be open; postponed", nowMs);
-					continue;
-				}
-				if (currentSessionBusy()) {
-					await skipTask(scheduler.cwd, task, "current interactive session is busy; postponed", nowMs);
-					continue;
-				}
-				await triggerTask(pi, scheduler.cwd, config, task, "auto");
+				await skipTask(scheduler.cwd, task, "current session delivery requires an active interactive session; postponed", nowMs);
+				continue;
 			} else if (task.delivery === "none") {
 				await skipTask(scheduler.cwd, task, "task delivery is none; logged only", nowMs);
 				continue;
@@ -1425,28 +1324,11 @@ async function schedulerTick(pi: ExtensionAPI, cwd: string): Promise<void> {
 			}
 			if (triggered >= config.maxDuePerTick) break;
 		}
-		if (scheduler.context) {
-			const next = await nextDueSummary(scheduler.cwd, config);
-			setStatusSafe(scheduler.context, config.enabled ? `tasks: on | ${path.basename(scheduler.cwd)} | ${next}` : `tasks: off | ${path.basename(scheduler.cwd)}`);
-		}
 	} catch (error) {
-		setStatusSafe(scheduler.context ?? lastContext, `tasks error: ${path.basename(scheduler.cwd)}: ${error instanceof Error ? error.message : String(error)}`);
+		setStatusSafe(lastContext, `tasks error: ${path.basename(scheduler.cwd)}: ${error instanceof Error ? error.message : String(error)}`);
 	} finally {
 		scheduler.running = false;
 	}
-}
-
-async function nextDueSummary(cwd: string, config: LoadedConfig): Promise<string> {
-	const state = await loadState(cwd);
-	const tasks = await allTasks(cwd, config);
-	const enabled = tasks.filter((task) => task.enabled);
-	const nextItems = enabled
-		.map((task) => ({ task, next: nextRunFor(task, state.tasks[task.id]) }))
-		.filter((item) => item.next)
-		.sort((a, b) => Date.parse(a.next!) - Date.parse(b.next!));
-	if (!enabled.length) return "no enabled tasks";
-	if (!nextItems.length) return `${enabled.length} enabled | no next run`;
-	return `next ${nextItems[0].task.id} ${formatTime(nextItems[0].next!)}`;
 }
 
 function formatTime(iso: string): string {
@@ -1693,9 +1575,18 @@ function setStatusSafe(ctx: ExtensionContext | null | undefined, text: string | 
 	}
 }
 
-function startProjectScheduler(pi: ExtensionAPI, cwd: string, config: LoadedConfig, ctx?: ExtensionContext | null): ProjectScheduler {
+export async function startPiTasksProject(request: { cwd: string }): Promise<void> {
+	const cwd = request.cwd;
+	const config = await loadConfig(cwd);
+	startProjectScheduler(cwd, config);
+}
+
+export function stopPiTasksProject(request: { cwd: string }): void {
+	stopProjectScheduler(request.cwd);
+}
+
+function startProjectScheduler(cwd: string, config: LoadedConfig): ProjectScheduler {
 	const scheduler = getScheduler(cwd);
-	scheduler.context = ctx ?? scheduler.context;
 	scheduler.config = config;
 	if (scheduler.timer) clearInterval(scheduler.timer);
 	if (!config.enabled) {
@@ -1703,38 +1594,18 @@ function startProjectScheduler(pi: ExtensionAPI, cwd: string, config: LoadedConf
 		return scheduler;
 	}
 	scheduler.timer = setInterval(() => {
-		void schedulerTick(pi, scheduler.cwd);
+		void schedulerTick(scheduler.cwd);
 	}, config.tickIntervalMs);
-	void schedulerTick(pi, scheduler.cwd);
+	void schedulerTick(scheduler.cwd);
 	return scheduler;
 }
 
-async function startRegisteredProjectSchedulers(pi: ExtensionAPI, activeCwd: string, ctx: ExtensionContext): Promise<{ registered: number; started: number; errors: string[] }> {
-	await registerProject(activeCwd);
-	const registry = await loadProjectRegistry(activeCwd);
-	let started = 0;
-	const errors: string[] = [];
-	for (const project of registry.projects) {
-		try {
-			if (!existsSync(projectSettingsPath(project.cwd))) continue;
-			const config = await loadConfig(project.cwd);
-			const isActive = schedulerKey(project.cwd) === schedulerKey(activeCwd);
-			startProjectScheduler(pi, project.cwd, config, isActive ? ctx : null);
-			if (config.enabled) started += 1;
-		} catch (error) {
-			errors.push(`${project.cwd}: ${error instanceof Error ? error.message : String(error)}`);
-		}
-	}
-	return { registered: registry.projects.length, started, errors };
-}
-
-function stopAllProjectSchedulers(): void {
-	for (const scheduler of schedulers.values()) {
-		if (scheduler.timer) clearInterval(scheduler.timer);
-		scheduler.timer = null;
-		scheduler.running = false;
-		scheduler.context = null;
-	}
+function stopProjectScheduler(cwd: string): void {
+	const scheduler = schedulers.get(schedulerKey(cwd));
+	if (!scheduler) return;
+	if (scheduler.timer) clearInterval(scheduler.timer);
+	scheduler.timer = null;
+	scheduler.running = false;
 }
 
 export default function (pi: ExtensionAPI) {
@@ -1743,18 +1614,10 @@ export default function (pi: ExtensionAPI) {
 		currentCwd = normalizeCwd(ctx.cwd ?? process.cwd());
 		if (process.env[ENV_WORKER]) {
 			setStatusSafe(ctx, `tasks: worker | ${path.basename(currentCwd)} | scheduler disabled`);
-			return;
-		}
-		stopAllProjectSchedulers();
-		const summary = await startRegisteredProjectSchedulers(pi, currentCwd, ctx);
-		setStatusSafe(ctx, `tasks: on | active ${path.basename(currentCwd)} | background schedulers ${summary.started}/${summary.registered}`);
-		if (summary.errors.length) {
-			await showMessage(pi, `[pi-tasks] 部分已登记项目启动 scheduler 失败：\n${summary.errors.slice(0, 10).join("\n")}`, { command: "session_start", errors: summary.errors });
 		}
 	});
 
 	pi.on("session_shutdown", () => {
-		stopAllProjectSchedulers();
 		lastContext = null;
 	});
 

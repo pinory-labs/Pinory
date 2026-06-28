@@ -15,9 +15,11 @@ import {
 } from "./paths.ts";
 import { assertCommandAllowedByDirectoryRestriction } from "./directory-guard.ts";
 import { extensionPluginName, readPluginEnableState } from "./plugin-manifest.ts";
+import "./plugin-host-api.ts";
 import { createPiAgentUiResourceOptions } from "./resource-policy.ts";
 import { applyPiAgentUiEnvironment } from "./runtime-env.ts";
 import { cacheSessionPath } from "./session-reader.ts";
+import { notifySessionRuntimeEvent } from "./session-events.ts";
 import type { JsonValue, RpcCommand } from "./types.ts";
 import type { AgentSessionLike } from "./pi-types.ts";
 
@@ -68,6 +70,7 @@ export class AgentSessionWrapper {
     this.unsubscribe = this.inner.subscribe((event) => {
       const normalized = event as AgentEvent;
       this.resetIdleTimer();
+      notifySessionRuntimeEvent({ sessionId: this.sessionId, event: normalized });
       for (const listener of this.listeners) listener(normalized);
     });
     this.resetIdleTimer();
@@ -90,6 +93,16 @@ export class AgentSessionWrapper {
     this.onDestroyCallback = callback;
   }
 
+  isStaleWithSessionFile(filePath: string): boolean {
+    if (!this._alive || this.inner.isStreaming || this.inner.isCompacting) return false;
+    try {
+      const fileLeafId = SessionManager.open(filePath, sessionDir).getLeafId();
+      return fileLeafId !== this.inner.sessionManager.getLeafId();
+    } catch {
+      return false;
+    }
+  }
+
   async send(command: CommandBody | Record<string, unknown>): Promise<JsonValue | undefined> {
     this.resetIdleTimer();
 
@@ -97,6 +110,7 @@ export class AgentSessionWrapper {
     switch (typedCommand.type) {
       case "prompt": {
         this.clampCurrentThinkingLevel();
+        await this.ensurePromptTarget(typedCommand.targetId);
         const options: Parameters<AgentSessionLike["prompt"]>[1] = {};
         if (typedCommand.images && typedCommand.images.length > 0) {
           options.images = typedCommand.images;
@@ -278,6 +292,11 @@ export class AgentSessionWrapper {
     if (clampedLevel !== currentLevel) {
       this.inner.setThinkingLevel(clampedLevel);
     }
+  }
+
+  private async ensurePromptTarget(targetId: string | null | undefined): Promise<void> {
+    if (!targetId || this.inner.sessionManager.getLeafId() === targetId) return;
+    await this.inner.navigateTree(targetId, {});
   }
 
   private clampThinkingLevel(level: ThinkingLevel): ThinkingLevel {
@@ -494,7 +513,7 @@ function isToolEnabledForProject(tool: { name: string; sourceInfo?: { path?: str
   if (!pluginName) return true;
   const state = readPluginEnableState(cwd, agentDir, pluginName);
   if (!state.globalConfigured && !state.projectConfigured) return true;
-  return state.projectEnabled;
+  return state.loadEnabled;
 }
 
 function extensionNameFromSourcePath(sourcePath: string): string {

@@ -478,7 +478,11 @@
               </button>
               <span v-if="messageWindowSummary">{{ messageWindowSummary }}</span>
             </div>
-            <div v-if="visibleMessages.length === 0 && !isBlankSessionStart" class="empty-messages">
+            <div v-if="isLoadingMessages && visibleMessages.length === 0 && !isBlankSessionStart" class="empty-messages">
+              <strong>正在加载消息</strong>
+              <span>会话内容加载完成后会自动显示。</span>
+            </div>
+            <div v-else-if="visibleMessages.length === 0 && !isBlankSessionStart" class="empty-messages">
               <strong>暂无消息</strong>
               <span>发送第一条消息开始会话。</span>
             </div>
@@ -511,6 +515,27 @@
                       </svg>
                       <span>{{ block.name }}</span>
                     </span>
+                    <div v-else-if="block.type === 'code'" class="message-code">
+                      <div class="message-code-head">
+                        <span class="message-code-language">{{ codeBlockLanguage(block) }}</span>
+                        <button
+                          type="button"
+                          :class="{ copied: copiedCodeBlockId === codeBlockId(message, index) }"
+                          :title="copiedCodeBlockId === codeBlockId(message, index) ? '已复制代码' : '复制代码'"
+                          @click.stop="void copyCodeBlock(message, block, index)"
+                        >
+                          <svg v-if="copiedCodeBlockId === codeBlockId(message, index)" viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M20 6 9 17l-5-5"></path>
+                          </svg>
+                          <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+                            <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                          </svg>
+                          <span class="message-code-copy-label">{{ copiedCodeBlockId === codeBlockId(message, index) ? '已复制' : '复制' }}</span>
+                        </button>
+                      </div>
+                      <pre class="message-code-body"><code>{{ block.code }}</code></pre>
+                    </div>
                   </template>
                   <small v-if="message.error">{{ message.error }}</small>
                 </div>
@@ -614,6 +639,27 @@
                         </svg>
                         <span>{{ block.name }}</span>
                       </span>
+                      <div v-else-if="block.type === 'code'" class="message-code">
+                        <div class="message-code-head">
+                          <span class="message-code-language">{{ codeBlockLanguage(block) }}</span>
+                          <button
+                            type="button"
+                            :class="{ copied: copiedCodeBlockId === codeBlockId(message, index) }"
+                            :title="copiedCodeBlockId === codeBlockId(message, index) ? '已复制代码' : '复制代码'"
+                            @click.stop="void copyCodeBlock(message, block, index)"
+                          >
+                            <svg v-if="copiedCodeBlockId === codeBlockId(message, index)" viewBox="0 0 24 24" aria-hidden="true">
+                              <path d="M20 6 9 17l-5-5"></path>
+                            </svg>
+                            <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+                              <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                            </svg>
+                            <span class="message-code-copy-label">{{ copiedCodeBlockId === codeBlockId(message, index) ? '已复制' : '复制' }}</span>
+                          </button>
+                        </div>
+                        <pre class="message-code-body"><code>{{ block.code }}</code></pre>
+                      </div>
                       <details v-else-if="block.type === 'thinking'" class="thinking-block">
                         <summary>思考</summary>
                         <pre>{{ block.thinking }}</pre>
@@ -703,6 +749,27 @@
                     </svg>
                     <span>{{ block.name }}</span>
                   </span>
+                  <div v-else-if="block.type === 'code'" class="message-code">
+                    <div class="message-code-head">
+                      <span class="message-code-language">{{ codeBlockLanguage(block) }}</span>
+                      <button
+                        type="button"
+                        :class="{ copied: copiedCodeBlockId === codeBlockId(visibleStreamingMessage, index) }"
+                        :title="copiedCodeBlockId === codeBlockId(visibleStreamingMessage, index) ? '已复制代码' : '复制代码'"
+                        @click.stop="void copyCodeBlock(visibleStreamingMessage, block, index)"
+                      >
+                        <svg v-if="copiedCodeBlockId === codeBlockId(visibleStreamingMessage, index)" viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M20 6 9 17l-5-5"></path>
+                        </svg>
+                        <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+                          <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                        </svg>
+                        <span class="message-code-copy-label">{{ copiedCodeBlockId === codeBlockId(visibleStreamingMessage, index) ? '已复制' : '复制' }}</span>
+                      </button>
+                    </div>
+                    <pre class="message-code-body"><code>{{ block.code }}</code></pre>
+                  </div>
                   <details v-else-if="block.type === 'thinking'" class="thinking-block">
                     <summary>思考</summary>
                     <pre>{{ block.thinking }}</pre>
@@ -1047,9 +1114,9 @@
               <span v-if="activeDialog === 'settings' && planSaveStatus" class="dialog-status" :class="{ error: planSaveStatus.includes('失败') }">{{ planSaveStatus }}</span>
               <button
                 v-if="activeDialog === 'settings' && !isUserTaskPanel"
-                class="primary"
+                class="primary dialog-save-button"
                 type="button"
-                :disabled="isSavingPlan"
+                :disabled="isSavingPlan || !isTasksPluginEnabled"
                 @click="void saveTasksConfig()"
               >
                 {{ isSavingPlan ? '保存中' : '保存并重载' }}
@@ -1665,6 +1732,7 @@
                 </aside>
                 <section class="manager-detail settings-detail">
                   <div v-if="isLoadingPlan" class="manager-empty detail">正在加载任务...</div>
+                  <div v-else-if="!isTasksPluginEnabled" class="manager-empty detail">{{ tasksDisabledMessage }}</div>
                   <div v-else-if="planError" class="manager-empty error">{{ planError }}</div>
                   <template v-else>
                     <template v-if="selectedPlanTaskId === 'heartbeat'">
@@ -1869,7 +1937,7 @@
                         <div v-if="selectedPlanTaskId === 'custom'" class="task-entry-panel">
                           <form class="task-capture" @submit.prevent="void createUserTask()">
                             <input v-model="newTaskText" type="text" placeholder="记录任务，例如：明天上午 9 点提醒我检查日志" />
-                            <button class="primary" type="submit" :disabled="taskMutationId === 'draft' || taskMutationId === 'confirm' || !newTaskText.trim()">
+                            <button class="primary" type="submit" :disabled="!isTasksPluginEnabled || taskMutationId === 'draft' || taskMutationId === 'confirm' || !newTaskText.trim()">
                               {{ taskMutationId === 'draft' ? '解析中' : '提交' }}
                             </button>
                           </form>
@@ -1920,9 +1988,9 @@
                             </label>
                             <label v-if="taskDraft.mode === 'reminder'">
                               <strong>提醒通道</strong>
-                              <select v-model="taskDraft.channelTarget">
-                                <option value="wechat">微信</option>
-                                <option value="feishu">飞书</option>
+                              <select v-model="taskDraft.channelTarget" :disabled="taskChannelOptions.length === 0">
+                                <option v-if="taskChannelOptions.length === 0" value="">无可用通道</option>
+                                <option v-for="option in taskChannelOptions" :key="option.id" :value="option.id">{{ option.label }}</option>
                               </select>
                             </label>
                             <label v-if="taskDraft.mode === 'agent'">
@@ -2005,14 +2073,14 @@
             <template v-if="activeDialog === 'modelManager'">
               <span v-if="modelSaveStatus" class="dialog-status" :class="{ error: modelSaveStatus.includes('失败') }">{{ modelSaveStatus }}</span>
               <button type="button" @click="closeDialog">关闭</button>
-              <button class="primary" type="button" @click="void saveModelProvider()">保存并重载</button>
+              <button class="primary dialog-save-button" type="button" @click="void saveModelProvider()">保存并重载</button>
             </template>
             <template v-else-if="activeDialog === 'skillManager'">
               <span v-if="extensionSaveStatus" class="dialog-status" :class="{ error: extensionSaveStatus.includes('失败') }">{{ extensionSaveStatus }}</span>
               <button type="button" @click="closeDialog">关闭</button>
               <button
                 v-if="skillPluginMode"
-                class="primary"
+                class="primary dialog-save-button"
                 type="button"
                 :disabled="isSavingExtensions || !hasExtensionDraftChanges"
                 @click="void saveExtensionChanges()"
