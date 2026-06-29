@@ -1032,14 +1032,35 @@
         </section>
 
         <div
-          v-if="isRightPanelVisible"
+          v-if="isRightPanelVisible && !isMobileLayout"
           class="column-resizer right-panel-resizer"
           role="separator"
           aria-label="调整右侧栏宽度"
           @pointerdown.stop="startColumnResize('right', $event)"
         ></div>
 
+        <button
+          v-if="isRightPanelBackdropVisible"
+          class="right-panel-backdrop"
+          type="button"
+          aria-label="隐藏右侧栏"
+          @click="closeRightPanel"
+        ></button>
+
         <aside v-if="isRightPanelVisible" class="right-panel" aria-label="资源预览">
+          <button
+            v-if="isMobileLayout"
+            class="right-panel-close-button"
+            type="button"
+            title="隐藏右侧栏"
+            aria-label="隐藏右侧栏"
+            @click="closeRightPanel"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M18 6 6 18"></path>
+              <path d="m6 6 12 12"></path>
+            </svg>
+          </button>
           <div class="right-panel-body">
             <div v-if="previewResource" class="right-panel-preview">
               <div class="right-panel-preview-head">

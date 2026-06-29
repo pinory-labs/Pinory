@@ -1020,7 +1020,8 @@ button {
   min-height: 0;
 }
 
-.sidebar-backdrop {
+.sidebar-backdrop,
+.right-panel-backdrop {
   display: none;
 }
 
@@ -1094,6 +1095,9 @@ button {
 }
 
 .new-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   height: 32px;
   padding: 0 12px 0 10px;
   color: #6b7280;
@@ -1107,6 +1111,7 @@ button {
 .refresh-button,
 .sidebar-close-button {
   display: grid;
+  flex: 0 0 32px;
   width: 32px;
   height: 32px;
   place-items: center;
@@ -3619,12 +3624,17 @@ textarea {
 }
 
 .right-panel {
+  position: relative;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
   background: #fbfcfe;
   border-left: 1px solid #dfe5ee;
   box-shadow: -1px 0 0 rgba(255, 255, 255, 0.72) inset;
+}
+
+.right-panel-close-button {
+  display: none;
 }
 
 .right-panel-body {
@@ -4249,7 +4259,8 @@ textarea {
     display: none;
   }
 
-  .sidebar-backdrop {
+  .sidebar-backdrop,
+  .right-panel-backdrop {
     position: fixed;
     inset: 0;
     z-index: 80;
@@ -4267,16 +4278,62 @@ textarea {
   }
 
   .sidebar-top {
-    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    grid-template-columns: minmax(0, 1fr) 56px 32px 32px;
+    column-gap: 8px;
+  }
+
+  .sidebar-top .new-button,
+  .sidebar-top .refresh-button,
+  .sidebar-top .sidebar-close-button {
+    justify-self: center;
+  }
+
+  .sidebar-top .new-button {
+    width: 56px;
+    padding-inline: 0;
   }
 
   .right-panel {
     position: fixed;
     inset: 0 0 0 auto;
-    z-index: 88;
+    z-index: 90;
     width: min(88vw, 360px);
     max-width: calc(100vw - 20px);
     box-shadow: -16px 0 40px rgba(17, 24, 39, 0.16);
+  }
+
+  .right-panel-close-button {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    z-index: 2;
+    display: grid;
+    width: 32px;
+    height: 32px;
+    place-items: center;
+    color: #6b7280;
+    background: #e4eaf2;
+    border: 0;
+    border-radius: 7px;
+  }
+
+  .right-panel-close-button:hover {
+    color: #1f2937;
+    background: #dbe3ed;
+  }
+
+  .right-panel-close-button svg {
+    width: 14px;
+    height: 14px;
+    fill: none;
+    stroke: currentColor;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 2;
+  }
+
+  .right-panel-body {
+    padding-top: 48px;
   }
 
   .chat-panel {

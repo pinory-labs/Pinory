@@ -328,8 +328,8 @@ export default defineComponent({
     const isRefreshingFiles = ref(false);
     const refreshAllDone = ref(false);
     const refreshFilesDone = ref(false);
-    const mobileSidebarMediaQuery = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 980px)") : null;
-    const isMobileLayout = ref(mobileSidebarMediaQuery?.matches ?? window.innerWidth <= 980);
+    const mobileLayoutMediaQuery = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 980px)") : null;
+    const isMobileLayout = ref(mobileLayoutMediaQuery?.matches ?? window.innerWidth <= 980);
     const isSidebarVisible = ref(true);
     const isSidebarDrawerOpen = ref(false);
     const isRightPanelVisible = ref(false);
@@ -694,6 +694,7 @@ export default defineComponent({
     const canEditPreviewText = computed(() => previewResource.value?.kind === "text" && previewResource.value.truncated !== true);
     const isSidebarOpen = computed(() => isMobileLayout.value ? isSidebarDrawerOpen.value : isSidebarVisible.value);
     const isSidebarBackdropVisible = computed(() => isMobileLayout.value && isSidebarDrawerOpen.value);
+    const isRightPanelBackdropVisible = computed(() => isMobileLayout.value && isRightPanelVisible.value);
     const workspaceStyle = computed(() => {
       if (isMobileLayout.value) {
         return {
@@ -2661,10 +2662,11 @@ export default defineComponent({
       modelSaveStatus.value = "";
     }
 
-    async function loadRuntimeState(): Promise<AgentState | null> {
+    async function loadRuntimeState(options: { updateSystemPrompt?: boolean } = {}): Promise<AgentState | null> {
       if (!activeSessionId.value || isBlankSession.value) {
         agentState.value = null;
         sessionStats.value = null;
+        if (options.updateSystemPrompt) systemPrompt.value = null;
         endStreamingDisplay();
         isCompacting.value = false;
         return null;
@@ -2675,6 +2677,7 @@ export default defineComponent({
       if (!agent.running || !agent.state) {
         agentState.value = null;
         sessionStats.value = null;
+        if (options.updateSystemPrompt) systemPrompt.value = null;
         endStreamingDisplay();
         isCompacting.value = false;
         return null;
@@ -2682,7 +2685,9 @@ export default defineComponent({
       const data = agent.state;
       agentState.value = data;
       sessionStats.value = currentSessionStats.value;
-      systemPrompt.value = typeof data.systemPrompt === "string" ? data.systemPrompt : null;
+      if (options.updateSystemPrompt) {
+        systemPrompt.value = typeof data.systemPrompt === "string" ? data.systemPrompt : null;
+      }
       isStreaming.value = data.isStreaming;
       isCompacting.value = data.isCompacting;
       if (isThinkingLevelId(data.thinkingLevel)) {
@@ -2872,7 +2877,7 @@ export default defineComponent({
     }
 
     async function refreshActiveRuntime(options: { mergeMessages?: boolean } = {}) {
-      await loadRuntimeState();
+      await loadRuntimeState({ updateSystemPrompt: true });
       if (isBlankSession.value) {
         messages.value = [];
         resetMessageWindow();
@@ -2906,7 +2911,9 @@ export default defineComponent({
     }
 
     async function selectRuntimeSession(sessionId: string, sessionFile?: string) {
+      closeMobileDrawers();
       cancelBackgroundMessageLoad();
+      systemPrompt.value = null;
       isBlankSession.value = false;
       blankSessionId.value = "";
       pendingEditTargetId.value = null;
@@ -2927,7 +2934,7 @@ export default defineComponent({
     }
 
     async function selectProject(projectId: string) {
-      closeSidebarDrawer();
+      closeMobileDrawers();
       cancelBackgroundMessageLoad();
       resetRuntimeView();
       activeProjectId.value = projectId;
@@ -3465,8 +3472,9 @@ export default defineComponent({
     }
 
     async function selectSession(sessionId: string) {
-      closeSidebarDrawer();
+      closeMobileDrawers();
       cancelBackgroundMessageLoad();
+      systemPrompt.value = null;
       isBlankSession.value = false;
       blankSessionId.value = "";
       activeSessionId.value = sessionId;
@@ -3599,10 +3607,21 @@ export default defineComponent({
       }
     }
 
-    function handleSidebarLayoutChange(event: MediaQueryListEvent) {
+    function closeRightPanel() {
+      if (isRightPanelVisible.value) {
+        isRightPanelVisible.value = false;
+      }
+    }
+
+    function closeMobileDrawers() {
+      closeSidebarDrawer();
+      if (isMobileLayout.value) closeRightPanel();
+    }
+
+    function handleMobileLayoutChange(event: MediaQueryListEvent) {
       isMobileLayout.value = event.matches;
       if (event.matches) {
-        isSidebarDrawerOpen.value = false;
+        closeMobileDrawers();
       }
     }
 
@@ -3713,8 +3732,9 @@ export default defineComponent({
     }
 
     function createNewSession() {
-      closeSidebarDrawer();
+      closeMobileDrawers();
       cancelBackgroundMessageLoad();
+      systemPrompt.value = null;
       isBlankSession.value = true;
       blankSessionId.value = createClientSessionId();
       activeSessionId.value = blankSessionId.value;
@@ -5242,6 +5262,7 @@ export default defineComponent({
       if (!ensureModelReady()) return;
       if (!ensureImageAttachmentsSupported()) return;
       closeComposerPopovers();
+      systemPrompt.value = null;
       const pendingAttachments = [...attachments.value];
       const images = buildPromptImages();
       const editTargetId = pendingEditTargetId.value;
@@ -5294,11 +5315,13 @@ export default defineComponent({
               : [localSession, ...sessions.value];
           }
           connectEvents(body.sessionId);
+          await loadRuntimeState({ updateSystemPrompt: true });
         } else {
           const sid = existingSessionId;
           if (!sid) throw new Error("No active session");
           connectEvents(sid);
           await sendAgentCommand(sid, { type: "prompt", message, images, targetId: promptTargetId });
+          await loadRuntimeState({ updateSystemPrompt: true });
           pendingEditTargetId.value = null;
         }
         notice.value = `已发送，模型：${sendModel.value.label || "未配置"}`;
@@ -5440,8 +5463,8 @@ export default defineComponent({
       container.scrollTo({ top: Math.max(targetTop - 16, 0), behavior });
     }
 
-    if (mobileSidebarMediaQuery) {
-      mobileSidebarMediaQuery.addEventListener("change", handleSidebarLayoutChange);
+    if (mobileLayoutMediaQuery) {
+      mobileLayoutMediaQuery.addEventListener("change", handleMobileLayoutChange);
     }
     window.addEventListener("message", handleExtensionConfigPanelMessage);
     document.addEventListener("pointerdown", handleTopPanelPointerDown);
@@ -5449,8 +5472,8 @@ export default defineComponent({
     void nextTick(resizeDraftInput);
     void initializeApp();
     onBeforeUnmount(() => {
-      if (mobileSidebarMediaQuery) {
-        mobileSidebarMediaQuery.removeEventListener("change", handleSidebarLayoutChange);
+      if (mobileLayoutMediaQuery) {
+        mobileLayoutMediaQuery.removeEventListener("change", handleMobileLayoutChange);
       }
       window.removeEventListener("message", handleExtensionConfigPanelMessage);
       document.removeEventListener("pointerdown", handleTopPanelPointerDown);
@@ -5537,6 +5560,7 @@ export default defineComponent({
       expandedToolMessageId,
       confirmDeleteSession,
       closeSidebarDrawer,
+      closeRightPanel,
       fetchedProviderModelIds,
       hasFetchedProviderModels,
       isExplorerOpen,
@@ -5571,6 +5595,7 @@ export default defineComponent({
       refreshAllDone,
       refreshFilesDone,
       isRightPanelVisible,
+      isRightPanelBackdropVisible,
       isSidebarBackdropVisible,
       isMobileLayout,
       isSidebarOpen,
