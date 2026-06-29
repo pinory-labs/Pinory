@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, parse, relative, resolve } from "node:path";
+import { isAbortMessage } from "../shared/abort-message.ts";
 import { appHomeDir, defaultProjectDir, projectRoot, projectsFile, sessionDir } from "./paths.ts";
 import { isPathInsideDirectory, isSameOrInsideDirectory, normalizePathInput, normalizeRelativePathForCompare, pathKey, pathsEqual } from "./path-utils.ts";
 import type { JsonValue, UiMessage, UiMessageBlock, UiMessageContent, UiMessageContentBlock, UiMessageImageContent, UiProject, UiProjectFile, UiSession } from "./types.ts";
@@ -580,6 +581,9 @@ function normalizeMessage(value: unknown, fallbackId: string): UiMessage | null 
   const role = normalizeRole(record.role);
   if (!role) return null;
   const blocks = contentToBlocks(record.content);
+  const rawStopReason = typeof record.stopReason === "string" ? record.stopReason : undefined;
+  const rawErrorMessage = typeof record.errorMessage === "string" ? record.errorMessage : undefined;
+  const aborted = isAbortMessage(rawStopReason, rawErrorMessage);
   return {
     id: readId(record) ?? fallbackId,
     entryId: typeof record.entryId === "string" ? record.entryId : fallbackId,
@@ -591,11 +595,11 @@ function normalizeMessage(value: unknown, fallbackId: string): UiMessage | null 
     provider: typeof record.provider === "string" ? record.provider : undefined,
     model: typeof record.model === "string" ? record.model : undefined,
     api: typeof record.api === "string" ? record.api : undefined,
-    stopReason: typeof record.stopReason === "string" ? record.stopReason : undefined,
-    errorMessage: typeof record.errorMessage === "string" ? record.errorMessage : undefined,
+    stopReason: aborted ? "aborted" : rawStopReason,
+    errorMessage: aborted ? undefined : rawErrorMessage,
     toolName: typeof record.toolName === "string" ? record.toolName : undefined,
     toolCallId: typeof record.toolCallId === "string" ? record.toolCallId : undefined,
-    isError: typeof record.isError === "boolean" ? record.isError : undefined,
+    isError: aborted ? false : typeof record.isError === "boolean" ? record.isError : undefined,
     usage: readUsage(record.usage)
   };
 }
@@ -609,7 +613,7 @@ function normalizeRole(role: unknown): UiMessage["role"] | null {
 
 function shouldKeepUiMessage(message: UiMessage): boolean {
   if (message.role !== "assistant") return true;
-  if (message.stopReason === "error" || message.errorMessage) return true;
+  if (!isAbortMessage(message.stopReason, message.errorMessage) && (message.stopReason === "error" || message.errorMessage)) return true;
   if ((message.blocks ?? []).some((block) => block.type === "thinking" || block.type === "toolCall")) return true;
   return message.text.trim().length > 0;
 }

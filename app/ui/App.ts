@@ -1,6 +1,7 @@
 import { computed, defineComponent, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import MarkdownIt from "markdown-it";
 import { thinkingLevels } from "./app/constants";
+import { isAbortMessage } from "../shared/abort-message";
 import type { AgentHealth, AgentState, Attachment, BootstrapData, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ConfigSummary, DialogKey, DirectoryRestrictionMode, FilePreview, ForkMessage, LoopControlAction, LoopEvent, McpServerConfig, MessagePage, Model, ModelConfigModel, ModelConfigProvider, ModelsConfigResponse, Project, ProjectFile, PromptFile, ResourceImportKind, ResourceImportPreview, ResourceImportScope, ResourceItem, Session, SessionStats, SessionTreeEntry, SessionTreeNode, SkillItem, TaskDelivery, TaskDraft, TaskItem, TaskRun, TaskScheduleKind, TasksConfig, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./app/types";
 
 type BranchTreeRow = {
@@ -1783,7 +1784,7 @@ export default defineComponent({
     function shouldShowMessage(message: ChatMessage, pairedToolCallIds = new Set<string>()) {
       if (message.role === "tool" && message.toolCallId && pairedToolCallIds.has(message.toolCallId)) return false;
       if (message.role !== "assistant") return true;
-      if (message.errorMessage || message.stopReason === "error") return true;
+      if (!isAssistantAbortMessage(message) && (message.errorMessage || message.stopReason === "error")) return true;
       if (assistantOrderedBlocks(message).some((block) => block.type === "thinking" || block.type === "toolCall" || block.type === "image")) return true;
       return message.text.trim().length > 0;
     }
@@ -4217,7 +4218,7 @@ export default defineComponent({
     }
 
     function isAssistantMessageError(message: ChatMessage) {
-      return message.role === "assistant" && (message.stopReason === "error" || !!message.errorMessage);
+      return message.role === "assistant" && !isAssistantAbortMessage(message) && (message.stopReason === "error" || !!message.errorMessage);
     }
 
     function assistantMetaLabel(message: ChatMessage) {
@@ -6132,6 +6133,9 @@ function normalizeEventMessage(value: unknown, fallbackId: string, options: Norm
   const blocks = contentToMessageBlocks(content);
   const displayBlocks = options.cacheDisplayBlocks === false ? [] : displayMessageBlocks(blocks);
   const usage = readMessageUsage(value.usage);
+  const rawStopReason = readOptionalString(value.stopReason);
+  const rawErrorMessage = readOptionalString(value.errorMessage);
+  const aborted = isAbortMessage(rawStopReason, rawErrorMessage);
   return {
     id: readMessageId(value, fallbackId),
     role,
@@ -6143,11 +6147,11 @@ function normalizeEventMessage(value: unknown, fallbackId: string, options: Norm
     provider: readOptionalString(value.provider),
     model: readOptionalString(value.model),
     api: readOptionalString(value.api),
-    stopReason: readOptionalString(value.stopReason),
-    errorMessage: readOptionalString(value.errorMessage),
+    stopReason: aborted ? "aborted" : rawStopReason,
+    errorMessage: aborted ? undefined : rawErrorMessage,
     toolName: readOptionalString(value.toolName),
     toolCallId: readOptionalString(value.toolCallId),
-    isError: typeof value.isError === "boolean" ? value.isError : undefined,
+    isError: aborted ? false : typeof value.isError === "boolean" ? value.isError : undefined,
     usage
   };
 }
@@ -6156,6 +6160,10 @@ function normalizeMessageRole(value: unknown): ChatMessage["role"] | null {
   if (value === "user" || value === "assistant" || value === "system") return value;
   if (value === "toolResult" || value === "tool") return "tool";
   return null;
+}
+
+function isAssistantAbortMessage(message: ChatMessage): boolean {
+  return message.role === "assistant" && isAbortMessage(message.stopReason, message.errorMessage);
 }
 
 function messageDisplayBlocks(message: ChatMessage): ChatMessageBlock[] {
