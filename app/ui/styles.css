@@ -65,6 +65,29 @@ button {
   cursor: default;
 }
 
+button > svg {
+  display: block;
+  flex: 0 0 auto;
+}
+
+.square-icon-button,
+.refresh-button,
+.sidebar-close-button,
+.topbar-icon-button,
+.right-panel-close-button,
+.project-icon-action,
+.session-icon-action,
+.explorer-refresh-button,
+.explorer-icon-button,
+.composer-icon-button,
+.task-inline-icon,
+.secret-input button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
 .app-shell {
   display: grid;
   grid-template-rows: 1fr;
@@ -1110,11 +1133,10 @@ button {
 
 .refresh-button,
 .sidebar-close-button {
-  display: grid;
+  display: inline-flex;
   flex: 0 0 32px;
   width: 32px;
   height: 32px;
-  place-items: center;
   color: #6b7280;
   background: #e4eaf2;
   border: 0;
@@ -1303,10 +1325,11 @@ button {
 }
 
 .project-icon-action {
-  display: grid;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 30px;
   height: 30px;
-  place-items: center;
   color: #9ca3af;
   background: transparent;
   border: 0;
@@ -1593,10 +1616,11 @@ button {
 }
 
 .session-icon-action {
-  display: grid;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 30px;
   height: 30px;
-  place-items: center;
   color: #9ca3af;
   background: transparent;
   border: 0;
@@ -1702,11 +1726,12 @@ button {
 }
 
 .explorer-refresh-button {
-  display: grid;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: 0 0 auto;
   width: 25px;
   height: 25px;
-  place-items: center;
   color: #97a3b0;
   background: transparent;
   border-radius: 6px;
@@ -1808,10 +1833,11 @@ button {
 }
 
 .explorer-icon-button {
-  display: grid;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 22px;
   height: 22px;
-  place-items: center;
   padding: 0;
   color: #6b7280;
   background: transparent;
@@ -1918,11 +1944,10 @@ button {
 }
 
 .topbar-icon-button {
-  display: grid;
+  display: inline-flex;
   flex: 0 0 36px;
   width: 36px;
   height: 36px;
-  place-items: center;
   color: #6b7280;
   background: transparent;
   border-right: 1px solid #dfe5ee;
@@ -3287,10 +3312,11 @@ pre {
 }
 
 .attachment-chip button {
-  display: grid;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 18px;
   height: 18px;
-  place-items: center;
   color: #9ca3af;
   background: transparent;
   border-radius: 5px;
@@ -3318,10 +3344,11 @@ pre {
 }
 
 .composer-footer {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
+  justify-content: space-between;
   padding: 6px 8px;
   border-top: 1px solid #e3e8f0;
 }
@@ -3336,14 +3363,20 @@ pre {
 }
 
 .composer-left {
+  flex: 1 1 auto;
   max-width: 100%;
   overflow: visible;
+}
+
+.composer-right {
+  flex: 0 0 auto;
 }
 
 .composer-icon-button,
 .composer-tool-button,
 .composer-model-chip {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   height: 32px;
@@ -3478,6 +3511,7 @@ pre {
   bottom: calc(100% + 7px);
   z-index: 80;
   min-width: 176px;
+  max-width: min(360px, calc(100vw - 24px));
   max-height: 300px;
   overflow: auto;
   padding: 5px;
@@ -3717,10 +3751,11 @@ textarea {
 
 .right-panel-preview-head button,
 .preview-action {
-  display: grid;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-width: 28px;
   height: 28px;
-  place-items: center;
   padding: 0 8px;
   color: #8b96a5;
   background: transparent;
@@ -4307,10 +4342,9 @@ textarea {
     top: 10px;
     right: 10px;
     z-index: 2;
-    display: grid;
+    display: inline-flex;
     width: 32px;
     height: 32px;
-    place-items: center;
     color: #6b7280;
     background: #e4eaf2;
     border: 0;
@@ -4404,11 +4438,18 @@ textarea {
   }
 
   .composer-footer {
-    grid-template-columns: 1fr;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    overflow-y: visible;
+    scrollbar-width: none;
   }
 
   .composer-left,
   .composer-right {
+    flex: 0 0 auto;
     overflow-x: auto;
     flex-wrap: nowrap;
     scrollbar-width: none;
@@ -4420,19 +4461,27 @@ textarea {
   }
 
   .composer-right {
+    flex: 0 0 auto;
     justify-content: flex-start;
   }
 
   .composer-model-chip {
-    max-width: none;
+    max-width: min(52vw, 240px);
   }
 
   .composer-popover {
+    left: auto;
+    right: 0;
     max-width: calc(100vw - 24px);
   }
 
   .composer-popover.menu-wide {
-    min-width: min(360px, calc(100vw - 24px));
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: 72px;
+    width: auto;
+    min-width: 0;
   }
 
   .guide-button,
