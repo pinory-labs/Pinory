@@ -900,7 +900,7 @@
                     </svg>
                     <span>{{ sendModel.label || '未配置模型' }}</span>
                   </button>
-                  <div v-if="isModelDropdownOpen" class="composer-popover menu-wide">
+                  <div v-if="isModelDropdownOpen && !isMobileLayout" class="composer-popover menu-wide">
                     <button
                       v-for="model in models"
                       :key="model.id"
@@ -924,7 +924,7 @@
                     </svg>
                     <span>{{ thinkingLabel }}</span>
                   </button>
-                  <div v-if="isThinkingDropdownOpen" class="composer-popover thinking-popover">
+                  <div v-if="isThinkingDropdownOpen && !isMobileLayout" class="composer-popover thinking-popover">
                     <button
                       v-for="level in availableSendThinkingLevels"
                       :key="level.id"
@@ -954,7 +954,7 @@
                     </svg>
                     <span>{{ directoryRestrictionLabel }}</span>
                   </button>
-                  <div v-if="isDirectoryRestrictionOpen" class="composer-popover tool-preset-popover">
+                  <div v-if="isDirectoryRestrictionOpen && !isMobileLayout" class="composer-popover tool-preset-popover">
                     <button
                       v-for="option in directoryRestrictionOptions"
                       :key="option.id"
@@ -975,7 +975,7 @@
                     </svg>
                     <span>{{ currentToolPresetLabel }}</span>
                   </button>
-                  <div v-if="isToolPresetOpen" class="composer-popover tool-preset-popover">
+                  <div v-if="isToolPresetOpen && !isMobileLayout" class="composer-popover tool-preset-popover">
                     <button
                       v-for="preset in toolPresetOptions"
                       :key="preset.id"
@@ -2139,6 +2139,71 @@
           </footer>
         </section>
       </div>
+      <Teleport to="body">
+        <div
+          v-if="isMobileComposerPopoverOpen"
+          class="composer-mobile-popover-layer"
+          :class="{ dark: isDarkMode }"
+          @pointerdown.self="closeComposerPopovers"
+        >
+          <div class="composer-popover composer-mobile-popover" @pointerdown.stop>
+            <template v-if="isModelDropdownOpen">
+              <button
+                v-for="model in models"
+                :key="model.id"
+                class="composer-menu-item"
+                :class="{ active: model.id === sendModelId }"
+                type="button"
+                @click="sendModelId = model.id; isModelDropdownOpen = false; void applyModelInline()"
+              >
+                <span>{{ model.label }}</span>
+                <em>{{ model.provider }}</em>
+              </button>
+              <div v-if="models.length === 0" class="composer-menu-empty">未配置模型</div>
+            </template>
+            <template v-else-if="isThinkingDropdownOpen">
+              <button
+                v-for="level in availableSendThinkingLevels"
+                :key="level.id"
+                class="composer-menu-item"
+                :class="{ active: level.id === sendThinkingLevel }"
+                type="button"
+                @click="void applyThinkingInline(level.id)"
+              >
+                <span>{{ level.label }}</span>
+                <em>{{ level.description }}</em>
+              </button>
+            </template>
+            <template v-else-if="isDirectoryRestrictionOpen">
+              <button
+                v-for="option in directoryRestrictionOptions"
+                :key="option.id"
+                class="tool-preset-option"
+                :class="{ active: directoryRestriction === option.id }"
+                type="button"
+                @click="void applyDirectoryRestriction(option.id)"
+              >
+                <span>{{ option.label }}</span>
+                <em>{{ option.description }}</em>
+              </button>
+            </template>
+            <template v-else-if="isToolPresetOpen">
+              <button
+                v-for="preset in toolPresetOptions"
+                :key="preset.id"
+                class="tool-preset-option"
+                :class="{ active: currentToolPreset === preset.id }"
+                type="button"
+                @click="void applyToolPreset(preset.id)"
+              >
+                <span>{{ preset.label }}</span>
+                <em>{{ preset.description }}</em>
+              </button>
+              <span class="tool-preset-desc">{{ activeToolSummary }}</span>
+            </template>
+          </div>
+        </div>
+      </Teleport>
     </div>
 </template>
 

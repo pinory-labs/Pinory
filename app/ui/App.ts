@@ -695,6 +695,14 @@ export default defineComponent({
     const isSidebarOpen = computed(() => isMobileLayout.value ? isSidebarDrawerOpen.value : isSidebarVisible.value);
     const isSidebarBackdropVisible = computed(() => isMobileLayout.value && isSidebarDrawerOpen.value);
     const isRightPanelBackdropVisible = computed(() => isMobileLayout.value && isRightPanelVisible.value);
+    const isMobileComposerPopoverOpen = computed(() =>
+      isMobileLayout.value && (
+        isModelDropdownOpen.value ||
+        isThinkingDropdownOpen.value ||
+        isDirectoryRestrictionOpen.value ||
+        isToolPresetOpen.value
+      )
+    );
     const workspaceStyle = computed(() => {
       if (isMobileLayout.value) {
         return {
@@ -3201,7 +3209,7 @@ export default defineComponent({
         deletingProjectId.value = null;
       }
 
-      if (!target.closest(".composer-popover-anchor")) {
+      if (!target.closest(".composer-popover-anchor") && !target.closest(".composer-mobile-popover-layer")) {
         isModelDropdownOpen.value = false;
         isThinkingDropdownOpen.value = false;
         isDirectoryRestrictionOpen.value = false;
@@ -5543,6 +5551,7 @@ export default defineComponent({
       compactError,
       compactStatus,
       compactStatusKind,
+      closeComposerPopovers,
       customPlanTasks,
       completedUserTasks,
       customProjectError,
@@ -5598,6 +5607,7 @@ export default defineComponent({
       isRightPanelBackdropVisible,
       isSidebarBackdropVisible,
       isMobileLayout,
+      isMobileComposerPopoverOpen,
       isSidebarOpen,
       isSidebarVisible,
       isThinkingDropdownOpen,

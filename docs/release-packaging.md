@@ -71,7 +71,7 @@ Exclude:
 ```text
 app/
 runtime/
-docs/reference/
+reference/
 real userdata/
 ```
 
@@ -90,6 +90,8 @@ docker-compose.yml
 README_RELEASE.txt
 piagentui-v<version>.tar
 ```
+
+The exported Docker image itself must include `docs/` and `README.md`, because the runtime system prompt tells the agent to read `docs/README.md` for PiAgentUI behavior. Do not rely on host source files being mounted into the container.
 
 If it contains `BUILD_IMAGE.txt` instead of `piagentui-v<version>.tar`, the Docker image export failed and the package is incomplete.
 

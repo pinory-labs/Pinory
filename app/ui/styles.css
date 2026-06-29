@@ -3627,6 +3627,46 @@ pre {
   line-height: 1.5;
 }
 
+.composer-mobile-popover-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 140;
+  pointer-events: auto;
+}
+
+.composer-mobile-popover {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(72px + env(safe-area-inset-bottom));
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  max-height: min(320px, calc(100dvh - 120px));
+  display: grid;
+  gap: 5px;
+  z-index: 141;
+}
+
+.composer-mobile-popover-layer.dark .composer-mobile-popover {
+  color: #d1d5db;
+  background: #182231;
+  border-color: #2b384c;
+  box-shadow: 0 -12px 30px rgba(0, 0, 0, 0.28);
+}
+
+.composer-mobile-popover-layer.dark .composer-menu-item:hover,
+.composer-mobile-popover-layer.dark .composer-menu-item.active,
+.composer-mobile-popover-layer.dark .tool-preset-option:hover,
+.composer-mobile-popover-layer.dark .tool-preset-option.active {
+  color: #f3f4f6;
+  background: #243047;
+}
+
+.composer-mobile-popover-layer.dark .tool-preset-option span {
+  color: #e5e7eb;
+}
+
 .composer-model-chip select,
 .select-tool select {
   max-width: 170px;
@@ -4439,19 +4479,19 @@ textarea {
 
   .composer-footer {
     display: flex;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
-    overflow-x: auto;
+    overflow-x: visible;
     overflow-y: visible;
-    scrollbar-width: none;
   }
 
   .composer-left,
   .composer-right {
-    flex: 0 0 auto;
-    overflow-x: auto;
+    flex: 1 1 100%;
+    overflow-x: visible;
     flex-wrap: nowrap;
+    min-width: 0;
     scrollbar-width: none;
   }
 
@@ -4461,27 +4501,18 @@ textarea {
   }
 
   .composer-right {
-    flex: 0 0 auto;
-    justify-content: flex-start;
+    justify-content: flex-end;
   }
 
   .composer-model-chip {
-    max-width: min(52vw, 240px);
+    flex: 1 1 auto;
+    max-width: none;
   }
 
-  .composer-popover {
-    left: auto;
-    right: 0;
-    max-width: calc(100vw - 24px);
-  }
-
-  .composer-popover.menu-wide {
-    position: fixed;
-    left: 12px;
-    right: 12px;
-    bottom: 72px;
-    width: auto;
+  .composer-tool-button {
+    flex: 0 1 auto;
     min-width: 0;
+    padding-inline: 9px;
   }
 
   .guide-button,
@@ -7351,12 +7382,6 @@ textarea {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .tool-preset-popover,
-  .thinking-popover {
-    width: min(280px, calc(100vw - 24px));
-    min-width: min(220px, calc(100vw - 24px));
   }
 
   .blank-session-brand {
