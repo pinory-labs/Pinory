@@ -328,7 +328,10 @@ export default defineComponent({
     const isRefreshingFiles = ref(false);
     const refreshAllDone = ref(false);
     const refreshFilesDone = ref(false);
+    const mobileSidebarMediaQuery = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 980px)") : null;
+    const isMobileLayout = ref(mobileSidebarMediaQuery?.matches ?? window.innerWidth <= 980);
     const isSidebarVisible = ref(true);
+    const isSidebarDrawerOpen = ref(false);
     const isRightPanelVisible = ref(false);
     const sidebarWidth = ref(readStoredNumber("piagentui.sidebarWidth", 260));
     const rightPanelWidth = ref(readStoredNumber("piagentui.rightPanelWidth", 320));
@@ -689,7 +692,14 @@ export default defineComponent({
     const isPreviewHtml = computed(() => previewResource.value?.kind === "text" && previewResource.value.language === "html");
     const previewLineCount = computed(() => (previewResource.value?.content ?? "").split(/\r?\n/).length);
     const canEditPreviewText = computed(() => previewResource.value?.kind === "text" && previewResource.value.truncated !== true);
+    const isSidebarOpen = computed(() => isMobileLayout.value ? isSidebarDrawerOpen.value : isSidebarVisible.value);
+    const isSidebarBackdropVisible = computed(() => isMobileLayout.value && isSidebarDrawerOpen.value);
     const workspaceStyle = computed(() => {
+      if (isMobileLayout.value) {
+        return {
+          gridTemplateColumns: "minmax(0, 1fr)"
+        };
+      }
       if (isSidebarVisible.value && isRightPanelVisible.value) {
         return {
           gridTemplateColumns: `${sidebarWidth.value}px 6px minmax(0, 1fr) 6px ${rightPanelWidth.value}px`
@@ -714,7 +724,7 @@ export default defineComponent({
         ? "自动"
         : thinkingLevels.find((level) => level.id === sendThinkingLevel.value)?.label ?? "中"
     );
-    const sidebarToggleTitle = computed(() => (isSidebarVisible.value ? "隐藏侧边栏" : "显示侧边栏"));
+    const sidebarToggleTitle = computed(() => (isSidebarOpen.value ? "隐藏侧边栏" : "显示侧边栏"));
     const rightPanelToggleTitle = computed(() => (isRightPanelVisible.value ? "隐藏右侧栏" : "显示右侧栏"));
     const themeToggleTitle = computed(() => (isDarkMode.value ? "切换浅色模式" : "切换深色模式"));
     const topbarStats = computed(() => [
@@ -2917,6 +2927,7 @@ export default defineComponent({
     }
 
     async function selectProject(projectId: string) {
+      closeSidebarDrawer();
       cancelBackgroundMessageLoad();
       resetRuntimeView();
       activeProjectId.value = projectId;
@@ -3454,6 +3465,7 @@ export default defineComponent({
     }
 
     async function selectSession(sessionId: string) {
+      closeSidebarDrawer();
       cancelBackgroundMessageLoad();
       isBlankSession.value = false;
       blankSessionId.value = "";
@@ -3568,11 +3580,36 @@ export default defineComponent({
     }
 
     function toggleSidebar() {
+      if (isMobileLayout.value) {
+        const nextOpen = !isSidebarDrawerOpen.value;
+        isSidebarDrawerOpen.value = nextOpen;
+        if (nextOpen) {
+          isRightPanelVisible.value = false;
+        }
+        notice.value = isSidebarDrawerOpen.value ? "已显示侧边栏。" : "已隐藏侧边栏。";
+        return;
+      }
       isSidebarVisible.value = !isSidebarVisible.value;
       notice.value = isSidebarVisible.value ? "已显示侧边栏。" : "已隐藏侧边栏。";
     }
 
+    function closeSidebarDrawer() {
+      if (isSidebarDrawerOpen.value) {
+        isSidebarDrawerOpen.value = false;
+      }
+    }
+
+    function handleSidebarLayoutChange(event: MediaQueryListEvent) {
+      isMobileLayout.value = event.matches;
+      if (event.matches) {
+        isSidebarDrawerOpen.value = false;
+      }
+    }
+
     function toggleRightPanel() {
+      if (isMobileLayout.value && !isRightPanelVisible.value) {
+        closeSidebarDrawer();
+      }
       isRightPanelVisible.value = !isRightPanelVisible.value;
       notice.value = isRightPanelVisible.value ? "已显示右侧栏。" : "已隐藏右侧栏。";
     }
@@ -3629,6 +3666,7 @@ export default defineComponent({
     }
 
     function openDialog(dialog: Exclude<DialogKey, null>) {
+      closeSidebarDrawer();
       activeDialog.value = dialog;
       if (dialog === "fork") {
         void loadForkMessages();
@@ -3675,6 +3713,7 @@ export default defineComponent({
     }
 
     function createNewSession() {
+      closeSidebarDrawer();
       cancelBackgroundMessageLoad();
       isBlankSession.value = true;
       blankSessionId.value = createClientSessionId();
@@ -5401,12 +5440,18 @@ export default defineComponent({
       container.scrollTo({ top: Math.max(targetTop - 16, 0), behavior });
     }
 
+    if (mobileSidebarMediaQuery) {
+      mobileSidebarMediaQuery.addEventListener("change", handleSidebarLayoutChange);
+    }
     window.addEventListener("message", handleExtensionConfigPanelMessage);
     document.addEventListener("pointerdown", handleTopPanelPointerDown);
     document.addEventListener("focusin", handleTopPanelFocusIn);
     void nextTick(resizeDraftInput);
     void initializeApp();
     onBeforeUnmount(() => {
+      if (mobileSidebarMediaQuery) {
+        mobileSidebarMediaQuery.removeEventListener("change", handleSidebarLayoutChange);
+      }
       window.removeEventListener("message", handleExtensionConfigPanelMessage);
       document.removeEventListener("pointerdown", handleTopPanelPointerDown);
       document.removeEventListener("focusin", handleTopPanelFocusIn);
@@ -5491,6 +5536,7 @@ export default defineComponent({
       editingProjectId,
       expandedToolMessageId,
       confirmDeleteSession,
+      closeSidebarDrawer,
       fetchedProviderModelIds,
       hasFetchedProviderModels,
       isExplorerOpen,
@@ -5525,6 +5571,9 @@ export default defineComponent({
       refreshAllDone,
       refreshFilesDone,
       isRightPanelVisible,
+      isSidebarBackdropVisible,
+      isMobileLayout,
+      isSidebarOpen,
       isSidebarVisible,
       isThinkingDropdownOpen,
       isToolPresetOpen,

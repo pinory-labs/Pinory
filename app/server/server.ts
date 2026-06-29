@@ -643,10 +643,10 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const mimeType = readOptionalString(body, "mimeType") ?? contentType(name);
     const uploadDir = join(project.path, "Attachments");
     mkdirSync(uploadDir, { recursive: true });
-    const fileName = `${Date.now()}-${name}`;
+    const fileName = getAvailableUploadName(uploadDir, name);
     const filePath = join(uploadDir, fileName);
     writeFileSync(filePath, Buffer.from(contentBase64, "base64"));
-    sendJson(response, 200, { name, path: filePath, mimeType, contentBase64 });
+    sendJson(response, 200, { name: fileName, path: filePath, mimeType, contentBase64 });
     return;
   }
 
@@ -2687,6 +2687,18 @@ function omitKeys(body: Record<string, unknown>, keys: string[]): Record<string,
 function sanitizeUploadName(name: string): string {
   const safeName = basename(name).replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").trim();
   return safeName || "attachment";
+}
+
+function getAvailableUploadName(uploadDir: string, name: string): string {
+  if (!existsSync(join(uploadDir, name))) return name;
+
+  const extension = extname(name);
+  const stem = extension ? name.slice(0, -extension.length) : name;
+  for (let index = 1; index < 10_000; index += 1) {
+    const candidate = `${stem}-${index}${extension}`;
+    if (!existsSync(join(uploadDir, candidate))) return candidate;
+  }
+  return `${stem}-${randomUUID().slice(0, 8)}${extension}`;
 }
 
 function readPiPackageVersion(): string | undefined {

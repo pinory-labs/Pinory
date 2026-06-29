@@ -32,8 +32,15 @@
           <button class="primary" type="submit" :disabled="isLoggingIn">{{ isLoggingIn ? '登录中' : '登录' }}</button>
         </form>
       </section>
-      <main v-else class="workspace" :class="{ 'sidebar-hidden': !isSidebarVisible, 'right-panel-hidden': !isRightPanelVisible }" :style="workspaceStyle">
-        <aside v-if="isSidebarVisible" class="sidebar">
+      <main v-else class="workspace" :class="{ 'sidebar-hidden': !isSidebarOpen, 'right-panel-hidden': !isRightPanelVisible }" :style="workspaceStyle">
+        <button
+          v-if="isSidebarBackdropVisible"
+          class="sidebar-backdrop"
+          type="button"
+          aria-label="隐藏侧边栏"
+          @click="closeSidebarDrawer"
+        ></button>
+        <aside v-if="isSidebarOpen" class="sidebar">
           <div class="sidebar-top">
             <button class="brand-button" type="button" @click="openDialog('settings')">
               <span class="brand-mark">π</span>
@@ -51,6 +58,19 @@
                   <path d="M18 2v4h-4"></path>
                   <path d="M6 22v-4h4"></path>
                 </template>
+              </svg>
+            </button>
+            <button
+              v-if="isMobileLayout"
+              class="sidebar-close-button"
+              type="button"
+              title="隐藏侧边栏"
+              aria-label="隐藏侧边栏"
+              @click="closeSidebarDrawer"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M18 6 6 18"></path>
+                <path d="m6 6 12 12"></path>
               </svg>
             </button>
           </div>
@@ -315,7 +335,7 @@
         </aside>
 
         <div
-          v-if="isSidebarVisible"
+          v-if="isSidebarVisible && !isMobileLayout"
           class="column-resizer sidebar-resizer"
           role="separator"
           aria-label="调整左侧栏宽度"
@@ -326,13 +346,13 @@
           <div class="chat-topbar">
             <button
               class="topbar-icon-button"
-              :class="{ active: !isSidebarVisible }"
+              :class="{ active: !isSidebarOpen }"
               type="button"
-              :title="isSidebarVisible ? '隐藏侧边栏' : '显示侧边栏'"
+              :title="isSidebarOpen ? '隐藏侧边栏' : '显示侧边栏'"
               :aria-label="sidebarToggleTitle"
               @click="toggleSidebar"
             >
-              <svg v-if="isSidebarVisible" viewBox="0 0 24 24" aria-hidden="true">
+              <svg v-if="isSidebarOpen" viewBox="0 0 24 24" aria-hidden="true">
                 <rect x="3" y="3" width="18" height="18" rx="2"></rect>
                 <path d="M9 3v18"></path>
               </svg>
