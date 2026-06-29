@@ -35,7 +35,7 @@ docker compose up --build
 wsl -d Ubuntu -u root -e sh -lc "cd /mnt/f/PiAgentUI && docker compose up --build"
 ```
 
-打包脚本优先使用 `C:\Program Files\WSL\wsl.exe`。如果机器上有多个 WSL 入口，可以用 `PIAGENTUI_WSL_EXE` 指定：
+打包脚本只在显式设置 `PIAGENTUI_WSL_EXE` 时使用 WSL。不要让脚本自动猜测系统里的 WSL 入口：
 
 ```powershell
 $env:PIAGENTUI_WSL_EXE = "C:\Program Files\WSL\wsl.exe"

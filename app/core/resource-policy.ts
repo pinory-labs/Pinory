@@ -5,6 +5,7 @@ import {
   type SettingsManager
 } from "@earendil-works/pi-coding-agent";
 import {
+  docsReadmeFile,
   globalAppendSystemPromptFile,
   globalSystemPromptFile,
   projectRoot,
@@ -89,13 +90,11 @@ async function collectEnabledExtensionPaths(
 }
 
 function buildSystemPrompt(cwd: string, agentDir: string): string | undefined {
-  return joinPromptSections(
-    readPromptSections([
-      findExistingFile(resourcePromptsDir, systemPromptNames),
-      findExistingFile(agentDir, systemPromptNames) ?? globalSystemPromptFile,
-      findExistingFile(join(cwd, ".pi"), systemPromptNames)
-    ])
-  );
+  return joinPromptSections(readPromptSections([
+    findExistingFile(resourcePromptsDir, systemPromptNames),
+    findExistingFile(agentDir, systemPromptNames) ?? globalSystemPromptFile,
+    findExistingFile(join(cwd, ".pi"), systemPromptNames)
+  ]));
 }
 
 function buildAppendSystemPrompt(cwd: string, agentDir: string): string[] {
@@ -104,15 +103,22 @@ function buildAppendSystemPrompt(cwd: string, agentDir: string): string[] {
     findExistingFile(agentDir, appendSystemPromptNames) ?? globalAppendSystemPromptFile,
     findExistingFile(join(cwd, ".pi"), appendSystemPromptNames)
   ]).map(stripLegacyIdentityBlock).filter((section) => section.trim().length > 0);
+  const docsReadmePrompt = buildDocsReadmePrompt();
   const agentSections = buildAgentsPromptSections(cwd, agentDir);
   const assistantIdentity = buildAssistantIdentity(cwd);
   const directoryRestrictionPrompt = buildDirectoryRestrictionPrompt(cwd);
   return [
     ...appendSections,
+    ...(docsReadmePrompt ? [docsReadmePrompt] : []),
     ...(assistantIdentity ? [assistantIdentity] : []),
     ...agentSections,
     ...(directoryRestrictionPrompt ? [directoryRestrictionPrompt] : [])
   ];
+}
+
+function buildDocsReadmePrompt(): string | undefined {
+  if (!existsSync(docsReadmeFile)) return undefined;
+  return `涉及 PiAgentUI 行为时，优先阅读这个文档入口：${docsReadmeFile}。再按其中链接继续阅读同目录相关文档。`;
 }
 
 function buildAgentsPromptSections(cwd: string, agentDir: string): string[] {

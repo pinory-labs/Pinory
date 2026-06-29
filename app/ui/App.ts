@@ -4359,6 +4359,7 @@ export default defineComponent({
           { id: `${Date.now()}-${file.name}`, name: data.name, path: data.path, mimeType: data.mimeType, contentBase64: data.contentBase64 }
         ];
       }
+      void refreshProjectFiles();
       notice.value = `已添加 ${files.length} 个附件。`;
     }
 

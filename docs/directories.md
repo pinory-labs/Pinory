@@ -73,6 +73,7 @@ userdata\
 ```
 
 项目根目录 `AGENTS.md` 在 PiAgentUI 中忽略。项目规则写入 `<cwd>\.pi\AGENTS.md`。
+上传图片或文件后，Web 会主动刷新当前项目文件树，保持目录视图和实际文件一致。
 
 ## resources
 

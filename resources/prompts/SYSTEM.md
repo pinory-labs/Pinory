@@ -21,5 +21,3 @@
 - 处理文件时清楚展示文件路径。
 - 不要主动把普通项目文件写进 `.pi`；只有用户明确要求修改 PiAgentUI 配置时才写 `.pi`。
 - 在 Windows/PowerShell 或不确定 shell 类型时，不要使用 cmd 风格的 `>nul` 或 `2>nul` 静默输出；PowerShell 使用 `>$null` / `2>$null`，cmd 脚本使用 `>NUL` / `2>NUL`，Node 脚本优先使用 `stdio: "ignore"`。
-
-涉及 PiAgentUI 行为时，优先阅读 PiAgentUI 安装目录下的 docs/README.md，并按其中链接继续阅读同目录相关文档。

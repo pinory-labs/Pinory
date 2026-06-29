@@ -81,6 +81,20 @@ Do not exclude `resources/extensions/mempalace/vendor` from the Windows package 
 
 Do not exclude `resources/tools/` either. It carries the packaged `fd` and `rg` binaries used by the app runtime.
 
+`fd` and `rg` should not be downloaded on every package build. The packaging script uses this persistent build cache:
+
+```text
+release/tool-cache/pi-coding-agent/win32/bin/
+```
+
+The first package build may populate that cache from a real system install, by using `pi-coding-agent`'s `ensureTool()`, or by falling back to GitHub release asset downloads when the GitHub API is rate-limited. Later builds copy the cached binaries into:
+
+```text
+PiAgentUI-win-v<version>/resources/tools/win32/bin/
+```
+
+The release stage is deleted on every build, so do not use `release/stage/.../resources/tools` as the cache.
+
 ## Docker Package
 
 The Docker release zip should contain:
@@ -118,7 +132,7 @@ When Docker is only available inside WSL, avoid writing `docker save` directly t
 BUILD_IMAGE.txt
 ```
 
-Use the WSL filesystem as the temporary target, then copy the completed tar back to the release stage:
+Use the WSL filesystem as the temporary target, then copy the completed tar back to the release stage. The packaging script should do this automatically in its WSL fallback path:
 
 ```bash
 docker save -o /tmp/piagentui-v<version>.tar piagentui:<version>
@@ -127,29 +141,16 @@ cp /tmp/piagentui-v<version>.tar /mnt/f/PiAgentUI/release/stage/PiAgentUI-docker
 
 The final Docker zip must contain `piagentui-v<version>.tar`, not `.tmp-*` and not `BUILD_IMAGE.txt`.
 
-## WSL Path Trap
+## WSL Path
 
-On this machine, the default PATH `wsl.exe` may resolve to a Windows system entry that shows the "update WSL kernel" prompt. The working executable is:
-
-```text
-C:\Program Files\WSL\wsl.exe
-```
-
-The packaging script should prefer:
-
-```text
-PIAGENTUI_WSL_EXE
-C:\Program Files\WSL\wsl.exe
-```
-
-It should not automatically fall back to `C:\Windows\System32\wsl.exe`.
-
-When running manually:
+If and only if you need the packaging script to use WSL for Docker export, set:
 
 ```powershell
 $env:PIAGENTUI_WSL_EXE = "C:\Program Files\WSL\wsl.exe"
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-release.ps1
 ```
+
+If `PIAGENTUI_WSL_EXE` is not set, the script should not try to discover a system WSL entry on its own.
 
 ## Verification Checklist
 
@@ -214,3 +215,40 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-release.ps1
 ```
 
 If plain `npm` or `node` fails with `Access is denied`, check whether it resolved to the Codex WindowsApps runtime instead of project Node.
+
+## NAS Update
+
+For the Feiniu NAS deployment at:
+
+```text
+/vol2/1000/docker/PiAgentUI-docker-v<version>/
+```
+
+Preserve these files and directories unless the user explicitly asks to reset the install:
+
+```text
+userdata/
+.env
+docker-compose.yml
+```
+
+To update the image, extract the Docker release zip locally and replace only:
+
+```text
+piagentui-v<version>.tar
+```
+
+Then load and restart the compose project on the NAS:
+
+```bash
+cd /vol2/1000/docker/PiAgentUI-docker-v<version>
+docker load -i piagentui-v<version>.tar
+docker compose up -d
+```
+
+After restart, verify:
+
+```bash
+docker ps --filter name=piagentui
+docker exec piagentui test -f /app/docs/README.md
+```

@@ -12,6 +12,8 @@ resources\prompts\APPEND_SYSTEM.md
 
 `SYSTEM.md` 是基础系统提示词。运行时提示词应尽量短，把规则沉到 docs。
 
+PiAgentUI 会在运行时独立追加真实文档入口路径。这个注入不依赖 `SYSTEM.md`，也不把 docs 规则并入 `SYSTEM.md` 内容本身。Docker 镜像内通常是 `/app/docs/README.md`，Windows 正常安装包则是安装目录下的 `docs\README.md`。
+
 ## 用户全局提示词
 
 ```text
@@ -69,6 +71,7 @@ userdata\.pi\agent\SYSTEM.md
 ```
 
 `SYSTEM.md` 适合放稳定的运行基础规则。不要把大量文档检索流程写进去。
+PiAgentUI 行为文档入口不写死在 `SYSTEM.md`，由运行时按当前安装路径注入绝对路径。
 
 ## APPEND_SYSTEM.md
 
