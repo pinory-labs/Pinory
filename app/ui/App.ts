@@ -280,6 +280,7 @@ export default defineComponent({
     const authPassword = ref("");
     const authError = ref("");
     const activeLeafId = ref<string | null>(null);
+    const pendingEditTargetId = ref<string | null>(null);
     const systemPrompt = ref<string | null>(null);
     const activeProjectId = ref("");
     const activeSessionId = ref("");
@@ -2696,6 +2697,7 @@ export default defineComponent({
       sessionStats.value = null;
       sessionTree.value = [];
       activeLeafId.value = null;
+      pendingEditTargetId.value = null;
       systemPrompt.value = null;
       endStreamingDisplay();
       isStreaming.value = false;
@@ -2897,6 +2899,7 @@ export default defineComponent({
       cancelBackgroundMessageLoad();
       isBlankSession.value = false;
       blankSessionId.value = "";
+      pendingEditTargetId.value = null;
       await loadRuntimeState();
       const response = await fetch(`/api/sessions?projectId=${encodeURIComponent(activeProjectId.value)}`);
       if (response.ok) {
@@ -3455,6 +3458,7 @@ export default defineComponent({
       isBlankSession.value = false;
       blankSessionId.value = "";
       activeSessionId.value = sessionId;
+      pendingEditTargetId.value = null;
       pendingMessages.value = [];
       renamingSessionId.value = null;
       deletingSessionId.value = null;
@@ -3682,6 +3686,7 @@ export default defineComponent({
       endStreamingDisplay();
       sessionTree.value = [];
       activeLeafId.value = null;
+      pendingEditTargetId.value = null;
       systemPrompt.value = null;
       selectedToolPreset.value = "default";
       closeDialog();
@@ -4009,6 +4014,7 @@ export default defineComponent({
           notice.value = "编辑已取消。";
           return;
         }
+        pendingEditTargetId.value = targetId;
         draft.value = message.text;
         pendingMessages.value = [];
         await loadContext(sid, targetId);
@@ -4048,6 +4054,7 @@ export default defineComponent({
           return;
         }
         activeTopPanel.value = null;
+        pendingEditTargetId.value = null;
         pendingMessages.value = [];
         await loadContext(sid, leafId);
         await loadSessionTree();
@@ -5198,6 +5205,12 @@ export default defineComponent({
       closeComposerPopovers();
       const pendingAttachments = [...attachments.value];
       const images = buildPromptImages();
+      const editTargetId = pendingEditTargetId.value;
+      const promptTargetId = !isBlankSession.value ? editTargetId ?? activeLeafId.value : null;
+      const existingSessionId = activeSessionId.value;
+      if (editTargetId && existingSessionId && !isBlankSession.value) {
+        await loadContext(existingSessionId, editTargetId);
+      }
       const localUserMessage = createLocalUserMessage(message, pendingAttachments);
       appendRuntimeMessage(localUserMessage);
       draft.value = "";
@@ -5243,10 +5256,11 @@ export default defineComponent({
           }
           connectEvents(body.sessionId);
         } else {
-          const sid = activeSessionId.value;
+          const sid = existingSessionId;
           if (!sid) throw new Error("No active session");
           connectEvents(sid);
-          await sendAgentCommand(sid, { type: "prompt", message, images, targetId: activeLeafId.value });
+          await sendAgentCommand(sid, { type: "prompt", message, images, targetId: promptTargetId });
+          pendingEditTargetId.value = null;
         }
         notice.value = `已发送，模型：${sendModel.value.label || "未配置"}`;
       } catch (error) {
