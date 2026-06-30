@@ -98,7 +98,7 @@
                     class="project-custom-input project-rename-input"
                     type="text"
                     autofocus
-                    placeholder="项目名"
+                    placeholder="助手名"
                     @click.stop
                     @mousedown.stop
                     @blur="void applyRenameProject()"
@@ -1048,19 +1048,6 @@
         ></button>
 
         <aside v-if="isRightPanelVisible" class="right-panel" aria-label="资源预览">
-          <button
-            v-if="isMobileLayout"
-            class="right-panel-close-button"
-            type="button"
-            title="隐藏右侧栏"
-            aria-label="隐藏右侧栏"
-            @click="closeRightPanel"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M18 6 6 18"></path>
-              <path d="m6 6 12 12"></path>
-            </svg>
-          </button>
           <div class="right-panel-body">
             <div v-if="previewResource" class="right-panel-preview">
               <div class="right-panel-preview-head">
@@ -1098,7 +1085,22 @@
                 <button v-if="previewResource.kind === 'text' && !isPreviewMarkdown && !isPreviewHtml" type="button" :title="previewWrapLines ? '关闭自动换行' : '开启自动换行'" @click="togglePreviewWrapLines">
                   <span>{{ previewWrapLines ? '换行' : '不换行' }}</span>
                 </button>
-                <button v-if="isPreviewMarkdown || isPreviewHtml || previewResource.kind === 'docx'" type="button" title="切换预览模式" @click="previewMode = previewMode === 'preview' ? 'source' : 'preview'">
+                <button
+                  v-if="isPreviewMarkdown || isPreviewHtml || previewResource.kind === 'docx'"
+                  class="preview-mode-toggle"
+                  type="button"
+                  :title="previewMode === 'preview' ? '查看源码' : '查看预览'"
+                  :aria-label="previewMode === 'preview' ? '查看源码' : '查看预览'"
+                  @click="previewMode = previewMode === 'preview' ? 'source' : 'preview'"
+                >
+                  <svg v-if="previewMode === 'preview'" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="m16 18 6-6-6-6"></path>
+                    <path d="m8 6-6 6 6 6"></path>
+                  </svg>
+                  <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"></path>
+                    <circle cx="12" cy="12" r="3"></circle>
+                  </svg>
                   <span>{{ previewMode === 'preview' ? '源码' : '预览' }}</span>
                 </button>
                 <button type="button" title="关闭预览" @click="closePreviewResource">

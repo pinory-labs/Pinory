@@ -74,7 +74,6 @@ button > svg {
 .refresh-button,
 .sidebar-close-button,
 .topbar-icon-button,
-.right-panel-close-button,
 .project-icon-action,
 .session-icon-action,
 .explorer-refresh-button,
@@ -3707,10 +3706,6 @@ textarea {
   box-shadow: -1px 0 0 rgba(255, 255, 255, 0.72) inset;
 }
 
-.right-panel-close-button {
-  display: none;
-}
-
 .right-panel-body {
   display: flex;
   flex-direction: column;
@@ -3802,6 +3797,22 @@ textarea {
   border-radius: 6px;
   font-size: 11px;
   text-decoration: none;
+}
+
+.right-panel-preview-head .preview-mode-toggle {
+  position: relative;
+  width: 28px;
+  min-width: 28px;
+  padding: 0;
+}
+
+.preview-mode-toggle span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
 }
 
 .right-panel-preview-head button:hover,
@@ -4375,39 +4386,6 @@ textarea {
     width: min(88vw, 360px);
     max-width: calc(100vw - 20px);
     box-shadow: -16px 0 40px rgba(17, 24, 39, 0.16);
-  }
-
-  .right-panel-close-button {
-    position: absolute;
-    top: 10px;
-    right: 10px;
-    z-index: 2;
-    display: inline-flex;
-    width: 32px;
-    height: 32px;
-    color: #6b7280;
-    background: #e4eaf2;
-    border: 0;
-    border-radius: 7px;
-  }
-
-  .right-panel-close-button:hover {
-    color: #1f2937;
-    background: #dbe3ed;
-  }
-
-  .right-panel-close-button svg {
-    width: 14px;
-    height: 14px;
-    fill: none;
-    stroke: currentColor;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    stroke-width: 2;
-  }
-
-  .right-panel-body {
-    padding-top: 48px;
   }
 
   .chat-panel {

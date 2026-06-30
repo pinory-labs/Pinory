@@ -49,7 +49,7 @@ import { readAppAuthSettings, verifyAppPassword, verifyAuthToken, type AppAuthSe
 import { isPathInsideDirectory, isSameOrInsideDirectory, normalizePathInput, normalizeRelativePathForCompare, pathKey } from "../core/path-utils.ts";
 import { createPiAgentUiEnvironment } from "../core/runtime-env.ts";
 import { onSessionFileChanged, onSessionRuntimeEvent } from "../core/session-events.ts";
-import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiFilePreview, UiMessage, UiMessagePage, UiPluginConfigPanel, UiPromptFile, UiResourceItem, UiSkillItem } from "../core/types.ts";
+import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiFilePreview, UiMessage, UiMessagePage, UiPluginConfigPanel, UiProject, UiPromptFile, UiResourceItem, UiSkillItem } from "../core/types.ts";
 import {
   loadedRpcManager,
   loadMammoth,
@@ -490,11 +490,18 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/plugin-api" && request.method === "POST") {
     const body = await readJsonBody(request);
-    const project = findRequestProject(body);
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
+    const projectResolution = findRequestProject(body);
+    if (!projectResolution.project) {
+      const errorPayload: Record<string, JsonValue> = {
+        error: projectResolution.error,
+        availableProjects: projectResolution.availableProjects
+      };
+      if (projectResolution.projectId) errorPayload.projectId = projectResolution.projectId;
+      if (projectResolution.cwd) errorPayload.cwd = projectResolution.cwd;
+      sendJson(response, projectResolution.status, errorPayload);
       return;
     }
+    const project = projectResolution.project;
     const result = await callPluginServerApi({
       projectDir: project.path,
       pluginId: readString(body, "pluginId"),
@@ -2539,15 +2546,57 @@ function readOptionalString(body: Record<string, unknown>, key: string): string 
   return value;
 }
 
-function findRequestProject(body: Record<string, unknown>) {
+type RequestProjectResolution = {
+  project?: UiProject;
+  status: 400 | 404;
+  error: string;
+  projectId?: string;
+  cwd?: string;
+  availableProjects: Array<Pick<UiProject, "id" | "name" | "path">>;
+};
+
+function findRequestProject(body: Record<string, unknown>): RequestProjectResolution {
   const projectId = readOptionalString(body, "projectId");
-  if (projectId) return findProject(projectId);
   const cwd = readOptionalString(body, "cwd");
+  const projects = listProjects();
+  const availableProjects = projects.map((project) => ({
+    id: project.id,
+    name: project.name,
+    path: project.path
+  }));
+  if (!projectId && !cwd) {
+    return {
+      status: 400,
+      error: "Missing cwd or projectId",
+      availableProjects
+    };
+  }
+  if (projectId) {
+    return {
+      project: findProject(projectId),
+      status: 404,
+      error: "Project not found for plugin API request",
+      projectId,
+      cwd,
+      availableProjects
+    };
+  }
   if (cwd) {
     const resolvedCwd = pathKey(cwd);
-    return listProjects().find((project) => pathKey(project.path) === resolvedCwd);
+    return {
+      project: projects.find((project) => pathKey(project.path) === resolvedCwd),
+      status: 404,
+      error: "Project not found for plugin API request",
+      projectId,
+      cwd,
+      availableProjects
+    };
   }
-  return listProjects()[0];
+  return {
+    status: 400,
+    error: "Missing cwd or projectId",
+    availableProjects
+  };
 }
 
 function readBoolean(body: Record<string, unknown>, key: string): boolean {

@@ -444,8 +444,12 @@ function dedupeOpenClawStoreSources(sources: OpenClawStoreSource[]): OpenClawSto
 }
 
 function findOpenClawStoreSource(projectDir: string, sourceId: string): OpenClawStoreSource {
-  const source = readOpenClawStoreSources(projectDir).find((item) => item.id === sourceId);
-  if (!source) throw new Error(`未知 OpenClaw 商店源：${sourceId}`);
+  const sources = readOpenClawStoreSources(projectDir);
+  const source = sources.find((item) => item.id === sourceId);
+  if (!source) {
+    const availableSources = sources.map((item) => `${item.id}=${item.baseUrl}`).join(", ") || "(none)";
+    throw new Error(`Unknown OpenClaw store source: ${sourceId}. projectDir=${projectDir}; availableSources=${availableSources}`);
+  }
   return source;
 }
 
