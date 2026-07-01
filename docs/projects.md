@@ -99,7 +99,9 @@ userdata\default
 或由 PiAgentUI 生成类似：
 
 ```text
-userdata\pi-cwd-YYYYMMDD
+userdata\pi-YYYYMMDD
+userdata\pi-YYYYMMDD-1
 ```
 
 默认目录不是“全局项目”，只是一个普通项目 cwd。
+如果当天目录已存在，PiAgentUI 会在目录名后追加 `-1`、`-2` 这类顺序码，避免重复路径。

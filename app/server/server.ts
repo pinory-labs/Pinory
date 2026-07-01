@@ -955,15 +955,22 @@ async function handleNewAgentSession(request: IncomingMessage, response: ServerR
     const modelId = readOptionalString(body, "modelId");
     const toolNames = readOptionalStringArray(body, "toolNames");
     const thinkingLevel = readOptionalString(body, "thinkingLevel");
-    const command = omitKeys(body, ["cwd", "provider", "modelId", "toolNames", "thinkingLevel"]);
-    const tempKey = `__new__${Date.now()}`;
-    const { session, realSessionId } = await startRpcSession(tempKey, "", cwd, toolNames);
+    const createOnly = readOptionalBoolean(body, "createOnly") === true;
+    const requestedSessionId = readOptionalString(body, "sessionId");
+    const command = omitKeys(body, ["cwd", "provider", "modelId", "toolNames", "thinkingLevel", "createOnly", "sessionId"]);
+    const sessionKey = requestedSessionId || `__new__${Date.now()}`;
+    const { session, realSessionId } = await startRpcSession(sessionKey, "", cwd, toolNames, requestedSessionId ? { newSessionId: requestedSessionId } : {});
 
     if (provider && modelId) {
       await session.send({ type: "set_model", provider, modelId });
     }
     if (thinkingLevel) {
       await session.send({ type: "set_thinking_level", level: thinkingLevel });
+    }
+
+    if (createOnly) {
+      sendJson(response, 200, { success: true, sessionId: realSessionId, sessionPath: session.sessionFile, data: null });
+      return;
     }
 
     const result = await session.send(command);
@@ -1323,20 +1330,21 @@ async function handleAgentSessionRequest(request: IncomingMessage, response: Ser
 
     const { getRpcSession, startRpcSession } = await loadRpcManager();
     const body = await readJsonBody(request);
-    const filePath = await resolveSessionPath(sessionId);
-    if (!filePath) {
-      sendJson(response, 404, { error: "Session not found" });
-      return;
-    }
-
     const existing = getRpcSession(sessionId);
+    const filePath = await resolveSessionPath(sessionId);
+
     if (existing?.isAlive()) {
-      if (existing.isStaleWithSessionFile(filePath)) {
+      if (filePath && existing.isStaleWithSessionFile(filePath)) {
         await existing.destroy();
       } else {
         sendJson(response, 200, { success: true, data: await existing.send(body) ?? null });
         return;
       }
+    }
+
+    if (!filePath) {
+      sendJson(response, 404, { error: "Session not found" });
+      return;
     }
 
     const { SessionManager } = await loadPiCodingAgent();
@@ -1351,8 +1359,17 @@ async function handleAgentSessionRequest(request: IncomingMessage, response: Ser
 async function handleAgentSessionEvents(sessionId: string, request: IncomingMessage, response: ServerResponse): Promise<void> {
   const filePath = await resolveSessionPath(sessionId);
   if (!filePath) {
-    sendText(response, 404, "Session not found");
-    return;
+    const managerPromise = loadedRpcManager();
+    if (!managerPromise) {
+      sendText(response, 404, "Session not found");
+      return;
+    }
+    const { getRpcSession } = await managerPromise;
+    const session = getRpcSession(sessionId);
+    if (!session?.isAlive()) {
+      sendText(response, 404, "Session not found");
+      return;
+    }
   }
 
   const origin = request.headers.origin;
@@ -1452,9 +1469,20 @@ function encodeHeaderValue(value: string): string {
 
 function createDefaultCwd(): string {
   const date = new Date().toISOString().slice(0, 10).replace(/-/g, "");
-  const cwd = join(appHomeDir, `pi-cwd-${date}`);
+  const baseName = `pi-${date}`;
+  const cwd = nextAvailableDefaultCwd(baseName);
   mkdirSync(cwd, { recursive: true });
   return cwd;
+}
+
+function nextAvailableDefaultCwd(baseName: string): string {
+  const basePath = join(appHomeDir, baseName);
+  if (!existsSync(basePath)) return basePath;
+  for (let index = 1; index < 10_000; index += 1) {
+    const candidate = join(appHomeDir, `${baseName}-${index}`);
+    if (!existsSync(candidate)) return candidate;
+  }
+  return join(appHomeDir, `${baseName}-${randomUUID().slice(0, 8)}`);
 }
 
 function normalizeCwd(cwd: string): string {

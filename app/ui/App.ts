@@ -41,6 +41,7 @@ type RuntimeEventPayload = {
   changedAt?: unknown;
   sessionSource?: unknown;
   message?: unknown;
+  messages?: unknown;
   assistantMessageEvent?: unknown;
   toolCallId?: unknown;
   toolName?: unknown;
@@ -1432,6 +1433,7 @@ export default defineComponent({
         activeSessionId.value = bootstrapMatchesProject ? data.sessions[0]?.id ?? "" : "";
         applyMessagePage({ messages: [], total: 0, offset: 0, limit: 0, hasMoreBefore: false });
         await loadInitialProjectDetails(initialProjectId, bootstrapMatchesProject);
+        enterBlankSessionIfEmptyProject();
         notice.value = data.health.ok
           ? `已连接 PiAgent ${data.health.piVersion ?? ""}，数据目录：${data.health.agentDir}`
           : `PiAgent 状态：${data.health.status}`;
@@ -1472,6 +1474,9 @@ export default defineComponent({
       if (!projectId) return;
       const filesPromise = loadProjectFiles(projectId);
       const targetSession = await loadProjectSessions(projectId, false);
+      if (!targetSession) {
+        enterBlankSession();
+      }
       if (!isBlankSession.value) {
         await loadMessages(targetSession);
       }
@@ -1766,6 +1771,23 @@ export default defineComponent({
     function createClientSessionId() {
       if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
       return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+    }
+
+    function enterBlankSessionIfEmptyProject() {
+      if (!activeProjectId.value || sessions.value.length > 0 || activeSessionId.value) return;
+      enterBlankSession();
+    }
+
+    function enterBlankSession() {
+      isBlankSession.value = true;
+      blankSessionId.value = createClientSessionId();
+      activeSessionId.value = blankSessionId.value;
+      messages.value = [];
+      resetMessageWindow();
+      pendingMessages.value = [];
+      clearStreamingMessage();
+      sessionTree.value = [];
+      activeLeafId.value = null;
     }
 
     function failPendingMessage(id: string, error: string) {
@@ -2858,13 +2880,17 @@ export default defineComponent({
           startStreamingDisplay();
           agentPhase.value = { kind: "waiting_model" };
           break;
-      case "agent_end":
+      case "agent_end": {
+          const appendedAgentEndMessage = appendLatestAgentEndMessage(data.messages);
+          const minimumMessageCount = messages.value.length;
+          const fallbackMessages = appendedAgentEndMessage ? [...messages.value] : [];
           agentPhase.value = null;
           endStreamingDisplay();
-          void refreshActiveRuntime({ mergeMessages: true, forceReloadMessages: true }).finally(() => {
+          void refreshRuntimeAfterAgentEnd(minimumMessageCount, fallbackMessages).finally(() => {
             scheduleMessagesBottomScroll("smooth");
           });
           break;
+        }
         case "message_start":
           if (isRecord(data.message) && data.message.role !== "user") {
             agentPhase.value = { kind: "waiting_model" };
@@ -2942,6 +2968,30 @@ export default defineComponent({
           break;
       }
     }
+
+    function appendLatestAgentEndMessage(value: unknown): boolean {
+      if (!Array.isArray(value)) return false;
+      for (let index = value.length - 1; index >= 0; index -= 1) {
+        const message = normalizeEventMessage(value[index], `agent-end-${Date.now()}-${index}`);
+        if (!message || message.role === "user") continue;
+        if (hasMatchingRealMessageFrom(messages.value, message)) return false;
+        appendRuntimeMessage(message);
+        return true;
+      }
+      return false;
+    }
+
+    async function refreshRuntimeAfterAgentEnd(minimumMessageCount: number, fallbackMessages: ChatMessage[]) {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        await refreshActiveRuntime({ mergeMessages: true, forceReloadMessages: true });
+        if (messages.value.length >= minimumMessageCount) return;
+        if (fallbackMessages.length >= minimumMessageCount) {
+          messages.value = fallbackMessages;
+        }
+        await wait(180 + attempt * 120);
+      }
+    }
+
     function scheduleRuntimeRefresh() {
       if (refreshTimer.value !== null) return;
       refreshTimer.value = window.setTimeout(() => {
@@ -3058,15 +3108,7 @@ export default defineComponent({
         const filesPromise = loadProjectFiles(projectId);
         const targetSession = await loadProjectSessions(projectId, false);
         if (!targetSession) {
-          isBlankSession.value = true;
-          blankSessionId.value = createClientSessionId();
-          activeSessionId.value = blankSessionId.value;
-          messages.value = [];
-          resetMessageWindow();
-          pendingMessages.value = [];
-          clearStreamingMessage();
-          sessionTree.value = [];
-          activeLeafId.value = null;
+          enterBlankSession();
         }
         await Promise.all([
           refreshHealth(),
@@ -3191,31 +3233,12 @@ export default defineComponent({
       }
       const data = (await response.json()) as { project: Project };
       projects.value = [data.project, ...projects.value.filter((project) => project.id !== data.project.id)];
-      activeProjectId.value = data.project.id;
-      storeActiveProjectId(data.project.id);
-      expandedProjectFilePaths.value = {};
       isProjectMenuOpen.value = false;
       isCustomProjectOpen.value = false;
       customProjectMode.value = null;
       newProjectName.value = "";
       customProjectPath.value = "";
-      const switchResponse = await fetch("/api/active-project", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId: data.project.id })
-      });
-      if (!switchResponse.ok) {
-        notice.value = "项目已添加，但切换 PiAgent cwd 失败。";
-        return;
-      }
-      await loadProjectDetails(data.project.id);
-      await loadResources();
-      await loadSkills();
-      await loadTools();
-      await loadConfigSummary();
-      await loadPromptFiles();
-      await loadRuntimeState();
-      await loadSessionTree();
+      await selectProject(data.project.id);
       notice.value = "已添加并切换助手。";
     }
 
@@ -5389,14 +5412,14 @@ export default defineComponent({
       scheduleUserMessageTopScroll(localUserMessage.id);
       try {
         if (isBlankSession.value) {
+          const clientSessionId = existingSessionId || blankSessionId.value || createClientSessionId();
           const response = await fetch(apiUrl("/api/agent/new"), {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               cwd: activeProject.value.path,
-              type: "prompt",
-              message,
-              images,
+              createOnly: true,
+              sessionId: clientSessionId,
               provider: sendModel.value.provider,
               modelId: sendModel.value.modelId,
               toolNames: activeToolNamesForNewSession(),
@@ -5422,6 +5445,7 @@ export default defineComponent({
             ? sessions.value.map((item) => (item.id === body.sessionId ? { ...item, ...localSession } : item))
             : [localSession, ...sessions.value];
           connectEvents(body.sessionId);
+          await sendAgentCommand(body.sessionId, { type: "prompt", message, images });
         } else {
           const sid = existingSessionId;
           if (!sid) throw new Error("No active session");
