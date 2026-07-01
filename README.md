@@ -51,7 +51,7 @@ runtime\node\npm.cmd run dev
 本机访问 `127.0.0.1` / `localhost` 默认免登录。非本机访问默认使用 Token 登录，配置文件在：
 
 ```text
-userdata\.pi\agent\web-auth.json
+userdata\.pi\web-auth.json
 ```
 
 `mode` 支持三种：`none`、`token`、`password`。`none` 表示非本机访问也不限制；`token` 使用明文 token；`password` 使用账号和密码哈希。
@@ -67,7 +67,7 @@ docs\README.md
 核心规则：
 
 ```text
-resources < userdata\.pi\agent < 当前项目\.pi
+resources < userdata\.pi < 当前项目\.pi
 ```
 
 插件目录存在不等于加载，只有 PiAgentUI 启用清单里的插件才会加载。

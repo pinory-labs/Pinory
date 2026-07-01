@@ -1568,7 +1568,7 @@ function channelApi(cwd: string) {
 }
 
 function agentDir(): string {
-  return process.env.PI_CODING_AGENT_DIR || path.join(process.env.HOME || process.cwd(), ".pi", "agent");
+  return process.env.PI_CODING_AGENT_DIR || path.join(process.env.HOME || process.cwd(), ".pi");
 }
 
 function projectKey(cwd: string): string {

@@ -32,7 +32,7 @@ Web 前台不是唯一入口，只是后台核心的一个客户端。TUI 也应
 
 前端开发服务只负责页面。所有真实数据和会话操作都走后端。
 
-本机访问 `127.0.0.1` / `localhost` 默认绕过登录。非本机访问由 `userdata\.pi\agent\web-auth.json` 控制，`mode` 支持 `none`、`token`、`password` 三种。开发模式下 Vite 代理必须带 `X-Forwarded-For`，后端优先用这个地址判断是否本机请求。
+本机访问 `127.0.0.1` / `localhost` 默认绕过登录。非本机访问由 `userdata\.pi\web-auth.json` 控制，`mode` 支持 `none`、`token`、`password` 三种。开发模式下 Vite 代理必须带 `X-Forwarded-For`，后端优先用这个地址判断是否本机请求。
 
 ## 启动加载
 
@@ -108,7 +108,7 @@ PiAgentUI 在运行时把三层资源合成为一次会话使用的配置：
 
 ```text
 resources                  程序内置默认
-userdata\.pi\agent         用户全局
+userdata\.pi         用户全局
 <cwd>\.pi                  当前项目
 ```
 

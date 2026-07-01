@@ -291,7 +291,7 @@ function getScheduler(cwd: string): ProjectScheduler {
 }
 
 function agentDir(cwd = currentCwd): string {
-	return configuredAgentDir() ?? inferAgentDirFromProjectSettings(cwd) ?? path.join(portableHomeDir(), ".pi", "agent");
+	return configuredAgentDir() ?? inferAgentDirFromProjectSettings(cwd) ?? path.join(portableHomeDir(), ".pi");
 }
 
 function globalSettingsPath(cwd = currentCwd): string {

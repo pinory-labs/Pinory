@@ -23,7 +23,7 @@ resources\extensions\mempalace\vendor
 全局记忆：
 
 ```text
-userdata\.pi\agent\data\mempalace
+userdata\.pi\data\mempalace
 ```
 
 项目记忆：

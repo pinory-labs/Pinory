@@ -138,14 +138,14 @@ unsupported  依赖无法映射的 runtime、hook、provider 或 channel API
 OpenClaw Skill 安装目标：
 
 ```text
-全局：userdata\.pi\agent\skills\<skill-id>
+全局：userdata\.pi\skills\<skill-id>
 项目：<cwd>\.pi\skills\<skill-id>
 ```
 
 OpenClaw 插件安装目标：
 
 ```text
-全局：userdata\.pi\agent\extensions\<plugin-id>
+全局：userdata\.pi\extensions\<plugin-id>
 项目：<cwd>\.pi\extensions\<plugin-id>
 ```
 

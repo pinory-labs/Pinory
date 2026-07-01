@@ -7,24 +7,24 @@
 模型配置保存在：
 
 ```text
-userdata\.pi\agent\models.json
+userdata\.pi\models.json
 ```
 
 认证信息保存在：
 
 ```text
-userdata\.pi\agent\auth.json
+userdata\.pi\auth.json
 ```
 
 默认模型保存在：
 
 ```text
-userdata\.pi\agent\settings.json
+userdata\.pi\settings.json
 defaultProvider
 defaultModel
 ```
 
-Web 输入框新建会话会显式使用当前下拉选择的模型。微信、飞书等 channel 后台回复不读取 Web 当前下拉选择；未配置 channel 模型时，使用 PiAgentUI 项目会话默认模型，也就是 `userdata\.pi\agent\settings.json` 里的 `defaultProvider` / `defaultModel`。channel 回复 worker 会按对应项目 cwd 启动同一套 PiAgentUI 会话核心，因此项目提示词、插件、Skill、MCP 和目录限制都与 Web 项目会话一致；worker 不常驻预热，外部消息进入时按需启动，插件停用、项目关闭或保存并重载时退出。
+Web 输入框新建会话会显式使用当前下拉选择的模型。微信、飞书等 channel 后台回复不读取 Web 当前下拉选择；未配置 channel 模型时，使用 PiAgentUI 项目会话默认模型，也就是 `userdata\.pi\settings.json` 里的 `defaultProvider` / `defaultModel`。channel 回复 worker 会按对应项目 cwd 启动同一套 PiAgentUI 会话核心，因此项目提示词、插件、Skill、MCP 和目录限制都与 Web 项目会话一致；worker 不常驻预热，外部消息进入时按需启动，插件停用、项目关闭或保存并重载时退出。
 
 channel 可以在插件配置里设置主力模型和备用模型：
 

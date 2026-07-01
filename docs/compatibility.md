@@ -31,7 +31,7 @@ mcp.servers
 
 普通 Skill 和插件附带 Skill 是两条通道：
 
-- 普通 Skill 只按 PiAgentUI 目录规则加载：`resources\skills`、`userdata\.pi\agent\skills`、`<cwd>\.pi\skills`。
+- 普通 Skill 只按 PiAgentUI 目录规则加载：`resources\skills`、`userdata\.pi\skills`、`<cwd>\.pi\skills`。
 - 插件附带 Skill 由 manifest 的 `skills` 字段声明，插件启用后才进入运行环境。
 
 OpenClaw 常见的 `<workspace>\skills` 不作为 PiAgentUI 运行时扫描目录。需要兼容时，只能在安装或导入阶段迁移到 `<cwd>\.pi\skills`，不能让运行时直接扫描项目根目录的 `skills`。
@@ -84,7 +84,7 @@ PiAgentUI 行为：
 
 ```text
 忽略项目根 AGENTS.md
-读取 userdata\.pi\agent\AGENTS.md
+读取 userdata\.pi\AGENTS.md
 读取 <cwd>\.pi\AGENTS.md
 作为普通追加提示注入
 ```
@@ -108,7 +108,7 @@ PiAgentUI 不把项目助手名称写入规则文件。
 PiAgentUI 便携版把用户全局数据固定到：
 
 ```text
-userdata\.pi\agent
+userdata\.pi
 ```
 
 目的：程序可迁移，用户数据集中备份。

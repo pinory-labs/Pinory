@@ -48,7 +48,7 @@ userdata\
   tool-cache\                 工具缓存
 ```
 
-`userdata\.pi\agent` 是用户全局配置/数据目录，不是某个名叫 `agent` 的项目助手目录。
+`userdata\.pi` 是用户全局配置/数据目录，不是某个名叫 `agent` 的项目助手目录。
 
 ## 项目目录
 
@@ -106,8 +106,8 @@ runtime\python
 package 存储：
 
 ```text
-userdata\.pi\agent\npm
-userdata\.pi\agent\git
+userdata\.pi\npm
+userdata\.pi\git
 <cwd>\.pi\npm
 <cwd>\.pi\git
 ```
@@ -165,10 +165,10 @@ xxx -> xxx.old-YYYYMMDD
 尤其不要直接删除：
 
 ```text
-userdata\.pi\agent\sessions
-userdata\.pi\agent\models.json
-userdata\.pi\agent\settings.json
-userdata\.pi\agent\data
+userdata\.pi\sessions
+userdata\.pi\models.json
+userdata\.pi\settings.json
+userdata\.pi\data
 <cwd>\.pi\settings.json
 <cwd>\.pi\data
 ```

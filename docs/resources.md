@@ -6,7 +6,7 @@ PiAgentUI 资源包括 skill、prompt template、theme、内置插件声明等�
 
 ```text
 resources                  内置默认
-userdata\.pi\agent         用户全局
+userdata\.pi         用户全局
 <cwd>\.pi                  当前项目
 ```
 
@@ -29,7 +29,7 @@ resources\skills
 用户全局：
 
 ```text
-userdata\.pi\agent\skills
+userdata\.pi\skills
 ```
 
 项目：
@@ -72,7 +72,7 @@ resources\prompts
 用户全局：
 
 ```text
-userdata\.pi\agent\prompts
+userdata\.pi\prompts
 ```
 
 项目：
@@ -107,7 +107,7 @@ resources\themes
 用户全局：
 
 ```text
-userdata\.pi\agent\themes
+userdata\.pi\themes
 ```
 
 项目：
@@ -164,8 +164,8 @@ uiHints
 资源管理入口支持本地导入：
 
 ```text
-插件 -> userdata\.pi\agent\extensions 或 <cwd>\.pi\extensions
-Skill -> userdata\.pi\agent\skills 或 <cwd>\.pi\skills
+插件 -> userdata\.pi\extensions 或 <cwd>\.pi\extensions
+Skill -> userdata\.pi\skills 或 <cwd>\.pi\skills
 ```
 
 OpenClaw 来源只作为导入来源。导入后必须落到 PiAgentUI 目录规则，不作为运行时额外扫描路径。

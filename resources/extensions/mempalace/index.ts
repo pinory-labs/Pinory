@@ -105,7 +105,7 @@ function configuredAgentDir(): string | undefined {
 }
 
 function agentDir(): string {
-	return configuredAgentDir() ?? path.join(portableHomeDir(), ".pi", "agent");
+	return configuredAgentDir() ?? path.join(portableHomeDir(), ".pi");
 }
 
 function portableDataRoot(): string {

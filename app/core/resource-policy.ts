@@ -62,6 +62,10 @@ export async function createPiAgentUiResourceOptions(options: {
     ]),
     additionalSkillPaths: dedupePaths([
       ...collectBuiltInResourcePaths(resourceSkillsDir, resourceSettings.skills),
+      ...collectExistingPaths([
+        join(options.agentDir, "skills"),
+        join(options.cwd, ".pi", "skills")
+      ]),
       ...enabledExtensionPaths.flatMap((extensionPath) => readPluginSkillPaths(extensionPath))
     ]),
     additionalPromptTemplatePaths: collectBuiltInResourcePaths(resourcePromptsDir, resourceSettings.prompts),
@@ -148,6 +152,10 @@ function collectBuiltInResourcePaths(defaultDir: string, configuredPaths: string
   }
   paths.push(...resolveConfiguredResourcePaths(configuredPaths, resourcesDir));
   return dedupePaths(paths);
+}
+
+function collectExistingPaths(paths: string[]): string[] {
+  return paths.filter((path) => existsSync(path));
 }
 
 function resolveConfiguredResourcePaths(paths: string[] | undefined, baseDir: string): string[] {

@@ -7,7 +7,7 @@
 会话数据保存在：
 
 ```text
-userdata\.pi\agent\sessions
+userdata\.pi\sessions
 ```
 
 会话文件是 JSONL。每一行是一个 session entry，包括用户消息、助手消息、工具调用、模型切换、思考等级、总结、分支摘要等。

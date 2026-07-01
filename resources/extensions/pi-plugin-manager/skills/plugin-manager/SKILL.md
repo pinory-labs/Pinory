@@ -12,9 +12,9 @@ description: Use when the user wants to install, import, migrate, enable, disabl
 - 现有界面里的 Skill 搜索安装属于 piagent Skill 安装线，不是插件管理器的 OpenClaw 商店安装器。
 - 插件管理器的在线安装器主要面向 SkillHub、ClawHub、ClawHub 镜像等 OpenClaw 生态商店。
 - 系统插件位于 `resources/extensions`，不能卸载，只能启用或停用。
-- 全局插件位于 `userdata/.pi/agent/extensions`，可以卸载，会影响所有项目。
+- 全局插件位于 `userdata/.pi/extensions`，可以卸载，会影响所有项目。
 - 项目插件位于 `<项目目录>/.pi/extensions`，只属于当前项目。
-- 普通 piagent Skill 只支持 `resources/skills`、`userdata/.pi/agent/skills`、`<项目目录>/.pi/skills`。
+- 普通 piagent Skill 只支持 `resources/skills`、`userdata/.pi/skills`、`<项目目录>/.pi/skills`。
 - OpenClaw 的 `workspace/skills` 只能作为导入或商店安装来源，安装后必须迁移到 PiAgentUI 的 Skill 目录。
 - 插件自带 Skill 必须通过插件 manifest 的 `skills` 字段声明，并随插件启用状态加载。
 

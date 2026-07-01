@@ -1150,7 +1150,7 @@
               <strong v-else-if="activeDialog === 'settings'">任务</strong>
               <strong v-else-if="activeDialog === 'fork'">从当前消息分叉</strong>
               <strong v-else>总结会话</strong>
-              <code v-if="activeDialog === 'modelManager'">~/.pi/agent/models.json</code>
+              <code v-if="activeDialog === 'modelManager'">~/.pi/models.json</code>
               <code v-else-if="activeDialog === 'skillManager'">{{ activeProject.path }}</code>
             </span>
             <span class="dialog-header-actions">
@@ -1461,7 +1461,7 @@
                       </div>
                       <div class="extension-summary">
                         <p v-if="selectedExtension.description">{{ selectedExtension.description }}</p>
-                        <div class="list-row"><strong>配置位置</strong><span>{{ extensionConfigScopeFor(selectedExtension) === 'project' ? '.pi/settings.json' : '~/.pi/agent/settings.json' }} · plugins.entries.{{ selectedExtension.pluginId || selectedExtension.manifest?.id }}.config</span></div>
+                        <div class="list-row"><strong>配置位置</strong><span>{{ extensionConfigScopeFor(selectedExtension) === 'project' ? '.pi/settings.json' : '~/.pi/settings.json' }} · plugins.entries.{{ selectedExtension.pluginId || selectedExtension.manifest?.id }}.config</span></div>
                         <div v-if="selectedExtension.manifest?.skills?.length" class="list-row"><strong>附带 Skill</strong><span>{{ selectedExtension.manifest.skills.join('、') }}</span></div>
                       </div>
                       <div v-if="selectedExtension.manifest?.mcp?.servers" class="extension-mcp-list">
@@ -1612,7 +1612,7 @@
                     <div class="manager-title skill-detail-title">
                       <span>
                         <strong>添加 Skill</strong>
-                        <em>{{ skillInstallScope === 'project' ? activeProject.path + '\\.pi\\skills' : (configSummary?.agentDir ?? '~/.pi/agent') + '\\skills' }}</em>
+                        <em>{{ skillInstallScope === 'project' ? activeProject.path + '\\.pi\\skills' : (configSummary?.agentDir ?? '~/.pi') + '\\skills' }}</em>
                       </span>
                     </div>
                     <div class="skill-search-row">

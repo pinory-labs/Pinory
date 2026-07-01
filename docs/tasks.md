@@ -19,7 +19,7 @@ PiAgentUI 的任务是“待办事项 + 可执行计划任务”的统一模型�
 全局登记表：
 
 ```text
-userdata\.pi\agent\data\pi-tasks\projects.json
+userdata\.pi\data\pi-tasks\projects.json
 ```
 
 全局只保留跨项目调度需要的登记信息，不保存具体项目任务内容。

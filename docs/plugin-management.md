@@ -26,7 +26,7 @@
 
 ```text
 系统插件：resources\extensions
-全局插件：userdata\.pi\agent\extensions
+全局插件：userdata\.pi\extensions
 项目插件：<cwd>\.pi\extensions
 ```
 
@@ -59,7 +59,7 @@ resources\extensions\pi-plugin-manager
 
 ```text
 系统默认：plugin.json 的 configSchema.default
-全局覆盖：userdata\.pi\agent\settings.json
+全局覆盖：userdata\.pi\settings.json
 项目覆盖：<cwd>\.pi\settings.json
 ```
 
@@ -176,7 +176,7 @@ channel 回复不读取 Web 当前模型下拉框；没有显式 channel 模型�
 普通 Skill 和插件附带 Skill 是两条通道：
 
 ```text
-普通 Skill：resources\skills、userdata\.pi\agent\skills、<cwd>\.pi\skills
+普通 Skill：resources\skills、userdata\.pi\skills、<cwd>\.pi\skills
 插件附带 Skill：插件 manifest 的 skills 字段
 ```
 
@@ -229,8 +229,8 @@ OpenClaw 插件如果依赖 channel、hook、provider 或自定义后台生命�
 插件管理器提供本地导入和 OpenClaw 商店入口，执行逻辑由 PiAgentUI 核心 API 完成：
 
 ```text
-导入插件：复制到 userdata\.pi\agent\extensions 或 <cwd>\.pi\extensions
-导入 Skill：复制到 userdata\.pi\agent\skills 或 <cwd>\.pi\skills
+导入插件：复制到 userdata\.pi\extensions 或 <cwd>\.pi\extensions
+导入 Skill：复制到 userdata\.pi\skills 或 <cwd>\.pi\skills
 ```
 
 在线安装 OpenClaw Skill 或插件时，走：
@@ -253,7 +253,7 @@ PiAgentUI 根目录 `node_modules` 只属于程序主体。用户插件不要把
 ```text
 插件自己的 node_modules
 > 项目 .pi\node_modules
-> 用户全局 userdata\.pi\agent\node_modules
+> 用户全局 userdata\.pi\node_modules
 > PiAgentUI 根目录 node_modules
 ```
 

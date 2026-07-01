@@ -17,9 +17,9 @@ PiAgentUI 会在运行时独立追加真实文档入口路径。这个注入不�
 ## 用户全局提示词
 
 ```text
-userdata\.pi\agent\AGENTS.md
-userdata\.pi\agent\SYSTEM.md
-userdata\.pi\agent\APPEND_SYSTEM.md
+userdata\.pi\AGENTS.md
+userdata\.pi\SYSTEM.md
+userdata\.pi\APPEND_SYSTEM.md
 ```
 
 用户全局规则适用于所有项目。
@@ -66,7 +66,7 @@ AGENTS 不走冗长的 context 包裹，而是作为普通追加提示注入。
 
 ```text
 resources\prompts\SYSTEM.md
-userdata\.pi\agent\SYSTEM.md
+userdata\.pi\SYSTEM.md
 <cwd>\.pi\SYSTEM.md
 ```
 
@@ -79,7 +79,7 @@ PiAgentUI 行为文档入口不写死在 `SYSTEM.md`，由运行时按当前安�
 
 ```text
 resources\prompts\APPEND_SYSTEM.md
-userdata\.pi\agent\APPEND_SYSTEM.md
+userdata\.pi\APPEND_SYSTEM.md
 <cwd>\.pi\APPEND_SYSTEM.md
 ```
 

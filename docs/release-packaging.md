@@ -143,6 +143,24 @@ The final Docker zip must contain `piagentui-v<version>.tar`, not `.tmp-*` and n
 
 ## WSL Path
 
+This machine has two WSL launchers. Use the newer Store/MSI WSL launcher explicitly:
+
+```text
+C:\Program Files\WSL\wsl.exe
+```
+
+Do not use the legacy system launcher for release packaging:
+
+```text
+C:\Windows\system32\wsl.exe
+```
+
+The legacy launcher can report that the WSL2 kernel needs updating even when the newer launcher works. If Docker export is needed, verify the configured launcher first:
+
+```powershell
+& "C:\Program Files\WSL\wsl.exe" -l -v
+```
+
 If and only if you need the packaging script to use WSL for Docker export, set:
 
 ```powershell

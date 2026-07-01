@@ -358,6 +358,7 @@ export default defineComponent({
     const streamLastSampleAt = ref(Date.now());
     const streamLastSampleChars = ref(0);
     const streamSpeedTps = ref<number | null>(null);
+    const streamingPlainText = ref("");
     const agentPhase = ref<AgentPhase>(null);
     const isCompacting = ref(false);
     const compactError = ref("");
@@ -623,7 +624,8 @@ export default defineComponent({
     const visibleStreamingMessage = computed(() => {
       const message = streamState.value.streamingMessage;
       if (!message) return null;
-      return shouldShowMessage(message, collectToolCallIds(messages.value)) ? message : null;
+      if (!shouldShowMessage(message, collectToolCallIds(messages.value))) return null;
+      return streamingMessageToDisplay(message);
     });
     const isBlankSessionStart = computed(() =>
       isBlankSession.value && visibleMessages.value.length === 0 && !visibleStreamingMessage.value && !isStreaming.value
@@ -1535,16 +1537,17 @@ export default defineComponent({
       if (!response.ok) return undefined;
       const data = (await response.json()) as { sessions: Session[] };
       if (activeProjectId.value !== projectId) return undefined;
-      sessions.value = data.sessions;
+      const mergedSessions = mergeSessionLists(sessions.value, data.sessions, projectId);
+      sessions.value = mergedSessions;
       if (isBlankSession.value) {
         messages.value = [];
         resetMessageWindow();
         return undefined;
       }
-      if (!data.sessions.some((session) => session.id === activeSessionId.value)) {
-        activeSessionId.value = data.sessions[0]?.id ?? "";
+      if (!mergedSessions.some((session) => session.id === activeSessionId.value)) {
+        activeSessionId.value = mergedSessions[0]?.id ?? "";
       }
-      const targetSession = sessions.value.find((session) => session.id === activeSessionId.value) ?? data.sessions[0];
+      const targetSession = mergedSessions.find((session) => session.id === activeSessionId.value) ?? mergedSessions[0];
       if (loadMessagesAfter) {
         await loadMessages(targetSession);
       }
@@ -1644,6 +1647,26 @@ export default defineComponent({
       } finally {
         isLoadingEarlierMessages.value = false;
       }
+    }
+
+    function mergeSessionLists(localSessions: Session[], remoteSessions: Session[], projectId: string): Session[] {
+      const localById = new Map(localSessions.map((session) => [session.id, session] as const));
+      const merged: Session[] = [];
+      const seen = new Set<string>();
+
+      for (const session of remoteSessions) {
+        if (session.projectId !== projectId || seen.has(session.id)) continue;
+        merged.push(localById.get(session.id) ?? session);
+        seen.add(session.id);
+      }
+
+      for (const session of localSessions) {
+        if (session.projectId !== projectId || seen.has(session.id)) continue;
+        merged.push(session);
+        seen.add(session.id);
+      }
+
+      return merged;
     }
 
     function buildContextUrl(sessionId: string | undefined, leafId: string | null | undefined, offset: number | undefined, limit: number) {
@@ -1796,6 +1819,7 @@ export default defineComponent({
     function startStreamingDisplay() {
       isStreaming.value = true;
       resetStreamMetrics();
+      streamingPlainText.value = "";
       streamDispatch({ type: "start" });
       shouldHoldStreamScroll.value = true;
       updateStreamSpacerHeight();
@@ -1804,15 +1828,22 @@ export default defineComponent({
       scheduleStreamStatsRefresh();
     }
 
-    function updateStreamingMessage(message: ChatMessage) {
+    function updateStreamingMessage(message: ChatMessage, assistantEvent?: unknown) {
       if (streamStartedAt.value === null) {
         streamStartedAt.value = Date.now();
       }
-      const nextMessage = { ...message, id: "streaming-message" };
+      const delta = readAssistantMessageDelta(assistantEvent);
+      if (delta !== null) {
+        streamingPlainText.value += delta;
+      } else if (streamingPlainText.value.length === 0 && message.text.trim().length > 0 && message.id === "streaming-message") {
+        streamingPlainText.value = message.text;
+      }
+      const nextMessage = { ...message, id: "streaming-message", displayBlocks: undefined, text: streamingPlainText.value || message.text };
       recordStreamMessageSample(nextMessage);
       pendingStreamingMessage.value = nextMessage;
       scheduleStreamingMessageFlush();
       scheduleStreamStatsRefresh();
+      return delta !== null || streamingPlainText.value.length > 0;
     }
 
     function finishStreamingMessage(message?: ChatMessage | null) {
@@ -1841,11 +1872,7 @@ export default defineComponent({
     }
 
     function scheduleStreamingMessageFlush() {
-      if (streamUpdateFrame.value !== null) return;
-      streamUpdateFrame.value = window.requestAnimationFrame(() => {
-        streamUpdateFrame.value = null;
-        flushPendingStreamingMessage();
-      });
+      flushPendingStreamingMessage();
     }
 
     function flushPendingStreamingMessage() {
@@ -1878,10 +1905,32 @@ export default defineComponent({
       }
     }
 
+    function hasVisibleStreamingContent(message: ChatMessage) {
+      if (message.text.trim().length > 0) return true;
+      if (message.errorMessage && message.errorMessage.trim().length > 0) return true;
+      if (message.stopReason && message.stopReason.trim().length > 0) return true;
+      return assistantOrderedBlocks(message).length > 0;
+    }
+
+    function readAssistantMessageDelta(value: unknown): string | null {
+      if (!isRecord(value)) return null;
+      if ((value.type === "text_delta" || value.type === "thinking_delta" || value.type === "toolcall_delta") && typeof value.delta === "string") {
+        return value.delta;
+      }
+      return null;
+    }
+
     function ensureDisplayBlocks(message: ChatMessage): ChatMessage {
+      if (message.id === "streaming-message") return message;
       if (message.displayBlocks && message.displayBlocks.length > 0) return message;
       const displayBlocks = messageDisplayBlocks(message);
       return displayBlocks.length > 0 ? { ...message, displayBlocks } : message;
+    }
+
+    function streamingMessageToDisplay(message: ChatMessage): ChatMessage {
+      if (message.id !== "streaming-message") return message;
+      const text = streamingPlainText.value || message.text;
+      return { ...message, content: text, blocks: undefined, displayBlocks: undefined, text };
     }
 
     function messageApproxChars(message: ChatMessage) {
@@ -2671,24 +2720,28 @@ export default defineComponent({
       modelSaveStatus.value = "";
     }
 
-    async function loadRuntimeState(options: { updateSystemPrompt?: boolean } = {}): Promise<AgentState | null> {
+    async function loadRuntimeState(options: { updateSystemPrompt?: boolean; preserveTransientState?: boolean } = {}): Promise<AgentState | null> {
       if (!activeSessionId.value || isBlankSession.value) {
+      if (!options.preserveTransientState) {
         agentState.value = null;
         sessionStats.value = null;
         if (options.updateSystemPrompt) systemPrompt.value = null;
         endStreamingDisplay();
         isCompacting.value = false;
-        return null;
       }
+      return null;
+    }
       const stateResponse = await fetch(apiUrl(`/api/agent/${encodeURIComponent(activeSessionId.value)}`));
       if (!stateResponse.ok) return null;
       const agent = (await stateResponse.json()) as { running?: boolean; state?: AgentState; error?: string };
       if (!agent.running || !agent.state) {
-        agentState.value = null;
-        sessionStats.value = null;
-        if (options.updateSystemPrompt) systemPrompt.value = null;
-        endStreamingDisplay();
-        isCompacting.value = false;
+        if (!options.preserveTransientState) {
+          agentState.value = null;
+          sessionStats.value = null;
+          if (options.updateSystemPrompt) systemPrompt.value = null;
+          endStreamingDisplay();
+          isCompacting.value = false;
+        }
         return null;
       }
       const data = agent.state;
@@ -2761,6 +2814,12 @@ export default defineComponent({
       eventSource.value?.close();
       const source = new EventSource(eventStreamUrl(sessionId));
       eventSource.value = source;
+      source.onopen = () => {
+        if (eventSource.value !== source) return;
+        if (activeSessionId.value !== sessionId) return;
+        if (isStreaming.value) return;
+        void refreshActiveRuntime({ mergeMessages: true });
+      };
       source.onmessage = (event) => {
         handlePiAgentEvent(event);
       };
@@ -2799,14 +2858,18 @@ export default defineComponent({
           startStreamingDisplay();
           agentPhase.value = { kind: "waiting_model" };
           break;
-        case "agent_end":
+      case "agent_end":
           agentPhase.value = null;
           endStreamingDisplay();
-          void refreshActiveRuntime().finally(() => {
+          void refreshActiveRuntime({ mergeMessages: true, forceReloadMessages: true }).finally(() => {
             scheduleMessagesBottomScroll("smooth");
           });
           break;
         case "message_start":
+          if (isRecord(data.message) && data.message.role !== "user") {
+            agentPhase.value = { kind: "waiting_model" };
+          }
+          break;
         case "message_update": {
           const msg = isRecord(data.assistantMessageEvent) && isRecord(data.assistantMessageEvent.partial)
             ? data.assistantMessageEvent.partial
@@ -2814,8 +2877,10 @@ export default defineComponent({
           if (!isRecord(msg) || msg.role === "user") break;
           const normalized = normalizeEventMessage(msg, "streaming-message", { cacheDisplayBlocks: false });
           if (normalized && normalized.role !== "user") {
-            updateStreamingMessage(normalized);
-            agentPhase.value = null;
+            const hasVisibleText = updateStreamingMessage(normalized, data.assistantMessageEvent);
+            if (hasVisibleText) {
+              agentPhase.value = null;
+            }
           }
           break;
         }
@@ -2885,12 +2950,31 @@ export default defineComponent({
       }, 350);
     }
 
-    async function refreshActiveRuntime(options: { mergeMessages?: boolean } = {}) {
-      await loadRuntimeState({ updateSystemPrompt: true });
+    async function refreshActiveRuntime(options: { mergeMessages?: boolean; forceReloadMessages?: boolean } = {}) {
+      const preserveTransientState =
+        options.mergeMessages === true &&
+        (messages.value.length > 0 || pendingMessages.value.length > 0 || isStreaming.value || streamState.value.streamingMessage !== null);
+      const state = await loadRuntimeState({ updateSystemPrompt: true, preserveTransientState });
+      const runtimeMessageCount = typeof state?.messageCount === "number" ? state.messageCount : null;
+      const shouldReloadMessages =
+        options.forceReloadMessages === true ||
+        !options.mergeMessages ||
+        (messages.value.length === 0 &&
+          pendingMessages.value.length === 0 &&
+          !isStreaming.value &&
+          !streamState.value.streamingMessage);
       if (isBlankSession.value) {
         messages.value = [];
         resetMessageWindow();
-      } else {
+      } else if (shouldReloadMessages) {
+        await loadMessages(activeSession.value);
+      } else if (
+        !isStreaming.value &&
+        runtimeMessageCount !== null &&
+        runtimeMessageCount > messages.value.length
+      ) {
+        endStreamingDisplay();
+        agentPhase.value = null;
         await loadMessages(activeSession.value);
       }
       await loadSessionTree();
@@ -2898,7 +2982,7 @@ export default defineComponent({
         const response = await fetch(`/api/sessions?projectId=${encodeURIComponent(activeProjectId.value)}`);
         if (response.ok) {
           const data = (await response.json()) as { sessions: Session[] };
-          sessions.value = data.sessions;
+          sessions.value = mergeSessionLists(sessions.value, data.sessions, activeProjectId.value);
           if (!isBlankSession.value && !sessions.value.some((session) => session.id === activeSessionId.value)) {
             activeSessionId.value = sessions.value[0]?.id ?? "";
           }
@@ -2930,7 +3014,7 @@ export default defineComponent({
       const response = await fetch(`/api/sessions?projectId=${encodeURIComponent(activeProjectId.value)}`);
       if (response.ok) {
         const data = (await response.json()) as { sessions: Session[] };
-        sessions.value = data.sessions;
+        sessions.value = mergeSessionLists(sessions.value, data.sessions, activeProjectId.value);
       }
 
       const targetSession =
@@ -2973,6 +3057,17 @@ export default defineComponent({
         }
         const filesPromise = loadProjectFiles(projectId);
         const targetSession = await loadProjectSessions(projectId, false);
+        if (!targetSession) {
+          isBlankSession.value = true;
+          blankSessionId.value = createClientSessionId();
+          activeSessionId.value = blankSessionId.value;
+          messages.value = [];
+          resetMessageWindow();
+          pendingMessages.value = [];
+          clearStreamingMessage();
+          sessionTree.value = [];
+          activeLeafId.value = null;
+        }
         await Promise.all([
           refreshHealth(),
           loadResources(),
@@ -5124,15 +5219,19 @@ export default defineComponent({
     }
 
     function shortPath(path: string) {
+      const normalized = path.replace(/\\/g, "/");
+      if (normalized.startsWith("~/.pi/agent")) {
+        return normalized.replace(/^~\/\.pi\/agent/, "~/.pi");
+      }
       const projectPath = activeProject.value.path.replace(/[\\/]+$/, "");
-      if (isSameOrChildDisplayPath(path, projectPath)) {
-        return `.${path.slice(projectPath.length)}`;
+      if (isSameOrChildDisplayPath(normalized, projectPath)) {
+        return `.${normalized.slice(projectPath.length).replace(/\\/g, "/")}`;
       }
       const agentPath = configSummary.value?.agentDir.replace(/[\\/]+$/, "");
-      if (agentPath && isSameOrChildDisplayPath(path, agentPath)) {
-        return `~/.pi/agent${path.slice(agentPath.length)}`;
+      if (agentPath && isSameOrChildDisplayPath(normalized, agentPath)) {
+        return `~/.pi${normalized.slice(agentPath.length).replace(/\\/g, "/")}`;
       }
-      return path;
+      return normalized;
     }
 
     function isSameOrChildDisplayPath(path: string, root: string): boolean {
@@ -5309,29 +5408,25 @@ export default defineComponent({
           isBlankSession.value = false;
           blankSessionId.value = "";
           activeSessionId.value = body.sessionId;
-          if (body.sessionPath) {
-            const localSession: Session = {
-              id: body.sessionId,
-              projectId: activeProjectId.value,
-              title: trimSessionTitle(message),
-              time: formatEventTime(Date.now()),
-              branch: "主线",
-              depth: 0,
-              path: body.sessionPath
-            };
-            const existingSession = sessions.value.some((item) => item.id === body.sessionId);
-            sessions.value = existingSession
-              ? sessions.value.map((item) => (item.id === body.sessionId ? { ...item, ...localSession } : item))
-              : [localSession, ...sessions.value];
-          }
+          const localSession: Session = {
+            id: body.sessionId,
+            projectId: activeProjectId.value,
+            title: trimSessionTitle(message),
+            time: formatEventTime(Date.now()),
+            branch: "主线",
+            depth: 0,
+            ...(body.sessionPath ? { path: body.sessionPath } : {})
+          };
+          const existingSession = sessions.value.some((item) => item.id === body.sessionId);
+          sessions.value = existingSession
+            ? sessions.value.map((item) => (item.id === body.sessionId ? { ...item, ...localSession } : item))
+            : [localSession, ...sessions.value];
           connectEvents(body.sessionId);
-          await loadRuntimeState({ updateSystemPrompt: true });
         } else {
           const sid = existingSessionId;
           if (!sid) throw new Error("No active session");
           connectEvents(sid);
           await sendAgentCommand(sid, { type: "prompt", message, images, targetId: promptTargetId });
-          await loadRuntimeState({ updateSystemPrompt: true });
           pendingEditTargetId.value = null;
         }
         notice.value = `已发送，模型：${sendModel.value.label || "未配置"}`;
