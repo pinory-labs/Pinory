@@ -107,7 +107,7 @@ piagentui-v<version>.tar
 
 The exported Docker image itself must include `docs/` and `README.md`, because the runtime system prompt tells the agent to read `docs/README.md` for PiAgentUI behavior. Do not rely on host source files being mounted into the container.
 
-If it contains `BUILD_IMAGE.txt` instead of `piagentui-v<version>.tar`, the Docker image export failed and the package is incomplete.
+The packaging script now refuses to create the Docker release zip if image export fails. If you ever see an older or manually created package that contains `BUILD_IMAGE.txt` instead of `piagentui-v<version>.tar`, treat it as incomplete and do not deploy it.
 
 Before exporting the image, the script must build the image first:
 
