@@ -1936,7 +1936,7 @@ export default defineComponent({
 
     function readAssistantMessageDelta(value: unknown): string | null {
       if (!isRecord(value)) return null;
-      if ((value.type === "text_delta" || value.type === "thinking_delta" || value.type === "toolcall_delta") && typeof value.delta === "string") {
+      if ((value.type === "text_delta" || value.type === "thinking_delta") && typeof value.delta === "string") {
         return value.delta;
       }
       return null;
