@@ -110,6 +110,7 @@ type ModelPatternOption = {
   value: string;
   label: string;
   provider: string;
+  providerLabel: string;
 };
 type PlanForm = {
   tickIntervalMs: number;
@@ -409,7 +410,7 @@ export default defineComponent({
     const agentHealth = ref<AgentHealth | null>(null);
     const fallbackProject: Project = { id: "", name: "未选择项目", path: "", summary: "" };
     const fallbackSession: Session = { id: "", projectId: "", title: "新会话", time: "", branch: "主线", depth: 0 };
-    const fallbackModel: Model = { id: "", label: "未配置模型", provider: "", modelId: "", api: "", note: "", reasoning: false, thinkingLevelMap: {}, input: ["text"] };
+    const fallbackModel: Model = { id: "", label: "未配置模型", provider: "", providerLabel: "", modelId: "", api: "", note: "", reasoning: false, thinkingLevelMap: {}, input: ["text"] };
     const apiOptions = [
       { id: "openai-completions", label: "OpenAI Chat Completions" },
       { id: "openai-responses", label: "OpenAI Responses" },
@@ -2173,6 +2174,7 @@ export default defineComponent({
           id: string;
           name: string;
           provider: string;
+          providerDisplayName?: string;
           input?: string[];
         }>;
         defaultModel?: { provider: string; modelId: string } | null;
@@ -2189,6 +2191,7 @@ export default defineComponent({
         return {
           id: key,
           provider: model.provider,
+          providerLabel: model.providerDisplayName || model.provider,
           modelId: model.id,
           label: compactModelLabel(model.provider, model.name, model.id),
           api: "",
@@ -5099,7 +5102,7 @@ export default defineComponent({
     }
 
     function pluginModelOptionLabel(option: ModelPatternOption) {
-      return `${option.label} · ${option.provider}`;
+      return `${option.label} · ${option.providerLabel || option.provider}`;
     }
 
     function handleExtensionConfigPanelMessage(event: MessageEvent) {
@@ -6624,7 +6627,8 @@ function createModelPatternOptions(models: Model[]): ModelPatternOption[] {
     .map((model) => ({
       value: `${model.provider}/${model.modelId}`,
       label: model.label || `${model.provider}/${model.modelId}`,
-      provider: model.provider
+      provider: model.provider,
+      providerLabel: model.providerLabel || model.provider
     }));
 }
 
@@ -6638,7 +6642,8 @@ function pluginModelOptionsForField(field: PluginSchemaField, options: ModelPatt
     .map((value) => ({
       value,
       label: `当前值：${value}`,
-      provider: "手动"
+      provider: "手动",
+      providerLabel: "手动"
     }));
   return [...missingOptions, ...options];
 }

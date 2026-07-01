@@ -910,7 +910,7 @@
                       @click="sendModelId = model.id; isModelDropdownOpen = false; void applyModelInline()"
                     >
                       <span>{{ model.label }}</span>
-                      <em>{{ model.provider }}</em>
+                      <em>{{ model.providerLabel || model.provider }}</em>
                     </button>
                     <div v-if="models.length === 0" class="composer-menu-empty">未配置模型</div>
                   </div>
@@ -2159,7 +2159,7 @@
                 @click="sendModelId = model.id; isModelDropdownOpen = false; void applyModelInline()"
               >
                 <span>{{ model.label }}</span>
-                <em>{{ model.provider }}</em>
+                <em>{{ model.providerLabel || model.provider }}</em>
               </button>
               <div v-if="models.length === 0" class="composer-menu-empty">未配置模型</div>
             </template>

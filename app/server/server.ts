@@ -798,6 +798,7 @@ type AvailableModelItem = {
   id: string;
   name: string;
   provider: string;
+  providerDisplayName: string;
   input: string[];
 };
 
@@ -833,6 +834,7 @@ async function readAvailableModels(): Promise<ModelsResponse> {
         id: model.id,
         name: model.name,
         provider: model.provider,
+        providerDisplayName: model.provider,
         input: normalizeRuntimeModelInput(model.provider, undefined, model.id, model.input)
       });
 
@@ -880,6 +882,7 @@ function readConfiguredModels(): ModelsResponse {
         id: model.id,
         name,
         provider: provider.name,
+        providerDisplayName: provider.displayName || provider.name,
         input: model.input
       });
       thinkingLevelMaps[key] = normalizeConfiguredThinkingLevelMap(model.reasoning, model.thinkingLevelMap);

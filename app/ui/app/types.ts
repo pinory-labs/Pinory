@@ -324,6 +324,7 @@ export type Model = {
   id: string;
   label: string;
   provider: string;
+  providerLabel: string;
   modelId: string;
   api: string;
   note: string;
