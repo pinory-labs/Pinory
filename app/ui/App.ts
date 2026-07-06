@@ -7071,9 +7071,17 @@ function messageDisplayBlocks(message: ChatMessage): ChatMessageBlock[] {
 }
 
 function displayMessageBlocks(blocks: ChatMessageBlock[]): ChatMessageBlock[] {
+  const seenMediaKeys = new Set<string>();
   return blocks
     .flatMap((block) => block.type === "text" ? displayTextAsBlocks(block.text) : [block])
-    .filter((block) => block.type !== "text" || block.text.length > 0);
+    .filter((block) => {
+      if (block.type === "text") return block.text.length > 0;
+      const mediaKey = mediaBlockDedupeKey(block);
+      if (!mediaKey) return true;
+      if (seenMediaKeys.has(mediaKey)) return false;
+      seenMediaKeys.add(mediaKey);
+      return true;
+    });
 }
 
 function contentToMessageBlocks(content: unknown): ChatMessageBlock[] {
@@ -7864,6 +7872,9 @@ function splitMarkdownCodeBlocks(text: string): ChatMessageBlock[] {
 
 function splitMarkdownMediaBlocks(text: string): ChatMessageBlock[] {
   const blocks: ChatMessageBlock[] = [];
+  const inlinePreviews: ChatMessageBlock[] = [];
+  const seenInlinePreviewKeys = new Set<string>();
+  const seenOutputMediaKeys = new Set<string>();
   const mediaExtensions = "png|jpg|jpeg|gif|webp|bmp|tiff|tif|heic|heif|mp4|m4v|mov|ogv|webm";
   const pattern = new RegExp(
     `!\\[([^\\]\\n]*)\\]\\((<[^>\\n]+>|[^)\\n]+)\\)` +
@@ -7876,45 +7887,102 @@ function splitMarkdownMediaBlocks(text: string): ChatMessageBlock[] {
   let match: RegExpExecArray | null;
 
   while ((match = pattern.exec(text)) !== null) {
+    const mediaBlock = markdownMediaBlockFromMatch(text, match);
+    if (!mediaBlock) continue;
+    if (!isStandaloneMarkdownMediaMatch(text, match.index, pattern.lastIndex)) {
+      pushUniqueMediaBlock(inlinePreviews, seenInlinePreviewKeys, mediaBlock);
+      continue;
+    }
     const before = text.slice(lastIndex, match.index).trim();
     if (before) blocks.push({ type: "text", text: before });
-    const imageUrl = normalizeMarkdownMediaUrl(match[2] ?? "");
-    const linkUrl = normalizeMarkdownMediaUrl(match[4] ?? "");
-    const inlineMediaPath = normalizeMarkdownMediaUrl(match[5] ?? "");
-    const bracketMediaPath = normalizeMarkdownMediaUrl(match[6] ?? "");
-    if (imageUrl) {
-      blocks.push({ type: "image", source: { type: "url", url: imageUrl } });
-    } else if (isImageMediaPath(linkUrl)) {
-      blocks.push({ type: "image", source: { type: "url", url: linkUrl } });
-    } else if (isVideoMediaPath(linkUrl)) {
-      blocks.push({ type: "video", source: { type: "url", url: linkUrl } });
-    } else if (isImageMediaPath(inlineMediaPath)) {
-      blocks.push({ type: "image", source: { type: "url", url: inlineMediaPath } });
-    } else if (isVideoMediaPath(inlineMediaPath)) {
-      blocks.push({ type: "video", source: { type: "url", url: inlineMediaPath } });
-    } else if (isImageMediaPath(bracketMediaPath)) {
-      blocks.push({ type: "image", source: { type: "url", url: bracketMediaPath } });
-    } else if (isVideoMediaPath(bracketMediaPath)) {
-      blocks.push({ type: "video", source: { type: "url", url: bracketMediaPath } });
-    } else {
-      blocks.push({ type: "text", text: match[0] });
-    }
+    pushUniqueMediaBlock(blocks, seenOutputMediaKeys, mediaBlock);
     lastIndex = pattern.lastIndex;
   }
 
   const after = text.slice(lastIndex).trim();
   if (after) blocks.push({ type: "text", text: after });
+  for (const preview of inlinePreviews) {
+    pushUniqueMediaBlock(blocks, seenOutputMediaKeys, preview);
+  }
   return blocks.length > 0 ? blocks : [{ type: "text", text }];
 }
 
-function normalizeMarkdownMediaUrl(value: string): string {
+function markdownMediaBlockFromMatch(text: string, match: RegExpExecArray): ChatMessageBlock | null {
+  const imageUrl = normalizeMarkdownMediaUrl(match[2] ?? "");
+  const linkUrl = normalizeMarkdownMediaUrl(match[4] ?? "");
+  const inlineMediaPath = normalizeMarkdownMediaUrl(match[5] ?? "", {
+    fallbackBareAttachment: isLikelyAttachmentFilenameContext(text, match.index)
+  });
+  const bracketMediaPath = normalizeMarkdownMediaUrl(match[6] ?? "", {
+    fallbackBareAttachment: isLikelyAttachmentFilenameContext(text, match.index)
+  });
+  if (isImageMediaPath(imageUrl)) return { type: "image", source: { type: "url", url: imageUrl } };
+  if (isImageMediaPath(linkUrl)) return { type: "image", source: { type: "url", url: linkUrl } };
+  if (isVideoMediaPath(linkUrl)) return { type: "video", source: { type: "url", url: linkUrl } };
+  if (isImageMediaPath(inlineMediaPath)) return { type: "image", source: { type: "url", url: inlineMediaPath } };
+  if (isVideoMediaPath(inlineMediaPath)) return { type: "video", source: { type: "url", url: inlineMediaPath } };
+  if (isImageMediaPath(bracketMediaPath)) return { type: "image", source: { type: "url", url: bracketMediaPath } };
+  if (isVideoMediaPath(bracketMediaPath)) return { type: "video", source: { type: "url", url: bracketMediaPath } };
+  return null;
+}
+
+function pushUniqueMediaBlock(blocks: ChatMessageBlock[], seen: Set<string>, block: ChatMessageBlock): void {
+  const key = mediaBlockDedupeKey(block);
+  if (!key) {
+    blocks.push(block);
+    return;
+  }
+  if (seen.has(key)) return;
+  seen.add(key);
+  blocks.push(block);
+}
+
+function mediaBlockDedupeKey(block: ChatMessageBlock): string {
+  if (block.type !== "image" && block.type !== "video") return "";
+  const sourceUrl = block.source?.type === "url" ? block.source.url ?? "" : "";
+  if (sourceUrl) return `${block.type}:url:${sourceUrl}`;
+  if (block.data) return `${block.type}:data:${block.mimeType ?? ""}:${block.data.length}:${block.data.slice(0, 32)}`;
+  if (block.source?.type === "base64" && block.source.data) {
+    return `${block.type}:base64:${block.source.media_type ?? ""}:${block.source.data.length}:${block.source.data.slice(0, 32)}`;
+  }
+  return "";
+}
+
+function isStandaloneMarkdownMediaMatch(text: string, start: number, end: number): boolean {
+  const line = markdownLineAt(text, start);
+  if (line.text.trim().startsWith("|")) return false;
+  return text.slice(line.start, start).trim() === "" && text.slice(end, line.end).trim() === "";
+}
+
+function isLikelyAttachmentFilenameContext(text: string, index: number): boolean {
+  const line = markdownLineAt(text, index);
+  if (!line.text.includes("|")) return false;
+  const previousText = text.slice(0, line.start).split(/\r?\n/).slice(-4).join("\n");
+  return /附件|attachment|file/i.test(`${previousText}\n${line.text}`);
+}
+
+function markdownLineAt(text: string, index: number): { start: number; end: number; text: string } {
+  const start = text.lastIndexOf("\n", Math.max(0, index - 1)) + 1;
+  const nextNewline = text.indexOf("\n", index);
+  const end = nextNewline === -1 ? text.length : nextNewline;
+  return { start, end, text: text.slice(start, end) };
+}
+
+function normalizeMarkdownMediaUrl(value: string, options: { fallbackBareAttachment?: boolean } = {}): string {
   let normalized = value.trim();
   if (normalized.startsWith("<") && normalized.endsWith(">")) {
     normalized = normalized.slice(1, -1).trim();
   }
   const titled = /^(.*?)(?:\s+["'][^"']*["'])$/.exec(normalized);
   if (titled?.[1]) normalized = titled[1].trim();
+  if (options.fallbackBareAttachment && isBareMediaFileName(normalized)) {
+    return `Attachments/${normalized}`;
+  }
   return normalized;
+}
+
+function isBareMediaFileName(value: string): boolean {
+  return /^[^/\\?#]+\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|heif|mp4|m4v|mov|ogv|webm)(?:[?#].*)?$/i.test(value.trim());
 }
 
 function isVideoMediaPath(value: string): boolean {

@@ -85,7 +85,7 @@ channel 平台元信息只属于本轮 AI-facing context，例如来源平台、
 
 图片附件和模型返回的图片块都应在消息流里直接显示图片。用户发送图片时，本地回显应立即显示缩略图；历史加载或流式接收中出现图片块时，也应显示图片，而不是丢弃或只显示占位文本。项目内图片、视频、音频和 PDF 预览应通过文件流 URL 按需读取，不要把预览内容作为 base64 JSON 回传。
 
-助手回复中出现项目内媒体路径时也应直接预览，例如 `` `Attachments/image.png` ``、`[Attachments/image.png]`、`[海报](Attachments/image.png)`、`[Attachments/video.mp4]`。生成类工具、Skill 或插件只需要返回项目相对路径，不需要把大媒体 base64 写进会话历史。
+助手回复中出现项目内媒体路径时也应直接预览，例如 `` `Attachments/image.png` ``、`[Attachments/image.png]`、`[海报](Attachments/image.png)`、`[Attachments/video.mp4]`。媒体路径如果在表格或普通正文里，原文应保持不变，预览作为独立媒体块追加，避免把 markdown 表格单元格替换成块级图片导致排版断裂；只有独占一行的媒体引用才直接替换为媒体块。附件表格里只写裸文件名时，界面可以按 `Attachments/<file>` 尝试预览，但不改写原文。生成类工具、Skill 或插件只需要返回项目相对路径，不需要把大媒体 base64 写进会话历史。
 
 channel 回复和 channel 通知使用同一套通用附件契约：`{ path, name?, mimeType? }`。core 只负责从本轮工具结果和最终回复中提取当前会话目录策略允许访问的真实文件路径，并把结构化附件交给插件；微信、飞书等平台的上传、媒体 key 和消息类型由对应 channel 插件处理。插件必须忽略当前目录策略不允许访问的路径，不能把平台协议写进 core。
 
