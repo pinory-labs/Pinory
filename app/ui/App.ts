@@ -5958,9 +5958,6 @@ export default defineComponent({
 
     function shortPath(path: string) {
       const normalized = path.replace(/\\/g, "/");
-      if (normalized.startsWith("~/.pi/agent")) {
-        return normalized.replace(/^~\/\.pi\/agent/, "~/.pi");
-      }
       const projectPath = activeProject.value.path.replace(/[\\/]+$/, "");
       if (isSameOrChildDisplayPath(normalized, projectPath)) {
         return `.${normalized.slice(projectPath.length).replace(/\\/g, "/")}`;
