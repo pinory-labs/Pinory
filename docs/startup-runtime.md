@@ -56,6 +56,8 @@ runtime\python
 resources\tools\win32
 ```
 
+`runtime\python` 必须是完整 Python 运行时布局，至少包含 `python.exe`、`Lib\site-packages` 和 `pip`。当它存在时，`start.cmd` 会把 `runtime\python` 与 `runtime\python\Scripts` 放到 PATH 前面，并设置 `PYTHONNOUSERSITE=1`，保证 Agent 命令里的 `python` / `pip` 使用同一套便携运行时，不读取用户目录的 Python 包。
+
 如果不用便携启动脚本，就按系统环境运行。core 只继承当前进程环境，不再根据 `runtime` 目录自动切换 Node/Git。
 
 core 只补 PiAgentUI 自己必须的通用环境变量，例如 `PI_CODING_AGENT_DIR`、`PI_CODING_AGENT_SESSION_DIR`、`PI_PACKAGE_DIR` 和 `PIAGENTUI_RESOURCES_DIR`。Node、Git、Python、MemPalace、fd、rg 等可执行文件来自启动器、系统 PATH、`resources/tools` 或 Docker 镜像。

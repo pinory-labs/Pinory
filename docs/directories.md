@@ -102,6 +102,7 @@ runtime\python
 ```
 
 这里的 `git` 是 Git Bash / Git 工具层；`node` 是 Node.js runtime。它们不是 package 存储目录。
+`python` 必须是带 `Lib\site-packages` 和 `pip` 的完整运行时，不使用只含 `_pth` 的 embeddable 裁剪版；便携启动时 `python` 与 `pip` 都应解析到 `runtime\python`。
 
 ## package 与 runtime 的区别
 
