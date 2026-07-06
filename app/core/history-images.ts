@@ -7,7 +7,7 @@ const prunedHistoryMediaReferenceMarker =
 
 const preserveRecentCompletedTurns = 3;
 const mediaReferenceFileTagPattern =
-  /<file\s+name="[^"]+\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|heif|mp4|webm|mov)"[^>]*>[\s\S]*?<\/file>/gi;
+  /<file\s+name="[^"]+\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|heif|mp4|webm|mov|m4v|ogv|mp3|wav|m4a|aac|ogg|oga|opus|weba|flac)"[^>]*>[\s\S]*?<\/file>/gi;
 
 type MutableMessage = {
   role?: unknown;
