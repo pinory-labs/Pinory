@@ -38,6 +38,7 @@ type MemPalacePluginSettings = {
 	autoSearch?: boolean;
 	command?: string;
 	backend?: string;
+	embedding?: MemPalaceEmbeddingSettings;
 	llm?: MemPalaceLlmSettings;
 	globalPalace?: string;
 	globalResults?: number;
@@ -48,6 +49,11 @@ type MemPalacePluginSettings = {
 	autoSearchTimeoutMs?: number;
 	timeoutMs?: number;
 	writeTimeoutMs?: number;
+};
+
+type MemPalaceEmbeddingSettings = {
+	model?: string;
+	device?: string;
 };
 
 type MemPalaceLlmSettings = {
@@ -139,12 +145,29 @@ function expandPortablePath(value: string): string {
 }
 
 function defaultCommand(): string {
-	const resourcesDir = process.env[ENV_PIAGENTUI_RESOURCES_DIR]?.trim();
-	const extensionDir = resourcesDir ? path.join(resourcesDir, "extensions", "mempalace") : path.dirname(fileURLToPath(import.meta.url));
-	const vendorCommand = process.platform === "win32"
-		? path.join(extensionDir, "vendor", "Scripts", "mempalace.exe")
-		: path.join(extensionDir, "vendor", "bin", "mempalace");
-	return existsSync(vendorCommand) ? vendorCommand : "mempalace";
+	return process.platform === "win32" ? "python" : "python3";
+}
+
+type CommandSpec = {
+	command: string;
+	argsPrefix: string[];
+};
+
+function isPythonCommand(command: string): boolean {
+	const baseName = path.basename(command).toLowerCase();
+	return baseName === "python" || baseName === "python.exe" || baseName === "python3" || baseName === "python3.exe";
+}
+
+function mempalaceCommandSpec(command: string): CommandSpec {
+	return isPythonCommand(command)
+		? { command, argsPrefix: [path.join(extensionDir(), "launcher.py"), "cli"] }
+		: { command, argsPrefix: [] };
+}
+
+function mempalaceMcpCommandSpec(command: string): CommandSpec {
+	return isPythonCommand(command)
+		? { command, argsPrefix: [path.join(extensionDir(), "launcher.py"), "mcp"] }
+		: { command: mcpCommandFrom(command), argsPrefix: [] };
 }
 
 function mcpCommandFrom(command: string): string {
@@ -158,6 +181,11 @@ function mcpCommandFrom(command: string): string {
 	if (baseName === "mempalace") return "mempalace-mcp";
 	const sibling = path.join(path.dirname(command), mcpName);
 	return existsSync(sibling) ? sibling : "mempalace-mcp";
+}
+
+function extensionDir(): string {
+	const resourcesDir = process.env[ENV_PIAGENTUI_RESOURCES_DIR]?.trim();
+	return resourcesDir ? path.join(resourcesDir, "extensions", "mempalace") : path.dirname(fileURLToPath(import.meta.url));
 }
 
 function mempalaceDataDir(): string {
@@ -185,6 +213,10 @@ const DEFAULT_PLUGIN_SETTINGS: Required<MemPalacePluginSettings> = {
 	autoSearch: true,
 	command: defaultCommand(),
 	backend: "",
+	embedding: {
+		model: "",
+		device: "",
+	},
 	llm: {
 		enabled: false,
 		model: {
@@ -249,6 +281,7 @@ function normalizePluginSettings(raw: JsonObject): Required<MemPalacePluginSetti
 		autoSearch: typeof raw.autoSearch === "boolean" ? raw.autoSearch : DEFAULT_PLUGIN_SETTINGS.autoSearch,
 		command: typeof raw.command === "string" && raw.command.trim() ? expandPortablePath(raw.command) : defaultCommand(),
 		backend: typeof raw.backend === "string" ? raw.backend : DEFAULT_PLUGIN_SETTINGS.backend,
+		embedding: normalizeEmbeddingSettings(raw.embedding),
 		llm: normalizeLlmSettings(raw.llm),
 		globalPalace: typeof raw.globalPalace === "string" && raw.globalPalace.trim() ? expandPortablePath(raw.globalPalace) : defaultGlobalPalace(),
 		globalResults: typeof raw.globalResults === "number" ? raw.globalResults : DEFAULT_PLUGIN_SETTINGS.globalResults,
@@ -261,6 +294,16 @@ function normalizePluginSettings(raw: JsonObject): Required<MemPalacePluginSetti
 			typeof raw.autoSearchTimeoutMs === "number" ? raw.autoSearchTimeoutMs : DEFAULT_PLUGIN_SETTINGS.autoSearchTimeoutMs,
 		timeoutMs: typeof raw.timeoutMs === "number" ? raw.timeoutMs : DEFAULT_PLUGIN_SETTINGS.timeoutMs,
 		writeTimeoutMs: typeof raw.writeTimeoutMs === "number" ? raw.writeTimeoutMs : DEFAULT_PLUGIN_SETTINGS.writeTimeoutMs,
+	};
+}
+
+function normalizeEmbeddingSettings(value: unknown): Required<MemPalaceEmbeddingSettings> {
+	const raw = isObject(value) ? value : {};
+	const model = typeof raw.model === "string" ? raw.model.trim().toLowerCase() : "";
+	const device = typeof raw.device === "string" ? raw.device.trim().toLowerCase() : "";
+	return {
+		model: ["", "minilm", "embeddinggemma"].includes(model) ? model : "",
+		device: ["", "auto", "cpu", "cuda", "coreml", "dml"].includes(device) ? device : "",
 	};
 }
 
@@ -355,11 +398,13 @@ async function ensureRuntimeDirs(): Promise<{ runtimeHome: string; runtimeCache:
 	return { runtimeHome, runtimeCache };
 }
 
-function mempalaceEnv(runtimeHome: string, runtimeCache: string): Record<string, string> {
+function mempalaceEnv(runtimeHome: string, runtimeCache: string, config: LoadedConfig): Record<string, string> {
 	const env: Record<string, string> = {};
 	for (const [key, value] of Object.entries(process.env)) {
 		if (typeof value === "string") env[key] = value;
 	}
+	if (config.embedding.model) env.MEMPALACE_EMBEDDING_MODEL = config.embedding.model;
+	if (config.embedding.device) env.MEMPALACE_EMBEDDING_DEVICE = config.embedding.device;
 	return {
 		...env,
 		HOME: runtimeHome,
@@ -374,14 +419,15 @@ function mempalaceEnv(runtimeHome: string, runtimeCache: string): Record<string,
 async function runMemPalace(config: LoadedConfig, args: string[], timeoutMs = config.timeoutMs, options: MemPalaceRunOptions = {}): Promise<string> {
 	const timeout = clampPositiveInt(timeoutMs, DEFAULT_PLUGIN_SETTINGS.timeoutMs, 1000, 120000);
 	const { runtimeHome, runtimeCache } = await ensureRuntimeDirs();
+	const commandSpec = mempalaceCommandSpec(config.command);
 	return new Promise((resolve, reject) => {
 		execFile(
-			config.command,
-			args,
+			commandSpec.command,
+			[...commandSpec.argsPrefix, ...args],
 			{
 				timeout,
 				windowsHide: true,
-				env: mempalaceEnv(runtimeHome, runtimeCache),
+				env: mempalaceEnv(runtimeHome, runtimeCache, config),
 				maxBuffer: 1024 * 1024,
 			},
 			(error, stdout, stderr) => {
@@ -411,9 +457,12 @@ function mcpServiceId(scope: "local" | "global"): string {
 }
 
 function mcpServiceSignature(config: LoadedConfig, palace: string): string {
+	const commandSpec = mempalaceMcpCommandSpec(config.command);
 	return JSON.stringify({
-		command: mcpCommandFrom(config.command),
+		command: commandSpec.command,
+		argsPrefix: commandSpec.argsPrefix,
 		backend: config.backend,
+		embedding: config.embedding,
 		palace: path.resolve(palace),
 	});
 }
@@ -443,10 +492,11 @@ async function createMcpWorker(config: LoadedConfig, palace: string): Promise<Me
 	const { runtimeHome, runtimeCache } = await ensureRuntimeDirs();
 	const args = ["--palace", palace];
 	if (config.backend) args.push("--backend", config.backend);
+	const commandSpec = mempalaceMcpCommandSpec(config.command);
 	const transport = new StdioClientTransport({
-		command: mcpCommandFrom(config.command),
-		args,
-		env: mempalaceEnv(runtimeHome, runtimeCache),
+		command: commandSpec.command,
+		args: [...commandSpec.argsPrefix, ...args],
+		env: mempalaceEnv(runtimeHome, runtimeCache, config),
 		stderr: "pipe",
 	});
 	const client = new McpSdkClient(
@@ -1043,6 +1093,8 @@ function formatConfig(config: LoadedConfig, cwd: string): string {
 		`enabled: ${config.enabled}`,
 		`autoSearch: ${config.autoSearch}`,
 		`command: ${config.command}`,
+		`embeddingModel: ${config.embedding.model || "(mempalace default)"}`,
+		`embeddingDevice: ${config.embedding.device || "(mempalace default)"}`,
 		`llmRefinement: ${config.llm.enabled ? "enabled" : "disabled"}`,
 		`llmModel: ${config.llm.model?.primary || ""}`,
 		`globalPalace: ${slashPath(config.globalPalace)}`,

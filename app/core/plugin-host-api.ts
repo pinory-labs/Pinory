@@ -18,6 +18,7 @@ import {
   readChannelNotificationTarget,
   registerChannelNotifyHandler,
   resetChannelSession,
+  runChannelReply,
   runChannelCompact,
   runChannelTextReply,
   sendChannelNotification,
@@ -29,6 +30,7 @@ import {
   type ChannelNotifyHandler,
   type ChannelNotifyRequest,
   type ChannelNotifyResult,
+  type ChannelReply,
   type ChannelRunRecord,
   type ChannelSlashCommand,
   type ChannelTextReplyOptions,
@@ -77,6 +79,7 @@ export type PiAgentUIPluginHostApi = {
     unregisterNotifyHandler: (options: { cwd: string; pluginId: string }) => void;
     sendNotification: (request: ChannelNotifyRequest) => Promise<ChannelNotifyResult>;
     runTextReply: (options: ChannelTextReplyOptions) => Promise<string>;
+    runReply: (options: ChannelTextReplyOptions) => Promise<ChannelReply>;
     runCompact: (options: ChannelControlOptions) => Promise<string>;
     resetSession: (options: ChannelControlOptions) => Promise<boolean>;
     shutdownReplyWorkers: (cwd?: string, workerEnv?: string) => void;
@@ -163,6 +166,7 @@ export function createPluginHostApi(options: { pluginId: string; cwd?: string })
       unregisterNotifyHandler: unregisterChannelNotifyHandler,
       sendNotification: sendChannelNotification,
       runTextReply: runChannelTextReply,
+      runReply: runChannelReply,
       runCompact: runChannelCompact,
       resetSession: resetChannelSession,
       shutdownReplyWorkers: shutdownChannelReplyWorkers,

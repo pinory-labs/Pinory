@@ -86,6 +86,6 @@ Docker 镜像会直接安装 `fd` 和 `ripgrep`，保证 PiAgentUI 的基础搜�
 
 ## MemPalace
 
-Docker 镜像会安装 `mempalace` 到 PATH。MemPalace 插件在 Linux/Docker 下默认执行 `mempalace`，不需要 core 写死命令路径。
+Docker 镜像会把 `mempalace` 安装到系统 Python 环境。MemPalace 插件在 Linux/Docker 下默认执行 `python3 resources/extensions/mempalace/launcher.py cli`，不需要 core 写死命令路径。
 
-Windows normal release 可以随内置 MemPalace 插件携带 `resources/extensions/mempalace/vendor`。Docker 镜像不使用这份 vendor，而是在镜像内安装 `mempalace` 并走 PATH。需要覆盖时，在插件配置 `plugins.entries.mempalace.config.command` 里指定可执行文件。
+Windows normal release 可以随内置 MemPalace 插件携带 `resources/extensions/mempalace/vendor` 作为插件依赖，但 Python 解释器属于 `runtime/python` 或系统 PATH。Docker 镜像不使用这份 vendor，而是在镜像内安装 `mempalace` 并走 PATH。需要覆盖时，在插件配置 `plugins.entries.mempalace.config.command` 里指定可执行文件。

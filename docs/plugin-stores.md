@@ -45,6 +45,10 @@ action: openclaw-store-search | openclaw-store-inspect | openclaw-store-install
 
 Skill 包会完整写入 `SKILL.md`、references、assets、agents、scripts 等包内文件，并额外写入 PiAgentUI 的 `_piagentui_meta.json`。插件包会写入 extensions 目录；`openclaw.plugin.json` 会转译为 PiAgentUI `plugin.json`，只保留 PiAgentUI 支持的静态字段。腾讯 SkillHub 页面源可配置，但暂未接入可用搜索 API。
 
+如果 OpenClaw skill 包内包含 CommonJS `.js` 脚本但没有自己的 `package.json`，安装器会补一个最小 `package.json`，声明 `type: commonjs`。这样 agent 执行脚本时不会继承 PiAgentUI 主项目的 ESM 包边界；已有 `package.json` 的 skill 保持原样。
+
+如果 OpenClaw skill 的 `SKILL.md` 明确使用 `runtime.conf`，且包里有明显的 `scripts/*cli*.js` 入口，安装器会补一个 `runtime.conf`，使用 `node <skill_dir>/...`。这样 Windows 下不会因为 `python3` 指向 Microsoft Store 占位符而误走失败路径；Node 仍由启动器或系统 PATH 提供。
+
 ## 商店源
 
 OpenClaw 商店源由 `pi-plugin-manager` 管理，写入全局或项目 settings。内置源用 `enabledSources` 多选，自定义源用 `customSources` 一行一个：
@@ -214,6 +218,7 @@ mcp.servers -> plugin.json mcp.servers
 serverApis / projectServices -> 原样保留
 configSchema / uiHints / configPanel -> 原样保留
 channels -> plugin.json channels
+contracts -> plugin.json capabilities.contracts
 ```
 
 需要适配的后台能力：

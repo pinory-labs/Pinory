@@ -48,9 +48,11 @@ GET    /api/sessions/:id/export
 GET    /api/models
 GET    /api/models-config
 POST   /api/models-config/provider
+POST   /api/models-config/capabilities
 POST   /api/models-config/fetch
 POST   /api/models-config/test
 POST   /api/upload
+POST   /api/upload-temp
 ```
 
 规则：

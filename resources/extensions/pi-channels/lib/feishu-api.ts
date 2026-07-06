@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, extname, join } from "node:path";
 
 export type JsonRecord = Record<string, unknown>;
 
@@ -27,6 +27,12 @@ export type FeishuConfig = {
   sessionPrefix: string;
   transport: "websocket" | "webhook";
   model: ChannelModelConfig;
+};
+
+export type FeishuOutgoingAttachment = {
+  path: string;
+  name?: string;
+  mimeType?: string;
 };
 
 export type FeishuMessageEvent = {
@@ -81,6 +87,18 @@ type AppAccessTokenResponse = {
 type FeishuApiResponse = {
   code?: number;
   msg?: string;
+};
+
+type FeishuImageUploadResponse = FeishuApiResponse & {
+  data?: {
+    image_key?: string;
+  };
+};
+
+type FeishuFileUploadResponse = FeishuApiResponse & {
+  data?: {
+    file_key?: string;
+  };
 };
 
 export type FeishuScanSession = {
@@ -308,21 +326,25 @@ export async function sendFeishuTextReply(params: {
   messageId: string;
   text: string;
 }): Promise<void> {
+  await sendFeishuReply({ ...params, attachments: [] });
+}
+
+export async function sendFeishuReply(params: {
+  dataDir: string;
+  config: FeishuConfig;
+  messageId: string;
+  text: string;
+  attachments?: FeishuOutgoingAttachment[];
+}): Promise<void> {
   const token = await getAppAccessToken(params.dataDir, params.config);
-  const response = await apiPost<FeishuApiResponse>({
-    baseUrl: params.config.baseUrl,
-    endpoint: `open-apis/im/v1/messages/${encodeURIComponent(params.messageId)}/reply`,
+  await sendFeishuOutgoing({
+    dataDir: params.dataDir,
+    config: params.config,
     token,
-    body: {
-      msg_type: "text",
-      content: JSON.stringify({ text: params.text })
-    },
-    label: "feishu message reply",
-    timeoutMs: 15_000
+    text: params.text,
+    attachments: params.attachments ?? [],
+    replyToMessageId: params.messageId
   });
-  if (response.code !== undefined && response.code !== 0) {
-    throw new Error(`feishu message reply failed: ${response.code} ${response.msg ?? ""}`.trim());
-  }
 }
 
 export async function sendFeishuTextMessage(params: {
@@ -331,22 +353,141 @@ export async function sendFeishuTextMessage(params: {
   chatId: string;
   text: string;
 }): Promise<void> {
+  await sendFeishuMessage({ ...params, attachments: [] });
+}
+
+export async function sendFeishuMessage(params: {
+  dataDir: string;
+  config: FeishuConfig;
+  chatId: string;
+  text: string;
+  attachments?: FeishuOutgoingAttachment[];
+}): Promise<void> {
   const token = await getAppAccessToken(params.dataDir, params.config);
+  await sendFeishuOutgoing({
+    dataDir: params.dataDir,
+    config: params.config,
+    token,
+    text: params.text,
+    attachments: params.attachments ?? [],
+    chatId: params.chatId
+  });
+}
+
+async function sendFeishuOutgoing(params: {
+  dataDir: string;
+  config: FeishuConfig;
+  token: string;
+  text: string;
+  attachments: FeishuOutgoingAttachment[];
+  chatId?: string;
+  replyToMessageId?: string;
+}): Promise<void> {
+  const text = params.text.trim();
+  if (text) {
+    await sendFeishuMessagePayload({
+      config: params.config,
+      token: params.token,
+      chatId: params.chatId,
+      replyToMessageId: params.replyToMessageId,
+      msgType: "text",
+      content: { text }
+    });
+  }
+  for (const attachment of params.attachments) {
+    const uploaded = await uploadFeishuAttachment({
+      dataDir: params.dataDir,
+      config: params.config,
+      token: params.token,
+      attachment
+    });
+    await sendFeishuMessagePayload({
+      config: params.config,
+      token: params.token,
+      chatId: params.chatId,
+      replyToMessageId: params.replyToMessageId,
+      msgType: uploaded.msgType,
+      content: uploaded.content
+    });
+  }
+}
+
+async function sendFeishuMessagePayload(params: {
+  config: FeishuConfig;
+  token: string;
+  msgType: string;
+  content: JsonRecord;
+  chatId?: string;
+  replyToMessageId?: string;
+}): Promise<void> {
   const response = await apiPost<FeishuApiResponse>({
     baseUrl: params.config.baseUrl,
-    endpoint: "open-apis/im/v1/messages?receive_id_type=chat_id",
-    token,
+    endpoint: params.replyToMessageId
+      ? `open-apis/im/v1/messages/${encodeURIComponent(params.replyToMessageId)}/reply`
+      : "open-apis/im/v1/messages?receive_id_type=chat_id",
+    token: params.token,
     body: {
-      receive_id: params.chatId,
-      msg_type: "text",
-      content: JSON.stringify({ text: params.text })
+      ...(params.chatId ? { receive_id: params.chatId } : {}),
+      msg_type: params.msgType,
+      content: JSON.stringify(params.content)
     },
-    label: "feishu message send",
+    label: params.replyToMessageId ? "feishu message reply" : "feishu message send",
     timeoutMs: 15_000
   });
   if (response.code !== undefined && response.code !== 0) {
-    throw new Error(`feishu message send failed: ${response.code} ${response.msg ?? ""}`.trim());
+    const action = params.replyToMessageId ? "reply" : "send";
+    throw new Error(`feishu message ${action} failed: ${response.code} ${response.msg ?? ""}`.trim());
   }
+}
+
+async function uploadFeishuAttachment(params: {
+  dataDir: string;
+  config: FeishuConfig;
+  token: string;
+  attachment: FeishuOutgoingAttachment;
+}): Promise<{ msgType: string; content: JsonRecord }> {
+  const filePath = params.attachment.path;
+  const fileName = normalizeDownloadFileName(params.attachment.name || basename(filePath));
+  const mimeType = params.attachment.mimeType || mimeTypeFromFileName(fileName);
+  const buffer = readFileSync(filePath);
+  if (mimeType.startsWith("image/")) {
+    const form = new FormData();
+    form.append("image_type", "message");
+    form.append("image", new Blob([new Uint8Array(buffer)], { type: mimeType }), fileName);
+    const response = await apiPostForm<FeishuImageUploadResponse>({
+      baseUrl: params.config.baseUrl,
+      endpoint: "open-apis/im/v1/images",
+      token: params.token,
+      body: form,
+      label: "feishu image upload",
+      timeoutMs: 60_000
+    });
+    if (response.code !== undefined && response.code !== 0) {
+      throw new Error(`feishu image upload failed: ${response.code} ${response.msg ?? ""}`.trim());
+    }
+    const imageKey = response.data?.image_key;
+    if (!imageKey) throw new Error("feishu image upload response missing image_key");
+    return { msgType: "image", content: { image_key: imageKey } };
+  }
+
+  const form = new FormData();
+  form.append("file_type", feishuFileType(fileName, mimeType));
+  form.append("file_name", fileName);
+  form.append("file", new Blob([new Uint8Array(buffer)], { type: mimeType }), fileName);
+  const response = await apiPostForm<FeishuFileUploadResponse>({
+    baseUrl: params.config.baseUrl,
+    endpoint: "open-apis/im/v1/files",
+    token: params.token,
+    body: form,
+    label: "feishu file upload",
+    timeoutMs: 60_000
+  });
+  if (response.code !== undefined && response.code !== 0) {
+    throw new Error(`feishu file upload failed: ${response.code} ${response.msg ?? ""}`.trim());
+  }
+  const fileKey = response.data?.file_key;
+  if (!fileKey) throw new Error("feishu file upload response missing file_key");
+  return { msgType: "file", content: { file_key: fileKey } };
 }
 
 export async function saveFeishuMessageResources(params: {
@@ -462,6 +603,27 @@ async function apiPost<T>(params: {
     method: "POST",
     headers,
     body: JSON.stringify(params.body),
+    timeoutMs: params.timeoutMs
+  });
+  const text = await response.text();
+  if (!response.ok) throw new Error(`${params.label} HTTP ${response.status}: ${text.slice(0, 500)}`);
+  return JSON.parse(text) as T;
+}
+
+async function apiPostForm<T>(params: {
+  baseUrl: string;
+  endpoint: string;
+  body: FormData;
+  label: string;
+  token?: string;
+  timeoutMs?: number;
+}): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (params.token) headers.Authorization = `Bearer ${params.token}`;
+  const response = await fetchWithTimeout(new URL(params.endpoint, ensureTrailingSlash(params.baseUrl || defaultBaseUrl)), {
+    method: "POST",
+    headers,
+    body: params.body,
     timeoutMs: params.timeoutMs
   });
   const text = await response.text();
@@ -643,6 +805,44 @@ function extensionFromContentType(contentType: string): string {
   if (normalized === "video/mp4") return ".mp4";
   if (normalized === "application/pdf") return ".pdf";
   return ".bin";
+}
+
+function feishuFileType(fileName: string, mimeType: string): string {
+  const extension = extname(fileName).toLowerCase();
+  if (extension === ".opus" || mimeType === "audio/opus") return "opus";
+  if (extension === ".mp4" || mimeType === "video/mp4") return "mp4";
+  if (extension === ".pdf" || mimeType === "application/pdf") return "pdf";
+  if (extension === ".doc" || extension === ".docx") return "doc";
+  if (extension === ".xls" || extension === ".xlsx") return "xls";
+  if (extension === ".ppt" || extension === ".pptx") return "ppt";
+  return "stream";
+}
+
+function mimeTypeFromFileName(filePath: string): string {
+  const extension = extname(filePath).toLowerCase();
+  if (extension === ".png") return "image/png";
+  if (extension === ".jpg" || extension === ".jpeg") return "image/jpeg";
+  if (extension === ".gif") return "image/gif";
+  if (extension === ".webp") return "image/webp";
+  if (extension === ".bmp") return "image/bmp";
+  if (extension === ".mp4") return "video/mp4";
+  if (extension === ".webm") return "video/webm";
+  if (extension === ".mov") return "video/quicktime";
+  if (extension === ".mp3") return "audio/mpeg";
+  if (extension === ".wav") return "audio/wav";
+  if (extension === ".ogg") return "audio/ogg";
+  if (extension === ".opus") return "audio/opus";
+  if (extension === ".pdf") return "application/pdf";
+  if (extension === ".txt" || extension === ".md") return "text/plain";
+  if (extension === ".csv") return "text/csv";
+  if (extension === ".json") return "application/json";
+  if (extension === ".doc") return "application/msword";
+  if (extension === ".docx") return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  if (extension === ".xls") return "application/vnd.ms-excel";
+  if (extension === ".xlsx") return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  if (extension === ".ppt") return "application/vnd.ms-powerpoint";
+  if (extension === ".pptx") return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+  return "application/octet-stream";
 }
 
 function parseFeishuPostText(record: JsonRecord): string {

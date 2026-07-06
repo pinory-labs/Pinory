@@ -69,6 +69,7 @@ export type PluginManifest = {
   configPanel?: PluginConfigPanel;
   mcp?: PluginMcpManifest;
   channels: Record<string, PluginChannel>;
+  capabilities?: PluginCapabilities;
   configSchema?: unknown;
   uiHints: Record<string, PluginConfigUiHint>;
 };
@@ -82,6 +83,10 @@ export type PluginProjectService = {
 export type PluginChannel = {
   label?: string;
   description?: string;
+};
+
+export type PluginCapabilities = {
+  contracts?: Record<string, string[]>;
 };
 
 export type PluginConfigPanel = {
@@ -114,7 +119,10 @@ export type PluginConfigUiHint = {
   placeholder?: string;
   sensitive?: boolean;
   advanced?: boolean;
+  multiline?: boolean;
   enumLabels?: Record<string, string>;
+  itemEnumLabels?: Record<string, string>;
+  modelKind?: ModelCapabilityKind | "chat";
 };
 
 export type PluginConfigState = {
@@ -170,7 +178,7 @@ export type ToolEntry = {
 };
 
 export type FilePreview = {
-  kind: "text" | "image" | "audio" | "pdf" | "docx" | "binary";
+  kind: "text" | "image" | "video" | "audio" | "pdf" | "docx" | "binary";
   path: string;
   name: string;
   size: number;
@@ -369,10 +377,41 @@ export type ModelConfigProvider = {
   models: ModelConfigModel[];
 };
 
+export type ModelCapabilityKind = "embedding" | "imageGeneration" | "videoGeneration" | "textToSpeech" | "speechToText";
+
+export type CapabilityModelConfig = {
+  id: string;
+  name: string;
+  provider: string;
+  api: string;
+  baseUrl: string;
+  apiKey: string;
+  authHeader: boolean;
+  imageResponseMode: string;
+  videoCreateEndpointMode: string;
+  speechFormatMode: string;
+  transcriptionFormatMode: string;
+  input: string[];
+  output: string[];
+  dimensions: number | null;
+  timeoutMs: number | null;
+  maxInputImages: number | null;
+  maxInputBytes: number | null;
+};
+
+export type CapabilityModelGroup = {
+  defaultModel: string;
+  models: CapabilityModelConfig[];
+};
+
+export type ModelCapabilityGroups = Record<ModelCapabilityKind, CapabilityModelGroup>;
+
 export type ModelsConfigResponse = {
   path: string;
   exists: boolean;
   providers: ModelConfigProvider[];
+  capabilityModels: ModelCapabilityGroups;
+  projectDisabledCapabilityTools: string[];
 };
 
 export type AgentState = {
@@ -459,6 +498,7 @@ export type ChatMessage = {
   usage?: ChatMessageUsage;
   status?: "pending" | "failed";
   error?: string;
+  pendingAnchorKey?: string;
 };
 
 export type ChatMessageContent = string | ChatMessageContentBlock[];
@@ -466,6 +506,7 @@ export type ChatMessageContent = string | ChatMessageContentBlock[];
 export type ChatMessageContentBlock =
   | ChatTextContent
   | ChatImageContent
+  | ChatVideoContent
   | ChatAttachmentContent
   | ChatCodeContent
   | ChatThinkingContent
@@ -475,6 +516,18 @@ export type ChatTextContent = { type: "text"; text: string };
 
 export type ChatImageContent = {
   type: "image";
+  source?: {
+    type: "base64" | "url";
+    media_type?: string;
+    data?: string;
+    url?: string;
+  };
+  data?: string;
+  mimeType?: string;
+};
+
+export type ChatVideoContent = {
+  type: "video";
   source?: {
     type: "base64" | "url";
     media_type?: string;
@@ -496,6 +549,7 @@ export type ChatToolCallContent = { type: "toolCall"; toolCallId: string; toolNa
 export type ChatMessageBlock =
   | ChatTextContent
   | ChatImageContent
+  | ChatVideoContent
   | ChatAttachmentContent
   | ChatCodeContent
   | ChatThinkingContent

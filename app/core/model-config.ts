@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { globalModelsFile } from "./paths.ts";
+import { isCapabilityToolEnabledInProject, readProjectRuntimeSettings } from "./project-settings.ts";
 import type { JsonValue } from "./types.ts";
 
 const supportedApis = new Set([
@@ -9,6 +10,40 @@ const supportedApis = new Set([
   "anthropic-messages",
   "google-generative-ai"
 ]);
+
+const capabilityKinds = ["embedding", "imageGeneration", "videoGeneration", "textToSpeech", "speechToText"] as const;
+
+const defaultCapabilityApis: Record<UiModelCapabilityKind, string> = {
+  embedding: "openai-embeddings",
+  imageGeneration: "openai-images",
+  videoGeneration: "openai-video-async",
+  textToSpeech: "openai-audio-speech",
+  speechToText: "openai-audio-transcriptions"
+};
+
+const defaultCapabilityInput: Record<UiModelCapabilityKind, string[]> = {
+  embedding: ["text"],
+  imageGeneration: ["text", "image"],
+  videoGeneration: ["text", "image"],
+  textToSpeech: ["text"],
+  speechToText: ["audio"]
+};
+
+const defaultCapabilityOutput: Record<UiModelCapabilityKind, string[]> = {
+  embedding: ["embedding"],
+  imageGeneration: ["image"],
+  videoGeneration: ["video"],
+  textToSpeech: ["audio"],
+  speechToText: ["text"]
+};
+
+const legacyImageApiModes: Record<string, string> = {
+  "openai-images-response-format-b64": "response-format-b64",
+  "openai-images-response-format-url": "response-format-url",
+  "openai-images-extra-body-url": "extra-body-url",
+  "openai-images-extra-body-b64": "extra-body-b64",
+  "openai-images-return-base64": "return-base64"
+};
 
 const supportedThinkingCompatFormats = new Set(["", "deepseek", "openrouter", "qwen", "together"]);
 
@@ -52,7 +87,38 @@ export type UiModelsConfig = {
   path: string;
   exists: boolean;
   providers: UiModelConfigProvider[];
+  capabilityModels: UiModelCapabilityGroups;
+  projectDisabledCapabilityTools: string[];
 };
+
+export type UiModelCapabilityKind = typeof capabilityKinds[number];
+
+export type UiCapabilityModelConfig = {
+  id: string;
+  name: string;
+  provider: string;
+  api: string;
+  baseUrl: string;
+  apiKey: string;
+  authHeader: boolean;
+  imageResponseMode: string;
+  videoCreateEndpointMode: string;
+  speechFormatMode: string;
+  transcriptionFormatMode: string;
+  input: string[];
+  output: string[];
+  dimensions: number | null;
+  timeoutMs: number | null;
+  maxInputImages: number | null;
+  maxInputBytes: number | null;
+};
+
+export type UiCapabilityModelGroup = {
+  defaultModel: string;
+  models: UiCapabilityModelConfig[];
+};
+
+export type UiModelCapabilityGroups = Record<UiModelCapabilityKind, UiCapabilityModelGroup>;
 
 export type TestProviderModelInput = {
   baseUrl: string;
@@ -69,6 +135,37 @@ export type TestProviderModelResult = {
 
 type ModelsConfigFile = {
   providers: Record<string, StoredProviderConfig>;
+  piagentui?: StoredPiAgentUiConfig;
+};
+
+type StoredPiAgentUiConfig = {
+  capabilityModels?: Partial<Record<UiModelCapabilityKind, StoredCapabilityModelGroup>>;
+};
+
+type StoredCapabilityModelGroup = {
+  defaultModel?: string;
+  models?: StoredCapabilityModelConfig[];
+};
+
+type StoredCapabilityModelConfig = {
+  id: string;
+  name?: string;
+  provider?: string;
+  api?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  authHeader?: boolean;
+  imageResponseMode?: string;
+  videoCreateEndpointMode?: string;
+  speechFormatMode?: string;
+  transcriptionFormatMode?: string;
+  enabled?: boolean;
+  input?: string[];
+  output?: string[];
+  dimensions?: number;
+  timeoutMs?: number;
+  maxInputImages?: number;
+  maxInputBytes?: number;
 };
 
 type StoredProviderConfig = {
@@ -110,6 +207,10 @@ export type SaveProviderInput = {
   models: UiModelConfigModel[];
 };
 
+export type SaveCapabilityModelsInput = {
+  capabilityModels: UiModelCapabilityGroups;
+};
+
 export function readModelsConfig(): UiModelsConfig {
   const config = readModelsConfigFile();
   return {
@@ -117,8 +218,28 @@ export function readModelsConfig(): UiModelsConfig {
     exists: existsSync(globalModelsFile),
     providers: Object.entries(config.providers)
       .map(([providerName, providerConfig]) => toUiProvider(providerName, providerConfig))
-      .sort((a, b) => a.name.localeCompare(b.name))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+    capabilityModels: toUiCapabilityGroups(config.piagentui?.capabilityModels),
+    projectDisabledCapabilityTools: []
   };
+}
+
+export function hasEnabledCapabilityModels(kinds: UiModelCapabilityKind[] = [...capabilityKinds], projectDir?: string): boolean {
+  return enabledCapabilityKinds(kinds, projectDir).length > 0;
+}
+
+export function enabledCapabilityKinds(kinds: UiModelCapabilityKind[] = [...capabilityKinds], projectDir?: string): UiModelCapabilityKind[] {
+  try {
+    const groups = readModelsConfig().capabilityModels;
+    const projectSettings = projectDir ? readProjectRuntimeSettings(projectDir) : undefined;
+    return kinds.filter((kind) =>
+      (!projectSettings || isCapabilityToolEnabledInProject(projectSettings, kind))
+      && groups[kind].models.some((model) => model.id.trim().length > 0)
+    );
+  } catch (error) {
+    console.warn(`Could not inspect capability models: ${error instanceof Error ? error.message : String(error)}`);
+    return [];
+  }
 }
 
 export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
@@ -172,13 +293,28 @@ export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
   return readModelsConfig();
 }
 
-export async function fetchProviderModelIds(baseUrlInput: string, apiKeyInput: string): Promise<string[]> {
+export function saveCapabilityModelsConfig(input: SaveCapabilityModelsInput): UiModelsConfig {
+  const config = readModelsConfigFile();
+  config.piagentui = {
+    ...(config.piagentui ?? {}),
+    capabilityModels: fromUiCapabilityGroups(input.capabilityModels)
+  };
+  writeModelsConfigFile(config);
+  return readModelsConfig();
+}
+
+export async function fetchProviderModelIds(baseUrlInput: string, apiKeyInput: string, apiInput = "openai-completions"): Promise<string[]> {
   const baseUrl = baseUrlInput.trim().replace(/\/+$/, "");
   const apiKey = resolveTemplateConfigValue(apiKeyInput.trim());
+  const api = apiInput.trim();
   if (!baseUrl) throw new Error("baseUrl 不能为空");
 
-  const response = await fetch(`${baseUrl}/models`, {
-    headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined
+  if (api === "google-generative-ai") {
+    return fetchGoogleModelIds(baseUrl, apiKey);
+  }
+
+  const response = await fetch(buildModelListUrl(baseUrl, api), {
+    headers: buildModelListHeaders(api, apiKey)
   });
   if (!response.ok) {
     throw new Error(`拉取模型失败：HTTP ${response.status}`);
@@ -186,6 +322,53 @@ export async function fetchProviderModelIds(baseUrlInput: string, apiKeyInput: s
 
   const parsed = (await response.json()) as unknown;
   return extractModelIds(parsed);
+}
+
+async function fetchGoogleModelIds(baseUrl: string, apiKey: string | undefined): Promise<string[]> {
+  const headers = buildModelListHeaders("google-generative-ai", apiKey);
+  const geminiBaseUrl = normalizeGeminiBaseUrl(baseUrl);
+  const urls = [
+    `${geminiBaseUrl}/v1beta/models`,
+    `${geminiBaseUrl}/v1/models`
+  ];
+  const ids = new Set<string>();
+  let firstFailure = "";
+
+  for (const url of urls) {
+    try {
+      const response = await fetch(url, { headers });
+      if (!response.ok) {
+        if (!firstFailure) firstFailure = `HTTP ${response.status}`;
+        continue;
+      }
+      for (const id of extractModelIds(await response.json() as unknown)) ids.add(id);
+    } catch (error) {
+      if (!firstFailure) firstFailure = error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  if (ids.size === 0) {
+    throw new Error(`拉取模型失败：${firstFailure || "没有返回模型"}`);
+  }
+  return Array.from(ids).sort((a, b) => a.localeCompare(b));
+}
+
+function buildModelListUrl(baseUrl: string, api: string): string {
+  if (api === "google-generative-ai") {
+    const geminiBaseUrl = normalizeGeminiBaseUrl(baseUrl);
+    return `${geminiBaseUrl}/v1beta/models`;
+  }
+  return `${baseUrl}/models`;
+}
+
+function normalizeGeminiBaseUrl(baseUrl: string): string {
+  return baseUrl.replace(/\/v1beta$/i, "").replace(/\/v1$/i, "");
+}
+
+function buildModelListHeaders(api: string, apiKey: string | undefined): HeadersInit | undefined {
+  if (!apiKey) return undefined;
+  if (api === "google-generative-ai") return { "x-goog-api-key": apiKey };
+  return { Authorization: `Bearer ${apiKey}` };
 }
 
 export async function testProviderModel(input: TestProviderModelInput): Promise<TestProviderModelResult> {
@@ -294,7 +477,7 @@ function resolveTemplateConfigValue(value: string): string | undefined {
 
 function readModelsConfigFile(): ModelsConfigFile {
   if (!existsSync(globalModelsFile)) return { providers: {} };
-  const parsed = JSON.parse(stripJsonComments(readFileSync(globalModelsFile, "utf8"))) as unknown;
+  const parsed = JSON.parse(stripJsonComments(stripBom(readFileSync(globalModelsFile, "utf8")))) as unknown;
   if (!isRecord(parsed)) throw new Error("models.json 顶层必须是对象");
   const providers = parsed.providers;
   if (!isRecord(providers)) throw new Error("models.json 缺少 providers 对象");
@@ -305,6 +488,8 @@ function readModelsConfigFile(): ModelsConfigFile {
       result.providers[providerName] = normalizeStoredProvider(providerConfig);
     }
   }
+  const piagentui = normalizeStoredPiAgentUi(parsed.piagentui);
+  if (piagentui) result.piagentui = piagentui;
   return result;
 }
 
@@ -337,6 +522,194 @@ function toUiProvider(providerName: string, providerConfig: StoredProviderConfig
       maxTokens: model.maxTokens ?? null
     }))
   };
+}
+
+function emptyCapabilityGroups(): UiModelCapabilityGroups {
+  return {
+    embedding: emptyCapabilityGroup(),
+    imageGeneration: emptyCapabilityGroup(),
+    videoGeneration: emptyCapabilityGroup(),
+    textToSpeech: emptyCapabilityGroup(),
+    speechToText: emptyCapabilityGroup()
+  };
+}
+
+function emptyCapabilityGroup(): UiCapabilityModelGroup {
+  return {
+    defaultModel: "",
+    models: []
+  };
+}
+
+function toUiCapabilityGroups(value: Partial<Record<UiModelCapabilityKind, StoredCapabilityModelGroup>> | undefined): UiModelCapabilityGroups {
+  const result = emptyCapabilityGroups();
+  for (const kind of capabilityKinds) {
+    const group = value?.[kind];
+    if (!group) continue;
+    const models = (group.models ?? [])
+      .map((model) => toUiCapabilityModel(kind, model))
+      .filter((model) => model.id.trim());
+    const modelKeys = new Set(models.map((model) => capabilityModelKey(model)));
+    result[kind] = {
+      defaultModel: group.defaultModel && modelKeys.has(group.defaultModel) ? group.defaultModel : models[0] ? capabilityModelKey(models[0]) : "",
+      models
+    };
+  }
+  return result;
+}
+
+function toUiCapabilityModel(kind: UiModelCapabilityKind, model: StoredCapabilityModelConfig): UiCapabilityModelConfig {
+  const api = normalizeCapabilityModelApi(kind, model.api);
+  return {
+    id: model.id,
+    name: model.name ?? "",
+    provider: model.provider ?? "",
+    api,
+    baseUrl: model.baseUrl ?? "",
+    apiKey: model.apiKey ?? "",
+    authHeader: model.authHeader ?? false,
+    imageResponseMode: normalizeImageResponseMode(model.imageResponseMode ?? (kind === "imageGeneration" ? legacyImageApiModes[model.api ?? ""] : undefined)),
+    videoCreateEndpointMode: normalizeVideoCreateEndpointMode(model.videoCreateEndpointMode),
+    speechFormatMode: normalizeSpeechFormatMode(model.speechFormatMode),
+    transcriptionFormatMode: normalizeTranscriptionFormatMode(model.transcriptionFormatMode),
+    input: normalizeStringList(model.input, defaultCapabilityInput[kind]),
+    output: normalizeStringList(model.output, defaultCapabilityOutput[kind]),
+    dimensions: model.dimensions ?? null,
+    timeoutMs: model.timeoutMs ?? null,
+    maxInputImages: model.maxInputImages ?? null,
+    maxInputBytes: model.maxInputBytes ?? null
+  };
+}
+
+function fromUiCapabilityGroups(value: UiModelCapabilityGroups): Partial<Record<UiModelCapabilityKind, StoredCapabilityModelGroup>> {
+  const result: Partial<Record<UiModelCapabilityKind, StoredCapabilityModelGroup>> = {};
+  for (const kind of capabilityKinds) {
+    const group = value[kind] ?? emptyCapabilityGroup();
+    const models = group.models
+      .map((model) => normalizeCapabilityModelForStore(kind, model))
+      .filter((model) => model !== null);
+    const modelKeys = new Set(models.map((model) => capabilityModelKey(model)));
+    result[kind] = {
+      defaultModel: group.defaultModel && modelKeys.has(group.defaultModel) ? group.defaultModel : models[0] ? capabilityModelKey(models[0]) : undefined,
+      models
+    };
+  }
+  return result;
+}
+
+function normalizeCapabilityModelForStore(kind: UiModelCapabilityKind, model: UiCapabilityModelConfig): StoredCapabilityModelConfig | null {
+  const id = model.id.trim();
+  if (!id) return null;
+  const provider = model.provider.trim();
+  return {
+    id,
+    ...(model.name.trim() ? { name: model.name.trim() } : {}),
+    ...(provider ? { provider } : {}),
+    api: normalizeCapabilityModelApi(kind, model.api),
+    ...(model.baseUrl.trim() ? { baseUrl: model.baseUrl.trim() } : {}),
+    ...(model.apiKey.trim() ? { apiKey: model.apiKey.trim() } : {}),
+    authHeader: model.authHeader || undefined,
+    ...(kind === "imageGeneration" && normalizeImageResponseMode(model.imageResponseMode) !== "auto" ? { imageResponseMode: normalizeImageResponseMode(model.imageResponseMode) } : {}),
+    ...(kind === "videoGeneration" && normalizeVideoCreateEndpointMode(model.videoCreateEndpointMode) !== "auto" ? { videoCreateEndpointMode: normalizeVideoCreateEndpointMode(model.videoCreateEndpointMode) } : {}),
+    ...(kind === "textToSpeech" && normalizeSpeechFormatMode(model.speechFormatMode) !== "auto" ? { speechFormatMode: normalizeSpeechFormatMode(model.speechFormatMode) } : {}),
+    ...(kind === "speechToText" && normalizeTranscriptionFormatMode(model.transcriptionFormatMode) !== "auto" ? { transcriptionFormatMode: normalizeTranscriptionFormatMode(model.transcriptionFormatMode) } : {}),
+    input: normalizeStringList(model.input, defaultCapabilityInput[kind]),
+    output: normalizeStringList(model.output, defaultCapabilityOutput[kind]),
+    dimensions: normalizeOptionalNumber(model.dimensions) ?? undefined,
+    timeoutMs: normalizeOptionalNumber(model.timeoutMs) ?? undefined,
+    ...((kind === "imageGeneration" || kind === "videoGeneration") ? {
+      maxInputImages: normalizeOptionalNumber(model.maxInputImages) ?? undefined,
+      maxInputBytes: normalizeOptionalNumber(model.maxInputBytes) ?? undefined
+    } : {})
+  };
+}
+
+function normalizeStoredPiAgentUi(value: unknown): StoredPiAgentUiConfig | undefined {
+  if (!isRecord(value)) return undefined;
+  const capabilityModels = normalizeStoredCapabilityGroups(value.capabilityModels);
+  return capabilityModels ? { capabilityModels } : undefined;
+}
+
+function normalizeStoredCapabilityGroups(value: unknown): Partial<Record<UiModelCapabilityKind, StoredCapabilityModelGroup>> | undefined {
+  if (!isRecord(value)) return undefined;
+  const result: Partial<Record<UiModelCapabilityKind, StoredCapabilityModelGroup>> = {};
+  for (const kind of capabilityKinds) {
+    const rawGroup = value[kind];
+    if (!isRecord(rawGroup)) continue;
+    const models = Array.isArray(rawGroup.models)
+      ? rawGroup.models
+        .map((model) => (isRecord(model) ? normalizeStoredCapabilityModel(model) : null))
+        .filter((model) => model !== null)
+      : [];
+    result[kind] = {
+      defaultModel: readOptionalString(rawGroup.defaultModel),
+      models
+    };
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+function normalizeStoredCapabilityModel(value: Record<string, unknown>): StoredCapabilityModelConfig | null {
+  const id = readOptionalString(value.id);
+  if (!id) return null;
+  return {
+    id,
+    name: readOptionalString(value.name),
+    provider: readOptionalString(value.provider),
+    api: readOptionalString(value.api),
+    baseUrl: readOptionalString(value.baseUrl),
+    apiKey: readOptionalString(value.apiKey),
+    authHeader: typeof value.authHeader === "boolean" ? value.authHeader : undefined,
+    imageResponseMode: readOptionalString(value.imageResponseMode),
+    videoCreateEndpointMode: readOptionalString(value.videoCreateEndpointMode),
+    speechFormatMode: readOptionalString(value.speechFormatMode),
+    transcriptionFormatMode: readOptionalString(value.transcriptionFormatMode),
+    enabled: typeof value.enabled === "boolean" ? value.enabled : undefined,
+    input: Array.isArray(value.input) ? value.input.filter((item): item is string => typeof item === "string") : undefined,
+    output: Array.isArray(value.output) ? value.output.filter((item): item is string => typeof item === "string") : undefined,
+    dimensions: readOptionalNumber(value.dimensions),
+    timeoutMs: readOptionalNumber(value.timeoutMs),
+    maxInputImages: readOptionalNumber(value.maxInputImages),
+    maxInputBytes: readOptionalNumber(value.maxInputBytes)
+  };
+}
+
+function capabilityModelKey(model: Pick<UiCapabilityModelConfig | StoredCapabilityModelConfig, "provider" | "id">): string {
+  const provider = model.provider?.trim() || "custom";
+  return `${provider}/${model.id.trim()}`;
+}
+
+function normalizeCapabilityModelApi(kind: UiModelCapabilityKind, api: string | undefined): string {
+  const normalized = api?.trim() || defaultCapabilityApis[kind];
+  if (kind === "imageGeneration" && legacyImageApiModes[normalized]) return "openai-images";
+  return normalized;
+}
+
+function normalizeImageResponseMode(value: string | undefined): string {
+  const normalized = value?.trim() || "auto";
+  return ["auto", "response-format-b64", "response-format-url", "extra-body-url", "extra-body-b64", "return-base64"].includes(normalized)
+    ? normalized
+    : "auto";
+}
+
+function normalizeVideoCreateEndpointMode(value: string | undefined): string {
+  const normalized = value?.trim() || "auto";
+  return ["auto", "videos", "videos-generations"].includes(normalized) ? normalized : "auto";
+}
+
+function normalizeSpeechFormatMode(value: string | undefined): string {
+  const normalized = value?.trim() || "auto";
+  return ["auto", "always", "never"].includes(normalized) ? normalized : "auto";
+}
+
+function normalizeTranscriptionFormatMode(value: string | undefined): string {
+  const normalized = value?.trim() || "auto";
+  return ["auto", "always", "never"].includes(normalized) ? normalized : "auto";
+}
+
+function normalizeStringList(value: string[] | undefined, fallback: string[]): string[] {
+  const result = Array.from(new Set((value ?? []).map((item) => item.trim()).filter(Boolean)));
+  return result.length > 0 ? result : [...fallback];
 }
 
 function normalizeStoredProvider(value: Record<string, unknown>): StoredProviderConfig {
@@ -517,11 +890,14 @@ function extractModelIds(value: unknown): string[] {
     ? value
     : isRecord(value) && Array.isArray(value.data)
       ? value.data
+      : isRecord(value) && Array.isArray(value.models)
+        ? value.models
       : [];
   const ids = rows
     .map((row) => {
       if (typeof row === "string") return row;
       if (isRecord(row) && typeof row.id === "string") return row.id;
+      if (isRecord(row) && typeof row.name === "string") return row.name.replace(/^models\//, "");
       return "";
     })
     .filter(Boolean);
@@ -648,6 +1024,10 @@ function stripJsonComments(value: string): string {
     result += char;
   }
   return result;
+}
+
+function stripBom(content: string): string {
+  return content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

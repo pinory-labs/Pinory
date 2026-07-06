@@ -5,17 +5,20 @@ export type DirectoryRestrictionMode = "unrestricted" | "project";
 
 export type ProjectRuntimeSettings = {
   directoryRestriction: DirectoryRestrictionMode;
+  disabledCapabilityTools: string[];
 };
 
 type SettingsRecord = Record<string, unknown>;
 
 const namespaceKey = "piagentui";
+const defaultDisabledCapabilityTools = ["imageGeneration", "videoGeneration", "textToSpeech", "speechToText"];
 
 export function readProjectRuntimeSettings(projectDir: string): ProjectRuntimeSettings {
   const settings = readSettingsRecord(projectSettingsPath(projectDir));
   const appSettings = readRecord(settings[namespaceKey]);
   return {
-    directoryRestriction: readDirectoryRestrictionMode(appSettings.directoryRestriction)
+    directoryRestriction: readDirectoryRestrictionMode(appSettings.directoryRestriction),
+    disabledCapabilityTools: readDisabledCapabilityTools(appSettings)
   };
 }
 
@@ -34,6 +37,12 @@ export function writeProjectRuntimeSettings(
     } else {
       appSettings.directoryRestriction = mode;
     }
+  }
+
+  if (patch.disabledCapabilityTools !== undefined) {
+    const disabledCapabilityTools = dedupeStrings(patch.disabledCapabilityTools);
+    delete appSettings.disabledCapabilityModels;
+    appSettings.disabledCapabilityTools = disabledCapabilityTools;
   }
 
   if (Object.keys(appSettings).length > 0) {
@@ -66,6 +75,10 @@ function readDirectoryRestrictionMode(value: unknown): DirectoryRestrictionMode 
   return isDirectoryRestrictionMode(value) ? value : "unrestricted";
 }
 
+export function isCapabilityToolEnabledInProject(settings: ProjectRuntimeSettings, kind: string): boolean {
+  return !settings.disabledCapabilityTools.includes(kind);
+}
+
 function projectSettingsPath(projectDir: string): string {
   return join(projectDir, ".pi", "settings.json");
 }
@@ -73,13 +86,41 @@ function projectSettingsPath(projectDir: string): string {
 function readSettingsRecord(filePath: string): SettingsRecord {
   if (!existsSync(filePath)) return {};
   try {
-    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
+    const parsed = JSON.parse(stripBom(readFileSync(filePath, "utf8"))) as unknown;
     return readRecord(parsed);
   } catch {
     return {};
   }
 }
 
+function stripBom(content: string): string {
+  return content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
+}
+
 function readRecord(value: unknown): SettingsRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as SettingsRecord : {};
+}
+
+function readStringArray(value: unknown): string[] {
+  return Array.isArray(value) ? dedupeStrings(value.filter((item): item is string => typeof item === "string")) : [];
+}
+
+function readDisabledCapabilityTools(appSettings: SettingsRecord): string[] {
+  if (Object.prototype.hasOwnProperty.call(appSettings, "disabledCapabilityTools")) {
+    return readStringArray(appSettings.disabledCapabilityTools);
+  }
+  const legacy = dedupeStrings(readStringArray(appSettings.disabledCapabilityModels).map((item) => item.split(":")[0] ?? ""));
+  return legacy.length > 0 ? legacy : [...defaultDisabledCapabilityTools];
+}
+
+function dedupeStrings(values: string[]): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const value of values) {
+    const trimmed = value.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+  }
+  return result;
 }

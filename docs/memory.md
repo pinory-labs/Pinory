@@ -12,11 +12,13 @@ MemPalace 是 PiAgentUI 当前内置的长期记忆插件范本。
 resources\extensions\mempalace
 ```
 
-应用环境：
+插件依赖：
 
 ```text
 resources\extensions\mempalace\vendor
 ```
+
+Python 解释器不属于 MemPalace 插件目录。便携启动时由 `runtime\python` 提供；没有便携 runtime 时使用系统 PATH 里的 Python。MemPalace 插件通过自己的 launcher 加载 `vendor\Lib\site-packages` 里的包依赖。
 
 ## 数据目录
 
@@ -69,6 +71,19 @@ userdata\.pi\data\mempalace
 自动搜索应在上下文阶段完成，不要放在慢 hook 里拖慢每次发送。
 
 如果搜索结果为空，工具应该返回空结果，而不是以错误码失败。
+
+## MemPalace Embedding
+
+MemPalace 不使用 PiAgentUI `功能模型 / Embedding` 里的 OpenAI-compatible `/embeddings` 配置。它的向量化由 MemPalace 本地 ONNX embedding 模型完成。
+
+插件配置里可以设置：
+
+```text
+embedding.model   留空、minilm、embeddinggemma
+embedding.device  留空、auto、cpu、cuda、coreml、dml
+```
+
+留空时跟随 MemPalace 自己的默认或已有配置，不改变旧记忆库。`minilm` 更轻，偏英文；`embeddinggemma` 多语言效果更好，但首次使用会下载较大的本地模型。修改已有记忆库的 embedding 模型后，需要重建索引，否则向量空间不一致。
 
 ## LLM 精炼
 

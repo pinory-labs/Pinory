@@ -51,7 +51,7 @@ PiAgentUI 的知识库是系统插件 `pi-knowledge`。插件未启用时不会�
 - hash-vector 相似度检索。
 - 按配置权重合并结果。
 
-它不需要外部向量数据库，也不调用模型 embedding，因此启动和发送消息的额外负担较小。需要更强语义检索时，可以在插件配置里把向量模式切换为 `Embedding 模型`，并选择已配置的 OpenAI-compatible provider/model。
+它不需要外部向量数据库，也不调用模型 embedding，因此启动和发送消息的额外负担较小。需要更强语义检索时，先在模型设置左栏展开 `功能模型`，进入 `Embedding` 配置能力模型，再在知识库插件配置里把向量模式切换为 `Embedding 模型` 并选择该模型。
 
 真实 embedding 只在更新索引、重建索引和检索查询向量时调用。切换 embedding 模式或模型后，旧向量不会复用，下一次索引会按新的 embedding key 重建向量。
 

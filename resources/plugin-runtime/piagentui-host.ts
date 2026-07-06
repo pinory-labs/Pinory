@@ -44,9 +44,16 @@ export type ChannelNotifyResult = {
   deliveries: ChannelNotifyDelivery[];
 };
 
+export type ChannelAttachment = {
+  path: string;
+  name?: string;
+  mimeType?: string;
+};
+
 export type ChannelNotifyRequest = {
   cwd: string;
   text: string;
+  attachments?: ChannelAttachment[];
   channelId?: string;
   target?: ChannelNotificationTarget;
   taskId?: string;
@@ -71,6 +78,11 @@ export type ChannelTextReplyOptions = {
   sessionPrefix?: string;
   sessionScope?: string;
   workerEnv?: string;
+};
+
+export type ChannelReply = {
+  text: string;
+  attachments: ChannelAttachment[];
 };
 
 export type ChannelControlOptions = {
@@ -98,6 +110,9 @@ export type UiPluginManifest = {
   configPanel?: unknown;
   mcp?: unknown;
   channels: Record<string, unknown>;
+  capabilities?: {
+    contracts?: Record<string, string[]>;
+  };
   configSchema?: JsonValue;
   uiHints: Record<string, unknown>;
 };
@@ -152,6 +167,7 @@ export type PiAgentUIHostApi = {
     unregisterNotifyHandler: (options: { cwd: string; pluginId: string }) => void;
     sendNotification: (request: ChannelNotifyRequest) => Promise<ChannelNotifyResult>;
     runTextReply: (options: ChannelTextReplyOptions) => Promise<string>;
+    runReply: (options: ChannelTextReplyOptions) => Promise<ChannelReply>;
     runCompact: (options: ChannelControlOptions) => Promise<string>;
     resetSession: (options: ChannelControlOptions) => Promise<boolean>;
     shutdownReplyWorkers: (cwd?: string, workerEnv?: string) => void;

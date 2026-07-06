@@ -18,11 +18,37 @@
     },
     "command": {
       "label": "MemPalace 命令",
-      "help": "mempalace 可执行命令或路径。默认优先使用插件 vendor 内置命令；没有内置命令时使用 PATH 里的 mempalace。需要覆盖时只改插件配置里的 command 字段。"
+      "help": "mempalace 运行命令或路径。默认使用启动器 runtime 或系统 PATH 里的 python/python3，并通过插件 vendor 提供 MemPalace 依赖；需要覆盖时只改插件配置里的 command 字段。"
     },
     "backend": {
       "label": "后端",
       "help": "传给 mempalace 的 backend 参数。留空使用 MemPalace 默认值。"
+    },
+    "embedding": {
+      "label": "Embedding",
+      "help": "MemPalace 自己的本地向量模型设置，不使用 OpenAI /embeddings。修改已有记忆库的向量模型后，需要重建索引。"
+    },
+    "embedding.model": {
+      "label": "Embedding 模型",
+      "help": "留空表示跟随 MemPalace 默认或已有配置。MiniLM 更轻；EmbeddingGemma 多语言更好，但首次使用会下载较大的本地模型。",
+      "enumLabels": {
+        "": "跟随 MemPalace 默认",
+        "minilm": "MiniLM（轻量，英文优先）",
+        "embeddinggemma": "EmbeddingGemma（多语言，首次下载较大）"
+      }
+    },
+    "embedding.device": {
+      "label": "Embedding 设备",
+      "help": "留空表示跟随 MemPalace 默认。请求不可用设备时 MemPalace 会回退 CPU。",
+      "advanced": true,
+      "enumLabels": {
+        "": "跟随 MemPalace 默认",
+        "auto": "自动",
+        "cpu": "CPU",
+        "cuda": "CUDA",
+        "coreml": "CoreML",
+        "dml": "DirectML"
+      }
     },
     "llm": {
       "label": "LLM 精炼",
@@ -85,6 +111,22 @@
       },
       "backend": {
         "type": "string"
+      },
+      "embedding": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "model": {
+            "type": "string",
+            "enum": ["", "minilm", "embeddinggemma"],
+            "default": ""
+          },
+          "device": {
+            "type": "string",
+            "enum": ["", "auto", "cpu", "cuda", "coreml", "dml"],
+            "default": ""
+          }
+        }
       },
       "llm": {
         "type": "object",

@@ -75,7 +75,7 @@
             </button>
           </div>
 
-          <section class="sidebar-section project-picker-section">
+          <section ref="projectPicker" class="sidebar-section project-picker-section">
             <button class="project-select" type="button" @click="toggleProjectMenu">
               <strong>{{ activeProject.name }}</strong>
               <span>{{ activeProject.path }}</span>
@@ -527,7 +527,8 @@
                 <div class="user-bubble">
                   <template v-for="(block, index) in messageDisplayBlocks(message)" :key="block.type + '-' + index">
                     <p v-if="block.type === 'text'" class="message-text">{{ block.text }}</p>
-                    <img v-else-if="block.type === 'image' && messageImageSrc(block)" class="message-image" :src="messageImageSrc(block)" alt="图片附件" />
+                    <img v-else-if="block.type === 'image' && messageImageSrc(block, activeProjectId, activeProject.path)" class="message-image" :src="messageImageSrc(block, activeProjectId, activeProject.path)" alt="图片附件" />
+                    <video v-else-if="block.type === 'video' && messageVideoSrc(block, activeProjectId, activeProject.path)" class="message-video" :src="messageVideoSrc(block, activeProjectId, activeProject.path)" controls preload="metadata"></video>
                     <span v-else-if="block.type === 'attachment'" class="message-attachment">
                       <svg viewBox="0 0 24 24" aria-hidden="true">
                         <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
@@ -651,7 +652,8 @@
                   <template v-if="message.role === 'assistant'">
                     <template v-for="(block, index) in assistantOrderedBlocks(message)" :key="block.type + '-' + index">
                       <p v-if="block.type === 'text'" class="message-text">{{ block.text }}</p>
-                      <img v-else-if="block.type === 'image' && messageImageSrc(block)" class="message-image" :src="messageImageSrc(block)" alt="图片附件" />
+                      <img v-else-if="block.type === 'image' && messageImageSrc(block, activeProjectId, activeProject.path)" class="message-image" :src="messageImageSrc(block, activeProjectId, activeProject.path)" alt="图片附件" />
+                      <video v-else-if="block.type === 'video' && messageVideoSrc(block, activeProjectId, activeProject.path)" class="message-video" :src="messageVideoSrc(block, activeProjectId, activeProject.path)" controls preload="metadata"></video>
                       <span v-else-if="block.type === 'attachment'" class="message-attachment">
                         <svg viewBox="0 0 24 24" aria-hidden="true">
                           <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
@@ -761,7 +763,8 @@
               <div class="assistant-content">
                 <template v-for="(block, index) in assistantOrderedBlocks(visibleStreamingMessage)" :key="block.type + '-' + index">
                   <p v-if="block.type === 'text'" class="message-text">{{ block.text }}</p>
-                  <img v-else-if="block.type === 'image' && messageImageSrc(block)" class="message-image" :src="messageImageSrc(block)" alt="图片附件" />
+                  <img v-else-if="block.type === 'image' && messageImageSrc(block, activeProjectId, activeProject.path)" class="message-image" :src="messageImageSrc(block, activeProjectId, activeProject.path)" alt="图片附件" />
+                  <video v-else-if="block.type === 'video' && messageVideoSrc(block, activeProjectId, activeProject.path)" class="message-video" :src="messageVideoSrc(block, activeProjectId, activeProject.path)" controls preload="metadata"></video>
                   <span v-else-if="block.type === 'attachment'" class="message-attachment">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
@@ -1124,6 +1127,7 @@
                 <pre v-else-if="previewResource.kind === 'text'" :class="{ nowrap: !previewWrapLines }">{{ previewResource.content }}</pre>
                 <pre v-else-if="previewResource.kind === 'docx'">{{ previewResource.content || previewResource.message }}</pre>
                 <img v-else-if="previewResource.kind === 'image'" :src="previewDataUrl" :alt="previewResource.name" />
+                <video v-else-if="previewResource.kind === 'video'" controls :src="previewDownloadUrl" preload="metadata"></video>
                 <audio v-else-if="previewResource.kind === 'audio'" controls :src="previewDataUrl"></audio>
                 <iframe v-else-if="previewResource.kind === 'pdf'" :src="previewDataUrl" :title="previewResource.name"></iframe>
                 <div v-else class="right-panel-empty inline">
@@ -1171,52 +1175,85 @@
           <div class="dialog-body">
             <template v-if="activeDialog === 'modelManager'">
               <div class="manager-layout model-manager">
-                <aside class="manager-list">
-                  <div class="manager-list-head">
-                    <span class="manager-group-label">供应商</span>
-                    <button class="manager-add compact-add" type="button" @click="resetProviderDraft">新增</button>
-                  </div>
-                  <div v-if="providerNameDraft || selectedProviderName" class="provider-tree">
-                    <button
-                      class="manager-list-item provider-node"
-                      :class="{ active: selectedModelIndex === null }"
-                      type="button"
-                      @click="selectProviderSettings"
-                    >
-                      <span class="provider-row">
-                        <button class="tree-toggle" type="button" @click.stop="toggleProviderCollapsed(providerNameDraft || selectedProviderName || 'new')">
-                          {{ collapsedProviders[providerNameDraft || selectedProviderName || 'new'] ? '▸' : '▾' }}
-                        </button>
-                        <strong>{{ selectedProviderDisplayName }}</strong>
-                      </span>
-                    </button>
-                    <div v-if="!collapsedProviders[providerNameDraft || selectedProviderName || 'new']" class="provider-model-list">
-                      <button
-                        v-for="(model, index) in modelDrafts"
-                        :key="index"
-                        class="manager-list-item child model-node"
-                        :class="{ active: index === selectedModelIndex }"
-                        type="button"
-                        @click="selectModelDraft(index)"
-                      >
-                        <strong>{{ model.name || model.id || '新模型' }}</strong>
-                      </button>
-                    </div>
-                  </div>
-                  <span v-if="(modelsConfig?.providers ?? []).length > 0" class="manager-group-label">其它供应商</span>
-                  <button
-                    v-for="provider in (modelsConfig?.providers ?? []).filter((item) => item.name !== selectedProviderName)"
-                    :key="provider.name"
-                    class="manager-list-item"
-                    type="button"
-                    @click="selectProviderConfig(provider)"
+                <aside class="manager-list model-manager-sidebar">
+                  <div
+                    class="manager-section-titlebar model-section-titlebar chat-section-titlebar"
+                    :class="{ active: activeModelManagerTab === 'chat' }"
                   >
-                    <strong>{{ provider.displayName || provider.name }}</strong>
-                  </button>
-                  <div v-if="(modelsConfig?.providers ?? []).length === 0" class="manager-empty">还没有供应商。</div>
+                    <button
+                      class="manager-section-title-button"
+                      type="button"
+                      @click="openChatModelManager()"
+                    >
+                      <strong>聊天模型</strong>
+                    </button>
+                    <button class="manager-section-action" type="button" title="新增供应商" @click="openChatModelManager(); resetProviderDraft()">新增</button>
+                  </div>
+                  <div v-if="activeModelManagerTab === 'chat'" class="manager-section-panel model-provider-tree">
+                    <template v-for="providerItem in chatProviderTreeItems" :key="providerItem.key">
+                      <button
+                        class="manager-list-item provider-node tree-parent-node"
+                        :class="{ active: providerItem.key === activeChatProviderKey }"
+                        type="button"
+                        @click="selectChatProviderTreeItem(providerItem)"
+                      >
+                        <strong>{{ providerItem.label }}</strong>
+                      </button>
+                      <div v-if="providerItem.key === activeChatProviderKey" class="provider-model-list tree-child-list">
+                        <button
+                          v-for="(model, index) in providerItem.models"
+                          :key="index"
+                          class="manager-list-item child model-node tree-child-node"
+                          :class="{ active: index === selectedModelIndex }"
+                          type="button"
+                          @click="openChatModelManager(); selectModelDraft(index)"
+                        >
+                          <strong>{{ model.name || model.id || '新模型' }}</strong>
+                        </button>
+                      </div>
+                    </template>
+                  </div>
+
+                  <div
+                    class="manager-section-titlebar model-section-titlebar capability-section-titlebar"
+                    :class="{ active: activeModelManagerTab !== 'chat' }"
+                  >
+                    <button
+                      class="manager-section-title-button"
+                      type="button"
+                      @click="openCapabilityModelManager()"
+                    >
+                      <strong>功能模型</strong>
+                    </button>
+                  </div>
+                  <div v-if="activeModelManagerTab !== 'chat'" class="manager-section-panel model-capability-tree">
+                    <template v-for="tab in capabilityManagerTabs" :key="tab.id">
+                      <button
+                        class="manager-list-item tree-parent-node"
+                        :class="{ active: activeCapabilityKind === tab.id }"
+                        type="button"
+                        @click="openCapabilityModelManager(tab.id)"
+                      >
+                        <strong>{{ tab.label }}</strong>
+                      </button>
+                      <div v-if="activeCapabilityKind === tab.id" class="provider-model-list tree-child-list">
+                        <button
+                          v-for="(model, index) in capabilityModelDrafts[tab.id].models"
+                          :key="`${tab.id}:${index}`"
+                          class="manager-list-item child model-node capability-model-node tree-child-node"
+                          :class="{ active: selectedCapabilityModelIndex === index }"
+                          :title="`${model.provider || 'custom'} / ${model.id || '未填写'}`"
+                          type="button"
+                          @click="selectCapabilityModel(tab.id, index)"
+                        >
+                          <strong>{{ capabilityModelTitle(model) }}</strong>
+                        </button>
+                      </div>
+                    </template>
+                  </div>
                 </aside>
                 <section class="manager-detail">
-                  <template v-if="selectedModelDraft === null">
+                  <template v-if="activeModelManagerTab === 'chat' && selectedModelDraft === null">
                     <div class="manager-title">
                       <span class="manager-heading">
                         <strong>供应商</strong>
@@ -1295,7 +1332,7 @@
                       <div v-else class="manager-empty detail">供应商没有返回模型。</div>
                     </section>
                   </template>
-                  <section v-else class="model-section">
+                  <section v-else-if="activeModelManagerTab === 'chat' && selectedModelDraft" class="model-section">
                     <div class="model-section-head">
                       <span>
                         <strong>模型</strong>
@@ -1378,6 +1415,180 @@
                           </div>
                         </details>
                     </article>
+                  </section>
+                  <section v-else-if="activeCapabilityKind && activeCapabilityGroup" class="capability-model-manager">
+                    <div class="manager-title">
+                      <span class="manager-heading">
+                        <strong>{{ activeCapabilityLabel }}</strong>
+                        <em>{{ activeCapabilityDescription }}</em>
+                      </span>
+                      <span class="manager-title-actions">
+                        <label v-if="isExecutableCapabilityKind(activeCapabilityKind)" class="capability-tool-toggle">
+                          <input
+                            :checked="isCapabilityToolEnabled(activeCapabilityKind)"
+                            type="checkbox"
+                            @change="handleCapabilityToolEnabledChange(activeCapabilityKind, $event)"
+                          />
+                          <span>启用内置工具</span>
+                        </label>
+                        <button class="manager-secondary" type="button" @click="addCapabilityModel(activeCapabilityKind)">添加模型</button>
+                      </span>
+                    </div>
+                    <section v-if="activeCapabilityGroup.models.length === 0" class="manager-empty detail">
+                      当前没有配置 {{ activeCapabilityLabel }} 模型。添加后，相关插件和工具才能在自己的配置里选择它。
+                    </section>
+                    <section v-else-if="selectedCapabilityModel && selectedCapabilityModelIndex !== null" class="capability-model-list">
+                      <article class="capability-model-card">
+                        <div class="model-card-head">
+                          <span>
+                            <strong>{{ capabilityModelTitle(selectedCapabilityModel) }}</strong>
+                            <em>{{ selectedCapabilityModel.provider || 'custom' }} / {{ selectedCapabilityModel.id || '未填写模型 ID' }}</em>
+                          </span>
+                          <button type="button" @click="removeCapabilityModel(activeCapabilityKind, selectedCapabilityModelIndex)">移除</button>
+                        </div>
+                        <div class="model-card-grid capability-model-grid">
+                          <label class="field-line">
+                            供应商
+                            <select :value="selectedCapabilityModel.provider" @change="handleCapabilityProviderChange(activeCapabilityKind, selectedCapabilityModel, $event)">
+                              <option value="">自定义</option>
+                              <option v-for="provider in capabilityProviderOptions" :key="provider.name" :value="provider.name">
+                                {{ provider.displayName || provider.name }}
+                              </option>
+                            </select>
+                          </label>
+                          <div
+                            class="field-line capability-model-id-field"
+                            @focusin="showCapabilityModelPicker(activeCapabilityKind, selectedCapabilityModelIndex)"
+                            @focusout="hideCapabilityModelPickerSoon(activeCapabilityKind, selectedCapabilityModelIndex)"
+                          >
+                            模型 ID
+                            <span class="capability-model-id-row">
+                              <input v-model="selectedCapabilityModel.id" type="text" placeholder="例如 text-embedding-3-large / gpt-image-1" />
+                              <button
+                                type="button"
+                                :disabled="capabilityFetchingKey === capabilityFetchKey(activeCapabilityKind, selectedCapabilityModelIndex)"
+                                @click="void fetchCapabilityModels(activeCapabilityKind, selectedCapabilityModel, selectedCapabilityModelIndex)"
+                              >
+                                {{ capabilityFetchingKey === capabilityFetchKey(activeCapabilityKind, selectedCapabilityModelIndex) ? '拉取中' : '拉取' }}
+                              </button>
+                            </span>
+                            <div
+                              v-if="capabilityFetchedModels(activeCapabilityKind, selectedCapabilityModelIndex).length > 0 && activeCapabilityPickerKey === capabilityFetchKey(activeCapabilityKind, selectedCapabilityModelIndex)"
+                              class="capability-model-picker"
+                              role="radiogroup"
+                            >
+                              <label
+                                v-for="modelId in capabilityFetchedModels(activeCapabilityKind, selectedCapabilityModelIndex)"
+                                :key="modelId"
+                                class="capability-model-choice"
+                                :class="{ active: selectedCapabilityModel.id === modelId }"
+                              >
+                                <input v-model="selectedCapabilityModel.id" type="radio" :value="modelId" @change="activeCapabilityPickerKey = ''" />
+                                <span>{{ modelId }}</span>
+                              </label>
+                            </div>
+                          </div>
+                          <label class="field-line">
+                            显示名称
+                            <input v-model="selectedCapabilityModel.name" type="text" placeholder="可空，默认用模型 ID" />
+                          </label>
+                          <label class="field-line">
+                            协议
+                            <select v-model="selectedCapabilityModel.api">
+                              <option v-for="api in capabilityApiOptions[activeCapabilityKind]" :key="api.id" :value="api.id">{{ api.label }}</option>
+                            </select>
+                          </label>
+                          <label class="field-line wide-field">
+                            API 地址
+                            <input v-model="selectedCapabilityModel.baseUrl" type="text" placeholder="留空时由插件自行处理" />
+                          </label>
+                          <label class="field-line">
+                            API Key
+                            <input v-model="selectedCapabilityModel.apiKey" type="password" placeholder="可用 $ENV" />
+                          </label>
+                          <label v-if="activeCapabilityKind === 'embedding'" class="field-line">
+                            向量维度
+                            <input v-model.number="selectedCapabilityModel.dimensions" type="number" min="1" step="1" placeholder="可空" />
+                          </label>
+                          <label class="field-line">
+                            超时毫秒
+                            <input v-model.number="selectedCapabilityModel.timeoutMs" type="number" min="100" step="100" placeholder="可空" />
+                          </label>
+                        </div>
+                        <div class="model-card-options">
+                          <label><input v-model="selectedCapabilityModel.authHeader" type="checkbox" /> 自动加 Authorization: Bearer</label>
+                          <label>
+                            <input
+                              :checked="activeCapabilityGroup.defaultModel === capabilityModelKey(selectedCapabilityModel)"
+                              name="capability-default-model"
+                              type="radio"
+                              @change="setCapabilityDefaultModel(activeCapabilityKind, capabilityModelKey(selectedCapabilityModel))"
+                            />
+                            默认
+                          </label>
+                        </div>
+                        <details v-if="activeCapabilityKind === 'imageGeneration'" class="capability-advanced-panel">
+                          <summary>高级兼容</summary>
+                          <div class="model-card-grid capability-model-grid">
+                            <label class="field-line">
+                              最多参考图
+                              <input v-model.number="selectedCapabilityModel.maxInputImages" type="number" min="1" step="1" placeholder="空为不限制" />
+                            </label>
+                            <label class="field-line">
+                              参考图总大小
+                              <input v-model.number="selectedCapabilityModel.maxInputBytes" type="number" min="1" step="1" placeholder="字节，空为默认 10MB" />
+                            </label>
+                          </div>
+                          <label class="field-line">
+                            返回格式参数
+                            <select v-model="selectedCapabilityModel.imageResponseMode">
+                              <option v-for="option in imageResponseModeOptions" :key="option.id" :value="option.id">{{ option.label }}</option>
+                            </select>
+                          </label>
+                          <p class="settings-note">默认不额外发送返回格式参数；只有上游明确要求 response_format、extra_body 或 return_base64 时再调整。</p>
+                        </details>
+                        <details v-else-if="activeCapabilityKind === 'videoGeneration'" class="capability-advanced-panel">
+                          <summary>高级兼容</summary>
+                          <div class="model-card-grid capability-model-grid">
+                            <label class="field-line">
+                              最多参考图
+                              <input v-model.number="selectedCapabilityModel.maxInputImages" type="number" min="1" step="1" placeholder="空为不限制" />
+                            </label>
+                            <label class="field-line">
+                              参考图总大小
+                              <input v-model.number="selectedCapabilityModel.maxInputBytes" type="number" min="1" step="1" placeholder="字节，空为默认 10MB" />
+                            </label>
+                          </div>
+                          <label class="field-line">
+                            创建端点
+                            <select v-model="selectedCapabilityModel.videoCreateEndpointMode">
+                              <option v-for="option in videoCreateEndpointModeOptions" :key="option.id" :value="option.id">{{ option.label }}</option>
+                            </select>
+                          </label>
+                          <p class="settings-note">默认自动选择常见视频创建端点；只有上游文档明确要求固定路径时再调整。</p>
+                        </details>
+                        <details v-else-if="activeCapabilityKind === 'textToSpeech'" class="capability-advanced-panel">
+                          <summary>高级兼容</summary>
+                          <label class="field-line">
+                            音频格式参数
+                            <select v-model="selectedCapabilityModel.speechFormatMode">
+                              <option v-for="option in speechFormatModeOptions" :key="option.id" :value="option.id">{{ option.label }}</option>
+                            </select>
+                          </label>
+                          <p class="settings-note">默认仅在工具调用明确指定格式时发送 response_format；普通朗读保持最少参数。</p>
+                        </details>
+                        <details v-else-if="activeCapabilityKind === 'speechToText'" class="capability-advanced-panel">
+                          <summary>高级兼容</summary>
+                          <label class="field-line">
+                            转写返回格式
+                            <select v-model="selectedCapabilityModel.transcriptionFormatMode">
+                              <option v-for="option in transcriptionFormatModeOptions" :key="option.id" :value="option.id">{{ option.label }}</option>
+                            </select>
+                          </label>
+                          <p class="settings-note">默认不额外发送 response_format；OpenAI-compatible 接口通常会返回 JSON 或文本。</p>
+                        </details>
+                      </article>
+                    </section>
                   </section>
                 </section>
               </div>
@@ -1523,7 +1734,7 @@
                             :value="pluginConfigFieldTextValue(field)"
                             @change="updateExtensionConfigField(field, $event)"
                           >
-                            <option value="">默认</option>
+                            <option v-if="!field.enumValues.includes('')" value="">默认</option>
                             <option v-for="item in field.enumValues" :key="item" :value="item">{{ pluginEnumLabel(field, item) }}</option>
                           </select>
                           <div v-else-if="field.type === 'array' && field.itemEnumValues.length > 0" class="plugin-model-checklist plugin-array-checklist">
@@ -2116,7 +2327,13 @@
             <template v-if="activeDialog === 'modelManager'">
               <span v-if="modelSaveStatus" class="dialog-status" :class="{ error: modelSaveStatus.includes('失败') }">{{ modelSaveStatus }}</span>
               <button type="button" @click="closeDialog">关闭</button>
-              <button class="primary dialog-save-button" type="button" @click="void saveModelProvider()">保存并重载</button>
+              <button
+                class="primary dialog-save-button"
+                type="button"
+                @click="activeModelManagerTab === 'chat' ? void saveModelProvider() : void saveCapabilityModels()"
+              >
+                {{ activeModelManagerTab === 'chat' ? '保存并重载' : '保存能力模型' }}
+              </button>
             </template>
             <template v-else-if="activeDialog === 'skillManager'">
               <span v-if="extensionSaveStatus" class="dialog-status" :class="{ error: extensionSaveStatus.includes('失败') }">{{ extensionSaveStatus }}</span>

@@ -59,6 +59,7 @@
     "embedding.model.primary": {
       "label": "Embedding 模型",
       "help": "选择一个已配置的 provider/model。只在更新索引和检索时调用，不影响启动。",
+      "modelKind": "embedding",
       "advanced": true
     },
     "embedding.batchSize": {

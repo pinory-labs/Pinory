@@ -32,6 +32,7 @@ export type AgentSessionLike = AgentSession & {
   readonly sessionManager: SessionManager;
   readonly settingsManager: SettingsManager;
   readonly agent: AgentSession["agent"] & { state?: { systemPrompt?: string; thinkingLevel?: string } };
+  readonly messages: unknown[];
 
   subscribe(listener: (event: AgentSessionEvent) => void): () => void;
   bindExtensions(bindings: Record<string, never>): Promise<void>;

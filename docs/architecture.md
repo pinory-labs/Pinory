@@ -76,6 +76,7 @@ GET    /api/sessions
 GET    /api/sessions/:id/context
 GET    /api/models-config
 POST   /api/models-config/provider
+POST   /api/models-config/capabilities
 GET    /api/resources
 PATCH  /api/extensions
 POST   /api/plugin-api

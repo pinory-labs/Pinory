@@ -3,9 +3,9 @@ import { createHmac, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, extname, isAbsolute, join, normalize, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import type { SessionEntry, Skill } from "@earendil-works/pi-coding-agent";
-import { fetchProviderModelIds, normalizeRuntimeModelInput, readModelsConfig, saveProviderConfig, testProviderModel, type UiModelConfigModel } from "../core/model-config.ts";
+import { fetchProviderModelIds, normalizeRuntimeModelInput, readModelsConfig, saveCapabilityModelsConfig, saveProviderConfig, testProviderModel, type UiCapabilityModelConfig, type UiModelCapabilityGroups, type UiModelCapabilityKind, type UiModelConfigModel, type UiModelsConfig } from "../core/model-config.ts";
 import {
   agentDir,
   appHomeDir,
@@ -599,7 +599,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   }
 
   if (pathname === "/api/models-config" && request.method === "GET") {
-    sendJson(response, 200, readModelsConfig());
+    const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
+    sendJson(response, 200, withProjectCapabilityModelSettings(readModelsConfig(), project?.path));
     return;
   }
 
@@ -621,9 +622,29 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
 
+  if (pathname === "/api/models-config/capabilities" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
+    const config = saveCapabilityModelsConfig({
+      capabilityModels: readCapabilityModelGroups(body, "capabilityModels")
+    });
+    if (project) {
+      writeProjectRuntimeSettings(project.path, {
+        disabledCapabilityTools: readOptionalStringArray(body, "disabledCapabilityTools") ?? []
+      });
+      await destroyAllRpcSessions();
+    }
+    sendJson(response, 200, { config: withProjectCapabilityModelSettings(config, project?.path) });
+    return;
+  }
+
   if (pathname === "/api/models-config/fetch" && request.method === "POST") {
     const body = await readJsonBody(request);
-    const models = await fetchProviderModelIds(readString(body, "baseUrl"), readOptionalString(body, "apiKey") ?? "");
+    const models = await fetchProviderModelIds(
+      readString(body, "baseUrl"),
+      readOptionalString(body, "apiKey") ?? "",
+      readOptionalString(body, "api") ?? "openai-completions"
+    );
     sendJson(response, 200, { models });
     return;
   }
@@ -654,6 +675,32 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const filePath = join(uploadDir, fileName);
     writeFileSync(filePath, Buffer.from(contentBase64, "base64"));
     sendJson(response, 200, { name: fileName, path: filePath, mimeType, contentBase64 });
+    return;
+  }
+
+  if (pathname === "/api/upload-temp" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    const project = findProject(readOptionalString(body, "projectId") ?? "");
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
+    const name = sanitizeUploadName(readString(body, "name"));
+    const contentBase64 = readString(body, "contentBase64");
+    const mimeType = readOptionalString(body, "mimeType") ?? contentType(name);
+    const uploadDir = join(project.path, ".pi", "tmp");
+    mkdirSync(uploadDir, { recursive: true });
+    cleanupTempUploadDir(uploadDir);
+    const fileName = getAvailableUploadName(uploadDir, name);
+    const filePath = join(uploadDir, fileName);
+    writeFileSync(filePath, Buffer.from(contentBase64, "base64"));
+    sendJson(response, 200, {
+      name: fileName,
+      path: filePath,
+      relativePath: relative(project.path, filePath).replace(/\\/g, "/"),
+      mimeType,
+      contentBase64
+    });
     return;
   }
 
@@ -2213,6 +2260,14 @@ function readConfigSummary(projectDir: string): UiConfigSummary {
   };
 }
 
+function withProjectCapabilityModelSettings(config: UiModelsConfig, projectDir: string | undefined): UiModelsConfig {
+  if (!projectDir) return { ...config, projectDisabledCapabilityTools: [] };
+  return {
+    ...config,
+    projectDisabledCapabilityTools: readProjectRuntimeSettings(projectDir).disabledCapabilityTools
+  };
+}
+
 function readPromptFiles(projectDir: string): UiPromptFile[] {
   const candidates: Array<{ label: string; path: string; scope: UiPromptFile["scope"] }> = [
     { label: "内置 AGENTS.md", path: join(resourcePromptsDir, "AGENTS.md"), scope: "builtin" },
@@ -2297,6 +2352,7 @@ function isUnderDirectory(filePath: string, dir: string): boolean {
 
 const textPreviewMaxBytes = 256 * 1024;
 const binaryPreviewMaxBytes = 10 * 1024 * 1024;
+const tempUploadMaxAgeMs = 7 * 24 * 60 * 60 * 1000;
 
 const previewMimeTypes: Record<string, string> = {
   ".avif": "image/avif",
@@ -2317,7 +2373,11 @@ const previewMimeTypes: Record<string, string> = {
   ".opus": "audio/ogg",
   ".wav": "audio/wav",
   ".weba": "audio/webm",
-  ".webm": "audio/webm",
+  ".m4v": "video/mp4",
+  ".mov": "video/quicktime",
+  ".mp4": "video/mp4",
+  ".ogv": "video/ogg",
+  ".webm": "video/webm",
   ".pdf": "application/pdf",
   ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 };
@@ -2400,6 +2460,9 @@ async function readFilePreview(projectDir: string, relativePath: string): Promis
       return { ...base, kind: "binary", message: "Preview unavailable" };
     }
     return { ...base, kind: "image", contentBase64: readFileSync(filePath).toString("base64") };
+  }
+  if (mime.startsWith("video/")) {
+    return { ...base, kind: "video" };
   }
   if (mime.startsWith("audio/")) {
     if (stats.size > binaryPreviewMaxBytes) {
@@ -2674,6 +2737,68 @@ function readModelConfigModels(body: Record<string, unknown>, key: string): UiMo
   });
 }
 
+function readCapabilityModelGroups(body: Record<string, unknown>, key: string): UiModelCapabilityGroups {
+  const value = body[key];
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("Invalid request");
+  }
+  const record = value as Record<string, unknown>;
+  return {
+    embedding: readCapabilityModelGroup(record, "embedding"),
+    imageGeneration: readCapabilityModelGroup(record, "imageGeneration"),
+    videoGeneration: readCapabilityModelGroup(record, "videoGeneration"),
+    textToSpeech: readCapabilityModelGroup(record, "textToSpeech"),
+    speechToText: readCapabilityModelGroup(record, "speechToText")
+  };
+}
+
+function readCapabilityModelGroup(body: Record<string, unknown>, key: UiModelCapabilityKind) {
+  const value = body[key];
+  if (value === undefined) return { defaultModel: "", models: [] };
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("Invalid request");
+  }
+  const record = value as Record<string, unknown>;
+  const models = readCapabilityModels(record, "models");
+  return {
+    defaultModel: readOptionalString(record, "defaultModel") ?? "",
+    models
+  };
+}
+
+function readCapabilityModels(body: Record<string, unknown>, key: string): UiCapabilityModelConfig[] {
+  const value = body[key];
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    throw new Error("Invalid request");
+  }
+  return value.map((item) => {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      throw new Error("Invalid request");
+    }
+    const record = item as Record<string, unknown>;
+    return {
+      id: readString(record, "id"),
+      name: readOptionalString(record, "name") ?? "",
+      provider: readOptionalString(record, "provider") ?? "",
+      api: readOptionalString(record, "api") ?? "",
+      baseUrl: readOptionalString(record, "baseUrl") ?? "",
+      apiKey: readOptionalString(record, "apiKey") ?? "",
+      authHeader: readOptionalBoolean(record, "authHeader") ?? false,
+      imageResponseMode: readOptionalString(record, "imageResponseMode") ?? "auto",
+      videoCreateEndpointMode: readOptionalString(record, "videoCreateEndpointMode") ?? "auto",
+      speechFormatMode: readOptionalString(record, "speechFormatMode") ?? "auto",
+      transcriptionFormatMode: readOptionalString(record, "transcriptionFormatMode") ?? "auto",
+      input: readStringArray(record, "input"),
+      output: readStringArray(record, "output"),
+      dimensions: readNullableNumber(record, "dimensions"),
+      timeoutMs: readNullableNumber(record, "timeoutMs"),
+      maxInputImages: readNullableNumber(record, "maxInputImages"),
+      maxInputBytes: readNullableNumber(record, "maxInputBytes")
+    };
+  });
+}
+
 function readDeveloperRoleMode(body: Record<string, unknown>, key: string): UiModelConfigModel["developerRoleMode"] {
   const value = readOptionalString(body, key) ?? "inherit";
   if (value === "supported" || value === "unsupported") return value;
@@ -2779,6 +2904,25 @@ function getAvailableUploadName(uploadDir: string, name: string): string {
     if (!existsSync(join(uploadDir, candidate))) return candidate;
   }
   return `${stem}-${randomUUID().slice(0, 8)}${extension}`;
+}
+
+function cleanupTempUploadDir(uploadDir: string): void {
+  const cutoff = Date.now() - tempUploadMaxAgeMs;
+  try {
+    for (const entry of readdirSync(uploadDir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const filePath = join(uploadDir, entry.name);
+      try {
+        if (statSync(filePath).mtimeMs < cutoff) {
+          rmSync(filePath, { force: true });
+        }
+      } catch {
+        // Best-effort temp cleanup must not block upload.
+      }
+    }
+  } catch {
+    // The temp directory may not exist yet or may be transiently unavailable.
+  }
 }
 
 function readPiPackageVersion(): string | undefined {

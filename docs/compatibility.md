@@ -27,6 +27,7 @@ skills
 configSchema
 uiHints
 mcp.servers
+contracts -> capabilities.contracts
 ```
 
 普通 Skill 和插件附带 Skill 是两条通道：
@@ -45,11 +46,13 @@ openclaw.plugin.json -> plugin.json
 
 迁移时会复制完整目录。插件附带 Skill 仍由 manifest 的 `skills` 字段声明，普通 Skill 仍只按 PiAgentUI 的 Skill 目录加载。
 
+OpenClaw manifest 的 `contracts` 会迁移为 PiAgentUI `plugin.json.capabilities.contracts`。这只是静态能力声明，例如 `embeddingProviders`、`imageGenerationProviders`、`videoGenerationProviders`、`textToSpeechProviders`、`speechToTextProviders`，便于插件管理和后续工具选择；不会自动运行 OpenClaw provider runtime。
+
 不兼容范围：
 
 ```text
 OpenClaw runtime entrypoint
-OpenClaw provider/contracts 自动注册
+OpenClaw provider runtime 自动注册
 OpenClaw install/onboarding/doctor 机制
 OpenClaw channel MCP
 OpenClaw hook relay

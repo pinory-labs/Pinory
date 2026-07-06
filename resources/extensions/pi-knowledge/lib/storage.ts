@@ -1,4 +1,5 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 export async function readJsonl(filePath: string): Promise<unknown[]> {
@@ -47,9 +48,40 @@ export async function appendJsonl(filePath: string, value: unknown): Promise<voi
 
 async function writeTextAtomic(filePath: string, content: string): Promise<void> {
   await mkdir(dirname(filePath), { recursive: true });
-  const tempPath = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-  await writeFile(tempPath, content, "utf8");
-  await rename(tempPath, filePath);
+  const tempPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${randomUUID()}`;
+  try {
+    await writeFile(tempPath, content, "utf8");
+    await renameWithRetry(tempPath, filePath);
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function renameWithRetry(source: string, target: string): Promise<void> {
+  const delays = [25, 50, 100, 200, 400, 800, 1000];
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rename(source, target);
+      return;
+    } catch (error) {
+      if (attempt >= delays.length || !isTransientRenameError(error)) {
+        throw error;
+      }
+      await delay(delays[attempt]);
+    }
+  }
+}
+
+function isTransientRenameError(error: unknown): boolean {
+  const code = typeof error === "object" && error !== null && "code" in error
+    ? String((error as { code?: unknown }).code)
+    : "";
+  return code === "EPERM" || code === "EACCES" || code === "EBUSY";
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function stripBom(value: string): string {

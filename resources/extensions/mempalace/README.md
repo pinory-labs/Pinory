@@ -8,7 +8,7 @@ MemPalace is a PiAgentUI system plugin.
 Plugin source:
 resources/extensions/mempalace
 
-Plugin-bundled executable dependency:
+Plugin-bundled Python package dependencies:
 resources/extensions/mempalace/vendor
 
 Global plugin data:
@@ -18,7 +18,7 @@ Project-local memory:
 <project>/.pi/data/mempalace
 ```
 
-`resources/extensions/mempalace` is the plugin boundary. If the plugin needs an executable dependency, that dependency belongs under `resources/extensions/mempalace/vendor`, not under a shared application directory and not under `runtime`.
+`resources/extensions/mempalace` is the plugin boundary. MemPalace-specific Python packages belong under `resources/extensions/mempalace/vendor`. The Python interpreter itself is a reusable language runtime and belongs under `runtime/python` for portable starts, or on the system `PATH` when no bundled runtime is used.
 
 ## Runtime Boundary
 
@@ -27,12 +27,12 @@ Keep these layers separate:
 ```text
 runtime/<language>/                         optional reusable language runtime
 resources/extensions/<plugin-id>/           system plugin code and metadata
-resources/extensions/<plugin-id>/vendor/    plugin-owned executable dependency
+resources/extensions/<plugin-id>/vendor/    plugin-owned package dependencies
 userdata/.pi/agent/                         global PiAgentUI data
 <project>/.pi/                              project-local PiAgentUI data
 ```
 
-Python is a language runtime. MemPalace is a plugin dependency. A Windows packaged build may ship MemPalace's executable environment under `resources/extensions/mempalace/vendor`, but PiAgentUI core must not treat that as the global Python runtime.
+Python is a language runtime. MemPalace is a plugin dependency. A Windows packaged build should use `runtime/python` or system Python for the interpreter, while `resources/extensions/mempalace/launcher.py` adds `resources/extensions/mempalace/vendor/Lib/site-packages` to `sys.path` before starting MemPalace.
 
 Do not add MemPalace-specific paths or environment variables to PiAgentUI core. If the MemPalace command must be overridden, use the plugin config field:
 
@@ -46,9 +46,8 @@ The plugin resolves the command in this order:
 
 ```text
 1. plugins.entries.mempalace.config.command
-2. resources/extensions/mempalace/vendor/Scripts/mempalace.exe on Windows
-3. resources/extensions/mempalace/vendor/bin/mempalace on Linux/macOS
-4. mempalace from PATH
+2. python resources/extensions/mempalace/launcher.py cli on Windows
+3. python3 resources/extensions/mempalace/launcher.py cli on Linux/macOS
 ```
 
 There is no plugin-specific system environment variable for MemPalace command override. MemPalace is configured through the normal plugin configuration path only.
@@ -104,6 +103,33 @@ Example project opt-in:
 }
 ```
 
+MemPalace embedding is local to MemPalace. It does not use PiAgentUI capability
+models or OpenAI-compatible `/embeddings`.
+
+```json
+{
+  "plugins": {
+    "entries": {
+      "mempalace": {
+        "config": {
+          "embedding": {
+            "model": "",
+            "device": ""
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+`embedding.model` can be empty, `minilm`, or `embeddinggemma`. Empty means
+follow MemPalace's default or existing native config. `minilm` is lighter and
+English-oriented; `embeddinggemma` is better for multilingual content but
+downloads a larger local ONNX model on first use. Changing the embedding model
+for an existing palace requires rebuilding the index because the vector space
+changes.
+
 LLM-assisted refinement is controlled by plugin config and is disabled by default:
 
 ```json
@@ -129,20 +155,18 @@ When `llm.enabled` is `false`, MemPalace init/rebuild always runs with `--no-llm
 
 When `llm.enabled` is `true`, MemPalace uses the selected PiAgentUI provider/model through OpenAI-compatible chat completions. Missing model selection, missing provider, missing `baseUrl`, missing API key environment variables, or unsupported API types fail fast with a clear error instead of silently falling back to Ollama.
 
-## Windows Vendor Install
+## Windows Dependency Install
 
-For a Windows packaged build, install the MemPalace executable dependency inside the plugin boundary from the PiAgentUI root:
+For a Windows packaged build, install Python as the reusable runtime and keep MemPalace packages with the plugin:
 
 ```bash
-python -m venv resources/extensions/mempalace/vendor
-resources/extensions/mempalace/vendor/Scripts/python.exe -m pip install --upgrade pip
-resources/extensions/mempalace/vendor/Scripts/python.exe -m pip install mempalace
-resources/extensions/mempalace/vendor/Scripts/mempalace.exe --help
+runtime/python/python.exe -m pip install --target resources/extensions/mempalace/vendor/Lib/site-packages mempalace
+runtime/python/python.exe resources/extensions/mempalace/launcher.py cli --help
 ```
 
-This keeps the MemPalace dependency with the MemPalace plugin. It does not make Python a PiAgentUI runtime dependency and does not require system PATH changes.
+This keeps MemPalace dependencies with the MemPalace plugin, while Python remains a shared runtime selected by the launcher or by the host system.
 
-Docker/Linux builds may instead install `mempalace` into the image or host PATH. The plugin still uses the same command-resolution rule.
+Docker/Linux builds may instead install `mempalace` into the image or host Python environment. The plugin still uses the same command-resolution rule.
 
 ## Native Side Effects
 

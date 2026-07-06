@@ -1,10 +1,14 @@
 import { once } from "node:events";
+import { existsSync, statSync } from "node:fs";
+import path from "node:path";
 import { createInterface } from "node:readline";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { resolveSessionPath } from "../session-reader.ts";
 import { startRpcSession } from "../rpc-manager.ts";
+import { assertPathAllowedByDirectoryRestriction } from "../directory-guard.ts";
 import { runWithChannelTurnContext } from "./context.ts";
+import type { ChannelAttachment, ChannelReply } from "./index.ts";
 
 type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
 
@@ -38,8 +42,8 @@ async function handleLine(line: string): Promise<void> {
   let request: ChannelWorkerRequest | undefined;
   try {
     request = parseRequest(line);
-    const text = await runRequest(request);
-    writeResponse({ id: request.id, ok: true, text });
+    const reply = await runRequest(request);
+    writeResponse({ id: request.id, ok: true, text: reply.text, attachments: reply.attachments });
   } catch (error) {
     writeResponse({
       id: request?.id ?? "",
@@ -49,15 +53,17 @@ async function handleLine(line: string): Promise<void> {
   }
 }
 
-async function runRequest(request: ChannelWorkerRequest): Promise<string> {
+async function runRequest(request: ChannelWorkerRequest): Promise<ChannelReply> {
   const sessionFile = await resolveSessionPath(request.sessionId);
   if (request.command === "compact" && !sessionFile) {
-    return "当前没有可总结的会话。";
+    return { text: "当前没有可总结的会话。", attachments: [] };
   }
   const { session } = await startRpcSession(request.sessionId, sessionFile ?? "", request.cwd, undefined, {
     newSessionId: request.sessionId
   });
+  const attachments = new ChannelAttachmentCollector(request.cwd);
   const unsubscribe = session.onEvent((event) => {
+    attachments.addFromEvent(event as Record<string, unknown>);
     writeResponse({ id: request.id, event: { ...event, sessionSource: "channel" } });
   });
 
@@ -67,7 +73,7 @@ async function runRequest(request: ChannelWorkerRequest): Promise<string> {
     }
     if (request.command === "compact") {
       const result = await session.send({ type: "compact" });
-      return formatCompactResult(result);
+      return { text: formatCompactResult(result), attachments: [] };
     }
     const prompt = request.prompt;
     if (!prompt) throw new Error("Invalid channel worker field: prompt");
@@ -75,7 +81,11 @@ async function runRequest(request: ChannelWorkerRequest): Promise<string> {
       { systemPrompt: request.systemPrompt },
       () => session.inner.prompt(prompt, { source: "extension", expandPromptTemplates: false })
     );
-    return (session.inner.getLastAssistantText() ?? "").trim();
+    const text = (session.inner.getLastAssistantText() ?? "").trim();
+    attachments.addFromText(text, {
+      includeRelativePaths: shouldAttachFilesFromText(request.prompt, text)
+    });
+    return { text, attachments: attachments.list() };
   } finally {
     unsubscribe();
     await session.destroy();
@@ -182,11 +192,204 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function writeResponse(
   response:
-    | { id: string; ok: true; text: string }
+    | { id: string; ok: true; text: string; attachments?: ChannelAttachment[] }
     | { id: string; ok: false; error: string }
     | { id: string; event: Record<string, unknown> }
 ): void {
   process.stdout.write(`${JSON.stringify(response)}\n`);
+}
+
+class ChannelAttachmentCollector {
+  private readonly cwd: string;
+  private readonly attachments: ChannelAttachment[] = [];
+  private readonly seen = new Set<string>();
+
+  constructor(cwd: string) {
+    this.cwd = path.resolve(cwd);
+  }
+
+  addFromEvent(event: Record<string, unknown>): void {
+    if (event.type === "tool_execution_end") {
+      this.addFromUnknown(event.result);
+    }
+    if (event.type === "tool_result") {
+      this.addFromUnknown(event.details);
+    }
+    if (event.type === "message_end") {
+      this.addFromUnknown(event.message);
+    }
+  }
+
+  addFromText(text: string, options: { includeRelativePaths?: boolean } = {}): void {
+    for (const rawPath of extractFilePathCandidates(text, options)) {
+      this.add(rawPath);
+    }
+  }
+
+  addFromUnknown(value: unknown, depth = 0): void {
+    if (depth > 5 || value === null || value === undefined) return;
+    if (typeof value === "string") {
+      this.addFromText(value);
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) this.addFromUnknown(item, depth + 1);
+      return;
+    }
+    if (!isRecord(value)) return;
+
+    for (const key of ["filePath", "outputPath", "localPath", "mediaPath", "path"]) {
+      const candidate = value[key];
+      if (typeof candidate === "string") {
+        this.add(candidate, {
+          name: readOptionalString(value, "fileName") || readOptionalString(value, "name"),
+          mimeType: readOptionalString(value, "mimeType") || readOptionalString(value, "contentType")
+        });
+      }
+    }
+    for (const key of ["filePaths", "outputPaths", "localPaths", "mediaPaths", "paths", "attachments", "files", "artifacts"]) {
+      this.addFromUnknown(value[key], depth + 1);
+    }
+    for (const key of ["details", "result", "metadata"]) {
+      this.addFromUnknown(value[key], depth + 1);
+    }
+  }
+
+  list(): ChannelAttachment[] {
+    return this.attachments.slice(0, 8);
+  }
+
+  private add(rawPath: string, metadata: { name?: string; mimeType?: string } = {}): void {
+    const filePath = resolveAllowedFilePath(this.cwd, rawPath);
+    if (!filePath) return;
+    let stat;
+    try {
+      stat = statSync(filePath);
+    } catch {
+      return;
+    }
+    if (!stat.isFile()) return;
+    const key = path.normalize(filePath).toLowerCase();
+    if (this.seen.has(key)) return;
+    this.seen.add(key);
+    this.attachments.push({
+      path: filePath,
+      name: metadata.name || path.basename(filePath),
+      mimeType: metadata.mimeType || mimeTypeFromFileName(filePath)
+    });
+  }
+}
+
+function resolveAllowedFilePath(cwd: string, rawPath: string): string | null {
+  const cleaned = cleanPathCandidate(rawPath);
+  if (!cleaned) return null;
+  let candidate = cleaned;
+  if (candidate.startsWith("file://")) {
+    try {
+      candidate = decodeURIComponent(new URL(candidate).pathname);
+      if (/^\/[A-Za-z]:\//.test(candidate)) candidate = candidate.slice(1);
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const absolute = assertPathAllowedByDirectoryRestriction(cwd, candidate, "channel 附件");
+    return existsSync(absolute) ? absolute : null;
+  } catch {
+    return null;
+  }
+}
+
+function cleanPathCandidate(value: string): string {
+  return value
+    .trim()
+    .replace(/^["'`<([]+/, "")
+    .replace(/[>"'`)\],，。；;:]+$/u, "");
+}
+
+function extractFilePathCandidates(text: string, options: { includeRelativePaths?: boolean } = {}): string[] {
+  const candidates: string[] = [];
+  const pattern = /(?:file:\/\/\/?[^\s"'<>`]+|[A-Za-z]:[\\/][^\s"'<>`]+|(?:Attachments|\.pi[\\/]tmp)[\\/][^\s"'<>`]+)\.[A-Za-z0-9]{1,12}/giu;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    candidates.push(match[0]);
+  }
+  if (options.includeRelativePaths) {
+    candidates.push(...extractRelativeFilePathCandidates(text));
+  }
+  return candidates;
+}
+
+function extractRelativeFilePathCandidates(text: string): string[] {
+  const candidates: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    candidates.push(...extractDelimitedPathCandidates(trimmed));
+    candidates.push(...extractPlainRelativePathCandidates(trimmed));
+  }
+  return candidates;
+}
+
+function extractDelimitedPathCandidates(text: string): string[] {
+  const candidates: string[] = [];
+  const pattern = /[`"']([^`"'\r\n]+\.[A-Za-z0-9]{1,12})[`"']/gu;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    const value = match[1]?.trim();
+    if (value) candidates.push(value);
+  }
+  const linkPattern = /\[[^\]\r\n]*\]\(([^)\r\n]+\.[A-Za-z0-9]{1,12})\)/gu;
+  while ((match = linkPattern.exec(text)) !== null) {
+    const value = match[1]?.trim();
+    if (value) candidates.push(value);
+  }
+  return candidates;
+}
+
+function extractPlainRelativePathCandidates(text: string): string[] {
+  const candidates: string[] = [];
+  const pattern = /(?:^|[\s:：、，,，。；;])((?!https?:\/\/|file:\/\/)(?![A-Za-z]:[\\/])[\p{L}\p{N}_. -]+[\\/][^\r\n`"'<>|*?]+\.[A-Za-z0-9]{1,12})(?=$|[\s,，。；;])/gu;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    const value = match[1]?.trim();
+    if (value) candidates.push(value);
+  }
+  return candidates;
+}
+
+function shouldAttachFilesFromText(prompt: string | undefined, replyText: string): boolean {
+  const text = `${prompt ?? ""}\n${replyText}`;
+  return /附件|发给我|发送给我|传给我|文件发|发文件|作为文件|作为附件|send (?:it|the file|files|as attachment)|attach(?:ment)?/iu.test(text);
+}
+
+function readOptionalString(record: Record<string, unknown>, key: string): string {
+  const value = record[key];
+  return typeof value === "string" && value.trim() ? value.trim() : "";
+}
+
+function mimeTypeFromFileName(filePath: string): string {
+  const extension = path.extname(filePath).toLowerCase();
+  if (extension === ".png") return "image/png";
+  if (extension === ".jpg" || extension === ".jpeg") return "image/jpeg";
+  if (extension === ".gif") return "image/gif";
+  if (extension === ".webp") return "image/webp";
+  if (extension === ".bmp") return "image/bmp";
+  if (extension === ".mp4") return "video/mp4";
+  if (extension === ".webm") return "video/webm";
+  if (extension === ".mov") return "video/quicktime";
+  if (extension === ".mp3") return "audio/mpeg";
+  if (extension === ".wav") return "audio/wav";
+  if (extension === ".ogg") return "audio/ogg";
+  if (extension === ".pdf") return "application/pdf";
+  if (extension === ".txt" || extension === ".md") return "text/plain";
+  if (extension === ".csv") return "text/csv";
+  if (extension === ".json") return "application/json";
+  if (extension === ".doc") return "application/msword";
+  if (extension === ".docx") return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  if (extension === ".xls") return "application/vnd.ms-excel";
+  if (extension === ".xlsx") return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  return "application/octet-stream";
 }
 
 main().catch((error: unknown) => {

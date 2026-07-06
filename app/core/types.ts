@@ -115,6 +115,7 @@ export type UiPluginManifest = {
   configPanel?: UiPluginConfigPanel;
   mcp?: UiPluginMcpManifest;
   channels: Record<string, UiPluginChannel>;
+  capabilities?: UiPluginCapabilities;
   configSchema?: JsonValue;
   uiHints: Record<string, UiPluginConfigUiHint>;
 };
@@ -135,6 +136,10 @@ export type UiPluginServerApi = {
 export type UiPluginChannel = {
   label?: string;
   description?: string;
+};
+
+export type UiPluginCapabilities = {
+  contracts?: Record<string, string[]>;
 };
 
 export type UiPluginConfigPanel = {
@@ -179,6 +184,7 @@ export type UiPluginConfigUiHint = {
   multiline?: boolean;
   enumLabels?: Record<string, string>;
   itemEnumLabels?: Record<string, string>;
+  modelKind?: "chat" | "embedding" | "imageGeneration" | "videoGeneration" | "textToSpeech" | "speechToText";
 };
 
 export type UiPluginConfigState = {
@@ -210,7 +216,7 @@ export type UiToolEntry = {
 };
 
 export type UiFilePreview = {
-  kind: "text" | "image" | "audio" | "pdf" | "docx" | "binary";
+  kind: "text" | "image" | "video" | "audio" | "pdf" | "docx" | "binary";
   path: string;
   name: string;
   size: number;

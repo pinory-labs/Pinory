@@ -14,6 +14,7 @@ import {
   sessionDir
 } from "./paths.ts";
 import { assertCommandAllowedByDirectoryRestriction } from "./directory-guard.ts";
+import { pruneHistoryImageBlocks } from "./history-images.ts";
 import { extensionPluginName, readPluginEnableState } from "./plugin-manifest.ts";
 import "./plugin-host-api.ts";
 import { createPiAgentUiResourceOptions } from "./resource-policy.ts";
@@ -93,6 +94,10 @@ export class AgentSessionWrapper {
     this.onDestroyCallback = callback;
   }
 
+  private prunePromptHistoryImages(): void {
+    pruneHistoryImageBlocks(this.inner.messages);
+  }
+
   isStaleWithSessionFile(filePath: string): boolean {
     if (!this._alive || this.inner.isStreaming || this.inner.isCompacting) return false;
     try {
@@ -111,6 +116,7 @@ export class AgentSessionWrapper {
       case "prompt": {
         this.clampCurrentThinkingLevel();
         await this.ensurePromptTarget(typedCommand.targetId);
+        this.prunePromptHistoryImages();
         const options: Parameters<AgentSessionLike["prompt"]>[1] = {};
         if (typedCommand.images && typedCommand.images.length > 0) {
           options.images = typedCommand.images;
@@ -123,10 +129,12 @@ export class AgentSessionWrapper {
       }
       case "steer":
         this.clampCurrentThinkingLevel();
+        this.prunePromptHistoryImages();
         await this.inner.steer(typedCommand.message, typedCommand.images ?? []);
         return null;
       case "follow_up":
         this.clampCurrentThinkingLevel();
+        this.prunePromptHistoryImages();
         await this.inner.followUp(typedCommand.message, typedCommand.images ?? []);
         return null;
       case "abort":

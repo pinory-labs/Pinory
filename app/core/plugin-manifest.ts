@@ -6,6 +6,7 @@ import type {
   UiMcpServerConfig,
   UiMcpToolConfig,
   UiPluginChannel,
+  UiPluginCapabilities,
   UiPluginConfigPanel,
   UiPluginConfigState,
   UiPluginConfigUiHint,
@@ -63,6 +64,7 @@ export function readPluginManifest(extensionPath: string): UiPluginManifest {
       configPanel: readPluginConfigPanel(raw.configPanel),
       mcp: readMcpManifest(raw.mcp),
       channels: readPluginChannels(raw.channels),
+      capabilities: readPluginCapabilities(raw.capabilities),
       configSchema: toJsonValue(raw.configSchema),
       uiHints: readUiHints(raw.uiHints)
     };
@@ -77,6 +79,7 @@ export function readPluginManifest(extensionPath: string): UiPluginManifest {
     projectServices: {},
     serverApis: {},
     channels: {},
+    capabilities: undefined,
     uiHints: {}
   };
 }
@@ -211,6 +214,17 @@ function readPluginConfigDefaults(schema: JsonValue | undefined): Record<string,
   return readSchemaDefaults(schema);
 }
 
+function readPluginCapabilities(value: unknown): UiPluginCapabilities | undefined {
+  if (!isRecord(value)) return undefined;
+  const rawContracts = isRecord(value.contracts) ? value.contracts : value;
+  const contracts: Record<string, string[]> = {};
+  for (const [key, rawValue] of Object.entries(rawContracts)) {
+    const values = readStringArray(rawValue);
+    if (values.length > 0) contracts[key] = values;
+  }
+  return Object.keys(contracts).length > 0 ? { contracts } : undefined;
+}
+
 function readSchemaDefaults(schema: Record<string, JsonValue>): Record<string, JsonValue> {
   if (Object.prototype.hasOwnProperty.call(schema, "default")) {
     const defaultValue = schema.default;
@@ -260,10 +274,22 @@ function readUiHints(value: unknown): Record<string, UiPluginConfigUiHint> {
       advanced: typeof rawHint.advanced === "boolean" ? rawHint.advanced : undefined,
       multiline: typeof rawHint.multiline === "boolean" ? rawHint.multiline : undefined,
       enumLabels: readStringRecord(rawHint.enumLabels),
-      itemEnumLabels: readStringRecord(rawHint.itemEnumLabels)
+      itemEnumLabels: readStringRecord(rawHint.itemEnumLabels),
+      modelKind: readPluginHintModelKind(rawHint.modelKind)
     };
   }
   return result;
+}
+
+function readPluginHintModelKind(value: unknown): UiPluginConfigUiHint["modelKind"] {
+  return value === "chat"
+    || value === "embedding"
+    || value === "imageGeneration"
+    || value === "videoGeneration"
+    || value === "textToSpeech"
+    || value === "speechToText"
+    ? value
+    : undefined;
 }
 
 function readMcpManifest(value: unknown): { servers: Record<string, UiMcpServerConfig> } | undefined {

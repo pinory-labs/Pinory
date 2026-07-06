@@ -18,12 +18,28 @@ type StoredModelConfig = {
   headers: Record<string, string>;
 };
 
+type StoredCapabilityModelConfig = {
+  id: string;
+  provider: string;
+  baseUrl: string;
+  apiKey: string;
+  api: string;
+  authHeader?: boolean;
+  dimensions?: number;
+};
+
+type ModelsConfigData = {
+  providers: Record<string, StoredProviderConfig>;
+  embeddingModels: StoredCapabilityModelConfig[];
+};
+
 type EmbeddingEndpoint = {
   baseUrl: string;
   modelId: string;
   apiKey: string;
   authHeader: boolean;
   headers: Record<string, string>;
+  dimensions?: number;
 };
 
 export async function embedTextsWithConfiguredModel(config: LoadedKnowledgeConfig, texts: string[]): Promise<number[][]> {
@@ -40,8 +56,13 @@ async function resolveEmbeddingEndpoint(config: LoadedKnowledgeConfig): Promise<
   if (!providerName || !modelId) {
     throw new Error("知识库 embedding 模型未配置");
   }
-  const providers = await readModelsConfig(join(config.agentDir, "models.json"));
-  const provider = providers[providerName];
+  const modelsConfig = await readModelsConfig(join(config.agentDir, "models.json"));
+  const capabilityModel = modelsConfig.embeddingModels.find((item) => capabilityModelKey(item) === config.embeddingModel);
+  if (capabilityModel) {
+    return resolveCapabilityEmbeddingEndpoint(capabilityModel, modelsConfig.providers);
+  }
+
+  const provider = modelsConfig.providers[providerName];
   if (!provider) {
     throw new Error(`知识库 embedding provider 不存在：${providerName}`);
   }
@@ -69,7 +90,35 @@ async function resolveEmbeddingEndpoint(config: LoadedKnowledgeConfig): Promise<
   };
 }
 
+function resolveCapabilityEmbeddingEndpoint(
+  model: StoredCapabilityModelConfig,
+  providers: Record<string, StoredProviderConfig>
+): EmbeddingEndpoint {
+  const provider = model.provider ? providers[model.provider] : undefined;
+  const api = model.api || "openai-embeddings";
+  if (api && api !== "openai-embeddings") {
+    throw new Error(`Knowledge embedding only supports OpenAI-compatible /embeddings: ${capabilityModelKey(model)}`);
+  }
+  const baseUrl = (model.baseUrl || provider?.baseUrl || "").trim().replace(/\/+$/, "");
+  if (!baseUrl) {
+    throw new Error(`Knowledge embedding model is missing baseUrl: ${capabilityModelKey(model)}`);
+  }
+  return {
+    baseUrl,
+    modelId: model.id,
+    apiKey: resolveTemplateValue(model.apiKey || provider?.apiKey || ""),
+    authHeader: model.authHeader ?? provider?.authHeader ?? true,
+    headers: provider?.headers ?? {},
+    dimensions: model.dimensions
+  };
+}
+
 async function requestEmbeddingBatch(endpoint: EmbeddingEndpoint, texts: string[]): Promise<number[][]> {
+  const body: Record<string, unknown> = {
+    model: endpoint.modelId,
+    input: texts
+  };
+  if (endpoint.dimensions && endpoint.dimensions > 0) body.dimensions = endpoint.dimensions;
   const response = await fetch(`${endpoint.baseUrl}/embeddings`, {
     method: "POST",
     headers: {
@@ -77,10 +126,7 @@ async function requestEmbeddingBatch(endpoint: EmbeddingEndpoint, texts: string[
       ...(endpoint.authHeader && endpoint.apiKey ? { Authorization: `Bearer ${endpoint.apiKey}` } : {}),
       ...endpoint.headers
     },
-    body: JSON.stringify({
-      model: endpoint.modelId,
-      input: texts
-    })
+    body: JSON.stringify(body)
   });
   const text = await response.text();
   if (!response.ok) {
@@ -98,9 +144,9 @@ async function requestEmbeddingBatch(endpoint: EmbeddingEndpoint, texts: string[
   return rows.map((row) => normalizeVector(row.vector));
 }
 
-async function readModelsConfig(filePath: string): Promise<Record<string, StoredProviderConfig>> {
+async function readModelsConfig(filePath: string): Promise<ModelsConfigData> {
   const raw = await readFile(filePath, "utf8").catch(() => "");
-  if (!raw) return {};
+  if (!raw) return { providers: {}, embeddingModels: [] };
   const parsed = parseJsonObject(stripJsonComments(raw));
   const providers = isRecord(parsed.providers) ? parsed.providers : {};
   const result: Record<string, StoredProviderConfig> = {};
@@ -117,7 +163,10 @@ async function readModelsConfig(filePath: string): Promise<Record<string, Stored
         : []
     };
   }
-  return result;
+  return {
+    providers: result,
+    embeddingModels: readCapabilityEmbeddingModels(parsed)
+  };
 }
 
 function readStoredModel(value: JsonObject): StoredModelConfig {
@@ -127,6 +176,30 @@ function readStoredModel(value: JsonObject): StoredModelConfig {
     api: readString(value.api),
     headers: readStringRecord(value.headers)
   };
+}
+
+function readCapabilityEmbeddingModels(parsed: JsonObject): StoredCapabilityModelConfig[] {
+  const piagentui = isRecord(parsed.piagentui) ? parsed.piagentui : {};
+  const capabilityModels = isRecord(piagentui.capabilityModels) ? piagentui.capabilityModels : {};
+  const embedding = isRecord(capabilityModels.embedding) ? capabilityModels.embedding : {};
+  const models = Array.isArray(embedding.models) ? embedding.models : [];
+  return models.flatMap((item) => isRecord(item) ? [readCapabilityModel(item)] : []);
+}
+
+function readCapabilityModel(value: JsonObject): StoredCapabilityModelConfig {
+  return {
+    id: readString(value.id),
+    provider: readString(value.provider),
+    baseUrl: readString(value.baseUrl),
+    apiKey: readString(value.apiKey),
+    api: readString(value.api) || "openai-embeddings",
+    authHeader: typeof value.authHeader === "boolean" ? value.authHeader : undefined,
+    dimensions: typeof value.dimensions === "number" && Number.isFinite(value.dimensions) ? Math.floor(value.dimensions) : undefined
+  };
+}
+
+function capabilityModelKey(model: Pick<StoredCapabilityModelConfig, "provider" | "id">): string {
+  return `${model.provider.trim() || "custom"}/${model.id.trim()}`;
 }
 
 function readEmbeddingRow(value: unknown): { index: number; vector: number[] } | null {

@@ -1,6 +1,6 @@
-import { createDecipheriv, randomBytes, randomUUID } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, extname, join } from "node:path";
 
 export type JsonRecord = Record<string, unknown>;
 
@@ -29,6 +29,12 @@ export type WechatFailedMessageResource = {
 export type WechatMessageResourceResult = {
   saved: WechatSavedMessageResource[];
   failed: WechatFailedMessageResource[];
+};
+
+export type WechatOutgoingAttachment = {
+  path: string;
+  name?: string;
+  mimeType?: string;
 };
 
 export type WechatAccount = {
@@ -123,11 +129,30 @@ type QrStatusResponse = {
   redirect_host?: string;
 };
 
+type GetUploadUrlResponse = {
+  upload_param?: string;
+  thumb_upload_param?: string;
+  ret?: number;
+  errmsg?: string;
+};
+
+type UploadedWechatMedia = {
+  downloadEncryptedQueryParam: string;
+  aeskey: string;
+  fileSize: number;
+  fileSizeCiphertext: number;
+};
+
 const defaultBaseUrl = "https://ilinkai.weixin.qq.com";
 const defaultCdnBaseUrl = "https://novac2c.cdn.weixin.qq.com/c2c";
 const channelVersion = "0.1.0";
 const ilinkAppId = "bot";
 const ilinkClientVersion = String((0 << 24) | (1 << 16) | (0 << 8) | 0);
+const wechatUploadMediaType = {
+  image: 1,
+  video: 2,
+  file: 3
+} as const;
 
 export function dataFile(dataDir: string, name: string): string {
   return join(dataDir, name);
@@ -289,6 +314,50 @@ export async function sendTextMessage(params: {
   contextToken?: string;
   runId?: string;
 }): Promise<void> {
+  await sendWechatMessage({ ...params, attachments: [] });
+}
+
+export async function sendWechatMessage(params: {
+  account: WechatAccount;
+  to: string;
+  text: string;
+  attachments?: WechatOutgoingAttachment[];
+  groupId?: string;
+  contextToken?: string;
+  runId?: string;
+}): Promise<void> {
+  const text = params.text.trim();
+  if (text) {
+    await sendWechatMessageItem({
+      account: params.account,
+      to: params.to,
+      groupId: params.groupId,
+      contextToken: params.contextToken,
+      runId: params.runId,
+      item: { type: 1, text_item: { text } }
+    });
+  }
+  for (const attachment of params.attachments ?? []) {
+    const item = await createWechatAttachmentItem(params.account, params.to, attachment);
+    await sendWechatMessageItem({
+      account: params.account,
+      to: params.to,
+      groupId: params.groupId,
+      contextToken: params.contextToken,
+      runId: params.runId,
+      item
+    });
+  }
+}
+
+async function sendWechatMessageItem(params: {
+  account: WechatAccount;
+  to: string;
+  item: WechatMessageItem;
+  groupId?: string;
+  contextToken?: string;
+  runId?: string;
+}): Promise<void> {
   await apiPost({
     baseUrl: params.account.baseUrl,
     endpoint: "ilink/bot/sendmessage",
@@ -301,7 +370,7 @@ export async function sendTextMessage(params: {
         client_id: `piagentui-wechat-${randomUUID()}`,
         message_type: 2,
         message_state: 2,
-        item_list: params.text ? [{ type: 1, text_item: { text: params.text } }] : undefined,
+        item_list: [params.item],
         context_token: params.contextToken,
         run_id: params.runId
       },
@@ -310,6 +379,169 @@ export async function sendTextMessage(params: {
     label: "sendmessage",
     timeoutMs: 15_000
   });
+}
+
+async function createWechatAttachmentItem(
+  account: WechatAccount,
+  toUserId: string,
+  attachment: WechatOutgoingAttachment
+): Promise<WechatMessageItem> {
+  const filePath = attachment.path;
+  const fileName = normalizeDownloadFileName(attachment.name || basename(filePath));
+  const mimeType = attachment.mimeType || mimeTypeFromFileName(fileName);
+  if (mimeType.startsWith("image/")) {
+    const uploaded = await uploadWechatMedia(account, toUserId, filePath, wechatUploadMediaType.image);
+    return {
+      type: 2,
+      image_item: {
+        media: uploadedMediaReference(uploaded),
+        mid_size: uploaded.fileSizeCiphertext
+      }
+    };
+  }
+  if (mimeType.startsWith("video/")) {
+    const uploaded = await uploadWechatMedia(account, toUserId, filePath, wechatUploadMediaType.video);
+    return {
+      type: 5,
+      video_item: {
+        media: uploadedMediaReference(uploaded),
+        video_size: uploaded.fileSizeCiphertext
+      }
+    };
+  }
+  const uploaded = await uploadWechatMedia(account, toUserId, filePath, wechatUploadMediaType.file);
+  return {
+    type: 4,
+    file_item: {
+      media: uploadedMediaReference(uploaded),
+      file_name: fileName,
+      len: String(uploaded.fileSize)
+    }
+  };
+}
+
+function uploadedMediaReference(uploaded: UploadedWechatMedia): WechatCdnMedia {
+  return {
+    encrypt_query_param: uploaded.downloadEncryptedQueryParam,
+    aes_key: Buffer.from(uploaded.aeskey).toString("base64"),
+    encrypt_type: 1
+  };
+}
+
+async function uploadWechatMedia(
+  account: WechatAccount,
+  toUserId: string,
+  filePath: string,
+  mediaType: number
+): Promise<UploadedWechatMedia> {
+  const plaintext = readFileSync(filePath);
+  const rawsize = plaintext.byteLength;
+  const rawfilemd5 = createHash("md5").update(plaintext).digest("hex");
+  const filekey = randomBytes(16).toString("hex");
+  const aeskey = randomBytes(16);
+  const uploadUrlResp = await apiPost<GetUploadUrlResponse>({
+    baseUrl: account.baseUrl,
+    endpoint: "ilink/bot/getuploadurl",
+    token: account.token,
+    body: {
+      filekey,
+      media_type: mediaType,
+      to_user_id: toUserId,
+      rawsize,
+      rawfilemd5,
+      filesize: aesEcbPaddedSize(rawsize),
+      no_need_thumb: true,
+      aeskey: aeskey.toString("hex"),
+      base_info: baseInfo()
+    },
+    label: "getuploadurl",
+    timeoutMs: 15_000
+  });
+  if (!uploadUrlResp.upload_param) {
+    throw new Error(`wechat upload url missing: ${uploadUrlResp.errmsg ?? JSON.stringify(uploadUrlResp)}`);
+  }
+  const downloadParam = await uploadBufferToWechatCdn({
+    buffer: plaintext,
+    uploadParam: uploadUrlResp.upload_param,
+    filekey,
+    aeskey
+  });
+  return {
+    downloadEncryptedQueryParam: downloadParam,
+    aeskey: aeskey.toString("hex"),
+    fileSize: rawsize,
+    fileSizeCiphertext: aesEcbPaddedSize(rawsize)
+  };
+}
+
+async function uploadBufferToWechatCdn(params: {
+  buffer: Buffer;
+  uploadParam: string;
+  filekey: string;
+  aeskey: Buffer;
+}): Promise<string> {
+  const ciphertext = encryptAesEcb(params.buffer, params.aeskey);
+  const uploadUrl = buildCdnUploadUrl(params.uploadParam, params.filekey, defaultCdnBaseUrl);
+  let lastError: Error | null = null;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      const response = await fetchWithTimeout(new URL(uploadUrl), {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: new Uint8Array(ciphertext),
+        timeoutMs: 60_000
+      });
+      if (response.status >= 400 && response.status < 500) {
+        const message = response.headers.get("x-error-message") ?? await response.text().catch(() => "");
+        throw new Error(`wechat CDN upload client error ${response.status}: ${message}`);
+      }
+      if (response.status !== 200) {
+        const message = response.headers.get("x-error-message") ?? `status ${response.status}`;
+        throw new Error(`wechat CDN upload failed: ${message}`);
+      }
+      const downloadParam = response.headers.get("x-encrypted-param") ?? "";
+      if (!downloadParam) throw new Error("wechat CDN upload response missing x-encrypted-param");
+      return downloadParam;
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error(String(error));
+      if (lastError.message.includes("client error")) break;
+    }
+  }
+  throw lastError ?? new Error("wechat CDN upload failed");
+}
+
+function buildCdnUploadUrl(uploadParam: string, filekey: string, cdnBaseUrl: string): string {
+  return `${cdnBaseUrl}/upload?encrypted_query_param=${encodeURIComponent(uploadParam)}&filekey=${encodeURIComponent(filekey)}`;
+}
+
+function encryptAesEcb(plaintext: Buffer, key: Buffer): Buffer {
+  const cipher = createCipheriv("aes-128-ecb", key, null);
+  return Buffer.concat([cipher.update(plaintext), cipher.final()]);
+}
+
+function aesEcbPaddedSize(size: number): number {
+  return size + (16 - (size % 16));
+}
+
+function mimeTypeFromFileName(filePath: string): string {
+  const extension = extname(filePath).toLowerCase();
+  if (extension === ".png") return "image/png";
+  if (extension === ".jpg" || extension === ".jpeg") return "image/jpeg";
+  if (extension === ".gif") return "image/gif";
+  if (extension === ".webp") return "image/webp";
+  if (extension === ".bmp") return "image/bmp";
+  if (extension === ".mp4") return "video/mp4";
+  if (extension === ".webm") return "video/webm";
+  if (extension === ".mov") return "video/quicktime";
+  if (extension === ".pdf") return "application/pdf";
+  if (extension === ".txt" || extension === ".md") return "text/plain";
+  if (extension === ".csv") return "text/csv";
+  if (extension === ".json") return "application/json";
+  if (extension === ".doc") return "application/msword";
+  if (extension === ".docx") return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  if (extension === ".xls") return "application/vnd.ms-excel";
+  if (extension === ".xlsx") return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  return "application/octet-stream";
 }
 
 export async function saveWechatMessageResources(params: {

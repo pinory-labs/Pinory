@@ -154,10 +154,13 @@ resources\extensions\pi-channels
 
 PiAgentUI 当前保留 `app\core\channel` 作为内部共享桥，负责 channel 会话 ID、任务通知目标快照、回复 worker 和项目会话运行路径。它不是微信或飞书平台逻辑，也不是给某个插件写的特殊平台实现。现在把这层强行搬进插件会增加额外桥接层，并影响任务提醒和 channel 会话复用，收益不高。
 
+channel 附件只在 core 暴露通用契约：`ChannelAttachment = { path, name?, mimeType? }`。core 可以从本轮工具结果和最终回复中提取当前会话目录策略允许访问的真实文件路径，也可以让任务通知显式传入附件；但上传、加密、媒体 key、消息类型和平台限制必须由 channel 插件处理。新增平台时扩展插件，不改 core 平台分支。
+
 因此当前边界是：
 
 ```text
 平台逻辑在 pi-channels 插件内。
+附件平台发送在 pi-channels 插件内。
 项目会话回复桥和任务通知快照在 PiAgentUI 内部共享。
 外部消息最终走对应项目 cwd 的同一套会话运行路径。
 ```
@@ -295,6 +298,15 @@ Common fields:
       "description": "Optional description"
     }
   },
+  "capabilities": {
+    "contracts": {
+      "embeddingProviders": ["provider-id"],
+      "imageGenerationProviders": ["provider-id"],
+      "videoGenerationProviders": ["provider-id"],
+      "textToSpeechProviders": ["provider-id"],
+      "speechToTextProviders": ["provider-id"]
+    }
+  },
   "configSchema": {},
   "uiHints": {}
 }
@@ -303,6 +315,25 @@ Common fields:
 `channels` is a declaration that the plugin provides channel targets such as WeChat, Feishu, or future webhook platforms. The main Web UI must read channel labels from this manifest field or `uiHints`; it must not hardcode concrete channel names outside approved task UI behavior. Declaring a channel does not start a listener. Loading and listening still follow the plugin enable state and lifecycle rules.
 
 Task reminders and other cross-plugin notifications must resolve channel providers from enabled plugin manifests. They must not hardcode a concrete channel plugin ID such as the built-in channel plugin.
+
+`capabilities.contracts` is a static declaration of plugin-provided capability providers. It mirrors the useful part of OpenClaw manifest contracts, for example `embeddingProviders`, `imageGenerationProviders`, `videoGenerationProviders`, `textToSpeechProviders`, and `speechToTextProviders`. Declaring a capability does not start runtime code by itself. Actual loading still follows the same plugin enabled state and lifecycle rules.
+
+`uiHints` may mark model fields with a purpose so the generic plugin config UI can show the right model list:
+
+```json
+{
+  "uiHints": {
+    "embedding.model.primary": {
+      "label": "Embedding model",
+      "modelKind": "embedding"
+    }
+  }
+}
+```
+
+Allowed `modelKind` values are `chat`, `embedding`, `imageGeneration`, `videoGeneration`, `textToSpeech`, and `speechToText`. Missing `modelKind` means `chat`.
+
+PiAgentUI currently ships built-in execution tools for `imageGeneration`, `videoGeneration`, `textToSpeech`, and `speechToText`. They are disabled by default and are only mounted for a session when the current project enables that tool category and at least one model is configured in the matching capability group. Model definitions stay global in `models.json`; project-level switches only control built-in tool categories and are stored as `piagentui.disabledCapabilityTools` in the project `.pi/settings.json`. Plugin configuration dropdowns still show all configured capability models, even when a project disables a built-in tool category, because model definitions are static configuration.
 
 PiAgentUI uses one runtime rule for all plugins: resolve the final enabled state for each registered project, then run the plugin by its declared lifecycle. The current Web project is not special for background services.
 

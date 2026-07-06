@@ -1,8 +1,9 @@
-import { computed, defineComponent, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import MarkdownIt from "markdown-it";
 import { thinkingLevels } from "./app/constants";
+import { capabilityApiOptions, capabilityKindDescriptions, capabilityKindLabels, capabilityManagerTabs, defaultCapabilityInput, defaultCapabilityOutput, imageResponseModeOptions, speechFormatModeOptions, transcriptionFormatModeOptions, videoCreateEndpointModeOptions } from "./app/model-capabilities";
 import { isAbortMessage } from "../shared/abort-message";
-import type { AgentHealth, AgentState, Attachment, BootstrapData, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ConfigSummary, DialogKey, DirectoryRestrictionMode, FilePreview, ForkMessage, LoopControlAction, LoopEvent, McpServerConfig, MessagePage, Model, ModelConfigModel, ModelConfigProvider, ModelsConfigResponse, Project, ProjectFile, PromptFile, ResourceImportKind, ResourceImportPreview, ResourceImportScope, ResourceItem, Session, SessionStats, SessionTreeEntry, SessionTreeNode, SkillItem, TaskDelivery, TaskDraft, TaskItem, TaskRun, TaskScheduleKind, TasksConfig, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./app/types";
+import type { AgentHealth, AgentState, Attachment, BootstrapData, CapabilityModelConfig, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ConfigSummary, DialogKey, DirectoryRestrictionMode, FilePreview, ForkMessage, LoopControlAction, LoopEvent, McpServerConfig, MessagePage, Model, ModelCapabilityGroups, ModelCapabilityKind, ModelConfigModel, ModelConfigProvider, ModelsConfigResponse, Project, ProjectFile, PromptFile, ResourceImportKind, ResourceImportPreview, ResourceImportScope, ResourceItem, Session, SessionStats, SessionTreeEntry, SessionTreeNode, SkillItem, TaskDelivery, TaskDraft, TaskItem, TaskRun, TaskScheduleKind, TasksConfig, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./app/types";
 
 type BranchTreeRow = {
   id: string;
@@ -25,6 +26,7 @@ type AuthStatus = {
   localBypass: boolean;
 };
 type SendThinkingLevelId = "auto" | ThinkingLevelId;
+type ModelManagerTab = "chat" | ModelCapabilityKind;
 type SendThinkingLevelOption = {
   id: SendThinkingLevelId;
   label: string;
@@ -85,6 +87,7 @@ type PluginSchemaField = {
   enumLabels: Record<string, string>;
   itemEnumValues: string[];
   itemEnumLabels: Record<string, string>;
+  modelKind?: ModelManagerTab;
   value: unknown;
   defaultValue: unknown;
 };
@@ -97,6 +100,7 @@ type PluginConfigHint = {
   multiline?: boolean;
   enumLabels?: Record<string, string>;
   itemEnumLabels?: Record<string, string>;
+  modelKind?: ModelManagerTab;
 };
 type PluginConfigGroup = {
   id: string;
@@ -111,6 +115,38 @@ type ModelPatternOption = {
   label: string;
   provider: string;
   providerLabel: string;
+  kind?: ModelManagerTab;
+};
+type PreparedPromptImage = {
+  type: "image";
+  data: string;
+  mimeType: string;
+};
+type PreparedPromptMessage = {
+  message: string;
+  images: PreparedPromptImage[];
+  optimizedCount: number;
+  skippedCount: number;
+};
+type PromptImageReferenceMatch = {
+  path: string;
+  start: number;
+  end: number;
+  escapeXml: boolean;
+};
+type PreparedPromptImageReference = {
+  path: string;
+  replacement: string;
+  image: PreparedPromptImage | null;
+  optimized: boolean;
+  skipped: boolean;
+};
+const preparedPromptImageMaxBytes = 10 * 1024 * 1024;
+type ChatProviderTreeItem = {
+  key: string;
+  label: string;
+  provider: ModelConfigProvider | null;
+  models: ModelConfigModel[];
 };
 type PlanForm = {
   tickIntervalMs: number;
@@ -316,12 +352,18 @@ export default defineComponent({
     const providerDisableDeveloperRole = ref(false);
     const modelDrafts = ref<ModelConfigModel[]>([createModelDraft()]);
     const selectedModelIndex = ref<number | null>(0);
+    const activeModelManagerTab = ref<ModelManagerTab>("chat");
+    const capabilityModelDrafts = ref<ModelCapabilityGroups>(createEmptyCapabilityGroups());
+    const selectedCapabilityModelIndex = ref<number | null>(null);
+    const disabledCapabilityTools = ref<ModelCapabilityKind[]>([]);
     const selectedProviderName = ref("");
-    const collapsedProviders = ref<Record<string, boolean>>({});
     const fetchedProviderModelIds = ref<string[]>([]);
     const selectedFetchedModelIds = ref<Record<string, boolean>>({});
     const hasFetchedProviderModels = ref(false);
     const isFetchingProviderModels = ref(false);
+    const capabilityFetchedModelIds = ref<Record<string, string[]>>({});
+    const capabilityFetchingKey = ref("");
+    const activeCapabilityPickerKey = ref("");
     const testingModelKey = ref("");
     const modelTestResult = ref<{ ok: boolean; message: string; latencyMs?: number; status?: number } | null>(null);
     const modelSaveStatus = ref("");
@@ -396,6 +438,7 @@ export default defineComponent({
     const apiKeyInput = ref<HTMLInputElement | null>(null);
     const fileInput = ref<HTMLInputElement | null>(null);
     const customProjectInput = ref<HTMLInputElement | null>(null);
+    const projectPicker = ref<HTMLElement | null>(null);
     const topPanelTriggerGroup = ref<HTMLElement | null>(null);
     const topPanelPopover = ref<HTMLElement | null>(null);
     const newProjectName = ref("");
@@ -562,13 +605,24 @@ export default defineComponent({
     const activeModel = computed(() => models.value.find((model) => model.id === activeModelId.value) ?? models.value[0] ?? fallbackModel);
     const sendModel = computed(() => models.value.find((model) => model.id === sendModelId.value) ?? models.value[0] ?? fallbackModel);
     const pluginModelOptions = computed(() => createModelPatternOptions(models.value));
+    const pluginCapabilityModelOptions = computed(() => createCapabilityModelPatternOptions(capabilityModelDrafts.value));
+    const activeCapabilityKind = computed<ModelCapabilityKind | null>(() => activeModelManagerTab.value === "chat" ? null : activeModelManagerTab.value);
+    const activeCapabilityGroup = computed(() => activeCapabilityKind.value ? capabilityModelDrafts.value[activeCapabilityKind.value] : null);
+    const activeCapabilityLabel = computed(() => activeCapabilityKind.value ? capabilityKindLabels[activeCapabilityKind.value] : "");
+    const activeCapabilityDescription = computed(() => activeCapabilityKind.value ? capabilityKindDescriptions[activeCapabilityKind.value] : "");
+    const selectedCapabilityModel = computed(() => {
+      const group = activeCapabilityGroup.value;
+      const index = selectedCapabilityModelIndex.value;
+      return group && index !== null ? group.models[index] ?? null : null;
+    });
+    const capabilityProviderOptions = computed(() => modelsConfig.value?.providers ?? []);
     const visibleMessages = computed(() => {
       const pairedToolCallIds = collectToolCallIds(messages.value);
       const displayMessages = messages.value.filter((message) => shouldShowMessage(message, pairedToolCallIds));
-      return [
-        ...displayMessages,
-        ...pendingMessages.value.filter((pending) => !hasMatchingRealMessage(pending))
-      ];
+      return mergeDisplayAndPendingMessages(
+        displayMessages,
+        pendingMessages.value.filter((pending) => !hasMatchingRealMessage(pending))
+      );
     });
     const currentSessionStats = computed<SessionStats>(() => {
       const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
@@ -658,6 +712,39 @@ export default defineComponent({
       selectedModelIndex.value === null ? null : modelDrafts.value[selectedModelIndex.value] ?? null
     );
     const selectedProviderDisplayName = computed(() => providerDisplayNameDraft.value || providerNameDraft.value || "新供应商");
+    const activeChatProviderKey = computed(() => selectedProviderName.value || "__draft__");
+    const chatProviderTreeItems = computed<ChatProviderTreeItem[]>(() => {
+      const providers = modelsConfig.value?.providers ?? [];
+      const items: ChatProviderTreeItem[] = [];
+      let hasActiveProvider = false;
+      for (const provider of providers) {
+        if (provider.name === selectedProviderName.value) {
+          hasActiveProvider = true;
+          items.push({
+            key: provider.name,
+            label: selectedProviderDisplayName.value,
+            provider: null,
+            models: modelDrafts.value
+          });
+          continue;
+        }
+        items.push({
+          key: provider.name,
+          label: provider.displayName || provider.name,
+          provider,
+          models: provider.models
+        });
+      }
+      if (!hasActiveProvider) {
+        items.push({
+          key: "__draft__",
+          label: selectedProviderDisplayName.value,
+          provider: null,
+          models: modelDrafts.value
+        });
+      }
+      return items;
+    });
     const selectedFetchedModelCount = computed(() =>
       fetchedProviderModelIds.value.filter((modelId) => selectedFetchedModelIds.value[modelId]).length
     );
@@ -1186,6 +1273,297 @@ export default defineComponent({
         input: model.input && model.input.length > 0 ? [...model.input] : ["text"],
         contextWindow: model.contextWindow ?? null,
         maxTokens: model.maxTokens ?? null
+      };
+    }
+
+    function createEmptyCapabilityGroups(): ModelCapabilityGroups {
+      return {
+        embedding: createCapabilityGroup(),
+        imageGeneration: createCapabilityGroup(),
+        videoGeneration: createCapabilityGroup(),
+        textToSpeech: createCapabilityGroup(),
+        speechToText: createCapabilityGroup()
+      };
+    }
+
+    function createCapabilityGroup() {
+      return {
+        defaultModel: "",
+        models: []
+      };
+    }
+
+    function createCapabilityModelDraft(kind: ModelCapabilityKind, model: Partial<CapabilityModelConfig> = {}): CapabilityModelConfig {
+      return {
+        id: model.id ?? "",
+        name: model.name ?? "",
+        provider: model.provider ?? "",
+        api: model.api ?? capabilityApiOptions[kind][0]?.id ?? "",
+        baseUrl: model.baseUrl ?? "",
+        apiKey: model.apiKey ?? "",
+        authHeader: model.authHeader ?? false,
+        imageResponseMode: model.imageResponseMode ?? "auto",
+        videoCreateEndpointMode: model.videoCreateEndpointMode ?? "auto",
+        speechFormatMode: model.speechFormatMode ?? "auto",
+        transcriptionFormatMode: model.transcriptionFormatMode ?? "auto",
+        input: model.input && model.input.length > 0 ? [...model.input] : defaultCapabilityInput(kind),
+        output: model.output && model.output.length > 0 ? [...model.output] : defaultCapabilityOutput(kind),
+        dimensions: model.dimensions ?? null,
+        timeoutMs: model.timeoutMs ?? null,
+        maxInputImages: model.maxInputImages ?? null,
+        maxInputBytes: model.maxInputBytes ?? null
+      };
+    }
+
+    function syncCapabilityModelDrafts(config: ModelsConfigResponse) {
+      disabledCapabilityTools.value = normalizeDisabledCapabilityTools(config.projectDisabledCapabilityTools ?? []);
+      capabilityModelDrafts.value = {
+        embedding: createCapabilityGroupDraft("embedding", config.capabilityModels?.embedding),
+        imageGeneration: createCapabilityGroupDraft("imageGeneration", config.capabilityModels?.imageGeneration),
+        videoGeneration: createCapabilityGroupDraft("videoGeneration", config.capabilityModels?.videoGeneration),
+        textToSpeech: createCapabilityGroupDraft("textToSpeech", config.capabilityModels?.textToSpeech),
+        speechToText: createCapabilityGroupDraft("speechToText", config.capabilityModels?.speechToText)
+      };
+      syncSelectedCapabilityModelIndex();
+    }
+
+    function createCapabilityGroupDraft(kind: ModelCapabilityKind, group: ModelsConfigResponse["capabilityModels"][ModelCapabilityKind] | undefined) {
+      const models = (group?.models ?? []).map((model) => createCapabilityModelDraft(kind, model));
+      const modelKeys = new Set(models.map((model) => capabilityModelKey(model)));
+      return {
+        defaultModel: group?.defaultModel && modelKeys.has(group.defaultModel) ? group.defaultModel : models[0] ? capabilityModelKey(models[0]) : "",
+        models
+      };
+    }
+
+    function capabilityModelKey(model: Pick<CapabilityModelConfig, "provider" | "id">): string {
+      return `${model.provider.trim() || "custom"}/${model.id.trim()}`.replace(/^\/+/, "");
+    }
+
+    function capabilityModelTitle(model: CapabilityModelConfig): string {
+      return model.name || model.id || "新模型";
+    }
+
+    function isExecutableCapabilityKind(kind: ModelCapabilityKind | null): kind is Exclude<ModelCapabilityKind, "embedding"> {
+      return kind === "imageGeneration" || kind === "videoGeneration" || kind === "textToSpeech" || kind === "speechToText";
+    }
+
+    function normalizeDisabledCapabilityTools(values: string[]): ModelCapabilityKind[] {
+      const allowed = new Set<ModelCapabilityKind>(["imageGeneration", "videoGeneration", "textToSpeech", "speechToText"]);
+      const result: ModelCapabilityKind[] = [];
+      const seen = new Set<string>();
+      for (const value of values) {
+        if (!allowed.has(value as ModelCapabilityKind) || seen.has(value)) continue;
+        seen.add(value);
+        result.push(value as ModelCapabilityKind);
+      }
+      return result;
+    }
+
+    function isCapabilityToolEnabled(kind: ModelCapabilityKind | null): boolean {
+      return !isExecutableCapabilityKind(kind) || !disabledCapabilityTools.value.includes(kind);
+    }
+
+    function setCapabilityToolEnabled(kind: ModelCapabilityKind, enabled: boolean) {
+      if (!isExecutableCapabilityKind(kind)) return;
+      disabledCapabilityTools.value = enabled
+        ? disabledCapabilityTools.value.filter((item) => item !== kind)
+        : [...disabledCapabilityTools.value.filter((item) => item !== kind), kind];
+    }
+
+    function handleCapabilityToolEnabledChange(kind: ModelCapabilityKind, event: Event) {
+      const input = event.target;
+      setCapabilityToolEnabled(kind, input instanceof HTMLInputElement ? input.checked : true);
+    }
+
+    function openChatModelManager() {
+      activeModelManagerTab.value = "chat";
+      selectedCapabilityModelIndex.value = null;
+    }
+
+    function selectChatProviderTreeItem(item: ChatProviderTreeItem) {
+      openChatModelManager();
+      if (item.provider) {
+        selectProviderConfig(item.provider);
+      } else {
+        selectProviderSettings();
+      }
+    }
+
+    function openCapabilityModelManager(kind: ModelCapabilityKind = activeCapabilityKind.value ?? "imageGeneration") {
+      activeModelManagerTab.value = kind;
+      syncSelectedCapabilityModelIndex();
+    }
+
+    function selectCapabilityModel(kind: ModelCapabilityKind, index: number) {
+      activeModelManagerTab.value = kind;
+      selectedCapabilityModelIndex.value = index;
+    }
+
+    function syncSelectedCapabilityModelIndex() {
+      const kind = activeCapabilityKind.value;
+      if (!kind) {
+        selectedCapabilityModelIndex.value = null;
+        return;
+      }
+      const models = capabilityModelDrafts.value[kind]?.models ?? [];
+      if (models.length === 0) {
+        selectedCapabilityModelIndex.value = null;
+        return;
+      }
+      const index = selectedCapabilityModelIndex.value;
+      selectedCapabilityModelIndex.value = index === null || index < 0 || index >= models.length ? 0 : index;
+    }
+
+    function addCapabilityModel(kind: ModelCapabilityKind) {
+      const group = capabilityModelDrafts.value[kind];
+      const provider = capabilityProviderOptions.value[0];
+      const model = createCapabilityModelDraft(kind, provider ? {
+        provider: provider.name,
+        baseUrl: provider.baseUrl,
+        apiKey: provider.apiKey,
+        authHeader: provider.authHeader
+      } : {});
+      const models = [...group.models, model];
+      capabilityModelDrafts.value = {
+        ...capabilityModelDrafts.value,
+        [kind]: {
+          ...group,
+          defaultModel: group.defaultModel || (model.id ? capabilityModelKey(model) : ""),
+          models
+        }
+      };
+      selectCapabilityModel(kind, models.length - 1);
+    }
+
+    function removeCapabilityModel(kind: ModelCapabilityKind, index: number) {
+      const group = capabilityModelDrafts.value[kind];
+      const models = group.models.filter((_, itemIndex) => itemIndex !== index);
+      const modelKeys = new Set(models.map((model) => capabilityModelKey(model)));
+      const prefix = `${kind}:`;
+      capabilityFetchedModelIds.value = Object.fromEntries(
+        Object.entries(capabilityFetchedModelIds.value).filter(([key]) => !key.startsWith(prefix))
+      );
+      capabilityModelDrafts.value = {
+        ...capabilityModelDrafts.value,
+        [kind]: {
+          ...group,
+          defaultModel: group.defaultModel && modelKeys.has(group.defaultModel) ? group.defaultModel : models[0] ? capabilityModelKey(models[0]) : "",
+          models
+        }
+      };
+      if (activeCapabilityKind.value === kind) {
+        selectedCapabilityModelIndex.value = models.length === 0 ? null : Math.min(index, models.length - 1);
+      }
+    }
+
+    function setCapabilityDefaultModel(kind: ModelCapabilityKind, value: string) {
+      const group = capabilityModelDrafts.value[kind];
+      capabilityModelDrafts.value = {
+        ...capabilityModelDrafts.value,
+        [kind]: {
+          ...group,
+          defaultModel: value
+        }
+      };
+    }
+
+    function applyCapabilityProvider(kind: ModelCapabilityKind, model: CapabilityModelConfig, providerName: string) {
+      const provider = capabilityProviderOptions.value.find((item) => item.name === providerName);
+      model.provider = providerName;
+      if (!provider) return;
+      model.baseUrl = provider.baseUrl;
+      model.apiKey = provider.apiKey;
+      model.authHeader = provider.authHeader;
+      refreshCapabilityDefaultModel(kind);
+    }
+
+    function handleCapabilityProviderChange(kind: ModelCapabilityKind, model: CapabilityModelConfig, event: Event) {
+      const target = event.target;
+      applyCapabilityProvider(kind, model, target instanceof HTMLSelectElement ? target.value : "");
+    }
+
+    function capabilityFetchKey(kind: ModelCapabilityKind, index: number): string {
+      return `${kind}:${index}`;
+    }
+
+    function capabilityFetchedModels(kind: ModelCapabilityKind, index: number): string[] {
+      return capabilityFetchedModelIds.value[capabilityFetchKey(kind, index)] ?? [];
+    }
+
+    function showCapabilityModelPicker(kind: ModelCapabilityKind, index: number) {
+      if (capabilityFetchedModels(kind, index).length > 0) {
+        activeCapabilityPickerKey.value = capabilityFetchKey(kind, index);
+      }
+    }
+
+    function hideCapabilityModelPickerSoon(kind: ModelCapabilityKind, index: number) {
+      const key = capabilityFetchKey(kind, index);
+      window.setTimeout(() => {
+        if (activeCapabilityPickerKey.value === key) activeCapabilityPickerKey.value = "";
+      }, 120);
+    }
+
+    function handleCapabilityPickerPointerDown(event: PointerEvent) {
+      if (!activeCapabilityPickerKey.value) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest(".capability-model-id-field")) return;
+      activeCapabilityPickerKey.value = "";
+    }
+
+    onMounted(() => {
+      document.addEventListener("pointerdown", handleCapabilityPickerPointerDown, true);
+    });
+
+    onBeforeUnmount(() => {
+      document.removeEventListener("pointerdown", handleCapabilityPickerPointerDown, true);
+    });
+
+    async function fetchCapabilityModels(kind: ModelCapabilityKind, model: CapabilityModelConfig, index: number) {
+      const key = capabilityFetchKey(kind, index);
+      const provider = capabilityProviderOptions.value.find((item) => item.name === model.provider);
+      const baseUrl = model.baseUrl.trim() || provider?.baseUrl || "";
+      const apiKey = model.apiKey.trim() || provider?.apiKey || "";
+      if (!baseUrl) {
+        notice.value = "先选择供应商或填写 API 地址。";
+        return;
+      }
+      capabilityFetchingKey.value = key;
+      notice.value = `正在拉取 ${capabilityKindLabels[kind]} 模型...`;
+      try {
+        const response = await fetch("/api/models-config/fetch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ baseUrl, apiKey, api: model.api || provider?.api })
+        });
+        if (!response.ok) {
+          const data = (await response.json()) as { error?: string };
+          throw new Error(data.error ?? `HTTP ${response.status}`);
+        }
+        const data = (await response.json()) as { models?: string[] };
+        capabilityFetchedModelIds.value = {
+          ...capabilityFetchedModelIds.value,
+          [key]: data.models ?? []
+        };
+        if ((data.models ?? []).length > 0) activeCapabilityPickerKey.value = key;
+        notice.value = `已拉取 ${data.models?.length ?? 0} 个模型。`;
+      } catch (error) {
+        notice.value = `拉取模型失败：${error instanceof Error ? error.message : String(error)}`;
+      } finally {
+        if (capabilityFetchingKey.value === key) capabilityFetchingKey.value = "";
+      }
+    }
+
+    function refreshCapabilityDefaultModel(kind: ModelCapabilityKind) {
+      const group = capabilityModelDrafts.value[kind];
+      const modelKeys = new Set(group.models.map((model) => capabilityModelKey(model)));
+      if (group.defaultModel && modelKeys.has(group.defaultModel)) return;
+      capabilityModelDrafts.value = {
+        ...capabilityModelDrafts.value,
+        [kind]: {
+          ...group,
+          defaultModel: group.models[0] ? capabilityModelKey(group.models[0]) : ""
+        }
       };
     }
 
@@ -1737,12 +2115,41 @@ export default defineComponent({
       ));
     }
 
+    function hasMatchingPendingMessage(message: ChatMessage) {
+      return pendingMessages.value.some((pending) => (
+        pending.role === message.role &&
+        normalizeMessageText(pending.text) === normalizeMessageText(message.text)
+      ));
+    }
+
+    function mergeDisplayAndPendingMessages(displayMessages: ChatMessage[], pendingMessagesToMerge: ChatMessage[]) {
+      if (pendingMessagesToMerge.length === 0) return displayMessages;
+      const result = [...displayMessages];
+      const anchorOffsets = new Map<string, number>();
+      for (const pending of pendingMessagesToMerge) {
+        const anchorKey = pending.pendingAnchorKey;
+        if (!anchorKey) {
+          result.push(pending);
+          continue;
+        }
+        const anchorIndex = result.findIndex((message) => messageKey(message) === anchorKey);
+        if (anchorIndex === -1) {
+          result.push(pending);
+          continue;
+        }
+        const offset = anchorOffsets.get(anchorKey) ?? 0;
+        result.splice(anchorIndex + 1 + offset, 0, pending);
+        anchorOffsets.set(anchorKey, offset + 1);
+      }
+      return result;
+    }
+
     function clearResolvedPendingMessages() {
       if (pendingMessages.value.length === 0) return;
       pendingMessages.value = pendingMessages.value.filter((message) => !hasMatchingRealMessage(message));
     }
 
-    function createPendingMessage(text: string, imageAttachments: Attachment[] = []): ChatMessage {
+    function createPendingMessage(text: string, imageAttachments: Attachment[] = [], anchorKey?: string): ChatMessage {
       const displayText = displayPromptFileBlocks(text);
       const displayBlocks = createDisplayBlocks(displayText, imageAttachments);
       return {
@@ -1752,8 +2159,22 @@ export default defineComponent({
         blocks: displayBlocks,
         displayBlocks,
         time: "发送中",
-        status: "pending"
+        status: "pending",
+        pendingAnchorKey: anchorKey
       };
+    }
+
+    function pendingAnchorKeyForCurrentTurn() {
+      const pairedToolCallIds = collectToolCallIds(messages.value);
+      const displayMessages = messages.value.filter((message) => shouldShowMessage(message, pairedToolCallIds));
+      const lastMessage = displayMessages[displayMessages.length - 1];
+      return lastMessage ? messageKey(lastMessage) : undefined;
+    }
+
+    function markPendingMessageSent(id: string, time: string) {
+      pendingMessages.value = pendingMessages.value.map((message) => (
+        message.id === id ? { ...message, time } : message
+      ));
     }
 
     function createLocalUserMessage(text: string, imageAttachments: Attachment[] = []): ChatMessage {
@@ -1831,7 +2252,7 @@ export default defineComponent({
       if (message.role === "tool" && message.toolCallId && pairedToolCallIds.has(message.toolCallId)) return false;
       if (message.role !== "assistant") return true;
       if (!isAssistantAbortMessage(message) && (message.errorMessage || message.stopReason === "error")) return true;
-      if (assistantOrderedBlocks(message).some((block) => block.type === "thinking" || block.type === "toolCall" || block.type === "image")) return true;
+      if (assistantOrderedBlocks(message).some((block) => block.type === "thinking" || block.type === "toolCall" || block.type === "image" || block.type === "video")) return true;
       return message.text.trim().length > 0;
     }
 
@@ -1937,7 +2358,7 @@ export default defineComponent({
 
     function readAssistantMessageDelta(value: unknown): string | null {
       if (!isRecord(value)) return null;
-      if ((value.type === "text_delta" || value.type === "thinking_delta") && typeof value.delta === "string") {
+      if (value.type === "text_delta" && typeof value.delta === "string") {
         return value.delta;
       }
       return null;
@@ -2695,10 +3116,12 @@ export default defineComponent({
     }
 
     async function loadModelsConfig() {
-      const response = await fetch("/api/models-config");
+      const query = activeProjectId.value ? `?projectId=${encodeURIComponent(activeProjectId.value)}` : "";
+      const response = await fetch(`/api/models-config${query}`);
       if (!response.ok) return;
       const data = (await response.json()) as ModelsConfigResponse;
       modelsConfig.value = data;
+      syncCapabilityModelDrafts(data);
       const provider = data.providers.find((item) => item.name === selectedProviderName.value) ?? data.providers[0];
       if (provider) {
         selectProviderConfig(provider);
@@ -2916,7 +3339,7 @@ export default defineComponent({
         case "message_end": {
           const completed = normalizeEventMessage(data.message, `stream-${Date.now()}`);
           clearStreamingMessage();
-          if (completed && (completed.role !== "user" || data.sessionSource === "channel")) {
+          if (completed && (completed.role !== "user" || data.sessionSource === "channel" || hasMatchingPendingMessage(completed))) {
             appendRuntimeMessage(completed);
           }
           agentPhase.value = { kind: "waiting_model" };
@@ -3135,9 +3558,17 @@ export default defineComponent({
     function toggleProjectMenu() {
       isProjectMenuOpen.value = !isProjectMenuOpen.value;
       if (!isProjectMenuOpen.value) {
-        isCustomProjectOpen.value = false;
-        deletingProjectId.value = null;
+        closeProjectMenu();
       }
+    }
+
+    function closeProjectMenu() {
+      isProjectMenuOpen.value = false;
+      isCustomProjectOpen.value = false;
+      deletingProjectId.value = null;
+      editingProjectId.value = null;
+      customProjectMode.value = null;
+      customProjectError.value = "";
     }
 
     async function openDefaultProject() {
@@ -3314,6 +3745,7 @@ export default defineComponent({
     function handlePointerDown(event: PointerEvent) {
       const target = event.target;
       if (!(target instanceof Element)) return;
+      const clickedProjectPicker = Boolean(projectPicker.value?.contains(target));
 
       if (editingProjectId.value && !target.closest(".project-rename-input")) {
         void applyRenameProject();
@@ -3329,6 +3761,10 @@ export default defineComponent({
         !target.closest(".project-delete-trigger")
       ) {
         deletingProjectId.value = null;
+      }
+
+      if (isProjectMenuOpen.value && !clickedProjectPicker) {
+        closeProjectMenu();
       }
 
       if (!target.closest(".composer-popover-anchor") && !target.closest(".composer-mobile-popover-layer")) {
@@ -3420,13 +3856,6 @@ export default defineComponent({
       modelTestResult.value = null;
     }
 
-    function toggleProviderCollapsed(providerName: string) {
-      collapsedProviders.value = {
-        ...collapsedProviders.value,
-        [providerName]: !collapsedProviders.value[providerName]
-      };
-    }
-
     function toggleModelImageInput(model: ModelConfigModel) {
       model.input = model.input.includes("image") ? model.input.filter((item) => item !== "image") : [...model.input, "image"];
       if (!model.input.includes("text")) model.input = ["text", ...model.input];
@@ -3445,7 +3874,7 @@ export default defineComponent({
         const response = await fetch("/api/models-config/fetch", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ baseUrl: providerBaseUrl.value, apiKey: providerApiKey.value })
+          body: JSON.stringify({ baseUrl: providerBaseUrl.value, apiKey: providerApiKey.value, api: providerApiType.value })
         });
         if (!response.ok) {
           const data = (await response.json()) as { error?: string };
@@ -3547,6 +3976,37 @@ export default defineComponent({
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         notice.value = `保存模型失败：${message}`;
+        modelSaveStatus.value = `保存失败：${message}`;
+      }
+    }
+
+    async function saveCapabilityModels() {
+      notice.value = "正在保存能力模型配置...";
+      modelSaveStatus.value = "正在保存能力模型...";
+      try {
+        const response = await fetch("/api/models-config/capabilities", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            projectId: activeProjectId.value,
+            capabilityModels: capabilityModelDrafts.value,
+            disabledCapabilityTools: disabledCapabilityTools.value
+          })
+        });
+        if (!response.ok) {
+          const data = (await response.json()) as { error?: string };
+          throw new Error(data.error ?? `HTTP ${response.status}`);
+        }
+        const data = (await response.json()) as { config?: ModelsConfigResponse };
+        if (data.config) {
+          modelsConfig.value = data.config;
+          syncCapabilityModelDrafts(data.config);
+        }
+        notice.value = "能力模型配置已保存。";
+        modelSaveStatus.value = "能力模型已保存。";
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        notice.value = `保存能力模型失败：${message}`;
         modelSaveStatus.value = `保存失败：${message}`;
       }
     }
@@ -4436,13 +4896,10 @@ export default defineComponent({
     }
 
 
-    function referencePreviewResource() {
+    async function referencePreviewResource() {
       const preview = previewResource.value;
       if (!preview) return;
-      const prefix = draft.value.trimEnd() ? "\n" : "";
-      draft.value = `${draft.value.trimEnd()}${prefix}@${projectRelativePreviewPath(preview)}`;
-      notice.value = `已引用 ${preview.name}。`;
-      void focusDraftInput();
+      await referenceProjectPath(projectRelativePreviewPath(preview), preview.name);
     }
 
     function openFilePicker(accept?: string) {
@@ -4467,7 +4924,12 @@ export default defineComponent({
         const response = await fetch("/api/upload", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ projectId: activeProjectId.value, name: file.name, contentBase64, mimeType: file.type })
+          body: JSON.stringify({
+            projectId: activeProjectId.value,
+            name: file.name,
+            contentBase64,
+            mimeType: file.type || "application/octet-stream"
+          })
         });
         if (!response.ok) {
           const data = (await response.json()) as { error?: string };
@@ -4475,9 +4937,10 @@ export default defineComponent({
           return;
         }
         const data = (await response.json()) as { name: string; path: string; mimeType: string; contentBase64: string };
+        const attachmentPath = projectRelativePathForCurrentProject(data.path);
         attachments.value = [
           ...attachments.value,
-          { id: `${Date.now()}-${file.name}`, name: data.name, path: data.path, mimeType: data.mimeType, contentBase64: data.contentBase64 }
+          { id: `${Date.now()}-${file.name}`, name: data.name, path: attachmentPath, mimeType: data.mimeType, contentBase64: data.contentBase64 }
         ];
       }
       void refreshProjectFiles();
@@ -4516,29 +4979,128 @@ export default defineComponent({
       return `${message}${message ? "\n\n" : ""}${attachmentLines.join("\n")}`;
     }
 
-    function buildPromptImages() {
-      const images = attachments.value
-        .filter((attachment) => attachment.mimeType.startsWith("image/"))
-        .map((attachment) => ({
-          type: "image" as const,
-          data: attachment.contentBase64,
-          mimeType: attachment.mimeType
-        }));
-      return images.length > 0 ? images : undefined;
+    async function preparePromptMessageForSend(message: string): Promise<PreparedPromptMessage> {
+      const matches = collectPromptImageReferenceMatches(message);
+      const includeChatImages = sendModel.value.input.includes("image");
+      if (matches.length === 0) {
+        return { message, images: [], optimizedCount: 0, skippedCount: 0 };
+      }
+
+      const replacements: Array<{ start: number; end: number; value: string }> = [];
+      const cache = new Map<string, PreparedPromptImageReference | null>();
+      const images: PreparedPromptImage[] = [];
+      const imageKeys = new Set<string>();
+      const optimizedPaths = new Set<string>();
+      let skippedCount = 0;
+
+      const prepareReferencePath = async (rawPath: string, includeImagePayload: boolean): Promise<PreparedPromptImageReference | null> => {
+        const path = projectRelativePathForCurrentProject(rawPath);
+        if (!path || !isReadableProjectImageReference(path)) return null;
+
+        let prepared = cache.get(path);
+        if (prepared === undefined) {
+          try {
+            const optimized = shouldOptimizeReferencedProjectImage(path)
+              ? await optimizeReferencedProjectImage(path, basenameForDisplay(path), true)
+              : null;
+            const replacement = optimized?.relativePath ?? path;
+            prepared = {
+              path,
+              replacement,
+              image: includeImagePayload ? await preparePromptImagePayload(replacement) : null,
+              optimized: Boolean(optimized?.relativePath && optimized.relativePath !== path),
+              skipped: false
+            };
+          } catch {
+            skippedCount += 1;
+            prepared = { path, replacement: path, image: null, optimized: false, skipped: true };
+          }
+          cache.set(path, prepared);
+        }
+        if (!prepared) return null;
+        if (prepared.image) {
+          const imageKey = `${prepared.image.mimeType}:${prepared.image.data}`;
+          if (!imageKeys.has(imageKey)) {
+            imageKeys.add(imageKey);
+            images.push(prepared.image);
+          }
+        }
+        if (prepared.optimized) optimizedPaths.add(prepared.replacement);
+
+        return prepared;
+      };
+
+      for (const match of matches) {
+        const prepared = await prepareReferencePath(match.path, includeChatImages);
+        if (!prepared || prepared.replacement === prepared.path) continue;
+        replacements.push({
+          start: match.start,
+          end: match.end,
+          value: match.escapeXml ? escapeXmlAttribute(prepared.replacement) : prepared.replacement
+        });
+      }
+
+      let nextMessage = message;
+      for (const replacement of replacements.sort((a, b) => b.start - a.start)) {
+        nextMessage = `${nextMessage.slice(0, replacement.start)}${replacement.value}${nextMessage.slice(replacement.end)}`;
+      }
+      return {
+        message: nextMessage,
+        images,
+        optimizedCount: optimizedPaths.size,
+        skippedCount
+      };
     }
 
-    function hasImageAttachments() {
-      return attachments.value.some((attachment) => attachment.mimeType.startsWith("image/"));
+    function collectPromptImageReferenceMatches(message: string): PromptImageReferenceMatch[] {
+      const refs: PromptImageReferenceMatch[] = [];
+      for (const match of message.matchAll(/(^|\n)([^\S\n]*)@([^\r\n]+)/g)) {
+        const pathPart = match[3] ?? "";
+        const path = pathPart.trim();
+        if (!path) continue;
+        const pathStartOffset = pathPart.indexOf(path);
+        const start = match.index + (match[1]?.length ?? 0) + (match[2]?.length ?? 0) + 1 + Math.max(0, pathStartOffset);
+        refs.push({ path, start, end: start + path.length, escapeXml: false });
+      }
+      for (const match of message.matchAll(/<file\s+name="([^"]+)"/g)) {
+        const rawPath = match[1] ?? "";
+        const path = unescapeXmlAttribute(rawPath).trim();
+        if (!path) continue;
+        const rawStart = match.index + match[0].indexOf(rawPath);
+        refs.push({ path, start: rawStart, end: rawStart + rawPath.length, escapeXml: true });
+      }
+      return refs;
     }
 
-    function currentModelSupportsImages() {
-      return sendModel.value.input.includes("image");
+    async function preparePromptImagePayload(sourcePath: string): Promise<PreparedPromptImage> {
+      const response = await fetch(`/api/file-download?projectId=${encodeURIComponent(activeProjectId.value)}&path=${encodeURIComponent(sourcePath)}`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const blob = await response.blob();
+      const file = new File([blob], basenameForDisplay(sourcePath), { type: blob.type || "application/octet-stream" });
+      const result: PreparedPromptImage = {
+        type: "image",
+        data: await readFileAsBase64(file),
+        mimeType: file.type || "application/octet-stream"
+      };
+      if (base64DecodedByteLength(result.data) > preparedPromptImageMaxBytes) {
+        throw new Error(`image payload exceeds ${Math.round(preparedPromptImageMaxBytes / 1024 / 1024)}MB`);
+      }
+      return result;
     }
 
-    function ensureImageAttachmentsSupported() {
-      if (!hasImageAttachments() || currentModelSupportsImages()) return true;
-      notice.value = `当前模型 ${sendModel.value.label || "未配置模型"} 不支持图像输入，请切换支持图片的模型，或先在模型设置里启用“支持图像输入”。`;
-      return false;
+    function formatPreparedPromptNotice(preparedMessage: PreparedPromptMessage, base: string): string {
+      const parts: string[] = [];
+      if (preparedMessage.optimizedCount > 0) parts.push(`已压缩 ${preparedMessage.optimizedCount} 张引用图`);
+      if (preparedMessage.skippedCount > 0) parts.push(`跳过 ${preparedMessage.skippedCount} 张无法读取的引用图`);
+      return parts.length > 0 ? `${parts.join("，")}，${base}` : base;
+    }
+
+    function attachPreparedImages<T extends Record<string, unknown>>(
+      command: T,
+      preparedMessage: PreparedPromptMessage
+    ): T & { images?: PreparedPromptImage[] } {
+      if (preparedMessage.images.length === 0) return command;
+      return { ...command, images: preparedMessage.images };
     }
 
     function isProjectFileExpanded(file: ProjectFile) {
@@ -4561,14 +5123,65 @@ export default defineComponent({
       void previewProjectFile(file);
     }
 
-    function referenceProjectFile(file: ProjectFile) {
+    async function referenceProjectFile(file: ProjectFile) {
+      if (file.type !== "file") return;
+      await referenceProjectPath(file.path, file.name);
+    }
+
+    async function referenceProjectPath(path: string, name: string) {
+      appendProjectReference(path, `已引用 ${name}。`);
+    }
+
+    function appendProjectReference(path: string, message: string) {
       const prefix = draft.value.trimEnd() ? "\n" : "";
-      draft.value = `${draft.value.trimEnd()}${prefix}@${file.path}`;
-      notice.value = `已引用 ${file.name}。`;
+      draft.value = `${draft.value.trimEnd()}${prefix}@${path}`;
+      notice.value = message;
       void nextTick(() => {
         resizeDraftInput();
         draftInput.value?.focus();
       });
+    }
+
+    function shouldOptimizeReferencedProjectImage(path: string): boolean {
+      const normalized = path.replace(/\\/g, "/");
+      if (/^(?:https?:|data:|blob:)/i.test(normalized)) return false;
+      return isImageMediaPath(normalized) && !normalized.startsWith(".pi/tmp/");
+    }
+
+    function isReadableProjectImageReference(path: string): boolean {
+      const normalized = path.replace(/\\/g, "/");
+      if (/^(?:https?:|data:|blob:)/i.test(normalized)) return false;
+      return isImageMediaPath(normalized);
+    }
+
+    function projectRelativePathForCurrentProject(path: string): string {
+      return mediaProjectRelativePath(path, activeProject.value.path) || path;
+    }
+
+    async function optimizeReferencedProjectImage(path: string, name: string, force = false): Promise<{ name: string; relativePath: string } | null> {
+      const response = await fetch(`/api/file-download?projectId=${encodeURIComponent(activeProjectId.value)}&path=${encodeURIComponent(path)}`);
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const blob = await response.blob();
+      const sourceFile = new File([blob], name, { type: blob.type || "application/octet-stream" });
+      const prepared = await prepareAttachmentFileForUpload(sourceFile, force);
+      if (!prepared.optimized) return null;
+      const uploadResponse = await fetch("/api/upload-temp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          projectId: activeProjectId.value,
+          name: prepared.name,
+          contentBase64: prepared.contentBase64,
+          mimeType: prepared.mimeType
+        })
+      });
+      const data = (await uploadResponse.json().catch(() => ({}))) as { name?: string; relativePath?: string; error?: string };
+      if (!uploadResponse.ok || data.error || !data.name || !data.relativePath) {
+        throw new Error(data.error ?? `HTTP ${uploadResponse.status}`);
+      }
+      return { name: data.name, relativePath: data.relativePath };
     }
 
     async function deleteProjectFile(file: ProjectFile) {
@@ -5069,7 +5682,11 @@ export default defineComponent({
     }
 
     function pluginModelOptionsForSelectedField(field: PluginSchemaField) {
-      return pluginModelOptionsForField(field, pluginModelOptions.value);
+      const kind = field.modelKind ?? "chat";
+      const options = kind === "chat"
+        ? pluginModelOptions.value
+        : pluginCapabilityModelOptions.value.filter((option) => option.kind === kind);
+      return pluginModelOptionsForField(field, options);
     }
 
     function pluginFallbackModelSummary(field: PluginSchemaField) {
@@ -5318,28 +5935,29 @@ export default defineComponent({
     }
 
     async function sendSteer() {
-      const message = buildPromptMessage();
-      if (!message) return;
+      const rawMessage = buildPromptMessage();
+      if (!rawMessage) return;
       cancelBackgroundMessageLoad();
       closeComposerPopovers();
-      const images = buildPromptImages();
       const sid = activeSessionId.value;
       if (!sid) return;
       const wasStreaming = isStreaming.value;
       if (!wasStreaming && !ensureModelReady()) return;
-      if (!ensureImageAttachmentsSupported()) return;
-      const pendingMessage = createPendingMessage(message, attachments.value);
+      const preparedMessage = await preparePromptMessageForSend(rawMessage);
+      const message = preparedMessage.message;
+      const pendingMessage = createPendingMessage(rawMessage, attachments.value, pendingAnchorKeyForCurrentTurn());
       pendingMessage.time = "引导中";
       pendingMessages.value = [...pendingMessages.value, pendingMessage];
       draft.value = "";
       attachments.value = [];
-      notice.value = "正在发送引导...";
+      notice.value = formatPreparedPromptNotice(preparedMessage, "正在发送引导...");
       try {
         connectEvents(sid);
         await sendAgentCommand(sid, wasStreaming
-          ? { type: "steer", message, images }
-          : { type: "prompt", message, images, streamingBehavior: "steer" });
-        notice.value = "已发送引导。";
+          ? attachPreparedImages({ type: "steer", message }, preparedMessage)
+          : attachPreparedImages({ type: "prompt", message, streamingBehavior: "steer" }, preparedMessage));
+        markPendingMessageSent(pendingMessage.id, "已发送引导");
+        notice.value = formatPreparedPromptNotice(preparedMessage, "已发送引导。");
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         failPendingMessage(pendingMessage.id, errorMessage);
@@ -5348,26 +5966,27 @@ export default defineComponent({
     }
 
     async function sendFollowUp() {
-      const message = buildPromptMessage();
-      if (!message) return;
+      const rawMessage = buildPromptMessage();
+      if (!rawMessage) return;
       cancelBackgroundMessageLoad();
       closeComposerPopovers();
-      const images = buildPromptImages();
       const sid = activeSessionId.value;
       if (!sid) return;
-      if (!ensureImageAttachmentsSupported()) return;
-      const pendingMessage = createPendingMessage(message, attachments.value);
+      const preparedMessage = await preparePromptMessageForSend(rawMessage);
+      const message = preparedMessage.message;
+      const pendingMessage = createPendingMessage(rawMessage, attachments.value, pendingAnchorKeyForCurrentTurn());
       pendingMessage.time = "跟进排队";
       pendingMessages.value = [...pendingMessages.value, pendingMessage];
       draft.value = "";
       attachments.value = [];
-      notice.value = "正在发送跟进...";
+      notice.value = formatPreparedPromptNotice(preparedMessage, "正在发送跟进...");
       try {
         connectEvents(sid);
         await sendAgentCommand(sid, isStreaming.value
-          ? { type: "follow_up", message, images }
-          : { type: "prompt", message, images, streamingBehavior: "followUp" });
-        notice.value = "已发送跟进。";
+          ? attachPreparedImages({ type: "follow_up", message }, preparedMessage)
+          : attachPreparedImages({ type: "prompt", message, streamingBehavior: "followUp" }, preparedMessage));
+        markPendingMessageSent(pendingMessage.id, "已排队");
+        notice.value = formatPreparedPromptNotice(preparedMessage, "已发送跟进。");
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         failPendingMessage(pendingMessage.id, errorMessage);
@@ -5391,27 +6010,28 @@ export default defineComponent({
         await sendSteer();
         return;
       }
-      const message = buildPromptMessage();
-      if (!message) return;
+      const rawMessage = buildPromptMessage();
+      if (!rawMessage) return;
       cancelBackgroundMessageLoad();
       if (!ensureModelReady()) return;
-      if (!ensureImageAttachmentsSupported()) return;
       closeComposerPopovers();
       systemPrompt.value = null;
       const pendingAttachments = [...attachments.value];
-      const images = buildPromptImages();
+      const preparedMessage = await preparePromptMessageForSend(rawMessage);
+      const message = preparedMessage.message;
       const editTargetId = pendingEditTargetId.value;
       const promptTargetId = !isBlankSession.value ? editTargetId ?? activeLeafId.value : null;
       const existingSessionId = activeSessionId.value;
       if (editTargetId && existingSessionId && !isBlankSession.value) {
         await loadContext(existingSessionId, editTargetId);
       }
-      const localUserMessage = createLocalUserMessage(message, pendingAttachments);
+      const localUserMessage = createLocalUserMessage(rawMessage, pendingAttachments);
       appendRuntimeMessage(localUserMessage);
       draft.value = "";
       attachments.value = [];
       startStreamingDisplay();
       agentPhase.value = { kind: "waiting_model" };
+      notice.value = formatPreparedPromptNotice(preparedMessage, `正在发送，模型：${sendModel.value.label || "未配置"}`);
       scheduleUserMessageTopScroll(localUserMessage.id);
       try {
         if (isBlankSession.value) {
@@ -5448,15 +6068,15 @@ export default defineComponent({
             ? sessions.value.map((item) => (item.id === body.sessionId ? { ...item, ...localSession } : item))
             : [localSession, ...sessions.value];
           connectEvents(body.sessionId);
-          await sendAgentCommand(body.sessionId, { type: "prompt", message, images });
+          await sendAgentCommand(body.sessionId, attachPreparedImages({ type: "prompt", message }, preparedMessage));
         } else {
           const sid = existingSessionId;
           if (!sid) throw new Error("No active session");
           connectEvents(sid);
-          await sendAgentCommand(sid, { type: "prompt", message, images, targetId: promptTargetId });
+          await sendAgentCommand(sid, attachPreparedImages({ type: "prompt", message, targetId: promptTargetId }, preparedMessage));
           pendingEditTargetId.value = null;
         }
-        notice.value = `已发送，模型：${sendModel.value.label || "未配置"}`;
+        notice.value = formatPreparedPromptNotice(preparedMessage, `已发送，模型：${sendModel.value.label || "未配置"}`);
       } catch (error) {
         endStreamingDisplay();
         agentPhase.value = null;
@@ -5464,7 +6084,7 @@ export default defineComponent({
         const errorMessage = error instanceof Error ? error.message : String(error);
         failLocalMessage(localUserMessage.id, errorMessage);
         if (!draft.value) {
-          draft.value = message;
+          draft.value = rawMessage;
           attachments.value = pendingAttachments;
         }
         notice.value = `发送失败：${errorMessage}`;
@@ -5670,7 +6290,6 @@ export default defineComponent({
       availableThinkingLevels,
       availableSendThinkingLevels,
       collapsedSessionIds,
-      collapsedProviders,
       configSummary,
       compactError,
       compactStatus,
@@ -5682,6 +6301,7 @@ export default defineComponent({
       customProjectMode,
       customProjectPath,
       customProjectInput,
+      projectPicker,
       deletingSessionId,
       activeSession,
       activeSessionId,
@@ -5751,6 +6371,35 @@ export default defineComponent({
       messageList,
       models,
       modelsConfig,
+      activeModelManagerTab,
+      activeChatProviderKey,
+      chatProviderTreeItems,
+      capabilityModelDrafts,
+      activeCapabilityGroup,
+      activeCapabilityKind,
+      activeCapabilityLabel,
+      activeCapabilityDescription,
+      selectedCapabilityModel,
+      selectedCapabilityModelIndex,
+      isExecutableCapabilityKind,
+      isCapabilityToolEnabled,
+      handleCapabilityToolEnabledChange,
+      capabilityManagerTabs,
+      capabilityApiOptions,
+      imageResponseModeOptions,
+      videoCreateEndpointModeOptions,
+      speechFormatModeOptions,
+      transcriptionFormatModeOptions,
+      capabilityProviderOptions,
+      capabilityFetchedModels,
+      capabilityFetchingKey,
+      activeCapabilityPickerKey,
+      showCapabilityModelPicker,
+      hideCapabilityModelPickerSoon,
+      openChatModelManager,
+      selectChatProviderTreeItem,
+      openCapabilityModelManager,
+      selectCapabilityModel,
       modelSetupHint,
       modelDrafts,
       modelSaveStatus,
@@ -5897,6 +6546,7 @@ export default defineComponent({
       confirmDeleteProject,
       fetchProviderModels,
       saveModelProvider,
+      saveCapabilityModels,
       saveTasksConfig,
       resetDreamPrompt,
       createUserTask,
@@ -6023,9 +6673,17 @@ export default defineComponent({
       streamingTokenStats,
       toggleSkillModelInvocation,
       testSelectedModel,
+      addCapabilityModel,
+      removeCapabilityModel,
+      setCapabilityDefaultModel,
+      applyCapabilityProvider,
+      handleCapabilityProviderChange,
+      fetchCapabilityModels,
+      capabilityFetchKey,
+      capabilityModelKey,
+      capabilityModelTitle,
       themeToggleTitle,
       toggleProjectMenu,
-      toggleProviderCollapsed,
       isProjectFileExpanded,
       toggleRightPanel,
       toggleSidebar,
@@ -6050,6 +6708,7 @@ export default defineComponent({
       codeBlockId,
       codeBlockLanguage,
       messageImageSrc,
+      messageVideoSrc,
       assistantMetaLabel,
       formatStreamingSpeed,
       systemMetaLabel,
@@ -6111,6 +6770,7 @@ export default defineComponent({
 
 type TextMessageBlock = Extract<ChatMessageBlock, { type: "text" }>;
 type ImageMessageBlock = Extract<ChatMessageBlock, { type: "image" }>;
+type VideoMessageBlock = Extract<ChatMessageBlock, { type: "video" }>;
 type ToolCallMessageBlock = Extract<ChatMessageBlock, { type: "toolCall" }>;
 
 function downloadBlob(blob: Blob, fileName: string): void {
@@ -6343,6 +7003,11 @@ function contentToMessageBlocks(content: unknown): ChatMessageBlock[] {
       if (image) blocks.push(image);
       continue;
     }
+    if (item.type === "video") {
+      const video = normalizeVideoContent(item);
+      if (video) blocks.push(video);
+      continue;
+    }
     const text = readBlockText(item, "text");
     if (text) blocks.push({ type: "text", text });
   }
@@ -6388,6 +7053,9 @@ function normalizeMessageContentBlock(value: unknown): ChatMessageContentBlock |
   if (value.type === "image") {
     return normalizeImageContent(value);
   }
+  if (value.type === "video") {
+    return normalizeVideoContent(value);
+  }
 
   const text = readBlockText(value, "text");
   return text ? { type: "text", text } : null;
@@ -6412,6 +7080,25 @@ function normalizeImageContent(value: Record<string, unknown>): ChatMessageConte
   return data || mimeType ? { type: "image", data, mimeType } : null;
 }
 
+function normalizeVideoContent(value: Record<string, unknown>): ChatMessageContentBlock | null {
+  if (isRecord(value.source)) {
+    const sourceType = value.source.type === "url" ? "url" : value.source.type === "base64" ? "base64" : null;
+    if (!sourceType) return null;
+    return {
+      type: "video",
+      source: {
+        type: sourceType,
+        media_type: typeof value.source.media_type === "string" ? value.source.media_type : undefined,
+        data: typeof value.source.data === "string" ? value.source.data : undefined,
+        url: typeof value.source.url === "string" ? value.source.url : undefined
+      }
+    };
+  }
+  const data = typeof value.data === "string" ? value.data : undefined;
+  const mimeType = typeof value.mimeType === "string" ? value.mimeType : undefined;
+  return data || mimeType ? { type: "video", data, mimeType } : null;
+}
+
 function normalizeAttachmentContent(value: Record<string, unknown>): ChatMessageContentBlock | null {
   const name = readOptionalString(value.name) || basenameForDisplay(readOptionalString(value.path) || "");
   if (!name) return null;
@@ -6431,6 +7118,7 @@ function blocksToMessageText(blocks: ChatMessageBlock[]): string {
         return language ? `\`\`\`${language}\n${block.code}\n\`\`\`` : `\`\`\`\n${block.code}\n\`\`\``;
       }
       if (block.type === "attachment") return `附件：${block.name}`;
+      if (block.type === "video") return "视频";
       return "";
     })
     .filter(Boolean)
@@ -6447,13 +7135,27 @@ function createDisplayBlocks(text: string, imageAttachments: Attachment[]): Chat
   return blocks.length > 0 ? blocks : undefined;
 }
 
-function messageImageSrc(block: ImageMessageBlock): string {
-  if (block.source?.type === "url") return block.source.url ?? "";
+function messageImageSrc(block: ImageMessageBlock, projectId?: string, projectPath?: string): string {
+  if (block.source?.type === "url") {
+    return resolveMediaUrl(block.source.url ?? "", projectId, projectPath);
+  }
   if (block.source?.type === "base64") {
     const mimeType = block.source.media_type ?? "image/png";
     return block.source.data ? `data:${mimeType};base64,${block.source.data}` : "";
   }
   const mimeType = block.mimeType ?? "image/png";
+  return block.data ? `data:${mimeType};base64,${block.data}` : "";
+}
+
+function messageVideoSrc(block: VideoMessageBlock, projectId?: string, projectPath?: string): string {
+  if (block.source?.type === "url") {
+    return resolveMediaUrl(block.source.url ?? "", projectId, projectPath);
+  }
+  if (block.source?.type === "base64") {
+    const mimeType = block.source.media_type ?? "video/mp4";
+    return block.source.data ? `data:${mimeType};base64,${block.source.data}` : "";
+  }
+  const mimeType = block.mimeType ?? "video/mp4";
   return block.data ? `data:${mimeType};base64,${block.data}` : "";
 }
 
@@ -6628,8 +7330,38 @@ function createModelPatternOptions(models: Model[]): ModelPatternOption[] {
       value: `${model.provider}/${model.modelId}`,
       label: model.label || `${model.provider}/${model.modelId}`,
       provider: model.provider,
-      providerLabel: model.providerLabel || model.provider
+      providerLabel: model.providerLabel || model.provider,
+      kind: "chat" as const
     }));
+}
+
+function createCapabilityModelPatternOptions(groups: ModelCapabilityGroups): ModelPatternOption[] {
+  return (Object.entries(groups) as Array<[ModelCapabilityKind, ModelCapabilityGroups[ModelCapabilityKind]]>)
+    .flatMap(([kind, group]) =>
+      group.models
+        .filter((model) => model.id.trim())
+        .map((model) => {
+          const provider = model.provider.trim() || "custom";
+          return {
+            value: `${provider}/${model.id.trim()}`,
+            label: model.name || model.id,
+            provider,
+            providerLabel: provider,
+            kind
+          };
+        })
+    );
+}
+
+function pluginModelKindFromHint(value: unknown): ModelManagerTab | undefined {
+  return value === "chat"
+    || value === "embedding"
+    || value === "imageGeneration"
+    || value === "videoGeneration"
+    || value === "textToSpeech"
+    || value === "speechToText"
+    ? value
+    : undefined;
 }
 
 function pluginModelOptionsForField(field: PluginSchemaField, options: ModelPatternOption[]): ModelPatternOption[] {
@@ -6643,7 +7375,8 @@ function pluginModelOptionsForField(field: PluginSchemaField, options: ModelPatt
       value,
       label: `当前值：${value}`,
       provider: "手动",
-      providerLabel: "手动"
+      providerLabel: "手动",
+      kind: field.modelKind
     }));
   return [...missingOptions, ...options];
 }
@@ -6706,6 +7439,7 @@ function flattenPluginSchemaFields(
       enumLabels: normalizePluginEnumLabels(hint),
       itemEnumValues: Array.isArray(itemSchema.enum) ? itemSchema.enum.filter((item): item is string => typeof item === "string") : [],
       itemEnumLabels: normalizePluginItemEnumLabels(hint),
+      modelKind: pluginModelKindFromHint(hint.modelKind),
       value,
       defaultValue
     });
@@ -6929,10 +7663,10 @@ function splitMarkdownCodeBlocks(text: string): ChatMessageBlock[] {
   let codeLines: string[] = [];
 
   const flushText = () => {
-    const value = textLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
-    if (value) blocks.push({ type: "text", text: value });
-    textLines.length = 0;
-  };
+      const value = textLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+      if (value) blocks.push(...splitMarkdownMediaBlocks(value));
+      textLines.length = 0;
+    };
 
   const flushCode = () => {
     const code = codeLines.join("\n").replace(/\s+$/u, "");
@@ -6973,6 +7707,103 @@ function splitMarkdownCodeBlocks(text: string): ChatMessageBlock[] {
   return blocks;
 }
 
+function splitMarkdownMediaBlocks(text: string): ChatMessageBlock[] {
+  const blocks: ChatMessageBlock[] = [];
+  const mediaExtensions = "png|jpg|jpeg|gif|webp|bmp|tiff|tif|heic|heif|mp4|m4v|mov|ogv|webm";
+  const pattern = new RegExp(
+    `!\\[([^\\]\\n]*)\\]\\((<[^>\\n]+>|[^)\\n]+)\\)` +
+      `|\\[([^\\]\\n]+)\\]\\((<[^>\\n]+>|[^)\\n]+)\\)` +
+      `|\`([^\`\\n]+\\.(?:${mediaExtensions})(?:[?#][^\`\\s]*)?)\`` +
+      `|\\[([^\\]\\n]+\\.(?:${mediaExtensions})(?:[?#][^\\]\\n]*)?)\\]`,
+    "gi"
+  );
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = pattern.exec(text)) !== null) {
+    const before = text.slice(lastIndex, match.index).trim();
+    if (before) blocks.push({ type: "text", text: before });
+    const imageUrl = normalizeMarkdownMediaUrl(match[2] ?? "");
+    const linkUrl = normalizeMarkdownMediaUrl(match[4] ?? "");
+    const inlineMediaPath = normalizeMarkdownMediaUrl(match[5] ?? "");
+    const bracketMediaPath = normalizeMarkdownMediaUrl(match[6] ?? "");
+    if (imageUrl) {
+      blocks.push({ type: "image", source: { type: "url", url: imageUrl } });
+    } else if (isImageMediaPath(linkUrl)) {
+      blocks.push({ type: "image", source: { type: "url", url: linkUrl } });
+    } else if (isVideoMediaPath(linkUrl)) {
+      blocks.push({ type: "video", source: { type: "url", url: linkUrl } });
+    } else if (isImageMediaPath(inlineMediaPath)) {
+      blocks.push({ type: "image", source: { type: "url", url: inlineMediaPath } });
+    } else if (isVideoMediaPath(inlineMediaPath)) {
+      blocks.push({ type: "video", source: { type: "url", url: inlineMediaPath } });
+    } else if (isImageMediaPath(bracketMediaPath)) {
+      blocks.push({ type: "image", source: { type: "url", url: bracketMediaPath } });
+    } else if (isVideoMediaPath(bracketMediaPath)) {
+      blocks.push({ type: "video", source: { type: "url", url: bracketMediaPath } });
+    } else {
+      blocks.push({ type: "text", text: match[0] });
+    }
+    lastIndex = pattern.lastIndex;
+  }
+
+  const after = text.slice(lastIndex).trim();
+  if (after) blocks.push({ type: "text", text: after });
+  return blocks.length > 0 ? blocks : [{ type: "text", text }];
+}
+
+function normalizeMarkdownMediaUrl(value: string): string {
+  let normalized = value.trim();
+  if (normalized.startsWith("<") && normalized.endsWith(">")) {
+    normalized = normalized.slice(1, -1).trim();
+  }
+  const titled = /^(.*?)(?:\s+["'][^"']*["'])$/.exec(normalized);
+  if (titled?.[1]) normalized = titled[1].trim();
+  return normalized;
+}
+
+function isVideoMediaPath(value: string): boolean {
+  return /\.(?:mp4|m4v|mov|ogv|webm)(?:[?#].*)?$/i.test(value.trim());
+}
+
+function isImageMediaPath(value: string): boolean {
+  return /\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|heif)(?:[?#].*)?$/i.test(value.trim());
+}
+
+function resolveMediaUrl(url: string, projectId?: string, projectPath?: string): string {
+  const value = url.trim();
+  if (!value) return "";
+  if (/^(?:https?:|data:|blob:)/i.test(value)) return value;
+  if (value.startsWith("/api/")) return value;
+
+  const relativePath = mediaProjectRelativePath(value, projectPath);
+  if (!relativePath || !projectId) return value.startsWith("/") ? value : "";
+  return `/api/file-download?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(relativePath)}`;
+}
+
+function mediaProjectRelativePath(url: string, projectPath?: string): string {
+  let value = url.trim().replace(/\\/g, "/");
+  if (!value || value.startsWith("#") || (/^[a-z][a-z0-9+.-]*:/i.test(value) && !/^[a-z]:\//i.test(value))) return "";
+  try {
+    value = decodeURIComponent(value);
+  } catch {
+    // Keep the original value when it is not URL-encoded.
+  }
+
+  if (/^[a-z]:\//i.test(value) && projectPath) {
+    const normalizedProjectPath = projectPath.replace(/\\/g, "/").replace(/\/+$/u, "");
+    if (value.toLowerCase().startsWith(`${normalizedProjectPath.toLowerCase()}/`)) {
+      value = value.slice(normalizedProjectPath.length + 1);
+    } else {
+      return "";
+    }
+  }
+
+  value = value.replace(/^\.\/+/u, "").replace(/^\/+/u, "");
+  if (!value || value.split("/").some((part) => part === "..")) return "";
+  return value;
+}
+
 function basenameForDisplay(filePath: string): string {
   const normalized = filePath.replace(/\\/g, "/");
   const name = normalized.split("/").filter(Boolean).pop() ?? filePath;
@@ -6994,7 +7825,7 @@ function normalizeModelInput(value: string[] | undefined): string[] {
 
 function formatAttachmentForPrompt(attachment: Attachment): string {
   if (attachment.mimeType.toLowerCase().startsWith("image/")) {
-    return `<file name="${escapeXmlAttribute(attachment.path)}">[图片已上传到此路径。支持图片输入的模型会同时收到图片内容；否则需要查看时请读取这个文件。]</file>`;
+    return `<file name="${escapeXmlAttribute(attachment.path)}">[图片已上传到此路径。用于以图生图或图生视频时，调用 image_generate 或 video_generate 并把相关图片路径放入 inputImagePaths 数组。]</file>`;
   }
   if (isInlineTextAttachment(attachment)) {
     const text = decodeAttachmentText(attachment.contentBase64);
@@ -7053,6 +7884,166 @@ function readFileAsBase64(file: File): Promise<string> {
     reader.addEventListener("error", () => reject(reader.error ?? new Error("文件读取失败")));
     reader.readAsDataURL(file);
   });
+}
+
+type PreparedAttachmentUpload = {
+  name: string;
+  mimeType: string;
+  contentBase64: string;
+  optimized: boolean;
+};
+
+const imageCompressThresholdBytes = 1.5 * 1024 * 1024;
+const imageMaxOutputSide = 2560;
+const imageMaxOutputPixels = 5_000_000;
+const jpegUploadQuality = 0.86;
+const webpUploadQuality = 0.9;
+
+async function prepareAttachmentFileForUpload(file: File, forceImageOptimization = false): Promise<PreparedAttachmentUpload> {
+  if (!shouldOptimizeUploadImage(file, forceImageOptimization)) {
+    return {
+      name: file.name,
+      mimeType: file.type || "application/octet-stream",
+      contentBase64: await readFileAsBase64(file),
+      optimized: false
+    };
+  }
+
+  try {
+    const originalDataUrl = await readFileAsDataUrl(file);
+    const image = await loadImageElement(originalDataUrl);
+    const sourceWidth = image.naturalWidth || image.width;
+    const sourceHeight = image.naturalHeight || image.height;
+    const { width, height } = getUploadImageTargetDimensions(sourceWidth, sourceHeight);
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (!context) {
+      return {
+        name: file.name,
+        mimeType: file.type || "application/octet-stream",
+        contentBase64: dataUrlToBase64(originalDataUrl),
+        optimized: false
+      };
+    }
+
+    context.drawImage(image, 0, 0, width, height);
+    const outputMimeType = getUploadImageOutputMimeType(file.type);
+    const quality = outputMimeType === "image/webp" ? webpUploadQuality : jpegUploadQuality;
+    const optimizedDataUrl = await canvasToDataUrl(canvas, outputMimeType, quality);
+    const optimizedSize = dataUrlToSize(optimizedDataUrl);
+    if (optimizedSize >= file.size * 0.98) {
+      return {
+        name: file.name,
+        mimeType: file.type || outputMimeType,
+        contentBase64: dataUrlToBase64(originalDataUrl),
+        optimized: false
+      };
+    }
+
+    return {
+      name: replaceFileExtension(file.name, extensionForUploadMime(outputMimeType)),
+      mimeType: outputMimeType,
+      contentBase64: dataUrlToBase64(optimizedDataUrl),
+      optimized: true
+    };
+  } catch {
+    return {
+      name: file.name,
+      mimeType: file.type || "application/octet-stream",
+      contentBase64: await readFileAsBase64(file),
+      optimized: false
+    };
+  }
+}
+
+function shouldOptimizeUploadImage(file: File, force = false): boolean {
+  const mimeType = file.type.toLowerCase();
+  return (force || file.size > imageCompressThresholdBytes)
+    && mimeType.startsWith("image/")
+    && mimeType !== "image/gif"
+    && mimeType !== "image/svg+xml";
+}
+
+function readFileAsDataUrl(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.addEventListener("load", () => {
+      const result = reader.result;
+      if (typeof result !== "string") {
+        reject(new Error("文件读取失败"));
+        return;
+      }
+      resolve(result);
+    });
+    reader.addEventListener("error", () => reject(reader.error ?? new Error("文件读取失败")));
+    reader.readAsDataURL(file);
+  });
+}
+
+function loadImageElement(dataUrl: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.addEventListener("load", () => resolve(image), { once: true });
+    image.addEventListener("error", () => reject(new Error("图片加载失败")), { once: true });
+    image.src = dataUrl;
+  });
+}
+
+function getUploadImageTargetDimensions(width: number, height: number): { width: number; height: number } {
+  if (width <= 0 || height <= 0) return { width: 1, height: 1 };
+  const sideScale = Math.min(1, imageMaxOutputSide / Math.max(width, height));
+  const pixelScale = Math.min(1, Math.sqrt(imageMaxOutputPixels / (width * height)));
+  const scale = Math.min(sideScale, pixelScale);
+  return {
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale))
+  };
+}
+
+function getUploadImageOutputMimeType(inputMimeType: string): "image/jpeg" | "image/webp" {
+  const normalized = inputMimeType.toLowerCase();
+  return normalized === "image/png" || normalized === "image/webp" ? "image/webp" : "image/jpeg";
+}
+
+function canvasToDataUrl(canvas: HTMLCanvasElement, mimeType: string, quality: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        reject(new Error("图片导出失败"));
+        return;
+      }
+      void readFileAsDataUrl(blob).then(resolve, reject);
+    }, mimeType, quality);
+  });
+}
+
+function dataUrlToBase64(dataUrl: string): string {
+  return dataUrl.split(",", 2)[1] ?? "";
+}
+
+function dataUrlToSize(dataUrl: string): number {
+  return base64DecodedByteLength(dataUrlToBase64(dataUrl));
+}
+
+function base64DecodedByteLength(value: string): number {
+  const cleaned = value.replace(/\s/g, "");
+  if (!cleaned) return 0;
+  const padding = cleaned.endsWith("==") ? 2 : cleaned.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor((cleaned.length * 3) / 4) - padding);
+}
+
+function extensionForUploadMime(mimeType: string): string {
+  if (mimeType === "image/webp") return "webp";
+  if (mimeType === "image/jpeg") return "jpg";
+  return "png";
+}
+
+function replaceFileExtension(fileName: string, extension: string): string {
+  const dotIndex = fileName.lastIndexOf(".");
+  const base = dotIndex > 0 ? fileName.slice(0, dotIndex) : fileName;
+  return `${base}.${extension}`;
 }
 
 function formatBytes(bytes: number): string {

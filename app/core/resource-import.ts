@@ -243,6 +243,7 @@ function writeMigratedPluginManifest(targetPath: string, sourcePath: string): vo
   const uiHints = toJsonValue(raw.uiHints);
   const mcp = toJsonValue(raw.mcp);
   const channels = toJsonValue(raw.channels);
+  const capabilities = migrateOpenClawCapabilities(raw);
   if (description) migrated.description = description;
   if (version) migrated.version = version;
   if (lifecycle !== undefined) migrated.lifecycle = lifecycle;
@@ -251,11 +252,18 @@ function writeMigratedPluginManifest(targetPath: string, sourcePath: string): vo
   if (configPanel !== undefined) migrated.configPanel = configPanel;
   if (mcp !== undefined) migrated.mcp = mcp;
   if (channels !== undefined) migrated.channels = channels;
+  if (capabilities !== undefined) migrated.capabilities = capabilities;
   if (configSchema !== undefined) migrated.configSchema = configSchema;
   if (uiHints !== undefined) migrated.uiHints = uiHints;
 
   writeFileSync(join(targetPath, "plugin.json"), `${JSON.stringify(migrated, null, 2)}\n`, "utf8");
   rmSync(join(targetPath, "openclaw.plugin.json"), { force: true });
+}
+
+function migrateOpenClawCapabilities(raw: Record<string, unknown>): JsonValue | undefined {
+  const contracts = isRecord(raw.contracts) ? toJsonValue(raw.contracts) : undefined;
+  if (!isRecord(contracts)) return undefined;
+  return { contracts };
 }
 
 function importSourceRoot(preview: ResourceImportPreview): string {

@@ -54,6 +54,126 @@ feishu.model.fallbacks
 
 手动添加且拉取不到的模型不强制显示在拉取结果里。
 
+## 能力模型
+
+PiAgentUI 把模型分成两类：
+
+- 聊天模型：写入 `providers`，由 PiAgent 会话直接使用。
+- 能力模型：写入 `piagentui.capabilityModels`，供知识库、图片生成、视频生成、文字转语音、语音转文字或插件工具选择。
+
+能力模型当前分组：
+
+```text
+embedding
+imageGeneration
+videoGeneration
+textToSpeech
+speechToText
+```
+
+能力模型不写入 PiAgent 的 `providers.models`，避免底层聊天模型注册表解析到不支持的生成、语音或向量模型。模型定义和 API Key 保存在全局 `models.json`，它们是静态配置，不按项目启用或停用。项目只保存 `图片生成`、`视频生成`、`文字转语音`、`语音转文字` 这几类内置工具是否注入会话，位置在该项目的 `.pi/settings.json`，默认不注入。模型设置界面左栏按 `聊天模型` / `功能模型` 两段折叠展示：聊天模型列供应商和聊天模型；功能模型列 `图片生成`、`视频生成`、`文字转语音`、`语音转文字`、`Embedding` 以及各自模型。聊天模型保存会重载会话核心；能力模型保存只更新全局模型定义和当前项目的内置工具类别开关。
+
+示例：
+
+```json
+{
+  "providers": {},
+  "piagentui": {
+    "capabilityModels": {
+      "embedding": {
+        "defaultModel": "openai/text-embedding-3-large",
+        "models": [
+          {
+            "provider": "openai",
+            "id": "text-embedding-3-large",
+            "api": "openai-embeddings",
+            "input": ["text"],
+            "output": ["embedding"]
+          }
+        ]
+      },
+      "imageGeneration": {
+        "defaultModel": "openai/gpt-image-1",
+        "models": [
+          {
+            "provider": "openai",
+            "id": "gpt-image-1",
+            "api": "openai-images",
+            "input": ["text", "image"],
+            "output": ["image"]
+          }
+        ]
+      },
+      "textToSpeech": {
+        "defaultModel": "openai/tts-1",
+        "models": [
+          {
+            "provider": "openai",
+            "id": "tts-1",
+            "api": "openai-audio-speech",
+            "input": ["text"],
+            "output": ["audio"]
+          }
+        ]
+      }
+    }
+  }
+}
+```
+
+插件配置字段可以通过 `uiHints.<field>.modelKind` 指定下拉模型用途：
+
+```json
+{
+  "uiHints": {
+    "embedding.model.primary": {
+      "modelKind": "embedding"
+    }
+  }
+}
+```
+
+未声明 `modelKind` 的插件字段仍显示聊天模型，保持旧插件兼容。
+
+## 能力模型怎么使用
+
+能力模型不是聊天输入框里的普通模型。聊天输入框和新会话仍然只使用 `providers.models` 里的聊天模型；`imageGeneration`、`videoGeneration`、`textToSpeech`、`speechToText`、`embedding` 只供对话内置工具、插件、Skill 间接调用或插件配置面板选择。
+
+在 Agent 聊天里：
+
+- 直接聊天、代码、工具调用仍走当前聊天模型。
+- 知识库开启 `Embedding 模型` 后，发送消息时由知识库插件自动使用 Embedding 能力模型检索和注入上下文，用户不需要在对话里点选。
+- 当前项目启用 `图片生成`、`视频生成`、`文字转语音` 或 `语音转文字` 的内置工具后，PiAgentUI 会在会话启动时挂载 `image_generate` / `video_generate` / `text_to_speech` / `speech_to_text` 工具，对话里也可以主动调用这些工具。内置工具默认关闭；没有配置对应能力模型时也不挂载对应工具。
+- PiAgentUI 使用自定义 `SYSTEM.md`，因此 PiAgent 默认的 `promptSnippet` 不会自动显示在系统提示词里。能力工具扩展会在每轮开始前，根据当前 active 的能力工具追加一小段工具提示；如果工具预设为“关闭”或该能力工具未启用，则不会追加。
+- 内置能力工具把生成结果写入当前项目 `Attachments` 目录。图片优先支持 OpenAI-compatible `/images/generations`；视频默认优先尝试 `/videos`，必要时回退 `/videos/generations`，能处理直接返回文件/URL或常见任务 ID 轮询。
+- `image_generate` 和 `video_generate` 支持可选 `inputImagePaths` 数组。用户上传或引用项目内图片并要求以图生图、图生视频时，Agent 应把相关路径放入 `inputImagePaths`；是否真正支持单图或多图参考取决于当前能力模型和 provider，而不是 PiAgentUI 工具只能文生图。
+- 图片和视频工具共用参考图 preflight。能力模型可在“高级兼容”里声明 `maxInputImages` 和 `maxInputBytes`；未声明时不限制参考图数量，但参考图总大小默认按 10MB 保护。本地项目图片和 data URL 会在转成上游请求前按预算压缩、降采样，避免多张大图被直接转成原始 base64 打爆上游请求。需要更大输入的模型可以显式调高 `maxInputBytes`。
+- 内置图片/视频工具不暴露模型选择参数。Agent、Skill 或插件不应传入模型名；模型选择由 PiAgentUI 模型设置里的默认能力模型决定，避免 LLM 幻觉出不存在的模型 ID。
+- 图片生成的默认协议 `openai-images` 不主动发送 `response_format`，以兼容不接受该顶层参数的上游。多数 OpenAI-compatible 生图模型保持默认即可；只有上游文档明确要求时，才展开“高级兼容”调整 `response_format`、`extra_body.response_format` 或 `return_base64`。内置工具会同时解析常见的 URL、data URL 和 base64 返回字段。
+- 图片生成未指定尺寸时默认使用 `1024x1024`，减少自然对话里漏填尺寸导致的失败。
+- 视频生成默认使用“自动端点”：优先尝试 `/videos`，必要时回退 `/videos/generations`，并轮询常见任务查询端点。只有上游文档明确要求固定创建路径时，才在“高级兼容”里调整。
+- 文字转语音默认只在工具调用明确指定音频格式时发送 `response_format`；语音转文字默认不额外发送 `response_format`。如果上游要求固定格式参数，可在“高级兼容”里打开。
+- Embedding 默认只发送 `model` 和 `input`；只有显式配置了 `dimensions` 时才会附加该参数。
+- MemPalace 长期记忆插件当前不使用这里的 Embedding 能力模型；它使用 MemPalace 自己的本地 ONNX embedding 配置，见 `memory.md`。
+- Skill 只描述“生成图片”“生成视频”“转写音频”“朗读这段文字”这类自然意图，不写死底层 API。
+
+能力模型执行层分两层：
+
+- 公共输入/输出层：负责项目文件路径解析、参考图片预处理、输出文件落盘、常见 URL/data URL/base64 结果解析。这一层不绑定具体 provider。
+- Provider adapter 层：负责把公共请求映射到具体协议，例如 OpenAI-compatible Images、OpenAI edits multipart、Google Gemini `contents.parts`。新增 provider 时应新增或扩展 adapter，不应把 provider 分支散落到工具入口、UI 或 Skill 文档里。
+
+在 Skill 里：
+
+- 纯 `SKILL.md` 只能给 Agent 行为说明，不能单独调用图片、视频、语音或 embedding 接口。
+- Skill 如果要使用能力模型，应配合插件提供的工具、MCP 或 Server API；Skill 文档只负责告诉 Agent 什么时候调用这些工具。
+- 插件附带 Skill 应写清楚工具用途、输入要求和输出格式，但不要把模型 API Key 或固定模型 ID 写死在 Skill 里。
+
+在插件里：
+
+- 插件配置字段通过 `uiHints.<field>.modelKind` 让配置界面显示对应模型列表；这个下拉显示全局已配置的能力模型，不受当前项目内置工具开关影响。
+- 插件运行时读取自己的配置值，例如 `provider/model`，再按 `models.json` 里的 `piagentui.capabilityModels.<kind>` 找到对应能力模型。
+- OpenClaw 插件的 `contracts` 会迁移到 `plugin.json.capabilities.contracts`，用于声明插件提供或需要的能力；这只是静态声明，不会自动运行 OpenClaw provider runtime。
+
 ## 常用字段
 
 供应商字段：
@@ -84,6 +204,25 @@ maxTokensField
 ```
 
 `input` 用来声明模型实际支持的输入类型。普通文本模型只写 `text`；只有确认 provider 和上游模型都支持图片时才加入 `image`。OpenAI 兼容接口不等于一定支持图片，如果上游返回 `unknown variant image_url` 或类似错误，应取消该模型的“支持图像输入”。
+
+图片能力模型的高级兼容选项：
+
+```text
+自动（推荐）                    不发送额外返回格式参数
+顶层 response_format=b64_json   适合明确支持 OpenAI 顶层 response_format 的接口
+顶层 response_format=url        适合明确支持 OpenAI 顶层 URL 返回格式的接口
+extra_body.response_format=url  适合 LiteLLM 或要求 extra_body 的兼容接口
+extra_body.response_format=b64_json
+return_base64=true              适合使用 return_base64 开关的接口
+```
+
+视频和语音能力模型也有少量高级兼容选项。默认值按“少发额外参数、自动尝试常见端点”的原则设计，大多数模型不需要修改：
+
+```text
+视频创建端点：自动 /videos -> /videos/generations
+文字转语音格式参数：自动，仅用户指定格式时发送 response_format
+语音转文字返回格式：自动，不发送 response_format
+```
 
 ## 思考等级
 

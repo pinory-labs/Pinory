@@ -16,6 +16,7 @@ import {
   resourceThemesDir
 } from "./paths.ts";
 import { directoryGuardExtensionDir, isDirectoryRestrictionEnabled } from "./directory-guard.ts";
+import { enabledCapabilityKinds } from "./model-config.ts";
 import { collectMcpServerPlans, defaultMcpPlanPath, hasMcpServers, mcpBridgeExtensionDir, writeMcpRuntimePlan } from "./mcp-plan.ts";
 import { discoverPluginResources } from "./plugin-discovery.ts";
 import { readPluginSkillPaths } from "./plugin-manifest.ts";
@@ -34,6 +35,7 @@ interface PiAgentUiResourceSettings {
 const systemPromptNames = ["SYSTEM.md", "system.md"];
 const appendSystemPromptNames = ["APPEND_SYSTEM.md", "append_system.md"];
 const agentsFileNames = ["AGENTS.md", "agents.md"];
+const modelCapabilityExtensionDir = join(projectRoot, "app", "core", "pi-extensions", "model-capabilities");
 const identityStartMarker = "<!-- PIAGENTUI_ASSISTANT_IDENTITY_START -->";
 const identityEndMarker = "<!-- PIAGENTUI_ASSISTANT_IDENTITY_END -->";
 const windowsAbsolutePathPattern = /^[A-Za-z]:[\\/]/;
@@ -48,7 +50,9 @@ export async function createPiAgentUiResourceOptions(options: {
   const resourceSettings = readResourceSettings();
   const enabledExtensionPaths = await collectEnabledExtensionPaths(options.cwd, options.agentDir, options.settingsManager);
   const mcpServerPlans = await collectMcpServerPlans(options);
+  const enabledModelCapabilityKinds = enabledCapabilityKinds(["imageGeneration", "videoGeneration", "textToSpeech", "speechToText"], options.cwd);
   process.env.PIAGENTUI_MCP_PLAN_DIR = defaultMcpPlanPath();
+  process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS = enabledModelCapabilityKinds.join(",");
   writeMcpRuntimePlan(options.cwd, mcpServerPlans);
   const systemPrompt = buildSystemPrompt(options.cwd, options.agentDir);
   const appendSystemPrompt = buildAppendSystemPrompt(options.cwd, options.agentDir);
@@ -58,6 +62,7 @@ export async function createPiAgentUiResourceOptions(options: {
     additionalExtensionPaths: dedupePaths([
       ...(isDirectoryRestrictionEnabled(options.cwd) ? [directoryGuardExtensionDir] : []),
       ...enabledExtensionPaths,
+      ...(enabledModelCapabilityKinds.length > 0 ? [modelCapabilityExtensionDir] : []),
       ...(hasMcpServers(mcpServerPlans) ? [mcpBridgeExtensionDir] : [])
     ]),
     additionalSkillPaths: dedupePaths([

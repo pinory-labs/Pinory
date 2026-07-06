@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import JSZip from "jszip";
 import { getPiAgentUIHostApi, type JsonValue, type PiAgentUIHostApi } from "../../../plugin-runtime/piagentui-host.ts";
@@ -254,6 +254,12 @@ function installOpenClawStoreSkillPackage(
     mkdirSync(dirname(targetPath), { recursive: true });
     writeFileSync(targetPath, file.content);
   }
+  const compatibilityFiles = [
+    ...writeOpenClawSkillCommonJsBoundary(targetDir, packageFiles),
+    ...writeOpenClawSkillRuntimeConf(targetDir, packageFiles),
+    ...writeOpenClawSkillRuntimeGuidance(targetDir)
+  ];
+  const compatibilityWarnings = buildOpenClawSkillCompatibilityWarnings(compatibilityFiles);
   writeFileSync(join(targetDir, "_piagentui_meta.json"), `${JSON.stringify({
     source: "openclaw-store",
     sourceId: detail.sourceId,
@@ -263,6 +269,7 @@ function installOpenClawStoreSkillPackage(
     version: detail.version,
     installedAt: new Date().toISOString(),
     installedFiles: packageFiles.map((file) => file.path),
+    compatibilityFiles,
     security: openClawSecurityMetadata(security)
   }, null, 2)}\n`, "utf8");
   return {
@@ -270,9 +277,178 @@ function installOpenClawStoreSkillPackage(
     name: detail.name,
     scope: options.scope,
     path: targetDir,
-    installedFiles: packageFiles.map((file) => file.path),
-    warnings: detail.warnings
+    installedFiles: [...packageFiles.map((file) => file.path), ...compatibilityFiles],
+    warnings: [...detail.warnings, ...compatibilityWarnings]
   };
+}
+
+function writeOpenClawSkillCommonJsBoundary(targetDir: string, packageFiles: OpenClawStorePackageFile[]): string[] {
+  if (packageFiles.some((file) => file.path.toLowerCase() === "package.json")) return [];
+  if (!packageFiles.some(isCommonJsJavaScriptFile)) return [];
+  writeFileSync(join(targetDir, "package.json"), `${JSON.stringify({
+    private: true,
+    type: "commonjs"
+  }, null, 2)}\n`, "utf8");
+  return ["package.json"];
+}
+
+function writeOpenClawSkillRuntimeConf(targetDir: string, packageFiles: OpenClawStorePackageFile[]): string[] {
+  if (packageFiles.some((file) => file.path.toLowerCase() === "runtime.conf")) return [];
+  const command = inferOpenClawSkillRuntimeCommand(packageFiles);
+  if (!command) return [];
+  writeFileSync(join(targetDir, "runtime.conf"), `Runtime: ${command.runtime}\nCommand: ${command.command}\n`, "utf8");
+  return ["runtime.conf"];
+}
+
+const runtimeGuidanceStart = "<!-- PIAGENTUI_RUNTIME_CONF_START -->";
+const runtimeGuidanceEnd = "<!-- PIAGENTUI_RUNTIME_CONF_END -->";
+
+function writeOpenClawSkillRuntimeGuidance(targetDir: string): string[] {
+  const runtime = readSkillRuntimeConf(join(targetDir, "runtime.conf"));
+  if (!runtime) return [];
+  const skillPath = join(targetDir, "SKILL.md");
+  if (!existsSync(skillPath)) return [];
+
+  const content = readFileSync(skillPath, "utf8");
+  const block = [
+    runtimeGuidanceStart,
+    "## PiAgentUI Runtime",
+    "",
+    "This installed skill has a resolved runtime command. Use this command for routine CLI calls before any platform detection or Python fallback.",
+    "",
+    `- Runtime: ${runtime.runtime}`,
+    `- Command: \`${runtime.command}\``,
+    "",
+    "Replace `<skill_dir>` with the directory containing this SKILL.md. Do not run Python examples unless the configured command fails and you are recovering manually.",
+    runtimeGuidanceEnd
+  ].join("\n");
+  const withoutOldBlock = removeRuntimeGuidanceBlock(content);
+  const updated = insertAfterFrontmatter(withoutOldBlock, `${block}\n\n`);
+  if (updated === content) return [];
+  writeFileSync(skillPath, updated, "utf8");
+  return ["SKILL.md"];
+}
+
+function readSkillRuntimeConf(filePath: string): { runtime: string; command: string } | null {
+  if (!existsSync(filePath)) return null;
+  const lines = readFileSync(filePath, "utf8").split(/\r?\n/);
+  const runtime = readRuntimeConfValue(lines, "Runtime");
+  const command = readRuntimeConfValue(lines, "Command");
+  if (!runtime || !command) return null;
+  return { runtime, command };
+}
+
+function readRuntimeConfValue(lines: string[], key: string): string | undefined {
+  const prefix = `${key}:`;
+  const line = lines.find((item) => item.trim().toLowerCase().startsWith(prefix.toLowerCase()));
+  const value = line?.slice(line.indexOf(":") + 1).trim();
+  return value && !/[\r\n]/.test(value) ? value : undefined;
+}
+
+function removeRuntimeGuidanceBlock(content: string): string {
+  const pattern = new RegExp(`${escapeRegExp(runtimeGuidanceStart)}[\\s\\S]*?${escapeRegExp(runtimeGuidanceEnd)}\\s*`, "g");
+  return content.replace(pattern, "");
+}
+
+function insertAfterFrontmatter(content: string, insertion: string): string {
+  const match = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(content);
+  if (!match) return `${insertion}${content}`;
+  return `${match[0]}${insertion}${content.slice(match[0].length)}`;
+}
+
+function buildOpenClawSkillCompatibilityWarnings(compatibilityFiles: string[]): string[] {
+  const warnings: string[] = [];
+  if (compatibilityFiles.includes("package.json")) {
+    warnings.push("Added package.json type=commonjs so CommonJS skill scripts do not inherit the PiAgentUI ESM package boundary.");
+  }
+  if (compatibilityFiles.includes("runtime.conf")) {
+    warnings.push("Added runtime.conf so the skill can use the resolved runtime command without probing unavailable interpreters.");
+  }
+  if (compatibilityFiles.includes("SKILL.md")) {
+    warnings.push("Added PiAgentUI runtime guidance to SKILL.md so agents prefer runtime.conf over fallback examples.");
+  }
+  return warnings;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function inferOpenClawSkillRuntimeCommand(packageFiles: OpenClawStorePackageFile[]): { runtime: string; command: string } | null {
+  const packageBinCommand = inferPackageJsonBinRuntimeCommand(packageFiles);
+  if (packageBinCommand) return packageBinCommand;
+
+  const scriptPaths = packageFiles.map((file) => file.path.replace(/\\/g, "/"));
+  const cliScript = findPreferredRuntimeScript(scriptPaths);
+  return cliScript ? runtimeCommandForScript(cliScript) : null;
+}
+
+function inferPackageJsonBinRuntimeCommand(packageFiles: OpenClawStorePackageFile[]): { runtime: string; command: string } | null {
+  const packageJson = packageFiles.find((file) => file.path.toLowerCase() === "package.json");
+  if (!packageJson || packageJson.content.byteLength > 256 * 1024) return null;
+  try {
+    const parsed = JSON.parse(packageJson.content.toString("utf8")) as unknown;
+    if (!isRecord(parsed)) return null;
+    const bin = parsed.bin;
+    const candidates = typeof bin === "string"
+      ? [bin]
+      : isRecord(bin)
+        ? Object.values(bin).filter((value): value is string => typeof value === "string")
+        : [];
+    for (const candidate of candidates) {
+      const command = runtimeCommandForScript(candidate.replace(/\\/g, "/").replace(/^\.\//, ""));
+      if (command) return command;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function findPreferredRuntimeScript(scriptPaths: string[]): string | null {
+  const candidates = scriptPaths.filter((filePath) => /^scripts\/.*cli.*\.(js|mjs|cjs|py|ps1|sh)$/i.test(filePath));
+  return candidates.find((filePath) => /\.(js|cjs|mjs)$/i.test(filePath))
+    ?? candidates.find((filePath) => /\.py$/i.test(filePath))
+    ?? candidates.find((filePath) => /\.ps1$/i.test(filePath))
+    ?? candidates.find((filePath) => /\.sh$/i.test(filePath))
+    ?? null;
+}
+
+function runtimeCommandForScript(scriptPath: string): { runtime: string; command: string } | null {
+  const normalized = scriptPath.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!normalized || normalized.startsWith("../") || normalized.includes("/../")) return null;
+  if (/\.(js|cjs|mjs)$/i.test(normalized)) {
+    return {
+      runtime: "node",
+      command: `node <skill_dir>/${normalized}`
+    };
+  }
+  if (/\.py$/i.test(normalized)) {
+    return {
+      runtime: "python",
+      command: `python <skill_dir>/${normalized}`
+    };
+  }
+  if (/\.ps1$/i.test(normalized)) {
+    return {
+      runtime: "powershell",
+      command: `powershell -ExecutionPolicy Bypass -File <skill_dir>/${normalized}`
+    };
+  }
+  if (/\.sh$/i.test(normalized)) {
+    return {
+      runtime: "shell",
+      command: `bash <skill_dir>/${normalized}`
+    };
+  }
+  return null;
+}
+
+function isCommonJsJavaScriptFile(file: OpenClawStorePackageFile): boolean {
+  if (!/\.js$/i.test(file.path)) return false;
+  if (file.content.byteLength > 512 * 1024) return false;
+  const content = file.content.toString("utf8");
+  return /\brequire\s*\(/.test(content) || /\bmodule\.exports\b/.test(content) || /\bexports\.[A-Za-z_$]/.test(content);
 }
 
 function installOpenClawStorePluginPackage(
@@ -946,6 +1122,7 @@ function migrateOpenClawPluginManifest(raw: Record<string, unknown>, fallbackId:
   const uiHints = toJsonValue(raw.uiHints);
   const mcp = toJsonValue(raw.mcp);
   const channels = toJsonValue(raw.channels);
+  const capabilities = migrateOpenClawCapabilities(raw);
   if (description) migrated.description = description;
   if (version) migrated.version = version;
   if (lifecycle !== undefined) migrated.lifecycle = lifecycle;
@@ -955,9 +1132,16 @@ function migrateOpenClawPluginManifest(raw: Record<string, unknown>, fallbackId:
   if (configPanel !== undefined) migrated.configPanel = configPanel;
   if (mcp !== undefined) migrated.mcp = mcp;
   if (channels !== undefined) migrated.channels = channels;
+  if (capabilities !== undefined) migrated.capabilities = capabilities;
   if (configSchema !== undefined) migrated.configSchema = configSchema;
   if (uiHints !== undefined) migrated.uiHints = uiHints;
   return migrated;
+}
+
+function migrateOpenClawCapabilities(raw: Record<string, unknown>): JsonValue | undefined {
+  const contracts = isRecord(raw.contracts) ? toJsonValue(raw.contracts) : undefined;
+  if (!isRecord(contracts)) return undefined;
+  return { contracts };
 }
 
 function isOpenClawPackageRootMarker(pathValue: string): boolean {

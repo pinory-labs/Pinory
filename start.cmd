@@ -14,6 +14,9 @@ if not exist "%NPM_CMD%" (
 )
 
 set "PATH=%NODE_DIR%;%PATH%"
+if exist "%ROOT%\runtime\python\python.exe" (
+  set "PATH=%ROOT%\runtime\python;%ROOT%\runtime\python\Scripts;%PATH%"
+)
 if exist "%ROOT%\runtime\git\bin\bash.exe" (
   set "PATH=%ROOT%\runtime\git\bin;%ROOT%\runtime\git\cmd;%ROOT%\runtime\git\usr\bin;%PATH%"
 )

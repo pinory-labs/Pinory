@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -7,6 +7,7 @@ import {
   getPiAgentUIHostApi,
   type BackgroundServiceHandle,
   type BackgroundServiceStopReason,
+  type ChannelAttachment,
   type ChannelNotificationTarget,
   type ChannelNotifyResult,
   type ChannelSlashCommand
@@ -20,7 +21,8 @@ import {
   parseFeishuMessageEvent,
   readFeishuChallenge,
   saveFeishuMessageResources,
-  sendFeishuTextMessage,
+  sendFeishuMessage,
+  sendFeishuReply,
   sendFeishuTextReply,
   unsupportedFeishuMessageText,
   verifyFeishuToken,
@@ -38,6 +40,7 @@ import {
   readAccount,
   saveWechatMessageResources,
   saveGetUpdatesBuf,
+  sendWechatMessage,
   sendTextMessage,
   type WechatAccount,
   type WechatMessage,
@@ -173,7 +176,13 @@ export async function startPiChannelsProject(request: { cwd: string }): Promise<
   channelApi(cwd).registerNotifyHandler({
     cwd,
     pluginId,
-    handler: (request) => sendProjectChannelNotification(request.cwd, request.text, request.channelId, request.target)
+    handler: (request) => sendProjectChannelNotification(
+      request.cwd,
+      request.text,
+      request.channelId,
+      request.target,
+      request.attachments
+    )
   });
   return startChannelBackgroundServices(cwd, config);
 }
@@ -243,7 +252,8 @@ async function sendProjectChannelNotification(
   cwd: string,
   text: string,
   channelId: string | undefined,
-  target: ChannelNotificationTarget | undefined
+  target: ChannelNotificationTarget | undefined,
+  attachments: ChannelAttachment[] | undefined
 ): Promise<ChannelNotifyResult> {
   const config = loadConfig(cwd);
   const deliveries: ChannelNotifyResult["deliveries"] = [];
@@ -252,10 +262,10 @@ async function sendProjectChannelNotification(
     return { delivered: false, message: "No channel specified", deliveries };
   }
   if (targetChannelId === wechatChannelId) {
-    deliveries.push(await sendWechatNotification(cwd, config.wechat, text, target));
+    deliveries.push(await sendWechatNotification(cwd, config.wechat, text, target, attachments));
   }
   if (targetChannelId === feishuChannelId) {
-    deliveries.push(await sendFeishuNotification(cwd, config.feishu, text, target));
+    deliveries.push(await sendFeishuNotification(cwd, config.feishu, text, target, attachments));
   }
   if (deliveries.length === 0) {
     return { delivered: false, message: `Unknown channel: ${channelId ?? ""}`, deliveries };
@@ -275,11 +285,36 @@ function normalizeNotificationChannelId(value: string | undefined): string {
   return "";
 }
 
+function mimeTypeFromFileName(filePath: string): string {
+  const extension = path.extname(filePath).toLowerCase();
+  if (extension === ".png") return "image/png";
+  if (extension === ".jpg" || extension === ".jpeg") return "image/jpeg";
+  if (extension === ".gif") return "image/gif";
+  if (extension === ".webp") return "image/webp";
+  if (extension === ".bmp") return "image/bmp";
+  if (extension === ".mp4") return "video/mp4";
+  if (extension === ".webm") return "video/webm";
+  if (extension === ".mov") return "video/quicktime";
+  if (extension === ".mp3") return "audio/mpeg";
+  if (extension === ".wav") return "audio/wav";
+  if (extension === ".ogg") return "audio/ogg";
+  if (extension === ".pdf") return "application/pdf";
+  if (extension === ".txt" || extension === ".md") return "text/plain";
+  if (extension === ".csv") return "text/csv";
+  if (extension === ".json") return "application/json";
+  if (extension === ".doc") return "application/msword";
+  if (extension === ".docx") return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  if (extension === ".xls") return "application/vnd.ms-excel";
+  if (extension === ".xlsx") return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  return "application/octet-stream";
+}
+
 async function sendWechatNotification(
   cwd: string,
   config: WechatConfig,
   text: string,
-  target: ChannelNotificationTarget | undefined
+  target: ChannelNotificationTarget | undefined,
+  attachments: ChannelAttachment[] | undefined
 ): Promise<ChannelNotifyResult["deliveries"][number]> {
   if (!config.autoStart) {
     return { channelId: wechatChannelId, status: "skipped", message: "wechat channel disabled" };
@@ -292,12 +327,14 @@ async function sendWechatNotification(
   if (!isChannelTarget(target, wechatChannelId)) {
     return { channelId: wechatChannelId, status: "skipped", message: "wechat notification target missing" };
   }
+  const files = normalizeChannelAttachments(cwd, attachments);
   try {
-    await sendTextMessage({
+    await sendWechatMessage({
       account,
       to: target.targetId,
       groupId: target.groupId,
       text,
+      attachments: files,
       contextToken: target.contextToken,
       runId: randomUUID()
     });
@@ -306,7 +343,8 @@ async function sendWechatNotification(
       channel: wechatChannelId,
       targetId: target.targetId,
       groupId: target.groupId,
-      participantId: target.participantId
+      participantId: target.participantId,
+      attachments: files.length
     });
     return {
       channelId: wechatChannelId,
@@ -332,7 +370,8 @@ async function sendFeishuNotification(
   cwd: string,
   config: FeishuConfig,
   text: string,
-  target: ChannelNotificationTarget | undefined
+  target: ChannelNotificationTarget | undefined,
+  attachments: ChannelAttachment[] | undefined
 ): Promise<ChannelNotifyResult["deliveries"][number]> {
   if (!config.autoStart) {
     return { channelId: feishuChannelId, status: "skipped", message: "feishu channel disabled" };
@@ -344,18 +383,21 @@ async function sendFeishuNotification(
   if (!isChannelTarget(target, feishuChannelId)) {
     return { channelId: feishuChannelId, status: "skipped", message: "feishu notification target missing" };
   }
+  const files = normalizeChannelAttachments(cwd, attachments);
   try {
-    await sendFeishuTextMessage({
+    await sendFeishuMessage({
       dataDir: dir,
       config,
-      target,
-      text
+      chatId: target.targetId,
+      text,
+      attachments: files
     });
     channelApi(cwd).appendRun(dir, {
       status: "notification-sent",
       channel: feishuChannelId,
       targetId: target.targetId,
-      participantId: target.participantId
+      participantId: target.participantId,
+      attachments: files.length
     });
     return {
       channelId: feishuChannelId,
@@ -379,6 +421,79 @@ async function sendFeishuNotification(
 
 function isChannelTarget(target: ChannelNotificationTarget | null | undefined, channelId: string): target is ChannelNotificationTarget {
   return Boolean(target?.channelId === channelId && target.targetId.trim() && target.participantId.trim());
+}
+
+function normalizeChannelAttachments(cwd: string, attachments: ChannelAttachment[] | undefined): ChannelAttachment[] {
+  if (!attachments?.length) return [];
+  const projectRoot = path.resolve(cwd);
+  const restrictToProject = isProjectDirectoryRestrictionEnabled(cwd);
+  const result: ChannelAttachment[] = [];
+  const seen = new Set<string>();
+  for (const attachment of attachments) {
+    if (!attachment?.path?.trim()) continue;
+    const filePath = resolveAttachmentPath(cwd, attachment.path);
+    if (restrictToProject && !channelApi(cwd).path.isSameOrInsideDirectory(projectRoot, filePath)) continue;
+    let stat;
+    try {
+      stat = statSync(filePath);
+    } catch {
+      continue;
+    }
+    if (!stat.isFile()) continue;
+    const key = path.normalize(filePath).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push({
+      path: filePath,
+      name: attachment.name?.trim() || path.basename(filePath),
+      mimeType: attachment.mimeType?.trim() || mimeTypeFromFileName(filePath)
+    });
+  }
+  return result.slice(0, 8);
+}
+
+function resolveAttachmentPath(cwd: string, rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed.startsWith("file://")) {
+    try {
+      let pathname = decodeURIComponent(new URL(trimmed).pathname);
+      if (/^\/[A-Za-z]:\//.test(pathname)) pathname = pathname.slice(1);
+      return path.resolve(pathname);
+    } catch {
+      return path.resolve(cwd, trimmed);
+    }
+  }
+  return path.isAbsolute(trimmed) || path.win32.isAbsolute(trimmed)
+    ? path.resolve(trimmed)
+    : path.resolve(cwd, trimmed);
+}
+
+function isProjectDirectoryRestrictionEnabled(cwd: string): boolean {
+  const settingsPath = path.join(cwd, ".pi", "settings.json");
+  if (!existsSync(settingsPath)) return false;
+  try {
+    const parsed = JSON.parse(readFileSync(settingsPath, "utf8")) as unknown;
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
+    const appSettings = (parsed as Record<string, unknown>).piagentui;
+    return typeof appSettings === "object" &&
+      appSettings !== null &&
+      !Array.isArray(appSettings) &&
+      (appSettings as Record<string, unknown>).directoryRestriction === "project";
+  } catch {
+    return false;
+  }
+}
+
+function withReplyPrefix(
+  cwd: string,
+  reply: { text: string; attachments: ChannelAttachment[] },
+  prefix: string
+): { text: string; attachments: ChannelAttachment[] } {
+  const text = prefix && reply.text ? `${prefix}${reply.text}` : reply.text;
+  return {
+    text,
+    attachments: normalizeChannelAttachments(cwd, reply.attachments)
+  };
 }
 
 async function startWechatChannel(cwd: string, config: WechatConfig): Promise<string> {
@@ -706,7 +821,8 @@ async function handleWechatInboundMessage(
     text: inboundText,
     sessionScope: currentChannelSessionScope(dir, config.sessionPrefix, route.participantId)
   }, config);
-  if (!reply.trim()) {
+  const output = withReplyPrefix(cwd, reply, config.replyPrefix);
+  if (!output.text.trim() && output.attachments.length === 0) {
     channelApi(cwd).appendRun(dir, {
       status: "ignored",
       reason: "empty-reply",
@@ -717,12 +833,12 @@ async function handleWechatInboundMessage(
     });
     return;
   }
-  const output = config.replyPrefix ? `${config.replyPrefix}${reply}` : reply;
-  await sendTextMessage({
+  await sendWechatMessage({
     account,
     to: groupId || from,
     groupId,
-    text: output,
+    text: output.text,
+    attachments: output.attachments,
     contextToken: message.context_token,
     runId: randomUUID()
   });
@@ -736,7 +852,8 @@ async function handleWechatInboundMessage(
     mediaSaved: mediaResources.saved.length,
     mediaFailed: mediaResources.failed.length,
     inputChars: inboundText.length,
-    outputChars: output.length
+    outputChars: output.text.length,
+    attachments: output.attachments.length
   });
 }
 
@@ -750,15 +867,16 @@ function runWechatReply(
     sessionScope?: string;
   },
   config: WechatConfig
-): Promise<string> {
+): Promise<{ text: string; attachments: ChannelAttachment[] }> {
   const systemPrompt = [
     "You are replying through the WeChat official channel.",
     "Return only the message body. Do not output channel notes, JSON, or Markdown wrappers.",
+    "When you need to send a project file, include its project file path in the body so PiAgentUI can deliver it as an attachment.",
     "",
     `WeChat user: ${message.senderId}`,
     message.groupId ? `WeChat group: ${message.groupId}` : ""
   ].filter(Boolean).join("\n");
-  return channelApi(cwd).runTextReply({
+  return channelApi(cwd).runReply({
     cwd,
     channelId: wechatChannelId,
     participantId: message.participantId,
@@ -1098,7 +1216,8 @@ async function handleFeishuInboundMessage(
     config,
     currentChannelSessionScope(dir, config.sessionPrefix, route.participantId)
   );
-  if (!reply.trim()) {
+  const output = withReplyPrefix(cwd, reply, config.replyPrefix);
+  if (!output.text.trim() && output.attachments.length === 0) {
     channelApi(cwd).appendRun(dir, {
       status: "ignored",
       channel: feishuChannelId,
@@ -1109,12 +1228,12 @@ async function handleFeishuInboundMessage(
     });
     return;
   }
-  const output = config.replyPrefix ? `${config.replyPrefix}${reply}` : reply;
-  await sendFeishuTextReply({
+  await sendFeishuReply({
     dataDir: dir,
     config,
     messageId: event.messageId,
-    text: output
+    text: output.text,
+    attachments: output.attachments
   });
   channelApi(cwd).appendRun(dir, {
     status: "replied",
@@ -1128,7 +1247,8 @@ async function handleFeishuInboundMessage(
     mediaFailed: mediaResources.failed.length,
     messageKey,
     inputChars: inboundText.length,
-    outputChars: output.length
+    outputChars: output.text.length,
+    attachments: output.attachments.length
   });
 }
 
@@ -1139,17 +1259,18 @@ function runFeishuReply(
   inboundText: string,
   config: FeishuConfig,
   sessionScope: string | undefined
-): Promise<string> {
+): Promise<{ text: string; attachments: ChannelAttachment[] }> {
   const systemPrompt = [
     "You are replying through the Feishu official channel.",
     "Return only the message body. Do not output channel notes, JSON, or Markdown wrappers.",
+    "When you need to send a project file, include its project file path in the body so PiAgentUI can deliver it as an attachment.",
     "",
     `Feishu user: ${event.senderId}`,
     event.chatId && event.chatType !== "p2p" ? `Feishu group: ${event.chatId}` : "",
     event.chatType ? `Feishu chat type: ${event.chatType}` : "",
     event.messageType !== "text" ? `Message type: ${event.messageType}` : ""
   ].filter(Boolean).join("\n");
-  return channelApi(cwd).runTextReply({
+  return channelApi(cwd).runReply({
     cwd,
     channelId: feishuChannelId,
     participantId,

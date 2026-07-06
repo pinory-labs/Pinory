@@ -25,9 +25,16 @@ export type ChannelNotifyResult = {
   deliveries: ChannelNotifyDelivery[];
 };
 
+export type ChannelAttachment = {
+  path: string;
+  name?: string;
+  mimeType?: string;
+};
+
 export type ChannelNotifyRequest = {
   cwd: string;
   text: string;
+  attachments?: ChannelAttachment[];
   channelId?: string;
   target?: ChannelNotificationTarget;
   taskId?: string;
@@ -89,6 +96,11 @@ export type ChannelTurnContext = {
   systemPrompt?: string;
 };
 
+export type ChannelReply = {
+  text: string;
+  attachments: ChannelAttachment[];
+};
+
 export type ChannelReplyWorkerRetainOptions = {
   cwd: string;
   workerEnv?: string;
@@ -98,6 +110,7 @@ type ChannelWorkerResponse = {
   id?: unknown;
   ok?: unknown;
   text?: unknown;
+  attachments?: unknown;
   error?: unknown;
   event?: unknown;
 };
@@ -105,7 +118,7 @@ type ChannelWorkerResponse = {
 type ChannelWorkerCommand = "prompt" | "compact";
 
 type PendingReply = {
-  resolve: (text: string) => void;
+  resolve: (reply: ChannelReply) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
   sessionId: string;
@@ -261,12 +274,17 @@ export function appendChannelRun(dir: string, run: ChannelRunRecord): void {
 }
 
 export async function runChannelTextReply(options: ChannelTextReplyOptions): Promise<string> {
+  const reply = await runChannelReply(options);
+  return reply.text;
+}
+
+export async function runChannelReply(options: ChannelTextReplyOptions): Promise<ChannelReply> {
   const modelPatterns = normalizeModelPatterns(options.modelPatterns);
   const attempts = modelPatterns.length > 0 ? modelPatterns : [undefined];
   const errors: string[] = [];
   for (const modelPattern of attempts) {
     try {
-      return await runChannelTextReplyAttempt(options, modelPattern);
+      return await runChannelReplyAttempt(options, modelPattern);
     } catch (error) {
       const label = modelPattern ? `模型 ${modelPattern}` : "默认模型";
       errors.push(`${label}: ${error instanceof Error ? error.message : String(error)}`);
@@ -275,7 +293,7 @@ export async function runChannelTextReply(options: ChannelTextReplyOptions): Pro
   throw new Error(errors.join("\n"));
 }
 
-function runChannelTextReplyAttempt(options: ChannelTextReplyOptions, modelPattern: string | undefined): Promise<string> {
+function runChannelReplyAttempt(options: ChannelTextReplyOptions, modelPattern: string | undefined): Promise<ChannelReply> {
   const worker = getChannelReplyWorker(options);
   return sendChannelWorkerRequest(worker, "prompt", options, modelPattern);
 }
@@ -287,7 +305,7 @@ export async function runChannelCompact(options: ChannelControlOptions): Promise
   for (const modelPattern of attempts) {
     try {
       const worker = getChannelReplyWorker(options);
-      return await sendChannelWorkerRequest(worker, "compact", options, modelPattern);
+      return (await sendChannelWorkerRequest(worker, "compact", options, modelPattern)).text;
     } catch (error) {
       const label = modelPattern ? `模型 ${modelPattern}` : "默认模型";
       errors.push(`${label}: ${error instanceof Error ? error.message : String(error)}`);
@@ -387,7 +405,7 @@ function sendChannelWorkerRequest(
   command: ChannelWorkerCommand,
   options: ChannelTextReplyOptions | ChannelControlOptions,
   modelPattern: string | undefined
-): Promise<string> {
+): Promise<ChannelReply> {
   return new Promise((resolvePromise, rejectPromise) => {
     if (worker.closed || worker.child.exitCode !== null || worker.child.stdin.destroyed) {
       rejectPromise(new Error("channel reply worker is closed"));
@@ -470,10 +488,32 @@ function handleChannelWorkerLine(worker: ChannelReplyWorker, line: string): void
 
   if (response.ok === true) {
     notifySessionFileChanged({ sessionId: pending.sessionId, reason: "channel" });
-    pending.resolve(typeof response.text === "string" ? response.text : "");
+    pending.resolve({
+      text: typeof response.text === "string" ? response.text : "",
+      attachments: normalizeChannelAttachments(response.attachments)
+    });
     return;
   }
   pending.reject(new Error(typeof response.error === "string" ? response.error : "channel 回复失败"));
+}
+
+function normalizeChannelAttachments(value: unknown): ChannelAttachment[] {
+  if (!Array.isArray(value)) return [];
+  const result: ChannelAttachment[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (!isRecord(item) || typeof item.path !== "string" || !item.path.trim()) continue;
+    const attachment: ChannelAttachment = {
+      path: item.path.trim()
+    };
+    if (typeof item.name === "string" && item.name.trim()) attachment.name = item.name.trim();
+    if (typeof item.mimeType === "string" && item.mimeType.trim()) attachment.mimeType = item.mimeType.trim();
+    const key = `${pathKey(attachment.path)}|${attachment.name ?? ""}|${attachment.mimeType ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(attachment);
+  }
+  return result.slice(0, 8);
 }
 
 function closeChannelReplyWorker(worker: ChannelReplyWorker, error: Error): void {
