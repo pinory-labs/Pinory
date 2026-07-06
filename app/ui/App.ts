@@ -1,8 +1,20 @@
 import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import MarkdownIt from "markdown-it";
 import { thinkingLevels } from "./app/constants";
+import {
+  appendRuntimeMessageToList,
+  applyMessagePageToList,
+  createClientTurnIds as createMessageFlowClientTurnIds,
+  filterResolvedPendingMessages,
+  hasMatchingPendingMessage as hasMatchingPendingMessageInQueue,
+  hasMatchingRealMessageFrom as hasMatchingRealMessageFromList,
+  mergeDisplayAndPendingMessages,
+  messageKey,
+  upsertMessageById
+} from "./app/message-flow";
 import { capabilityApiOptions, capabilityKindDescriptions, capabilityKindLabels, capabilityManagerTabs, defaultCapabilityInput, defaultCapabilityOutput, imageResponseModeOptions, speechFormatModeOptions, transcriptionFormatModeOptions, videoCreateEndpointModeOptions } from "./app/model-capabilities";
 import { isAbortMessage } from "../shared/abort-message";
+import type { ClientTurnIds } from "./app/message-flow";
 import type { AgentHealth, AgentState, Attachment, BootstrapData, CapabilityModelConfig, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ConfigSummary, DialogKey, DirectoryRestrictionMode, FilePreview, ForkMessage, LoopControlAction, LoopEvent, McpServerConfig, MessagePage, Model, ModelCapabilityGroups, ModelCapabilityKind, ModelConfigModel, ModelConfigProvider, ModelsConfigResponse, Project, ProjectFile, PromptFile, ResourceImportKind, ResourceImportPreview, ResourceImportScope, ResourceItem, Session, SessionStats, SessionTreeEntry, SessionTreeNode, SkillItem, TaskDelivery, TaskDraft, TaskItem, TaskRun, TaskScheduleKind, TasksConfig, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./app/types";
 
 type BranchTreeRow = {
@@ -49,10 +61,6 @@ type RuntimeEventPayload = {
   toolName?: unknown;
   errorMessage?: unknown;
   aborted?: unknown;
-};
-type ClientTurnIds = {
-  clientTurnId: string;
-  clientMessageId: string;
 };
 type StreamingState = {
   isStreaming: boolean;
@@ -2066,13 +2074,7 @@ export default defineComponent({
     }
 
     function applyMessagePage(page: MessagePage, mode: "replace" | "prepend" = "replace") {
-      if (mode === "prepend") {
-        const existingIds = new Set(messages.value.map((message) => messageKey(message)));
-        const olderMessages = page.messages.filter((message) => !existingIds.has(messageKey(message)));
-        messages.value = [...olderMessages, ...messages.value];
-      } else {
-        messages.value = page.messages;
-      }
+      messages.value = applyMessagePageToList(messages.value, page, mode);
       messageWindowTotal.value = page.total;
       messageWindowOffset.value = page.offset;
     }
@@ -2083,58 +2085,21 @@ export default defineComponent({
     }
 
     function upsertRuntimeMessage(message: ChatMessage) {
-      const index = messages.value.findIndex((item) => item.id === message.id);
-      if (index >= 0) {
-        messages.value = messages.value.map((item) => (item.id === message.id ? message : item));
-      } else {
-        messages.value = [...messages.value, message];
-        messageWindowTotal.value = Math.max(messageWindowTotal.value + 1, messages.value.length);
+      const nextMessages = upsertMessageById(messages.value, message);
+      if (nextMessages.length > messages.value.length) {
+        messageWindowTotal.value = Math.max(messageWindowTotal.value + 1, nextMessages.length);
       }
+      messages.value = nextMessages;
       clearResolvedPendingMessages();
     }
 
     function appendRuntimeMessage(message: ChatMessage) {
-      const index = messages.value.findIndex((item) => messageIdentityMatches(item, message));
-      if (index >= 0) {
-        messages.value = messages.value.map((item) => (messageIdentityMatches(item, message) ? reconcileRuntimeMessage(item, message) : item));
-      } else {
-        messages.value = [...messages.value, message];
-        messageWindowTotal.value = Math.max(messageWindowTotal.value + 1, messages.value.length);
+      const nextMessages = appendRuntimeMessageToList(messages.value, message);
+      if (nextMessages.length > messages.value.length) {
+        messageWindowTotal.value = Math.max(messageWindowTotal.value + 1, nextMessages.length);
       }
+      messages.value = nextMessages;
       clearResolvedPendingMessages();
-    }
-
-    function reconcileRuntimeMessage(existing: ChatMessage, incoming: ChatMessage): ChatMessage {
-      if (!messagesMatchByClientId(existing, incoming)) return incoming;
-      const nextBlocks = preservedLocalMediaBlocks(existing.blocks, incoming.blocks);
-      const nextDisplayBlocks = preservedLocalMediaBlocks(existing.displayBlocks, incoming.displayBlocks);
-      if (!nextBlocks && !nextDisplayBlocks) return incoming;
-      return {
-        ...incoming,
-        ...(nextBlocks ? { blocks: nextBlocks } : {}),
-        ...(nextDisplayBlocks ? { displayBlocks: nextDisplayBlocks } : {})
-      };
-    }
-
-    function preservedLocalMediaBlocks(existing?: ChatMessageBlock[], incoming?: ChatMessageBlock[]): ChatMessageBlock[] | undefined {
-      if (!existing || existing.length === 0 || !messageBlocksHaveMedia(existing)) return undefined;
-      if (messageBlocksHaveMedia(incoming)) return undefined;
-      return existing;
-    }
-
-    function messageBlocksHaveMedia(blocks?: ChatMessageBlock[]): boolean {
-      return Boolean(blocks?.some((block) => block.type === "image" || block.type === "video"));
-    }
-
-    function messageKey(message: ChatMessage) {
-      return message.entryId || message.id;
-    }
-
-    function messageIdentityMatches(left: ChatMessage, right: ChatMessage): boolean {
-      if (left.clientMessageId && right.clientMessageId) {
-        return left.clientMessageId === right.clientMessageId;
-      }
-      return messageKey(left) === messageKey(right);
     }
 
     function hasMatchingRealMessage(pending: ChatMessage) {
@@ -2142,54 +2107,16 @@ export default defineComponent({
     }
 
     function hasMatchingRealMessageFrom(sourceMessages: ChatMessage[], pending: ChatMessage) {
-      return sourceMessages.some((message) => (
-        message.role === pending.role &&
-        (
-          messagesMatchByClientId(message, pending) ||
-          (!message.clientMessageId && !pending.clientMessageId && normalizeMessageText(message.text) === normalizeMessageText(pending.text))
-        )
-      ));
+      return hasMatchingRealMessageFromList(sourceMessages, pending);
     }
 
     function hasMatchingPendingMessage(message: ChatMessage) {
-      return pendingMessages.value.some((pending) => (
-        pending.role === message.role &&
-        (
-          messagesMatchByClientId(pending, message) ||
-          (!pending.clientMessageId && !message.clientMessageId && normalizeMessageText(pending.text) === normalizeMessageText(message.text))
-        )
-      ));
-    }
-
-    function messagesMatchByClientId(left: ChatMessage, right: ChatMessage): boolean {
-      return Boolean(left.clientMessageId && right.clientMessageId && left.clientMessageId === right.clientMessageId);
-    }
-
-    function mergeDisplayAndPendingMessages(displayMessages: ChatMessage[], pendingMessagesToMerge: ChatMessage[]) {
-      if (pendingMessagesToMerge.length === 0) return displayMessages;
-      const result = [...displayMessages];
-      const anchorOffsets = new Map<string, number>();
-      for (const pending of pendingMessagesToMerge) {
-        const anchorKey = pending.pendingAnchorKey;
-        if (!anchorKey) {
-          result.push(pending);
-          continue;
-        }
-        const anchorIndex = result.findIndex((message) => messageKey(message) === anchorKey);
-        if (anchorIndex === -1) {
-          result.push(pending);
-          continue;
-        }
-        const offset = anchorOffsets.get(anchorKey) ?? 0;
-        result.splice(anchorIndex + 1 + offset, 0, pending);
-        anchorOffsets.set(anchorKey, offset + 1);
-      }
-      return result;
+      return hasMatchingPendingMessageInQueue(pendingMessages.value, message);
     }
 
     function clearResolvedPendingMessages() {
       if (pendingMessages.value.length === 0) return;
-      pendingMessages.value = pendingMessages.value.filter((message) => !hasMatchingRealMessage(message));
+      pendingMessages.value = filterResolvedPendingMessages(pendingMessages.value, messages.value);
     }
 
     function createPendingMessage(text: string, imageAttachments: Attachment[] = [], anchorKey?: string, clientIds?: ClientTurnIds): ChatMessage {
@@ -2241,10 +2168,7 @@ export default defineComponent({
     }
 
     function createClientTurnIds(): ClientTurnIds {
-      return {
-        clientTurnId: createClientSessionId(),
-        clientMessageId: createClientSessionId()
-      };
+      return createMessageFlowClientTurnIds(createClientSessionId);
     }
 
     function enterBlankSessionIfEmptyProject() {
