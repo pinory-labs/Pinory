@@ -550,7 +550,7 @@ async function pollVideoTask(
         if (asset) return asset;
         const status = extractStatus(parsed);
         if (status === "failed" || status === "error" || status === "cancelled") {
-          throw new Error(extractJsonMessage(parsed) || `视频生成失败：${status}`);
+          throw new Error(formatTaskFailure("视频生成失败", status, parsed));
         }
         if (isPendingStatus(status)) {
           sawPending = true;
@@ -798,11 +798,6 @@ function extractStatus(value: unknown): string {
   return "";
 }
 
-function extractJsonMessage(value: unknown): string {
-  if (!isRecord(value)) return "";
-  return readStringField(value, "message") || readStringField(value, "error") || extractJsonMessage(value.error) || extractJsonMessage(value.data);
-}
-
 function formatResponseErrorText(status: number, text: string, context: CapabilityResponseErrorContext): string {
   const details = extractResponseErrorDetails(text);
   const http = formatHttpError(status, details);
@@ -813,6 +808,13 @@ function formatResponseErrorText(status: number, text: string, context: Capabili
   return `${prefix}${upstream ? `：${upstream}` : `：${trimText(text) || "空响应"}`}`;
 }
 
+function formatTaskFailure(prefix: string, status: string, payload: unknown): string {
+  const details = readResponseErrorDetails(payload);
+  const tags = [details.type, details.code].filter((item, index, items) => item && items.indexOf(item) === index);
+  const upstream = formatUpstreamError(details, stringifyPayloadForError(payload));
+  return `${prefix}：${status}${tags.length > 0 ? `（${tags.join(" / ")}）` : ""}${upstream ? `：${upstream}` : ""}`;
+}
+
 function formatHttpError(status: number, details: ParsedResponseError): string {
   const tags = [details.type, details.code].filter((item, index, items) => item && items.indexOf(item) === index);
   return tags.length > 0 ? `HTTP ${status}（${tags.join(" / ")}）` : `HTTP ${status}`;
@@ -821,6 +823,14 @@ function formatHttpError(status: number, details: ParsedResponseError): string {
 function formatUpstreamError(details: ParsedResponseError, text: string): string {
   if (details.message) return trimText(details.message);
   return trimText(text.trim());
+}
+
+function stringifyPayloadForError(value: unknown): string {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return "";
+  }
 }
 
 function extractResponseErrorDetails(text: string): ParsedResponseError {
