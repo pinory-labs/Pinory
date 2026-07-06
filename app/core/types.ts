@@ -310,6 +310,7 @@ export type UiToolCallContent = { type: "toolCall"; toolCallId: string; toolName
 
 export type UiMessageBlock =
   | UiTextContent
+  | UiMessageImageContent
   | UiThinkingContent
   | UiToolCallContent;
 

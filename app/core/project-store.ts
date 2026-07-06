@@ -663,6 +663,11 @@ function contentToBlocks(content: unknown): UiMessageBlock[] {
       if (thinkingText) blocks.push({ type: "thinking", thinking: thinkingText });
       continue;
     }
+    if (record.type === "image") {
+      const image = normalizeImageContent(record);
+      if (image) blocks.push(image);
+      continue;
+    }
     const text = readBlockText(record, "text");
     if (text) blocks.push({ type: "text", text });
   }
