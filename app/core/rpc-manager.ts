@@ -25,6 +25,14 @@ import type { JsonValue, RpcCommand } from "./types.ts";
 import type { AgentSessionLike } from "./pi-types.ts";
 
 type CommandBody = RpcCommand extends infer Command ? Command extends RpcCommand ? Omit<Command, "id"> : never : never;
+type PendingClientMessage = {
+  clientTurnId: string;
+  clientMessageId: string;
+  normalizedText: string;
+  queuedAt: number;
+};
+const maxPendingClientMessages = 20;
+const pendingClientMessageTtlMs = 2 * 60 * 1000;
 type StartRpcSessionOptions = {
   newSessionId?: string;
 };
@@ -48,6 +56,7 @@ export class AgentSessionWrapper {
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private onDestroyCallback: (() => void) | null = null;
   private destroyPromise: Promise<void> | null = null;
+  private pendingClientMessages: PendingClientMessage[] = [];
   private _alive = true;
   readonly inner: AgentSessionLike;
 
@@ -69,7 +78,7 @@ export class AgentSessionWrapper {
 
   start(): void {
     this.unsubscribe = this.inner.subscribe((event) => {
-      const normalized = event as AgentEvent;
+      const normalized = this.annotateClientIdsForEvent(event as AgentEvent);
       this.resetIdleTimer();
       notifySessionRuntimeEvent({ sessionId: this.sessionId, event: normalized });
       for (const listener of this.listeners) listener(normalized);
@@ -98,6 +107,58 @@ export class AgentSessionWrapper {
     pruneHistoryImageBlocks(this.inner.messages);
   }
 
+  private queueClientMessage(command: CommandBody): void {
+    if (
+      (command.type !== "prompt" && command.type !== "steer" && command.type !== "follow_up")
+      || !isNonEmptyString(command.clientTurnId)
+      || !isNonEmptyString(command.clientMessageId)
+    ) {
+      return;
+    }
+    const queuedAt = Date.now();
+    this.prunePendingClientMessages(queuedAt);
+    this.pendingClientMessages.push({
+      clientTurnId: command.clientTurnId,
+      clientMessageId: command.clientMessageId,
+      normalizedText: normalizeClientMessageText(command.message),
+      queuedAt
+    });
+    if (this.pendingClientMessages.length > maxPendingClientMessages) {
+      this.pendingClientMessages = this.pendingClientMessages.slice(-maxPendingClientMessages);
+    }
+  }
+
+  private removeQueuedClientMessage(clientMessageId: string): void {
+    this.pendingClientMessages = this.pendingClientMessages.filter((message) => message.clientMessageId !== clientMessageId);
+  }
+
+  private prunePendingClientMessages(now = Date.now()): void {
+    if (this.pendingClientMessages.length === 0) return;
+    const cutoff = now - pendingClientMessageTtlMs;
+    this.pendingClientMessages = this.pendingClientMessages.filter((message) => message.queuedAt >= cutoff);
+  }
+
+  private annotateClientIdsForEvent(event: AgentEvent): AgentEvent {
+    this.prunePendingClientMessages();
+    let nextEvent: AgentEvent = event;
+    const consumeSingleMessage = event.type === "message_end";
+    const annotatedMessage = annotateClientMessageRecord(event.message, this.pendingClientMessages, consumeSingleMessage);
+    if (annotatedMessage !== event.message) {
+      nextEvent = { ...nextEvent, message: annotatedMessage };
+    }
+
+    if (Array.isArray(event.messages)) {
+      let changed = false;
+      const nextMessages = event.messages.map((message) => {
+        const annotated = annotateClientMessageRecord(message, this.pendingClientMessages, true);
+        if (annotated !== message) changed = true;
+        return annotated;
+      });
+      if (changed) nextEvent = { ...nextEvent, messages: nextMessages };
+    }
+    return nextEvent;
+  }
+
   isStaleWithSessionFile(filePath: string): boolean {
     if (!this._alive || this.inner.isStreaming || this.inner.isCompacting) return false;
     try {
@@ -117,6 +178,7 @@ export class AgentSessionWrapper {
         this.clampCurrentThinkingLevel();
         await this.ensurePromptTarget(typedCommand.targetId);
         this.prunePromptHistoryImages();
+        this.queueClientMessage(typedCommand);
         const options: Parameters<AgentSessionLike["prompt"]>[1] = {};
         if (typedCommand.images && typedCommand.images.length > 0) {
           options.images = typedCommand.images;
@@ -124,18 +186,33 @@ export class AgentSessionWrapper {
         if (typedCommand.streamingBehavior) {
           options.streamingBehavior = typedCommand.streamingBehavior;
         }
-        void this.inner.prompt(typedCommand.message, options).catch(() => {});
+        const clientMessageId = typedCommand.clientMessageId;
+        void this.inner.prompt(typedCommand.message, options).catch(() => {
+          if (isNonEmptyString(clientMessageId)) this.removeQueuedClientMessage(clientMessageId);
+        });
         return null;
       }
       case "steer":
         this.clampCurrentThinkingLevel();
         this.prunePromptHistoryImages();
-        await this.inner.steer(typedCommand.message, typedCommand.images ?? []);
+        this.queueClientMessage(typedCommand);
+        try {
+          await this.inner.steer(typedCommand.message, typedCommand.images ?? []);
+        } catch (error) {
+          if (isNonEmptyString(typedCommand.clientMessageId)) this.removeQueuedClientMessage(typedCommand.clientMessageId);
+          throw error;
+        }
         return null;
       case "follow_up":
         this.clampCurrentThinkingLevel();
         this.prunePromptHistoryImages();
-        await this.inner.followUp(typedCommand.message, typedCommand.images ?? []);
+        this.queueClientMessage(typedCommand);
+        try {
+          await this.inner.followUp(typedCommand.message, typedCommand.images ?? []);
+        } catch (error) {
+          if (isNonEmptyString(typedCommand.clientMessageId)) this.removeQueuedClientMessage(typedCommand.clientMessageId);
+          throw error;
+        }
         return null;
       case "abort":
         await this.inner.abort();
@@ -527,6 +604,51 @@ function isToolEnabledForProject(tool: { name: string; sourceInfo?: { path?: str
 function extensionNameFromSourcePath(sourcePath: string): string {
   const fileName = basename(sourcePath, extname(sourcePath));
   return fileName === "index" ? extensionPluginName(dirname(sourcePath)) : extensionPluginName(sourcePath);
+}
+
+function annotateClientMessageRecord(value: unknown, pendingMessages: PendingClientMessage[], consume: boolean): unknown {
+  if (!isRecord(value) || value.role !== "user" || isNonEmptyString(value.clientMessageId)) return value;
+  const normalizedText = normalizeClientMessageText(messageTextFromRecord(value));
+  if (!normalizedText) return value;
+  const pendingIndex = pendingMessages.findIndex((message) => message.normalizedText === normalizedText);
+  if (pendingIndex < 0) return value;
+
+  const pending = pendingMessages[pendingIndex];
+  if (consume) pendingMessages.splice(pendingIndex, 1);
+  return {
+    ...value,
+    clientTurnId: pending.clientTurnId,
+    clientMessageId: pending.clientMessageId
+  };
+}
+
+function messageTextFromRecord(record: Record<string, unknown>): string {
+  if (typeof record.content === "string") return record.content;
+  if (Array.isArray(record.content)) {
+    return record.content
+      .map((block) => {
+        if (typeof block === "string") return block;
+        if (!isRecord(block)) return "";
+        if (typeof block.text === "string") return block.text;
+        if (typeof block.content === "string") return block.content;
+        return "";
+      })
+      .filter(Boolean)
+      .join("\n\n");
+  }
+  return typeof record.text === "string" ? record.text : "";
+}
+
+function normalizeClientMessageText(text: string): string {
+  return text.trim().replace(/\r\n/g, "\n");
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
 }
 
 function readThinkingLevel(value: string): ThinkingLevel {

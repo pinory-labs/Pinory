@@ -499,6 +499,8 @@ export type ChatMessage = {
   status?: "pending" | "failed";
   error?: string;
   pendingAnchorKey?: string;
+  clientTurnId?: string;
+  clientMessageId?: string;
 };
 
 export type ChatMessageContent = string | ChatMessageContentBlock[];

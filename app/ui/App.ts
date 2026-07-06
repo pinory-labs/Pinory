@@ -50,6 +50,10 @@ type RuntimeEventPayload = {
   errorMessage?: unknown;
   aborted?: unknown;
 };
+type ClientTurnIds = {
+  clientTurnId: string;
+  clientMessageId: string;
+};
 type StreamingState = {
   isStreaming: boolean;
   streamingMessage: ChatMessage | null;
@@ -2090,9 +2094,9 @@ export default defineComponent({
     }
 
     function appendRuntimeMessage(message: ChatMessage) {
-      const index = messages.value.findIndex((item) => messageKey(item) === messageKey(message));
+      const index = messages.value.findIndex((item) => messageIdentityMatches(item, message));
       if (index >= 0) {
-        messages.value = messages.value.map((item) => (messageKey(item) === messageKey(message) ? message : item));
+        messages.value = messages.value.map((item) => (messageIdentityMatches(item, message) ? reconcileRuntimeMessage(item, message) : item));
       } else {
         messages.value = [...messages.value, message];
         messageWindowTotal.value = Math.max(messageWindowTotal.value + 1, messages.value.length);
@@ -2100,8 +2104,37 @@ export default defineComponent({
       clearResolvedPendingMessages();
     }
 
+    function reconcileRuntimeMessage(existing: ChatMessage, incoming: ChatMessage): ChatMessage {
+      if (!messagesMatchByClientId(existing, incoming)) return incoming;
+      const nextBlocks = preservedLocalMediaBlocks(existing.blocks, incoming.blocks);
+      const nextDisplayBlocks = preservedLocalMediaBlocks(existing.displayBlocks, incoming.displayBlocks);
+      if (!nextBlocks && !nextDisplayBlocks) return incoming;
+      return {
+        ...incoming,
+        ...(nextBlocks ? { blocks: nextBlocks } : {}),
+        ...(nextDisplayBlocks ? { displayBlocks: nextDisplayBlocks } : {})
+      };
+    }
+
+    function preservedLocalMediaBlocks(existing?: ChatMessageBlock[], incoming?: ChatMessageBlock[]): ChatMessageBlock[] | undefined {
+      if (!existing || existing.length === 0 || !messageBlocksHaveMedia(existing)) return undefined;
+      if (messageBlocksHaveMedia(incoming)) return undefined;
+      return existing;
+    }
+
+    function messageBlocksHaveMedia(blocks?: ChatMessageBlock[]): boolean {
+      return Boolean(blocks?.some((block) => block.type === "image" || block.type === "video"));
+    }
+
     function messageKey(message: ChatMessage) {
       return message.entryId || message.id;
+    }
+
+    function messageIdentityMatches(left: ChatMessage, right: ChatMessage): boolean {
+      if (left.clientMessageId && right.clientMessageId) {
+        return left.clientMessageId === right.clientMessageId;
+      }
+      return messageKey(left) === messageKey(right);
     }
 
     function hasMatchingRealMessage(pending: ChatMessage) {
@@ -2111,15 +2144,25 @@ export default defineComponent({
     function hasMatchingRealMessageFrom(sourceMessages: ChatMessage[], pending: ChatMessage) {
       return sourceMessages.some((message) => (
         message.role === pending.role &&
-        normalizeMessageText(message.text) === normalizeMessageText(pending.text)
+        (
+          messagesMatchByClientId(message, pending) ||
+          (!message.clientMessageId && !pending.clientMessageId && normalizeMessageText(message.text) === normalizeMessageText(pending.text))
+        )
       ));
     }
 
     function hasMatchingPendingMessage(message: ChatMessage) {
       return pendingMessages.value.some((pending) => (
         pending.role === message.role &&
-        normalizeMessageText(pending.text) === normalizeMessageText(message.text)
+        (
+          messagesMatchByClientId(pending, message) ||
+          (!pending.clientMessageId && !message.clientMessageId && normalizeMessageText(pending.text) === normalizeMessageText(message.text))
+        )
       ));
+    }
+
+    function messagesMatchByClientId(left: ChatMessage, right: ChatMessage): boolean {
+      return Boolean(left.clientMessageId && right.clientMessageId && left.clientMessageId === right.clientMessageId);
     }
 
     function mergeDisplayAndPendingMessages(displayMessages: ChatMessage[], pendingMessagesToMerge: ChatMessage[]) {
@@ -2149,7 +2192,7 @@ export default defineComponent({
       pendingMessages.value = pendingMessages.value.filter((message) => !hasMatchingRealMessage(message));
     }
 
-    function createPendingMessage(text: string, imageAttachments: Attachment[] = [], anchorKey?: string): ChatMessage {
+    function createPendingMessage(text: string, imageAttachments: Attachment[] = [], anchorKey?: string, clientIds?: ClientTurnIds): ChatMessage {
       const displayText = displayPromptFileBlocks(text);
       const displayBlocks = createDisplayBlocks(displayText, imageAttachments);
       return {
@@ -2160,7 +2203,8 @@ export default defineComponent({
         displayBlocks,
         time: "发送中",
         status: "pending",
-        pendingAnchorKey: anchorKey
+        pendingAnchorKey: anchorKey,
+        ...clientIds
       };
     }
 
@@ -2177,7 +2221,7 @@ export default defineComponent({
       ));
     }
 
-    function createLocalUserMessage(text: string, imageAttachments: Attachment[] = []): ChatMessage {
+    function createLocalUserMessage(text: string, imageAttachments: Attachment[] = [], clientIds?: ClientTurnIds): ChatMessage {
       const displayText = displayPromptFileBlocks(text);
       const displayBlocks = createDisplayBlocks(displayText, imageAttachments);
       return {
@@ -2186,13 +2230,21 @@ export default defineComponent({
         text: displayText,
         blocks: displayBlocks,
         displayBlocks,
-        time: formatEventTime(Date.now())
+        time: formatEventTime(Date.now()),
+        ...clientIds
       };
     }
 
     function createClientSessionId() {
       if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
       return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+    }
+
+    function createClientTurnIds(): ClientTurnIds {
+      return {
+        clientTurnId: createClientSessionId(),
+        clientMessageId: createClientSessionId()
+      };
     }
 
     function enterBlankSessionIfEmptyProject() {
@@ -5945,7 +5997,8 @@ export default defineComponent({
       if (!wasStreaming && !ensureModelReady()) return;
       const preparedMessage = await preparePromptMessageForSend(rawMessage);
       const message = preparedMessage.message;
-      const pendingMessage = createPendingMessage(rawMessage, attachments.value, pendingAnchorKeyForCurrentTurn());
+      const clientIds = createClientTurnIds();
+      const pendingMessage = createPendingMessage(rawMessage, attachments.value, pendingAnchorKeyForCurrentTurn(), clientIds);
       pendingMessage.time = "引导中";
       pendingMessages.value = [...pendingMessages.value, pendingMessage];
       draft.value = "";
@@ -5954,8 +6007,8 @@ export default defineComponent({
       try {
         connectEvents(sid);
         await sendAgentCommand(sid, wasStreaming
-          ? attachPreparedImages({ type: "steer", message }, preparedMessage)
-          : attachPreparedImages({ type: "prompt", message, streamingBehavior: "steer" }, preparedMessage));
+          ? attachPreparedImages({ type: "steer", message, ...clientIds }, preparedMessage)
+          : attachPreparedImages({ type: "prompt", message, streamingBehavior: "steer", ...clientIds }, preparedMessage));
         markPendingMessageSent(pendingMessage.id, "已发送引导");
         notice.value = formatPreparedPromptNotice(preparedMessage, "已发送引导。");
       } catch (error) {
@@ -5974,7 +6027,8 @@ export default defineComponent({
       if (!sid) return;
       const preparedMessage = await preparePromptMessageForSend(rawMessage);
       const message = preparedMessage.message;
-      const pendingMessage = createPendingMessage(rawMessage, attachments.value, pendingAnchorKeyForCurrentTurn());
+      const clientIds = createClientTurnIds();
+      const pendingMessage = createPendingMessage(rawMessage, attachments.value, pendingAnchorKeyForCurrentTurn(), clientIds);
       pendingMessage.time = "跟进排队";
       pendingMessages.value = [...pendingMessages.value, pendingMessage];
       draft.value = "";
@@ -5983,8 +6037,8 @@ export default defineComponent({
       try {
         connectEvents(sid);
         await sendAgentCommand(sid, isStreaming.value
-          ? attachPreparedImages({ type: "follow_up", message }, preparedMessage)
-          : attachPreparedImages({ type: "prompt", message, streamingBehavior: "followUp" }, preparedMessage));
+          ? attachPreparedImages({ type: "follow_up", message, ...clientIds }, preparedMessage)
+          : attachPreparedImages({ type: "prompt", message, streamingBehavior: "followUp", ...clientIds }, preparedMessage));
         markPendingMessageSent(pendingMessage.id, "已排队");
         notice.value = formatPreparedPromptNotice(preparedMessage, "已发送跟进。");
       } catch (error) {
@@ -6019,13 +6073,14 @@ export default defineComponent({
       const pendingAttachments = [...attachments.value];
       const preparedMessage = await preparePromptMessageForSend(rawMessage);
       const message = preparedMessage.message;
+      const clientIds = createClientTurnIds();
       const editTargetId = pendingEditTargetId.value;
       const promptTargetId = !isBlankSession.value ? editTargetId ?? activeLeafId.value : null;
       const existingSessionId = activeSessionId.value;
       if (editTargetId && existingSessionId && !isBlankSession.value) {
         await loadContext(existingSessionId, editTargetId);
       }
-      const localUserMessage = createLocalUserMessage(rawMessage, pendingAttachments);
+      const localUserMessage = createLocalUserMessage(rawMessage, pendingAttachments, clientIds);
       appendRuntimeMessage(localUserMessage);
       draft.value = "";
       attachments.value = [];
@@ -6068,12 +6123,12 @@ export default defineComponent({
             ? sessions.value.map((item) => (item.id === body.sessionId ? { ...item, ...localSession } : item))
             : [localSession, ...sessions.value];
           connectEvents(body.sessionId);
-          await sendAgentCommand(body.sessionId, attachPreparedImages({ type: "prompt", message }, preparedMessage));
+          await sendAgentCommand(body.sessionId, attachPreparedImages({ type: "prompt", message, ...clientIds }, preparedMessage));
         } else {
           const sid = existingSessionId;
           if (!sid) throw new Error("No active session");
           connectEvents(sid);
-          await sendAgentCommand(sid, attachPreparedImages({ type: "prompt", message, targetId: promptTargetId }, preparedMessage));
+          await sendAgentCommand(sid, attachPreparedImages({ type: "prompt", message, targetId: promptTargetId, ...clientIds }, preparedMessage));
           pendingEditTargetId.value = null;
         }
         notice.value = formatPreparedPromptNotice(preparedMessage, `已发送，模型：${sendModel.value.label || "未配置"}`);
@@ -6934,6 +6989,8 @@ function normalizeEventMessage(value: unknown, fallbackId: string, options: Norm
     errorMessage: aborted ? undefined : rawErrorMessage,
     toolName: readOptionalString(value.toolName),
     toolCallId: readOptionalString(value.toolCallId),
+    clientTurnId: readOptionalString(value.clientTurnId),
+    clientMessageId: readOptionalString(value.clientMessageId),
     isError: aborted ? false : typeof value.isError === "boolean" ? value.isError : undefined,
     usage
   };
