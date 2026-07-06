@@ -2854,6 +2854,63 @@ button > svg {
   background: #ffffff;
 }
 
+.message-media {
+  position: relative;
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  margin: 8px 0;
+}
+
+.message-media .message-image,
+.message-media .message-video {
+  margin: 0;
+}
+
+.message-media-reference {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: #f8fafc;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(248, 250, 252, 0.36);
+  border-radius: 8px;
+  opacity: 0;
+  backdrop-filter: blur(6px);
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+
+.message-media:hover .message-media-reference,
+.message-media:focus-within .message-media-reference {
+  opacity: 1;
+}
+
+.message-media-reference:hover {
+  background: rgba(15, 23, 42, 0.9);
+}
+
+.message-media-reference svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+@media (hover: none) {
+  .message-media-reference {
+    opacity: 1;
+  }
+}
+
 .message-video {
   width: min(100%, 520px);
   background: #020617;
@@ -2994,6 +3051,10 @@ button > svg {
 }
 
 .user-bubble .message-image {
+  margin-left: auto;
+}
+
+.user-bubble .message-media {
   margin-left: auto;
 }
 

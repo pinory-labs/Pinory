@@ -5158,6 +5158,16 @@ export default defineComponent({
       appendProjectReference(path, `已引用 ${name}。`);
     }
 
+    function canReferenceMediaBlock(block: ChatMessageBlock): boolean {
+      return mediaReferencePathForBlock(block, activeProject.value.path).length > 0;
+    }
+
+    function referenceMediaBlock(block: ChatMessageBlock) {
+      const path = mediaReferencePathForBlock(block, activeProject.value.path);
+      if (!path) return;
+      appendProjectReference(path, `已引用 ${basenameForDisplay(path)}。`);
+    }
+
     function appendProjectReference(path: string, message: string) {
       const prefix = draft.value.trimEnd() ? "\n" : "";
       draft.value = `${draft.value.trimEnd()}${prefix}@${path}`;
@@ -6614,6 +6624,8 @@ export default defineComponent({
       copiedCodeBlockId,
       editFromMessage,
       referenceProjectFile,
+      referenceMediaBlock,
+      canReferenceMediaBlock,
       deleteProjectFile,
       handleProjectFileClick,
       handleAttachmentChange,
@@ -7181,6 +7193,43 @@ function messageVideoSrc(block: VideoMessageBlock, projectId?: string, projectPa
   }
   const mimeType = block.mimeType ?? "video/mp4";
   return block.data ? `data:${mimeType};base64,${block.data}` : "";
+}
+
+function mediaReferencePathForBlock(block: ChatMessageBlock, projectPath?: string): string {
+  if (block.type !== "image" && block.type !== "video") return "";
+  if (block.source?.type !== "url") return "";
+  return mediaReferencePathFromUrl(block.source.url ?? "", projectPath);
+}
+
+function mediaReferencePathFromUrl(url: string, projectPath?: string): string {
+  const value = url.trim();
+  if (!value || /^(?:data:|blob:)/i.test(value)) return "";
+  const apiPath = readFileDownloadPath(value);
+  if (apiPath) return normalizeLocalMediaReference(apiPath, projectPath);
+  if (/^https?:\/\//i.test(value)) return isImageMediaPath(value) || isVideoMediaPath(value) ? value : "";
+  return normalizeLocalMediaReference(value, projectPath);
+}
+
+function readFileDownloadPath(value: string): string {
+  if (!value.includes("/api/file-download")) return "";
+  try {
+    const baseUrl = typeof window === "undefined" ? "http://localhost" : window.location.origin;
+    const parsed = new URL(value, baseUrl);
+    if (parsed.pathname !== "/api/file-download") return "";
+    return parsed.searchParams.get("path") ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function normalizeLocalMediaReference(value: string, projectPath?: string): string {
+  const relativePath = stripMediaUrlSuffix(mediaProjectRelativePath(value, projectPath));
+  return isImageMediaPath(relativePath) || isVideoMediaPath(relativePath) ? relativePath : "";
+}
+
+function stripMediaUrlSuffix(value: string): string {
+  const suffixIndex = value.search(/[?#]/u);
+  return suffixIndex === -1 ? value : value.slice(0, suffixIndex);
 }
 
 function codeBlockId(message: ChatMessage, index: number): string {
@@ -7848,7 +7897,7 @@ function normalizeModelInput(value: string[] | undefined): string[] {
 
 function formatAttachmentForPrompt(attachment: Attachment): string {
   if (attachment.mimeType.toLowerCase().startsWith("image/")) {
-    return `<file name="${escapeXmlAttribute(attachment.path)}">[图片已上传到此路径。用于以图生图或图生视频时，调用 image_generate 或 video_generate 并把相关图片路径放入 inputImagePaths 数组。]</file>`;
+    return `<file name="${escapeXmlAttribute(attachment.path)}">[参考图路径。图生图/图生视频时放入 inputImagePaths。]</file>`;
   }
   if (attachment.textContent !== undefined) {
     const normalized = attachment.textContent.replace(/\r\n/g, "\n");
