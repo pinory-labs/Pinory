@@ -147,7 +147,7 @@ speechToText
 - PiAgentUI 使用自定义 `SYSTEM.md`，因此 PiAgent 默认的 `promptSnippet` 不会自动显示在系统提示词里。能力工具扩展会在每轮开始前，根据当前 active 的能力工具追加一小段工具提示；如果工具预设为“关闭”或该能力工具未启用，则不会追加。
 - 内置能力工具把生成结果写入当前项目 `Attachments` 目录。图片优先支持 OpenAI-compatible `/images/generations`；视频默认优先尝试 `/videos`，必要时回退 `/videos/generations`，能处理直接返回文件/URL或常见任务 ID 轮询。
 - `image_generate` 和 `video_generate` 支持可选 `inputImagePaths` 数组。用户上传或引用项目内图片并要求以图生图、图生视频时，Agent 应把相关路径放入 `inputImagePaths`；是否真正支持单图或多图参考取决于当前能力模型和 provider，而不是 PiAgentUI 工具只能文生图。
-- 图片和视频工具共用参考图 preflight。能力模型可在“高级兼容”里声明 `maxInputImages` 和 `maxInputBytes`；未声明时不限制参考图数量，但参考图总大小默认按 10MB 保护。本地项目图片和 data URL 会在转成上游请求前按预算压缩、降采样，避免多张大图被直接转成原始 base64 打爆上游请求。需要更大输入的模型可以显式调高 `maxInputBytes`。
+- 图片和视频工具共用参考图 preflight。能力模型可在“高级兼容”里声明 `maxInputImages`、`maxInputBytes`、`maxInputImageSide` 和 `maxInputImagePixels`；未声明时不限制参考图数量，但参考图总大小默认按 10MB 保护，默认最大输出边长为 2560，默认最大输出像素为 5000000。本地项目图片和 data URL 会在转成上游请求前按预算压缩、降采样，避免多张大图被直接转成原始 base64 打爆上游请求。需要更大输入的模型可以显式调高对应字段。
 - 内置图片/视频工具不暴露模型选择参数。Agent、Skill 或插件不应传入模型名；模型选择由 PiAgentUI 模型设置里的默认能力模型决定，避免 LLM 幻觉出不存在的模型 ID。
 - 图片生成的默认协议 `openai-images` 不主动发送 `response_format`，以兼容不接受该顶层参数的上游。多数 OpenAI-compatible 生图模型保持默认即可；只有上游文档明确要求时，才展开“高级兼容”调整 `response_format`、`extra_body.response_format` 或 `return_base64`。内置工具会同时解析常见的 URL、data URL 和 base64 返回字段。
 - 图片生成未指定尺寸时默认使用 `1024x1024`，减少自然对话里漏填尺寸导致的失败。
