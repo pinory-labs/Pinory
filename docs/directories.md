@@ -41,7 +41,7 @@ Windows 便携包可以带 `runtime`；Linux/Docker 默认使用系统或镜像�
 
 ```text
 userdata\
-  .pi\agent\                  用户全局配置、模型、会话
+  .pi\                        用户全局配置、模型、会话
   default\                    默认项目工作目录
   projects.json               PiAgentUI 项目助手列表
   logs\                       日志

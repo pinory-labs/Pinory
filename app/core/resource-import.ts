@@ -202,7 +202,7 @@ function targetRootFor(scope: ResourceImportScope, projectDir: string): string {
 
 function targetLabel(scope: ResourceImportScope, folder: "extensions" | "skills", name: string): string {
   return scope === "global"
-    ? `~/.pi/agent/${folder}/${name}`
+    ? `~/.pi/${folder}/${name}`
     : `.pi/${folder}/${name}`;
 }
 
