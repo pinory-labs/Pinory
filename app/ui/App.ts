@@ -61,6 +61,7 @@ type RuntimeEventPayload = {
   toolName?: unknown;
   errorMessage?: unknown;
   aborted?: unknown;
+  eventSeq?: unknown;
 };
 type StreamingState = {
   isStreaming: boolean;
@@ -201,8 +202,9 @@ function apiUrl(path: string): string {
   return path;
 }
 
-function eventStreamUrl(sessionId: string): string {
-  const path = `/api/agent/${encodeURIComponent(sessionId)}/events`;
+function eventStreamUrl(sessionId: string, afterSeq = 0): string {
+  const params = afterSeq > 0 ? `?after=${encodeURIComponent(String(afterSeq))}` : "";
+  const path = `/api/agent/${encodeURIComponent(sessionId)}/events${params}`;
   const { hostname, port, protocol } = window.location;
   if ((hostname === "127.0.0.1" || hostname === "localhost") && port && port !== "30143") {
     return `${protocol}//127.0.0.1:30143${path}`;
@@ -424,6 +426,8 @@ export default defineComponent({
     const compactStatusTimer = ref<number | null>(null);
     const messageWindowTotal = ref(0);
     const messageWindowOffset = ref(0);
+    const messageWindowCursor = ref<string | null>(null);
+    const messageWindowHasMoreBefore = ref(false);
     const isLoadingMessages = ref(false);
     const isLoadingEarlierMessages = ref(false);
     let backgroundMessageLoadToken = 0;
@@ -441,6 +445,7 @@ export default defineComponent({
     const codeCopyFeedbackTimer = ref<number | null>(null);
     const refreshFeedbackTimer = ref<number | null>(null);
     const eventSource = ref<EventSource | null>(null);
+    const lastEventSeqBySession = new Map<string, number>();
     const refreshTimer = ref<number | null>(null);
     const messageList = ref<HTMLElement | null>(null);
     const initialMessageScrollDone = ref(false);
@@ -683,7 +688,7 @@ export default defineComponent({
     const currentSessionContextPercent = computed(() =>
       currentSessionStats.value.contextUsage?.percentage ?? agentState.value?.contextUsage?.percentage ?? agentState.value?.contextUsage?.percent
     );
-    const hasEarlierMessages = computed(() => messageWindowOffset.value > 0);
+    const hasEarlierMessages = computed(() => messageWindowHasMoreBefore.value && Boolean(messageWindowCursor.value));
     const messageWindowSummary = computed(() => (
       messageWindowTotal.value > messages.value.length
         ? `已显示 ${messages.value.length} / ${messageWindowTotal.value} 条`
@@ -2019,9 +2024,9 @@ export default defineComponent({
       if (isLoadingEarlierMessages.value || !hasEarlierMessages.value) return;
       isLoadingEarlierMessages.value = true;
       try {
-        const nextLimit = Math.min(messagePageSize, messageWindowOffset.value);
-        const nextOffset = Math.max(0, messageWindowOffset.value - nextLimit);
-        const response = await fetch(buildContextUrl(activeSessionId.value, activeLeafId.value, nextOffset, nextLimit));
+        const cursor = messageWindowCursor.value;
+        if (!cursor) return;
+        const response = await fetch(buildContextUrl(activeSessionId.value, activeLeafId.value, cursor, messagePageSize));
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = (await response.json()) as { messagePage?: MessagePage };
         const container = messageList.value;
@@ -2065,11 +2070,11 @@ export default defineComponent({
       return merged;
     }
 
-    function buildContextUrl(sessionId: string | undefined, leafId: string | null | undefined, offset: number | undefined, limit: number) {
+    function buildContextUrl(sessionId: string | undefined, leafId: string | null | undefined, cursor: string | undefined, limit: number) {
       if (!sessionId) return apiUrl("/api/sessions//context");
       const params = new URLSearchParams({ limit: String(limit) });
       if (leafId) params.set("leafId", leafId);
-      if (offset !== undefined) params.set("offset", String(offset));
+      if (cursor !== undefined) params.set("cursor", cursor);
       return apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/context?${params.toString()}`);
     }
 
@@ -2077,11 +2082,15 @@ export default defineComponent({
       messages.value = applyMessagePageToList(messages.value, page, mode);
       messageWindowTotal.value = page.total;
       messageWindowOffset.value = page.offset;
+      messageWindowCursor.value = page.nextCursor ?? null;
+      messageWindowHasMoreBefore.value = page.hasMoreBefore;
     }
 
     function resetMessageWindow() {
       messageWindowTotal.value = 0;
       messageWindowOffset.value = 0;
+      messageWindowCursor.value = null;
+      messageWindowHasMoreBefore.value = false;
     }
 
     function upsertRuntimeMessage(message: ChatMessage) {
@@ -3236,7 +3245,7 @@ export default defineComponent({
     function connectEvents(sessionId = activeSessionId.value) {
       if (!sessionId) return;
       eventSource.value?.close();
-      const source = new EventSource(eventStreamUrl(sessionId));
+      const source = new EventSource(eventStreamUrl(sessionId, lastEventSeqBySession.get(sessionId) ?? 0));
       eventSource.value = source;
       source.onopen = () => {
         if (eventSource.value !== source) return;
@@ -3245,7 +3254,7 @@ export default defineComponent({
         void refreshActiveRuntime({ mergeMessages: true });
       };
       source.onmessage = (event) => {
-        handlePiAgentEvent(event);
+        handlePiAgentEvent(event, sessionId);
       };
       source.addEventListener("error", () => {
         if (eventSource.value === source && isStreaming.value) {
@@ -3260,7 +3269,7 @@ export default defineComponent({
       });
     }
 
-    function handlePiAgentEvent(event: Event) {
+    function handlePiAgentEvent(event: Event, sessionId = activeSessionId.value) {
       const messageEvent = event as MessageEvent<string>;
       let data: RuntimeEventPayload = {};
       try {
@@ -3268,6 +3277,7 @@ export default defineComponent({
       } catch {
         return;
       }
+      if (!shouldProcessSessionEvent(sessionId, data)) return;
 
       switch (data.type) {
         case "session_file_changed":
@@ -3369,6 +3379,20 @@ export default defineComponent({
           }
           break;
       }
+    }
+
+    function shouldProcessSessionEvent(sessionId: string, data: RuntimeEventPayload): boolean {
+      if (!sessionId) return true;
+      if (data.type === "connected") {
+        lastEventSeqBySession.set(sessionId, 0);
+        return false;
+      }
+      const seq = typeof data.eventSeq === "number" ? data.eventSeq : undefined;
+      if (seq === undefined) return true;
+      const lastSeq = lastEventSeqBySession.get(sessionId) ?? 0;
+      if (seq <= lastSeq) return false;
+      lastEventSeqBySession.set(sessionId, seq);
+      return true;
     }
 
     function appendLatestAgentEndMessage(value: unknown): boolean {

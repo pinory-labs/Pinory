@@ -48,7 +48,7 @@ import { applyResourceImport, previewResourceImport, type ResourceImportKind, ty
 import { readAppAuthSettings, verifyAppPassword, verifyAuthToken, type AppAuthSettings } from "../core/auth-settings.ts";
 import { isPathInsideDirectory, isSameOrInsideDirectory, normalizePathInput, normalizeRelativePathForCompare, pathKey } from "../core/path-utils.ts";
 import { createPiAgentUiEnvironment } from "../core/runtime-env.ts";
-import { onSessionFileChanged, onSessionRuntimeEvent } from "../core/session-events.ts";
+import { getSessionReplayEvents, onSequencedSessionEvent, type SequencedSessionEvent } from "../core/session-events.ts";
 import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiFilePreview, UiMessage, UiMessagePage, UiPluginConfigPanel, UiProject, UiPromptFile, UiResourceItem, UiSkillItem } from "../core/types.ts";
 import {
   loadedRpcManager,
@@ -1076,26 +1076,27 @@ async function handleSessionFileRequest(request: IncomingMessage, response: Serv
 async function handleSessionContextRequest(url: URL, response: ServerResponse, sessionId: string): Promise<void> {
   try {
     const leafId = url.searchParams.has("leafId") ? url.searchParams.get("leafId") : undefined;
-    const offset = readIntegerQuery(url, "offset");
+    const cursor = url.searchParams.get("cursor") ?? undefined;
     const limit = readIntegerQuery(url, "limit");
-    sendJson(response, 200, await readSessionContextById(sessionId, leafId, offset, limit));
+    sendJson(response, 200, await readSessionContextById(sessionId, leafId, cursor, limit));
   } catch (error) {
     sendJson(response, 500, { error: error instanceof Error ? error.message : String(error) });
   }
 }
 
-async function readSessionContextById(sessionId: string, leafId: string | null | undefined, offset: number | undefined, limit: number | undefined): Promise<{
+async function readSessionContextById(sessionId: string, leafId: string | null | undefined, cursor: string | undefined, limit: number | undefined): Promise<{
   context: Record<string, JsonValue>;
   messagePage: UiMessagePage;
   total: number;
   offset: number;
   limit: number;
   hasMoreBefore: boolean;
+  nextCursor?: string;
   entryIds: string[];
 }> {
   const filePath = await resolveSessionPath(sessionId);
   if (!filePath) throw new Error("Session not found");
-  return readSessionContextData(filePath, leafId, offset, limit);
+  return readSessionContextData(filePath, leafId, cursor, limit);
 }
 
 async function readSessionData(sessionId: string, filePath: string, includeState: boolean): Promise<Record<string, JsonValue>> {
@@ -1145,13 +1146,14 @@ async function readSessionData(sessionId: string, filePath: string, includeState
   return result;
 }
 
-async function readSessionContextData(filePath: string, leafId: string | null | undefined, offset: number | undefined, limit: number | undefined): Promise<{
+async function readSessionContextData(filePath: string, leafId: string | null | undefined, cursor: string | undefined, limit: number | undefined): Promise<{
   context: Record<string, JsonValue>;
   messagePage: UiMessagePage;
   total: number;
   offset: number;
   limit: number;
   hasMoreBefore: boolean;
+  nextCursor?: string;
   entryIds: string[];
 }> {
   const { SessionManager } = await loadPiCodingAgent();
@@ -1160,7 +1162,7 @@ async function readSessionContextData(filePath: string, leafId: string | null | 
   const context = await buildSessionContextFromEntries(entries, leafId);
   const messages = normalizeSessionPathMessages(entries, leafId, context.messages);
   const entryIds = messages.map((message) => message.entryId ?? message.id);
-  const messagePage = createMessagePage(messages, offset, limit);
+  const messagePage = createMessagePage(messages, cursor, limit);
   const pageEntryIds = entryIds.slice(messagePage.offset, messagePage.offset + messagePage.limit);
   return {
     context: {
@@ -1174,6 +1176,7 @@ async function readSessionContextData(filePath: string, leafId: string | null | 
     offset: messagePage.offset,
     limit: messagePage.limit,
     hasMoreBefore: messagePage.hasMoreBefore,
+    ...(messagePage.nextCursor ? { nextCursor: messagePage.nextCursor } : {}),
     entryIds
   };
 }
@@ -1207,7 +1210,7 @@ function normalizeSessionPathMessages(entries: SessionEntry[], leafId: string | 
     const converted = normalizeContextMessage(message, entry.id);
     if (converted) normalized.push(converted);
   }
-  return normalized;
+  return normalized.map((message, index) => ({ ...message, seq: index + 1 }));
 }
 
 function normalizeCompactionEntry(entry: SessionEntry): UiMessage {
@@ -1434,16 +1437,17 @@ async function handleAgentSessionEvents(sessionId: string, request: IncomingMess
     "X-Accel-Buffering": "no"
   });
   response.flushHeaders();
+  response.write("retry: 1000\n\n");
   response.write(`data: ${JSON.stringify({ type: "connected", sessionId })}\n\n`);
 
-  const unsubscribeRuntime = onSessionRuntimeEvent((event) => {
+  const unsubscribeEvents = onSequencedSessionEvent((event) => {
     if (event.sessionId !== sessionId) return;
-    response.write(`data: ${JSON.stringify(event.event)}\n\n`);
+    writeSequencedSessionEvent(response, event);
   });
-  const unsubscribeFile = onSessionFileChanged((event) => {
-    if (event.sessionId !== sessionId) return;
-    response.write(`data: ${JSON.stringify({ type: "session_file_changed", ...event })}\n\n`);
-  });
+  const afterSeq = readLastSessionEventSeq(request, new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`));
+  for (const event of getSessionReplayEvents(sessionId, afterSeq)) {
+    writeSequencedSessionEvent(response, event);
+  }
   const heartbeat = setInterval(() => {
     response.write(":\n\n");
   }, 30_000);
@@ -1452,27 +1456,62 @@ async function handleAgentSessionEvents(sessionId: string, request: IncomingMess
     if (closed) return;
     closed = true;
     clearInterval(heartbeat);
-    unsubscribeRuntime();
-    unsubscribeFile();
+    unsubscribeEvents();
     response.end();
   };
   request.on("close", cleanup);
 }
 
-function createMessagePage(messages: UiMessage[], requestedOffset: number | undefined, requestedLimit: number | undefined): UiMessagePage {
+function writeSequencedSessionEvent(response: ServerResponse, event: SequencedSessionEvent): void {
+  response.write(`id: ${event.seq}\n`);
+  response.write(`data: ${JSON.stringify({ ...event.event, eventSeq: event.seq })}\n\n`);
+}
+
+function readLastSessionEventSeq(request: IncomingMessage, url: URL): number {
+  const after = readIntegerQuery(url, "after");
+  const lastEventId = request.headers["last-event-id"];
+  const value = Array.isArray(lastEventId) ? lastEventId[0] : lastEventId;
+  const afterSeq = after !== undefined ? Math.max(0, after) : 0;
+  if (!value) return afterSeq;
+  const parsed = Number.parseInt(value, 10);
+  const headerSeq = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  return Math.max(afterSeq, headerSeq);
+}
+
+function createMessagePage(messages: UiMessage[], requestedCursor: string | undefined, requestedLimit: number | undefined): UiMessagePage {
   const total = messages.length;
   const limit = clampInteger(requestedLimit ?? total, 1, maxMessageLimit);
-  const offset = requestedOffset === undefined
-    ? Math.max(0, total - limit)
-    : clampInteger(requestedOffset, 0, total);
-  const end = Math.min(total, offset + limit);
+  const cursorSeq = readCursorSeq(requestedCursor);
+  const end = cursorSeq === undefined
+    ? total
+    : clampInteger(resolveCursorEndIndex(messages, cursorSeq), 0, total);
+  const offset = Math.max(0, end - limit);
+  const pageMessages = messages.slice(offset, end);
+  const firstSeq = pageMessages[0]?.seq;
   return {
-    messages: messages.slice(offset, end),
+    messages: pageMessages,
     total,
     offset,
-    limit: end - offset,
-    hasMoreBefore: offset > 0
+    limit: pageMessages.length,
+    hasMoreBefore: offset > 0,
+    ...(offset > 0 && typeof firstSeq === "number" ? { nextCursor: String(firstSeq) } : {})
   };
+}
+
+function readCursorSeq(cursor: string | undefined): number | undefined {
+  if (!cursor) return undefined;
+  const normalized = cursor.startsWith("seq:") ? cursor.slice(4) : cursor;
+  if (!/^\d+$/.test(normalized)) return undefined;
+  const value = Number(normalized);
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+function resolveCursorEndIndex(messages: UiMessage[], cursorSeq: number): number {
+  const index = messages.findIndex((message, fallbackIndex) => {
+    const seq = typeof message.seq === "number" ? message.seq : fallbackIndex + 1;
+    return seq >= cursorSeq;
+  });
+  return index < 0 ? messages.length : index;
 }
 
 function readIntegerQuery(url: URL, key: string): number | undefined {

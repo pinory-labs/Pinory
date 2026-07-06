@@ -220,7 +220,7 @@ export function readSessionMessages(sessionPath?: string): UiMessage[] {
     const compaction = extractCompactionMarker(parsed);
     if (compaction) messages.push(compaction.message);
   }
-  return messages;
+  return messages.map((message, index) => ({ ...message, seq: index + 1 }));
 }
 
 export function readSessionCompactionMarkers(sessionPath?: string): SessionCompactionMarker[] {

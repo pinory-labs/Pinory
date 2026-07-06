@@ -265,6 +265,7 @@ export type UiSession = {
 export type UiMessage = {
   id: string;
   entryId?: string;
+  seq?: number;
   role: "user" | "assistant" | "tool" | "system";
   content?: UiMessageContent;
   text: string;
@@ -328,6 +329,7 @@ export type UiMessagePage = {
   offset: number;
   limit: number;
   hasMoreBefore: boolean;
+  nextCursor?: string;
 };
 
 export type UiImageContent = {

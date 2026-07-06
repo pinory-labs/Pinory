@@ -481,6 +481,7 @@ export type AgentHealth = {
 export type ChatMessage = {
   id: string;
   entryId?: string;
+  seq?: number;
   role: "user" | "assistant" | "tool" | "system";
   content?: ChatMessageContent;
   text: string;
@@ -573,6 +574,7 @@ export type MessagePage = {
   offset: number;
   limit: number;
   hasMoreBefore: boolean;
+  nextCursor?: string;
 };
 
 export type ForkMessage = {
