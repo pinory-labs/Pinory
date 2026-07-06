@@ -1128,7 +1128,7 @@
                 <pre v-else-if="previewResource.kind === 'docx'">{{ previewResource.content || previewResource.message }}</pre>
                 <img v-else-if="previewResource.kind === 'image'" :src="previewDataUrl" :alt="previewResource.name" />
                 <video v-else-if="previewResource.kind === 'video'" controls :src="previewDownloadUrl" preload="metadata"></video>
-                <audio v-else-if="previewResource.kind === 'audio'" controls :src="previewDataUrl"></audio>
+                <audio v-else-if="previewResource.kind === 'audio'" controls :src="previewDownloadUrl" preload="metadata"></audio>
                 <iframe v-else-if="previewResource.kind === 'pdf'" :src="previewDataUrl" :title="previewResource.name"></iframe>
                 <div v-else class="right-panel-empty inline">
                   <strong>{{ previewResource.name }}</strong>

@@ -674,7 +674,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const fileName = getAvailableUploadName(uploadDir, name);
     const filePath = join(uploadDir, fileName);
     writeFileSync(filePath, Buffer.from(contentBase64, "base64"));
-    sendJson(response, 200, { name: fileName, path: filePath, mimeType, contentBase64 });
+    sendJson(response, 200, { name: fileName, path: filePath, mimeType });
     return;
   }
 
@@ -698,8 +698,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       name: fileName,
       path: filePath,
       relativePath: relative(project.path, filePath).replace(/\\/g, "/"),
-      mimeType,
-      contentBase64
+      mimeType
     });
     return;
   }
@@ -2329,10 +2328,7 @@ async function readFilePreview(projectDir: string, relativePath: string): Promis
     return { ...base, kind: "video" };
   }
   if (mime.startsWith("audio/")) {
-    if (stats.size > binaryPreviewMaxBytes) {
-      return { ...base, kind: "binary", message: "Preview unavailable" };
-    }
-    return { ...base, kind: "audio", contentBase64: readFileSync(filePath).toString("base64") };
+    return { ...base, kind: "audio" };
   }
   if (mime === "application/pdf") {
     if (stats.size > binaryPreviewMaxBytes) {

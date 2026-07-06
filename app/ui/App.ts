@@ -4926,16 +4926,18 @@ export default defineComponent({
 
     async function processAttachmentFiles(files: File[]) {
       if (files.length === 0) return;
+      let optimizedCount = 0;
       for (const file of files) {
-        const contentBase64 = await readFileAsBase64(file);
+        const prepared = await prepareAttachmentFileForUpload(file);
+        if (prepared.optimized) optimizedCount += 1;
         const response = await fetch("/api/upload", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             projectId: activeProjectId.value,
-            name: file.name,
-            contentBase64,
-            mimeType: file.type || "application/octet-stream"
+            name: prepared.name,
+            contentBase64: prepared.contentBase64,
+            mimeType: prepared.mimeType
           })
         });
         if (!response.ok) {
@@ -4943,15 +4945,17 @@ export default defineComponent({
           notice.value = `附件上传失败：${data.error ?? `HTTP ${response.status}`}`;
           return;
         }
-        const data = (await response.json()) as { name: string; path: string; mimeType: string; contentBase64: string };
+        const data = (await response.json()) as { name: string; path: string; mimeType: string };
         const attachmentPath = projectRelativePathForCurrentProject(data.path);
         attachments.value = [
           ...attachments.value,
-          { id: `${Date.now()}-${file.name}`, name: data.name, path: attachmentPath, mimeType: data.mimeType, contentBase64: data.contentBase64 }
+          { id: `${Date.now()}-${data.path}`, name: data.name, path: attachmentPath, mimeType: data.mimeType, contentBase64: prepared.contentBase64 }
         ];
       }
       void refreshProjectFiles();
-      notice.value = `已添加 ${files.length} 个附件。`;
+      notice.value = optimizedCount > 0
+        ? `已添加 ${files.length} 个附件，已压缩 ${optimizedCount} 张图片。`
+        : `已添加 ${files.length} 个附件。`;
     }
 
     function handleAttachmentPaste(event: ClipboardEvent) {

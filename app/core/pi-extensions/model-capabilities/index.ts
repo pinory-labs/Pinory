@@ -34,6 +34,7 @@ type ParsedResponseError = {
 
 const defaultTimeoutMs = 120000;
 const defaultReferenceImageMaxBytes = 10 * 1024 * 1024;
+const referenceImageMaxDecodeBytes = 64 * 1024 * 1024;
 const referenceImageMaxOutputSide = 2560;
 const referenceImageMaxOutputPixels = 5_000_000;
 const referenceImageMaxProcessorPixels = 25_000_000;
@@ -1001,21 +1002,26 @@ async function prepareReferenceImageFile(filePath: string, maxBytes: number, lab
 }
 
 async function prepareReferenceImageDataUrl(value: string, maxBytes: number, label: string): Promise<{ dataUrl: string; bytes: number }> {
-  const parsed = parseDataUrl(value);
+  const maxDecodeBytes = Math.min(referenceImageMaxDecodeBytes, Math.max(maxBytes, maxBytes * 4));
+  const parsed = parseDataUrl(value, maxDecodeBytes, label);
   if (!parsed) {
     const bytes = Buffer.byteLength(value, "utf8");
-    if (bytes > maxBytes) throwReferenceImageTooLarge(label, bytes, maxBytes);
+    if (bytes > maxDecodeBytes) throwReferenceImageTooLarge(label, bytes, maxDecodeBytes);
     return { dataUrl: value, bytes };
   }
   return prepareReferenceImageBuffer(parsed.buffer, parsed.mimeType, maxBytes, label);
 }
 
-function parseDataUrl(value: string): { buffer: Buffer; mimeType: string } | null {
+function parseDataUrl(value: string, maxDecodeBytes: number, label: string): { buffer: Buffer; mimeType: string } | null {
   const match = value.match(/^data:([^;,]+)?(;base64)?,(.*)$/s);
   if (!match) return null;
   const mimeType = match[1] || "application/octet-stream";
   const payload = match[3] ?? "";
-  if (match[2]) return { buffer: Buffer.from(payload.replace(/\s/g, ""), "base64"), mimeType };
+  if (match[2]) {
+    const estimatedBytes = base64ByteLength(payload);
+    if (estimatedBytes > maxDecodeBytes) throwReferenceImageTooLarge(label, estimatedBytes, maxDecodeBytes);
+    return { buffer: Buffer.from(payload.replace(/\s/g, ""), "base64"), mimeType };
+  }
   try {
     return { buffer: Buffer.from(decodeURIComponent(payload), "utf8"), mimeType };
   } catch {
@@ -1131,10 +1137,24 @@ function dataUrlByteLength(value: string): number {
 }
 
 function base64ByteLength(value: string): number {
-  const cleaned = value.replace(/\s/g, "");
-  if (!cleaned) return 0;
-  const padding = cleaned.endsWith("==") ? 2 : cleaned.endsWith("=") ? 1 : 0;
-  return Math.max(0, Math.floor((cleaned.length * 3) / 4) - padding);
+  let effectiveLength = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    if (value.charCodeAt(index) <= 0x20) continue;
+    effectiveLength += 1;
+  }
+  if (effectiveLength === 0) return 0;
+
+  let padding = 0;
+  let end = value.length - 1;
+  while (end >= 0 && value.charCodeAt(end) <= 0x20) end -= 1;
+  if (end >= 0 && value.charCodeAt(end) === 0x3d) {
+    padding += 1;
+    end -= 1;
+    while (end >= 0 && value.charCodeAt(end) <= 0x20) end -= 1;
+    if (end >= 0 && value.charCodeAt(end) === 0x3d) padding += 1;
+  }
+
+  return Math.max(0, Math.floor((effectiveLength * 3) / 4) - padding);
 }
 
 function formatBytes(bytes: number): string {
