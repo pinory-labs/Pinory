@@ -4958,9 +4958,16 @@ export default defineComponent({
         }
         const data = (await response.json()) as { name: string; path: string; mimeType: string };
         const attachmentPath = projectRelativePathForCurrentProject(data.path);
+        const inlineText = await readInlineAttachmentTextSnippet(file, data.name, data.mimeType);
         attachments.value = [
           ...attachments.value,
-          { id: `${Date.now()}-${data.path}`, name: data.name, path: attachmentPath, mimeType: data.mimeType, contentBase64: prepared.contentBase64 }
+          {
+            id: `${Date.now()}-${data.path}`,
+            name: data.name,
+            path: attachmentPath,
+            mimeType: data.mimeType,
+            ...(inlineText ? { textContent: inlineText.text, textTruncated: inlineText.truncated } : {})
+          }
         ];
       }
       void refreshProjectFiles();
@@ -4982,6 +4989,11 @@ export default defineComponent({
 
     function removeAttachment(id: string) {
       attachments.value = attachments.value.filter((attachment) => attachment.id !== id);
+    }
+
+    function attachmentImageSrc(attachment: Attachment): string {
+      if (!attachment.mimeType.startsWith("image/")) return "";
+      return resolveMediaUrl(attachment.path, activeProjectId.value, activeProject.value.path);
     }
 
     function readDraftValue() {
@@ -6305,6 +6317,7 @@ export default defineComponent({
       addManualModel,
       abortRetry,
       apiOptions,
+      attachmentImageSrc,
       thinkingCompatOptions,
       activeTopPanel,
       agentState,
@@ -7158,7 +7171,7 @@ function createDisplayBlocks(text: string, imageAttachments: Attachment[]): Chat
   const blocks: ChatMessageBlock[] = text ? displayTextAsBlocks(text) : [];
   for (const attachment of imageAttachments) {
     if (!attachment.mimeType.startsWith("image/")) continue;
-    blocks.push({ type: "image", data: attachment.contentBase64, mimeType: attachment.mimeType });
+    blocks.push({ type: "image", source: { type: "url", url: attachment.path }, mimeType: attachment.mimeType });
   }
   return blocks.length > 0 ? blocks : undefined;
 }
@@ -7854,39 +7867,34 @@ function formatAttachmentForPrompt(attachment: Attachment): string {
   if (attachment.mimeType.toLowerCase().startsWith("image/")) {
     return `<file name="${escapeXmlAttribute(attachment.path)}">[图片已上传到此路径。用于以图生图或图生视频时，调用 image_generate 或 video_generate 并把相关图片路径放入 inputImagePaths 数组。]</file>`;
   }
-  if (isInlineTextAttachment(attachment)) {
-    const text = decodeAttachmentText(attachment.contentBase64);
-    if (text !== null) {
-      const normalized = text.replace(/\r\n/g, "\n");
-      const truncated = normalized.length > inlineAttachmentMaxChars;
-      const content = truncated
-        ? `${normalized.slice(0, inlineAttachmentMaxChars)}\n\n[Attachment truncated: original length ${normalized.length} characters.]`
-        : normalized;
-      return `<file name="${escapeXmlAttribute(attachment.path)}">\n${content}\n</file>`;
-    }
+  if (attachment.textContent !== undefined) {
+    const normalized = attachment.textContent.replace(/\r\n/g, "\n");
+    const truncated = attachment.textTruncated === true || normalized.length > inlineAttachmentMaxChars;
+    const content = truncated
+      ? `${normalized.slice(0, inlineAttachmentMaxChars)}\n\n[Attachment truncated.]`
+      : normalized;
+    return `<file name="${escapeXmlAttribute(attachment.path)}">\n${content}\n</file>`;
   }
   return `<file name="${escapeXmlAttribute(attachment.path)}">[附件已上传到此路径，内容未内联。需要查看时请读取这个文件。]</file>`;
 }
 
-function isInlineTextAttachment(attachment: Attachment): boolean {
-  const mimeType = attachment.mimeType.toLowerCase();
+function isInlineTextAttachmentInfo(name: string, mimeTypeValue: string): boolean {
+  const mimeType = mimeTypeValue.toLowerCase();
   if (mimeType.startsWith("text/") || inlineTextAttachmentMimeTypes.has(mimeType)) return true;
-  const name = attachment.name.toLowerCase();
-  const dotIndex = name.lastIndexOf(".");
-  return dotIndex !== -1 && inlineTextAttachmentExtensions.has(name.slice(dotIndex));
+  const normalizedName = name.toLowerCase();
+  const dotIndex = normalizedName.lastIndexOf(".");
+  return dotIndex !== -1 && inlineTextAttachmentExtensions.has(normalizedName.slice(dotIndex));
 }
 
-function decodeAttachmentText(contentBase64: string): string | null {
-  try {
-    const binary = globalThis.atob(contentBase64);
-    const bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < binary.length; index += 1) {
-      bytes[index] = binary.charCodeAt(index);
-    }
-    return new TextDecoder("utf-8").decode(bytes);
-  } catch {
-    return null;
-  }
+async function readInlineAttachmentTextSnippet(file: File, name: string, mimeType: string): Promise<{ text: string; truncated: boolean } | null> {
+  if (!isInlineTextAttachmentInfo(name, mimeType)) return null;
+  const maxBytes = inlineAttachmentMaxChars * 4;
+  const text = await file.slice(0, maxBytes).text();
+  const normalized = text.replace(/\r\n/g, "\n");
+  return {
+    text: normalized.slice(0, inlineAttachmentMaxChars),
+    truncated: file.size > maxBytes || normalized.length > inlineAttachmentMaxChars
+  };
 }
 
 function escapeXmlAttribute(value: string): string {

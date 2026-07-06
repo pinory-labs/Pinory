@@ -852,7 +852,7 @@
               <div class="composer-body">
                 <div v-if="attachments.length > 0" class="attachment-strip">
                   <span v-for="attachment in attachments" :key="attachment.id" class="attachment-chip">
-                    <img v-if="attachment.mimeType.startsWith('image/')" :src="'data:' + attachment.mimeType + ';base64,' + attachment.contentBase64" alt="" />
+                    <img v-if="attachment.mimeType.startsWith('image/')" :src="attachmentImageSrc(attachment)" alt="" />
                     <span>{{ attachment.name }}</span>
                     <button type="button" title="移除附件" @click="removeAttachment(attachment.id)">×</button>
                   </span>

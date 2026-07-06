@@ -588,7 +588,9 @@ export type Attachment = {
   name: string;
   path: string;
   mimeType: string;
-  contentBase64: string;
+  contentBase64?: string;
+  textContent?: string;
+  textTruncated?: boolean;
 };
 
 export type BootstrapData = {
