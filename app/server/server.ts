@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { createHmac, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import type { SessionEntry, Skill } from "@earendil-works/pi-coding-agent";
@@ -1430,7 +1430,7 @@ function sendHtmlDownload(response: ServerResponse, filePath: string, fileName: 
 function sendFileDownload(response: ServerResponse, filePath: string, disposition: "attachment" | "inline" = "attachment"): void {
   const data = readFileSync(filePath);
   response.writeHead(200, {
-    "Content-Type": previewMimeTypes[extname(filePath).toLowerCase()] ?? contentType(filePath),
+    "Content-Type": downloadMimeType(filePath, data),
     "Content-Disposition": getContentDisposition(disposition, basename(filePath)),
     "Cache-Control": "no-store"
   });
@@ -2321,6 +2321,47 @@ const previewMimeTypes: Record<string, string> = {
   ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 };
 
+function downloadMimeType(filePath: string, data: Buffer): string {
+  return mediaMimeTypeFromBytes(data) ?? previewMimeTypes[extname(filePath).toLowerCase()] ?? contentType(filePath);
+}
+
+function filePreviewMimeType(filePath: string): string {
+  return mediaMimeTypeFromBytes(readFileHeader(filePath)) ?? previewMimeTypes[extname(filePath).toLowerCase()] ?? textMimeType(filePath);
+}
+
+function readFileHeader(filePath: string, length = 64): Buffer {
+  const fd = openSync(filePath, "r");
+  try {
+    const buffer = Buffer.alloc(length);
+    const bytesRead = readSync(fd, buffer, 0, length, 0);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function mediaMimeTypeFromBytes(data: Buffer): string | undefined {
+  if (startsWithBytes(data, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
+  if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return "image/jpeg";
+  if (startsWithAscii(data, "GIF87a") || startsWithAscii(data, "GIF89a")) return "image/gif";
+  if (data.length >= 12 && startsWithAscii(data, "RIFF") && data.subarray(8, 12).toString("ascii") === "WEBP") return "image/webp";
+  if (startsWithAscii(data, "BM")) return "image/bmp";
+  if (startsWithBytes(data, [0x00, 0x00, 0x01, 0x00])) return "image/x-icon";
+  if (data.length >= 12 && data.subarray(4, 8).toString("ascii") === "ftyp") {
+    const brand = data.subarray(8, Math.min(data.length, 32)).toString("ascii");
+    if (brand.includes("avif") || brand.includes("avis")) return "image/avif";
+  }
+  return undefined;
+}
+
+function startsWithBytes(data: Buffer, prefix: number[]): boolean {
+  return data.length >= prefix.length && prefix.every((byte, index) => data[index] === byte);
+}
+
+function startsWithAscii(data: Buffer, prefix: string): boolean {
+  return data.length >= prefix.length && data.subarray(0, prefix.length).toString("ascii") === prefix;
+}
+
 const previewLanguages: Record<string, string> = {
   ".bash": "bash",
   ".c": "c",
@@ -2374,15 +2415,7 @@ async function readFilePreview(projectDir: string, relativePath: string): Promis
   const filePath = resolveProjectFilePath(projectDir, relativePath);
   const stats = statSync(filePath);
   const ext = extname(filePath).toLowerCase();
-  const mime = previewMimeTypes[ext] ?? textMimeType(filePath);
   const language = previewLanguage(filePath);
-  const base: Pick<UiFilePreview, "path" | "name" | "size" | "mime" | "language"> = {
-    path: filePath,
-    name: basename(filePath),
-    size: stats.size,
-    mime,
-    language
-  };
   if (stats.isDirectory()) {
     return {
       kind: "binary",
@@ -2394,6 +2427,14 @@ async function readFilePreview(projectDir: string, relativePath: string): Promis
       message: "Preview unavailable"
     };
   }
+  const mime = filePreviewMimeType(filePath);
+  const base: Pick<UiFilePreview, "path" | "name" | "size" | "mime" | "language"> = {
+    path: filePath,
+    name: basename(filePath),
+    size: stats.size,
+    mime,
+    language
+  };
   if (mime.startsWith("image/")) {
     return { ...base, kind: "image" };
   }
