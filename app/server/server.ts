@@ -49,6 +49,7 @@ import { isPathInsideDirectory, isSameOrInsideDirectory, normalizePathInput, nor
 import { createPiAgentUiEnvironment } from "../core/runtime-env.ts";
 import { getSessionReplayEvents, onSequencedSessionEvent, type SequencedSessionEvent } from "../core/session-events.ts";
 import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiFilePreview, UiMessagePage, UiPluginConfigPanel, UiProject, UiPromptFile, UiResourceItem, UiSkillItem } from "../core/types.ts";
+import { estimateBase64DecodedBytes, mediaInputDefaultMaxDecodeBytes } from "../shared/media-policy.ts";
 import {
   loadedRpcManager,
   loadMammoth,
@@ -80,14 +81,25 @@ const authCookieName = "piagentui_auth";
 const piPackageVersion = readPiPackageVersion();
 const runtimePreloadDelayMs = 1200;
 const projectPluginStartupDelayMs = 5000;
+const requestBodyMaxBytes = mediaInputDefaultMaxDecodeBytes;
 let runtimePreloadScheduled = false;
 
 Object.assign(process.env, createPiAgentUiEnvironment());
+
+class HttpError extends Error {
+  constructor(readonly statusCode: number, message: string) {
+    super(message);
+  }
+}
 
 const server = createServer(async (request, response) => {
   try {
     await route(request, response);
   } catch (error) {
+    if (error instanceof HttpError) {
+      sendJson(response, error.statusCode, { error: error.message });
+      return;
+    }
     sendJson(response, 500, {
       error: error instanceof Error ? error.message : String(error)
     });
@@ -293,7 +305,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       sendJson(response, 404, { error: "Project not found" });
       return;
     }
-    sendFileDownload(response, resolveProjectFilePath(project.path, url.searchParams.get("path") ?? ""));
+    sendFileDownload(
+      response,
+      resolveProjectFilePath(project.path, url.searchParams.get("path") ?? ""),
+      url.searchParams.get("inline") === "1" ? "inline" : "attachment"
+    );
     return;
   }
 
@@ -660,46 +676,12 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   }
 
   if (pathname === "/api/upload" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    const project = findProject(readOptionalString(body, "projectId") ?? "");
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return;
-    }
-    const name = sanitizeUploadName(readString(body, "name"));
-    const contentBase64 = readString(body, "contentBase64");
-    const mimeType = readOptionalString(body, "mimeType") ?? contentType(name);
-    const uploadDir = join(project.path, "Attachments");
-    mkdirSync(uploadDir, { recursive: true });
-    const fileName = getAvailableUploadName(uploadDir, name);
-    const filePath = join(uploadDir, fileName);
-    writeFileSync(filePath, Buffer.from(contentBase64, "base64"));
-    sendJson(response, 200, { name: fileName, path: filePath, mimeType });
+    await handleUploadRequest(request, response, url, false);
     return;
   }
 
   if (pathname === "/api/upload-temp" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    const project = findProject(readOptionalString(body, "projectId") ?? "");
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return;
-    }
-    const name = sanitizeUploadName(readString(body, "name"));
-    const contentBase64 = readString(body, "contentBase64");
-    const mimeType = readOptionalString(body, "mimeType") ?? contentType(name);
-    const uploadDir = join(project.path, ".pi", "tmp");
-    mkdirSync(uploadDir, { recursive: true });
-    cleanupTempUploadDir(uploadDir);
-    const fileName = getAvailableUploadName(uploadDir, name);
-    const filePath = join(uploadDir, fileName);
-    writeFileSync(filePath, Buffer.from(contentBase64, "base64"));
-    sendJson(response, 200, {
-      name: fileName,
-      path: filePath,
-      relativePath: relative(project.path, filePath).replace(/\\/g, "/"),
-      mimeType
-    });
+    await handleUploadRequest(request, response, url, true);
     return;
   }
 
@@ -1345,6 +1327,89 @@ function readIntegerQuery(url: URL, key: string): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
+type UploadRequestPayload = {
+  projectId: string;
+  name: string;
+  mimeType?: string;
+  data: Buffer;
+};
+
+async function handleUploadRequest(request: IncomingMessage, response: ServerResponse, url: URL, temporary: boolean): Promise<void> {
+  const payload = await readUploadRequestPayload(request, url);
+  const project = findProject(payload.projectId);
+  if (!project) {
+    sendJson(response, 404, { error: "Project not found" });
+    return;
+  }
+
+  const name = sanitizeUploadName(payload.name);
+  const mimeType = payload.mimeType ?? contentType(name);
+  const uploadDir = temporary ? join(project.path, ".pi", "tmp") : join(project.path, "Attachments");
+  mkdirSync(uploadDir, { recursive: true });
+  if (temporary) cleanupTempUploadDir(uploadDir);
+  const fileName = getAvailableUploadName(uploadDir, name);
+  const filePath = join(uploadDir, fileName);
+  writeFileSync(filePath, payload.data);
+
+  sendJson(response, 200, {
+    name: fileName,
+    path: filePath,
+    ...(temporary ? { relativePath: relative(project.path, filePath).replace(/\\/g, "/") } : {}),
+    mimeType
+  });
+}
+
+async function readUploadRequestPayload(request: IncomingMessage, url: URL): Promise<UploadRequestPayload> {
+  if (isJsonRequest(request)) {
+    const body = await readJsonBody(request);
+    const contentBase64 = readString(body, "contentBase64");
+    const decodedBytes = estimateBase64DecodedBytes(contentBase64);
+    if (decodedBytes > requestBodyMaxBytes) {
+      throw new HttpError(413, "Upload too large");
+    }
+    const data = Buffer.from(contentBase64, "base64");
+    if (data.length > requestBodyMaxBytes) {
+      throw new HttpError(413, "Upload too large");
+    }
+    return {
+      projectId: readOptionalString(body, "projectId") ?? "",
+      name: readString(body, "name"),
+      mimeType: readOptionalString(body, "mimeType"),
+      data
+    };
+  }
+
+  return {
+    projectId: url.searchParams.get("projectId") ?? "",
+    name: readRequiredQueryString(url, "name"),
+    mimeType: url.searchParams.get("mimeType") ?? readRequestMimeType(request),
+    data: await readBinaryBody(request, requestBodyMaxBytes)
+  };
+}
+
+function isJsonRequest(request: IncomingMessage): boolean {
+  return readRequestMimeType(request) === "application/json";
+}
+
+function readRequestMimeType(request: IncomingMessage): string | undefined {
+  const value = readHeaderValue(request, "content-type");
+  return value?.split(";", 1)[0]?.trim().toLowerCase() || undefined;
+}
+
+function readHeaderValue(request: IncomingMessage, key: string): string | undefined {
+  const value = request.headers[key];
+  if (Array.isArray(value)) return value[0];
+  return typeof value === "string" ? value : undefined;
+}
+
+function readRequiredQueryString(url: URL, key: string): string {
+  const value = url.searchParams.get(key);
+  if (value === null) {
+    throw new HttpError(400, "Invalid request");
+  }
+  return value;
+}
+
 function clampInteger(value: number, min: number, max: number): number {
   return Math.min(Math.max(Math.trunc(value), min), max);
 }
@@ -1359,19 +1424,27 @@ function sendHtmlDownload(response: ServerResponse, filePath: string, fileName: 
   response.end(data);
 }
 
-function sendFileDownload(response: ServerResponse, filePath: string): void {
+function sendFileDownload(response: ServerResponse, filePath: string, disposition: "attachment" | "inline" = "attachment"): void {
   const data = readFileSync(filePath);
   response.writeHead(200, {
     "Content-Type": previewMimeTypes[extname(filePath).toLowerCase()] ?? contentType(filePath),
-    "Content-Disposition": getAttachmentDisposition(basename(filePath)),
+    "Content-Disposition": getContentDisposition(disposition, basename(filePath)),
     "Cache-Control": "no-store"
   });
   response.end(data);
 }
 
+function getContentDisposition(disposition: "attachment" | "inline", fileName: string): string {
+  return `${disposition}; ${getDispositionFileName(fileName)}`;
+}
+
 function getAttachmentDisposition(fileName: string): string {
+  return `attachment; ${getDispositionFileName(fileName)}`;
+}
+
+function getDispositionFileName(fileName: string): string {
   const fallback = fileName.replace(/[^\x20-\x7e]|["\\;\r\n]/g, "_") || "session.html";
-  return `attachment; filename="${fallback}"; filename*=UTF-8''${encodeHeaderValue(fileName)}`;
+  return `filename="${fallback}"; filename*=UTF-8''${encodeHeaderValue(fileName)}`;
 }
 
 function encodeHeaderValue(value: string): string {
@@ -2319,10 +2392,7 @@ async function readFilePreview(projectDir: string, relativePath: string): Promis
     };
   }
   if (mime.startsWith("image/")) {
-    if (stats.size > binaryPreviewMaxBytes) {
-      return { ...base, kind: "binary", message: "Preview unavailable" };
-    }
-    return { ...base, kind: "image", contentBase64: readFileSync(filePath).toString("base64") };
+    return { ...base, kind: "image" };
   }
   if (mime.startsWith("video/")) {
     return { ...base, kind: "video" };
@@ -2331,10 +2401,7 @@ async function readFilePreview(projectDir: string, relativePath: string): Promis
     return { ...base, kind: "audio" };
   }
   if (mime === "application/pdf") {
-    if (stats.size > binaryPreviewMaxBytes) {
-      return { ...base, kind: "binary", message: "Preview unavailable" };
-    }
-    return { ...base, kind: "pdf", contentBase64: readFileSync(filePath).toString("base64") };
+    return { ...base, kind: "pdf" };
   }
   if (ext === ".docx") {
     if (stats.size > binaryPreviewMaxBytes) {
@@ -2455,13 +2522,20 @@ function readLimitedText(filePath: string, maxBytes: number): string {
 function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     let body = "";
+    let bytes = 0;
+    let rejected = false;
     request.on("data", (chunk: Buffer) => {
-      body += chunk.toString("utf8");
-      if (body.length > 64 * 1024 * 1024) {
-        reject(new Error("Request body too large"));
+      if (rejected) return;
+      bytes += chunk.length;
+      if (bytes > requestBodyMaxBytes) {
+        rejected = true;
+        reject(new HttpError(413, "Request body too large"));
+        return;
       }
+      body += chunk.toString("utf8");
     });
     request.on("end", () => {
+      if (rejected) return;
       const jsonBody = body.replace(/^\uFEFF/, "");
       if (!jsonBody.trim()) {
         resolve({});
@@ -2481,6 +2555,41 @@ function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>
     });
     request.on("error", reject);
   });
+}
+
+function readBinaryBody(request: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  const contentLength = readRequestContentLength(request);
+  if (contentLength !== undefined && contentLength > maxBytes) {
+    throw new HttpError(413, "Upload too large");
+  }
+
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let rejected = false;
+    request.on("data", (chunk: Buffer) => {
+      if (rejected) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        rejected = true;
+        reject(new HttpError(413, "Upload too large"));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on("end", () => {
+      if (rejected) return;
+      resolve(Buffer.concat(chunks, total));
+    });
+    request.on("error", reject);
+  });
+}
+
+function readRequestContentLength(request: IncomingMessage): number | undefined {
+  const value = readHeaderValue(request, "content-length");
+  if (!value) return undefined;
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
 function readString(body: Record<string, unknown>, key: string): string {

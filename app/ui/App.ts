@@ -797,10 +797,11 @@ export default defineComponent({
       const presetTools = toolPresetOptions.find((preset) => preset.id === selectedToolPreset.value)?.tools;
       return presetTools ? [...presetTools] : [];
     }
-    const previewDataUrl = computed(() => {
+    const previewSourceUrl = computed(() => {
       const preview = previewResource.value;
-      if (!preview?.contentBase64) return "";
-      return `data:${preview.mime};base64,${preview.contentBase64}`;
+      if (!preview) return "";
+      if (preview.contentBase64) return `data:${preview.mime};base64,${preview.contentBase64}`;
+      return `/api/file-download?projectId=${encodeURIComponent(activeProjectId.value)}&path=${encodeURIComponent(projectRelativePreviewPath(preview))}&inline=1`;
     });
     const previewDownloadUrl = computed(() => {
       if (!previewResource.value) return "";
@@ -4941,16 +4942,7 @@ export default defineComponent({
       for (const file of files) {
         const prepared = await prepareAttachmentFileForUpload(file);
         if (prepared.optimized) optimizedCount += 1;
-        const response = await fetch("/api/upload", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            projectId: activeProjectId.value,
-            name: prepared.name,
-            contentBase64: prepared.contentBase64,
-            mimeType: prepared.mimeType
-          })
-        });
+        const response = await uploadPreparedAttachment("/api/upload", prepared, activeProjectId.value);
         if (!response.ok) {
           const data = (await response.json()) as { error?: string };
           notice.value = `附件上传失败：${data.error ?? `HTTP ${response.status}`}`;
@@ -5201,16 +5193,7 @@ export default defineComponent({
       const sourceFile = new File([blob], name, { type: blob.type || "application/octet-stream" });
       const prepared = await prepareAttachmentFileForUpload(sourceFile, force);
       if (!prepared.optimized) return null;
-      const uploadResponse = await fetch("/api/upload-temp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          projectId: activeProjectId.value,
-          name: prepared.name,
-          contentBase64: prepared.contentBase64,
-          mimeType: prepared.mimeType
-        })
-      });
+      const uploadResponse = await uploadPreparedAttachment("/api/upload-temp", prepared, activeProjectId.value);
       const data = (await uploadResponse.json().catch(() => ({}))) as { name?: string; relativePath?: string; error?: string };
       if (!uploadResponse.ok || data.error || !data.name || !data.relativePath) {
         throw new Error(data.error ?? `HTTP ${uploadResponse.status}`);
@@ -6466,7 +6449,7 @@ export default defineComponent({
       promptResources,
       previewProjectFile,
       previewResource,
-      previewDataUrl,
+      previewSourceUrl,
       previewDownloadUrl,
       previewEditContent,
       previewMode,
@@ -7924,16 +7907,29 @@ function readFileAsBase64(file: File): Promise<string> {
 type PreparedAttachmentUpload = {
   name: string;
   mimeType: string;
-  contentBase64: string;
+  content: Blob;
   optimized: boolean;
 };
+
+async function uploadPreparedAttachment(endpoint: "/api/upload" | "/api/upload-temp", prepared: PreparedAttachmentUpload, projectId: string): Promise<Response> {
+  const params = new URLSearchParams({
+    projectId,
+    name: prepared.name,
+    mimeType: prepared.mimeType
+  });
+  return fetch(`${endpoint}?${params.toString()}`, {
+    method: "POST",
+    headers: { "Content-Type": prepared.mimeType },
+    body: prepared.content
+  });
+}
 
 async function prepareAttachmentFileForUpload(file: File, forceImageOptimization = false): Promise<PreparedAttachmentUpload> {
   if (!shouldOptimizeUploadImage(file, forceImageOptimization)) {
     return {
       name: file.name,
       mimeType: file.type || "application/octet-stream",
-      contentBase64: await readFileAsBase64(file),
+      content: file,
       optimized: false
     };
   }
@@ -7952,7 +7948,7 @@ async function prepareAttachmentFileForUpload(file: File, forceImageOptimization
       return {
         name: file.name,
         mimeType: file.type || "application/octet-stream",
-        contentBase64: dataUrlToBase64(originalDataUrl),
+        content: file,
         optimized: false
       };
     }
@@ -7960,13 +7956,12 @@ async function prepareAttachmentFileForUpload(file: File, forceImageOptimization
     context.drawImage(image, 0, 0, width, height);
     const outputMimeType = getUploadImageOutputMimeType(file.type);
     const quality = outputMimeType === "image/webp" ? uploadImageWebpQuality : uploadImageJpegQuality;
-    const optimizedDataUrl = await canvasToDataUrl(canvas, outputMimeType, quality);
-    const optimizedSize = dataUrlToSize(optimizedDataUrl);
-    if (optimizedSize >= file.size * 0.98) {
+    const optimizedBlob = await canvasToBlob(canvas, outputMimeType, quality);
+    if (optimizedBlob.size >= file.size * 0.98) {
       return {
         name: file.name,
         mimeType: file.type || outputMimeType,
-        contentBase64: dataUrlToBase64(originalDataUrl),
+        content: file,
         optimized: false
       };
     }
@@ -7974,14 +7969,14 @@ async function prepareAttachmentFileForUpload(file: File, forceImageOptimization
     return {
       name: replaceFileExtension(file.name, extensionForUploadMime(outputMimeType)),
       mimeType: outputMimeType,
-      contentBase64: dataUrlToBase64(optimizedDataUrl),
+      content: optimizedBlob,
       optimized: true
     };
   } catch {
     return {
       name: file.name,
       mimeType: file.type || "application/octet-stream",
-      contentBase64: await readFileAsBase64(file),
+      content: file,
       optimized: false
     };
   }
@@ -8036,24 +8031,16 @@ function getUploadImageOutputMimeType(inputMimeType: string): "image/jpeg" | "im
   return normalized === "image/png" || normalized === "image/webp" ? "image/webp" : "image/jpeg";
 }
 
-function canvasToDataUrl(canvas: HTMLCanvasElement, mimeType: string, quality: number): Promise<string> {
+function canvasToBlob(canvas: HTMLCanvasElement, mimeType: string, quality: number): Promise<Blob> {
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {
       if (!blob) {
         reject(new Error("图片导出失败"));
         return;
       }
-      void readFileAsDataUrl(blob).then(resolve, reject);
+      resolve(blob);
     }, mimeType, quality);
   });
-}
-
-function dataUrlToBase64(dataUrl: string): string {
-  return dataUrl.split(",", 2)[1] ?? "";
-}
-
-function dataUrlToSize(dataUrl: string): number {
-  return estimateBase64DecodedBytes(dataUrlToBase64(dataUrl));
 }
 
 function extensionForUploadMime(mimeType: string): string {

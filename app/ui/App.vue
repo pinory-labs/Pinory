@@ -1126,10 +1126,10 @@
                 <div v-else-if="previewResource.kind === 'docx' && previewMode === 'preview'" class="docx-preview" v-html="previewResource.content || previewResource.message"></div>
                 <pre v-else-if="previewResource.kind === 'text'" :class="{ nowrap: !previewWrapLines }">{{ previewResource.content }}</pre>
                 <pre v-else-if="previewResource.kind === 'docx'">{{ previewResource.content || previewResource.message }}</pre>
-                <img v-else-if="previewResource.kind === 'image'" :src="previewDataUrl" :alt="previewResource.name" />
-                <video v-else-if="previewResource.kind === 'video'" controls :src="previewDownloadUrl" preload="metadata"></video>
-                <audio v-else-if="previewResource.kind === 'audio'" controls :src="previewDownloadUrl" preload="metadata"></audio>
-                <iframe v-else-if="previewResource.kind === 'pdf'" :src="previewDataUrl" :title="previewResource.name"></iframe>
+                <img v-else-if="previewResource.kind === 'image'" :src="previewSourceUrl" :alt="previewResource.name" />
+                <video v-else-if="previewResource.kind === 'video'" controls :src="previewSourceUrl" preload="metadata"></video>
+                <audio v-else-if="previewResource.kind === 'audio'" controls :src="previewSourceUrl" preload="metadata"></audio>
+                <iframe v-else-if="previewResource.kind === 'pdf'" :src="previewSourceUrl" :title="previewResource.name"></iframe>
                 <div v-else class="right-panel-empty inline">
                   <strong>{{ previewResource.name }}</strong>
                   <span>{{ previewResource.message || '暂不支持预览这个文件类型。' }}</span>
