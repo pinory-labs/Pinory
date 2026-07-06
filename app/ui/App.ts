@@ -170,6 +170,8 @@ type PreparedPromptImageReference = {
   skipped: boolean;
 };
 const preparedPromptImageMaxBytes = 10 * 1024 * 1024;
+const recentMediaReferenceMaxTurns = 4;
+const recentMediaReferenceMaxItems = 8;
 type ChatProviderTreeItem = {
   key: string;
   label: string;
@@ -5092,7 +5094,7 @@ export default defineComponent({
       };
     }
 
-    function collectRecentMediaReferences(limit = 3): RecentMediaReference[] {
+    function collectRecentMediaReferences(maxItems = recentMediaReferenceMaxItems, maxTurns = recentMediaReferenceMaxTurns): RecentMediaReference[] {
       const refs: RecentMediaReference[] = [];
       const seen = new Set<string>();
       const pushRef = (kind: RecentMediaReference["kind"], path: string) => {
@@ -5104,19 +5106,21 @@ export default defineComponent({
         refs.push({ kind, path: normalizedPath, name: basenameForDisplay(normalizedPath) });
       };
 
-      for (let index = messages.value.length - 1; index >= 0 && refs.length < limit; index -= 1) {
+      let userTurns = 0;
+      for (let index = messages.value.length - 1; index >= 0 && refs.length < maxItems && userTurns < maxTurns; index -= 1) {
         const messageItem = messages.value[index];
         for (const block of messageDisplayBlocks(messageItem)) {
-          if (refs.length >= limit) break;
+          if (refs.length >= maxItems) break;
           if (block.type === "image") pushRef("image", mediaReferencePathForBlock(block, activeProject.value.path));
           if (block.type === "video") pushRef("video", mediaReferencePathForBlock(block, activeProject.value.path));
         }
-        if (refs.length < limit) {
+        if (refs.length < maxItems) {
           for (const ref of extractRecentMediaReferencesFromText(messageItem.text || "")) {
-            if (refs.length >= limit) break;
+            if (refs.length >= maxItems) break;
             pushRef(ref.kind, ref.path);
           }
         }
+        if (messageItem.role === "user") userTurns += 1;
       }
       return refs;
     }
@@ -5134,7 +5138,7 @@ export default defineComponent({
       const lines = refs.map((ref, index) => `${index + 1}. ${ref.kind} ${ref.path}`);
       const manifest = [
         "<recent_media>",
-        "最近媒体按新到旧列出。用户说“这个图/上一张/刚才的图/它”时优先使用 #1；图生图/图生视频把对应路径放入 inputImagePaths。",
+        `最近 ${recentMediaReferenceMaxTurns} 轮内的媒体按新到旧列出，最多 ${recentMediaReferenceMaxItems} 个。用户说“这个图/上一张/刚才的图/它”时优先使用 #1；图生图/图生视频把对应路径放入 inputImagePaths。`,
         ...lines,
         "</recent_media>"
       ].join("\n");
