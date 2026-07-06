@@ -2279,18 +2279,24 @@ export default defineComponent({
       if (streamStartedAt.value === null) {
         streamStartedAt.value = Date.now();
       }
+      const hasStructuredBlocks = hasStructuredStreamingBlocks(message);
       const delta = readAssistantMessageDelta(assistantEvent);
-      if (delta !== null) {
+      if (!hasStructuredBlocks && delta !== null) {
         streamingPlainText.value += delta;
-      } else if (streamingPlainText.value.length === 0 && message.text.trim().length > 0 && message.id === "streaming-message") {
+      } else if (!hasStructuredBlocks && streamingPlainText.value.length === 0 && message.text.trim().length > 0 && message.id === "streaming-message") {
         streamingPlainText.value = message.text;
       }
-      const nextMessage = { ...message, id: "streaming-message", displayBlocks: undefined, text: streamingPlainText.value || message.text };
+      const nextMessage = {
+        ...message,
+        id: "streaming-message",
+        displayBlocks: undefined,
+        text: hasStructuredBlocks ? message.text : streamingPlainText.value || message.text
+      };
       recordStreamMessageSample(nextMessage);
       pendingStreamingMessage.value = nextMessage;
       scheduleStreamingMessageFlush();
       scheduleStreamStatsRefresh();
-      return delta !== null || streamingPlainText.value.length > 0;
+      return hasVisibleStreamingContent(nextMessage);
     }
 
     function finishStreamingMessage(message?: ChatMessage | null) {
@@ -2367,6 +2373,11 @@ export default defineComponent({
       return null;
     }
 
+    function hasStructuredStreamingBlocks(message: ChatMessage): boolean {
+      if (message.blocks && message.blocks.length > 0) return true;
+      return Array.isArray(message.content) && contentToMessageBlocks(message.content).length > 0;
+    }
+
     function ensureDisplayBlocks(message: ChatMessage): ChatMessage {
       if (message.id === "streaming-message") return message;
       if (message.displayBlocks && message.displayBlocks.length > 0) return message;
@@ -2376,6 +2387,7 @@ export default defineComponent({
 
     function streamingMessageToDisplay(message: ChatMessage): ChatMessage {
       if (message.id !== "streaming-message") return message;
+      if (hasStructuredStreamingBlocks(message)) return message;
       const text = streamingPlainText.value || message.text;
       return { ...message, content: text, blocks: undefined, displayBlocks: undefined, text };
     }
