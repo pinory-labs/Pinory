@@ -149,6 +149,12 @@ type PreparedPromptMessage = {
   images: PreparedPromptImage[];
   optimizedCount: number;
   skippedCount: number;
+  recentMediaCount: number;
+};
+type RecentMediaReference = {
+  kind: "image" | "video";
+  path: string;
+  name: string;
 };
 type PromptImageReferenceMatch = {
   path: string;
@@ -5009,7 +5015,14 @@ export default defineComponent({
       const matches = collectPromptImageReferenceMatches(message);
       const includeChatImages = sendModel.value.input.includes("image");
       if (matches.length === 0) {
-        return { message, images: [], optimizedCount: 0, skippedCount: 0 };
+        const recentMedia = collectRecentMediaReferences();
+        return {
+          message: appendRecentMediaReferences(message, recentMedia),
+          images: [],
+          optimizedCount: 0,
+          skippedCount: 0,
+          recentMediaCount: recentMedia.length
+        };
       }
 
       const replacements: Array<{ start: number; end: number; value: string }> = [];
@@ -5074,8 +5087,58 @@ export default defineComponent({
         message: nextMessage,
         images,
         optimizedCount: optimizedPaths.size,
-        skippedCount
+        skippedCount,
+        recentMediaCount: 0
       };
+    }
+
+    function collectRecentMediaReferences(limit = 3): RecentMediaReference[] {
+      const refs: RecentMediaReference[] = [];
+      const seen = new Set<string>();
+      const pushRef = (kind: RecentMediaReference["kind"], path: string) => {
+        const normalizedPath = normalizeRecentMediaPath(path);
+        if (!normalizedPath) return;
+        const key = `${kind}:${normalizedPath.toLowerCase()}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        refs.push({ kind, path: normalizedPath, name: basenameForDisplay(normalizedPath) });
+      };
+
+      for (let index = messages.value.length - 1; index >= 0 && refs.length < limit; index -= 1) {
+        const messageItem = messages.value[index];
+        for (const block of messageDisplayBlocks(messageItem)) {
+          if (refs.length >= limit) break;
+          if (block.type === "image") pushRef("image", mediaReferencePathForBlock(block, activeProject.value.path));
+          if (block.type === "video") pushRef("video", mediaReferencePathForBlock(block, activeProject.value.path));
+        }
+        if (refs.length < limit) {
+          for (const ref of extractRecentMediaReferencesFromText(messageItem.text || "")) {
+            if (refs.length >= limit) break;
+            pushRef(ref.kind, ref.path);
+          }
+        }
+      }
+      return refs;
+    }
+
+    function normalizeRecentMediaPath(path: string): string {
+      const value = path.trim();
+      if (!value || /^(?:data:|blob:)/i.test(value)) return "";
+      if (/^https?:\/\//i.test(value)) return isImageMediaPath(value) || isVideoMediaPath(value) ? value : "";
+      const relativePath = mediaProjectRelativePath(value, activeProject.value.path);
+      return isImageMediaPath(relativePath) || isVideoMediaPath(relativePath) ? relativePath : "";
+    }
+
+    function appendRecentMediaReferences(message: string, refs: RecentMediaReference[]): string {
+      if (refs.length === 0) return message;
+      const lines = refs.map((ref, index) => `${index + 1}. ${ref.kind} ${ref.path}`);
+      const manifest = [
+        "<recent_media>",
+        "最近媒体按新到旧列出。用户说“这个图/上一张/刚才的图/它”时优先使用 #1；图生图/图生视频把对应路径放入 inputImagePaths。",
+        ...lines,
+        "</recent_media>"
+      ].join("\n");
+      return `${message}${message.trim() ? "\n\n" : ""}${manifest}`;
     }
 
     function collectPromptImageReferenceMatches(message: string): PromptImageReferenceMatch[] {
@@ -5118,6 +5181,7 @@ export default defineComponent({
       const parts: string[] = [];
       if (preparedMessage.optimizedCount > 0) parts.push(`已压缩 ${preparedMessage.optimizedCount} 张引用图`);
       if (preparedMessage.skippedCount > 0) parts.push(`跳过 ${preparedMessage.skippedCount} 张无法读取的引用图`);
+      if (preparedMessage.recentMediaCount > 0) parts.push(`已附带最近 ${preparedMessage.recentMediaCount} 个媒体路径`);
       return parts.length > 0 ? `${parts.join("，")}，${base}` : base;
     }
 
@@ -7698,8 +7762,9 @@ const inlineTextAttachmentMimeTypes = new Set([
 ]);
 
 function displayPromptFileBlocks(text: string): string {
-  if (!text.includes("<file")) return text;
-  return text
+  const visibleText = stripPromptMetadataBlocks(text);
+  if (!visibleText.includes("<file")) return visibleText;
+  return visibleText
     .replace(/<file\s+name="([^"]*)"[^>]*>[\s\S]*?<\/file>/g, (_match, encodedName: string) => {
       const fileName = basenameForDisplay(unescapeXmlAttribute(encodedName));
       return `附件：${fileName || "文件"}`;
@@ -7709,20 +7774,25 @@ function displayPromptFileBlocks(text: string): string {
 }
 
 function displayTextAsBlocks(text: string): ChatMessageBlock[] {
-  if (!text) return [];
-  if (!text.includes("<file")) return splitMarkdownCodeBlocks(text);
+  const visibleText = stripPromptMetadataBlocks(text);
+  if (!visibleText) return [];
+  if (!visibleText.includes("<file")) return splitMarkdownCodeBlocks(visibleText);
   const blocks: ChatMessageBlock[] = [];
   const pattern = /<file\s+name="([^"]*)"[^>]*>[\s\S]*?<\/file>/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = pattern.exec(text)) !== null) {
-    blocks.push(...splitMarkdownCodeBlocks(text.slice(lastIndex, match.index)));
+  while ((match = pattern.exec(visibleText)) !== null) {
+    blocks.push(...splitMarkdownCodeBlocks(visibleText.slice(lastIndex, match.index)));
     const path = unescapeXmlAttribute(match[1] ?? "");
     blocks.push({ type: "attachment", name: basenameForDisplay(path) || "文件", path });
     lastIndex = pattern.lastIndex;
   }
-  blocks.push(...splitMarkdownCodeBlocks(text.slice(lastIndex)));
-  return blocks.length > 0 ? blocks : [{ type: "text", text }];
+  blocks.push(...splitMarkdownCodeBlocks(visibleText.slice(lastIndex)));
+  return blocks.length > 0 ? blocks : [{ type: "text", text: visibleText }];
+}
+
+function stripPromptMetadataBlocks(text: string): string {
+  return text.replace(/<recent_media>[\s\S]*?<\/recent_media>/g, "").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 function splitMarkdownCodeBlocks(text: string): ChatMessageBlock[] {
@@ -7840,6 +7910,24 @@ function isVideoMediaPath(value: string): boolean {
 
 function isImageMediaPath(value: string): boolean {
   return /\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|heif)(?:[?#].*)?$/i.test(value.trim());
+}
+
+function extractRecentMediaReferencesFromText(text: string): RecentMediaReference[] {
+  if (!text) return [];
+  const refs: RecentMediaReference[] = [];
+  const mediaPathPattern = /(?:^|[\s"'`(（:：])((?:Attachments\/|\.\/Attachments\/|\/?api\/file-download\?)[^\r\n<>"'`]*?\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|heif|mp4|m4v|mov|ogv|webm)(?:[?#][^\s<>"'`]*)?)/gi;
+  for (const match of stripPromptMetadataBlocks(text).replace(/\\/g, "/").matchAll(mediaPathPattern)) {
+    const rawPath = normalizeMarkdownMediaUrl(match[1] ?? "");
+    if (!rawPath) continue;
+    const apiPath = readFileDownloadPath(rawPath);
+    const path = apiPath || rawPath;
+    if (isImageMediaPath(path)) {
+      refs.push({ kind: "image", path, name: basenameForDisplay(path) });
+    } else if (isVideoMediaPath(path)) {
+      refs.push({ kind: "video", path, name: basenameForDisplay(path) });
+    }
+  }
+  return refs;
 }
 
 function resolveMediaUrl(url: string, projectId?: string, projectPath?: string): string {
