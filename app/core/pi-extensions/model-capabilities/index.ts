@@ -10,6 +10,19 @@ import {
   type UiModelConfigProvider
 } from "../../model-config.ts";
 import { isCapabilityToolEnabledInProject, readProjectRuntimeSettings } from "../../project-settings.ts";
+import {
+  estimateBase64DecodedBytes,
+  estimateDataUrlDecodedBytes,
+  mediaInputDefaultMaxBytes,
+  mediaInputDefaultMaxOutputPixels,
+  mediaInputDefaultMaxOutputSide,
+  mediaInputPngCompressionSteps,
+  mediaInputProcessorMaxPixels,
+  mediaInputQualitySteps,
+  normalizePositiveInteger,
+  resolveImageSideSteps,
+  resolveMediaDecodeByteLimit
+} from "../../../shared/media-policy.ts";
 
 type ExecutableCapabilityKind = "imageGeneration" | "videoGeneration" | "textToSpeech" | "speechToText";
 
@@ -32,15 +45,14 @@ type ParsedResponseError = {
   code: string;
 };
 
+type ReferenceImageLimits = {
+  maxBytes: number;
+  maxDecodeBytes: number;
+  maxOutputSide: number;
+  maxOutputPixels: number;
+};
+
 const defaultTimeoutMs = 120000;
-const defaultReferenceImageMaxBytes = 10 * 1024 * 1024;
-const referenceImageMaxDecodeBytes = 64 * 1024 * 1024;
-const referenceImageMaxOutputSide = 2560;
-const referenceImageMaxOutputPixels = 5_000_000;
-const referenceImageMaxProcessorPixels = 25_000_000;
-const referenceImageQualitySteps = [86, 78, 70, 62, 52, 42] as const;
-const referenceImageSideSteps = [2560, 2048, 1800, 1600, 1400, 1200, 1024, 800] as const;
-const referenceImagePngCompressionSteps = [6, 9] as const;
 const openAiImageApis = new Set([
   "",
   "openai-images",
@@ -961,12 +973,13 @@ function resolveProjectFile(cwd: string, input: string, label: string): string {
 }
 
 async function resolveImageInputValues(resolved: ResolvedCapabilityModel, kind: ExecutableCapabilityKind, cwd: string, inputs: string[], label: string): Promise<string[]> {
-  const maxImages = normalizePositiveLimit(resolved.model.maxInputImages);
+  const maxImages = normalizePositiveInteger(resolved.model.maxInputImages);
   if (maxImages !== null && inputs.length > maxImages) {
     throw new Error(`${capabilityKindLabel(kind)} 参考图过多：当前 ${inputs.length} 张，当前模型最多支持 ${maxImages} 张。`);
   }
 
-  const maxBytes = normalizePositiveLimit(resolved.model.maxInputBytes) ?? defaultReferenceImageMaxBytes;
+  const maxBytes = normalizePositiveInteger(resolved.model.maxInputBytes) ?? mediaInputDefaultMaxBytes;
+  const imageLimits = resolveReferenceImageLimits(resolved.model, maxBytes);
   const localInputCount = Math.max(1, inputs.filter((input) => !/^https?:\/\//i.test(input)).length);
   const perImageMaxBytes = Math.max(1, Math.floor(maxBytes / localInputCount));
   let totalBytes = 0;
@@ -978,7 +991,7 @@ async function resolveImageInputValues(resolved: ResolvedCapabilityModel, kind: 
       continue;
     }
     if (/^data:/i.test(input)) {
-      const prepared = await prepareReferenceImageDataUrl(input, perImageMaxBytes, `${label} data URL`);
+      const prepared = await prepareReferenceImageDataUrl(input, { ...imageLimits, maxBytes: perImageMaxBytes }, `${label} data URL`);
       totalBytes += prepared.bytes;
       assertReferenceImageByteLimit(kind, totalBytes, maxBytes);
       resolvedInputs.push(prepared.dataUrl);
@@ -986,7 +999,7 @@ async function resolveImageInputValues(resolved: ResolvedCapabilityModel, kind: 
     }
 
     const filePath = resolveProjectFile(cwd, input, label);
-    const prepared = await prepareReferenceImageFile(filePath, perImageMaxBytes, input);
+    const prepared = await prepareReferenceImageFile(filePath, { ...imageLimits, maxBytes: perImageMaxBytes }, input);
     totalBytes += prepared.bytes;
     assertReferenceImageByteLimit(kind, totalBytes, maxBytes);
     resolvedInputs.push(prepared.dataUrl);
@@ -995,21 +1008,29 @@ async function resolveImageInputValues(resolved: ResolvedCapabilityModel, kind: 
   return resolvedInputs;
 }
 
-async function prepareReferenceImageFile(filePath: string, maxBytes: number, label: string): Promise<{ dataUrl: string; bytes: number }> {
-  const buffer = readFileSync(filePath);
-  const mimeType = mimeFromExtension(extname(filePath).replace(/^\./, "")) || "application/octet-stream";
-  return prepareReferenceImageBuffer(buffer, mimeType, maxBytes, label);
+function resolveReferenceImageLimits(model: UiCapabilityModelConfig, maxBytes: number): ReferenceImageLimits {
+  return {
+    maxBytes,
+    maxDecodeBytes: resolveMediaDecodeByteLimit(maxBytes),
+    maxOutputSide: normalizePositiveInteger(model.maxInputImageSide) ?? mediaInputDefaultMaxOutputSide,
+    maxOutputPixels: normalizePositiveInteger(model.maxInputImagePixels) ?? mediaInputDefaultMaxOutputPixels
+  };
 }
 
-async function prepareReferenceImageDataUrl(value: string, maxBytes: number, label: string): Promise<{ dataUrl: string; bytes: number }> {
-  const maxDecodeBytes = Math.min(referenceImageMaxDecodeBytes, Math.max(maxBytes, maxBytes * 4));
-  const parsed = parseDataUrl(value, maxDecodeBytes, label);
+async function prepareReferenceImageFile(filePath: string, limits: ReferenceImageLimits, label: string): Promise<{ dataUrl: string; bytes: number }> {
+  const buffer = readFileSync(filePath);
+  const mimeType = mimeFromExtension(extname(filePath).replace(/^\./, "")) || "application/octet-stream";
+  return prepareReferenceImageBuffer(buffer, mimeType, limits, label);
+}
+
+async function prepareReferenceImageDataUrl(value: string, limits: ReferenceImageLimits, label: string): Promise<{ dataUrl: string; bytes: number }> {
+  const parsed = parseDataUrl(value, limits.maxDecodeBytes, label);
   if (!parsed) {
-    const bytes = Buffer.byteLength(value, "utf8");
-    if (bytes > maxDecodeBytes) throwReferenceImageTooLarge(label, bytes, maxDecodeBytes);
+    const bytes = estimateDataUrlDecodedBytes(value);
+    if (bytes > limits.maxDecodeBytes) throwReferenceImageTooLarge(label, bytes, limits.maxDecodeBytes);
     return { dataUrl: value, bytes };
   }
-  return prepareReferenceImageBuffer(parsed.buffer, parsed.mimeType, maxBytes, label);
+  return prepareReferenceImageBuffer(parsed.buffer, parsed.mimeType, limits, label);
 }
 
 function parseDataUrl(value: string, maxDecodeBytes: number, label: string): { buffer: Buffer; mimeType: string } | null {
@@ -1018,7 +1039,7 @@ function parseDataUrl(value: string, maxDecodeBytes: number, label: string): { b
   const mimeType = match[1] || "application/octet-stream";
   const payload = match[3] ?? "";
   if (match[2]) {
-    const estimatedBytes = base64ByteLength(payload);
+    const estimatedBytes = estimateBase64DecodedBytes(payload);
     if (estimatedBytes > maxDecodeBytes) throwReferenceImageTooLarge(label, estimatedBytes, maxDecodeBytes);
     return { buffer: Buffer.from(payload.replace(/\s/g, ""), "base64"), mimeType };
   }
@@ -1029,43 +1050,43 @@ function parseDataUrl(value: string, maxDecodeBytes: number, label: string): { b
   }
 }
 
-async function prepareReferenceImageBuffer(buffer: Buffer, mimeType: string, maxBytes: number, label: string): Promise<{ dataUrl: string; bytes: number }> {
+async function prepareReferenceImageBuffer(buffer: Buffer, mimeType: string, limits: ReferenceImageLimits, label: string): Promise<{ dataUrl: string; bytes: number }> {
   const normalizedMimeType = resolveReferenceImageMimeType(buffer, mimeType);
   if (!normalizedMimeType.startsWith("image/")) {
     throw new Error(`${label} 不是图片文件：${mimeType || "unknown"}`);
   }
 
-  if (canUseOriginalReferenceImage(buffer, normalizedMimeType, maxBytes)) {
+  if (canUseOriginalReferenceImage(buffer, normalizedMimeType, limits)) {
     return { dataUrl: bufferToDataUrl(buffer, normalizedMimeType), bytes: buffer.byteLength };
   }
   if (normalizedMimeType === "image/gif" || normalizedMimeType === "image/svg+xml") {
-    throwReferenceImageTooLarge(label, buffer.byteLength, maxBytes);
+    throwReferenceImageTooLarge(label, buffer.byteLength, limits.maxBytes);
   }
 
   try {
     const optimized = await getReferenceImageProcessor().encode(buffer, {
       format: "auto",
-      maxBytes,
+      maxBytes: limits.maxBytes,
       limits: {
-        maxWidth: referenceImageMaxOutputSide,
-        maxHeight: referenceImageMaxOutputSide,
-        maxPixels: referenceImageMaxOutputPixels
+        maxWidth: limits.maxOutputSide,
+        maxHeight: limits.maxOutputSide,
+        maxPixels: limits.maxOutputPixels
       },
       opaque: { format: "jpeg", quality: 86 },
       transparent: { format: "png", compressionLevel: 9 },
       search: {
-        maxSide: referenceImageSideSteps,
-        quality: referenceImageQualitySteps,
-        compressionLevel: referenceImagePngCompressionSteps
+        maxSide: resolveImageSideSteps(limits.maxOutputSide),
+        quality: mediaInputQualitySteps,
+        compressionLevel: mediaInputPngCompressionSteps
       },
       transparency: "auto",
       autoOrient: true
     });
-    if (optimized.bytes > maxBytes) throwReferenceImageTooLarge(label, optimized.bytes, maxBytes);
+    if (optimized.bytes > limits.maxBytes) throwReferenceImageTooLarge(label, optimized.bytes, limits.maxBytes);
     return { dataUrl: bufferToDataUrl(optimized.data, optimized.mimeType), bytes: optimized.bytes };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`${label} 无法压缩到 ${formatBytes(maxBytes)} 以内：${message}`);
+    throw new Error(`${label} 无法压缩到 ${formatBytes(limits.maxBytes)} 以内：${message}`);
   }
 }
 
@@ -1075,8 +1096,8 @@ function getReferenceImageProcessor(): ReturnType<typeof createRastermill> {
   referenceImageProcessor ??= createRastermill({
     execution: "auto",
     limits: {
-      inputPixels: referenceImageMaxProcessorPixels,
-      outputPixels: referenceImageMaxProcessorPixels
+      inputPixels: mediaInputProcessorMaxPixels,
+      outputPixels: mediaInputProcessorMaxPixels
     },
     temp: {
       prefix: "piagentui-img-"
@@ -1085,13 +1106,13 @@ function getReferenceImageProcessor(): ReturnType<typeof createRastermill> {
   return referenceImageProcessor;
 }
 
-function canUseOriginalReferenceImage(buffer: Buffer, mimeType: string, maxBytes: number): boolean {
-  if (buffer.byteLength > maxBytes) return false;
+function canUseOriginalReferenceImage(buffer: Buffer, mimeType: string, limits: ReferenceImageLimits): boolean {
+  if (buffer.byteLength > limits.maxBytes) return false;
   if (mimeType === "image/gif" || mimeType === "image/svg+xml") return true;
   const metadata = readImageMetadataFromHeader(buffer);
   if (!metadata) return true;
-  return Math.max(metadata.width, metadata.height) <= referenceImageMaxOutputSide
-    && metadata.width * metadata.height <= referenceImageMaxOutputPixels;
+  return Math.max(metadata.width, metadata.height) <= limits.maxOutputSide
+    && metadata.width * metadata.height <= limits.maxOutputPixels;
 }
 
 function resolveReferenceImageMimeType(buffer: Buffer, fallback: string): string {
@@ -1115,46 +1136,9 @@ function throwReferenceImageTooLarge(label: string, bytes: number, maxBytes: num
   throw new Error(`${label} 参考图太大：当前约 ${formatBytes(bytes)}，限制 ${formatBytes(maxBytes)}。请减少参考图数量，或先压缩图片。`);
 }
 
-function normalizePositiveLimit(value: number | null | undefined): number | null {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : null;
-}
-
 function assertReferenceImageByteLimit(kind: ExecutableCapabilityKind, totalBytes: number, maxBytes: number): void {
   if (totalBytes <= maxBytes) return;
   throw new Error(`${capabilityKindLabel(kind)} 参考图太大：当前约 ${formatBytes(totalBytes)}，限制 ${formatBytes(maxBytes)}。请减少参考图数量，或先压缩图片。`);
-}
-
-function dataUrlByteLength(value: string): number {
-  const match = value.match(/^data:[^,]*,(.*)$/s);
-  if (!match) return Buffer.byteLength(value, "utf8");
-  const payload = match[1] ?? "";
-  if (/^data:[^,]*;base64,/i.test(value)) return base64ByteLength(payload);
-  try {
-    return Buffer.byteLength(decodeURIComponent(payload), "utf8");
-  } catch {
-    return Buffer.byteLength(payload, "utf8");
-  }
-}
-
-function base64ByteLength(value: string): number {
-  let effectiveLength = 0;
-  for (let index = 0; index < value.length; index += 1) {
-    if (value.charCodeAt(index) <= 0x20) continue;
-    effectiveLength += 1;
-  }
-  if (effectiveLength === 0) return 0;
-
-  let padding = 0;
-  let end = value.length - 1;
-  while (end >= 0 && value.charCodeAt(end) <= 0x20) end -= 1;
-  if (end >= 0 && value.charCodeAt(end) === 0x3d) {
-    padding += 1;
-    end -= 1;
-    while (end >= 0 && value.charCodeAt(end) <= 0x20) end -= 1;
-    if (end >= 0 && value.charCodeAt(end) === 0x3d) padding += 1;
-  }
-
-  return Math.max(0, Math.floor((effectiveLength * 3) / 4) - padding);
 }
 
 function formatBytes(bytes: number): string {

@@ -2654,7 +2654,9 @@ function readCapabilityModels(body: Record<string, unknown>, key: string): UiCap
       dimensions: readNullableNumber(record, "dimensions"),
       timeoutMs: readNullableNumber(record, "timeoutMs"),
       maxInputImages: readNullableNumber(record, "maxInputImages"),
-      maxInputBytes: readNullableNumber(record, "maxInputBytes")
+      maxInputBytes: readNullableNumber(record, "maxInputBytes"),
+      maxInputImageSide: readNullableNumber(record, "maxInputImageSide"),
+      maxInputImagePixels: readNullableNumber(record, "maxInputImagePixels")
     };
   });
 }

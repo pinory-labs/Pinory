@@ -1,3 +1,5 @@
+import { estimateBase64DecodedBytes, estimateDataUrlDecodedBytes } from "../shared/media-policy.ts";
+
 const prunedHistoryImageMarker =
   "[image data removed from older history; use recent attachment paths when needed]";
 const prunedHistoryMediaReferenceMarker =
@@ -142,15 +144,8 @@ function isTextBlock(value: unknown): value is { type: "text"; text: string } {
 function estimateImageBase64Bytes(block: ImageLikeBlock): number {
   const direct = typeof block.data === "string" ? block.data : "";
   const source = isRecord(block.source) && typeof block.source.data === "string" ? block.source.data : "";
-  return base64ByteLength(direct || source);
-}
-
-function base64ByteLength(value: string): number {
-  const cleaned = value.replace(/\s/g, "");
-  if (!cleaned) return 0;
-  const payload = cleaned.startsWith("data:") ? cleaned.slice(cleaned.indexOf(",") + 1) : cleaned;
-  const padding = payload.endsWith("==") ? 2 : payload.endsWith("=") ? 1 : 0;
-  return Math.max(0, Math.floor((payload.length * 3) / 4) - padding);
+  const value = direct || source;
+  return value.startsWith("data:") ? estimateDataUrlDecodedBytes(value) : estimateBase64DecodedBytes(value);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

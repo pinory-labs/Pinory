@@ -1538,6 +1538,14 @@
                               参考图总大小
                               <input v-model.number="selectedCapabilityModel.maxInputBytes" type="number" min="1" step="1" placeholder="字节，空为默认 10MB" />
                             </label>
+                            <label class="field-line">
+                              参考图最长边
+                              <input v-model.number="selectedCapabilityModel.maxInputImageSide" type="number" min="1" step="1" placeholder="像素，空为默认 2560" />
+                            </label>
+                            <label class="field-line">
+                              参考图总像素
+                              <input v-model.number="selectedCapabilityModel.maxInputImagePixels" type="number" min="1" step="1" placeholder="空为默认 5000000" />
+                            </label>
                           </div>
                           <label class="field-line">
                             返回格式参数
@@ -1557,6 +1565,14 @@
                             <label class="field-line">
                               参考图总大小
                               <input v-model.number="selectedCapabilityModel.maxInputBytes" type="number" min="1" step="1" placeholder="字节，空为默认 10MB" />
+                            </label>
+                            <label class="field-line">
+                              参考图最长边
+                              <input v-model.number="selectedCapabilityModel.maxInputImageSide" type="number" min="1" step="1" placeholder="像素，空为默认 2560" />
+                            </label>
+                            <label class="field-line">
+                              参考图总像素
+                              <input v-model.number="selectedCapabilityModel.maxInputImagePixels" type="number" min="1" step="1" placeholder="空为默认 5000000" />
                             </label>
                           </div>
                           <label class="field-line">

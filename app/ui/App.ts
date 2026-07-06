@@ -14,6 +14,15 @@ import {
 } from "./app/message-flow";
 import { capabilityApiOptions, capabilityKindDescriptions, capabilityKindLabels, capabilityManagerTabs, defaultCapabilityInput, defaultCapabilityOutput, imageResponseModeOptions, speechFormatModeOptions, transcriptionFormatModeOptions, videoCreateEndpointModeOptions } from "./app/model-capabilities";
 import { isAbortMessage } from "../shared/abort-message";
+import {
+  estimateBase64DecodedBytes,
+  inlineAttachmentMaxChars,
+  uploadImageCompressThresholdBytes,
+  uploadImageJpegQuality,
+  uploadImageMaxOutputPixels,
+  uploadImageMaxOutputSide,
+  uploadImageWebpQuality
+} from "../shared/media-policy";
 import type { ClientTurnIds } from "./app/message-flow";
 import type { AgentHealth, AgentState, Attachment, BootstrapData, CapabilityModelConfig, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ConfigSummary, DialogKey, DirectoryRestrictionMode, FilePreview, ForkMessage, LoopControlAction, LoopEvent, McpServerConfig, MessagePage, Model, ModelCapabilityGroups, ModelCapabilityKind, ModelConfigModel, ModelConfigProvider, ModelsConfigResponse, Project, ProjectFile, PromptFile, ResourceImportKind, ResourceImportPreview, ResourceImportScope, ResourceItem, Session, SessionStats, SessionTreeEntry, SessionTreeNode, SkillItem, TaskDelivery, TaskDraft, TaskItem, TaskRun, TaskScheduleKind, TasksConfig, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./app/types";
 
@@ -1328,7 +1337,9 @@ export default defineComponent({
         dimensions: model.dimensions ?? null,
         timeoutMs: model.timeoutMs ?? null,
         maxInputImages: model.maxInputImages ?? null,
-        maxInputBytes: model.maxInputBytes ?? null
+        maxInputBytes: model.maxInputBytes ?? null,
+        maxInputImageSide: model.maxInputImageSide ?? null,
+        maxInputImagePixels: model.maxInputImagePixels ?? null
       };
     }
 
@@ -5093,7 +5104,7 @@ export default defineComponent({
         data: await readFileAsBase64(file),
         mimeType: file.type || "application/octet-stream"
       };
-      if (base64DecodedByteLength(result.data) > preparedPromptImageMaxBytes) {
+      if (estimateBase64DecodedBytes(result.data) > preparedPromptImageMaxBytes) {
         throw new Error(`image payload exceeds ${Math.round(preparedPromptImageMaxBytes / 1024 / 1024)}MB`);
       }
       return result;
@@ -7591,7 +7602,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-const inlineAttachmentMaxChars = 120_000;
 const inlineTextAttachmentExtensions = new Set([
   ".bat",
   ".c",
@@ -7910,12 +7920,6 @@ type PreparedAttachmentUpload = {
   optimized: boolean;
 };
 
-const imageCompressThresholdBytes = 1.5 * 1024 * 1024;
-const imageMaxOutputSide = 2560;
-const imageMaxOutputPixels = 5_000_000;
-const jpegUploadQuality = 0.86;
-const webpUploadQuality = 0.9;
-
 async function prepareAttachmentFileForUpload(file: File, forceImageOptimization = false): Promise<PreparedAttachmentUpload> {
   if (!shouldOptimizeUploadImage(file, forceImageOptimization)) {
     return {
@@ -7947,7 +7951,7 @@ async function prepareAttachmentFileForUpload(file: File, forceImageOptimization
 
     context.drawImage(image, 0, 0, width, height);
     const outputMimeType = getUploadImageOutputMimeType(file.type);
-    const quality = outputMimeType === "image/webp" ? webpUploadQuality : jpegUploadQuality;
+    const quality = outputMimeType === "image/webp" ? uploadImageWebpQuality : uploadImageJpegQuality;
     const optimizedDataUrl = await canvasToDataUrl(canvas, outputMimeType, quality);
     const optimizedSize = dataUrlToSize(optimizedDataUrl);
     if (optimizedSize >= file.size * 0.98) {
@@ -7977,7 +7981,7 @@ async function prepareAttachmentFileForUpload(file: File, forceImageOptimization
 
 function shouldOptimizeUploadImage(file: File, force = false): boolean {
   const mimeType = file.type.toLowerCase();
-  return (force || file.size > imageCompressThresholdBytes)
+  return (force || file.size > uploadImageCompressThresholdBytes)
     && mimeType.startsWith("image/")
     && mimeType !== "image/gif"
     && mimeType !== "image/svg+xml";
@@ -8010,8 +8014,8 @@ function loadImageElement(dataUrl: string): Promise<HTMLImageElement> {
 
 function getUploadImageTargetDimensions(width: number, height: number): { width: number; height: number } {
   if (width <= 0 || height <= 0) return { width: 1, height: 1 };
-  const sideScale = Math.min(1, imageMaxOutputSide / Math.max(width, height));
-  const pixelScale = Math.min(1, Math.sqrt(imageMaxOutputPixels / (width * height)));
+  const sideScale = Math.min(1, uploadImageMaxOutputSide / Math.max(width, height));
+  const pixelScale = Math.min(1, Math.sqrt(uploadImageMaxOutputPixels / (width * height)));
   const scale = Math.min(sideScale, pixelScale);
   return {
     width: Math.max(1, Math.round(width * scale)),
@@ -8041,14 +8045,7 @@ function dataUrlToBase64(dataUrl: string): string {
 }
 
 function dataUrlToSize(dataUrl: string): number {
-  return base64DecodedByteLength(dataUrlToBase64(dataUrl));
-}
-
-function base64DecodedByteLength(value: string): number {
-  const cleaned = value.replace(/\s/g, "");
-  if (!cleaned) return 0;
-  const padding = cleaned.endsWith("==") ? 2 : cleaned.endsWith("=") ? 1 : 0;
-  return Math.max(0, Math.floor((cleaned.length * 3) / 4) - padding);
+  return estimateBase64DecodedBytes(dataUrlToBase64(dataUrl));
 }
 
 function extensionForUploadMime(mimeType: string): string {

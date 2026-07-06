@@ -397,6 +397,8 @@ export type CapabilityModelConfig = {
   timeoutMs: number | null;
   maxInputImages: number | null;
   maxInputBytes: number | null;
+  maxInputImageSide: number | null;
+  maxInputImagePixels: number | null;
 };
 
 export type CapabilityModelGroup = {

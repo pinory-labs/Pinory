@@ -111,6 +111,8 @@ export type UiCapabilityModelConfig = {
   timeoutMs: number | null;
   maxInputImages: number | null;
   maxInputBytes: number | null;
+  maxInputImageSide: number | null;
+  maxInputImagePixels: number | null;
 };
 
 export type UiCapabilityModelGroup = {
@@ -166,6 +168,8 @@ type StoredCapabilityModelConfig = {
   timeoutMs?: number;
   maxInputImages?: number;
   maxInputBytes?: number;
+  maxInputImageSide?: number;
+  maxInputImagePixels?: number;
 };
 
 type StoredProviderConfig = {
@@ -577,7 +581,9 @@ function toUiCapabilityModel(kind: UiModelCapabilityKind, model: StoredCapabilit
     dimensions: model.dimensions ?? null,
     timeoutMs: model.timeoutMs ?? null,
     maxInputImages: model.maxInputImages ?? null,
-    maxInputBytes: model.maxInputBytes ?? null
+    maxInputBytes: model.maxInputBytes ?? null,
+    maxInputImageSide: model.maxInputImageSide ?? null,
+    maxInputImagePixels: model.maxInputImagePixels ?? null
   };
 }
 
@@ -619,7 +625,9 @@ function normalizeCapabilityModelForStore(kind: UiModelCapabilityKind, model: Ui
     timeoutMs: normalizeOptionalNumber(model.timeoutMs) ?? undefined,
     ...((kind === "imageGeneration" || kind === "videoGeneration") ? {
       maxInputImages: normalizeOptionalNumber(model.maxInputImages) ?? undefined,
-      maxInputBytes: normalizeOptionalNumber(model.maxInputBytes) ?? undefined
+      maxInputBytes: normalizeOptionalNumber(model.maxInputBytes) ?? undefined,
+      maxInputImageSide: normalizeOptionalNumber(model.maxInputImageSide) ?? undefined,
+      maxInputImagePixels: normalizeOptionalNumber(model.maxInputImagePixels) ?? undefined
     } : {})
   };
 }
@@ -670,7 +678,9 @@ function normalizeStoredCapabilityModel(value: Record<string, unknown>): StoredC
     dimensions: readOptionalNumber(value.dimensions),
     timeoutMs: readOptionalNumber(value.timeoutMs),
     maxInputImages: readOptionalNumber(value.maxInputImages),
-    maxInputBytes: readOptionalNumber(value.maxInputBytes)
+    maxInputBytes: readOptionalNumber(value.maxInputBytes),
+    maxInputImageSide: readOptionalNumber(value.maxInputImageSide),
+    maxInputImagePixels: readOptionalNumber(value.maxInputImagePixels)
   };
 }
 
