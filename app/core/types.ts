@@ -326,7 +326,6 @@ export type UiMessageUsage = {
 export type UiMessagePage = {
   messages: UiMessage[];
   total: number;
-  offset: number;
   limit: number;
   hasMoreBefore: boolean;
   nextCursor?: string;

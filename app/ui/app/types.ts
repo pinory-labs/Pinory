@@ -571,7 +571,6 @@ export type ChatMessageUsage = {
 export type MessagePage = {
   messages: ChatMessage[];
   total: number;
-  offset: number;
   limit: number;
   hasMoreBefore: boolean;
   nextCursor?: string;

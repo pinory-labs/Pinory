@@ -425,7 +425,6 @@ export default defineComponent({
     const compactStatusKind = ref<"working" | "success" | "error">("working");
     const compactStatusTimer = ref<number | null>(null);
     const messageWindowTotal = ref(0);
-    const messageWindowOffset = ref(0);
     const messageWindowCursor = ref<string | null>(null);
     const messageWindowHasMoreBefore = ref(false);
     const isLoadingMessages = ref(false);
@@ -1827,7 +1826,7 @@ export default defineComponent({
         sessions.value = bootstrapMatchesProject ? data.sessions : [];
         projectFiles.value = bootstrapMatchesProject ? data.files : [];
         activeSessionId.value = bootstrapMatchesProject ? data.sessions[0]?.id ?? "" : "";
-        applyMessagePage({ messages: [], total: 0, offset: 0, limit: 0, hasMoreBefore: false });
+        applyMessagePage({ messages: [], total: 0, limit: 0, hasMoreBefore: false });
         await loadInitialProjectDetails(initialProjectId, bootstrapMatchesProject);
         enterBlankSessionIfEmptyProject();
         notice.value = data.health.ok
@@ -1961,7 +1960,7 @@ export default defineComponent({
     async function loadMessages(session?: Session, options: { guard?: () => boolean } = {}) {
       const sessionId = session?.id ?? activeSessionId.value;
       if (!sessionId) {
-        applyMessagePage({ messages: [], total: 0, offset: 0, limit: 0, hasMoreBefore: false });
+        applyMessagePage({ messages: [], total: 0, limit: 0, hasMoreBefore: false });
         return;
       }
       const requestProjectId = session?.projectId ?? activeProjectId.value;
@@ -1977,7 +1976,7 @@ export default defineComponent({
       if (activeSessionId.value !== sessionId || activeProjectId.value !== requestProjectId) return;
       if (data.leafId !== undefined) activeLeafId.value = data.leafId;
       if (data.tree) sessionTree.value = data.tree;
-      applyMessagePage(data.messagePage ?? { messages: [], total: 0, offset: 0, limit: 0, hasMoreBefore: false });
+      applyMessagePage(data.messagePage ?? { messages: [], total: 0, limit: 0, hasMoreBefore: false });
       clearResolvedPendingMessages();
     }
 
@@ -2016,7 +2015,7 @@ export default defineComponent({
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = (await response.json()) as { messagePage?: MessagePage };
       activeLeafId.value = leafId;
-      applyMessagePage(data.messagePage ?? { messages: [], total: 0, offset: 0, limit: 0, hasMoreBefore: false });
+      applyMessagePage(data.messagePage ?? { messages: [], total: 0, limit: 0, hasMoreBefore: false });
       clearResolvedPendingMessages();
     }
 
@@ -2033,7 +2032,7 @@ export default defineComponent({
         const previousScrollHeight = container?.scrollHeight ?? 0;
         const previousScrollTop = container?.scrollTop ?? 0;
         isPreservingMessageScroll.value = true;
-        applyMessagePage(data.messagePage ?? { messages: [], total: 0, offset: 0, limit: 0, hasMoreBefore: false }, "prepend");
+        applyMessagePage(data.messagePage ?? { messages: [], total: 0, limit: 0, hasMoreBefore: false }, "prepend");
         scrollAfterRender(() => {
           const currentContainer = messageList.value;
           if (container && currentContainer === container) {
@@ -2081,14 +2080,12 @@ export default defineComponent({
     function applyMessagePage(page: MessagePage, mode: "replace" | "prepend" = "replace") {
       messages.value = applyMessagePageToList(messages.value, page, mode);
       messageWindowTotal.value = page.total;
-      messageWindowOffset.value = page.offset;
       messageWindowCursor.value = page.nextCursor ?? null;
       messageWindowHasMoreBefore.value = page.hasMoreBefore;
     }
 
     function resetMessageWindow() {
       messageWindowTotal.value = 0;
-      messageWindowOffset.value = 0;
       messageWindowCursor.value = null;
       messageWindowHasMoreBefore.value = false;
     }
