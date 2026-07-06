@@ -194,6 +194,7 @@ const markdown = new MarkdownIt({
 });
 
 const messagePageSize = 200;
+const maxToolPanelTextLength = 64 * 1024;
 const activeProjectStorageKey = "piagentui.activeProjectId";
 const tasksPluginId = "pi-tasks";
 const tasksApiId = "tasks";
@@ -2513,12 +2514,12 @@ export default defineComponent({
 
     function toolCallResultText(block: ToolCallMessageBlock) {
       const result = toolResultForCall(block.toolCallId);
-      if (result) return toolResultText(result);
-      return formatToolCallInput(block);
+      if (result) return limitToolPanelText(toolResultText(result));
+      return limitToolPanelText(formatToolCallInput(block));
     }
 
     function toolCallInputText(block: ToolCallMessageBlock) {
-      return formatToolCallInput(block);
+      return limitToolPanelText(formatToolCallInput(block));
     }
 
     function hasToolCallResult(block: ToolCallMessageBlock) {
@@ -2567,6 +2568,11 @@ export default defineComponent({
     function trimToolPreview(value: string, maxLength: number) {
       const normalized = value.replace(/\s+/g, " ").trim();
       return normalized.length > maxLength ? `${normalized.slice(0, maxLength)}...` : normalized;
+    }
+
+    function limitToolPanelText(value: string) {
+      if (value.length <= maxToolPanelTextLength) return value;
+      return `${value.slice(0, maxToolPanelTextLength)}\n\n... 界面展示已截断，原始结果仍保存在会话记录中（共 ${value.length.toLocaleString()} 字符）。`;
     }
 
     async function loadModels() {
@@ -3381,7 +3387,7 @@ export default defineComponent({
     function shouldProcessSessionEvent(sessionId: string, data: RuntimeEventPayload): boolean {
       if (!sessionId) return true;
       if (data.type === "connected") {
-        lastEventSeqBySession.set(sessionId, 0);
+        if (!lastEventSeqBySession.has(sessionId)) lastEventSeqBySession.set(sessionId, 0);
         return false;
       }
       const seq = typeof data.eventSeq === "number" ? data.eventSeq : undefined;
@@ -4785,6 +4791,10 @@ export default defineComponent({
       const firstLine = message.text.split(/\r?\n/).find((line) => line.trim());
       if (!firstLine) return "无输出";
       return firstLine.length > 180 ? `${firstLine.slice(0, 180)}...` : firstLine;
+    }
+
+    function toolMessageOutput(message: ChatMessage) {
+      return limitToolPanelText(message.text || "无输出");
     }
 
     function toolMessageStatus(message: ChatMessage) {
@@ -6730,6 +6740,7 @@ export default defineComponent({
       toolCallStatus,
       toolCallTitle,
       toolMessagePreview,
+      toolMessageOutput,
       toolMessageStatus,
       toolMessageTitle,
       taskScheduleLabel,

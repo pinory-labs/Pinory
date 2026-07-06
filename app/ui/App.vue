@@ -623,7 +623,7 @@
                       <path d="M2 3.5 5 6.5 8 3.5"></path>
                     </svg>
                   </button>
-                  <pre v-if="expandedToolMessageId === message.id" class="tool-run-output">{{ message.text || '无输出' }}</pre>
+                  <pre v-if="expandedToolMessageId === message.id" class="tool-run-output">{{ toolMessageOutput(message) }}</pre>
                 </div>
               </template>
 

@@ -25,6 +25,7 @@ import type { JsonValue, RpcCommand } from "./types.ts";
 import type { AgentSessionLike } from "./pi-types.ts";
 
 type CommandBody = RpcCommand extends infer Command ? Command extends RpcCommand ? Omit<Command, "id"> : never : never;
+type PromptCommand = Extract<CommandBody, { type: "prompt" }>;
 type PendingClientMessage = {
   clientTurnId: string;
   clientMessageId: string;
@@ -33,6 +34,7 @@ type PendingClientMessage = {
 };
 const maxPendingClientMessages = 20;
 const pendingClientMessageTtlMs = 2 * 60 * 1000;
+const promptCommitAckTimeoutMs = 1200;
 type StartRpcSessionOptions = {
   newSessionId?: string;
 };
@@ -187,9 +189,15 @@ export class AgentSessionWrapper {
           options.streamingBehavior = typedCommand.streamingBehavior;
         }
         const clientMessageId = typedCommand.clientMessageId;
-        void this.inner.prompt(typedCommand.message, options).catch(() => {
+        const promptPromise = this.inner.prompt(typedCommand.message, options).catch((error: unknown) => {
           if (isNonEmptyString(clientMessageId)) this.removeQueuedClientMessage(clientMessageId);
+          throw error;
         });
+        void promptPromise.catch(() => undefined);
+        await Promise.race([
+          this.waitForClientMessageCommit(typedCommand),
+          promptPromise
+        ]);
         return null;
       }
       case "steer":
@@ -382,6 +390,27 @@ export class AgentSessionWrapper {
   private async ensurePromptTarget(targetId: string | null | undefined): Promise<void> {
     if (!targetId || this.inner.sessionManager.getLeafId() === targetId) return;
     await this.inner.navigateTree(targetId, {});
+  }
+
+  private waitForClientMessageCommit(command: PromptCommand): Promise<void> {
+    if (!isNonEmptyString(command.message)) return Promise.resolve();
+    const clientMessageId = isNonEmptyString(command.clientMessageId) ? command.clientMessageId : "";
+    const normalizedText = normalizeClientMessageText(command.message);
+    return new Promise((resolve) => {
+      let settled = false;
+      let unsubscribe: (() => void) | null = null;
+      const timer = setTimeout(finish, promptCommitAckTimeoutMs);
+      function finish(): void {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        unsubscribe?.();
+        resolve();
+      }
+      unsubscribe = this.onEvent((event) => {
+        if (eventHasCommittedClientMessage(event, clientMessageId, normalizedText)) finish();
+      });
+    });
   }
 
   private clampThinkingLevel(level: ThinkingLevel): ThinkingLevel {
@@ -620,6 +649,18 @@ function annotateClientMessageRecord(value: unknown, pendingMessages: PendingCli
     clientTurnId: pending.clientTurnId,
     clientMessageId: pending.clientMessageId
   };
+}
+
+function eventHasCommittedClientMessage(event: AgentEvent, clientMessageId: string, normalizedText: string): boolean {
+  if (isCommittedClientMessage(event.message, clientMessageId, normalizedText)) return true;
+  if (!Array.isArray(event.messages)) return false;
+  return event.messages.some((message) => isCommittedClientMessage(message, clientMessageId, normalizedText));
+}
+
+function isCommittedClientMessage(value: unknown, clientMessageId: string, normalizedText: string): boolean {
+  if (!isRecord(value) || value.role !== "user") return false;
+  if (clientMessageId && value.clientMessageId === clientMessageId) return true;
+  return normalizeClientMessageText(messageTextFromRecord(value)) === normalizedText;
 }
 
 function messageTextFromRecord(record: Record<string, unknown>): string {

@@ -40,6 +40,9 @@ type SessionListCache = {
   sessions: UiSession[];
 };
 
+const uiProjectionTextLimit = 64 * 1024;
+const uiProjectionToolInputStringLimit = 8 * 1024;
+
 export type SessionCompactionMarker = {
   parentId?: string;
   message: UiMessage;
@@ -580,7 +583,8 @@ function normalizeMessage(value: unknown, fallbackId: string): UiMessage | null 
   const record = value as Record<string, unknown>;
   const role = normalizeRole(record.role);
   if (!role) return null;
-  const blocks = contentToBlocks(record.content);
+  const blocks = projectUiMessageBlocks(contentToBlocks(record.content), role);
+  const content = projectUiMessageContent(normalizeMessageContent(record.content), role);
   const rawStopReason = typeof record.stopReason === "string" ? record.stopReason : undefined;
   const rawErrorMessage = typeof record.errorMessage === "string" ? record.errorMessage : undefined;
   const aborted = isAbortMessage(rawStopReason, rawErrorMessage);
@@ -588,7 +592,7 @@ function normalizeMessage(value: unknown, fallbackId: string): UiMessage | null 
     id: readId(record) ?? fallbackId,
     entryId: typeof record.entryId === "string" ? record.entryId : fallbackId,
     role,
-    content: normalizeMessageContent(record.content),
+    content,
     text: blocksToText(blocks),
     blocks: blocks.length > 0 ? blocks : undefined,
     time: typeof record.timestamp === "number" ? formatTime(new Date(record.timestamp)) : undefined,
@@ -616,6 +620,22 @@ function shouldKeepUiMessage(message: UiMessage): boolean {
   if (!isAbortMessage(message.stopReason, message.errorMessage) && (message.stopReason === "error" || message.errorMessage)) return true;
   if ((message.blocks ?? []).some((block) => block.type === "thinking" || block.type === "toolCall")) return true;
   return message.text.trim().length > 0;
+}
+
+function projectUiMessageBlocks(blocks: UiMessageBlock[], role: UiMessage["role"]): UiMessageBlock[] {
+  if (role !== "tool") return blocks;
+  return blocks.map((block) => block.type === "text" ? { ...block, text: limitUiProjectionText(block.text) } : block);
+}
+
+function projectUiMessageContent(content: UiMessageContent | undefined, role: UiMessage["role"]): UiMessageContent | undefined {
+  if (role !== "tool" || content === undefined) return content;
+  if (typeof content === "string") return limitUiProjectionText(content);
+  return content.map((block) => block.type === "text" ? { ...block, text: limitUiProjectionText(block.text) } : block);
+}
+
+function limitUiProjectionText(value: string): string {
+  if (value.length <= uiProjectionTextLimit) return value;
+  return `${value.slice(0, uiProjectionTextLimit)}\n\n... UI 展示已截断，原始会话记录保留完整文本（共 ${value.length.toLocaleString()} 字符）。`;
 }
 
 function contentToBlocks(content: unknown): UiMessageBlock[] {
@@ -739,8 +759,28 @@ function readToolName(record: Record<string, unknown>): string {
 
 function readToolInput(record: Record<string, unknown>): Record<string, JsonValue> {
   const input = readJsonRecord(record.input);
-  if (input) return input;
-  return readJsonRecord(record.arguments) ?? {};
+  if (input) return limitToolInputRecordForUi(input);
+  return limitToolInputRecordForUi(readJsonRecord(record.arguments) ?? {});
+}
+
+function limitToolInputRecordForUi(record: Record<string, JsonValue>): Record<string, JsonValue> {
+  const result: Record<string, JsonValue> = {};
+  for (const [key, value] of Object.entries(record)) {
+    result[key] = limitToolInputValueForUi(value);
+  }
+  return result;
+}
+
+function limitToolInputValueForUi(value: JsonValue): JsonValue {
+  if (typeof value === "string") return limitToolInputStringForUi(value);
+  if (Array.isArray(value)) return value.map((item) => limitToolInputValueForUi(item));
+  if (isJsonRecord(value)) return limitToolInputRecordForUi(value);
+  return value;
+}
+
+function limitToolInputStringForUi(value: string): string {
+  if (value.length <= uiProjectionToolInputStringLimit) return value;
+  return `${value.slice(0, uiProjectionToolInputStringLimit)}... [UI 展示已截断，原始长度 ${value.length.toLocaleString()} 字符]`;
 }
 
 function readUsage(value: unknown): UiMessage["usage"] | undefined {
