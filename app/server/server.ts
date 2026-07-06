@@ -87,8 +87,11 @@ let runtimePreloadScheduled = false;
 Object.assign(process.env, createPiAgentUiEnvironment());
 
 class HttpError extends Error {
-  constructor(readonly statusCode: number, message: string) {
+  readonly statusCode: number;
+
+  constructor(statusCode: number, message: string) {
     super(message);
+    this.statusCode = statusCode;
   }
 }
 

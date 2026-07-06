@@ -14,6 +14,15 @@ start.cmd
 http://127.0.0.1:30142
 ```
 
+`start.cmd` 会先启动后端并等待 `http://127.0.0.1:30143/api/health` 可用，再启动前端。后端启动失败时脚本会退出并打印日志尾部，不再只留下一个可访问但无法调用 API 的前端页面。
+
+当前启动日志写入：
+
+```text
+userdata\logs\server-current.out.log
+userdata\logs\server-current.err.log
+```
+
 ## 开发启动
 
 ```cmd

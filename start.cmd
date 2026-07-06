@@ -6,6 +6,9 @@ set "ROOT=%ROOT:~0,-1%"
 set "NODE_DIR=%ROOT%\runtime\node"
 set "NPM_CMD=%NODE_DIR%\npm.cmd"
 set "USERDATA=%ROOT%\userdata"
+set "LOG_DIR=%USERDATA%\logs"
+set "SERVER_OUT_LOG=%LOG_DIR%\server-current.out.log"
+set "SERVER_ERR_LOG=%LOG_DIR%\server-current.err.log"
 
 if not exist "%NPM_CMD%" (
   echo Portable npm not found at "%NPM_CMD%".
@@ -37,7 +40,21 @@ if not exist "%ROOT%\node_modules" (
   "%NPM_CMD%" install --ignore-scripts
 )
 
-start "PiAgentUI Server" /min "%NODE_DIR%\node.exe" --experimental-strip-types "%ROOT%\app\server\server.ts"
+if not exist "%LOG_DIR%" mkdir "%LOG_DIR%"
+type NUL > "%SERVER_OUT_LOG%"
+type NUL > "%SERVER_ERR_LOG%"
+
+start "PiAgentUI Server" /min cmd /d /c ""%NODE_DIR%\node.exe" --experimental-strip-types "%ROOT%\app\server\server.ts" 1>>"%SERVER_OUT_LOG%" 2>>"%SERVER_ERR_LOG%""
+"%NODE_DIR%\node.exe" "%ROOT%\scripts\wait-piagentui-server.mjs" "http://127.0.0.1:%PIAGENTUI_PORT%/api/health" 30000 "%SERVER_OUT_LOG%" "%SERVER_ERR_LOG%"
+if errorlevel 1 (
+  echo.
+  echo PiAgentUI backend failed to start. See logs:
+  echo   %SERVER_OUT_LOG%
+  echo   %SERVER_ERR_LOG%
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\stop-piagentui.ps1" >NUL 2>NUL
+  exit /b 1
+)
+
 "%NODE_DIR%\node.exe" "%ROOT%\node_modules\vite\bin\vite.js" --host 0.0.0.0 --port 30142
 set "EXIT_CODE=%ERRORLEVEL%"
 

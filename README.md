@@ -25,6 +25,13 @@ start.cmd
 http://127.0.0.1:30142
 ```
 
+启动脚本会先确认后端 `30143` 可用，再启动前端。后端启动失败时查看：
+
+```text
+userdata\logs\server-current.out.log
+userdata\logs\server-current.err.log
+```
+
 局域网访问使用本机 IP：
 
 ```text
