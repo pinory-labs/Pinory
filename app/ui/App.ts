@@ -72,6 +72,11 @@ type RuntimeEventPayload = {
   aborted?: unknown;
   eventSeq?: unknown;
 };
+type SessionModelContext = {
+  provider?: string;
+  id?: string;
+  modelId?: string;
+};
 type StreamingState = {
   isStreaming: boolean;
   streamingMessage: ChatMessage | null;
@@ -1991,14 +1996,30 @@ export default defineComponent({
       const data = (await response.json()) as {
         leafId?: string | null;
         tree?: SessionTreeNode[];
+        context?: { model?: SessionModelContext | null };
         messagePage?: MessagePage;
       };
       if (options.guard && !options.guard()) return;
       if (activeSessionId.value !== sessionId || activeProjectId.value !== requestProjectId) return;
       if (data.leafId !== undefined) activeLeafId.value = data.leafId;
       if (data.tree) sessionTree.value = data.tree;
+      syncModelSelectionFromSessionContext(data.context?.model);
       applyMessagePage(data.messagePage ?? { messages: [], total: 0, limit: 0, hasMoreBefore: false });
       clearResolvedPendingMessages();
+    }
+
+    function syncModelSelectionFromSessionContext(modelContext: SessionModelContext | null | undefined) {
+      const provider = typeof modelContext?.provider === "string" ? modelContext.provider : "";
+      const modelId = typeof modelContext?.id === "string"
+        ? modelContext.id
+        : typeof modelContext?.modelId === "string"
+          ? modelContext.modelId
+          : "";
+      if (!provider || !modelId) return;
+      const model = models.value.find((item) => item.provider === provider && item.modelId === modelId);
+      if (!model) return;
+      activeModelId.value = model.id;
+      sendModelId.value = model.id;
     }
 
     function loadMessagesInBackground(session?: Session) {
@@ -2034,8 +2055,9 @@ export default defineComponent({
     async function loadContext(sessionId: string, leafId: string | null) {
       const response = await fetch(buildContextUrl(sessionId, leafId, undefined, messagePageSize));
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = (await response.json()) as { messagePage?: MessagePage };
+      const data = (await response.json()) as { context?: { model?: SessionModelContext | null }; messagePage?: MessagePage };
       activeLeafId.value = leafId;
+      syncModelSelectionFromSessionContext(data.context?.model);
       applyMessagePage(data.messagePage ?? { messages: [], total: 0, limit: 0, hasMoreBefore: false });
       clearResolvedPendingMessages();
     }
@@ -3318,7 +3340,7 @@ export default defineComponent({
         case "session_file_changed":
           if (data.sessionId !== activeSessionId.value) break;
           if (isStreaming.value) {
-            scheduleRuntimeRefresh();
+            break;
           } else {
             void refreshActiveRuntime({ mergeMessages: true });
           }
@@ -3454,6 +3476,7 @@ export default defineComponent({
     }
 
     function scheduleRuntimeRefresh() {
+      if (isStreaming.value) return;
       if (refreshTimer.value !== null) return;
       refreshTimer.value = window.setTimeout(() => {
         refreshTimer.value = null;
