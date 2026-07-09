@@ -3572,16 +3572,6 @@ pre {
   padding: 0 12px;
 }
 
-.composer-button-note {
-  max-width: 120px;
-  overflow: hidden;
-  color: #9ca3af;
-  font-size: 11px;
-  font-style: normal;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .composer-icon-button:hover,
 .composer-tool-button:hover,
 .composer-model-chip:hover {

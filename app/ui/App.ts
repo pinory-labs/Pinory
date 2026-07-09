@@ -849,15 +849,6 @@ export default defineComponent({
         };
       })
     );
-    const capabilityQuickSummary = computed(() => {
-      const items = capabilityQuickItems.value;
-      const enabledCount = items.filter((item) => item.enabled && item.configured).length;
-      const missingCount = items.filter((item) => !item.configured).length;
-      if (enabledCount === 0 && missingCount === items.length) return "未配置";
-      if (missingCount > 0) return `${enabledCount} 启用 / ${missingCount} 未配置`;
-      return `${enabledCount} 启用`;
-    });
-
     function activeToolNamesForNewSession() {
       const presetTools = toolPresetOptions.find((preset) => preset.id === selectedToolPreset.value)?.tools;
       return presetTools ? [...presetTools] : [];
@@ -5048,6 +5039,14 @@ export default defineComponent({
       isCapabilityQuickOpen.value = nextOpen;
     }
 
+    function handleCapabilityQuickFocusOut(event: FocusEvent) {
+      const current = event.currentTarget;
+      const next = event.relatedTarget;
+      if (!(current instanceof HTMLElement)) return;
+      if (next instanceof Node && current.contains(next)) return;
+      isCapabilityQuickOpen.value = false;
+    }
+
     function openCapabilityQuickManager(kind: ExecutableCapabilityKind) {
       isCapabilityQuickOpen.value = false;
       openCapabilityModelManager(kind);
@@ -6655,7 +6654,6 @@ export default defineComponent({
       capabilityFetchingKey,
       activeCapabilityPickerKey,
       capabilityQuickItems,
-      capabilityQuickSummary,
       showCapabilityModelPicker,
       hideCapabilityModelPickerSoon,
       openChatModelManager,
@@ -6840,6 +6838,7 @@ export default defineComponent({
       handleAttachmentPaste,
       handleThinkingLevelModeChange,
       handleThinkingLevelValueInput,
+      handleCapabilityQuickFocusOut,
       handleAutoCompactionChange,
       handleQueueModeChange,
       openDefaultProject,

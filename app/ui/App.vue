@@ -989,7 +989,7 @@
                     </button>
                   </div>
                 </div>
-                <div class="composer-popover-anchor">
+                <div class="composer-popover-anchor" @focusout="handleCapabilityQuickFocusOut">
                   <button class="composer-tool-button" type="button" title="功能模型" @click="toggleCapabilityQuickPanel">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M4 7h5"></path>
@@ -1000,7 +1000,6 @@
                       <circle cx="16" cy="17" r="2"></circle>
                     </svg>
                     <span>功能模型</span>
-                    <em class="composer-button-note">{{ capabilityQuickSummary }}</em>
                   </button>
                   <div v-if="isCapabilityQuickOpen && !isMobileLayout" class="composer-popover capability-quick-popover">
                     <div class="capability-quick-head">
