@@ -192,6 +192,7 @@ const preparedPromptImageMaxBytes = 10 * 1024 * 1024;
 const recentMediaReferenceMaxTurns = 4;
 const recentMediaReferenceMaxItems = 8;
 const executableCapabilityKinds: ExecutableCapabilityKind[] = ["imageGeneration", "videoGeneration", "textToSpeech", "speechToText"];
+const defaultDisabledCapabilityTools: ExecutableCapabilityKind[] = [...executableCapabilityKinds];
 type ChatProviderTreeItem = {
   key: string;
   label: string;
@@ -407,7 +408,7 @@ export default defineComponent({
     const activeModelManagerTab = ref<ModelManagerTab>("chat");
     const capabilityModelDrafts = ref<ModelCapabilityGroups>(createEmptyCapabilityGroups());
     const selectedCapabilityModelIndex = ref<number | null>(null);
-    const disabledCapabilityTools = ref<ModelCapabilityKind[]>([]);
+    const disabledCapabilityTools = ref<ModelCapabilityKind[]>([...defaultDisabledCapabilityTools]);
     const selectedProviderName = ref("");
     const fetchedProviderModelIds = ref<string[]>([]);
     const selectedFetchedModelIds = ref<Record<string, boolean>>({});
@@ -470,6 +471,7 @@ export default defineComponent({
     const isLoadingMessages = ref(false);
     const isLoadingEarlierMessages = ref(false);
     let backgroundMessageLoadToken = 0;
+    let modelsConfigLoadSeq = 0;
     const previewResource = ref<FilePreview | null>(null);
     const previewMode = ref<"source" | "preview">("source");
     const previewWrapLines = ref(true);
@@ -1864,6 +1866,7 @@ export default defineComponent({
         await loadProjectDetails(activeProjectId.value);
         await Promise.all([
           loadModels(),
+          loadModelsConfig(),
           loadResources(),
           loadSkills(),
           loadTools(),
@@ -1902,10 +1905,7 @@ export default defineComponent({
         notice.value = data.health.ok
           ? `已连接 PiAgent ${data.health.piVersion ?? ""}，数据目录：${data.health.agentDir}`
           : `PiAgent 状态：${data.health.status}`;
-        await loadModels();
-        if (models.value.length === 0) {
-          await loadModelsConfig();
-        }
+        await Promise.all([loadModels(), loadModelsConfig()]);
         await Promise.all([
           loadRuntimeState(),
           loadResources(),
@@ -3232,10 +3232,13 @@ export default defineComponent({
     }
 
     async function loadModelsConfig() {
-      const query = activeProjectId.value ? `?projectId=${encodeURIComponent(activeProjectId.value)}` : "";
+      const projectId = activeProjectId.value;
+      const requestId = ++modelsConfigLoadSeq;
+      const query = projectId ? `?projectId=${encodeURIComponent(projectId)}` : "";
       const response = await fetch(`/api/models-config${query}`);
       if (!response.ok) return;
       const data = (await response.json()) as ModelsConfigResponse;
+      if (requestId !== modelsConfigLoadSeq || projectId !== activeProjectId.value) return;
       modelsConfig.value = data;
       syncCapabilityModelDrafts(data);
       const provider = data.providers.find((item) => item.name === selectedProviderName.value) ?? data.providers[0];
@@ -3679,6 +3682,7 @@ export default defineComponent({
         }
         await Promise.all([
           refreshHealth(),
+          loadModelsConfig(),
           loadResources(),
           loadSkills(),
           loadTools(),
