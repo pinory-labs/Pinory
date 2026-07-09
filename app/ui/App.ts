@@ -48,6 +48,20 @@ type AuthStatus = {
 };
 type SendThinkingLevelId = "auto" | ThinkingLevelId;
 type ModelManagerTab = "chat" | ModelCapabilityKind;
+type ExecutableCapabilityKind = Exclude<ModelCapabilityKind, "embedding">;
+type CapabilityQuickModelOption = {
+  key: string;
+  label: string;
+};
+type CapabilityQuickItem = {
+  kind: ExecutableCapabilityKind;
+  label: string;
+  enabled: boolean;
+  configured: boolean;
+  defaultModel: string;
+  statusLabel: string;
+  modelOptions: CapabilityQuickModelOption[];
+};
 type SendThinkingLevelOption = {
   id: SendThinkingLevelId;
   label: string;
@@ -177,6 +191,7 @@ type PreparedPromptImageReference = {
 const preparedPromptImageMaxBytes = 10 * 1024 * 1024;
 const recentMediaReferenceMaxTurns = 4;
 const recentMediaReferenceMaxItems = 8;
+const executableCapabilityKinds: ExecutableCapabilityKind[] = ["imageGeneration", "videoGeneration", "textToSpeech", "speechToText"];
 type ChatProviderTreeItem = {
   key: string;
   label: string;
@@ -422,6 +437,8 @@ export default defineComponent({
     const activeTopPanel = ref<TopPanelKey | null>(null);
     const isModelDropdownOpen = ref(false);
     const isThinkingDropdownOpen = ref(false);
+    const isCapabilityQuickOpen = ref(false);
+    const isSavingCapabilityModels = ref(false);
     const isDirectoryRestrictionOpen = ref(false);
     const isToolPresetOpen = ref(false);
     const isSavingDirectoryRestriction = ref(false);
@@ -806,6 +823,41 @@ export default defineComponent({
       if (activeNames.length === 0) return "当前没有启用工具。";
       return `当前启用：${activeNames.join("、")}`;
     });
+    const capabilityQuickItems = computed<CapabilityQuickItem[]>(() =>
+      executableCapabilityKinds.map((kind) => {
+        const group = capabilityModelDrafts.value[kind];
+        const modelOptions = group.models
+          .filter((model) => model.id.trim())
+          .map((model) => ({
+            key: capabilityModelKey(model),
+            label: capabilityModelTitle(model)
+          }));
+        const defaultModel = group.defaultModel && modelOptions.some((model) => model.key === group.defaultModel)
+          ? group.defaultModel
+          : modelOptions[0]?.key ?? "";
+        const defaultLabel = modelOptions.find((model) => model.key === defaultModel)?.label ?? "";
+        const enabled = isCapabilityToolEnabled(kind);
+        const configured = modelOptions.length > 0;
+        return {
+          kind,
+          label: capabilityKindLabels[kind],
+          enabled,
+          configured,
+          defaultModel,
+          statusLabel: !configured ? "未配置模型" : enabled ? defaultLabel : "已关闭",
+          modelOptions
+        };
+      })
+    );
+    const capabilityQuickSummary = computed(() => {
+      const items = capabilityQuickItems.value;
+      const enabledCount = items.filter((item) => item.enabled && item.configured).length;
+      const missingCount = items.filter((item) => !item.configured).length;
+      if (enabledCount === 0 && missingCount === items.length) return "未配置";
+      if (missingCount > 0) return `${enabledCount} 启用 / ${missingCount} 未配置`;
+      return `${enabledCount} 启用`;
+    });
+
     function activeToolNamesForNewSession() {
       const presetTools = toolPresetOptions.find((preset) => preset.id === selectedToolPreset.value)?.tools;
       return presetTools ? [...presetTools] : [];
@@ -831,6 +883,7 @@ export default defineComponent({
       isMobileLayout.value && (
         isModelDropdownOpen.value ||
         isThinkingDropdownOpen.value ||
+        isCapabilityQuickOpen.value ||
         isDirectoryRestrictionOpen.value ||
         isToolPresetOpen.value
       )
@@ -4078,6 +4131,8 @@ export default defineComponent({
     }
 
     async function saveCapabilityModels() {
+      if (isSavingCapabilityModels.value) return;
+      isSavingCapabilityModels.value = true;
       notice.value = "正在保存能力模型配置...";
       modelSaveStatus.value = "正在保存能力模型...";
       try {
@@ -4105,6 +4160,8 @@ export default defineComponent({
         const message = error instanceof Error ? error.message : String(error);
         notice.value = `保存能力模型失败：${message}`;
         modelSaveStatus.value = `保存失败：${message}`;
+      } finally {
+        isSavingCapabilityModels.value = false;
       }
     }
 
@@ -4968,6 +5025,7 @@ export default defineComponent({
     function closeComposerPopovers() {
       isModelDropdownOpen.value = false;
       isThinkingDropdownOpen.value = false;
+      isCapabilityQuickOpen.value = false;
       isDirectoryRestrictionOpen.value = false;
       isToolPresetOpen.value = false;
     }
@@ -4982,6 +5040,36 @@ export default defineComponent({
       const nextOpen = !isThinkingDropdownOpen.value;
       closeComposerPopovers();
       isThinkingDropdownOpen.value = nextOpen;
+    }
+
+    function toggleCapabilityQuickPanel() {
+      const nextOpen = !isCapabilityQuickOpen.value;
+      closeComposerPopovers();
+      isCapabilityQuickOpen.value = nextOpen;
+    }
+
+    function openCapabilityQuickManager(kind: ExecutableCapabilityKind) {
+      isCapabilityQuickOpen.value = false;
+      openCapabilityModelManager(kind);
+      openDialog("modelManager");
+    }
+
+    function openCapabilityQuickSettings() {
+      const kind = isExecutableCapabilityKind(activeCapabilityKind.value) ? activeCapabilityKind.value : "imageGeneration";
+      openCapabilityQuickManager(kind);
+    }
+
+    async function applyCapabilityQuickToolEnabled(kind: ExecutableCapabilityKind, event: Event) {
+      const target = event.target;
+      setCapabilityToolEnabled(kind, target instanceof HTMLInputElement ? target.checked : true);
+      await saveCapabilityModels();
+    }
+
+    async function applyCapabilityQuickDefaultModel(kind: ExecutableCapabilityKind, event: Event) {
+      const target = event.target;
+      if (!(target instanceof HTMLSelectElement)) return;
+      setCapabilityDefaultModel(kind, target.value);
+      await saveCapabilityModels();
     }
 
     function toggleDirectoryRestrictionDropdown() {
@@ -6513,6 +6601,8 @@ export default defineComponent({
       isLoadingPlan,
       isTasksPluginEnabled,
       isModelDropdownOpen,
+      isCapabilityQuickOpen,
+      isSavingCapabilityModels,
       isRefreshingAll,
       isRefreshingFiles,
       refreshAllDone,
@@ -6564,6 +6654,8 @@ export default defineComponent({
       capabilityFetchedModels,
       capabilityFetchingKey,
       activeCapabilityPickerKey,
+      capabilityQuickItems,
+      capabilityQuickSummary,
       showCapabilityModelPicker,
       hideCapabilityModelPickerSoon,
       openChatModelManager,
@@ -6755,6 +6847,7 @@ export default defineComponent({
       openDialog,
       toggleModelDropdown,
       toggleThinkingDropdown,
+      toggleCapabilityQuickPanel,
       toggleDirectoryRestrictionDropdown,
       toggleToolPresetDropdown,
       cloneSession,
@@ -6848,6 +6941,10 @@ export default defineComponent({
       addCapabilityModel,
       removeCapabilityModel,
       setCapabilityDefaultModel,
+      applyCapabilityQuickToolEnabled,
+      applyCapabilityQuickDefaultModel,
+      openCapabilityQuickManager,
+      openCapabilityQuickSettings,
       applyCapabilityProvider,
       handleCapabilityProviderChange,
       fetchCapabilityModels,

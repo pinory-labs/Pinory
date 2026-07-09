@@ -989,6 +989,59 @@
                     </button>
                   </div>
                 </div>
+                <div class="composer-popover-anchor">
+                  <button class="composer-tool-button" type="button" title="功能模型" @click="toggleCapabilityQuickPanel">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M4 7h5"></path>
+                      <path d="M15 7h5"></path>
+                      <circle cx="12" cy="7" r="2"></circle>
+                      <path d="M4 17h9"></path>
+                      <path d="M19 17h1"></path>
+                      <circle cx="16" cy="17" r="2"></circle>
+                    </svg>
+                    <span>功能模型</span>
+                    <em class="composer-button-note">{{ capabilityQuickSummary }}</em>
+                  </button>
+                  <div v-if="isCapabilityQuickOpen && !isMobileLayout" class="composer-popover capability-quick-popover">
+                    <div class="capability-quick-head">
+                      <strong>功能模型</strong>
+                      <button type="button" @click="openCapabilityQuickSettings">完整设置</button>
+                    </div>
+                    <div class="capability-quick-list">
+                      <section
+                        v-for="item in capabilityQuickItems"
+                        :key="item.kind"
+                        class="capability-quick-item"
+                        :class="{ disabled: !item.enabled, missing: !item.configured }"
+                      >
+                        <label class="capability-quick-toggle">
+                          <input
+                            type="checkbox"
+                            :checked="item.enabled"
+                            :disabled="isSavingCapabilityModels"
+                            @change="void applyCapabilityQuickToolEnabled(item.kind, $event)"
+                          />
+                          <span>
+                            <strong>{{ item.label }}</strong>
+                            <em>{{ item.statusLabel }}</em>
+                          </span>
+                        </label>
+                        <div class="capability-quick-controls">
+                          <select
+                            :value="item.defaultModel"
+                            :disabled="!item.configured || isSavingCapabilityModels"
+                            @change="void applyCapabilityQuickDefaultModel(item.kind, $event)"
+                          >
+                            <option v-if="!item.configured" value="">未配置</option>
+                            <option v-for="model in item.modelOptions" :key="model.key" :value="model.key">{{ model.label }}</option>
+                          </select>
+                          <button type="button" @click="openCapabilityQuickManager(item.kind)">{{ item.configured ? '管理' : '配置' }}</button>
+                        </div>
+                      </section>
+                    </div>
+                    <span v-if="isSavingCapabilityModels" class="capability-quick-saving">保存中...</span>
+                  </div>
+                </div>
               </div>
               <div class="composer-right">
                 <div class="composer-popover-anchor">
@@ -2456,6 +2509,43 @@
                 <span>{{ level.label }}</span>
                 <em>{{ level.description }}</em>
               </button>
+            </template>
+            <template v-else-if="isCapabilityQuickOpen">
+              <div class="capability-quick-head">
+                <strong>功能模型</strong>
+                <button type="button" @click="openCapabilityQuickSettings">完整设置</button>
+              </div>
+              <section
+                v-for="item in capabilityQuickItems"
+                :key="item.kind"
+                class="capability-quick-item"
+                :class="{ disabled: !item.enabled, missing: !item.configured }"
+              >
+                <label class="capability-quick-toggle">
+                  <input
+                    type="checkbox"
+                    :checked="item.enabled"
+                    :disabled="isSavingCapabilityModels"
+                    @change="void applyCapabilityQuickToolEnabled(item.kind, $event)"
+                  />
+                  <span>
+                    <strong>{{ item.label }}</strong>
+                    <em>{{ item.statusLabel }}</em>
+                  </span>
+                </label>
+                <div class="capability-quick-controls">
+                  <select
+                    :value="item.defaultModel"
+                    :disabled="!item.configured || isSavingCapabilityModels"
+                    @change="void applyCapabilityQuickDefaultModel(item.kind, $event)"
+                  >
+                    <option v-if="!item.configured" value="">未配置</option>
+                    <option v-for="model in item.modelOptions" :key="model.key" :value="model.key">{{ model.label }}</option>
+                  </select>
+                  <button type="button" @click="openCapabilityQuickManager(item.kind)">{{ item.configured ? '管理' : '配置' }}</button>
+                </div>
+              </section>
+              <span v-if="isSavingCapabilityModels" class="capability-quick-saving">保存中...</span>
             </template>
             <template v-else-if="isDirectoryRestrictionOpen">
               <button

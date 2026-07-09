@@ -466,6 +466,9 @@ button > svg {
 .app-shell.dark .session-rename-input,
 .app-shell.dark .field-line input,
 .app-shell.dark .field-line select,
+.app-shell.dark .capability-quick-controls select,
+.app-shell.dark .capability-quick-head button,
+.app-shell.dark .capability-quick-controls button,
 .app-shell.dark .thinking-map-row select,
 .app-shell.dark .thinking-map-row input,
 .app-shell.dark .skill-search-row input,
@@ -488,6 +491,8 @@ button > svg {
 .app-shell.dark .composer-menu-item.active,
 .app-shell.dark .tool-preset-option:hover,
 .app-shell.dark .tool-preset-option.active,
+.app-shell.dark .capability-quick-head button:hover,
+.app-shell.dark .capability-quick-controls button:hover,
 .app-shell.dark .right-panel-preview-head button:hover,
 .app-shell.dark .preview-action:hover {
   color: #f3f4f6;
@@ -608,6 +613,7 @@ button > svg {
 .app-shell.dark .model-card,
 .app-shell.dark .capability-model-manager,
 .app-shell.dark .capability-model-card,
+.app-shell.dark .capability-quick-item,
 .app-shell.dark .fetched-models-panel,
 .app-shell.dark .fetched-model-row,
 .app-shell.dark .capability-model-picker,
@@ -649,6 +655,8 @@ button > svg {
 .app-shell.dark .model-section-head strong,
 .app-shell.dark .model-card-head strong,
 .app-shell.dark .fetched-models-head strong,
+.app-shell.dark .capability-quick-head strong,
+.app-shell.dark .capability-quick-toggle strong,
 .app-shell.dark .list-row strong,
 .app-shell.dark .right-panel-preview-head strong,
 .app-shell.dark .right-panel-empty strong {
@@ -3564,6 +3572,16 @@ pre {
   padding: 0 12px;
 }
 
+.composer-button-note {
+  max-width: 120px;
+  overflow: hidden;
+  color: #9ca3af;
+  font-size: 11px;
+  font-style: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .composer-icon-button:hover,
 .composer-tool-button:hover,
 .composer-model-chip:hover {
@@ -3791,6 +3809,122 @@ pre {
   line-height: 1.5;
 }
 
+.capability-quick-popover {
+  left: 0;
+  right: auto;
+  width: min(420px, 84vw);
+  max-height: min(420px, calc(100vh - 160px));
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+}
+
+.capability-quick-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 2px 4px;
+}
+
+.capability-quick-head strong {
+  color: #1f2937;
+  font-size: 12px;
+}
+
+.capability-quick-head button,
+.capability-quick-controls button {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 9px;
+  color: #4b5563;
+  background: #f3f6fa;
+  border: 1px solid #dfe5ee;
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+.capability-quick-head button:hover,
+.capability-quick-controls button:hover {
+  color: #1f2937;
+  background: #eef2f7;
+}
+
+.capability-quick-list {
+  display: grid;
+  gap: 6px;
+}
+
+.capability-quick-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  padding: 8px;
+  background: #f8fafc;
+  border: 1px solid #e3e8f0;
+  border-radius: 7px;
+}
+
+.capability-quick-item.disabled,
+.capability-quick-item.missing {
+  background: #ffffff;
+}
+
+.capability-quick-toggle {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+}
+
+.capability-quick-toggle input {
+  width: 15px;
+  height: 15px;
+}
+
+.capability-quick-toggle span {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.capability-quick-toggle strong {
+  overflow: hidden;
+  color: #1f2937;
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.capability-quick-toggle em,
+.capability-quick-saving {
+  overflow: hidden;
+  color: #8b96a5;
+  font-size: 11px;
+  font-style: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.capability-quick-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 7px;
+  align-items: center;
+}
+
+.capability-quick-controls select {
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  color: #374151;
+  background: #ffffff;
+  border: 1px solid #dfe5ee;
+  border-radius: 7px;
+  font-size: 12px;
+}
+
 .composer-mobile-popover-layer {
   position: fixed;
   inset: 0;
@@ -3829,6 +3963,25 @@ pre {
 
 .composer-mobile-popover-layer.dark .tool-preset-option span {
   color: #e5e7eb;
+}
+
+.composer-mobile-popover-layer.dark .capability-quick-item {
+  color: #d1d5db;
+  background: #182231;
+  border-color: #263244;
+}
+
+.composer-mobile-popover-layer.dark .capability-quick-head strong,
+.composer-mobile-popover-layer.dark .capability-quick-toggle strong {
+  color: #f3f4f6;
+}
+
+.composer-mobile-popover-layer.dark .capability-quick-controls select,
+.composer-mobile-popover-layer.dark .capability-quick-head button,
+.composer-mobile-popover-layer.dark .capability-quick-controls button {
+  color: #d1d5db;
+  background: #182231;
+  border-color: #2b384c;
 }
 
 .composer-model-chip select,
