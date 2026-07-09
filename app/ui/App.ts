@@ -2308,11 +2308,14 @@ export default defineComponent({
       } else if (!hasStructuredBlocks && streamingPlainText.value.length === 0 && message.text.trim().length > 0 && message.id === "streaming-message") {
         streamingPlainText.value = message.text;
       }
+      const text = hasStructuredBlocks ? message.text : streamingPlainText.value || message.text;
       const nextMessage = {
         ...message,
         id: "streaming-message",
+        content: hasStructuredBlocks ? message.content : text,
+        blocks: hasStructuredBlocks ? message.blocks : undefined,
         displayBlocks: undefined,
-        text: hasStructuredBlocks ? message.text : streamingPlainText.value || message.text
+        text
       };
       recordStreamMessageSample(nextMessage);
       pendingStreamingMessage.value = nextMessage;
@@ -2347,7 +2350,11 @@ export default defineComponent({
     }
 
     function scheduleStreamingMessageFlush() {
-      flushPendingStreamingMessage();
+      if (streamUpdateFrame.value !== null) return;
+      streamUpdateFrame.value = window.requestAnimationFrame(() => {
+        streamUpdateFrame.value = null;
+        flushPendingStreamingMessage();
+      });
     }
 
     function flushPendingStreamingMessage() {
@@ -2384,7 +2391,9 @@ export default defineComponent({
       if (message.text.trim().length > 0) return true;
       if (message.errorMessage && message.errorMessage.trim().length > 0) return true;
       if (message.stopReason && message.stopReason.trim().length > 0) return true;
-      return assistantOrderedBlocks(message).length > 0;
+      if (message.displayBlocks && message.displayBlocks.length > 0) return true;
+      if (message.blocks && message.blocks.length > 0) return true;
+      return Array.isArray(message.content) && contentToMessageBlocks(message.content).length > 0;
     }
 
     function readAssistantMessageDelta(value: unknown): string | null {
@@ -2396,12 +2405,12 @@ export default defineComponent({
     }
 
     function hasStructuredStreamingBlocks(message: ChatMessage): boolean {
-      if (message.blocks && message.blocks.length > 0) return true;
-      return Array.isArray(message.content) && contentToMessageBlocks(message.content).length > 0;
+      if (message.blocks && message.blocks.some((block) => block.type !== "text")) return true;
+      if (!Array.isArray(message.content)) return false;
+      return message.content.some((item) => typeof item !== "string" && item.type !== "text");
     }
 
     function ensureDisplayBlocks(message: ChatMessage): ChatMessage {
-      if (message.id === "streaming-message") return message;
       if (message.displayBlocks && message.displayBlocks.length > 0) return message;
       const displayBlocks = messageDisplayBlocks(message);
       return displayBlocks.length > 0 ? { ...message, displayBlocks } : message;
@@ -2412,6 +2421,27 @@ export default defineComponent({
       if (hasStructuredStreamingBlocks(message)) return message;
       const text = streamingPlainText.value || message.text;
       return { ...message, content: text, blocks: undefined, displayBlocks: undefined, text };
+    }
+
+    function hasActiveStructuredStreamingMessage() {
+      const message = pendingStreamingMessage.value ?? streamState.value.streamingMessage;
+      return message ? hasStructuredStreamingBlocks(message) : false;
+    }
+
+    function normalizeStreamingTextDeltaMessage(value: Record<string, unknown> | null): ChatMessage {
+      return {
+        id: value ? readMessageId(value, "streaming-message") : "streaming-message",
+        role: "assistant",
+        content: streamingPlainText.value,
+        text: streamingPlainText.value,
+        time: value && typeof value.timestamp === "number" ? formatEventTime(value.timestamp) : undefined,
+        provider: value ? readOptionalString(value.provider) : undefined,
+        model: value ? readOptionalString(value.model) : undefined,
+        api: value ? readOptionalString(value.api) : undefined,
+        stopReason: value ? readOptionalString(value.stopReason) : undefined,
+        errorMessage: value ? readOptionalString(value.errorMessage) : undefined,
+        usage: value ? readMessageUsage(value.usage) : undefined
+      };
     }
 
     function messageApproxChars(message: ChatMessage) {
@@ -3366,13 +3396,22 @@ export default defineComponent({
           }
           break;
         case "message_update": {
-          const msg = isRecord(data.assistantMessageEvent) && isRecord(data.assistantMessageEvent.partial)
-            ? data.assistantMessageEvent.partial
-            : data.message;
+          const assistantEvent = data.assistantMessageEvent;
+          const partial = isRecord(assistantEvent) && isRecord(assistantEvent.partial)
+            ? assistantEvent.partial
+            : null;
+          const msg = partial ?? data.message;
           if (!isRecord(msg) || msg.role === "user") break;
+          if (readAssistantMessageDelta(assistantEvent) !== null && !hasActiveStructuredStreamingMessage()) {
+            const hasVisibleText = updateStreamingMessage(normalizeStreamingTextDeltaMessage(msg), assistantEvent);
+            if (hasVisibleText) {
+              agentPhase.value = null;
+            }
+            break;
+          }
           const normalized = normalizeEventMessage(msg, "streaming-message", { cacheDisplayBlocks: false });
           if (normalized && normalized.role !== "user") {
-            const hasVisibleText = updateStreamingMessage(normalized, data.assistantMessageEvent);
+            const hasVisibleText = updateStreamingMessage(normalized, assistantEvent);
             if (hasVisibleText) {
               agentPhase.value = null;
             }
