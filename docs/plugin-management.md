@@ -413,6 +413,10 @@ Long polling, WebSocket/SSE, MCP worker warmup, indexing, file scanning, and net
 stop/reload must cancel delayed background work and close active handles.
 ```
 
+Plugin-owned file watchers, streams, child processes, and other directory handles must be closed by the declared `stop` handler. PiAgentUI does not close arbitrary process-wide watchers because their ownership and watched paths cannot be determined safely.
+
+After `stop_resources`, the transaction yields once so completed close callbacks can release their Windows handles. Backup, activation, and rollback renames retry only transient `EBUSY`, `EPERM`, and `EACCES` failures with bounded backoff (about four seconds total). Other filesystem errors fail immediately, and a handle that remains locked is reported as a `backup` phase failure without changing the old plugin directory.
+
 The supervisor uses one generic bounded-concurrency queue for all project services. It does not know plugin IDs and must not contain plugin-specific branches. A slow third-party start cannot block the whole startup queue indefinitely; the service's real promise is still tracked for later stop/reload, but the queue slot is released after a short wait.
 
 The short wait is not a plugin startup timeout. If a large plugin takes longer than the slot wait, its start task keeps running and can still finish successfully; only the shared queue slot is released so other plugins can proceed.

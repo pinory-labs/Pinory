@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { rename } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { pathKey } from "./path-utils.ts";
 
@@ -49,6 +50,7 @@ type ReplacePathTransactionOptions = {
 };
 
 const transactionQueues = new Map<string, Promise<void>>();
+const renameRetryDelaysMs = [25, 50, 100, 200, 400, 800, 1200, 1200] as const;
 
 export function replacePathTransaction(options: ReplacePathTransactionOptions): Promise<PluginTransactionResult> {
   return enqueueTransaction(options.targetPath, () => runReplacePathTransaction(options));
@@ -92,7 +94,8 @@ async function runRemovePathTransaction(options: {
     complete(result, "validate", "skipped");
     if (options.stopResources) await options.stopResources();
     complete(result, "stop_resources", options.stopResources ? "completed" : "skipped");
-    renameSync(targetPath, backupPath);
+    if (options.stopResources) await yieldForReleasedHandles();
+    await renameTransactionPath(targetPath, backupPath);
     backupCreated = true;
     result.removed = true;
     complete(result, "backup");
@@ -111,7 +114,7 @@ async function runRemovePathTransaction(options: {
     failCurrentPhase(result, error);
     if (backupCreated && existsSync(backupPath)) {
       try {
-        renameSync(backupPath, targetPath);
+        await renameTransactionPath(backupPath, targetPath);
         result.rolledBack = true;
         result.removed = false;
         if (options.restoreAfterRollback) await options.restoreAfterRollback();
@@ -151,16 +154,17 @@ async function runReplacePathTransaction(options: ReplacePathTransactionOptions)
 
     if (options.stopResources) await options.stopResources();
     complete(result, "stop_resources", options.stopResources ? "completed" : "skipped");
+    if (options.stopResources) await yieldForReleasedHandles();
 
     if (existsSync(targetPath)) {
-      renameSync(targetPath, backupPath);
+      await renameTransactionPath(targetPath, backupPath);
       backupCreated = true;
       complete(result, "backup");
     } else {
       complete(result, "backup", "skipped");
     }
 
-    renameSync(stagePath, targetPath);
+    await renameTransactionPath(stagePath, targetPath);
     result.replaced = true;
     complete(result, "activate");
 
@@ -180,7 +184,7 @@ async function runReplacePathTransaction(options: ReplacePathTransactionOptions)
     if (result.replaced || backupCreated) {
       try {
         if (existsSync(targetPath)) rmSync(targetPath, { recursive: true, force: true });
-        if (backupCreated && existsSync(backupPath)) renameSync(backupPath, targetPath);
+        if (backupCreated && existsSync(backupPath)) await renameTransactionPath(backupPath, targetPath);
         result.rolledBack = backupCreated;
         if (options.restoreAfterRollback) await options.restoreAfterRollback();
         complete(result, "rollback");
@@ -225,4 +229,40 @@ function failCurrentPhase(result: PluginTransactionResult, error: unknown): void
 
 function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+async function renameTransactionPath(sourcePath: string, targetPath: string): Promise<void> {
+  let waitedMs = 0;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rename(sourcePath, targetPath);
+      return;
+    } catch (error) {
+      const retryDelayMs = renameRetryDelaysMs[attempt];
+      if (!isRetryableRenameError(error)) throw error;
+      if (retryDelayMs === undefined) {
+        throw new Error(
+          `Plugin path is still busy after ${attempt + 1} rename attempts (${waitedMs} ms): ${formatError(error)}`,
+          { cause: error }
+        );
+      }
+      await delay(retryDelayMs);
+      waitedMs += retryDelayMs;
+    }
+  }
+}
+
+function isRetryableRenameError(error: unknown): boolean {
+  if (!(error instanceof Error) || !("code" in error)) return false;
+  const code = String((error as NodeJS.ErrnoException).code ?? "");
+  if (code === "EBUSY") return true;
+  return process.platform === "win32" && (code === "EPERM" || code === "EACCES");
+}
+
+function yieldForReleasedHandles(): Promise<void> {
+  return new Promise((resolveYield) => setImmediate(resolveYield));
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
 }

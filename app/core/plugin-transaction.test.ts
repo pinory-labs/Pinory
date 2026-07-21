@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -91,6 +93,55 @@ test("plugin replacement leaves the old payload untouched when resource shutdown
       []
     );
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("plugin replacement waits for a stopped Windows process to release the plugin directory", {
+  skip: process.platform !== "win32"
+}, async () => {
+  const root = mkdtempSync(join(tmpdir(), "piagentui-plugin-handle-release-"));
+  const target = join(root, "demo");
+  mkdirSync(target);
+  writeFileSync(join(target, "version.txt"), "old", "utf8");
+  let child: ChildProcess | undefined;
+  try {
+    child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], {
+      cwd: target,
+      stdio: "ignore",
+      windowsHide: true
+    });
+    await once(child, "spawn");
+    await new Promise((resolveReady) => setTimeout(resolveReady, 100));
+    let releaseRequested = false;
+
+    const result = await replacePathTransaction({
+      targetPath: target,
+      overwrite: true,
+      stage(stagePath) {
+        mkdirSync(stagePath);
+        writeFileSync(join(stagePath, "version.txt"), "new", "utf8");
+      },
+      validate(stagePath) {
+        assert.equal(readFileSync(join(stagePath, "version.txt"), "utf8"), "new");
+      },
+      stopResources() {
+        setTimeout(() => {
+          releaseRequested = true;
+          child?.kill();
+        }, 150);
+      }
+    });
+
+    assert.equal(releaseRequested, true);
+    assert.equal(result.replaced, true);
+    assert.equal(readFileSync(join(target, "version.txt"), "utf8"), "new");
+    assert.equal(result.phases.some((phase) => phase.name === "backup" && phase.status === "completed"), true);
+  } finally {
+    if (child?.exitCode === null && child.signalCode === null) {
+      child.kill();
+      await once(child, "exit").catch(() => {});
+    }
     rmSync(root, { recursive: true, force: true });
   }
 });
