@@ -18,7 +18,13 @@ import {
   redactMcpText,
   redactMcpValue
 } from "../../mcp-security.ts";
-import { clearMcpRuntimesForOwner, registerMcpRuntime, waitForMcpProcessExit } from "../../mcp-runtime-registry.ts";
+import {
+  acquireSharedMcpRuntime,
+  forgetSharedMcpRuntime,
+  releaseSharedMcpRuntimesForOwner,
+  stopSharedMcpRuntime
+} from "../../mcp-runtime-coordinator.ts";
+import { registerMcpRuntime, waitForMcpProcessExit } from "../../mcp-runtime-registry.ts";
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 type JsonObject = Record<string, unknown>;
@@ -67,13 +73,15 @@ type McpRuntimePlan = {
 };
 
 type ActiveMcpServer = {
+  runtimeId: string;
   plan: McpServerPlan;
   client: Client;
   transport: Transport;
   idleTimer: ReturnType<typeof setTimeout> | undefined;
   closing: boolean;
+  closePromise?: Promise<void>;
   sensitiveValues: Set<string>;
-  unregisterRuntime?: (status: "stopped" | "crashed", lastError?: string) => void;
+  unregisterRuntime?: (status: "stopped" | "crashed", lastError?: string) => Promise<void>;
   updateRuntimeError?: (lastError: string) => void;
   addRuntimeSensitiveValues?: (values: string[]) => void;
 };
@@ -87,22 +95,21 @@ const defaultRestartBackoffMs = 500;
 class McpBusinessError extends Error {}
 
 export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
-  const activeServers = new Map<string, ActiveMcpServer>();
-  const startingServers = new Map<string, Promise<ActiveMcpServer>>();
   const registeredTools = new Set<string>();
   const sensitiveToolSchemas = new Map<string, JsonValue>();
   const sensitiveValues = new Map<string, unknown>();
   const restartStates = new Map<string, { failures: number; nextAttemptAt: number }>();
-  const ownerId = randomUUID();
+  const instanceId = randomUUID();
   let generation = 0;
+  let ownerId = `${instanceId}:0`;
   let currentCwd = process.cwd();
 
   pi.on("session_start", async (_event, ctx) => {
+    const previousOwnerId = ownerId;
     generation += 1;
+    ownerId = `${instanceId}:${generation}`;
     currentCwd = ctx.cwd;
-    await stopAllMcpServers();
-    clearMcpRuntimesForOwner(ownerId);
-    startingServers.clear();
+    await releaseSharedMcpRuntimesForOwner(previousOwnerId);
     registeredTools.clear();
     sensitiveToolSchemas.clear();
     sensitiveValues.clear();
@@ -129,10 +136,10 @@ export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async () => {
+    const previousOwnerId = ownerId;
     generation += 1;
-    await stopAllMcpServers();
-    clearMcpRuntimesForOwner(ownerId);
-    startingServers.clear();
+    ownerId = `${instanceId}:${generation}`;
+    await releaseSharedMcpRuntimesForOwner(previousOwnerId);
     registeredTools.clear();
     sensitiveToolSchemas.clear();
     sensitiveValues.clear();
@@ -146,57 +153,37 @@ export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
 
   async function getMcpServer(plan: McpServerPlan): Promise<ActiveMcpServer> {
     const key = mcpServerKey(plan);
-    const active = activeServers.get(key);
-    if (active) {
-      clearMcpIdleTimer(active);
-      return active;
-    }
-    const starting = startingServers.get(key);
-    if (starting) return starting;
-
     await waitForMcpRestart(plan, restartStates.get(key));
 
     const serverGeneration = generation;
-    const serverPromise = startMcpServer(plan, ownerId, currentCwd).then(async (server) => {
-      if (serverGeneration !== generation) {
-        await stopMcpServer(server);
+    const serverOwnerId = ownerId;
+    const serverCwd = currentCwd;
+    const runtimeId = mcpRuntimeId(serverCwd, plan);
+    try {
+      const server = await acquireSharedMcpRuntime({
+        id: runtimeId,
+        ownerId: serverOwnerId,
+        start: () => startMcpServer(plan, runtimeId, serverCwd, () => {
+          recordMcpRestartFailure(plan, restartStates, key);
+        }),
+        stop: stopMcpServer
+      });
+      if (serverGeneration !== generation || serverOwnerId !== ownerId) {
+        await releaseSharedMcpRuntimesForOwner(serverOwnerId);
         throw new Error(`MCP server was closed before it finished starting: ${plan.serverName}`);
       }
-      activeServers.set(key, server);
-      observeMcpServer(server, {
-        onClosed(error) {
-          if (activeServers.get(key) === server) activeServers.delete(key);
-          if (server.closing) return;
-          recordMcpRestartFailure(plan, restartStates, key);
-          server.unregisterRuntime?.("crashed", error);
-        }
-      });
+      clearMcpIdleTimer(server);
       return server;
-    }).catch((error: unknown) => {
+    } catch (error) {
       if (serverGeneration === generation) recordMcpRestartFailure(plan, restartStates, key);
       throw error;
-    }).finally(() => {
-      if (startingServers.get(key) === serverPromise) {
-        startingServers.delete(key);
-      }
-    });
-    startingServers.set(key, serverPromise);
-    return serverPromise;
-  }
-
-  async function stopAllMcpServers(): Promise<void> {
-    const servers = [...activeServers.values()];
-    activeServers.clear();
-    await Promise.allSettled(servers.map((server) => stopMcpServer(server)));
+    }
   }
 
   function scheduleMcpIdleStop(server: ActiveMcpServer): void {
     clearMcpIdleTimer(server);
     server.idleTimer = setTimeout(() => {
-      const key = mcpServerKey(server.plan);
-      if (activeServers.get(key) !== server) return;
-      activeServers.delete(key);
-      void stopMcpServer(server);
+      void stopSharedMcpRuntime(server.runtimeId, server).catch(() => {});
     }, mcpIdleTimeoutMs(server.plan));
   }
 }
@@ -205,7 +192,12 @@ async function resolveMcpToolsForSession(plan: McpServerPlan): Promise<McpToolPl
   return plan.config.tools ?? [];
 }
 
-async function startMcpServer(plan: McpServerPlan, ownerId: string, cwd: string): Promise<ActiveMcpServer> {
+async function startMcpServer(
+  plan: McpServerPlan,
+  runtimeId: string,
+  cwd: string,
+  onCrashed: () => void
+): Promise<ActiveMcpServer> {
   const transport = createTransport(plan.config);
   const client = new Client(
     {
@@ -221,6 +213,7 @@ async function startMcpServer(plan: McpServerPlan, ownerId: string, cwd: string)
     ...collectSensitiveValues(plan.config.headers, undefined)
   ];
   const server: ActiveMcpServer = {
+    runtimeId,
     plan,
     client,
     transport,
@@ -229,8 +222,8 @@ async function startMcpServer(plan: McpServerPlan, ownerId: string, cwd: string)
     sensitiveValues: new Set(configSensitiveValues)
   };
   const runtime = registerMcpRuntime({
-    id: `${ownerId}:${mcpServerKey(plan)}`,
-    ownerId,
+    id: runtimeId,
+    ownerId: `shared:${runtimeId}`,
     cwd,
     pluginId: plan.pluginId,
     pluginPath: plan.pluginPath,
@@ -252,24 +245,37 @@ async function startMcpServer(plan: McpServerPlan, ownerId: string, cwd: string)
       `MCP server connection timed out: ${plan.serverName}`
     );
     runtime.update({ status: "running", pid: stdio?.pid ?? undefined });
+    observeMcpServer(server, {
+      onClosed(error) {
+        if (server.closing) return;
+        forgetSharedMcpRuntime(server.runtimeId, server);
+        onCrashed();
+        void server.unregisterRuntime?.("crashed", error);
+      }
+    });
     return server;
   } catch (error) {
-    runtime.unregister("crashed", formatError(error));
+    const failedPid = stdio?.pid ?? undefined;
+    if (failedPid) runtime.update({ pid: failedPid });
+    await runtime.unregister("crashed", formatError(error));
     await closeMcpClient(client, transport).catch(() => {});
     throw error;
   }
 }
 
-async function stopMcpServer(server: ActiveMcpServer): Promise<void> {
-  if (server.closing) return;
+function stopMcpServer(server: ActiveMcpServer): Promise<void> {
+  if (server.closePromise) return server.closePromise;
   server.closing = true;
-  clearMcpIdleTimer(server);
-  const pid = server.transport instanceof StdioClientTransport ? server.transport.pid ?? undefined : undefined;
-  await closeMcpClient(server.client, server.transport);
-  if (pid && !(await waitForMcpProcessExit(pid))) {
-    throw new Error(`MCP worker did not exit after shutdown: PID ${pid}`);
-  }
-  server.unregisterRuntime?.("stopped");
+  server.closePromise = (async () => {
+    clearMcpIdleTimer(server);
+    const pid = server.transport instanceof StdioClientTransport ? server.transport.pid ?? undefined : undefined;
+    await closeMcpClient(server.client, server.transport);
+    if (pid && !(await waitForMcpProcessExit(pid))) {
+      throw new Error(`MCP worker did not exit after shutdown: PID ${pid}`);
+    }
+    await server.unregisterRuntime?.("stopped");
+  })();
+  return server.closePromise;
 }
 
 function observeMcpServer(server: ActiveMcpServer, handlers: { onClosed: (error?: string) => void }): void {
@@ -674,6 +680,17 @@ function qualifiedMcpToolName(plan: McpServerPlan, name: string): string {
 
 function mcpServerKey(plan: McpServerPlan): string {
   return `${plan.pluginId}:${plan.serverName}`;
+}
+
+function mcpRuntimeId(cwd: string, plan: McpServerPlan): string {
+  const identity = JSON.stringify({
+    cwd: pathKey(cwd),
+    pluginId: plan.pluginId,
+    pluginPath: pathKey(plan.pluginPath),
+    serverName: plan.serverName,
+    config: plan.config
+  });
+  return `mcp:${createHash("sha256").update(identity).digest("hex").slice(0, 32)}`;
 }
 
 function mcpIdleTimeoutMs(plan: McpServerPlan): number {

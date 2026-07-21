@@ -61,6 +61,14 @@ type WorkerOwnershipFile = {
 };
 
 export function registerMcpRuntime(options: RegisterMcpRuntimeOptions) {
+  const existing = registry().get(options.id);
+  if (existing && isRuntimeEntryActive(existing)) {
+    throw new Error(
+      `MCP runtime is already active and cannot be replaced: ${options.id}`
+      + `${existing.pid ? ` (PID ${existing.pid})` : ""}`
+    );
+  }
+  if (existing) registry().delete(options.id);
   const entry: McpRuntimeEntry = {
     ...options,
     cwd: resolve(options.cwd),
@@ -93,7 +101,14 @@ export function registerMcpRuntime(options: RegisterMcpRuntimeOptions) {
         if (value.length > 0) entry.sensitiveValues.add(value);
       }
     },
-    unregister(status: "stopped" | "crashed", lastError?: string) {
+    async unregister(status: "stopped" | "crashed", lastError?: string): Promise<void> {
+      if (registry().get(entry.id) !== entry) return;
+      if (status === "stopped" && entry.pid && !(await waitForMcpProcessExit(entry.pid))) {
+        entry.status = "crashed";
+        entry.lastError = redactMcpText(`MCP worker is still running and remains registered: PID ${entry.pid}`);
+        persistOwnedWorkers();
+        throw new Error(entry.lastError);
+      }
       if (registry().get(entry.id) !== entry) return;
       entry.status = status;
       entry.lastError = lastError ? redactMcpText(lastError) : entry.lastError;
@@ -103,11 +118,9 @@ export function registerMcpRuntime(options: RegisterMcpRuntimeOptions) {
   };
 }
 
-export function clearMcpRuntimesForOwner(ownerId: string): void {
-  for (const [id, entry] of registry()) {
-    if (entry.ownerId === ownerId) registry().delete(id);
-  }
-  persistOwnedWorkers();
+export async function clearMcpRuntimesForOwner(ownerId: string): Promise<void> {
+  const entries = [...registry().values()].filter((entry) => entry.ownerId === ownerId);
+  await Promise.allSettled(entries.map((entry) => stopEntry(entry, "owner-release")));
 }
 
 export function listMcpRuntimes(filter?: { cwd?: string; pluginId?: string; pluginPath?: string }): McpRuntimeSnapshot[] {
@@ -147,15 +160,31 @@ export async function cleanupOrphanedMcpWorkers(): Promise<{ inspected: number; 
     const ownership = readOwnershipFile(filePath);
     const parentIdentity = await inspectProcess(parentPid);
     if (ownership && parentIdentity && processIdentityMatches(parentIdentity, ownership.parentStartedAt)) continue;
+    const remainingWorkers: OwnedWorkerRecord[] = [];
     if (ownership) {
       for (const worker of ownership.workers) {
         inspected += 1;
         const identity = await inspectProcess(worker.pid);
-        if (!identity || !processIdentityMatches(identity, worker.startedAt, worker.executable)) continue;
-        if (await terminateTrackedProcess(worker.pid, identity)) terminated += 1;
+        if (!identity) {
+          if (isProcessRunning(worker.pid)) remainingWorkers.push(worker);
+          continue;
+        }
+        if (!processIdentityMatches(identity, worker.startedAt, worker.executable)) continue;
+        if (await terminateTrackedProcess(worker.pid, identity)) {
+          terminated += 1;
+          continue;
+        }
+        const remainingIdentity = await inspectProcess(worker.pid);
+        if (!remainingIdentity || processIdentityMatches(remainingIdentity, worker.startedAt, worker.executable)) {
+          if (isProcessRunning(worker.pid)) remainingWorkers.push(worker);
+        }
       }
     }
-    rmSync(filePath, { force: true });
+    if (ownership && remainingWorkers.length > 0) {
+      writeOwnershipFile(filePath, { ...ownership, workers: remainingWorkers });
+    } else {
+      rmSync(filePath, { force: true });
+    }
   }
   return { inspected, terminated };
 }
@@ -164,7 +193,10 @@ function stopEntry(entry: McpRuntimeEntry, reason: string): Promise<void> {
   if (entry.stopPromise) return entry.stopPromise;
   entry.status = "stopping";
   entry.stopPromise = entry.stop(reason)
-    .then(() => {
+    .then(async () => {
+      if (entry.pid && !(await waitForMcpProcessExit(entry.pid))) {
+        throw new Error(`MCP worker is still running after shutdown and remains registered: PID ${entry.pid}`);
+      }
       entry.status = "stopped";
       if (registry().get(entry.id) === entry) registry().delete(entry.id);
       persistOwnedWorkers();
@@ -218,20 +250,36 @@ function persistOwnedWorkers(): void {
         startedAt: entry.startedAt,
         executable: entry.executable
       }));
+    const workerPids = new Set(workers.map((worker) => worker.pid));
+    const previous = readOwnershipFile(workerOwnershipFile);
+    for (const worker of previous?.workers ?? []) {
+      if (workerPids.has(worker.pid) || !isProcessRunning(worker.pid)) continue;
+      workers.push(worker);
+      workerPids.add(worker.pid);
+    }
     if (workers.length === 0) {
       rmSync(workerOwnershipFile, { force: true });
       return;
     }
-    mkdirSync(workerOwnershipDir, { recursive: true });
     const payload: WorkerOwnershipFile = {
       parentPid: process.pid,
       parentStartedAt: processStartedAt,
       workers
     };
-    writeFileSync(workerOwnershipFile, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+    writeOwnershipFile(workerOwnershipFile, payload);
   } catch {
     // Ownership metadata must never break an MCP call or shutdown path.
   }
+}
+
+function writeOwnershipFile(filePath: string, payload: WorkerOwnershipFile): void {
+  mkdirSync(workerOwnershipDir, { recursive: true });
+  writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+}
+
+function isRuntimeEntryActive(entry: McpRuntimeEntry): boolean {
+  if (entry.status === "starting" || entry.status === "running" || entry.status === "stopping") return true;
+  return Boolean(entry.pid && isProcessRunning(entry.pid));
 }
 
 function readOwnershipFile(filePath: string): WorkerOwnershipFile | undefined {

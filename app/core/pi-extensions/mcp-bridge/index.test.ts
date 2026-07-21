@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -99,6 +99,55 @@ test("MCP bridge streams progress, honors per-tool timeout, cancels, and redacts
   }
 });
 
+test("two extension instances share one worker during concurrent first tool calls", async () => {
+  const root = mkdtempSync(join(tmpdir(), "piagentui-mcp-shared-start-"));
+  const planDir = join(root, "plans");
+  const serverFile = join(root, "server.mjs");
+  const startMarker = join(root, "worker-starts.log");
+  const previousPlanDir = process.env.PIAGENTUI_MCP_PLAN_DIR;
+  const first = createTestExtension();
+  const second = createTestExtension();
+  mkdirSync(planDir, { recursive: true });
+  writeFileSync(serverFile, testMcpServerSource(), "utf8");
+
+  try {
+    process.env.PIAGENTUI_MCP_PLAN_DIR = planDir;
+    writeRuntimePlan(planDir, root, serverFile, startMarker);
+    mcpBridge(first.pi);
+    mcpBridge(second.pi);
+    await Promise.all([
+      emit(first.handlers, "session_start", {}, root),
+      emit(second.handlers, "session_start", {}, root)
+    ]);
+
+    const firstTool = requireTool(first.tools, "mcp__demo__worker__quick");
+    const secondTool = requireTool(second.tools, "mcp__demo__worker__quick");
+    await Promise.all([
+      firstTool.execute("shared-1", { delayMs: 120 }),
+      secondTool.execute("shared-2", { delayMs: 120 })
+    ]);
+
+    const starts = readFileSync(startMarker, "utf8").trim().split(/\r?\n/).filter(Boolean);
+    const runtimes = listMcpRuntimes({ cwd: root });
+    assert.equal(starts.length, 1);
+    assert.equal(runtimes.length, 1);
+    assert.equal(String(runtimes[0]?.pid), starts[0]);
+
+    await emit(first.handlers, "session_shutdown", {}, root);
+    assert.equal(listMcpRuntimes({ cwd: root }).length, 1);
+    await emit(second.handlers, "session_shutdown", {}, root);
+    assert.equal(listMcpRuntimes({ cwd: root }).length, 0);
+  } finally {
+    await Promise.allSettled([
+      emit(first.handlers, "session_shutdown", {}, root),
+      emit(second.handlers, "session_shutdown", {}, root)
+    ]);
+    if (previousPlanDir === undefined) delete process.env.PIAGENTUI_MCP_PLAN_DIR;
+    else process.env.PIAGENTUI_MCP_PLAN_DIR = previousPlanDir;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 async function emit(
   handlers: Map<string, Handler[]>,
   name: string,
@@ -118,7 +167,25 @@ function requireTool(tools: RegisteredTool[], name: string): RegisteredTool {
   return tool;
 }
 
-function writeRuntimePlan(planDir: string, cwd: string, serverFile: string): void {
+function createTestExtension(): {
+  pi: ExtensionAPI;
+  handlers: Map<string, Handler[]>;
+  tools: RegisteredTool[];
+} {
+  const handlers = new Map<string, Handler[]>();
+  const tools: RegisteredTool[] = [];
+  const pi = {
+    on(name: string, handler: Handler) {
+      handlers.set(name, [...(handlers.get(name) ?? []), handler]);
+    },
+    registerTool(tool: RegisteredTool) {
+      tools.push(tool);
+    }
+  } as unknown as ExtensionAPI;
+  return { pi, handlers, tools };
+}
+
+function writeRuntimePlan(planDir: string, cwd: string, serverFile: string, startMarker?: string): void {
   const hash = createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16);
   const inputSchema = {
     type: "object",
@@ -138,7 +205,10 @@ function writeRuntimePlan(planDir: string, cwd: string, serverFile: string): voi
         command: process.execPath,
         args: [serverFile],
         cwd,
-        env: { API_KEY: "config-secret" },
+        env: {
+          API_KEY: "config-secret",
+          ...(startMarker ? { START_MARKER: startMarker } : {})
+        },
         connectionTimeoutMs: 5000,
         requestTimeoutMs: 1000,
         toolTimeouts: { slow: 60 },
@@ -162,6 +232,8 @@ function writeRuntimePlan(planDir: string, cwd: string, serverFile: string): voi
 
 function testMcpServerSource(): string {
   return `
+import { appendFileSync } from "node:fs";
+if (process.env.START_MARKER) appendFileSync(process.env.START_MARKER, String(process.pid) + "\\n");
 const timers = new Map();
 let buffer = "";
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");

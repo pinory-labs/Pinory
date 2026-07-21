@@ -159,15 +159,17 @@ async function refreshMcpToolCache(plan: McpServerPlan): Promise<McpToolCacheRef
       cacheFile
     };
   } catch (error) {
-    runtime?.unregister("crashed", formatError(error));
+    const failedPid = transport instanceof StdioClientTransport ? transport.pid ?? undefined : undefined;
+    if (failedPid) runtime?.update({ pid: failedPid });
+    await runtime?.unregister("crashed", formatError(error));
     const staleTools = readCachedMcpTools(plan) ?? readLatestStaleMcpTools(plan);
     result = mcpRefreshFailure(plan, cacheFile, error, staleTools);
   }
   try {
     await close();
-    runtime?.unregister("stopped");
+    await runtime?.unregister("stopped");
   } catch (closeError) {
-    runtime?.unregister("crashed", formatError(closeError));
+    await runtime?.unregister("crashed", formatError(closeError));
     const staleTools = readCachedMcpTools(plan) ?? readLatestStaleMcpTools(plan);
     const detail = result.success
       ? formatError(closeError)
