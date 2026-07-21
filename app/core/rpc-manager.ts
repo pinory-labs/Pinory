@@ -14,13 +14,14 @@ import {
   sessionDir
 } from "./paths.ts";
 import { assertCommandAllowedByDirectoryRestriction } from "./directory-guard.ts";
-import { pruneHistoryImageBlocks } from "./history-images.ts";
+import { projectSessionTreeForTransport, pruneHistoryImageBlocks } from "./history-images.ts";
 import { extensionPluginName, readPluginEnableState } from "./plugin-manifest.ts";
 import "./plugin-host-api.ts";
 import { createPiAgentUiResourceOptions } from "./resource-policy.ts";
 import { applyPiAgentUiEnvironment } from "./runtime-env.ts";
 import { cacheSessionPath } from "./session-reader.ts";
 import { notifySessionRuntimeEvent } from "./session-events.ts";
+import { installResponsesStreamGuard } from "./responses-stream-guard.ts";
 import type { JsonValue, RpcCommand } from "./types.ts";
 import type { AgentSessionLike } from "./pi-types.ts";
 
@@ -30,10 +31,8 @@ type PendingClientMessage = {
   clientTurnId: string;
   clientMessageId: string;
   normalizedText: string;
-  queuedAt: number;
 };
 const maxPendingClientMessages = 20;
-const pendingClientMessageTtlMs = 2 * 60 * 1000;
 const promptCommitAckTimeoutMs = 1200;
 type StartRpcSessionOptions = {
   newSessionId?: string;
@@ -59,6 +58,7 @@ export class AgentSessionWrapper {
   private onDestroyCallback: (() => void) | null = null;
   private destroyPromise: Promise<void> | null = null;
   private pendingClientMessages: PendingClientMessage[] = [];
+  private reloadPending = false;
   private _alive = true;
   readonly inner: AgentSessionLike;
 
@@ -78,7 +78,17 @@ export class AgentSessionWrapper {
     return this._alive;
   }
 
+  shouldReloadBeforeCommand(): boolean {
+    return this.reloadPending && !this.inner.isStreaming && !this.inner.isCompacting;
+  }
+
+  invalidateForReload(): Promise<void> {
+    this.reloadPending = true;
+    return this.shouldReloadBeforeCommand() ? this.destroy() : Promise.resolve();
+  }
+
   start(): void {
+    pruneHistoryImageBlocks(this.inner.messages, { pruneAllImages: true });
     this.unsubscribe = this.inner.subscribe((event) => {
       const normalized = this.annotateClientIdsForEvent(event as AgentEvent);
       this.resetIdleTimer();
@@ -105,8 +115,8 @@ export class AgentSessionWrapper {
     this.onDestroyCallback = callback;
   }
 
-  private prunePromptHistoryImages(): void {
-    pruneHistoryImageBlocks(this.inner.messages);
+  private prunePromptHistoryImages(pruneAllImages = false): void {
+    pruneHistoryImageBlocks(this.inner.messages, { pruneAllImages });
   }
 
   private queueClientMessage(command: CommandBody): void {
@@ -117,13 +127,10 @@ export class AgentSessionWrapper {
     ) {
       return;
     }
-    const queuedAt = Date.now();
-    this.prunePendingClientMessages(queuedAt);
     this.pendingClientMessages.push({
       clientTurnId: command.clientTurnId,
       clientMessageId: command.clientMessageId,
-      normalizedText: normalizeClientMessageText(command.message),
-      queuedAt
+      normalizedText: normalizeClientMessageText(command.message)
     });
     if (this.pendingClientMessages.length > maxPendingClientMessages) {
       this.pendingClientMessages = this.pendingClientMessages.slice(-maxPendingClientMessages);
@@ -134,17 +141,15 @@ export class AgentSessionWrapper {
     this.pendingClientMessages = this.pendingClientMessages.filter((message) => message.clientMessageId !== clientMessageId);
   }
 
-  private prunePendingClientMessages(now = Date.now()): void {
-    if (this.pendingClientMessages.length === 0) return;
-    const cutoff = now - pendingClientMessageTtlMs;
-    this.pendingClientMessages = this.pendingClientMessages.filter((message) => message.queuedAt >= cutoff);
-  }
-
   private annotateClientIdsForEvent(event: AgentEvent): AgentEvent {
-    this.prunePendingClientMessages();
     let nextEvent: AgentEvent = event;
     const consumeSingleMessage = event.type === "message_end";
-    const annotatedMessage = annotateClientMessageRecord(event.message, this.pendingClientMessages, consumeSingleMessage);
+    const annotatedMessage = annotateClientMessageRecord(
+      event.message,
+      this.pendingClientMessages,
+      consumeSingleMessage,
+      consumeSingleMessage
+    );
     if (annotatedMessage !== event.message) {
       nextEvent = { ...nextEvent, message: annotatedMessage };
     }
@@ -177,9 +182,10 @@ export class AgentSessionWrapper {
     const typedCommand = command as CommandBody;
     switch (typedCommand.type) {
       case "prompt": {
-        this.clampCurrentThinkingLevel();
         await this.ensurePromptTarget(typedCommand.targetId);
-        this.prunePromptHistoryImages();
+        await this.applyPromptModelSelection(typedCommand);
+        this.clampCurrentThinkingLevel();
+        this.prunePromptHistoryImages(true);
         this.queueClientMessage(typedCommand);
         const options: Parameters<AgentSessionLike["prompt"]>[1] = {};
         if (typedCommand.images && typedCommand.images.length > 0) {
@@ -322,7 +328,7 @@ export class AgentSessionWrapper {
         throw new Error(`Unsupported command: ${typedCommand.type}`);
       case "get_session_tree":
         return {
-          tree: cloneToJsonValue(this.inner.sessionManager.getTree()),
+          tree: cloneToJsonValue(projectSessionTreeForTransport(this.inner.sessionManager.getTree())),
           leafId: this.inner.sessionManager.getLeafId(),
           systemPrompt: this.inner.systemPrompt ?? ""
         };
@@ -392,6 +398,16 @@ export class AgentSessionWrapper {
     await this.inner.navigateTree(targetId, {});
   }
 
+  private async applyPromptModelSelection(command: PromptCommand): Promise<void> {
+    const provider = isNonEmptyString(command.promptProvider) ? command.promptProvider.trim() : "";
+    const modelId = isNonEmptyString(command.promptModelId) ? command.promptModelId.trim() : "";
+    if (!provider && !modelId) return;
+    if (!provider || !modelId) throw new Error("promptProvider and promptModelId must be provided together");
+    const model = this.inner.modelRegistry.find(provider, modelId);
+    if (!model) throw new Error(`Model not found: ${provider}/${modelId}`);
+    await this.inner.setModel(model);
+  }
+
   private waitForClientMessageCommit(command: PromptCommand): Promise<void> {
     if (!isNonEmptyString(command.message)) return Promise.resolve();
     const clientMessageId = isNonEmptyString(command.clientMessageId) ? command.clientMessageId : "";
@@ -449,8 +465,25 @@ export function getRpcSession(sessionId: string): AgentSessionWrapper | undefine
 }
 
 export async function destroyAllRpcSessions(): Promise<void> {
-  await Promise.allSettled([...getRegistry().values()].map((session) => session.destroy()));
-  getRegistry().clear();
+  const registry = getRegistry();
+  const pendingStarts = await Promise.allSettled([...getLocks().values()]);
+  const sessions = new Set(registry.values());
+  for (const pending of pendingStarts) {
+    if (pending.status === "fulfilled") sessions.add(pending.value.session);
+  }
+  await Promise.allSettled([...sessions].map((session) => session.destroy()));
+  registry.clear();
+  getLocks().clear();
+}
+
+export async function invalidateRpcSessions(): Promise<void> {
+  const registry = getRegistry();
+  const pendingStarts = await Promise.allSettled([...getLocks().values()]);
+  const sessions = new Set(registry.values());
+  for (const pending of pendingStarts) {
+    if (pending.status === "fulfilled") sessions.add(pending.value.session);
+  }
+  await Promise.allSettled([...sessions].map((session) => session.invalidateForReload()));
 }
 
 export async function startRpcSession(
@@ -495,16 +528,18 @@ export async function startRpcSession(
       sessionManager,
       ...(initialTools !== undefined ? { tools: initialTools } : {})
     });
-    await (inner as AgentSessionLike).bindExtensions({});
+    const typedInner = inner as AgentSessionLike;
+    installResponsesStreamGuard(typedInner);
+    await typedInner.bindExtensions({});
 
     if (toolNames && toolNames.length > 0) {
-      inner.setActiveToolsByName(expandToolPresetNames(inner as AgentSessionLike, toolNames));
+      inner.setActiveToolsByName(expandToolPresetNames(typedInner, toolNames));
     }
     if (toolNames?.length === 0) {
       inner.agent.state.systemPrompt = "";
     }
 
-    const wrapper = new AgentSessionWrapper(inner as AgentSessionLike);
+    const wrapper = new AgentSessionWrapper(typedInner);
     wrapper.start();
 
     const realSessionId = inner.sessionId;
@@ -635,7 +670,12 @@ function extensionNameFromSourcePath(sourcePath: string): string {
   return fileName === "index" ? extensionPluginName(dirname(sourcePath)) : extensionPluginName(sourcePath);
 }
 
-function annotateClientMessageRecord(value: unknown, pendingMessages: PendingClientMessage[], consume: boolean): unknown {
+function annotateClientMessageRecord(
+  value: unknown,
+  pendingMessages: PendingClientMessage[],
+  consume: boolean,
+  persistOnRecord = false
+): unknown {
   if (!isRecord(value) || value.role !== "user" || isNonEmptyString(value.clientMessageId)) return value;
   const normalizedText = normalizeClientMessageText(messageTextFromRecord(value));
   if (!normalizedText) return value;
@@ -644,6 +684,11 @@ function annotateClientMessageRecord(value: unknown, pendingMessages: PendingCli
 
   const pending = pendingMessages[pendingIndex];
   if (consume) pendingMessages.splice(pendingIndex, 1);
+  if (persistOnRecord) {
+    value.clientTurnId = pending.clientTurnId;
+    value.clientMessageId = pending.clientMessageId;
+    return value;
+  }
   return {
     ...value,
     clientTurnId: pending.clientTurnId,

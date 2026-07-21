@@ -1,10 +1,35 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { platform } from "node:os";
 import { delimiter, join } from "node:path";
-import { agentDir, appHomeDir, piPackageDir, resourcesDir, sessionDir } from "./paths.ts";
+import { agentDir, appHomeDir, piPackageDir, projectRoot, resourcesDir, runtimeGitDir, runtimeNodeDir, sessionDir } from "./paths.ts";
 
 function packagedToolsDir(): string {
   return join(resourcesDir, "tools", platform(), "bin");
+}
+
+function portableRuntimePathEntries(): string[] {
+  return [
+    join(runtimeGitDir, "bin"),
+    join(runtimeGitDir, "cmd"),
+    join(runtimeGitDir, "usr", "bin"),
+    join(projectRoot, "runtime", "python"),
+    join(projectRoot, "runtime", "python", "Scripts"),
+    runtimeNodeDir
+  ].filter((entry) => existsSync(entry));
+}
+
+export function prependPathEntries(existingPath: string, entries: string[]): string {
+  const seen = new Set<string>();
+  return [...entries, ...existingPath.split(delimiter)]
+    .map((entry) => entry.trim())
+    .filter((entry) => {
+      if (!entry) return false;
+      const key = process.platform === "win32" ? entry.toLowerCase() : entry;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .join(delimiter);
 }
 
 export function ensurePiAgentUiRuntimeDirs(cwd?: string): void {
@@ -16,8 +41,9 @@ export function ensurePiAgentUiRuntimeDirs(cwd?: string): void {
 export function createPiAgentUiEnvironment(extraEnv: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const toolsDir = packagedToolsDir();
   const binDir = join(agentDir, "bin");
+  const portablePython = join(projectRoot, "runtime", "python", "python.exe");
   const existingPath = extraEnv.PATH ?? process.env.PATH ?? "";
-  const mergedPath = [binDir, toolsDir, existingPath].filter(Boolean).join(delimiter);
+  const mergedPath = prependPathEntries(existingPath, [binDir, toolsDir, ...portableRuntimePathEntries()]);
   const offline = extraEnv.PI_OFFLINE ?? process.env.PI_OFFLINE;
   const skipVersionCheck = extraEnv.PI_SKIP_VERSION_CHECK ?? process.env.PI_SKIP_VERSION_CHECK ?? "1";
   return {
@@ -31,6 +57,7 @@ export function createPiAgentUiEnvironment(extraEnv: NodeJS.ProcessEnv = {}): No
     ...extraEnv,
     ...(offline ? { PI_OFFLINE: offline } : {}),
     ...(skipVersionCheck ? { PI_SKIP_VERSION_CHECK: skipVersionCheck } : {}),
+    ...(existsSync(portablePython) ? { PYTHONNOUSERSITE: "1" } : {}),
     PATH: mergedPath
   };
 }

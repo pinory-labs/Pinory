@@ -3,6 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script>
+    (() => {
+      const theme = new URLSearchParams(location.search).get("theme");
+      document.documentElement.dataset.theme = theme === "dark" ? "dark" : "light";
+    })();
+  </script>
   <style>
     :root {
       color-scheme: light;
@@ -96,6 +102,51 @@
 
     .message.error {
       color: #b42318;
+    }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      color: #d1d5db;
+    }
+
+    :root[data-theme="dark"] .metric {
+      background: #151f2e;
+      border-color: #263244;
+    }
+
+    :root[data-theme="dark"] .metric strong {
+      color: #f3f4f6;
+    }
+
+    :root[data-theme="dark"] .metric span,
+    :root[data-theme="dark"] .muted {
+      color: #9ca3af;
+    }
+
+    :root[data-theme="dark"] button {
+      color: #d1d5db;
+      background: #151f2e;
+      border-color: #334155;
+    }
+
+    :root[data-theme="dark"] button.primary {
+      color: #ffffff;
+      background: #2563eb;
+      border-color: #2563eb;
+    }
+
+    :root[data-theme="dark"] code {
+      color: #cbd5e1;
+      background: #111827;
+      border-color: #334155;
+    }
+
+    :root[data-theme="dark"] .message {
+      color: #cbd5e1;
+    }
+
+    :root[data-theme="dark"] .message.error {
+      color: #fca5a5;
     }
 
   </style>

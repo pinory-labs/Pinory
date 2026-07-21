@@ -24,7 +24,7 @@ defaultProvider
 defaultModel
 ```
 
-Web 输入框新建会话会显式使用当前下拉选择的模型。已有会话继续沿用该会话上下文里的模型；切换会话或切换分支时，输入框模型必须跟随会话上下文同步，不保留上一会话的临时选择。微信、飞书等 channel 后台回复不读取 Web 当前下拉选择；未配置 channel 模型时，使用 PiAgentUI 项目会话默认模型，也就是 `userdata\.pi\settings.json` 里的 `defaultProvider` / `defaultModel`。channel 回复 worker 会按对应项目 cwd 启动同一套 PiAgentUI 会话核心，因此项目提示词、插件、Skill、MCP 和目录限制都与 Web 项目会话一致；worker 不常驻预热，外部消息进入时按需启动，插件停用、项目关闭或保存并重载时退出。
+Web 输入框新建会话会显式使用当前下拉选择的模型。已有会话默认沿用该会话上下文里的模型；切换会话或切换分支时，输入框模型必须跟随新上下文同步，不保留上一会话的临时选择。用户在当前上下文里主动选择模型后，该选择属于下一次发送的明确意图：点击发送时必须冻结 provider、modelId 和输入能力快照，后续图片预处理、历史上下文回载、流式状态刷新都不能改写本轮请求。每个 prompt 由后端在同一会话命令队列中先应用该模型再发送，避免独立 `set_model` 请求与 prompt 交叉执行。“从这里编辑”初次进入历史节点时可以显示该节点的历史模型；用户在发送前重新选了模型，则新分支必须使用用户最后选择的模型。微信、飞书等 channel 后台回复不读取 Web 当前下拉选择；未配置 channel 模型时，使用 PiAgentUI 项目会话默认模型，也就是 `userdata\.pi\settings.json` 里的 `defaultProvider` / `defaultModel`。channel 回复 worker 会按对应项目 cwd 启动同一套 PiAgentUI 会话核心，因此项目提示词、插件、Skill、MCP 和目录限制都与 Web 项目会话一致；worker 不常驻预热，外部消息进入时按需启动，插件停用、项目关闭或保存并重载时退出。
 
 channel 可以在插件配置里设置主力模型和备用模型：
 
@@ -147,12 +147,12 @@ speechToText
 - 知识库开启 `Embedding 模型` 后，发送消息时由知识库插件自动使用 Embedding 能力模型检索和注入上下文，用户不需要在对话里点选。
 - 当前项目启用 `图片生成`、`视频生成`、`文字转语音` 或 `语音转文字` 的内置工具后，PiAgentUI 会在会话启动时挂载 `image_generate` / `video_generate` / `text_to_speech` / `speech_to_text` 工具，对话里也可以主动调用这些工具。内置工具默认关闭；没有配置对应能力模型时也不挂载对应工具。
 - PiAgentUI 使用自定义 `SYSTEM.md`，因此 PiAgent 默认的 `promptSnippet` 不会自动显示在系统提示词里。能力工具扩展会在每轮开始前，根据当前 active 的能力工具追加一小段工具提示；如果工具预设为“关闭”或该能力工具未启用，则不会追加。
-- 内置能力工具把生成结果写入当前项目 `Attachments` 目录。图片优先支持 OpenAI-compatible `/images/generations`；视频默认优先尝试 `/videos`，必要时回退 `/videos/generations`，能处理直接返回文件/URL或常见任务 ID 轮询。
-- `image_generate` 和 `video_generate` 支持可选 `inputImagePaths` 数组。用户上传或引用项目内图片并要求以图生图、图生视频时，Agent 应把相关路径放入 `inputImagePaths`；是否真正支持单图或多图参考取决于当前能力模型和 provider，而不是 PiAgentUI 工具只能文生图。
+- 内置能力工具把生成结果写入当前项目 `Attachments` 目录。OpenAI-compatible 图片请求在没有参考图时使用 JSON `/images/generations`；带参考图时使用 multipart `/images/edits`，单图字段为 `image`，多图字段为 `image[]`。视频默认优先尝试 `/videos`，必要时回退 `/videos/generations`，能处理直接返回文件/URL或常见任务 ID 轮询。
+- `image_generate` 和 `video_generate` 支持可选 `inputImagePaths` 数组。用户上传或引用项目内图片并要求以图生图、图生视频时，Agent 应把相关路径放入 `inputImagePaths`。执行层不识别或硬编码具体模型 ID：新增模型只需要选择正确的 `api` 协议并通过 `input` 声明实际输入能力；未声明 `image` 的模型会在参考图预处理前拒绝 `inputImagePaths`。
 - 图片和视频工具共用参考图 preflight。能力模型可在“高级兼容”里声明 `maxInputImages`、`maxInputBytes`、`maxInputImageSide` 和 `maxInputImagePixels`；未声明时不限制参考图数量，但参考图总大小默认按 10MB 保护，默认最大输出边长为 2560，默认最大输出像素为 5000000。本地项目图片和 data URL 会在转成上游请求前按预算压缩、降采样，避免多张大图被直接转成原始 base64 打爆上游请求。需要更大输入的模型可以显式调高对应字段。
 - 内置图片/视频工具不暴露模型选择参数。Agent、Skill 或插件不应传入模型名；模型选择由 PiAgentUI 模型设置里的默认能力模型决定，避免 LLM 幻觉出不存在的模型 ID。
 - 图片生成的默认协议 `openai-images` 不主动发送 `response_format`，以兼容不接受该顶层参数的上游。多数 OpenAI-compatible 生图模型保持默认即可；只有上游文档明确要求时，才展开“高级兼容”调整 `response_format`、`extra_body.response_format` 或 `return_base64`。内置工具会同时解析常见的 URL、data URL 和 base64 返回字段。
-- 图片生成未指定尺寸时默认使用 `1024x1024`，减少自然对话里漏填尺寸导致的失败。
+- 图片生成不会替 Agent 强制补 `size`、`quality` 或数量参数；只有 Agent 明确传入的可选参数才会发送，未传入时由上游 provider 使用自己的默认值。图生图同样不强制补尺寸；上游是否保留原始像素尺寸取决于模型能力。
 - 视频生成默认使用“自动端点”：优先尝试 `/videos`，必要时回退 `/videos/generations`，并轮询常见任务查询端点。只有上游文档明确要求固定创建路径时，才在“高级兼容”里调整。
 - 文字转语音默认只在工具调用明确指定音频格式时发送 `response_format`；语音转文字默认不额外发送 `response_format`。如果上游要求固定格式参数，可在“高级兼容”里打开。
 - Embedding 默认只发送 `model` 和 `input`；只有显式配置了 `dimensions` 时才会附加该参数。

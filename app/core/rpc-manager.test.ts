@@ -1,0 +1,299 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import { AgentSessionWrapper, destroyAllRpcSessions, invalidateRpcSessions } from "./rpc-manager.ts";
+import type { AgentSessionLike, ModelLike } from "./pi-types.ts";
+
+test("navigates to an edit target before applying the prompt model", async () => {
+  const calls: string[] = [];
+  const luna = createModel("gpt-5.6-luna");
+  const sol = createModel("gpt-5.6-sol");
+  let leafId = "current-leaf";
+  let currentModel = luna;
+  const inner = {
+    sessionId: "session-1",
+    sessionFile: "",
+    isStreaming: false,
+    isCompacting: false,
+    autoCompactionEnabled: true,
+    autoRetryEnabled: true,
+    thinkingLevel: "off",
+    get model() {
+      return currentModel;
+    },
+    modelRegistry: {
+      find(provider: string, modelId: string) {
+        return provider === "newapi" && modelId === sol.id ? sol : undefined;
+      }
+    },
+    sessionManager: {
+      getLeafId() {
+        return leafId;
+      }
+    },
+    settingsManager: {},
+    agent: {},
+    messages: [],
+    extensionRunner: {
+      hasHandlers() {
+        return false;
+      }
+    },
+    async navigateTree(targetId: string) {
+      calls.push(`navigate:${targetId}`);
+      leafId = targetId;
+      currentModel = luna;
+      return { cancelled: false };
+    },
+    async setModel(model: ModelLike) {
+      calls.push(`model:${model.id}`);
+      currentModel = model;
+    },
+    setThinkingLevel() {},
+    async prompt() {
+      calls.push(`prompt:${currentModel.id}`);
+    },
+    subscribe() {
+      return () => undefined;
+    },
+    dispose() {}
+  } as unknown as AgentSessionLike;
+  const session = new AgentSessionWrapper(inner);
+
+  try {
+    await session.send({
+      type: "prompt",
+      message: "edited prompt",
+      targetId: "history-leaf",
+      promptProvider: "newapi",
+      promptModelId: "gpt-5.6-sol"
+    });
+  } finally {
+    await session.destroy();
+  }
+
+  assert.deepEqual(calls, [
+    "navigate:history-leaf",
+    "model:gpt-5.6-sol",
+    "prompt:gpt-5.6-sol"
+  ]);
+});
+
+test("writes client ids onto the user message that PiAgent persists", async () => {
+  let emitUpstreamEvent: ((event: AgentSessionEvent) => void) | undefined;
+  const forwardedEvents: Array<{ type: string; message?: unknown }> = [];
+  const inner = {
+    sessionId: "session-1",
+    sessionFile: "",
+    isStreaming: true,
+    isCompacting: false,
+    autoCompactionEnabled: true,
+    autoRetryEnabled: true,
+    thinkingLevel: "off",
+    model: undefined,
+    modelRegistry: { find() { return undefined; } },
+    sessionManager: { getLeafId() { return "leaf-1"; } },
+    settingsManager: {},
+    agent: {},
+    messages: [],
+    extensionRunner: {
+      hasHandlers() { return false; }
+    },
+    async steer() {},
+    setThinkingLevel() {},
+    subscribe(listener: (event: AgentSessionEvent) => void) {
+      emitUpstreamEvent = listener;
+      return () => { emitUpstreamEvent = undefined; };
+    },
+    dispose() {}
+  } as unknown as AgentSessionLike;
+  const session = new AgentSessionWrapper(inner);
+  session.start();
+  session.onEvent((event) => forwardedEvents.push(event));
+
+  try {
+    await session.send({
+      type: "steer",
+      message: "adjust this part",
+      clientTurnId: "turn-1",
+      clientMessageId: "message-1"
+    });
+    const persistedMessage: Record<string, unknown> = {
+      role: "user",
+      content: [{ type: "text", text: "adjust this part" }],
+      timestamp: Date.now()
+    };
+    emitUpstreamEvent?.({ type: "message_end", message: persistedMessage } as unknown as AgentSessionEvent);
+
+    assert.equal(persistedMessage.clientTurnId, "turn-1");
+    assert.equal(persistedMessage.clientMessageId, "message-1");
+    assert.equal((forwardedEvents.at(-1)?.message as Record<string, unknown>).clientMessageId, "message-1");
+  } finally {
+    await session.destroy();
+  }
+});
+
+test("keeps client ids until a delayed follow-up is committed", async () => {
+  const originalDateNow = Date.now;
+  let now = originalDateNow();
+  let emitUpstreamEvent: ((event: AgentSessionEvent) => void) | undefined;
+  const inner = {
+    sessionId: "session-1",
+    sessionFile: "",
+    isStreaming: true,
+    isCompacting: false,
+    autoCompactionEnabled: true,
+    autoRetryEnabled: true,
+    thinkingLevel: "off",
+    model: undefined,
+    modelRegistry: { find() { return undefined; } },
+    sessionManager: { getLeafId() { return "leaf-1"; } },
+    settingsManager: {},
+    agent: {},
+    messages: [],
+    extensionRunner: {
+      hasHandlers() { return false; }
+    },
+    async followUp() {},
+    setThinkingLevel() {},
+    subscribe(listener: (event: AgentSessionEvent) => void) {
+      emitUpstreamEvent = listener;
+      return () => { emitUpstreamEvent = undefined; };
+    },
+    dispose() {}
+  } as unknown as AgentSessionLike;
+  const session = new AgentSessionWrapper(inner);
+  session.start();
+
+  try {
+    Date.now = () => now;
+    await session.send({
+      type: "follow_up",
+      message: "continue after the long tool run",
+      clientTurnId: "turn-delayed",
+      clientMessageId: "message-delayed"
+    });
+    now += 20 * 60 * 1000;
+
+    const persistedMessage: Record<string, unknown> = {
+      role: "user",
+      content: [{ type: "text", text: "continue after the long tool run" }],
+      timestamp: now
+    };
+    emitUpstreamEvent?.({ type: "message_end", message: persistedMessage } as unknown as AgentSessionEvent);
+
+    assert.equal(persistedMessage.clientTurnId, "turn-delayed");
+    assert.equal(persistedMessage.clientMessageId, "message-delayed");
+  } finally {
+    Date.now = originalDateNow;
+    await session.destroy();
+  }
+});
+
+test("destroys sessions that finish starting during a global reset", async () => {
+  const previousRegistry = globalThis.__piSessions;
+  const previousLocks = globalThis.__piStartLocks;
+  let destroyCount = 0;
+  const pendingSession = {
+    async destroy() {
+      destroyCount += 1;
+    }
+  } as AgentSessionWrapper;
+
+  globalThis.__piSessions = new Map();
+  globalThis.__piStartLocks = new Map([
+    ["starting-session", Promise.resolve({ session: pendingSession, realSessionId: "starting-session" })]
+  ]);
+
+  try {
+    await destroyAllRpcSessions();
+    assert.equal(destroyCount, 1);
+    assert.equal(globalThis.__piSessions.size, 0);
+    assert.equal(globalThis.__piStartLocks.size, 0);
+  } finally {
+    globalThis.__piSessions = previousRegistry;
+    globalThis.__piStartLocks = previousLocks;
+  }
+});
+
+test("defers invalidating a streaming session until the next command boundary", async () => {
+  const previousRegistry = globalThis.__piSessions;
+  const previousLocks = globalThis.__piStartLocks;
+  let streaming = true;
+  let disposeCount = 0;
+  const inner = {
+    sessionId: "streaming-session",
+    sessionFile: "",
+    get isStreaming() {
+      return streaming;
+    },
+    isCompacting: false,
+    messages: [],
+    extensionRunner: {
+      hasHandlers() {
+        return false;
+      }
+    },
+    dispose() {
+      disposeCount += 1;
+    }
+  } as unknown as AgentSessionLike;
+  const session = new AgentSessionWrapper(inner);
+  globalThis.__piSessions = new Map([[session.sessionId, session]]);
+  globalThis.__piStartLocks = new Map();
+
+  try {
+    await invalidateRpcSessions();
+    assert.equal(session.isAlive(), true);
+    assert.equal(session.shouldReloadBeforeCommand(), false);
+    assert.equal(disposeCount, 0);
+
+    streaming = false;
+    assert.equal(session.shouldReloadBeforeCommand(), true);
+    await session.destroy();
+    assert.equal(disposeCount, 1);
+  } finally {
+    globalThis.__piSessions = previousRegistry;
+    globalThis.__piStartLocks = previousLocks;
+  }
+});
+
+test("invalidating an idle session destroys it immediately", async () => {
+  let disposeCount = 0;
+  const inner = {
+    sessionId: "idle-session",
+    sessionFile: "",
+    isStreaming: false,
+    isCompacting: false,
+    messages: [],
+    extensionRunner: {
+      hasHandlers() {
+        return false;
+      }
+    },
+    dispose() {
+      disposeCount += 1;
+    }
+  } as unknown as AgentSessionLike;
+  const session = new AgentSessionWrapper(inner);
+
+  await session.invalidateForReload();
+
+  assert.equal(session.isAlive(), false);
+  assert.equal(disposeCount, 1);
+});
+
+function createModel(id: string): ModelLike {
+  return {
+    id,
+    name: id,
+    provider: "newapi",
+    api: "openai-responses",
+    baseUrl: "http://127.0.0.1:3000/v1",
+    reasoning: false,
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 200000,
+    maxTokens: 8192
+  } as ModelLike;
+}

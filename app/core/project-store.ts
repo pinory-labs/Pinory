@@ -12,7 +12,7 @@ type StoredProjects = {
 
 export type DeleteProjectMode = "keepData" | "deleteData";
 
-type SessionFileInfo = {
+export type SessionFileInfo = {
   id?: string;
   name?: string;
   cwd?: string;
@@ -40,6 +40,12 @@ type SessionListCache = {
   sessions: UiSession[];
 };
 
+type SessionInfoLineCache = {
+  size: number;
+  mtimeMs: number;
+  line?: string;
+};
+
 const uiProjectionTextLimit = 64 * 1024;
 const uiProjectionToolInputStringLimit = 8 * 1024;
 
@@ -51,8 +57,13 @@ export type SessionCompactionMarker = {
 const ignoredNames = new Set([".git", "node_modules", "runtime", "piagent", "userdata", "dist", ".vite"]);
 const sessionInfoPrefixBytes = 256 * 1024;
 const sessionInfoTailBytes = 64 * 1024;
+const sessionInfoScanChunkBytes = 64 * 1024;
+const sessionInfoLineLookbehindBytes = 8 * 1024;
+const sessionInfoLineMaxBytes = 256 * 1024;
+const sessionInfoMarker = Buffer.from('"session_info"');
 let projectsCache: ProjectsCache | undefined;
 const sessionsCache = new Map<string, SessionListCache>();
+const sessionInfoLineCache = new Map<string, SessionInfoLineCache>();
 
 export function listProjects(): UiProject[] {
   ensureUserdata();
@@ -162,7 +173,7 @@ export function listSessions(projectId: string): UiSession[] {
   const records = sessionFiles
     .map((filePath) => ({
       filePath,
-      sessionInfo: readSessionInfo(filePath),
+      sessionInfo: readSessionFileInfo(filePath),
       stats: statSync(filePath)
     }))
     .filter((record) => sessionBelongsToProject(record.sessionInfo, projectPath))
@@ -316,12 +327,15 @@ function normalizeProjectPath(projectPath: string): string {
   return resolve(normalizePathInput(projectPath));
 }
 
-function deleteProjectData(projectPath: string): void {
+export function deleteProjectData(projectPath: string): void {
   const resolvedPath = resolve(projectPath);
   assertDeletableProjectPath(resolvedPath);
   deleteProjectSessions(resolvedPath);
   if (existsSync(resolvedPath)) {
-    rmSync(resolvedPath, { recursive: true, force: true });
+    rmSync(resolvedPath, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }
+  if (existsSync(resolvedPath)) {
+    throw new Error(`项目目录删除失败，目录仍然存在：${resolvedPath}`);
   }
 }
 
@@ -331,8 +345,9 @@ function deleteProjectSessions(projectPath: string): void {
   for (const entry of readdirSync(sessionDir, { withFileTypes: true })) {
     if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
     const filePath = join(sessionDir, entry.name);
-    if (sessionBelongsToProject(readSessionInfo(filePath), targetProjectPathKey)) {
+    if (sessionBelongsToProject(readSessionFileInfo(filePath), targetProjectPathKey)) {
       rmSync(filePath, { force: true });
+      sessionInfoLineCache.delete(filePath);
     }
   }
 }
@@ -419,7 +434,7 @@ function sessionBelongsToProject(sessionInfo: SessionFileInfo, projectPath: stri
   return pathKey(sessionInfo.cwd) === projectPath;
 }
 
-function readSessionInfo(filePath: string): SessionFileInfo {
+export function readSessionFileInfo(filePath: string): SessionFileInfo {
   const lines = readSessionInfoLines(filePath);
   let id: string | undefined;
   let name: string | undefined;
@@ -471,15 +486,81 @@ function readSessionInfoLines(filePath: string): string[] {
   const prefix = readFileChunk(filePath, 0, sessionInfoPrefixBytes);
   const tailOffset = Math.max(0, stats.size - sessionInfoTailBytes);
   const tail = readFileChunk(filePath, tailOffset, sessionInfoTailBytes);
-  return `${prefix}\n${tail}`.split(/\r?\n/).filter(Boolean);
+  const lines = `${prefix}\n${tail}`.split(/\r?\n/).filter(Boolean);
+  const latestSessionInfoLine = readLatestSessionInfoLine(filePath, stats.size, stats.mtimeMs);
+  if (latestSessionInfoLine) lines.push(latestSessionInfoLine);
+  return lines;
+}
+
+function readLatestSessionInfoLine(filePath: string, fileSize: number, mtimeMs: number): string | undefined {
+  const cached = sessionInfoLineCache.get(filePath);
+  if (cached && cached.size === fileSize && cached.mtimeMs === mtimeMs) {
+    return cached.line;
+  }
+
+  const canScanIncrementally = cached !== undefined && fileSize > cached.size;
+  const stopOffset = canScanIncrementally ? cached.size : 0;
+  const line = scanBackwardForSessionInfoLine(filePath, fileSize, stopOffset)
+    ?? (canScanIncrementally ? cached.line : undefined);
+  sessionInfoLineCache.set(filePath, { size: fileSize, mtimeMs, line });
+  return line;
+}
+
+function scanBackwardForSessionInfoLine(filePath: string, fileSize: number, stopOffset: number): string | undefined {
+  let position = fileSize;
+  let laterChunkPrefix: Buffer = Buffer.alloc(0);
+
+  while (position > stopOffset) {
+    const start = Math.max(stopOffset, position - sessionInfoScanChunkBytes);
+    const chunk = readFileBufferChunk(filePath, start, position - start);
+    const searchable = laterChunkPrefix.length > 0 ? Buffer.concat([chunk, laterChunkPrefix]) : chunk;
+    let markerOffset = searchable.lastIndexOf(sessionInfoMarker, chunk.length - 1);
+
+    while (markerOffset >= 0) {
+      const line = readSessionInfoLineAt(filePath, fileSize, start + markerOffset);
+      if (line) return line;
+      markerOffset = searchable.lastIndexOf(sessionInfoMarker, markerOffset - 1);
+    }
+
+    laterChunkPrefix = chunk.subarray(0, Math.min(sessionInfoMarker.length - 1, chunk.length));
+    position = start;
+  }
+
+  return undefined;
+}
+
+function readSessionInfoLineAt(filePath: string, fileSize: number, markerPosition: number): string | undefined {
+  const start = Math.max(0, markerPosition - sessionInfoLineLookbehindBytes);
+  const end = Math.min(fileSize, markerPosition + sessionInfoMarker.length + sessionInfoLineMaxBytes);
+  const buffer = readFileBufferChunk(filePath, start, end - start);
+  const localMarkerPosition = markerPosition - start;
+  const previousNewline = buffer.lastIndexOf(0x0a, localMarkerPosition - 1);
+  if (previousNewline < 0 && start > 0) return undefined;
+
+  const nextNewline = buffer.indexOf(0x0a, localMarkerPosition + sessionInfoMarker.length);
+  if (nextNewline < 0 && end < fileSize) return undefined;
+
+  const lineStart = previousNewline + 1;
+  const lineEnd = nextNewline >= 0 ? nextNewline : buffer.length;
+  const line = buffer.subarray(lineStart, lineEnd).toString("utf8").trim();
+  try {
+    const parsed = JSON.parse(line) as Record<string, unknown>;
+    return parsed.type === "session_info" && typeof parsed.name === "string" ? line : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function readFileChunk(filePath: string, position: number, length: number): string {
+  return readFileBufferChunk(filePath, position, length).toString("utf8");
+}
+
+function readFileBufferChunk(filePath: string, position: number, length: number): Buffer {
   const fd = openSync(filePath, "r");
   try {
     const buffer = Buffer.allocUnsafe(length);
     const bytesRead = readSync(fd, buffer, 0, length, position);
-    return buffer.subarray(0, bytesRead).toString("utf8");
+    return buffer.subarray(0, bytesRead);
   } finally {
     closeSync(fd);
   }
@@ -603,6 +684,8 @@ function normalizeMessage(value: unknown, fallbackId: string): UiMessage | null 
     errorMessage: aborted ? undefined : rawErrorMessage,
     toolName: typeof record.toolName === "string" ? record.toolName : undefined,
     toolCallId: typeof record.toolCallId === "string" ? record.toolCallId : undefined,
+    clientTurnId: typeof record.clientTurnId === "string" ? record.clientTurnId : undefined,
+    clientMessageId: typeof record.clientMessageId === "string" ? record.clientMessageId : undefined,
     isError: aborted ? false : typeof record.isError === "boolean" ? record.isError : undefined,
     usage: readUsage(record.usage)
   };

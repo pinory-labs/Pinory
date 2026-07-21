@@ -143,6 +143,14 @@ plugin.json
 openclaw.plugin.json
 ```
 
+当前内置 `harness-creator` 同时提供系统 Skill 和会话 Hook。项目 Harness 数据固定放在：
+
+```text
+<cwd>\.pi\data\harness
+```
+
+插件启用时通过 `before_agent_start` 动态加载 `<cwd>\.pi\data\harness\agents.md`；停用后不加载。该文件只是 Harness 数据，与 PiAgentUI 自动加载的 `<cwd>\.pi\AGENTS.md` 不同。Harness 不创建、修改或删除项目助手规则文件。
+
 PiAgentUI 读取其中的：
 
 ```text
@@ -169,3 +177,5 @@ Skill -> userdata\.pi\skills 或 <cwd>\.pi\skills
 ```
 
 OpenClaw 来源只作为导入来源。导入后必须落到 PiAgentUI 目录规则，不作为运行时额外扫描路径。
+
+导入、启停或修改资源，以及修改模型和运行配置时，需要让已有 Agent 会话重新加载运行时。空闲会话可以立即销毁并按需重建；正在生成、执行工具或总结的会话只能标记为待刷新，不能中断当前轮次。忙碌会话在本轮完成后继续保留稳定结果，并在下一次 Agent 命令前重建，新资源从该命令开始生效。

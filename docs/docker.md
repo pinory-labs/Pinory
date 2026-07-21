@@ -80,7 +80,7 @@ PI_OFFLINE
 PI_SKIP_VERSION_CHECK
 ```
 
-core 不拼接 `runtime/node`、`runtime/git`、`runtime/python` 到 `PATH`。便携 runtime 由 Windows 启动脚本处理；Linux/Docker 由系统环境或镜像处理。
+core 只把实际存在的 `runtime/node`、`runtime/git`、`runtime/python` 放到 `PATH` 前面。Linux/Docker 镜像不携带这些便携目录，因此仍由系统环境或镜像提供 Node、Git 和 Python。
 
 Docker 镜像会直接安装 `fd` 和 `ripgrep`，保证 PiAgentUI 的基础搜索能力可用，不依赖启动时联网下载。
 

@@ -47,7 +47,7 @@ npm run dev
 
 ## 运行时边界
 
-如果使用便携版，`start.cmd` 负责把这些目录放进当前进程环境：
+如果使用便携版，`start.cmd` 会把这些目录放进当前进程环境：
 
 ```text
 runtime\node
@@ -56,11 +56,11 @@ runtime\python
 resources\tools\win32
 ```
 
-`runtime\python` 必须是完整 Python 运行时布局，至少包含 `python.exe`、`Lib\site-packages` 和 `pip`。当它存在时，`start.cmd` 会把 `runtime\python` 与 `runtime\python\Scripts` 放到 PATH 前面，并设置 `PYTHONNOUSERSITE=1`，保证 Agent 命令里的 `python` / `pip` 使用同一套便携运行时，不读取用户目录的 Python 包。
+`runtime\python` 必须是完整 Python 运行时布局，至少包含 `python.exe`、`Lib\site-packages` 和 `pip`。当它存在时，`runtime\python` 与 `runtime\python\Scripts` 会放到 PATH 前面，并设置 `PYTHONNOUSERSITE=1`，保证 Agent 命令里的 `python` / `pip` 使用同一套便携运行时，不读取用户目录的 Python 包。
 
-如果不用便携启动脚本，就按系统环境运行。core 只继承当前进程环境，不再根据 `runtime` 目录自动切换 Node/Git。
+core 会对后端、Agent、channel 和插件子进程统一补齐实际存在的便携 runtime 路径，并放在继承的系统 PATH 前面。因此即使后端不是由 `start.cmd` 启动，Agent 的 bash 也不会误选 Windows 的 WSL `bash.exe`。目录不存在时不加入 PATH，继续使用系统或镜像环境。
 
-core 只补 PiAgentUI 自己必须的通用环境变量，例如 `PI_CODING_AGENT_DIR`、`PI_CODING_AGENT_SESSION_DIR`、`PI_PACKAGE_DIR` 和 `PIAGENTUI_RESOURCES_DIR`。Node、Git、Python、MemPalace、fd、rg 等可执行文件来自启动器、系统 PATH、`resources/tools` 或 Docker 镜像。
+core 还会补 PiAgentUI 自己必须的通用环境变量，例如 `PI_CODING_AGENT_DIR`、`PI_CODING_AGENT_SESSION_DIR`、`PI_PACKAGE_DIR` 和 `PIAGENTUI_RESOURCES_DIR`。MemPalace、fd、rg 等可执行文件继续来自插件 vendor、`resources/tools`、系统 PATH 或 Docker 镜像。
 
 ## 启动预热
 
@@ -110,13 +110,13 @@ docker compose up --build
 
 ## Git Bash
 
-需要 bash/git 时，也由启动脚本或系统 PATH 决定：
+需要 bash/git 时，存在的便携 Git 路径由 core 统一放到系统 PATH 前面：
 
 ```text
 runtime\git
 ```
 
-core 不拼接 Git Bash 路径。这样可以避免换机器、换启动方式时出现两套环境规则互相覆盖。
+便携 Git 不存在时继续使用系统 PATH。启动脚本和 core 使用同一优先级，避免换启动方式后误选 `C:\Windows\System32\bash.exe`。
 
 ## 脚本边界
 

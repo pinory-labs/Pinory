@@ -5,6 +5,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readSync, readdirSync, read
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import type { SessionEntry, Skill } from "@earendil-works/pi-coding-agent";
+import { dispatchAgentCommand } from "./agent-command.ts";
 import { fetchProviderModelIds, normalizeRuntimeModelInput, readModelsConfig, saveCapabilityModelsConfig, saveProviderConfig, testProviderModel, type UiCapabilityModelConfig, type UiModelCapabilityGroups, type UiModelCapabilityKind, type UiModelConfigModel, type UiModelsConfig } from "../core/model-config.ts";
 import {
   agentDir,
@@ -50,6 +51,7 @@ import { createPiAgentUiEnvironment } from "../core/runtime-env.ts";
 import { getSessionReplayEvents, onSequencedSessionEvent, type SequencedSessionEvent } from "../core/session-events.ts";
 import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiFilePreview, UiMessagePage, UiPluginConfigPanel, UiProject, UiPromptFile, UiResourceItem, UiSkillItem } from "../core/types.ts";
 import { estimateBase64DecodedBytes, mediaInputDefaultMaxDecodeBytes } from "../shared/media-policy.ts";
+import { projectSessionTreeForTransport } from "../core/history-images.ts";
 import {
   loadedRpcManager,
   loadMammoth,
@@ -99,6 +101,15 @@ const server = createServer(async (request, response) => {
   try {
     await route(request, response);
   } catch (error) {
+    console.error("Unhandled request error", {
+      method: request.method,
+      url: request.url,
+      error
+    });
+    if (response.headersSent || response.writableEnded) {
+      if (!response.writableEnded) response.destroy(error instanceof Error ? error : undefined);
+      return;
+    }
     if (error instanceof HttpError) {
       sendJson(response, error.statusCode, { error: error.message });
       return;
@@ -140,6 +151,13 @@ async function destroyAllRpcSessions(): Promise<void> {
   if (!managerPromise) return;
   const { destroyAllRpcSessions: destroySessions } = await managerPromise;
   await destroySessions();
+}
+
+async function invalidateRpcSessions(): Promise<void> {
+  const managerPromise = loadedRpcManager();
+  if (!managerPromise) return;
+  const { invalidateRpcSessions: invalidateSessions } = await managerPromise;
+  await invalidateSessions();
 }
 
 async function resolveSessionPath(sessionId: string): Promise<string | null> {
@@ -265,7 +283,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const body = await readJsonBody(request);
     const projectId = readString(body, "projectId");
     const projects = renameProject(projectId, readString(body, "name"));
-    await destroyAllRpcSessions();
+    await invalidateRpcSessions();
     sendJson(response, 200, { projects });
     return;
   }
@@ -280,8 +298,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const projectId = readString(body, "projectId");
     const target = findProject(projectId);
     if (target) await stopProjectPluginServicesForProject(target.path, "project-delete");
-    const projects = deleteProject(projectId, mode);
     await destroyAllRpcSessions();
+    const projects = deleteProject(projectId, mode);
     scheduleProjectPluginServicesReconcile(projects, "reload");
     sendJson(response, 200, { projects });
     return;
@@ -349,7 +367,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       return;
     }
     if (shouldReload) {
-      await destroyAllRpcSessions();
+      await invalidateRpcSessions();
       await reconcileProjectPluginServices([project], "reload");
       scheduleProjectEntryServices(project, "reload");
     }
@@ -404,7 +422,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       ...importOptions,
       overwrite: readOptionalBoolean(body, "overwrite") ?? false
     });
-    await destroyAllRpcSessions();
+    await invalidateRpcSessions();
     sendJson(response, 200, {
       preview,
       resources: await listResources(project.path),
@@ -457,7 +475,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       ...extensionConfigPatches.map((patch) => patch.path)
     ];
     const mcpToolCache = await refreshProjectMcpToolCaches(project.path, changedExtensionPaths);
-    await destroyAllRpcSessions();
+    await invalidateRpcSessions();
     await reconcileProjectPluginServices(listProjects(), "reload");
     scheduleProjectEntryServices(project, "reload");
     sendJson(response, 200, { resources: await listResources(project.path), mcpToolCache, reloaded: shouldReload || changedExtensionPaths.length > 0 });
@@ -502,7 +520,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       return;
     }
     const mcpToolCache = await forceRefreshProjectMcpToolCaches(project.path);
-    await destroyAllRpcSessions();
+    await invalidateRpcSessions();
     sendJson(response, 200, { mcpToolCache, resources: await listResources(project.path) });
     return;
   }
@@ -564,7 +582,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       return;
     }
     const settings = writeProjectRuntimeSettings(project.path, { directoryRestriction });
-    await destroyAllRpcSessions();
+    await invalidateRpcSessions();
     sendJson(response, 200, settings);
     return;
   }
@@ -636,7 +654,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       supportsDeveloperRole: readOptionalBoolean(body, "supportsDeveloperRole"),
       models: readModelConfigModels(body, "models")
     });
-    await destroyAllRpcSessions();
+    await invalidateRpcSessions();
     sendJson(response, 200, { config });
     return;
   }
@@ -651,7 +669,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       writeProjectRuntimeSettings(project.path, {
         disabledCapabilityTools: readOptionalStringArray(body, "disabledCapabilityTools") ?? []
       });
-      await destroyAllRpcSessions();
+      await invalidateRpcSessions();
     }
     sendJson(response, 200, { config: withProjectCapabilityModelSettings(config, project?.path) });
     return;
@@ -1053,6 +1071,11 @@ async function handleSessionFileRequest(request: IncomingMessage, response: Serv
 
     sendJson(response, 405, { error: "Method not allowed" });
   } catch (error) {
+    console.error("Session file request failed", {
+      method: request.method,
+      sessionId,
+      error
+    });
     sendJson(response, 500, { error: error instanceof Error ? error.message : String(error) });
   }
 }
@@ -1117,7 +1140,7 @@ async function readSessionData(sessionId: string, filePath: string, includeState
     sessionId,
     filePath,
     info: info as JsonValue,
-    tree: sessionManager.getTree() as unknown as JsonValue,
+    tree: projectSessionTreeForTransport(sessionManager.getTree()) as JsonValue,
     leafId,
     context,
     messagePage: contextData.messagePage,
@@ -1232,10 +1255,10 @@ async function handleAgentSessionRequest(request: IncomingMessage, response: Ser
     const filePath = await resolveSessionPath(sessionId);
 
     if (existing?.isAlive()) {
-      if (filePath && existing.isStaleWithSessionFile(filePath)) {
+      if (filePath && (existing.isStaleWithSessionFile(filePath) || existing.shouldReloadBeforeCommand())) {
         await existing.destroy();
       } else {
-        sendJson(response, 200, { success: true, data: await existing.send(body) ?? null });
+        sendJson(response, 200, { success: true, data: await dispatchAgentCommand(existing, body) ?? null });
         return;
       }
     }
@@ -1248,7 +1271,7 @@ async function handleAgentSessionRequest(request: IncomingMessage, response: Ser
     const { SessionManager } = await loadPiCodingAgent();
     const cwd = SessionManager.open(filePath, sessionDir).getHeader()?.cwd ?? process.cwd();
     const { session } = await startRpcSession(sessionId, filePath, cwd);
-    sendJson(response, 200, { success: true, data: await session.send(body) ?? null });
+    sendJson(response, 200, { success: true, data: await dispatchAgentCommand(session, body) ?? null });
   } catch (error) {
     sendJson(response, 500, { error: error instanceof Error ? error.message : String(error) });
   }
@@ -1548,12 +1571,13 @@ function reparentDirectChildSessions(deletedSessionPath: string, nextParentSessi
 }
 
 function sendJson(response: ServerResponse, statusCode: number, data: JsonValue, headers: OutgoingHttpHeaders = {}): void {
+  const body = JSON.stringify(data);
   response.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
     ...headers
   });
-  response.end(JSON.stringify(data));
+  response.end(body);
 }
 
 function sendText(response: ServerResponse, statusCode: number, data: string): void {

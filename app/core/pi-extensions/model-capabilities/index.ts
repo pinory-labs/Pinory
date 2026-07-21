@@ -26,7 +26,7 @@ import {
 
 type ExecutableCapabilityKind = "imageGeneration" | "videoGeneration" | "textToSpeech" | "speechToText";
 
-type ResolvedCapabilityModel = {
+export type ResolvedCapabilityModel = {
   key: string;
   model: UiCapabilityModelConfig;
   provider?: UiModelConfigProvider;
@@ -82,11 +82,12 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
       "Do not ask the user for API details or model names. Always use the configured default image generation capability model.",
       "For image-to-image requests, pass uploaded or referenced project image paths as inputImagePaths instead of claiming the tool cannot use reference images.",
       "Only say image-to-image is unsupported after image_generate fails with a provider/model capability error.",
+      "The generated image is rendered from the tool result. Do not call read only to display it after a successful generation.",
       "Return the generated file path to the user."
     ],
     parameters: Type.Object({
       prompt: Type.String({ description: "Image prompt." }),
-      size: Type.Optional(Type.String({ description: "Optional image size such as 1024x1024. Defaults to 1024x1024." })),
+      size: Type.Optional(Type.String({ description: "Optional output size such as 1024x1024. Omit it to let the provider choose." })),
       quality: Type.Optional(Type.String({ description: "Optional provider-specific quality value." })),
       inputImagePaths: Type.Optional(Type.Array(Type.String({ description: "Project-local image path, data URL, or HTTP URL for image-to-image capable providers." }))),
       outputFileName: Type.Optional(Type.String({ description: "Optional output file name. It will still be saved under Attachments." }))
@@ -98,14 +99,15 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
       const inputImages = await resolveImageInputValues(resolved, "imageGeneration", ctx.cwd, normalizeStringArray(params.inputImagePaths), "inputImagePaths");
       const asset = await requestImage(resolved, {
         prompt,
-        size: normalizeString(params.size) || "1024x1024",
+        size: normalizeString(params.size),
         quality: normalizeString(params.quality),
         inputImages,
         signal
       });
       const outputPath = writeAttachmentFile(ctx, params.outputFileName, `image.${asset.extension}`, asset.bytes);
+      const projectPath = formatProjectPath(ctx.cwd, outputPath);
       return {
-        content: [{ type: "text", text: `已生成图片：${formatProjectPath(ctx.cwd, outputPath)}` }],
+        content: [{ type: "text", text: `已生成图片：\n\n![生成图片](<${projectPath}>)` }],
         details: {
           model: resolved.key,
           filePath: outputPath,
@@ -124,6 +126,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
       "Use the current project context; generated videos are saved under the project Attachments directory.",
       "Do not ask the user for API details or model names. Always use the configured default video generation capability model.",
       "For image-to-video requests, pass uploaded or referenced project image paths as inputImagePaths.",
+      "The generated video is rendered from the tool result. Do not call read only to display it after a successful generation.",
       "For long-running providers, wait for the task result and return the generated file path."
     ],
     parameters: Type.Object({
@@ -144,8 +147,9 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
         signal
       });
       const outputPath = writeAttachmentFile(ctx, params.outputFileName, `video.${asset.extension}`, asset.bytes);
+      const projectPath = formatProjectPath(ctx.cwd, outputPath);
       return {
-        content: [{ type: "text", text: `已生成视频：${formatProjectPath(ctx.cwd, outputPath)}` }],
+        content: [{ type: "text", text: `已生成视频：\n\n[生成视频](<${projectPath}>)` }],
         details: {
           model: resolved.key,
           filePath: outputPath,
@@ -297,10 +301,11 @@ function findCapabilityModel(
   return defaultMatch ?? models[0];
 }
 
-async function requestImage(
+export async function requestImage(
   resolved: ResolvedCapabilityModel,
   options: { prompt: string; size: string; quality: string; inputImages: string[]; signal?: AbortSignal }
 ): Promise<{ bytes: Buffer; mimeType: string; extension: string }> {
+  ensureReferenceImageInputSupported(resolved, "imageGeneration", options.inputImages.length);
   if (normalizeString(resolved.model.api) === "google-generative-ai") {
     return requestGeminiImage(resolved, options);
   }
@@ -312,6 +317,9 @@ async function requestOpenAiImage(
   options: { prompt: string; size: string; quality: string; inputImages: string[]; signal?: AbortSignal }
 ): Promise<{ bytes: Buffer; mimeType: string; extension: string }> {
   ensureImageApi(resolved);
+  if (options.inputImages.length > 0) {
+    return requestOpenAiImageEdit(resolved, options);
+  }
   const response = await fetchWithTimeout(`${resolved.baseUrl}/images/generations`, {
     method: "POST",
     headers: {
@@ -323,6 +331,98 @@ async function requestOpenAiImage(
   }, resolved.timeoutMs);
   const parsed = await readJsonResponse(response, { capabilityLabel: "图片生成" });
   return resolveGeneratedAsset(resolved, parsed, options.signal, "png", { capabilityLabel: "图片生成" });
+}
+
+async function requestOpenAiImageEdit(
+  resolved: ResolvedCapabilityModel,
+  options: { prompt: string; size: string; quality: string; inputImages: string[]; signal?: AbortSignal }
+): Promise<{ bytes: Buffer; mimeType: string; extension: string }> {
+  const form = new FormData();
+  form.set("model", resolved.model.id);
+  form.set("prompt", options.prompt);
+  if (options.size) form.set("size", options.size);
+  if (options.quality) form.set("quality", options.quality);
+  applyOpenAiImageResponseModeToForm(form, resolved.model);
+  await appendOpenAiEditImages(form, resolved, options.inputImages, options.signal);
+
+  const response = await fetchWithTimeout(`${resolved.baseUrl}/images/edits`, {
+    method: "POST",
+    headers: authHeaders(resolved.apiKey),
+    body: form,
+    signal: options.signal
+  }, resolved.timeoutMs);
+  const parsed = await readJsonResponse(response, { capabilityLabel: "图片编辑" });
+  return resolveGeneratedAsset(resolved, parsed, options.signal, "png", { capabilityLabel: "图片编辑" });
+}
+
+function applyOpenAiImageResponseModeToForm(form: FormData, model: UiCapabilityModelConfig): void {
+  const api = normalizeString(model.api) || "openai-images";
+  const responseMode = normalizeImageResponseMode(model.imageResponseMode || legacyImageResponseMode(api));
+  if (responseMode === "response-format-b64") {
+    form.set("response_format", "b64_json");
+  } else if (responseMode === "response-format-url") {
+    form.set("response_format", "url");
+  } else if (responseMode === "extra-body-b64") {
+    form.set("extra_body", JSON.stringify({ response_format: "b64_json" }));
+  } else if (responseMode === "extra-body-url") {
+    form.set("extra_body", JSON.stringify({ response_format: "url" }));
+  } else if (responseMode === "return-base64") {
+    form.set("return_base64", "true");
+  }
+}
+
+async function appendOpenAiEditImages(
+  form: FormData,
+  resolved: ResolvedCapabilityModel,
+  inputImages: string[],
+  signal: AbortSignal | undefined
+): Promise<void> {
+  const maxBytes = normalizePositiveInteger(resolved.model.maxInputBytes) ?? mediaInputDefaultMaxBytes;
+  const fieldName = inputImages.length === 1 ? "image" : "image[]";
+  let totalBytes = 0;
+
+  for (let index = 0; index < inputImages.length; index += 1) {
+    const upload = await loadOpenAiEditImage(inputImages[index] ?? "", index, resolved, signal, maxBytes - totalBytes);
+    totalBytes += upload.bytes.byteLength;
+    if (totalBytes > maxBytes) throwReferenceImageTooLarge("inputImagePaths", totalBytes, maxBytes);
+    form.append(fieldName, new Blob([Uint8Array.from(upload.bytes)], { type: upload.mimeType }), upload.fileName);
+  }
+}
+
+async function loadOpenAiEditImage(
+  input: string,
+  index: number,
+  resolved: ResolvedCapabilityModel,
+  signal: AbortSignal | undefined,
+  remainingBytes: number
+): Promise<{ bytes: Buffer; mimeType: string; fileName: string }> {
+  let bytes: Buffer;
+  let mimeType: string;
+  const label = `inputImagePaths[${index}]`;
+
+  if (/^data:/i.test(input)) {
+    const parsed = parseDataUrl(input, Math.max(1, remainingBytes), label);
+    if (!parsed) throw new Error(`${label} 不是有效的 data URL`);
+    bytes = parsed.buffer;
+    mimeType = parsed.mimeType;
+  } else if (/^https?:\/\//i.test(input)) {
+    const response = await fetchWithTimeout(input, { signal }, resolved.timeoutMs);
+    if (!response.ok) throw new Error(await formatResponseError(response, { capabilityLabel: "图片编辑参考图" }));
+    const contentLength = Number.parseInt(response.headers.get("content-length") ?? "", 10);
+    if (Number.isFinite(contentLength) && contentLength > remainingBytes) {
+      throwReferenceImageTooLarge(label, contentLength, remainingBytes);
+    }
+    bytes = Buffer.from(await response.arrayBuffer());
+    mimeType = response.headers.get("content-type")?.split(";", 1)[0]?.trim() || "application/octet-stream";
+  } else {
+    throw new Error(`${label} 不是可上传的图片引用`);
+  }
+
+  if (bytes.byteLength > remainingBytes) throwReferenceImageTooLarge(label, bytes.byteLength, remainingBytes);
+  mimeType = resolveReferenceImageMimeType(bytes, mimeType);
+  if (!mimeType.startsWith("image/")) throw new Error(`${label} 不是图片文件：${mimeType}`);
+  const extension = extensionFromMime(mimeType) || "png";
+  return { bytes, mimeType, fileName: `image-${index + 1}.${extension}` };
 }
 
 async function requestGeminiImage(
@@ -381,14 +481,13 @@ function geminiInputImagePart(inputImage: string): Record<string, unknown> | nul
 
 function buildOpenAiImageBody(
   resolved: ResolvedCapabilityModel,
-  options: { prompt: string; size: string; quality: string; inputImages: string[] }
+  options: { prompt: string; size: string; quality: string }
 ): Record<string, unknown> {
   const api = normalizeString(resolved.model.api) || "openai-images";
   const responseMode = normalizeImageResponseMode(resolved.model.imageResponseMode || legacyImageResponseMode(api));
   const body: Record<string, unknown> = {
     model: resolved.model.id,
     prompt: options.prompt,
-    n: 1,
     ...(options.size ? { size: options.size } : {}),
     ...(options.quality ? { quality: options.quality } : {})
   };
@@ -406,14 +505,6 @@ function buildOpenAiImageBody(
     body.return_base64 = true;
   }
 
-  const imageInput = normalizeImageRequestInput(options.inputImages);
-  if (imageInput) {
-    if (responseMode.startsWith("extra-body-")) {
-      extraBody.image = Array.isArray(imageInput) ? imageInput : [imageInput];
-    } else {
-      body.image = imageInput;
-    }
-  }
   if (Object.keys(extraBody).length > 0) {
     body.extra_body = extraBody;
   }
@@ -983,6 +1074,7 @@ function resolveProjectFile(cwd: string, input: string, label: string): string {
 }
 
 async function resolveImageInputValues(resolved: ResolvedCapabilityModel, kind: ExecutableCapabilityKind, cwd: string, inputs: string[], label: string): Promise<string[]> {
+  ensureReferenceImageInputSupported(resolved, kind, inputs.length);
   const maxImages = normalizePositiveInteger(resolved.model.maxInputImages);
   if (maxImages !== null && inputs.length > maxImages) {
     throw new Error(`${capabilityKindLabel(kind)} 参考图过多：当前 ${inputs.length} 张，当前模型最多支持 ${maxImages} 张。`);
@@ -1016,6 +1108,11 @@ async function resolveImageInputValues(resolved: ResolvedCapabilityModel, kind: 
   }
 
   return resolvedInputs;
+}
+
+function ensureReferenceImageInputSupported(resolved: ResolvedCapabilityModel, kind: ExecutableCapabilityKind, inputCount: number): void {
+  if (inputCount === 0 || resolved.model.input.includes("image")) return;
+  throw new Error(`${capabilityKindLabel(kind)} 当前模型未声明支持图片输入，不能使用 inputImagePaths。请在模型设置中启用“支持图像输入”，并确认上游模型确实支持参考图。`);
 }
 
 function resolveReferenceImageLimits(model: UiCapabilityModelConfig, maxBytes: number): ReferenceImageLimits {

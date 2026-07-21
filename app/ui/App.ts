@@ -9,10 +9,17 @@ import {
   hasMatchingPendingMessage as hasMatchingPendingMessageInQueue,
   hasMatchingRealMessageFrom as hasMatchingRealMessageFromList,
   mergeDisplayAndPendingMessages,
+  mergeToolResultMediaBlocks,
   messageKey,
+  shouldParseMessageTextMedia,
   upsertMessageById
 } from "./app/message-flow";
+import { isImageMediaPath, isVideoMediaPath, mediaBlockDedupeKey, normalizeMarkdownMediaUrl, splitMarkdownMediaBlocks } from "./app/markdown-media";
 import { capabilityApiOptions, capabilityKindDescriptions, capabilityKindLabels, capabilityManagerTabs, defaultCapabilityInput, defaultCapabilityOutput, imageResponseModeOptions, speechFormatModeOptions, transcriptionFormatModeOptions, videoCreateEndpointModeOptions } from "./app/model-capabilities";
+import { attachPromptModelSelection, reconcileRuntimeModelSelection, snapshotPromptModelSelection, type PromptModelSelection } from "./app/model-selection";
+import { stripPromptMetadataBlocks } from "./app/prompt-metadata";
+import { messageCanProvideRecentMedia, recentMediaReferenceMaxItems, recentMediaReferenceMaxTurns } from "./app/recent-media";
+import { applyDocumentTheme, persistThemePreference, readThemePreference } from "./app/theme-preference";
 import { isAbortMessage } from "../shared/abort-message";
 import {
   estimateBase64DecodedBytes,
@@ -189,8 +196,6 @@ type PreparedPromptImageReference = {
   skipped: boolean;
 };
 const preparedPromptImageMaxBytes = 10 * 1024 * 1024;
-const recentMediaReferenceMaxTurns = 4;
-const recentMediaReferenceMaxItems = 8;
 const executableCapabilityKinds: ExecutableCapabilityKind[] = ["imageGeneration", "videoGeneration", "textToSpeech", "speechToText"];
 const defaultDisabledCapabilityTools: ExecutableCapabilityKind[] = [...executableCapabilityKinds];
 type ChatProviderTreeItem = {
@@ -395,10 +400,10 @@ export default defineComponent({
     const deletingSessionId = ref<string | null>(null);
     const sessionNameDraft = ref("");
     const expandedProjectFilePaths = ref<Record<string, boolean>>({});
-    const providerNameOriginal = ref("sub2api");
-    const providerNameDraft = ref("sub2api");
-    const providerDisplayNameDraft = ref("sub2api");
-    const providerBaseUrl = ref("http://127.0.0.1:8090/v1");
+    const providerNameOriginal = ref("newapi");
+    const providerNameDraft = ref("newapi");
+    const providerDisplayNameDraft = ref("New API");
+    const providerBaseUrl = ref("http://127.0.0.1:3000/v1");
     const providerApiKey = ref("");
     const providerApiType = ref("openai-completions");
     const providerAuthHeader = ref(false);
@@ -434,7 +439,7 @@ export default defineComponent({
     const sidebarWidth = ref(readStoredNumber("piagentui.sidebarWidth", 260));
     const rightPanelWidth = ref(readStoredNumber("piagentui.rightPanelWidth", 320));
     const activeColumnResize = ref<"sidebar" | "right" | null>(null);
-    const isDarkMode = ref(false);
+    const isDarkMode = ref(readThemePreference() === "dark");
     const activeTopPanel = ref<TopPanelKey | null>(null);
     const isModelDropdownOpen = ref(false);
     const isThinkingDropdownOpen = ref(false);
@@ -471,6 +476,8 @@ export default defineComponent({
     const isLoadingMessages = ref(false);
     const isLoadingEarlierMessages = ref(false);
     let backgroundMessageLoadToken = 0;
+    let composerModelSelectionRevision = 0;
+    let contextLoadRevision = 0;
     let modelsConfigLoadSeq = 0;
     const previewResource = ref<FilePreview | null>(null);
     const previewMode = ref<"source" | "preview">("source");
@@ -2034,6 +2041,7 @@ export default defineComponent({
         return;
       }
       const requestProjectId = session?.projectId ?? activeProjectId.value;
+      const requestModelSelectionRevision = composerModelSelectionRevision;
       const url = apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}`);
       const response = await fetch(url);
       if (!response.ok) return;
@@ -2047,7 +2055,9 @@ export default defineComponent({
       if (activeSessionId.value !== sessionId || activeProjectId.value !== requestProjectId) return;
       if (data.leafId !== undefined) activeLeafId.value = data.leafId;
       if (data.tree) sessionTree.value = data.tree;
-      syncModelSelectionFromSessionContext(data.context?.model);
+      if (composerModelSelectionRevision === requestModelSelectionRevision) {
+        syncModelSelectionFromSessionContext(data.context?.model);
+      }
       applyMessagePage(data.messagePage ?? { messages: [], total: 0, limit: 0, hasMoreBefore: false });
       clearResolvedPendingMessages();
     }
@@ -2096,12 +2106,17 @@ export default defineComponent({
       isLoadingMessages.value = false;
     }
 
-    async function loadContext(sessionId: string, leafId: string | null) {
+    async function loadContext(sessionId: string, leafId: string | null, options: { syncModelSelection?: boolean } = {}) {
+      const requestRevision = ++contextLoadRevision;
+      const requestModelSelectionRevision = composerModelSelectionRevision;
       const response = await fetch(buildContextUrl(sessionId, leafId, undefined, messagePageSize));
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = (await response.json()) as { context?: { model?: SessionModelContext | null }; messagePage?: MessagePage };
+      if (activeSessionId.value !== sessionId || contextLoadRevision !== requestRevision) return;
       activeLeafId.value = leafId;
-      syncModelSelectionFromSessionContext(data.context?.model);
+      if (options.syncModelSelection !== false && composerModelSelectionRevision === requestModelSelectionRevision) {
+        syncModelSelectionFromSessionContext(data.context?.model);
+      }
       applyMessagePage(data.messagePage ?? { messages: [], total: 0, limit: 0, hasMoreBefore: false });
       clearResolvedPendingMessages();
     }
@@ -2326,7 +2341,10 @@ export default defineComponent({
     }
 
     function assistantOrderedBlocks(message: ChatMessage) {
-      return messageDisplayBlocks(message);
+      return mergeToolResultMediaBlocks(messageDisplayBlocks(message), (toolCallId) => {
+        const result = toolResultForCall(toolCallId);
+        return result ? messageDisplayBlocks(result) : undefined;
+      });
     }
 
     function startStreamingDisplay() {
@@ -3298,9 +3316,12 @@ export default defineComponent({
       }
       return null;
     }
-      const stateResponse = await fetch(apiUrl(`/api/agent/${encodeURIComponent(activeSessionId.value)}`));
+      const requestSessionId = activeSessionId.value;
+      const requestModelSelectionRevision = composerModelSelectionRevision;
+      const stateResponse = await fetch(apiUrl(`/api/agent/${encodeURIComponent(requestSessionId)}`));
       if (!stateResponse.ok) return null;
       const agent = (await stateResponse.json()) as { running?: boolean; state?: AgentState; error?: string };
+      if (activeSessionId.value !== requestSessionId || isBlankSession.value) return null;
       if (!agent.running || !agent.state) {
         if (!options.preserveTransientState) {
           agentState.value = null;
@@ -3317,6 +3338,7 @@ export default defineComponent({
       if (options.updateSystemPrompt) {
         systemPrompt.value = typeof data.systemPrompt === "string" ? data.systemPrompt : null;
       }
+      const preserveSendModel = isStreaming.value || data.isStreaming;
       isStreaming.value = data.isStreaming;
       isCompacting.value = data.isCompacting;
       if (isThinkingLevelId(data.thinkingLevel)) {
@@ -3324,9 +3346,13 @@ export default defineComponent({
       }
       if (data.model?.id) {
         const model = models.value.find((item) => item.provider === data.model?.provider && item.modelId === data.model?.id);
-        if (model) {
-          activeModelId.value = model.id;
-          sendModelId.value = model.id;
+        if (model && composerModelSelectionRevision === requestModelSelectionRevision) {
+          const selection = reconcileRuntimeModelSelection({
+            activeModelId: activeModelId.value,
+            sendModelId: sendModelId.value
+          }, model.id, preserveSendModel);
+          activeModelId.value = selection.activeModelId;
+          sendModelId.value = selection.sendModelId;
         }
       }
       clampActiveThinkingLevel();
@@ -3518,7 +3544,10 @@ export default defineComponent({
             clearCompactError();
             setCompactStatus("已总结", "success", true);
             notice.value = "已总结会话。";
-            void refreshActiveRuntime({ mergeMessages: true });
+            void refreshActiveRuntime({
+              mergeMessages: true,
+              forceReloadMessages: pendingMessages.value.length > 0
+            });
           }
           break;
       }
@@ -4374,6 +4403,9 @@ export default defineComponent({
 
     function toggleTheme() {
       isDarkMode.value = !isDarkMode.value;
+      const theme = isDarkMode.value ? "dark" : "light";
+      persistThemePreference(theme);
+      applyDocumentTheme(theme);
       notice.value = isDarkMode.value ? "已切换深色模式。" : "已切换浅色模式。";
     }
 
@@ -4644,6 +4676,7 @@ export default defineComponent({
 
     async function applyModelInline() {
       const model = sendModel.value;
+      const selectionRevision = ++composerModelSelectionRevision;
       if (!model.provider || !model.modelId) {
         notice.value = "当前没有可切换的模型。";
         return;
@@ -4657,11 +4690,12 @@ export default defineComponent({
       try {
         await sendAgentCommand(sid, { type: "set_model", provider: model.provider, modelId: model.modelId });
       } catch (error) {
+        if (selectionRevision !== composerModelSelectionRevision || sendModelId.value !== model.id) return;
         notice.value = `模型切换失败：${error instanceof Error ? error.message : String(error)}`;
         return;
       }
-      activeModelId.value = sendModelId.value;
-      await loadRuntimeState();
+      if (selectionRevision !== composerModelSelectionRevision || sendModelId.value !== model.id) return;
+      activeModelId.value = model.id;
       notice.value = `模型已切换为 ${model.label}。`;
     }
 
@@ -4795,9 +4829,10 @@ export default defineComponent({
     }
 
     async function editFromMessage(message: ChatMessage) {
+      const editableText = stripPromptMetadataBlocks(message.text);
       const targetId = previousAssistantEntryId(message);
       if (!targetId) {
-        draft.value = message.text;
+        draft.value = editableText;
         notice.value = "这条消息不能分支，已放回输入框。";
         await focusDraftInput();
         return;
@@ -4813,14 +4848,14 @@ export default defineComponent({
           return;
         }
         pendingEditTargetId.value = targetId;
-        draft.value = message.text;
+        draft.value = editableText;
         pendingMessages.value = [];
         await loadContext(sid, targetId);
         await loadSessionTree();
         await focusDraftInput();
         notice.value = "已回到这条消息之前，内容已放回输入框。";
       } catch (error) {
-        draft.value = message.text;
+        draft.value = editableText;
         await focusDraftInput();
         notice.value = `从这里编辑失败：${error instanceof Error ? error.message : String(error)}`;
       }
@@ -5178,9 +5213,9 @@ export default defineComponent({
       return `${message}${message ? "\n\n" : ""}${attachmentLines.join("\n")}`;
     }
 
-    async function preparePromptMessageForSend(message: string): Promise<PreparedPromptMessage> {
+    async function preparePromptMessageForSend(message: string, promptModel: PromptModelSelection): Promise<PreparedPromptMessage> {
       const matches = collectPromptImageReferenceMatches(message);
-      const includeChatImages = sendModel.value.input.includes("image");
+      const includeChatImages = promptModel.input.includes("image");
       if (matches.length === 0) {
         const recentMedia = collectRecentMediaReferences();
         return {
@@ -5274,15 +5309,17 @@ export default defineComponent({
       let userTurns = 0;
       for (let index = messages.value.length - 1; index >= 0 && refs.length < maxItems && userTurns < maxTurns; index -= 1) {
         const messageItem = messages.value[index];
-        for (const block of messageDisplayBlocks(messageItem)) {
-          if (refs.length >= maxItems) break;
-          if (block.type === "image") pushRef("image", mediaReferencePathForBlock(block, activeProject.value.path));
-          if (block.type === "video") pushRef("video", mediaReferencePathForBlock(block, activeProject.value.path));
-        }
-        if (refs.length < maxItems) {
-          for (const ref of extractRecentMediaReferencesFromText(messageItem.text || "")) {
+        if (messageCanProvideRecentMedia(messageItem)) {
+          for (const block of messageDisplayBlocks(messageItem)) {
             if (refs.length >= maxItems) break;
-            pushRef(ref.kind, ref.path);
+            if (block.type === "image") pushRef("image", mediaReferencePathForBlock(block, activeProject.value.path));
+            if (block.type === "video") pushRef("video", mediaReferencePathForBlock(block, activeProject.value.path));
+          }
+          if (refs.length < maxItems) {
+            for (const ref of extractRecentMediaReferencesFromText(messageItem.text || "")) {
+              if (refs.length >= maxItems) break;
+              pushRef(ref.kind, ref.path);
+            }
           }
         }
         if (messageItem.role === "user") userTurns += 1;
@@ -5382,9 +5419,9 @@ export default defineComponent({
       void previewProjectFile(file);
     }
 
-    async function referenceProjectFile(file: ProjectFile) {
-      if (file.type !== "file") return;
-      await referenceProjectPath(file.path, file.name);
+    async function referenceProjectEntry(file: ProjectFile) {
+      const kind = file.type === "folder" ? "文件夹" : "文件";
+      await referenceProjectPath(file.path, `${kind} ${file.name}`);
     }
 
     async function referenceProjectPath(path: string, name: string) {
@@ -5895,7 +5932,8 @@ export default defineComponent({
       if (!activeProjectId.value || !resource.manifest?.configPanel) return "";
       const params = new URLSearchParams({
         projectId: activeProjectId.value,
-        path: resource.path
+        path: resource.path,
+        theme: isDarkMode.value ? "dark" : "light"
       });
       return `/api/extensions/config-panel?${params.toString()}`;
     }
@@ -6200,7 +6238,8 @@ export default defineComponent({
       if (!sid) return;
       const wasStreaming = isStreaming.value;
       if (!wasStreaming && !ensureModelReady()) return;
-      const preparedMessage = await preparePromptMessageForSend(rawMessage);
+      const promptModel = snapshotPromptModelSelection(wasStreaming ? activeModel.value : sendModel.value);
+      const preparedMessage = await preparePromptMessageForSend(rawMessage, promptModel);
       const message = preparedMessage.message;
       const clientIds = createClientTurnIds();
       const pendingMessage = createPendingMessage(rawMessage, attachments.value, pendingAnchorKeyForCurrentTurn(), clientIds);
@@ -6213,7 +6252,7 @@ export default defineComponent({
         connectEvents(sid);
         await sendAgentCommand(sid, wasStreaming
           ? attachPreparedImages({ type: "steer", message, ...clientIds }, preparedMessage)
-          : attachPreparedImages({ type: "prompt", message, streamingBehavior: "steer", ...clientIds }, preparedMessage));
+          : attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, streamingBehavior: "steer", ...clientIds }, preparedMessage), promptModel));
         markPendingMessageSent(pendingMessage.id, "已发送引导");
         notice.value = formatPreparedPromptNotice(preparedMessage, "已发送引导。");
       } catch (error) {
@@ -6230,7 +6269,10 @@ export default defineComponent({
       closeComposerPopovers();
       const sid = activeSessionId.value;
       if (!sid) return;
-      const preparedMessage = await preparePromptMessageForSend(rawMessage);
+      const wasStreaming = isStreaming.value;
+      if (!wasStreaming && !ensureModelReady()) return;
+      const promptModel = snapshotPromptModelSelection(wasStreaming ? activeModel.value : sendModel.value);
+      const preparedMessage = await preparePromptMessageForSend(rawMessage, promptModel);
       const message = preparedMessage.message;
       const clientIds = createClientTurnIds();
       const pendingMessage = createPendingMessage(rawMessage, attachments.value, pendingAnchorKeyForCurrentTurn(), clientIds);
@@ -6241,9 +6283,9 @@ export default defineComponent({
       notice.value = formatPreparedPromptNotice(preparedMessage, "正在发送跟进...");
       try {
         connectEvents(sid);
-        await sendAgentCommand(sid, isStreaming.value
+        await sendAgentCommand(sid, wasStreaming
           ? attachPreparedImages({ type: "follow_up", message, ...clientIds }, preparedMessage)
-          : attachPreparedImages({ type: "prompt", message, streamingBehavior: "followUp", ...clientIds }, preparedMessage));
+          : attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, streamingBehavior: "followUp", ...clientIds }, preparedMessage), promptModel));
         markPendingMessageSent(pendingMessage.id, "已排队");
         notice.value = formatPreparedPromptNotice(preparedMessage, "已发送跟进。");
       } catch (error) {
@@ -6273,17 +6315,17 @@ export default defineComponent({
       if (!rawMessage) return;
       cancelBackgroundMessageLoad();
       if (!ensureModelReady()) return;
+      const promptModel = snapshotPromptModelSelection(sendModel.value);
       closeComposerPopovers();
-      systemPrompt.value = null;
       const pendingAttachments = [...attachments.value];
-      const preparedMessage = await preparePromptMessageForSend(rawMessage);
+      const preparedMessage = await preparePromptMessageForSend(rawMessage, promptModel);
       const message = preparedMessage.message;
       const clientIds = createClientTurnIds();
       const editTargetId = pendingEditTargetId.value;
       const promptTargetId = !isBlankSession.value ? editTargetId ?? activeLeafId.value : null;
       const existingSessionId = activeSessionId.value;
       if (editTargetId && existingSessionId && !isBlankSession.value) {
-        await loadContext(existingSessionId, editTargetId);
+        await loadContext(existingSessionId, editTargetId, { syncModelSelection: false });
       }
       const localUserMessage = createLocalUserMessage(rawMessage, pendingAttachments, clientIds);
       appendRuntimeMessage(localUserMessage);
@@ -6291,7 +6333,7 @@ export default defineComponent({
       attachments.value = [];
       startStreamingDisplay();
       agentPhase.value = { kind: "waiting_model" };
-      notice.value = formatPreparedPromptNotice(preparedMessage, `正在发送，模型：${sendModel.value.label || "未配置"}`);
+      notice.value = formatPreparedPromptNotice(preparedMessage, `正在发送，模型：${promptModel.label || "未配置"}`);
       scheduleUserMessageTopScroll(localUserMessage.id);
       try {
         if (isBlankSession.value) {
@@ -6303,8 +6345,8 @@ export default defineComponent({
               cwd: activeProject.value.path,
               createOnly: true,
               sessionId: clientSessionId,
-              provider: sendModel.value.provider,
-              modelId: sendModel.value.modelId,
+              provider: promptModel.provider,
+              modelId: promptModel.modelId,
               toolNames: activeToolNamesForNewSession(),
               ...(sendThinkingLevel.value !== "auto" ? { thinkingLevel: sendThinkingLevel.value } : {})
             })
@@ -6328,15 +6370,15 @@ export default defineComponent({
             ? sessions.value.map((item) => (item.id === body.sessionId ? { ...item, ...localSession } : item))
             : [localSession, ...sessions.value];
           connectEvents(body.sessionId);
-          await sendAgentCommand(body.sessionId, attachPreparedImages({ type: "prompt", message, ...clientIds }, preparedMessage));
+          await sendAgentCommand(body.sessionId, attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, ...clientIds }, preparedMessage), promptModel));
         } else {
           const sid = existingSessionId;
           if (!sid) throw new Error("No active session");
           connectEvents(sid);
-          await sendAgentCommand(sid, attachPreparedImages({ type: "prompt", message, targetId: promptTargetId, ...clientIds }, preparedMessage));
+          await sendAgentCommand(sid, attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, targetId: promptTargetId, ...clientIds }, preparedMessage), promptModel));
           pendingEditTargetId.value = null;
         }
-        notice.value = formatPreparedPromptNotice(preparedMessage, `已发送，模型：${sendModel.value.label || "未配置"}`);
+        notice.value = formatPreparedPromptNotice(preparedMessage, `已发送，模型：${promptModel.label || "未配置"}`);
       } catch (error) {
         endStreamingDisplay();
         agentPhase.value = null;
@@ -6858,7 +6900,7 @@ export default defineComponent({
       copyCodeBlock,
       copiedCodeBlockId,
       editFromMessage,
-      referenceProjectFile,
+      referenceProjectEntry,
       referenceMediaBlock,
       canReferenceMediaBlock,
       deleteProjectFile,
@@ -7080,67 +7122,81 @@ function renderMarkdownPreview(content: string | undefined): string {
 function buildActivePath(nodes: SessionTreeNode[], targetId: string | null): Set<string> {
   if (!targetId) return new Set();
 
-  function search(items: SessionTreeNode[], path: string[]): string[] | null {
-    for (const node of items) {
-      const nextPath = [...path, node.entry.id];
-      if (node.entry.id === targetId) return nextPath;
-      const found = search(node.children, nextPath);
-      if (found) return found;
+  const parentById = new Map<string, string | null>();
+  const pending = nodes.map((node) => ({ node, parentId: null as string | null }));
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (!current) break;
+    const id = current.node.entry.id;
+    parentById.set(id, current.parentId);
+    if (id === targetId) {
+      const path = new Set<string>();
+      let pathId: string | null | undefined = id;
+      while (pathId) {
+        path.add(pathId);
+        pathId = parentById.get(pathId);
+      }
+      return path;
     }
-    return null;
+    for (const child of current.node.children) {
+      pending.push({ node: child, parentId: id });
+    }
   }
-
-  return new Set(search(nodes, []) ?? []);
+  return new Set();
 }
 
 function compressSessionTreeNode(node: SessionTreeNode): { node: SessionTreeNode; skipped: number } {
   let current = node;
-  let skipped = 0;
+  let skipped = current.skipped ?? 0;
   while (current.children.length === 1) {
     current = current.children[0];
-    skipped += 1;
+    skipped += 1 + (current.skipped ?? 0);
   }
   return { node: current, skipped };
 }
 
 function sessionTreeHasBranch(nodes: SessionTreeNode[]): boolean {
-  for (const node of nodes) {
+  const pending = [...nodes];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (!node) break;
     if (node.children.length > 1) return true;
-    if (sessionTreeHasBranch(node.children)) return true;
+    pending.push(...node.children);
   }
   return false;
 }
 
 function flattenBranchRows(nodes: SessionTreeNode[], activePathIds: Set<string>): BranchTreeRow[] {
-  return nodes.flatMap((node, index) =>
-    flattenBranchNode(node, activePathIds, index === nodes.length - 1, [])
-  );
-}
-
-function flattenBranchNode(
-  node: SessionTreeNode,
-  activePathIds: Set<string>,
-  isLast: boolean,
-  parentLines: boolean[]
-): BranchTreeRow[] {
-  const compressed = compressSessionTreeNode(node);
-  const representative = compressed.node;
-  const row: BranchTreeRow = {
-    id: representative.entry.id,
-    label: sessionTreeEntryLabel(representative.entry),
-    role: sessionTreeEntryRole(representative.entry),
-    skipped: compressed.skipped,
-    isLast,
-    parentLines,
-    isActive: activePathIds.has(representative.entry.id),
-    isOnPath: activePathIds.has(node.entry.id) || activePathIds.has(representative.entry.id)
-  };
-  return [
-    row,
-    ...representative.children.flatMap((child, index) =>
-      flattenBranchNode(child, activePathIds, index === representative.children.length - 1, [...parentLines, !isLast])
-    )
-  ];
+  const rows: BranchTreeRow[] = [];
+  const pending = nodes.map((node, index) => ({
+    node,
+    isLast: index === nodes.length - 1,
+    parentLines: [] as boolean[]
+  })).reverse();
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (!current) break;
+    const compressed = compressSessionTreeNode(current.node);
+    const representative = compressed.node;
+    rows.push({
+      id: representative.entry.id,
+      label: sessionTreeEntryLabel(representative.entry),
+      role: sessionTreeEntryRole(representative.entry),
+      skipped: compressed.skipped,
+      isLast: current.isLast,
+      parentLines: current.parentLines,
+      isActive: activePathIds.has(representative.entry.id),
+      isOnPath: activePathIds.has(current.node.entry.id) || activePathIds.has(representative.entry.id)
+    });
+    for (let index = representative.children.length - 1; index >= 0; index -= 1) {
+      pending.push({
+        node: representative.children[index],
+        isLast: index === representative.children.length - 1,
+        parentLines: [...current.parentLines, !current.isLast]
+      });
+    }
+  }
+  return rows;
 }
 
 function sessionTreeEntryRole(entry: SessionTreeEntry): string | null {
@@ -7187,7 +7243,10 @@ function normalizeEventMessage(value: unknown, fallbackId: string, options: Norm
 
   const content = normalizeMessageContent(value.content);
   const blocks = contentToMessageBlocks(content);
-  const displayBlocks = options.cacheDisplayBlocks === false ? [] : displayMessageBlocks(blocks);
+  const toolName = readOptionalString(value.toolName);
+  const displayBlocks = options.cacheDisplayBlocks === false
+    ? []
+    : displayMessageBlocks(blocks, shouldParseMessageTextMedia({ role, toolName }));
   const usage = readMessageUsage(value.usage);
   const rawStopReason = readOptionalString(value.stopReason);
   const rawErrorMessage = readOptionalString(value.errorMessage);
@@ -7205,7 +7264,7 @@ function normalizeEventMessage(value: unknown, fallbackId: string, options: Norm
     api: readOptionalString(value.api),
     stopReason: aborted ? "aborted" : rawStopReason,
     errorMessage: aborted ? undefined : rawErrorMessage,
-    toolName: readOptionalString(value.toolName),
+    toolName,
     toolCallId: readOptionalString(value.toolCallId),
     clientTurnId: readOptionalString(value.clientTurnId),
     clientMessageId: readOptionalString(value.clientMessageId),
@@ -7226,16 +7285,17 @@ function isAssistantAbortMessage(message: ChatMessage): boolean {
 
 function messageDisplayBlocks(message: ChatMessage): ChatMessageBlock[] {
   if (message.displayBlocks && message.displayBlocks.length > 0) return message.displayBlocks;
-  if (message.blocks && message.blocks.length > 0) return displayMessageBlocks(message.blocks);
+  const parseTextMedia = shouldParseMessageTextMedia(message);
+  if (message.blocks && message.blocks.length > 0) return displayMessageBlocks(message.blocks, parseTextMedia);
   const contentBlocks = contentToMessageBlocks(message.content);
-  if (contentBlocks.length > 0) return displayMessageBlocks(contentBlocks);
+  if (contentBlocks.length > 0) return displayMessageBlocks(contentBlocks, parseTextMedia);
   return message.text ? [{ type: "text", text: message.text }] : [];
 }
 
-function displayMessageBlocks(blocks: ChatMessageBlock[]): ChatMessageBlock[] {
+function displayMessageBlocks(blocks: ChatMessageBlock[], parseTextMedia = true): ChatMessageBlock[] {
   const seenMediaKeys = new Set<string>();
   return blocks
-    .flatMap((block) => block.type === "text" ? displayTextAsBlocks(block.text) : [block])
+    .flatMap((block) => block.type === "text" ? displayTextAsBlocks(block.text, parseTextMedia) : [block])
     .filter((block) => {
       if (block.type === "text") return block.text.length > 0;
       const mediaKey = mediaBlockDedupeKey(block);
@@ -7956,29 +8016,25 @@ function displayPromptFileBlocks(text: string): string {
     .trim();
 }
 
-function displayTextAsBlocks(text: string): ChatMessageBlock[] {
+function displayTextAsBlocks(text: string, parseTextMedia = true): ChatMessageBlock[] {
   const visibleText = stripPromptMetadataBlocks(text);
   if (!visibleText) return [];
-  if (!visibleText.includes("<file")) return splitMarkdownCodeBlocks(visibleText);
+  if (!visibleText.includes("<file")) return splitMarkdownCodeBlocks(visibleText, parseTextMedia);
   const blocks: ChatMessageBlock[] = [];
   const pattern = /<file\s+name="([^"]*)"[^>]*>[\s\S]*?<\/file>/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(visibleText)) !== null) {
-    blocks.push(...splitMarkdownCodeBlocks(visibleText.slice(lastIndex, match.index)));
+    blocks.push(...splitMarkdownCodeBlocks(visibleText.slice(lastIndex, match.index), parseTextMedia));
     const path = unescapeXmlAttribute(match[1] ?? "");
     blocks.push({ type: "attachment", name: basenameForDisplay(path) || "文件", path });
     lastIndex = pattern.lastIndex;
   }
-  blocks.push(...splitMarkdownCodeBlocks(visibleText.slice(lastIndex)));
+  blocks.push(...splitMarkdownCodeBlocks(visibleText.slice(lastIndex), parseTextMedia));
   return blocks.length > 0 ? blocks : [{ type: "text", text: visibleText }];
 }
 
-function stripPromptMetadataBlocks(text: string): string {
-  return text.replace(/<recent_media>[\s\S]*?<\/recent_media>/g, "").replace(/\n{3,}/g, "\n\n").trim();
-}
-
-function splitMarkdownCodeBlocks(text: string): ChatMessageBlock[] {
+function splitMarkdownCodeBlocks(text: string, parseTextMedia = true): ChatMessageBlock[] {
   if (!text) return [];
 
   const blocks: ChatMessageBlock[] = [];
@@ -7989,7 +8045,9 @@ function splitMarkdownCodeBlocks(text: string): ChatMessageBlock[] {
 
   const flushText = () => {
       const value = textLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
-      if (value) blocks.push(...splitMarkdownMediaBlocks(value));
+      if (value) {
+        blocks.push(...(parseTextMedia ? splitMarkdownMediaBlocks(value) : [{ type: "text" as const, text: value }]));
+      }
       textLines.length = 0;
     };
 
@@ -8030,129 +8088,6 @@ function splitMarkdownCodeBlocks(text: string): ChatMessageBlock[] {
   if (codeFence) flushCode();
   flushText();
   return blocks;
-}
-
-function splitMarkdownMediaBlocks(text: string): ChatMessageBlock[] {
-  const blocks: ChatMessageBlock[] = [];
-  const inlinePreviews: ChatMessageBlock[] = [];
-  const seenInlinePreviewKeys = new Set<string>();
-  const seenOutputMediaKeys = new Set<string>();
-  const mediaExtensions = "png|jpg|jpeg|gif|webp|bmp|tiff|tif|heic|heif|mp4|m4v|mov|ogv|webm";
-  const pattern = new RegExp(
-    `!\\[([^\\]\\n]*)\\]\\((<[^>\\n]+>|[^)\\n]+)\\)` +
-      `|\\[([^\\]\\n]+)\\]\\((<[^>\\n]+>|[^)\\n]+)\\)` +
-      `|\`([^\`\\n]+\\.(?:${mediaExtensions})(?:[?#][^\`\\s]*)?)\`` +
-      `|\\[([^\\]\\n]+\\.(?:${mediaExtensions})(?:[?#][^\\]\\n]*)?)\\]`,
-    "gi"
-  );
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = pattern.exec(text)) !== null) {
-    const mediaBlock = markdownMediaBlockFromMatch(text, match);
-    if (!mediaBlock) continue;
-    if (!isStandaloneMarkdownMediaMatch(text, match.index, pattern.lastIndex)) {
-      pushUniqueMediaBlock(inlinePreviews, seenInlinePreviewKeys, mediaBlock);
-      continue;
-    }
-    const before = text.slice(lastIndex, match.index).trim();
-    if (before) blocks.push({ type: "text", text: before });
-    pushUniqueMediaBlock(blocks, seenOutputMediaKeys, mediaBlock);
-    lastIndex = pattern.lastIndex;
-  }
-
-  const after = text.slice(lastIndex).trim();
-  if (after) blocks.push({ type: "text", text: after });
-  for (const preview of inlinePreviews) {
-    pushUniqueMediaBlock(blocks, seenOutputMediaKeys, preview);
-  }
-  return blocks.length > 0 ? blocks : [{ type: "text", text }];
-}
-
-function markdownMediaBlockFromMatch(text: string, match: RegExpExecArray): ChatMessageBlock | null {
-  const imageUrl = normalizeMarkdownMediaUrl(match[2] ?? "");
-  const linkUrl = normalizeMarkdownMediaUrl(match[4] ?? "");
-  const inlineMediaPath = normalizeMarkdownMediaUrl(match[5] ?? "", {
-    fallbackBareAttachment: isLikelyAttachmentFilenameContext(text, match.index)
-  });
-  const bracketMediaPath = normalizeMarkdownMediaUrl(match[6] ?? "", {
-    fallbackBareAttachment: isLikelyAttachmentFilenameContext(text, match.index)
-  });
-  if (isImageMediaPath(imageUrl)) return { type: "image", source: { type: "url", url: imageUrl } };
-  if (isImageMediaPath(linkUrl)) return { type: "image", source: { type: "url", url: linkUrl } };
-  if (isVideoMediaPath(linkUrl)) return { type: "video", source: { type: "url", url: linkUrl } };
-  if (isImageMediaPath(inlineMediaPath)) return { type: "image", source: { type: "url", url: inlineMediaPath } };
-  if (isVideoMediaPath(inlineMediaPath)) return { type: "video", source: { type: "url", url: inlineMediaPath } };
-  if (isImageMediaPath(bracketMediaPath)) return { type: "image", source: { type: "url", url: bracketMediaPath } };
-  if (isVideoMediaPath(bracketMediaPath)) return { type: "video", source: { type: "url", url: bracketMediaPath } };
-  return null;
-}
-
-function pushUniqueMediaBlock(blocks: ChatMessageBlock[], seen: Set<string>, block: ChatMessageBlock): void {
-  const key = mediaBlockDedupeKey(block);
-  if (!key) {
-    blocks.push(block);
-    return;
-  }
-  if (seen.has(key)) return;
-  seen.add(key);
-  blocks.push(block);
-}
-
-function mediaBlockDedupeKey(block: ChatMessageBlock): string {
-  if (block.type !== "image" && block.type !== "video") return "";
-  const sourceUrl = block.source?.type === "url" ? block.source.url ?? "" : "";
-  if (sourceUrl) return `${block.type}:url:${sourceUrl}`;
-  if (block.data) return `${block.type}:data:${block.mimeType ?? ""}:${block.data.length}:${block.data.slice(0, 32)}`;
-  if (block.source?.type === "base64" && block.source.data) {
-    return `${block.type}:base64:${block.source.media_type ?? ""}:${block.source.data.length}:${block.source.data.slice(0, 32)}`;
-  }
-  return "";
-}
-
-function isStandaloneMarkdownMediaMatch(text: string, start: number, end: number): boolean {
-  const line = markdownLineAt(text, start);
-  if (line.text.trim().startsWith("|")) return false;
-  return text.slice(line.start, start).trim() === "" && text.slice(end, line.end).trim() === "";
-}
-
-function isLikelyAttachmentFilenameContext(text: string, index: number): boolean {
-  const line = markdownLineAt(text, index);
-  if (!line.text.includes("|")) return false;
-  const previousText = text.slice(0, line.start).split(/\r?\n/).slice(-4).join("\n");
-  return /附件|attachment|file/i.test(`${previousText}\n${line.text}`);
-}
-
-function markdownLineAt(text: string, index: number): { start: number; end: number; text: string } {
-  const start = text.lastIndexOf("\n", Math.max(0, index - 1)) + 1;
-  const nextNewline = text.indexOf("\n", index);
-  const end = nextNewline === -1 ? text.length : nextNewline;
-  return { start, end, text: text.slice(start, end) };
-}
-
-function normalizeMarkdownMediaUrl(value: string, options: { fallbackBareAttachment?: boolean } = {}): string {
-  let normalized = value.trim();
-  if (normalized.startsWith("<") && normalized.endsWith(">")) {
-    normalized = normalized.slice(1, -1).trim();
-  }
-  const titled = /^(.*?)(?:\s+["'][^"']*["'])$/.exec(normalized);
-  if (titled?.[1]) normalized = titled[1].trim();
-  if (options.fallbackBareAttachment && isBareMediaFileName(normalized)) {
-    return `Attachments/${normalized}`;
-  }
-  return normalized;
-}
-
-function isBareMediaFileName(value: string): boolean {
-  return /^[^/\\?#]+\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|heif|mp4|m4v|mov|ogv|webm)(?:[?#].*)?$/i.test(value.trim());
-}
-
-function isVideoMediaPath(value: string): boolean {
-  return /\.(?:mp4|m4v|mov|ogv|webm)(?:[?#].*)?$/i.test(value.trim());
-}
-
-function isImageMediaPath(value: string): boolean {
-  return /\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|heif)(?:[?#].*)?$/i.test(value.trim());
 }
 
 function extractRecentMediaReferencesFromText(text: string): RecentMediaReference[] {

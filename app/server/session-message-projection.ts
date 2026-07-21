@@ -5,6 +5,7 @@ import type { JsonValue, UiMessage, UiMessagePage } from "../core/types.ts";
 export function normalizeSessionPathMessages(entries: SessionEntry[], leafId: string | null | undefined, contextMessages: unknown[]): UiMessage[] {
   const path = buildSessionPath(entries, leafId);
   if (path.length === 0) return [];
+  const mediaPathByToolCallId = collectReadMediaPaths(path);
 
   const contextByEntryId = new Map<string, unknown>();
   for (const message of contextMessages) {
@@ -20,11 +21,41 @@ export function normalizeSessionPathMessages(entries: SessionEntry[], leafId: st
       continue;
     }
     if (entry.type !== "message") continue;
-    const message = contextByEntryId.get(entry.id) ?? entry.message;
+    const message = replacePersistedImageDataWithReferences(
+      contextByEntryId.get(entry.id) ?? entry.message,
+      mediaPathByToolCallId
+    );
     const converted = normalizeContextMessage(message, entry.id);
     if (converted) normalized.push(converted);
   }
   return normalized.map((message, index) => ({ ...message, seq: index + 1 }));
+}
+
+export function replacePersistedImageDataWithReferences(
+  value: unknown,
+  mediaPathByToolCallId: ReadonlyMap<string, string> = new Map()
+): unknown {
+  if (!isRecord(value) || !Array.isArray(value.content)) return value;
+  const preferredPaths = value.role === "toolResult" && typeof value.toolCallId === "string"
+    ? [mediaPathByToolCallId.get(value.toolCallId) ?? ""]
+    : value.role === "user"
+      ? extractFileTagPaths(value.content)
+      : [];
+  let imageIndex = 0;
+  let changed = false;
+  const content = value.content.map((block) => {
+    if (!isPersistedBase64Image(block)) return block;
+    const path = preferredPaths[imageIndex] ?? "";
+    imageIndex += 1;
+    changed = true;
+    return {
+      type: "text",
+      text: path
+        ? `![图片](<${path.replace(/\\/g, "/")}>)`
+        : "[image data omitted from web message flow]"
+    };
+  });
+  return changed ? { ...value, content } : value;
 }
 
 export function createMessagePage(messages: UiMessage[], requestedCursor: string | undefined, requestedLimit: number | undefined, maxLimit: number): UiMessagePage {
@@ -80,6 +111,36 @@ function buildSessionPath(entries: SessionEntry[], leafId: string | null | undef
   }
 
   return path;
+}
+
+function collectReadMediaPaths(entries: SessionEntry[]): Map<string, string> {
+  const paths = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.type !== "message") continue;
+    const message = entry.message as unknown;
+    if (!isRecord(message) || message.role !== "assistant" || !Array.isArray(message.content)) continue;
+    for (const block of message.content) {
+      if (!isRecord(block) || block.type !== "toolCall") continue;
+      const toolName = typeof block.name === "string" ? block.name : typeof block.toolName === "string" ? block.toolName : "";
+      if (toolName !== "read") continue;
+      const id = typeof block.id === "string" ? block.id : typeof block.toolCallId === "string" ? block.toolCallId : "";
+      const input = isRecord(block.arguments) ? block.arguments : isRecord(block.input) ? block.input : undefined;
+      const path = input && typeof input.path === "string" ? input.path : "";
+      if (id && path) paths.set(id, path);
+    }
+  }
+  return paths;
+}
+
+function extractFileTagPaths(content: unknown[]): string[] {
+  const text = content.map((block) => isRecord(block) && block.type === "text" && typeof block.text === "string" ? block.text : "").join("\n");
+  return Array.from(text.matchAll(/<file\s+name="([^"]+)"/g), (match) => match[1] ?? "").filter(Boolean);
+}
+
+function isPersistedBase64Image(value: unknown): boolean {
+  if (!isRecord(value) || value.type !== "image") return false;
+  if (typeof value.data === "string") return true;
+  return isRecord(value.source) && value.source.type === "base64" && typeof value.source.data === "string";
 }
 
 function readContextMessageEntryId(value: unknown): string | undefined {

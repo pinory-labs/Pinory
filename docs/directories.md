@@ -125,7 +125,7 @@ runtime\python
 
 一句话：`.pi\npm` / `.pi\git` 是可加载资源包来源缓存，`runtime` 是运行工具。
 
-core 不根据 `runtime` 目录修改 PATH。是否使用便携 Node/Git/Python 由启动脚本或部署环境决定。
+core 会把实际存在的便携 Node/Git/Python 目录放到继承的 PATH 前面，使后端、Agent、channel 和插件子进程使用同一套运行环境；目录不存在时继续使用部署环境提供的工具。
 
 ## Git 边界
 

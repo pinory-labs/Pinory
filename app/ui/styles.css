@@ -55,6 +55,12 @@ body {
   font-size: 14px;
 }
 
+html[data-theme="dark"],
+html[data-theme="dark"] body,
+html[data-theme="dark"] #app {
+  background: #0f141d;
+}
+
 button,
 textarea {
   font: inherit;
@@ -913,6 +919,24 @@ button > svg {
 .app-shell.dark .extension-panel-host {
   background: #111827;
   border-color: #263244;
+}
+
+.app-shell.dark .extension-mcp-card {
+  background: #151f2e;
+  border-color: #263244;
+}
+
+.app-shell.dark .extension-mcp-card strong {
+  color: #f3f4f6;
+}
+
+.app-shell.dark .extension-mcp-card em,
+.app-shell.dark .extension-mcp-card small {
+  color: #9ca3af;
+}
+
+.app-shell.dark .extension-mcp-card code {
+  color: #cbd5e1;
 }
 
 .app-shell.dark .plugin-config-field input:not([type="checkbox"]),
@@ -4638,6 +4662,49 @@ textarea {
 .stop-inline-button svg {
   fill: currentColor;
   stroke: none;
+}
+
+.app-shell.dark .guide-button {
+  color: #93c5fd;
+  background: rgba(37, 99, 235, 0.18);
+  border-color: rgba(96, 165, 250, 0.42);
+}
+
+.app-shell.dark .guide-button:hover {
+  color: #dbeafe;
+  background: rgba(37, 99, 235, 0.3);
+  border-color: #60a5fa;
+}
+
+.app-shell.dark .follow-button {
+  color: #c4b5fd;
+  background: rgba(124, 58, 237, 0.18);
+  border-color: rgba(167, 139, 250, 0.42);
+}
+
+.app-shell.dark .follow-button:hover {
+  color: #ede9fe;
+  background: rgba(124, 58, 237, 0.3);
+  border-color: #a78bfa;
+}
+
+.app-shell.dark .stop-inline-button {
+  color: #fca5a5;
+  background: rgba(127, 29, 29, 0.22);
+  border-color: rgba(248, 113, 113, 0.4);
+}
+
+.app-shell.dark .stop-inline-button:hover {
+  color: #fecaca;
+  background: rgba(153, 27, 27, 0.34);
+  border-color: #f87171;
+}
+
+.app-shell.dark .guide-button:focus-visible,
+.app-shell.dark .follow-button:focus-visible,
+.app-shell.dark .stop-inline-button:focus-visible {
+  outline: 0;
+  box-shadow: 0 0 0 3px rgba(147, 197, 253, 0.24);
 }
 
 @media (max-width: 980px) {

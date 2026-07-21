@@ -1,0 +1,129 @@
+import {
+  createAssistantMessageEventStream,
+  type AssistantMessage,
+  type AssistantMessageEvent,
+  type AssistantMessageEventStream,
+  type Model,
+  type SimpleStreamOptions
+} from "@earendil-works/pi-ai";
+import type { AgentSessionLike } from "./pi-types.ts";
+
+type AgentStreamFn = AgentSessionLike["agent"]["streamFn"];
+
+export const incompleteResponsesStreamError = "Upstream Responses stream ended without response.completed";
+
+export function installResponsesStreamGuard(session: AgentSessionLike): void {
+  session.agent.streamFn = createResponsesStreamGuard(session.agent.streamFn);
+}
+
+export function createResponsesStreamGuard(streamFn: AgentStreamFn): AgentStreamFn {
+  return async (model, context, options) => {
+    const upstream = await streamFn(model, context, options);
+    if (!isResponsesApi(model.api)) return upstream;
+
+    const guarded = createAssistantMessageEventStream();
+    void forwardResponsesEvents(upstream, guarded, model, options);
+    return guarded;
+  };
+}
+
+async function forwardResponsesEvents(
+  upstream: AsyncIterable<AssistantMessageEvent>,
+  guarded: AssistantMessageEventStream,
+  model: Model<string>,
+  options?: SimpleStreamOptions
+): Promise<void> {
+  let lastMessage: AssistantMessage | undefined;
+
+  try {
+    for await (const event of upstream) {
+      lastMessage = messageFromEvent(event) ?? lastMessage;
+
+      if (event.type === "done") {
+        if (isUnconfirmedCompletion(event)) {
+          guarded.push(createTerminalError(event.message, options?.signal));
+        } else {
+          guarded.push(event);
+        }
+        return;
+      }
+
+      if (event.type === "error") {
+        guarded.push(event);
+        return;
+      }
+
+      guarded.push(event);
+    }
+
+    guarded.push(createTerminalError(lastMessage ?? createEmptyMessage(model), options?.signal));
+  } catch (error) {
+    guarded.push(createTerminalError(
+      lastMessage ?? createEmptyMessage(model),
+      options?.signal,
+      error instanceof Error ? error.message : String(error)
+    ));
+  }
+}
+
+function isResponsesApi(api: string): boolean {
+  return api === "openai-responses"
+    || api === "azure-openai-responses"
+    || api === "openai-codex-responses";
+}
+
+function isUnconfirmedCompletion(event: Extract<AssistantMessageEvent, { type: "done" }>): boolean {
+  return event.reason === "stop"
+    && event.message.stopReason === "stop"
+    && event.message.usage.totalTokens === 0;
+}
+
+function messageFromEvent(event: AssistantMessageEvent): AssistantMessage | undefined {
+  if (event.type === "done") return event.message;
+  if (event.type === "error") return event.error;
+  return event.partial;
+}
+
+function createTerminalError(
+  message: AssistantMessage,
+  signal?: AbortSignal,
+  upstreamError?: string
+): Extract<AssistantMessageEvent, { type: "error" }> {
+  const aborted = signal?.aborted === true;
+  const detail = upstreamError?.trim();
+  const errorMessage = aborted
+    ? (detail || "Request was aborted")
+    : detail
+      ? `${incompleteResponsesStreamError}: ${detail}`
+      : incompleteResponsesStreamError;
+
+  return {
+    type: "error",
+    reason: aborted ? "aborted" : "error",
+    error: {
+      ...message,
+      stopReason: aborted ? "aborted" : "error",
+      errorMessage
+    }
+  };
+}
+
+function createEmptyMessage(model: Model<string>): AssistantMessage {
+  return {
+    role: "assistant",
+    content: [],
+    api: model.api,
+    provider: model.provider,
+    model: model.id,
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+    },
+    stopReason: "error",
+    timestamp: Date.now()
+  };
+}

@@ -7,6 +7,8 @@ export type ClientTurnIds = {
 
 export type MessagePageMode = "replace" | "prepend";
 
+const markdownMediaToolNames = new Set(["image_generate", "video_generate"]);
+
 export function createClientTurnIds(createId: () => string): ClientTurnIds {
   return {
     clientTurnId: createId(),
@@ -40,6 +42,33 @@ export function appendRuntimeMessageToList(messages: ChatMessage[], message: Cha
 
 export function messageKey(message: ChatMessage): string {
   return message.entryId || message.id;
+}
+
+export function mergeToolResultMediaBlocks(
+  assistantBlocks: ChatMessageBlock[],
+  toolResultBlocks: (toolCallId: string) => ChatMessageBlock[] | undefined
+): ChatMessageBlock[] {
+  const merged: ChatMessageBlock[] = [];
+  const seenMedia = new Set<string>();
+  const push = (block: ChatMessageBlock) => {
+    const key = mediaBlockKey(block);
+    if (key && seenMedia.has(key)) return;
+    if (key) seenMedia.add(key);
+    merged.push(block);
+  };
+
+  for (const block of assistantBlocks) {
+    push(block);
+    if (block.type !== "toolCall" || !block.toolCallId) continue;
+    for (const resultBlock of toolResultBlocks(block.toolCallId) ?? []) {
+      if (resultBlock.type === "image" || resultBlock.type === "video") push(resultBlock);
+    }
+  }
+  return merged;
+}
+
+export function shouldParseMessageTextMedia(message: Pick<ChatMessage, "role" | "toolName">): boolean {
+  return message.role !== "tool" || markdownMediaToolNames.has(message.toolName ?? "");
 }
 
 export function messageIdentityMatches(left: ChatMessage, right: ChatMessage): boolean {
@@ -117,6 +146,14 @@ function preservedLocalMediaBlocks(existing?: ChatMessageBlock[], incoming?: Cha
 
 function messageBlocksHaveMedia(blocks?: ChatMessageBlock[]): boolean {
   return Boolean(blocks?.some((block) => block.type === "image" || block.type === "video"));
+}
+
+function mediaBlockKey(block: ChatMessageBlock): string {
+  if (block.type !== "image" && block.type !== "video") return "";
+  if (block.source?.type === "url" && block.source.url) return `${block.type}:url:${block.source.url}`;
+  const data = block.source?.type === "base64" ? block.source.data : block.data;
+  const mimeType = block.source?.type === "base64" ? block.source.media_type : block.mimeType;
+  return data ? `${block.type}:data:${mimeType ?? ""}:${data.length}:${data.slice(0, 32)}` : "";
 }
 
 function messagesMatchByClientId(left: ChatMessage, right: ChatMessage): boolean {

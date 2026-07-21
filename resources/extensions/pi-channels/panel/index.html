@@ -3,6 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script>
+    (() => {
+      const theme = new URLSearchParams(location.search).get("theme");
+      document.documentElement.dataset.theme = theme === "dark" ? "dark" : "light";
+    })();
+  </script>
   <style>
     :root {
       color-scheme: light;
@@ -165,6 +171,69 @@
 
     .error {
       color: #b42318;
+    }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      color: #d1d5db;
+    }
+
+    :root[data-theme="dark"] .tab.active {
+      color: #bfdbfe;
+      background: #172554;
+      border-color: #1d4ed8;
+    }
+
+    :root[data-theme="dark"] strong {
+      color: #f3f4f6;
+    }
+
+    :root[data-theme="dark"] em,
+    :root[data-theme="dark"] .muted {
+      color: #9ca3af;
+    }
+
+    :root[data-theme="dark"] code {
+      color: #cbd5e1;
+      background: #111827;
+      border-color: #334155;
+    }
+
+    :root[data-theme="dark"] .badge {
+      color: #cbd5e1;
+      background: #202b3a;
+    }
+
+    :root[data-theme="dark"] .badge.bound {
+      color: #86efac;
+      background: rgba(22, 101, 52, 0.35);
+    }
+
+    :root[data-theme="dark"] button {
+      color: #d1d5db;
+      background: #151f2e;
+      border-color: #334155;
+    }
+
+    :root[data-theme="dark"] button.primary {
+      color: #ffffff;
+      background: #2563eb;
+      border-color: #2563eb;
+    }
+
+    :root[data-theme="dark"] button.danger {
+      color: #fca5a5;
+      background: rgba(127, 29, 29, 0.22);
+      border-color: rgba(248, 113, 113, 0.4);
+    }
+
+    :root[data-theme="dark"] .result {
+      background: #151f2e;
+      border-color: #263244;
+    }
+
+    :root[data-theme="dark"] .error {
+      color: #fca5a5;
     }
 
   </style>

@@ -624,4 +624,5 @@ export type SessionTreeNode = {
   entry: SessionTreeEntry;
   children: SessionTreeNode[];
   label?: string;
+  skipped?: number;
 };

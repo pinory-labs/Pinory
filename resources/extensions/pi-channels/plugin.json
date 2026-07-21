@@ -62,7 +62,7 @@
     "wechat.model.fallbacks": {
       "label": "微信备用模型",
       "help": "一行或顿号分隔；主力模型失败后按顺序重试。",
-      "placeholder": "sub2api/gpt-5.5、sub2api/gpt-5.4-mini"
+      "placeholder": "newapi/gpt-5.5、newapi/gpt-5.4-mini"
     },
     "feishu.autoStart": {
       "label": "飞书自动监听",
@@ -132,7 +132,7 @@
     "feishu.model.fallbacks": {
       "label": "飞书备用模型",
       "help": "一行或顿号分隔；主力模型失败后按顺序重试。",
-      "placeholder": "sub2api/gpt-5.5、sub2api/gpt-5.4-mini"
+      "placeholder": "newapi/gpt-5.5、newapi/gpt-5.4-mini"
     },
     "wechat.groupPolicy": {
       "label": "微信群聊策略",

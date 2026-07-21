@@ -313,7 +313,7 @@
                       <path d="M14 11v6"></path>
                     </svg>
                   </button>
-                  <button class="explorer-icon-button" type="button" title="引用" aria-label="引用" @click.stop="referenceProjectFile(file)">
+                  <button class="explorer-icon-button" type="button" title="引用" aria-label="引用" @click.stop="referenceProjectEntry(file)">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M10 13a5 5 0 0 0 7.1 0l2.1-2.1a5 5 0 0 0-7.1-7.1L11 4.9"></path>
                       <path d="M14 11a5 5 0 0 0-7.1 0l-2.1 2.1a5 5 0 0 0 7.1 7.1L13 19.1"></path>
@@ -1370,11 +1370,11 @@
                       <div class="provider-grid">
                         <label class="field-line">
                           Provider ID
-                          <input v-model="providerNameDraft" type="text" placeholder="sub2api" />
+                          <input v-model="providerNameDraft" type="text" placeholder="newapi" />
                         </label>
                         <label class="field-line">
                           显示名称
-                          <input v-model="providerDisplayNameDraft" type="text" placeholder="sub2api" />
+                          <input v-model="providerDisplayNameDraft" type="text" placeholder="New API" />
                         </label>
                         <label class="field-line wide-field">
                           默认 API 地址
@@ -1389,7 +1389,7 @@
                         <label class="field-line secret-field">
                           API Key
                           <span class="secret-input">
-                            <input ref="apiKeyInput" v-model="providerApiKey" :type="showApiKey ? 'text' : 'password'" placeholder="sk-... 或 $SUB2API_API_KEY" />
+                            <input ref="apiKeyInput" v-model="providerApiKey" :type="showApiKey ? 'text' : 'password'" placeholder="sk-... 或 $NEWAPI_API_KEY" />
                             <button type="button" :title="showApiKey ? '隐藏 API Key' : '显示 API Key'" @click="showApiKey = !showApiKey">
                               <svg v-if="showApiKey" viewBox="0 0 24 24" aria-hidden="true">
                                 <path d="M3 3l18 18"></path>

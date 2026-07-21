@@ -92,6 +92,8 @@ Server API：plugin.json serverApis
 
 `plugin.json` 是 PiAgentUI 主格式；没有时可以读取 `openclaw.plugin.json` 并在导入时迁移成 `plugin.json`。运行时不保留两套 manifest 规则。
 
+`configPanel` iframe 的 URL 固定带 `theme=light|dark`。配置面板应在首屏读取该参数并设置自己的 `color-scheme` 和配色；用户切换主题时 iframe 会按新参数重新加载，主 UI 不为具体插件维护主题特例。
+
 插件如果需要给 Web、Agent 或配置面板提供管理接口，必须在 `serverApis` 声明：
 
 ```json

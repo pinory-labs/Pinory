@@ -27,7 +27,105 @@ export type HistoryImagePruneResult = {
   prunedTextReferences: number;
 };
 
-export function pruneHistoryImageBlocks(messages: unknown): HistoryImagePruneResult {
+export function stripImageDataForTransport(value: unknown): unknown {
+  if (isImageBlock(value) && hasEmbeddedImageData(value)) {
+    return { type: "text", text: "[image available through its media reference]" };
+  }
+  if (!isTransportContainer(value)) return value;
+
+  const root: unknown[] | Record<string, unknown> = Array.isArray(value) ? [] : {};
+  const seen = new WeakSet<object>([value]);
+  const pending: Array<{
+    source: unknown[] | Record<string, unknown>;
+    target: unknown[] | Record<string, unknown>;
+  }> = [{ source: value, target: root }];
+
+  while (pending.length > 0) {
+    const frame = pending.pop();
+    if (!frame) break;
+    for (const [key, item] of Object.entries(frame.source)) {
+      let next: unknown = item;
+      if (isImageBlock(item) && hasEmbeddedImageData(item)) {
+        next = { type: "text", text: "[image available through its media reference]" };
+      } else if (isTransportContainer(item)) {
+        if (seen.has(item)) {
+          next = "[repeated object omitted from transport]";
+        } else {
+          seen.add(item);
+          const nextContainer: unknown[] | Record<string, unknown> = Array.isArray(item) ? [] : {};
+          next = nextContainer;
+          pending.push({ source: item, target: nextContainer });
+        }
+      }
+      if (Array.isArray(frame.target)) {
+        frame.target[Number(key)] = next;
+      } else {
+        frame.target[key] = next;
+      }
+    }
+  }
+
+  return root;
+}
+
+type SessionTreeLike = {
+  entry: unknown;
+  children: SessionTreeLike[];
+};
+
+type TransportSessionTreeNode = {
+  entry: unknown;
+  children: TransportSessionTreeNode[];
+  skipped?: number;
+};
+
+export function projectSessionTreeForTransport(value: unknown): unknown {
+  if (!Array.isArray(value) || !value.every(isSessionTreeLike)) {
+    return stripImageDataForTransport(value);
+  }
+
+  const roots: TransportSessionTreeNode[] = [];
+  const pending: Array<{ source: SessionTreeLike; target: TransportSessionTreeNode }> = [];
+  for (const root of value) {
+    const projected = projectLinearSessionTreeNode(root);
+    roots.push(projected.target);
+    pending.push(projected);
+  }
+
+  while (pending.length > 0) {
+    const frame = pending.pop();
+    if (!frame) break;
+    for (const child of frame.source.children) {
+      const projected = projectLinearSessionTreeNode(child);
+      frame.target.children.push(projected.target);
+      pending.push(projected);
+    }
+  }
+
+  return roots;
+}
+
+function projectLinearSessionTreeNode(node: SessionTreeLike): {
+  source: SessionTreeLike;
+  target: TransportSessionTreeNode;
+} {
+  let source = node;
+  let skipped = 0;
+  while (source.children.length === 1) {
+    source = source.children[0];
+    skipped += 1;
+  }
+  return {
+    source,
+    target: {
+      entry: stripImageDataForTransport(source.entry),
+      children: [],
+      ...(skipped > 0 ? { skipped } : {})
+    }
+  };
+}
+
+export function pruneHistoryImageBlocks(messages: unknown, options: { pruneAllImages?: boolean } = {}): HistoryImagePruneResult {
   const result: HistoryImagePruneResult = {
     changed: false,
     prunedBlocks: 0,
@@ -37,14 +135,17 @@ export function pruneHistoryImageBlocks(messages: unknown): HistoryImagePruneRes
   if (!Array.isArray(messages)) return result;
 
   const pruneBeforeIndex = resolvePruneBeforeIndex(messages);
-  if (pruneBeforeIndex < 0) return result;
+  if (pruneBeforeIndex < 0 && !options.pruneAllImages) return result;
 
-  for (let messageIndex = 0; messageIndex < pruneBeforeIndex; messageIndex += 1) {
+  for (let messageIndex = 0; messageIndex < messages.length; messageIndex += 1) {
     const message = messages[messageIndex];
     if (!isMutableMessage(message)) continue;
-    if (message.role !== "user" && message.role !== "toolResult") continue;
+    const canPruneText = messageIndex < pruneBeforeIndex && (message.role === "user" || message.role === "toolResult");
+    const canPruneImages = options.pruneAllImages || canPruneText;
+    if (!canPruneText && !canPruneImages) continue;
 
     if (typeof message.content === "string") {
+      if (!canPruneText) continue;
       const pruned = pruneHistoryMediaReferenceText(message.content, result);
       if (pruned !== message.content) {
         message.content = pruned;
@@ -59,6 +160,7 @@ export function pruneHistoryImageBlocks(messages: unknown): HistoryImagePruneRes
     for (let blockIndex = 0; blockIndex < message.content.length; blockIndex += 1) {
       const block = message.content[blockIndex];
       if (isTextBlock(block)) {
+        if (!canPruneText) continue;
         const pruned = pruneHistoryMediaReferenceText(block.text, result);
         if (pruned !== block.text) {
           nextContent ??= message.content.slice();
@@ -67,7 +169,7 @@ export function pruneHistoryImageBlocks(messages: unknown): HistoryImagePruneRes
         }
         continue;
       }
-      if (!isImageBlock(block)) continue;
+      if (!canPruneImages || !isImageBlock(block) || !hasEmbeddedImageData(block)) continue;
       nextContent ??= message.content.slice();
       result.changed = true;
       result.prunedBlocks += 1;
@@ -148,6 +250,19 @@ function estimateImageBase64Bytes(block: ImageLikeBlock): number {
   return value.startsWith("data:") ? estimateDataUrlDecodedBytes(value) : estimateBase64DecodedBytes(value);
 }
 
+function hasEmbeddedImageData(block: ImageLikeBlock): boolean {
+  if (typeof block.data === "string" && block.data.length > 0) return true;
+  return isRecord(block.source) && block.source.type === "base64" && typeof block.source.data === "string" && block.source.data.length > 0;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object");
+}
+
+function isTransportContainer(value: unknown): value is unknown[] | Record<string, unknown> {
+  return Array.isArray(value) || isRecord(value);
+}
+
+function isSessionTreeLike(value: unknown): value is SessionTreeLike {
+  return isRecord(value) && "entry" in value && Array.isArray(value.children);
 }
