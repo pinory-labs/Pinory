@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
@@ -8,6 +8,8 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { appHomeDir } from "./paths.ts";
+import { registerMcpRuntime, waitForMcpProcessExit } from "./mcp-runtime-registry.ts";
+import { collectSensitiveValues } from "./mcp-security.ts";
 import type { McpServerPlan } from "./mcp-plan.ts";
 import { pathKey } from "./path-utils.ts";
 import type { JsonValue, UiMcpServerConfig, UiMcpToolConfig } from "./types.ts";
@@ -16,9 +18,16 @@ type JsonObject = Record<string, unknown>;
 
 type CachedMcpTools = {
   generatedAt: string;
+  status: "fresh";
+  projectPath: string;
   pluginId: string;
   pluginName: string;
+  pluginPath: string;
+  pluginVersion?: string;
+  manifestFingerprint: string;
   serverName: string;
+  configFingerprint: string;
+  schemaHash: string;
   tools: UiMcpToolConfig[];
 };
 
@@ -27,6 +36,7 @@ export type McpToolCacheRefreshResult = {
   serverName: string;
   success: boolean;
   skipped?: boolean;
+  stale?: boolean;
   toolCount: number;
   cacheFile: string;
   error?: string;
@@ -40,9 +50,12 @@ export function readCachedMcpTools(plan: McpServerPlan): UiMcpToolConfig[] | und
   if (!existsSync(cacheFile)) return undefined;
   try {
     const parsed = JSON.parse(readFileSync(cacheFile, "utf8")) as unknown;
-    if (!isObject(parsed) || !Array.isArray(parsed.tools)) return undefined;
+    if (!isObject(parsed) || parsed.status !== "fresh" || !Array.isArray(parsed.tools)) return undefined;
+    if (parsed.configFingerprint !== mcpServerPlanFingerprint(plan)) return undefined;
+    if (parsed.schemaHash !== hashJson(parsed.tools)) return undefined;
     const tools = parsed.tools.filter(isMcpToolConfig);
-    return tools.length > 0 ? tools : undefined;
+    if (tools.length !== parsed.tools.length) return undefined;
+    return tools;
   } catch {
     return undefined;
   }
@@ -68,13 +81,41 @@ export async function refreshMcpToolCaches(plans: McpServerPlan[], options?: { f
 }
 
 function shouldSkipMcpToolRefresh(plan: McpServerPlan): boolean {
-  return (plan.config.tools?.length ?? 0) > 0 || readCachedMcpTools(plan) !== undefined;
+  return plan.config.tools !== undefined || readCachedMcpTools(plan) !== undefined;
 }
 
 async function refreshMcpToolCache(plan: McpServerPlan): Promise<McpToolCacheRefreshResult> {
   const cacheFile = mcpToolCacheFileForPlan(plan);
   let client: Client | undefined;
   let transport: Transport | undefined;
+  let runtime: ReturnType<typeof registerMcpRuntime> | undefined;
+  let closePromise: Promise<void> | undefined;
+  const close = () => {
+    closePromise ??= (async () => {
+      const pid = transport instanceof StdioClientTransport ? transport.pid ?? undefined : undefined;
+      if (client) {
+        try {
+          await client.close();
+        } catch (clientError) {
+          if (transport) {
+            try {
+              await transport.close();
+            } catch (transportError) {
+              throw new AggregateError([clientError, transportError], "Failed to close MCP cache refresh client and transport");
+            }
+          }
+          throw clientError;
+        }
+      } else if (transport) {
+        await transport.close();
+      }
+      if (pid && !(await waitForMcpProcessExit(pid))) {
+        throw new Error(`MCP worker did not exit after shutdown: PID ${pid}`);
+      }
+    })();
+    return closePromise;
+  };
+  let result: McpToolCacheRefreshResult;
   try {
     transport = createTransport(plan.config);
     client = new Client(
@@ -86,12 +127,31 @@ async function refreshMcpToolCache(plan: McpServerPlan): Promise<McpToolCacheRef
         capabilities: {}
       }
     );
+    const configSensitiveValues = [
+      ...collectSensitiveValues(plan.config.env, undefined),
+      ...collectSensitiveValues(plan.config.headers, undefined)
+    ];
+    runtime = registerMcpRuntime({
+      id: `mcp-cache-refresh:${randomUUID()}`,
+      ownerId: `mcp-cache-refresh:${pathKey(plan.projectPath)}`,
+      cwd: plan.projectPath,
+      pluginId: plan.pluginId,
+      pluginPath: plan.pluginPath,
+      serverName: plan.serverName,
+      transport: plan.config.transport,
+      executable: plan.config.transport === "stdio" ? plan.config.command : undefined,
+      sensitiveValues: configSensitiveValues,
+      stop: close
+    });
+    const stdio = transport instanceof StdioClientTransport ? transport : undefined;
+    stdio?.stderr?.on("data", (chunk: Buffer | string) => runtime?.appendStderr(String(chunk)));
     const timeout = plan.config.connectionTimeoutMs ?? defaultConnectionTimeoutMs;
     await withTimeout(client.connect(transport), timeout, `MCP server connection timed out: ${plan.serverName}`);
+    runtime.update({ status: "running", pid: stdio?.pid ?? undefined });
     const listed = await client.listTools({}, { timeout });
     const tools = listed.tools.map(toUiMcpToolConfig);
     writeMcpToolCache(plan, tools);
-    return {
+    result = {
       pluginId: plan.pluginId,
       serverName: plan.serverName,
       success: true,
@@ -99,33 +159,60 @@ async function refreshMcpToolCache(plan: McpServerPlan): Promise<McpToolCacheRef
       cacheFile
     };
   } catch (error) {
-    return {
-      pluginId: plan.pluginId,
-      serverName: plan.serverName,
-      success: false,
-      toolCount: 0,
-      cacheFile,
-      error: formatError(error)
-    };
-  } finally {
-    await Promise.allSettled([
-      client ? client.close() : Promise.resolve(),
-      transport ? transport.close() : Promise.resolve()
-    ]);
+    runtime?.unregister("crashed", formatError(error));
+    const staleTools = readCachedMcpTools(plan) ?? readLatestStaleMcpTools(plan);
+    result = mcpRefreshFailure(plan, cacheFile, error, staleTools);
   }
+  try {
+    await close();
+    runtime?.unregister("stopped");
+  } catch (closeError) {
+    runtime?.unregister("crashed", formatError(closeError));
+    const staleTools = readCachedMcpTools(plan) ?? readLatestStaleMcpTools(plan);
+    const detail = result.success
+      ? formatError(closeError)
+      : `${result.error ?? "MCP refresh failed"}; shutdown failed: ${formatError(closeError)}`;
+    result = mcpRefreshFailure(plan, cacheFile, detail, staleTools);
+  }
+  return result;
+}
+
+function mcpRefreshFailure(
+  plan: McpServerPlan,
+  cacheFile: string,
+  error: unknown,
+  staleTools: UiMcpToolConfig[] | undefined
+): McpToolCacheRefreshResult {
+  return {
+    pluginId: plan.pluginId,
+    serverName: plan.serverName,
+    success: false,
+    stale: staleTools !== undefined,
+    toolCount: staleTools?.length ?? 0,
+    cacheFile,
+    error: formatError(error)
+  };
 }
 
 function writeMcpToolCache(plan: McpServerPlan, tools: UiMcpToolConfig[]): void {
   const cache: CachedMcpTools = {
     generatedAt: new Date().toISOString(),
+    status: "fresh",
+    projectPath: plan.projectPath,
     pluginId: plan.pluginId,
     pluginName: plan.pluginName,
+    pluginPath: plan.pluginPath,
+    pluginVersion: plan.pluginVersion,
+    manifestFingerprint: plan.manifestFingerprint,
     serverName: plan.serverName,
+    configFingerprint: mcpServerPlanFingerprint(plan),
+    schemaHash: hashJson(tools),
     tools
   };
   const cacheFile = mcpToolCacheFileForPlan(plan);
   mkdirSync(dirname(cacheFile), { recursive: true });
   writeFileSync(cacheFile, `${JSON.stringify(cache, null, 2)}\n`, "utf8");
+  removeSupersededMcpToolCaches(plan, cacheFile);
 }
 
 function createTransport(config: UiMcpServerConfig): Transport {
@@ -161,13 +248,16 @@ function toUiMcpToolConfig(tool: Tool): UiMcpToolConfig {
 }
 
 function mcpToolCacheFileForPlan(plan: McpServerPlan): string {
-  return join(mcpToolCacheDir, `${mcpServerPlanHash(plan)}.json`);
+  return join(mcpToolCacheDir, `${mcpServerPlanFingerprint(plan).slice(0, 16)}.json`);
 }
 
-function mcpServerPlanHash(plan: McpServerPlan): string {
+export function mcpServerPlanFingerprint(plan: McpServerPlan): string {
   const hashInput = JSON.stringify({
+    projectPath: pathKey(plan.projectPath),
     pluginId: plan.pluginId,
     pluginPath: pathKey(plan.pluginPath),
+    pluginVersion: plan.pluginVersion,
+    manifestFingerprint: plan.manifestFingerprint,
     serverName: plan.serverName,
     transport: plan.config.transport,
     command: plan.config.command,
@@ -175,9 +265,81 @@ function mcpServerPlanHash(plan: McpServerPlan): string {
     cwd: plan.config.cwd ? pathKey(plan.config.cwd) : undefined,
     url: plan.config.url,
     headers: plan.config.headers,
-    env: plan.config.env
+    env: plan.config.env,
+    connectionTimeoutMs: plan.config.connectionTimeoutMs,
+    requestTimeoutMs: plan.config.requestTimeoutMs,
+    toolTimeouts: plan.config.toolTimeouts,
+    idleTimeoutMs: plan.config.idleTimeoutMs,
+    restartMaxAttempts: plan.config.restartMaxAttempts,
+    restartBackoffMs: plan.config.restartBackoffMs,
+    tools: plan.config.tools
   });
-  return createHash("sha1").update(hashInput).digest("hex").slice(0, 16);
+  return createHash("sha256").update(hashInput).digest("hex");
+}
+
+export function invalidateMcpToolCaches(filter: { projectPath?: string; pluginId?: string; pluginPath?: string }): string[] {
+  if (!existsSync(mcpToolCacheDir)) return [];
+  const removed: string[] = [];
+  for (const name of readdirSync(mcpToolCacheDir)) {
+    if (!name.endsWith(".json")) continue;
+    const filePath = join(mcpToolCacheDir, name);
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
+      if (!isObject(parsed)) continue;
+      if (filter.projectPath && (typeof parsed.projectPath !== "string" || pathKey(parsed.projectPath) !== pathKey(filter.projectPath))) continue;
+      if (filter.pluginId && parsed.pluginId !== filter.pluginId) continue;
+      if (filter.pluginPath && (typeof parsed.pluginPath !== "string" || pathKey(parsed.pluginPath) !== pathKey(filter.pluginPath))) continue;
+      rmSync(filePath, { force: true });
+      removed.push(filePath);
+    } catch {
+      continue;
+    }
+  }
+  return removed;
+}
+
+function readLatestStaleMcpTools(plan: McpServerPlan): UiMcpToolConfig[] | undefined {
+  if (!existsSync(mcpToolCacheDir)) return undefined;
+  let latest: { generatedAt: string; tools: UiMcpToolConfig[] } | undefined;
+  for (const name of readdirSync(mcpToolCacheDir)) {
+    if (!name.endsWith(".json")) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(join(mcpToolCacheDir, name), "utf8")) as unknown;
+      if (!isObject(parsed) || parsed.status !== "fresh" || !Array.isArray(parsed.tools)) continue;
+      if (typeof parsed.projectPath !== "string" || pathKey(parsed.projectPath) !== pathKey(plan.projectPath)) continue;
+      if (parsed.pluginId !== plan.pluginId || parsed.serverName !== plan.serverName) continue;
+      if (typeof parsed.pluginPath !== "string" || pathKey(parsed.pluginPath) !== pathKey(plan.pluginPath)) continue;
+      if (parsed.schemaHash !== hashJson(parsed.tools)) continue;
+      const tools = parsed.tools.filter(isMcpToolConfig);
+      if (tools.length !== parsed.tools.length) continue;
+      const generatedAt = typeof parsed.generatedAt === "string" ? parsed.generatedAt : "";
+      if (!latest || generatedAt > latest.generatedAt) latest = { generatedAt, tools };
+    } catch {
+      continue;
+    }
+  }
+  return latest?.tools;
+}
+
+function removeSupersededMcpToolCaches(plan: McpServerPlan, currentFile: string): void {
+  if (!existsSync(mcpToolCacheDir)) return;
+  for (const name of readdirSync(mcpToolCacheDir)) {
+    const filePath = join(mcpToolCacheDir, name);
+    if (!name.endsWith(".json") || filePath === currentFile) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
+      if (!isObject(parsed) || parsed.pluginId !== plan.pluginId || parsed.serverName !== plan.serverName) continue;
+      if (typeof parsed.projectPath !== "string" || pathKey(parsed.projectPath) !== pathKey(plan.projectPath)) continue;
+      if (typeof parsed.pluginPath !== "string" || pathKey(parsed.pluginPath) !== pathKey(plan.pluginPath)) continue;
+      rmSync(filePath, { force: true });
+    } catch {
+      continue;
+    }
+  }
+}
+
+function hashJson(value: unknown): string {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
 function createRequestInit(headers: Record<string, string> | undefined): RequestInit | undefined {

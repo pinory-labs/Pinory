@@ -24,6 +24,11 @@ export type ResourceImportPreview = {
   skills: string[];
 };
 
+export type ResourceImportApplyResult = {
+  preview: ResourceImportPreview;
+  transaction: import("./plugin-transaction.ts").PluginTransactionResult;
+};
+
 type ResourceImportOptions = {
   kind: ResourceImportKind;
   scope: ResourceImportScope;
@@ -33,6 +38,9 @@ type ResourceImportOptions = {
 
 type ResourceImportApplyOptions = ResourceImportOptions & {
   overwrite: boolean;
+  stopResources?: (preview: ResourceImportPreview) => void | Promise<void>;
+  refresh?: (preview: ResourceImportPreview) => void | Promise<void>;
+  restoreAfterRollback?: (preview: ResourceImportPreview) => void | Promise<void>;
 };
 
 type ManifestInfo = {
@@ -62,32 +70,39 @@ export function previewResourceImport(options: ResourceImportOptions): ResourceI
     : previewSkillImport(sourcePath, sourceStat.isDirectory(), options.scope, targetRoot);
 }
 
-export function applyResourceImport(options: ResourceImportApplyOptions): ResourceImportPreview {
+export async function applyResourceImport(options: ResourceImportApplyOptions): Promise<ResourceImportApplyResult> {
   const preview = previewResourceImport(options);
   if (preview.exists && !options.overwrite) {
     throw new Error("目标已存在，确认覆盖后再导入");
   }
 
-  const targetParent = dirname(preview.targetPath);
-  mkdirSync(targetParent, { recursive: true });
-  if (preview.exists) {
-    rmSync(preview.targetPath, { recursive: true, force: true });
-  }
-
-  const sourceRoot = importSourceRoot(preview);
-  if (preview.sourceType === "file" && preview.kind === "plugin") {
-    cpSync(preview.sourcePath, preview.targetPath, { force: true });
-  } else {
-    cpSync(sourceRoot, preview.targetPath, { recursive: true, force: true });
-  }
-
-  if (preview.kind === "plugin" && preview.manifestFormat === "openclaw") {
-    writeMigratedPluginManifest(preview.targetPath, preview.sourcePath);
-  }
+  const { replacePathTransaction } = await import("./plugin-transaction.ts");
+  const transaction = await replacePathTransaction({
+    targetPath: preview.targetPath,
+    overwrite: options.overwrite,
+    stage(stagePath) {
+      const sourceRoot = importSourceRoot(preview);
+      if (preview.sourceType === "file" && preview.kind === "plugin") {
+        cpSync(preview.sourcePath, stagePath, { force: true });
+      } else {
+        cpSync(sourceRoot, stagePath, { recursive: true, force: true });
+      }
+      if (preview.kind === "plugin" && preview.manifestFormat === "openclaw") {
+        writeMigratedPluginManifest(stagePath, preview.sourcePath);
+      }
+    },
+    validate(stagePath) {
+      if (preview.kind === "plugin" && preview.sourceType === "directory") readPluginManifestInfo(stagePath);
+      if (preview.kind === "skill" && !existsSync(join(stagePath, "SKILL.md"))) throw new Error("Staged Skill is missing SKILL.md");
+    },
+    stopResources: options.stopResources ? () => options.stopResources?.(preview) : undefined,
+    refresh: options.refresh ? () => options.refresh?.(preview) : undefined,
+    restoreAfterRollback: options.restoreAfterRollback ? () => options.restoreAfterRollback?.(preview) : undefined
+  });
 
   return {
-    ...preview,
-    exists: true
+    preview: { ...preview, exists: true },
+    transaction
   };
 }
 

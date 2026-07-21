@@ -1,4 +1,4 @@
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const currentFile = fileURLToPath(import.meta.url);
@@ -6,6 +6,7 @@ const currentFile = fileURLToPath(import.meta.url);
 export const projectRoot = resolve(dirname(currentFile), "../..");
 export const appDir = join(projectRoot, "app");
 export const buildDir = join(projectRoot, "build");
+const runningCompiledServer = !relative(buildDir, currentFile).startsWith("..") && relative(buildDir, currentFile) !== currentFile;
 export const docsDir = join(projectRoot, "docs");
 export const docsReadmeFile = join(docsDir, "README.md");
 export const resourcesDir = join(projectRoot, "resources");
@@ -32,3 +33,9 @@ export const runtimeGitDir = join(projectRoot, "runtime", "git");
 export const nodeExe = join(runtimeNodeDir, "node.exe");
 export const piPackageDir = join(projectRoot, "node_modules", "@earendil-works", "pi-coding-agent");
 export const piCli = join(piPackageDir, "dist", "cli.js");
+
+export function internalPiExtensionPath(name: string): string {
+  const compiledPath = join(buildDir, "pi-extensions", name, "index.js");
+  if (runningCompiledServer) return compiledPath;
+  return join(appDir, "core", "pi-extensions", name);
+}

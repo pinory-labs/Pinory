@@ -249,6 +249,33 @@ action: openclaw-store-search | openclaw-store-inspect | openclaw-store-install
 
 商店源、搜索、安装前检查和安全扫描见 `plugin-stores.md`。现有 `/api/skills/search` 和 `/api/skills/install` 属于 piagent Skill 安装线，不归 OpenClaw 商店安装器接管。
 
+### 事务安装和覆盖
+
+本地导入与 OpenClaw 商店共用同一个受限 Host API 和事务替换器。插件代码不能直接删除目标插件目录，也不能 import `app/core` 实现。每个目标路径的操作在进程内串行执行，流程固定为：
+
+```text
+preflight
+stage（目标同盘的临时路径）
+validate manifest / SKILL.md
+stop_resources（定向停止 MCP worker、项目服务和会话资源）
+backup（rename 旧版本）
+activate（rename staged payload）
+refresh（恢复启用状态、强制 tools/list、重建服务）
+cleanup
+```
+
+`refresh` 失败时删除未激活完整的新版本并把 backup rename 回原路径，然后重新注册旧版本资源。回滚本身失败时保留 backup，不删除最后一份完整旧版本。API 返回 `transaction.phases`，界面或 Agent 可以准确显示失败阶段。
+
+`cleanup` 只发生在新版本已经激活且资源刷新成功之后。如果删除旧 backup 失败，事务保留当前已验证的新版本，并在 `transaction.phases` 中返回 `cleanup: failed`；不能为了清理失败再删除已经工作的版本，也不能用可能已被部分删除的 backup 覆盖它。
+
+覆盖、配置变更和停用前，只停止 PiAgentUI 注册表中与目标 plugin ID/path 对应的 MCP transport，以及监督器跟踪的项目服务。stdio transport 先正常关闭并等待 SDK 的有限退出流程，必要时只终止它自己持有的 PID，并再次有限等待确认该 PID 已退出；不扫描或终止其他 Node 进程。
+
+项目服务更新采用严格停止：仍在执行的 `start` 最多等待 3 秒，`stop` 最多等待 5 秒。启动尚未结束、缺少 stop 导出、stop 报错或 stop 超时时，本次覆盖、配置变更、停用或卸载直接失败，旧插件目录保持不动，服务仍保留在监督器注册表中，不能把“停止状态未知”当作已经释放文件句柄。
+
+非系统插件通过 `POST /api/resources/uninstall` 卸载。卸载同样先把目录 rename 为 backup，确认缓存、会话和服务刷新完成后才删除 backup；刷新失败则恢复原目录。系统插件不提供卸载入口。
+
+插件启用状态存放在 settings 中，不随目录替换而清空。覆盖成功后按原启用状态注册；停用后对应 MCP 缓存和会话工具立即失效。同一会话运行实例内，同一 plugin/server 只有一个启动 promise 和一个 active worker。
+
 ## 插件依赖
 
 PiAgentUI 根目录 `node_modules` 只属于程序主体。用户插件不要把依赖安装到根目录。

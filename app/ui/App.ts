@@ -21,6 +21,7 @@ import { stripPromptMetadataBlocks } from "./app/prompt-metadata";
 import { messageCanProvideRecentMedia, recentMediaReferenceMaxItems, recentMediaReferenceMaxTurns } from "./app/recent-media";
 import { applyDocumentTheme, persistThemePreference, readThemePreference } from "./app/theme-preference";
 import { isAbortMessage } from "../shared/abort-message";
+import { redactMcpValue } from "../core/mcp-security";
 import {
   estimateBase64DecodedBytes,
   inlineAttachmentMaxChars,
@@ -60,6 +61,14 @@ type CapabilityQuickModelOption = {
   key: string;
   label: string;
 };
+
+type PluginTransactionSummary = {
+  phases?: Array<{
+    name: string;
+    status: "completed" | "failed" | "skipped";
+    error?: string;
+  }>;
+};
 type CapabilityQuickItem = {
   kind: ExecutableCapabilityKind;
   label: string;
@@ -76,7 +85,15 @@ type SendThinkingLevelOption = {
 };
 type AgentPhase =
   | { kind: "waiting_model" }
-  | { kind: "running_tools"; tools: Array<{ id: string; name: string }> }
+  | { kind: "running_tools"; tools: Array<{
+      id: string;
+      name: string;
+      startedAt: number;
+      status: "running" | "cancelling";
+      message?: string;
+      progress?: number;
+      total?: number;
+    }> }
   | null;
 type RuntimeEventPayload = {
   type?: string;
@@ -89,6 +106,8 @@ type RuntimeEventPayload = {
   assistantMessageEvent?: unknown;
   toolCallId?: unknown;
   toolName?: unknown;
+  partialResult?: unknown;
+  result?: unknown;
   errorMessage?: unknown;
   aborted?: unknown;
   eventSeq?: unknown;
@@ -2610,6 +2629,17 @@ export default defineComponent({
 
     function phaseLabel(phase: AgentPhase) {
       if (phase?.kind === "running_tools") {
+        streamStatsUpdatedAt.value;
+        const active = phase.tools[phase.tools.length - 1];
+        if (active) {
+          const elapsed = Math.max(0, Math.floor((Date.now() - active.startedAt) / 1000));
+          const progress = typeof active.progress === "number"
+            ? ` · ${formatMcpProgress(active.progress, active.total)}`
+            : "";
+          const message = active.message && active.message !== "Running" ? ` · ${active.message}` : "";
+          const status = active.status === "cancelling" ? "Cancelling" : "Running";
+          return `${status} ${displayToolName(active.name)} · ${elapsed}s${progress}${message}`;
+        }
         const names = phase.tools.map((tool) => displayToolName(tool.name));
         if (names.length === 0) return "正在运行工具...";
         if (names.length === 1) return `正在运行 ${names[0]}...`;
@@ -2618,6 +2648,11 @@ export default defineComponent({
       }
       if (phase?.kind === "waiting_model") return "等待模型回答...";
       return "思考中...";
+    }
+
+    function formatMcpProgress(progress: number, total?: number) {
+      if (typeof total === "number" && total > 0) return `${progress}/${total}`;
+      return String(progress);
     }
 
     function displayToolName(name: string) {
@@ -2647,7 +2682,7 @@ export default defineComponent({
     }
 
     function toolCallPreview(block: ToolCallMessageBlock) {
-      const input = block.input;
+      const input = redactMcpValue(block.input) as Record<string, unknown>;
       const preview = pickToolPreviewValue(input);
       return preview ? trimToolPreview(preview, 120) : "";
     }
@@ -2655,7 +2690,7 @@ export default defineComponent({
     function toolCallStatus(block: ToolCallMessageBlock) {
       const result = toolResultForCall(block.toolCallId);
       if (!result) return isStreaming.value ? "运行中" : "等待结果";
-      return isToolMessageError(result) ? "失败" : "完成";
+      return terminalToolStatus(toolResultText(result), isToolMessageError(result));
     }
 
     function toolCallResultText(block: ToolCallMessageBlock) {
@@ -2697,7 +2732,7 @@ export default defineComponent({
 
     function formatToolCallInput(block: ToolCallMessageBlock) {
       try {
-        return JSON.stringify(block.input, null, 2);
+        return JSON.stringify(redactMcpValue(block.input), null, 2);
       } catch {
         return "{}";
       }
@@ -3505,13 +3540,31 @@ export default defineComponent({
           const toolName = typeof data.toolName === "string" ? data.toolName : "工具";
           const currentTools = agentPhase.value?.kind === "running_tools" ? [...agentPhase.value.tools] : [];
           if (!currentTools.some((tool) => tool.id === toolCallId)) {
-            currentTools.push({ id: toolCallId, name: toolName });
+            currentTools.push({ id: toolCallId, name: toolName, startedAt: Date.now(), status: "running" });
           }
           agentPhase.value = { kind: "running_tools", tools: currentTools };
           break;
         }
-        case "tool_execution_update":
+        case "tool_execution_update": {
+          const toolCallId = typeof data.toolCallId === "string" ? data.toolCallId : "";
+          if (agentPhase.value?.kind !== "running_tools" || !toolCallId) break;
+          const partialResult = isRecord(data.partialResult) ? data.partialResult : null;
+          const details = partialResult && isRecord(partialResult.details) && partialResult.details.mcp === true
+            ? partialResult.details
+            : null;
+          if (!details) break;
+          agentPhase.value = {
+            kind: "running_tools",
+            tools: agentPhase.value.tools.map((tool) => tool.id === toolCallId ? {
+              ...tool,
+              status: details.status === "cancelling" ? "cancelling" : "running",
+              message: typeof details.message === "string" ? details.message : tool.message,
+              progress: typeof details.progress === "number" ? details.progress : tool.progress,
+              total: typeof details.total === "number" ? details.total : tool.total
+            } : tool)
+          };
           break;
+        }
         case "tool_execution_end": {
           const toolCallId = typeof data.toolCallId === "string" ? data.toolCallId : "";
           if (agentPhase.value?.kind !== "running_tools") break;
@@ -4979,7 +5032,14 @@ export default defineComponent({
     }
 
     function toolMessageStatus(message: ChatMessage) {
-      return isToolMessageError(message) ? "执行失败" : "完成";
+      return terminalToolStatus(message.text, isToolMessageError(message));
+    }
+
+    function terminalToolStatus(text: string, isError: boolean) {
+      if (!isError) return "Completed";
+      if (/MCP client timed out/i.test(text)) return "Timed out";
+      if (/MCP tool cancelled/i.test(text)) return "Cancelled";
+      return "Failed";
     }
 
     function toolMessageTitle(message: ChatMessage) {
@@ -5819,9 +5879,10 @@ export default defineComponent({
           resources?: ResourceItem[];
           skills?: SkillItem[];
           error?: string;
+          transaction?: PluginTransactionSummary;
         };
         if (!response.ok || !data.preview) {
-          throw new Error(data.error ?? `HTTP ${response.status}`);
+          throw new Error(formatPluginTransactionError(data.error ?? `HTTP ${response.status}`, data.transaction));
         }
         resources.value = data.resources ?? resources.value;
         skills.value = data.skills ?? skills.value;
@@ -6090,7 +6151,10 @@ export default defineComponent({
           const data = (await response.json()) as { error?: string };
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
-        const data = (await response.json()) as { resources?: ResourceItem[] };
+        const data = (await response.json()) as {
+          resources?: ResourceItem[];
+          mcpToolCache?: Array<{ pluginId: string; serverName: string; success: boolean; stale?: boolean; error?: string }>;
+        };
         resources.value = data.resources ?? [];
         resetExtensionDrafts();
         await Promise.all([loadSkills(), loadTools()]);
@@ -6101,8 +6165,16 @@ export default defineComponent({
         } else {
           await loadRuntimeState();
         }
-        extensionSaveStatus.value = "已保存并重载";
-        notice.value = "插件设置已保存并重载。";
+        const failedMcpRefreshes = (data.mcpToolCache ?? []).filter((item) => !item.success);
+        if (failedMcpRefreshes.length > 0) {
+          const detail = failedMcpRefreshes.map((item) => `${item.pluginId}/${item.serverName}: ${item.error ?? "刷新失败"}${item.stale ? "（仍保留旧缓存）" : ""}`).join("；");
+          extensionError.value = `插件设置已保存，但 MCP 工具清单刷新失败：${detail}`;
+          extensionSaveStatus.value = "已保存，MCP 刷新失败";
+          notice.value = extensionError.value;
+        } else {
+          extensionSaveStatus.value = "已保存并重载";
+          notice.value = "插件设置已保存并重载。";
+        }
       } catch (error) {
         extensionError.value = error instanceof Error ? error.message : String(error);
         extensionSaveStatus.value = "保存失败";
@@ -6172,6 +6244,31 @@ export default defineComponent({
       return normalized;
     }
 
+    async function uninstallExtensionResource(resource: ResourceItem) {
+      if (!activeProjectId.value || !resource.canUninstall) return;
+      if (!window.confirm(`卸载插件“${resource.name}”？`)) return;
+      isSavingExtensions.value = true;
+      extensionError.value = "";
+      try {
+        const response = await fetch("/api/resources/uninstall", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectId: activeProjectId.value, path: resource.path })
+        });
+        const data = (await response.json()) as { resources?: ResourceItem[]; error?: string; transaction?: PluginTransactionSummary };
+        if (!response.ok) throw new Error(formatPluginTransactionError(data.error ?? `HTTP ${response.status}`, data.transaction));
+        resources.value = data.resources ?? [];
+        resetExtensionDrafts();
+        selectedExtensionPath.value = extensionResources.value[0]?.path ?? "";
+        await Promise.all([loadSkills(), loadTools(), loadRuntimeState()]);
+        notice.value = `已卸载插件：${resource.name}`;
+      } catch (error) {
+        extensionError.value = error instanceof Error ? error.message : String(error);
+      } finally {
+        isSavingExtensions.value = false;
+      }
+    }
+
     function isSameOrChildDisplayPath(path: string, root: string): boolean {
       const normalizedPath = trimDisplayPath(path).replace(/\\/g, "/");
       const normalizedRoot = trimDisplayPath(root).replace(/\\/g, "/");
@@ -6190,6 +6287,25 @@ export default defineComponent({
         return [server.command, ...(server.args ?? [])].filter(Boolean).join(" ");
       }
       return server.url ?? "";
+    }
+
+    function mcpServerRuntimeLabel(resource: ResourceItem, serverName: string): string {
+      if (!resource.enabled) return "Disabled";
+      const worker = resource.mcpWorkers?.find((item) => item.serverName === serverName);
+      if (!worker) return "Lazy";
+      const label = worker.status.charAt(0).toUpperCase() + worker.status.slice(1);
+      return worker.pid ? `${label} · PID ${worker.pid}` : label;
+    }
+
+    function mcpServerRuntimeTitle(resource: ResourceItem, serverName: string): string {
+      const worker = resource.mcpWorkers?.find((item) => item.serverName === serverName);
+      return [worker?.lastError, worker?.recentStderr].filter((value): value is string => Boolean(value)).join("\n");
+    }
+
+    function formatPluginTransactionError(message: string, transaction?: PluginTransactionSummary) {
+      const failed = transaction?.phases?.find((phase) => phase.status === "failed");
+      if (!failed) return message;
+      return `${message} [${failed.name}: ${failed.error ?? "failed"}]`;
     }
 
     function resizeDraftInput() {
@@ -6937,6 +7053,9 @@ export default defineComponent({
       extensionConfigScopeFor,
       extensionStatusLabel,
       mcpServerSummary,
+      mcpServerRuntimeLabel,
+      mcpServerRuntimeTitle,
+      uninstallExtensionResource,
       selectExtensionResource,
       extensionConfigPanelUrl,
       extensionConfigPanelHeight,

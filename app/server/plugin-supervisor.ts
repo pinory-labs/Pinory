@@ -20,7 +20,9 @@ type LoadedProjectService = {
   entryPath: string;
   modulePromise?: Promise<ProjectServiceModule>;
   startPromise?: Promise<void>;
+  stopPromise?: Promise<void>;
   stopName?: string;
+  stopping?: boolean;
 };
 
 declare global {
@@ -28,6 +30,7 @@ declare global {
 }
 
 let reconcileQueue: Promise<void> = Promise.resolve();
+const projectServiceModuleGenerations = new Map<string, number>();
 const queuedProjectServiceStartResolvers: Array<() => void> = [];
 let activeProjectServiceStarts = 0;
 const startupProjectServiceDelayMs = 2500;
@@ -37,6 +40,7 @@ const projectServiceStartGapMs = 250;
 // start can hold one supervisor concurrency slot before other plugins proceed.
 const projectServiceStartSlotWaitMs = 5000;
 const projectServiceStopStartWaitMs = 3000;
+const projectServiceStopWaitMs = 5000;
 
 export function scheduleProjectPluginServicesReconcile(
   projects: UiProject[],
@@ -77,6 +81,14 @@ export async function stopProjectPluginServicesForProject(
   reason: ProjectPluginServiceReason
 ): Promise<void> {
   await stopLoadedProjectPlugins(projectDir, reason);
+}
+
+export async function stopProjectPluginServicesForPlugin(
+  projectDir: string,
+  pluginId: string,
+  reason: ProjectPluginServiceReason
+): Promise<void> {
+  await stopPluginProjectServices(projectDir, pluginId, reason, true);
 }
 
 export async function stopAllProjectPluginServices(
@@ -198,7 +210,7 @@ async function runQueuedProjectServiceStart(
   await acquireProjectServiceStartSlot();
   let startTask: Promise<void> | undefined;
   try {
-    if (projectServiceRegistry().get(serviceKey(service)) !== service) return;
+    if (projectServiceRegistry().get(serviceKey(service)) !== service || service.stopping) return;
     startTask = runProjectServiceStart(service, startName, projectDir);
     void waitForProjectServiceStart(startTask, service.pluginId, service.serviceId)
       .then(() => delay(projectServiceStartGapMs))
@@ -215,14 +227,20 @@ async function runProjectServiceStart(
   projectDir: string
 ): Promise<void> {
   const moduleValue = await loadProjectServiceModule(service);
-  if (projectServiceRegistry().get(serviceKey(service)) !== service) return;
+  if (projectServiceRegistry().get(serviceKey(service)) !== service || service.stopping) return;
   await callProjectServiceStart(moduleValue, service.pluginId, service.serviceId, startName, projectDir);
 }
 
 function loadProjectServiceModule(service: LoadedProjectService): Promise<ProjectServiceModule> {
   if (!service.modulePromise) {
-    service.modulePromise = import(pathToFileURL(service.entryPath).href)
-      .then((moduleValue) => moduleValue as ProjectServiceModule);
+    const moduleUrl = new URL(pathToFileURL(service.entryPath).href);
+    moduleUrl.searchParams.set("v", `${statSync(service.entryPath).mtimeMs}-${projectServiceModuleGenerations.get(service.entryPath) ?? 0}`);
+    service.modulePromise = import(moduleUrl.href)
+      .then((moduleValue) => moduleValue as ProjectServiceModule)
+      .catch((error: unknown) => {
+        bumpProjectServiceModuleGeneration(service.entryPath);
+        throw error;
+      });
   }
   return service.modulePromise;
 }
@@ -292,14 +310,25 @@ function releaseProjectServiceStartSlot(): void {
 async function stopPluginProjectServices(
   projectDir: string,
   pluginId: string,
-  reason: ProjectPluginServiceReason
+  reason: ProjectPluginServiceReason,
+  failOnError = false
 ): Promise<void> {
   const projectKey = normalizedProjectKey(projectDir);
-  await Promise.allSettled(
+  const results = await Promise.allSettled(
     [...projectServiceRegistry().values()]
       .filter((service) => normalizedProjectKey(service.cwd) === projectKey && service.pluginId === pluginId)
-      .map((service) => stopLoadedProjectService(service, reason))
+      .map((service) => stopLoadedProjectService(service, reason, failOnError))
   );
+  if (!failOnError) return;
+  const failures = results
+    .filter((result): result is PromiseRejectedResult => result.status === "rejected")
+    .map((result) => result.reason);
+  if (failures.length > 0) {
+    throw new AggregateError(
+      failures,
+      `Failed to stop project services for plugin ${pluginId}: ${failures.map(formatError).join("; ")}`
+    );
+  }
 }
 
 async function stopLoadedProjectPlugins(
@@ -316,43 +345,71 @@ async function stopLoadedProjectPlugins(
 
 async function stopLoadedProjectService(
   service: LoadedProjectService,
-  reason: ProjectPluginServiceReason
+  reason: ProjectPluginServiceReason,
+  failOnTimeout = false
 ): Promise<void> {
-  projectServiceRegistry().delete(serviceKey(service));
-  if (!service.stopName) return;
-  await waitForProjectServiceBeforeStop(service);
-  const moduleValue = await waitForProjectServiceModuleBeforeStop(service);
-  if (!moduleValue) return;
-  const stop = moduleValue[service.stopName];
-  if (typeof stop !== "function") return;
-  const request: PluginProjectServiceStopRequest = {
-    cwd: service.cwd,
-    projectDir: service.cwd,
-    pluginId: service.pluginId,
-    serviceId: service.serviceId,
-    reason: serviceStopReason(reason),
-    piagentui: createPluginHostApi({ pluginId: service.pluginId, cwd: service.cwd })
-  };
-  await stop(request);
+  const registry = projectServiceRegistry();
+  const key = serviceKey(service);
+  service.stopping = true;
+  try {
+    const startStatus = await waitForProjectServiceBeforeStop(service);
+    if (startStatus === "timeout" && failOnTimeout) {
+      throw new Error(`Project service is still starting: ${service.pluginId}.${service.serviceId}`);
+    }
+    if (startStatus === "rejected") {
+      if (registry.get(key) === service) registry.delete(key);
+      return;
+    }
+
+    const moduleValue = await waitForProjectServiceModuleBeforeStop(service);
+    if (!moduleValue) {
+      if (failOnTimeout) throw new Error(`Project service module did not finish loading: ${service.pluginId}.${service.serviceId}`);
+      if (registry.get(key) === service) registry.delete(key);
+      return;
+    }
+    if (!service.stopName) {
+      if (failOnTimeout) throw new Error(`Project service has no stop handler: ${service.pluginId}.${service.serviceId}`);
+      if (registry.get(key) === service) registry.delete(key);
+      return;
+    }
+    const stop = moduleValue[service.stopName];
+    if (typeof stop !== "function") {
+      if (failOnTimeout) throw new Error(`Project service stop export not found: ${service.pluginId}.${service.serviceId}.${service.stopName}`);
+      if (registry.get(key) === service) registry.delete(key);
+      return;
+    }
+    const request: PluginProjectServiceStopRequest = {
+      cwd: service.cwd,
+      projectDir: service.cwd,
+      pluginId: service.pluginId,
+      serviceId: service.serviceId,
+      reason: serviceStopReason(reason),
+      piagentui: createPluginHostApi({ pluginId: service.pluginId, cwd: service.cwd })
+    };
+    service.stopPromise ??= Promise.resolve(stop(request));
+    await withTimeout(
+      service.stopPromise,
+      projectServiceStopWaitMs,
+      `Project service stop timed out: ${service.pluginId}.${service.serviceId}`
+    );
+    bumpProjectServiceModuleGeneration(service.entryPath);
+    if (registry.get(key) === service) registry.delete(key);
+  } catch (error) {
+    service.stopping = false;
+    throw error;
+  }
 }
 
-async function waitForProjectServiceBeforeStop(service: LoadedProjectService): Promise<void> {
-  if (!service.startPromise) return;
-  let settled = false;
-  service.startPromise
-    .then(() => {
-      settled = true;
-    })
-    .catch(() => {
-      settled = true;
-    });
-  await Promise.race([
-    service.startPromise.catch(() => {}),
-    delay(projectServiceStopStartWaitMs)
+async function waitForProjectServiceBeforeStop(service: LoadedProjectService): Promise<"fulfilled" | "rejected" | "timeout"> {
+  if (!service.startPromise) return "fulfilled";
+  const status = await Promise.race([
+    service.startPromise.then(() => "fulfilled" as const, () => "rejected" as const),
+    delay(projectServiceStopStartWaitMs).then(() => "timeout" as const)
   ]);
-  if (!settled) {
+  if (status === "timeout") {
     console.warn(`[PiAgentUI] project plugin service stop skipped waiting for slow start: ${service.pluginId}.${service.serviceId}`);
   }
+  return status;
 }
 
 async function waitForProjectServiceModuleBeforeStop(
@@ -404,6 +461,10 @@ function normalizedProjectKey(projectDir: string): string {
   return resolve(projectDir).toLowerCase();
 }
 
+function bumpProjectServiceModuleGeneration(entryPath: string): void {
+  projectServiceModuleGenerations.set(entryPath, (projectServiceModuleGenerations.get(entryPath) ?? 0) + 1);
+}
+
 function serviceStopReason(reason: ProjectPluginServiceReason): "reload" | "shutdown" {
   return reason === "reload" ? "reload" : "shutdown";
 }
@@ -416,6 +477,22 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolveDelay) => {
     const timer = setTimeout(resolveDelay, ms);
     timer.unref();
+  });
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const timer = setTimeout(() => rejectPromise(new Error(message)), timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolvePromise(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        rejectPromise(error);
+      }
+    );
   });
 }
 

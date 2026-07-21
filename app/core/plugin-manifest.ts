@@ -386,8 +386,12 @@ function readMcpServerConfig(raw: SettingsRecord): UiMcpServerConfig | undefined
       args: readStringArray(raw.args),
       env: readStringRecord(raw.env),
       cwd: readNonEmptyString(raw.cwd) ?? readNonEmptyString(raw.workingDirectory),
-      connectionTimeoutMs: readPositiveNumber(raw.connectionTimeoutMs),
-      idleTimeoutMs: readPositiveNumber(raw.idleTimeoutMs),
+      connectionTimeoutMs: readMcpTimeoutMs(raw.connectionTimeoutMs),
+      requestTimeoutMs: readMcpTimeoutMs(raw.requestTimeoutMs),
+      toolTimeouts: readMcpTimeoutRecord(raw.toolTimeouts),
+      idleTimeoutMs: readMcpTimeoutMs(raw.idleTimeoutMs),
+      restartMaxAttempts: readMcpRestartAttempts(raw.restartMaxAttempts),
+      restartBackoffMs: readMcpTimeoutMs(raw.restartBackoffMs),
       tools: readMcpTools(raw.tools)
     };
   }
@@ -397,8 +401,12 @@ function readMcpServerConfig(raw: SettingsRecord): UiMcpServerConfig | undefined
     transport,
     url,
     headers: readStringRecord(raw.headers),
-    connectionTimeoutMs: readPositiveNumber(raw.connectionTimeoutMs),
-    idleTimeoutMs: readPositiveNumber(raw.idleTimeoutMs),
+    connectionTimeoutMs: readMcpTimeoutMs(raw.connectionTimeoutMs),
+    requestTimeoutMs: readMcpTimeoutMs(raw.requestTimeoutMs),
+    toolTimeouts: readMcpTimeoutRecord(raw.toolTimeouts),
+    idleTimeoutMs: readMcpTimeoutMs(raw.idleTimeoutMs),
+    restartMaxAttempts: readMcpRestartAttempts(raw.restartMaxAttempts),
+    restartBackoffMs: readMcpTimeoutMs(raw.restartBackoffMs),
     tools: readMcpTools(raw.tools)
   };
 }
@@ -442,6 +450,27 @@ function readStringRecord(value: unknown): Record<string, string> | undefined {
     if (typeof item === "string") result[key] = item;
   }
   return Object.keys(result).length > 0 ? result : undefined;
+}
+
+function readMcpTimeoutRecord(value: unknown): Record<string, number> | undefined {
+  if (!isRecord(value)) return undefined;
+  const result: Record<string, number> = {};
+  for (const [key, item] of Object.entries(value)) {
+    const numberValue = readMcpTimeoutMs(item);
+    if (key.trim() && numberValue !== undefined) result[key.trim()] = numberValue;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+function readMcpTimeoutMs(value: unknown): number | undefined {
+  const maxMcpTimeoutMs = 24 * 60 * 60_000;
+  return typeof value === "number" && Number.isFinite(value) && value > 0 && value <= maxMcpTimeoutMs
+    ? value
+    : undefined;
+}
+
+function readMcpRestartAttempts(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 10 ? value : undefined;
 }
 
 function readPositiveNumber(value: unknown): number | undefined {

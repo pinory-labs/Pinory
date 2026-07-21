@@ -45,6 +45,9 @@ import { discoverPluginResources } from "../core/plugin-discovery.ts";
 import type { McpServerPlan } from "../core/mcp-plan.ts";
 import { isDirectoryRestrictionMode, readProjectRuntimeSettings, writeProjectRuntimeSettings } from "../core/project-settings.ts";
 import { applyResourceImport, previewResourceImport, type ResourceImportKind, type ResourceImportScope } from "../core/resource-import.ts";
+import { PluginTransactionError, removePathTransaction } from "../core/plugin-transaction.ts";
+import { setPluginLifecycleCoordinator } from "../core/plugin-lifecycle-coordinator.ts";
+import { cleanupOrphanedMcpWorkers, listMcpRuntimes, stopMcpRuntimes } from "../core/mcp-runtime-registry.ts";
 import { readAppAuthSettings, verifyAppPassword, verifyAuthToken, type AppAuthSettings } from "../core/auth-settings.ts";
 import { isPathInsideDirectory, isSameOrInsideDirectory, normalizePathInput, normalizeRelativePathForCompare, pathKey } from "../core/path-utils.ts";
 import { createPiAgentUiEnvironment } from "../core/runtime-env.ts";
@@ -70,9 +73,10 @@ import {
   scheduleProjectEntryServices,
   scheduleProjectPluginServicesReconcile,
   stopAllProjectPluginServices,
+  stopProjectPluginServicesForPlugin,
   stopProjectPluginServicesForProject
 } from "./plugin-supervisor.ts";
-import { callPluginServerApi } from "./plugin-server-api.ts";
+import { callPluginServerApi, invalidatePluginServerApiModules } from "./plugin-server-api.ts";
 import { createMessagePage, normalizeSessionPathMessages } from "./session-message-projection.ts";
 
 const host = process.env.PIAGENTUI_HOST ?? "127.0.0.1";
@@ -85,6 +89,17 @@ const runtimePreloadDelayMs = 1200;
 const projectPluginStartupDelayMs = 5000;
 const requestBodyMaxBytes = mediaInputDefaultMaxDecodeBytes;
 let runtimePreloadScheduled = false;
+
+setPluginLifecycleCoordinator({
+  stop: (options) => stopPluginResourcesForMutation(options.projectDir, options.scope, options.pluginId, options.pluginPath),
+  async refresh(options) {
+    await refreshPluginAfterMutation(options.projectDir, options.scope, options.pluginId, options.pluginPath, true);
+  },
+  async restore(options) {
+    await stopPluginResourcesForMutation(options.projectDir, options.scope, options.pluginId, options.pluginPath);
+    await refreshPluginAfterMutation(options.projectDir, options.scope, options.pluginId, options.pluginPath, true);
+  }
+});
 
 Object.assign(process.env, createPiAgentUiEnvironment());
 
@@ -114,11 +129,21 @@ const server = createServer(async (request, response) => {
       sendJson(response, error.statusCode, { error: error.message });
       return;
     }
+    if (error instanceof PluginTransactionError) {
+      sendJson(response, 500, { error: error.message, transaction: error.transaction });
+      return;
+    }
     sendJson(response, 500, {
       error: error instanceof Error ? error.message : String(error)
     });
   }
 });
+
+try {
+  await cleanupOrphanedMcpWorkers();
+} catch (error) {
+  console.warn(`[PiAgentUI] MCP orphan cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+}
 
 server.listen(port, host, () => {
   console.log(`PiAgentUI server listening on http://${host}:${port}`);
@@ -418,13 +443,38 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       sourcePath: readString(body, "sourcePath"),
       projectDir: project.path
     };
-    const preview = applyResourceImport({
-      ...importOptions,
-      overwrite: readOptionalBoolean(body, "overwrite") ?? false
-    });
+    let mcpToolCache: Awaited<ReturnType<typeof refreshProjectMcpToolCaches>> = [];
+    let applied;
+    try {
+      applied = await applyResourceImport({
+        ...importOptions,
+        overwrite: readOptionalBoolean(body, "overwrite") ?? false,
+        stopResources: async (preview) => {
+          if (preview.kind !== "plugin") return;
+          await stopPluginResourcesForMutation(project.path, preview.scope, preview.id, preview.targetPath);
+        },
+        refresh: async (preview) => {
+          if (preview.kind !== "plugin") return;
+          mcpToolCache = await refreshPluginAfterMutation(project.path, preview.scope, preview.id, preview.targetPath, true);
+        },
+        restoreAfterRollback: async (preview) => {
+          if (preview.kind !== "plugin") return;
+          await stopPluginResourcesForMutation(project.path, preview.scope, preview.id, preview.targetPath);
+          await refreshPluginAfterMutation(project.path, preview.scope, preview.id, preview.targetPath, true);
+        }
+      });
+    } catch (error) {
+      if (error instanceof PluginTransactionError) {
+        sendJson(response, 500, { error: error.message, transaction: error.transaction });
+        return;
+      }
+      throw error;
+    }
     await invalidateRpcSessions();
     sendJson(response, 200, {
-      preview,
+      preview: applied.preview,
+      transaction: applied.transaction,
+      mcpToolCache,
       resources: await listResources(project.path),
       skills: await listSkills(project.path)
     });
@@ -454,6 +504,20 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const extensionChanges = readExtensionChanges(body);
     const extensionConfigPatches = readExtensionConfigPatches(body);
     const shouldReload = readOptionalBoolean(body, "reload") === true;
+    const changedPluginsByPath = new Map<string, { id: string; path: string; scope: ResourceImportScope }>();
+    for (const mutation of [...extensionChanges, ...extensionConfigPatches]) {
+      const key = pathKey(mutation.path);
+      const existing = changedPluginsByPath.get(key);
+      changedPluginsByPath.set(key, {
+        id: existing?.id ?? readPluginManifest(mutation.path).id,
+        path: mutation.path,
+        scope: existing?.scope === "global" || mutation.targetScope === "global" ? "global" : "project"
+      });
+    }
+    const changedPlugins = [...changedPluginsByPath.values()];
+    for (const plugin of changedPlugins) {
+      await stopPluginResourcesForMutation(project.path, plugin.scope, plugin.id, plugin.path);
+    }
     for (const change of extensionChanges) {
       updateExtensionEnabled({
         path: change.path,
@@ -470,15 +534,16 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
         projectDir: project.path
       });
     }
-    const changedExtensionPaths = [
-      ...extensionChanges.map((change) => change.path),
-      ...extensionConfigPatches.map((patch) => patch.path)
-    ];
-    const mcpToolCache = await refreshProjectMcpToolCaches(project.path, changedExtensionPaths);
-    await invalidateRpcSessions();
-    await reconcileProjectPluginServices(listProjects(), "reload");
-    scheduleProjectEntryServices(project, "reload");
-    sendJson(response, 200, { resources: await listResources(project.path), mcpToolCache, reloaded: shouldReload || changedExtensionPaths.length > 0 });
+    const mcpToolCache: Awaited<ReturnType<typeof refreshProjectMcpToolCaches>> = [];
+    for (const plugin of changedPlugins) {
+      mcpToolCache.push(...await refreshPluginAfterMutation(project.path, plugin.scope, plugin.id, plugin.path));
+    }
+    if (changedPlugins.length === 0 && shouldReload) {
+      await invalidateRpcSessions();
+      await reconcileProjectPluginServices(listProjects(), "reload");
+      scheduleProjectEntryServices(project, "reload");
+    }
+    sendJson(response, 200, { resources: await listResources(project.path), mcpToolCache, reloaded: shouldReload || changedPlugins.length > 0 });
     return;
   }
 
@@ -546,6 +611,47 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       body
     });
     sendJson(response, 200, result);
+    return;
+  }
+
+  if (pathname === "/api/resources/uninstall" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
+    const pluginPath = resolve(readString(body, "path"));
+    const resource = (await listResources(project.path)).find((item) => item.type === "extension" && pathKey(item.path) === pathKey(pluginPath));
+    if (!resource || !resource.canUninstall || !resource.pluginId || resource.scope === "builtin") {
+      sendJson(response, 400, { error: "Plugin cannot be uninstalled" });
+      return;
+    }
+    const scope: ResourceImportScope = resource.scope === "global" ? "global" : "project";
+    try {
+      const transaction = await removePathTransaction({
+        targetPath: pluginPath,
+        stopResources: () => stopPluginResourcesForMutation(project.path, scope, resource.pluginId!, pluginPath),
+        refresh: () => refreshPluginAfterMutation(project.path, scope, resource.pluginId!, pluginPath, true).then(() => {}),
+        restoreAfterRollback: async () => {
+          await stopPluginResourcesForMutation(project.path, scope, resource.pluginId!, pluginPath);
+          await refreshPluginAfterMutation(project.path, scope, resource.pluginId!, pluginPath, true);
+        }
+      });
+      sendJson(response, 200, { success: true, transaction, resources: await listResources(project.path) });
+    } catch (error) {
+      if (error instanceof PluginTransactionError) {
+        sendJson(response, 500, { error: error.message, transaction: error.transaction });
+        return;
+      }
+      throw error;
+    }
+    return;
+  }
+
+  if (pathname === "/api/mcp-workers" && request.method === "GET") {
+    const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
+    sendJson(response, 200, { workers: listMcpRuntimes(project ? { cwd: project.path } : undefined) });
     return;
   }
 
@@ -1681,7 +1787,16 @@ function withExtensionEnableState(resource: UiResourceItem, projectDir: string, 
     globalEnabled: state.globalEnabled,
     projectEnabled: state.projectEnabled,
     globalConfigured: state.globalConfigured,
-    projectConfigured: state.projectConfigured
+    projectConfigured: state.projectConfigured,
+    mcpWorkers: listMcpRuntimes({ cwd: projectDir, pluginId, pluginPath: resource.path }).map((worker) => ({
+      serverName: worker.serverName,
+      transport: worker.transport,
+      pid: worker.pid,
+      startedAt: worker.startedAt,
+      status: worker.status,
+      lastError: worker.lastError,
+      recentStderr: worker.recentStderr
+    }))
   };
 }
 
@@ -2265,7 +2380,7 @@ async function createResourceLoaderOptions(projectDir: string) {
   });
 }
 
-async function refreshProjectMcpToolCaches(projectDir: string, extensionPaths?: string[]) {
+async function refreshProjectMcpToolCaches(projectDir: string, extensionPaths?: string[], force = false) {
   const { SettingsManager } = await loadPiCodingAgent();
   const { collectMcpServerPlans } = await loadMcpPlan();
   const { refreshMcpToolCaches } = await loadMcpCache();
@@ -2277,7 +2392,7 @@ async function refreshProjectMcpToolCaches(projectDir: string, extensionPaths?: 
     includeCachedTools: false
   });
   const changedPlans = filterMcpPlansByExtensionPaths(plans, extensionPaths);
-  return refreshMcpToolCaches(changedPlans);
+  return refreshMcpToolCaches(changedPlans, { force });
 }
 
 async function forceRefreshProjectMcpToolCaches(projectDir: string) {
@@ -2291,6 +2406,16 @@ async function forceRefreshProjectMcpToolCaches(projectDir: string) {
     settingsManager,
     includeCachedTools: false
   });
+  for (const plan of plans) {
+    const stopped = await stopMcpRuntimes(
+      { cwd: projectDir, pluginId: plan.pluginId, pluginPath: plan.pluginPath },
+      "mcp-tools-refresh"
+    );
+    const failed = stopped.filter((worker) => worker.status === "crashed");
+    if (failed.length > 0) {
+      throw new Error(`Failed to stop MCP workers before refresh: ${failed.map((worker) => `${worker.serverName}: ${worker.lastError ?? "unknown error"}`).join("; ")}`);
+    }
+  }
   return refreshMcpToolCaches(plans, { force: true });
 }
 
@@ -2347,6 +2472,54 @@ const previewMimeTypes: Record<string, string> = {
 
 function downloadMimeType(filePath: string, data: Buffer): string {
   return mediaMimeTypeFromBytes(data) ?? previewMimeTypes[extname(filePath).toLowerCase()] ?? contentType(filePath);
+}
+
+async function stopPluginResourcesForMutation(
+  projectDir: string,
+  scope: ResourceImportScope,
+  pluginId: string,
+  pluginPath: string
+): Promise<void> {
+  const stoppedWorkers = await stopMcpRuntimes({ pluginId, pluginPath }, "plugin-replace");
+  const failedWorkers = stoppedWorkers.filter((worker) => worker.status === "crashed");
+  if (failedWorkers.length > 0) {
+    throw new Error(`Failed to stop MCP workers: ${failedWorkers.map((worker) => `${worker.serverName}: ${worker.lastError ?? "unknown error"}`).join("; ")}`);
+  }
+  const projects = scope === "global" ? listProjects() : listProjects().filter((project) => pathKey(project.path) === pathKey(projectDir));
+  await Promise.all(projects.map((project) => stopProjectPluginServicesForPlugin(project.path, pluginId, "reload")));
+  invalidatePluginServerApiModules(pluginPath);
+  await invalidateRpcSessions();
+}
+
+async function refreshPluginAfterMutation(
+  projectDir: string,
+  scope: ResourceImportScope,
+  pluginId: string,
+  pluginPath: string,
+  requireMcpSuccess = false
+) {
+  invalidatePluginServerApiModules(pluginPath);
+  const projects = scope === "global" ? listProjects() : listProjects().filter((project) => pathKey(project.path) === pathKey(projectDir));
+  const cacheResults = (await Promise.all(projects.map((project) => refreshProjectMcpToolCaches(project.path, [pluginPath], true)))).flat();
+  if (cacheResults.length === 0) {
+    const { invalidateMcpToolCaches } = await loadMcpCache();
+    invalidateMcpToolCaches({
+      projectPath: scope === "project" ? projectDir : undefined,
+      pluginId,
+      pluginPath
+    });
+  }
+  if (requireMcpSuccess) assertMcpRefreshSucceeded(cacheResults);
+  await invalidateRpcSessions();
+  await reconcileProjectPluginServices(projects, "reload");
+  for (const project of projects) scheduleProjectEntryServices(project, "reload");
+  return cacheResults;
+}
+
+function assertMcpRefreshSucceeded(results: Awaited<ReturnType<typeof refreshProjectMcpToolCaches>>): void {
+  const failed = results.filter((result) => !result.success);
+  if (failed.length === 0) return;
+  throw new Error(failed.map((result) => `${result.pluginId}/${result.serverName}: ${result.error ?? "MCP tools/list failed"}`).join("; "));
 }
 
 function filePreviewMimeType(filePath: string): string {

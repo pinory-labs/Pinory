@@ -99,6 +99,17 @@ export type UiResourceItem = {
   pluginId?: string;
   manifest?: UiPluginManifest;
   config?: UiPluginConfigState;
+  mcpWorkers?: UiMcpWorker[];
+};
+
+export type UiMcpWorker = {
+  serverName: string;
+  transport: UiMcpServerTransport;
+  pid?: number;
+  startedAt: string;
+  status: "starting" | "running" | "stopping" | "stopped" | "crashed";
+  lastError?: string;
+  recentStderr?: string;
 };
 
 export type UiPluginManifest = {
@@ -164,7 +175,11 @@ export type UiMcpServerConfig = {
   url?: string;
   headers?: Record<string, string>;
   connectionTimeoutMs?: number;
+  requestTimeoutMs?: number;
+  toolTimeouts?: Record<string, number>;
   idleTimeoutMs?: number;
+  restartMaxAttempts?: number;
+  restartBackoffMs?: number;
   tools?: UiMcpToolConfig[];
 };
 

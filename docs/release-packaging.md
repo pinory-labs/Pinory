@@ -29,6 +29,10 @@ That is a development path, not a release path.
 dist/
 build/server/server.js
 build/server/channel-worker.js
+build/pi-extensions/directory-guard/index.js
+build/pi-extensions/mcp-bridge/index.js
+build/pi-extensions/media-references/index.js
+build/pi-extensions/model-capabilities/index.js
 ```
 
 The channel worker should prefer the compiled file when it exists:
@@ -37,10 +41,11 @@ The channel worker should prefer the compiled file when it exists:
 build/server/channel-worker.js
 ```
 
-Only development should fall back to:
+The internal Pi extensions must also use compiled entries in release packages. Only development should fall back to:
 
 ```text
 app/core/channel/worker.ts
+app/core/pi-extensions/*
 ```
 
 ## Windows Package

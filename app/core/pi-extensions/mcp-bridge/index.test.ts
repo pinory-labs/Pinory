@@ -1,0 +1,219 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { listMcpRuntimes } from "../../mcp-runtime-registry.ts";
+import { pathKey } from "../../path-utils.ts";
+import mcpBridge from "./index.ts";
+
+type Handler = (event: Record<string, unknown>, context: { cwd: string }) => unknown | Promise<unknown>;
+type RegisteredTool = {
+  name: string;
+  execute: (
+    id: string,
+    params: Record<string, unknown>,
+    signal?: AbortSignal,
+    onUpdate?: (result: unknown) => void,
+    context?: unknown
+  ) => Promise<{ content: Array<{ type: string; text?: string }>; details?: unknown }>;
+};
+
+test("MCP bridge streams progress, honors per-tool timeout, cancels, and redacts sensitive values", async () => {
+  const root = mkdtempSync(join(tmpdir(), "piagentui-mcp-bridge-"));
+  const planDir = join(root, "plans");
+  const serverFile = join(root, "server.mjs");
+  const previousPlanDir = process.env.PIAGENTUI_MCP_PLAN_DIR;
+  mkdirSync(planDir, { recursive: true });
+  writeFileSync(serverFile, testMcpServerSource(), "utf8");
+
+  const handlers = new Map<string, Handler[]>();
+  const tools: RegisteredTool[] = [];
+  const pi = {
+    on(name: string, handler: Handler) {
+      handlers.set(name, [...(handlers.get(name) ?? []), handler]);
+    },
+    registerTool(tool: RegisteredTool) {
+      tools.push(tool);
+    }
+  } as unknown as ExtensionAPI;
+
+  try {
+    process.env.PIAGENTUI_MCP_PLAN_DIR = planDir;
+    writeRuntimePlan(planDir, root, serverFile);
+    mcpBridge(pi);
+    await emit(handlers, "session_start", {}, root);
+
+    const quick = requireTool(tools, "mcp__demo__worker__quick");
+    const updates: unknown[] = [];
+    const quickResult = await quick.execute("quick-1", { delayMs: 120 }, undefined, (update) => updates.push(update));
+    assert.match(quickResult.content[0]?.text ?? "", /120/);
+    assert.equal(updates.length > 1, true);
+    assert.equal(JSON.stringify(updates).includes("halfway"), true);
+
+    const slow = requireTool(tools, "mcp__demo__worker__slow");
+    await assert.rejects(
+      slow.execute("slow-1", { delayMs: 250 }),
+      /client timed out after 60 ms.*background state is unknown/i
+    );
+
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 30);
+    await assert.rejects(
+      quick.execute("quick-cancel", { delayMs: 250 }, controller.signal),
+      /cancelled.*termination was not confirmed/i
+    );
+
+    const secretMessage = {
+      role: "assistant",
+      content: [{
+        type: "toolCall",
+        id: "secret-1",
+        name: "mcp__demo__worker__secure",
+        arguments: { password: "top-secret" }
+      }]
+    };
+    const messageResult = await emit(handlers, "message_end", { message: secretMessage }, root) as {
+      message?: { content?: Array<{ arguments?: Record<string, unknown> }> };
+    } | undefined;
+    const externalized = messageResult?.message?.content?.[0]?.arguments?.password;
+    assert.equal(typeof externalized === "string" && externalized.startsWith("piagentui-secret://"), true);
+
+    const secure = requireTool(tools, "mcp__demo__worker__secure");
+    const secureResult = await secure.execute("secure-1", { password: externalized });
+    const secureText = secureResult.content[0]?.text ?? "";
+    assert.equal(secureText.includes("top-secret"), false);
+    assert.equal(secureText.includes("config-secret"), false);
+    assert.equal(secureText.includes("[REDACTED]"), true);
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 20));
+    const runtimeText = JSON.stringify(listMcpRuntimes({ cwd: root }));
+    assert.equal(runtimeText.includes("top-secret"), false);
+    assert.equal(runtimeText.includes("[REDACTED]"), true);
+  } finally {
+    await emit(handlers, "session_shutdown", {}, root).catch(() => {});
+    if (previousPlanDir === undefined) delete process.env.PIAGENTUI_MCP_PLAN_DIR;
+    else process.env.PIAGENTUI_MCP_PLAN_DIR = previousPlanDir;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+async function emit(
+  handlers: Map<string, Handler[]>,
+  name: string,
+  event: Record<string, unknown>,
+  cwd: string
+): Promise<unknown> {
+  let result: unknown;
+  for (const handler of handlers.get(name) ?? []) {
+    result = await handler(event, { cwd });
+  }
+  return result;
+}
+
+function requireTool(tools: RegisteredTool[], name: string): RegisteredTool {
+  const tool = tools.find((item) => item.name === name);
+  assert.ok(tool, `Missing registered tool ${name}`);
+  return tool;
+}
+
+function writeRuntimePlan(planDir: string, cwd: string, serverFile: string): void {
+  const hash = createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16);
+  const inputSchema = {
+    type: "object",
+    properties: { delayMs: { type: "number" } }
+  };
+  writeFileSync(join(planDir, `${hash}.json`), JSON.stringify({
+    cwd,
+    generatedAt: new Date().toISOString(),
+    servers: [{
+      pluginId: "demo",
+      pluginName: "Demo",
+      pluginPath: cwd,
+      serverName: "worker",
+      toolPrefix: "mcp__demo__worker__",
+      config: {
+        transport: "stdio",
+        command: process.execPath,
+        args: [serverFile],
+        cwd,
+        env: { API_KEY: "config-secret" },
+        connectionTimeoutMs: 5000,
+        requestTimeoutMs: 1000,
+        toolTimeouts: { slow: 60 },
+        idleTimeoutMs: 1000,
+        tools: [
+          { name: "quick", inputSchema },
+          { name: "slow", inputSchema },
+          {
+            name: "secure",
+            inputSchema: {
+              type: "object",
+              properties: { password: { type: "string", "x-piagentui-sensitive": true } },
+              required: ["password"]
+            }
+          }
+        ]
+      }
+    }]
+  }), "utf8");
+}
+
+function testMcpServerSource(): string {
+  return `
+const timers = new Map();
+let buffer = "";
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  while (buffer.includes("\\n")) {
+    const index = buffer.indexOf("\\n");
+    const line = buffer.slice(0, index).replace(/\\r$/, "");
+    buffer = buffer.slice(index + 1);
+    if (!line) continue;
+    const message = JSON.parse(line);
+    if (message.method === "initialize") {
+      send({ jsonrpc: "2.0", id: message.id, result: {
+        protocolVersion: message.params.protocolVersion,
+        capabilities: { tools: {} },
+        serverInfo: { name: "test", version: "1.0.0" }
+      }});
+      continue;
+    }
+    if (message.method === "notifications/cancelled") {
+      const timer = timers.get(message.params.requestId);
+      if (timer) clearTimeout(timer);
+      timers.delete(message.params.requestId);
+      continue;
+    }
+    if (message.method !== "tools/call") continue;
+    if (message.params.name === "secure") {
+      console.error("password=" + String(message.params.arguments?.password ?? ""));
+      console.error("api_key=" + String(process.env.API_KEY ?? ""));
+    }
+    const token = message.params?._meta?.progressToken;
+    if (token !== undefined) {
+      setTimeout(() => send({ jsonrpc: "2.0", method: "notifications/progress", params: {
+        progressToken: token,
+        progress: 50,
+        total: 100,
+        message: "halfway"
+      }}), 10);
+    }
+    const delayMs = Number(message.params.arguments?.delayMs ?? 0);
+    const timer = setTimeout(() => {
+      timers.delete(message.id);
+      send({ jsonrpc: "2.0", id: message.id, result: {
+        content: [{ type: "text", text: JSON.stringify({
+          arguments: message.params.arguments ?? {},
+          apiKey: process.env.API_KEY ?? ""
+        }) }]
+      }});
+    }, delayMs);
+    timers.set(message.id, timer);
+  }
+});
+`;
+}

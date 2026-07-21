@@ -47,6 +47,7 @@ import {
   type PluginEnableState
 } from "./plugin-manifest.ts";
 import type { JsonValue, UiPluginConfigState, UiPluginManifest } from "./types.ts";
+import { replaceManagedResource, type ManagedResourceReplaceOptions, type ManagedResourceReplaceResult } from "./plugin-lifecycle-coordinator.ts";
 
 export type PiAgentUIPluginHostApi = {
   version: 1;
@@ -91,6 +92,7 @@ export type PiAgentUIPluginHostApi = {
     readManifest: (extensionPath: string) => UiPluginManifest;
     readConfigState: (projectDir: string, pluginId: string, manifest?: UiPluginManifest) => UiPluginConfigState;
     readEnableState: (cwd: string, agentDirPath: string, pluginId: string) => PluginEnableState;
+    replaceResource: (options: Omit<ManagedResourceReplaceOptions, "projectDir"> & { projectDir?: string }) => Promise<ManagedResourceReplaceResult>;
   };
   path: {
     key: (pathValue: string) => string;
@@ -177,7 +179,11 @@ export function createPluginHostApi(options: { pluginId: string; cwd?: string })
       discoverResources: discoverPluginResources,
       readManifest: readPluginManifest,
       readConfigState: readPluginConfigState,
-      readEnableState: readPluginEnableState
+      readEnableState: readPluginEnableState,
+      replaceResource: (replaceOptions) => replaceManagedResource({
+        ...replaceOptions,
+        projectDir: replaceOptions.projectDir ?? cwd
+      })
     },
     path: {
       key: pathKey,

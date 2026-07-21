@@ -8,6 +8,7 @@ import {
   docsReadmeFile,
   globalAppendSystemPromptFile,
   globalSystemPromptFile,
+  internalPiExtensionPath,
   projectRoot,
   resourcePromptsDir,
   resourceSettingsFile,
@@ -35,8 +36,8 @@ interface PiAgentUiResourceSettings {
 const systemPromptNames = ["SYSTEM.md", "system.md"];
 const appendSystemPromptNames = ["APPEND_SYSTEM.md", "append_system.md"];
 const agentsFileNames = ["AGENTS.md", "agents.md"];
-const modelCapabilityExtensionDir = join(projectRoot, "app", "core", "pi-extensions", "model-capabilities");
-const mediaReferencesExtensionDir = join(projectRoot, "app", "core", "pi-extensions", "media-references");
+const modelCapabilityExtensionDir = internalPiExtensionPath("model-capabilities");
+const mediaReferencesExtensionDir = internalPiExtensionPath("media-references");
 const identityStartMarker = "<!-- PIAGENTUI_ASSISTANT_IDENTITY_START -->";
 const identityEndMarker = "<!-- PIAGENTUI_ASSISTANT_IDENTITY_END -->";
 const windowsAbsolutePathPattern = /^[A-Za-z]:[\\/]/;

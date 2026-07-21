@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import JSZip from "jszip";
-import { getPiAgentUIHostApi, type JsonValue, type PiAgentUIHostApi } from "../../../plugin-runtime/piagentui-host.ts";
+import { getPiAgentUIHostApi, type JsonValue, type ManagedResourceReplaceResult, type PiAgentUIHostApi } from "../../../plugin-runtime/piagentui-host.ts";
 
 function toJsonValue(value: unknown): JsonValue | undefined {
   if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value;
@@ -89,6 +89,7 @@ type OpenClawStoreInstallResult = {
   path: string;
   installedFiles: string[];
   warnings: string[];
+  transaction: ManagedResourceReplaceResult["transaction"];
 };
 
 type OpenClawStorePackageFile = {
@@ -226,59 +227,64 @@ export async function installOpenClawStoreResource(options: OpenClawStoreInstall
   const security = verifyOpenClawPackageSecurityForInstall(options, packageFiles);
   const pluginManifest = findOpenClawPackagePluginManifest(packageFiles);
   return pluginManifest
-    ? installOpenClawStorePluginPackage(options, detail, packageFiles, pluginManifest, security)
-    : installOpenClawStoreSkillPackage(options, detail, packageFiles, security);
+    ? await installOpenClawStorePluginPackage(options, detail, packageFiles, pluginManifest, security)
+    : await installOpenClawStoreSkillPackage(options, detail, packageFiles, security);
 }
 
-function installOpenClawStoreSkillPackage(
+async function installOpenClawStoreSkillPackage(
   options: OpenClawStoreInstallOptions,
   detail: OpenClawStoreResourceDetail,
   packageFiles: OpenClawStorePackageFile[],
   security: OpenClawSecurityInstallResult
-): OpenClawStoreInstallResult {
+): Promise<OpenClawStoreInstallResult> {
   if (!packageFiles.some((file) => file.path.toLowerCase() === "skill.md")) {
     throw new Error("Invalid OpenClaw package");
   }
   const skillId = safeStoreResourceName(detail.slug);
   const api = pluginApi(options.projectDir);
-  const targetRoot = options.scope === "global" ? join(api.paths.agentDir, "skills") : join(options.projectDir, ".pi", "skills");
-  const targetDir = join(targetRoot, skillId);
-  if (existsSync(targetDir) && !options.overwrite) {
-    throw new Error("Invalid OpenClaw package");
-  }
-  rmSync(targetDir, { recursive: true, force: true });
-  mkdirSync(targetDir, { recursive: true });
-  for (const file of packageFiles) {
-    const targetPath = resolve(targetDir, file.path);
-    assertPathInsideDirectory(targetDir, targetPath);
-    mkdirSync(dirname(targetPath), { recursive: true });
-    writeFileSync(targetPath, file.content);
-  }
-  const compatibilityFiles = [
-    ...writeOpenClawSkillCommonJsBoundary(targetDir, packageFiles),
-    ...writeOpenClawSkillRuntimeConf(targetDir, packageFiles),
-    ...writeOpenClawSkillRuntimeGuidance(targetDir)
-  ];
+  let compatibilityFiles: string[] = [];
+  const replaced = await api.plugins.replaceResource({
+    projectDir: options.projectDir,
+    kind: "skill",
+    scope: options.scope,
+    resourceId: skillId,
+    overwrite: options.overwrite,
+    writeStage(targetDir) {
+      mkdirSync(targetDir, { recursive: true });
+      for (const file of packageFiles) {
+        const targetPath = resolve(targetDir, file.path);
+        assertPathInsideDirectory(targetDir, targetPath);
+        mkdirSync(dirname(targetPath), { recursive: true });
+        writeFileSync(targetPath, file.content);
+      }
+      compatibilityFiles = [
+        ...writeOpenClawSkillCommonJsBoundary(targetDir, packageFiles),
+        ...writeOpenClawSkillRuntimeConf(targetDir, packageFiles),
+        ...writeOpenClawSkillRuntimeGuidance(targetDir)
+      ];
+      writeFileSync(join(targetDir, "_piagentui_meta.json"), `${JSON.stringify({
+        source: "openclaw-store",
+        sourceId: detail.sourceId,
+        sourceUrl: detail.sourceUrl,
+        slug: detail.slug,
+        name: detail.name,
+        version: detail.version,
+        installedAt: new Date().toISOString(),
+        installedFiles: packageFiles.map((file) => file.path),
+        compatibilityFiles,
+        security: openClawSecurityMetadata(security)
+      }, null, 2)}\n`, "utf8");
+    }
+  });
   const compatibilityWarnings = buildOpenClawSkillCompatibilityWarnings(compatibilityFiles);
-  writeFileSync(join(targetDir, "_piagentui_meta.json"), `${JSON.stringify({
-    source: "openclaw-store",
-    sourceId: detail.sourceId,
-    sourceUrl: detail.sourceUrl,
-    slug: detail.slug,
-    name: detail.name,
-    version: detail.version,
-    installedAt: new Date().toISOString(),
-    installedFiles: packageFiles.map((file) => file.path),
-    compatibilityFiles,
-    security: openClawSecurityMetadata(security)
-  }, null, 2)}\n`, "utf8");
   return {
     kind: "skill",
     name: detail.name,
     scope: options.scope,
-    path: targetDir,
+    path: replaced.targetPath,
     installedFiles: [...packageFiles.map((file) => file.path), ...compatibilityFiles],
-    warnings: [...detail.warnings, ...compatibilityWarnings]
+    warnings: [...detail.warnings, ...compatibilityWarnings],
+    transaction: replaced.transaction
   };
 }
 
@@ -451,52 +457,56 @@ function isCommonJsJavaScriptFile(file: OpenClawStorePackageFile): boolean {
   return /\brequire\s*\(/.test(content) || /\bmodule\.exports\b/.test(content) || /\bexports\.[A-Za-z_$]/.test(content);
 }
 
-function installOpenClawStorePluginPackage(
+async function installOpenClawStorePluginPackage(
   options: OpenClawStoreInstallOptions,
   detail: OpenClawStoreResourceDetail,
   packageFiles: OpenClawStorePackageFile[],
   manifest: OpenClawPackagePluginManifest,
   security: OpenClawSecurityInstallResult
-): OpenClawStoreInstallResult {
+): Promise<OpenClawStoreInstallResult> {
   const pluginId = safeStoreResourceName(readStringValue(manifest.raw.id) ?? detail.slug);
   const api = pluginApi(options.projectDir);
-  const targetRoot = options.scope === "global" ? join(api.paths.agentDir, "extensions") : join(options.projectDir, ".pi", "extensions");
-  const targetDir = join(targetRoot, pluginId);
-  if (existsSync(targetDir) && !options.overwrite) {
-    throw new Error("Invalid OpenClaw package");
-  }
-  rmSync(targetDir, { recursive: true, force: true });
-  mkdirSync(targetDir, { recursive: true });
-  for (const file of packageFiles) {
-    const targetPath = resolve(targetDir, file.path);
-    assertPathInsideDirectory(targetDir, targetPath);
-    mkdirSync(dirname(targetPath), { recursive: true });
-    writeFileSync(targetPath, file.content);
-  }
-  if (manifest.format === "openclaw") {
-    writeFileSync(join(targetDir, "plugin.json"), `${JSON.stringify(migrateOpenClawPluginManifest(manifest.raw, pluginId), null, 2)}\n`, "utf8");
-    rmSync(join(targetDir, manifest.path), { force: true });
-  }
-  writeFileSync(join(targetDir, "_piagentui_meta.json"), `${JSON.stringify({
-    source: "openclaw-store",
-    packageKind: "plugin",
-    sourceId: detail.sourceId,
-    sourceUrl: detail.sourceUrl,
-    slug: detail.slug,
-    name: detail.name,
-    version: detail.version,
-    installedAt: new Date().toISOString(),
-    installedFiles: packageFiles.map((file) => file.path),
-    manifestFormat: manifest.format,
-    security: openClawSecurityMetadata(security)
-  }, null, 2)}\n`, "utf8");
+  const replaced = await api.plugins.replaceResource({
+    projectDir: options.projectDir,
+    kind: "plugin",
+    scope: options.scope,
+    resourceId: pluginId,
+    overwrite: options.overwrite,
+    writeStage(targetDir) {
+      mkdirSync(targetDir, { recursive: true });
+      for (const file of packageFiles) {
+        const targetPath = resolve(targetDir, file.path);
+        assertPathInsideDirectory(targetDir, targetPath);
+        mkdirSync(dirname(targetPath), { recursive: true });
+        writeFileSync(targetPath, file.content);
+      }
+      if (manifest.format === "openclaw") {
+        writeFileSync(join(targetDir, "plugin.json"), `${JSON.stringify(migrateOpenClawPluginManifest(manifest.raw, pluginId), null, 2)}\n`, "utf8");
+        rmSync(join(targetDir, manifest.path), { force: true });
+      }
+      writeFileSync(join(targetDir, "_piagentui_meta.json"), `${JSON.stringify({
+        source: "openclaw-store",
+        packageKind: "plugin",
+        sourceId: detail.sourceId,
+        sourceUrl: detail.sourceUrl,
+        slug: detail.slug,
+        name: detail.name,
+        version: detail.version,
+        installedAt: new Date().toISOString(),
+        installedFiles: packageFiles.map((file) => file.path),
+        manifestFormat: manifest.format,
+        security: openClawSecurityMetadata(security)
+      }, null, 2)}\n`, "utf8");
+    }
+  });
   return {
     kind: "plugin",
     name: readStringValue(manifest.raw.name) ?? detail.name,
     scope: options.scope,
-    path: targetDir,
+    path: replaced.targetPath,
     installedFiles: packageFiles.map((file) => file.path),
-    warnings: [...detail.warnings, ...openClawPluginWarnings(manifest.raw)]
+    warnings: [...detail.warnings, ...openClawPluginWarnings(manifest.raw)],
+    transaction: replaced.transaction
   };
 }
 

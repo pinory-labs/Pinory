@@ -6,6 +6,7 @@ import { createPluginHostApi, type PluginServerApiHandler } from "../core/plugin
 import { discoverPluginResources } from "../core/plugin-discovery.ts";
 import { readPluginEnableState, readPluginManifest } from "../core/plugin-manifest.ts";
 import type { JsonValue, UiPluginServerApi } from "../core/types.ts";
+import { isSameOrInsideDirectory } from "../core/path-utils.ts";
 
 export type PluginServerApiContext = {
   projectDir: string;
@@ -29,6 +30,7 @@ type LoadedPluginServerApiModule = {
 };
 
 const moduleCache = new Map<string, LoadedPluginServerApiModule>();
+const moduleGenerations = new Map<string, number>();
 
 export async function callPluginServerApi(options: {
   projectDir: string;
@@ -78,14 +80,25 @@ function findPluginServerApi(
 function loadPluginServerApiModule(entryPath: string): Promise<PluginServerApiModule> {
   const cached = moduleCache.get(entryPath);
   if (cached) return cached.modulePromise;
-  const modulePromise = import(pathToFileURL(entryPath).href)
+  const moduleUrl = new URL(pathToFileURL(entryPath).href);
+  moduleUrl.searchParams.set("v", `${statSync(entryPath).mtimeMs}-${moduleGenerations.get(entryPath) ?? 0}`);
+  const modulePromise = import(moduleUrl.href)
     .then((moduleValue) => moduleValue as PluginServerApiModule)
     .catch((error: unknown) => {
       moduleCache.delete(entryPath);
+      moduleGenerations.set(entryPath, (moduleGenerations.get(entryPath) ?? 0) + 1);
       throw error;
     });
   moduleCache.set(entryPath, { entryPath, modulePromise });
   return modulePromise;
+}
+
+export function invalidatePluginServerApiModules(pluginPath: string): void {
+  for (const [entryPath] of moduleCache) {
+    if (!isSameOrInsideDirectory(pluginPath, entryPath)) continue;
+    moduleCache.delete(entryPath);
+    moduleGenerations.set(entryPath, (moduleGenerations.get(entryPath) ?? 0) + 1);
+  }
 }
 
 function resolvePluginEntry(pluginPath: string, entry: string): string {

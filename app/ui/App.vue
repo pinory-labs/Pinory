@@ -1762,6 +1762,13 @@
                         </span>
                         <span class="extension-toggle-group">
                           <button
+                            v-if="selectedExtension.canUninstall"
+                            class="manager-danger"
+                            type="button"
+                            :disabled="isSavingExtensions"
+                            @click="void uninstallExtensionResource(selectedExtension)"
+                          >卸载</button>
+                          <button
                             v-if="extensionCanUseGlobalScope(selectedExtension)"
                             class="skill-toggle labeled"
                             :class="{ active: extensionGlobalEnabled(selectedExtension) }"
@@ -1808,7 +1815,7 @@
                             <em>{{ server.transport }}</em>
                           </span>
                           <code>{{ mcpServerSummary(server) }}</code>
-                          <small>{{ selectedExtension.enabled ? '保存并重载后生效' : '插件未启用，不会加载' }}</small>
+                          <small :title="mcpServerRuntimeTitle(selectedExtension, serverName)">{{ mcpServerRuntimeLabel(selectedExtension, serverName) }}</small>
                         </div>
                       </div>
                       <div class="extension-config-head">

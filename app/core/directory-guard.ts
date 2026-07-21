@@ -1,5 +1,5 @@
 import { join, resolve } from "node:path";
-import { appDir } from "./paths.ts";
+import { internalPiExtensionPath } from "./paths.ts";
 import { isSameOrInsideDirectory } from "./path-utils.ts";
 import { readProjectRuntimeSettings } from "./project-settings.ts";
 
@@ -8,7 +8,7 @@ export type DirectoryGuardViolation = {
   value: string;
 };
 
-export const directoryGuardExtensionDir = join(appDir, "core", "pi-extensions", "directory-guard");
+export const directoryGuardExtensionDir = internalPiExtensionPath("directory-guard");
 
 const commandPathTokenPattern = /(?:[A-Za-z]:[\\/][^\s"'`<>|;&)]*|\\\\[^\s"'`<>|;&)]*|(?<![\w:])\/[^\s"'`<>|;&)]*)/g;
 const relativeTraversalPattern = /(^|[\s"'`=;|&()<>])\.\.(?=$|[\\/]|[\s"'`=;|&()<>])/;

@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import type { SettingsManager } from "@earendil-works/pi-coding-agent";
-import { appDir, appHomeDir } from "./paths.ts";
+import { appHomeDir, internalPiExtensionPath } from "./paths.ts";
 import { readCachedMcpTools } from "./mcp-cache.ts";
 import { discoverPluginResources } from "./plugin-discovery.ts";
 import { readPluginManifest } from "./plugin-manifest.ts";
@@ -10,9 +10,12 @@ import { pathKey } from "./path-utils.ts";
 import type { UiMcpServerConfig } from "./types.ts";
 
 export type McpServerPlan = {
+  projectPath: string;
   pluginId: string;
   pluginName: string;
   pluginPath: string;
+  pluginVersion?: string;
+  manifestFingerprint: string;
   serverName: string;
   toolPrefix: string;
   config: UiMcpServerConfig;
@@ -25,7 +28,7 @@ export type McpRuntimePlan = {
 };
 
 export const mcpPlanDir = join(appHomeDir, ".piagentui", "mcp-plans");
-export const mcpBridgeExtensionDir = join(appDir, "core", "pi-extensions", "mcp-bridge");
+export const mcpBridgeExtensionDir = internalPiExtensionPath("mcp-bridge");
 
 export async function collectMcpServerPlans(options: {
   cwd: string;
@@ -41,9 +44,12 @@ export async function collectMcpServerPlans(options: {
     if (!manifest.mcp?.servers) continue;
     for (const [serverName, config] of Object.entries(manifest.mcp.servers)) {
       const basePlan = {
+        projectPath: resolve(options.cwd),
         pluginId: manifest.id,
         pluginName: manifest.name ?? manifest.id,
         pluginPath: resource.path,
+        pluginVersion: manifest.version,
+        manifestFingerprint: pluginManifestFingerprint(manifest.manifestPath),
         serverName,
         toolPrefix: `mcp__${sanitizeToolSegment(manifest.id)}__${sanitizeToolSegment(serverName)}__`,
         config: resolveMcpServerConfig(config, resource.path)
@@ -56,6 +62,15 @@ export async function collectMcpServerPlans(options: {
   }
 
   return plans;
+}
+
+function pluginManifestFingerprint(manifestPath: string | undefined): string {
+  if (!manifestPath || !existsSync(manifestPath)) return "none";
+  try {
+    return createHash("sha256").update(readFileSync(manifestPath)).digest("hex").slice(0, 24);
+  } catch {
+    return "unreadable";
+  }
 }
 
 function resolveMcpServerConfigWithTools(plan: McpServerPlan, includeCachedTools: boolean): UiMcpServerConfig {

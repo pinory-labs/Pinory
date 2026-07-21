@@ -54,6 +54,17 @@ export type ResourceItem = {
   pluginId?: string;
   manifest?: PluginManifest;
   config?: PluginConfigState;
+  mcpWorkers?: McpWorker[];
+};
+
+export type McpWorker = {
+  serverName: string;
+  transport: McpServerTransport;
+  pid?: number;
+  startedAt: string;
+  status: "starting" | "running" | "stopping" | "stopped" | "crashed";
+  lastError?: string;
+  recentStderr?: string;
 };
 
 export type PluginManifest = {
@@ -111,6 +122,11 @@ export type McpServerConfig = {
   url?: string;
   headers?: Record<string, string>;
   connectionTimeoutMs?: number;
+  requestTimeoutMs?: number;
+  toolTimeouts?: Record<string, number>;
+  idleTimeoutMs?: number;
+  restartMaxAttempts?: number;
+  restartBackoffMs?: number;
 };
 
 export type PluginConfigUiHint = {

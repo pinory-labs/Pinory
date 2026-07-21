@@ -6,7 +6,11 @@ rmSync("build", { recursive: true, force: true });
 await build({
   entryPoints: {
     "server/server": "app/server/server.ts",
-    "server/channel-worker": "app/core/channel/worker.ts"
+    "server/channel-worker": "app/core/channel/worker.ts",
+    "pi-extensions/directory-guard/index": "app/core/pi-extensions/directory-guard/index.ts",
+    "pi-extensions/mcp-bridge/index": "app/core/pi-extensions/mcp-bridge/index.ts",
+    "pi-extensions/media-references/index": "app/core/pi-extensions/media-references/index.ts",
+    "pi-extensions/model-capabilities/index": "app/core/pi-extensions/model-capabilities/index.ts"
   },
   outdir: "build",
   bundle: true,

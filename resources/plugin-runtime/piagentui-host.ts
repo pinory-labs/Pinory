@@ -133,6 +133,23 @@ export type PluginResource = {
   enabled: boolean;
 };
 
+export type PluginTransactionPhase = {
+  name: "preflight" | "stage" | "validate" | "stop_resources" | "backup" | "activate" | "refresh" | "rollback" | "cleanup";
+  status: "completed" | "failed" | "skipped";
+  error?: string;
+};
+
+export type ManagedResourceReplaceResult = {
+  targetPath: string;
+  transaction: {
+    targetPath: string;
+    replaced: boolean;
+    removed?: boolean;
+    rolledBack: boolean;
+    phases: PluginTransactionPhase[];
+  };
+};
+
 export type PiAgentUIHostApi = {
   version: 1;
   pluginId: string;
@@ -178,6 +195,14 @@ export type PiAgentUIHostApi = {
     discoverResources: (options: { cwd: string; agentDir: string; includeDisabled?: boolean }) => PluginResource[];
     readManifest: (extensionPath: string) => UiPluginManifest;
     readConfigState: (projectDir: string, pluginId: string, manifest?: UiPluginManifest) => UiPluginConfigState;
+    replaceResource: (options: {
+      projectDir?: string;
+      kind: "plugin" | "skill";
+      scope: "global" | "project";
+      resourceId: string;
+      overwrite: boolean;
+      writeStage: (stagePath: string) => void | Promise<void>;
+    }) => Promise<ManagedResourceReplaceResult>;
   };
   path: {
     key: (pathValue: string) => string;

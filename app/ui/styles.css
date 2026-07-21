@@ -1110,6 +1110,12 @@ button > svg {
   border-color: #263244;
 }
 
+.app-shell.dark .manager-title .manager-danger {
+  color: #fecaca;
+  background: rgba(127, 29, 29, 0.28);
+  border-color: rgba(248, 113, 113, 0.42);
+}
+
 .app-shell.dark .skill-scope-tabs button:hover,
 .app-shell.dark .model-section-head button:hover,
 .app-shell.dark .capability-model-id-row button:hover:not(:disabled) {

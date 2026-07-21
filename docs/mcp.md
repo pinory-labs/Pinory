@@ -17,6 +17,10 @@ PiAgentUI 把 MCP 作为插件能力处理，不作为独立的常驻系统。
 
 PiAgentUI 销毁会话时会先发送 `session_shutdown`，再释放底层会话。这样 MCP bridge 不依赖前端切换状态，也不会在配置重载、删除会话或服务退出时继续占用已启动的 MCP 进程。`mcp.servers.<server>.idleTimeoutMs` 可覆盖默认空闲关闭时间。
 
+MCP worker 由运行时注册表按 `会话运行实例 + 项目 cwd + plugin ID + server name` 跟踪。注册表由进程事件驱动，不做后台轮询。stdio worker 只会通过 SDK transport 关闭 PiAgentUI 自己启动并持有 PID 的子进程，不按命令行模糊匹配其他 Node 进程。
+
+运行中的 stdio PID 会写入当前 PiAgentUI 进程独立的轻量 ownership 文件。正常关闭会删除记录；非正常退出后的下一次启动只在确认原父进程已不存在，并且子进程的 PID、启动时间和可执行文件名仍与记录一致时清理孤立 worker。另一个仍在运行的 PiAgentUI 实例不会被处理。该检查只在启动时读取一次，不增加轮询开销。
+
 ## 工具清单
 
 PiAgentUI 注册 MCP 工具需要知道工具名、描述和参数 schema。工具清单有两个来源：
@@ -31,11 +35,16 @@ PiAgentUI 注册 MCP 工具需要知道工具名、描述和参数 schema。工�
 ## 刷新规则
 
 ```text
-保存并重载插件：只为本次改动插件补齐缺失的 MCP 工具清单缓存。
+安装、覆盖、启用或修改插件：强制刷新本次改动插件的 MCP 工具清单缓存。
+停用插件：停止对应 worker、使缓存失效并重建会话，不再挂载旧工具。
 手动刷新 MCP 工具清单：强制连接当前项目已启用 MCP server，并重新生成缓存。
 ```
 
-缓存已存在时，普通保存不会重新探测，避免慢 MCP server 拖慢插件配置保存。
+工具清单刷新使用的临时 transport 也进入同一 worker 注册表；手动刷新会先关闭当前项目中对应的活动 transport，避免同一项目/plugin/server 同时保留执行连接和 schema 刷新连接。
+
+缓存键包含项目路径、plugin ID、plugin version、manifest 内容指纹、MCP server 配置和静态工具 schema。项目路径参与缓存隔离，项目级配置不会覆盖或清理其他项目的有效工具清单。成功刷新后还会记录返回 schema 的内容哈希，读取时重新校验；合法的空工具清单也会作为有效缓存保留。刷新失败不会覆盖已有成功缓存；接口会返回 `success: false`、`stale` 和上游错误，不能把旧 schema 当作新版本刷新成功。
+
+PiAgentUI 不在应用启动时连接所有 MCP。定向刷新只发生在明确的插件生命周期操作或手动刷新时，因此不会增加普通启动时间。
 
 ## Manifest
 
@@ -49,7 +58,15 @@ PiAgentUI 只读取标准 `mcp.servers` 结构：
         "transport": "stdio",
         "command": "node",
         "args": ["server.mjs"],
-        "cwd": "."
+        "cwd": ".",
+        "connectionTimeoutMs": 15000,
+        "requestTimeoutMs": 120000,
+        "toolTimeouts": {
+          "long_task": 600000
+        },
+        "idleTimeoutMs": 180000,
+        "restartMaxAttempts": 2,
+        "restartBackoffMs": 500
       }
     }
   }
@@ -86,6 +103,52 @@ PiAgentUI 只读取标准 `mcp.servers` 结构：
 ```
 
 静态工具声明是性能优化，不是兼容要求。
+
+## 超时、进度和取消
+
+`connectionTimeoutMs` 只限制连接和初始化，默认 15 秒。工具调用使用独立的 `requestTimeoutMs`，默认 60 秒；`toolTimeouts.<tool-name>` 可以覆盖单个工具。所有超时都必须是有限正数且不超过 24 小时，不支持无限等待。`restartMaxAttempts` 必须是 0 到 10 的整数。
+
+MCP 标准 `notifications/progress` 会通过 Pi 的 `tool_execution_update` 进入界面，活动工具显示 `Running`、elapsed time、progress 和 message。用户停止生成时，AbortSignal 会让 MCP SDK 发送 `notifications/cancelled`，界面显示 `Cancelling`。服务端若忽略取消通知，PiAgentUI 无法证明后台任务已经停止，因此超时和取消错误会明确写出“已发送取消，后台状态未知/未确认终止”，不会假装任务已停止。
+
+错误分为：
+
+```text
+MCP client timed out：客户端等待超时，已发送取消，后台状态未知。
+MCP worker exited：transport/worker 在请求中退出。
+MCP tool cancelled：用户或上层 AbortSignal 取消，服务端终止未确认。
+MCP tool returned a business error：MCP 返回 isError=true，并保留脱敏后的上游文本。
+MCP tool failed：其他协议或上游错误，并保留脱敏后的原始错误文本。
+```
+
+worker 意外退出后不会后台无限重启，也不会重放可能有副作用的工具调用。下次真实调用才按 `restartMaxAttempts` 和 `restartBackoffMs` 做有限、指数退避的惰性重连；一次工具成功后清零该 server 在当前会话的失败计数。
+
+## 敏感参数
+
+工具 input schema 可标记敏感字段：
+
+```json
+{
+  "type": "string",
+  "x-piagentui-sensitive": true
+}
+```
+
+界面、MCP 进度、结果、错误和受控 stderr 使用固定 `[REDACTED]`，不显示秘密长度。最终 assistant tool call 在会话落盘前会把标记字段替换为仅当前会话内存有效的 `piagentui-secret://...` 引用，执行时临时 hydrate。服务重启后引用失效，重试必须重新提供秘密，不会从普通历史参数恢复明文。
+
+插件仍应优先使用环境变量或自己的凭据存储，只让模型传递引用。模型供应商已经收到的请求、第三方 MCP server 自己写出的日志，以及绕过 schema 标记的插件私有持久化不属于平台脱敏能够反向清除的范围。
+
+## Worker 状态
+
+插件设置页按 server 显示：
+
+```text
+Disabled：插件未启用。
+Lazy：已启用但尚未发生真实工具调用。
+Starting：正在连接/初始化。
+Running：worker 或 HTTP/SSE transport 已连接。
+Stopping：生命周期操作正在关闭资源。
+Crashed：worker 意外退出；可查看经过脱敏和长度限制的最近错误。
+```
 
 ## 工具名
 
