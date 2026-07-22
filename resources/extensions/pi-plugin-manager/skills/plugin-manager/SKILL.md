@@ -1,6 +1,6 @@
 ---
 name: plugin-manager
-description: Use when the user wants to install, import, migrate, enable, disable, or inspect PiAgentUI plugins and OpenClaw ecosystem skills.
+description: 当用户要安装、导入、迁移、启用、停用或检查 PiAgentUI 插件和 OpenClaw 生态 Skill 时使用。
 ---
 
 # 插件管理器

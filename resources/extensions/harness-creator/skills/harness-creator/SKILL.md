@@ -1,13 +1,10 @@
 ---
 name: harness-creator
 description: >-
-  Build, audit, and improve harnesses that make AI coding agents reliable: AGENTS.md/CLAUDE.md
-  instruction files, feature/state tracking, verification gates, scope boundaries, session
-  handoff, memory persistence, context budgets, tool-permission safety, and multi-agent
-  coordination. Use this whenever a coding agent is unreliable across sessions — forgets context,
-  drifts out of scope, claims "done" before tests pass, or starts each session inconsistently —
-  or when creating or assessing AGENTS.md, CLAUDE.md, feature_list.json, init.sh, progress.md, or
-  session-handoff files. Reach for it even if the user never says the word "harness."
+  为 AI 编码代理创建、审计和改进可靠性 Harness，涵盖 AGENTS.md/CLAUDE.md 指令文件、功能与状态跟踪、
+  验证门禁、范围边界、会话交接、记忆持久化、上下文预算、工具权限安全和多代理协作。编码代理跨会话忘记上下文、
+  偏离范围、测试通过前声称完成、每次会话启动不一致，或者需要创建或评估 AGENTS.md、CLAUDE.md、
+  feature_list.json、init.sh、progress.md、session-handoff 文件时使用；即使用户没有明确提到 Harness 也应使用。
 license: MIT
 ---
 

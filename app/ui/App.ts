@@ -2640,8 +2640,10 @@ export default defineComponent({
           const progress = typeof active.progress === "number"
             ? ` · ${formatMcpProgress(active.progress, active.total)}`
             : "";
-          const message = active.message && active.message !== "Running" ? ` · ${active.message}` : "";
-          const status = active.status === "cancelling" ? "Cancelling" : "Running";
+          const message = active.message && active.message !== "Running" && active.message !== "Cancelling"
+            ? ` · ${active.message}`
+            : "";
+          const status = active.status === "cancelling" ? "正在取消" : "正在运行";
           return `${status} ${displayToolName(active.name)} · ${elapsed}s${progress}${message}`;
         }
         const names = phase.tools.map((tool) => displayToolName(tool.name));
@@ -5046,10 +5048,10 @@ export default defineComponent({
     }
 
     function terminalToolStatus(text: string, isError: boolean) {
-      if (!isError) return "Completed";
-      if (/MCP client timed out/i.test(text)) return "Timed out";
-      if (/MCP tool cancelled/i.test(text)) return "Cancelled";
-      return "Failed";
+      if (!isError) return "完成";
+      if (/MCP client timed out/i.test(text)) return "超时";
+      if (/MCP tool cancelled/i.test(text)) return "已取消";
+      return "失败";
     }
 
     function toolMessageTitle(message: ChatMessage) {
