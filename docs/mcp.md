@@ -17,7 +17,7 @@ PiAgentUI 把 MCP 作为插件能力处理，不作为独立的常驻系统。
 
 PiAgentUI 销毁会话时会先发送 `session_shutdown`，再释放底层会话。这样 MCP bridge 不依赖前端切换状态，也不会在配置重载、删除会话或服务退出时继续占用已启动的 MCP 进程。`mcp.servers.<server>.idleTimeoutMs` 可覆盖默认空闲关闭时间。
 
-MCP worker 由进程级共享 coordinator 按 `项目 cwd + plugin path + plugin ID + server name + 生效配置` 生成确定性 runtime ID。多个扩展实例或会话刷新上下文并发首次调用同一 server 时，共用一个启动 Promise、Client 和 transport；运行时注册表禁止覆盖仍处于 starting/running/stopping 或 PID 仍存活的同 ID 记录。共享 runtime 按会话代次记录 owner，最后一个 owner 释放后才关闭；启动尚未完成时释放最后一个 owner，也会等待启动收敛后关闭，不会清空局部 Map 后遗留 worker。整个过程由事件驱动，不做后台轮询。
+MCP worker 由进程级共享 coordinator 按 `项目 cwd + plugin path + plugin ID + server name + 生效配置` 生成确定性 runtime ID。多个扩展实例或会话刷新上下文并发首次调用同一 server 时，共用一个启动 Promise、Client 和 transport；运行时注册表禁止覆盖仍处于 starting/running/stopping 或 PID 仍存活的同 ID 记录。共享 runtime 按会话代次记录 owner，最后一个 owner 释放后才关闭；启动尚未完成时释放最后一个 owner，也会等待启动收敛后关闭，不会清空局部 Map 后遗留 worker。插件事务通过运行时注册表直接停止 worker 时，也会同步失效 coordinator 中对应的 runtime；当前 agent session 后续调用会按需创建新 Client 和 transport，不会复用已关闭的连接。整个过程由事件驱动，不做后台轮询。
 
 stdio worker 只会通过 SDK transport 关闭 PiAgentUI 自己启动并持有 PID 的子进程，不按命令行模糊匹配其他 Node 进程。registry 只有在确认对应 PID 已退出后才能注销 stopped runtime；关闭失败或 PID 仍存活时保留 crashed 记录并返回错误，不能让后续启动静默覆盖。
 

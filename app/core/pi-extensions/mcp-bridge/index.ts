@@ -266,6 +266,7 @@ async function startMcpServer(
 function stopMcpServer(server: ActiveMcpServer): Promise<void> {
   if (server.closePromise) return server.closePromise;
   server.closing = true;
+  forgetSharedMcpRuntime(server.runtimeId, server);
   server.closePromise = (async () => {
     clearMcpIdleTimer(server);
     const pid = server.transport instanceof StdioClientTransport ? server.transport.pid ?? undefined : undefined;

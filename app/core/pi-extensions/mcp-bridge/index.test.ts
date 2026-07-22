@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { listMcpRuntimes } from "../../mcp-runtime-registry.ts";
+import { listMcpRuntimes, stopMcpRuntimes } from "../../mcp-runtime-registry.ts";
 import { pathKey } from "../../path-utils.ts";
 import mcpBridge from "./index.ts";
 
@@ -142,6 +142,46 @@ test("two extension instances share one worker during concurrent first tool call
       emit(first.handlers, "session_shutdown", {}, root),
       emit(second.handlers, "session_shutdown", {}, root)
     ]);
+    if (previousPlanDir === undefined) delete process.env.PIAGENTUI_MCP_PLAN_DIR;
+    else process.env.PIAGENTUI_MCP_PLAN_DIR = previousPlanDir;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("registry stop reconnects the current session on its next tool call", async () => {
+  const root = mkdtempSync(join(tmpdir(), "piagentui-mcp-registry-restart-"));
+  const planDir = join(root, "plans");
+  const serverFile = join(root, "server.mjs");
+  const startMarker = join(root, "worker-starts.log");
+  const previousPlanDir = process.env.PIAGENTUI_MCP_PLAN_DIR;
+  const extension = createTestExtension();
+  mkdirSync(planDir, { recursive: true });
+  writeFileSync(serverFile, testMcpServerSource(), "utf8");
+
+  try {
+    process.env.PIAGENTUI_MCP_PLAN_DIR = planDir;
+    writeRuntimePlan(planDir, root, serverFile, startMarker);
+    mcpBridge(extension.pi);
+    await emit(extension.handlers, "session_start", {}, root);
+
+    const tool = requireTool(extension.tools, "mcp__demo__worker__quick");
+    const firstResult = await tool.execute("before-replace", { delayMs: 20 });
+    assert.match(firstResult.content[0]?.text ?? "", /20/);
+    assert.equal(listMcpRuntimes({ cwd: root }).length, 1);
+
+    await stopMcpRuntimes({ cwd: root, pluginId: "demo", pluginPath: root }, "plugin-replace");
+    assert.equal(listMcpRuntimes({ cwd: root }).length, 0);
+
+    const secondResult = await tool.execute("after-replace", { delayMs: 20 });
+    assert.match(secondResult.content[0]?.text ?? "", /20/);
+    const starts = readFileSync(startMarker, "utf8").trim().split(/\r?\n/).filter(Boolean);
+    assert.equal(starts.length, 2);
+    assert.equal(listMcpRuntimes({ cwd: root }).length, 1);
+
+    await emit(extension.handlers, "session_shutdown", {}, root);
+    assert.equal(listMcpRuntimes({ cwd: root }).length, 0);
+  } finally {
+    await emit(extension.handlers, "session_shutdown", {}, root).catch(() => {});
     if (previousPlanDir === undefined) delete process.env.PIAGENTUI_MCP_PLAN_DIR;
     else process.env.PIAGENTUI_MCP_PLAN_DIR = previousPlanDir;
     rmSync(root, { recursive: true, force: true });
