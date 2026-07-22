@@ -944,6 +944,10 @@ export default defineComponent({
       { label: "消息", value: formatStat(currentSessionStats.value.totalMessages) },
       { label: "输入", value: formatStat(currentSessionStats.value.tokens.input) },
       { label: "输出", value: formatStat(currentSessionStats.value.tokens.output) },
+      {
+        label: "缓存命中率",
+        value: formatCacheHitRate(currentSessionStats.value.tokens.input, currentSessionStats.value.tokens.cacheRead)
+      },
       { label: "上下文", value: formatContextPercent(currentSessionContextPercent.value) }
     ]);
     const modelSetupHint = computed(() => {
@@ -4624,6 +4628,12 @@ export default defineComponent({
     function formatContextPercent(value: number | undefined) {
       if (value === undefined || Number.isNaN(value)) return "0%";
       return `${Math.round(value)}%`;
+    }
+
+    function formatCacheHitRate(input: number, cacheRead: number) {
+      const totalInput = input + cacheRead;
+      if (totalInput <= 0) return "0%";
+      return `${Math.round((cacheRead / totalInput) * 100)}%`;
     }
 
     async function cloneSession() {
