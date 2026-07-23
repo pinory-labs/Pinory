@@ -481,7 +481,7 @@ async function installOpenClawStorePluginPackage(
         writeFileSync(targetPath, file.content);
       }
       if (manifest.format === "openclaw") {
-        writeFileSync(join(targetDir, "plugin.json"), `${JSON.stringify(migrateOpenClawPluginManifest(manifest.raw, pluginId), null, 2)}\n`, "utf8");
+        writeFileSync(join(targetDir, "plugin.json"), `${JSON.stringify(migrateOpenClawPluginManifest(manifest.raw, pluginId, packageFiles), null, 2)}\n`, "utf8");
         rmSync(join(targetDir, manifest.path), { force: true });
       }
       writeFileSync(join(targetDir, "_piagentui_meta.json"), `${JSON.stringify({
@@ -1114,7 +1114,7 @@ function readOpenClawPackageManifest(
   };
 }
 
-function migrateOpenClawPluginManifest(raw: Record<string, unknown>, fallbackId: string): Record<string, JsonValue> {
+function migrateOpenClawPluginManifest(raw: Record<string, unknown>, fallbackId: string, packageFiles: OpenClawStorePackageFile[] = []): Record<string, JsonValue> {
   const id = readStringValue(raw.id) ?? fallbackId;
   const name = readStringValue(raw.name) ?? id;
   const migrated: Record<string, JsonValue> = {
@@ -1128,6 +1128,7 @@ function migrateOpenClawPluginManifest(raw: Record<string, unknown>, fallbackId:
   const serverApis = toJsonValue(raw.serverApis);
   const skills = readStringList(raw.skills);
   const configPanel = toJsonValue(raw.configPanel);
+  const uiPanels = toJsonValue(raw.uiPanels);
   const configSchema = toJsonValue(raw.configSchema);
   const uiHints = toJsonValue(raw.uiHints);
   const mcp = toJsonValue(raw.mcp);
@@ -1140,12 +1141,29 @@ function migrateOpenClawPluginManifest(raw: Record<string, unknown>, fallbackId:
   if (serverApis !== undefined) migrated.serverApis = serverApis;
   if (skills.length > 0) migrated.skills = skills;
   if (configPanel !== undefined) migrated.configPanel = configPanel;
+  if (uiPanels !== undefined) migrated.uiPanels = uiPanels;
+  const runtimeEntries = readOpenClawRuntimeEntries(raw, packageFiles);
+  if (runtimeEntries.length > 0) migrated.runtimeEntries = runtimeEntries;
   if (mcp !== undefined) migrated.mcp = mcp;
   if (channels !== undefined) migrated.channels = channels;
   if (capabilities !== undefined) migrated.capabilities = capabilities;
   if (configSchema !== undefined) migrated.configSchema = configSchema;
   if (uiHints !== undefined) migrated.uiHints = uiHints;
   return migrated;
+}
+
+function readOpenClawRuntimeEntries(raw: Record<string, unknown>, packageFiles: OpenClawStorePackageFile[]): string[] {
+  const declared = readStringList(raw.runtimeEntries);
+  if (declared.length > 0) return declared;
+  const packageFile = packageFiles.find((file) => file.path.replace(/\\/g, "/") === "package.json");
+  if (!packageFile) return [];
+  try {
+    const packageJson = JSON.parse(packageFile.content.toString("utf8")) as Record<string, unknown>;
+    const openClaw = isRecord(packageJson.openclaw) ? packageJson.openclaw : undefined;
+    return readStringList(openClaw?.extensions);
+  } catch {
+    return [];
+  }
 }
 
 function migrateOpenClawCapabilities(raw: Record<string, unknown>): JsonValue | undefined {

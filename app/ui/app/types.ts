@@ -76,13 +76,24 @@ export type PluginManifest = {
   format: "plugin" | "openclaw" | "none";
   manifestPath?: string;
   skills: string[];
+  runtimeEntries: string[];
   projectServices: Record<string, PluginProjectService>;
   configPanel?: PluginConfigPanel;
+  uiPanels: PluginPanel[];
   mcp?: PluginMcpManifest;
   channels: Record<string, PluginChannel>;
   capabilities?: PluginCapabilities;
   configSchema?: unknown;
   uiHints: Record<string, PluginConfigUiHint>;
+};
+
+export type PluginPanel = {
+  placement: "right";
+  id: string;
+  label: string;
+  entry: string;
+  icon?: string;
+  order: number;
 };
 
 export type PluginProjectService = {

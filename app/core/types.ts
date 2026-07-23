@@ -121,14 +121,25 @@ export type UiPluginManifest = {
   format: "plugin" | "openclaw" | "none";
   manifestPath?: string;
   skills: string[];
+  runtimeEntries: string[];
   projectServices: Record<string, UiPluginProjectService>;
   serverApis: Record<string, UiPluginServerApi>;
   configPanel?: UiPluginConfigPanel;
+  uiPanels: UiPluginPanel[];
   mcp?: UiPluginMcpManifest;
   channels: Record<string, UiPluginChannel>;
   capabilities?: UiPluginCapabilities;
   configSchema?: JsonValue;
   uiHints: Record<string, UiPluginConfigUiHint>;
+};
+
+export type UiPluginPanel = {
+  placement: "right";
+  id: string;
+  label: string;
+  entry: string;
+  icon?: string;
+  order: number;
 };
 
 export type UiPluginLifecycle = "static" | "lazy" | "project";

@@ -18,7 +18,7 @@
 | 模型供应商、模型列表、思考等级、兼容项 | `models.md` |
 | SYSTEM / AGENTS / APPEND_SYSTEM 合成规则 | `prompts.md` |
 | skill / prompt / theme 资源层级 | `resources.md` |
-| 插件加载、启用、配置、后台生命周期、依赖、OpenClaw 兼容 | `plugin-management.md` |
+| 插件加载、启用、配置、右侧插件面板、后台生命周期、依赖、OpenClaw 兼容 | `plugin-management.md` |
 | OpenClaw 商店、SkillHub / ClawHub 搜索、迁移安装 | `plugin-stores.md` |
 | MCP 工具、工具清单缓存、按需连接 | `mcp.md` |
 | 长期记忆、MemPalace、全局/项目记忆 | `memory.md` |

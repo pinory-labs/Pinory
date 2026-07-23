@@ -20,6 +20,7 @@ import { attachPromptModelSelection, reconcileRuntimeModelSelection, snapshotPro
 import { stripPromptMetadataBlocks } from "./app/prompt-metadata";
 import { messageCanProvideRecentMedia, recentMediaReferenceMaxItems, recentMediaReferenceMaxTurns } from "./app/recent-media";
 import { applyDocumentTheme, persistThemePreference, readThemePreference } from "./app/theme-preference";
+import { activeRightPanelTab, buildPluginPanelUrl, collectRightPluginPanels, type RightPanelTab, type RightPluginPanel } from "./app/right-panel";
 import { isAbortMessage } from "../shared/abort-message";
 import { redactMcpValue } from "../core/mcp-security";
 import {
@@ -455,6 +456,7 @@ export default defineComponent({
     const isSidebarVisible = ref(true);
     const isSidebarDrawerOpen = ref(false);
     const isRightPanelVisible = ref(false);
+    const rightPanelTab = ref<RightPanelTab>("resources");
     const sidebarWidth = ref(readStoredNumber("piagentui.sidebarWidth", 260));
     const rightPanelWidth = ref(readStoredNumber("piagentui.rightPanelWidth", 320));
     const activeColumnResize = ref<"sidebar" | "right" | null>(null);
@@ -886,6 +888,24 @@ export default defineComponent({
       if (!preview) return "";
       if (preview.contentBase64) return `data:${preview.mime};base64,${preview.contentBase64}`;
       return `/api/file-download?projectId=${encodeURIComponent(activeProjectId.value)}&path=${encodeURIComponent(projectRelativePreviewPath(preview))}&inline=1`;
+    });
+    const rightPluginPanels = computed(() => {
+      return collectRightPluginPanels(resources.value);
+    });
+    const activeRightPluginPanel = computed<RightPluginPanel | null>(() => {
+      const tab = activeRightPanelTab(rightPanelTab.value, rightPluginPanels.value);
+      if (tab === "resources") return null;
+      return rightPluginPanels.value.find((panel) => panel.key === tab) ?? null;
+    });
+    const pluginPanelSourceUrl = computed(() => {
+      const panel = activeRightPluginPanel.value;
+      if (!panel || !activeProjectId.value || !activeSessionId.value || isBlankSession.value) return "";
+      return buildPluginPanelUrl({
+        projectId: activeProjectId.value,
+        sessionId: activeSessionId.value,
+        panel,
+        darkMode: isDarkMode.value
+      });
     });
     const previewDownloadUrl = computed(() => {
       if (!previewResource.value) return "";
@@ -1633,6 +1653,9 @@ export default defineComponent({
       document.addEventListener("pointerdown", handleCapabilityPickerPointerDown, true);
     });
 
+    watch(rightPluginPanels, (panels) => {
+      rightPanelTab.value = activeRightPanelTab(rightPanelTab.value, panels);
+    });
     onBeforeUnmount(() => {
       document.removeEventListener("pointerdown", handleCapabilityPickerPointerDown, true);
     });
@@ -4460,6 +4483,12 @@ export default defineComponent({
       notice.value = isRightPanelVisible.value ? "已显示右侧栏。" : "已隐藏右侧栏。";
     }
 
+    function selectRightPanelTab(tab: string) {
+      rightPanelTab.value = activeRightPanelTab(tab, rightPluginPanels.value);
+      if (isMobileLayout.value) closeSidebarDrawer();
+      isRightPanelVisible.value = true;
+    }
+
     function toggleTheme() {
       isDarkMode.value = !isDarkMode.value;
       const theme = isDarkMode.value ? "dark" : "light";
@@ -5594,6 +5623,7 @@ export default defineComponent({
       }
       const data = (await response.json()) as FilePreview;
       previewResource.value = data;
+      rightPanelTab.value = "resources";
       previewMode.value = data.language === "markdown" || data.kind === "docx" ? "preview" : "source";
       previewWrapLines.value = true;
       isPreviewEditing.value = false;
@@ -6781,6 +6811,10 @@ export default defineComponent({
       refreshAllDone,
       refreshFilesDone,
       isRightPanelVisible,
+      rightPanelTab,
+      rightPluginPanels,
+      activeRightPluginPanel,
+      pluginPanelSourceUrl,
       isRightPanelBackdropVisible,
       isSidebarBackdropVisible,
       isMobileLayout,
@@ -7131,6 +7165,7 @@ export default defineComponent({
       toggleProjectMenu,
       isProjectFileExpanded,
       toggleRightPanel,
+      selectRightPanelTab,
       toggleSidebar,
       toggleTheme,
       toggleTopPanel,

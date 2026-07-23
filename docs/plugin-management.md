@@ -214,13 +214,15 @@ configSchema
 uiHints
 manifest skills
 mcp.servers
+uiPanels
+package.json.openclaw.extensions -> runtimeEntries（仅 UI 按需注册）
 SKILL.md 或完整 Skill 目录
 ```
 
 不直接支持：
 
 ```text
-OpenClaw runtime hook 自动接管
+OpenClaw 非 UI runtime hook 自动接管
 OpenClaw provider 自动注册
 OpenClaw channel runtime 自动接管
 OpenClaw 安装管理、账号体系和权限策略
@@ -310,6 +312,54 @@ resources\extensions\<plugin-id>\vendor
 ## Plugin Lifecycle
 
 ## Plugin Manifest Capabilities
+
+### 右侧插件面板
+
+插件通过静态 manifest 声明右侧面板。宿主不得在 `App.vue` 中按插件 ID 增加分支：
+
+```json
+{
+  "uiPanels": [
+    {
+      "placement": "right",
+      "id": "browser",
+      "label": "浏览器",
+      "entry": "./ui/browser-panel.html",
+      "icon": "browser",
+      "order": 100
+    }
+  ]
+}
+```
+
+静态 `uiPanels` 是首选路径。读取 manifest 不执行插件代码，不启动 MCP、project service 或 Agent，也不产生模型 Token。只有用户选中对应 Tab 时才创建 iframe；切换到资源预览、禁用插件或卸载插件后，该面板立即不可加载。
+
+PiAgentUI 同时支持按需捕获 OpenClaw 风格 UI runtime 注册。`plugin.json.runtimeEntries` 或导入时从 `package.json.openclaw.extensions` 迁移出的入口，不参与右栏 Tab 发现；只有该插件 iframe 首次请求 runtime metadata、session action、命名空间 HTTP 或 hosted media URL 时才加载。同一插件的多个入口按 manifest 顺序合并到一个共享注册实例，插件覆盖、禁用和卸载时整体失效。UI runtime 接管以下注册：
+
+```text
+registerControlUiDescriptor
+registerHttpRoute
+registerHostedMediaResolver
+registerSessionAction
+```
+
+`api.session.controls.registerControlUiDescriptor(...)` 和 `api.session.controls.registerSessionAction(...)` 与旧的平铺注册形式都可捕获。OpenClaw 原生 descriptor 只描述 `id/surface/label/schema/requiredScopes`，不包含 HTML 入口，因此它不会被错误解释成右栏 Tab；iframe 可通过 runtime metadata 接口读取 descriptor 和 action schema，再按自己的界面呈现。session action 的 payload 会在 handler 执行前按声明的 JSON Schema 校验。其他 OpenClaw runtime 注册在 UI-only 加载中为空操作，不能因为右栏交互而启动 provider、tool、channel、service、模型调用或后台监听。
+
+PiAgentUI 兼容的是上述宿主注册契约，不内置完整 OpenClaw SDK 依赖树。runtime 文件若在运行时 import `openclaw/plugin-sdk/*`，插件包必须自行携带或打包对应运行时代码；只有 TypeScript `import type` 的依赖不会进入运行时。这样不会为了未使用的插件把 OpenClaw 整套运行时塞进 PiAgentUI 进程。
+
+OpenClaw Canvas/A2UI 是消息或工具结果的预览协议，不是 `registerControlUiDescriptor` 的 iframe 入口。右侧插件面板可在自己的 HTML 内使用任意前端框架，但本通道不启动 OpenClaw Canvas gateway，也不实现 noVNC、视频流、CDP screencast 或 DOM 镜像。
+
+面板 iframe 通过同源认证 Cookie 加载，并使用 sandbox。宿主注入只读的 `window.__PIAGENTUI_PANEL_CONTEXT__`，包含 project/session/plugin/panel 标识以及 action、media、runtime metadata、runtime HTTP 地址。刷新面板只允许读取这些状态，不能创建 Agent session、发送模型请求、写聊天历史或改 Token 上下文。插件代码本身已拥有 Node 级信任，因此 iframe sandbox 主要用于限制意外导航和浏览器能力，不作为恶意插件的安全边界。
+
+面板静态入口和相对 CSS/JS/图片资产必须位于插件真实目录内。宿主同时检查规范化路径和 realpath，拒绝 `..`、绝对路径及符号链接/junction 越界。动态 runtime HTTP 路由统一挂到已认证的 `/api/extensions/ui-runtime/<pluginId>/...` 命名空间，不允许覆盖 PiAgentUI 核心路由。
+
+截图等二进制媒体不得通过 `/api/plugin-api` 或消息 JSON 传 Base64。插件将文件写到：
+
+```text
+<cwd>/.pi/data/<pluginId>/ui-panels/<panelId>/<sessionId>/<relativePath>
+```
+
+读取使用 `GET /api/extensions/ui-panel/media`。可传相对 `path`，也可传由 `registerHostedMediaResolver` 解析的 `url`；两种方式的最终 realpath 都必须仍在当前 project/plugin/panel/session 媒体目录内。服务端验证登录状态、插件启用状态、project/session 归属、panel 声明、realpath 边界和媒体 MIME 白名单，并返回 `Cache-Control: no-store` 与 `X-Content-Type-Options: nosniff`。媒体使用文件流响应，不进入聊天消息和模型上下文。
 
 `plugin.json` is the only runtime manifest format. `openclaw.plugin.json` is accepted only as an import source and is migrated to `plugin.json`.
 

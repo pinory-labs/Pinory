@@ -115,6 +115,20 @@ userdata\.pi         用户全局
 
 最终行为以 PiAgentUI 合成后的结果为准。
 
+## 右侧插件面板信息流
+
+右侧栏是通用宿主能力，固定保留“资源”预览，并只从启用插件的静态 `uiPanels` 声明生成其他 Tab。前端只维护 `resources | plugin:<pluginId>:<panelId>` 状态，不包含具体插件 ID。runtime descriptor 不参与 Tab 发现，避免用户只是打开右栏就执行所有插件代码。
+
+```text
+读取资源/manifest -> 生成面板描述，不执行插件代码
+用户选中插件 Tab -> 创建受 sandbox 限制的认证 iframe
+iframe 读取 runtime metadata 或调用 action/HTTP/hosted media -> 首次按需加载该插件 UI runtime
+iframe 普通媒体 -> 独立二进制 media 路由，不进入 JSON/Base64
+关闭或切换 Tab -> iframe 卸载
+```
+
+所有 UI panel API 都位于统一 `/api/*` 认证门之后，并同时校验 project、持久 session 和插件启用状态。刷新右栏不是会话运行操作：不得调用 `/api/agent/new`，不得触发模型，不得写 session JSONL，也不得改变聊天 Token 统计。移动端继续使用现有右栏抽屉，桌面端继续使用现有拖拽宽度，不复制第二套布局状态。
+
 ## 升级边界
 
 升级程序时可以替换：

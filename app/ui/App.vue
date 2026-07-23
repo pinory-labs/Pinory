@@ -1150,9 +1150,61 @@
           @click="closeRightPanel"
         ></button>
 
-        <aside v-if="isRightPanelVisible" class="right-panel" aria-label="资源预览">
-          <div class="right-panel-body">
-            <div v-if="previewResource" class="right-panel-preview">
+        <aside v-if="isRightPanelVisible" class="right-panel" :class="{ 'with-tabs': rightPluginPanels.length > 0 }" aria-label="右侧面板">
+          <nav v-if="rightPluginPanels.length > 0" class="right-panel-tabs" aria-label="右侧面板视图">
+            <button
+              type="button"
+              :class="{ active: !activeRightPluginPanel }"
+              title="资源预览"
+              @click="selectRightPanelTab('resources')"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M3 5h7l2 2h9v12H3Z"></path>
+              </svg>
+              <span>资源</span>
+            </button>
+            <button
+              v-for="panel in rightPluginPanels"
+              :key="panel.key"
+              type="button"
+              :class="{ active: activeRightPluginPanel?.key === panel.key }"
+              :title="`${panel.pluginName} · ${panel.label}`"
+              @click="selectRightPanelTab(panel.key)"
+            >
+              <svg v-if="panel.icon === 'browser'" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+                <path d="M3 9h18"></path>
+                <path d="M7 6.5h.01M10 6.5h.01"></path>
+              </svg>
+              <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+                <path d="M9 3v18"></path>
+              </svg>
+              <span>{{ panel.label }}</span>
+            </button>
+            <button class="right-panel-tabs-close" type="button" title="关闭右侧栏" @click="closeRightPanel">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M18 6 6 18"></path>
+                <path d="m6 6 12 12"></path>
+              </svg>
+            </button>
+          </nav>
+          <div class="right-panel-body" :class="{ 'plugin-active': activeRightPluginPanel }">
+            <div v-if="activeRightPluginPanel" class="plugin-panel-host">
+              <iframe
+                v-if="pluginPanelSourceUrl"
+                :key="pluginPanelSourceUrl"
+                :src="pluginPanelSourceUrl"
+                :title="activeRightPluginPanel.label"
+                sandbox="allow-scripts allow-forms allow-same-origin allow-downloads"
+                referrerpolicy="no-referrer"
+              ></iframe>
+              <div v-else class="right-panel-empty">
+                <strong>{{ activeRightPluginPanel.label }}</strong>
+                <span>当前没有可加载的持久会话。</span>
+              </div>
+            </div>
+            <div v-else-if="previewResource" class="right-panel-preview">
               <div class="right-panel-preview-head">
                 <span class="preview-title">
                   <strong>{{ previewResource.name }}</strong>

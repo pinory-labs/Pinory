@@ -586,6 +586,33 @@ button > svg {
   border-color: #263244;
 }
 
+.app-shell.dark .right-panel-tabs {
+  border-bottom-color: #334155;
+}
+
+.app-shell.dark .right-panel-tabs button {
+  color: #9aa8b9;
+}
+
+.app-shell.dark .right-panel-tabs button:hover {
+  color: #e5e7eb;
+  background: #273449;
+}
+
+.app-shell.dark .right-panel-tabs button.active {
+  color: #5eead4;
+  background: #183c3b;
+  box-shadow: inset 0 -2px #2dd4bf;
+}
+
+.app-shell.dark .right-panel-tabs .right-panel-tabs-close {
+  background: #172033;
+}
+
+.app-shell.dark .plugin-panel-host iframe {
+  background: #111827;
+}
+
 .app-shell.dark .tool-run-output,
 .app-shell.dark .right-panel-preview pre,
 .app-shell.dark .preview-editor {
@@ -4035,6 +4062,8 @@ textarea {
 }
 
 .right-panel {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
   position: relative;
   min-width: 0;
   min-height: 0;
@@ -4044,6 +4073,72 @@ textarea {
   box-shadow: -1px 0 0 rgba(255, 255, 255, 0.72) inset;
 }
 
+.right-panel.with-tabs {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.right-panel-tabs {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 40px;
+  overflow-x: auto;
+  padding: 5px 6px 0;
+  border-bottom: 1px solid #dfe5ee;
+  scrollbar-width: thin;
+}
+
+.right-panel-tabs button {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 8px;
+  color: #687386;
+  background: transparent;
+  border-radius: 5px 5px 0 0;
+  font-size: 12px;
+}
+
+.right-panel-tabs button:hover {
+  color: #1f2937;
+  background: #eef2f7;
+}
+
+.right-panel-tabs button.active {
+  color: #0f766e;
+  background: #e8f5f2;
+  box-shadow: inset 0 -2px #0f766e;
+}
+
+.right-panel-tabs button:not(.right-panel-tabs-close) span {
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.right-panel-tabs svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.right-panel-tabs .right-panel-tabs-close {
+  position: sticky;
+  right: 0;
+  margin-left: auto;
+  padding: 0;
+  background: #fbfcfe;
+}
+
 .right-panel-body {
   display: flex;
   flex-direction: column;
@@ -4051,6 +4146,25 @@ textarea {
   height: 100%;
   gap: 8px;
   padding: 10px;
+}
+
+.right-panel-body.plugin-active {
+  padding: 0;
+}
+
+.plugin-panel-host {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.plugin-panel-host iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  background: #ffffff;
 }
 
 .right-panel-empty {

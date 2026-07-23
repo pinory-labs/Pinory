@@ -53,7 +53,15 @@ POST   /api/models-config/fetch
 POST   /api/models-config/test
 POST   /api/upload
 POST   /api/upload-temp
+GET    /api/extensions/ui-panel
+GET    /api/extensions/ui-panel/:projectId/:sessionId/:pluginId/:panelId/*
+GET    /api/extensions/ui-panel/runtime
+GET    /api/extensions/ui-panel/media
+POST   /api/extensions/ui-panel/action
+GET|POST /api/extensions/ui-runtime/:projectId/:sessionId/:pluginId/:panelId/*
 ```
+
+右侧插件面板接口属于管理/UI 通道，不属于 Agent 会话运行通道。它们必须经过统一 API 认证，并验证插件启用状态及 project/session 归属。HTML、静态资产、runtime HTTP、session action 和二进制媒体分开传输；媒体响应使用文件流和 `no-store`，禁止通过 JSON 返回截图 Base64。调用这些接口不得创建 Agent session、调用模型或写聊天历史。
 
 规则：
 

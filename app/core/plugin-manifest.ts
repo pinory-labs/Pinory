@@ -12,6 +12,7 @@ import type {
   UiPluginConfigUiHint,
   UiPluginLifecycle,
   UiPluginManifest,
+  UiPluginPanel,
   UiPluginProjectService,
   UiPluginServerApi
 } from "./types.ts";
@@ -59,9 +60,11 @@ export function readPluginManifest(extensionPath: string): UiPluginManifest {
       format: fileName === "openclaw.plugin.json" ? "openclaw" : "plugin",
       manifestPath,
       skills: readStringArray(raw.skills),
+      runtimeEntries: readPluginRuntimeEntries(rootPath, fileName, raw),
       projectServices: readProjectServices(raw.projectServices),
       serverApis: readServerApis(raw.serverApis),
       configPanel: readPluginConfigPanel(raw.configPanel),
+      uiPanels: readPluginPanels(raw.uiPanels),
       mcp: readMcpManifest(raw.mcp),
       channels: readPluginChannels(raw.channels),
       capabilities: readPluginCapabilities(raw.capabilities),
@@ -76,16 +79,23 @@ export function readPluginManifest(extensionPath: string): UiPluginManifest {
     lifecycle: "lazy",
     format: "none",
     skills: [],
+    runtimeEntries: [],
     projectServices: {},
     serverApis: {},
+    uiPanels: [],
     channels: {},
     capabilities: undefined,
     uiHints: {}
   };
 }
 
-export function readPluginConfigState(projectDir: string, pluginId: string, manifest?: UiPluginManifest): UiPluginConfigState {
-  const globalSettingsPath = join(agentDir, "settings.json");
+export function readPluginConfigState(
+  projectDir: string,
+  pluginId: string,
+  manifest?: UiPluginManifest,
+  agentDirPath = agentDir
+): UiPluginConfigState {
+  const globalSettingsPath = join(agentDirPath, "settings.json");
   const projectSettingsPath = join(projectDir, ".pi", "settings.json");
   const systemConfig = readPluginConfigDefaults(manifest?.configSchema);
   const globalConfig = readPluginConfig(readSettingsRecord(globalSettingsPath), pluginId);
@@ -314,6 +324,43 @@ function readPluginConfigPanel(value: unknown): UiPluginConfigPanel | undefined 
     height: readPositiveNumber(value.height),
     timeoutMs: readPositiveNumber(value.timeoutMs)
   };
+}
+
+function readPluginRuntimeEntries(rootPath: string, manifestFileName: string, raw: SettingsRecord): string[] {
+  const declaredEntries = readStringArray(raw.runtimeEntries);
+  if (declaredEntries.length > 0 || manifestFileName !== "openclaw.plugin.json") return declaredEntries;
+  const packagePath = join(rootPath, "package.json");
+  if (!existsSync(packagePath)) return [];
+  const packageJson = readJsonObject(packagePath);
+  const openClaw = isRecord(packageJson.openclaw) ? packageJson.openclaw : undefined;
+  return readStringArray(openClaw?.extensions);
+}
+
+function readPluginPanels(value: unknown): UiPluginPanel[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const panels: UiPluginPanel[] = [];
+  for (const item of value) {
+    if (!isRecord(item) || item.placement !== "right") continue;
+    const id = typeof item.id === "string" ? normalizeServiceId(item.id) : undefined;
+    const label = readNonEmptyString(item.label);
+    const entry = readNonEmptyString(item.entry);
+    if (!id || !label || !entry || seen.has(id)) continue;
+    seen.add(id);
+    panels.push({
+      placement: "right",
+      id,
+      label,
+      entry,
+      icon: readNonEmptyString(item.icon),
+      order: readPanelOrder(item.order)
+    });
+  }
+  return panels.sort((left, right) => left.order - right.order || left.label.localeCompare(right.label) || left.id.localeCompare(right.id));
+}
+
+function readPanelOrder(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : 0;
 }
 
 function readPluginLifecycle(value: unknown): UiPluginLifecycle {

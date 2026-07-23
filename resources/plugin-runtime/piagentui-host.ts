@@ -105,9 +105,18 @@ export type UiPluginManifest = {
   format: "plugin" | "openclaw" | "none";
   manifestPath?: string;
   skills: string[];
+  runtimeEntries: string[];
   projectServices: Record<string, unknown>;
   serverApis: Record<string, unknown>;
   configPanel?: unknown;
+  uiPanels: Array<{
+    placement: "right";
+    id: string;
+    label: string;
+    entry: string;
+    icon?: string;
+    order: number;
+  }>;
   mcp?: unknown;
   channels: Record<string, unknown>;
   capabilities?: {

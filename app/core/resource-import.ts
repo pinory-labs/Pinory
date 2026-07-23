@@ -50,6 +50,7 @@ type ManifestInfo = {
   manifestPath: string;
   raw: Record<string, unknown>;
   skills: string[];
+  runtimeEntries: string[];
 };
 
 const manifestFileNames = ["plugin.json", "openclaw.plugin.json"] as const;
@@ -148,7 +149,7 @@ function previewPluginImport(
   actions.push("复制整个插件目录");
   if (manifest.format === "openclaw") {
     actions.push("转换 openclaw.plugin.json 为 plugin.json");
-    warnings.push("OpenClaw 插件只做目录迁移；MCP 和 channels 声明会保留，runtime hook、provider、OpenClaw channel runtime 暂不接管");
+    warnings.push("OpenClaw 插件会迁移 manifest、MCP、channels 和 UI runtime 入口；hook、provider 与 channel runtime 不会因打开右栏而自动启动");
   }
   if (manifest.skills.length > 0) {
     actions.push("保留 manifest skills 声明的插件附带 Skill");
@@ -234,7 +235,8 @@ function readPluginManifestInfo(pluginDir: string): ManifestInfo {
       format: fileName === "openclaw.plugin.json" ? "openclaw" : "plugin",
       manifestPath,
       raw,
-      skills: readStringArray(raw.skills)
+      skills: readStringArray(raw.skills),
+      runtimeEntries: readPluginRuntimeEntries(pluginDir, fileName, raw)
     };
   }
   throw new Error("插件目录必须包含 plugin.json 或 openclaw.plugin.json");
@@ -246,7 +248,8 @@ function writeMigratedPluginManifest(targetPath: string, sourcePath: string): vo
   const migrated: Record<string, JsonValue> = {
     id: sourceManifest.id,
     name: sourceManifest.name,
-    skills: sourceManifest.skills
+    skills: sourceManifest.skills,
+    runtimeEntries: sourceManifest.runtimeEntries
   };
   const description = readNonEmptyString(raw.description);
   const version = readNonEmptyString(raw.version);
@@ -254,6 +257,7 @@ function writeMigratedPluginManifest(targetPath: string, sourcePath: string): vo
   const projectServices = toJsonValue(raw.projectServices);
   const serverApis = toJsonValue(raw.serverApis);
   const configPanel = toJsonValue(raw.configPanel);
+  const uiPanels = toJsonValue(raw.uiPanels);
   const configSchema = toJsonValue(raw.configSchema);
   const uiHints = toJsonValue(raw.uiHints);
   const mcp = toJsonValue(raw.mcp);
@@ -265,6 +269,7 @@ function writeMigratedPluginManifest(targetPath: string, sourcePath: string): vo
   if (projectServices !== undefined) migrated.projectServices = projectServices;
   if (serverApis !== undefined) migrated.serverApis = serverApis;
   if (configPanel !== undefined) migrated.configPanel = configPanel;
+  if (uiPanels !== undefined) migrated.uiPanels = uiPanels;
   if (mcp !== undefined) migrated.mcp = mcp;
   if (channels !== undefined) migrated.channels = channels;
   if (capabilities !== undefined) migrated.capabilities = capabilities;
@@ -273,6 +278,16 @@ function writeMigratedPluginManifest(targetPath: string, sourcePath: string): vo
 
   writeFileSync(join(targetPath, "plugin.json"), `${JSON.stringify(migrated, null, 2)}\n`, "utf8");
   rmSync(join(targetPath, "openclaw.plugin.json"), { force: true });
+}
+
+function readPluginRuntimeEntries(pluginDir: string, manifestFileName: string, raw: Record<string, unknown>): string[] {
+  const declaredEntries = readStringArray(raw.runtimeEntries);
+  if (declaredEntries.length > 0 || manifestFileName !== "openclaw.plugin.json") return declaredEntries;
+  const packagePath = join(pluginDir, "package.json");
+  if (!existsSync(packagePath)) return [];
+  const packageJson = readJsonObject(packagePath);
+  const openClaw = isRecord(packageJson.openclaw) ? packageJson.openclaw : undefined;
+  return readStringArray(openClaw?.extensions);
 }
 
 function migrateOpenClawCapabilities(raw: Record<string, unknown>): JsonValue | undefined {

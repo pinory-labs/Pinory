@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { createHmac, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import type { SessionEntry, Skill } from "@earendil-works/pi-coding-agent";
@@ -29,6 +29,7 @@ import {
   listProjectFiles,
   listProjects,
   listSessions,
+  readSessionFileInfo,
   renameProject
 } from "../core/project-store.ts";
 import {
@@ -78,9 +79,15 @@ import {
 } from "./plugin-supervisor.ts";
 import { callPluginServerApi, invalidatePluginServerApiModules } from "./plugin-server-api.ts";
 import { createMessagePage, normalizeSessionPathMessages } from "./session-message-projection.ts";
+import { findEnabledPluginUiPanel, resolvePluginUiPanelAsset, resolvePluginUiPanelHostedMedia, resolvePluginUiPanelMedia } from "../core/plugin-ui-panels.ts";
+import { invalidatePluginUiRuntime, isPluginUiActionPayloadValid, loadPluginUiRuntime } from "../core/plugin-ui-runtime.ts";
+import { requiresApiAuthentication } from "./api-auth-policy.ts";
 
 const host = process.env.PIAGENTUI_HOST ?? "127.0.0.1";
 const port = Number.parseInt(process.env.PIAGENTUI_PORT ?? "30143", 10);
+const uiPanelSessionOwnershipCacheTtlMs = 30_000;
+const uiPanelSessionOwnershipCacheLimit = 512;
+const uiPanelSessionOwnershipCache = new Map<string, { projectPath: string; expiresAt: number }>();
 const defaultMessageLimit = 200;
 const maxMessageLimit = 1000;
 const authCookieName = "piagentui_auth";
@@ -223,7 +230,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
 
-  if (pathname.startsWith("/api/") && !isRequestAuthenticated(request)) {
+  if (requiresApiAuthentication(pathname) && !isRequestAuthenticated(request)) {
     sendJson(response, 401, { error: "Unauthorized", authRequired: true });
     return;
   }
@@ -609,6 +616,137 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       pluginId: readString(body, "pluginId"),
       apiId: readString(body, "apiId"),
       body
+    });
+    sendJson(response, 200, result);
+    return;
+  }
+
+  const uiRuntimeRouteMatch = pathname.match(/^\/api\/extensions\/ui-runtime\/([^/]+)\/([^/]+)\/([^/]+)\/([^/]+)(\/.*)?$/);
+  if (uiRuntimeRouteMatch) {
+    const projectId = decodeURIComponent(uiRuntimeRouteMatch[1]);
+    const sessionId = decodeURIComponent(uiRuntimeRouteMatch[2]);
+    const pluginId = decodeURIComponent(uiRuntimeRouteMatch[3]);
+    const panelId = decodeURIComponent(uiRuntimeRouteMatch[4]);
+    const project = findProject(projectId);
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
+    await assertSessionBelongsToProject(project, sessionId);
+    assertEnabledPluginUiPanel(project.path, pluginId, panelId);
+    await dispatchPluginUiRuntimeHttpRoute({
+      projectDir: project.path,
+      pluginId,
+      panelId,
+      projectId,
+      sessionId,
+      routePath: uiRuntimeRouteMatch[5] || "/",
+      request,
+      response,
+      url
+    });
+    return;
+  }
+
+  const uiPanelPathMatch = pathname.match(/^\/api\/extensions\/ui-panel\/([^/]+)\/([^/]+)\/([^/]+)\/([^/]+)(?:\/(.*))?$/);
+  if (uiPanelPathMatch && request.method === "GET") {
+    const projectId = decodeURIComponent(uiPanelPathMatch[1]);
+    const sessionId = decodeURIComponent(uiPanelPathMatch[2]);
+    const pluginId = decodeURIComponent(uiPanelPathMatch[3]);
+    const panelId = decodeURIComponent(uiPanelPathMatch[4]);
+    const assetPath = uiPanelPathMatch[5] ? decodeURIComponent(uiPanelPathMatch[5]) : "";
+    const project = findProject(projectId);
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
+    await assertSessionBelongsToProject(project, sessionId);
+    if (assetPath) {
+      await sendPluginUiPanelAsset({ projectDir: project.path, pluginId, panelId, assetPath }, response);
+    } else {
+      await sendPluginUiPanel({ projectId: project.id, projectDir: project.path, pluginId, panelId, sessionId }, response);
+    }
+    return;
+  }
+
+  if (pathname === "/api/extensions/ui-panel" && request.method === "GET") {
+    const projectId = readRequiredQueryString(url, "projectId");
+    const project = findProject(projectId);
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
+    const sessionId = readRequiredQueryString(url, "sessionId");
+    await assertSessionBelongsToProject(project, sessionId);
+    await sendPluginUiPanel({
+      projectId: project.id,
+      projectDir: project.path,
+      pluginId: readRequiredQueryString(url, "pluginId"),
+      panelId: readRequiredQueryString(url, "panelId"),
+      sessionId
+    }, response);
+    return;
+  }
+
+  if (pathname === "/api/extensions/ui-panel/runtime" && request.method === "GET") {
+    const projectId = readRequiredQueryString(url, "projectId");
+    const project = findProject(projectId);
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
+    const sessionId = readRequiredQueryString(url, "sessionId");
+    await assertSessionBelongsToProject(project, sessionId);
+    sendJson(response, 200, await readPluginUiPanelRuntimeMetadata({
+      projectDir: project.path,
+      pluginId: readRequiredQueryString(url, "pluginId"),
+      panelId: readRequiredQueryString(url, "panelId")
+    }));
+    return;
+  }
+
+  if (pathname === "/api/extensions/ui-panel/media" && request.method === "GET") {
+    const projectId = readRequiredQueryString(url, "projectId");
+    const project = findProject(projectId);
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
+    const sessionId = readRequiredQueryString(url, "sessionId");
+    await assertSessionBelongsToProject(project, sessionId);
+    const mediaPath = url.searchParams.get("path") ?? undefined;
+    const mediaUrl = url.searchParams.get("url") ?? undefined;
+    if ((!mediaPath && !mediaUrl) || (mediaPath && mediaUrl)) {
+      throw new HttpError(400, "Exactly one plugin media path or URL is required");
+    }
+    await sendPluginUiPanelMedia({
+      projectDir: project.path,
+      pluginId: readRequiredQueryString(url, "pluginId"),
+      panelId: readRequiredQueryString(url, "panelId"),
+      sessionId,
+      mediaPath,
+      mediaUrl
+    }, response);
+    return;
+  }
+
+  if (pathname === "/api/extensions/ui-panel/action" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    const projectId = readString(body, "projectId");
+    const project = findProject(projectId);
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
+    const sessionId = readString(body, "sessionId");
+    await assertSessionBelongsToProject(project, sessionId);
+    const result = await runPluginUiPanelAction({
+      projectDir: project.path,
+      pluginId: readString(body, "pluginId"),
+      panelId: readString(body, "panelId"),
+      actionId: readString(body, "actionId"),
+      sessionId,
+      payload: toJsonValue(body.payload)
     });
     sendJson(response, 200, result);
     return;
@@ -1694,10 +1832,11 @@ function sendText(response: ServerResponse, statusCode: number, data: string): v
   response.end(data);
 }
 
-function sendHtml(response: ServerResponse, statusCode: number, data: string): void {
+function sendHtml(response: ServerResponse, statusCode: number, data: string, extraHeaders: OutgoingHttpHeaders = {}): void {
   response.writeHead(statusCode, {
     "Content-Type": "text/html; charset=utf-8",
-    "Cache-Control": "no-store"
+    "Cache-Control": "no-store",
+    ...extraHeaders
   });
   response.end(data);
 }
@@ -1968,6 +2107,269 @@ function sendExtensionConfigPanel(options: {
   }
 
   sendHtml(response, 200, readFileSync(entryPath, "utf8"));
+}
+
+async function sendPluginUiPanel(options: {
+  projectId: string;
+  projectDir: string;
+  pluginId: string;
+  panelId: string;
+  sessionId: string;
+}, response: ServerResponse): Promise<void> {
+  const resolved = resolvePluginUiPanelEntry({
+    projectDir: options.projectDir,
+    agentDir,
+    pluginId: options.pluginId,
+    panelId: options.panelId
+  });
+  if (!resolved) throw new HttpError(404, "Plugin UI panel not found or disabled");
+
+  const context = serializeInlineScriptJson({
+    projectId: options.projectId,
+    sessionId: options.sessionId,
+    pluginId: options.pluginId,
+    panelId: options.panelId,
+    actionUrl: "/api/extensions/ui-panel/action",
+    mediaUrl: `/api/extensions/ui-panel/media?projectId=${encodeURIComponent(options.projectId)}&sessionId=${encodeURIComponent(options.sessionId)}&pluginId=${encodeURIComponent(options.pluginId)}&panelId=${encodeURIComponent(options.panelId)}`,
+    runtimeMetadataUrl: `/api/extensions/ui-panel/runtime?projectId=${encodeURIComponent(options.projectId)}&sessionId=${encodeURIComponent(options.sessionId)}&pluginId=${encodeURIComponent(options.pluginId)}&panelId=${encodeURIComponent(options.panelId)}`,
+    runtimeBaseUrl: `/api/extensions/ui-runtime/${encodeURIComponent(options.projectId)}/${encodeURIComponent(options.sessionId)}/${encodeURIComponent(options.pluginId)}/${encodeURIComponent(options.panelId)}`
+  });
+  const html = injectPanelContext(readFileSync(resolved.entryPath, "utf8"), context);
+  sendHtml(response, 200, html, {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'self'; connect-src 'self'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; worker-src 'self' blob:"
+  });
+}
+
+async function sendPluginUiPanelAsset(options: {
+  projectDir: string;
+  pluginId: string;
+  panelId: string;
+  assetPath: string;
+}, response: ServerResponse): Promise<void> {
+  const resolved = resolvePluginUiPanelEntry({
+    projectDir: options.projectDir,
+    agentDir,
+    pluginId: options.pluginId,
+    panelId: options.panelId
+  });
+  if (!resolved) throw new HttpError(404, "Plugin UI panel not found or disabled");
+  const asset = resolvePluginUiPanelAsset(resolved.pluginPath, resolved.panelEntry, options.assetPath);
+  const size = statSync(asset.filePath).size;
+  response.writeHead(200, {
+    "Content-Type": asset.contentType,
+    "Content-Length": size,
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'"
+  });
+  createReadStream(asset.filePath).pipe(response);
+}
+
+async function sendPluginUiPanelMedia(options: {
+  projectDir: string;
+  pluginId: string;
+  panelId: string;
+  sessionId: string;
+  mediaPath?: string;
+  mediaUrl?: string;
+}, response: ServerResponse): Promise<void> {
+  assertEnabledPluginUiPanel(options.projectDir, options.pluginId, options.panelId);
+  let media: { filePath: string; contentType: string };
+  if (options.mediaUrl) {
+    const runtime = await loadPluginUiRuntime({ projectDir: options.projectDir, agentDir, pluginId: options.pluginId });
+    let hostedPath: string | undefined;
+    for (const resolver of runtime?.hostedMediaResolvers ?? []) {
+      try {
+        const result = await resolver(options.mediaUrl);
+        if (typeof result === "string" && result.trim()) {
+          hostedPath = result;
+          break;
+        }
+      } catch {
+        continue;
+      }
+    }
+    if (!hostedPath) throw new HttpError(404, "Plugin UI panel media URL was not resolved");
+    media = resolvePluginUiPanelHostedMedia({
+      projectDir: options.projectDir,
+      pluginId: options.pluginId,
+      panelId: options.panelId,
+      sessionId: options.sessionId,
+      filePath: hostedPath
+    });
+  } else {
+    media = resolvePluginUiPanelMedia({
+      projectDir: options.projectDir,
+      pluginId: options.pluginId,
+      panelId: options.panelId,
+      sessionId: options.sessionId,
+      mediaPath: options.mediaPath ?? ""
+    });
+  }
+  const size = statSync(media.filePath).size;
+  response.writeHead(200, {
+    "Content-Type": media.contentType,
+    "Content-Length": size,
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Disposition": "inline"
+  });
+  createReadStream(media.filePath).pipe(response);
+}
+
+function resolvePluginUiPanelEntry(options: {
+  projectDir: string;
+  agentDir: string;
+  pluginId: string;
+  panelId: string;
+}): { pluginPath: string; panelEntry: string; entryPath: string } | undefined {
+  const staticPanel = findEnabledPluginUiPanel(options);
+  return staticPanel
+    ? { pluginPath: staticPanel.resource.path, panelEntry: staticPanel.panel.entry, entryPath: staticPanel.entryPath }
+    : undefined;
+}
+
+async function readPluginUiPanelRuntimeMetadata(options: {
+  projectDir: string;
+  pluginId: string;
+  panelId: string;
+}): Promise<JsonValue> {
+  assertEnabledPluginUiPanel(options.projectDir, options.pluginId, options.panelId);
+  const runtime = await loadPluginUiRuntime({ projectDir: options.projectDir, agentDir, pluginId: options.pluginId });
+  if (!runtime) return { descriptors: [], actions: [], diagnostics: [] };
+  return {
+    descriptors: runtime.descriptors,
+    actions: runtime.sessionActions.map((action) => ({
+      id: action.id,
+      ...(action.description ? { description: action.description } : {}),
+      ...(action.schema !== undefined ? { schema: action.schema } : {}),
+      ...(action.requiredScopes ? { requiredScopes: action.requiredScopes } : {})
+    })),
+    diagnostics: runtime.diagnostics.map((diagnostic) => ({ level: diagnostic.level, message: diagnostic.message }))
+  };
+}
+
+async function runPluginUiPanelAction(options: {
+  projectDir: string;
+  pluginId: string;
+  panelId: string;
+  actionId: string;
+  sessionId: string;
+  payload?: JsonValue;
+}): Promise<JsonValue> {
+  assertEnabledPluginUiPanel(options.projectDir, options.pluginId, options.panelId);
+  const runtime = await loadPluginUiRuntime({ projectDir: options.projectDir, agentDir, pluginId: options.pluginId });
+  const action = runtime?.sessionActions.find((item) => item.id === options.actionId);
+  if (!action) throw new HttpError(404, "Plugin UI action not found or disabled");
+  if (!isPluginUiActionPayloadValid(action.schema, options.payload)) {
+    throw new HttpError(400, "Plugin UI action payload does not match its schema");
+  }
+  const result = await action.handler({
+    pluginId: options.pluginId,
+    actionId: options.actionId,
+    sessionKey: options.sessionId,
+    payload: options.payload,
+    client: { scopes: ["operator.admin"] }
+  });
+  if (result === undefined) return { ok: true };
+  const jsonResult = toJsonValue(result);
+  if (jsonResult === undefined) throw new HttpError(500, "Plugin UI action returned a non-JSON result");
+  if (typeof jsonResult === "object" && jsonResult !== null && !Array.isArray(jsonResult)) {
+    return typeof jsonResult.ok === "boolean" ? jsonResult : { ok: true, ...jsonResult };
+  }
+  return { ok: true, result: jsonResult };
+}
+
+async function dispatchPluginUiRuntimeHttpRoute(options: {
+  projectDir: string;
+  pluginId: string;
+  panelId: string;
+  projectId: string;
+  sessionId: string;
+  routePath: string;
+  request: IncomingMessage;
+  response: ServerResponse;
+  url: URL;
+}): Promise<void> {
+  const runtime = await loadPluginUiRuntime({ projectDir: options.projectDir, agentDir, pluginId: options.pluginId });
+  const registration = runtime?.httpRoutes.find((route) => route.match === "prefix"
+    ? options.routePath === route.path || options.routePath.startsWith(`${route.path.replace(/\/$/, "")}/`)
+    : options.routePath === route.path);
+  if (!registration) throw new HttpError(404, "Plugin UI runtime route not found or disabled");
+
+  const previousUrl = options.request.url;
+  const previousProjectId = options.request.headers["x-piagentui-project-id"];
+  const previousSessionId = options.request.headers["x-piagentui-session-id"];
+  const previousPluginId = options.request.headers["x-piagentui-plugin-id"];
+  const previousPanelId = options.request.headers["x-piagentui-panel-id"];
+  const forwardedUrl = new URL(options.url.toString());
+  forwardedUrl.pathname = options.routePath;
+  options.request.url = `${forwardedUrl.pathname}${forwardedUrl.search}`;
+  options.request.headers["x-piagentui-project-id"] = options.projectId;
+  options.request.headers["x-piagentui-session-id"] = options.sessionId;
+  options.request.headers["x-piagentui-plugin-id"] = options.pluginId;
+  options.request.headers["x-piagentui-panel-id"] = options.panelId;
+  try {
+    await registration.handler(options.request, options.response);
+  } finally {
+    options.request.url = previousUrl;
+    restoreRequestHeader(options.request, "x-piagentui-project-id", previousProjectId);
+    restoreRequestHeader(options.request, "x-piagentui-session-id", previousSessionId);
+    restoreRequestHeader(options.request, "x-piagentui-plugin-id", previousPluginId);
+    restoreRequestHeader(options.request, "x-piagentui-panel-id", previousPanelId);
+  }
+  if (!options.response.headersSent && !options.response.writableEnded) {
+    throw new HttpError(404, "Plugin UI runtime route did not handle the request");
+  }
+}
+
+function injectPanelContext(html: string, serializedContext: string): string {
+  const script = `<script>window.__PIAGENTUI_PANEL_CONTEXT__=Object.freeze(${serializedContext});</script>`;
+  const headIndex = html.search(/<head(?:\s[^>]*)?>/i);
+  if (headIndex < 0) return `${script}${html}`;
+  const headEnd = html.indexOf(">", headIndex);
+  return headEnd < 0 ? `${script}${html}` : `${html.slice(0, headEnd + 1)}${script}${html.slice(headEnd + 1)}`;
+}
+
+function serializeInlineScriptJson(value: JsonValue): string {
+  return JSON.stringify(value).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026");
+}
+
+function assertEnabledPluginUiPanel(projectDir: string, pluginId: string, panelId: string): void {
+  if (!findEnabledPluginUiPanel({ projectDir, agentDir, pluginId, panelId })) {
+    throw new HttpError(404, "Plugin UI panel not found or disabled");
+  }
+}
+
+async function assertSessionBelongsToProject(project: UiProject, sessionId: string): Promise<void> {
+  const now = Date.now();
+  const expectedProjectPath = pathKey(project.path);
+  const cached = uiPanelSessionOwnershipCache.get(sessionId);
+  if (cached && cached.expiresAt > now && cached.projectPath === expectedProjectPath) return;
+  const sessionPath = await resolveSessionPath(sessionId);
+  const sessionInfo = sessionPath ? readSessionFileInfo(sessionPath) : undefined;
+  if (!sessionInfo?.cwd || pathKey(sessionInfo.cwd) !== expectedProjectPath) {
+    throw new HttpError(404, "Session not found for project");
+  }
+  uiPanelSessionOwnershipCache.delete(sessionId);
+  uiPanelSessionOwnershipCache.set(sessionId, {
+    projectPath: expectedProjectPath,
+    expiresAt: now + uiPanelSessionOwnershipCacheTtlMs
+  });
+  while (uiPanelSessionOwnershipCache.size > uiPanelSessionOwnershipCacheLimit) {
+    const oldest = uiPanelSessionOwnershipCache.keys().next().value as string | undefined;
+    if (oldest === undefined) break;
+    uiPanelSessionOwnershipCache.delete(oldest);
+  }
+}
+
+function restoreRequestHeader(request: IncomingMessage, name: string, value: string | string[] | undefined): void {
+  if (value === undefined) {
+    delete request.headers[name];
+    return;
+  }
+  request.headers[name] = value;
 }
 
 async function runExtensionConfigPanelRpc(options: {
@@ -2488,6 +2890,7 @@ async function stopPluginResourcesForMutation(
   const projects = scope === "global" ? listProjects() : listProjects().filter((project) => pathKey(project.path) === pathKey(projectDir));
   await Promise.all(projects.map((project) => stopProjectPluginServicesForPlugin(project.path, pluginId, "reload")));
   invalidatePluginServerApiModules(pluginPath);
+  invalidatePluginUiRuntime(pluginPath);
   await invalidateRpcSessions();
 }
 
@@ -2499,6 +2902,7 @@ async function refreshPluginAfterMutation(
   requireMcpSuccess = false
 ) {
   invalidatePluginServerApiModules(pluginPath);
+  invalidatePluginUiRuntime(pluginPath);
   const projects = scope === "global" ? listProjects() : listProjects().filter((project) => pathKey(project.path) === pathKey(projectDir));
   const cacheResults = (await Promise.all(projects.map((project) => refreshProjectMcpToolCaches(project.path, [pluginPath], true)))).flat();
   if (cacheResults.length === 0) {
