@@ -1,0 +1,138 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { buildAssistantRenderProjection, buildConversationTurnProjection } from "./conversation-turn.ts";
+import type { ChatMessage } from "./types.ts";
+
+const message = (id: string, role: ChatMessage["role"], extra: Partial<ChatMessage> = {}): ChatMessage => ({
+  id,
+  role,
+  text: "",
+  ...extra
+});
+
+test("projects one assistant header and footer across a tool loop", () => {
+  const messages = [
+    message("u1", "user"),
+    message("a1", "assistant", { provider: "newapi", model: "gpt-5.6-sol" }),
+    message("t1", "tool"),
+    message("a2", "assistant", { provider: "newapi", model: "gpt-5.6-sol" })
+  ];
+
+  const projection = buildConversationTurnProjection(messages);
+  assert.equal(projection.get("a1")?.firstAssistantId, "a1");
+  assert.equal(projection.get("a1")?.lastAssistantId, "a2");
+  assert.equal(projection.get("a2")?.modelLabel, "newapi / gpt-5.6-sol");
+});
+
+test("aggregates model usage once for the whole turn", () => {
+  const messages = [
+    message("u1", "user"),
+    message("a1", "assistant", { usage: { input: 100, output: 20, cacheRead: 80, cacheWrite: 0 } }),
+    message("a2", "assistant", { usage: { input: 30, output: 10, cacheRead: 15, cacheWrite: 5 } })
+  ];
+
+  const meta = buildConversationTurnProjection(messages).get("a2");
+  assert.deepEqual(meta?.usage, { input: 130, output: 30, cacheRead: 95, cacheWrite: 5 });
+  assert.equal(meta?.usageCalls, 2);
+});
+
+test("surfaces an actual model fallback once in the turn header", () => {
+  const messages = [
+    message("u1", "user"),
+    message("a1", "assistant", { provider: "newapi", model: "gpt-5.6-sol" }),
+    message("a2", "assistant", { provider: "newapi", model: "gpt-5.6-luna" })
+  ];
+
+  assert.equal(
+    buildConversationTurnProjection(messages).get("a1")?.modelLabel,
+    "newapi / gpt-5.6-sol -> newapi / gpt-5.6-luna"
+  );
+});
+
+test("keeps adjacent user turns independent", () => {
+  const messages = [
+    message("u1", "user"),
+    message("a1", "assistant"),
+    message("u2", "user"),
+    message("a2", "assistant")
+  ];
+
+  const projection = buildConversationTurnProjection(messages, "fallback");
+  assert.equal(projection.get("a1")?.key, "u1");
+  assert.equal(projection.get("a2")?.key, "u2");
+  assert.equal(projection.get("a2")?.modelLabel, "fallback");
+});
+
+test("keeps a settled assistant tool loop in one rendered bubble", () => {
+  const messages = [
+    message("u1", "user"),
+    message("a1", "assistant", {
+      blocks: [{ type: "text", text: "Planning." }]
+    }),
+    message("a2", "assistant", {
+      blocks: [
+        { type: "toolCall", toolCallId: "call-1", toolName: "read", input: {} },
+        { type: "toolCall", toolCallId: "call-2", toolName: "bash", input: {} }
+      ]
+    }),
+    message("a3", "assistant", {
+      blocks: [{ type: "thinking", thinking: "check results" }, { type: "text", text: "Done." }]
+    })
+  ];
+  const render = buildAssistantRenderProjection(messages);
+  const turns = buildConversationTurnProjection(messages, "", render.renderAnchorByAssistantId);
+
+  assert.equal(render.renderAnchorByAssistantId.get("a2"), "a1");
+  assert.equal(render.renderAnchorByAssistantId.get("a3"), "a1");
+  assert.equal(render.hiddenAssistantIds.has("a2"), true);
+  assert.equal(render.hiddenAssistantIds.has("a3"), true);
+  assert.deepEqual(
+    render.blocksByAssistantId.get("a1")?.map((block) => block.type),
+    ["text", "toolCall", "toolCall", "thinking", "text"]
+  );
+  assert.equal(turns.get("a3")?.lastAssistantId, "a1");
+});
+
+test("preserves thinking and tool order inside a merged assistant tool loop", () => {
+  const messages = [
+    message("u1", "user"),
+    message("a1", "assistant", {
+      blocks: [{ type: "thinking", thinking: "first" }, { type: "toolCall", toolCallId: "call-1", toolName: "read", input: {} }]
+    }),
+    message("a2", "assistant", {
+      blocks: [{ type: "thinking", thinking: "second" }, { type: "toolCall", toolCallId: "call-2", toolName: "write", input: {} }]
+    })
+  ];
+  const render = buildAssistantRenderProjection(messages);
+
+  assert.equal(render.hiddenAssistantIds.has("a2"), true);
+  assert.deepEqual(
+    render.blocksByAssistantId.get("a1")?.map((block) => block.type),
+    ["thinking", "toolCall", "thinking", "toolCall"]
+  );
+});
+
+test("does not merge tool loops across system, live, or failed boundaries", () => {
+  const messages = [
+    message("u1", "user"),
+    message("a1", "assistant", {
+      blocks: [{ type: "toolCall", toolCallId: "call-1", toolName: "read", input: {} }]
+    }),
+    message("system", "system"),
+    message("a2", "assistant", { blocks: [{ type: "toolCall", toolCallId: "call-2", toolName: "bash", input: {} }] }),
+    message("a3", "assistant", {
+      status: "pending",
+      blocks: [{ type: "toolCall", toolCallId: "call-3", toolName: "bash", input: {} }]
+    }),
+    message("a4", "assistant", {
+      status: "failed",
+      blocks: [{ type: "toolCall", toolCallId: "call-4", toolName: "bash", input: {} }]
+    })
+  ];
+  const render = buildAssistantRenderProjection(messages);
+
+  assert.equal(render.hiddenAssistantIds.size, 0);
+  assert.equal(render.renderAnchorByAssistantId.get("a2"), "a2");
+  assert.equal(render.renderAnchorByAssistantId.get("a3"), "a3");
+  assert.equal(render.renderAnchorByAssistantId.get("a4"), "a4");
+});

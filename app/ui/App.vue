@@ -342,7 +342,11 @@
           @pointerdown.stop="startColumnResize('sidebar', $event)"
         ></div>
 
-        <section class="chat-panel" :class="{ 'blank-session-start': isBlankSessionStart }">
+        <section
+          class="chat-panel"
+          :class="{ 'blank-session-start': isBlankSessionStart }"
+          :style="{ '--composer-status-clearance': composerStatusClearance }"
+        >
           <div class="chat-topbar">
             <button
               class="topbar-icon-button"
@@ -491,10 +495,11 @@
             </template>
           </div>
 
-          <div ref="messageList" class="message-list">
-            <div v-if="hasEarlierMessages" class="message-history-gate">
-              <button type="button" :disabled="isLoadingEarlierMessages" @click="void loadEarlierMessages()">
-                {{ isLoadingEarlierMessages ? '加载中...' : '加载更早消息' }}
+          <div ref="messageList" class="message-list" :class="{ 'reading-history': showJumpToBottom }">
+            <div ref="messageContent" class="message-list-content">
+            <div v-if="hasEarlierConversationMessages" class="message-history-gate">
+              <button type="button" :disabled="isLoadingEarlierMessages" @click="showEarlierConversationMessages">
+                {{ isLoadingEarlierMessages ? '加载中...' : '显示更早消息' }}
               </button>
               <span v-if="messageWindowSummary">{{ messageWindowSummary }}</span>
             </div>
@@ -508,7 +513,7 @@
             </div>
 
             <article
-              v-for="message in visibleMessages"
+              v-for="message in renderedConversationMessages"
               :key="message.id"
               class="message"
               :data-message-id="message.id"
@@ -520,11 +525,19 @@
                 'compact-marker-message': isCompactMarker(message),
                 'message-error': isAssistantMessageError(message),
                 'message-pending': message.status === 'pending',
-                'message-failed': message.status === 'failed'
+                'message-failed': message.status === 'failed',
+                'message-virtualized': shouldVirtualizeMessage(message),
+                'streaming-message': message.id === visibleStreamingMessage?.id,
+                'assistant-turn-continuation': isAssistantTurnContinuation(message),
+                'assistant-turn-final': isAssistantTurnFinal(message),
+                'active-user-message': isActiveUserMessage(message),
+                'user-message-collapsible': isCollapsibleUserMessage(message),
+                'user-message-expanded': isUserMessageExpanded(message)
               }"
             >
               <template v-if="message.role === 'user'">
                 <div class="user-bubble">
+                  <div class="user-bubble-content">
                   <template v-for="(block, index) in messageDisplayBlocks(message)" :key="block.type + '-' + index">
                     <p v-if="block.type === 'text'" class="message-text">{{ block.text }}</p>
                     <span v-else-if="block.type === 'image' && messageImageSrc(block, activeProjectId, activeProject.path)" class="message-media">
@@ -575,6 +588,19 @@
                     </div>
                   </template>
                   <small v-if="message.error">{{ message.error }}</small>
+                  </div>
+                  <button
+                    v-if="isCollapsibleUserMessage(message)"
+                    class="user-message-expand"
+                    type="button"
+                    :title="isUserMessageExpanded(message) ? '收起问题' : '展开完整问题'"
+                    :aria-label="isUserMessageExpanded(message) ? '收起问题' : '展开完整问题'"
+                    @click="toggleUserMessageExpansion(message)"
+                  >
+                    <svg viewBox="0 0 10 10" aria-hidden="true">
+                      <path d="M2 3.5 5 6.5 8 3.5"></path>
+                    </svg>
+                  </button>
                 </div>
                 <div class="message-actions user-actions">
                   <button type="button" :class="{ copied: copiedMessageId === message.id }" :title="copiedMessageId === message.id ? '已复制' : '复制消息'" @click="void copyMessage(message)">
@@ -630,115 +656,73 @@
                   <span>{{ isToolMessageError(message) ? '工具失败' : '工具结果' }}</span>
                   <span v-if="message.time">{{ message.time }}</span>
                 </div>
-                <div class="tool-run" :class="{ 'tool-run-error': isToolMessageError(message) }">
-                  <button class="tool-run-head" type="button" @click="toggleToolMessage(message)">
-                    <strong>{{ toolMessageTitle(message) }}</strong>
-                    <span>{{ toolMessagePreview(message) }}</span>
-                    <em>{{ toolMessageStatus(message) }}</em>
-                    <svg viewBox="0 0 10 10" aria-hidden="true">
-                      <path d="M2 3.5 5 6.5 8 3.5"></path>
-                    </svg>
-                  </button>
-                  <pre v-if="expandedToolMessageId === message.id" class="tool-run-output">{{ toolMessageOutput(message) }}</pre>
-                </div>
+                <ToolActivityGroup :items="toolMessageActivityItems(message)" @dismiss="dismissToolActivity" @toggle="toggleToolActivity" />
               </template>
 
               <template v-else>
-                <div class="assistant-meta">
-                  <span>{{ message.role === 'system' ? systemMetaLabel(message) : assistantMetaLabel(message) }}</span>
-                  <span
-                    v-if="message.id === visibleStreamingMessage?.id && streamingTokenStats.estimatedTokens > 0"
-                    class="stream-token-stats"
-                    title="预估 token 数（流式接收中）"
-                  >
-                    <svg viewBox="0 0 10 10" aria-hidden="true">
-                      <line x1="5" y1="1.5" x2="5" y2="8.5"></line>
-                      <polyline points="2 6 5 8.5 8 6"></polyline>
-                    </svg>
-                    <span>{{ streamingTokenStats.estimatedTokens }}</span>
-                    <em
-                      v-if="streamingTokenStats.tokensPerSecond !== null"
-                      class="stream-token-speed"
-                      :class="streamSpeedClass(streamingTokenStats.tokensPerSecond)"
-                    >{{ formatStreamingSpeed(streamingTokenStats.tokensPerSecond) }}</em>
-                  </span>
-                  <span v-if="message.id === visibleStreamingMessage?.id" class="streaming">正在生成</span>
+                <div v-if="message.role === 'system' || shouldShowAssistantHeader(message)" class="assistant-meta">
+                  <span>{{ message.role === 'system' ? systemMetaLabel(message) : assistantTurnMetaLabel(message) }}</span>
                 </div>
                 <div class="assistant-content">
                   <template v-if="message.role === 'assistant'">
-                    <template v-for="(block, index) in assistantOrderedBlocks(message)" :key="block.type + '-' + index">
-                      <p v-if="block.type === 'text'" class="message-text">{{ block.text }}</p>
-                      <span v-else-if="block.type === 'image' && messageImageSrc(block, activeProjectId, activeProject.path)" class="message-media">
-                        <img class="message-image" :src="messageImageSrc(block, activeProjectId, activeProject.path)" alt="图片附件" />
-                        <button v-if="canReferenceMediaBlock(block)" class="message-media-reference" type="button" title="引用媒体" aria-label="引用媒体" @click.stop="referenceMediaBlock(block)">
+                    <template v-for="item in assistantDisplayItems(message)" :key="item.key">
+                      <ToolActivityGroup
+                        v-if="item.kind === 'toolGroup'"
+                        :items="toolActivityItems(message, item.blocks)"
+                        @dismiss="dismissToolActivity"
+                        @toggle="toggleToolActivity"
+                      />
+                      <ThinkingDisclosure
+                        v-else-if="item.kind === 'thinkingGroup'"
+                        :active="isThinkingGroupActive(message, item)"
+                        :thoughts="item.blocks.map((block) => block.thinking)"
+                      />
+                      <p v-else-if="item.kind === 'block' && item.block.type === 'text'" class="message-text">{{ item.block.text }}</p>
+                      <span v-else-if="item.kind === 'block' && item.block.type === 'image' && messageImageSrc(item.block, activeProjectId, activeProject.path)" class="message-media">
+                        <img class="message-image" :src="messageImageSrc(item.block, activeProjectId, activeProject.path)" alt="图片附件" />
+                        <button v-if="canReferenceMediaBlock(item.block)" class="message-media-reference" type="button" title="引用媒体" aria-label="引用媒体" @click.stop="referenceMediaBlock(item.block)">
                           <svg viewBox="0 0 24 24" aria-hidden="true">
                             <path d="M10 13a5 5 0 0 0 7.1 0l2.1-2.1a5 5 0 0 0-7.1-7.1L11 4.9"></path>
                             <path d="M14 11a5 5 0 0 0-7.1 0l-2.1 2.1a5 5 0 0 0 7.1 7.1L13 19.1"></path>
                           </svg>
                         </button>
                       </span>
-                      <span v-else-if="block.type === 'video' && messageVideoSrc(block, activeProjectId, activeProject.path)" class="message-media">
-                        <video class="message-video" :src="messageVideoSrc(block, activeProjectId, activeProject.path)" controls preload="metadata"></video>
-                        <button v-if="canReferenceMediaBlock(block)" class="message-media-reference" type="button" title="引用媒体" aria-label="引用媒体" @click.stop="referenceMediaBlock(block)">
+                      <span v-else-if="item.kind === 'block' && item.block.type === 'video' && messageVideoSrc(item.block, activeProjectId, activeProject.path)" class="message-media">
+                        <video class="message-video" :src="messageVideoSrc(item.block, activeProjectId, activeProject.path)" controls preload="metadata"></video>
+                        <button v-if="canReferenceMediaBlock(item.block)" class="message-media-reference" type="button" title="引用媒体" aria-label="引用媒体" @click.stop="referenceMediaBlock(item.block)">
                           <svg viewBox="0 0 24 24" aria-hidden="true">
                             <path d="M10 13a5 5 0 0 0 7.1 0l2.1-2.1a5 5 0 0 0-7.1-7.1L11 4.9"></path>
                             <path d="M14 11a5 5 0 0 0-7.1 0l-2.1 2.1a5 5 0 0 0 7.1 7.1L13 19.1"></path>
                           </svg>
                         </button>
                       </span>
-                      <span v-else-if="block.type === 'attachment'" class="message-attachment">
+                      <span v-else-if="item.kind === 'block' && item.block.type === 'attachment'" class="message-attachment">
                         <svg viewBox="0 0 24 24" aria-hidden="true">
                           <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
                           <path d="M14 2v6h6"></path>
                         </svg>
-                        <span>{{ block.name }}</span>
+                        <span>{{ item.block.name }}</span>
                       </span>
-                      <div v-else-if="block.type === 'code'" class="message-code">
+                      <div v-else-if="item.kind === 'block' && item.block.type === 'code'" class="message-code">
                         <div class="message-code-head">
-                          <span class="message-code-language">{{ codeBlockLanguage(block) }}</span>
+                          <span class="message-code-language">{{ codeBlockLanguage(item.block) }}</span>
                           <button
                             type="button"
-                            :class="{ copied: copiedCodeBlockId === codeBlockId(message, index) }"
-                            :title="copiedCodeBlockId === codeBlockId(message, index) ? '已复制代码' : '复制代码'"
-                            @click.stop="void copyCodeBlock(message, block, index)"
+                            :class="{ copied: copiedCodeBlockId === codeBlockId(message, item.index) }"
+                            :title="copiedCodeBlockId === codeBlockId(message, item.index) ? '已复制代码' : '复制代码'"
+                            @click.stop="void copyCodeBlock(message, item.block, item.index)"
                           >
-                            <svg v-if="copiedCodeBlockId === codeBlockId(message, index)" viewBox="0 0 24 24" aria-hidden="true">
+                            <svg v-if="copiedCodeBlockId === codeBlockId(message, item.index)" viewBox="0 0 24 24" aria-hidden="true">
                               <path d="M20 6 9 17l-5-5"></path>
                             </svg>
                             <svg v-else viewBox="0 0 24 24" aria-hidden="true">
                               <rect x="9" y="9" width="13" height="13" rx="2"></rect>
                               <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
                             </svg>
-                            <span class="message-code-copy-label">{{ copiedCodeBlockId === codeBlockId(message, index) ? '已复制' : '复制' }}</span>
+                            <span class="message-code-copy-label">{{ copiedCodeBlockId === codeBlockId(message, item.index) ? '已复制' : '复制' }}</span>
                           </button>
                         </div>
-                        <pre class="message-code-body"><code>{{ block.code }}</code></pre>
-                      </div>
-                      <details v-else-if="block.type === 'thinking'" class="thinking-block">
-                        <summary>思考</summary>
-                        <pre>{{ block.thinking }}</pre>
-                      </details>
-                      <div
-                        v-else-if="block.type === 'toolCall'"
-                        class="tool-run"
-                        :class="{ 'tool-run-error': isToolCallError(block) }"
-                      >
-                        <button class="tool-run-head" type="button" @click="toggleToolCallBlock(message, block)">
-                          <strong>{{ toolCallTitle(block) }}</strong>
-                          <span>{{ toolCallPreview(block) }}</span>
-                          <em>{{ toolCallStatus(block) }}</em>
-                          <svg viewBox="0 0 10 10" aria-hidden="true">
-                            <path d="M2 3.5 5 6.5 8 3.5"></path>
-                          </svg>
-                        </button>
-                        <div v-if="isToolCallBlockExpanded(message, block)" class="tool-run-details">
-                          <pre class="tool-run-output tool-run-input">{{ toolCallInputText(block) }}</pre>
-                          <pre
-                            v-if="hasToolCallResult(block)"
-                            class="tool-run-output tool-run-result"
-                            :class="{ empty: isToolCallResultEmpty(block) }"
-                          >{{ toolCallResultText(block) }}</pre>
-                        </div>
+                        <pre class="message-code-body"><code>{{ item.block.code }}</code></pre>
                       </div>
                     </template>
                   </template>
@@ -750,7 +734,7 @@
                 </div>
                 <div v-if="message.role === 'system' || shouldShowAssistantFooter(message)" class="assistant-footer">
                   <span v-if="message.role === 'system'">{{ systemMetaLabel(message) }}</span>
-                  <span v-if="message.usage && shouldShowAssistantUsage(message)">{{ formatUsage(message.usage) }}</span>
+                  <span v-else-if="assistantTurnUsageLabel(message)">{{ assistantTurnUsageLabel(message) }}</span>
                   <button type="button" :class="{ copied: copiedMessageId === message.id }" :title="copiedMessageId === message.id ? '已复制' : '复制消息'" @click="void copyMessage(message)">
                     <svg v-if="copiedMessageId === message.id" viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M20 6 9 17l-5-5"></path>
@@ -761,132 +745,29 @@
                     </svg>
                     <span>{{ copiedMessageId === message.id ? '已复制' : '复制' }}</span>
                   </button>
-                  <em v-if="shouldShowAssistantTime(message)">{{ message.time ?? '' }}</em>
+                  <em v-if="message.time">{{ message.time }}</em>
                 </div>
               </template>
             </article>
 
-            <article
-              v-if="visibleStreamingMessage"
-              :key="visibleStreamingMessage.id"
-              class="message assistant-message streaming-message"
-              :data-message-id="visibleStreamingMessage.id"
-            >
-              <div class="assistant-meta">
-                <span>{{ assistantMetaLabel(visibleStreamingMessage) }}</span>
-                <span
-                  v-if="streamingTokenStats.estimatedTokens > 0"
-                  class="stream-token-stats"
-                  title="预估 token 数（流式接收中）"
-                >
-                  <svg viewBox="0 0 10 10" aria-hidden="true">
-                    <line x1="5" y1="1.5" x2="5" y2="8.5"></line>
-                    <polyline points="2 6 5 8.5 8 6"></polyline>
-                  </svg>
-                  <span>{{ streamingTokenStats.estimatedTokens }}</span>
-                  <em
-                    v-if="streamingTokenStats.tokensPerSecond !== null"
-                    class="stream-token-speed"
-                    :class="streamSpeedClass(streamingTokenStats.tokensPerSecond)"
-                  >{{ formatStreamingSpeed(streamingTokenStats.tokensPerSecond) }}</em>
-                </span>
-                <span class="streaming">正在生成</span>
-              </div>
-              <div class="assistant-content">
-                <template v-for="(block, index) in assistantOrderedBlocks(visibleStreamingMessage)" :key="block.type + '-' + index">
-                  <p v-if="block.type === 'text'" class="message-text">{{ block.text }}</p>
-                  <span v-else-if="block.type === 'image' && messageImageSrc(block, activeProjectId, activeProject.path)" class="message-media">
-                    <img class="message-image" :src="messageImageSrc(block, activeProjectId, activeProject.path)" alt="图片附件" />
-                    <button v-if="canReferenceMediaBlock(block)" class="message-media-reference" type="button" title="引用媒体" aria-label="引用媒体" @click.stop="referenceMediaBlock(block)">
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M10 13a5 5 0 0 0 7.1 0l2.1-2.1a5 5 0 0 0-7.1-7.1L11 4.9"></path>
-                        <path d="M14 11a5 5 0 0 0-7.1 0l-2.1 2.1a5 5 0 0 0 7.1 7.1L13 19.1"></path>
-                      </svg>
-                    </button>
-                  </span>
-                  <span v-else-if="block.type === 'video' && messageVideoSrc(block, activeProjectId, activeProject.path)" class="message-media">
-                    <video class="message-video" :src="messageVideoSrc(block, activeProjectId, activeProject.path)" controls preload="metadata"></video>
-                    <button v-if="canReferenceMediaBlock(block)" class="message-media-reference" type="button" title="引用媒体" aria-label="引用媒体" @click.stop="referenceMediaBlock(block)">
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M10 13a5 5 0 0 0 7.1 0l2.1-2.1a5 5 0 0 0-7.1-7.1L11 4.9"></path>
-                        <path d="M14 11a5 5 0 0 0-7.1 0l-2.1 2.1a5 5 0 0 0 7.1 7.1L13 19.1"></path>
-                      </svg>
-                    </button>
-                  </span>
-                  <span v-else-if="block.type === 'attachment'" class="message-attachment">
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                      <path d="M14 2v6h6"></path>
-                    </svg>
-                    <span>{{ block.name }}</span>
-                  </span>
-                  <div v-else-if="block.type === 'code'" class="message-code">
-                    <div class="message-code-head">
-                      <span class="message-code-language">{{ codeBlockLanguage(block) }}</span>
-                      <button
-                        type="button"
-                        :class="{ copied: copiedCodeBlockId === codeBlockId(visibleStreamingMessage, index) }"
-                        :title="copiedCodeBlockId === codeBlockId(visibleStreamingMessage, index) ? '已复制代码' : '复制代码'"
-                        @click.stop="void copyCodeBlock(visibleStreamingMessage, block, index)"
-                      >
-                        <svg v-if="copiedCodeBlockId === codeBlockId(visibleStreamingMessage, index)" viewBox="0 0 24 24" aria-hidden="true">
-                          <path d="M20 6 9 17l-5-5"></path>
-                        </svg>
-                        <svg v-else viewBox="0 0 24 24" aria-hidden="true">
-                          <rect x="9" y="9" width="13" height="13" rx="2"></rect>
-                          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                        </svg>
-                        <span class="message-code-copy-label">{{ copiedCodeBlockId === codeBlockId(visibleStreamingMessage, index) ? '已复制' : '复制' }}</span>
-                      </button>
-                    </div>
-                    <pre class="message-code-body"><code>{{ block.code }}</code></pre>
-                  </div>
-                  <details v-else-if="block.type === 'thinking'" class="thinking-block">
-                    <summary>思考</summary>
-                    <pre>{{ block.thinking }}</pre>
-                  </details>
-                  <div
-                    v-else-if="block.type === 'toolCall'"
-                    class="tool-run"
-                    :class="{ 'tool-run-error': isToolCallError(block) }"
-                  >
-                    <button class="tool-run-head" type="button" @click="toggleToolCallBlock(visibleStreamingMessage, block)">
-                      <strong>{{ toolCallTitle(block) }}</strong>
-                      <span>{{ toolCallPreview(block) }}</span>
-                      <em>{{ toolCallStatus(block) }}</em>
-                      <svg viewBox="0 0 10 10" aria-hidden="true">
-                        <path d="M2 3.5 5 6.5 8 3.5"></path>
-                      </svg>
-                    </button>
-                    <div v-if="isToolCallBlockExpanded(visibleStreamingMessage, block)" class="tool-run-details">
-                      <pre class="tool-run-output tool-run-input">{{ toolCallInputText(block) }}</pre>
-                      <pre
-                        v-if="hasToolCallResult(block)"
-                        class="tool-run-output tool-run-result"
-                        :class="{ empty: isToolCallResultEmpty(block) }"
-                      >{{ toolCallResultText(block) }}</pre>
-                    </div>
-                  </div>
-                </template>
-                <div v-if="isAssistantMessageError(visibleStreamingMessage)" class="assistant-error-block">
-                  <strong>{{ assistantErrorTitle(visibleStreamingMessage) }}</strong>
-                  <pre>{{ visibleStreamingMessage.errorMessage || 'PiAgent 返回了错误，但没有提供错误详情。' }}</pre>
-                </div>
-              </div>
-            </article>
-
-            <div v-if="shouldHoldStreamScroll && !visibleStreamingMessage" class="agent-phase-line">
-              <span>{{ phaseLabel(agentPhase) }}</span>
             </div>
-            <div
-              v-if="shouldHoldStreamScroll"
-              class="stream-spacer"
-              :style="{ height: streamSpacerHeight + 'px' }"
-              aria-hidden="true"
-            ></div>
           </div>
 
           <div class="composer-shell">
+            <button
+              v-if="showJumpToBottom"
+              class="conversation-jump-button"
+              type="button"
+              title="回到底部"
+              aria-label="回到底部"
+              @click="scrollMessagesToBottom('smooth')"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 5v14"></path>
+                <path d="m6 13 6 6 6-6"></path>
+              </svg>
+              <span v-if="isStreaming" aria-hidden="true"></span>
+            </button>
             <div v-if="isBlankSessionStart" class="blank-session-brand" aria-label="新会话">
               <div>
                 <span class="blank-session-mark">π</span>
@@ -894,7 +775,26 @@
                 <em>新会话</em>
               </div>
             </div>
-            <form class="composer" @submit.prevent="submitPrompt">
+            <div
+              v-if="isStreaming"
+              ref="composerStatusStack"
+              class="composer-status-stack"
+              :class="{ muted: showJumpToBottom }"
+              aria-live="polite"
+            >
+              <div class="composer-live-status">
+                <span class="composer-live-spinner" aria-hidden="true"></span>
+                <strong>{{ liveStreamStatusLabel }}</strong>
+                <span class="composer-live-elapsed">{{ streamElapsedSeconds }}s</span>
+                <span v-if="streamingTokenStats.tokensPerSecond !== null" class="composer-live-speed">
+                  {{ formatStreamingSpeed(streamingTokenStats.tokensPerSecond) }}
+                </span>
+                <span v-if="streamingTokenStats.estimatedTokens > 0" class="composer-live-tokens">
+                  约 {{ streamingTokenStats.estimatedTokens }} tokens
+                </span>
+              </div>
+            </div>
+            <form ref="composerForm" class="composer" :class="{ expanded: isComposerExpanded }" @submit.prevent="submitPrompt">
             <input ref="fileInput" class="composer-file-input" type="file" multiple @change="void handleAttachmentChange($event)" />
             <div class="composer-input-row">
               <div class="composer-body">
@@ -908,6 +808,7 @@
                 <textarea
                   ref="draftInput"
                   v-model="draft"
+                  rows="1"
                   placeholder="输入你的问题或任务..."
                   @compositionend="handleDraftCompositionEnd"
                   @compositionstart="handleDraftCompositionStart"

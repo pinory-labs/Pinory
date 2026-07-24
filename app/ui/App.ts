@@ -21,6 +21,26 @@ import { stripPromptMetadataBlocks } from "./app/prompt-metadata";
 import { messageCanProvideRecentMedia, recentMediaReferenceMaxItems, recentMediaReferenceMaxTurns } from "./app/recent-media";
 import { applyDocumentTheme, persistThemePreference, readThemePreference } from "./app/theme-preference";
 import { activeRightPanelTab, buildPluginPanelUrl, collectRightPluginPanels, type RightPanelTab, type RightPluginPanel } from "./app/right-panel";
+import { displayToolActivityName, groupAssistantDisplayBlocks, type AssistantDisplayItem, type ToolActivityItem, type ToolActivityState } from "./app/tool-activity";
+import { buildAssistantRenderProjection, buildConversationTurnProjection, type ConversationTurnMeta } from "./app/conversation-turn";
+import { useConversationScroll } from "./app/conversation-scroll";
+import {
+  conversationPartPageSize,
+  fullyRenderedRecentTurnCount,
+  fullConversationPartBudget,
+  idsOutsideRecentTurns,
+  initialConversationPartBudget,
+  selectRecentConversationTurns
+} from "./app/conversation-window";
+import { shouldExpandComposer } from "./app/composer-layout";
+import {
+  cloneComposerDraft,
+  hasComposerDraft,
+  mergeRejectedComposerDraft,
+  type ComposerDraftSnapshot
+} from "./app/composer-draft";
+import ThinkingDisclosure from "./components/ThinkingDisclosure.vue";
+import ToolActivityGroup from "./components/ToolActivityGroup.vue";
 import { isAbortMessage } from "../shared/abort-message";
 import { redactMcpValue } from "../core/mcp-security";
 import {
@@ -322,6 +342,7 @@ type SettingsPanelId = "runtime" | "model" | "resources" | "about";
 
 export default defineComponent({
   name: "App",
+  components: { ThinkingDisclosure, ToolActivityGroup },
   setup() {
     const projects = ref<Project[]>([]);
     const sessions = ref<Session[]>([]);
@@ -471,9 +492,7 @@ export default defineComponent({
     const isSavingDirectoryRestriction = ref(false);
     const selectedToolPreset = ref<ToolPresetId>("default");
     const isStreaming = ref(false);
-    const shouldHoldStreamScroll = ref(false);
     const streamState = ref<StreamingState>({ isStreaming: false, streamingMessage: null });
-    const streamSpacerHeight = ref(0);
     const streamStartedAt = ref<number | null>(null);
     const streamStatsUpdatedAt = ref(Date.now());
     const streamStatsTimer = ref<number | null>(null);
@@ -508,6 +527,8 @@ export default defineComponent({
     const isSavingPreview = ref(false);
     const deletingProjectFilePath = ref("");
     const expandedToolMessageId = ref<string | null>(null);
+    const dismissedToolActivityIds = ref<Set<string>>(new Set());
+    const expandedUserMessageId = ref<string | null>(null);
     const copiedMessageId = ref("");
     const copiedCodeBlockId = ref("");
     const copyFeedbackTimer = ref<number | null>(null);
@@ -517,10 +538,26 @@ export default defineComponent({
     const lastEventSeqBySession = new Map<string, number>();
     const refreshTimer = ref<number | null>(null);
     const messageList = ref<HTMLElement | null>(null);
+    const messageContent = ref<HTMLElement | null>(null);
     const initialMessageScrollDone = ref(false);
     const isPreservingMessageScroll = ref(false);
-    const pendingScrollToUserMessageId = ref("");
+    const {
+      pauseFollowing: pauseMessageFollowing,
+      requestFollow: requestMessageFollow,
+      settleToBottom: settleConversationToBottom,
+      scrollToBottom: scrollConversationToBottom,
+      showJumpToBottom
+    } = useConversationScroll(messageList, messageContent);
     const draftInput = ref<HTMLTextAreaElement | null>(null);
+    const composerForm = ref<HTMLFormElement | null>(null);
+    const composerStatusStack = ref<HTMLElement | null>(null);
+    const composerStatusHeight = ref(0);
+    const composerStatusClearance = computed(() => `${composerStatusHeight.value}px`);
+    const isComposerExpanded = ref(false);
+    const conversationPartBudget = ref(initialConversationPartBudget);
+    let conversationBudgetFrame: number | null = null;
+    let composerResizeObserver: ResizeObserver | null = null;
+    let composerStatusResizeObserver: ResizeObserver | null = null;
     const apiKeyInput = ref<HTMLInputElement | null>(null);
     const fileInput = ref<HTMLInputElement | null>(null);
     const customProjectInput = ref<HTMLInputElement | null>(null);
@@ -533,6 +570,7 @@ export default defineComponent({
     const customProjectMode = ref<"default" | "custom" | null>(null);
     const isCreatingDefaultProject = ref(false);
     const draft = ref("");
+    const deferredComposerDrafts = new Map<string, ComposerDraftSnapshot>();
     const isDraftComposing = ref(false);
     const lastDraftCompositionEndAt = ref(0);
     const notice = ref("正在连接 PiAgent...");
@@ -710,6 +748,20 @@ export default defineComponent({
         pendingMessages.value.filter((pending) => !hasMatchingRealMessage(pending))
       );
     });
+    const toolResultsByCallId = computed(() => {
+      const results = new Map<string, ChatMessage>();
+      for (const message of messages.value) {
+        if (message.role === "tool" && message.toolCallId) results.set(message.toolCallId, message);
+      }
+      return results;
+    });
+    const latestVisibleUserMessageId = computed(() => {
+      for (let index = visibleMessages.value.length - 1; index >= 0; index -= 1) {
+        const message = visibleMessages.value[index];
+        if (message?.role === "user") return message.id;
+      }
+      return "";
+    });
     const currentSessionStats = computed<SessionStats>(() => {
       const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
       let cost = 0;
@@ -769,6 +821,54 @@ export default defineComponent({
       if (!shouldShowMessage(message, collectToolCallIds(messages.value))) return null;
       return streamingMessageToDisplay(message);
     });
+    const unprojectedConversationMessages = computed(() => {
+      const streaming = visibleStreamingMessage.value;
+      if (!streaming) return visibleMessages.value;
+      const existingIndex = visibleMessages.value.length - 1;
+      if (visibleMessages.value[existingIndex]?.id !== streaming.id) return [...visibleMessages.value, streaming];
+      const result = visibleMessages.value.slice();
+      result[existingIndex] = streaming;
+      return result;
+    });
+    const assistantRenderProjection = computed(() =>
+      buildAssistantRenderProjection(visibleMessages.value, assistantOrderedBlocks)
+    );
+    const conversationTurnProjection = computed(() =>
+      buildConversationTurnProjection(
+        visibleMessages.value,
+        activeModel.value.label,
+        assistantRenderProjection.value.renderAnchorByAssistantId
+      )
+    );
+    const activeSettledTurnMeta = computed(() => {
+      const last = visibleMessages.value.at(-1);
+      return last ? conversationTurnProjection.value.get(last.id) ?? null : null;
+    });
+    const displayedConversationMessages = computed(() =>
+      unprojectedConversationMessages.value.filter((message) => (
+        message.role !== "assistant"
+        || message.id === visibleStreamingMessage.value?.id
+        || !assistantRenderProjection.value.hiddenAssistantIds.has(message.id)
+      ))
+    );
+    const conversationWindow = computed(() => selectRecentConversationTurns(
+      displayedConversationMessages.value,
+      conversationPartBudget.value,
+      (message) => message.role === "user",
+      (message) => {
+        if (message.role !== "assistant") return Math.max(messageDisplayBlocks(message).length, 1);
+        return Math.max(assistantRenderProjection.value.blocksByAssistantId.get(message.id)?.length ?? 0, 1);
+      }
+    ));
+    const renderedConversationMessages = computed(() => conversationWindow.value.items);
+    const hasBudgetedEarlierMessages = computed(() => conversationWindow.value.hiddenItemCount > 0);
+    const hasEarlierConversationMessages = computed(() => hasBudgetedEarlierMessages.value || hasEarlierMessages.value);
+    const virtualizedMessageIds = computed(() => idsOutsideRecentTurns(
+      renderedConversationMessages.value.filter((message) => message.status !== "pending"),
+      fullyRenderedRecentTurnCount,
+      (message) => message.role === "user",
+      (message) => message.id
+    ));
     const isBlankSessionStart = computed(() =>
       isBlankSession.value && visibleMessages.value.length === 0 && !visibleStreamingMessage.value && !isStreaming.value
     );
@@ -778,9 +878,19 @@ export default defineComponent({
       const estimatedTokens = Math.round(messageApproxChars(message) / 4);
       return { estimatedTokens, tokensPerSecond: streamSpeedTps.value };
     });
-    const lastVisibleMessageId = computed(() => {
-      const list = visibleMessages.value;
-      return list.length > 0 ? list[list.length - 1]?.id ?? "" : "";
+    const streamElapsedSeconds = computed(() => {
+      streamStatsUpdatedAt.value;
+      if (!isStreaming.value || streamStartedAt.value === null) return 0;
+      return Math.max(0, Math.floor((Date.now() - streamStartedAt.value) / 1000));
+    });
+    const liveStreamStatusLabel = computed(() => {
+      streamStatsUpdatedAt.value;
+      if (agentPhase.value?.kind === "running_tools") return phaseLabel(agentPhase.value).replace(/\.\.\.$/, "");
+      const blocks = visibleStreamingMessage.value ? messageDisplayBlocks(visibleStreamingMessage.value) : [];
+      const lastBlock = blocks.at(-1);
+      if (lastBlock?.type === "thinking") return "思考中";
+      if (blocks.some((block) => block.type === "text" && block.text.trim())) return "正在生成";
+      return phaseLabel(agentPhase.value).replace(/\.\.\.$/, "");
     });
     const availableThinkingLevels = computed(() => {
       if (!sendModel.value.reasoning) return thinkingLevels.filter((level) => level.id === "off");
@@ -2179,7 +2289,9 @@ export default defineComponent({
         const container = messageList.value;
         const previousScrollHeight = container?.scrollHeight ?? 0;
         const previousScrollTop = container?.scrollTop ?? 0;
+        pauseMessageFollowing();
         isPreservingMessageScroll.value = true;
+        conversationPartBudget.value += conversationPartPageSize;
         applyMessagePage(data.messagePage ?? { messages: [], total: 0, limit: 0, hasMoreBefore: false }, "prepend");
         scrollAfterRender(() => {
           const currentContainer = messageList.value;
@@ -2217,6 +2329,27 @@ export default defineComponent({
       return merged;
     }
 
+    function showEarlierConversationMessages() {
+      if (!hasBudgetedEarlierMessages.value) {
+        void loadEarlierMessages();
+        return;
+      }
+      const container = messageList.value;
+      const previousScrollHeight = container?.scrollHeight ?? 0;
+      const previousScrollTop = container?.scrollTop ?? 0;
+      pauseMessageFollowing();
+      isPreservingMessageScroll.value = true;
+      conversationPartBudget.value += conversationPartPageSize;
+      scrollAfterRender(() => {
+        const currentContainer = messageList.value;
+        if (container && currentContainer === container) {
+          const heightDelta = currentContainer.scrollHeight - previousScrollHeight;
+          currentContainer.scrollTo({ top: Math.max(previousScrollTop + heightDelta, 0), behavior: "instant" });
+        }
+        isPreservingMessageScroll.value = false;
+      });
+    }
+
     function buildContextUrl(sessionId: string | undefined, leafId: string | null | undefined, cursor: string | undefined, limit: number) {
       if (!sessionId) return apiUrl("/api/sessions//context");
       const params = new URLSearchParams({ limit: String(limit) });
@@ -2230,6 +2363,23 @@ export default defineComponent({
       messageWindowTotal.value = page.total;
       messageWindowCursor.value = page.nextCursor ?? null;
       messageWindowHasMoreBefore.value = page.hasMoreBefore;
+      if (mode === "replace") scheduleConversationBudgetBackfill();
+    }
+
+    function scheduleConversationBudgetBackfill() {
+      if (conversationBudgetFrame !== null) {
+        window.cancelAnimationFrame(conversationBudgetFrame);
+        conversationBudgetFrame = null;
+      }
+      conversationPartBudget.value = initialConversationPartBudget;
+      void nextTick(() => {
+        conversationBudgetFrame = window.requestAnimationFrame(() => {
+          conversationBudgetFrame = window.requestAnimationFrame(() => {
+            conversationBudgetFrame = null;
+            conversationPartBudget.value = fullConversationPartBudget;
+          });
+        });
+      });
     }
 
     function resetMessageWindow() {
@@ -2395,12 +2545,11 @@ export default defineComponent({
 
     function startStreamingDisplay() {
       isStreaming.value = true;
+      expandedUserMessageId.value = null;
       resetStreamMetrics();
       streamingPlainText.value = "";
       streamDispatch({ type: "start" });
-      shouldHoldStreamScroll.value = true;
-      updateStreamSpacerHeight();
-      streamStartedAt.value = null;
+      streamStartedAt.value = Date.now();
       streamStatsUpdatedAt.value = Date.now();
       scheduleStreamStatsRefresh();
     }
@@ -2443,8 +2592,6 @@ export default defineComponent({
       clearStreamingMessage();
       isStreaming.value = false;
       streamDispatch({ type: "end" });
-      shouldHoldStreamScroll.value = false;
-      streamSpacerHeight.value = 0;
       stopStreamStatsRefresh();
       cancelStreamingMessageFlush();
       streamStartedAt.value = null;
@@ -2646,14 +2793,6 @@ export default defineComponent({
       return value === null ? "" : `${value.toFixed(1)} t/s`;
     }
 
-    function streamSpeedClass(value: number | null) {
-      if (value === null) return "";
-      if (value >= 50) return "fast";
-      if (value >= 30) return "good";
-      if (value >= 15) return "slow";
-      return "very-slow";
-    }
-
     function phaseLabel(phase: AgentPhase) {
       if (phase?.kind === "running_tools") {
         streamStatsUpdatedAt.value;
@@ -2685,29 +2824,24 @@ export default defineComponent({
     }
 
     function displayToolName(name: string) {
-      return name || "工具";
+      return displayToolActivityName(name);
     }
 
     function toolResultForCall(toolCallId: string) {
       if (!toolCallId) return null;
-      return messages.value.find((message) => message.role === "tool" && message.toolCallId === toolCallId) ?? null;
+      return toolResultsByCallId.value.get(toolCallId) ?? null;
     }
 
-    function toolCallPanelId(message: ChatMessage, block: ToolCallMessageBlock) {
-      return `${message.id}:tool:${block.toolCallId || block.toolName}`;
+    function toolCallPanelId(_message: ChatMessage, block: ToolCallMessageBlock) {
+      return `tool:${block.toolCallId || block.toolName}`;
     }
 
     function isToolCallBlockExpanded(message: ChatMessage, block: ToolCallMessageBlock) {
       return expandedToolMessageId.value === toolCallPanelId(message, block);
     }
 
-    function toggleToolCallBlock(message: ChatMessage, block: ToolCallMessageBlock) {
-      const panelId = toolCallPanelId(message, block);
-      expandedToolMessageId.value = expandedToolMessageId.value === panelId ? null : panelId;
-    }
-
     function toolCallTitle(block: ToolCallMessageBlock) {
-      return block.toolName || "工具调用";
+      return displayToolActivityName(block.toolName);
     }
 
     function toolCallPreview(block: ToolCallMessageBlock) {
@@ -2718,22 +2852,122 @@ export default defineComponent({
 
     function toolCallStatus(block: ToolCallMessageBlock) {
       const result = toolResultForCall(block.toolCallId);
-      if (!result) return isStreaming.value ? "运行中" : "等待结果";
+      if (!result) {
+        streamStatsUpdatedAt.value;
+        const active = agentPhase.value?.kind === "running_tools"
+          ? agentPhase.value.tools.find((tool) => tool.id === block.toolCallId)
+          : null;
+        if (active) {
+          const elapsed = Math.max(0, Math.floor((Date.now() - active.startedAt) / 1000));
+          return `${active.status === "cancelling" ? "正在取消" : "运行中"} · ${elapsed}s`;
+        }
+        return isStreaming.value ? "运行中" : "等待结果";
+      }
       return terminalToolStatus(toolResultText(result), isToolMessageError(result));
     }
 
-    function toolCallResultText(block: ToolCallMessageBlock) {
+    function assistantDisplayItems(message: ChatMessage): AssistantDisplayItem[] {
+      const blocks = isStreamingConversationMessage(message)
+        ? assistantOrderedBlocks(message)
+        : assistantRenderProjection.value.blocksByAssistantId.get(message.id) ?? assistantOrderedBlocks(message);
+      return groupAssistantDisplayBlocks(blocks);
+    }
+
+    function isThinkingGroupActive(message: ChatMessage, item: AssistantDisplayItem) {
+      if (item.kind !== "thinkingGroup" || message.id !== visibleStreamingMessage.value?.id) return false;
+      const items = assistantDisplayItems(message);
+      return items.at(-1)?.key === item.key;
+    }
+
+    function toolCallActivityState(block: ToolCallMessageBlock): ToolActivityState {
       const result = toolResultForCall(block.toolCallId);
-      if (result) return limitToolPanelText(toolResultText(result));
-      return limitToolPanelText(formatToolCallInput(block));
+      if (!result) return isStreaming.value ? "running" : "waiting";
+      if (!isToolMessageError(result)) return "completed";
+      const text = toolResultText(result);
+      if (/MCP client timed out/i.test(text)) return "timedOut";
+      if (/MCP tool cancelled/i.test(text)) return "cancelled";
+      return "failed";
+    }
+
+    function toolActivityItems(message: ChatMessage, blocks: ToolCallMessageBlock[]): ToolActivityItem[] {
+      return blocks.map((block) => {
+        const result = toolResultForCall(block.toolCallId);
+        const error = result ? isToolMessageError(result) : false;
+        return {
+          id: toolCallPanelId(message, block),
+          title: toolCallTitle(block),
+          preview: error && result ? toolMessagePreview(result) : toolCallPreview(block),
+          status: toolCallStatus(block),
+          state: toolCallActivityState(block),
+          input: toolCallInputText(block),
+          result: result ? limitToolPanelText(toolResultText(result)) : "",
+          hasResult: result !== null,
+          resultEmpty: result ? isToolResultEmpty(result) : false,
+          expanded: isToolCallBlockExpanded(message, block),
+          dismissible: result !== null
+        };
+      }).filter((item) => !dismissedToolActivityIds.value.has(item.id));
+    }
+
+    function toolMessageActivityItems(message: ChatMessage): ToolActivityItem[] {
+      const status = toolMessageStatus(message);
+      const state: ToolActivityState = status === "完成"
+        ? "completed"
+        : status === "超时"
+          ? "timedOut"
+          : status === "已取消"
+            ? "cancelled"
+            : "failed";
+      const item: ToolActivityItem = {
+        id: message.id,
+        title: message.toolName ? displayToolActivityName(message.toolName) : "工具执行",
+        preview: toolMessagePreview(message),
+        status,
+        state,
+        input: "该工具结果没有对应的调用参数。",
+        result: toolMessageOutput(message),
+        hasResult: true,
+        resultEmpty: isToolResultEmpty(message),
+        expanded: expandedToolMessageId.value === message.id,
+        dismissible: true
+      };
+      return dismissedToolActivityIds.value.has(item.id) ? [] : [item];
+    }
+
+    function toggleToolActivity(id: string) {
+      expandedToolMessageId.value = expandedToolMessageId.value === id ? null : id;
+    }
+
+    function dismissToolActivity(id: string) {
+      if (!id) return;
+      dismissedToolActivityIds.value = new Set([...dismissedToolActivityIds.value, id]);
+      if (expandedToolMessageId.value === id) expandedToolMessageId.value = null;
+    }
+
+    function isActiveUserMessage(message: ChatMessage) {
+      return isStreaming.value && message.role === "user" && message.id === latestVisibleUserMessageId.value;
+    }
+
+    function shouldVirtualizeMessage(message: ChatMessage) {
+      return virtualizedMessageIds.value.has(message.id);
+    }
+
+    function isCollapsibleUserMessage(message: ChatMessage) {
+      if (!isActiveUserMessage(message) || message.text.trim().length <= 180) return false;
+      return !messageDisplayBlocks(message).some((block) => block.type === "image" || block.type === "video");
+    }
+
+    function isUserMessageExpanded(message: ChatMessage) {
+      return expandedUserMessageId.value === message.id;
+    }
+
+    function toggleUserMessageExpansion(message: ChatMessage) {
+      expandedUserMessageId.value = expandedUserMessageId.value === message.id ? null : message.id;
+      requestMessageFollow();
     }
 
     function toolCallInputText(block: ToolCallMessageBlock) {
       return limitToolPanelText(formatToolCallInput(block));
-    }
-
-    function hasToolCallResult(block: ToolCallMessageBlock) {
-      return toolResultForCall(block.toolCallId) !== null;
     }
 
     function toolResultText(message: ChatMessage) {
@@ -2747,16 +2981,6 @@ export default defineComponent({
     function isToolResultEmpty(message: ChatMessage) {
       const text = toolResultText(message).trim();
       return text === "" || text === "(no output)";
-    }
-
-    function isToolCallResultEmpty(block: ToolCallMessageBlock) {
-      const result = toolResultForCall(block.toolCallId);
-      return result ? isToolResultEmpty(result) : false;
-    }
-
-    function isToolCallError(block: ToolCallMessageBlock) {
-      const result = toolResultForCall(block.toolCallId);
-      return result ? isToolMessageError(result) : false;
     }
 
     function formatToolCallInput(block: ToolCallMessageBlock) {
@@ -3522,9 +3746,7 @@ export default defineComponent({
           const fallbackMessages = appendedAgentEndMessage ? [...messages.value] : [];
           agentPhase.value = null;
           endStreamingDisplay();
-          void refreshRuntimeAfterAgentEnd(minimumMessageCount, fallbackMessages).finally(() => {
-            scheduleMessagesBottomScroll("smooth");
-          });
+          void refreshRuntimeAfterAgentEnd(minimumMessageCount, fallbackMessages);
           break;
         }
         case "message_start":
@@ -4923,6 +5145,7 @@ export default defineComponent({
     }
 
     async function editFromMessage(message: ChatMessage) {
+      pauseMessageFollowing();
       const editableText = stripPromptMetadataBlocks(message.text);
       const targetId = previousAssistantEntryId(message);
       if (!targetId) {
@@ -5018,30 +5241,57 @@ export default defineComponent({
       return previous?.role === "assistant" ? previous.entryId ?? null : null;
     }
 
+    function isStreamingConversationMessage(message: ChatMessage) {
+      return message.role === "assistant" && message.id === visibleStreamingMessage.value?.id;
+    }
+
+    function conversationTurnMeta(message: ChatMessage): ConversationTurnMeta | null {
+      if (isStreamingConversationMessage(message)) return activeSettledTurnMeta.value;
+      return conversationTurnProjection.value.get(message.id) ?? null;
+    }
+
+    function shouldShowAssistantHeader(message: ChatMessage) {
+      if (message.role !== "assistant") return false;
+      const meta = conversationTurnMeta(message);
+      if (isStreamingConversationMessage(message)) return !meta?.firstAssistantId;
+      return meta?.firstAssistantId === message.id;
+    }
+
+    function assistantTurnMetaLabel(message: ChatMessage) {
+      if (message.role !== "assistant") return assistantMetaLabel(message);
+      const meta = conversationTurnMeta(message);
+      if (!isStreamingConversationMessage(message)) return meta?.modelLabel || assistantMetaLabel(message);
+
+      const currentLabel = assistantMetaLabel(message);
+      const settledLabel = meta?.modelLabel.trim() ?? "";
+      if (!settledLabel) return currentLabel;
+      if (settledLabel.split(" -> ").at(-1) === currentLabel) return settledLabel;
+      return `${settledLabel} -> ${currentLabel}`;
+    }
+
+    function isAssistantTurnContinuation(message: ChatMessage) {
+      return message.role === "assistant" && !shouldShowAssistantHeader(message);
+    }
+
+    function isAssistantTurnFinal(message: ChatMessage) {
+      if (message.role !== "assistant") return false;
+      if (isStreamingConversationMessage(message)) return true;
+      const meta = conversationTurnMeta(message);
+      if (isStreaming.value && activeSettledTurnMeta.value?.key === meta?.key) return false;
+      return meta?.lastAssistantId === message.id;
+    }
+
     function shouldShowAssistantFooter(message: ChatMessage) {
-      return message.role === "assistant" && (message.usage !== undefined || shouldShowAssistantTime(message) || message.text.trim().length > 0);
+      if (message.role !== "assistant" || isStreamingConversationMessage(message)) return false;
+      const meta = conversationTurnMeta(message);
+      if (!meta || meta.lastAssistantId !== message.id) return false;
+      if (isStreaming.value && activeSettledTurnMeta.value?.key === meta.key) return false;
+      return Boolean(meta.usage || message.time || message.text.trim() || message.errorMessage);
     }
 
-    function shouldShowAssistantUsage(message: ChatMessage) {
-      return message.usage !== undefined && !(message.id === lastVisibleMessageId.value && isStreaming.value);
-    }
-
-    function shouldShowAssistantTime(message: ChatMessage) {
-      if (!message.time) return false;
-      const index = visibleMessages.value.findIndex((item) => item.id === message.id);
-      if (index < 0) return true;
-      for (let nextIndex = index + 1; nextIndex < visibleMessages.value.length; nextIndex++) {
-        const next = visibleMessages.value[nextIndex];
-        if (!next) continue;
-        if (next.role === "user") break;
-        if (next.role === "assistant") return false;
-      }
-      if (message.id === lastVisibleMessageId.value && isStreaming.value) return false;
-      return true;
-    }
-
-    function toggleToolMessage(message: ChatMessage) {
-      expandedToolMessageId.value = expandedToolMessageId.value === message.id ? null : message.id;
+    function assistantTurnUsageLabel(message: ChatMessage) {
+      const usage = conversationTurnMeta(message)?.usage;
+      return usage ? `本轮累计 ${formatUsage(usage)}` : "";
     }
 
     function isToolMessageError(message: ChatMessage) {
@@ -5081,10 +5331,6 @@ export default defineComponent({
       if (/MCP client timed out/i.test(text)) return "超时";
       if (/MCP tool cancelled/i.test(text)) return "已取消";
       return "失败";
-    }
-
-    function toolMessageTitle(message: ChatMessage) {
-      return message.toolName ? `工具：${message.toolName}` : "工具执行";
     }
 
     function isAssistantMessageError(message: ChatMessage) {
@@ -5303,6 +5549,51 @@ export default defineComponent({
         draft.value = inputValue;
       }
       return draft.value;
+    }
+
+    function captureComposerDraft(): ComposerDraftSnapshot {
+      return {
+        text: readDraftValue(),
+        attachments: attachments.value.map((attachment) => ({ ...attachment })),
+        editTargetId: pendingEditTargetId.value
+      };
+    }
+
+    function applyComposerDraft(snapshot: ComposerDraftSnapshot) {
+      const next = cloneComposerDraft(snapshot);
+      draft.value = next.text;
+      attachments.value = next.attachments;
+      pendingEditTargetId.value = next.editTargetId;
+    }
+
+    function restoreRejectedDraft(sessionId: string, rejected: ComposerDraftSnapshot) {
+      if (activeSessionId.value !== sessionId) {
+        deferredComposerDrafts.set(sessionId, cloneComposerDraft(rejected));
+        return;
+      }
+      applyComposerDraft(mergeRejectedComposerDraft(rejected, captureComposerDraft()));
+    }
+
+    function restoreDeferredDraft(nextSessionId: string, previousSessionId: string) {
+      const deferred = deferredComposerDrafts.get(nextSessionId);
+      if (!deferred) return;
+      const current = captureComposerDraft();
+      if (previousSessionId && hasComposerDraft(current)) {
+        deferredComposerDrafts.set(previousSessionId, cloneComposerDraft(current));
+      }
+      deferredComposerDrafts.delete(nextSessionId);
+      applyComposerDraft(deferred);
+    }
+
+    function clearSubmittedComposerDraft(submitted: ComposerDraftSnapshot) {
+      const currentText = readDraftValue();
+      if (currentText === submitted.text) {
+        draft.value = "";
+      } else if (submitted.text && currentText.startsWith(submitted.text)) {
+        draft.value = currentText.slice(submitted.text.length).replace(/^\r?\n{1,2}/, "");
+      }
+      const submittedAttachmentIds = new Set(submitted.attachments.map((attachment) => attachment.id));
+      attachments.value = attachments.value.filter((attachment) => !submittedAttachmentIds.has(attachment.id));
     }
 
     function buildPromptMessage() {
@@ -6361,6 +6652,47 @@ export default defineComponent({
       textarea.style.overflowY = textarea.scrollHeight > maxHeight ? "auto" : "hidden";
     }
 
+    function syncComposerLayout() {
+      const textarea = draftInput.value;
+      const composer = composerForm.value;
+      if (!textarea || !composer) return;
+      const next = shouldExpandComposer({
+        editorHeight: textarea.getBoundingClientRect().height,
+        composerWidth: composer.getBoundingClientRect().width,
+        hasAttachments: attachments.value.length > 0
+      });
+      if (isComposerExpanded.value !== next) isComposerExpanded.value = next;
+    }
+
+    function connectComposerLayoutObserver() {
+      composerResizeObserver?.disconnect();
+      composerResizeObserver = null;
+      if (typeof ResizeObserver === "undefined" || !draftInput.value || !composerForm.value) {
+        syncComposerLayout();
+        return;
+      }
+      composerResizeObserver = new ResizeObserver(syncComposerLayout);
+      composerResizeObserver.observe(draftInput.value);
+      composerResizeObserver.observe(composerForm.value);
+      syncComposerLayout();
+    }
+
+    function connectComposerStatusObserver(statusElement: HTMLElement | null) {
+      composerStatusResizeObserver?.disconnect();
+      composerStatusResizeObserver = null;
+      if (!statusElement) {
+        composerStatusHeight.value = 0;
+        return;
+      }
+      const sync = () => {
+        composerStatusHeight.value = Math.ceil(statusElement.getBoundingClientRect().height) + 6;
+      };
+      sync();
+      if (typeof ResizeObserver === "undefined") return;
+      composerStatusResizeObserver = new ResizeObserver(sync);
+      composerStatusResizeObserver.observe(statusElement);
+    }
+
     function handleDraftInput() {
       resizeDraftInput();
     }
@@ -6390,6 +6722,7 @@ export default defineComponent({
     async function sendSteer() {
       const rawMessage = buildPromptMessage();
       if (!rawMessage) return;
+      const submittedDraft = captureComposerDraft();
       cancelBackgroundMessageLoad();
       closeComposerPopovers();
       const sid = activeSessionId.value;
@@ -6400,11 +6733,10 @@ export default defineComponent({
       const preparedMessage = await preparePromptMessageForSend(rawMessage, promptModel);
       const message = preparedMessage.message;
       const clientIds = createClientTurnIds();
-      const pendingMessage = createPendingMessage(rawMessage, attachments.value, pendingAnchorKeyForCurrentTurn(), clientIds);
+      const pendingMessage = createPendingMessage(rawMessage, submittedDraft.attachments, pendingAnchorKeyForCurrentTurn(), clientIds);
       pendingMessage.time = "引导中";
       pendingMessages.value = [...pendingMessages.value, pendingMessage];
-      draft.value = "";
-      attachments.value = [];
+      clearSubmittedComposerDraft(submittedDraft);
       notice.value = formatPreparedPromptNotice(preparedMessage, "正在发送引导...");
       try {
         connectEvents(sid);
@@ -6416,6 +6748,7 @@ export default defineComponent({
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         failPendingMessage(pendingMessage.id, errorMessage);
+        restoreRejectedDraft(sid, submittedDraft);
         notice.value = `引导失败：${errorMessage}`;
       }
     }
@@ -6423,6 +6756,7 @@ export default defineComponent({
     async function sendFollowUp() {
       const rawMessage = buildPromptMessage();
       if (!rawMessage) return;
+      const submittedDraft = captureComposerDraft();
       cancelBackgroundMessageLoad();
       closeComposerPopovers();
       const sid = activeSessionId.value;
@@ -6433,11 +6767,10 @@ export default defineComponent({
       const preparedMessage = await preparePromptMessageForSend(rawMessage, promptModel);
       const message = preparedMessage.message;
       const clientIds = createClientTurnIds();
-      const pendingMessage = createPendingMessage(rawMessage, attachments.value, pendingAnchorKeyForCurrentTurn(), clientIds);
+      const pendingMessage = createPendingMessage(rawMessage, submittedDraft.attachments, pendingAnchorKeyForCurrentTurn(), clientIds);
       pendingMessage.time = "跟进排队";
       pendingMessages.value = [...pendingMessages.value, pendingMessage];
-      draft.value = "";
-      attachments.value = [];
+      clearSubmittedComposerDraft(submittedDraft);
       notice.value = formatPreparedPromptNotice(preparedMessage, "正在发送跟进...");
       try {
         connectEvents(sid);
@@ -6449,6 +6782,7 @@ export default defineComponent({
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         failPendingMessage(pendingMessage.id, errorMessage);
+        restoreRejectedDraft(sid, submittedDraft);
         notice.value = `跟进失败：${errorMessage}`;
       }
     }
@@ -6471,28 +6805,29 @@ export default defineComponent({
       }
       const rawMessage = buildPromptMessage();
       if (!rawMessage) return;
+      const submittedDraft = captureComposerDraft();
       cancelBackgroundMessageLoad();
       if (!ensureModelReady()) return;
       const promptModel = snapshotPromptModelSelection(sendModel.value);
       closeComposerPopovers();
-      const pendingAttachments = [...attachments.value];
+      const pendingAttachments = submittedDraft.attachments;
       const preparedMessage = await preparePromptMessageForSend(rawMessage, promptModel);
       const message = preparedMessage.message;
       const clientIds = createClientTurnIds();
       const editTargetId = pendingEditTargetId.value;
       const promptTargetId = !isBlankSession.value ? editTargetId ?? activeLeafId.value : null;
       const existingSessionId = activeSessionId.value;
+      let dispatchedSessionId = existingSessionId;
       if (editTargetId && existingSessionId && !isBlankSession.value) {
         await loadContext(existingSessionId, editTargetId, { syncModelSelection: false });
       }
       const localUserMessage = createLocalUserMessage(rawMessage, pendingAttachments, clientIds);
       appendRuntimeMessage(localUserMessage);
-      draft.value = "";
-      attachments.value = [];
+      clearSubmittedComposerDraft(submittedDraft);
       startStreamingDisplay();
       agentPhase.value = { kind: "waiting_model" };
       notice.value = formatPreparedPromptNotice(preparedMessage, `正在发送，模型：${promptModel.label || "未配置"}`);
-      scheduleUserMessageTopScroll(localUserMessage.id);
+      scheduleMessagesBottomScroll("instant");
       try {
         if (isBlankSession.value) {
           const clientSessionId = existingSessionId || blankSessionId.value || createClientSessionId();
@@ -6514,6 +6849,7 @@ export default defineComponent({
           isBlankSession.value = false;
           blankSessionId.value = "";
           activeSessionId.value = body.sessionId;
+          dispatchedSessionId = body.sessionId;
           const localSession: Session = {
             id: body.sessionId,
             projectId: activeProjectId.value,
@@ -6543,10 +6879,7 @@ export default defineComponent({
         finishStreamingMessage(null);
         const errorMessage = error instanceof Error ? error.message : String(error);
         failLocalMessage(localUserMessage.id, errorMessage);
-        if (!draft.value) {
-          draft.value = rawMessage;
-          attachments.value = pendingAttachments;
-        }
+        restoreRejectedDraft(dispatchedSessionId, submittedDraft);
         notice.value = `发送失败：${errorMessage}`;
       }
     }
@@ -6561,9 +6894,33 @@ export default defineComponent({
       void nextTick(resizeDraftInput);
     });
 
+    watch(attachments, () => {
+      void nextTick(syncComposerLayout);
+    }, { deep: false });
+
+    watch([composerForm, draftInput], ([composer, textarea]) => {
+      if (!composer || !textarea) return;
+      void nextTick(connectComposerLayoutObserver);
+    }, { flush: "post" });
+
+    watch(composerStatusStack, (statusElement) => {
+      connectComposerStatusObserver(statusElement);
+    }, { flush: "post" });
+
     watch(sendModelId, () => {
       clampActiveThinkingLevel();
       clampSendThinkingLevel();
+    });
+
+    watch(activeSessionId, (nextSessionId, previousSessionId) => {
+      restoreDeferredDraft(nextSessionId, previousSessionId);
+      initialMessageScrollDone.value = false;
+      expandedToolMessageId.value = null;
+      expandedUserMessageId.value = null;
+      scrollAfterRender(() => {
+        initialMessageScrollDone.value = true;
+        settleConversationToBottom();
+      });
     });
 
     watch([activeDialog, hasActiveLoopRun], () => {
@@ -6584,55 +6941,18 @@ export default defineComponent({
 
     function syncMessageScroll() {
       if (visibleMessages.value.length === 0) return;
-      if (pendingScrollToUserMessageId.value) {
-        const messageId = pendingScrollToUserMessageId.value;
-        pendingScrollToUserMessageId.value = "";
-        initialMessageScrollDone.value = true;
-        if (!scrollLatestUserMessageToTop("instant")) {
-          scrollMessageToTop(messageId, "instant");
-        }
-        return;
-      }
       if (!initialMessageScrollDone.value) {
         initialMessageScrollDone.value = true;
         scrollMessagesToBottom("instant");
         return;
       }
-      if (!shouldHoldStreamScroll.value) {
-        scrollMessagesToBottom("smooth");
-      }
-    }
-
-    function scheduleUserMessageTopScroll(messageId: string) {
-      pendingScrollToUserMessageId.value = messageId;
-      scrollAfterRender(() => {
-        updateStreamSpacerHeight();
-        scrollMessageToTop(messageId, "instant");
-        scrollAfterRender(() => {
-          initialMessageScrollDone.value = true;
-          pendingScrollToUserMessageId.value = "";
-          if (!scrollMessageToTop(messageId, "instant")) {
-            scrollLatestUserMessageToTop("instant");
-          }
-          window.requestAnimationFrame(() => {
-            if (!scrollMessageToTop(messageId, "instant")) {
-              scrollLatestUserMessageToTop("instant");
-            }
-          });
-        });
-      });
+      requestMessageFollow();
     }
 
     function scheduleMessagesBottomScroll(behavior: ScrollBehavior = "smooth") {
       scrollAfterRender(() => {
         scrollMessagesToBottom(behavior);
       });
-    }
-
-    function updateStreamSpacerHeight() {
-      const element = messageList.value;
-      const fallback = Math.round(window.innerHeight * 0.75);
-      streamSpacerHeight.value = Math.max(element?.clientHeight ?? 0, fallback, 320);
     }
 
     function scrollAfterRender(action: () => void) {
@@ -6645,34 +6965,7 @@ export default defineComponent({
 
 
     function scrollMessagesToBottom(behavior: ScrollBehavior = "instant") {
-      const element = messageList.value;
-      if (!element) return;
-      element.scrollTo({ top: element.scrollHeight, behavior });
-    }
-
-    function scrollLatestUserMessageToTop(behavior: ScrollBehavior = "instant") {
-      const container = messageList.value;
-      if (!container) return false;
-      const userMessages = Array.from(container.querySelectorAll<HTMLElement>(".message.user-message"));
-      const target = userMessages[userMessages.length - 1];
-      if (!target) return false;
-      scrollElementToTop(container, target, behavior);
-      return true;
-    }
-
-    function scrollMessageToTop(messageId: string, behavior: ScrollBehavior = "smooth") {
-      const container = messageList.value;
-      if (!container) return false;
-      const target = Array.from(container.querySelectorAll<HTMLElement>(".message"))
-        .find((element) => element.dataset.messageId === messageId);
-      if (!target) return false;
-      scrollElementToTop(container, target, behavior);
-      return true;
-    }
-
-    function scrollElementToTop(container: HTMLElement, target: HTMLElement, behavior: ScrollBehavior) {
-      const targetTop = target.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
-      container.scrollTo({ top: Math.max(targetTop - 16, 0), behavior });
+      scrollConversationToBottom(behavior);
     }
 
     if (mobileLayoutMediaQuery) {
@@ -6681,7 +6974,10 @@ export default defineComponent({
     window.addEventListener("message", handleExtensionConfigPanelMessage);
     document.addEventListener("pointerdown", handleTopPanelPointerDown);
     document.addEventListener("focusin", handleTopPanelFocusIn);
-    void nextTick(resizeDraftInput);
+    void nextTick(() => {
+      resizeDraftInput();
+      connectComposerLayoutObserver();
+    });
     void initializeApp();
     onBeforeUnmount(() => {
       if (mobileLayoutMediaQuery) {
@@ -6691,6 +6987,9 @@ export default defineComponent({
       document.removeEventListener("pointerdown", handleTopPanelPointerDown);
       document.removeEventListener("focusin", handleTopPanelFocusIn);
       eventSource.value?.close();
+      composerResizeObserver?.disconnect();
+      composerStatusResizeObserver?.disconnect();
+      if (conversationBudgetFrame !== null) window.cancelAnimationFrame(conversationBudgetFrame);
       if (refreshTimer.value !== null) {
         window.clearTimeout(refreshTimer.value);
       }
@@ -6769,9 +7068,12 @@ export default defineComponent({
       activeThinkingLevel,
       draft,
       draftInput,
+      composerForm,
+      composerStatusStack,
+      composerStatusClearance,
+      isComposerExpanded,
       fileInput,
       editingProjectId,
-      expandedToolMessageId,
       confirmDeleteSession,
       closeSidebarDrawer,
       closeRightPanel,
@@ -6779,6 +7081,7 @@ export default defineComponent({
       hasFetchedProviderModels,
       isExplorerOpen,
       hasEarlierMessages,
+      hasEarlierConversationMessages,
       isBlankSession,
       isBlankSessionStart,
       isCompacting,
@@ -6824,10 +7127,12 @@ export default defineComponent({
       isThinkingDropdownOpen,
       isToolPresetOpen,
       isStreaming,
-      shouldHoldStreamScroll,
-      streamSpacerHeight,
+      isActiveUserMessage,
+      isCollapsibleUserMessage,
+      isUserMessageExpanded,
       loadProjectDetails,
       loadEarlierMessages,
+      showEarlierConversationMessages,
       loadPromptFiles,
       loadResources,
       loadSessionTree,
@@ -6836,6 +7141,8 @@ export default defineComponent({
       messageWindowSummary,
       isLoadingEarlierMessages,
       messageList,
+      messageContent,
+      showJumpToBottom,
       models,
       modelsConfig,
       activeModelManagerTab,
@@ -6996,7 +7303,8 @@ export default defineComponent({
       activeToolSummary,
       phaseLabel,
       topbarStats,
-      lastVisibleMessageId,
+      displayedConversationMessages,
+      renderedConversationMessages,
       visibleStreamingMessage,
       visibleMessages,
       visibleSessions,
@@ -7144,7 +7452,8 @@ export default defineComponent({
       stopGeneration,
       submitLogin,
       submitPrompt,
-      streamSpeedClass,
+      streamElapsedSeconds,
+      liveStreamStatusLabel,
       streamingTokenStats,
       toggleSkillModelInvocation,
       testSelectedModel,
@@ -7171,7 +7480,6 @@ export default defineComponent({
       toggleTopPanel,
       toggleModelImageInput,
       toggleModelDeveloperRoleCompat,
-      toggleToolMessage,
       closePreviewResource,
       togglePreviewWrapLines,
       startPreviewEdit,
@@ -7190,29 +7498,34 @@ export default defineComponent({
       messageImageSrc,
       messageVideoSrc,
       assistantMetaLabel,
+      assistantTurnMetaLabel,
+      assistantTurnUsageLabel,
       formatStreamingSpeed,
       systemMetaLabel,
       isCompactMarker,
       compactMarkerText,
       assistantErrorTitle,
+      assistantDisplayItems,
       formatUsage,
+      isAssistantTurnContinuation,
+      isAssistantTurnFinal,
+      isThinkingGroupActive,
+      shouldShowAssistantHeader,
       shouldShowAssistantFooter,
-      shouldShowAssistantTime,
-      shouldShowAssistantUsage,
+      shouldVirtualizeMessage,
       isToolCallBlockExpanded,
-      isToolCallError,
-      toggleToolCallBlock,
-      hasToolCallResult,
-      isToolCallResultEmpty,
       toolCallInputText,
       toolCallPreview,
-      toolCallResultText,
       toolCallStatus,
       toolCallTitle,
+      toolActivityItems,
+      toolMessageActivityItems,
       toolMessagePreview,
       toolMessageOutput,
       toolMessageStatus,
-      toolMessageTitle,
+      dismissToolActivity,
+      toggleToolActivity,
+      toggleUserMessageExpansion,
       taskScheduleLabel,
       taskTimelineLabel,
       taskStatusLabel,

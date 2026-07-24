@@ -1,0 +1,152 @@
+import type { ChatMessage, ChatMessageBlock, ChatMessageUsage } from "./types";
+
+export type ConversationTurnMeta = {
+  key: string;
+  firstAssistantId: string | null;
+  lastAssistantId: string | null;
+  modelLabel: string;
+  usage: ChatMessageUsage | null;
+  usageCalls: number;
+};
+
+export type ConversationTurnProjection = Map<string, ConversationTurnMeta>;
+
+export type AssistantRenderProjection = {
+  blocksByAssistantId: Map<string, readonly ChatMessageBlock[]>;
+  renderAnchorByAssistantId: Map<string, string>;
+  hiddenAssistantIds: Set<string>;
+};
+
+export function buildConversationTurnProjection(
+  messages: readonly ChatMessage[],
+  fallbackModelLabel = "",
+  renderAnchorByAssistantId: ReadonlyMap<string, string> = new Map()
+): ConversationTurnProjection {
+  const projection: ConversationTurnProjection = new Map();
+  let turn: ChatMessage[] = [];
+  let turnIndex = 0;
+
+  const flush = () => {
+    if (turn.length === 0) return;
+
+    const assistants = turn.filter((message) => message.role === "assistant");
+    const renderedAssistantIds = assistants.map((message) => renderAnchorByAssistantId.get(message.id) ?? message.id);
+    const labels = orderedModelLabels(assistants);
+    const usage = aggregateUsage(assistants);
+    const meta: ConversationTurnMeta = {
+      key: turn.find((message) => message.role === "user")?.id ?? `visible-turn-${turnIndex}`,
+      firstAssistantId: renderedAssistantIds[0] ?? null,
+      lastAssistantId: renderedAssistantIds.at(-1) ?? null,
+      modelLabel: labels.join(" -> ") || (assistants.length > 0 ? fallbackModelLabel : ""),
+      usage: usage.calls > 0 ? usage.value : null,
+      usageCalls: usage.calls
+    };
+
+    for (const message of turn) projection.set(message.id, meta);
+    turn = [];
+    turnIndex += 1;
+  };
+
+  for (const message of messages) {
+    if (message.role === "user" && turn.length > 0) flush();
+    turn.push(message);
+  }
+  flush();
+
+  return projection;
+}
+
+/**
+ * Match Hermes' loaded-transcript projection: once an assistant bubble enters
+ * a tool loop, later assistant iterations stay in that bubble until a visible
+ * non-assistant boundary. Live, failed, and pending messages remain separate.
+ */
+export function buildAssistantRenderProjection(
+  messages: readonly ChatMessage[],
+  displayBlocks: (message: ChatMessage) => readonly ChatMessageBlock[] = storedMessageBlocks
+): AssistantRenderProjection {
+  const blocksByAssistantId = new Map<string, readonly ChatMessageBlock[]>();
+  const renderAnchorByAssistantId = new Map<string, string>();
+  const hiddenAssistantIds = new Set<string>();
+  let activeAssistant: { assistantId: string; hasToolCall: boolean; settled: boolean } | null = null;
+
+  for (const message of messages) {
+    if (message.role !== "assistant") {
+      activeAssistant = null;
+      continue;
+    }
+
+    const settled = isSettledAssistant(message);
+    const renderedBlocks = displayBlocks(message);
+    const hasToolCall = storedMessageBlocks(message).some((block) => block.type === "toolCall");
+    const joinsActiveToolLoop = settled
+      && activeAssistant?.settled
+      && (hasToolCall || activeAssistant.hasToolCall);
+
+    if (joinsActiveToolLoop && activeAssistant) {
+      const anchorId = activeAssistant.assistantId;
+      const anchorBlocks = blocksByAssistantId.get(anchorId) ?? [];
+      blocksByAssistantId.set(anchorId, [...anchorBlocks, ...renderedBlocks]);
+      renderAnchorByAssistantId.set(message.id, anchorId);
+      hiddenAssistantIds.add(message.id);
+      activeAssistant.hasToolCall ||= hasToolCall;
+      continue;
+    }
+
+    blocksByAssistantId.set(message.id, renderedBlocks);
+    renderAnchorByAssistantId.set(message.id, message.id);
+    activeAssistant = { assistantId: message.id, hasToolCall, settled };
+  }
+
+  return { blocksByAssistantId, renderAnchorByAssistantId, hiddenAssistantIds };
+}
+
+function orderedModelLabels(messages: readonly ChatMessage[]): string[] {
+  const labels: string[] = [];
+
+  for (const message of messages) {
+    const label = message.provider && message.model
+      ? `${message.provider} / ${message.model}`
+      : message.model ?? "";
+    if (label && labels.at(-1) !== label) labels.push(label);
+  }
+
+  return labels;
+}
+
+function aggregateUsage(messages: readonly ChatMessage[]): { value: ChatMessageUsage; calls: number } {
+  const value: ChatMessageUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  const seen = new Set<string>();
+  let calls = 0;
+  let cost = 0;
+
+  for (const message of messages) {
+    if (!message.usage) continue;
+    const identity = message.entryId || message.clientMessageId || message.id;
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    calls += 1;
+    value.input += message.usage.input;
+    value.output += message.usage.output;
+    value.cacheRead += message.usage.cacheRead;
+    value.cacheWrite += message.usage.cacheWrite;
+    cost += message.usage.cost?.total ?? 0;
+  }
+
+  if (cost > 0) value.cost = { total: cost };
+  return { value, calls };
+}
+
+function storedMessageBlocks(message: ChatMessage): readonly ChatMessageBlock[] {
+  if (message.displayBlocks) return message.displayBlocks;
+  if (message.blocks) return message.blocks;
+  return Array.isArray(message.content) ? message.content : [];
+}
+
+function isSettledAssistant(message: ChatMessage): boolean {
+  return message.status !== "pending"
+    && message.status !== "failed"
+    && !message.error
+    && !message.errorMessage
+    && message.stopReason !== "error";
+}
