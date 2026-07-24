@@ -21,7 +21,7 @@ import { stripPromptMetadataBlocks } from "./app/prompt-metadata";
 import { messageCanProvideRecentMedia, recentMediaReferenceMaxItems, recentMediaReferenceMaxTurns } from "./app/recent-media";
 import { applyDocumentTheme, persistThemePreference, readThemePreference } from "./app/theme-preference";
 import { activeRightPanelTab, buildPluginPanelUrl, collectRightPluginPanels, type RightPanelTab, type RightPluginPanel } from "./app/right-panel";
-import { displayToolActivityName, groupAssistantDisplayBlocks, type AssistantDisplayItem, type ToolActivityItem, type ToolActivityState } from "./app/tool-activity";
+import { displayToolActivityName, groupAssistantDisplayBlocks, toolActivityStatus, type AssistantDisplayItem, type ToolActivityItem, type ToolActivityState } from "./app/tool-activity";
 import { buildAssistantRenderProjection, buildConversationTurnProjection, type ConversationTurnMeta } from "./app/conversation-turn";
 import { useConversationScroll } from "./app/conversation-scroll";
 import {
@@ -2863,7 +2863,7 @@ export default defineComponent({
         }
         return isStreaming.value ? "运行中" : "等待结果";
       }
-      return terminalToolStatus(toolResultText(result), isToolMessageError(result));
+      return toolActivityStatus(toolResultText(result), isToolMessageError(result));
     }
 
     function assistantDisplayItems(message: ChatMessage): AssistantDisplayItem[] {
@@ -2911,7 +2911,7 @@ export default defineComponent({
 
     function toolMessageActivityItems(message: ChatMessage): ToolActivityItem[] {
       const status = toolMessageStatus(message);
-      const state: ToolActivityState = status === "完成"
+      const state: ToolActivityState = !isToolMessageError(message)
         ? "completed"
         : status === "超时"
           ? "timedOut"
@@ -5323,14 +5323,7 @@ export default defineComponent({
     }
 
     function toolMessageStatus(message: ChatMessage) {
-      return terminalToolStatus(message.text, isToolMessageError(message));
-    }
-
-    function terminalToolStatus(text: string, isError: boolean) {
-      if (!isError) return "完成";
-      if (/MCP client timed out/i.test(text)) return "超时";
-      if (/MCP tool cancelled/i.test(text)) return "已取消";
-      return "失败";
+      return toolActivityStatus(message.text, isToolMessageError(message));
     }
 
     function isAssistantMessageError(message: ChatMessage) {

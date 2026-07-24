@@ -26,20 +26,17 @@
               @click="emit('toggle', item.id)"
             >
               <span class="tool-activity-state" aria-hidden="true">
-                <svg v-if="item.state === 'completed'" viewBox="0 0 16 16">
-                  <path d="m3.5 8.2 2.8 2.8 6.2-6.3"></path>
-                </svg>
-                <svg v-else-if="item.state === 'failed' || item.state === 'timedOut'" viewBox="0 0 16 16">
+                <svg v-if="item.state === 'failed' || item.state === 'timedOut'" viewBox="0 0 16 16">
                   <path d="m4.5 4.5 7 7m0-7-7 7"></path>
                 </svg>
                 <svg v-else-if="item.state === 'cancelled'" viewBox="0 0 16 16">
                   <path d="M4 8h8"></path>
                 </svg>
-                <span v-else></span>
+                <span v-else-if="item.state === 'running' || item.state === 'waiting'"></span>
               </span>
               <strong>{{ item.title }}</strong>
               <span class="tool-activity-preview" :title="item.preview">{{ item.preview }}</span>
-              <em>{{ item.status }}</em>
+              <em v-if="item.status">{{ item.status }}</em>
               <svg class="tool-activity-chevron" viewBox="0 0 10 10" aria-hidden="true">
                 <path d="M2 3.5 5 6.5 8 3.5"></path>
               </svg>

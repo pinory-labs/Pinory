@@ -3301,11 +3301,6 @@ button > svg {
   white-space: nowrap;
 }
 
-.thinking-block > button span {
-  color: #8a94a6;
-  white-space: nowrap;
-}
-
 .thinking-content {
   overflow: hidden;
   margin-top: 2px;

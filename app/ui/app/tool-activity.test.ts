@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { displayToolActivityName, groupAssistantDisplayBlocks, shouldBoundToolActivities } from "./tool-activity.ts";
+import { displayToolActivityName, groupAssistantDisplayBlocks, shouldBoundToolActivities, toolActivityStatus } from "./tool-activity.ts";
 import type { ChatMessageBlock } from "./types.ts";
 
 test("groups only adjacent tool calls and keeps stable group keys", () => {
@@ -25,6 +25,13 @@ test("bounds three or more collapsed tool rows", () => {
   assert.equal(shouldBoundToolActivities(2, false), false);
   assert.equal(shouldBoundToolActivities(3, false), true);
   assert.equal(shouldBoundToolActivities(8, true), false);
+});
+
+test("keeps successful tools visually quiet while preserving exceptional states", () => {
+  assert.equal(toolActivityStatus("ok", false), "");
+  assert.equal(toolActivityStatus("MCP client timed out after 30s", true), "超时");
+  assert.equal(toolActivityStatus("MCP tool cancelled", true), "已取消");
+  assert.equal(toolActivityStatus("command failed", true), "失败");
 });
 
 test("groups adjacent thinking chunks without moving them across tools", () => {

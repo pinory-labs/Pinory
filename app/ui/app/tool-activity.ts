@@ -108,6 +108,13 @@ export function shouldBoundToolActivities(itemCount: number, hasExpandedItem: bo
   return itemCount >= 3 && !hasExpandedItem;
 }
 
+export function toolActivityStatus(text: string, isError: boolean): string {
+  if (!isError) return "";
+  if (/MCP client timed out/i.test(text)) return "超时";
+  if (/MCP tool cancelled/i.test(text)) return "已取消";
+  return "失败";
+}
+
 export function displayToolActivityName(name: string): string {
   const normalized = name.trim().toLowerCase();
   const knownNames: Record<string, string> = {
