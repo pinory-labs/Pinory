@@ -401,7 +401,8 @@ button > svg {
 
 .app-shell.dark .composer-icon-button,
 .app-shell.dark .composer-tool-button,
-.app-shell.dark .composer-model-chip {
+.app-shell.dark .composer-model-chip,
+.app-shell.dark .composer-review-chip {
   color: #9ca3af;
 }
 
@@ -426,6 +427,19 @@ button > svg {
 
 .app-shell.dark .tool-activity-row strong {
   color: #e2e8f0;
+}
+
+.app-shell.dark .assistant-process-row strong {
+  color: #e2e8f0;
+}
+
+.app-shell.dark .assistant-process-row:is(:hover, :focus-visible) {
+  color: #f1f5f9;
+  background: #273449;
+}
+
+.app-shell.dark .assistant-process-details {
+  border-left-color: #334155;
 }
 
 .app-shell.dark .tool-activity-dismiss:is(:hover, :focus-visible) {
@@ -623,6 +637,61 @@ button > svg {
 
 .app-shell.dark .right-panel-tabs .right-panel-tabs-close {
   background: #172033;
+}
+
+.app-shell.dark .review-panel-head,
+.app-shell.dark .review-actions,
+.app-shell.dark .review-file-list,
+.app-shell.dark .review-diff {
+  border-color: #334155;
+}
+
+.app-shell.dark .review-panel-head strong,
+.app-shell.dark .review-file-path,
+.app-shell.dark .review-diff header strong {
+  color: #e2e8f0;
+}
+
+.app-shell.dark .review-panel-head button,
+.app-shell.dark .review-actions button,
+.app-shell.dark .review-file-actions button {
+  color: #aab6c6;
+}
+
+.app-shell.dark .review-panel-head button:hover,
+.app-shell.dark .review-actions button:hover,
+.app-shell.dark .review-file-actions button:hover,
+.app-shell.dark .review-file-row:hover,
+.app-shell.dark .review-file-row.selected {
+  background: #273449;
+}
+
+.app-shell.dark .review-file-row {
+  border-bottom-color: #263244;
+}
+
+.app-shell.dark .review-diff pre {
+  color: #d1d5db;
+  background: #111827;
+}
+
+.app-shell.dark .review-diff code .added {
+  color: #bbf7d0;
+  background: rgba(22, 101, 52, 0.22);
+}
+
+.app-shell.dark .review-diff code .removed {
+  color: #fecaca;
+  background: rgba(153, 27, 27, 0.22);
+}
+
+.app-shell.dark .review-diff code .hunk {
+  color: #bfdbfe;
+  background: rgba(30, 64, 175, 0.22);
+}
+
+.app-shell.dark .review-diff code .meta {
+  color: #94a3b8;
 }
 
 .app-shell.dark .plugin-panel-host iframe {
@@ -3329,6 +3398,131 @@ button > svg {
   word-break: break-word;
 }
 
+.assistant-process {
+  width: 100%;
+  min-width: 0;
+  color: #64748b;
+  font-size: 12px;
+  opacity: 0.72;
+  transition: opacity 120ms ease-out;
+}
+
+.assistant-process:is(:hover, :focus-within),
+.assistant-process.active,
+.assistant-process.expanded {
+  opacity: 1;
+}
+
+.assistant-process-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 28px;
+  padding: 3px 4px;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  text-align: left;
+}
+
+.assistant-process-row:is(:hover, :focus-visible) {
+  color: #1f2937;
+  background: #f1f5f9;
+  outline: none;
+}
+
+.assistant-process-state {
+  display: grid;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  place-items: center;
+  color: #16a34a;
+}
+
+.assistant-process-state svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.assistant-process-state > span {
+  width: 7px;
+  height: 7px;
+  background: #0f766e;
+  border-radius: 50%;
+  animation: tool-activity-pulse 1.4s ease-in-out infinite;
+}
+
+.assistant-process[data-state="failed"] .assistant-process-state,
+.assistant-process[data-state="failed"] .assistant-process-row strong {
+  color: #dc2626;
+}
+
+.assistant-process[data-state="cancelled"] .assistant-process-state {
+  color: #d97706;
+}
+
+.assistant-process-row strong {
+  flex: 0 1 auto;
+  overflow: hidden;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assistant-process-preview {
+  flex: 1 1 auto;
+  max-width: min(360px, 42vw);
+  min-width: 0;
+  overflow: hidden;
+  color: #94a3b8;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assistant-process-chevron {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.6;
+  opacity: 0;
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+.assistant-process-row:is(:hover, :focus-visible) .assistant-process-chevron,
+.assistant-process-row[aria-expanded="true"] .assistant-process-chevron {
+  opacity: 0.8;
+}
+
+.assistant-process-row[aria-expanded="true"] .assistant-process-chevron {
+  transform: rotate(180deg);
+}
+
+.assistant-process-details {
+  display: grid;
+  gap: 3px;
+  margin-left: 8px;
+  padding: 4px 0 5px 11px;
+  border-left: 1px solid #dbe3ec;
+}
+
 .message-actions svg,
 .assistant-footer svg {
   width: 11px;
@@ -3946,7 +4140,8 @@ pre {
 
 .composer-icon-button,
 .composer-tool-button,
-.composer-model-chip {
+.composer-model-chip,
+.composer-review-chip {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
@@ -3974,7 +4169,8 @@ pre {
 
 .composer-icon-button:hover,
 .composer-tool-button:hover,
-.composer-model-chip:hover {
+.composer-model-chip:hover,
+.composer-review-chip:hover {
   color: #1f2937;
   background: #eef2f7;
 }
@@ -4048,7 +4244,8 @@ pre {
 
 .composer-icon-button svg,
 .composer-tool-button svg,
-.composer-model-chip svg {
+.composer-model-chip svg,
+.composer-review-chip svg {
   flex: 0 0 auto;
   width: 15px;
   height: 15px;
@@ -4068,6 +4265,28 @@ pre {
 .composer-model-chip span {
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-review-chip {
+  gap: 6px;
+  max-width: min(260px, 34vw);
+  padding: 0 9px;
+  cursor: pointer;
+}
+
+.composer-review-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-review-chip em {
+  flex: 0 0 auto;
+  color: #64748b;
+  font-size: 10px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
@@ -4508,6 +4727,353 @@ textarea {
   min-height: 0;
   border: 0;
   background: #ffffff;
+}
+
+.review-panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.review-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 6px 4px 8px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.review-panel-head > span {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: baseline;
+  gap: 7px;
+}
+
+.review-panel-head strong {
+  color: #334155;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.review-panel-head em {
+  overflow: hidden;
+  color: #94a3b8;
+  font-size: 10px;
+  font-style: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.review-panel-head b,
+.review-file-stats b {
+  color: #15803d;
+  font-weight: 500;
+}
+
+.review-panel-head i,
+.review-file-stats i {
+  color: #dc2626;
+  font-style: normal;
+  font-weight: 500;
+}
+
+.review-panel-head button,
+.review-file-actions button {
+  display: grid;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  place-items: center;
+  color: #64748b;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+}
+
+.review-panel-head button:hover,
+.review-file-actions button:hover {
+  color: #1f2937;
+  background: #eef2f7;
+}
+
+.review-panel-head button:disabled,
+.review-actions button:disabled,
+.review-file-actions button:disabled {
+  cursor: wait;
+  opacity: 0.45;
+}
+
+.review-panel-head svg,
+.review-actions svg,
+.review-file-actions svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.review-actions {
+  display: flex;
+  min-width: 0;
+  gap: 4px;
+  overflow-x: auto;
+  padding: 6px 0;
+  border-bottom: 1px solid #e2e8f0;
+  scrollbar-width: none;
+}
+
+.review-actions::-webkit-scrollbar {
+  display: none;
+}
+
+.review-actions button {
+  display: inline-flex;
+  flex: 0 0 auto;
+  height: 28px;
+  align-items: center;
+  gap: 5px;
+  padding: 0 7px;
+  color: #64748b;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  font-size: 11px;
+}
+
+.review-actions button:hover {
+  color: #1f2937;
+  background: #eef2f7;
+}
+
+.review-actions button.danger:hover,
+.review-file-actions button.danger:hover {
+  color: #b91c1c;
+  background: #fef2f2;
+}
+
+.review-file-list {
+  flex: 0 1 auto;
+  max-height: 34%;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  border-bottom: 1px solid #e2e8f0;
+  scrollbar-width: thin;
+}
+
+.review-file-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 32px;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.review-file-row:hover,
+.review-file-row.selected {
+  background: #f1f5f9;
+}
+
+.review-file-main {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 31px;
+  padding: 3px 4px;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  text-align: left;
+}
+
+.review-file-status {
+  flex: 0 0 auto;
+  width: 16px;
+  color: #d97706;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.review-file-status[data-status="added"],
+.review-file-status[data-status="untracked"] {
+  color: #15803d;
+}
+
+.review-file-status[data-status="deleted"],
+.review-file-status[data-status="conflicted"] {
+  color: #dc2626;
+}
+
+.review-file-status[data-status="renamed"] {
+  color: #2563eb;
+}
+
+.review-file-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: #334155;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.review-file-stats {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.review-file-binary {
+  color: #94a3b8;
+  font-size: 9px;
+}
+
+.review-file-actions {
+  display: flex;
+  flex: 0 0 auto;
+  padding-right: 2px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.review-file-row:is(:hover, :focus-within) .review-file-actions {
+  opacity: 1;
+}
+
+.review-file-actions button {
+  width: 24px;
+  height: 24px;
+}
+
+.review-file-actions svg {
+  width: 13px;
+  height: 13px;
+}
+
+.review-diff {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.review-diff header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 5px 4px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.review-diff header strong {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: #475569;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 11px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.review-diff header span {
+  flex: 0 0 auto;
+  color: #d97706;
+  font-size: 10px;
+}
+
+.review-diff pre {
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  overflow: auto;
+  padding: 7px 0;
+  color: #334155;
+  background: #ffffff;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 10px;
+  line-height: 1.5;
+  tab-size: 2;
+}
+
+.review-diff code {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+}
+
+.review-diff code > span {
+  display: block;
+  min-height: 15px;
+  padding: 0 8px;
+  white-space: pre;
+}
+
+.review-diff code .added {
+  color: #166534;
+  background: #f0fdf4;
+}
+
+.review-diff code .removed {
+  color: #991b1b;
+  background: #fef2f2;
+}
+
+.review-diff code .hunk {
+  color: #1d4ed8;
+  background: #eff6ff;
+}
+
+.review-diff code .meta {
+  color: #64748b;
+  font-weight: 600;
+}
+
+.review-panel-empty,
+.review-diff-empty {
+  display: grid;
+  min-height: 0;
+  place-items: center;
+  padding: 16px 10px;
+  color: #8b96a5;
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.review-panel-empty {
+  flex: 1 1 auto;
+}
+
+.review-panel-empty.error,
+.review-diff-empty.error {
+  color: #b91c1c;
 }
 
 .right-panel-empty {
@@ -5251,6 +5817,20 @@ textarea {
     width: min(88vw, 360px);
     max-width: calc(100vw - 20px);
     box-shadow: -16px 0 40px rgba(17, 24, 39, 0.16);
+  }
+
+  .review-file-actions {
+    opacity: 1;
+  }
+
+  .composer-review-chip {
+    width: 32px;
+    padding: 0;
+  }
+
+  .composer-review-chip span,
+  .composer-review-chip em {
+    display: none;
   }
 
   .chat-panel {

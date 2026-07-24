@@ -12,7 +12,7 @@
 | 目录、数据、资源、升级边界 | `directories.md` |
 | 启动脚本、端口、绿色运行时 | `startup-runtime.md` |
 | Linux / Docker 部署、容器数据目录 | `docker.md` |
-| 项目助手、cwd、项目级配置 | `projects.md` |
+| 项目助手、cwd、项目级配置、Git 工作区审核 | `projects.md` |
 | 会话、分叉、从这里编辑、总结标记、分页 | `sessions.md` |
 | 发送消息、流式输出、工具事件、滚动体验 | `chat-flow.md` |
 | 模型供应商、模型列表、思考等级、兼容项 | `models.md` |

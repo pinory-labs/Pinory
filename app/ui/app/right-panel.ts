@@ -6,7 +6,7 @@ export type RightPluginPanel = PluginPanel & {
   key: string;
 };
 
-export type RightPanelTab = "resources" | `plugin:${string}:${string}`;
+export type RightPanelTab = "resources" | "review" | `plugin:${string}:${string}`;
 
 export function collectRightPluginPanels(resources: ResourceItem[]): RightPluginPanel[] {
   return resources
@@ -31,7 +31,7 @@ export function pluginPanelKey(pluginId: string, panelId: string): `plugin:${str
 }
 
 export function activeRightPanelTab(tab: string, panels: RightPluginPanel[]): RightPanelTab {
-  if (tab === "resources") return "resources";
+  if (tab === "resources" || tab === "review") return tab;
   return panels.some((panel) => panel.key === tab) ? tab as RightPanelTab : "resources";
 }
 

@@ -117,7 +117,7 @@ userdata\.pi         用户全局
 
 ## 右侧插件面板信息流
 
-右侧栏是通用宿主能力，固定保留“资源”预览，并只从启用插件的静态 `uiPanels` 声明生成其他 Tab。前端只维护 `resources | plugin:<pluginId>:<panelId>` 状态，不包含具体插件 ID。runtime descriptor 不参与 Tab 发现，避免用户只是打开右栏就执行所有插件代码。
+右侧栏是通用宿主能力，固定保留“资源”和“审核”，并只从启用插件的静态 `uiPanels` 声明生成其他 Tab。前端只维护 `resources | review | plugin:<pluginId>:<panelId>` 状态，不包含具体插件 ID。runtime descriptor 不参与 Tab 发现，避免用户只是打开右栏就执行所有插件代码。
 
 ```text
 读取资源/manifest -> 生成面板描述，不执行插件代码
@@ -126,6 +126,8 @@ iframe 读取 runtime metadata 或调用 action/HTTP/hosted media -> 首次按�
 iframe 普通媒体 -> 独立二进制 media 路由，不进入 JSON/Base64
 关闭或切换 Tab -> iframe 卸载
 ```
+
+“审核”是内建的项目 Git 工作区视图，不是插件 iframe。项目切换、Agent 回合结束、用户手动刷新和审核操作后读取一次 Git 状态；文件 diff 只在用户选中文件后读取，并限制输出大小和行数。审核接口只执行短 Git 命令，不创建 Agent session、不调用模型、不写聊天历史，也不向提示词或 Token 上下文注入 diff。暂存、取消暂存和放弃改动都限定在当前项目路径内，其中放弃改动必须经过用户确认。
 
 所有 UI panel API 都位于统一 `/api/*` 认证门之后，并同时校验 project、持久 session 和插件启用状态。刷新右栏不是会话运行操作：不得调用 `/api/agent/new`，不得触发模型，不得写 session JSONL，也不得改变聊天 Token 统计。移动端继续使用现有右栏抽屉，桌面端继续使用现有拖拽宽度，不复制第二套布局状态。
 

@@ -4,9 +4,21 @@ export type AssistantDisplayItem =
   | {
       kind: "block";
       key: string;
-      block: Exclude<ChatMessageBlock, ChatToolCallContent>;
+      block: Exclude<ChatMessageBlock, ChatToolCallContent | ChatThinkingContent>;
       index: number;
     }
+  | {
+      kind: "toolGroup";
+      key: string;
+      blocks: ChatToolCallContent[];
+    }
+  | {
+      kind: "processGroup";
+      key: string;
+      entries: AssistantProcessEntry[];
+    };
+
+export type AssistantProcessEntry =
   | {
       kind: "toolGroup";
       key: string;
@@ -16,6 +28,19 @@ export type AssistantDisplayItem =
       kind: "thinkingGroup";
       key: string;
       blocks: ChatThinkingContent[];
+    };
+
+export type AssistantProcessViewEntry =
+  | {
+      kind: "toolGroup";
+      key: string;
+      items: ToolActivityItem[];
+    }
+  | {
+      kind: "thinkingGroup";
+      key: string;
+      thoughts: string[];
+      active: boolean;
     };
 
 export type ToolActivityState = "running" | "waiting" | "completed" | "failed" | "cancelled" | "timedOut";
@@ -48,35 +73,49 @@ function isUnboundableTool(block: ChatToolCallContent): boolean {
 
 export function groupAssistantDisplayBlocks(blocks: readonly ChatMessageBlock[]): AssistantDisplayItem[] {
   const items: AssistantDisplayItem[] = [];
-  let pendingTools: ChatToolCallContent[] = [];
-  let pendingThinking: ChatThinkingContent[] = [];
+  let pendingProcess: AssistantProcessEntry[] = [];
 
-  const flushTools = () => {
-    if (pendingTools.length === 0) return;
-    const first = pendingTools[0];
+  const flushProcess = () => {
+    if (pendingProcess.length === 0) return;
+    const first = pendingProcess[0];
     items.push({
-      kind: "toolGroup",
-      key: `tools:${first?.toolCallId || first?.toolName || items.length}`,
-      blocks: pendingTools
+      kind: "processGroup",
+      key: `process:${first?.key ?? items.length}`,
+      entries: pendingProcess
     });
-    pendingTools = [];
+    pendingProcess = [];
   };
 
-  const flushThinking = () => {
-    if (pendingThinking.length === 0) return;
-    items.push({
-      kind: "thinkingGroup",
-      key: `thinking:${items.length}`,
-      blocks: pendingThinking
+  const appendTool = (block: ChatToolCallContent, index: number) => {
+    const last = pendingProcess.at(-1);
+    if (last?.kind === "toolGroup") {
+      last.blocks.push(block);
+      return;
+    }
+    pendingProcess.push({
+      kind: "toolGroup",
+      key: `tools:${block.toolCallId || block.toolName || index}`,
+      blocks: [block]
     });
-    pendingThinking = [];
+  };
+
+  const appendThinking = (block: ChatThinkingContent, index: number) => {
+    const last = pendingProcess.at(-1);
+    if (last?.kind === "thinkingGroup") {
+      last.blocks.push(block);
+      return;
+    }
+    pendingProcess.push({
+      kind: "thinkingGroup",
+      key: `thinking:${index}`,
+      blocks: [block]
+    });
   };
 
   blocks.forEach((block, index) => {
     if (block.type === "toolCall") {
-      flushThinking();
       if (isUnboundableTool(block)) {
-        flushTools();
+        flushProcess();
         items.push({
           kind: "toolGroup",
           key: `tools:${block.toolCallId || block.toolName || index}`,
@@ -84,22 +123,19 @@ export function groupAssistantDisplayBlocks(blocks: readonly ChatMessageBlock[])
         });
         return;
       }
-      pendingTools.push(block);
+      appendTool(block, index);
       return;
     }
 
     if (block.type === "thinking") {
-      flushTools();
-      pendingThinking.push(block);
+      appendThinking(block, index);
       return;
     }
 
-    flushTools();
-    flushThinking();
+    flushProcess();
     items.push({ kind: "block", key: `${block.type}:${index}`, block, index });
   });
-  flushTools();
-  flushThinking();
+  flushProcess();
 
   return items;
 }

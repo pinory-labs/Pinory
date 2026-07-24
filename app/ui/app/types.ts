@@ -35,6 +35,29 @@ export type ProjectFile = {
   canDelete: boolean;
 };
 
+export type GitReviewFileStatus = "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflicted";
+
+export type GitReviewFile = {
+  path: string;
+  previousPath?: string;
+  status: GitReviewFileStatus;
+  indexStatus: string;
+  worktreeStatus: string;
+  staged: boolean;
+  unstaged: boolean;
+  additions: number;
+  deletions: number;
+  binary: boolean;
+};
+
+export type GitReviewSummary = {
+  repository: boolean;
+  files: GitReviewFile[];
+  additions: number;
+  deletions: number;
+  error?: string;
+};
+
 export type ResourceItem = {
   name: string;
   scope: "builtin" | "global" | "project";

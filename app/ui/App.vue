@@ -672,10 +672,12 @@
                         @dismiss="dismissToolActivity"
                         @toggle="toggleToolActivity"
                       />
-                      <ThinkingDisclosure
-                        v-else-if="item.kind === 'thinkingGroup'"
-                        :active="isThinkingGroupActive(message, item)"
-                        :thoughts="item.blocks.map((block) => block.thinking)"
+                      <AssistantProcessGroup
+                        v-else-if="item.kind === 'processGroup'"
+                        :active="isAssistantProcessActive(message, item)"
+                        :entries="assistantProcessEntries(message, item)"
+                        @dismiss="dismissToolActivity"
+                        @toggle="toggleToolActivity"
                       />
                       <p v-else-if="item.kind === 'block' && item.block.type === 'text'" class="message-text">{{ item.block.text }}</p>
                       <span v-else-if="item.kind === 'block' && item.block.type === 'image' && messageImageSrc(item.block, activeProjectId, activeProject.path)" class="message-media">
@@ -839,6 +841,22 @@
                     <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
                     <path d="M14 2v6h6"></path>
                   </svg>
+                </button>
+                <button
+                  v-if="gitReviewChangeCount > 0"
+                  class="composer-review-chip"
+                  type="button"
+                  title="查看工作区改动"
+                  @click="selectRightPanelTab('review')"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="6" cy="5" r="2"></circle>
+                    <circle cx="6" cy="19" r="2"></circle>
+                    <circle cx="18" cy="12" r="2"></circle>
+                    <path d="M6 7v10M8 5h3a7 7 0 0 1 7 7"></path>
+                  </svg>
+                  <span>{{ gitReviewChangeCount }} 个改动</span>
+                  <em>+{{ gitReviewSummary?.additions || 0 }} -{{ gitReviewSummary?.deletions || 0 }}</em>
                 </button>
                 <div class="composer-popover-anchor">
                   <button class="composer-model-chip" type="button" title="切换模型" @click="toggleModelDropdown">
@@ -1051,11 +1069,11 @@
           @click="closeRightPanel"
         ></button>
 
-        <aside v-if="isRightPanelVisible" class="right-panel" :class="{ 'with-tabs': rightPluginPanels.length > 0 }" aria-label="右侧面板">
-          <nav v-if="rightPluginPanels.length > 0" class="right-panel-tabs" aria-label="右侧面板视图">
+        <aside v-if="isRightPanelVisible" class="right-panel with-tabs" aria-label="右侧面板">
+          <nav class="right-panel-tabs" aria-label="右侧面板视图">
             <button
               type="button"
-              :class="{ active: !activeRightPluginPanel }"
+              :class="{ active: rightPanelTab === 'resources' }"
               title="资源预览"
               @click="selectRightPanelTab('resources')"
             >
@@ -1063,6 +1081,20 @@
                 <path d="M3 5h7l2 2h9v12H3Z"></path>
               </svg>
               <span>资源</span>
+            </button>
+            <button
+              type="button"
+              :class="{ active: rightPanelTab === 'review' }"
+              title="审核 Git 工作区改动"
+              @click="selectRightPanelTab('review')"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="6" cy="5" r="2"></circle>
+                <circle cx="6" cy="19" r="2"></circle>
+                <circle cx="18" cy="12" r="2"></circle>
+                <path d="M6 7v10M8 5h3a7 7 0 0 1 7 7"></path>
+              </svg>
+              <span>审核</span>
             </button>
             <button
               v-for="panel in rightPluginPanels"
@@ -1091,7 +1123,16 @@
             </button>
           </nav>
           <div class="right-panel-body" :class="{ 'plugin-active': activeRightPluginPanel }">
-            <div v-if="activeRightPluginPanel" class="plugin-panel-host">
+            <ReviewPanel
+              v-if="rightPanelTab === 'review'"
+              :project-id="activeProjectId"
+              :summary="gitReviewSummary"
+              :loading="isGitReviewLoading"
+              :error="gitReviewError"
+              @refresh="void refreshGitReview()"
+              @updated="updateGitReviewSummary"
+            />
+            <div v-else-if="activeRightPluginPanel" class="plugin-panel-host">
               <iframe
                 v-if="pluginPanelSourceUrl"
                 :key="pluginPanelSourceUrl"

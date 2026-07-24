@@ -82,6 +82,7 @@ import { createMessagePage, normalizeSessionPathMessages } from "./session-messa
 import { findEnabledPluginUiPanel, resolvePluginUiPanelAsset, resolvePluginUiPanelHostedMedia, resolvePluginUiPanelMedia } from "../core/plugin-ui-panels.ts";
 import { invalidatePluginUiRuntime, isPluginUiActionPayloadValid, loadPluginUiRuntime } from "../core/plugin-ui-runtime.ts";
 import { requiresApiAuthentication } from "./api-auth-policy.ts";
+import { applyGitReviewAction, readGitReviewDiff, readGitReviewSummary, type GitReviewAction } from "../core/git-review.ts";
 
 const host = process.env.PIAGENTUI_HOST ?? "127.0.0.1";
 const port = Number.parseInt(process.env.PIAGENTUI_PORT ?? "30143", 10);
@@ -339,6 +340,51 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/project-files" && request.method === "GET") {
     sendJson(response, 200, { files: listProjectFiles(url.searchParams.get("projectId") ?? "") });
+    return;
+  }
+
+  if (pathname === "/api/review" && request.method === "GET") {
+    const project = findProject(url.searchParams.get("projectId") ?? "");
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
+    sendJson(response, 200, await readGitReviewSummary(project.path));
+    return;
+  }
+
+  if (pathname === "/api/review/diff" && request.method === "GET") {
+    const project = findProject(url.searchParams.get("projectId") ?? "");
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
+    try {
+      sendJson(response, 200, await readGitReviewDiff(project.path, url.searchParams.get("path") ?? ""));
+    } catch (error) {
+      sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
+  if (pathname === "/api/review/action" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    const project = findProject(readOptionalString(body, "projectId") ?? "");
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
+    const action = readOptionalString(body, "action");
+    if (action !== "stage" && action !== "unstage" && action !== "revert") {
+      sendJson(response, 400, { error: "Invalid Git review action" });
+      return;
+    }
+    try {
+      const path = readOptionalString(body, "path");
+      sendJson(response, 200, await applyGitReviewAction(project.path, action as GitReviewAction, path));
+    } catch (error) {
+      sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
     return;
   }
 

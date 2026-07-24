@@ -21,7 +21,7 @@ import { stripPromptMetadataBlocks } from "./app/prompt-metadata";
 import { messageCanProvideRecentMedia, recentMediaReferenceMaxItems, recentMediaReferenceMaxTurns } from "./app/recent-media";
 import { applyDocumentTheme, persistThemePreference, readThemePreference } from "./app/theme-preference";
 import { activeRightPanelTab, buildPluginPanelUrl, collectRightPluginPanels, type RightPanelTab, type RightPluginPanel } from "./app/right-panel";
-import { displayToolActivityName, groupAssistantDisplayBlocks, toolActivityStatus, type AssistantDisplayItem, type ToolActivityItem, type ToolActivityState } from "./app/tool-activity";
+import { displayToolActivityName, groupAssistantDisplayBlocks, toolActivityStatus, type AssistantDisplayItem, type AssistantProcessViewEntry, type ToolActivityItem, type ToolActivityState } from "./app/tool-activity";
 import { buildAssistantRenderProjection, buildConversationTurnProjection, type ConversationTurnMeta } from "./app/conversation-turn";
 import { useConversationScroll } from "./app/conversation-scroll";
 import {
@@ -39,7 +39,8 @@ import {
   mergeRejectedComposerDraft,
   type ComposerDraftSnapshot
 } from "./app/composer-draft";
-import ThinkingDisclosure from "./components/ThinkingDisclosure.vue";
+import AssistantProcessGroup from "./components/AssistantProcessGroup.vue";
+import ReviewPanel from "./components/ReviewPanel.vue";
 import ToolActivityGroup from "./components/ToolActivityGroup.vue";
 import { isAbortMessage } from "../shared/abort-message";
 import { redactMcpValue } from "../core/mcp-security";
@@ -53,7 +54,7 @@ import {
   uploadImageWebpQuality
 } from "../shared/media-policy";
 import type { ClientTurnIds } from "./app/message-flow";
-import type { AgentHealth, AgentState, Attachment, BootstrapData, CapabilityModelConfig, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ConfigSummary, DialogKey, DirectoryRestrictionMode, FilePreview, ForkMessage, LoopControlAction, LoopEvent, McpServerConfig, MessagePage, Model, ModelCapabilityGroups, ModelCapabilityKind, ModelConfigModel, ModelConfigProvider, ModelsConfigResponse, Project, ProjectFile, PromptFile, ResourceImportKind, ResourceImportPreview, ResourceImportScope, ResourceItem, Session, SessionStats, SessionTreeEntry, SessionTreeNode, SkillItem, TaskDelivery, TaskDraft, TaskItem, TaskRun, TaskScheduleKind, TasksConfig, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./app/types";
+import type { AgentHealth, AgentState, Attachment, BootstrapData, CapabilityModelConfig, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ConfigSummary, DialogKey, DirectoryRestrictionMode, FilePreview, ForkMessage, GitReviewSummary, LoopControlAction, LoopEvent, McpServerConfig, MessagePage, Model, ModelCapabilityGroups, ModelCapabilityKind, ModelConfigModel, ModelConfigProvider, ModelsConfigResponse, Project, ProjectFile, PromptFile, ResourceImportKind, ResourceImportPreview, ResourceImportScope, ResourceItem, Session, SessionStats, SessionTreeEntry, SessionTreeNode, SkillItem, TaskDelivery, TaskDraft, TaskItem, TaskRun, TaskScheduleKind, TasksConfig, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./app/types";
 
 type BranchTreeRow = {
   id: string;
@@ -342,11 +343,14 @@ type SettingsPanelId = "runtime" | "model" | "resources" | "about";
 
 export default defineComponent({
   name: "App",
-  components: { ThinkingDisclosure, ToolActivityGroup },
+  components: { AssistantProcessGroup, ReviewPanel, ToolActivityGroup },
   setup() {
     const projects = ref<Project[]>([]);
     const sessions = ref<Session[]>([]);
     const projectFiles = ref<ProjectFile[]>([]);
+    const gitReviewSummary = ref<GitReviewSummary | null>(null);
+    const isGitReviewLoading = ref(false);
+    const gitReviewError = ref("");
     const messages = ref<ChatMessage[]>([]);
     const pendingMessages = ref<ChatMessage[]>([]);
     const models = ref<Model[]>([]);
@@ -519,6 +523,7 @@ export default defineComponent({
     let composerModelSelectionRevision = 0;
     let contextLoadRevision = 0;
     let modelsConfigLoadSeq = 0;
+    let gitReviewRequestSeq = 0;
     const previewResource = ref<FilePreview | null>(null);
     const previewMode = ref<"source" | "preview">("source");
     const previewWrapLines = ref(true);
@@ -1004,9 +1009,10 @@ export default defineComponent({
     });
     const activeRightPluginPanel = computed<RightPluginPanel | null>(() => {
       const tab = activeRightPanelTab(rightPanelTab.value, rightPluginPanels.value);
-      if (tab === "resources") return null;
+      if (tab === "resources" || tab === "review") return null;
       return rightPluginPanels.value.find((panel) => panel.key === tab) ?? null;
     });
+    const gitReviewChangeCount = computed(() => gitReviewSummary.value?.repository ? gitReviewSummary.value.files.length : 0);
     const pluginPanelSourceUrl = computed(() => {
       const panel = activeRightPluginPanel.value;
       if (!panel || !activeProjectId.value || !activeSessionId.value || isBlankSession.value) return "";
@@ -2063,6 +2069,7 @@ export default defineComponent({
         projectFiles.value = bootstrapMatchesProject ? data.files : [];
         activeSessionId.value = bootstrapMatchesProject ? data.sessions[0]?.id ?? "" : "";
         applyMessagePage({ messages: [], total: 0, limit: 0, hasMoreBefore: false });
+        if (bootstrapMatchesProject) void refreshGitReview(initialProjectId);
         await loadInitialProjectDetails(initialProjectId, bootstrapMatchesProject);
         enterBlankSessionIfEmptyProject();
         notice.value = data.health.ok
@@ -2100,6 +2107,7 @@ export default defineComponent({
 
     async function loadProjectDetails(projectId: string) {
       if (!projectId) return;
+      void refreshGitReview(projectId);
       const filesPromise = loadProjectFiles(projectId);
       const targetSession = await loadProjectSessions(projectId, false);
       if (!targetSession) {
@@ -2109,6 +2117,35 @@ export default defineComponent({
         await loadMessages(targetSession);
       }
       await filesPromise;
+    }
+
+    async function refreshGitReview(projectId = activeProjectId.value) {
+      const request = ++gitReviewRequestSeq;
+      if (!projectId) {
+        gitReviewSummary.value = null;
+        gitReviewError.value = "";
+        return;
+      }
+      isGitReviewLoading.value = true;
+      gitReviewError.value = "";
+      try {
+        const response = await fetch(`/api/review?projectId=${encodeURIComponent(projectId)}`);
+        const data = await response.json() as GitReviewSummary & { error?: string };
+        if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+        if (request === gitReviewRequestSeq && projectId === activeProjectId.value) gitReviewSummary.value = data;
+      } catch (error) {
+        if (request === gitReviewRequestSeq && projectId === activeProjectId.value) {
+          gitReviewSummary.value = null;
+          gitReviewError.value = error instanceof Error ? error.message : String(error);
+        }
+      } finally {
+        if (request === gitReviewRequestSeq) isGitReviewLoading.value = false;
+      }
+    }
+
+    function updateGitReviewSummary(summary: GitReviewSummary) {
+      gitReviewSummary.value = summary;
+      gitReviewError.value = "";
     }
 
     async function loadProjectFiles(projectId: string, announce = false) {
@@ -2873,10 +2910,24 @@ export default defineComponent({
       return groupAssistantDisplayBlocks(blocks);
     }
 
-    function isThinkingGroupActive(message: ChatMessage, item: AssistantDisplayItem) {
-      if (item.kind !== "thinkingGroup" || message.id !== visibleStreamingMessage.value?.id) return false;
+    function isAssistantProcessActive(message: ChatMessage, item: AssistantDisplayItem) {
+      if (item.kind !== "processGroup" || message.id !== visibleStreamingMessage.value?.id) return false;
       const items = assistantDisplayItems(message);
       return items.at(-1)?.key === item.key;
+    }
+
+    function assistantProcessEntries(message: ChatMessage, item: AssistantDisplayItem): AssistantProcessViewEntry[] {
+      if (item.kind !== "processGroup") return [];
+      const processActive = isAssistantProcessActive(message, item);
+      const latestEntryKey = item.entries.at(-1)?.key;
+      return item.entries.map((entry) => entry.kind === "toolGroup"
+        ? { kind: "toolGroup", key: entry.key, items: toolActivityItems(message, entry.blocks) }
+        : {
+            kind: "thinkingGroup",
+            key: entry.key,
+            thoughts: entry.blocks.map((block) => block.thinking),
+            active: processActive && entry.key === latestEntryKey
+          });
     }
 
     function toolCallActivityState(block: ToolCallMessageBlock): ToolActivityState {
@@ -3747,6 +3798,7 @@ export default defineComponent({
           agentPhase.value = null;
           endStreamingDisplay();
           void refreshRuntimeAfterAgentEnd(minimumMessageCount, fallbackMessages);
+          void refreshGitReview();
           break;
         }
         case "message_start":
@@ -3985,6 +4037,9 @@ export default defineComponent({
       resetRuntimeView();
       activeProjectId.value = projectId;
       storeActiveProjectId(projectId);
+      gitReviewSummary.value = null;
+      gitReviewError.value = "";
+      void refreshGitReview(projectId);
       isBlankSession.value = false;
       blankSessionId.value = "";
       activeSessionId.value = "";
@@ -4707,6 +4762,7 @@ export default defineComponent({
 
     function selectRightPanelTab(tab: string) {
       rightPanelTab.value = activeRightPanelTab(tab, rightPluginPanels.value);
+      if (rightPanelTab.value === "review") void refreshGitReview();
       if (isMobileLayout.value) closeSidebarDrawer();
       isRightPanelVisible.value = true;
     }
@@ -6907,6 +6963,7 @@ export default defineComponent({
 
     watch(activeSessionId, (nextSessionId, previousSessionId) => {
       restoreDeferredDraft(nextSessionId, previousSessionId);
+      if (nextSessionId !== previousSessionId && gitReviewSummary.value !== null) void refreshGitReview();
       initialMessageScrollDone.value = false;
       expandedToolMessageId.value = null;
       expandedUserMessageId.value = null;
@@ -7106,6 +7163,12 @@ export default defineComponent({
       isRefreshingFiles,
       refreshAllDone,
       refreshFilesDone,
+      gitReviewSummary,
+      gitReviewChangeCount,
+      gitReviewError,
+      isGitReviewLoading,
+      refreshGitReview,
+      updateGitReviewSummary,
       isRightPanelVisible,
       rightPanelTab,
       rightPluginPanels,
@@ -7502,7 +7565,8 @@ export default defineComponent({
       formatUsage,
       isAssistantTurnContinuation,
       isAssistantTurnFinal,
-      isThinkingGroupActive,
+      isAssistantProcessActive,
+      assistantProcessEntries,
       shouldShowAssistantHeader,
       shouldShowAssistantFooter,
       shouldVirtualizeMessage,
