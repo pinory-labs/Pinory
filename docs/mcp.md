@@ -137,7 +137,11 @@ worker 意外退出后不会后台无限重启，也不会重放可能有副作�
 
 界面、MCP 进度、结果、错误和受控 stderr 使用固定 `[REDACTED]`，不显示秘密长度。最终 assistant tool call 在会话落盘前会把标记字段替换为仅当前会话内存有效的 `piagentui-secret://...` 引用，执行时临时 hydrate。服务重启后引用失效，重试必须重新提供秘密，不会从普通历史参数恢复明文。
 
-插件仍应优先使用环境变量或自己的凭据存储，只让模型传递引用。模型供应商已经收到的请求、第三方 MCP server 自己写出的日志，以及绕过 schema 标记的插件私有持久化不属于平台脱敏能够反向清除的范围。
+`x-piagentui-sensitive` 适合本轮用户直接输入但不应落盘的敏感参数。需要重复使用的外部秘密必须走 `SecretRef` 与 Secret Broker，不能把明文写进 MCP manifest、插件配置或工具参数。完整规则见 `secrets.md`。
+
+声明 `secrets.permissions` 的 stdio worker 只在真实启动时获得内存态 Broker 身份；普通 worker 不获得相关环境变量。主进程中的外部 Provider 凭据不会继承到普通 MCP worker，也不允许通过 `mcp.servers.<server>.env` 显式写回保留字段。Broker 解析出的值会在 lease 存续期间动态加入当前 runtime 的结果与 stderr 脱敏集合，release 或自动过期后移除。本地保险库和 Docker Secrets 的完整规则见 `secrets.md`。
+
+模型供应商已经收到的请求、第三方 MCP server 自己绕过 Broker 写出的日志，以及绕过 schema 和 SecretRef 契约的插件私有持久化不属于平台能够反向清除的范围。
 
 ## Worker 状态
 

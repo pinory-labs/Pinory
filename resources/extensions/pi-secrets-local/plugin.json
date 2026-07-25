@@ -1,0 +1,16 @@
+{
+  "id": "pi-secrets-local",
+  "name": "本地凭据保险库",
+  "description": "使用本地加密保险库或 Docker Secrets 按授权引用临时提供凭据。",
+  "version": "0.1.0",
+  "lifecycle": "lazy",
+  "secretProvider": {
+    "provider": "local",
+    "entry": "./provider.ts",
+    "factory": "createLocalSecretProvider"
+  },
+  "configPanel": {
+    "entry": "./panel/index.html",
+    "height": 620
+  }
+}

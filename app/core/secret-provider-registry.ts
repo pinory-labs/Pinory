@@ -1,0 +1,217 @@
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { agentDir } from "./paths.ts";
+import { discoverPluginResources } from "./plugin-discovery.ts";
+import { readPluginConfigState, readPluginManifest } from "./plugin-manifest.ts";
+import { isSameOrInsideDirectory } from "./path-utils.ts";
+import type { JsonValue, UiPluginSecretProvider } from "./types.ts";
+import type { SecretRef } from "./secret-ref.ts";
+
+export type SecretProviderStatus = {
+  provider: string;
+  pluginId: string;
+  enabled: boolean;
+  available: boolean;
+  checkedAt?: string;
+  message?: string;
+};
+
+export type SecretProvider = {
+  resolve: (secretRef: SecretRef) => Promise<string>;
+  status: () => Promise<{ available: boolean; checkedAt?: string; message?: string }>;
+  manage?: (method: string, payload: Record<string, JsonValue>) => Promise<JsonValue>;
+  dispose?: () => void | Promise<void>;
+};
+
+export type SecretProviderFactory = (options: {
+  projectDir: string;
+  pluginId: string;
+  dataDir: string;
+  config: Record<string, JsonValue>;
+}) => SecretProvider | Promise<SecretProvider>;
+
+type ProviderBinding = {
+  projectDir: string;
+  pluginId: string;
+  pluginPath: string;
+  provider: UiPluginSecretProvider;
+  config: Record<string, JsonValue>;
+};
+
+type ProviderModule = Record<string, unknown>;
+
+/**
+ * Resolves secret providers from enabled, trusted system plugins. Values never
+ * enter plugin configuration, session data, tool traces, or this registry cache.
+ */
+export class SecretProviderRegistry {
+  private readonly moduleCache = new Map<string, Promise<ProviderModule>>();
+  private readonly providerCache = new Map<string, { pluginId: string; provider: Promise<SecretProvider> }>();
+
+  async resolve(projectDir: string, secretRef: SecretRef): Promise<string> {
+    const binding = this.findBinding(projectDir, secretRef.provider);
+    const provider = await this.createProvider(binding);
+    try {
+      const value = await provider.resolve(secretRef);
+      if (typeof value !== "string" || value.length === 0) throw new Error("empty secret");
+      return value;
+    } catch {
+      throw new Error("Secret provider could not resolve the approved reference");
+    }
+  }
+
+  async statuses(projectDir: string): Promise<SecretProviderStatus[]> {
+    const resources = discoverPluginResources({ cwd: projectDir, agentDir, includeDisabled: true });
+    const results: SecretProviderStatus[] = [];
+    for (const resource of resources) {
+      if (resource.scope !== "system") continue;
+      const manifest = readPluginManifest(resource.path);
+      if (!manifest.secretProvider) continue;
+      const provider = manifest.secretProvider;
+      if (!resource.enabled) {
+        results.push({ provider: provider.provider, pluginId: manifest.id, enabled: false, available: false, message: "Disabled" });
+        continue;
+      }
+      try {
+        const binding = this.bindingFromResource(projectDir, resource.path, manifest.id, provider);
+        const status = await (await this.createProvider(binding)).status();
+        results.push({
+          provider: provider.provider,
+          pluginId: manifest.id,
+          enabled: true,
+          available: status.available === true,
+          checkedAt: status.checkedAt,
+          message: safeStatusMessage(status.message)
+        });
+      } catch {
+        results.push({ provider: provider.provider, pluginId: manifest.id, enabled: true, available: false, message: "Unavailable" });
+      }
+    }
+    return results.sort((left, right) => left.provider.localeCompare(right.provider));
+  }
+
+  async manage(
+    projectDir: string,
+    providerName: string,
+    method: string,
+    payload: Record<string, JsonValue>
+  ): Promise<JsonValue> {
+    if (!/^[a-z][a-z0-9-]{0,63}$/.test(method)) throw new Error("Invalid secret provider operation");
+    const binding = this.findBinding(projectDir, providerName);
+    const provider = await this.createProvider(binding);
+    if (typeof provider.manage !== "function") throw new Error("Secret provider does not support management");
+    try {
+      return await provider.manage(method, payload);
+    } catch {
+      throw new Error("Secret provider request failed");
+    }
+  }
+
+  async invalidate(pluginId?: string): Promise<void> {
+    const providers: Promise<SecretProvider>[] = [];
+    for (const [key, cached] of this.providerCache) {
+      if (pluginId && cached.pluginId !== pluginId) continue;
+      this.providerCache.delete(key);
+      providers.push(cached.provider);
+    }
+    const settled = await Promise.allSettled(providers);
+    await Promise.allSettled(settled
+      .filter((result): result is PromiseFulfilledResult<SecretProvider> => result.status === "fulfilled")
+      .map((result) => Promise.resolve(result.value.dispose?.())));
+    if (!pluginId) this.moduleCache.clear();
+  }
+
+  private findBinding(projectDir: string, providerName: string): ProviderBinding {
+    const matches = discoverPluginResources({ cwd: projectDir, agentDir })
+      .filter((resource) => resource.scope === "system")
+      .map((resource) => {
+        const manifest = readPluginManifest(resource.path);
+        return manifest.secretProvider?.provider === providerName
+          ? this.bindingFromResource(projectDir, resource.path, manifest.id, manifest.secretProvider)
+          : undefined;
+      })
+      .filter((binding): binding is ProviderBinding => binding !== undefined);
+    if (matches.length !== 1) throw new Error("Secret provider is unavailable or ambiguous");
+    return matches[0]!;
+  }
+
+  private bindingFromResource(
+    projectDir: string,
+    pluginPath: string,
+    pluginId: string,
+    provider: UiPluginSecretProvider
+  ): ProviderBinding {
+    const manifest = readPluginManifest(pluginPath);
+    const config = readPluginConfigState(projectDir, pluginId, manifest).effective;
+    return { projectDir, pluginId, pluginPath, provider, config };
+  }
+
+  private async createProvider(binding: ProviderBinding): Promise<SecretProvider> {
+    const entryPath = resolveProviderEntry(binding.pluginPath, binding.provider.entry);
+    if (!entryPath || !existsSync(entryPath)) throw new Error("Secret provider entry is unavailable");
+    const cacheKey = providerCacheKey(binding, entryPath);
+    const cached = this.providerCache.get(cacheKey);
+    if (cached) return cached.provider;
+    const provider = this.instantiateProvider(binding, entryPath);
+    this.providerCache.set(cacheKey, { pluginId: binding.pluginId, provider });
+    try {
+      return await provider;
+    } catch (error) {
+      this.providerCache.delete(cacheKey);
+      throw error;
+    }
+  }
+
+  private async instantiateProvider(binding: ProviderBinding, entryPath: string): Promise<SecretProvider> {
+    const moduleValue = await this.loadModule(entryPath);
+    const factory = moduleValue[binding.provider.factory];
+    if (typeof factory !== "function") throw new Error("Secret provider factory is unavailable");
+    const provider = await (factory as SecretProviderFactory)({
+      projectDir: binding.projectDir,
+      pluginId: binding.pluginId,
+      dataDir: join(agentDir, "data", binding.pluginId),
+      config: binding.config
+    });
+    if (!provider || typeof provider.resolve !== "function" || typeof provider.status !== "function") {
+      throw new Error("Secret provider has an invalid contract");
+    }
+    return provider;
+  }
+
+  private loadModule(entryPath: string): Promise<ProviderModule> {
+    const cacheKey = `${entryPath}:${statSync(entryPath).mtimeMs}`;
+    const cached = this.moduleCache.get(cacheKey);
+    if (cached) return cached;
+    const moduleUrl = new URL(pathToFileURL(entryPath).href);
+    moduleUrl.searchParams.set("v", String(statSync(entryPath).mtimeMs));
+    const loaded = import(moduleUrl.href).then((value) => value as ProviderModule);
+    this.moduleCache.set(cacheKey, loaded);
+    return loaded;
+  }
+}
+
+function providerCacheKey(binding: ProviderBinding, entryPath: string): string {
+  const configHash = createHash("sha256").update(JSON.stringify(binding.config)).digest("hex").slice(0, 24);
+  return `${binding.projectDir}:${binding.pluginId}:${entryPath}:${statSync(entryPath).mtimeMs}:${configHash}`;
+}
+
+function resolveProviderEntry(pluginPath: string, entry: string): string | undefined {
+  if (!entry || /^[A-Za-z]:[\\/]/.test(entry) || entry.startsWith("/") || entry.startsWith("\\\\")) return undefined;
+  const baseDir = existsSync(pluginPath) && statSync(pluginPath).isDirectory() ? pluginPath : dirname(pluginPath);
+  const entryPath = resolve(baseDir, entry);
+  if (!isSameOrInsideDirectory(baseDir, entryPath) || !existsSync(entryPath)) return undefined;
+  try {
+    return isSameOrInsideDirectory(realpathSync(baseDir), realpathSync(entryPath)) ? entryPath : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeStatusMessage(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const message = value.trim();
+  if (!message || message.length > 160) return undefined;
+  return message;
+}

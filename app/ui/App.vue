@@ -656,7 +656,7 @@
                   <span>{{ isToolMessageError(message) ? '工具失败' : '工具结果' }}</span>
                   <span v-if="message.time">{{ message.time }}</span>
                 </div>
-                <ToolActivityGroup :items="toolMessageActivityItems(message)" @dismiss="dismissToolActivity" @toggle="toggleToolActivity" />
+                <ToolActivityGroup :items="toolMessageActivityItems(message)" @toggle="toggleToolActivity" />
               </template>
 
               <template v-else>
@@ -669,14 +669,12 @@
                       <ToolActivityGroup
                         v-if="item.kind === 'toolGroup'"
                         :items="toolActivityItems(message, item.blocks)"
-                        @dismiss="dismissToolActivity"
                         @toggle="toggleToolActivity"
                       />
                       <AssistantProcessGroup
                         v-else-if="item.kind === 'processGroup'"
                         :active="isAssistantProcessActive(message, item)"
                         :entries="assistantProcessEntries(message, item)"
-                        @dismiss="dismissToolActivity"
                         @toggle="toggleToolActivity"
                       />
                       <p v-else-if="item.kind === 'block' && item.block.type === 'text'" class="message-text">{{ item.block.text }}</p>

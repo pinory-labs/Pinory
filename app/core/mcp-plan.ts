@@ -5,12 +5,14 @@ import type { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { appHomeDir, internalPiExtensionPath } from "./paths.ts";
 import { readCachedMcpTools } from "./mcp-cache.ts";
 import { discoverPluginResources } from "./plugin-discovery.ts";
-import { readPluginManifest } from "./plugin-manifest.ts";
+import { readPluginConfigState, readPluginManifest, resolvePluginSecrets } from "./plugin-manifest.ts";
 import { pathKey } from "./path-utils.ts";
-import type { UiMcpServerConfig } from "./types.ts";
+import { listProjects } from "./project-store.ts";
+import type { UiMcpServerConfig, UiResolvedPluginSecrets } from "./types.ts";
 
 export type McpServerPlan = {
   projectPath: string;
+  projectId?: string;
   pluginId: string;
   pluginName: string;
   pluginPath: string;
@@ -18,6 +20,7 @@ export type McpServerPlan = {
   manifestFingerprint: string;
   serverName: string;
   toolPrefix: string;
+  secrets?: UiResolvedPluginSecrets;
   config: UiMcpServerConfig;
 };
 
@@ -38,13 +41,17 @@ export async function collectMcpServerPlans(options: {
 }): Promise<McpServerPlan[]> {
   await options.settingsManager.reload();
   const plans: McpServerPlan[] = [];
+  const projectId = listProjects().find((project) => pathKey(project.path) === pathKey(options.cwd))?.id;
 
   for (const resource of discoverPluginResources(options)) {
     const manifest = readPluginManifest(resource.path);
     if (!manifest.mcp?.servers) continue;
+    const pluginConfig = readPluginConfigState(options.cwd, manifest.id, manifest, options.agentDir).effective;
+    const resolvedSecrets = resolvePluginSecrets(manifest.secrets, pluginConfig);
     for (const [serverName, config] of Object.entries(manifest.mcp.servers)) {
       const basePlan = {
         projectPath: resolve(options.cwd),
+        projectId,
         pluginId: manifest.id,
         pluginName: manifest.name ?? manifest.id,
         pluginPath: resource.path,
@@ -52,6 +59,7 @@ export async function collectMcpServerPlans(options: {
         manifestFingerprint: pluginManifestFingerprint(manifest.manifestPath),
         serverName,
         toolPrefix: `mcp__${sanitizeToolSegment(manifest.id)}__${sanitizeToolSegment(serverName)}__`,
+        secrets: resolvedSecrets,
         config: resolveMcpServerConfig(config, resource.path)
       };
       plans.push({

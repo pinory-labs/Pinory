@@ -38,6 +38,7 @@ const appendSystemPromptNames = ["APPEND_SYSTEM.md", "append_system.md"];
 const agentsFileNames = ["AGENTS.md", "agents.md"];
 const modelCapabilityExtensionDir = internalPiExtensionPath("model-capabilities");
 const mediaReferencesExtensionDir = internalPiExtensionPath("media-references");
+const contextErrorsExtensionDir = internalPiExtensionPath("context-errors");
 const identityStartMarker = "<!-- PIAGENTUI_ASSISTANT_IDENTITY_START -->";
 const identityEndMarker = "<!-- PIAGENTUI_ASSISTANT_IDENTITY_END -->";
 const windowsAbsolutePathPattern = /^[A-Za-z]:[\\/]/;
@@ -62,6 +63,7 @@ export async function createPiAgentUiResourceOptions(options: {
   const resourceOptions: ResourceLoaderOptions = {
     noExtensions: true,
     additionalExtensionPaths: dedupePaths([
+      contextErrorsExtensionDir,
       mediaReferencesExtensionDir,
       ...(isDirectoryRestrictionEnabled(options.cwd) ? [directoryGuardExtensionDir] : []),
       ...enabledExtensionPaths,

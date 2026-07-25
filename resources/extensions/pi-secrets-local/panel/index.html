@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>本地凭据保险库</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font: 13px/1.45 system-ui, sans-serif;
+      --bg: #ffffff;
+      --fg: #202124;
+      --muted: #667078;
+      --line: #d8dde2;
+      --soft: #f5f7f8;
+      --accent: #0969da;
+      --danger: #b42318;
+      --ok: #18794e;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #202326;
+      --fg: #eef1f3;
+      --muted: #aeb6bd;
+      --line: #454b51;
+      --soft: #292d31;
+      --accent: #69a7ff;
+      --danger: #ff7b72;
+      --ok: #4cc38a;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--fg); background: var(--bg); }
+    button, input { font: inherit; }
+    button { min-height: 30px; padding: 4px 10px; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 5px; cursor: pointer; }
+    button:hover { border-color: var(--accent); }
+    button:disabled { cursor: default; opacity: .55; }
+    button.primary { color: #fff; background: #0969da; border-color: #0969da; }
+    button.danger { color: var(--danger); }
+    input { width: 100%; min-height: 32px; padding: 5px 8px; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 5px; }
+    input:focus { border-color: var(--accent); outline: 1px solid var(--accent); }
+    .topbar { display: flex; align-items: center; gap: 10px; min-height: 45px; border-bottom: 1px solid var(--line); }
+    .topbar strong { flex: 1; font-size: 14px; }
+    .status { color: var(--muted); }
+    .status.ok { color: var(--ok); }
+    .status.bad { color: var(--danger); }
+    .notice { display: none; margin: 10px 0; padding: 7px 9px; color: var(--danger); background: var(--soft); border-left: 3px solid var(--danger); }
+    section { padding: 14px 0; border-bottom: 1px solid var(--line); }
+    section:last-child { border-bottom: 0; }
+    h2 { margin: 0 0 10px; font-size: 13px; }
+    form { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(120px, 1fr) minmax(150px, 1.35fr) auto; gap: 8px; align-items: end; }
+    form.compact { grid-template-columns: minmax(180px, 1fr) minmax(180px, 1fr) auto; }
+    label { display: grid; gap: 4px; color: var(--muted); }
+    .actions { display: flex; gap: 8px; align-items: center; }
+    .split-actions { display: flex; justify-content: space-between; gap: 12px; margin-top: 10px; }
+    .entries { margin-top: 12px; border-top: 1px solid var(--line); }
+    .entry { display: grid; grid-template-columns: minmax(130px, .8fr) minmax(130px, .8fr) minmax(220px, 1.4fr) auto; gap: 10px; align-items: center; min-height: 48px; border-bottom: 1px solid var(--line); }
+    .entry-name { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+    .entry-user { min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
+    code { min-width: 0; color: var(--muted); font: 12px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; }
+    .empty { padding: 18px 0; color: var(--muted); text-align: center; }
+    .docker-result { display: flex; gap: 8px; align-items: center; margin-top: 9px; }
+    .docker-result code { flex: 1; }
+    dialog { width: min(440px, calc(100% - 24px)); padding: 16px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+    dialog::backdrop { background: rgba(0, 0, 0, .45); }
+    dialog form { display: grid; grid-template-columns: 1fr; }
+    dialog h2 { margin-bottom: 4px; }
+    dialog .actions { justify-content: flex-end; margin-top: 6px; }
+    [hidden] { display: none !important; }
+    @media (max-width: 720px) {
+      form, form.compact { grid-template-columns: 1fr; }
+      .entry { grid-template-columns: 1fr auto; padding: 9px 0; }
+      .entry-user, .entry code { grid-column: 1 / -1; }
+      .entry .actions { grid-column: 2; grid-row: 1; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <strong>本地凭据保险库</strong>
+    <span id="status" class="status">正在读取</span>
+    <button id="refresh" type="button">刷新</button>
+  </header>
+
+  <div id="notice" class="notice" role="alert"></div>
+
+  <section id="create-view" hidden>
+    <h2>创建保险库</h2>
+    <form id="create-form" class="compact">
+      <label>主密码<input id="create-password" type="password" minlength="8" maxlength="1024" autocomplete="new-password" required></label>
+      <label>确认主密码<input id="create-confirm" type="password" minlength="8" maxlength="1024" autocomplete="new-password" required></label>
+      <button class="primary" type="submit">创建并解锁</button>
+    </form>
+  </section>
+
+  <section id="unlock-view" hidden>
+    <h2>保险库已锁定</h2>
+    <form id="unlock-form" class="compact">
+      <label>主密码<input id="unlock-password" type="password" maxlength="1024" autocomplete="current-password" required></label>
+      <span></span>
+      <button class="primary" type="submit">解锁</button>
+    </form>
+    <div class="split-actions">
+      <span></span>
+      <button id="reset" class="danger" type="button">删除保险库</button>
+    </div>
+  </section>
+
+  <section id="vault-view" hidden>
+    <h2>新增凭据</h2>
+    <form id="add-form">
+      <label>名称<input id="entry-label" type="text" maxlength="120" autocomplete="off" required></label>
+      <label>用户名<input id="entry-username" type="text" maxlength="320" autocomplete="off"></label>
+      <label>秘密值<input id="entry-secret" type="password" maxlength="131072" autocomplete="new-password" required></label>
+      <button class="primary" type="submit">添加</button>
+    </form>
+    <div id="entries" class="entries"></div>
+    <div class="split-actions">
+      <span id="entry-count" class="status"></span>
+      <div class="actions">
+        <button id="change-password" type="button">修改主密码</button>
+        <button id="lock" type="button">锁定</button>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Docker Secret</h2>
+    <form id="docker-form" class="compact">
+      <label>Secret 名称<input id="docker-name" type="text" maxlength="128" pattern="[A-Za-z0-9][A-Za-z0-9_.-]*" autocomplete="off" required></label>
+      <span id="docker-status" class="status"></span>
+      <button type="submit">检查引用</button>
+    </form>
+    <div id="docker-result" class="docker-result" hidden>
+      <code id="docker-ref"></code>
+      <button id="copy-docker" type="button">复制引用</button>
+    </div>
+  </section>
+
+  <dialog id="replace-dialog">
+    <form id="replace-form" method="dialog">
+      <h2 id="replace-title">替换秘密值</h2>
+      <label>新的秘密值<input id="replace-secret" type="password" maxlength="131072" autocomplete="new-password" required></label>
+      <div class="actions">
+        <button id="replace-cancel" type="button">取消</button>
+        <button class="primary" type="submit">替换</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="password-dialog">
+    <form id="password-form" method="dialog">
+      <h2>修改主密码</h2>
+      <label>当前主密码<input id="current-password" type="password" maxlength="1024" autocomplete="current-password" required></label>
+      <label>新的主密码<input id="new-password" type="password" minlength="8" maxlength="1024" autocomplete="new-password" required></label>
+      <label>确认新主密码<input id="new-password-confirm" type="password" minlength="8" maxlength="1024" autocomplete="new-password" required></label>
+      <div class="actions">
+        <button id="password-cancel" type="button">取消</button>
+        <button class="primary" type="submit">更新</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script>
+    const params = new URLSearchParams(location.search);
+    const projectId = params.get("projectId") || "";
+    document.documentElement.dataset.theme = params.get("theme") === "dark" ? "dark" : "light";
+
+    const errorMessages = {
+      ALREADY_INITIALIZED: "保险库已经存在。",
+      NOT_INITIALIZED: "保险库尚未创建。",
+      LOCKED: "保险库已锁定。",
+      INVALID_PASSWORD: "主密码不正确或保险库已损坏。",
+      INVALID_PASSWORD_INPUT: "主密码至少需要 8 个字符。",
+      INVALID_INPUT: "输入内容无效。",
+      ENTRY_NOT_FOUND: "凭据不存在。",
+      VAULT_LIMIT: "凭据数量已达到上限。",
+      INVALID_VAULT: "保险库文件无效。",
+      VAULT_ERROR: "保险库操作失败。",
+      DOCKER_SECRET_NOT_FOUND: "Docker Secret 不存在或不可读取。",
+      DOCKER_SECRET_EMPTY: "Docker Secret 为空。",
+      CONFIRMATION_REQUIRED: "需要确认删除保险库。",
+      INVALID_OPERATION: "不支持此操作。"
+    };
+
+    let currentEntries = [];
+    let currentDockerRef = null;
+    let replacingEntry = null;
+
+    async function call(method, payload = {}) {
+      const response = await fetch("/api/secrets/provider/manage", {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId, provider: "local", method, payload })
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "请求失败。");
+      if (result.ok === false) throw new Error(errorMessages[result.error] || "操作失败。");
+      return result;
+    }
+
+    function showError(error) {
+      const notice = document.getElementById("notice");
+      notice.textContent = error instanceof Error ? error.message : String(error);
+      notice.style.display = "block";
+    }
+
+    function clearError() {
+      const notice = document.getElementById("notice");
+      notice.textContent = "";
+      notice.style.display = "none";
+    }
+
+    async function refresh() {
+      clearError();
+      try {
+        const state = await call("status");
+        renderState(state);
+        if (state.unlocked) {
+          const list = await call("list");
+          currentEntries = Array.isArray(list.entries) ? list.entries : [];
+          renderEntries();
+        }
+      } catch (error) {
+        showError(error);
+        document.getElementById("status").textContent = "不可用";
+        document.getElementById("status").className = "status bad";
+      }
+    }
+
+    function renderState(state) {
+      const initialized = state.initialized === true;
+      const unlocked = state.unlocked === true;
+      const status = document.getElementById("status");
+      status.textContent = unlocked ? "已解锁" : initialized ? "已锁定" : "未创建";
+      status.className = `status ${unlocked ? "ok" : ""}`;
+      document.getElementById("create-view").hidden = initialized;
+      document.getElementById("unlock-view").hidden = !initialized || unlocked;
+      document.getElementById("vault-view").hidden = !unlocked;
+      const dockerStatus = document.getElementById("docker-status");
+      dockerStatus.textContent = state.dockerSecretsAvailable ? "目录可用" : "目录不可用";
+      dockerStatus.className = `status ${state.dockerSecretsAvailable ? "ok" : ""}`;
+    }
+
+    function renderEntries() {
+      const host = document.getElementById("entries");
+      host.replaceChildren();
+      document.getElementById("entry-count").textContent = `${currentEntries.length} 项凭据`;
+      if (!currentEntries.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = "暂无凭据";
+        host.append(empty);
+        return;
+      }
+      for (const entry of currentEntries) {
+        const row = document.createElement("div");
+        row.className = "entry";
+        const name = document.createElement("div");
+        name.className = "entry-name";
+        name.textContent = entry.label || "未命名";
+        const username = document.createElement("div");
+        username.className = "entry-user";
+        username.textContent = entry.username || "-";
+        const ref = document.createElement("code");
+        ref.textContent = entry.secretRef?.id || "";
+        const actions = document.createElement("div");
+        actions.className = "actions";
+        actions.append(
+          actionButton("复制引用", () => copyRef(entry.secretRef)),
+          actionButton("替换", () => openReplaceDialog(entry)),
+          actionButton("删除", () => removeEntry(entry), "danger")
+        );
+        row.append(name, username, ref, actions);
+        host.append(row);
+      }
+    }
+
+    function actionButton(label, handler, className = "") {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.className = className;
+      button.addEventListener("click", handler);
+      return button;
+    }
+
+    async function copyRef(secretRef) {
+      await navigator.clipboard.writeText(JSON.stringify(secretRef));
+    }
+
+    function openReplaceDialog(entry) {
+      replacingEntry = entry;
+      document.getElementById("replace-title").textContent = `替换“${entry.label}”`;
+      document.getElementById("replace-secret").value = "";
+      document.getElementById("replace-dialog").showModal();
+    }
+
+    async function removeEntry(entry) {
+      if (!window.confirm(`删除凭据“${entry.label}”？`)) return;
+      clearError();
+      try {
+        await call("remove", { id: entry.id });
+        await refresh();
+      } catch (error) {
+        showError(error);
+      }
+    }
+
+    document.getElementById("create-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      clearError();
+      const password = document.getElementById("create-password").value;
+      const confirmation = document.getElementById("create-confirm").value;
+      if (password !== confirmation) {
+        showError(new Error("两次输入的主密码不一致。"));
+        return;
+      }
+      try {
+        await call("create", { password });
+        event.currentTarget.reset();
+        await refresh();
+      } catch (error) {
+        showError(error);
+      }
+    });
+
+    document.getElementById("unlock-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      clearError();
+      const input = document.getElementById("unlock-password");
+      try {
+        await call("unlock", { password: input.value });
+        input.value = "";
+        await refresh();
+      } catch (error) {
+        input.value = "";
+        showError(error);
+      }
+    });
+
+    document.getElementById("add-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      clearError();
+      const secretInput = document.getElementById("entry-secret");
+      try {
+        await call("add", {
+          label: document.getElementById("entry-label").value,
+          username: document.getElementById("entry-username").value,
+          secret: secretInput.value
+        });
+        event.currentTarget.reset();
+        secretInput.value = "";
+        await refresh();
+      } catch (error) {
+        secretInput.value = "";
+        showError(error);
+      }
+    });
+
+    document.getElementById("lock").addEventListener("click", async () => {
+      clearError();
+      try {
+        await call("lock");
+        currentEntries = [];
+        await refresh();
+      } catch (error) {
+        showError(error);
+      }
+    });
+
+    document.getElementById("change-password").addEventListener("click", () => {
+      document.getElementById("password-form").reset();
+      document.getElementById("password-dialog").showModal();
+    });
+
+    document.getElementById("replace-cancel").addEventListener("click", () => {
+      replacingEntry = null;
+      document.getElementById("replace-form").reset();
+      document.getElementById("replace-dialog").close();
+    });
+
+    document.getElementById("replace-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!replacingEntry) return;
+      clearError();
+      const input = document.getElementById("replace-secret");
+      try {
+        await call("replace", { id: replacingEntry.id, secret: input.value });
+        replacingEntry = null;
+        event.currentTarget.reset();
+        document.getElementById("replace-dialog").close();
+        await refresh();
+      } catch (error) {
+        input.value = "";
+        showError(error);
+      }
+    });
+
+    document.getElementById("password-cancel").addEventListener("click", () => {
+      document.getElementById("password-form").reset();
+      document.getElementById("password-dialog").close();
+    });
+
+    document.getElementById("password-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      clearError();
+      const currentPassword = document.getElementById("current-password").value;
+      const newPassword = document.getElementById("new-password").value;
+      const confirmation = document.getElementById("new-password-confirm").value;
+      if (newPassword !== confirmation) {
+        showError(new Error("两次输入的新主密码不一致。"));
+        return;
+      }
+      try {
+        await call("change-password", { currentPassword, newPassword });
+        event.currentTarget.reset();
+        document.getElementById("password-dialog").close();
+        await refresh();
+      } catch (error) {
+        event.currentTarget.reset();
+        showError(error);
+      }
+    });
+
+    document.getElementById("reset").addEventListener("click", async () => {
+      if (!window.confirm("删除本地保险库及其中的全部凭据？此操作无法撤销。")) return;
+      clearError();
+      try {
+        await call("reset", { confirmation: "DELETE" });
+        currentEntries = [];
+        await refresh();
+      } catch (error) {
+        showError(error);
+      }
+    });
+
+    document.getElementById("docker-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      clearError();
+      try {
+        const result = await call("check-docker-secret", { name: document.getElementById("docker-name").value });
+        currentDockerRef = result.secretRef;
+        document.getElementById("docker-ref").textContent = currentDockerRef?.id || "";
+        document.getElementById("docker-result").hidden = false;
+      } catch (error) {
+        currentDockerRef = null;
+        document.getElementById("docker-result").hidden = true;
+        showError(error);
+      }
+    });
+
+    document.getElementById("copy-docker").addEventListener("click", () => {
+      if (currentDockerRef) void copyRef(currentDockerRef);
+    });
+    document.getElementById("refresh").addEventListener("click", refresh);
+    void refresh();
+  </script>
+</body>
+</html>

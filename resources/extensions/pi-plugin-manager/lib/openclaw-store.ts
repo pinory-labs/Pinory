@@ -1131,6 +1131,7 @@ function migrateOpenClawPluginManifest(raw: Record<string, unknown>, fallbackId:
   const uiPanels = toJsonValue(raw.uiPanels);
   const configSchema = toJsonValue(raw.configSchema);
   const uiHints = toJsonValue(raw.uiHints);
+  const secrets = toJsonValue(raw.secrets);
   const mcp = toJsonValue(raw.mcp);
   const channels = toJsonValue(raw.channels);
   const capabilities = migrateOpenClawCapabilities(raw);
@@ -1149,6 +1150,7 @@ function migrateOpenClawPluginManifest(raw: Record<string, unknown>, fallbackId:
   if (capabilities !== undefined) migrated.capabilities = capabilities;
   if (configSchema !== undefined) migrated.configSchema = configSchema;
   if (uiHints !== undefined) migrated.uiHints = uiHints;
+  if (secrets !== undefined) migrated.secrets = secrets;
   return migrated;
 }
 

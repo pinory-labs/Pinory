@@ -12,6 +12,7 @@ import { registerMcpRuntime, waitForMcpProcessExit } from "./mcp-runtime-registr
 import { collectSensitiveValues } from "./mcp-security.ts";
 import type { McpServerPlan } from "./mcp-plan.ts";
 import { pathKey } from "./path-utils.ts";
+import { createMcpWorkerEnvironment } from "./mcp-worker-env.ts";
 import type { JsonValue, UiMcpServerConfig, UiMcpToolConfig } from "./types.ts";
 
 type JsonObject = Record<string, unknown>;
@@ -223,7 +224,7 @@ function createTransport(config: UiMcpServerConfig): Transport {
     return new StdioClientTransport({
       command: config.command,
       args: config.args ?? [],
-      env: config.env ? { ...readProcessEnv(), ...config.env } : undefined,
+      env: createMcpWorkerEnvironment(config.env),
       cwd: config.cwd,
       stderr: "pipe"
     });
@@ -346,14 +347,6 @@ function hashJson(value: unknown): string {
 
 function createRequestInit(headers: Record<string, string> | undefined): RequestInit | undefined {
   return headers ? { headers } : undefined;
-}
-
-function readProcessEnv(): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (typeof value === "string") env[key] = value;
-  }
-  return env;
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {

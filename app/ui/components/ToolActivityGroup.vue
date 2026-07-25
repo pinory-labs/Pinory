@@ -41,18 +41,6 @@
                 <path d="M2 3.5 5 6.5 8 3.5"></path>
               </svg>
             </button>
-            <button
-              v-if="item.dismissible"
-              class="tool-activity-dismiss"
-              type="button"
-              title="隐藏此工具记录"
-              aria-label="隐藏此工具记录"
-              @click.stop="emit('dismiss', item.id)"
-            >
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <path d="m4.5 4.5 7 7m0-7-7 7"></path>
-              </svg>
-            </button>
           </div>
 
           <div v-if="item.expanded" class="tool-activity-details">
@@ -76,7 +64,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { shouldBoundToolActivities, type ToolActivityItem } from "../app/tool-activity";
 
 const props = defineProps<{ items: ToolActivityItem[] }>();
-const emit = defineEmits<{ dismiss: [id: string]; toggle: [id: string] }>();
+const emit = defineEmits<{ toggle: [id: string] }>();
 
 const viewport = ref<HTMLElement | null>(null);
 const content = ref<HTMLElement | null>(null);

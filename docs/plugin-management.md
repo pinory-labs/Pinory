@@ -86,9 +86,13 @@ resources\extensions\pi-plugin-manager
 配置界面：plugin.json configSchema / uiHints / configPanel
 Skill：plugin.json skills
 MCP：plugin.json mcp.servers
+SecretRef 权限：plugin.json secrets.permissions
+Secret Provider（仅受信任系统插件）：plugin.json secretProvider
 Server API：plugin.json serverApis
 命令和会话事件：插件入口代码注册
 ```
+
+可安装插件的 `secrets.permissions` 应通过 `secretRefConfig` 声明保存 SecretRef 的配置路径和允许动作；固定部署才直接声明完整 `secretRef`。核心只把有效配置引用解析进 MCP runtime plan，缺失或无效引用不会获得 Broker 身份。Provider 管理界面必须使用认证的 Secret Provider 管理接口，不能把秘密值写入 `configSchema`、通用插件配置或 config panel RPC。
 
 `plugin.json` 是 PiAgentUI 主格式；没有时可以读取 `openclaw.plugin.json` 并在导入时迁移成 `plugin.json`。运行时不保留两套 manifest 规则。
 

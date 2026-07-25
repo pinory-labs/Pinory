@@ -21,6 +21,7 @@
 | 插件加载、启用、配置、右侧插件面板、后台生命周期、依赖、OpenClaw 兼容 | `plugin-management.md` |
 | OpenClaw 商店、SkillHub / ClawHub 搜索、迁移安装 | `plugin-stores.md` |
 | MCP 工具、工具清单缓存、按需连接 | `mcp.md` |
+| SecretRef、Secret Broker、外部秘密 Provider | `secrets.md` |
 | 长期记忆、MemPalace、全局/项目记忆 | `memory.md` |
 | 任务、心跳、梦境、后台执行、结果反馈 | `tasks.md` |
 | PiAgentUI 和底层默认行为差异 | `compatibility.md` |
@@ -33,6 +34,7 @@
 plugin-management.md       插件主规则：级别、启用、配置、生命周期、依赖、OpenClaw 兼容
 plugin-stores.md           OpenClaw 商店、SkillHub / ClawHub 搜索和迁移安装
 mcp.md                     MCP 声明、缓存、按需连接和关闭规则
+secrets.md                 SecretRef 权限、用户确认、Broker 和 Provider 规则
 ```
 
 任务主题直接读 `tasks.md`；记忆相关直接读 `memory.md`。不再保留单独的旧扩展指南、旧任务指南或单独后台服务文档。

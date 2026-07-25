@@ -14,8 +14,12 @@ import type {
   UiPluginManifest,
   UiPluginPanel,
   UiPluginProjectService,
+  UiPluginSecretProvider,
+  UiPluginSecrets,
+  UiResolvedPluginSecrets,
   UiPluginServerApi
 } from "./types.ts";
+import { readSecretAction, readSecretRef } from "./secret-ref.ts";
 
 export type SettingsRecord = Record<string, unknown>;
 
@@ -65,6 +69,8 @@ export function readPluginManifest(extensionPath: string): UiPluginManifest {
       serverApis: readServerApis(raw.serverApis),
       configPanel: readPluginConfigPanel(raw.configPanel),
       uiPanels: readPluginPanels(raw.uiPanels),
+      secrets: readPluginSecrets(raw.secrets),
+      secretProvider: readPluginSecretProvider(raw.secretProvider),
       mcp: readMcpManifest(raw.mcp),
       channels: readPluginChannels(raw.channels),
       capabilities: readPluginCapabilities(raw.capabilities),
@@ -83,10 +89,89 @@ export function readPluginManifest(extensionPath: string): UiPluginManifest {
     projectServices: {},
     serverApis: {},
     uiPanels: [],
+    secrets: undefined,
+    secretProvider: undefined,
     channels: {},
     capabilities: undefined,
     uiHints: {}
   };
+}
+
+function readPluginSecrets(value: unknown): UiPluginSecrets | undefined {
+  if (!isRecord(value) || !Array.isArray(value.permissions)) return undefined;
+  const permissions: UiPluginSecrets["permissions"] = [];
+  const byRef = new Map<string, UiPluginSecrets["permissions"][number]>();
+  for (const item of value.permissions) {
+    if (!isRecord(item)) continue;
+    const secretRef = readSecretRef(item.secretRef);
+    const secretRefConfig = secretRef ? undefined : readSecretRefConfigPath(item.secretRefConfig);
+    if (!secretRef && !secretRefConfig) continue;
+    const actions = readStringArray(item.actions).map(readSecretAction).filter((action): action is string => action !== undefined);
+    const dedupedActions = [...new Set(actions)];
+    if (dedupedActions.length === 0) continue;
+    const key = secretRef
+      ? `ref:${secretRef.source}:${secretRef.provider}:${secretRef.id}`
+      : `config:${secretRefConfig}`;
+    const existing = byRef.get(key);
+    if (existing) {
+      existing.actions = [...new Set([...existing.actions, ...dedupedActions])];
+      continue;
+    }
+    const permission = secretRef ? { secretRef, actions: dedupedActions } : { secretRefConfig, actions: dedupedActions };
+    byRef.set(key, permission);
+    permissions.push(permission);
+  }
+  return permissions.length > 0 ? { permissions } : undefined;
+}
+
+export function resolvePluginSecrets(
+  declaration: UiPluginSecrets | undefined,
+  config: Record<string, JsonValue>
+): UiResolvedPluginSecrets | undefined {
+  if (!declaration) return undefined;
+  const permissions: UiResolvedPluginSecrets["permissions"] = [];
+  const byRef = new Map<string, UiResolvedPluginSecrets["permissions"][number]>();
+  for (const permission of declaration.permissions) {
+    const secretRef = permission.secretRef
+      ?? (permission.secretRefConfig ? readSecretRef(readConfigPathValue(config, permission.secretRefConfig)) : undefined);
+    if (!secretRef) continue;
+    const key = `${secretRef.source}:${secretRef.provider}:${secretRef.id}`;
+    const existing = byRef.get(key);
+    if (existing) {
+      existing.actions = [...new Set([...existing.actions, ...permission.actions])];
+      continue;
+    }
+    const resolved = { secretRef, actions: [...permission.actions] };
+    byRef.set(key, resolved);
+    permissions.push(resolved);
+  }
+  return permissions.length > 0 ? { permissions } : undefined;
+}
+
+function readSecretRefConfigPath(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const path = value.trim();
+  if (!path || path.length > 256 || !/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){0,15}$/.test(path)) return undefined;
+  if (path.split(".").some((segment) => segment === "__proto__" || segment === "prototype" || segment === "constructor")) return undefined;
+  return path;
+}
+
+function readConfigPathValue(config: Record<string, JsonValue>, path: string): unknown {
+  let current: unknown = config;
+  for (const segment of path.split(".")) {
+    if (!isRecord(current) || !Object.prototype.hasOwnProperty.call(current, segment)) return undefined;
+    current = current[segment];
+  }
+  return current;
+}
+
+function readPluginSecretProvider(value: unknown): UiPluginSecretProvider | undefined {
+  if (!isRecord(value)) return undefined;
+  const provider = typeof value.provider === "string" ? value.provider.trim().toLowerCase() : "";
+  const entry = readNonEmptyString(value.entry);
+  const factory = readNonEmptyString(value.factory);
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/i.test(provider) || !entry || !factory) return undefined;
+  return { provider, entry, factory };
 }
 
 export function readPluginConfigState(

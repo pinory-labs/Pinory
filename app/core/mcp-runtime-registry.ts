@@ -29,12 +29,18 @@ type McpRuntimeEntry = McpRuntimeSnapshot & {
   stopPromise?: Promise<void>;
   stderrChunks: string[];
   sensitiveValues: Set<string>;
+  persistentSensitiveValues: Set<string>;
+  dynamicSensitiveValueCounts: Map<string, number>;
+  onSensitiveValues?: (values: string[]) => void;
+  onSensitiveValuesRemoved?: (values: string[]) => void;
 };
 
 type RegisterMcpRuntimeOptions = Omit<McpRuntimeSnapshot, "startedAt" | "status" | "recentStderr"> & {
   executable?: string;
   stop: (reason: string) => Promise<void>;
   sensitiveValues?: string[];
+  onSensitiveValues?: (values: string[]) => void;
+  onSensitiveValuesRemoved?: (values: string[]) => void;
 };
 
 declare global {
@@ -76,7 +82,9 @@ export function registerMcpRuntime(options: RegisterMcpRuntimeOptions) {
     startedAt: new Date().toISOString(),
     status: "starting",
     stderrChunks: [],
-    sensitiveValues: new Set(options.sensitiveValues ?? [])
+    sensitiveValues: new Set(options.sensitiveValues ?? []),
+    persistentSensitiveValues: new Set(options.sensitiveValues ?? []),
+    dynamicSensitiveValueCounts: new Map()
   };
   registry().set(entry.id, entry);
   return {
@@ -97,9 +105,17 @@ export function registerMcpRuntime(options: RegisterMcpRuntimeOptions) {
     },
     addSensitiveValues(values: string[]) {
       if (registry().get(entry.id) !== entry) return;
+      const added: string[] = [];
       for (const value of values) {
-        if (value.length > 0) entry.sensitiveValues.add(value);
+        if (value.length > 0 && !entry.sensitiveValues.has(value)) {
+          entry.sensitiveValues.add(value);
+          entry.persistentSensitiveValues.add(value);
+          added.push(value);
+        } else if (value.length > 0) {
+          entry.persistentSensitiveValues.add(value);
+        }
       }
+      if (added.length > 0) entry.onSensitiveValues?.(added);
     },
     async unregister(status: "stopped" | "crashed", lastError?: string): Promise<void> {
       if (registry().get(entry.id) !== entry) return;
@@ -128,6 +144,37 @@ export function listMcpRuntimes(filter?: { cwd?: string; pluginId?: string; plug
     .filter((entry) => matches(entry, filter))
     .map(toSnapshot)
     .sort((left, right) => left.startedAt.localeCompare(right.startedAt));
+}
+
+export function registerMcpRuntimeSensitiveValues(runtimeId: string, values: string[]): void {
+  const entry = registry().get(runtimeId);
+  if (!entry) return;
+  const added: string[] = [];
+  for (const value of values) {
+    if (value.length === 0) continue;
+    entry.dynamicSensitiveValueCounts.set(value, (entry.dynamicSensitiveValueCounts.get(value) ?? 0) + 1);
+    if (!entry.sensitiveValues.has(value)) {
+      entry.sensitiveValues.add(value);
+      added.push(value);
+    }
+  }
+  if (added.length > 0) entry.onSensitiveValues?.(added);
+}
+
+export function removeMcpRuntimeSensitiveValues(runtimeId: string, values: string[]): void {
+  const entry = registry().get(runtimeId);
+  if (!entry) return;
+  const removed: string[] = [];
+  for (const value of values) {
+    const count = entry.dynamicSensitiveValueCounts.get(value) ?? 0;
+    if (count > 1) {
+      entry.dynamicSensitiveValueCounts.set(value, count - 1);
+      continue;
+    }
+    entry.dynamicSensitiveValueCounts.delete(value);
+    if (!entry.persistentSensitiveValues.has(value) && entry.sensitiveValues.delete(value)) removed.push(value);
+  }
+  if (removed.length > 0) entry.onSensitiveValuesRemoved?.(removed);
 }
 
 export async function stopMcpRuntimes(

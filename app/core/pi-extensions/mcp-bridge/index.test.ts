@@ -7,6 +7,7 @@ import test from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { listMcpRuntimes, stopMcpRuntimes } from "../../mcp-runtime-registry.ts";
 import { pathKey } from "../../path-utils.ts";
+import { SecretBroker, configureSecretBroker } from "../../secret-broker.ts";
 import mcpBridge from "./index.ts";
 
 type Handler = (event: Record<string, unknown>, context: { cwd: string }) => unknown | Promise<unknown>;
@@ -188,6 +189,47 @@ test("registry stop reconnects the current session on its next tool call", async
   }
 });
 
+test("declared SecretRef permissions inject a broker identity only into the stdio worker", async () => {
+  const root = mkdtempSync(join(tmpdir(), "piagentui-mcp-secret-broker-"));
+  const planDir = join(root, "plans");
+  const serverFile = join(root, "server.mjs");
+  const previousPlanDir = process.env.PIAGENTUI_MCP_PLAN_DIR;
+  const previousBrokerUrl = process.env.PIAGENTUI_SECRET_BROKER_URL;
+  const previousServiceToken = process.env.VAULT_TOKEN;
+  const extension = createTestExtension();
+  mkdirSync(planDir, { recursive: true });
+  writeFileSync(serverFile, testMcpServerSource(), "utf8");
+
+  try {
+    process.env.PIAGENTUI_MCP_PLAN_DIR = planDir;
+    process.env.PIAGENTUI_SECRET_BROKER_URL = "http://127.0.0.1:30143";
+    process.env.VAULT_TOKEN = "must-not-reach-worker";
+    configureSecretBroker(new SecretBroker(async () => "test-secret"));
+    writeRuntimePlan(planDir, root, serverFile, undefined, true);
+    mcpBridge(extension.pi);
+    await emit(extension.handlers, "session_start", {}, root);
+
+    const tool = requireTool(extension.tools, "mcp__demo__worker__quick");
+    const result = await tool.execute("broker-env", { delayMs: 10 });
+    const text = result.content[0]?.text ?? "";
+    assert.match(text, /"configured":true/);
+    assert.match(text, /"runtimeId":true/);
+    assert.match(text, /"token":true/);
+    assert.match(text, /"projectId":"project-demo"/);
+    assert.match(text, /"pluginId":"demo"/);
+    assert.match(text, /"providerCredentialInherited":false/);
+  } finally {
+    await emit(extension.handlers, "session_shutdown", {}, root).catch(() => {});
+    if (previousPlanDir === undefined) delete process.env.PIAGENTUI_MCP_PLAN_DIR;
+    else process.env.PIAGENTUI_MCP_PLAN_DIR = previousPlanDir;
+    if (previousBrokerUrl === undefined) delete process.env.PIAGENTUI_SECRET_BROKER_URL;
+    else process.env.PIAGENTUI_SECRET_BROKER_URL = previousBrokerUrl;
+    if (previousServiceToken === undefined) delete process.env.VAULT_TOKEN;
+    else process.env.VAULT_TOKEN = previousServiceToken;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 async function emit(
   handlers: Map<string, Handler[]>,
   name: string,
@@ -225,7 +267,7 @@ function createTestExtension(): {
   return { pi, handlers, tools };
 }
 
-function writeRuntimePlan(planDir: string, cwd: string, serverFile: string, startMarker?: string): void {
+function writeRuntimePlan(planDir: string, cwd: string, serverFile: string, startMarker?: string, withSecrets = false): void {
   const hash = createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16);
   const inputSchema = {
     type: "object",
@@ -235,11 +277,18 @@ function writeRuntimePlan(planDir: string, cwd: string, serverFile: string, star
     cwd,
     generatedAt: new Date().toISOString(),
     servers: [{
+      projectId: withSecrets ? "project-demo" : undefined,
       pluginId: "demo",
       pluginName: "Demo",
       pluginPath: cwd,
       serverName: "worker",
       toolPrefix: "mcp__demo__worker__",
+      secrets: withSecrets ? {
+        permissions: [{
+          secretRef: { source: "provider", provider: "local", id: "local://vault/demo-password" },
+          actions: ["browser_type"]
+        }]
+      } : undefined,
       config: {
         transport: "stdio",
         command: process.execPath,
@@ -320,7 +369,15 @@ process.stdin.on("data", (chunk) => {
       send({ jsonrpc: "2.0", id: message.id, result: {
         content: [{ type: "text", text: JSON.stringify({
           arguments: message.params.arguments ?? {},
-          apiKey: process.env.API_KEY ?? ""
+          apiKey: process.env.API_KEY ?? "",
+          broker: {
+            configured: Boolean(process.env.PIAGENTUI_SECRET_BROKER_URL),
+            runtimeId: Boolean(process.env.PIAGENTUI_SECRET_BROKER_RUNTIME_ID),
+            token: Boolean(process.env.PIAGENTUI_SECRET_BROKER_TOKEN),
+            projectId: process.env.PIAGENTUI_SECRET_BROKER_PROJECT_ID ?? "",
+            pluginId: process.env.PIAGENTUI_SECRET_BROKER_PLUGIN_ID ?? "",
+            providerCredentialInherited: Boolean(process.env.VAULT_TOKEN)
+          }
         }) }]
       }});
     }, delayMs);

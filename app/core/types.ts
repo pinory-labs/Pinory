@@ -126,11 +126,42 @@ export type UiPluginManifest = {
   serverApis: Record<string, UiPluginServerApi>;
   configPanel?: UiPluginConfigPanel;
   uiPanels: UiPluginPanel[];
+  secrets?: UiPluginSecrets;
+  secretProvider?: UiPluginSecretProvider;
   mcp?: UiPluginMcpManifest;
   channels: Record<string, UiPluginChannel>;
   capabilities?: UiPluginCapabilities;
   configSchema?: JsonValue;
   uiHints: Record<string, UiPluginConfigUiHint>;
+};
+
+export type UiPluginSecrets = {
+  permissions: UiPluginSecretPermission[];
+};
+
+export type UiPluginSecretPermission = {
+  secretRef?: UiSecretRef;
+  secretRefConfig?: string;
+  actions: string[];
+};
+
+export type UiResolvedPluginSecrets = {
+  permissions: Array<{
+    secretRef: UiSecretRef;
+    actions: string[];
+  }>;
+};
+
+export type UiSecretRef = {
+  source: "provider";
+  provider: string;
+  id: string;
+};
+
+export type UiPluginSecretProvider = {
+  provider: string;
+  entry: string;
+  factory: string;
 };
 
 export type UiPluginPanel = {

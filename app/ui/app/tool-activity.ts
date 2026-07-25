@@ -56,7 +56,6 @@ export type ToolActivityItem = {
   hasResult: boolean;
   resultEmpty: boolean;
   expanded: boolean;
-  dismissible: boolean;
 };
 
 const unboundableToolNames = new Set([

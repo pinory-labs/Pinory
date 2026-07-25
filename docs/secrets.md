@@ -1,0 +1,168 @@
+# SecretRef 与 Secret Broker
+
+PiAgentUI 用 `SecretRef` 表示执行动作时临时取得的秘密。Skill、Workflow、插件配置、trace、run、聊天和日志只保存引用，不保存 Provider 解析出的值。
+
+唯一引用结构：
+
+```json
+{
+  "source": "provider",
+  "provider": "local",
+  "id": "local://vault/2d845311-046f-49b1-82ec-c8ddae7f95f3"
+}
+```
+
+`source` 只能是 `provider`。`provider` 和 `id` 必须非空；核心按完整对象精确比较，不做关键词猜测，也不把普通字符串自动当成秘密。
+
+## Provider Registry
+
+Secret Provider 由受信任的系统插件声明：
+
+```json
+{
+  "secretProvider": {
+    "provider": "local",
+    "entry": "./provider.ts",
+    "factory": "createLocalSecretProvider"
+  }
+}
+```
+
+Registry 只加载当前项目已启用的系统 Provider 插件。同一 provider 没有可用实现、存在多个实现、入口越过插件目录、管理方法无效或 Provider 返回空值时均 fail-closed。Provider 模块按需加载，不在应用启动时解锁保险库或扫描凭据。
+
+Provider factory 接收当前项目、插件 ID、有效非秘密配置和宿主分配的全局 `dataDir`。管理接口是可选能力；秘密值不得通过管理接口返回。
+
+## 消费插件声明
+
+需要使用秘密的插件必须在自己的 manifest 中声明引用来源和允许动作。安装型插件无法预知用户保险库中的 UUID，应声明保存 SecretRef 的配置路径：
+
+```json
+{
+  "secrets": {
+    "permissions": [
+      {
+        "secretRefConfig": "credentials.password",
+        "actions": ["browser_type"]
+      }
+    ]
+  }
+}
+```
+
+用户配置只保存完整 SecretRef：
+
+```json
+{
+  "credentials": {
+    "password": {
+      "source": "provider",
+      "provider": "local",
+      "id": "local://vault/2d845311-046f-49b1-82ec-c8ddae7f95f3"
+    }
+  }
+}
+```
+
+核心只从 manifest 明确声明的配置路径读取 SecretRef，并在生成 MCP runtime plan 时解析成精确权限。字段缺失、路径非法或值不是有效 SecretRef 时不会给 worker 注入 Broker 身份。固定部署也可以直接在 permission 中使用 `secretRef` 声明完整引用；`secretRef` 和 `secretRefConfig` 不需要同时设置。
+
+只有带声明的 stdio MCP worker 才会收到 Broker 地址、runtime ID 和随机 runtime token。未声明权限的插件、HTTP/SSE MCP 和普通 Agent 工具不会获得 Broker 凭据。
+
+## Broker 流程
+
+```text
+MCP worker 发起 request（runtime token + 一次性 nonce）
+-> PiAgentUI 校验 project ID / plugin ID / runtime ID / SecretRef / action
+-> Web 用户确认或拒绝
+-> worker 使用原 nonce 单次 consume
+-> Provider 临时解析值
+-> 值通过短期 lease 返回本次 worker 输入动作并加入当前 runtime 脱敏集合
+-> worker 在动作 finally 中 release；忘记释放时 lease 最迟 60 秒自动过期
+-> 待确认记录和值离开内存，不写入会话或配置
+```
+
+worker 私有接口只接受 TCP 连接的真实 remote address 为 `127.0.0.1` 或 `::1` 的请求，不信任 `X-Forwarded-For`。runtime token 只存在于内存和对应 worker 环境；worker 停止、崩溃、空闲关闭或插件更新时立即撤销。nonce 只能使用一次，确认请求默认两分钟过期，consume 只能成功一次。
+
+worker 使用宿主注入的 `PIAGENTUI_SECRET_BROKER_URL`、`PIAGENTUI_SECRET_BROKER_RUNTIME_ID`、`PIAGENTUI_SECRET_BROKER_TOKEN`、`PIAGENTUI_SECRET_BROKER_PROJECT_ID` 和 `PIAGENTUI_SECRET_BROKER_PLUGIN_ID`。私有端点依次为 `/api/_secret-broker/request`、`/consume` 和 `/release`；`consume` 返回 `{ value, leaseId, expiresAt }`，调用方必须在输入动作完成或失败后的 `finally` 中用 `leaseId` 调用 `release`。
+
+Web 确认接口沿用 PiAgentUI 认证。前端只在当前项目存在启用的 SecretRef 消费插件时低频查询待确认项；查询不会创建 Agent session、调用模型、写聊天历史或进入 Token 上下文。
+
+## 本地凭据插件
+
+内置目录：
+
+```text
+resources/extensions/pi-secrets-local
+```
+
+插件不依赖外部账号、CLI、数据库或在线服务，默认不启用。启用后在插件设置页内管理保险库，不增加顶层设置入口。
+
+插件设置面板通过已认证、`no-store` 的 `POST /api/secrets/provider/manage` 调用当前项目已启用的系统 Provider。请求支持状态、创建、解锁、锁定、改密、列表、新增、替换、删除、重置和 Docker Secret 检查。该接口不走通用插件配置或 `/api/plugin-api`，响应不会包含保险库主密码或凭据秘密值。
+
+添加凭据流程：
+
+```text
+插件设置 -> 本地凭据保险库 -> 创建或解锁
+-> 输入名称、可选用户名和秘密值
+-> 添加
+-> 复制生成的 SecretRef
+-> 放入消费插件声明的 SecretRef 配置字段
+```
+
+凭据列表只显示名称、可选用户名、时间和 SecretRef。秘密值不能显示、复制、导出或通过管理 API 读取；修改时只能用新值替换。
+
+## 本地加密文件
+
+保险库文件：
+
+```text
+userdata/.pi/data/pi-secrets-local/secrets.vault
+```
+
+Docker 或自定义 `PIAGENTUI_HOME` 时，`userdata` 替换为对应数据目录。保险库使用：
+
+```text
+scrypt（N=32768, r=8, p=1）派生 256 位密钥
+AES-256-GCM 加密
+随机 salt 和随机 96 位 IV
+固定版本 AAD
+```
+
+主密码和派生密钥不写盘。派生密钥只在 PiAgentUI 主进程内存中保留；锁定或替换密钥时覆盖 Buffer。服务重启后保险库恢复为锁定状态，必须重新输入主密码。遗失主密码无法恢复保险库内容。
+
+写入时先生成同目录加密临时文件，再通过 backup/rename 事务替换。进程在旧文件已移走但新文件未激活时退出，下一次访问会恢复 backup。临时文件和 backup 同样只包含密文。
+
+## Linux 与 Docker Secrets
+
+Docker 不需要创建本地保险库，也不需要给容器安装额外 CLI。把秘密作为只读 Docker Secret 挂载：
+
+```yaml
+secrets:
+  browser_password:
+    file: ./secrets/browser_password
+
+services:
+  piagentui:
+    secrets:
+      - browser_password
+```
+
+默认目录为 `/run/secrets`，可以通过 `PIAGENTUI_DOCKER_SECRETS_DIR` 指定其他只读目录。引用格式：
+
+```json
+{
+  "source": "provider",
+  "provider": "local",
+  "id": "local://docker/browser_password"
+}
+```
+
+Docker Secret 名称只接受字母、数字、点、下划线和连字符。Provider 校验规范化路径、realpath、目录边界、普通文件类型和 128 KiB 大小上限，拒绝路径穿越、目录、越界符号链接、空文件和超大文件。读取结果只去掉一个结尾换行。
+
+Docker Secret 引用仍必须由消费插件 manifest 声明，并经过同一 Broker 用户确认；挂载文件不会直接传给普通 MCP worker。
+
+## 安全边界
+
+- 本地保险库解决静态文件明文和消息流泄漏，不替代操作系统账号与磁盘权限。
+- 同一操作系统用户下可调试 PiAgentUI 主进程的程序仍可能读取进程内存。
+- 模型供应商已经收到的请求、第三方 MCP server 绕过 Broker 写出的日志，以及绕过 SecretRef 契约的插件私有持久化不属于平台能够反向清除的范围。
+- `pi-secrets-local` 是受信任系统插件；第三方插件不能注册同名 Provider，也不能通过 Provider 管理接口访问停用项目。

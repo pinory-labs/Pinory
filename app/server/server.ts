@@ -83,6 +83,8 @@ import { findEnabledPluginUiPanel, resolvePluginUiPanelAsset, resolvePluginUiPan
 import { invalidatePluginUiRuntime, isPluginUiActionPayloadValid, loadPluginUiRuntime } from "../core/plugin-ui-runtime.ts";
 import { requiresApiAuthentication } from "./api-auth-policy.ts";
 import { applyGitReviewAction, readGitReviewDiff, readGitReviewSummary, type GitReviewAction } from "../core/git-review.ts";
+import { SecretBroker, SecretBrokerError, configureSecretBroker, secretBroker } from "../core/secret-broker.ts";
+import { SecretProviderRegistry } from "../core/secret-provider-registry.ts";
 
 const host = process.env.PIAGENTUI_HOST ?? "127.0.0.1";
 const port = Number.parseInt(process.env.PIAGENTUI_PORT ?? "30143", 10);
@@ -98,6 +100,8 @@ const projectPluginStartupDelayMs = 5000;
 const requestBodyMaxBytes = mediaInputDefaultMaxDecodeBytes;
 let runtimePreloadScheduled = false;
 
+const secretProviderRegistry = new SecretProviderRegistry();
+
 setPluginLifecycleCoordinator({
   stop: (options) => stopPluginResourcesForMutation(options.projectDir, options.scope, options.pluginId, options.pluginPath),
   async refresh(options) {
@@ -110,6 +114,8 @@ setPluginLifecycleCoordinator({
 });
 
 Object.assign(process.env, createPiAgentUiEnvironment());
+process.env.PIAGENTUI_SECRET_BROKER_URL ??= `http://127.0.0.1:${port}`;
+configureSecretBroker(new SecretBroker((projectPath, secretRef) => secretProviderRegistry.resolve(projectPath, secretRef)));
 
 class HttpError extends Error {
   readonly statusCode: number;
@@ -131,6 +137,10 @@ const server = createServer(async (request, response) => {
     });
     if (response.headersSent || response.writableEnded) {
       if (!response.writableEnded) response.destroy(error instanceof Error ? error : undefined);
+      return;
+    }
+    if (error instanceof SecretBrokerError) {
+      sendJson(response, error.statusCode, { error: error.message }, noStoreHeaders());
       return;
     }
     if (error instanceof HttpError) {
@@ -231,6 +241,15 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
 
+  if (pathname.startsWith("/api/_secret-broker/")) {
+    if (!isDirectLoopbackRequest(request)) {
+      sendJson(response, 403, { error: "Secret broker only accepts direct loopback connections" }, noStoreHeaders());
+      return;
+    }
+    await handleSecretBrokerWorkerRequest(request, response, pathname);
+    return;
+  }
+
   if (requiresApiAuthentication(pathname) && !isRequestAuthenticated(request)) {
     sendJson(response, 401, { error: "Unauthorized", authRequired: true });
     return;
@@ -252,6 +271,65 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const bootstrap: BootstrapResponse = { health, projects, sessions, files, messages: messagePage.messages, messagePage };
     sendJson(response, 200, bootstrap);
     scheduleRuntimePreload();
+    return;
+  }
+
+  if (pathname === "/api/secrets/providers" && request.method === "GET") {
+    const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" }, noStoreHeaders());
+      return;
+    }
+    sendJson(response, 200, { providers: await secretProviderRegistry.statuses(project.path) }, noStoreHeaders());
+    return;
+  }
+
+  if (pathname === "/api/secrets/provider/manage" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    const project = findProject(readString(body, "projectId"));
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" }, noStoreHeaders());
+      return;
+    }
+    try {
+      const result = await secretProviderRegistry.manage(
+        project.path,
+        readString(body, "provider").trim().toLowerCase(),
+        readString(body, "method"),
+        readOptionalJsonObject(body, "payload") ?? {}
+      );
+      sendJson(response, 200, result, noStoreHeaders());
+    } catch {
+      sendJson(response, 400, { error: "Secret provider request failed" }, noStoreHeaders());
+    }
+    return;
+  }
+
+  if (pathname === "/api/secrets/pending" && request.method === "GET") {
+    const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" }, noStoreHeaders());
+      return;
+    }
+    sendJson(response, 200, { requests: secretBroker().listPending(project.id) }, noStoreHeaders());
+    return;
+  }
+
+  const secretConfirmationMatch = pathname.match(/^\/api\/secrets\/pending\/([^/]+)\/(confirm|deny)$/);
+  if (secretConfirmationMatch && request.method === "POST") {
+    const body = await readJsonBody(request);
+    const project = findProject(readString(body, "projectId"));
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" }, noStoreHeaders());
+      return;
+    }
+    const requestId = decodeURIComponent(secretConfirmationMatch[1]!);
+    if (secretConfirmationMatch[2] === "confirm") {
+      sendJson(response, 200, { request: secretBroker().confirm(project.id, requestId) }, noStoreHeaders());
+      return;
+    }
+    secretBroker().deny(project.id, requestId);
+    sendJson(response, 200, { success: true }, noStoreHeaders());
     return;
   }
 
@@ -1016,6 +1094,46 @@ async function getHealth(): Promise<HealthResponse> {
   };
 }
 
+async function handleSecretBrokerWorkerRequest(
+  request: IncomingMessage,
+  response: ServerResponse,
+  pathname: string
+): Promise<void> {
+  const token = readBearerToken(request.headers.authorization);
+  if (!token) {
+    sendJson(response, 401, { error: "Secret broker credentials are required" }, noStoreHeaders());
+    return;
+  }
+  if (request.method !== "POST") {
+    sendJson(response, 405, { error: "Method not allowed" }, noStoreHeaders());
+    return;
+  }
+  try {
+    const body = await readJsonBody(request);
+    if (pathname === "/api/_secret-broker/request") {
+      sendJson(response, 202, { request: secretBroker().createPending(token, body) }, noStoreHeaders());
+      return;
+    }
+    if (pathname === "/api/_secret-broker/consume") {
+      const lease = await secretBroker().consume(token, body);
+      sendJson(response, 200, lease, noStoreHeaders());
+      return;
+    }
+    if (pathname === "/api/_secret-broker/release") {
+      secretBroker().release(token, body);
+      sendJson(response, 200, { success: true }, noStoreHeaders());
+      return;
+    }
+    sendJson(response, 404, { error: "Not found" }, noStoreHeaders());
+  } catch (error) {
+    if (error instanceof SecretBrokerError) {
+      sendJson(response, error.statusCode, { error: error.message }, noStoreHeaders());
+      return;
+    }
+    throw error;
+  }
+}
+
 function getAuthStatus(request: IncomingMessage): JsonValue {
   const settings = readAppAuthSettings();
   const localBypass = isLocalRequest(request);
@@ -1115,6 +1233,23 @@ function parseCookies(header: string): Record<string, string> {
 
 function isLocalRequest(request: IncomingMessage): boolean {
   return isLocalAddress(clientAddress(request));
+}
+
+function isDirectLoopbackRequest(request: IncomingMessage): boolean {
+  return isLocalAddress(request.socket.remoteAddress ?? "");
+}
+
+function readBearerToken(header: string | undefined): string | undefined {
+  if (!header) return undefined;
+  const match = /^Bearer\s+([^\s]+)$/i.exec(header.trim());
+  return match?.[1];
+}
+
+function noStoreHeaders(): OutgoingHttpHeaders {
+  return {
+    "Cache-Control": "no-store",
+    Pragma: "no-cache"
+  };
 }
 
 function clientAddress(request: IncomingMessage): string {
@@ -2937,6 +3072,7 @@ async function stopPluginResourcesForMutation(
   await Promise.all(projects.map((project) => stopProjectPluginServicesForPlugin(project.path, pluginId, "reload")));
   invalidatePluginServerApiModules(pluginPath);
   invalidatePluginUiRuntime(pluginPath);
+  await secretProviderRegistry.invalidate(pluginId);
   await invalidateRpcSessions();
 }
 
@@ -3599,6 +3735,7 @@ function readPiPackageVersion(): string | undefined {
 
 async function shutdown(): Promise<void> {
   await stopAllProjectPluginServices(listProjects(), "shutdown");
+  await secretProviderRegistry.invalidate();
   await destroyAllRpcSessions();
   server.close(() => process.exit(0));
 }

@@ -135,6 +135,8 @@ Web 收到一页消息后还会按完整视觉 Turn 和渲染部件预算生成�
 
 OpenAI Responses 协议族的流式回复只有收到有效终止事件并带回可确认的使用量后，才能按正常完成处理。上游连接提前 EOF、兼容网关吞掉 `response.failed` / `response.incomplete`，或者底层错误地返回 `stopReason: "stop"` 但总 token 仍为 0 时，PiAgentUI 必须把本轮转换为标准错误，让 Agent 的自动重试接管，不能把残缺思考、半段正文或未完成工具调用保存成正常回复。
 
+失败回复的 `errorMessage` 仍保留在会话消息中，供 UI 展示和排查。发送下一次模型请求前，内部 `context-errors` 扩展会把失败 assistant 消息的 provider、model、API、停止原因和上游错误原文投影到该消息的文本内容中；这只改变本次请求的上下文，不改写会话文件，也不触发额外模型调用。正常回复不会增加任何内容。
+
 显式上游错误应保留原错误信息；用户主动取消仍保持 `aborted`，不能改写成网络错误。该校验按 Responses API 协议生效，不按供应商或模型名称做特例；非 Responses API 不经过逐事件包装。
 
 ## 总结标记

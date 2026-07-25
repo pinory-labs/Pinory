@@ -18,6 +18,7 @@ import { isImageMediaPath, isVideoMediaPath, mediaBlockDedupeKey, normalizeMarkd
 import { capabilityApiOptions, capabilityKindDescriptions, capabilityKindLabels, capabilityManagerTabs, defaultCapabilityInput, defaultCapabilityOutput, imageResponseModeOptions, speechFormatModeOptions, transcriptionFormatModeOptions, videoCreateEndpointModeOptions } from "./app/model-capabilities";
 import { attachPromptModelSelection, reconcileRuntimeModelSelection, snapshotPromptModelSelection, type PromptModelSelection } from "./app/model-selection";
 import { stripPromptMetadataBlocks } from "./app/prompt-metadata";
+import { splitExplicitThinkingBlocks } from "./app/thinking-blocks";
 import { messageCanProvideRecentMedia, recentMediaReferenceMaxItems, recentMediaReferenceMaxTurns } from "./app/recent-media";
 import { applyDocumentTheme, persistThemePreference, readThemePreference } from "./app/theme-preference";
 import { activeRightPanelTab, buildPluginPanelUrl, collectRightPluginPanels, type RightPanelTab, type RightPluginPanel } from "./app/right-panel";
@@ -82,6 +83,13 @@ type ExecutableCapabilityKind = Exclude<ModelCapabilityKind, "embedding">;
 type CapabilityQuickModelOption = {
   key: string;
   label: string;
+};
+type PendingSecretRequest = {
+  id: string;
+  projectId: string;
+  pluginId: string;
+  secretRef: { source: "provider"; provider: string; id: string };
+  action: string;
 };
 
 type PluginTransactionSummary = {
@@ -389,6 +397,9 @@ export default defineComponent({
     const extensionConfigGroupId = ref("");
     const extensionAdvancedOpen = ref(false);
     const visibleSecretFields = ref<Record<string, boolean>>({});
+    let secretConfirmationTimer: number | null = null;
+    let secretConfirmationPollBusy = false;
+    const promptedSecretRequestIds = new Set<string>();
     const promptFiles = ref<PromptFile[]>([]);
     const configSummary = ref<ConfigSummary | null>(null);
     const tasksConfig = ref<TasksConfig | null>(null);
@@ -532,7 +543,6 @@ export default defineComponent({
     const isSavingPreview = ref(false);
     const deletingProjectFilePath = ref("");
     const expandedToolMessageId = ref<string | null>(null);
-    const dismissedToolActivityIds = ref<Set<string>>(new Set());
     const expandedUserMessageId = ref<string | null>(null);
     const copiedMessageId = ref("");
     const copiedCodeBlockId = ref("");
@@ -2954,10 +2964,9 @@ export default defineComponent({
           result: result ? limitToolPanelText(toolResultText(result)) : "",
           hasResult: result !== null,
           resultEmpty: result ? isToolResultEmpty(result) : false,
-          expanded: isToolCallBlockExpanded(message, block),
-          dismissible: result !== null
+          expanded: isToolCallBlockExpanded(message, block)
         };
-      }).filter((item) => !dismissedToolActivityIds.value.has(item.id));
+      });
     }
 
     function toolMessageActivityItems(message: ChatMessage): ToolActivityItem[] {
@@ -2979,20 +2988,13 @@ export default defineComponent({
         result: toolMessageOutput(message),
         hasResult: true,
         resultEmpty: isToolResultEmpty(message),
-        expanded: expandedToolMessageId.value === message.id,
-        dismissible: true
+        expanded: expandedToolMessageId.value === message.id
       };
-      return dismissedToolActivityIds.value.has(item.id) ? [] : [item];
+      return [item];
     }
 
     function toggleToolActivity(id: string) {
       expandedToolMessageId.value = expandedToolMessageId.value === id ? null : id;
-    }
-
-    function dismissToolActivity(id: string) {
-      if (!id) return;
-      dismissedToolActivityIds.value = new Set([...dismissedToolActivityIds.value, id]);
-      if (expandedToolMessageId.value === id) expandedToolMessageId.value = null;
     }
 
     function isActiveUserMessage(message: ChatMessage) {
@@ -7018,6 +7020,47 @@ export default defineComponent({
       scrollConversationToBottom(behavior);
     }
 
+    function scheduleSecretConfirmationPolling(delayMs = 2500) {
+      if (secretConfirmationTimer !== null) window.clearTimeout(secretConfirmationTimer);
+      secretConfirmationTimer = window.setTimeout(() => void pollSecretConfirmations(), delayMs);
+    }
+
+    async function pollSecretConfirmations() {
+      secretConfirmationTimer = null;
+      const projectId = activeProjectId.value;
+      const hasConsumer = resources.value.some((resource) =>
+        resource.enabled && (resource.manifest?.secrets?.permissions.length ?? 0) > 0
+      );
+      if (secretConfirmationPollBusy || document.visibilityState !== "visible" || !projectId || !hasConsumer) {
+        scheduleSecretConfirmationPolling(hasConsumer ? 3000 : 8000);
+        return;
+      }
+      secretConfirmationPollBusy = true;
+      try {
+        const response = await fetch(apiUrl(`/api/secrets/pending?projectId=${encodeURIComponent(projectId)}`), { cache: "no-store" });
+        if (!response.ok) return;
+        const payload = await response.json() as { requests?: PendingSecretRequest[] };
+        for (const request of payload.requests ?? []) {
+          if (promptedSecretRequestIds.has(request.id)) continue;
+          promptedSecretRequestIds.add(request.id);
+          const pluginLabel = resources.value.find((resource) => resource.pluginId === request.pluginId)?.manifest?.name ?? request.pluginId;
+          const approved = window.confirm(
+            `允许“${pluginLabel}”使用 ${request.secretRef.provider} 引用\n${request.secretRef.id}\n执行 ${request.action}？`
+          );
+          await fetch(apiUrl(`/api/secrets/pending/${encodeURIComponent(request.id)}/${approved ? "confirm" : "deny"}`), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ projectId })
+          });
+        }
+      } catch {
+        // Broker confirmation is fail-closed; polling retries without affecting chat.
+      } finally {
+        secretConfirmationPollBusy = false;
+        scheduleSecretConfirmationPolling(isStreaming.value ? 1200 : 4000);
+      }
+    }
+
     if (mobileLayoutMediaQuery) {
       mobileLayoutMediaQuery.addEventListener("change", handleMobileLayoutChange);
     }
@@ -7028,6 +7071,7 @@ export default defineComponent({
       resizeDraftInput();
       connectComposerLayoutObserver();
     });
+    scheduleSecretConfirmationPolling();
     void initializeApp();
     onBeforeUnmount(() => {
       if (mobileLayoutMediaQuery) {
@@ -7057,6 +7101,9 @@ export default defineComponent({
       }
       if (refreshFeedbackTimer.value !== null) {
         window.clearTimeout(refreshFeedbackTimer.value);
+      }
+      if (secretConfirmationTimer !== null) {
+        window.clearTimeout(secretConfirmationTimer);
       }
       stopTasksPolling();
       stopStreamStatsRefresh();
@@ -7580,7 +7627,6 @@ export default defineComponent({
       toolMessagePreview,
       toolMessageOutput,
       toolMessageStatus,
-      dismissToolActivity,
       toggleToolActivity,
       toggleUserMessageExpansion,
       taskScheduleLabel,
@@ -7782,7 +7828,7 @@ function normalizeEventMessage(value: unknown, fallbackId: string, options: Norm
   const toolName = readOptionalString(value.toolName);
   const displayBlocks = options.cacheDisplayBlocks === false
     ? []
-    : displayMessageBlocks(blocks, shouldParseMessageTextMedia({ role, toolName }));
+    : displayMessageBlocks(blocks, shouldParseMessageTextMedia({ role, toolName }), role === "assistant");
   const usage = readMessageUsage(value.usage);
   const rawStopReason = readOptionalString(value.stopReason);
   const rawErrorMessage = readOptionalString(value.errorMessage);
@@ -7820,18 +7866,20 @@ function isAssistantAbortMessage(message: ChatMessage): boolean {
 }
 
 function messageDisplayBlocks(message: ChatMessage): ChatMessageBlock[] {
-  if (message.displayBlocks && message.displayBlocks.length > 0) return message.displayBlocks;
+  if (message.displayBlocks && message.displayBlocks.length > 0) {
+    return message.role === "assistant" ? splitExplicitThinkingBlocks(message.displayBlocks) : message.displayBlocks;
+  }
   const parseTextMedia = shouldParseMessageTextMedia(message);
-  if (message.blocks && message.blocks.length > 0) return displayMessageBlocks(message.blocks, parseTextMedia);
+  if (message.blocks && message.blocks.length > 0) return displayMessageBlocks(message.blocks, parseTextMedia, message.role === "assistant");
   const contentBlocks = contentToMessageBlocks(message.content);
-  if (contentBlocks.length > 0) return displayMessageBlocks(contentBlocks, parseTextMedia);
+  if (contentBlocks.length > 0) return displayMessageBlocks(contentBlocks, parseTextMedia, message.role === "assistant");
   return message.text ? [{ type: "text", text: message.text }] : [];
 }
 
-function displayMessageBlocks(blocks: ChatMessageBlock[], parseTextMedia = true): ChatMessageBlock[] {
+function displayMessageBlocks(blocks: ChatMessageBlock[], parseTextMedia = true, parseThinking = false): ChatMessageBlock[] {
   const seenMediaKeys = new Set<string>();
   return blocks
-    .flatMap((block) => block.type === "text" ? displayTextAsBlocks(block.text, parseTextMedia) : [block])
+    .flatMap((block) => block.type === "text" ? displayTextAsBlocks(block.text, parseTextMedia, parseThinking) : [block])
     .filter((block) => {
       if (block.type === "text") return block.text.length > 0;
       const mediaKey = mediaBlockDedupeKey(block);
@@ -8552,25 +8600,25 @@ function displayPromptFileBlocks(text: string): string {
     .trim();
 }
 
-function displayTextAsBlocks(text: string, parseTextMedia = true): ChatMessageBlock[] {
+function displayTextAsBlocks(text: string, parseTextMedia = true, parseThinking = false): ChatMessageBlock[] {
   const visibleText = stripPromptMetadataBlocks(text);
   if (!visibleText) return [];
-  if (!visibleText.includes("<file")) return splitMarkdownCodeBlocks(visibleText, parseTextMedia);
+  if (!visibleText.includes("<file")) return splitMarkdownCodeBlocks(visibleText, parseTextMedia, parseThinking);
   const blocks: ChatMessageBlock[] = [];
   const pattern = /<file\s+name="([^"]*)"[^>]*>[\s\S]*?<\/file>/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(visibleText)) !== null) {
-    blocks.push(...splitMarkdownCodeBlocks(visibleText.slice(lastIndex, match.index), parseTextMedia));
+    blocks.push(...splitMarkdownCodeBlocks(visibleText.slice(lastIndex, match.index), parseTextMedia, parseThinking));
     const path = unescapeXmlAttribute(match[1] ?? "");
     blocks.push({ type: "attachment", name: basenameForDisplay(path) || "文件", path });
     lastIndex = pattern.lastIndex;
   }
-  blocks.push(...splitMarkdownCodeBlocks(visibleText.slice(lastIndex), parseTextMedia));
+  blocks.push(...splitMarkdownCodeBlocks(visibleText.slice(lastIndex), parseTextMedia, parseThinking));
   return blocks.length > 0 ? blocks : [{ type: "text", text: visibleText }];
 }
 
-function splitMarkdownCodeBlocks(text: string, parseTextMedia = true): ChatMessageBlock[] {
+function splitMarkdownCodeBlocks(text: string, parseTextMedia = true, parseThinking = false): ChatMessageBlock[] {
   if (!text) return [];
 
   const blocks: ChatMessageBlock[] = [];
@@ -8582,7 +8630,8 @@ function splitMarkdownCodeBlocks(text: string, parseTextMedia = true): ChatMessa
   const flushText = () => {
       const value = textLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
       if (value) {
-        blocks.push(...(parseTextMedia ? splitMarkdownMediaBlocks(value) : [{ type: "text" as const, text: value }]));
+        const textBlocks = parseTextMedia ? splitMarkdownMediaBlocks(value) : [{ type: "text" as const, text: value }];
+        blocks.push(...(parseThinking ? splitExplicitThinkingBlocks(textBlocks) : textBlocks));
       }
       textLines.length = 0;
     };

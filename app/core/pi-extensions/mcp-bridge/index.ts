@@ -25,6 +25,8 @@ import {
   stopSharedMcpRuntime
 } from "../../mcp-runtime-coordinator.ts";
 import { registerMcpRuntime, waitForMcpProcessExit } from "../../mcp-runtime-registry.ts";
+import { secretBroker, type SecretPermission } from "../../secret-broker.ts";
+import { createMcpWorkerEnvironment } from "../../mcp-worker-env.ts";
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 type JsonObject = Record<string, unknown>;
@@ -56,6 +58,7 @@ type McpToolPlan = {
 };
 
 type McpServerPlan = {
+  projectId?: string;
   pluginId: string;
   pluginName: string;
   pluginPath: string;
@@ -63,6 +66,7 @@ type McpServerPlan = {
   manifestFingerprint?: string;
   serverName: string;
   toolPrefix: string;
+  secrets?: { permissions: Array<{ secretRef: { source: "provider"; provider: string; id: string }; actions: string[] }> };
   config: McpServerConfig;
 };
 
@@ -84,6 +88,7 @@ type ActiveMcpServer = {
   unregisterRuntime?: (status: "stopped" | "crashed", lastError?: string) => Promise<void>;
   updateRuntimeError?: (lastError: string) => void;
   addRuntimeSensitiveValues?: (values: string[]) => void;
+  revokeSecretBrokerRuntime?: () => void;
 };
 
 const defaultConnectionTimeoutMs = 15_000;
@@ -198,7 +203,6 @@ async function startMcpServer(
   cwd: string,
   onCrashed: () => void
 ): Promise<ActiveMcpServer> {
-  const transport = createTransport(plan.config);
   const client = new Client(
     {
       name: "piagentui",
@@ -212,15 +216,7 @@ async function startMcpServer(
     ...collectSensitiveValues(plan.config.env, undefined),
     ...collectSensitiveValues(plan.config.headers, undefined)
   ];
-  const server: ActiveMcpServer = {
-    runtimeId,
-    plan,
-    client,
-    transport,
-    idleTimer: undefined,
-    closing: false,
-    sensitiveValues: new Set(configSensitiveValues)
-  };
+  let server: ActiveMcpServer | undefined;
   const runtime = registerMcpRuntime({
     id: runtimeId,
     ownerId: `shared:${runtimeId}`,
@@ -231,8 +227,33 @@ async function startMcpServer(
     transport: plan.config.transport,
     executable: plan.config.transport === "stdio" ? plan.config.command : undefined,
     sensitiveValues: configSensitiveValues,
-    stop: async () => stopMcpServer(server)
+    onSensitiveValues(values) {
+      for (const value of values) server?.sensitiveValues.add(value);
+    },
+    onSensitiveValuesRemoved(values) {
+      for (const value of values) server?.sensitiveValues.delete(value);
+    },
+    stop: async () => {
+      if (server) await stopMcpServer(server);
+    }
   });
+  const brokerEnv = createSecretBrokerEnvironment(plan, runtimeId, cwd);
+  const brokerToken = brokerEnv?.PIAGENTUI_SECRET_BROKER_TOKEN;
+  if (brokerToken) {
+    configSensitiveValues.push(brokerToken);
+    runtime.addSensitiveValues([brokerToken]);
+  }
+  const transport = createTransport(plan.config, brokerEnv);
+  server = {
+    runtimeId,
+    plan,
+    client,
+    transport,
+    idleTimer: undefined,
+    closing: false,
+    sensitiveValues: new Set(configSensitiveValues),
+    revokeSecretBrokerRuntime: brokerEnv ? () => secretBroker().revokeRuntime(runtimeId) : undefined
+  };
   server.unregisterRuntime = runtime.unregister;
   server.updateRuntimeError = (lastError) => runtime.update({ lastError });
   server.addRuntimeSensitiveValues = runtime.addSensitiveValues;
@@ -248,6 +269,7 @@ async function startMcpServer(
     observeMcpServer(server, {
       onClosed(error) {
         if (server.closing) return;
+        server.revokeSecretBrokerRuntime?.();
         forgetSharedMcpRuntime(server.runtimeId, server);
         onCrashed();
         void server.unregisterRuntime?.("crashed", error);
@@ -257,6 +279,7 @@ async function startMcpServer(
   } catch (error) {
     const failedPid = stdio?.pid ?? undefined;
     if (failedPid) runtime.update({ pid: failedPid });
+    server?.revokeSecretBrokerRuntime?.();
     await runtime.unregister("crashed", formatError(error));
     await closeMcpClient(client, transport).catch(() => {});
     throw error;
@@ -269,6 +292,7 @@ function stopMcpServer(server: ActiveMcpServer): Promise<void> {
   forgetSharedMcpRuntime(server.runtimeId, server);
   server.closePromise = (async () => {
     clearMcpIdleTimer(server);
+    server.revokeSecretBrokerRuntime?.();
     const pid = server.transport instanceof StdioClientTransport ? server.transport.pid ?? undefined : undefined;
     await closeMcpClient(server.client, server.transport);
     if (pid && !(await waitForMcpProcessExit(pid))) {
@@ -312,13 +336,13 @@ function clearMcpIdleTimer(server: ActiveMcpServer): void {
   server.idleTimer = undefined;
 }
 
-function createTransport(config: McpServerConfig): Transport {
+function createTransport(config: McpServerConfig, extraEnv?: Record<string, string>): Transport {
   if (config.transport === "stdio") {
     if (!config.command) throw new Error("stdio MCP server is missing command");
     return new StdioClientTransport({
       command: config.command,
       args: config.args ?? [],
-      env: config.env ? { ...readProcessEnv(), ...config.env } : undefined,
+      env: createMcpWorkerEnvironment(config.env, extraEnv),
       cwd: config.cwd,
       stderr: "pipe"
     });
@@ -646,13 +670,69 @@ function runtimePlanFileForCwd(cwd: string): string {
 function isMcpServerPlan(value: unknown): value is McpServerPlan {
   if (!isObject(value) || !isObject(value.config)) return false;
   return (
+    (value.projectId === undefined || typeof value.projectId === "string") &&
     typeof value.pluginId === "string" &&
     typeof value.pluginName === "string" &&
     typeof value.pluginPath === "string" &&
     typeof value.serverName === "string" &&
     typeof value.toolPrefix === "string" &&
+    (value.secrets === undefined || isSecretDeclaration(value.secrets)) &&
     isMcpServerConfig(value.config)
   );
+}
+
+function isSecretDeclaration(value: unknown): boolean {
+  if (!isObject(value) || !Array.isArray(value.permissions)) return false;
+  return value.permissions.every((item) =>
+    isObject(item)
+    && isObject(item.secretRef)
+    && item.secretRef.source === "provider"
+    && typeof item.secretRef.provider === "string"
+    && typeof item.secretRef.id === "string"
+    && Array.isArray(item.actions)
+    && item.actions.every((action) => typeof action === "string")
+  );
+}
+
+function createSecretBrokerEnvironment(
+  plan: McpServerPlan,
+  runtimeId: string,
+  projectPath: string
+): Record<string, string> | undefined {
+  if (plan.config.transport !== "stdio" || !plan.projectId) return undefined;
+  const permissions = readSecretPermissions(plan.secrets);
+  const brokerUrl = process.env.PIAGENTUI_SECRET_BROKER_URL;
+  if (permissions.length === 0 || !brokerUrl) return undefined;
+  const token = secretBroker().registerRuntime({
+    projectId: plan.projectId,
+    projectPath,
+    pluginId: plan.pluginId,
+    runtimeId,
+    permissions
+  });
+  return {
+    PIAGENTUI_SECRET_BROKER_URL: brokerUrl,
+    PIAGENTUI_SECRET_BROKER_RUNTIME_ID: runtimeId,
+    PIAGENTUI_SECRET_BROKER_TOKEN: token,
+    PIAGENTUI_SECRET_BROKER_PROJECT_ID: plan.projectId,
+    PIAGENTUI_SECRET_BROKER_PLUGIN_ID: plan.pluginId
+  };
+}
+
+function readSecretPermissions(value: McpServerPlan["secrets"]): SecretPermission[] {
+  if (!value || !Array.isArray(value.permissions)) return [];
+  const seen = new Set<string>();
+  const permissions: SecretPermission[] = [];
+  for (const item of value.permissions) {
+    if (!item || item.secretRef?.source !== "provider") continue;
+    const actions = [...new Set(item.actions.filter((action) => typeof action === "string" && action.length > 0))];
+    const ref = item.secretRef;
+    const key = `${ref.source}:${ref.provider}:${ref.id}`;
+    if (!ref.provider || !ref.id || actions.length === 0 || seen.has(key)) continue;
+    seen.add(key);
+    permissions.push({ secretRef: { source: "provider", provider: ref.provider, id: ref.id }, actions });
+  }
+  return permissions;
 }
 
 function isMcpServerConfig(value: JsonObject): value is McpServerConfig {
@@ -661,14 +741,6 @@ function isMcpServerConfig(value: JsonObject): value is McpServerConfig {
 
 function createRequestInit(headers: Record<string, string> | undefined): RequestInit | undefined {
   return headers ? { headers } : undefined;
-}
-
-function readProcessEnv(): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (typeof value === "string") env[key] = value;
-  }
-  return env;
 }
 
 function sanitizeToolName(name: string): string {
@@ -686,9 +758,11 @@ function mcpServerKey(plan: McpServerPlan): string {
 function mcpRuntimeId(cwd: string, plan: McpServerPlan): string {
   const identity = JSON.stringify({
     cwd: pathKey(cwd),
+    projectId: plan.projectId,
     pluginId: plan.pluginId,
     pluginPath: pathKey(plan.pluginPath),
     serverName: plan.serverName,
+    secrets: plan.secrets,
     config: plan.config
   });
   return `mcp:${createHash("sha256").update(identity).digest("hex").slice(0, 32)}`;

@@ -442,10 +442,6 @@ button > svg {
   border-left-color: #334155;
 }
 
-.app-shell.dark .tool-activity-dismiss:is(:hover, :focus-visible) {
-  color: #e2e8f0;
-}
-
 .app-shell.dark .tool-activity-item.expanded {
   background: rgba(51, 65, 85, 0.42);
 }
@@ -3462,11 +3458,6 @@ button > svg {
   animation: tool-activity-pulse 1.4s ease-in-out infinite;
 }
 
-.assistant-process[data-state="failed"] .assistant-process-state,
-.assistant-process[data-state="failed"] .assistant-process-row strong {
-  color: #dc2626;
-}
-
 .assistant-process[data-state="cancelled"] .assistant-process-state {
   color: #d97706;
 }
@@ -3712,43 +3703,6 @@ button > svg {
 
 .tool-activity-item.expanded .tool-activity-chevron {
   transform: rotate(180deg);
-}
-
-.tool-activity-dismiss {
-  display: grid;
-  flex: 0 0 auto;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  place-items: center;
-  color: #64748b;
-  background: transparent;
-  border: 0;
-  border-radius: 4px;
-  opacity: 0;
-  pointer-events: none;
-  transition: color 120ms ease, opacity 120ms ease;
-}
-
-.tool-activity-dismiss svg {
-  width: 12px;
-  height: 12px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-width: 1.5;
-}
-
-.tool-activity-item:is(:hover, :has(:focus-visible)) .tool-activity-dismiss,
-.tool-activity-item.expanded .tool-activity-dismiss {
-  opacity: 0.8;
-  pointer-events: auto;
-}
-
-.tool-activity-dismiss:is(:hover, :focus-visible) {
-  color: #1f2937;
-  opacity: 1;
-  outline: none;
 }
 
 .tool-activity-details {

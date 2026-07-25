@@ -103,11 +103,27 @@ export type PluginManifest = {
   projectServices: Record<string, PluginProjectService>;
   configPanel?: PluginConfigPanel;
   uiPanels: PluginPanel[];
+  secrets?: PluginSecrets;
+  secretProvider?: PluginSecretProvider;
   mcp?: PluginMcpManifest;
   channels: Record<string, PluginChannel>;
   capabilities?: PluginCapabilities;
   configSchema?: unknown;
   uiHints: Record<string, PluginConfigUiHint>;
+};
+
+export type PluginSecrets = {
+  permissions: Array<{
+    secretRef?: { source: "provider"; provider: string; id: string };
+    secretRefConfig?: string;
+    actions: string[];
+  }>;
+};
+
+export type PluginSecretProvider = {
+  provider: string;
+  entry: string;
+  factory: string;
 };
 
 export type PluginPanel = {
