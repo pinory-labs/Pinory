@@ -2974,6 +2974,29 @@ button > svg {
   background: #ffffff;
 }
 
+.message-image-button {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  cursor: zoom-in;
+}
+
+.message-image-button:focus-visible,
+.preview-image-button:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+.message-image-button .message-image {
+  pointer-events: none;
+}
+
 .message-media {
   position: relative;
   display: block;
@@ -5236,6 +5259,20 @@ textarea {
   margin: 12px auto;
   border: 1px solid #dfe5ee;
   border-radius: 6px;
+}
+
+.preview-image-button {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  cursor: zoom-in;
+}
+
+.preview-image-button img {
+  pointer-events: none;
 }
 
 .right-panel-preview-content video {
@@ -9796,7 +9833,179 @@ textarea {
   stroke-width: 1.8;
 }
 
+.image-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  color: #f8fafc;
+  background: rgba(17, 20, 25, 0.97);
+}
+
+.image-viewer.dark {
+  background: rgba(6, 9, 13, 0.98);
+}
+
+.image-viewer-toolbar {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 58px;
+  gap: 18px;
+  padding: 8px 12px 8px 16px;
+  background: rgba(17, 24, 39, 0.96);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.24);
+}
+
+.image-viewer-info {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 2px;
+}
+
+.image-viewer-info strong,
+.image-viewer-info span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.image-viewer-info strong {
+  color: #f8fafc;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.image-viewer-info span {
+  color: #aeb9c8;
+  font-size: 11px;
+}
+
+.image-viewer-info .image-viewer-path {
+  color: #8795a8;
+  font-family: Consolas, "Cascadia Mono", monospace;
+}
+
+.image-viewer-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+}
+
+.image-viewer-actions button,
+.image-viewer-actions a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  color: #dbe3ee;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  text-decoration: none;
+}
+
+.image-viewer-actions button:hover,
+.image-viewer-actions a:hover,
+.image-viewer-actions button:focus-visible,
+.image-viewer-actions a:focus-visible {
+  color: #ffffff;
+  background: #2b3544;
+  border-color: #465267;
+  outline: none;
+}
+
+.image-viewer-actions svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.image-viewer-actions .image-viewer-actual {
+  width: 38px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.image-viewer-zoom {
+  width: 48px;
+  color: #c8d2df;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.image-viewer-viewport {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: #5f6c7e #171c24;
+}
+
+.image-viewer-viewport:focus {
+  outline: none;
+}
+
+.image-viewer-canvas {
+  display: grid;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 100%;
+  min-height: 100%;
+  padding: 24px;
+  place-items: center;
+}
+
+.image-viewer-canvas img {
+  display: block;
+  max-width: none;
+  max-height: none;
+  object-fit: contain;
+  background: #ffffff;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.34);
+  user-select: none;
+}
+
 @media (max-width: 720px) {
+  .image-viewer-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+  }
+
+  .image-viewer-info {
+    padding: 0 4px;
+  }
+
+  .image-viewer-path {
+    display: none;
+  }
+
+  .image-viewer-actions {
+    justify-content: space-between;
+  }
+
+  .image-viewer-actions button,
+  .image-viewer-actions a {
+    width: 36px;
+    height: 36px;
+  }
+
+  .image-viewer-canvas {
+    padding: 12px;
+  }
+
   .app-shell {
     height: 100dvh;
   }

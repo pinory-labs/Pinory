@@ -94,6 +94,19 @@ type PendingSecretRequest = {
   action: string;
 };
 
+type ImageViewerState = {
+  src: string;
+  downloadUrl: string;
+  name: string;
+  path: string;
+  mimeType: string;
+  size: number | null;
+  naturalWidth: number;
+  naturalHeight: number;
+  zoom: number;
+  fitMode: boolean;
+};
+
 type PluginTransactionSummary = {
   phases?: Array<{
     name: string;
@@ -544,6 +557,9 @@ export default defineComponent({
     let gitReviewRequestSeq = 0;
     const previewResource = ref<FilePreview | null>(null);
     const previewMode = ref<"source" | "preview">("source");
+    const imageViewer = ref<ImageViewerState | null>(null);
+    const imageViewerViewport = ref<HTMLElement | null>(null);
+    const imageViewerImage = ref<HTMLImageElement | null>(null);
     const previewWrapLines = ref(true);
     const previewEditContent = ref("");
     const isPreviewEditing = ref(false);
@@ -1054,6 +1070,24 @@ export default defineComponent({
     const previewDownloadUrl = computed(() => {
       if (!previewResource.value) return "";
       return `/api/file-download?projectId=${encodeURIComponent(activeProjectId.value)}&path=${encodeURIComponent(projectRelativePreviewPath(previewResource.value))}`;
+    });
+    const imageViewerStyle = computed(() => {
+      const viewer = imageViewer.value;
+      if (!viewer?.naturalWidth || !viewer.naturalHeight) return undefined;
+      return {
+        width: `${Math.max(1, Math.round(viewer.naturalWidth * viewer.zoom))}px`,
+        height: `${Math.max(1, Math.round(viewer.naturalHeight * viewer.zoom))}px`
+      };
+    });
+    const imageViewerZoomLabel = computed(() => `${Math.round((imageViewer.value?.zoom ?? 1) * 100)}%`);
+    const imageViewerMeta = computed(() => {
+      const viewer = imageViewer.value;
+      if (!viewer) return "";
+      const parts: string[] = [];
+      if (viewer.naturalWidth && viewer.naturalHeight) parts.push(`${viewer.naturalWidth} x ${viewer.naturalHeight}`);
+      if (viewer.mimeType) parts.push(viewer.mimeType);
+      if (viewer.size !== null) parts.push(formatBytes(viewer.size));
+      return parts.join(" · ");
     });
     const isPreviewMarkdown = computed(() => previewResource.value?.kind === "text" && previewResource.value.language === "markdown");
     const isPreviewHtml = computed(() => previewResource.value?.kind === "text" && previewResource.value.language === "html");
@@ -6027,6 +6061,125 @@ export default defineComponent({
       return preview.path.slice(projectPath.length).replace(/^[/\\]+/, "");
     }
 
+    function openImageViewer(next: Omit<ImageViewerState, "naturalWidth" | "naturalHeight" | "zoom" | "fitMode">) {
+      imageViewer.value = {
+        ...next,
+        naturalWidth: 0,
+        naturalHeight: 0,
+        zoom: 1,
+        fitMode: true
+      };
+    }
+
+    function openMessageImage(block: ImageMessageBlock, projectId?: string, projectPath?: string) {
+      const src = messageImageSrc(block, projectId, projectPath);
+      if (!src) return;
+      const path = mediaReferencePathForBlock(block, projectPath);
+      openImageViewer({
+        src,
+        downloadUrl: src,
+        name: basenameForDisplay(stripMediaUrlSuffix(path)) || "图片附件",
+        path,
+        mimeType: messageImageMimeType(block, path),
+        size: null
+      });
+    }
+
+    function openPreviewImage() {
+      const preview = previewResource.value;
+      if (!preview || preview.kind !== "image" || !previewSourceUrl.value) return;
+      openImageViewer({
+        src: previewSourceUrl.value,
+        downloadUrl: previewDownloadUrl.value || previewSourceUrl.value,
+        name: preview.name || basenameForDisplay(preview.path) || "图片",
+        path: projectRelativePreviewPath(preview),
+        mimeType: preview.mime,
+        size: preview.size
+      });
+    }
+
+    function closeImageViewer() {
+      imageViewer.value = null;
+    }
+
+    function handleImageViewerLoad(event: Event) {
+      const viewer = imageViewer.value;
+      const image = event.currentTarget;
+      if (!viewer || !(image instanceof HTMLImageElement)) return;
+      viewer.naturalWidth = image.naturalWidth;
+      viewer.naturalHeight = image.naturalHeight;
+      void nextTick(fitImageViewer);
+    }
+
+    function fitImageViewer() {
+      const viewer = imageViewer.value;
+      const viewport = imageViewerViewport.value;
+      if (!viewer?.naturalWidth || !viewer.naturalHeight || !viewport) return;
+      const availableWidth = Math.max(1, viewport.clientWidth - 48);
+      const availableHeight = Math.max(1, viewport.clientHeight - 48);
+      viewer.zoom = clampImageViewerZoom(Math.min(1, availableWidth / viewer.naturalWidth, availableHeight / viewer.naturalHeight));
+      viewer.fitMode = true;
+      viewport.scrollTo({ top: 0, left: 0 });
+    }
+
+    function showImageAtActualSize() {
+      const viewer = imageViewer.value;
+      if (!viewer) return;
+      viewer.zoom = 1;
+      viewer.fitMode = false;
+    }
+
+    function zoomImageViewer(factor: number) {
+      const viewer = imageViewer.value;
+      if (!viewer) return;
+      viewer.zoom = clampImageViewerZoom(viewer.zoom * factor);
+      viewer.fitMode = false;
+    }
+
+    function handleImageViewerWheel(event: WheelEvent) {
+      const viewer = imageViewer.value;
+      const viewport = imageViewerViewport.value;
+      const image = imageViewerImage.value;
+      if (!viewer || !viewport || !image) return;
+      const before = image.getBoundingClientRect();
+      const imageX = before.width > 0 ? (event.clientX - before.left) / before.width : 0.5;
+      const imageY = before.height > 0 ? (event.clientY - before.top) / before.height : 0.5;
+      const nextZoom = clampImageViewerZoom(viewer.zoom * (event.deltaY < 0 ? 1.15 : 1 / 1.15));
+      if (nextZoom === viewer.zoom) return;
+      viewer.zoom = nextZoom;
+      viewer.fitMode = false;
+      void nextTick(() => {
+        const after = imageViewerImage.value?.getBoundingClientRect();
+        if (!after) return;
+        viewport.scrollLeft += after.left + imageX * after.width - event.clientX;
+        viewport.scrollTop += after.top + imageY * after.height - event.clientY;
+      });
+    }
+
+    function handleImageViewerKeydown(event: KeyboardEvent) {
+      if (!imageViewer.value) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeImageViewer();
+      } else if (event.key === "+" || event.key === "=") {
+        event.preventDefault();
+        zoomImageViewer(1.2);
+      } else if (event.key === "-") {
+        event.preventDefault();
+        zoomImageViewer(1 / 1.2);
+      } else if (event.key === "0") {
+        event.preventDefault();
+        fitImageViewer();
+      } else if (event.key === "1") {
+        event.preventDefault();
+        showImageAtActualSize();
+      }
+    }
+
+    function handleImageViewerResize() {
+      if (imageViewer.value?.fitMode) fitImageViewer();
+    }
+
     function togglePreviewWrapLines() {
       previewWrapLines.value = !previewWrapLines.value;
     }
@@ -7098,6 +7251,8 @@ export default defineComponent({
       mobileLayoutMediaQuery.addEventListener("change", handleMobileLayoutChange);
     }
     window.addEventListener("message", handleExtensionConfigPanelMessage);
+    window.addEventListener("keydown", handleImageViewerKeydown);
+    window.addEventListener("resize", handleImageViewerResize);
     document.addEventListener("pointerdown", handleTopPanelPointerDown);
     document.addEventListener("focusin", handleTopPanelFocusIn);
     void nextTick(() => {
@@ -7111,6 +7266,8 @@ export default defineComponent({
         mobileLayoutMediaQuery.removeEventListener("change", handleMobileLayoutChange);
       }
       window.removeEventListener("message", handleExtensionConfigPanelMessage);
+      window.removeEventListener("keydown", handleImageViewerKeydown);
+      window.removeEventListener("resize", handleImageViewerResize);
       document.removeEventListener("pointerdown", handleTopPanelPointerDown);
       document.removeEventListener("focusin", handleTopPanelFocusIn);
       eventSource.value?.close();
@@ -7352,6 +7509,12 @@ export default defineComponent({
       previewResource,
       previewSourceUrl,
       previewDownloadUrl,
+      imageViewer,
+      imageViewerViewport,
+      imageViewerImage,
+      imageViewerStyle,
+      imageViewerZoomLabel,
+      imageViewerMeta,
       previewEditContent,
       previewMode,
       previewResourceMeta,
@@ -7626,6 +7789,14 @@ export default defineComponent({
       toggleModelImageInput,
       toggleModelDeveloperRoleCompat,
       closePreviewResource,
+      openMessageImage,
+      openPreviewImage,
+      closeImageViewer,
+      handleImageViewerLoad,
+      handleImageViewerWheel,
+      zoomImageViewer,
+      fitImageViewer,
+      showImageAtActualSize,
       togglePreviewWrapLines,
       startPreviewEdit,
       cancelPreviewEdit,
@@ -8103,6 +8274,31 @@ function createDisplayBlocks(text: string, imageAttachments: Attachment[]): Chat
   }
   return blocks.length > 0 ? blocks : undefined;
 }
+
+function clampImageViewerZoom(zoom: number): number {
+  return Math.min(8, Math.max(0.02, zoom));
+}
+
+function messageImageMimeType(block: ImageMessageBlock, path: string): string {
+  if (block.source?.type === "base64") return block.source.media_type ?? block.mimeType ?? "image/png";
+  if (block.mimeType) return block.mimeType;
+  const extension = stripMediaUrlSuffix(path).match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
+  return extension ? imageMimeTypesByExtension[extension] ?? "" : "";
+}
+
+const imageMimeTypesByExtension: Record<string, string> = {
+  avif: "image/avif",
+  bmp: "image/bmp",
+  gif: "image/gif",
+  heic: "image/heic",
+  heif: "image/heif",
+  jpeg: "image/jpeg",
+  jpg: "image/jpeg",
+  png: "image/png",
+  tif: "image/tiff",
+  tiff: "image/tiff",
+  webp: "image/webp"
+};
 
 function messageImageSrc(block: ImageMessageBlock, projectId?: string, projectPath?: string): string {
   if (block.source?.type === "url") {

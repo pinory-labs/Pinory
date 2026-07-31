@@ -483,7 +483,9 @@
                   <template v-for="(block, index) in messageDisplayBlocks(message)" :key="block.type + '-' + index">
                     <p v-if="block.type === 'text'" class="message-text">{{ block.text }}</p>
                     <span v-else-if="block.type === 'image' && messageImageSrc(block, activeProjectId, activeProject.path)" class="message-media">
-                      <img class="message-image" :src="messageImageSrc(block, activeProjectId, activeProject.path)" alt="图片附件" />
+                      <button class="message-image-button" type="button" title="查看大图" @click="openMessageImage(block, activeProjectId, activeProject.path)">
+                        <img class="message-image" :src="messageImageSrc(block, activeProjectId, activeProject.path)" alt="图片附件" />
+                      </button>
                       <button v-if="canReferenceMediaBlock(block)" class="message-media-reference" type="button" title="引用媒体" aria-label="引用媒体" @click.stop="referenceMediaBlock(block)">
                         <svg viewBox="0 0 24 24" aria-hidden="true">
                           <path d="M10 13a5 5 0 0 0 7.1 0l2.1-2.1a5 5 0 0 0-7.1-7.1L11 4.9"></path>
@@ -621,7 +623,9 @@
                       />
                       <p v-else-if="item.kind === 'block' && item.block.type === 'text'" class="message-text">{{ item.block.text }}</p>
                       <span v-else-if="item.kind === 'block' && item.block.type === 'image' && messageImageSrc(item.block, activeProjectId, activeProject.path)" class="message-media">
-                        <img class="message-image" :src="messageImageSrc(item.block, activeProjectId, activeProject.path)" alt="图片附件" />
+                        <button class="message-image-button" type="button" title="查看大图" @click="openMessageImage(item.block, activeProjectId, activeProject.path)">
+                          <img class="message-image" :src="messageImageSrc(item.block, activeProjectId, activeProject.path)" alt="图片附件" />
+                        </button>
                         <button v-if="canReferenceMediaBlock(item.block)" class="message-media-reference" type="button" title="引用媒体" aria-label="引用媒体" @click.stop="referenceMediaBlock(item.block)">
                           <svg viewBox="0 0 24 24" aria-hidden="true">
                             <path d="M10 13a5 5 0 0 0 7.1 0l2.1-2.1a5 5 0 0 0-7.1-7.1L11 4.9"></path>
@@ -1174,7 +1178,9 @@
                 <div v-else-if="previewResource.kind === 'docx' && previewMode === 'preview'" class="docx-preview" v-html="previewResource.content || previewResource.message"></div>
                 <pre v-else-if="previewResource.kind === 'text'" :class="{ nowrap: !previewWrapLines }">{{ previewResource.content }}</pre>
                 <pre v-else-if="previewResource.kind === 'docx'">{{ previewResource.content || previewResource.message }}</pre>
-                <img v-else-if="previewResource.kind === 'image'" :src="previewSourceUrl" :alt="previewResource.name" />
+                <button v-else-if="previewResource.kind === 'image'" class="preview-image-button" type="button" title="查看大图" @click="openPreviewImage">
+                  <img :src="previewSourceUrl" :alt="previewResource.name" />
+                </button>
                 <video v-else-if="previewResource.kind === 'video'" controls :src="previewSourceUrl" preload="metadata"></video>
                 <audio v-else-if="previewResource.kind === 'audio'" controls :src="previewSourceUrl" preload="metadata"></audio>
                 <iframe v-else-if="previewResource.kind === 'pdf'" :src="previewSourceUrl" :title="previewResource.name"></iframe>
@@ -2528,6 +2534,49 @@
               </button>
               <span class="tool-preset-desc">{{ activeToolSummary }}</span>
             </template>
+          </div>
+        </div>
+      </Teleport>
+      <Teleport to="body">
+        <div v-if="imageViewer" class="image-viewer" :class="{ dark: isDarkMode }" role="dialog" aria-modal="true" aria-label="图片查看器" @click.self="closeImageViewer">
+          <header class="image-viewer-toolbar">
+            <div class="image-viewer-info">
+              <strong :title="imageViewer.name">{{ imageViewer.name }}</strong>
+              <span v-if="imageViewerMeta">{{ imageViewerMeta }}</span>
+              <span v-if="imageViewer.path" class="image-viewer-path" :title="imageViewer.path">{{ imageViewer.path }}</span>
+            </div>
+            <div class="image-viewer-actions">
+              <button type="button" title="缩小" aria-label="缩小" @click="zoomImageViewer(1 / 1.2)">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4-4M8 11h6"></path></svg>
+              </button>
+              <output class="image-viewer-zoom">{{ imageViewerZoomLabel }}</output>
+              <button type="button" title="放大" aria-label="放大" @click="zoomImageViewer(1.2)">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4-4M11 8v6M8 11h6"></path></svg>
+              </button>
+              <button type="button" title="适应窗口" aria-label="适应窗口" @click="fitImageViewer">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M21 16v5h-5M8 21H3v-5"></path></svg>
+              </button>
+              <button class="image-viewer-actual" type="button" title="原始大小" aria-label="原始大小" @click="showImageAtActualSize">1:1</button>
+              <a :href="imageViewer.downloadUrl" :download="imageViewer.name" title="下载" aria-label="下载">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"></path></svg>
+              </a>
+              <button type="button" title="关闭" aria-label="关闭" @click="closeImageViewer">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"></path></svg>
+              </button>
+            </div>
+          </header>
+          <div ref="imageViewerViewport" class="image-viewer-viewport" tabindex="0" @wheel.prevent="handleImageViewerWheel" @dblclick="fitImageViewer">
+            <div class="image-viewer-canvas">
+              <img
+                :key="imageViewer.src"
+                ref="imageViewerImage"
+                :src="imageViewer.src"
+                :alt="imageViewer.name"
+                :style="imageViewerStyle"
+                draggable="false"
+                @load="handleImageViewerLoad"
+              />
+            </div>
           </div>
         </div>
       </Teleport>
