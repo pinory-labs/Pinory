@@ -82,6 +82,8 @@ real userdata/
 
 Packaged plugins must not depend on excluded `app/` source files. `resources/extensions/**` may import the public host helper under `resources/plugin-runtime/`, but must not import `app/core`, `app/server`, or `app/plugin-api`. The packaging script rejects those imports before creating release archives.
 
+`resources/extensions/pi-browser-automation` is a built-in lazy system plugin and must be included with `resources/`. Do not bundle Chrome or fingerprint-chromium with PiAgentUI; the plugin detects an installed browser or downloads its pinned Windows backend only after an explicitly confirmed plugin action.
+
 Do not exclude `resources/extensions/mempalace/vendor` from the Windows package when it is present, but treat it as MemPalace's Python package dependency area, not as a language runtime. Python itself belongs in `runtime/python` for portable starts, or comes from the system `PATH` when no bundled runtime is used. The plugin can still be overridden with `plugins.entries.mempalace.config.command`.
 
 Do not exclude `resources/tools/` either. It carries the packaged `fd` and `rg` binaries used by the app runtime.

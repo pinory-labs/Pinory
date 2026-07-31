@@ -254,74 +254,15 @@
               </div>
             </div>
 
-            <div class="sidebar-explorer" :class="{ open: isExplorerOpen }">
-              <div class="explorer-head">
-                <button class="explorer-title-button" type="button" @click="isExplorerOpen = !isExplorerOpen">
-                  <span :class="{ open: isExplorerOpen }">▸</span>
-                  <strong>工作目录</strong>
-                </button>
-                <button class="explorer-refresh-button" :class="{ spinning: isRefreshingFiles, done: refreshFilesDone }" type="button" :title="refreshFilesDone ? '工作目录已刷新' : '刷新工作目录'" aria-label="刷新工作目录" :disabled="isRefreshingFiles" @click="refreshProjectFiles">
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <template v-if="refreshFilesDone">
-                      <path d="M20 6 9 17l-5-5"></path>
-                    </template>
-                    <template v-else>
-                      <path d="M21 12a9 9 0 0 1-15.4 6.4"></path>
-                      <path d="M3 12A9 9 0 0 1 18.4 5.6"></path>
-                      <path d="M18 2v4h-4"></path>
-                      <path d="M6 22v-4h4"></path>
-                    </template>
-                  </svg>
-                </button>
-              </div>
-              <div v-if="isExplorerOpen" class="explorer-tree">
-                <div
-                  v-for="file in activeProjectFiles"
-                  :key="file.path"
-                  class="explorer-row"
-                  :class="{ folder: file.type === 'folder' }"
-                  :style="{ paddingLeft: 8 + file.depth * 14 + 'px' }"
-                  @click="handleProjectFileClick(file)"
-                >
-                  <span class="explorer-disclosure" :class="{ open: file.type === 'folder' && isProjectFileExpanded(file), file: file.type === 'file' }">
-                    {{ file.type === 'folder' ? '▸' : '·' }}
-                  </span>
-                  <span class="explorer-file-icon" :class="file.type" aria-hidden="true">
-                    <svg v-if="file.type === 'folder'" viewBox="0 0 24 24">
-                      <path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h4l2 2h7A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5v-9Z"></path>
-                    </svg>
-                    <svg v-else viewBox="0 0 24 24">
-                      <path d="M6 3h8l4 4v14H6V3Z"></path>
-                      <path d="M14 3v5h5"></path>
-                    </svg>
-                  </span>
-                  <strong>{{ file.name }}</strong>
-                  <button
-                    v-if="file.canDelete"
-                    class="explorer-icon-button danger"
-                    type="button"
-                    title="删除"
-                    aria-label="删除"
-                    :disabled="deletingProjectFilePath === file.path"
-                    @click.stop="void deleteProjectFile(file)"
-                  >
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M3 6h18"></path>
-                      <path d="M8 6V4h8v2"></path>
-                      <path d="M19 6l-1 15H6L5 6"></path>
-                      <path d="M10 11v6"></path>
-                      <path d="M14 11v6"></path>
-                    </svg>
-                  </button>
-                  <button class="explorer-icon-button" type="button" title="引用" aria-label="引用" @click.stop="referenceProjectEntry(file)">
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M10 13a5 5 0 0 0 7.1 0l2.1-2.1a5 5 0 0 0-7.1-7.1L11 4.9"></path>
-                      <path d="M14 11a5 5 0 0 0-7.1 0l-2.1 2.1a5 5 0 0 0 7.1 7.1L13 19.1"></path>
-                    </svg>
-                  </button>
-                </div>
-              </div>
-            </div>
+            <ProjectExplorer
+              :project-id="activeProjectId"
+              :refresh-key="fileTreeRefreshKey"
+              :workspace-open="isFileWorkspaceOpen"
+              @preview="previewProjectFile"
+              @reference="referenceProjectEntry"
+              @open-workspace="openFileWorkspace"
+              @toggle-workspace="toggleFileWorkspace"
+            />
           </section>
 
           <div class="sidebar-footer">
@@ -343,6 +284,7 @@
         ></div>
 
         <section
+          v-show="!isFileWorkspaceOpen"
           class="chat-panel"
           :class="{ 'blank-session-start': isBlankSessionStart }"
           :style="{ '--composer-status-clearance': composerStatusClearance }"
@@ -854,7 +796,7 @@
                     <path d="M6 7v10M8 5h3a7 7 0 0 1 7 7"></path>
                   </svg>
                   <span>{{ gitReviewChangeCount }} 个改动</span>
-                  <em>+{{ gitReviewSummary?.additions || 0 }} -{{ gitReviewSummary?.deletions || 0 }}</em>
+                  <em>+{{ gitReviewAdditions }} -{{ gitReviewDeletions }}</em>
                 </button>
                 <div class="composer-popover-anchor">
                   <button class="composer-model-chip" type="button" title="切换模型" @click="toggleModelDropdown">
@@ -1051,6 +993,20 @@
           </div>
         </section>
 
+        <FileWorkspace
+          v-if="isFileWorkspaceOpen"
+          :project-id="activeProjectId"
+          :project-path="activeProject.path"
+          :refresh-key="fileTreeRefreshKey"
+          :initial-path="fileWorkspaceInitialPath"
+          :initial-type="fileWorkspaceInitialType"
+          :navigation-key="fileWorkspaceNavigationKey"
+          @close="closeFileWorkspace"
+          @preview="previewProjectFile"
+          @reference="referenceProjectEntry"
+          @changed="handleFileWorkspaceChanged"
+        />
+
         <div
           v-if="isRightPanelVisible && !isMobileLayout"
           class="column-resizer right-panel-resizer"
@@ -1083,7 +1039,7 @@
             <button
               type="button"
               :class="{ active: rightPanelTab === 'review' }"
-              title="审核 Git 工作区改动"
+              title="审核文件改动"
               @click="selectRightPanelTab('review')"
             >
               <svg viewBox="0 0 24 24" aria-hidden="true">

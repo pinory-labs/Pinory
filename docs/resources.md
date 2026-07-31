@@ -61,6 +61,8 @@ description: 说明这个 skill 解决什么问题，什么时候使用。
 ---
 ```
 
+系统插件自带 Skill 也遵循渐进加载：`SKILL.md` 只保留触发条件、最短可靠流程、关键边界和参考文档路由；详细 API、平台差异、操作手册和扩展案例放入同级 `references`，由 Agent 在具体任务需要时读取。PiAgentUI 的回归测试只检查 manifest 实际声明的系统 Skill，不扫描插件 vendor 里的依赖文档。
+
 ## Prompt Templates
 
 内置：
@@ -143,7 +145,15 @@ plugin.json
 openclaw.plugin.json
 ```
 
-当前内置 `harness-creator` 同时提供系统 Skill 和会话 Hook。项目 Harness 数据固定放在：
+当前内置且声明 Skill 的系统插件包括：
+
+```text
+pi-browser-automation  浏览器控制与 Workflow；MCP worker 首次调用时才启动
+harness-creator       Harness 创建与审计，并提供会话 Hook
+pi-plugin-manager     插件、普通 Skill 与 OpenClaw 商店资源管理
+```
+
+`harness-creator` 的项目 Harness 数据固定放在：
 
 ```text
 <cwd>\.pi\data\harness

@@ -118,7 +118,7 @@ async function refreshMcpToolCache(plan: McpServerPlan): Promise<McpToolCacheRef
   };
   let result: McpToolCacheRefreshResult;
   try {
-    transport = createTransport(plan.config);
+    transport = createTransport(plan);
     client = new Client(
       {
         name: "piagentui",
@@ -218,13 +218,14 @@ function writeMcpToolCache(plan: McpServerPlan, tools: UiMcpToolConfig[]): void 
   removeSupersededMcpToolCaches(plan, cacheFile);
 }
 
-function createTransport(config: UiMcpServerConfig): Transport {
+function createTransport(plan: McpServerPlan): Transport {
+  const config = plan.config;
   if (config.transport === "stdio") {
     if (!config.command) throw new Error("stdio MCP server is missing command");
     return new StdioClientTransport({
       command: config.command,
       args: config.args ?? [],
-      env: createMcpWorkerEnvironment(config.env),
+      env: createMcpWorkerEnvironment(config.env, { PIAGENTUI_PROJECT_DIR: plan.projectPath }),
       cwd: config.cwd,
       stderr: "pipe"
     });

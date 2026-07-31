@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, parse, relative, resolve } from "node:path";
 import { isAbortMessage } from "../shared/abort-message.ts";
+import { listProjectDirectory } from "./project-files.ts";
 import { appHomeDir, defaultProjectDir, projectRoot, projectsFile, sessionDir } from "./paths.ts";
 import { isPathInsideDirectory, isSameOrInsideDirectory, normalizePathInput, normalizeRelativePathForCompare, pathKey, pathsEqual } from "./path-utils.ts";
 import type { JsonValue, UiMessage, UiMessageBlock, UiMessageContent, UiMessageContentBlock, UiMessageImageContent, UiProject, UiProjectFile, UiSession } from "./types.ts";
@@ -54,7 +55,6 @@ export type SessionCompactionMarker = {
   message: UiMessage;
 };
 
-const ignoredNames = new Set([".git", "node_modules", "runtime", "piagent", "userdata", "dist", ".vite"]);
 const sessionInfoPrefixBytes = 256 * 1024;
 const sessionInfoTailBytes = 64 * 1024;
 const sessionInfoScanChunkBytes = 64 * 1024;
@@ -152,7 +152,7 @@ function normalizeAssistantName(name: string | undefined): string {
 export function listProjectFiles(projectId: string): UiProjectFile[] {
   const project = listProjects().find((item) => item.id === projectId) ?? listProjects()[0];
   if (!project || !existsSync(project.path)) return [];
-  return readDirectory(project.path, project.path, 0, 300, 4);
+  return listProjectDirectory(project.path, "", { limit: 300 }).entries;
 }
 
 export function listSessions(projectId: string): UiSession[] {
@@ -399,34 +399,6 @@ function createDefaultProject(): UiProject {
     path: defaultProjectDir,
     summary: "默认工作目录"
   };
-}
-
-function readDirectory(dir: string, rootDir: string, depth: number, limit: number, maxDepth: number): UiProjectFile[] {
-  if (limit <= 0 || depth > maxDepth) return [];
-  const rows: UiProjectFile[] = [];
-  const entries = readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => !ignoredNames.has(entry.name))
-    .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
-
-  for (const entry of entries) {
-    if (rows.length >= limit) break;
-    rows.push({
-      name: entry.name,
-      type: entry.isDirectory() ? "folder" : "file",
-      depth,
-      path: join(dir, entry.name).slice(rootDir.length).replace(/^[/\\]/, ""),
-      canDelete: isDeletableProjectFilePath(rootDir, join(dir, entry.name))
-    });
-    if (entry.isDirectory() && depth < maxDepth) {
-      rows.push(...readDirectory(join(dir, entry.name), rootDir, depth + 1, limit - rows.length, maxDepth));
-    }
-  }
-  return rows;
-}
-
-function isDeletableProjectFilePath(rootDir: string, filePath: string): boolean {
-  const relativePath = normalizeRelativePathForCompare(relative(rootDir, filePath));
-  return relativePath !== "" && relativePath !== ".pi" && !relativePath.startsWith(".pi/");
 }
 
 function sessionBelongsToProject(sessionInfo: SessionFileInfo, projectPath: string): boolean {

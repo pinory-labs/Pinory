@@ -1,0 +1,292 @@
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { isIP } from "node:net";
+import { basename, dirname, join, resolve } from "node:path";
+import { acquireDirectoryLock } from "./file-lock.mjs";
+import { paths } from "./paths.mjs";
+import { normalizeCredentialFreeProxy } from "./proxy-gateway.mjs";
+
+const accountIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const sessionNamePattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const spoofingSurfaces = new Set(["font", "audio", "canvas", "clientrects", "gpu"]);
+
+export function ensureDataDirs() {
+  for (const dir of [paths.dataRoot, paths.workflowsDir, paths.workflowRunsDir, paths.jobsDir, paths.locksDir, paths.profileLocksDir, paths.controlDir, paths.profilesDir, paths.artifactsDir, paths.downloadsDir, paths.vendorDir]) {
+    mkdirSync(dir, { recursive: true });
+  }
+}
+
+export function readJson(file, fallback) {
+  try {
+    if (!existsSync(file)) return structuredClone(fallback);
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return structuredClone(fallback);
+  }
+}
+
+export function writeJson(file, value) {
+  mkdirSync(dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+  let lastError;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    try {
+      renameSync(temp, file);
+      return;
+    } catch (error) {
+      lastError = error;
+      if (!(["EPERM", "EBUSY", "EACCES"].includes(error.code)) || attempt === 7) break;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 + attempt * 25);
+    }
+  }
+  rmSync(temp, { force: true });
+  throw lastError;
+}
+
+export function readAccounts() {
+  const value = readJson(paths.accountsFile, { version: 1, revision: 0, accounts: {} });
+  return value && typeof value === "object" && value.accounts && typeof value.accounts === "object"
+    ? { ...value, version: 1, revision: Number.isInteger(value.revision) ? value.revision : 0 }
+    : { version: 1, revision: 0, accounts: {} };
+}
+
+export function saveAccount(input) {
+  return withDataLock(paths.accountsLockDir, "account registry", () => {
+    const registry = readAccounts();
+    const accountId = String(input?.accountId ?? input?.id ?? "").trim();
+    const existing = registry.accounts[accountId] ?? {};
+    const account = normalizeAccount({ ...existing, ...input, accountId, createdAt: existing.createdAt ?? input?.createdAt });
+    registry.accounts[account.id] = account;
+    registry.revision += 1;
+    writeJson(paths.accountsFile, registry);
+    return account;
+  });
+}
+
+export function deleteAccount(accountId) {
+  assertAccountId(accountId);
+  return withDataLock(paths.accountsLockDir, "account registry", () => {
+    const registry = readAccounts();
+    const existing = registry.accounts[accountId];
+    if (!existing) return false;
+    delete registry.accounts[accountId];
+    registry.revision += 1;
+    writeJson(paths.accountsFile, registry);
+    return true;
+  });
+}
+
+export function getAccount(accountId) {
+  assertAccountId(accountId);
+  return readAccounts().accounts[accountId] ?? null;
+}
+
+export function normalizeAccount(input) {
+  if (!input || typeof input !== "object") throw new Error("account must be an object");
+  const id = String(input.accountId ?? input.id ?? "").trim();
+  assertAccountId(id);
+  const mode = input.mode === "chrome" ? "chrome" : "fingerprint";
+  const seed = mode === "fingerprint" ? normalizeSeed(input.fingerprintSeed) : undefined;
+  const proxyServerValue = optionalString(input.proxyServer);
+  const proxyServer = proxyServerValue ? normalizeCredentialFreeProxy(proxyServerValue) : undefined;
+  const proxyRef = optionalString(input.proxyRef);
+  if (proxyRef && !/^[A-Z][A-Z0-9_]{0,127}$/.test(proxyRef)) {
+    throw new Error("proxyRef must be an uppercase environment variable name");
+  }
+  const profileName = optionalString(input.profileName) ?? id;
+  assertSafeSegment(profileName, "profileName");
+  const gpuMode = input.gpuMode === "real" ? "real" : "seed";
+  const interactionMode = input.interactionMode === "direct" ? "direct" : "humanized";
+  return compactObject({
+    id,
+    mode,
+    profileName,
+    fingerprintSeed: seed,
+    browserPath: optionalString(input.browserPath),
+    proxyServer,
+    proxyRef,
+    timezone: optionalString(input.timezone),
+    locale: optionalString(input.locale) ?? "en-US",
+    gpuMode,
+    disableSpoofing: normalizeSpoofingSurfaces(input.disableSpoofing),
+    interactionMode,
+    allowedDomains: normalizeDomains(input.allowedDomains),
+    createdAt: typeof input.createdAt === "string" ? input.createdAt : new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  });
+}
+
+export function assertAccountId(value) {
+  if (!accountIdPattern.test(String(value ?? ""))) throw new Error("invalid accountId");
+}
+
+export function assertSessionName(value) {
+  if (!sessionNamePattern.test(String(value ?? ""))) throw new Error("invalid session name");
+}
+
+export function accountProfileDir(account) {
+  assertSafeSegment(account.profileName, "profileName");
+  return join(paths.profilesDir, account.profileName);
+}
+
+export function workflowPath(name) {
+  const slug = slugify(name);
+  return join(paths.workflowsDir, `${slug}.json`);
+}
+
+export function listWorkflows() {
+  ensureDataDirs();
+  return readdirSync(paths.workflowsDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+    .map((entry) => readJson(join(paths.workflowsDir, entry.name), null))
+    .filter(Boolean)
+    .map((item) => ({ name: item.name, slug: item.slug, actionCount: item.actions?.length ?? 0, updatedAt: item.updatedAt }));
+}
+
+export function saveWorkflow(workflow) {
+  const slug = slugify(workflow.name);
+  const normalized = { ...workflow, slug, updatedAt: new Date().toISOString() };
+  writeJson(join(paths.workflowsDir, `${slug}.json`), normalized);
+  return normalized;
+}
+
+export function getWorkflow(name) {
+  return readJson(workflowPath(name), null);
+}
+
+export function deleteWorkflow(name) {
+  const file = workflowPath(name);
+  if (!existsSync(file)) return false;
+  rmSync(file, { force: true });
+  return true;
+}
+
+export function listWorkflowRuns() {
+  ensureDataDirs();
+  return readdirSync(paths.workflowRunsDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+    .map((entry) => readJson(join(paths.workflowRunsDir, entry.name), null))
+    .filter(Boolean)
+    .sort((left, right) => String(right.startedAt).localeCompare(String(left.startedAt)))
+    .slice(0, 100)
+    .map((run) => ({ runId: run.runId, workflow: run.workflow, status: run.status, startedAt: run.startedAt, endedAt: run.endedAt, completedSteps: run.completedSteps ?? 0, totalSteps: run.totalSteps ?? 0 }));
+}
+
+export function getWorkflowRun(runId) {
+  assertRunId(runId);
+  return readJson(join(paths.workflowRunsDir, `${runId}.json`), null);
+}
+
+export function saveWorkflowRun(run) {
+  assertRunId(run?.runId);
+  writeJson(join(paths.workflowRunsDir, `${run.runId}.json`), run);
+  return run;
+}
+
+export function pruneWorkflowRuns({ maxAgeDays = 30, maxFiles = 200 } = {}) {
+  ensureDataDirs();
+  const cutoff = Date.now() - Math.max(1, Number(maxAgeDays) || 30) * 86400000;
+  const entries = readdirSync(paths.workflowRunsDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+    .map((entry) => ({ entry, run: readJson(join(paths.workflowRunsDir, entry.name), null) }))
+    .filter((item) => item.run)
+    .sort((left, right) => String(right.run.startedAt).localeCompare(String(left.run.startedAt)));
+  let removed = 0;
+  for (const [index, item] of entries.entries()) {
+    const endedAt = Date.parse(item.run.endedAt ?? item.run.startedAt ?? 0);
+    if (index < maxFiles && (!Number.isFinite(endedAt) || endedAt >= cutoff || item.run.status === "running" || item.run.status === "waiting_for_user")) continue;
+    rmSync(join(paths.workflowRunsDir, item.entry.name), { force: true });
+    removed += 1;
+  }
+  return { removed, retained: entries.length - removed };
+}
+
+export function removePath(path) {
+  rmSync(path, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 });
+}
+
+export function withDataLock(lockPath, label, action, options = {}) {
+  const lock = acquireDirectoryLock(lockPath, { label, ...options });
+  try {
+    return action();
+  } finally {
+    lock.release();
+  }
+}
+
+export function slugify(value) {
+  const slug = String(value ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  if (!slug) throw new Error("name must contain an ASCII letter or number");
+  return slug;
+}
+
+export function safeArtifactPath(fileName) {
+  ensureDataDirs();
+  const name = basename(String(fileName || `screenshot-${Date.now()}.png`));
+  return join(paths.artifactsDir, name.endsWith(".png") ? name : `${name}.png`);
+}
+
+export function isInside(root, target) {
+  const normalizedRoot = `${resolve(root)}\\`.toLowerCase();
+  const normalizedTarget = resolve(target).toLowerCase();
+  return normalizedTarget.startsWith(normalizedRoot) || normalizedTarget === resolve(root).toLowerCase();
+}
+
+function assertRunId(value) {
+  if (!/^[a-f0-9]{32}$/.test(String(value ?? ""))) throw new Error("invalid workflow runId");
+}
+
+function normalizeSeed(value) {
+  const number = Number(value);
+  if (!Number.isInteger(number) || number < 0 || number > 0xffffffff) {
+    throw new Error("fingerprintSeed must be a 32-bit unsigned integer");
+  }
+  return number;
+}
+
+function normalizeSpoofingSurfaces(value) {
+  if (!Array.isArray(value)) return [];
+  const result = [...new Set(value.map((item) => String(item).trim().toLowerCase()).filter(Boolean))];
+  for (const surface of result) {
+    if (!spoofingSurfaces.has(surface)) throw new Error(`unsupported disableSpoofing value: ${surface}`);
+  }
+  return result;
+}
+
+function normalizeDomains(value) {
+  if (!Array.isArray(value)) return [];
+  const domains = value.map((item) => normalizeDomain(item)).filter(Boolean);
+  return [...new Set(domains)].slice(0, 100);
+}
+
+function normalizeDomain(value) {
+  const domain = String(value ?? "").trim().toLowerCase();
+  if (!domain) return "";
+  if (domain === "localhost" || isIP(domain)) return domain;
+  if (domain.length > 253 || !domain.includes(".")) throw new Error(`invalid allowed domain: ${domain}`);
+  const labels = domain.split(".");
+  if (labels.some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
+    throw new Error(`invalid allowed domain: ${domain}`);
+  }
+  return domain;
+}
+
+function optionalString(value) {
+  if (value === undefined || value === null) return undefined;
+  const text = String(value).trim();
+  return text || undefined;
+}
+
+function assertSafeSegment(value, label) {
+  if (!accountIdPattern.test(String(value ?? ""))) throw new Error(`invalid ${label}`);
+}
+
+function compactObject(value) {
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined));
+}
+

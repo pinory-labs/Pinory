@@ -40,6 +40,14 @@ resources\extensions\pi-plugin-manager
 
 它是系统插件，只提供界面、商店和导入入口，不能另起一套插件加载、后台服务或安装规则。
 
+浏览器自动化位于：
+
+```text
+resources\extensions\pi-browser-automation
+```
+
+它是默认不启用的系统插件。启用只让 manifest、Skill、右侧 Browser Panel 和 MCP 声明进入项目运行范围；`lifecycle=lazy` 保证未打开面板、未调用工具时不启动 MCP worker 或浏览器。Windows x64 是当前正式支持平台，普通 Chrome 的 macOS/Linux 路径仍属于实验能力，浏览器二进制不随 PiAgentUI 打包。
+
 ## 启用和加载
 
 系统插件和全局插件可以有两个开关：
@@ -91,6 +99,8 @@ Secret Provider（仅受信任系统插件）：plugin.json secretProvider
 Server API：plugin.json serverApis
 命令和会话事件：插件入口代码注册
 ```
+
+插件自带 Skill 应采用渐进加载。入口 `SKILL.md` 只保留触发、最短流程和硬边界，详细平台说明、API 参数和长操作手册放到 `references/` 并从入口按任务链接。系统 Skill 的长度门禁只覆盖 manifest 声明的 Skill，不扫描依赖 vendor 目录。
 
 可安装插件的 `secrets.permissions` 应通过 `secretRefConfig` 声明保存 SecretRef 的配置路径和允许动作；固定部署才直接声明完整 `secretRef`。核心只把有效配置引用解析进 MCP runtime plan，缺失或无效引用不会获得 Broker 身份。Provider 管理界面必须使用认证的 Secret Provider 管理接口，不能把秘密值写入 `configSchema`、通用插件配置或 config panel RPC。
 
@@ -278,7 +288,7 @@ cleanup
 
 项目服务更新采用严格停止：仍在执行的 `start` 最多等待 3 秒，`stop` 最多等待 5 秒。启动尚未结束、缺少 stop 导出、stop 报错或 stop 超时时，本次覆盖、配置变更、停用或卸载直接失败，旧插件目录保持不动，服务仍保留在监督器注册表中，不能把“停止状态未知”当作已经释放文件句柄。
 
-非系统插件通过 `POST /api/resources/uninstall` 卸载。卸载同样先把目录 rename 为 backup，确认缓存、会话和服务刷新完成后才删除 backup；刷新失败则恢复原目录。系统插件不提供卸载入口。
+非系统插件和全局/项目 Skill 通过 `POST /api/resources/uninstall` 卸载。卸载同样先把目录 rename 为 backup，确认缓存、会话和服务刷新完成后才删除 backup；刷新失败则恢复原目录。系统插件和内置 Skill 不提供卸载入口。
 
 插件启用状态存放在 settings 中，不随目录替换而清空。覆盖成功后按原启用状态注册；停用后对应 MCP 缓存和会话工具立即失效。同一会话运行实例内，同一 plugin/server 只有一个启动 promise 和一个 active worker。
 

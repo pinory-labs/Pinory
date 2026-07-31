@@ -1,0 +1,82 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const root = mkdtempSync(join(tmpdir(), "pi-browser-storage-"));
+process.env.PI_BROWSER_AUTOMATION_PI_ROOT = root;
+const storage = await import(`../lib/storage.mjs?storage=${Date.now()}`);
+const workflow = await import(`../lib/workflow.mjs?workflow=${Date.now()}`);
+
+test.after(() => rmSync(root, { recursive: true, force: true }));
+
+test("account registry saves fixed fingerprint identity without credentials", () => {
+  const saved = storage.saveAccount({
+    accountId: "shop-a",
+    mode: "fingerprint",
+    fingerprintSeed: 184721,
+    proxyServer: "socks5://127.0.0.1:19001",
+    timezone: "America/Los_Angeles",
+    locale: "en-US",
+    gpuMode: "real",
+    disableSpoofing: ["font", "canvas"],
+    interactionMode: "humanized"
+  });
+  assert.equal(saved.id, "shop-a");
+  assert.equal(saved.fingerprintSeed, 184721);
+  assert.equal(storage.getAccount("shop-a").gpuMode, "real");
+  assert.deepEqual(storage.getAccount("shop-a").disableSpoofing, ["font", "canvas"]);
+  assert.equal(storage.getAccount("shop-a").interactionMode, "humanized");
+});
+
+test("account registry rejects unknown spoofing surfaces", () => {
+  assert.throws(() => storage.saveAccount({
+    accountId: "bad-spoofing",
+    mode: "fingerprint",
+    fingerprintSeed: 1,
+    disableSpoofing: ["unknown"]
+  }), /unsupported disableSpoofing value/);
+});
+
+test("account registry rejects authenticated proxy URLs", () => {
+  assert.throws(() => storage.saveAccount({
+    accountId: "bad-proxy",
+    mode: "fingerprint",
+    fingerprintSeed: 1,
+    proxyServer: "http://user:password@example.com:8080"
+  }), /must not contain credentials/);
+});
+
+test("account registry validates domain allowlists", () => {
+  const saved = storage.saveAccount({
+    accountId: "domain-list",
+    mode: "chrome",
+    allowedDomains: ["Example.COM", "example.com", "localhost", "127.0.0.1"]
+  });
+  assert.deepEqual(saved.allowedDomains, ["example.com", "localhost", "127.0.0.1"]);
+  for (const domain of ["*.example.com", ".example.com", "https://example.com", "example.com:443", "com"]) {
+    assert.throws(() => storage.saveAccount({
+      accountId: `bad-domain-${domain.length}`,
+      mode: "chrome",
+      allowedDomains: [domain]
+    }), /invalid allowed domain/);
+  }
+});
+
+test("workflow persists and exports a global skill", () => {
+  storage.saveWorkflow({
+    version: 1,
+    name: "Example Search",
+    description: "Run an example search.",
+    parameters: { query: { type: "string", required: true, sensitive: false } },
+    steps: [
+      { id: "open-example", type: "open", url: "https://example.com" },
+      { id: "fill-query", type: "type", locator: "input[name=q]", value: { $param: "query" }, sensitive: false }
+    ],
+    outputs: {}
+  });
+  const exported = workflow.exportWorkflowSkill({ name: "Example Search", overwrite: true });
+  assert.equal(exported.skill, "browser-workflow-example-search");
+  assert.deepEqual(exported.parameters, ["query"]);
+});

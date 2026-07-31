@@ -1,0 +1,142 @@
+import { randomBytes } from "node:crypto";
+
+const brokerEnvironmentNames = {
+  url: "PIAGENTUI_SECRET_BROKER_URL",
+  runtimeId: "PIAGENTUI_SECRET_BROKER_RUNTIME_ID",
+  token: "PIAGENTUI_SECRET_BROKER_TOKEN",
+  projectId: "PIAGENTUI_SECRET_BROKER_PROJECT_ID",
+  pluginId: "PIAGENTUI_SECRET_BROKER_PLUGIN_ID"
+};
+const providerPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const defaultApprovalTimeoutMs = 110_000;
+const consumePollMs = 400;
+
+export function normalizeSecretRef(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  if (value.source !== "provider") return null;
+  const provider = String(value.provider ?? "").trim().toLowerCase();
+  const id = String(value.id ?? "").trim();
+  if (!providerPattern.test(provider) || !id || id.length > 2048) return null;
+  return { source: "provider", provider, id };
+}
+
+export function isSecretBinding(value) {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value) && normalizeSecretRef(value.secretRef));
+}
+
+export async function acquireSecretLease(secretRefInput, action, options = {}) {
+  const secretRef = normalizeSecretRef(secretRefInput);
+  if (!secretRef) throw new Error("secretRef is invalid");
+  const broker = readBrokerEnvironment(options.env ?? process.env);
+  const nonce = randomBytes(24).toString("base64url");
+  const request = await brokerPost(broker, "/api/_secret-broker/request", {
+    projectId: broker.projectId,
+    pluginId: broker.pluginId,
+    runtimeId: broker.runtimeId,
+    secretRef,
+    action,
+    nonce
+  }, options.signal);
+  const requestId = String(request?.request?.id ?? "");
+  if (!requestId) throw new Error("Secret Broker did not create an approval request");
+  options.reportProgress?.({ progress: 0, total: 1, message: "Waiting for SecretRef approval in PiAgentUI" });
+  const deadline = Date.now() + Number(options.timeoutMs ?? defaultApprovalTimeoutMs);
+  while (Date.now() < deadline) {
+    assertNotAborted(options.signal);
+    const response = await brokerFetch(broker, "/api/_secret-broker/consume", {
+      runtimeId: broker.runtimeId,
+      requestId,
+      nonce
+    }, options.signal);
+    if (response.status === 200) {
+      const lease = await response.json();
+      const value = typeof lease?.value === "string" ? lease.value : "";
+      const leaseId = String(lease?.leaseId ?? "");
+      if (!value || !leaseId) throw new Error("Secret Broker returned an invalid lease");
+      options.reportProgress?.({ progress: 1, total: 1, message: "SecretRef approved" });
+      return createLeaseHandle(broker, leaseId, value);
+    }
+    if (response.status !== 409) throw await brokerError(response, "Secret Broker could not consume the approved reference");
+    await sleepWithSignal(consumePollMs, options.signal);
+  }
+  throw new Error("SecretRef approval timed out");
+}
+
+function createLeaseHandle(broker, leaseId, value) {
+  let released = false;
+  const handle = {
+    value,
+    async release() {
+      if (released) return;
+      released = true;
+      try {
+        await brokerPost(broker, "/api/_secret-broker/release", { runtimeId: broker.runtimeId, leaseId });
+      } catch {
+        // Broker leases expire and are redacted even when worker shutdown interrupts release.
+      }
+      handle.value = "";
+      value = "";
+    }
+  };
+  return handle;
+}
+
+function readBrokerEnvironment(env) {
+  const broker = Object.fromEntries(Object.entries(brokerEnvironmentNames).map(([key, name]) => [key, String(env[name] ?? "").trim()]));
+  if (!broker.url || !broker.runtimeId || !broker.token || !broker.projectId || !broker.pluginId) {
+    throw new Error("Secret Broker is unavailable for this browser runtime");
+  }
+  let url;
+  try { url = new URL(broker.url); } catch { throw new Error("Secret Broker URL is invalid"); }
+  if (url.protocol !== "http:" || !["127.0.0.1", "::1", "localhost"].includes(url.hostname)) {
+    throw new Error("Secret Broker URL must use loopback HTTP");
+  }
+  broker.url = url.origin;
+  return broker;
+}
+
+async function brokerPost(broker, path, body, signal) {
+  const response = await brokerFetch(broker, path, body, signal);
+  if (!response.ok) throw await brokerError(response, "Secret Broker request failed");
+  return await response.json();
+}
+
+async function brokerFetch(broker, path, body, signal) {
+  return await fetch(`${broker.url}${path}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${broker.token}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+    signal
+  });
+}
+
+async function brokerError(response, fallback) {
+  let message = "";
+  try { message = String((await response.json())?.error ?? ""); } catch { /* Ignore invalid error bodies. */ }
+  return new Error(message && message.length <= 300 ? message : `${fallback}: HTTP ${response.status}`);
+}
+
+async function sleepWithSignal(milliseconds, signal) {
+  assertNotAborted(signal);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(finish, milliseconds);
+    const onAbort = () => finish(abortError());
+    signal?.addEventListener("abort", onAbort, { once: true });
+    function finish(error) {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      if (error) reject(error);
+      else resolve();
+    }
+  });
+}
+
+function assertNotAborted(signal) {
+  if (signal?.aborted) throw abortError();
+}
+
+function abortError() {
+  const error = new Error("SecretRef request was cancelled");
+  error.name = "AbortError";
+  return error;
+}

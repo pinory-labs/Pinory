@@ -310,6 +310,7 @@
 
     document.getElementById("create-form").addEventListener("submit", async (event) => {
       event.preventDefault();
+      const form = event.currentTarget;
       clearError();
       const password = document.getElementById("create-password").value;
       const confirmation = document.getElementById("create-confirm").value;
@@ -319,7 +320,7 @@
       }
       try {
         await call("create", { password });
-        event.currentTarget.reset();
+        form.reset();
         await refresh();
       } catch (error) {
         showError(error);
@@ -342,6 +343,7 @@
 
     document.getElementById("add-form").addEventListener("submit", async (event) => {
       event.preventDefault();
+      const form = event.currentTarget;
       clearError();
       const secretInput = document.getElementById("entry-secret");
       try {
@@ -350,7 +352,7 @@
           username: document.getElementById("entry-username").value,
           secret: secretInput.value
         });
-        event.currentTarget.reset();
+        form.reset();
         secretInput.value = "";
         await refresh();
       } catch (error) {
@@ -384,12 +386,13 @@
     document.getElementById("replace-form").addEventListener("submit", async (event) => {
       event.preventDefault();
       if (!replacingEntry) return;
+      const form = event.currentTarget;
       clearError();
       const input = document.getElementById("replace-secret");
       try {
         await call("replace", { id: replacingEntry.id, secret: input.value });
         replacingEntry = null;
-        event.currentTarget.reset();
+        form.reset();
         document.getElementById("replace-dialog").close();
         await refresh();
       } catch (error) {
@@ -405,6 +408,7 @@
 
     document.getElementById("password-form").addEventListener("submit", async (event) => {
       event.preventDefault();
+      const form = event.currentTarget;
       clearError();
       const currentPassword = document.getElementById("current-password").value;
       const newPassword = document.getElementById("new-password").value;
@@ -415,11 +419,11 @@
       }
       try {
         await call("change-password", { currentPassword, newPassword });
-        event.currentTarget.reset();
+        form.reset();
         document.getElementById("password-dialog").close();
         await refresh();
       } catch (error) {
-        event.currentTarget.reset();
+        form.reset();
         showError(error);
       }
     });

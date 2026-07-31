@@ -11,6 +11,7 @@ test("all plugin panel and binary media routes remain behind API authentication"
     "/api/extensions/ui-panel/action",
     "/api/review",
     "/api/review/diff",
+    "/api/review/turn-diff",
     "/api/review/action",
     "/api/secrets/provider/manage",
     "/api/extensions/ui-runtime/project/session/plugin/panel/route"

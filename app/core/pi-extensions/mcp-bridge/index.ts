@@ -238,12 +238,13 @@ async function startMcpServer(
     }
   });
   const brokerEnv = createSecretBrokerEnvironment(plan, runtimeId, cwd);
+  const workerEnv = { ...brokerEnv, PIAGENTUI_PROJECT_DIR: cwd };
   const brokerToken = brokerEnv?.PIAGENTUI_SECRET_BROKER_TOKEN;
   if (brokerToken) {
     configSensitiveValues.push(brokerToken);
     runtime.addSensitiveValues([brokerToken]);
   }
-  const transport = createTransport(plan.config, brokerEnv);
+  const transport = createTransport(plan.config, workerEnv);
   server = {
     runtimeId,
     plan,

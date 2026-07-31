@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -57,6 +57,26 @@ test("summarizes, previews, stages, unstages, and reverts a repository", async (
     await applyGitReviewAction(root, "revert", "new.txt");
     assert.equal(existsSync(join(root, "new.txt")), false);
     await assert.rejects(() => readGitReviewDiff(root, "../outside.txt"), /边界|改动列表/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("does not treat a project ignored by a parent repository as a review workspace", async (context) => {
+  if (spawnSync("git", ["--version"], { windowsHide: true }).status !== 0) {
+    context.skip("Git is unavailable");
+    return;
+  }
+  const root = mkdtempSync(join(tmpdir(), "piagentui-ignored-review-"));
+  const project = join(root, "userdata", "project");
+  try {
+    git(root, "init");
+    writeFileSync(join(root, ".gitignore"), "userdata/\n", "utf8");
+    mkdirSync(project, { recursive: true });
+    writeFileSync(join(project, "generated.txt"), "content\n", "utf8");
+    const summary = await readGitReviewSummary(project);
+    assert.equal(summary.repository, false);
+    assert.match(summary.error ?? "", /忽略/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -1,0 +1,455 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const root = mkdtempSync(join(tmpdir(), "pi-browser-workflow-"));
+process.env.PI_BROWSER_AUTOMATION_PI_ROOT = root;
+process.env.PIAGENTUI_PROJECT_DIR = join(root, "project");
+const schema = await import(`../lib/workflow-schema.mjs?workflow=${Date.now()}`);
+const storage = await import(`../lib/storage.mjs?workflow=${Date.now()}`);
+const workflowApi = await import(`../lib/workflow.mjs?workflow=${Date.now()}`);
+const anchorFormula = await import(`../lib/anchor-formula.mjs?workflow=${Date.now()}`);
+
+test.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+
+test("Unified Workflow schema accepts one format and rejects sensitive defaults", () => {
+  const valid = schema.validateWorkflow({ version: 1, name: "Current", parameters: {}, steps: [], outputs: {} });
+  assert.equal(valid.valid, true);
+  const obsolete = schema.validateWorkflow({ version: 2, name: "Obsolete", parameters: {}, steps: [], outputs: {} });
+  assert.equal(obsolete.valid, false);
+  assert.match(obsolete.errors.join(" "), /Unified Workflow format/);
+  const unsafe = schema.validateWorkflow({
+    version: 1,
+    name: "Unsafe",
+    parameters: { password: { type: "string", required: true, sensitive: true, default: "secret" } },
+    steps: [],
+    outputs: {}
+  });
+  assert.equal(unsafe.valid, false);
+  assert.match(unsafe.errors.join(" "), /must not store a default/);
+});
+
+test("Unified Workflow target plans validate bounded anchor formulas and references", () => {
+  const target = {
+    version: 1,
+    candidates: [{
+      strategy: "anchor",
+      main: { selector: { strategy: "selector", value: "input.amount" }, kind: "input", filters: { visible: true } },
+      anchors: [
+        { name: "item", formula: "$(this).closest('.item').find(\"*:contains('{skuName}')\")", params: { skuName: { $item: "product.skuName" } } },
+        { name: "field", formula: "$(this).closest('.field').find(\"label:contains('Amount')\")" }
+      ]
+    }]
+  };
+  const valid = schema.validateWorkflow({
+    version: 1,
+    name: "Target Plan",
+    parameters: { items: { type: "json", required: true } },
+    targets: { amount: target },
+    steps: [{
+      id: "items",
+      type: "foreach",
+      items: { $param: "items" },
+      as: "product",
+      steps: [{ id: "amount", type: "type", targetRef: "amount", value: { $item: "product.profit" } }]
+    }],
+    outputs: {}
+  });
+  assert.equal(valid.valid, true, valid.errors.join("; "));
+  const prepared = anchorFormula.prepareLocator({
+    ...target,
+    candidates: [{ ...target.candidates[0], anchors: [
+      { ...target.candidates[0].anchors[0], params: { skuName: "SKU 'A'" } },
+      target.candidates[0].anchors[1]
+    ] }]
+  });
+  assert.equal(prepared.candidates[0].anchors[0].operations[0].name, "closest");
+  assert.equal(prepared.candidates[0].anchors[0].operations[1].name, "find");
+  const unknown = schema.validateWorkflow({ version: 1, name: "Unknown Target", targets: {}, parameters: {}, steps: [{ id: "bad", type: "click", targetRef: "missing" }], outputs: {} });
+  assert.equal(unknown.valid, false);
+  assert.match(unknown.errors.join(" "), /unknown target/);
+  const arbitrary = schema.validateWorkflow({
+    version: 1,
+    name: "Arbitrary Formula",
+    parameters: {},
+    targets: { bad: { version: 1, candidates: [{ strategy: "anchor", main: { kind: "input" }, anchors: [{ formula: "$(this).evaluate('alert(1)')" }] }] } },
+    steps: [{ id: "bad", type: "click", targetRef: "bad" }],
+    outputs: {}
+  });
+  assert.equal(arbitrary.valid, false);
+  assert.match(arbitrary.errors.join(" "), /unsupported anchor formula method/);
+});
+
+test("Unified Workflow executor persists bounded control flow, extraction, and outputs", async () => {
+  const runtime = { recording: null, trace: [] };
+  const connection = {
+    async send(method, params) {
+      assert.equal(method, "Runtime.evaluate");
+      const value = params.expression === "location.href" ? "https://example.test/ok" : null;
+      return { result: { value } };
+    }
+  };
+  const manager = {
+    get() { return runtime; },
+    async ensurePage() { return { ...runtime, connection }; },
+    async ensureInteraction() { return { ...runtime, connection }; },
+    record(_session, action) { runtime.trace.push(action); }
+  };
+  const saved = workflowApi.workflowSave({
+    overwrite: false,
+    workflow: {
+      version: 1,
+      name: "Control Flow",
+      parameters: { items: { type: "json", required: true, sensitive: false } },
+      steps: [
+        { id: "extract-url", type: "extractUrl", saveAs: "current_url" },
+        {
+          id: "url-branch",
+          type: "if",
+          condition: { op: "contains", left: { $var: "current_url" }, right: "/ok" },
+          then: [{
+            id: "items-loop",
+            type: "foreach",
+            items: { $param: "items" },
+            as: "item",
+            maxIterations: 3,
+            steps: [{ id: "bounded-wait", type: "wait", milliseconds: 0 }]
+          }],
+          else: []
+        }
+      ],
+      outputs: { currentUrl: { $var: "current_url" } }
+    }
+  });
+  const run = await workflowApi.replayWorkflow(manager, { session: "test", name: saved.name, parameters: { items: [1, 2] } });
+  assert.equal(run.status, "completed");
+  assert.equal(run.completedSteps, 3);
+  assert.equal(run.outputs.currentUrl, "https://example.test/ok");
+  const persisted = workflowApi.workflowRun(run.runId);
+  assert.equal(persisted.steps.length, 3);
+  assert.equal(persisted.parameterKeys[0], "items");
+  assert.equal(JSON.stringify(persisted).includes("[1,2]"), false);
+});
+
+test("workflow popup lifecycle returns to the originating page and can close the session", async () => {
+  const runtime = { recording: null, trace: [], target: { id: "main" } };
+  let stopped = false;
+  let active = true;
+  const manager = {
+    get() {
+      if (!active) throw new Error("unknown session: popup");
+      return runtime;
+    },
+    async waitForPopup() { runtime.target = { id: "popup" }; return { found: true, switched: true, id: "popup" }; },
+    async closePage(_session, options) {
+      assert.equal(options.returnTargetId, "main");
+      assert.equal(options.returnUrlContains, "/item/list");
+      runtime.target = { id: "main" };
+      return { closed: true, returnTargetId: "main" };
+    },
+    async stop(session) {
+      assert.equal(session, "popup");
+      stopped = true;
+      active = false;
+      return { stopped: true, session };
+    }
+  };
+  const saved = workflowApi.workflowSave({
+    overwrite: false,
+    workflow: {
+      version: 1,
+      name: "Popup Lifecycle",
+      parameters: {},
+      steps: [
+        { id: "popup", type: "popupWait", urlContains: "/edit", switchTo: true },
+        { id: "close", type: "closePage", returnUrlContains: "/item/list" },
+        { id: "close-session", type: "closeSession", sensitive: true }
+      ],
+      outputs: {}
+    }
+  });
+  const run = await workflowApi.replayWorkflow(manager, { session: "popup", name: saved.name, confirmSensitive: true });
+  assert.equal(run.status, "completed");
+  assert.equal(runtime.target.id, "main");
+  assert.equal(stopped, true);
+});
+
+test("workflow references resolve nested item and variable paths", async () => {
+  const runtime = { recording: null, trace: [] };
+  const connection = { async send() { return { result: { value: null } }; } };
+  const manager = {
+    get() { return runtime; },
+    async ensurePage() { return { ...runtime, connection }; },
+    async ensureInteraction() { return { ...runtime, connection }; },
+    async open() { return null; },
+    async waitFor() { return null; },
+    record() {}
+  };
+  const saved = workflowApi.workflowSave({
+    overwrite: false,
+    workflow: {
+      version: 1,
+      name: "Nested References",
+      parameters: { items: { type: "json", required: true } },
+      steps: [{
+        id: "nested-loop",
+        type: "foreach",
+        items: { $param: "items" },
+        as: "item",
+        maxIterations: 2,
+        collectAs: "results",
+        result: { skuName: { $item: "item.skuName" }, profit: { $item: "item.profit" } },
+        steps: [{ id: "nested-wait", type: "wait", milliseconds: 0 }]
+      }],
+      outputs: { items: { $param: "items" }, results: { $var: "results" } }
+    }
+  });
+  const run = await workflowApi.replayWorkflow(manager, {
+    session: "nested",
+    name: saved.name,
+    parameters: { items: [{ profit: 12.34, skuName: "SKU-A" }] }
+  });
+  assert.equal(run.status, "completed");
+  assert.deepEqual(run.outputs.items, [{ profit: 12.34, skuName: "SKU-A" }]);
+  assert.deepEqual(run.outputs.results, [{ profit: 12.34, skuName: "SKU-A" }]);
+});
+
+
+test("workflow consumes one bounded parameter set without returning parameter values", async () => {
+  const runtime = { recording: null, trace: [] };
+  const manager = { get() { return runtime; }, async waitFor() { return null; } };
+  const saved = workflowApi.workflowSave({
+    overwrite: false,
+    workflow: {
+      version: 1,
+      name: "Spool Parameters",
+      parameters: { items: { type: "json", required: true } },
+      steps: [],
+      outputs: { items: { $param: "items" } }
+    }
+  });
+  const id = "0123456789abcdef0123456789abcdef";
+  const directory = join(root, "data", "workflow-inputs");
+  const file = join(directory, `${id}.json`);
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(file, JSON.stringify({ version: 1, workflow: saved.name, expiresAt: new Date(Date.now() + 60000).toISOString(), parameters: { items: [{ sku: "A" }] } }));
+  const run = await workflowApi.replayWorkflow(manager, { session: "spool", name: saved.name, parameterSetId: id });
+  assert.deepEqual(run.outputs.items, [{ sku: "A" }]);
+  assert.equal(existsSync(file), false);
+  assert.equal(JSON.stringify(workflowApi.workflowRun(run.runId)).includes('"sku":"A"'), true);
+  assert.equal(JSON.stringify(workflowApi.workflowRun(run.runId)).includes(id), true);
+});
+
+test("workflow retains a parameter set when execution fails before a run starts", async () => {
+  const saved = workflowApi.workflowSave({
+    overwrite: false,
+    workflow: { version: 1, name: "Preflight Retention", parameters: { items: { type: "json", required: true } }, steps: [], outputs: {} }
+  });
+  const id = "fedcba9876543210fedcba9876543210";
+  const directory = join(root, "data", "workflow-inputs");
+  const file = join(directory, `${id}.json`);
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(file, JSON.stringify({ version: 1, workflow: saved.name, expiresAt: new Date(Date.now() + 60000).toISOString(), parameters: { items: [] } }));
+  const manager = { get() { throw new Error("unknown session: missing"); } };
+  await assert.rejects(() => workflowApi.replayWorkflow(manager, { session: "missing", name: saved.name, parameterSetId: id }), /unknown session/);
+  assert.equal(existsSync(file), true);
+});
+
+test("workflow SecretRef parameters remain unresolved and redacted outside the input action", async () => {
+  const runtime = { recording: null, trace: [] };
+  const connection = { async send() { return { result: { value: null } }; } };
+  const manager = {
+    get() { return runtime; },
+    async ensurePage() { return { ...runtime, connection }; },
+    async ensureInteraction() { return { ...runtime, connection }; },
+    async waitFor() { return null; },
+    record() {}
+  };
+  const saved = workflowApi.workflowSave({
+    overwrite: false,
+    workflow: {
+      version: 1,
+      name: "SecretRef Redaction",
+      parameters: { password: { type: "string", required: true, sensitive: true } },
+      steps: [{ id: "no-secret-consumption", type: "wait", milliseconds: 0 }],
+      outputs: { password: { $param: "password" } }
+    }
+  });
+  const reference = { source: "provider", provider: "1password", id: "op://PiAgentUI/test/password" };
+  const run = await workflowApi.replayWorkflow(manager, {
+    session: "secret-ref",
+    name: saved.name,
+    parameters: { password: { secretRef: reference } }
+  });
+  assert.equal(run.status, "completed");
+  assert.equal(run.outputs.password, "[REDACTED]");
+  const persisted = workflowApi.workflowRun(run.runId);
+  assert.equal(JSON.stringify(persisted).includes(reference.id), false);
+
+  await assert.rejects(() => workflowApi.replayWorkflow(manager, {
+    session: "secret-ref",
+    name: saved.name,
+    parameters: { password: "literal-runtime-secret" },
+    confirmSensitive: true
+  }), /requires allowPlaintextSensitive=true/);
+  const plaintextRun = await workflowApi.replayWorkflow(manager, {
+    session: "secret-ref",
+    name: saved.name,
+    parameters: { password: "literal-runtime-secret" },
+    allowPlaintextSensitive: true,
+    confirmSensitive: true
+  });
+  assert.equal(plaintextRun.outputs.password, "[REDACTED]");
+  assert.equal(JSON.stringify(workflowApi.workflowRun(plaintextRun.runId)).includes("literal-runtime-secret"), false);
+});
+
+test("successful natural-language trace promotes to typed parameters", () => {
+  const actions = [
+    { type: "open", url: "https://example.test", newTab: false },
+    { type: "type", selector: "input[name=search]", locator: { version: 1, candidates: [{ strategy: "selector", value: "input[name=search]" }] }, value: { literal: "shoes" }, sensitive: false, clear: true },
+    { type: "click", selector: "#submit", locator: { version: 1, candidates: [{ strategy: "selector", value: "#submit" }] }, sensitive: false }
+  ];
+  const manager = { trace() { return { session: "test", actions: structuredClone(actions), cleared: false }; } };
+  const promoted = workflowApi.promoteTrace(manager, { session: "test", name: "Promoted Search" });
+  assert.equal(promoted.version, 1);
+  assert.equal(promoted.parameters.search.default, "shoes");
+  assert.deepEqual(promoted.steps[1].value, { $param: "search" });
+  assert.equal(promoted.validation.valid, true);
+});
+
+test("interaction-rich traces promote every common action to the Unified Workflow", () => {
+  const locator = { version: 1, candidates: [{ strategy: "selector", value: "#control" }], expected: { tag: "button" } };
+  const actions = [
+    { type: "hover", selector: "#control", locator },
+    { type: "pressKey", key: "Control+A", selector: "#control", locator },
+    { type: "selectOption", selector: "#select", locator, option: { parameter: "status" } },
+    { type: "check", selector: "#check", locator },
+    { type: "uncheck", selector: "#check", locator },
+    { type: "doubleClick", selector: "#control", locator },
+    { type: "rightClick", selector: "#control", locator },
+    { type: "dragDrop", sourceSelector: "#source", sourceLocator: locator, targetSelector: "#target", targetLocator: locator },
+    { type: "scrollIntoView", selector: "#control", locator },
+    { type: "upload", selector: "#upload", locator, path: { parameter: "upload_path" }, sensitive: true },
+    { type: "downloadWait", fileName: "report.csv", timeoutMs: 30000 },
+    { type: "dialog", action: "accept", prompt: { parameter: "dialog_prompt" }, sensitive: true },
+    { type: "popupWait", urlContains: "/result", titleContains: "Result", timeoutMs: 10000, switchTo: true }
+  ];
+  const manager = { trace() { return { session: "test", actions: structuredClone(actions), cleared: false }; } };
+  const promoted = workflowApi.promoteTrace(manager, { session: "test", name: "Common Interactions" });
+  assert.equal(promoted.validation.valid, true);
+  assert.deepEqual(promoted.steps.map((step) => step.type), actions.map((action) => action.type));
+  assert.equal(promoted.parameters.status.type, "string");
+  assert.equal(promoted.parameters.upload_path.sensitive, true);
+  assert.equal(promoted.parameters.dialog_prompt.sensitive, true);
+});
+
+test("waiting workflows resume with explicit retry or continue on the same runId", async () => {
+  for (const action of ["retry", "continue"]) {
+    let opens = 0;
+    const runtime = { recording: null, trace: [] };
+    const connection = { async send() { return { result: { value: null } }; } };
+    const manager = {
+      get() { return runtime; },
+      async open() {
+        opens += 1;
+        if (opens === 1) {
+          const error = new Error("manual verification required");
+          error.code = "BROWSER_CHALLENGE";
+          error.challenge = { detected: true, strength: "strong", url: "https://example.test/challenge", title: "Verify", selectors: ["#captcha"], phrases: ["verify you are human"] };
+          throw error;
+        }
+        return { opened: true };
+      },
+      async ensureInteraction() { return { ...runtime, connection }; },
+      record(_session, step) { runtime.trace.push(step); }
+    };
+    const name = `Resume ${action}`;
+    workflowApi.workflowSave({ workflow: {
+      version: 1,
+      name,
+      parameters: {},
+      steps: [
+        { id: "challenge-open", type: "open", url: "https://example.test/challenge" },
+        { id: "after-manual", type: "wait", milliseconds: 0 }
+      ],
+      outputs: {}
+    } });
+    const paused = await workflowApi.replayWorkflow(manager, { session: "resume", name });
+    assert.equal(paused.status, "waiting_for_user");
+    assert.equal(paused.steps.at(-1).status, "waiting_for_user");
+    const resumed = await workflowApi.resumeWorkflow(manager, { runId: paused.runId, session: "resume", action });
+    assert.equal(resumed.runId, paused.runId);
+    assert.equal(resumed.status, "completed");
+    assert.equal(resumed.completedSteps, 2);
+    assert.equal(resumed.resumeCount, 1);
+    assert.equal(opens, action === "retry" ? 2 : 1);
+  }
+});
+
+test("dry-run reports side effects and delete removes only the local workflow", () => {
+  const name = "Managed Workflow";
+  workflowApi.workflowSave({ workflow: {
+    version: 1,
+    name,
+    parameters: { secret: { type: "string", required: true, sensitive: true } },
+    steps: [
+      { id: "sensitive-click", type: "click", locator: "#submit", sensitive: true },
+      { id: "branch", type: "if", condition: { op: "truthy", value: true }, then: [{ id: "wait", type: "wait", milliseconds: 10 }], else: [] }
+    ],
+    outputs: {}
+  } });
+  const report = workflowApi.workflowDryRun({ name });
+  assert.equal(report.executable, true);
+  assert.equal(report.totalSteps, 3);
+  assert.deepEqual(report.requiredParameters, ["secret"]);
+  assert.deepEqual(report.sensitiveSteps, ["sensitive-click"]);
+  assert.deepEqual(workflowApi.workflowDelete({ name }), { name, deleted: true });
+  assert.throws(() => workflowApi.workflowGet({ name }), /unknown workflow/);
+});
+
+test("workflow replays a hash-pinned file bundled in a project domain Skill", async () => {
+  const workflow = { version: 1, name: "Bundled Domain Workflow", parameters: {}, steps: [], outputs: {} };
+  const validated = schema.validateWorkflow(workflow);
+  assert.equal(validated.valid, true);
+  const directory = join(root, "project", ".pi", "skills", "domain-skill", "references");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, "browser-flow.json"), JSON.stringify(workflow));
+  const runtime = { recording: null, trace: [] };
+  const manager = { get() { return runtime; } };
+  const run = await workflowApi.replayWorkflow(manager, {
+    session: "domain",
+    skill: "domain-skill",
+    skillScope: "project",
+    workflowFile: "references/browser-flow.json",
+    workflowHash: validated.hash
+  });
+  assert.equal(run.status, "completed");
+  assert.equal(run.source.skillScope, "project");
+  await assert.rejects(() => workflowApi.replayWorkflow(manager, {
+    session: "domain",
+    skill: "domain-skill",
+    skillScope: "project",
+    workflowFile: "../browser-flow.json",
+    workflowHash: validated.hash
+  }), /workflowFile/);
+});
+
+test("exported Skill replays with an empty local workflows directory", async () => {
+  workflowApi.workflowSave({
+    workflow: { version: 1, name: "Portable Empty", parameters: {}, steps: [], outputs: {} }
+  });
+  const exported = workflowApi.exportWorkflowSkill({ name: "Portable Empty", overwrite: true });
+  rmSync(storage.workflowPath("Portable Empty"), { force: true });
+  const runtime = { recording: null, trace: [] };
+  const manager = { get() { return runtime; } };
+  const run = await workflowApi.replayWorkflow(manager, {
+    session: "portable",
+    skill: exported.skill,
+    workflowHash: exported.workflowHash
+  });
+  assert.equal(run.status, "completed");
+  assert.equal(run.totalSteps, 0);
+  assert.equal(exported.selfContained, true);
+});

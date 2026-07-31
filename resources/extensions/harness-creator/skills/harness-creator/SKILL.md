@@ -1,122 +1,53 @@
 ---
 name: harness-creator
 description: >-
-  为 AI 编码代理创建、审计和改进可靠性 Harness，涵盖 AGENTS.md/CLAUDE.md 指令文件、功能与状态跟踪、
-  验证门禁、范围边界、会话交接、记忆持久化、上下文预算、工具权限安全和多代理协作。编码代理跨会话忘记上下文、
-  偏离范围、测试通过前声称完成、每次会话启动不一致，或者需要创建或评估 AGENTS.md、CLAUDE.md、
-  feature_list.json、init.sh、progress.md、session-handoff 文件时使用；即使用户没有明确提到 Harness 也应使用。
+  为 AI 编码代理创建、审计和改进可靠性 Harness，涵盖指令、状态、验证、范围和会话交接。
+  编码代理跨会话忘记上下文、偏离范围、测试前声称完成，或用户需要 AGENTS.md、CLAUDE.md、
+  feature_list.json、progress.md、session-handoff、上下文预算、工具安全或多代理协作时使用。
 license: MIT
 ---
 
 # Harness Creator
 
-Use this skill to make a repository easier for coding agents to start, stay in scope, verify work, and resume across sessions. Keep the harness small enough that agents actually follow it.
+让编码代理能够稳定启动、保持范围、验证结果并跨会话恢复。保持 Harness 足够短，避免代理忽略关键规则。
 
-Not for model selection, prompt tuning in isolation, chat UI design, or general app architecture.
+不用于模型选择、孤立的提示词调优、聊天界面设计或一般应用架构。
 
-## Core Model
+## 核心结构
 
-Every useful coding-agent harness has five subsystems:
-
-| Subsystem | Minimal artifact | Purpose |
+| 子系统 | 最小产物 | 目的 |
 |---|---|---|
-| Instructions | `AGENTS.md` or `CLAUDE.md` | Startup path, working rules, definition of done |
-| State | `feature_list.json`, `progress.md` | Current feature, status, evidence, next step |
-| Verification | `init.sh` or documented commands | Tests/checks the agent must run before claiming done |
-| Scope | Feature dependencies and done criteria | Prevents overreach and half-finished work |
-| Lifecycle | `session-handoff.md`, end-of-session routine | Makes the next session restartable |
+| 指令 | `AGENTS.md` 或 `CLAUDE.md` | 启动路径、工作规则、完成定义 |
+| 状态 | `feature_list.json`、`progress.md` | 当前功能、证据和下一步 |
+| 验证 | `init.sh` 或明确命令 | 完成前必须运行的检查 |
+| 范围 | 依赖和完成条件 | 防止越界与半成品 |
+| 生命周期 | `session-handoff.md` | 让下一会话可恢复 |
 
-## First Move
+## 工作流
 
-1. Inspect what already exists: instruction files, feature/state files, verification commands, docs, package manifests.
-2. Ask only for missing context that cannot be inferred safely: target agent, desired file name, tolerance for structure, and whether overwriting is allowed.
-3. Prefer a minimal harness first. Add memory, tool safety, multi-agent, or benchmark details only when the user's problem calls for them.
+1. 检查现有指令、状态、验证命令、文档和包清单。
+2. 只询问无法安全推断的信息，例如目标 Agent、覆盖许可和结构约束。
+3. 先实现最小 Harness；只有实际问题需要时才增加记忆、权限、多代理或基准内容。
+4. 执行验证并记录证据，不能仅凭文件存在就声称完成。
 
-## PiAgentUI Runtime Rules
+PiAgentUI 项目由 `.pi/settings.json` 或现有 `.pi/AGENTS.md` 识别。此时 Harness 数据只写入 `.pi/data/harness/`，不得创建或修改 `.pi/AGENTS.md`，也不得用仓库根 `AGENTS.md` 替代它。详细命令、落盘规则和交付清单见 [operations.md](references/operations.md)。
 
-When the target project is running under PiAgentUI, detect it from `.pi/settings.json` or an existing `.pi/AGENTS.md` and use `.pi/data/harness/` automatically:
+## 按需读取
 
-- Store Harness-owned files only in `.pi/data/harness/`: `agents.md`, `feature_list.json`, `progress.md`, `session-handoff.md`, and `verify.mjs`.
-- Never create, edit, append to, or delete `.pi/AGENTS.md`; it remains the user's project-assistant configuration.
-- Never create a repository-root `AGENTS.md` as a PiAgentUI substitute.
-- The `harness-creator` plugin loads `.pi/data/harness/agents.md` through `before_agent_start` only while that plugin is enabled. This file is Harness data and is distinct from PiAgentUI's `.pi/AGENTS.md`. Do not add routing text to AGENTS files.
-- Inspect existing Harness files before writing and never use `--force` unless the user explicitly approves overwrites.
-- Do not modify global settings, plugin manifests, or PiAgentUI installation files while scaffolding a target project.
-- Report planned changes first when the project already has partial Harness data.
+- 创建、审计、生成报告或操作 PiAgentUI Harness：[Operations](references/operations.md)
+- 跨会话记忆：[Memory Persistence](references/memory-persistence-pattern.md)
+- 可复用工作流与 Skill：[Skill Runtime](references/skill-runtime-pattern.md)
+- 权限、工具与并发：[Tool Registry & Safety](references/tool-registry-pattern.md)
+- 上下文预算与渐进披露：[Context Engineering](references/context-engineering-pattern.md)
+- 委派与多代理：[Multi-Agent Coordination](references/multi-agent-pattern.md)
+- Hook、启动和长任务：[Lifecycle & Bootstrap](references/lifecycle-bootstrap-pattern.md)
+- 隐蔽故障模式：[Gotchas](references/gotchas.md)
 
-When the target is not a PiAgentUI project, retain the standard `AGENTS.md` and root-level artifact layout.
+## 设计边界
 
-## Common Tasks
-
-### Create a harness
-
-Use the bundled script when working on a local repository:
-
-```bash
-node skills/harness-creator/scripts/create-harness.mjs --target /path/to/project
-```
-
-Options:
-
-- `--instruction-file PATH` to override the detected instruction path.
-- `--package-manager npm|pnpm|yarn|bun` when detection is wrong.
-- `--commands "cmd one,cmd two"` for custom verification.
-- `--force` only after confirming overwrites are acceptable.
-
-Then explain what was created and how the user should replace placeholder feature entries.
-
-### Audit an existing harness
-
-Run:
-
-```bash
-node skills/harness-creator/scripts/validate-harness.mjs --target /path/to/project
-```
-
-Report the five subsystem scores, the lowest-scoring area, and the first 2-3 changes that would improve reliability. Treat the lowest score as a candidate bottleneck; confirm with failures, logs, or task outcomes before claiming causality.
-
-### Produce a report
-
-Use when the user wants a shareable assessment:
-
-```bash
-node skills/harness-creator/scripts/render-assessment-html.mjs --target /path/to/project
-node skills/harness-creator/scripts/run-benchmark.mjs --target /path/to/project --html /path/to/report.html
-```
-
-Be clear that this is a structural benchmark. The benchmark first runs a self-check — it scaffolds a throwaway harness and validates it, proving the bundled scripts work end-to-end — then scores the target and eval coverage. Real effectiveness still needs before/after agent sessions on representative tasks.
-
-## When to Read References
-
-Load only the reference needed for the user's problem:
-
-- Memory across sessions: [Memory Persistence](references/memory-persistence-pattern.md)
-- Reusable workflows as skills: [Skill Runtime](references/skill-runtime-pattern.md)
-- Permissions, tools, concurrency: [Tool Registry & Safety](references/tool-registry-pattern.md)
-- Context budget and progressive disclosure: [Context Engineering](references/context-engineering-pattern.md)
-- Delegation and parallel agents: [Multi-Agent Coordination](references/multi-agent-pattern.md)
-- Hooks, startup, long-running work: [Lifecycle & Bootstrap](references/lifecycle-bootstrap-pattern.md)
-- Non-obvious failure modes: [Gotchas](references/gotchas.md)
-
-## Design Rules
-
-- Keep the root instruction file short: routing and invariants, not a full manual.
-- Put project facts in project docs, not in the skill.
-- Make verification commands explicit and runnable.
-- Require evidence before marking a feature done.
-- Use one active feature unless the harness has explicit multi-agent ownership boundaries.
-- Prefer append/update state files over relying on chat history.
-- Never hide destructive behavior in scripts; overwrites require explicit user approval.
-
-## Deliverable Checklist
-
-For a usable minimal PiAgentUI harness, leave the target project with:
-
-- [ ] `.pi/data/harness/agents.md`
-- [ ] `.pi/data/harness/feature_list.json`
-- [ ] `.pi/data/harness/progress.md`
-- [ ] `.pi/data/harness/verify.mjs`
-- [ ] Optional `.pi/data/harness/session-handoff.md` for multi-session work
-- [ ] Documented verification evidence or next action
-
-If you cannot create files, provide exact file contents and commands instead.
+- 根指令文件只放路由和不变量，不放完整手册。
+- 项目事实写入项目文档，不写入通用 Skill。
+- 验证命令必须明确且可执行，并以证据作为完成条件。
+- 默认只保留一个活跃功能；多代理必须有明确所有权边界。
+- 更新持久状态，不依赖聊天历史保存项目进度。
+- 脚本不得隐藏破坏性行为；覆盖必须获得用户明确许可。

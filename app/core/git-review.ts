@@ -59,6 +59,7 @@ export async function readGitReviewSummary(projectDir: string): Promise<GitRevie
   let stagedStats: GitNumstat[];
   let unstagedStats: GitNumstat[];
   try {
+    await assertGitReviewScope(projectDir);
     files = await readGitStatus(projectDir);
     [stagedStats, unstagedStats] = await Promise.all([
       readGitNumstat(projectDir, true),
@@ -94,6 +95,7 @@ export async function readGitReviewSummary(projectDir: string): Promise<GitRevie
 }
 
 export async function readGitReviewDiff(projectDir: string, requestedPath: string): Promise<GitReviewDiff> {
+  await assertGitReviewScope(projectDir);
   const files = await readGitStatus(projectDir);
   const path = normalizeRequestedPath(projectDir, requestedPath);
   const file = files.find((candidate) => candidate.path === path);
@@ -122,6 +124,7 @@ export async function applyGitReviewAction(
   action: GitReviewAction,
   requestedPath?: string
 ): Promise<GitReviewSummary> {
+  await assertGitReviewScope(projectDir);
   const files = await readGitStatus(projectDir);
   const file = requestedPath ? findRequestedFile(projectDir, files, requestedPath) : null;
 
@@ -317,6 +320,11 @@ async function revertGitChanges(projectDir: string, files: GitReviewFile[], file
 async function gitHasHead(projectDir: string): Promise<boolean> {
   const result = await runGit(projectDir, ["rev-parse", "--verify", "HEAD"]);
   return result.code === 0;
+}
+
+async function assertGitReviewScope(projectDir: string): Promise<void> {
+  const ignored = await runGit(projectDir, ["check-ignore", "-q", "--", "."]);
+  if (ignored.code === 0) throw new Error("当前项目目录被上级 Git 仓库忽略。");
 }
 
 function findRequestedFile(projectDir: string, files: GitReviewFile[], requestedPath: string): GitReviewFile {

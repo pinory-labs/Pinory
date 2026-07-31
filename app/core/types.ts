@@ -74,10 +74,28 @@ export type UiProject = {
 
 export type UiProjectFile = {
   name: string;
-  type: "file" | "folder";
+  type: "file" | "folder" | "symlink";
   depth: number;
   path: string;
+  size?: number;
+  modifiedAt?: string;
+  extension?: string;
+  hidden?: boolean;
   canDelete: boolean;
+  canWrite?: boolean;
+  hasChildren?: boolean;
+};
+
+export type UiProjectDirectoryPage = {
+  path: string;
+  entries: UiProjectFile[];
+  nextCursor?: string;
+};
+
+export type UiProjectSearchResult = {
+  entries: UiProjectFile[];
+  truncated: boolean;
+  scanned: number;
 };
 
 export type UiResourceItem = {

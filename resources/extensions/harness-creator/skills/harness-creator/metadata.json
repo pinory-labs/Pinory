@@ -18,6 +18,7 @@
   },
   "entryPoint": "SKILL.md",
   "references": [
+    "references/operations.md",
     "references/memory-persistence-pattern.md",
     "references/context-engineering-pattern.md",
     "references/skill-runtime-pattern.md",

@@ -29,10 +29,28 @@ export type Session = {
 
 export type ProjectFile = {
   name: string;
-  type: "file" | "folder";
+  type: "file" | "folder" | "symlink";
   depth: number;
   path: string;
+  size?: number;
+  modifiedAt?: string;
+  extension?: string;
+  hidden?: boolean;
   canDelete: boolean;
+  canWrite?: boolean;
+  hasChildren?: boolean;
+};
+
+export type ProjectDirectoryPage = {
+  path: string;
+  entries: ProjectFile[];
+  nextCursor?: string;
+};
+
+export type ProjectSearchResult = {
+  entries: ProjectFile[];
+  truncated: boolean;
+  scanned: number;
 };
 
 export type GitReviewFileStatus = "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflicted";
@@ -50,11 +68,29 @@ export type GitReviewFile = {
   binary: boolean;
 };
 
+export type TurnReviewFile = {
+  path: string;
+  operation: "edited" | "written" | "mixed";
+  additions: number;
+  deletions: number;
+  truncated: boolean;
+};
+
+export type TurnReviewSummary = {
+  sessionId: string;
+  files: TurnReviewFile[];
+  additions: number;
+  deletions: number;
+  truncated: boolean;
+  error?: string;
+};
+
 export type GitReviewSummary = {
   repository: boolean;
   files: GitReviewFile[];
   additions: number;
   deletions: number;
+  turn: TurnReviewSummary;
   error?: string;
 };
 

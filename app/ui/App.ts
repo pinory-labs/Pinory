@@ -43,6 +43,8 @@ import {
 import AssistantProcessGroup from "./components/AssistantProcessGroup.vue";
 import ReviewPanel from "./components/ReviewPanel.vue";
 import ToolActivityGroup from "./components/ToolActivityGroup.vue";
+import FileWorkspace from "./components/FileWorkspace.vue";
+import ProjectExplorer from "./components/ProjectExplorer.vue";
 import { isAbortMessage } from "../shared/abort-message";
 import { redactMcpValue } from "../core/mcp-security";
 import {
@@ -351,7 +353,7 @@ type SettingsPanelId = "runtime" | "model" | "resources" | "about";
 
 export default defineComponent({
   name: "App",
-  components: { AssistantProcessGroup, ReviewPanel, ToolActivityGroup },
+  components: { AssistantProcessGroup, FileWorkspace, ProjectExplorer, ReviewPanel, ToolActivityGroup },
   setup() {
     const projects = ref<Project[]>([]);
     const sessions = ref<Session[]>([]);
@@ -483,6 +485,11 @@ export default defineComponent({
     const modelSaveStatus = ref("");
     const showApiKey = ref(false);
     const isExplorerOpen = ref(true);
+    const isFileWorkspaceOpen = ref(false);
+    const fileWorkspaceInitialPath = ref("");
+    const fileWorkspaceInitialType = ref<ProjectFile["type"]>("folder");
+    const fileWorkspaceNavigationKey = ref(0);
+    const fileTreeRefreshKey = ref(0);
     const isRefreshingAll = ref(false);
     const isRefreshingFiles = ref(false);
     const refreshAllDone = ref(false);
@@ -541,7 +548,6 @@ export default defineComponent({
     const previewEditContent = ref("");
     const isPreviewEditing = ref(false);
     const isSavingPreview = ref(false);
-    const deletingProjectFilePath = ref("");
     const expandedToolMessageId = ref<string | null>(null);
     const expandedUserMessageId = ref<string | null>(null);
     const copiedMessageId = ref("");
@@ -1022,7 +1028,19 @@ export default defineComponent({
       if (tab === "resources" || tab === "review") return null;
       return rightPluginPanels.value.find((panel) => panel.key === tab) ?? null;
     });
-    const gitReviewChangeCount = computed(() => gitReviewSummary.value?.repository ? gitReviewSummary.value.files.length : 0);
+    const gitReviewChangeCount = computed(() => {
+      const turnCount = gitReviewSummary.value?.turn?.files.length ?? 0;
+      if (turnCount > 0) return turnCount;
+      return gitReviewSummary.value?.repository ? gitReviewSummary.value.files.length : 0;
+    });
+    const gitReviewAdditions = computed(() => {
+      const turn = gitReviewSummary.value?.turn;
+      return turn && turn.files.length > 0 ? turn.additions : gitReviewSummary.value?.additions ?? 0;
+    });
+    const gitReviewDeletions = computed(() => {
+      const turn = gitReviewSummary.value?.turn;
+      return turn && turn.files.length > 0 ? turn.deletions : gitReviewSummary.value?.deletions ?? 0;
+    });
     const pluginPanelSourceUrl = computed(() => {
       const panel = activeRightPluginPanel.value;
       if (!panel || !activeProjectId.value || !activeSessionId.value || isBlankSession.value) return "";
@@ -1040,7 +1058,11 @@ export default defineComponent({
     const isPreviewMarkdown = computed(() => previewResource.value?.kind === "text" && previewResource.value.language === "markdown");
     const isPreviewHtml = computed(() => previewResource.value?.kind === "text" && previewResource.value.language === "html");
     const previewLineCount = computed(() => (previewResource.value?.content ?? "").split(/\r?\n/).length);
-    const canEditPreviewText = computed(() => previewResource.value?.kind === "text" && previewResource.value.truncated !== true);
+    const canEditPreviewText = computed(() => {
+      const preview = previewResource.value;
+      return preview?.kind === "text"
+        && preview.truncated !== true;
+    });
     const isSidebarOpen = computed(() => isMobileLayout.value ? isSidebarDrawerOpen.value : isSidebarVisible.value);
     const isSidebarBackdropVisible = computed(() => isMobileLayout.value && isSidebarDrawerOpen.value);
     const isRightPanelBackdropVisible = computed(() => isMobileLayout.value && isRightPanelVisible.value);
@@ -2129,7 +2151,7 @@ export default defineComponent({
       await filesPromise;
     }
 
-    async function refreshGitReview(projectId = activeProjectId.value) {
+    async function refreshGitReview(projectId = activeProjectId.value, sessionId = activeSessionId.value) {
       const request = ++gitReviewRequestSeq;
       if (!projectId) {
         gitReviewSummary.value = null;
@@ -2139,12 +2161,16 @@ export default defineComponent({
       isGitReviewLoading.value = true;
       gitReviewError.value = "";
       try {
-        const response = await fetch(`/api/review?projectId=${encodeURIComponent(projectId)}`);
+        const params = new URLSearchParams({ projectId });
+        if (sessionId) params.set("sessionId", sessionId);
+        const response = await fetch(`/api/review?${params.toString()}`);
         const data = await response.json() as GitReviewSummary & { error?: string };
         if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-        if (request === gitReviewRequestSeq && projectId === activeProjectId.value) gitReviewSummary.value = data;
+        if (request === gitReviewRequestSeq && projectId === activeProjectId.value && sessionId === activeSessionId.value) {
+          gitReviewSummary.value = data;
+        }
       } catch (error) {
-        if (request === gitReviewRequestSeq && projectId === activeProjectId.value) {
+        if (request === gitReviewRequestSeq && projectId === activeProjectId.value && sessionId === activeSessionId.value) {
           gitReviewSummary.value = null;
           gitReviewError.value = error instanceof Error ? error.message : String(error);
         }
@@ -2154,7 +2180,16 @@ export default defineComponent({
     }
 
     function updateGitReviewSummary(summary: GitReviewSummary) {
-      gitReviewSummary.value = summary;
+      gitReviewSummary.value = {
+        ...summary,
+        turn: summary.turn ?? gitReviewSummary.value?.turn ?? {
+          sessionId: activeSessionId.value,
+          files: [],
+          additions: 0,
+          deletions: 0,
+          truncated: false
+        }
+      };
       gitReviewError.value = "";
     }
 
@@ -4038,6 +4073,10 @@ export default defineComponent({
       cancelBackgroundMessageLoad();
       resetRuntimeView();
       activeProjectId.value = projectId;
+      fileWorkspaceInitialPath.value = "";
+      fileWorkspaceInitialType.value = "folder";
+      fileWorkspaceNavigationKey.value += 1;
+      fileTreeRefreshKey.value += 1;
       storeActiveProjectId(projectId);
       gitReviewSummary.value = null;
       gitReviewError.value = "";
@@ -4140,6 +4179,28 @@ export default defineComponent({
       if (!activeProjectId.value) return;
       if (isRefreshingFiles.value) return;
       await loadProjectFiles(activeProjectId.value, true);
+      fileTreeRefreshKey.value += 1;
+    }
+
+    function openFileWorkspace(entry?: ProjectFile) {
+      fileWorkspaceInitialPath.value = entry?.path ?? "";
+      fileWorkspaceInitialType.value = entry?.type ?? "folder";
+      fileWorkspaceNavigationKey.value += 1;
+      isFileWorkspaceOpen.value = true;
+      closeSidebarDrawer();
+    }
+
+    function closeFileWorkspace() {
+      isFileWorkspaceOpen.value = false;
+    }
+
+    function toggleFileWorkspace() {
+      if (isFileWorkspaceOpen.value) closeFileWorkspace();
+      else openFileWorkspace();
+    }
+
+    function handleFileWorkspaceChanged() {
+      fileTreeRefreshKey.value += 1;
     }
 
     function openCustomProject() {
@@ -5924,34 +5985,6 @@ export default defineComponent({
       return { name: data.name, relativePath: data.relativePath };
     }
 
-    async function deleteProjectFile(file: ProjectFile) {
-      if (!file.canDelete) {
-        notice.value = "该路径受保护，不能删除。";
-        return;
-      }
-      const label = file.type === "folder" ? "文件夹" : "文件";
-      if (!window.confirm(`删除${label}“${file.name}”？`)) return;
-      deletingProjectFilePath.value = file.path;
-      try {
-        const response = await fetch("/api/file-delete", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ projectId: activeProjectId.value, path: file.path })
-        });
-        const data = (await response.json().catch(() => ({}))) as { files?: ProjectFile[]; error?: string };
-        if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
-        projectFiles.value = data.files ?? projectFiles.value.filter((item) => item.path !== file.path);
-        if (previewResource.value && projectRelativePreviewPath(previewResource.value) === file.path) {
-          closePreviewResource();
-        }
-        notice.value = `已删除 ${file.name}。`;
-      } catch (error) {
-        notice.value = `删除失败：${error instanceof Error ? error.message : String(error)}`;
-      } finally {
-        deletingProjectFilePath.value = "";
-      }
-    }
-
     async function previewProjectFile(file: ProjectFile) {
       if (file.type === "folder") {
         toggleProjectFile(file);
@@ -6965,7 +6998,7 @@ export default defineComponent({
 
     watch(activeSessionId, (nextSessionId, previousSessionId) => {
       restoreDeferredDraft(nextSessionId, previousSessionId);
-      if (nextSessionId !== previousSessionId && gitReviewSummary.value !== null) void refreshGitReview();
+      if (nextSessionId !== previousSessionId && activeProjectId.value) void refreshGitReview();
       initialMessageScrollDone.value = false;
       expandedToolMessageId.value = null;
       expandedUserMessageId.value = null;
@@ -7177,6 +7210,11 @@ export default defineComponent({
       fetchedProviderModelIds,
       hasFetchedProviderModels,
       isExplorerOpen,
+      isFileWorkspaceOpen,
+      fileWorkspaceInitialPath,
+      fileWorkspaceInitialType,
+      fileWorkspaceNavigationKey,
+      fileTreeRefreshKey,
       hasEarlierMessages,
       hasEarlierConversationMessages,
       isBlankSession,
@@ -7212,6 +7250,8 @@ export default defineComponent({
       refreshFilesDone,
       gitReviewSummary,
       gitReviewChangeCount,
+      gitReviewAdditions,
+      gitReviewDeletions,
       gitReviewError,
       isGitReviewLoading,
       refreshGitReview,
@@ -7240,6 +7280,10 @@ export default defineComponent({
       loadResources,
       loadSessionTree,
       refreshProjectFiles,
+      openFileWorkspace,
+      closeFileWorkspace,
+      toggleFileWorkspace,
+      handleFileWorkspaceChanged,
       messages,
       messageWindowSummary,
       isLoadingEarlierMessages,
@@ -7315,7 +7359,6 @@ export default defineComponent({
       isPreviewEditing,
       isSavingPreview,
       canEditPreviewText,
-      deletingProjectFilePath,
       deletingProjectId,
       projectNameDraft,
       providerApiKey,
@@ -7476,7 +7519,6 @@ export default defineComponent({
       referenceProjectEntry,
       referenceMediaBlock,
       canReferenceMediaBlock,
-      deleteProjectFile,
       handleProjectFileClick,
       handleAttachmentChange,
       searchSkills,

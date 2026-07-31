@@ -83,6 +83,16 @@ import { findEnabledPluginUiPanel, resolvePluginUiPanelAsset, resolvePluginUiPan
 import { invalidatePluginUiRuntime, isPluginUiActionPayloadValid, loadPluginUiRuntime } from "../core/plugin-ui-runtime.ts";
 import { requiresApiAuthentication } from "./api-auth-policy.ts";
 import { applyGitReviewAction, readGitReviewDiff, readGitReviewSummary, type GitReviewAction } from "../core/git-review.ts";
+import { emptyTurnReview, readLatestTurnReview, readLatestTurnReviewDiff } from "../core/turn-review.ts";
+import {
+  assertProjectPathWritable,
+  createProjectEntry,
+  deleteProjectEntry,
+  listProjectDirectory,
+  moveProjectEntry,
+  resolveExistingProjectPath,
+  searchProjectFiles
+} from "../core/project-files.ts";
 import { SecretBroker, SecretBrokerError, configureSecretBroker, secretBroker } from "../core/secret-broker.ts";
 import { SecretProviderRegistry } from "../core/secret-provider-registry.ts";
 
@@ -421,13 +431,133 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
 
+  if (pathname === "/api/project-directory" && request.method === "GET") {
+    const project = findProject(url.searchParams.get("projectId") ?? "");
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
+    try {
+      sendJson(response, 200, listProjectDirectory(project.path, url.searchParams.get("path") ?? "", {
+        cursor: readIntegerQuery(url, "cursor"),
+        limit: readIntegerQuery(url, "limit"),
+        showHidden: url.searchParams.get("showHidden") === "1"
+      }));
+    } catch (error) {
+      sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
+  if (pathname === "/api/project-search" && request.method === "GET") {
+    const project = findProject(url.searchParams.get("projectId") ?? "");
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
+    try {
+      sendJson(response, 200, searchProjectFiles(project.path, url.searchParams.get("query") ?? "", {
+        path: url.searchParams.get("path") ?? "",
+        limit: readIntegerQuery(url, "limit"),
+        showHidden: url.searchParams.get("showHidden") === "1"
+      }));
+    } catch (error) {
+      sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
+  if (pathname === "/api/project-entry" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    const project = findProject(readString(body, "projectId"));
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
+    const type = readOptionalString(body, "type");
+    if (type !== "file" && type !== "folder") {
+      sendJson(response, 400, { error: "Invalid entry type" });
+      return;
+    }
+    try {
+      sendJson(response, 200, {
+        entry: createProjectEntry(project.path, readOptionalString(body, "parentPath") ?? "", readString(body, "name"), type)
+      });
+    } catch (error) {
+      sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
+  if (pathname === "/api/project-move" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    const project = findProject(readString(body, "projectId"));
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
+    try {
+      sendJson(response, 200, {
+        entry: moveProjectEntry(
+          project.path,
+          readString(body, "sourcePath"),
+          readOptionalString(body, "targetDirectoryPath") ?? "",
+          readOptionalString(body, "name")
+        )
+      });
+    } catch (error) {
+      sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
   if (pathname === "/api/review" && request.method === "GET") {
     const project = findProject(url.searchParams.get("projectId") ?? "");
     if (!project) {
       sendJson(response, 404, { error: "Project not found" });
       return;
     }
-    sendJson(response, 200, await readGitReviewSummary(project.path));
+    const sessionId = url.searchParams.get("sessionId")?.trim() ?? "";
+    const sessionPath = sessionId ? await resolveSessionPath(sessionId) : null;
+    const sessionInfo = sessionPath ? readSessionFileInfo(sessionPath) : undefined;
+    const projectSessionPath = sessionPath && sessionInfo?.cwd && pathKey(sessionInfo.cwd) === pathKey(project.path)
+      ? sessionPath
+      : null;
+    let turn = emptyTurnReview(sessionId);
+    if (projectSessionPath) {
+      try {
+        turn = readLatestTurnReview(project.path, sessionId, projectSessionPath);
+      } catch (error) {
+        turn = { ...turn, error: error instanceof Error ? error.message : String(error) };
+      }
+    }
+    sendJson(response, 200, { ...await readGitReviewSummary(project.path), turn });
+    return;
+  }
+
+  if (pathname === "/api/review/turn-diff" && request.method === "GET") {
+    const project = findProject(url.searchParams.get("projectId") ?? "");
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
+    const sessionId = url.searchParams.get("sessionId")?.trim() ?? "";
+    const sessionPath = sessionId ? await resolveSessionPath(sessionId) : null;
+    const sessionInfo = sessionPath ? readSessionFileInfo(sessionPath) : undefined;
+    if (!sessionPath || !sessionInfo?.cwd || pathKey(sessionInfo.cwd) !== pathKey(project.path)) {
+      sendJson(response, 404, { error: "Session not found in project" });
+      return;
+    }
+    try {
+      sendJson(response, 200, readLatestTurnReviewDiff(
+        project.path,
+        sessionId,
+        sessionPath,
+        url.searchParams.get("path") ?? ""
+      ));
+    } catch (error) {
+      sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
     return;
   }
 
@@ -484,7 +614,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     }
     sendFileDownload(
       response,
-      resolveProjectFilePath(project.path, url.searchParams.get("path") ?? ""),
+      resolveExistingProjectPath(project.path, url.searchParams.get("path") ?? ""),
       url.searchParams.get("inline") === "1" ? "inline" : "attachment"
     );
     return;
@@ -498,7 +628,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       return;
     }
     try {
-      deleteProjectFile(project.path, readString(body, "path"));
+      deleteProjectEntry(project.path, readString(body, "path"));
     } catch (error) {
       sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
       return;
@@ -883,24 +1013,36 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       sendJson(response, 404, { error: "Project not found" });
       return;
     }
-    const pluginPath = resolve(readString(body, "path"));
-    const resource = (await listResources(project.path)).find((item) => item.type === "extension" && pathKey(item.path) === pathKey(pluginPath));
-    if (!resource || !resource.canUninstall || !resource.pluginId || resource.scope === "builtin") {
-      sendJson(response, 400, { error: "Plugin cannot be uninstalled" });
+    const resourcePath = resolve(readString(body, "path"));
+    const resource = (await listResources(project.path)).find((item) => pathKey(item.path) === pathKey(resourcePath));
+    if (!resource || resource.scope === "builtin" || !["extension", "skill"].includes(resource.type)) {
+      sendJson(response, 400, { error: "Resource cannot be uninstalled" });
       return;
     }
     const scope: ResourceImportScope = resource.scope === "global" ? "global" : "project";
     try {
-      const transaction = await removePathTransaction({
-        targetPath: pluginPath,
-        stopResources: () => stopPluginResourcesForMutation(project.path, scope, resource.pluginId!, pluginPath),
-        refresh: () => refreshPluginAfterMutation(project.path, scope, resource.pluginId!, pluginPath, true).then(() => {}),
-        restoreAfterRollback: async () => {
-          await stopPluginResourcesForMutation(project.path, scope, resource.pluginId!, pluginPath);
-          await refreshPluginAfterMutation(project.path, scope, resource.pluginId!, pluginPath, true);
-        }
-      });
-      sendJson(response, 200, { success: true, transaction, resources: await listResources(project.path) });
+      const transaction = resource.type === "extension"
+        ? await removePathTransaction({
+            targetPath: resourcePath,
+            stopResources: () => {
+              if (!resource.canUninstall || !resource.pluginId) throw new Error("Plugin cannot be uninstalled");
+              return stopPluginResourcesForMutation(project.path, scope, resource.pluginId, resourcePath);
+            },
+            refresh: () => refreshPluginAfterMutation(project.path, scope, resource.pluginId!, resourcePath, true).then(() => {}),
+            restoreAfterRollback: async () => {
+              await stopPluginResourcesForMutation(project.path, scope, resource.pluginId!, resourcePath);
+              await refreshPluginAfterMutation(project.path, scope, resource.pluginId!, resourcePath, true);
+            }
+          })
+        : await removePathTransaction({
+            targetPath: resourcePath,
+            refresh: async () => {
+              const stillPresent = (await listResources(project.path)).some((item) => pathKey(item.path) === pathKey(resourcePath));
+              if (stillPresent) throw new Error("Skill remained visible after uninstall");
+            }
+          });
+      await invalidateRpcSessions();
+      sendJson(response, 200, { success: true, transaction, resources: await listResources(project.path), skills: await listSkills(project.path) });
     } catch (error) {
       if (error instanceof PluginTransactionError) {
         sendJson(response, 500, { error: error.message, transaction: error.transaction });
@@ -1782,6 +1924,7 @@ type UploadRequestPayload = {
   projectId: string;
   name: string;
   mimeType?: string;
+  directory?: string;
   data: Buffer;
 };
 
@@ -1795,7 +1938,16 @@ async function handleUploadRequest(request: IncomingMessage, response: ServerRes
 
   const name = sanitizeUploadName(payload.name);
   const mimeType = payload.mimeType ?? contentType(name);
-  const uploadDir = temporary ? join(project.path, ".pi", "tmp") : join(project.path, "Attachments");
+  const uploadDir = temporary
+    ? join(project.path, ".pi", "tmp")
+    : payload.directory !== undefined
+      ? resolveExistingProjectPath(project.path, payload.directory)
+      : join(project.path, "Attachments");
+  if (!temporary && payload.directory === undefined) mkdirSync(uploadDir, { recursive: true });
+  if (!temporary) {
+    if (!statSync(uploadDir).isDirectory()) throw new Error("Upload target is not a directory");
+    assertProjectPathWritable(project.path, uploadDir);
+  }
   mkdirSync(uploadDir, { recursive: true });
   if (temporary) cleanupTempUploadDir(uploadDir);
   const fileName = getAvailableUploadName(uploadDir, name);
@@ -1805,7 +1957,7 @@ async function handleUploadRequest(request: IncomingMessage, response: ServerRes
   sendJson(response, 200, {
     name: fileName,
     path: filePath,
-    ...(temporary ? { relativePath: relative(project.path, filePath).replace(/\\/g, "/") } : {}),
+    relativePath: relative(project.path, filePath).replace(/\\/g, "/"),
     mimeType
   });
 }
@@ -1826,6 +1978,7 @@ async function readUploadRequestPayload(request: IncomingMessage, url: URL): Pro
       projectId: readOptionalString(body, "projectId") ?? "",
       name: readString(body, "name"),
       mimeType: readOptionalString(body, "mimeType"),
+      directory: readOptionalString(body, "directory"),
       data
     };
   }
@@ -1834,6 +1987,7 @@ async function readUploadRequestPayload(request: IncomingMessage, url: URL): Pro
     projectId: url.searchParams.get("projectId") ?? "",
     name: readRequiredQueryString(url, "name"),
     mimeType: url.searchParams.get("mimeType") ?? readRequestMimeType(request),
+    directory: url.searchParams.has("directory") ? url.searchParams.get("directory") ?? "" : undefined,
     data: await readBinaryBody(request, requestBodyMaxBytes)
   };
 }
@@ -3170,6 +3324,7 @@ const previewLanguages: Record<string, string> = {
   ".mjs": "javascript",
   ".ps1": "powershell",
   ".py": "python",
+  ".pyi": "python",
   ".rb": "ruby",
   ".rs": "rust",
   ".scss": "css",
@@ -3186,12 +3341,7 @@ const previewLanguages: Record<string, string> = {
 };
 
 function resolveProjectFilePath(projectDir: string, relativePath: string): string {
-  const normalizedRelative = normalize(relativePath).replace(/^([/\\])+/, "");
-  const filePath = resolve(projectDir, normalizedRelative);
-  if (!isSameOrInsideDirectory(projectDir, filePath)) {
-    throw new Error("Invalid request");
-  }
-  return filePath;
+  return resolveExistingProjectPath(projectDir, relativePath);
 }
 
 async function readFilePreview(projectDir: string, relativePath: string): Promise<JsonValue> {
@@ -3287,17 +3437,9 @@ function isTextPreviewPath(filePath: string): boolean {
   return Boolean(previewLanguages[ext]) || base === "dockerfile" || base.startsWith("dockerfile.") || base === "makefile";
 }
 
-function deleteProjectFile(projectDir: string, relativePath: string): void {
-  const filePath = resolveProjectFilePath(projectDir, relativePath);
-  assertDeletableProjectFilePath(projectDir, filePath);
-  if (!existsSync(filePath)) {
-    throw new Error("Invalid request");
-  }
-  rmSync(filePath, { recursive: true, force: false });
-}
-
 function saveProjectTextFile(projectDir: string, relativePath: string, content: string): void {
   const filePath = resolveProjectFilePath(projectDir, relativePath);
+  assertProjectPathWritable(projectDir, filePath);
   if (!existsSync(filePath)) {
     throw new Error("Invalid request");
   }
@@ -3326,16 +3468,6 @@ function shouldReloadAfterProjectTextFileSave(relativePath: string): boolean {
     ".pi/skills/",
     ".pi/extensions/"
   ].some((prefix) => normalizedPath.startsWith(prefix));
-}
-
-function assertDeletableProjectFilePath(projectDir: string, filePath: string): void {
-  if (pathKey(filePath) === pathKey(projectDir)) {
-    throw new Error("Invalid request");
-  }
-  const projectDataDir = resolve(projectDir, ".pi");
-  if (isSameOrInsideDirectory(projectDataDir, filePath)) {
-    throw new Error("Invalid request");
-  }
 }
 
 function readLimitedText(filePath: string, maxBytes: number): string {
