@@ -3570,7 +3570,7 @@ button > svg {
   width: 16px;
   height: 16px;
   place-items: center;
-  color: #16a34a;
+  color: #94a3b8;
 }
 
 .assistant-process-state svg {
@@ -3589,6 +3589,10 @@ button > svg {
   background: #0f766e;
   border-radius: 50%;
   animation: tool-activity-pulse 1.4s ease-in-out infinite;
+}
+
+.assistant-process-history-icon {
+  opacity: 0.78;
 }
 
 .assistant-process[data-state="cancelled"] .assistant-process-state {

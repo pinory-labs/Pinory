@@ -1,8 +1,11 @@
 <template>
   <div class="assistant-process" :class="{ active: state === 'running', expanded: open }" :data-state="state">
     <button class="assistant-process-row" type="button" :aria-expanded="open" @click="toggleOpen">
-      <span v-if="state !== 'completed'" class="assistant-process-state" aria-hidden="true">
-        <svg v-if="state === 'cancelled'" viewBox="0 0 16 16">
+      <span class="assistant-process-state" aria-hidden="true">
+        <svg v-if="state === 'completed'" class="assistant-process-history-icon" viewBox="0 0 16 16">
+          <path d="M4 3v7a2 2 0 0 0 2 2h2M4 6h3M9 6h3M10 12h2"></path>
+        </svg>
+        <svg v-else-if="state === 'cancelled'" viewBox="0 0 16 16">
           <path d="M4 8h8"></path>
         </svg>
         <span v-else></span>
