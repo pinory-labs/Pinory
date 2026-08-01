@@ -46,6 +46,7 @@ import ToolActivityGroup from "./components/ToolActivityGroup.vue";
 import FileWorkspace from "./components/FileWorkspace.vue";
 import ProjectExplorer from "./components/ProjectExplorer.vue";
 import { isAbortMessage } from "../shared/abort-message";
+import { parseTurnPlanResult, turnPlanToolName, type TurnPlanState } from "../shared/turn-plan";
 import { redactMcpValue } from "../core/mcp-security";
 import {
   estimateBase64DecodedBytes,
@@ -140,6 +141,7 @@ type AgentPhase =
       total?: number;
     }> }
   | null;
+type TurnPlanView = TurnPlanState & { finished: boolean };
 type RuntimeEventPayload = {
   type?: string;
   sessionId?: unknown;
@@ -539,6 +541,9 @@ export default defineComponent({
     const streamSpeedTps = ref<number | null>(null);
     const streamingPlainText = ref("");
     const agentPhase = ref<AgentPhase>(null);
+    const turnPlan = ref<TurnPlanView | null>(null);
+    const isTurnPlanExpanded = ref(false);
+    let turnPlanClearTimer: number | null = null;
     const isCompacting = ref(false);
     const compactError = ref("");
     const compactErrorTimer = ref<number | null>(null);
@@ -883,9 +888,12 @@ export default defineComponent({
     });
     const displayedConversationMessages = computed(() =>
       unprojectedConversationMessages.value.filter((message) => (
-        message.role !== "assistant"
-        || message.id === visibleStreamingMessage.value?.id
-        || !assistantRenderProjection.value.hiddenAssistantIds.has(message.id)
+        (message.role !== "tool" || message.toolName !== turnPlanToolName)
+        && (
+          message.role !== "assistant"
+          || message.id === visibleStreamingMessage.value?.id
+          || !assistantRenderProjection.value.hiddenAssistantIds.has(message.id)
+        )
       ))
     );
     const conversationWindow = computed(() => selectRecentConversationTurns(
@@ -928,6 +936,21 @@ export default defineComponent({
       if (lastBlock?.type === "thinking") return "思考中";
       if (blocks.some((block) => block.type === "text" && block.text.trim())) return "正在生成";
       return phaseLabel(agentPhase.value).replace(/\.\.\.$/, "");
+    });
+    const turnPlanCompletedCount = computed(() => turnPlan.value?.items.filter((item) => (
+      item.status === "completed" || item.status === "cancelled"
+    )).length ?? 0);
+    const turnPlanProgressLabel = computed(() => {
+      const plan = turnPlan.value;
+      return plan ? `${turnPlanCompletedCount.value}/${plan.items.length}` : "0/0";
+    });
+    const turnPlanCurrentLabel = computed(() => {
+      const plan = turnPlan.value;
+      if (!plan) return "";
+      if (plan.finished) return plan.items.every((item) => item.status === "completed") ? "已完成" : "本轮已结束";
+      return plan.items.find((item) => item.status === "in_progress")?.title
+        ?? plan.items.find((item) => item.status === "pending")?.title
+        ?? "正在收尾";
     });
     const availableThinkingLevels = computed(() => {
       if (!sendModel.value.reasoning) return thinkingLevels.filter((level) => level.id === "off");
@@ -2909,6 +2932,52 @@ export default defineComponent({
       return value === null ? "" : `${value.toFixed(1)} t/s`;
     }
 
+    function applyTurnPlanResult(value: unknown) {
+      const update = parseTurnPlanResult(value);
+      if (!update) return;
+      cancelTurnPlanClear();
+      if (update.items.length === 0) {
+        turnPlan.value = null;
+        isTurnPlanExpanded.value = false;
+        return;
+      }
+      turnPlan.value = { ...update, finished: false };
+    }
+
+    function resetTurnPlanDisplay() {
+      cancelTurnPlanClear();
+      turnPlan.value = null;
+      isTurnPlanExpanded.value = false;
+    }
+
+    function finishTurnPlanDisplay() {
+      if (!turnPlan.value) return;
+      turnPlan.value = { ...turnPlan.value, finished: true };
+      cancelTurnPlanClear();
+      turnPlanClearTimer = window.setTimeout(() => {
+        turnPlanClearTimer = null;
+        turnPlan.value = null;
+        isTurnPlanExpanded.value = false;
+      }, 5000);
+    }
+
+    function cancelTurnPlanClear() {
+      if (turnPlanClearTimer === null) return;
+      window.clearTimeout(turnPlanClearTimer);
+      turnPlanClearTimer = null;
+    }
+
+    function toggleTurnPlanExpanded() {
+      isTurnPlanExpanded.value = !isTurnPlanExpanded.value;
+    }
+
+    function turnPlanItemStateLabel(status: string) {
+      if (status === "completed") return "已完成";
+      if (status === "cancelled") return "已取消";
+      if (status === "in_progress") return "进行中";
+      return "待处理";
+    }
+
     function phaseLabel(phase: AgentPhase) {
       if (phase?.kind === "running_tools") {
         streamStatsUpdatedAt.value;
@@ -2986,7 +3055,9 @@ export default defineComponent({
       const blocks = isStreamingConversationMessage(message)
         ? assistantOrderedBlocks(message)
         : assistantRenderProjection.value.blocksByAssistantId.get(message.id) ?? assistantOrderedBlocks(message);
-      return groupAssistantDisplayBlocks(blocks);
+      return groupAssistantDisplayBlocks(blocks.filter((block) => (
+        block.type !== "toolCall" || block.toolName !== turnPlanToolName
+      )));
     }
 
     function isAssistantProcessActive(message: ChatMessage, item: AssistantDisplayItem) {
@@ -3782,6 +3853,7 @@ export default defineComponent({
       endStreamingDisplay();
       isStreaming.value = false;
       isCompacting.value = false;
+      resetTurnPlanDisplay();
     }
 
     async function loadSessionTree() {
@@ -3859,6 +3931,7 @@ export default defineComponent({
           }
           break;
         case "agent_start":
+          resetTurnPlanDisplay();
           startStreamingDisplay();
           agentPhase.value = { kind: "waiting_model" };
           break;
@@ -3867,6 +3940,7 @@ export default defineComponent({
           const minimumMessageCount = messages.value.length;
           const fallbackMessages = appendedAgentEndMessage ? [...messages.value] : [];
           agentPhase.value = null;
+          finishTurnPlanDisplay();
           endStreamingDisplay();
           void refreshRuntimeAfterAgentEnd(minimumMessageCount, fallbackMessages);
           void refreshGitReview();
@@ -3910,6 +3984,7 @@ export default defineComponent({
           break;
         }
         case "tool_execution_start": {
+          if (data.toolName === turnPlanToolName) break;
           const toolCallId = typeof data.toolCallId === "string" ? data.toolCallId : `tool-${Date.now()}`;
           const toolName = typeof data.toolName === "string" ? data.toolName : "工具";
           const currentTools = agentPhase.value?.kind === "running_tools" ? [...agentPhase.value.tools] : [];
@@ -3920,6 +3995,7 @@ export default defineComponent({
           break;
         }
         case "tool_execution_update": {
+          if (data.toolName === turnPlanToolName) break;
           const toolCallId = typeof data.toolCallId === "string" ? data.toolCallId : "";
           if (agentPhase.value?.kind !== "running_tools" || !toolCallId) break;
           const partialResult = isRecord(data.partialResult) ? data.partialResult : null;
@@ -3940,6 +4016,10 @@ export default defineComponent({
           break;
         }
         case "tool_execution_end": {
+          if (data.toolName === turnPlanToolName) {
+            applyTurnPlanResult(data.result);
+            break;
+          }
           const toolCallId = typeof data.toolCallId === "string" ? data.toolCallId : "";
           if (agentPhase.value?.kind !== "running_tools") break;
           const currentTools = agentPhase.value.tools.filter((tool) => tool.id !== toolCallId);
@@ -7297,6 +7377,7 @@ export default defineComponent({
       }
       stopTasksPolling();
       stopStreamStatsRefresh();
+      cancelTurnPlanClear();
       stopColumnResize();
     });
 
@@ -7314,6 +7395,10 @@ export default defineComponent({
       authPassword,
       authError,
       agentPhase,
+      turnPlan,
+      isTurnPlanExpanded,
+      turnPlanProgressLabel,
+      turnPlanCurrentLabel,
       abortCompaction,
       apiKeyInput,
       topPanelTriggerGroup,
@@ -7817,6 +7902,8 @@ export default defineComponent({
       assistantTurnMetaLabel,
       assistantTurnUsageLabel,
       formatStreamingSpeed,
+      toggleTurnPlanExpanded,
+      turnPlanItemStateLabel,
       systemMetaLabel,
       isCompactMarker,
       compactMarkerText,

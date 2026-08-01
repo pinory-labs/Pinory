@@ -4036,6 +4036,7 @@ pre {
 }
 
 .composer-status-stack {
+  display: grid;
   position: absolute;
   z-index: 7;
   bottom: calc(100% + 6px);
@@ -4043,11 +4044,137 @@ pre {
   width: 92%;
   max-height: 40vh;
   overflow-y: auto;
+  background: #ffffff;
   border: 1px solid #d8e0ea;
   border-radius: 7px;
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.1);
   opacity: 1;
   transition: opacity 0.16s ease-out;
+}
+
+.composer-turn-plan {
+  min-width: 0;
+  color: #64748b;
+  background: #ffffff;
+}
+
+.composer-turn-plan-summary {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  grid-template-columns: 14px auto minmax(0, 1fr) 12px;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  font-size: 11px;
+  text-align: left;
+}
+
+.composer-turn-plan-summary:hover {
+  background: #f7f9fc;
+}
+
+.composer-turn-plan-summary svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.composer-turn-plan-icon {
+  width: 13px;
+  height: 13px;
+  stroke-width: 1.7;
+  color: #0f766e;
+}
+
+.composer-turn-plan-summary strong {
+  color: #475569;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.composer-turn-plan-summary > span {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-turn-plan-chevron {
+  width: 10px;
+  height: 10px;
+  stroke-width: 1.4;
+  transition: transform 0.16s ease-out;
+}
+
+.composer-turn-plan.expanded .composer-turn-plan-chevron {
+  transform: rotate(180deg);
+}
+
+.composer-turn-plan.finished .composer-turn-plan-icon {
+  color: #64748b;
+}
+
+.composer-turn-plan-items {
+  display: grid;
+  gap: 1px;
+  margin: 0;
+  padding: 2px 10px 7px 30px;
+  list-style: none;
+}
+
+.composer-turn-plan-items li {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: 10px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  min-height: 23px;
+  font-size: 11px;
+}
+
+.composer-turn-plan-items li > span:nth-child(2) {
+  overflow-wrap: anywhere;
+}
+
+.composer-turn-plan-items li em {
+  color: #94a3b8;
+  font-size: 10px;
+  font-style: normal;
+  white-space: nowrap;
+}
+
+.composer-turn-plan-state {
+  width: 7px;
+  height: 7px;
+  border: 1px solid #94a3b8;
+  border-radius: 50%;
+}
+
+.composer-turn-plan-items .status-in_progress .composer-turn-plan-state {
+  border-color: #0f766e;
+  box-shadow: inset 0 0 0 1.5px #ffffff;
+  background: #0f766e;
+}
+
+.composer-turn-plan-items .status-completed,
+.composer-turn-plan-items .status-cancelled {
+  color: #94a3b8;
+}
+
+.composer-turn-plan-items .status-completed .composer-turn-plan-state {
+  border-color: #64748b;
+  background: #64748b;
+}
+
+.composer-turn-plan-items .status-cancelled .composer-turn-plan-state {
+  border-style: dashed;
 }
 
 .composer-status-stack.muted {
@@ -4077,6 +4204,11 @@ pre {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.composer-turn-plan + .composer-live-status {
+  border-top: 1px solid #e5eaf0;
+  border-radius: 0;
 }
 
 .composer-live-status strong {
@@ -5745,6 +5877,44 @@ textarea {
 .app-shell.dark .composer-live-status {
   color: #9aa9bc;
   background: #202b3c;
+}
+
+.app-shell.dark .composer-turn-plan,
+.app-shell.dark .composer-status-stack {
+  background: #202b3c;
+}
+
+.app-shell.dark .composer-turn-plan-summary {
+  color: #9aa9bc;
+}
+
+.app-shell.dark .composer-turn-plan-summary:hover {
+  background: #273448;
+}
+
+.app-shell.dark .composer-turn-plan-summary strong {
+  color: #d5dbe5;
+}
+
+.app-shell.dark .composer-turn-plan-icon {
+  color: #5eead4;
+}
+
+.app-shell.dark .composer-turn-plan.finished .composer-turn-plan-icon,
+.app-shell.dark .composer-turn-plan-items .status-completed .composer-turn-plan-state {
+  color: #9aa9bc;
+  border-color: #718096;
+  background: #718096;
+}
+
+.app-shell.dark .composer-turn-plan-items .status-in_progress .composer-turn-plan-state {
+  border-color: #5eead4;
+  box-shadow: inset 0 0 0 1.5px #202b3c;
+  background: #5eead4;
+}
+
+.app-shell.dark .composer-turn-plan + .composer-live-status {
+  border-top-color: #34445b;
 }
 
 .app-shell.dark .composer-status-stack {

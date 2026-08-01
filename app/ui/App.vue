@@ -729,13 +729,43 @@
               </div>
             </div>
             <div
-              v-if="isStreaming"
+              v-if="turnPlan || isStreaming"
               ref="composerStatusStack"
               class="composer-status-stack"
               :class="{ muted: showJumpToBottom }"
               aria-live="polite"
             >
-              <div class="composer-live-status">
+              <section v-if="turnPlan" class="composer-turn-plan" :class="{ expanded: isTurnPlanExpanded, finished: turnPlan.finished }">
+                <button
+                  class="composer-turn-plan-summary"
+                  type="button"
+                  :aria-expanded="isTurnPlanExpanded"
+                  title="展开或收起本轮计划"
+                  @click="toggleTurnPlanExpanded"
+                >
+                  <svg class="composer-turn-plan-icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M9 6h11"></path>
+                    <path d="M9 12h11"></path>
+                    <path d="M9 18h11"></path>
+                    <path d="M4 6h.01"></path>
+                    <path d="M4 12h.01"></path>
+                    <path d="M4 18h.01"></path>
+                  </svg>
+                  <strong>本轮计划 {{ turnPlanProgressLabel }}</strong>
+                  <span>{{ turnPlanCurrentLabel }}</span>
+                  <svg class="composer-turn-plan-chevron" viewBox="0 0 10 10" aria-hidden="true">
+                    <path d="M2 3.5 5 6.5 8 3.5"></path>
+                  </svg>
+                </button>
+                <ol v-if="isTurnPlanExpanded" class="composer-turn-plan-items">
+                  <li v-for="item in turnPlan.items" :key="item.id" :class="`status-${item.status}`">
+                    <span class="composer-turn-plan-state" aria-hidden="true"></span>
+                    <span>{{ item.title }}</span>
+                    <em>{{ turnPlanItemStateLabel(item.status) }}</em>
+                  </li>
+                </ol>
+              </section>
+              <div v-if="isStreaming" class="composer-live-status">
                 <span class="composer-live-spinner" aria-hidden="true"></span>
                 <strong>{{ liveStreamStatusLabel }}</strong>
                 <span class="composer-live-elapsed">{{ streamElapsedSeconds }}s</span>

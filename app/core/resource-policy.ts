@@ -39,6 +39,7 @@ const agentsFileNames = ["AGENTS.md", "agents.md"];
 const modelCapabilityExtensionDir = internalPiExtensionPath("model-capabilities");
 const mediaReferencesExtensionDir = internalPiExtensionPath("media-references");
 const contextErrorsExtensionDir = internalPiExtensionPath("context-errors");
+const turnPlanExtensionDir = internalPiExtensionPath("turn-plan");
 const identityStartMarker = "<!-- PIAGENTUI_ASSISTANT_IDENTITY_START -->";
 const identityEndMarker = "<!-- PIAGENTUI_ASSISTANT_IDENTITY_END -->";
 const windowsAbsolutePathPattern = /^[A-Za-z]:[\\/]/;
@@ -65,6 +66,7 @@ export async function createPiAgentUiResourceOptions(options: {
     additionalExtensionPaths: dedupePaths([
       contextErrorsExtensionDir,
       mediaReferencesExtensionDir,
+      turnPlanExtensionDir,
       ...(isDirectoryRestrictionEnabled(options.cwd) ? [directoryGuardExtensionDir] : []),
       ...enabledExtensionPaths,
       ...(enabledModelCapabilityKinds.length > 0 ? [modelCapabilityExtensionDir] : []),
