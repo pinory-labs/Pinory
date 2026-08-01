@@ -246,9 +246,12 @@ return_base64=true              适合使用 return_base64 开关的接口
 中
 高
 极高
+最高
 ```
 
 `自动` 表示沿用默认设置，不做智能判断。
+
+`max` 是高于 `xhigh` 的独立等级，只在模型目录或显式 `thinkingLevelMap` 声明支持时显示。`xhigh` 不再隐式映射成 `max`；需要兼容特殊上游时应在模型映射中明确填写。
 
 ## 思考兼容格式
 
@@ -257,12 +260,31 @@ return_base64=true              适合使用 return_base64 开关的接口
 ```text
 默认
 DeepSeek
+OpenAI
 OpenRouter
 Qwen
+Qwen Chat Template
 Together
+Z.AI
+Chat Template
+String Thinking
+Ant Ling
 ```
 
-这是底层请求格式兼容项。普通用户不需要频繁调整。
+这是底层请求格式兼容项。普通用户不需要频繁调整。已有模型 `compat` 中的其它字段会原样保留；选择 `Chat Template` 时，手工配置的 `chatTemplateKwargs` 也不会被模型管理界面删除。
+
+## 会话标识兼容
+
+OpenAI Chat Completions / Responses 兼容接口可以按模型选择：
+
+```text
+默认
+OpenAI
+OpenAI（无 session_id）
+OpenRouter
+```
+
+该设置写入 `compat.sessionAffinityFormat`。`OpenAI（无 session_id）` 保留缓存键和 `x-client-request-id`，但不发送部分代理或上游会拒绝的 `session_id` 请求头；`OpenRouter` 改用 `x-session-id`。默认值交给 Pi 按供应商和地址判断，不对 NewAPI、GPT 或其它具体模型写特例。
 
 ## developer role 兼容
 

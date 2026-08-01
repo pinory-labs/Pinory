@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import type { SessionEntry, Skill } from "@earendil-works/pi-coding-agent";
 import { dispatchAgentCommand } from "./agent-command.ts";
-import { fetchProviderModelIds, normalizeRuntimeModelInput, readModelsConfig, saveCapabilityModelsConfig, saveProviderConfig, testProviderModel, type UiCapabilityModelConfig, type UiModelCapabilityGroups, type UiModelCapabilityKind, type UiModelConfigModel, type UiModelsConfig } from "../core/model-config.ts";
+import { fetchProviderModelIds, normalizeDeveloperRoleMode, normalizeMaxTokensField, normalizeRuntimeModelInput, normalizeSessionAffinityFormat, normalizeThinkingCompatFormat, normalizeThinkingLevelMap, readModelsConfig, saveCapabilityModelsConfig, saveProviderConfig, testProviderModel, type UiCapabilityModelConfig, type UiModelCapabilityGroups, type UiModelCapabilityKind, type UiModelConfigModel, type UiModelsConfig } from "../core/model-config.ts";
 import {
   agentDir,
   appHomeDir,
@@ -1438,10 +1438,13 @@ async function readAvailableModels(): Promise<ModelsResponse> {
 
   try {
     const { getSupportedThinkingLevels } = await loadPiAi();
-    const { AuthStorage, ModelRegistry, SettingsManager } = await loadPiCodingAgent();
-    const authStorage = AuthStorage.create(join(agentDir, "auth.json"));
-    const registry = ModelRegistry.create(authStorage, globalModelsFile);
-    const available = registry.getAvailable();
+    const { ModelRuntime, SettingsManager } = await loadPiCodingAgent();
+    const modelRuntime = await ModelRuntime.create({
+      authPath: join(agentDir, "auth.json"),
+      modelsPath: globalModelsFile,
+      allowModelNetwork: false
+    });
+    const available = await modelRuntime.getAvailable();
 
     for (const model of available) {
       const key = `${model.provider}:${model.id}`;
@@ -1873,7 +1876,7 @@ async function handleAgentSessionEvents(sessionId: string, request: IncomingMess
   });
   response.flushHeaders();
   response.write("retry: 1000\n\n");
-  response.write(`data: ${JSON.stringify({ type: "connected", sessionId })}\n\n`);
+  response.write(`data: ${JSON.stringify({ type: "connected", sessionId, agentLifecycleVersion: 2 })}\n\n`);
 
   const unsubscribeEvents = onSequencedSessionEvent((event) => {
     if (event.sessionId !== sessionId) return;
@@ -3658,6 +3661,7 @@ function readModelConfigModels(body: Record<string, unknown>, key: string): UiMo
       thinkingLevelMap: readThinkingLevelMap(record, "thinkingLevelMap"),
       developerRoleMode: readDeveloperRoleMode(record, "developerRoleMode"),
       maxTokensField: readMaxTokensField(record, "maxTokensField"),
+      sessionAffinityFormat: readSessionAffinityFormat(record, "sessionAffinityFormat"),
       input: readStringArray(record, "input"),
       contextWindow: readNullableNumber(record, "contextWindow"),
       maxTokens: readNullableNumber(record, "maxTokens")
@@ -3731,39 +3735,31 @@ function readCapabilityModels(body: Record<string, unknown>, key: string): UiCap
 
 function readDeveloperRoleMode(body: Record<string, unknown>, key: string): UiModelConfigModel["developerRoleMode"] {
   const value = readOptionalString(body, key) ?? "inherit";
-  if (value === "supported" || value === "unsupported") return value;
-  return "inherit";
+  return normalizeDeveloperRoleMode(value);
 }
 
 function readMaxTokensField(body: Record<string, unknown>, key: string): UiModelConfigModel["maxTokensField"] {
   const value = readOptionalString(body, key) ?? "";
-  if (value === "max_completion_tokens" || value === "max_tokens") return value;
-  return "";
+  return normalizeMaxTokensField(value);
+}
+
+function readSessionAffinityFormat(body: Record<string, unknown>, key: string): UiModelConfigModel["sessionAffinityFormat"] {
+  const value = readOptionalString(body, key) ?? "";
+  return normalizeSessionAffinityFormat(value);
 }
 
 function readThinkingCompatFormat(body: Record<string, unknown>, key: string): UiModelConfigModel["thinkingCompat"] {
   const value = readOptionalString(body, key) ?? "";
-  if (value === "" || value === "deepseek" || value === "openrouter" || value === "qwen" || value === "together") {
-    return value;
-  }
-  return "";
+  return normalizeThinkingCompatFormat(value);
 }
 
-function readThinkingLevelMap(body: Record<string, unknown>, key: string): Partial<Record<"off" | "minimal" | "low" | "medium" | "high" | "xhigh", string | null>> {
+function readThinkingLevelMap(body: Record<string, unknown>, key: string): UiModelConfigModel["thinkingLevelMap"] {
   const value = body[key];
   if (value === undefined) return {};
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new Error("Invalid request");
   }
-  const allowed = new Set(["off", "minimal", "low", "medium", "high", "xhigh"]);
-  const result: Partial<Record<"off" | "minimal" | "low" | "medium" | "high" | "xhigh", string | null>> = {};
-  for (const [level, mapped] of Object.entries(value)) {
-    if (!allowed.has(level)) continue;
-    if (mapped === null || typeof mapped === "string") {
-      result[level as "off" | "minimal" | "low" | "medium" | "high" | "xhigh"] = mapped;
-    }
-  }
-  return result;
+  return normalizeThinkingLevelMap(value as Record<string, unknown>);
 }
 
 function readNullableNumber(body: Record<string, unknown>, key: string): number | null {

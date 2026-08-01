@@ -6,5 +6,6 @@ export const thinkingLevels: ThinkingLevel[] = [
   { id: "low", label: "低" },
   { id: "medium", label: "中" },
   { id: "high", label: "高" },
-  { id: "xhigh", label: "极高" }
+  { id: "xhigh", label: "极高" },
+  { id: "max", label: "最高" }
 ];

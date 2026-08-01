@@ -25,7 +25,7 @@ test("normalizes the current-turn plan without allowing multiple active steps", 
   assert.equal(items[1]?.status, "pending");
 });
 
-test("registers a session-local plan tool and clears it at the next agent start", async () => {
+test("keeps a session-local plan through low-level runs and clears it when the request settles", async () => {
   const handlers = new Map<string, Handler[]>();
   const tools: RegisteredTool[] = [];
   const pi = {
@@ -49,6 +49,10 @@ test("registers a session-local plan tool and clears it at the next agent start"
   assert.deepEqual(parseTurnPlanResult(updated)?.items.map((item) => item.id), ["inspect", "verify"]);
 
   await emit(handlers, "agent_start");
+  const retained = await tool.execute("plan-retry", {});
+  assert.deepEqual(parseTurnPlanResult(retained)?.items.map((item) => item.id), ["inspect", "verify"]);
+
+  await emit(handlers, "agent_settled");
   const reset = await tool.execute("plan-2", {});
   assert.deepEqual(parseTurnPlanResult(reset)?.items, []);
 });

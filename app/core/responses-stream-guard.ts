@@ -8,12 +8,12 @@ import {
 } from "@earendil-works/pi-ai";
 import type { AgentSessionLike } from "./pi-types.ts";
 
-type AgentStreamFn = AgentSessionLike["agent"]["streamFn"];
+type AgentStreamFn = AgentSessionLike["agent"]["streamFunction"];
 
 export const incompleteResponsesStreamError = "Upstream Responses stream ended without response.completed";
 
 export function installResponsesStreamGuard(session: AgentSessionLike): void {
-  session.agent.streamFn = createResponsesStreamGuard(session.agent.streamFn);
+  session.agent.streamFunction = createResponsesStreamGuard(session.agent.streamFunction);
 }
 
 export function createResponsesStreamGuard(streamFn: AgentStreamFn): AgentStreamFn {

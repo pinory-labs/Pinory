@@ -15,6 +15,7 @@
 | 项目助手、cwd、工作目录、文件工作台、本轮文件改动与 Git 工作区审核 | `projects.md` |
 | 会话、分叉、从这里编辑、总结标记、分页 | `sessions.md` |
 | 发送消息、流式输出、本轮计划、工具事件、滚动体验 | `chat-flow.md` |
+| Pi 依赖版本、运行时 API、生命周期与升级契约 | `pi-runtime.md` |
 | 模型供应商、模型列表、思考等级、兼容项 | `models.md` |
 | SYSTEM / AGENTS / APPEND_SYSTEM 合成规则 | `prompts.md` |
 | skill / prompt / theme 资源层级 | `resources.md` |

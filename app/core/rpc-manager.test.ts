@@ -283,6 +283,83 @@ test("invalidating an idle session destroys it immediately", async () => {
   assert.equal(disposeCount, 1);
 });
 
+test("accepts the max thinking level exposed by current Pi models", async () => {
+  let thinkingLevel = "off";
+  const inner = {
+    sessionId: "thinking-session",
+    sessionFile: "",
+    isStreaming: false,
+    isCompacting: false,
+    model: undefined,
+    messages: [],
+    extensionRunner: { hasHandlers() { return false; } },
+    setThinkingLevel(level: string) {
+      thinkingLevel = level;
+    },
+    dispose() {}
+  } as unknown as AgentSessionLike;
+  const session = new AgentSessionWrapper(inner);
+
+  try {
+    await session.send({ type: "set_thinking_level", level: "max" });
+    assert.equal(thinkingLevel, "max");
+  } finally {
+    await session.destroy();
+  }
+});
+
+test("returns canonical Pi session stats with context aliases", async () => {
+  const inner = {
+    sessionId: "stats-session",
+    sessionFile: "session.jsonl",
+    sessionName: "Stats",
+    systemPrompt: "",
+    thinkingLevel: "off",
+    isStreaming: false,
+    isCompacting: false,
+    steeringMode: "all",
+    followUpMode: "all",
+    autoCompactionEnabled: true,
+    autoRetryEnabled: true,
+    pendingMessageCount: 0,
+    model: undefined,
+    messages: [],
+    extensionRunner: { hasHandlers() { return false; } },
+    getSessionStats() {
+      return {
+        sessionFile: "session.jsonl",
+        sessionId: "stats-session",
+        totalMessages: 12,
+        userMessages: 4,
+        assistantMessages: 4,
+        toolCalls: 2,
+        toolResults: 2,
+        tokens: { input: 100, output: 20, cacheRead: 80, cacheWrite: 0, total: 200 },
+        cost: 0,
+        contextUsage: { tokens: 150, contextWindow: 1000, percent: 15 }
+      };
+    },
+    dispose() {}
+  } as unknown as AgentSessionLike;
+  const session = new AgentSessionWrapper(inner);
+
+  try {
+    const state = await session.send({ type: "get_state" }) as Record<string, unknown>;
+    const stats = state.sessionStats as Record<string, unknown>;
+    assert.equal(stats.totalMessages, 12);
+    assert.deepEqual(stats.contextUsage, {
+      tokens: 150,
+      contextWindow: 1000,
+      percent: 15,
+      percentage: 15,
+      usedTokens: 150,
+      maxTokens: 1000
+    });
+  } finally {
+    await session.destroy();
+  }
+});
+
 function createModel(id: string): ModelLike {
   return {
     id,

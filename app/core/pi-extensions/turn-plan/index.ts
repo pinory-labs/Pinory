@@ -49,7 +49,7 @@ export default function piAgentUiTurnPlan(pi: ExtensionAPI): void {
     items = [];
   };
 
-  pi.on("agent_start", reset);
+  pi.on("agent_settled", reset);
   pi.on("session_start", reset);
   pi.on("session_tree", reset);
   pi.on("session_shutdown", reset);
@@ -62,11 +62,9 @@ export default function piAgentUiTurnPlan(pi: ExtensionAPI): void {
   pi.registerTool({
     name: turnPlanToolName,
     label: "Turn Plan",
-    description: "Read or replace the short execution plan for the current user request. Use only for tasks with at least three meaningful steps or when the user explicitly asks for a plan.",
-    promptSnippet: "Use turn_plan for substantial multi-step work; keep it current and do not use it for simple requests.",
+    description: "Read or replace a concise 3-8 step plan for the current request.",
     promptGuidelines: [
-      "turn_plan is only for this user request. Keep 3-8 concise steps, at most one in_progress, and update it after meaningful progress.",
-      "Do not use turn_plan as persistent task storage; pi-tasks is separate."
+      "Use turn_plan only when requested or the work has 3+ meaningful steps; keep at most one in_progress, update after meaningful progress, and never use it as persistent task storage."
     ],
     parameters: turnPlanParameters,
     async execute(_toolCallId, params) {

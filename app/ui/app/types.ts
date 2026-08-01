@@ -443,15 +443,17 @@ export type Model = {
   input: string[];
 };
 
-export type ThinkingCompatFormat = "" | "deepseek" | "openrouter" | "qwen" | "together";
+export type ThinkingCompatFormat = "" | "openai" | "openrouter" | "deepseek" | "together" | "zai" | "qwen" | "chat-template" | "qwen-chat-template" | "string-thinking" | "ant-ling";
 
-export type ThinkingLevelId = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+export type ThinkingLevelId = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export type ThinkingLevelMap = Partial<Record<ThinkingLevelId, string | null>>;
 
 export type ModelDeveloperRoleMode = "inherit" | "supported" | "unsupported";
 
 export type MaxTokensFieldMode = "" | "max_completion_tokens" | "max_tokens";
+
+export type SessionAffinityFormat = "" | "openai" | "openai-nosession" | "openrouter";
 
 export type ModelConfigModel = {
   id: string;
@@ -463,6 +465,7 @@ export type ModelConfigModel = {
   thinkingLevelMap: ThinkingLevelMap;
   developerRoleMode: ModelDeveloperRoleMode;
   maxTokensField: MaxTokensFieldMode;
+  sessionAffinityFormat: SessionAffinityFormat;
   input: string[];
   contextWindow: number | null;
   maxTokens: number | null;
@@ -536,6 +539,7 @@ export type AgentState = {
   autoCompactionEnabled: boolean;
   messageCount: number;
   pendingMessageCount: number;
+  sessionStats?: SessionStats;
   contextUsage?: {
     percent?: number;
     percentage?: number;

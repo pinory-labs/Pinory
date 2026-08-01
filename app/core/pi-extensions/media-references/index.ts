@@ -46,7 +46,7 @@ export default function piAgentUiMediaReferences(pi: ExtensionAPI): void {
     return changed ? { messages } : undefined;
   });
 
-  pi.on("agent_end", () => transientImages.clear());
+  pi.on("agent_settled", () => transientImages.clear());
   pi.on("session_shutdown", () => transientImages.clear());
 }
 

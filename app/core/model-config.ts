@@ -45,17 +45,19 @@ const legacyImageApiModes: Record<string, string> = {
   "openai-images-return-base64": "return-base64"
 };
 
-const supportedThinkingCompatFormats = new Set(["", "deepseek", "openrouter", "qwen", "together"]);
+const supportedThinkingCompatFormats = new Set(["", "openai", "deepseek", "openrouter", "qwen", "qwen-chat-template", "together", "zai", "chat-template", "string-thinking", "ant-ling"]);
 
-type UiThinkingCompatFormat = "" | "deepseek" | "openrouter" | "qwen" | "together";
+type UiThinkingCompatFormat = "" | "openai" | "deepseek" | "openrouter" | "qwen" | "qwen-chat-template" | "together" | "zai" | "chat-template" | "string-thinking" | "ant-ling";
 
-type UiThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+type UiThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 type UiThinkingLevelMap = Partial<Record<UiThinkingLevel, string | null>>;
 
 type UiDeveloperRoleMode = "inherit" | "supported" | "unsupported";
 
 type UiMaxTokensField = "" | "max_completion_tokens" | "max_tokens";
+
+type UiSessionAffinityFormat = "" | "openai" | "openai-nosession" | "openrouter";
 
 export type UiModelConfigModel = {
   id: string;
@@ -67,6 +69,7 @@ export type UiModelConfigModel = {
   thinkingLevelMap: UiThinkingLevelMap;
   developerRoleMode: UiDeveloperRoleMode;
   maxTokensField: UiMaxTokensField;
+  sessionAffinityFormat: UiSessionAffinityFormat;
   input: string[];
   contextWindow: number | null;
   maxTokens: number | null;
@@ -262,6 +265,7 @@ export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
       thinkingLevelMap: model.reasoning ? normalizeThinkingLevelMap(model.thinkingLevelMap) : {},
       developerRoleMode: normalizeDeveloperRoleMode(model.developerRoleMode),
       maxTokensField: normalizeMaxTokensField(model.maxTokensField),
+      sessionAffinityFormat: normalizeSessionAffinityFormat(model.sessionAffinityFormat),
       input: normalizeRuntimeModelInput(providerName, baseUrl, model.id, model.input),
       contextWindow: normalizeOptionalNumber(model.contextWindow),
       maxTokens: normalizeOptionalNumber(model.maxTokens)
@@ -521,6 +525,7 @@ function toUiProvider(providerName: string, providerConfig: StoredProviderConfig
       thinkingLevelMap: readThinkingLevelMap(model.thinkingLevelMap),
       developerRoleMode: readDeveloperRoleMode(model.compat),
       maxTokensField: readMaxTokensField(model.compat),
+      sessionAffinityFormat: readSessionAffinityFormat(model.compat),
       input: normalizeRuntimeModelInput(providerName, providerConfig.baseUrl, model.id, model.input),
       contextWindow: model.contextWindow ?? null,
       maxTokens: model.maxTokens ?? null
@@ -769,7 +774,13 @@ function mergeStoredModel(existing: StoredModelConfig | undefined, input: UiMode
     input: input.input.length > 0 ? input.input : undefined,
     contextWindow: input.contextWindow ?? undefined,
     maxTokens: input.maxTokens ?? undefined,
-    compat: mergeModelCompat(existing?.compat, input.thinkingCompat, input.developerRoleMode, input.maxTokensField)
+    compat: mergeModelCompat(
+      existing?.compat,
+      input.thinkingCompat,
+      input.developerRoleMode,
+      input.maxTokensField,
+      input.sessionAffinityFormat
+    )
   };
 }
 
@@ -794,20 +805,24 @@ function isKnownTextOnlyVisionIncompatibleModel(providerName: string, baseUrl: s
   return value.includes("deepseek");
 }
 
-function normalizeThinkingCompatFormat(value: string): UiThinkingCompatFormat {
+export function normalizeThinkingCompatFormat(value: string): UiThinkingCompatFormat {
   return supportedThinkingCompatFormats.has(value) ? value as UiThinkingCompatFormat : "";
 }
 
-function normalizeDeveloperRoleMode(value: string): UiDeveloperRoleMode {
+export function normalizeDeveloperRoleMode(value: string): UiDeveloperRoleMode {
   return value === "supported" || value === "unsupported" ? value : "inherit";
 }
 
-function normalizeMaxTokensField(value: string): UiMaxTokensField {
+export function normalizeMaxTokensField(value: string): UiMaxTokensField {
   return value === "max_completion_tokens" || value === "max_tokens" ? value : "";
 }
 
-function normalizeThinkingLevelMap(value: UiThinkingLevelMap): UiThinkingLevelMap {
-  const allowed = new Set<UiThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh"]);
+export function normalizeSessionAffinityFormat(value: string): UiSessionAffinityFormat {
+  return value === "openai" || value === "openai-nosession" || value === "openrouter" ? value : "";
+}
+
+export function normalizeThinkingLevelMap(value: Record<string, unknown>): UiThinkingLevelMap {
+  const allowed = new Set<UiThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
   const result: UiThinkingLevelMap = {};
   for (const [key, item] of Object.entries(value)) {
     if (!allowed.has(key as UiThinkingLevel)) continue;
@@ -845,11 +860,17 @@ function readMaxTokensField(value: JsonValue | undefined): UiMaxTokensField {
   return typeof value.maxTokensField === "string" ? normalizeMaxTokensField(value.maxTokensField) : "";
 }
 
+function readSessionAffinityFormat(value: JsonValue | undefined): UiSessionAffinityFormat {
+  if (!isRecord(value)) return "";
+  return typeof value.sessionAffinityFormat === "string" ? normalizeSessionAffinityFormat(value.sessionAffinityFormat) : "";
+}
+
 function mergeModelCompat(
   existing: JsonValue | undefined,
   thinkingCompat: UiThinkingCompatFormat,
   developerRoleMode: UiDeveloperRoleMode,
-  maxTokensField: UiMaxTokensField
+  maxTokensField: UiMaxTokensField,
+  sessionAffinityFormat: UiSessionAffinityFormat
 ): JsonValue | undefined {
   const base = isRecord(existing) ? { ...existing } : {};
   if (thinkingCompat) {
@@ -871,6 +892,11 @@ function mergeModelCompat(
     base.maxTokensField = maxTokensField;
   } else {
     delete base.maxTokensField;
+  }
+  if (sessionAffinityFormat) {
+    base.sessionAffinityFormat = sessionAffinityFormat;
+  } else {
+    delete base.sessionAffinityFormat;
   }
   return Object.keys(base).length > 0 ? base as JsonValue : undefined;
 }

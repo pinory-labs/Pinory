@@ -157,6 +157,10 @@ type RuntimeEventPayload = {
   result?: unknown;
   errorMessage?: unknown;
   aborted?: unknown;
+  attempt?: unknown;
+  maxAttempts?: unknown;
+  source?: unknown;
+  agentLifecycleVersion?: unknown;
   eventSeq?: unknown;
 };
 type SessionModelContext = {
@@ -352,7 +356,8 @@ const thinkingLevelDescriptions: Record<string, string> = {
   low: "低",
   medium: "中",
   high: "高",
-  xhigh: "极高"
+  xhigh: "极高",
+  max: "最高"
 };
 
 const taskSchedulePresetOptions = [
@@ -578,6 +583,7 @@ export default defineComponent({
     const refreshFeedbackTimer = ref<number | null>(null);
     const eventSource = ref<EventSource | null>(null);
     const lastEventSeqBySession = new Map<string, number>();
+    const settledLifecycleSessions = new Set<string>();
     const refreshTimer = ref<number | null>(null);
     const messageList = ref<HTMLElement | null>(null);
     const messageContent = ref<HTMLElement | null>(null);
@@ -628,10 +634,22 @@ export default defineComponent({
     ];
     const thinkingCompatOptions = [
       { id: "", label: "默认" },
+      { id: "openai", label: "OpenAI" },
       { id: "deepseek", label: "DeepSeek" },
       { id: "openrouter", label: "OpenRouter" },
       { id: "qwen", label: "Qwen" },
-      { id: "together", label: "Together" }
+      { id: "qwen-chat-template", label: "Qwen Chat Template" },
+      { id: "together", label: "Together" },
+      { id: "zai", label: "Z.AI" },
+      { id: "chat-template", label: "Chat Template" },
+      { id: "string-thinking", label: "String Thinking" },
+      { id: "ant-ling", label: "Ant Ling" }
+    ];
+    const sessionAffinityOptions = [
+      { id: "", label: "默认" },
+      { id: "openai", label: "OpenAI" },
+      { id: "openai-nosession", label: "OpenAI（无 session_id）" },
+      { id: "openrouter", label: "OpenRouter" }
     ];
 
     const activeProject = computed(() => projects.value.find((project) => project.id === activeProjectId.value) ?? projects.value[0] ?? fallbackProject);
@@ -848,8 +866,9 @@ export default defineComponent({
           : undefined
       };
     });
+    const reportedSessionStats = computed(() => sessionStats.value ?? currentSessionStats.value);
     const currentSessionContextPercent = computed(() =>
-      currentSessionStats.value.contextUsage?.percentage ?? agentState.value?.contextUsage?.percentage ?? agentState.value?.contextUsage?.percent
+      reportedSessionStats.value.contextUsage?.percentage ?? agentState.value?.contextUsage?.percentage ?? agentState.value?.contextUsage?.percent
     );
     const hasEarlierMessages = computed(() => messageWindowHasMoreBefore.value && Boolean(messageWindowCursor.value));
     const messageWindowSummary = computed(() => (
@@ -1166,12 +1185,12 @@ export default defineComponent({
     const rightPanelToggleTitle = computed(() => (isRightPanelVisible.value ? "隐藏右侧栏" : "显示右侧栏"));
     const themeToggleTitle = computed(() => (isDarkMode.value ? "切换浅色模式" : "切换深色模式"));
     const topbarStats = computed(() => [
-      { label: "消息", value: formatStat(currentSessionStats.value.totalMessages) },
-      { label: "输入", value: formatStat(currentSessionStats.value.tokens.input) },
-      { label: "输出", value: formatStat(currentSessionStats.value.tokens.output) },
+      { label: "消息", value: formatStat(reportedSessionStats.value.totalMessages) },
+      { label: "输入", value: formatStat(reportedSessionStats.value.tokens.input) },
+      { label: "输出", value: formatStat(reportedSessionStats.value.tokens.output) },
       {
         label: "缓存命中率",
-        value: formatCacheHitRate(currentSessionStats.value.tokens.input, currentSessionStats.value.tokens.cacheRead)
+        value: formatCacheHitRate(reportedSessionStats.value.tokens.input, reportedSessionStats.value.tokens.cacheRead)
       },
       { label: "上下文", value: formatContextPercent(currentSessionContextPercent.value) }
     ]);
@@ -1611,6 +1630,7 @@ export default defineComponent({
         thinkingLevelMap: { ...(model.thinkingLevelMap ?? {}) },
         developerRoleMode: model.developerRoleMode ?? "inherit",
         maxTokensField: model.maxTokensField ?? "",
+        sessionAffinityFormat: model.sessionAffinityFormat ?? "",
         input: model.input && model.input.length > 0 ? [...model.input] : ["text"],
         contextWindow: model.contextWindow ?? null,
         maxTokens: model.maxTokens ?? null
@@ -1953,7 +1973,7 @@ export default defineComponent({
     }
 
     function isThinkingLevelAvailable(map: ThinkingLevelMap, level: ThinkingLevelId) {
-      if (level === "xhigh") return map.xhigh !== undefined && map.xhigh !== null;
+      if (level === "xhigh" || level === "max") return map[level] !== undefined && map[level] !== null;
       return map[level] !== null;
     }
 
@@ -1996,13 +2016,13 @@ export default defineComponent({
     }
 
     function defaultThinkingLevelValue(level: ThinkingLevelId) {
-      return level === "xhigh" ? "max" : level;
+      return level;
     }
 
     function isThinkingLevelMap(value: unknown): value is ThinkingLevelMap {
       if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
       return Object.entries(value).every(([key, item]) =>
-        ["off", "minimal", "low", "medium", "high", "xhigh"].includes(key) &&
+        ["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(key) &&
         (item === null || typeof item === "string")
       );
     }
@@ -3815,7 +3835,7 @@ export default defineComponent({
       }
       const data = agent.state;
       agentState.value = data;
-      sessionStats.value = currentSessionStats.value;
+      sessionStats.value = data.sessionStats ?? null;
       if (options.updateSystemPrompt) {
         systemPrompt.value = typeof data.systemPrompt === "string" ? data.systemPrompt : null;
       }
@@ -3935,10 +3955,22 @@ export default defineComponent({
           startStreamingDisplay();
           agentPhase.value = { kind: "waiting_model" };
           break;
-      case "agent_end": {
+        case "agent_end": {
           const appendedAgentEndMessage = appendLatestAgentEndMessage(data.messages);
+          if (settledLifecycleSessions.has(sessionId)) break;
           const minimumMessageCount = messages.value.length;
           const fallbackMessages = appendedAgentEndMessage ? [...messages.value] : [];
+          agentPhase.value = null;
+          finishTurnPlanDisplay();
+          endStreamingDisplay();
+          void refreshRuntimeAfterAgentEnd(minimumMessageCount, fallbackMessages);
+          void refreshGitReview();
+          break;
+        }
+        case "agent_settled": {
+          if (!settledLifecycleSessions.has(sessionId)) break;
+          const minimumMessageCount = messages.value.length;
+          const fallbackMessages = [...messages.value];
           agentPhase.value = null;
           finishTurnPlanDisplay();
           endStreamingDisplay();
@@ -4037,6 +4069,22 @@ export default defineComponent({
           setCompactStatus("正在总结...", "working");
           notice.value = "正在总结会话...";
           break;
+        case "summarization_retry_scheduled": {
+          if (!isCompacting.value) break;
+          const attempt = typeof data.attempt === "number" ? data.attempt : undefined;
+          const maxAttempts = typeof data.maxAttempts === "number" ? data.maxAttempts : undefined;
+          const progress = attempt !== undefined && maxAttempts !== undefined ? `（${attempt}/${maxAttempts}）` : "";
+          setCompactStatus(`总结请求暂时失败，等待重试${progress}`, "working");
+          notice.value = `总结请求暂时失败，正在等待重试${progress}。`;
+          break;
+        }
+        case "summarization_retry_attempt_start":
+          if (data.source !== "compaction" || !isCompacting.value) break;
+          setCompactStatus("正在重试总结...", "working");
+          notice.value = "正在重试总结会话...";
+          break;
+        case "summarization_retry_finished":
+          break;
         case "compaction_end":
         case "auto_compaction_end":
           isCompacting.value = false;
@@ -4064,6 +4112,11 @@ export default defineComponent({
       if (!sessionId) return true;
       if (data.type === "connected") {
         if (!lastEventSeqBySession.has(sessionId)) lastEventSeqBySession.set(sessionId, 0);
+        if (data.agentLifecycleVersion === 2) {
+          settledLifecycleSessions.add(sessionId);
+        } else {
+          settledLifecycleSessions.delete(sessionId);
+        }
         return false;
       }
       const seq = typeof data.eventSeq === "number" ? data.eventSeq : undefined;
@@ -7413,6 +7466,7 @@ export default defineComponent({
       apiOptions,
       attachmentImageSrc,
       thinkingCompatOptions,
+      sessionAffinityOptions,
       activeTopPanel,
       agentState,
       cancelDeleteSession,

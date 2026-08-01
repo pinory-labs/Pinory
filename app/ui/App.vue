@@ -1482,6 +1482,12 @@
                               <option v-for="item in thinkingCompatOptions" :key="item.id || 'default'" :value="item.id">{{ item.label }}</option>
                             </select>
                           </label>
+                          <label>
+                            会话标识
+                            <select v-model="selectedModelDraft.sessionAffinityFormat">
+                              <option v-for="item in sessionAffinityOptions" :key="item.id || 'default'" :value="item.id">{{ item.label }}</option>
+                            </select>
+                          </label>
                           <label><input :checked="selectedModelDraft.input.includes('image')" type="checkbox" @change="toggleModelImageInput(selectedModelDraft)" /> 支持图像输入</label>
                           <label><input :checked="selectedModelDraft.developerRoleMode === 'unsupported'" type="checkbox" @change="toggleModelDeveloperRoleCompat(selectedModelDraft, $event)" /> 兼容旧接口</label>
                         </div>

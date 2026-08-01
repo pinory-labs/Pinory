@@ -1,7 +1,6 @@
 ﻿import { mkdirSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import {
-  AuthStorage,
   createAgentSessionFromServices,
   createAgentSessionServices,
   SessionManager,
@@ -510,11 +509,9 @@ export async function startRpcSession(
       agentDir,
       settingsManager
     });
-    const authStorage = AuthStorage.create(join(agentDir, "auth.json"));
     const services = await createAgentSessionServices({
       cwd,
       agentDir,
-      authStorage,
       settingsManager,
       resourceLoaderOptions
     });
@@ -561,7 +558,8 @@ function preparePiAgentUiEnvironment(cwd: string): void {
   applyPiAgentUiEnvironment(cwd);
 }
 function getSessionState(session: AgentSession): JsonValue {
-  const contextUsage = session.getContextUsage();
+  const sessionStats = session.getSessionStats();
+  const contextUsage = sessionStats.contextUsage;
   return {
     model: cloneToJsonValue(session.model),
     thinkingLevel: session.thinkingLevel,
@@ -577,6 +575,7 @@ function getSessionState(session: AgentSession): JsonValue {
     autoRetryEnabled: session.autoRetryEnabled,
     messageCount: session.messages.length,
     pendingMessageCount: session.pendingMessageCount,
+    sessionStats: normalizeSessionStats(sessionStats),
     contextUsage: contextUsage
       ? {
           percent: contextUsage.percent,
@@ -608,7 +607,9 @@ function normalizeSessionStats(stats: ReturnType<AgentSession["getSessionStats"]
     contextUsage: contextUsage
       ? {
           ...cloneJsonRecord(contextUsage),
-          percentage: contextUsage.percent
+          percentage: contextUsage.percent,
+          usedTokens: contextUsage.tokens,
+          maxTokens: contextUsage.contextWindow
         }
       : null
   };
@@ -738,7 +739,7 @@ function isNonEmptyString(value: unknown): value is string {
 }
 
 function readThinkingLevel(value: string): ThinkingLevel {
-  if (value === "off" || value === "minimal" || value === "low" || value === "medium" || value === "high" || value === "xhigh") {
+  if (value === "off" || value === "minimal" || value === "low" || value === "medium" || value === "high" || value === "xhigh" || value === "max") {
     return value;
   }
   throw new Error(`Unsupported thinking level: ${value}`);
