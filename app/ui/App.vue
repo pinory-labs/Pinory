@@ -673,10 +673,17 @@
                     </template>
                   </template>
                   <p v-else-if="message.text" class="message-text">{{ message.text }}</p>
-                  <div v-if="isAssistantMessageError(message)" class="assistant-error-block">
-                    <strong>{{ assistantErrorTitle(message) }}</strong>
+                  <details v-if="isAssistantMessageError(message)" class="assistant-error-block">
+                    <summary>
+                      <span class="assistant-error-state" aria-hidden="true">
+                        <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"></circle><path d="M8 4.8v3.8M8 11.2h.01"></path></svg>
+                      </span>
+                      <strong>{{ assistantErrorTitle(message) }}</strong>
+                      <span class="assistant-error-preview">{{ message.errorMessage || 'PiAgent 返回了错误，但没有提供错误详情。' }}</span>
+                      <svg class="assistant-error-chevron" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5"></path></svg>
+                    </summary>
                     <pre>{{ message.errorMessage || 'PiAgent 返回了错误，但没有提供错误详情。' }}</pre>
-                  </div>
+                  </details>
                 </div>
                 <div v-if="message.role === 'system' || shouldShowAssistantFooter(message)" class="assistant-footer">
                   <span v-if="message.role === 'system'">{{ systemMetaLabel(message) }}</span>

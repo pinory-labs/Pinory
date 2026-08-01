@@ -466,8 +466,16 @@ button > svg {
 
 .app-shell.dark .assistant-error-block {
   color: #fecaca;
+}
+
+.app-shell.dark .assistant-error-block summary:is(:hover, :focus-visible) {
   background: rgba(248, 113, 113, 0.08);
-  border-color: rgba(248, 113, 113, 0.35);
+}
+
+.app-shell.dark .assistant-error-block pre {
+  color: #d6deea;
+  background: #121923;
+  border-color: #263244;
 }
 
 .app-shell.dark .message-list {
@@ -3315,29 +3323,108 @@ button > svg {
 }
 
 .assistant-error-block {
-  display: grid;
-  gap: 6px;
   width: min(100%, 760px);
-  padding: 9px 10px;
   color: #991b1b;
-  background: #fff5f5;
-  border: 1px solid #fecaca;
-  border-radius: 7px;
+  font-size: 12px;
+}
+
+.assistant-error-block summary {
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 28px;
+  gap: 6px;
+  padding: 3px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.assistant-error-block summary::-webkit-details-marker {
+  display: none;
+}
+
+.assistant-error-block summary:is(:hover, :focus-visible) {
+  background: #fff1f2;
+  outline: none;
+}
+
+.assistant-error-state {
+  display: grid;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  place-items: center;
+  color: #dc2626;
+}
+
+.assistant-error-state svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.6;
 }
 
 .assistant-error-block strong {
+  flex: 0 0 auto;
   font-size: 12px;
   font-weight: 500;
 }
 
-.assistant-error-block pre {
-  max-height: 260px;
-  margin: 0;
-  overflow: auto;
-  color: inherit;
+.assistant-error-preview {
+  flex: 1 1 auto;
+  max-width: min(480px, 48vw);
+  min-width: 0;
+  overflow: hidden;
+  color: #9f4d4d;
   font-family: Consolas, "Cascadia Mono", monospace;
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assistant-error-chevron {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.6;
+  opacity: 0;
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+.assistant-error-block summary:is(:hover, :focus-visible) .assistant-error-chevron,
+.assistant-error-block[open] .assistant-error-chevron {
+  opacity: 0.8;
+}
+
+.assistant-error-block[open] .assistant-error-chevron {
+  transform: rotate(180deg);
+}
+
+.assistant-error-block[open] .assistant-error-preview {
+  display: none;
+}
+
+.assistant-error-block pre {
+  max-height: 180px;
+  margin: 2px 0 0 26px;
+  overflow: auto;
+  padding: 7px 9px;
+  color: #4b5563;
+  background: #f8fafc;
+  border: 1px solid #e5e7eb;
+  border-radius: 5px;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 11px;
+  line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-word;
 }

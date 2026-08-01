@@ -1,14 +1,11 @@
 <template>
   <div class="assistant-process" :class="{ active: state === 'running', expanded: open }" :data-state="state">
     <button class="assistant-process-row" type="button" :aria-expanded="open" @click="toggleOpen">
-      <span class="assistant-process-state" aria-hidden="true">
+      <span v-if="state !== 'completed'" class="assistant-process-state" aria-hidden="true">
         <svg v-if="state === 'cancelled'" viewBox="0 0 16 16">
           <path d="M4 8h8"></path>
         </svg>
-        <span v-else-if="state === 'running'"></span>
-        <svg v-else viewBox="0 0 16 16">
-          <path d="m3.5 8 3 3 6-6"></path>
-        </svg>
+        <span v-else></span>
       </span>
       <strong>{{ title }}</strong>
       <span v-if="preview" class="assistant-process-preview" :title="preview">{{ preview }}</span>
