@@ -10,7 +10,7 @@ import { assertPathAllowedByDirectoryRestriction } from "../directory-guard.ts";
 import { runWithChannelTurnContext } from "./context.ts";
 import type { ChannelAttachment, ChannelReply } from "./index.ts";
 
-type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 type ChannelWorkerRequest = {
   id: string;
@@ -22,7 +22,7 @@ type ChannelWorkerRequest = {
   modelPattern?: string;
 };
 
-const thinkingLevels = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh"]);
+const thinkingLevels = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
 async function main(): Promise<void> {
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });

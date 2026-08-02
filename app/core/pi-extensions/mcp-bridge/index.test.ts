@@ -13,6 +13,7 @@ import mcpBridge from "./index.ts";
 type Handler = (event: Record<string, unknown>, context: { cwd: string }) => unknown | Promise<unknown>;
 type RegisteredTool = {
   name: string;
+  promptSnippet?: string;
   execute: (
     id: string,
     params: Record<string, unknown>,
@@ -48,6 +49,7 @@ test("MCP bridge streams progress, honors per-tool timeout, cancels, and redacts
     await emit(handlers, "session_start", {}, root);
 
     const quick = requireTool(tools, "mcp__demo__worker__quick");
+    assert.equal(quick.promptSnippet, undefined);
     const updates: unknown[] = [];
     const quickResult = await quick.execute("quick-1", { delayMs: 120 }, undefined, (update) => updates.push(update));
     assert.match(quickResult.content[0]?.text ?? "", /120/);

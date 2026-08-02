@@ -7,6 +7,7 @@ import turnPlanExtension, { normalizeTurnPlanItems, projectTurnPlanContext } fro
 type Handler = (event: Record<string, unknown>) => unknown | Promise<unknown>;
 type RegisteredTool = {
   name: string;
+  promptGuidelines?: string[];
   execute: (id: string, params: { items?: unknown[] }) => Promise<unknown>;
 };
 
@@ -40,6 +41,13 @@ test("keeps a session-local plan through low-level runs and clears it when the r
 
   const tool = tools.find((item) => item.name === "turn_plan");
   assert.ok(tool);
+  assert.equal(tool.promptGuidelines, undefined);
+  const prompt = await handlers.get("before_agent_start")?.[0]?.({
+    type: "before_agent_start",
+    systemPrompt: "base",
+    systemPromptOptions: { selectedTools: ["turn_plan"] }
+  }) as { systemPrompt?: string } | undefined;
+  assert.match(prompt?.systemPrompt ?? "", /^base\n\nUse `turn_plan` only when requested or work has 3\+ meaningful steps;/);
   const updated = await tool.execute("plan-1", {
     items: [
       { id: "inspect", title: "Inspect", status: "in_progress" },

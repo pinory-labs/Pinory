@@ -378,7 +378,6 @@ function registerMcpTool(
     name: toolName,
     label: tool.title ?? tool.name,
     description: tool.description ?? `MCP tool ${tool.name} from ${plan.serverName}`,
-    promptSnippet: `Call MCP tool ${tool.name} from ${plan.serverName}`,
     parameters: Unsafe(normalizeInputSchema(tool.inputSchema)),
     prepareArguments(args) {
       return prepareMcpArguments(args, tool.inputSchema);

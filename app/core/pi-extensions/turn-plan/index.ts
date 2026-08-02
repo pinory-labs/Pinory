@@ -59,13 +59,17 @@ export default function piAgentUiTurnPlan(pi: ExtensionAPI): void {
     return messages === event.messages ? undefined : { messages: messages as typeof event.messages };
   });
 
+  pi.on("before_agent_start", (event) => {
+    if (!(event.systemPromptOptions.selectedTools ?? []).includes(turnPlanToolName)) return undefined;
+    return {
+      systemPrompt: `${event.systemPrompt}\n\nUse \`turn_plan\` only when requested or work has 3+ meaningful steps; keep 3-8 steps, at most one \`in_progress\`, update after meaningful progress, and never use it as persistent task storage.`
+    };
+  });
+
   pi.registerTool({
     name: turnPlanToolName,
     label: "Turn Plan",
     description: "Read or replace a concise 3-8 step plan for the current request.",
-    promptGuidelines: [
-      "Use turn_plan only when requested or the work has 3+ meaningful steps; keep at most one in_progress, update after meaningful progress, and never use it as persistent task storage."
-    ],
     parameters: turnPlanParameters,
     async execute(_toolCallId, params) {
       if (params.items !== undefined) {

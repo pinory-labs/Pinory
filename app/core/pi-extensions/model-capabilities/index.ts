@@ -64,8 +64,8 @@ const openAiImageApis = new Set([
   "openai-images-return-base64"
 ]);
 const capabilityToolPromptGuidance: Record<string, string> = {
-  image_generate: "Use `image_generate` when the user asks to create, generate, or render an image; for image-to-image, pass reference image paths in inputImagePaths.",
-  video_generate: "Use `video_generate` when the user asks to create or generate a video; for image-to-video, pass reference image paths in inputImagePaths.",
+  image_generate: "Use `image_generate` to create or edit images; pass image-to-image references in `inputImagePaths`.",
+  video_generate: "Use `video_generate` to create videos; pass image-to-video references in `inputImagePaths`.",
   text_to_speech: "Use `text_to_speech` when the user asks to read text aloud, create a voiceover, or generate speech audio.",
   speech_to_text: "Use `speech_to_text` when the user asks to transcribe, summarize spoken audio, or convert a voice file to text."
 };
@@ -76,15 +76,6 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
     name: "image_generate",
     label: "Image Generate",
     description: "Generate an image file using the configured PiAgentUI image generation capability model. Supports optional image-to-image inputs through inputImagePaths when the selected provider/model supports them.",
-    promptSnippet: "Use image_generate when the user asks to create or generate an image, including image-to-image requests with an uploaded or referenced image path.",
-    promptGuidelines: [
-      "Use the current project context; generated images are saved under the project Attachments directory.",
-      "Do not ask the user for API details or model names. Always use the configured default image generation capability model.",
-      "For image-to-image requests, pass uploaded or referenced project image paths as inputImagePaths instead of claiming the tool cannot use reference images.",
-      "Only say image-to-image is unsupported after image_generate fails with a provider/model capability error.",
-      "The generated image is rendered from the tool result. Do not call read only to display it after a successful generation.",
-      "Return the generated file path to the user."
-    ],
     parameters: Type.Object({
       prompt: Type.String({ description: "Image prompt." }),
       size: Type.Optional(Type.String({ description: "Optional output size such as 1024x1024. Omit it to let the provider choose." })),
@@ -121,14 +112,6 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
     name: "video_generate",
     label: "Video Generate",
     description: "Generate a video file using the configured PiAgentUI video generation capability model. Supports optional reference images through inputImagePaths when the selected provider/model supports it.",
-    promptSnippet: "Use video_generate when the user asks to create or generate a video, including image-to-video requests with uploaded or referenced image paths.",
-    promptGuidelines: [
-      "Use the current project context; generated videos are saved under the project Attachments directory.",
-      "Do not ask the user for API details or model names. Always use the configured default video generation capability model.",
-      "For image-to-video requests, pass uploaded or referenced project image paths as inputImagePaths.",
-      "The generated video is rendered from the tool result. Do not call read only to display it after a successful generation.",
-      "For long-running providers, wait for the task result and return the generated file path."
-    ],
     parameters: Type.Object({
       prompt: Type.String({ description: "Video prompt." }),
       inputImagePaths: Type.Optional(Type.Array(Type.String({ description: "Project image path, data URL, or HTTP URL for image-to-video providers." }))),
@@ -163,12 +146,6 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
     name: "text_to_speech",
     label: "Text to Speech",
     description: "Generate an audio file from text using the configured PiAgentUI text-to-speech capability model.",
-    promptSnippet: "Use text_to_speech when the user asks to read text aloud, create a voiceover, or generate speech audio.",
-    promptGuidelines: [
-      "Use the current project context; generated audio is saved under the project Attachments directory.",
-      "Do not ask the user for API details. Use the configured text-to-speech capability model unless the user explicitly names a configured model.",
-      "Return the generated file path to the user."
-    ],
     parameters: Type.Object({
       text: Type.String({ description: "Text to synthesize." }),
       voice: Type.Optional(Type.String({ description: "Voice name when the provider supports it, for example alloy." })),
@@ -205,12 +182,6 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
     name: "speech_to_text",
     label: "Speech to Text",
     description: "Transcribe an audio file using the configured PiAgentUI speech-to-text capability model.",
-    promptSnippet: "Use speech_to_text when the user asks to transcribe, summarize spoken audio, or convert a voice file to text.",
-    promptGuidelines: [
-      "Only read audio files from the current project directory.",
-      "Do not ask the user for API details. Use the configured speech-to-text capability model unless the user explicitly names a configured model.",
-      "Return the transcript directly and include the source file path when helpful."
-    ],
     parameters: Type.Object({
       audioPath: Type.String({ description: "Audio file path, relative to the current project when possible." }),
       language: Type.Optional(Type.String({ description: "Optional language hint such as zh, en, or ja." })),
@@ -244,7 +215,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
       .map(([, guidance]) => `- ${guidance}`);
     if (lines.length === 0) return undefined;
     return {
-      systemPrompt: `${event.systemPrompt}\n\nPiAgentUI capability tools:\n${lines.join("\n")}`
+      systemPrompt: `${event.systemPrompt}\n\nCapability tools:\n${lines.join("\n")}`
     };
   });
 }

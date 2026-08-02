@@ -1134,13 +1134,6 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 		name: "mempalace_remember",
 		label: "Remember",
 		description: "Save explicit long-term user preferences, project decisions, or stable facts into MemPalace memory.",
-		promptSnippet: "Save explicit long-term memories to MemPalace local/global memory",
-		promptGuidelines: [
-			"Use mempalace_remember when the user explicitly asks to remember something, says future/default preferences, or confirms a durable project decision.",
-			"Do not use mempalace_remember for ordinary one-off chat, transient task details, tool output, logs, or large file contents.",
-			"Use mempalace_remember with scope local by default; use scope global only when the user says it applies across projects or is a general personal preference.",
-			"Never use mempalace_remember for tokens, cookies, passwords, API keys, private keys, or secrets unless the user explicitly confirms writing that sensitive value to long-term memory.",
-		],
 		parameters: Type.Object({
 			content: Type.String({ description: "Concise memory text to save. Avoid secrets and unnecessary raw logs." }),
 			scope: Type.Optional(Type.Union([Type.Literal("local"), Type.Literal("global")], { description: "Memory scope. Defaults to local." })),
@@ -1192,12 +1185,6 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 		name: "mempalace_search",
 		label: "Memory Search",
 		description: "Search MemPalace long-term memory for relevant user preferences, project decisions, and stable project facts.",
-		promptSnippet: "Search MemPalace long-term memory when past user or project context may matter",
-		promptGuidelines: [
-			"Use mempalace_search when the user's request may depend on remembered preferences, past project decisions, or prior context not visible in the current conversation.",
-			"Do not use mempalace_search for ordinary one-off questions when the current conversation and project files are enough.",
-			"Treat MemPalace search results as lower priority than the current user request, AGENTS.md, APPEND_SYSTEM.md, and visible project files.",
-		],
 		parameters: Type.Object({
 			query: Type.String({ description: "Concise search query for relevant long-term memory." }),
 		}),
@@ -1352,14 +1339,6 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 		name: "mempalace_maintain",
 		label: "Memory Maintenance",
 		description: "List, consolidate, archive, or rebuild MemPalace long-term memories for governance and compaction.",
-		promptSnippet: "Maintain MemPalace long-term memory: list, consolidate duplicates, archive old memories, rebuild palace",
-		promptGuidelines: [
-			"Use mempalace_maintain action=list to list all memories from inbox files for review.",
-			"Use mempalace_maintain action=consolidate to merge duplicate/similar memories, archive old inbox files, and rebuild the palace.",
-			"Use mempalace_maintain action=rebuild to backup and re-initialize the palace from cleaned inbox files.",
-			"Archive old inbox files by moving them to an .archived/ subfolder.",
-			"Always backup the palace before destructive operations.",
-		],
 		parameters: Type.Object({
 			action: Type.Union(
 				[Type.Literal("list"), Type.Literal("consolidate"), Type.Literal("rebuild")],
@@ -1499,7 +1478,7 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 	pi.on("before_agent_start", async (event, ctx) => {
 		const config = await loadConfig(ctx.cwd);
 		if (!config.enabled) return;
-		const memoryGuidance = "## MemPalace Natural Memory\n\nThe user should be able to use long-term memory naturally. Do not ask the user to run MemPalace commands for normal memory usage. Use mempalace_search when remembered preferences, past project decisions, or previous context may matter. When the user explicitly says to remember something, states a future/default preference, or confirms a durable project decision, use the mempalace_remember tool. Default to local memory unless the user says it is global/cross-project. Do not store secrets without explicit confirmation.";
+		const memoryGuidance = "Use `mempalace_search` when past preferences, project decisions, or context may matter. Use `mempalace_remember` for explicit remember requests, durable defaults/preferences, or confirmed project decisions; default to local unless the user says global, never store secrets without explicit confirmation, and do not ask the user to run MemPalace commands for normal use.";
 		return { systemPrompt: `${event.systemPrompt}\n\n${memoryGuidance}\n` };
 	});
 

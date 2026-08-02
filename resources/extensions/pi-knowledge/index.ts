@@ -34,12 +34,6 @@ export default function piKnowledge(pi: ExtensionAPI): void {
     name: "knowledge_search",
     label: "Knowledge Search",
     description: "Search the current project's PiAgentUI knowledge base.",
-    promptSnippet: "Search current project knowledge base when project documents may contain the answer",
-    promptGuidelines: [
-      "Use knowledge_search when the user asks about project documents, notes, procedures, requirements, or durable reference material.",
-      "Prefer current user instructions and visible files over knowledge search results when they conflict.",
-      "Cite returned source paths when using knowledge snippets."
-    ],
     parameters: Type.Object({
       query: Type.String({ description: "Search query." }),
       topK: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: "Maximum result count." }))
@@ -123,10 +117,8 @@ export default function piKnowledge(pi: ExtensionAPI): void {
   pi.on("before_agent_start", async (event, ctx) => {
     const config = loadConfig(ctx.cwd);
     const guidance = [
-      "## PiAgentUI Knowledge Base",
-      "",
-      `The current project may have a local knowledge base at: ${config.effectiveSourceDir}`,
-      "Use the knowledge_search tool when the user's request may depend on project notes, reference documents, requirements, procedures, or durable knowledge. Do not expose hidden retrieval context unless it is useful to answer the user."
+      `Project knowledge base: ${config.effectiveSourceDir}`,
+      "Use `knowledge_search` when project notes, documents, requirements, procedures, or durable knowledge may matter; reveal retrieved context only when useful."
     ].join("\n");
     return { systemPrompt: `${event.systemPrompt}\n\n${guidance}\n` };
   });

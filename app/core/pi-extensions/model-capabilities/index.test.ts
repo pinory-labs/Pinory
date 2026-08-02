@@ -1,11 +1,58 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { requestImage, type ResolvedCapabilityModel } from "./index.ts";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import modelCapabilities, { requestImage, type ResolvedCapabilityModel } from "./index.ts";
+
+type BeforeAgentStartHandler = (event: {
+  systemPrompt: string;
+  systemPromptOptions: { selectedTools?: string[] };
+}) => unknown | Promise<unknown>;
+
+type PromptTool = {
+  name: string;
+  promptSnippet?: string;
+  promptGuidelines?: string[];
+};
 
 const onePixelPng = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
   "base64"
 );
+
+test("capability tools inject one compact active-tool prompt without duplicate metadata", async () => {
+  const previousKinds = process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS;
+  const handlers: BeforeAgentStartHandler[] = [];
+  const tools: PromptTool[] = [];
+  const pi = {
+    on(name: string, handler: BeforeAgentStartHandler) {
+      if (name === "before_agent_start") handlers.push(handler);
+    },
+    registerTool(tool: PromptTool) {
+      tools.push(tool);
+    }
+  } as unknown as ExtensionAPI;
+
+  try {
+    process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS = "imageGeneration,videoGeneration";
+    modelCapabilities(pi);
+
+    assert.deepEqual(tools.map((tool) => tool.name), ["image_generate", "video_generate"]);
+    assert.equal(tools.some((tool) => tool.promptSnippet || tool.promptGuidelines), false);
+    assert.equal(handlers.length, 1);
+
+    const result = await handlers[0]?.({
+      systemPrompt: "base",
+      systemPromptOptions: { selectedTools: ["image_generate"] }
+    }) as { systemPrompt?: string } | undefined;
+    assert.equal(
+      result?.systemPrompt,
+      "base\n\nCapability tools:\n- Use `image_generate` to create or edit images; pass image-to-image references in `inputImagePaths`."
+    );
+  } finally {
+    if (previousKinds === undefined) delete process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS;
+    else process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS = previousKinds;
+  }
+});
 
 test("OpenAI-compatible image requests use the endpoint required by their inputs", async (t) => {
   await t.test("reference images use multipart edits without a forced size", async () => {

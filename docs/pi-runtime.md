@@ -2,6 +2,8 @@
 
 PiAgentUI 直接复用 `@earendil-works/pi-coding-agent` 和 `@earendil-works/pi-ai`。版本在 `package.json` 精确锁定，配套包和 `typebox` 必须保持同一版本族；升级后不保留旧 API 分支。
 
+`pi-coding-agent` 的发布包自带 `npm-shrinkwrap.json`，因此 npm 会把它锁定的 `pi-ai`、`pi-agent-core`、`pi-tui` 和传递依赖安装在包内。PiAgentUI 自身又必须直接使用 `pi-ai` 的模型运行时、流接口和类型，所以同版本 `pi-ai` 会出现根级与包内两份。不要手工删除包内副本；只有上游取消该 shrinkwrap 边界或提供稳定重导出后才能安全合并。
+
 ## 当前集成
 
 - 模型和认证统一通过异步 `ModelRuntime` 创建，继续读取 `.pi/auth.json` 和 `.pi/models.json`。不再直接创建或兼容旧 `AuthStorage` / `ModelRegistry.create()`。
@@ -30,9 +32,20 @@ PiAgentUI 直接复用 `@earendil-works/pi-coding-agent` 和 `@earendil-works/pi
 | 约束采样、供应商 OAuth、凭据导出、TUI 展示增强 | 底层模型声明可直接受益；不在 Web UI 增加当前没有工作流需求的入口 |
 | TypeBox 1.3.7 与更严格流终止错误 | 已统一依赖版本并覆盖核心、UI、类型和生产构建回归 |
 
+## 未启用的新版入口
+
+| 能力 | 当前取舍 | 原因 |
+| --- | --- | --- |
+| 动态工具加载 / 工具搜索 | 未全局启用 | 首轮隐藏工具后必须依赖召回器；关键词召回会漏工具，非原生延迟协议还会改变缓存前缀。这是唯一因 Agent 能力损失风险而明确暂缓的优化。 |
+| Constrained Sampling | 未给所有工具统一开启 | `require` 会让不支持的模型或代理直接失败；`prefer` 虽可回退，但任意 MCP schema 和自定义代理尚未形成稳定兼容矩阵，而且它主要提高参数格式可靠性，不是 Token 优化。 |
+| 启动期模型目录联网刷新 | 继续关闭 | 保持服务快速监听且不依赖外网。当前模型配置与手动拉取路径不受影响，代价只是启动时不自动发现远端新模型。 |
+| Pi OAuth、凭据导出和完整 Provider 扩展入口 | 不复制到 Web UI | PiAgentUI 已有模型配置和 Secret Provider/Broker；再加一套控制面会造成状态分叉，不会提升现有 Agent 能力。 |
+| TUI renderer、`outputPad` 和终端交互增强 | 不接入 | PiAgentUI 使用自己的 Web 信息流，这些接口只服务 Pi TUI。 |
+| Prompt cache miss notice | 不显示为聊天消息 | 只增加可观测性和界面噪音，不减少 Token；现有用量统计已覆盖缓存读。 |
+
 ## 提示词与工具
 
-核心工具提示应只保留调用条件和必要约束。工具 `description`、`promptSnippet`、`promptGuidelines` 不得重复同一规则；参数说明只描述参数行为。
+核心工具提示应只保留调用条件和必要约束。PiAgentUI 的自定义 `SYSTEM.md` 模式不消费 `promptSnippet` 和 `promptGuidelines`；工具能力与参数放在 schema `description`，无法从 schema 推导的调用条件才由扩展通过 `before_agent_start` 注入一次。
 
 Pi 支持动态工具加载，但 PiAgentUI 不自动隐藏现有工具。只有具备可靠工具目录和召回策略的扩展才可启用：
 
