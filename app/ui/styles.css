@@ -4262,6 +4262,68 @@ pre {
   gap: 6px;
 }
 
+.composer-capability-strip {
+  display: flex;
+  min-width: 0;
+}
+
+.composer-capability-chip {
+  display: inline-flex;
+  max-width: 100%;
+  height: 28px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 5px 0 8px;
+  color: #334155;
+  background: #edf6f3;
+  border: 1px solid #cfe2dc;
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+.composer-capability-chip svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+}
+
+.composer-capability-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-capability-chip em {
+  flex: 0 0 auto;
+  color: #64748b;
+  font-size: 10px;
+  font-style: normal;
+}
+
+.composer-capability-chip button {
+  display: inline-flex;
+  width: 18px;
+  height: 18px;
+  align-items: center;
+  justify-content: center;
+  color: #64748b;
+  background: transparent;
+  border-radius: 5px;
+}
+
+.composer-capability-chip button:hover {
+  color: #1f2937;
+  background: #dcece7;
+}
+
+.app-shell.dark .composer-capability-chip {
+  color: #d1e4de;
+  background: #19302e;
+  border-color: #31514d;
+}
+
 .attachment-chip {
   display: inline-flex;
   max-width: min(260px, 100%);
@@ -4388,6 +4450,17 @@ pre {
 .composer-tool-button {
   gap: 6px;
   padding: 0 12px;
+}
+
+.composer-capability-button {
+  max-width: min(180px, 24vw);
+}
+
+.composer-capability-button span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .composer-icon-button:hover,
@@ -4649,6 +4722,114 @@ pre {
   display: grid;
   gap: 8px;
   padding: 8px;
+}
+
+.capability-picker-popover {
+  left: 0;
+  right: auto;
+  width: min(420px, 86vw);
+  max-height: min(430px, calc(100vh - 160px));
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+}
+
+.capability-picker-search {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  color: #1f2937;
+  background: #ffffff;
+  border: 1px solid #dfe5ee;
+  border-radius: 7px;
+  outline: none;
+}
+
+.capability-picker-search:focus {
+  border-color: #7b9f96;
+  box-shadow: 0 0 0 2px rgba(75, 120, 108, 0.12);
+}
+
+.capability-picker-list {
+  display: grid;
+  gap: 3px;
+  overflow: auto;
+}
+
+.capability-picker-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  align-items: center;
+  padding: 6px 8px;
+  color: #374151;
+  background: transparent;
+  border-radius: 6px;
+  text-align: left;
+}
+
+.capability-picker-item:hover,
+.capability-picker-item.active {
+  background: #eef4f2;
+}
+
+.capability-picker-item.disabled {
+  opacity: 0.55;
+}
+
+.capability-picker-item span {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.capability-picker-item strong,
+.capability-picker-item em {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.capability-picker-item strong {
+  color: #1f2937;
+  font-size: 12px;
+}
+
+.capability-picker-item em,
+.capability-picker-item small {
+  color: #84909f;
+  font-size: 10px;
+  font-style: normal;
+}
+
+.capability-picker-item small {
+  white-space: nowrap;
+}
+
+.app-shell.dark .capability-picker-search,
+.composer-mobile-popover-layer.dark .capability-picker-search {
+  color: #e5e7eb;
+  background: #111a27;
+  border-color: #334155;
+}
+
+.app-shell.dark .capability-picker-item,
+.composer-mobile-popover-layer.dark .capability-picker-item {
+  color: #d1d5db;
+}
+
+.app-shell.dark .capability-picker-item strong,
+.composer-mobile-popover-layer.dark .capability-picker-item strong {
+  color: #f3f4f6;
+}
+
+.app-shell.dark .capability-picker-item:hover,
+.app-shell.dark .capability-picker-item.active,
+.composer-mobile-popover-layer.dark .capability-picker-item:hover,
+.composer-mobile-popover-layer.dark .capability-picker-item.active {
+  background: #243a38;
 }
 
 .capability-quick-head {

@@ -22,6 +22,7 @@
 | 插件加载、启用、配置、右侧插件面板、后台生命周期、依赖、OpenClaw 兼容 | `plugin-management.md` |
 | OpenClaw 商店、SkillHub / ClawHub 搜索、迁移安装 | `plugin-stores.md` |
 | MCP 工具、工具清单缓存、按需连接 | `mcp.md` |
+| 发送栏 Skill/能力选择、插件三态、MCP schema 延迟加载 | `capability-loading.md` |
 | SecretRef、Secret Broker、外部秘密 Provider | `secrets.md` |
 | 长期记忆、MemPalace、全局/项目记忆 | `memory.md` |
 | 任务、心跳、梦境、后台执行、结果反馈 | `tasks.md` |

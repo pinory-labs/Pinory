@@ -23,7 +23,7 @@ That is a development path, not a release path.
 
 ## Build Outputs
 
-`npm run build` must produce both frontend and backend artifacts:
+`pnpm run build` must produce both frontend and backend artifacts:
 
 ```text
 dist/
@@ -63,7 +63,8 @@ resources/
 resources/tools/
 scripts/
 package.json
-package-lock.json
+pnpm-lock.yaml
+.npmrc
 README.md
 userdata/README.txt
 start.cmd
@@ -228,8 +229,8 @@ Use project Node first on Windows development machines:
 
 ```powershell
 $env:PATH = "$(Join-Path (Get-Location) 'runtime\node');$env:PATH"
-runtime\node\npm.cmd run check
-runtime\node\npm.cmd run build
+runtime\node\corepack.cmd pnpm run check
+runtime\node\corepack.cmd pnpm run build
 ```
 
 Create release packages:

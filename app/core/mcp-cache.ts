@@ -28,6 +28,7 @@ type CachedMcpTools = {
   manifestFingerprint: string;
   serverName: string;
   configFingerprint: string;
+  schemaFingerprint?: string;
   schemaHash: string;
   tools: UiMcpToolConfig[];
 };
@@ -48,18 +49,16 @@ const mcpToolCacheDir = join(appHomeDir, ".piagentui", "mcp-tools");
 
 export function readCachedMcpTools(plan: McpServerPlan): UiMcpToolConfig[] | undefined {
   const cacheFile = mcpToolCacheFileForPlan(plan);
-  if (!existsSync(cacheFile)) return undefined;
-  try {
-    const parsed = JSON.parse(readFileSync(cacheFile, "utf8")) as unknown;
-    if (!isObject(parsed) || parsed.status !== "fresh" || !Array.isArray(parsed.tools)) return undefined;
-    if (parsed.configFingerprint !== mcpServerPlanFingerprint(plan)) return undefined;
-    if (parsed.schemaHash !== hashJson(parsed.tools)) return undefined;
-    const tools = parsed.tools.filter(isMcpToolConfig);
-    if (tools.length !== parsed.tools.length) return undefined;
-    return tools;
-  } catch {
-    return undefined;
+  if (existsSync(cacheFile)) {
+    try {
+      const parsed = JSON.parse(readFileSync(cacheFile, "utf8")) as unknown;
+      const tools = readValidatedCachedTools(parsed);
+      if (tools && isObject(parsed) && parsed.configFingerprint === mcpServerPlanFingerprint(plan)) return tools;
+    } catch {
+      // Fall through to a compatible schema produced for another project.
+    }
   }
+  return readCompatibleMcpTools(plan);
 }
 
 export async function refreshMcpToolCaches(plans: McpServerPlan[], options?: { force?: boolean }): Promise<McpToolCacheRefreshResult[]> {
@@ -209,6 +208,7 @@ function writeMcpToolCache(plan: McpServerPlan, tools: UiMcpToolConfig[]): void 
     manifestFingerprint: plan.manifestFingerprint,
     serverName: plan.serverName,
     configFingerprint: mcpServerPlanFingerprint(plan),
+    schemaFingerprint: mcpServerSchemaFingerprint(plan),
     schemaHash: hashJson(tools),
     tools
   };
@@ -256,8 +256,14 @@ function mcpToolCacheFileForPlan(plan: McpServerPlan): string {
 }
 
 export function mcpServerPlanFingerprint(plan: McpServerPlan): string {
-  const hashInput = JSON.stringify({
+  return hashJson({
     projectPath: pathKey(plan.projectPath),
+    schemaFingerprint: mcpServerSchemaFingerprint(plan)
+  });
+}
+
+export function mcpServerSchemaFingerprint(plan: McpServerPlan): string {
+  const hashInput = JSON.stringify({
     pluginId: plan.pluginId,
     pluginPath: pathKey(plan.pluginPath),
     pluginVersion: plan.pluginVersion,
@@ -279,6 +285,37 @@ export function mcpServerPlanFingerprint(plan: McpServerPlan): string {
     tools: plan.config.tools
   });
   return createHash("sha256").update(hashInput).digest("hex");
+}
+
+function readCompatibleMcpTools(plan: McpServerPlan): UiMcpToolConfig[] | undefined {
+  if (!existsSync(mcpToolCacheDir)) return undefined;
+  const schemaFingerprint = mcpServerSchemaFingerprint(plan);
+  let latest: { generatedAt: string; tools: UiMcpToolConfig[] } | undefined;
+  for (const name of readdirSync(mcpToolCacheDir)) {
+    if (!name.endsWith(".json")) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(join(mcpToolCacheDir, name), "utf8")) as unknown;
+      if (!isObject(parsed)) continue;
+      if (parsed.pluginId !== plan.pluginId || parsed.serverName !== plan.serverName) continue;
+      if (typeof parsed.pluginPath !== "string" || pathKey(parsed.pluginPath) !== pathKey(plan.pluginPath)) continue;
+      if (parsed.pluginVersion !== plan.pluginVersion || parsed.manifestFingerprint !== plan.manifestFingerprint) continue;
+      if (typeof parsed.schemaFingerprint === "string" && parsed.schemaFingerprint !== schemaFingerprint) continue;
+      const tools = readValidatedCachedTools(parsed);
+      if (!tools) continue;
+      const generatedAt = typeof parsed.generatedAt === "string" ? parsed.generatedAt : "";
+      if (!latest || generatedAt > latest.generatedAt) latest = { generatedAt, tools };
+    } catch {
+      continue;
+    }
+  }
+  return latest?.tools;
+}
+
+function readValidatedCachedTools(value: unknown): UiMcpToolConfig[] | undefined {
+  if (!isObject(value) || value.status !== "fresh" || !Array.isArray(value.tools)) return undefined;
+  if (value.schemaHash !== hashJson(value.tools)) return undefined;
+  const tools = value.tools.filter(isMcpToolConfig);
+  return tools.length === value.tools.length ? tools : undefined;
 }
 
 export function invalidateMcpToolCaches(filter: { projectPath?: string; pluginId?: string; pluginPath?: string }): string[] {

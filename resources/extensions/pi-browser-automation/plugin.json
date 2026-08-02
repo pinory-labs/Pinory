@@ -23,6 +23,15 @@
   "skills": [
     "./skills/browser-automation/SKILL.md"
   ],
+  "capabilitySets": [
+    {
+      "id": "browser-automation",
+      "label": "浏览器自动化",
+      "description": "控制浏览器、复用固定身份并执行可重复工作流。",
+      "skills": ["browser-automation"],
+      "mcpServers": ["browser"]
+    }
+  ],
   "mcp": {
     "servers": {
       "browser": {
@@ -38,7 +47,8 @@
         },
         "idleTimeoutMs": 900000,
         "restartMaxAttempts": 2,
-        "restartBackoffMs": 500
+        "restartBackoffMs": 500,
+        "toolLoading": "deferred"
       }
     }
   },

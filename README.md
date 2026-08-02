@@ -8,7 +8,7 @@ PiAgentUI 是一个轻量图形界面和后端适配层，自带用户数据目�
 app\          PiAgentUI 程序代码
 resources\    PiAgentUI 内置 prompt / skill / extension / theme 默认资源
 docs\         PiAgentUI 文档
-node_modules\ 程序主体依赖，未纳入 Git
+node_modules\ 程序主体依赖，pnpm hoisted 布局，未纳入 Git
 runtime\      绿色运行时，未纳入 Git
 userdata\     用户配置、会话、插件数据，未纳入 Git
 ```
@@ -42,8 +42,8 @@ http://<本机IP>:30142
 
 ```cmd
 set PATH=%CD%\runtime\node;%PATH%
-runtime\node\npm.cmd run server
-runtime\node\npm.cmd run dev
+runtime\node\corepack.cmd pnpm run server
+runtime\node\corepack.cmd pnpm run dev
 ```
 
 默认地址：

@@ -1,21 +1,23 @@
-import type { Attachment } from "./types";
+import type { Attachment, CapabilityItem } from "./types";
 
 export type ComposerDraftSnapshot = {
   text: string;
   attachments: Attachment[];
   editTargetId: string | null;
+  capability: CapabilityItem | null;
 };
 
 export function cloneComposerDraft(snapshot: ComposerDraftSnapshot): ComposerDraftSnapshot {
   return {
     text: snapshot.text,
     attachments: snapshot.attachments.map((attachment) => ({ ...attachment })),
-    editTargetId: snapshot.editTargetId
+    editTargetId: snapshot.editTargetId,
+    capability: snapshot.capability ? { ...snapshot.capability, toolSets: [...snapshot.capability.toolSets] } : null
   };
 }
 
 export function hasComposerDraft(snapshot: ComposerDraftSnapshot): boolean {
-  return snapshot.text.trim().length > 0 || snapshot.attachments.length > 0;
+  return snapshot.text.trim().length > 0 || snapshot.attachments.length > 0 || snapshot.capability !== null;
 }
 
 export function mergeRejectedComposerDraft(
@@ -36,6 +38,7 @@ export function mergeRejectedComposerDraft(
   return {
     text,
     attachments,
-    editTargetId: current.editTargetId ?? rejected.editTargetId
+    editTargetId: current.editTargetId ?? rejected.editTargetId,
+    capability: current.capability ?? rejected.capability
   };
 }

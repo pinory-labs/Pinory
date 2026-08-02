@@ -3,7 +3,7 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | { [key:
 export type DirectoryRestrictionMode = "unrestricted" | "project";
 
 export type RpcCommand =
-  | { id?: string; type: "prompt"; message: string; images?: UiImageContent[]; streamingBehavior?: "steer" | "followUp"; targetId?: string | null; clientTurnId?: string; clientMessageId?: string; promptProvider?: string; promptModelId?: string }
+  | { id?: string; type: "prompt"; message: string; images?: UiImageContent[]; streamingBehavior?: "steer" | "followUp"; targetId?: string | null; clientTurnId?: string; clientMessageId?: string; promptProvider?: string; promptModelId?: string; capability?: UiPreparedCapability }
   | { id?: string; type: "steer"; message: string; images?: UiImageContent[]; clientTurnId?: string; clientMessageId?: string }
   | { id?: string; type: "follow_up"; message: string; images?: UiImageContent[]; clientTurnId?: string; clientMessageId?: string }
   | { id?: string; type: "abort" }
@@ -149,6 +149,10 @@ export type UiPluginManifest = {
   mcp?: UiPluginMcpManifest;
   channels: Record<string, UiPluginChannel>;
   capabilities?: UiPluginCapabilities;
+  contracts?: Record<string, string[]>;
+  toolMetadata: Record<string, UiPluginToolMetadata>;
+  activation?: UiPluginActivation;
+  capabilitySets: UiPluginCapabilitySet[];
   configSchema?: JsonValue;
   uiHints: Record<string, UiPluginConfigUiHint>;
 };
@@ -213,6 +217,32 @@ export type UiPluginCapabilities = {
   contracts?: Record<string, string[]>;
 };
 
+export type UiPluginToolMetadata = {
+  optional?: boolean;
+  aliases?: string[];
+  authProviders?: string[];
+};
+
+export type UiPluginActivation = {
+  onStartup?: boolean;
+  onProviders?: string[];
+  onAgentHarnesses?: string[];
+  onCommands?: string[];
+  onChannels?: string[];
+  onRoutes?: string[];
+  onConfigPaths?: string[];
+  onCapabilities?: Array<"provider" | "channel" | "tool" | "hook">;
+};
+
+export type UiPluginCapabilitySet = {
+  id: string;
+  label?: string;
+  description?: string;
+  skills: string[];
+  mcpServers: string[];
+  tools: string[];
+};
+
 export type UiPluginConfigPanel = {
   entry: string;
   rpcEntry?: string;
@@ -241,6 +271,7 @@ export type UiMcpServerConfig = {
   restartMaxAttempts?: number;
   restartBackoffMs?: number;
   tools?: UiMcpToolConfig[];
+  toolLoading?: "eager" | "deferred";
 };
 
 export type UiMcpToolConfig = {
@@ -282,6 +313,30 @@ export type UiSkillItem = {
     source?: string;
     scope?: "builtin" | "user" | "project" | "temporary";
   };
+};
+
+export type UiCapabilityKind = "skill" | "plugin" | "tool-set";
+export type UiCapabilityAvailability = "available" | "plugin-disabled" | "unavailable";
+
+export type UiCapability = {
+  id: string;
+  kind: UiCapabilityKind;
+  label: string;
+  description: string;
+  skillName?: string;
+  pluginId?: string;
+  pluginEnabled?: boolean;
+  manualOnly: boolean;
+  toolSets: string[];
+  availability: UiCapabilityAvailability;
+};
+
+export type UiPreparedCapability = {
+  id: string;
+  kind: UiCapabilityKind;
+  label: string;
+  skillName?: string;
+  toolNames: string[];
 };
 
 export type UiToolEntry = {

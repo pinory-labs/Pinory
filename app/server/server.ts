@@ -95,6 +95,7 @@ import {
 } from "../core/project-files.ts";
 import { SecretBroker, SecretBrokerError, configureSecretBroker, secretBroker } from "../core/secret-broker.ts";
 import { SecretProviderRegistry } from "../core/secret-provider-registry.ts";
+import { collectCapabilityCatalog, publicCapability, type CapabilityCatalogEntry } from "../core/capability-catalog.ts";
 
 const host = process.env.PIAGENTUI_HOST ?? "127.0.0.1";
 const port = Number.parseInt(process.env.PIAGENTUI_PORT ?? "30143", 10);
@@ -211,6 +212,13 @@ async function invalidateRpcSessions(): Promise<void> {
   if (!managerPromise) return;
   const { invalidateRpcSessions: invalidateSessions } = await managerPromise;
   await invalidateSessions();
+}
+
+async function invalidateRpcSessionsForProject(projectDir: string): Promise<void> {
+  const managerPromise = loadedRpcManager();
+  if (!managerPromise) return;
+  const { invalidateRpcSessionsForCwd: invalidateSessions } = await managerPromise;
+  await invalidateSessions(projectDir);
 }
 
 async function resolveSessionPath(sessionId: string): Promise<string | null> {
@@ -745,6 +753,64 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   if (pathname === "/api/skills" && request.method === "GET") {
     const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
     sendJson(response, 200, { skills: project ? await listSkills(project.path) : [] });
+    return;
+  }
+
+  if (pathname === "/api/capabilities" && request.method === "GET") {
+    const project = findProject(url.searchParams.get("projectId") ?? "");
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
+    const capabilities = await listCapabilities(project.path);
+    sendJson(response, 200, { capabilities: capabilities.map(publicCapability) });
+    return;
+  }
+
+  if (pathname === "/api/capabilities/prepare" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    const project = findProject(readString(body, "projectId"));
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
+    const capabilityId = readString(body, "capabilityId");
+    let capability = (await listCapabilities(project.path)).find((item) => item.id === capabilityId);
+    if (!capability) {
+      sendJson(response, 404, { error: "Capability not found" });
+      return;
+    }
+    if (capability.availability === "unavailable" || (capability.requiresTools && capability.toolNames.length === 0)) {
+      sendJson(response, 409, { error: "能力的工具元数据不可用，请先在插件管理中刷新 MCP 工具缓存" });
+      return;
+    }
+
+    let pluginWasEnabled = false;
+    if (capability.pluginId && capability.pluginEnabled === false) {
+      if (!capability.pluginPath) {
+        sendJson(response, 409, { error: "能力所属插件不可用" });
+        return;
+      }
+      updateExtensionEnabled({
+        path: capability.pluginPath,
+        enabled: true,
+        targetScope: "project",
+        projectDir: project.path
+      });
+      pluginWasEnabled = true;
+      await invalidateRpcSessionsForProject(project.path);
+      scheduleProjectEntryServices(project, "reload");
+      capability = (await listCapabilities(project.path)).find((item) => item.id === capabilityId) ?? capability;
+    }
+
+    sendJson(response, 200, {
+      capability: {
+        ...publicCapability(capability),
+        ...(capability.pluginId ? { pluginEnabled: true } : {}),
+        toolNames: capability.toolNames
+      },
+      pluginWasEnabled
+    });
     return;
   }
 
@@ -2302,6 +2368,21 @@ async function listSkills(projectDir: string): Promise<UiSkillItem[]> {
   return skills
     .map((skill) => toUiSkill(skill))
     .sort((a, b) => skillScopeOrder(a) - skillScopeOrder(b) || a.name.localeCompare(b.name));
+}
+
+async function listCapabilities(projectDir: string): Promise<CapabilityCatalogEntry[]> {
+  const { SettingsManager } = await loadPiCodingAgent();
+  const settingsManager = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
+  return collectCapabilityCatalog({
+    cwd: projectDir,
+    agentDir,
+    settingsManager,
+    skillRoots: [
+      resourceSkillsDir,
+      join(agentDir, "skills"),
+      join(projectDir, ".pi", "skills")
+    ]
+  });
 }
 
 function toUiSkill(skill: Skill): UiSkillItem {

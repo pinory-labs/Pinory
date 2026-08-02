@@ -47,6 +47,7 @@ import FileWorkspace from "./components/FileWorkspace.vue";
 import ProjectExplorer from "./components/ProjectExplorer.vue";
 import { isAbortMessage } from "../shared/abort-message";
 import { parseTurnPlanResult, turnPlanToolName, type TurnPlanState } from "../shared/turn-plan";
+import { compactSkillInvocationContent } from "../shared/skill-invocation";
 import { redactMcpValue } from "../core/mcp-security";
 import {
   estimateBase64DecodedBytes,
@@ -58,7 +59,7 @@ import {
   uploadImageWebpQuality
 } from "../shared/media-policy";
 import type { ClientTurnIds } from "./app/message-flow";
-import type { AgentHealth, AgentState, Attachment, BootstrapData, CapabilityModelConfig, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ConfigSummary, DialogKey, DirectoryRestrictionMode, FilePreview, ForkMessage, GitReviewSummary, LoopControlAction, LoopEvent, McpServerConfig, MessagePage, Model, ModelCapabilityGroups, ModelCapabilityKind, ModelConfigModel, ModelConfigProvider, ModelsConfigResponse, Project, ProjectFile, PromptFile, ResourceImportKind, ResourceImportPreview, ResourceImportScope, ResourceItem, Session, SessionStats, SessionTreeEntry, SessionTreeNode, SkillItem, TaskDelivery, TaskDraft, TaskItem, TaskRun, TaskScheduleKind, TasksConfig, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./app/types";
+import type { AgentHealth, AgentState, Attachment, BootstrapData, CapabilityItem, CapabilityModelConfig, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ConfigSummary, DialogKey, DirectoryRestrictionMode, FilePreview, ForkMessage, GitReviewSummary, LoopControlAction, LoopEvent, McpServerConfig, MessagePage, Model, ModelCapabilityGroups, ModelCapabilityKind, ModelConfigModel, ModelConfigProvider, ModelsConfigResponse, PreparedCapability, Project, ProjectFile, PromptFile, ResourceImportKind, ResourceImportPreview, ResourceImportScope, ResourceItem, Session, SessionStats, SessionTreeEntry, SessionTreeNode, SkillItem, TaskDelivery, TaskDraft, TaskItem, TaskRun, TaskScheduleKind, TasksConfig, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./app/types";
 
 type BranchTreeRow = {
   id: string;
@@ -528,6 +529,13 @@ export default defineComponent({
     const isModelDropdownOpen = ref(false);
     const isThinkingDropdownOpen = ref(false);
     const isCapabilityQuickOpen = ref(false);
+    const isCapabilityPickerOpen = ref(false);
+    const isCapabilitiesLoading = ref(false);
+    const capabilityCatalogProjectId = ref("");
+    const capabilitySearch = ref("");
+    const capabilities = ref<CapabilityItem[]>([]);
+    const selectedCapability = ref<CapabilityItem | null>(null);
+    let capabilityCatalogRevision = 0;
     const isSavingCapabilityModels = ref(false);
     const isDirectoryRestrictionOpen = ref(false);
     const isToolPresetOpen = ref(false);
@@ -1068,6 +1076,18 @@ export default defineComponent({
         };
       })
     );
+    const visibleCapabilities = computed(() => {
+      const skillPlugins = new Set(capabilities.value.filter((item) => item.kind === "skill" && item.pluginId).map((item) => item.pluginId));
+      const skillToolSets = new Set(capabilities.value.filter((item) => item.kind === "skill").flatMap((item) => item.toolSets));
+      const setPlugins = new Set(capabilities.value.filter((item) => item.kind === "tool-set").map((item) => item.pluginId).filter(Boolean));
+      const query = capabilitySearch.value.trim().toLocaleLowerCase();
+      return capabilities.value.filter((item) => {
+        if (item.kind === "plugin" && (skillPlugins.has(item.pluginId) || setPlugins.has(item.pluginId))) return false;
+        if (item.kind === "tool-set" && item.toolSets.some((set) => skillToolSets.has(set))) return false;
+        if (!query) return true;
+        return `${item.label} ${item.description} ${item.pluginId ?? ""}`.toLocaleLowerCase().includes(query);
+      });
+    });
     function activeToolNamesForNewSession() {
       const presetTools = toolPresetOptions.find((preset) => preset.id === selectedToolPreset.value)?.tools;
       return presetTools ? [...presetTools] : [];
@@ -1147,6 +1167,7 @@ export default defineComponent({
         isModelDropdownOpen.value ||
         isThinkingDropdownOpen.value ||
         isCapabilityQuickOpen.value ||
+        isCapabilityPickerOpen.value ||
         isDirectoryRestrictionOpen.value ||
         isToolPresetOpen.value
       )
@@ -3278,6 +3299,7 @@ export default defineComponent({
       const response = await fetch(`/api/resources?projectId=${encodeURIComponent(activeProjectId.value)}`);
       if (!response.ok) return;
       const data = (await response.json()) as { resources?: ResourceItem[] };
+      invalidateCapabilityCatalogCache();
       resources.value = data.resources ?? [];
       resetExtensionDrafts();
       if (extensionResources.value.length === 0) {
@@ -3298,6 +3320,7 @@ export default defineComponent({
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
         const data = (await response.json()) as { skills?: SkillItem[] };
+        invalidateCapabilityCatalogCache();
         skills.value = data.skills ?? [];
         if (!skills.value.some((skill) => skill.filePath === selectedSkillPath.value)) {
           selectedSkillPath.value = skills.value[0]?.filePath ?? "";
@@ -4240,6 +4263,11 @@ export default defineComponent({
       cancelBackgroundMessageLoad();
       resetRuntimeView();
       activeProjectId.value = projectId;
+      selectedCapability.value = null;
+      capabilities.value = [];
+      capabilityCatalogProjectId.value = "";
+      capabilityCatalogRevision += 1;
+      capabilitySearch.value = "";
       fileWorkspaceInitialPath.value = "";
       fileWorkspaceInitialType.value = "folder";
       fileWorkspaceNavigationKey.value += 1;
@@ -4533,6 +4561,7 @@ export default defineComponent({
       if (!target.closest(".composer-popover-anchor") && !target.closest(".composer-mobile-popover-layer")) {
         isModelDropdownOpen.value = false;
         isThinkingDropdownOpen.value = false;
+        isCapabilityPickerOpen.value = false;
         isDirectoryRestrictionOpen.value = false;
         isToolPresetOpen.value = false;
       }
@@ -5682,6 +5711,7 @@ export default defineComponent({
       isModelDropdownOpen.value = false;
       isThinkingDropdownOpen.value = false;
       isCapabilityQuickOpen.value = false;
+      isCapabilityPickerOpen.value = false;
       isDirectoryRestrictionOpen.value = false;
       isToolPresetOpen.value = false;
     }
@@ -5702,6 +5732,55 @@ export default defineComponent({
       const nextOpen = !isCapabilityQuickOpen.value;
       closeComposerPopovers();
       isCapabilityQuickOpen.value = nextOpen;
+    }
+
+    function toggleCapabilityPicker() {
+      const nextOpen = !isCapabilityPickerOpen.value;
+      closeComposerPopovers();
+      isCapabilityPickerOpen.value = nextOpen;
+      if (nextOpen) void loadCapabilityCatalog();
+    }
+
+    async function loadCapabilityCatalog(force = false) {
+      const projectId = activeProjectId.value;
+      if (!projectId || isCapabilitiesLoading.value) return;
+      if (!force && capabilityCatalogProjectId.value === projectId) return;
+      const revision = capabilityCatalogRevision;
+      isCapabilitiesLoading.value = true;
+      try {
+        const response = await fetch(`/api/capabilities?projectId=${encodeURIComponent(projectId)}`);
+        const data = (await response.json().catch(() => ({}))) as { capabilities?: CapabilityItem[]; error?: string };
+        if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
+        if (revision !== capabilityCatalogRevision || projectId !== activeProjectId.value) return;
+        capabilities.value = data.capabilities ?? [];
+        capabilityCatalogProjectId.value = projectId;
+        const selected = selectedCapability.value;
+        if (selected) selectedCapability.value = capabilities.value.find((item) => item.id === selected.id) ?? null;
+      } catch (error) {
+        if (revision === capabilityCatalogRevision && projectId === activeProjectId.value) {
+          notice.value = `能力目录加载失败：${error instanceof Error ? error.message : String(error)}`;
+        }
+      } finally {
+        isCapabilitiesLoading.value = false;
+        if (revision !== capabilityCatalogRevision && isCapabilityPickerOpen.value) void loadCapabilityCatalog(true);
+      }
+    }
+
+    function invalidateCapabilityCatalogCache() {
+      capabilityCatalogRevision += 1;
+      capabilityCatalogProjectId.value = "";
+      if (isCapabilityPickerOpen.value && !isCapabilitiesLoading.value) void loadCapabilityCatalog(true);
+    }
+
+    function selectCapability(item: CapabilityItem) {
+      if (item.availability === "unavailable") return;
+      selectedCapability.value = { ...item, toolSets: [...item.toolSets] };
+      isCapabilityPickerOpen.value = false;
+      capabilitySearch.value = "";
+    }
+
+    function removeSelectedCapability() {
+      selectedCapability.value = null;
     }
 
     function handleCapabilityQuickFocusOut(event: FocusEvent) {
@@ -5834,7 +5913,8 @@ export default defineComponent({
       return {
         text: readDraftValue(),
         attachments: attachments.value.map((attachment) => ({ ...attachment })),
-        editTargetId: pendingEditTargetId.value
+        editTargetId: pendingEditTargetId.value,
+        capability: selectedCapability.value ? { ...selectedCapability.value, toolSets: [...selectedCapability.value.toolSets] } : null
       };
     }
 
@@ -5843,6 +5923,7 @@ export default defineComponent({
       draft.value = next.text;
       attachments.value = next.attachments;
       pendingEditTargetId.value = next.editTargetId;
+      selectedCapability.value = next.capability;
     }
 
     function restoreRejectedDraft(sessionId: string, rejected: ComposerDraftSnapshot) {
@@ -5873,6 +5954,9 @@ export default defineComponent({
       }
       const submittedAttachmentIds = new Set(submitted.attachments.map((attachment) => attachment.id));
       attachments.value = attachments.value.filter((attachment) => !submittedAttachmentIds.has(attachment.id));
+      if (submitted.capability && selectedCapability.value?.id === submitted.capability.id) {
+        selectedCapability.value = null;
+      }
     }
 
     function buildPromptMessage() {
@@ -5882,6 +5966,61 @@ export default defineComponent({
       const attachmentLines = attachments.value
         .map(formatAttachmentForPrompt);
       return `${message}${message ? "\n\n" : ""}${attachmentLines.join("\n")}`;
+    }
+
+    async function prepareCapabilityForSend(snapshot: ComposerDraftSnapshot): Promise<PreparedCapability | null> {
+      const selected = snapshot.capability;
+      if (!selected) return null;
+      const response = await fetch("/api/capabilities/prepare", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          projectId: activeProjectId.value,
+          capabilityId: selected.id,
+          ...(!isBlankSession.value && activeSessionId.value ? { sessionId: activeSessionId.value } : {})
+        })
+      });
+      const data = (await response.json().catch(() => ({}))) as { capability?: PreparedCapability; pluginWasEnabled?: boolean; error?: string };
+      if (!response.ok || data.error || !data.capability) throw new Error(data.error ?? `HTTP ${response.status}`);
+      const prepared = data.capability;
+      const catalogItem: CapabilityItem = {
+        id: prepared.id,
+        kind: prepared.kind,
+        label: prepared.label,
+        description: prepared.description,
+        skillName: prepared.skillName,
+        pluginId: prepared.pluginId,
+        pluginEnabled: prepared.pluginEnabled,
+        manualOnly: prepared.manualOnly,
+        toolSets: [...prepared.toolSets],
+        availability: prepared.availability
+      };
+      snapshot.capability = catalogItem;
+      capabilities.value = capabilities.value.map((item) => item.pluginId && item.pluginId === prepared.pluginId
+        ? { ...item, pluginEnabled: true, availability: item.availability === "plugin-disabled" ? "available" : item.availability }
+        : item);
+      if (data.pluginWasEnabled && prepared.pluginId) {
+        resources.value = resources.value.map((resource) => resource.pluginId === prepared.pluginId
+          ? { ...resource, enabled: true, projectEnabled: true, projectConfigured: true }
+          : resource);
+        void loadSkills();
+      }
+      selectedCapability.value = catalogItem;
+      return prepared;
+    }
+
+    function attachPreparedCapability(command: Record<string, unknown>, capability: PreparedCapability | null): Record<string, unknown> {
+      if (!capability) return command;
+      return {
+        ...command,
+        capability: {
+          id: capability.id,
+          kind: capability.kind,
+          label: capability.label,
+          skillName: capability.skillName,
+          toolNames: [...capability.toolNames]
+        }
+      };
     }
 
     async function preparePromptMessageForSend(message: string, promptModel: PromptModelSelection): Promise<PreparedPromptMessage> {
@@ -7090,6 +7229,10 @@ export default defineComponent({
     }
 
     async function sendSteer() {
+      if (selectedCapability.value) {
+        notice.value = "当前回复完成后再使用所选 Skill 或能力。";
+        return;
+      }
       const rawMessage = buildPromptMessage();
       if (!rawMessage) return;
       const submittedDraft = captureComposerDraft();
@@ -7124,6 +7267,10 @@ export default defineComponent({
     }
 
     async function sendFollowUp() {
+      if (selectedCapability.value) {
+        notice.value = "当前回复完成后再使用所选 Skill 或能力。";
+        return;
+      }
       const rawMessage = buildPromptMessage();
       if (!rawMessage) return;
       const submittedDraft = captureComposerDraft();
@@ -7174,15 +7321,24 @@ export default defineComponent({
         return;
       }
       const rawMessage = buildPromptMessage();
-      if (!rawMessage) return;
+      if (!rawMessage && !selectedCapability.value) return;
       const submittedDraft = captureComposerDraft();
       cancelBackgroundMessageLoad();
       if (!ensureModelReady()) return;
       const promptModel = snapshotPromptModelSelection(sendModel.value);
       closeComposerPopovers();
       const pendingAttachments = submittedDraft.attachments;
-      const preparedMessage = await preparePromptMessageForSend(rawMessage, promptModel);
+      const preparedMessage: PreparedPromptMessage = rawMessage
+        ? await preparePromptMessageForSend(rawMessage, promptModel)
+        : { message: "", images: [], optimizedCount: 0, skippedCount: 0, recentMediaCount: 0 };
       const message = preparedMessage.message;
+      let preparedCapability: PreparedCapability | null;
+      try {
+        preparedCapability = await prepareCapabilityForSend(submittedDraft);
+      } catch (error) {
+        notice.value = `能力准备失败：${error instanceof Error ? error.message : String(error)}`;
+        return;
+      }
       const clientIds = createClientTurnIds();
       const editTargetId = pendingEditTargetId.value;
       const promptTargetId = !isBlankSession.value ? editTargetId ?? activeLeafId.value : null;
@@ -7191,7 +7347,10 @@ export default defineComponent({
       if (editTargetId && existingSessionId && !isBlankSession.value) {
         await loadContext(existingSessionId, editTargetId, { syncModelSelection: false });
       }
-      const localUserMessage = createLocalUserMessage(rawMessage, pendingAttachments, clientIds);
+      const localDisplayMessage = submittedDraft.capability
+        ? `${capabilityDisplayPrefix(submittedDraft.capability.kind)} · ${submittedDraft.capability.label}${rawMessage ? `\n\n${rawMessage}` : ""}`
+        : rawMessage;
+      const localUserMessage = createLocalUserMessage(localDisplayMessage, pendingAttachments, clientIds);
       appendRuntimeMessage(localUserMessage);
       clearSubmittedComposerDraft(submittedDraft);
       startStreamingDisplay();
@@ -7234,12 +7393,12 @@ export default defineComponent({
             ? sessions.value.map((item) => (item.id === body.sessionId ? { ...item, ...localSession } : item))
             : [localSession, ...sessions.value];
           connectEvents(body.sessionId);
-          await sendAgentCommand(body.sessionId, attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, ...clientIds }, preparedMessage), promptModel));
+          await sendAgentCommand(body.sessionId, attachPreparedCapability(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, ...clientIds }, preparedMessage), promptModel), preparedCapability));
         } else {
           const sid = existingSessionId;
           if (!sid) throw new Error("No active session");
           connectEvents(sid);
-          await sendAgentCommand(sid, attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, targetId: promptTargetId, ...clientIds }, preparedMessage), promptModel));
+          await sendAgentCommand(sid, attachPreparedCapability(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, targetId: promptTargetId, ...clientIds }, preparedMessage), promptModel), preparedCapability));
           pendingEditTargetId.value = null;
         }
         notice.value = formatPreparedPromptNotice(preparedMessage, `已发送，模型：${promptModel.label || "未配置"}`);
@@ -7481,6 +7640,10 @@ export default defineComponent({
       compactStatus,
       compactStatusKind,
       closeComposerPopovers,
+      capabilities,
+      capabilitySearch,
+      visibleCapabilities,
+      selectedCapability,
       customPlanTasks,
       completedUserTasks,
       customProjectError,
@@ -7539,6 +7702,8 @@ export default defineComponent({
       isTasksPluginEnabled,
       isModelDropdownOpen,
       isCapabilityQuickOpen,
+      isCapabilityPickerOpen,
+      isCapabilitiesLoading,
       isSavingCapabilityModels,
       isRefreshingAll,
       isRefreshingFiles,
@@ -7811,6 +7976,9 @@ export default defineComponent({
       toggleModelDropdown,
       toggleThinkingDropdown,
       toggleCapabilityQuickPanel,
+      toggleCapabilityPicker,
+      selectCapability,
+      removeSelectedCapability,
       toggleDirectoryRestrictionDropdown,
       toggleToolPresetDropdown,
       cloneSession,
@@ -8172,12 +8340,17 @@ function trimBranchLabel(text: string): string {
   return normalized.length > 40 ? `${normalized.slice(0, 40)}...` : normalized;
 }
 
+function capabilityDisplayPrefix(kind: CapabilityItem["kind"]): string {
+  if (kind === "skill") return "Skill";
+  return kind === "plugin" ? "插件" : "能力";
+}
+
 function normalizeEventMessage(value: unknown, fallbackId: string, options: NormalizeEventMessageOptions = {}): ChatMessage | null {
   if (!isRecord(value)) return null;
   const role = normalizeMessageRole(value.role);
   if (!role) return null;
 
-  const content = normalizeMessageContent(value.content);
+  const content = normalizeMessageContent(role === "user" ? compactSkillInvocationContent(value.content) : value.content);
   const blocks = contentToMessageBlocks(content);
   const toolName = readOptionalString(value.toolName);
   const displayBlocks = options.cacheDisplayBlocks === false

@@ -44,7 +44,7 @@ PiAgentUI 注册 MCP 工具需要知道工具名、描述和参数 schema。工�
 
 工具清单刷新使用的临时 transport 也进入同一 worker 注册表；手动刷新会先关闭当前项目中对应的活动 transport，避免同一项目/plugin/server 同时保留执行连接和 schema 刷新连接。
 
-缓存键包含项目路径、plugin ID、plugin version、manifest 内容指纹、MCP server 配置和静态工具 schema。项目路径参与缓存隔离，项目级配置不会覆盖或清理其他项目的有效工具清单。成功刷新后还会记录返回 schema 的内容哈希，读取时重新校验；合法的空工具清单也会作为有效缓存保留。刷新失败不会覆盖已有成功缓存；接口会返回 `success: false`、`stale` 和上游错误，不能把旧 schema 当作新版本刷新成功。
+缓存键包含项目路径、plugin ID、plugin version、manifest 内容指纹、MCP server 配置和静态工具 schema。项目路径参与刷新、失效和运行状态归属，项目级操作不会覆盖或清理其他项目的有效工具清单；当 plugin path、版本、manifest 和 MCP 配置完全一致时，新项目可以只复用已有工具 schema，不复用 worker 或项目运行状态。成功刷新后还会记录返回 schema 的内容哈希，读取时重新校验；合法的空工具清单也会作为有效缓存保留。刷新失败不会覆盖已有成功缓存；接口会返回 `success: false`、`stale` 和上游错误，不能把旧 schema 当作新版本刷新成功。
 
 PiAgentUI 不在应用启动时连接所有 MCP。定向刷新只发生在明确的插件生命周期操作或手动刷新时，因此不会增加普通启动时间。
 

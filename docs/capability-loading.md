@@ -1,0 +1,93 @@
+# 能力选择与延迟工具加载
+
+PiAgentUI 的发送栏能力选择器用于显式调用 Skill、插件能力组和 MCP 工具组。它是系统级发送能力，不依赖 Harness 或某个具体插件。
+
+## 静态能力目录
+
+能力目录只在用户第一次打开发送栏选择器时读取，并在浏览器内本地搜索。读取过程只访问：
+
+- Skill frontmatter；
+- 插件 manifest；
+- 插件在当前项目的启用状态；
+- manifest 内的 MCP 工具声明或 PiAgentUI 已有的 MCP schema 缓存。
+
+读取目录不创建 Agent session、不调用模型、不写聊天历史，也不启动 MCP worker。目录结果包含 Skill、插件和工具组的稳定 ID、名称、说明、插件归属、是否只能手动调用、工具组以及可用状态。
+
+## 一轮选择
+
+选择项以独立芯片保存在当前输入草稿中，不把 Skill 全文写进输入框。发送被接受后芯片清除；发送或能力准备失败时，芯片与文字、附件一起恢复。
+
+Skill 在后端紧邻 prompt 前转换为 Pi 原生 `/skill:name` 调用。会话文件仍保存 Pi 展开的 Skill 内容，Web 聊天记录只投影为 `Skill · name` 加用户原始文字，避免整段 `SKILL.md` 占用阅读版面。该投影不改变模型上下文。
+
+生成过程中不启用新的 Skill/插件能力。用户可以保留芯片，等当前回复结束后发送，避免刷新会话资源时破坏正在运行的 turn。
+
+## 插件三态
+
+发送栏按以下状态处理插件能力：
+
+```text
+Disabled          当前项目未启用
+Enabled/Dormant   已启用，MCP worker 未启动
+Active            对应工具已在当前会话激活；worker 只在实际工具调用时启动
+```
+
+选择 Disabled 插件的 Skill 时，发送前按顺序执行：
+
+```text
+启用当前项目插件
+使同一项目已加载的会话资源在安全边界刷新
+解析精确工具组
+发送 Pi 原生 Skill 调用
+```
+
+任一步在发送前失败都不会写入用户消息，草稿保持不变。成功启用的插件不会在本轮后自动停用；这避免反复修改项目配置和重复刷新资源。
+
+如果声明的工具组没有 manifest schema 或 MCP schema 缓存，能力会 fail-closed。能力目录和发送准备不会为了补缓存而临时启动 worker；插件安装、更新或用户显式刷新 MCP 缓存负责生成 schema。同一插件版本、manifest 和 MCP 配置完全一致时，可以跨项目复用经过内容哈希校验的 schema，但不会复用项目状态或 worker。
+
+## MCP schema 延迟加载
+
+插件 MCP server 默认仍为 `eager`。只有 manifest 显式声明下面的字段才延迟：
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "main": {
+        "toolLoading": "deferred"
+      }
+    }
+  }
+}
+```
+
+deferred server 的所有工具仍注册在 Pi 会话中，但初始请求只携带一个轻量的 `piagentui_search_tools` schema。显式选择能力时，PiAgentUI 在 prompt 前精确追加该工具组；没有显式选择时，模型可以调用搜索器，使用本地词法匹配最多激活少量工具。搜索不使用 embedding、数据库或网络。
+
+工具激活在会话内只追加。用户切换工具预设时会重建基础活动集，清除已经延迟加载的工具。支持 Pi 原生 deferred tools 的模型可以保持稳定缓存前缀；其他模型仍能正确调用新工具，但下一次请求可能因工具列表变化降低缓存命中。
+
+不要在未经代理协议验证时手工开启模型的 `supportsToolSearch` 或 `supportsToolReferences`。Pi 的兼容回退已经保证正确性。
+
+## Manifest 契约
+
+PiAgentUI 读取 OpenClaw 顶层 `contracts`、`toolMetadata` 和 `activation`，不需要加载插件运行时代码。需要把一个 Skill 精确映射到 MCP server 或部分工具时，可增加通用能力组：
+
+```json
+{
+  "capabilitySets": [
+    {
+      "id": "browser-automation",
+      "label": "浏览器自动化",
+      "skills": ["browser-automation"],
+      "mcpServers": ["browser"],
+      "tools": ["navigate", "capture"]
+    }
+  ]
+}
+```
+
+`tools` 省略时表示该组使用所列 server 的全部缓存工具。core 不允许按插件 ID 写特殊分支。
+
+## 包管理边界
+
+PiAgentUI 根项目固定使用 `pnpm@10.32.1` 和 `node-linker=hoisted`。这会让根项目直接依赖的 `pi-ai`、`pi-agent-core` 与 `pi-coding-agent` 共享同版本物理包，避免 npm shrinkwrap 产生重复依赖树，同时保持 Windows 发布包需要的平坦 `node_modules` 形态。
+
+插件自己的依赖仍按插件隔离规则安装。不要把根项目 pnpm 迁移扩展成强制修改第三方插件包管理器。

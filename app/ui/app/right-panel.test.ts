@@ -21,6 +21,8 @@ function extension(id: string, enabled: boolean, panels: Array<{ id: string; lab
       projectServices: {},
       uiPanels: panels.map((panel) => ({ placement: "right", entry: "panel.html", icon: "panel", ...panel })),
       channels: {},
+      toolMetadata: {},
+      capabilitySets: [],
       uiHints: {}
     }
   };

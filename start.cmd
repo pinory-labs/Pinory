@@ -4,14 +4,14 @@ setlocal
 set "ROOT=%~dp0"
 set "ROOT=%ROOT:~0,-1%"
 set "NODE_DIR=%ROOT%\runtime\node"
-set "NPM_CMD=%NODE_DIR%\npm.cmd"
+set "COREPACK_CMD=%NODE_DIR%\corepack.cmd"
 set "USERDATA=%ROOT%\userdata"
 set "LOG_DIR=%USERDATA%\logs"
 set "SERVER_OUT_LOG=%LOG_DIR%\server-current.out.log"
 set "SERVER_ERR_LOG=%LOG_DIR%\server-current.err.log"
 
-if not exist "%NPM_CMD%" (
-  echo Portable npm not found at "%NPM_CMD%".
+if not exist "%COREPACK_CMD%" (
+  echo Portable Corepack not found at "%COREPACK_CMD%".
   echo Run setup first to install PiAgentUI runtime.
   exit /b 1
 )
@@ -27,9 +27,8 @@ if exist "%ROOT%\runtime\git\bin\bash.exe" (
 if exist "%ROOT%\resources\tools\win32\bin" (
   set "PATH=%ROOT%\resources\tools\win32\bin;%PATH%"
 )
-set "NPM_CONFIG_CACHE=%USERDATA%\tool-cache\npm-cache"
-set "NPM_CONFIG_PREFIX=%USERDATA%\tool-cache\npm-global"
 set "COREPACK_HOME=%USERDATA%\tool-cache\corepack"
+set "PNPM_STORE_DIR=%USERDATA%\tool-cache\pnpm-store"
 set "PIAGENTUI_HOST=0.0.0.0"
 set "PIAGENTUI_PORT=30143"
 set "NEXT_TELEMETRY_DISABLED=1"
@@ -37,8 +36,11 @@ set "NEXT_TELEMETRY_DISABLED=1"
 cd /d "%ROOT%"
 powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\stop-piagentui.ps1" >NUL 2>NUL
 
-if not exist "%ROOT%\node_modules" (
-  "%NPM_CMD%" install --ignore-scripts
+if not exist "%ROOT%\node_modules\.modules.yaml" (
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\prepare-root-dependencies.ps1" -Root "%ROOT%"
+  if errorlevel 1 exit /b 1
+  call "%COREPACK_CMD%" pnpm install --frozen-lockfile --ignore-scripts --store-dir "%PNPM_STORE_DIR%"
+  if errorlevel 1 exit /b 1
 )
 
 if not exist "%LOG_DIR%" mkdir "%LOG_DIR%"

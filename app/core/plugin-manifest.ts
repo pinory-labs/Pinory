@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, extname, join } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { agentDir } from "./paths.ts";
+import { isSameOrInsideDirectory } from "./path-utils.ts";
 import type {
   JsonValue,
   UiMcpServerConfig,
@@ -74,6 +75,10 @@ export function readPluginManifest(extensionPath: string): UiPluginManifest {
       mcp: readMcpManifest(raw.mcp),
       channels: readPluginChannels(raw.channels),
       capabilities: readPluginCapabilities(raw.capabilities),
+      contracts: readPluginContracts(raw.contracts, raw.capabilities),
+      toolMetadata: readPluginToolMetadata(raw.toolMetadata),
+      activation: readPluginActivation(raw.activation),
+      capabilitySets: readPluginCapabilitySets(raw.capabilitySets),
       configSchema: toJsonValue(raw.configSchema),
       uiHints: readUiHints(raw.uiHints)
     };
@@ -93,6 +98,10 @@ export function readPluginManifest(extensionPath: string): UiPluginManifest {
     secretProvider: undefined,
     channels: {},
     capabilities: undefined,
+    contracts: undefined,
+    toolMetadata: {},
+    activation: undefined,
+    capabilitySets: [],
     uiHints: {}
   };
 }
@@ -234,7 +243,8 @@ export function readPluginSkillPaths(extensionPath: string): string[] {
   const rootPath = pluginRootPath(extensionPath);
   const manifest = readPluginManifest(extensionPath);
   return manifest.skills
-    .map((skillPath) => join(rootPath, skillPath))
+    .map((skillPath) => resolve(rootPath, skillPath))
+    .filter((skillPath) => isSameOrInsideDirectory(rootPath, skillPath))
     .filter((skillPath) => existsSync(skillPath));
 }
 
@@ -318,6 +328,76 @@ function readPluginCapabilities(value: unknown): UiPluginCapabilities | undefine
     if (values.length > 0) contracts[key] = values;
   }
   return Object.keys(contracts).length > 0 ? { contracts } : undefined;
+}
+
+function readPluginContracts(value: unknown, legacyCapabilities: unknown): Record<string, string[]> | undefined {
+  const direct = readStringListRecord(value);
+  if (direct) return direct;
+  if (!isRecord(legacyCapabilities)) return undefined;
+  return readStringListRecord(isRecord(legacyCapabilities.contracts) ? legacyCapabilities.contracts : legacyCapabilities);
+}
+
+function readPluginToolMetadata(value: unknown): UiPluginManifest["toolMetadata"] {
+  if (!isRecord(value)) return {};
+  const result: UiPluginManifest["toolMetadata"] = {};
+  for (const [toolName, rawMetadata] of Object.entries(value)) {
+    const name = readNonEmptyString(toolName);
+    if (!name || !isRecord(rawMetadata)) continue;
+    result[name] = {
+      optional: typeof rawMetadata.optional === "boolean" ? rawMetadata.optional : undefined,
+      aliases: readStringArray(rawMetadata.aliases),
+      authProviders: readStringArray(rawMetadata.authProviders)
+    };
+  }
+  return result;
+}
+
+function readPluginActivation(value: unknown): UiPluginManifest["activation"] {
+  if (!isRecord(value)) return undefined;
+  const onCapabilities = readStringArray(value.onCapabilities)
+    .filter((item): item is "provider" | "channel" | "tool" | "hook" => item === "provider" || item === "channel" || item === "tool" || item === "hook");
+  const activation = {
+    onStartup: typeof value.onStartup === "boolean" ? value.onStartup : undefined,
+    onProviders: readStringArray(value.onProviders),
+    onAgentHarnesses: readStringArray(value.onAgentHarnesses),
+    onCommands: readStringArray(value.onCommands),
+    onChannels: readStringArray(value.onChannels),
+    onRoutes: readStringArray(value.onRoutes),
+    onConfigPaths: readStringArray(value.onConfigPaths),
+    onCapabilities
+  };
+  return Object.values(activation).some((item) => item !== undefined && (!Array.isArray(item) || item.length > 0)) ? activation : undefined;
+}
+
+function readPluginCapabilitySets(value: unknown): UiPluginManifest["capabilitySets"] {
+  if (!Array.isArray(value)) return [];
+  const sets: UiPluginManifest["capabilitySets"] = [];
+  const seen = new Set<string>();
+  for (const rawSet of value) {
+    if (!isRecord(rawSet)) continue;
+    const id = typeof rawSet.id === "string" ? normalizeServiceId(rawSet.id) : undefined;
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    sets.push({
+      id,
+      label: readNonEmptyString(rawSet.label),
+      description: readNonEmptyString(rawSet.description),
+      skills: readStringArray(rawSet.skills),
+      mcpServers: readStringArray(rawSet.mcpServers),
+      tools: readStringArray(rawSet.tools)
+    });
+  }
+  return sets;
+}
+
+function readStringListRecord(value: unknown): Record<string, string[]> | undefined {
+  if (!isRecord(value)) return undefined;
+  const result: Record<string, string[]> = {};
+  for (const [key, rawValue] of Object.entries(value)) {
+    const values = readStringArray(rawValue);
+    if (key.trim() && values.length > 0) result[key.trim()] = values;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
 }
 
 function readSchemaDefaults(schema: Record<string, JsonValue>): Record<string, JsonValue> {
@@ -524,7 +604,8 @@ function readMcpServerConfig(raw: SettingsRecord): UiMcpServerConfig | undefined
       idleTimeoutMs: readMcpTimeoutMs(raw.idleTimeoutMs),
       restartMaxAttempts: readMcpRestartAttempts(raw.restartMaxAttempts),
       restartBackoffMs: readMcpTimeoutMs(raw.restartBackoffMs),
-      tools: readMcpTools(raw.tools)
+      tools: readMcpTools(raw.tools),
+      toolLoading: readMcpToolLoading(raw.toolLoading)
     };
   }
 
@@ -539,8 +620,13 @@ function readMcpServerConfig(raw: SettingsRecord): UiMcpServerConfig | undefined
     idleTimeoutMs: readMcpTimeoutMs(raw.idleTimeoutMs),
     restartMaxAttempts: readMcpRestartAttempts(raw.restartMaxAttempts),
     restartBackoffMs: readMcpTimeoutMs(raw.restartBackoffMs),
-    tools: readMcpTools(raw.tools)
+    tools: readMcpTools(raw.tools),
+    toolLoading: readMcpToolLoading(raw.toolLoading)
   };
+}
+
+function readMcpToolLoading(value: unknown): UiMcpServerConfig["toolLoading"] {
+  return value === "deferred" ? "deferred" : value === "eager" ? "eager" : undefined;
 }
 
 function readMcpTools(value: unknown): UiMcpToolConfig[] | undefined {

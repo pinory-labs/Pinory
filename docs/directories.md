@@ -20,7 +20,7 @@ F:\PiAgentUI
     presets\
   docs\                        PiAgentUI 文档
   scripts\                     启动、停止、诊断脚本
-  node_modules\                程序主体依赖
+  node_modules\                程序主体依赖（pnpm hoisted 布局）
   runtime\                     绿色运行环境
   userdata\                    用户数据总入口
   start.cmd
@@ -139,7 +139,8 @@ resources\
 scripts\
 docs\
 package.json
-package-lock.json
+pnpm-lock.yaml
+.npmrc
 vite.config.ts
 tsconfig.json
 README.md

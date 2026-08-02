@@ -16,6 +16,8 @@ http://127.0.0.1:30142
 
 `start.cmd` 会先启动后端并等待 `http://127.0.0.1:30143/api/health` 可用，再启动前端。后端启动失败时脚本会退出并打印日志尾部，不再只留下一个可访问但无法调用 API 的前端页面。
 
+根依赖使用 pnpm hoisted 布局。启动器只在 `node_modules/.modules.yaml` 不存在时执行冻结安装；停服后会先删除可重建的旧或不完整根依赖树，再按 lockfile 安装，因此旧 npm 嵌套包不会残留在 `.ignored` 中。安装中断时下一次启动会重新生成，正常启动不会重复安装。该清理只允许操作项目根 `node_modules`，不会处理插件 vendor 或 `userdata`。
+
 开发模式的 Vite 不监视 `PIAGENTUI_HOME`（默认 `userdata`）。用户会话、项目文件和全局/项目插件都属于运行数据；把这些目录交给 Vite watcher 会在 Windows 持有大量目录句柄，并阻止插件事务把旧目录 rename 为 backup。排除运行数据不会影响前端源码 HMR。
 
 当前启动日志写入：
@@ -29,15 +31,15 @@ userdata\logs\server-current.err.log
 
 ```cmd
 set PATH=%CD%\runtime\node;%PATH%
-runtime\node\npm.cmd run server
-runtime\node\npm.cmd run dev
+runtime\node\corepack.cmd pnpm run server
+runtime\node\corepack.cmd pnpm run dev
 ```
 
 Linux 或系统 Node 环境：
 
 ```bash
-npm run server
-npm run dev
+corepack pnpm run server
+corepack pnpm run dev
 ```
 
 默认端口：

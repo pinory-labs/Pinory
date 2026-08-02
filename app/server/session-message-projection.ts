@@ -1,6 +1,7 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { normalizeRpcMessages } from "../core/project-store.ts";
 import type { JsonValue, UiMessage, UiMessagePage } from "../core/types.ts";
+import { compactSkillInvocationContent } from "../shared/skill-invocation.ts";
 
 export function normalizeSessionPathMessages(entries: SessionEntry[], leafId: string | null | undefined, contextMessages: unknown[]): UiMessage[] {
   const path = buildSessionPath(entries, leafId);
@@ -162,7 +163,8 @@ function normalizeContextMessage(value: unknown, fallbackId: string): UiMessage 
       blocks: [{ type: "text", text }]
     };
   }
-  const normalized = normalizeRpcMessages({ messages: [cloneJsonValue(value)] })[0];
+  const projected = compactSkillInvocationMessage(value);
+  const normalized = normalizeRpcMessages({ messages: [cloneJsonValue(projected)] })[0];
   if (!normalized) return null;
   const normalizedId = normalized.id.startsWith("rpc-") ? fallbackId : normalized.id;
   const entryId = !normalized.entryId || normalized.entryId.startsWith("rpc-")
@@ -173,6 +175,12 @@ function normalizeContextMessage(value: unknown, fallbackId: string): UiMessage 
     id: normalizedId,
     entryId
   };
+}
+
+function compactSkillInvocationMessage(value: unknown): unknown {
+  if (!isRecord(value) || value.role !== "user") return value;
+  const content = compactSkillInvocationContent(value.content);
+  return content === value.content ? value : { ...value, content };
 }
 
 function isCompactionSummary(value: unknown): value is { role: "compactionSummary"; tokensBefore?: unknown } {

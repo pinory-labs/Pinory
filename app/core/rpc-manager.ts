@@ -21,6 +21,8 @@ import { applyPiAgentUiEnvironment } from "./runtime-env.ts";
 import { cacheSessionPath } from "./session-reader.ts";
 import { notifySessionRuntimeEvent } from "./session-events.ts";
 import { installResponsesStreamGuard } from "./responses-stream-guard.ts";
+import { deferredMcpToolNames } from "./mcp-plan.ts";
+import { pathKey } from "./path-utils.ts";
 import type { JsonValue, RpcCommand } from "./types.ts";
 import type { AgentSessionLike } from "./pi-types.ts";
 
@@ -30,6 +32,7 @@ type PendingClientMessage = {
   clientTurnId: string;
   clientMessageId: string;
   normalizedText: string;
+  skillName?: string;
 };
 const maxPendingClientMessages = 20;
 const promptCommitAckTimeoutMs = 1200;
@@ -129,7 +132,8 @@ export class AgentSessionWrapper {
     this.pendingClientMessages.push({
       clientTurnId: command.clientTurnId,
       clientMessageId: command.clientMessageId,
-      normalizedText: normalizeClientMessageText(command.message)
+      normalizedText: normalizeClientMessageText(command.message),
+      skillName: command.type === "prompt" ? command.capability?.skillName : undefined
     });
     if (this.pendingClientMessages.length > maxPendingClientMessages) {
       this.pendingClientMessages = this.pendingClientMessages.slice(-maxPendingClientMessages);
@@ -185,6 +189,7 @@ export class AgentSessionWrapper {
         await this.applyPromptModelSelection(typedCommand);
         this.clampCurrentThinkingLevel();
         this.prunePromptHistoryImages(true);
+        const promptMessage = this.prepareCapabilityPrompt(typedCommand);
         this.queueClientMessage(typedCommand);
         const options: Parameters<AgentSessionLike["prompt"]>[1] = {};
         if (typedCommand.images && typedCommand.images.length > 0) {
@@ -194,7 +199,7 @@ export class AgentSessionWrapper {
           options.streamingBehavior = typedCommand.streamingBehavior;
         }
         const clientMessageId = typedCommand.clientMessageId;
-        const promptPromise = this.inner.prompt(typedCommand.message, options).catch((error: unknown) => {
+        const promptPromise = this.inner.prompt(promptMessage, options).catch((error: unknown) => {
           if (isNonEmptyString(clientMessageId)) this.removeQueuedClientMessage(clientMessageId);
           throw error;
         });
@@ -384,6 +389,22 @@ export class AgentSessionWrapper {
     }
   }
 
+  private prepareCapabilityPrompt(command: PromptCommand): string {
+    const capability = command.capability;
+    if (!capability) return command.message;
+    if (capability.toolNames.length > 0) {
+      const allNames = new Set(this.inner.getAllTools().map((tool) => tool.name));
+      const activeNames = this.inner.getActiveToolNames();
+      const requested = capability.toolNames.filter((name) => allNames.has(name));
+      this.inner.setActiveToolsByName([...new Set([...activeNames, ...requested])]);
+    }
+    if (!capability.skillName) return command.message;
+    if (!/^[a-zA-Z0-9._-]+$/.test(capability.skillName)) throw new Error("Invalid Skill name");
+    const skillExists = this.inner.resourceLoader.getSkills().skills.some((skill) => skill.name === capability.skillName);
+    if (!skillExists) throw new Error(`Skill is unavailable in this session: ${capability.skillName}`);
+    return `/skill:${capability.skillName}${command.message ? ` ${command.message}` : ""}`;
+  }
+
   private clampCurrentThinkingLevel(): void {
     const currentLevel = readThinkingLevel(this.inner.thinkingLevel);
     const clampedLevel = this.clampThinkingLevel(currentLevel);
@@ -483,6 +504,12 @@ export async function invalidateRpcSessions(): Promise<void> {
     if (pending.status === "fulfilled") sessions.add(pending.value.session);
   }
   await Promise.allSettled([...sessions].map((session) => session.invalidateForReload()));
+}
+
+export async function invalidateRpcSessionsForCwd(cwd: string): Promise<void> {
+  const target = pathKey(cwd);
+  const sessions = [...getRegistry().values()].filter((session) => pathKey(session.inner.sessionManager.getCwd()) === target);
+  await Promise.allSettled(sessions.map((session) => session.invalidateForReload()));
 }
 
 export async function startRpcSession(
@@ -650,8 +677,9 @@ function expandToolPresetNames(session: AgentSessionLike, toolNames: string[]): 
   if (toolNames.length === 0) return [];
   const names = new Set(toolNames);
   const cwd = session.sessionManager.getCwd();
+  const deferredNames = deferredMcpToolNames(cwd);
   for (const tool of session.getAllTools()) {
-    if (!allCodingToolNameSet.has(tool.name) && isToolEnabledForProject(tool, cwd)) names.add(tool.name);
+    if (!allCodingToolNameSet.has(tool.name) && !deferredNames.has(tool.name) && isToolEnabledForProject(tool, cwd)) names.add(tool.name);
   }
   return [...names];
 }
@@ -680,7 +708,7 @@ function annotateClientMessageRecord(
   if (!isRecord(value) || value.role !== "user" || isNonEmptyString(value.clientMessageId)) return value;
   const normalizedText = normalizeClientMessageText(messageTextFromRecord(value));
   if (!normalizedText) return value;
-  const pendingIndex = pendingMessages.findIndex((message) => message.normalizedText === normalizedText);
+  const pendingIndex = pendingMessages.findIndex((message) => pendingClientMessageMatches(message, normalizedText));
   if (pendingIndex < 0) return value;
 
   const pending = pendingMessages[pendingIndex];
@@ -695,6 +723,12 @@ function annotateClientMessageRecord(
     clientTurnId: pending.clientTurnId,
     clientMessageId: pending.clientMessageId
   };
+}
+
+function pendingClientMessageMatches(message: PendingClientMessage, normalizedText: string): boolean {
+  if (message.normalizedText === normalizedText) return true;
+  if (!message.skillName || !normalizedText.startsWith(`<skill name="${message.skillName}" `)) return false;
+  return !message.normalizedText || normalizedText.endsWith(message.normalizedText);
 }
 
 function eventHasCommittedClientMessage(event: AgentEvent, clientMessageId: string, normalizedText: string): boolean {

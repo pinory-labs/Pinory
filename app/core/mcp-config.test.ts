@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   invalidateMcpToolCaches,
   mcpServerPlanFingerprint,
+  mcpServerSchemaFingerprint,
   readCachedMcpTools,
   refreshMcpToolCaches
 } from "./mcp-cache.ts";
@@ -66,6 +67,7 @@ test("MCP cache fingerprint changes with plugin, config, and schema changes", ()
   };
   const first = mcpServerPlanFingerprint(base);
   assert.notEqual(first, mcpServerPlanFingerprint({ ...base, projectPath: "C:/projects/other" }));
+  assert.equal(mcpServerSchemaFingerprint(base), mcpServerSchemaFingerprint({ ...base, projectPath: "C:/projects/other" }));
   assert.notEqual(first, mcpServerPlanFingerprint({ ...base, pluginVersion: "1.0.1" }));
   assert.notEqual(first, mcpServerPlanFingerprint({ ...base, config: { ...base.config, requestTimeoutMs: 120000 } }));
   assert.notEqual(first, mcpServerPlanFingerprint({
@@ -101,6 +103,7 @@ test("MCP cache preserves an empty tool list and rejects a schema hash mismatch"
     assert.equal(refresh?.success, true);
     assert.equal(refresh?.toolCount, 0);
     assert.deepEqual(readCachedMcpTools(plan), []);
+    assert.deepEqual(readCachedMcpTools({ ...plan, projectPath: join(root, "another-project") }), []);
 
     const cache = JSON.parse(readFileSync(refresh!.cacheFile, "utf8")) as Record<string, unknown>;
     cache.tools = [{ name: "tampered", inputSchema: { type: "object" } }];

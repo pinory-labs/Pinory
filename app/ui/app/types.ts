@@ -144,6 +144,10 @@ export type PluginManifest = {
   mcp?: PluginMcpManifest;
   channels: Record<string, PluginChannel>;
   capabilities?: PluginCapabilities;
+  contracts?: Record<string, string[]>;
+  toolMetadata: Record<string, PluginToolMetadata>;
+  activation?: PluginActivation;
+  capabilitySets: PluginCapabilitySet[];
   configSchema?: unknown;
   uiHints: Record<string, PluginConfigUiHint>;
 };
@@ -186,6 +190,32 @@ export type PluginCapabilities = {
   contracts?: Record<string, string[]>;
 };
 
+export type PluginToolMetadata = {
+  optional?: boolean;
+  aliases?: string[];
+  authProviders?: string[];
+};
+
+export type PluginActivation = {
+  onStartup?: boolean;
+  onProviders?: string[];
+  onAgentHarnesses?: string[];
+  onCommands?: string[];
+  onChannels?: string[];
+  onRoutes?: string[];
+  onConfigPaths?: string[];
+  onCapabilities?: Array<"provider" | "channel" | "tool" | "hook">;
+};
+
+export type PluginCapabilitySet = {
+  id: string;
+  label?: string;
+  description?: string;
+  skills: string[];
+  mcpServers: string[];
+  tools: string[];
+};
+
 export type PluginConfigPanel = {
   entry: string;
   rpcEntry?: string;
@@ -213,6 +243,7 @@ export type McpServerConfig = {
   idleTimeoutMs?: number;
   restartMaxAttempts?: number;
   restartBackoffMs?: number;
+  toolLoading?: "eager" | "deferred";
 };
 
 export type PluginConfigUiHint = {
@@ -247,6 +278,23 @@ export type SkillItem = {
     source?: string;
     scope?: "builtin" | "user" | "project" | "temporary";
   };
+};
+
+export type CapabilityItem = {
+  id: string;
+  kind: "skill" | "plugin" | "tool-set";
+  label: string;
+  description: string;
+  skillName?: string;
+  pluginId?: string;
+  pluginEnabled?: boolean;
+  manualOnly: boolean;
+  toolSets: string[];
+  availability: "available" | "plugin-disabled" | "unavailable";
+};
+
+export type PreparedCapability = CapabilityItem & {
+  toolNames: string[];
 };
 
 export type ResourceImportKind = "plugin" | "skill";

@@ -57,8 +57,9 @@ $env:PIAGENTUI_WSL_EXE = "C:\Program Files\WSL\wsl.exe"
 Linux 或服务器环境建议使用系统 Node/Git/Python：
 
 ```bash
-npm ci --ignore-scripts
-npm run build
+corepack enable
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm run build
 PIAGENTUI_HOME=/data PIAGENTUI_HOST=0.0.0.0 PIAGENTUI_PORT=30143 \
   node build/server/server.js
 ```

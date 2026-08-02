@@ -781,6 +781,17 @@
             <input ref="fileInput" class="composer-file-input" type="file" multiple @change="void handleAttachmentChange($event)" />
             <div class="composer-input-row">
               <div class="composer-body">
+                <div v-if="selectedCapability" class="composer-capability-strip">
+                  <span class="composer-capability-chip" :class="`availability-${selectedCapability.availability}`">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M4 5h16v14H4z"></path>
+                      <path d="M8 9h8M8 13h5"></path>
+                    </svg>
+                    <span>{{ selectedCapability.label }}</span>
+                    <em v-if="selectedCapability.pluginEnabled === false">启用后发送</em>
+                    <button type="button" title="移除所选能力" aria-label="移除所选能力" @click="removeSelectedCapability">×</button>
+                  </span>
+                </div>
                 <div v-if="attachments.length > 0" class="attachment-strip">
                   <span v-for="attachment in attachments" :key="attachment.id" class="attachment-chip">
                     <img v-if="attachment.mimeType.startsWith('image/')" :src="attachmentImageSrc(attachment)" alt="" />
@@ -839,6 +850,35 @@
                   <span>{{ gitReviewChangeCount }} 个改动</span>
                   <em>+{{ gitReviewAdditions }} -{{ gitReviewDeletions }}</em>
                 </button>
+                <div class="composer-popover-anchor">
+                  <button class="composer-tool-button composer-capability-button" type="button" title="选择 Skill 或能力" @click="toggleCapabilityPicker">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M4 5h16v14H4z"></path>
+                      <path d="M8 9h8M8 13h5"></path>
+                    </svg>
+                    <span>{{ selectedCapability?.label || 'Skill' }}</span>
+                  </button>
+                  <div v-if="isCapabilityPickerOpen && !isMobileLayout" class="composer-popover capability-picker-popover">
+                    <input v-model="capabilitySearch" class="capability-picker-search" type="search" placeholder="搜索 Skill 或能力" />
+                    <div class="capability-picker-list">
+                      <button
+                        v-for="item in visibleCapabilities"
+                        :key="item.id"
+                        class="capability-picker-item"
+                        :class="{ active: selectedCapability?.id === item.id, disabled: item.availability === 'unavailable' }"
+                        type="button"
+                        :disabled="item.availability === 'unavailable'"
+                        @click="selectCapability(item)"
+                      >
+                        <span><strong>{{ item.label }}</strong><em>{{ item.description }}</em></span>
+                        <small v-if="item.availability === 'plugin-disabled'">插件未启用</small>
+                        <small v-else-if="item.manualOnly">手动调用</small>
+                      </button>
+                      <div v-if="isCapabilitiesLoading" class="composer-menu-empty">加载中...</div>
+                      <div v-else-if="visibleCapabilities.length === 0" class="composer-menu-empty">没有匹配的能力</div>
+                    </div>
+                  </div>
+                </div>
                 <div class="composer-popover-anchor">
                   <button class="composer-model-chip" type="button" title="切换模型" @click="toggleModelDropdown">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -2549,6 +2589,24 @@
                 </div>
               </section>
               <span v-if="isSavingCapabilityModels" class="capability-quick-saving">保存中...</span>
+            </template>
+            <template v-else-if="isCapabilityPickerOpen">
+              <input v-model="capabilitySearch" class="capability-picker-search" type="search" placeholder="搜索 Skill 或能力" />
+              <button
+                v-for="item in visibleCapabilities"
+                :key="item.id"
+                class="capability-picker-item"
+                :class="{ active: selectedCapability?.id === item.id, disabled: item.availability === 'unavailable' }"
+                type="button"
+                :disabled="item.availability === 'unavailable'"
+                @click="selectCapability(item)"
+              >
+                <span><strong>{{ item.label }}</strong><em>{{ item.description }}</em></span>
+                <small v-if="item.availability === 'plugin-disabled'">插件未启用</small>
+                <small v-else-if="item.manualOnly">手动调用</small>
+              </button>
+              <div v-if="isCapabilitiesLoading" class="composer-menu-empty">加载中...</div>
+              <div v-else-if="visibleCapabilities.length === 0" class="composer-menu-empty">没有匹配的能力</div>
             </template>
             <template v-else-if="isDirectoryRestrictionOpen">
               <button

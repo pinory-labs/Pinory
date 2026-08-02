@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
-import { AgentSessionWrapper, destroyAllRpcSessions, invalidateRpcSessions } from "./rpc-manager.ts";
+import { AgentSessionWrapper, destroyAllRpcSessions, invalidateRpcSessions, invalidateRpcSessionsForCwd } from "./rpc-manager.ts";
 import type { AgentSessionLike, ModelLike } from "./pi-types.ts";
 
 test("navigates to an edit target before applying the prompt model", async () => {
@@ -128,6 +128,122 @@ test("writes client ids onto the user message that PiAgent persists", async () =
     assert.equal(persistedMessage.clientTurnId, "turn-1");
     assert.equal(persistedMessage.clientMessageId, "message-1");
     assert.equal((forwardedEvents.at(-1)?.message as Record<string, unknown>).clientMessageId, "message-1");
+  } finally {
+    await session.destroy();
+  }
+});
+
+test("activates an explicit capability and expands its Skill immediately before prompting", async () => {
+  const calls: string[] = [];
+  let activeTools = ["read"];
+  const inner = {
+    sessionId: "capability-session",
+    sessionFile: "",
+    isStreaming: false,
+    isCompacting: false,
+    autoCompactionEnabled: true,
+    autoRetryEnabled: true,
+    thinkingLevel: "off",
+    model: undefined,
+    modelRegistry: { find() { return undefined; } },
+    sessionManager: { getLeafId() { return "leaf-1"; } },
+    settingsManager: {},
+    resourceLoader: { getSkills() { return { skills: [{ name: "sample-skill" }] }; } },
+    agent: {},
+    messages: [],
+    extensionRunner: { hasHandlers() { return false; } },
+    getAllTools() { return [{ name: "read" }, { name: "mcp__sample__main__lookup" }]; },
+    getActiveToolNames() { return [...activeTools]; },
+    setActiveToolsByName(names: string[]) {
+      activeTools = [...names];
+      calls.push(`tools:${names.join(",")}`);
+    },
+    setThinkingLevel() {},
+    async prompt(message: string) {
+      calls.push(`prompt:${message}`);
+    },
+    subscribe() { return () => undefined; },
+    dispose() {}
+  } as unknown as AgentSessionLike;
+  const session = new AgentSessionWrapper(inner);
+
+  try {
+    await session.send({
+      type: "prompt",
+      message: "do the task",
+      capability: {
+        id: "skill:sample",
+        kind: "skill",
+        label: "Sample",
+        skillName: "sample-skill",
+        toolNames: ["mcp__sample__main__lookup"]
+      }
+    });
+    assert.deepEqual(calls, [
+      "tools:read,mcp__sample__main__lookup",
+      "prompt:/skill:sample-skill do the task"
+    ]);
+  } finally {
+    await session.destroy();
+  }
+});
+
+test("matches a Skill-only expanded message to its client ids", async () => {
+  let emitUpstreamEvent: ((event: AgentSessionEvent) => void) | undefined;
+  let persistedMessage: Record<string, unknown> | undefined;
+  const inner = {
+    sessionId: "skill-only-session",
+    sessionFile: "",
+    isStreaming: false,
+    isCompacting: false,
+    autoCompactionEnabled: true,
+    autoRetryEnabled: true,
+    thinkingLevel: "off",
+    model: undefined,
+    modelRegistry: { find() { return undefined; } },
+    sessionManager: { getLeafId() { return "leaf-1"; } },
+    settingsManager: {},
+    resourceLoader: { getSkills() { return { skills: [{ name: "sample-skill" }] }; } },
+    agent: {},
+    messages: [],
+    extensionRunner: { hasHandlers() { return false; } },
+    getAllTools() { return []; },
+    getActiveToolNames() { return []; },
+    setActiveToolsByName() {},
+    setThinkingLevel() {},
+    async prompt(message: string) {
+      assert.equal(message, "/skill:sample-skill");
+      persistedMessage = {
+        role: "user",
+        content: [{ type: "text", text: '<skill name="sample-skill" location="F:/sample/SKILL.md">\nInstructions\n</skill>' }]
+      };
+      emitUpstreamEvent?.({ type: "message_end", message: persistedMessage } as unknown as AgentSessionEvent);
+    },
+    subscribe(listener: (event: AgentSessionEvent) => void) {
+      emitUpstreamEvent = listener;
+      return () => { emitUpstreamEvent = undefined; };
+    },
+    dispose() {}
+  } as unknown as AgentSessionLike;
+  const session = new AgentSessionWrapper(inner);
+  session.start();
+
+  try {
+    await session.send({
+      type: "prompt",
+      message: "",
+      clientTurnId: "turn-skill",
+      clientMessageId: "message-skill",
+      capability: {
+        id: "skill:sample",
+        kind: "skill",
+        label: "Sample",
+        skillName: "sample-skill",
+        toolNames: []
+      }
+    });
+    assert.equal(persistedMessage?.clientTurnId, "turn-skill");
+    assert.equal(persistedMessage?.clientMessageId, "message-skill");
   } finally {
     await session.destroy();
   }
@@ -281,6 +397,36 @@ test("invalidating an idle session destroys it immediately", async () => {
 
   assert.equal(session.isAlive(), false);
   assert.equal(disposeCount, 1);
+});
+
+test("project resource refresh invalidates only sessions from the affected project", async () => {
+  const previousRegistry = globalThis.__piSessions;
+  const previousLocks = globalThis.__piStartLocks;
+  let firstDisposed = 0;
+  let secondDisposed = 0;
+  const create = (id: string, cwd: string, onDispose: () => void) => new AgentSessionWrapper({
+    sessionId: id,
+    sessionFile: "",
+    isStreaming: false,
+    isCompacting: false,
+    sessionManager: { getCwd() { return cwd; } },
+    messages: [],
+    extensionRunner: { hasHandlers() { return false; } },
+    dispose: onDispose
+  } as unknown as AgentSessionLike);
+  const first = create("first", "F:/projects/first", () => { firstDisposed += 1; });
+  const second = create("second", "F:/projects/second", () => { secondDisposed += 1; });
+  globalThis.__piSessions = new Map([[first.sessionId, first], [second.sessionId, second]]);
+  globalThis.__piStartLocks = new Map();
+  try {
+    await invalidateRpcSessionsForCwd("f:\\projects\\first");
+    assert.equal(firstDisposed, 1);
+    assert.equal(secondDisposed, 0);
+  } finally {
+    await second.destroy();
+    globalThis.__piSessions = previousRegistry;
+    globalThis.__piStartLocks = previousLocks;
+  }
 });
 
 test("accepts the max thinking level exposed by current Pi models", async () => {

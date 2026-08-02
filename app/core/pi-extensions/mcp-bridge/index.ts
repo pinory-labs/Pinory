@@ -9,7 +9,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ErrorCode, McpError, type CallToolResult, type Progress } from "@modelcontextprotocol/sdk/types.js";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Unsafe } from "typebox";
+import { Type, Unsafe } from "typebox";
 import {
   collectSensitiveValues,
   externalizeMcpSensitiveValues,
@@ -48,6 +48,7 @@ type McpServerConfig = {
   restartMaxAttempts?: number;
   restartBackoffMs?: number;
   tools?: McpToolPlan[];
+  toolLoading?: "eager" | "deferred";
 };
 
 type McpToolPlan = {
@@ -96,6 +97,9 @@ const defaultRequestTimeoutMs = 60_000;
 const defaultIdleTimeoutMs = 3 * 60_000;
 const defaultRestartMaxAttempts = 2;
 const defaultRestartBackoffMs = 500;
+const deferredToolSearchName = "piagentui_search_tools";
+const defaultDeferredToolSearchLimit = 3;
+const maxDeferredToolSearchLimit = 6;
 
 class McpBusinessError extends Error {}
 
@@ -121,11 +125,16 @@ export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
     restartStates.clear();
     const plan = readRuntimePlan(ctx.cwd);
     if (!plan || plan.servers.length === 0) return;
+    const deferredTools: Array<{ name: string; description: string }> = [];
 
     for (const serverPlan of plan.servers) {
       const tools = await resolveMcpToolsForSession(serverPlan);
       for (const tool of tools) {
-        sensitiveToolSchemas.set(qualifiedMcpToolName(serverPlan, tool.name), tool.inputSchema);
+        const qualifiedName = qualifiedMcpToolName(serverPlan, tool.name);
+        sensitiveToolSchemas.set(qualifiedName, tool.inputSchema);
+        if (serverPlan.config.toolLoading === "deferred") {
+          deferredTools.push({ name: qualifiedName, description: tool.description ?? tool.title ?? tool.name });
+        }
         registerMcpTool(
           pi,
           registeredTools,
@@ -137,6 +146,12 @@ export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
           () => restartStates.delete(mcpServerKey(serverPlan))
         );
       }
+    }
+    if (deferredTools.length > 0) {
+      registerDeferredToolSearch(pi, registeredTools, deferredTools);
+      const deferredNames = new Set(deferredTools.map((tool) => tool.name));
+      const initialTools = pi.getActiveTools().filter((name) => !deferredNames.has(name));
+      pi.setActiveTools([...new Set([...initialTools, deferredToolSearchName])]);
     }
   });
 
@@ -191,6 +206,74 @@ export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
       void stopSharedMcpRuntime(server.runtimeId, server).catch(() => {});
     }, mcpIdleTimeoutMs(server.plan));
   }
+}
+
+function registerDeferredToolSearch(
+  pi: ExtensionAPI,
+  registeredTools: Set<string>,
+  catalog: Array<{ name: string; description: string }>
+): void {
+  if (registeredTools.has(deferredToolSearchName)) return;
+  registeredTools.add(deferredToolSearchName);
+  pi.registerTool({
+    name: deferredToolSearchName,
+    label: "搜索工具",
+    description: "搜索并启用当前任务所需的扩展工具。仅在现有工具无法完成任务时调用。",
+    parameters: Type.Object({
+      query: Type.String({ description: "需要查找的能力或任务" }),
+      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: maxDeferredToolSearchLimit }))
+    }),
+    async execute(_toolCallId, params) {
+      const limit = Math.min(maxDeferredToolSearchLimit, Math.max(1, params.limit ?? defaultDeferredToolSearchLimit));
+      const matches = searchDeferredTools(catalog, params.query, limit);
+      if (matches.length === 0) {
+        return {
+          content: [{ type: "text", text: `未找到与“${params.query}”匹配的扩展工具。` }],
+          details: { matches: [], added: [] }
+        };
+      }
+      const active = pi.getActiveTools();
+      const added = matches.filter((name) => !active.includes(name));
+      pi.setActiveTools([...new Set([...active, ...added])]);
+      return {
+        content: [{
+          type: "text",
+          text: added.length > 0 ? `已启用工具：${added.join("、")}` : `匹配工具已启用：${matches.join("、")}`
+        }],
+        details: { matches, added }
+      };
+    }
+  });
+}
+
+export function searchDeferredTools(
+  catalog: Array<{ name: string; description: string }>,
+  query: string,
+  limit = defaultDeferredToolSearchLimit
+): string[] {
+  const normalizedQuery = query.trim().toLowerCase();
+  const terms = tokenizeToolSearch(normalizedQuery);
+  if (!normalizedQuery || terms.length === 0) return [];
+  return catalog
+    .map((tool) => {
+      const name = tool.name.toLowerCase();
+      const description = tool.description.toLowerCase();
+      let score = name === normalizedQuery ? 20 : name.includes(normalizedQuery) ? 10 : 0;
+      for (const term of terms) {
+        if (name === term) score += 8;
+        else if (name.includes(term)) score += 4;
+        if (description.includes(term)) score += 1;
+      }
+      return { name: tool.name, score };
+    })
+    .filter((item) => item.score > 0)
+    .sort((left, right) => right.score - left.score || left.name.localeCompare(right.name))
+    .slice(0, Math.min(maxDeferredToolSearchLimit, Math.max(1, Math.trunc(limit))))
+    .map((item) => item.name);
+}
+
+function tokenizeToolSearch(value: string): string[] {
+  return [...new Set(value.match(/[\p{L}\p{N}_]+/gu) ?? [])];
 }
 
 async function resolveMcpToolsForSession(plan: McpServerPlan): Promise<McpToolPlan[]> {

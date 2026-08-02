@@ -1,13 +1,14 @@
 ARG NODE_IMAGE=docker.m.daocloud.io/node:22-bookworm-slim
 FROM ${NODE_IMAGE} AS deps
 WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci --ignore-scripts
+COPY package.json pnpm-lock.yaml .npmrc ./
+RUN corepack enable \
+    && pnpm install --frozen-lockfile --ignore-scripts
 
 FROM deps AS build
 COPY . .
-RUN npm run check
-RUN npm run build
+RUN pnpm run check
+RUN pnpm run build
 
 FROM ${NODE_IMAGE} AS runtime
 WORKDIR /app

@@ -64,4 +64,4 @@ Pi 支持动态工具加载，但 PiAgentUI 不自动隐藏现有工具。只有
 - `agent_end`、`agent_settled`、总结重试和排队消息的事件顺序。
 - 模型目录的思考等级、上下文窗口、输出上限和兼容字段。
 - 扩展使用的 TypeBox API 是否仍受支持。
-- `npm run check`、核心测试、UI 测试和生产构建是否全部通过。
+- `pnpm run check`、核心测试、UI 测试和生产构建是否全部通过。

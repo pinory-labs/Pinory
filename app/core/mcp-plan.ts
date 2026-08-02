@@ -38,6 +38,7 @@ export async function collectMcpServerPlans(options: {
   agentDir: string;
   settingsManager: SettingsManager;
   includeCachedTools?: boolean;
+  includeDisabled?: boolean;
 }): Promise<McpServerPlan[]> {
   await options.settingsManager.reload();
   const plans: McpServerPlan[] = [];
@@ -133,4 +134,22 @@ export function defaultMcpPlanPath(): string {
 export function mcpPlanFileForCwd(cwd: string): string {
   const hash = createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16);
   return join(mcpPlanDir, `${hash}.json`);
+}
+
+export function readMcpRuntimePlan(cwd: string): McpRuntimePlan | undefined {
+  const planFile = mcpPlanFileForCwd(cwd);
+  if (!existsSync(planFile)) return undefined;
+  try {
+    const parsed = JSON.parse(readFileSync(planFile, "utf8")) as McpRuntimePlan;
+    return parsed && Array.isArray(parsed.servers) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function deferredMcpToolNames(cwd: string): Set<string> {
+  const plan = readMcpRuntimePlan(cwd);
+  return new Set((plan?.servers ?? []).flatMap((server) => server.config.toolLoading === "deferred"
+    ? (server.config.tools ?? []).map((tool) => `${server.toolPrefix}${sanitizeToolSegment(tool.name)}`)
+    : []));
 }
