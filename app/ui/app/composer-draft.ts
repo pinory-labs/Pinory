@@ -4,7 +4,7 @@ export type ComposerDraftSnapshot = {
   text: string;
   attachments: Attachment[];
   editTargetId: string | null;
-  capability: CapabilityItem | null;
+  capabilities: CapabilityItem[];
 };
 
 export function cloneComposerDraft(snapshot: ComposerDraftSnapshot): ComposerDraftSnapshot {
@@ -12,12 +12,12 @@ export function cloneComposerDraft(snapshot: ComposerDraftSnapshot): ComposerDra
     text: snapshot.text,
     attachments: snapshot.attachments.map((attachment) => ({ ...attachment })),
     editTargetId: snapshot.editTargetId,
-    capability: snapshot.capability ? { ...snapshot.capability, toolSets: [...snapshot.capability.toolSets] } : null
+    capabilities: snapshot.capabilities.map((capability) => ({ ...capability, toolSets: [...capability.toolSets] }))
   };
 }
 
 export function hasComposerDraft(snapshot: ComposerDraftSnapshot): boolean {
-  return snapshot.text.trim().length > 0 || snapshot.attachments.length > 0 || snapshot.capability !== null;
+  return snapshot.text.trim().length > 0 || snapshot.attachments.length > 0 || snapshot.capabilities.length > 0;
 }
 
 export function mergeRejectedComposerDraft(
@@ -35,10 +35,16 @@ export function mergeRejectedComposerDraft(
     if (attachmentIds.has(attachment.id)) continue;
     attachments.push({ ...attachment });
   }
+  const capabilities = rejected.capabilities.map((capability) => ({ ...capability, toolSets: [...capability.toolSets] }));
+  const capabilityIds = new Set(capabilities.map((capability) => capability.id));
+  for (const capability of current.capabilities) {
+    if (capabilityIds.has(capability.id)) continue;
+    capabilities.push({ ...capability, toolSets: [...capability.toolSets] });
+  }
   return {
     text,
     attachments,
     editTargetId: current.editTargetId ?? rejected.editTargetId,
-    capability: current.capability ?? rejected.capability
+    capabilities
   };
 }

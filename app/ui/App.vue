@@ -781,15 +781,21 @@
             <input ref="fileInput" class="composer-file-input" type="file" multiple @change="void handleAttachmentChange($event)" />
             <div class="composer-input-row">
               <div class="composer-body">
-                <div v-if="selectedCapability" class="composer-capability-strip">
-                  <span class="composer-capability-chip" :class="`availability-${selectedCapability.availability}`">
+                <div v-if="selectedCapabilities.length > 0" class="composer-capability-strip">
+                  <span
+                    v-for="capability in selectedCapabilities"
+                    :key="capability.id"
+                    class="composer-capability-chip"
+                    :class="`availability-${capability.availability}`"
+                  >
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M4 5h16v14H4z"></path>
                       <path d="M8 9h8M8 13h5"></path>
                     </svg>
-                    <span>{{ selectedCapability.label }}</span>
-                    <em v-if="selectedCapability.pluginEnabled === false">启用后发送</em>
-                    <button type="button" title="移除所选能力" aria-label="移除所选能力" @click="removeSelectedCapability">×</button>
+                    <span>{{ capability.label }}</span>
+                    <em v-if="capability.pluginEnabled === false">启用后发送</em>
+                    <em v-else-if="capability.availability === 'metadata-pending'">发送时加载</em>
+                    <button type="button" title="移除所选能力" aria-label="移除所选能力" @click="removeSelectedCapability(capability.id)">×</button>
                   </span>
                 </div>
                 <div v-if="attachments.length > 0" class="attachment-strip">
@@ -856,7 +862,7 @@
                       <path d="M4 5h16v14H4z"></path>
                       <path d="M8 9h8M8 13h5"></path>
                     </svg>
-                    <span>{{ selectedCapability?.label || 'Skill' }}</span>
+                    <span>{{ selectedCapabilityButtonLabel }}</span>
                   </button>
                   <div v-if="isCapabilityPickerOpen && !isMobileLayout" class="composer-popover capability-picker-popover">
                     <input v-model="capabilitySearch" class="capability-picker-search" type="search" placeholder="搜索 Skill 或能力" />
@@ -865,13 +871,14 @@
                         v-for="item in visibleCapabilities"
                         :key="item.id"
                         class="capability-picker-item"
-                        :class="{ active: selectedCapability?.id === item.id, disabled: item.availability === 'unavailable' }"
+                        :class="{ active: selectedCapabilityIds.has(item.id), disabled: item.availability === 'unavailable' }"
                         type="button"
                         :disabled="item.availability === 'unavailable'"
                         @click="selectCapability(item)"
                       >
                         <span><strong>{{ item.label }}</strong><em>{{ item.description }}</em></span>
                         <small v-if="item.availability === 'plugin-disabled'">插件未启用</small>
+                        <small v-else-if="item.availability === 'metadata-pending'">发送时加载</small>
                         <small v-else-if="item.manualOnly">手动调用</small>
                       </button>
                       <div v-if="isCapabilitiesLoading" class="composer-menu-empty">加载中...</div>
@@ -2596,13 +2603,14 @@
                 v-for="item in visibleCapabilities"
                 :key="item.id"
                 class="capability-picker-item"
-                :class="{ active: selectedCapability?.id === item.id, disabled: item.availability === 'unavailable' }"
+                :class="{ active: selectedCapabilityIds.has(item.id), disabled: item.availability === 'unavailable' }"
                 type="button"
                 :disabled="item.availability === 'unavailable'"
                 @click="selectCapability(item)"
               >
                 <span><strong>{{ item.label }}</strong><em>{{ item.description }}</em></span>
                 <small v-if="item.availability === 'plugin-disabled'">插件未启用</small>
+                <small v-else-if="item.availability === 'metadata-pending'">发送时加载</small>
                 <small v-else-if="item.manualOnly">手动调用</small>
               </button>
               <div v-if="isCapabilitiesLoading" class="composer-menu-empty">加载中...</div>

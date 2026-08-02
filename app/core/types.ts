@@ -3,7 +3,7 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | { [key:
 export type DirectoryRestrictionMode = "unrestricted" | "project";
 
 export type RpcCommand =
-  | { id?: string; type: "prompt"; message: string; images?: UiImageContent[]; streamingBehavior?: "steer" | "followUp"; targetId?: string | null; clientTurnId?: string; clientMessageId?: string; promptProvider?: string; promptModelId?: string; capability?: UiPreparedCapability }
+  | { id?: string; type: "prompt"; message: string; images?: UiImageContent[]; streamingBehavior?: "steer" | "followUp"; targetId?: string | null; clientTurnId?: string; clientMessageId?: string; promptProvider?: string; promptModelId?: string; capabilities?: UiPreparedCapability[] }
   | { id?: string; type: "steer"; message: string; images?: UiImageContent[]; clientTurnId?: string; clientMessageId?: string }
   | { id?: string; type: "follow_up"; message: string; images?: UiImageContent[]; clientTurnId?: string; clientMessageId?: string }
   | { id?: string; type: "abort" }
@@ -316,7 +316,7 @@ export type UiSkillItem = {
 };
 
 export type UiCapabilityKind = "skill" | "plugin" | "tool-set";
-export type UiCapabilityAvailability = "available" | "plugin-disabled" | "unavailable";
+export type UiCapabilityAvailability = "available" | "plugin-disabled" | "metadata-pending" | "unavailable";
 
 export type UiCapability = {
   id: string;

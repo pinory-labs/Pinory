@@ -131,3 +131,40 @@ test("discovers standalone Skills from static roots", async () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("keeps an enabled deferred MCP capability selectable before its first schema load", async () => {
+  const root = mkdtempSync(join(tmpdir(), "piagentui-capability-pending-"));
+  const agentDir = join(root, "agent");
+  const project = join(root, "project");
+  const plugin = join(project, ".pi", "extensions", "deferred-plugin");
+  const skillDir = join(plugin, "skills", "deferred");
+  try {
+    mkdirSync(skillDir, { recursive: true });
+    mkdirSync(agentDir, { recursive: true });
+    writeFileSync(join(skillDir, "SKILL.md"), "---\nname: deferred-skill\ndescription: Deferred capability\n---\n", "utf8");
+    writeFileSync(join(plugin, "plugin.json"), JSON.stringify({
+      id: "deferred-plugin",
+      skills: ["./skills/deferred/SKILL.md"],
+      capabilitySets: [{ id: "deferred", skills: ["deferred-skill"], mcpServers: ["main"] }],
+      mcp: {
+        servers: {
+          main: { transport: "stdio", command: "does-not-run-during-catalog-load", toolLoading: "deferred" }
+        }
+      }
+    }), "utf8");
+    mkdirSync(join(project, ".pi"), { recursive: true });
+    writeFileSync(join(project, ".pi", "settings.json"), JSON.stringify({
+      plugins: { entries: { "deferred-plugin": { enabled: true } } }
+    }), "utf8");
+
+    const settingsManager = SettingsManager.create(project, agentDir, { projectTrusted: true });
+    const catalog = await collectCapabilityCatalog({ cwd: project, agentDir, settingsManager, skills: [] });
+    const skill = catalog.find((item) => item.skillName === "deferred-skill");
+
+    assert.equal(skill?.availability, "metadata-pending");
+    assert.equal(skill?.pendingToolMetadata, true);
+    assert.deepEqual(skill?.toolNames, []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

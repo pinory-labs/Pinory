@@ -1,10 +1,12 @@
 ﻿import { mkdirSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
+import { readFileSync } from "node:fs";
 import {
   createAgentSessionFromServices,
   createAgentSessionServices,
   SessionManager,
   SettingsManager,
+  stripFrontmatter,
   type AgentSession
 } from "@earendil-works/pi-coding-agent";
 import { clampThinkingLevel as clampModelThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-ai";
@@ -32,7 +34,7 @@ type PendingClientMessage = {
   clientTurnId: string;
   clientMessageId: string;
   normalizedText: string;
-  skillName?: string;
+  skillNames: string[];
 };
 const maxPendingClientMessages = 20;
 const promptCommitAckTimeoutMs = 1200;
@@ -133,7 +135,9 @@ export class AgentSessionWrapper {
       clientTurnId: command.clientTurnId,
       clientMessageId: command.clientMessageId,
       normalizedText: normalizeClientMessageText(command.message),
-      skillName: command.type === "prompt" ? command.capability?.skillName : undefined
+      skillNames: command.type === "prompt"
+        ? [...new Set((command.capabilities ?? []).flatMap((capability) => capability.skillName ? [capability.skillName] : []))]
+        : []
     });
     if (this.pendingClientMessages.length > maxPendingClientMessages) {
       this.pendingClientMessages = this.pendingClientMessages.slice(-maxPendingClientMessages);
@@ -390,19 +394,26 @@ export class AgentSessionWrapper {
   }
 
   private prepareCapabilityPrompt(command: PromptCommand): string {
-    const capability = command.capability;
-    if (!capability) return command.message;
-    if (capability.toolNames.length > 0) {
+    const capabilities = command.capabilities ?? [];
+    if (capabilities.length === 0) return command.message;
+    const toolNames = [...new Set(capabilities.flatMap((capability) => capability.toolNames))];
+    if (toolNames.length > 0) {
       const allNames = new Set(this.inner.getAllTools().map((tool) => tool.name));
       const activeNames = this.inner.getActiveToolNames();
-      const requested = capability.toolNames.filter((name) => allNames.has(name));
+      const requested = toolNames.filter((name) => allNames.has(name));
       this.inner.setActiveToolsByName([...new Set([...activeNames, ...requested])]);
     }
-    if (!capability.skillName) return command.message;
-    if (!/^[a-zA-Z0-9._-]+$/.test(capability.skillName)) throw new Error("Invalid Skill name");
-    const skillExists = this.inner.resourceLoader.getSkills().skills.some((skill) => skill.name === capability.skillName);
-    if (!skillExists) throw new Error(`Skill is unavailable in this session: ${capability.skillName}`);
-    return `/skill:${capability.skillName}${command.message ? ` ${command.message}` : ""}`;
+    const skillNames = [...new Set(capabilities.flatMap((capability) => capability.skillName ? [capability.skillName] : []))];
+    if (skillNames.length === 0) return command.message;
+    const skillsByName = new Map(this.inner.resourceLoader.getSkills().skills.map((skill) => [skill.name, skill]));
+    const skillBlocks = skillNames.map((skillName) => {
+      if (!/^[a-zA-Z0-9._-]+$/.test(skillName)) throw new Error("Invalid Skill name");
+      const skill = skillsByName.get(skillName);
+      if (!skill) throw new Error(`Skill is unavailable in this session: ${skillName}`);
+      const body = stripFrontmatter(readFileSync(skill.filePath, "utf8")).trim();
+      return `<skill name="${skill.name}" location="${skill.filePath}">\nReferences are relative to ${skill.baseDir}.\n\n${body}\n</skill>`;
+    });
+    return [...skillBlocks, command.message].filter(Boolean).join("\n\n");
   }
 
   private clampCurrentThinkingLevel(): void {
@@ -727,7 +738,8 @@ function annotateClientMessageRecord(
 
 function pendingClientMessageMatches(message: PendingClientMessage, normalizedText: string): boolean {
   if (message.normalizedText === normalizedText) return true;
-  if (!message.skillName || !normalizedText.startsWith(`<skill name="${message.skillName}" `)) return false;
+  if (message.skillNames.length === 0 || !normalizedText.startsWith(`<skill name="${message.skillNames[0]}" `)) return false;
+  if (!message.skillNames.every((skillName) => normalizedText.includes(`<skill name="${skillName}" `))) return false;
   return !message.normalizedText || normalizedText.endsWith(message.normalizedText);
 }
 

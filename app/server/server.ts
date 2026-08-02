@@ -774,42 +774,97 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       sendJson(response, 404, { error: "Project not found" });
       return;
     }
-    const capabilityId = readString(body, "capabilityId");
-    let capability = (await listCapabilities(project.path)).find((item) => item.id === capabilityId);
-    if (!capability) {
-      sendJson(response, 404, { error: "Capability not found" });
+    const capabilityIds = [...new Set(readStringArray(body, "capabilityIds"))];
+    if (capabilityIds.length === 0 || capabilityIds.length > 8) {
+      sendJson(response, 400, { error: "每次发送可选择 1 到 8 个 Skill 或能力" });
       return;
     }
-    if (capability.availability === "unavailable" || (capability.requiresTools && capability.toolNames.length === 0)) {
-      sendJson(response, 409, { error: "能力的工具元数据不可用，请先在插件管理中刷新 MCP 工具缓存" });
+    let catalog = await listCapabilities(project.path);
+    let selected = selectCapabilities(catalog, capabilityIds);
+    if (!selected) {
+      sendJson(response, 404, { error: "所选 Skill 或能力不存在" });
+      return;
+    }
+    const unavailable = selected.find((item) => item.availability === "unavailable");
+    if (unavailable) {
+      sendJson(response, 409, { error: `能力不可用：${unavailable.label}` });
       return;
     }
 
-    let pluginWasEnabled = false;
-    if (capability.pluginId && capability.pluginEnabled === false) {
+    const enabledPluginIds = new Set<string>();
+    const enabledPluginPaths = new Set<string>();
+    for (const capability of selected) {
+      if (!capability.pluginId || capability.pluginEnabled !== false) continue;
       if (!capability.pluginPath) {
-        sendJson(response, 409, { error: "能力所属插件不可用" });
+        sendJson(response, 409, { error: `能力所属插件不可用：${capability.label}` });
         return;
       }
+      const pluginPathKey = pathKey(capability.pluginPath);
+      if (enabledPluginPaths.has(pluginPathKey)) continue;
       updateExtensionEnabled({
         path: capability.pluginPath,
         enabled: true,
         targetScope: "project",
         projectDir: project.path
       });
-      pluginWasEnabled = true;
+      enabledPluginPaths.add(pluginPathKey);
+      enabledPluginIds.add(capability.pluginId);
+    }
+
+    if (enabledPluginPaths.size > 0) {
+      catalog = await listCapabilities(project.path);
+      selected = selectCapabilities(catalog, capabilityIds);
+      if (!selected) {
+        sendJson(response, 409, { error: "插件启用后无法重新解析所选能力" });
+        return;
+      }
       await invalidateRpcSessionsForProject(project.path);
       scheduleProjectEntryServices(project, "reload");
-      capability = (await listCapabilities(project.path)).find((item) => item.id === capabilityId) ?? capability;
+    }
+
+    const metadataPaths = [...new Set(selected
+      .filter((item) => item.pendingToolMetadata)
+      .map((item) => item.pluginPath)
+      .filter((item): item is string => Boolean(item)))];
+    let refreshedMetadata = false;
+    if (metadataPaths.length > 0) {
+      const refreshResults = await refreshProjectMcpToolCaches(project.path, metadataPaths, false);
+      const failed = refreshResults.filter((item) => !item.success && !item.stale);
+      if (failed.length > 0) {
+        sendJson(response, 409, {
+          error: `加载 MCP 工具元数据失败：${failed.map((item) => `${item.pluginId}/${item.serverName}: ${item.error ?? "unknown error"}`).join("; ")}`
+        });
+        return;
+      }
+      refreshedMetadata = refreshResults.some((item) => item.success && !item.skipped);
+      catalog = await listCapabilities(project.path);
+      selected = selectCapabilities(catalog, capabilityIds);
+      if (!selected) {
+        sendJson(response, 409, { error: "MCP 工具元数据加载后无法重新解析所选能力" });
+        return;
+      }
+    }
+
+    const unresolved = selected.find((item) => item.availability === "unavailable"
+      || item.pendingToolMetadata
+      || (item.requiresTools && item.toolNames.length === 0));
+    if (unresolved) {
+      sendJson(response, 409, { error: `能力缺少可用工具：${unresolved.label}` });
+      return;
+    }
+
+    if (enabledPluginPaths.size === 0 && refreshedMetadata) {
+      await invalidateRpcSessionsForProject(project.path);
+      scheduleProjectEntryServices(project, "reload");
     }
 
     sendJson(response, 200, {
-      capability: {
+      capabilities: selected.map((capability) => ({
         ...publicCapability(capability),
         ...(capability.pluginId ? { pluginEnabled: true } : {}),
         toolNames: capability.toolNames
-      },
-      pluginWasEnabled
+      })),
+      enabledPluginIds: [...enabledPluginIds]
     });
     return;
   }
@@ -2383,6 +2438,12 @@ async function listCapabilities(projectDir: string): Promise<CapabilityCatalogEn
       join(projectDir, ".pi", "skills")
     ]
   });
+}
+
+function selectCapabilities(catalog: CapabilityCatalogEntry[], ids: string[]): CapabilityCatalogEntry[] | undefined {
+  const byId = new Map(catalog.map((item) => [item.id, item]));
+  const selected = ids.map((id) => byId.get(id));
+  return selected.every((item): item is CapabilityCatalogEntry => item !== undefined) ? selected : undefined;
 }
 
 function toUiSkill(skill: Skill): UiSkillItem {

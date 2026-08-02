@@ -1,10 +1,17 @@
-const skillBlockPattern = /^<skill name="([^"]+)" location="[^"]+">\n[\s\S]*?\n<\/skill>(?:\n\n([\s\S]+))?$/;
+const skillBlockPrefixPattern = /^<skill name="([^"]+)" location="[^"]+">\n[\s\S]*?\n<\/skill>(?:\n\n|$)/;
 
 export function compactSkillInvocationText(text: string): string {
-  const match = text.match(skillBlockPattern);
-  if (!match) return text;
-  const label = `Skill · ${match[1]}`;
-  const userText = match[2]?.trim();
+  const skillNames: string[] = [];
+  let remaining = text;
+  while (remaining.startsWith("<skill ")) {
+    const match = remaining.match(skillBlockPrefixPattern);
+    if (!match) break;
+    skillNames.push(match[1] ?? "");
+    remaining = remaining.slice(match[0].length);
+  }
+  if (skillNames.length === 0) return text;
+  const label = skillNames.map((name) => `Skill · ${name}`).join(" + ");
+  const userText = remaining.trim();
   return userText ? `${label}\n\n${userText}` : label;
 }
 

@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { AgentSessionWrapper, destroyAllRpcSessions, invalidateRpcSessions, invalidateRpcSessionsForCwd } from "./rpc-manager.ts";
 import type { AgentSessionLike, ModelLike } from "./pi-types.ts";
@@ -133,9 +136,12 @@ test("writes client ids onto the user message that PiAgent persists", async () =
   }
 });
 
-test("activates an explicit capability and expands its Skill immediately before prompting", async () => {
+test("activates explicit capabilities and expands multiple Skills immediately before prompting", async () => {
   const calls: string[] = [];
   let activeTools = ["read"];
+  const root = mkdtempSync(join(tmpdir(), "piagentui-rpc-skills-"));
+  const sampleSkill = createTestSkill(root, "sample-skill", "Sample instructions");
+  const auditSkill = createTestSkill(root, "audit-skill", "Audit instructions");
   const inner = {
     sessionId: "capability-session",
     sessionFile: "",
@@ -148,7 +154,7 @@ test("activates an explicit capability and expands its Skill immediately before 
     modelRegistry: { find() { return undefined; } },
     sessionManager: { getLeafId() { return "leaf-1"; } },
     settingsManager: {},
-    resourceLoader: { getSkills() { return { skills: [{ name: "sample-skill" }] }; } },
+    resourceLoader: { getSkills() { return { skills: [sampleSkill, auditSkill] }; } },
     agent: {},
     messages: [],
     extensionRunner: { hasHandlers() { return false; } },
@@ -171,26 +177,38 @@ test("activates an explicit capability and expands its Skill immediately before 
     await session.send({
       type: "prompt",
       message: "do the task",
-      capability: {
-        id: "skill:sample",
-        kind: "skill",
-        label: "Sample",
-        skillName: "sample-skill",
-        toolNames: ["mcp__sample__main__lookup"]
-      }
+      capabilities: [
+        {
+          id: "skill:sample",
+          kind: "skill",
+          label: "Sample",
+          skillName: "sample-skill",
+          toolNames: ["mcp__sample__main__lookup"]
+        },
+        {
+          id: "skill:audit",
+          kind: "skill",
+          label: "Audit",
+          skillName: "audit-skill",
+          toolNames: ["mcp__sample__main__lookup"]
+        }
+      ]
     });
     assert.deepEqual(calls, [
       "tools:read,mcp__sample__main__lookup",
-      "prompt:/skill:sample-skill do the task"
+      `prompt:<skill name="sample-skill" location="${sampleSkill.filePath}">\nReferences are relative to ${sampleSkill.baseDir}.\n\nSample instructions\n</skill>\n\n<skill name="audit-skill" location="${auditSkill.filePath}">\nReferences are relative to ${auditSkill.baseDir}.\n\nAudit instructions\n</skill>\n\ndo the task`
     ]);
   } finally {
     await session.destroy();
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
 test("matches a Skill-only expanded message to its client ids", async () => {
   let emitUpstreamEvent: ((event: AgentSessionEvent) => void) | undefined;
   let persistedMessage: Record<string, unknown> | undefined;
+  const root = mkdtempSync(join(tmpdir(), "piagentui-rpc-skill-only-"));
+  const sampleSkill = createTestSkill(root, "sample-skill", "Instructions");
   const inner = {
     sessionId: "skill-only-session",
     sessionFile: "",
@@ -203,7 +221,7 @@ test("matches a Skill-only expanded message to its client ids", async () => {
     modelRegistry: { find() { return undefined; } },
     sessionManager: { getLeafId() { return "leaf-1"; } },
     settingsManager: {},
-    resourceLoader: { getSkills() { return { skills: [{ name: "sample-skill" }] }; } },
+    resourceLoader: { getSkills() { return { skills: [sampleSkill] }; } },
     agent: {},
     messages: [],
     extensionRunner: { hasHandlers() { return false; } },
@@ -212,10 +230,10 @@ test("matches a Skill-only expanded message to its client ids", async () => {
     setActiveToolsByName() {},
     setThinkingLevel() {},
     async prompt(message: string) {
-      assert.equal(message, "/skill:sample-skill");
+      assert.equal(message, `<skill name="sample-skill" location="${sampleSkill.filePath}">\nReferences are relative to ${sampleSkill.baseDir}.\n\nInstructions\n</skill>`);
       persistedMessage = {
         role: "user",
-        content: [{ type: "text", text: '<skill name="sample-skill" location="F:/sample/SKILL.md">\nInstructions\n</skill>' }]
+        content: [{ type: "text", text: message }]
       };
       emitUpstreamEvent?.({ type: "message_end", message: persistedMessage } as unknown as AgentSessionEvent);
     },
@@ -234,18 +252,19 @@ test("matches a Skill-only expanded message to its client ids", async () => {
       message: "",
       clientTurnId: "turn-skill",
       clientMessageId: "message-skill",
-      capability: {
+      capabilities: [{
         id: "skill:sample",
         kind: "skill",
         label: "Sample",
         skillName: "sample-skill",
         toolNames: []
-      }
+      }]
     });
     assert.equal(persistedMessage?.clientTurnId, "turn-skill");
     assert.equal(persistedMessage?.clientMessageId, "message-skill");
   } finally {
     await session.destroy();
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -519,4 +538,19 @@ function createModel(id: string): ModelLike {
     contextWindow: 200000,
     maxTokens: 8192
   } as ModelLike;
+}
+
+function createTestSkill(root: string, name: string, body: string) {
+  const baseDir = join(root, name);
+  const filePath = join(baseDir, "SKILL.md");
+  mkdirSync(baseDir, { recursive: true });
+  writeFileSync(filePath, `---\nname: ${name}\n---\n\n${body}\n`, "utf8");
+  return {
+    name,
+    description: `${name} test Skill`,
+    filePath,
+    baseDir,
+    disableModelInvocation: false,
+    sourceInfo: { source: "test", scope: "temporary" as const }
+  };
 }

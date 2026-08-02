@@ -13,6 +13,7 @@ export type CapabilityCatalogEntry = UiCapability & {
   pluginScope?: PluginResource["scope"];
   toolNames: string[];
   requiresTools: boolean;
+  pendingToolMetadata: boolean;
 };
 
 export async function collectCapabilityCatalog(options: {
@@ -44,9 +45,11 @@ export async function collectCapabilityCatalog(options: {
     const resolvedSets = sets.map((set) => ({
       set,
       key: `${manifest.id}:${set.id}`,
-      toolNames: toolNamesForSet(set, pluginPlans)
+      toolNames: toolNamesForSet(set, pluginPlans),
+      pendingToolMetadata: capabilitySetMetadataPending(set, pluginPlans)
     }));
     const allToolNames = dedupe(resolvedSets.flatMap((item) => item.toolNames));
+    const pluginSetAvailability = capabilitySetsAvailability(resolvedSets);
 
     entries.push({
       id: stableCapabilityId("plugin", resource.path, manifest.id),
@@ -61,7 +64,8 @@ export async function collectCapabilityCatalog(options: {
       toolSets: resolvedSets.map((item) => item.key),
       toolNames: allToolNames,
       requiresTools: resolvedSets.some((item) => capabilitySetRequiresTools(item.set)),
-      availability: resource.enabled ? "available" : "plugin-disabled"
+      pendingToolMetadata: resolvedSets.some((item) => item.pendingToolMetadata),
+      availability: resource.enabled ? pluginSetAvailability : "plugin-disabled"
     });
 
     for (const resolvedSet of resolvedSets) {
@@ -78,9 +82,8 @@ export async function collectCapabilityCatalog(options: {
         toolSets: [resolvedSet.key],
         toolNames: resolvedSet.toolNames,
         requiresTools: capabilitySetRequiresTools(resolvedSet.set),
-        availability: resource.enabled
-          ? capabilitySetAvailable(resolvedSet.set, resolvedSet.toolNames) ? "available" : "unavailable"
-          : "plugin-disabled"
+        pendingToolMetadata: resolvedSet.pendingToolMetadata,
+        availability: resource.enabled ? capabilitySetAvailability(resolvedSet) : "plugin-disabled"
       });
     }
 
@@ -89,6 +92,7 @@ export async function collectCapabilityCatalog(options: {
       const skillSets = matchingSets.length > 0 || manifest.capabilitySets.length > 0 ? matchingSets : resolvedSets;
       const toolNames = dedupe(skillSets.flatMap((item) => item.toolNames));
       const requiresTools = skillSets.some((item) => capabilitySetRequiresTools(item.set));
+      const pendingToolMetadata = skillSets.some((item) => item.pendingToolMetadata);
       entries.push({
         id: stableCapabilityId("skill", skill.filePath, skill.name),
         kind: "skill",
@@ -103,7 +107,8 @@ export async function collectCapabilityCatalog(options: {
         toolSets: skillSets.map((item) => item.key),
         toolNames,
         requiresTools,
-        availability: resource.enabled ? requiresTools && toolNames.length === 0 ? "unavailable" : "available" : "plugin-disabled"
+        pendingToolMetadata,
+        availability: resource.enabled ? capabilitySetsAvailability(skillSets) : "plugin-disabled"
       });
     }
   }
@@ -120,6 +125,7 @@ export async function collectCapabilityCatalog(options: {
       toolSets: [],
       toolNames: [],
       requiresTools: false,
+      pendingToolMetadata: false,
       availability: "available"
     });
   }
@@ -139,7 +145,14 @@ function collectStaticSkills(knownSkills: UiSkillItem[], skillRoots: string[]): 
 }
 
 export function publicCapability(entry: CapabilityCatalogEntry): UiCapability {
-  const { pluginPath: _pluginPath, pluginScope: _pluginScope, toolNames: _toolNames, requiresTools: _requiresTools, ...capability } = entry;
+  const {
+    pluginPath: _pluginPath,
+    pluginScope: _pluginScope,
+    toolNames: _toolNames,
+    requiresTools: _requiresTools,
+    pendingToolMetadata: _pendingToolMetadata,
+    ...capability
+  } = entry;
   return capability;
 }
 
@@ -238,6 +251,32 @@ function toolNamesForSet(set: UiPluginCapabilitySet, plans: McpServerPlan[]): st
 
 function capabilitySetAvailable(set: UiPluginCapabilitySet, toolNames: string[]): boolean {
   return (set.mcpServers.length === 0 && set.tools.length === 0) || toolNames.length > 0;
+}
+
+type ResolvedCapabilitySet = {
+  set: UiPluginCapabilitySet;
+  toolNames: string[];
+  pendingToolMetadata: boolean;
+};
+
+function capabilitySetAvailability(item: ResolvedCapabilitySet): UiCapability["availability"] {
+  if (capabilitySetAvailable(item.set, item.toolNames)) return "available";
+  return item.pendingToolMetadata ? "metadata-pending" : "unavailable";
+}
+
+function capabilitySetsAvailability(items: ResolvedCapabilitySet[]): UiCapability["availability"] {
+  if (items.length === 0) return "available";
+  const statuses = items.map(capabilitySetAvailability);
+  if (statuses.includes("unavailable")) return "unavailable";
+  return statuses.includes("metadata-pending") ? "metadata-pending" : "available";
+}
+
+function capabilitySetMetadataPending(set: UiPluginCapabilitySet, plans: McpServerPlan[]): boolean {
+  if (set.mcpServers.length === 0) return false;
+  const requestedServers = new Set(set.mcpServers);
+  const matchingPlans = plans.filter((plan) => requestedServers.has(plan.serverName));
+  if (matchingPlans.length !== requestedServers.size) return false;
+  return matchingPlans.some((plan) => plan.config.tools === undefined);
 }
 
 function capabilitySetRequiresTools(set: UiPluginCapabilitySet): boolean {

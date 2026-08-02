@@ -290,7 +290,7 @@ export type CapabilityItem = {
   pluginEnabled?: boolean;
   manualOnly: boolean;
   toolSets: string[];
-  availability: "available" | "plugin-disabled" | "unavailable";
+  availability: "available" | "plugin-disabled" | "metadata-pending" | "unavailable";
 };
 
 export type PreparedCapability = CapabilityItem & {

@@ -61,6 +61,8 @@ import {
 import type { ClientTurnIds } from "./app/message-flow";
 import type { AgentHealth, AgentState, Attachment, BootstrapData, CapabilityItem, CapabilityModelConfig, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ConfigSummary, DialogKey, DirectoryRestrictionMode, FilePreview, ForkMessage, GitReviewSummary, LoopControlAction, LoopEvent, McpServerConfig, MessagePage, Model, ModelCapabilityGroups, ModelCapabilityKind, ModelConfigModel, ModelConfigProvider, ModelsConfigResponse, PreparedCapability, Project, ProjectFile, PromptFile, ResourceImportKind, ResourceImportPreview, ResourceImportScope, ResourceItem, Session, SessionStats, SessionTreeEntry, SessionTreeNode, SkillItem, TaskDelivery, TaskDraft, TaskItem, TaskRun, TaskScheduleKind, TasksConfig, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./app/types";
 
+const maxComposerCapabilities = 8;
+
 type BranchTreeRow = {
   id: string;
   label: string;
@@ -534,7 +536,7 @@ export default defineComponent({
     const capabilityCatalogProjectId = ref("");
     const capabilitySearch = ref("");
     const capabilities = ref<CapabilityItem[]>([]);
-    const selectedCapability = ref<CapabilityItem | null>(null);
+    const selectedCapabilities = ref<CapabilityItem[]>([]);
     let capabilityCatalogRevision = 0;
     const isSavingCapabilityModels = ref(false);
     const isDirectoryRestrictionOpen = ref(false);
@@ -1087,6 +1089,12 @@ export default defineComponent({
         if (!query) return true;
         return `${item.label} ${item.description} ${item.pluginId ?? ""}`.toLocaleLowerCase().includes(query);
       });
+    });
+    const selectedCapabilityIds = computed(() => new Set(selectedCapabilities.value.map((item) => item.id)));
+    const selectedCapabilityButtonLabel = computed(() => {
+      if (selectedCapabilities.value.length === 0) return "Skill";
+      if (selectedCapabilities.value.length === 1) return selectedCapabilities.value[0]?.label ?? "Skill";
+      return `${selectedCapabilities.value.length} 个能力`;
     });
     function activeToolNamesForNewSession() {
       const presetTools = toolPresetOptions.find((preset) => preset.id === selectedToolPreset.value)?.tools;
@@ -4263,7 +4271,7 @@ export default defineComponent({
       cancelBackgroundMessageLoad();
       resetRuntimeView();
       activeProjectId.value = projectId;
-      selectedCapability.value = null;
+      selectedCapabilities.value = [];
       capabilities.value = [];
       capabilityCatalogProjectId.value = "";
       capabilityCatalogRevision += 1;
@@ -5754,8 +5762,11 @@ export default defineComponent({
         if (revision !== capabilityCatalogRevision || projectId !== activeProjectId.value) return;
         capabilities.value = data.capabilities ?? [];
         capabilityCatalogProjectId.value = projectId;
-        const selected = selectedCapability.value;
-        if (selected) selectedCapability.value = capabilities.value.find((item) => item.id === selected.id) ?? null;
+        const catalogById = new Map(capabilities.value.map((item) => [item.id, item]));
+        selectedCapabilities.value = selectedCapabilities.value
+          .map((item) => catalogById.get(item.id))
+          .filter((item): item is CapabilityItem => item !== undefined)
+          .map((item) => ({ ...item, toolSets: [...item.toolSets] }));
       } catch (error) {
         if (revision === capabilityCatalogRevision && projectId === activeProjectId.value) {
           notice.value = `能力目录加载失败：${error instanceof Error ? error.message : String(error)}`;
@@ -5774,13 +5785,19 @@ export default defineComponent({
 
     function selectCapability(item: CapabilityItem) {
       if (item.availability === "unavailable") return;
-      selectedCapability.value = { ...item, toolSets: [...item.toolSets] };
-      isCapabilityPickerOpen.value = false;
-      capabilitySearch.value = "";
+      if (selectedCapabilities.value.some((selected) => selected.id === item.id)) {
+        removeSelectedCapability(item.id);
+        return;
+      }
+      if (selectedCapabilities.value.length >= maxComposerCapabilities) {
+        notice.value = `每次最多选择 ${maxComposerCapabilities} 个 Skill 或能力。`;
+        return;
+      }
+      selectedCapabilities.value = [...selectedCapabilities.value, { ...item, toolSets: [...item.toolSets] }];
     }
 
-    function removeSelectedCapability() {
-      selectedCapability.value = null;
+    function removeSelectedCapability(id: string) {
+      selectedCapabilities.value = selectedCapabilities.value.filter((item) => item.id !== id);
     }
 
     function handleCapabilityQuickFocusOut(event: FocusEvent) {
@@ -5914,7 +5931,7 @@ export default defineComponent({
         text: readDraftValue(),
         attachments: attachments.value.map((attachment) => ({ ...attachment })),
         editTargetId: pendingEditTargetId.value,
-        capability: selectedCapability.value ? { ...selectedCapability.value, toolSets: [...selectedCapability.value.toolSets] } : null
+        capabilities: selectedCapabilities.value.map((capability) => ({ ...capability, toolSets: [...capability.toolSets] }))
       };
     }
 
@@ -5923,7 +5940,7 @@ export default defineComponent({
       draft.value = next.text;
       attachments.value = next.attachments;
       pendingEditTargetId.value = next.editTargetId;
-      selectedCapability.value = next.capability;
+      selectedCapabilities.value = next.capabilities;
     }
 
     function restoreRejectedDraft(sessionId: string, rejected: ComposerDraftSnapshot) {
@@ -5954,9 +5971,8 @@ export default defineComponent({
       }
       const submittedAttachmentIds = new Set(submitted.attachments.map((attachment) => attachment.id));
       attachments.value = attachments.value.filter((attachment) => !submittedAttachmentIds.has(attachment.id));
-      if (submitted.capability && selectedCapability.value?.id === submitted.capability.id) {
-        selectedCapability.value = null;
-      }
+      const submittedCapabilityIds = new Set(submitted.capabilities.map((item) => item.id));
+      selectedCapabilities.value = selectedCapabilities.value.filter((item) => !submittedCapabilityIds.has(item.id));
     }
 
     function buildPromptMessage() {
@@ -5968,58 +5984,60 @@ export default defineComponent({
       return `${message}${message ? "\n\n" : ""}${attachmentLines.join("\n")}`;
     }
 
-    async function prepareCapabilityForSend(snapshot: ComposerDraftSnapshot): Promise<PreparedCapability | null> {
-      const selected = snapshot.capability;
-      if (!selected) return null;
+    async function prepareCapabilitiesForSend(snapshot: ComposerDraftSnapshot): Promise<PreparedCapability[]> {
+      if (snapshot.capabilities.length === 0) return [];
       const response = await fetch("/api/capabilities/prepare", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           projectId: activeProjectId.value,
-          capabilityId: selected.id,
+          capabilityIds: snapshot.capabilities.map((item) => item.id),
           ...(!isBlankSession.value && activeSessionId.value ? { sessionId: activeSessionId.value } : {})
         })
       });
-      const data = (await response.json().catch(() => ({}))) as { capability?: PreparedCapability; pluginWasEnabled?: boolean; error?: string };
-      if (!response.ok || data.error || !data.capability) throw new Error(data.error ?? `HTTP ${response.status}`);
-      const prepared = data.capability;
-      const catalogItem: CapabilityItem = {
-        id: prepared.id,
-        kind: prepared.kind,
-        label: prepared.label,
-        description: prepared.description,
-        skillName: prepared.skillName,
-        pluginId: prepared.pluginId,
-        pluginEnabled: prepared.pluginEnabled,
-        manualOnly: prepared.manualOnly,
-        toolSets: [...prepared.toolSets],
-        availability: prepared.availability
-      };
-      snapshot.capability = catalogItem;
-      capabilities.value = capabilities.value.map((item) => item.pluginId && item.pluginId === prepared.pluginId
-        ? { ...item, pluginEnabled: true, availability: item.availability === "plugin-disabled" ? "available" : item.availability }
-        : item);
-      if (data.pluginWasEnabled && prepared.pluginId) {
-        resources.value = resources.value.map((resource) => resource.pluginId === prepared.pluginId
+      const data = (await response.json().catch(() => ({}))) as { capabilities?: PreparedCapability[]; enabledPluginIds?: string[]; error?: string };
+      if (!response.ok || data.error || !data.capabilities) throw new Error(data.error ?? `HTTP ${response.status}`);
+      const prepared = data.capabilities;
+      const catalogItems = prepared.map<CapabilityItem>((item) => ({
+        id: item.id,
+        kind: item.kind,
+        label: item.label,
+        description: item.description,
+        skillName: item.skillName,
+        pluginId: item.pluginId,
+        pluginEnabled: item.pluginEnabled,
+        manualOnly: item.manualOnly,
+        toolSets: [...item.toolSets],
+        availability: item.availability
+      }));
+      snapshot.capabilities = catalogItems;
+      const enabledPluginIds = new Set(data.enabledPluginIds ?? []);
+      const preparedById = new Map(catalogItems.map((item) => [item.id, item]));
+      capabilities.value = capabilities.value.map((item) => preparedById.get(item.id)
+        ?? (item.pluginId && enabledPluginIds.has(item.pluginId)
+          ? { ...item, pluginEnabled: true, availability: item.availability === "plugin-disabled" ? "available" : item.availability }
+          : item));
+      if (enabledPluginIds.size > 0) {
+        resources.value = resources.value.map((resource) => resource.pluginId && enabledPluginIds.has(resource.pluginId)
           ? { ...resource, enabled: true, projectEnabled: true, projectConfigured: true }
           : resource);
         void loadSkills();
       }
-      selectedCapability.value = catalogItem;
+      selectedCapabilities.value = catalogItems;
       return prepared;
     }
 
-    function attachPreparedCapability(command: Record<string, unknown>, capability: PreparedCapability | null): Record<string, unknown> {
-      if (!capability) return command;
+    function attachPreparedCapabilities(command: Record<string, unknown>, capabilities: PreparedCapability[]): Record<string, unknown> {
+      if (capabilities.length === 0) return command;
       return {
         ...command,
-        capability: {
+        capabilities: capabilities.map((capability) => ({
           id: capability.id,
           kind: capability.kind,
           label: capability.label,
           skillName: capability.skillName,
           toolNames: [...capability.toolNames]
-        }
+        }))
       };
     }
 
@@ -7229,7 +7247,7 @@ export default defineComponent({
     }
 
     async function sendSteer() {
-      if (selectedCapability.value) {
+      if (selectedCapabilities.value.length > 0) {
         notice.value = "当前回复完成后再使用所选 Skill 或能力。";
         return;
       }
@@ -7267,7 +7285,7 @@ export default defineComponent({
     }
 
     async function sendFollowUp() {
-      if (selectedCapability.value) {
+      if (selectedCapabilities.value.length > 0) {
         notice.value = "当前回复完成后再使用所选 Skill 或能力。";
         return;
       }
@@ -7321,7 +7339,7 @@ export default defineComponent({
         return;
       }
       const rawMessage = buildPromptMessage();
-      if (!rawMessage && !selectedCapability.value) return;
+      if (!rawMessage && selectedCapabilities.value.length === 0) return;
       const submittedDraft = captureComposerDraft();
       cancelBackgroundMessageLoad();
       if (!ensureModelReady()) return;
@@ -7332,9 +7350,9 @@ export default defineComponent({
         ? await preparePromptMessageForSend(rawMessage, promptModel)
         : { message: "", images: [], optimizedCount: 0, skippedCount: 0, recentMediaCount: 0 };
       const message = preparedMessage.message;
-      let preparedCapability: PreparedCapability | null;
+      let preparedCapabilities: PreparedCapability[];
       try {
-        preparedCapability = await prepareCapabilityForSend(submittedDraft);
+        preparedCapabilities = await prepareCapabilitiesForSend(submittedDraft);
       } catch (error) {
         notice.value = `能力准备失败：${error instanceof Error ? error.message : String(error)}`;
         return;
@@ -7347,8 +7365,8 @@ export default defineComponent({
       if (editTargetId && existingSessionId && !isBlankSession.value) {
         await loadContext(existingSessionId, editTargetId, { syncModelSelection: false });
       }
-      const localDisplayMessage = submittedDraft.capability
-        ? `${capabilityDisplayPrefix(submittedDraft.capability.kind)} · ${submittedDraft.capability.label}${rawMessage ? `\n\n${rawMessage}` : ""}`
+      const localDisplayMessage = submittedDraft.capabilities.length > 0
+        ? `${submittedDraft.capabilities.map((item) => `${capabilityDisplayPrefix(item.kind)} · ${item.label}`).join(" + ")}${rawMessage ? `\n\n${rawMessage}` : ""}`
         : rawMessage;
       const localUserMessage = createLocalUserMessage(localDisplayMessage, pendingAttachments, clientIds);
       appendRuntimeMessage(localUserMessage);
@@ -7393,12 +7411,12 @@ export default defineComponent({
             ? sessions.value.map((item) => (item.id === body.sessionId ? { ...item, ...localSession } : item))
             : [localSession, ...sessions.value];
           connectEvents(body.sessionId);
-          await sendAgentCommand(body.sessionId, attachPreparedCapability(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, ...clientIds }, preparedMessage), promptModel), preparedCapability));
+          await sendAgentCommand(body.sessionId, attachPreparedCapabilities(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, ...clientIds }, preparedMessage), promptModel), preparedCapabilities));
         } else {
           const sid = existingSessionId;
           if (!sid) throw new Error("No active session");
           connectEvents(sid);
-          await sendAgentCommand(sid, attachPreparedCapability(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, targetId: promptTargetId, ...clientIds }, preparedMessage), promptModel), preparedCapability));
+          await sendAgentCommand(sid, attachPreparedCapabilities(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, targetId: promptTargetId, ...clientIds }, preparedMessage), promptModel), preparedCapabilities));
           pendingEditTargetId.value = null;
         }
         notice.value = formatPreparedPromptNotice(preparedMessage, `已发送，模型：${promptModel.label || "未配置"}`);
@@ -7643,7 +7661,9 @@ export default defineComponent({
       capabilities,
       capabilitySearch,
       visibleCapabilities,
-      selectedCapability,
+      selectedCapabilities,
+      selectedCapabilityIds,
+      selectedCapabilityButtonLabel,
       customPlanTasks,
       completedUserTasks,
       customProjectError,
