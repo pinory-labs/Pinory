@@ -14,6 +14,7 @@ export type CapabilityCatalogEntry = UiCapability & {
   toolNames: string[];
   requiresTools: boolean;
   pendingToolMetadata: boolean;
+  usesDeferredToolSearch: boolean;
 };
 
 export async function collectCapabilityCatalog(options: {
@@ -46,7 +47,8 @@ export async function collectCapabilityCatalog(options: {
       set,
       key: `${manifest.id}:${set.id}`,
       toolNames: toolNamesForSet(set, pluginPlans),
-      pendingToolMetadata: capabilitySetMetadataPending(set, pluginPlans)
+      pendingToolMetadata: capabilitySetMetadataPending(set, pluginPlans),
+      usesDeferredToolSearch: capabilitySetUsesDeferredToolSearch(set, pluginPlans)
     }));
     const allToolNames = dedupe(resolvedSets.flatMap((item) => item.toolNames));
     const pluginSetAvailability = capabilitySetsAvailability(resolvedSets);
@@ -65,6 +67,7 @@ export async function collectCapabilityCatalog(options: {
       toolNames: allToolNames,
       requiresTools: resolvedSets.some((item) => capabilitySetRequiresTools(item.set)),
       pendingToolMetadata: resolvedSets.some((item) => item.pendingToolMetadata),
+      usesDeferredToolSearch: resolvedSets.some((item) => item.usesDeferredToolSearch),
       availability: resource.enabled ? pluginSetAvailability : "plugin-disabled"
     });
 
@@ -83,6 +86,7 @@ export async function collectCapabilityCatalog(options: {
         toolNames: resolvedSet.toolNames,
         requiresTools: capabilitySetRequiresTools(resolvedSet.set),
         pendingToolMetadata: resolvedSet.pendingToolMetadata,
+        usesDeferredToolSearch: resolvedSet.usesDeferredToolSearch,
         availability: resource.enabled ? capabilitySetAvailability(resolvedSet) : "plugin-disabled"
       });
     }
@@ -93,6 +97,7 @@ export async function collectCapabilityCatalog(options: {
       const toolNames = dedupe(skillSets.flatMap((item) => item.toolNames));
       const requiresTools = skillSets.some((item) => capabilitySetRequiresTools(item.set));
       const pendingToolMetadata = skillSets.some((item) => item.pendingToolMetadata);
+      const usesDeferredToolSearch = skillSets.some((item) => item.usesDeferredToolSearch);
       entries.push({
         id: stableCapabilityId("skill", skill.filePath, skill.name),
         kind: "skill",
@@ -108,6 +113,7 @@ export async function collectCapabilityCatalog(options: {
         toolNames,
         requiresTools,
         pendingToolMetadata,
+        usesDeferredToolSearch,
         availability: resource.enabled ? capabilitySetsAvailability(skillSets) : "plugin-disabled"
       });
     }
@@ -126,6 +132,7 @@ export async function collectCapabilityCatalog(options: {
       toolNames: [],
       requiresTools: false,
       pendingToolMetadata: false,
+      usesDeferredToolSearch: false,
       availability: "available"
     });
   }
@@ -151,6 +158,7 @@ export function publicCapability(entry: CapabilityCatalogEntry): UiCapability {
     toolNames: _toolNames,
     requiresTools: _requiresTools,
     pendingToolMetadata: _pendingToolMetadata,
+    usesDeferredToolSearch: _usesDeferredToolSearch,
     ...capability
   } = entry;
   return capability;
@@ -239,6 +247,7 @@ function toolNamesForSet(set: UiPluginCapabilitySet, plans: McpServerPlan[]): st
   const restrictTools = declaredTools.size > 0;
   const mcpTools = plans.flatMap((plan) => {
     if (restrictServers && !allowedServers.has(plan.serverName)) return [];
+    if (!restrictTools && plan.config.toolLoading === "deferred") return [];
     return (plan.config.tools ?? []).flatMap((tool) => {
       const qualified = `${plan.toolPrefix}${sanitizeToolSegment(tool.name)}`;
       if (restrictTools && !declaredTools.has(tool.name) && !declaredTools.has(qualified)) return [];
@@ -249,19 +258,20 @@ function toolNamesForSet(set: UiPluginCapabilitySet, plans: McpServerPlan[]): st
   return dedupe([...runtimeTools, ...mcpTools]);
 }
 
-function capabilitySetAvailable(set: UiPluginCapabilitySet, toolNames: string[]): boolean {
-  return (set.mcpServers.length === 0 && set.tools.length === 0) || toolNames.length > 0;
+function capabilitySetAvailable(set: UiPluginCapabilitySet, toolNames: string[], usesDeferredToolSearch: boolean): boolean {
+  return (set.mcpServers.length === 0 && set.tools.length === 0) || toolNames.length > 0 || usesDeferredToolSearch;
 }
 
 type ResolvedCapabilitySet = {
   set: UiPluginCapabilitySet;
   toolNames: string[];
   pendingToolMetadata: boolean;
+  usesDeferredToolSearch: boolean;
 };
 
 function capabilitySetAvailability(item: ResolvedCapabilitySet): UiCapability["availability"] {
-  if (capabilitySetAvailable(item.set, item.toolNames)) return "available";
-  return item.pendingToolMetadata ? "metadata-pending" : "unavailable";
+  if (item.pendingToolMetadata) return "metadata-pending";
+  return capabilitySetAvailable(item.set, item.toolNames, item.usesDeferredToolSearch) ? "available" : "unavailable";
 }
 
 function capabilitySetsAvailability(items: ResolvedCapabilitySet[]): UiCapability["availability"] {
@@ -277,6 +287,15 @@ function capabilitySetMetadataPending(set: UiPluginCapabilitySet, plans: McpServ
   const matchingPlans = plans.filter((plan) => requestedServers.has(plan.serverName));
   if (matchingPlans.length !== requestedServers.size) return false;
   return matchingPlans.some((plan) => plan.config.tools === undefined);
+}
+
+function capabilitySetUsesDeferredToolSearch(set: UiPluginCapabilitySet, plans: McpServerPlan[]): boolean {
+  if (set.tools.length > 0 || set.mcpServers.length === 0) return false;
+  const requestedServers = new Set(set.mcpServers);
+  const matchingPlans = plans.filter((plan) => requestedServers.has(plan.serverName));
+  if (matchingPlans.length !== requestedServers.size) return false;
+  return matchingPlans.some((plan) => plan.config.toolLoading === "deferred"
+    && (plan.config.tools === undefined || plan.config.tools.length > 0));
 }
 
 function capabilitySetRequiresTools(set: UiPluginCapabilitySet): boolean {

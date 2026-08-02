@@ -20,7 +20,7 @@ test("discovers a manual-only Skill owned by a disabled plugin without creating 
       id: "sample-plugin",
       name: "Sample Plugin",
       skills: ["./skills/sample/SKILL.md"],
-      capabilitySets: [{ id: "sample", skills: ["sample-skill"], mcpServers: ["main"] }],
+      capabilitySets: [{ id: "sample", skills: ["sample-skill"], mcpServers: ["main"], tools: ["lookup"] }],
       mcp: {
         servers: {
           main: {
@@ -39,6 +39,7 @@ test("discovers a manual-only Skill owned by a disabled plugin without creating 
     assert.equal(skill?.availability, "plugin-disabled");
     assert.equal(skill?.manualOnly, true);
     assert.deepEqual(skill?.toolNames, ["mcp__sample_plugin__main__lookup"]);
+    assert.equal(skill?.usesDeferredToolSearch, false);
 
     mkdirSync(join(project, ".pi"), { recursive: true });
     writeFileSync(join(project, ".pi", "settings.json"), JSON.stringify({
@@ -163,6 +164,52 @@ test("keeps an enabled deferred MCP capability selectable before its first schem
 
     assert.equal(skill?.availability, "metadata-pending");
     assert.equal(skill?.pendingToolMetadata, true);
+    assert.equal(skill?.usesDeferredToolSearch, true);
+    assert.deepEqual(skill?.toolNames, []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("keeps a broad deferred MCP capability on tool search after schemas are known", async () => {
+  const root = mkdtempSync(join(tmpdir(), "piagentui-capability-deferred-search-"));
+  const agentDir = join(root, "agent");
+  const project = join(root, "project");
+  const plugin = join(project, ".pi", "extensions", "search-plugin");
+  const skillDir = join(plugin, "skills", "search");
+  try {
+    mkdirSync(skillDir, { recursive: true });
+    mkdirSync(agentDir, { recursive: true });
+    writeFileSync(join(skillDir, "SKILL.md"), "---\nname: search-skill\ndescription: Search-loaded capability\n---\n", "utf8");
+    writeFileSync(join(plugin, "plugin.json"), JSON.stringify({
+      id: "search-plugin",
+      skills: ["./skills/search/SKILL.md"],
+      capabilitySets: [{ id: "search", skills: ["search-skill"], mcpServers: ["main"] }],
+      mcp: {
+        servers: {
+          main: {
+            transport: "stdio",
+            command: "node",
+            toolLoading: "deferred",
+            tools: [
+              { name: "lookup", inputSchema: { type: "object" } },
+              { name: "capture", inputSchema: { type: "object" } }
+            ]
+          }
+        }
+      }
+    }), "utf8");
+    mkdirSync(join(project, ".pi"), { recursive: true });
+    writeFileSync(join(project, ".pi", "settings.json"), JSON.stringify({
+      plugins: { entries: { "search-plugin": { enabled: true } } }
+    }), "utf8");
+
+    const settingsManager = SettingsManager.create(project, agentDir, { projectTrusted: true });
+    const catalog = await collectCapabilityCatalog({ cwd: project, agentDir, settingsManager, skills: [] });
+    const skill = catalog.find((item) => item.skillName === "search-skill");
+
+    assert.equal(skill?.availability, "available");
+    assert.equal(skill?.usesDeferredToolSearch, true);
     assert.deepEqual(skill?.toolNames, []);
   } finally {
     rmSync(root, { recursive: true, force: true });

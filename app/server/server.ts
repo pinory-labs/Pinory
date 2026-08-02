@@ -847,7 +847,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
     const unresolved = selected.find((item) => item.availability === "unavailable"
       || item.pendingToolMetadata
-      || (item.requiresTools && item.toolNames.length === 0));
+      || (item.requiresTools && item.toolNames.length === 0 && !item.usesDeferredToolSearch));
     if (unresolved) {
       sendJson(response, 409, { error: `能力缺少可用工具：${unresolved.label}` });
       return;

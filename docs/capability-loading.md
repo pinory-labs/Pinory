@@ -63,7 +63,7 @@ Active            对应工具已在当前会话激活；worker 只在实际工�
 }
 ```
 
-deferred server 的所有工具仍注册在 Pi 会话中，但初始请求只携带一个轻量的 `piagentui_search_tools` schema。显式选择能力时，PiAgentUI 在 prompt 前精确追加该工具组；没有显式选择时，模型可以调用搜索器，使用本地词法匹配最多激活少量工具。搜索不使用 embedding、数据库或网络。
+deferred server 的所有工具仍注册在 Pi 会话中，但初始请求只携带一个轻量的 `piagentui_search_tools` schema。能力组明确声明 `tools` 子集时，PiAgentUI 在 prompt 前精确追加该子集；能力组只声明整个 deferred server 时，选择 Skill 不会激活该 server 的全部 Schema，模型仍通过搜索器按需激活少量工具。搜索不使用 embedding、数据库或网络。
 
 工具激活在会话内只追加。用户切换工具预设时会重建基础活动集，清除已经延迟加载的工具。支持 Pi 原生 deferred tools 的模型可以保持稳定缓存前缀；其他模型仍能正确调用新工具，但下一次请求可能因工具列表变化降低缓存命中。
 
@@ -87,7 +87,7 @@ PiAgentUI 读取 OpenClaw 顶层 `contracts`、`toolMetadata` 和 `activation`�
 }
 ```
 
-`tools` 省略时表示该组使用所列 server 的全部缓存工具。core 不允许按插件 ID 写特殊分支。
+`tools` 省略时，eager server 使用所列 server 的全部缓存工具；deferred server 保持搜索加载，不会因选择能力而一次激活全部工具。需要稳定激活固定子集时应明确填写 `tools`。core 不允许按插件 ID 写特殊分支。
 
 ## 包管理边界
 
