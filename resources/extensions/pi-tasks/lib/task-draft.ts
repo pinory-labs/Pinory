@@ -1,6 +1,6 @@
 import { join } from "node:path";
-import { complete, type Api, type AssistantMessage, type Message, type Model } from "@earendil-works/pi-ai";
-import { AuthStorage, ModelRegistry } from "@earendil-works/pi-coding-agent";
+import type { Api, AssistantMessage, Message, Model } from "@earendil-works/pi-ai";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { getPiAgentUIHostApi } from "../../../plugin-runtime/piagentui-host.ts";
 import { inferPiTaskDraft, normalizePiTaskDraft, type UiTaskDraft } from "./task-config.ts";
 
@@ -49,13 +49,13 @@ export async function createTaskDraft(text: string, preferredModel?: PreferredTa
 
 async function createAiTaskDraft(text: string, preferredModel: PreferredTaskDraftModel | undefined): Promise<UiTaskDraft> {
   const api = getPiAgentUIHostApi("pi-tasks");
-  const authStorage = AuthStorage.create(join(api.paths.agentDir, "auth.json"));
-  const modelRegistry = ModelRegistry.create(authStorage, api.paths.globalModelsFile);
-  const model = selectModel(modelRegistry, preferredModel);
+  const modelRuntime = await ModelRuntime.create({
+    authPath: join(api.paths.agentDir, "auth.json"),
+    modelsPath: api.paths.globalModelsFile,
+    allowModelNetwork: false
+  });
+  const model = await selectModel(modelRuntime, preferredModel);
   if (!model) throw new Error("没有可用模型");
-  const auth = await modelRegistry.getApiKeyAndHeaders(model);
-  if (!auth.ok) throw new Error(auth.error);
-  if (!auth.apiKey && !auth.headers) throw new Error(`模型 ${model.provider}/${model.id} 没有可用 API Key`);
 
   const now = new Date();
   const userMessage: Message = {
@@ -73,15 +73,13 @@ async function createAiTaskDraft(text: string, preferredModel: PreferredTaskDraf
     timestamp: Date.now()
   };
 
-  const response = await complete(
+  const response = await modelRuntime.complete(
     model,
     {
       systemPrompt: TASK_DRAFT_SYSTEM_PROMPT,
       messages: [userMessage]
     },
     {
-      apiKey: auth.apiKey,
-      headers: auth.headers,
       maxTokens: 800,
       temperature: 0,
       signal: AbortSignal.timeout(45_000)
@@ -95,12 +93,13 @@ async function createAiTaskDraft(text: string, preferredModel: PreferredTaskDraf
   return normalizeAiDraft(parsed, text);
 }
 
-function selectModel(modelRegistry: ModelRegistry, preferredModel: PreferredTaskDraftModel | undefined): Model<Api> | undefined {
+async function selectModel(modelRuntime: ModelRuntime, preferredModel: PreferredTaskDraftModel | undefined): Promise<Model<Api> | undefined> {
+  const available = await modelRuntime.getAvailable();
   if (preferredModel?.provider && preferredModel.modelId) {
-    const selected = modelRegistry.find(preferredModel.provider, preferredModel.modelId);
-    if (selected && modelRegistry.hasConfiguredAuth(selected)) return selected;
+    const selected = modelRuntime.getModel(preferredModel.provider, preferredModel.modelId);
+    if (selected && available.some((model) => model.provider === selected.provider && model.id === selected.id)) return selected;
   }
-  return modelRegistry.getAvailable()[0];
+  return available[0];
 }
 
 function normalizeAiDraft(value: JsonObject, originalText: string): UiTaskDraft {
