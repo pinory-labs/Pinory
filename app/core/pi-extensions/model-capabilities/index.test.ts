@@ -12,6 +12,7 @@ type PromptTool = {
   name: string;
   promptSnippet?: string;
   promptGuidelines?: string[];
+  constrainedSampling?: unknown;
 };
 
 const onePixelPng = Buffer.from(
@@ -33,11 +34,12 @@ test("capability tools inject one compact active-tool prompt without duplicate m
   } as unknown as ExtensionAPI;
 
   try {
-    process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS = "imageGeneration,videoGeneration";
+    process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS = "imageGeneration,videoGeneration,textToSpeech,speechToText";
     modelCapabilities(pi);
 
-    assert.deepEqual(tools.map((tool) => tool.name), ["image_generate", "video_generate"]);
+    assert.deepEqual(tools.map((tool) => tool.name), ["image_generate", "video_generate", "text_to_speech", "speech_to_text"]);
     assert.equal(tools.some((tool) => tool.promptSnippet || tool.promptGuidelines), false);
+    assert.equal(tools.every((tool) => JSON.stringify(tool.constrainedSampling) === JSON.stringify({ type: "json_schema", strict: "prefer" })), true);
     assert.equal(handlers.length, 1);
 
     const result = await handlers[0]?.({

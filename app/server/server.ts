@@ -1320,9 +1320,16 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   if (pathname === "/api/models-config/test" && request.method === "POST") {
     const body = await readJsonBody(request);
     sendJson(response, 200, await testProviderModel({
+      provider: readOptionalString(body, "provider") ?? "piagentui-model-test",
       baseUrl: readString(body, "baseUrl"),
       apiKey: readOptionalString(body, "apiKey") ?? "",
-      modelId: readString(body, "modelId")
+      modelId: readString(body, "modelId"),
+      api: readOptionalString(body, "api") ?? "openai-completions",
+      authHeader: readOptionalBoolean(body, "authHeader") ?? false,
+      strictTools: readOptionalBoolean(body, "strictTools") ?? false,
+      developerRoleMode: readDeveloperRoleMode(body, "developerRoleMode"),
+      maxTokensField: readMaxTokensField(body, "maxTokensField"),
+      sessionAffinityFormat: readSessionAffinityFormat(body, "sessionAffinityFormat")
     }));
     return;
   }
@@ -3804,6 +3811,7 @@ function readModelConfigModels(body: Record<string, unknown>, key: string): UiMo
       developerRoleMode: readDeveloperRoleMode(record, "developerRoleMode"),
       maxTokensField: readMaxTokensField(record, "maxTokensField"),
       sessionAffinityFormat: readSessionAffinityFormat(record, "sessionAffinityFormat"),
+      strictTools: readOptionalBoolean(record, "strictTools") ?? false,
       input: readStringArray(record, "input"),
       contextWindow: readNullableNumber(record, "contextWindow"),
       maxTokens: readNullableNumber(record, "maxTokens")

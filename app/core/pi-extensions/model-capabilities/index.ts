@@ -23,6 +23,7 @@ import {
   resolveImageSideSteps,
   resolveMediaDecodeByteLimit
 } from "../../../shared/media-policy.ts";
+import { preferJsonSchemaConstrainedSampling } from "../constrained-sampling.ts";
 
 type ExecutableCapabilityKind = "imageGeneration" | "videoGeneration" | "textToSpeech" | "speechToText";
 
@@ -83,6 +84,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
       inputImagePaths: Type.Optional(Type.Array(Type.String({ description: "Project-local image path, data URL, or HTTP URL for image-to-image capable providers." }))),
       outputFileName: Type.Optional(Type.String({ description: "Optional output file name. It will still be saved under Attachments." }))
     }),
+    constrainedSampling: preferJsonSchemaConstrainedSampling,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const prompt = normalizeString(params.prompt);
       if (!prompt) throw new Error("image_generate requires prompt");
@@ -118,6 +120,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
       outputFileName: Type.Optional(Type.String({ description: "Optional output file name. It will still be saved under Attachments." })),
       timeoutMs: Type.Optional(Type.Integer({ minimum: 10000, maximum: 900000, description: "Optional polling timeout in milliseconds." }))
     }),
+    constrainedSampling: preferJsonSchemaConstrainedSampling,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const prompt = normalizeString(params.prompt);
       if (!prompt) throw new Error("video_generate requires prompt");
@@ -153,6 +156,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
       model: Type.Optional(Type.String({ description: "Optional provider/model override from the configured capability model list." })),
       outputFileName: Type.Optional(Type.String({ description: "Optional output file name. It will still be saved under Attachments." }))
     }),
+    constrainedSampling: preferJsonSchemaConstrainedSampling,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const text = normalizeString(params.text);
       if (!text) throw new Error("text_to_speech requires text");
@@ -188,6 +192,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
       prompt: Type.Optional(Type.String({ description: "Optional transcription prompt or vocabulary hint." })),
       model: Type.Optional(Type.String({ description: "Optional provider/model override from the configured capability model list." }))
     }),
+    constrainedSampling: preferJsonSchemaConstrainedSampling,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const audioPath = resolveProjectFile(ctx.cwd, normalizeString(params.audioPath), "audioPath");
       const resolved = resolveCapabilityModel("speechToText", normalizeString(params.model), ctx.cwd);

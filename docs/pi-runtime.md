@@ -29,15 +29,16 @@ PiAgentUI 直接复用 `@earendil-works/pi-coding-agent` 和 `@earendil-works/pi
 | Bash 会话环境变量与 RPC 输出事件 | 内置 Bash 自动获得会话、模型和思考等级信息；PiAgentUI 不额外启动桥接进程 |
 | 大会话只解析一次、模型目录刷新移出启动路径 | 直接继承；模型列表兜底关闭创建期联网，避免拖慢服务监听 |
 | 动态工具加载和工具搜索 | 暂不全局自动开启；召回和代理协议未经验证时会漏工具或破坏请求 |
-| 约束采样、供应商 OAuth、凭据导出、TUI 展示增强 | 底层模型声明可直接受益；不在 Web UI 增加当前没有工作流需求的入口 |
+| 约束采样 | PiAgentUI 自有且 Schema 固定的工具使用 `strict: prefer`；模型必须显式启用“严格工具参数”，动态 MCP 工具不继承 |
+| 供应商 OAuth、凭据导出、TUI 展示增强 | 底层能力继续保留；不在 Web UI 增加当前没有工作流需求的入口 |
 | TypeBox 1.3.7 与更严格流终止错误 | 已统一依赖版本并覆盖核心、UI、类型和生产构建回归 |
 
-## 未启用的新版入口
+## 新版入口取舍
 
 | 能力 | 当前取舍 | 原因 |
 | --- | --- | --- |
 | 动态工具加载 / 工具搜索 | 未全局启用 | 首轮隐藏工具后必须依赖召回器；关键词召回会漏工具，非原生延迟协议还会改变缓存前缀。这是唯一因 Agent 能力损失风险而明确暂缓的优化。 |
-| Constrained Sampling | 未给所有工具统一开启 | `require` 会让不支持的模型或代理直接失败；`prefer` 虽可回退，但任意 MCP schema 和自定义代理尚未形成稳定兼容矩阵，而且它主要提高参数格式可靠性，不是 Token 优化。 |
+| Constrained Sampling | 有限启用 | `turn_plan`、图片/视频/语音能力工具和延迟工具搜索使用 JSON Schema `prefer`。模型设置中的“严格工具参数”默认关闭，确认模型和代理均支持后才按 API 写入 `compat.supportsStrictMode=true`（OpenAI/Google）或 `compat.supportsStrictTools=true`（Anthropic）；Provider 默认写入 `false`，因此未启用时仍走普通工具调用。任意 MCP schema 不自动继承，不使用 `require` 或 Grammar。该功能主要减少工具参数错误，不直接减少 Schema Token。 |
 | 启动期模型目录联网刷新 | 继续关闭 | 保持服务快速监听且不依赖外网。当前模型配置与手动拉取路径不受影响，代价只是启动时不自动发现远端新模型。 |
 | Pi OAuth、凭据导出和完整 Provider 扩展入口 | 不复制到 Web UI | PiAgentUI 已有模型配置和 Secret Provider/Broker；再加一套控制面会造成状态分叉，不会提升现有 Agent 能力。 |
 | TUI renderer、`outputPad` 和终端交互增强 | 不接入 | PiAgentUI 使用自己的 Web 信息流，这些接口只服务 Pi TUI。 |

@@ -203,9 +203,22 @@ input
 contextWindow
 maxTokens
 maxTokensField
+strictTools
 ```
 
 `input` 用来声明模型实际支持的输入类型。普通文本模型只写 `text`；只有确认 provider 和上游模型都支持图片时才加入 `image`。OpenAI 兼容接口不等于一定支持图片，如果上游返回 `unknown variant image_url` 或类似错误，应取消该模型的“支持图像输入”。
+
+## 严格工具参数
+
+模型管理器中的“工具参数校验”按实际 API 控制 Pi 的 strict 工具兼容字段：OpenAI/Google 写入 `compat.supportsStrictMode`，Anthropic 写入 `compat.supportsStrictTools`。默认关闭，因为接口兼容不代表代理会接受 JSON Schema strict 工具；只有模型和代理都经过验证后才启用。
+
+启用后，PiAgentUI 自有且 Schema 固定的 `turn_plan`、图片/视频/语音能力工具和延迟工具搜索使用 `strict: prefer`。支持约束采样的模型会约束工具参数，不支持时由 Pi 回退到普通工具调用。动态 MCP 工具保持上游 Schema 原样，不自动启用；PiAgentUI 不使用 `strict: require` 或 Grammar。
+
+这个开关不会强制 Agent 填写工具原本的可选参数，也不改变工具默认值。它主要减少参数类型、字段名和结构错误，不直接减少发送的工具 Schema Token。
+
+启用开关后点击模型“测试”，PiAgentUI 会使用同一套 Pi API 适配器发送一条 `strict: prefer` 工具请求。测试通过表示当前模型和代理接受该请求；测试不会保存配置、创建 Agent session 或写入聊天历史。
+
+模型页默认只展示“支持思考”“支持图像输入”和“工具参数校验”三个能力开关。会话标识、输出长度字段、思考格式和旧式消息角色都收在“高级兼容设置”中；供应商级额外认证头和旧式消息角色收在“高级连接设置”中，避免普通配置增加理解成本。
 
 图片能力模型的高级兼容选项：
 
@@ -315,13 +328,19 @@ UI 文案应尽量轻：
 
 如果删除或重命名模型，旧模型对应的隐藏字段自然随模型项删除；这是可接受的。
 
+模型管理器只在草稿发生变化时允许保存，并在保存期间阻止重复提交。未修改配置不会触发 session 失效或运行时重载。拉取模型后，如果勾选结果没有变化，保持现有模型顺序；取消已存在模型或勾选新模型时才形成配置变化。
+
+模型级兼容控件按模型覆盖后的实际 API 显示：会话标识和旧接口兼容仅用于 OpenAI Chat Completions / Responses；思考兼容和输出 Token 字段仅用于 Chat Completions。切换 API 时隐藏的已有兼容值仍会保留，避免来回切换时丢失手工配置。
+
 ## 测试
 
-模型测试用于快速确认：
+模型测试使用模型实际选择或继承的 API 类型，通过 Pi 的对应适配器用于快速确认：
 
 - baseUrl 可访问。
 - API key 可用。
 - 模型 id 可用。
 - provider 返回格式能被解析。
+- Responses、Anthropic、Google 等模型没有误走 `/chat/completions`。
+- 启用“工具参数校验”时，上游接受 strict 工具定义。
 
-测试通过不等于长聊天一定稳定，长聊天还受流式、工具调用、上下文、思考格式影响。
+测试请求最多等待 30 秒，直接显示上游状态和错误。测试通过不等于长聊天一定稳定，长聊天还受流式、工具调用、上下文、思考格式影响。

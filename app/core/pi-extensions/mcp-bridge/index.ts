@@ -10,6 +10,7 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ErrorCode, McpError, type CallToolResult, type Progress } from "@modelcontextprotocol/sdk/types.js";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type, Unsafe } from "typebox";
+import { preferJsonSchemaConstrainedSampling } from "../constrained-sampling.ts";
 import {
   collectSensitiveValues,
   externalizeMcpSensitiveValues,
@@ -223,6 +224,7 @@ function registerDeferredToolSearch(
       query: Type.String({ description: "需要查找的能力或任务" }),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: maxDeferredToolSearchLimit }))
     }),
+    constrainedSampling: preferJsonSchemaConstrainedSampling,
     async execute(_toolCallId, params) {
       const limit = Math.min(maxDeferredToolSearchLimit, Math.max(1, params.limit ?? defaultDeferredToolSearchLimit));
       const matches = searchDeferredTools(catalog, params.query, limit);

@@ -23,13 +23,13 @@ test("session start keeps deferred MCP schemas inactive until the loader activat
   const cwd = join(planDir, "project");
   const previousPlanDir = process.env.PIAGENTUI_MCP_PLAN_DIR;
   const handlers = new Map<string, (event: unknown, context: unknown) => unknown>();
-  const tools = new Map<string, { execute: (...args: any[]) => Promise<unknown> }>();
+  const tools = new Map<string, { constrainedSampling?: unknown; execute: (...args: any[]) => Promise<unknown> }>();
   let active = ["read"];
   const pi = {
     on(name: string, handler: (event: unknown, context: unknown) => unknown) {
       handlers.set(name, handler);
     },
-    registerTool(tool: { name: string; execute: (...args: any[]) => Promise<unknown> }) {
+    registerTool(tool: { name: string; constrainedSampling?: unknown; execute: (...args: any[]) => Promise<unknown> }) {
       tools.set(tool.name, tool);
       active = [...new Set([...active, tool.name])];
     },
@@ -72,6 +72,8 @@ test("session start keeps deferred MCP schemas inactive until the loader activat
 
     const loader = tools.get("piagentui_search_tools");
     assert.ok(loader);
+    assert.deepEqual(loader.constrainedSampling, { type: "json_schema", strict: "prefer" });
+    assert.equal(tools.get("mcp__sample__main__navigate")?.constrainedSampling, undefined);
     await loader.execute("call-1", { query: "navigate browser", limit: 2 }, undefined, undefined, {});
     assert.equal(active.includes("mcp__sample__main__navigate"), true);
     assert.equal(active.includes("mcp__sample__main__capture"), false);

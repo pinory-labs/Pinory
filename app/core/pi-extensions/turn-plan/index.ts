@@ -6,6 +6,7 @@ import {
   type TurnPlanItem,
   type TurnPlanItemStatus
 } from "../../../shared/turn-plan.ts";
+import { preferJsonSchemaConstrainedSampling } from "../constrained-sampling.ts";
 
 export type TurnPlanDetails = {
   turnPlan: {
@@ -71,6 +72,7 @@ export default function piAgentUiTurnPlan(pi: ExtensionAPI): void {
     label: "Turn Plan",
     description: "Read or replace a concise 3-8 step plan for the current request.",
     parameters: turnPlanParameters,
+    constrainedSampling: preferJsonSchemaConstrainedSampling,
     async execute(_toolCallId, params) {
       if (params.items !== undefined) {
         items = normalizeTurnPlanItems(params.items);

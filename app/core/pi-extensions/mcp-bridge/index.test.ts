@@ -14,6 +14,7 @@ type Handler = (event: Record<string, unknown>, context: { cwd: string }) => unk
 type RegisteredTool = {
   name: string;
   promptSnippet?: string;
+  constrainedSampling?: unknown;
   execute: (
     id: string,
     params: Record<string, unknown>,
@@ -50,6 +51,7 @@ test("MCP bridge streams progress, honors per-tool timeout, cancels, and redacts
 
     const quick = requireTool(tools, "mcp__demo__worker__quick");
     assert.equal(quick.promptSnippet, undefined);
+    assert.equal(quick.constrainedSampling, undefined);
     const updates: unknown[] = [];
     const quickResult = await quick.execute("quick-1", { delayMs: 120 }, undefined, (update) => updates.push(update));
     assert.match(quickResult.content[0]?.text ?? "", /120/);

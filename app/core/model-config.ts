@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import { globalModelsFile } from "./paths.ts";
 import { isCapabilityToolEnabledInProject, readProjectRuntimeSettings } from "./project-settings.ts";
 import type { JsonValue } from "./types.ts";
@@ -70,6 +71,7 @@ export type UiModelConfigModel = {
   developerRoleMode: UiDeveloperRoleMode;
   maxTokensField: UiMaxTokensField;
   sessionAffinityFormat: UiSessionAffinityFormat;
+  strictTools: boolean;
   input: string[];
   contextWindow: number | null;
   maxTokens: number | null;
@@ -126,9 +128,16 @@ export type UiCapabilityModelGroup = {
 export type UiModelCapabilityGroups = Record<UiModelCapabilityKind, UiCapabilityModelGroup>;
 
 export type TestProviderModelInput = {
+  provider: string;
   baseUrl: string;
   apiKey: string;
   modelId: string;
+  api: string;
+  authHeader: boolean;
+  strictTools: boolean;
+  developerRoleMode: UiDeveloperRoleMode;
+  maxTokensField: UiMaxTokensField;
+  sessionAffinityFormat: UiSessionAffinityFormat;
 };
 
 export type TestProviderModelResult = {
@@ -266,6 +275,7 @@ export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
       developerRoleMode: normalizeDeveloperRoleMode(model.developerRoleMode),
       maxTokensField: normalizeMaxTokensField(model.maxTokensField),
       sessionAffinityFormat: normalizeSessionAffinityFormat(model.sessionAffinityFormat),
+      strictTools: model.strictTools === true,
       input: normalizeRuntimeModelInput(providerName, baseUrl, model.id, model.input),
       contextWindow: normalizeOptionalNumber(model.contextWindow),
       maxTokens: normalizeOptionalNumber(model.maxTokens)
@@ -294,7 +304,7 @@ export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
     apiKey,
     authHeader: input.authHeader ?? existing?.authHeader,
     compat: mergeProviderCompat(existing?.compat, input.supportsDeveloperRole),
-    models: models.map((model) => mergeStoredModel(existingModels.get(model.id), model))
+    models: models.map((model) => mergeStoredModel(existingModels.get(model.id), model, model.api || api))
   };
 
   writeModelsConfigFile(config);
@@ -383,47 +393,136 @@ export async function testProviderModel(input: TestProviderModelInput): Promise<
   const baseUrl = input.baseUrl.trim().replace(/\/+$/, "");
   const apiKey = resolveTemplateConfigValue(input.apiKey.trim());
   const modelId = input.modelId.trim();
+  const api = input.api.trim();
   if (!baseUrl) throw new Error("baseUrl 不能为空");
   if (!modelId) throw new Error("模型 ID 不能为空");
+  if (!supportedApis.has(api)) throw new Error(`api 必须是 ${Array.from(supportedApis).join(" / ")}`);
 
   const started = Date.now();
+  const controller = new AbortController();
+  let timedOut = false;
+  let status: number | undefined;
+  const requestFetch = globalThis.fetch;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 30000);
   try {
-    const response = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {})
-      },
-      body: JSON.stringify({
-        model: modelId,
-        messages: [{ role: "user", content: "Reply exactly: ok" }],
-        stream: false,
-        max_tokens: 8
-      })
+    const { completeSimple, Type } = await import("@earendil-works/pi-ai/compat");
+    const compat = buildModelTestCompat(input);
+    const model = {
+      id: modelId,
+      name: modelId,
+      api: api as Api,
+      provider: input.provider.trim() || "piagentui-model-test",
+      baseUrl,
+      reasoning: false,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 128000,
+      maxTokens: 64,
+      ...(Object.keys(compat).length > 0 ? { compat } : {})
+    } as Model<Api>;
+    const strictTool = input.strictTools
+      ? {
+          name: "piagentui_model_test",
+          description: "Return the requested test value.",
+          parameters: Type.Object({ value: Type.String() }, { additionalProperties: false }),
+          constrainedSampling: { type: "json_schema", strict: "prefer" } as const
+        }
+      : undefined;
+    const message = await completeSimple(model, {
+      messages: [{
+        role: "user",
+        content: strictTool
+          ? "Call piagentui_model_test with value ok. Do not answer with plain text."
+          : "Reply exactly: ok",
+        timestamp: Date.now()
+      }],
+      ...(strictTool ? { tools: [strictTool] } : {})
+    }, {
+      apiKey,
+      ...(input.authHeader && apiKey ? { headers: { Authorization: `Bearer ${apiKey}` } } : {}),
+      signal: controller.signal,
+      ...(api === "google-generative-ai"
+        ? { fetch: requestFetch }
+        : {
+            async fetch(request: RequestInfo | URL, init?: RequestInit) {
+              const response = await requestFetch(request, init);
+              status = response.status;
+              return response;
+            }
+          }),
+      maxTokens: input.strictTools ? 32 : 8,
+      maxRetries: 0,
+      timeoutMs: 30000,
+      onResponse(response) {
+        status = response.status;
+      }
     });
     const latencyMs = Date.now() - started;
-    const text = await response.text();
-    if (!response.ok) {
+    if (message.stopReason === "error" || message.stopReason === "aborted") {
+      const errorMessage = message.errorMessage || (timedOut ? "测试超时（30 秒）" : "模型请求失败");
+      status ??= extractHttpStatus(errorMessage);
       return {
         ok: false,
-        status: response.status,
+        status,
         latencyMs,
-        message: trimForDisplay(extractErrorMessage(text) || `HTTP ${response.status}`)
+        message: trimForDisplay(errorMessage)
       };
     }
+    const assistantText = message.content
+      .filter((item): item is Extract<typeof item, { type: "text" }> => item.type === "text")
+      .map((item) => item.text)
+      .join(" ");
+    const returnedToolCall = message.content.some((item) => item.type === "toolCall" && item.name === strictTool?.name);
     return {
       ok: true,
-      status: response.status,
+      status,
       latencyMs,
-      message: trimForDisplay(extractAssistantText(text) || "请求成功")
+      message: input.strictTools
+        ? returnedToolCall ? "严格工具请求成功，模型返回了有效工具调用" : "严格工具请求已被上游接受"
+        : trimForDisplay(assistantText || "请求成功")
     };
   } catch (error) {
+    status ??= extractProviderErrorStatus(error);
     return {
       ok: false,
+      status,
       latencyMs: Date.now() - started,
-      message: error instanceof Error ? trimForDisplay(error.message) : trimForDisplay(String(error))
+      message: timedOut ? "测试超时（30 秒）" : error instanceof Error ? trimForDisplay(error.message) : trimForDisplay(String(error))
     };
+  } finally {
+    clearTimeout(timeout);
   }
+}
+
+function extractProviderErrorStatus(error: unknown): number | undefined {
+  if (error instanceof Error) {
+    const status = extractHttpStatus(error.message);
+    if (status !== undefined) return status;
+  }
+  if (!isRecord(error)) return undefined;
+  if (typeof error.status === "number") return error.status;
+  const cause = error.cause;
+  if (isRecord(cause) && typeof cause.status === "number") return cause.status;
+  return cause instanceof Error ? extractHttpStatus(cause.message) : undefined;
+}
+
+function extractHttpStatus(value: string): number | undefined {
+  const match = value.match(/(?:^|\D)([45]\d{2})(?:\D|$)/);
+  return match ? Number(match[1]) : undefined;
+}
+
+function buildModelTestCompat(input: TestProviderModelInput): Record<string, unknown> {
+  const compat: Record<string, unknown> = {};
+  if (input.developerRoleMode === "supported") compat.supportsDeveloperRole = true;
+  if (input.developerRoleMode === "unsupported") compat.supportsDeveloperRole = false;
+  if (input.maxTokensField) compat.maxTokensField = input.maxTokensField;
+  if (input.sessionAffinityFormat) compat.sessionAffinityFormat = input.sessionAffinityFormat;
+  if (input.strictTools) compat[strictToolCompatKey(input.api)] = true;
+  else compat[strictToolCompatKey(input.api)] = false;
+  return compat;
 }
 
 function resolveTemplateConfigValue(value: string): string | undefined {
@@ -526,6 +625,7 @@ function toUiProvider(providerName: string, providerConfig: StoredProviderConfig
       developerRoleMode: readDeveloperRoleMode(model.compat),
       maxTokensField: readMaxTokensField(model.compat),
       sessionAffinityFormat: readSessionAffinityFormat(model.compat),
+      strictTools: resolveModelStrictToolSupport(model.api ?? providerConfig.api, model.compat, providerConfig.compat),
       input: normalizeRuntimeModelInput(providerName, providerConfig.baseUrl, model.id, model.input),
       contextWindow: model.contextWindow ?? null,
       maxTokens: model.maxTokens ?? null
@@ -762,7 +862,7 @@ function normalizeStoredModel(value: Record<string, unknown>): StoredModelConfig
   };
 }
 
-function mergeStoredModel(existing: StoredModelConfig | undefined, input: UiModelConfigModel): StoredModelConfig {
+function mergeStoredModel(existing: StoredModelConfig | undefined, input: UiModelConfigModel, api: string): StoredModelConfig {
   return {
     ...existing,
     id: input.id,
@@ -779,7 +879,9 @@ function mergeStoredModel(existing: StoredModelConfig | undefined, input: UiMode
       input.thinkingCompat,
       input.developerRoleMode,
       input.maxTokensField,
-      input.sessionAffinityFormat
+      input.sessionAffinityFormat,
+      input.strictTools,
+      api
     )
   };
 }
@@ -865,12 +967,26 @@ function readSessionAffinityFormat(value: JsonValue | undefined): UiSessionAffin
   return typeof value.sessionAffinityFormat === "string" ? normalizeSessionAffinityFormat(value.sessionAffinityFormat) : "";
 }
 
+export function resolveModelStrictToolSupport(
+  api: string | undefined,
+  modelCompat: JsonValue | undefined,
+  providerCompat: JsonValue | undefined
+): boolean {
+  const key = strictToolCompatKey(api);
+  if (isRecord(modelCompat) && typeof modelCompat[key] === "boolean") {
+    return modelCompat[key];
+  }
+  return isRecord(providerCompat) && providerCompat[key] === true;
+}
+
 function mergeModelCompat(
   existing: JsonValue | undefined,
   thinkingCompat: UiThinkingCompatFormat,
   developerRoleMode: UiDeveloperRoleMode,
   maxTokensField: UiMaxTokensField,
-  sessionAffinityFormat: UiSessionAffinityFormat
+  sessionAffinityFormat: UiSessionAffinityFormat,
+  strictTools: boolean,
+  api: string
 ): JsonValue | undefined {
   const base = isRecord(existing) ? { ...existing } : {};
   if (thinkingCompat) {
@@ -898,7 +1014,14 @@ function mergeModelCompat(
   } else {
     delete base.sessionAffinityFormat;
   }
+  delete base.supportsStrictMode;
+  delete base.supportsStrictTools;
+  if (strictTools) base[strictToolCompatKey(api)] = true;
   return Object.keys(base).length > 0 ? base as JsonValue : undefined;
+}
+
+function strictToolCompatKey(api: string | undefined): "supportsStrictMode" | "supportsStrictTools" {
+  return api === "anthropic-messages" ? "supportsStrictTools" : "supportsStrictMode";
 }
 
 function readSupportsDeveloperRole(value: JsonValue | undefined): boolean {
@@ -908,6 +1031,8 @@ function readSupportsDeveloperRole(value: JsonValue | undefined): boolean {
 
 function mergeProviderCompat(existing: JsonValue | undefined, supportsDeveloperRole: boolean | undefined): JsonValue | undefined {
   const base = isRecord(existing) ? { ...existing } : {};
+  base.supportsStrictMode = false;
+  base.supportsStrictTools = false;
   if (supportsDeveloperRole === false) {
     base.supportsDeveloperRole = false;
   } else {
@@ -938,34 +1063,6 @@ function extractModelIds(value: unknown): string[] {
     })
     .filter(Boolean);
   return Array.from(new Set(ids)).sort((a, b) => a.localeCompare(b));
-}
-
-function extractErrorMessage(text: string): string {
-  try {
-    const parsed = JSON.parse(text) as unknown;
-    if (!isRecord(parsed)) return text;
-    const error = parsed.error;
-    if (typeof error === "string") return error;
-    if (isRecord(error) && typeof error.message === "string") return error.message;
-    if (typeof parsed.message === "string") return parsed.message;
-  } catch {
-    return text;
-  }
-  return text;
-}
-
-function extractAssistantText(text: string): string {
-  try {
-    const parsed = JSON.parse(text) as unknown;
-    if (!isRecord(parsed) || !Array.isArray(parsed.choices)) return "";
-    const firstChoice = parsed.choices[0] as unknown;
-    if (!isRecord(firstChoice)) return "";
-    const message = firstChoice.message;
-    if (!isRecord(message)) return "";
-    return typeof message.content === "string" ? message.content : "";
-  } catch {
-    return "";
-  }
 }
 
 function trimForDisplay(value: string): string {

@@ -16,6 +16,7 @@ import {
 } from "./app/message-flow";
 import { isImageMediaPath, isVideoMediaPath, mediaBlockDedupeKey, normalizeMarkdownMediaUrl, splitMarkdownMediaBlocks } from "./app/markdown-media";
 import { capabilityApiOptions, capabilityKindDescriptions, capabilityKindLabels, capabilityManagerTabs, defaultCapabilityInput, defaultCapabilityOutput, imageResponseModeOptions, speechFormatModeOptions, transcriptionFormatModeOptions, videoCreateEndpointModeOptions } from "./app/model-capabilities";
+import { mergeFetchedModelDrafts, modelConfigFingerprint } from "./app/model-manager-state";
 import { attachPromptModelSelection, reconcileRuntimeModelSelection, snapshotPromptModelSelection, type PromptModelSelection } from "./app/model-selection";
 import { stripPromptMetadataBlocks } from "./app/prompt-metadata";
 import { splitExplicitThinkingBlocks } from "./app/thinking-blocks";
@@ -506,6 +507,10 @@ export default defineComponent({
     const testingModelKey = ref("");
     const modelTestResult = ref<{ ok: boolean; message: string; latencyMs?: number; status?: number } | null>(null);
     const modelSaveStatus = ref("");
+    const isSavingModelProvider = ref(false);
+    const providerDraftBaseline = ref("");
+    const capabilityDraftBaseline = ref("");
+    let modelTestRequestSeq = 0;
     const showApiKey = ref(false);
     const isExplorerOpen = ref(true);
     const isFileWorkspaceOpen = ref(false);
@@ -996,6 +1001,16 @@ export default defineComponent({
     const selectedModelDraft = computed(() =>
       selectedModelIndex.value === null ? null : modelDrafts.value[selectedModelIndex.value] ?? null
     );
+    const selectedModelEffectiveApi = computed(() => selectedModelDraft.value?.api || providerApiType.value);
+    const selectedModelUsesOpenAICompat = computed(() =>
+      selectedModelEffectiveApi.value === "openai-completions" || selectedModelEffectiveApi.value === "openai-responses"
+    );
+    const selectedModelUsesOpenAICompletions = computed(() => selectedModelEffectiveApi.value === "openai-completions");
+    const providerUsesOpenAICompat = computed(() =>
+      providerApiType.value === "openai-completions" || providerApiType.value === "openai-responses"
+    );
+    const isChatModelConfigDirty = computed(() => providerDraftFingerprint() !== providerDraftBaseline.value);
+    const isCapabilityModelConfigDirty = computed(() => capabilityDraftFingerprint() !== capabilityDraftBaseline.value);
     const selectedProviderDisplayName = computed(() => providerDisplayNameDraft.value || providerNameDraft.value || "新供应商");
     const activeChatProviderKey = computed(() => selectedProviderName.value || "__draft__");
     const chatProviderTreeItems = computed<ChatProviderTreeItem[]>(() => {
@@ -1660,6 +1675,7 @@ export default defineComponent({
         developerRoleMode: model.developerRoleMode ?? "inherit",
         maxTokensField: model.maxTokensField ?? "",
         sessionAffinityFormat: model.sessionAffinityFormat ?? "",
+        strictTools: model.strictTools ?? false,
         input: model.input && model.input.length > 0 ? [...model.input] : ["text"],
         contextWindow: model.contextWindow ?? null,
         maxTokens: model.maxTokens ?? null
@@ -1717,6 +1733,7 @@ export default defineComponent({
         speechToText: createCapabilityGroupDraft("speechToText", config.capabilityModels?.speechToText)
       };
       syncSelectedCapabilityModelIndex();
+      capabilityDraftBaseline.value = capabilityDraftFingerprint();
     }
 
     function createCapabilityGroupDraft(kind: ModelCapabilityKind, group: ModelsConfigResponse["capabilityModels"][ModelCapabilityKind] | undefined) {
@@ -1776,10 +1793,23 @@ export default defineComponent({
     function selectChatProviderTreeItem(item: ChatProviderTreeItem) {
       openChatModelManager();
       if (item.provider) {
+        if (isChatModelConfigDirty.value && item.provider.name !== selectedProviderName.value) {
+          modelSaveStatus.value = "当前供应商有未保存改动，请先保存再切换。";
+          return;
+        }
         selectProviderConfig(item.provider);
       } else {
         selectProviderSettings();
       }
+    }
+
+    function startNewProviderDraft() {
+      openChatModelManager();
+      if (isChatModelConfigDirty.value) {
+        modelSaveStatus.value = "当前供应商有未保存改动，请先保存再新建。";
+        return;
+      }
+      resetProviderDraft();
     }
 
     function openCapabilityModelManager(kind: ModelCapabilityKind = activeCapabilityKind.value ?? "imageGeneration") {
@@ -1992,13 +2022,38 @@ export default defineComponent({
       const currentModels = modelDrafts.value.filter((model) => model.id.trim());
       if (!hasFetchedProviderModels.value) return currentModels;
 
-      const fetchedModelIds = new Set(fetchedProviderModelIds.value);
-      const selectedModelIds = fetchedProviderModelIds.value.filter((modelId) => selectedFetchedModelIds.value[modelId]);
-      const currentModelsById = new Map(currentModels.map((model) => [model.id.trim(), model]));
-      return [
-        ...currentModels.filter((model) => !fetchedModelIds.has(model.id.trim())),
-        ...selectedModelIds.map((modelId) => currentModelsById.get(modelId) ?? createModelDraft({ id: modelId }))
-      ];
+      return mergeFetchedModelDrafts(
+        currentModels,
+        fetchedProviderModelIds.value,
+        selectedFetchedModelIds.value,
+        (modelId) => createModelDraft({ id: modelId })
+      );
+    }
+
+    function buildProviderSavePayload() {
+      return {
+        originalName: providerNameOriginal.value || undefined,
+        name: providerNameDraft.value,
+        displayName: providerDisplayNameDraft.value,
+        baseUrl: providerBaseUrl.value,
+        api: providerApiType.value,
+        apiKey: providerApiKey.value,
+        authHeader: providerAuthHeader.value,
+        supportsDeveloperRole: !providerDisableDeveloperRole.value,
+        models: buildModelsForSave()
+      };
+    }
+
+    function providerDraftFingerprint() {
+      const payload = buildProviderSavePayload();
+      return modelConfigFingerprint({ ...payload, originalName: undefined });
+    }
+
+    function capabilityDraftFingerprint() {
+      return modelConfigFingerprint({
+        capabilityModels: capabilityModelDrafts.value,
+        disabledCapabilityTools: [...disabledCapabilityTools.value].sort()
+      });
     }
 
     function isThinkingLevelAvailable(map: ThinkingLevelMap, level: ThinkingLevelId) {
@@ -3802,6 +3857,8 @@ export default defineComponent({
     }
 
     function resetProviderDraft() {
+      modelTestRequestSeq += 1;
+      testingModelKey.value = "";
       selectedProviderName.value = "";
       providerNameOriginal.value = "";
       providerNameDraft.value = "";
@@ -3816,9 +3873,12 @@ export default defineComponent({
       resetFetchedProviderModels();
       modelTestResult.value = null;
       modelSaveStatus.value = "";
+      providerDraftBaseline.value = providerDraftFingerprint();
     }
 
     function selectProviderConfig(provider: ModelConfigProvider) {
+      modelTestRequestSeq += 1;
+      testingModelKey.value = "";
       selectedProviderName.value = provider.name;
       providerNameOriginal.value = provider.name;
       providerNameDraft.value = provider.name;
@@ -3835,6 +3895,7 @@ export default defineComponent({
       resetFetchedProviderModels();
       modelTestResult.value = null;
       modelSaveStatus.value = "";
+      providerDraftBaseline.value = providerDraftFingerprint();
     }
 
     async function loadRuntimeState(options: { updateSystemPrompt?: boolean; preserveTransientState?: boolean } = {}): Promise<AgentState | null> {
@@ -4647,6 +4708,8 @@ export default defineComponent({
     }
 
     function selectModelDraft(index: number) {
+      modelTestRequestSeq += 1;
+      testingModelKey.value = "";
       selectedModelIndex.value = index;
       modelTestResult.value = null;
     }
@@ -4701,6 +4764,11 @@ export default defineComponent({
         return;
       }
       const key = `${providerNameDraft.value}:${model.id}`;
+      const requestId = ++modelTestRequestSeq;
+      const testedModel = model;
+      const shouldApplyResult = () => requestId === modelTestRequestSeq
+        && selectedModelDraft.value === testedModel
+        && `${providerNameDraft.value}:${selectedModelDraft.value?.id ?? ""}` === key;
       testingModelKey.value = key;
       modelTestResult.value = null;
       notice.value = `正在测试模型：${model.id}`;
@@ -4709,9 +4777,18 @@ export default defineComponent({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            provider: providerNameDraft.value,
             baseUrl: model.baseUrl.trim() || providerBaseUrl.value,
             apiKey: providerApiKey.value,
-            modelId: model.id
+            modelId: model.id,
+            api: model.api || providerApiType.value,
+            authHeader: providerAuthHeader.value,
+            strictTools: model.strictTools,
+            developerRoleMode: model.developerRoleMode === "inherit" && providerDisableDeveloperRole.value
+              ? "unsupported"
+              : model.developerRoleMode,
+            maxTokensField: model.maxTokensField,
+            sessionAffinityFormat: model.sessionAffinityFormat
           })
         });
         if (!response.ok) {
@@ -4719,35 +4796,29 @@ export default defineComponent({
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
         const data = (await response.json()) as { ok: boolean; message: string; latencyMs?: number; status?: number };
+        if (!shouldApplyResult()) return;
         modelTestResult.value = data;
         notice.value = data.ok ? `模型测试通过：${model.id}` : `模型测试失败：${data.message}`;
       } catch (error) {
+        if (!shouldApplyResult()) return;
         const message = error instanceof Error ? error.message : String(error);
         modelTestResult.value = { ok: false, message };
         notice.value = `模型测试失败：${message}`;
       } finally {
-        if (testingModelKey.value === key) testingModelKey.value = "";
+        if (requestId === modelTestRequestSeq && testingModelKey.value === key) testingModelKey.value = "";
       }
     }
 
     async function saveModelProvider() {
+      if (isSavingModelProvider.value || !isChatModelConfigDirty.value) return;
+      isSavingModelProvider.value = true;
       notice.value = "正在保存模型配置并重载 PiAgent...";
       modelSaveStatus.value = "正在保存并重载...";
       try {
         const response = await fetch("/api/models-config/provider", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            originalName: providerNameOriginal.value || undefined,
-            name: providerNameDraft.value,
-            displayName: providerDisplayNameDraft.value,
-            baseUrl: providerBaseUrl.value,
-            api: providerApiType.value,
-            apiKey: providerApiKey.value,
-            authHeader: providerAuthHeader.value,
-            supportsDeveloperRole: !providerDisableDeveloperRole.value,
-            models: buildModelsForSave()
-          })
+          body: JSON.stringify(buildProviderSavePayload())
         });
         if (!response.ok) {
           const data = (await response.json()) as { error?: string };
@@ -4755,15 +4826,20 @@ export default defineComponent({
         }
         const data = (await response.json()) as { config?: ModelsConfigResponse };
         if (data.config) modelsConfig.value = data.config;
-        selectedProviderName.value = providerNameDraft.value.trim();
+        const normalizedProviderName = providerNameDraft.value.trim().replace(/\s+/g, "-");
+        const savedProvider = data.config?.providers.find((provider) => provider.name === normalizedProviderName);
+        selectedProviderName.value = savedProvider?.name ?? normalizedProviderName;
         providerNameOriginal.value = selectedProviderName.value;
-        const savedProvider = data.config?.providers.find((provider) => provider.name === selectedProviderName.value);
         if (savedProvider) {
-          modelDrafts.value = savedProvider.models.length > 0
-            ? savedProvider.models.map((model) => createModelDraft(model))
-            : [createModelDraft()];
+          const selectedModelId = selectedModelDraft.value?.id.trim();
+          selectProviderConfig(savedProvider);
+          if (selectedModelId) {
+            const savedIndex = modelDrafts.value.findIndex((model) => model.id === selectedModelId);
+            if (savedIndex >= 0) selectedModelIndex.value = savedIndex;
+          }
         }
         resetFetchedProviderModels();
+        providerDraftBaseline.value = providerDraftFingerprint();
         try {
           await refreshModelStateAfterSave();
           notice.value = "模型配置已保存并重载。";
@@ -4777,11 +4853,13 @@ export default defineComponent({
         const message = error instanceof Error ? error.message : String(error);
         notice.value = `保存模型失败：${message}`;
         modelSaveStatus.value = `保存失败：${message}`;
+      } finally {
+        isSavingModelProvider.value = false;
       }
     }
 
     async function saveCapabilityModels() {
-      if (isSavingCapabilityModels.value) return;
+      if (isSavingCapabilityModels.value || !isCapabilityModelConfigDirty.value) return;
       isSavingCapabilityModels.value = true;
       notice.value = "正在保存能力模型配置...";
       modelSaveStatus.value = "正在保存能力模型...";
@@ -7724,7 +7802,10 @@ export default defineComponent({
       isCapabilityQuickOpen,
       isCapabilityPickerOpen,
       isCapabilitiesLoading,
+      isSavingModelProvider,
       isSavingCapabilityModels,
+      isChatModelConfigDirty,
+      isCapabilityModelConfigDirty,
       isRefreshingAll,
       isRefreshingFiles,
       refreshAllDone,
@@ -7801,6 +7882,7 @@ export default defineComponent({
       hideCapabilityModelPickerSoon,
       openChatModelManager,
       selectChatProviderTreeItem,
+      startNewProviderDraft,
       openCapabilityModelManager,
       selectCapabilityModel,
       modelSetupHint,
@@ -7866,6 +7948,9 @@ export default defineComponent({
       settingsPanel,
       settingsResourceCount,
       selectedModelDraft,
+      selectedModelUsesOpenAICompat,
+      selectedModelUsesOpenAICompletions,
+      providerUsesOpenAICompat,
       selectedModelIndex,
       selectedPlanTaskId,
       selectedFetchedModelIds,

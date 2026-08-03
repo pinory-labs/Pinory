@@ -1325,7 +1325,7 @@
                     >
                       <strong>聊天模型</strong>
                     </button>
-                    <button class="manager-section-action" type="button" title="新增供应商" @click="openChatModelManager(); resetProviderDraft()">新增</button>
+                    <button class="manager-section-action" type="button" title="新增供应商" @click="startNewProviderDraft">新增</button>
                   </div>
                   <div v-if="activeModelManagerTab === 'chat'" class="manager-section-panel model-provider-tree">
                     <template v-for="providerItem in chatProviderTreeItems" :key="providerItem.key">
@@ -1442,15 +1442,20 @@
                             </button>
                           </span>
                         </label>
-                        <label class="check-line compact-check provider-check">
-                          <input v-model="providerAuthHeader" type="checkbox" />
-                          <span>额外自动加 Authorization: Bearer 头</span>
-                        </label>
-                        <label class="check-line compact-check provider-check">
-                          <input v-model="providerDisableDeveloperRole" type="checkbox" />
-                          <span>兼容旧 OpenAI 接口：不发送 developer role</span>
-                        </label>
                       </div>
+                      <details class="capability-advanced-panel">
+                        <summary>高级连接设置</summary>
+                        <div class="model-card-options">
+                          <label title="仅用于不会自动添加认证头的兼容服务">
+                            <input v-model="providerAuthHeader" type="checkbox" />
+                            额外添加 Bearer 认证头
+                          </label>
+                          <label v-if="providerUsesOpenAICompat" title="仅在上游明确拒绝 developer role 时启用">
+                            <input v-model="providerDisableDeveloperRole" type="checkbox" />
+                            兼容旧式消息角色
+                          </label>
+                        </div>
+                      </details>
                     </section>
                     <section v-if="hasFetchedProviderModels" class="fetched-models-panel">
                       <div class="fetched-models-head">
@@ -1476,7 +1481,7 @@
                         <strong>模型</strong>
                       </span>
                       <span class="model-section-actions">
-                        <button type="button" @click="void testSelectedModel()">
+                        <button type="button" :disabled="Boolean(testingModelKey)" @click="void testSelectedModel()">
                           {{ testingModelKey ? '测试中' : '测试' }}
                         </button>
                         <button class="model-danger" type="button" @click="removeManualModel(selectedModelIndex ?? 0)">移除</button>
@@ -1523,22 +1528,39 @@
                         </div>
                         <div class="model-card-options">
                           <label><input v-model="selectedModelDraft.reasoning" type="checkbox" /> 支持思考</label>
-                          <label>
-                            思考兼容
-                            <select v-model="selectedModelDraft.thinkingCompat" :disabled="!selectedModelDraft.reasoning">
-                              <option v-for="item in thinkingCompatOptions" :key="item.id || 'default'" :value="item.id">{{ item.label }}</option>
-                            </select>
-                          </label>
-                          <label>
-                            会话标识
-                            <select v-model="selectedModelDraft.sessionAffinityFormat">
-                              <option v-for="item in sessionAffinityOptions" :key="item.id || 'default'" :value="item.id">{{ item.label }}</option>
-                            </select>
-                          </label>
                           <label><input :checked="selectedModelDraft.input.includes('image')" type="checkbox" @change="toggleModelImageInput(selectedModelDraft)" /> 支持图像输入</label>
-                          <label><input :checked="selectedModelDraft.developerRoleMode === 'unsupported'" type="checkbox" @change="toggleModelDeveloperRoleCompat(selectedModelDraft, $event)" /> 兼容旧接口</label>
+                          <label title="让模型按工具定义生成参数；开启后可用上方的测试按钮验证"><input v-model="selectedModelDraft.strictTools" type="checkbox" /> 工具参数校验</label>
                         </div>
-                        <details v-if="selectedModelDraft.reasoning" class="thinking-map-panel" open>
+                        <details v-if="selectedModelUsesOpenAICompat" class="capability-advanced-panel">
+                          <summary>高级兼容设置</summary>
+                          <div class="model-card-options">
+                            <label v-if="selectedModelUsesOpenAICompletions && selectedModelDraft.reasoning">
+                              思考格式
+                              <select v-model="selectedModelDraft.thinkingCompat">
+                                <option v-for="item in thinkingCompatOptions" :key="item.id || 'default'" :value="item.id">{{ item.label }}</option>
+                              </select>
+                            </label>
+                            <label>
+                              会话标识格式
+                              <select v-model="selectedModelDraft.sessionAffinityFormat">
+                                <option v-for="item in sessionAffinityOptions" :key="item.id || 'default'" :value="item.id">{{ item.label }}</option>
+                              </select>
+                            </label>
+                            <label v-if="selectedModelUsesOpenAICompletions">
+                              输出长度字段
+                              <select v-model="selectedModelDraft.maxTokensField">
+                                <option value="">默认</option>
+                                <option value="max_completion_tokens">max_completion_tokens</option>
+                                <option value="max_tokens">max_tokens</option>
+                              </select>
+                            </label>
+                            <label title="仅在上游明确拒绝 developer role 时启用">
+                              <input :checked="selectedModelDraft.developerRoleMode === 'unsupported'" type="checkbox" @change="toggleModelDeveloperRoleCompat(selectedModelDraft, $event)" />
+                              兼容旧式消息角色
+                            </label>
+                          </div>
+                        </details>
+                        <details v-if="selectedModelDraft.reasoning" class="thinking-map-panel">
                           <summary>思考等级映射</summary>
                           <div class="thinking-map-grid">
                             <div v-for="level in thinkingLevels" :key="level.id" class="thinking-map-row">
@@ -2497,9 +2519,10 @@
               <button
                 class="primary dialog-save-button"
                 type="button"
+                :disabled="activeModelManagerTab === 'chat' ? isSavingModelProvider || !isChatModelConfigDirty : isSavingCapabilityModels || !isCapabilityModelConfigDirty"
                 @click="activeModelManagerTab === 'chat' ? void saveModelProvider() : void saveCapabilityModels()"
               >
-                {{ activeModelManagerTab === 'chat' ? '保存并重载' : '保存能力模型' }}
+                {{ activeModelManagerTab === 'chat' ? (isSavingModelProvider ? '保存中' : '保存并重载') : (isSavingCapabilityModels ? '保存中' : '保存能力模型') }}
               </button>
             </template>
             <template v-else-if="activeDialog === 'skillManager'">

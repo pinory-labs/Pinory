@@ -8,6 +8,7 @@ type Handler = (event: Record<string, unknown>) => unknown | Promise<unknown>;
 type RegisteredTool = {
   name: string;
   promptGuidelines?: string[];
+  constrainedSampling?: unknown;
   execute: (id: string, params: { items?: unknown[] }) => Promise<unknown>;
 };
 
@@ -42,6 +43,7 @@ test("keeps a session-local plan through low-level runs and clears it when the r
   const tool = tools.find((item) => item.name === "turn_plan");
   assert.ok(tool);
   assert.equal(tool.promptGuidelines, undefined);
+  assert.deepEqual(tool.constrainedSampling, { type: "json_schema", strict: "prefer" });
   const prompt = await handlers.get("before_agent_start")?.[0]?.({
     type: "before_agent_start",
     systemPrompt: "base",

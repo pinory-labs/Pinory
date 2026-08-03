@@ -514,6 +514,7 @@ export type ModelConfigModel = {
   developerRoleMode: ModelDeveloperRoleMode;
   maxTokensField: MaxTokensFieldMode;
   sessionAffinityFormat: SessionAffinityFormat;
+  strictTools: boolean;
   input: string[];
   contextWindow: number | null;
   maxTokens: number | null;
