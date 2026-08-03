@@ -242,7 +242,7 @@ export class AgentSessionWrapper {
       case "get_state":
         return getSessionState(this.inner);
       case "set_model": {
-        const model = this.inner.modelRegistry.find(typedCommand.provider, typedCommand.modelId);
+        const model = this.inner.modelRuntime.getModel(typedCommand.provider, typedCommand.modelId);
         if (!model) throw new Error(`Model not found: ${typedCommand.provider}/${typedCommand.modelId}`);
         await this.inner.setModel(model);
         this.clampCurrentThinkingLevel();
@@ -434,7 +434,7 @@ export class AgentSessionWrapper {
     const modelId = isNonEmptyString(command.promptModelId) ? command.promptModelId.trim() : "";
     if (!provider && !modelId) return;
     if (!provider || !modelId) throw new Error("promptProvider and promptModelId must be provided together");
-    const model = this.inner.modelRegistry.find(provider, modelId);
+    const model = this.inner.modelRuntime.getModel(provider, modelId);
     if (!model) throw new Error(`Model not found: ${provider}/${modelId}`);
     await this.inner.setModel(model);
   }

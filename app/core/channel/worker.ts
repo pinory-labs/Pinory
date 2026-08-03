@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { resolveSessionPath } from "../session-reader.ts";
 import { startRpcSession } from "../rpc-manager.ts";
@@ -69,7 +69,7 @@ async function runRequest(request: ChannelWorkerRequest): Promise<ChannelReply> 
 
   try {
     if (request.modelPattern) {
-      await applyModelPattern(session.inner.modelRegistry as ModelRegistry, session.inner, request.modelPattern);
+      await applyModelPattern(session.inner.modelRuntime as ModelRuntime, session.inner, request.modelPattern);
     }
     if (request.command === "compact") {
       const result = await session.send({ type: "compact" });
@@ -108,25 +108,25 @@ function formatCompactResult(result: unknown): string {
 }
 
 async function applyModelPattern(
-  modelRegistry: ModelRegistry,
+  modelRuntime: ModelRuntime,
   session: { setModel(model: Model<Api>): Promise<void>; setThinkingLevel(level: ThinkingLevel): void },
   pattern: string
 ): Promise<void> {
   const parsed = splitThinkingLevel(pattern);
-  const model = await findModelByPattern(modelRegistry, parsed.modelPattern);
+  const model = await findModelByPattern(modelRuntime, parsed.modelPattern);
   if (!model) throw new Error(`Model not found: ${pattern}`);
   await session.setModel(model);
   if (parsed.thinkingLevel) session.setThinkingLevel(parsed.thinkingLevel);
 }
 
-async function findModelByPattern(modelRegistry: ModelRegistry, pattern: string): Promise<Model<Api> | undefined> {
+async function findModelByPattern(modelRuntime: ModelRuntime, pattern: string): Promise<Model<Api> | undefined> {
   const providerModel = splitProviderModel(pattern);
   if (providerModel) {
-    const exact = modelRegistry.find(providerModel.provider, providerModel.modelId);
+    const exact = modelRuntime.getModel(providerModel.provider, providerModel.modelId);
     if (exact) return exact;
   }
 
-  const available = modelRegistry.getAvailable();
+  const available = await modelRuntime.getAvailable();
   const lowerPattern = pattern.toLowerCase();
   const exactMatches = available.filter((model) =>
     model.id.toLowerCase() === lowerPattern ||

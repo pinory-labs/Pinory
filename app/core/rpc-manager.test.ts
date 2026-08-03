@@ -24,8 +24,8 @@ test("navigates to an edit target before applying the prompt model", async () =>
     get model() {
       return currentModel;
     },
-    modelRegistry: {
-      find(provider: string, modelId: string) {
+    modelRuntime: {
+      getModel(provider: string, modelId: string) {
         return provider === "newapi" && modelId === sol.id ? sol : undefined;
       }
     },
@@ -82,6 +82,44 @@ test("navigates to an edit target before applying the prompt model", async () =>
   ]);
 });
 
+test("uses the session model runtime for explicit model changes", async () => {
+  const target = createModel("gpt-5.6-terra");
+  let currentModel: ModelLike | undefined;
+  const inner = {
+    sessionId: "model-session",
+    sessionFile: "",
+    isStreaming: false,
+    isCompacting: false,
+    autoCompactionEnabled: true,
+    autoRetryEnabled: true,
+    thinkingLevel: "off",
+    get model() { return currentModel; },
+    modelRuntime: {
+      getModel(provider: string, modelId: string) {
+        return provider === "newapi" && modelId === target.id ? target : undefined;
+      }
+    },
+    sessionManager: { getLeafId() { return "leaf-1"; } },
+    settingsManager: {},
+    agent: {},
+    messages: [],
+    extensionRunner: { hasHandlers() { return false; } },
+    async setModel(model: ModelLike) { currentModel = model; },
+    setThinkingLevel() {},
+    subscribe() { return () => undefined; },
+    dispose() {}
+  } as unknown as AgentSessionLike;
+  const session = new AgentSessionWrapper(inner);
+
+  try {
+    const selected = await session.send({ type: "set_model", provider: "newapi", modelId: target.id });
+    assert.equal(currentModel, target);
+    assert.equal((selected as { id?: string }).id, target.id);
+  } finally {
+    await session.destroy();
+  }
+});
+
 test("writes client ids onto the user message that PiAgent persists", async () => {
   let emitUpstreamEvent: ((event: AgentSessionEvent) => void) | undefined;
   const forwardedEvents: Array<{ type: string; message?: unknown }> = [];
@@ -94,7 +132,7 @@ test("writes client ids onto the user message that PiAgent persists", async () =
     autoRetryEnabled: true,
     thinkingLevel: "off",
     model: undefined,
-    modelRegistry: { find() { return undefined; } },
+    modelRuntime: { getModel() { return undefined; } },
     sessionManager: { getLeafId() { return "leaf-1"; } },
     settingsManager: {},
     agent: {},
@@ -151,7 +189,7 @@ test("activates explicit capabilities and expands multiple Skills immediately be
     autoRetryEnabled: true,
     thinkingLevel: "off",
     model: undefined,
-    modelRegistry: { find() { return undefined; } },
+    modelRuntime: { getModel() { return undefined; } },
     sessionManager: { getLeafId() { return "leaf-1"; } },
     settingsManager: {},
     resourceLoader: { getSkills() { return { skills: [sampleSkill, auditSkill] }; } },
@@ -218,7 +256,7 @@ test("matches a Skill-only expanded message to its client ids", async () => {
     autoRetryEnabled: true,
     thinkingLevel: "off",
     model: undefined,
-    modelRegistry: { find() { return undefined; } },
+    modelRuntime: { getModel() { return undefined; } },
     sessionManager: { getLeafId() { return "leaf-1"; } },
     settingsManager: {},
     resourceLoader: { getSkills() { return { skills: [sampleSkill] }; } },
@@ -281,7 +319,7 @@ test("keeps client ids until a delayed follow-up is committed", async () => {
     autoRetryEnabled: true,
     thinkingLevel: "off",
     model: undefined,
-    modelRegistry: { find() { return undefined; } },
+    modelRuntime: { getModel() { return undefined; } },
     sessionManager: { getLeafId() { return "leaf-1"; } },
     settingsManager: {},
     agent: {},

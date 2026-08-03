@@ -1726,6 +1726,7 @@ async function handleNewAgentSession(request: IncomingMessage, response: ServerR
     const result = await session.send(command);
     sendJson(response, 200, { success: true, sessionId: realSessionId, sessionPath: session.sessionFile, data: result ?? null });
   } catch (error) {
+    console.error("New agent session failed", error);
     sendJson(response, 500, { error: error instanceof Error ? error.message : String(error) });
   }
 }

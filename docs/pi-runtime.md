@@ -7,6 +7,7 @@ PiAgentUI 直接复用 `@earendil-works/pi-coding-agent` 和 `@earendil-works/pi
 ## 当前集成
 
 - 模型和认证统一通过异步 `ModelRuntime` 创建，继续读取 `.pi/auth.json` 和 `.pi/models.json`。不再直接创建或兼容旧 `AuthStorage` / `ModelRegistry.create()`。
+- 会话内模型查找统一使用 `AgentSession.modelRuntime.getModel(provider, modelId)`。0.83 不再暴露旧的 `AgentSession.modelRegistry`；新建会话、发送时绑定模型和显式切换模型必须共用当前会话的 `ModelRuntime`。
 - 自定义 Responses 完整性校验包装 `agent.streamFunction`。显式上游错误和取消原样保留，缺失终止事件才转换为可重试错误。
 - `agent_end` 是一次低层模型运行结束，不是用户请求完成。前端、短期计划和临时媒体只在 `agent_settled` 后收尾，确保自动重试、自动总结和排队续跑期间状态连续。
 - 会话总结和分支摘要复用 Pi 的有限重试策略。界面消费总结重试事件，但最终状态只以 `compaction_end` 为准。
