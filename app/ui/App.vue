@@ -483,15 +483,18 @@
                   <template v-for="(block, index) in messageDisplayBlocks(message)" :key="block.type + '-' + index">
                     <p v-if="block.type === 'text'" class="message-text">{{ block.text }}</p>
                     <span v-else-if="block.type === 'image' && messageImageSrc(block, activeProjectId, activeProject.path)" class="message-media">
-                      <button class="message-image-button" type="button" title="查看大图" @click="openMessageImage(block, activeProjectId, activeProject.path)">
-                        <img class="message-image" :src="messageImageSrc(block, activeProjectId, activeProject.path)" alt="图片附件" />
-                      </button>
-                      <button v-if="canReferenceMediaBlock(block)" class="message-media-reference" type="button" title="引用媒体" aria-label="引用媒体" @click.stop="referenceMediaBlock(block)">
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                          <path d="M10 13a5 5 0 0 0 7.1 0l2.1-2.1a5 5 0 0 0-7.1-7.1L11 4.9"></path>
-                          <path d="M14 11a5 5 0 0 0-7.1 0l-2.1 2.1a5 5 0 0 0 7.1 7.1L13 19.1"></path>
-                        </svg>
-                      </button>
+                      <img class="message-image" :src="messageImageSrc(block, activeProjectId, activeProject.path)" alt="图片附件" />
+                      <span class="message-media-actions">
+                        <button class="message-media-action" type="button" title="查看大图" aria-label="查看大图" @click.stop="openMessageImage(block, activeProjectId, activeProject.path)">
+                          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M21 16v5h-5M8 21H3v-5"></path></svg>
+                        </button>
+                        <button v-if="canReferenceMediaBlock(block)" class="message-media-action" type="button" title="引用媒体" aria-label="引用媒体" @click.stop="referenceMediaBlock(block)">
+                          <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M10 13a5 5 0 0 0 7.1 0l2.1-2.1a5 5 0 0 0-7.1-7.1L11 4.9"></path>
+                            <path d="M14 11a5 5 0 0 0-7.1 0l-2.1 2.1a5 5 0 0 0 7.1 7.1L13 19.1"></path>
+                          </svg>
+                        </button>
+                      </span>
                     </span>
                     <span v-else-if="block.type === 'video' && messageVideoSrc(block, activeProjectId, activeProject.path)" class="message-media">
                       <video class="message-video" :src="messageVideoSrc(block, activeProjectId, activeProject.path)" controls preload="metadata"></video>
@@ -623,15 +626,18 @@
                       />
                       <p v-else-if="item.kind === 'block' && item.block.type === 'text'" class="message-text">{{ item.block.text }}</p>
                       <span v-else-if="item.kind === 'block' && item.block.type === 'image' && messageImageSrc(item.block, activeProjectId, activeProject.path)" class="message-media">
-                        <button class="message-image-button" type="button" title="查看大图" @click="openMessageImage(item.block, activeProjectId, activeProject.path)">
-                          <img class="message-image" :src="messageImageSrc(item.block, activeProjectId, activeProject.path)" alt="图片附件" />
-                        </button>
-                        <button v-if="canReferenceMediaBlock(item.block)" class="message-media-reference" type="button" title="引用媒体" aria-label="引用媒体" @click.stop="referenceMediaBlock(item.block)">
-                          <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <path d="M10 13a5 5 0 0 0 7.1 0l2.1-2.1a5 5 0 0 0-7.1-7.1L11 4.9"></path>
-                            <path d="M14 11a5 5 0 0 0-7.1 0l-2.1 2.1a5 5 0 0 0 7.1 7.1L13 19.1"></path>
-                          </svg>
-                        </button>
+                        <img class="message-image" :src="messageImageSrc(item.block, activeProjectId, activeProject.path)" alt="图片附件" />
+                        <span class="message-media-actions">
+                          <button class="message-media-action" type="button" title="查看大图" aria-label="查看大图" @click.stop="openMessageImage(item.block, activeProjectId, activeProject.path)">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M21 16v5h-5M8 21H3v-5"></path></svg>
+                          </button>
+                          <button v-if="canReferenceMediaBlock(item.block)" class="message-media-action" type="button" title="引用媒体" aria-label="引用媒体" @click.stop="referenceMediaBlock(item.block)">
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                              <path d="M10 13a5 5 0 0 0 7.1 0l2.1-2.1a5 5 0 0 0-7.1-7.1L11 4.9"></path>
+                              <path d="M14 11a5 5 0 0 0-7.1 0l-2.1 2.1a5 5 0 0 0 7.1 7.1L13 19.1"></path>
+                            </svg>
+                          </button>
+                        </span>
                       </span>
                       <span v-else-if="item.kind === 'block' && item.block.type === 'video' && messageVideoSrc(item.block, activeProjectId, activeProject.path)" class="message-media">
                         <video class="message-video" :src="messageVideoSrc(item.block, activeProjectId, activeProject.path)" controls preload="metadata"></video>

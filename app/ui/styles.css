@@ -2982,34 +2982,16 @@ button > svg {
   background: #ffffff;
 }
 
-.message-image-button {
-  display: block;
-  width: max-content;
-  max-width: 100%;
-  margin: 0;
-  padding: 0;
-  overflow: hidden;
-  background: transparent;
-  border: 0;
-  border-radius: 8px;
-  cursor: zoom-in;
-}
-
-.message-image-button:focus-visible,
 .preview-image-button:focus-visible {
   outline: 2px solid #2563eb;
   outline-offset: 2px;
-}
-
-.message-image-button .message-image {
-  pointer-events: none;
 }
 
 .message-media {
   position: relative;
   display: block;
   width: max-content;
-  max-width: 100%;
+  max-width: min(100%, 520px);
   margin: 8px 0;
 }
 
@@ -3018,10 +3000,20 @@ button > svg {
   margin: 0;
 }
 
-.message-media-reference {
+.message-media-actions {
   position: absolute;
   top: 8px;
   right: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+
+.message-media-action,
+.message-media-reference {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3032,20 +3024,16 @@ button > svg {
   background: rgba(15, 23, 42, 0.72);
   border: 1px solid rgba(248, 250, 252, 0.36);
   border-radius: 8px;
-  opacity: 0;
   backdrop-filter: blur(6px);
-  transition: opacity 0.15s ease, background 0.15s ease;
+  transition: background 0.15s ease;
 }
 
-.message-media:hover .message-media-reference,
-.message-media:focus-within .message-media-reference {
-  opacity: 1;
-}
-
+.message-media-action:hover,
 .message-media-reference:hover {
   background: rgba(15, 23, 42, 0.9);
 }
 
+.message-media-action svg,
 .message-media-reference svg {
   width: 15px;
   height: 15px;
@@ -3056,9 +3044,28 @@ button > svg {
   stroke-width: 1.8;
 }
 
+.message-media-reference {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+
+.message-media:hover .message-media-actions,
+.message-media:focus-within .message-media-actions,
+.message-media:hover .message-media-reference,
+.message-media:focus-within .message-media-reference {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 @media (hover: none) {
+  .message-media-actions,
   .message-media-reference {
     opacity: 1;
+    pointer-events: auto;
   }
 
   .project-tree-action {
