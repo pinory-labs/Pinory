@@ -68,6 +68,32 @@ export async function deleteProjectEntry(projectId: string, path: string): Promi
   });
 }
 
+export async function deleteProjectEntries(projectId: string, paths: string[]): Promise<void> {
+  await requestJson("/api/project-batch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ projectId, action: "delete", paths })
+  });
+}
+
+export async function moveProjectEntries(options: {
+  projectId: string;
+  sourcePaths: string[];
+  targetDirectoryPath: string;
+}): Promise<ProjectFile[]> {
+  const payload = await requestJson<{ entries: ProjectFile[] }>("/api/project-batch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      projectId: options.projectId,
+      action: "move",
+      paths: options.sourcePaths,
+      targetDirectoryPath: options.targetDirectoryPath
+    })
+  });
+  return payload.entries;
+}
+
 export async function uploadProjectFile(projectId: string, directory: string, file: File): Promise<ProjectFile> {
   const params = new URLSearchParams({
     projectId,

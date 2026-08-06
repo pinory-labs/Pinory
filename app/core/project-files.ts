@@ -148,10 +148,68 @@ export function moveProjectEntry(
   return projectFileFromPath(projectDir, target);
 }
 
+export function moveProjectEntries(
+  projectDir: string,
+  sourcePaths: string[],
+  targetDirectoryPath: string
+): UiProjectFile[] {
+  const sources = prepareProjectEntries(projectDir, sourcePaths, "move");
+  const targetDirectory = resolveExistingProjectPath(projectDir, targetDirectoryPath);
+  if (!statSync(targetDirectory).isDirectory()) throw new Error("Target path is not a directory");
+  assertProjectPathWritable(projectDir, targetDirectory);
+
+  const moves = sources.map((source) => {
+    const target = resolve(targetDirectory, basename(source.absolutePath));
+    assertLexicallyInsideProject(projectDir, target);
+    assertProjectPathWritable(projectDir, source.absolutePath);
+    if (isSameOrInsideDirectory(source.absolutePath, target) && pathKey(source.absolutePath) !== pathKey(target)) {
+      throw new Error("A folder cannot be moved inside itself");
+    }
+    if (pathKey(source.absolutePath) !== pathKey(target) && existsSync(target)) {
+      throw new Error(`A file or folder with this name already exists: ${basename(target)}`);
+    }
+    return { ...source, targetPath: target };
+  });
+
+  const targetKeys = new Set<string>();
+  for (const move of moves) {
+    const targetKey = pathKey(move.targetPath);
+    if (targetKeys.has(targetKey)) throw new Error("Multiple selected entries have the same target name");
+    targetKeys.add(targetKey);
+  }
+
+  const moved: Array<{ sourcePath: string; targetPath: string }> = [];
+  try {
+    for (const move of moves) {
+      if (pathKey(move.absolutePath) === pathKey(move.targetPath)) continue;
+      renameSync(move.absolutePath, move.targetPath);
+      moved.push({ sourcePath: move.absolutePath, targetPath: move.targetPath });
+    }
+  } catch (error) {
+    for (const item of moved.reverse()) {
+      try {
+        renameSync(item.targetPath, item.sourcePath);
+      } catch {
+        // Keep the original error; rollback is best effort after a filesystem failure.
+      }
+    }
+    throw error;
+  }
+
+  return moves.map((move) => projectFileFromPath(projectDir, move.targetPath));
+}
+
 export function deleteProjectEntry(projectDir: string, relativePath: string): void {
   const target = resolveExistingProjectPath(projectDir, relativePath);
   if (pathKey(target) === pathKey(resolve(projectDir))) throw new Error("Project root cannot be deleted");
   rmSync(target, { recursive: true, force: false });
+}
+
+export function deleteProjectEntries(projectDir: string, relativePaths: string[]): string[] {
+  const targets = prepareProjectEntries(projectDir, relativePaths, "delete");
+  for (const target of targets) assertProjectPathWritable(projectDir, target.absolutePath);
+  for (const target of targets) rmSync(target.absolutePath, { recursive: true, force: false });
+  return targets.map((target) => target.relativePath);
 }
 
 export function resolveExistingProjectPath(projectDir: string, relativePath: string): string {
@@ -205,6 +263,29 @@ function projectFileFromPath(projectDir: string, path: string): UiProjectFile {
   const entry = readdirSync(parent, { withFileTypes: true }).find((candidate) => candidate.name === basename(path));
   if (!entry) throw new Error("Path does not exist");
   return projectFileFromEntry(projectDir, parent, entry);
+}
+
+function prepareProjectEntries(
+  projectDir: string,
+  relativePaths: string[],
+  operation: "move" | "delete"
+): Array<{ relativePath: string; absolutePath: string }> {
+  if (relativePaths.length === 0) throw new Error(`No entries to ${operation}`);
+  const root = resolve(projectDir);
+  const unique = new Map<string, { relativePath: string; absolutePath: string }>();
+  for (const relativePath of relativePaths) {
+    const absolutePath = resolveExistingProjectPath(projectDir, relativePath);
+    if (pathKey(absolutePath) === pathKey(root)) throw new Error(`Project root cannot be ${operation === "move" ? "moved" : "deleted"}`);
+    const key = pathKey(absolutePath);
+    if (!unique.has(key)) {
+      unique.set(key, { relativePath: projectRelativePath(projectDir, absolutePath), absolutePath });
+    }
+  }
+
+  const entries = [...unique.values()];
+  return entries.filter((candidate) => !entries.some((parent) => (
+    parent !== candidate && isSameOrInsideDirectory(parent.absolutePath, candidate.absolutePath)
+  )));
 }
 
 function projectRelativePath(projectDir: string, path: string): string {

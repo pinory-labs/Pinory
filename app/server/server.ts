@@ -88,8 +88,10 @@ import {
   assertProjectPathWritable,
   createProjectEntry,
   deleteProjectEntry,
+  deleteProjectEntries,
   listProjectDirectory,
   moveProjectEntry,
+  moveProjectEntries,
   resolveExistingProjectPath,
   searchProjectFiles
 } from "../core/project-files.ts";
@@ -513,6 +515,32 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
           readOptionalString(body, "name")
         )
       });
+    } catch (error) {
+      sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
+  if (pathname === "/api/project-batch" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    const project = findProject(readString(body, "projectId"));
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
+    try {
+      const action = readString(body, "action");
+      const paths = readStringArray(body, "paths");
+      if (action === "delete") {
+        sendJson(response, 200, { action, paths: deleteProjectEntries(project.path, paths) });
+      } else if (action === "move") {
+        sendJson(response, 200, {
+          action,
+          entries: moveProjectEntries(project.path, paths, readOptionalString(body, "targetDirectoryPath") ?? "")
+        });
+      } else {
+        sendJson(response, 400, { error: "Invalid project batch action" });
+      }
     } catch (error) {
       sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
     }

@@ -7,8 +7,10 @@ import {
   assertProjectPathWritable,
   createProjectEntry,
   deleteProjectEntry,
+  deleteProjectEntries,
   listProjectDirectory,
   moveProjectEntry,
+  moveProjectEntries,
   resolveExistingProjectPath,
   resolveProjectPath,
   searchProjectFiles
@@ -94,6 +96,35 @@ test("supports the same file operations inside and outside .pi", () => {
     assert.equal(existsSync(join(root, ".pi", "renamed.txt")), false);
     deleteProjectEntry(root, ".pi");
     assert.equal(existsSync(join(root, ".pi")), false);
+  });
+});
+
+test("moves and deletes a batch after collapsing nested selections", () => {
+  withProject((root) => {
+    mkdirSync(join(root, "source", "nested"), { recursive: true });
+    mkdirSync(join(root, "target"));
+    writeFileSync(join(root, "source", "first.txt"), "1");
+    writeFileSync(join(root, "source", "nested", "second.txt"), "2");
+    writeFileSync(join(root, "source", "nested", "third.txt"), "3");
+
+    const moved = moveProjectEntries(root, ["source/first.txt", "source/nested", "source/nested/second.txt"], "target");
+    assert.deepEqual(moved.map((entry) => entry.path), ["target/first.txt", "target/nested"]);
+    assert.equal(existsSync(join(root, "source", "first.txt")), false);
+    assert.equal(existsSync(join(root, "source", "nested")), false);
+    assert.equal(existsSync(join(root, "target", "nested", "third.txt")), true);
+
+    const deleted = deleteProjectEntries(root, ["target/nested", "target/nested/third.txt", "target/first.txt"]);
+    assert.deepEqual(deleted, ["target/nested", "target/first.txt"]);
+    assert.equal(existsSync(join(root, "target")), true);
+  });
+});
+
+test("rejects batch operations that include the project root", () => {
+  withProject((root) => {
+    writeFileSync(join(root, "file.txt"), "content");
+    assert.throws(() => deleteProjectEntries(root, ["", "file.txt"]), /Project root cannot be deleted/);
+    assert.throws(() => moveProjectEntries(root, ["."], ""), /Project root cannot be moved/);
+    assert.equal(existsSync(join(root, "file.txt")), true);
   });
 });
 
