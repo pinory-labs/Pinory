@@ -1,3 +1,5 @@
+import type { MediaTaskSummary } from "../../shared/media-task-summary";
+
 export type DialogKey =
   | "newSession"
   | "fork"
@@ -654,6 +656,7 @@ export type ChatMessage = {
   toolCallId?: string;
   isError?: boolean;
   usage?: ChatMessageUsage;
+  mediaTask?: MediaTaskSummary;
   status?: "pending" | "failed";
   error?: string;
   pendingAnchorKey?: string;

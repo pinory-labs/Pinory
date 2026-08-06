@@ -4,6 +4,7 @@ build/
 .vite/
 
 userdata/
+/.pi/data/
 docker-data/
 runtime/
 release/

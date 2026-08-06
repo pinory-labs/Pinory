@@ -10,7 +10,7 @@ const sessionNamePattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const spoofingSurfaces = new Set(["font", "audio", "canvas", "clientrects", "gpu"]);
 
 export function ensureDataDirs() {
-  for (const dir of [paths.dataRoot, paths.workflowsDir, paths.workflowRunsDir, paths.jobsDir, paths.locksDir, paths.profileLocksDir, paths.controlDir, paths.profilesDir, paths.artifactsDir, paths.downloadsDir, paths.vendorDir]) {
+  for (const dir of [paths.dataRoot, paths.workflowsDir, paths.workflowRunsDir, paths.jobsDir, paths.locksDir, paths.profileLocksDir, paths.controlDir, paths.profilesDir, paths.artifactsDir, paths.downloadsDir]) {
     mkdirSync(dir, { recursive: true });
   }
 }
@@ -43,42 +43,49 @@ export function writeJson(file, value) {
   throw lastError;
 }
 
-export function readAccounts() {
-  const value = readJson(paths.accountsFile, { version: 1, revision: 0, accounts: {} });
+export function readAccounts(scope = "project") {
+  const normalizedScope = accountScope(scope);
+  const value = readJson(accountPaths(normalizedScope).accountsFile, { version: 1, revision: 0, accounts: {} });
   return value && typeof value === "object" && value.accounts && typeof value.accounts === "object"
-    ? { ...value, version: 1, revision: Number.isInteger(value.revision) ? value.revision : 0 }
-    : { version: 1, revision: 0, accounts: {} };
+    ? { ...value, scope: normalizedScope, version: 1, revision: Number.isInteger(value.revision) ? value.revision : 0 }
+    : { scope: normalizedScope, version: 1, revision: 0, accounts: {} };
 }
 
-export function saveAccount(input) {
-  return withDataLock(paths.accountsLockDir, "account registry", () => {
-    const registry = readAccounts();
+export function saveAccount(input, scope = input?.accountScope ?? "project") {
+  const normalizedScope = accountScope(scope);
+  const scopedPaths = accountPaths(normalizedScope);
+  return withDataLock(scopedPaths.accountsLockDir, `${normalizedScope} account registry`, () => {
+    const registry = readAccounts(normalizedScope);
     const accountId = String(input?.accountId ?? input?.id ?? "").trim();
     const existing = registry.accounts[accountId] ?? {};
     const account = normalizeAccount({ ...existing, ...input, accountId, createdAt: existing.createdAt ?? input?.createdAt });
     registry.accounts[account.id] = account;
     registry.revision += 1;
-    writeJson(paths.accountsFile, registry);
-    return account;
+    writeJson(scopedPaths.accountsFile, registry);
+    return { ...account, accountScope: normalizedScope };
   });
 }
 
-export function deleteAccount(accountId) {
+export function deleteAccount(accountId, scope = "project") {
+  const normalizedScope = accountScope(scope);
+  const scopedPaths = accountPaths(normalizedScope);
   assertAccountId(accountId);
-  return withDataLock(paths.accountsLockDir, "account registry", () => {
-    const registry = readAccounts();
+  return withDataLock(scopedPaths.accountsLockDir, `${normalizedScope} account registry`, () => {
+    const registry = readAccounts(normalizedScope);
     const existing = registry.accounts[accountId];
     if (!existing) return false;
     delete registry.accounts[accountId];
     registry.revision += 1;
-    writeJson(paths.accountsFile, registry);
+    writeJson(scopedPaths.accountsFile, registry);
     return true;
   });
 }
 
-export function getAccount(accountId) {
+export function getAccount(accountId, scope = "project") {
+  const normalizedScope = accountScope(scope);
   assertAccountId(accountId);
-  return readAccounts().accounts[accountId] ?? null;
+  const account = readAccounts(normalizedScope).accounts[accountId] ?? null;
+  return account ? { ...account, accountScope: normalizedScope } : null;
 }
 
 export function normalizeAccount(input) {
@@ -124,9 +131,25 @@ export function assertSessionName(value) {
   if (!sessionNamePattern.test(String(value ?? ""))) throw new Error("invalid session name");
 }
 
-export function accountProfileDir(account) {
+export function accountProfileDir(account, scope = account?.accountScope ?? "project") {
   assertSafeSegment(account.profileName, "profileName");
-  return join(paths.profilesDir, account.profileName);
+  return join(accountPaths(accountScope(scope)).profilesDir, account.profileName);
+}
+
+export function accountProfileLocksDir(scope = "project") {
+  return accountPaths(accountScope(scope)).profileLocksDir;
+}
+
+export function accountScope(value) {
+  if (value === undefined || value === null || value === "") return "project";
+  if (value !== "project" && value !== "global") throw new Error("accountScope must be project or global");
+  return value;
+}
+
+function accountPaths(scope) {
+  return scope === "global"
+    ? { accountsFile: paths.globalAccountsFile, accountsLockDir: paths.globalAccountsLockDir, profilesDir: paths.globalProfilesDir, profileLocksDir: paths.globalProfileLocksDir }
+    : { accountsFile: paths.accountsFile, accountsLockDir: paths.accountsLockDir, profilesDir: paths.profilesDir, profileLocksDir: paths.profileLocksDir };
 }
 
 export function workflowPath(name) {
@@ -289,4 +312,3 @@ function assertSafeSegment(value, label) {
 function compactObject(value) {
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined));
 }
-

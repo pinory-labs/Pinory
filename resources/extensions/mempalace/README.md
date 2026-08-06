@@ -217,6 +217,25 @@ The default is 2500 ms. If automatic search times out, this chat turn simply ski
 
 Search uses MemPalace's MCP process first, not a fresh CLI process per request. The worker is managed by the PiAgentUI background service host under the `mempalace` plugin ID. It starts only when the plugin is enabled, automatic search is enabled, and a searchable palace exists, then is reused for later searches while the project remains active. It is local stdio only, has no network listener, and is stopped on plugin disable, automatic search disable, project reload, project delete, or app shutdown. Empty palaces without `chroma.sqlite3` are skipped without starting MemPalace. Automatic injection does not fall back to the slower CLI path; manual search commands can still use CLI fallback for diagnostics.
 
+## Index Lifecycle
+
+Inbox JSONL files are the memory sources. `palace` and `global-palace` are derived indexes and must be replaceable from those sources.
+
+A rebuild is transactional per palace:
+
+```text
+serialize operations for the palace
+build and validate a complete sibling staging index
+stop workers that hold the live index
+atomically rename live to temporary old
+atomically rename staging to live
+remove temporary old and invalidate search caches
+```
+
+Local maintenance stops the current project's MemPalace workers. Global maintenance stops MemPalace workers for every project because every global worker opens the same `global-palace`. Search, warm-up, memory writes, and rebuilds use the same per-palace operation queue so a worker cannot reopen the old index between stop and activation.
+
+If staging fails, the live index is unchanged. If activation fails after moving live aside, the transaction restores the old live index. Successful rebuilds do not retain permanent `palace.backup-*` directories; temporary rebuild/old paths and legacy backups are removed, and the automatic-search cache is cleared.
+
 ## Sources
 
 - https://github.com/MemPalace/mempalace

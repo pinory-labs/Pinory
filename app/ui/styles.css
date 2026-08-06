@@ -3945,6 +3945,13 @@ button > svg {
   color: #2563eb;
 }
 
+.message-actions button:disabled,
+.message-actions button:disabled:hover {
+  color: #9ca3af;
+  cursor: default;
+  opacity: 0.55;
+}
+
 .message-actions button.copied,
 .assistant-footer button.copied {
   color: #16a34a;
@@ -4214,6 +4221,11 @@ pre {
 }
 
 .composer-turn-plan + .composer-live-status {
+  border-top: 1px solid #e5eaf0;
+  border-radius: 0;
+}
+
+.composer-media-status + .composer-live-status {
   border-top: 1px solid #e5eaf0;
   border-radius: 0;
 }

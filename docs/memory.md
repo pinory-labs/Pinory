@@ -38,13 +38,16 @@ userdata\.pi\data\mempalace
 
 ## 搜索顺序
 
-自动搜索可以搜全局，但必须优先本地：
+自动搜索默认同时读取项目记忆和全局记忆，不需要显式指定 global；项目记忆优先，全局记忆只作补充：
 
 ```text
 项目本地记忆 -> 全局记忆
 ```
 
 项目本地结果应优先注入。
+
+手动 `mempalace_search` 同样默认搜索两层。写入采用不同规则：`mempalace_remember` 默认写当前项目，只有显式
+指定 `scope: "global"` 才写全局。读取默认叠加、写入默认隔离，避免把项目决策意外扩散到所有项目。
 
 ## 写入规则
 
@@ -71,6 +74,24 @@ userdata\.pi\data\mempalace
 自动搜索应在上下文阶段完成，不要放在慢 hook 里拖慢每次发送。
 
 如果搜索结果为空，工具应该返回空结果，而不是以错误码失败。
+
+## 索引生命周期
+
+`inbox` 下的 JSONL 是记忆源，`palace` / `global-palace` 是可重建的派生索引。删除、合并或治理记忆时，应先修改记忆源，再通过维护操作重建索引；不能把旧 palace 当作事实来源。
+
+重建必须遵循以下顺序：
+
+```text
+锁定同一 palace 的维护操作
+-> 在同级 staging 目录完整构建并验证新索引
+-> 停止持有 live palace 的 MCP worker
+-> live palace 原子换出，staging 原子换入
+-> 删除临时 old 目录并清除检索缓存
+```
+
+项目 palace 只停止当前项目的 MemPalace worker。`global-palace` 被所有项目共享，因此全局重建必须停止所有项目的 MemPalace worker。搜索、预热、写入和重建都必须经过同一 palace 的串行锁，避免 worker 在停机与切换之间重新打开旧索引。
+
+staging 构建失败时 live palace 不得变化；换入失败时必须恢复原 live palace。成功后不保留永久 `palace.backup-*`，staging、old 和历史 backup 都应清理。这样删除的源记忆不会继续由旧 worker、旧索引或自动搜索缓存注入后续对话。
 
 ## MemPalace Embedding
 

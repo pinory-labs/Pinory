@@ -4,12 +4,13 @@ import { validateAnchorCandidate } from "./anchor-formula.mjs";
 const leafStepTypes = new Set([
   "open", "click", "type", "scroll", "wait", "hover", "pressKey", "selectOption", "check", "uncheck",
   "doubleClick", "rightClick", "dragDrop", "scrollIntoView", "upload", "downloadWait", "dialog", "popupWait", "closePage", "closeSession",
-  "waitForSelector", "waitForText", "waitForUrl", "waitForHidden",
+  "waitForSelector", "waitForText", "waitForUrl", "waitForHidden", "waitForState",
   "assertExists", "assertText", "assertValue", "assertUrl", "assertCount",
   "extractText", "extractValue", "extractAttribute", "extractCount", "extractUrl"
 ]);
 const parameterTypes = new Set(["string", "number", "boolean", "json"]);
 const conditionOperators = new Set(["eq", "ne", "contains", "matches", "gt", "gte", "lt", "lte", "truthy", "exists", "and", "or", "not"]);
+const waitStateProperties = new Set(["visible", "text", "value", "attribute", "count", "checked", "selected", "expanded", "disabled"]);
 const namePattern = /^[a-zA-Z_][a-zA-Z0-9_.-]{0,63}$/;
 
 export function validateWorkflow(input) {
@@ -132,11 +133,12 @@ function validateExecutionPolicy(step, path, errors) {
   if (step.timeoutMs !== undefined && (!Number.isInteger(step.timeoutMs) || step.timeoutMs < 100 || step.timeoutMs > 300000)) errors.push(`${path}.timeoutMs must be between 100 and 300000`);
   if (step.maxAttempts !== undefined && (!Number.isInteger(step.maxAttempts) || step.maxAttempts < 1 || step.maxAttempts > 10)) errors.push(`${path}.maxAttempts must be between 1 and 10`);
   if (step.retryDelayMs !== undefined && (!Number.isInteger(step.retryDelayMs) || step.retryDelayMs < 0 || step.retryDelayMs > 60000)) errors.push(`${path}.retryDelayMs must be between 0 and 60000`);
+  if (step.stableMs !== undefined && (!Number.isInteger(step.stableMs) || step.stableMs < 0 || step.stableMs > 5000)) errors.push(`${path}.stableMs must be between 0 and 5000`);
   if (step.onError !== undefined && !["stop", "continue"].includes(step.onError)) errors.push(`${path}.onError must be stop or continue`);
 }
 
 function validateLeafStep(step, path, workflow, errors, warnings) {
-  const locatorTypes = new Set(["click", "type", "hover", "selectOption", "check", "uncheck", "doubleClick", "rightClick", "scrollIntoView", "upload", "waitForSelector", "waitForHidden", "assertExists", "assertText", "assertValue", "assertCount", "extractText", "extractValue", "extractAttribute", "extractCount"]);
+  const locatorTypes = new Set(["click", "type", "hover", "selectOption", "check", "uncheck", "doubleClick", "rightClick", "scrollIntoView", "upload", "waitForSelector", "waitForHidden", "waitForState", "assertExists", "assertText", "assertValue", "assertCount", "extractText", "extractValue", "extractAttribute", "extractCount"]);
   if (step.targetRef !== undefined) {
     if (!namePattern.test(String(step.targetRef)) || !workflow.targets?.[step.targetRef]) errors.push(`${path}.targetRef references an unknown target`);
     if (step.locator !== undefined || step.selector !== undefined) errors.push(`${path} must not combine targetRef with an inline locator`);
@@ -169,7 +171,13 @@ function validateLeafStep(step, path, workflow, errors, warnings) {
       if (!isSensitiveReference(step.prompt, workflow)) errors.push(`${path}.prompt must reference a sensitive parameter`);
     }
   }
-  if (["waitForText", "waitForUrl", "assertText", "assertValue", "assertUrl"].includes(step.type) && step.expected === undefined) errors.push(`${path}.expected is required`);
+  if (["waitForText", "waitForUrl", "waitForState", "assertText", "assertValue", "assertUrl"].includes(step.type) && step.expected === undefined) errors.push(`${path}.expected is required`);
+  if (["waitForText", "waitForUrl", "waitForState", "assertText", "assertValue", "assertUrl"].includes(step.type) && step.expected !== undefined) validateValue(step.expected, `${path}.expected`, workflow, errors);
+  if (step.match !== undefined && !["equals", "contains", "matches"].includes(step.match)) errors.push(`${path}.match must be equals, contains, or matches`);
+  if (step.type === "waitForState") {
+    if (!waitStateProperties.has(step.property)) errors.push(`${path}.property is unsupported`);
+    if (step.property === "attribute" && !/^[a-zA-Z_:][a-zA-Z0-9_.:-]{0,127}$/.test(String(step.attribute ?? ""))) errors.push(`${path}.attribute is required and must be valid`);
+  }
   if (["extractText", "extractValue", "extractAttribute", "extractCount", "extractUrl"].includes(step.type) && !namePattern.test(String(step.saveAs ?? ""))) errors.push(`${path}.saveAs is required`);
   if (step.type === "extractAttribute" && !/^[a-zA-Z_:][a-zA-Z0-9_.:-]{0,127}$/.test(String(step.attribute ?? ""))) errors.push(`${path}.attribute is invalid`);
   if (step.type === "open" && step.url === undefined) errors.push(`${path}.url is required`);

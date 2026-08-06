@@ -21,6 +21,8 @@ import "./plugin-host-api.ts";
 import { createPiAgentUiResourceOptions } from "./resource-policy.ts";
 import { applyPiAgentUiEnvironment } from "./runtime-env.ts";
 import { cacheSessionPath } from "./session-reader.ts";
+import { resolveSessionEntryPath } from "./session-path.ts";
+import { hasActiveMediaTaskForSession } from "./media-task-registry.ts";
 import { notifySessionRuntimeEvent } from "./session-events.ts";
 import { installResponsesStreamGuard } from "./responses-stream-guard.ts";
 import { deferredMcpToolNames } from "./mcp-plan.ts";
@@ -104,7 +106,15 @@ export class AgentSessionWrapper {
 
   private resetIdleTimer(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer);
-    this.idleTimer = setTimeout(() => void this.destroy(), 10 * 60 * 1000);
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (!this._alive) return;
+      if (this.inner.isStreaming || this.inner.isCompacting || hasActiveMediaTaskForSession(this.sessionId)) {
+        this.resetIdleTimer();
+        return;
+      }
+      void this.destroy();
+    }, 10 * 60 * 1000);
   }
 
   onEvent(listener: EventListener): () => void {
@@ -313,8 +323,13 @@ export class AgentSessionWrapper {
         await this.destroy();
         return { cancelled: false, newSessionId };
       }
-      case "navigate_tree":
-        return cloneToJsonValue(await this.inner.navigateTree(typedCommand.targetId, {}));
+      case "navigate_tree": {
+        const result = await this.inner.navigateTree(typedCommand.targetId, {});
+        return cloneToJsonValue({
+          ...result,
+          leafId: this.inner.sessionManager.getLeafId()
+        });
+      }
       case "clone": {
         const sessionManager = this.inner.sessionManager;
         const currentSessionFile = this.inner.sessionFile;
@@ -556,6 +571,12 @@ export async function startRpcSession(
     const sessionManager = sessionFile
       ? SessionManager.open(sessionFile, sessionDir)
       : SessionManager.create(cwd, sessionDir, options.newSessionId ? { id: options.newSessionId } : undefined);
+    if (sessionFile) {
+      const pathResolution = resolveSessionEntryPath(sessionManager.getEntries(), sessionManager.getLeafId());
+      if (pathResolution.recovered && pathResolution.continuationLeafId) {
+        sessionManager.branch(pathResolution.continuationLeafId);
+      }
+    }
 
     const initialTools = toolNames?.length === 0 ? [] : undefined;
     const { session: inner } = await createAgentSessionFromServices({

@@ -49,6 +49,7 @@ export const jobs = new JobManager();
 const objectSchema = (properties, required = []) => ({ type: "object", additionalProperties: false, properties, ...(required.length ? { required } : {}) });
 const sessionProperty = { type: "string", description: "Unique browser session name." };
 const confirmProperty = { type: "boolean", description: "Explicit user confirmation for a sensitive operation." };
+const accountScopeProperty = { type: "string", enum: ["project", "global"], default: "project", description: "Account/Profile scope. Project is the default; global must always be explicit." };
 const secretRefProperty = {
   type: "object",
   additionalProperties: false,
@@ -115,14 +116,15 @@ export const tools = [
   },
   {
     name: "account_list",
-    description: "List browser account identities without exposing credentials.",
-    inputSchema: objectSchema({})
+    description: "List browser account identities in one explicit scope without exposing credentials. Defaults to the current project and never merges global accounts.",
+    inputSchema: objectSchema({ accountScope: accountScopeProperty })
   },
   {
     name: "account_save",
     description: "Create or update a fixed browser identity. On fingerprint-chromium 148 for Windows, Canvas spoofing triggered Pixelscan masking detection; disableSpoofing=[canvas] avoids that signal but exposes the real host Canvas across accounts. Proxy credentials may only come from the uppercase environment variable named by proxyRef and are routed through a loopback gateway.",
     inputSchema: objectSchema({
       accountId: { type: "string" },
+      accountScope: accountScopeProperty,
       mode: { type: "string", enum: ["chrome", "fingerprint"] },
       profileName: { type: "string" },
       fingerprintSeed: { type: "integer", minimum: 0, maximum: 4294967295 },
@@ -146,19 +148,20 @@ export const tools = [
   {
     name: "account_delete",
     description: "Delete an account registry entry. Browser profile data is retained unless removed manually.",
-    inputSchema: objectSchema({ accountId: { type: "string" }, confirm: confirmProperty }, ["accountId", "confirm"])
+    inputSchema: objectSchema({ accountId: { type: "string" }, accountScope: accountScopeProperty, confirm: confirmProperty }, ["accountId", "confirm"])
   },
   {
     name: "fingerprint_install",
-    description: `Download fingerprint-chromium ${pinnedFingerprintBuild.version} from GitHub, verify its pinned SHA-256, and extract it into plugin data.`,
+    description: `Download fingerprint-chromium ${pinnedFingerprintBuild.version} once for this PiAgentUI installation, verify its pinned SHA-256, and extract it into runtime/browsers.`,
     inputSchema: objectSchema({ confirm: confirmProperty }, ["confirm"])
   },
   {
     name: "browser_launch",
-    description: "Launch a managed browser session. With no accountId or mode, use the fixed default fingerprint-chromium identity with humanized interaction. Use Chrome or direct interaction only when explicitly requested.",
+    description: "Launch a managed browser session. With no accountId or mode, use the fixed project default fingerprint identity. The pinned fingerprint browser is downloaded and SHA-256 verified into the installation runtime on first confirmed use.",
     inputSchema: objectSchema({
       session: sessionProperty,
       accountId: { type: "string" },
+      accountScope: accountScopeProperty,
       mode: { type: "string", enum: ["chrome", "fingerprint"] },
       url: { type: "string" },
       headed: { type: "boolean", default: true },
@@ -190,7 +193,7 @@ export const tools = [
   {
     name: "browser_connect",
     description: "Attach to an already running local Chrome CDP endpoint.",
-    inputSchema: objectSchema({ session: sessionProperty, cdpUrl: { type: "string" }, accountId: { type: "string" }, interactionMode: { type: "string", enum: ["humanized", "direct"], default: "humanized" }, confirm: confirmProperty }, ["session", "cdpUrl", "confirm"])
+    inputSchema: objectSchema({ session: sessionProperty, cdpUrl: { type: "string" }, accountId: { type: "string" }, accountScope: accountScopeProperty, interactionMode: { type: "string", enum: ["humanized", "direct"], default: "humanized" }, confirm: confirmProperty }, ["session", "cdpUrl", "confirm"])
   },
   {
     name: "browser_stop",
@@ -478,19 +481,19 @@ export async function callTool(name, args = {}, context = {}) {
     case "browser_job_cancel":
       requireConfirmation(args.confirm, "cancelling a browser job");
       return jobs.cancel(args.jobId);
-    case "account_list": return Object.values(readAccounts().accounts).map((account) => withIdentityWarnings(account));
+    case "account_list": return Object.values(readAccounts(args.accountScope).accounts).map((account) => withIdentityWarnings({ ...account, accountScope: args.accountScope ?? "project" }));
     case "account_save":
       requireConfirmation(args.confirm, "saving a browser identity");
-      return withIdentityWarnings(saveAccount(args));
+      return withIdentityWarnings(saveAccount(args, args.accountScope));
     case "account_delete":
       requireConfirmation(args.confirm, "deleting a browser identity");
-      return { deleted: deleteAccount(args.accountId), accountId: args.accountId };
+      return { deleted: deleteAccount(args.accountId, args.accountScope), accountId: args.accountId, accountScope: args.accountScope ?? "project" };
     case "fingerprint_install": return await installFingerprintChromium(args);
     case "browser_launch": {
       requireConfirmation(args.confirm, "launching a browser identity");
       const launchArgs = resolveLaunchArguments(args);
       const result = await manager.launch(launchArgs);
-      return withIdentityWarnings(result, launchArgs.accountId ? getAccount(launchArgs.accountId) : null);
+      return withIdentityWarnings(result, launchArgs.accountId ? getAccount(launchArgs.accountId, launchArgs.accountScope) : null);
     }
     case "browser_disposable_launch": {
       requireConfirmation(args.confirm, "launching a disposable browser");
@@ -626,13 +629,18 @@ export async function callTool(name, args = {}, context = {}) {
 
 function resolveLaunchArguments(args) {
   if (args.accountId || args.mode === "chrome") return args;
-  const defaultAccount = getAccount("default");
+  const defaultAccount = getAccount("default", "project");
   if (!defaultAccount || defaultAccount.mode !== "fingerprint") {
-    throw new Error("default fingerprint identity is not configured; run fingerprint_seed_search and save accountId=default first");
+    const globalDefault = getAccount("default", "global");
+    if (globalDefault?.mode === "fingerprint") {
+      throw new Error("project account default is not configured; the global default exists but is never selected automatically, so set accountId=default and accountScope=global explicitly");
+    }
+    throw new Error("project default fingerprint identity is not configured; save accountId=default with accountScope=project first");
   }
   return {
     ...args,
     accountId: "default",
+    accountScope: "project",
     mode: "fingerprint",
     interactionMode: args.interactionMode ?? defaultAccount.interactionMode ?? "humanized"
   };

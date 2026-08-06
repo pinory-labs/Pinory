@@ -1,3 +1,4 @@
+import { isActiveMediaTaskSummary, type MediaTaskSummary } from "../../shared/media-task-summary.ts";
 import type { ChatMessage, ChatMessageBlock, MessagePage } from "./types";
 
 export type ClientTurnIds = {
@@ -8,6 +9,33 @@ export type ClientTurnIds = {
 export type MessagePageMode = "replace" | "prepend";
 
 const markdownMediaToolNames = new Set(["image_generate", "video_generate"]);
+export const mediaTaskCustomType = "piagentui.media-task";
+
+export function activeMediaTasks(messages: readonly ChatMessage[]): MediaTaskSummary[] {
+  const active = new Map<string, MediaTaskSummary>();
+  for (const message of messages) {
+    const task = message.mediaTask;
+    if (!task) continue;
+    active.delete(task.taskId);
+    if (isActiveMediaTaskSummary(task)) active.set(task.taskId, task);
+  }
+  return [...active.values()];
+}
+
+export function latestActiveMediaTask(messages: readonly ChatMessage[]): MediaTaskSummary | null {
+  return activeMediaTasks(messages).at(-1) ?? null;
+}
+
+export function normalizeRuntimeMessageRole(
+  role: unknown,
+  customType?: unknown,
+  display?: unknown
+): ChatMessage["role"] | null {
+  if (role === "user" || role === "assistant" || role === "system") return role;
+  if (role === "toolResult" || role === "tool") return "tool";
+  if (role === "custom" && customType === mediaTaskCustomType && display !== false) return "assistant";
+  return null;
+}
 
 export function createClientTurnIds(createId: () => string): ClientTurnIds {
   return {
@@ -19,13 +47,39 @@ export function createClientTurnIds(createId: () => string): ClientTurnIds {
 export function applyMessagePageToList(
   currentMessages: ChatMessage[],
   page: MessagePage,
-  mode: MessagePageMode = "replace"
+  mode: MessagePageMode = "replace",
+  preserveDisplayIds = false
 ): ChatMessage[] {
-  if (mode !== "prepend") return page.messages;
+  if (mode !== "prepend") {
+    return preserveDisplayIds
+      ? preserveMessageDisplayIds(currentMessages, page.messages)
+      : page.messages;
+  }
 
   const existingIds = new Set(currentMessages.map((message) => messageKey(message)));
   const olderMessages = page.messages.filter((message) => !existingIds.has(messageKey(message)));
   return [...olderMessages, ...currentMessages];
+}
+
+export function preserveMessageDisplayIds(
+  currentMessages: readonly ChatMessage[],
+  persistedMessages: readonly ChatMessage[]
+): ChatMessage[] {
+  const currentByIdentity = new Map<string, ChatMessage[]>();
+  for (const message of currentMessages) {
+    const identity = stableDisplayIdentity(message);
+    if (!identity) continue;
+    const matches = currentByIdentity.get(identity) ?? [];
+    matches.push(message);
+    currentByIdentity.set(identity, matches);
+  }
+
+  return persistedMessages.map((message) => {
+    const identity = stableDisplayIdentity(message);
+    const current = identity ? currentByIdentity.get(identity)?.shift() : undefined;
+    if (!current || current.id === message.id || current.id === "streaming-message") return message;
+    return { ...message, id: current.id };
+  });
 }
 
 export function upsertMessageById(messages: ChatMessage[], message: ChatMessage): ChatMessage[] {
@@ -146,6 +200,19 @@ function preservedLocalMediaBlocks(existing?: ChatMessageBlock[], incoming?: Cha
 
 function messageBlocksHaveMedia(blocks?: ChatMessageBlock[]): boolean {
   return Boolean(blocks?.some((block) => block.type === "image" || block.type === "video"));
+}
+
+function stableDisplayIdentity(message: ChatMessage): string {
+  if (message.clientMessageId) return `client:${message.clientMessageId}`;
+  if (message.toolCallId) return `tool-result:${message.toolCallId}`;
+
+  const toolCallIds = (message.blocks ?? [])
+    .flatMap((block) => block.type === "toolCall" && block.toolCallId ? [block.toolCallId] : []);
+  if (toolCallIds.length > 0) return `tool-calls:${toolCallIds.join(",")}`;
+
+  const text = normalizeMessageText(message.text);
+  if (text) return `text:${message.role}:${message.provider ?? ""}:${message.model ?? ""}:${text}`;
+  return message.entryId ? `entry:${message.entryId}` : "";
 }
 
 function mediaBlockKey(block: ChatMessageBlock): string {

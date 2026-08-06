@@ -15,11 +15,17 @@ import {
 	type BackgroundServiceStopReason,
 	getPiAgentUIHostApi,
 } from "../../plugin-runtime/piagentui-host.ts";
+import {
+	rebuildPalaceTransaction as runPalaceRebuildTransaction,
+	removeWithRetry,
+	withPalaceOperation,
+} from "./palace-maintenance.ts";
 
 type JsonObject = Record<string, unknown>;
 
 type MemPalaceRunOptions = {
 	emptyOk?: boolean;
+	stdin?: string;
 };
 
 type SearchOptions = {
@@ -421,7 +427,7 @@ async function runMemPalace(config: LoadedConfig, args: string[], timeoutMs = co
 	const { runtimeHome, runtimeCache } = await ensureRuntimeDirs();
 	const commandSpec = mempalaceCommandSpec(config.command);
 	return new Promise((resolve, reject) => {
-		execFile(
+		const child = execFile(
 			commandSpec.command,
 			[...commandSpec.argsPrefix, ...args],
 			{
@@ -445,6 +451,7 @@ async function runMemPalace(config: LoadedConfig, args: string[], timeoutMs = co
 				reject(new Error(formatExecFailure(error, output)));
 			},
 		);
+		if (options.stdin !== undefined) child.stdin?.end(options.stdin);
 	});
 }
 
@@ -471,7 +478,7 @@ function serviceOptions(cwd: string, serviceId: string): { cwd: string; pluginId
 	return { cwd, pluginId: PLUGIN_NAME, serviceId };
 }
 
-async function startMcpWorker(config: LoadedConfig, cwd: string, palace: string, serviceId: string, waitMs: number): Promise<MemPalaceMcpWorker> {
+async function startMcpWorkerUnlocked(config: LoadedConfig, cwd: string, palace: string, serviceId: string, waitMs: number): Promise<MemPalaceMcpWorker> {
 	const service = serviceOptions(cwd, serviceId);
 	const api = getPiAgentUIHostApi(PLUGIN_NAME, cwd);
 	const existing = api.background.getServiceHandle<MemPalaceMcpWorker>(service);
@@ -486,6 +493,10 @@ async function startMcpWorker(config: LoadedConfig, cwd: string, palace: string,
 	const started = api.background.getServiceHandle<MemPalaceMcpWorker>(service);
 	if (!started) throw new Error("MemPalace MCP worker did not start.");
 	return started;
+}
+
+async function startMcpWorker(config: LoadedConfig, cwd: string, palace: string, serviceId: string, waitMs: number): Promise<MemPalaceMcpWorker> {
+	return withPalaceOperation(palace, () => startMcpWorkerUnlocked(config, cwd, palace, serviceId, waitMs));
 }
 
 async function createMcpWorker(config: LoadedConfig, palace: string): Promise<MemPalaceMcpWorker> {
@@ -588,24 +599,26 @@ function formatMcpSearchPayload(raw: string): string {
 
 async function searchOneViaMcp(config: LoadedConfig, cwd: string, palace: string, serviceId: string, query: string, results: number, timeoutMs: number): Promise<string> {
 	if (!hasSearchablePalace(palace)) return "";
-	const worker = await startMcpWorker(config, cwd, palace, serviceId, timeoutMs);
+	const worker = await startMcpWorkerUnlocked(config, cwd, palace, serviceId, timeoutMs);
 	return worker.search(query, results, timeoutMs);
 }
 
 async function searchOne(config: LoadedConfig, cwd: string, palace: string, serviceId: string, query: string, results: number, timeoutMs = config.timeoutMs, options: SearchOptions = {}): Promise<string> {
 	const safeResults = clampPositiveInt(results, 3, 1, 10);
-	try {
-		return await searchOneViaMcp(config, cwd, palace, serviceId, query, safeResults, timeoutMs);
-	} catch {
-		if (options.allowCliFallback === false) throw new Error("MemPalace MCP search was not ready.");
-		return runMemPalace(config, [
-			...buildCommonArgs(config, palace),
-			"search",
-			query,
-			"--results",
-			String(safeResults),
-		], timeoutMs, { emptyOk: true });
-	}
+	return withPalaceOperation(palace, async () => {
+		try {
+			return await searchOneViaMcp(config, cwd, palace, serviceId, query, safeResults, timeoutMs);
+		} catch {
+			if (options.allowCliFallback === false) throw new Error("MemPalace MCP search was not ready.");
+			return runMemPalace(config, [
+				...buildCommonArgs(config, palace),
+				"search",
+				query,
+				"--results",
+				String(safeResults),
+			], timeoutMs, { emptyOk: true });
+		}
+	});
 }
 
 async function statusOne(config: LoadedConfig, palace: string): Promise<string> {
@@ -846,32 +859,14 @@ async function writeConsolidatedInbox(inboxDir: string, memories: string[], scop
 	return `Wrote ${memories.length} consolidated ${scope} memory entries to ${slashPath(filePath)}`;
 }
 
-async function backupPalace(palacePath: string): Promise<string> {
-	try { await readdir(palacePath); } catch { return "Palace directory does not exist; no backup needed."; }
-	const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-	const backupPath = `${palacePath}.backup-${timestamp}`;
-	await cp(palacePath, backupPath, { recursive: true, force: false });
-	return `Backed up palace to ${slashPath(backupPath)}`;
-}
-
-async function clearPalaceContents(palacePath: string): Promise<string> {
-	let entries: string[] = [];
-	try { entries = await readdir(palacePath); } catch { return "Palace directory does not exist; nothing to clear."; }
-	const removable = entries.filter((name: string) =>
-		/^[0-9a-f-]{36}$/.test(name) ||
-		name === "chroma.sqlite3" ||
-		name === ".mempalace" ||
-		name === ".blob_seq_ids_migrated" ||
-		name === ".collection_type_fixed"
-	);
-	for (const name of removable) {
-		await rm(path.join(palacePath, name), { recursive: true, force: true });
-	}
-	return `Cleared ${removable.length} items from palace ${slashPath(palacePath)}`;
-}
-
 async function rebuildPalaceFromInbox(config: LoadedConfig, palace: string, inboxDir: string, wing: string): Promise<string> {
-	await runMemPalace(config, [...buildCommonArgs(config, palace), "init", palace, ...await buildInitLlmArgs(config)], config.writeTimeoutMs);
+	await mkdir(palace, { recursive: true });
+	await runMemPalace(
+		config,
+		[...buildCommonArgs(config, palace), "init", palace, "--yes", ...await buildInitLlmArgs(config)],
+		config.writeTimeoutMs,
+		{ stdin: "" },
+	);
 	let inboxFiles: string[] = [];
 	try { inboxFiles = (await readdir(inboxDir)).filter((f) => f.endsWith(".jsonl") && !f.startsWith(".")); } catch { }
 	if (inboxFiles.length === 0) return "Init OK. No inbox files to mine; palace will be empty.";
@@ -889,51 +884,99 @@ async function rebuildPalaceFromInbox(config: LoadedConfig, palace: string, inbo
 	return `Init OK. Mine OK. ${inboxFiles.length} inbox files processed.\n\n${mineOutput}`;
 }
 
+async function removeLegacyPalaceBackups(palace: string): Promise<number> {
+	const parent = path.dirname(palace);
+	const prefix = `${path.basename(palace)}.backup-`;
+	let entries: string[] = [];
+	try { entries = await readdir(parent); } catch { return 0; }
+	const backups = entries.filter((entry) => entry.startsWith(prefix));
+	for (const backup of backups) await removeWithRetry(path.join(parent, backup));
+	return backups.length;
+}
+
+async function validateStagedPalace(staging: string, inboxDir: string): Promise<boolean> {
+	if (hasSearchablePalace(staging)) return true;
+	let inboxFiles: string[] = [];
+	try { inboxFiles = (await readdir(inboxDir)).filter((file) => file.endsWith(".jsonl") && !file.startsWith(".")); } catch { }
+	return inboxFiles.length === 0 && existsSync(path.join(staging, "mempalace.yaml"));
+}
+
+async function stopMcpWorkersForMaintenance(cwd: string, scope: "local" | "global"): Promise<void> {
+	if (scope === "global") {
+		cancelAllWarmMcpWorkers();
+		await getPiAgentUIHostApi(PLUGIN_NAME, cwd).background.stopServices({ pluginId: PLUGIN_NAME, reason: "reload" });
+		return;
+	}
+	cancelWarmMcpWorkers(cwd);
+	await stopProjectMcpWorkers(cwd, "reload");
+}
+
+async function rebuildPalaceTransaction(
+	config: LoadedConfig,
+	cwd: string,
+	palace: string,
+	inboxDir: string,
+	wing: string,
+	scope: "local" | "global",
+): Promise<string> {
+	return runPalaceRebuildTransaction({
+		palace,
+		build: (staging) => rebuildPalaceFromInbox(config, staging, inboxDir, wing),
+		validate: (staging) => validateStagedPalace(staging, inboxDir),
+		stopWorkers: () => stopMcpWorkersForMaintenance(cwd, scope),
+		cleanupLegacyBackups: () => removeLegacyPalaceBackups(palace),
+		onActivated: () => autoSearchCache.clear(),
+	});
+}
+
 async function rememberMemory(config: LoadedConfig, cwd: string, content: string, scope: "local" | "global"): Promise<string> {
 	const palace = scope === "global" ? config.globalPalace : effectiveLocalPalace(cwd);
 	const inbox = scope === "global" ? globalMemoryInbox() : localMemoryInbox(cwd);
 	const wing = scope === "global" ? "pi_global_memory" : localWingName();
-	await preparePalaceDir(palace);
-	await mkdir(inbox, { recursive: true });
-	const now = new Date();
-	const stamp = now.toISOString().replace(/[:.]/g, "-");
-	const filePath = path.join(inbox, `${stamp}-${scope}.jsonl`);
-	const entry = [
-		{
-			type: "human",
-			message: {
-				role: "user",
-				content: `Please remember this ${scope} long-term memory:\n${content.trim()}`,
+	return withPalaceOperation(palace, async () => {
+		await stopMcpWorkersForMaintenance(cwd, scope);
+		await preparePalaceDir(palace);
+		await mkdir(inbox, { recursive: true });
+		const now = new Date();
+		const stamp = now.toISOString().replace(/[:.]/g, "-");
+		const filePath = path.join(inbox, `${stamp}-${scope}.jsonl`);
+		const entry = [
+			{
+				type: "human",
+				message: {
+					role: "user",
+					content: `Please remember this ${scope} long-term memory:\n${content.trim()}`,
+				},
 			},
-		},
-		{
-			type: "assistant",
-			message: {
-				role: "assistant",
-				content: `Recorded ${scope} long-term memory at ${now.toISOString()}.`,
+			{
+				type: "assistant",
+				message: {
+					role: "assistant",
+					content: `Recorded ${scope} long-term memory at ${now.toISOString()}.`,
+				},
 			},
-		},
-	]
-		.map((line) => JSON.stringify(line))
-		.join("\n");
-	await writeFile(filePath, `${entry}\n`, "utf8");
-	const output = await runMemPalace(
-		config,
-		[
-			...buildCommonArgs(config, palace),
-			"mine",
-			inbox,
-			"--mode",
-			"convos",
-			"--wing",
-			wing,
-			"--agent",
-			"pi-mempalace-extension",
-		],
-		config.writeTimeoutMs,
-	);
-	await stopProjectMcpWorkers(cwd, "reload");
-	return `Saved ${scope} memory to ${slashPath(palace)}\nSource: ${slashPath(filePath)}\n\n${truncateText(output, 2000)}`;
+		]
+			.map((line) => JSON.stringify(line))
+			.join("\n");
+		await writeFile(filePath, `${entry}\n`, "utf8");
+		const output = await runMemPalace(
+			config,
+			[
+				...buildCommonArgs(config, palace),
+				"mine",
+				inbox,
+				"--mode",
+				"convos",
+				"--wing",
+				wing,
+				"--agent",
+				"pi-mempalace-extension",
+			],
+			config.writeTimeoutMs,
+		);
+		autoSearchCache.clear();
+		return `Saved ${scope} memory to ${slashPath(palace)}\nSource: ${slashPath(filePath)}\n\n${truncateText(output, 2000)}`;
+	});
 }
 
 async function mixedSearch(config: LoadedConfig, cwd: string, query: string, timeoutMs = config.timeoutMs, options: SearchOptions = {}): Promise<string> {
@@ -993,6 +1036,11 @@ function cancelWarmMcpWorkers(cwd: string): void {
 	if (!timer) return;
 	clearTimeout(timer);
 	warmTimers.delete(key);
+}
+
+function cancelAllWarmMcpWorkers(): void {
+	for (const timer of warmTimers.values()) clearTimeout(timer);
+	warmTimers.clear();
 }
 
 function warmProjectKey(cwd: string): string {
@@ -1396,32 +1444,24 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 					const writeResult = await writeConsolidatedInbox(inbox, newMemories, scope);
 					parts.push(writeResult);
 					if (doRebuild) {
-						const backupResult = await backupPalace(palace);
-						parts.push(backupResult);
-						await clearPalaceContents(palace);
-						const rebuildResult = await rebuildPalaceFromInbox(config, palace, inbox, wing);
-						parts.push(`Palace rebuilt. ${rebuildResult}`);
-						await stopProjectMcpWorkers(ctx.cwd, "reload");
+						parts.push(await rebuildPalaceTransaction(config, ctx.cwd, palace, inbox, wing, scope));
 					} else {
 						parts.push("Skipped palace rebuild. Run rebuild action later to apply changes.");
 					}
 					return { content: [{ type: "text", text: parts.join("\n\n") }], details: { maintained: true, action: "consolidate", scope, memoriesCount: newMemories.length, rebuilt: doRebuild } };
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error);
-					return { content: [{ type: "text", text: `Consolidate failed: ${message}\n\nCheck backup in palace directory.` }], details: { maintained: false, reason: "error", error: message } };
+					return { content: [{ type: "text", text: `Consolidate failed: ${message}` }], details: { maintained: false, reason: "error", error: message } };
 				}
 			}
 
 			if (params.action === "rebuild") {
 				try {
-					const backupResult = await backupPalace(palace);
-					await clearPalaceContents(palace);
-					const rebuildResult = await rebuildPalaceFromInbox(config, palace, inbox, wing);
-					await stopProjectMcpWorkers(ctx.cwd, "reload");
-					return { content: [{ type: "text", text: `${backupResult}\n\n${rebuildResult}` }], details: { maintained: true, action: "rebuild", scope } };
+					const rebuildResult = await rebuildPalaceTransaction(config, ctx.cwd, palace, inbox, wing, scope);
+					return { content: [{ type: "text", text: rebuildResult }], details: { maintained: true, action: "rebuild", scope } };
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error);
-					return { content: [{ type: "text", text: `Rebuild failed: ${message}\n\nCheck backup in palace directory.` }], details: { maintained: false, reason: "error", error: message } };
+					return { content: [{ type: "text", text: `Rebuild failed: ${message}` }], details: { maintained: false, reason: "error", error: message } };
 				}
 			}
 
@@ -1460,11 +1500,8 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 			}
 			if (action === "rebuild") {
 				try {
-					const backup = await backupPalace(palace);
-					await clearPalaceContents(palace);
-					const rebuild = await rebuildPalaceFromInbox(config, palace, inbox, wing);
-					await stopProjectMcpWorkers(ctx.cwd, "reload");
-					notifyLong(ctx, "Palace rebuild", `${backup}\n\n${rebuild}`);
+					const rebuild = await rebuildPalaceTransaction(config, ctx.cwd, palace, inbox, wing, scope);
+					notifyLong(ctx, "Palace rebuild", rebuild);
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error);
 					ctx.ui.notify(`Rebuild failed: ${message}`, "error");

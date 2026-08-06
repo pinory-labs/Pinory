@@ -621,6 +621,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       return;
     }
     sendFileDownload(
+      request,
       response,
       resolveExistingProjectPath(project.path, url.searchParams.get("path") ?? ""),
       url.searchParams.get("inline") === "1" ? "inline" : "attachment"
@@ -2161,14 +2162,34 @@ function sendHtmlDownload(response: ServerResponse, filePath: string, fileName: 
   response.end(data);
 }
 
-function sendFileDownload(response: ServerResponse, filePath: string, disposition: "attachment" | "inline" = "attachment"): void {
-  const data = readFileSync(filePath);
-  response.writeHead(200, {
-    "Content-Type": downloadMimeType(filePath, data),
+function sendFileDownload(
+  request: IncomingMessage,
+  response: ServerResponse,
+  filePath: string,
+  disposition: "attachment" | "inline" = "attachment"
+): void {
+  const stats = statSync(filePath);
+  const inline = disposition === "inline";
+  const etag = `"${stats.size.toString(16)}-${Math.trunc(stats.mtimeMs).toString(16)}"`;
+  const headers: OutgoingHttpHeaders = {
+    "Content-Type": downloadMimeType(filePath, readFileHeader(filePath)),
     "Content-Disposition": getContentDisposition(disposition, basename(filePath)),
-    "Cache-Control": "no-store"
-  });
-  response.end(data);
+    "Content-Length": stats.size,
+    "Cache-Control": inline ? "private, no-cache" : "no-store",
+    ...(inline ? { ETag: etag, "Last-Modified": stats.mtime.toUTCString() } : {})
+  };
+
+  if (inline && request.headers["if-none-match"] === etag) {
+    delete headers["Content-Length"];
+    response.writeHead(304, headers);
+    response.end();
+    return;
+  }
+
+  response.writeHead(200, headers);
+  const stream = createReadStream(filePath);
+  stream.on("error", (error) => response.destroy(error));
+  stream.pipe(response);
 }
 
 function getContentDisposition(disposition: "attachment" | "inline", fileName: string): string {

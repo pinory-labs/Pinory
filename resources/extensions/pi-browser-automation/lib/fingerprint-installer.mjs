@@ -18,9 +18,8 @@ export async function installFingerprintChromium({ confirm = false } = {}) {
   if (process.platform !== "win32") throw new Error("the pinned installer currently supports Windows x64 only");
   const existing = discoverFingerprint();
   if (existing) return { installed: true, path: existing, reused: true, version: pinnedFingerprintBuild.version };
-  mkdirSync(paths.downloadsDir, { recursive: true });
-  mkdirSync(paths.vendorDir, { recursive: true });
-  const zipPath = join(paths.downloadsDir, `fingerprint-chromium-${pinnedFingerprintBuild.version}.zip`);
+  mkdirSync(paths.runtimeDownloadsDir, { recursive: true });
+  const zipPath = join(paths.runtimeDownloadsDir, `fingerprint-chromium-${pinnedFingerprintBuild.version}.zip`);
   const tempZip = `${zipPath}.partial`;
   let actual = existsSync(zipPath) ? await sha256File(zipPath) : "";
   if (actual && actual !== pinnedFingerprintBuild.sha256) {

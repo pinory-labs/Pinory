@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { rebuildPalaceTransaction } from "./palace-maintenance.ts";
+
+async function makeLivePalace() {
+	const root = await mkdtemp(path.join(os.tmpdir(), "mempalace-maintenance-"));
+	const palace = path.join(root, "palace");
+	await mkdir(palace, { recursive: true });
+	await writeFile(path.join(palace, "chroma.sqlite3"), "old", "utf8");
+	return { root, palace };
+}
+
+test("builds beside live, stops workers before swap, and cleans legacy backups", async () => {
+	const { root, palace } = await makeLivePalace();
+	try {
+		const backup = `${palace}.backup-old`;
+		await mkdir(backup, { recursive: true });
+		const events = [];
+		const result = await rebuildPalaceTransaction({
+			palace,
+			build: async (staging) => {
+				events.push("build");
+				await mkdir(staging, { recursive: true });
+				await writeFile(path.join(staging, "chroma.sqlite3"), "new", "utf8");
+				return "built";
+			},
+			validate: async (staging) => (await readdir(staging)).includes("chroma.sqlite3"),
+			stopWorkers: async () => {
+				events.push("stop");
+				assert.equal(await readFile(path.join(palace, "chroma.sqlite3"), "utf8"), "old");
+			},
+			cleanupLegacyBackups: async () => {
+				await rm(backup, { recursive: true, force: true });
+				return 1;
+			},
+		});
+
+		assert.deepEqual(events, ["build", "stop"]);
+		assert.equal(await readFile(path.join(palace, "chroma.sqlite3"), "utf8"), "new");
+		assert.match(result, /Palace rebuilt atomically/);
+		assert.equal((await readdir(root)).some((entry) => entry.includes(".old-") || entry.includes(".rebuild-")), false);
+		assert.equal((await readdir(root)).includes("palace.backup-old"), false);
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("leaves live palace untouched when staged build fails", async () => {
+	const { root, palace } = await makeLivePalace();
+	try {
+		await assert.rejects(
+			rebuildPalaceTransaction({
+				palace,
+				build: async () => { throw new Error("mine failed"); },
+				validate: () => true,
+				stopWorkers: async () => { throw new Error("must not stop"); },
+			}),
+			/mine failed/,
+		);
+		assert.equal(await readFile(path.join(palace, "chroma.sqlite3"), "utf8"), "old");
+		assert.equal((await readdir(root)).some((entry) => entry.includes(".rebuild-") || entry.includes(".old-")), false);
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("activates a caller-validated empty palace without a sqlite index", async () => {
+	const { root, palace } = await makeLivePalace();
+	try {
+		await rebuildPalaceTransaction({
+			palace,
+			build: async (staging) => {
+				await mkdir(staging, { recursive: true });
+				await writeFile(path.join(staging, "mempalace.yaml"), "rooms: []", "utf8");
+				return "empty";
+			},
+			validate: (staging) => !existsSync(path.join(staging, "chroma.sqlite3")) && existsSync(path.join(staging, "mempalace.yaml")),
+			stopWorkers: async () => {},
+		});
+		assert.equal(await readFile(path.join(palace, "mempalace.yaml"), "utf8"), "rooms: []");
+		assert.equal(existsSync(path.join(palace, "chroma.sqlite3")), false);
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("serializes concurrent rebuilds for one palace", async () => {
+	const { root, palace } = await makeLivePalace();
+	try {
+		let active = 0;
+		let maximum = 0;
+		const run = (value) => rebuildPalaceTransaction({
+			palace,
+			build: async (staging) => {
+				active++;
+				maximum = Math.max(maximum, active);
+				await mkdir(staging, { recursive: true });
+				await writeFile(path.join(staging, "chroma.sqlite3"), value, "utf8");
+				await new Promise((resolve) => setTimeout(resolve, 10));
+				active--;
+				return value;
+			},
+			validate: async (staging) => (await readdir(staging)).includes("chroma.sqlite3"),
+			stopWorkers: async () => {},
+		});
+
+		await Promise.all([run("one"), run("two")]);
+		assert.equal(maximum, 1);
+		assert.equal(await readFile(path.join(palace, "chroma.sqlite3"), "utf8"), "two");
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});

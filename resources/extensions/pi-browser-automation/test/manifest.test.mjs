@@ -23,6 +23,8 @@ test("plugin manifest declares a bundled Skill and lazy MCP server", () => {
   assert.equal(manifest.secrets, undefined);
   assert.equal(manifest.mcp.servers.browser.transport, "stdio");
   assert.equal(manifest.mcp.servers.browser.requestTimeoutMs, 120000);
+  assert.equal(manifest.mcp.servers.browser.toolTimeouts.workflow_replay, 3660000);
+  assert.equal(manifest.mcp.servers.browser.toolTimeouts.workflow_resume, 3660000);
   assert.equal(manifest.mcp.servers.browser.toolTimeouts.canvas_consistency_probe, 600000);
   assert.equal(manifest.mcp.servers.browser.restartMaxAttempts, 2);
   const panelCss = readFileSync(new URL("../ui/browser-panel.css", import.meta.url), "utf8");

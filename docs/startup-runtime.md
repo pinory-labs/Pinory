@@ -66,6 +66,8 @@ core 会对后端、Agent、channel 和插件子进程统一补齐实际存在�
 
 core 还会补 PiAgentUI 自己必须的通用环境变量，例如 `PI_CODING_AGENT_DIR`、`PI_CODING_AGENT_SESSION_DIR`、`PI_PACKAGE_DIR` 和 `PIAGENTUI_RESOURCES_DIR`。MemPalace、fd、rg 等可执行文件继续来自插件 vendor、`resources/tools`、系统 PATH 或 Docker 镜像。
 
+便携子进程的用户主目录统一为 `userdata\runtime-home`，Docker 中对应 `/data/runtime-home`。`HOME`、`USERPROFILE`、Windows `AppData`、XDG、`TEMP/TMP` 以及 npm/pnpm/pip/Corepack 缓存都在这个目录下生成，避免工具把运行文件散落到用户数据根目录。这里不保存 PiAgentUI 会话、项目和配置，停服后可以整体清理并按需重建。
+
 ## 启动预热
 
 后端监听端口后会立即异步预热 PiAgent 基础运行时。HTTP 端口不等待预热完成，但项目插件服务会排在基础运行时预热之后，避免插件后台服务和 PiAgent 基础包同时抢启动资源。预热只做通用模块缓存，不启动未启用插件，也不改变插件生命周期规则。

@@ -86,7 +86,7 @@ export function hostIdentity() {
 export async function probeIdentity(manager, session) {
   const runtime = await manager.ensurePage(session);
   const browser = await evaluate(runtime.connection, identityExpression);
-  const account = runtime.accountId ? getAccount(runtime.accountId) : null;
+  const account = runtime.accountId ? getAccount(runtime.accountId, runtime.accountScope) : null;
   const host = hostIdentity();
   const warnings = [];
 

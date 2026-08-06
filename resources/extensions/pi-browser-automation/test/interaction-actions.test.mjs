@@ -140,3 +140,152 @@ test("hover and drag preserve pointer-only human interaction envelopes", async (
   assert.ok(dragHarness.commands.some((entry) => entry.params.type === "mouseReleased" && entry.params.button === "left"));
   assert.equal(dragHarness.actions[0].type, "dragDrop");
 });
+
+test("actionability failures include hit-test diagnostics after a DOM replacement", async () => {
+  let actionabilitySamples = 0;
+  const runtime = {
+    interactionMode: "direct",
+    activeFrameLocator: null,
+    mouse: { x: 10, y: 10 },
+    refs: new Map([[7, { selector: "#submit", tag: "button", type: "", text: "Submit" }]]),
+    connection: {
+      async send(method, params = {}) {
+        if (method === "Page.bringToFront") return {};
+        if (method !== "Runtime.evaluate") return {};
+        const expression = params.expression;
+        if (expression.includes("receivesEvents")) {
+          actionabilitySamples += 1;
+          const replaced = actionabilitySamples > 1;
+          return { result: { value: {
+            attached: true,
+            visible: true,
+            receivesEvents: !replaced,
+            disabled: false,
+            editable: true,
+            rect: { x: 120, y: 80, width: 100, height: 40 },
+            nodeIdentity: { documentId: "document-1", nodeId: replaced ? 2 : 1 },
+            targetCenter: { x: 170, y: 100 },
+            hitPoint: { x: 170, y: 100 },
+            hitElement: replaced
+              ? { tag: "div", id: "overlay", class: "modal-overlay active" }
+              : { tag: "button", id: "submit", class: "primary" }
+          } } };
+        }
+        if (expression.includes("return {left:rect.left")) {
+          return { result: { value: {
+            left: 120, top: 80, right: 220, bottom: 120, width: 100, height: 40,
+            viewportWidth: 800, viewportHeight: 600, visible: true
+          } } };
+        }
+        return { result: { value: null } };
+      }
+    }
+  };
+  const manager = {
+    async ensureInteraction() { return runtime; },
+    get() { return runtime; },
+    record() {}
+  };
+
+  await assert.rejects(
+    interactions.click(manager, { session: "test", ref: 7 }),
+    (error) => {
+      assert.match(error.message, /element is covered and cannot receive pointer events/);
+      const diagnostics = JSON.parse(error.message.match(/diagnostics=(\{.*\})$/)[1]);
+      assert.equal(error.code, "BROWSER_ACTIONABILITY");
+      assert.deepEqual(error.diagnostics, diagnostics);
+      assert.equal(diagnostics.selector, "#submit");
+      assert.deepEqual(diagnostics.targetCenter, { x: 170, y: 100 });
+      assert.deepEqual(diagnostics.hitPoint, { x: 170, y: 100 });
+      assert.deepEqual(diagnostics.elementFromPoint, { tag: "div", id: "overlay", class: "modal-overlay active" });
+      assert.equal(diagnostics.domReplaced, true);
+      return true;
+    }
+  );
+});
+
+test("semantic postcondition timeouts include bounded native-control diagnostics", async () => {
+  const runtime = {
+    interactionMode: "direct",
+    activeFrameLocator: null,
+    mouse: { x: 10, y: 10 },
+    refs: new Map([[8, {
+      selector: "#plan-radio",
+      tag: "input",
+      type: "radio",
+      text: "Plan",
+      locator: { version: 1, candidates: [{ strategy: "selector", value: "#plan-radio" }] }
+    }]]),
+    connection: {
+      async send(method, params = {}) {
+        if (method === "Page.bringToFront") return {};
+        if (method !== "Runtime.evaluate") return {};
+        const expression = params.expression;
+        if (expression.includes("const labelControl")) return { result: { value: {
+          tag: "input",
+          type: "radio",
+          disabled: false,
+          checked: false,
+          nativeChecked: false,
+          ariaChecked: "false",
+          containerClass: "plan-option pending",
+          multiple: false,
+          selectedIndex: -1,
+          value: "plan",
+          options: []
+        } } };
+        if (expression.includes("return {left:rect.left")) return { result: { value: {
+          left: 120, top: 80, right: 220, bottom: 120, width: 100, height: 40,
+          viewportWidth: 800, viewportHeight: 600, visible: true
+        } } };
+        if (expression.includes("receivesEvents")) return { result: { value: {
+          attached: true,
+          visible: true,
+          receivesEvents: true,
+          disabled: false,
+          editable: false,
+          rect: { x: 120, y: 80, width: 100, height: 40 },
+          nodeIdentity: { documentId: "document-1", nodeId: 1 },
+          targetCenter: { x: 170, y: 100 },
+          hitPoint: { x: 170, y: 100 },
+          hitElement: { tag: "input", id: "plan-radio", class: "" }
+        } } };
+        if (expression.includes("viewportWidth: innerWidth")) return { result: { value: {
+          x: 120, y: 80, width: 100, height: 40, viewportWidth: 800, viewportHeight: 600, disabled: false
+        } } };
+        if (expression.includes("const timeoutMs")) return { result: { value: { settled: true, elapsed: 1, readyState: "complete" } } };
+        return { result: { value: null } };
+      }
+    }
+  };
+  const manager = {
+    async ensureInteraction() { return runtime; },
+    get() { return runtime; },
+    record() {}
+  };
+
+  await assert.rejects(
+    interactions.setChecked(manager, { session: "test", ref: 8, checked: true }),
+    (error) => {
+      const diagnostics = error.postconditionDiagnostics;
+      assert.equal(error.code, "BROWSER_POSTCONDITION_TIMEOUT");
+      assert.equal(diagnostics.action, "check");
+      assert.equal(diagnostics.condition, "checked");
+      assert.equal(diagnostics.selector, "#plan-radio");
+      assert.deepEqual(diagnostics.locator, runtime.refs.get(8).locator);
+      assert.deepEqual(diagnostics.expected, { checked: true });
+      assert.deepEqual(diagnostics.before, {
+        controlType: "radio",
+        checked: false,
+        nativeChecked: false,
+        ariaChecked: "false",
+        containerClass: "plan-option pending"
+      });
+      assert.deepEqual(diagnostics.last, diagnostics.before);
+      assert.ok(diagnostics.waitedMs >= 3000);
+      assert.ok(diagnostics.samples >= 2);
+      assert.equal(diagnostics.missingSamples, 0);
+      return true;
+    }
+  );
+});

@@ -560,7 +560,13 @@
                     </svg>
                     <span>{{ copiedMessageId === message.id ? '已复制' : '复制' }}</span>
                   </button>
-                  <button v-if="canEditFromMessage(message)" type="button" title="从这里编辑" @click="editFromMessage(message)">
+                  <button
+                    v-if="canEditFromMessage(message)"
+                    type="button"
+                    :disabled="isStreaming || isStoppingGeneration"
+                    :title="isStreaming || isStoppingGeneration ? '回复停止后可编辑' : '从这里编辑'"
+                    @click="editFromMessage(message)"
+                  >
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       <path d="m15 10 5 5-5 5"></path>
                       <path d="M4 4v7a4 4 0 0 0 4 4h12"></path>
@@ -735,7 +741,7 @@
               </div>
             </div>
             <div
-              v-if="turnPlan || isStreaming"
+              v-if="turnPlan || isStreaming || activeBackgroundMediaTask"
               ref="composerStatusStack"
               class="composer-status-stack"
               :class="{ muted: showJumpToBottom }"
@@ -771,6 +777,11 @@
                   </li>
                 </ol>
               </section>
+              <div v-if="activeBackgroundMediaTask" class="composer-live-status composer-media-status">
+                <span class="composer-live-spinner" aria-hidden="true"></span>
+                <strong>{{ activeBackgroundMediaTaskLabel }}</strong>
+                <span>完成后自动继续</span>
+              </div>
               <div v-if="isStreaming" class="composer-live-status">
                 <span class="composer-live-spinner" aria-hidden="true"></span>
                 <strong>{{ liveStreamStatusLabel }}</strong>
@@ -1075,11 +1086,11 @@
                     <span>{{ isCompacting ? '总结中...' : '总结' }}</span>
                   </button>
                 </div>
-                <button v-if="isStreaming" class="composer-tool-button stop-inline-button" type="button" title="停止生成" @click="stopGeneration">
+                <button v-if="isStreaming" class="composer-tool-button stop-inline-button" type="button" title="停止生成" :disabled="isStoppingGeneration" @click="stopGeneration">
                   <svg viewBox="0 0 10 10" aria-hidden="true">
                     <rect x="1.5" y="1.5" width="7" height="7" rx="1.5"></rect>
                   </svg>
-                  <span>停止</span>
+                  <span>{{ isStoppingGeneration ? '停止中' : '停止' }}</span>
                 </button>
               </div>
             </div>

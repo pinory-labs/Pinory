@@ -45,10 +45,14 @@ userdata\
   default\                    默认项目工作目录
   projects.json               PiAgentUI 项目助手列表
   logs\                       日志
-  tool-cache\                 工具缓存
+  runtime-home\               便携子进程主目录、临时文件和工具缓存
 ```
 
 `userdata\.pi` 是用户全局配置/数据目录，不是某个名叫 `agent` 的项目助手目录。
+
+`userdata\.pi\runtime\media-tasks.json` 是图片和视频后台任务的小型状态账本，`media-tasks.json.bak` 是上一版有效快照。账本只保存任务 ID、请求哈希、状态、时间、模型标识、会话分支 anchor 和结果路径，不保存提示词、密钥、参考图或 Base64；已结束记录按 14 天和 200 条双重上限清理。主账本不完整时从快照恢复；两者都不可写时拒绝启动新的收费媒体任务。不要把它们移动到 `runtime-home`，因为后者允许作为可重建缓存整体删除，而媒体任务状态需要在服务重启后用于报告“上游状态未知”和阻止误判。
+
+`userdata\runtime-home` 只承载 Agent、插件和命令行工具按系统环境变量生成的运行文件。`HOME`、`USERPROFILE`、`AppData`、XDG、临时目录以及 npm/pnpm/pip/Corepack 缓存都收口在这里，不再直接散落到 `userdata` 根目录。该目录不包含会话、项目、模型配置、插件数据或生成结果；空间不足时可以在 PiAgentUI 停止后整体删除，后续按需重建。
 
 ## 项目目录
 
@@ -90,6 +94,15 @@ resources\extensions          内置系统插件
 resources\themes              内置主题
 resources\presets             内置预设
 ```
+
+下载后由整个安装共享、且可重新生成的组件不属于 `resources`，统一放在 `runtime`。例如浏览器插件使用：
+
+```text
+runtime\browsers\fingerprint-chromium
+```
+
+浏览器账号、Cookie 和 Profile 是用户数据，不是程序资源。默认保存在 `<cwd>\.pi\data\pi-browser-automation`；
+只有显式选择全局作用域的数据才保存在 `userdata\.pi\data\pi-browser-automation`。
 
 内置系统插件放在 `resources\extensions` 只代表“可用”，不代表自动加载。`app\core\pi-extensions` 是 PiAgentUI core 自己注入 PiAgent 会话的内部桥接扩展，不给用户安装插件使用。
 

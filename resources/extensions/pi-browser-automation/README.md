@@ -24,7 +24,14 @@ Windows x64 is the only officially supported platform. The pinned fingerprint-ch
 
 Managed ordinary Chrome retains experimental macOS and Linux discovery paths because the CDP control layer is mostly portable, but those platforms have not passed the release suite. The fingerprint backend is rejected outside Windows instead of forcing a Windows fingerprint onto a mismatched host.
 
-Browser binaries are not bundled. Use `browser_environment` to inspect availability and `fingerprint_install` with explicit confirmation to download the pinned Windows ZIP.
+Browser binaries are not bundled. `browser_environment` only inspects availability. The first confirmed fingerprint launch
+automatically downloads the pinned Windows ZIP, verifies its SHA-256, and installs it into the shared runtime location.
+`fingerprint_install` remains available for explicit pre-installation or diagnostics.
+
+The downloaded fingerprint browser is installation-scoped at `runtime/browsers/fingerprint-chromium`. Workflows, runs,
+downloads, artifacts, and default accounts/Profiles are project-scoped under `<cwd>/.pi/data/pi-browser-automation`.
+Global accounts and Profiles live under `userdata/.pi/data/pi-browser-automation` and are never selected by fallback;
+pass `accountScope: "global"` explicitly. A bare `default` always means the current project's `project:default`.
 
 The project default is the saved `default` fingerprint-chromium account with `interactionMode: "humanized"`. An implicit `browser_launch` resolves to that identity. Ordinary Chrome or `interactionMode: "direct"` must be explicitly requested. Use `fingerprint_seed_search` to rank seeds against an ephemeral `127.0.0.1` calibration page, then use `browser_identity_probe` to inspect the chosen identity without contacting a detection website. Use `canvas_consistency_probe` to compare real and spoofed Canvas output across repeated draws, reloads, restarts, PNG APIs, iframe, OffscreenCanvas, and Worker contexts using disposable local Profiles only.
 
@@ -109,6 +116,8 @@ Because Canvas was the only spoofing surface that produced an explicit failure i
 ## Interaction behavior
 
 The plugin uses bounded Bezier pointer movement with optional overshoot correction, page-aware pauses, per-key keyboard events, CDP IME composition, corrected non-sensitive typing mistakes, eased segmented scrolling, CDP target activation, DOM/layout stability waits, and challenge-stop detection. Target activation is required after a popup or tab change so real CDP mouse and keyboard input does not hang on a background target. Windows acceptance verified that `Page.bringToFront` changed the active Chromium tab without changing the operating-system foreground-window PID; PiAgentUI remained the foreground application. Sensitive text always uses precise typing. These controls improve action mechanics and workflow pacing but do not make automation undetectable or reproduce every operating-system input detail.
+
+Action completion and application completion are separate contracts. DOM/layout quiet only means the page is mechanically ready for another observation; it does not prove that a delayed Vue/React state update, validation request, price recalculation, or business submission finished. Plain `click`, key, hover, and drag actions therefore do not guess an application-specific result. Commands that declare a target control state, currently `check`, `uncheck`, and `selectOption`, use one shared bounded postcondition poller: each sample resolves the original selector again, the expected state must remain stable briefly, and timeout errors persist the same structured action/condition/before/last receipts. Unified Workflows should follow ordinary actions with `waitForSelector`, `waitForHidden`, `waitForText`, `waitForUrl`, or the allowlisted `waitForState` step. `waitForState` supports `visible`, `text`, `value`, `attribute`, `count`, `checked`, `selected`, `expanded`, and `disabled`; it never evaluates workflow-provided JavaScript. Use a fixed-duration `wait` only when no observable condition exists.
 
 Within a site, prefer visible navigation, search, menus, pagination, and links instead of direct deep-link jumps. Direct URLs are mainly for the initial trusted entry, explicitly requested targets, public diagnostics, or recovery when the normal UI route is unavailable. This preserves normal referrer, history, and application state. See `skills/browser-automation/references/interaction-behavior.md`.
 

@@ -8,7 +8,7 @@ import { connectPage, evaluate, listPageTargets, waitForCdp } from "./cdp.mjs";
 import { paths } from "./paths.mjs";
 import { clearControlHandoff, clearControlState, isAgentMutationMethod, noteAgentBrowserInput, readControlHandoff } from "./manual-control.mjs";
 import { resolveAccountProxy } from "./proxy-gateway.mjs";
-import { accountProfileDir, assertSessionName, ensureDataDirs, getAccount, isInside, readJson, withDataLock, writeJson } from "./storage.mjs";
+import { accountProfileDir, accountProfileLocksDir, assertSessionName, ensureDataDirs, getAccount, isInside, readJson, withDataLock, writeJson } from "./storage.mjs";
 import { sleep } from "./timing.mjs";
 
 export class BrowserManager {
@@ -26,10 +26,11 @@ export class BrowserManager {
       const oldOwnerPid = Number(summary.ownerPid);
       if (summary.mode === "attached" || summary.usesProxyGateway || summary.browserPidVerified !== true) continue;
       if (!isProcessAlive(browserPid) || isProcessAlive(oldOwnerPid)) continue;
-      if (!summary.profileDir || !isInside(paths.profilesDir, summary.profileDir)) continue;
+      const profileRoot = summary.accountScope === "global" ? paths.globalProfilesDir : paths.profilesDir;
+      if (!summary.profileDir || !isInside(profileRoot, summary.profileDir)) continue;
       const profileName = basename(summary.profileDir);
       try {
-        const profileLock = adoptDirectoryLock(join(paths.profileLocksDir, `${profileName}.lock`), {
+        const profileLock = adoptDirectoryLock(join(accountProfileLocksDir(summary.accountScope), `${profileName}.lock`), {
           label: `browser Profile ${profileName}`,
           expectedBrowserPid: browserPid,
           expectedOwnerPid: oldOwnerPid,
@@ -63,7 +64,7 @@ export class BrowserManager {
   environment() {
     const chromePath = discoverChrome();
     const fingerprintPath = discoverFingerprint();
-    const defaultAccount = getAccount("default");
+    const defaultAccount = getAccount("default", "project");
     return {
       platform: process.platform,
       node: process.version,
@@ -91,36 +92,46 @@ export class BrowserManager {
       defaults: {
         backend: "fingerprint",
         accountId: "default",
+        accountScope: "project",
         interactionMode: "humanized",
         configured: defaultAccount?.mode === "fingerprint"
       },
-      dataRoot: paths.dataRoot,
+      storage: {
+        projectDataRoot: paths.dataRoot,
+        globalDataRoot: paths.globalDataRoot,
+        browserRuntimeRoot: paths.fingerprintDir
+      },
       activeSessions: [...this.sessions.values()].map(runtimeSummary),
       persistedRuntimes: Object.values(readRuntimeRegistry().runtimes ?? {})
     };
   }
 
-  async launch({ session, accountId, mode, url = "about:blank", headed = true, interactionMode, signal, transientAccount, disposable = false }) {
+  async launch({ session, accountId, accountScope = "project", mode, url = "about:blank", headed = true, interactionMode, signal, transientAccount, disposable = false }) {
     assertSessionName(session);
     throwIfAborted(signal);
     if (this.sessions.has(session)) throw new Error(`session already exists: ${session}`);
-    const account = transientAccount ?? (accountId ? getAccount(accountId) : null);
-    if (accountId && !account) throw new Error(`unknown account: ${accountId}`);
+    const account = transientAccount ?? (accountId ? getAccount(accountId, accountScope) : null);
+    if (accountId && !account) throw new Error(`unknown ${accountScope} account: ${accountId}`);
     const selectedMode = mode === "chrome" ? "chrome" : mode === "fingerprint" ? "fingerprint" : account?.mode ?? "chrome";
     if (selectedMode === "fingerprint" && process.platform !== "win32") {
       throw new Error("fingerprint-chromium is officially supported on Windows x64 only; use mode=chrome as an experimental backend on this platform");
     }
     const selectedInteractionMode = interactionMode === "direct" ? "direct" : account?.interactionMode ?? "humanized";
     validateBrowserUrl(url, account);
-    const executable = account?.browserPath || (selectedMode === "fingerprint" ? discoverFingerprint() : discoverChrome());
+    let executable = account?.browserPath || (selectedMode === "fingerprint" ? discoverFingerprint() : discoverChrome());
+    if (!executable && selectedMode === "fingerprint" && !account?.browserPath) {
+      const { installFingerprintChromium } = await import("./fingerprint-installer.mjs");
+      const installation = await installFingerprintChromium({ confirm: true });
+      executable = installation.path;
+    }
     if (!executable || !existsSync(executable)) {
       throw new Error(selectedMode === "fingerprint"
-        ? "fingerprint-chromium is not installed; use fingerprint_install first or set browserPath on the account"
+        ? "fingerprint-chromium installation is unavailable; retry the launch or set browserPath on the account"
         : "Google Chrome was not found");
     }
     const profileDir = account ? accountProfileDir(account) : join(paths.profilesDir, `session-${session}`);
     const profileName = account?.profileName ?? `session-${session}`;
-    const profileLock = acquireDirectoryLock(join(paths.profileLocksDir, `${profileName}.lock`), {
+    const profileLock = acquireDirectoryLock(join(accountProfileLocksDir(account?.accountScope), `${profileName}.lock`), {
       label: `browser Profile ${profileName}`,
       timeoutMs: 500,
       metadata: { session, accountId: account?.id, profileDir }
@@ -145,6 +156,7 @@ export class BrowserManager {
       runtime = {
         session,
         accountId: transientAccount ? undefined : account?.id,
+        accountScope: transientAccount ? undefined : account?.accountScope,
         mode: selectedMode,
         disposable,
         allowedDomains: disposable ? account?.allowedDomains ?? [] : undefined,
@@ -207,7 +219,7 @@ export class BrowserManager {
     }
   }
 
-  async connect({ session, cdpUrl, accountId, interactionMode = "humanized" }) {
+  async connect({ session, cdpUrl, accountId, accountScope = "project", interactionMode = "humanized" }) {
     assertSessionName(session);
     if (this.sessions.has(session)) throw new Error(`session already exists: ${session}`);
     const normalized = normalizeCdpUrl(cdpUrl);
@@ -215,6 +227,7 @@ export class BrowserManager {
     const runtime = {
       session,
       accountId,
+      accountScope: accountId ? accountScope : undefined,
       mode: "attached",
       interactionMode: interactionMode === "direct" ? "direct" : "humanized",
       cdpUrl: normalized,
@@ -274,7 +287,7 @@ export class BrowserManager {
       clearControlHandoff(session);
       return null;
     }
-    validateBrowserUrl(selected.url, current.policyAccount ?? (current.accountId ? getAccount(current.accountId) : null));
+    validateBrowserUrl(selected.url, current.policyAccount ?? (current.accountId ? getAccount(current.accountId, current.accountScope) : null));
     const runtime = await this.ensurePage(session, selected.id, { skipHandoff: true });
     clearControlHandoff(session);
     return runtime;
@@ -468,7 +481,7 @@ export class BrowserManager {
     const selected = listed.find((frame) => frame.id === targetId);
     if (!selected?.attached) throw new Error("iframe is not attached or ready; call browser_frames again");
     const internal = runtime.frameTreeFrames.get(targetId);
-    validateBrowserUrl(internal?.url, runtime.policyAccount ?? (runtime.accountId ? getAccount(runtime.accountId) : null));
+    validateBrowserUrl(internal?.url, runtime.policyAccount ?? (runtime.accountId ? getAccount(runtime.accountId, runtime.accountScope) : null));
     runtime.activeFrameTargetId = targetId;
     runtime.activeFrameKind = selected.kind;
     runtime.activeFrameLocator = buildFrameLocator(listed, selected);
@@ -516,7 +529,7 @@ export class BrowserManager {
     const targets = await listPageTargets(current.cdpUrl);
     const selected = targets.find((target) => target.id === targetId);
     if (!selected) throw new Error("page target is no longer available");
-    validateBrowserUrl(selected.url, current.policyAccount ?? (current.accountId ? getAccount(current.accountId) : null));
+    validateBrowserUrl(selected.url, current.policyAccount ?? (current.accountId ? getAccount(current.accountId, current.accountScope) : null));
     const runtime = await this.ensurePage(session, targetId);
     await focusPage(runtime.connection);
     const settled = await waitForPageSettled(runtime.connection, { timeoutMs: 3500, quietMs: 300 });
@@ -584,7 +597,7 @@ export class BrowserManager {
         (!urlContains || target.url.includes(String(urlContains))) &&
         (!titleContains || target.title.includes(String(titleContains))));
       if (selected) {
-        validateBrowserUrl(selected.url, runtime.policyAccount ?? (runtime.accountId ? getAccount(runtime.accountId) : null));
+        validateBrowserUrl(selected.url, runtime.policyAccount ?? (runtime.accountId ? getAccount(runtime.accountId, runtime.accountScope) : null));
         if (switchTo) await this.switchTab(session, selected.id);
         return { found: true, switched: Boolean(switchTo), id: selected.id, title: selected.title, url: safeEventUrl(selected.url) };
       }
@@ -597,7 +610,7 @@ export class BrowserManager {
     await this.syncManualHandoff(session);
     noteAgentBrowserInput(session);
     const runtime = this.get(session);
-    validateBrowserUrl(url, runtime.policyAccount ?? (runtime.accountId ? getAccount(runtime.accountId) : null));
+    validateBrowserUrl(url, runtime.policyAccount ?? (runtime.accountId ? getAccount(runtime.accountId, runtime.accountScope) : null));
     runtime.activeFrameTargetId = null;
     runtime.activeFrameKind = null;
     runtime.activeFrameLocator = null;
@@ -1072,6 +1085,7 @@ function runtimeSummary(runtime) {
   return {
     session: runtime.session,
     accountId: runtime.accountId,
+    accountScope: runtime.accountScope,
     mode: runtime.mode,
     disposable: runtime.disposable === true || undefined,
     recovered: runtime.recovered === true || undefined,

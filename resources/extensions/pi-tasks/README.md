@@ -11,8 +11,8 @@ resources/extensions/pi-tasks
 Plugin data:
 <project>/.pi/data/pi-tasks
 
-Global registry only:
-userdata/.pi/agent/data/pi-tasks/projects.json
+Project enumeration is owned by PiAgentUI core:
+userdata/projects.json
 ```
 
 The extension is discoverable from `resources/extensions`, but PiAgentUI does not load it until the user enables it in `Skill/插件 -> 插件`.
@@ -25,7 +25,7 @@ PiAgent 计划任务扩展：统一管理定时 heartbeat、定时 dream，以�
 - 原生 Pi 可放在 `~/.pi/agent/extensions/pi-tasks`，但 PiAgentUI 会关闭默认自动加载，由自己的插件启用清单决定是否加载。
 - 各项目是否执行任务由自己的 `plugins.entries.pi-tasks.enabled` 控制。
 - 项目数据放在当前项目自己的 `.pi/data/pi-tasks/`。
-- 全局目录只保留项目登记表 `~/.pi/agent/data/pi-tasks/projects.json`，用于默认多项目后台调度。
+- 插件不维护全局数据。多项目枚举由 PiAgentUI 宿主读取 `userdata/projects.json`，它不是 `pi-tasks` 数据。
 
 ## 特殊内置任务
 
@@ -124,8 +124,7 @@ PiAgentUI 不单独做混合运行记录页。运行记录跟着具体计划显�
 
 当前实现：
 
-- PiAgentUI 启动后，当前项目会写入 `~/.pi/agent/data/pi-tasks/projects.json`。
-- 调度器读取 `projects.json`，为所有已登记且仍启用 `plugins.entries.pi-tasks.enabled=true` 的项目启动后台 scheduler。
+- PiAgentUI 宿主读取自己的 `userdata/projects.json`，为所有已登记且仍启用 `plugins.entries.pi-tasks.enabled=true` 的项目启动后台 scheduler。
 - scheduler 只判断任务是否到期，不直接在当前聊天里执行任务。
 - 任务到期后，为目标项目启动独立 headless Pi CLI 子进程：
 

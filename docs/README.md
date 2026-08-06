@@ -20,6 +20,7 @@
 | SYSTEM / AGENTS / APPEND_SYSTEM 合成规则 | `prompts.md` |
 | skill / prompt / theme 资源层级 | `resources.md` |
 | 插件加载、启用、配置、右侧插件面板、后台生命周期、依赖、OpenClaw 兼容 | `plugin-management.md` |
+| 插件全局/项目数据、默认读取、写入、合并、删除和内置插件审计 | `plugin-data-scopes.md` |
 | OpenClaw 商店、SkillHub / ClawHub 搜索、迁移安装 | `plugin-stores.md` |
 | MCP 工具、工具清单缓存、按需连接 | `mcp.md` |
 | 发送栏 Skill/能力选择、插件三态、MCP schema 延迟加载 | `capability-loading.md` |
@@ -34,6 +35,7 @@
 
 ```text
 plugin-management.md       插件主规则：级别、启用、配置、生命周期、依赖、OpenClaw 兼容
+plugin-data-scopes.md      插件数据主规则：全局/项目作用域、默认读写、合并、删除和审计
 plugin-stores.md           OpenClaw 商店、SkillHub / ClawHub 搜索和迁移安装
 mcp.md                     MCP 声明、缓存、按需连接和关闭规则
 secrets.md                 SecretRef 权限、用户确认、Broker 和 Provider 规则

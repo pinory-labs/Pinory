@@ -18,6 +18,26 @@ userdata\.pi         用户全局
 
 `resources` 只提供默认值，不写用户数据。
 
+## 插件运行数据作用域
+
+插件代码、安装级运行组件、全局用户资产和项目数据是四种不同内容，不能共享一个 `dataRoot`：
+
+```text
+resources/extensions/<plugin-id>        内置插件代码，只读
+runtime/<component>                     当前安装共享、可重新下载的运行组件
+userdata/.pi/data/<plugin-id>           用户显式创建的全局数据
+<cwd>/.pi/data/<plugin-id>              当前项目数据，默认作用域
+```
+
+`pi-browser-automation` 的 fingerprint-chromium 安装在
+`runtime/browsers/fingerprint-chromium`，整个 PiAgentUI 安装只下载一次。账号和 Profile 默认写入当前项目；
+只有调用方显式传入 `accountScope: "global"` 时才读取或修改全局账号和 Profile。同名账号不合并、不覆盖、
+不自动 fallback，因此裸 `default` 始终表示当前项目的 `project:default`。
+
+Workflow、运行记录、任务、截图、下载、控制状态和运行锁都属于当前项目。MCP 宿主必须注入
+`PIAGENTUI_RUNTIME_DIR`、`PIAGENTUI_AGENT_DIR` 和 `PIAGENTUI_PROJECT_DIR`，插件不得根据自身位于
+`resources/extensions` 的安装路径推测任何可写目录。
+
 ## Skills
 
 内置：
@@ -173,7 +193,7 @@ configSchema
 uiHints
 ```
 
-`skills` 是相对插件根目录的 Skill 目录。只有插件启用后，这些 Skill 才会进入会话运行环境。
+`skills` 是相对插件根目录的 Skill 目录。只有插件启用后，这些 Skill 才会进入会话运行环境。进入环境后，`disable-model-invocation: true` 的 Skill 仍只接受本轮显式选择；其他 Skill 默认对模型可见。deferred MCP 工具由模型按需搜索激活，用户无需为了加载工具重复选择已启用插件的 Skill。详见 [`capability-loading.md`](capability-loading.md)。
 
 `configSchema` 和 `uiHints` 用来生成插件配置表单。配置值不写进 manifest，而是写进对应作用域的 `settings.json`。
 

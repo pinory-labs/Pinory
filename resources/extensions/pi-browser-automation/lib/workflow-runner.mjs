@@ -18,6 +18,7 @@ import {
 } from "./interactions.mjs";
 import { resolveNodeExpression } from "./page-state.mjs";
 import { prepareLocator } from "./anchor-formula.mjs";
+import { waitForPostcondition } from "./postconditions.mjs";
 import { getWorkflowRun, listWorkflowRuns, pruneWorkflowRuns, saveWorkflowRun } from "./storage.mjs";
 import { sleep } from "./timing.mjs";
 import { workflowHash } from "./workflow-schema.mjs";
@@ -314,25 +315,65 @@ async function executeLeaf(context, step, items) {
 
 async function waitForWorkflowState(manager, session, step, expected, locator) {
   const timeout = clamp(step.waitTimeoutMs ?? step.timeoutMs ?? 10000, 100, 300000);
-  const deadline = Date.now() + timeout;
-  let last;
-  while (Date.now() < deadline) {
+  const verification = await waitForPostcondition(async () => {
     const runtime = await manager.ensureInteraction(session);
     await assertNoChallenge(runtime.connection);
     if (step.type === "waitForSelector" || step.type === "waitForHidden") {
-      last = await inspectLocator(runtime.connection, locator);
-      if (step.type === "waitForSelector" ? last.visibleCount > 0 : last.visibleCount === 0) return last;
-    } else if (step.type === "waitForText") {
-      last = await pageSnapshot(runtime.connection);
-      if (compareText(last.text, expected, step.match)) return { matched: true };
-    } else if (step.type === "waitForUrl") {
-      const root = await manager.ensurePage(session);
-      last = await evaluate(root.connection, "location.href");
-      if (compareText(last, expected, step.match)) return { matched: true, url: last };
+      const inspected = await inspectLocator(runtime.connection, locator);
+      return { matched: step.type === "waitForSelector" ? inspected.visibleCount > 0 : inspected.visibleCount === 0, result: inspected };
     }
-    await sleep(100);
-  }
-  throw new Error(`${step.id} condition did not become true before timeout`);
+    if (step.type === "waitForText") {
+      const snapshot = await pageSnapshot(runtime.connection);
+      return { matched: compareText(snapshot.text, expected, step.match), result: { matched: true } };
+    }
+    if (step.type === "waitForUrl") {
+      const root = await manager.ensurePage(session);
+      const url = await evaluate(root.connection, "location.href");
+      return { matched: compareText(url, expected, step.match), result: { matched: true, url } };
+    }
+    if (step.type === "waitForState") {
+      const inspected = await inspectLocator(runtime.connection, locator, step.attribute);
+      const actual = workflowStateValue(inspected, step.property);
+      return {
+        matched: compareWorkflowState(actual, expected, step.match),
+        result: { matched: true, property: step.property, actual }
+      };
+    }
+    return { matched: false, result: null };
+  }, (sample) => sample.matched, {
+    timeoutMs: timeout,
+    pollMs: 100,
+    stableMs: step.stableMs ?? 150
+  });
+  if (verification.matched) return verification.value.result;
+  const error = new Error(`${step.id} condition did not become true before timeout`);
+  error.code = "BROWSER_WAIT_TIMEOUT";
+  error.waitDiagnostics = {
+    stepId: String(step.id ?? "").slice(0, 80),
+    type: String(step.type ?? "").slice(0, 80),
+    property: step.type === "waitForState" ? String(step.property ?? "").slice(0, 80) : null,
+    waitedMs: verification.waitedMs,
+    samples: verification.samples,
+    lastMatched: Boolean(verification.value?.matched)
+  };
+  throw error;
+}
+
+function workflowStateValue(inspected, property) {
+  if (property === "visible") return inspected.visibleCount > 0;
+  if (property === "text") return inspected.text;
+  if (property === "value") return inspected.value;
+  if (property === "attribute") return inspected.attribute;
+  if (property === "count") return inspected.count;
+  if (["checked", "selected", "expanded", "disabled"].includes(property)) return inspected[property];
+  return undefined;
+}
+
+function compareWorkflowState(actual, expected, match) {
+  if (typeof expected === "boolean") return actual === expected;
+  if (typeof expected === "number") return Number(actual) === expected;
+  if (expected === null) return actual === null;
+  return compareText(actual, expected, match);
 }
 
 async function assertWorkflowState(manager, session, step, expected, locator) {
@@ -396,7 +437,7 @@ async function resolveUniqueSelector(manager, session, locator) {
 
 async function inspectLocator(connection, locator, attribute) {
   const selectors = locatorSelectors(locator);
-  if (!selectors.length) return { count: 0, visibleCount: 0, text: "", value: "", attribute: null };
+  if (!selectors.length) return emptyInspectedState();
   let best = null;
   for (const selector of selectors) {
     const result = await inspectSelector(connection, selector, attribute);
@@ -423,15 +464,25 @@ async function inspectSelector(connection, selector, attribute) {
     };
     if (selector.startsWith('shadowpath:') || selector.startsWith('locatorpath:')) {
       const element = ${resolveNodeExpression(selector)};
-      return { count: element ? 1 : 0, visibleCount: visible(element) ? 1 : 0, text: String(element?.innerText || element?.textContent || '').replace(/\\s+/g,' ').trim(), value: element?.value ?? '', attribute: element && attribute ? element.getAttribute(attribute) : null };
+      const subject = element?.tagName === 'LABEL' ? (element.control || element.querySelector('input,select,textarea,[role="checkbox"],[role="radio"],[role="option"]')) : element;
+      const nativeChecked = typeof subject?.checked === 'boolean' ? subject.checked : null;
+      const nativeSelected = typeof subject?.selected === 'boolean' ? subject.selected : null;
+      return { count: element ? 1 : 0, visibleCount: visible(element) ? 1 : 0, text: String(element?.innerText || element?.textContent || '').replace(/\\s+/g,' ').trim(), value: subject?.value ?? '', attribute: subject && attribute ? subject.getAttribute(attribute) : null, checked: nativeChecked === null ? subject?.getAttribute('aria-checked') === 'true' : nativeChecked, selected: nativeSelected === null ? subject?.getAttribute('aria-selected') === 'true' : nativeSelected, expanded: subject?.getAttribute('aria-expanded') === null ? null : subject?.getAttribute('aria-expanded') === 'true', disabled: Boolean(subject?.disabled || subject?.getAttribute('aria-disabled') === 'true') };
     }
     let elements = [];
-    try { elements = [...document.querySelectorAll(selector)]; } catch { return { count: 0, visibleCount: 0, text: '', value: '', attribute: null }; }
+    try { elements = [...document.querySelectorAll(selector)]; } catch { return { count: 0, visibleCount: 0, text: '', value: '', attribute: null, checked: null, selected: null, expanded: null, disabled: null }; }
     const visibleElements = elements.filter(visible);
     const element = visibleElements[0] ?? elements[0] ?? null;
-    return { count: elements.length, visibleCount: visibleElements.length, text: String(element?.innerText || element?.textContent || '').replace(/\\s+/g,' ').trim(), value: element?.value ?? '', attribute: element && attribute ? element.getAttribute(attribute) : null };
+    const subject = element?.tagName === 'LABEL' ? (element.control || element.querySelector('input,select,textarea,[role="checkbox"],[role="radio"],[role="option"]')) : element;
+    const nativeChecked = typeof subject?.checked === 'boolean' ? subject.checked : null;
+    const nativeSelected = typeof subject?.selected === 'boolean' ? subject.selected : null;
+    return { count: elements.length, visibleCount: visibleElements.length, text: String(element?.innerText || element?.textContent || '').replace(/\\s+/g,' ').trim(), value: subject?.value ?? '', attribute: subject && attribute ? subject.getAttribute(attribute) : null, checked: nativeChecked === null ? subject?.getAttribute('aria-checked') === 'true' : nativeChecked, selected: nativeSelected === null ? subject?.getAttribute('aria-selected') === 'true' : nativeSelected, expanded: subject?.getAttribute('aria-expanded') === null ? null : subject?.getAttribute('aria-expanded') === 'true', disabled: subject ? Boolean(subject.disabled || subject.getAttribute('aria-disabled') === 'true') : null };
   })()`;
   return await evaluate(connection, expression);
+}
+
+function emptyInspectedState() {
+  return { count: 0, visibleCount: 0, text: "", value: "", attribute: null, checked: null, selected: null, expanded: null, disabled: null };
 }
 
 async function pageSnapshot(connection) {
@@ -634,11 +685,88 @@ function safeError(error) {
   const diagnostics = Array.isArray(error?.locatorDiagnostics)
     ? error.locatorDiagnostics.slice(0, 12).map((item) => ({ selector: String(item.selector ?? "").slice(0, 180), count: Number(item.count) || 0, visibleCount: Number(item.visibleCount) || 0 }))
     : undefined;
+  const actionabilityDiagnostics = sanitizeActionabilityDiagnostics(error?.diagnostics);
+  const postconditionDiagnostics = sanitizePostconditionDiagnostics(error?.postconditionDiagnostics);
+  const waitDiagnostics = sanitizeWaitDiagnostics(error?.waitDiagnostics);
   return {
     code: String(error?.code ?? "WORKFLOW_STEP_FAILED").slice(0, 80),
     message: String(error?.message ?? error).replace(/[\r\n]+/g, " ").slice(0, 500),
-    ...(diagnostics ? { locatorDiagnostics: diagnostics } : {})
+    ...(diagnostics ? { locatorDiagnostics: diagnostics } : {}),
+    ...(actionabilityDiagnostics ? { actionabilityDiagnostics } : {}),
+    ...(postconditionDiagnostics ? { postconditionDiagnostics } : {}),
+    ...(waitDiagnostics ? { waitDiagnostics } : {})
   };
+}
+
+function sanitizeActionabilityDiagnostics(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const point = (candidate) => candidate && typeof candidate === "object" && !Array.isArray(candidate)
+    && Number.isFinite(Number(candidate.x)) && Number.isFinite(Number(candidate.y))
+    ? { x: Number(candidate.x), y: Number(candidate.y) }
+    : null;
+  const hit = value.elementFromPoint && typeof value.elementFromPoint === "object" && !Array.isArray(value.elementFromPoint)
+    ? {
+        tag: String(value.elementFromPoint.tag ?? "").slice(0, 50),
+        id: String(value.elementFromPoint.id ?? "").slice(0, 180),
+        class: String(value.elementFromPoint.class ?? "").slice(0, 300)
+      }
+    : null;
+  return {
+    selector: String(value.selector ?? "").slice(0, 500),
+    targetCenter: point(value.targetCenter),
+    hitPoint: point(value.hitPoint),
+    elementFromPoint: hit,
+    domReplaced: Boolean(value.domReplaced)
+  };
+}
+
+function sanitizePostconditionDiagnostics(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return {
+    action: String(value.action ?? "").slice(0, 80),
+    condition: String(value.condition ?? "").slice(0, 80),
+    selector: String(value.selector ?? "").slice(0, 500),
+    locator: sanitizeDiagnosticLocator(value.locator),
+    expected: sanitizePostconditionState(value.expected),
+    before: sanitizePostconditionState(value.before),
+    last: sanitizePostconditionState(value.last),
+    waitedMs: Math.max(0, Math.round(Number(value.waitedMs) || 0)),
+    samples: Math.max(0, Math.round(Number(value.samples) || 0)),
+    missingSamples: Math.max(0, Math.round(Number(value.missingSamples) || 0)),
+    stableMs: Math.max(0, Math.round(Number(value.stableMs) || 0))
+  };
+}
+
+function sanitizePostconditionState(value, depth = 0) {
+  if (value === null || value === undefined || typeof value === "boolean" || typeof value === "number") return value ?? null;
+  if (typeof value === "string") return value.slice(0, 300);
+  if (depth >= 3) return "[TRUNCATED]";
+  if (Array.isArray(value)) return value.slice(0, 20).map((item) => sanitizePostconditionState(item, depth + 1));
+  if (typeof value !== "object") return String(value).slice(0, 300);
+  return Object.fromEntries(Object.entries(value).slice(0, 20).map(([key, item]) => [String(key).slice(0, 80), sanitizePostconditionState(item, depth + 1)]));
+}
+
+function sanitizeWaitDiagnostics(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return {
+    stepId: String(value.stepId ?? "").slice(0, 80),
+    type: String(value.type ?? "").slice(0, 80),
+    property: value.property === null || value.property === undefined ? null : String(value.property).slice(0, 80),
+    waitedMs: Math.max(0, Math.round(Number(value.waitedMs) || 0)),
+    samples: Math.max(0, Math.round(Number(value.samples) || 0)),
+    lastMatched: Boolean(value.lastMatched)
+  };
+}
+
+function sanitizeDiagnosticLocator(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  try {
+    const serialized = JSON.stringify(value);
+    if (serialized.length <= 2000) return JSON.parse(serialized);
+    return { truncated: true, preview: serialized.slice(0, 1800) };
+  } catch {
+    return null;
+  }
 }
 
 function sanitizeChallenge(challenge) {

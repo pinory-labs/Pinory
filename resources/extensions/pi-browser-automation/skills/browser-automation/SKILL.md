@@ -7,6 +7,8 @@ description: Control rendered web pages with fixed browser identities, humanized
 
 Use `mcp__pi-browser-automation__browser__*` tools.
 
+When this enabled plugin uses deferred tool loading, call `piagentui_search_tools` internally for each exact tool name needed by the procedure. A bounded search result that omits a required tool is not evidence that the plugin lacks it: search again and never skip a required step. The user does not need to select this Skill explicitly just to make an enabled plugin available.
+
 ## Choose A Mode
 
 - **Explore**: one-off, unfamiliar, short-lived, or frequently changing pages. The model reads state before each action; adaptation is better but Token cost grows with actions.
@@ -19,11 +21,13 @@ Recurring work defaults to Workflow. Read [workflow-modes.md](references/workflo
 1. Call `browser_environment`; reuse a matching session or launch the fixed `default` fingerprint identity.
 2. Call `browser_state` before ref-based actions and again after navigation or material page changes.
 3. Use indexed browser actions; use `browser_frames` and switch frame context when needed.
-4. Verify resulting state, URL, popup, dialog, download, or business confirmation. A click alone is not success.
+4. Verify resulting state, URL, popup, dialog, download, or business confirmation. A click alone is not success, and DOM quiet is not proof that framework or business state finished updating.
 5. If the task will recur, record/promote the successful trace instead of exploring again.
 
 ## Workflow
 
+- Before replay, make sure every named lifecycle and Workflow tool is active. In particular, load both `browser_launch` and `workflow_replay` when a project Skill requires them.
+- Keep action mechanics separate from business completion. `check`, `uncheck`, and `selectOption` verify their declared control state; after ordinary clicks use `waitForSelector`, `waitForHidden`, `waitForText`, `waitForUrl`, or allowlisted `waitForState` conditions. Do not use a fixed-duration `wait` when an observable condition exists.
 - Replay a known local or hash-pinned Skill Workflow once with `workflow_replay`; read `workflow_run_result` only on failure.
 - Global Skill scope is the default. Use `skillScope="project"` only for a Workflow bundled under the current project's `.pi/skills` root.
 - Large structured inputs should use one-time `parameterSetId`; keep arrays and step traces out of model context.

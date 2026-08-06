@@ -21,13 +21,16 @@ Author once:
 2. Record a clean trace or start deterministic recording.
 3. Promote to Unified Workflow version 1.
 4. Replace fragile ordinals with top-level TargetPlans and `targetRef`; use bounded anchor relations for nearby business semantics.
-5. Add assertions, side-effect boundaries, popup/frame lifecycle, outputs, and challenge behavior.
+5. Add explicit postconditions, assertions, side-effect boundaries, popup/frame lifecycle, outputs, and challenge behavior.
 6. Validate, dry-run, and replay end to end before publishing.
 7. Bundle the Workflow as a hash-pinned direct `references/*.json` file in a global or project Skill.
 
 Replay rules:
 - Runtime values fill declared parameters; they never become selector or formula code.
 - Targets must resolve to exactly one visible element.
+- Plain `click`, key, hover, and drag steps promise event delivery, not an inferred business result. Follow them with `waitForSelector`, `waitForHidden`, `waitForText`, `waitForUrl`, or `waitForState` when later steps depend on asynchronous state.
+- `waitForState` is an allowlisted element-state wait for `visible`, `text`, `value`, `attribute`, `count`, `checked`, `selected`, `expanded`, or `disabled`. Use `stableMs` when a transient match must not pass; do not replace observable conditions with fixed sleeps.
+- `check`, `uncheck`, and `selectOption` are semantic actions and verify their declared target state through the shared bounded postcondition engine, including selector re-resolution after framework node replacement.
 - Formal replay does not auto-heal selectors.
 - A challenge pauses as `waiting_for_user`; resume only after explicit user handling.
 - Keep model-visible output compact. Persist detailed steps and target proofs for failure diagnostics.

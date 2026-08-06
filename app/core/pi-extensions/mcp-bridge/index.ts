@@ -28,6 +28,7 @@ import {
 import { registerMcpRuntime, waitForMcpProcessExit } from "../../mcp-runtime-registry.ts";
 import { secretBroker, type SecretPermission } from "../../secret-broker.ts";
 import { createMcpWorkerEnvironment } from "../../mcp-worker-env.ts";
+import { agentDir, runtimeDir } from "../../paths.ts";
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 type JsonObject = Record<string, unknown>;
@@ -323,7 +324,12 @@ async function startMcpServer(
     }
   });
   const brokerEnv = createSecretBrokerEnvironment(plan, runtimeId, cwd);
-  const workerEnv = { ...brokerEnv, PIAGENTUI_PROJECT_DIR: cwd };
+  const workerEnv = {
+    ...brokerEnv,
+    PIAGENTUI_AGENT_DIR: agentDir,
+    PIAGENTUI_PROJECT_DIR: cwd,
+    PIAGENTUI_RUNTIME_DIR: runtimeDir
+  };
   const brokerToken = brokerEnv?.PIAGENTUI_SECRET_BROKER_TOKEN;
   if (brokerToken) {
     configSensitiveValues.push(brokerToken);

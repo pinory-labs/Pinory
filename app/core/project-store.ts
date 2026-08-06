@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, parse, relative, resolve } from "node:path";
 import { isAbortMessage } from "../shared/abort-message.ts";
+import { parseMediaTaskSummary } from "../shared/media-task-summary.ts";
 import { listProjectDirectory } from "./project-files.ts";
+import { mediaTaskCustomType } from "./media-task-registry.ts";
 import { appHomeDir, defaultProjectDir, projectRoot, projectsFile, sessionDir } from "./paths.ts";
 import { isPathInsideDirectory, isSameOrInsideDirectory, normalizePathInput, normalizeRelativePathForCompare, pathKey, pathsEqual } from "./path-utils.ts";
 import type { JsonValue, UiMessage, UiMessageBlock, UiMessageContent, UiMessageContentBlock, UiMessageImageContent, UiProject, UiProjectFile, UiSession } from "./types.ts";
@@ -634,8 +636,9 @@ function extractCompactionMarker(value: unknown): SessionCompactionMarker | null
 function normalizeMessage(value: unknown, fallbackId: string): UiMessage | null {
   if (typeof value !== "object" || value === null) return null;
   const record = value as Record<string, unknown>;
-  const role = normalizeRole(record.role);
+  const role = normalizeRole(record);
   if (!role) return null;
+  const mediaTask = parseMediaTaskSummary(record.details);
   const blocks = projectUiMessageBlocks(contentToBlocks(record.content), role);
   const content = projectUiMessageContent(normalizeMessageContent(record.content), role);
   const rawStopReason = typeof record.stopReason === "string" ? record.stopReason : undefined;
@@ -650,23 +653,36 @@ function normalizeMessage(value: unknown, fallbackId: string): UiMessage | null 
     blocks: blocks.length > 0 ? blocks : undefined,
     time: typeof record.timestamp === "number" ? formatTime(new Date(record.timestamp)) : undefined,
     provider: typeof record.provider === "string" ? record.provider : undefined,
-    model: typeof record.model === "string" ? record.model : undefined,
+    model: typeof record.model === "string"
+      ? record.model
+      : mediaTask?.model
+        ? mediaTask.model
+        : undefined,
     api: typeof record.api === "string" ? record.api : undefined,
     stopReason: aborted ? "aborted" : rawStopReason,
     errorMessage: aborted ? undefined : rawErrorMessage,
-    toolName: typeof record.toolName === "string" ? record.toolName : undefined,
+    toolName: typeof record.toolName === "string"
+      ? record.toolName
+      : mediaTask?.kind === "image"
+        ? "image_generate"
+        : mediaTask?.kind === "video"
+          ? "video_generate"
+          : undefined,
     toolCallId: typeof record.toolCallId === "string" ? record.toolCallId : undefined,
     clientTurnId: typeof record.clientTurnId === "string" ? record.clientTurnId : undefined,
     clientMessageId: typeof record.clientMessageId === "string" ? record.clientMessageId : undefined,
     isError: aborted ? false : typeof record.isError === "boolean" ? record.isError : undefined,
-    usage: readUsage(record.usage)
+    usage: readUsage(record.usage),
+    mediaTask
   };
 }
 
-function normalizeRole(role: unknown): UiMessage["role"] | null {
+function normalizeRole(record: Record<string, unknown>): UiMessage["role"] | null {
+  const role = record.role;
   if (role === "user" || role === "assistant") return role;
   if (role === "toolResult") return "tool";
   if (role === "system") return "system";
+  if (role === "custom" && record.customType === mediaTaskCustomType && record.display !== false) return "assistant";
   return null;
 }
 

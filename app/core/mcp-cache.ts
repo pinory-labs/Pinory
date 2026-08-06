@@ -7,7 +7,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
-import { appHomeDir } from "./paths.ts";
+import { agentDir, appHomeDir, runtimeDir } from "./paths.ts";
 import { registerMcpRuntime, waitForMcpProcessExit } from "./mcp-runtime-registry.ts";
 import { collectSensitiveValues } from "./mcp-security.ts";
 import type { McpServerPlan } from "./mcp-plan.ts";
@@ -225,7 +225,11 @@ function createTransport(plan: McpServerPlan): Transport {
     return new StdioClientTransport({
       command: config.command,
       args: config.args ?? [],
-      env: createMcpWorkerEnvironment(config.env, { PIAGENTUI_PROJECT_DIR: plan.projectPath }),
+      env: createMcpWorkerEnvironment(config.env, {
+        PIAGENTUI_AGENT_DIR: agentDir,
+        PIAGENTUI_PROJECT_DIR: plan.projectPath,
+        PIAGENTUI_RUNTIME_DIR: runtimeDir
+      }),
       cwd: config.cwd,
       stderr: "pipe"
     });

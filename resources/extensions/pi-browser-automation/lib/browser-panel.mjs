@@ -386,7 +386,7 @@ function validateTargetUrl(url, runtime) {
 }
 
 function validateUrl(url, runtime) {
-  const account = runtime.accountId ? getAccount(runtime.accountId) : runtime.allowedDomains?.length ? { id: runtime.accountId ?? runtime.session, allowedDomains: runtime.allowedDomains } : null;
+  const account = runtime.accountId ? getAccount(runtime.accountId, runtime.accountScope) : runtime.allowedDomains?.length ? { id: runtime.accountId ?? runtime.session, allowedDomains: runtime.allowedDomains } : null;
   validateBrowserUrl(url, account);
 }
 

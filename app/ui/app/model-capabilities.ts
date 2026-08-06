@@ -1,4 +1,5 @@
 import type { ModelCapabilityKind } from "./types";
+import { capabilityProtocolOptions } from "../../shared/model-capability-protocols";
 
 export type CapabilityTab = {
   id: ModelCapabilityKind;
@@ -30,33 +31,11 @@ export const capabilityKindDescriptions: Record<ModelCapabilityKind, string> = {
 };
 
 export const capabilityApiOptions: Record<ModelCapabilityKind, Array<{ id: string; label: string }>> = {
-  embedding: [
-    { id: "openai-embeddings", label: "OpenAI-compatible Embeddings" },
-    { id: "custom-http", label: "自定义 HTTP" },
-    { id: "plugin-provider", label: "插件 Provider" }
-  ],
-  imageGeneration: [
-    { id: "openai-images", label: "OpenAI-compatible Images" },
-    { id: "google-generative-ai", label: "Google Generative AI" },
-    { id: "pi-ai-images", label: "pi-ai Images" },
-    { id: "plugin-provider", label: "插件 Provider" },
-    { id: "custom-http", label: "自定义 HTTP" }
-  ],
-  videoGeneration: [
-    { id: "openai-video-async", label: "OpenAI-compatible Video" },
-    { id: "plugin-provider", label: "插件 Provider" },
-    { id: "custom-http", label: "自定义 HTTP" }
-  ],
-  textToSpeech: [
-    { id: "openai-audio-speech", label: "OpenAI-compatible Speech" },
-    { id: "plugin-provider", label: "插件 Provider" },
-    { id: "custom-http", label: "自定义 HTTP" }
-  ],
-  speechToText: [
-    { id: "openai-audio-transcriptions", label: "OpenAI-compatible Transcriptions" },
-    { id: "plugin-provider", label: "插件 Provider" },
-    { id: "custom-http", label: "自定义 HTTP" }
-  ]
+  embedding: [...capabilityProtocolOptions.embedding],
+  imageGeneration: [...capabilityProtocolOptions.imageGeneration],
+  videoGeneration: [...capabilityProtocolOptions.videoGeneration],
+  textToSpeech: [...capabilityProtocolOptions.textToSpeech],
+  speechToText: [...capabilityProtocolOptions.speechToText]
 };
 
 export const imageResponseModeOptions: Array<{ id: string; label: string }> = [

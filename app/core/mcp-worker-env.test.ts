@@ -7,13 +7,15 @@ test("MCP worker environments exclude provider credentials and accept broker-sco
   process.env.VAULT_TOKEN = "provider-master-token";
   try {
     const env = createMcpWorkerEnvironment(
-      { DEMO: "configured", PIAGENTUI_PROJECT_DIR: "untrusted-project" },
-      { PIAGENTUI_SECRET_BROKER_TOKEN: "runtime-token", PIAGENTUI_PROJECT_DIR: "trusted-project" }
+      { DEMO: "configured", PIAGENTUI_AGENT_DIR: "bad-global", PIAGENTUI_PROJECT_DIR: "bad-project", PIAGENTUI_RUNTIME_DIR: "bad-runtime" },
+      { PIAGENTUI_SECRET_BROKER_TOKEN: "runtime-token", PIAGENTUI_AGENT_DIR: "global", PIAGENTUI_PROJECT_DIR: "project", PIAGENTUI_RUNTIME_DIR: "runtime" }
     );
     assert.equal(env.VAULT_TOKEN, undefined);
     assert.equal(env.DEMO, "configured");
     assert.equal(env.PIAGENTUI_SECRET_BROKER_TOKEN, "runtime-token");
-    assert.equal(env.PIAGENTUI_PROJECT_DIR, "trusted-project");
+    assert.equal(env.PIAGENTUI_AGENT_DIR, "global");
+    assert.equal(env.PIAGENTUI_PROJECT_DIR, "project");
+    assert.equal(env.PIAGENTUI_RUNTIME_DIR, "runtime");
     assert.throws(
       () => createMcpWorkerEnvironment({ VAULT_TOKEN: "inline" }),
       /Secret Provider credential/

@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import type { MediaTaskRegistry } from "./media-task-registry.ts";
 import { AgentSessionWrapper, destroyAllRpcSessions, invalidateRpcSessions, invalidateRpcSessionsForCwd } from "./rpc-manager.ts";
 import type { AgentSessionLike, ModelLike } from "./pi-types.ts";
 
@@ -80,6 +81,46 @@ test("navigates to an edit target before applying the prompt model", async () =>
     "model:gpt-5.6-sol",
     "prompt:gpt-5.6-sol"
   ]);
+});
+
+test("returns the actual leaf selected by user-message navigation", async () => {
+  let leafId: string | null = "assistant-leaf";
+  const inner = {
+    sessionId: "edit-session",
+    sessionFile: "",
+    isStreaming: false,
+    isCompacting: false,
+    autoCompactionEnabled: true,
+    autoRetryEnabled: true,
+    thinkingLevel: "off",
+    model: undefined,
+    modelRuntime: { getModel() { return undefined; } },
+    sessionManager: { getLeafId() { return leafId; } },
+    settingsManager: {},
+    agent: {},
+    messages: [],
+    extensionRunner: { hasHandlers() { return false; } },
+    async navigateTree(targetId: string) {
+      assert.equal(targetId, "user-entry");
+      leafId = null;
+      return { cancelled: false, editorText: "first prompt" };
+    },
+    setThinkingLevel() {},
+    subscribe() { return () => undefined; },
+    dispose() {}
+  } as unknown as AgentSessionLike;
+  const session = new AgentSessionWrapper(inner);
+
+  try {
+    const result = await session.send({ type: "navigate_tree", targetId: "user-entry" }) as {
+      cancelled?: boolean;
+      editorText?: string;
+      leafId?: string | null;
+    };
+    assert.deepEqual(result, { cancelled: false, editorText: "first prompt", leafId: null });
+  } finally {
+    await session.destroy();
+  }
 });
 
 test("uses the session model runtime for explicit model changes", async () => {
@@ -360,6 +401,92 @@ test("keeps client ids until a delayed follow-up is committed", async () => {
   } finally {
     Date.now = originalDateNow;
     await session.destroy();
+  }
+});
+
+test("idle cleanup waits for an active tool turn to finish", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let streaming = true;
+  let disposeCount = 0;
+  const inner = {
+    sessionId: "long-tool-session",
+    sessionFile: "",
+    get isStreaming() {
+      return streaming;
+    },
+    isCompacting: false,
+    messages: [],
+    extensionRunner: {
+      hasHandlers() {
+        return false;
+      }
+    },
+    subscribe() {
+      return () => undefined;
+    },
+    dispose() {
+      disposeCount += 1;
+    }
+  } as unknown as AgentSessionLike;
+  const session = new AgentSessionWrapper(inner);
+  session.start();
+
+  try {
+    t.mock.timers.tick(10 * 60 * 1000);
+    await Promise.resolve();
+    assert.equal(session.isAlive(), true);
+    assert.equal(disposeCount, 0);
+
+    streaming = false;
+    t.mock.timers.tick(10 * 60 * 1000);
+    await Promise.resolve();
+    assert.equal(session.isAlive(), false);
+    assert.equal(disposeCount, 1);
+  } finally {
+    await session.destroy();
+    t.mock.timers.reset();
+  }
+});
+
+test("idle cleanup keeps a detached media task session alive", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const previousRegistry = globalThis.__piAgentUiMediaTaskRegistry;
+  let mediaTaskActive = true;
+  let disposeCount = 0;
+  globalThis.__piAgentUiMediaTaskRegistry = {
+    hasActiveForSession(sessionId: string) {
+      assert.equal(sessionId, "media-session");
+      return mediaTaskActive;
+    }
+  } as unknown as MediaTaskRegistry;
+  const inner = {
+    sessionId: "media-session",
+    sessionFile: "",
+    isStreaming: false,
+    isCompacting: false,
+    messages: [],
+    extensionRunner: { hasHandlers() { return false; } },
+    subscribe() { return () => undefined; },
+    dispose() { disposeCount += 1; }
+  } as unknown as AgentSessionLike;
+  const session = new AgentSessionWrapper(inner);
+  session.start();
+
+  try {
+    t.mock.timers.tick(10 * 60 * 1000);
+    await Promise.resolve();
+    assert.equal(session.isAlive(), true);
+    assert.equal(disposeCount, 0);
+
+    mediaTaskActive = false;
+    t.mock.timers.tick(10 * 60 * 1000);
+    await Promise.resolve();
+    assert.equal(session.isAlive(), false);
+    assert.equal(disposeCount, 1);
+  } finally {
+    globalThis.__piAgentUiMediaTaskRegistry = previousRegistry;
+    await session.destroy();
+    t.mock.timers.reset();
   }
 });
 

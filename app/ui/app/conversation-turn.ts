@@ -4,6 +4,7 @@ export type ConversationTurnMeta = {
   key: string;
   firstAssistantId: string | null;
   lastAssistantId: string | null;
+  mediaTaskIds: readonly string[];
   modelLabel: string;
   usage: ChatMessageUsage | null;
   usageCalls: number;
@@ -16,6 +17,37 @@ export type AssistantRenderProjection = {
   renderAnchorByAssistantId: Map<string, string>;
   hiddenAssistantIds: Set<string>;
 };
+
+export function persistedUserEntryId(message: ChatMessage): string | null {
+  if (message.role !== "user") return null;
+  const entryId = message.entryId?.trim() ?? "";
+  if (!entryId || entryId.startsWith("pending-") || entryId.startsWith("local-user-")) return null;
+  return entryId;
+}
+
+export function unpersistedUserClientMessageIds(messages: readonly ChatMessage[]): string[] {
+  const clientMessageIds = new Set<string>();
+  for (const message of messages) {
+    if (message.role !== "user" || persistedUserEntryId(message)) continue;
+    const clientMessageId = message.clientMessageId?.trim() ?? "";
+    if (clientMessageId) clientMessageIds.add(clientMessageId);
+  }
+  return [...clientMessageIds];
+}
+
+export function hasPersistedUserClientMessageIds(
+  messages: readonly ChatMessage[],
+  expectedClientMessageIds: readonly string[]
+): boolean {
+  if (expectedClientMessageIds.length === 0) return true;
+  const remaining = new Set(expectedClientMessageIds);
+  for (const message of messages) {
+    if (!persistedUserEntryId(message)) continue;
+    const clientMessageId = message.clientMessageId?.trim() ?? "";
+    if (clientMessageId) remaining.delete(clientMessageId);
+  }
+  return remaining.size === 0;
+}
 
 export function buildConversationTurnProjection(
   messages: readonly ChatMessage[],
@@ -33,10 +65,12 @@ export function buildConversationTurnProjection(
     const renderedAssistantIds = assistants.map((message) => renderAnchorByAssistantId.get(message.id) ?? message.id);
     const labels = orderedModelLabels(assistants);
     const usage = aggregateUsage(assistants);
+    const mediaTaskIds = [...new Set(turn.flatMap((message) => message.mediaTask?.taskId ? [message.mediaTask.taskId] : []))];
     const meta: ConversationTurnMeta = {
       key: turn.find((message) => message.role === "user")?.id ?? `visible-turn-${turnIndex}`,
       firstAssistantId: renderedAssistantIds[0] ?? null,
       lastAssistantId: renderedAssistantIds.at(-1) ?? null,
+      mediaTaskIds,
       modelLabel: labels.join(" -> ") || (assistants.length > 0 ? fallbackModelLabel : ""),
       usage: usage.calls > 0 ? usage.value : null,
       usageCalls: usage.calls

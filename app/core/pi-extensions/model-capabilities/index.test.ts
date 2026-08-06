@@ -1,7 +1,20 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import test from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import modelCapabilities, { requestImage, type ResolvedCapabilityModel } from "./index.ts";
+import modelCapabilities, {
+  CapabilityRequestTimeoutError,
+  CapabilityRequestSetupError,
+  CapabilityTransportError,
+  deliverMediaTaskMessage,
+  finishOrDetachMediaTask,
+  mediaTaskActionToolResult,
+  requestImage,
+  resolveCapabilityTimeoutMs,
+  setCapabilityFetchForTests,
+  type ResolvedCapabilityModel
+} from "./index.ts";
+import type { MediaTaskRecord, MediaTaskRegistry } from "../../media-task-registry.ts";
 
 type BeforeAgentStartHandler = (event: {
   systemPrompt: string;
@@ -23,9 +36,11 @@ const onePixelPng = Buffer.from(
 test("capability tools inject one compact active-tool prompt without duplicate metadata", async () => {
   const previousKinds = process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS;
   const handlers: BeforeAgentStartHandler[] = [];
+  const eventNames: string[] = [];
   const tools: PromptTool[] = [];
   const pi = {
     on(name: string, handler: BeforeAgentStartHandler) {
+      eventNames.push(name);
       if (name === "before_agent_start") handlers.push(handler);
     },
     registerTool(tool: PromptTool) {
@@ -38,6 +53,7 @@ test("capability tools inject one compact active-tool prompt without duplicate m
     modelCapabilities(pi);
 
     assert.deepEqual(tools.map((tool) => tool.name), ["image_generate", "video_generate", "text_to_speech", "speech_to_text"]);
+    assert.deepEqual(eventNames, ["session_start", "session_tree", "agent_settled", "before_agent_start"]);
     assert.equal(tools.some((tool) => tool.promptSnippet || tool.promptGuidelines), false);
     assert.equal(tools.every((tool) => JSON.stringify(tool.constrainedSampling) === JSON.stringify({ type: "json_schema", strict: "prefer" })), true);
     assert.equal(handlers.length, 1);
@@ -48,12 +64,158 @@ test("capability tools inject one compact active-tool prompt without duplicate m
     }) as { systemPrompt?: string } | undefined;
     assert.equal(
       result?.systemPrompt,
-      "base\n\nCapability tools:\n- Use `image_generate` to create or edit images; pass image-to-image references in `inputImagePaths`."
+      "base\n\nCapability tools:\n- Use `image_generate` to create or edit images; pass image-to-image references in `inputImagePaths`. A detached generation ends the current turn, then wakes the session once with its result so you can continue the original request. Never poll, cancel, or resubmit it unless the user explicitly asks in a later turn."
     );
   } finally {
     if (previousKinds === undefined) delete process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS;
     else process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS = previousKinds;
   }
+});
+
+test("media tool completion stays synchronous only for quick results", async (t) => {
+  await t.test("quick upstream errors are returned by the original tool call", async () => {
+    const record = createMediaTaskRecord({
+      status: "failed",
+      phase: "upstream_rejected",
+      upstreamState: "rejected",
+      error: "upstream rejected the request"
+    });
+    let consumed = "";
+    const registry = {
+      consumeTerminal(taskId: string) {
+        consumed = taskId;
+        return record;
+      },
+      releaseDelivery() {
+        assert.fail("quick results must not be released for asynchronous delivery");
+      }
+    } as unknown as MediaTaskRegistry;
+
+    await assert.rejects(
+      finishOrDetachMediaTask(registry, {
+        record,
+        duplicate: false,
+        completion: Promise.resolve(record)
+      }, "image", 5),
+      /upstream rejected the request/
+    );
+    assert.equal(consumed, record.id);
+  });
+
+  await t.test("slow results detach and release exactly one completion delivery", async () => {
+    const record = createMediaTaskRecord();
+    let releases = 0;
+    const registry = {
+      releaseDelivery(taskId: string) {
+        assert.equal(taskId, record.id);
+        releases += 1;
+      }
+    } as unknown as MediaTaskRegistry;
+    const completion = new Promise<MediaTaskRecord>(() => undefined);
+
+    const result = await finishOrDetachMediaTask(registry, {
+      record,
+      duplicate: false,
+      completion
+    }, "image", 5) as { details: { async: boolean; duplicate: boolean }; terminate?: boolean };
+    assert.equal(result.details.async, true);
+    assert.equal(result.details.duplicate, false);
+    assert.equal(result.terminate, true);
+    assert.equal(releases, 1);
+  });
+
+  await t.test("a concurrent duplicate cannot release the primary quick-result hold", async () => {
+    const record = createMediaTaskRecord();
+    let releases = 0;
+    const registry = {
+      releaseDelivery() {
+        releases += 1;
+      }
+    } as unknown as MediaTaskRegistry;
+
+    const result = await finishOrDetachMediaTask(registry, {
+      record,
+      duplicate: true
+    }, "image", 0) as { details: { async: boolean; duplicate: boolean }; terminate?: boolean };
+    assert.equal(result.details.duplicate, true);
+    assert.equal(result.terminate, true);
+    assert.equal(releases, 0);
+  });
+});
+
+test("media completion is confirmed on its originating branch and wakes one continuation", () => {
+  const record = createMediaTaskRecord({
+    anchorEntryId: "branch-anchor",
+    status: "succeeded",
+    phase: "completed",
+    upstreamState: "completed",
+    output: {
+      filePath: "C:/test/Attachments/result.png",
+      projectPath: "Attachments/result.png",
+      mimeType: "image/png"
+    }
+  });
+  const entries: Array<Record<string, unknown>> = [];
+  const sends: Array<{ display?: boolean; options?: { triggerTurn?: boolean } }> = [];
+  const pi = {
+    sendMessage(message: { customType: string; display?: boolean; details?: unknown }, options?: { triggerTurn?: boolean }) {
+      sends.push({ display: message.display, options });
+      entries.push({
+        id: `custom-${sends.length}`,
+        type: "custom_message",
+        customType: message.customType,
+        details: message.details
+      });
+    }
+  } as unknown as ExtensionAPI;
+  const ctx = {
+    isIdle: () => true,
+    sessionManager: {
+      getSessionId: () => record.sessionId,
+      getEntries: () => entries,
+      getBranch: () => entries
+    }
+  } as unknown as Parameters<typeof deliverMediaTaskMessage>[1];
+
+  assert.equal(deliverMediaTaskMessage(pi, ctx, record), false);
+  assert.equal(sends.length, 0);
+
+  entries.push({ id: "branch-anchor", type: "message" });
+  assert.equal(deliverMediaTaskMessage(pi, ctx, record), true);
+  assert.deepEqual(sends, [
+    { display: true, options: { triggerTurn: false } },
+    { display: false, options: { triggerTurn: true } }
+  ]);
+  assert.equal(deliverMediaTaskMessage(pi, ctx, record), true);
+  assert.equal(sends.length, 2);
+
+  const unconfirmedPi = { sendMessage() {} } as unknown as ExtensionAPI;
+  const secondRecord = { ...record, id: "media-unconfirmed" };
+  assert.equal(deliverMediaTaskMessage(unconfirmedPi, ctx, secondRecord), false);
+});
+
+test("media status ends only while work is still running", () => {
+  const running = mediaTaskActionToolResult(createMediaTaskRecord(), "status") as { terminate?: boolean };
+  assert.equal(running.terminate, true);
+
+  const succeeded = mediaTaskActionToolResult(createMediaTaskRecord({
+    status: "succeeded",
+    phase: "completed",
+    upstreamState: "completed",
+    output: {
+      filePath: "C:/test/Attachments/result.png",
+      projectPath: "Attachments/result.png",
+      mimeType: "image/png"
+    }
+  }), "status") as { content: Array<{ text: string }>; terminate?: boolean };
+  assert.equal(succeeded.terminate, undefined);
+  assert.match(succeeded.content[0]?.text ?? "", /Attachments\/result\.png/);
+
+  const cancelled = mediaTaskActionToolResult(createMediaTaskRecord({
+    status: "cancelled",
+    phase: "cancelled"
+  }), "cancel") as { terminate?: boolean };
+  assert.equal(cancelled.terminate, true);
 });
 
 test("OpenAI-compatible image requests use the endpoint required by their inputs", async (t) => {
@@ -149,6 +311,235 @@ test("OpenAI-compatible image requests use the endpoint required by their inputs
   });
 });
 
+test("capability models use bounded defaults while preserving positive model overrides", () => {
+  assert.equal(resolveCapabilityTimeoutMs("imageGeneration", null), 15 * 60_000);
+  assert.equal(resolveCapabilityTimeoutMs("videoGeneration", undefined), 30 * 60_000);
+  assert.equal(resolveCapabilityTimeoutMs("textToSpeech", null), 2 * 60_000);
+  assert.equal(resolveCapabilityTimeoutMs("speechToText", null), 5 * 60_000);
+  assert.equal(resolveCapabilityTimeoutMs("imageGeneration", 1_234_567), 1_234_567);
+  assert.equal(resolveCapabilityTimeoutMs("imageGeneration", 0), 15 * 60_000);
+});
+
+test("capability requests bypass Undici's shorter built-in response timers", async () => {
+  const resolved = createResolvedModel();
+  let dispatcher: unknown;
+
+  await withFetch(async (_input, init) => {
+    dispatcher = (init as RequestInit & { dispatcher?: unknown } | undefined)?.dispatcher;
+    return Response.json({ data: [{ b64_json: onePixelPng.toString("base64") }] });
+  }, async () => {
+    await requestImage(resolved, {
+      prompt: "slow but valid image",
+      size: "",
+      quality: "",
+      inputImages: []
+    });
+  });
+
+  assert.ok(dispatcher);
+});
+
+test("capability HTTP runtime pairs a compatible fetch and dispatcher", async () => {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ data: [{ b64_json: onePixelPng.toString("base64") }] }));
+  });
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once("error", rejectListen);
+    server.listen(0, "127.0.0.1", resolveListen);
+  });
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    const resolved = createResolvedModel();
+    resolved.baseUrl = `http://127.0.0.1:${address.port}/v1`;
+    const result = await requestImage(resolved, {
+      prompt: "local transport compatibility",
+      size: "",
+      quality: "",
+      inputImages: []
+    });
+    assert.deepEqual(result.bytes, onePixelPng);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolveClose, rejectClose) => {
+      server.close((error) => error ? rejectClose(error) : resolveClose());
+    });
+  }
+});
+
+test("image request timeout is explicit and never retries a paid generation", async () => {
+  const resolved = createResolvedModel();
+  resolved.timeoutMs = 20;
+  let calls = 0;
+
+  await withFetch(async (_input, init) => {
+    calls += 1;
+    return new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      const abort = () => reject(new DOMException("This operation was aborted", "AbortError"));
+      if (signal?.aborted) abort();
+      else signal?.addEventListener("abort", abort, { once: true });
+    });
+  }, async () => {
+    await assert.rejects(
+      requestImage(resolved, {
+        prompt: "slow image",
+        size: "",
+        quality: "",
+        inputImages: []
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof CapabilityRequestTimeoutError);
+        assert.equal(error.code, "PIAGENTUI_CAPABILITY_REQUEST_TIMEOUT");
+        assert.match(error.message, /上游任务可能仍在运行或计费/);
+        return true;
+      }
+    );
+  });
+
+  assert.equal(calls, 1);
+});
+
+test("the explicit timeout remains active while the response body is streaming", async () => {
+  const resolved = createResolvedModel();
+  resolved.timeoutMs = 20;
+  let calls = 0;
+
+  await withFetch(async (_input, init) => {
+    calls += 1;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const abort = () => controller.error(new DOMException("body read aborted", "AbortError"));
+        if (init?.signal?.aborted) abort();
+        else init?.signal?.addEventListener("abort", abort, { once: true });
+      }
+    });
+    return new Response(stream, { status: 200, headers: { "Content-Type": "application/json" } });
+  }, async () => {
+    await assert.rejects(
+      requestImage(resolved, {
+        prompt: "slow response body",
+        size: "",
+        quality: "",
+        inputImages: []
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof CapabilityRequestTimeoutError);
+        assert.match(error.message, /上游任务可能仍在运行或计费/);
+        return true;
+      }
+    );
+  });
+
+  assert.equal(calls, 1);
+});
+
+test("user cancellation remains an abort instead of being reported as a local timeout", async () => {
+  const resolved = createResolvedModel();
+  const controller = new AbortController();
+  controller.abort();
+
+  await withFetch(async (_input, init) => {
+    assert.equal(init?.signal?.aborted, true);
+    throw new DOMException("This operation was aborted", "AbortError");
+  }, async () => {
+    await assert.rejects(
+      requestImage(resolved, {
+        prompt: "cancelled image",
+        size: "",
+        quality: "",
+        inputImages: [],
+        signal: controller.signal
+      }),
+      (error: unknown) => {
+        assert.equal(error instanceof CapabilityRequestTimeoutError, false);
+        assert.equal(error instanceof DOMException ? error.name : "", "AbortError");
+        return true;
+      }
+    );
+  });
+});
+
+test("transport failures expose the underlying cause and unknown upstream state", async () => {
+  const resolved = createResolvedModel();
+  const cause = Object.assign(new Error("Headers Timeout Error"), { code: "UND_ERR_HEADERS_TIMEOUT" });
+
+  await withFetch(async () => {
+    throw new TypeError("fetch failed", { cause });
+  }, async () => {
+    await assert.rejects(
+      requestImage(resolved, {
+        prompt: "ambiguous image",
+        size: "",
+        quality: "",
+        inputImages: []
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof CapabilityTransportError);
+        assert.match(error.message, /Headers Timeout Error \(UND_ERR_HEADERS_TIMEOUT\)/);
+        assert.match(error.message, /可能仍在运行或计费/);
+        assert.match(error.message, /请勿自动重试/);
+        return true;
+      }
+    );
+  });
+});
+
+test("local request validation failures state that nothing was sent upstream", async () => {
+  const resolved = createResolvedModel();
+  const cause = Object.assign(new Error("invalid onRequestStart method"), { code: "UND_ERR_INVALID_ARG" });
+
+  await withFetch(async () => {
+    throw new TypeError("fetch failed", { cause });
+  }, async () => {
+    await assert.rejects(
+      requestImage(resolved, {
+        prompt: "invalid local transport",
+        size: "",
+        quality: "",
+        inputImages: []
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof CapabilityRequestSetupError);
+        assert.match(error.message, /请求未发送/);
+        assert.match(error.message, /上游未收到/);
+        assert.match(error.message, /UND_ERR_INVALID_ARG/);
+        return true;
+      }
+    );
+  });
+});
+
+test("upstream image errors keep their original HTTP details", async () => {
+  const resolved = createResolvedModel();
+  let calls = 0;
+
+  await withFetch(async () => {
+    calls += 1;
+    return Response.json({
+      error: {
+        message: "4K pixel count exceeds the upstream limit",
+        type: "invalid_request_error",
+        code: "invalid_size"
+      }
+    }, { status: 400 });
+  }, async () => {
+    await assert.rejects(
+      requestImage(resolved, {
+        prompt: "oversized image",
+        size: "4096x2048",
+        quality: "",
+        inputImages: []
+      }),
+      /HTTP 400.*invalid_request_error.*invalid_size.*4K pixel count exceeds the upstream limit/
+    );
+  });
+
+  assert.equal(calls, 1);
+});
+
 function createResolvedModel(): ResolvedCapabilityModel {
   return {
     key: "test/image-model",
@@ -179,6 +570,27 @@ function createResolvedModel(): ResolvedCapabilityModel {
   };
 }
 
+function createMediaTaskRecord(overrides: Partial<MediaTaskRecord> = {}): MediaTaskRecord {
+  const now = new Date().toISOString();
+  return {
+    id: "media-test",
+    kind: "image",
+    sessionId: "session-test",
+    cwd: "C:/test",
+    requestHash: "hash",
+    model: "provider/image",
+    status: "running",
+    phase: "waiting_upstream",
+    timeoutMs: 60_000,
+    createdAt: now,
+    startedAt: now,
+    updatedAt: now,
+    upstreamState: "unknown",
+    delivery: "held",
+    ...overrides
+  };
+}
+
 function imageResponse(): Response {
   return Response.json({ data: [{ b64_json: onePixelPng.toString("base64") }] });
 }
@@ -187,11 +599,10 @@ async function withFetch(
   mock: (input: URL | RequestInfo, init?: RequestInit) => Promise<Response>,
   run: () => Promise<void>
 ): Promise<void> {
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = mock as typeof fetch;
+  setCapabilityFetchForTests(mock as typeof fetch);
   try {
     await run();
   } finally {
-    globalThis.fetch = originalFetch;
+    setCapabilityFetchForTests(null);
   }
 }

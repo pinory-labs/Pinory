@@ -99,7 +99,7 @@ const stateExpression = String.raw`(() => {
     return {
       tag, role, type, text, accessibleName: name,
       selector, locator: {version:1, candidates: candidates.slice(0, 12), expected:{tag, role, type, text}}, shadow: root instanceof ShadowRoot,
-      disabled: Boolean(element.disabled || element.getAttribute('aria-disabled') === 'true'), checked: Boolean(element.checked || element.getAttribute('aria-checked') === 'true'),
+      disabled: Boolean(element.disabled || element.getAttribute('aria-disabled') === 'true'), checked: typeof element.checked === 'boolean' ? element.checked : element.getAttribute('aria-checked') === 'true',
       selected: Boolean(element.selected || element.getAttribute('aria-selected') === 'true'), expanded: element.getAttribute('aria-expanded'), hidden: false, inViewport: inViewport(element),
       x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2), width: Math.round(rect.width), height: Math.round(rect.height)
     };

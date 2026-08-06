@@ -1,4 +1,3 @@
-export const initialConversationPartBudget = 60;
 export const fullConversationPartBudget = 300;
 export const conversationPartPageSize = 300;
 export const fullyRenderedRecentTurnCount = 6;

@@ -2,6 +2,9 @@
 
 本文档是 PiAgentUI 插件规则的主入口。插件目录、启用、配置、后台生命周期、OpenClaw 迁移和系统插件边界都以这里为准。
 
+插件数据不得从安装级别或启用范围推导。全局/项目数据的分类、默认读写、合并、删除和审计规则统一见
+[`plugin-data-scopes.md`](plugin-data-scopes.md)。插件开发和评审必须先为每类持久化数据选择该契约中的数据类型。
+
 ## 核心原则
 
 插件管理遵循三条规则：
@@ -46,7 +49,7 @@ resources\extensions\pi-plugin-manager
 resources\extensions\pi-browser-automation
 ```
 
-它是默认不启用的系统插件。启用只让 manifest、Skill、右侧 Browser Panel 和 MCP 声明进入项目运行范围；`lifecycle=lazy` 保证未打开面板、未调用工具时不启动 MCP worker 或浏览器。Windows x64 是当前正式支持平台，普通 Chrome 的 macOS/Linux 路径仍属于实验能力，浏览器二进制不随 PiAgentUI 打包。
+它是默认不启用的系统插件。启用只让 manifest、Skill、右侧 Browser Panel 和 MCP 声明进入项目运行范围；`lifecycle=lazy` 保证未打开面板、未调用工具时不启动 MCP worker 或浏览器。进入运行范围不等于把 deferred MCP 的全部 schema 立即加入模型请求；模型会按需搜索并激活工具，用户无需每轮重复选择浏览器 Skill。Skill 模型可见性、本轮显式选择和工具激活的区别见 [`capability-loading.md`](capability-loading.md)。Windows x64 是当前正式支持平台，普通 Chrome 的 macOS/Linux 路径仍属于实验能力，浏览器二进制不随 PiAgentUI 打包。
 
 ## 启用和加载
 

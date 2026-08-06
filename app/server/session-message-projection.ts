@@ -1,5 +1,7 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { mediaTaskCustomType } from "../core/media-task-registry.ts";
 import { normalizeRpcMessages } from "../core/project-store.ts";
+import { resolveSessionEntryPath } from "../core/session-path.ts";
 import type { JsonValue, UiMessage, UiMessagePage } from "../core/types.ts";
 import { compactSkillInvocationContent } from "../shared/skill-invocation.ts";
 
@@ -18,6 +20,19 @@ export function normalizeSessionPathMessages(entries: SessionEntry[], leafId: st
   for (const entry of path) {
     if (entry.type === "compaction") {
       const converted = normalizeCompactionEntry(entry);
+      if (converted) normalized.push(converted);
+      continue;
+    }
+    if (entry.type === "custom_message" && entry.customType === mediaTaskCustomType && entry.display !== false) {
+      const converted = normalizeContextMessage({
+        role: "custom",
+        customType: entry.customType,
+        content: entry.content,
+        display: entry.display,
+        details: entry.details,
+        timestamp: Date.parse(entry.timestamp),
+        entryId: entry.id
+      }, entry.id);
       if (converted) normalized.push(converted);
       continue;
     }
@@ -95,23 +110,7 @@ function normalizeCompactionEntry(entry: SessionEntry): UiMessage {
 }
 
 function buildSessionPath(entries: SessionEntry[], leafId: string | null | undefined): SessionEntry[] {
-  const byId = new Map<string, SessionEntry>();
-  for (const entry of entries) byId.set(entry.id, entry);
-
-  let targetLeaf: SessionEntry | undefined;
-  if (leafId === null) return [];
-  if (leafId) targetLeaf = byId.get(leafId);
-  if (!targetLeaf) targetLeaf = entries[entries.length - 1];
-  if (!targetLeaf) return [];
-
-  const path: SessionEntry[] = [];
-  let current: SessionEntry | undefined = targetLeaf;
-  while (current) {
-    path.unshift(current);
-    current = current.parentId ? byId.get(current.parentId) : undefined;
-  }
-
-  return path;
+  return resolveSessionEntryPath(entries, leafId).path;
 }
 
 function collectReadMediaPaths(entries: SessionEntry[]): Map<string, string> {

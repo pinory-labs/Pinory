@@ -1,3 +1,5 @@
+import type { MediaTaskSummary } from "../shared/media-task-summary.ts";
+
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
 export type DirectoryRestrictionMode = "unrestricted" | "project";
@@ -412,6 +414,7 @@ export type UiMessage = {
   clientMessageId?: string;
   isError?: boolean;
   usage?: UiMessageUsage;
+  mediaTask?: MediaTaskSummary;
 };
 
 export type UiMessageContent = string | UiMessageContentBlock[];

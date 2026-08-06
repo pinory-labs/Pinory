@@ -9,7 +9,7 @@ const root = mkdtempSync(join(tmpdir(), "pi-browser-chrome-"));
 process.env.PI_BROWSER_AUTOMATION_PI_ROOT = root;
 const { BrowserManager, discoverChrome } = await import(`../lib/browser-manager.mjs?chrome=${Date.now()}`);
 const { probeIdentity } = await import(`../lib/identity.mjs?chrome=${Date.now()}`);
-const { state, click, scroll, typeText, uploadFile, setCheckedSelector } = await import(`../lib/interactions.mjs?chrome=${Date.now()}`);
+const { state, click, scroll, typeText, uploadFile, selectOptionSelector, setCheckedSelector } = await import(`../lib/interactions.mjs?chrome=${Date.now()}`);
 const { normalizeAccount, saveAccount } = await import(`../lib/storage.mjs?chrome=${Date.now()}`);
 const { replayWorkflow, resumeWorkflow, startRecording, stopRecording, workflowSave } = await import(`../lib/workflow.mjs?chrome=${Date.now()}`);
 
@@ -66,7 +66,9 @@ test("managed Chrome can expose state and perform indexed actions", { timeout: 1
       <a id="download" href="/download" download>Download</a>
       <button id="hover-trigger">Hover menu</button><button id="hover-action" style="display:none">Hover action</button>
       <input id="key-input" aria-label="Keyboard input"><select id="status"><option value="new">New</option><option value="disabled" disabled>Disabled</option><option value="ready">Ready</option></select>
-      <label><input id="agree" type="checkbox"> Agree</label>
+      <select id="controlled-status"><option value="draft">Draft</option><option value="published">Published</option></select>
+      <label style="display:inline-flex;align-items:center;gap:4px"><input id="agree" type="checkbox"> Agree</label>
+      <label id="controlled-radio-container" class="controlled-option" style="display:inline-flex;align-items:center;gap:4px"><input id="controlled-radio" type="radio" name="controlled" aria-checked="false"> Controlled radio</label>
       <button id="double-action">Double</button><button id="right-action">Right</button>
       <div id="drag-source" draggable="true" role="button" tabindex="0" style="width:100px;height:36px;background:#ddd">Drag source</div>
       <div id="drop-target" role="button" tabindex="0" style="width:140px;height:60px;background:#eee;margin-left:180px">Drop target</div>
@@ -87,7 +89,30 @@ test("managed Chrome can expose state and perform indexed actions", { timeout: 1
         document.querySelector('#hover-trigger').addEventListener('mouseenter', () => { document.querySelector('#hover-action').style.display = 'inline-block'; document.body.dataset.hovered = 'yes'; });
         document.querySelector('#key-input').addEventListener('keydown', event => { if (event.key === 'Enter') document.body.dataset.keyPressed = 'yes'; });
         document.querySelector('#status').addEventListener('change', event => { document.body.dataset.selected = event.target.value; });
+        document.querySelector('#controlled-status').addEventListener('change', event => {
+          const current = event.target;
+          current.selectedIndex = 0;
+          setTimeout(() => {
+            const replacement = current.cloneNode(true);
+            replacement.selectedIndex = 1;
+            current.replaceWith(replacement);
+            document.body.dataset.controlledSelectReplaced = 'yes';
+          }, 900);
+        }, {once: true});
         document.querySelector('#agree').addEventListener('change', event => { document.body.dataset.checked = String(event.target.checked); });
+        document.querySelector('#controlled-radio').addEventListener('change', event => {
+          const current = event.target;
+          current.checked = false;
+          current.setAttribute('aria-checked', 'false');
+          document.querySelector('#controlled-radio-container').classList.add('committed');
+          setTimeout(() => {
+            const replacement = current.cloneNode(true);
+            replacement.checked = true;
+            replacement.setAttribute('aria-checked', 'true');
+            current.replaceWith(replacement);
+            document.body.dataset.controlledRadioReplaced = 'yes';
+          }, 900);
+        }, {once: true});
         document.querySelector('#double-action').addEventListener('dblclick', () => { document.body.dataset.doubleClicked = 'yes'; });
         document.querySelector('#right-action').addEventListener('contextmenu', event => { event.preventDefault(); document.body.dataset.rightClicked = 'yes'; });
         document.querySelector('#drag-source').addEventListener('dragstart', event => { event.dataTransfer.setData('text/plain', 'dragged'); });
@@ -141,6 +166,37 @@ test("managed Chrome can expose state and perform indexed actions", { timeout: 1
     assert.deepEqual({ checked: checked.checked, changed: checked.changed }, { checked: true, changed: true });
     const checkedAgain = await setCheckedSelector(manager, "test", "label:has(#agree)", true, { sensitive: true, confirm: true });
     assert.deepEqual({ checked: checkedAgain.checked, changed: checkedAgain.changed }, { checked: true, changed: false });
+    let controlledChecked;
+    const previousInteractionMode = runtime.interactionMode;
+    runtime.interactionMode = "direct";
+    const controlledStartedAt = Date.now();
+    try {
+      controlledChecked = await setCheckedSelector(manager, "test", "label:has(#controlled-radio)", true);
+    } finally {
+      runtime.interactionMode = previousInteractionMode;
+    }
+    assert.deepEqual({ checked: controlledChecked.checked, changed: controlledChecked.changed }, { checked: true, changed: true });
+    assert.ok(Date.now() - controlledStartedAt >= 800);
+    const controlledState = await runtime.connection.send("Runtime.evaluate", {
+      expression: "({checked:document.querySelector('#controlled-radio').checked,replaced:document.body.dataset.controlledRadioReplaced,containerClass:document.querySelector('#controlled-radio-container').className})",
+      returnByValue: true
+    });
+    assert.deepEqual(controlledState.result.value, { checked: true, replaced: "yes", containerClass: "controlled-option committed" });
+    runtime.interactionMode = "direct";
+    const controlledSelectStartedAt = Date.now();
+    let controlledSelected;
+    try {
+      controlledSelected = await selectOptionSelector(manager, "test", "#controlled-status", { value: "published" });
+    } finally {
+      runtime.interactionMode = previousInteractionMode;
+    }
+    assert.deepEqual({ value: controlledSelected.value, index: controlledSelected.index }, { value: "published", index: 1 });
+    assert.ok(Date.now() - controlledSelectStartedAt >= 800);
+    const controlledSelectState = await runtime.connection.send("Runtime.evaluate", {
+      expression: "({value:document.querySelector('#controlled-status').value,replaced:document.body.dataset.controlledSelectReplaced})",
+      returnByValue: true
+    });
+    assert.deepEqual(controlledSelectState.result.value, { value: "published", replaced: "yes" });
     await click(manager, { session: "test", ref: buttonRef });
     await click(manager, { session: "test", ref: shadowRef });
     const shadowClicked = await runtime.connection.send("Runtime.evaluate", { expression: "document.body.dataset.shadowClicked", returnByValue: true });
@@ -185,6 +241,7 @@ test("managed Chrome can expose state and perform indexed actions", { timeout: 1
         { id: "wait-hover-action", type: "waitForSelector", locator: "#hover-action", timeoutMs: 5000 },
         { id: "press-enter", type: "pressKey", locator: "#key-input", key: "Enter" },
         { id: "select-ready", type: "selectOption", locator: "#status", option: { value: "ready" } },
+        { id: "wait-ready", type: "waitForState", locator: "#status", property: "value", expected: "ready", stableMs: 150, timeoutMs: 5000 },
         { id: "check-agree", type: "check", locator: "#agree" },
         { id: "uncheck-agree", type: "uncheck", locator: "#agree" },
         { id: "recheck-agree", type: "check", locator: "#agree" },
@@ -210,7 +267,7 @@ test("managed Chrome can expose state and perform indexed actions", { timeout: 1
       totalTimeoutMs: 120000
     });
     assert.equal(interactionRun.status, "completed");
-    assert.equal(interactionRun.completedSteps, 18);
+    assert.equal(interactionRun.completedSteps, 19);
     const interactionResult = await runtime.connection.send("Runtime.evaluate", {
       expression: "({hovered:document.body.dataset.hovered,keyPressed:document.body.dataset.keyPressed,selected:document.body.dataset.selected,checked:document.body.dataset.checked,doubleClicked:document.body.dataset.doubleClicked,rightClicked:document.body.dataset.rightClicked,dropped:document.body.dataset.dropped,confirmed:document.body.dataset.confirmed,upload:document.querySelector('#upload').files[0]?.name,offscreenVisible:(()=>{const r=document.querySelector('#offscreen-action').getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight})()})",
       returnByValue: true

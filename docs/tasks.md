@@ -22,13 +22,8 @@ PiAgentUI 的任务是“待办事项 + 可执行计划任务”的统一模型�
   prompts-override.json
 ```
 
-全局登记表：
-
-```text
-userdata\.pi\data\pi-tasks\projects.json
-```
-
-全局只保留跨项目调度需要的登记信息，不保存具体项目任务内容。
+`pi-tasks` 不维护插件自己的全局项目登记表。宿主从 `userdata\projects.json` 枚举项目，再按每个项目的
+启用状态启动 scheduler；该文件属于 PiAgentUI 项目管理，不属于 `pi-tasks` 插件数据。
 
 ## 事项和任务
 

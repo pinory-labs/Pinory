@@ -3,8 +3,13 @@ import { basename, isAbsolute } from "node:path";
 import { assertNoChallenge, detectChallenge, focusPage, taskAwarePause, waitForPageSettled } from "./behavior.mjs";
 import { evaluate } from "./cdp.mjs";
 import { capturePageState, resolveElement, resolveNodeExpression } from "./page-state.mjs";
+import { createPostconditionError, waitForPostcondition } from "./postconditions.mjs";
 import { bezierPoints, randomBetween, randomInt, sleep } from "./timing.mjs";
 import { safeArtifactPath } from "./storage.mjs";
+
+const semanticStateTimeoutMs = 3000;
+const semanticStatePollMs = 75;
+const semanticStateStableMs = 150;
 
 export async function state(manager, session, maxElements) {
   const current = manager.get(session);
@@ -227,8 +232,22 @@ export async function selectOption(manager, { session, ref, value, label, index,
     await dispatchKeyChord(runtime.connection, "ArrowDown", humanized);
   }
   await dispatchKeyChord(runtime.connection, "Enter", humanized);
-  const verified = await elementDetails(runtime.connection, element.selector);
-  if (verified.selectedIndex !== targetIndex) throw new Error(`select option verification failed: expected index ${targetIndex}, got ${verified.selectedIndex}`);
+  const verification = await waitForPostcondition(
+    () => elementDetails(runtime.connection, element.selector, { allowMissing: true, allowDisabled: true }),
+    (current) => current.tag === "select" && current.selectedIndex === targetIndex,
+    { timeoutMs: semanticStateTimeoutMs, pollMs: semanticStatePollMs, stableMs: semanticStateStableMs }
+  );
+  if (!verification.matched) {
+    throw createPostconditionError({
+      action: "selectOption",
+      condition: "selectedIndex",
+      selector: element.selector,
+      locator: locatorForElement(element),
+      expected: { selectedIndex: targetIndex },
+      before: selectionState(details),
+      result: { ...verification, value: selectionState(verification.value) }
+    });
+  }
   const selected = details.options[targetIndex];
   if (record) manager.record(session, {
     type: "selectOption",
@@ -251,9 +270,27 @@ export async function setChecked(manager, { session, ref, checked, sensitive = f
   if (before.tag !== "input" || !["checkbox", "radio"].includes(before.type)) throw new Error("ref is not a checkbox or radio input");
   const desired = Boolean(checked);
   if (before.type === "radio" && !desired) throw new Error("radio inputs cannot be unchecked directly; select a different radio option");
-  if (before.checked !== desired) await click(manager, { session, ref, record: false });
-  const after = await elementDetails(runtime.connection, element.selector);
-  if (after.checked !== desired) throw new Error(`element did not become ${desired ? "checked" : "unchecked"}`);
+  let verification = { matched: true, value: before, waitedMs: 0, samples: 1, missingSamples: 0, stableMs: semanticStateStableMs };
+  if (before.checked !== desired) {
+    await click(manager, { session, ref, record: false });
+    verification = await waitForPostcondition(
+      () => elementDetails(runtime.connection, element.selector, { allowMissing: true, allowDisabled: true }),
+      (current) => current.tag === "input" && ["checkbox", "radio"].includes(current.type) && current.checked === desired,
+      { timeoutMs: semanticStateTimeoutMs, pollMs: semanticStatePollMs, stableMs: semanticStateStableMs }
+    );
+  }
+  const after = verification.value;
+  if (!verification.matched || after?.checked !== desired) {
+    throw createPostconditionError({
+      action: desired ? "check" : "uncheck",
+      condition: "checked",
+      selector: element.selector,
+      locator: locatorForElement(element),
+      expected: { checked: desired },
+      before: checkedState(before),
+      result: { ...verification, value: checkedState(after) }
+    });
+  }
   const type = desired ? "check" : "uncheck";
   if (record) manager.record(session, { type, selector: element.selector, locator: locatorForElement(element), sensitive: Boolean(sensitive), frame: runtime.activeFrameLocator ?? null });
   return { checked: after.checked, changed: before.checked !== after.checked, ref: Number(ref) };
@@ -504,34 +541,67 @@ async function focusElement(connection, selector) {
   if (!result) throw new Error("element could not be focused");
 }
 
-async function elementDetails(connection, selector) {
+async function elementDetails(connection, selector, { allowMissing = false, allowDisabled = false } = {}) {
   const result = await evaluate(connection, `(() => {
     const element = ${resolveNodeExpression(selector)};
     if (!element) return null;
     const labelControl = element.tagName === 'LABEL' ? (element.control || element.querySelector('input[type="checkbox"],input[type="radio"]')) : null;
     const subject = labelControl || element;
+    const ariaChecked = subject.getAttribute('aria-checked');
+    const nativeChecked = typeof subject.checked === 'boolean' ? subject.checked : null;
+    const container = element.tagName === 'LABEL' ? element : subject.closest('label,[role="checkbox"],[role="radio"]') || subject.parentElement;
+    const containerClass = container ? String(typeof container.className === 'string' ? container.className : container.className?.baseVal || '').slice(0, 300) : '';
     return {
       tag: subject.tagName.toLowerCase(),
       type: subject.type || '',
       disabled: Boolean(subject.disabled || subject.getAttribute('aria-disabled') === 'true'),
-      checked: Boolean(subject.checked || subject.getAttribute('aria-checked') === 'true'),
+      checked: nativeChecked === null ? ariaChecked === 'true' : nativeChecked,
+      nativeChecked,
+      ariaChecked,
+      containerClass,
       multiple: Boolean(subject.multiple),
       selectedIndex: Number.isInteger(subject.selectedIndex) ? subject.selectedIndex : -1,
       value: subject.value ?? '',
       options: subject.tagName === 'SELECT' ? [...subject.options].map((option, index) => ({index, value: option.value, label: String(option.label || option.textContent || '').replace(/\\s+/g, ' ').trim(), disabled: Boolean(option.disabled)})) : []
     };
   })()`);
+  if (!result && allowMissing) return null;
   if (!result) throw new Error("element is no longer available; call browser_state again");
-  if (result.disabled) throw new Error("element is disabled");
+  if (result.disabled && !allowDisabled) throw new Error("element is disabled");
   return result;
+}
+
+function checkedState(details) {
+  if (!details) return null;
+  return {
+    controlType: String(details.type ?? ""),
+    checked: typeof details.checked === "boolean" ? details.checked : null,
+    nativeChecked: typeof details.nativeChecked === "boolean" ? details.nativeChecked : null,
+    ariaChecked: details.ariaChecked ?? null,
+    containerClass: String(details.containerClass ?? "")
+  };
+}
+
+function selectionState(details) {
+  if (!details) return null;
+  return { controlType: String(details.tag ?? ""), selectedIndex: Number.isInteger(details.selectedIndex) ? details.selectedIndex : -1 };
 }
 
 async function ensureActionable(runtime, element, { editable = false } = {}) {
   let previous;
+  let lastState;
   for (let sample = 0; sample < 6; sample += 1) {
     const state = await evaluate(runtime.connection, `(() => {
       const element = ${resolveNodeExpression(element.selector)};
-      if (!element || !element.isConnected) return {attached:false};
+      const diagnosticKey = Symbol.for('piagentui.browserAutomationDiagnostics');
+      const diagnosticStore = globalThis[diagnosticKey] || {documentId: String(Date.now()) + '-' + String(Math.random()), nextId: 0, nodes: new WeakMap()};
+      if (!globalThis[diagnosticKey]) Object.defineProperty(globalThis, diagnosticKey, {value: diagnosticStore});
+      if (!element || !element.isConnected) return {attached:false, nodeIdentity:null, targetCenter:null, hitPoint:null, hitElement:null};
+      let nodeId = diagnosticStore.nodes.get(element);
+      if (!nodeId) {
+        nodeId = ++diagnosticStore.nextId;
+        diagnosticStore.nodes.set(element, nodeId);
+      }
       const rect = element.getBoundingClientRect();
       let visible = rect.width > 1 && rect.height > 1 && rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight && rect.left < innerWidth;
       for (let node = element; node && visible; node = node.parentElement) {
@@ -540,23 +610,48 @@ async function ensureActionable(runtime, element, { editable = false } = {}) {
       }
       const root = element.getRootNode();
       const hitTest = typeof root.elementFromPoint === 'function' ? root : document;
-      const hit = visible ? hitTest.elementFromPoint(Math.max(0, Math.min(innerWidth - 1, rect.left + rect.width / 2)), Math.max(0, Math.min(innerHeight - 1, rect.top + rect.height / 2))) : null;
+      const targetCenter = {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2};
+      const hitPoint = visible ? {x: Math.max(0, Math.min(innerWidth - 1, targetCenter.x)), y: Math.max(0, Math.min(innerHeight - 1, targetCenter.y))} : null;
+      const hit = hitPoint ? hitTest.elementFromPoint(hitPoint.x, hitPoint.y) : null;
+      const hitElement = hit ? {
+        tag: String(hit.tagName || '').toLowerCase(),
+        id: String(hit.id || ''),
+        class: String(typeof hit.className === 'string' ? hit.className : hit.className?.baseVal || '').slice(0, 300)
+      } : null;
       const receivesEvents = Boolean(hit && (hit === element || element.contains(hit)));
       const disabled = Boolean(element.disabled || element.getAttribute('aria-disabled') === 'true');
       const inputEditable = element.tagName === 'TEXTAREA' || (element.tagName === 'INPUT' && !['button','submit','reset','checkbox','radio','file','hidden'].includes(element.type));
       const isEditable = Boolean(!disabled && !element.readOnly && (inputEditable || element.isContentEditable));
-      return {attached:true,visible,receivesEvents,disabled,editable:isEditable,rect:{x:rect.x,y:rect.y,width:rect.width,height:rect.height}};
+      return {attached:true,visible,receivesEvents,disabled,editable:isEditable,rect:{x:rect.x,y:rect.y,width:rect.width,height:rect.height},nodeIdentity:{documentId:diagnosticStore.documentId,nodeId},targetCenter,hitPoint,hitElement};
     })()`);
-    if (!state?.attached) throw new Error("element is detached; call browser_state again");
-    if (!state.visible) throw new Error("element is not visible");
-    if (state.disabled) throw new Error("element is disabled");
-    if (!state.receivesEvents) throw new Error("element is covered and cannot receive pointer events");
-    if (editable && !state.editable) throw new Error("element is not editable");
-    if (previous && boxesAreStable(previous, state.rect)) return state;
+    const domReplaced = Boolean(lastState?.nodeIdentity && (!state?.nodeIdentity
+      || lastState.nodeIdentity.documentId !== state.nodeIdentity.documentId
+      || lastState.nodeIdentity.nodeId !== state.nodeIdentity.nodeId));
+    lastState = {...state, selector: element.selector, domReplaced};
+    if (!state?.attached) throw actionabilityError("element is detached; call browser_state again", element.selector, lastState);
+    if (!state.visible) throw actionabilityError("element is not visible", element.selector, lastState);
+    if (state.disabled) throw actionabilityError("element is disabled", element.selector, lastState);
+    if (!state.receivesEvents) throw actionabilityError("element is covered and cannot receive pointer events", element.selector, lastState);
+    if (editable && !state.editable) throw actionabilityError("element is not editable", element.selector, lastState);
+    if (previous && boxesAreStable(previous, state.rect)) return lastState;
     previous = state.rect;
     await sleep(runtime.interactionMode === "direct" ? 40 : randomInt(55, 110));
   }
-  throw new Error("element did not become stable before interaction");
+  throw actionabilityError("element did not become stable before interaction", element.selector, lastState);
+}
+
+function actionabilityError(message, selector, state) {
+  const diagnostics = {
+    selector: String(selector ?? ""),
+    targetCenter: state?.targetCenter ?? null,
+    hitPoint: state?.hitPoint ?? null,
+    elementFromPoint: state?.hitElement ?? null,
+    domReplaced: Boolean(state?.domReplaced)
+  };
+  const error = new Error(`${message}; diagnostics=${JSON.stringify(diagnostics)}`);
+  error.code = "BROWSER_ACTIONABILITY";
+  error.diagnostics = diagnostics;
+  return error;
 }
 
 function boxesAreStable(left, right) {

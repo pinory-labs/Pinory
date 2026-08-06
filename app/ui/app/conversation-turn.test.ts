@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildAssistantRenderProjection, buildConversationTurnProjection } from "./conversation-turn.ts";
+import {
+  buildAssistantRenderProjection,
+  buildConversationTurnProjection,
+  hasPersistedUserClientMessageIds,
+  persistedUserEntryId,
+  unpersistedUserClientMessageIds
+} from "./conversation-turn.ts";
 import type { ChatMessage } from "./types.ts";
 
 const message = (id: string, role: ChatMessage["role"], extra: Partial<ChatMessage> = {}): ChatMessage => ({
@@ -8,6 +14,32 @@ const message = (id: string, role: ChatMessage["role"], extra: Partial<ChatMessa
   role,
   text: "",
   ...extra
+});
+
+test("identifies persisted user messages independently of streaming state", () => {
+  assert.equal(persistedUserEntryId(message("u1", "user", { entryId: "entry-user-1" })), "entry-user-1");
+  assert.equal(persistedUserEntryId(message("pending-1", "user", { entryId: "pending-1" })), null);
+  assert.equal(persistedUserEntryId(message("local-user-1", "user")), null);
+  assert.equal(persistedUserEntryId(message("a1", "assistant", { entryId: "entry-assistant-1" })), null);
+});
+
+test("waits for local user messages to reconcile with persisted entries", () => {
+  const localMessages = [
+    message("local-user-1", "user", { clientMessageId: "client-user-1", text: "hello" }),
+    message("assistant-1", "assistant", { entryId: "entry-assistant-1", text: "hi" })
+  ];
+  const expectedClientMessageIds = unpersistedUserClientMessageIds(localMessages);
+
+  assert.deepEqual(expectedClientMessageIds, ["client-user-1"]);
+  assert.equal(hasPersistedUserClientMessageIds(localMessages, expectedClientMessageIds), false);
+  assert.equal(hasPersistedUserClientMessageIds([
+    message("local-user-1", "user", {
+      entryId: "entry-user-1",
+      clientMessageId: "client-user-1",
+      text: "hello"
+    }),
+    localMessages[1]
+  ], expectedClientMessageIds), true);
 });
 
 test("projects one assistant header and footer across a tool loop", () => {
@@ -21,7 +53,24 @@ test("projects one assistant header and footer across a tool loop", () => {
   const projection = buildConversationTurnProjection(messages);
   assert.equal(projection.get("a1")?.firstAssistantId, "a1");
   assert.equal(projection.get("a1")?.lastAssistantId, "a2");
+  assert.deepEqual(projection.get("a1")?.mediaTaskIds, []);
   assert.equal(projection.get("a2")?.modelLabel, "newapi / gpt-5.6-sol");
+});
+
+test("associates detached media tasks with their originating visible turn", () => {
+  const messages = [
+    message("u1", "user"),
+    message("a1", "assistant"),
+    message("t1", "tool", {
+      mediaTask: { taskId: "media-1", kind: "image", status: "running", phase: "waiting_upstream" }
+    }),
+    message("u2", "user"),
+    message("a2", "assistant")
+  ];
+
+  const projection = buildConversationTurnProjection(messages);
+  assert.deepEqual(projection.get("a1")?.mediaTaskIds, ["media-1"]);
+  assert.deepEqual(projection.get("a2")?.mediaTaskIds, []);
 });
 
 test("aggregates model usage once for the whole turn", () => {

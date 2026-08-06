@@ -42,6 +42,8 @@
         "connectionTimeoutMs": 30000,
         "requestTimeoutMs": 120000,
         "toolTimeouts": {
+          "workflow_replay": 3660000,
+          "workflow_resume": 3660000,
           "fingerprint_seed_search": 600000,
           "canvas_consistency_probe": 600000
         },

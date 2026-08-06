@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mergeToolResultMediaBlocks, shouldParseMessageTextMedia } from "./message-flow.ts";
-import type { ChatMessageBlock } from "./types.ts";
+import { activeMediaTasks, latestActiveMediaTask, mergeToolResultMediaBlocks, normalizeRuntimeMessageRole, preserveMessageDisplayIds, shouldParseMessageTextMedia } from "./message-flow.ts";
+import type { ChatMessage, ChatMessageBlock } from "./types.ts";
+
+const message = (id: string, role: ChatMessage["role"], extra: Partial<ChatMessage> = {}): ChatMessage => ({
+  id,
+  role,
+  text: "",
+  ...extra
+});
 
 test("projects media from paired tool results into the assistant flow", () => {
   const call: ChatMessageBlock = { type: "toolCall", toolCallId: "call-1", toolName: "read", input: {} };
@@ -31,4 +38,61 @@ test("keeps markdown media parsing for assistants and media-producing tools", ()
   assert.equal(shouldParseMessageTextMedia({ role: "assistant" }), true);
   assert.equal(shouldParseMessageTextMedia({ role: "tool", toolName: "image_generate" }), true);
   assert.equal(shouldParseMessageTextMedia({ role: "tool", toolName: "video_generate" }), true);
+});
+
+test("projects visible media task events as assistant messages in the live flow", () => {
+  assert.equal(normalizeRuntimeMessageRole("custom", "piagentui.media-task", true), "assistant");
+  assert.equal(normalizeRuntimeMessageRole("custom", "piagentui.media-task", false), null);
+  assert.equal(normalizeRuntimeMessageRole("custom", "unrelated", true), null);
+});
+
+test("keeps a detached media task visible until its terminal event arrives", () => {
+  const running = message("running", "tool", {
+    mediaTask: { taskId: "media-1", kind: "image", status: "running", phase: "waiting_upstream" }
+  });
+  const completed = message("completed", "assistant", {
+    mediaTask: { taskId: "media-1", kind: "image", status: "succeeded", phase: "completed" }
+  });
+
+  assert.equal(latestActiveMediaTask([running])?.taskId, "media-1");
+  assert.equal(latestActiveMediaTask([running, completed]), null);
+});
+
+test("tracks multiple detached media tasks independently", () => {
+  const image = message("image-running", "tool", {
+    mediaTask: { taskId: "media-image", kind: "image", status: "running", phase: "waiting_upstream" }
+  });
+  const video = message("video-running", "tool", {
+    mediaTask: { taskId: "media-video", kind: "video", status: "running", phase: "waiting_upstream" }
+  });
+  const imageCompleted = message("image-completed", "assistant", {
+    mediaTask: { taskId: "media-image", kind: "image", status: "succeeded", phase: "completed" }
+  });
+
+  assert.deepEqual(activeMediaTasks([image, video, imageCompleted]).map((task) => task.taskId), ["media-video"]);
+});
+
+test("keeps live DOM ids when a generated image turn is replaced by persisted messages", () => {
+  const callId = "image-call-1";
+  const current = [
+    message("live-user", "user", { clientMessageId: "client-user-1", text: "生成图片" }),
+    message("live-call", "assistant", {
+      blocks: [{ type: "toolCall", toolCallId: callId, toolName: "image_generate", input: {} }]
+    }),
+    message("live-result", "tool", { toolCallId: callId, toolName: "image_generate", text: "已生成图片" }),
+    message("live-final", "assistant", { provider: "newapi", model: "gpt-5.6", text: "图片已生成。" })
+  ];
+  const persisted = [
+    message("entry-user", "user", { entryId: "entry-user", clientMessageId: "client-user-1", text: "生成图片" }),
+    message("entry-call", "assistant", {
+      entryId: "entry-call",
+      blocks: [{ type: "toolCall", toolCallId: callId, toolName: "image_generate", input: {} }]
+    }),
+    message("entry-result", "tool", { entryId: "entry-result", toolCallId: callId, toolName: "image_generate", text: "已生成图片" }),
+    message("entry-final", "assistant", { entryId: "entry-final", provider: "newapi", model: "gpt-5.6", text: "图片已生成。" })
+  ];
+
+  const reconciled = preserveMessageDisplayIds(current, persisted);
+  assert.deepEqual(reconciled.map((item) => item.id), ["live-user", "live-call", "live-result", "live-final"]);
+  assert.deepEqual(reconciled.map((item) => item.entryId), ["entry-user", "entry-call", "entry-result", "entry-final"]);
 });

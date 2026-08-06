@@ -24,9 +24,10 @@ async function close(server) {
   await new Promise((resolve) => server.close(resolve));
 }
 
-test.after(() => {
+test.after(async () => {
   delete process.env.TEST_AUTH_PROXY;
-  rmSync(root, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 });
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  rmSync(root, { recursive: true, force: true, maxRetries: 12, retryDelay: 200 });
 });
 
 test("managed Chrome uses the credential gateway and closes it with the session", { skip: !discoverChrome() }, async () => {

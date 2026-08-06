@@ -2,6 +2,7 @@ import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, w
 import MarkdownIt from "markdown-it";
 import { thinkingLevels } from "./app/constants";
 import {
+  activeMediaTasks,
   appendRuntimeMessageToList,
   applyMessagePageToList,
   createClientTurnIds as createMessageFlowClientTurnIds,
@@ -10,7 +11,9 @@ import {
   hasMatchingRealMessageFrom as hasMatchingRealMessageFromList,
   mergeDisplayAndPendingMessages,
   mergeToolResultMediaBlocks,
+  mediaTaskCustomType,
   messageKey,
+  normalizeRuntimeMessageRole,
   shouldParseMessageTextMedia,
   upsertMessageById
 } from "./app/message-flow";
@@ -24,14 +27,20 @@ import { messageCanProvideRecentMedia, recentMediaReferenceMaxItems, recentMedia
 import { applyDocumentTheme, persistThemePreference, readThemePreference } from "./app/theme-preference";
 import { activeRightPanelTab, buildPluginPanelUrl, collectRightPluginPanels, type RightPanelTab, type RightPluginPanel } from "./app/right-panel";
 import { displayToolActivityName, groupAssistantDisplayBlocks, toolActivityStatus, type AssistantDisplayItem, type AssistantProcessViewEntry, type ToolActivityItem, type ToolActivityState } from "./app/tool-activity";
-import { buildAssistantRenderProjection, buildConversationTurnProjection, type ConversationTurnMeta } from "./app/conversation-turn";
+import {
+  buildAssistantRenderProjection,
+  buildConversationTurnProjection,
+  hasPersistedUserClientMessageIds,
+  persistedUserEntryId,
+  unpersistedUserClientMessageIds,
+  type ConversationTurnMeta
+} from "./app/conversation-turn";
 import { useConversationScroll } from "./app/conversation-scroll";
 import {
   conversationPartPageSize,
   fullyRenderedRecentTurnCount,
   fullConversationPartBudget,
   idsOutsideRecentTurns,
-  initialConversationPartBudget,
   selectRecentConversationTurns
 } from "./app/conversation-window";
 import { shouldExpandComposer } from "./app/composer-layout";
@@ -47,6 +56,7 @@ import ToolActivityGroup from "./components/ToolActivityGroup.vue";
 import FileWorkspace from "./components/FileWorkspace.vue";
 import ProjectExplorer from "./components/ProjectExplorer.vue";
 import { isAbortMessage } from "../shared/abort-message";
+import { parseMediaTaskSummary } from "../shared/media-task-summary";
 import { parseTurnPlanResult, turnPlanToolName, type TurnPlanState } from "../shared/turn-plan";
 import { compactSkillInvocationContent } from "../shared/skill-invocation";
 import { redactMcpValue } from "../core/mcp-security";
@@ -549,6 +559,7 @@ export default defineComponent({
     const isSavingDirectoryRestriction = ref(false);
     const selectedToolPreset = ref<ToolPresetId>("default");
     const isStreaming = ref(false);
+    const isStoppingGeneration = ref(false);
     const streamState = ref<StreamingState>({ isStreaming: false, streamingMessage: null });
     const streamStartedAt = ref<number | null>(null);
     const streamStatsUpdatedAt = ref(Date.now());
@@ -600,6 +611,8 @@ export default defineComponent({
     const lastEventSeqBySession = new Map<string, number>();
     const settledLifecycleSessions = new Set<string>();
     const refreshTimer = ref<number | null>(null);
+    let stopGenerationTimer: number | null = null;
+    let stopGenerationRevision = 0;
     const messageList = ref<HTMLElement | null>(null);
     const messageContent = ref<HTMLElement | null>(null);
     const initialMessageScrollDone = ref(false);
@@ -617,8 +630,7 @@ export default defineComponent({
     const composerStatusHeight = ref(0);
     const composerStatusClearance = computed(() => `${composerStatusHeight.value}px`);
     const isComposerExpanded = ref(false);
-    const conversationPartBudget = ref(initialConversationPartBudget);
-    let conversationBudgetFrame: number | null = null;
+    const conversationPartBudget = ref(fullConversationPartBudget);
     let composerResizeObserver: ResizeObserver | null = null;
     let composerStatusResizeObserver: ResizeObserver | null = null;
     const apiKeyInput = ref<HTMLInputElement | null>(null);
@@ -823,6 +835,14 @@ export default defineComponent({
         pendingMessages.value.filter((pending) => !hasMatchingRealMessage(pending))
       );
     });
+    const activeBackgroundMediaTasks = computed(() => activeMediaTasks(messages.value));
+    const activeBackgroundMediaTask = computed(() => activeBackgroundMediaTasks.value.at(-1) ?? null);
+    const activeBackgroundMediaTaskIds = computed(() => new Set(
+      activeBackgroundMediaTasks.value.map((task) => task.taskId)
+    ));
+    const activeBackgroundMediaTaskLabel = computed(() => (
+      activeBackgroundMediaTask.value?.kind === "video" ? "视频后台生成中" : "图片后台生成中"
+    ));
     const toolResultsByCallId = computed(() => {
       const results = new Map<string, ChatMessage>();
       for (const message of messages.value) {
@@ -2433,7 +2453,7 @@ export default defineComponent({
       return targetSession;
     }
 
-    async function loadMessages(session?: Session, options: { guard?: () => boolean } = {}) {
+    async function loadMessages(session?: Session, options: { guard?: () => boolean; preserveDisplayIds?: boolean } = {}) {
       const sessionId = session?.id ?? activeSessionId.value;
       if (!sessionId) {
         applyMessagePage({ messages: [], total: 0, limit: 0, hasMoreBefore: false });
@@ -2457,7 +2477,11 @@ export default defineComponent({
       if (composerModelSelectionRevision === requestModelSelectionRevision) {
         syncModelSelectionFromSessionContext(data.context?.model);
       }
-      applyMessagePage(data.messagePage ?? { messages: [], total: 0, limit: 0, hasMoreBefore: false });
+      applyMessagePage(
+        data.messagePage ?? { messages: [], total: 0, limit: 0, hasMoreBefore: false },
+        "replace",
+        options.preserveDisplayIds === true
+      );
       clearResolvedPendingMessages();
     }
 
@@ -2601,28 +2625,12 @@ export default defineComponent({
       return apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/context?${params.toString()}`);
     }
 
-    function applyMessagePage(page: MessagePage, mode: "replace" | "prepend" = "replace") {
-      messages.value = applyMessagePageToList(messages.value, page, mode);
+    function applyMessagePage(page: MessagePage, mode: "replace" | "prepend" = "replace", preserveDisplayIds = false) {
+      messages.value = applyMessagePageToList(messages.value, page, mode, preserveDisplayIds);
       messageWindowTotal.value = page.total;
       messageWindowCursor.value = page.nextCursor ?? null;
       messageWindowHasMoreBefore.value = page.hasMoreBefore;
-      if (mode === "replace") scheduleConversationBudgetBackfill();
-    }
-
-    function scheduleConversationBudgetBackfill() {
-      if (conversationBudgetFrame !== null) {
-        window.cancelAnimationFrame(conversationBudgetFrame);
-        conversationBudgetFrame = null;
-      }
-      conversationPartBudget.value = initialConversationPartBudget;
-      void nextTick(() => {
-        conversationBudgetFrame = window.requestAnimationFrame(() => {
-          conversationBudgetFrame = window.requestAnimationFrame(() => {
-            conversationBudgetFrame = null;
-            conversationPartBudget.value = fullConversationPartBudget;
-          });
-        });
-      });
+      if (mode === "replace") conversationPartBudget.value = fullConversationPartBudget;
     }
 
     function resetMessageWindow() {
@@ -3134,6 +3142,8 @@ export default defineComponent({
     }
 
     function toolCallPreview(block: ToolCallMessageBlock) {
+      const result = toolResultForCall(block.toolCallId);
+      if (isActiveMediaTaskResult(result)) return "完成后自动继续";
       const input = redactMcpValue(block.input) as Record<string, unknown>;
       const preview = pickToolPreviewValue(input);
       return preview ? trimToolPreview(preview, 120) : "";
@@ -3141,6 +3151,7 @@ export default defineComponent({
 
     function toolCallStatus(block: ToolCallMessageBlock) {
       const result = toolResultForCall(block.toolCallId);
+      if (isActiveMediaTaskResult(result)) return "后台生成中";
       if (!result) {
         streamStatsUpdatedAt.value;
         const active = agentPhase.value?.kind === "running_tools"
@@ -3186,6 +3197,7 @@ export default defineComponent({
 
     function toolCallActivityState(block: ToolCallMessageBlock): ToolActivityState {
       const result = toolResultForCall(block.toolCallId);
+      if (isActiveMediaTaskResult(result)) return "running";
       if (!result) return isStreaming.value ? "running" : "waiting";
       if (!isToolMessageError(result)) return "completed";
       const text = toolResultText(result);
@@ -3211,6 +3223,11 @@ export default defineComponent({
           expanded: isToolCallBlockExpanded(message, block)
         };
       });
+    }
+
+    function isActiveMediaTaskResult(message: ChatMessage | null): boolean {
+      const taskId = message?.mediaTask?.taskId;
+      return Boolean(taskId && activeBackgroundMediaTaskIds.value.has(taskId));
     }
 
     function toolMessageActivityItems(message: ChatMessage): ToolActivityItem[] {
@@ -3289,7 +3306,7 @@ export default defineComponent({
     }
 
     function pickToolPreviewValue(input: Record<string, unknown>) {
-      for (const key of ["command", "path", "file_path", "pattern", "query"]) {
+      for (const key of ["command", "path", "file_path", "pattern", "query", "prompt", "text"]) {
         if (key in input) return String(input[key]);
       }
       const firstKey = Object.keys(input)[0];
@@ -3963,6 +3980,7 @@ export default defineComponent({
       pendingEditTargetId.value = null;
       systemPrompt.value = null;
       endStreamingDisplay();
+      settleGenerationStop();
       isStreaming.value = false;
       isCompacting.value = false;
       resetTurnPlanDisplay();
@@ -4043,6 +4061,7 @@ export default defineComponent({
           }
           break;
         case "agent_start":
+          settleGenerationStop();
           resetTurnPlanDisplay();
           startStreamingDisplay();
           agentPhase.value = { kind: "waiting_model" };
@@ -4055,6 +4074,7 @@ export default defineComponent({
           agentPhase.value = null;
           finishTurnPlanDisplay();
           endStreamingDisplay();
+          settleGenerationStop();
           void refreshRuntimeAfterAgentEnd(minimumMessageCount, fallbackMessages);
           void refreshGitReview();
           break;
@@ -4066,11 +4086,13 @@ export default defineComponent({
           agentPhase.value = null;
           finishTurnPlanDisplay();
           endStreamingDisplay();
+          settleGenerationStop();
           void refreshRuntimeAfterAgentEnd(minimumMessageCount, fallbackMessages);
           void refreshGitReview();
           break;
         }
         case "message_start":
+          if (isMediaTaskCustomMessage(data.message)) break;
           if (isRecord(data.message) && data.message.role !== "user") {
             agentPhase.value = { kind: "waiting_model" };
           }
@@ -4099,12 +4121,13 @@ export default defineComponent({
           break;
         }
         case "message_end": {
+          const mediaTaskMessage = isMediaTaskCustomMessage(data.message);
           const completed = normalizeEventMessage(data.message, `stream-${Date.now()}`);
           clearStreamingMessage();
           if (completed && (completed.role !== "user" || data.sessionSource === "channel" || hasMatchingPendingMessage(completed))) {
             appendRuntimeMessage(completed);
           }
-          agentPhase.value = { kind: "waiting_model" };
+          if (!mediaTaskMessage) agentPhase.value = { kind: "waiting_model" };
           break;
         }
         case "tool_execution_start": {
@@ -4200,6 +4223,13 @@ export default defineComponent({
       }
     }
 
+    function isMediaTaskCustomMessage(value: unknown): boolean {
+      return isRecord(value)
+        && value.role === "custom"
+        && value.customType === mediaTaskCustomType
+        && value.display !== false;
+    }
+
     function shouldProcessSessionEvent(sessionId: string, data: RuntimeEventPayload): boolean {
       if (!sessionId) return true;
       if (data.type === "connected") {
@@ -4232,10 +4262,16 @@ export default defineComponent({
     }
 
     async function refreshRuntimeAfterAgentEnd(minimumMessageCount: number, fallbackMessages: ChatMessage[]) {
+      const expectedPersistedUserClientIds = unpersistedUserClientMessageIds(messages.value);
       for (let attempt = 0; attempt < 5; attempt += 1) {
         await refreshActiveRuntime({ mergeMessages: true, forceReloadMessages: true });
-        if (messages.value.length >= minimumMessageCount) return;
-        if (fallbackMessages.length >= minimumMessageCount) {
+        const hasMinimumMessageCount = messages.value.length >= minimumMessageCount;
+        const hasPersistedUserMessages = hasPersistedUserClientMessageIds(
+          messages.value,
+          expectedPersistedUserClientIds
+        );
+        if (hasMinimumMessageCount && hasPersistedUserMessages) return;
+        if (!hasMinimumMessageCount && fallbackMessages.length >= minimumMessageCount) {
           messages.value = fallbackMessages;
         }
         await wait(180 + attempt * 120);
@@ -4268,7 +4304,7 @@ export default defineComponent({
         messages.value = [];
         resetMessageWindow();
       } else if (shouldReloadMessages) {
-        await loadMessages(activeSession.value);
+        await loadMessages(activeSession.value, { preserveDisplayIds: options.mergeMessages === true });
       } else if (
         !isStreaming.value &&
         runtimeMessageCount !== null &&
@@ -5548,10 +5584,10 @@ export default defineComponent({
     async function editFromMessage(message: ChatMessage) {
       pauseMessageFollowing();
       const editableText = stripPromptMetadataBlocks(message.text);
-      const targetId = previousAssistantEntryId(message);
+      const targetId = persistedUserEntryId(message);
       if (!targetId) {
         draft.value = editableText;
-        notice.value = "这条消息不能分支，已放回输入框。";
+        notice.value = "这条消息尚未写入会话，已放回输入框。";
         await focusDraftInput();
         return;
       }
@@ -5559,16 +5595,16 @@ export default defineComponent({
       try {
         const sid = activeSessionId.value;
         if (!sid) throw new Error("No active session");
-        activeLeafId.value = targetId;
-        const data = await sendAgentCommand<{ cancelled?: boolean; editorText?: string }>(sid, { type: "navigate_tree", targetId });
+        const data = await sendAgentCommand<{ cancelled?: boolean; editorText?: string; leafId: string | null }>(sid, { type: "navigate_tree", targetId });
         if (data.cancelled) {
           notice.value = "编辑已取消。";
           return;
         }
-        pendingEditTargetId.value = targetId;
-        draft.value = editableText;
+        activeLeafId.value = data.leafId;
+        pendingEditTargetId.value = data.leafId;
+        draft.value = stripPromptMetadataBlocks(data.editorText ?? message.text);
         pendingMessages.value = [];
-        await loadContext(sid, targetId);
+        await loadContext(sid, data.leafId);
         await loadSessionTree();
         await focusDraftInput();
         notice.value = "已回到这条消息之前，内容已放回输入框。";
@@ -5586,7 +5622,7 @@ export default defineComponent({
     }
 
     function canEditFromMessage(message: ChatMessage) {
-      return previousAssistantEntryId(message) !== null;
+      return persistedUserEntryId(message) !== null;
     }
 
     async function selectBranchLeaf(leafId: string) {
@@ -5634,14 +5670,6 @@ export default defineComponent({
       };
     }
 
-    function previousAssistantEntryId(message: ChatMessage) {
-      if (isStreaming.value || message.role !== "user" || !message.entryId || message.entryId.startsWith("pending-")) return null;
-      const index = messages.value.findIndex((item) => messageKey(item) === messageKey(message));
-      if (index <= 0) return null;
-      const previous = messages.value[index - 1];
-      return previous?.role === "assistant" ? previous.entryId ?? null : null;
-    }
-
     function isStreamingConversationMessage(message: ChatMessage) {
       return message.role === "assistant" && message.id === visibleStreamingMessage.value?.id;
     }
@@ -5679,6 +5707,7 @@ export default defineComponent({
       if (isStreamingConversationMessage(message)) return true;
       const meta = conversationTurnMeta(message);
       if (isStreaming.value && activeSettledTurnMeta.value?.key === meta?.key) return false;
+      if (assistantTurnHasActiveMediaTask(meta)) return false;
       return meta?.lastAssistantId === message.id;
     }
 
@@ -5687,7 +5716,12 @@ export default defineComponent({
       const meta = conversationTurnMeta(message);
       if (!meta || meta.lastAssistantId !== message.id) return false;
       if (isStreaming.value && activeSettledTurnMeta.value?.key === meta.key) return false;
+      if (assistantTurnHasActiveMediaTask(meta)) return false;
       return Boolean(meta.usage || message.time || message.text.trim() || message.errorMessage);
+    }
+
+    function assistantTurnHasActiveMediaTask(meta: ConversationTurnMeta | null): boolean {
+      return Boolean(meta?.mediaTaskIds.some((taskId) => activeBackgroundMediaTaskIds.value.has(taskId)));
     }
 
     function assistantTurnUsageLabel(message: ChatMessage) {
@@ -7400,15 +7434,48 @@ export default defineComponent({
       }
     }
 
-    function stopGeneration() {
+    function clearStopGenerationTimer() {
+      if (stopGenerationTimer === null) return;
+      window.clearTimeout(stopGenerationTimer);
+      stopGenerationTimer = null;
+    }
+
+    function settleGenerationStop() {
+      clearStopGenerationTimer();
+      isStoppingGeneration.value = false;
+    }
+
+    function scheduleStopGenerationReconciliation(sessionId: string, revision: number) {
+      clearStopGenerationTimer();
+      stopGenerationTimer = window.setTimeout(() => {
+        stopGenerationTimer = null;
+        if (revision !== stopGenerationRevision || activeSessionId.value !== sessionId || !isStoppingGeneration.value) return;
+        void refreshActiveRuntime({ mergeMessages: true, forceReloadMessages: true }).catch(() => undefined).then(() => {
+          if (revision !== stopGenerationRevision || activeSessionId.value !== sessionId) return;
+          endStreamingDisplay();
+          agentPhase.value = null;
+          settleGenerationStop();
+          notice.value = "已停止生成。";
+        });
+      }, 1500);
+    }
+
+    async function stopGeneration() {
       const sid = activeSessionId.value;
-      if (!sid) return;
-      endStreamingDisplay();
+      if (!sid || isStoppingGeneration.value) return;
+      const revision = ++stopGenerationRevision;
+      isStoppingGeneration.value = true;
       notice.value = "正在停止生成...";
-      void sendAgentCommand(sid, { type: "abort" }).finally(() => {
-        void refreshActiveRuntime();
-        notice.value = "已停止生成。";
-      });
+      try {
+        await sendAgentCommand(sid, { type: "abort" });
+        if (revision !== stopGenerationRevision || activeSessionId.value !== sid || !isStoppingGeneration.value) return;
+        scheduleStopGenerationReconciliation(sid, revision);
+      } catch (error) {
+        if (revision !== stopGenerationRevision) return;
+        settleGenerationStop();
+        const message = error instanceof Error ? error.message : String(error);
+        notice.value = `停止生成失败：${message}`;
+      }
     }
 
     async function submitPrompt() {
@@ -7661,7 +7728,7 @@ export default defineComponent({
       eventSource.value?.close();
       composerResizeObserver?.disconnect();
       composerStatusResizeObserver?.disconnect();
-      if (conversationBudgetFrame !== null) window.cancelAnimationFrame(conversationBudgetFrame);
+      clearStopGenerationTimer();
       if (refreshTimer.value !== null) {
         window.clearTimeout(refreshTimer.value);
       }
@@ -7832,6 +7899,7 @@ export default defineComponent({
       isThinkingDropdownOpen,
       isToolPresetOpen,
       isStreaming,
+      isStoppingGeneration,
       isActiveUserMessage,
       isCollapsibleUserMessage,
       isUserMessageExpanded,
@@ -8175,6 +8243,8 @@ export default defineComponent({
       streamElapsedSeconds,
       liveStreamStatusLabel,
       streamingTokenStats,
+      activeBackgroundMediaTask,
+      activeBackgroundMediaTaskLabel,
       toggleSkillModelInvocation,
       testSelectedModel,
       addCapabilityModel,
@@ -8452,8 +8522,10 @@ function capabilityDisplayPrefix(kind: CapabilityItem["kind"]): string {
 
 function normalizeEventMessage(value: unknown, fallbackId: string, options: NormalizeEventMessageOptions = {}): ChatMessage | null {
   if (!isRecord(value)) return null;
-  const role = normalizeMessageRole(value.role);
+  const role = normalizeRuntimeMessageRole(value.role, value.customType, value.display);
   if (!role) return null;
+
+  const mediaTask = parseMediaTaskSummary(value.details);
 
   const content = normalizeMessageContent(role === "user" ? compactSkillInvocationContent(value.content) : value.content);
   const blocks = contentToMessageBlocks(content);
@@ -8474,23 +8546,22 @@ function normalizeEventMessage(value: unknown, fallbackId: string, options: Norm
     displayBlocks: displayBlocks.length > 0 ? displayBlocks : undefined,
     time: typeof value.timestamp === "number" ? formatEventTime(value.timestamp) : undefined,
     provider: readOptionalString(value.provider),
-    model: readOptionalString(value.model),
+    model: readOptionalString(value.model) ?? mediaTask?.model,
     api: readOptionalString(value.api),
     stopReason: aborted ? "aborted" : rawStopReason,
     errorMessage: aborted ? undefined : rawErrorMessage,
-    toolName,
+    toolName: toolName ?? (mediaTask?.kind === "image"
+      ? "image_generate"
+      : mediaTask?.kind === "video"
+        ? "video_generate"
+        : undefined),
     toolCallId: readOptionalString(value.toolCallId),
     clientTurnId: readOptionalString(value.clientTurnId),
     clientMessageId: readOptionalString(value.clientMessageId),
     isError: aborted ? false : typeof value.isError === "boolean" ? value.isError : undefined,
-    usage
+    usage,
+    mediaTask
   };
-}
-
-function normalizeMessageRole(value: unknown): ChatMessage["role"] | null {
-  if (value === "user" || value === "assistant" || value === "system") return value;
-  if (value === "toolResult" || value === "tool") return "tool";
-  return null;
 }
 
 function isAssistantAbortMessage(message: ChatMessage): boolean {
@@ -9358,7 +9429,7 @@ function resolveMediaUrl(url: string, projectId?: string, projectPath?: string):
 
   const relativePath = mediaProjectRelativePath(value, projectPath);
   if (!relativePath || !projectId) return value.startsWith("/") ? value : "";
-  return `/api/file-download?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(relativePath)}`;
+  return `/api/file-download?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(relativePath)}&inline=1`;
 }
 
 function mediaProjectRelativePath(url: string, projectPath?: string): string {

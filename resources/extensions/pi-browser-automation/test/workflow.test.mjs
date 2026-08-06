@@ -31,6 +31,36 @@ test("Unified Workflow schema accepts one format and rejects sensitive defaults"
   assert.match(unsafe.errors.join(" "), /must not store a default/);
 });
 
+test("Unified Workflow supports declarative stable element-state waits", () => {
+  const valid = schema.validateWorkflow({
+    version: 1,
+    name: "State Wait",
+    parameters: { desired: { type: "string", required: true } },
+    steps: [{
+      id: "wait-value",
+      type: "waitForState",
+      locator: "#status",
+      property: "value",
+      expected: { $param: "desired" },
+      match: "equals",
+      stableMs: 200,
+      timeoutMs: 5000
+    }],
+    outputs: {}
+  });
+  assert.equal(valid.valid, true, valid.errors.join("; "));
+
+  const invalid = schema.validateWorkflow({
+    version: 1,
+    name: "Unsafe State Wait",
+    parameters: {},
+    steps: [{ id: "wait-state", type: "waitForState", locator: "#status", property: "script", expected: true }],
+    outputs: {}
+  });
+  assert.equal(invalid.valid, false);
+  assert.match(invalid.errors.join(" "), /property is unsupported/);
+});
+
 test("Unified Workflow target plans validate bounded anchor formulas and references", () => {
   const target = {
     version: 1,
@@ -231,7 +261,7 @@ test("workflow consumes one bounded parameter set without returning parameter va
     }
   });
   const id = "0123456789abcdef0123456789abcdef";
-  const directory = join(root, "data", "workflow-inputs");
+  const directory = join(root, "project", ".pi", "data", "workflow-inputs");
   const file = join(directory, `${id}.json`);
   mkdirSync(directory, { recursive: true });
   writeFileSync(file, JSON.stringify({ version: 1, workflow: saved.name, expiresAt: new Date(Date.now() + 60000).toISOString(), parameters: { items: [{ sku: "A" }] } }));
@@ -248,7 +278,7 @@ test("workflow retains a parameter set when execution fails before a run starts"
     workflow: { version: 1, name: "Preflight Retention", parameters: { items: { type: "json", required: true } }, steps: [], outputs: {} }
   });
   const id = "fedcba9876543210fedcba9876543210";
-  const directory = join(root, "data", "workflow-inputs");
+  const directory = join(root, "project", ".pi", "data", "workflow-inputs");
   const file = join(directory, `${id}.json`);
   mkdirSync(directory, { recursive: true });
   writeFileSync(file, JSON.stringify({ version: 1, workflow: saved.name, expiresAt: new Date(Date.now() + 60000).toISOString(), parameters: { items: [] } }));
@@ -386,6 +416,91 @@ test("waiting workflows resume with explicit retry or continue on the same runId
     assert.equal(resumed.resumeCount, 1);
     assert.equal(opens, action === "retry" ? 2 : 1);
   }
+});
+
+test("failed workflow runs preserve structured actionability diagnostics", async () => {
+  const runtime = { recording: null, trace: [] };
+  const actionabilityDiagnostics = {
+    selector: "#submit",
+    targetCenter: { x: 170, y: 100 },
+    hitPoint: { x: 170, y: 100 },
+    elementFromPoint: { tag: "div", id: "overlay", class: "modal-overlay active" },
+    domReplaced: true
+  };
+  const manager = {
+    get() { return runtime; },
+    async open() {
+      const error = new Error("element is covered and cannot receive pointer events");
+      error.code = "BROWSER_ACTIONABILITY";
+      error.diagnostics = actionabilityDiagnostics;
+      throw error;
+    }
+  };
+  const name = "Actionability Diagnostics";
+  workflowApi.workflowSave({ workflow: {
+    version: 1,
+    name,
+    parameters: {},
+    steps: [{ id: "open", type: "open", url: "https://example.test" }],
+    outputs: {}
+  } });
+
+  let failed;
+  try {
+    await workflowApi.replayWorkflow(manager, { session: "diagnostics", name });
+  } catch (error) {
+    failed = error;
+  }
+  assert.equal(failed?.code, "BROWSER_ACTIONABILITY");
+  const run = workflowApi.workflowRun(failed.runId);
+  assert.equal(run.error.code, "BROWSER_ACTIONABILITY");
+  assert.deepEqual(run.error.actionabilityDiagnostics, actionabilityDiagnostics);
+  assert.deepEqual(run.steps[0].error.actionabilityDiagnostics, actionabilityDiagnostics);
+});
+
+test("failed workflow runs preserve structured semantic postcondition diagnostics", async () => {
+  const runtime = { recording: null, trace: [] };
+  const postconditionDiagnostics = {
+    action: "check",
+    condition: "checked",
+    selector: "#plan-radio",
+    locator: { version: 1, candidates: [{ strategy: "selector", value: "#plan-radio" }] },
+    expected: { checked: true },
+    before: { controlType: "radio", checked: false, nativeChecked: false, ariaChecked: "false", containerClass: "plan-option" },
+    last: { controlType: "radio", checked: false, nativeChecked: false, ariaChecked: "false", containerClass: "plan-option" },
+    waitedMs: 3000,
+    samples: 41,
+    missingSamples: 0,
+    stableMs: 0
+  };
+  const manager = {
+    get() { return runtime; },
+    async open() {
+      const error = new Error("check postcondition checked was not satisfied within 3000ms");
+      error.code = "BROWSER_POSTCONDITION_TIMEOUT";
+      error.postconditionDiagnostics = postconditionDiagnostics;
+      throw error;
+    }
+  };
+  const name = "Checked State Diagnostics";
+  workflowApi.workflowSave({ workflow: {
+    version: 1,
+    name,
+    parameters: {},
+    steps: [{ id: "open", type: "open", url: "https://example.test" }],
+    outputs: {}
+  } });
+
+  let failed;
+  try {
+    await workflowApi.replayWorkflow(manager, { session: "checked-diagnostics", name });
+  } catch (error) {
+    failed = error;
+  }
+  const run = workflowApi.workflowRun(failed.runId);
+  assert.equal(run.error.code, "BROWSER_POSTCONDITION_TIMEOUT");
+  assert.deepEqual(run.error.postconditionDiagnostics, postconditionDiagnostics);
+  assert.deepEqual(run.steps[0].error.postconditionDiagnostics, postconditionDiagnostics);
 });
 
 test("dry-run reports side effects and delete removes only the local workflow", () => {

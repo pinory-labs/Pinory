@@ -4,6 +4,12 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import { globalModelsFile } from "./paths.ts";
 import { isCapabilityToolEnabledInProject, readProjectRuntimeSettings } from "./project-settings.ts";
 import type { JsonValue } from "./types.ts";
+import {
+  capabilityProtocolKinds,
+  defaultCapabilityProtocols,
+  isSupportedCapabilityProtocol,
+  supportedCapabilityProtocolIds
+} from "../shared/model-capability-protocols.ts";
 
 const supportedApis = new Set([
   "openai-completions",
@@ -12,15 +18,7 @@ const supportedApis = new Set([
   "google-generative-ai"
 ]);
 
-const capabilityKinds = ["embedding", "imageGeneration", "videoGeneration", "textToSpeech", "speechToText"] as const;
-
-const defaultCapabilityApis: Record<UiModelCapabilityKind, string> = {
-  embedding: "openai-embeddings",
-  imageGeneration: "openai-images",
-  videoGeneration: "openai-video-async",
-  textToSpeech: "openai-audio-speech",
-  speechToText: "openai-audio-transcriptions"
-};
+const capabilityKinds = capabilityProtocolKinds;
 
 const defaultCapabilityInput: Record<UiModelCapabilityKind, string[]> = {
   embedding: ["text"],
@@ -36,14 +34,6 @@ const defaultCapabilityOutput: Record<UiModelCapabilityKind, string[]> = {
   videoGeneration: ["video"],
   textToSpeech: ["audio"],
   speechToText: ["text"]
-};
-
-const legacyImageApiModes: Record<string, string> = {
-  "openai-images-response-format-b64": "response-format-b64",
-  "openai-images-response-format-url": "response-format-url",
-  "openai-images-extra-body-url": "extra-body-url",
-  "openai-images-extra-body-b64": "extra-body-b64",
-  "openai-images-return-base64": "return-base64"
 };
 
 const supportedThinkingCompatFormats = new Set(["", "openai", "deepseek", "openrouter", "qwen", "qwen-chat-template", "together", "zai", "chat-template", "string-thinking", "ant-ling"]);
@@ -312,6 +302,7 @@ export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
 }
 
 export function saveCapabilityModelsConfig(input: SaveCapabilityModelsInput): UiModelsConfig {
+  assertCapabilityModelProtocols(input.capabilityModels);
   const config = readModelsConfigFile();
   config.piagentui = {
     ...(config.piagentui ?? {}),
@@ -319,6 +310,19 @@ export function saveCapabilityModelsConfig(input: SaveCapabilityModelsInput): Ui
   };
   writeModelsConfigFile(config);
   return readModelsConfig();
+}
+
+export function assertCapabilityModelProtocols(groups: UiModelCapabilityGroups): void {
+  for (const kind of capabilityKinds) {
+    for (const model of groups[kind]?.models ?? []) {
+      if (!model.id.trim()) continue;
+      const api = normalizeCapabilityModelApi(kind, model.api);
+      if (isSupportedCapabilityProtocol(kind, api)) continue;
+      throw new Error(
+        `${capabilityKindLabel(kind)}模型 ${model.name.trim() || model.id.trim()} 的协议 ${api} 没有已注册执行器；可用协议：${supportedCapabilityProtocolIds(kind).join(" / ")}`
+      );
+    }
+  }
 }
 
 export async function fetchProviderModelIds(baseUrlInput: string, apiKeyInput: string, apiInput = "openai-completions"): Promise<string[]> {
@@ -677,7 +681,7 @@ function toUiCapabilityModel(kind: UiModelCapabilityKind, model: StoredCapabilit
     baseUrl: model.baseUrl ?? "",
     apiKey: model.apiKey ?? "",
     authHeader: model.authHeader ?? false,
-    imageResponseMode: normalizeImageResponseMode(model.imageResponseMode ?? (kind === "imageGeneration" ? legacyImageApiModes[model.api ?? ""] : undefined)),
+    imageResponseMode: normalizeImageResponseMode(model.imageResponseMode),
     videoCreateEndpointMode: normalizeVideoCreateEndpointMode(model.videoCreateEndpointMode),
     speechFormatMode: normalizeSpeechFormatMode(model.speechFormatMode),
     transcriptionFormatMode: normalizeTranscriptionFormatMode(model.transcriptionFormatMode),
@@ -795,9 +799,15 @@ function capabilityModelKey(model: Pick<UiCapabilityModelConfig | StoredCapabili
 }
 
 function normalizeCapabilityModelApi(kind: UiModelCapabilityKind, api: string | undefined): string {
-  const normalized = api?.trim() || defaultCapabilityApis[kind];
-  if (kind === "imageGeneration" && legacyImageApiModes[normalized]) return "openai-images";
-  return normalized;
+  return api?.trim() || defaultCapabilityProtocols[kind];
+}
+
+function capabilityKindLabel(kind: UiModelCapabilityKind): string {
+  if (kind === "imageGeneration") return "图片生成";
+  if (kind === "videoGeneration") return "视频生成";
+  if (kind === "textToSpeech") return "文字转语音";
+  if (kind === "speechToText") return "语音转文字";
+  return "Embedding";
 }
 
 function normalizeImageResponseMode(value: string | undefined): string {
