@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildLaunchArgs, isContainerRoot, resolveHeaded } from "../lib/browser-manager.mjs";
+import { buildBrowserEnv, buildLaunchArgs, isContainerRoot, resolveBrowserTempDir, resolveHeaded } from "../lib/browser-manager.mjs";
 
 test("omitted headed mode follows the host display environment", () => {
   const withoutDisplay = resolveHeaded(undefined, {});
@@ -32,3 +32,91 @@ test("fingerprint launch arguments match the current supported platform", () => 
   assert.ok(args.includes(`--fingerprint-platform=${process.platform === "linux" ? "linux" : "windows"}`));
   assert.equal(args.includes("--no-sandbox"), isContainerRoot());
 });
+
+test("Linux Chromium keeps a strictly private inherited temporary directory", () => {
+  const fsOps = fakeTempFs(() => 0o40700);
+  const warnings = [];
+  const directory = resolveBrowserTempDir({
+    platform: "linux",
+    env: { TMPDIR: "/data/runtime-home/Temp" },
+    uid: 1000,
+    fsOps,
+    warn: (message) => warnings.push(message)
+  });
+
+  assert.equal(directory, "/data/runtime-home/Temp");
+  assert.equal(warnings.length, 0);
+  assert.equal(fsOps.removed.length, 1);
+});
+
+test("Linux Chromium falls back once when inherited storage changes 0700 to 0705", () => {
+  const fsOps = fakeTempFs((path) => path.startsWith("/data/") ? 0o40705 : 0o40700);
+  const warnings = [];
+  const options = {
+    platform: "linux",
+    env: { TMPDIR: "/data/runtime-home/Temp", TEMP: "/data/runtime-home/Temp", TMP: "/data/runtime-home/Temp" },
+    uid: 1000,
+    fsOps,
+    warn: (message) => warnings.push(message)
+  };
+
+  assert.equal(resolveBrowserTempDir(options), "/tmp/pi-browser-automation-1000");
+  assert.equal(resolveBrowserTempDir(options), "/tmp/pi-browser-automation-1000");
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /using \/tmp\/pi-browser-automation-1000 for Chromium only/);
+  assert.ok(fsOps.chmodded.some(({ path, mode }) => path === "/tmp/pi-browser-automation-1000" && mode === 0o700));
+  assert.equal(fsOps.removed.length, 4);
+});
+
+test("an explicitly configured Linux Chromium temp directory fails closed when permissions stay broad", () => {
+  const fsOps = fakeTempFs(() => 0o40705);
+  assert.throws(
+    () => resolveBrowserTempDir({
+      platform: "linux",
+      env: { PI_BROWSER_AUTOMATION_TMP_DIR: "/data/browser-temp", TMPDIR: "/tmp" },
+      uid: 1000,
+      fsOps
+    }),
+    /PI_BROWSER_AUTOMATION_TMP_DIR must support strict 0700 permissions.*permissions are 705/
+  );
+});
+
+test("a Linux temp candidate is rejected when its permission probe cannot be removed", () => {
+  const fsOps = fakeTempFs(() => 0o40700);
+  fsOps.rmSync = () => { throw new Error("cleanup denied"); };
+  assert.throws(
+    () => resolveBrowserTempDir({
+      platform: "linux",
+      env: { PI_BROWSER_AUTOMATION_TMP_DIR: "/tmp/custom-browser-temp" },
+      uid: 1000,
+      fsOps
+    }),
+    /cannot remove permission probe.*cleanup denied/
+  );
+});
+
+test("browser child environment uses one resolved temporary directory", () => {
+  const env = buildBrowserEnv(
+    { proxyRef: "BROWSER_PROXY_PASSWORD", timezone: "Asia/Shanghai" },
+    "/tmp/pi-browser-automation-1000",
+    { BROWSER_PROXY_PASSWORD: "secret", TMPDIR: "/old-a", TEMP: "/old-b", TMP: "/old-c" }
+  );
+  assert.equal(env.BROWSER_PROXY_PASSWORD, undefined);
+  assert.equal(env.TZ, "Asia/Shanghai");
+  assert.equal(env.TMPDIR, "/tmp/pi-browser-automation-1000");
+  assert.equal(env.TEMP, env.TMPDIR);
+  assert.equal(env.TMP, env.TMPDIR);
+});
+
+function fakeTempFs(modeForPath) {
+  const removed = [];
+  const chmodded = [];
+  return {
+    removed,
+    chmodded,
+    mkdirSync() {},
+    chmodSync(path, mode) { chmodded.push({ path, mode }); },
+    statSync(path) { return { mode: modeForPath(path) }; },
+    rmSync(path) { removed.push(path); }
+  };
+}

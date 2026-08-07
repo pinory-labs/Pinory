@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:net";
-import { basename, join } from "node:path";
+import { tmpdir } from "node:os";
+import { basename, join, posix, resolve } from "node:path";
 import { assertNoChallenge, focusPage, taskAwarePause, waitForPageSettled } from "./behavior.mjs";
 import { acquireDirectoryLock, adoptDirectoryLock, isProcessAlive } from "./file-lock.mjs";
 import { connectPage, evaluate, listPageTargets, waitForCdp } from "./cdp.mjs";
@@ -11,6 +13,11 @@ import { clearControlHandoff, clearControlState, isAgentMutationMethod, noteAgen
 import { resolveAccountProxy } from "./proxy-gateway.mjs";
 import { accountProfileDir, accountProfileLocksDir, assertSessionName, ensureDataDirs, getAccount, isInside, readJson, withDataLock, writeJson } from "./storage.mjs";
 import { sleep } from "./timing.mjs";
+
+const strictPrivatePermissionMask = 0o077;
+const strictPrivateDirectoryMode = 0o700;
+const warnedTempFallbacks = new Set();
+const browserTempFs = { chmodSync, mkdirSync, rmSync, statSync };
 
 export class BrowserManager {
   constructor() {
@@ -152,10 +159,11 @@ export class BrowserManager {
       const port = await allocatePort();
       const cdpUrl = `http://127.0.0.1:${port}`;
       const args = buildLaunchArgs({ account, selectedMode, profileDir, port, headed: resolvedHeaded, proxyServer: proxy.proxyServer });
+      const browserTempDir = resolveBrowserTempDir();
       child = spawn(executable, args, {
         detached: false,
         stdio: ["ignore", "ignore", "pipe"],
-        env: buildBrowserEnv(account),
+        env: buildBrowserEnv(account, browserTempDir),
         windowsHide: resolvedHeaded === false
       });
       let startupStderr = "";
@@ -913,11 +921,124 @@ export function buildLaunchArgs({ account, selectedMode, profileDir, port, heade
   return args;
 }
 
-function buildBrowserEnv(account) {
-  const env = { ...process.env };
+export function buildBrowserEnv(account, browserTempDir, sourceEnv = process.env) {
+  const env = { ...sourceEnv };
   if (account?.proxyRef) delete env[account.proxyRef];
   if (account?.timezone) env.TZ = account.timezone;
+  const resolvedTempDir = browserTempDir ?? resolveBrowserTempDir({ env: sourceEnv });
+  env.TMPDIR = resolvedTempDir;
+  env.TEMP = resolvedTempDir;
+  env.TMP = resolvedTempDir;
   return env;
+}
+
+export function resolveBrowserTempDir({
+  platform = process.platform,
+  env = process.env,
+  uid = process.getuid?.(),
+  fsOps = browserTempFs,
+  warn = console.warn
+} = {}) {
+  const explicit = nonEmptyEnvironmentPath(env.PI_BROWSER_AUTOMATION_TMP_DIR);
+  if (platform !== "linux") {
+    return normalizeTempPath(explicit ?? env.TMPDIR ?? env.TEMP ?? env.TMP ?? tmpdir(), platform);
+  }
+
+  if (explicit) {
+    const explicitPath = normalizeTempPath(explicit, platform);
+    try {
+      ensureStrictPrivateTempRoot(explicitPath, platform, fsOps);
+      return explicitPath;
+    } catch (error) {
+      throw new Error(`PI_BROWSER_AUTOMATION_TMP_DIR must support strict 0700 permissions: ${explicitPath}: ${formatError(error)}`);
+    }
+  }
+
+  const inheritedCandidates = uniqueEnvironmentPaths([env.TMPDIR, env.TEMP, env.TMP], platform);
+  const failures = [];
+  for (const candidate of inheritedCandidates) {
+    const probe = probeStrictPrivatePermissions(candidate, platform, fsOps);
+    if (probe.ok) return candidate;
+    failures.push(`${candidate}: ${probe.error}`);
+  }
+
+  if (!Number.isInteger(uid) || uid < 0) {
+    throw new Error("Cannot resolve the Linux uid for the Chromium temporary directory");
+  }
+  const fallback = `/tmp/pi-browser-automation-${uid}`;
+  try {
+    ensureStrictPrivateTempRoot(fallback, platform, fsOps);
+  } catch (error) {
+    throw new Error(`Cannot prepare the Chromium temporary directory ${fallback}: ${formatError(error)}`);
+  }
+
+  const warningKey = `${inheritedCandidates.join("\u0000")}\u0000${fallback}`;
+  if (failures.length > 0 && !warnedTempFallbacks.has(warningKey)) {
+    warnedTempFallbacks.add(warningKey);
+    warn(`pi-browser-automation: inherited temporary directory does not preserve mode 0700; using ${fallback} for Chromium only (${failures.join("; ")})`);
+  }
+  return fallback;
+}
+
+function ensureStrictPrivateTempRoot(directory, platform, fsOps) {
+  fsOps.mkdirSync(directory, { recursive: true, mode: strictPrivateDirectoryMode });
+  fsOps.chmodSync(directory, strictPrivateDirectoryMode);
+  assertStrictPrivateMode(directory, fsOps.statSync(directory).mode);
+  const probe = probeStrictPrivatePermissions(directory, platform, fsOps);
+  if (!probe.ok) throw new Error(probe.error);
+}
+
+function probeStrictPrivatePermissions(directory, platform, fsOps) {
+  const probePath = pathApi(platform).join(directory, `.pi-browser-tmp-check-${process.pid}-${randomUUID()}`);
+  let created = false;
+  let result;
+  try {
+    fsOps.mkdirSync(probePath, { mode: strictPrivateDirectoryMode });
+    created = true;
+    assertStrictPrivateMode(probePath, fsOps.statSync(probePath).mode);
+    result = { ok: true };
+  } catch (error) {
+    result = { ok: false, error: formatError(error) };
+  } finally {
+    if (created) {
+      try {
+        fsOps.rmSync(probePath, { recursive: true, force: true });
+      } catch (error) {
+        result = { ok: false, error: `cannot remove permission probe ${probePath}: ${formatError(error)}` };
+      }
+    }
+  }
+  return result;
+}
+
+function assertStrictPrivateMode(directory, mode) {
+  if ((mode & strictPrivatePermissionMask) === 0) return;
+  const actual = (mode & 0o777).toString(8).padStart(3, "0");
+  throw new Error(`directory permissions are ${actual}, expected group/other bits to be 0: ${directory}`);
+}
+
+function uniqueEnvironmentPaths(values, platform) {
+  return [...new Set(values
+    .map(nonEmptyEnvironmentPath)
+    .filter(Boolean)
+    .map((value) => normalizeTempPath(value, platform)))];
+}
+
+function nonEmptyEnvironmentPath(value) {
+  const normalized = typeof value === "string" ? value.trim() : "";
+  return normalized || undefined;
+}
+
+function normalizeTempPath(value, platform) {
+  return pathApi(platform).resolve(String(value));
+}
+
+function pathApi(platform) {
+  return platform === "linux" ? posix : { join, resolve };
+}
+
+function formatError(error) {
+  return error instanceof Error ? error.message : String(error);
 }
 
 export function discoverChrome() {

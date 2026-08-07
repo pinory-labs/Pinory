@@ -22,6 +22,8 @@ The plugin has no runtime npm dependencies. It requires Node.js 22 or newer.
 
 Windows x64 and Linux x64 are the officially supported fingerprint-chromium platforms. The pinned binary, installer, process lifecycle, and identity calibration are platform-selected and SHA-256 verified. The Windows Canvas audit remains Windows-specific; Linux/Docker support uses the same CDP backend and Linux fingerprint build, with the host's display availability determining headed versus headless operation.
 
+On Linux, each browser launch verifies that the inherited temporary filesystem preserves private `0700` directories. Filesystems that add group/other permission bits are bypassed only for the Chromium child process by using `/tmp/pi-browser-automation-<uid>`. Set `PI_BROWSER_AUTOMATION_TMP_DIR` to choose another browser-only directory; an explicitly configured directory that cannot preserve strict permissions fails closed. Profiles remain in their configured project or global data scope.
+
 Managed ordinary Chrome retains an experimental macOS path. Linux uses the installed Chromium/Chrome path when available. The fingerprint backend is rejected outside Windows x64 and Linux x64 instead of forcing a mismatched platform identity.
 
 Browser binaries are not bundled. `browser_environment` only inspects availability. The first confirmed fingerprint launch

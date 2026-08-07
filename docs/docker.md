@@ -95,6 +95,8 @@ core 只把实际存在的 `runtime/node`、`runtime/git`、`runtime/python` 放
 
 浏览器自动化在 Linux x64/Docker 中使用 fingerprint-chromium 时，首次确认安装会将固定版本的 Linux 构建写入 `/data/runtime/browsers/fingerprint-chromium`，校验完成后由所有项目复用。没有 `DISPLAY` 或 `WAYLAND_DISPLAY` 时，省略 `headed` 会自动使用无头模式；显式要求有头模式则必须由容器提供可用显示服务。容器以 root 运行时，插件只对自己启动的 Chromium 加入 `--no-sandbox`，不会修改业务账号或固定 wrapper。
 
+浏览器启动前会验证继承临时目录创建的 `0700` 测试目录没有 group/other 权限位。NAS 挂载或 ACL 将权限扩展为 `0705` 时，仅 Chromium 子进程的 `TMPDIR`、`TEMP`、`TMP` 自动切换到 `/tmp/pi-browser-automation-<uid>`；PiAgentUI、Agent、Skill 和其他插件仍使用 `/data/runtime-home/Temp`。可通过 `PI_BROWSER_AUTOMATION_TMP_DIR` 指定其他浏览器专用目录，但目录无法保持严格权限时启动会明确失败。Profile 不会移到 `/tmp`。
+
 Docker 镜像不需要额外的 Xvfb、noVNC 或桌面服务来执行普通后台浏览器任务。若确实需要 Browser Panel 的可见窗口，应由部署层提供显示服务并设置 `DISPLAY`/`WAYLAND_DISPLAY`，这属于运维配置，不是插件的自动安装步骤。
 
 Docker 镜像会直接安装 `fd` 和 `ripgrep`，保证 PiAgentUI 的基础搜索能力可用，不依赖启动时联网下载。
