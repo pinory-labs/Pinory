@@ -17,6 +17,7 @@ import {
   resourceThemesDir
 } from "./paths.ts";
 import { directoryGuardExtensionDir, isDirectoryRestrictionEnabled } from "./directory-guard.ts";
+import { ensureMcpToolMetadata } from "./mcp-cache.ts";
 import { enabledCapabilityKinds } from "./model-config.ts";
 import { collectMcpServerPlans, defaultMcpPlanPath, hasMcpServers, mcpBridgeExtensionDir, writeMcpRuntimePlan } from "./mcp-plan.ts";
 import { discoverPluginResources } from "./plugin-discovery.ts";
@@ -53,7 +54,11 @@ export async function createPiAgentUiResourceOptions(options: {
 
   const resourceSettings = readResourceSettings();
   const enabledExtensionPaths = await collectEnabledExtensionPaths(options.cwd, options.agentDir, options.settingsManager);
-  const mcpServerPlans = await collectMcpServerPlans(options);
+  let mcpServerPlans = await collectMcpServerPlans(options);
+  if (mcpServerPlans.some((plan) => plan.config.tools === undefined)) {
+    await ensureMcpToolMetadata(mcpServerPlans);
+    mcpServerPlans = await collectMcpServerPlans(options);
+  }
   const enabledModelCapabilityKinds = enabledCapabilityKinds(["imageGeneration", "videoGeneration", "textToSpeech", "speechToText"], options.cwd);
   process.env.PIAGENTUI_MCP_PLAN_DIR = defaultMcpPlanPath();
   process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS = enabledModelCapabilityKinds.join(",");

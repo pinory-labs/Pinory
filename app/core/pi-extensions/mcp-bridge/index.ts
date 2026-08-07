@@ -286,7 +286,10 @@ function tokenizeToolSearch(value: string): string[] {
 }
 
 async function resolveMcpToolsForSession(plan: McpServerPlan): Promise<McpToolPlan[]> {
-  return plan.config.tools ?? [];
+  if (plan.config.tools === undefined) {
+    throw new Error(`MCP tool metadata is pending: ${plan.pluginId}/${plan.serverName}. Refresh tools/list before creating the Session.`);
+  }
+  return plan.config.tools;
 }
 
 async function startMcpServer(

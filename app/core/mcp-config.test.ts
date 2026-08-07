@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import {
   invalidateMcpToolCaches,
   mcpServerPlanFingerprint,
@@ -10,8 +11,14 @@ import {
   readCachedMcpTools,
   refreshMcpToolCaches
 } from "./mcp-cache.ts";
-import type { McpServerPlan } from "./mcp-plan.ts";
+import {
+  collectMcpServerPlans,
+  mcpPlanFileForCwd,
+  readMcpRuntimePlan,
+  type McpServerPlan
+} from "./mcp-plan.ts";
 import { readPluginManifest } from "./plugin-manifest.ts";
+import { createPiAgentUiResourceOptions } from "./resource-policy.ts";
 
 test("plugin manifests preserve bounded MCP request and restart settings", () => {
   const root = mkdtempSync(join(tmpdir(), "piagentui-mcp-config-"));
@@ -115,7 +122,87 @@ test("MCP cache preserves an empty tool list and rejects a schema hash mismatch"
   }
 });
 
+test("new sessions refresh deferred MCP schemas after a globally enabled plugin upgrade", async () => {
+  const root = mkdtempSync(join(tmpdir(), "piagentui-mcp-upgrade-"));
+  const agentDir = join(root, "agent");
+  const project = join(root, "project");
+  const pluginId = `upgrade-${process.pid}-${Date.now()}`;
+  const plugin = join(agentDir, "extensions", pluginId);
+  const serverFile = join(plugin, "server.mjs");
+  let oldPlan: McpServerPlan | undefined;
+
+  const writeManifest = (version: string) => writeFileSync(join(plugin, "plugin.json"), JSON.stringify({
+    id: pluginId,
+    name: "Upgrade Test",
+    version,
+    mcp: {
+      servers: {
+        browser: {
+          transport: "stdio",
+          command: process.execPath,
+          args: [serverFile],
+          cwd: ".",
+          connectionTimeoutMs: 5_000,
+          toolLoading: "deferred"
+        }
+      }
+    }
+  }), "utf8");
+
+  try {
+    mkdirSync(plugin, { recursive: true });
+    mkdirSync(project, { recursive: true });
+    writeFileSync(join(agentDir, "settings.json"), JSON.stringify({
+      plugins: { entries: { [pluginId]: { enabled: true } } }
+    }), "utf8");
+    writeManifest("0.20.0");
+    writeFileSync(serverFile, mcpServerSource([
+      { name: "legacy_tool", description: "Legacy tool" }
+    ]), "utf8");
+
+    const settingsManager = SettingsManager.create(project, agentDir, { projectTrusted: true });
+    [oldPlan] = await collectMcpServerPlans({ cwd: project, agentDir, settingsManager });
+    assert.ok(oldPlan);
+    assert.equal(oldPlan.config.tools, undefined);
+    const [oldRefresh] = await refreshMcpToolCaches([oldPlan], { force: true });
+    assert.equal(oldRefresh?.success, true);
+    assert.equal(existsSync(oldRefresh!.cacheFile), true);
+
+    writeManifest("0.22.0");
+    writeFileSync(serverFile, mcpServerSource([
+      { name: "browser_launch", description: "Launch a browser" },
+      { name: "workflow_replay", description: "Replay a workflow" }
+    ]), "utf8");
+
+    const [upgradedPlan] = await collectMcpServerPlans({ cwd: project, agentDir, settingsManager });
+    assert.ok(upgradedPlan);
+    assert.equal(upgradedPlan.pluginVersion, "0.22.0");
+    assert.equal(upgradedPlan.config.tools, undefined);
+    assert.equal(existsSync(oldRefresh!.cacheFile), true);
+
+    await createPiAgentUiResourceOptions({ cwd: project, agentDir, settingsManager });
+    const runtimePlan = readMcpRuntimePlan(project);
+    assert.deepEqual(runtimePlan?.servers[0]?.config.tools?.map((tool) => tool.name), [
+      "browser_launch",
+      "workflow_replay"
+    ]);
+    assert.equal(existsSync(oldRefresh!.cacheFile), false);
+  } finally {
+    if (oldPlan) invalidateMcpToolCaches({ pluginId, pluginPath: plugin });
+    rmSync(mcpPlanFileForCwd(project), { force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 function emptyMcpServerSource(): string {
+  return mcpServerSource([]);
+}
+
+function mcpServerSource(tools: Array<{ name: string; description: string }>): string {
+  const serializedTools = JSON.stringify(tools.map((tool) => ({
+    ...tool,
+    inputSchema: { type: "object", properties: {} }
+  })));
   return `
 let buffer = "";
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
@@ -135,7 +222,7 @@ process.stdin.on("data", (chunk) => {
         serverInfo: { name: "empty-test", version: "1.0.0" }
       }});
     } else if (message.method === "tools/list") {
-      send({ jsonrpc: "2.0", id: message.id, result: { tools: [] } });
+      send({ jsonrpc: "2.0", id: message.id, result: { tools: ${serializedTools} } });
     }
   }
 });

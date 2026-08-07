@@ -58,6 +58,10 @@ Active            对应工具已在当前会话激活；worker 只在实际工�
 
 如果声明的 MCP 工具组尚无 Schema 缓存，目录将其标为“发送时加载”，仍允许选择。只有真正发送时才启动短生命周期的定向缓存 worker，完成 `tools/list` 后立即关闭；正常执行 worker 仍保持懒启动。加载失败会在写入用户消息前返回明确错误并恢复草稿。无法解析到声明 server 或工具的能力仍保持不可选。
 
+新建 Agent Session 时也会检查所有已启用 MCP server 的 Schema。插件版本、manifest 指纹或 MCP 配置变化使缓存键失效时，只对 Schema 缺失的 server 定向执行一次 `tools/list`，随后重新收集 server plan 并写入 runtime plan。有效缓存、manifest 静态 Schema 和明确的空工具列表 `[]` 都不会启动 worker；项目从全局设置继承启用状态时遵循同一规则。
+
+runtime plan 中省略 `config.tools` 表示元数据尚未就绪，不等同于空工具列表。MCP bridge 遇到这种 plan 会明确失败，避免注册一个无法搜索的空目录；真实 `tools/list` 返回 `[]` 时则作为有效结果保留。
+
 同一插件版本、manifest 和 MCP 配置完全一致时，可以跨项目复用经过内容哈希校验的 Schema，但不会复用项目状态或 worker。
 
 ## MCP schema 延迟加载

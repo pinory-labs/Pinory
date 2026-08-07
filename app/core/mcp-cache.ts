@@ -80,6 +80,20 @@ export async function refreshMcpToolCaches(plans: McpServerPlan[], options?: { f
   return results;
 }
 
+export async function ensureMcpToolMetadata(plans: McpServerPlan[]): Promise<McpToolCacheRefreshResult[]> {
+  const pending = plans.filter((plan) => plan.config.tools === undefined && readCachedMcpTools(plan) === undefined);
+  if (pending.length === 0) return [];
+
+  const results = await refreshMcpToolCaches(pending);
+  const failed = results.filter((result) => !result.success);
+  if (failed.length > 0) {
+    throw new Error(failed
+      .map((result) => `${result.pluginId}/${result.serverName}: ${result.error ?? "MCP tools/list failed"}`)
+      .join("; "));
+  }
+  return results;
+}
+
 function shouldSkipMcpToolRefresh(plan: McpServerPlan): boolean {
   return plan.config.tools !== undefined || readCachedMcpTools(plan) !== undefined;
 }
