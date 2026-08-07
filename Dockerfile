@@ -13,14 +13,7 @@ RUN pnpm run build
 FROM ${NODE_IMAGE} AS runtime
 WORKDIR /app
 
-ENV NODE_ENV=production \
-    PIAGENTUI_HOME=/data \
-    PIAGENTUI_RUNTIME_DIR=/data/runtime \
-    PIAGENTUI_HOST=0.0.0.0 \
-    PIAGENTUI_PORT=30143 \
-    PI_OFFLINE=1 \
-    PI_SKIP_VERSION_CHECK=1
-
+# Keep mutable runtime ENV values below this stable dependency layer.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates git python3 python3-venv ripgrep fd-find \
     && ln -sf /usr/bin/fdfind /usr/local/bin/fd \
@@ -29,6 +22,14 @@ RUN apt-get update \
     && /opt/mempalace/bin/pip install --no-cache-dir mempalace \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
+
+ENV NODE_ENV=production \
+    PIAGENTUI_HOME=/data \
+    PIAGENTUI_RUNTIME_DIR=/data/runtime \
+    PIAGENTUI_HOST=0.0.0.0 \
+    PIAGENTUI_PORT=30143 \
+    PI_OFFLINE=1 \
+    PI_SKIP_VERSION_CHECK=1
 
 ENV PATH="/opt/mempalace/bin:/usr/bin:${PATH}"
 

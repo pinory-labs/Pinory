@@ -244,6 +244,53 @@ If plain `npm` or `node` fails with `Access is denied`, check whether it resolve
 
 ## NAS Update
 
+For routine NAS updates, use the dedicated deployment script instead of manually
+creating and extracting the Docker release zip:
+
+```powershell
+$env:PIAGENTUI_WSL_EXE = "C:\Program Files\WSL\wsl.exe"
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy-nas.ps1
+```
+
+The script:
+
+- prefers a reachable private address resolved from `fnos.local`;
+- falls back to a reachable Tailscale address resolved from `fnos`;
+- builds and exports the image inside WSL, so the tar does not consume F: drive space;
+- uploads to a `.new` path and verifies its byte size before loading it;
+- uses `sudo` only for Docker operations and the atomic image tar replacement;
+- verifies the running container and `/app/docs/README.md`;
+- restores the previous image tag and container if the new container fails verification;
+- removes WSL credentials, temporary tar files, failed uploads, and the replaced PiAgentUI image.
+
+The NAS password is requested interactively. For unattended local runs, set it
+only for the current process:
+
+```powershell
+$env:PIAGENTUI_NAS_PASSWORD = "<password>"
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy-nas.ps1
+Remove-Item Env:PIAGENTUI_NAS_PASSWORD
+```
+
+Useful overrides:
+
+```powershell
+# Verify route, SSH, deploy directory, and sudo without building or uploading.
+powershell -File scripts\deploy-nas.ps1 -PreflightOnly
+
+# Use an explicit endpoint and an already-built piagentui:<version> image.
+powershell -File scripts\deploy-nas.ps1 -NasEndpoint 192.168.1.37 -SkipBuild
+
+# Also remove all untagged Docker images on the NAS.
+powershell -File scripts\deploy-nas.ps1 -PruneDanglingImages
+```
+
+`fnos` can resolve differently between Windows and WSL when Tailscale or a VPN
+is active. The script resolves candidates on Windows, probes SSH, prefers LAN,
+and passes the selected IP to WSL explicitly.
+
+### Manual fallback
+
 For the Feiniu NAS deployment at:
 
 ```text
