@@ -27,6 +27,15 @@ $env:PIAGENTUI_DOCKER_NODE_IMAGE = "node:22-bookworm-slim"
 docker compose up --build
 ```
 
+镜像内的 Debian 和 Python 依赖默认使用清华镜像，并为 `apt`、`pip` 设置有限重试和连接超时，避免构建长期卡在下载阶段。需要覆盖时设置：
+
+```powershell
+$env:PIAGENTUI_DOCKER_DEBIAN_MIRROR = "http://deb.debian.org/debian"
+$env:PIAGENTUI_DOCKER_DEBIAN_SECURITY_MIRROR = "http://deb.debian.org/debian-security"
+$env:PIAGENTUI_DOCKER_PIP_INDEX_URL = "https://pypi.org/simple"
+docker compose up --build
+```
+
 ## WSL 内 Docker 权限
 
 如果出现 `permission denied while trying to connect to the docker API`，说明当前 WSL 用户不在 docker 组。可先用 root 验证：

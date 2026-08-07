@@ -13,13 +13,21 @@ RUN pnpm run build
 FROM ${NODE_IMAGE} AS runtime
 WORKDIR /app
 
+ARG DEBIAN_MIRROR=http://mirrors.tuna.tsinghua.edu.cn/debian
+ARG DEBIAN_SECURITY_MIRROR=http://mirrors.tuna.tsinghua.edu.cn/debian-security
+ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+
 # Keep mutable runtime ENV values below this stable dependency layer.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates git python3 python3-venv ripgrep fd-find \
+RUN sed -i \
+      -e "s#http://deb.debian.org/debian-security#${DEBIAN_SECURITY_MIRROR}#g" \
+      -e "s#http://deb.debian.org/debian#${DEBIAN_MIRROR}#g" \
+      /etc/apt/sources.list.d/debian.sources \
+    && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update \
+    && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ca-certificates git python3 python3-venv ripgrep fd-find \
     && ln -sf /usr/bin/fdfind /usr/local/bin/fd \
     && python3 -m venv /opt/mempalace \
-    && /opt/mempalace/bin/pip install --no-cache-dir --upgrade pip \
-    && /opt/mempalace/bin/pip install --no-cache-dir mempalace \
+    && /opt/mempalace/bin/pip install --no-cache-dir --timeout 30 --retries 3 --index-url "${PIP_INDEX_URL}" --upgrade pip \
+    && /opt/mempalace/bin/pip install --no-cache-dir --timeout 30 --retries 3 --index-url "${PIP_INDEX_URL}" mempalace \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
