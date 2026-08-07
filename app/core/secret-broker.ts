@@ -3,7 +3,8 @@ import { registerMcpRuntimeSensitiveValues, removeMcpRuntimeSensitiveValues } fr
 import { readSecretAction, readSecretRef, sameSecretRef, type SecretRef } from "./secret-ref.ts";
 
 export type SecretPermission = {
-  secretRef: SecretRef;
+  secretRef?: SecretRef;
+  provider?: string;
   actions: string[];
 };
 
@@ -200,7 +201,11 @@ export class SecretBroker {
   }
 
   private isPermissionAllowed(runtime: SecretBrokerRuntime, secretRef: SecretRef, action: string): boolean {
-    return runtime.permissions.some((permission) => sameSecretRef(permission.secretRef, secretRef) && permission.actions.includes(action));
+    return runtime.permissions.some((permission) => {
+      if (!permission.actions.includes(action)) return false;
+      if (permission.secretRef) return sameSecretRef(permission.secretRef, secretRef);
+      return permission.provider === "*" || permission.provider === secretRef.provider;
+    });
   }
 
   private createLease(runtimeId: string, value: string): SecretLease {

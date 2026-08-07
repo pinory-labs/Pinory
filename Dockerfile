@@ -15,6 +15,7 @@ WORKDIR /app
 
 ENV NODE_ENV=production \
     PIAGENTUI_HOME=/data \
+    PIAGENTUI_RUNTIME_DIR=/data/runtime \
     PIAGENTUI_HOST=0.0.0.0 \
     PIAGENTUI_PORT=30143 \
     PI_OFFLINE=1 \

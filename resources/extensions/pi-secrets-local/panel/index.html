@@ -44,6 +44,7 @@
     .status.ok { color: var(--ok); }
     .status.bad { color: var(--danger); }
     .notice { display: none; margin: 10px 0; padding: 7px 9px; color: var(--danger); background: var(--soft); border-left: 3px solid var(--danger); }
+    .notice.ok { color: var(--ok); border-left-color: var(--ok); }
     section { padding: 14px 0; border-bottom: 1px solid var(--line); }
     section:last-child { border-bottom: 0; }
     h2 { margin: 0 0 10px; font-size: 13px; }
@@ -203,12 +204,21 @@
     function showError(error) {
       const notice = document.getElementById("notice");
       notice.textContent = error instanceof Error ? error.message : String(error);
+      notice.className = "notice";
+      notice.style.display = "block";
+    }
+
+    function showSuccess(message) {
+      const notice = document.getElementById("notice");
+      notice.textContent = message;
+      notice.className = "notice ok";
       notice.style.display = "block";
     }
 
     function clearError() {
       const notice = document.getElementById("notice");
       notice.textContent = "";
+      notice.className = "notice";
       notice.style.display = "none";
     }
 
@@ -287,7 +297,33 @@
     }
 
     async function copyRef(secretRef) {
-      await navigator.clipboard.writeText(JSON.stringify(secretRef));
+      const text = JSON.stringify(secretRef);
+      clearError();
+      try {
+        if (!navigator.clipboard?.writeText) throw new Error("Clipboard API unavailable");
+        await navigator.clipboard.writeText(text);
+      } catch {
+        const textarea = document.createElement("textarea");
+        textarea.value = text;
+        textarea.setAttribute("readonly", "");
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        let copied = false;
+        document.body.append(textarea);
+        try {
+          textarea.select();
+          copied = document.execCommand("copy");
+        } catch {
+          copied = false;
+        } finally {
+          textarea.remove();
+        }
+        if (!copied) {
+          showError(new Error("浏览器未允许写入剪贴板。"));
+          return;
+        }
+      }
+      showSuccess("引用已复制。需要使用凭据时，把它作为 SecretRef 交给浏览器登录动作即可。");
     }
 
     function openReplaceDialog(entry) {

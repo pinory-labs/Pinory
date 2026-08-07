@@ -34,20 +34,22 @@ Provider factory 接收当前项目、插件 ID、有效非秘密配置和宿主
 
 ## 消费插件声明
 
-需要使用秘密的插件必须在自己的 manifest 中声明引用来源和允许动作。安装型插件无法预知用户保险库中的 UUID，应声明保存 SecretRef 的配置路径：
+需要使用秘密的插件必须在自己的 manifest 中声明允许的引用来源和动作。固定部署可以声明一个具体 `secretRef`；需要用户选择具体凭据的插件可以声明 `secretRefConfig`；不应该要求插件预先知道用户保险库中的 UUID 时，可以按 Provider 声明范围权限：
 
 ```json
 {
   "secrets": {
     "permissions": [
       {
-        "secretRefConfig": "credentials.password",
+        "secretRefProvider": "*",
         "actions": ["browser_type"]
       }
     ]
   }
 }
 ```
+
+`secretRefProvider` 只放宽 SecretRef 的来源范围，不放宽动作范围。`"*"` 表示当前已注册的 Provider，插件仍只能执行声明的动作；它不能列出凭据、读取秘密或绕过用户确认。浏览器自动化插件使用这个模式，因此用户不需要在插件设置里为每个网站预先绑定一个凭据，当前 Workflow 传入哪个 SecretRef 就只审批、解析和消费哪个引用。
 
 用户配置只保存完整 SecretRef：
 
@@ -63,7 +65,7 @@ Provider factory 接收当前项目、插件 ID、有效非秘密配置和宿主
 }
 ```
 
-核心只从 manifest 明确声明的配置路径读取 SecretRef，并在生成 MCP runtime plan 时解析成精确权限。字段缺失、路径非法或值不是有效 SecretRef 时不会给 worker 注入 Broker 身份。固定部署也可以直接在 permission 中使用 `secretRef` 声明完整引用；`secretRef` 和 `secretRefConfig` 不需要同时设置。
+核心只从 manifest 明确声明的配置路径读取 SecretRef，并在生成 MCP runtime plan 时解析成精确权限。字段缺失、路径非法或值不是有效 SecretRef 时不会给 worker 注入 Broker 身份。Provider 范围权限不需要解析配置值，会原样传递给 Broker，由每次请求中的 SecretRef 再做 Provider 和动作校验。固定部署也可以直接在 permission 中使用 `secretRef` 声明完整引用；`secretRef`、`secretRefConfig` 和 `secretRefProvider` 不需要同时设置。
 
 只有带声明的 stdio MCP worker 才会收到 Broker 地址、runtime ID 和随机 runtime token。未声明权限的插件、HTTP/SSE MCP 和普通 Agent 工具不会获得 Broker 凭据。
 
@@ -105,7 +107,8 @@ resources/extensions/pi-secrets-local
 -> 输入名称、可选用户名和秘密值
 -> 添加
 -> 复制生成的 SecretRef
--> 放入消费插件声明的 SecretRef 配置字段
+-> 对需要绑定固定凭据的插件，放入其 SecretRef 配置字段
+-> 对浏览器自动化等按动作选择凭据的插件，在 Workflow 登录动作中传入该 SecretRef
 ```
 
 凭据列表只显示名称、可选用户名、时间和 SecretRef。秘密值不能显示、复制、导出或通过管理 API 读取；修改时只能用新值替换。

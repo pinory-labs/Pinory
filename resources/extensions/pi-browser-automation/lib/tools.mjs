@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { BrowserManager } from "./browser-manager.mjs";
 import { probeCanvasConsistency } from "./canvas-consistency.mjs";
-import { installFingerprintChromium, pinnedFingerprintBuild } from "./fingerprint-installer.mjs";
+import { fingerprintVersion, installFingerprintChromium } from "./fingerprint-installer.mjs";
 import { probeIdentity, searchFingerprintSeeds } from "./identity.mjs";
 import {
   click,
@@ -152,7 +152,7 @@ export const tools = [
   },
   {
     name: "fingerprint_install",
-    description: `Download fingerprint-chromium ${pinnedFingerprintBuild.version} once for this PiAgentUI installation, verify its pinned SHA-256, and extract it into runtime/browsers.`,
+    description: `Download fingerprint-chromium ${fingerprintVersion} once for this PiAgentUI installation, verify its platform-specific pinned SHA-256, and extract it into the shared runtime/browsers directory.`,
     inputSchema: objectSchema({ confirm: confirmProperty }, ["confirm"])
   },
   {
@@ -164,7 +164,7 @@ export const tools = [
       accountScope: accountScopeProperty,
       mode: { type: "string", enum: ["chrome", "fingerprint"] },
       url: { type: "string" },
-      headed: { type: "boolean", default: true },
+      headed: { type: "boolean", description: "是否使用有头模式；省略时 Windows 默认有头，Linux/Docker 按显示环境自动选择。" },
       interactionMode: { type: "string", enum: ["humanized", "direct"] },
       confirm: confirmProperty
     }, ["session", "confirm"])
@@ -185,7 +185,7 @@ export const tools = [
       disableSpoofing: { type: "array", uniqueItems: true, items: { type: "string", enum: ["font", "audio", "canvas", "clientrects", "gpu"] } },
       allowedDomains: { type: "array", minItems: 1, uniqueItems: true, items: { type: "string" }, description: "Required exact-host allowlist for this disposable session." },
       url: { type: "string" },
-      headed: { type: "boolean", default: true },
+      headed: { type: "boolean", description: "是否使用有头模式；省略时 Windows 默认有头，Linux/Docker 按显示环境自动选择。" },
       interactionMode: { type: "string", enum: ["humanized", "direct"] },
       confirm: confirmProperty
     }, ["session", "mode", "allowedDomains", "confirm"])

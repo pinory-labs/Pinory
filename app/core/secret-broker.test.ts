@@ -53,6 +53,32 @@ test("secret broker binds approval to project, plugin, runtime, reference, actio
   assert.throws(() => broker.createPending(token, { ...requestBody, nonce: "nonce_3234567890abcdef", projectId: "project-2" }), /not declared/);
 });
 
+test("secret broker provider permissions authorize only the declared action", () => {
+  const broker = new SecretBroker(async () => "resolved-secret");
+  const token = broker.registerRuntime({
+    projectId: "project-1",
+    projectPath: "C:/project",
+    pluginId: "browser-plugin",
+    runtimeId: "runtime-provider-scope",
+    permissions: [{ provider: "*", actions: ["browser_type"] }]
+  });
+  const request = {
+    projectId: "project-1",
+    pluginId: "browser-plugin",
+    runtimeId: "runtime-provider-scope",
+    secretRef,
+    action: "browser_type",
+    nonce: "nonce_provider_scope_12345"
+  };
+
+  assert.doesNotThrow(() => broker.createPending(token, request));
+  assert.throws(() => broker.createPending(token, {
+    ...request,
+    action: "browser_click",
+    nonce: "nonce_provider_scope_67890"
+  }), /not declared/);
+});
+
 test("secret broker expires requests, revokes credentials, and adds runtime redaction", async () => {
   const notifiedValues: string[] = [];
   const runtime = registerMcpRuntime({

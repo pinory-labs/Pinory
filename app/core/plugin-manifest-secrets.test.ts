@@ -28,6 +28,14 @@ test("plugin manifest parses SecretRef permissions and provider declarations fai
           {
             secretRefConfig: "__proto__.password",
             actions: ["browser_type"]
+          },
+          {
+            secretRefProvider: "*",
+            actions: ["browser_type", "browser_type"]
+          },
+          {
+            secretRefProvider: "bad provider",
+            actions: ["browser_type"]
           }
         ]
       }
@@ -46,6 +54,10 @@ test("plugin manifest parses SecretRef permissions and provider declarations fai
       {
         secretRefConfig: "credentials.password",
         actions: ["browser_type"]
+      },
+      {
+        secretRefProvider: "*",
+        actions: ["browser_type"]
       }
     ]);
     assert.deepEqual(resolvePluginSecrets(manifest.secrets, {
@@ -60,6 +72,10 @@ test("plugin manifest parses SecretRef permissions and provider declarations fai
         },
         {
           secretRef: { source: "provider", provider: "local", id: "local://vault/456" },
+          actions: ["browser_type"]
+        },
+        {
+          provider: "*",
           actions: ["browser_type"]
         }
       ]

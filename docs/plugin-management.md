@@ -64,6 +64,8 @@ resources\extensions\pi-browser-automation
 
 后台任务或外部 channel 属于哪个项目，就按哪个项目的插件启用状态加载，不能依赖 Web 当前选中的项目。
 
+`pi-browser-automation` 的平台选择由运行时完成：Windows x64 和 Linux x64 可使用固定 fingerprint-chromium 构建；Linux/Docker 没有显示环境时默认无头，只有显式要求有头且存在 `DISPLAY` 或 `WAYLAND_DISPLAY` 才启动可见浏览器。插件不会在启用或状态查询时下载浏览器，下载只发生在用户确认的首次 fingerprint 启动。
+
 ## 配置合并
 
 插件配置按三层计算：
@@ -105,7 +107,7 @@ Server API：plugin.json serverApis
 
 插件自带 Skill 应采用渐进加载。入口 `SKILL.md` 只保留触发、最短流程和硬边界，详细平台说明、API 参数和长操作手册放到 `references/` 并从入口按任务链接。系统 Skill 的长度门禁只覆盖 manifest 声明的 Skill，不扫描依赖 vendor 目录。
 
-可安装插件的 `secrets.permissions` 应通过 `secretRefConfig` 声明保存 SecretRef 的配置路径和允许动作；固定部署才直接声明完整 `secretRef`。核心只把有效配置引用解析进 MCP runtime plan，缺失或无效引用不会获得 Broker 身份。Provider 管理界面必须使用认证的 Secret Provider 管理接口，不能把秘密值写入 `configSchema`、通用插件配置或 config panel RPC。
+可安装插件的 `secrets.permissions` 通常通过 `secretRefConfig` 声明保存 SecretRef 的配置路径和允许动作；固定部署才直接声明完整 `secretRef`。需要在动作执行时由用户选择凭据的插件，可以使用 `secretRefProvider` 声明 Provider 范围，但仍必须限制具体动作，不能借此列出或读取凭据。核心只把有效配置引用或声明的 Provider 范围解析进 MCP runtime plan，缺失或无效引用不会获得 Broker 身份。Provider 管理界面必须使用认证的 Secret Provider 管理接口，不能把秘密值写入 `configSchema`、通用插件配置或 config panel RPC。
 
 `plugin.json` 是 PiAgentUI 主格式；没有时可以读取 `openclaw.plugin.json` 并在导入时迁移成 `plugin.json`。运行时不保留两套 manifest 规则。
 

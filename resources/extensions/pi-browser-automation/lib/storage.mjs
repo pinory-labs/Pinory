@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, win32 } from "node:path";
 import { acquireDirectoryLock } from "./file-lock.mjs";
 import { paths } from "./paths.mjs";
 import { normalizeCredentialFreeProxy } from "./proxy-gateway.mjs";
@@ -255,9 +255,17 @@ export function safeArtifactPath(fileName) {
 }
 
 export function isInside(root, target) {
-  const normalizedRoot = `${resolve(root)}\\`.toLowerCase();
-  const normalizedTarget = resolve(target).toLowerCase();
-  return normalizedTarget.startsWith(normalizedRoot) || normalizedTarget === resolve(root).toLowerCase();
+  const pathApi = pathFlavor(root, target);
+  const normalizedRoot = pathApi.resolve(String(root));
+  const normalizedTarget = pathApi.resolve(String(target));
+  const comparisonRoot = pathApi === win32 ? normalizedRoot.toLowerCase() : normalizedRoot;
+  const comparisonTarget = pathApi === win32 ? normalizedTarget.toLowerCase() : normalizedTarget;
+  const child = pathApi.relative(comparisonRoot, comparisonTarget);
+  return child === "" || (!child.startsWith("..") && !isAbsolute(child));
+}
+
+function pathFlavor(...values) {
+  return values.some((value) => /^[a-zA-Z]:[\\/]/.test(String(value ?? "")) || String(value ?? "").includes("\\")) ? win32 : posix;
 }
 
 function assertRunId(value) {

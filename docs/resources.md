@@ -30,7 +30,7 @@ userdata/.pi/data/<plugin-id>           用户显式创建的全局数据
 ```
 
 `pi-browser-automation` 的 fingerprint-chromium 安装在
-`runtime/browsers/fingerprint-chromium`，整个 PiAgentUI 安装只下载一次。账号和 Profile 默认写入当前项目；
+`${PIAGENTUI_RUNTIME_DIR}/browsers/fingerprint-chromium`（未设置时为安装目录的 `runtime/browsers/fingerprint-chromium`），整个 PiAgentUI 安装只下载一次。当前正式支持 Windows x64 和 Linux x64；账号和 Profile 默认写入当前项目；
 只有调用方显式传入 `accountScope: "global"` 时才读取或修改全局账号和 Profile。同名账号不合并、不覆盖、
 不自动 fallback，因此裸 `default` 始终表示当前项目的 `project:default`。
 

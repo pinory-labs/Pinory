@@ -158,6 +158,7 @@ export type PluginSecrets = {
   permissions: Array<{
     secretRef?: { source: "provider"; provider: string; id: string };
     secretRefConfig?: string;
+    secretRefProvider?: string;
     actions: string[];
   }>;
 };

@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { basename, join } from "node:path";
 import { assertNoChallenge, focusPage, taskAwarePause, waitForPageSettled } from "./behavior.mjs";
 import { acquireDirectoryLock, adoptDirectoryLock, isProcessAlive } from "./file-lock.mjs";
 import { connectPage, evaluate, listPageTargets, waitForCdp } from "./cdp.mjs";
 import { paths } from "./paths.mjs";
+import { fingerprintBuild, supportsFingerprintPlatform } from "./fingerprint-build.mjs";
 import { clearControlHandoff, clearControlState, isAgentMutationMethod, noteAgentBrowserInput, readControlHandoff } from "./manual-control.mjs";
 import { resolveAccountProxy } from "./proxy-gateway.mjs";
 import { accountProfileDir, accountProfileLocksDir, assertSessionName, ensureDataDirs, getAccount, isInside, readJson, withDataLock, writeJson } from "./storage.mjs";
@@ -64,24 +65,28 @@ export class BrowserManager {
   environment() {
     const chromePath = discoverChrome();
     const fingerprintPath = discoverFingerprint();
+    const fingerprintSupport = fingerprintBuild();
     const defaultAccount = getAccount("default", "project");
     return {
       platform: process.platform,
+      arch: process.arch,
       node: process.version,
       platformSupport: {
-        officiallySupported: process.platform === "win32",
+        officiallySupported: supportsFingerprintPlatform(),
         chrome: {
           available: Boolean(chromePath),
           supportLevel: process.platform === "win32" ? "supported" : "experimental"
         },
         fingerprint: {
-          available: Boolean(fingerprintPath),
-          supportLevel: process.platform === "win32" ? "supported" : "unsupported",
-          reason: process.platform === "win32" ? undefined : "The pinned fingerprint-chromium build and validated identity are Windows x64 only."
+          available: Boolean(fingerprintSupport && fingerprintPath),
+          supportLevel: fingerprintSupport ? "supported" : "unsupported",
+          reason: fingerprintSupport ? undefined : "The pinned fingerprint-chromium build supports Windows x64 and Linux x64 only."
         }
       },
       chrome: chromePath ? { available: true, path: chromePath } : { available: false },
-      fingerprintChromium: fingerprintPath ? { available: true, path: fingerprintPath } : { available: false, expectedPath: join(paths.fingerprintDir, "chrome.exe") },
+      fingerprintChromium: fingerprintPath
+        ? { available: true, path: fingerprintPath, version: fingerprintSupport?.version }
+        : { available: false, expectedPath: join(paths.fingerprintDir, executableName()), version: fingerprintSupport?.version },
       proxySupport: {
         credentialFreeProtocols: ["http", "https", "socks4", "socks5"],
         authenticatedGatewayProtocols: ["http", "https"],
@@ -106,16 +111,17 @@ export class BrowserManager {
     };
   }
 
-  async launch({ session, accountId, accountScope = "project", mode, url = "about:blank", headed = true, interactionMode, signal, transientAccount, disposable = false }) {
+  async launch({ session, accountId, accountScope = "project", mode, url = "about:blank", headed, interactionMode, signal, transientAccount, disposable = false }) {
     assertSessionName(session);
     throwIfAborted(signal);
     if (this.sessions.has(session)) throw new Error(`session already exists: ${session}`);
     const account = transientAccount ?? (accountId ? getAccount(accountId, accountScope) : null);
     if (accountId && !account) throw new Error(`unknown ${accountScope} account: ${accountId}`);
     const selectedMode = mode === "chrome" ? "chrome" : mode === "fingerprint" ? "fingerprint" : account?.mode ?? "chrome";
-    if (selectedMode === "fingerprint" && process.platform !== "win32") {
-      throw new Error("fingerprint-chromium is officially supported on Windows x64 only; use mode=chrome as an experimental backend on this platform");
+    if (selectedMode === "fingerprint" && !fingerprintBuild()) {
+      throw new Error(`fingerprint-chromium is unavailable for ${process.platform} ${process.arch}; use mode=chrome or install a supported Windows x64/Linux x64 build`);
     }
+    const resolvedHeaded = resolveHeaded(headed);
     const selectedInteractionMode = interactionMode === "direct" ? "direct" : account?.interactionMode ?? "humanized";
     validateBrowserUrl(url, account);
     let executable = account?.browserPath || (selectedMode === "fingerprint" ? discoverFingerprint() : discoverChrome());
@@ -145,12 +151,16 @@ export class BrowserManager {
       mkdirSync(profileDir, { recursive: true });
       const port = await allocatePort();
       const cdpUrl = `http://127.0.0.1:${port}`;
-      const args = buildLaunchArgs({ account, selectedMode, profileDir, port, headed, proxyServer: proxy.proxyServer });
+      const args = buildLaunchArgs({ account, selectedMode, profileDir, port, headed: resolvedHeaded, proxyServer: proxy.proxyServer });
       child = spawn(executable, args, {
         detached: false,
-        stdio: "ignore",
+        stdio: ["ignore", "ignore", "pipe"],
         env: buildBrowserEnv(account),
-        windowsHide: headed === false
+        windowsHide: resolvedHeaded === false
+      });
+      let startupStderr = "";
+      child.stderr?.on("data", (chunk) => {
+        startupStderr = `${startupStderr}${String(chunk)}`.slice(-8192);
       });
       profileLock.update({ browserPid: child.pid });
       runtime = {
@@ -181,7 +191,7 @@ export class BrowserManager {
       };
       child.once("exit", (code, signal) => void this.handleChildExit(runtime, code, signal));
       this.sessions.set(session, runtime);
-      await withAbort(waitForCdp(cdpUrl, 25000), signal);
+      await withAbort(waitForCdpOrExit(cdpUrl, child, 25000, () => startupStderr), signal);
       const browserPid = await browserProcessId(cdpUrl).catch(() => null);
       if (Number.isInteger(browserPid)) {
         runtime.browserPid = browserPid;
@@ -863,7 +873,7 @@ function safeEventUrl(value) {
   }
 }
 
-function buildLaunchArgs({ account, selectedMode, profileDir, port, headed, proxyServer }) {
+export function buildLaunchArgs({ account, selectedMode, profileDir, port, headed, proxyServer }) {
   const args = [
     `--user-data-dir=${profileDir}`,
     `--remote-debugging-port=${port}`,
@@ -875,6 +885,7 @@ function buildLaunchArgs({ account, selectedMode, profileDir, port, headed, prox
     "--start-maximized"
   ];
   if (!headed) args.push("--headless=new", "--window-size=1440,900");
+  if (isContainerRoot()) args.push("--no-sandbox");
   if (account?.locale) args.push(`--lang=${account.locale}`, `--accept-lang=${account.locale},en`);
   if (proxyServer) {
     args.push(
@@ -890,7 +901,7 @@ function buildLaunchArgs({ account, selectedMode, profileDir, port, headed, prox
     if (!Number.isInteger(seed)) throw new Error("fingerprint mode requires an account with fingerprintSeed");
     args.push(
       `--fingerprint=${seed}`,
-      "--fingerprint-platform=windows",
+      `--fingerprint-platform=${process.platform === "linux" ? "linux" : "windows"}`,
       "--fingerprint-brand=Chrome",
       "--disable-non-proxied-udp"
     );
@@ -916,15 +927,77 @@ export function discoverChrome() {
         process.env["PROGRAMFILES(X86)"] && join(process.env["PROGRAMFILES(X86)"], "Google", "Chrome", "Application", "chrome.exe"),
         process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Google", "Chrome", "Application", "chrome.exe")
       ]
-    : ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"];
+    : ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"];
   return candidates.filter(Boolean).find(existsSync) ?? null;
 }
 
 export function discoverFingerprint() {
+  if (!fingerprintBuild()) return null;
   const candidates = process.platform === "win32"
     ? [join(paths.fingerprintDir, "chrome.exe"), join(paths.fingerprintDir, "ungoogled-chromium", "chrome.exe")]
     : [join(paths.fingerprintDir, "chrome"), join(paths.fingerprintDir, "Chromium.app", "Contents", "MacOS", "Chromium")];
   return candidates.find(existsSync) ?? null;
+}
+
+export function resolveHeaded(value, env = process.env) {
+  if (value === true) {
+    if (process.platform !== "win32" && !hasDisplayServer(env)) {
+      throw new Error("headed browser requested but no DISPLAY or WAYLAND_DISPLAY is available; omit headed or set headed=false in Linux/Docker");
+    }
+    return true;
+  }
+  if (value === false) return false;
+  return process.platform === "win32" || hasDisplayServer(env);
+}
+
+function hasDisplayServer(env) {
+  return Boolean(String(env.DISPLAY ?? "").trim() || String(env.WAYLAND_DISPLAY ?? "").trim());
+}
+
+export function isContainerRoot() {
+  if (process.platform !== "linux" || process.getuid?.() !== 0) return false;
+  if (existsSync("/.dockerenv")) return true;
+  try {
+    return /(?:docker|containerd|kubepods|podman)/i.test(readFileSync("/proc/1/cgroup", "utf8"));
+  } catch {
+    return false;
+  }
+}
+
+async function waitForCdpOrExit(cdpUrl, child, timeoutMs, getStderr) {
+  let cleanup = () => {};
+  const exited = new Promise((_, reject) => {
+    const onExit = (code, signal) => reject(new Error(startupFailureMessage(cdpUrl, code, signal, getStderr())));
+    child.once("exit", onExit);
+    cleanup = () => child.off("exit", onExit);
+  });
+  try {
+    return await Promise.race([waitForCdp(cdpUrl, timeoutMs).catch((error) => {
+      throw new Error(startupFailureMessage(cdpUrl, null, null, getStderr(), error));
+    }), exited]);
+  } finally {
+    cleanup();
+  }
+}
+
+function startupFailureMessage(cdpUrl, code, signal, stderr, cause) {
+  const status = code === null && signal === null
+    ? `CDP endpoint did not open at ${cdpUrl}`
+    : `browser process exited before CDP opened (code=${code ?? "unknown"}, signal=${signal ?? "none"})`;
+  const detail = sanitizeStartupStderr(stderr);
+  return `${status}${cause ? `: ${cause instanceof Error ? cause.message : String(cause)}` : ""}${detail ? `; stderr tail: ${detail}` : ""}`;
+}
+
+function sanitizeStartupStderr(value) {
+  return String(value ?? "")
+    .replace(/(authorization|cookie|token|password|secret|api[_-]?key)(\s*[:=]\s*)\S+/gi, "$1$2[redacted]")
+    .replace(/\/\/[^\s/:@]+:[^\s/@]+@/g, "//[redacted]@")
+    .trim()
+    .slice(-8192);
+}
+
+function executableName() {
+  return process.platform === "win32" ? "chrome.exe" : "chrome";
 }
 
 async function allocatePort() {

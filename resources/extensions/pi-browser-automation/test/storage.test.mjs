@@ -64,6 +64,19 @@ test("account registry validates domain allowlists", () => {
   }
 });
 
+test("isInside handles POSIX boundaries without prefix false positives", () => {
+  assert.equal(storage.isInside("/data/project/.pi/skills", "/data/project/.pi/skills/browser/SKILL.md"), true);
+  assert.equal(storage.isInside("/data/project/.pi/skills", "/data/project/.pi/skills"), true);
+  assert.equal(storage.isInside("/data/project/.pi/skills", "/data/project/.pi/skills-old/SKILL.md"), false);
+  assert.equal(storage.isInside("/data/project/.pi/skills", "/data/project/.pi/skills/../secrets"), false);
+});
+
+test("isInside keeps Windows drive and separator handling", () => {
+  assert.equal(storage.isInside("F:\\project\\.pi\\skills", "F:\\project\\.pi\\skills\\browser\\SKILL.md"), true);
+  assert.equal(storage.isInside("F:\\project\\.pi\\skills", "F:\\project\\.pi\\skills-old\\SKILL.md"), false);
+  assert.equal(storage.isInside("F:\\project\\.pi\\skills", "F:\\project\\other"), false);
+});
+
 test("workflow persists and exports a global skill", () => {
   storage.saveWorkflow({
     version: 1,

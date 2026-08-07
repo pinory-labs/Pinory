@@ -69,7 +69,13 @@ type McpServerPlan = {
   manifestFingerprint?: string;
   serverName: string;
   toolPrefix: string;
-  secrets?: { permissions: Array<{ secretRef: { source: "provider"; provider: string; id: string }; actions: string[] }> };
+  secrets?: {
+    permissions: Array<{
+      secretRef?: { source: "provider"; provider: string; id: string };
+      provider?: string;
+      actions: string[];
+    }>;
+  };
   config: McpServerConfig;
 };
 
@@ -776,10 +782,13 @@ function isSecretDeclaration(value: unknown): boolean {
   if (!isObject(value) || !Array.isArray(value.permissions)) return false;
   return value.permissions.every((item) =>
     isObject(item)
-    && isObject(item.secretRef)
-    && item.secretRef.source === "provider"
-    && typeof item.secretRef.provider === "string"
-    && typeof item.secretRef.id === "string"
+    && (
+      (isObject(item.secretRef)
+        && item.secretRef.source === "provider"
+        && typeof item.secretRef.provider === "string"
+        && typeof item.secretRef.id === "string")
+      || (typeof item.provider === "string" && (item.provider === "*" || /^[a-z0-9][a-z0-9-]{0,63}$/.test(item.provider)))
+    )
     && Array.isArray(item.actions)
     && item.actions.every((action) => typeof action === "string")
   );
@@ -815,13 +824,16 @@ function readSecretPermissions(value: McpServerPlan["secrets"]): SecretPermissio
   const seen = new Set<string>();
   const permissions: SecretPermission[] = [];
   for (const item of value.permissions) {
-    if (!item || item.secretRef?.source !== "provider") continue;
+    if (!item || (item.secretRef?.source !== "provider" && typeof item.provider !== "string")) continue;
     const actions = [...new Set(item.actions.filter((action) => typeof action === "string" && action.length > 0))];
     const ref = item.secretRef;
-    const key = `${ref.source}:${ref.provider}:${ref.id}`;
-    if (!ref.provider || !ref.id || actions.length === 0 || seen.has(key)) continue;
+    const provider = typeof item.provider === "string" ? item.provider.toLowerCase() : undefined;
+    const key = ref ? `${ref.source}:${ref.provider}:${ref.id}` : `provider:${provider}`;
+    if (ref && (!ref.provider || !ref.id) || !provider && !ref || actions.length === 0 || seen.has(key)) continue;
     seen.add(key);
-    permissions.push({ secretRef: { source: "provider", provider: ref.provider, id: ref.id }, actions });
+    permissions.push(ref
+      ? { secretRef: { source: "provider", provider: ref.provider, id: ref.id }, actions }
+      : { provider, actions });
   }
   return permissions;
 }

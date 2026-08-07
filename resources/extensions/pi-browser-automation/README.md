@@ -20,15 +20,15 @@ The plugin has no runtime npm dependencies. It requires Node.js 22 or newer.
 
 ## Platform support
 
-Windows x64 is the only officially supported platform. The pinned fingerprint-chromium binary, installer, process lifecycle, identity calibration, Canvas audit, and release acceptance suite are all Windows-specific and validated on Windows. A virtual machine is not required for normal use; a clean Windows VM, Windows Sandbox, CI runner, or spare PC is only used to prove that installation works without development-machine residue.
+Windows x64 and Linux x64 are the officially supported fingerprint-chromium platforms. The pinned binary, installer, process lifecycle, and identity calibration are platform-selected and SHA-256 verified. The Windows Canvas audit remains Windows-specific; Linux/Docker support uses the same CDP backend and Linux fingerprint build, with the host's display availability determining headed versus headless operation.
 
-Managed ordinary Chrome retains experimental macOS and Linux discovery paths because the CDP control layer is mostly portable, but those platforms have not passed the release suite. The fingerprint backend is rejected outside Windows instead of forcing a Windows fingerprint onto a mismatched host.
+Managed ordinary Chrome retains an experimental macOS path. Linux uses the installed Chromium/Chrome path when available. The fingerprint backend is rejected outside Windows x64 and Linux x64 instead of forcing a mismatched platform identity.
 
 Browser binaries are not bundled. `browser_environment` only inspects availability. The first confirmed fingerprint launch
-automatically downloads the pinned Windows ZIP, verifies its SHA-256, and installs it into the shared runtime location.
+automatically downloads the pinned platform archive (Windows ZIP or Linux TAR.XZ), verifies its SHA-256, and installs it into the shared runtime location.
 `fingerprint_install` remains available for explicit pre-installation or diagnostics.
 
-The downloaded fingerprint browser is installation-scoped at `runtime/browsers/fingerprint-chromium`. Workflows, runs,
+The downloaded fingerprint browser is installation-scoped at `${PIAGENTUI_RUNTIME_DIR}/browsers/fingerprint-chromium` (or `runtime/browsers/fingerprint-chromium` when unset). Workflows, runs,
 downloads, artifacts, and default accounts/Profiles are project-scoped under `<cwd>/.pi/data/pi-browser-automation`.
 Global accounts and Profiles live under `userdata/.pi/data/pi-browser-automation` and are never selected by fallback;
 pass `accountScope: "global"` explicitly. A bare `default` always means the current project's `project:default`.
@@ -80,7 +80,7 @@ Challenge evidence is classified as `strong`, `medium`, or `weak`. Strong and me
 
 ## SecretRef login input
 
-`browser_type` strongly prefers `textRef` or a provider-backed `secretRef` for sensitive values. SecretRef requires `sensitive=true` and `confirm=true`, plus an exact manifest permission for the `browser_type` action. The MCP worker requests approval through the PiAgentUI loopback Secret Broker, consumes the approved value for one input action, and releases the lease in `finally`. The value is excluded from MCP arguments, workflows, traces, run records, logs, and result metadata; sensitive input results also omit character counts. Missing Broker identity, provider failure, undeclared references, denied or expired approval, and invalid leases fail closed before input.
+`browser_type` strongly prefers `textRef` or a provider-backed `secretRef` for sensitive values. SecretRef requires `sensitive=true` and `confirm=true`, plus a manifest permission for the `browser_type` action. The bundled manifest allows this action for any registered Secret Provider, so users do not have to bind a credential UUID in plugin settings; the SecretRef supplied by the current workflow is still checked and approved individually. The MCP worker requests approval through the PiAgentUI loopback Secret Broker, consumes the approved value for one input action, and releases the lease in `finally`. The value is excluded from MCP arguments, workflows, traces, run records, logs, and result metadata; sensitive input results also omit character counts. Missing Broker identity, provider failure, undeclared references, denied or expired approval, and invalid leases fail closed before input.
 
 A user may explicitly choose literal sensitive input with `sensitive=true`, `confirm=true`, and `allowPlaintext=true`. Workflow replay and resume use the equivalent `allowPlaintextSensitive=true` plus `confirmSensitive=true`. These flags are false by default. Plugin traces, workflow definitions, run records, logs, and results remain redacted, but a literal necessarily enters the chat/MCP request path before the plugin receives it. Workflow definitions and sensitive defaults still cannot contain literals.
 

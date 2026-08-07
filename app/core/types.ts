@@ -166,12 +166,14 @@ export type UiPluginSecrets = {
 export type UiPluginSecretPermission = {
   secretRef?: UiSecretRef;
   secretRefConfig?: string;
+  secretRefProvider?: string;
   actions: string[];
 };
 
 export type UiResolvedPluginSecrets = {
   permissions: Array<{
-    secretRef: UiSecretRef;
+    secretRef?: UiSecretRef;
+    provider?: string;
     actions: string[];
   }>;
 };

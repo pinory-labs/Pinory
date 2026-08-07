@@ -29,7 +29,7 @@ userdata/runtime-home                     通用命令行工具的可清理 HOME
 
 安装级组件可以按需获取，但必须由真正需要该组件且已经确认的操作触发。只读状态查询不得触发下载。
 `pi-browser-automation` 在第一次确认启动 fingerprint 浏览器时自动下载固定版本、校验 SHA-256，并写入
-`runtime/browsers/fingerprint-chromium`；之后所有项目复用同一份安装。
+`${PIAGENTUI_RUNTIME_DIR}/browsers/fingerprint-chromium`（未设置时为安装目录的 `runtime/browsers/fingerprint-chromium`）；Windows x64 使用 ZIP，Linux x64 使用 TAR.XZ，之后所有项目复用当前平台的同一份安装。
 
 ## 合并与命名
 

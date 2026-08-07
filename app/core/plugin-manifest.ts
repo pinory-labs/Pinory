@@ -114,19 +114,26 @@ function readPluginSecrets(value: unknown): UiPluginSecrets | undefined {
     if (!isRecord(item)) continue;
     const secretRef = readSecretRef(item.secretRef);
     const secretRefConfig = secretRef ? undefined : readSecretRefConfigPath(item.secretRefConfig);
-    if (!secretRef && !secretRefConfig) continue;
+    const secretRefProvider = secretRef || secretRefConfig ? undefined : readSecretRefProvider(item.secretRefProvider);
+    if (!secretRef && !secretRefConfig && !secretRefProvider) continue;
     const actions = readStringArray(item.actions).map(readSecretAction).filter((action): action is string => action !== undefined);
     const dedupedActions = [...new Set(actions)];
     if (dedupedActions.length === 0) continue;
     const key = secretRef
       ? `ref:${secretRef.source}:${secretRef.provider}:${secretRef.id}`
-      : `config:${secretRefConfig}`;
+      : secretRefConfig
+        ? `config:${secretRefConfig}`
+        : `provider:${secretRefProvider}`;
     const existing = byRef.get(key);
     if (existing) {
       existing.actions = [...new Set([...existing.actions, ...dedupedActions])];
       continue;
     }
-    const permission = secretRef ? { secretRef, actions: dedupedActions } : { secretRefConfig, actions: dedupedActions };
+    const permission = secretRef
+      ? { secretRef, actions: dedupedActions }
+      : secretRefConfig
+        ? { secretRefConfig, actions: dedupedActions }
+        : { secretRefProvider, actions: dedupedActions };
     byRef.set(key, permission);
     permissions.push(permission);
   }
@@ -143,7 +150,19 @@ export function resolvePluginSecrets(
   for (const permission of declaration.permissions) {
     const secretRef = permission.secretRef
       ?? (permission.secretRefConfig ? readSecretRef(readConfigPathValue(config, permission.secretRefConfig)) : undefined);
-    if (!secretRef) continue;
+    if (!secretRef && !permission.secretRefProvider) continue;
+    if (!secretRef) {
+      const key = `provider:${permission.secretRefProvider}`;
+      const existing = byRef.get(key);
+      if (existing) {
+        existing.actions = [...new Set([...existing.actions, ...permission.actions])];
+        continue;
+      }
+      const resolved = { provider: permission.secretRefProvider, actions: [...permission.actions] };
+      byRef.set(key, resolved);
+      permissions.push(resolved);
+      continue;
+    }
     const key = `${secretRef.source}:${secretRef.provider}:${secretRef.id}`;
     const existing = byRef.get(key);
     if (existing) {
@@ -163,6 +182,12 @@ function readSecretRefConfigPath(value: unknown): string | undefined {
   if (!path || path.length > 256 || !/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){0,15}$/.test(path)) return undefined;
   if (path.split(".").some((segment) => segment === "__proto__" || segment === "prototype" || segment === "constructor")) return undefined;
   return path;
+}
+
+function readSecretRefProvider(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const provider = value.trim().toLowerCase();
+  return provider === "*" || /^[a-z0-9][a-z0-9-]{0,63}$/.test(provider) ? provider : undefined;
 }
 
 function readConfigPathValue(config: Record<string, JsonValue>, path: string): unknown {

@@ -2,9 +2,9 @@
 
 ## Platform Support
 
-Windows x64 is the only officially supported release platform. The fingerprint installer, fixed binary, process lifecycle, identity probes, public detection evidence, and stability acceptance suite are validated there. A Windows VM is only a clean release-test environment; normal operation runs directly on the user's Windows machine.
+Windows x64 and Linux x64 are the supported fingerprint-chromium release platforms. The installer selects the matching fixed binary and verifies its SHA-256 before extraction. The Windows Canvas evidence remains platform-specific; Linux support uses the same CDP control plane and `--fingerprint-platform=linux`.
 
-Ordinary Chrome on macOS and Linux is experimental. The generic CDP layer and browser path discovery may work, but those systems have not passed installation, lifecycle, interaction, and workflow acceptance. fingerprint-chromium is rejected outside Windows because presenting a Windows identity from an unvalidated host would create cross-layer inconsistency.
+Ordinary Chrome on macOS remains experimental. Linux/Docker uses installed Chromium/Chrome when available; when no display service exists, omit `headed` to use headless mode. Explicit `headed: true` requires `DISPLAY` or `WAYLAND_DISPLAY`. fingerprint-chromium is rejected outside Windows x64 and Linux x64.
 
 ## chrome
 

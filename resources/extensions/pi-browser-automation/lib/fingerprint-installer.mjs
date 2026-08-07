@@ -1,73 +1,67 @@
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { cpSync, createReadStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { cpSync, createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { paths } from "./paths.mjs";
 import { discoverFingerprint } from "./browser-manager.mjs";
+import { fingerprintBuild, fingerprintVersion } from "./fingerprint-build.mjs";
 
-export const pinnedFingerprintBuild = Object.freeze({
-  version: "148.0.7778.215",
-  url: "https://github.com/adryfish/fingerprint-chromium/releases/download/148.0.7778.215/ungoogled-chromium_148.0.7778.215-1.1_windows_x64.zip",
-  assetApiUrl: "https://api.github.com/repos/adryfish/fingerprint-chromium/releases/assets/453463736",
-  sha256: "9ef3f471b7a6641b4224532522b29141ce3746e27d55788d88e2fd951f362579"
-});
+export const pinnedFingerprintBuild = fingerprintBuild();
+export { fingerprintVersion };
 
 export async function installFingerprintChromium({ confirm = false } = {}) {
   if (!confirm) throw new Error("fingerprint-chromium download requires confirm=true");
-  if (process.platform !== "win32") throw new Error("the pinned installer currently supports Windows x64 only");
+  const build = fingerprintBuild();
+  if (!build) throw new Error(`fingerprint-chromium is not available for ${process.platform} ${process.arch}; supported targets are Windows x64 and Linux x64`);
   const existing = discoverFingerprint();
-  if (existing) return { installed: true, path: existing, reused: true, version: pinnedFingerprintBuild.version };
+  if (existing) return { installed: true, path: existing, reused: true, version: build.version };
   mkdirSync(paths.runtimeDownloadsDir, { recursive: true });
-  const zipPath = join(paths.runtimeDownloadsDir, `fingerprint-chromium-${pinnedFingerprintBuild.version}.zip`);
-  const tempZip = `${zipPath}.partial`;
-  let actual = existsSync(zipPath) ? await sha256File(zipPath) : "";
-  if (actual && actual !== pinnedFingerprintBuild.sha256) {
-    rmSync(zipPath, { force: true });
+  const archivePath = join(paths.runtimeDownloadsDir, `fingerprint-chromium-${build.version}-${build.platform}-${build.arch}.${build.archiveExtension}`);
+  const tempArchive = `${archivePath}.partial`;
+  let actual = existsSync(archivePath) ? await sha256File(archivePath) : "";
+  if (actual && actual !== build.sha256) {
+    rmSync(archivePath, { force: true });
     actual = "";
   }
   if (!actual) {
-    rmSync(tempZip, { force: true });
-    await downloadBuild(tempZip);
-    actual = await sha256File(tempZip);
-    if (actual !== pinnedFingerprintBuild.sha256) {
-      rmSync(tempZip, { force: true });
-      throw new Error(`SHA-256 mismatch: expected ${pinnedFingerprintBuild.sha256}, received ${actual}`);
+    rmSync(tempArchive, { force: true });
+    await downloadBuild(build, tempArchive);
+    actual = await sha256File(tempArchive);
+    if (actual !== build.sha256) {
+      rmSync(tempArchive, { force: true });
+      throw new Error(`SHA-256 mismatch: expected ${build.sha256}, received ${actual}`);
     }
-    renameSync(tempZip, zipPath);
+    renameSync(tempArchive, archivePath);
   }
   const extractDir = `${paths.fingerprintDir}.extracting`;
   rmSync(extractDir, { recursive: true, force: true });
   mkdirSync(extractDir, { recursive: true });
-  await runPowerShell([
-    "-NoProfile",
-    "-NonInteractive",
-    "-Command",
-    `Expand-Archive -LiteralPath '${escapePowerShell(zipPath)}' -DestinationPath '${escapePowerShell(extractDir)}' -Force`
-  ]);
+  await extractBuild(build, archivePath, extractDir);
   const extractedExecutable = findExecutable(extractDir);
-  if (!extractedExecutable) throw new Error("archive extracted but chrome.exe was not found");
+  if (!extractedExecutable) throw new Error(`archive extracted but ${executableName()} was not found`);
   rmSync(paths.fingerprintDir, { recursive: true, force: true });
   cpSync(dirname(extractedExecutable), paths.fingerprintDir, { recursive: true, force: true });
   try { rmSync(extractDir, { recursive: true, force: true }); } catch { /* Antivirus may release extracted files later. */ }
   const executable = discoverFingerprint();
-  if (!executable || !existsSync(executable)) throw new Error("archive extracted but chrome.exe was not found");
-  return { installed: true, path: executable, reused: false, version: pinnedFingerprintBuild.version, sha256: actual };
+  if (!executable || !existsSync(executable)) throw new Error(`archive extracted but ${executableName()} was not found`);
+  return { installed: true, path: executable, reused: false, version: build.version, sha256: actual };
 }
 
-async function downloadBuild(outputPath) {
+async function downloadBuild(build, outputPath) {
   let lastError;
-  for (const url of [pinnedFingerprintBuild.url, pinnedFingerprintBuild.assetApiUrl]) {
+  for (const url of [build.url, build.assetApiUrl]) {
     try {
       const response = await fetch(url, {
         redirect: "follow",
+        signal: AbortSignal.timeout(120000),
         headers: {
           Accept: "application/octet-stream",
           "User-Agent": "PiAgentUI-browser-plugin"
         }
       });
       if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
-      await pipeline(response.body, process.getBuiltinModule("node:fs").createWriteStream(outputPath));
+      await pipeline(response.body, createWriteStream(outputPath));
       return;
     } catch (error) {
       lastError = error;
@@ -78,7 +72,7 @@ async function downloadBuild(outputPath) {
 }
 
 function findExecutable(root, depth = 0) {
-  const direct = join(root, process.platform === "win32" ? "chrome.exe" : "chrome");
+  const direct = join(root, executableName());
   if (existsSync(direct)) return direct;
   if (depth >= 3) return null;
   for (const entry of readdirSync(root, { withFileTypes: true })) {
@@ -89,20 +83,43 @@ function findExecutable(root, depth = 0) {
   return null;
 }
 
+async function extractBuild(build, archivePath, outputDir) {
+  if (build.archiveType === "zip") {
+    await runCommand("powershell", [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      `Expand-Archive -LiteralPath '${escapePowerShell(archivePath)}' -DestinationPath '${escapePowerShell(outputDir)}' -Force`
+    ]);
+    return;
+  }
+  if (build.archiveType === "tar.xz") {
+    await runCommand("tar", ["-xJf", archivePath, "-C", outputDir]);
+    return;
+  }
+  throw new Error(`unsupported fingerprint archive type: ${build.archiveType}`);
+}
+
 async function sha256File(file) {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(file)) hash.update(chunk);
   return hash.digest("hex");
 }
 
-async function runPowerShell(args) {
+async function runCommand(command, args) {
   await new Promise((resolve, reject) => {
-    const child = spawn("powershell", args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let stderr = "";
-    child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+    child.stderr.on("data", (chunk) => { stderr = `${stderr}${String(chunk)}`.slice(-8192); });
     child.on("error", reject);
-    child.on("exit", (code) => code === 0 ? resolve() : reject(new Error(stderr.trim() || `PowerShell exited with ${code}`)));
+    child.on("exit", (code, signal) => code === 0
+      ? resolve()
+      : reject(new Error(stderr.trim() || `${command} exited with code ${code ?? "unknown"}${signal ? ` and signal ${signal}` : ""}`)));
   });
+}
+
+function executableName() {
+  return process.platform === "win32" ? "chrome.exe" : "chrome";
 }
 
 function escapePowerShell(value) {

@@ -6,7 +6,7 @@ test("plugin manifest declares a bundled Skill and lazy MCP server", () => {
   const manifest = JSON.parse(readFileSync(new URL("../plugin.json", import.meta.url), "utf8"));
   assert.equal(manifest.id, "pi-browser-automation");
   assert.equal(manifest.lifecycle, "lazy");
-  assert.equal(manifest.version, "0.20.0");
+  assert.equal(manifest.version, "0.21.1");
   assert.deepEqual(manifest.skills, ["./skills/browser-automation/SKILL.md"]);
   assert.deepEqual(manifest.uiPanels, [{
     placement: "right",
@@ -20,7 +20,12 @@ test("plugin manifest declares a bundled Skill and lazy MCP server", () => {
     entry: "./lib/panel-api.mjs",
     handler: "handleBrowserPanelApi"
   });
-  assert.equal(manifest.secrets, undefined);
+  assert.deepEqual(manifest.secrets, {
+    permissions: [{
+      secretRefProvider: "*",
+      actions: ["browser_type"]
+    }]
+  });
   assert.equal(manifest.mcp.servers.browser.transport, "stdio");
   assert.equal(manifest.mcp.servers.browser.requestTimeoutMs, 120000);
   assert.equal(manifest.mcp.servers.browser.toolTimeouts.workflow_replay, 3660000);

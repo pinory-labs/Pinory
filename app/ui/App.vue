@@ -1920,7 +1920,8 @@
                           :src="extensionConfigPanelUrl(selectedExtension)"
                           :style="{ height: extensionConfigPanelHeight(selectedExtension) }"
                           title="插件配置面板"
-                          sandbox="allow-scripts allow-forms allow-same-origin"
+                          sandbox="allow-scripts allow-forms allow-same-origin allow-modals"
+                          allow="clipboard-write"
                         ></iframe>
                       </div>
                       <div v-if="selectedExtensionHasConfig" class="plugin-config-form">

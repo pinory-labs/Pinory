@@ -193,7 +193,7 @@ test("registry stop reconnects the current session on its next tool call", async
   }
 });
 
-test("declared SecretRef permissions inject a broker identity only into the stdio worker", async () => {
+test("declared SecretRef provider permissions inject a broker identity only into the stdio worker", async () => {
   const root = mkdtempSync(join(tmpdir(), "piagentui-mcp-secret-broker-"));
   const planDir = join(root, "plans");
   const serverFile = join(root, "server.mjs");
@@ -289,7 +289,7 @@ function writeRuntimePlan(planDir: string, cwd: string, serverFile: string, star
       toolPrefix: "mcp__demo__worker__",
       secrets: withSecrets ? {
         permissions: [{
-          secretRef: { source: "provider", provider: "local", id: "local://vault/demo-password" },
+          provider: "*",
           actions: ["browser_type"]
         }]
       } : undefined,
