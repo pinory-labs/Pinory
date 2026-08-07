@@ -121,6 +121,10 @@ Action completion and application completion are separate contracts. DOM/layout 
 
 Within a site, prefer visible navigation, search, menus, pagination, and links instead of direct deep-link jumps. Direct URLs are mainly for the initial trusted entry, explicitly requested targets, public diagnostics, or recovery when the normal UI route is unavailable. This preserves normal referrer, history, and application state. See `skills/browser-automation/references/interaction-behavior.md`.
 
+## SecretRef credential fields
+
+`browser_type` and sensitive Unified Workflow parameters can resolve either the `secret` or `username` field from one provider-backed SecretRef. Use `field: "username"` for the account identifier and `field: "secret"` for the password; omitting `field` resolves `secret`. Both fields must use `sensitive: true`, explicit confirmation, and the existing one-action Broker lease. Unknown fields, missing usernames, and `username` requests against single-file Docker Secrets fail closed. Only the selected string reaches the input action, and resolved values are removed from traces, runs, logs, and errors.
+
 ## Detection-test safety
 
 Do not run fingerprint experiments, injected API hooks, request replay, or multi-backend comparisons in a real authenticated account Profile. Loading an authenticated page alone can alter device trust or trigger verification, rate limits, and suspension. Use public or logged-out pages, offline script analysis, or a dedicated disposable test account. Real-account observation must remain passive, use the existing stable Profile, and require explicit confirmation of the account, site, backend, and exact actions.

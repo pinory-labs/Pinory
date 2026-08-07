@@ -22,6 +22,7 @@ import { waitForPostcondition } from "./postconditions.mjs";
 import { getWorkflowRun, listWorkflowRuns, pruneWorkflowRuns, saveWorkflowRun } from "./storage.mjs";
 import { sleep } from "./timing.mjs";
 import { workflowHash } from "./workflow-schema.mjs";
+import { redactSensitiveError } from "./secret-broker-client.mjs";
 
 export async function executeWorkflow(manager, workflow, { session, parameters = {}, confirmSensitive = false, allowPlaintextSensitive = false, totalTimeoutMs = 300000, source, resumeRun, resumeAction, signal, resolveSecret } = {}) {
   if (!resumeRun) pruneWorkflowRuns();
@@ -213,7 +214,7 @@ async function executeLeaf(context, step, items) {
     let lease;
     if (step.sensitive && isSecretBinding(value)) {
       if (!context.resolveSecret) throw new Error("Secret Broker is unavailable for this workflow runtime");
-      lease = await context.resolveSecret(value.secretRef, "browser_type");
+      lease = await context.resolveSecret(value.secretRef, "browser_type", { field: value.field });
       value = lease.value;
     }
     try {
@@ -223,6 +224,8 @@ async function executeLeaf(context, step, items) {
         clear: step.clear !== false,
         typingStyle: step.typingStyle ?? "natural"
       });
+    } catch (error) {
+      throw lease ? redactSensitiveError(error, String(value)) : error;
     } finally {
       value = "";
       await lease?.release?.();
@@ -514,7 +517,11 @@ function resolveParameters(definitions = {}, supplied = {}, { allowPlaintextSens
 }
 
 function resolveSensitiveValue(value, name, { allowPlaintextSensitive, confirmSensitive }) {
-  if (isSecretBinding(value)) return { secretRef: normalizeSecretRef(value.secretRef) };
+  if (value && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "secretRef")) {
+    const binding = normalizeSecretBinding(value);
+    if (!binding) throw new Error(`sensitive workflow parameter ${name} has an invalid SecretRef binding`);
+    return binding;
+  }
   const envName = value && typeof value === "object" && !Array.isArray(value) ? String(value.env ?? "") : "";
   if (/^[A-Z][A-Z0-9_]{0,127}$/.test(envName)) {
     if (process.env[envName] === undefined) throw new Error(`environment variable is not set: ${envName}`);
@@ -536,7 +543,18 @@ function normalizeSecretRef(value) {
 }
 
 function isSecretBinding(value) {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value) && normalizeSecretRef(value.secretRef));
+  return normalizeSecretBinding(value) !== null;
+}
+
+function normalizeSecretBinding(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const keys = Object.keys(value);
+  if (keys.some((key) => !["secretRef", "field"].includes(key))) return null;
+  const secretRef = normalizeSecretRef(value.secretRef);
+  if (!secretRef) return null;
+  const field = value.field === undefined ? "secret" : String(value.field).trim();
+  if (!["secret", "username"].includes(field)) return null;
+  return { secretRef, ...(field === "secret" ? {} : { field }) };
 }
 
 function resolveValue(value, context, items = {}) {

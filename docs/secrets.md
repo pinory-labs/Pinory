@@ -134,6 +134,50 @@ AES-256-GCM 加密
 
 写入时先生成同目录加密临时文件，再通过 backup/rename 事务替换。进程在旧文件已移走但新文件未激活时退出，下一次访问会恢复 backup。临时文件和 backup 同样只包含密文。
 
+## 凭据字段选择
+
+本地保险库中的一条登录凭据可以同时保存可选 `username` 和必填 `secret`。SecretRef 本身保持稳定，消费动作通过独立且受限的 `field` 选择本次只解析一个字段：
+
+```json
+{
+  "secretRef": {
+    "source": "provider",
+    "provider": "local",
+    "id": "local://vault/2d845311-046f-49b1-82ec-c8ddae7f95f3"
+  },
+  "field": "username"
+}
+```
+
+`field` 只允许 `username` 或 `secret`；省略时等价于 `secret`。Broker 会把规范化后的字段绑定到待确认请求，审批、消费和 Provider 解析不能使用不同字段。Provider 每次只返回所选字符串，不返回完整凭据对象或名称、时间等元数据。
+
+浏览器 Workflow 可让用户名和密码参数引用同一 SecretRef，但两个参数都必须声明 `sensitive: true`，对应的 `type` 步骤也必须声明 `sensitive: true`。用户名虽然不等同于密码，但来自保险库的手机号、邮箱或账号仍不得进入聊天、MCP 参数历史、trace、run、日志或错误。示例：
+
+```json
+{
+  "parameters": {
+    "username": {
+      "secretRef": {
+        "source": "provider",
+        "provider": "local",
+        "id": "local://vault/2d845311-046f-49b1-82ec-c8ddae7f95f3"
+      },
+      "field": "username"
+    },
+    "password": {
+      "secretRef": {
+        "source": "provider",
+        "provider": "local",
+        "id": "local://vault/2d845311-046f-49b1-82ec-c8ddae7f95f3"
+      },
+      "field": "secret"
+    }
+  }
+}
+```
+
+直接调用 `browser_type` 时同样可在 `secretRef` 旁传 `field`。未知字段、缺失的 `username` 和 Docker Secret 的 `username` 请求都 fail-closed。Docker Secret 只表示单个秘密文件，因此只支持 `secret`。
+
 ## Linux 与 Docker Secrets
 
 Docker 不需要创建本地保险库，也不需要给容器安装额外 CLI。把秘密作为只读 Docker Secret 挂载：

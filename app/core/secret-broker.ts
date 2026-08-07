@@ -1,6 +1,14 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { registerMcpRuntimeSensitiveValues, removeMcpRuntimeSensitiveValues } from "./mcp-runtime-registry.ts";
-import { readSecretAction, readSecretRef, sameSecretRef, type SecretRef } from "./secret-ref.ts";
+import {
+  readSecretAction,
+  readSecretField,
+  readSecretRef,
+  sameSecretRef,
+  type SecretField,
+  type SecretRef,
+  type SecretResolveOptions
+} from "./secret-ref.ts";
 
 export type SecretPermission = {
   secretRef?: SecretRef;
@@ -14,6 +22,7 @@ export type SecretBrokerPendingRequest = {
   pluginId: string;
   runtimeId: string;
   secretRef: SecretRef;
+  field: SecretField;
   action: string;
   createdAt: string;
   expiresAt: string;
@@ -47,7 +56,11 @@ type SecretLease = {
   timer: ReturnType<typeof setTimeout>;
 };
 
-type SecretBrokerResolver = (projectPath: string, secretRef: SecretRef) => Promise<string>;
+type SecretBrokerResolver = (
+  projectPath: string,
+  secretRef: SecretRef,
+  options: SecretResolveOptions
+) => Promise<string>;
 
 const defaultPendingRequestTtlMs = 2 * 60_000;
 const defaultSecretLeaseTtlMs = 60_000;
@@ -119,6 +132,7 @@ export class SecretBroker {
       pluginId: runtime.pluginId,
       runtimeId: runtime.runtimeId,
       secretRef: request.secretRef,
+      field: request.field,
       action: request.action,
       nonce: request.nonce,
       confirmed: false,
@@ -164,7 +178,7 @@ export class SecretBroker {
     }
     this.pending.delete(pending.id);
     try {
-      const value = await this.resolveSecret(runtime.projectPath, pending.secretRef);
+      const value = await this.resolveSecret(runtime.projectPath, pending.secretRef, { field: pending.field });
       if (typeof value !== "string" || value.length === 0) throw new Error("empty secret");
       if (this.runtimes.get(runtime.runtimeId) !== runtime || !tokensEqual(token, runtime.token)) {
         throw new SecretBrokerError(401, "Secret broker runtime is no longer active");
@@ -268,6 +282,7 @@ function readBrokerRequest(value: unknown): {
   pluginId: string;
   runtimeId: string;
   secretRef: SecretRef;
+  field: SecretField;
   action: string;
   nonce: string;
 } {
@@ -276,12 +291,13 @@ function readBrokerRequest(value: unknown): {
   const pluginId = readNonEmptyString(value.pluginId);
   const runtimeId = readNonEmptyString(value.runtimeId);
   const secretRef = readSecretRef(value.secretRef);
+  const field = value.field === undefined ? "secret" : readSecretField(value.field);
   const action = readSecretAction(value.action);
   const nonce = readNonce(value.nonce);
-  if (!projectId || !pluginId || !runtimeId || !secretRef || !action || !nonce) {
+  if (!projectId || !pluginId || !runtimeId || !secretRef || !field || !action || !nonce) {
     throw new SecretBrokerError(400, "Invalid secret broker request");
   }
-  return { projectId, pluginId, runtimeId, secretRef, action, nonce };
+  return { projectId, pluginId, runtimeId, secretRef, field, action, nonce };
 }
 
 function readBrokerConsumeRequest(value: unknown): { runtimeId: string; requestId: string; nonce: string } {

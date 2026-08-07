@@ -4,6 +4,8 @@ import { dirname, join, relative, resolve } from "node:path";
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 type SecretRef = { source: "provider"; provider: string; id: string };
+type SecretField = "secret" | "username";
+type ResolveOptions = { field?: SecretField };
 
 type ProviderOptions = {
   dataDir: string;
@@ -65,14 +67,23 @@ export function createLocalSecretProvider(options: ProviderOptions) {
       };
     },
 
-    async resolve(secretRef: SecretRef) {
+    async resolve(secretRef: SecretRef, options: ResolveOptions = {}) {
       const target = parseLocalRef(secretRef);
-      if (target.kind === "docker") return readDockerSecret(dockerSecretsDir, target.name);
+      const field = options.field ?? "secret";
+      if (field !== "secret" && field !== "username") throw new LocalVaultError("INVALID_FIELD");
+      if (target.kind === "docker") {
+        if (field !== "secret") throw new LocalVaultError("FIELD_NOT_SUPPORTED");
+        return readDockerSecret(dockerSecretsDir, target.name);
+      }
       const key = unlockedKeys.get(dataDir);
       if (!key) throw new LocalVaultError("LOCKED");
       const data = readVault(vaultPath, key, "VAULT_ERROR");
       const entry = data.entries.find((item) => item.id === target.id);
       if (!entry) throw new LocalVaultError("ENTRY_NOT_FOUND");
+      if (field === "username") {
+        if (!entry.username) throw new LocalVaultError("FIELD_NOT_FOUND");
+        return entry.username;
+      }
       return entry.secret;
     },
 

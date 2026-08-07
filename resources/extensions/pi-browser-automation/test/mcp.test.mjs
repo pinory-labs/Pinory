@@ -51,6 +51,8 @@ test("MCP server initializes and lists browser tools", async () => {
   const typeTool = responses[1].result.tools.find((tool) => tool.name === "browser_type");
   assert.deepEqual(typeTool.inputSchema.properties.typingStyle.enum, ["natural", "precise"]);
   assert.equal(typeTool.inputSchema.properties.secretRef.properties.source.const, "provider");
+  assert.deepEqual(typeTool.inputSchema.properties.field.enum, ["secret", "username"]);
+  assert.equal(Object.hasOwn(typeTool.inputSchema.properties.field, "default"), false);
   assert.equal(typeTool.inputSchema.properties.allowPlaintext.default, false);
   assert.deepEqual(typeTool.inputSchema.properties.secretRef.required, ["source", "provider", "id"]);
   assert.match(responses[2].result.content[0].text, /"node"/);

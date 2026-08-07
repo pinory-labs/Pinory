@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { acquireSecretLease, normalizeSecretRef } from "../lib/secret-broker-client.mjs";
+import { acquireSecretLease, normalizeSecretField, normalizeSecretRef, redactSensitiveError } from "../lib/secret-broker-client.mjs";
 
 const secretRef = { source: "provider", provider: "1Password", id: "op://PiAgentUI/browser-test/password" };
 const env = {
@@ -15,6 +15,9 @@ test("SecretRef normalization accepts only provider references", () => {
   assert.deepEqual(normalizeSecretRef(secretRef), { ...secretRef, provider: "1password" });
   assert.equal(normalizeSecretRef({ source: "inline", provider: "1password", id: "plaintext" }), null);
   assert.equal(normalizeSecretRef({ source: "provider", provider: "bad provider", id: "x" }), null);
+  assert.equal(normalizeSecretField(undefined), "secret");
+  assert.equal(normalizeSecretField("username"), "username");
+  assert.equal(normalizeSecretField("phone"), null);
 });
 
 test("broker client requests, consumes, and releases one approved lease", async () => {
@@ -29,7 +32,7 @@ test("broker client requests, consumes, and releases one approved lease", async 
     throw new Error(`unexpected URL: ${url}`);
   };
   try {
-    const lease = await acquireSecretLease(secretRef, "browser_type", { env });
+    const lease = await acquireSecretLease(secretRef, "browser_type", { env, field: "username" });
     assert.equal(lease.value, "resolved-value");
     await lease.release();
     await lease.release();
@@ -38,6 +41,7 @@ test("broker client requests, consumes, and releases one approved lease", async 
     assert.equal(calls[0].authorization, "Bearer runtime-token");
     assert.deepEqual(calls[0].body.secretRef, { ...secretRef, provider: "1password" });
     assert.equal(calls[0].body.action, "browser_type");
+    assert.equal(calls[0].body.field, "username");
     assert.equal(calls[1].body.requestId, "request-1");
     assert.equal(calls[2].body.leaseId, "lease-1");
     assert.equal(JSON.stringify(calls).includes("resolved-value"), false);
@@ -48,4 +52,12 @@ test("broker client requests, consumes, and releases one approved lease", async 
 
 test("broker client fails closed without injected runtime identity", async () => {
   await assert.rejects(() => acquireSecretLease(secretRef, "browser_type", { env: {} }), /Broker is unavailable/);
+});
+
+test("resolved values are removed from structured errors before lease release", () => {
+  const error = new Error("input private-value failed");
+  error.details = { actual: "private-value", nested: ["prefix-private-value-suffix"] };
+  const redacted = redactSensitiveError(error, "private-value");
+  assert.equal(JSON.stringify({ message: redacted.message, details: redacted.details }).includes("private-value"), false);
+  assert.equal(redacted.message, "input [REDACTED] failed");
 });

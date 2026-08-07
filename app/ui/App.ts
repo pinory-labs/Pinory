@@ -106,6 +106,7 @@ type PendingSecretRequest = {
   projectId: string;
   pluginId: string;
   secretRef: { source: "provider"; provider: string; id: string };
+  field: "secret" | "username";
   action: string;
 };
 
@@ -7686,7 +7687,7 @@ export default defineComponent({
           promptedSecretRequestIds.add(request.id);
           const pluginLabel = resources.value.find((resource) => resource.pluginId === request.pluginId)?.manifest?.name ?? request.pluginId;
           const approved = window.confirm(
-            `允许“${pluginLabel}”使用 ${request.secretRef.provider} 引用\n${request.secretRef.id}\n执行 ${request.action}？`
+            `允许“${pluginLabel}”使用 ${request.secretRef.provider} 引用的 ${request.field} 字段\n${request.secretRef.id}\n执行 ${request.action}？`
           );
           await fetch(apiUrl(`/api/secrets/pending/${encodeURIComponent(request.id)}/${approved ? "confirm" : "deny"}`), {
             method: "POST",

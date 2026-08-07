@@ -4,6 +4,12 @@ export type SecretRef = {
   id: string;
 };
 
+export const secretFields = ["secret", "username"] as const;
+export type SecretField = (typeof secretFields)[number];
+export type SecretResolveOptions = {
+  field?: SecretField;
+};
+
 const providerPattern = /^[a-z0-9][a-z0-9-]{0,63}$/i;
 const actionPattern = /^[a-z][a-z0-9:_-]{0,127}$/i;
 
@@ -27,6 +33,10 @@ export function readSecretAction(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const action = value.trim();
   return actionPattern.test(action) ? action : undefined;
+}
+
+export function readSecretField(value: unknown): SecretField | undefined {
+  return secretFields.includes(value as SecretField) ? value as SecretField : undefined;
 }
 
 function readSecretName(value: unknown): string | undefined {

@@ -128,7 +128,7 @@ setPluginLifecycleCoordinator({
 
 Object.assign(process.env, createPiAgentUiEnvironment());
 process.env.PIAGENTUI_SECRET_BROKER_URL ??= `http://127.0.0.1:${port}`;
-configureSecretBroker(new SecretBroker((projectPath, secretRef) => secretProviderRegistry.resolve(projectPath, secretRef)));
+configureSecretBroker(new SecretBroker((projectPath, secretRef, options) => secretProviderRegistry.resolve(projectPath, secretRef, options)));
 
 class HttpError extends Error {
   readonly statusCode: number;

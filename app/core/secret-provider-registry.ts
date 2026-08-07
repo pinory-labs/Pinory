@@ -7,7 +7,7 @@ import { discoverPluginResources } from "./plugin-discovery.ts";
 import { readPluginConfigState, readPluginManifest } from "./plugin-manifest.ts";
 import { isSameOrInsideDirectory } from "./path-utils.ts";
 import type { JsonValue, UiPluginSecretProvider } from "./types.ts";
-import type { SecretRef } from "./secret-ref.ts";
+import { readSecretField, type SecretRef, type SecretResolveOptions } from "./secret-ref.ts";
 
 export type SecretProviderStatus = {
   provider: string;
@@ -19,7 +19,7 @@ export type SecretProviderStatus = {
 };
 
 export type SecretProvider = {
-  resolve: (secretRef: SecretRef) => Promise<string>;
+  resolve: (secretRef: SecretRef, options?: SecretResolveOptions) => Promise<string>;
   status: () => Promise<{ available: boolean; checkedAt?: string; message?: string }>;
   manage?: (method: string, payload: Record<string, JsonValue>) => Promise<JsonValue>;
   dispose?: () => void | Promise<void>;
@@ -50,11 +50,13 @@ export class SecretProviderRegistry {
   private readonly moduleCache = new Map<string, Promise<ProviderModule>>();
   private readonly providerCache = new Map<string, { pluginId: string; provider: Promise<SecretProvider> }>();
 
-  async resolve(projectDir: string, secretRef: SecretRef): Promise<string> {
+  async resolve(projectDir: string, secretRef: SecretRef, options: SecretResolveOptions = {}): Promise<string> {
+    const field = options.field ?? "secret";
+    if (!readSecretField(field)) throw new Error("Invalid secret field");
     const binding = this.findBinding(projectDir, secretRef.provider);
     const provider = await this.createProvider(binding);
     try {
-      const value = await provider.resolve(secretRef);
+      const value = await provider.resolve(secretRef, { field });
       if (typeof value !== "string" || value.length === 0) throw new Error("empty secret");
       return value;
     } catch {

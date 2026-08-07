@@ -22,6 +22,18 @@ test("local secret provider encrypts values and keeps management responses secre
     const secretRef = record(entry.secretRef) as { source: "provider"; provider: string; id: string };
     assert.match(secretRef.id, /^local:\/\/vault\//);
     assert.equal(await provider.resolve(secretRef), "private-password");
+    assert.equal(await provider.resolve(secretRef, { field: "secret" }), "private-password");
+    assert.equal(await provider.resolve(secretRef, { field: "username" }), "owner@example.com");
+    await assert.rejects(provider.resolve(secretRef, { field: "other" as never }), /INVALID_FIELD/);
+
+    const withoutUsername = record(await provider.manage("add", {
+      label: "API token",
+      secret: "private-token"
+    }));
+    await assert.rejects(
+      provider.resolve(record(withoutUsername.entry).secretRef as never, { field: "username" }),
+      /FIELD_NOT_FOUND/
+    );
 
     const persisted = readFileSync(join(dataDir, "secrets.vault"), "utf8");
     assert.equal(persisted.includes("private-password"), false);
@@ -79,6 +91,8 @@ test("local secret provider resolves only bounded Docker Secret files", async ()
       id: "local://docker/browser_password"
     });
     assert.equal(await provider.resolve(secretRef), "docker-secret");
+    await assert.rejects(provider.resolve(secretRef, { field: "username" }), /FIELD_NOT_SUPPORTED/);
+    await assert.rejects(provider.resolve(secretRef, { field: "other" as never }), /INVALID_FIELD/);
     assert.equal(record(await provider.manage("check-docker-secret", { name: "../outside" })).error, "INVALID_INPUT");
     await assert.rejects(
       provider.resolve({ source: "provider", provider: "local", id: "local://docker/../outside" }),

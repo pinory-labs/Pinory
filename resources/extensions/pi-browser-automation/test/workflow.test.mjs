@@ -335,6 +335,124 @@ test("workflow SecretRef parameters remain unresolved and redacted outside the i
   assert.equal(JSON.stringify(workflowApi.workflowRun(plaintextRun.runId)).includes("literal-runtime-secret"), false);
 });
 
+test("workflow resolves username and secret fields from one SecretRef only for sensitive input actions", async () => {
+  const commands = [];
+  const actions = [];
+  let failInputValue = "";
+  const runtime = {
+    recording: null,
+    interactionMode: "direct",
+    activeFrameLocator: null,
+    mouse: { x: 10, y: 10 },
+    refs: new Map(),
+    connection: {
+      async send(method, params = {}) {
+        commands.push({ method, params });
+        if (method === "Input.insertText" && params.text === failInputValue) throw new Error(`could not type ${params.text}`);
+        if (method !== "Runtime.evaluate") return {};
+        const expression = params.expression;
+        if (expression.includes("const visibleElements")) {
+          return { result: { value: { count: 1, visibleCount: 1, text: "", value: "", attribute: null, checked: null, selected: null, expanded: null, disabled: false } } };
+        }
+        if (expression.includes("return {left:rect.left")) {
+          return { result: { value: { left: 50, top: 50, right: 250, bottom: 90, width: 200, height: 40, viewportWidth: 800, viewportHeight: 600, visible: true } } };
+        }
+        if (expression.includes("receivesEvents")) {
+          return { result: { value: { attached: true, visible: true, receivesEvents: true, disabled: false, editable: true, rect: { x: 50, y: 50, width: 200, height: 40 } } } };
+        }
+        if (expression.includes("viewportWidth: innerWidth")) {
+          return { result: { value: { x: 50, y: 50, width: 200, height: 40, viewportWidth: 800, viewportHeight: 600, disabled: false } } };
+        }
+        if (expression.includes("const timeoutMs")) return { result: { value: { settled: true, elapsed: 1, readyState: "complete" } } };
+        return { result: { value: null } };
+      }
+    }
+  };
+  const manager = {
+    get() { return runtime; },
+    async ensureInteraction() { return runtime; },
+    record(_session, action) { actions.push(action); }
+  };
+  const name = "Credential Field Binding";
+  workflowApi.workflowSave({ workflow: {
+    version: 1,
+    name,
+    parameters: {
+      username: { type: "string", required: true, sensitive: true },
+      password: { type: "string", required: true, sensitive: true }
+    },
+    steps: [
+      { id: "username", type: "type", locator: "#username", value: { $param: "username" }, sensitive: true },
+      { id: "password", type: "type", locator: "#password", value: { $param: "password" }, sensitive: true }
+    ],
+    outputs: { username: { $param: "username" }, password: { $param: "password" } }
+  } });
+  const reference = { source: "provider", provider: "local", id: "local://vault/shared-login" };
+  const resolvedFields = [];
+  const releasedFields = [];
+  const values = { username: "private-user", secret: "private-password" };
+  const run = await workflowApi.replayWorkflow(manager, {
+    session: "credential-fields",
+    name,
+    parameters: {
+      username: { secretRef: reference, field: "username" },
+      password: { secretRef: reference, field: "secret" }
+    },
+    confirmSensitive: true,
+    async resolveSecret(resolvedRef, action, options) {
+      assert.deepEqual(resolvedRef, reference);
+      assert.equal(action, "browser_type");
+      const field = options.field ?? "secret";
+      resolvedFields.push(field);
+      return { value: values[field], async release() { releasedFields.push(field); } };
+    }
+  });
+  assert.deepEqual(resolvedFields, ["username", "secret"]);
+  assert.deepEqual(releasedFields, ["username", "secret"]);
+  assert.deepEqual(commands.filter((entry) => entry.method === "Input.insertText").map((entry) => entry.params.text), ["private-user", "private-password"]);
+  assert.equal(actions.every((action) => action.sensitive === true), true);
+  assert.deepEqual(run.outputs, { username: "[REDACTED]", password: "[REDACTED]" });
+  const persisted = JSON.stringify(workflowApi.workflowRun(run.runId));
+  assert.equal(persisted.includes("private-user"), false);
+  assert.equal(persisted.includes("private-password"), false);
+
+  failInputValue = "private-user";
+  let failed;
+  try {
+    await workflowApi.replayWorkflow(manager, {
+      session: "credential-fields",
+      name,
+      parameters: {
+        username: { secretRef: reference, field: "username" },
+        password: { secretRef: reference }
+      },
+      confirmSensitive: true,
+      async resolveSecret(_resolvedRef, _action, options) {
+        const field = options.field ?? "secret";
+        return { value: values[field], async release() {} };
+      }
+    });
+  } catch (error) {
+    failed = error;
+  }
+  assert.ok(failed);
+  assert.equal(String(failed.message).includes("private-user"), false);
+  const failedPersisted = JSON.stringify(workflowApi.workflowRun(failed.runId));
+  assert.equal(failedPersisted.includes("private-user"), false);
+  assert.equal(failedPersisted.includes("private-password"), false);
+  failInputValue = "";
+
+  await assert.rejects(() => workflowApi.replayWorkflow(manager, {
+    session: "credential-fields",
+    name,
+    parameters: {
+      username: { secretRef: reference, field: "phone" },
+      password: { secretRef: reference }
+    },
+    confirmSensitive: true
+  }), /invalid SecretRef binding/);
+});
+
 test("successful natural-language trace promotes to typed parameters", () => {
   const actions = [
     { type: "open", url: "https://example.test", newTab: false },

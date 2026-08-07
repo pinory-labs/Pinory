@@ -11,10 +11,11 @@ const secretRef = {
 
 test("secret broker binds approval to project, plugin, runtime, reference, action, and nonce", async () => {
   let resolveCount = 0;
-  const broker = new SecretBroker(async (projectPath, ref) => {
+  const broker = new SecretBroker(async (projectPath, ref, options) => {
     resolveCount += 1;
     assert.equal(projectPath, "C:/project");
     assert.deepEqual(ref, secretRef);
+    assert.deepEqual(options, { field: "secret" });
     return "resolved-secret";
   });
   const token = broker.registerRuntime({
@@ -51,6 +52,45 @@ test("secret broker binds approval to project, plugin, runtime, reference, actio
   assert.throws(() => broker.createPending(token, requestBody), /nonce was already used/);
   assert.throws(() => broker.createPending(token, { ...requestBody, nonce: "nonce_2234567890abcdef", action: "browser_click" }), /not declared/);
   assert.throws(() => broker.createPending(token, { ...requestBody, nonce: "nonce_3234567890abcdef", projectId: "project-2" }), /not declared/);
+});
+
+test("secret broker binds the selected field through approval and consumption", async () => {
+  let resolvedField: string | undefined;
+  const broker = new SecretBroker(async (_projectPath, _secretRef, options) => {
+    resolvedField = options.field;
+    return "resolved-username";
+  });
+  const token = broker.registerRuntime({
+    projectId: "project-1",
+    projectPath: "C:/project",
+    pluginId: "browser-plugin",
+    runtimeId: "runtime-field",
+    permissions: [{ secretRef, actions: ["browser_type"] }]
+  });
+  const pending = broker.createPending(token, {
+    projectId: "project-1",
+    pluginId: "browser-plugin",
+    runtimeId: "runtime-field",
+    secretRef,
+    field: "username",
+    action: "browser_type",
+    nonce: "nonce_username_123456789"
+  });
+  assert.equal(pending.field, "username");
+  broker.confirm("project-1", pending.id);
+  const lease = await broker.consume(token, { runtimeId: "runtime-field", requestId: pending.id, nonce: "nonce_username_123456789" });
+  assert.equal(lease.value, "resolved-username");
+  assert.equal(resolvedField, "username");
+  broker.release(token, { runtimeId: "runtime-field", leaseId: lease.leaseId });
+  assert.throws(() => broker.createPending(token, {
+    projectId: "project-1",
+    pluginId: "browser-plugin",
+    runtimeId: "runtime-field",
+    secretRef,
+    field: "phone",
+    action: "browser_type",
+    nonce: "nonce_invalid_field_12345"
+  }), /Invalid secret broker request/);
 });
 
 test("secret broker provider permissions authorize only the declared action", () => {

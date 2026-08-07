@@ -10,6 +10,7 @@ const brokerEnvironmentNames = {
 const providerPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const defaultApprovalTimeoutMs = 110_000;
 const consumePollMs = 400;
+const secretFields = new Set(["secret", "username"]);
 
 export function normalizeSecretRef(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -20,13 +21,36 @@ export function normalizeSecretRef(value) {
   return { source: "provider", provider, id };
 }
 
+export function normalizeSecretField(value) {
+  if (value === undefined) return "secret";
+  const field = String(value).trim();
+  return secretFields.has(field) ? field : null;
+}
+
 export function isSecretBinding(value) {
   return Boolean(value && typeof value === "object" && !Array.isArray(value) && normalizeSecretRef(value.secretRef));
+}
+
+export function redactSensitiveError(error, sensitiveValue) {
+  const value = typeof sensitiveValue === "string" ? sensitiveValue : "";
+  if (!value) return error;
+  const redact = (text) => String(text).split(value).join("[REDACTED]");
+  if (!error || typeof error !== "object") return new Error(redact(error));
+  try {
+    if (typeof error.message === "string") error.message = redact(error.message);
+    if (typeof error.stack === "string") error.stack = redact(error.stack);
+  } catch {
+    return new Error(redact(error?.message ?? error));
+  }
+  redactStructuredStrings(error, redact, new Set(), 0);
+  return error;
 }
 
 export async function acquireSecretLease(secretRefInput, action, options = {}) {
   const secretRef = normalizeSecretRef(secretRefInput);
   if (!secretRef) throw new Error("secretRef is invalid");
+  const field = normalizeSecretField(options.field);
+  if (!field) throw new Error("secret field must be secret or username");
   const broker = readBrokerEnvironment(options.env ?? process.env);
   const nonce = randomBytes(24).toString("base64url");
   const request = await brokerPost(broker, "/api/_secret-broker/request", {
@@ -35,6 +59,7 @@ export async function acquireSecretLease(secretRefInput, action, options = {}) {
     runtimeId: broker.runtimeId,
     secretRef,
     action,
+    field,
     nonce
   }, options.signal);
   const requestId = String(request?.request?.id ?? "");
@@ -139,4 +164,17 @@ function abortError() {
   const error = new Error("SecretRef request was cancelled");
   error.name = "AbortError";
   return error;
+}
+
+function redactStructuredStrings(value, redact, seen, depth) {
+  if (!value || typeof value !== "object" || seen.has(value) || depth > 4 || seen.size >= 200) return;
+  seen.add(value);
+  for (const key of Object.keys(value)) {
+    const item = value[key];
+    if (typeof item === "string") {
+      try { value[key] = redact(item); } catch { /* Ignore read-only error metadata. */ }
+    } else {
+      redactStructuredStrings(item, redact, seen, depth + 1);
+    }
+  }
 }

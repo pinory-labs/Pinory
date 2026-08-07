@@ -21,7 +21,7 @@ import {
   waitFor
 } from "./interactions.mjs";
 import { JobManager } from "./jobs.mjs";
-import { acquireSecretLease, normalizeSecretRef } from "./secret-broker-client.mjs";
+import { acquireSecretLease, normalizeSecretField, normalizeSecretRef, redactSensitiveError } from "./secret-broker-client.mjs";
 import { deleteAccount, getAccount, normalizeAccount, readAccounts, saveAccount } from "./storage.mjs";
 import {
   exportWorkflowSkill,
@@ -335,6 +335,7 @@ export const tools = [
       text: { type: "string", description: "Literal non-sensitive text." },
       textRef: { type: "string", description: "Uppercase environment variable containing sensitive text." },
       secretRef: secretRefProperty,
+      field: { type: "string", enum: ["secret", "username"], description: "Field to resolve from SecretRef. Omit for secret." },
       allowPlaintext: { type: "boolean", default: false, description: "Explicitly accept that literal sensitive text enters the chat/MCP request path. SecretRef is strongly recommended." },
       clear: { type: "boolean", default: true },
       typingStyle: { type: "string", enum: ["natural", "precise"], default: "natural" },
@@ -582,6 +583,8 @@ export async function callTool(name, args = {}, context = {}) {
       const resolved = await resolveTypeArguments(args, context);
       try {
         return await typeText(manager, resolved.args);
+      } catch (error) {
+        throw resolved.redactError?.(error) ?? error;
       } finally {
         resolved.args.text = "";
         await resolved.release?.();
@@ -689,8 +692,14 @@ async function resolveTypeArguments(args, context) {
     if (args.secretRef !== undefined) {
       const secretRef = normalizeSecretRef(args.secretRef);
       if (!secretRef) throw new Error("secretRef is invalid");
-      const lease = await acquireSecretLease(secretRef, "browser_type", context);
-      return { args: { ...args, secretRef, text: lease.value }, release: () => lease.release() };
+      const field = normalizeSecretField(args.field);
+      if (!field) throw new Error("secret field must be secret or username");
+      const lease = await acquireSecretLease(secretRef, "browser_type", { ...context, field });
+      return {
+        args: { ...args, secretRef, text: lease.value },
+        redactError: (error) => redactSensitiveError(error, lease.value),
+        release: () => lease.release()
+      };
     }
     if (args.text !== undefined) return { args };
     const ref = String(args.textRef ?? "");
@@ -698,11 +707,13 @@ async function resolveTypeArguments(args, context) {
     if (process.env[ref] === undefined) throw new Error(`environment variable is not set: ${ref}`);
     return { args: { ...args, text: process.env[ref] } };
   }
+  if (args.secretRef !== undefined) throw new Error("secretRef requires sensitive=true");
+  if (args.field !== undefined) throw new Error("field requires secretRef with sensitive=true");
   if (args.textRef !== undefined) throw new Error("textRef requires sensitive=true");
   if (args.text === undefined) throw new Error("text is required for non-sensitive input");
   return { args };
 }
 
 function brokerResolver(context) {
-  return async (secretRef, action = "browser_type") => await acquireSecretLease(secretRef, action, context);
+  return async (secretRef, action = "browser_type", options = {}) => await acquireSecretLease(secretRef, action, { ...context, ...options });
 }
