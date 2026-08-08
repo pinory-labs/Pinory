@@ -29,8 +29,32 @@ test("fingerprint launch arguments match the current supported platform", () => 
     headed: false
   });
   assert.ok(args.includes("--headless=new"));
+  assert.ok(args.includes("--window-size=1920,1080"));
   assert.ok(args.includes(`--fingerprint-platform=${process.platform === "linux" ? "linux" : "windows"}`));
   assert.equal(args.includes("--no-sandbox"), isContainerRoot());
+});
+
+test("launch viewport overrides the account default for one browser session", () => {
+  const args = buildLaunchArgs({
+    account: { viewport: { width: 1366, height: 768 } },
+    viewport: { width: 1600, height: 900 },
+    selectedMode: "chrome",
+    profileDir: process.platform === "win32" ? "F:\\profile" : "/tmp/profile",
+    port: 39992,
+    headed: true
+  });
+  assert.ok(args.includes("--window-size=1600,900"));
+  assert.equal(args.includes("--start-maximized"), false);
+});
+
+test("invalid launch viewport fails before browser arguments are built", () => {
+  assert.throws(() => buildLaunchArgs({
+    viewport: { width: 0, height: 1080 },
+    selectedMode: "chrome",
+    profileDir: "/tmp/profile",
+    port: 39993,
+    headed: false
+  }), /viewport.width/);
 });
 
 test("Linux Chromium keeps a strictly private inherited temporary directory", () => {

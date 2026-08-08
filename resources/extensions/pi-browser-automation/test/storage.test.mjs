@@ -28,6 +28,19 @@ test("account registry saves fixed fingerprint identity without credentials", ()
   assert.equal(storage.getAccount("shop-a").gpuMode, "real");
   assert.deepEqual(storage.getAccount("shop-a").disableSpoofing, ["font", "canvas"]);
   assert.equal(storage.getAccount("shop-a").interactionMode, "humanized");
+  assert.deepEqual(storage.getAccount("shop-a").viewport, { width: 1920, height: 1080 });
+});
+
+test("account registry persists and validates the default viewport", () => {
+  const saved = storage.saveAccount({
+    accountId: "compact-browser",
+    mode: "chrome",
+    viewport: { width: 1366, height: 768 }
+  });
+  assert.deepEqual(saved.viewport, { width: 1366, height: 768 });
+  assert.throws(() => storage.saveAccount({ accountId: "bad-viewport", mode: "chrome", viewport: { width: 319, height: 768 } }), /viewport.width/);
+  assert.throws(() => storage.saveAccount({ accountId: "bad-viewport-height", mode: "chrome", viewport: { width: 1366, height: 4321 } }), /viewport.height/);
+  assert.throws(() => storage.saveAccount({ accountId: "bad-viewport-type", mode: "chrome", viewport: { width: "1920", height: 1080 } }), /viewport.width/);
 });
 
 test("account registry rejects unknown spoofing surfaces", () => {

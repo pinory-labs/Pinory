@@ -8,6 +8,8 @@ import { normalizeCredentialFreeProxy } from "./proxy-gateway.mjs";
 const accountIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const sessionNamePattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const spoofingSurfaces = new Set(["font", "audio", "canvas", "clientrects", "gpu"]);
+export const DEFAULT_VIEWPORT = Object.freeze({ width: 1920, height: 1080 });
+const viewportBounds = Object.freeze({ minWidth: 320, maxWidth: 7680, minHeight: 240, maxHeight: 4320 });
 
 export function ensureDataDirs() {
   for (const dir of [paths.dataRoot, paths.workflowsDir, paths.workflowRunsDir, paths.jobsDir, paths.locksDir, paths.profileLocksDir, paths.controlDir, paths.profilesDir, paths.artifactsDir, paths.downloadsDir]) {
@@ -104,6 +106,7 @@ export function normalizeAccount(input) {
   assertSafeSegment(profileName, "profileName");
   const gpuMode = input.gpuMode === "real" ? "real" : "seed";
   const interactionMode = input.interactionMode === "direct" ? "direct" : "humanized";
+  const viewport = normalizeViewport(input.viewport);
   return compactObject({
     id,
     mode,
@@ -117,10 +120,24 @@ export function normalizeAccount(input) {
     gpuMode,
     disableSpoofing: normalizeSpoofingSurfaces(input.disableSpoofing),
     interactionMode,
+    viewport,
     allowedDomains: normalizeDomains(input.allowedDomains),
     createdAt: typeof input.createdAt === "string" ? input.createdAt : new Date().toISOString(),
     updatedAt: new Date().toISOString()
   });
+}
+
+export function normalizeViewport(value) {
+  if (value === undefined || value === null) return { ...DEFAULT_VIEWPORT };
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("viewport must be an object with width and height");
+  const { width, height } = value;
+  if (!Number.isInteger(width) || width < viewportBounds.minWidth || width > viewportBounds.maxWidth) {
+    throw new Error(`viewport.width must be an integer from ${viewportBounds.minWidth} to ${viewportBounds.maxWidth}`);
+  }
+  if (!Number.isInteger(height) || height < viewportBounds.minHeight || height > viewportBounds.maxHeight) {
+    throw new Error(`viewport.height must be an integer from ${viewportBounds.minHeight} to ${viewportBounds.maxHeight}`);
+  }
+  return { width, height };
 }
 
 export function assertAccountId(value) {

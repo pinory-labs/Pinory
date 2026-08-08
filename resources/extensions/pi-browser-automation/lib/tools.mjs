@@ -50,6 +50,16 @@ const objectSchema = (properties, required = []) => ({ type: "object", additiona
 const sessionProperty = { type: "string", description: "Unique browser session name." };
 const confirmProperty = { type: "boolean", description: "Explicit user confirmation for a sensitive operation." };
 const accountScopeProperty = { type: "string", enum: ["project", "global"], default: "project", description: "Account/Profile scope. Project is the default; global must always be explicit." };
+const viewportProperty = {
+  type: "object",
+  additionalProperties: false,
+  description: "固定浏览器窗口尺寸。账号中保存的是默认值，启动参数只覆盖当前浏览器会话。",
+  required: ["width", "height"],
+  properties: {
+    width: { type: "integer", minimum: 320, maximum: 7680 },
+    height: { type: "integer", minimum: 240, maximum: 4320 }
+  }
+};
 const secretRefProperty = {
   type: "object",
   additionalProperties: false,
@@ -121,7 +131,7 @@ export const tools = [
   },
   {
     name: "account_save",
-    description: "Create or update a fixed browser identity. On fingerprint-chromium 148 for Windows, Canvas spoofing triggered Pixelscan masking detection; disableSpoofing=[canvas] avoids that signal but exposes the real host Canvas across accounts. Proxy credentials may only come from the uppercase environment variable named by proxyRef and are routed through a loopback gateway.",
+    description: "Create or update a fixed browser identity, including its persistent default viewport. On fingerprint-chromium 148 for Windows, Canvas spoofing triggered Pixelscan masking detection; disableSpoofing=[canvas] avoids that signal but exposes the real host Canvas across accounts. Proxy credentials may only come from the uppercase environment variable named by proxyRef and are routed through a loopback gateway.",
     inputSchema: objectSchema({
       accountId: { type: "string" },
       accountScope: accountScopeProperty,
@@ -135,6 +145,7 @@ export const tools = [
       locale: { type: "string" },
       gpuMode: { type: "string", enum: ["seed", "real"] },
       interactionMode: { type: "string", enum: ["humanized", "direct"], default: "humanized" },
+      viewport: viewportProperty,
       disableSpoofing: {
         type: "array",
         uniqueItems: true,
@@ -157,7 +168,7 @@ export const tools = [
   },
   {
     name: "browser_launch",
-    description: "Launch a managed browser session. With no accountId or mode, use the fixed project default fingerprint identity. The pinned fingerprint browser is downloaded and SHA-256 verified into the installation runtime on first confirmed use.",
+    description: "Launch a managed browser session. The optional viewport overrides the saved account default only until this browser session stops. With no accountId or mode, use the fixed project default fingerprint identity. The pinned fingerprint browser is downloaded and SHA-256 verified into the installation runtime on first confirmed use.",
     inputSchema: objectSchema({
       session: sessionProperty,
       accountId: { type: "string" },
@@ -166,12 +177,13 @@ export const tools = [
       url: { type: "string" },
       headed: { type: "boolean", description: "是否使用有头模式；省略时 Windows 默认有头，Linux/Docker 按显示环境自动选择。" },
       interactionMode: { type: "string", enum: ["humanized", "direct"] },
+      viewport: viewportProperty,
       confirm: confirmProperty
     }, ["session", "confirm"])
   },
   {
     name: "browser_disposable_launch",
-    description: "Launch an unregistered disposable browser identity for public diagnostics or low-risk logged-out tasks. A non-empty domain allowlist is required, sensitive actions are blocked, and the temporary Profile is removed after normal stop or stale-runtime cleanup.",
+    description: "Launch an unregistered disposable browser identity for public diagnostics or low-risk logged-out tasks. Its viewport defaults to 1920x1080 and lasts only for this browser session. A non-empty domain allowlist is required, sensitive actions are blocked, and the temporary Profile is removed after normal stop or stale-runtime cleanup.",
     inputSchema: objectSchema({
       session: sessionProperty,
       mode: { type: "string", enum: ["chrome", "fingerprint"] },
@@ -187,6 +199,7 @@ export const tools = [
       url: { type: "string" },
       headed: { type: "boolean", description: "是否使用有头模式；省略时 Windows 默认有头，Linux/Docker 按显示环境自动选择。" },
       interactionMode: { type: "string", enum: ["humanized", "direct"] },
+      viewport: viewportProperty,
       confirm: confirmProperty
     }, ["session", "mode", "allowedDomains", "confirm"])
   },

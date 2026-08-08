@@ -11,7 +11,7 @@ import { paths } from "./paths.mjs";
 import { fingerprintBuild, supportsFingerprintPlatform } from "./fingerprint-build.mjs";
 import { clearControlHandoff, clearControlState, isAgentMutationMethod, noteAgentBrowserInput, readControlHandoff } from "./manual-control.mjs";
 import { resolveAccountProxy } from "./proxy-gateway.mjs";
-import { accountProfileDir, accountProfileLocksDir, assertSessionName, ensureDataDirs, getAccount, isInside, readJson, withDataLock, writeJson } from "./storage.mjs";
+import { accountProfileDir, accountProfileLocksDir, assertSessionName, ensureDataDirs, getAccount, isInside, normalizeViewport, readJson, withDataLock, writeJson } from "./storage.mjs";
 import { sleep } from "./timing.mjs";
 
 const strictPrivatePermissionMask = 0o077;
@@ -106,6 +106,7 @@ export class BrowserManager {
         accountId: "default",
         accountScope: "project",
         interactionMode: "humanized",
+        viewport: { width: 1920, height: 1080 },
         configured: defaultAccount?.mode === "fingerprint"
       },
       storage: {
@@ -118,7 +119,7 @@ export class BrowserManager {
     };
   }
 
-  async launch({ session, accountId, accountScope = "project", mode, url = "about:blank", headed, interactionMode, signal, transientAccount, disposable = false }) {
+  async launch({ session, accountId, accountScope = "project", mode, url = "about:blank", headed, interactionMode, viewport, signal, transientAccount, disposable = false }) {
     assertSessionName(session);
     throwIfAborted(signal);
     if (this.sessions.has(session)) throw new Error(`session already exists: ${session}`);
@@ -130,6 +131,7 @@ export class BrowserManager {
     }
     const resolvedHeaded = resolveHeaded(headed);
     const selectedInteractionMode = interactionMode === "direct" ? "direct" : account?.interactionMode ?? "humanized";
+    const selectedViewport = normalizeViewport(viewport ?? account?.viewport);
     validateBrowserUrl(url, account);
     let executable = account?.browserPath || (selectedMode === "fingerprint" ? discoverFingerprint() : discoverChrome());
     if (!executable && selectedMode === "fingerprint" && !account?.browserPath) {
@@ -158,7 +160,7 @@ export class BrowserManager {
       mkdirSync(profileDir, { recursive: true });
       const port = await allocatePort();
       const cdpUrl = `http://127.0.0.1:${port}`;
-      const args = buildLaunchArgs({ account, selectedMode, profileDir, port, headed: resolvedHeaded, proxyServer: proxy.proxyServer });
+      const args = buildLaunchArgs({ account, selectedMode, profileDir, port, headed: resolvedHeaded, proxyServer: proxy.proxyServer, viewport: selectedViewport });
       const browserTempDir = resolveBrowserTempDir();
       child = spawn(executable, args, {
         detached: false,
@@ -181,6 +183,7 @@ export class BrowserManager {
         usesProxyGateway: Boolean(proxyGateway),
         policyAccount: transientAccount ?? null,
         interactionMode: selectedInteractionMode,
+        viewport: selectedViewport,
         cdpUrl,
         executable,
         profileDir,
@@ -217,6 +220,7 @@ export class BrowserManager {
         evaluate(runtime.connection, "document.title")
       ]), signal);
       runtime.target = { ...runtime.target, url: actualUrl, title: actualTitle };
+      runtime.actualViewport = await withAbort(evaluate(runtime.connection, "({ width: innerWidth, height: innerHeight })"), signal);
       runtime.starting = false;
       this.startHealthMonitor(runtime);
       persistRuntime(runtime);
@@ -881,7 +885,8 @@ function safeEventUrl(value) {
   }
 }
 
-export function buildLaunchArgs({ account, selectedMode, profileDir, port, headed, proxyServer }) {
+export function buildLaunchArgs({ account, selectedMode, profileDir, port, headed, proxyServer, viewport }) {
+  const selectedViewport = normalizeViewport(viewport ?? account?.viewport);
   const args = [
     `--user-data-dir=${profileDir}`,
     `--remote-debugging-port=${port}`,
@@ -890,9 +895,9 @@ export function buildLaunchArgs({ account, selectedMode, profileDir, port, heade
     "--no-default-browser-check",
     "--disable-background-networking",
     "--disable-component-update",
-    "--start-maximized"
+    `--window-size=${selectedViewport.width},${selectedViewport.height}`
   ];
-  if (!headed) args.push("--headless=new", "--window-size=1440,900");
+  if (!headed) args.push("--headless=new");
   if (isContainerRoot()) args.push("--no-sandbox");
   if (account?.locale) args.push(`--lang=${account.locale}`, `--accept-lang=${account.locale},en`);
   if (proxyServer) {
@@ -1286,6 +1291,8 @@ function runtimeSummary(runtime) {
     allowedDomains: runtime.disposable ? runtime.allowedDomains ?? [] : undefined,
     usesProxyGateway: runtime.usesProxyGateway === true || undefined,
     interactionMode: runtime.interactionMode ?? "humanized",
+    viewport: runtime.viewport,
+    actualViewport: runtime.actualViewport,
     cdpUrl: runtime.cdpUrl,
     pid: runtime.pid,
     ownerPid: process.pid,
