@@ -644,6 +644,7 @@ function normalizeMessage(value: unknown, fallbackId: string): UiMessage | null 
   const rawStopReason = typeof record.stopReason === "string" ? record.stopReason : undefined;
   const rawErrorMessage = typeof record.errorMessage === "string" ? record.errorMessage : undefined;
   const aborted = isAbortMessage(rawStopReason, rawErrorMessage);
+  const timestamp = readTimestamp(record.timestamp);
   return {
     id: readId(record) ?? fallbackId,
     entryId: typeof record.entryId === "string" ? record.entryId : fallbackId,
@@ -651,7 +652,8 @@ function normalizeMessage(value: unknown, fallbackId: string): UiMessage | null 
     content,
     text: blocksToText(blocks),
     blocks: blocks.length > 0 ? blocks : undefined,
-    time: typeof record.timestamp === "number" ? formatTime(new Date(record.timestamp)) : undefined,
+    time: timestamp ? formatTime(timestamp) : undefined,
+    timestamp: timestamp?.toISOString(),
     provider: typeof record.provider === "string" ? record.provider : undefined,
     model: typeof record.model === "string"
       ? record.model
@@ -740,7 +742,8 @@ function contentToBlocks(content: unknown): UiMessageBlock[] {
       continue;
     }
     const text = readBlockText(record, "text");
-    if (text) blocks.push({ type: "text", text });
+    const phase = readTextPhase(record.textSignature ?? record.phase);
+    if (text) blocks.push({ type: "text", text, ...(phase ? { phase } : {}) });
   }
   return blocks;
 }
@@ -761,7 +764,8 @@ function normalizeMessageContentBlock(value: unknown): UiMessageContentBlock | n
 
   if (record.type === "text") {
     const text = readBlockText(record, "text");
-    return text ? { type: "text", text } : null;
+    const phase = readTextPhase(record.textSignature ?? record.phase);
+    return text ? { type: "text", text, ...(phase ? { phase } : {}) } : null;
   }
   if (record.type === "thinking") {
     const thinking = readBlockText(record, "thinking");
@@ -819,6 +823,25 @@ function readBlockText(record: Record<string, unknown>, primaryKey: string): str
   if (typeof record.text === "string") return record.text;
   if (typeof record.content === "string") return record.content;
   return "";
+}
+
+function readTextPhase(value: unknown): "commentary" | "final_answer" | undefined {
+  if (value === "commentary" || value === "final_answer") return value;
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    const phase = (value as Record<string, unknown>).phase;
+    return phase === "commentary" || phase === "final_answer" ? phase : undefined;
+  }
+  if (typeof value !== "string") return undefined;
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      const phase = (parsed as Record<string, unknown>).phase;
+      return phase === "commentary" || phase === "final_answer" ? phase : undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 function readToolCallId(record: Record<string, unknown>): string {

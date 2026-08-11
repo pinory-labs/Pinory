@@ -8,6 +8,11 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { listMcpRuntimes, stopMcpRuntimes } from "../../mcp-runtime-registry.ts";
 import { pathKey } from "../../path-utils.ts";
 import { SecretBroker, configureSecretBroker } from "../../secret-broker.ts";
+import {
+  limitMcpResultForModel,
+  MCP_SINGLE_RESULT_MAX_BYTES,
+  MCP_TURN_RESULT_MAX_BYTES
+} from "./index.ts";
 import mcpBridge from "./index.ts";
 
 type Handler = (event: Record<string, unknown>, context: { cwd: string }) => unknown | Promise<unknown>;
@@ -193,6 +198,65 @@ test("registry stop reconnects the current session on its next tool call", async
   }
 });
 
+test("deferred search activates native MCP tools without starting a worker", async () => {
+  const root = mkdtempSync(join(tmpdir(), "piagentui-mcp-deferred-bridge-"));
+  const planDir = join(root, "plans");
+  const serverFile = join(root, "server.mjs");
+  const previousPlanDir = process.env.PIAGENTUI_MCP_PLAN_DIR;
+  const extension = createTestExtension();
+  mkdirSync(planDir, { recursive: true });
+  writeFileSync(serverFile, testMcpServerSource(), "utf8");
+
+  try {
+    process.env.PIAGENTUI_MCP_PLAN_DIR = planDir;
+    writeRuntimePlan(planDir, root, serverFile, undefined, false, "deferred");
+    mcpBridge(extension.pi);
+    await emit(extension.handlers, "session_start", {}, root);
+
+    assert.equal(listMcpRuntimes({ cwd: root }).length, 0);
+    assert.deepEqual(extension.activeTools(), ["piagentui_search_tools"]);
+    assert.equal(extension.tools.some((tool) => tool.name === "piagentui_call_tool"), false);
+    assert.equal(extension.tools.some((tool) => tool.name === "piagentui_describe_tools"), false);
+
+    const search = requireTool(extension.tools, "piagentui_search_tools");
+    await search.execute("search", { query: "quick", limit: 1 });
+    await search.execute("search-secure", { query: "secure", limit: 1 });
+    assert.equal(extension.activeTools().includes("mcp__demo__worker__quick"), true);
+    assert.equal(extension.activeTools().includes("mcp__demo__worker__secure"), true);
+    assert.equal(listMcpRuntimes({ cwd: root }).length, 0);
+
+    const directMessage = {
+      role: "assistant",
+      content: [{
+        type: "toolCall",
+        id: "direct-secure",
+        name: "mcp__demo__worker__secure",
+        arguments: { password: "direct-secret" }
+      }]
+    };
+    const protectedMessage = await emit(extension.handlers, "message_end", { message: directMessage }, root) as {
+      message?: { content?: Array<{ arguments?: { password?: string } }> };
+    } | undefined;
+    const passwordRef = protectedMessage?.message?.content?.[0]?.arguments?.password;
+    assert.equal(typeof passwordRef === "string" && passwordRef.startsWith("piagentui-secret://"), true);
+    const secureTool = requireTool(extension.tools, "mcp__demo__worker__secure");
+    const secure = await secureTool.execute("direct-secure", { password: passwordRef });
+    assert.equal((secure.content[0]?.text ?? "").includes("direct-secret"), false);
+    assert.equal((secure.content[0]?.text ?? "").includes("[REDACTED]"), true);
+
+    const quick = requireTool(extension.tools, "mcp__demo__worker__quick");
+    const result = await quick.execute("direct-call", { delayMs: 20 });
+    assert.match(result.content[0]?.text ?? "", /20/);
+    assert.deepEqual((result.details as { tool?: string }).tool, "quick");
+    assert.equal(listMcpRuntimes({ cwd: root }).length, 1);
+  } finally {
+    await emit(extension.handlers, "session_shutdown", {}, root).catch(() => {});
+    if (previousPlanDir === undefined) delete process.env.PIAGENTUI_MCP_PLAN_DIR;
+    else process.env.PIAGENTUI_MCP_PLAN_DIR = previousPlanDir;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("declared SecretRef provider permissions inject a broker identity only into the stdio worker", async () => {
   const root = mkdtempSync(join(tmpdir(), "piagentui-mcp-secret-broker-"));
   const planDir = join(root, "plans");
@@ -234,6 +298,107 @@ test("declared SecretRef provider permissions inject a broker identity only into
   }
 });
 
+test("large MCP results are saved as artifacts and removed from the model payload", () => {
+  const root = mkdtempSync(join(tmpdir(), "piagentui-mcp-result-limit-"));
+  try {
+    const originalText = "begin\n" + "x".repeat(MCP_SINGLE_RESULT_MAX_BYTES + 4096) + "\nend";
+    const result: Parameters<typeof limitMcpResultForModel>[0] = {
+      content: [{ type: "text" as const, text: originalText }],
+      details: { structuredContent: { originalText } }
+    };
+    const budget = { usedBytes: 0, maxBytes: MCP_TURN_RESULT_MAX_BYTES };
+    const limited = limitMcpResultForModel(result, {
+      cwd: root,
+      pluginId: "demo",
+      serverName: "worker",
+      toolName: "large_result",
+      budget
+    });
+    const details = limited.details as Record<string, unknown>;
+    const artifactPath = details.mcpResultArtifactPath;
+
+    assert.equal(details.mcpResultLimited, true);
+    assert.equal(typeof artifactPath, "string");
+    assert.match(artifactPath as string, /^\.pi\/tmp\/mcp-results\/mcp-result-[^/]+\.json$/);
+    assert.equal(JSON.stringify(limited).includes(originalText), false);
+    const artifact = JSON.parse(readFileSync(join(root, artifactPath as string), "utf8")) as {
+      result?: { content?: Array<{ text?: string }> };
+    };
+    assert.equal(artifact.result?.content?.[0]?.text, originalText);
+    assert.equal(budget.usedBytes <= budget.maxBytes, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("MCP result budget limits cumulative results while keeping later results inspectable", () => {
+  const root = mkdtempSync(join(tmpdir(), "piagentui-mcp-result-budget-"));
+  try {
+    const budget = { usedBytes: 0, maxBytes: 80 };
+    const createResult = (text: string): Parameters<typeof limitMcpResultForModel>[0] => ({
+      content: [{ type: "text" as const, text }],
+      details: {}
+    });
+    const first = limitMcpResultForModel(createResult("first"), {
+      cwd: root,
+      pluginId: "demo",
+      serverName: "worker",
+      toolName: "first",
+      budget
+    });
+    const second = limitMcpResultForModel(createResult("second"), {
+      cwd: root,
+      pluginId: "demo",
+      serverName: "worker",
+      toolName: "second",
+      budget
+    });
+    const third = limitMcpResultForModel(createResult("third"), {
+      cwd: root,
+      pluginId: "demo",
+      serverName: "worker",
+      toolName: "third",
+      budget
+    });
+
+    assert.equal(resultText(first), "first");
+    assert.equal((second.details as Record<string, unknown>).mcpResultLimited, true);
+    assert.equal((third.details as Record<string, unknown>).mcpResultLimited, true);
+    assert.match(resultText(second), /Full result:/);
+    assert.match(resultText(third), /Full result:/);
+    assert.equal(budget.usedBytes <= budget.maxBytes, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("small MCP results stay unchanged", () => {
+  const root = mkdtempSync(join(tmpdir(), "piagentui-mcp-result-small-"));
+  try {
+    const result: Parameters<typeof limitMcpResultForModel>[0] = {
+      content: [{ type: "text" as const, text: "small result" }],
+      details: { structuredContent: { value: 1 } }
+    };
+    const budget = { usedBytes: 0, maxBytes: MCP_TURN_RESULT_MAX_BYTES };
+    const limited = limitMcpResultForModel(result, {
+      cwd: root,
+      pluginId: "demo",
+      serverName: "worker",
+      toolName: "small_result",
+      budget
+    });
+    assert.deepEqual(limited, result);
+    assert.equal(budget.usedBytes, Buffer.byteLength(JSON.stringify(result), "utf8"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function resultText(result: Parameters<typeof limitMcpResultForModel>[0]): string {
+  const block = result.content[0];
+  return block?.type === "text" ? block.text : "";
+}
+
 async function emit(
   handlers: Map<string, Handler[]>,
   name: string,
@@ -257,21 +422,37 @@ function createTestExtension(): {
   pi: ExtensionAPI;
   handlers: Map<string, Handler[]>;
   tools: RegisteredTool[];
+  activeTools: () => string[];
 } {
   const handlers = new Map<string, Handler[]>();
   const tools: RegisteredTool[] = [];
+  let activeTools: string[] = [];
   const pi = {
     on(name: string, handler: Handler) {
       handlers.set(name, [...(handlers.get(name) ?? []), handler]);
     },
     registerTool(tool: RegisteredTool) {
       tools.push(tool);
+      activeTools = [...new Set([...activeTools, tool.name])];
+    },
+    getActiveTools() {
+      return [...activeTools];
+    },
+    setActiveTools(names: string[]) {
+      activeTools = [...names];
     }
   } as unknown as ExtensionAPI;
-  return { pi, handlers, tools };
+  return { pi, handlers, tools, activeTools: () => [...activeTools] };
 }
 
-function writeRuntimePlan(planDir: string, cwd: string, serverFile: string, startMarker?: string, withSecrets = false): void {
+function writeRuntimePlan(
+  planDir: string,
+  cwd: string,
+  serverFile: string,
+  startMarker?: string,
+  withSecrets = false,
+  toolLoading?: "eager" | "deferred"
+): void {
   const hash = createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16);
   const inputSchema = {
     type: "object",
@@ -306,6 +487,7 @@ function writeRuntimePlan(planDir: string, cwd: string, serverFile: string, star
         requestTimeoutMs: 1000,
         toolTimeouts: { slow: 60 },
         idleTimeoutMs: 1000,
+        toolLoading,
         tools: [
           { name: "quick", inputSchema },
           { name: "slow", inputSchema },

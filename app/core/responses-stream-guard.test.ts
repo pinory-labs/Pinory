@@ -9,7 +9,8 @@ import {
 } from "@earendil-works/pi-ai";
 import {
   createResponsesStreamGuard,
-  incompleteResponsesStreamError
+  incompleteResponsesStreamError,
+  stripResponsesReasoningStatus
 } from "./responses-stream-guard.ts";
 
 const context: Context = { messages: [] };
@@ -100,6 +101,48 @@ test("returns non-Responses streams without per-event wrapping", async () => {
   const result = await guarded(completionsModel(), context, {});
 
   assert.equal(result, source);
+});
+
+test("removes output-only status from replayed Responses reasoning items", () => {
+  const payload = {
+    model: "test-model",
+    input: [
+      { type: "reasoning", id: "rs_1", status: "completed", encrypted_content: "ciphertext" },
+      { type: "message", role: "assistant", status: "completed", content: [] },
+      { type: "function_call_output", call_id: "call_1", output: "ok" }
+    ]
+  };
+
+  assert.deepEqual(stripResponsesReasoningStatus(payload), {
+    model: "test-model",
+    input: [
+      { type: "reasoning", id: "rs_1", encrypted_content: "ciphertext" },
+      { type: "message", role: "assistant", status: "completed", content: [] },
+      { type: "function_call_output", call_id: "call_1", output: "ok" }
+    ]
+  });
+});
+
+test("sanitizes a Responses payload after extension request transforms", async () => {
+  const source = createEventStream([
+    { type: "done", reason: "stop", message: createMessage({ content: [], totalTokens: 1 }) }
+  ]);
+  let receivedPayload: unknown;
+  const guarded = createResponsesStreamGuard(async (_model, _context, options) => {
+    receivedPayload = await options?.onPayload?.({
+      input: [{ type: "reasoning", status: "completed" }]
+    }, responsesModel());
+    return source;
+  });
+
+  await guarded(responsesModel(), context, {
+    onPayload: (payload) => ({ ...(payload as Record<string, unknown>), extensionMarker: true })
+  });
+
+  assert.deepEqual(receivedPayload, {
+    input: [{ type: "reasoning" }],
+    extensionMarker: true
+  });
 });
 
 async function collectGuardedEvents(

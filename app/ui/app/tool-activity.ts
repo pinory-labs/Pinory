@@ -58,6 +58,66 @@ export type ToolActivityItem = {
   expanded: boolean;
 };
 
+export type AssistantTurnDisplayEntry = {
+  messageId: string;
+  items: readonly AssistantDisplayItem[];
+};
+
+export type AssistantTurnProcessLayout = {
+  firstMessageId: string | null;
+  finalIndex: number;
+  itemIndexesByMessageId: ReadonlyMap<string, readonly number[]>;
+};
+
+function isProcessItem(item: AssistantDisplayItem): boolean {
+  return item.kind === "processGroup" || item.kind === "toolGroup";
+}
+
+export function shouldShowAssistantReplyDivider(items: readonly AssistantDisplayItem[], index: number): boolean {
+  const finalIndex = assistantFinalReplyIndex(items);
+  if (index !== finalIndex) return false;
+  const item = items[index];
+  return Boolean(item?.kind === "block" && item.block.type === "text");
+}
+
+export function assistantFinalReplyIndex(items: readonly AssistantDisplayItem[]): number {
+  let lastProcessIndex = -1;
+  items.forEach((candidate, candidateIndex) => {
+    if (isProcessItem(candidate)) lastProcessIndex = candidateIndex;
+  });
+
+  const explicitFinalIndex = items.findIndex((candidate, candidateIndex) => (
+    candidate.kind === "block"
+      && candidate.block.type === "text"
+      && candidate.block.phase === "final_answer"
+      && candidateIndex > lastProcessIndex
+  ));
+  if (explicitFinalIndex >= 0) {
+    return explicitFinalIndex > 0 ? explicitFinalIndex : -1;
+  }
+  return lastProcessIndex >= 0 && lastProcessIndex + 1 < items.length ? lastProcessIndex + 1 : -1;
+}
+
+export function buildAssistantTurnProcessLayout(entries: readonly AssistantTurnDisplayEntry[]): AssistantTurnProcessLayout {
+  const flattenedItems: AssistantDisplayItem[] = [];
+  const itemIndexesByMessageId = new Map<string, readonly number[]>();
+
+  for (const entry of entries) {
+    const indexes = entry.items.map((item) => {
+      const index = flattenedItems.length;
+      flattenedItems.push(item);
+      return index;
+    });
+    itemIndexesByMessageId.set(entry.messageId, indexes);
+  }
+
+  return {
+    firstMessageId: entries[0]?.messageId ?? null,
+    finalIndex: assistantFinalReplyIndex(flattenedItems),
+    itemIndexesByMessageId
+  };
+}
+
 const unboundableToolNames = new Set([
   "ask_user",
   "ask_user_question",

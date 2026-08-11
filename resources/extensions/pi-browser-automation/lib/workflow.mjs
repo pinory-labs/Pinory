@@ -1,10 +1,16 @@
-import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { paths } from "./paths.mjs";
 import { deleteWorkflow, getWorkflow, isInside, listWorkflows, saveWorkflow, slugify } from "./storage.mjs";
 import { executeWorkflow, workflowRunList, workflowRunResult } from "./workflow-runner.mjs";
-import { assertValidWorkflow, validateWorkflow, workflowHash } from "./workflow-schema.mjs";
+import {
+  WORKFLOW_HASH_ALGORITHM,
+  WORKFLOW_HASH_DESCRIPTION,
+  assertValidWorkflow,
+  validateAndHashWorkflow,
+  validateWorkflow,
+  workflowHash
+} from "./workflow-schema.mjs";
 
 export function startRecording(manager, { session, name, description = "" }) {
   const runtime = manager.get(session);
@@ -123,6 +129,7 @@ export function workflowReplaySummary(run) {
     status: run.status,
     completedSteps: run.completedSteps,
     totalSteps: run.totalSteps,
+    ...(run.failedStep ? { failedStep: run.failedStep } : {}),
     ...(spooled ? { outputRef: run.runId, outputSummary } : { outputs: run.outputs ?? {} }),
     challenge: run.challenge,
     error: run.error,
@@ -234,6 +241,23 @@ export function importWorkflowSkill({ skill, workflowHash: expectedHash, overwri
   return saveWorkflow(workflow);
 }
 
+export function inspectWorkflowSkill({ skill, skillScope, workflowFile } = {}) {
+  const source = readSkillWorkflowSource({ skill, skillScope, workflowFile });
+  const validation = validateAndHashWorkflow(source.raw);
+  return {
+    skill: source.skill,
+    skillScope: source.skillScope,
+    resolvedPath: source.resolvedPath,
+    workflowFile: source.workflowFile,
+    valid: validation.valid,
+    validationErrors: validation.errors,
+    validationWarnings: validation.warnings,
+    workflowHash: validation.workflowHash,
+    hashAlgorithm: WORKFLOW_HASH_ALGORITHM,
+    hashDescription: WORKFLOW_HASH_DESCRIPTION
+  };
+}
+
 export function exportWorkflowSkill({ name, overwrite = false }) {
   const workflow = workflowGet({ name });
   const slug = `browser-workflow-${slugify(workflow.name)}`;
@@ -244,10 +268,18 @@ export function exportWorkflowSkill({ name, overwrite = false }) {
   mkdirSync(referencesDir, { recursive: true });
   const parameters = collectParameters(workflow);
   const hash = workflowHash(workflow);
-  const skill = `---\nname: ${slug}\ndescription: ${escapeYaml(workflow.description || `Run the recorded browser workflow ${workflow.name}.`)}\n---\n\n# ${workflow.name}\n\nUse the global browser automation plugin.\n\n1. Call \`browser_environment\` and ensure the intended account session is available.\n2. Launch or connect the intended account session.\n3. Call \`workflow_replay\` with \`skill: ${JSON.stringify(slug)}\` and \`workflowHash: ${JSON.stringify(hash)}\`.\n4. Supply these parameters when required: ${parameters.length ? parameters.map((item) => `\`${item}\``).join(", ") : "none"}.\n5. Ask for explicit confirmation before replaying sensitive actions.\n6. Inspect the workflow run result and resulting page state.\n\nThe self-contained workflow is \`references/workflow.json\`. The browser plugin validates its schema, version, canonical location, and SHA-256 before execution.\n`;
+  const skill = `---\nname: ${slug}\ndescription: ${escapeYaml(workflow.description || `Run the recorded browser workflow ${workflow.name}.`)}\n---\n\n# ${workflow.name}\n\nUse the global browser automation plugin.\n\n1. Call \`browser_environment\` and ensure the intended account session is available.\n2. Launch or connect the intended account session.\n3. Call \`workflow_replay\` with \`skill: ${JSON.stringify(slug)}\` and \`workflowHash: ${JSON.stringify(hash)}\`.\n4. Supply these parameters when required: ${parameters.length ? parameters.map((item) => `\`${item}\``).join(", ") : "none"}.\n5. Ask for explicit confirmation before replaying sensitive actions.\n6. Inspect the workflow run result and resulting page state.\n\nThe self-contained workflow is \`references/workflow.json\`. Before replay, \`workflow_skill_inspect\` can validate the file and return its canonical \`${WORKFLOW_HASH_ALGORITHM}\` hash. This hash is calculated from validated stable JSON, not raw file bytes.\n`;
   writeFileSync(join(skillDir, "SKILL.md"), skill, "utf8");
   writeFileSync(join(referencesDir, "workflow.json"), `${JSON.stringify(workflow, null, 2)}\n`, "utf8");
-  return { skill: slug, path: skillDir, parameters, workflowHash: hash, selfContained: true };
+  return {
+    skill: slug,
+    path: skillDir,
+    parameters,
+    workflowHash: hash,
+    hashAlgorithm: WORKFLOW_HASH_ALGORITHM,
+    hashDescription: WORKFLOW_HASH_DESCRIPTION,
+    selfContained: true
+  };
 }
 
 function loadWorkflowSource({ name, skill, skillScope, workflowFile, expectedHash }) {
@@ -261,6 +293,23 @@ function loadWorkflowSource({ name, skill, skillScope, workflowFile, expectedHas
 }
 
 function loadSkillWorkflow(skill, expectedHash, workflowFile = "references/workflow.json", skillScope = "global") {
+  const source = readSkillWorkflowSource({ skill, skillScope, workflowFile });
+  const validation = validateAndHashWorkflow(source.raw);
+  if (!validation.valid) throw new Error(`invalid workflow: ${validation.errors.slice(0, 5).join("; ")}`);
+  if (!expectedHash) throw new Error("workflowHash is required when loading a self-contained Skill");
+  if (!timingSafeHashEqual(validation.workflowHash, expectedHash)) {
+    throw workflowSkillHashMismatch({
+      suppliedHash: expectedHash,
+      actualHash: validation.workflowHash,
+      skill: source.skill,
+      skillScope: source.skillScope,
+      workflowFile: source.workflowFile
+    });
+  }
+  return validation.workflow;
+}
+
+function readSkillWorkflowSource({ skill, skillScope, workflowFile } = {}) {
   const safeSkill = String(skill ?? "");
   if (!/^[a-z0-9][a-z0-9._-]{0,80}$/.test(safeSkill)) throw new Error("invalid workflow Skill name");
   const safeWorkflowFile = String(workflowFile ?? "references/workflow.json").replaceAll("\\", "/");
@@ -276,11 +325,28 @@ function loadSkillWorkflow(skill, expectedHash, workflowFile = "references/workf
   if (!isInside(realRoot, realCandidate) || !isInside(resolve(skillDir), realCandidate)) throw new Error("workflow Skill path escapes the controlled Skill directory");
   const raw = readFileSync(realCandidate, "utf8");
   if (Buffer.byteLength(raw, "utf8") > 1024 * 1024) throw new Error("workflow Skill definition exceeds 1 MiB");
-  const workflow = assertValidWorkflow(JSON.parse(raw));
-  const hash = workflowHash(workflow);
-  if (!expectedHash) throw new Error("workflowHash is required when loading a self-contained Skill");
-  if (!timingSafeHashEqual(hash, expectedHash)) throw new Error("workflow Skill hash mismatch");
-  return workflow;
+  return {
+    skill: safeSkill,
+    skillScope: safeScope,
+    workflowFile: safeWorkflowFile,
+    resolvedPath: realCandidate,
+    raw
+  };
+}
+
+function workflowSkillHashMismatch({ suppliedHash, actualHash, skill, skillScope, workflowFile }) {
+  const error = new Error("workflow Skill hash mismatch");
+  Object.assign(error, {
+    code: "WORKFLOW_SKILL_HASH_MISMATCH",
+    suppliedHash: String(suppliedHash ?? ""),
+    actualHash,
+    hashAlgorithm: WORKFLOW_HASH_ALGORITHM,
+    skill,
+    skillScope,
+    workflowFile,
+    recoveryHint: "Run workflow_skill_inspect to obtain the current canonical workflowHash. Review the workflow change before replaying with that hash."
+  });
+  return error;
 }
 
 function normalizeSkillScope(value) {
@@ -383,7 +449,7 @@ function uniqueParameterName(requested, used) {
 function flattenWorkflowSteps(steps) {
   return steps.flatMap((step) => {
     if (step.type === "if") return [step, ...flattenWorkflowSteps(step.then), ...flattenWorkflowSteps(step.else ?? [])];
-    if (step.type === "foreach") return [step, ...flattenWorkflowSteps(step.steps)];
+    if (step.type === "foreach" || step.type === "foreachTarget") return [step, ...flattenWorkflowSteps(step.steps)];
     return [step];
   });
 }

@@ -5,9 +5,9 @@ description: Control rendered web pages with fixed browser identities, humanized
 
 # Browser Automation
 
-Use `mcp__pi-browser-automation__browser__*` tools.
+Use the exact browser tool names specified by each procedure. Host runtimes may qualify tool names; local names such as `browser_launch` remain the procedure-level identifiers.
 
-When this enabled plugin uses deferred tool loading, call `piagentui_search_tools` internally for each exact tool name needed by the procedure. A bounded search result that omits a required tool is not evidence that the plugin lacks it: search again and never skip a required step. The user does not need to select this Skill explicitly just to make an enabled plugin available.
+If a required tool is not currently available, use the host runtime's normal capability discovery path. Never skip a required step because its tool was initially deferred.
 
 ## Choose A Mode
 
@@ -26,12 +26,13 @@ Recurring work defaults to Workflow. Read [workflow-modes.md](references/workflo
 
 ## Workflow
 
-- Before replay, make sure every named lifecycle and Workflow tool is active. In particular, load both `browser_launch` and `workflow_replay` when a project Skill requires them.
+- Before replay, call every named lifecycle and Workflow tool required by the procedure. In particular, project Skills should name both `browser_launch` and `workflow_replay` when they require them.
 - Keep action mechanics separate from business completion. `check`, `uncheck`, and `selectOption` verify their declared control state; after ordinary clicks use `waitForSelector`, `waitForHidden`, `waitForText`, `waitForUrl`, or allowlisted `waitForState` conditions. Do not use a fixed-duration `wait` when an observable condition exists.
 - Replay a known local or hash-pinned Skill Workflow once with `workflow_replay`; read `workflow_run_result` only on failure.
 - Global Skill scope is the default. Use `skillScope="project"` only for a Workflow bundled under the current project's `.pi/skills` root.
 - Large structured inputs should use one-time `parameterSetId`; keep arrays and step traces out of model context.
 - Authoring path: clean trace/recording -> promote -> TargetPlans/assertions -> validate/dry-run -> end-to-end replay -> publish.
+- Anchor TargetPlans may intentionally return multiple visible elements. Ordinary actions still require one target; use the bounded `foreachTarget` Workflow step and `{ "$target": "item" }` inside its child steps when each matching element must be processed.
 
 ## Hard Gates
 

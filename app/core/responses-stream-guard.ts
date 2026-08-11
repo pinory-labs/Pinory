@@ -18,13 +18,32 @@ export function installResponsesStreamGuard(session: AgentSessionLike): void {
 
 export function createResponsesStreamGuard(streamFn: AgentStreamFn): AgentStreamFn {
   return async (model, context, options) => {
-    const upstream = await streamFn(model, context, options);
-    if (!isResponsesApi(model.api)) return upstream;
+    if (!isResponsesApi(model.api)) return streamFn(model, context, options);
+
+    const upstream = await streamFn(model, context, {
+      ...options,
+      onPayload: async (payload, requestModel) => {
+        const transformed = await options?.onPayload?.(payload, requestModel);
+        return stripResponsesReasoningStatus(transformed === undefined ? payload : transformed);
+      }
+    });
 
     const guarded = createAssistantMessageEventStream();
     void forwardResponsesEvents(upstream, guarded, model, options);
     return guarded;
   };
+}
+
+export function stripResponsesReasoningStatus(payload: unknown): unknown {
+  if (!isRecord(payload) || !Array.isArray(payload.input)) return payload;
+  let changed = false;
+  const input = payload.input.map((item) => {
+    if (!isRecord(item) || item.type !== "reasoning" || !("status" in item)) return item;
+    const { status: _status, ...cleaned } = item;
+    changed = true;
+    return cleaned;
+  });
+  return changed ? { ...payload, input } : payload;
 }
 
 async function forwardResponsesEvents(
@@ -70,6 +89,10 @@ function isResponsesApi(api: string): boolean {
   return api === "openai-responses"
     || api === "azure-openai-responses"
     || api === "openai-codex-responses";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isUnconfirmedCompletion(event: Extract<AssistantMessageEvent, { type: "done" }>): boolean {

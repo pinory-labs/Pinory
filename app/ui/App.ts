@@ -26,11 +26,12 @@ import { splitExplicitThinkingBlocks } from "./app/thinking-blocks";
 import { messageCanProvideRecentMedia, recentMediaReferenceMaxItems, recentMediaReferenceMaxTurns } from "./app/recent-media";
 import { applyDocumentTheme, persistThemePreference, readThemePreference } from "./app/theme-preference";
 import { activeRightPanelTab, buildPluginPanelUrl, collectRightPluginPanels, type RightPanelTab, type RightPluginPanel } from "./app/right-panel";
-import { displayToolActivityName, groupAssistantDisplayBlocks, toolActivityStatus, type AssistantDisplayItem, type AssistantProcessViewEntry, type ToolActivityItem, type ToolActivityState } from "./app/tool-activity";
+import { buildAssistantTurnProcessLayout, displayToolActivityName, groupAssistantDisplayBlocks, shouldShowAssistantReplyDivider as shouldShowAssistantReplyDividerForItems, toolActivityStatus, type AssistantDisplayItem, type AssistantProcessViewEntry, type AssistantTurnProcessLayout, type ToolActivityItem, type ToolActivityState } from "./app/tool-activity";
 import {
   buildAssistantRenderProjection,
   buildConversationTurnProjection,
-  hasPersistedUserClientMessageIds,
+  formatTurnDuration,
+  isSettledMessagePageReady,
   persistedUserEntryId,
   unpersistedUserClientMessageIds,
   type ConversationTurnMeta
@@ -44,6 +45,7 @@ import {
   selectRecentConversationTurns
 } from "./app/conversation-window";
 import { shouldExpandComposer } from "./app/composer-layout";
+import { estimateTokenBreakdown } from "./app/token-breakdown";
 import {
   cloneComposerDraft,
   hasComposerDraft,
@@ -63,6 +65,7 @@ import { redactMcpValue } from "../core/mcp-security";
 import {
   estimateBase64DecodedBytes,
   inlineAttachmentMaxChars,
+  mediaInputDefaultMaxDecodeBytes,
   uploadImageCompressThresholdBytes,
   uploadImageJpegQuality,
   uploadImageMaxOutputPixels,
@@ -561,6 +564,8 @@ export default defineComponent({
     const selectedToolPreset = ref<ToolPresetId>("default");
     const isStreaming = ref(false);
     const isStoppingGeneration = ref(false);
+    const expandedCompletedProcessTurns = ref<Record<string, boolean>>({});
+    const completedTurnDurations = ref<Record<string, number>>({});
     const streamState = ref<StreamingState>({ isStreaming: false, streamingMessage: null });
     const streamStartedAt = ref<number | null>(null);
     const streamStatsUpdatedAt = ref(Date.now());
@@ -611,6 +616,9 @@ export default defineComponent({
     const eventSource = ref<EventSource | null>(null);
     const lastEventSeqBySession = new Map<string, number>();
     const settledLifecycleSessions = new Set<string>();
+    const lifecycleKeyBySession = new Map<string, string>();
+    const finalizedLifecycleKeyBySession = new Map<string, string>();
+    let runtimeViewRevision = 0;
     const refreshTimer = ref<number | null>(null);
     let stopGenerationTimer: number | null = null;
     let stopGenerationRevision = 0;
@@ -636,6 +644,10 @@ export default defineComponent({
     let composerStatusResizeObserver: ResizeObserver | null = null;
     const apiKeyInput = ref<HTMLInputElement | null>(null);
     const fileInput = ref<HTMLInputElement | null>(null);
+    const isAttachmentDragActive = ref(false);
+    const pendingAttachmentUploadCount = ref(0);
+    const isUploadingAttachments = computed(() => pendingAttachmentUploadCount.value > 0);
+    let attachmentUploadQueue: Promise<void> = Promise.resolve();
     const customProjectInput = ref<HTMLInputElement | null>(null);
     const projectPicker = ref<HTMLElement | null>(null);
     const topPanelTriggerGroup = ref<HTMLElement | null>(null);
@@ -951,6 +963,19 @@ export default defineComponent({
         )
       ))
     );
+    const assistantTurnProcessLayouts = computed(() => {
+      const entriesByTurn = new Map<string, Array<{ messageId: string; items: AssistantDisplayItem[] }>>();
+      for (const message of displayedConversationMessages.value) {
+        if (message.role !== "assistant") continue;
+        const turnKey = conversationTurnMeta(message)?.key ?? message.id;
+        const entries = entriesByTurn.get(turnKey) ?? [];
+        entries.push({ messageId: message.id, items: assistantDisplayItems(message) });
+        entriesByTurn.set(turnKey, entries);
+      }
+      return new Map([...entriesByTurn].map(([turnKey, entries]) => (
+        [turnKey, buildAssistantTurnProcessLayout(entries)]
+      )));
+    });
     const conversationWindow = computed(() => selectRecentConversationTurns(
       displayedConversationMessages.value,
       conversationPartBudget.value,
@@ -1259,6 +1284,24 @@ export default defineComponent({
       },
       { label: "上下文", value: formatContextPercent(currentSessionContextPercent.value) }
     ]);
+    const tokenBreakdown = computed(() => estimateTokenBreakdown({
+      systemPrompt: systemPrompt.value,
+      messages: messages.value,
+      tools: tools.value
+    }));
+    const tokenBreakdownRows = computed(() => {
+      const breakdown = tokenBreakdown.value;
+      return [
+        { label: "系统提示词", value: formatStat(breakdown.systemPrompt) },
+        { label: "Skill", value: formatStat(breakdown.skills) },
+        { label: "工具 Schema", value: formatStat(breakdown.toolSchemas) },
+        { label: "最近历史", value: formatStat(breakdown.recentHistory) },
+        { label: "工具结果", value: formatStat(breakdown.toolResults) },
+        { label: "思考内容", value: formatStat(breakdown.thinking) },
+        { label: "附件", value: formatStat(breakdown.attachments) },
+        { label: "合计", value: formatStat(breakdown.total) }
+      ];
+    });
     const modelSetupHint = computed(() => {
       if (models.value.length > 0) return "";
       const providers = modelsConfig.value?.providers ?? [];
@@ -1698,6 +1741,12 @@ export default defineComponent({
         sessionAffinityFormat: model.sessionAffinityFormat ?? "",
         strictTools: model.strictTools ?? false,
         input: model.input && model.input.length > 0 ? [...model.input] : ["text"],
+        cost: {
+          input: model.cost?.input ?? null,
+          output: model.cost?.output ?? null,
+          cacheRead: model.cost?.cacheRead ?? null,
+          cacheWrite: model.cost?.cacheWrite ?? null
+        },
         contextWindow: model.contextWindow ?? null,
         maxTokens: model.maxTokens ?? null
       };
@@ -2321,14 +2370,16 @@ export default defineComponent({
 
     async function loadProjectDetails(projectId: string) {
       if (!projectId) return;
+      const requestViewRevision = runtimeViewRevision;
       void refreshGitReview(projectId);
       const filesPromise = loadProjectFiles(projectId);
       const targetSession = await loadProjectSessions(projectId, false);
+      if (runtimeViewRevision !== requestViewRevision || activeProjectId.value !== projectId) return;
       if (!targetSession) {
         enterBlankSession();
       }
       if (!isBlankSession.value) {
-        await loadMessages(targetSession);
+        await loadMessages(targetSession, { viewRevision: requestViewRevision });
       }
       await filesPromise;
     }
@@ -2430,10 +2481,11 @@ export default defineComponent({
 
     async function loadProjectSessions(projectId: string, loadMessagesAfter = true): Promise<Session | undefined> {
       if (!projectId) return undefined;
+      const requestViewRevision = runtimeViewRevision;
       const response = await fetch(`/api/sessions?projectId=${encodeURIComponent(projectId)}`);
       if (!response.ok) return undefined;
       const data = (await response.json()) as { sessions: Session[] };
-      if (activeProjectId.value !== projectId) return undefined;
+      if (runtimeViewRevision !== requestViewRevision || activeProjectId.value !== projectId) return undefined;
       const mergedSessions = mergeSessionLists(sessions.value, data.sessions, projectId);
       sessions.value = mergedSessions;
       if (isBlankSession.value) {
@@ -2448,42 +2500,55 @@ export default defineComponent({
       if (loadMessagesAfter) {
         await loadMessages(targetSession);
       }
+      if (runtimeViewRevision !== requestViewRevision || activeProjectId.value !== projectId) return undefined;
       if (activeSessionId.value && !isBlankSession.value) {
         connectEvents(activeSessionId.value);
       }
       return targetSession;
     }
 
-    async function loadMessages(session?: Session, options: { guard?: () => boolean; preserveDisplayIds?: boolean } = {}) {
+    async function loadMessages(session?: Session, options: {
+      guard?: () => boolean;
+      preserveDisplayIds?: boolean;
+      deferApply?: boolean;
+      viewRevision?: number;
+    } = {}) {
+      const requestViewRevision = options.viewRevision ?? runtimeViewRevision;
       const sessionId = session?.id ?? activeSessionId.value;
       if (!sessionId) {
-        applyMessagePage({ messages: [], total: 0, limit: 0, hasMoreBefore: false });
-        return;
+        if (runtimeViewRevision === requestViewRevision) {
+          applyMessagePage({ messages: [], total: 0, limit: 0, hasMoreBefore: false });
+        }
+        return null;
       }
       const requestProjectId = session?.projectId ?? activeProjectId.value;
       const requestModelSelectionRevision = composerModelSelectionRevision;
       const url = apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}`);
       const response = await fetch(url);
-      if (!response.ok) return;
+      if (!response.ok) return null;
       const data = (await response.json()) as {
         leafId?: string | null;
         tree?: SessionTreeNode[];
         context?: { model?: SessionModelContext | null };
         messagePage?: MessagePage;
       };
-      if (options.guard && !options.guard()) return;
-      if (activeSessionId.value !== sessionId || activeProjectId.value !== requestProjectId) return;
+      if (options.guard && !options.guard()) return null;
+      if (
+        runtimeViewRevision !== requestViewRevision
+        || activeSessionId.value !== sessionId
+        || activeProjectId.value !== requestProjectId
+      ) return null;
       if (data.leafId !== undefined) activeLeafId.value = data.leafId;
       if (data.tree) sessionTree.value = data.tree;
       if (composerModelSelectionRevision === requestModelSelectionRevision) {
         syncModelSelectionFromSessionContext(data.context?.model);
       }
-      applyMessagePage(
-        data.messagePage ?? { messages: [], total: 0, limit: 0, hasMoreBefore: false },
-        "replace",
-        options.preserveDisplayIds === true
-      );
-      clearResolvedPendingMessages();
+      const page = data.messagePage ?? { messages: [], total: 0, limit: 0, hasMoreBefore: false };
+      if (!options.deferApply) {
+        applyMessagePage(page, "replace", options.preserveDisplayIds === true);
+        clearResolvedPendingMessages();
+      }
+      return page;
     }
 
     function syncModelSelectionFromSessionContext(modelContext: SessionModelContext | null | undefined) {
@@ -2532,11 +2597,16 @@ export default defineComponent({
 
     async function loadContext(sessionId: string, leafId: string | null, options: { syncModelSelection?: boolean } = {}) {
       const requestRevision = ++contextLoadRevision;
+      const requestViewRevision = runtimeViewRevision;
       const requestModelSelectionRevision = composerModelSelectionRevision;
       const response = await fetch(buildContextUrl(sessionId, leafId, undefined, messagePageSize));
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = (await response.json()) as { context?: { model?: SessionModelContext | null }; messagePage?: MessagePage };
-      if (activeSessionId.value !== sessionId || contextLoadRevision !== requestRevision) return;
+      if (
+        runtimeViewRevision !== requestViewRevision
+        || activeSessionId.value !== sessionId
+        || contextLoadRevision !== requestRevision
+      ) return;
       activeLeafId.value = leafId;
       if (options.syncModelSelection !== false && composerModelSelectionRevision === requestModelSelectionRevision) {
         syncModelSelectionFromSessionContext(data.context?.model);
@@ -2547,13 +2617,16 @@ export default defineComponent({
 
     async function loadEarlierMessages() {
       if (isLoadingEarlierMessages.value || !hasEarlierMessages.value) return;
+      const requestSessionId = activeSessionId.value;
+      const requestViewRevision = runtimeViewRevision;
       isLoadingEarlierMessages.value = true;
       try {
         const cursor = messageWindowCursor.value;
         if (!cursor) return;
-        const response = await fetch(buildContextUrl(activeSessionId.value, activeLeafId.value, cursor, messagePageSize));
+        const response = await fetch(buildContextUrl(requestSessionId, activeLeafId.value, cursor, messagePageSize));
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = (await response.json()) as { messagePage?: MessagePage };
+        if (!isCurrentRuntimeView(requestSessionId, requestViewRevision)) return;
         const container = messageList.value;
         const previousScrollHeight = container?.scrollHeight ?? 0;
         const previousScrollTop = container?.scrollTop ?? 0;
@@ -2570,10 +2643,11 @@ export default defineComponent({
           isPreservingMessageScroll.value = false;
         });
       } catch (error) {
+        if (!isCurrentRuntimeView(requestSessionId, requestViewRevision)) return;
         isPreservingMessageScroll.value = false;
         notice.value = `加载更早消息失败：${error instanceof Error ? error.message : String(error)}`;
       } finally {
-        isLoadingEarlierMessages.value = false;
+        if (runtimeViewRevision === requestViewRevision) isLoadingEarlierMessages.value = false;
       }
     }
 
@@ -2678,8 +2752,10 @@ export default defineComponent({
     function createPendingMessage(text: string, imageAttachments: Attachment[] = [], anchorKey?: string, clientIds?: ClientTurnIds): ChatMessage {
       const displayText = displayPromptFileBlocks(text);
       const displayBlocks = createDisplayBlocks(displayText, imageAttachments);
+      const timestamp = new Date().toISOString();
       return {
         id: `pending-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        timestamp,
         role: "user",
         text: displayText,
         blocks: displayBlocks,
@@ -2707,12 +2783,14 @@ export default defineComponent({
     function createLocalUserMessage(text: string, imageAttachments: Attachment[] = [], clientIds?: ClientTurnIds): ChatMessage {
       const displayText = displayPromptFileBlocks(text);
       const displayBlocks = createDisplayBlocks(displayText, imageAttachments);
+      const timestamp = new Date().toISOString();
       return {
         id: `local-user-${Date.now()}-${Math.random().toString(36).slice(2)}`,
         role: "user",
         text: displayText,
         blocks: displayBlocks,
         displayBlocks,
+        timestamp,
         time: formatEventTime(Date.now()),
         ...clientIds
       };
@@ -2733,6 +2811,7 @@ export default defineComponent({
     }
 
     function enterBlankSession() {
+      resetRuntimeView();
       isBlankSession.value = true;
       blankSessionId.value = createClientSessionId();
       activeSessionId.value = blankSessionId.value;
@@ -2841,6 +2920,14 @@ export default defineComponent({
     }
 
     function endStreamingDisplay() {
+      const startedAt = streamStartedAt.value;
+      const turnKey = activeSettledTurnMeta.value?.key;
+      if (startedAt !== null && turnKey) {
+        completedTurnDurations.value = {
+          ...completedTurnDurations.value,
+          [turnKey]: Math.max(0, Date.now() - startedAt)
+        };
+      }
       clearStreamingMessage();
       isStreaming.value = false;
       streamDispatch({ type: "end" });
@@ -2936,12 +3023,14 @@ export default defineComponent({
     }
 
     function normalizeStreamingTextDeltaMessage(value: Record<string, unknown> | null): ChatMessage {
+      const timestamp = value ? normalizeEventTimestamp(value.timestamp) : null;
       return {
         id: value ? readMessageId(value, "streaming-message") : "streaming-message",
         role: "assistant",
         content: streamingPlainText.value,
         text: streamingPlainText.value,
-        time: value && typeof value.timestamp === "number" ? formatEventTime(value.timestamp) : undefined,
+        time: timestamp ? formatEventTime(timestamp.getTime()) : undefined,
+        timestamp: timestamp?.toISOString(),
         provider: value ? readOptionalString(value.provider) : undefined,
         model: value ? readOptionalString(value.model) : undefined,
         api: value ? readOptionalString(value.api) : undefined,
@@ -3174,6 +3263,72 @@ export default defineComponent({
       return groupAssistantDisplayBlocks(blocks.filter((block) => (
         block.type !== "toolCall" || block.toolName !== turnPlanToolName
       )));
+    }
+
+    function shouldShowAssistantReplyDivider(message: ChatMessage, index: number) {
+      if (message.role !== "assistant") return false;
+      if (hasCompletedAssistantProcess(message)) return false;
+      return shouldShowAssistantReplyDividerForItems(assistantDisplayItems(message), index);
+    }
+
+    function assistantTurnProcessLayout(message: ChatMessage): AssistantTurnProcessLayout | null {
+      if (message.role !== "assistant") return null;
+      return assistantTurnProcessLayouts.value.get(completedAssistantProcessKey(message)) ?? null;
+    }
+
+    function hasCompletedAssistantProcess(message: ChatMessage): boolean {
+      return (assistantTurnProcessLayout(message)?.finalIndex ?? -1) > 0;
+    }
+
+    function shouldShowCompletedAssistantProcess(message: ChatMessage): boolean {
+      const layout = assistantTurnProcessLayout(message);
+      return Boolean(layout && layout.finalIndex > 0 && layout.firstMessageId === message.id);
+    }
+
+    function completedAssistantProcessKey(message: ChatMessage): string {
+      return conversationTurnMeta(message)?.key ?? message.id;
+    }
+
+    function isCompletedAssistantProcessExpanded(message: ChatMessage): boolean {
+      return expandedCompletedProcessTurns.value[completedAssistantProcessKey(message)] === true;
+    }
+
+    function toggleCompletedAssistantProcess(message: ChatMessage): void {
+      const key = completedAssistantProcessKey(message);
+      expandedCompletedProcessTurns.value = {
+        ...expandedCompletedProcessTurns.value,
+        [key]: !isCompletedAssistantProcessExpanded(message)
+      };
+    }
+
+    function shouldShowAssistantDisplayItem(message: ChatMessage, index: number): boolean {
+      const layout = assistantTurnProcessLayout(message);
+      if (!layout || layout.finalIndex < 0 || isCompletedAssistantProcessExpanded(message)) return true;
+      const turnItemIndex = layout.itemIndexesByMessageId.get(message.id)?.[index];
+      return turnItemIndex === undefined || turnItemIndex >= layout.finalIndex;
+    }
+
+    function shouldHideAssistantProcessMessage(message: ChatMessage): boolean {
+      const layout = assistantTurnProcessLayout(message);
+      if (
+        !layout
+        || layout.finalIndex <= 0
+        || layout.firstMessageId === message.id
+        || isCompletedAssistantProcessExpanded(message)
+        || isAssistantMessageError(message)
+      ) return false;
+      const indexes = layout.itemIndexesByMessageId.get(message.id) ?? [];
+      return indexes.length > 0 && indexes.every((index) => index < layout.finalIndex);
+    }
+
+    function completedAssistantProcessLabel(message: ChatMessage): string {
+      const turnKey = completedAssistantProcessKey(message);
+      const turnIsStreaming = isStreaming.value && activeSettledTurnMeta.value?.key === turnKey;
+      const durationMs = turnIsStreaming
+        ? streamElapsedSeconds.value * 1000
+        : conversationTurnMeta(message)?.durationMs ?? completedTurnDurations.value[turnKey];
+      const duration = formatTurnDuration(durationMs);
+      return duration ? `已处理 ${duration}` : "已处理";
     }
 
     function isAssistantProcessActive(message: ChatMessage, item: AssistantDisplayItem) {
@@ -3916,23 +4071,29 @@ export default defineComponent({
       providerDraftBaseline.value = providerDraftFingerprint();
     }
 
-    async function loadRuntimeState(options: { updateSystemPrompt?: boolean; preserveTransientState?: boolean } = {}): Promise<AgentState | null> {
-      if (!activeSessionId.value || isBlankSession.value) {
-      if (!options.preserveTransientState) {
-        agentState.value = null;
-        sessionStats.value = null;
-        if (options.updateSystemPrompt) systemPrompt.value = null;
-        endStreamingDisplay();
-        isCompacting.value = false;
+    async function loadRuntimeState(options: {
+      updateSystemPrompt?: boolean;
+      preserveTransientState?: boolean;
+      sessionId?: string;
+      viewRevision?: number;
+    } = {}): Promise<AgentState | null> {
+      const requestSessionId = options.sessionId ?? activeSessionId.value;
+      const requestViewRevision = options.viewRevision ?? runtimeViewRevision;
+      if (!requestSessionId || isBlankSession.value) {
+        if (runtimeViewRevision === requestViewRevision && !options.preserveTransientState) {
+          agentState.value = null;
+          sessionStats.value = null;
+          if (options.updateSystemPrompt) systemPrompt.value = null;
+          endStreamingDisplay();
+          isCompacting.value = false;
+        }
+        return null;
       }
-      return null;
-    }
-      const requestSessionId = activeSessionId.value;
       const requestModelSelectionRevision = composerModelSelectionRevision;
       const stateResponse = await fetch(apiUrl(`/api/agent/${encodeURIComponent(requestSessionId)}`));
       if (!stateResponse.ok) return null;
       const agent = (await stateResponse.json()) as { running?: boolean; state?: AgentState; error?: string };
-      if (activeSessionId.value !== requestSessionId || isBlankSession.value) return null;
+      if (!isCurrentRuntimeView(requestSessionId, requestViewRevision)) return null;
       if (!agent.running || !agent.state) {
         if (!options.preserveTransientState) {
           agentState.value = null;
@@ -3972,22 +4133,49 @@ export default defineComponent({
     }
 
     function resetRuntimeView(): void {
+      runtimeViewRevision += 1;
+      stopGenerationRevision += 1;
+      contextLoadRevision += 1;
+      cancelBackgroundMessageLoad();
       eventSource.value?.close();
       eventSource.value = null;
+      if (refreshTimer.value !== null) {
+        window.clearTimeout(refreshTimer.value);
+        refreshTimer.value = null;
+      }
       agentState.value = null;
       sessionStats.value = null;
       sessionTree.value = [];
       activeLeafId.value = null;
       pendingEditTargetId.value = null;
       systemPrompt.value = null;
+      agentPhase.value = null;
       endStreamingDisplay();
       settleGenerationStop();
       isStreaming.value = false;
       isCompacting.value = false;
+      isLoadingEarlierMessages.value = false;
+      isPreservingMessageScroll.value = false;
+      expandedCompletedProcessTurns.value = {};
+      completedTurnDurations.value = {};
       resetTurnPlanDisplay();
     }
 
-    async function loadSessionTree() {
+    function isCurrentConversationView(sessionId: string, viewRevision: number): boolean {
+      return runtimeViewRevision === viewRevision && activeSessionId.value === sessionId;
+    }
+
+    function isCurrentRuntimeView(sessionId: string, viewRevision: number): boolean {
+      return runtimeViewRevision === viewRevision
+        && activeSessionId.value === sessionId
+        && !isBlankSession.value;
+    }
+
+    function isCurrentProjectView(projectId: string, viewRevision: number): boolean {
+      return runtimeViewRevision === viewRevision && activeProjectId.value === projectId;
+    }
+
+    async function loadSessionTree(sessionId = activeSessionId.value, viewRevision = runtimeViewRevision) {
       if (isBlankSession.value) {
         sessionTree.value = [];
         activeLeafId.value = null;
@@ -3995,7 +4183,7 @@ export default defineComponent({
         return;
       }
 
-      const sid = activeSessionId.value;
+      const sid = sessionId;
       if (!sid) {
         sessionTree.value = [];
         activeLeafId.value = null;
@@ -4007,34 +4195,39 @@ export default defineComponent({
         const response = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(sid)}`));
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = (await response.json()) as { tree?: SessionTreeNode[]; leafId?: string | null };
+        if (!isCurrentRuntimeView(sid, viewRevision)) return;
         sessionTree.value = data.tree ?? [];
         activeLeafId.value = typeof data.leafId === "string" ? data.leafId : null;
       } catch {
+        if (!isCurrentRuntimeView(sid, viewRevision)) return;
         sessionTree.value = [];
         activeLeafId.value = null;
       }
     }
 
     function connectEvents(sessionId = activeSessionId.value) {
-      if (!sessionId) return;
+      if (!sessionId || sessionId !== activeSessionId.value || isBlankSession.value) return;
+      const viewRevision = runtimeViewRevision;
       eventSource.value?.close();
       const source = new EventSource(eventStreamUrl(sessionId, lastEventSeqBySession.get(sessionId) ?? 0));
       eventSource.value = source;
       source.onopen = () => {
         if (eventSource.value !== source) return;
         if (activeSessionId.value !== sessionId) return;
-        if (isStreaming.value) return;
-        void refreshActiveRuntime({ mergeMessages: true });
+        if (isStreaming.value || isLoadingMessages.value) return;
+        void refreshActiveRuntime({ mergeMessages: true, sessionId, viewRevision });
       };
       source.onmessage = (event) => {
-        handlePiAgentEvent(event, sessionId);
+        if (eventSource.value !== source || activeSessionId.value !== sessionId) return;
+        handlePiAgentEvent(event, sessionId, viewRevision);
       };
       source.addEventListener("error", () => {
-        if (eventSource.value === source && isStreaming.value) {
+        if (eventSource.value !== source || activeSessionId.value !== sessionId) return;
+        if (isStreaming.value) {
           source.close();
           eventSource.value = null;
           window.setTimeout(() => {
-            if (isStreaming.value && activeSessionId.value === sessionId) connectEvents(sessionId);
+            if (runtimeViewRevision === viewRevision && isStreaming.value && activeSessionId.value === sessionId) connectEvents(sessionId);
           }, 1000);
         } else {
           notice.value = "PiAgent 事件通道已断开。";
@@ -4042,7 +4235,8 @@ export default defineComponent({
       });
     }
 
-    function handlePiAgentEvent(event: Event, sessionId = activeSessionId.value) {
+    function handlePiAgentEvent(event: Event, sessionId = activeSessionId.value, viewRevision = runtimeViewRevision) {
+      if (!sessionId || !isCurrentConversationView(sessionId, viewRevision)) return;
       const messageEvent = event as MessageEvent<string>;
       let data: RuntimeEventPayload = {};
       try {
@@ -4050,6 +4244,7 @@ export default defineComponent({
       } catch {
         return;
       }
+      if (typeof data.sessionId === "string" && data.sessionId !== sessionId) return;
       if (!shouldProcessSessionEvent(sessionId, data)) return;
 
       switch (data.type) {
@@ -4062,33 +4257,40 @@ export default defineComponent({
           }
           break;
         case "agent_start":
+          lifecycleKeyBySession.set(sessionId, `${sessionId}:${typeof data.eventSeq === "number" ? data.eventSeq : Date.now()}`);
           settleGenerationStop();
           resetTurnPlanDisplay();
           startStreamingDisplay();
           agentPhase.value = { kind: "waiting_model" };
           break;
         case "agent_end": {
-          const appendedAgentEndMessage = appendLatestAgentEndMessage(data.messages);
+          appendLatestAgentEndMessage(data.messages);
           if (settledLifecycleSessions.has(sessionId)) break;
-          const minimumMessageCount = messages.value.length;
-          const fallbackMessages = appendedAgentEndMessage ? [...messages.value] : [];
-          agentPhase.value = null;
-          finishTurnPlanDisplay();
-          endStreamingDisplay();
-          settleGenerationStop();
-          void refreshRuntimeAfterAgentEnd(minimumMessageCount, fallbackMessages);
-          void refreshGitReview();
-          break;
-        }
-        case "agent_settled": {
-          if (!settledLifecycleSessions.has(sessionId)) break;
-          const minimumMessageCount = messages.value.length;
+          const lifecycleKey = lifecycleKeyBySession.get(sessionId) ?? `${sessionId}:terminal`;
+          if (finalizedLifecycleKeyBySession.get(sessionId) === lifecycleKey) break;
+          finalizedLifecycleKeyBySession.set(sessionId, lifecycleKey);
+          const minimumMessageCount = Math.max(messageWindowTotal.value, messages.value.length);
           const fallbackMessages = [...messages.value];
           agentPhase.value = null;
           finishTurnPlanDisplay();
           endStreamingDisplay();
           settleGenerationStop();
-          void refreshRuntimeAfterAgentEnd(minimumMessageCount, fallbackMessages);
+          void refreshRuntimeAfterAgentEnd(minimumMessageCount, fallbackMessages, sessionId, runtimeViewRevision);
+          void refreshGitReview();
+          break;
+        }
+        case "agent_settled": {
+          if (!settledLifecycleSessions.has(sessionId)) break;
+          const lifecycleKey = lifecycleKeyBySession.get(sessionId) ?? `${sessionId}:terminal`;
+          if (finalizedLifecycleKeyBySession.get(sessionId) === lifecycleKey) break;
+          finalizedLifecycleKeyBySession.set(sessionId, lifecycleKey);
+          const minimumMessageCount = Math.max(messageWindowTotal.value, messages.value.length);
+          const fallbackMessages = [...messages.value];
+          agentPhase.value = null;
+          finishTurnPlanDisplay();
+          endStreamingDisplay();
+          settleGenerationStop();
+          void refreshRuntimeAfterAgentEnd(minimumMessageCount, fallbackMessages, sessionId, runtimeViewRevision);
           void refreshGitReview();
           break;
         }
@@ -4155,6 +4357,7 @@ export default defineComponent({
             kind: "running_tools",
             tools: agentPhase.value.tools.map((tool) => tool.id === toolCallId ? {
               ...tool,
+              name: typeof details.tool === "string" ? details.tool : tool.name,
               status: details.status === "cancelling" ? "cancelling" : "running",
               message: typeof details.message === "string" ? details.message : tool.message,
               progress: typeof details.progress === "number" ? details.progress : tool.progress,
@@ -4262,18 +4465,26 @@ export default defineComponent({
       return false;
     }
 
-    async function refreshRuntimeAfterAgentEnd(minimumMessageCount: number, fallbackMessages: ChatMessage[]) {
-      const expectedPersistedUserClientIds = unpersistedUserClientMessageIds(messages.value);
+    async function refreshRuntimeAfterAgentEnd(
+      minimumMessageCount: number,
+      fallbackMessages: ChatMessage[],
+      sessionId: string,
+      viewRevision: number
+    ) {
+      const expectedPersistedUserClientIds = unpersistedUserClientMessageIds(fallbackMessages);
       for (let attempt = 0; attempt < 5; attempt += 1) {
-        await refreshActiveRuntime({ mergeMessages: true, forceReloadMessages: true });
-        const hasMinimumMessageCount = messages.value.length >= minimumMessageCount;
-        const hasPersistedUserMessages = hasPersistedUserClientMessageIds(
-          messages.value,
-          expectedPersistedUserClientIds
-        );
-        if (hasMinimumMessageCount && hasPersistedUserMessages) return;
-        if (!hasMinimumMessageCount && fallbackMessages.length >= minimumMessageCount) {
-          messages.value = fallbackMessages;
+        const page = await refreshActiveRuntime({
+          mergeMessages: true,
+          forceReloadMessages: true,
+          deferMessageApply: true,
+          sessionId,
+          viewRevision
+        });
+        if (!isCurrentRuntimeView(sessionId, viewRevision)) return;
+        if (isSettledMessagePageReady(page, minimumMessageCount, expectedPersistedUserClientIds)) {
+          applyMessagePage(page, "replace", true);
+          clearResolvedPendingMessages();
+          return;
         }
         await wait(180 + attempt * 120);
       }
@@ -4288,11 +4499,26 @@ export default defineComponent({
       }, 350);
     }
 
-    async function refreshActiveRuntime(options: { mergeMessages?: boolean; forceReloadMessages?: boolean } = {}) {
+    async function refreshActiveRuntime(options: {
+      mergeMessages?: boolean;
+      forceReloadMessages?: boolean;
+      deferMessageApply?: boolean;
+      sessionId?: string;
+      viewRevision?: number;
+    } = {}) {
+      const requestSessionId = options.sessionId ?? activeSessionId.value;
+      const requestViewRevision = options.viewRevision ?? runtimeViewRevision;
+      if (!requestSessionId || !isCurrentRuntimeView(requestSessionId, requestViewRevision)) return null;
       const preserveTransientState =
         options.mergeMessages === true &&
         (messages.value.length > 0 || pendingMessages.value.length > 0 || isStreaming.value || streamState.value.streamingMessage !== null);
-      const state = await loadRuntimeState({ updateSystemPrompt: true, preserveTransientState });
+      const state = await loadRuntimeState({
+        updateSystemPrompt: true,
+        preserveTransientState,
+        sessionId: requestSessionId,
+        viewRevision: requestViewRevision
+      });
+      if (!isCurrentRuntimeView(requestSessionId, requestViewRevision)) return null;
       const runtimeMessageCount = typeof state?.messageCount === "number" ? state.messageCount : null;
       const shouldReloadMessages =
         options.forceReloadMessages === true ||
@@ -4305,7 +4531,18 @@ export default defineComponent({
         messages.value = [];
         resetMessageWindow();
       } else if (shouldReloadMessages) {
-        await loadMessages(activeSession.value, { preserveDisplayIds: options.mergeMessages === true });
+        const targetSession = sessions.value.find((session) => session.id === requestSessionId);
+        const page = await loadMessages(targetSession, {
+          preserveDisplayIds: options.mergeMessages === true,
+          deferApply: options.deferMessageApply === true,
+          viewRevision: requestViewRevision,
+          guard: () => isCurrentRuntimeView(requestSessionId, requestViewRevision)
+        });
+        if (!isCurrentRuntimeView(requestSessionId, requestViewRevision)) return null;
+        if (options.deferMessageApply === true) {
+          await loadSessionTree(requestSessionId, requestViewRevision);
+          return page;
+        }
       } else if (
         !isStreaming.value &&
         runtimeMessageCount !== null &&
@@ -4313,45 +4550,65 @@ export default defineComponent({
       ) {
         endStreamingDisplay();
         agentPhase.value = null;
-        await loadMessages(activeSession.value);
+        await loadMessages(sessions.value.find((session) => session.id === requestSessionId), {
+          viewRevision: requestViewRevision,
+          guard: () => isCurrentRuntimeView(requestSessionId, requestViewRevision)
+        });
+        if (!isCurrentRuntimeView(requestSessionId, requestViewRevision)) return null;
       }
-      await loadSessionTree();
+      await loadSessionTree(requestSessionId, requestViewRevision);
+      if (!isCurrentRuntimeView(requestSessionId, requestViewRevision)) return null;
       if (activeProjectId.value) {
         const response = await fetch(`/api/sessions?projectId=${encodeURIComponent(activeProjectId.value)}`);
-        if (response.ok) {
+        if (response.ok && isCurrentRuntimeView(requestSessionId, requestViewRevision)) {
           const data = (await response.json()) as { sessions: Session[] };
+          if (!isCurrentRuntimeView(requestSessionId, requestViewRevision)) return null;
           sessions.value = mergeSessionLists(sessions.value, data.sessions, activeProjectId.value);
-          if (!isBlankSession.value && !sessions.value.some((session) => session.id === activeSessionId.value)) {
-            activeSessionId.value = sessions.value[0]?.id ?? "";
-          }
         }
       }
+      return null;
     }
 
     async function syncSessionListToRuntime() {
-      const state = await loadRuntimeState();
+      const requestSessionId = activeSessionId.value;
+      const requestViewRevision = runtimeViewRevision;
+      if (!requestSessionId || isBlankSession.value) return;
+      const state = await loadRuntimeState({ sessionId: requestSessionId, viewRevision: requestViewRevision });
+      if (!isCurrentRuntimeView(requestSessionId, requestViewRevision)) return;
       if (state?.sessionId) {
         activeSessionId.value = state.sessionId;
       }
       await loadProjectDetails(activeProjectId.value);
+      if (runtimeViewRevision !== requestViewRevision || isBlankSession.value) return;
       if (state?.sessionId) {
         activeSessionId.value = state.sessionId;
-        await loadMessages(sessions.value.find((session) => session.id === state.sessionId));
+        await loadMessages(sessions.value.find((session) => session.id === state.sessionId), {
+          viewRevision: requestViewRevision
+        });
       }
-      await loadSessionTree();
+      await loadSessionTree(activeSessionId.value, requestViewRevision);
     }
 
     async function selectRuntimeSession(sessionId: string, sessionFile?: string) {
       closeMobileDrawers();
       cancelBackgroundMessageLoad();
+      resetRuntimeView();
       systemPrompt.value = null;
       isBlankSession.value = false;
       blankSessionId.value = "";
+      activeSessionId.value = sessionId;
       pendingEditTargetId.value = null;
-      await loadRuntimeState();
+      messages.value = [];
+      resetMessageWindow();
+      pendingMessages.value = [];
+      const viewRevision = runtimeViewRevision;
+      await loadRuntimeState({ sessionId, viewRevision });
+      if (!isCurrentRuntimeView(sessionId, viewRevision)) return;
       const response = await fetch(`/api/sessions?projectId=${encodeURIComponent(activeProjectId.value)}`);
+      if (!isCurrentRuntimeView(sessionId, viewRevision)) return;
       if (response.ok) {
         const data = (await response.json()) as { sessions: Session[] };
+        if (!isCurrentRuntimeView(sessionId, viewRevision)) return;
         sessions.value = mergeSessionLists(sessions.value, data.sessions, activeProjectId.value);
       }
 
@@ -4359,8 +4616,11 @@ export default defineComponent({
         sessions.value.find((session) => session.id === sessionId) ??
         (sessionFile ? sessions.value.find((session) => session.path?.toLowerCase() === sessionFile.toLowerCase()) : undefined);
       activeSessionId.value = targetSession?.id ?? sessionId;
-      await loadMessages(targetSession);
-      await loadSessionTree();
+      const resolvedSessionId = activeSessionId.value;
+      await loadMessages(targetSession, { viewRevision });
+      if (!isCurrentRuntimeView(resolvedSessionId, viewRevision)) return;
+      await loadSessionTree(resolvedSessionId, viewRevision);
+      if (!isCurrentRuntimeView(resolvedSessionId, viewRevision)) return;
       connectEvents(activeSessionId.value);
     }
 
@@ -4395,6 +4655,7 @@ export default defineComponent({
       isCustomProjectOpen.value = false;
       editingProjectId.value = null;
       notice.value = "正在切换项目...";
+      const viewRevision = runtimeViewRevision;
       try {
         const response = await fetch("/api/active-project", {
           method: "POST",
@@ -4405,8 +4666,10 @@ export default defineComponent({
           const data = (await response.json()) as { error?: string };
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
+        if (!isCurrentProjectView(projectId, viewRevision)) return;
         const filesPromise = loadProjectFiles(projectId);
         const targetSession = await loadProjectSessions(projectId, false);
+        if (!isCurrentProjectView(projectId, viewRevision)) return;
         if (!targetSession) {
           enterBlankSession();
         }
@@ -4423,7 +4686,9 @@ export default defineComponent({
           filesPromise,
           targetSession && !isBlankSession.value ? loadMessages(targetSession) : Promise.resolve()
         ]);
+        if (activeProjectId.value !== projectId) return;
         await loadTasksConfig();
+        if (activeProjectId.value !== projectId) return;
         notice.value = "已切换项目。";
       } catch (error) {
         notice.value = `切换项目失败：${error instanceof Error ? error.message : String(error)}`;
@@ -4983,19 +5248,26 @@ export default defineComponent({
     async function selectSession(sessionId: string) {
       closeMobileDrawers();
       cancelBackgroundMessageLoad();
+      resetRuntimeView();
       systemPrompt.value = null;
       isBlankSession.value = false;
       blankSessionId.value = "";
       activeSessionId.value = sessionId;
       pendingEditTargetId.value = null;
       pendingMessages.value = [];
+      messages.value = [];
+      resetMessageWindow();
       renamingSessionId.value = null;
       deletingSessionId.value = null;
       const session = sessions.value.find((item) => item.id === sessionId);
       if (!session) return;
-      await loadMessages(session);
-      await loadRuntimeState();
-      await loadSessionTree();
+      const viewRevision = runtimeViewRevision;
+      await loadMessages(session, { viewRevision });
+      if (!isCurrentRuntimeView(sessionId, viewRevision)) return;
+      await loadRuntimeState({ sessionId, viewRevision });
+      if (!isCurrentRuntimeView(sessionId, viewRevision)) return;
+      await loadSessionTree(sessionId, viewRevision);
+      if (!isCurrentRuntimeView(sessionId, viewRevision)) return;
       connectEvents(sessionId);
       notice.value = "已切换会话。";
     }
@@ -5253,6 +5525,7 @@ export default defineComponent({
     function createNewSession() {
       closeMobileDrawers();
       cancelBackgroundMessageLoad();
+      resetRuntimeView();
       systemPrompt.value = null;
       isBlankSession.value = true;
       blankSessionId.value = createClientSessionId();
@@ -5260,8 +5533,6 @@ export default defineComponent({
       messages.value = [];
       resetMessageWindow();
       pendingMessages.value = [];
-      clearStreamingMessage();
-      endStreamingDisplay();
       sessionTree.value = [];
       activeLeafId.value = null;
       pendingEditTargetId.value = null;
@@ -5967,6 +6238,7 @@ export default defineComponent({
     function openFilePicker(accept?: string) {
       if (fileInput.value) {
         fileInput.value.accept = accept ?? "";
+        fileInput.value.value = "";
       }
       fileInput.value?.click();
     }
@@ -5976,39 +6248,73 @@ export default defineComponent({
       if (!(input instanceof HTMLInputElement) || !input.files) return;
       const files = Array.from(input.files);
       input.value = "";
-      await processAttachmentFiles(files);
+      await enqueueAttachmentFiles(files);
     }
 
-    async function processAttachmentFiles(files: File[]) {
-      if (files.length === 0) return;
-      let optimizedCount = 0;
-      for (const file of files) {
-        const prepared = await prepareAttachmentFileForUpload(file);
-        if (prepared.optimized) optimizedCount += 1;
-        const response = await uploadPreparedAttachment("/api/upload", prepared, activeProjectId.value);
-        if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
-          notice.value = `附件上传失败：${data.error ?? `HTTP ${response.status}`}`;
-          return;
-        }
-        const data = (await response.json()) as { name: string; path: string; mimeType: string };
-        const attachmentPath = projectRelativePathForCurrentProject(data.path);
-        const inlineText = await readInlineAttachmentTextSnippet(file, data.name, data.mimeType);
-        attachments.value = [
-          ...attachments.value,
-          {
-            id: `${Date.now()}-${data.path}`,
-            name: data.name,
-            path: attachmentPath,
-            mimeType: data.mimeType,
-            ...(inlineText ? { textContent: inlineText.text, textTruncated: inlineText.truncated } : {})
-          }
-        ];
+    function enqueueAttachmentFiles(files: File[]): Promise<void> {
+      if (files.length === 0) return Promise.resolve();
+      const projectId = activeProjectId.value;
+      if (!projectId) {
+        notice.value = "请先选择项目，再添加附件。";
+        return Promise.resolve();
       }
-      void refreshProjectFiles();
+      pendingAttachmentUploadCount.value += files.length;
+      attachmentUploadQueue = attachmentUploadQueue
+        .catch(() => undefined)
+        .then(() => processAttachmentFiles(files, projectId))
+        .finally(() => {
+          pendingAttachmentUploadCount.value = Math.max(0, pendingAttachmentUploadCount.value - files.length);
+        });
+      return attachmentUploadQueue;
+    }
+
+    async function processAttachmentFiles(files: File[], projectId: string) {
+      notice.value = `正在上传 ${files.length} 个附件...`;
+      let optimizedCount = 0;
+      let uploadedCount = 0;
+      const failures: string[] = [];
+      for (const file of files) {
+        try {
+          const prepared = await prepareAttachmentFileForUpload(file);
+          if (prepared.content.size > mediaInputDefaultMaxDecodeBytes) {
+            throw new Error(`文件为 ${formatBytes(prepared.content.size)}，单文件上限为 ${formatBytes(mediaInputDefaultMaxDecodeBytes)}`);
+          }
+          const response = await uploadPreparedAttachment("/api/upload", prepared, projectId);
+          if (!response.ok) throw new Error(await readAttachmentUploadError(response));
+          const data = (await response.json()) as { name?: string; path?: string; mimeType?: string };
+          if (!data.name || !data.path || !data.mimeType) throw new Error("上传接口返回的数据不完整");
+          if (prepared.optimized) optimizedCount += 1;
+          uploadedCount += 1;
+          if (activeProjectId.value !== projectId) continue;
+          const attachmentPath = projectRelativePathForCurrentProject(data.path);
+          const inlineText = await readInlineAttachmentTextSnippet(file, data.name, data.mimeType).catch(() => null);
+          attachments.value = [
+            ...attachments.value,
+            {
+              id: `${Date.now()}-${data.path}`,
+              name: data.name,
+              path: attachmentPath,
+              mimeType: data.mimeType,
+              ...(inlineText ? { textContent: inlineText.text, textTruncated: inlineText.truncated } : {})
+            }
+          ];
+        } catch (error) {
+          failures.push(`${file.name || "未命名文件"}：${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      if (uploadedCount > 0 && activeProjectId.value === projectId) void refreshProjectFiles();
+      if (activeProjectId.value !== projectId) return;
+      if (failures.length > 0) {
+        const detail = failures.slice(0, 3).join("；");
+        const remaining = failures.length > 3 ? `；另有 ${failures.length - 3} 个失败` : "";
+        notice.value = uploadedCount > 0
+          ? `已添加 ${uploadedCount} 个附件，${failures.length} 个失败：${detail}${remaining}`
+          : `附件上传失败：${detail}${remaining}`;
+        return;
+      }
       notice.value = optimizedCount > 0
-        ? `已添加 ${files.length} 个附件，已压缩 ${optimizedCount} 张图片。`
-        : `已添加 ${files.length} 个附件。`;
+        ? `已添加 ${uploadedCount} 个附件，已压缩 ${optimizedCount} 张图片。`
+        : `已添加 ${uploadedCount} 个附件。`;
     }
 
     function handleAttachmentPaste(event: ClipboardEvent) {
@@ -6019,7 +6325,36 @@ export default defineComponent({
         .filter((file): file is File => file !== null);
       if (files.length === 0) return;
       event.preventDefault();
-      void processAttachmentFiles(files);
+      void enqueueAttachmentFiles(files);
+    }
+
+    function handleAttachmentDragEnter(event: DragEvent) {
+      if (!hasDraggedFiles(event)) return;
+      isAttachmentDragActive.value = true;
+    }
+
+    function handleAttachmentDragOver(event: DragEvent) {
+      if (!hasDraggedFiles(event)) return;
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+      isAttachmentDragActive.value = true;
+    }
+
+    function handleAttachmentDragLeave(event: DragEvent) {
+      const currentTarget = event.currentTarget;
+      const relatedTarget = event.relatedTarget;
+      if (
+        currentTarget instanceof HTMLElement
+        && relatedTarget instanceof Node
+        && currentTarget.contains(relatedTarget)
+      ) return;
+      isAttachmentDragActive.value = false;
+    }
+
+    async function handleAttachmentDrop(event: DragEvent) {
+      isAttachmentDragActive.value = false;
+      const files = Array.from(event.dataTransfer?.files ?? []);
+      if (files.length === 0) return;
+      await enqueueAttachmentFiles(files);
     }
 
     function removeAttachment(id: string) {
@@ -7446,13 +7781,27 @@ export default defineComponent({
       isStoppingGeneration.value = false;
     }
 
-    function scheduleStopGenerationReconciliation(sessionId: string, revision: number) {
+    function scheduleStopGenerationReconciliation(sessionId: string, revision: number, viewRevision: number) {
       clearStopGenerationTimer();
       stopGenerationTimer = window.setTimeout(() => {
         stopGenerationTimer = null;
-        if (revision !== stopGenerationRevision || activeSessionId.value !== sessionId || !isStoppingGeneration.value) return;
-        void refreshActiveRuntime({ mergeMessages: true, forceReloadMessages: true }).catch(() => undefined).then(() => {
-          if (revision !== stopGenerationRevision || activeSessionId.value !== sessionId) return;
+        if (
+          revision !== stopGenerationRevision
+          || !isCurrentRuntimeView(sessionId, viewRevision)
+          || !isStoppingGeneration.value
+        ) return;
+        const fallbackMessages = [...messages.value];
+        void refreshRuntimeAfterAgentEnd(
+          Math.max(messageWindowTotal.value, fallbackMessages.length),
+          fallbackMessages,
+          sessionId,
+          viewRevision
+        ).catch(() => undefined).then(() => {
+          if (
+            revision !== stopGenerationRevision
+            || !isCurrentRuntimeView(sessionId, viewRevision)
+            || !isStoppingGeneration.value
+          ) return;
           endStreamingDisplay();
           agentPhase.value = null;
           settleGenerationStop();
@@ -7465,12 +7814,17 @@ export default defineComponent({
       const sid = activeSessionId.value;
       if (!sid || isStoppingGeneration.value) return;
       const revision = ++stopGenerationRevision;
+      const viewRevision = runtimeViewRevision;
       isStoppingGeneration.value = true;
       notice.value = "正在停止生成...";
       try {
         await sendAgentCommand(sid, { type: "abort" });
-        if (revision !== stopGenerationRevision || activeSessionId.value !== sid || !isStoppingGeneration.value) return;
-        scheduleStopGenerationReconciliation(sid, revision);
+        if (
+          revision !== stopGenerationRevision
+          || !isCurrentRuntimeView(sid, viewRevision)
+          || !isStoppingGeneration.value
+        ) return;
+        scheduleStopGenerationReconciliation(sid, revision, viewRevision);
       } catch (error) {
         if (revision !== stopGenerationRevision) return;
         settleGenerationStop();
@@ -7487,6 +7841,11 @@ export default defineComponent({
       const rawMessage = buildPromptMessage();
       if (!rawMessage && selectedCapabilities.value.length === 0) return;
       const submittedDraft = captureComposerDraft();
+      const submissionViewRevision = runtimeViewRevision;
+      let submissionSessionId = activeSessionId.value;
+      const submissionProjectId = activeProjectId.value;
+      const isSubmissionCurrent = () => isCurrentConversationView(submissionSessionId, submissionViewRevision)
+        && activeProjectId.value === submissionProjectId;
       cancelBackgroundMessageLoad();
       if (!ensureModelReady()) return;
       const promptModel = snapshotPromptModelSelection(sendModel.value);
@@ -7495,14 +7854,16 @@ export default defineComponent({
       const preparedMessage: PreparedPromptMessage = rawMessage
         ? await preparePromptMessageForSend(rawMessage, promptModel)
         : { message: "", images: [], optimizedCount: 0, skippedCount: 0, recentMediaCount: 0 };
+      if (!isSubmissionCurrent()) return;
       const message = preparedMessage.message;
       let preparedCapabilities: PreparedCapability[];
       try {
         preparedCapabilities = await prepareCapabilitiesForSend(submittedDraft);
       } catch (error) {
-        notice.value = `能力准备失败：${error instanceof Error ? error.message : String(error)}`;
+        if (isSubmissionCurrent()) notice.value = `能力准备失败：${error instanceof Error ? error.message : String(error)}`;
         return;
       }
+      if (!isSubmissionCurrent()) return;
       const clientIds = createClientTurnIds();
       const editTargetId = pendingEditTargetId.value;
       const promptTargetId = !isBlankSession.value ? editTargetId ?? activeLeafId.value : null;
@@ -7510,6 +7871,7 @@ export default defineComponent({
       let dispatchedSessionId = existingSessionId;
       if (editTargetId && existingSessionId && !isBlankSession.value) {
         await loadContext(existingSessionId, editTargetId, { syncModelSelection: false });
+        if (!isSubmissionCurrent()) return;
       }
       const localDisplayMessage = submittedDraft.capabilities.length > 0
         ? `${submittedDraft.capabilities.map((item) => `${capabilityDisplayPrefix(item.kind)} · ${item.label}`).join(" + ")}${rawMessage ? `\n\n${rawMessage}` : ""}`
@@ -7539,13 +7901,10 @@ export default defineComponent({
           });
           const body = (await response.json().catch(() => ({}))) as { sessionId?: string; sessionPath?: string; error?: string };
           if (!response.ok || body.error || !body.sessionId) throw new Error(body.error ?? `HTTP ${response.status}`);
-          isBlankSession.value = false;
-          blankSessionId.value = "";
-          activeSessionId.value = body.sessionId;
           dispatchedSessionId = body.sessionId;
           const localSession: Session = {
             id: body.sessionId,
-            projectId: activeProjectId.value,
+            projectId: submissionProjectId,
             title: trimSessionTitle(message),
             time: formatEventTime(Date.now()),
             branch: "主线",
@@ -7553,20 +7912,32 @@ export default defineComponent({
             ...(body.sessionPath ? { path: body.sessionPath } : {})
           };
           const existingSession = sessions.value.some((item) => item.id === body.sessionId);
-          sessions.value = existingSession
-            ? sessions.value.map((item) => (item.id === body.sessionId ? { ...item, ...localSession } : item))
-            : [localSession, ...sessions.value];
-          connectEvents(body.sessionId);
+          if (activeProjectId.value === submissionProjectId) {
+            sessions.value = existingSession
+              ? sessions.value.map((item) => (item.id === body.sessionId ? { ...item, ...localSession } : item))
+              : [localSession, ...sessions.value];
+          }
+          if (isSubmissionCurrent()) {
+            isBlankSession.value = false;
+            blankSessionId.value = "";
+            activeSessionId.value = body.sessionId;
+            submissionSessionId = body.sessionId;
+            connectEvents(body.sessionId);
+          }
           await sendAgentCommand(body.sessionId, attachPreparedCapabilities(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, ...clientIds }, preparedMessage), promptModel), preparedCapabilities));
         } else {
           const sid = existingSessionId;
           if (!sid) throw new Error("No active session");
-          connectEvents(sid);
+          if (isSubmissionCurrent()) connectEvents(sid);
           await sendAgentCommand(sid, attachPreparedCapabilities(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, targetId: promptTargetId, ...clientIds }, preparedMessage), promptModel), preparedCapabilities));
-          pendingEditTargetId.value = null;
+          if (isSubmissionCurrent()) pendingEditTargetId.value = null;
         }
-        notice.value = formatPreparedPromptNotice(preparedMessage, `已发送，模型：${promptModel.label || "未配置"}`);
+        if (isSubmissionCurrent()) notice.value = formatPreparedPromptNotice(preparedMessage, `已发送，模型：${promptModel.label || "未配置"}`);
       } catch (error) {
+        if (!isSubmissionCurrent()) {
+          restoreRejectedDraft(dispatchedSessionId, submittedDraft);
+          return;
+        }
         endStreamingDisplay();
         agentPhase.value = null;
         finishStreamingMessage(null);
@@ -7650,9 +8021,13 @@ export default defineComponent({
     }
 
     function scrollAfterRender(action: () => void) {
+      const viewRevision = runtimeViewRevision;
       void nextTick(() => {
         window.requestAnimationFrame(() => {
-          window.requestAnimationFrame(action);
+          window.requestAnimationFrame(() => {
+            if (runtimeViewRevision !== viewRevision) return;
+            action();
+          });
         });
       });
     }
@@ -7796,6 +8171,9 @@ export default defineComponent({
       cancelRenameProject,
       cancelRenameSession,
       attachments,
+      isAttachmentDragActive,
+      isUploadingAttachments,
+      pendingAttachmentUploadCount,
       availableThinkingLevels,
       availableSendThinkingLevels,
       collapsedSessionIds,
@@ -8090,6 +8468,7 @@ export default defineComponent({
       activeToolSummary,
       phaseLabel,
       topbarStats,
+      tokenBreakdownRows,
       displayedConversationMessages,
       renderedConversationMessages,
       visibleStreamingMessage,
@@ -8139,6 +8518,10 @@ export default defineComponent({
       handleDraftInput,
       handleDraftKeydown,
       handleAttachmentPaste,
+      handleAttachmentDragEnter,
+      handleAttachmentDragOver,
+      handleAttachmentDragLeave,
+      handleAttachmentDrop,
       handleThinkingLevelModeChange,
       handleThinkingLevelValueInput,
       handleCapabilityQuickFocusOut,
@@ -8307,6 +8690,14 @@ export default defineComponent({
       compactMarkerText,
       assistantErrorTitle,
       assistantDisplayItems,
+      shouldShowAssistantReplyDivider,
+      hasCompletedAssistantProcess,
+      shouldShowCompletedAssistantProcess,
+      isCompletedAssistantProcessExpanded,
+      toggleCompletedAssistantProcess,
+      shouldShowAssistantDisplayItem,
+      shouldHideAssistantProcessMessage,
+      completedAssistantProcessLabel,
       formatUsage,
       isAssistantTurnContinuation,
       isAssistantTurnFinal,
@@ -8538,6 +8929,7 @@ function normalizeEventMessage(value: unknown, fallbackId: string, options: Norm
   const rawStopReason = readOptionalString(value.stopReason);
   const rawErrorMessage = readOptionalString(value.errorMessage);
   const aborted = isAbortMessage(rawStopReason, rawErrorMessage);
+  const timestamp = normalizeEventTimestamp(value.timestamp);
   return {
     id: readMessageId(value, fallbackId),
     role,
@@ -8545,7 +8937,8 @@ function normalizeEventMessage(value: unknown, fallbackId: string, options: Norm
     text: blocksToMessageText(blocks),
     blocks: blocks.length > 0 ? blocks : undefined,
     displayBlocks: displayBlocks.length > 0 ? displayBlocks : undefined,
-    time: typeof value.timestamp === "number" ? formatEventTime(value.timestamp) : undefined,
+    time: timestamp ? formatEventTime(timestamp.getTime()) : undefined,
+    timestamp: timestamp?.toISOString(),
     provider: readOptionalString(value.provider),
     model: readOptionalString(value.model) ?? mediaTask?.model,
     api: readOptionalString(value.api),
@@ -8563,6 +8956,15 @@ function normalizeEventMessage(value: unknown, fallbackId: string, options: Norm
     usage,
     mediaTask
   };
+}
+
+function normalizeEventTimestamp(value: unknown): Date | null {
+  const timestamp = typeof value === "number"
+    ? new Date(value)
+    : typeof value === "string"
+      ? new Date(value)
+      : null;
+  return timestamp && Number.isFinite(timestamp.getTime()) ? timestamp : null;
 }
 
 function isAssistantAbortMessage(message: ChatMessage): boolean {
@@ -9551,6 +9953,20 @@ async function uploadPreparedAttachment(endpoint: "/api/upload" | "/api/upload-t
     headers: { "Content-Type": prepared.mimeType },
     body: prepared.content
   });
+}
+
+async function readAttachmentUploadError(response: Response): Promise<string> {
+  const data = await response.json().catch(() => null) as { error?: string } | null;
+  if (response.status === 413) {
+    return `单文件超过 ${formatBytes(mediaInputDefaultMaxDecodeBytes)} 上限`;
+  }
+  return data?.error?.trim() || `HTTP ${response.status}`;
+}
+
+function hasDraggedFiles(event: DragEvent): boolean {
+  const transfer = event.dataTransfer;
+  if (!transfer) return false;
+  return Array.from(transfer.types).some((type) => type.toLowerCase() === "files") || transfer.files.length > 0;
 }
 
 async function prepareAttachmentFileForUpload(file: File, forceImageOptimization = false): Promise<PreparedAttachmentUpload> {

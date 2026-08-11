@@ -78,7 +78,7 @@ test("managed Chrome can expose state and perform indexed actions", { timeout: 1
       <section class="sku-block"><h3>SKU Beta</h3><div class="tier-card"><b>VIP</b><div class="field-row"><label>Amount</label><input class="anchor-amount"></div></div></section>
       <iframe id="cross-frame" src="${frameUrl}" style="display:block;width:500px;height:180px;margin-top:180px"></iframe>
       <iframe id="same-frame" src="/frame-same" style="display:block;width:500px;height:180px;margin-top:20px"></iframe>
-      <div style="height:2400px"></div><button id="offscreen-action">Offscreen action</button>
+      <div style="height:2400px"></div><button id="offscreen-action" onclick="document.body.dataset.offscreenClicked='yes'">Offscreen action</button>
       <script>
         const shadowHost = document.createElement('shadow-widget');
         shadowHost.style.cssText = 'position:fixed;left:400px;top:100px;width:120px;height:40px;z-index:99';
@@ -255,7 +255,16 @@ test("managed Chrome can expose state and perform indexed actions", { timeout: 1
         { id: "wait-download", type: "downloadWait", fileName: "plugin-download.txt", timeoutMs: 10000 },
         { id: "open-popup", type: "click", locator: "#popup-action" },
         { id: "wait-popup", type: "popupWait", urlContains: "/popup", titleContains: "Popup Result", switchTo: false, timeoutMs: 10000 },
-        { id: "scroll-offscreen", type: "scrollIntoView", locator: "#offscreen-action", timeoutMs: 30000 }
+        {
+          id: "click-offscreen-target-plan",
+          type: "click",
+          locator: {
+            version: 1,
+            candidates: [{ strategy: "selector", value: "#offscreen-action" }],
+            expected: { tag: "button", text: "Offscreen action" }
+          },
+          timeoutMs: 30000
+        }
       ],
       outputs: {}
     } });
@@ -269,11 +278,11 @@ test("managed Chrome can expose state and perform indexed actions", { timeout: 1
     assert.equal(interactionRun.status, "completed");
     assert.equal(interactionRun.completedSteps, 19);
     const interactionResult = await runtime.connection.send("Runtime.evaluate", {
-      expression: "({hovered:document.body.dataset.hovered,keyPressed:document.body.dataset.keyPressed,selected:document.body.dataset.selected,checked:document.body.dataset.checked,doubleClicked:document.body.dataset.doubleClicked,rightClicked:document.body.dataset.rightClicked,dropped:document.body.dataset.dropped,confirmed:document.body.dataset.confirmed,upload:document.querySelector('#upload').files[0]?.name,offscreenVisible:(()=>{const r=document.querySelector('#offscreen-action').getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight})()})",
+      expression: "({hovered:document.body.dataset.hovered,keyPressed:document.body.dataset.keyPressed,selected:document.body.dataset.selected,checked:document.body.dataset.checked,doubleClicked:document.body.dataset.doubleClicked,rightClicked:document.body.dataset.rightClicked,dropped:document.body.dataset.dropped,confirmed:document.body.dataset.confirmed,upload:document.querySelector('#upload').files[0]?.name,offscreenClicked:document.body.dataset.offscreenClicked,offscreenVisible:(()=>{const r=document.querySelector('#offscreen-action').getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight})()})",
       returnByValue: true
     });
     assert.deepEqual(interactionResult.result.value, {
-      hovered: "yes", keyPressed: "yes", selected: "ready", checked: "true", doubleClicked: "yes", rightClicked: "yes", dropped: "dragged", confirmed: "true", upload: "upload-test.txt", offscreenVisible: true
+      hovered: "yes", keyPressed: "yes", selected: "ready", checked: "true", doubleClicked: "yes", rightClicked: "yes", dropped: "dragged", confirmed: "true", upload: "upload-test.txt", offscreenClicked: "yes", offscreenVisible: true
     });
     delete process.env.WORKFLOW_UPLOAD_PATH;
 

@@ -405,6 +405,7 @@ export type UiMessage = {
   text: string;
   blocks?: UiMessageBlock[];
   time?: string;
+  timestamp?: string;
   provider?: string;
   model?: string;
   api?: string;
@@ -427,7 +428,9 @@ export type UiMessageContentBlock =
   | UiThinkingContent
   | UiToolCallContent;
 
-export type UiTextContent = { type: "text"; text: string };
+export type UiTextPhase = "commentary" | "final_answer";
+
+export type UiTextContent = { type: "text"; text: string; phase?: UiTextPhase };
 
 export type UiMessageImageContent = {
   type: "image";

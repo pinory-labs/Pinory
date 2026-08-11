@@ -1,7 +1,8 @@
 import { createInterface } from "node:readline";
 import { callTool, jobs, manager, tools } from "../lib/tools.mjs";
+import { formatToolError, getToolErrorReport } from "../lib/error-report.mjs";
 
-const serverInfo = { name: "pi-browser-automation", version: "0.20.0" };
+const serverInfo = { name: "pi-browser-automation", version: "0.22.4" };
 const protocolVersion = "2024-11-05";
 const activeRequests = new Map();
 let shuttingDown = false;
@@ -68,10 +69,10 @@ async function handleRequest(method, params, context) {
       };
     } catch (error) {
       if (error?.name === "AbortError" || context.signal.aborted) throw error;
-      const message = error instanceof Error ? error.message : String(error);
+      const report = getToolErrorReport(error, { tool: params.name, args: params.arguments ?? {} });
       return {
-        content: [{ type: "text", text: message }],
-        structuredContent: { error: message },
+        content: [{ type: "text", text: formatToolError(report) }],
+        structuredContent: report,
         isError: true
       };
     }

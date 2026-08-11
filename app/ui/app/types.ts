@@ -328,6 +328,7 @@ export type ToolEntry = {
   name: string;
   description: string;
   active: boolean;
+  schemaTokens?: number;
 };
 
 export type FilePreview = {
@@ -506,6 +507,13 @@ export type MaxTokensFieldMode = "" | "max_completion_tokens" | "max_tokens";
 
 export type SessionAffinityFormat = "" | "openai" | "openai-nosession" | "openrouter";
 
+export type ModelTokenCost = {
+  input: number | null;
+  output: number | null;
+  cacheRead: number | null;
+  cacheWrite: number | null;
+};
+
 export type ModelConfigModel = {
   id: string;
   name: string;
@@ -519,6 +527,7 @@ export type ModelConfigModel = {
   sessionAffinityFormat: SessionAffinityFormat;
   strictTools: boolean;
   input: string[];
+  cost: ModelTokenCost;
   contextWindow: number | null;
   maxTokens: number | null;
 };
@@ -648,6 +657,7 @@ export type ChatMessage = {
   blocks?: ChatMessageBlock[];
   displayBlocks?: ChatMessageBlock[];
   time?: string;
+  timestamp?: string;
   provider?: string;
   model?: string;
   api?: string;
@@ -676,7 +686,9 @@ export type ChatMessageContentBlock =
   | ChatThinkingContent
   | ChatToolCallContent;
 
-export type ChatTextContent = { type: "text"; text: string };
+export type ChatTextPhase = "commentary" | "final_answer";
+
+export type ChatTextContent = { type: "text"; text: string; phase?: ChatTextPhase };
 
 export type ChatImageContent = {
   type: "image";

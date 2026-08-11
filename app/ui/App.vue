@@ -373,12 +373,26 @@
               </button>
             </div>
 
-            <div class="topbar-stats" aria-label="会话统计">
-              <span v-for="item in topbarStats" :key="item.label">
-                <em>{{ item.label }}</em>
-                <strong>{{ item.value }}</strong>
-              </span>
-            </div>
+            <details class="topbar-token-details">
+              <summary class="topbar-token-summary" aria-label="会话统计">
+                <span v-for="item in topbarStats" :key="item.label">
+                  <em>{{ item.label }}</em>
+                  <strong>{{ item.value }}</strong>
+                </span>
+              </summary>
+              <div class="topbar-token-breakdown">
+                <div class="topbar-token-breakdown-head">
+                  <strong>Token 来源明细</strong>
+                  <span>本地估算，不代表供应商账单</span>
+                </div>
+                <div class="topbar-token-breakdown-list">
+                  <span v-for="item in tokenBreakdownRows" :key="item.label">
+                    <em>{{ item.label }}</em>
+                    <strong>{{ item.value }}</strong>
+                  </span>
+                </div>
+              </div>
+            </details>
             <button
               class="topbar-icon-button right-panel-toggle"
               :class="{ active: !isRightPanelVisible }"
@@ -469,6 +483,7 @@
                 'message-pending': message.status === 'pending',
                 'message-failed': message.status === 'failed',
                 'message-virtualized': shouldVirtualizeMessage(message),
+                'assistant-process-hidden-message': shouldHideAssistantProcessMessage(message),
                 'streaming-message': message.id === visibleStreamingMessage?.id,
                 'assistant-turn-continuation': isAssistantTurnContinuation(message),
                 'assistant-turn-final': isAssistantTurnFinal(message),
@@ -618,7 +633,32 @@
                 </div>
                 <div class="assistant-content">
                   <template v-if="message.role === 'assistant'">
-                    <template v-for="item in assistantDisplayItems(message)" :key="item.key">
+                    <button
+                      v-if="shouldShowCompletedAssistantProcess(message)"
+                      class="assistant-completed-process"
+                      type="button"
+                      :aria-expanded="isCompletedAssistantProcessExpanded(message)"
+                      @click="toggleCompletedAssistantProcess(message)"
+                    >
+                      <strong>{{ completedAssistantProcessLabel(message) }}</strong>
+                      <svg class="assistant-completed-process-chevron" viewBox="0 0 10 10" aria-hidden="true">
+                        <path d="M3.5 2 6.5 5 3.5 8"></path>
+                      </svg>
+                    </button>
+                    <div
+                      v-for="(item, itemIndex) in assistantDisplayItems(message)"
+                      v-show="shouldShowAssistantDisplayItem(message, itemIndex)"
+                      :key="item.key"
+                      class="assistant-display-item"
+                    >
+                      <div
+                        v-if="shouldShowAssistantReplyDivider(message, itemIndex)"
+                        class="assistant-reply-divider"
+                        role="separator"
+                        aria-label="最终回复"
+                      >
+                        <span>最终回复</span>
+                      </div>
                       <ToolActivityGroup
                         v-if="item.kind === 'toolGroup'"
                         :items="toolActivityItems(message, item.blocks)"
@@ -630,7 +670,11 @@
                         :entries="assistantProcessEntries(message, item)"
                         @toggle="toggleToolActivity"
                       />
-                      <p v-else-if="item.kind === 'block' && item.block.type === 'text'" class="message-text">{{ item.block.text }}</p>
+                      <p
+                        v-else-if="item.kind === 'block' && item.block.type === 'text'"
+                        class="message-text"
+                        :class="{ 'assistant-process-commentary': item.block.phase === 'commentary' }"
+                      >{{ item.block.text }}</p>
                       <span v-else-if="item.kind === 'block' && item.block.type === 'image' && messageImageSrc(item.block, activeProjectId, activeProject.path)" class="message-media">
                         <img class="message-image" :src="messageImageSrc(item.block, activeProjectId, activeProject.path)" alt="图片附件" />
                         <span class="message-media-actions">
@@ -682,7 +726,7 @@
                         </div>
                         <pre class="message-code-body"><code>{{ item.block.code }}</code></pre>
                       </div>
-                    </template>
+                    </div>
                   </template>
                   <p v-else-if="message.text" class="message-text">{{ message.text }}</p>
                   <details v-if="isAssistantMessageError(message)" class="assistant-error-block">
@@ -794,8 +838,21 @@
                 </span>
               </div>
             </div>
-            <form ref="composerForm" class="composer" :class="{ expanded: isComposerExpanded }" @submit.prevent="submitPrompt">
+            <form
+              ref="composerForm"
+              class="composer"
+              :class="{ expanded: isComposerExpanded, 'drag-active': isAttachmentDragActive }"
+              @dragenter.prevent="handleAttachmentDragEnter"
+              @dragover.prevent="handleAttachmentDragOver"
+              @dragleave="handleAttachmentDragLeave"
+              @drop.prevent="void handleAttachmentDrop($event)"
+              @submit.prevent="submitPrompt"
+            >
             <input ref="fileInput" class="composer-file-input" type="file" multiple @change="void handleAttachmentChange($event)" />
+            <div v-if="isAttachmentDragActive" class="composer-drop-target" aria-hidden="true">
+              <strong>松开添加附件</strong>
+              <span>文件将上传到当前项目</span>
+            </div>
             <div class="composer-input-row">
               <div class="composer-body">
                 <div v-if="selectedCapabilities.length > 0" class="composer-capability-strip">
@@ -821,6 +878,10 @@
                     <span>{{ attachment.name }}</span>
                     <button type="button" title="移除附件" @click="removeAttachment(attachment.id)">×</button>
                   </span>
+                </div>
+                <div v-if="isUploadingAttachments" class="attachment-upload-status" role="status">
+                  <span class="composer-live-spinner" aria-hidden="true"></span>
+                  <span>正在上传 {{ pendingAttachmentUploadCount }} 个附件</span>
                 </div>
                 <textarea
                   ref="draftInput"
@@ -1543,40 +1604,42 @@
                             <input v-model.number="selectedModelDraft.maxTokens" type="number" min="1" step="1" placeholder="可空" />
                           </label>
                         </div>
-                        <div class="model-card-options">
-                          <label><input v-model="selectedModelDraft.reasoning" type="checkbox" /> 支持思考</label>
-                          <label><input :checked="selectedModelDraft.input.includes('image')" type="checkbox" @change="toggleModelImageInput(selectedModelDraft)" /> 支持图像输入</label>
-                          <label title="让模型按工具定义生成参数；开启后可用上方的测试按钮验证"><input v-model="selectedModelDraft.strictTools" type="checkbox" /> 工具参数校验</label>
-                        </div>
-                        <details v-if="selectedModelUsesOpenAICompat" class="capability-advanced-panel">
-                          <summary>高级兼容设置</summary>
+                        <div class="model-options-row">
                           <div class="model-card-options">
-                            <label v-if="selectedModelUsesOpenAICompletions && selectedModelDraft.reasoning">
-                              思考格式
-                              <select v-model="selectedModelDraft.thinkingCompat">
-                                <option v-for="item in thinkingCompatOptions" :key="item.id || 'default'" :value="item.id">{{ item.label }}</option>
-                              </select>
-                            </label>
-                            <label>
-                              会话标识格式
-                              <select v-model="selectedModelDraft.sessionAffinityFormat">
-                                <option v-for="item in sessionAffinityOptions" :key="item.id || 'default'" :value="item.id">{{ item.label }}</option>
-                              </select>
-                            </label>
-                            <label v-if="selectedModelUsesOpenAICompletions">
-                              输出长度字段
-                              <select v-model="selectedModelDraft.maxTokensField">
-                                <option value="">默认</option>
-                                <option value="max_completion_tokens">max_completion_tokens</option>
-                                <option value="max_tokens">max_tokens</option>
-                              </select>
-                            </label>
-                            <label title="仅在上游明确拒绝 developer role 时启用">
-                              <input :checked="selectedModelDraft.developerRoleMode === 'unsupported'" type="checkbox" @change="toggleModelDeveloperRoleCompat(selectedModelDraft, $event)" />
-                              兼容旧式消息角色
-                            </label>
+                            <label><input v-model="selectedModelDraft.reasoning" type="checkbox" /> 支持思考</label>
+                            <label><input :checked="selectedModelDraft.input.includes('image')" type="checkbox" @change="toggleModelImageInput(selectedModelDraft)" /> 支持图像输入</label>
+                            <label title="让模型按工具定义生成参数；开启后可用上方的测试按钮验证"><input v-model="selectedModelDraft.strictTools" type="checkbox" /> 工具参数校验</label>
                           </div>
-                        </details>
+                          <details v-if="selectedModelUsesOpenAICompat" class="capability-advanced-panel model-advanced-panel">
+                            <summary>高级兼容设置</summary>
+                            <div class="model-card-options">
+                              <label v-if="selectedModelUsesOpenAICompletions && selectedModelDraft.reasoning">
+                                思考格式
+                                <select v-model="selectedModelDraft.thinkingCompat">
+                                  <option v-for="item in thinkingCompatOptions" :key="item.id || 'default'" :value="item.id">{{ item.label }}</option>
+                                </select>
+                              </label>
+                              <label>
+                                会话标识格式
+                                <select v-model="selectedModelDraft.sessionAffinityFormat">
+                                  <option v-for="item in sessionAffinityOptions" :key="item.id || 'default'" :value="item.id">{{ item.label }}</option>
+                                </select>
+                              </label>
+                              <label v-if="selectedModelUsesOpenAICompletions">
+                                输出长度字段
+                                <select v-model="selectedModelDraft.maxTokensField">
+                                  <option value="">默认</option>
+                                  <option value="max_completion_tokens">max_completion_tokens</option>
+                                  <option value="max_tokens">max_tokens</option>
+                                </select>
+                              </label>
+                              <label title="仅在上游明确拒绝 developer role 时启用">
+                                <input :checked="selectedModelDraft.developerRoleMode === 'unsupported'" type="checkbox" @change="toggleModelDeveloperRoleCompat(selectedModelDraft, $event)" />
+                                兼容旧式消息角色
+                              </label>
+                            </div>
+                          </details>
+                        </div>
                         <details v-if="selectedModelDraft.reasoning" class="thinking-map-panel">
                           <summary>思考等级映射</summary>
                           <div class="thinking-map-grid">
@@ -1597,6 +1660,30 @@
                             </div>
                           </div>
                         </details>
+                        <div class="model-price-section">
+                          <div class="model-price-title">
+                            <strong>文字模型 Token 价格</strong>
+                            <span>美元 / 100 万 Token，留空时使用默认节省策略</span>
+                          </div>
+                          <div class="model-price-grid">
+                            <label class="field-line">
+                              输入
+                              <input v-model.number="selectedModelDraft.cost.input" type="number" min="0" step="0.0001" placeholder="未设置" />
+                            </label>
+                            <label class="field-line">
+                              输出
+                              <input v-model.number="selectedModelDraft.cost.output" type="number" min="0" step="0.0001" placeholder="未设置" />
+                            </label>
+                            <label class="field-line">
+                              缓存读取
+                              <input v-model.number="selectedModelDraft.cost.cacheRead" type="number" min="0" step="0.0001" placeholder="未设置" />
+                            </label>
+                            <label class="field-line">
+                              缓存写入
+                              <input v-model.number="selectedModelDraft.cost.cacheWrite" type="number" min="0" step="0.0001" placeholder="未设置" />
+                            </label>
+                          </div>
+                        </div>
                     </article>
                   </section>
                   <section v-else-if="activeCapabilityKind && activeCapabilityGroup" class="capability-model-manager">

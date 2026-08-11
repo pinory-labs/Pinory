@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promis
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { rebuildPalaceTransaction } from "./palace-maintenance.ts";
+import { rebuildPalaceTransaction, rebuildPalaceWithSources } from "./palace-maintenance.ts";
 
 async function makeLivePalace() {
 	const root = await mkdtemp(path.join(os.tmpdir(), "mempalace-maintenance-"));
@@ -111,6 +111,55 @@ test("serializes concurrent rebuilds for one palace", async () => {
 		await Promise.all([run("one"), run("two")]);
 		assert.equal(maximum, 1);
 		assert.equal(await readFile(path.join(palace, "chroma.sqlite3"), "utf8"), "two");
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("source/index transaction keeps both old states when the staged build fails", async () => {
+	const { root, palace } = await makeLivePalace();
+	const sources = path.join(root, "inbox");
+	try {
+		await mkdir(sources, { recursive: true });
+		await writeFile(path.join(sources, "old.jsonl"), "old", "utf8");
+		await assert.rejects(
+			rebuildPalaceWithSources({
+				palace,
+				activeSources: sources,
+				build: async () => { throw new Error("staged source build failed"); },
+				validate: () => true,
+				stopWorkers: async () => { throw new Error("must not stop"); },
+			}),
+			/staged source build failed/,
+		);
+		assert.equal(await readFile(path.join(palace, "chroma.sqlite3"), "utf8"), "old");
+		assert.equal(await readFile(path.join(sources, "old.jsonl"), "utf8"), "old");
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("source/index transaction swaps active sources only after validation", async () => {
+	const { root, palace } = await makeLivePalace();
+	const sources = path.join(root, "inbox");
+	try {
+		await mkdir(sources, { recursive: true });
+		await writeFile(path.join(sources, "old.jsonl"), "old", "utf8");
+		await rebuildPalaceWithSources({
+			palace,
+			activeSources: sources,
+			build: async (staging, stagedSources) => {
+				await mkdir(staging, { recursive: true });
+				await writeFile(path.join(staging, "chroma.sqlite3"), "new", "utf8");
+				await mkdir(stagedSources, { recursive: true });
+				await writeFile(path.join(stagedSources, "new.jsonl"), "new", "utf8");
+				return "built";
+			},
+			validate: async (staging, stagedSources) => (await readdir(staging)).includes("chroma.sqlite3") && (await readdir(stagedSources)).includes("new.jsonl"),
+			stopWorkers: async () => {},
+		});
+		assert.equal(await readFile(path.join(palace, "chroma.sqlite3"), "utf8"), "new");
+		assert.deepEqual(await readdir(sources), ["new.jsonl"]);
 	} finally {
 		await rm(root, { recursive: true, force: true });
 	}

@@ -6,7 +6,11 @@ test("plugin manifest declares a bundled Skill and lazy MCP server", () => {
   const manifest = JSON.parse(readFileSync(new URL("../plugin.json", import.meta.url), "utf8"));
   assert.equal(manifest.id, "pi-browser-automation");
   assert.equal(manifest.lifecycle, "lazy");
-  assert.equal(manifest.version, "0.22.2");
+  assert.equal(manifest.version, "0.22.4");
+  const packageManifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const serverSource = readFileSync(new URL("../mcp/server.mjs", import.meta.url), "utf8");
+  assert.equal(packageManifest.version, manifest.version);
+  assert.match(serverSource, new RegExp(`version: "${manifest.version.replaceAll(".", "\\.")}"`));
   assert.deepEqual(manifest.skills, ["./skills/browser-automation/SKILL.md"]);
   assert.deepEqual(manifest.uiPanels, [{
     placement: "right",

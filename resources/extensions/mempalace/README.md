@@ -186,9 +186,16 @@ When enabled, the plugin registers:
 
 ```text
 mempalace_remember
+mempalace_list
 mempalace_search
+mempalace_delete
 mempalace_maintain
 ```
+
+The normal user workflow is limited to saving, listing/searching, and deleting
+memories. `mempalace_maintain` is an internal diagnostic/governance tool; it is
+not the normal deletion path and its list action is not a promise to expose
+implementation files.
 
 Slash commands remain available for debugging and maintenance:
 
@@ -219,22 +226,37 @@ Search uses MemPalace's MCP process first, not a fresh CLI process per request. 
 
 ## Index Lifecycle
 
-Inbox JSONL files are the memory sources. `palace` and `global-palace` are derived indexes and must be replaceable from those sources.
+The active memory set is stored as one UUID-named JSONL source per memory under
+the managed active directory. The sibling `archive` directory is audit-only.
+It is never passed to native MemPalace, never listed as active memory, and never
+used for search or automatic injection. Legacy `inbox/.archived` data is moved
+out of the active directory during the first migration.
+
+Native `mine` receives a temporary directory containing only a whitelist copy of
+the current active source files. It never receives the parent data directory,
+an archive, a staging directory, an old Palace, or a backup directory.
 
 A rebuild is transactional per palace:
 
 ```text
 serialize operations for the palace
-build and validate a complete sibling staging index
+build and validate a clean source snapshot and complete sibling staging index
 stop workers that hold the live index
-atomically rename live to temporary old
-atomically rename staging to live
-remove temporary old and invalidate search caches
+atomically rename live index and active sources into temporary old paths
+atomically rename both staged paths into place
+archive removed source files and invalidate search caches
 ```
 
 Local maintenance stops the current project's MemPalace workers. Global maintenance stops MemPalace workers for every project because every global worker opens the same `global-palace`. Search, warm-up, memory writes, and rebuilds use the same per-palace operation queue so a worker cannot reopen the old index between stop and activation.
 
-If staging fails, the live index is unchanged. If activation fails after moving live aside, the transaction restores the old live index. Successful rebuilds do not retain permanent `palace.backup-*` directories; temporary rebuild/old paths and legacy backups are removed, and the automatic-search cache is cleared.
+If staging or validation fails, the live index and active source set are
+unchanged. If activation fails after moving either live path aside, the
+transaction restores both. A delete is reported successful only after the
+source snapshot and derived index have both been activated. Restarting a worker
+or rebuilding from sources therefore cannot restore a deleted memory.
+
+The application heartbeat is only the HTTP event-stream keepalive; it does not
+maintain MemPalace data and is intentionally outside this lifecycle.
 
 ## Sources
 

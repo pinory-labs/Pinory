@@ -3,7 +3,9 @@ import test from "node:test";
 import {
   buildAssistantRenderProjection,
   buildConversationTurnProjection,
+  formatTurnDuration,
   hasPersistedUserClientMessageIds,
+  isSettledMessagePageReady,
   persistedUserEntryId,
   unpersistedUserClientMessageIds
 } from "./conversation-turn.ts";
@@ -40,6 +42,26 @@ test("waits for local user messages to reconcile with persisted entries", () => 
     }),
     localMessages[1]
   ], expectedClientMessageIds), true);
+});
+
+test("accepts a settled paginated page only after the current user turn is persisted", () => {
+  const incompletePage = {
+    messages: [message("assistant-old", "assistant", { entryId: "entry-assistant-old" })],
+    total: 120,
+    limit: 100,
+    hasMoreBefore: true
+  };
+  const completePage = {
+    ...incompletePage,
+    messages: [
+      message("user-current", "user", { entryId: "entry-user-current", clientMessageId: "client-current" }),
+      ...incompletePage.messages
+    ],
+    total: 121
+  };
+
+  assert.equal(isSettledMessagePageReady(incompletePage, 121, ["client-current"]), false);
+  assert.equal(isSettledMessagePageReady(completePage, 121, ["client-current"]), true);
 });
 
 test("projects one assistant header and footer across a tool loop", () => {
@@ -83,6 +105,18 @@ test("aggregates model usage once for the whole turn", () => {
   const meta = buildConversationTurnProjection(messages).get("a2");
   assert.deepEqual(meta?.usage, { input: 130, output: 30, cacheRead: 95, cacheWrite: 5 });
   assert.equal(meta?.usageCalls, 2);
+});
+
+test("derives and formats the completed turn duration from persisted timestamps", () => {
+  const messages = [
+    message("u1", "user", { timestamp: "2026-08-11T00:00:00.000Z" }),
+    message("a1", "assistant", { timestamp: "2026-08-11T01:16:17.900Z" })
+  ];
+
+  const meta = buildConversationTurnProjection(messages).get("a1");
+  assert.equal(meta?.durationMs, 4_577_900);
+  assert.equal(formatTurnDuration(meta?.durationMs), "1h 16m 17s");
+  assert.equal(formatTurnDuration(null), "");
 });
 
 test("surfaces an actual model fallback once in the turn header", () => {

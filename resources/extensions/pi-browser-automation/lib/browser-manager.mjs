@@ -786,12 +786,20 @@ export class BrowserManager {
 
   record(session, action) {
     const runtime = this.get(session);
+    if (containsRuntimeTargetHandle(action)) return;
     const entry = { ...structuredClone(action), recordedAt: new Date().toISOString() };
     runtime.trace ??= [];
     runtime.trace.push(entry);
     if (runtime.trace.length > 500) runtime.trace.splice(0, runtime.trace.length - 500);
     if (runtime.recording) runtime.recording.actions.push(entry);
   }
+}
+
+function containsRuntimeTargetHandle(value) {
+  if (typeof value === "string") return value.startsWith("targethandle:");
+  if (Array.isArray(value)) return value.some(containsRuntimeTargetHandle);
+  if (!value || typeof value !== "object") return false;
+  return Object.values(value).some(containsRuntimeTargetHandle);
 }
 
 function canPreserveRuntime(runtime) {

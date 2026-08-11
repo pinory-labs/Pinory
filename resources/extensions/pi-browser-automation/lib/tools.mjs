@@ -21,11 +21,15 @@ import {
   waitFor
 } from "./interactions.mjs";
 import { JobManager } from "./jobs.mjs";
+import { enrichToolError } from "./error-report.mjs";
+import { probeWorkflowLocator } from "./workflow-runner.mjs";
+import { WORKFLOW_HASH_ALGORITHM } from "./workflow-schema.mjs";
 import { acquireSecretLease, normalizeSecretField, normalizeSecretRef, redactSensitiveError } from "./secret-broker-client.mjs";
 import { deleteAccount, getAccount, normalizeAccount, readAccounts, saveAccount } from "./storage.mjs";
 import {
   exportWorkflowSkill,
   importWorkflowSkill,
+  inspectWorkflowSkill,
   promoteTrace,
   replayWorkflow,
   resumeWorkflow,
@@ -70,6 +74,11 @@ const secretRefProperty = {
     provider: { type: "string" },
     id: { type: "string" }
   }
+};
+const canonicalWorkflowHashProperty = {
+  type: "string",
+  pattern: "^[a-f0-9]{64}$",
+  description: "Required canonical workflow hash: SHA-256 of the validated parsed workflow serialized with recursively sorted object keys (stable-json-v1). This is NOT the SHA-256 of raw file bytes. Obtain it from workflow_skill_inspect or workflow_export_skill."
 };
 
 export const tools = [
@@ -413,6 +422,26 @@ export const tools = [
     inputSchema: objectSchema({ name: { type: "string" }, workflow: { type: "object", additionalProperties: true } })
   },
   {
+    name: "workflow_skill_inspect",
+    description: `Read, parse, validate, and return the canonical ${WORKFLOW_HASH_ALGORITHM} hash for a Skill-bundled workflow. This is read-only and performs no browser action.`,
+    inputSchema: objectSchema({
+      skill: { type: "string", pattern: "^[a-z0-9][a-z0-9._-]{0,80}$", description: "Installed Skill name." },
+      skillScope: { type: "string", enum: ["global", "project"], default: "global", description: "Scope of the Skill-bundled workflow." },
+      workflowFile: { type: "string", pattern: "^references/[a-z0-9][a-z0-9._-]{0,80}\\.json$", default: "references/workflow.json", description: "Direct JSON file under the Skill references directory." }
+    }, ["skill"])
+  },
+  {
+    name: "workflow_locator_probe",
+    description: "Read-only TargetPlan probe. Resolves a locator in the current browser session and reports main candidates, Anchor stages, visibility, uniqueness, and bounded element summaries. It never clicks, types, navigates, saves, records, or invokes business actions.",
+    inputSchema: objectSchema({
+      session: sessionProperty,
+      locator: { oneOf: [{ type: "object", additionalProperties: true }, { type: "string" }], description: "Inline locator or TargetPlan. Use either locator or name plus targetRef." },
+      name: { type: "string", description: "Named local workflow containing targetRef. Use either name plus targetRef or locator." },
+      targetRef: { type: "string", description: "TargetPlan name inside the named local workflow." },
+      parameters: { type: "object", additionalProperties: true, description: "Only non-sensitive declared workflow parameters used by the TargetPlan may be supplied." }
+    }, ["session"])
+  },
+  {
     name: "workflow_trace",
     description: "Inspect the bounded privacy-aware successful-action trace for a browser session, or drain it after promotion.",
     inputSchema: objectSchema({ session: sessionProperty, clear: { type: "boolean", default: false } }, ["session"])
@@ -431,7 +460,7 @@ export const tools = [
       skill: { type: "string", description: "Installed Skill name. Use either skill or name." },
       skillScope: { type: "string", enum: ["global", "project"], default: "global", description: "Scope of a Skill-bundled workflow. Project scope is resolved only under the current project's .pi/skills directory." },
       workflowFile: { type: "string", pattern: "^references/[a-z0-9][a-z0-9._-]{0,80}\\.json$", description: "Fixed workflow file under the Skill references directory. Defaults to references/workflow.json." },
-      workflowHash: { type: "string", pattern: "^[a-f0-9]{64}$", description: "Required SHA-256 for a Skill-bundled workflow." },
+      workflowHash: canonicalWorkflowHashProperty,
       parameters: { type: "object", additionalProperties: true, description: "Sensitive values should use {env: VARIABLE_NAME} or {secretRef: {...}}. Runtime literals require allowPlaintextSensitive=true." },
       parameterSetId: { type: "string", pattern: "^[a-f0-9]{32}$", description: "One-time parameter set from the shared workflow-input spool. Mutually exclusive with parameters." },
       allowPlaintextSensitive: { type: "boolean", default: false, description: "Explicitly accept plaintext sensitive runtime parameters entering the MCP request path. They are still excluded from workflow/run persistence." },
@@ -457,7 +486,7 @@ export const tools = [
   {
     name: "workflow_import",
     description: "Import a validated self-contained browser-workflow-* Skill into local workflow storage using its SHA-256. No arbitrary paths are accepted.",
-    inputSchema: objectSchema({ skill: { type: "string" }, workflowHash: { type: "string", pattern: "^[a-f0-9]{64}$" }, overwrite: { type: "boolean", default: false }, confirm: confirmProperty }, ["skill", "workflowHash", "confirm"])
+    inputSchema: objectSchema({ skill: { type: "string" }, workflowHash: canonicalWorkflowHashProperty, overwrite: { type: "boolean", default: false }, confirm: confirmProperty }, ["skill", "workflowHash", "confirm"])
   },
   {
     name: "workflow_run_list",
@@ -477,6 +506,14 @@ export const tools = [
 ];
 
 export async function callTool(name, args = {}, context = {}) {
+  try {
+    return await callToolImpl(name, args, context);
+  } catch (error) {
+    throw await enrichToolError(error, { tool: name, args, manager });
+  }
+}
+
+async function callToolImpl(name, args = {}, context = {}) {
   switch (name) {
     case "browser_environment": return manager.environment();
     case "browser_identity_probe": return await probeIdentity(manager, args.session);
@@ -618,6 +655,8 @@ export async function callTool(name, args = {}, context = {}) {
       requireConfirmation(args.confirm, "deleting a workflow");
       return workflowDelete(args);
     case "workflow_dry_run": return workflowDryRun(args);
+    case "workflow_skill_inspect": return inspectWorkflowSkill(args);
+    case "workflow_locator_probe": return await probeWorkflowLocator(manager, { session: args.session, locator: resolveProbeLocator(args) });
     case "workflow_trace": return workflowTrace(manager, args);
     case "workflow_promote_trace":
       requireConfirmation(args.confirm, "promoting a browser trace into a workflow");
@@ -641,6 +680,42 @@ export async function callTool(name, args = {}, context = {}) {
       return exportWorkflowSkill(args);
     default: throw new Error(`unknown tool: ${name}`);
   }
+}
+
+export function resolveProbeLocator(args) {
+  const hasInline = args.locator !== undefined && args.locator !== null;
+  const hasNamed = args.name !== undefined || args.targetRef !== undefined;
+  if (hasInline && hasNamed) throw new Error("workflow_locator_probe must use either locator or name plus targetRef");
+  if (hasInline) return args.locator;
+  if (!args.name || !args.targetRef) throw new Error("workflow_locator_probe requires locator or name plus targetRef");
+  const workflow = workflowGet({ name: args.name });
+  const target = workflow.targets?.[args.targetRef];
+  if (!target) throw new Error(`unknown workflow targetRef: ${args.targetRef}`);
+  const definitions = workflow.parameters ?? {};
+  const supplied = args.parameters ?? {};
+  for (const name of Object.keys(supplied)) {
+    if (!definitions[name]) throw new Error(`workflow locator parameter is not declared: ${name}`);
+    if (definitions[name].sensitive) throw new Error(`workflow_locator_probe cannot accept sensitive parameter: ${name}`);
+  }
+  return resolveProbeStructure(target, definitions, supplied);
+}
+
+function resolveProbeStructure(value, definitions, supplied) {
+  if (Array.isArray(value)) return value.map((item) => resolveProbeStructure(item, definitions, supplied));
+  if (!value || typeof value !== "object") return value;
+  if (Object.hasOwn(value, "$param")) {
+    if (Object.keys(value).length !== 1) throw new Error("workflow locator parameter references must contain only $param");
+    const name = String(value.$param ?? "");
+    const definition = definitions[name];
+    if (!definition) throw new Error(`workflow locator parameter is not declared: ${name}`);
+    if (definition.sensitive) throw new Error(`workflow_locator_probe cannot resolve sensitive parameter: ${name}`);
+    const resolved = Object.hasOwn(supplied, name) ? supplied[name] : definition.default;
+    if (resolved === undefined) throw new Error(`workflow locator parameter is missing: ${name}`);
+    if (resolved && typeof resolved === "object") throw new Error(`workflow locator parameter must be a scalar: ${name}`);
+    return resolved;
+  }
+  if (Object.hasOwn(value, "$var") || Object.hasOwn(value, "$item")) throw new Error("workflow_locator_probe cannot resolve $var or $item without a running workflow");
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, resolveProbeStructure(item, definitions, supplied)]));
 }
 
 function resolveLaunchArguments(args) {

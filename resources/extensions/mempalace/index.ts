@@ -1,6 +1,7 @@
 import { execFile, type ExecFileException } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,10 +17,24 @@ import {
 	getPiAgentUIHostApi,
 } from "../../plugin-runtime/piagentui-host.ts";
 import {
-	rebuildPalaceTransaction as runPalaceRebuildTransaction,
+	rebuildPalaceTransactionLocked,
+	rebuildPalaceWithSourcesLocked,
 	removeWithRetry,
 	withPalaceOperation,
 } from "./palace-maintenance.ts";
+import {
+	type MemoryRecord,
+	type MemoryScope,
+	memoryFileId,
+	migrateLegacySources,
+	pathExists,
+	readActiveMemories,
+	readActiveMemorySources,
+	readSourceManifest,
+	sourceFingerprint,
+	writeMemorySnapshot,
+	writeSourceManifest,
+} from "./memory-store.ts";
 
 type JsonObject = Record<string, unknown>;
 
@@ -589,9 +604,11 @@ function formatMcpSearchPayload(raw: string): string {
 		const wing = readString(item.wing);
 		const room = readString(item.room);
 		const sourceFile = readString(item.source_file);
+		const memoryId = readString(item.memory_id) || memoryFileId(sourceFile) || "";
+		const scope = readString(item.scope) || (wing === "pi_global_memory" ? "global" : wing === "pi_project_memory" ? "local" : "");
 		const distance = typeof item.distance === "number" ? ` distance=${item.distance.toFixed(4)}` : "";
 		const location = [wing, room].filter(Boolean).join("/");
-		const meta = [location, sourceFile].filter(Boolean).join(" · ");
+		const meta = [memoryId ? `memoryId=${memoryId}` : "", scope ? `scope=${scope}` : "", location].filter(Boolean).join(" | ");
 		sections.push(`Result ${index + 1}${meta ? ` (${meta}${distance})` : distance}\n${text}`);
 	}
 	return sections.join("\n\n");
@@ -792,74 +809,31 @@ function hasSensitiveContent(text: string): boolean {
 	return patterns.some((pattern) => pattern.test(text));
 }
 
-// === Memory maintenance helpers ===
+// === Memory source and index lifecycle ===
 
-async function listInboxMemories(inboxDir: string): Promise<{ file: string; memories: { content: string; timestamp: string }[] }[]> {
-	let files: string[] = [];
-	try {
-		files = (await readdir(inboxDir)).filter((f) => f.endsWith(".jsonl") && !f.startsWith("."));
-	} catch { return []; }
-	const results: { file: string; memories: { content: string; timestamp: string }[] }[] = [];
-	for (const file of files) {
-		const filePath = path.join(inboxDir, file);
-		try {
-			const raw = await readFile(filePath, "utf8");
-			const lines = raw.trim().split("\n").filter(Boolean);
-			const memories: { content: string; timestamp: string }[] = [];
-			for (const line of lines) {
-				try {
-					const obj = JSON.parse(line);
-					if (obj.type === "human" && obj.message?.role === "user") {
-						const content: string = obj.message.content || "";
-						const prefix = "Please remember this ";
-						const idx = content.indexOf("\n");
-						if (idx !== -1 && content.startsWith(prefix)) {
-							memories.push({ content: content.slice(idx + 1).trim(), timestamp: file });
-						}
-					}
-				} catch { /* skip malformed lines */ }
-			}
-			if (memories.length > 0) results.push({ file, memories });
-		} catch { /* skip unreadable files */ }
-	}
-	return results;
+function memoryDataDir(cwd: string, scope: MemoryScope): string {
+	return scope === "global" ? mempalaceDataDir() : projectMempalaceDataDir(cwd);
 }
 
-async function archiveInboxFiles(inboxDir: string): Promise<string> {
-	let files: string[] = [];
-	try { files = (await readdir(inboxDir)).filter((f) => f.endsWith(".jsonl") && !f.startsWith(".")); } catch { return "Inbox directory not found."; }
-	if (files.length === 0) return "No inbox files to archive.";
-	const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-	const archiveDir = path.join(inboxDir, ".archived", timestamp);
-	await mkdir(archiveDir, { recursive: true });
-	for (const file of files) {
-		await cp(path.join(inboxDir, file), path.join(archiveDir, file));
-		await rm(path.join(inboxDir, file), { force: true });
-	}
-	return `Archived ${files.length} inbox files to ${slashPath(archiveDir)}`;
+function memoryInbox(cwd: string, scope: MemoryScope): string {
+	return scope === "global" ? globalMemoryInbox() : localMemoryInbox(cwd);
 }
 
-async function writeConsolidatedInbox(inboxDir: string, memories: string[], scope: string): Promise<string> {
-	await mkdir(inboxDir, { recursive: true });
-	const now = new Date();
-	const stamp = now.toISOString().replace(/[:.]/g, "-");
-	const filePath = path.join(inboxDir, `${stamp}-consolidated-${scope}.jsonl`);
-	const lines: string[] = [];
-	for (const memory of memories) {
-		lines.push(JSON.stringify({
-			type: "human",
-			message: { role: "user", content: `Please remember this ${scope} long-term memory:\n${memory.trim()}` },
-		}));
-		lines.push(JSON.stringify({
-			type: "assistant",
-			message: { role: "assistant", content: `Recorded consolidated ${scope} long-term memory at ${now.toISOString()}.` },
-		}));
-	}
-	await writeFile(filePath, `${lines.join("\n")}\n`, "utf8");
-	return `Wrote ${memories.length} consolidated ${scope} memory entries to ${slashPath(filePath)}`;
+function memoryArchive(cwd: string, scope: MemoryScope): string {
+	return scope === "global"
+		? path.join(mempalaceDataDir(), "archive", "global")
+		: path.join(projectMempalaceDataDir(cwd), "archive");
 }
 
-async function rebuildPalaceFromInbox(config: LoadedConfig, palace: string, inboxDir: string, wing: string): Promise<string> {
+function memoryPalace(config: LoadedConfig, cwd: string, scope: MemoryScope): string {
+	return scope === "global" ? config.globalPalace : effectiveLocalPalace(cwd);
+}
+
+function memoryWing(scope: MemoryScope): string {
+	return scope === "global" ? "pi_global_memory" : localWingName();
+}
+
+async function rebuildPalaceFromSources(config: LoadedConfig, palace: string, sourceDir: string, scope: MemoryScope): Promise<string> {
 	await mkdir(palace, { recursive: true });
 	await runMemPalace(
 		config,
@@ -867,21 +841,26 @@ async function rebuildPalaceFromInbox(config: LoadedConfig, palace: string, inbo
 		config.writeTimeoutMs,
 		{ stdin: "" },
 	);
-	let inboxFiles: string[] = [];
-	try { inboxFiles = (await readdir(inboxDir)).filter((f) => f.endsWith(".jsonl") && !f.startsWith(".")); } catch { }
-	if (inboxFiles.length === 0) return "Init OK. No inbox files to mine; palace will be empty.";
-	const mineOutput = await runMemPalace(config, [
-		...buildCommonArgs(config, palace),
-		"mine",
-		inboxDir,
-		"--mode",
-		"convos",
-		"--wing",
-		wing,
-		"--agent",
-		"pi-mempalace-extension",
-	], config.writeTimeoutMs);
-	return `Init OK. Mine OK. ${inboxFiles.length} inbox files processed.\n\n${mineOutput}`;
+	const records = await readActiveMemories(sourceDir, scope);
+	if (records.length === 0) return "Memory index prepared.";
+	const mineInput = `${palace}.mine-input-${randomUUID()}`;
+	try {
+		await writeMemorySnapshot(mineInput, records);
+		const mineOutput = await runMemPalace(config, [
+			...buildCommonArgs(config, palace),
+			"mine",
+			mineInput,
+			"--mode",
+			"convos",
+			"--wing",
+			memoryWing(scope),
+			"--agent",
+			"pi-mempalace-extension",
+		], config.writeTimeoutMs);
+		return `Memory index prepared from ${records.length} active memories.\n\n${truncateText(mineOutput, 2000)}`;
+	} finally {
+		await rm(mineInput, { recursive: true, force: true });
+	}
 }
 
 async function removeLegacyPalaceBackups(palace: string): Promise<number> {
@@ -894,11 +873,9 @@ async function removeLegacyPalaceBackups(palace: string): Promise<number> {
 	return backups.length;
 }
 
-async function validateStagedPalace(staging: string, inboxDir: string): Promise<boolean> {
+async function validateStagedPalace(staging: string, inboxDir: string, scope: MemoryScope): Promise<boolean> {
 	if (hasSearchablePalace(staging)) return true;
-	let inboxFiles: string[] = [];
-	try { inboxFiles = (await readdir(inboxDir)).filter((file) => file.endsWith(".jsonl") && !file.startsWith(".")); } catch { }
-	return inboxFiles.length === 0 && existsSync(path.join(staging, "mempalace.yaml"));
+	return (await readActiveMemories(inboxDir, scope)).length === 0 && existsSync(path.join(staging, "mempalace.yaml"));
 }
 
 async function stopMcpWorkersForMaintenance(cwd: string, scope: "local" | "global"): Promise<void> {
@@ -914,72 +891,146 @@ async function stopMcpWorkersForMaintenance(cwd: string, scope: "local" | "globa
 async function rebuildPalaceTransaction(
 	config: LoadedConfig,
 	cwd: string,
-	palace: string,
-	inboxDir: string,
-	wing: string,
-	scope: "local" | "global",
+	scope: MemoryScope,
 ): Promise<string> {
-	return runPalaceRebuildTransaction({
-		palace,
-		build: (staging) => rebuildPalaceFromInbox(config, staging, inboxDir, wing),
-		validate: (staging) => validateStagedPalace(staging, inboxDir),
-		stopWorkers: () => stopMcpWorkersForMaintenance(cwd, scope),
-		cleanupLegacyBackups: () => removeLegacyPalaceBackups(palace),
-		onActivated: () => autoSearchCache.clear(),
+	const palace = memoryPalace(config, cwd, scope);
+	const inbox = memoryInbox(cwd, scope);
+	return withPalaceOperation(palace, async () => {
+		await migrateLegacySources(inbox, memoryArchive(cwd, scope), scope);
+		return rebuildPalaceTransactionLocked({
+			palace,
+			build: (staging) => rebuildPalaceFromSources(config, staging, inbox, scope),
+			validate: (staging) => validateStagedPalace(staging, inbox, scope),
+			stopWorkers: () => stopMcpWorkersForMaintenance(cwd, scope),
+			cleanupLegacyBackups: () => removeLegacyPalaceBackups(palace),
+			onActivated: async () => {
+				autoSearchCache.clear();
+				await writeSourceManifest(memoryDataDir(cwd, scope), await sourceFingerprint(inbox, scope));
+			},
+		});
 	});
 }
 
-async function rememberMemory(config: LoadedConfig, cwd: string, content: string, scope: "local" | "global"): Promise<string> {
-	const palace = scope === "global" ? config.globalPalace : effectiveLocalPalace(cwd);
-	const inbox = scope === "global" ? globalMemoryInbox() : localMemoryInbox(cwd);
-	const wing = scope === "global" ? "pi_global_memory" : localWingName();
+async function archiveRemovedSources(oldSources: string | undefined, archiveDir: string, scope: MemoryScope, retainedIds: Set<string>): Promise<void> {
+	if (!oldSources || !await pathExists(oldSources)) return;
+	const removed = (await readActiveMemorySources(oldSources, scope)).filter((source) => !retainedIds.has(source.memoryId));
+	if (removed.length === 0) return;
+	const destination = path.join(archiveDir, `removed-${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID()}`);
+	await mkdir(destination, { recursive: true });
+	for (const source of removed) await rename(source.filePath, path.join(destination, path.basename(source.filePath)));
+}
+
+async function ensureMemoryReady(config: LoadedConfig, cwd: string, scope: MemoryScope): Promise<void> {
+	const palace = memoryPalace(config, cwd, scope);
+	const inbox = memoryInbox(cwd, scope);
+	const archive = memoryArchive(cwd, scope);
 	return withPalaceOperation(palace, async () => {
-		await stopMcpWorkersForMaintenance(cwd, scope);
-		await preparePalaceDir(palace);
-		await mkdir(inbox, { recursive: true });
-		const now = new Date();
-		const stamp = now.toISOString().replace(/[:.]/g, "-");
-		const filePath = path.join(inbox, `${stamp}-${scope}.jsonl`);
-		const entry = [
-			{
-				type: "human",
-				message: {
-					role: "user",
-					content: `Please remember this ${scope} long-term memory:\n${content.trim()}`,
-				},
+		const migration = await migrateLegacySources(inbox, archive, scope);
+		const fingerprint = await sourceFingerprint(inbox, scope);
+		const manifest = await readSourceManifest(memoryDataDir(cwd, scope));
+		if (!migration.migrated && manifest === fingerprint && existsSync(path.join(palace, "mempalace.yaml"))) return;
+		await rebuildPalaceTransactionLocked({
+			palace,
+			build: (staging) => rebuildPalaceFromSources(config, staging, inbox, scope),
+			validate: (staging) => validateStagedPalace(staging, inbox, scope),
+			stopWorkers: () => stopMcpWorkersForMaintenance(cwd, scope),
+			cleanupLegacyBackups: () => removeLegacyPalaceBackups(palace),
+			onActivated: async () => {
+				autoSearchCache.clear();
+				await writeSourceManifest(memoryDataDir(cwd, scope), fingerprint);
 			},
-			{
-				type: "assistant",
-				message: {
-					role: "assistant",
-					content: `Recorded ${scope} long-term memory at ${now.toISOString()}.`,
-				},
+		});
+	});
+}
+
+async function replaceMemorySet(config: LoadedConfig, cwd: string, scope: MemoryScope, nextRecords: MemoryRecord[]): Promise<void> {
+	const palace = memoryPalace(config, cwd, scope);
+	const inbox = memoryInbox(cwd, scope);
+	const archive = memoryArchive(cwd, scope);
+	const retainedIds = new Set(nextRecords.map((record) => record.memoryId));
+	if (retainedIds.size !== nextRecords.length) throw new Error("Memory update contains duplicate memory IDs.");
+	await withPalaceOperation(palace, async () => {
+		await migrateLegacySources(inbox, archive, scope);
+		await rebuildPalaceWithSourcesLocked({
+			palace,
+			activeSources: inbox,
+			build: async (stagingPalace, stagingSources) => {
+				await writeMemorySnapshot(stagingSources, nextRecords);
+				return rebuildPalaceFromSources(config, stagingPalace, stagingSources, scope);
 			},
-		]
-			.map((line) => JSON.stringify(line))
-			.join("\n");
-		await writeFile(filePath, `${entry}\n`, "utf8");
-		const output = await runMemPalace(
-			config,
-			[
-				...buildCommonArgs(config, palace),
-				"mine",
-				inbox,
-				"--mode",
-				"convos",
-				"--wing",
-				wing,
-				"--agent",
-				"pi-mempalace-extension",
-			],
-			config.writeTimeoutMs,
-		);
-		autoSearchCache.clear();
-		return `Saved ${scope} memory to ${slashPath(palace)}\nSource: ${slashPath(filePath)}\n\n${truncateText(output, 2000)}`;
+			validate: (stagingPalace, stagingSources) => validateStagedPalace(stagingPalace, stagingSources, scope),
+			stopWorkers: () => stopMcpWorkersForMaintenance(cwd, scope),
+			finalizeSources: (oldSources) => archiveRemovedSources(oldSources, archive, scope, retainedIds),
+			onActivated: async () => {
+				autoSearchCache.clear();
+				await writeSourceManifest(memoryDataDir(cwd, scope), await sourceFingerprint(inbox, scope));
+			},
+		});
+	});
+}
+
+async function rememberMemory(config: LoadedConfig, cwd: string, content: string, scope: MemoryScope): Promise<MemoryRecord> {
+	const inbox = memoryInbox(cwd, scope);
+	const record: MemoryRecord = { memoryId: randomUUID(), scope, content: content.trim(), createdAt: new Date().toISOString() };
+	const palace = memoryPalace(config, cwd, scope);
+	await withPalaceOperation(palace, async () => {
+		await migrateLegacySources(inbox, memoryArchive(cwd, scope), scope);
+		const current = await readActiveMemories(inbox, scope);
+		await rebuildPalaceWithSourcesLocked({
+			palace,
+			activeSources: inbox,
+			build: async (stagingPalace, stagingSources) => {
+				await writeMemorySnapshot(stagingSources, [...current, record]);
+				return rebuildPalaceFromSources(config, stagingPalace, stagingSources, scope);
+			},
+			validate: (stagingPalace, stagingSources) => validateStagedPalace(stagingPalace, stagingSources, scope),
+			stopWorkers: () => stopMcpWorkersForMaintenance(cwd, scope),
+			finalizeSources: (oldSources) => archiveRemovedSources(oldSources, memoryArchive(cwd, scope), scope, new Set([...current, record].map((item) => item.memoryId))),
+			onActivated: async () => {
+				autoSearchCache.clear();
+				await writeSourceManifest(memoryDataDir(cwd, scope), await sourceFingerprint(inbox, scope));
+			},
+		});
+	});
+	return record;
+}
+
+async function deleteMemories(config: LoadedConfig, cwd: string, scope: MemoryScope, memoryIds: string[]): Promise<MemoryRecord[]> {
+	const palace = memoryPalace(config, cwd, scope);
+	const inbox = memoryInbox(cwd, scope);
+	const archive = memoryArchive(cwd, scope);
+	const requested = new Set(memoryIds);
+	return withPalaceOperation(palace, async () => {
+		await migrateLegacySources(inbox, archive, scope);
+		const current = await readActiveMemories(inbox, scope);
+		const found = current.filter((record) => requested.has(record.memoryId));
+		const missing = memoryIds.filter((memoryId) => !found.some((record) => record.memoryId === memoryId));
+		if (missing.length > 0) throw new Error(`Memory not found in ${scope} scope: ${missing.join(", ")}`);
+		const next = current.filter((record) => !requested.has(record.memoryId));
+		await rebuildPalaceWithSourcesLocked({
+			palace,
+			activeSources: inbox,
+			build: async (stagingPalace, stagingSources) => {
+				await writeMemorySnapshot(stagingSources, next);
+				return rebuildPalaceFromSources(config, stagingPalace, stagingSources, scope);
+			},
+			validate: (stagingPalace, stagingSources) => validateStagedPalace(stagingPalace, stagingSources, scope),
+			stopWorkers: () => stopMcpWorkersForMaintenance(cwd, scope),
+			finalizeSources: (oldSources) => archiveRemovedSources(oldSources, archive, scope, new Set(next.map((record) => record.memoryId))),
+			onActivated: async () => {
+				autoSearchCache.clear();
+				await writeSourceManifest(memoryDataDir(cwd, scope), await sourceFingerprint(inbox, scope));
+			},
+		});
+		return found;
 	});
 }
 
 async function mixedSearch(config: LoadedConfig, cwd: string, query: string, timeoutMs = config.timeoutMs, options: SearchOptions = {}): Promise<string> {
+	await Promise.all([
+		ensureMemoryReady(config, cwd, "local"),
+		ensureMemoryReady(config, cwd, "global"),
+	]);
 	const localPalace = effectiveLocalPalace(cwd);
 	const [localResult, globalResult] = await Promise.allSettled([
 		searchOne(config, cwd, localPalace, mcpServiceId("local"), query, config.localResults, timeoutMs, options),
@@ -1214,10 +1265,10 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 				};
 			}
 			try {
-				const output = await rememberMemory(config, ctx.cwd, content, scope);
+				const record = await rememberMemory(config, ctx.cwd, content, scope);
 				return {
-					content: [{ type: "text", text: output }],
-					details: { saved: true, scope, content },
+					content: [{ type: "text", text: `已保存${scope === "global" ? "全局" : "本地"}记忆。\nmemoryId: ${record.memoryId}` }],
+					details: { saved: true, scope, memoryId: record.memoryId },
 				};
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
@@ -1263,6 +1314,56 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 					content: [{ type: "text", text: `MemPalace search failed: ${message}` }],
 					details: { searched: false, reason: "error", query, error: message },
 				};
+			}
+		},
+	});
+
+	pi.registerTool({
+		name: "mempalace_list",
+		label: "Memory List",
+		description: "List all active local or global long-term memories with stable memory IDs.",
+		parameters: Type.Object({
+			scope: Type.Optional(Type.Union([Type.Literal("local"), Type.Literal("global")], { description: "Memory scope. Defaults to local." })),
+		}),
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			const scope: MemoryScope = params.scope === "global" ? "global" : "local";
+			const config = await loadConfig(ctx.cwd);
+			if (!config.enabled) return { content: [{ type: "text", text: "MemPalace is disabled for this project; memory was not listed." }], details: { listed: false, reason: "disabled", scope } };
+			try {
+				await ensureMemoryReady(config, ctx.cwd, scope);
+				const records = await readActiveMemories(memoryInbox(ctx.cwd, scope), scope);
+				if (records.length === 0) return { content: [{ type: "text", text: `没有${scope === "global" ? "全局" : "本地"}记忆。` }], details: { listed: true, scope, count: 0 } };
+				const lines = records.map((record, index) => `${index + 1}. memoryId: ${record.memoryId}\n创建时间: ${record.createdAt}\n${record.content}`);
+				return { content: [{ type: "text", text: `${scope === "global" ? "全局" : "本地"}记忆 (${records.length})\n\n${lines.join("\n\n")}` }], details: { listed: true, scope, count: records.length, memoryIds: records.map((record) => record.memoryId) } };
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				return { content: [{ type: "text", text: `MemPalace memory list failed: ${message}` }], details: { listed: false, reason: "error", scope, error: message } };
+			}
+		},
+	});
+
+	pi.registerTool({
+		name: "mempalace_delete",
+		label: "Memory Delete",
+		description: "Delete one or more active long-term memories by memory ID. Requires confirm=true.",
+		parameters: Type.Object({
+			memoryIds: Type.Array(Type.String({ description: "A memoryId returned by mempalace_list or mempalace_search." }), { minItems: 1 }),
+			scope: Type.Optional(Type.Union([Type.Literal("local"), Type.Literal("global")], { description: "Memory scope. Defaults to local." })),
+			confirm: Type.Boolean({ description: "Must be true to permanently remove the selected active memories." }),
+		}),
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			const scope: MemoryScope = params.scope === "global" ? "global" : "local";
+			const memoryIds = [...new Set(params.memoryIds.map((value) => value.trim()).filter(Boolean))];
+			if (!params.confirm) return { content: [{ type: "text", text: `删除尚未执行。请确认 ${memoryIds.length} 条${scope === "global" ? "全局" : "本地"}记忆后，以 confirm=true 再次调用。` }], details: { deleted: false, reason: "confirmation-required", scope, memoryIds } };
+			if (memoryIds.length === 0) return { content: [{ type: "text", text: "No memory IDs provided." }], details: { deleted: false, reason: "empty", scope } };
+			const config = await loadConfig(ctx.cwd);
+			if (!config.enabled) return { content: [{ type: "text", text: "MemPalace is disabled for this project; memory was not deleted." }], details: { deleted: false, reason: "disabled", scope } };
+			try {
+				const deleted = await deleteMemories(config, ctx.cwd, scope, memoryIds);
+				return { content: [{ type: "text", text: `已删除 ${deleted.length} 条${scope === "global" ? "全局" : "本地"}记忆。` }], details: { deleted: true, scope, memoryIds: deleted.map((record) => record.memoryId) } };
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				return { content: [{ type: "text", text: `MemPalace memory delete failed: ${message}` }], details: { deleted: false, reason: "error", scope, error: message } };
 			}
 		},
 	});
@@ -1367,6 +1468,7 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 		handler: async (_args, ctx) => {
 			const config = await loadConfig(ctx.cwd);
 			if (isDisabled(config, ctx)) return;
+			await Promise.all([ensureMemoryReady(config, ctx.cwd, "local"), ensureMemoryReady(config, ctx.cwd, "global")]);
 			const localPalace = effectiveLocalPalace(ctx.cwd);
 			const [localResult, globalResult] = await Promise.allSettled([
 				wakeUpOne(config, localPalace),
@@ -1404,27 +1506,13 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 			if (!config.enabled) {
 				return { content: [{ type: "text", text: "MemPalace is disabled for this project; maintenance not available." }], details: { maintained: false, reason: "disabled" } };
 			}
-			const scope = params.scope === "global" ? "global" : "local";
-			const palace = scope === "global" ? config.globalPalace : effectiveLocalPalace(ctx.cwd);
-			const inbox = scope === "global" ? globalMemoryInbox() : localMemoryInbox(ctx.cwd);
-			const wing = scope === "global" ? "pi_global_memory" : localWingName();
+			const scope: MemoryScope = params.scope === "global" ? "global" : "local";
 
 			if (params.action === "list") {
 				try {
-					const memories = await listInboxMemories(inbox);
-					if (memories.length === 0) {
-						return { content: [{ type: "text", text: `No inbox memories found for ${scope} scope.` }], details: { scope, count: 0 } };
-					}
-					const lines: string[] = [`## ${scope === "global" ? "Global" : "Local"} Memories (${memories.length} files)\n`];
-					for (const entry of memories) {
-						lines.push(`### File: ${entry.file}`);
-						for (let i = 0; i < entry.memories.length; i++) {
-							lines.push(`\n**Memory ${i + 1}:**\n\`\`\`\n${truncateText(entry.memories[i].content, 500)}\n\`\`\``);
-						}
-						lines.push("");
-					}
-					lines.push(`---\nTotal: ${memories.reduce((s, e) => s + e.memories.length, 0)} memories in ${memories.length} inbox files.`);
-					return { content: [{ type: "text", text: lines.join("\n") }], details: { scope, count: memories.reduce((s, e) => s + e.memories.length, 0), files: memories.length } };
+					await ensureMemoryReady(config, ctx.cwd, scope);
+					const memories = await readActiveMemories(memoryInbox(ctx.cwd, scope), scope);
+					return { content: [{ type: "text", text: memories.length === 0 ? "没有活动记忆。" : memories.map((record) => `memoryId=${record.memoryId}\n${record.content}`).join("\n\n") }], details: { scope, count: memories.length, diagnostic: true } };
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error);
 					return { content: [{ type: "text", text: `List failed: ${message}` }], details: { maintained: false, reason: "error", error: message } };
@@ -1437,18 +1525,10 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 					if (!newMemories || newMemories.length === 0) {
 						return { content: [{ type: "text", text: "No consolidated memories provided. Use memories parameter with at least one memory text." }], details: { maintained: false, reason: "empty-memories" } };
 					}
-					const doRebuild = params.rebuild !== false;
-					const parts: string[] = [];
-					const archiveResult = await archiveInboxFiles(inbox);
-					parts.push(archiveResult);
-					const writeResult = await writeConsolidatedInbox(inbox, newMemories, scope);
-					parts.push(writeResult);
-					if (doRebuild) {
-						parts.push(await rebuildPalaceTransaction(config, ctx.cwd, palace, inbox, wing, scope));
-					} else {
-						parts.push("Skipped palace rebuild. Run rebuild action later to apply changes.");
-					}
-					return { content: [{ type: "text", text: parts.join("\n\n") }], details: { maintained: true, action: "consolidate", scope, memoriesCount: newMemories.length, rebuilt: doRebuild } };
+					const now = new Date().toISOString();
+					const records = newMemories.map((content) => ({ memoryId: randomUUID(), scope, content: content.trim(), createdAt: now } satisfies MemoryRecord));
+					await replaceMemorySet(config, ctx.cwd, scope, records);
+					return { content: [{ type: "text", text: `已完成${scope === "global" ? "全局" : "本地"}记忆整理，当前保留 ${records.length} 条记忆。` }], details: { maintained: true, action: "consolidate", scope, memoriesCount: records.length, rebuilt: true } };
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error);
 					return { content: [{ type: "text", text: `Consolidate failed: ${message}` }], details: { maintained: false, reason: "error", error: message } };
@@ -1457,7 +1537,7 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 
 			if (params.action === "rebuild") {
 				try {
-					const rebuildResult = await rebuildPalaceTransaction(config, ctx.cwd, palace, inbox, wing, scope);
+					const rebuildResult = await rebuildPalaceTransaction(config, ctx.cwd, scope);
 					return { content: [{ type: "text", text: rebuildResult }], details: { maintained: true, action: "rebuild", scope } };
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error);
@@ -1476,21 +1556,13 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 			if (isDisabled(config, ctx)) return;
 			const parts = args.trim().split(/\s+/);
 			const action = parts[0] || "list";
-			const scope = parts.includes("global") ? "global" : "local";
-			const palace = scope === "global" ? config.globalPalace : effectiveLocalPalace(ctx.cwd);
-			const inbox = scope === "global" ? globalMemoryInbox() : localMemoryInbox(ctx.cwd);
-			const wing = scope === "global" ? "pi_global_memory" : localWingName();
+			const scope: MemoryScope = parts.includes("global") ? "global" : "local";
 			if (action === "list") {
 				try {
-					const memories = await listInboxMemories(inbox);
-					if (memories.length === 0) { ctx.ui.notify("No inbox memories found.", "info"); return; }
-					const lines: string[] = [`${scope === "global" ? "Global" : "Local"} Memories (${memories.length} files)\n`];
-					for (const entry of memories) {
-						lines.push(`File: ${entry.file}`);
-						for (let i = 0; i < entry.memories.length; i++) {
-							lines.push(`  [${i + 1}] ${entry.memories[i].content.slice(0, 200)}`);
-						}
-					}
+					await ensureMemoryReady(config, ctx.cwd, scope);
+					const memories = await readActiveMemories(memoryInbox(ctx.cwd, scope), scope);
+					if (memories.length === 0) { ctx.ui.notify("没有活动记忆。", "info"); return; }
+					const lines = memories.map((record) => `memoryId=${record.memoryId}\n${record.content}`);
 					notifyLong(ctx, "MemPalace memory list", lines.join("\n"));
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error);
@@ -1500,7 +1572,7 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 			}
 			if (action === "rebuild") {
 				try {
-					const rebuild = await rebuildPalaceTransaction(config, ctx.cwd, palace, inbox, wing, scope);
+					const rebuild = await rebuildPalaceTransaction(config, ctx.cwd, scope);
 					notifyLong(ctx, "Palace rebuild", rebuild);
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error);

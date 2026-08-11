@@ -63,8 +63,16 @@ export type UiModelConfigModel = {
   sessionAffinityFormat: UiSessionAffinityFormat;
   strictTools: boolean;
   input: string[];
+  cost: UiModelCost;
   contextWindow: number | null;
   maxTokens: number | null;
+};
+
+export type UiModelCost = {
+  input: number | null;
+  output: number | null;
+  cacheRead: number | null;
+  cacheWrite: number | null;
 };
 
 export type UiModelConfigProvider = {
@@ -267,6 +275,7 @@ export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
       sessionAffinityFormat: normalizeSessionAffinityFormat(model.sessionAffinityFormat),
       strictTools: model.strictTools === true,
       input: normalizeRuntimeModelInput(providerName, baseUrl, model.id, model.input),
+      cost: model.cost,
       contextWindow: normalizeOptionalNumber(model.contextWindow),
       maxTokens: normalizeOptionalNumber(model.maxTokens)
     }))
@@ -631,6 +640,7 @@ function toUiProvider(providerName: string, providerConfig: StoredProviderConfig
       sessionAffinityFormat: readSessionAffinityFormat(model.compat),
       strictTools: resolveModelStrictToolSupport(model.api ?? providerConfig.api, model.compat, providerConfig.compat),
       input: normalizeRuntimeModelInput(providerName, providerConfig.baseUrl, model.id, model.input),
+      cost: readUiModelCost(model.cost),
       contextWindow: model.contextWindow ?? null,
       maxTokens: model.maxTokens ?? null
     }))
@@ -882,6 +892,7 @@ function mergeStoredModel(existing: StoredModelConfig | undefined, input: UiMode
     reasoning: input.reasoning ? true : undefined,
     thinkingLevelMap: Object.keys(input.thinkingLevelMap).length > 0 ? input.thinkingLevelMap : undefined,
     input: input.input.length > 0 ? input.input : undefined,
+    cost: mergeStoredModelCost(existing?.cost, input.cost),
     contextWindow: input.contextWindow ?? undefined,
     maxTokens: input.maxTokens ?? undefined,
     compat: mergeModelCompat(
@@ -894,6 +905,49 @@ function mergeStoredModel(existing: StoredModelConfig | undefined, input: UiMode
       api
     )
   };
+}
+
+export function readUiModelCost(value: JsonValue | undefined): UiModelCost {
+  if (!isRecord(value)) return emptyUiModelCost();
+  return {
+    input: readNonNegativeNumber(value.input),
+    output: readNonNegativeNumber(value.output),
+    cacheRead: readNonNegativeNumber(value.cacheRead),
+    cacheWrite: readNonNegativeNumber(value.cacheWrite)
+  };
+}
+
+export function normalizeModelCost(value: UiModelCost | undefined): Record<string, number> | undefined {
+  if (!value || !hasModelCost(value)) return undefined;
+  return {
+    input: normalizeNonNegativeNumber(value.input) ?? 0,
+    output: normalizeNonNegativeNumber(value.output) ?? 0,
+    cacheRead: normalizeNonNegativeNumber(value.cacheRead) ?? 0,
+    cacheWrite: normalizeNonNegativeNumber(value.cacheWrite) ?? 0
+  };
+}
+
+function mergeStoredModelCost(existing: JsonValue | undefined, input: UiModelCost): JsonValue | undefined {
+  const normalized = normalizeModelCost(input);
+  if (!normalized) return undefined;
+  const existingRecord = isRecord(existing) ? existing : {};
+  return { ...existingRecord, ...normalized };
+}
+
+function emptyUiModelCost(): UiModelCost {
+  return { input: null, output: null, cacheRead: null, cacheWrite: null };
+}
+
+function hasModelCost(value: UiModelCost): boolean {
+  return [value.input, value.output, value.cacheRead, value.cacheWrite].some((item) => item !== null);
+}
+
+function readNonNegativeNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function normalizeNonNegativeNumber(value: number | null | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
 function normalizeProviderName(value: string): string {

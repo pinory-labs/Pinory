@@ -8,7 +8,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { pathKey } from "../../path-utils.ts";
 import { AgentSessionWrapper } from "../../rpc-manager.ts";
 import type { AgentSessionLike } from "../../pi-types.ts";
-import mcpBridge, { searchDeferredTools } from "./index.ts";
+import mcpBridge, { resolveExactDeferredToolReferences, searchDeferredTools } from "./index.ts";
 
 test("deferred tool search is lexical, deterministic, and bounded", () => {
   const catalog = Array.from({ length: 10 }, (_, index) => ({
@@ -18,6 +18,30 @@ test("deferred tool search is lexical, deterministic, and bounded", () => {
   const matches = searchDeferredTools(catalog, "navigate browser", 20);
   assert.equal(matches.length, 6);
   assert.deepEqual(matches, [...matches].sort());
+});
+
+test("exact tool references are resolved locally without fuzzy matching", () => {
+  const catalog = [
+    { name: "mcp__browser__main__browser_launch", localName: "browser_launch" },
+    { name: "mcp__browser__main__workflow_replay", localName: "workflow_replay" }
+  ];
+  assert.deepEqual(
+    resolveExactDeferredToolReferences(catalog, "Use browser_launch({ url: 'about:blank' }) and then workflow_replay({ id: 1 })."),
+    ["mcp__browser__main__browser_launch", "mcp__browser__main__workflow_replay"]
+  );
+  assert.deepEqual(resolveExactDeferredToolReferences(catalog, "Do not call `browser_launch`."), []);
+  assert.deepEqual(resolveExactDeferredToolReferences(catalog, "Launch a browser and replay it."), []);
+});
+
+test("exact local-name collisions activate every qualified candidate", () => {
+  const catalog = [
+    { name: "mcp__alpha__main__search", localName: "search" },
+    { name: "mcp__beta__main__search", localName: "search" }
+  ];
+  assert.deepEqual(resolveExactDeferredToolReferences(catalog, "Call search({ query: 'task' })."), [
+    "mcp__alpha__main__search",
+    "mcp__beta__main__search"
+  ]);
 });
 
 test("get_tools exposes deferred search and exact searches activate upgraded browser tools", async () => {
@@ -51,7 +75,7 @@ test("get_tools exposes deferred search and exact searches activate upgraded bro
       generatedAt: new Date().toISOString(),
       servers: [{
         pluginId: "sample",
-        pluginName: "Sample",
+        pluginName: "浏览器自动化",
         pluginPath: planDir,
         serverName: "main",
         toolPrefix: "mcp__sample__main__",
@@ -60,7 +84,15 @@ test("get_tools exposes deferred search and exact searches activate upgraded bro
           command: "node",
           toolLoading: "deferred",
           tools: [
-            { name: "browser_launch", description: "Launch a browser", inputSchema: { type: "object" } },
+            {
+              name: "browser_launch",
+              description: "Launch a browser",
+              inputSchema: {
+                type: "object",
+                properties: { url: { type: "string" } },
+                required: ["url"]
+              }
+            },
             { name: "workflow_replay", description: "Replay a workflow", inputSchema: { type: "object" } }
           ]
         }
@@ -69,7 +101,10 @@ test("get_tools exposes deferred search and exact searches activate upgraded bro
 
     mcpBridge(pi);
     await handlers.get("session_start")?.({}, { cwd });
-    assert.deepEqual(active.sort(), ["piagentui_search_tools", "read"]);
+    assert.deepEqual(active.sort(), [
+      "piagentui_search_tools",
+      "read"
+    ]);
     assert.equal(tools.has("mcp__sample__main__browser_launch"), true);
 
     const inner = {
@@ -86,12 +121,34 @@ test("get_tools exposes deferred search and exact searches activate upgraded bro
     const session = new AgentSessionWrapper(inner);
     const listed = await session.send({ type: "get_tools" }) as { tools: Array<{ name: string; active: boolean }> };
     assert.equal(listed.tools.find((tool) => tool.name === "piagentui_search_tools")?.active, true);
+    assert.equal(listed.tools.some((tool) => tool.name === "piagentui_describe_tools"), false);
+    assert.equal(listed.tools.some((tool) => tool.name === "piagentui_call_tool"), false);
+
+    await handlers.get("before_agent_start")?.({
+      prompt: "<skill>Call browser_launch({ url: requestedUrl }).</skill>"
+    }, { cwd });
+    assert.equal(active.includes("mcp__sample__main__browser_launch"), true);
+    assert.equal(active.includes("mcp__sample__main__workflow_replay"), false);
+
+    await handlers.get("tool_result")?.({
+      toolName: "read",
+      input: { path: "C:/project/.pi/skills/example/SKILL.md" },
+      content: [{ type: "text", text: "Continue with workflow_replay({}) after launch." }]
+    }, { cwd });
+    assert.equal(active.includes("mcp__sample__main__workflow_replay"), true);
 
     const loader = tools.get("piagentui_search_tools");
     assert.ok(loader);
     assert.deepEqual(loader.constrainedSampling, { type: "json_schema", strict: "prefer" });
     assert.equal(tools.get("mcp__sample__main__browser_launch")?.constrainedSampling, undefined);
-    await loader.execute("call-1", { query: "browser_launch", limit: 1 }, undefined, undefined, {});
+    pi.setActiveTools(["read", "piagentui_search_tools"]);
+    await handlers.get("tool_result")?.({
+      toolName: "read",
+      input: { path: "C:/project/README.md" },
+      content: [{ type: "text", text: "workflow_replay" }]
+    }, { cwd });
+    assert.equal(active.includes("mcp__sample__main__workflow_replay"), false);
+    await loader.execute("call-1", { query: "打开浏览器", limit: 1 }, undefined, undefined, {});
     assert.equal(active.includes("mcp__sample__main__browser_launch"), true);
     assert.equal(active.includes("mcp__sample__main__workflow_replay"), false);
     await loader.execute("call-2", { query: "workflow_replay", limit: 1 }, undefined, undefined, {});

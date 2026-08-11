@@ -49,6 +49,7 @@ const userOpen = ref<boolean | null>(null);
 
 const toolItems = computed<ToolActivityItem[]>(() => props.entries.flatMap((entry) => entry.kind === "toolGroup" ? entry.items : []));
 const hasLiveItem = computed(() => props.active || toolItems.value.some((item) => item.state === "running" || item.state === "waiting"));
+const hasToolEntry = computed(() => props.entries.some((entry) => entry.kind === "toolGroup"));
 const latestEntry = computed(() => props.entries.at(-1));
 const autoOpen = computed(() => latestEntry.value?.kind === "thinkingGroup" && latestEntry.value.active);
 const open = computed(() => userOpen.value ?? autoOpen.value);
@@ -58,10 +59,9 @@ const latestTool = computed(() => {
 });
 const state = computed(() => hasLiveItem.value ? "running" : latestTool.value?.state === "cancelled" ? "cancelled" : "completed");
 const title = computed(() => {
-  if (state.value === "cancelled") return "执行已取消";
-  if (open.value) return "执行过程";
-  if (!hasLiveItem.value) return "执行过程";
-  return latestEntry.value?.kind === "thinkingGroup" ? "思考中" : latestTool.value?.title || "执行中";
+  if (state.value === "cancelled") return "处理已取消";
+  if (hasLiveItem.value) return "处理中";
+  return hasToolEntry.value ? "思考与执行" : "思考过程";
 });
 const preview = computed(() => hasLiveItem.value ? latestTool.value?.preview || latestTool.value?.status || "" : "");
 

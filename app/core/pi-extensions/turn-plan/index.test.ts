@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { parseTurnPlanResult } from "../../../shared/turn-plan.ts";
-import turnPlanExtension, { normalizeTurnPlanItems, projectTurnPlanContext } from "./index.ts";
+import turnPlanExtension, { normalizeTurnPlanItems } from "./index.ts";
 
 type Handler = (event: Record<string, unknown>) => unknown | Promise<unknown>;
 type RegisteredTool = {
@@ -67,43 +67,6 @@ test("keeps a session-local plan through low-level runs and clears it when the r
   assert.deepEqual(parseTurnPlanResult(reset)?.items, []);
 });
 
-test("keeps only the latest active plan pair in model context", () => {
-  const messages = [
-    assistantPlanCall("old"),
-    planResult("old"),
-    assistantPlanCall("latest"),
-    planResult("latest"),
-    { role: "assistant", content: [{ type: "text", text: "continue" }] }
-  ];
-
-  const active = projectTurnPlanContext(messages, true);
-  assert.deepEqual(active.map(messageKey), ["call:latest", "result:latest", "text"]);
-  const inactive = projectTurnPlanContext(messages, false);
-  assert.deepEqual(inactive.map(messageKey), ["text"]);
-});
-
-function assistantPlanCall(id: string) {
-  return {
-    role: "assistant",
-    content: [{ type: "toolCall", id, name: "turn_plan", arguments: {} }]
-  };
-}
-
-function planResult(id: string) {
-  return { role: "toolResult", toolName: "turn_plan", toolCallId: id, content: [] };
-}
-
-function messageKey(message: Record<string, unknown>): string {
-  if (message.role === "toolResult") return `result:${message.toolCallId}`;
-  const content = Array.isArray(message.content) ? message.content[0] : undefined;
-  if (isRecord(content) && content.type === "toolCall") return `call:${content.id}`;
-  return "text";
-}
-
 async function emit(handlers: Map<string, Handler[]>, name: string): Promise<void> {
   for (const handler of handlers.get(name) ?? []) await handler({ type: name });
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

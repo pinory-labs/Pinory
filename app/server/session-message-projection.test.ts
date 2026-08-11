@@ -43,6 +43,19 @@ test("keeps prior messages visible when a failed write leaves an orphaned error"
   assert.equal(messages[2]?.errorMessage, "ENOSPC");
 });
 
+test("projects exact entry timestamps for refresh-safe turn duration", () => {
+  const startedAt = "2026-08-11T00:00:00.000Z";
+  const finishedAt = "2026-08-11T01:16:17.900Z";
+  const entries = [
+    { ...sessionMessage("user", null, "user", "question"), timestamp: startedAt },
+    { ...sessionMessage("answer", "user", "assistant", "answer"), timestamp: finishedAt }
+  ];
+
+  const messages = normalizeSessionPathMessages(entries as unknown as SessionEntry[], "answer", []);
+  assert.equal(messages[0]?.timestamp, startedAt);
+  assert.equal(messages[1]?.timestamp, finishedAt);
+});
+
 test("projects media task completion entries without adding base64 to the session flow", () => {
   const timestamp = new Date().toISOString();
   const entries = [

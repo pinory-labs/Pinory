@@ -107,10 +107,12 @@ const stateExpression = String.raw`(() => {
   return { url: location.href, title: document.title, readyState: document.readyState, viewport: { width: innerWidth, height: innerHeight, scrollX, scrollY }, elements: visibleElements };
 })()`;
 
-export const resolveNodeExpression = (selector) => {
+export const resolveNodeExpression = (selector, { multiple = false } = {}) => {
   const encoded = JSON.stringify(selector);
+  const allowMultiple = multiple ? "true" : "false";
   return `(() => {
     const value = ${encoded};
+    const allowMultiple = ${allowMultiple};
     const normalize = (input) => String(input || '').replace(/\\s+/g, ' ').trim();
     const unique = (nodes) => [...new Set((nodes || []).filter((node) => node?.nodeType === 1))];
     const visible = (element) => {
@@ -128,6 +130,14 @@ export const resolveNodeExpression = (selector) => {
     };
     const nameFor = (element) => normalize(element.getAttribute('aria-label') || element.labels?.[0]?.innerText || element.innerText || element.getAttribute('alt') || element.getAttribute('placeholder') || element.title).slice(0, 180);
     const roleFor = (element) => element.getAttribute('role') || ({A:'link',BUTTON:'button',SELECT:'combobox',TEXTAREA:'textbox'}[element.tagName] || (element.tagName === 'INPUT' ? ({checkbox:'checkbox',radio:'radio',button:'button',submit:'button',reset:'button'}[element.type] || 'textbox') : ''));
+    const summarizeAnchorElement = (element) => element ? {
+      tag: String(element.tagName || '').toLowerCase().slice(0, 40),
+      id: String(element.id || '').slice(0, 120),
+      class: String(typeof element.className === 'string' ? element.className : element.className?.baseVal || '').slice(0, 160),
+      role: String(element.getAttribute?.('role') || '').slice(0, 80),
+      name: String(nameFor(element) || '').slice(0, 120),
+      text: /^(input|textarea|select)$/i.test(String(element.tagName || '')) ? '' : normalize(element.innerText || element.textContent).slice(0, 120)
+    } : null;
     const expectedMatch = (element, expected = {}) => (!expected.tag || element.tagName.toLowerCase() === expected.tag) && (!expected.type || element.type === expected.type) && (!expected.role || roleFor(element) === expected.role) && (!expected.text || nameFor(element) === expected.text);
     const querySimple = (candidate) => {
       if (!candidate) return [];
@@ -247,43 +257,118 @@ export const resolveNodeExpression = (selector) => {
       if (main.text) mains = mains.filter((element) => [nameFor(element), element.value, element.getAttribute('placeholder'), element.getAttribute('title')].some((text) => normalize(text).includes(normalize(main.text))));
       if (main.filters?.visible !== undefined) mains = mains.filter((element) => visible(element) === main.filters.visible);
       if (main.filters?.inViewport !== undefined) mains = mains.filter((element) => inViewport(element) === main.filters.inViewport);
-      if (mains.length > 250) return [];
-      const matches = [];
-      const traces = [];
-      for (const mainElement of mains) {
-        const evidence = [];
-        let passed = true;
-        for (const anchor of candidate.anchors || []) {
+      const receipt = {
+        kind:'anchor',
+        mainCandidateCount:mains.length,
+        mainSamples:mains.slice(0,3).map(summarizeAnchorElement),
+        anchors:[],
+        survivingMainCount:mains.length,
+        expectedMatchCount:null,
+        finalVisibleCount:null,
+        hiddenCandidateCount:null,
+        uniqueVisible:false,
+        failureAnchor:null,
+        failureAnchorIndex:null,
+        failureReason:mains.length ? null : 'main_no_candidates',
+        selectedTag:null,
+        selectedLabel:null
+      };
+      globalThis.__piBrowserAutomationTargetReceipt = receipt;
+      if (mains.length > 250) {
+        receipt.survivingMainCount = 0;
+        receipt.failureReason = 'main_candidate_limit';
+        return [];
+      }
+      let survivors = mains;
+      for (const [anchorIndex, anchor] of (candidate.anchors || []).entries()) {
+        const before = survivors;
+        const passed = [];
+        const filtered = [];
+        let evidenceMatchCount = 0;
+        let multipleEvidenceCandidateCount = 0;
+        for (const mainElement of before) {
+          // Every Anchor starts from the original main candidate. Prior Anchor evidence
+          // narrows the candidate set, but never becomes the next Anchor's traversal root.
           let nodes = [mainElement];
           for (const operation of anchor.operations || []) nodes = applyAnchorOperation(nodes, operation);
-          if (!nodes.length) { passed = false; break; }
-          evidence.push({name:anchor.name, matchedCount:nodes.length, sampleTexts:nodes.slice(0,3).map((node) => normalize(node.innerText || node.textContent).slice(0,180))});
+          if (nodes.length) {
+            passed.push(mainElement);
+            evidenceMatchCount += nodes.length;
+            if (nodes.length > 1) multipleEvidenceCandidateCount += 1;
+          } else {
+            filtered.push(mainElement);
+          }
         }
-        if (passed) { matches.push(mainElement); traces.push(evidence); }
+        receipt.anchors.push({
+          name:anchor.name,
+          beforeCandidateCount:before.length,
+          passedCandidateCount:passed.length,
+          filteredCandidateCount:filtered.length,
+          evidenceMatchCount,
+          multipleEvidenceCandidateCount,
+          passedSamples:passed.slice(0,3).map(summarizeAnchorElement),
+          filteredSamples:filtered.slice(0,3).map(summarizeAnchorElement)
+        });
+        survivors = passed;
+        receipt.survivingMainCount = survivors.length;
+        if (!survivors.length) {
+          receipt.failureAnchor = anchor.name;
+          receipt.failureAnchorIndex = anchorIndex;
+          receipt.failureReason = 'anchor_zero_candidates';
+          break;
+        }
       }
-      globalThis.__piBrowserAutomationTargetReceipt = {
-        kind:'anchor', mainCandidateCount:mains.length, survivingMainCount:matches.length,
-        selectedTag:matches.length === 1 ? matches[0].tagName.toLowerCase() : null,
-        selectedLabel:matches.length === 1 ? nameFor(matches[0]) : null,
-        anchors:matches.length === 1 ? traces[0] : []
-      };
-      return matches;
+      receipt.selectedTag = survivors.length === 1 ? survivors[0].tagName.toLowerCase() : null;
+      receipt.selectedLabel = survivors.length === 1 ? nameFor(survivors[0]) : null;
+      return survivors;
     };
     const resolveCandidate = (candidate) => candidate?.strategy === 'anchor' ? resolveAnchor(candidate) : querySimple(candidate);
+    if (value.startsWith('targethandle:')) {
+      const separator = value.lastIndexOf(':');
+      const scope = value.slice(13, separator);
+      const index = Number(value.slice(separator + 1));
+      const record = globalThis.__piBrowserAutomationTargetHandles?.get(scope);
+      const element = Number.isInteger(index) ? record?.nodes?.[index] : null;
+      const valid = Boolean(record?.document === document && element?.isConnected && element?.ownerDocument === document);
+      return allowMultiple ? (valid ? [element] : []) : (valid ? element : null);
+    }
     if (value.startsWith('locatorpath:')) {
       const locator = JSON.parse(value.slice(12));
       globalThis.__piBrowserAutomationTargetReceipt = null;
+      let lastAnchorReceipt = null;
       for (const candidate of locator.candidates || []) {
         if (candidate.strategy === 'selector' && typeof candidate.value === 'string' && candidate.value.startsWith('shadowpath:')) continue;
-        let matches = resolveCandidate(candidate).filter((element) => visible(element) && expectedMatch(element, locator.expected));
+        globalThis.__piBrowserAutomationTargetReceipt = null;
+        const resolved = resolveCandidate(candidate);
+        const expectedMatches = resolved.filter((element) => expectedMatch(element, locator.expected));
+        const visibleMatches = expectedMatches.filter((element) => visible(element));
+        let matches = visibleMatches;
         if (candidate.filters?.visible !== undefined) matches = matches.filter((element) => visible(element) === candidate.filters.visible);
         if (candidate.filters?.inViewport !== undefined) matches = matches.filter((element) => inViewport(element) === candidate.filters.inViewport);
+        if (candidate.strategy === 'anchor' && globalThis.__piBrowserAutomationTargetReceipt?.kind === 'anchor') {
+          const receipt = globalThis.__piBrowserAutomationTargetReceipt;
+          receipt.survivingMainCount = resolved.length;
+          receipt.expectedMatchCount = expectedMatches.length;
+          receipt.finalVisibleCount = matches.length;
+          receipt.hiddenCandidateCount = Math.max(0, expectedMatches.length - visibleMatches.length);
+          receipt.uniqueVisible = matches.length === 1;
+          if (!receipt.failureReason) {
+            if (resolved.length > 0 && expectedMatches.length === 0) receipt.failureReason = 'expected_mismatch';
+            else if (matches.length === 0) receipt.failureReason = 'no_visible_candidates';
+            else if (matches.length > 1) receipt.failureReason = 'multiple_visible_candidates';
+          }
+          lastAnchorReceipt = receipt;
+        }
+        if (allowMultiple && matches.length > 0) {
+          return matches;
+        }
         if (matches.length === 1) {
           globalThis.__piBrowserAutomationTargetReceipt ||= {kind:candidate.strategy || 'unknown', survivingMainCount:1, selectedTag:matches[0].tagName.toLowerCase(), selectedLabel:nameFor(matches[0])};
           return matches[0];
         }
       }
-      return null;
+      globalThis.__piBrowserAutomationTargetReceipt = lastAnchorReceipt;
+      return allowMultiple ? [] : null;
     }
     let root = document;
     let element = null;
@@ -292,16 +377,22 @@ export const resolveNodeExpression = (selector) => {
       for (let index = 0; index < steps.length; index += 1) {
         const step = steps[index];
         element = root.querySelector(step.selector);
-        if (!element) return null;
+        if (!element) return allowMultiple ? [] : null;
         if (steps[index + 1]?.inShadow) root = element.shadowRoot;
-        if (!root) return null;
+        if (!root) return allowMultiple ? [] : null;
       }
+      if (allowMultiple) return element ? [element] : [];
     } else {
+      if (allowMultiple) {
+        try { return [...document.querySelectorAll(value)]; } catch { return []; }
+      }
       element = document.querySelector(value);
     }
     return element;
   })()`;
 };
+
+export const resolveNodeSetExpression = (selector) => resolveNodeExpression(selector, { multiple: true });
 
 const resolveExpression = (selector) => `(() => {
   const element = ${resolveNodeExpression(selector)};

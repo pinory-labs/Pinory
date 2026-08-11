@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatMessageBlock, ChatMessageUsage } from "./types";
+import type { ChatMessage, ChatMessageBlock, ChatMessageUsage, MessagePage } from "./types";
 
 export type ConversationTurnMeta = {
   key: string;
@@ -8,6 +8,7 @@ export type ConversationTurnMeta = {
   modelLabel: string;
   usage: ChatMessageUsage | null;
   usageCalls: number;
+  durationMs: number | null;
 };
 
 export type ConversationTurnProjection = Map<string, ConversationTurnMeta>;
@@ -49,6 +50,16 @@ export function hasPersistedUserClientMessageIds(
   return remaining.size === 0;
 }
 
+export function isSettledMessagePageReady(
+  page: MessagePage | null,
+  minimumTotal: number,
+  expectedClientMessageIds: readonly string[]
+): page is MessagePage {
+  return page !== null
+    && page.total >= minimumTotal
+    && hasPersistedUserClientMessageIds(page.messages, expectedClientMessageIds);
+}
+
 export function buildConversationTurnProjection(
   messages: readonly ChatMessage[],
   fallbackModelLabel = "",
@@ -65,6 +76,7 @@ export function buildConversationTurnProjection(
     const renderedAssistantIds = assistants.map((message) => renderAnchorByAssistantId.get(message.id) ?? message.id);
     const labels = orderedModelLabels(assistants);
     const usage = aggregateUsage(assistants);
+    const durationMs = turnDurationMs(turn);
     const mediaTaskIds = [...new Set(turn.flatMap((message) => message.mediaTask?.taskId ? [message.mediaTask.taskId] : []))];
     const meta: ConversationTurnMeta = {
       key: turn.find((message) => message.role === "user")?.id ?? `visible-turn-${turnIndex}`,
@@ -73,7 +85,8 @@ export function buildConversationTurnProjection(
       mediaTaskIds,
       modelLabel: labels.join(" -> ") || (assistants.length > 0 ? fallbackModelLabel : ""),
       usage: usage.calls > 0 ? usage.value : null,
-      usageCalls: usage.calls
+      usageCalls: usage.calls,
+      durationMs
     };
 
     for (const message of turn) projection.set(message.id, meta);
@@ -88,6 +101,31 @@ export function buildConversationTurnProjection(
   flush();
 
   return projection;
+}
+
+export function formatTurnDuration(durationMs: number | null | undefined): string {
+  if (durationMs === null || durationMs === undefined || !Number.isFinite(durationMs) || durationMs < 0) return "";
+  const totalSeconds = Math.max(0, Math.floor(durationMs / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return [
+    ...(hours > 0 ? [`${hours}h`] : []),
+    ...(minutes > 0 || hours > 0 ? [`${minutes}m`] : []),
+    `${seconds}s`
+  ].join(" ");
+}
+
+function turnDurationMs(messages: readonly ChatMessage[]): number | null {
+  const startedAt = messages.find((message) => message.role === "user" && validTimestamp(message.timestamp))?.timestamp;
+  const finishedAt = [...messages].reverse().find((message) => message.role === "assistant" && validTimestamp(message.timestamp))?.timestamp;
+  if (!startedAt || !finishedAt) return null;
+  const duration = Date.parse(finishedAt) - Date.parse(startedAt);
+  return Number.isFinite(duration) && duration >= 0 ? duration : null;
+}
+
+function validTimestamp(value: string | undefined): boolean {
+  return Boolean(value && Number.isFinite(Date.parse(value)));
 }
 
 /**

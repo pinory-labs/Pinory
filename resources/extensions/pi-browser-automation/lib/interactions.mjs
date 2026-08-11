@@ -53,7 +53,7 @@ async function pointerClick(manager, { session, ref, sensitive = false, confirm 
   await focusPage(runtime.connection);
   const element = getRef(runtime, ref);
   await scrollElementHumanized(runtime, element, false);
-  await ensureActionable(runtime, element);
+  await ensureActionableForInteraction(runtime, element);
   const rect = await resolveElement(runtime.connection, element);
   const target = pointerTarget(rect);
   const humanized = runtime.interactionMode !== "direct";
@@ -109,7 +109,7 @@ export async function typeText(manager, {
   await assertNoChallenge(runtime.connection);
   const element = getRef(runtime, ref);
   await scrollElementHumanized(runtime, element, false);
-  await ensureActionable(runtime, element, { editable: true });
+  await ensureActionableForInteraction(runtime, element, { editable: true });
   const focusClick = await click(manager, { session, ref, sensitive, confirm, record: false });
   let keyEvents = clear ? await clearFocusedInput(runtime.connection) : 0;
 
@@ -168,7 +168,7 @@ export async function hover(manager, { session, ref, record = true }) {
   await focusPage(runtime.connection);
   const element = getRef(runtime, ref);
   await scrollElementHumanized(runtime, element, false);
-  await ensureActionable(runtime, element);
+  await ensureActionableForInteraction(runtime, element);
   const rect = await resolveElement(runtime.connection, element);
   const target = pointerTarget(rect);
   if (runtime.interactionMode !== "direct") {
@@ -192,7 +192,7 @@ export async function pressKey(manager, { session, key, ref, sensitive = false, 
   if (ref !== undefined) {
     element = getRef(runtime, ref);
     await scrollElementHumanized(runtime, element, false);
-    await ensureActionable(runtime, element);
+    await ensureActionableForInteraction(runtime, element);
     await focusElement(runtime.connection, element.selector);
   }
   const normalized = normalizeKeyChord(key);
@@ -304,8 +304,9 @@ export async function dragDrop(manager, { session, sourceRef, targetRef, sensiti
   const source = getRef(runtime, sourceRef);
   const targetElement = getRef(runtime, targetRef);
   await scrollElementHumanized(runtime, source, false);
-  await ensureActionable(runtime, source);
-  await ensureActionable(runtime, targetElement);
+  await scrollElementHumanized(runtime, targetElement, false);
+  await ensureActionableForInteraction(runtime, source);
+  await ensureActionableForInteraction(runtime, targetElement);
   const sourceRect = await resolveElement(runtime.connection, source);
   const targetRect = await resolveElement(runtime.connection, targetElement);
   const start = pointerTarget(sourceRect);
@@ -587,6 +588,21 @@ function selectionState(details) {
   return { controlType: String(details.tag ?? ""), selectedIndex: Number.isInteger(details.selectedIndex) ? details.selectedIndex : -1 };
 }
 
+async function ensureActionableForInteraction(runtime, element, options = {}) {
+  try {
+    return await ensureActionable(runtime, element, options);
+  } catch (error) {
+    if (error?.code !== "BROWSER_ACTIONABILITY" || !/element is covered and cannot receive pointer events/.test(String(error?.message ?? error))) throw error;
+    await scrollElementHumanized(runtime, element, false, { reframeIfCovered: true });
+    try {
+      return await ensureActionable(runtime, element, options);
+    } catch (retryError) {
+      if (retryError?.code === "BROWSER_ACTIONABILITY" && /element is covered and cannot receive pointer events/.test(String(retryError?.message ?? retryError))) throw error;
+      throw retryError;
+    }
+  }
+}
+
 async function ensureActionable(runtime, element, { editable = false } = {}) {
   let previous;
   let lastState;
@@ -658,7 +674,7 @@ function boxesAreStable(left, right) {
   return ["x", "y", "width", "height"].every((key) => Math.abs(Number(left?.[key]) - Number(right?.[key])) <= 1);
 }
 
-async function scrollElementHumanized(runtime, element, requireVisible) {
+async function scrollElementHumanized(runtime, element, requireVisible, { reframeIfCovered = false } = {}) {
   const humanized = runtime.interactionMode !== "direct";
   let totalX = 0;
   let totalY = 0;
@@ -668,10 +684,22 @@ async function scrollElementHumanized(runtime, element, requireVisible) {
       const element = ${resolveNodeExpression(element.selector)};
       if (!element) return null;
       const rect = element.getBoundingClientRect();
-      return {left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom,width:rect.width,height:rect.height,viewportWidth:innerWidth,viewportHeight:innerHeight,visible:rect.width>0&&rect.height>0&&rect.bottom>2&&rect.right>2&&rect.top<innerHeight-2&&rect.left<innerWidth-2};
+      const visible = rect.width>0&&rect.height>0&&rect.bottom>2&&rect.right>2&&rect.top<innerHeight-2&&rect.left<innerWidth-2;
+      if (!${reframeIfCovered ? "true" : "false"}) {
+        return {left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom,width:rect.width,height:rect.height,viewportWidth:innerWidth,viewportHeight:innerHeight,visible};
+      }
+      const root = element.getRootNode();
+      const hitTest = typeof root.elementFromPoint === 'function' ? root : document;
+      const targetCenter = {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2};
+      const hit = visible ? hitTest.elementFromPoint(
+        Math.max(0, Math.min(innerWidth - 1, targetCenter.x)),
+        Math.max(0, Math.min(innerHeight - 1, targetCenter.y))
+      ) : null;
+      const pointerTargetHit = Boolean(hit && (hit === element || element.contains(hit)));
+      return {left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom,width:rect.width,height:rect.height,viewportWidth:innerWidth,viewportHeight:innerHeight,visible,covered:visible&&!pointerTargetHit,targetCenter};
     })()`);
     if (!bounds) throw new Error("element is no longer available; call browser_state again");
-    if (bounds.visible) return { wheelX: Math.round(totalX), wheelY: Math.round(totalY), fallback: usedFallback };
+    if (bounds.visible && (!reframeIfCovered || !bounds.covered)) return { wheelX: Math.round(totalX), wheelY: Math.round(totalY), fallback: usedFallback };
     const deltaY = clamp(bounds.top + bounds.height / 2 - bounds.viewportHeight / 2, -1200, 1200);
     const deltaX = clamp(bounds.left + bounds.width / 2 - bounds.viewportWidth / 2, -800, 800);
     const steps = humanized ? randomInt(5, 9) : 1;
@@ -681,8 +709,8 @@ async function scrollElementHumanized(runtime, element, requireVisible) {
       try {
         await runtime.connection.send("Input.dispatchMouseEvent", {
           type: "mouseWheel",
-          x: clamp(runtime.mouse.x, 1, Math.max(1, bounds.viewportWidth - 1)),
-          y: clamp(runtime.mouse.y, 1, Math.max(1, bounds.viewportHeight - 1)),
+          x: clamp(bounds.visible ? bounds.targetCenter.x : runtime.mouse.x, 1, Math.max(1, bounds.viewportWidth - 1)),
+          y: clamp(bounds.visible ? bounds.targetCenter.y : runtime.mouse.y, 1, Math.max(1, bounds.viewportHeight - 1)),
           deltaX: deltaX * weight,
           deltaY: deltaY * weight
         });

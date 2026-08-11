@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { readPluginManifest, readPluginSkillPaths } from "./plugin-manifest.ts";
 
@@ -50,5 +50,25 @@ test("rejects manifest Skill paths outside the plugin root", () => {
     assert.deepEqual(readPluginSkillPaths(plugin), []);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bundled direct-tool plugins publish static tool contracts", () => {
+  const expected = new Map<string, string[]>([
+    ["pi-knowledge", ["knowledge_search"]],
+    ["pi-tasks", ["pi_tasks"]],
+    ["mempalace", [
+      "mempalace_remember",
+      "mempalace_search",
+      "mempalace_list",
+      "mempalace_delete",
+      "mempalace_maintain"
+    ]]
+  ]);
+
+  for (const [pluginId, tools] of expected) {
+    const manifest = readPluginManifest(resolve("resources", "extensions", pluginId));
+    assert.equal(manifest.id, pluginId);
+    assert.deepEqual(manifest.contracts?.tools, tools);
   }
 });

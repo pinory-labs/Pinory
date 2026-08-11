@@ -2,8 +2,11 @@
   "id": "pi-knowledge",
   "name": "知识库",
   "description": "项目级轻量知识库，默认索引项目 Knowledge 目录，支持子目录和本地混合检索。",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "lifecycle": "project",
+  "contracts": {
+    "tools": ["knowledge_search"]
+  },
   "projectServices": {
     "indexer": {
       "entry": "./index.ts",

@@ -75,23 +75,42 @@ userdata\.pi\data\mempalace
 
 如果搜索结果为空，工具应该返回空结果，而不是以错误码失败。
 
+## 用户操作
+
+用户只需要通过自然语言完成三类操作：
+
+- 让系统记住一条本地或全局记忆
+- 查看、列出或搜索现有记忆
+- 根据返回的稳定 `memoryId` 删除一条或多条记忆，并明确确认删除
+
+用户不需要处理 inbox、归档、向量、worker、缓存或重建。`mempalace_maintain`
+只用于内部诊断和治理，不是普通删除入口，也不代表列出了所有可用记忆。
+
 ## 索引生命周期
 
-`inbox` 下的 JSONL 是记忆源，`palace` / `global-palace` 是可重建的派生索引。删除、合并或治理记忆时，应先修改记忆源，再通过维护操作重建索引；不能把旧 palace 当作事实来源。
+活动记忆源是每条一个 UUID 文件，归档目录与活动目录同级。`palace` /
+`global-palace` 是可重建的派生索引。归档、旧 palace、staging 和 backup
+永远不会传给 native `mine`，也不会出现在列表、搜索或自动注入中。首次升级会
+把历史 `inbox/.archived` 移到同级归档目录，并只根据活动来源重建。
 
 重建必须遵循以下顺序：
 
 ```text
 锁定同一 palace 的维护操作
+-> 构建活动来源快照和只含白名单文件的临时 mine 输入
 -> 在同级 staging 目录完整构建并验证新索引
 -> 停止持有 live palace 的 MCP worker
--> live palace 原子换出，staging 原子换入
--> 删除临时 old 目录并清除检索缓存
+-> live palace 与活动来源原子换出，staging 与新来源原子换入
+-> 归档被删除的旧来源，清除检索缓存
 ```
 
 项目 palace 只停止当前项目的 MemPalace worker。`global-palace` 被所有项目共享，因此全局重建必须停止所有项目的 MemPalace worker。搜索、预热、写入和重建都必须经过同一 palace 的串行锁，避免 worker 在停机与切换之间重新打开旧索引。
 
-staging 构建失败时 live palace 不得变化；换入失败时必须恢复原 live palace。成功后不保留永久 `palace.backup-*`，staging、old 和历史 backup 都应清理。这样删除的源记忆不会继续由旧 worker、旧索引或自动搜索缓存注入后续对话。
+staging 构建失败时 live palace 和活动来源都不得变化；换入失败时必须恢复二者。
+删除只有在来源和索引都切换成功后才返回成功，因此重启 worker 或再次重建也不会恢复
+已删除记忆。成功后不保留永久 `palace.backup-*`，staging、old 和历史 backup 都应清理。
+
+应用里的 heartbeat 只是 HTTP 事件流保活，不负责 MemPalace 数据维护，也不参与本次一致性事务。
 
 ## MemPalace Embedding
 
@@ -130,3 +149,7 @@ MemPalace 的 LLM-assisted refinement 默认关闭。关闭时，插件在 init/
 - 没有治理价值时强行写记忆
 
 梦境提示词属于项目配置内容，存项目本地数据目录。
+
+梦境任务不需要额外的 MemPalace 专用通道；如果它调用记忆工具，仍然经过
+`mempalace_remember`、`mempalace_list`、`mempalace_search` 或
+`mempalace_delete` 的同一套来源与索引事务。它不会绕过活动来源直接修改 Palace。

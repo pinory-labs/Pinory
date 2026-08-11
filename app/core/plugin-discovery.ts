@@ -40,11 +40,22 @@ export function discoverPluginResources(options: {
 function readPluginDirectory(dir: string, scope: PluginScope): Array<Omit<PluginResource, "enabled">> {
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true })
+    .sort((left, right) => comparePluginEntryNames(left.name, right.name))
     .filter((entry) => isPluginEntry(dir, entry.name, entry.isDirectory(), entry.isFile()))
     .map((entry) => ({
       path: join(dir, entry.name),
       scope
     }));
+}
+
+function comparePluginEntryNames(left: string, right: string): number {
+  const leftKey = left.toLowerCase();
+  const rightKey = right.toLowerCase();
+  if (leftKey < rightKey) return -1;
+  if (leftKey > rightKey) return 1;
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
 }
 
 function isPluginEntry(dir: string, name: string, isDirectory: boolean, isFile: boolean): boolean {

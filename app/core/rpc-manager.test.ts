@@ -5,8 +5,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { MediaTaskRegistry } from "./media-task-registry.ts";
-import { AgentSessionWrapper, destroyAllRpcSessions, invalidateRpcSessions, invalidateRpcSessionsForCwd } from "./rpc-manager.ts";
+import { AgentSessionWrapper, destroyAllRpcSessions, estimateToolSchemaTokens, invalidateRpcSessions, invalidateRpcSessionsForCwd } from "./rpc-manager.ts";
 import type { AgentSessionLike, ModelLike } from "./pi-types.ts";
+
+test("estimates tool schema tokens without exposing the schema", () => {
+  const small = estimateToolSchemaTokens({ name: "read", description: "Read a file", parameters: { type: "object" } });
+  const large = estimateToolSchemaTokens({
+    name: "browser_launch",
+    description: "Launch a browser",
+    parameters: { type: "object", properties: { url: { type: "string", description: "Target URL" } } }
+  });
+
+  assert.ok(small > 0);
+  assert.ok(large > small);
+  assert.equal(estimateToolSchemaTokens(null), 0);
+});
 
 test("navigates to an edit target before applying the prompt model", async () => {
   const calls: string[] = [];
@@ -156,6 +169,36 @@ test("uses the session model runtime for explicit model changes", async () => {
     const selected = await session.send({ type: "set_model", provider: "newapi", modelId: target.id });
     assert.equal(currentModel, target);
     assert.equal((selected as { id?: string }).id, target.id);
+  } finally {
+    await session.destroy();
+  }
+});
+
+test("marks a failed prompt runtime for one-time recreation", async () => {
+  const inner = {
+    sessionId: "failed-prompt-session",
+    sessionFile: "failed-prompt-session.jsonl",
+    isStreaming: false,
+    isCompacting: false,
+    autoCompactionEnabled: true,
+    autoRetryEnabled: true,
+    thinkingLevel: "off",
+    model: undefined,
+    modelRuntime: { getModel() { return undefined; } },
+    sessionManager: { getLeafId() { return "leaf-1"; } },
+    extensionRunner: { hasHandlers() { return false; } },
+    messages: [],
+    async prompt() {
+      throw new Error("provider request failed");
+    },
+    subscribe() { return () => undefined; },
+    dispose() {}
+  } as unknown as AgentSessionLike;
+  const session = new AgentSessionWrapper(inner);
+
+  try {
+    await assert.rejects(() => session.send({ type: "prompt", message: "will fail" }), /provider request failed/);
+    assert.equal(session.shouldReloadBeforeCommand(), true);
   } finally {
     await session.destroy();
   }

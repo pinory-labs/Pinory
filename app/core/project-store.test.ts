@@ -21,6 +21,24 @@ test("preserves client message ids when projecting persisted messages", () => {
   assert.equal(messages[0]?.clientMessageId, "message-1");
 });
 
+test("preserves only the safe Responses text phase for UI grouping", () => {
+  const messages = normalizeRpcMessages({
+    messages: [{
+      role: "assistant",
+      content: [
+        { type: "text", text: "working", textSignature: JSON.stringify({ id: "opaque-1", phase: "commentary" }) },
+        { type: "text", text: "done", textSignature: JSON.stringify({ id: "opaque-2", phase: "final_answer" }) }
+      ]
+    }]
+  });
+
+  assert.deepEqual(messages[0]?.blocks, [
+    { type: "text", text: "working", phase: "commentary" },
+    { type: "text", text: "done", phase: "final_answer" }
+  ]);
+  assert.doesNotMatch(JSON.stringify(messages[0]), /opaque-1|opaque-2/);
+});
+
 test("complete project deletion removes the project directory itself", () => {
   const testRoot = mkdtempSync(join(tmpdir(), "piagentui-project-delete-"));
   const projectDir = join(testRoot, "project");

@@ -2,8 +2,17 @@
   "id": "mempalace",
   "name": "MemPalace",
   "description": "长期记忆插件，支持项目记忆、全局记忆、自动搜索和记忆治理。",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "lifecycle": "project",
+  "contracts": {
+    "tools": [
+      "mempalace_remember",
+      "mempalace_search",
+      "mempalace_list",
+      "mempalace_delete",
+      "mempalace_maintain"
+    ]
+  },
   "projectServices": {
     "memory": {
       "entry": "./index.ts",

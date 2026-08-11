@@ -42,7 +42,7 @@ export function normalizeSessionPathMessages(entries: SessionEntry[], leafId: st
       mediaPathByToolCallId
     );
     const converted = normalizeContextMessage(message, entry.id);
-    if (converted) normalized.push(converted);
+    if (converted) normalized.push(withEntryTimestamp(converted, entry.timestamp));
   }
   return normalized.map((message, index) => ({ ...message, seq: index + 1 }));
 }
@@ -105,7 +105,18 @@ function normalizeCompactionEntry(entry: SessionEntry): UiMessage {
     content: [{ type: "text", text }],
     text,
     blocks: [{ type: "text", text }],
-    time: timestamp ? formatDisplayTime(timestamp) : undefined
+    time: timestamp ? formatDisplayTime(timestamp) : undefined,
+    timestamp: timestamp?.toISOString()
+  };
+}
+
+function withEntryTimestamp(message: UiMessage, value: unknown): UiMessage {
+  const timestamp = readTimestamp(value);
+  if (!timestamp) return message;
+  return {
+    ...message,
+    time: message.time ?? formatDisplayTime(timestamp),
+    timestamp: timestamp.toISOString()
   };
 }
 

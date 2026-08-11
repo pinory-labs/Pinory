@@ -1,13 +1,37 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  normalizeModelCost,
   normalizeDeveloperRoleMode,
   normalizeMaxTokensField,
   normalizeSessionAffinityFormat,
   normalizeThinkingCompatFormat,
   normalizeThinkingLevelMap,
+  readUiModelCost,
   resolveModelStrictToolSupport
 } from "./model-config.ts";
+
+test("round-trips model token pricing and keeps unset pricing empty", () => {
+  assert.deepEqual(readUiModelCost({
+    input: 1.25,
+    output: 5,
+    cacheRead: 0.125,
+    cacheWrite: 2,
+    tiers: [{ inputTokensAbove: 272000, input: 2, output: 8, cacheRead: 0.2, cacheWrite: 3 }]
+  }), {
+    input: 1.25,
+    output: 5,
+    cacheRead: 0.125,
+    cacheWrite: 2
+  });
+  assert.deepEqual(normalizeModelCost({ input: 1.25, output: 5, cacheRead: 0.125, cacheWrite: 2 }), {
+    input: 1.25,
+    output: 5,
+    cacheRead: 0.125,
+    cacheWrite: 2
+  });
+  assert.equal(normalizeModelCost({ input: null, output: null, cacheRead: null, cacheWrite: null }), undefined);
+});
 
 test("normalizes the current Pi model compatibility contract", () => {
   assert.equal(normalizeThinkingCompatFormat("chat-template"), "chat-template");

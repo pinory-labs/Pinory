@@ -16,7 +16,7 @@ import {
   uploadSelector,
   waitFor
 } from "./interactions.mjs";
-import { resolveNodeExpression } from "./page-state.mjs";
+import { resolveNodeExpression, resolveNodeSetExpression } from "./page-state.mjs";
 import { prepareLocator } from "./anchor-formula.mjs";
 import { waitForPostcondition } from "./postconditions.mjs";
 import { getWorkflowRun, listWorkflowRuns, pruneWorkflowRuns, saveWorkflowRun } from "./storage.mjs";
@@ -46,6 +46,7 @@ export async function executeWorkflow(manager, workflow, { session, parameters =
     sensitiveVariables: new Set(),
     items: {},
     pageStack: [],
+    targetHandleScopes: new Map(),
     confirmSensitive,
     resolveSecret,
     deadline: Date.now() + clamp(totalTimeoutMs, 1000, 3600000),
@@ -75,6 +76,7 @@ export async function executeWorkflow(manager, workflow, { session, parameters =
     liveRun.status = "running";
     liveRun.endedAt = null;
     liveRun.error = undefined;
+    liveRun.failedStep = undefined;
     liveRun.challenge = undefined;
     liveRun.resumeCount = Number(liveRun.resumeCount ?? 0) + 1;
     liveRun.lastResumedAt = new Date().toISOString();
@@ -100,6 +102,7 @@ export async function executeWorkflow(manager, workflow, { session, parameters =
       liveRun.status = "failed";
     }
     liveRun.error = safeError(error);
+    if (liveRun.error.workflowStep) liveRun.failedStep = liveRun.error.workflowStep;
     liveRun.endedAt = new Date().toISOString();
     persistRun(liveRun, context);
     if (liveRun.status === "waiting_for_user") return liveRun;
@@ -120,6 +123,52 @@ export function workflowRunResult(runId) {
   return run;
 }
 
+export async function probeWorkflowLocator(manager, { session, locator } = {}) {
+  if (!session) throw new Error("workflow_locator_probe requires session");
+  if (locator === undefined || locator === null) throw new Error("workflow_locator_probe requires locator or name plus targetRef");
+  const prepared = prepareLocator(locator);
+  const selectors = locatorSelectors(prepared);
+  if (!selectors.length) throw new Error("workflow_locator_probe locator has no usable candidates");
+  const runtime = await manager.ensureInteraction(session);
+  const candidates = [];
+  for (const [index, selector] of selectors.entries()) {
+    const inspected = await inspectSelector(runtime.connection, selector, undefined, {
+      includeMatches: true,
+      includeLocatorDiagnostics: true
+    });
+    candidates.push({
+      index,
+      count: inspected.count,
+      visibleCount: inspected.visibleCount,
+      hiddenCount: inspected.hiddenCount,
+      uniqueVisible: inspected.count === 1 && inspected.visibleCount === 1,
+      ...(Array.isArray(inspected.matches) ? { matches: inspected.matches.slice(0, 5).map(sanitizeElementSummary) } : {}),
+      ...(inspected.anchorDiagnostics ? { anchorDiagnostics: sanitizeAnchorDiagnostics(inspected.anchorDiagnostics) } : {})
+    });
+  }
+  const selected = candidates.find((candidate) => candidate.uniqueVisible) ?? null;
+  const anchorCandidate = candidates.find((candidate) => candidate.anchorDiagnostics)?.anchorDiagnostics ?? null;
+  const best = selected ?? candidates.reduce((current, candidate) => {
+    if (!current || candidate.visibleCount > current.visibleCount || (candidate.visibleCount === current.visibleCount && candidate.count > current.count)) return candidate;
+    return current;
+  }, null);
+  return {
+    kind: "workflow_locator_probe",
+    readOnly: true,
+    session: String(session).slice(0, 180),
+    locatorCandidateCount: candidates.length,
+    selectedCandidateIndex: selected?.index ?? null,
+    mainCandidateCount: anchorCandidate?.mainCandidateCount ?? null,
+    anchors: anchorCandidate?.anchors ?? [],
+    finalMatchCount: anchorCandidate?.expectedMatchCount ?? best?.count ?? 0,
+    finalVisibleCount: anchorCandidate?.finalVisibleCount ?? best?.visibleCount ?? 0,
+    uniqueVisible: Boolean(selected),
+    failureAnchor: anchorCandidate?.failureAnchor ?? null,
+    failureReason: selected ? null : (anchorCandidate?.failureReason ?? (best?.visibleCount ? "multiple_visible_candidates" : "no_visible_candidates")),
+    candidates
+  };
+}
+
 async function executeSteps(context, steps, run, path, inheritedItems = {}) {
   for (const [index, step] of steps.entries()) {
     checkRunBounds(context);
@@ -133,7 +182,10 @@ async function executeSteps(context, steps, run, path, inheritedItems = {}) {
     }
     if (step.type === "foreach") {
       const source = resolveValue(step.items, context, inheritedItems);
-      if (!Array.isArray(source)) throw new Error(`${step.id} foreach source is not an array`);
+      if (!Array.isArray(source)) {
+        const error = new Error(`${step.id} foreach source is not an array`);
+        throw await decorateWorkflowError(context, step, stepPath, 1, error);
+      }
       const maximum = Math.min(source.length, Number(step.maxIterations ?? 100));
       const collected = [];
       for (let itemIndex = 0; itemIndex < maximum; itemIndex += 1) {
@@ -144,7 +196,114 @@ async function executeSteps(context, steps, run, path, inheritedItems = {}) {
       if (step.collectAs) context.variables[step.collectAs] = collected;
       continue;
     }
+    if (step.type === "foreachTarget") {
+      try {
+        await executeTargetSetStep(context, step, run, stepPath, inheritedItems);
+      } catch (error) {
+        if (!error?.workflowStep) throw await decorateWorkflowError(context, step, stepPath, 1, error);
+        throw error;
+      }
+      continue;
+    }
     await executeLeafWithPolicy(context, step, run, stepPath, inheritedItems);
+  }
+}
+
+async function executeTargetSetStep(context, step, run, path, inheritedItems) {
+  if (step.frame !== undefined) await context.manager.switchFrameLocator(context.session, step.frame);
+  const locator = resolveStepLocator(context, step, inheritedItems);
+  const maximum = clamp(step.maxIterations ?? 100, 1, 1000);
+  const runtime = await context.manager.ensureInteraction(context.session);
+  const scope = randomUUID().replaceAll("-", "");
+  context.targetHandleScopes.set(scope, {
+    targetId: String(runtime.target?.id ?? ""),
+    frame: String(runtime.activeFrameLocator ?? "main")
+  });
+  let targetSet;
+  try {
+    targetSet = await createTargetHandleSet(runtime.connection, locator, scope, maximum);
+  } catch (error) {
+    context.targetHandleScopes.delete(scope);
+    throw error;
+  }
+  if (targetSet.count === 0) {
+    await releaseTargetHandleSet(runtime.connection, scope);
+    context.targetHandleScopes.delete(scope);
+    if (step.allowEmpty === true) {
+      if (step.collectAs) context.variables[step.collectAs] = [];
+      return;
+    }
+    const error = new Error(`${step.id} target set is empty`);
+    error.code = "TARGET_SET_EMPTY";
+    await attachLocatorDiagnostics(error, runtime, locator);
+    throw error;
+  }
+  if (targetSet.count > maximum) {
+    await releaseTargetHandleSet(runtime.connection, scope);
+    context.targetHandleScopes.delete(scope);
+    const error = new Error(`${step.id} target set contains ${targetSet.count} visible elements; maxIterations is ${maximum}`);
+    error.code = "TARGET_SET_LIMIT";
+    await attachLocatorDiagnostics(error, runtime, locator);
+    throw error;
+  }
+  const collected = [];
+  try {
+    for (let index = 0; index < targetSet.count; index += 1) {
+      checkRunBounds(context);
+      const items = {
+        ...inheritedItems,
+        [step.as]: `targethandle:${scope}:${index}`,
+        [`${step.as}.index`]: index
+      };
+      await executeSteps(context, step.steps, run, `${path}.steps#${index}`, items);
+      if (step.result !== undefined) {
+        const value = resolveStructuredValue(step.result, context, items);
+        if (containsRuntimeTargetHandle(value)) {
+          const error = new Error(`${step.id} result must not persist a page-local target handle`);
+          error.code = "TARGET_HANDLE_NOT_PERSISTABLE";
+          throw error;
+        }
+        collected.push(value);
+      }
+    }
+  } finally {
+    await releaseTargetHandleSet(runtime.connection, scope);
+    context.targetHandleScopes.delete(scope);
+  }
+  if (step.collectAs) context.variables[step.collectAs] = collected;
+}
+
+async function createTargetHandleSet(connection, locator, scope, maximum) {
+  const encodedScope = JSON.stringify(scope);
+  const encodedMaximum = JSON.stringify(maximum);
+  const expression = `(() => {
+    const resolved = ${resolveNodeSetExpression(locator)};
+    const visible = (element) => {
+      if (!element) return false;
+      const rect = element.getBoundingClientRect();
+      for (let node = element; node; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity || 1) <= 0.01 || node.getAttribute('aria-hidden') === 'true') return false;
+      }
+      return rect.width > 0 && rect.height > 0;
+    };
+    const nodes = [...new Set(Array.isArray(resolved) ? resolved : [])].filter(visible);
+    const scope = ${encodedScope};
+    const maximum = ${encodedMaximum};
+    if (nodes.length <= maximum) {
+      globalThis.__piBrowserAutomationTargetHandles ||= new Map();
+      globalThis.__piBrowserAutomationTargetHandles.set(scope, { document, nodes, url: location.href });
+    }
+    return { count: nodes.length, maximum, url: location.href };
+  })()`;
+  return await evaluate(connection, expression);
+}
+
+async function releaseTargetHandleSet(connection, scope) {
+  try {
+    await evaluate(connection, `(() => { globalThis.__piBrowserAutomationTargetHandles?.delete(${JSON.stringify(scope)}); return true; })()`);
+  } catch {
+    // Navigation or a closed frame already discarded the page-local handles.
   }
 }
 
@@ -178,9 +337,10 @@ async function executeLeafWithPolicy(context, step, run, path, items) {
       persistRun(run, context);
       return result;
     } catch (error) {
-      lastError = error;
-      const challenge = error?.code === "BROWSER_CHALLENGE";
-      record.attempts.push({ attempt, status: challenge ? "waiting_for_user" : "failed", durationMs: Date.now() - attemptStarted, error: safeError(error) });
+      const failure = await decorateWorkflowError(context, step, path, attempt, error);
+      lastError = failure;
+      const challenge = failure?.code === "BROWSER_CHALLENGE";
+      record.attempts.push({ attempt, status: challenge ? "waiting_for_user" : "failed", durationMs: Date.now() - attemptStarted, error: safeError(failure) });
       if (challenge) {
         record.status = "waiting_for_user";
         record.endedAt = new Date().toISOString();
@@ -256,8 +416,8 @@ async function executeLeaf(context, step, items) {
     return await setCheckedSelector(manager, session, selector, step.type === "check", { sensitive: Boolean(step.sensitive), confirm: context.confirmSensitive });
   }
   if (step.type === "dragDrop") {
-    const sourceSelector = await resolveUniqueSelector(manager, session, prepareLocator(resolveStructuredValue(step.sourceLocator ?? step.sourceSelector, context, items)));
-    const targetSelector = await resolveUniqueSelector(manager, session, prepareLocator(resolveStructuredValue(step.targetLocator ?? step.targetSelector, context, items)));
+    const sourceSelector = await resolveUniqueSelector(manager, session, resolveInlineStepLocator(context, step.sourceLocator ?? step.sourceSelector, items));
+    const targetSelector = await resolveUniqueSelector(manager, session, resolveInlineStepLocator(context, step.targetLocator ?? step.targetSelector, items));
     return await dragDropSelectors(manager, session, sourceSelector, targetSelector, { sensitive: Boolean(step.sensitive), confirm: context.confirmSensitive });
   }
   if (step.type === "scrollIntoView") {
@@ -359,6 +519,7 @@ async function waitForWorkflowState(manager, session, step, expected, locator) {
     samples: verification.samples,
     lastMatched: Boolean(verification.value?.matched)
   };
+  if (locator) await attachLocatorDiagnostics(error, runtimeForDiagnostics(manager, session), locator);
   throw error;
 }
 
@@ -389,10 +550,26 @@ async function assertWorkflowState(manager, session, step, expected, locator) {
   const runtime = await manager.ensureInteraction(session);
   await assertNoChallenge(runtime.connection);
   const inspected = await inspectLocator(runtime.connection, locator, step.attribute);
-  if (step.type === "assertExists" && inspected.count < 1) throw new Error(`${step.id} expected an element to exist`);
-  if (step.type === "assertCount" && inspected.count !== Number(expected)) throw new Error(`${step.id} expected ${expected} elements but found ${inspected.count}`);
-  if (step.type === "assertText" && !compareText(inspected.text, expected, step.match)) throw new Error(`${step.id} text assertion failed`);
-  if (step.type === "assertValue" && !compareText(inspected.value, expected, step.match)) throw new Error(`${step.id} value assertion failed (actual type ${typeof inspected.value}, length ${String(inspected.value ?? "").length}; expected type ${typeof expected}, length ${String(expected ?? "").length})`);
+  if (step.type === "assertExists" && inspected.count < 1) {
+    const error = new Error(`${step.id} expected an element to exist`);
+    await attachLocatorDiagnostics(error, runtime, locator);
+    throw error;
+  }
+  if (step.type === "assertCount" && inspected.count !== Number(expected)) {
+    const error = new Error(`${step.id} expected ${expected} elements but found ${inspected.count}`);
+    await attachLocatorDiagnostics(error, runtime, locator);
+    throw error;
+  }
+  if (step.type === "assertText" && !compareText(inspected.text, expected, step.match)) {
+    const error = new Error(`${step.id} text assertion failed`);
+    await attachLocatorDiagnostics(error, runtime, locator);
+    throw error;
+  }
+  if (step.type === "assertValue" && !compareText(inspected.value, expected, step.match)) {
+    const error = new Error(`${step.id} value assertion failed (actual type ${typeof inspected.value}, length ${String(inspected.value ?? "").length}; expected type ${typeof expected}, length ${String(expected ?? "").length})`);
+    await attachLocatorDiagnostics(error, runtime, locator);
+    throw error;
+  }
   return { asserted: true, count: inspected.count };
 }
 
@@ -405,7 +582,11 @@ async function extractWorkflowValue(manager, session, step, locator) {
   await assertNoChallenge(runtime.connection);
   const inspected = await inspectLocator(runtime.connection, locator, step.attribute);
   if (step.type === "extractCount") return inspected.count;
-  if (inspected.count < 1) throw new Error(`${step.id} could not find an element to extract`);
+  if (inspected.count < 1) {
+    const error = new Error(`${step.id} could not find an element to extract`);
+    await attachLocatorDiagnostics(error, runtime, locator);
+    throw error;
+  }
   if (step.type === "extractText") return inspected.text;
   if (step.type === "extractValue") return inspected.value;
   if (step.type === "extractAttribute") return inspected.attribute;
@@ -415,27 +596,94 @@ async function extractWorkflowValue(manager, session, step, locator) {
 function resolveStepLocator(context, step, items, required = true) {
   const raw = step.targetRef ? context.workflow.targets?.[step.targetRef] : (step.locator ?? step.selector);
   if ((raw === undefined || raw === null) && required) throw new Error(`${step.id} has no target locator`);
-  return raw === undefined || raw === null ? null : prepareLocator(resolveStructuredValue(raw, context, items));
+  if (raw === undefined || raw === null) return null;
+  return resolveInlineStepLocator(context, raw, items);
+}
+
+function resolveInlineStepLocator(context, raw, items) {
+  const locator = prepareLocator(resolveStructuredValue(raw, context, items));
+  assertTargetHandleContext(context, locator);
+  return locator;
+}
+
+function assertTargetHandleContext(context, locator) {
+  if (typeof locator !== "string" || !locator.startsWith("targethandle:")) return;
+  const separator = locator.lastIndexOf(":");
+  const scope = locator.slice(13, separator);
+  const expected = context.targetHandleScopes.get(scope);
+  if (!expected) return;
+  const runtime = context.manager.get(context.session);
+  const actualTargetId = String(runtime.target?.id ?? "");
+  const actualFrame = String(runtime.activeFrameLocator ?? "main");
+  if (actualTargetId !== expected.targetId || actualFrame !== expected.frame) {
+    const error = new Error("page-local target handle is no longer valid after a page or frame change");
+    error.code = "TARGET_HANDLE_CONTEXT_CHANGED";
+    throw error;
+  }
 }
 
 function resolveStructuredValue(value, context, items) {
   if (Array.isArray(value)) return value.map((item) => resolveStructuredValue(item, context, items));
   if (!value || typeof value !== "object") return value;
-  if (Object.keys(value).length === 1 && (Object.hasOwn(value, "$param") || Object.hasOwn(value, "$var") || Object.hasOwn(value, "$item"))) return resolveValue(value, context, items);
+  if (Object.keys(value).length === 1 && (Object.hasOwn(value, "$param") || Object.hasOwn(value, "$var") || Object.hasOwn(value, "$item") || Object.hasOwn(value, "$target"))) return resolveValue(value, context, items);
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, resolveStructuredValue(item, context, items)]));
 }
 
 async function resolveUniqueSelector(manager, session, locator) {
   const runtime = await manager.ensureInteraction(session);
+  if (typeof locator === "string" && locator.startsWith("targethandle:")) {
+    await assertPageTargetHandleAlive(runtime.connection, locator);
+    return locator;
+  }
   const diagnostics = [];
-  for (const selector of locatorSelectors(locator)) {
-    const inspected = await inspectSelector(runtime.connection, selector);
-    diagnostics.push({ selector: selector.slice(0, 180), count: inspected.count, visibleCount: inspected.visibleCount });
+  const selectors = locatorSelectors(locator);
+  for (const selector of selectors) {
+    const inspected = await inspectSelector(runtime.connection, selector, undefined, { includeMatches: false });
+    diagnostics.push({
+      selector: diagnosticSelectorLabel(selector),
+      count: inspected.count,
+      visibleCount: inspected.visibleCount,
+      hiddenCount: inspected.hiddenCount
+    });
     if (inspected.count === 1 && inspected.visibleCount === 1) return selector;
   }
-  const error = new Error("workflow locator did not resolve to exactly one visible element");
+  for (const [index, diagnostic] of diagnostics.entries()) {
+    const inspected = await inspectSelector(runtime.connection, selectors[index], undefined, {
+      includeMatches: true,
+      includeLocatorDiagnostics: true
+    });
+    diagnostic.matches = inspected.matches;
+    if (inspected.anchorDiagnostics) diagnostic.anchorDiagnostics = inspected.anchorDiagnostics;
+  }
+  const failedAnchor = diagnostics.map((item) => item.anchorDiagnostics).find((item) => item?.failureAnchor);
+  const message = failedAnchor
+    ? `workflow locator did not resolve to exactly one visible element; anchor ${JSON.stringify(failedAnchor.failureAnchor)} reduced candidates to zero`
+    : "workflow locator did not resolve to exactly one visible element";
+  const error = new Error(message);
+  error.code = "LOCATOR_NOT_UNIQUE";
   error.locatorDiagnostics = diagnostics.slice(0, 12);
   throw error;
+}
+
+async function assertPageTargetHandleAlive(connection, selector) {
+  const separator = selector.lastIndexOf(":");
+  const scope = selector.slice(13, separator);
+  const index = Number(selector.slice(separator + 1));
+  const state = await evaluate(connection, `(() => {
+    const record = globalThis.__piBrowserAutomationTargetHandles?.get(${JSON.stringify(scope)});
+    const element = Number.isInteger(${JSON.stringify(index)}) ? record?.nodes?.[${JSON.stringify(index)}] : null;
+    return { exists: Boolean(record), connected: Boolean(record?.document === document && element?.isConnected && element?.ownerDocument === document) };
+  })()`);
+  if (!state?.exists) {
+    const error = new Error("page-local target handle expired after navigation or loop cleanup");
+    error.code = "TARGET_HANDLE_EXPIRED";
+    throw error;
+  }
+  if (!state.connected) {
+    const error = new Error("page-local target handle is stale because its DOM element was replaced or detached");
+    error.code = "TARGET_HANDLE_STALE";
+    throw error;
+  }
 }
 
 async function inspectLocator(connection, locator, attribute) {
@@ -450,12 +698,14 @@ async function inspectLocator(connection, locator, attribute) {
   return best;
 }
 
-async function inspectSelector(connection, selector, attribute) {
+async function inspectSelector(connection, selector, attribute, { includeMatches = false, includeLocatorDiagnostics = false } = {}) {
   const encodedSelector = JSON.stringify(selector);
   const encodedAttribute = JSON.stringify(attribute ?? null);
   const expression = `(() => {
     const selector = ${encodedSelector};
     const attribute = ${encodedAttribute};
+    const includeMatches = ${includeMatches ? "true" : "false"};
+    const includeLocatorDiagnostics = ${includeLocatorDiagnostics ? "true" : "false"};
     const visible = (element) => {
       if (!element) return false;
       const rect = element.getBoundingClientRect();
@@ -465,12 +715,27 @@ async function inspectSelector(connection, selector, attribute) {
       }
       return rect.width > 0 && rect.height > 0;
     };
-    if (selector.startsWith('shadowpath:') || selector.startsWith('locatorpath:')) {
+    const summarize = (element) => element ? {
+      tag: String(element.tagName || '').toLowerCase(),
+      id: String(element.id || ''),
+      class: String(typeof element.className === 'string' ? element.className : element.className?.baseVal || '').slice(0, 240),
+      role: String(element.getAttribute?.('role') || ''),
+      name: String(element.getAttribute?.('aria-label') || ''),
+      text: /^(input|textarea|select)$/i.test(String(element.tagName || '')) ? '' : String(element.innerText || element.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 160)
+    } : null;
+    if (selector.startsWith('shadowpath:') || selector.startsWith('locatorpath:') || selector.startsWith('targethandle:')) {
       const element = ${resolveNodeExpression(selector)};
+      const anchorDiagnostics = globalThis.__piBrowserAutomationTargetReceipt?.kind === 'anchor'
+        ? globalThis.__piBrowserAutomationTargetReceipt
+        : null;
       const subject = element?.tagName === 'LABEL' ? (element.control || element.querySelector('input,select,textarea,[role="checkbox"],[role="radio"],[role="option"]')) : element;
       const nativeChecked = typeof subject?.checked === 'boolean' ? subject.checked : null;
       const nativeSelected = typeof subject?.selected === 'boolean' ? subject.selected : null;
-      return { count: element ? 1 : 0, visibleCount: visible(element) ? 1 : 0, text: String(element?.innerText || element?.textContent || '').replace(/\\s+/g,' ').trim(), value: subject?.value ?? '', attribute: subject && attribute ? subject.getAttribute(attribute) : null, checked: nativeChecked === null ? subject?.getAttribute('aria-checked') === 'true' : nativeChecked, selected: nativeSelected === null ? subject?.getAttribute('aria-selected') === 'true' : nativeSelected, expanded: subject?.getAttribute('aria-expanded') === null ? null : subject?.getAttribute('aria-expanded') === 'true', disabled: Boolean(subject?.disabled || subject?.getAttribute('aria-disabled') === 'true') };
+      const isVisible = visible(element);
+      const count = anchorDiagnostics ? Number(anchorDiagnostics.expectedMatchCount ?? anchorDiagnostics.survivingMainCount ?? 0) : (element ? 1 : 0);
+      const visibleCount = anchorDiagnostics ? Number(anchorDiagnostics.finalVisibleCount ?? (isVisible ? 1 : 0)) : (isVisible ? 1 : 0);
+      const hiddenCount = anchorDiagnostics ? Number(anchorDiagnostics.hiddenCandidateCount ?? Math.max(0, count - visibleCount)) : (element && !isVisible ? 1 : 0);
+      return { count, visibleCount, hiddenCount, ...(includeMatches ? { matches: element ? [summarize(element)] : [] } : {}), ...(includeLocatorDiagnostics && anchorDiagnostics ? { anchorDiagnostics } : {}), text: String(element?.innerText || element?.textContent || '').replace(/\\s+/g,' ').trim(), value: subject?.value ?? '', attribute: subject && attribute ? subject.getAttribute(attribute) : null, checked: nativeChecked === null ? subject?.getAttribute('aria-checked') === 'true' : nativeChecked, selected: nativeSelected === null ? subject?.getAttribute('aria-selected') === 'true' : nativeSelected, expanded: subject?.getAttribute('aria-expanded') === null ? null : subject?.getAttribute('aria-expanded') === 'true', disabled: Boolean(subject?.disabled || subject?.getAttribute('aria-disabled') === 'true') };
     }
     let elements = [];
     try { elements = [...document.querySelectorAll(selector)]; } catch { return { count: 0, visibleCount: 0, text: '', value: '', attribute: null, checked: null, selected: null, expanded: null, disabled: null }; }
@@ -479,9 +744,37 @@ async function inspectSelector(connection, selector, attribute) {
     const subject = element?.tagName === 'LABEL' ? (element.control || element.querySelector('input,select,textarea,[role="checkbox"],[role="radio"],[role="option"]')) : element;
     const nativeChecked = typeof subject?.checked === 'boolean' ? subject.checked : null;
     const nativeSelected = typeof subject?.selected === 'boolean' ? subject.selected : null;
-    return { count: elements.length, visibleCount: visibleElements.length, text: String(element?.innerText || element?.textContent || '').replace(/\\s+/g,' ').trim(), value: subject?.value ?? '', attribute: subject && attribute ? subject.getAttribute(attribute) : null, checked: nativeChecked === null ? subject?.getAttribute('aria-checked') === 'true' : nativeChecked, selected: nativeSelected === null ? subject?.getAttribute('aria-selected') === 'true' : nativeSelected, expanded: subject?.getAttribute('aria-expanded') === null ? null : subject?.getAttribute('aria-expanded') === 'true', disabled: subject ? Boolean(subject.disabled || subject.getAttribute('aria-disabled') === 'true') : null };
+    return { count: elements.length, visibleCount: visibleElements.length, hiddenCount: Math.max(0, elements.length - visibleElements.length), ...(includeMatches ? { matches: elements.slice(0, 5).map(summarize) } : {}), text: String(element?.innerText || element?.textContent || '').replace(/\\s+/g,' ').trim(), value: subject?.value ?? '', attribute: subject && attribute ? subject.getAttribute(attribute) : null, checked: nativeChecked === null ? subject?.getAttribute('aria-checked') === 'true' : nativeChecked, selected: nativeSelected === null ? subject?.getAttribute('aria-selected') === 'true' : nativeSelected, expanded: subject?.getAttribute('aria-expanded') === null ? null : subject?.getAttribute('aria-expanded') === 'true', disabled: subject ? Boolean(subject.disabled || subject.getAttribute('aria-disabled') === 'true') : null };
   })()`;
   return await evaluate(connection, expression);
+}
+
+async function attachLocatorDiagnostics(error, runtime, locator) {
+  if (!runtime?.connection || !locator) return error;
+  try {
+    error.locatorDiagnostics = await collectLocatorDiagnostics(runtime.connection, locator);
+  } catch {
+    // The primary workflow error is more useful than a second diagnostic failure.
+  }
+  return error;
+}
+
+function runtimeForDiagnostics(manager, session) {
+  try { return manager.get(session); } catch { return null; }
+}
+
+async function collectLocatorDiagnostics(connection, locator) {
+  return await Promise.all(locatorSelectors(locator).slice(0, 12).map(async (selector) => {
+    const inspected = await inspectSelector(connection, selector, undefined, { includeMatches: true, includeLocatorDiagnostics: true });
+    return {
+      selector: diagnosticSelectorLabel(selector),
+      count: inspected.count,
+      visibleCount: inspected.visibleCount,
+      hiddenCount: inspected.hiddenCount,
+      ...(inspected.matches ? { matches: inspected.matches } : {}),
+      ...(inspected.anchorDiagnostics ? { anchorDiagnostics: inspected.anchorDiagnostics } : {})
+    };
+  }));
 }
 
 function emptyInspectedState() {
@@ -500,6 +793,14 @@ function locatorSelectors(locator) {
     .filter((candidate) => candidate?.strategy === "selector" && String(candidate.value).startsWith("shadowpath:"))
     .map((candidate) => candidate.value);
   return [semantic, ...shadow].slice(0, 12);
+}
+
+function diagnosticSelectorLabel(selector) {
+  const value = String(selector ?? "");
+  if (value.startsWith("locatorpath:")) return "locatorpath:<redacted-target-plan>";
+  if (value.startsWith("shadowpath:")) return "shadowpath:<redacted-path>";
+  if (value.startsWith("targethandle:")) return "targethandle:<redacted>";
+  return value.slice(0, 180);
 }
 
 function resolveParameters(definitions = {}, supplied = {}, { allowPlaintextSensitive = false, confirmSensitive = false } = {}) {
@@ -562,11 +863,14 @@ function resolveValue(value, context, items = {}) {
   if (Object.hasOwn(value, "$param")) return resolvePath(context.parameters, value.$param);
   if (Object.hasOwn(value, "$var")) return resolvePath(context.variables, value.$var);
   if (Object.hasOwn(value, "$item")) return resolvePath(items, value.$item);
+  if (Object.hasOwn(value, "$target")) return resolvePath(items, value.$target);
   return value;
 }
 
 function resolvePath(root, path) {
-  const parts = String(path ?? "").split(".");
+  const rawPath = String(path ?? "");
+  if (root !== null && root !== undefined && (typeof root === "object" || typeof root === "function") && Object.hasOwn(root, rawPath)) return root[rawPath];
+  const parts = rawPath.split(".");
   let value = root;
   for (const part of parts) {
     if (!part || value === null || value === undefined) return undefined;
@@ -574,6 +878,13 @@ function resolvePath(root, path) {
     value = value[part];
   }
   return value;
+}
+
+function containsRuntimeTargetHandle(value) {
+  if (typeof value === "string") return value.startsWith("targethandle:");
+  if (Array.isArray(value)) return value.some(containsRuntimeTargetHandle);
+  if (!value || typeof value !== "object") return false;
+  return Object.values(value).some(containsRuntimeTargetHandle);
 }
 
 function evaluateCondition(condition, context, items) {
@@ -635,7 +946,7 @@ function parameterTypeMatches(value, type) {
 }
 
 function countSteps(steps) {
-  return steps.reduce((count, step) => count + (step.type === "if" ? countSteps(step.then) + countSteps(step.else ?? []) : step.type === "foreach" ? countSteps(step.steps) : 1), 0);
+  return steps.reduce((count, step) => count + (step.type === "if" ? countSteps(step.then) + countSteps(step.else ?? []) : ["foreach", "foreachTarget"].includes(step.type) ? countSteps(step.steps) : 1), 0);
 }
 
 function countExecutableSteps(steps, context, inheritedItems = {}) {
@@ -651,6 +962,9 @@ function countExecutableSteps(steps, context, inheritedItems = {}) {
         const items = { ...inheritedItems, [step.as]: source[index], [`${step.as}.index`]: index };
         count += countExecutableSteps(step.steps, context, items);
       }
+    } else if (step.type === "foreachTarget") {
+      const maximum = Math.min(Number(step.maxIterations ?? 100), 1000);
+      count += maximum * countSteps(step.steps);
     } else {
       count += 1;
     }
@@ -694,6 +1008,70 @@ function persistRun(run, context) {
   saveWorkflowRun(copy);
 }
 
+async function decorateWorkflowError(context, step, path, attempt, error) {
+  const failure = error instanceof Error ? error : new Error(String(error));
+  if (!failure.code) failure.code = "WORKFLOW_STEP_FAILED";
+  failure.workflowStep = {
+    id: String(step.id ?? "").slice(0, 120),
+    path: String(path ?? "").slice(0, 300),
+    type: String(step.type ?? "").slice(0, 80),
+    phase: workflowFailurePhase(failure),
+    attempt,
+    ...(step.targetRef ? { targetRef: String(step.targetRef).slice(0, 120) } : {})
+  };
+  failure.workflowPage = await captureWorkflowPage(context);
+  return failure;
+}
+
+function workflowFailurePhase(error) {
+  if (error?.code === "LOCATOR_NOT_UNIQUE" || Array.isArray(error?.locatorDiagnostics)) return "resolve_locator";
+  if (error?.code === "BROWSER_ACTIONABILITY") return "actionability";
+  if (error?.code === "BROWSER_WAIT_TIMEOUT") return "wait";
+  if (error?.code === "BROWSER_POSTCONDITION_TIMEOUT") return "postcondition";
+  if (error?.code === "WORKFLOW_CANCELLED" || /timed out|timeout/i.test(String(error?.message ?? ""))) return "timeout";
+  if (/navigation|target|page|browser/i.test(String(error?.message ?? ""))) return "browser_runtime";
+  return "action";
+}
+
+async function captureWorkflowPage(context) {
+  let runtime;
+  try {
+    runtime = context.manager.get(context.session);
+  } catch {
+    return undefined;
+  }
+  if (!runtime) return undefined;
+  const page = {
+    targetId: runtime.target?.id,
+    url: safePageUrl(runtime.target?.url),
+    title: String(runtime.target?.title ?? "").slice(0, 200),
+    frame: runtime.activeFrameLocator ?? "main"
+  };
+  if (runtime.connection) {
+    try {
+      const current = await Promise.race([
+        evaluate(runtime.connection, "({ url: location.href, title: document.title })"),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("page diagnostics timed out")), 500))
+      ]);
+      if (current?.url) page.url = safePageUrl(current.url);
+      if (current?.title !== undefined) page.title = String(current.title).slice(0, 200);
+    } catch {
+      // The browser may have disconnected while the failure was being persisted.
+    }
+  }
+  return Object.fromEntries(Object.entries(page).filter(([, value]) => value));
+}
+
+function safePageUrl(value) {
+  if (!value) return undefined;
+  try {
+    const url = new URL(String(value));
+    return `${url.origin}${url.pathname}`.slice(0, 1000);
+  } catch {
+    return String(value).replace(/[\r\n]+/g, " ").slice(0, 1000);
+  }
+}
+
 function redactSensitiveOutputs(outputs, context) {
   const sensitiveValues = new Set(Object.entries(context.workflow.parameters ?? {}).filter(([, definition]) => definition.sensitive).map(([name]) => context.parameters[name]));
   return Object.fromEntries(Object.entries(outputs ?? {}).map(([key, value]) => [key, sensitiveValues.has(value) ? "[REDACTED]" : value]));
@@ -701,18 +1079,92 @@ function redactSensitiveOutputs(outputs, context) {
 
 function safeError(error) {
   const diagnostics = Array.isArray(error?.locatorDiagnostics)
-    ? error.locatorDiagnostics.slice(0, 12).map((item) => ({ selector: String(item.selector ?? "").slice(0, 180), count: Number(item.count) || 0, visibleCount: Number(item.visibleCount) || 0 }))
+    ? error.locatorDiagnostics.slice(0, 12).map((item) => ({
+      selector: String(item.selector ?? "").slice(0, 180),
+      count: Number(item.count) || 0,
+      visibleCount: Number(item.visibleCount) || 0,
+      ...(item.hiddenCount !== undefined ? { hiddenCount: Number(item.hiddenCount) || 0 } : {}),
+      ...(Array.isArray(item.matches) ? { matches: item.matches.slice(0, 5).map(sanitizeElementSummary) } : {}),
+      ...(item.anchorDiagnostics ? { anchorDiagnostics: sanitizeAnchorDiagnostics(item.anchorDiagnostics) } : {})
+    }))
     : undefined;
   const actionabilityDiagnostics = sanitizeActionabilityDiagnostics(error?.diagnostics);
   const postconditionDiagnostics = sanitizePostconditionDiagnostics(error?.postconditionDiagnostics);
   const waitDiagnostics = sanitizeWaitDiagnostics(error?.waitDiagnostics);
+  const workflowStep = sanitizeWorkflowStep(error?.workflowStep);
+  const page = sanitizeWorkflowPage(error?.workflowPage);
   return {
     code: String(error?.code ?? "WORKFLOW_STEP_FAILED").slice(0, 80),
-    message: String(error?.message ?? error).replace(/[\r\n]+/g, " ").slice(0, 500),
+    message: sanitizeWorkflowErrorMessage(error?.message ?? error),
+    ...(workflowStep ? { workflowStep } : {}),
+    ...(page ? { page } : {}),
     ...(diagnostics ? { locatorDiagnostics: diagnostics } : {}),
     ...(actionabilityDiagnostics ? { actionabilityDiagnostics } : {}),
     ...(postconditionDiagnostics ? { postconditionDiagnostics } : {}),
     ...(waitDiagnostics ? { waitDiagnostics } : {})
+  };
+}
+
+function sanitizeWorkflowStep(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return {
+    id: String(value.id ?? "").slice(0, 120),
+    path: String(value.path ?? "").slice(0, 300),
+    type: String(value.type ?? "").slice(0, 80),
+    phase: String(value.phase ?? "").slice(0, 80),
+    attempt: Math.max(0, Math.round(Number(value.attempt) || 0)),
+    ...(value.targetRef ? { targetRef: String(value.targetRef).slice(0, 120) } : {})
+  };
+}
+
+function sanitizeWorkflowPage(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return {
+    ...(value.targetId ? { targetId: String(value.targetId).slice(0, 180) } : {}),
+    ...(value.url ? { url: String(value.url).slice(0, 1000) } : {}),
+    ...(value.title ? { title: String(value.title).replace(/[\r\n]+/g, " ").slice(0, 200) } : {}),
+    ...(value.frame ? { frame: typeof value.frame === "string" ? value.frame.slice(0, 300) : "selected" } : {})
+  };
+}
+
+function sanitizeElementSummary(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  return {
+    tag: String(value.tag ?? "").slice(0, 50),
+    id: String(value.id ?? "").slice(0, 160),
+    class: String(value.class ?? "").slice(0, 240),
+    ...(value.role ? { role: String(value.role).slice(0, 80) } : {}),
+    ...(value.name ? { name: String(value.name).replace(/[\r\n]+/g, " ").slice(0, 160) } : {}),
+    ...(value.text ? { text: String(value.text).replace(/[\r\n]+/g, " ").slice(0, 160) } : {})
+  };
+}
+
+function sanitizeAnchorDiagnostics(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return {
+    kind: "anchor",
+    mainCandidateCount: Math.max(0, Math.round(Number(value.mainCandidateCount) || 0)),
+    mainSamples: Array.isArray(value.mainSamples) ? value.mainSamples.slice(0, 3).map(sanitizeElementSummary) : [],
+    anchors: Array.isArray(value.anchors) ? value.anchors.slice(0, 8).map((anchor) => ({
+      name: String(anchor?.name ?? "").slice(0, 80),
+      beforeCandidateCount: Math.max(0, Math.round(Number(anchor?.beforeCandidateCount) || 0)),
+      passedCandidateCount: Math.max(0, Math.round(Number(anchor?.passedCandidateCount) || 0)),
+      filteredCandidateCount: Math.max(0, Math.round(Number(anchor?.filteredCandidateCount) || 0)),
+      evidenceMatchCount: Math.max(0, Math.round(Number(anchor?.evidenceMatchCount) || 0)),
+      multipleEvidenceCandidateCount: Math.max(0, Math.round(Number(anchor?.multipleEvidenceCandidateCount) || 0)),
+      passedSamples: Array.isArray(anchor?.passedSamples) ? anchor.passedSamples.slice(0, 3).map(sanitizeElementSummary) : [],
+      filteredSamples: Array.isArray(anchor?.filteredSamples) ? anchor.filteredSamples.slice(0, 3).map(sanitizeElementSummary) : []
+    })) : [],
+    survivingMainCount: Math.max(0, Math.round(Number(value.survivingMainCount) || 0)),
+    expectedMatchCount: value.expectedMatchCount === null || value.expectedMatchCount === undefined ? null : Math.max(0, Math.round(Number(value.expectedMatchCount) || 0)),
+    finalVisibleCount: value.finalVisibleCount === null || value.finalVisibleCount === undefined ? null : Math.max(0, Math.round(Number(value.finalVisibleCount) || 0)),
+    hiddenCandidateCount: value.hiddenCandidateCount === null || value.hiddenCandidateCount === undefined ? null : Math.max(0, Math.round(Number(value.hiddenCandidateCount) || 0)),
+    uniqueVisible: Boolean(value.uniqueVisible),
+    failureAnchor: value.failureAnchor ? String(value.failureAnchor).slice(0, 80) : null,
+    failureAnchorIndex: Number.isInteger(value.failureAnchorIndex) ? value.failureAnchorIndex : null,
+    failureReason: value.failureReason ? String(value.failureReason).slice(0, 80) : null,
+    selectedTag: value.selectedTag ? String(value.selectedTag).slice(0, 40) : null,
+    selectedLabel: value.selectedLabel ? String(value.selectedLabel).replace(/[\r\n]+/g, " ").slice(0, 120) : null
   };
 }
 
@@ -730,7 +1182,7 @@ function sanitizeActionabilityDiagnostics(value) {
       }
     : null;
   return {
-    selector: String(value.selector ?? "").slice(0, 500),
+    selector: sanitizeRuntimeSelector(value.selector),
     targetCenter: point(value.targetCenter),
     hitPoint: point(value.hitPoint),
     elementFromPoint: hit,
@@ -743,7 +1195,7 @@ function sanitizePostconditionDiagnostics(value) {
   return {
     action: String(value.action ?? "").slice(0, 80),
     condition: String(value.condition ?? "").slice(0, 80),
-    selector: String(value.selector ?? "").slice(0, 500),
+    selector: sanitizeRuntimeSelector(value.selector),
     locator: sanitizeDiagnosticLocator(value.locator),
     expected: sanitizePostconditionState(value.expected),
     before: sanitizePostconditionState(value.before),
@@ -779,12 +1231,25 @@ function sanitizeWaitDiagnostics(value) {
 function sanitizeDiagnosticLocator(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   try {
-    const serialized = JSON.stringify(value);
+    const serialized = JSON.stringify(value, (_key, item) => typeof item === "string" && item.startsWith("targethandle:") ? "targethandle:<redacted>" : item);
     if (serialized.length <= 2000) return JSON.parse(serialized);
     return { truncated: true, preview: serialized.slice(0, 1800) };
   } catch {
     return null;
   }
+}
+
+function sanitizeRuntimeSelector(value) {
+  const selector = String(value ?? "");
+  return selector.startsWith("targethandle:") ? "targethandle:<redacted>" : selector.slice(0, 500);
+}
+
+function sanitizeWorkflowErrorMessage(value) {
+  return String(value ?? "workflow failed")
+    .replace(/; diagnostics=\{.*\}$/s, "")
+    .replace(/targethandle:[a-zA-Z0-9_-]+:\d+/g, "targethandle:<redacted>")
+    .replace(/[\r\n]+/g, " ")
+    .slice(0, 500);
 }
 
 function sanitizeChallenge(challenge) {

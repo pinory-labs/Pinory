@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, join, relative, resolve } from "node:path";
 import { pathKey } from "../../path-utils.ts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
@@ -100,6 +100,25 @@ type ActiveMcpServer = {
   revokeSecretBrokerRuntime?: () => void;
 };
 
+type McpToolExecutor = Parameters<ExtensionAPI["registerTool"]>[0]["execute"];
+
+type McpToolCatalogEntry = {
+  name: string;
+  localName: string;
+  description: string;
+  pluginId: string;
+  pluginName: string;
+  serverName: string;
+  deferred: boolean;
+};
+
+type McpModelToolResult = Awaited<ReturnType<McpToolExecutor>>;
+
+export type McpResultBudget = {
+  usedBytes: number;
+  maxBytes: number;
+};
+
 const defaultConnectionTimeoutMs = 15_000;
 const defaultRequestTimeoutMs = 60_000;
 const defaultIdleTimeoutMs = 3 * 60_000;
@@ -108,6 +127,12 @@ const defaultRestartBackoffMs = 500;
 const deferredToolSearchName = "piagentui_search_tools";
 const defaultDeferredToolSearchLimit = 3;
 const maxDeferredToolSearchLimit = 6;
+export const MCP_SINGLE_RESULT_MAX_BYTES = 50 * 1024;
+export const MCP_TURN_RESULT_MAX_BYTES = 128 * 1024;
+const mcpTurnBudgetRatio = 0.16;
+const mcpTurnBudgetMinBytes = 16 * 1024;
+const mcpResultArtifactMaxAgeMs = 7 * 24 * 60 * 60 * 1000;
+const mcpResultArtifactDirectory = join(".pi", "tmp", "mcp-results");
 
 class McpBusinessError extends Error {}
 
@@ -116,51 +141,76 @@ export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
   const sensitiveToolSchemas = new Map<string, JsonValue>();
   const sensitiveValues = new Map<string, unknown>();
   const restartStates = new Map<string, { failures: number; nextAttemptAt: number }>();
+  let toolCatalog: McpToolCatalogEntry[] = [];
   const instanceId = randomUUID();
   let generation = 0;
   let ownerId = `${instanceId}:0`;
   let currentCwd = process.cwd();
+  let resultBudget: McpResultBudget = createMcpResultBudget();
+
+  pi.on("turn_start", (_event, ctx) => {
+    resultBudget = createMcpResultBudget(ctx.model?.contextWindow);
+  });
 
   pi.on("session_start", async (_event, ctx) => {
     const previousOwnerId = ownerId;
     generation += 1;
     ownerId = `${instanceId}:${generation}`;
     currentCwd = ctx.cwd;
+    resultBudget = createMcpResultBudget(ctx.model?.contextWindow);
+    cleanupMcpResultArtifacts(currentCwd);
     await releaseSharedMcpRuntimesForOwner(previousOwnerId);
     registeredTools.clear();
     sensitiveToolSchemas.clear();
     sensitiveValues.clear();
     restartStates.clear();
+    toolCatalog = [];
     const plan = readRuntimePlan(ctx.cwd);
     if (!plan || plan.servers.length === 0) return;
-    const deferredTools: Array<{ name: string; description: string }> = [];
 
     for (const serverPlan of plan.servers) {
       const tools = await resolveMcpToolsForSession(serverPlan);
       for (const tool of tools) {
         const qualifiedName = qualifiedMcpToolName(serverPlan, tool.name);
         sensitiveToolSchemas.set(qualifiedName, tool.inputSchema);
-        if (serverPlan.config.toolLoading === "deferred") {
-          deferredTools.push({ name: qualifiedName, description: tool.description ?? tool.title ?? tool.name });
-        }
-        registerMcpTool(
-          pi,
-          registeredTools,
+        const execute = createMcpToolExecutor(
           serverPlan,
           tool,
           sensitiveValues,
           async () => getMcpServer(serverPlan),
           scheduleMcpIdleStop,
-          () => restartStates.delete(mcpServerKey(serverPlan))
+          () => restartStates.delete(mcpServerKey(serverPlan)),
+          () => currentCwd,
+          () => resultBudget
         );
+        toolCatalog.push({
+          name: qualifiedName,
+          localName: tool.name,
+          description: tool.description ?? tool.title ?? tool.name,
+          pluginId: serverPlan.pluginId,
+          pluginName: serverPlan.pluginName,
+          serverName: serverPlan.serverName,
+          deferred: serverPlan.config.toolLoading === "deferred"
+        });
+        registerMcpTool(pi, registeredTools, serverPlan, tool, execute);
       }
     }
-    if (deferredTools.length > 0) {
-      registerDeferredToolSearch(pi, registeredTools, deferredTools);
-      const deferredNames = new Set(deferredTools.map((tool) => tool.name));
+    const deferredCatalog = toolCatalog.filter((tool) => tool.deferred);
+    const deferredNames = new Set(deferredCatalog.map((tool) => tool.name));
+    if (deferredNames.size > 0) {
+      registerDeferredToolSearch(pi, registeredTools, deferredCatalog);
       const initialTools = pi.getActiveTools().filter((name) => !deferredNames.has(name));
       pi.setActiveTools([...new Set([...initialTools, deferredToolSearchName])]);
     }
+  });
+
+  pi.on("before_agent_start", (event) => {
+    activateReferencedDeferredTools(pi, toolCatalog, event.prompt);
+  });
+
+  pi.on("tool_result", (event) => {
+    if (event.toolName !== "read" || !isSkillPath(event.input.path ?? event.input.file_path)) return;
+    activateReferencedDeferredTools(pi, toolCatalog, toolResultText(event.content));
   });
 
   pi.on("session_shutdown", async () => {
@@ -172,6 +222,8 @@ export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
     sensitiveToolSchemas.clear();
     sensitiveValues.clear();
     restartStates.clear();
+    toolCatalog = [];
+    resultBudget = createMcpResultBudget();
   });
 
   pi.on("message_end", async (event) => {
@@ -219,44 +271,52 @@ export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
 function registerDeferredToolSearch(
   pi: ExtensionAPI,
   registeredTools: Set<string>,
-  catalog: Array<{ name: string; description: string }>
+  catalog: McpToolCatalogEntry[]
 ): void {
-  if (registeredTools.has(deferredToolSearchName)) return;
-  registeredTools.add(deferredToolSearchName);
-  pi.registerTool({
-    name: deferredToolSearchName,
-    label: "搜索工具",
-    description: "搜索并启用当前任务所需的扩展工具。仅在现有工具无法完成任务时调用。",
-    parameters: Type.Object({
-      query: Type.String({ description: "需要查找的能力或任务" }),
-      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: maxDeferredToolSearchLimit }))
-    }),
-    constrainedSampling: preferJsonSchemaConstrainedSampling,
-    async execute(_toolCallId, params) {
-      const limit = Math.min(maxDeferredToolSearchLimit, Math.max(1, params.limit ?? defaultDeferredToolSearchLimit));
-      const matches = searchDeferredTools(catalog, params.query, limit);
-      if (matches.length === 0) {
+  const directory = buildDeferredPluginDirectory(catalog);
+
+  if (!registeredTools.has(deferredToolSearchName)) {
+    registeredTools.add(deferredToolSearchName);
+    pi.registerTool({
+      name: deferredToolSearchName,
+      label: "搜索工具",
+      description: `搜索并激活当前任务所需的扩展工具。指令或 Skill 提到尚未可用的准确工具名时，按该名称搜索；能力未知时按任务搜索。可用插件：${directory}`,
+      parameters: Type.Object({
+        query: Type.String({ description: "需要查找的能力或任务" }),
+        limit: Type.Optional(Type.Integer({ minimum: 1, maximum: maxDeferredToolSearchLimit }))
+      }),
+      constrainedSampling: preferJsonSchemaConstrainedSampling,
+      async execute(_toolCallId, params) {
+        const limit = Math.min(maxDeferredToolSearchLimit, Math.max(1, params.limit ?? defaultDeferredToolSearchLimit));
+        const matches = searchDeferredTools(catalog, params.query, limit);
+        if (matches.length === 0) {
+          return {
+            content: [{ type: "text", text: `未找到与“${params.query}”匹配的扩展工具。` }],
+            details: { matches: [], added: [] }
+          };
+        }
+        const active = pi.getActiveTools();
+        const added = matches.filter((name) => !active.includes(name));
+        pi.setActiveTools([...new Set([...active, ...added])]);
+        const summaries = matches.map((name) => formatDeferredToolMatch(requireCatalogToolByName(catalog, name)));
         return {
-          content: [{ type: "text", text: `未找到与“${params.query}”匹配的扩展工具。` }],
-          details: { matches: [], added: [] }
+          content: [{ type: "text", text: summaries.join("\n") }],
+          details: { matches, added }
         };
       }
-      const active = pi.getActiveTools();
-      const added = matches.filter((name) => !active.includes(name));
-      pi.setActiveTools([...new Set([...active, ...added])]);
-      return {
-        content: [{
-          type: "text",
-          text: added.length > 0 ? `已启用工具：${added.join("、")}` : `匹配工具已启用：${matches.join("、")}`
-        }],
-        details: { matches, added }
-      };
-    }
-  });
+    });
+  }
 }
 
 export function searchDeferredTools(
-  catalog: Array<{ name: string; description: string }>,
+  catalog: Array<{
+    name: string;
+    description: string;
+    localName?: string;
+    pluginId?: string;
+    pluginName?: string;
+    serverName?: string;
+  }>,
   query: string,
   limit = defaultDeferredToolSearchLimit
 ): string[] {
@@ -266,12 +326,19 @@ export function searchDeferredTools(
   return catalog
     .map((tool) => {
       const name = tool.name.toLowerCase();
+      const localName = (tool.localName ?? tool.name).toLowerCase();
       const description = tool.description.toLowerCase();
-      let score = name === normalizedQuery ? 20 : name.includes(normalizedQuery) ? 10 : 0;
+      const plugin = `${tool.pluginName ?? ""} ${tool.pluginId ?? ""} ${tool.serverName ?? ""}`.toLowerCase();
+      let score = name === normalizedQuery || localName === normalizedQuery
+        ? 20
+        : name.includes(normalizedQuery) || localName.includes(normalizedQuery)
+          ? 10
+          : 0;
       for (const term of terms) {
-        if (name === term) score += 8;
-        else if (name.includes(term)) score += 4;
+        if (name === term || localName === term) score += 8;
+        else if (name.includes(term) || localName.includes(term)) score += 4;
         if (description.includes(term)) score += 1;
+        if (plugin.includes(term)) score += 2;
       }
       return { name: tool.name, score };
     })
@@ -282,7 +349,104 @@ export function searchDeferredTools(
 }
 
 function tokenizeToolSearch(value: string): string[] {
-  return [...new Set(value.match(/[\p{L}\p{N}_]+/gu) ?? [])];
+  const tokens = value.match(/[\p{L}\p{N}_]+/gu) ?? [];
+  const expanded = [...tokens];
+  for (const token of tokens) {
+    const sequences = token.match(/[\p{Script=Han}]+/gu) ?? [];
+    for (const sequence of sequences) {
+      const chars = [...sequence];
+      for (let index = 0; index < chars.length - 1; index += 1) {
+        expanded.push(`${chars[index]}${chars[index + 1]}`);
+      }
+    }
+  }
+  return [...new Set(expanded)];
+}
+
+export function resolveExactDeferredToolReferences(
+  catalog: Array<{ name: string; localName: string }>,
+  text: string
+): string[] {
+  if (!text.trim()) return [];
+  const matches: Array<{ name: string; index: number }> = [];
+  for (const tool of catalog) {
+    const aliases = [...new Set([tool.localName, tool.name])];
+    let firstIndex = -1;
+    for (const alias of aliases) {
+      const escaped = escapeRegExp(alias);
+      const patterns = [
+        new RegExp(`(?:^|[^\\p{L}\\p{N}_])${escaped}\\s*\\(`, "u"),
+        new RegExp(`\"tool\"\\s*:\\s*\"${escaped}\"`)
+      ];
+      for (const pattern of patterns) {
+        const index = text.search(pattern);
+        if (index >= 0 && (firstIndex < 0 || index < firstIndex)) firstIndex = index;
+      }
+    }
+    if (firstIndex >= 0) matches.push({ name: tool.name, index: firstIndex });
+  }
+  return matches
+    .sort((left, right) => left.index - right.index || left.name.localeCompare(right.name))
+    .map((match) => match.name);
+}
+
+function activateReferencedDeferredTools(
+  pi: ExtensionAPI,
+  catalog: McpToolCatalogEntry[],
+  text: string
+): string[] {
+  const deferredCatalog = catalog.filter((tool) => tool.deferred);
+  if (deferredCatalog.length === 0 || !text.trim()) return [];
+  const referenced = resolveExactDeferredToolReferences(deferredCatalog, text);
+  if (referenced.length === 0) return [];
+  const active = pi.getActiveTools();
+  const added = referenced.filter((name) => !active.includes(name));
+  if (added.length > 0) pi.setActiveTools([...new Set([...active, ...added])]);
+  return added;
+}
+
+function isSkillPath(value: unknown): boolean {
+  return typeof value === "string" && basename(value).toLowerCase() === "skill.md";
+}
+
+function toolResultText(content: unknown): string {
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((block) => isObject(block) && block.type === "text" && typeof block.text === "string" ? block.text : "")
+    .filter(Boolean)
+    .join("\n");
+}
+
+function buildDeferredPluginDirectory(catalog: McpToolCatalogEntry[]): string {
+  const plugins = new Map<string, { name: string; count: number }>();
+  for (const tool of catalog) {
+    const current = plugins.get(tool.pluginId);
+    if (current) current.count += 1;
+    else plugins.set(tool.pluginId, { name: compactDirectoryLabel(tool.pluginName || tool.pluginId), count: 1 });
+  }
+  return [...plugins.values()]
+    .sort((left, right) => left.name.localeCompare(right.name))
+    .map((plugin) => `${plugin.name}(${plugin.count})`)
+    .join("；");
+}
+
+function compactDirectoryLabel(value: string): string {
+  const normalized = value.replace(/\s+/g, " ").trim();
+  return normalized.length <= 64 ? normalized : `${normalized.slice(0, 61)}...`;
+}
+
+function formatDeferredToolMatch(tool: McpToolCatalogEntry): string {
+  return `${tool.localName} [${tool.name}] - ${tool.description}`;
+}
+
+function requireCatalogToolByName(catalog: McpToolCatalogEntry[], name: string): McpToolCatalogEntry {
+  const tool = catalog.find((entry) => entry.name === name);
+  if (!tool) throw new Error(`Deferred tool catalog entry disappeared: ${name}`);
+  return tool;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 async function resolveMcpToolsForSession(plan: McpServerPlan): Promise<McpToolPlan[]> {
@@ -465,10 +629,7 @@ function registerMcpTool(
   registeredTools: Set<string>,
   plan: McpServerPlan,
   tool: McpToolPlan,
-  secrets: ReadonlyMap<string, unknown>,
-  getServer: () => Promise<ActiveMcpServer>,
-  scheduleIdleStop: (server: ActiveMcpServer) => void,
-  markServerHealthy: () => void
+  execute: McpToolExecutor
 ): void {
   const toolName = qualifiedMcpToolName(plan, tool.name);
   if (registeredTools.has(toolName)) return;
@@ -482,7 +643,21 @@ function registerMcpTool(
     prepareArguments(args) {
       return prepareMcpArguments(args, tool.inputSchema);
     },
-    async execute(_toolCallId, params, signal, onUpdate) {
+    execute
+  });
+}
+
+function createMcpToolExecutor(
+  plan: McpServerPlan,
+  tool: McpToolPlan,
+  secrets: ReadonlyMap<string, unknown>,
+  getServer: () => Promise<ActiveMcpServer>,
+  scheduleIdleStop: (server: ActiveMcpServer) => void,
+  markServerHealthy: () => void,
+  getCwd: () => string,
+  getResultBudget: () => McpResultBudget
+): McpToolExecutor {
+  return async (_toolCallId, params, signal, onUpdate) => {
       if (signal?.aborted) throw new Error("MCP tool call cancelled before it started");
       const preparedArguments = prepareMcpArguments(params, tool.inputSchema);
       const hydratedArguments = hydrateMcpSensitiveValues(preparedArguments, secrets);
@@ -536,7 +711,14 @@ function registerMcpTool(
           throw new McpBusinessError(mcpResultText(normalized, sensitivePlaintext) || "MCP server returned an error result");
         }
         markServerHealthy();
-        return toPiToolResult(normalized, server.plan, tool.name, redactionValues);
+        const toolResult = toPiToolResult(normalized, server.plan, tool.name, redactionValues);
+        return limitMcpResultForModel(toolResult, {
+          cwd: getCwd(),
+          pluginId: plan.pluginId,
+          serverName: plan.serverName,
+          toolName: tool.name,
+          budget: getResultBudget()
+        });
       } catch (error) {
         throw classifyMcpCallError(error, {
           serverName: server.plan.serverName,
@@ -549,8 +731,7 @@ function registerMcpTool(
         signal?.removeEventListener("abort", onAbort);
         scheduleIdleStop(server);
       }
-    }
-  });
+  };
 }
 
 function externalizeSensitiveToolCalls(
@@ -567,12 +748,13 @@ function externalizeSensitiveToolCalls(
     if (!schema) return block;
     const argumentKey = isObject(block.arguments) ? "arguments" : isObject(block.input) ? "input" : undefined;
     if (!argumentKey) return block;
-    const nextArguments = externalizeMcpSensitiveValues(block[argumentKey], schema, (secret) => {
+    const rawArguments = block[argumentKey];
+    const nextArguments = externalizeMcpSensitiveValues(rawArguments, schema, (secret) => {
       const reference = `${mcpSecretReferencePrefix}${randomUUID()}`;
       secrets.set(reference, secret);
       return reference;
     });
-    if (JSON.stringify(nextArguments) === JSON.stringify(block[argumentKey])) return block;
+    if (JSON.stringify(nextArguments) === JSON.stringify(rawArguments)) return block;
     changed = true;
     return { ...block, [argumentKey]: nextArguments };
   });
@@ -686,6 +868,164 @@ function toPiToolResult(result: CallToolResult, plan: McpServerPlan, toolName: s
       structuredContent: redactMcpValue(result.structuredContent, undefined, sensitiveValues)
     }
   };
+}
+
+function createMcpResultBudget(contextWindow?: number): McpResultBudget {
+  if (typeof contextWindow !== "number" || !Number.isFinite(contextWindow) || contextWindow <= 0) {
+    return { usedBytes: 0, maxBytes: MCP_TURN_RESULT_MAX_BYTES };
+  }
+  const estimatedContextBytes = contextWindow * 4;
+  const maxBytes = Math.min(
+    MCP_TURN_RESULT_MAX_BYTES,
+    Math.max(mcpTurnBudgetMinBytes, Math.floor(estimatedContextBytes * mcpTurnBudgetRatio))
+  );
+  return { usedBytes: 0, maxBytes };
+}
+
+export type McpResultLimitOptions = {
+  cwd: string;
+  pluginId: string;
+  serverName: string;
+  toolName: string;
+  budget: McpResultBudget;
+};
+
+export function limitMcpResultForModel(
+  result: McpModelToolResult,
+  options: McpResultLimitOptions
+): McpModelToolResult {
+  const serialized = JSON.stringify(result);
+  const originalBytes = Buffer.byteLength(serialized, "utf8");
+  const remainingBytes = Math.max(0, options.budget.maxBytes - options.budget.usedBytes);
+  const resultLimit = Math.min(MCP_SINGLE_RESULT_MAX_BYTES, options.budget.maxBytes);
+  if (originalBytes <= resultLimit && originalBytes <= remainingBytes) {
+    options.budget.usedBytes += originalBytes;
+    return result;
+  }
+
+  let artifactPath: string | undefined;
+  let artifactError: string | undefined;
+  try {
+    artifactPath = writeMcpResultArtifact(options.cwd, {
+      pluginId: options.pluginId,
+      serverName: options.serverName,
+      toolName: options.toolName,
+      result
+    });
+  } catch (error) {
+    artifactError = formatError(error);
+  }
+
+  const previewBudget = Math.max(0, Math.min(resultLimit, remainingBytes));
+  const markerPrefix = [
+    "[MCP result truncated before model context]",
+    `Original size: ${formatByteCount(originalBytes)}.`,
+    artifactPath ? `Full result: ${artifactPath}` : "Full result file: unavailable"
+  ];
+  if (artifactError) markerPrefix.push(`Artifact write failed: ${artifactError}`);
+  const markerSuffix = "Use read on the full result path for targeted inspection.";
+  const markerOverhead = Buffer.byteLength(`${markerPrefix.join("\n")}\n\n${markerSuffix}`, "utf8");
+  const excerpt = extractMcpResultText(result);
+  const excerptText = excerpt
+    ? truncateUtf8HeadTail(excerpt, Math.max(0, previewBudget - markerOverhead))
+    : "[MCP result contains non-text content; inspect the saved JSON file.]";
+  const text = [markerPrefix.join("\n"), excerptText, markerSuffix].filter(Boolean).join("\n\n");
+  const details = isObject(result.details) ? result.details : {};
+  const modelDetails = Object.fromEntries(
+    Object.entries(details).filter(([key]) => key !== "structuredContent")
+  );
+  const limitedResult: McpModelToolResult = {
+    ...result,
+    content: [{ type: "text" as const, text }],
+    details: {
+      ...modelDetails,
+      mcpResultLimited: true,
+      mcpResultOriginalBytes: originalBytes,
+      mcpResultArtifactPath: artifactPath,
+      mcpResultArtifactError: artifactError
+    }
+  };
+  options.budget.usedBytes = Math.min(
+    options.budget.maxBytes,
+    options.budget.usedBytes + Buffer.byteLength(text, "utf8")
+  );
+  return limitedResult;
+}
+
+function writeMcpResultArtifact(
+  cwd: string,
+  value: { pluginId: string; serverName: string; toolName: string; result: McpModelToolResult }
+): string {
+  const directory = resolve(cwd, mcpResultArtifactDirectory);
+  mkdirSync(directory, { recursive: true });
+  cleanupMcpResultArtifacts(cwd);
+  const fileName = `mcp-result-${randomUUID()}.json`;
+  const target = join(directory, fileName);
+  const temporary = join(directory, `.${fileName}.${process.pid}.tmp`);
+  const payload = `${JSON.stringify({
+    version: 1,
+    createdAt: new Date().toISOString(),
+    pluginId: value.pluginId,
+    serverName: value.serverName,
+    toolName: value.toolName,
+    result: value.result
+  }, null, 2)}\n`;
+  try {
+    writeFileSync(temporary, payload, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    renameSync(temporary, target);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
+  return relative(cwd, target).split("\\").join("/");
+}
+
+function cleanupMcpResultArtifacts(cwd: string): void {
+  const directory = resolve(cwd, mcpResultArtifactDirectory);
+  const cutoff = Date.now() - mcpResultArtifactMaxAgeMs;
+  try {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.startsWith("mcp-result-") || !entry.name.endsWith(".json")) continue;
+      const filePath = join(directory, entry.name);
+      try {
+        if (statSync(filePath).mtimeMs < cutoff) rmSync(filePath, { force: true });
+      } catch {
+        // Best-effort cleanup must not block an MCP result.
+      }
+    }
+  } catch {
+    // The result directory is created lazily when the first large result arrives.
+  }
+}
+
+function extractMcpResultText(result: McpModelToolResult): string {
+  return result.content
+    .map((item) => {
+      if (item.type === "text" && typeof item.text === "string") return item.text;
+      return "";
+    })
+    .filter(Boolean)
+    .join("\n")
+    .trim();
+}
+
+function truncateUtf8HeadTail(value: string, maxBytes: number): string {
+  const source = Buffer.from(value, "utf8");
+  if (source.length <= maxBytes) return value;
+  if (maxBytes <= 0) return "";
+  const notice = "\n... excerpt shortened ...\n";
+  const noticeBytes = Buffer.byteLength(notice, "utf8");
+  if (maxBytes <= noticeBytes) return source.subarray(0, maxBytes).toString("utf8");
+  const contentBytes = maxBytes - noticeBytes;
+  const headBytes = Math.ceil(contentBytes / 2);
+  const tailBytes = contentBytes - headBytes;
+  return `${source.subarray(0, headBytes).toString("utf8")}${notice}${source.subarray(source.length - tailBytes).toString("utf8")}`;
+}
+
+function formatByteCount(value: number): string {
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KiB`;
+  return `${(value / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
 function mcpProgressResult(

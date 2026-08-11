@@ -2060,7 +2060,7 @@ async function handleAgentSessionEvents(sessionId: string, request: IncomingMess
 
 function writeSequencedSessionEvent(response: ServerResponse, event: SequencedSessionEvent): void {
   response.write(`id: ${event.seq}\n`);
-  response.write(`data: ${JSON.stringify({ ...event.event, eventSeq: event.seq })}\n\n`);
+  response.write(`data: ${JSON.stringify({ ...event.event, sessionId: event.sessionId, eventSeq: event.seq })}\n\n`);
 }
 
 function readLastSessionEventSeq(request: IncomingMessage, url: URL): number {
@@ -3863,10 +3863,39 @@ function readModelConfigModels(body: Record<string, unknown>, key: string): UiMo
       sessionAffinityFormat: readSessionAffinityFormat(record, "sessionAffinityFormat"),
       strictTools: readOptionalBoolean(record, "strictTools") ?? false,
       input: readStringArray(record, "input"),
+      cost: readModelTokenCost(record, "cost"),
       contextWindow: readNullableNumber(record, "contextWindow"),
       maxTokens: readNullableNumber(record, "maxTokens")
     };
   });
+}
+
+function readModelTokenCost(body: Record<string, unknown>, key: string) {
+  const value = body[key];
+  if (value === undefined || value === null) return emptyModelTokenCost();
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Invalid request");
+  }
+  const record = value as Record<string, unknown>;
+  return {
+    input: readNullableNonNegativeNumber(record, "input"),
+    output: readNullableNonNegativeNumber(record, "output"),
+    cacheRead: readNullableNonNegativeNumber(record, "cacheRead"),
+    cacheWrite: readNullableNonNegativeNumber(record, "cacheWrite")
+  };
+}
+
+function emptyModelTokenCost() {
+  return { input: null, output: null, cacheRead: null, cacheWrite: null };
+}
+
+function readNullableNonNegativeNumber(body: Record<string, unknown>, key: string): number | null {
+  const value = body[key];
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw new Error("Invalid request");
+  }
+  return value;
 }
 
 function readCapabilityModelGroups(body: Record<string, unknown>, key: string): UiModelCapabilityGroups {

@@ -2,8 +2,11 @@
   "id": "pi-tasks",
   "name": "任务",
   "description": "项目任务插件，提供待办、定时任务、心跳和梦境。",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "lifecycle": "project",
+  "contracts": {
+    "tools": ["pi_tasks"]
+  },
   "projectServices": {
     "scheduler": {
       "entry": "./index.ts",

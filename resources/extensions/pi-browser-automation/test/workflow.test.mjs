@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +12,7 @@ const schema = await import(`../lib/workflow-schema.mjs?workflow=${Date.now()}`)
 const storage = await import(`../lib/storage.mjs?workflow=${Date.now()}`);
 const workflowApi = await import(`../lib/workflow.mjs?workflow=${Date.now()}`);
 const anchorFormula = await import(`../lib/anchor-formula.mjs?workflow=${Date.now()}`);
+const browserTools = await import(`../lib/tools.mjs?workflow=${Date.now()}`);
 
 test.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
@@ -29,6 +31,25 @@ test("Unified Workflow schema accepts one format and rejects sensitive defaults"
   });
   assert.equal(unsafe.valid, false);
   assert.match(unsafe.errors.join(" "), /must not store a default/);
+});
+
+test("canonical workflow hash ignores JSON formatting and object key order", () => {
+  const compact = '{"version":1,"name":"Canonical Hash","parameters":{},"steps":[],"outputs":{}}';
+  const reformatted = '{\r\n  "outputs": {},\r\n  "steps": [],\r\n  "parameters": {},\r\n  "name": "Canonical Hash",\r\n  "version": 1\r\n}\r\n';
+  const first = schema.validateAndHashWorkflow(compact);
+  const second = schema.validateAndHashWorkflow(reformatted);
+  assert.equal(first.valid, true);
+  assert.equal(second.valid, true);
+  assert.equal(first.workflowHash, second.workflowHash);
+  assert.equal(first.hashAlgorithm, "sha256(stable-json-v1)");
+  assert.match(first.hashDescription, /not the raw JSON file bytes/i);
+
+  const changed = schema.validateAndHashWorkflow(reformatted.replace("Canonical Hash", "Canonical Hash Changed"));
+  assert.equal(changed.valid, true);
+  assert.notEqual(changed.workflowHash, first.workflowHash);
+
+  const rawHash = createHash("sha256").update(reformatted).digest("hex");
+  assert.notEqual(rawHash, second.workflowHash);
 });
 
 test("Unified Workflow supports declarative stable element-state waits", () => {
@@ -110,6 +131,71 @@ test("Unified Workflow target plans validate bounded anchor formulas and referen
   });
   assert.equal(arbitrary.valid, false);
   assert.match(arbitrary.errors.join(" "), /unsupported anchor formula method/);
+});
+
+test("workflow locator probe resolves only declared non-sensitive target parameters", () => {
+  const name = "Probe Target Parameters";
+  workflowApi.workflowSave({ workflow: {
+    version: 1,
+    name,
+    parameters: {
+      label: { type: "string", required: true },
+      password: { type: "string", required: false, sensitive: true }
+    },
+    targets: {
+      amount: {
+        version: 1,
+        candidates: [{
+          strategy: "anchor",
+          main: { selector: { strategy: "selector", value: "input.amount" }, kind: "input" },
+          anchors: [{ name: "label", formula: "$(this).closest('.row').find(\"*:contains('{label}')\")", params: { label: { $param: "label" } } }]
+        }]
+      }
+    },
+    steps: [],
+    outputs: {}
+  } });
+
+  const resolved = browserTools.resolveProbeLocator({ name, targetRef: "amount", parameters: { label: "SKU 'A' \\ Limited" } });
+  assert.equal(resolved.candidates[0].anchors[0].params.label, "SKU 'A' \\ Limited");
+  assert.throws(
+    () => browserTools.resolveProbeLocator({ name, targetRef: "amount", parameters: { label: "SKU A", password: "literal-secret" } }),
+    /cannot accept sensitive parameter/
+  );
+  assert.throws(
+    () => browserTools.resolveProbeLocator({ locator: { version: 1, candidates: [] }, name, targetRef: "amount" }),
+    /either locator or name plus targetRef/
+  );
+});
+
+test("foreachTarget accepts an intentional target set and rejects unbounded or missing declarations", () => {
+  const valid = schema.validateWorkflow({
+    version: 1,
+    name: "Target Set",
+    parameters: {},
+    targets: { rows: "input.row" },
+    steps: [{
+      id: "rows",
+      type: "foreachTarget",
+      targetRef: "rows",
+      as: "row",
+      maxIterations: 20,
+      steps: [{ id: "read", type: "extractText", locator: { $target: "row" }, saveAs: "label" }]
+    }],
+    outputs: {}
+  });
+  assert.equal(valid.valid, true, valid.errors.join("; "));
+
+  const invalid = schema.validateWorkflow({
+    version: 1,
+    name: "Invalid Target Set",
+    parameters: {},
+    steps: [{ id: "rows", type: "foreachTarget", as: "row", maxIterations: 0, steps: [] }],
+    outputs: {}
+  });
+  assert.equal(invalid.valid, false);
+  assert.match(invalid.errors.join(" "), /requires targetRef, locator, or selector/);
+  assert.match(invalid.errors.join(" "), /maxIterations must be between 1 and 1000/);
 });
 
 test("Unified Workflow executor persists bounded control flow, extraction, and outputs", async () => {
@@ -572,6 +658,14 @@ test("failed workflow runs preserve structured actionability diagnostics", async
   assert.equal(failed?.code, "BROWSER_ACTIONABILITY");
   const run = workflowApi.workflowRun(failed.runId);
   assert.equal(run.error.code, "BROWSER_ACTIONABILITY");
+  assert.deepEqual(run.failedStep, {
+    id: "open",
+    path: "steps[0]",
+    type: "open",
+    phase: "actionability",
+    attempt: 1
+  });
+  assert.deepEqual(failed.workflowStep, run.failedStep);
   assert.deepEqual(run.error.actionabilityDiagnostics, actionabilityDiagnostics);
   assert.deepEqual(run.steps[0].error.actionabilityDiagnostics, actionabilityDiagnostics);
 });
@@ -649,6 +743,19 @@ test("workflow replays a hash-pinned file bundled in a project domain Skill", as
   const directory = join(root, "project", ".pi", "skills", "domain-skill", "references");
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, "browser-flow.json"), JSON.stringify(workflow));
+  const inspected = workflowApi.inspectWorkflowSkill({
+    skill: "domain-skill",
+    skillScope: "project",
+    workflowFile: "references/browser-flow.json"
+  });
+  assert.equal(inspected.valid, true);
+  assert.equal(inspected.workflowHash, validated.hash);
+  assert.equal(inspected.hashAlgorithm, "sha256(stable-json-v1)");
+  assert.match(inspected.hashDescription, /not the raw JSON file bytes/i);
+  assert.equal(inspected.skill, "domain-skill");
+  assert.equal(inspected.skillScope, "project");
+  assert.equal(inspected.workflowFile, "references/browser-flow.json");
+  assert.equal(inspected.resolvedPath, join(directory, "browser-flow.json"));
   const runtime = { recording: null, trace: [] };
   const manager = { get() { return runtime; } };
   const run = await workflowApi.replayWorkflow(manager, {
@@ -656,7 +763,7 @@ test("workflow replays a hash-pinned file bundled in a project domain Skill", as
     skill: "domain-skill",
     skillScope: "project",
     workflowFile: "references/browser-flow.json",
-    workflowHash: validated.hash
+    workflowHash: inspected.workflowHash
   });
   assert.equal(run.status, "completed");
   assert.equal(run.source.skillScope, "project");
@@ -667,6 +774,51 @@ test("workflow replays a hash-pinned file bundled in a project domain Skill", as
     workflowFile: "../browser-flow.json",
     workflowHash: validated.hash
   }), /workflowFile/);
+
+  assert.throws(() => workflowApi.inspectWorkflowSkill({
+    skill: "domain-skill",
+    skillScope: "project",
+    workflowFile: "../browser-flow.json"
+  }), /workflowFile/);
+});
+
+test("workflow Skill inspection supports global scope and reports validation without executing", () => {
+  const directory = join(root, "skills", "inspect-global", "references");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, "workflow.json"), JSON.stringify({ version: 1, name: "", steps: [] }));
+  const inspected = workflowApi.inspectWorkflowSkill({ skill: "inspect-global" });
+  assert.equal(inspected.skillScope, "global");
+  assert.equal(inspected.valid, false);
+  assert.equal(inspected.workflowHash, null);
+  assert.match(inspected.validationErrors.join(" "), /workflow.name is required/);
+});
+
+test("workflow Skill hash mismatch returns canonical hash metadata and recovery guidance", async () => {
+  const workflow = { version: 1, name: "Mismatch", parameters: {}, steps: [], outputs: {} };
+  const directory = join(root, "skills", "mismatch-skill", "references");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, "workflow.json"), `${JSON.stringify(workflow, null, 2)}\n`);
+  const inspected = workflowApi.inspectWorkflowSkill({ skill: "mismatch-skill" });
+  const suppliedHash = "0".repeat(64);
+  await assert.rejects(
+    () => workflowApi.replayWorkflow({ get() { throw new Error("browser must not be reached"); } }, {
+      session: "unused",
+      skill: "mismatch-skill",
+      workflowHash: suppliedHash
+    }),
+    (error) => {
+      assert.equal(error.code, "WORKFLOW_SKILL_HASH_MISMATCH");
+      assert.equal(error.message, "workflow Skill hash mismatch");
+      assert.equal(error.suppliedHash, suppliedHash);
+      assert.equal(error.actualHash, inspected.workflowHash);
+      assert.equal(error.hashAlgorithm, "sha256(stable-json-v1)");
+      assert.equal(error.skill, "mismatch-skill");
+      assert.equal(error.skillScope, "global");
+      assert.equal(error.workflowFile, "references/workflow.json");
+      assert.match(error.recoveryHint, /workflow_skill_inspect/);
+      return true;
+    }
+  );
 });
 
 test("exported Skill replays with an empty local workflows directory", async () => {
@@ -685,4 +837,9 @@ test("exported Skill replays with an empty local workflows directory", async () 
   assert.equal(run.status, "completed");
   assert.equal(run.totalSteps, 0);
   assert.equal(exported.selfContained, true);
+  assert.equal(exported.hashAlgorithm, "sha256(stable-json-v1)");
+  const inspected = workflowApi.inspectWorkflowSkill({ skill: exported.skill });
+  assert.equal(inspected.workflowHash, exported.workflowHash);
+  const imported = workflowApi.importWorkflowSkill({ skill: exported.skill, workflowHash: inspected.workflowHash });
+  assert.equal(imported.name, "Portable Empty");
 });

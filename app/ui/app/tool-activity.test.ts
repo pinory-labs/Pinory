@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { displayToolActivityName, groupAssistantDisplayBlocks, shouldBoundToolActivities, toolActivityStatus } from "./tool-activity.ts";
+import { assistantFinalReplyIndex, buildAssistantTurnProcessLayout, displayToolActivityName, groupAssistantDisplayBlocks, shouldBoundToolActivities, shouldShowAssistantReplyDivider, toolActivityStatus } from "./tool-activity.ts";
 import type { ChatMessageBlock } from "./types.ts";
 
 test("groups an alternating thinking and tool run into one chronological process", () => {
@@ -94,4 +94,76 @@ test("uses concise Chinese labels for common tools and preserves plugin names", 
   assert.equal(displayToolActivityName("read"), "读取文件");
   assert.equal(displayToolActivityName("bash"), "执行命令");
   assert.equal(displayToolActivityName("mcp__browser__inspect"), "mcp__browser__inspect");
+});
+
+test("marks only the first block after the last process item as the final reply", () => {
+  const items = groupAssistantDisplayBlocks([
+    { type: "text", text: "先说明正在处理" },
+    { type: "thinking", thinking: "检查" },
+    { type: "toolCall", toolCallId: "call-1", toolName: "read", input: {} },
+    { type: "text", text: "处理完成" },
+    { type: "image", source: { type: "url", url: "/image.png" } }
+  ]);
+
+  assert.deepEqual(items.map((_, index) => shouldShowAssistantReplyDivider(items, index)), [false, false, true, false]);
+});
+
+test("prefers an explicit Responses phase when separating commentary from the final reply", () => {
+  const items = groupAssistantDisplayBlocks([
+    { type: "text", text: "先说明处理进度", phase: "commentary" },
+    { type: "text", text: "正式结果", phase: "final_answer" },
+    { type: "image", source: { type: "url", url: "/image.png" } }
+  ]);
+
+  assert.deepEqual(items.map((_, index) => shouldShowAssistantReplyDivider(items, index)), [false, true, false]);
+});
+
+test("finds one fold boundary without regrouping the existing process items", () => {
+  const items = groupAssistantDisplayBlocks([
+    { type: "text", text: "progress", phase: "commentary" },
+    { type: "thinking", thinking: "inspect" },
+    { type: "toolCall", toolCallId: "call-1", toolName: "read", input: {} },
+    { type: "text", text: "done", phase: "final_answer" }
+  ]);
+  const originalKeys = items.map((item) => item.key);
+
+  assert.equal(assistantFinalReplyIndex(items), 2);
+  assert.deepEqual(items.map((item) => item.key), originalKeys);
+  assert.deepEqual(items.map((item) => item.kind), ["block", "processGroup", "block"]);
+});
+
+test("keeps an early final phase inside the process when later tool work continues", () => {
+  const items = groupAssistantDisplayBlocks([
+    { type: "text", text: "premature result", phase: "final_answer" },
+    { type: "toolCall", toolCallId: "call-1", toolName: "read", input: {} },
+    { type: "text", text: "actual result" }
+  ]);
+
+  assert.equal(assistantFinalReplyIndex(items), 2);
+});
+
+test("finds one process boundary across all assistant messages in a turn", () => {
+  const firstItems = groupAssistantDisplayBlocks([
+    { type: "text", text: "planning", phase: "commentary" },
+    { type: "thinking", thinking: "inspect" }
+  ]);
+  const secondItems = groupAssistantDisplayBlocks([
+    { type: "toolCall", toolCallId: "call-1", toolName: "read", input: {} },
+    { type: "text", text: "still working", phase: "commentary" }
+  ]);
+  const finalItems = groupAssistantDisplayBlocks([
+    { type: "text", text: "finished", phase: "final_answer" },
+    { type: "image", source: { type: "url", url: "/result.png" } }
+  ]);
+  const layout = buildAssistantTurnProcessLayout([
+    { messageId: "assistant-1", items: firstItems },
+    { messageId: "assistant-2", items: secondItems },
+    { messageId: "assistant-3", items: finalItems }
+  ]);
+
+  assert.equal(layout.firstMessageId, "assistant-1");
+  assert.equal(layout.finalIndex, firstItems.length + secondItems.length);
+  assert.deepEqual(layout.itemIndexesByMessageId.get("assistant-1"), [0, 1]);
+  assert.deepEqual(layout.itemIndexesByMessageId.get("assistant-2"), [2, 3]);
+  assert.deepEqual(layout.itemIndexesByMessageId.get("assistant-3"), [4, 5]);
 });

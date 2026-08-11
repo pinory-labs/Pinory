@@ -11,9 +11,9 @@ PiAgentUI 的发送栏能力选择器用于显式调用 Skill、插件能力组�
 | 插件启用 | 插件的 manifest、Skill、面板和 MCP 声明进入当前项目运行范围 | 否；全局启用会被没有项目覆盖的项目继承 |
 | Skill 模型可见 | `disable-model-invocation` 不为 `true`，Skill 会进入模型可发现资源 | 否；为 `true` 时才需要显式选择或 `/skill` |
 | 本轮显式 Skill/能力 | 强制把指定指导和工具集附加到这一轮 | 只用于手动 Skill、临时强调或启用尚未启用的插件 |
-| MCP 工具 schema 激活 | 工具名和参数已进入本轮可调用集合 | eager 工具自动激活；deferred 工具由模型按需搜索激活 |
+| MCP 工具 schema 激活 | 工具名和参数已进入本轮可调用集合 | eager 工具自动激活；deferred 工具按准确调用引用或本地搜索激活 |
 
-因此，已经启用且模型可见的插件 Skill 不要求用户重复选择。用户说出任务即可；工具延迟搜索属于模型内部加载过程，不应转嫁给用户。
+因此，已经启用且模型可见的插件 Skill 不要求用户重复选择。用户说出任务即可；工具解析和延迟搜索属于平台与模型的内部过程，不应转嫁给用户。
 
 ## 静态能力目录
 
@@ -80,11 +80,21 @@ runtime plan 中省略 `config.tools` 表示元数据尚未就绪，不等同于
 }
 ```
 
-deferred server 的所有工具仍注册在 Pi 会话中，但初始请求只携带一个轻量的 `piagentui_search_tools` schema。能力组明确声明 `tools` 子集时，PiAgentUI 在 prompt 前精确追加该子集；能力组只声明整个 deferred server 时，选择 Skill 不会激活该 server 的全部 Schema，模型仍通过搜索器按需激活少量工具。搜索不使用 embedding、数据库或网络。
+已启用插件的 MCP 工具进入当前项目经过启用状态和策略过滤的服务端目录。eager 工具维持原有直接调用；只要存在 deferred server，初始请求只额外携带一个稳定的小工具：
 
-模型负责自动完成按需搜索。一个流程同时点名多个必需工具时，必须逐个按精确工具名搜索，直到全部激活；一次有界结果未包含某工具，不得解释为插件没有该工具，更不得跳过对应步骤。搜索默认返回 3 项、最多 6 项，因此宽泛查询可能只返回同类工具的一部分。
+- `piagentui_search_tools`：按准确工具名或任务描述搜索，并按需激活少量原生工具 Schema。
 
-工具激活在会话内只追加。用户切换工具预设时会重建基础活动集，清除已经延迟加载的工具。支持 Pi 原生 deferred tools 的模型可以保持稳定缓存前缀；其他模型仍能正确调用新工具，但下一次请求可能因工具列表变化降低缓存命中。
+初始工具描述只附带每个已启用插件的一行名称和工具数量，不注入完整工具目录。搜索不使用 embedding、数据库、网络或额外模型调用。
+
+Skill 正文或普通 prompt 中以调用表达式或结构化 `tool` 字段使用准确工具名时，PiAgentUI 在首个模型请求前本地解析这些引用并激活真实工具 Schema。模型在运行中通过 `read` 读取独立 Skill 后，PiAgentUI 也会在下一次模型请求前解析其中的调用表达式。两个路径都不启动 MCP worker，也不需要额外模型调用。普通文字提及不会自动激活，避免把“禁止调用”列表误当成依赖。
+
+PiAgentUI 不使用“代理工具内部直接执行目标工具”的方式。模型最终调用的始终是真实工具，因此目标工具原有的参数校验、`tool_call/tool_result` 钩子、权限、Secret Broker、超时、取消、进度、审计和 worker 生命周期保持一致。
+
+能力组明确声明 `tools` 子集时，PiAgentUI 仍可在 prompt 前精确追加该子集；能力组只声明整个 deferred server 时，不会激活该 server 的全部 Schema。
+
+模型只在工具名未知，或者运行中出现尚未激活的准确工具名时使用搜索器。搜索默认返回 3 项、最多 6 项，因此宽泛查询可能只返回同类工具的一部分；准确名称搜索优先于描述匹配。已经在发送前或独立 Skill 调用表达式中使用的准确工具会本地激活，不依赖有界搜索结果。
+
+按需产生的原生工具激活在会话内只追加。用户切换工具预设时会重建基础活动集，清除已经延迟加载的工具。首次激活真实 Schema 时工具前缀会增加，后续轮次保持稳定；这是为保留完整执行生命周期而接受的有限缓存变化。
 
 不要在未经代理协议验证时手工开启模型的 `supportsToolSearch` 或 `supportsToolReferences`。Pi 的兼容回退已经保证正确性。
 
@@ -108,7 +118,7 @@ PiAgentUI 读取 OpenClaw 顶层 `contracts`、`toolMetadata` 和 `activation`�
 
 `tools` 省略时，eager server 使用所列 server 的全部缓存工具；deferred server 保持搜索加载，不会因选择能力而一次激活全部工具。需要稳定激活固定子集时应明确填写 `tools`。core 不允许按插件 ID 写特殊分支。
 
-独立的全局或项目 Skill 不会自动继承另一插件 capability set 的 `toolSets`。这类跨插件流程应在 Skill 指导中点名所需工具并要求模型精确搜索，或者由一个 manifest capability set 显式声明固定 `tools` 子集。
+独立的全局或项目 Skill 不会隐式继承另一插件的全部 capability set。跨插件流程在调用示例中使用准确工具名即可，平台会在 Skill 发送或读取后本地激活真实工具；只有纯文字提及且工具尚未激活时，模型才使用通用搜索器。Skill 不需要写 `piagentui_search_tools` 指令。需要发送前检查插件或固定预激活一组 Schema 时，仍可由 manifest capability set 显式声明 `tools` 子集，但该元数据不是普通 Skill 正确执行的前置条件。
 
 ## 包管理边界
 

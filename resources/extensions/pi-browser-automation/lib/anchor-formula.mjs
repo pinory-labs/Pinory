@@ -69,7 +69,7 @@ export function compileAnchorFormula(formula) {
     }
     if (SELECTOR_METHODS.has(name)) {
       if (["find", "closest", "filter", "has", "not"].includes(name) && !rawArgument) throw new Error(`${name}() requires a selector argument`);
-      operations.push({ name, selector: rawArgument ? compileSelector(unquote(rawArgument)) : null });
+      operations.push({ name, selector: rawArgument ? compileSelector(unquote(rawArgument, { preserveNestedEscapes: true })) : null });
     } else if (name === "eq") {
       if (!/^-?\d+$/.test(rawArgument ?? "")) throw new Error("eq() requires an integer argument");
       operations.push({ name, index: Number(rawArgument) });
@@ -183,7 +183,7 @@ function readBalanced(source, startIndex) {
   throw new Error("anchor formula has an unclosed parenthesis");
 }
 
-function unquote(value) {
+function unquote(value, { preserveNestedEscapes = false } = {}) {
   const source = String(value ?? "").trim();
   const quote = source[0];
   if (!source || !["'", '"'].includes(quote) || source.at(-1) !== quote) throw new Error("anchor selector arguments must be quoted strings");
@@ -191,7 +191,11 @@ function unquote(value) {
   let escaped = false;
   for (let index = 1; index < source.length - 1; index += 1) {
     const character = source[index];
-    if (escaped) { result += character === "n" ? "\n" : character === "t" ? "\t" : character; escaped = false; }
+    if (escaped) {
+      if (preserveNestedEscapes && character !== quote && character !== "n" && character !== "t") result += `\\${character}`;
+      else result += character === "n" ? "\n" : character === "t" ? "\t" : character;
+      escaped = false;
+    }
     else if (character === "\\") escaped = true;
     else result += character;
   }

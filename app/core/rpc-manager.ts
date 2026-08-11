@@ -215,6 +215,10 @@ export class AgentSessionWrapper {
         const clientMessageId = typedCommand.clientMessageId;
         const promptPromise = this.inner.prompt(promptMessage, options).catch((error: unknown) => {
           if (isNonEmptyString(clientMessageId)) this.removeQueuedClientMessage(clientMessageId);
+          // A provider or transport failure can leave the underlying AgentSession
+          // with stale runtime state. Recreate it on the next command while keeping
+          // the persisted session ID and history intact.
+          this.reloadPending = true;
           throw error;
         });
         void promptPromise.catch(() => undefined);
@@ -700,9 +704,25 @@ function getTools(session: AgentSession): JsonValue {
   const tools = session.getAllTools().map((tool) => ({
     name: tool.name,
     description: tool.description ?? "",
-    active: activeNames.has(tool.name)
+    active: activeNames.has(tool.name),
+    schemaTokens: estimateToolSchemaTokens(tool)
   }));
   return { tools };
+}
+
+export function estimateToolSchemaTokens(tool: unknown): number {
+  if (!tool || typeof tool !== "object") return 0;
+  const candidate = tool as { name?: unknown; description?: unknown; parameters?: unknown };
+  try {
+    const serialized = JSON.stringify({
+      name: typeof candidate.name === "string" ? candidate.name : "",
+      description: typeof candidate.description === "string" ? candidate.description : "",
+      parameters: candidate.parameters ?? {}
+    });
+    return serialized ? Math.max(1, Math.ceil(serialized.length / 4)) : 0;
+  } catch {
+    return 0;
+  }
 }
 
 function expandToolPresetNames(session: AgentSessionLike, toolNames: string[]): string[] {

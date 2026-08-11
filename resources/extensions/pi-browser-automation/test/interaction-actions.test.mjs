@@ -73,6 +73,76 @@ test("humanized click and typing expose bounded input-event receipts", async () 
   assert.equal(typeHarness.commands.filter((entry) => entry.method === "Input.dispatchKeyEvent").length, typed.keyEvents);
 });
 
+test("click reframes a visible target covered by a fixed footer before dispatching input", async () => {
+  let reframed = false;
+  let wheelEvents = 0;
+  const runtime = {
+    interactionMode: "direct",
+    activeFrameLocator: null,
+    mouse: { x: 10, y: 10 },
+    refs: new Map([[9, { selector: "#footer-covered", tag: "button", type: "", text: "Custom" }]]),
+    connection: {
+      async send(method, params = {}) {
+        if (method === "Page.bringToFront") return {};
+        if (method === "Input.dispatchMouseEvent" && params.type === "mouseWheel") {
+          wheelEvents += 1;
+          reframed = true;
+          return {};
+        }
+        if (method !== "Runtime.evaluate") return {};
+        const expression = params.expression;
+        if (expression.includes("return {left:rect.left")) return { result: { value: {
+          left: 120,
+          top: reframed ? 280 : 540,
+          right: 220,
+          bottom: reframed ? 320 : 580,
+          width: 100,
+          height: 40,
+          viewportWidth: 800,
+          viewportHeight: 600,
+          visible: true,
+          covered: !reframed,
+          targetCenter: { x: 170, y: reframed ? 300 : 560 }
+        } } };
+        if (expression.includes("receivesEvents")) return { result: { value: {
+          attached: true,
+          visible: true,
+          receivesEvents: reframed,
+          disabled: false,
+          editable: false,
+          rect: { x: 120, y: reframed ? 280 : 540, width: 100, height: 40 },
+          nodeIdentity: { documentId: "document-1", nodeId: 1 },
+          targetCenter: { x: 170, y: reframed ? 300 : 560 },
+          hitPoint: { x: 170, y: reframed ? 300 : 560 },
+          hitElement: reframed
+            ? { tag: "button", id: "footer-covered", class: "custom" }
+            : { tag: "div", id: "actions", class: "actions fixed" }
+        } } };
+        if (expression.includes("viewportWidth: innerWidth")) return { result: { value: {
+          x: 170,
+          y: reframed ? 300 : 560,
+          width: 100,
+          height: 40,
+          viewportWidth: 800,
+          viewportHeight: 600,
+          disabled: false
+        } } };
+        if (expression.includes("const timeoutMs")) return { result: { value: { settled: true, elapsed: 1, readyState: "complete" } } };
+        return { result: { value: null } };
+      }
+    }
+  };
+  const manager = {
+    async ensureInteraction() { return runtime; },
+    get() { return runtime; },
+    record() {}
+  };
+
+  const result = await interactions.click(manager, { session: "test", ref: 9 });
+  assert.equal(wheelEvents, 1);
+  assert.equal(result.clicked, true);
+});
+
 test("pointer actions use native button and clickCount envelopes", async () => {
   const doubleHarness = harness();
   await interactions.doubleClick(doubleHarness.manager, { session: "test", ref: 1 });

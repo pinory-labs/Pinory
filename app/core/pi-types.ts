@@ -12,6 +12,7 @@ export type ModelLike = Model<string>;
 export interface ToolInfo {
   name: string;
   description?: string;
+  parameters?: unknown;
 }
 
 export interface NavigateTreeResult {

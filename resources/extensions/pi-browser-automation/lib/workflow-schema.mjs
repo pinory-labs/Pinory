@@ -13,6 +13,9 @@ const conditionOperators = new Set(["eq", "ne", "contains", "matches", "gt", "gt
 const waitStateProperties = new Set(["visible", "text", "value", "attribute", "count", "checked", "selected", "expanded", "disabled"]);
 const namePattern = /^[a-zA-Z_][a-zA-Z0-9_.-]{0,63}$/;
 
+export const WORKFLOW_HASH_ALGORITHM = "sha256(stable-json-v1)";
+export const WORKFLOW_HASH_DESCRIPTION = "SHA-256 of the validated workflow after recursively sorting object keys; not the raw JSON file bytes.";
+
 export function validateWorkflow(input) {
   const errors = [];
   const warnings = [];
@@ -41,6 +44,33 @@ export function assertValidWorkflow(input) {
 
 export function workflowHash(workflow) {
   return createHash("sha256").update(stableStringify(workflow)).digest("hex");
+}
+
+export function validateAndHashWorkflow(rawInput) {
+  let input = rawInput;
+  if (typeof rawInput === "string" || Buffer.isBuffer(rawInput)) {
+    try {
+      input = JSON.parse(String(rawInput));
+    } catch (error) {
+      return {
+        valid: false,
+        errors: [`workflow JSON is invalid: ${error instanceof Error ? error.message : String(error)}`],
+        warnings: [],
+        workflow: null,
+        hash: null,
+        workflowHash: null,
+        hashAlgorithm: WORKFLOW_HASH_ALGORITHM,
+        hashDescription: WORKFLOW_HASH_DESCRIPTION
+      };
+    }
+  }
+  const validation = validateWorkflow(input);
+  return {
+    ...validation,
+    workflowHash: validation.hash,
+    hashAlgorithm: WORKFLOW_HASH_ALGORITHM,
+    hashDescription: WORKFLOW_HASH_DESCRIPTION
+  };
 }
 
 export function isValueReference(value) {
@@ -125,8 +155,32 @@ function validateSteps(steps, path, workflow, ids, counters, errors, warnings, d
       else validateSteps(step.steps, `${stepPath}.steps`, workflow, ids, counters, errors, warnings, depth + 1);
       continue;
     }
+    if (step.type === "foreachTarget") {
+      validateTargetSetStep(step, stepPath, workflow, ids, counters, errors, warnings, depth);
+      continue;
+    }
     errors.push(`${stepPath}.type is unsupported`);
   }
+}
+
+function validateTargetSetStep(step, path, workflow, ids, counters, errors, warnings, depth) {
+  if (step.targetRef !== undefined) {
+    if (!namePattern.test(String(step.targetRef)) || !workflow.targets?.[step.targetRef]) errors.push(`${path}.targetRef references an unknown target`);
+    if (step.locator !== undefined || step.selector !== undefined) errors.push(`${path} must not combine targetRef with an inline locator`);
+  } else {
+    const locator = step.locator ?? step.selector;
+    if (locator === undefined) errors.push(`${path} requires targetRef, locator, or selector`);
+    else validateLocator(locator, path, workflow, errors);
+  }
+  if (!namePattern.test(String(step.as ?? ""))) errors.push(`${path}.as must be a valid target variable name`);
+  const maximum = Number(step.maxIterations ?? 100);
+  if (!Number.isInteger(maximum) || maximum < 1 || maximum > 1000) errors.push(`${path}.maxIterations must be between 1 and 1000`);
+  if (step.allowEmpty !== undefined && typeof step.allowEmpty !== "boolean") errors.push(`${path}.allowEmpty must be a boolean`);
+  if (step.collectAs !== undefined && !namePattern.test(String(step.collectAs))) errors.push(`${path}.collectAs must be a valid variable name`);
+  if (step.collectAs !== undefined && step.result === undefined) errors.push(`${path}.result is required when collectAs is set`);
+  if (step.result !== undefined) validateNestedReferences(step.result, `${path}.result`, workflow, errors);
+  if (!Array.isArray(step.steps)) errors.push(`${path}.steps must be an array`);
+  else validateSteps(step.steps, `${path}.steps`, workflow, ids, counters, errors, warnings, depth + 1);
 }
 
 function validateExecutionPolicy(step, path, errors) {
@@ -218,6 +272,7 @@ function validOption(option) {
 
 function validLocator(locator) {
   if (typeof locator === "string") return locator.length > 0 && locator.length <= 4000;
+  if (isTargetReference(locator)) return true;
   return Boolean(locator && typeof locator === "object" && locator.version === 1 && Array.isArray(locator.candidates) && locator.candidates.length > 0);
 }
 
@@ -226,6 +281,7 @@ function validateLocator(locator, path, workflow, errors) {
     errors.push(`${path} requires a locator or selector`);
     return;
   }
+  if (isTargetReference(locator)) return;
   if (typeof locator === "string") return;
   if (locator.candidates.length > 12) errors.push(`${path}.candidates must contain at most 12 entries`);
   const strategies = new Set(["selector", "xpath", "text", "role", "label", "anchor"]);
@@ -248,6 +304,10 @@ function validateNestedReferences(value, path, workflow, errors) {
     return;
   }
   if (!value || typeof value !== "object") return;
+  if (isTargetReference(value)) {
+    if (!namePattern.test(String(value.$target))) errors.push(`${path}.$target must be a valid target variable name`);
+    return;
+  }
   if (isValueReference(value)) {
     validateValue(value, path, workflow, errors);
     return;
@@ -257,6 +317,10 @@ function validateNestedReferences(value, path, workflow, errors) {
 
 function isSensitiveReference(value, workflow) {
   return Boolean(value?.$param && workflow.parameters[value.$param]?.sensitive === true);
+}
+
+function isTargetReference(value) {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 1 && typeof value.$target === "string");
 }
 
 function matchesType(value, type) {

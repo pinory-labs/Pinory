@@ -16,14 +16,6 @@ export type TurnPlanDetails = {
   };
 };
 
-type MessageRecord = {
-  role?: unknown;
-  content?: unknown;
-  toolName?: unknown;
-  toolCallId?: unknown;
-  [key: string]: unknown;
-};
-
 const statusSchema = Type.Union([
   Type.Literal("pending"),
   Type.Literal("in_progress"),
@@ -54,11 +46,6 @@ export default function piAgentUiTurnPlan(pi: ExtensionAPI): void {
   pi.on("session_start", reset);
   pi.on("session_tree", reset);
   pi.on("session_shutdown", reset);
-
-  pi.on("context", (event) => {
-    const messages = projectTurnPlanContext(event.messages, items.length > 0);
-    return messages === event.messages ? undefined : { messages: messages as typeof event.messages };
-  });
 
   pi.on("before_agent_start", (event) => {
     if (!(event.systemPromptOptions.selectedTools ?? []).includes(turnPlanToolName)) return undefined;
@@ -116,69 +103,12 @@ export function normalizeTurnPlanItems(value: unknown): TurnPlanItem[] {
   return result;
 }
 
-export function projectTurnPlanContext<T>(messages: T[], keepLatest: boolean): T[] {
-  let keptResult = false;
-  let keptCall = false;
-  let changed = false;
-  const projected: T[] = [];
-
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (!isRecord(message)) {
-      projected.push(message);
-      continue;
-    }
-
-    if (isTurnPlanToolResult(message)) {
-      if (keepLatest && !keptResult) {
-        keptResult = true;
-        projected.push(message);
-      } else {
-        changed = true;
-      }
-      continue;
-    }
-
-    if (message.role === "assistant" && Array.isArray(message.content)) {
-      let removedCall = false;
-      const content = [...message.content].reverse().filter((block) => {
-        if (!isTurnPlanToolCall(block)) return true;
-        if (keepLatest && keptResult && !keptCall) {
-          keptCall = true;
-          return true;
-        }
-        removedCall = true;
-        return false;
-      }).reverse();
-      if (removedCall) {
-        changed = true;
-        if (content.length > 0) projected.push({ ...message, content } as T);
-        continue;
-      }
-    }
-
-    projected.push(message);
-  }
-
-  if (!changed) return messages;
-  return projected.reverse();
-}
-
 function formatTurnPlanResult(items: TurnPlanItem[]): string {
   if (items.length === 0) return "Turn plan cleared.";
   const completed = items.filter((item) => item.status === "completed" || item.status === "cancelled").length;
   const current = items.find((item) => item.status === "in_progress")
     ?? items.find((item) => item.status === "pending");
   return `Turn plan updated: ${completed}/${items.length}.${current ? ` Current: ${current.title}` : ""}`;
-}
-
-function isTurnPlanToolResult(message: MessageRecord): boolean {
-  return (message.role === "toolResult" || message.role === "tool") && message.toolName === turnPlanToolName;
-}
-
-function isTurnPlanToolCall(value: unknown): boolean {
-  return isRecord(value) && value.type === "toolCall" && value.name === turnPlanToolName
-    || isRecord(value) && value.type === "toolCall" && value.toolName === turnPlanToolName;
 }
 
 function normalizeTitle(value: unknown): string {
@@ -200,6 +130,6 @@ function uniqueId(baseId: string, usedIds: Set<string>): string {
   return `${baseId}-${suffix}`;
 }
 
-function isRecord(value: unknown): value is MessageRecord {
+function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
