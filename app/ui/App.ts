@@ -58,7 +58,7 @@ import ToolActivityGroup from "./components/ToolActivityGroup.vue";
 import FileWorkspace from "./components/FileWorkspace.vue";
 import ProjectExplorer from "./components/ProjectExplorer.vue";
 import SecretApprovalDialog from "./components/SecretApprovalDialog.vue";
-import CapabilitySpeechSettings from "./components/CapabilitySpeechSettings.vue";
+import CapabilityParameterSettings from "./components/CapabilityParameterSettings.vue";
 import type { PendingSecretRequest, SecretApprovalStatus } from "./app/secret-approval";
 import { isAbortMessage } from "../shared/abort-message";
 import { parseMediaTaskSummary } from "../shared/media-task-summary";
@@ -385,7 +385,7 @@ type SettingsPanelId = "runtime" | "model" | "resources" | "about";
 
 export default defineComponent({
   name: "App",
-  components: { AssistantProcessGroup, FileWorkspace, ProjectExplorer, ReviewPanel, ToolActivityGroup, SecretApprovalDialog, CapabilitySpeechSettings },
+  components: { AssistantProcessGroup, FileWorkspace, ProjectExplorer, ReviewPanel, ToolActivityGroup, SecretApprovalDialog, CapabilityParameterSettings },
   setup() {
     const projects = ref<Project[]>([]);
     const sessions = ref<Session[]>([]);
