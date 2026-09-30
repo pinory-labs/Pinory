@@ -545,7 +545,7 @@ export type ModelConfigProvider = {
 
 export type ModelCapabilityKind = "embedding" | "imageGeneration" | "videoGeneration" | "textToSpeech" | "speechToText";
 
-export type CapabilityModelConfig = {
+export type CapabilityModelConfig = import("../../shared/media-capabilities").CapabilityModelDetails & {
   id: string;
   name: string;
   provider: string;
@@ -553,22 +553,10 @@ export type CapabilityModelConfig = {
   baseUrl: string;
   apiKey: string;
   authHeader: boolean;
-  imageResponseMode: string;
-  videoCreateEndpointMode: string;
-  defaultImageSize?: string;
-  defaultVideoSize?: string;
-  referenceImageFormat?: string;
-  mediaOperations?: string[];
-  speechFormatMode: string;
-  transcriptionFormatMode: string;
   input: string[];
   output: string[];
   dimensions: number | null;
   timeoutMs: number | null;
-  maxInputImages: number | null;
-  maxInputBytes: number | null;
-  maxInputImageSide: number | null;
-  maxInputImagePixels: number | null;
 };
 
 export type CapabilityModelGroup = {

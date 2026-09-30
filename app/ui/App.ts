@@ -18,7 +18,7 @@ import {
   upsertMessageById
 } from "./app/message-flow";
 import { isImageMediaPath, isVideoMediaPath, mediaBlockDedupeKey, normalizeMarkdownMediaUrl, splitMarkdownMediaBlocks } from "./app/markdown-media";
-import { capabilityApiOptions, capabilityKindDescriptions, capabilityKindLabels, capabilityManagerTabs, defaultCapabilityInput, defaultCapabilityOutput, imageResponseModeOptions, speechFormatModeOptions, transcriptionFormatModeOptions, videoCreateEndpointModeOptions } from "./app/model-capabilities";
+import { capabilityApiOptions, capabilityKindDescriptions, capabilityKindLabels, capabilityManagerTabs, defaultCapabilityInput, defaultCapabilityOutput } from "./app/model-capabilities";
 import { mergeFetchedModelDrafts, modelConfigFingerprint } from "./app/model-manager-state";
 import { attachPromptModelSelection, reconcileRuntimeModelSelection, snapshotPromptModelSelection, type PromptModelSelection } from "./app/model-selection";
 import { stripPromptMetadataBlocks } from "./app/prompt-metadata";
@@ -60,7 +60,6 @@ import ProjectExplorer from "./components/ProjectExplorer.vue";
 import SecretApprovalDialog from "./components/SecretApprovalDialog.vue";
 import type { PendingSecretRequest, SecretApprovalStatus } from "./app/secret-approval";
 import { isAbortMessage } from "../shared/abort-message";
-import { mediaOperationOptions, mediaProtocolCapabilities } from "../shared/model-capability-protocols";
 import { parseMediaTaskSummary } from "../shared/media-task-summary";
 import { parseTurnPlanResult, turnPlanToolName, type TurnPlanState } from "../shared/turn-plan";
 import { compactSkillInvocationContent } from "../shared/skill-invocation";
@@ -1778,22 +1777,13 @@ export default defineComponent({
         baseUrl: model.baseUrl ?? "",
         apiKey: model.apiKey ?? "",
         authHeader: model.authHeader ?? false,
-        imageResponseMode: model.imageResponseMode ?? "auto",
-        videoCreateEndpointMode: model.videoCreateEndpointMode ?? "auto",
-        defaultImageSize: model.defaultImageSize ?? "",
-        defaultVideoSize: model.defaultVideoSize ?? "",
-        referenceImageFormat: model.referenceImageFormat ?? "auto",
-        mediaOperations: model.mediaOperations ? [...model.mediaOperations] : [],
-        speechFormatMode: model.speechFormatMode ?? "auto",
-        transcriptionFormatMode: model.transcriptionFormatMode ?? "auto",
         input: model.input && model.input.length > 0 ? [...model.input] : defaultCapabilityInput(kind),
         output: model.output && model.output.length > 0 ? [...model.output] : defaultCapabilityOutput(kind),
         dimensions: model.dimensions ?? null,
         timeoutMs: model.timeoutMs ?? null,
-        maxInputImages: model.maxInputImages ?? null,
-        maxInputBytes: model.maxInputBytes ?? null,
-        maxInputImageSide: model.maxInputImageSide ?? null,
-        maxInputImagePixels: model.maxInputImagePixels ?? null
+        capabilities: model.capabilities ? JSON.parse(JSON.stringify(model.capabilities)) : undefined,
+        transport: model.transport ? JSON.parse(JSON.stringify(model.transport)) : undefined,
+        limits: model.limits ? JSON.parse(JSON.stringify(model.limits)) : undefined
       };
     }
 
@@ -1916,8 +1906,8 @@ export default defineComponent({
       const provider = capabilityProviderOptions.value[0];
       const model = createCapabilityModelDraft(kind, provider ? {
         provider: provider.name,
-        baseUrl: provider.baseUrl,
-        apiKey: provider.apiKey,
+        baseUrl: "",
+        apiKey: "",
         authHeader: provider.authHeader
       } : {});
       const models = [...group.models, model];
@@ -1964,14 +1954,28 @@ export default defineComponent({
       };
     }
 
+    const capabilityTimeoutSeconds = computed({
+      get: () => selectedCapabilityModel.value?.timeoutMs ? selectedCapabilityModel.value.timeoutMs / 1000 : null,
+      set: (value: number | string | null) => {
+        if (selectedCapabilityModel.value) selectedCapabilityModel.value.timeoutMs = value === "" || value === null ? null : Number(value) * 1000;
+      }
+    });
+
     function applyCapabilityProvider(kind: ModelCapabilityKind, model: CapabilityModelConfig, providerName: string) {
+      if (model.provider !== providerName) resetCapabilityModelDetails(model);
       const provider = capabilityProviderOptions.value.find((item) => item.name === providerName);
       model.provider = providerName;
       if (!provider) return;
-      model.baseUrl = provider.baseUrl;
-      model.apiKey = provider.apiKey;
+      model.baseUrl = "";
+      model.apiKey = "";
       model.authHeader = provider.authHeader;
       refreshCapabilityDefaultModel(kind);
+    }
+
+    function resetCapabilityModelDetails(model: CapabilityModelConfig) {
+      model.capabilities = undefined;
+      model.transport = undefined;
+      model.limits = undefined;
     }
 
     function handleCapabilityProviderChange(kind: ModelCapabilityKind, model: CapabilityModelConfig, event: Event) {
@@ -8404,18 +8408,13 @@ export default defineComponent({
       activeCapabilityLabel,
       activeCapabilityDescription,
       selectedCapabilityModel,
+      capabilityTimeoutSeconds,
       selectedCapabilityModelIndex,
       isExecutableCapabilityKind,
       isCapabilityToolEnabled,
       handleCapabilityToolEnabledChange,
       capabilityManagerTabs,
       capabilityApiOptions,
-      mediaOperationOptions,
-      mediaProtocolCapabilities,
-      imageResponseModeOptions,
-      videoCreateEndpointModeOptions,
-      speechFormatModeOptions,
-      transcriptionFormatModeOptions,
       capabilityProviderOptions,
       capabilityFetchedModels,
       capabilityFetchingKey,
@@ -8738,6 +8737,7 @@ export default defineComponent({
       openCapabilityQuickSettings,
       applyCapabilityProvider,
       handleCapabilityProviderChange,
+      resetCapabilityModelDetails,
       fetchCapabilityModels,
       capabilityFetchKey,
       capabilityModelKey,

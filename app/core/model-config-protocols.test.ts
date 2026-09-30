@@ -19,18 +19,10 @@ function createModel(api: string, id = api || "default-protocol"): UiCapabilityM
     baseUrl: "https://example.test/v1",
     apiKey: "test-key",
     authHeader: true,
-    imageResponseMode: "auto",
-    videoCreateEndpointMode: "auto",
-    speechFormatMode: "auto",
-    transcriptionFormatMode: "auto",
     input: ["text"],
     output: ["text"],
     dimensions: null,
-    timeoutMs: null,
-    maxInputImages: null,
-    maxInputBytes: null,
-    maxInputImageSide: null,
-    maxInputImagePixels: null
+    timeoutMs: null
   };
 }
 
@@ -75,12 +67,12 @@ test("media declarations cannot expand protocol capabilities or use unknown enco
   const groups = createGroups();
   const model = createModel("openai-videos");
   groups.videoGeneration.models = [model];
-  model.mediaOperations = ["text", "keyframe"];
-  model.referenceImageFormat = "data-url";
+  model.capabilities = { operations: ["text", "keyframe"] };
+  model.transport = { referenceImageFormat: "data-url" };
   assert.doesNotThrow(() => assertCapabilityModelProtocols(groups));
-  model.mediaOperations = ["reference"];
+  model.capabilities = { operations: ["reference"] };
   assert.throws(() => assertCapabilityModelProtocols(groups), /不支持所选输入用途/);
-  model.mediaOperations = [];
-  model.referenceImageFormat = "base64";
-  assert.throws(() => assertCapabilityModelProtocols(groups), /附件传递方式/);
+  model.capabilities = {};
+  model.transport = { referenceImageFormat: "base64" as never };
+  assert.throws(() => assertCapabilityModelProtocols(groups), /referenceImageFormat/);
 });

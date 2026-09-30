@@ -1,9 +1,23 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { createServer } from "node:http";
-import test from "node:test";
+import test, { after } from "node:test";
 import { FormData as UndiciFormData } from "undici";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import modelCapabilities, {
+import type {
+  ResolvedCapabilityModel
+} from "./index.ts";
+
+const testHome = mkdtempSync(join(tmpdir(), "pi-capability-tools-"));
+process.env.PIAGENTUI_HOME = testHome;
+after(() => {
+  assert.equal(dirname(testHome), resolve(tmpdir()));
+  assert.ok(basename(testHome).startsWith("pi-capability-tools-"));
+  rmSync(testHome, { recursive: true, force: true });
+});
+const { default: modelCapabilities,
   CapabilityRequestTimeoutError,
   CapabilityRequestSetupError,
   CapabilityTransportError,
@@ -13,8 +27,7 @@ import modelCapabilities, {
   requestImage,
   resolveCapabilityTimeoutMs,
   setCapabilityFetchForTests,
-  type ResolvedCapabilityModel
-} from "./index.ts";
+} = await import("./index.ts");
 import type { MediaTaskRecord, MediaTaskRegistry } from "../../media-task-registry.ts";
 
 type BeforeAgentStartHandler = (event: {
@@ -552,18 +565,10 @@ function createResolvedModel(): ResolvedCapabilityModel {
       baseUrl: "",
       apiKey: "",
       authHeader: false,
-      imageResponseMode: "auto",
-      videoCreateEndpointMode: "auto",
-      speechFormatMode: "auto",
-      transcriptionFormatMode: "auto",
       input: ["text", "image"],
       output: ["image"],
       dimensions: null,
-      timeoutMs: null,
-      maxInputImages: null,
-      maxInputBytes: null,
-      maxInputImageSide: null,
-      maxInputImagePixels: null
+      timeoutMs: null
     },
     baseUrl: "https://images.example.test/v1",
     apiKey: "test-key",

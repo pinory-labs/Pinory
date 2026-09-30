@@ -1758,7 +1758,7 @@
                           >
                             模型 ID
                             <span class="capability-model-id-row">
-                              <input v-model="selectedCapabilityModel.id" type="text" placeholder="例如 text-embedding-3-large / gpt-image-1" />
+                              <input v-model="selectedCapabilityModel.id" type="text" placeholder="例如 text-embedding-3-large / gpt-image-1" @change="resetCapabilityModelDetails(selectedCapabilityModel)" />
                               <button
                                 type="button"
                                 :disabled="capabilityFetchingKey === capabilityFetchKey(activeCapabilityKind, selectedCapabilityModelIndex)"
@@ -1778,7 +1778,7 @@
                                 class="capability-model-choice"
                                 :class="{ active: selectedCapabilityModel.id === modelId }"
                               >
-                                <input v-model="selectedCapabilityModel.id" type="radio" :value="modelId" @change="activeCapabilityPickerKey = ''" />
+                                <input v-model="selectedCapabilityModel.id" type="radio" :value="modelId" @change="resetCapabilityModelDetails(selectedCapabilityModel); activeCapabilityPickerKey = ''" />
                                 <span>{{ modelId }}</span>
                               </label>
                             </div>
@@ -1789,29 +1789,28 @@
                           </label>
                           <label class="field-line">
                             协议
-                            <select v-model="selectedCapabilityModel.api">
+                            <select v-model="selectedCapabilityModel.api" @change="resetCapabilityModelDetails(selectedCapabilityModel)">
                               <option v-for="api in capabilityApiOptions[activeCapabilityKind]" :key="api.id" :value="api.id">{{ api.label }}</option>
                             </select>
                           </label>
                           <label class="field-line wide-field">
                             API 地址
-                            <input v-model="selectedCapabilityModel.baseUrl" type="text" placeholder="留空时由插件自行处理" />
+                            <input v-model="selectedCapabilityModel.baseUrl" type="text" placeholder="留空继承供应商地址" />
                           </label>
                           <label class="field-line">
                             API Key
-                            <input v-model="selectedCapabilityModel.apiKey" type="password" placeholder="可用 $ENV" />
+                            <input v-model="selectedCapabilityModel.apiKey" type="password" placeholder="留空继承供应商密钥；可用 $ENV" />
                           </label>
                           <label v-if="activeCapabilityKind === 'embedding'" class="field-line">
                             向量维度
                             <input v-model.number="selectedCapabilityModel.dimensions" type="number" min="1" step="1" placeholder="可空" />
                           </label>
                           <label class="field-line">
-                            超时毫秒
-                            <input v-model.number="selectedCapabilityModel.timeoutMs" type="number" min="100" step="100" placeholder="可空" />
+                            超时（秒）
+                            <input v-model.number="capabilityTimeoutSeconds" type="number" min="1" step="1" placeholder="留空使用系统超时" />
                           </label>
                         </div>
                         <div class="model-card-options">
-                          <label><input v-model="selectedCapabilityModel.authHeader" type="checkbox" /> 自动加 Authorization: Bearer</label>
                           <label>
                             <input
                               :checked="activeCapabilityGroup.defaultModel === capabilityModelKey(selectedCapabilityModel)"
@@ -1822,106 +1821,8 @@
                             默认
                           </label>
                         </div>
-                        <div v-if="activeCapabilityKind === 'imageGeneration' || activeCapabilityKind === 'videoGeneration'" class="model-card-grid capability-model-grid">
-                          <label v-if="selectedCapabilityModel.api !== 'openai-images' && selectedCapabilityModel.api !== 'openai-videos'" class="field-line">
-                            附件传递方式
-                            <select v-model="selectedCapabilityModel.referenceImageFormat">
-                              <option value="auto">按协议选择（推荐）</option>
-                              <option value="data-url">Base64 Data URI（上游须支持）</option>
-                              <option value="url">可访问的图片 URL</option>
-                            </select>
-                          </label>
-                          <label v-if="activeCapabilityKind === 'imageGeneration' && selectedCapabilityModel.api !== 'google-generative-ai'" class="field-line">
-                            默认图片尺寸
-                            <input v-model="selectedCapabilityModel.defaultImageSize" type="text" placeholder="可空；Agnes 默认为 1K" />
-                          </label>
-                          <label v-if="activeCapabilityKind === 'videoGeneration'" class="field-line">
-                            默认视频尺寸
-                            <input v-model="selectedCapabilityModel.defaultVideoSize" type="text" placeholder="按上游文档填写，如 720P 或 1280x720" />
-                          </label>
-                          <label class="field-line">
-                            限定输入用途（留空按协议）
-                            <select v-model="selectedCapabilityModel.mediaOperations" multiple>
-                              <option v-for="option in mediaOperationOptions[activeCapabilityKind].filter(item => mediaProtocolCapabilities(selectedCapabilityModel?.api || '').operations.includes(item.id))" :key="option.id" :value="option.id">{{ option.label }}</option>
-                            </select>
-                          </label>
-                        </div>
-                        <details v-if="activeCapabilityKind === 'imageGeneration'" class="capability-advanced-panel">
-                          <summary>高级兼容</summary>
-                          <div class="model-card-grid capability-model-grid">
-                            <label class="field-line">
-                              最多参考图
-                              <input v-model.number="selectedCapabilityModel.maxInputImages" type="number" min="1" step="1" placeholder="空为不限制" />
-                            </label>
-                            <label class="field-line">
-                              参考图总大小
-                              <input v-model.number="selectedCapabilityModel.maxInputBytes" type="number" min="1" step="1" placeholder="字节，空为默认 10MB" />
-                            </label>
-                            <label class="field-line">
-                              参考图最长边
-                              <input v-model.number="selectedCapabilityModel.maxInputImageSide" type="number" min="1" step="1" placeholder="像素，空为默认 2560" />
-                            </label>
-                            <label class="field-line">
-                              参考图总像素
-                              <input v-model.number="selectedCapabilityModel.maxInputImagePixels" type="number" min="1" step="1" placeholder="空为默认 5000000" />
-                            </label>
-                          </div>
-                          <label class="field-line">
-                            返回格式参数
-                            <select v-model="selectedCapabilityModel.imageResponseMode">
-                              <option v-for="option in imageResponseModeOptions" :key="option.id" :value="option.id">{{ option.label }}</option>
-                            </select>
-                          </label>
-                          <p class="settings-note">默认不额外发送返回格式参数；只有上游明确要求 response_format、extra_body 或 return_base64 时再调整。</p>
-                        </details>
-                        <details v-else-if="activeCapabilityKind === 'videoGeneration'" class="capability-advanced-panel">
-                          <summary>高级兼容</summary>
-                          <div class="model-card-grid capability-model-grid">
-                            <label class="field-line">
-                              最多参考图
-                              <input v-model.number="selectedCapabilityModel.maxInputImages" type="number" min="1" step="1" placeholder="空为不限制" />
-                            </label>
-                            <label class="field-line">
-                              参考图总大小
-                              <input v-model.number="selectedCapabilityModel.maxInputBytes" type="number" min="1" step="1" placeholder="字节，空为默认 10MB" />
-                            </label>
-                            <label class="field-line">
-                              参考图最长边
-                              <input v-model.number="selectedCapabilityModel.maxInputImageSide" type="number" min="1" step="1" placeholder="像素，空为默认 2560" />
-                            </label>
-                            <label class="field-line">
-                              参考图总像素
-                              <input v-model.number="selectedCapabilityModel.maxInputImagePixels" type="number" min="1" step="1" placeholder="空为默认 5000000" />
-                            </label>
-                          </div>
-                          <label v-if="selectedCapabilityModel.api === 'openai-video-async'" class="field-line">
-                            创建端点
-                            <select v-model="selectedCapabilityModel.videoCreateEndpointMode">
-                              <option v-for="option in videoCreateEndpointModeOptions" :key="option.id" :value="option.id">{{ option.label }}</option>
-                            </select>
-                          </label>
-                          <p class="settings-note">文件上传与 Agnes 协议使用各自的创建、查询流程；附件格式按协议选择。Base64 模式只用于已确认支持该格式的上游。</p>
-                        </details>
-                        <details v-else-if="activeCapabilityKind === 'textToSpeech'" class="capability-advanced-panel">
-                          <summary>高级兼容</summary>
-                          <label class="field-line">
-                            音频格式参数
-                            <select v-model="selectedCapabilityModel.speechFormatMode">
-                              <option v-for="option in speechFormatModeOptions" :key="option.id" :value="option.id">{{ option.label }}</option>
-                            </select>
-                          </label>
-                          <p class="settings-note">默认仅在工具调用明确指定格式时发送 response_format；普通朗读保持最少参数。</p>
-                        </details>
-                        <details v-else-if="activeCapabilityKind === 'speechToText'" class="capability-advanced-panel">
-                          <summary>高级兼容</summary>
-                          <label class="field-line">
-                            转写返回格式
-                            <select v-model="selectedCapabilityModel.transcriptionFormatMode">
-                              <option v-for="option in transcriptionFormatModeOptions" :key="option.id" :value="option.id">{{ option.label }}</option>
-                            </select>
-                          </label>
-                          <p class="settings-note">默认不额外发送 response_format；OpenAI-compatible 接口通常会返回 JSON 或文本。</p>
-                        </details>
+                        <p class="settings-note">尺寸、比例、时长、质量和附件用途可在对话中提出；未指定的可选参数由上游决定，不支持的要求会明确提示。</p>
+                        <p v-if="activeCapabilityKind === 'embedding'" class="settings-note">留空使用模型默认维度。已有知识库索引使用的维度应保持一致。</p>
                       </article>
                     </section>
                   </section>

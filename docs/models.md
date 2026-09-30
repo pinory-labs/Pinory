@@ -142,7 +142,7 @@ speechToText
 
 能力模型不是聊天输入框里的普通模型。聊天输入框和新会话仍然只使用 `providers.models` 里的聊天模型；`imageGeneration`、`videoGeneration`、`textToSpeech`、`speechToText`、`embedding` 只供对话内置工具、插件、Skill 间接调用或插件配置面板选择。
 
-输入框下方可以提供 `功能模型` 快捷面板，但它不是聊天模型下拉的一部分。快捷面板只用于当前项目的图片生成、视频生成、文字转语音、语音转文字工具开关和默认能力模型切换；复杂参数仍在模型设置里的 `功能模型` 页面维护。`Embedding` 不放入输入框快捷面板，它属于知识库、记忆或插件基础设施。
+输入框下方可以提供 `功能模型` 快捷面板，但它不是聊天模型下拉的一部分。快捷面板只用于当前项目的图片生成、视频生成、文字转语音、语音转文字工具开关和默认能力模型切换；连接、协议和超时在模型设置里的 `功能模型` 页面维护；本次生成的尺寸、比例、时长等要求通过对话传入。`Embedding` 不放入输入框快捷面板，它属于知识库、记忆或插件基础设施。
 
 在 Agent 聊天里：
 
@@ -151,11 +151,11 @@ speechToText
 - 当前项目启用 `图片生成`、`视频生成`、`文字转语音` 或 `语音转文字` 的内置工具后，PiAgentUI 会在会话启动时挂载 `image_generate` / `video_generate` / `text_to_speech` / `speech_to_text` 工具，对话里也可以主动调用这些工具。内置工具默认关闭；没有配置对应能力模型时也不挂载对应工具。
 - PiAgentUI 使用自定义 `SYSTEM.md`，因此 PiAgent 默认的 `promptSnippet` 不会自动显示在系统提示词里。能力工具扩展会在每轮开始前，根据当前 active 的能力工具追加一小段工具提示；如果工具预设为“关闭”或该能力工具未启用，则不会追加。
 - 内置能力工具把生成结果写入当前项目 `Attachments` 目录。请求格式由模型配置的 `api` 决定：`openai-images` 使用 JSON `/images/generations` 或 multipart `/images/edits`；`agnes-images` 的文字生成和参考图均走 JSON `/images/generations`。视频的兼容 JSON、OpenAI 文件上传和 Agnes 异步任务分别使用独立适配器，见下方协议表。
-- `inputImagePaths` 表示内容 / 风格参考图。视频还可按协议支持情况提供 `firstFrameImagePath` 和 `lastFrameImagePath`，表示首帧和尾帧；参考图不能和首尾帧混用。工具 Schema 根据当前默认模型的协议、`input` 和 `mediaOperations` 声明生成；执行时会再次校验实际配置。未声明 `image` 的模型会在参考图预处理前拒绝图片输入，超过 `maxInputImages` 会报错，不会静默丢弃图片。
-- 图片和视频工具共用参考图 preflight。能力模型可在“高级兼容”里声明 `maxInputImages`、`maxInputBytes`、`maxInputImageSide` 和 `maxInputImagePixels`；未声明时不限制参考图数量，但参考图总大小默认按 10MB 保护，默认最大输出边长为 2560，默认最大输出像素为 5000000。本地项目图片和 data URL 会在转成上游请求前按预算压缩、降采样，避免多张大图被直接转成原始 base64 打爆上游请求。需要更大输入的模型可以显式调高对应字段。
+- `inputImagePaths` 表示内容 / 风格参考图。视频可按协议提供 `firstFrameImagePath` 和 `lastFrameImagePath`，表示首帧和尾帧；参考图不能和首尾帧混用。工具 Schema 根据当前默认模型的协议和能力目录生成，执行时再次校验当前配置。超过模型图片数量限制会报错，不会静默丢弃图片。
+- 图片和视频工具共用参考图 preflight。模型的图片数量上限来自能力目录，输入资源预算来自内部 `limits`；未声明时总大小按 10MB 保护，预处理最大边长为 2560、单图最大像素为 5000000。参考图预处理压缩与降采样用于请求资源预算，不改变用户明确要求的生成输出规格。数量超限会明确报错；这些技术参数不在日常表单中展示。
 - 内置图片/视频工具不暴露模型选择参数。Agent、Skill 或插件不应传入模型名；模型选择由 PiAgentUI 模型设置里的默认能力模型决定，避免 LLM 幻觉出不存在的模型 ID。
-- 图片生成的默认协议 `openai-images` 不主动发送 `response_format`，以兼容不接受该顶层参数的上游。多数 OpenAI-compatible 生图模型保持默认即可；只有上游文档明确要求时，才展开“高级兼容”调整 `response_format`、`extra_body.response_format` 或 `return_base64`。内置工具会同时解析常见的 URL、data URL 和 base64 返回字段。
-- 图片的 `size` 优先使用工具明确传入的值，其次使用模型配置的 `defaultImageSize`；两者均为空时，OpenAI-compatible 不发送尺寸，Agnes 使用文档要求的 `1K` 默认值。`quality` 只在工具明确传入且协议支持时发送。视频可通过 `defaultVideoSize` 声明上游尺寸；为空则沿用上游默认值。Gemini 图片尺寸仍由上游决定。不会根据模型名称猜测或改写这些值。
+- 返回格式、附件编码、创建端点和鉴权由协议适配器管理。`openai-images` 默认不发送额外 `response_format`，Agnes 图片默认发送 `extra_body.response_format=url` 以便生成图片再次作为视频来源使用。执行层统一解析 URL、data URL 和 Base64 并保存附件。
+- 图片参数为 `size`、`aspectRatio`、`quality`、`format`，视频参数为 `size`、`aspectRatio`、`durationSeconds`；只向 Agent 提供当前模型支持的字段。未指定的可选参数不发送，沿用上游默认值。Agnes 图片的 `size` 必填，用户未指定时由适配器补 `1K`。Gemini 的尺寸与比例映射为 `generationConfig.imageConfig`；Agnes 图片比例映射为 `ratio`，视频时长映射为字符串 `seconds`。原生 OpenAI 视频通过 `size` 表示横竖方向，显式比例可映射为对应尺寸；与指定尺寸冲突时拒绝请求。
 - `image_generate` 和 `video_generate` 使用统一的后台媒体任务。参数准备和 1 秒内完成的请求仍在当前工具调用中直接返回；超过这个快速结果窗口后，工具返回本地任务 ID，上游连接由核心任务执行器继续持有，完成或失败时通过 Pi 原生 `custom_message` 写回原会话。系统先持久化一条可见完成消息，再发送一条隐藏 completion event 唤醒 Agent 一次，让它从原任务中断处继续；后台等待期间不调用聊天模型。任务消息只保存简短状态、原始上游错误或项目媒体路径，不保存提示词、API Key、参考图内容和 Base64。
 - 媒体请求转入后台后，工具结果会使用 Pi 的终止结果释放当前 Agent 回合，输入框上方则持续显示“后台生成中，完成后自动继续”，避免界面看起来像任务已经停止。对应工具行在等待期间保持运行态，本轮 Token 尾栏要等任务完成并自动续跑后才显示，因而这一内部挂起在界面上仍属于同一个逻辑回复。该等待态来自会话里的结构化媒体任务消息，刷新后仍可恢复；前端不轮询任务，Agent 也不应循环调用 `status`。状态和取消只用于用户在后续消息中明确提出的一次性操作。查询到仍运行的任务时结束该回合以阻止模型轮询，查询到终态时不再截断，Agent 可以直接使用结果继续工作。图片的同步 HTTP 响应由后台连接等待；只有视频上游本身采用异步任务协议时，后台执行器才按协议轮询上游，这种轮询不会调用聊天模型，也不会增加 Token。
 - 同一会话、同一能力类型、同一模型与同一请求参数的在途媒体任务会原子去重。Agent 重复调用只得到已有任务状态，不会再次向收费上游提交。工具支持 `action=status` 查询当前会话任务，以及 `action=cancel` 显式取消本地连接；省略 `taskId` 时使用当前会话最近的同类任务。
@@ -165,12 +165,14 @@ speechToText
 - 功能模型请求在本地参数校验、HTTP 配置或任务账本首次写入阶段失败时会明确显示“请求未发送”，不会错误提示可能计费；只有请求已经进入连接或等待响应阶段后中断，才显示上游状态未知。上游已返回媒体但本地落盘失败时单独标记为“上游已完成、保存失败”，避免把磁盘问题误判为上游拒绝。
 - RPC 会话的空闲回收只清理真正空闲的会话；后台媒体任务、MCP、Bash 或总结仍在运行时会延后回收，不会因为长任务十分钟没有聊天事件而丢失完成投递。
 - 只有旧的 `openai-video-async` 兼容 JSON 协议使用“自动端点”：优先尝试 `/videos`，在明确的 404、405 或 501 时回退 `/videos/generations`，并查询常见任务端点。OpenAI Videos 和 Agnes 使用固定创建、查询及下载路径。查询遇到已失败 / 已取消状态或不可重试的 HTTP 错误时立即报告；排队中的预览 URL 不会被保存成最终视频。查询中的临时网络错误、429 或 5xx 仅重查同一任务，不重新提交生成。
-- 文字转语音默认只在工具调用明确指定音频格式时发送 `response_format`；语音转文字默认不额外发送 `response_format`。如果上游要求固定格式参数，可在“高级兼容”里打开。
+- 文字转语音只在用户指定音频格式时发送 `response_format`，不支持的格式会报错；协议必填的声音未指定时使用 `alloy`。语音转文字默认不额外发送 `response_format`，语言和词汇提示由本次工具调用提供。旧接口需要的格式参数只作为内部协议兼容信息保留，不再提供表单开关。
 - Embedding 默认只发送 `model` 和 `input`；只有显式配置了 `dimensions` 时才会附加该参数。
 - MemPalace 长期记忆插件当前不使用这里的 Embedding 能力模型；它使用 MemPalace 自己的本地 ONNX embedding 配置，见 `memory.md`。
 - Skill 只描述“生成图片”“生成视频”“转写音频”“朗读这段文字”这类自然意图，不写死底层 API。
 
-能力模型执行层分两层：
+能力模型执行层分三层：
+
+- 能力描述层：协议定义请求字段，官方文档支持的精确模型目录进一步声明参数枚举、范围和参考图数量。工具 Schema 与执行校验共享 `app/shared/media-capabilities.ts`，不按模型名称子串猜能力，也不把普通 `/models` ID 列表当作完整能力目录。未知模型使用协议规则，未知的模型限制以原始上游错误为准。
 
 - 公共输入/输出层：负责项目文件路径解析、参考图片预处理、输出文件落盘、常见 URL/data URL/base64 结果解析。这一层不绑定具体 provider。
 - Provider adapter 层：负责把公共请求映射到具体协议，例如 OpenAI-compatible Images、OpenAI edits multipart、Google Gemini `contents.parts`。新增 provider 时应新增或扩展 adapter，不应把 provider 分支散落到工具入口、UI 或 Skill 文档里。
@@ -192,28 +194,44 @@ speechToText
 
 `task_id` 或 `id` 不能替代 Agnes 的 `video_id`。缺少正确 ID 时立即报告协议错误，不尝试其它查询方式。已有的 `openai-images` 和 `openai-video-async` 配置继续保持原来的协议含义；不会按供应商名或模型 ID 自动迁移或切换模型。同协议的新模型只需配置；新增不同协议需要注册执行器。
 
-媒体高级配置字段：
+### 对话参数与配置迁移
 
-| 字段 | 用途 |
+功能模型表单保留供应商、模型 ID、名称、协议、地址、密钥、默认模型和超时；工具启用仍按项目设置。地址与密钥留空时继承供应商，超时以秒显示、以毫秒保存。Embedding 单独保留向量维度，留空使用上游默认；已有知识库索引应保持原有维度。
+
+每次调用的规则：
+
+1. 只传用户本次明确要求的生成参数，不在模型配置中保存默认生成规格。
+2. 可选参数未指定就省略；确实必填的协议参数才由输入推导或补有依据的默认值。
+3. 参数超范围、用途不支持或组合冲突时，在提交前给出原因和允许值。不取最近值、不截断图片、不忽略明确要求，也不自动更换模型。
+4. URL / Base64 返回方式属于传输协议；PNG / JPEG / WebP、MP3 / WAV 等属于用户要求的文件格式，只有对应协议支持时才发送。
+5. 不同尺寸、时长、比例、质量和格式参与媒体任务去重，避免把不同规格误当成同一个任务。
+
+首次读取旧配置时，先原样备份为同目录的 `models.json.before-capability-v2-<UTC时间>.bak`，再移除 `defaultImageSize`、`defaultVideoSize`。旧参数不会在隐藏后继续作为用户默认值生效。迁移幂等，保留供应商、密钥、模型、无关字段和默认模型选择。
+
+协议兼容信息和真实能力限制放在内部结构中，供适配器及开发者维护，普通设置页不提供技术开关：
+
+| 内部结构 | 用途 |
 | --- | --- |
-| `referenceImageFormat` | `auto` 按协议选择；`data-url` 使用 Base64 Data URI，远程 URL 会先下载并按预算准备；`url` 要求可访问来源 URL。multipart 协议直接上传文件，不使用这个格式开关。 |
-| `mediaOperations` | 留空沿用协议能力；填写 `text`、`reference`、`keyframe` 可缩小模型支持范围，不能扩展协议本身不支持的用途。 |
-| `defaultImageSize` | 图片工具未明确指定 `size` 时使用的默认尺寸；Gemini 图片不使用该字段。 |
-| `defaultVideoSize` | 按上游文档配置的默认视频尺寸，如 Agnes 的 `720P` 或 OpenAI 的 `1280x720`；不按模型名转换尺寸。 |
-| `maxInputImages` | 图片总数量上限，包含视频参考图、首帧和尾帧；同时约束工具 Schema 和执行层。 |
+| `capabilities` | 模型的 `operations`、`maxInputImages`、`parameters` 规则；只能收窄协议与已知模型目录支持的范围 |
+| `transport` | 必要的旧接口返回格式、附件编码、端点兼容信息；新配置按所选协议工作 |
+| `limits` | 输入总字节数、预处理边长和单图像素预算 |
+
+旧 `mediaOperations` / `maxInputImages` 迁移到 `capabilities`；返回格式及附件方式等迁移到 `transport`；参考图资源预算迁移到 `limits`。未修改模型时保留已有声明；通过设置页切换模型 ID、协议或供应商时清除旧模型的内部覆盖，重新按所选协议和目录工作。自定义接口需开发者根据明确文档维护声明，新增不同协议仍需注册适配器。
 
 本地附件可用于支持文件上传或 Data URI 的协议，不需要一律上传到公网。对于只接受公开 URL 的上游，PiAgentUI 不会把本地路径或自己的 `/api/files` 地址当作可访问媒体 URL，也不会自动把用户附件上传到外部图床。
 
-生成图片通过无需鉴权的 URL 下载时，任务账本会记录原始 URL、已知有效期和内容哈希；需要供应商鉴权才能下载的地址不会被记录为可复用的公开来源。在同一会话里再次引用这个项目文件时，只有文件仍与下载内容一致、准备后内容也未变化且已知有效期未过，才复用来源 URL。文件被修改、预处理降采样、URL 已过期或旧任务没有来源记录时，不会复用。未知有效期不代表 URL 永久有效；上游拒绝 URL 后保留其原始错误，不自动改格式或重提生成。需要图生视频链路时，可为图片模型选择返回 URL 的格式。
+生成图片通过无需鉴权的 URL 下载时，任务账本会记录原始 URL、已知有效期和内容哈希；需要供应商鉴权才能下载的地址不会被记录为可复用的公开来源。在同一会话里再次引用这个项目文件时，只有文件仍与下载内容一致、准备后内容也未变化且已知有效期未过，才复用来源 URL。文件被修改、预处理降采样、URL 已过期或旧任务没有来源记录时，不会复用。未知有效期不代表 URL 永久有效；上游拒绝 URL 后保留其原始错误，不自动改格式或重提生成。Agnes 图片适配器默认使用 URL 返回方式；其它协议按各自返回格式工作。
 
 Agnes 接入以官方文档为准：
 
 - [Agnes Image 2.5 Flash](https://wiki.agnes-ai.com/en/docs/agnes-image-25-flash)：参考图放在 `extra_body.image`，明确支持公开 URL 和 Data URI。返回格式使用 `extra_body.response_format`；顶层 `response_format` 会在本地拒绝，避免发送无效请求。
-- [Agnes Video 2.5](https://wiki.agnes-ai.com/en/docs/agnes-video-25) 和 [Video 2.5 Flash](https://wiki.agnes-ai.com/en/docs/agnes-video-25-flash)：媒体 URL 必须被服务公开访问且保持到任务结束。文档未承诺视频 Data URI 支持，默认使用 URL；如其它上游明确支持 Base64，可在对应模型上显式配置。
-- Flash 与普通视频共用 `agnes-video-async`，通过模型配置声明差异。Flash 配置 `defaultVideoSize: "720P"`、`maxInputImages: 5`；普通版本可配置最多 8 张图片。当前内置工具提供图片参考和首尾帧，不提供 Agnes 的音频 / 视频参考参数。
+- [Agnes Video 2.5](https://wiki.agnes-ai.com/en/docs/agnes-video-25) 和 [Video 2.5 Flash](https://wiki.agnes-ai.com/en/docs/agnes-video-25-flash)：媒体 URL 必须被服务公开访问且保持到任务结束。文档未承诺视频 Data URI 支持，默认使用 URL；已确认支持 Base64 的自定义接口可由开发者维护内部传输声明。此前两次 Flash Data URI 实测均在创建阶段返回 `503 video_queue_full`，尚不能据此认定它接受或拒绝 Base64。
+- Flash 与普通视频共用 `agnes-video-async`，精确模型目录声明差异：Flash 只支持 `720P`、最多 5 张图片；普通版本支持 `720P` / `1080P` / `1K` / `2K`、最多 8 张图片。时长为 4–12 秒。未指定的视频规格不发送；显式要求 Flash 输出 1080P 会在本地拒绝。当前工具不提供 Agnes 音频 / 视频参考参数。
 - 截至 2026-09-30，[官方价格表](https://wiki.agnes-ai.com/en/docs/pricing)标注 `agnes-image-2.5-flash` 当前免费、`agnes-video-2.5-flash` 限时免费，`agnes-video-2.5` 收费。价格与账户权益以平台最新公告和账单为准，免费状态不会写入核心路由逻辑。
 
-测试使用本地 HTTP 服务验证 multipart 的 Content-Type、模型字段和文件字节，以及 JSON 字段、创建 / 查询 / 下载流程、来源 URL 的持久化与失效。它能证明本地请求符合协议，不能代替每个供应商的实际上游验收；不为验证自动重复提交生成。
+协议参数依据：[OpenAI Images](https://developers.openai.com/api/docs/guides/image-generation)、[OpenAI Videos](https://developers.openai.com/api/reference/resources/videos/methods/create)、[Google ImageConfig](https://ai.google.dev/api/generate-content#ImageConfig)，以及上述 Agnes 官方文档。实现借鉴 Hermes 的 provider 能力描述和动态工具 Schema；未采用它的强制生成默认值或自动调整越界值。
+
+测试使用隔离的临时用户目录和本地 HTTP 服务验证 multipart 的 Content-Type、模型字段和文件字节，以及 JSON 字段、创建 / 查询 / 下载流程、来源 URL 的持久化与失效。它能证明本地请求符合协议，不能代替每个供应商的实际上游验收；不为验证自动重复提交生成。
 
 在 Skill 里：
 
@@ -271,24 +289,7 @@ strictTools
 
 模型页默认只展示“支持思考”“支持图像输入”和“工具参数校验”三个能力开关。会话标识、输出长度字段、思考格式和旧式消息角色都收在“高级兼容设置”中；供应商级额外认证头和旧式消息角色收在“高级连接设置”中，避免普通配置增加理解成本。
 
-图片能力模型的高级兼容选项：
-
-```text
-自动（推荐）                    不发送额外返回格式参数
-顶层 response_format=b64_json   适合明确支持 OpenAI 顶层 response_format 的接口
-顶层 response_format=url        适合明确支持 OpenAI 顶层 URL 返回格式的接口
-extra_body.response_format=url  适合 LiteLLM 或要求 extra_body 的兼容接口
-extra_body.response_format=b64_json
-return_base64=true              适合使用 return_base64 开关的接口
-```
-
-视频和语音能力模型也有少量高级兼容选项。应优先选择正确协议；额外参数只按工具输入、模型配置或协议必填要求发送：
-
-```text
-兼容视频 JSON 创建端点：自动 /videos -> /videos/generations（其它视频协议使用固定路径）
-文字转语音格式参数：自动，仅用户指定格式时发送 response_format
-语音转文字返回格式：自动，不发送 response_format
-```
+功能模型的技术兼容参数由协议适配器和内部能力描述管理，见上方“对话参数与配置迁移”。聊天模型的高级兼容选项不受此调整影响。
 
 ## 思考等级
 

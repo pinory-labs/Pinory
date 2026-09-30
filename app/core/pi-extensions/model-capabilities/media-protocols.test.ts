@@ -7,7 +7,7 @@ import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { MediaTaskRegistry } from "../../media-task-registry.ts";
 import {
-  mediaToolImageParameters, requestImage, requestTranscription, requestVideo,
+  mediaToolGenerationParameters, mediaToolImageParameters, requestImage, requestTranscription, requestVideo,
   resolveImageInputValues, type ResolvedCapabilityModel
 } from "./index.ts";
 
@@ -20,9 +20,7 @@ function model(api: string, baseUrl: string, id = "arbitrary-model"): ResolvedCa
     key: `fixture/${id}`, baseUrl, apiKey: "fixture-key", timeoutMs: 10_000,
     model: {
       id, provider: "fixture", name: id, api, baseUrl: "", apiKey: "", authHeader: true,
-      imageResponseMode: "auto", videoCreateEndpointMode: "auto", speechFormatMode: "auto", transcriptionFormatMode: "auto",
-      input: ["text", "image"], output: ["image"], timeoutMs: null, dimensions: null,
-      maxInputImages: null, maxInputBytes: null, maxInputImageSide: null, maxInputImagePixels: null
+      input: ["text", "image"], output: ["image"], timeoutMs: null, dimensions: null
     }
   };
 }
@@ -105,10 +103,98 @@ test("Agnes image protocol sends local references as extra_body.image JSON", asy
     json(response, { data: [{ b64_json: png.toString("base64") }] });
   }, async (origin) => {
     const resolved = model("agnes-images", `${origin}/v1`, "future-image-model");
-    resolved.model.defaultImageSize = "2K";
-    resolved.model.imageResponseMode = "extra-body-url";
-    await requestImage(resolved, { prompt: "combine", size: "", quality: "", inputImages: [{ bytes: png, mimeType: "image/png" }, dataUrl] });
+
+
+    await requestImage(resolved, { prompt: "combine", size: "2K", quality: "", inputImages: [{ bytes: png, mimeType: "image/png" }, dataUrl] });
   });
+});
+
+test("explicit image file format is sent and used for Base64 results without MIME metadata", async () => {
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  await fixture((request, response, bytes) => {
+    if (request.url === "/v1/images/generations") assert.equal(JSON.parse(bytes.toString()).output_format, "jpeg");
+    else assert.match(bytes.toString(), /name="output_format"\r\n\r\njpeg/);
+    json(response, { data: [{ b64_json: jpeg.toString("base64") }] });
+  }, async origin => {
+    for (const inputImages of [[], [dataUrl]]) {
+      const asset = await requestImage(model("openai-images", `${origin}/v1`), { prompt: "p", inputImages, format: "jpeg" });
+      assert.deepEqual(asset.bytes, jpeg);
+      assert.equal(asset.mimeType, "image/jpeg");
+      assert.equal(asset.extension, "jpeg");
+    }
+  });
+});
+
+test("image adapters map per-call parameters and keep protocol-required defaults separate", async () => {
+  await fixture((request, response, bytes) => {
+    const body = JSON.parse(bytes.toString());
+    if (request.url?.includes("generateContent")) {
+      assert.deepEqual(body.generationConfig.imageConfig, { imageSize: "2K", aspectRatio: "9:16" });
+      assert.equal(body.quality, undefined);
+      json(response, { candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png", data: png.toString("base64") } }] } }] });
+    } else {
+      assert.equal(body.size, "1K"); // Agnes requires size even when the user omits it.
+      assert.equal(body.ratio, "16:9");
+      assert.deepEqual(body.extra_body, { response_format: "url" });
+      assert.equal(body.response_format, undefined);
+      json(response, { data: [{ b64_json: png.toString("base64") }] });
+    }
+  }, async origin => {
+    await requestImage(model("agnes-images", `${origin}/v1`), { prompt: "p", aspectRatio: "16:9", inputImages: [] });
+    await requestImage(model("google-generative-ai", origin), { prompt: "p", size: "2K", aspectRatio: "9:16", inputImages: [] });
+  });
+});
+
+test("video protocols omit optional parameters and forward explicit parameters using their own fields", async () => {
+  const requests: { native: boolean; body: Record<string, unknown> | string }[] = [];
+  await fixture((request, response, bytes, origin) => {
+    if (request.method === "POST") {
+      const native = request.headers["content-type"]?.startsWith("multipart/") ?? false;
+      const body = native ? bytes.toString() : JSON.parse(bytes.toString());
+      requests.push({ native, body });
+      if (native) json(response, { id: "native" });
+      else if (body.model === "agnes-video-2.5-flash") json(response, { video_id: "agnes" });
+      else json(response, { url: `${origin}/result.mp4` });
+    } else if (request.url?.includes("agnesapi")) json(response, { status: "completed", url: `${origin}/result.mp4` });
+    else if (request.url === "/v1/videos/native") json(response, { status: "completed" });
+    else response.writeHead(200, { "Content-Type": "video/mp4" }).end(video);
+  }, async origin => {
+    for (const api of ["openai-video-async", "agnes-video-async", "openai-videos"]) {
+      const resolved = model(api, `${origin}/v1`, api === "agnes-video-async" ? "agnes-video-2.5-flash" : "custom-model");
+      await requestVideo(resolved, { prompt: "p", inputImages: [], timeoutMs: 1000 });
+      await requestVideo(resolved, { prompt: "p", inputImages: [], timeoutMs: 1000, durationSeconds: 8,
+        size: api === "openai-videos" ? "1280x720" : "720P", ...(api === "agnes-video-async" ? { aspectRatio: "16:9" } : {}) });
+    }
+  });
+  for (let index = 0; index < requests.length; index++) {
+    const request = requests[index]!;
+    const explicit = index % 2 === 1;
+    if (request.native) {
+      assert.equal(/name="size"/.test(String(request.body)), explicit);
+      assert.equal(/name="seconds"/.test(String(request.body)), explicit);
+      if (explicit) assert.match(String(request.body), /name="seconds"\r\n\r\n8/);
+    } else {
+      const body = request.body as Record<string, unknown>;
+      assert.equal(body.seconds, explicit ? "8" : undefined);
+      assert.equal(body.size, explicit ? "720P" : undefined);
+      assert.equal(body.aspect_ratio, index === 3 ? "16:9" : undefined);
+    }
+  }
+});
+
+test("tool schemas reflect active model constraints and runtime rejects stale parameters before HTTP", async () => {
+  let calls = 0;
+  await fixture((_request, response) => { calls++; json(response, {}); }, async origin => {
+    const flash = model("agnes-video-async", `${origin}/v1`, "agnes-video-2.5-flash");
+    const schema = JSON.parse(JSON.stringify(mediaToolGenerationParameters("videoGeneration", flash.model)));
+    assert.deepEqual(schema.size.enum, ["720P"]);
+    assert.equal(schema.durationSeconds.minimum, 4);
+    assert.equal(schema.durationSeconds.maximum, 12);
+    assert.equal(schema.quality, undefined);
+    assert.throws(() => requestVideo(flash, { prompt: "p", inputImages: [], timeoutMs: 1000, size: "1080P" }), /请求未发送/);
+    await assert.rejects(requestImage(model("agnes-images", `${origin}/v1`), { prompt: "p", inputImages: [], quality: "high" }), /不支持参数 quality/);
+  });
+  assert.equal(calls, 0);
 });
 
 test("Agnes video modes map references and frames, and query video_id with configured model", async () => {
@@ -129,9 +215,9 @@ test("Agnes video modes map references and frames, and query video_id with confi
     } else { assert.equal(request.url, "/result.mp4"); response.writeHead(200, { "Content-Type": "video/mp4" }).end(video); }
   }, async (origin) => {
     const resolved = model("agnes-video-async", `${origin}/v1`, "future-video-model");
-    resolved.model.referenceImageFormat = "data-url";
-    resolved.model.defaultVideoSize = "720P";
-    const base = { prompt: "animate", timeoutMs: 10_000 };
+    resolved.model.transport = { referenceImageFormat: "data-url" };
+
+    const base = { prompt: "animate", size: "720P", timeoutMs: 10_000 };
     for (const inputs of [{ inputImages: [] }, { inputImages: [dataUrl] }, { inputImages: [], firstFrame: dataUrl, lastFrame: dataUrl }]) {
       const asset = await requestVideo(resolved, { ...base, ...inputs });
       assert.deepEqual(asset.bytes, video);
@@ -158,8 +244,8 @@ test("standard OpenAI video uses input_reference multipart and authenticated con
     else json(response, { status: "completed", url: "https://unused.example.test/preview" });
   }, async (origin) => {
     const resolved = model("openai-videos", `${origin}/v1`);
-    resolved.model.defaultVideoSize = "1280x720";
-    const result = await requestVideo(resolved, { prompt: "animate", inputImages: [], firstFrame: { bytes: png, mimeType: "image/png" }, timeoutMs: 10_000 });
+
+    const result = await requestVideo(resolved, { prompt: "animate", size: "1280x720", inputImages: [], firstFrame: { bytes: png, mimeType: "image/png" }, timeoutMs: 10_000 });
     assert.deepEqual(result.bytes, video);
   });
   assert.deepEqual(routes, ["POST /v1/videos", "GET /v1/videos/native-video", "GET /v1/videos/native-video/content"]);
@@ -171,13 +257,13 @@ test("preflight rejects unsupported roles, mixed inputs and URL-only local image
   assert.throws(() => requestVideo(native, { ...base, inputImages: [dataUrl] }), /reference/);
   assert.throws(() => requestVideo(native, { ...base, inputImages: [], lastFrame: dataUrl }), /尾帧/);
   const agnes = model("agnes-video-async", native.baseUrl);
-  agnes.model.maxInputImages = 5;
+  agnes.model.capabilities = { maxInputImages: 5 };
   assert.throws(() => requestVideo(agnes, { ...base, inputImages: Array(6).fill(dataUrl) }), /最多支持 5/);
   const schema = JSON.parse(JSON.stringify(mediaToolImageParameters("videoGeneration", agnes.model)));
   assert.equal(schema.inputImagePaths.maxItems, 5);
   assert.throws(() => requestVideo(agnes, { ...base, inputImages: [dataUrl], firstFrame: dataUrl }), /不能混用/);
   await assert.rejects(requestVideo(agnes, { ...base, inputImages: [{ bytes: png, mimeType: "image/png" }] }), /请求未发送/);
-  agnes.model.mediaOperations = ["text"];
+  agnes.model.capabilities = { operations: ["text"] };
   assert.throws(() => requestVideo(agnes, { ...base, inputImages: [dataUrl] }), /未声明支持/);
   assert.deepEqual(Object.keys(mediaToolImageParameters("videoGeneration", agnes.model)), []);
   assert.deepEqual(Object.keys(mediaToolImageParameters("videoGeneration", native.model)), ["firstFrameImagePath"]);
@@ -205,7 +291,7 @@ test("explicit Data URI mode downloads URL references before sending JSON", asyn
     }
   }, async (origin) => {
     const resolved = model("agnes-images", `${origin}/v1`);
-    resolved.model.referenceImageFormat = "data-url";
+    resolved.model.transport = { referenceImageFormat: "data-url" };
     await requestImage(resolved, { prompt: "p", size: "", quality: "", inputImages: [{ sourceUrl: `${origin}/reference.png` }] });
   });
   assert.deepEqual(routes, ["/reference.png", "/v1/images/generations"]);
@@ -218,7 +304,7 @@ test("failed reference preparation never submits a generation", async () => {
     json(response, { error: { message: "missing image" } }, 404);
   }, async (origin) => {
     const resolved = model("agnes-images", `${origin}/v1`);
-    resolved.model.referenceImageFormat = "data-url";
+    resolved.model.transport = { referenceImageFormat: "data-url" };
     await assert.rejects(requestImage(resolved, { prompt: "p", size: "", quality: "", inputImages: [`${origin}/missing.png`] }), /请求未发送.*missing image/);
   });
   assert.equal(creates, 0);
@@ -288,15 +374,14 @@ test("query authentication failure keeps accepted generation state unknown in th
   } finally { removeTemporaryDirectory(directory); }
 });
 
-test("configured default size applies to compatible image JSON and multipart", async () => {
+test("only per-call size applies to compatible image JSON and multipart", async () => {
   await fixture((request, response, bytes) => {
     if (request.url === "/v1/images/generations") assert.equal(JSON.parse(bytes.toString()).size, "1024x1024");
     else assert.match(bytes.toString(), /name="size"\r\n\r\n1024x1024/);
     json(response, { data: [{ b64_json: png.toString("base64") }] });
   }, async (origin) => {
     const resolved = model("openai-images", `${origin}/v1`);
-    resolved.model.defaultImageSize = "1024x1024";
-    for (const inputImages of [[], [dataUrl]]) await requestImage(resolved, { prompt: "p", size: "", quality: "", inputImages });
+    for (const inputImages of [[], [dataUrl]]) await requestImage(resolved, { prompt: "p", size: "1024x1024", quality: "", inputImages });
   });
 });
 

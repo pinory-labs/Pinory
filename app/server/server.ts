@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import type { SessionEntry, Skill } from "@earendil-works/pi-coding-agent";
 import { dispatchAgentCommand } from "./agent-command.ts";
-import { deleteProviderConfig, fetchProviderModelIds, normalizeDeveloperRoleMode, normalizeMaxTokensField, normalizeRuntimeModelInput, normalizeSessionAffinityFormat, normalizeThinkingCompatFormat, normalizeThinkingLevelMap, readModelsConfig, saveCapabilityModelsConfig, saveProviderConfig, testProviderModel, type UiCapabilityModelConfig, type UiModelCapabilityGroups, type UiModelCapabilityKind, type UiModelConfigModel, type UiModelsConfig } from "../core/model-config.ts";
+import { readCapabilityModelDetails } from "../shared/media-capabilities.ts";
+import { assertCapabilityModelProtocols, deleteProviderConfig, fetchProviderModelIds, normalizeDeveloperRoleMode, normalizeMaxTokensField, normalizeRuntimeModelInput, normalizeSessionAffinityFormat, normalizeThinkingCompatFormat, normalizeThinkingLevelMap, readModelsConfig, saveCapabilityModelsConfig, saveProviderConfig, testProviderModel, type UiCapabilityModelConfig, type UiModelCapabilityGroups, type UiModelCapabilityKind, type UiModelConfigModel, type UiModelsConfig } from "../core/model-config.ts";
 import {
   agentDir,
   appHomeDir,
@@ -1355,8 +1356,15 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   if (pathname === "/api/models-config/capabilities" && request.method === "POST") {
     const body = await readJsonBody(request);
     const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
+    let capabilityModels: UiModelCapabilityGroups;
+    try {
+      capabilityModels = readCapabilityModelGroups(body, "capabilityModels");
+      assertCapabilityModelProtocols(capabilityModels);
+    } catch (error) {
+      throw new HttpError(400, error instanceof Error ? error.message : String(error));
+    }
     const config = saveCapabilityModelsConfig({
-      capabilityModels: readCapabilityModelGroups(body, "capabilityModels")
+      capabilityModels
     });
     if (project) {
       writeProjectRuntimeSettings(project.path, {
@@ -3976,22 +3984,11 @@ function readCapabilityModels(body: Record<string, unknown>, key: string): UiCap
       baseUrl: readOptionalString(record, "baseUrl") ?? "",
       apiKey: readOptionalString(record, "apiKey") ?? "",
       authHeader: readOptionalBoolean(record, "authHeader") ?? false,
-      imageResponseMode: readOptionalString(record, "imageResponseMode") ?? "auto",
-      videoCreateEndpointMode: readOptionalString(record, "videoCreateEndpointMode") ?? "auto",
-      defaultImageSize: readOptionalString(record, "defaultImageSize") ?? "",
-      defaultVideoSize: readOptionalString(record, "defaultVideoSize") ?? "",
-      referenceImageFormat: readOptionalString(record, "referenceImageFormat") ?? "auto",
-      mediaOperations: readStringArray(record, "mediaOperations"),
-      speechFormatMode: readOptionalString(record, "speechFormatMode") ?? "auto",
-      transcriptionFormatMode: readOptionalString(record, "transcriptionFormatMode") ?? "auto",
       input: readStringArray(record, "input"),
       output: readStringArray(record, "output"),
       dimensions: readNullableNumber(record, "dimensions"),
       timeoutMs: readNullableNumber(record, "timeoutMs"),
-      maxInputImages: readNullableNumber(record, "maxInputImages"),
-      maxInputBytes: readNullableNumber(record, "maxInputBytes"),
-      maxInputImageSide: readNullableNumber(record, "maxInputImageSide"),
-      maxInputImagePixels: readNullableNumber(record, "maxInputImagePixels")
+      ...readCapabilityModelDetails(record)
     };
   });
 }

@@ -38,33 +38,6 @@ export const capabilityApiOptions: Record<ModelCapabilityKind, Array<{ id: strin
   speechToText: [...capabilityProtocolOptions.speechToText]
 };
 
-export const imageResponseModeOptions: Array<{ id: string; label: string }> = [
-  { id: "auto", label: "自动（推荐，不发送额外返回格式参数）" },
-  { id: "response-format-b64", label: "顶层 response_format=b64_json" },
-  { id: "response-format-url", label: "顶层 response_format=url" },
-  { id: "extra-body-url", label: "extra_body.response_format=url" },
-  { id: "extra-body-b64", label: "extra_body.response_format=b64_json" },
-  { id: "return-base64", label: "return_base64=true" }
-];
-
-export const videoCreateEndpointModeOptions: Array<{ id: string; label: string }> = [
-  { id: "auto", label: "自动（推荐，优先 /videos，必要时回退 /videos/generations）" },
-  { id: "videos", label: "/videos" },
-  { id: "videos-generations", label: "/videos/generations" }
-];
-
-export const speechFormatModeOptions: Array<{ id: string; label: string }> = [
-  { id: "auto", label: "自动（推荐，仅用户指定格式时发送）" },
-  { id: "always", label: "始终发送 response_format" },
-  { id: "never", label: "不发送 response_format" }
-];
-
-export const transcriptionFormatModeOptions: Array<{ id: string; label: string }> = [
-  { id: "auto", label: "自动（推荐，不发送 response_format）" },
-  { id: "always", label: "发送 response_format=json" },
-  { id: "never", label: "不发送 response_format" }
-];
-
 export function defaultCapabilityInput(kind: ModelCapabilityKind): string[] {
   if (kind === "speechToText") return ["audio"];
   if (kind === "imageGeneration" || kind === "videoGeneration") return ["text", "image"];

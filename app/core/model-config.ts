@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { globalModelsFile } from "./paths.ts";
@@ -9,9 +9,11 @@ import {
   defaultCapabilityProtocols,
   isSupportedCapabilityProtocol,
   mediaProtocolCapabilities,
-  normalizeReferenceImageFormat,
   supportedCapabilityProtocolIds
 } from "../shared/model-capability-protocols.ts";
+
+import { readCapabilityModelDetails, type CapabilityModelDetails } from "../shared/media-capabilities.ts";
+import { migrateCapabilityModelSettings } from "./model-capability-migration.ts";
 
 const supportedApis = new Set([
   "openai-completions",
@@ -98,7 +100,7 @@ export type UiModelsConfig = {
 
 export type UiModelCapabilityKind = typeof capabilityKinds[number];
 
-export type UiCapabilityModelConfig = {
+export type UiCapabilityModelConfig = CapabilityModelDetails & {
   id: string;
   name: string;
   provider: string;
@@ -106,22 +108,10 @@ export type UiCapabilityModelConfig = {
   baseUrl: string;
   apiKey: string;
   authHeader: boolean;
-  imageResponseMode: string;
-  videoCreateEndpointMode: string;
-  defaultImageSize?: string;
-  defaultVideoSize?: string;
-  referenceImageFormat?: string;
-  mediaOperations?: string[];
-  speechFormatMode: string;
-  transcriptionFormatMode: string;
   input: string[];
   output: string[];
   dimensions: number | null;
   timeoutMs: number | null;
-  maxInputImages: number | null;
-  maxInputBytes: number | null;
-  maxInputImageSide: number | null;
-  maxInputImagePixels: number | null;
 };
 
 export type UiCapabilityModelGroup = {
@@ -165,7 +155,7 @@ type StoredCapabilityModelGroup = {
   models?: StoredCapabilityModelConfig[];
 };
 
-type StoredCapabilityModelConfig = {
+type StoredCapabilityModelConfig = CapabilityModelDetails & {
   id: string;
   name?: string;
   provider?: string;
@@ -173,23 +163,11 @@ type StoredCapabilityModelConfig = {
   baseUrl?: string;
   apiKey?: string;
   authHeader?: boolean;
-  imageResponseMode?: string;
-  videoCreateEndpointMode?: string;
-  defaultImageSize?: string;
-  defaultVideoSize?: string;
-  referenceImageFormat?: string;
-  mediaOperations?: string[];
-  speechFormatMode?: string;
-  transcriptionFormatMode?: string;
   enabled?: boolean;
   input?: string[];
   output?: string[];
   dimensions?: number;
   timeoutMs?: number;
-  maxInputImages?: number;
-  maxInputBytes?: number;
-  maxInputImageSide?: number;
-  maxInputImagePixels?: number;
 };
 
 type StoredProviderConfig = {
@@ -322,10 +300,12 @@ export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
 
 export function saveCapabilityModelsConfig(input: SaveCapabilityModelsInput): UiModelsConfig {
   assertCapabilityModelProtocols(input.capabilityModels);
-  const config = readModelsConfigFile();
+  const config = readRawModelsConfigFile();
+  const previous = isRecord(config.piagentui) ? config.piagentui : {};
   config.piagentui = {
-    ...(config.piagentui ?? {}),
-    capabilityModels: fromUiCapabilityGroups(input.capabilityModels)
+    ...previous,
+    capabilityConfigVersion: 2,
+    capabilityModels: fromUiCapabilityGroups(input.capabilityModels, previous.capabilityModels)
   };
   writeModelsConfigFile(config);
   return readModelsConfig();
@@ -348,10 +328,13 @@ export function assertCapabilityModelProtocols(groups: UiModelCapabilityGroups):
       if (!isSupportedCapabilityProtocol(kind, api)) throw new Error(
         `${capabilityKindLabel(kind)}模型 ${model.name.trim() || model.id.trim()} 的协议 ${api} 没有已注册执行器；可用协议：${supportedCapabilityProtocolIds(kind).join(" / ")}`
       );
+      readCapabilityModelDetails(model as unknown as Record<string, unknown>);
+      for (const [name, value] of Object.entries({ timeoutMs: model.timeoutMs, dimensions: model.dimensions })) {
+        if (value !== null && value !== undefined && (!Number.isSafeInteger(value) || value <= 0)) throw new Error(`${name} 必须是正整数`);
+      }
       if (kind === "imageGeneration" || kind === "videoGeneration") {
-        if (model.referenceImageFormat && normalizeReferenceImageFormat(model.referenceImageFormat) !== model.referenceImageFormat) throw new Error("附件传递方式必须是 auto / data-url / url");
         const allowed = mediaProtocolCapabilities(api).operations;
-        if (model.mediaOperations?.some((operation) => !allowed.includes(operation as typeof allowed[number]))) throw new Error(`协议 ${api} 不支持所选输入用途`);
+        if (model.capabilities?.operations?.some((operation) => !allowed.includes(operation as typeof allowed[number]))) throw new Error(`协议 ${api} 不支持所选输入用途`);
       }
     }
   }
@@ -638,7 +621,13 @@ function readRawModelsConfigFile(): Record<string, unknown> & { providers: Recor
   const parsed = JSON.parse(stripJsonComments(stripBom(readFileSync(globalModelsFile, "utf8")))) as unknown;
   if (!isRecord(parsed)) throw new Error("models.json 顶层必须是对象");
   if (!isRecord(parsed.providers)) throw new Error("models.json 缺少 providers 对象");
-  return { ...parsed, providers: parsed.providers };
+  const config = { ...parsed, providers: parsed.providers };
+  if (migrateCapabilityModelSettings(config)) {
+    const backup = `${globalModelsFile}.before-capability-v2-${new Date().toISOString().replace(/[:.]/g, "-")}.bak`;
+    copyFileSync(globalModelsFile, backup);
+    writeModelsConfigFile(config);
+  }
+  return config;
 }
 
 function writeModelsConfigFile(config: ModelsConfigFile | Record<string, unknown>): void {
@@ -719,34 +708,30 @@ function toUiCapabilityModel(kind: UiModelCapabilityKind, model: StoredCapabilit
     baseUrl: model.baseUrl ?? "",
     apiKey: model.apiKey ?? "",
     authHeader: model.authHeader ?? false,
-    imageResponseMode: normalizeImageResponseMode(model.imageResponseMode),
-    videoCreateEndpointMode: normalizeVideoCreateEndpointMode(model.videoCreateEndpointMode),
-    defaultImageSize: model.defaultImageSize ?? "",
-    defaultVideoSize: model.defaultVideoSize ?? "",
-    referenceImageFormat: model.referenceImageFormat ?? "auto",
-    mediaOperations: model.mediaOperations ?? [],
-    speechFormatMode: normalizeSpeechFormatMode(model.speechFormatMode),
-    transcriptionFormatMode: normalizeTranscriptionFormatMode(model.transcriptionFormatMode),
     input: normalizeStringList(model.input, defaultCapabilityInput[kind]),
     output: normalizeStringList(model.output, defaultCapabilityOutput[kind]),
     dimensions: model.dimensions ?? null,
     timeoutMs: model.timeoutMs ?? null,
-    maxInputImages: model.maxInputImages ?? null,
-    maxInputBytes: model.maxInputBytes ?? null,
-    maxInputImageSide: model.maxInputImageSide ?? null,
-    maxInputImagePixels: model.maxInputImagePixels ?? null
+    ...readCapabilityModelDetails(model as unknown as Record<string, unknown>)
   };
 }
 
-function fromUiCapabilityGroups(value: UiModelCapabilityGroups): Partial<Record<UiModelCapabilityKind, StoredCapabilityModelGroup>> {
+function fromUiCapabilityGroups(value: UiModelCapabilityGroups, previous?: unknown): Partial<Record<UiModelCapabilityKind, StoredCapabilityModelGroup>> {
   const result: Partial<Record<UiModelCapabilityKind, StoredCapabilityModelGroup>> = {};
   for (const kind of capabilityKinds) {
     const group = value[kind] ?? emptyCapabilityGroup();
+    const previousGroup = isRecord(previous) && isRecord(previous[kind]) ? previous[kind] : {};
+    const previousModels = Array.isArray(previousGroup.models) ? previousGroup.models.filter(isRecord) : [];
     const models = group.models
-      .map((model) => normalizeCapabilityModelForStore(kind, model))
+      .map((model) => {
+        const stored = normalizeCapabilityModelForStore(kind, model);
+        const existing = previousModels.find(item => item.id === model.id && (item.provider ?? "") === model.provider);
+        return stored ? { ...existing, ...stored } : null;
+      })
       .filter((model) => model !== null);
     const modelKeys = new Set(models.map((model) => capabilityModelKey(model)));
     result[kind] = {
+      ...previousGroup,
       defaultModel: group.defaultModel && modelKeys.has(group.defaultModel) ? group.defaultModel : models[0] ? capabilityModelKey(models[0]) : undefined,
       models
     };
@@ -760,32 +745,18 @@ function normalizeCapabilityModelForStore(kind: UiModelCapabilityKind, model: Ui
   const provider = model.provider.trim();
   return {
     id,
-    ...(model.name.trim() ? { name: model.name.trim() } : {}),
-    ...(provider ? { provider } : {}),
+    name: model.name.trim() || undefined,
+    provider: provider || undefined,
     api: normalizeCapabilityModelApi(kind, model.api),
-    ...(model.baseUrl.trim() ? { baseUrl: model.baseUrl.trim() } : {}),
-    ...(model.apiKey.trim() ? { apiKey: model.apiKey.trim() } : {}),
+    baseUrl: model.baseUrl.trim() || undefined,
+    apiKey: model.apiKey.trim() || undefined,
     authHeader: model.authHeader || undefined,
-    ...((kind === "imageGeneration" || kind === "videoGeneration") ? {
-      ...(model.defaultImageSize?.trim() ? { defaultImageSize: model.defaultImageSize.trim() } : {}),
-      ...(model.defaultVideoSize?.trim() ? { defaultVideoSize: model.defaultVideoSize.trim() } : {}),
-      ...(model.referenceImageFormat && model.referenceImageFormat !== "auto" ? { referenceImageFormat: model.referenceImageFormat } : {}),
-      ...(model.mediaOperations?.length ? { mediaOperations: model.mediaOperations } : {})
-    } : {}),
-    ...(kind === "imageGeneration" && normalizeImageResponseMode(model.imageResponseMode) !== "auto" ? { imageResponseMode: normalizeImageResponseMode(model.imageResponseMode) } : {}),
-    ...(kind === "videoGeneration" && normalizeVideoCreateEndpointMode(model.videoCreateEndpointMode) !== "auto" ? { videoCreateEndpointMode: normalizeVideoCreateEndpointMode(model.videoCreateEndpointMode) } : {}),
-    ...(kind === "textToSpeech" && normalizeSpeechFormatMode(model.speechFormatMode) !== "auto" ? { speechFormatMode: normalizeSpeechFormatMode(model.speechFormatMode) } : {}),
-    ...(kind === "speechToText" && normalizeTranscriptionFormatMode(model.transcriptionFormatMode) !== "auto" ? { transcriptionFormatMode: normalizeTranscriptionFormatMode(model.transcriptionFormatMode) } : {}),
+
     input: normalizeStringList(model.input, defaultCapabilityInput[kind]),
     output: normalizeStringList(model.output, defaultCapabilityOutput[kind]),
     dimensions: normalizeOptionalNumber(model.dimensions) ?? undefined,
     timeoutMs: normalizeOptionalNumber(model.timeoutMs) ?? undefined,
-    ...((kind === "imageGeneration" || kind === "videoGeneration") ? {
-      maxInputImages: normalizeOptionalNumber(model.maxInputImages) ?? undefined,
-      maxInputBytes: normalizeOptionalNumber(model.maxInputBytes) ?? undefined,
-      maxInputImageSide: normalizeOptionalNumber(model.maxInputImageSide) ?? undefined,
-      maxInputImagePixels: normalizeOptionalNumber(model.maxInputImagePixels) ?? undefined
-    } : {})
+    capabilities: model.capabilities, transport: model.transport, limits: model.limits
   };
 }
 
@@ -825,23 +796,12 @@ function normalizeStoredCapabilityModel(value: Record<string, unknown>): StoredC
     baseUrl: readOptionalString(value.baseUrl),
     apiKey: readOptionalString(value.apiKey),
     authHeader: typeof value.authHeader === "boolean" ? value.authHeader : undefined,
-    imageResponseMode: readOptionalString(value.imageResponseMode),
-    videoCreateEndpointMode: readOptionalString(value.videoCreateEndpointMode),
-    defaultImageSize: readOptionalString(value.defaultImageSize),
-    defaultVideoSize: readOptionalString(value.defaultVideoSize),
-    referenceImageFormat: readOptionalString(value.referenceImageFormat),
-    mediaOperations: Array.isArray(value.mediaOperations) ? value.mediaOperations.filter((item): item is string => typeof item === "string") : undefined,
-    speechFormatMode: readOptionalString(value.speechFormatMode),
-    transcriptionFormatMode: readOptionalString(value.transcriptionFormatMode),
     enabled: typeof value.enabled === "boolean" ? value.enabled : undefined,
     input: Array.isArray(value.input) ? value.input.filter((item): item is string => typeof item === "string") : undefined,
     output: Array.isArray(value.output) ? value.output.filter((item): item is string => typeof item === "string") : undefined,
     dimensions: readOptionalNumber(value.dimensions),
     timeoutMs: readOptionalNumber(value.timeoutMs),
-    maxInputImages: readOptionalNumber(value.maxInputImages),
-    maxInputBytes: readOptionalNumber(value.maxInputBytes),
-    maxInputImageSide: readOptionalNumber(value.maxInputImageSide),
-    maxInputImagePixels: readOptionalNumber(value.maxInputImagePixels)
+    ...readCapabilityModelDetails(value)
   };
 }
 
@@ -860,28 +820,6 @@ function capabilityKindLabel(kind: UiModelCapabilityKind): string {
   if (kind === "textToSpeech") return "文字转语音";
   if (kind === "speechToText") return "语音转文字";
   return "Embedding";
-}
-
-function normalizeImageResponseMode(value: string | undefined): string {
-  const normalized = value?.trim() || "auto";
-  return ["auto", "response-format-b64", "response-format-url", "extra-body-url", "extra-body-b64", "return-base64"].includes(normalized)
-    ? normalized
-    : "auto";
-}
-
-function normalizeVideoCreateEndpointMode(value: string | undefined): string {
-  const normalized = value?.trim() || "auto";
-  return ["auto", "videos", "videos-generations"].includes(normalized) ? normalized : "auto";
-}
-
-function normalizeSpeechFormatMode(value: string | undefined): string {
-  const normalized = value?.trim() || "auto";
-  return ["auto", "always", "never"].includes(normalized) ? normalized : "auto";
-}
-
-function normalizeTranscriptionFormatMode(value: string | undefined): string {
-  const normalized = value?.trim() || "auto";
-  return ["auto", "always", "never"].includes(normalized) ? normalized : "auto";
 }
 
 function normalizeStringList(value: string[] | undefined, fallback: string[]): string[] {
