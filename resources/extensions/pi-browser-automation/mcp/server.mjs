@@ -84,6 +84,7 @@ function requestContext(params, signal) {
   const progressToken = params?._meta?.progressToken;
   return {
     signal,
+    taskId: typeof params?._meta?.piagentuiSecretTaskId === "string" ? params._meta.piagentuiSecretTaskId : undefined,
     reportProgress(update = {}) {
       if (progressToken === undefined || progressToken === null) return;
       send({

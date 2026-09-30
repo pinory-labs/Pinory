@@ -57,6 +57,8 @@ import ReviewPanel from "./components/ReviewPanel.vue";
 import ToolActivityGroup from "./components/ToolActivityGroup.vue";
 import FileWorkspace from "./components/FileWorkspace.vue";
 import ProjectExplorer from "./components/ProjectExplorer.vue";
+import SecretApprovalDialog from "./components/SecretApprovalDialog.vue";
+import type { PendingSecretRequest, SecretApprovalStatus } from "./app/secret-approval";
 import { isAbortMessage } from "../shared/abort-message";
 import { parseMediaTaskSummary } from "../shared/media-task-summary";
 import { parseTurnPlanResult, turnPlanToolName, type TurnPlanState } from "../shared/turn-plan";
@@ -104,15 +106,6 @@ type CapabilityQuickModelOption = {
   key: string;
   label: string;
 };
-type PendingSecretRequest = {
-  id: string;
-  projectId: string;
-  pluginId: string;
-  secretRef: { source: "provider"; provider: string; id: string };
-  field: "secret" | "username";
-  action: string;
-};
-
 type ImageViewerState = {
   src: string;
   downloadUrl: string;
@@ -391,7 +384,7 @@ type SettingsPanelId = "runtime" | "model" | "resources" | "about";
 
 export default defineComponent({
   name: "App",
-  components: { AssistantProcessGroup, FileWorkspace, ProjectExplorer, ReviewPanel, ToolActivityGroup },
+  components: { AssistantProcessGroup, FileWorkspace, ProjectExplorer, ReviewPanel, ToolActivityGroup, SecretApprovalDialog },
   setup() {
     const projects = ref<Project[]>([]);
     const sessions = ref<Session[]>([]);
@@ -439,7 +432,12 @@ export default defineComponent({
     const visibleSecretFields = ref<Record<string, boolean>>({});
     let secretConfirmationTimer: number | null = null;
     let secretConfirmationPollBusy = false;
-    const promptedSecretRequestIds = new Set<string>();
+    let secretApprovalRevision = 0;
+    const secretApprovalRequest = ref<PendingSecretRequest | null>(null);
+    const secretApprovalStatus = ref<SecretApprovalStatus>({ requiresUnlock: false });
+    const secretApprovalBusy = ref(false);
+    const secretApprovalError = ref("");
+    const secretApprovalPluginLabel = computed(() => resources.value.find((resource) => resource.pluginId === secretApprovalRequest.value?.pluginId)?.manifest?.name ?? secretApprovalRequest.value?.pluginId ?? "插件");
     const promptFiles = ref<PromptFile[]>([]);
     const configSummary = ref<ConfigSummary | null>(null);
     const tasksConfig = ref<TasksConfig | null>(null);
@@ -8081,34 +8079,78 @@ export default defineComponent({
       secretConfirmationTimer = window.setTimeout(() => void pollSecretConfirmations(), delayMs);
     }
 
+    function clearSecretApproval() {
+      secretApprovalRevision += 1;
+      secretApprovalRequest.value = null;
+      secretApprovalStatus.value = { requiresUnlock: false };
+      secretApprovalError.value = "";
+    }
+
+    watch([activeProjectId, authAuthenticated], clearSecretApproval, { flush: "sync" });
+
+    async function submitSecretApproval(approved: boolean, password = "") {
+      const pending = secretApprovalRequest.value;
+      if (!pending || pending.projectId !== activeProjectId.value || secretApprovalBusy.value) return;
+      secretApprovalBusy.value = true;
+      secretApprovalRevision += 1;
+      secretApprovalError.value = "";
+      try {
+        const body = JSON.stringify({ projectId: pending.projectId, ...(approved && password ? { password } : {}) });
+        password = "";
+        const response = await fetch(apiUrl(`/api/secrets/pending/${encodeURIComponent(pending.id)}/${approved ? "confirm" : "deny"}`), {
+          method: "POST", headers: { "Content-Type": "application/json" }, body
+        });
+        if (secretApprovalRequest.value?.id !== pending.id) return;
+        if (response.ok || response.status === 404 || response.status === 410) clearSecretApproval();
+        else {
+          const payload = await response.json() as { error?: string };
+          secretApprovalError.value = payload.error || "授权失败，请重试。";
+          if (response.status === 401) clearSecretApproval();
+        }
+      } catch {
+        if (secretApprovalRequest.value?.id === pending.id) secretApprovalError.value = "暂时无法连接服务器，请重试。";
+      } finally {
+        password = "";
+        secretApprovalBusy.value = false;
+        scheduleSecretConfirmationPolling(300);
+      }
+    }
+
+    function approveSecret(password: string) { return submitSecretApproval(true, password); }
+
     async function pollSecretConfirmations() {
       secretConfirmationTimer = null;
+      if (secretApprovalRequest.value && Date.parse(secretApprovalRequest.value.expiresAt) <= Date.now()) clearSecretApproval();
       const projectId = activeProjectId.value;
       const hasConsumer = resources.value.some((resource) =>
         resource.enabled && (resource.manifest?.secrets?.permissions.length ?? 0) > 0
       );
-      if (secretConfirmationPollBusy || document.visibilityState !== "visible" || !projectId || !hasConsumer) {
+      if (secretConfirmationPollBusy || secretApprovalBusy.value || document.visibilityState !== "visible" || !projectId || !hasConsumer || (authRequired.value && !authAuthenticated.value)) {
+        if (!projectId || !hasConsumer || (authRequired.value && !authAuthenticated.value)) clearSecretApproval();
         scheduleSecretConfirmationPolling(hasConsumer ? 3000 : 8000);
         return;
       }
       secretConfirmationPollBusy = true;
+      const approvalRevision = secretApprovalRevision;
       try {
         const response = await fetch(apiUrl(`/api/secrets/pending?projectId=${encodeURIComponent(projectId)}`), { cache: "no-store" });
-        if (!response.ok) return;
+        if (!response.ok) { if (response.status === 401) clearSecretApproval(); return; }
         const payload = await response.json() as { requests?: PendingSecretRequest[] };
-        for (const request of payload.requests ?? []) {
-          if (promptedSecretRequestIds.has(request.id)) continue;
-          promptedSecretRequestIds.add(request.id);
-          const pluginLabel = resources.value.find((resource) => resource.pluginId === request.pluginId)?.manifest?.name ?? request.pluginId;
-          const approved = window.confirm(
-            `允许“${pluginLabel}”使用 ${request.secretRef.provider} 引用的 ${request.field} 字段\n${request.secretRef.id}\n执行 ${request.action}？`
-          );
-          await fetch(apiUrl(`/api/secrets/pending/${encodeURIComponent(request.id)}/${approved ? "confirm" : "deny"}`), {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ projectId })
-          });
+        if (projectId !== activeProjectId.value || approvalRevision !== secretApprovalRevision) return;
+        const requests = payload.requests ?? [];
+        const request = requests.find((item) => item.id === secretApprovalRequest.value?.id) ?? requests[0];
+        if (!request) { clearSecretApproval(); return; }
+        const detail = await fetch(apiUrl(`/api/secrets/pending/${encodeURIComponent(request.id)}?projectId=${encodeURIComponent(projectId)}`), { cache: "no-store" });
+        if (projectId !== activeProjectId.value || approvalRevision !== secretApprovalRevision || secretApprovalBusy.value) return;
+        if (!detail.ok) {
+          if ([401, 404, 410].includes(detail.status)) clearSecretApproval();
+          return;
         }
+        const state = await detail.json() as { request: PendingSecretRequest; providerStatus: SecretApprovalStatus };
+        if (projectId !== activeProjectId.value || approvalRevision !== secretApprovalRevision || secretApprovalBusy.value) return;
+        if (secretApprovalRequest.value?.id !== state.request.id) secretApprovalError.value = "";
+        secretApprovalRequest.value = state.request;
+        secretApprovalStatus.value = state.providerStatus;
       } catch {
         // Broker confirmation is fail-closed; polling retries without affecting chat.
       } finally {
@@ -8172,6 +8214,13 @@ export default defineComponent({
     });
 
     return {
+      secretApprovalRequest,
+      secretApprovalStatus,
+      secretApprovalBusy,
+      secretApprovalError,
+      secretApprovalPluginLabel,
+      submitSecretApproval,
+      approveSecret,
       activeDialog,
       authStatus,
       authRequired,

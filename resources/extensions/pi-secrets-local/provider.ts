@@ -52,6 +52,15 @@ export function createLocalSecretProvider(options: ProviderOptions) {
   const dockerSecretsDir = resolve(process.env.PIAGENTUI_DOCKER_SECRETS_DIR ?? "/run/secrets");
 
   return {
+    async approvalStatus(secretRef: SecretRef) {
+      const target = parseLocalRef(secretRef);
+      if (target.kind === "docker") return { requiresUnlock: false };
+      const key = unlockedKeys.get(dataDir);
+      if (!key) return { requiresUnlock: true };
+      const entry = readVault(vaultPath, key, "VAULT_ERROR").entries.find((item) => item.id === target.id);
+      if (!entry) throw new LocalVaultError("ENTRY_NOT_FOUND");
+      return { requiresUnlock: false, label: entry.label };
+    },
     async status() {
       const state = readStatus(dataDir, vaultPath, dockerSecretsDir);
       return {

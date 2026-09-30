@@ -46,6 +46,10 @@ export function redactSensitiveError(error, sensitiveValue) {
   return error;
 }
 
+export function assertSecretBrokerAvailable(options = {}) {
+  readBrokerEnvironment(options.env ?? process.env);
+}
+
 export async function acquireSecretLease(secretRefInput, action, options = {}) {
   const secretRef = normalizeSecretRef(secretRefInput);
   if (!secretRef) throw new Error("secretRef is invalid");
@@ -60,6 +64,8 @@ export async function acquireSecretLease(secretRefInput, action, options = {}) {
     secretRef,
     action,
     field,
+    ...(options.taskId ? { taskId: options.taskId } : {}),
+    ...(options.origin ? { origin: options.origin } : {}),
     nonce
   }, options.signal);
   const requestId = String(request?.request?.id ?? "");
@@ -85,6 +91,42 @@ export async function acquireSecretLease(secretRefInput, action, options = {}) {
     await sleepWithSignal(consumePollMs, options.signal);
   }
   throw new Error("SecretRef approval timed out");
+}
+
+// Each workflow owns a child scope. It is opened only if a secret is actually used.
+export function createTaskSecretResolver(options = {}) {
+  let taskPromise;
+  let ended = false;
+  const resolver = async (secretRef, action = "browser_type", resolveOptions = {}) => {
+    if (ended) throw new Error("Secret task has ended");
+    taskPromise ??= startSecretTask(options);
+    const task = await taskPromise;
+    if (ended) throw new Error("Secret task has ended");
+    return await acquireSecretLease(secretRef, action, { ...options, ...resolveOptions, taskId: task.id });
+  };
+  resolver.endTask = async () => {
+    if (ended) return;
+    ended = true;
+    if (!taskPromise) return;
+    try {
+      const task = await taskPromise;
+      const broker = readBrokerEnvironment(options.env ?? process.env);
+      await brokerPost(broker, "/api/_secret-broker/task/end", { runtimeId: broker.runtimeId, taskId: task.id });
+    } catch {
+      // Host task/runtime revocation and the scope lifetime also bound interrupted workers.
+    }
+  };
+  return resolver;
+}
+
+async function startSecretTask(options) {
+  const broker = readBrokerEnvironment(options.env ?? process.env);
+  const response = await brokerPost(broker, "/api/_secret-broker/task/start", {
+    runtimeId: broker.runtimeId,
+    ...(options.taskId ? { parentTaskId: options.taskId } : {})
+  }, options.signal);
+  if (!response?.task?.id) throw new Error("Secret Broker did not create a task");
+  return response.task;
 }
 
 function createLeaseHandle(broker, leaseId, value) {
@@ -131,7 +173,7 @@ async function brokerFetch(broker, path, body, signal) {
     method: "POST",
     headers: { authorization: `Bearer ${broker.token}`, "content-type": "application/json" },
     body: JSON.stringify(body),
-    signal
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000)
   });
 }
 

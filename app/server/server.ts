@@ -157,7 +157,7 @@ const server = createServer(async (request, response) => {
       return;
     }
     if (error instanceof HttpError) {
-      sendJson(response, error.statusCode, { error: error.message });
+      sendJson(response, error.statusCode, { error: error.message }, request.url?.startsWith("/api/secrets/") ? noStoreHeaders() : {});
       return;
     }
     if (error instanceof PluginTransactionError) {
@@ -166,7 +166,7 @@ const server = createServer(async (request, response) => {
     }
     sendJson(response, 500, {
       error: error instanceof Error ? error.message : String(error)
-    });
+    }, request.url?.startsWith("/api/secrets/") ? noStoreHeaders() : {});
   }
 });
 
@@ -312,12 +312,16 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       return;
     }
     try {
+      const method = readString(body, "method");
+      const providerName = readString(body, "provider").trim().toLowerCase();
       const result = await secretProviderRegistry.manage(
         project.path,
-        readString(body, "provider").trim().toLowerCase(),
-        readString(body, "method"),
+        providerName,
+        method,
         readOptionalJsonObject(body, "payload") ?? {}
       );
+      if (result && typeof result === "object" && !Array.isArray(result) && result.ok === true
+        && ["lock", "reset", "change-password", "remove", "replace"].includes(method)) secretBroker().revokeProvider(providerName);
       sendJson(response, 200, result, noStoreHeaders());
     } catch {
       sendJson(response, 400, { error: "Secret provider request failed" }, noStoreHeaders());
@@ -345,6 +349,17 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     }
     const requestId = decodeURIComponent(secretConfirmationMatch[1]!);
     if (secretConfirmationMatch[2] === "confirm") {
+      const pending = secretBroker().getPending(project.id, requestId);
+      const status = await secretProviderRegistry.approvalStatus(project.path, pending.secretRef);
+      if (status.requiresUnlock) {
+        const password = readOptionalString(body, "password");
+        if (!password) throw new HttpError(400, "请输入保险库主密码。");
+        try {
+          await secretProviderRegistry.unlockForApproval(project.path, pending.secretRef, password);
+        } catch {
+          throw new HttpError(400, "保险库解锁失败，请检查主密码。");
+        }
+      }
       sendJson(response, 200, { request: secretBroker().confirm(project.id, requestId) }, noStoreHeaders());
       return;
     }
@@ -438,6 +453,16 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/project-files" && request.method === "GET") {
     sendJson(response, 200, { files: listProjectFiles(url.searchParams.get("projectId") ?? "") });
+    return;
+  }
+
+  const secretPendingMatch = pathname.match(/^\/api\/secrets\/pending\/([^/]+)$/);
+  if (secretPendingMatch && request.method === "GET") {
+    const project = findProject(url.searchParams.get("projectId") ?? "");
+    if (!project) throw new HttpError(404, "Project not found");
+    const pending = secretBroker().getPending(project.id, decodeURIComponent(secretPendingMatch[1]!));
+    const providerStatus = await secretProviderRegistry.approvalStatus(project.path, pending.secretRef);
+    sendJson(response, 200, { request: pending, providerStatus }, noStoreHeaders());
     return;
   }
 
@@ -1417,6 +1442,15 @@ async function handleSecretBrokerWorkerRequest(
   }
   try {
     const body = await readJsonBody(request);
+    if (pathname === "/api/_secret-broker/task/start") {
+      sendJson(response, 200, { task: secretBroker().startTask(token, body) }, noStoreHeaders());
+      return;
+    }
+    if (pathname === "/api/_secret-broker/task/end") {
+      secretBroker().finishTask(token, body);
+      sendJson(response, 200, { success: true }, noStoreHeaders());
+      return;
+    }
     if (pathname === "/api/_secret-broker/request") {
       sendJson(response, 202, { request: secretBroker().createPending(token, body) }, noStoreHeaders());
       return;

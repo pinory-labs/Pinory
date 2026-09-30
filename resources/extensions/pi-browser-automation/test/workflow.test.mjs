@@ -425,6 +425,7 @@ test("workflow resolves username and secret fields from one SecretRef only for s
   const commands = [];
   const actions = [];
   let failInputValue = "";
+  let credentialOrigin = "https://example.test";
   const runtime = {
     recording: null,
     interactionMode: "direct",
@@ -437,6 +438,7 @@ test("workflow resolves username and secret fields from one SecretRef only for s
         if (method === "Input.insertText" && params.text === failInputValue) throw new Error(`could not type ${params.text}`);
         if (method !== "Runtime.evaluate") return {};
         const expression = params.expression;
+        if (expression === "location.origin") return { result: { value: credentialOrigin } };
         if (expression.includes("const visibleElements")) {
           return { result: { value: { count: 1, visibleCount: 1, text: "", value: "", attribute: null, checked: null, selected: null, expanded: null, disabled: false } } };
         }
@@ -477,6 +479,15 @@ test("workflow resolves username and secret fields from one SecretRef only for s
   const resolvedFields = [];
   const releasedFields = [];
   const values = { username: "private-user", secret: "private-password" };
+  let completedScopes = 0;
+  const resolveFields = Object.assign(async (resolvedRef, action, options) => {
+    assert.deepEqual(resolvedRef, reference);
+    assert.equal(action, "browser_type");
+    assert.equal(options.origin, "https://example.test");
+    const field = options.field ?? "secret";
+    resolvedFields.push(field);
+    return { value: values[field], async release() { releasedFields.push(field); } };
+  }, { async endTask() { completedScopes += 1; } });
   const run = await workflowApi.replayWorkflow(manager, {
     session: "credential-fields",
     name,
@@ -485,14 +496,9 @@ test("workflow resolves username and secret fields from one SecretRef only for s
       password: { secretRef: reference, field: "secret" }
     },
     confirmSensitive: true,
-    async resolveSecret(resolvedRef, action, options) {
-      assert.deepEqual(resolvedRef, reference);
-      assert.equal(action, "browser_type");
-      const field = options.field ?? "secret";
-      resolvedFields.push(field);
-      return { value: values[field], async release() { releasedFields.push(field); } };
-    }
+    resolveSecret: resolveFields
   });
+  assert.equal(completedScopes, 1);
   assert.deepEqual(resolvedFields, ["username", "secret"]);
   assert.deepEqual(releasedFields, ["username", "secret"]);
   assert.deepEqual(commands.filter((entry) => entry.method === "Input.insertText").map((entry) => entry.params.text), ["private-user", "private-password"]);
@@ -527,6 +533,26 @@ test("workflow resolves username and secret fields from one SecretRef only for s
   assert.equal(failedPersisted.includes("private-user"), false);
   assert.equal(failedPersisted.includes("private-password"), false);
   failInputValue = "";
+
+  for (const terminal of ["origin-change", "cancel"]) {
+    let released = false;
+    let ended = false;
+    const controller = new AbortController();
+    const previousInputs = commands.filter((entry) => entry.method === "Input.insertText").length;
+    const resolver = Object.assign(async () => {
+      if (terminal === "origin-change") credentialOrigin = "https://other.test";
+      else controller.abort();
+      return { value: "test-private", async release() { released = true; } };
+    }, { async endTask() { ended = true; } });
+    await assert.rejects(workflowApi.replayWorkflow(manager, {
+      session: "credential-fields", name, parameters: { username: { secretRef: reference, field: "username" }, password: { secretRef: reference } },
+      confirmSensitive: true, signal: controller.signal, resolveSecret: resolver
+    }), terminal === "origin-change" ? /target website changed/ : /cancelled/);
+    assert.equal(commands.filter((entry) => entry.method === "Input.insertText").length, previousInputs);
+    assert.equal(released, true);
+    assert.equal(ended, true);
+    credentialOrigin = "https://example.test";
+  }
 
   await assert.rejects(() => workflowApi.replayWorkflow(manager, {
     session: "credential-fields",
@@ -610,9 +636,12 @@ test("waiting workflows resume with explicit retry or continue on the same runId
       ],
       outputs: {}
     } });
-    const paused = await workflowApi.replayWorkflow(manager, { session: "resume", name });
+    let scopesEnded = 0;
+    const resolver = Object.assign(async () => { throw new Error("No secret should be requested"); }, { async endTask() { scopesEnded += 1; } });
+    const paused = await workflowApi.replayWorkflow(manager, { session: "resume", name, resolveSecret: resolver });
     assert.equal(paused.status, "waiting_for_user");
     assert.equal(paused.steps.at(-1).status, "waiting_for_user");
+    assert.equal(scopesEnded, 1);
     const resumed = await workflowApi.resumeWorkflow(manager, { runId: paused.runId, session: "resume", action });
     assert.equal(resumed.runId, paused.runId);
     assert.equal(resumed.status, "completed");

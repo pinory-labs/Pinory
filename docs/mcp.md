@@ -143,6 +143,8 @@ worker 意外退出后不会后台无限重启，也不会重放可能有副作�
 
 模型供应商已经收到的请求、第三方 MCP server 自己绕过 Broker 写出的日志，以及绕过 schema 和 SecretRef 契约的插件私有持久化不属于平台能够反向清除的范围。
 
+凭据使用采用统一弹窗：锁定的本地保险库在该弹窗输入主密码并允许，已解锁时只需允许。授权按宿主当前 Agent 任务、plugin/runtime、完整 SecretRef 和 action 限定，并覆盖该凭据的账号及秘密值；每次消费仍使用独立 nonce 和短期 lease。宿主把任务标识放入 `_meta.piagentuiSecretTaskId`，不写入模型工具参数，任务结束或取消立即撤销。非浏览器操作不要求网站；浏览器输入额外绑定当前页面或 iframe 的真实 HTTP(S) origin。工作流使用子任务，完成、失败、取消和暂停后关闭，恢复时重新授权。未适配任务标识的 worker 保持单次使用确认。
+
 ## Worker 状态
 
 插件设置页按 server 显示：

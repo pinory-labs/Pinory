@@ -1,5 +1,17 @@
 <template>
     <div class="app-shell" :class="{ dark: isDarkMode }" @pointerdown.capture="handlePointerDown">
+      <SecretApprovalDialog
+        v-if="secretApprovalRequest && (!authRequired || authAuthenticated)"
+        :key="secretApprovalRequest.id"
+        :request="secretApprovalRequest"
+        :status="secretApprovalStatus"
+        :plugin-label="secretApprovalPluginLabel"
+        :busy="secretApprovalBusy"
+        :error="secretApprovalError"
+        :dark="isDarkMode"
+        @approve="approveSecret"
+        @deny="submitSecretApproval(false)"
+      />
       <section v-if="isAuthChecking || !authStatus" class="auth-screen">
         <div class="auth-card">
           <strong>PiAgentUI</strong>

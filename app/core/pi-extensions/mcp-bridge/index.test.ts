@@ -278,6 +278,7 @@ test("declared SecretRef provider permissions inject a broker identity only into
     await emit(extension.handlers, "session_start", {}, root);
 
     const tool = requireTool(extension.tools, "mcp__demo__worker__quick");
+    await emit(extension.handlers, "agent_start", {}, root);
     const result = await tool.execute("broker-env", { delayMs: 10 });
     const text = result.content[0]?.text ?? "";
     assert.match(text, /"configured":true/);
@@ -286,6 +287,26 @@ test("declared SecretRef provider permissions inject a broker identity only into
     assert.match(text, /"projectId":"project-demo"/);
     assert.match(text, /"pluginId":"demo"/);
     assert.match(text, /"providerCredentialInherited":false/);
+    const taskId = text.match(/"secretTaskId":"([^"]+)"/)?.[1];
+    assert.ok(taskId);
+    const runtimeId = listMcpRuntimes({ cwd: root })[0]!.id;
+    const broker = globalThis.__piAgentUiSecretBroker!;
+    broker.registerTask(runtimeId, taskId);
+    await emit(extension.handlers, "turn_start", {}, root);
+    const next = await tool.execute("same-agent-task", { delayMs: 10 });
+    assert.equal(next.content[0]?.text?.includes(`"secretTaskId":"${taskId}"`), true);
+    await emit(extension.handlers, "agent_end", {}, root);
+    assert.throws(() => broker.registerTask(runtimeId, taskId), /has ended/);
+    await emit(extension.handlers, "agent_start", {}, root);
+    const fresh = await tool.execute("fresh-agent-task", { delayMs: 10 });
+    const nextId = fresh.content[0]?.text?.match(/"secretTaskId":"([^"]+)"/)?.[1];
+    assert.ok(nextId);
+    assert.notEqual(nextId, taskId);
+    const controller = new AbortController();
+    const cancelled = tool.execute("cancel-secret-task", { delayMs: 250 }, controller.signal);
+    setTimeout(() => controller.abort(), 30);
+    await assert.rejects(cancelled, /cancelled/i);
+    assert.throws(() => broker.registerTask(runtimeId, nextId), /has ended/);
   } finally {
     await emit(extension.handlers, "session_shutdown", {}, root).catch(() => {});
     if (previousPlanDir === undefined) delete process.env.PIAGENTUI_MCP_PLAN_DIR;
@@ -555,6 +576,7 @@ process.stdin.on("data", (chunk) => {
       send({ jsonrpc: "2.0", id: message.id, result: {
         content: [{ type: "text", text: JSON.stringify({
           arguments: message.params.arguments ?? {},
+          secretTaskId: message.params?._meta?.piagentuiSecretTaskId,
           apiKey: process.env.API_KEY ?? "",
           broker: {
             configured: Boolean(process.env.PIAGENTUI_SECRET_BROKER_URL),

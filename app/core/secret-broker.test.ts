@@ -2,12 +2,131 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { listMcpRuntimes, registerMcpRuntime } from "./mcp-runtime-registry.ts";
 import { SecretBroker } from "./secret-broker.ts";
+import type { SecretField } from "./secret-ref.ts";
 
 const secretRef = {
   source: "provider" as const,
   provider: "local",
   id: "local://vault/123"
 };
+
+function taskFixture(resolver = async (_path: string, _ref: unknown, options: { field?: SecretField }) => `test-${options.field}`) {
+  const broker = new SecretBroker(resolver);
+  const token = broker.registerRuntime({ projectId: "p", projectPath: "C:/test", pluginId: "consumer", runtimeId: "r", permissions: [{ provider: "*", actions: ["browser_type", "api_auth", "database_connect"] }] });
+  broker.registerTask("r", "task-1");
+  let nonce = 0;
+  const request = (patch: Record<string, unknown> = {}) => {
+    const body = { projectId: "p", pluginId: "consumer", runtimeId: "r", secretRef, field: "username", action: "browser_type", taskId: "task-1", origin: "https://example.test", nonce: `unique_nonce_${++nonce}_123456789`, ...patch };
+    const pending = broker.createPending(token, body);
+    return { pending, consume: () => broker.consume(token, { runtimeId: body.runtimeId, requestId: pending.id, nonce: body.nonce }) };
+  };
+  return { broker, token, request };
+}
+
+test("one task approval covers both credential fields with fresh single-use leases", async () => {
+  const { broker, token, request } = taskFixture();
+  const username = request();
+  const password = request({ field: "secret" });
+  assert.deepEqual(username.pending.approvalFields, ["username", "secret"]);
+  broker.confirm("p", username.pending.id);
+  assert.equal(broker.listPending("p").length, 0);
+  for (const entry of [username, password, request({ field: "secret" })]) {
+    const lease = await entry.consume();
+    assert.equal(lease.value, `test-${entry.pending.field}`);
+    broker.release(token, { runtimeId: "r", leaseId: lease.leaseId });
+    await assert.rejects(entry.consume(), /not found/);
+  }
+});
+
+test("task approval cannot cross credential, action, website, runtime, or task boundaries", async () => {
+  const { broker, request } = taskFixture();
+  broker.confirm("p", request().pending.id);
+  broker.registerTask("r", "task-2");
+  for (const patch of [
+    { secretRef: { ...secretRef, id: "local://vault/other" } },
+    { action: "api_auth", origin: undefined },
+    { origin: "https://other.test" },
+    { taskId: "task-2" }
+  ]) {
+    const next = request(patch);
+    await assert.rejects(next.consume(), /not confirmed/);
+  }
+  const otherToken = broker.registerRuntime({ projectId: "p", projectPath: "C:/test", pluginId: "other-plugin", runtimeId: "other-runtime", permissions: [{ provider: "*", actions: ["browser_type"] }] });
+  broker.registerTask("other-runtime", "task-1");
+  const pending = broker.createPending(otherToken, { projectId: "p", pluginId: "other-plugin", runtimeId: "other-runtime", secretRef, action: "browser_type", taskId: "task-1", origin: "https://example.test", nonce: "other_runtime_nonce_12345" });
+  await assert.rejects(broker.consume(otherToken, { runtimeId: "other-runtime", requestId: pending.id, nonce: "other_runtime_nonce_12345" }), /not confirmed/);
+});
+
+test("non-browser credentials reuse approval by task and action without a website", async () => {
+  const { broker, token, request } = taskFixture();
+  const account = request({ action: "database_connect", origin: undefined });
+  assert.equal(account.pending.origin, undefined);
+  broker.confirm("p", account.pending.id);
+  const password = request({ action: "database_connect", origin: undefined, field: "secret" });
+  const lease = await password.consume();
+  assert.equal(lease.value, "test-secret");
+  broker.release(token, { runtimeId: "r", leaseId: lease.leaseId });
+  await assert.rejects(request({ action: "api_auth", origin: undefined }).consume(), /not confirmed/);
+});
+
+test("parent task termination revokes child requests, leases, and prevents scope resurrection", async () => {
+  const { broker, token, request } = taskFixture();
+  const child = broker.startTask(token, { runtimeId: "r", parentTaskId: "task-1" });
+  const pending = request({ taskId: child.id });
+  broker.confirm("p", pending.pending.id);
+  const lease = await pending.consume();
+  const waiting = request({ taskId: child.id, origin: "https://other.test" });
+  broker.revokeTask("task-1");
+  assert.equal(broker.listPending("p").length, 0);
+  assert.throws(() => broker.registerTask("r", "task-1"), /has ended/);
+  assert.throws(() => broker.registerTask("r", child.id), /has ended/);
+  assert.throws(() => broker.release(token, { runtimeId: "r", leaseId: lease.leaseId }), /not found/);
+  await assert.rejects(waiting.consume(), /has ended/);
+  assert.throws(() => request({ taskId: child.id }), /has ended/);
+  assert.throws(() => broker.startTask("wrong-token", { runtimeId: "r" }), /credentials are invalid/);
+});
+
+test("task/provider revocation during resolution never delivers a late secret", async () => {
+  for (const revoke of ["task", "provider"]) {
+    let finish!: (value: string) => void;
+    const { broker, request } = taskFixture(() => new Promise<string>((resolve) => { finish = resolve; }));
+    const pending = request();
+    broker.confirm("p", pending.pending.id);
+    const consuming = pending.consume();
+    if (revoke === "task") broker.revokeTask("task-1");
+    else broker.revokeProvider("local");
+    finish("late-private-value");
+    await assert.rejects(consuming, /no longer active/);
+  }
+});
+
+test("vault locking revokes only its provider grants and denied requests stop waiting", async () => {
+  const { broker, token, request } = taskFixture();
+  broker.confirm("p", request().pending.id);
+  const externalRef = { ...secretRef, provider: "external" };
+  broker.confirm("p", request({ secretRef: externalRef }).pending.id);
+  broker.revokeProvider("local");
+  await assert.rejects(request().consume(), /not confirmed/);
+  const external = await request({ secretRef: externalRef }).consume();
+  broker.release(token, { runtimeId: "r", leaseId: external.leaseId });
+  const denied = request();
+  broker.deny("p", denied.pending.id);
+  await assert.rejects(denied.consume(), /not found/);
+  for (const origin of [undefined, "null", "file://", "https://example.test/path", "https://user:pass@example.test"]) {
+    assert.throws(() => request({ origin }), /Invalid secret task or website origin/);
+  }
+});
+
+test("a restarted runtime can rejoin the host task only with fresh approval and identity", async () => {
+  const { broker, request } = taskFixture();
+  const old = request();
+  broker.confirm("p", old.pending.id);
+  const nextToken = broker.registerRuntime({ projectId: "p", projectPath: "C:/test", pluginId: "consumer", runtimeId: "r", permissions: [{ provider: "local", actions: ["browser_type"] }] });
+  broker.registerTask("r", "task-1");
+  await assert.rejects(old.consume(), /credentials are invalid/);
+  const pending = broker.createPending(nextToken, { projectId: "p", pluginId: "consumer", runtimeId: "r", taskId: "task-1", secretRef, action: "browser_type", origin: "https://example.test", nonce: "fresh_generation_nonce_1234" });
+  await assert.rejects(broker.consume(nextToken, { runtimeId: "r", requestId: pending.id, nonce: "fresh_generation_nonce_1234" }), /not confirmed/);
+});
 
 test("secret broker binds approval to project, plugin, runtime, reference, action, and nonce", async () => {
   let resolveCount = 0;
@@ -47,7 +166,7 @@ test("secret broker binds approval to project, plugin, runtime, reference, actio
   assert.equal(resolveCount, 1);
   await assert.rejects(
     broker.consume(token, { runtimeId: "runtime-1", requestId: pending.id, nonce: requestBody.nonce }),
-    /not confirmed/
+    /not found or has ended/
   );
   assert.throws(() => broker.createPending(token, requestBody), /nonce was already used/);
   assert.throws(() => broker.createPending(token, { ...requestBody, nonce: "nonce_2234567890abcdef", action: "browser_click" }), /not declared/);

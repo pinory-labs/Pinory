@@ -1,0 +1,85 @@
+<template>
+  <Teleport to="body">
+    <div class="secret-approval-backdrop" :class="{ dark }" @keydown="handleKeydown">
+      <form ref="dialog" class="secret-approval-dialog" role="dialog" aria-modal="true" aria-labelledby="secret-approval-title" aria-describedby="secret-approval-scope" @submit.prevent="approve">
+        <h2 id="secret-approval-title">使用凭据</h2>
+        <p><strong>{{ pluginLabel }}</strong> 请求使用 <strong>{{ status.label || `${request.secretRef.provider} 凭据` }}</strong>。</p>
+        <dl>
+          <template v-if="request.origin"><dt>目标网站</dt><dd>{{ request.origin }}</dd></template>
+          <dt>操作</dt><dd>{{ request.action === 'browser_type' ? '浏览器输入' : request.action }}</dd>
+          <dt>允许字段</dt><dd>{{ request.approvalFields.includes('username') && request.approvalFields.includes('secret') ? '账号和秘密值' : request.field === 'username' ? '账号' : '秘密值' }}</dd>
+        </dl>
+        <p id="secret-approval-scope" class="secret-approval-hint">{{ request.taskId ? `授权仅用于${request.taskLabel || '当前任务'}的这条凭据和此操作${request.origin ? '，并限于上述网站' : ''}。任务结束或取消后失效。` : '授权仅用于本次操作。' }}</p>
+        <label v-if="status.requiresUnlock" class="secret-approval-password">
+          保险库主密码
+          <input ref="passwordInput" v-model="password" type="password" autocomplete="off" required :disabled="busy" />
+          <span class="secret-approval-hint">输入后直接解锁并授权，无需前往凭据设置页。</span>
+        </label>
+        <p v-if="error" role="alert" class="secret-approval-error">{{ error }}</p>
+        <div class="secret-approval-actions">
+          <button ref="denyButton" type="button" :disabled="busy" @click="emit('deny')">拒绝</button>
+          <button type="submit" :disabled="busy" class="primary">{{ busy ? '处理中…' : status.requiresUnlock ? '解锁并允许' : request.taskId ? '允许本次任务使用' : '允许本次使用' }}</button>
+        </div>
+      </form>
+    </div>
+  </Teleport>
+</template>
+
+<script setup lang="ts">
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import type { PendingSecretRequest, SecretApprovalStatus } from "../app/secret-approval";
+
+const props = defineProps<{ request: PendingSecretRequest; status: SecretApprovalStatus; pluginLabel: string; busy: boolean; error: string; dark: boolean }>();
+const emit = defineEmits<{ approve: [password: string]; deny: [] }>();
+const password = ref("");
+const dialog = ref<HTMLFormElement | null>(null);
+const passwordInput = ref<HTMLInputElement | null>(null);
+const denyButton = ref<HTMLButtonElement | null>(null);
+const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+function approve() {
+  if (props.busy) return;
+  const value = password.value;
+  password.value = "";
+  emit("approve", value);
+}
+
+function focusInitial() { (passwordInput.value ?? denyButton.value)?.focus(); }
+function handleKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!props.busy) emit("deny");
+  }
+  if (event.key !== "Tab") return;
+  const elements = Array.from(dialog.value?.querySelectorAll<HTMLElement>("input:not(:disabled), button:not(:disabled)") ?? []);
+  const first = elements[0];
+  const last = elements.at(-1);
+  if (!first) { event.preventDefault(); return; }
+  if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+}
+watch(() => props.request.id, async () => { password.value = ""; await nextTick(); focusInitial(); });
+watch(() => props.busy, async (busy) => { if (!busy && props.error) { await nextTick(); focusInitial(); } });
+onMounted(focusInitial);
+onBeforeUnmount(() => { password.value = ""; previousFocus?.focus(); });
+</script>
+
+<style scoped>
+.secret-approval-backdrop { position: fixed; inset: 0; z-index: 1200; display: grid; place-items: center; padding: 20px; background: #0007; color: #20232a; }
+.secret-approval-dialog { width: min(460px, 100%); max-height: 90dvh; overflow: auto; padding: 24px; border-radius: 14px; background: #fff; box-shadow: 0 16px 60px #0004; }
+.dark .secret-approval-dialog { background: #252830; color: #edeef2; }
+h2 { margin: 0 0 16px; font-size: 20px; }
+p { line-height: 1.6; overflow-wrap: anywhere; }
+dl { display: grid; grid-template-columns: 76px 1fr; gap: 10px; padding: 14px; border-radius: 8px; background: #8881; font-size: 14px; }
+dt { opacity: .65; } dd { margin: 0; overflow-wrap: anywhere; }
+.secret-approval-hint { font-size: 13px; opacity: .75; line-height: 1.6; }
+.secret-approval-password { display: grid; gap: 8px; font-size: 14px; }
+input { box-sizing: border-box; width: 100%; padding: 10px; border: 1px solid #8886; border-radius: 6px; background: transparent; color: inherit; }
+.secret-approval-error { color: #d34949; font-size: 14px; }
+.secret-approval-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+button { padding: 9px 16px; border: 1px solid #8886; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
+button.primary { background: #4263eb; border-color: #4263eb; color: #fff; }
+button:disabled { opacity: .5; cursor: default; }
+input:focus-visible, button:focus-visible { outline: 2px solid #4263eb; outline-offset: 2px; }
+</style>

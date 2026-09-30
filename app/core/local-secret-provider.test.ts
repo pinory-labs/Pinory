@@ -24,6 +24,7 @@ test("local secret provider encrypts values and keeps management responses secre
     assert.equal(await provider.resolve(secretRef), "private-password");
     assert.equal(await provider.resolve(secretRef, { field: "secret" }), "private-password");
     assert.equal(await provider.resolve(secretRef, { field: "username" }), "owner@example.com");
+    assert.deepEqual(await provider.approvalStatus(secretRef), { requiresUnlock: false, label: "微店账号" });
     await assert.rejects(provider.resolve(secretRef, { field: "other" as never }), /INVALID_FIELD/);
 
     const withoutUsername = record(await provider.manage("add", {
@@ -45,8 +46,10 @@ test("local secret provider encrypts values and keeps management responses secre
     assert.equal(listed.includes("owner@example.com"), true);
 
     await provider.manage("lock", {});
+    assert.deepEqual(await provider.approvalStatus(secretRef), { requiresUnlock: true });
     await assert.rejects(provider.resolve(secretRef), /LOCKED/);
     assert.equal(record(await provider.manage("unlock", { password: "wrong password" })).error, "INVALID_PASSWORD");
+    assert.deepEqual(await provider.approvalStatus(secretRef), { requiresUnlock: true });
     assert.equal(record(await provider.manage("unlock", { password: "correct horse battery staple" })).ok, true);
 
     assert.equal(record(await provider.manage("replace", { id: entry.id, secret: "replacement-password" })).ok, true);
@@ -91,6 +94,7 @@ test("local secret provider resolves only bounded Docker Secret files", async ()
       id: "local://docker/browser_password"
     });
     assert.equal(await provider.resolve(secretRef), "docker-secret");
+    assert.deepEqual(await provider.approvalStatus(secretRef), { requiresUnlock: false });
     await assert.rejects(provider.resolve(secretRef, { field: "username" }), /FIELD_NOT_SUPPORTED/);
     await assert.rejects(provider.resolve(secretRef, { field: "other" as never }), /INVALID_FIELD/);
     assert.equal(record(await provider.manage("check-docker-secret", { name: "../outside" })).error, "INVALID_INPUT");

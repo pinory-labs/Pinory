@@ -23,6 +23,7 @@ import { getWorkflowRun, listWorkflowRuns, pruneWorkflowRuns, saveWorkflowRun } 
 import { sleep } from "./timing.mjs";
 import { workflowHash } from "./workflow-schema.mjs";
 import { redactSensitiveError } from "./secret-broker-client.mjs";
+import { readSecretOrigin } from "./secret-origin.mjs";
 
 export async function executeWorkflow(manager, workflow, { session, parameters = {}, confirmSensitive = false, allowPlaintextSensitive = false, totalTimeoutMs = 300000, source, resumeRun, resumeAction, signal, resolveSecret } = {}) {
   if (!resumeRun) pruneWorkflowRuns();
@@ -110,6 +111,7 @@ export async function executeWorkflow(manager, workflow, { session, parameters =
     throw error;
   } finally {
     runtime.recording = previousRecording;
+    await resolveSecret?.endTask?.();
   }
 }
 
@@ -372,17 +374,22 @@ async function executeLeaf(context, step, items) {
     const selector = await resolveUniqueSelector(manager, session, resolveStepLocator(context, step, items));
     let value = resolveValue(step.value, context, items);
     let lease;
+    let origin;
     if (step.sensitive && isSecretBinding(value)) {
       if (!context.resolveSecret) throw new Error("Secret Broker is unavailable for this workflow runtime");
-      lease = await context.resolveSecret(value.secretRef, "browser_type", { field: value.field });
+      origin = await readSecretOrigin(manager, session);
+      lease = await context.resolveSecret(value.secretRef, "browser_type", { field: value.field, origin });
       value = lease.value;
     }
     try {
+      checkRunBounds(context);
       return await typeSelector(manager, session, selector, String(value), {
         sensitive: Boolean(step.sensitive),
         confirm: context.confirmSensitive,
         clear: step.clear !== false,
-        typingStyle: step.typingStyle ?? "natural"
+        typingStyle: step.typingStyle ?? "natural",
+        expectedSecretOrigin: origin,
+        signal: context.signal
       });
     } catch (error) {
       throw lease ? redactSensitiveError(error, String(value)) : error;

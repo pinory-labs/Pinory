@@ -147,12 +147,25 @@ export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
   let ownerId = `${instanceId}:0`;
   let currentCwd = process.cwd();
   let resultBudget: McpResultBudget = createMcpResultBudget();
+  let secretTaskId: string | undefined;
+
+  function endSecretTask() {
+    if (secretTaskId) globalThis.__piAgentUiSecretBroker?.revokeTask(secretTaskId);
+    secretTaskId = undefined;
+  }
+
+  pi.on("agent_start", () => {
+    endSecretTask();
+    secretTaskId = randomUUID();
+  });
+  pi.on("agent_end", endSecretTask);
 
   pi.on("turn_start", (_event, ctx) => {
     resultBudget = createMcpResultBudget(ctx.model?.contextWindow);
   });
 
   pi.on("session_start", async (_event, ctx) => {
+    endSecretTask();
     const previousOwnerId = ownerId;
     generation += 1;
     ownerId = `${instanceId}:${generation}`;
@@ -181,7 +194,8 @@ export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
           scheduleMcpIdleStop,
           () => restartStates.delete(mcpServerKey(serverPlan)),
           () => currentCwd,
-          () => resultBudget
+          () => resultBudget,
+          () => secretTaskId
         );
         toolCatalog.push({
           name: qualifiedName,
@@ -214,6 +228,7 @@ export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async () => {
+    endSecretTask();
     const previousOwnerId = ownerId;
     generation += 1;
     ownerId = `${instanceId}:${generation}`;
@@ -655,7 +670,8 @@ function createMcpToolExecutor(
   scheduleIdleStop: (server: ActiveMcpServer) => void,
   markServerHealthy: () => void,
   getCwd: () => string,
-  getResultBudget: () => McpResultBudget
+  getResultBudget: () => McpResultBudget,
+  getSecretTaskId: () => string | undefined
 ): McpToolExecutor {
   return async (_toolCallId, params, signal, onUpdate) => {
       if (signal?.aborted) throw new Error("MCP tool call cancelled before it started");
@@ -663,7 +679,11 @@ function createMcpToolExecutor(
       const hydratedArguments = hydrateMcpSensitiveValues(preparedArguments, secrets);
       const toolArguments = isObject(hydratedArguments) ? hydratedArguments : {};
       const sensitivePlaintext = collectSensitiveValues(toolArguments, tool.inputSchema);
+      const startedTaskId = getSecretTaskId();
       const server = await getServer();
+      if (signal?.aborted || startedTaskId !== getSecretTaskId()) throw new Error("MCP tool call task ended before it started");
+      const taskId = server.revokeSecretBrokerRuntime ? startedTaskId : undefined;
+      if (taskId) secretBroker().registerTask(server.runtimeId, taskId);
       for (const value of sensitivePlaintext) server.sensitiveValues.add(value);
       server.addRuntimeSensitiveValues?.(sensitivePlaintext);
       const redactionValues = [...server.sensitiveValues];
@@ -676,6 +696,7 @@ function createMcpToolExecutor(
       }));
       let cancelling = false;
       const onAbort = () => {
+        if (taskId) secretBroker().revokeTask(taskId, server.runtimeId);
         cancelling = true;
         onUpdate?.(mcpProgressResult(server.plan, tool.name, {
           status: "cancelling",
@@ -688,7 +709,8 @@ function createMcpToolExecutor(
         const result = await server.client.callTool(
           {
             name: tool.name,
-            arguments: toolArguments
+            arguments: toolArguments,
+            ...(taskId ? { _meta: { piagentuiSecretTaskId: taskId } } : {})
           },
           undefined,
           {

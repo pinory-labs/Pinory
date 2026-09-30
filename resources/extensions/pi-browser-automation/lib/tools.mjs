@@ -24,7 +24,8 @@ import { JobManager } from "./jobs.mjs";
 import { enrichToolError } from "./error-report.mjs";
 import { probeWorkflowLocator } from "./workflow-runner.mjs";
 import { WORKFLOW_HASH_ALGORITHM } from "./workflow-schema.mjs";
-import { acquireSecretLease, normalizeSecretField, normalizeSecretRef, redactSensitiveError } from "./secret-broker-client.mjs";
+import { acquireSecretLease, assertSecretBrokerAvailable, createTaskSecretResolver, normalizeSecretField, normalizeSecretRef, redactSensitiveError } from "./secret-broker-client.mjs";
+import { readSecretOrigin } from "./secret-origin.mjs";
 import { deleteAccount, getAccount, normalizeAccount, readAccounts, saveAccount } from "./storage.mjs";
 import {
   exportWorkflowSkill,
@@ -632,7 +633,7 @@ async function callToolImpl(name, args = {}, context = {}) {
       rejectDisposableSensitiveAction(args);
       const resolved = await resolveTypeArguments(args, context);
       try {
-        return await typeText(manager, resolved.args);
+        return await typeText(manager, { ...resolved.args, signal: context.signal });
       } catch (error) {
         throw resolved.redactError?.(error) ?? error;
       } finally {
@@ -662,13 +663,19 @@ async function callToolImpl(name, args = {}, context = {}) {
       requireConfirmation(args.confirm, "promoting a browser trace into a workflow");
       return promoteTrace(manager, args);
     case "workflow_replay": {
-      const run = await replayWorkflow(manager, { ...args, signal: context.signal, resolveSecret: brokerResolver(context) });
-      return workflowReplaySummary(run);
+      const resolveSecret = createTaskSecretResolver(context);
+      try {
+        const run = await replayWorkflow(manager, { ...args, signal: context.signal, resolveSecret });
+        return workflowReplaySummary(run);
+      } finally { await resolveSecret.endTask(); }
     }
     case "workflow_resume": {
       requireConfirmation(args.confirm, "resuming a paused workflow");
-      const run = await resumeWorkflow(manager, { ...args, signal: context.signal, resolveSecret: brokerResolver(context) });
-      return workflowReplaySummary(run);
+      const resolveSecret = createTaskSecretResolver(context);
+      try {
+        const run = await resumeWorkflow(manager, { ...args, signal: context.signal, resolveSecret });
+        return workflowReplaySummary(run);
+      } finally { await resolveSecret.endTask(); }
     }
     case "workflow_import":
       requireConfirmation(args.confirm, "importing a self-contained workflow Skill");
@@ -782,9 +789,11 @@ async function resolveTypeArguments(args, context) {
       if (!secretRef) throw new Error("secretRef is invalid");
       const field = normalizeSecretField(args.field);
       if (!field) throw new Error("secret field must be secret or username");
-      const lease = await acquireSecretLease(secretRef, "browser_type", { ...context, field });
+      assertSecretBrokerAvailable(context);
+      const origin = await readSecretOrigin(manager, args.session);
+      const lease = await acquireSecretLease(secretRef, "browser_type", { ...context, field, origin });
       return {
-        args: { ...args, secretRef, text: lease.value },
+        args: { ...args, secretRef, text: lease.value, expectedSecretOrigin: origin },
         redactError: (error) => redactSensitiveError(error, lease.value),
         release: () => lease.release()
       };
@@ -800,8 +809,4 @@ async function resolveTypeArguments(args, context) {
   if (args.textRef !== undefined) throw new Error("textRef requires sensitive=true");
   if (args.text === undefined) throw new Error("text is required for non-sensitive input");
   return { args };
-}
-
-function brokerResolver(context) {
-  return async (secretRef, action = "browser_type", options = {}) => await acquireSecretLease(secretRef, action, { ...context, ...options });
 }

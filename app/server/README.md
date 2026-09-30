@@ -31,6 +31,12 @@ GET    /api/project-files
 GET    /api/file-preview
 GET    /api/file-download
 GET    /api/resources
+GET    /api/secrets/providers
+POST   /api/secrets/provider/manage
+GET    /api/secrets/pending
+GET    /api/secrets/pending/:id
+POST   /api/secrets/pending/:id/confirm
+POST   /api/secrets/pending/:id/deny
 PATCH  /api/extensions
 GET    /api/skills
 PATCH  /api/skills
@@ -63,6 +69,8 @@ GET|POST /api/extensions/ui-runtime/:projectId/:sessionId/:pluginId/:panelId/*
 ```
 
 `DELETE /api/models-config/provider` 接收 JSON `{ "name": "Provider ID" }`，按已保存的 Provider ID 删除供应商及其下全部聊天模型和模型覆盖配置，销毁运行 session，并返回 `{ config }`。其它供应商、独立功能模型和额外配置字段保留。
+
+凭据接口均沿用 Web 认证，并使用 `no-store`。`GET /api/secrets/pending/:id?projectId=...` 返回请求及 Provider 的 `requiresUnlock`、可用凭据名称，不返回秘密值；确认接口接收 `{ projectId, password? }`，锁定时先解锁再授权，主密码错误保留待确认项。私有 `/api/_secret-broker/request|consume|release|task/start|task/end` 仅接受真实 loopback TCP 连接及 runtime token；任务结束同时撤销授权、待确认项和 lease，不能通过 Web 登录凭据访问这些端点。完整契约见 `docs/secrets.md`。
 
 右侧插件面板接口属于管理/UI 通道，不属于 Agent 会话运行通道。它们必须经过统一 API 认证，并验证插件启用状态及 project/session 归属。HTML、静态资产、runtime HTTP、session action 和二进制媒体分开传输；媒体响应使用文件流和 `no-store`，禁止通过 JSON 返回截图 Base64。调用这些接口不得创建 Agent session、调用模型或写聊天历史。
 

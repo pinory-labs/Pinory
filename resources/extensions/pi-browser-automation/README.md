@@ -131,6 +131,10 @@ Within a site, prefer visible navigation, search, menus, pagination, and links i
 
 ## SecretRef credential fields
 
+PiAgentUI uses one credential approval dialog. A locked local vault can be unlocked directly there; no second visit to credential settings is required. Approval covers username and secret for the exact credential, action, runtime, task, and target HTTP(S) origin. The origin comes from the actual active document or iframe and is rechecked before typing and during character input. Changing websites requires a fresh approval. This website restriction applies to browser input; the credential store also supports other declared plugin actions without a website.
+
+The host passes the Agent task ID through MCP `_meta.piagentuiSecretTaskId`, outside model arguments. Direct browser calls reuse its approval until that Agent task ends or is cancelled. Workflows lazily open a child task and close it on completion, failure, cancellation, or manual handoff; a resumed workflow requests new approval. Every input still consumes a fresh nonce and releases a short-lived lease. Workers without task metadata retain one-operation approval.
+
 `browser_type` and sensitive Unified Workflow parameters can resolve either the `secret` or `username` field from one provider-backed SecretRef. Use `field: "username"` for the account identifier and `field: "secret"` for the password; omitting `field` resolves `secret`. Both fields must use `sensitive: true`, explicit confirmation, and the existing one-action Broker lease. Unknown fields, missing usernames, and `username` requests against single-file Docker Secrets fail closed. Only the selected string reaches the input action, and resolved values are removed from traces, runs, logs, and errors.
 
 ## Detection-test safety

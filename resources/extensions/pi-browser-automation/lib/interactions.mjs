@@ -6,6 +6,7 @@ import { capturePageState, resolveElement, resolveNodeExpression } from "./page-
 import { createPostconditionError, waitForPostcondition } from "./postconditions.mjs";
 import { bezierPoints, randomBetween, randomInt, sleep } from "./timing.mjs";
 import { safeArtifactPath } from "./storage.mjs";
+import { assertSecretOrigin } from "./secret-origin.mjs";
 
 const semanticStateTimeoutMs = 3000;
 const semanticStatePollMs = 75;
@@ -101,16 +102,20 @@ export async function typeText(manager, {
   confirm = false,
   recordAs,
   clear = true,
-  typingStyle = "natural"
+  typingStyle = "natural",
+  expectedSecretOrigin,
+  signal
 }) {
   if (sensitive && !confirm) throw new Error("sensitive input requires confirm=true");
   const runtime = await manager.ensureInteraction(session);
+  await assertSecretOrigin(runtime.connection, expectedSecretOrigin, signal);
   if (runtime.recording && sensitive && !recordAs) throw new Error("recordAs is required when recording sensitive input");
   await assertNoChallenge(runtime.connection);
   const element = getRef(runtime, ref);
   await scrollElementHumanized(runtime, element, false);
   await ensureActionableForInteraction(runtime, element, { editable: true });
   const focusClick = await click(manager, { session, ref, sensitive, confirm, record: false });
+  await assertSecretOrigin(runtime.connection, expectedSecretOrigin, signal);
   let keyEvents = clear ? await clearFocusedInput(runtime.connection) : 0;
 
   let value = String(text);
@@ -118,9 +123,11 @@ export async function typeText(manager, {
   const style = sensitive || typingStyle === "precise" ? "precise" : "natural";
   const correctionIndex = humanized ? chooseCorrectionIndex(value, style) : -1;
   if (!humanized) {
+    await assertSecretOrigin(runtime.connection, expectedSecretOrigin, signal);
     await runtime.connection.send("Input.insertText", { text: value });
   } else {
     for (let index = 0; index < value.length; index += 1) {
+      await assertSecretOrigin(runtime.connection, expectedSecretOrigin, signal);
       const character = value[index];
       if (index === correctionIndex) {
         keyEvents += await dispatchCharacter(runtime.connection, nearbyCharacter(character));

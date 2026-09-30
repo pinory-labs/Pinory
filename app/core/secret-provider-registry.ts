@@ -23,6 +23,7 @@ export type SecretProvider = {
   status: () => Promise<{ available: boolean; checkedAt?: string; message?: string }>;
   manage?: (method: string, payload: Record<string, JsonValue>) => Promise<JsonValue>;
   dispose?: () => void | Promise<void>;
+  approvalStatus?: (secretRef: SecretRef) => Promise<{ requiresUnlock: boolean; label?: string }>;
 };
 
 export type SecretProviderFactory = (options: {
@@ -109,6 +110,25 @@ export class SecretProviderRegistry {
     } catch {
       throw new Error("Secret provider request failed");
     }
+  }
+
+  async approvalStatus(projectDir: string, secretRef: SecretRef): Promise<{ requiresUnlock: boolean; label?: string }> {
+    const provider = await this.createProvider(this.findBinding(projectDir, secretRef.provider));
+    if (!provider.approvalStatus) return { requiresUnlock: false };
+    try {
+      const status = await provider.approvalStatus(secretRef);
+      return { requiresUnlock: status.requiresUnlock === true, ...(status.label ? { label: status.label } : {}) };
+    } catch {
+      throw new Error("Secret provider approval status is unavailable");
+    }
+  }
+
+  async unlockForApproval(projectDir: string, secretRef: SecretRef, password: string): Promise<void> {
+    const result = await this.manage(projectDir, secretRef.provider, "unlock", { password });
+    if (!result || typeof result !== "object" || Array.isArray(result) || result.ok !== true) {
+      throw new Error("保险库解锁失败，请检查主密码。");
+    }
+    if ((await this.approvalStatus(projectDir, secretRef)).requiresUnlock) throw new Error("保险库仍处于锁定状态。");
   }
 
   async invalidate(pluginId?: string): Promise<void> {
