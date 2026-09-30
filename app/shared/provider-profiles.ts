@@ -36,7 +36,7 @@ export const providerProfiles: ProviderProfile[] = [
   { id: 'siliconflow', label: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1', chatApi: 'openai-completions', capabilities: { embedding: { api: 'openai-embeddings' }, imageGeneration: textImages, textToSpeech: { api: 'openai-audio-speech' }, speechToText: { api: 'openai-audio-transcriptions' } } },
   { id: 'tencent', label: '腾讯混元', baseUrl: 'https://api.hunyuan.cloud.tencent.com/v1', chatApi: 'openai-completions', capabilities: {} },
   { id: 'baidu', label: '百度千帆', baseUrl: 'https://qianfan.baidubce.com/v2', chatApi: 'openai-completions', capabilities: {} },
-  { id: 'agnes', label: 'Agnes / 兼容网关', baseUrl: '', chatApi: 'openai-completions', capabilities: { ...compatible, imageGeneration: { api: 'agnes-images' }, videoGeneration: { api: 'agnes-video-async' } } }
+  { id: 'agnes', label: 'Agnes', baseUrl: '', chatApi: 'openai-completions', capabilities: { ...compatible, imageGeneration: { api: 'agnes-images' }, videoGeneration: { api: 'agnes-video-async' } } }
 ];
 type ProviderConnection = { profile?: string; baseUrl: string; api?: string };
 const clean = (url: string) => url.replace(/\/+$/, '');
