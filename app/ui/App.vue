@@ -1417,7 +1417,7 @@
                       type="button"
                       @click="openChatModelManager()"
                     >
-                      <strong>聊天模型</strong>
+                      <strong>供应商与聊天模型</strong>
                     </button>
                     <button class="manager-section-action" type="button" title="新增供应商" @click="startNewProviderDraft">新增</button>
                   </div>
@@ -1500,18 +1500,21 @@
                         >
                           {{ isDeletingModelProvider ? '删除中' : '删除供应商' }}
                         </button>
-                        <button class="manager-secondary" type="button" :disabled="isFetchingProviderModels" @click="fetchProviderModels">
+                        <button class="manager-secondary" type="button" :disabled="isFetchingProviderModels || !providerSupportsChat" @click="fetchProviderModels">
                           {{ isFetchingProviderModels ? '拉取中' : '拉取模型' }}
                         </button>
-                        <button class="manager-secondary" type="button" @click="addManualModel">添加模型</button>
+                        <button class="manager-secondary" type="button" :disabled="!providerSupportsChat" @click="addManualModel">添加聊天模型</button>
                       </span>
                     </div>
                     <section v-if="modelSetupHint" class="manager-empty detail">{{ modelSetupHint }}</section>
+                    <p v-if="!providerSupportsChat" class="settings-note">此供应商用于功能模型。保存连接后，到相应功能中选择模型。</p>
                     <section class="model-auth-card">
                       <div class="provider-grid">
-                        <label class="field-line">
-                          Provider ID
-                          <input v-model="providerNameDraft" type="text" placeholder="newapi" />
+                        <label class="field-line wide-field">
+                          供应商类型
+                          <select v-model="providerProfileDraft" @change="applyProviderProfile">
+                            <option v-for="profile in providerProfiles" :key="profile.id" :value="profile.id">{{ profile.label }}</option>
+                          </select>
                         </label>
                         <label class="field-line">
                           显示名称
@@ -1520,12 +1523,6 @@
                         <label class="field-line wide-field">
                           默认 API 地址
                           <input v-model="providerBaseUrl" type="text" placeholder="http://127.0.0.1:8090/v1" />
-                        </label>
-                        <label class="field-line">
-                          默认 API 类型
-                          <select v-model="providerApiType">
-                            <option v-for="api in apiOptions" :key="api.id" :value="api.id">{{ api.label }}</option>
-                          </select>
                         </label>
                         <label class="field-line secret-field">
                           API Key
@@ -1548,6 +1545,19 @@
                       </div>
                       <details class="capability-advanced-panel">
                         <summary>高级连接设置</summary>
+                        <div class="provider-grid">
+                        <label class="field-line">
+                          Provider ID
+                          <input v-model="providerNameDraft" type="text" placeholder="newapi" />
+                        </label>
+                        <label class="field-line">
+                          聊天接口
+                          <select v-model="providerApiType">
+                            <option v-for="api in apiOptions" :key="api.id" :value="api.id">{{ api.label }}</option>
+                          </select>
+                        </label>
+                        </div>
+                        <p class="settings-note">供应商连接同时用于聊天与功能模型；可以只配置功能模型，不添加聊天模型。</p>
                         <div class="model-card-options">
                           <label title="仅用于不会自动添加认证头的兼容服务">
                             <input v-model="providerAuthHeader" type="checkbox" />
@@ -1609,6 +1619,11 @@
                             显示名称
                             <input v-model="selectedModelDraft.name" type="text" placeholder="可空，默认用模型 ID" />
                           </label>
+                        </div>
+                        <p class="settings-note">接口：{{ apiOptions.find(api => api.id === selectedModelEffectiveApi)?.label || selectedModelEffectiveApi }} · 默认继承供应商连接。</p>
+                        <details class="capability-advanced-panel">
+                          <summary>高级连接与参数</summary>
+                          <div class="model-card-grid">
                           <label class="field-line">
                             API 类型覆盖
                             <select v-model="selectedModelDraft.api">
@@ -1628,12 +1643,14 @@
                             最大输出 tokens
                             <input v-model.number="selectedModelDraft.maxTokens" type="number" min="1" step="1" placeholder="可空" />
                           </label>
-                        </div>
+                          </div>
+                          <div class="model-card-options"><label title="让模型按工具定义生成参数；开启后可用上方的测试按钮验证"><input v-model="selectedModelDraft.strictTools" type="checkbox" /> 工具参数校验</label></div>
+                        </details>
                         <div class="model-options-row">
                           <div class="model-card-options">
                             <label><input v-model="selectedModelDraft.reasoning" type="checkbox" /> 支持思考</label>
                             <label><input :checked="selectedModelDraft.input.includes('image')" type="checkbox" @change="toggleModelImageInput(selectedModelDraft)" /> 支持图像输入</label>
-                            <label title="让模型按工具定义生成参数；开启后可用上方的测试按钮验证"><input v-model="selectedModelDraft.strictTools" type="checkbox" /> 工具参数校验</label>
+
                           </div>
                           <details v-if="selectedModelUsesOpenAICompat" class="capability-advanced-panel model-advanced-panel">
                             <summary>高级兼容设置</summary>
@@ -1746,7 +1763,7 @@
                             供应商
                             <select :value="selectedCapabilityModel.provider" @change="handleCapabilityProviderChange(activeCapabilityKind, selectedCapabilityModel, $event)">
                               <option value="">自定义</option>
-                              <option v-for="provider in capabilityProviderOptions" :key="provider.name" :value="provider.name">
+                              <option v-for="provider in capabilitySelectableProviders(activeCapabilityKind, selectedCapabilityModel)" :key="provider.name" :value="provider.name">
                                 {{ provider.displayName || provider.name }}
                               </option>
                             </select>
@@ -1787,10 +1804,22 @@
                             显示名称
                             <input v-model="selectedCapabilityModel.name" type="text" placeholder="可空，默认用模型 ID" />
                           </label>
+                          <label v-if="activeCapabilityKind === 'embedding'" class="field-line">
+                            向量维度
+                            <input v-model.number="selectedCapabilityModel.dimensions" type="number" min="1" step="1" placeholder="可空" />
+                          </label>
+
+                        </div>
+                        <p class="settings-note">接口：{{ capabilityProtocolTitle(selectedCapabilityModel.api, activeCapabilityKind) }} · 地址和密钥继承所选供应商。</p>
+                        <p v-if="selectedCapabilityModel.api === 'openai-responses-images'" class="settings-note">此处模型 ID 填支持 image_generation 工具的聊天模型；图片模型与格式在默认参数中设置。</p>
+                        <details class="capability-advanced-panel" :open="!selectedCapabilityModel.provider" :key="selectedCapabilityModel.provider + '/' + selectedCapabilityModel.id">
+                          <summary>高级连接与协议</summary>
+                          <div class="model-card-grid capability-model-grid">
                           <label class="field-line">
                             协议
-                            <select v-model="selectedCapabilityModel.api" @change="resetCapabilityModelDetails(selectedCapabilityModel)">
-                              <option v-for="api in capabilityApiOptions[activeCapabilityKind]" :key="api.id" :value="api.id">{{ api.label }}</option>
+                            <select :value="selectedCapabilityModel.protocolMode === 'auto' ? '' : selectedCapabilityModel.api" @change="changeCapabilityProtocol(activeCapabilityKind, selectedCapabilityModel, $event)">
+                              <option value="">自动 · {{ capabilityProtocolTitle(capabilityProtocolRecommendation(activeCapabilityKind, selectedCapabilityModel), activeCapabilityKind) }}</option>
+                              <option v-for="api in capabilityVisibleProtocolOptions(activeCapabilityKind, selectedCapabilityModel)" :key="api.id" :value="api.id">{{ api.label }}</option>
                             </select>
                           </label>
                           <label class="field-line wide-field">
@@ -1801,15 +1830,13 @@
                             API Key
                             <input v-model="selectedCapabilityModel.apiKey" type="password" placeholder="留空继承供应商密钥；可用 $ENV" />
                           </label>
-                          <label v-if="activeCapabilityKind === 'embedding'" class="field-line">
-                            向量维度
-                            <input v-model.number="selectedCapabilityModel.dimensions" type="number" min="1" step="1" placeholder="可空" />
-                          </label>
                           <label class="field-line">
                             超时（秒）
                             <input v-model.number="capabilityTimeoutSeconds" type="number" min="1" step="1" placeholder="留空使用系统超时" />
                           </label>
-                        </div>
+                          </div>
+                          <p class="settings-note">自定义服务或特殊接口可覆盖地址、密钥和协议；留空继承供应商。</p>
+                        </details>
                         <div class="model-card-options">
                           <label>
                             <input

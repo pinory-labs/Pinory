@@ -22,6 +22,8 @@ export type MediaTaskOutput = {
   sourceUrl?: string;
   sourceUrlExpiresAt?: string;
   contentHash?: string;
+  additionalFiles?: MediaTaskOutput[];
+  warnings?: string[];
 };
 
 export type MediaTaskRecord = {
@@ -627,7 +629,9 @@ function normalizeOutput(value: unknown): MediaTaskOutput | null {
     filePath: value.filePath, projectPath: value.projectPath, mimeType: value.mimeType,
     ...(typeof value.sourceUrl === "string" && /^https?:\/\//i.test(value.sourceUrl) ? { sourceUrl: value.sourceUrl } : {}),
     ...(typeof value.sourceUrlExpiresAt === "string" && Number.isFinite(Date.parse(value.sourceUrlExpiresAt)) ? { sourceUrlExpiresAt: value.sourceUrlExpiresAt } : {}),
-    ...(typeof value.contentHash === "string" && /^[a-f0-9]{64}$/.test(value.contentHash) ? { contentHash: value.contentHash } : {})
+    ...(typeof value.contentHash === "string" && /^[a-f0-9]{64}$/.test(value.contentHash) ? { contentHash: value.contentHash } : {}),
+    ...(Array.isArray(value.additionalFiles) ? { additionalFiles: value.additionalFiles.map(normalizeOutput).filter((file): file is MediaTaskOutput => Boolean(file)) } : {}),
+    ...(Array.isArray(value.warnings) ? { warnings: value.warnings.filter((warning): warning is string => typeof warning === "string") } : {})
   };
 }
 
@@ -651,7 +655,7 @@ function trimError(value: string): string {
 function cloneRecord(record: MediaTaskRecord): MediaTaskRecord {
   return {
     ...record,
-    ...(record.output ? { output: { ...record.output } } : {})
+    ...(record.output ? { output: structuredClone(record.output) } : {})
   };
 }
 

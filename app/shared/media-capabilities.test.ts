@@ -20,7 +20,7 @@ test("known model capabilities narrow a protocol without model-name heuristics",
   assert.deepEqual(validateGenerationParameters(flash, { size: "720p", durationSeconds: 8 }), { size: "720P", durationSeconds: 8 });
 });
 
-test("explicit durations clamp to ranges or snap to nearest supported values like Hermes", () => {
+test("explicit durations clamp to ranges or snap to nearest supported values using shared declarations", () => {
   const agnes = model("agnes-video-async");
   for (const [requested, actual] of [[3, 4], [13, 12], [5.8, 5], [0, 4]]) {
     assert.deepEqual(validateGenerationParameters(agnes, { durationSeconds: requested }), { durationSeconds: actual });
@@ -100,4 +100,13 @@ test("metadata validation rejects malformed ranges and omits disabled parameters
   assert.throws(() => readCapabilityModelDetails({ capabilities: { parameters: { size: { numericValues: { custom: 0 } } } } }), /数值映射/);
   assert.throws(() => readCapabilityModelDetails({ capabilities: { parameters: { size: { aspectRatios: { "1K": ["1:0"] } } } } }), /比例约束/);
   assert.throws(() => validateGenerationParameters(model("openai-images"), { size: 10 as unknown as string }), /必须是字符串/);
+});
+
+test("catalog frame declarations, aliases and duration caps reject malformed values", () => {
+  for (const capabilities of [
+    { frameImages: ["unknown"] }, { frameImages: "first_frame" },
+    { resolutionAliases: { "4k": 2160 } }, { resolutionAliases: [] },
+    { durationMaxBySize: { "4k": -1 } }, { durationMaxBySize: { "4k": 2.5 } }
+  ]) assert.throws(() => readCapabilityModelDetails({ catalog: capabilities }));
+  assert.doesNotThrow(() => readCapabilityModelDetails({ catalog: { frameImages: ["first_frame"], resolutionAliases: { "4k": "2160p" }, durationMaxBySize: { "2160p": 10 } } }));
 });

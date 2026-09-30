@@ -157,11 +157,11 @@ speechToText
 - 返回格式、附件编码、创建端点和鉴权由协议适配器管理。`openai-images` 默认不发送额外 `response_format`，Agnes 图片默认发送 `extra_body.response_format=url` 以便生成图片再次作为视频来源使用。执行层统一解析 URL、data URL 和 Base64 并保存附件。
 - 图片参数为 `size`、`aspectRatio`、`quality`、`format`，视频参数为 `size`、`aspectRatio`、`durationSeconds`；只向 Agent 提供当前模型支持的字段。本次参数优先于模型 `defaults` 中明确保存的偏好；两者均未指定的可选参数不发送，沿用上游默认值。Agnes 图片的 `size` 必填，两者均未指定时由适配器补 `1K`。Gemini 的尺寸与比例映射为 `generationConfig.imageConfig`；Agnes 图片比例映射为 `ratio`，视频时长映射为字符串 `seconds`。原生 OpenAI 视频通过 `size` 表示横竖方向，显式比例映射为对应方向的支持尺寸；与指定尺寸方向冲突时调整尺寸方向。
 - `image_generate` 和 `video_generate` 使用统一的后台媒体任务。参数准备和 1 秒内完成的请求仍在当前工具调用中直接返回；超过这个快速结果窗口后，工具返回本地任务 ID，上游连接由核心任务执行器继续持有，完成或失败时通过 Pi 原生 `custom_message` 写回原会话。系统先持久化一条可见完成消息，再发送一条隐藏 completion event 唤醒 Agent 一次，让它从原任务中断处继续；后台等待期间不调用聊天模型。任务消息只保存简短状态、原始上游错误或项目媒体路径，不保存提示词、API Key、参考图内容和 Base64。
-- 媒体请求转入后台后，工具结果会使用 Pi 的终止结果释放当前 Agent 回合，输入框上方则持续显示“后台生成中，完成后自动继续”，避免界面看起来像任务已经停止。对应工具行在等待期间保持运行态，本轮 Token 尾栏要等任务完成并自动续跑后才显示，因而这一内部挂起在界面上仍属于同一个逻辑回复。该等待态来自会话里的结构化媒体任务消息，刷新后仍可恢复；前端不轮询任务，Agent 也不应循环调用 `status`。状态和取消只用于用户在后续消息中明确提出的一次性操作。查询到仍运行的任务时结束该回合以阻止模型轮询，查询到终态时不再截断，Agent 可以直接使用结果继续工作。图片的同步 HTTP 响应由后台连接等待；只有视频上游本身采用异步任务协议时，后台执行器才按协议轮询上游，这种轮询不会调用聊天模型，也不会增加 Token。
+- 媒体请求转入后台后，工具结果会使用 Pi 的终止结果释放当前 Agent 回合，输入框上方则持续显示“后台生成中，完成后自动继续”，避免界面看起来像任务已经停止。对应工具行在等待期间保持运行态，本轮 Token 尾栏要等任务完成并自动续跑后才显示，因而这一内部挂起在界面上仍属于同一个逻辑回复。该等待态来自会话里的结构化媒体任务消息，刷新后仍可恢复；前端不轮询任务，Agent 也不应循环调用 `status`。状态和取消只用于用户在后续消息中明确提出的一次性操作。查询到仍运行的任务时结束该回合以阻止模型轮询，查询到终态时不再截断，Agent 可以直接使用结果继续工作。图片的同步 HTTP 响应由后台连接等待；图片或视频上游采用异步任务协议时，后台执行器才按协议轮询上游，这种轮询不会调用聊天模型，也不会增加 Token。
 - 同一会话、同一能力类型、同一模型与同一请求参数的在途媒体任务会原子去重。Agent 重复调用只得到已有任务状态，不会再次向收费上游提交。工具支持 `action=status` 查询当前会话任务，以及 `action=cancel` 显式取消本地连接；省略 `taskId` 时使用当前会话最近的同类任务。
 - 媒体任务状态保存在 `userdata\.pi\runtime\media-tasks.json`，最多保留 200 条已结束记录和 14 天。文件保存请求哈希、状态、时间、模型标识、会话分支 anchor 和结果路径；下载的生成结果还可保存来源 URL、已知到期时间和文件内容哈希，用于后续媒体引用。这些来源字段不进入 Agent 的工具结果或聊天消息。上一版有效快照保存在同目录的 `.bak` 文件，主账本损坏时自动恢复。首次写入账本失败时必须在调用上游前终止，不能在无法追踪任务的情况下提交收费请求。PiAgentUI 重启时无法恢复同步 HTTP 连接，遗留在途任务会变成“已中断、上游状态未知”，重新打开原会话后补发状态提示，绝不自动重新提交。
 - 能力模型不再共用一个短请求上限。模型未填写 `timeoutMs` 时，图片生成默认等待 15 分钟、视频生成 30 分钟、文字转语音 2 分钟、语音转文字 5 分钟；模型自己的正数 `timeoutMs` 始终优先，适合为慢速或排队型上游单独调整。图片和视频的超时是一个后台任务从提交到响应正文、结果下载/轮询和落盘的总预算，不会给每个阶段重新计算一份完整时限。功能模型 HTTP 客户端使用同版本 Undici 的 `fetch`、dispatcher 和 `FormData`，并关闭其内置的 300 秒响应头/响应体计时，只由显式总超时和媒体任务取消控制。不能混用 Node 全局 `FormData` 与另一版本的 Undici `fetch`：这种组合可能把表单发送成纯文本 `[object FormData]`，导致模型名和文件均未传到上游。图片编辑、OpenAI 视频和音频转写共用已验证的 multipart 客户端。
-- 图片或视频生成超时只表示后台任务停止等待，不能证明上游任务已经停止。错误会明确提示上游状态未知且可能继续计费；停止当前聊天回复不会取消已经提交的媒体任务，只有显式的媒体任务取消操作会中止本地连接，而且仍不能保证上游停止。上游 HTTP 错误继续显示原始状态和错误内容。内置工具不会因超时、断线或 5xx 自动重复发起收费生成。只有已经拿到任务 ID 的异步视频接口会继续查询同一个任务，端点自动回退也只发生在明确的 404、405 或 501 上。
+- 图片或视频生成超时只表示后台任务停止等待，不能证明上游任务已经停止。错误会明确提示上游状态未知且可能继续计费；停止当前聊天回复不会取消已经提交的媒体任务，只有显式的媒体任务取消操作会中止本地连接，而且仍不能保证上游停止。上游 HTTP 错误继续显示原始状态和错误内容。内置工具不会因超时、断线或 5xx 自动重复发起收费生成。已经拿到任务 ID 的异步图片或视频接口会继续查询同一个任务，端点自动回退也只发生在明确的 404、405 或 501 上。
 - 功能模型请求在本地参数校验、HTTP 配置或任务账本首次写入阶段失败时会明确显示“请求未发送”，不会错误提示可能计费；只有请求已经进入连接或等待响应阶段后中断，才显示上游状态未知。上游已返回媒体但本地落盘失败时单独标记为“上游已完成、保存失败”，避免把磁盘问题误判为上游拒绝。
 - RPC 会话的空闲回收只清理真正空闲的会话；后台媒体任务、MCP、Bash 或总结仍在运行时会延后回收，不会因为长任务十分钟没有聊天事件而丢失完成投递。
 - 只有旧的 `openai-video-async` 兼容 JSON 协议使用“自动端点”：优先尝试 `/videos`，在明确的 404、405 或 501 时回退 `/videos/generations`，并查询常见任务端点。OpenAI Videos 和 Agnes 使用固定创建、查询及下载路径。查询遇到已失败 / 已取消状态或不可重试的 HTTP 错误时立即报告；排队中的预览 URL 不会被保存成最终视频。查询中的临时网络错误、429 或 5xx 仅重查同一任务，不重新提交生成。
@@ -194,7 +194,82 @@ speechToText
 
 `task_id` 或 `id` 不能替代 Agnes 的 `video_id`。缺少正确 ID 时立即报告协议错误，不尝试其它查询方式。已有的 `openai-images` 和 `openai-video-async` 配置继续保持原来的协议含义；不会按供应商名或模型 ID 自动迁移或切换模型。同协议的新模型只需配置；新增不同协议需要注册执行器。
 
+### 统一供应商连接
+
+“供应商与聊天模型”管理地址、密钥与供应商类型，聊天和功能模型共用此连接。供应商可仅包含功能模型，无需添加占位聊天模型。供应商模板自动填入聊天协议和推荐的功能接口；功能模型选择供应商、模型 ID 后即可保存。与调用无关的显示名称可选。
+
+供应商模板元数据保存于 `piagentui.providerProfiles`，聊天仍使用 Pi 的协议适配层。功能模型用 `protocolMode: "auto"` 跟随供应商推荐，手动选择协议则保存为 `manual`。旧配置保持原有显式协议；读取旧配置不改变其密钥或接口。供应商改名会同步更新功能模型引用与默认模型键。功能模型不复制继承的密钥 / 地址；“高级连接与协议”允许单独覆盖。
+
+国内模板包括 DeepSeek、百炼国内 / 国际、Kimi / Kimi Code、MiniMax 国内 / 国际、智谱普通 API / Coding Plan、火山方舟、硅基流动、腾讯混元和百度千帆。多个供应商复用同一线缆协议，不为每个品牌重复开发聊天适配器。编程专用套餐只推荐聊天接口，不推断其密钥可以调用图片、视频等服务。
+
+百炼的聊天兼容路径与多模态路径、MiniMax 的 Anthropic 聊天路径与语音 `/v1` 路径由同一模板分别解析。供应商填入自定义代理地址时，使用代理地址，不将其凭证发送给厂商预设主机。工作空间专属端点可在供应商地址或功能模型高级设置中填写。
+
+常用参数直接显示，其余参数收在“更多参数”中。字段和允许值来源于当前协议、模型目录与手工收窄声明；未填写的字段保留上游默认值。DeepInfra / 硅基流动的文字生图使用标准 Images API 加能力声明，不作为新协议展示。
+
+#### OpenAI 图片的两条调用路径
+
+| 选择 | 模型 ID | 请求方式 |
+| --- | --- | --- |
+| Images API（默认推荐） | 图片模型，如 `gpt-image-1.5` | `/images/generations` 或 multipart `/images/edits` |
+| Responses · 图片工具（高级选择） | 支持图片工具的聊天模型 | `/responses`，强制使用 `image_generation` 工具，解析 `image_generation_call.result` |
+
+Responses 中“图片工具模型 ID”是工具自身的图片模型，位于“更多参数”中，留空沿用服务默认。两条接口均支持参考图片；是否能使用取决于所选模型和服务。Responses 不会把纯文字回答当成图片，也不会因为未生成图片而重新提交。OpenAI 的聊天协议选择与功能模型的图片接口相互独立，供应商连接与鉴权共用。
+
+#### 国内原生图片 / 视频接口
+
+| 协议 | 适配内容 |
+| --- | --- |
+| `dashscope-images` | 百炼多模态 `messages/content`、尺寸、种子、数量、负面提示词与参考图 |
+| `dashscope-images-async` | 百炼文生图异步任务、`X-DashScope-Async` 与 `/tasks/{id}` |
+| `dashscope-videos` | 通义万相视频任务、文生视频 / 首帧图生视频、时长 / 分辨率 / 音频 |
+| `volcengine-images` | 方舟 Images JSON、单图 / 多图参考、尺寸、种子与水印 |
+| `volcengine-videos` | 方舟 `/contents/generations/tasks`、参考图或首尾帧角色、任务状态与结果下载 |
+| `zhipu-images` | 智谱同步 Images、尺寸与水印 |
+| `zhipu-videos` | 智谱异步视频与 `/async-result/{id}`、首帧、音频、质量与时长 |
+
+模型声明决定具体输入模式；参考图与首尾帧模式分别使用，不混用。百炼文生图 / 图生视频模型 ID 不自动替换。原生接口保留任务 ID，一次提交后仅查询同一任务，总超时和取消作用于整个调用。目录为便于选型的已知型号列表，不表示账户已获模型权限；方舟模型 / 推理接入点 ID 可手工填写。新型号未声明的模型限制交给上游校验。
+
+腾讯云签名类多模态接口、百度旧版凭证交换接口、百炼原生实时语音、豆包实时语音等独立协议尚未接入；此处对应模板只声明已适配功能。兼容聊天模板不等同于覆盖厂商全部产品。
+
 ### 参数设置与配置迁移
+
+#### 供应商协议与参数目录
+
+协议、字段和模型限制由各适配器与共享能力声明共同维护。FAL 的 25 个图片模型与 20 个视频系列、OpenRouter 的精确模型声明、Krea 的三种模型由源码导入，UI、工具 Schema、校验和请求共用这些声明。目录更新脚本为 `scripts/import-provider-media-catalog.py <参考源码目录>`；更新目录时也应核对相应请求构造是否变化。
+
+| 类别 | 新增协议 | 请求格式 |
+| --- | --- | --- |
+| 图片 | `openai-images` | 标准 Images API；是否支持参考图由模型 / 供应商能力声明控制，旧的文字专用协议 ID 保留兼容 |
+| 图片 | `openrouter-images` | 专用 Images API 的 `resolution` / `aspect_ratio` / `input_references` |
+| 图片 | `openrouter-image-chat` | OpenRouter / Nous `/chat/completions` 的图文消息、`modalities`、`image_config`，解析 `message.images` |
+| 图片 | `fal-images` | 模型专用创建 / 编辑路径、字段白名单、队列任务，`Authorization: Key` |
+| 图片 | `xai-images` | JSON `/images/generations` / `/images/edits`；编辑使用 `image` 或 `images` 对象 |
+| 图片 | `krea-images` | `/generate/image/krea/krea-2/{型号}` → `/jobs/{job_id}`，带 strength 的风格参考对象 |
+| 视频 | `openai-videos-json` | DeepInfra JSON `/videos` 的 `size` / `seconds` / `image_url` / `negative_prompt` / `seed` |
+| 视频 | `openrouter-videos` | `/videos` 的 `duration` / `resolution` / `frame_images` / `input_references` → `/videos/{id}` → 鉴权 `/content` |
+| 视频 | `fal-videos` | 各系列独立路径；保留时长整数 / 字符串 / 秒后缀、音频字段差异、必填常量和图片模式删字段规则 |
+| 视频 | `xai-videos` | `/videos/generations` → `/videos/{request_id}`，`done` 响应返回视频 URL |
+| 语音 | `elevenlabs-speech` | `/text-to-speech/{voice_id}`，`xi-api-key`，MP3 / Opus |
+| 语音 | `xai-speech` | `/tts` 的 `voice_id` / `language`、嵌套音频输出参数 |
+| 语音 | `minimax-speech` | `/t2a_v2` 的 `voice_setting` / `audio_setting`，解码十六进制音频并检查 API 状态码 |
+| 语音 | `minimax-speech-legacy` | 旧 `/text_to_speech`，直接读取音频 |
+| 语音 | `mistral-speech` | `/audio/speech` 的 `voice_id`，解码 JSON `audio_data` |
+| 语音 | `google-speech` | Gemini AUDIO / speechConfig，24kHz 单声道 PCM 保存为 WAV / PCM |
+| 转写 | `mistral-transcriptions` | `/audio/transcriptions` multipart |
+| 转写 | `xai-transcriptions` | `/stt` 的语言、说话人区分和格式化参数，不发送模型和词汇提示 |
+| 转写 | `elevenlabs-transcriptions` | `/speech-to-text` 的 `model_id` / `language_code` / `diarize` / `tag_audio_events` |
+
+已有 OpenAI-compatible Speech 支持语速、配音指令以及兼容服务的 `lang_code` / `consent_attestation`，DeepInfra 共用此协议。Groq / DeepInfra 共用 OpenAI-compatible Transcriptions；支持文本或 JSON 响应，`gpt-transcribe` 的语言提示发送为 `languages` 数组。原有 Agnes、Google 及兼容协议继续保留。
+
+“默认参数”按所选协议和模型显示：背景、压缩率、种子、图片数量、创意程度、放大、负面提示词、视频音频、语速、配音指令和服务专用语音参数均直接在设置页填写。FAL 的推理步数、引导强度、联网搜索、安全检查等原生参数分别使用数值、文本或开关控件；颜色列表、Krea 风格 / 情绪板等数组或对象使用各自字段内的 JSON 输入。布尔值 `false`、数值 `0` 和小数不会作为空值丢失。支持多图的协议保存并展示全部返回图片，任务账本也保留全部附件。
+
+FAL API 地址填 `https://queue.fal.run`，Krea 为 `https://api.krea.ai`，ElevenLabs 为 `https://api.elevenlabs.io/v1`，其它服务通常为相应 `/v1` 地址。“拉取模型”对 FAL / Krea 使用内置目录；OpenRouter 分别读取 `/images/models`、`/videos/models` 和 Chat 图片目录，无法读取专用目录时明确显示内置目录。拉取到的视频参数和首尾帧声明保存在模型的 `catalog` 中，设置页与执行校验共用。生成前也会刷新 OpenRouter 视频能力，按地址 / 凭证缓存五分钟。
+
+音色留空采用各供应商适配器 的默认音色，例如 OpenAI `alloy`、xAI `eve`、Gemini `Kore`。FAL 使用模型目录声明的默认请求参数，例如对应模型的 medium 质量；已保存或本次指定的参数优先。放大默认关闭，开启会增加请求和费用。不会自动更换模型或重试生成请求，继续保留用户明确选择的模型和原始上游错误。
+
+此表覆盖 API provider。Edge、本地 Whisper / Kokoro / NeuTTS、命令式 provider、Nous 托管登录及 OpenAI Codex 专用 OAuth 流程尚未接入功能模型表单。Gemini 的其它音频容器转换尚未提供。
+
+#### 参数保存与配置迁移
 
 功能模型表单保留供应商、模型 ID、名称、协议、地址、密钥、默认模型和超时；工具启用仍按项目设置。地址与密钥留空时继承供应商，超时以秒显示、以毫秒保存。Embedding 单独保留向量维度，留空使用上游默认；已有知识库索引应保持原有维度。
 
@@ -204,10 +279,10 @@ speechToText
 
 | 类别 | `defaults` 可用字段 |
 | --- | --- |
-| `imageGeneration` | `size`、`aspectRatio`、`quality`、`format` |
-| `videoGeneration` | `size`、`aspectRatio`、`durationSeconds` |
-| `textToSpeech` | `voice`、`format` |
-| `speechToText` | `language`、`prompt`（转写词汇提示） |
+| `imageGeneration` | `size`、`aspectRatio`、`quality`、`format`、`background`、`outputCompression`、`seed`、`count`、`creativity`、`upscale`、`nativeParameters` |
+| `videoGeneration` | `size`、`aspectRatio`、`durationSeconds`、`seed`、`negativePrompt`、`audio` |
+| `textToSpeech` | `voice`、`format`、`speed`、`instructions`、`language`、`consentAttestation`、`sampleRate`、`bitRate`、`optimizeStreamingLatency`、`textNormalization`、`volume`、`pitch`、`emotion`、`groupId` |
+| `speechToText` | `language`、`prompt`、`diarize`、`tagAudioEvents`、`textNormalization` |
 
 例如图片模型可设置 `"defaults": { "size": "2K", "format": "png" }`，语音模型可设置 `"defaults": { "voice": "custom-voice" }`。字段含义仍受所选协议与模型能力约束；不会把这些偏好当成模型能力限制，也不会根据模型目录自动创建默认参数。非法类型、未知字段及不属于当前功能类别的参数在保存前拒绝。
 
@@ -215,9 +290,9 @@ speechToText
 
 1. Agent 只传用户本次明确要求的生成参数；执行入口按“本次调用参数 → 模型已保存偏好 → 上游默认”合并。空白可选参数视为未指定，允许保存或清空默认偏好。
 2. 合并后仍未指定的可选参数省略；确实必填的协议参数才由输入推导或补有依据的默认值。合并发生在协议适配与任务去重之前，适配器不会再次补回已被本次要求覆盖的默认比例或尺寸。
-3. 按 Hermes 的能力描述与适配方式处理已填参数：时长先转换为整数秒，再限制到支持范围或选择最近的支持档位；分辨率和比例选择最近的支持值。协议 / 模型不接受的字段或无法识别的枚举省略，沿用上游默认。尺寸与比例组合限制由能力声明描述，优先选择能满足指定比例的尺寸。适配说明与最终参数随本次工具结果返回，Agent 应告知用户实际调整。不自动更换模型；错误类型、输入用途不支持或参考图数量超限仍在提交前报错。
+3. 按能力声明与共用适配机制处理已填参数：时长先转换为整数秒，再限制到支持范围或选择最近的支持档位；分辨率和比例选择最近的支持值。协议 / 模型不接受的字段或无法识别的枚举省略，沿用上游默认。尺寸与比例组合限制由能力声明描述，优先选择能满足指定比例的尺寸。适配说明与最终参数随本次工具结果返回，Agent 应告知用户实际调整。不自动更换模型；错误类型、输入用途不支持或参考图数量超限仍在提交前报错。
 4. URL / Base64 返回方式属于传输协议；PNG / JPEG / WebP、MP3 / WAV 等属于用户要求的文件格式，只有对应协议支持时才发送。
-5. 适配后的尺寸、时长、比例、质量和格式参与媒体任务去重，实际提交规格相同的在途请求合并为同一个任务。
+5. 所有适配后的媒体参数参与任务去重，包括零值、明确关闭的开关及原生参数；本次调用的原生参数逐项覆盖已保存原生参数。实际提交规格相同的在途请求合并为同一个任务。
 
 首次读取旧配置时，直接迁移内部字段并移除 `defaultImageSize`、`defaultVideoSize`，不创建自动备份文件。旧参数不会在隐藏后继续作为用户默认值生效。迁移幂等，保留供应商、密钥、模型、无关字段和默认模型选择；代码与文档通过 Git 管理版本。
 
@@ -226,6 +301,7 @@ speechToText
 | 内部结构 | 用途 |
 | --- | --- |
 | `capabilities` | 模型的 `operations`、`maxInputImages`、`parameters` 规则；只能收窄协议与已知模型目录支持的范围。`size.numericValues` 可描述特殊分辨率档位，`size.aspectRatios` 可描述尺寸与比例组合限制 |
+| `catalog` | 从上游媒体目录拉取的参数、图片数量及首尾帧支持声明 |
 | `transport` | 必要的旧接口返回格式、附件编码、端点兼容信息；新配置按所选协议工作 |
 | `limits` | 输入总字节数、预处理边长和单图像素预算 |
 
@@ -244,7 +320,7 @@ Agnes 接入以官方文档为准：
 - Flash 与普通视频共用 `agnes-video-async`，精确模型目录声明差异：Flash 只支持 `720P`、最多 5 张图片；普通版本支持 `720P` / `1080P` / `1K` / `2K`、最多 8 张图片。时长为 4–12 秒。本次调用和模型偏好均未指定的视频规格不发送；显式要求 Flash 输出 1080P 会按能力声明适配为 720P 并返回说明。当前工具不提供 Agnes 音频 / 视频参考参数。
 - 截至 2026-09-30，[官方价格表](https://wiki.agnes-ai.com/en/docs/pricing)标注 `agnes-image-2.5-flash` 当前免费、`agnes-video-2.5-flash` 限时免费，`agnes-video-2.5` 收费。价格与账户权益以平台最新公告和账单为准，免费状态不会写入核心路由逻辑。
 
-协议参数依据：[OpenAI Images](https://developers.openai.com/api/docs/guides/image-generation)、[OpenAI Videos](https://developers.openai.com/api/reference/resources/videos/methods/create)、[Google ImageConfig](https://ai.google.dev/api/generate-content#ImageConfig)，以及上述 Agnes 官方文档。实现参考本地 Hermes 源码 `plugins/video_gen/fal` 的范围限制 / 最近时长、`plugins/video_gen/openrouter` 的最近比例 / 分辨率 / 时长，以及 `plugins/image_gen/openrouter` 的不支持字段过滤。保留共用能力声明和协议适配器的分层；只合并用户明确保存的偏好，不自动填入可选生成默认值。
+参考来源：Hermes 2026.9.24 的 `plugins/image_gen`、`plugins/video_gen`、`tools/image_generation_catalog.py`、`tools/tts_tool_openai.py`、`tools/tts_tool_providers.py`、`tools/transcription_cloud.py`。原有 Agnes / Google 声明保留既有文档依据。复用参考实现的请求构造和模型能力表，参数设置与请求执行同步维护。
 
 测试使用隔离的临时用户目录和本地 HTTP 服务验证 multipart 的 Content-Type、模型字段和文件字节，以及 JSON 字段、创建 / 查询 / 下载流程、来源 URL 的持久化与失效。它能证明本地请求符合协议，不能代替每个供应商的实际上游验收；不为验证自动重复提交生成。
 
@@ -417,3 +493,5 @@ UI 文案应尽量轻：
 - 启用“工具参数校验”时，上游接受 strict 工具定义。
 
 测试请求最多等待 30 秒，直接显示上游状态和错误。测试通过不等于长聊天一定稳定，长聊天还受流式、工具调用、上下文、思考格式影响。
+
+原生多模态字段核对来源：[百炼 Qwen 图片 API](https://www.alibabacloud.com/help/en/model-studio/qwen-image-api)、[百炼视频 API](https://www.alibabacloud.com/help/en/model-studio/text-to-video-api-reference)、[智谱 API 文档](https://docs.bigmodel.cn/llms.txt)。Responses 图片工具请求以项目已安装的 OpenAI SDK 类型声明核对；本次官方 OpenAI 文档页面请求返回 403，未以网页抓取作为当前版本证明。原生接口均使用本地 HTTP fixture 验证请求和响应契约，未发送真实付费生成请求。

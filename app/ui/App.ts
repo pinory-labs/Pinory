@@ -18,7 +18,9 @@ import {
   upsertMessageById
 } from "./app/message-flow";
 import { isImageMediaPath, isVideoMediaPath, mediaBlockDedupeKey, normalizeMarkdownMediaUrl, splitMarkdownMediaBlocks } from "./app/markdown-media";
+import { providerProfiles, providerProfile, recommendedCapabilityApi, capabilityConnectionBaseUrl } from "../shared/provider-profiles";
 import { capabilityApiOptions, capabilityKindDescriptions, capabilityKindLabels, capabilityManagerTabs, defaultCapabilityInput, defaultCapabilityOutput } from "./app/model-capabilities";
+import type { MediaModelCapabilities } from "../shared/media-capabilities";
 import { mergeFetchedModelDrafts, modelConfigFingerprint } from "./app/model-manager-state";
 import { attachPromptModelSelection, reconcileRuntimeModelSelection, snapshotPromptModelSelection, type PromptModelSelection } from "./app/model-selection";
 import { stripPromptMetadataBlocks } from "./app/prompt-metadata";
@@ -501,6 +503,7 @@ export default defineComponent({
     const providerBaseUrl = ref("http://127.0.0.1:3000/v1");
     const providerApiKey = ref("");
     const providerApiType = ref("openai-completions");
+    const providerProfileDraft = ref("custom");
     const providerAuthHeader = ref(false);
     const providerDisableDeveloperRole = ref(false);
     const modelDrafts = ref<ModelConfigModel[]>([createModelDraft()]);
@@ -515,6 +518,7 @@ export default defineComponent({
     const hasFetchedProviderModels = ref(false);
     const isFetchingProviderModels = ref(false);
     const capabilityFetchedModelIds = ref<Record<string, string[]>>({});
+    const capabilityFetchedCatalogs = ref<Record<string, { api: string; baseUrl: string; modelCapabilities: Record<string, MediaModelCapabilities> }>>({});
     const capabilityFetchingKey = ref("");
     const activeCapabilityPickerKey = ref("");
     const testingModelKey = ref("");
@@ -840,6 +844,18 @@ export default defineComponent({
       return group && index !== null ? group.models[index] ?? null : null;
     });
     const capabilityProviderOptions = computed(() => modelsConfig.value?.providers ?? []);
+    const providerSupportsChat = computed(() => providerProfiles.find(item => item.id === providerProfileDraft.value)?.supportsChat !== false);
+    function capabilitySelectableProviders(kind: ModelCapabilityKind, model: CapabilityModelConfig) {
+      return capabilityProviderOptions.value.filter(provider => provider.name === model.provider || providerProfile(provider).capabilities[kind]);
+    }
+    watch(capabilityProviderOptions, () => {
+      for (const kind of Object.keys(capabilityModelDrafts.value) as ModelCapabilityKind[]) {
+        for (const model of capabilityModelDrafts.value[kind].models) if (model.protocolMode === "auto") {
+          const next = recommendedCapabilityApi(kind, capabilityProviderOptions.value.find(provider => provider.name === model.provider));
+          if (next !== model.api) { model.api = next; model.catalog = undefined; }
+        }
+      }
+    });
     const visibleMessages = computed(() => {
       const pairedToolCallIds = collectToolCallIds(messages.value);
       const displayMessages = messages.value.filter((message) => shouldShowMessage(message, pairedToolCallIds));
@@ -1773,6 +1789,7 @@ export default defineComponent({
       return {
         id: model.id ?? "",
         name: model.name ?? "",
+        protocolMode: model.protocolMode ?? "manual",
         provider: model.provider ?? "",
         api: model.api ?? capabilityApiOptions[kind][0]?.id ?? "",
         baseUrl: model.baseUrl ?? "",
@@ -1783,9 +1800,10 @@ export default defineComponent({
         dimensions: model.dimensions ?? null,
         timeoutMs: model.timeoutMs ?? null,
         capabilities: model.capabilities ? JSON.parse(JSON.stringify(model.capabilities)) : undefined,
+        catalog: model.catalog ? JSON.parse(JSON.stringify(model.catalog)) : undefined,
         transport: model.transport ? JSON.parse(JSON.stringify(model.transport)) : undefined,
         limits: model.limits ? JSON.parse(JSON.stringify(model.limits)) : undefined,
-        defaults: model.defaults ? { ...model.defaults } : undefined
+        defaults: model.defaults ? structuredClone(JSON.parse(JSON.stringify(model.defaults))) : undefined
       };
     }
 
@@ -1905,13 +1923,16 @@ export default defineComponent({
 
     function addCapabilityModel(kind: ModelCapabilityKind) {
       const group = capabilityModelDrafts.value[kind];
-      const provider = capabilityProviderOptions.value[0];
+      const provider = capabilityProviderOptions.value.find(item => providerProfile(item).capabilities[kind]) ?? capabilityProviderOptions.value[0];
       const model = createCapabilityModelDraft(kind, provider ? {
         provider: provider.name,
+        api: recommendedCapabilityApi(kind, provider),
+        protocolMode: "auto",
         baseUrl: "",
         apiKey: "",
         authHeader: provider.authHeader
       } : {});
+      model.catalog = provider ? structuredClone(providerProfile(provider).capabilities[kind]?.modelCapabilities) : undefined;
       const models = [...group.models, model];
       capabilityModelDrafts.value = {
         ...capabilityModelDrafts.value,
@@ -1963,6 +1984,32 @@ export default defineComponent({
       }
     });
 
+    function applyProviderProfile() {
+      const profile = providerProfiles.find(item => item.id === providerProfileDraft.value);
+      if (!profile) return;
+      if (!selectedProviderName.value) providerNameDraft.value = profile.id === "custom" ? "" : profile.id;
+      providerDisplayNameDraft.value = profile.label;
+      providerBaseUrl.value = profile.baseUrl;
+      providerApiType.value = profile.chatApi;
+      resetFetchedProviderModels();
+    }
+    function capabilityProvider(model: CapabilityModelConfig) {
+      return capabilityProviderOptions.value.find(item => item.name === model.provider);
+    }
+    function capabilityProtocolRecommendation(kind: ModelCapabilityKind, model: CapabilityModelConfig) {
+      return recommendedCapabilityApi(kind, capabilityProvider(model));
+    }
+    function capabilityVisibleProtocolOptions(kind: ModelCapabilityKind, model: CapabilityModelConfig) {
+      return capabilityApiOptions[kind].filter(item => item.id !== "openai-images-text" || model.api === item.id);
+    }
+    function capabilityProtocolTitle(api: string, kind: ModelCapabilityKind) {
+      return capabilityApiOptions[kind].find(item => item.id === api)?.label ?? api;
+    }
+    function changeCapabilityProtocol(kind: ModelCapabilityKind, model: CapabilityModelConfig, event: Event) {
+      model.protocolMode = (event.target as HTMLSelectElement).value ? "manual" : "auto";
+      model.api = (event.target as HTMLSelectElement).value || capabilityProtocolRecommendation(kind, model);
+      resetCapabilityModelDetails(model);
+    }
     function applyCapabilityProvider(kind: ModelCapabilityKind, model: CapabilityModelConfig, providerName: string) {
       if (model.provider !== providerName) resetCapabilityModelDetails(model);
       const provider = capabilityProviderOptions.value.find((item) => item.name === providerName);
@@ -1971,11 +2018,19 @@ export default defineComponent({
       model.baseUrl = "";
       model.apiKey = "";
       model.authHeader = provider.authHeader;
+      model.api = recommendedCapabilityApi(kind, provider);
+      model.protocolMode = "auto";
+      resetCapabilityModelDetails(model);
       refreshCapabilityDefaultModel(kind);
     }
 
     function resetCapabilityModelDetails(model: CapabilityModelConfig) {
       model.capabilities = undefined;
+      const provider = capabilityProviderOptions.value.find(item => item.name === model.provider);
+      const kind = activeCapabilityKind.value ?? "imageGeneration";
+      const baseUrl = model.baseUrl.trim() || capabilityConnectionBaseUrl(kind, provider) || "";
+      const catalog = Object.values(capabilityFetchedCatalogs.value).find(item => item.api === model.api && item.baseUrl === baseUrl && item.modelCapabilities[model.id]);
+      model.catalog = catalog ? JSON.parse(JSON.stringify(catalog.modelCapabilities[model.id])) : model.protocolMode === "auto" && provider ? structuredClone(providerProfile(provider).capabilities[kind]?.modelCapabilities) : undefined;
       model.transport = undefined;
       model.limits = undefined;
     }
@@ -2027,7 +2082,7 @@ export default defineComponent({
     async function fetchCapabilityModels(kind: ModelCapabilityKind, model: CapabilityModelConfig, index: number) {
       const key = capabilityFetchKey(kind, index);
       const provider = capabilityProviderOptions.value.find((item) => item.name === model.provider);
-      const baseUrl = model.baseUrl.trim() || provider?.baseUrl || "";
+      const baseUrl = model.baseUrl.trim() || capabilityConnectionBaseUrl(kind, provider) || "";
       const apiKey = model.apiKey.trim() || provider?.apiKey || "";
       if (!baseUrl) {
         notice.value = "先选择供应商或填写 API 地址。";
@@ -2045,13 +2100,17 @@ export default defineComponent({
           const data = (await response.json()) as { error?: string };
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
-        const data = (await response.json()) as { models?: string[] };
+        const data = (await response.json()) as { models?: string[]; modelCapabilities?: Record<string, MediaModelCapabilities>; catalogSource?: string };
+        if (data.modelCapabilities) {
+          capabilityFetchedCatalogs.value[key] = { api: model.api, baseUrl, modelCapabilities: data.modelCapabilities };
+          if (data.modelCapabilities[model.id]) model.catalog = JSON.parse(JSON.stringify(data.modelCapabilities[model.id]));
+        }
         capabilityFetchedModelIds.value = {
           ...capabilityFetchedModelIds.value,
           [key]: data.models ?? []
         };
         if ((data.models ?? []).length > 0) activeCapabilityPickerKey.value = key;
-        notice.value = `已拉取 ${data.models?.length ?? 0} 个模型。`;
+        notice.value = `已拉取 ${data.models?.length ?? 0} 个模型${data.catalogSource === "builtin" ? "（内置目录）" : ""}。`;
       } catch (error) {
         notice.value = `拉取模型失败：${error instanceof Error ? error.message : String(error)}`;
       } finally {
@@ -2117,6 +2176,7 @@ export default defineComponent({
         displayName: providerDisplayNameDraft.value,
         baseUrl: providerBaseUrl.value,
         api: providerApiType.value,
+        profile: providerProfileDraft.value,
         apiKey: providerApiKey.value,
         authHeader: providerAuthHeader.value,
         supportsDeveloperRole: !providerDisableDeveloperRole.value,
@@ -4046,6 +4106,7 @@ export default defineComponent({
       providerBaseUrl.value = "";
       providerApiKey.value = "";
       providerApiType.value = "openai-completions";
+      providerProfileDraft.value = "custom";
       providerAuthHeader.value = false;
       providerDisableDeveloperRole.value = false;
       modelDrafts.value = [createModelDraft()];
@@ -4066,6 +4127,7 @@ export default defineComponent({
       providerBaseUrl.value = provider.baseUrl;
       providerApiKey.value = provider.apiKey;
       providerApiType.value = provider.api || "openai-completions";
+      providerProfileDraft.value = providerProfile(provider).id;
       providerAuthHeader.value = provider.authHeader;
       providerDisableDeveloperRole.value = !provider.supportsDeveloperRole;
       modelDrafts.value = provider.models.length > 0
@@ -8417,6 +8479,8 @@ export default defineComponent({
       handleCapabilityToolEnabledChange,
       capabilityManagerTabs,
       capabilityApiOptions,
+      providerProfiles, providerProfileDraft, applyProviderProfile, providerSupportsChat, capabilitySelectableProviders,
+      capabilityProtocolRecommendation, capabilityProtocolTitle, changeCapabilityProtocol, capabilityProvider, capabilityVisibleProtocolOptions,
       capabilityProviderOptions,
       capabilityFetchedModels,
       capabilityFetchingKey,
@@ -8493,6 +8557,7 @@ export default defineComponent({
       settingsResourceCount,
       selectedModelDraft,
       selectedModelUsesOpenAICompat,
+      selectedModelEffectiveApi,
       selectedModelUsesOpenAICompletions,
       providerUsesOpenAICompat,
       selectedModelIndex,

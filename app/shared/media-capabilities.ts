@@ -1,10 +1,17 @@
 import { mediaProtocolCapabilities, type MediaOperation, type ReferenceImageFormat } from "./model-capability-protocols.ts";
 import type { CapabilityProtocolKind } from "./model-capability-protocols.ts";
 import { readCapabilityRequestDefaults, type CapabilityRequestDefaults } from "./capability-request-defaults.ts";
+import { providerMediaCapabilities, nativeParameterRules } from "./provider-capabilities.ts";
 
-export type GenerationParameter = "size" | "aspectRatio" | "durationSeconds" | "quality" | "format";
+export const generationParameterTypes = {
+  size: "string", aspectRatio: "string", durationSeconds: "integer", quality: "string", format: "string",
+  background: "string", outputCompression: "integer", seed: "integer", negativePrompt: "string",
+  audio: "boolean", count: "integer", creativity: "string", upscale: "boolean"
+} as const;
+export type GenerationParameter = keyof typeof generationParameterTypes;
 export type GenerationParameterRule = {
-  values?: (string | number)[];
+  type?: "string" | "number" | "integer" | "boolean" | "json";
+  values?: (string | number | boolean)[];
   minimum?: number;
   maximum?: number;
   numericValues?: Record<string, number>;
@@ -14,6 +21,10 @@ export type MediaModelCapabilities = {
   operations?: MediaOperation[];
   maxInputImages?: number;
   parameters?: Partial<Record<GenerationParameter, GenerationParameterRule | false>>;
+  nativeParameters?: Record<string, GenerationParameterRule | false>;
+  frameImages?: ("first_frame" | "last_frame")[];
+  durationMaxBySize?: Record<string, number>;
+  resolutionAliases?: Record<string, string>;
 };
 export type CapabilityTransport = {
   referenceImageFormat?: ReferenceImageFormat;
@@ -28,13 +39,21 @@ export type MediaInputLimits = {
   maxInputImagePixels?: number;
 };
 export type CapabilityModelDetails = {
+  protocolMode?: "auto" | "manual";
   defaults?: CapabilityRequestDefaults;
+  catalog?: MediaModelCapabilities;
   capabilities?: MediaModelCapabilities;
   transport?: CapabilityTransport;
   limits?: MediaInputLimits;
 };
 type MediaModel = CapabilityModelDetails & { api: string; id: string; input: string[] };
-export type GenerationParameters = Partial<Record<Exclude<GenerationParameter, "durationSeconds">, string>> & { durationSeconds?: number };
+export type NativeParameterValue = string | number | boolean | null | NativeParameterValue[] | { [key: string]: NativeParameterValue };
+export type GenerationParameters = {
+  size?: string; aspectRatio?: string; durationSeconds?: number; quality?: string; format?: string;
+  background?: string; outputCompression?: number; seed?: number; negativePrompt?: string;
+  audio?: boolean; count?: number; creativity?: string; upscale?: boolean;
+  nativeParameters?: Record<string, NativeParameterValue>;
+};
 
 const ratios = ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"];
 const imageRatios = ["1:1", "3:4", "4:3", "16:9", "9:16", "2:3", "3:2", "21:9"];
@@ -51,25 +70,42 @@ const modelCatalog: Record<string, MediaModelCapabilities> = {
   "openai-images/gpt-image-1": { maxInputImages: 16, parameters: { size: { values: imageSizes }, quality: { values: imageQuality } } },
   "openai-images/gpt-image-1-mini": { maxInputImages: 16, parameters: { size: { values: imageSizes }, quality: { values: imageQuality } } },
   "openai-images/gpt-image-1.5": { maxInputImages: 16, parameters: { size: { values: imageSizes }, quality: { values: imageQuality } } },
-  "openai-images/dall-e-3": { operations: ["text"], parameters: { size: { values: ["1024x1024", "1024x1792", "1792x1024"] }, quality: { values: ["standard", "hd"] }, format: false } },
-  "openai-images/dall-e-2": { maxInputImages: 1, parameters: { size: { values: ["256x256", "512x512", "1024x1024"] }, quality: false, format: false } },
+  "openai-images/dall-e-3": { operations: ["text"], parameters: { size: { values: ["1024x1024", "1024x1792", "1792x1024"] }, quality: { values: ["standard", "hd"] }, count: { values: [1] }, format: false, background: false, outputCompression: false } },
+  "openai-images/dall-e-2": { maxInputImages: 1, parameters: { size: { values: ["256x256", "512x512", "1024x1024"] }, quality: false, format: false, background: false, outputCompression: false } },
+  "openai-images/gpt-image-2": { maxInputImages: 16, parameters: { quality: { values: imageQuality }, background: { values: ["auto", "opaque"] } } },
+  "openai-images/gpt-image-2.5-flare": { maxInputImages: 16, parameters: { quality: { values: ["auto", "low", "medium", "high", "xhigh", "max"] } } },
+  "openai-images/gpt-image-2.5-sunburst": { maxInputImages: 16, parameters: { quality: { values: ["auto", "low", "medium", "high", "xhigh", "max"] } } },
   "google-generative-ai/gemini-2.5-flash-image": { parameters: { size: false, aspectRatio: { values: geminiRatios.filter(ratio => !["1:4", "4:1", "1:8", "8:1"].includes(ratio)) } } }
 };
 
 export function readCapabilityModelDetails(value: Record<string, unknown>, kind?: CapabilityProtocolKind): CapabilityModelDetails {
   const result: Record<string, unknown> = {};
-  for (const field of ["capabilities", "transport", "limits"]) {
+  if (value.protocolMode !== undefined) {
+    if (value.protocolMode !== "auto" && value.protocolMode !== "manual") throw new Error("protocolMode 无效");
+    result.protocolMode = value.protocolMode;
+  }
+  for (const field of ["capabilities", "catalog", "transport", "limits"]) {
     const details = value[field];
     if (details === undefined) continue;
     if (!details || typeof details !== "object" || Array.isArray(details)) throw new Error(`${field} 必须是对象`);
     result[field] = structuredClone(details);
   }
   const details = result as CapabilityModelDetails;
+  if (details.catalog) readCapabilityModelDetails({ capabilities: details.catalog }, kind);
   const defaults = readCapabilityRequestDefaults(value.defaults, kind);
   if (defaults) details.defaults = defaults;
   const caps = details.capabilities;
   if (caps?.operations !== undefined && (!Array.isArray(caps.operations) || caps.operations.some(operation => !["text", "reference", "keyframe"].includes(operation)))) {
     throw new Error("模型输入用途必须是 text / reference / keyframe");
+  }
+  if (caps?.frameImages !== undefined && (!Array.isArray(caps.frameImages) || caps.frameImages.some(frame => frame !== "first_frame" && frame !== "last_frame"))) throw new Error("frameImages 必须是 first_frame / last_frame 数组");
+  for (const key of ["durationMaxBySize", "resolutionAliases"] as const) {
+    const values = caps?.[key];
+    if (values === undefined) continue;
+    if (!values || typeof values !== "object" || Array.isArray(values)) throw new Error(`${key} 必须是对象`);
+    for (const [name, value] of Object.entries(values)) {
+      if (!name.trim() || (key === "durationMaxBySize" ? typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0 : typeof value !== "string" || !value.trim())) throw new Error(`${key} 包含无效映射`);
+    }
   }
   for (const [name, number] of Object.entries({ maxInputImages: caps?.maxInputImages, ...details.limits })) {
     if (number !== undefined && (typeof number !== "number" || !Number.isSafeInteger(number) || number <= 0)) throw new Error(`${name} 必须是正整数`);
@@ -87,12 +123,12 @@ export function readCapabilityModelDetails(value: Record<string, unknown>, kind?
   if (caps?.parameters !== undefined) {
     if (!caps.parameters || typeof caps.parameters !== "object" || Array.isArray(caps.parameters)) throw new Error("parameters 必须是对象");
     for (const [name, rule] of Object.entries(caps.parameters)) {
-      if (!["size", "aspectRatio", "durationSeconds", "quality", "format"].includes(name)) throw new Error(`未知生成参数 ${name}`);
+      if (!(name in generationParameterTypes)) throw new Error(`未知生成参数 ${name}`);
       if (rule === false) continue;
       if (!rule || typeof rule !== "object" || Array.isArray(rule)) throw new Error(`${name} 能力规则无效`);
-      for (const bound of [rule.minimum, rule.maximum]) if (bound !== undefined && (!Number.isSafeInteger(bound) || bound < 1)) throw new Error(`${name} 范围必须是正整数`);
+      for (const bound of [rule.minimum, rule.maximum]) if (bound !== undefined && !Number.isFinite(bound)) throw new Error(`${name} 范围必须是有限数值`);
       if (rule.minimum !== undefined && rule.maximum !== undefined && rule.minimum > rule.maximum) throw new Error(`${name} 范围倒置`);
-      if (rule.values !== undefined && (!Array.isArray(rule.values) || rule.values.length === 0 || rule.values.some(item => name === "durationSeconds" ? typeof item !== "number" || !Number.isSafeInteger(item) || item < 1 : typeof item !== "string" || !item))) throw new Error(`${name} 允许值无效`);
+      if (rule.values !== undefined && (!Array.isArray(rule.values) || rule.values.length === 0 || rule.values.some(item => typeof item !== (generationParameterTypes[name as GenerationParameter] === "integer" ? "number" : generationParameterTypes[name as GenerationParameter])))) throw new Error(`${name} 允许值无效`);
       if (rule.numericValues !== undefined && (name !== "size" || !isRecord(rule.numericValues)
         || Object.values(rule.numericValues).some(value => typeof value !== "number" || !Number.isFinite(value) || value <= 0))) throw new Error(`${name} 数值映射无效`);
       if (rule.aspectRatios !== undefined && (name !== "size" || !isRecord(rule.aspectRatios)
@@ -103,18 +139,18 @@ export function readCapabilityModelDetails(value: Record<string, unknown>, kind?
 }
 
 function protocolParameters(api: string): MediaModelCapabilities["parameters"] {
-  if (api === "openai-images") return { size: {}, quality: {}, format: { values: ["png", "jpeg", "webp"] } };
+  if (api === "openai-images") return { size: {}, quality: {}, format: { values: ["png", "jpeg", "webp"] }, background: { values: ["auto", "opaque", "transparent"] }, outputCompression: { minimum: 0, maximum: 100 }, count: { minimum: 1, maximum: 10 } };
   if (api === "agnes-images") return { size: { values: ["1K", "2K", "3K", "4K"] }, aspectRatio: { values: imageRatios } };
   if (api === "google-generative-ai") return { size: { values: ["512", "1K", "2K", "4K"] }, aspectRatio: { values: geminiRatios } };
   if (api === "agnes-video-async") return { size: { values: ["720P", "1080P", "1K", "2K"], numericValues: { "2K": 1440 }, aspectRatios: { "1K": ["1:1"] } }, aspectRatio: { values: ratios }, durationSeconds: { minimum: 4, maximum: 12 } };
   if (api === "openai-videos") return { size: { values: ["720x1280", "1280x720", "1024x1792", "1792x1024"] }, aspectRatio: { values: ["16:9", "9:16"] }, durationSeconds: { values: [4, 8, 12] } };
   if (api === "openai-video-async") return { size: {}, durationSeconds: { minimum: 1 } };
-  return {};
+  return providerMediaCapabilities(api)?.parameters ?? {};
 }
 
 export function resolveMediaCapabilities(model: MediaModel) {
   const protocol = mediaProtocolCapabilities(model.api);
-  const catalog = modelCatalog[`${model.api}/${model.id.replace(/^models\//, "")}`];
+  const catalog = model.catalog ?? modelCatalog[`${model.api}/${model.id.replace(/^models\//, "")}`] ?? providerMediaCapabilities(model.api, model.id);
   const overrides = model.capabilities;
   const parameters = { ...protocolParameters(model.api) };
   for (const source of [catalog, overrides]) {
@@ -156,25 +192,32 @@ export function resolveMediaCapabilities(model: MediaModel) {
     && model.input.includes(operation === "text" ? "text" : "image"));
   const counts = [model.api === "openai-videos" ? 1 : undefined, catalog?.maxInputImages, overrides?.maxInputImages]
     .filter((value): value is number => typeof value === "number" && value > 0);
-  return { ...protocol, operations, parameters, maxInputImages: counts.length ? Math.min(...counts) : undefined };
+  const nativeParameters = nativeParameterRules(model.api, model.id);
+  return { ...protocol,
+    firstFrame: protocol.firstFrame && (!catalog?.frameImages || catalog.frameImages.includes("first_frame")),
+    lastFrame: protocol.lastFrame && (!catalog?.frameImages || catalog.frameImages.includes("last_frame")),
+    operations, parameters, nativeParameters, durationMaxBySize: catalog?.durationMaxBySize, resolutionAliases: catalog?.resolutionAliases, maxInputImages: counts.length ? Math.min(...counts) : undefined };
 }
 
 export function validateGenerationParameters(model: MediaModel, input: GenerationParameters, notes?: string[]): GenerationParameters {
-  const { parameters, aspectRatioInSize } = resolveMediaCapabilities(model);
+  const { parameters, aspectRatioInSize, durationMaxBySize, resolutionAliases } = resolveMediaCapabilities(model);
   const result: GenerationParameters = {};
   for (const [key, raw] of Object.entries(input)) {
     if (raw === undefined || (typeof raw === "string" && !raw.trim())) continue;
     const name = key as GenerationParameter;
-    if (!["size", "aspectRatio", "durationSeconds", "quality", "format"].includes(name)) throw new Error(`未知生成参数 ${name}`);
-    let value: string | number | undefined = typeof raw === "string" ? raw.trim() : raw;
-    if (name === "durationSeconds") {
-      if (typeof value !== "number" || !Number.isFinite(value)) throw new Error("durationSeconds 必须是有限数值，请求未发送");
-    } else if (typeof value !== "string") throw new Error(`${name} 必须是字符串，请求未发送`);
+    if (key === "nativeParameters") continue;
+    if (!(name in generationParameterTypes)) throw new Error(`未知生成参数 ${name}`);
+    let value: string | number | boolean | undefined = typeof raw === "string" ? raw.trim() : raw as string | number | boolean;
+    const type = generationParameterTypes[name];
+    if (type === "integer") {
+      if (typeof value !== "number" || !Number.isFinite(value)) throw new Error(`${name} 必须是有限数值，请求未发送`);
+    } else if (typeof value !== type) throw new Error(`${name} 必须是${type === "string" ? "字符串" : "布尔值"}，请求未发送`);
     const rule = parameters[name];
-    // Hermes adapters drop fields that the selected model does not declare.
+    // Adapters drop fields that the selected model does not declare.
     if (!rule) continue;
-    if (name === "durationSeconds") {
-      const duration = Math.max(rule.minimum ?? 1, Math.min(rule.maximum ?? Number.MAX_SAFE_INTEGER, Math.trunc(value as number)));
+    if (name === "size" && typeof value === "string") value = resolutionAliases?.[value.toLowerCase()] ?? value;
+    if (type === "integer") {
+      const duration = Math.max(rule.minimum ?? (name === "durationSeconds" || name === "count" ? 1 : Number.MIN_SAFE_INTEGER), Math.min(rule.maximum ?? Number.MAX_SAFE_INTEGER, Math.trunc(value as number)));
       value = rule.values ? nearestNumeric(duration, rule.values.filter((item): item is number => typeof item === "number")) : duration;
     }
     if (rule.values) {
@@ -186,6 +229,7 @@ export function validateGenerationParameters(model: MediaModel, input: Generatio
     }
     Object.assign(result, { [name]: value });
   }
+  if (result.size && result.durationSeconds !== undefined && durationMaxBySize?.[result.size] !== undefined) result.durationSeconds = Math.min(result.durationSeconds, durationMaxBySize[result.size]);
   const sizeRule = parameters.size;
   if (sizeRule && result.size && result.aspectRatio) {
     const allowed = sizeRule.aspectRatios?.[result.size];
@@ -217,7 +261,18 @@ export function validateGenerationParameters(model: MediaModel, input: Generatio
     if (size) result.size = size;
     delete result.aspectRatio; // This protocol encodes orientation in size.
   }
+  if (input.nativeParameters) {
+    const supported = nativeParameterRules(model.api, model.id);
+    const native: Record<string, NativeParameterValue> = {};
+    for (const [key, value] of Object.entries(input.nativeParameters)) {
+      const rule = supported[key];
+      if (!rule) { notes?.push(`原生参数 ${key} 不受当前模型支持，已省略`); continue; }
+      native[key] = validateNativeParameter(key, value, rule);
+    }
+    if (Object.keys(native).length) result.nativeParameters = native;
+  }
   for (const [key, raw] of Object.entries(input)) {
+    if (key === "nativeParameters") continue;
     if (raw === undefined || (typeof raw === "string" && !raw.trim())) continue;
     const name = key as GenerationParameter;
     if (name === "aspectRatio" && ratioEncodedInSize && result.size) notes?.push(`aspectRatio=${raw} 已映射为 size=${result.size}`);
@@ -225,6 +280,18 @@ export function validateGenerationParameters(model: MediaModel, input: Generatio
     else if (String(result[name]).toLowerCase() !== String(raw).trim().toLowerCase()) notes?.push(`${name}=${raw} 已适配为 ${result[name]}`);
   }
   return result;
+}
+
+export function validateNativeParameter(key: string, value: NativeParameterValue, rule: GenerationParameterRule): NativeParameterValue {
+  if (rule.type === "json") {
+    if (!value || typeof value !== "object") throw new Error(`${key} 必须是 JSON 数组或对象`);
+    return structuredClone(value);
+  }
+  const type = rule.type === "integer" ? "number" : rule.type ?? "string";
+  if (typeof value !== type || (typeof value === "number" && !Number.isFinite(value))) throw new Error(`${key} 类型无效`);
+  if (rule.values && !rule.values.includes(value as string | number | boolean)) throw new Error(`${key} 允许值：${rule.values.join(" / ")}`);
+  if (typeof value === "number") return Math.max(rule.minimum ?? -Infinity, Math.min(rule.maximum ?? Infinity, rule.type === "integer" ? Math.trunc(value) : value));
+  return value;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

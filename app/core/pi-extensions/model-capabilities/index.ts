@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createRastermill, readImageMetadataFromHeader, readImageProbeFromHeader } from "rastermill";
-import { Type } from "typebox";
+import { Type, type TSchema } from "typebox";
 import {
   readModelsConfig,
   type UiCapabilityModelConfig,
@@ -22,7 +22,14 @@ import {
   type SubmittedMediaTask
 } from "../../media-task-registry.ts";
 import { isCapabilityToolEnabledInProject, readProjectRuntimeSettings } from "../../project-settings.ts";
-import { mergeCapabilityRequestDefaults, speechAudioFormats } from "../../../shared/capability-request-defaults.ts";
+import { mergeCapabilityRequestDefaults, speechAudioFormats, type CapabilityRequestDefaults } from "../../../shared/capability-request-defaults.ts";
+import { speechParameterRules, openRouterVideoCapabilities, adaptMediaInputParameters } from "../../../shared/provider-capabilities.ts";
+import type { MediaModelCapabilities } from "../../../shared/media-capabilities.ts";
+import { capabilityConnectionBaseUrl } from "../../../shared/provider-profiles.ts";
+import { requestResponsesImage } from "./responses-image.ts";
+import { requestNativeImage, requestNativeVideo } from "./native-media-adapters.ts";
+import { requestProviderImage, requestProviderVideo, type AdapterHttp } from "./media-adapters.ts";
+import { requestProviderSpeech } from "./speech-adapters.ts";
 import {
   estimateBase64DecodedBytes,
   estimateDataUrlDecodedBytes,
@@ -46,7 +53,7 @@ import {
   type CapabilityProtocolId
 } from "../../../shared/model-capability-protocols.ts";
 
-import { resolveMediaCapabilities, validateGenerationParameters, type GenerationParameters, type GenerationParameter } from "../../../shared/media-capabilities.ts";
+import { resolveMediaCapabilities, validateGenerationParameters, validateNativeParameter, generationParameterTypes, type GenerationParameters, type GenerationParameter, type NativeParameterValue } from "../../../shared/media-capabilities.ts";
 
 type ExecutableCapabilityKind = "imageGeneration" | "videoGeneration" | "textToSpeech" | "speechToText";
 
@@ -99,12 +106,14 @@ export type ReferenceImage = string | {
   sourceUrl?: string;
   sourcePath?: string;
 };
-type GeneratedAsset = { bytes: Buffer; mimeType: string; extension: string; sourceUrl?: string; sourceUrlExpiresAt?: string };
-type ImageRequestOptions = GenerationParameters & { prompt: string; inputImages: ReferenceImage[]; signal?: AbortSignal };
-type VideoRequestOptions = GenerationParameters & {
+export type GeneratedAsset = { bytes: Buffer; mimeType: string; extension: string; sourceUrl?: string; sourceUrlExpiresAt?: string; additionalAssets?: GeneratedAsset[]; warnings?: string[] };
+export type ImageRequestOptions = GenerationParameters & { prompt: string; inputImages: ReferenceImage[]; signal?: AbortSignal };
+export type VideoRequestOptions = GenerationParameters & {
   prompt: string; inputImages: ReferenceImage[]; firstFrame?: ReferenceImage; lastFrame?: ReferenceImage;
   timeoutMs: number; signal?: AbortSignal;
 };
+export type SpeechRequestOptions = CapabilityRequestDefaults & { text: string; voice: string; format: string; requestedFormat: string; signal?: AbortSignal };
+export type TranscriptionRequestOptions = CapabilityRequestDefaults & { audioPath: string; language: string; prompt: string; signal?: AbortSignal };
 
 type CapabilityResponseContext = {
   operation: string;
@@ -162,9 +171,10 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
       if (signal?.aborted) throw new DOMException("image_generate aborted", "AbortError");
       const resolved = resolveCapabilityModel("imageGeneration", "", ctx.cwd);
       const parameterNotes: string[] = [];
-      const generation = validateMediaRequestParameters(resolved, mergeCapabilityRequestDefaults(resolved.model.defaults, params), parameterNotes);
+      let generation = validateMediaRequestParameters(resolved, mergeCapabilityRequestDefaults(resolved.model.defaults, params), parameterNotes);
       const inputImagePaths = normalizeStringArray(params.inputImagePaths);
       const inputImages = await resolveImageInputValues(resolved, "imageGeneration", ctx.cwd, inputImagePaths, "inputImagePaths", sessionId);
+      generation = adaptMediaInputParameters(resolved.model.api, resolved.model.id, generation, inputImages.length > 0, parameterNotes);
       throwIfCapabilityAborted(signal, "image_generate");
       const registry = getMediaTaskRegistry();
       const submitted = registry.submit({
@@ -192,11 +202,18 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
           });
           updatePhase("saving_result", "completed");
           const outputPath = writeMediaTaskAttachment(ctx.cwd, params.outputFileName, `image.${asset.extension}`, asset.bytes, "图片生成");
+          const additionalFiles = (asset.additionalAssets ?? []).map((extra, index) => {
+            const name = normalizeString(params.outputFileName);
+            const extraPath = writeMediaTaskAttachment(ctx.cwd, name ? `${name.replace(/\.[^.]+$/, "")}-${index + 2}.${extra.extension}` : undefined,
+              `image-${index + 2}.${extra.extension}`, extra.bytes, "图片生成");
+            return { filePath: extraPath, projectPath: formatProjectPath(ctx.cwd, extraPath), mimeType: extra.mimeType, ...assetSourceMetadata(extra) };
+          });
           return {
             filePath: outputPath,
             projectPath: formatProjectPath(ctx.cwd, outputPath),
             mimeType: asset.mimeType,
-            ...assetSourceMetadata(asset)
+            ...assetSourceMetadata(asset),
+            ...(additionalFiles.length ? { additionalFiles } : {})
           };
         }
       });
@@ -227,9 +244,9 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
       const prompt = normalizeString(params.prompt);
       if (!prompt) throw new Error("video_generate requires prompt");
       if (signal?.aborted) throw new DOMException("video_generate aborted", "AbortError");
-      const resolved = resolveCapabilityModel("videoGeneration", "", ctx.cwd);
+      const resolved = await prepareMediaModel(resolveCapabilityModel("videoGeneration", "", ctx.cwd), signal);
       const parameterNotes: string[] = [];
-      const generation = validateMediaRequestParameters(resolved, mergeCapabilityRequestDefaults(resolved.model.defaults, params), parameterNotes);
+      let generation = validateMediaRequestParameters(resolved, mergeCapabilityRequestDefaults(resolved.model.defaults, params), parameterNotes);
       const timeoutMs = readPositiveInteger(params.timeoutMs) ?? resolved.timeoutMs;
       const inputImagePaths = normalizeStringArray(params.inputImagePaths);
       const firstFramePath = normalizeString(params.firstFrameImagePath);
@@ -240,6 +257,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
       const inputImages = allInputs.slice(0, inputImagePaths.length);
       const firstFrame = firstFramePath ? allInputs[inputImagePaths.length] : undefined;
       const lastFrame = lastFramePath ? allInputs[inputImagePaths.length + (firstFramePath ? 1 : 0)] : undefined;
+      generation = adaptMediaInputParameters(resolved.model.api, resolved.model.id, generation, allInputs.length > 0, parameterNotes);
       throwIfCapabilityAborted(signal, "video_generate");
       const registry = getMediaTaskRegistry();
       const submitted = registry.submit({
@@ -290,8 +308,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
     description: "Generate an audio file from text using the configured PiAgentUI text-to-speech capability model.",
     parameters: Type.Object({
       text: Type.String({ description: "Text to synthesize." }),
-      voice: Type.Optional(Type.String({ description: "Per-call voice override, for example alloy or a custom voice ID. Omit to use the configured voice." })),
-      format: Type.Optional(Type.String({ enum: [...speechAudioFormats], description: "Audio format override. Omit to use the configured format, then the upstream default." })),
+      ...speechToolParameters("textToSpeech"),
       model: Type.Optional(Type.String({ description: "Optional provider/model override from the configured capability model list." })),
       outputFileName: Type.Optional(Type.String({ description: "Optional output file name. It will still be saved under Attachments." }))
     }),
@@ -300,11 +317,14 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
       const text = normalizeString(params.text);
       if (!text) throw new Error("text_to_speech requires text");
       const resolved = resolveCapabilityModel("textToSpeech", normalizeString(params.model), ctx.cwd);
-      const options = mergeCapabilityRequestDefaults(resolved.model.defaults, params);
-      const voice = normalizeString(options.voice) || "alloy";
+      const parameterNotes: string[] = [];
+      const options = validateSpeechRequestParameters(resolved.model.api, mergeCapabilityRequestDefaults(resolved.model.defaults, params), parameterNotes);
+      const rules = speechParameterRules(resolved.model.api);
+      const voice = normalizeString(options.voice) || rules.voice?.defaultValue || "alloy";
       const requestedFormat = normalizeString(options.format);
-      const format = normalizeAudioFormat(requestedFormat);
+      const format = normalizeAudioFormat(requestedFormat || rules.format?.defaultValue);
       const bytes = await requestSpeech(resolved, {
+        ...options,
         text,
         voice,
         format,
@@ -313,12 +333,13 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
       });
       const outputPath = writeAttachmentFile(ctx, params.outputFileName, `speech.${format}`, bytes);
       return {
-        content: [{ type: "text", text: `已生成语音文件：${formatProjectPath(ctx.cwd, outputPath)}` }],
+        content: [{ type: "text", text: `已生成语音文件：${formatProjectPath(ctx.cwd, outputPath)}${parameterNotes.length ? `\n参数适配：${parameterNotes.join("；")}` : ""}` }],
         details: {
           model: resolved.key,
           voice,
           filePath: outputPath,
-          format
+          format,
+          parameterNotes
         }
       };
     }
@@ -330,23 +351,24 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
     description: "Transcribe an audio file using the configured PiAgentUI speech-to-text capability model.",
     parameters: Type.Object({
       audioPath: Type.String({ description: "Audio file path, relative to the current project when possible." }),
-      language: Type.Optional(Type.String({ description: "Language hint override such as zh, en, or ja. Omit to use the configured hint, then automatic detection." })),
-      prompt: Type.Optional(Type.String({ description: "Transcription prompt or vocabulary hint override. Omit to use the configured hint." })),
+      ...speechToolParameters("speechToText"),
       model: Type.Optional(Type.String({ description: "Optional provider/model override from the configured capability model list." }))
     }),
     constrainedSampling: preferJsonSchemaConstrainedSampling,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const audioPath = resolveProjectFile(ctx.cwd, normalizeString(params.audioPath), "audioPath");
       const resolved = resolveCapabilityModel("speechToText", normalizeString(params.model), ctx.cwd);
-      const options = mergeCapabilityRequestDefaults(resolved.model.defaults, params);
+      const parameterNotes: string[] = [];
+      const options = validateSpeechRequestParameters(resolved.model.api, mergeCapabilityRequestDefaults(resolved.model.defaults, params), parameterNotes);
       const transcript = await requestTranscription(resolved, {
+        ...options,
         audioPath,
         language: normalizeString(options.language),
         prompt: normalizeString(options.prompt),
         signal
       });
       return {
-        content: [{ type: "text", text: transcript || "转写完成，但服务没有返回文本。" }],
+        content: [{ type: "text", text: (transcript || "转写完成，但服务没有返回文本。") + (parameterNotes.length ? `\n参数适配：${parameterNotes.join("；")}` : "") }],
         details: {
           model: resolved.key,
           filePath: audioPath,
@@ -388,7 +410,7 @@ function resolveCapabilityModel(kind: ExecutableCapabilityKind, requested: strin
 
   const model = findCapabilityModel(kind, enabledModels, group.defaultModel, requested);
   const provider = config.providers.find((item) => item.name === model.provider);
-  const baseUrl = trimTrailingSlash(model.baseUrl.trim() || provider?.baseUrl.trim() || "");
+  const baseUrl = trimTrailingSlash(model.baseUrl.trim() || capabilityConnectionBaseUrl(kind, provider) || "");
   if (!baseUrl) throw new Error(`${capabilityKindLabel(kind)} 模型缺少 API 地址：${capabilityModelKey(model)}`);
 
   return {
@@ -445,6 +467,17 @@ type ImageGenerationAdapter = (
 
 const imageGenerationAdapters = {
   "openai-images": requestOpenAiImage,
+  "openai-responses-images": (resolved, options) => withAdapterHttp(resolved, options.signal, resolved.timeoutMs, http => requestResponsesImage(http, resolved, options)),
+  "dashscope-images": nativeImageAdapter,
+  "dashscope-images-async": nativeImageAdapter,
+  "volcengine-images": nativeImageAdapter,
+  "zhipu-images": nativeImageAdapter,
+  "openai-images-text": requestOpenAiImage,
+  "openrouter-images": providerImageAdapter,
+  "openrouter-image-chat": providerImageAdapter,
+  "fal-images": providerImageAdapter,
+  "xai-images": providerImageAdapter,
+  "krea-images": providerImageAdapter,
   "agnes-images": requestAgnesImage,
   "google-generative-ai": requestGeminiImage
 } satisfies Record<CapabilityProtocolId<"imageGeneration">, ImageGenerationAdapter>;
@@ -457,25 +490,41 @@ type VideoGenerationAdapter = (
 const videoGenerationAdapters = {
   "openai-video-async": requestOpenAiVideo,
   "openai-videos": requestStandardOpenAiVideo,
-  "agnes-video-async": requestAgnesVideo
+  "agnes-video-async": requestAgnesVideo,
+  "openai-videos-json": providerVideoAdapter,
+  "dashscope-videos": nativeVideoAdapter,
+  "volcengine-videos": nativeVideoAdapter,
+  "zhipu-videos": nativeVideoAdapter,
+  "openrouter-videos": providerVideoAdapter,
+  "fal-videos": providerVideoAdapter,
+  "xai-videos": providerVideoAdapter
 } satisfies Record<CapabilityProtocolId<"videoGeneration">, VideoGenerationAdapter>;
 
 type TextToSpeechAdapter = (
   resolved: ResolvedCapabilityModel,
-  options: { text: string; voice: string; format: string; requestedFormat: string; signal?: AbortSignal }
+  options: SpeechRequestOptions
 ) => Promise<Buffer>;
 
 const textToSpeechAdapters = {
-  "openai-audio-speech": requestOpenAiSpeech
+  "openai-audio-speech": requestOpenAiSpeech,
+  "elevenlabs-speech": providerSpeechAdapter,
+  "xai-speech": providerSpeechAdapter,
+  "minimax-speech": providerSpeechAdapter,
+  "minimax-speech-legacy": providerSpeechAdapter,
+  "mistral-speech": providerSpeechAdapter,
+  "google-speech": providerSpeechAdapter
 } satisfies Record<CapabilityProtocolId<"textToSpeech">, TextToSpeechAdapter>;
 
 type SpeechToTextAdapter = (
   resolved: ResolvedCapabilityModel,
-  options: { audioPath: string; language: string; prompt: string; signal?: AbortSignal }
+  options: TranscriptionRequestOptions
 ) => Promise<string>;
 
 const speechToTextAdapters = {
-  "openai-audio-transcriptions": requestOpenAiTranscription
+  "openai-audio-transcriptions": requestOpenAiTranscription,
+  "mistral-transcriptions": requestOpenAiTranscription,
+  "xai-transcriptions": requestProviderTranscription,
+  "elevenlabs-transcriptions": requestProviderTranscription
 } satisfies Record<CapabilityProtocolId<"speechToText">, SpeechToTextAdapter>;
 
 function resolveCapabilityAdapter<
@@ -497,22 +546,28 @@ export function requestVideo(
   resolved: ResolvedCapabilityModel,
   options: VideoRequestOptions
 ): Promise<GeneratedAsset> {
+  if (resolved.model.api === "openrouter-videos") return prepareMediaModel(resolved, options.signal).then(updated => executeVideoRequest(updated, options));
+  return executeVideoRequest(resolved, options);
+}
+
+function executeVideoRequest(resolved: ResolvedCapabilityModel, options: VideoRequestOptions): Promise<GeneratedAsset> {
   assertVideoInputs(resolved, options.inputImages.length, Boolean(options.firstFrame), Boolean(options.lastFrame));
   return resolveCapabilityAdapter("videoGeneration", resolved.model.api, videoGenerationAdapters)(resolved, validatedGenerationOptions(resolved, options));
 }
 
-function requestSpeech(
+export function requestSpeech(
   resolved: ResolvedCapabilityModel,
-  options: { text: string; voice: string; format: string; requestedFormat: string; signal?: AbortSignal }
+  options: SpeechRequestOptions
 ): Promise<Buffer> {
-  return resolveCapabilityAdapter("textToSpeech", resolved.model.api, textToSpeechAdapters)(resolved, options);
+  return resolveCapabilityAdapter("textToSpeech", resolved.model.api, textToSpeechAdapters)(resolved, { ...options, ...validateSpeechRequestParameters(resolved.model.api, options) });
 }
 
 export function requestTranscription(
   resolved: ResolvedCapabilityModel,
-  options: { audioPath: string; language: string; prompt: string; signal?: AbortSignal }
+  options: TranscriptionRequestOptions
 ): Promise<string> {
-  return resolveCapabilityAdapter("speechToText", resolved.model.api, speechToTextAdapters)(resolved, options);
+  const parameters = validateSpeechRequestParameters(resolved.model.api, options);
+  return resolveCapabilityAdapter("speechToText", resolved.model.api, speechToTextAdapters)(resolved, { ...options, ...parameters, language: parameters.language ?? "", prompt: parameters.prompt ?? "" });
 }
 
 async function requestOpenAiImage(
@@ -532,7 +587,7 @@ async function requestOpenAiImage(
     signal: options.signal
   }, resolved.timeoutMs, "图片生成");
   const parsed = await readJsonResponse(response, { capabilityLabel: "图片生成" });
-  return resolveGeneratedAsset(resolved, parsed, options.signal, options.format || "png", { capabilityLabel: "图片生成" });
+  return resolveImageAssets(resolved, parsed, options.signal, options.format || "png", { capabilityLabel: "图片生成" });
 }
 
 async function requestOpenAiImageEdit(
@@ -545,6 +600,9 @@ async function requestOpenAiImageEdit(
   if (options.size) form.set("size", options.size);
   if (options.quality) form.set("quality", options.quality);
   if (options.format) form.set("output_format", options.format);
+  if (options.background) form.set("background", options.background);
+  if (options.outputCompression !== undefined) form.set("output_compression", String(options.outputCompression));
+  if (options.count !== undefined) form.set("n", String(options.count));
   applyOpenAiImageResponseModeToForm(form, resolved.model);
   await appendOpenAiEditImages(form, resolved, options.inputImages, options.signal);
 
@@ -555,7 +613,7 @@ async function requestOpenAiImageEdit(
     signal: options.signal
   }, resolved.timeoutMs, "图片编辑");
   const parsed = await readJsonResponse(response, { capabilityLabel: "图片编辑" });
-  return resolveGeneratedAsset(resolved, parsed, options.signal, options.format || "png", { capabilityLabel: "图片编辑" });
+  return resolveImageAssets(resolved, parsed, options.signal, options.format || "png", { capabilityLabel: "图片编辑" });
 }
 
 async function requestAgnesImage(resolved: ResolvedCapabilityModel, options: Parameters<ImageGenerationAdapter>[1]): Promise<GeneratedAsset> {
@@ -729,7 +787,10 @@ function buildOpenAiImageBody(
     prompt: options.prompt,
     ...(options.size ? { size: options.size } : {}),
     ...(options.quality ? { quality: options.quality } : {}),
-    ...(options.format ? { output_format: options.format } : {})
+    ...(options.format ? { output_format: options.format } : {}),
+    ...(options.background ? { background: options.background } : {}),
+    ...(options.outputCompression !== undefined ? { output_compression: options.outputCompression } : {}),
+    ...(options.count !== undefined ? { n: options.count } : {})
   };
   const extraBody: Record<string, unknown> = {};
 
@@ -953,13 +1014,17 @@ async function pollVideoTask(
 
 async function requestOpenAiSpeech(
   resolved: ResolvedCapabilityModel,
-  options: { text: string; voice: string; format: string; requestedFormat: string; signal?: AbortSignal }
+  options: SpeechRequestOptions
 ): Promise<Buffer> {
   const body: Record<string, unknown> = {
     model: resolved.model.id,
     input: options.text,
     voice: options.voice
   };
+  if (options.speed !== undefined && options.speed !== 1) body.speed = options.speed;
+  if (options.instructions) body.instructions = options.instructions;
+  if (options.language) body.lang_code = options.language;
+  if (options.consentAttestation) body.consent_attestation = options.consentAttestation;
   const formatMode = normalizeOptionalParamMode(resolved.model.transport?.speechFormatMode || "auto", "auto");
   if (formatMode === "never" && options.requestedFormat) throw new CapabilityRequestSetupError("文字转语音", new Error("当前协议兼容配置不支持显式音频格式，请求未发送"));
   if (formatMode === "always" || (formatMode === "auto" && options.requestedFormat)) {
@@ -979,7 +1044,7 @@ async function requestOpenAiSpeech(
 
 async function requestOpenAiTranscription(
   resolved: ResolvedCapabilityModel,
-  options: { audioPath: string; language: string; prompt: string; signal?: AbortSignal }
+  options: TranscriptionRequestOptions
 ): Promise<string> {
   const form = new (await capabilityHttpRuntime()).FormData();
   form.set("model", resolved.model.id);
@@ -987,7 +1052,10 @@ async function requestOpenAiTranscription(
   if (normalizeOptionalParamMode(resolved.model.transport?.transcriptionFormatMode || "auto", "auto") === "always") {
     form.set("response_format", "json");
   }
-  if (options.language) form.set("language", options.language);
+  if (options.language) {
+    if (resolved.model.id === "gpt-transcribe") form.set("languages", JSON.stringify([options.language]));
+    else form.set("language", options.language);
+  }
   if (options.prompt) form.set("prompt", options.prompt);
 
   const response = await fetchWithTimeout(`${resolved.baseUrl}/audio/transcriptions`, {
@@ -996,10 +1064,125 @@ async function requestOpenAiTranscription(
     body: form,
     signal: options.signal
   }, resolved.timeoutMs, "语音转文字");
-  const parsed = await readJsonResponse(response, { capabilityLabel: "语音转文字" });
+  if (!response.ok) throw new CapabilityUpstreamResponseError(await formatResponseError(response, { capabilityLabel: "语音转文字" }), response.status);
+  const raw = await readCapabilityResponseText(response);
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return raw.trim(); }
   const text = readStringField(parsed, "text");
   if (text) return text;
   return JSON.stringify(parsed);
+}
+
+async function requestProviderTranscription(resolved: ResolvedCapabilityModel, options: TranscriptionRequestOptions): Promise<string> {
+  const form = new (await capabilityHttpRuntime()).FormData();
+  form.set("file", new Blob([readFileSync(options.audioPath)]), basename(options.audioPath));
+  const elevenlabs = resolved.model.api === "elevenlabs-transcriptions";
+  if (elevenlabs) {
+    form.set("model_id", resolved.model.id);
+    if (options.language) form.set("language_code", options.language);
+    form.set("diarize", String(options.diarize ?? false));
+    form.set("tag_audio_events", String(options.tagAudioEvents ?? false));
+  } else {
+    if (options.language) form.set("language", options.language);
+    if (options.diarize !== undefined) form.set("diarize", String(options.diarize));
+    form.set("format", String(options.textNormalization ?? true));
+  }
+  const response = await fetchWithTimeout(`${resolved.baseUrl}/${elevenlabs ? "speech-to-text" : "stt"}`, {
+    method: "POST", headers: elevenlabs ? { "xi-api-key": resolved.apiKey } : authHeaders(resolved.apiKey), body: form, signal: options.signal
+  }, resolved.timeoutMs, "语音转文字");
+  const parsed = await readJsonResponse(response, { capabilityLabel: "语音转文字" });
+  return readStringField(parsed, "text").replace(/^\s*language\s+[\w.-]+(?:\s*<audio_language>[^<]*<\/audio_language>)?\s*<asr_text>\s*/i, "").trim();
+}
+
+async function withAdapterHttp<T>(resolved: ResolvedCapabilityModel, signal: AbortSignal | undefined, timeoutMs: number, run: (http: AdapterHttp) => Promise<T>): Promise<T> {
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const merged = mergeAbortSignals(signal, controller.signal);
+  const remaining = () => { if (Date.now() - started >= timeoutMs) throw new CapabilityRequestTimeoutError("功能模型", timeoutMs); return Math.max(1, timeoutMs - (Date.now() - started)); };
+  const url = (path: string) => /^https?:\/\//i.test(path) ? path : resolved.baseUrl + path;
+  const headers = (custom: Record<string, string> = {}) => ({
+    ...("xi-api-key" in custom || "x-goog-api-key" in custom ? {} : resolved.model.api === "fal-images" || resolved.model.api === "fal-videos"
+      ? { Authorization: `Key ${resolved.apiKey}` } : authHeaders(resolved.apiKey)), ...custom
+  });
+  const http: AdapterHttp = {
+    async json(path, body, custom) {
+      const response = await fetchWithTimeout(url(path), { method: body === undefined ? "GET" : "POST",
+        headers: headers({ ...(body === undefined ? {} : { "Content-Type": "application/json", "x-idempotency-key": randomUUID() }), ...custom }),
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: merged.signal
+      }, remaining(), "功能模型请求");
+      return readJsonResponse(response, { capabilityLabel: "功能模型" });
+    },
+    async binary(path, init) {
+      const response = await fetchWithTimeout(url(path), { ...init, headers: headers(init?.headers as Record<string, string>), signal: merged.signal }, remaining(), "生成结果下载");
+      return readBinaryResponse(response, { capabilityLabel: "功能模型" });
+    },
+    asset: (payload, extension) => resolveGeneratedAsset({ ...resolved, timeoutMs: remaining() }, payload, merged.signal, extension),
+    references: images => referenceImageValues(images, { ...resolved, timeoutMs: remaining() }, merged.signal),
+    pause: ms => sleep(Math.min(ms, remaining()), merged.signal)
+  };
+  try { return await run(http); }
+  catch (error) { if (controller.signal.aborted && !signal?.aborted) throw new CapabilityRequestTimeoutError("功能模型", timeoutMs, error); throw error; }
+  finally { clearTimeout(timer); merged.cleanup(); }
+}
+function nativeImageAdapter(resolved: ResolvedCapabilityModel, options: ImageRequestOptions): Promise<GeneratedAsset> {
+  return withAdapterHttp(resolved, options.signal, resolved.timeoutMs, http => requestNativeImage(http, resolved, options));
+}
+function nativeVideoAdapter(resolved: ResolvedCapabilityModel, options: VideoRequestOptions): Promise<GeneratedAsset> {
+  return withAdapterHttp(resolved, options.signal, options.timeoutMs, http => requestNativeVideo(http, resolved, options));
+}
+function providerImageAdapter(resolved: ResolvedCapabilityModel, options: ImageRequestOptions): Promise<GeneratedAsset> {
+  return withAdapterHttp(resolved, options.signal, resolved.timeoutMs, http => requestProviderImage(http, resolved, options));
+}
+function providerVideoAdapter(resolved: ResolvedCapabilityModel, options: VideoRequestOptions): Promise<GeneratedAsset> {
+  return withAdapterHttp(resolved, options.signal, options.timeoutMs, http => requestProviderVideo(http, resolved, options));
+}
+function providerSpeechAdapter(resolved: ResolvedCapabilityModel, options: SpeechRequestOptions): Promise<Buffer> {
+  return withAdapterHttp(resolved, options.signal, resolved.timeoutMs, http => requestProviderSpeech(http, resolved, options));
+}
+
+const videoCatalogCache = new Map<string, { at: number; models: Record<string, MediaModelCapabilities> }>();
+async function prepareMediaModel(resolved: ResolvedCapabilityModel, signal?: AbortSignal): Promise<ResolvedCapabilityModel> {
+  if (resolved.model.api !== "openrouter-videos") return resolved;
+  const key = createHash("sha256").update(resolved.baseUrl + "\0" + resolved.apiKey).digest("hex");
+  let cached = videoCatalogCache.get(key);
+  if (!cached || Date.now() - cached.at > 300_000) {
+    try {
+      const payload = await withAdapterHttp(resolved, signal, Math.min(10_000, resolved.timeoutMs), http => http.json("/videos/models"));
+      const entries = isRecord(payload) && Array.isArray(payload.data) ? payload.data.filter(isRecord) : [];
+      cached = { at: Date.now(), models: Object.fromEntries(entries.filter(entry => typeof entry.id === "string").map(entry => [String(entry.id), openRouterVideoCapabilities(entry)])) };
+      if (videoCatalogCache.size >= 32) videoCatalogCache.delete(videoCatalogCache.keys().next().value!);
+      videoCatalogCache.set(key, cached);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      return resolved;
+    }
+  }
+  const catalog = cached.models[resolved.model.id];
+  return catalog ? { ...resolved, model: { ...resolved.model, catalog } } : resolved;
+}
+
+export function validateSpeechRequestParameters(api: string, input: Record<string, unknown>, notes?: string[]): CapabilityRequestDefaults {
+  const rules = speechParameterRules(api);
+  const result: CapabilityRequestDefaults = {};
+  for (const [key, raw] of Object.entries(input)) {
+    if (["text", "audioPath", "model", "signal", "outputFileName", "requestedFormat"].includes(key) || raw === undefined || raw === "") continue;
+    const rule = rules[key];
+    if (!rule) { notes?.push(`${key} 不受当前协议支持，已省略`); continue; }
+    const value = validateNativeParameter(key, typeof raw === "string" ? raw.trim() : raw as NativeParameterValue, rule);
+    if (value !== raw) notes?.push(`${key}=${raw} 已适配为 ${value}`);
+    Object.assign(result, { [key]: value });
+  }
+  return result;
+}
+
+export function speechToolParameters(kind: "textToSpeech" | "speechToText", model?: UiCapabilityModelConfig) {
+  const group = readModelsConfig().capabilityModels[kind];
+  const selected = model ?? group.models.find(item => capabilityModelKey(item) === group.defaultModel) ?? group.models[0];
+  return Object.fromEntries(Object.entries(speechParameterRules(selected?.api ?? defaultCapabilityProtocols[kind])).map(([name, rule]) => {
+    const options = { description: `${rule.label} override. Omit when unspecified to use configured defaults.` };
+    return [name, Type.Optional(rule.type === "boolean" ? Type.Boolean(options) : rule.type === "number" || rule.type === "integer" ? Type.Number(options) : Type.String(options))];
+  }));
 }
 
 export class CapabilityRequestTimeoutError extends Error {
@@ -1286,6 +1469,12 @@ async function formatResponseError(response: Response, context: CapabilityRespon
   return formatResponseErrorText(response.status, text, context);
 }
 
+async function resolveImageAssets(resolved: ResolvedCapabilityModel, parsed: unknown, signal: AbortSignal | undefined, extension: string, context: CapabilityResponseErrorContext): Promise<GeneratedAsset> {
+  const entries = isRecord(parsed) && Array.isArray(parsed.data) && parsed.data.length ? parsed.data : [parsed];
+  const assets: GeneratedAsset[] = [];
+  for (const entry of entries) assets.push(await resolveGeneratedAsset(resolved, entry, signal, extension, context));
+  return { ...assets[0]!, ...(assets.length > 1 ? { additionalAssets: assets.slice(1) } : {}) };
+}
 async function resolveGeneratedAsset(
   resolved: ResolvedCapabilityModel,
   parsed: unknown,
@@ -1629,9 +1818,7 @@ function completedMediaTaskToolResult(record: MediaTaskRecord) {
   if (record.status !== "succeeded" || !record.output) {
     throw new Error(record.error || `${mediaTaskKindLabel(record.kind)}任务失败`);
   }
-  const media = record.kind === "image"
-    ? `![生成图片](<${record.output.projectPath}>)`
-    : `[生成视频](<${record.output.projectPath}>)`;
+  const media = mediaOutputMarkdown(record);
   return {
     content: [{ type: "text" as const, text: `已生成${mediaTaskKindLabel(record.kind)}：\n\n${media}` }],
     details: mediaTaskDetails(record)
@@ -1741,15 +1928,20 @@ function hasPersistedMediaTaskMessage(ctx: ExtensionContext, taskId: string): bo
 function mediaTaskCompletionText(record: MediaTaskRecord): string {
   const label = mediaTaskKindLabel(record.kind);
   if (record.status === "succeeded" && record.output) {
-    const media = record.kind === "image"
-      ? `![生成图片](<${record.output.projectPath}>)`
-      : `[生成视频](<${record.output.projectPath}>)`;
+    const media = mediaOutputMarkdown(record);
     return `${label}任务已完成（${record.id}）：\n\n${media}`;
   }
   const warning = record.upstreamState === "unknown"
     ? "\n\n上游状态未知，任务可能仍在运行或计费；请先核对上游记录，不要立即重复提交。"
     : "";
   return `${label}任务${mediaTaskStatusLabel(record.status)}（${record.id}）：${record.error || "没有可用结果"}${warning}`;
+}
+
+function mediaOutputMarkdown(record: MediaTaskRecord): string {
+  if (!record.output) return "";
+  const media = [record.output, ...(record.output.additionalFiles ?? [])].map(output => record.kind === "image"
+    ? `![生成图片](<${output.projectPath}>)` : `[生成视频](<${output.projectPath}>)`).join("\n\n");
+  return media + (record.output.warnings?.length ? `\n\n${record.output.warnings.join("\n")}` : "");
 }
 
 function mediaTaskResumeInstruction(record: MediaTaskRecord): string {
@@ -1770,7 +1962,7 @@ function mediaTaskDetails(record: MediaTaskRecord): Record<string, unknown> {
     timeoutMs: record.timeoutMs,
     startedAt: record.startedAt,
     upstreamState: record.upstreamState,
-    ...(record.output ? { filePath: record.output.filePath, projectPath: record.output.projectPath, mimeType: record.output.mimeType } : {}),
+    ...(record.output ? { filePath: record.output.filePath, projectPath: record.output.projectPath, mimeType: record.output.mimeType, additionalFiles: record.output.additionalFiles } : {}),
     ...(record.error ? { error: record.error } : {})
   };
 }
@@ -1908,7 +2100,9 @@ export async function resolveImageInputValues(resolved: ResolvedCapabilityModel,
     assertReferenceImageByteLimit(kind, totalBytes, maxBytes);
     const asset = dataUrlToAsset(prepared.dataUrl, "png");
     const output = sessionId ? getMediaTaskRegistry().list(sessionId, "image")
-      .find((record) => record.status === "succeeded" && record.output && resolve(record.output.filePath) === filePath)?.output : undefined;
+      .filter(record => record.status === "succeeded" && record.output)
+      .flatMap(record => [record.output!, ...(record.output!.additionalFiles ?? [])])
+      .find(output => resolve(output.filePath) === filePath) : undefined;
     // Reuse a URL only for the exact original file, never a modified or resized image.
     const originalHash = createHash("sha256").update(readFileSync(filePath)).digest("hex");
     const sourceUrl = output?.sourceUrl && output.contentHash === originalHash
@@ -1965,9 +2159,9 @@ function referenceImageValue(image: ReferenceImage, resolved: ResolvedCapability
   throw new CapabilityRequestSetupError("参考图片", new Error("图片引用没有可读取的内容或 URL"));
 }
 
-function assetSourceMetadata(asset: GeneratedAsset): { sourceUrl?: string; contentHash?: string; sourceUrlExpiresAt?: string } {
-  return asset.sourceUrl ? { sourceUrl: asset.sourceUrl, contentHash: createHash("sha256").update(asset.bytes).digest("hex"),
-    ...(asset.sourceUrlExpiresAt ? { sourceUrlExpiresAt: asset.sourceUrlExpiresAt } : {}) } : {};
+function assetSourceMetadata(asset: GeneratedAsset): { sourceUrl?: string; contentHash?: string; sourceUrlExpiresAt?: string; warnings?: string[] } {
+  return { ...(asset.sourceUrl ? { sourceUrl: asset.sourceUrl, contentHash: createHash("sha256").update(asset.bytes).digest("hex"),
+    ...(asset.sourceUrlExpiresAt ? { sourceUrlExpiresAt: asset.sourceUrlExpiresAt } : {}) } : {}), ...(asset.warnings?.length ? { warnings: asset.warnings } : {}) };
 }
 
 export function mediaModelOperations(model: UiCapabilityModelConfig): MediaOperation[] {
@@ -1981,7 +2175,7 @@ function assertMediaOperation(resolved: ResolvedCapabilityModel, operation: Medi
 }
 
 function assertVideoInputs(resolved: ResolvedCapabilityModel, references: number, firstFrame: boolean, lastFrame: boolean): void {
-  const caps = mediaProtocolCapabilities(resolved.model.api);
+  const caps = resolveMediaCapabilities(resolved.model);
   if (references && (firstFrame || lastFrame)) throw new CapabilityRequestSetupError("视频生成", new Error("参考图和首尾帧不能混用，请明确图片用途"));
   if ((firstFrame && !caps.firstFrame) || (lastFrame && !caps.lastFrame)) throw new CapabilityRequestSetupError("视频生成", new Error("当前视频协议不支持指定的首帧 / 尾帧"));
   ensureReferenceImageInputSupported(resolved, "videoGeneration", references + Number(firstFrame) + Number(lastFrame));
@@ -1995,26 +2189,35 @@ function selectedMediaModel(kind: "imageGeneration" | "videoGeneration"): UiCapa
   return group.models.find((model) => capabilityModelKey(model) === group.defaultModel) ?? group.models[0];
 }
 
-export function mediaToolGenerationParameters(kind: "imageGeneration" | "videoGeneration", model = selectedMediaModel(kind)) {
+export function mediaToolGenerationParameters(kind: "imageGeneration" | "videoGeneration", model = selectedMediaModel(kind)): Record<string, TSchema> {
   const parameters = model ? resolveMediaCapabilities(model).parameters : {};
-  const descriptions: Record<GenerationParameter, string> = {
+  const descriptions: Partial<Record<GenerationParameter, string>> = {
     size: "Output dimensions or resolution tier as supported by this model. Only set when the user specifies it.",
     quality: "User-requested output quality.", format: "User-requested image file format (not URL/Base64 transport).",
     aspectRatio: "User-requested output aspect ratio.", durationSeconds: "User-requested video duration in seconds. The adapter converts to whole seconds."
   };
-  return Object.fromEntries(Object.entries(parameters).filter(([, rule]) => rule !== false).map(([name, rule]) => {
+  const fields = Object.fromEntries(Object.entries(parameters).filter(([, rule]) => rule !== false).map(([name, rule]) => {
     const supported = rule && rule.values ? ` Supported output values: ${rule.values.join(" / ")}.` : "";
     const range = rule && (rule.minimum !== undefined || rule.maximum !== undefined)
       ? ` Supported output range: ${rule.minimum ?? 1}–${rule.maximum ?? "unbounded"}.` : "";
-    const options = { description: descriptions[name as GenerationParameter] + supported + range
+    const options = { description: (descriptions[name as GenerationParameter] ?? name + " generation option.") + supported + range
       + " Pass the user's requested value; the adapter handles adaptation. Omit when unspecified." };
-    return [name, Type.Optional(name === "durationSeconds" ? Type.Number(options) : Type.String(options))];
+    const type = generationParameterTypes[name as GenerationParameter];
+    return [name, Type.Optional(type === "integer" ? Type.Number(options) : type === "boolean" ? Type.Boolean(options) : Type.String(options))];
   }));
+  const native = model ? resolveMediaCapabilities(model).nativeParameters : {};
+  const nativeParameters = Object.keys(native).length ? Type.Optional(Type.Object(Object.fromEntries(Object.entries(native).map(([name, rule]) => {
+    const options = { description: `${name} provider option. Only set if explicitly requested.` };
+    return [name, Type.Optional(rule.type === "boolean" ? Type.Boolean(options) : rule.type === "number" || rule.type === "integer" ? Type.Number(options) : rule.type === "json" ? Type.Union([Type.Array(Type.Any()), Type.Record(Type.String(), Type.Any())], options) : Type.String(options))];
+  })), { additionalProperties: false })) : undefined;
+  const result: Record<string, TSchema> = fields;
+  if (nativeParameters) result.nativeParameters = nativeParameters;
+  return result;
 }
 
 function validateMediaRequestParameters(resolved: ResolvedCapabilityModel, options: Record<string, unknown>, notes?: string[]): GenerationParameters {
   try {
-    const input = Object.fromEntries(["size", "quality", "format", "aspectRatio", "durationSeconds"].map(key =>
+    const input = Object.fromEntries([...Object.keys(generationParameterTypes), "nativeParameters"].map(key =>
       [key, typeof options[key] === "string" ? options[key].trim() : options[key]]));
     return validateGenerationParameters(resolved.model, input as GenerationParameters, notes);
   } catch (error) { throw new CapabilityRequestSetupError("媒体生成参数", error); }
@@ -2029,14 +2232,15 @@ function withGenerationParameterNotes<T extends { content: { type: "text"; text:
 }
 
 function validatedGenerationOptions<T extends GenerationParameters>(resolved: ResolvedCapabilityModel, options: T): T {
-  const generation = validateMediaRequestParameters(resolved, options);
-  const { size, quality, format, aspectRatio, durationSeconds, ...rest } = options;
+  const images = options as Partial<VideoRequestOptions>;
+  const generation = adaptMediaInputParameters(resolved.model.api, resolved.model.id, validateMediaRequestParameters(resolved, options), Boolean(images.inputImages?.length || images.firstFrame || images.lastFrame));
+  const rest = Object.fromEntries(Object.entries(options).filter(([key]) => !(key in generationParameterTypes) && key !== "nativeParameters"));
   return { ...rest, ...generation } as T;
 }
 
 export function mediaToolImageParameters(kind: "imageGeneration" | "videoGeneration", model = selectedMediaModel(kind)) {
   const operations = model ? mediaModelOperations(model) : ["text", "reference"];
-  const caps = mediaProtocolCapabilities(model?.api || defaultCapabilityProtocols[kind]);
+  const caps = model ? resolveMediaCapabilities(model) : mediaProtocolCapabilities(defaultCapabilityProtocols[kind]);
   const maxItems = model ? resolveMediaCapabilities(model).maxInputImages : undefined;
   return {
     ...(operations.includes("reference") ? {

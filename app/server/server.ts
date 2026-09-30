@@ -7,6 +7,7 @@ import { basename, dirname, extname, isAbsolute, join, normalize, relative, reso
 import type { SessionEntry, Skill } from "@earendil-works/pi-coding-agent";
 import { dispatchAgentCommand } from "./agent-command.ts";
 import { readCapabilityModelDetails } from "../shared/media-capabilities.ts";
+import { fetchProviderModelCatalog } from "../core/model-config.ts";
 import { assertCapabilityModelProtocols, deleteProviderConfig, fetchProviderModelIds, normalizeDeveloperRoleMode, normalizeMaxTokensField, normalizeRuntimeModelInput, normalizeSessionAffinityFormat, normalizeThinkingCompatFormat, normalizeThinkingLevelMap, readModelsConfig, saveCapabilityModelsConfig, saveProviderConfig, testProviderModel, type UiCapabilityModelConfig, type UiModelCapabilityGroups, type UiModelCapabilityKind, type UiModelConfigModel, type UiModelsConfig } from "../core/model-config.ts";
 import {
   agentDir,
@@ -1333,6 +1334,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       originalName: readOptionalString(body, "originalName"),
       name: readString(body, "name"),
       displayName: readOptionalString(body, "displayName"),
+      profile: readOptionalString(body, "profile"),
       baseUrl: readString(body, "baseUrl"),
       api: readString(body, "api"),
       apiKey: readString(body, "apiKey"),
@@ -1378,12 +1380,12 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/models-config/fetch" && request.method === "POST") {
     const body = await readJsonBody(request);
-    const models = await fetchProviderModelIds(
+    const catalog = await fetchProviderModelCatalog(
       readString(body, "baseUrl"),
       readOptionalString(body, "apiKey") ?? "",
       readOptionalString(body, "api") ?? "openai-completions"
     );
-    sendJson(response, 200, { models });
+    sendJson(response, 200, catalog);
     return;
   }
 

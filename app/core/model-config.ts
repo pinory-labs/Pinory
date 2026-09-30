@@ -14,6 +14,8 @@ import {
 
 import { readCapabilityModelDetails, type CapabilityModelDetails } from "../shared/media-capabilities.ts";
 import { migrateCapabilityModelSettings } from "./model-capability-migration.ts";
+import { fetchProviderModelCatalog as fetchAdapterModelCatalog } from "./provider-model-catalog.ts";
+import { providerProfiles, providerProfile, recommendedCapabilityApi } from "../shared/provider-profiles.ts";
 
 const supportedApis = new Set([
   "openai-completions",
@@ -80,6 +82,7 @@ export type UiModelCost = {
 };
 
 export type UiModelConfigProvider = {
+  profile?: string;
   name: string;
   displayName: string;
   baseUrl: string;
@@ -147,6 +150,7 @@ type ModelsConfigFile = {
 };
 
 type StoredPiAgentUiConfig = {
+  providerProfiles?: Record<string, string>;
   capabilityModels?: Partial<Record<UiModelCapabilityKind, StoredCapabilityModelGroup>>;
 };
 
@@ -198,6 +202,7 @@ type StoredModelConfig = {
 };
 
 export type SaveProviderInput = {
+  profile?: string;
   originalName?: string;
   name: string;
   displayName?: string;
@@ -219,9 +224,9 @@ export function readModelsConfig(): UiModelsConfig {
     path: globalModelsFile,
     exists: existsSync(globalModelsFile),
     providers: Object.entries(config.providers)
-      .map(([providerName, providerConfig]) => toUiProvider(providerName, providerConfig))
+      .map(([providerName, providerConfig]) => ({ ...toUiProvider(providerName, providerConfig), profile: config.piagentui?.providerProfiles?.[providerName] }))
       .sort((a, b) => a.name.localeCompare(b.name)),
-    capabilityModels: toUiCapabilityGroups(config.piagentui?.capabilityModels),
+    capabilityModels: toUiCapabilityGroups(config.piagentui?.capabilityModels, config),
     projectDisabledCapabilityTools: []
   };
 }
@@ -273,10 +278,11 @@ export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
   if (!baseUrl) throw new Error("baseUrl 不能为空");
   if (!apiKey) throw new Error("apiKey 不能为空");
   if (!supportedApis.has(api)) throw new Error(`api 必须是 ${Array.from(supportedApis).join(" / ")}`);
-  if (models.length === 0) throw new Error("至少添加一个模型");
+  if (input.profile && !providerProfiles.some(profile => profile.id === input.profile)) throw new Error("未知供应商模板");
 
-  const config = readModelsConfigFile();
+  const config = readRawModelsConfigFile() as unknown as ModelsConfigFile;
   const originalName = input.originalName ? normalizeProviderName(input.originalName) : providerName;
+  if (originalName !== providerName && Object.hasOwn(config.providers, providerName)) throw new Error("供应商 ID 已存在，请使用其它 ID");
   const existing = originalName ? config.providers[originalName] : undefined;
   if (originalName && originalName !== providerName) {
     delete config.providers[originalName];
@@ -294,6 +300,16 @@ export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
     models: models.map((model) => mergeStoredModel(existingModels.get(model.id), model, model.api || api))
   };
 
+  const profiles = { ...config.piagentui?.providerProfiles };
+  profiles[providerName] = input.profile ?? profiles[originalName] ?? profiles[providerName] ?? providerProfile({ baseUrl, api }).id;
+  if (originalName !== providerName) delete profiles[originalName];
+  config.piagentui = { ...config.piagentui, providerProfiles: profiles };
+  if (originalName !== providerName) {
+    for (const group of Object.values(config.piagentui.capabilityModels ?? {})) {
+      for (const model of group.models ?? []) if (model.provider === originalName) model.provider = providerName;
+      if (group.defaultModel?.startsWith(originalName + "/")) group.defaultModel = providerName + group.defaultModel.slice(originalName.length);
+    }
+  }
   writeModelsConfigFile(config);
   return readModelsConfig();
 }
@@ -340,13 +356,18 @@ export function assertCapabilityModelProtocols(groups: UiModelCapabilityGroups):
   }
 }
 
+export async function fetchProviderModelCatalog(baseUrlInput: string, apiKeyInput: string, apiInput = "openai-completions") {
+  const catalog = await fetchAdapterModelCatalog(baseUrlInput.trim(), resolveTemplateConfigValue(apiKeyInput.trim()) ?? "", apiInput.trim());
+  return catalog ?? { models: await fetchProviderModelIds(baseUrlInput, apiKeyInput, apiInput) };
+}
+
 export async function fetchProviderModelIds(baseUrlInput: string, apiKeyInput: string, apiInput = "openai-completions"): Promise<string[]> {
   const baseUrl = baseUrlInput.trim().replace(/\/+$/, "");
   const apiKey = resolveTemplateConfigValue(apiKeyInput.trim());
   const api = apiInput.trim();
   if (!baseUrl) throw new Error("baseUrl 不能为空");
 
-  if (api === "google-generative-ai") {
+  if (api === "google-generative-ai" || api === "google-speech") {
     return fetchGoogleModelIds(baseUrl, apiKey);
   }
 
@@ -677,7 +698,7 @@ function emptyCapabilityGroup(): UiCapabilityModelGroup {
   };
 }
 
-function toUiCapabilityGroups(value: Partial<Record<UiModelCapabilityKind, StoredCapabilityModelGroup>> | undefined): UiModelCapabilityGroups {
+function toUiCapabilityGroups(value: Partial<Record<UiModelCapabilityKind, StoredCapabilityModelGroup>> | undefined, config?: ModelsConfigFile): UiModelCapabilityGroups {
   const result = emptyCapabilityGroups();
   for (const kind of capabilityKinds) {
     const group = value?.[kind];
@@ -686,6 +707,16 @@ function toUiCapabilityGroups(value: Partial<Record<UiModelCapabilityKind, Store
       .map((model) => toUiCapabilityModel(kind, model))
       .filter((model) => model.id.trim());
     const modelKeys = new Set(models.map((model) => capabilityModelKey(model)));
+    for (const model of models) if (model.protocolMode === "auto" && config) {
+      const provider = config.providers[model.provider];
+      const previousApi = model.api;
+      if (provider) model.api = recommendedCapabilityApi(kind, {
+        baseUrl: provider.baseUrl ?? "", api: provider.api, profile: config.piagentui?.providerProfiles?.[model.provider]
+      });
+      if (model.api !== previousApi) model.catalog = undefined;
+      const declaration = provider && providerProfile({ baseUrl: provider.baseUrl ?? "", profile: config.piagentui?.providerProfiles?.[model.provider] }).capabilities[kind]?.modelCapabilities;
+      if (declaration) model.catalog = structuredClone(declaration);
+    }
     result[kind] = {
       defaultModel: group.defaultModel && modelKeys.has(group.defaultModel) ? group.defaultModel : models[0] ? capabilityModelKey(models[0]) : "",
       models
@@ -753,15 +784,17 @@ function normalizeCapabilityModelForStore(kind: UiModelCapabilityKind, model: Ui
     output: normalizeStringList(model.output, defaultCapabilityOutput[kind]),
     dimensions: normalizeOptionalNumber(model.dimensions) ?? undefined,
     timeoutMs: normalizeOptionalNumber(model.timeoutMs) ?? undefined,
+    protocolMode: details.protocolMode,
     defaults: details.defaults,
-    capabilities: details.capabilities, transport: details.transport, limits: details.limits
+    capabilities: details.capabilities, catalog: details.catalog, transport: details.transport, limits: details.limits
   };
 }
 
 function normalizeStoredPiAgentUi(value: unknown): StoredPiAgentUiConfig | undefined {
   if (!isRecord(value)) return undefined;
   const capabilityModels = normalizeStoredCapabilityGroups(value.capabilityModels);
-  return capabilityModels ? { capabilityModels } : undefined;
+  const providerProfiles = readStringRecord(value.providerProfiles);
+  return capabilityModels || providerProfiles ? { capabilityModels, providerProfiles } : undefined;
 }
 
 function normalizeStoredCapabilityGroups(value: unknown): Partial<Record<UiModelCapabilityKind, StoredCapabilityModelGroup>> | undefined {

@@ -533,6 +533,7 @@ export type ModelConfigModel = {
 };
 
 export type ModelConfigProvider = {
+  profile?: string;
   name: string;
   displayName: string;
   baseUrl: string;
