@@ -9,7 +9,8 @@ import {
   stripFrontmatter,
   type AgentSession
 } from "@earendil-works/pi-coding-agent";
-import { clampThinkingLevel as clampModelThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-ai";
+import { type ModelThinkingLevel } from "@earendil-works/pi-ai";
+import { clampChatThinkingLevel } from "../shared/chat-protocol-defaults.ts";
 import {
   agentDir,
   sessionDir
@@ -25,6 +26,7 @@ import { resolveSessionEntryPath } from "./session-path.ts";
 import { hasActiveMediaTaskForSession } from "./media-task-registry.ts";
 import { notifySessionRuntimeEvent } from "./session-events.ts";
 import { installResponsesStreamGuard } from "./responses-stream-guard.ts";
+import { installConfiguredChatAdapters } from "./chat-provider-adapters.ts";
 import { deferredMcpToolNames } from "./mcp-plan.ts";
 import { pathKey } from "./path-utils.ts";
 import type { JsonValue, RpcCommand } from "./types.ts";
@@ -481,7 +483,7 @@ export class AgentSessionWrapper {
 
   private clampThinkingLevel(level: ThinkingLevel): ThinkingLevel {
     const model = this.inner.model;
-    return model ? clampModelThinkingLevel(model, level) : level;
+    return model ? (model.reasoning ? clampChatThinkingLevel(model.thinkingLevelMap, level) : "off") : level;
   }
 }
 
@@ -572,6 +574,7 @@ export async function startRpcSession(
       settingsManager,
       resourceLoaderOptions
     });
+    await installConfiguredChatAdapters(services.modelRuntime);
     const sessionManager = sessionFile
       ? SessionManager.open(sessionFile, sessionDir)
       : SessionManager.create(cwd, sessionDir, options.newSessionId ? { id: options.newSessionId } : undefined);

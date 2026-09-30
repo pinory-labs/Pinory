@@ -1517,8 +1517,8 @@
                           </select>
                         </label>
                         <label class="field-line">
-                          显示名称
-                          <input v-model="providerDisplayNameDraft" type="text" placeholder="New API" />
+                          显示名称（可选）
+                          <input v-model="providerDisplayNameDraft" type="text" placeholder="例如：工作账号 / 本地中转" />
                         </label>
                         <label class="field-line wide-field">
                           默认 API 地址
@@ -1543,32 +1543,20 @@
                           </span>
                         </label>
                       </div>
-                      <details class="capability-advanced-panel">
-                        <summary>高级连接设置</summary>
-                        <div class="provider-grid">
+                      <div class="provider-grid">
                         <label class="field-line">
-                          Provider ID
-                          <input v-model="providerNameDraft" type="text" placeholder="newapi" />
+                          供应商标识（Provider ID）
+                          <input v-model="providerNameDraft" type="text" required placeholder="自动填入，可修改" />
                         </label>
-                        <label class="field-line">
-                          聊天接口
+                        <label v-if="providerSupportsChat" class="field-line">
+                          默认聊天接口
                           <select v-model="providerApiType">
                             <option v-for="api in apiOptions" :key="api.id" :value="api.id">{{ api.label }}</option>
                           </select>
                         </label>
-                        </div>
-                        <p class="settings-note">供应商连接同时用于聊天与功能模型；可以只配置功能模型，不添加聊天模型。</p>
-                        <div class="model-card-options">
-                          <label title="仅用于不会自动添加认证头的兼容服务">
-                            <input v-model="providerAuthHeader" type="checkbox" />
-                            额外添加 Bearer 认证头
-                          </label>
-                          <label v-if="providerUsesOpenAICompat" title="仅在上游明确拒绝 developer role 时启用">
-                            <input v-model="providerDisableDeveloperRole" type="checkbox" />
-                            兼容旧式消息角色
-                          </label>
-                        </div>
-                      </details>
+                      </div>
+                      <p class="settings-note">标识用于模型引用，显示名称仅用于界面展示，可留空。连接共用于聊天与功能模型。</p>
+                      <p class="settings-note">鉴权和消息角色由接口适配器自动处理。</p>
                     </section>
                     <section v-if="hasFetchedProviderModels" class="fetched-models-panel">
                       <div class="fetched-models-head">
@@ -1620,20 +1608,17 @@
                             <input v-model="selectedModelDraft.name" type="text" placeholder="可空，默认用模型 ID" />
                           </label>
                         </div>
-                        <p class="settings-note">接口：{{ apiOptions.find(api => api.id === selectedModelEffectiveApi)?.label || selectedModelEffectiveApi }} · 默认继承供应商连接。</p>
-                        <details class="capability-advanced-panel">
-                          <summary>高级连接与参数</summary>
-                          <div class="model-card-grid">
+                        <div class="model-card-grid">
                           <label class="field-line">
-                            API 类型覆盖
+                            聊天接口
                             <select v-model="selectedModelDraft.api">
-                              <option value="">继承供应商</option>
+                              <option value="">继承供应商（{{ apiOptions.find(api => api.id === providerApiType)?.label || providerApiType }}）</option>
                               <option v-for="api in apiOptions" :key="api.id" :value="api.id">{{ api.label }}</option>
                             </select>
                           </label>
                           <label class="field-line">
-                            API 地址覆盖
-                            <input v-model="selectedModelDraft.baseUrl" type="text" placeholder="可空，继承供应商地址" />
+                            API 地址（可选）
+                            <input v-model="selectedModelDraft.baseUrl" type="text" placeholder="留空继承供应商地址" />
                           </label>
                           <label class="field-line">
                             上下文窗口
@@ -1643,20 +1628,37 @@
                             最大输出 tokens
                             <input v-model.number="selectedModelDraft.maxTokens" type="number" min="1" step="1" placeholder="可空" />
                           </label>
-                          </div>
-                          <div class="model-card-options"><label title="让模型按工具定义生成参数；开启后可用上方的测试按钮验证"><input v-model="selectedModelDraft.strictTools" type="checkbox" /> 工具参数校验</label></div>
-                        </details>
-                        <div class="model-options-row">
+                        </div>
+                        <div class="model-card-options">
+                          <label><input v-model="selectedModelDraft.reasoning" type="checkbox" /> 支持思考</label>
+                          <label><input :checked="selectedModelDraft.input.includes('image')" type="checkbox" @change="toggleModelImageInput(selectedModelDraft)" /> 支持图像输入</label>
+                        </div>
+                        <p v-if="selectedModelDraft.reasoning" class="settings-note">思考等级：{{ selectedModelThinkingSummary }}。在聊天输入框中选择；请求参数自动适配接口。</p>
+                        <details class="capability-advanced-panel">
+                          <summary>手动兼容覆盖</summary>
+                          <p class="settings-note">通常使用自动设置。特殊代理需要时可覆盖；已有手动配置会继续保留。</p>
                           <div class="model-card-options">
-                            <label><input v-model="selectedModelDraft.reasoning" type="checkbox" /> 支持思考</label>
-                            <label><input :checked="selectedModelDraft.input.includes('image')" type="checkbox" @change="toggleModelImageInput(selectedModelDraft)" /> 支持图像输入</label>
-
-                          </div>
-                          <details v-if="selectedModelUsesOpenAICompat" class="capability-advanced-panel model-advanced-panel">
-                            <summary>高级兼容设置</summary>
-                            <div class="model-card-options">
+                            <label title="请求上游严格按工具 Schema 生成参数。默认关闭，不影响本地参数校验。">
+                              <input v-model="selectedModelDraft.strictTools" type="checkbox" /> 严格工具参数（可选）
+                            </label>
+                            <label title="供应商级覆盖，影响该供应商下的所有模型；标准接口自动处理鉴权。">
+                              供应商鉴权覆盖
+                              <select v-model="providerAuthHeader">
+                                <option :value="false">自动（按接口）</option>
+                                <option :value="true">额外发送 Bearer 认证头</option>
+                              </select>
+                            </label>
+                            <label v-if="providerUsesOpenAICompat" title="供应商级覆盖，模型可单独覆盖此设置。">
+                              供应商消息角色
+                              <select v-model="providerDeveloperRoleMode">
+                                <option value="inherit">自动（按接口和模型）</option>
+                                <option value="supported">使用 developer</option>
+                                <option value="unsupported">使用 system</option>
+                              </select>
+                            </label>
+                            <template v-if="selectedModelUsesOpenAICompat">
                               <label v-if="selectedModelUsesOpenAICompletions && selectedModelDraft.reasoning">
-                                思考格式
+                                思考参数格式
                                 <select v-model="selectedModelDraft.thinkingCompat">
                                   <option v-for="item in thinkingCompatOptions" :key="item.id || 'default'" :value="item.id">{{ item.label }}</option>
                                 </select>
@@ -1670,35 +1672,33 @@
                               <label v-if="selectedModelUsesOpenAICompletions">
                                 输出长度字段
                                 <select v-model="selectedModelDraft.maxTokensField">
-                                  <option value="">默认</option>
+                                  <option value="">自动（按接口）</option>
                                   <option value="max_completion_tokens">max_completion_tokens</option>
                                   <option value="max_tokens">max_tokens</option>
                                 </select>
                               </label>
-                              <label title="仅在上游明确拒绝 developer role 时启用">
-                                <input :checked="selectedModelDraft.developerRoleMode === 'unsupported'" type="checkbox" @change="toggleModelDeveloperRoleCompat(selectedModelDraft, $event)" />
-                                兼容旧式消息角色
+                              <label>
+                                模型消息角色
+                                <select v-model="selectedModelDraft.developerRoleMode">
+                                  <option value="inherit">自动 / 继承供应商覆盖</option>
+                                  <option value="supported">使用 developer</option>
+                                  <option value="unsupported">使用 system</option>
+                                </select>
                               </label>
-                            </div>
-                          </details>
-                        </div>
-                        <details v-if="selectedModelDraft.reasoning" class="thinking-map-panel">
-                          <summary>思考等级映射</summary>
-                          <div class="thinking-map-grid">
-                            <div v-for="level in thinkingLevels" :key="level.id" class="thinking-map-row">
-                              <span>{{ level.label }}</span>
-                              <select :value="thinkingLevelMode(selectedModelDraft, level.id)" @change="handleThinkingLevelModeChange(selectedModelDraft, level.id, $event)">
-                                <option value="inherit">默认映射</option>
-                                <option value="disabled">禁用</option>
-                                <option value="mapped">映射为</option>
-                              </select>
-                              <input
-                                :disabled="thinkingLevelMode(selectedModelDraft, level.id) !== 'mapped'"
-                                :value="thinkingLevelValue(selectedModelDraft, level.id)"
-                                type="text"
-                                placeholder="例如 high / max"
-                                @input="handleThinkingLevelValueInput(selectedModelDraft, level.id, $event)"
-                              />
+                            </template>
+                          </div>
+                          <div v-if="selectedModelDraft.reasoning" class="thinking-map-panel">
+                            <p class="settings-note">思考等级映射（可选）：默认由适配器匹配，只有特殊接口需要填写。</p>
+                            <div class="thinking-map-grid">
+                              <div v-for="level in thinkingLevels" :key="level.id" class="thinking-map-row">
+                                <span>{{ level.label }}</span>
+                                <select :value="thinkingLevelMode(selectedModelDraft, level.id)" @change="handleThinkingLevelModeChange(selectedModelDraft, level.id, $event)">
+                                  <option value="inherit">自动</option>
+                                  <option value="disabled">禁用</option>
+                                  <option value="mapped">映射为</option>
+                                </select>
+                                <input :disabled="thinkingLevelMode(selectedModelDraft, level.id) !== 'mapped'" :value="thinkingLevelValue(selectedModelDraft, level.id)" type="text" placeholder="例如 high / max" @input="handleThinkingLevelValueInput(selectedModelDraft, level.id, $event)" />
+                              </div>
                             </div>
                           </div>
                         </details>

@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import type { OpenAICompletionsCompat } from '@earendil-works/pi-ai';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { after, test } from 'node:test';
+import { chatProtocolDefaults, automaticChatHeaders, clampChatThinkingLevel } from '../shared/chat-protocol-defaults.ts';
+
+const home = mkdtempSync(join(tmpdir(), 'pi-chat-adapters-'));
+process.env.PIAGENTUI_HOME = home;
+const { installConfiguredChatAdapters } = await import('./chat-provider-adapters.ts');
+const { readModelsConfig, saveProviderConfig } = await import('./model-config.ts');
+const { ModelRuntime } = await import('@earendil-works/pi-coding-agent');
+const modelsFile = join(home, '.pi', 'models.json');
+mkdirSync(dirname(modelsFile), { recursive: true });
+after(() => { assert.equal(dirname(home), resolve(tmpdir())); rmSync(home, { recursive: true, force: true }); });
+
+test('automatic reasoning distinguishes toggles, effort vocabularies and manual overrides', () => {
+  const defaults = (profile: string, id: string) => chatProtocolDefaults({ profile, api: 'openai-completions', baseUrl: 'http://localhost/proxy' }, { id, reasoning: true });
+  assert.equal(defaults('dashscope', 'qwen3-plus').compat.thinkingFormat, 'qwen');
+  assert.equal(defaults('dashscope', 'qwen3-plus').thinkingLevelMap.high, null);
+  assert.equal(defaults('dashscope', 'qwen3-plus').thinkingLevelMap.medium, 'medium');
+  assert.equal(defaults('dashscope', 'other-model').compat.thinkingFormat, undefined);
+  assert.equal(defaults('deepseek', 'deepseek-v4-pro').thinkingLevelMap.max, 'max');
+  assert.equal(defaults('deepseek', 'deepseek-reasoner').thinkingLevelMap.off, null);
+  assert.equal(defaults('zhipu', 'glm-5.2').thinkingLevelMap.low, null);
+  assert.equal(defaults('zhipu', 'glm-5.3').thinkingLevelMap.low, 'low');
+  const openai = chatProtocolDefaults({ profile: 'openai', api: 'openai-responses', baseUrl: 'http://localhost/proxy' }, { id: 'gpt-6-sol', reasoning: true, thinkingLevelMap: { max: null, low: 'custom-low' } });
+  assert.equal(openai.thinkingLevelMap.max, null);
+  assert.equal(openai.thinkingLevelMap.low, 'custom-low');
+  assert.equal(openai.thinkingLevelMap.off, 'none');
+  const manualFormat = chatProtocolDefaults({ profile: 'dashscope', api: 'openai-completions', baseUrl: 'http://localhost/proxy' }, { id: 'qwen3-plus', reasoning: true, thinkingCompat: 'openai' });
+  assert.equal(manualFormat.compat.supportsReasoningEffort, true);
+  assert.equal(manualFormat.thinkingLevelMap.high, 'high');
+  assert.equal(clampChatThinkingLevel({ off: 'off', minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: null, max: 'max' }, 'xhigh'), 'high');
+});
+
+test('authentication follows transport and provider without extra toggles', () => {
+  assert.deepEqual(automaticChatHeaders({ profile: 'minimax', api: 'anthropic-messages', baseUrl: 'http://localhost/proxy' }, 'fixture-key'), { Authorization: 'Bearer fixture-key', 'x-api-key': null });
+  assert.deepEqual(automaticChatHeaders({ profile: 'minimax', api: 'openai-completions', baseUrl: 'http://localhost/proxy' }, 'fixture-key'), {});
+  assert.deepEqual(automaticChatHeaders({ api: 'anthropic-messages', baseUrl: 'https://api.anthropic.com' }, 'fixture-key'), {});
+});
+
+test('runtime adapters produce native reasoning and auth requests without writing the file', async () => {
+  writeFileSync(modelsFile, JSON.stringify({ providers: {
+    qwenAccount: { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', apiKey: 'fixture-key', api: 'openai-completions', compat: { supportsStrictMode: false }, models: [{ id: 'qwen3-plus', reasoning: true, input: ['text'] }, { id: 'gpt-6-sol', api: 'openai-responses', baseUrl: 'https://response-proxy.example/v1', reasoning: true, input: ['text'] }] },
+    minimaxAccount: { baseUrl: 'https://api.minimaxi.com/anthropic', apiKey: 'fixture-key', api: 'anthropic-messages', models: [{ id: 'MiniMax-M2', input: ['text'] }] },
+    custom: { baseUrl: 'https://proxy.example/v1', apiKey: 'fixture-key', api: 'openai-completions', compat: { supportsDeveloperRole: false }, models: [{ id: 'manual', reasoning: true, thinkingLevelMap: { high: 'highest', max: null }, compat: { maxTokensField: 'max_completion_tokens', supportsDeveloperRole: true, thinkingFormat: 'string-thinking' } }] }
+  }, piagentui: { providerProfiles: { qwenAccount: 'dashscope', minimaxAccount: 'minimax', custom: 'custom' } } }));
+  const before = readFileSync(modelsFile, 'utf8');
+  const runtime = await ModelRuntime.create({ authPath: join(home, '.pi', 'auth.json'), modelsPath: modelsFile, allowModelNetwork: false });
+  await installConfiguredChatAdapters(runtime);
+  assert.equal(runtime.getError(), undefined);
+  const qwen = runtime.getModel('qwenAccount', 'qwen3-plus')!;
+  assert.equal((qwen.compat as OpenAICompletionsCompat)?.thinkingFormat, 'qwen');
+  const manual = runtime.getModel('custom', 'manual')!;
+  assert.equal((manual.compat as OpenAICompletionsCompat)?.supportsDeveloperRole, true);
+  assert.equal((manual.compat as OpenAICompletionsCompat)?.thinkingFormat, 'string-thinking');
+  assert.equal(manual.thinkingLevelMap?.high, 'highest');
+  const requests: { request: Request; body: Record<string, unknown> }[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    requests.push({ request, body: await request.json() });
+    return Response.json({ error: { message: 'fixture rejection' } }, { status: 400 });
+  };
+  try {
+    const context = { systemPrompt: 'system fixture', messages: [{ role: 'user' as const, content: 'hello', timestamp: Date.now() }] };
+    await runtime.completeSimple(qwen, context, { reasoning: 'medium', maxTokens: 32 });
+    await runtime.completeSimple(runtime.getModel('minimaxAccount', 'MiniMax-M2')!, context, { maxTokens: 32 });
+    await runtime.completeSimple(runtime.getModel('qwenAccount', 'gpt-6-sol')!, context, { maxTokens: 32 });
+  } finally { globalThis.fetch = originalFetch; }
+  assert.equal(requests.length, 3);
+  assert.equal(requests[0]!.body.enable_thinking, true);
+  assert.equal(requests[0]!.body.reasoning_effort, undefined);
+  assert.equal(requests[0]!.body.max_tokens, 32);
+  assert.equal((requests[0]!.body.messages as { role: string }[])[0]!.role, 'system');
+  assert.equal(requests[1]!.request.headers.get('authorization'), 'Bearer fixture-key');
+  assert.equal(requests[1]!.request.headers.get('x-api-key'), null);
+  assert.equal(requests[2]!.request.url, 'https://response-proxy.example/v1/responses');
+  assert.equal((requests[2]!.body.reasoning as Record<string, unknown>).effort, 'none');
+  assert.equal(readFileSync(modelsFile, 'utf8'), before);
+});
+
+test('supplier role overrides survive older clients and can explicitly return to automatic', () => {
+  const existing = readModelsConfig().providers.find(item => item.name === 'custom')!;
+  assert.equal(existing.developerRoleMode, 'unsupported');
+  const input = { ...existing, models: existing.models };
+  delete input.developerRoleMode;
+  delete (input as Partial<typeof input>).supportsDeveloperRole;
+  assert.equal(saveProviderConfig(input).providers.find(item => item.name === 'custom')!.developerRoleMode, 'unsupported');
+  assert.equal(saveProviderConfig({ ...input, developerRoleMode: 'inherit' }).providers.find(item => item.name === 'custom')!.developerRoleMode, 'inherit');
+});

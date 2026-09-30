@@ -320,8 +320,6 @@ Agnes 接入以官方文档为准：
 - Flash 与普通视频共用 `agnes-video-async`，精确模型目录声明差异：Flash 只支持 `720P`、最多 5 张图片；普通版本支持 `720P` / `1080P` / `1K` / `2K`、最多 8 张图片。时长为 4–12 秒。本次调用和模型偏好均未指定的视频规格不发送；显式要求 Flash 输出 1080P 会按能力声明适配为 720P 并返回说明。当前工具不提供 Agnes 音频 / 视频参考参数。
 - 截至 2026-09-30，[官方价格表](https://wiki.agnes-ai.com/en/docs/pricing)标注 `agnes-image-2.5-flash` 当前免费、`agnes-video-2.5-flash` 限时免费，`agnes-video-2.5` 收费。价格与账户权益以平台最新公告和账单为准，免费状态不会写入核心路由逻辑。
 
-参考来源：Hermes 2026.9.24 的 `plugins/image_gen`、`plugins/video_gen`、`tools/image_generation_catalog.py`、`tools/tts_tool_openai.py`、`tools/tts_tool_providers.py`、`tools/transcription_cloud.py`。原有 Agnes / Google 声明保留既有文档依据。复用参考实现的请求构造和模型能力表，参数设置与请求执行同步维护。
-
 测试使用隔离的临时用户目录和本地 HTTP 服务验证 multipart 的 Content-Type、模型字段和文件字节，以及 JSON 字段、创建 / 查询 / 下载流程、来源 URL 的持久化与失效。它能证明本地请求符合协议，不能代替每个供应商的实际上游验收；不为验证自动重复提交生成。
 
 在 Skill 里：
@@ -370,7 +368,7 @@ strictTools
 
 ## 严格工具参数
 
-模型管理器中的“工具参数校验”按实际 API 控制 Pi 的 strict 工具兼容字段：OpenAI/Google 写入 `compat.supportsStrictMode`，Anthropic 写入 `compat.supportsStrictTools`。默认关闭，因为接口兼容不代表代理会接受 JSON Schema strict 工具；只有模型和代理都经过验证后才启用。
+模型管理器“手动兼容覆盖”中的“严格工具参数（可选）”按实际 API 控制 Pi 的 strict 工具兼容字段：OpenAI/Google 写入 `compat.supportsStrictMode`，Anthropic 写入 `compat.supportsStrictTools`。默认关闭，因为接口兼容不代表代理会接受 JSON Schema strict 工具；只有模型和代理都经过验证后才启用。
 
 启用后，PiAgentUI 自有且 Schema 固定的 `turn_plan`、图片/视频/语音能力工具和延迟工具搜索使用 `strict: prefer`。支持约束采样的模型会约束工具参数，不支持时由 Pi 回退到普通工具调用。动态 MCP 工具保持上游 Schema 原样，不自动启用；PiAgentUI 不使用 `strict: require` 或 Grammar。
 
@@ -378,19 +376,25 @@ strictTools
 
 启用开关后点击模型“测试”，PiAgentUI 会使用同一套 Pi API 适配器发送一条 `strict: prefer` 工具请求。测试通过表示当前模型和代理接受该请求；测试不会保存配置、创建 Agent session 或写入聊天历史。
 
-模型页默认只展示“支持思考”“支持图像输入”和“工具参数校验”三个能力开关。会话标识、输出长度字段、思考格式和旧式消息角色都收在“高级兼容设置”中；供应商级额外认证头和旧式消息角色收在“高级连接设置”中，避免普通配置增加理解成本。
+供应商页直接展示类型、可选显示名称、API 地址、API Key、供应商标识和默认聊天接口。供应商标识是模型引用使用的稳定键，显示名称是可自由修改的界面标签；新增连接自动生成不冲突的标识。功能模型和聊天模型复用同一连接。
 
-功能模型的技术兼容参数由协议适配器和内部能力描述管理，见上方“参数设置与配置迁移”。聊天模型的高级兼容选项不受此调整影响。
+模型页直接展示模型 ID、名称、聊天接口、API 地址、上下文窗口和最大输出 Token。单模型接口及地址可以覆盖供应商设置，也可以留空继承。
+
+鉴权、消息角色、输出长度字段、会话标识、思考参数格式由协议适配器自动处理，识别供应商类型和实际模型。MiniMax 的 Anthropic 接口自动发送 Bearer，原生 Anthropic 使用 x-api-key；Kimi Code 自动携带应用 User-Agent。国内 Chat Completions 使用对应的输出字段和思考格式。明确的模型或供应商兼容配置优先，自动默认仅在运行时组合，不写回旧文件。
+
+特殊代理的覆盖项集中放在“手动兼容覆盖”：供应商鉴权、供应商消息角色、模型消息角色、思考格式、会话标识、输出长度字段、严格工具参数和等级映射。供应商覆盖会影响其下全部模型；模型消息角色可再次覆盖供应商。角色选择“自动”会清除对应手动覆盖。旧客户端未提交角色选项时保留原配置。
+
+功能模型的技术兼容参数由协议适配器和内部能力描述管理，见上方“参数设置与配置迁移”。
 
 ## 思考等级
 
-聊天输入框展示当前模型可用的思考等级。
+聊天输入框展示当前模型可用的思考等级。默认由供应商、接口和模型匹配：Qwen 开关型模型显示“关闭 / 开启”，DeepSeek V4、GLM 5.2 / 5.3、OpenAI GPT 系列按声明显示实际等级；未知服务沿用普通协议等级，额外等级需要声明。已有显式 thinkingLevelMap 优先。格式适配负责将思考选择转换为 enable_thinking、thinking 或 reasoning_effort 等真实请求字段。
 
 模型配置里只负责声明：
 
 - 是否支持思考。
-- 思考兼容格式。
-- 思考等级映射。
+- 特殊接口需要的思考兼容格式覆盖（可选）。
+- 特殊接口需要的思考等级映射覆盖（可选）。
 
 显示文案：
 
@@ -446,13 +450,7 @@ OpenRouter
 
 `supportsDeveloperRole` 用于兼容不支持 developer role 的旧式 OpenAI 兼容接口。
 
-UI 文案应尽量轻：
-
-```text
-兼容旧接口：不发送 developer role
-```
-
-默认不勾选。只有遇到 provider 报 developer role 不支持时才启用。
+UI 默认选择“自动（按接口和模型）”。特殊代理可手动选择“使用 system”或“使用 developer”，模型覆盖优先于供应商覆盖。
 
 新接口如果误设为不发送 developer role，通常只是少用一个 role 类型，不会阻止聊天，但可能影响提示词分层效果。
 
@@ -466,7 +464,7 @@ UI 文案应尽量轻：
 
 `maxTokensField` 控制最大输出 token 使用哪个请求字段：
 
-- `max_completion_tokens`：新式 OpenAI/Responses 风格。
+- `max_completion_tokens`：新式 OpenAI Chat Completions；Responses 使用其适配器的 max_output_tokens。
 - `max_tokens`：旧式或部分兼容接口。
 
 普通用户不应被迫理解这个字段。UI 可以作为高级项保留，保存时不应丢失已有隐藏字段。
@@ -490,7 +488,7 @@ UI 文案应尽量轻：
 - 模型 id 可用。
 - provider 返回格式能被解析。
 - Responses、Anthropic、Google 等模型没有误走 `/chat/completions`。
-- 启用“工具参数校验”时，上游接受 strict 工具定义。
+- 启用“严格工具参数”时，上游接受 strict 工具定义。
 
 测试请求最多等待 30 秒，直接显示上游状态和错误。测试通过不等于长聊天一定稳定，长聊天还受流式、工具调用、上下文、思考格式影响。
 

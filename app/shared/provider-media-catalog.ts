@@ -1,4 +1,4 @@
-// Generated from Hermes 2026.9.24 provider declarations. See scripts/import-provider-media-catalog.py.
+// Model capability catalog. See scripts/import-provider-media-catalog.py.
 export const falImageCatalog = {
   "fal-ai/flux-2/klein/9b": {
     "display": "FLUX 2 Klein 9B",

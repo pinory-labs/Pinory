@@ -1,4 +1,4 @@
-"""Import declaration-only catalogs from a checked-out Hermes snapshot (no provider imports).
+"""Import declaration-only catalogs from a source checkout (no provider imports).
 
 Usage: python scripts/import-provider-media-catalog.py <source-root>
 The emitted catalog is shared by the settings UI, tool schemas and executors.
@@ -42,7 +42,7 @@ data = {
     "openRouterVideoCatalog": catalog("plugins/video_gen/openrouter/__init__.py", "_FALLBACK_CATALOG", set(), {"DEFAULT_MODEL"}),
     "kreaImageCatalog": catalog("plugins/image_gen/krea/__init__.py", "_MODELS", set(), set()),
 }
-output = "// Generated from Hermes 2026.9.24 provider declarations. See scripts/import-provider-media-catalog.py.\n"
+output = "// Model capability catalog. See scripts/import-provider-media-catalog.py.\n"
 for name, entries in data.items():
     output += f"export const {name} = " + json.dumps(entries, ensure_ascii=False, indent=2,
                                                      default=lambda value: sorted(value) if isinstance(value, set) else value) + ";\n"

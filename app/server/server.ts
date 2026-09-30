@@ -1,3 +1,4 @@
+import { chatProtocolDefaults } from "../shared/chat-protocol-defaults.ts";
 import { createServer, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { createHmac, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -1340,6 +1341,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       apiKey: readString(body, "apiKey"),
       authHeader: readOptionalBoolean(body, "authHeader"),
       supportsDeveloperRole: readOptionalBoolean(body, "supportsDeveloperRole"),
+      ...(typeof body.developerRoleMode === "string" ? { developerRoleMode: readDeveloperRoleMode(body, "developerRoleMode") } : {}),
       models: readModelConfigModels(body, "models")
     });
     await invalidateRpcSessions();
@@ -1393,6 +1395,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const body = await readJsonBody(request);
     sendJson(response, 200, await testProviderModel({
       provider: readOptionalString(body, "provider") ?? "piagentui-model-test",
+      profile: readOptionalString(body, "profile"),
       baseUrl: readString(body, "baseUrl"),
       apiKey: readOptionalString(body, "apiKey") ?? "",
       modelId: readString(body, "modelId"),
@@ -1701,7 +1704,7 @@ function readConfiguredModels(): ModelsResponse {
         providerDisplayName: provider.displayName || provider.name,
         input: model.input
       });
-      thinkingLevelMaps[key] = normalizeConfiguredThinkingLevelMap(model.reasoning, model.thinkingLevelMap);
+      thinkingLevelMaps[key] = chatProtocolDefaults({ profile: provider.profile, baseUrl: model.baseUrl || provider.baseUrl, api }, model).thinkingLevelMap as Record<string, string | null>;
       thinkingLevels[key] = Object.entries(thinkingLevelMaps[key])
         .filter(([, value]) => value !== null)
         .map(([level]) => level);
@@ -1721,22 +1724,6 @@ function readConfiguredModels(): ModelsResponse {
     defaultModel,
     thinkingLevels,
     thinkingLevelMaps
-  };
-}
-
-function normalizeConfiguredThinkingLevelMap(reasoning: boolean, configured: Partial<Record<"off" | "minimal" | "low" | "medium" | "high" | "xhigh", string | null>>): Record<string, string | null> {
-  if (!reasoning) return { off: "off" };
-  const defaults: Record<string, string | null> = {
-    off: "off",
-    minimal: "minimal",
-    low: "low",
-    medium: "medium",
-    high: "high",
-    xhigh: "xhigh"
-  };
-  return {
-    ...defaults,
-    ...configured
   };
 }
 

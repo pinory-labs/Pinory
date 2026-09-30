@@ -21,7 +21,8 @@ import { isImageMediaPath, isVideoMediaPath, mediaBlockDedupeKey, normalizeMarkd
 import { providerProfiles, providerProfile, recommendedCapabilityApi, capabilityConnectionBaseUrl } from "../shared/provider-profiles";
 import { capabilityApiOptions, capabilityKindDescriptions, capabilityKindLabels, capabilityManagerTabs, defaultCapabilityInput, defaultCapabilityOutput } from "./app/model-capabilities";
 import type { MediaModelCapabilities } from "../shared/media-capabilities";
-import { mergeFetchedModelDrafts, modelConfigFingerprint } from "./app/model-manager-state";
+import { mergeFetchedModelDrafts, modelConfigFingerprint, nextProviderId } from "./app/model-manager-state";
+import { chatProtocolDefaults } from "../shared/chat-protocol-defaults";
 import { attachPromptModelSelection, reconcileRuntimeModelSelection, snapshotPromptModelSelection, type PromptModelSelection } from "./app/model-selection";
 import { stripPromptMetadataBlocks } from "./app/prompt-metadata";
 import { splitExplicitThinkingBlocks } from "./app/thinking-blocks";
@@ -505,7 +506,7 @@ export default defineComponent({
     const providerApiType = ref("openai-completions");
     const providerProfileDraft = ref("custom");
     const providerAuthHeader = ref(false);
-    const providerDisableDeveloperRole = ref(false);
+    const providerDeveloperRoleMode = ref<ModelConfigModel["developerRoleMode"]>("inherit");
     const modelDrafts = ref<ModelConfigModel[]>([createModelDraft()]);
     const selectedModelIndex = ref<number | null>(0);
     const activeModelManagerTab = ref<ModelManagerTab>("chat");
@@ -677,7 +678,7 @@ export default defineComponent({
       { id: "google-generative-ai", label: "Google Generative AI" }
     ];
     const thinkingCompatOptions = [
-      { id: "", label: "默认" },
+      { id: "", label: "自动（按接口和模型）" },
       { id: "openai", label: "OpenAI" },
       { id: "deepseek", label: "DeepSeek" },
       { id: "openrouter", label: "OpenRouter" },
@@ -690,7 +691,7 @@ export default defineComponent({
       { id: "ant-ling", label: "Ant Ling" }
     ];
     const sessionAffinityOptions = [
-      { id: "", label: "默认" },
+      { id: "", label: "自动（按接口和模型）" },
       { id: "openai", label: "OpenAI" },
       { id: "openai-nosession", label: "OpenAI（无 session_id）" },
       { id: "openrouter", label: "OpenRouter" }
@@ -1056,8 +1057,8 @@ export default defineComponent({
       { id: "auto", label: "自动", description: "沿用默认设置" },
       ...availableThinkingLevels.value.map((level) => ({
         id: level.id,
-        label: level.label,
-        description: thinkingLevelDescriptions[level.id] ?? level.label
+        label: availableThinkingLevels.value.filter(item => item.id !== "off").length === 1 && level.id !== "off" ? "开启" : level.label,
+        description: availableThinkingLevels.value.filter(item => item.id !== "off").length === 1 && level.id !== "off" ? "启用模型思考" : thinkingLevelDescriptions[level.id] ?? level.label
       }))
     ]);
     const selectedModelDraft = computed(() =>
@@ -1068,6 +1069,17 @@ export default defineComponent({
       selectedModelEffectiveApi.value === "openai-completions" || selectedModelEffectiveApi.value === "openai-responses"
     );
     const selectedModelUsesOpenAICompletions = computed(() => selectedModelEffectiveApi.value === "openai-completions");
+    const selectedModelThinkingSummary = computed(() => {
+      const model = selectedModelDraft.value;
+      if (!model) return "";
+      const { thinkingLevelMap } = chatProtocolDefaults({
+        profile: providerProfileDraft.value,
+        baseUrl: model.baseUrl || providerBaseUrl.value,
+        api: selectedModelEffectiveApi.value
+      }, model);
+      const available = thinkingLevels.filter(level => typeof thinkingLevelMap[level.id] === "string");
+      return available.map(level => available.filter(item => item.id !== "off").length === 1 && level.id !== "off" ? "开启" : level.label).join(" / ") || "未声明可用等级";
+    });
     const providerUsesOpenAICompat = computed(() =>
       providerApiType.value === "openai-completions" || providerApiType.value === "openai-responses"
     );
@@ -1285,7 +1297,7 @@ export default defineComponent({
     const thinkingLabel = computed(
       () => sendThinkingLevel.value === "auto"
         ? "自动"
-        : thinkingLevels.find((level) => level.id === sendThinkingLevel.value)?.label ?? "中"
+        : availableSendThinkingLevels.value.find((level) => level.id === sendThinkingLevel.value)?.label ?? "中"
     );
     const sidebarToggleTitle = computed(() => (isSidebarOpen.value ? "隐藏侧边栏" : "显示侧边栏"));
     const rightPanelToggleTitle = computed(() => (isRightPanelVisible.value ? "隐藏右侧栏" : "显示右侧栏"));
@@ -1987,7 +1999,7 @@ export default defineComponent({
     function applyProviderProfile() {
       const profile = providerProfiles.find(item => item.id === providerProfileDraft.value);
       if (!profile) return;
-      if (!selectedProviderName.value) providerNameDraft.value = profile.id === "custom" ? "" : profile.id;
+      if (!selectedProviderName.value) providerNameDraft.value = nextProviderId(profile.id, (modelsConfig.value?.providers ?? []).map(item => item.name));
       providerDisplayNameDraft.value = profile.label;
       providerBaseUrl.value = profile.baseUrl;
       providerApiType.value = profile.chatApi;
@@ -2179,7 +2191,8 @@ export default defineComponent({
         profile: providerProfileDraft.value,
         apiKey: providerApiKey.value,
         authHeader: providerAuthHeader.value,
-        supportsDeveloperRole: !providerDisableDeveloperRole.value,
+        developerRoleMode: providerDeveloperRoleMode.value,
+        supportsDeveloperRole: providerDeveloperRoleMode.value !== "unsupported",
         models: buildModelsForSave()
       };
     }
@@ -4090,7 +4103,13 @@ export default defineComponent({
       syncCapabilityModelDrafts(data);
       const provider = data.providers.find((item) => item.name === selectedProviderName.value) ?? data.providers[0];
       if (provider) {
+        if (activeDialog.value === "modelManager" && providerDraftBaseline.value && isChatModelConfigDirty.value) return;
+        const selectedId = provider.name === selectedProviderName.value ? selectedModelDraft.value?.id : undefined;
         selectProviderConfig(provider);
+        if (selectedId) {
+          const index = modelDrafts.value.findIndex(model => model.id === selectedId);
+          if (index >= 0) selectedModelIndex.value = index;
+        }
         return;
       }
       resetProviderDraft();
@@ -4101,14 +4120,14 @@ export default defineComponent({
       testingModelKey.value = "";
       selectedProviderName.value = "";
       providerNameOriginal.value = "";
-      providerNameDraft.value = "";
+      providerNameDraft.value = nextProviderId("custom", (modelsConfig.value?.providers ?? []).map(item => item.name));
       providerDisplayNameDraft.value = "";
       providerBaseUrl.value = "";
       providerApiKey.value = "";
       providerApiType.value = "openai-completions";
       providerProfileDraft.value = "custom";
       providerAuthHeader.value = false;
-      providerDisableDeveloperRole.value = false;
+      providerDeveloperRoleMode.value = "inherit";
       modelDrafts.value = [createModelDraft()];
       selectedModelIndex.value = null;
       resetFetchedProviderModels();
@@ -4129,7 +4148,7 @@ export default defineComponent({
       providerApiType.value = provider.api || "openai-completions";
       providerProfileDraft.value = providerProfile(provider).id;
       providerAuthHeader.value = provider.authHeader;
-      providerDisableDeveloperRole.value = !provider.supportsDeveloperRole;
+      providerDeveloperRoleMode.value = provider.developerRoleMode ?? (provider.supportsDeveloperRole ? "inherit" : "unsupported");
       modelDrafts.value = provider.models.length > 0
         ? provider.models.map((model) => createModelDraft(model))
         : [createModelDraft()];
@@ -5095,12 +5114,6 @@ export default defineComponent({
       if (!model.input.includes("text")) model.input = ["text", ...model.input];
     }
 
-    function toggleModelDeveloperRoleCompat(model: ModelConfigModel, event: Event) {
-      const target = event.target;
-      if (!(target instanceof HTMLInputElement)) return;
-      model.developerRoleMode = target.checked ? "unsupported" : "inherit";
-    }
-
     async function fetchProviderModels() {
       notice.value = "正在从供应商拉取模型...";
       isFetchingProviderModels.value = true;
@@ -5149,15 +5162,14 @@ export default defineComponent({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             provider: providerNameDraft.value,
+            profile: providerProfileDraft.value,
             baseUrl: model.baseUrl.trim() || providerBaseUrl.value,
             apiKey: providerApiKey.value,
             modelId: model.id,
             api: model.api || providerApiType.value,
             authHeader: providerAuthHeader.value,
             strictTools: model.strictTools,
-            developerRoleMode: model.developerRoleMode === "inherit" && providerDisableDeveloperRole.value
-              ? "unsupported"
-              : model.developerRoleMode,
+            developerRoleMode: model.developerRoleMode === "inherit" ? providerDeveloperRoleMode.value : model.developerRoleMode,
             maxTokensField: model.maxTokensField,
             sessionAffinityFormat: model.sessionAffinityFormat
           })
@@ -8542,7 +8554,7 @@ export default defineComponent({
       providerApiType,
       providerAuthHeader,
       providerBaseUrl,
-      providerDisableDeveloperRole,
+      providerDeveloperRoleMode,
       providerDisplayNameDraft,
       providerNameDraft,
       providerNameOriginal,
@@ -8559,6 +8571,7 @@ export default defineComponent({
       selectedModelUsesOpenAICompat,
       selectedModelEffectiveApi,
       selectedModelUsesOpenAICompletions,
+      selectedModelThinkingSummary,
       providerUsesOpenAICompat,
       selectedModelIndex,
       selectedPlanTaskId,
@@ -8818,7 +8831,6 @@ export default defineComponent({
       toggleTheme,
       toggleTopPanel,
       toggleModelImageInput,
-      toggleModelDeveloperRoleCompat,
       closePreviewResource,
       openMessageImage,
       openPreviewImage,

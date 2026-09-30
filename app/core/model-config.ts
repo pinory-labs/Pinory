@@ -16,6 +16,7 @@ import { readCapabilityModelDetails, type CapabilityModelDetails } from "../shar
 import { migrateCapabilityModelSettings } from "./model-capability-migration.ts";
 import { fetchProviderModelCatalog as fetchAdapterModelCatalog } from "./provider-model-catalog.ts";
 import { providerProfiles, providerProfile, recommendedCapabilityApi } from "../shared/provider-profiles.ts";
+import { automaticChatHeaders, chatProtocolDefaults } from "../shared/chat-protocol-defaults.ts";
 
 const supportedApis = new Set([
   "openai-completions",
@@ -90,6 +91,7 @@ export type UiModelConfigProvider = {
   apiKey: string;
   authHeader: boolean;
   supportsDeveloperRole: boolean;
+  developerRoleMode?: UiDeveloperRoleMode;
   models: UiModelConfigModel[];
 };
 
@@ -125,6 +127,7 @@ export type UiCapabilityModelGroup = {
 export type UiModelCapabilityGroups = Record<UiModelCapabilityKind, UiCapabilityModelGroup>;
 
 export type TestProviderModelInput = {
+  profile?: string;
   provider: string;
   baseUrl: string;
   apiKey: string;
@@ -211,6 +214,7 @@ export type SaveProviderInput = {
   apiKey: string;
   authHeader?: boolean;
   supportsDeveloperRole?: boolean;
+  developerRoleMode?: UiDeveloperRoleMode;
   models: UiModelConfigModel[];
 };
 
@@ -296,7 +300,7 @@ export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
     api,
     apiKey,
     authHeader: input.authHeader ?? existing?.authHeader,
-    compat: mergeProviderCompat(existing?.compat, input.supportsDeveloperRole),
+    compat: mergeProviderCompat(existing?.compat, input.supportsDeveloperRole, input.developerRoleMode),
     models: models.map((model) => mergeStoredModel(existingModels.get(model.id), model, model.api || api))
   };
 
@@ -482,7 +486,7 @@ export async function testProviderModel(input: TestProviderModelInput): Promise<
       ...(strictTool ? { tools: [strictTool] } : {})
     }, {
       apiKey,
-      ...(input.authHeader && apiKey ? { headers: { Authorization: `Bearer ${apiKey}` } } : {}),
+      headers: { ...automaticChatHeaders({ profile: input.profile, baseUrl, api }, apiKey), ...(input.authHeader && apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
       signal: controller.signal,
       ...(api === "google-generative-ai"
         ? { fetch: requestFetch }
@@ -555,7 +559,7 @@ function extractHttpStatus(value: string): number | undefined {
 }
 
 function buildModelTestCompat(input: TestProviderModelInput): Record<string, unknown> {
-  const compat: Record<string, unknown> = {};
+  const compat: Record<string, unknown> = { ...chatProtocolDefaults({ profile: input.profile, baseUrl: input.baseUrl, api: input.api }, { id: input.modelId, reasoning: false }).compat };
   if (input.developerRoleMode === "supported") compat.supportsDeveloperRole = true;
   if (input.developerRoleMode === "unsupported") compat.supportsDeveloperRole = false;
   if (input.maxTokensField) compat.maxTokensField = input.maxTokensField;
@@ -661,6 +665,7 @@ function toUiProvider(providerName: string, providerConfig: StoredProviderConfig
     apiKey: providerConfig.apiKey ?? "",
     authHeader: providerConfig.authHeader ?? false,
     supportsDeveloperRole: readSupportsDeveloperRole(providerConfig.compat),
+    developerRoleMode: readDeveloperRoleMode(providerConfig.compat),
     models: (providerConfig.models ?? []).map((model) => ({
       id: model.id,
       name: model.name ?? "",
@@ -1104,15 +1109,14 @@ function readSupportsDeveloperRole(value: JsonValue | undefined): boolean {
   return typeof value.supportsDeveloperRole === "boolean" ? value.supportsDeveloperRole : true;
 }
 
-function mergeProviderCompat(existing: JsonValue | undefined, supportsDeveloperRole: boolean | undefined): JsonValue | undefined {
+function mergeProviderCompat(existing: JsonValue | undefined, supportsDeveloperRole: boolean | undefined, mode?: UiDeveloperRoleMode): JsonValue | undefined {
   const base = isRecord(existing) ? { ...existing } : {};
   base.supportsStrictMode = false;
   base.supportsStrictTools = false;
-  if (supportsDeveloperRole === false) {
-    base.supportsDeveloperRole = false;
-  } else {
-    delete base.supportsDeveloperRole;
-  }
+  if (mode === "inherit") delete base.supportsDeveloperRole;
+  else if (mode === "supported") base.supportsDeveloperRole = true;
+  else if (mode === "unsupported" || supportsDeveloperRole === false) base.supportsDeveloperRole = false;
+  else if (supportsDeveloperRole === true) delete base.supportsDeveloperRole;
   return Object.keys(base).length > 0 ? base as JsonValue : undefined;
 }
 

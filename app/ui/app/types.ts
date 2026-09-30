@@ -541,6 +541,7 @@ export type ModelConfigProvider = {
   apiKey: string;
   authHeader: boolean;
   supportsDeveloperRole: boolean;
+  developerRoleMode?: ModelDeveloperRoleMode;
   models: ModelConfigModel[];
 };
 

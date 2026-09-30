@@ -1,7 +1,7 @@
 import { falImageCatalog, falVideoCatalog, openRouterImageCatalog, openRouterVideoCatalog, kreaImageCatalog } from "./provider-media-catalog.ts";
 import type { GenerationParameterRule, MediaModelCapabilities, GenerationParameters } from "./media-capabilities.ts";
 
-// These tables translate Hermes's provider declarations, not model-name substrings.
+// Capabilities are declared by each provider and model catalog.
 export type FalImageEntry = {
   size_style: string; sizes: Record<string, string | { width: number; height: number }>; defaults: Record<string, unknown>; supports: string[];
   edit_endpoint?: string; edit_supports?: string[]; max_reference_images?: number; edit_image_param?: string;
