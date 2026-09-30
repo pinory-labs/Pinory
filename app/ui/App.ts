@@ -23,6 +23,8 @@ import { capabilityApiOptions, capabilityKindDescriptions, capabilityKindLabels,
 import type { MediaModelCapabilities } from "../shared/media-capabilities";
 import { mergeFetchedModelDrafts, modelConfigFingerprint, nextProviderId } from "./app/model-manager-state";
 import { chatProtocolDefaults } from "../shared/chat-protocol-defaults";
+import { resolveModelConnection } from '../shared/model-connections';
+import { resolveCapability, type ChatModelMetadata, type CapabilityMode } from '../shared/chat-model-capabilities';
 import { attachPromptModelSelection, reconcileRuntimeModelSelection, snapshotPromptModelSelection, type PromptModelSelection } from "./app/model-selection";
 import { stripPromptMetadataBlocks } from "./app/prompt-metadata";
 import { splitExplicitThinkingBlocks } from "./app/thinking-blocks";
@@ -510,16 +512,28 @@ export default defineComponent({
     const modelDrafts = ref<ModelConfigModel[]>([createModelDraft()]);
     const selectedModelIndex = ref<number | null>(0);
     const activeModelManagerTab = ref<ModelManagerTab>("chat");
+    const showModelDefaults = ref(false);
+    const modelManagerFilter = ref<'all' | ModelManagerTab>('all');
+    const modelManagerSearch = ref('');
+    const defaultChatModelDraft = ref('');
     const capabilityModelDrafts = ref<ModelCapabilityGroups>(createEmptyCapabilityGroups());
     const selectedCapabilityModelIndex = ref<number | null>(null);
     const disabledCapabilityTools = ref<ModelCapabilityKind[]>([...defaultDisabledCapabilityTools]);
     const selectedProviderName = ref("");
     const fetchedProviderModelIds = ref<string[]>([]);
+    const fetchedChatMetadata = ref<Record<string, ChatModelMetadata>>({});
+    const providerCatalogStatus = ref<{ catalogSource: 'live' | 'builtin' | 'cache'; fetchedAt: string; warning?: string } | null>(null);
+    const providerCatalogConnectionKey = ref('');
+    const providerModelSearch = ref('');
+    const capabilityCatalogStatus = ref<Record<string, { catalogSource: 'live' | 'builtin' | 'cache'; fetchedAt: string; warning?: string }>>({});
+    const capabilityModelSearch = ref('');
+    const modelTestKind = ref<'generation' | 'tools'>('generation');
+    const modelAvailability = ref<Record<string, { ok: boolean; message: string; checkedAt: string; testKind: string }>>({});
     const selectedFetchedModelIds = ref<Record<string, boolean>>({});
     const hasFetchedProviderModels = ref(false);
     const isFetchingProviderModels = ref(false);
     const capabilityFetchedModelIds = ref<Record<string, string[]>>({});
-    const capabilityFetchedCatalogs = ref<Record<string, { api: string; baseUrl: string; modelCapabilities: Record<string, MediaModelCapabilities> }>>({});
+    const capabilityFetchedCatalogs = ref<Record<string, { api: string; baseUrl: string; apiKey: string; modelCapabilities: Record<string, MediaModelCapabilities> }>>({});
     const capabilityFetchingKey = ref("");
     const activeCapabilityPickerKey = ref("");
     const testingModelKey = ref("");
@@ -835,7 +849,7 @@ export default defineComponent({
     const sendModel = computed(() => models.value.find((model) => model.id === sendModelId.value) ?? models.value[0] ?? fallbackModel);
     const pluginModelOptions = computed(() => createModelPatternOptions(models.value));
     const pluginCapabilityModelOptions = computed(() => createCapabilityModelPatternOptions(capabilityModelDrafts.value));
-    const activeCapabilityKind = computed<ModelCapabilityKind | null>(() => activeModelManagerTab.value === "chat" ? null : activeModelManagerTab.value);
+    const activeCapabilityKind = computed<ModelCapabilityKind | null>(() => showModelDefaults.value || activeModelManagerTab.value === "chat" ? null : activeModelManagerTab.value);
     const activeCapabilityGroup = computed(() => activeCapabilityKind.value ? capabilityModelDrafts.value[activeCapabilityKind.value] : null);
     const activeCapabilityLabel = computed(() => activeCapabilityKind.value ? capabilityKindLabels[activeCapabilityKind.value] : "");
     const activeCapabilityDescription = computed(() => activeCapabilityKind.value ? capabilityKindDescriptions[activeCapabilityKind.value] : "");
@@ -847,7 +861,7 @@ export default defineComponent({
     const capabilityProviderOptions = computed(() => modelsConfig.value?.providers ?? []);
     const providerSupportsChat = computed(() => providerProfiles.find(item => item.id === providerProfileDraft.value)?.supportsChat !== false);
     function capabilitySelectableProviders(kind: ModelCapabilityKind, model: CapabilityModelConfig) {
-      return capabilityProviderOptions.value.filter(provider => provider.name === model.provider || providerProfile(provider).capabilities[kind]);
+      return capabilityProviderOptions.value;
     }
     watch(capabilityProviderOptions, () => {
       for (const kind of Object.keys(capabilityModelDrafts.value) as ModelCapabilityKind[]) {
@@ -1065,6 +1079,41 @@ export default defineComponent({
       selectedModelIndex.value === null ? null : modelDrafts.value[selectedModelIndex.value] ?? null
     );
     const selectedModelEffectiveApi = computed(() => selectedModelDraft.value?.api || providerApiType.value);
+    const selectedModelConnection = computed(() => resolveModelConnection(currentProviderConnection(), selectedModelDraft.value ?? {}));
+    const selectedModelCapabilityState = computed(() => ({
+      reasoning: resolveCapability(selectedModelDraft.value?.reasoningMode, selectedModelDraft.value?.catalog?.reasoning),
+      vision: resolveCapability(selectedModelDraft.value?.visionMode, selectedModelDraft.value?.catalog?.vision)
+    }));
+    function currentProviderConnection() {
+      return { name: providerNameDraft.value, profile: providerProfileDraft.value, baseUrl: providerBaseUrl.value, api: providerApiType.value, apiKey: providerApiKey.value, authHeader: providerAuthHeader.value };
+    }
+    function capabilityConnection(model: CapabilityModelConfig, kind: ModelCapabilityKind) {
+      const provider = capabilityProviderOptions.value.find(item => item.name === model.provider);
+      return resolveModelConnection(provider, model, kind);
+    }
+    function capabilityStateLabel(state: boolean | null) { return state === true ? '支持' : state === false ? '不支持' : '未知'; }
+    function resetChatConnection(model: ModelConfigModel) { model.api = ''; model.baseUrl = ''; }
+    const capabilityCatalogConnections = new WeakMap<CapabilityModelConfig, string>();
+    watch(() => capabilityManagerTabs.flatMap(tab => capabilityModelDrafts.value[tab.id].models.map((model, index) => ({
+      model, index, kind: tab.id, key: JSON.stringify([capabilityConnection(model, tab.id), model.id])
+    }))), entries => {
+      for (const { model, kind, index, key } of entries) {
+        const previous = capabilityCatalogConnections.get(model);
+        capabilityCatalogConnections.set(model, key);
+        if (previous !== undefined && previous !== key) {
+          model.catalog = undefined;
+          const fetchKey = capabilityFetchKey(kind, index);
+          delete capabilityCatalogStatus.value[fetchKey];
+          delete capabilityFetchedModelIds.value[fetchKey];
+          if (activeCapabilityPickerKey.value === fetchKey) activeCapabilityPickerKey.value = '';
+        }
+      }
+    }, { flush: 'sync' });
+    function resetCapabilityConnection(model: CapabilityModelConfig, kind: ModelCapabilityKind) {
+      model.baseUrl = ''; model.apiKey = ''; model.protocolMode = 'auto';
+      model.api = capabilityProtocolRecommendation(kind, model);
+      resetCapabilityModelDetails(model);
+    }
     const selectedModelUsesOpenAICompat = computed(() =>
       selectedModelEffectiveApi.value === "openai-completions" || selectedModelEffectiveApi.value === "openai-responses"
     );
@@ -1119,6 +1168,85 @@ export default defineComponent({
       }
       return items;
     });
+    function providerCapabilityNodes(name: string) {
+      if (name === '__draft__') return [];
+      return capabilityManagerTabs.flatMap(tab => capabilityModelDrafts.value[tab.id].models.map((model, index) => ({ kind: tab.id, label: tab.label, model, index }))
+        .filter(node => node.model.provider === (name === '__draft__' ? '' : name)));
+    }
+    function matchesModelFilter(kind: ModelManagerTab, id: string, name = '', providerLabel = '') {
+      const query = modelManagerSearch.value.trim().toLowerCase();
+      return (modelManagerFilter.value === 'all' || modelManagerFilter.value === kind) && (!query || (providerLabel + ' ' + id + ' ' + name).toLowerCase().includes(query));
+    }
+    const visibleProviderTreeItems = computed(() => chatProviderTreeItems.value.filter(item => {
+      const query = modelManagerSearch.value.trim().toLowerCase();
+      const nameMatches = !query || item.label.toLowerCase().includes(query);
+      const childrenMatch = item.models.some(model => matchesModelFilter('chat', model.id, model.name)) || providerCapabilityNodes(item.key).some(node => matchesModelFilter(node.kind, node.model.id, node.model.name));
+      const kind = modelManagerFilter.value;
+      return childrenMatch || nameMatches && (kind === 'all' || (kind === 'chat' ? item.models.length > 0 : providerCapabilityNodes(item.key).some(node => node.kind === kind)));
+    }));
+    const standaloneCapabilityNodes = computed(() => capabilityManagerTabs.flatMap(tab => capabilityModelDrafts.value[tab.id].models.map((model, index) => ({ kind: tab.id, label: tab.label, model, index }))
+      .filter(node => !capabilityProviderOptions.value.some(provider => provider.name === node.model.provider) && matchesModelFilter(node.kind, node.model.id, node.model.name))));
+    const defaultChatModelOptions = computed(() => (modelsConfig.value?.providers ?? []).flatMap(provider => provider.models.map(model => ({
+      key: provider.name + ':' + model.id, label: (provider.displayName || provider.name) + ' / ' + (model.name || model.id)
+    }))));
+    const filteredFetchedProviderModels = computed(() => fetchedProviderModelIds.value.filter(id => id.toLowerCase().includes(providerModelSearch.value.trim().toLowerCase())));
+    function selectFilteredFetchedModels(selected: boolean) {
+      selectedFetchedModelIds.value = { ...selectedFetchedModelIds.value, ...Object.fromEntries(filteredFetchedProviderModels.value.map(id => [id, selected || modelDrafts.value.some(model => model.id === id)])) };
+    }
+    function applyFetchedModelSelection() {
+      modelDrafts.value = buildModelsForSave();
+      for (const model of modelDrafts.value) updateAutomaticModelCapabilities(model);
+      modelSaveStatus.value = '所选模型已加入草稿，请保存设置。';
+    }
+    function catalogStatusLabel(status?: { catalogSource: string; fetchedAt: string }) {
+      if (!status) return '';
+      return ({ live: '服务器目录', builtin: '内置推荐', cache: '缓存目录' }[status.catalogSource] ?? '模型目录')
+        + ' · ' + new Date(status.fetchedAt).toLocaleString();
+    }
+    function modelTestFingerprint(model: ModelConfigModel) {
+      return JSON.stringify([currentProviderConnection(), model.id, model.api, model.baseUrl, model.strictTools, model.developerRoleMode, model.maxTokensField, model.sessionAffinityFormat, modelTestKind.value]);
+    }
+    const selectedModelAvailability = computed(() => selectedModelDraft.value ? modelAvailability.value[modelTestFingerprint(selectedModelDraft.value)] : undefined);
+    watch(() => selectedModelDraft.value ? modelTestFingerprint(selectedModelDraft.value) : '', () => { modelTestResult.value = null; });
+    function updateAutomaticModelCapabilities(model: ModelConfigModel) {
+      model.reasoning = resolveCapability(model.reasoningMode, model.catalog?.reasoning) === true;
+      const next = resolveCapability(model.visionMode, model.catalog?.vision) === true ? ['text', 'image'] : ['text'];
+      if (model.input.join(',') !== next.join(',')) model.input = next;
+    }
+    const chatCatalogConnections = new WeakMap<ModelConfigModel, string>();
+    const chatMetadataByConnection = new Map<string, ChatModelMetadata>();
+    watch(() => modelDrafts.value.map(model => ({ model, key: JSON.stringify([resolveModelConnection(currentProviderConnection(), model), model.id]) })), entries => {
+      for (const { model, key } of entries) {
+        const previous = chatCatalogConnections.get(model);
+        chatCatalogConnections.set(model, key);
+        if (previous !== undefined && previous !== key) {
+          if (model.catalog) chatMetadataByConnection.set(previous, structuredClone(JSON.parse(JSON.stringify(model.catalog))));
+          const metadata = chatMetadataByConnection.get(key) ?? (!model.api && !model.baseUrl && providerCatalogConnectionKey.value === JSON.stringify(currentProviderConnection())
+            ? fetchedChatMetadata.value[model.id] : undefined);
+          model.catalog = metadata ? structuredClone(metadata) : undefined;
+          updateAutomaticModelCapabilities(model);
+        }
+      }
+    }, { flush: 'sync' });
+    watch(() => modelDrafts.value.map(model => [model.id, model.api, model.baseUrl, model.reasoningMode, model.visionMode, model.catalog]), () => {
+      for (const model of modelDrafts.value) updateAutomaticModelCapabilities(model);
+    }, { deep: true });
+    function openModelDefaults() { showModelDefaults.value = true; modelSaveStatus.value = ''; }
+    function selectProviderCapability(item: ChatProviderTreeItem, kind: ModelCapabilityKind, index: number) {
+      if (item.key !== activeChatProviderKey.value && isChatModelConfigDirty.value) { modelSaveStatus.value = '当前供应商有未保存改动，请先保存再切换。'; return; }
+      selectChatProviderTreeItem(item);
+      selectCapabilityModel(kind, index);
+    }
+    function addProviderCapability(kind: ModelCapabilityKind) {
+      if (!selectedProviderName.value || isChatModelConfigDirty.value) { modelSaveStatus.value = '先保存供应商连接，再添加功能模型。'; return; }
+      addCapabilityModel(kind, selectedProviderName.value);
+    }
+    function handleAddProviderCapability(event: Event) {
+      const target = event.target as HTMLSelectElement;
+      const tab = capabilityManagerTabs.find(item => item.id === target.value);
+      if (tab) addProviderCapability(tab.id);
+      target.value = '';
+    }
     const selectedFetchedModelCount = computed(() =>
       fetchedProviderModelIds.value.filter((modelId) => selectedFetchedModelIds.value[modelId]).length
     );
@@ -1762,6 +1890,9 @@ export default defineComponent({
         api: model.api ?? "",
         baseUrl: model.baseUrl ?? "",
         reasoning: model.reasoning ?? false,
+        reasoningMode: model.reasoningMode ?? (model.reasoning === undefined ? 'auto' : model.reasoning ? 'supported' : 'unsupported'),
+        visionMode: model.visionMode ?? (model.input === undefined ? 'auto' : model.input.includes('image') ? 'supported' : 'unsupported'),
+        catalog: model.catalog ? structuredClone(JSON.parse(JSON.stringify(model.catalog))) : undefined,
         thinkingCompat: model.thinkingCompat ?? "",
         thinkingLevelMap: { ...(model.thinkingLevelMap ?? {}) },
         developerRoleMode: model.developerRoleMode ?? "inherit",
@@ -1820,6 +1951,7 @@ export default defineComponent({
     }
 
     function syncCapabilityModelDrafts(config: ModelsConfigResponse) {
+      defaultChatModelDraft.value = config.defaultChatModel ? config.defaultChatModel.provider + ':' + config.defaultChatModel.modelId : '';
       disabledCapabilityTools.value = normalizeDisabledCapabilityTools(config.projectDisabledCapabilityTools ?? []);
       capabilityModelDrafts.value = {
         embedding: createCapabilityGroupDraft("embedding", config.capabilityModels?.embedding),
@@ -1882,6 +2014,7 @@ export default defineComponent({
     }
 
     function openChatModelManager() {
+      showModelDefaults.value = false;
       activeModelManagerTab.value = "chat";
       selectedCapabilityModelIndex.value = null;
     }
@@ -1909,11 +2042,18 @@ export default defineComponent({
     }
 
     function openCapabilityModelManager(kind: ModelCapabilityKind = activeCapabilityKind.value ?? "imageGeneration") {
+      showModelDefaults.value = false;
       activeModelManagerTab.value = kind;
       syncSelectedCapabilityModelIndex();
     }
 
     function selectCapabilityModel(kind: ModelCapabilityKind, index: number) {
+      const target = capabilityProviderOptions.value.find(provider => provider.name === capabilityModelDrafts.value[kind].models[index]?.provider);
+      if (target && target.name !== selectedProviderName.value) {
+        if (isChatModelConfigDirty.value) { modelSaveStatus.value = '当前供应商有未保存改动，请先保存再切换。'; return; }
+        selectProviderConfig(target);
+      }
+      showModelDefaults.value = false;
       activeModelManagerTab.value = kind;
       selectedCapabilityModelIndex.value = index;
     }
@@ -1933,9 +2073,10 @@ export default defineComponent({
       selectedCapabilityModelIndex.value = index === null || index < 0 || index >= models.length ? 0 : index;
     }
 
-    function addCapabilityModel(kind: ModelCapabilityKind) {
+    function addCapabilityModel(kind: ModelCapabilityKind, providerName?: string) {
       const group = capabilityModelDrafts.value[kind];
-      const provider = capabilityProviderOptions.value.find(item => providerProfile(item).capabilities[kind]) ?? capabilityProviderOptions.value[0];
+      const provider = capabilityProviderOptions.value.find(item => item.name === providerName)
+        ?? capabilityProviderOptions.value.find(item => providerProfile(item).capabilities[kind]) ?? capabilityProviderOptions.value[0];
       const model = createCapabilityModelDraft(kind, provider ? {
         provider: provider.name,
         api: recommendedCapabilityApi(kind, provider),
@@ -2012,7 +2153,7 @@ export default defineComponent({
       return recommendedCapabilityApi(kind, capabilityProvider(model));
     }
     function capabilityVisibleProtocolOptions(kind: ModelCapabilityKind, model: CapabilityModelConfig) {
-      return capabilityApiOptions[kind].filter(item => item.id !== "openai-images-text" || model.api === item.id);
+      return capabilityApiOptions[kind].filter(item => item.id !== capabilityProtocolRecommendation(kind, model) && (item.id !== "openai-images-text" || model.api === item.id));
     }
     function capabilityProtocolTitle(api: string, kind: ModelCapabilityKind) {
       return capabilityApiOptions[kind].find(item => item.id === api)?.label ?? api;
@@ -2040,8 +2181,8 @@ export default defineComponent({
       model.capabilities = undefined;
       const provider = capabilityProviderOptions.value.find(item => item.name === model.provider);
       const kind = activeCapabilityKind.value ?? "imageGeneration";
-      const baseUrl = model.baseUrl.trim() || capabilityConnectionBaseUrl(kind, provider) || "";
-      const catalog = Object.values(capabilityFetchedCatalogs.value).find(item => item.api === model.api && item.baseUrl === baseUrl && item.modelCapabilities[model.id]);
+      const { baseUrl, apiKey } = capabilityConnection(model, kind);
+      const catalog = Object.values(capabilityFetchedCatalogs.value).find(item => item.api === model.api && item.baseUrl === baseUrl && item.apiKey === apiKey && item.modelCapabilities[model.id]);
       model.catalog = catalog ? JSON.parse(JSON.stringify(catalog.modelCapabilities[model.id])) : model.protocolMode === "auto" && provider ? structuredClone(providerProfile(provider).capabilities[kind]?.modelCapabilities) : undefined;
       model.transport = undefined;
       model.limits = undefined;
@@ -2057,16 +2198,17 @@ export default defineComponent({
     }
 
     function capabilityFetchedModels(kind: ModelCapabilityKind, index: number): string[] {
-      return capabilityFetchedModelIds.value[capabilityFetchKey(kind, index)] ?? [];
+      return (capabilityFetchedModelIds.value[capabilityFetchKey(kind, index)] ?? []).filter(id => id.toLowerCase().includes(capabilityModelSearch.value.toLowerCase().trim()));
     }
 
     function showCapabilityModelPicker(kind: ModelCapabilityKind, index: number) {
-      if (capabilityFetchedModels(kind, index).length > 0) {
+      if ((capabilityFetchedModelIds.value[capabilityFetchKey(kind, index)] ?? []).length > 0) {
         activeCapabilityPickerKey.value = capabilityFetchKey(kind, index);
       }
     }
 
-    function hideCapabilityModelPickerSoon(kind: ModelCapabilityKind, index: number) {
+    function hideCapabilityModelPickerSoon(kind: ModelCapabilityKind, index: number, event: FocusEvent) {
+      if (event.relatedTarget instanceof Node && (event.currentTarget as HTMLElement).contains(event.relatedTarget)) return;
       const key = capabilityFetchKey(kind, index);
       window.setTimeout(() => {
         if (activeCapabilityPickerKey.value === key) activeCapabilityPickerKey.value = "";
@@ -2094,8 +2236,10 @@ export default defineComponent({
     async function fetchCapabilityModels(kind: ModelCapabilityKind, model: CapabilityModelConfig, index: number) {
       const key = capabilityFetchKey(kind, index);
       const provider = capabilityProviderOptions.value.find((item) => item.name === model.provider);
-      const baseUrl = model.baseUrl.trim() || capabilityConnectionBaseUrl(kind, provider) || "";
-      const apiKey = model.apiKey.trim() || provider?.apiKey || "";
+      const connection = resolveModelConnection(provider, model, kind);
+      const baseUrl = connection.baseUrl;
+      const apiKey = connection.apiKey;
+      const signature = JSON.stringify(connection);
       if (!baseUrl) {
         notice.value = "先选择供应商或填写 API 地址。";
         return;
@@ -2112,9 +2256,11 @@ export default defineComponent({
           const data = (await response.json()) as { error?: string };
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
-        const data = (await response.json()) as { models?: string[]; modelCapabilities?: Record<string, MediaModelCapabilities>; catalogSource?: string };
+        const data = (await response.json()) as { models?: string[]; modelCapabilities?: Record<string, MediaModelCapabilities>; catalogSource: 'live' | 'builtin' | 'cache'; fetchedAt: string; warning?: string };
+        if (capabilityModelDrafts.value[kind].models[index] !== model || JSON.stringify(capabilityConnection(model, kind)) !== signature) return;
+        capabilityCatalogStatus.value[key] = data;
         if (data.modelCapabilities) {
-          capabilityFetchedCatalogs.value[key] = { api: model.api, baseUrl, modelCapabilities: data.modelCapabilities };
+          capabilityFetchedCatalogs.value[key] = { api: model.api, baseUrl, apiKey, modelCapabilities: data.modelCapabilities };
           if (data.modelCapabilities[model.id]) model.catalog = JSON.parse(JSON.stringify(data.modelCapabilities[model.id]));
         }
         capabilityFetchedModelIds.value = {
@@ -2148,6 +2294,10 @@ export default defineComponent({
       selectedFetchedModelIds.value = {};
       hasFetchedProviderModels.value = false;
       isFetchingProviderModels.value = false;
+      providerCatalogStatus.value = null;
+      providerCatalogConnectionKey.value = '';
+      providerModelSearch.value = '';
+      fetchedChatMetadata.value = {};
     }
 
     function createFetchedModelSelection(modelIds: string[]) {
@@ -2177,7 +2327,7 @@ export default defineComponent({
         currentModels,
         fetchedProviderModelIds.value,
         selectedFetchedModelIds.value,
-        (modelId) => createModelDraft({ id: modelId })
+        (modelId) => createModelDraft({ id: modelId, catalog: fetchedChatMetadata.value[modelId] })
       );
     }
 
@@ -2204,6 +2354,7 @@ export default defineComponent({
 
     function capabilityDraftFingerprint() {
       return modelConfigFingerprint({
+        defaultChatModel: defaultChatModelDraft.value,
         capabilityModels: capabilityModelDrafts.value,
         disabledCapabilityTools: [...disabledCapabilityTools.value].sort()
       });
@@ -4099,8 +4250,9 @@ export default defineComponent({
       if (!response.ok) return;
       const data = (await response.json()) as ModelsConfigResponse;
       if (requestId !== modelsConfigLoadSeq || projectId !== activeProjectId.value) return;
+      const preserveCapabilityDrafts = activeDialog.value === 'modelManager' && capabilityDraftBaseline.value && isCapabilityModelConfigDirty.value;
       modelsConfig.value = data;
-      syncCapabilityModelDrafts(data);
+      if (!preserveCapabilityDrafts) syncCapabilityModelDrafts(data);
       const provider = data.providers.find((item) => item.name === selectedProviderName.value) ?? data.providers[0];
       if (provider) {
         if (activeDialog.value === "modelManager" && providerDraftBaseline.value && isChatModelConfigDirty.value) return;
@@ -5117,6 +5269,7 @@ export default defineComponent({
     async function fetchProviderModels() {
       notice.value = "正在从供应商拉取模型...";
       isFetchingProviderModels.value = true;
+      const signature = JSON.stringify(currentProviderConnection());
       try {
         const response = await fetch("/api/models-config/fetch", {
           method: "POST",
@@ -5127,13 +5280,21 @@ export default defineComponent({
           const data = (await response.json()) as { error?: string };
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
-        const data = (await response.json()) as { models?: string[] };
+        const data = (await response.json()) as { models?: string[]; chatModelMetadata?: Record<string, ChatModelMetadata>; catalogSource: 'live' | 'builtin' | 'cache'; fetchedAt: string; warning?: string };
+        if (JSON.stringify(currentProviderConnection()) !== signature) return;
+        fetchedChatMetadata.value = data.chatModelMetadata ?? {};
+        providerCatalogStatus.value = data;
+        providerCatalogConnectionKey.value = signature;
+        for (const model of modelDrafts.value) if (!model.api && !model.baseUrl && data.chatModelMetadata?.[model.id]) {
+          model.catalog = structuredClone(data.chatModelMetadata[model.id]);
+          updateAutomaticModelCapabilities(model);
+        }
         const modelIds = data.models ?? [];
         fetchedProviderModelIds.value = modelIds;
         selectedFetchedModelIds.value = createFetchedModelSelection(modelIds);
         hasFetchedProviderModels.value = true;
         selectedModelIndex.value = null;
-        notice.value = `拉取成功，供应商返回 ${modelIds.length} 个模型。`;
+        notice.value = `已获取 ${modelIds.length} 个模型 · ${catalogStatusLabel(data)}${data.warning ? ' · ' + data.warning : ''}`;
       } catch (error) {
         notice.value = `拉取模型失败：${error instanceof Error ? error.message : String(error)}`;
       } finally {
@@ -5150,8 +5311,10 @@ export default defineComponent({
       const key = `${providerNameDraft.value}:${model.id}`;
       const requestId = ++modelTestRequestSeq;
       const testedModel = model;
+      const fingerprint = modelTestFingerprint(model);
       const shouldApplyResult = () => requestId === modelTestRequestSeq
         && selectedModelDraft.value === testedModel
+        && modelTestFingerprint(testedModel) === fingerprint
         && `${providerNameDraft.value}:${selectedModelDraft.value?.id ?? ""}` === key;
       testingModelKey.value = key;
       modelTestResult.value = null;
@@ -5171,16 +5334,18 @@ export default defineComponent({
             strictTools: model.strictTools,
             developerRoleMode: model.developerRoleMode === "inherit" ? providerDeveloperRoleMode.value : model.developerRoleMode,
             maxTokensField: model.maxTokensField,
-            sessionAffinityFormat: model.sessionAffinityFormat
+            sessionAffinityFormat: model.sessionAffinityFormat,
+            testKind: modelTestKind.value
           })
         });
         if (!response.ok) {
           const data = (await response.json()) as { error?: string };
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
-        const data = (await response.json()) as { ok: boolean; message: string; latencyMs?: number; status?: number };
+        const data = (await response.json()) as { ok: boolean; message: string; latencyMs?: number; status?: number; checkedAt?: string; testKind?: string };
         if (!shouldApplyResult()) return;
         modelTestResult.value = data;
+        modelAvailability.value[fingerprint] = { ok: data.ok, message: data.message, checkedAt: data.checkedAt ?? new Date().toISOString(), testKind: data.testKind ?? modelTestKind.value };
         notice.value = data.ok ? `模型测试通过：${model.id}` : `模型测试失败：${data.message}`;
       } catch (error) {
         if (!shouldApplyResult()) return;
@@ -5195,8 +5360,10 @@ export default defineComponent({
     async function saveModelProvider() {
       if (isSavingModelProvider.value || isDeletingModelProvider.value || !isChatModelConfigDirty.value) return;
       isSavingModelProvider.value = true;
-      notice.value = "正在保存模型配置并重载 PiAgent...";
-      modelSaveStatus.value = "正在保存并重载...";
+      const originalProviderName = selectedProviderName.value;
+      const preserveCapabilityDrafts = isCapabilityModelConfigDirty.value;
+      notice.value = "正在保存模型配置...";
+      modelSaveStatus.value = "正在保存...";
       try {
         const response = await fetch("/api/models-config/provider", {
           method: "POST",
@@ -5207,12 +5374,22 @@ export default defineComponent({
           const data = (await response.json()) as { error?: string };
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
-        const data = (await response.json()) as { config?: ModelsConfigResponse };
+        const data = (await response.json()) as { config?: ModelsConfigResponse; updateScope?: string };
         if (data.config) modelsConfig.value = data.config;
         const normalizedProviderName = providerNameDraft.value.trim().replace(/\s+/g, "-");
         const savedProvider = data.config?.providers.find((provider) => provider.name === normalizedProviderName);
         selectedProviderName.value = savedProvider?.name ?? normalizedProviderName;
         providerNameOriginal.value = selectedProviderName.value;
+        if (data.config) {
+          if (!preserveCapabilityDrafts) syncCapabilityModelDrafts({ ...data.config, projectDisabledCapabilityTools: disabledCapabilityTools.value });
+          else if (originalProviderName && originalProviderName !== selectedProviderName.value) {
+            for (const group of Object.values(capabilityModelDrafts.value)) {
+              for (const model of group.models) if (model.provider === originalProviderName) model.provider = selectedProviderName.value;
+              if (group.defaultModel.startsWith(originalProviderName + '/')) group.defaultModel = selectedProviderName.value + group.defaultModel.slice(originalProviderName.length);
+            }
+            if (defaultChatModelDraft.value.startsWith(originalProviderName + ':')) defaultChatModelDraft.value = selectedProviderName.value + defaultChatModelDraft.value.slice(originalProviderName.length);
+          }
+        }
         if (savedProvider) {
           const selectedModelId = selectedModelDraft.value?.id.trim();
           selectProviderConfig(savedProvider);
@@ -5225,8 +5402,8 @@ export default defineComponent({
         providerDraftBaseline.value = providerDraftFingerprint();
         try {
           await refreshModelStateAfterSave();
-          notice.value = "模型配置已保存并重载。";
-          modelSaveStatus.value = "已保存并重载。";
+          notice.value = data.updateScope === 'affected' ? '已保存，使用该供应商的会话将在空闲时更新。' : '已保存，会话继续运行。';
+          modelSaveStatus.value = notice.value;
         } catch (reloadError) {
           const message = reloadError instanceof Error ? reloadError.message : String(reloadError);
           notice.value = `模型配置已保存，但状态刷新失败：${message}。手动刷新即可。`;
@@ -5294,7 +5471,11 @@ export default defineComponent({
           body: JSON.stringify({
             projectId: activeProjectId.value,
             capabilityModels: capabilityModelDrafts.value,
-            disabledCapabilityTools: disabledCapabilityTools.value
+            disabledCapabilityTools: disabledCapabilityTools.value,
+            defaultChatModel: defaultChatModelDraft.value ? {
+              provider: defaultChatModelDraft.value.slice(0, defaultChatModelDraft.value.indexOf(':')),
+              modelId: defaultChatModelDraft.value.slice(defaultChatModelDraft.value.indexOf(':') + 1)
+            } : null
           })
         });
         if (!response.ok) {
@@ -8476,6 +8657,13 @@ export default defineComponent({
       models,
       modelsConfig,
       activeModelManagerTab,
+      showModelDefaults, modelManagerFilter, modelManagerSearch, visibleProviderTreeItems,
+      providerCapabilityNodes, standaloneCapabilityNodes, matchesModelFilter, selectProviderCapability, addProviderCapability, handleAddProviderCapability,
+      defaultChatModelDraft, defaultChatModelOptions, openModelDefaults,
+      providerModelSearch, filteredFetchedProviderModels, selectFilteredFetchedModels, applyFetchedModelSelection, providerCatalogStatus, catalogStatusLabel,
+      capabilityModelSearch, capabilityCatalogStatus, capabilityConnection,
+      selectedModelConnection, selectedModelCapabilityState, capabilityStateLabel, resetChatConnection, resetCapabilityConnection,
+      modelTestKind, selectedModelAvailability,
       activeChatProviderKey,
       chatProviderTreeItems,
       capabilityModelDrafts,

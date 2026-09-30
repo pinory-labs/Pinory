@@ -520,6 +520,9 @@ export type ModelConfigModel = {
   api: string;
   baseUrl: string;
   reasoning: boolean;
+  reasoningMode?: import('../../shared/chat-model-capabilities').CapabilityMode;
+  visionMode?: import('../../shared/chat-model-capabilities').CapabilityMode;
+  catalog?: import('../../shared/chat-model-capabilities').ChatModelMetadata;
   thinkingCompat: ThinkingCompatFormat;
   thinkingLevelMap: ThinkingLevelMap;
   developerRoleMode: ModelDeveloperRoleMode;
@@ -569,6 +572,7 @@ export type CapabilityModelGroup = {
 export type ModelCapabilityGroups = Record<ModelCapabilityKind, CapabilityModelGroup>;
 
 export type ModelsConfigResponse = {
+  defaultChatModel?: { provider: string; modelId: string } | null;
   path: string;
   exists: boolean;
   providers: ModelConfigProvider[];

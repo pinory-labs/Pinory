@@ -15,14 +15,14 @@ test("keeps existing model order when a fetched selection is unchanged", () => {
   assert.equal(result[1], current[1]);
 });
 
-test("removes unchecked fetched models and appends newly selected models", () => {
+test("catalog selection adds models without removing existing or manual models", () => {
   const result = mergeFetchedModelDrafts(
     [{ id: "manual" }, { id: "old" }],
     ["old", "new"],
     { old: false, new: true },
     (id) => ({ id })
   );
-  assert.deepEqual(result, [{ id: "manual" }, { id: "new" }]);
+  assert.deepEqual(result, [{ id: "manual" }, { id: "old" }, { id: "new" }]);
 });
 
 test("uses a deterministic JSON fingerprint for model drafts", () => {

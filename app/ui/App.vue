@@ -1377,7 +1377,7 @@
       </main>
 
       <div v-if="activeDialog" class="dialog-backdrop" @click.self="closeDialog">
-        <section class="dialog">
+        <section class="dialog" :class="{ 'model-settings-dialog': activeDialog === 'modelManager' }">
           <header>
             <span class="dialog-title-block">
               <strong v-if="activeDialog === 'newSession'">新建空白会话</strong>
@@ -1408,84 +1408,81 @@
             <template v-if="activeDialog === 'modelManager'">
               <div class="manager-layout model-manager" :inert="isDeletingModelProvider">
                 <aside class="manager-list model-manager-sidebar">
-                  <div
-                    class="manager-section-titlebar model-section-titlebar chat-section-titlebar"
-                    :class="{ active: activeModelManagerTab === 'chat' }"
-                  >
-                    <button
-                      class="manager-section-title-button"
-                      type="button"
-                      @click="openChatModelManager()"
-                    >
-                      <strong>供应商与聊天模型</strong>
-                    </button>
+                  <div class="manager-section-titlebar model-section-titlebar">
+                    <strong>供应商与模型</strong>
                     <button class="manager-section-action" type="button" title="新增供应商" @click="startNewProviderDraft">新增</button>
                   </div>
-                  <div v-if="activeModelManagerTab === 'chat'" class="manager-section-panel model-provider-tree">
-                    <template v-for="providerItem in chatProviderTreeItems" :key="providerItem.key">
-                      <button
-                        class="manager-list-item provider-node tree-parent-node"
-                        :class="{ active: providerItem.key === activeChatProviderKey }"
-                        type="button"
-                        @click="selectChatProviderTreeItem(providerItem)"
-                      >
+                  <input v-model="modelManagerSearch" class="model-manager-search" type="search" placeholder="搜索供应商或模型" aria-label="搜索供应商或模型" />
+                  <select v-model="modelManagerFilter" class="model-manager-filter" aria-label="按用途筛选模型">
+                    <option value="all">全部用途</option>
+                    <option value="chat">聊天</option>
+                    <option v-for="tab in capabilityManagerTabs" :key="tab.id" :value="tab.id">{{ tab.label }}</option>
+                  </select>
+                  <div class="manager-section-panel model-provider-tree">
+                    <template v-for="providerItem in visibleProviderTreeItems" :key="providerItem.key">
+                      <button class="manager-list-item provider-node tree-parent-node"
+                        :class="{ active: !showModelDefaults && activeModelManagerTab === 'chat' && selectedModelDraft === null && providerItem.key === activeChatProviderKey }"
+                        type="button" @click="selectChatProviderTreeItem(providerItem)">
                         <strong>{{ providerItem.label }}</strong>
+                        <em>{{ providerItem.models.length + providerCapabilityNodes(providerItem.key).length }}</em>
                       </button>
                       <div v-if="providerItem.key === activeChatProviderKey" class="provider-model-list tree-child-list">
-                        <button
-                          v-for="(model, index) in providerItem.models"
-                          :key="index"
-                          class="manager-list-item child model-node tree-child-node"
-                          :class="{ active: index === selectedModelIndex }"
-                          type="button"
-                          @click="openChatModelManager(); selectModelDraft(index)"
-                        >
-                          <strong>{{ model.name || model.id || '新模型' }}</strong>
-                        </button>
+                        <template v-for="(model, index) in providerItem.models" :key="'chat:' + index">
+                          <button v-if="matchesModelFilter('chat', model.id, model.name, providerItem.label)" class="manager-list-item child model-node tree-child-node"
+                            :class="{ active: !showModelDefaults && activeModelManagerTab === 'chat' && index === selectedModelIndex }"
+                            type="button" @click="openChatModelManager(); selectModelDraft(index)">
+                            <span class="model-kind-badge">聊天</span><strong>{{ model.name || model.id || '新模型' }}</strong>
+                          </button>
+                        </template>
+                        <template v-for="node in providerCapabilityNodes(providerItem.key)" :key="node.kind + ':' + node.index">
+                          <button v-if="matchesModelFilter(node.kind, node.model.id, node.model.name, providerItem.label)" class="manager-list-item child model-node capability-model-node tree-child-node"
+                            :class="{ active: !showModelDefaults && activeCapabilityKind === node.kind && selectedCapabilityModelIndex === node.index }"
+                            type="button" @click="selectProviderCapability(providerItem, node.kind, node.index)">
+                            <span class="model-kind-badge">{{ node.label }}</span><strong>{{ capabilityModelTitle(node.model) }}</strong>
+                          </button>
+                        </template>
                       </div>
                     </template>
-                  </div>
-
-                  <div
-                    class="manager-section-titlebar model-section-titlebar capability-section-titlebar"
-                    :class="{ active: activeModelManagerTab !== 'chat' }"
-                  >
-                    <button
-                      class="manager-section-title-button"
-                      type="button"
-                      @click="openCapabilityModelManager()"
-                    >
-                      <strong>功能模型</strong>
-                    </button>
-                  </div>
-                  <div v-if="activeModelManagerTab !== 'chat'" class="manager-section-panel model-capability-tree">
-                    <template v-for="tab in capabilityManagerTabs" :key="tab.id">
-                      <button
-                        class="manager-list-item tree-parent-node"
-                        :class="{ active: activeCapabilityKind === tab.id }"
-                        type="button"
-                        @click="openCapabilityModelManager(tab.id)"
-                      >
-                        <strong>{{ tab.label }}</strong>
+                    <template v-if="standaloneCapabilityNodes.length">
+                      <strong class="model-tree-group-label">独立连接</strong>
+                      <button v-for="node in standaloneCapabilityNodes" :key="node.kind + ':' + node.index"
+                        class="manager-list-item child capability-model-node" type="button"
+                        :class="{ active: !showModelDefaults && activeCapabilityKind === node.kind && selectedCapabilityModelIndex === node.index }"
+                        @click="selectCapabilityModel(node.kind, node.index)">
+                        <span class="model-kind-badge">{{ node.label }}</span><strong>{{ capabilityModelTitle(node.model) }}</strong>
                       </button>
-                      <div v-if="activeCapabilityKind === tab.id" class="provider-model-list tree-child-list">
-                        <button
-                          v-for="(model, index) in capabilityModelDrafts[tab.id].models"
-                          :key="`${tab.id}:${index}`"
-                          class="manager-list-item child model-node capability-model-node tree-child-node"
-                          :class="{ active: selectedCapabilityModelIndex === index }"
-                          :title="`${model.provider || 'custom'} / ${model.id || '未填写'}`"
-                          type="button"
-                          @click="selectCapabilityModel(tab.id, index)"
-                        >
-                          <strong>{{ capabilityModelTitle(model) }}</strong>
-                        </button>
-                      </div>
                     </template>
                   </div>
+                  <button class="manager-list-item model-defaults-node" :class="{ active: showModelDefaults }" type="button" @click="openModelDefaults">
+                    <strong>默认用途与工具</strong>
+                  </button>
                 </aside>
                 <section class="manager-detail">
-                  <template v-if="activeModelManagerTab === 'chat' && selectedModelDraft === null">
+                  <section v-if="showModelDefaults" class="model-defaults-panel">
+                    <div class="manager-title"><strong>默认用途与工具</strong></div>
+                    <p class="settings-note">默认模型用于新会话和未指定模型的功能调用。工具开关仅影响当前助手。</p>
+                    <label class="field-line">默认聊天模型
+                      <select v-model="defaultChatModelDraft" aria-label="默认聊天模型">
+                        <option value="">自动选择</option>
+                        <option v-for="option in defaultChatModelOptions" :key="option.key" :value="option.key">{{ option.label }}</option>
+                      </select>
+                    </label>
+                    <div v-for="tab in capabilityManagerTabs" :key="tab.id" class="model-default-row">
+                      <label class="field-line">{{ tab.label }}默认模型
+                        <select v-model="capabilityModelDrafts[tab.id].defaultModel" :disabled="!capabilityModelDrafts[tab.id].models.length">
+                          <option value="">未配置</option>
+                          <option v-for="model in capabilityModelDrafts[tab.id].models.filter(item => item.id.trim())" :key="capabilityModelKey(model)" :value="capabilityModelKey(model)">
+                            {{ capabilityProvider(model)?.displayName || model.provider || '独立连接' }} / {{ capabilityModelTitle(model) }}
+                          </option>
+                        </select>
+                      </label>
+                      <label v-if="isExecutableCapabilityKind(tab.id)" class="capability-tool-toggle">
+                        <input type="checkbox" :checked="isCapabilityToolEnabled(tab.id)" @change="handleCapabilityToolEnabledChange(tab.id, $event)" />启用工具
+                      </label>
+                      <button class="manager-secondary" type="button" @click="openCapabilityModelManager(tab.id)">配置模型</button>
+                    </div>
+                  </section>
+                  <template v-else-if="activeModelManagerTab === 'chat' && selectedModelDraft === null">
                     <div class="manager-title">
                       <span class="manager-heading">
                         <strong>供应商</strong>
@@ -1504,6 +1501,10 @@
                           {{ isFetchingProviderModels ? '拉取中' : '拉取模型' }}
                         </button>
                         <button class="manager-secondary" type="button" :disabled="!providerSupportsChat" @click="addManualModel">添加聊天模型</button>
+                        <select class="manager-add-capability" aria-label="添加功能模型" @change="handleAddProviderCapability">
+                          <option value="">添加功能模型…</option>
+                          <option v-for="tab in capabilityManagerTabs" :key="tab.id" :value="tab.id">{{ tab.label }}</option>
+                        </select>
                       </span>
                     </div>
                     <section v-if="modelSetupHint" class="manager-empty detail">{{ modelSetupHint }}</section>
@@ -1512,7 +1513,7 @@
                       <div class="provider-grid">
                         <label class="field-line wide-field">
                           供应商类型
-                          <select v-model="providerProfileDraft" @change="applyProviderProfile">
+                          <select v-model="providerProfileDraft" aria-label="供应商类型" @change="applyProviderProfile">
                             <option v-for="profile in providerProfiles" :key="profile.id" :value="profile.id">{{ profile.label }}</option>
                           </select>
                         </label>
@@ -1550,23 +1551,47 @@
                         </label>
                         <label v-if="providerSupportsChat" class="field-line">
                           默认聊天接口
-                          <select v-model="providerApiType">
+                          <select v-model="providerApiType" aria-label="默认聊天接口">
                             <option v-for="api in apiOptions" :key="api.id" :value="api.id">{{ api.label }}</option>
                           </select>
                         </label>
                       </div>
-                      <p class="settings-note">标识用于模型引用，显示名称仅用于界面展示，可留空。连接共用于聊天与功能模型。</p>
-                      <p class="settings-note">鉴权和消息角色由接口适配器自动处理。</p>
+                      <p class="settings-note">标识自动生成，用于稳定引用。地址和密钥共用于该供应商的聊天与功能模型。</p>
+                      <div class="provider-grid">
+                        <label class="field-line">认证覆盖
+                          <select v-model="providerAuthHeader" aria-label="认证覆盖">
+                            <option :value="false">自动（按协议与供应商）</option>
+                            <option :value="true">额外发送 Bearer 认证头</option>
+                          </select>
+                        </label>
+                        <label v-if="providerSupportsChat" class="field-line">默认消息角色
+                          <select v-model="providerDeveloperRoleMode" aria-label="默认消息角色">
+                            <option value="inherit">自动（按协议与模型）</option>
+                            <option value="supported">使用 developer</option>
+                            <option value="unsupported">使用 system</option>
+                          </select>
+                        </label>
+                      </div>
                     </section>
                     <section v-if="hasFetchedProviderModels" class="fetched-models-panel">
                       <div class="fetched-models-head">
-                        <strong>拉取结果</strong>
+                        <strong>模型目录</strong>
                         <span>{{ selectedFetchedModelCount }} / {{ fetchedProviderModelIds.length }} 个模型将保存</span>
                       </div>
+                      <p class="settings-note">{{ catalogStatusLabel(providerCatalogStatus ?? undefined) }}</p>
+                      <p v-if="providerCatalogStatus?.warning" class="model-catalog-warning">{{ providerCatalogStatus.warning }}</p>
+                      <p class="settings-note">目录不代表当前账号可调用；添加后可单独测试模型。</p>
+                      <div class="model-catalog-toolbar">
+                        <input v-model="providerModelSearch" type="search" placeholder="搜索目录模型" aria-label="搜索目录模型" />
+                        <button type="button" @click="selectFilteredFetchedModels(true)">选择筛选结果</button>
+                        <button type="button" @click="selectFilteredFetchedModels(false)">取消筛选结果</button>
+                        <button type="button" @click="applyFetchedModelSelection">添加所选模型</button>
+                      </div>
                       <div v-if="fetchedProviderModelIds.length > 0" class="fetched-model-list">
-                        <label v-for="modelId in fetchedProviderModelIds" :key="modelId" class="fetched-model-row">
+                        <label v-for="modelId in filteredFetchedProviderModels" :key="modelId" class="fetched-model-row">
                           <input
                             :checked="selectedFetchedModelIds[modelId] ?? false"
+                            :disabled="modelDrafts.some(model => model.id === modelId)"
                             type="checkbox"
                             @change="setFetchedModelSelected(modelId, $event)"
                           />
@@ -1582,8 +1607,12 @@
                         <strong>模型</strong>
                       </span>
                       <span class="model-section-actions">
+                        <select v-model="modelTestKind" aria-label="模型测试内容" :disabled="Boolean(testingModelKey)">
+                          <option value="generation">文字生成</option>
+                          <option value="tools">工具调用</option>
+                        </select>
                         <button type="button" :disabled="Boolean(testingModelKey)" @click="void testSelectedModel()">
-                          {{ testingModelKey ? '测试中' : '测试' }}
+                          {{ testingModelKey ? '测试中' : '测试模型' }}
                         </button>
                         <button class="model-danger" type="button" @click="removeManualModel(selectedModelIndex ?? 0)">移除</button>
                       </span>
@@ -1597,7 +1626,17 @@
                       <span>{{ modelTestResult.message }}</span>
                       <em v-if="modelTestResult.latencyMs">{{ modelTestResult.latencyMs }}ms</em>
                     </div>
+                    <p class="settings-note">测试发送少量请求，按供应商计费；工具测试仅检查返回参数，不执行工具。</p>
+                    <p class="model-availability" :class="{ ok: selectedModelAvailability?.ok, error: selectedModelAvailability && !selectedModelAvailability.ok }">
+                      {{ selectedModelAvailability ? (selectedModelAvailability.ok ? '已通过' : '测试失败') + ' · ' + new Date(selectedModelAvailability.checkedAt).toLocaleString() : '当前配置未测试' }}
+                    </p>
+                    <p class="model-effective-connection">
+                      使用 {{ selectedProviderDisplayName }} · {{ apiOptions.find(item => item.id === selectedModelConnection.api)?.label || selectedModelConnection.api }}
+                      · {{ selectedModelConnection.addressInherited ? '地址继承供应商' : '单独地址' }}
+                      <button v-if="selectedModelDraft.api || selectedModelDraft.baseUrl" type="button" @click="resetChatConnection(selectedModelDraft)">恢复继承</button>
+                    </p>
                     <article class="model-card">
+                        <h3 class="model-form-heading">模型与连接</h3>
                         <div class="model-card-grid">
                           <label class="field-line">
                             模型 ID
@@ -1611,7 +1650,7 @@
                         <div class="model-card-grid">
                           <label class="field-line">
                             聊天接口
-                            <select v-model="selectedModelDraft.api">
+                            <select v-model="selectedModelDraft.api" aria-label="聊天接口">
                               <option value="">继承供应商（{{ apiOptions.find(api => api.id === providerApiType)?.label || providerApiType }}）</option>
                               <option v-for="api in apiOptions" :key="api.id" :value="api.id">{{ api.label }}</option>
                             </select>
@@ -1620,42 +1659,40 @@
                             API 地址（可选）
                             <input v-model="selectedModelDraft.baseUrl" type="text" placeholder="留空继承供应商地址" />
                           </label>
-                          <label class="field-line">
-                            上下文窗口
-                            <input v-model.number="selectedModelDraft.contextWindow" type="number" min="1" step="1" placeholder="可空" />
+                        </div>
+                        <h3 class="model-form-heading">能力与限制</h3>
+                        <div class="model-card-grid">
+                          <label class="field-line">思考能力
+                            <select v-model="selectedModelDraft.reasoningMode" aria-label="思考能力">
+                              <option value="auto">自动 · {{ capabilityStateLabel(selectedModelDraft.catalog?.reasoning ?? null) }}</option>
+                              <option value="supported">支持</option>
+                              <option value="unsupported">不支持</option>
+                            </select>
                           </label>
-                          <label class="field-line">
-                            最大输出 tokens
-                            <input v-model.number="selectedModelDraft.maxTokens" type="number" min="1" step="1" placeholder="可空" />
+                          <label class="field-line">图像输入
+                            <select v-model="selectedModelDraft.visionMode" aria-label="图像输入">
+                              <option value="auto">自动 · {{ capabilityStateLabel(selectedModelDraft.catalog?.vision ?? null) }}</option>
+                              <option value="supported">支持</option>
+                              <option value="unsupported">不支持</option>
+                            </select>
+                          </label>
+                          <label class="field-line">上下文窗口
+                            <input v-model.number="selectedModelDraft.contextWindow" type="number" min="1" step="1" :placeholder="selectedModelDraft.catalog?.contextWindow ? '自动 · ' + selectedModelDraft.catalog.contextWindow : '自动 · 资料未知'" />
+                          </label>
+                          <label class="field-line">最大输出 tokens
+                            <input v-model.number="selectedModelDraft.maxTokens" type="number" min="1" step="1" :placeholder="selectedModelDraft.catalog?.maxTokens ? '自动 · ' + selectedModelDraft.catalog.maxTokens : '自动 · 资料未知'" />
                           </label>
                         </div>
-                        <div class="model-card-options">
-                          <label><input v-model="selectedModelDraft.reasoning" type="checkbox" /> 支持思考</label>
-                          <label><input :checked="selectedModelDraft.input.includes('image')" type="checkbox" @change="toggleModelImageInput(selectedModelDraft)" /> 支持图像输入</label>
-                        </div>
+                        <p v-if="selectedModelCapabilityState.reasoning === null || selectedModelCapabilityState.vision === null" class="settings-note">缺少能力资料时使用保守默认；可获取模型目录或手动指定。</p>
                         <p v-if="selectedModelDraft.reasoning" class="settings-note">思考等级：{{ selectedModelThinkingSummary }}。在聊天输入框中选择；请求参数自动适配接口。</p>
                         <details class="capability-advanced-panel">
                           <summary>手动兼容覆盖</summary>
                           <p class="settings-note">通常使用自动设置。特殊代理需要时可覆盖；已有手动配置会继续保留。</p>
-                          <div class="model-card-options">
+                          <div class="model-card-options model-compat-grid">
                             <label title="请求上游严格按工具 Schema 生成参数。默认关闭，不影响本地参数校验。">
                               <input v-model="selectedModelDraft.strictTools" type="checkbox" /> 严格工具参数（可选）
                             </label>
-                            <label title="供应商级覆盖，影响该供应商下的所有模型；标准接口自动处理鉴权。">
-                              供应商鉴权覆盖
-                              <select v-model="providerAuthHeader">
-                                <option :value="false">自动（按接口）</option>
-                                <option :value="true">额外发送 Bearer 认证头</option>
-                              </select>
-                            </label>
-                            <label v-if="providerUsesOpenAICompat" title="供应商级覆盖，模型可单独覆盖此设置。">
-                              供应商消息角色
-                              <select v-model="providerDeveloperRoleMode">
-                                <option value="inherit">自动（按接口和模型）</option>
-                                <option value="supported">使用 developer</option>
-                                <option value="unsupported">使用 system</option>
-                              </select>
-                            </label>
+                            <p class="settings-note">连接级认证和默认消息角色在供应商页设置。</p>
                             <template v-if="selectedModelUsesOpenAICompat">
                               <label v-if="selectedModelUsesOpenAICompletions && selectedModelDraft.reasoning">
                                 思考参数格式
@@ -1702,10 +1739,11 @@
                             </div>
                           </div>
                         </details>
-                        <div class="model-price-section">
+                        <details class="model-price-section">
+                          <summary>价格（可选）</summary>
                           <div class="model-price-title">
                             <strong>文字模型 Token 价格</strong>
-                            <span>美元 / 100 万 Token，留空时使用默认节省策略</span>
+                            <span>美元 / 100 万 Token · 留空使用模型目录价格</span>
                           </div>
                           <div class="model-price-grid">
                             <label class="field-line">
@@ -1725,7 +1763,7 @@
                               <input v-model.number="selectedModelDraft.cost.cacheWrite" type="number" min="0" step="0.0001" placeholder="未设置" />
                             </label>
                           </div>
-                        </div>
+                        </details>
                     </article>
                   </section>
                   <section v-else-if="activeCapabilityKind && activeCapabilityGroup" class="capability-model-manager">
@@ -1771,7 +1809,7 @@
                           <div
                             class="field-line capability-model-id-field"
                             @focusin="showCapabilityModelPicker(activeCapabilityKind, selectedCapabilityModelIndex)"
-                            @focusout="hideCapabilityModelPickerSoon(activeCapabilityKind, selectedCapabilityModelIndex)"
+                            @focusout="hideCapabilityModelPickerSoon(activeCapabilityKind, selectedCapabilityModelIndex, $event)"
                           >
                             模型 ID
                             <span class="capability-model-id-row">
@@ -1785,10 +1823,12 @@
                               </button>
                             </span>
                             <div
-                              v-if="capabilityFetchedModels(activeCapabilityKind, selectedCapabilityModelIndex).length > 0 && activeCapabilityPickerKey === capabilityFetchKey(activeCapabilityKind, selectedCapabilityModelIndex)"
+                              v-if="activeCapabilityPickerKey === capabilityFetchKey(activeCapabilityKind, selectedCapabilityModelIndex)"
                               class="capability-model-picker"
                               role="radiogroup"
                             >
+                              <input v-model="capabilityModelSearch" type="search" placeholder="搜索目录模型" aria-label="搜索功能模型目录" />
+                              <span v-if="capabilityFetchedModels(activeCapabilityKind, selectedCapabilityModelIndex).length === 0" class="settings-note">没有匹配的模型，可直接输入模型 ID。</span>
                               <label
                                 v-for="modelId in capabilityFetchedModels(activeCapabilityKind, selectedCapabilityModelIndex)"
                                 :key="modelId"
@@ -1810,16 +1850,29 @@
                           </label>
 
                         </div>
-                        <p class="settings-note">接口：{{ capabilityProtocolTitle(selectedCapabilityModel.api, activeCapabilityKind) }} · 地址和密钥继承所选供应商。</p>
+                        <p class="model-effective-connection">
+                          使用 {{ capabilityProvider(selectedCapabilityModel)?.displayName || selectedCapabilityModel.provider || '独立连接' }}
+                          · {{ capabilityProtocolTitle(capabilityConnection(selectedCapabilityModel, activeCapabilityKind).api, activeCapabilityKind) }}
+                          · {{ capabilityConnection(selectedCapabilityModel, activeCapabilityKind).addressInherited ? '地址继承供应商' : '单独地址' }}
+                          <button v-if="selectedCapabilityModel.provider && (selectedCapabilityModel.protocolMode !== 'auto' || selectedCapabilityModel.baseUrl || selectedCapabilityModel.apiKey)" type="button" @click="resetCapabilityConnection(selectedCapabilityModel, activeCapabilityKind)">恢复继承</button>
+                        </p>
+                        <p class="settings-note">当前模型尚未进行实际生成测试。</p>
+                        <p v-if="capabilityCatalogStatus[capabilityFetchKey(activeCapabilityKind, selectedCapabilityModelIndex)]" class="settings-note">{{ catalogStatusLabel(capabilityCatalogStatus[capabilityFetchKey(activeCapabilityKind, selectedCapabilityModelIndex)]) }}</p>
+                        <p v-if="capabilityCatalogStatus[capabilityFetchKey(activeCapabilityKind, selectedCapabilityModelIndex)]?.warning" class="model-catalog-warning">{{ capabilityCatalogStatus[capabilityFetchKey(activeCapabilityKind, selectedCapabilityModelIndex)].warning }}</p>
                         <p v-if="selectedCapabilityModel.api === 'openai-responses-images'" class="settings-note">此处模型 ID 填支持 image_generation 工具的聊天模型；图片模型与格式在默认参数中设置。</p>
-                        <details class="capability-advanced-panel" :open="!selectedCapabilityModel.provider" :key="selectedCapabilityModel.provider + '/' + selectedCapabilityModel.id">
-                          <summary>高级连接与协议</summary>
+                        <section class="model-connection-panel">
+                          <h3 class="model-form-heading">连接与协议</h3>
                           <div class="model-card-grid capability-model-grid">
                           <label class="field-line">
                             协议
-                            <select :value="selectedCapabilityModel.protocolMode === 'auto' ? '' : selectedCapabilityModel.api" @change="changeCapabilityProtocol(activeCapabilityKind, selectedCapabilityModel, $event)">
+                            <select :value="selectedCapabilityModel.protocolMode === 'auto' ? '' : selectedCapabilityModel.api" aria-label="协议" @change="changeCapabilityProtocol(activeCapabilityKind, selectedCapabilityModel, $event)">
                               <option value="">自动 · {{ capabilityProtocolTitle(capabilityProtocolRecommendation(activeCapabilityKind, selectedCapabilityModel), activeCapabilityKind) }}</option>
-                              <option v-for="api in capabilityVisibleProtocolOptions(activeCapabilityKind, selectedCapabilityModel)" :key="api.id" :value="api.id">{{ api.label }}</option>
+                              <optgroup label="当前供应商推荐">
+                                <option :value="capabilityProtocolRecommendation(activeCapabilityKind, selectedCapabilityModel)">{{ capabilityProtocolTitle(capabilityProtocolRecommendation(activeCapabilityKind, selectedCapabilityModel), activeCapabilityKind) }}（固定使用）</option>
+                              </optgroup>
+                              <optgroup label="其它已支持协议">
+                                <option v-for="api in capabilityVisibleProtocolOptions(activeCapabilityKind, selectedCapabilityModel)" :key="api.id" :value="api.id">{{ api.label }}</option>
+                              </optgroup>
                             </select>
                           </label>
                           <label class="field-line wide-field">
@@ -1835,8 +1888,8 @@
                             <input v-model.number="capabilityTimeoutSeconds" type="number" min="1" step="1" placeholder="留空使用系统超时" />
                           </label>
                           </div>
-                          <p class="settings-note">自定义服务或特殊接口可覆盖地址、密钥和协议；留空继承供应商。</p>
-                        </details>
+                          <p class="settings-note">地址和密钥留空继承供应商。默认生成参数仅作用于当前模型。</p>
+                        </section>
                         <div class="model-card-options">
                           <label>
                             <input
@@ -2601,10 +2654,10 @@
               <button
                 class="primary dialog-save-button"
                 type="button"
-                :disabled="isDeletingModelProvider || (activeModelManagerTab === 'chat' ? isSavingModelProvider || !isChatModelConfigDirty : isSavingCapabilityModels || !isCapabilityModelConfigDirty)"
-                @click="activeModelManagerTab === 'chat' ? void saveModelProvider() : void saveCapabilityModels()"
+                :disabled="isDeletingModelProvider || (!showModelDefaults && activeModelManagerTab === 'chat' ? isSavingModelProvider || !isChatModelConfigDirty : isSavingCapabilityModels || !isCapabilityModelConfigDirty)"
+                @click="!showModelDefaults && activeModelManagerTab === 'chat' ? void saveModelProvider() : void saveCapabilityModels()"
               >
-                {{ activeModelManagerTab === 'chat' ? (isSavingModelProvider ? '保存中' : '保存并重载') : (isSavingCapabilityModels ? '保存中' : '保存能力模型') }}
+                {{ isSavingModelProvider || isSavingCapabilityModels ? '保存中' : '保存设置' }}
               </button>
             </template>
             <template v-else-if="activeDialog === 'skillManager'">

@@ -68,7 +68,7 @@ POST   /api/extensions/ui-panel/action
 GET|POST /api/extensions/ui-runtime/:projectId/:sessionId/:pluginId/:panelId/*
 ```
 
-`DELETE /api/models-config/provider` 接收 JSON `{ "name": "Provider ID" }`，按已保存的 Provider ID 删除供应商及其下全部聊天模型和模型覆盖配置，销毁运行 session，并返回 `{ config }`。其它供应商、独立功能模型和额外配置字段保留。
+`DELETE /api/models-config/provider` 接收 JSON `{ "name": "Provider ID" }`，按已保存的 Provider ID 删除供应商及其下全部聊天模型和模型覆盖配置，返回 `{ config, updateScope }`。使用该供应商的会话在安全边界更新，其它供应商的会话保留。独立功能模型和额外配置字段保留。模型能力模式、目录缓存、默认用途与测试契约见 [模型配置](../../docs/model-configuration.md)。
 
 凭据接口均沿用 Web 认证，并使用 `no-store`。`GET /api/secrets/pending/:id?projectId=...` 返回请求及 Provider 的 `requiresUnlock`、可用凭据名称，不返回秘密值；确认接口接收 `{ projectId, password? }`，锁定时先解锁再授权，主密码错误保留待确认项。私有 `/api/_secret-broker/request|consume|release|task/start|task/end` 仅接受真实 loopback TCP 连接及 runtime token；任务结束同时撤销授权、待确认项和 lease，不能通过 Web 登录凭据访问这些端点。完整契约见 `docs/secrets.md`。
 

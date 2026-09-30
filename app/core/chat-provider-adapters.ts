@@ -1,36 +1,92 @@
 import type { Api, Model } from '@earendil-works/pi-ai';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { automaticChatHeaders, chatProtocolDefaults } from '../shared/chat-protocol-defaults.ts';
-import { readModelsConfig } from './model-config.ts';
+import { resolveChatRequestHeaders, chatProtocolDefaults, hasAutomaticChatHeaders } from '../shared/chat-protocol-defaults.ts';
+import { resolveModelConnection } from '../shared/model-connections.ts';
+import { readModelsConfig, normalizeThinkingLevelMap, type UiModelConfigProvider } from './model-config.ts';
 
-// Compose settings defaults in memory so old configuration files stay untouched.
+const installed = new WeakMap<ModelRuntime, Map<string, UiModelConfigProvider>>();
+const ownedRegistrations = new WeakMap<ModelRuntime, Map<string, ReturnType<ModelRuntime['getRegisteredProviderConfig']>>>();
+
+function installRequestPolicy(runtime: ModelRuntime, providers: Map<string, UiModelConfigProvider>) {
+  // Extension stream callbacks only handle the supplier's default API. This public
+  // boundary also handles per-model API overrides and compaction.
+  const prepareOptions = <T extends Parameters<ModelRuntime['streamSimple']>[2]>(model: Model<Api>, options: T): T => {
+    const provider = providers.get(model.provider);
+    if (!provider || runtime.getRegisteredProviderConfig(model.provider) !== ownedRegistrations.get(runtime)?.get(model.provider)) return options;
+    const connection = resolveModelConnection(provider, model);
+    if (!hasAutomaticChatHeaders(connection)) return options;
+    const originalTransform = options?.transformHeaders;
+    return {
+      ...options,
+      transformHeaders: async (headers: Record<string, string | null>) => {
+        const auth = await runtime.getAuth(model, { apiKey: options?.apiKey, env: options?.env });
+        const merged = resolveChatRequestHeaders(connection, options?.apiKey ?? auth?.auth.apiKey, headers);
+        return originalTransform ? originalTransform(merged) : merged;
+      }
+    } as T;
+  };
+  const simple = runtime.streamSimple.bind(runtime);
+  runtime.streamSimple = (model, context, options) => simple(model, context, prepareOptions(model, options));
+  const stream = runtime.stream.bind(runtime);
+  runtime.stream = ((model, context, options) => stream(model, context, prepareOptions(model, options))) as ModelRuntime['stream'];
+}
+
 export async function installConfiguredChatAdapters(runtime: ModelRuntime): Promise<void> {
+  let providers = installed.get(runtime);
+  if (!providers) {
+    providers = new Map();
+    installed.set(runtime, providers);
+    ownedRegistrations.set(runtime, new Map());
+    installRequestPolicy(runtime, providers);
+  }
   for (const provider of readModelsConfig().providers) {
-    if (runtime.getRegisteredProviderConfig(provider.name) || runtime.getRegisteredNativeProvider(provider.name)) continue;
-    const upstream = runtime.getProvider(provider.name);
-    if (!upstream) continue;
+    const registered = runtime.getRegisteredProviderConfig(provider.name);
+    if (runtime.getRegisteredNativeProvider(provider.name) || registered && registered !== ownedRegistrations.get(runtime)?.get(provider.name)) {
+      providers.delete(provider.name);
+      continue;
+    }
+    providers.set(provider.name, provider);
     const models = runtime.getModels(provider.name).map(model => {
       const declaration = provider.models.find(item => item.id === model.id);
-      const connection = { profile: provider.profile, baseUrl: model.baseUrl, api: model.api };
-      const defaults = chatProtocolDefaults(connection, { ...model, thinkingCompat: declaration?.thinkingCompat, thinkingLevelMap: declaration?.thinkingLevelMap });
-      return {
-        ...model,
-        compat: { ...defaults.compat, ...model.compat } as Model<Api>['compat'],
-        thinkingLevelMap: { ...defaults.thinkingLevelMap, ...model.thinkingLevelMap }
-      };
-    });
-    if (!models.length) continue;
-    runtime.registerProvider(provider.name, {
-      api: provider.api as Api,
-      models,
-      streamSimple: (model, context, options) => upstream.streamSimple(model, context, {
-        ...options,
-        headers: {
-          ...automaticChatHeaders({ profile: provider.profile, baseUrl: model.baseUrl, api: model.api }, options?.apiKey),
-          ...options?.headers
+      const rawOverride = provider.modelOverrides?.[model.id];
+      const override = rawOverride && typeof rawOverride === 'object' && !Array.isArray(rawOverride) ? rawOverride : {};
+      const connection = resolveModelConnection(provider, model);
+      const effective = { ...model, ...(declaration ? {
+        reasoning: Object.hasOwn(override, 'reasoning') ? model.reasoning : declaration.reasoning,
+        input: Object.hasOwn(override, 'input') ? model.input : declaration.input as ('text' | 'image')[],
+        contextWindow: Object.hasOwn(override, 'contextWindow') ? model.contextWindow : declaration.contextWindow ?? declaration.catalog?.contextWindow ?? model.contextWindow,
+        maxTokens: Object.hasOwn(override, 'maxTokens') ? model.maxTokens : declaration.maxTokens ?? declaration.catalog?.maxTokens ?? model.maxTokens
+      } : {}) };
+      if (declaration?.catalog?.cost && !Object.hasOwn(override, 'cost')) {
+        effective.cost = { ...model.cost };
+        for (const key of ['input', 'output', 'cacheRead', 'cacheWrite'] as const) {
+          effective.cost[key] = declaration.cost[key] ?? declaration.catalog.cost[key];
         }
-      })
+      }
+      const manualMap = override.thinkingLevelMap && typeof override.thinkingLevelMap === 'object' && !Array.isArray(override.thinkingLevelMap)
+        ? normalizeThinkingLevelMap(override.thinkingLevelMap) : {};
+      const defaults = chatProtocolDefaults(connection, { ...effective,
+        reasoningMode: Object.hasOwn(override, 'reasoning') ? effective.reasoning ? 'supported' : 'unsupported' : declaration?.reasoningMode,
+        thinkingCompat: declaration?.thinkingCompat, thinkingLevelMap: { ...declaration?.thinkingLevelMap, ...manualMap }, catalog: declaration?.catalog });
+      return { ...effective, compat: { ...defaults.compat, ...model.compat } as Model<Api>['compat'], thinkingLevelMap: defaults.thinkingLevelMap };
     });
+    if (models.length) {
+      runtime.registerProvider(provider.name, { api: provider.api as Api, models });
+      ownedRegistrations.get(runtime)!.set(provider.name, runtime.getRegisteredProviderConfig(provider.name));
+    }
   }
   await runtime.refresh({ allowNetwork: false });
+}
+
+export async function refreshConfiguredChatAdapters(runtime: ModelRuntime): Promise<void> {
+  const providers = installed.get(runtime);
+  if (providers) {
+    for (const name of providers.keys()) {
+      if (runtime.getRegisteredProviderConfig(name) === ownedRegistrations.get(runtime)?.get(name) && !runtime.getRegisteredNativeProvider(name)) runtime.unregisterProvider(name);
+    }
+    providers.clear();
+    ownedRegistrations.get(runtime)?.clear();
+  }
+  await runtime.refresh({ allowNetwork: false });
+  await installConfiguredChatAdapters(runtime);
 }

@@ -26,7 +26,10 @@ import { resolveSessionEntryPath } from "./session-path.ts";
 import { hasActiveMediaTaskForSession } from "./media-task-registry.ts";
 import { notifySessionRuntimeEvent } from "./session-events.ts";
 import { installResponsesStreamGuard } from "./responses-stream-guard.ts";
-import { installConfiguredChatAdapters } from "./chat-provider-adapters.ts";
+import { installConfiguredChatAdapters, refreshConfiguredChatAdapters } from "./chat-provider-adapters.ts";
+import type { ModelConfigChange } from './model-config-changes.ts';
+import { isCapabilityToolEnabledInProject, readProjectRuntimeSettings } from './project-settings.ts';
+import type { UiModelCapabilityKind } from './model-config.ts';
 import { deferredMcpToolNames } from "./mcp-plan.ts";
 import { pathKey } from "./path-utils.ts";
 import type { JsonValue, RpcCommand } from "./types.ts";
@@ -67,6 +70,8 @@ export class AgentSessionWrapper {
   private destroyPromise: Promise<void> | null = null;
   private pendingClientMessages: PendingClientMessage[] = [];
   private reloadPending = false;
+  private modelConfigRefreshPending = false;
+  private modelConfigRefreshPromise: Promise<void> | null = null;
   private _alive = true;
   readonly inner: AgentSessionLike;
 
@@ -93,6 +98,30 @@ export class AgentSessionWrapper {
   invalidateForReload(): Promise<void> {
     this.reloadPending = true;
     return this.shouldReloadBeforeCommand() ? this.destroy() : Promise.resolve();
+  }
+
+  async applyModelConfigChange(change: ModelConfigChange): Promise<void> {
+    if (this.inner.model && change.runtimeProviders.includes(this.inner.model.provider)) {
+      await this.invalidateForReload();
+    } else if (change.runtimeProviders.length || change.metadataProviders.length) {
+      // Other suppliers and display metadata can refresh without destroying this session.
+      this.modelConfigRefreshPending = true;
+    }
+  }
+
+  private async refreshModelConfigBeforeCommand(): Promise<void> {
+    if (this.modelConfigRefreshPromise) { await this.modelConfigRefreshPromise; return; }
+    if (!this.modelConfigRefreshPending || this.inner.isStreaming || this.inner.isCompacting) return;
+    this.modelConfigRefreshPending = false;
+    this.modelConfigRefreshPromise = (async () => {
+      try {
+        await refreshConfiguredChatAdapters(this.inner.modelRuntime);
+        const current = this.inner.model;
+        const next = current && this.inner.modelRuntime.getModel(current.provider, current.id);
+        if (next) this.inner.agent.state.model = next;
+      } catch (error) { this.modelConfigRefreshPending = true; throw error; }
+    })();
+    try { await this.modelConfigRefreshPromise; } finally { this.modelConfigRefreshPromise = null; }
   }
 
   start(): void {
@@ -197,6 +226,7 @@ export class AgentSessionWrapper {
 
   async send(command: CommandBody | Record<string, unknown>): Promise<JsonValue | undefined> {
     this.resetIdleTimer();
+    await this.refreshModelConfigBeforeCommand();
 
     const typedCommand = command as CommandBody;
     switch (typedCommand.type) {
@@ -542,6 +572,23 @@ export async function invalidateRpcSessionsForCwd(cwd: string): Promise<void> {
   const target = pathKey(cwd);
   const sessions = [...getRegistry().values()].filter((session) => pathKey(session.inner.sessionManager.getCwd()) === target);
   await Promise.allSettled(sessions.map((session) => session.invalidateForReload()));
+}
+
+export async function applyRpcModelConfigChange(change: ModelConfigChange): Promise<void> {
+  const pendingStarts = await Promise.allSettled([...getLocks().values()]);
+  const sessions = new Set(getRegistry().values());
+  for (const pending of pendingStarts) if (pending.status === 'fulfilled') sessions.add(pending.value.session);
+  await Promise.allSettled([...sessions].map(session => session.applyModelConfigChange(change)));
+}
+
+export async function invalidateRpcSessionsForCapabilities(kinds: UiModelCapabilityKind[]): Promise<void> {
+  const pendingStarts = await Promise.allSettled([...getLocks().values()]);
+  const sessions = new Set(getRegistry().values());
+  for (const pending of pendingStarts) if (pending.status === 'fulfilled') sessions.add(pending.value.session);
+  await Promise.allSettled([...sessions].filter(session => {
+    const settings = readProjectRuntimeSettings(session.inner.sessionManager.getCwd());
+    return kinds.some(kind => isCapabilityToolEnabledInProject(settings, kind));
+  }).map(session => session.invalidateForReload()));
 }
 
 export async function startRpcSession(

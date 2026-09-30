@@ -10,7 +10,7 @@ test("model test uses the selected Chat Completions API and probes strict tools"
     const request = new Request(input, init);
     requestUrl = request.url;
     requestBody = await request.json() as Record<string, unknown>;
-    return new Response(chatCompletionStream(), {
+    return new Response(chatCompletionStream(true), {
       status: 200,
       headers: { "Content-Type": "text/event-stream" }
     });
@@ -107,9 +107,32 @@ async function withFetch(
   }
 }
 
-function chatCompletionStream(): string {
+test('an accepted request without a valid tool call does not pass a tool test', async () => {
+  await withFetch(async () => new Response(chatCompletionStream(), { headers: { 'content-type': 'text/event-stream' } }), async () => {
+    const result = await testProviderModel(createInput({ testKind: 'tools' }));
+    assert.equal(result.ok, false);
+    assert.equal(result.testKind, 'tools');
+    assert.match(result.message, /没有返回符合测试要求/);
+  });
+});
+
+test('generation testing remains separate from strict tool configuration', async () => {
+  let body: Record<string, unknown> = {};
+  await withFetch(async (input, init) => {
+    body = await new Request(input, init).json();
+    return new Response(chatCompletionStream(), { headers: { 'content-type': 'text/event-stream' } });
+  }, async () => {
+    const result = await testProviderModel(createInput({ strictTools: true, testKind: 'generation' }));
+    assert.equal(result.ok, true);
+    assert.equal(result.testKind, 'generation');
+    assert.equal(body.tools, undefined);
+  });
+});
+
+function chatCompletionStream(toolCall = false): string {
   return [
-    'data: {"id":"chatcmpl-test","object":"chat.completion.chunk","created":1,"model":"test-model","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":null}]}',
+    'data: ' + JSON.stringify({ id: 'chatcmpl-test', object: 'chat.completion.chunk', created: 1, model: 'test-model', choices: [{ index: 0,
+      delta: toolCall ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call-fixture', type: 'function', function: { name: 'piagentui_model_test', arguments: '{"value":"ok"}' } }] } : { role: 'assistant', content: 'ok' }, finish_reason: null }] }),
     "",
     'data: {"id":"chatcmpl-test","object":"chat.completion.chunk","created":1,"model":"test-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}',
     "",

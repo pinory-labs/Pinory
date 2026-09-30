@@ -74,6 +74,13 @@ test("HTTP functional-model save preserves capabilities, removes preferences and
     assert.deepEqual(JSON.parse(saved).other, { keep: true });
     const backups = readdirSync(dirname(modelsPath)).filter(name => name.includes("before-capability-v2"));
     assert.equal(backups.length, 0);
+    const invalidDefault = await fetch(`${origin}/api/models-config/capabilities`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ capabilityModels: groups, defaultChatModel: { provider: "missing", modelId: "missing" } })
+    });
+    assert.equal(invalidDefault.status, 400);
+    assert.equal(readFileSync(modelsPath, "utf8"), saved);
+    assert.equal(readdirSync(dirname(modelsPath)).includes("settings.json"), false);
     model.defaults.voice = "alloy";
     assert.equal((await post()).status, 400);
     assert.equal(readFileSync(modelsPath, "utf8"), saved);

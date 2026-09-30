@@ -8,7 +8,7 @@ import { basename, dirname, extname, isAbsolute, join, normalize, relative, reso
 import type { SessionEntry, Skill } from "@earendil-works/pi-coding-agent";
 import { dispatchAgentCommand } from "./agent-command.ts";
 import { readCapabilityModelDetails } from "../shared/media-capabilities.ts";
-import { fetchProviderModelCatalog } from "../core/model-config.ts";
+import { fetchProviderModelCatalog, saveDefaultChatModel } from "../core/model-config.ts";
 import { assertCapabilityModelProtocols, deleteProviderConfig, fetchProviderModelIds, normalizeDeveloperRoleMode, normalizeMaxTokensField, normalizeRuntimeModelInput, normalizeSessionAffinityFormat, normalizeThinkingCompatFormat, normalizeThinkingLevelMap, readModelsConfig, saveCapabilityModelsConfig, saveProviderConfig, testProviderModel, type UiCapabilityModelConfig, type UiModelCapabilityGroups, type UiModelCapabilityKind, type UiModelConfigModel, type UiModelsConfig } from "../core/model-config.ts";
 import {
   agentDir,
@@ -224,6 +224,17 @@ async function invalidateRpcSessionsForProject(projectDir: string): Promise<void
   if (!managerPromise) return;
   const { invalidateRpcSessionsForCwd: invalidateSessions } = await managerPromise;
   await invalidateSessions(projectDir);
+}
+
+async function applyModelConfigChange(before: ReturnType<typeof readModelsConfig>, after: ReturnType<typeof readModelsConfig>) {
+  const { classifyModelConfigChange } = await import('../core/model-config-changes.ts');
+  const change = classifyModelConfigChange(before, after);
+  const managerPromise = loadedRpcManager();
+  if (managerPromise) {
+    const { applyRpcModelConfigChange } = await managerPromise;
+    await applyRpcModelConfigChange(change);
+  }
+  return change.runtimeProviders.length ? 'affected' : change.metadataProviders.length ? 'metadata' : 'none';
 }
 
 async function resolveSessionPath(sessionId: string): Promise<string | null> {
@@ -1331,6 +1342,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/models-config/provider" && request.method === "POST") {
     const body = await readJsonBody(request);
+    const before = readModelsConfig();
     const config = saveProviderConfig({
       originalName: readOptionalString(body, "originalName"),
       name: readString(body, "name"),
@@ -1344,22 +1356,24 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       ...(typeof body.developerRoleMode === "string" ? { developerRoleMode: readDeveloperRoleMode(body, "developerRoleMode") } : {}),
       models: readModelConfigModels(body, "models")
     });
-    await invalidateRpcSessions();
-    sendJson(response, 200, { config });
+    const updateScope = await applyModelConfigChange(before, config);
+    sendJson(response, 200, { config, updateScope });
     return;
   }
 
   if (pathname === "/api/models-config/provider" && request.method === "DELETE") {
     const body = await readJsonBody(request);
+    const before = readModelsConfig();
     const config = deleteProviderConfig(readString(body, "name"));
-    await invalidateRpcSessions();
-    sendJson(response, 200, { config });
+    const updateScope = await applyModelConfigChange(before, config);
+    sendJson(response, 200, { config, updateScope });
     return;
   }
 
   if (pathname === "/api/models-config/capabilities" && request.method === "POST") {
     const body = await readJsonBody(request);
     const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
+    const before = readModelsConfig();
     let capabilityModels: UiModelCapabilityGroups;
     try {
       capabilityModels = readCapabilityModelGroups(body, "capabilityModels");
@@ -1367,14 +1381,30 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     } catch (error) {
       throw new HttpError(400, error instanceof Error ? error.message : String(error));
     }
+    const previousDisabled = project ? readProjectRuntimeSettings(project.path).disabledCapabilityTools : [];
+    const nextDisabled = readOptionalStringArray(body, "disabledCapabilityTools") ?? previousDisabled;
+    if (Object.hasOwn(body, 'defaultChatModel')) {
+      const value = body.defaultChatModel;
+      if (value !== null && !isRecord(value)) throw new HttpError(400, '默认聊天模型格式无效');
+      const provider = value === null ? '' : readString(value, 'provider');
+      const modelId = value === null ? '' : readString(value, 'modelId');
+      if ((provider || modelId) && !before.providers.some(item => item.name === provider && item.models.some(model => model.id === modelId))) throw new HttpError(400, '默认聊天模型必须是已保存的模型');
+      if (provider !== (before.defaultChatModel?.provider ?? '') || modelId !== (before.defaultChatModel?.modelId ?? '')) saveDefaultChatModel(provider, modelId);
+    }
     const config = saveCapabilityModelsConfig({
       capabilityModels
     });
+    const changedKinds = (Object.keys(capabilityModels) as UiModelCapabilityKind[]).filter(kind => Boolean(before.capabilityModels[kind].models.length) !== Boolean(config.capabilityModels[kind].models.length));
+    const managerPromise = loadedRpcManager();
+    if (changedKinds.length && managerPromise) {
+      const { invalidateRpcSessionsForCapabilities } = await managerPromise;
+      await invalidateRpcSessionsForCapabilities(changedKinds);
+    }
     if (project) {
-      writeProjectRuntimeSettings(project.path, {
-        disabledCapabilityTools: readOptionalStringArray(body, "disabledCapabilityTools") ?? []
-      });
-      await invalidateRpcSessions();
+      if (JSON.stringify([...previousDisabled].sort()) !== JSON.stringify([...nextDisabled].sort())) {
+        writeProjectRuntimeSettings(project.path, { disabledCapabilityTools: nextDisabled });
+        await invalidateRpcSessionsForProject(project.path);
+      }
     }
     sendJson(response, 200, { config: withProjectCapabilityModelSettings(config, project?.path) });
     return;
@@ -1394,6 +1424,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   if (pathname === "/api/models-config/test" && request.method === "POST") {
     const body = await readJsonBody(request);
     sendJson(response, 200, await testProviderModel({
+      ...(body.testKind === 'generation' || body.testKind === 'tools' ? { testKind: body.testKind } : {}),
       provider: readOptionalString(body, "provider") ?? "piagentui-model-test",
       profile: readOptionalString(body, "profile"),
       baseUrl: readString(body, "baseUrl"),
@@ -3883,6 +3914,8 @@ function readModelConfigModels(body: Record<string, unknown>, key: string): UiMo
       api: readOptionalString(record, "api") ?? "",
       baseUrl: readOptionalString(record, "baseUrl") ?? "",
       reasoning: readOptionalBoolean(record, "reasoning") ?? false,
+      ...(record.reasoningMode === 'auto' || record.reasoningMode === 'supported' || record.reasoningMode === 'unsupported' ? { reasoningMode: record.reasoningMode as 'auto' | 'supported' | 'unsupported' } : {}),
+      ...(record.visionMode === 'auto' || record.visionMode === 'supported' || record.visionMode === 'unsupported' ? { visionMode: record.visionMode as 'auto' | 'supported' | 'unsupported' } : {}),
       thinkingCompat: readThinkingCompatFormat(record, "thinkingCompat"),
       thinkingLevelMap: readThinkingLevelMap(record, "thinkingLevelMap"),
       developerRoleMode: readDeveloperRoleMode(record, "developerRoleMode"),

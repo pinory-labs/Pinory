@@ -9118,6 +9118,82 @@ textarea {
   overflow: hidden;
 }
 
+.dialog.model-settings-dialog {
+  max-height: calc(100vh - 40px);
+  width: min(1180px, calc(100vw - 32px));
+  min-width: min(760px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  resize: horizontal;
+  overflow: hidden;
+}
+.model-settings-dialog .model-manager {
+  grid-template-columns: 240px minmax(0, 1fr);
+  height: min(690px, calc(100vh - 190px));
+}
+.model-manager-search, .model-manager-filter, .model-catalog-toolbar input,
+.model-section-actions select, .manager-add-capability, .model-defaults-panel select,
+.capability-model-picker input[type="search"] {
+  min-width: 0;
+  min-height: 32px;
+  padding: 5px 8px;
+  color: inherit;
+  background: #fff;
+  border: 1px solid #dfe5ee;
+  border-radius: 7px;
+  font-size: 12px;
+}
+.model-settings-dialog .manager-title-actions { flex-wrap: wrap; }
+.model-kind-badge {
+  flex: 0 0 auto;
+  padding: 2px 5px;
+  color: #64748b;
+  background: #e9eef5;
+  border-radius: 4px;
+  font-size: 10px;
+}
+.model-settings-dialog .tree-child-node { display: flex; align-items: center; gap: 6px; }
+.model-settings-dialog .provider-node { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.model-settings-dialog .provider-node em { font-size: 11px; font-style: normal; color: #64748b; }
+.model-defaults-node { margin-top: auto; flex-shrink: 0; }
+.model-tree-group-label { padding: 6px 9px; color: #64748b; font-size: 11px; }
+.model-defaults-panel, .model-connection-panel { display: grid; gap: 14px; align-content: start; }
+.model-default-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: end; gap: 10px; }
+.model-default-row .manager-secondary { min-height: 32px; padding: 6px 9px; color: #64748b; background: #f8fafc; border: 1px solid #dfe5ee; border-radius: 7px; font-size: 12px; }
+.app-shell.dark .model-default-row .manager-secondary { background: #1f2937; color: #cbd5e1; border-color: #374151; }
+.model-form-heading { margin: 10px 0 0; font-size: 13px; font-weight: 600; color: #334155; }
+.model-effective-connection { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 9px 11px; background: #f1f5f9; border-radius: 7px; font-size: 12px; }
+.model-effective-connection button { margin-left: auto; color: #2563eb; background: transparent; white-space: nowrap; }
+.model-availability { font-size: 12px; color: #64748b; }
+.model-availability.ok { color: #15803d; }
+.model-availability.error, .model-catalog-warning { color: #b45309; font-size: 12px; }
+.model-catalog-toolbar { display: flex; gap: 6px; align-items: center; }
+.model-catalog-toolbar input { flex: 1; }
+.model-catalog-toolbar button { padding: 6px 8px; color: #2563eb; background: #eff6ff; border-radius: 6px; font-size: 12px; }
+.model-settings-dialog .model-compat-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.model-settings-dialog .model-compat-grid label { display: grid; gap: 6px; align-items: start; justify-content: start; min-width: 0; padding: 8px; }
+.model-settings-dialog .model-compat-grid label:has(input[type="checkbox"]) { display: flex; align-items: center; }
+.model-settings-dialog .model-compat-grid select { width: 100%; min-width: 0; height: 31px; }
+.model-settings-dialog .model-compat-grid .settings-note { grid-column: 1 / -1; margin: 0; }
+.model-settings-dialog .model-price-section summary { cursor: pointer; color: #64748b; font-size: 12px; }
+.app-shell.dark .model-manager-search, .app-shell.dark .model-manager-filter,
+.app-shell.dark .model-section-actions select, .app-shell.dark .manager-add-capability,
+.app-shell.dark .model-defaults-panel select, .app-shell.dark .model-catalog-toolbar input,
+.app-shell.dark .capability-model-picker input[type="search"] { background: #1f2937; border-color: #374151; color: #e5e7eb; }
+.app-shell.dark .model-form-heading { color: #cbd5e1; }
+.app-shell.dark .model-effective-connection, .app-shell.dark .model-kind-badge { background: #253044; color: #cbd5e1; }
+@media (max-width: 900px) {
+  .model-settings-dialog .model-manager { grid-template-columns: 170px minmax(0, 1fr); }
+  .model-settings-dialog .model-card-grid, .model-settings-dialog .model-compat-grid, .model-default-row { grid-template-columns: minmax(0, 1fr); }
+  .model-catalog-toolbar { flex-wrap: wrap; }
+}
+@media (max-width: 600px) {
+  .model-settings-dialog .model-manager { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(150px, 34%) minmax(0, 1fr); }
+  .model-settings-dialog .model-manager-sidebar { border-right: 0; border-bottom: 1px solid #dfe5ee; }
+  .model-settings-dialog .manager-title, .model-settings-dialog .model-section-head { flex-wrap: wrap; }
+  .model-settings-dialog .provider-grid { grid-template-columns: minmax(0, 1fr); }
+  .model-settings-dialog .dialog-status { max-width: 45%; font-size: 11px; }
+}
+
 .dialog header,
 .dialog footer {
   display: flex;

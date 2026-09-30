@@ -656,6 +656,28 @@ test("project resource refresh invalidates only sessions from the affected proje
   }
 });
 
+test('model config changes preserve unrelated and metadata-only sessions and defer active supplier reloads', async () => {
+  let streaming = true;
+  let disposed = 0;
+  const create = (provider: string) => new AgentSessionWrapper({
+    sessionId: provider, sessionFile: '', model: { provider, id: 'chat' }, isCompacting: false,
+    get isStreaming() { return streaming; }, messages: [], extensionRunner: { hasHandlers() { return false; } }, dispose() { disposed++; }
+  } as unknown as AgentSessionLike);
+  const affected = create('changed'), unaffected = create('other');
+  await affected.applyModelConfigChange({ runtimeProviders: [], metadataProviders: ['changed'] });
+  await unaffected.applyModelConfigChange({ runtimeProviders: ['changed'], metadataProviders: [] });
+  assert.equal(affected.isAlive(), true);
+  assert.equal(unaffected.isAlive(), true);
+  assert.equal(disposed, 0);
+  await affected.applyModelConfigChange({ runtimeProviders: ['changed'], metadataProviders: [] });
+  assert.equal(affected.shouldReloadBeforeCommand(), false);
+  streaming = false;
+  assert.equal(affected.shouldReloadBeforeCommand(), true);
+  assert.equal(unaffected.shouldReloadBeforeCommand(), false);
+  await affected.destroy();
+  await unaffected.destroy();
+});
+
 test("accepts the max thinking level exposed by current Pi models", async () => {
   let thinkingLevel = "off";
   const inner = {

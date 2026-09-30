@@ -8,7 +8,7 @@ import { chatProtocolDefaults, automaticChatHeaders, clampChatThinkingLevel } fr
 
 const home = mkdtempSync(join(tmpdir(), 'pi-chat-adapters-'));
 process.env.PIAGENTUI_HOME = home;
-const { installConfiguredChatAdapters } = await import('./chat-provider-adapters.ts');
+const { installConfiguredChatAdapters, refreshConfiguredChatAdapters } = await import('./chat-provider-adapters.ts');
 const { readModelsConfig, saveProviderConfig } = await import('./model-config.ts');
 const { ModelRuntime } = await import('@earendil-works/pi-coding-agent');
 const modelsFile = join(home, '.pi', 'models.json');
@@ -90,4 +90,79 @@ test('supplier role overrides survive older clients and can explicitly return to
   delete (input as Partial<typeof input>).supportsDeveloperRole;
   assert.equal(saveProviderConfig(input).providers.find(item => item.name === 'custom')!.developerRoleMode, 'unsupported');
   assert.equal(saveProviderConfig({ ...input, developerRoleMode: 'inherit' }).providers.find(item => item.name === 'custom')!.developerRoleMode, 'inherit');
+});
+
+test('per-model API overrides apply authentication to both simple and direct streams', async () => {
+  writeFileSync(modelsFile, JSON.stringify({ providers: { connection: {
+    api: 'openai-completions', baseUrl: 'https://proxy.example/v1', apiKey: 'fixture-key',
+    models: [{ id: 'MiniMax-M2', api: 'anthropic-messages', baseUrl: 'https://api.minimaxi.com/anthropic', input: ['text'] }]
+  } }, piagentui: { providerProfiles: { connection: 'minimax' } } }));
+  const runtime = await ModelRuntime.create({ authPath: join(home, '.pi', 'auth.json'), modelsPath: modelsFile, allowModelNetwork: false });
+  await installConfiguredChatAdapters(runtime);
+  await installConfiguredChatAdapters(runtime);
+  const model = runtime.getModel('connection', 'MiniMax-M2')!;
+  const requests: Request[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    requests.push(new Request(input, init));
+    return Response.json({ error: { message: 'fixture rejection' } }, { status: 400 });
+  };
+  try {
+    const context = { messages: [{ role: 'user' as const, content: 'hello', timestamp: Date.now() }] };
+    await runtime.completeSimple(model, context, { maxTokens: 8 });
+    await runtime.complete(model, context, { maxTokens: 8 });
+    await runtime.completeSimple(model, context, { maxTokens: 8, headers: { authorization: 'Bearer manual', 'x-api-key': 'manual-key' } });
+  } finally { globalThis.fetch = originalFetch; }
+  assert.equal(requests.length, 3);
+  for (const request of requests.slice(0, 2)) {
+    assert.equal(request.url, 'https://api.minimaxi.com/anthropic/v1/messages');
+    assert.equal(request.headers.get('authorization'), 'Bearer fixture-key');
+    assert.equal(request.headers.get('x-api-key'), null);
+  }
+  assert.equal(requests[2]!.headers.get('authorization'), 'Bearer manual');
+  assert.equal(requests[2]!.headers.get('x-api-key'), 'manual-key');
+});
+
+test('explicit stored model overrides retain runtime capabilities, limits, price and thinking mappings', async () => {
+  writeFileSync(modelsFile, JSON.stringify({ providers: { fixture: { api: 'openai-completions',
+    baseUrl: 'https://fixture.example/v1', apiKey: 'fixture-key', models: [{ id: 'configured' }],
+    modelOverrides: { configured: { reasoning: true, input: ['text', 'image'], contextWindow: 22000, maxTokens: 1000,
+      cost: { input: 8, output: 9, cacheRead: 1, cacheWrite: 2 }, thinkingLevelMap: { high: 'custom-high', max: null },
+      compat: { supportsDeveloperRole: false } } } } } }));
+  const runtime = await ModelRuntime.create({ authPath: join(home, '.pi', 'auth.json'), modelsPath: modelsFile, allowModelNetwork: false });
+  const before = runtime.getModel('fixture', 'configured')!;
+  await installConfiguredChatAdapters(runtime);
+  const model = runtime.getModel('fixture', 'configured')!;
+  assert.equal(model.reasoning, before.reasoning);
+  assert.deepEqual(model.input, before.input);
+  assert.equal(model.contextWindow, before.contextWindow);
+  assert.equal(model.maxTokens, before.maxTokens);
+  assert.deepEqual(model.cost, before.cost);
+  assert.equal(model.thinkingLevelMap?.high, 'custom-high');
+  assert.equal((model.compat as OpenAICompletionsCompat)?.supportsDeveloperRole, false);
+});
+
+test('a later plugin registration remains authoritative when settings adapters refresh', async () => {
+  writeFileSync(modelsFile, JSON.stringify({ providers: { fixture: { api: 'openai-completions',
+    baseUrl: 'https://fixture.example/v1', apiKey: 'fixture-key', models: [{ id: 'configured', input: ['text'] }] } } }));
+  const runtime = await ModelRuntime.create({ authPath: join(home, '.pi', 'auth.json'), modelsPath: modelsFile, allowModelNetwork: false });
+  await installConfiguredChatAdapters(runtime);
+  runtime.registerProvider('fixture', { api: 'openai-completions', models: [{ ...runtime.getModel('fixture', 'configured')!, id: 'plugin-model' }] });
+  const registration = runtime.getRegisteredProviderConfig('fixture');
+  await refreshConfiguredChatAdapters(runtime);
+  assert.equal(runtime.getRegisteredProviderConfig('fixture'), registration);
+  assert.equal(runtime.getModel('fixture', 'plugin-model')?.id, 'plugin-model');
+  await installConfiguredChatAdapters(runtime);
+  assert.equal(runtime.getRegisteredProviderConfig('fixture'), registration);
+});
+
+test('refreshing metadata does not resurrect removed models from previous adapter registrations', async () => {
+  const source = (id: string) => JSON.stringify({ providers: { fixture: { api: 'openai-completions', baseUrl: 'https://fixture.example/v1', apiKey: 'fixture-key', models: [{ id, input: ['text'] }] } } });
+  writeFileSync(modelsFile, source('old'));
+  const runtime = await ModelRuntime.create({ authPath: join(home, '.pi', 'auth.json'), modelsPath: modelsFile, allowModelNetwork: false });
+  await installConfiguredChatAdapters(runtime);
+  writeFileSync(modelsFile, source('new'));
+  await refreshConfiguredChatAdapters(runtime);
+  assert.equal(runtime.getModel('fixture', 'old'), undefined);
+  assert.equal(runtime.getModel('fixture', 'new')?.id, 'new');
 });

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { globalModelsFile } from "./paths.ts";
+import { globalModelsFile, globalSettingsFile } from "./paths.ts";
 import { isCapabilityToolEnabledInProject, readProjectRuntimeSettings } from "./project-settings.ts";
 import type { JsonValue } from "./types.ts";
 import {
@@ -14,9 +14,12 @@ import {
 
 import { readCapabilityModelDetails, type CapabilityModelDetails } from "../shared/media-capabilities.ts";
 import { migrateCapabilityModelSettings } from "./model-capability-migration.ts";
-import { fetchProviderModelCatalog as fetchAdapterModelCatalog } from "./provider-model-catalog.ts";
+import { fetchProviderModelCatalog as fetchAdapterModelCatalog, fetchChatModelCatalog } from "./provider-model-catalog.ts";
 import { providerProfiles, providerProfile, recommendedCapabilityApi } from "../shared/provider-profiles.ts";
-import { automaticChatHeaders, chatProtocolDefaults } from "../shared/chat-protocol-defaults.ts";
+import { resolveChatRequestHeaders, chatProtocolDefaults } from "../shared/chat-protocol-defaults.ts";
+import { resolveModelConnection } from '../shared/model-connections.ts';
+import { capabilityMode, resolveCapability, type CapabilityMode, type ChatModelMetadata } from '../shared/chat-model-capabilities.ts';
+import { readChatModelMetadata } from './chat-model-metadata.ts';
 
 const supportedApis = new Set([
   "openai-completions",
@@ -63,6 +66,9 @@ export type UiModelConfigModel = {
   api: string;
   baseUrl: string;
   reasoning: boolean;
+  reasoningMode?: CapabilityMode;
+  visionMode?: CapabilityMode;
+  catalog?: ChatModelMetadata;
   thinkingCompat: UiThinkingCompatFormat;
   thinkingLevelMap: UiThinkingLevelMap;
   developerRoleMode: UiDeveloperRoleMode;
@@ -93,6 +99,7 @@ export type UiModelConfigProvider = {
   supportsDeveloperRole: boolean;
   developerRoleMode?: UiDeveloperRoleMode;
   models: UiModelConfigModel[];
+  modelOverrides?: Record<string, JsonValue>;
 };
 
 export type UiModelsConfig = {
@@ -101,6 +108,7 @@ export type UiModelsConfig = {
   providers: UiModelConfigProvider[];
   capabilityModels: UiModelCapabilityGroups;
   projectDisabledCapabilityTools: string[];
+  defaultChatModel?: { provider: string; modelId: string } | null;
 };
 
 export type UiModelCapabilityKind = typeof capabilityKinds[number];
@@ -127,6 +135,7 @@ export type UiCapabilityModelGroup = {
 export type UiModelCapabilityGroups = Record<UiModelCapabilityKind, UiCapabilityModelGroup>;
 
 export type TestProviderModelInput = {
+  testKind?: 'generation' | 'tools';
   profile?: string;
   provider: string;
   baseUrl: string;
@@ -141,6 +150,8 @@ export type TestProviderModelInput = {
 };
 
 export type TestProviderModelResult = {
+  testKind?: 'generation' | 'tools';
+  checkedAt?: string;
   ok: boolean;
   message: string;
   latencyMs: number;
@@ -154,6 +165,7 @@ type ModelsConfigFile = {
 
 type StoredPiAgentUiConfig = {
   providerProfiles?: Record<string, string>;
+  chatModelPreferences?: Record<string, Record<string, { reasoningMode?: CapabilityMode; visionMode?: CapabilityMode }>>;
   capabilityModels?: Partial<Record<UiModelCapabilityKind, StoredCapabilityModelGroup>>;
 };
 
@@ -228,11 +240,37 @@ export function readModelsConfig(): UiModelsConfig {
     path: globalModelsFile,
     exists: existsSync(globalModelsFile),
     providers: Object.entries(config.providers)
-      .map(([providerName, providerConfig]) => ({ ...toUiProvider(providerName, providerConfig), profile: config.piagentui?.providerProfiles?.[providerName] }))
+      .map(([providerName, providerConfig]) => toUiProvider(providerName, providerConfig, config.piagentui?.providerProfiles?.[providerName], config.piagentui?.chatModelPreferences?.[providerName]))
       .sort((a, b) => a.name.localeCompare(b.name)),
     capabilityModels: toUiCapabilityGroups(config.piagentui?.capabilityModels, config),
+    defaultChatModel: readDefaultChatModel(),
     projectDisabledCapabilityTools: []
   };
+}
+
+export function readDefaultChatModel(): { provider: string; modelId: string } | null {
+  try {
+    const value = JSON.parse(readFileSync(globalSettingsFile, 'utf8').replace(/^\uFEFF/, ''));
+    return typeof value.defaultProvider === 'string' && typeof value.defaultModel === 'string'
+      ? { provider: value.defaultProvider, modelId: value.defaultModel } : null;
+  } catch { return null; }
+}
+
+export function saveDefaultChatModel(provider: string, modelId: string): void {
+  const config = readModelsConfig();
+  if ((provider || modelId) && !config.providers.some(item => item.name === provider && item.models.some(model => model.id === modelId))) {
+    throw new Error('默认聊天模型必须是已保存的模型');
+  }
+  let settings: Record<string, unknown> = {};
+  if (existsSync(globalSettingsFile)) {
+    const value = JSON.parse(readFileSync(globalSettingsFile, 'utf8').replace(/^\uFEFF/, ''));
+    if (!isRecord(value)) throw new Error('现有 settings.json 格式无效');
+    settings = value;
+  }
+  if (provider && modelId) { settings.defaultProvider = provider; settings.defaultModel = modelId; }
+  else { delete settings.defaultProvider; delete settings.defaultModel; }
+  mkdirSync(dirname(globalSettingsFile), { recursive: true });
+  writeFileSync(globalSettingsFile, JSON.stringify(settings, null, 2) + '\n', 'utf8');
 }
 
 export function hasEnabledCapabilityModels(kinds: UiModelCapabilityKind[] = [...capabilityKinds], projectDir?: string): boolean {
@@ -265,13 +303,15 @@ export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
       api: model.api.trim(),
       baseUrl: model.baseUrl.trim(),
       reasoning: model.reasoning,
+      reasoningMode: model.reasoningMode,
+      visionMode: model.visionMode,
       thinkingCompat: model.reasoning ? normalizeThinkingCompatFormat(model.thinkingCompat) : "",
       thinkingLevelMap: model.reasoning ? normalizeThinkingLevelMap(model.thinkingLevelMap) : {},
       developerRoleMode: normalizeDeveloperRoleMode(model.developerRoleMode),
       maxTokensField: normalizeMaxTokensField(model.maxTokensField),
       sessionAffinityFormat: normalizeSessionAffinityFormat(model.sessionAffinityFormat),
       strictTools: model.strictTools === true,
-      input: normalizeRuntimeModelInput(providerName, baseUrl, model.id, model.input),
+      input: normalizeModelInput(model.input),
       cost: model.cost,
       contextWindow: normalizeOptionalNumber(model.contextWindow),
       maxTokens: normalizeOptionalNumber(model.maxTokens)
@@ -307,7 +347,13 @@ export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
   const profiles = { ...config.piagentui?.providerProfiles };
   profiles[providerName] = input.profile ?? profiles[originalName] ?? profiles[providerName] ?? providerProfile({ baseUrl, api }).id;
   if (originalName !== providerName) delete profiles[originalName];
-  config.piagentui = { ...config.piagentui, providerProfiles: profiles };
+  const preferences = { ...config.piagentui?.chatModelPreferences };
+  preferences[providerName] = Object.fromEntries(models.map(model => [model.id, {
+    ...(model.reasoningMode ? { reasoningMode: capabilityMode(model.reasoningMode) } : {}),
+    ...(model.visionMode ? { visionMode: capabilityMode(model.visionMode) } : {})
+  }]));
+  if (originalName !== providerName) delete preferences[originalName];
+  config.piagentui = { ...config.piagentui, providerProfiles: profiles, chatModelPreferences: preferences };
   if (originalName !== providerName) {
     for (const group of Object.values(config.piagentui.capabilityModels ?? {})) {
       for (const model of group.models ?? []) if (model.provider === originalName) model.provider = providerName;
@@ -315,6 +361,11 @@ export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
     }
   }
   writeModelsConfigFile(config);
+  const selected = readDefaultChatModel();
+  if (selected?.provider === originalName && (originalName !== providerName || !models.some(model => model.id === selected.modelId))) {
+    if (models.some(model => model.id === selected.modelId)) saveDefaultChatModel(providerName, selected.modelId);
+    else saveDefaultChatModel('', '');
+  }
   return readModelsConfig();
 }
 
@@ -337,6 +388,7 @@ export function deleteProviderConfig(name: string): UiModelsConfig {
   if (!Object.hasOwn(config.providers, name)) throw new Error(`供应商不存在：${name}`);
   delete config.providers[name];
   writeModelsConfigFile(config);
+  if (readDefaultChatModel()?.provider === name) saveDefaultChatModel('', '');
   return readModelsConfig();
 }
 
@@ -361,8 +413,11 @@ export function assertCapabilityModelProtocols(groups: UiModelCapabilityGroups):
 }
 
 export async function fetchProviderModelCatalog(baseUrlInput: string, apiKeyInput: string, apiInput = "openai-completions") {
-  const catalog = await fetchAdapterModelCatalog(baseUrlInput.trim(), resolveTemplateConfigValue(apiKeyInput.trim()) ?? "", apiInput.trim());
-  return catalog ?? { models: await fetchProviderModelIds(baseUrlInput, apiKeyInput, apiInput) };
+  const baseUrl = baseUrlInput.trim();
+  if (!baseUrl) throw new Error('baseUrl 不能为空');
+  const apiKey = resolveTemplateConfigValue(apiKeyInput.trim()) ?? '', api = apiInput.trim();
+  const catalog = await fetchAdapterModelCatalog(baseUrl, apiKey, api);
+  return catalog ?? fetchChatModelCatalog(baseUrl, apiKey, api, buildModelListHeaders(api, apiKey));
 }
 
 export async function fetchProviderModelIds(baseUrlInput: string, apiKeyInput: string, apiInput = "openai-completions"): Promise<string[]> {
@@ -443,6 +498,8 @@ export async function testProviderModel(input: TestProviderModelInput): Promise<
   if (!supportedApis.has(api)) throw new Error(`api 必须是 ${Array.from(supportedApis).join(" / ")}`);
 
   const started = Date.now();
+  const testKind = input.testKind ?? (input.strictTools ? 'tools' : 'generation');
+  const resultDetails = { testKind, checkedAt: new Date().toISOString() };
   const controller = new AbortController();
   let timedOut = false;
   let status: number | undefined;
@@ -467,12 +524,12 @@ export async function testProviderModel(input: TestProviderModelInput): Promise<
       maxTokens: 64,
       ...(Object.keys(compat).length > 0 ? { compat } : {})
     } as Model<Api>;
-    const strictTool = input.strictTools
+    const strictTool = testKind === 'tools'
       ? {
           name: "piagentui_model_test",
           description: "Return the requested test value.",
           parameters: Type.Object({ value: Type.String() }, { additionalProperties: false }),
-          constrainedSampling: { type: "json_schema", strict: "prefer" } as const
+          ...(input.strictTools ? { constrainedSampling: { type: "json_schema", strict: "prefer" } as const } : {})
         }
       : undefined;
     const message = await completeSimple(model, {
@@ -486,7 +543,7 @@ export async function testProviderModel(input: TestProviderModelInput): Promise<
       ...(strictTool ? { tools: [strictTool] } : {})
     }, {
       apiKey,
-      headers: { ...automaticChatHeaders({ profile: input.profile, baseUrl, api }, apiKey), ...(input.authHeader && apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
+      headers: resolveChatRequestHeaders(resolveModelConnection({ profile: input.profile, baseUrl, api }), apiKey, input.authHeader && apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
       signal: controller.signal,
       ...(api === "google-generative-ai"
         ? { fetch: requestFetch }
@@ -497,7 +554,7 @@ export async function testProviderModel(input: TestProviderModelInput): Promise<
               return response;
             }
           }),
-      maxTokens: input.strictTools ? 32 : 8,
+      maxTokens: testKind === 'tools' ? 64 : 8,
       maxRetries: 0,
       timeoutMs: 30000,
       onResponse(response) {
@@ -509,6 +566,7 @@ export async function testProviderModel(input: TestProviderModelInput): Promise<
       const errorMessage = message.errorMessage || (timedOut ? "测试超时（30 秒）" : "模型请求失败");
       status ??= extractHttpStatus(errorMessage);
       return {
+        ...resultDetails,
         ok: false,
         status,
         latencyMs,
@@ -519,18 +577,20 @@ export async function testProviderModel(input: TestProviderModelInput): Promise<
       .filter((item): item is Extract<typeof item, { type: "text" }> => item.type === "text")
       .map((item) => item.text)
       .join(" ");
-    const returnedToolCall = message.content.some((item) => item.type === "toolCall" && item.name === strictTool?.name);
+    const returnedToolCall = message.content.some((item) => item.type === "toolCall" && item.name === strictTool?.name && item.arguments.value === 'ok');
     return {
-      ok: true,
+      ...resultDetails,
+      ok: testKind === 'tools' ? returnedToolCall : !!assistantText.trim(),
       status,
       latencyMs,
-      message: input.strictTools
-        ? returnedToolCall ? "严格工具请求成功，模型返回了有效工具调用" : "严格工具请求已被上游接受"
-        : trimForDisplay(assistantText || "请求成功")
+      message: testKind === 'tools'
+        ? returnedToolCall ? `${input.strictTools ? '严格工具请求' : '工具调用'}成功，模型返回了有效参数；未执行工具` : '请求已被接受，但模型没有返回符合测试要求的工具参数'
+        : assistantText.trim() ? `文字生成成功：${trimForDisplay(assistantText)}` : '请求已被接受，但没有返回文字内容'
     };
   } catch (error) {
     status ??= extractProviderErrorStatus(error);
     return {
+      ...resultDetails,
       ok: false,
       status,
       latencyMs: Date.now() - started,
@@ -656,8 +716,12 @@ function writeModelsConfigFile(config: ModelsConfigFile | Record<string, unknown
   writeFileSync(globalModelsFile, `${JSON.stringify(config, null, 2)}\n`, "utf8");
 }
 
-function toUiProvider(providerName: string, providerConfig: StoredProviderConfig): UiModelConfigProvider {
+function toUiProvider(providerName: string, providerConfig: StoredProviderConfig, profile?: string, preferences?: NonNullable<StoredPiAgentUiConfig['chatModelPreferences']>[string]): UiModelConfigProvider {
+  const connection = { ...providerConfig, name: providerName, profile, baseUrl: providerConfig.baseUrl ?? '' };
+  let key = '';
+  try { key = resolveTemplateConfigValue(providerConfig.apiKey ?? '') ?? ''; } catch { /* Command credentials are resolved by the runtime only. */ }
   return {
+    profile,
     name: providerName,
     displayName: providerConfig.name ?? providerName,
     baseUrl: providerConfig.baseUrl ?? "",
@@ -666,23 +730,30 @@ function toUiProvider(providerName: string, providerConfig: StoredProviderConfig
     authHeader: providerConfig.authHeader ?? false,
     supportsDeveloperRole: readSupportsDeveloperRole(providerConfig.compat),
     developerRoleMode: readDeveloperRoleMode(providerConfig.compat),
-    models: (providerConfig.models ?? []).map((model) => ({
+    ...(providerConfig.modelOverrides ? { modelOverrides: providerConfig.modelOverrides } : {}),
+    models: (providerConfig.models ?? []).map((model) => {
+      const catalog = readChatModelMetadata(resolveModelConnection(connection, model), model.id, key);
+      const reasoningMode = preferences?.[model.id]?.reasoningMode ?? (model.reasoning === undefined ? 'auto' : model.reasoning ? 'supported' : 'unsupported');
+      const visionMode = preferences?.[model.id]?.visionMode ?? (model.input === undefined ? 'auto' : model.input.includes('image') ? 'supported' : 'unsupported');
+      const reasoning = resolveCapability(reasoningMode, catalog?.reasoning) === true;
+      const vision = resolveCapability(visionMode, catalog?.vision) === true;
+      return {
       id: model.id,
       name: model.name ?? "",
       api: model.api ?? "",
       baseUrl: model.baseUrl ?? "",
-      reasoning: model.reasoning ?? false,
+      reasoning, reasoningMode, visionMode, catalog,
       thinkingCompat: readThinkingCompatFormat(model.compat),
       thinkingLevelMap: readThinkingLevelMap(model.thinkingLevelMap),
       developerRoleMode: readDeveloperRoleMode(model.compat),
       maxTokensField: readMaxTokensField(model.compat),
       sessionAffinityFormat: readSessionAffinityFormat(model.compat),
       strictTools: resolveModelStrictToolSupport(model.api ?? providerConfig.api, model.compat, providerConfig.compat),
-      input: normalizeRuntimeModelInput(providerName, providerConfig.baseUrl, model.id, model.input),
+      input: vision ? ['text', 'image'] : ['text'],
       cost: readUiModelCost(model.cost),
       contextWindow: model.contextWindow ?? null,
       maxTokens: model.maxTokens ?? null
-    }))
+    }; })
   };
 }
 
@@ -799,7 +870,8 @@ function normalizeStoredPiAgentUi(value: unknown): StoredPiAgentUiConfig | undef
   if (!isRecord(value)) return undefined;
   const capabilityModels = normalizeStoredCapabilityGroups(value.capabilityModels);
   const providerProfiles = readStringRecord(value.providerProfiles);
-  return capabilityModels || providerProfiles ? { capabilityModels, providerProfiles } : undefined;
+  const chatModelPreferences = isRecord(value.chatModelPreferences) ? value.chatModelPreferences as StoredPiAgentUiConfig['chatModelPreferences'] : undefined;
+  return capabilityModels || providerProfiles || chatModelPreferences ? { capabilityModels, providerProfiles, chatModelPreferences } : undefined;
 }
 
 function normalizeStoredCapabilityGroups(value: unknown): Partial<Record<UiModelCapabilityKind, StoredCapabilityModelGroup>> | undefined {
@@ -889,7 +961,7 @@ function normalizeStoredModel(value: Record<string, unknown>): StoredModelConfig
     baseUrl: readOptionalString(value.baseUrl),
     reasoning: typeof value.reasoning === "boolean" ? value.reasoning : undefined,
     thinkingLevelMap: readJsonValue(value.thinkingLevelMap),
-    input: normalizeModelInput(Array.isArray(value.input) ? value.input.filter((item) => typeof item === "string") : undefined),
+    input: Array.isArray(value.input) ? normalizeModelInput(value.input.filter((item) => typeof item === "string")) : undefined,
     cost: readJsonValue(value.cost),
     contextWindow: readOptionalNumber(value.contextWindow),
     maxTokens: readOptionalNumber(value.maxTokens),
@@ -905,9 +977,9 @@ function mergeStoredModel(existing: StoredModelConfig | undefined, input: UiMode
     ...(input.name ? { name: input.name } : { name: undefined }),
     ...(input.api ? { api: input.api } : { api: undefined }),
     ...(input.baseUrl ? { baseUrl: input.baseUrl } : { baseUrl: undefined }),
-    reasoning: input.reasoning ? true : undefined,
+    reasoning: input.reasoningMode === 'auto' ? undefined : input.reasoningMode ? input.reasoningMode === 'supported' : input.reasoning ? true : undefined,
     thinkingLevelMap: Object.keys(input.thinkingLevelMap).length > 0 ? input.thinkingLevelMap : undefined,
-    input: input.input.length > 0 ? input.input : undefined,
+    input: input.visionMode === 'auto' ? undefined : input.visionMode ? input.visionMode === 'supported' ? ['text', 'image'] : ['text'] : input.input.length > 0 ? input.input : undefined,
     cost: mergeStoredModelCost(existing?.cost, input.cost),
     contextWindow: input.contextWindow ?? undefined,
     maxTokens: input.maxTokens ?? undefined,
@@ -977,14 +1049,7 @@ function normalizeModelInput(value: string[] | undefined): string[] {
 }
 
 export function normalizeRuntimeModelInput(providerName: string, baseUrl: string | undefined, modelId: string, value: string[] | undefined): string[] {
-  const normalized = normalizeModelInput(value);
-  if (isKnownTextOnlyVisionIncompatibleModel(providerName, baseUrl, modelId)) return ["text"];
-  return normalized;
-}
-
-function isKnownTextOnlyVisionIncompatibleModel(providerName: string, baseUrl: string | undefined, modelId: string): boolean {
-  const value = `${providerName} ${baseUrl ?? ""} ${modelId}`.toLowerCase();
-  return value.includes("deepseek");
+  return normalizeModelInput(value);
 }
 
 export function normalizeThinkingCompatFormat(value: string): UiThinkingCompatFormat {

@@ -26,6 +26,7 @@ import { mergeCapabilityRequestDefaults, speechAudioFormats, type CapabilityRequ
 import { speechParameterRules, openRouterVideoCapabilities, adaptMediaInputParameters } from "../../../shared/provider-capabilities.ts";
 import type { MediaModelCapabilities } from "../../../shared/media-capabilities.ts";
 import { capabilityConnectionBaseUrl } from "../../../shared/provider-profiles.ts";
+import { resolveModelConnection } from '../../../shared/model-connections.ts';
 import { requestResponsesImage } from "./responses-image.ts";
 import { requestNativeImage, requestNativeVideo } from "./native-media-adapters.ts";
 import { requestProviderImage, requestProviderVideo, type AdapterHttp } from "./media-adapters.ts";
@@ -410,15 +411,16 @@ function resolveCapabilityModel(kind: ExecutableCapabilityKind, requested: strin
 
   const model = findCapabilityModel(kind, enabledModels, group.defaultModel, requested);
   const provider = config.providers.find((item) => item.name === model.provider);
-  const baseUrl = trimTrailingSlash(model.baseUrl.trim() || capabilityConnectionBaseUrl(kind, provider) || "");
+  const connection = resolveModelConnection(provider, model, kind);
+  const baseUrl = connection.baseUrl;
   if (!baseUrl) throw new Error(`${capabilityKindLabel(kind)} 模型缺少 API 地址：${capabilityModelKey(model)}`);
 
   return {
     key: capabilityModelKey(model),
-    model,
+    model: { ...model, api: connection.api },
     provider,
     baseUrl,
-    apiKey: resolveSecret(model.apiKey.trim() || provider?.apiKey.trim() || ""),
+    apiKey: resolveSecret(connection.apiKey),
     timeoutMs: resolveCapabilityTimeoutMs(kind, model.timeoutMs)
   };
 }
