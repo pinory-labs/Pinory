@@ -2224,7 +2224,6 @@ export default defineComponent({
         return data.authenticated;
       } catch (error) {
         authError.value = `认证状态读取失败：${error instanceof Error ? error.message : String(error)}`;
-        authStatus.value = { required: true, authenticated: false, mode: "token", localBypass: false };
         return false;
       } finally {
         isAuthChecking.value = false;
@@ -2245,10 +2244,10 @@ export default defineComponent({
         });
         const data = (await response.json().catch(() => ({}))) as { error?: string };
         if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
-        authToken.value = "";
-        authPassword.value = "";
         const authenticated = await loadAuthStatus();
         if (authenticated) {
+          authToken.value = "";
+          authPassword.value = "";
           await loadBootstrap();
         }
       } catch (error) {
@@ -8665,6 +8664,7 @@ export default defineComponent({
       startRenameSession,
       stopGeneration,
       submitLogin,
+      initializeApp,
       submitPrompt,
       streamElapsedSeconds,
       liveStreamStatusLabel,

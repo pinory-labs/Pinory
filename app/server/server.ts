@@ -82,6 +82,7 @@ import { createMessagePage, normalizeSessionPathMessages } from "./session-messa
 import { findEnabledPluginUiPanel, resolvePluginUiPanelAsset, resolvePluginUiPanelHostedMedia, resolvePluginUiPanelMedia } from "../core/plugin-ui-panels.ts";
 import { invalidatePluginUiRuntime, isPluginUiActionPayloadValid, loadPluginUiRuntime } from "../core/plugin-ui-runtime.ts";
 import { requiresApiAuthentication } from "./api-auth-policy.ts";
+import { authCookieName, clearAuthCookie, createAuthCookie, parseCookies } from "./auth-cookie.ts";
 import { applyGitReviewAction, readGitReviewDiff, readGitReviewSummary, type GitReviewAction } from "../core/git-review.ts";
 import { emptyTurnReview, readLatestTurnReview, readLatestTurnReviewDiff } from "../core/turn-review.ts";
 import {
@@ -106,7 +107,6 @@ const uiPanelSessionOwnershipCacheLimit = 512;
 const uiPanelSessionOwnershipCache = new Map<string, { projectPath: string; expiresAt: number }>();
 const defaultMessageLimit = 200;
 const maxMessageLimit = 1000;
-const authCookieName = "piagentui_auth";
 const piPackageVersion = readPiPackageVersion();
 const runtimePreloadDelayMs = 1200;
 const projectPluginStartupDelayMs = 5000;
@@ -245,7 +245,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   const pathname = url.pathname;
 
   if (pathname === "/api/auth/status" && request.method === "GET") {
-    sendJson(response, 200, getAuthStatus(request));
+    sendJson(response, 200, getAuthStatus(request, response));
     return;
   }
 
@@ -270,7 +270,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
 
-  if (requiresApiAuthentication(pathname) && !isRequestAuthenticated(request)) {
+  if (requiresApiAuthentication(pathname) && !isRequestAuthenticated(request, response)) {
     sendJson(response, 401, { error: "Unauthorized", authRequired: true });
     return;
   }
@@ -1441,10 +1441,11 @@ async function handleSecretBrokerWorkerRequest(
   }
 }
 
-function getAuthStatus(request: IncomingMessage): JsonValue {
+function getAuthStatus(request: IncomingMessage, response: ServerResponse): JsonValue {
   const settings = readAppAuthSettings();
   const localBypass = isLocalRequest(request);
   const authenticated = settings.mode === "none" || localBypass || isAuthCookieValid(request, settings);
+  if (authenticated && settings.mode !== "none" && !localBypass) renewAuthCookie(request, response);
   const status: Record<string, JsonValue> = {
     required: settings.mode !== "none" && !localBypass,
     authenticated,
@@ -1485,9 +1486,17 @@ async function handleAuthLogin(request: IncomingMessage, response: ServerRespons
   });
 }
 
-function isRequestAuthenticated(request: IncomingMessage): boolean {
+function isRequestAuthenticated(request: IncomingMessage, response: ServerResponse): boolean {
   const settings = readAppAuthSettings();
-  return settings.mode === "none" || isLocalRequest(request) || isAuthCookieValid(request, settings);
+  if (settings.mode === "none" || isLocalRequest(request)) return true;
+  if (!isAuthCookieValid(request, settings)) return false;
+  renewAuthCookie(request, response);
+  return true;
+}
+
+function renewAuthCookie(request: IncomingMessage, response: ServerResponse): void {
+  const value = parseCookies(request.headers.cookie ?? "")[authCookieName];
+  if (value) response.setHeader("Set-Cookie", createAuthCookie(value));
 }
 
 function isAuthCookieValid(request: IncomingMessage, settings: AppAuthSettings): boolean {
@@ -1515,27 +1524,6 @@ function createPasswordCookieValue(settings: AppAuthSettings, username: string):
 
 function signSession(settings: AppAuthSettings, username: string): string {
   return createHmac("sha256", settings.sessionSecret).update(username).digest("hex");
-}
-
-function createAuthCookie(value: string): string {
-  return `${authCookieName}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax`;
-}
-
-function clearAuthCookie(): string {
-  return `${authCookieName}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
-}
-
-function parseCookies(header: string): Record<string, string> {
-  const cookies: Record<string, string> = {};
-  for (const part of header.split(";")) {
-    const index = part.indexOf("=");
-    if (index === -1) continue;
-    const key = part.slice(0, index).trim();
-    const value = part.slice(index + 1).trim();
-    if (!key) continue;
-    cookies[key] = decodeURIComponent(value);
-  }
-  return cookies;
 }
 
 function isLocalRequest(request: IncomingMessage): boolean {

@@ -1,9 +1,13 @@
 <template>
     <div class="app-shell" :class="{ dark: isDarkMode }" @pointerdown.capture="handlePointerDown">
-      <section v-if="isAuthChecking" class="auth-screen">
+      <section v-if="isAuthChecking || !authStatus" class="auth-screen">
         <div class="auth-card">
           <strong>PiAgentUI</strong>
-          <span>正在检查登录状态...</span>
+          <span v-if="isAuthChecking">正在检查登录状态...</span>
+          <template v-else>
+            <p class="auth-error">{{ authError || '暂时无法连接服务器，请重试。' }}</p>
+            <button class="primary" type="button" @click="void initializeApp()">重试连接</button>
+          </template>
         </div>
       </section>
       <section v-else-if="authRequired && !authAuthenticated" class="auth-screen">

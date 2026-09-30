@@ -34,6 +34,8 @@ Web 前台不是唯一入口，只是后台核心的一个客户端。TUI 也应
 
 本机访问 `127.0.0.1` / `localhost` 默认绕过登录。非本机访问由 `userdata\.pi\web-auth.json` 控制，`mode` 支持 `none`、`token`、`password` 三种。开发模式下 Vite 代理必须带 `X-Forwarded-For`，后端优先用这个地址判断是否本机请求。
 
+远程登录使用 `HttpOnly`、`SameSite=Lax`、`Path=/` 的持久 Cookie，`Max-Age` 和 `Expires` 均设为 30 天；每次通过 Cookie 鉴权的 API 请求（包括认证状态查询）都会续期。已有会话 Cookie 在再次通过鉴权时自动升级为持久 Cookie。登录凭据沿用 `web-auth.json`，服务重启不改变有效登录；注销按同一 Cookie 名称和路径立即清除。认证状态请求失败表示连接未确认，前端保留已知认证状态；首次加载失败显示“重试连接”，只有服务端明确返回未登录才显示相应登录表单。
+
 ## 启动加载
 
 后端必须先完成 HTTP 监听，再加载较重的 PiAgent 运行时模块。`@earendil-works/pi-coding-agent`、`@earendil-works/pi-ai`、会话 RPC、session reader 和资源合成属于聊天常用核心，监听后会延迟很短时间在后台预热；用户真正发起聊天或读取会话时复用同一份加载结果。
