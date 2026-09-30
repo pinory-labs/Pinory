@@ -1809,6 +1809,11 @@
                             超时（秒）
                             <input v-model.number="capabilityTimeoutSeconds" type="number" min="1" step="1" placeholder="留空使用系统超时" />
                           </label>
+                          <CapabilitySpeechSettings
+                            v-if="activeCapabilityKind === 'textToSpeech' || activeCapabilityKind === 'speechToText'"
+                            :model="selectedCapabilityModel"
+                            :kind="activeCapabilityKind"
+                          />
                         </div>
                         <div class="model-card-options">
                           <label>
@@ -1821,7 +1826,9 @@
                             默认
                           </label>
                         </div>
-                        <p class="settings-note">尺寸、比例、时长、质量和附件用途可在对话中提出；未指定的可选参数由上游决定，不支持的要求会明确提示。</p>
+                        <p v-if="activeCapabilityKind === 'imageGeneration' || activeCapabilityKind === 'videoGeneration'" class="settings-note">生成规格可在对话中提出，优先于已配置的默认参数；均未指定时由上游决定。参数调整会返回说明。</p>
+                        <p v-if="activeCapabilityKind === 'textToSpeech'" class="settings-note">可选择常用音色或填写自定义音色 ID；本次对话指定的音色优先。</p>
+                        <p v-if="activeCapabilityKind === 'speechToText'" class="settings-note">识别语言留空时自动识别；本次对话指定的语言优先。</p>
                         <p v-if="activeCapabilityKind === 'embedding'" class="settings-note">留空使用模型默认维度。已有知识库索引使用的维度应保持一致。</p>
                       </article>
                     </section>

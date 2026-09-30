@@ -3958,14 +3958,14 @@ function readCapabilityModelGroup(body: Record<string, unknown>, key: UiModelCap
     throw new Error("Invalid request");
   }
   const record = value as Record<string, unknown>;
-  const models = readCapabilityModels(record, "models");
+  const models = readCapabilityModels(record, "models", key);
   return {
     defaultModel: readOptionalString(record, "defaultModel") ?? "",
     models
   };
 }
 
-function readCapabilityModels(body: Record<string, unknown>, key: string): UiCapabilityModelConfig[] {
+function readCapabilityModels(body: Record<string, unknown>, key: string, kind: UiModelCapabilityKind): UiCapabilityModelConfig[] {
   const value = body[key];
   if (value === undefined) return [];
   if (!Array.isArray(value)) {
@@ -3988,7 +3988,7 @@ function readCapabilityModels(body: Record<string, unknown>, key: string): UiCap
       output: readStringArray(record, "output"),
       dimensions: readNullableNumber(record, "dimensions"),
       timeoutMs: readNullableNumber(record, "timeoutMs"),
-      ...readCapabilityModelDetails(record)
+      ...readCapabilityModelDetails(record, kind)
     };
   });
 }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { createServer } from "node:http";
@@ -120,6 +120,75 @@ test("generation tool returns adaptation notes and actual parameters to the agen
       assert.ok(result.details.parameterNotes?.some(note => note.includes("format=GIF") && note.includes("已省略")));
       assert.match(result.content.map(item => item.text).join("\n"), /参数适配：[\s\S]*size=1920x1080 已适配为 1536x1024/);
     });
+  } finally {
+    if (previousKinds === undefined) delete process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS;
+    else process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS = previousKinds;
+  }
+});
+
+test("saved defaults reach outgoing requests, call overrides win, and clearing settings restores upstream defaults", async () => {
+  const { readModelsConfig, saveCapabilityModelsConfig } = await import("../../model-config.ts");
+  const { writeProjectRuntimeSettings } = await import("../../project-settings.ts");
+  const projectDir = join(testHome, "defaults-project");
+  writeProjectRuntimeSettings(projectDir, { disabledCapabilityTools: [] });
+  writeFileSync(join(projectDir, "input.wav"), Buffer.from("fixture audio"));
+  const groups = readModelsConfig().capabilityModels;
+  const base = { ...createResolvedModel().model, provider: "fixture", baseUrl: "https://fixture.example/v1", apiKey: "fixture-key" };
+  groups.imageGeneration = { defaultModel: "fixture/gpt-image-1", models: [{ ...base, id: "gpt-image-1",
+    defaults: { size: "1024x1024", quality: "low", format: "png" } }] };
+  groups.videoGeneration = { defaultModel: "fixture/video", models: [{ ...base, id: "video", api: "openai-videos",
+    defaults: { aspectRatio: "16:9", durationSeconds: 8 } }] };
+  groups.textToSpeech = { defaultModel: "fixture/speech", models: [{ ...base, id: "speech", api: "openai-audio-speech",
+    defaults: { voice: "custom-voice", format: "wav" } }] };
+  groups.speechToText = { defaultModel: "fixture/transcribe", models: [{ ...base, id: "transcribe", api: "openai-audio-transcriptions",
+    defaults: { language: "zh", prompt: "project terms" } }] };
+  saveCapabilityModelsConfig({ capabilityModels: groups });
+  type Tool = { name: string; execute: (id: string, params: Record<string, unknown>, signal: undefined, update: undefined, ctx: ExtensionContext) => Promise<unknown> };
+  const tools = new Map<string, Tool>();
+  const previousKinds = process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS;
+  const ctx = { cwd: projectDir, sessionManager: { getSessionId: () => "defaults-session", getLeafId: () => null } } as unknown as ExtensionContext;
+  const images: Record<string, unknown>[] = [], speech: Record<string, unknown>[] = [], transcripts: Record<string, unknown>[] = [];
+  let video: Record<string, unknown> | undefined;
+  try {
+    process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS = "imageGeneration,videoGeneration,textToSpeech,speechToText";
+    modelCapabilities({ on() {}, registerTool(tool: Tool) { tools.set(tool.name, tool); } } as unknown as ExtensionAPI);
+    const run = (name: string, params: Record<string, unknown>) => tools.get(name)!.execute("defaults-test", params, undefined, undefined, ctx);
+    await withFetch(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/images/generations")) {
+        images.push(JSON.parse(String(init?.body)));
+        return imageResponse();
+      }
+      if (url.endsWith("/audio/speech")) {
+        speech.push(JSON.parse(String(init?.body)));
+        return new Response(new Uint8Array(Buffer.from("fixture audio")), { headers: { "content-type": "audio/wav" } });
+      }
+      const form = init?.body as unknown as UndiciFormData;
+      if (url.endsWith("/audio/transcriptions")) {
+        transcripts.push({ language: form.get("language"), prompt: form.get("prompt") });
+        return new Response(JSON.stringify({ text: "transcribed" }), { headers: { "content-type": "application/json" } });
+      }
+      assert.ok(url.endsWith("/videos"));
+      video = { size: form.get("size"), seconds: form.get("seconds") };
+      return new Response("fixture rejection after inspecting payload", { status: 400 });
+    }, async () => {
+      await run("image_generate", { prompt: "configured" });
+      await run("image_generate", { prompt: "override", size: "1536x1024", quality: "high", format: "webp" });
+      groups.imageGeneration.models[0]!.defaults = undefined;
+      saveCapabilityModelsConfig({ capabilityModels: groups });
+      await run("image_generate", { prompt: "upstream defaults" });
+      await run("text_to_speech", { text: "configured" });
+      await run("text_to_speech", { text: "override", voice: "another-voice", format: "mp3" });
+      await run("speech_to_text", { audioPath: "input.wav" });
+      await run("speech_to_text", { audioPath: "input.wav", language: "en", prompt: "other terms" });
+      await assert.rejects(run("video_generate", { prompt: "portrait override", aspectRatio: "9:16" }), /fixture rejection after inspecting payload/);
+    });
+    assert.deepEqual(images.map(body => [body.size, body.quality, body.output_format]), [
+      ["1024x1024", "low", "png"], ["1536x1024", "high", "webp"], [undefined, undefined, undefined]
+    ]);
+    assert.deepEqual(speech.map(body => [body.voice, body.response_format]), [["custom-voice", "wav"], ["another-voice", "mp3"]]);
+    assert.deepEqual(transcripts, [{ language: "zh", prompt: "project terms" }, { language: "en", prompt: "other terms" }]);
+    assert.deepEqual(video, { size: "720x1280", seconds: "8" });
   } finally {
     if (previousKinds === undefined) delete process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS;
     else process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS = previousKinds;

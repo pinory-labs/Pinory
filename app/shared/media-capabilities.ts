@@ -1,4 +1,6 @@
 import { mediaProtocolCapabilities, type MediaOperation, type ReferenceImageFormat } from "./model-capability-protocols.ts";
+import type { CapabilityProtocolKind } from "./model-capability-protocols.ts";
+import { readCapabilityRequestDefaults, type CapabilityRequestDefaults } from "./capability-request-defaults.ts";
 
 export type GenerationParameter = "size" | "aspectRatio" | "durationSeconds" | "quality" | "format";
 export type GenerationParameterRule = {
@@ -26,6 +28,7 @@ export type MediaInputLimits = {
   maxInputImagePixels?: number;
 };
 export type CapabilityModelDetails = {
+  defaults?: CapabilityRequestDefaults;
   capabilities?: MediaModelCapabilities;
   transport?: CapabilityTransport;
   limits?: MediaInputLimits;
@@ -53,7 +56,7 @@ const modelCatalog: Record<string, MediaModelCapabilities> = {
   "google-generative-ai/gemini-2.5-flash-image": { parameters: { size: false, aspectRatio: { values: geminiRatios.filter(ratio => !["1:4", "4:1", "1:8", "8:1"].includes(ratio)) } } }
 };
 
-export function readCapabilityModelDetails(value: Record<string, unknown>): CapabilityModelDetails {
+export function readCapabilityModelDetails(value: Record<string, unknown>, kind?: CapabilityProtocolKind): CapabilityModelDetails {
   const result: Record<string, unknown> = {};
   for (const field of ["capabilities", "transport", "limits"]) {
     const details = value[field];
@@ -62,6 +65,8 @@ export function readCapabilityModelDetails(value: Record<string, unknown>): Capa
     result[field] = structuredClone(details);
   }
   const details = result as CapabilityModelDetails;
+  const defaults = readCapabilityRequestDefaults(value.defaults, kind);
+  if (defaults) details.defaults = defaults;
   const caps = details.capabilities;
   if (caps?.operations !== undefined && (!Array.isArray(caps.operations) || caps.operations.some(operation => !["text", "reference", "keyframe"].includes(operation)))) {
     throw new Error("模型输入用途必须是 text / reference / keyframe");

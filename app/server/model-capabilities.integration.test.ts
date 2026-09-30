@@ -50,6 +50,10 @@ test("HTTP functional-model save preserves capabilities, removes preferences and
     model.capabilities.parameters = { durationSeconds: { minimum: 4, maximum: 8 } };
     model.transport = { referenceImageFormat: "url" };
     model.limits = { maxInputBytes: 8_000_000 };
+    model.defaults = { durationSeconds: 6, aspectRatio: "16:9" };
+    groups.textToSpeech.models = [{ ...model, id: "speech", api: "openai-audio-speech", input: ["text"], output: ["audio"],
+      capabilities: undefined, transport: undefined, limits: undefined, defaults: { voice: "custom-voice" } }];
+    groups.textToSpeech.defaultModel = "fixture/speech";
     const post = () => fetch(`${origin}/api/models-config/capabilities`, {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ capabilityModels: groups })
     });
@@ -59,11 +63,21 @@ test("HTTP functional-model save preserves capabilities, removes preferences and
     assert.deepEqual(after.capabilityModels.videoGeneration.models[0].transport, model.transport);
     assert.deepEqual(after.capabilityModels.videoGeneration.models[0].limits, model.limits);
     assert.equal(after.capabilityModels.videoGeneration.models[0].timeoutMs, 90_000);
+    assert.deepEqual(after.capabilityModels.videoGeneration.models[0].defaults, model.defaults);
+    assert.equal(after.capabilityModels.textToSpeech.models[0].defaults.voice, "custom-voice");
+    groups.textToSpeech.models[0].defaults = {};
+    assert.equal((await post()).status, 200);
+    const cleared = await (await fetch(`${origin}/api/models-config`)).json();
+    assert.equal(cleared.capabilityModels.textToSpeech.models[0].defaults, undefined);
     const saved = readFileSync(modelsPath, "utf8");
     assert.deepEqual(JSON.parse(saved).providers, JSON.parse(old).providers);
     assert.deepEqual(JSON.parse(saved).other, { keep: true });
     const backups = readdirSync(dirname(modelsPath)).filter(name => name.includes("before-capability-v2"));
     assert.equal(backups.length, 0);
+    model.defaults.voice = "alloy";
+    assert.equal((await post()).status, 400);
+    assert.equal(readFileSync(modelsPath, "utf8"), saved);
+    delete model.defaults.voice;
     model.capabilities.parameters.durationSeconds = { minimum: 12, maximum: 4 };
     const invalid = await post();
     assert.equal(invalid.status, 400);

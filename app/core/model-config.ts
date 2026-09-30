@@ -708,7 +708,7 @@ function toUiCapabilityModel(kind: UiModelCapabilityKind, model: StoredCapabilit
     output: normalizeStringList(model.output, defaultCapabilityOutput[kind]),
     dimensions: model.dimensions ?? null,
     timeoutMs: model.timeoutMs ?? null,
-    ...readCapabilityModelDetails(model as unknown as Record<string, unknown>)
+    ...readCapabilityModelDetails(model as unknown as Record<string, unknown>, kind)
   };
 }
 
@@ -739,6 +739,7 @@ function normalizeCapabilityModelForStore(kind: UiModelCapabilityKind, model: Ui
   const id = model.id.trim();
   if (!id) return null;
   const provider = model.provider.trim();
+  const details = readCapabilityModelDetails(model as unknown as Record<string, unknown>, kind);
   return {
     id,
     name: model.name.trim() || undefined,
@@ -752,7 +753,8 @@ function normalizeCapabilityModelForStore(kind: UiModelCapabilityKind, model: Ui
     output: normalizeStringList(model.output, defaultCapabilityOutput[kind]),
     dimensions: normalizeOptionalNumber(model.dimensions) ?? undefined,
     timeoutMs: normalizeOptionalNumber(model.timeoutMs) ?? undefined,
-    capabilities: model.capabilities, transport: model.transport, limits: model.limits
+    defaults: details.defaults,
+    capabilities: details.capabilities, transport: details.transport, limits: details.limits
   };
 }
 
@@ -770,7 +772,7 @@ function normalizeStoredCapabilityGroups(value: unknown): Partial<Record<UiModel
     if (!isRecord(rawGroup)) continue;
     const models = Array.isArray(rawGroup.models)
       ? rawGroup.models
-        .map((model) => (isRecord(model) ? normalizeStoredCapabilityModel(model) : null))
+        .map((model) => (isRecord(model) ? normalizeStoredCapabilityModel(model, kind) : null))
         .filter((model) => model !== null)
       : [];
     result[kind] = {
@@ -781,7 +783,7 @@ function normalizeStoredCapabilityGroups(value: unknown): Partial<Record<UiModel
   return Object.keys(result).length > 0 ? result : undefined;
 }
 
-function normalizeStoredCapabilityModel(value: Record<string, unknown>): StoredCapabilityModelConfig | null {
+function normalizeStoredCapabilityModel(value: Record<string, unknown>, kind: UiModelCapabilityKind): StoredCapabilityModelConfig | null {
   const id = readOptionalString(value.id);
   if (!id) return null;
   return {
@@ -797,7 +799,7 @@ function normalizeStoredCapabilityModel(value: Record<string, unknown>): StoredC
     output: Array.isArray(value.output) ? value.output.filter((item): item is string => typeof item === "string") : undefined,
     dimensions: readOptionalNumber(value.dimensions),
     timeoutMs: readOptionalNumber(value.timeoutMs),
-    ...readCapabilityModelDetails(value)
+    ...readCapabilityModelDetails(value, kind)
   };
 }
 

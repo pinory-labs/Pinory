@@ -22,6 +22,7 @@ import {
   type SubmittedMediaTask
 } from "../../media-task-registry.ts";
 import { isCapabilityToolEnabledInProject, readProjectRuntimeSettings } from "../../project-settings.ts";
+import { mergeCapabilityRequestDefaults, speechAudioFormats } from "../../../shared/capability-request-defaults.ts";
 import {
   estimateBase64DecodedBytes,
   estimateDataUrlDecodedBytes,
@@ -123,7 +124,7 @@ const capabilityToolPromptGuidance: Record<string, string> = {
   speech_to_text: "Use `speech_to_text` when the user asks to transcribe, summarize spoken audio, or convert a voice file to text."
 };
 
-const generationParameterGuidance = "Only pass generation options explicitly requested by the user, preserving their requested values. Omit unspecified optional values so the upstream uses its defaults. The adapter normalizes explicit duration, resolution and aspect ratio to supported ranges or nearest supported values, and omits unsupported options. Report any returned parameter adaptation notes. Never invent defaults, switch models, or hide structured requirements in the prompt.";
+const generationParameterGuidance = "Only pass generation options explicitly requested by the user, preserving their requested values. Omit unspecified optional values so configured model defaults apply, followed by upstream defaults. The adapter normalizes duration, resolution and aspect ratio to supported ranges or nearest supported values, and omits unsupported options. Report any returned parameter adaptation notes. Never invent defaults, switch models, or hide structured requirements in the prompt.";
 
 const mediaTaskQuickResultWaitMs = 1_000;
 
@@ -161,7 +162,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
       if (signal?.aborted) throw new DOMException("image_generate aborted", "AbortError");
       const resolved = resolveCapabilityModel("imageGeneration", "", ctx.cwd);
       const parameterNotes: string[] = [];
-      const generation = validateMediaRequestParameters(resolved, params, parameterNotes);
+      const generation = validateMediaRequestParameters(resolved, mergeCapabilityRequestDefaults(resolved.model.defaults, params), parameterNotes);
       const inputImagePaths = normalizeStringArray(params.inputImagePaths);
       const inputImages = await resolveImageInputValues(resolved, "imageGeneration", ctx.cwd, inputImagePaths, "inputImagePaths", sessionId);
       throwIfCapabilityAborted(signal, "image_generate");
@@ -228,7 +229,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
       if (signal?.aborted) throw new DOMException("video_generate aborted", "AbortError");
       const resolved = resolveCapabilityModel("videoGeneration", "", ctx.cwd);
       const parameterNotes: string[] = [];
-      const generation = validateMediaRequestParameters(resolved, params, parameterNotes);
+      const generation = validateMediaRequestParameters(resolved, mergeCapabilityRequestDefaults(resolved.model.defaults, params), parameterNotes);
       const timeoutMs = readPositiveInteger(params.timeoutMs) ?? resolved.timeoutMs;
       const inputImagePaths = normalizeStringArray(params.inputImagePaths);
       const firstFramePath = normalizeString(params.firstFrameImagePath);
@@ -289,8 +290,8 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
     description: "Generate an audio file from text using the configured PiAgentUI text-to-speech capability model.",
     parameters: Type.Object({
       text: Type.String({ description: "Text to synthesize." }),
-      voice: Type.Optional(Type.String({ description: "Voice name when the provider supports it, for example alloy." })),
-      format: Type.Optional(Type.String({ enum: ["mp3", "opus", "aac", "flac", "wav", "pcm"], description: "Audio format. Only set when explicitly requested; otherwise use the upstream default." })),
+      voice: Type.Optional(Type.String({ description: "Per-call voice override, for example alloy or a custom voice ID. Omit to use the configured voice." })),
+      format: Type.Optional(Type.String({ enum: [...speechAudioFormats], description: "Audio format override. Omit to use the configured format, then the upstream default." })),
       model: Type.Optional(Type.String({ description: "Optional provider/model override from the configured capability model list." })),
       outputFileName: Type.Optional(Type.String({ description: "Optional output file name. It will still be saved under Attachments." }))
     }),
@@ -299,11 +300,13 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
       const text = normalizeString(params.text);
       if (!text) throw new Error("text_to_speech requires text");
       const resolved = resolveCapabilityModel("textToSpeech", normalizeString(params.model), ctx.cwd);
-      const requestedFormat = normalizeString(params.format);
+      const options = mergeCapabilityRequestDefaults(resolved.model.defaults, params);
+      const voice = normalizeString(options.voice) || "alloy";
+      const requestedFormat = normalizeString(options.format);
       const format = normalizeAudioFormat(requestedFormat);
       const bytes = await requestSpeech(resolved, {
         text,
-        voice: normalizeString(params.voice) || "alloy",
+        voice,
         format,
         requestedFormat,
         signal
@@ -313,6 +316,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
         content: [{ type: "text", text: `已生成语音文件：${formatProjectPath(ctx.cwd, outputPath)}` }],
         details: {
           model: resolved.key,
+          voice,
           filePath: outputPath,
           format
         }
@@ -326,18 +330,19 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
     description: "Transcribe an audio file using the configured PiAgentUI speech-to-text capability model.",
     parameters: Type.Object({
       audioPath: Type.String({ description: "Audio file path, relative to the current project when possible." }),
-      language: Type.Optional(Type.String({ description: "Optional language hint such as zh, en, or ja." })),
-      prompt: Type.Optional(Type.String({ description: "Optional transcription prompt or vocabulary hint." })),
+      language: Type.Optional(Type.String({ description: "Language hint override such as zh, en, or ja. Omit to use the configured hint, then automatic detection." })),
+      prompt: Type.Optional(Type.String({ description: "Transcription prompt or vocabulary hint override. Omit to use the configured hint." })),
       model: Type.Optional(Type.String({ description: "Optional provider/model override from the configured capability model list." }))
     }),
     constrainedSampling: preferJsonSchemaConstrainedSampling,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const audioPath = resolveProjectFile(ctx.cwd, normalizeString(params.audioPath), "audioPath");
       const resolved = resolveCapabilityModel("speechToText", normalizeString(params.model), ctx.cwd);
+      const options = mergeCapabilityRequestDefaults(resolved.model.defaults, params);
       const transcript = await requestTranscription(resolved, {
         audioPath,
-        language: normalizeString(params.language),
-        prompt: normalizeString(params.prompt),
+        language: normalizeString(options.language),
+        prompt: normalizeString(options.prompt),
         signal
       });
       return {
@@ -2215,7 +2220,7 @@ function resolveSecret(value: string): string {
 function normalizeAudioFormat(value: unknown): string {
   const normalized = normalizeString(value).toLowerCase();
   if (!normalized) return "mp3"; // The speech protocol defaults to MP3.
-  if (!["mp3", "opus", "aac", "flac", "wav", "pcm"].includes(normalized)) {
+  if (!speechAudioFormats.includes(normalized as typeof speechAudioFormats[number])) {
     throw new CapabilityRequestSetupError("文字转语音", new Error(`不支持音频格式 ${normalized}；允许值：mp3 / opus / aac / flac / wav / pcm，请求未发送`));
   }
   return normalized;

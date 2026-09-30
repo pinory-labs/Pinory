@@ -56,15 +56,22 @@ test("internal capabilities round-trip and clearing connection overrides restore
   const base = { provider: "fixture", name: "fixture", baseUrl: "https://example.test/v1", apiKey: "override", authHeader: true,
     input: ["text", "image"], output: ["image"], timeoutMs: null, dimensions: null };
   groups.imageGeneration.models = [{ ...base, id: "image", api: "agnes-images", transport: { referenceImageFormat: "data-url" },
-    capabilities: { operations: ["reference"], parameters: { size: { values: ["1K", "2K"] } } }, limits: { maxInputBytes: 5_000_000 } }];
+    capabilities: { operations: ["reference"], parameters: { size: { values: ["1K", "2K"] } } }, limits: { maxInputBytes: 5_000_000 },
+    defaults: { size: "2K", aspectRatio: "16:9" } }];
+  groups.textToSpeech.models = [{ ...base, id: "speech", api: "openai-audio-speech", input: ["text"], output: ["audio"], defaults: { voice: "custom-voice" } }];
   saveCapabilityModelsConfig({ capabilityModels: groups });
   const reloaded = readModelsConfig().capabilityModels;
   assert.deepEqual(reloaded.imageGeneration.models[0]!.capabilities, groups.imageGeneration.models[0]!.capabilities);
   assert.equal(reloaded.imageGeneration.models[0]!.limits?.maxInputBytes, 5_000_000);
+  assert.deepEqual(reloaded.imageGeneration.models[0]!.defaults, { size: "2K", aspectRatio: "16:9" });
+  assert.equal(reloaded.textToSpeech.models[0]!.defaults?.voice, "custom-voice");
   reloaded.imageGeneration.models[0]!.baseUrl = "";
   reloaded.imageGeneration.models[0]!.apiKey = "";
+  reloaded.textToSpeech.models[0]!.defaults = undefined;
   saveCapabilityModelsConfig({ capabilityModels: reloaded });
   const model = JSON.parse(readFileSync(modelsFile, "utf8")).piagentui.capabilityModels.imageGeneration.models[0];
   assert.equal(model.baseUrl, undefined);
   assert.equal(model.apiKey, undefined);
+  assert.equal(readModelsConfig().capabilityModels.textToSpeech.models[0]!.defaults, undefined);
+  assert.deepEqual(readModelsConfig().capabilityModels.imageGeneration.models[0]!.defaults, { size: "2K", aspectRatio: "16:9" });
 });
