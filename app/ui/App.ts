@@ -5172,9 +5172,6 @@ export default defineComponent({
           body: JSON.stringify({ name: provider.name })
         });
         const data = (await response.json()) as { config?: ModelsConfigResponse; error?: string };
-        if (response.status === 404 && data.error === "Not found") {
-          throw new Error("当前后端尚未加载供应商删除接口，请重启 PiAgentUI 后重试。");
-        }
         if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
         if (!data.config) throw new Error("删除接口未返回模型配置");
         modelsConfigLoadSeq += 1;

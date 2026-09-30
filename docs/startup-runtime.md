@@ -20,8 +20,6 @@ http://127.0.0.1:30142
 
 开发模式的 Vite 不监视 `PIAGENTUI_HOME`（默认 `userdata`）。用户会话、项目文件和全局/项目插件都属于运行数据；把这些目录交给 Vite watcher 会在 Windows 持有大量目录句柄，并阻止插件事务把旧目录 rename 为 backup。排除运行数据不会影响前端源码 HMR。
 
-前端源码可由 Vite 热更新，后端源码不会自动重载。更新后端接口后必须重启 PiAgentUI（便携版重新运行 `start.cmd`）；只刷新网页不能让旧后端加载新接口。例如新增供应商删除功能后，旧后端会对 `DELETE /api/models-config/provider` 返回 `404 Not found`，界面会提示重启，而不是把它当作供应商不存在。
-
 当前启动日志写入：
 
 ```text
