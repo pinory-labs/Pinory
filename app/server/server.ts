@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import type { SessionEntry, Skill } from "@earendil-works/pi-coding-agent";
 import { dispatchAgentCommand } from "./agent-command.ts";
-import { fetchProviderModelIds, normalizeDeveloperRoleMode, normalizeMaxTokensField, normalizeRuntimeModelInput, normalizeSessionAffinityFormat, normalizeThinkingCompatFormat, normalizeThinkingLevelMap, readModelsConfig, saveCapabilityModelsConfig, saveProviderConfig, testProviderModel, type UiCapabilityModelConfig, type UiModelCapabilityGroups, type UiModelCapabilityKind, type UiModelConfigModel, type UiModelsConfig } from "../core/model-config.ts";
+import { deleteProviderConfig, fetchProviderModelIds, normalizeDeveloperRoleMode, normalizeMaxTokensField, normalizeRuntimeModelInput, normalizeSessionAffinityFormat, normalizeThinkingCompatFormat, normalizeThinkingLevelMap, readModelsConfig, saveCapabilityModelsConfig, saveProviderConfig, testProviderModel, type UiCapabilityModelConfig, type UiModelCapabilityGroups, type UiModelCapabilityKind, type UiModelConfigModel, type UiModelsConfig } from "../core/model-config.ts";
 import {
   agentDir,
   appHomeDir,
@@ -1314,6 +1314,14 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       supportsDeveloperRole: readOptionalBoolean(body, "supportsDeveloperRole"),
       models: readModelConfigModels(body, "models")
     });
+    await invalidateRpcSessions();
+    sendJson(response, 200, { config });
+    return;
+  }
+
+  if (pathname === "/api/models-config/provider" && request.method === "DELETE") {
+    const body = await readJsonBody(request);
+    const config = deleteProviderConfig(readString(body, "name"));
     await invalidateRpcSessions();
     sendJson(response, 200, { config });
     return;

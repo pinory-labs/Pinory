@@ -522,6 +522,7 @@ export default defineComponent({
     const modelTestResult = ref<{ ok: boolean; message: string; latencyMs?: number; status?: number } | null>(null);
     const modelSaveStatus = ref("");
     const isSavingModelProvider = ref(false);
+    const isDeletingModelProvider = ref(false);
     const providerDraftBaseline = ref("");
     const capabilityDraftBaseline = ref("");
     let modelTestRequestSeq = 0;
@@ -4024,9 +4025,7 @@ export default defineComponent({
         selectProviderConfig(provider);
         return;
       }
-      if (!selectedProviderName.value) {
-        resetProviderDraft();
-      }
+      resetProviderDraft();
     }
 
     function resetProviderDraft() {
@@ -5112,7 +5111,7 @@ export default defineComponent({
     }
 
     async function saveModelProvider() {
-      if (isSavingModelProvider.value || !isChatModelConfigDirty.value) return;
+      if (isSavingModelProvider.value || isDeletingModelProvider.value || !isChatModelConfigDirty.value) return;
       isSavingModelProvider.value = true;
       notice.value = "正在保存模型配置并重载 PiAgent...";
       modelSaveStatus.value = "正在保存并重载...";
@@ -5160,8 +5159,49 @@ export default defineComponent({
       }
     }
 
+    async function deleteModelProvider() {
+      if (isDeletingModelProvider.value || isSavingModelProvider.value || isFetchingProviderModels.value || testingModelKey.value) return;
+      const provider = modelsConfig.value?.providers.find((item) => item.name === selectedProviderName.value);
+      if (!provider) return;
+      const draftWarning = isChatModelConfigDirty.value ? "\n当前供应商的未保存改动也会丢弃。" : "";
+      if (!window.confirm(`删除供应商“${provider.displayName || provider.name}”（${provider.name}）？\n将同时删除其下全部 ${provider.models.length} 个聊天模型配置，并重载会话。此操作不可撤销。${draftWarning}`)) return;
+      isDeletingModelProvider.value = true;
+      notice.value = "正在删除供应商并重载 PiAgent...";
+      modelSaveStatus.value = "正在删除并重载...";
+      try {
+        const response = await fetch("/api/models-config/provider", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: provider.name })
+        });
+        const data = (await response.json()) as { config?: ModelsConfigResponse; error?: string };
+        if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
+        if (!data.config) throw new Error("删除接口未返回模型配置");
+        modelsConfigLoadSeq += 1;
+        modelsConfig.value = data.config;
+        const nextProvider = data.config.providers[0];
+        if (nextProvider) selectProviderConfig(nextProvider);
+        else resetProviderDraft();
+        try {
+          await refreshModelStateAfterSave();
+          notice.value = "供应商及其聊天模型配置已删除并重载。";
+          modelSaveStatus.value = "已删除并重载。";
+        } catch (reloadError) {
+          const message = reloadError instanceof Error ? reloadError.message : String(reloadError);
+          notice.value = `供应商已删除，但状态刷新失败：${message}。手动刷新即可。`;
+          modelSaveStatus.value = `已删除，状态刷新失败：${message}`;
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        notice.value = `删除供应商失败：${message}`;
+        modelSaveStatus.value = `删除失败：${message}`;
+      } finally {
+        isDeletingModelProvider.value = false;
+      }
+    }
+
     async function saveCapabilityModels() {
-      if (isSavingCapabilityModels.value || !isCapabilityModelConfigDirty.value) return;
+      if (isSavingCapabilityModels.value || isDeletingModelProvider.value || !isCapabilityModelConfigDirty.value) return;
       isSavingCapabilityModels.value = true;
       notice.value = "正在保存能力模型配置...";
       modelSaveStatus.value = "正在保存能力模型...";
@@ -8249,6 +8289,7 @@ export default defineComponent({
       isCapabilityPickerOpen,
       isCapabilitiesLoading,
       isSavingModelProvider,
+      isDeletingModelProvider,
       isSavingCapabilityModels,
       isChatModelConfigDirty,
       isCapabilityModelConfigDirty,
@@ -8488,6 +8529,7 @@ export default defineComponent({
       confirmDeleteProject,
       fetchProviderModels,
       saveModelProvider,
+      deleteModelProvider,
       saveCapabilityModels,
       saveTasksConfig,
       resetDreamPrompt,

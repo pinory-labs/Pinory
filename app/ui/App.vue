@@ -1390,7 +1390,7 @@
 
           <div class="dialog-body">
             <template v-if="activeDialog === 'modelManager'">
-              <div class="manager-layout model-manager">
+              <div class="manager-layout model-manager" :inert="isDeletingModelProvider">
                 <aside class="manager-list model-manager-sidebar">
                   <div
                     class="manager-section-titlebar model-section-titlebar chat-section-titlebar"
@@ -1475,6 +1475,15 @@
                         <strong>供应商</strong>
                       </span>
                       <span class="manager-title-actions">
+                        <button
+                          v-if="selectedProviderName"
+                          class="manager-danger"
+                          type="button"
+                          :disabled="isDeletingModelProvider || isSavingModelProvider || isFetchingProviderModels || !!testingModelKey"
+                          @click="void deleteModelProvider()"
+                        >
+                          {{ isDeletingModelProvider ? '删除中' : '删除供应商' }}
+                        </button>
                         <button class="manager-secondary" type="button" :disabled="isFetchingProviderModels" @click="fetchProviderModels">
                           {{ isFetchingProviderModels ? '拉取中' : '拉取模型' }}
                         </button>
@@ -2620,11 +2629,11 @@
           <footer v-if="activeDialog !== 'settings'">
             <template v-if="activeDialog === 'modelManager'">
               <span v-if="modelSaveStatus" class="dialog-status" :class="{ error: modelSaveStatus.includes('失败') }">{{ modelSaveStatus }}</span>
-              <button type="button" @click="closeDialog">关闭</button>
+              <button type="button" :disabled="isDeletingModelProvider" @click="closeDialog">关闭</button>
               <button
                 class="primary dialog-save-button"
                 type="button"
-                :disabled="activeModelManagerTab === 'chat' ? isSavingModelProvider || !isChatModelConfigDirty : isSavingCapabilityModels || !isCapabilityModelConfigDirty"
+                :disabled="isDeletingModelProvider || (activeModelManagerTab === 'chat' ? isSavingModelProvider || !isChatModelConfigDirty : isSavingCapabilityModels || !isCapabilityModelConfigDirty)"
                 @click="activeModelManagerTab === 'chat' ? void saveModelProvider() : void saveCapabilityModels()"
               >
                 {{ activeModelManagerTab === 'chat' ? (isSavingModelProvider ? '保存中' : '保存并重载') : (isSavingCapabilityModels ? '保存中' : '保存能力模型') }}

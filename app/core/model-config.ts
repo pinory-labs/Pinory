@@ -321,6 +321,15 @@ export function saveCapabilityModelsConfig(input: SaveCapabilityModelsInput): Ui
   return readModelsConfig();
 }
 
+export function deleteProviderConfig(name: string): UiModelsConfig {
+  if (!name.trim()) throw new Error("供应商名称不能为空");
+  const config = readRawModelsConfigFile();
+  if (!Object.hasOwn(config.providers, name)) throw new Error(`供应商不存在：${name}`);
+  delete config.providers[name];
+  writeModelsConfigFile(config);
+  return readModelsConfig();
+}
+
 export function assertCapabilityModelProtocols(groups: UiModelCapabilityGroups): void {
   for (const kind of capabilityKinds) {
     for (const model of groups[kind]?.models ?? []) {
@@ -596,11 +605,8 @@ function resolveTemplateConfigValue(value: string): string | undefined {
 }
 
 function readModelsConfigFile(): ModelsConfigFile {
-  if (!existsSync(globalModelsFile)) return { providers: {} };
-  const parsed = JSON.parse(stripJsonComments(stripBom(readFileSync(globalModelsFile, "utf8")))) as unknown;
-  if (!isRecord(parsed)) throw new Error("models.json 顶层必须是对象");
+  const parsed = readRawModelsConfigFile();
   const providers = parsed.providers;
-  if (!isRecord(providers)) throw new Error("models.json 缺少 providers 对象");
 
   const result: ModelsConfigFile = { providers: {} };
   for (const [providerName, providerConfig] of Object.entries(providers)) {
@@ -613,7 +619,15 @@ function readModelsConfigFile(): ModelsConfigFile {
   return result;
 }
 
-function writeModelsConfigFile(config: ModelsConfigFile): void {
+function readRawModelsConfigFile(): Record<string, unknown> & { providers: Record<string, unknown> } {
+  if (!existsSync(globalModelsFile)) return { providers: {} };
+  const parsed = JSON.parse(stripJsonComments(stripBom(readFileSync(globalModelsFile, "utf8")))) as unknown;
+  if (!isRecord(parsed)) throw new Error("models.json 顶层必须是对象");
+  if (!isRecord(parsed.providers)) throw new Error("models.json 缺少 providers 对象");
+  return { ...parsed, providers: parsed.providers };
+}
+
+function writeModelsConfigFile(config: ModelsConfigFile | Record<string, unknown>): void {
   mkdirSync(dirname(globalModelsFile), { recursive: true });
   writeFileSync(globalModelsFile, `${JSON.stringify(config, null, 2)}\n`, "utf8");
 }

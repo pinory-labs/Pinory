@@ -48,6 +48,7 @@ GET    /api/sessions/:id/export
 GET    /api/models
 GET    /api/models-config
 POST   /api/models-config/provider
+DELETE /api/models-config/provider
 POST   /api/models-config/capabilities
 POST   /api/models-config/fetch
 POST   /api/models-config/test
@@ -60,6 +61,8 @@ GET    /api/extensions/ui-panel/media
 POST   /api/extensions/ui-panel/action
 GET|POST /api/extensions/ui-runtime/:projectId/:sessionId/:pluginId/:panelId/*
 ```
+
+`DELETE /api/models-config/provider` 接收 JSON `{ "name": "Provider ID" }`，按已保存的 Provider ID 删除供应商及其下全部聊天模型和模型覆盖配置，销毁运行 session，并返回 `{ config }`。其它供应商、独立功能模型和额外配置字段保留。
 
 右侧插件面板接口属于管理/UI 通道，不属于 Agent 会话运行通道。它们必须经过统一 API 认证，并验证插件启用状态及 project/session 归属。HTML、静态资产、runtime HTTP、session action 和二进制媒体分开传输；媒体响应使用文件流和 `no-store`，禁止通过 JSON 返回截图 Base64。调用这些接口不得创建 Agent session、调用模型或写聊天历史。
 
