@@ -63,9 +63,9 @@ export const mediaOperationOptions = {
 
 // Protocol contracts, never model-name heuristics. Model declarations may narrow them.
 export function mediaProtocolCapabilities(api: string): {
-  operations: MediaOperation[]; firstFrame: boolean; lastFrame: boolean; referenceFormat: ReferenceImageFormat;
+  operations: MediaOperation[]; firstFrame: boolean; lastFrame: boolean; referenceFormat: ReferenceImageFormat; aspectRatioInSize?: boolean;
 } {
-  if (api === "openai-videos") return { operations: ["text", "keyframe"], firstFrame: true, lastFrame: false, referenceFormat: "auto" };
+  if (api === "openai-videos") return { operations: ["text", "keyframe"], firstFrame: true, lastFrame: false, referenceFormat: "auto", aspectRatioInSize: true };
   if (api === "agnes-video-async") return { operations: ["text", "reference", "keyframe"], firstFrame: true, lastFrame: true, referenceFormat: "url" };
   return { operations: ["text", "reference"], firstFrame: false, lastFrame: false, referenceFormat: "auto" };
 }

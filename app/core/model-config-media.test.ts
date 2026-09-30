@@ -15,7 +15,7 @@ after(() => {
   rmSync(testHome, { recursive: true, force: true });
 });
 
-test("legacy preferences are removed with one exact backup; connection and compatibility data survive", () => {
+test("legacy preferences migrate without backup files; connection and compatibility data survive", () => {
   mkdirSync(dirname(modelsFile), { recursive: true });
   const old = JSON.stringify({
     providers: { fixture: { apiKey: "fixture-key", headers: { "x-vendor": "keep" }, vendorField: 42, models: [] } },
@@ -37,10 +37,11 @@ test("legacy preferences are removed with one exact backup; connection and compa
   assert.equal(stored.piagentui.capabilityModels.videoGeneration.models[0].defaultVideoSize, undefined);
   assert.equal(stored.piagentui.capabilityModels.videoGeneration.models[0].defaultImageSize, undefined);
   assert.equal(stored.piagentui.capabilityModels.videoGeneration.models[0].vendorField, 9);
+  const migrated = readFileSync(modelsFile, "utf8");
   readModelsConfig();
+  assert.equal(readFileSync(modelsFile, "utf8"), migrated);
   const backups = readdirSync(dirname(modelsFile)).filter(name => name.includes("before-capability-v2"));
-  assert.equal(backups.length, 1);
-  assert.equal(readFileSync(join(dirname(modelsFile), backups[0]!), "utf8"), old);
+  assert.equal(backups.length, 0);
   saveCapabilityModelsConfig({ capabilityModels: first.capabilityModels });
   const saved = JSON.parse(readFileSync(modelsFile, "utf8"));
   assert.deepEqual(saved.providers, JSON.parse(old).providers);

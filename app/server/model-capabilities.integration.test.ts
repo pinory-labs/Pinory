@@ -63,8 +63,7 @@ test("HTTP functional-model save preserves capabilities, removes preferences and
     assert.deepEqual(JSON.parse(saved).providers, JSON.parse(old).providers);
     assert.deepEqual(JSON.parse(saved).other, { keep: true });
     const backups = readdirSync(dirname(modelsPath)).filter(name => name.includes("before-capability-v2"));
-    assert.equal(backups.length, 1);
-    assert.equal(readFileSync(join(dirname(modelsPath), backups[0]!), "utf8"), old);
+    assert.equal(backups.length, 0);
     model.capabilities.parameters.durationSeconds = { minimum: 12, maximum: 4 };
     const invalid = await post();
     assert.equal(invalid.status, 400);

@@ -155,7 +155,7 @@ speechToText
 - 图片和视频工具共用参考图 preflight。模型的图片数量上限来自能力目录，输入资源预算来自内部 `limits`；未声明时总大小按 10MB 保护，预处理最大边长为 2560、单图最大像素为 5000000。参考图预处理压缩与降采样用于请求资源预算，不改变用户明确要求的生成输出规格。数量超限会明确报错；这些技术参数不在日常表单中展示。
 - 内置图片/视频工具不暴露模型选择参数。Agent、Skill 或插件不应传入模型名；模型选择由 PiAgentUI 模型设置里的默认能力模型决定，避免 LLM 幻觉出不存在的模型 ID。
 - 返回格式、附件编码、创建端点和鉴权由协议适配器管理。`openai-images` 默认不发送额外 `response_format`，Agnes 图片默认发送 `extra_body.response_format=url` 以便生成图片再次作为视频来源使用。执行层统一解析 URL、data URL 和 Base64 并保存附件。
-- 图片参数为 `size`、`aspectRatio`、`quality`、`format`，视频参数为 `size`、`aspectRatio`、`durationSeconds`；只向 Agent 提供当前模型支持的字段。未指定的可选参数不发送，沿用上游默认值。Agnes 图片的 `size` 必填，用户未指定时由适配器补 `1K`。Gemini 的尺寸与比例映射为 `generationConfig.imageConfig`；Agnes 图片比例映射为 `ratio`，视频时长映射为字符串 `seconds`。原生 OpenAI 视频通过 `size` 表示横竖方向，显式比例可映射为对应尺寸；与指定尺寸冲突时拒绝请求。
+- 图片参数为 `size`、`aspectRatio`、`quality`、`format`，视频参数为 `size`、`aspectRatio`、`durationSeconds`；只向 Agent 提供当前模型支持的字段。未指定的可选参数不发送，沿用上游默认值。Agnes 图片的 `size` 必填，用户未指定时由适配器补 `1K`。Gemini 的尺寸与比例映射为 `generationConfig.imageConfig`；Agnes 图片比例映射为 `ratio`，视频时长映射为字符串 `seconds`。原生 OpenAI 视频通过 `size` 表示横竖方向，显式比例映射为对应方向的支持尺寸；与指定尺寸方向冲突时调整尺寸方向。
 - `image_generate` 和 `video_generate` 使用统一的后台媒体任务。参数准备和 1 秒内完成的请求仍在当前工具调用中直接返回；超过这个快速结果窗口后，工具返回本地任务 ID，上游连接由核心任务执行器继续持有，完成或失败时通过 Pi 原生 `custom_message` 写回原会话。系统先持久化一条可见完成消息，再发送一条隐藏 completion event 唤醒 Agent 一次，让它从原任务中断处继续；后台等待期间不调用聊天模型。任务消息只保存简短状态、原始上游错误或项目媒体路径，不保存提示词、API Key、参考图内容和 Base64。
 - 媒体请求转入后台后，工具结果会使用 Pi 的终止结果释放当前 Agent 回合，输入框上方则持续显示“后台生成中，完成后自动继续”，避免界面看起来像任务已经停止。对应工具行在等待期间保持运行态，本轮 Token 尾栏要等任务完成并自动续跑后才显示，因而这一内部挂起在界面上仍属于同一个逻辑回复。该等待态来自会话里的结构化媒体任务消息，刷新后仍可恢复；前端不轮询任务，Agent 也不应循环调用 `status`。状态和取消只用于用户在后续消息中明确提出的一次性操作。查询到仍运行的任务时结束该回合以阻止模型轮询，查询到终态时不再截断，Agent 可以直接使用结果继续工作。图片的同步 HTTP 响应由后台连接等待；只有视频上游本身采用异步任务协议时，后台执行器才按协议轮询上游，这种轮询不会调用聊天模型，也不会增加 Token。
 - 同一会话、同一能力类型、同一模型与同一请求参数的在途媒体任务会原子去重。Agent 重复调用只得到已有任务状态，不会再次向收费上游提交。工具支持 `action=status` 查询当前会话任务，以及 `action=cancel` 显式取消本地连接；省略 `taskId` 时使用当前会话最近的同类任务。
@@ -202,21 +202,23 @@ speechToText
 
 1. 只传用户本次明确要求的生成参数，不在模型配置中保存默认生成规格。
 2. 可选参数未指定就省略；确实必填的协议参数才由输入推导或补有依据的默认值。
-3. 参数超范围、用途不支持或组合冲突时，在提交前给出原因和允许值。不取最近值、不截断图片、不忽略明确要求，也不自动更换模型。
+3. 按 Hermes 的能力描述与适配方式处理已填参数：时长先转换为整数秒，再限制到支持范围或选择最近的支持档位；分辨率和比例选择最近的支持值。协议 / 模型不接受的字段或无法识别的枚举省略，沿用上游默认。尺寸与比例组合限制由能力声明描述，优先选择能满足指定比例的尺寸。适配说明与最终参数随本次工具结果返回，Agent 应告知用户实际调整。不自动更换模型；错误类型、输入用途不支持或参考图数量超限仍在提交前报错。
 4. URL / Base64 返回方式属于传输协议；PNG / JPEG / WebP、MP3 / WAV 等属于用户要求的文件格式，只有对应协议支持时才发送。
-5. 不同尺寸、时长、比例、质量和格式参与媒体任务去重，避免把不同规格误当成同一个任务。
+5. 适配后的尺寸、时长、比例、质量和格式参与媒体任务去重，实际提交规格相同的在途请求合并为同一个任务。
 
-首次读取旧配置时，先原样备份为同目录的 `models.json.before-capability-v2-<UTC时间>.bak`，再移除 `defaultImageSize`、`defaultVideoSize`。旧参数不会在隐藏后继续作为用户默认值生效。迁移幂等，保留供应商、密钥、模型、无关字段和默认模型选择。
+首次读取旧配置时，直接迁移内部字段并移除 `defaultImageSize`、`defaultVideoSize`，不创建自动备份文件。旧参数不会在隐藏后继续作为用户默认值生效。迁移幂等，保留供应商、密钥、模型、无关字段和默认模型选择；代码与文档通过 Git 管理版本。
 
 协议兼容信息和真实能力限制放在内部结构中，供适配器及开发者维护，普通设置页不提供技术开关：
 
 | 内部结构 | 用途 |
 | --- | --- |
-| `capabilities` | 模型的 `operations`、`maxInputImages`、`parameters` 规则；只能收窄协议与已知模型目录支持的范围 |
+| `capabilities` | 模型的 `operations`、`maxInputImages`、`parameters` 规则；只能收窄协议与已知模型目录支持的范围。`size.numericValues` 可描述特殊分辨率档位，`size.aspectRatios` 可描述尺寸与比例组合限制 |
 | `transport` | 必要的旧接口返回格式、附件编码、端点兼容信息；新配置按所选协议工作 |
 | `limits` | 输入总字节数、预处理边长和单图像素预算 |
 
 旧 `mediaOperations` / `maxInputImages` 迁移到 `capabilities`；返回格式及附件方式等迁移到 `transport`；参考图资源预算迁移到 `limits`。未修改模型时保留已有声明；通过设置页切换模型 ID、协议或供应商时清除旧模型的内部覆盖，重新按所选协议和目录工作。自定义接口需开发者根据明确文档维护声明，新增不同协议仍需注册适配器。
+
+参数适配是共用机制，不根据供应商名称或模型名片段推测限制。协议描述可发送的字段及编码方式，精确模型目录或内部能力声明描述档位与范围；未知模型沿用协议契约，没有已知限制的字段交给上游验证。新增同协议模型无需增加归一化分支。工具 Schema 保留可用字段并说明输出范围，允许传入用户原始要求，由执行层统一适配，避免 Schema 提前阻断越界请求。未填比例、分辨率、时长不会因模型目录存在支持值而自动选择第一个值；只有协议明确必填的字段才由该协议适配器补齐。
 
 本地附件可用于支持文件上传或 Data URI 的协议，不需要一律上传到公网。对于只接受公开 URL 的上游，PiAgentUI 不会把本地路径或自己的 `/api/files` 地址当作可访问媒体 URL，也不会自动把用户附件上传到外部图床。
 
@@ -226,10 +228,10 @@ Agnes 接入以官方文档为准：
 
 - [Agnes Image 2.5 Flash](https://wiki.agnes-ai.com/en/docs/agnes-image-25-flash)：参考图放在 `extra_body.image`，明确支持公开 URL 和 Data URI。返回格式使用 `extra_body.response_format`；顶层 `response_format` 会在本地拒绝，避免发送无效请求。
 - [Agnes Video 2.5](https://wiki.agnes-ai.com/en/docs/agnes-video-25) 和 [Video 2.5 Flash](https://wiki.agnes-ai.com/en/docs/agnes-video-25-flash)：媒体 URL 必须被服务公开访问且保持到任务结束。文档未承诺视频 Data URI 支持，默认使用 URL；已确认支持 Base64 的自定义接口可由开发者维护内部传输声明。此前两次 Flash Data URI 实测均在创建阶段返回 `503 video_queue_full`，尚不能据此认定它接受或拒绝 Base64。
-- Flash 与普通视频共用 `agnes-video-async`，精确模型目录声明差异：Flash 只支持 `720P`、最多 5 张图片；普通版本支持 `720P` / `1080P` / `1K` / `2K`、最多 8 张图片。时长为 4–12 秒。未指定的视频规格不发送；显式要求 Flash 输出 1080P 会在本地拒绝。当前工具不提供 Agnes 音频 / 视频参考参数。
+- Flash 与普通视频共用 `agnes-video-async`，精确模型目录声明差异：Flash 只支持 `720P`、最多 5 张图片；普通版本支持 `720P` / `1080P` / `1K` / `2K`、最多 8 张图片。时长为 4–12 秒。未指定的视频规格不发送；显式要求 Flash 输出 1080P 会按能力声明适配为 720P 并返回说明。当前工具不提供 Agnes 音频 / 视频参考参数。
 - 截至 2026-09-30，[官方价格表](https://wiki.agnes-ai.com/en/docs/pricing)标注 `agnes-image-2.5-flash` 当前免费、`agnes-video-2.5-flash` 限时免费，`agnes-video-2.5` 收费。价格与账户权益以平台最新公告和账单为准，免费状态不会写入核心路由逻辑。
 
-协议参数依据：[OpenAI Images](https://developers.openai.com/api/docs/guides/image-generation)、[OpenAI Videos](https://developers.openai.com/api/reference/resources/videos/methods/create)、[Google ImageConfig](https://ai.google.dev/api/generate-content#ImageConfig)，以及上述 Agnes 官方文档。实现借鉴 Hermes 的 provider 能力描述和动态工具 Schema；未采用它的强制生成默认值或自动调整越界值。
+协议参数依据：[OpenAI Images](https://developers.openai.com/api/docs/guides/image-generation)、[OpenAI Videos](https://developers.openai.com/api/reference/resources/videos/methods/create)、[Google ImageConfig](https://ai.google.dev/api/generate-content#ImageConfig)，以及上述 Agnes 官方文档。实现参考本地 Hermes 源码 `plugins/video_gen/fal` 的范围限制 / 最近时长、`plugins/video_gen/openrouter` 的最近比例 / 分辨率 / 时长，以及 `plugins/image_gen/openrouter` 的不支持字段过滤。保留共用能力声明和协议适配器的分层；未采用工具层强制填入可选生成默认值。
 
 测试使用隔离的临时用户目录和本地 HTTP 服务验证 multipart 的 Content-Type、模型字段和文件字节，以及 JSON 字段、创建 / 查询 / 下载流程、来源 URL 的持久化与失效。它能证明本地请求符合协议，不能代替每个供应商的实际上游验收；不为验证自动重复提交生成。
 

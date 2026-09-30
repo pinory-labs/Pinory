@@ -123,7 +123,7 @@ const capabilityToolPromptGuidance: Record<string, string> = {
   speech_to_text: "Use `speech_to_text` when the user asks to transcribe, summarize spoken audio, or convert a voice file to text."
 };
 
-const generationParameterGuidance = "Only pass generation options explicitly requested by the user. Omit unspecified optional values so the upstream uses its defaults. Never invent defaults, clamp values, silently ignore unsupported requirements, or switch models. Explain unsupported requests instead of hiding structured requirements in the prompt.";
+const generationParameterGuidance = "Only pass generation options explicitly requested by the user, preserving their requested values. Omit unspecified optional values so the upstream uses its defaults. The adapter normalizes explicit duration, resolution and aspect ratio to supported ranges or nearest supported values, and omits unsupported options. Report any returned parameter adaptation notes. Never invent defaults, switch models, or hide structured requirements in the prompt.";
 
 const mediaTaskQuickResultWaitMs = 1_000;
 
@@ -160,7 +160,8 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
       if (!prompt) throw new Error("image_generate requires prompt");
       if (signal?.aborted) throw new DOMException("image_generate aborted", "AbortError");
       const resolved = resolveCapabilityModel("imageGeneration", "", ctx.cwd);
-      const generation = validateMediaRequestParameters(resolved, params);
+      const parameterNotes: string[] = [];
+      const generation = validateMediaRequestParameters(resolved, params, parameterNotes);
       const inputImagePaths = normalizeStringArray(params.inputImagePaths);
       const inputImages = await resolveImageInputValues(resolved, "imageGeneration", ctx.cwd, inputImagePaths, "inputImagePaths", sessionId);
       throwIfCapabilityAborted(signal, "image_generate");
@@ -198,7 +199,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
           };
         }
       });
-      return finishOrDetachMediaTask(registry, submitted, "image");
+      return withGenerationParameterNotes(await finishOrDetachMediaTask(registry, submitted, "image"), generation, parameterNotes);
     }
   });
 
@@ -226,7 +227,8 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
       if (!prompt) throw new Error("video_generate requires prompt");
       if (signal?.aborted) throw new DOMException("video_generate aborted", "AbortError");
       const resolved = resolveCapabilityModel("videoGeneration", "", ctx.cwd);
-      const generation = validateMediaRequestParameters(resolved, params);
+      const parameterNotes: string[] = [];
+      const generation = validateMediaRequestParameters(resolved, params, parameterNotes);
       const timeoutMs = readPositiveInteger(params.timeoutMs) ?? resolved.timeoutMs;
       const inputImagePaths = normalizeStringArray(params.inputImagePaths);
       const firstFramePath = normalizeString(params.firstFrameImagePath);
@@ -277,7 +279,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
           };
         }
       });
-      return finishOrDetachMediaTask(registry, submitted, "video");
+      return withGenerationParameterNotes(await finishOrDetachMediaTask(registry, submitted, "video"), generation, parameterNotes);
     }
   });
 
@@ -1993,21 +1995,32 @@ export function mediaToolGenerationParameters(kind: "imageGeneration" | "videoGe
   const descriptions: Record<GenerationParameter, string> = {
     size: "Output dimensions or resolution tier as supported by this model. Only set when the user specifies it.",
     quality: "User-requested output quality.", format: "User-requested image file format (not URL/Base64 transport).",
-    aspectRatio: "User-requested output aspect ratio.", durationSeconds: "User-requested video duration in whole seconds."
+    aspectRatio: "User-requested output aspect ratio.", durationSeconds: "User-requested video duration in seconds. The adapter converts to whole seconds."
   };
   return Object.fromEntries(Object.entries(parameters).filter(([, rule]) => rule !== false).map(([name, rule]) => {
-    const options = { description: descriptions[name as GenerationParameter], ...(rule && rule.values ? { enum: rule.values } : {}),
-      ...(rule && rule.minimum !== undefined ? { minimum: rule.minimum } : {}), ...(rule && rule.maximum !== undefined ? { maximum: rule.maximum } : {}) };
-    return [name, Type.Optional(name === "durationSeconds" ? Type.Integer(options) : Type.String(options))];
+    const supported = rule && rule.values ? ` Supported output values: ${rule.values.join(" / ")}.` : "";
+    const range = rule && (rule.minimum !== undefined || rule.maximum !== undefined)
+      ? ` Supported output range: ${rule.minimum ?? 1}–${rule.maximum ?? "unbounded"}.` : "";
+    const options = { description: descriptions[name as GenerationParameter] + supported + range
+      + " Pass the user's requested value; the adapter handles adaptation. Omit when unspecified." };
+    return [name, Type.Optional(name === "durationSeconds" ? Type.Number(options) : Type.String(options))];
   }));
 }
 
-function validateMediaRequestParameters(resolved: ResolvedCapabilityModel, options: Record<string, unknown>): GenerationParameters {
+function validateMediaRequestParameters(resolved: ResolvedCapabilityModel, options: Record<string, unknown>, notes?: string[]): GenerationParameters {
   try {
     const input = Object.fromEntries(["size", "quality", "format", "aspectRatio", "durationSeconds"].map(key =>
       [key, typeof options[key] === "string" ? options[key].trim() : options[key]]));
-    return validateGenerationParameters(resolved.model, input as GenerationParameters);
+    return validateGenerationParameters(resolved.model, input as GenerationParameters, notes);
   } catch (error) { throw new CapabilityRequestSetupError("媒体生成参数", error); }
+}
+
+function withGenerationParameterNotes<T extends { content: { type: "text"; text: string }[]; details: object }>(
+  result: T, generation: GenerationParameters, notes: string[]
+): T {
+  if (!notes.length) return result;
+  return { ...result, content: [...result.content, { type: "text", text: `参数适配：\n${notes.join("\n")}` }],
+    details: { ...result.details, generationParameters: generation, parameterNotes: notes } };
 }
 
 function validatedGenerationOptions<T extends GenerationParameters>(resolved: ResolvedCapabilityModel, options: T): T {

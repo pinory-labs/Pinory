@@ -5,7 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { createServer } from "node:http";
 import test, { after } from "node:test";
 import { FormData as UndiciFormData } from "undici";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type {
   ResolvedCapabilityModel
 } from "./index.ts";
@@ -80,6 +80,46 @@ test("capability tools inject one compact active-tool prompt without duplicate m
       result?.systemPrompt,
       "base\n\nCapability tools:\n- Use `image_generate` to create or edit images; pass image-to-image references in `inputImagePaths`. A detached generation ends the current turn, then wakes the session once with its result so you can continue the original request. Never poll, cancel, or resubmit it unless the user explicitly asks in a later turn."
     );
+  } finally {
+    if (previousKinds === undefined) delete process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS;
+    else process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS = previousKinds;
+  }
+});
+
+test("generation tool returns adaptation notes and actual parameters to the agent", async () => {
+  const { readModelsConfig, saveCapabilityModelsConfig } = await import("../../model-config.ts");
+  const { writeProjectRuntimeSettings } = await import("../../project-settings.ts");
+  const projectDir = join(testHome, "project");
+  writeProjectRuntimeSettings(projectDir, { disabledCapabilityTools: [] });
+  const groups = readModelsConfig().capabilityModels;
+  groups.imageGeneration = { defaultModel: "fixture/gpt-image-1", models: [createResolvedModel().model] };
+  Object.assign(groups.imageGeneration.models[0]!, { id: "gpt-image-1", provider: "fixture", baseUrl: "https://fixture.example/v1", apiKey: "fixture-key" });
+  saveCapabilityModelsConfig({ capabilityModels: groups });
+  const previousKinds = process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS;
+  type GenerationTool = { name: string; description: string; execute: (
+    id: string, params: Record<string, unknown>, signal: undefined, update: undefined, ctx: ExtensionContext
+  ) => Promise<{ content: { text: string }[]; details: { generationParameters?: unknown; parameterNotes?: string[] } }> };
+  let tool: GenerationTool | undefined;
+  const pi = { on() {}, registerTool(value: GenerationTool) { if (value.name === "image_generate") tool = value; } } as unknown as ExtensionAPI;
+  try {
+    process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS = "imageGeneration";
+    modelCapabilities(pi);
+    assert.ok(tool);
+    assert.match(tool.description, /preserving their requested values/);
+    await withFetch(async (_input, init) => {
+      const body = JSON.parse(String(init?.body));
+      assert.equal(body.size, "1536x1024");
+      assert.equal(body.output_format, undefined);
+      assert.equal(body.quality, undefined);
+      return imageResponse();
+    }, async () => {
+      const result = await tool!.execute("adaptation-test", { prompt: "p", size: "1920x1080", format: "GIF" }, undefined, undefined, {
+        cwd: projectDir, sessionManager: { getSessionId: () => "adaptation-session", getLeafId: () => null }
+      } as unknown as ExtensionContext);
+      assert.deepEqual(result.details.generationParameters, { size: "1536x1024" });
+      assert.ok(result.details.parameterNotes?.some(note => note.includes("format=GIF") && note.includes("已省略")));
+      assert.match(result.content.map(item => item.text).join("\n"), /参数适配：[\s\S]*size=1920x1080 已适配为 1536x1024/);
+    });
   } finally {
     if (previousKinds === undefined) delete process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS;
     else process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS = previousKinds;

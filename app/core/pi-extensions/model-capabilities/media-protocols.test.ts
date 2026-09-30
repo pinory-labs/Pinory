@@ -129,7 +129,7 @@ test("image adapters map per-call parameters and keep protocol-required defaults
   await fixture((request, response, bytes) => {
     const body = JSON.parse(bytes.toString());
     if (request.url?.includes("generateContent")) {
-      assert.deepEqual(body.generationConfig.imageConfig, { imageSize: "2K", aspectRatio: "9:16" });
+      assert.deepEqual(body.generationConfig.imageConfig, { imageSize: "2K", aspectRatio: "16:9" });
       assert.equal(body.quality, undefined);
       json(response, { candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png", data: png.toString("base64") } }] } }] });
     } else {
@@ -141,7 +141,7 @@ test("image adapters map per-call parameters and keep protocol-required defaults
     }
   }, async origin => {
     await requestImage(model("agnes-images", `${origin}/v1`), { prompt: "p", aspectRatio: "16:9", inputImages: [] });
-    await requestImage(model("google-generative-ai", origin), { prompt: "p", size: "2K", aspectRatio: "9:16", inputImages: [] });
+    await requestImage(model("google-generative-ai", origin), { prompt: "p", size: "3K", aspectRatio: "5:3", inputImages: [] });
   });
 });
 
@@ -182,19 +182,36 @@ test("video protocols omit optional parameters and forward explicit parameters u
   }
 });
 
-test("tool schemas reflect active model constraints and runtime rejects stale parameters before HTTP", async () => {
-  let calls = 0;
-  await fixture((_request, response) => { calls++; json(response, {}); }, async origin => {
+test("tool schemas accept requested values and HTTP adapters submit only supported normalized parameters", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  await fixture((request, response, bytes, origin) => {
+    if (request.method === "POST") {
+      const body = JSON.parse(bytes.toString());
+      bodies.push(body);
+      if (request.url?.includes("images")) json(response, { data: [{ b64_json: png.toString("base64") }] });
+      else json(response, { video_id: "adapted" });
+    } else if (request.url?.includes("agnesapi")) json(response, { status: "completed", url: `${origin}/result.mp4` });
+    else response.writeHead(200, { "Content-Type": "video/mp4" }).end(video);
+  }, async origin => {
     const flash = model("agnes-video-async", `${origin}/v1`, "agnes-video-2.5-flash");
     const schema = JSON.parse(JSON.stringify(mediaToolGenerationParameters("videoGeneration", flash.model)));
-    assert.deepEqual(schema.size.enum, ["720P"]);
-    assert.equal(schema.durationSeconds.minimum, 4);
-    assert.equal(schema.durationSeconds.maximum, 12);
+    assert.equal(schema.size.enum, undefined);
+    assert.match(schema.size.description, /Supported output values: 720P/);
+    assert.equal(schema.durationSeconds.type, "number");
+    assert.equal(schema.durationSeconds.minimum, undefined);
+    assert.equal(schema.durationSeconds.maximum, undefined);
+    assert.match(schema.durationSeconds.description, /4–12/);
+    assert.equal(schema.size.default, undefined);
     assert.equal(schema.quality, undefined);
-    assert.throws(() => requestVideo(flash, { prompt: "p", inputImages: [], timeoutMs: 1000, size: "1080P" }), /请求未发送/);
-    await assert.rejects(requestImage(model("agnes-images", `${origin}/v1`), { prompt: "p", inputImages: [], quality: "high" }), /不支持参数 quality/);
+    await requestVideo(flash, { prompt: "p", inputImages: [], timeoutMs: 1000, size: "1080P", durationSeconds: 13, aspectRatio: "5:3" });
+    await requestImage(model("agnes-images", `${origin}/v1`), { prompt: "p", inputImages: [], quality: "high" });
+    assert.throws(() => requestVideo(flash, { prompt: "p", inputImages: [], timeoutMs: 1000, durationSeconds: NaN }), /请求未发送/);
   });
-  assert.equal(calls, 0);
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0]!.size, "720P");
+  assert.equal(bodies[0]!.seconds, "12");
+  assert.equal(bodies[0]!.aspect_ratio, "16:9");
+  assert.equal(bodies[1]!.quality, undefined);
 });
 
 test("Agnes video modes map references and frames, and query video_id with configured model", async () => {
@@ -245,7 +262,7 @@ test("standard OpenAI video uses input_reference multipart and authenticated con
   }, async (origin) => {
     const resolved = model("openai-videos", `${origin}/v1`);
 
-    const result = await requestVideo(resolved, { prompt: "animate", size: "1280x720", inputImages: [], firstFrame: { bytes: png, mimeType: "image/png" }, timeoutMs: 10_000 });
+    const result = await requestVideo(resolved, { prompt: "animate", size: "720x1280", aspectRatio: "16:9", inputImages: [], firstFrame: { bytes: png, mimeType: "image/png" }, timeoutMs: 10_000 });
     assert.deepEqual(result.bytes, video);
   });
   assert.deepEqual(routes, ["POST /v1/videos", "GET /v1/videos/native-video", "GET /v1/videos/native-video/content"]);

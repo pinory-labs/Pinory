@@ -192,4 +192,4 @@ userdata\.pi\data
 <cwd>\.pi\data
 ```
 
-功能模型旧配置首次加载时，会先在 `userdata\.pi` 保存原样备份 `models.json.before-capability-v2-<UTC时间>.bak`，再迁移内部能力与协议声明、移除旧的默认生成规格。备份保留旧密钥与配置，仅存放在本地用户目录；迁移规则见 [models.md](models.md#对话参数与配置迁移)。
+功能模型旧配置首次加载时，直接迁移内部能力与协议声明、移除旧的默认生成规格，不创建自动备份文件。迁移规则见 [models.md](models.md#对话参数与配置迁移)。

@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { globalModelsFile } from "./paths.ts";
@@ -622,11 +622,7 @@ function readRawModelsConfigFile(): Record<string, unknown> & { providers: Recor
   if (!isRecord(parsed)) throw new Error("models.json 顶层必须是对象");
   if (!isRecord(parsed.providers)) throw new Error("models.json 缺少 providers 对象");
   const config = { ...parsed, providers: parsed.providers };
-  if (migrateCapabilityModelSettings(config)) {
-    const backup = `${globalModelsFile}.before-capability-v2-${new Date().toISOString().replace(/[:.]/g, "-")}.bak`;
-    copyFileSync(globalModelsFile, backup);
-    writeModelsConfigFile(config);
-  }
+  if (migrateCapabilityModelSettings(config)) writeModelsConfigFile(config);
   return config;
 }
 
