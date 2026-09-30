@@ -555,6 +555,10 @@ export type CapabilityModelConfig = {
   authHeader: boolean;
   imageResponseMode: string;
   videoCreateEndpointMode: string;
+  defaultImageSize?: string;
+  defaultVideoSize?: string;
+  referenceImageFormat?: string;
+  mediaOperations?: string[];
   speechFormatMode: string;
   transcriptionFormatMode: string;
   input: string[];

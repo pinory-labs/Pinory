@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
+import { FormData as UndiciFormData } from "undici";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import modelCapabilities, {
   CapabilityRequestTimeoutError,
@@ -226,7 +227,7 @@ test("OpenAI-compatible image requests use the endpoint required by their inputs
       assert.equal(init?.method, "POST");
       assert.equal(new Headers(init?.headers).get("authorization"), "Bearer test-key");
       assert.equal(new Headers(init?.headers).get("content-type"), null);
-      assert.ok(init?.body instanceof FormData);
+      assert.ok(init?.body instanceof UndiciFormData);
 
       const form = init.body;
       assert.equal(form.get("model"), "image-model");

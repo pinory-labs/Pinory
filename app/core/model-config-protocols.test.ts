@@ -70,3 +70,17 @@ test("blank capability protocols resolve to the registered default", () => {
 
   assert.doesNotThrow(() => assertCapabilityModelProtocols(groups));
 });
+
+test("media declarations cannot expand protocol capabilities or use unknown encodings", () => {
+  const groups = createGroups();
+  const model = createModel("openai-videos");
+  groups.videoGeneration.models = [model];
+  model.mediaOperations = ["text", "keyframe"];
+  model.referenceImageFormat = "data-url";
+  assert.doesNotThrow(() => assertCapabilityModelProtocols(groups));
+  model.mediaOperations = ["reference"];
+  assert.throws(() => assertCapabilityModelProtocols(groups), /不支持所选输入用途/);
+  model.mediaOperations = [];
+  model.referenceImageFormat = "base64";
+  assert.throws(() => assertCapabilityModelProtocols(groups), /附件传递方式/);
+});

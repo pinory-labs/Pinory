@@ -1822,6 +1822,30 @@
                             默认
                           </label>
                         </div>
+                        <div v-if="activeCapabilityKind === 'imageGeneration' || activeCapabilityKind === 'videoGeneration'" class="model-card-grid capability-model-grid">
+                          <label v-if="selectedCapabilityModel.api !== 'openai-images' && selectedCapabilityModel.api !== 'openai-videos'" class="field-line">
+                            附件传递方式
+                            <select v-model="selectedCapabilityModel.referenceImageFormat">
+                              <option value="auto">按协议选择（推荐）</option>
+                              <option value="data-url">Base64 Data URI（上游须支持）</option>
+                              <option value="url">可访问的图片 URL</option>
+                            </select>
+                          </label>
+                          <label v-if="activeCapabilityKind === 'imageGeneration' && selectedCapabilityModel.api !== 'google-generative-ai'" class="field-line">
+                            默认图片尺寸
+                            <input v-model="selectedCapabilityModel.defaultImageSize" type="text" placeholder="可空；Agnes 默认为 1K" />
+                          </label>
+                          <label v-if="activeCapabilityKind === 'videoGeneration'" class="field-line">
+                            默认视频尺寸
+                            <input v-model="selectedCapabilityModel.defaultVideoSize" type="text" placeholder="按上游文档填写，如 720P 或 1280x720" />
+                          </label>
+                          <label class="field-line">
+                            限定输入用途（留空按协议）
+                            <select v-model="selectedCapabilityModel.mediaOperations" multiple>
+                              <option v-for="option in mediaOperationOptions[activeCapabilityKind].filter(item => mediaProtocolCapabilities(selectedCapabilityModel?.api || '').operations.includes(item.id))" :key="option.id" :value="option.id">{{ option.label }}</option>
+                            </select>
+                          </label>
+                        </div>
                         <details v-if="activeCapabilityKind === 'imageGeneration'" class="capability-advanced-panel">
                           <summary>高级兼容</summary>
                           <div class="model-card-grid capability-model-grid">
@@ -1870,13 +1894,13 @@
                               <input v-model.number="selectedCapabilityModel.maxInputImagePixels" type="number" min="1" step="1" placeholder="空为默认 5000000" />
                             </label>
                           </div>
-                          <label class="field-line">
+                          <label v-if="selectedCapabilityModel.api === 'openai-video-async'" class="field-line">
                             创建端点
                             <select v-model="selectedCapabilityModel.videoCreateEndpointMode">
                               <option v-for="option in videoCreateEndpointModeOptions" :key="option.id" :value="option.id">{{ option.label }}</option>
                             </select>
                           </label>
-                          <p class="settings-note">默认自动选择常见视频创建端点；只有上游文档明确要求固定路径时再调整。</p>
+                          <p class="settings-note">文件上传与 Agnes 协议使用各自的创建、查询流程；附件格式按协议选择。Base64 模式只用于已确认支持该格式的上游。</p>
                         </details>
                         <details v-else-if="activeCapabilityKind === 'textToSpeech'" class="capability-advanced-panel">
                           <summary>高级兼容</summary>

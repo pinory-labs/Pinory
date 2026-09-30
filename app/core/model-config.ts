@@ -8,6 +8,8 @@ import {
   capabilityProtocolKinds,
   defaultCapabilityProtocols,
   isSupportedCapabilityProtocol,
+  mediaProtocolCapabilities,
+  normalizeReferenceImageFormat,
   supportedCapabilityProtocolIds
 } from "../shared/model-capability-protocols.ts";
 
@@ -106,6 +108,10 @@ export type UiCapabilityModelConfig = {
   authHeader: boolean;
   imageResponseMode: string;
   videoCreateEndpointMode: string;
+  defaultImageSize?: string;
+  defaultVideoSize?: string;
+  referenceImageFormat?: string;
+  mediaOperations?: string[];
   speechFormatMode: string;
   transcriptionFormatMode: string;
   input: string[];
@@ -169,6 +175,10 @@ type StoredCapabilityModelConfig = {
   authHeader?: boolean;
   imageResponseMode?: string;
   videoCreateEndpointMode?: string;
+  defaultImageSize?: string;
+  defaultVideoSize?: string;
+  referenceImageFormat?: string;
+  mediaOperations?: string[];
   speechFormatMode?: string;
   transcriptionFormatMode?: string;
   enabled?: boolean;
@@ -335,10 +345,14 @@ export function assertCapabilityModelProtocols(groups: UiModelCapabilityGroups):
     for (const model of groups[kind]?.models ?? []) {
       if (!model.id.trim()) continue;
       const api = normalizeCapabilityModelApi(kind, model.api);
-      if (isSupportedCapabilityProtocol(kind, api)) continue;
-      throw new Error(
+      if (!isSupportedCapabilityProtocol(kind, api)) throw new Error(
         `${capabilityKindLabel(kind)}模型 ${model.name.trim() || model.id.trim()} 的协议 ${api} 没有已注册执行器；可用协议：${supportedCapabilityProtocolIds(kind).join(" / ")}`
       );
+      if (kind === "imageGeneration" || kind === "videoGeneration") {
+        if (model.referenceImageFormat && normalizeReferenceImageFormat(model.referenceImageFormat) !== model.referenceImageFormat) throw new Error("附件传递方式必须是 auto / data-url / url");
+        const allowed = mediaProtocolCapabilities(api).operations;
+        if (model.mediaOperations?.some((operation) => !allowed.includes(operation as typeof allowed[number]))) throw new Error(`协议 ${api} 不支持所选输入用途`);
+      }
     }
   }
 }
@@ -707,6 +721,10 @@ function toUiCapabilityModel(kind: UiModelCapabilityKind, model: StoredCapabilit
     authHeader: model.authHeader ?? false,
     imageResponseMode: normalizeImageResponseMode(model.imageResponseMode),
     videoCreateEndpointMode: normalizeVideoCreateEndpointMode(model.videoCreateEndpointMode),
+    defaultImageSize: model.defaultImageSize ?? "",
+    defaultVideoSize: model.defaultVideoSize ?? "",
+    referenceImageFormat: model.referenceImageFormat ?? "auto",
+    mediaOperations: model.mediaOperations ?? [],
     speechFormatMode: normalizeSpeechFormatMode(model.speechFormatMode),
     transcriptionFormatMode: normalizeTranscriptionFormatMode(model.transcriptionFormatMode),
     input: normalizeStringList(model.input, defaultCapabilityInput[kind]),
@@ -748,6 +766,12 @@ function normalizeCapabilityModelForStore(kind: UiModelCapabilityKind, model: Ui
     ...(model.baseUrl.trim() ? { baseUrl: model.baseUrl.trim() } : {}),
     ...(model.apiKey.trim() ? { apiKey: model.apiKey.trim() } : {}),
     authHeader: model.authHeader || undefined,
+    ...((kind === "imageGeneration" || kind === "videoGeneration") ? {
+      ...(model.defaultImageSize?.trim() ? { defaultImageSize: model.defaultImageSize.trim() } : {}),
+      ...(model.defaultVideoSize?.trim() ? { defaultVideoSize: model.defaultVideoSize.trim() } : {}),
+      ...(model.referenceImageFormat && model.referenceImageFormat !== "auto" ? { referenceImageFormat: model.referenceImageFormat } : {}),
+      ...(model.mediaOperations?.length ? { mediaOperations: model.mediaOperations } : {})
+    } : {}),
     ...(kind === "imageGeneration" && normalizeImageResponseMode(model.imageResponseMode) !== "auto" ? { imageResponseMode: normalizeImageResponseMode(model.imageResponseMode) } : {}),
     ...(kind === "videoGeneration" && normalizeVideoCreateEndpointMode(model.videoCreateEndpointMode) !== "auto" ? { videoCreateEndpointMode: normalizeVideoCreateEndpointMode(model.videoCreateEndpointMode) } : {}),
     ...(kind === "textToSpeech" && normalizeSpeechFormatMode(model.speechFormatMode) !== "auto" ? { speechFormatMode: normalizeSpeechFormatMode(model.speechFormatMode) } : {}),
@@ -803,6 +827,10 @@ function normalizeStoredCapabilityModel(value: Record<string, unknown>): StoredC
     authHeader: typeof value.authHeader === "boolean" ? value.authHeader : undefined,
     imageResponseMode: readOptionalString(value.imageResponseMode),
     videoCreateEndpointMode: readOptionalString(value.videoCreateEndpointMode),
+    defaultImageSize: readOptionalString(value.defaultImageSize),
+    defaultVideoSize: readOptionalString(value.defaultVideoSize),
+    referenceImageFormat: readOptionalString(value.referenceImageFormat),
+    mediaOperations: Array.isArray(value.mediaOperations) ? value.mediaOperations.filter((item): item is string => typeof item === "string") : undefined,
     speechFormatMode: readOptionalString(value.speechFormatMode),
     transcriptionFormatMode: readOptionalString(value.transcriptionFormatMode),
     enabled: typeof value.enabled === "boolean" ? value.enabled : undefined,

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -39,6 +39,10 @@ import { preferJsonSchemaConstrainedSampling } from "../constrained-sampling.ts"
 import {
   defaultCapabilityProtocols,
   isSupportedCapabilityProtocol,
+  mediaProtocolCapabilities,
+  normalizeMediaOperations,
+  normalizeReferenceImageFormat,
+  type MediaOperation,
   type CapabilityProtocolId
 } from "../../../shared/model-capability-protocols.ts";
 
@@ -84,6 +88,19 @@ type CapabilityFetch = (
 type CapabilityHttpRuntime = {
   fetch: CapabilityFetch;
   dispatcher: object;
+  FormData: typeof FormData;
+};
+
+export type ReferenceImage = string | {
+  bytes?: Buffer;
+  mimeType?: string;
+  sourceUrl?: string;
+  sourcePath?: string;
+};
+type GeneratedAsset = { bytes: Buffer; mimeType: string; extension: string; sourceUrl?: string; sourceUrlExpiresAt?: string };
+type VideoRequestOptions = {
+  prompt: string; inputImages: ReferenceImage[]; firstFrame?: ReferenceImage; lastFrame?: ReferenceImage;
+  timeoutMs: number; signal?: AbortSignal;
 };
 
 type CapabilityResponseContext = {
@@ -99,7 +116,7 @@ let capabilityFetchOverride: CapabilityFetch | null = null;
 const capabilityResponseContexts = new WeakMap<Response, CapabilityResponseContext>();
 const capabilityToolPromptGuidance: Record<string, string> = {
   image_generate: "Use `image_generate` to create or edit images; pass image-to-image references in `inputImagePaths`. A detached generation ends the current turn, then wakes the session once with its result so you can continue the original request. Never poll, cancel, or resubmit it unless the user explicitly asks in a later turn.",
-  video_generate: "Use `video_generate` to create videos; pass image-to-video references in `inputImagePaths`. A detached generation ends the current turn, then wakes the session once with its result so you can continue the original request. Never poll, cancel, or resubmit it unless the user explicitly asks in a later turn.",
+  video_generate: "Use `video_generate` to create videos. For style/content references use `inputImagePaths`; to animate an image as the starting frame use `firstFrameImagePath`, and use `lastFrameImagePath` for a final frame when supported. Do not mix references with keyframes. A detached generation ends the current turn, then wakes the session once with its result so you can continue the original request. Never poll, cancel, or resubmit it unless the user explicitly asks in a later turn.",
   text_to_speech: "Use `text_to_speech` when the user asks to read text aloud, create a voiceover, or generate speech audio.",
   speech_to_text: "Use `speech_to_text` when the user asks to transcribe, summarize spoken audio, or convert a voice file to text."
 };
@@ -126,7 +143,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
       prompt: Type.Optional(Type.String({ description: "Image prompt. Required for generate." })),
       size: Type.Optional(Type.String({ description: "Optional output size such as 1024x1024. Omit it to let the provider choose." })),
       quality: Type.Optional(Type.String({ description: "Optional provider-specific quality value." })),
-      inputImagePaths: Type.Optional(Type.Array(Type.String({ description: "Project-local image path, data URL, or HTTP URL for image-to-image capable providers." }))),
+      ...mediaToolImageParameters("imageGeneration"),
       outputFileName: Type.Optional(Type.String({ description: "Optional output file name. It will still be saved under Attachments." }))
     }),
     constrainedSampling: preferJsonSchemaConstrainedSampling,
@@ -143,7 +160,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
       const size = normalizeString(params.size);
       const quality = normalizeString(params.quality);
       const inputImagePaths = normalizeStringArray(params.inputImagePaths);
-      const inputImages = await resolveImageInputValues(resolved, "imageGeneration", ctx.cwd, inputImagePaths, "inputImagePaths");
+      const inputImages = await resolveImageInputValues(resolved, "imageGeneration", ctx.cwd, inputImagePaths, "inputImagePaths", sessionId);
       throwIfCapabilityAborted(signal, "image_generate");
       const registry = getMediaTaskRegistry();
       const submitted = registry.submit({
@@ -176,7 +193,8 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
           return {
             filePath: outputPath,
             projectPath: formatProjectPath(ctx.cwd, outputPath),
-            mimeType: asset.mimeType
+            mimeType: asset.mimeType,
+            ...assetSourceMetadata(asset)
           };
         }
       });
@@ -192,7 +210,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
       action: Type.Optional(Type.String({ description: "Optional action: generate (default), status, or cancel. Use status/cancel only when the user explicitly requests it in a later turn; never poll a running task." })),
       taskId: Type.Optional(Type.String({ description: "Task ID for an explicit status or cancel request. Omit it to use the latest video task in this session." })),
       prompt: Type.Optional(Type.String({ description: "Video prompt. Required for generate." })),
-      inputImagePaths: Type.Optional(Type.Array(Type.String({ description: "Project image path, data URL, or HTTP URL for image-to-video providers." }))),
+      ...mediaToolImageParameters("videoGeneration"),
       outputFileName: Type.Optional(Type.String({ description: "Optional output file name. It will still be saved under Attachments." })),
       timeoutMs: Type.Optional(Type.Integer({ minimum: 10000, maximum: 3600000, description: "Optional polling timeout in milliseconds." }))
     }),
@@ -209,7 +227,14 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
       const resolved = resolveCapabilityModel("videoGeneration", "", ctx.cwd);
       const timeoutMs = readPositiveInteger(params.timeoutMs) ?? resolved.timeoutMs;
       const inputImagePaths = normalizeStringArray(params.inputImagePaths);
-      const inputImages = await resolveImageInputValues(resolved, "videoGeneration", ctx.cwd, inputImagePaths, "inputImagePaths");
+      const firstFramePath = normalizeString(params.firstFrameImagePath);
+      const lastFramePath = normalizeString(params.lastFrameImagePath);
+      assertVideoInputs(resolved, inputImagePaths.length, Boolean(firstFramePath), Boolean(lastFramePath));
+      const allInputs = await resolveImageInputValues(resolved, "videoGeneration", ctx.cwd,
+        [...inputImagePaths, ...[firstFramePath, lastFramePath].filter(Boolean)], "video images", sessionId);
+      const inputImages = allInputs.slice(0, inputImagePaths.length);
+      const firstFrame = firstFramePath ? allInputs[inputImagePaths.length] : undefined;
+      const lastFrame = lastFramePath ? allInputs[inputImagePaths.length + (firstFramePath ? 1 : 0)] : undefined;
       throwIfCapabilityAborted(signal, "video_generate");
       const registry = getMediaTaskRegistry();
       const submitted = registry.submit({
@@ -221,7 +246,9 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
           kind: "video",
           model: resolved.key,
           prompt,
-          inputImagePaths
+          inputImagePaths,
+          firstFramePath,
+          lastFramePath
         }),
         model: resolved.key,
         timeoutMs,
@@ -231,6 +258,8 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
           const asset = await requestVideo(resolved, {
             prompt,
             inputImages,
+            firstFrame,
+            lastFrame,
             timeoutMs,
             signal: taskSignal
           });
@@ -239,7 +268,8 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
           return {
             filePath: outputPath,
             projectPath: formatProjectPath(ctx.cwd, outputPath),
-            mimeType: asset.mimeType
+            mimeType: asset.mimeType,
+            ...assetSourceMetadata(asset)
           };
         }
       });
@@ -388,30 +418,34 @@ function findCapabilityModel(
 
 export async function requestImage(
   resolved: ResolvedCapabilityModel,
-  options: { prompt: string; size: string; quality: string; inputImages: string[]; signal?: AbortSignal }
-): Promise<{ bytes: Buffer; mimeType: string; extension: string }> {
+  options: { prompt: string; size: string; quality: string; inputImages: ReferenceImage[]; signal?: AbortSignal }
+): Promise<GeneratedAsset> {
   ensureReferenceImageInputSupported(resolved, "imageGeneration", options.inputImages.length);
+  assertMediaOperation(resolved, options.inputImages.length ? "reference" : "text");
   const adapter = resolveCapabilityAdapter("imageGeneration", resolved.model.api, imageGenerationAdapters);
-  return adapter(resolved, options);
+  return adapter(resolved, { ...options, size: options.size || resolved.model.defaultImageSize?.trim() || "" });
 }
 
 type ImageGenerationAdapter = (
   resolved: ResolvedCapabilityModel,
-  options: { prompt: string; size: string; quality: string; inputImages: string[]; signal?: AbortSignal }
-) => Promise<{ bytes: Buffer; mimeType: string; extension: string }>;
+  options: { prompt: string; size: string; quality: string; inputImages: ReferenceImage[]; signal?: AbortSignal }
+) => Promise<GeneratedAsset>;
 
 const imageGenerationAdapters = {
   "openai-images": requestOpenAiImage,
+  "agnes-images": requestAgnesImage,
   "google-generative-ai": requestGeminiImage
 } satisfies Record<CapabilityProtocolId<"imageGeneration">, ImageGenerationAdapter>;
 
 type VideoGenerationAdapter = (
   resolved: ResolvedCapabilityModel,
-  options: { prompt: string; inputImages: string[]; timeoutMs: number; signal?: AbortSignal }
-) => Promise<{ bytes: Buffer; mimeType: string; extension: string }>;
+  options: VideoRequestOptions
+) => Promise<GeneratedAsset>;
 
 const videoGenerationAdapters = {
-  "openai-video-async": requestOpenAiVideo
+  "openai-video-async": requestOpenAiVideo,
+  "openai-videos": requestStandardOpenAiVideo,
+  "agnes-video-async": requestAgnesVideo
 } satisfies Record<CapabilityProtocolId<"videoGeneration">, VideoGenerationAdapter>;
 
 type TextToSpeechAdapter = (
@@ -447,10 +481,11 @@ function resolveCapabilityAdapter<
   return adapters[api as CapabilityProtocolId<Kind>];
 }
 
-function requestVideo(
+export function requestVideo(
   resolved: ResolvedCapabilityModel,
-  options: { prompt: string; inputImages: string[]; timeoutMs: number; signal?: AbortSignal }
-): Promise<{ bytes: Buffer; mimeType: string; extension: string }> {
+  options: VideoRequestOptions
+): Promise<GeneratedAsset> {
+  assertVideoInputs(resolved, options.inputImages.length, Boolean(options.firstFrame), Boolean(options.lastFrame));
   return resolveCapabilityAdapter("videoGeneration", resolved.model.api, videoGenerationAdapters)(resolved, options);
 }
 
@@ -461,7 +496,7 @@ function requestSpeech(
   return resolveCapabilityAdapter("textToSpeech", resolved.model.api, textToSpeechAdapters)(resolved, options);
 }
 
-function requestTranscription(
+export function requestTranscription(
   resolved: ResolvedCapabilityModel,
   options: { audioPath: string; language: string; prompt: string; signal?: AbortSignal }
 ): Promise<string> {
@@ -470,8 +505,8 @@ function requestTranscription(
 
 async function requestOpenAiImage(
   resolved: ResolvedCapabilityModel,
-  options: { prompt: string; size: string; quality: string; inputImages: string[]; signal?: AbortSignal }
-): Promise<{ bytes: Buffer; mimeType: string; extension: string }> {
+  options: Parameters<ImageGenerationAdapter>[1]
+): Promise<GeneratedAsset> {
   if (options.inputImages.length > 0) {
     return requestOpenAiImageEdit(resolved, options);
   }
@@ -490,9 +525,9 @@ async function requestOpenAiImage(
 
 async function requestOpenAiImageEdit(
   resolved: ResolvedCapabilityModel,
-  options: { prompt: string; size: string; quality: string; inputImages: string[]; signal?: AbortSignal }
-): Promise<{ bytes: Buffer; mimeType: string; extension: string }> {
-  const form = new FormData();
+  options: Parameters<ImageGenerationAdapter>[1]
+): Promise<GeneratedAsset> {
+  const form = new (await capabilityHttpRuntime()).FormData();
   form.set("model", resolved.model.id);
   form.set("prompt", options.prompt);
   if (options.size) form.set("size", options.size);
@@ -508,6 +543,32 @@ async function requestOpenAiImageEdit(
   }, resolved.timeoutMs, "图片编辑");
   const parsed = await readJsonResponse(response, { capabilityLabel: "图片编辑" });
   return resolveGeneratedAsset(resolved, parsed, options.signal, "png", { capabilityLabel: "图片编辑" });
+}
+
+async function requestAgnesImage(resolved: ResolvedCapabilityModel, options: Parameters<ImageGenerationAdapter>[1]): Promise<GeneratedAsset> {
+  const responseMode = normalizeImageResponseMode(resolved.model.imageResponseMode);
+  if (responseMode.startsWith("response-format-")) {
+    throw new CapabilityRequestSetupError("图片生成", new Error("Agnes 图片协议不接受顶层 response_format，请选择 extra_body 返回格式"));
+  }
+  const body: Record<string, unknown> = {
+    model: resolved.model.id, prompt: options.prompt,
+    size: options.size || resolved.model.defaultImageSize?.trim() || "1K"
+  };
+  const extra: Record<string, unknown> = {};
+  if (options.inputImages.length) extra.image = await referenceImageValues(options.inputImages, resolved, options.signal);
+  if (responseMode === "extra-body-b64") extra.response_format = "b64_json";
+  else if (responseMode === "extra-body-url") extra.response_format = "url";
+  else if (responseMode === "return-base64") {
+    if (options.inputImages.length) extra.response_format = "b64_json";
+    else body.return_base64 = true;
+  }
+  if (Object.keys(extra).length) body.extra_body = extra;
+  const response = await fetchWithTimeout(`${resolved.baseUrl}/images/generations`, {
+    method: "POST", headers: { "Content-Type": "application/json", ...authHeaders(resolved.apiKey) },
+    body: JSON.stringify(body), signal: options.signal
+  }, resolved.timeoutMs, "图片生成");
+  const parsed = await readJsonResponse(response, { capabilityLabel: "图片生成" });
+  return resolveGeneratedAsset(resolved, parsed, options.signal, "png", { capabilityLabel: "图片生成" });
 }
 
 function applyOpenAiImageResponseModeToForm(form: FormData, model: UiCapabilityModelConfig): void {
@@ -528,7 +589,7 @@ function applyOpenAiImageResponseModeToForm(form: FormData, model: UiCapabilityM
 async function appendOpenAiEditImages(
   form: FormData,
   resolved: ResolvedCapabilityModel,
-  inputImages: string[],
+  inputImages: ReferenceImage[],
   signal: AbortSignal | undefined
 ): Promise<void> {
   const maxBytes = normalizePositiveInteger(resolved.model.maxInputBytes) ?? mediaInputDefaultMaxBytes;
@@ -544,7 +605,7 @@ async function appendOpenAiEditImages(
 }
 
 async function loadOpenAiEditImage(
-  input: string,
+  reference: ReferenceImage,
   index: number,
   resolved: ResolvedCapabilityModel,
   signal: AbortSignal | undefined,
@@ -554,7 +615,11 @@ async function loadOpenAiEditImage(
   let mimeType: string;
   const label = `inputImagePaths[${index}]`;
 
-  if (/^data:/i.test(input)) {
+  const input = typeof reference === "string" ? reference : reference.sourceUrl ?? "";
+  if (typeof reference !== "string" && reference.bytes) {
+    bytes = reference.bytes;
+    mimeType = reference.mimeType ?? "";
+  } else if (/^data:/i.test(input)) {
     const parsed = parseDataUrl(input, Math.max(1, remainingBytes), label);
     if (!parsed) throw new Error(`${label} 不是有效的 data URL`);
     bytes = parsed.buffer;
@@ -582,8 +647,8 @@ async function loadOpenAiEditImage(
 
 async function requestGeminiImage(
   resolved: ResolvedCapabilityModel,
-  options: { prompt: string; size: string; quality: string; inputImages: string[]; signal?: AbortSignal }
-): Promise<{ bytes: Buffer; mimeType: string; extension: string }> {
+  options: Parameters<ImageGenerationAdapter>[1]
+): Promise<GeneratedAsset> {
   const baseUrl = resolved.baseUrl.trim().replace(/\/+$/, "").replace(/\/v1beta$/i, "").replace(/\/v1$/i, "");
   const modelId = resolved.model.id.trim().replace(/^models\//, "");
   if (!baseUrl) throw new Error("Gemini image model baseUrl is empty");
@@ -591,7 +656,7 @@ async function requestGeminiImage(
   if (!resolved.apiKey) throw new Error("Gemini image model apiKey is empty");
 
   const parts: Record<string, unknown>[] = [{ text: options.prompt }];
-  for (const inputImage of options.inputImages) {
+  for (const inputImage of await referenceImageValues(options.inputImages, resolved, options.signal)) {
     const imagePart = geminiInputImagePart(inputImage);
     if (imagePart) parts.push(imagePart);
   }
@@ -691,21 +756,28 @@ function isSuccessfulStatus(status: string): boolean {
   return ["completed", "complete", "succeeded", "success", "done"].includes(status);
 }
 
+function isFailedVideoStatus(status: string): boolean {
+  return ["failed", "error", "cancelled", "canceled"].includes(status);
+}
+
 async function requestOpenAiVideo(
   resolved: ResolvedCapabilityModel,
-  options: { prompt: string; inputImages: string[]; timeoutMs: number; signal?: AbortSignal }
-): Promise<{ bytes: Buffer; mimeType: string; extension: string }> {
+  options: VideoRequestOptions
+): Promise<GeneratedAsset> {
   const body: Record<string, unknown> = {
     model: resolved.model.id,
     prompt: options.prompt
   };
-  const imageInput = normalizeImageRequestInput(options.inputImages);
+  if (resolved.model.defaultVideoSize?.trim()) body.size = resolved.model.defaultVideoSize.trim();
+  const imageInput = normalizeImageRequestInput(await referenceImageValues(options.inputImages, resolved, options.signal));
   if (imageInput) {
     body.image = imageInput;
   }
   const response = await requestVideoCreate(resolved, body, options);
   const parsed = await readJsonResponse(response, { capabilityLabel: "视频生成" });
-  const immediate = await tryResolveGeneratedAsset(resolved, parsed, options.signal, "mp4", { capabilityLabel: "视频生成" });
+  const status = extractStatus(parsed);
+  if (isFailedVideoStatus(status)) throw new VideoGenerationTaskFailedError(formatTaskFailure("视频生成失败", status, parsed));
+  const immediate = isPendingStatus(status) ? null : await tryResolveGeneratedAsset(resolved, parsed, options.signal, "mp4", { capabilityLabel: "视频生成" });
   if (immediate) return immediate;
 
   const taskId = extractTaskId(parsed);
@@ -713,6 +785,48 @@ async function requestOpenAiVideo(
     throw new Error("视频生成接口没有返回视频文件、URL 或任务 ID");
   }
   return pollVideoTask(resolved, taskId, options.timeoutMs, options.signal);
+}
+
+async function requestAgnesVideo(resolved: ResolvedCapabilityModel, options: VideoRequestOptions): Promise<GeneratedAsset> {
+  const keyframes = Boolean(options.firstFrame || options.lastFrame);
+  const body: Record<string, unknown> = {
+    model: resolved.model.id, prompt: options.prompt,
+    mode: keyframes ? "keyframe" : options.inputImages.length ? "reference" : "text"
+  };
+  if (resolved.model.defaultVideoSize?.trim()) body.size = resolved.model.defaultVideoSize.trim();
+  const images = await referenceImageValues([...options.inputImages, ...[options.firstFrame, options.lastFrame].filter((image): image is ReferenceImage => Boolean(image))], resolved, options.signal);
+  if (options.firstFrame) body.first_frame = images[options.inputImages.length];
+  if (options.lastFrame) body.last_frame = images[options.inputImages.length + Number(Boolean(options.firstFrame))];
+  if (options.inputImages.length) body.images = images.slice(0, options.inputImages.length);
+  const response = await fetchWithTimeout(`${resolved.baseUrl}/videos`, {
+    method: "POST", headers: { "Content-Type": "application/json", ...authHeaders(resolved.apiKey) },
+    body: JSON.stringify(body), signal: options.signal
+  }, options.timeoutMs, "视频生成");
+  const parsed = await readJsonResponse(response, { capabilityLabel: "视频生成" });
+  const videoId = readStringField(parsed, "video_id");
+  if (!videoId) throw new Error("Agnes 视频创建响应缺少 video_id，不能使用 task_id 代替查询");
+  const url = `${trimVersionSuffix(resolved.baseUrl)}/agnesapi?video_id=${encodeURIComponent(videoId)}&model_name=${encodeURIComponent(resolved.model.id)}`;
+  return pollVideoTask(resolved, videoId, options.timeoutMs, options.signal, [url]);
+}
+
+async function requestStandardOpenAiVideo(resolved: ResolvedCapabilityModel, options: VideoRequestOptions): Promise<GeneratedAsset> {
+  const form = new (await capabilityHttpRuntime()).FormData();
+  form.set("model", resolved.model.id);
+  form.set("prompt", options.prompt);
+  if (resolved.model.defaultVideoSize?.trim()) form.set("size", resolved.model.defaultVideoSize.trim());
+  if (options.firstFrame) {
+    const upload = await loadOpenAiEditImage(options.firstFrame, 0, resolved, options.signal,
+      normalizePositiveInteger(resolved.model.maxInputBytes) ?? mediaInputDefaultMaxBytes);
+    form.set("input_reference", new Blob([Uint8Array.from(upload.bytes)], { type: upload.mimeType }), upload.fileName);
+  }
+  const response = await fetchWithTimeout(`${resolved.baseUrl}/videos`, {
+    method: "POST", headers: authHeaders(resolved.apiKey), body: form, signal: options.signal
+  }, options.timeoutMs, "视频生成");
+  const parsed = await readJsonResponse(response, { capabilityLabel: "视频生成" });
+  const taskId = readStringField(parsed, "id");
+  if (!taskId) throw new Error("OpenAI 视频创建响应缺少 id");
+  const taskUrl = `${resolved.baseUrl}/videos/${encodeURIComponent(taskId)}`;
+  return pollVideoTask(resolved, taskId, options.timeoutMs, options.signal, [taskUrl], `${taskUrl}/content`);
 }
 
 async function requestVideoCreate(
@@ -748,56 +862,62 @@ async function pollVideoTask(
   resolved: ResolvedCapabilityModel,
   taskId: string,
   timeoutMs: number,
-  signal: AbortSignal | undefined
-): Promise<{ bytes: Buffer; mimeType: string; extension: string }> {
+  signal: AbortSignal | undefined,
+  queryUrls?: string[],
+  contentUrl?: string
+): Promise<GeneratedAsset> {
   const startedAt = Date.now();
-  const rootBaseUrl = trimVersionSuffix(resolved.baseUrl);
-  const urls = [
-    `${rootBaseUrl}/agnesapi?video_id=${encodeURIComponent(taskId)}&model_name=${encodeURIComponent(resolved.model.id)}`,
-    `${rootBaseUrl}/agnesapi?video_id=${encodeURIComponent(taskId)}`,
-    `${resolved.baseUrl}/agnesapi?video_id=${encodeURIComponent(taskId)}`,
+  const urls = queryUrls ?? [
     `${resolved.baseUrl}/videos/${encodeURIComponent(taskId)}`,
     `${resolved.baseUrl}/videos/generations/${encodeURIComponent(taskId)}`,
     `${resolved.baseUrl}/tasks/${encodeURIComponent(taskId)}`
   ];
   let lastError = "";
   while (Date.now() - startedAt < timeoutMs) {
-    if (signal?.aborted) throw new Error("video_generate aborted");
+    throwIfCapabilityAborted(signal, "video_generate");
     let sawPending = false;
     let terminalWithoutAsset = "";
+    let unavailableEndpoints = 0;
     for (const url of urls) {
       try {
         const response = await fetchWithTimeout(url, {
           method: "GET",
           headers: authHeaders(resolved.apiKey),
           signal
-        }, Math.min(30000, timeoutMs), "视频任务查询");
-        if (response.status === 404) {
+        }, Math.max(1, Math.min(30000, timeoutMs - (Date.now() - startedAt))), "视频任务查询");
+        if (urls.length > 1 && isEndpointFallbackStatus(response.status)) {
           await discardCapabilityResponse(response);
+          unavailableEndpoints++;
           continue;
         }
         const parsed = await readJsonResponse(response, { capabilityLabel: "视频生成" });
-        const asset = await tryResolveGeneratedAsset(resolved, parsed, signal, "mp4", { capabilityLabel: "视频生成" });
-        if (asset) return asset;
         const status = extractStatus(parsed);
-        if (status === "failed" || status === "error" || status === "cancelled") {
+        if (isFailedVideoStatus(status)) {
           throw new VideoGenerationTaskFailedError(formatTaskFailure("视频生成失败", status, parsed));
         }
         if (isPendingStatus(status)) {
           sawPending = true;
           break;
         }
-        if (isSuccessfulStatus(status)) {
-          terminalWithoutAsset = "视频任务已完成，但响应里没有可识别的视频文件或 URL";
+        if (!status || isSuccessfulStatus(status)) {
+          if (contentUrl && isSuccessfulStatus(status)) {
+            const download = await fetchWithTimeout(contentUrl, { headers: authHeaders(resolved.apiKey), signal }, Math.max(1, timeoutMs - (Date.now() - startedAt)), "视频下载");
+            return { bytes: await readBinaryResponse(download, { capabilityLabel: "视频下载" }), mimeType: "video/mp4", extension: "mp4" };
+          }
+          const asset = await tryResolveGeneratedAsset(resolved, parsed, signal, "mp4", { capabilityLabel: "视频生成" });
+          if (asset) return asset;
+          if (isSuccessfulStatus(status)) terminalWithoutAsset = "视频任务已完成，但响应里没有可识别的视频文件或 URL";
           continue;
         }
       } catch (error) {
         if (error instanceof VideoGenerationTaskFailedError || isAbortError(error)) throw error;
+        if (error instanceof CapabilityUpstreamResponseError && error.status && error.status < 500 && error.status !== 408 && error.status !== 429) throw new VideoTaskQueryError(error.message, error);
         if (!sawPending) lastError = error instanceof Error ? error.message : String(error);
       }
     }
+    if (unavailableEndpoints === urls.length) throw new Error("视频任务查询端点均不可用；上游任务状态未知，请勿重复提交生成请求");
     if (terminalWithoutAsset && !sawPending) throw new Error(terminalWithoutAsset);
-    await sleep(3000, signal);
+    await sleep(Math.max(1, Math.min(3000, timeoutMs - (Date.now() - startedAt))), signal);
   }
   throw new Error(lastError ? `视频生成超时：${lastError}` : "视频生成超时");
 }
@@ -831,7 +951,7 @@ async function requestOpenAiTranscription(
   resolved: ResolvedCapabilityModel,
   options: { audioPath: string; language: string; prompt: string; signal?: AbortSignal }
 ): Promise<string> {
-  const form = new FormData();
+  const form = new (await capabilityHttpRuntime()).FormData();
   form.set("model", resolved.model.id);
   form.set("file", new Blob([readFileSync(options.audioPath)]), basename(options.audioPath));
   if (normalizeOptionalParamMode(resolved.model.transcriptionFormatMode, "auto") === "always") {
@@ -894,10 +1014,12 @@ export class CapabilityRequestSetupError extends Error {
 
 export class CapabilityUpstreamResponseError extends Error {
   readonly code = "PIAGENTUI_CAPABILITY_UPSTREAM_ERROR";
+  readonly status?: number;
 
-  constructor(message: string) {
+  constructor(message: string, status?: number) {
     super(message);
     this.name = "CapabilityUpstreamResponseError";
+    this.status = status;
   }
 }
 
@@ -905,6 +1027,15 @@ class VideoGenerationTaskFailedError extends CapabilityUpstreamResponseError {
   constructor(message: string) {
     super(message);
     this.name = "VideoGenerationTaskFailedError";
+  }
+}
+
+class VideoTaskQueryError extends Error {
+  readonly code = "PIAGENTUI_CAPABILITY_TASK_QUERY_ERROR";
+
+  constructor(message: string, cause: unknown) {
+    super(`${message}。视频生成已提交，但无法确认上游最终状态，请勿重复提交生成请求。`, { cause });
+    this.name = "VideoTaskQueryError";
   }
 }
 
@@ -1028,11 +1159,12 @@ async function readCapabilityResponseBytes(response: Response): Promise<Buffer> 
 }
 
 function capabilityHttpRuntime(): Promise<CapabilityHttpRuntime> {
-  capabilityHttpRuntimePromise ??= import("undici").then(({ Agent, fetch: undiciFetch }) => ({
+  capabilityHttpRuntimePromise ??= import("undici").then(({ Agent, fetch: undiciFetch, FormData: UndiciFormData }) => ({
     // The fetch implementation and dispatcher must come from the same Undici
     // version. Mixing Node's bundled fetch with a package Agent breaks the
     // dispatcher handler contract before the request is sent.
     fetch: undiciFetch as unknown as CapabilityFetch,
+    FormData: UndiciFormData as unknown as typeof FormData,
     dispatcher: new Agent({
       // Every capability request already has its own AbortSignal timeout.
       headersTimeout: 0,
@@ -1105,13 +1237,13 @@ function mergeAbortSignals(
 }
 
 async function readBinaryResponse(response: Response, context: CapabilityResponseErrorContext = {}): Promise<Buffer> {
-  if (!response.ok) throw new CapabilityUpstreamResponseError(await formatResponseError(response, context));
+  if (!response.ok) throw new CapabilityUpstreamResponseError(await formatResponseError(response, context), response.status);
   return readCapabilityResponseBytes(response);
 }
 
 async function readJsonResponse(response: Response, context: CapabilityResponseErrorContext = {}): Promise<unknown> {
   const text = await readCapabilityResponseText(response);
-  if (!response.ok) throw new CapabilityUpstreamResponseError(formatResponseErrorText(response.status, text, context));
+  if (!response.ok) throw new CapabilityUpstreamResponseError(formatResponseErrorText(response.status, text, context), response.status);
   try {
     return JSON.parse(text) as unknown;
   } catch {
@@ -1130,7 +1262,7 @@ async function resolveGeneratedAsset(
   signal: AbortSignal | undefined,
   fallbackExtension: string,
   context: CapabilityResponseErrorContext = {}
-): Promise<{ bytes: Buffer; mimeType: string; extension: string }> {
+): Promise<GeneratedAsset> {
   const asset = await tryResolveGeneratedAsset(resolved, parsed, signal, fallbackExtension, context);
   if (!asset) throw new Error("生成接口没有返回可识别的文件内容或 URL");
   return asset;
@@ -1142,7 +1274,7 @@ async function tryResolveGeneratedAsset(
   signal: AbortSignal | undefined,
   fallbackExtension: string,
   context: CapabilityResponseErrorContext = {}
-): Promise<{ bytes: Buffer; mimeType: string; extension: string } | null> {
+): Promise<GeneratedAsset | null> {
   const direct = extractAssetPayload(parsed);
   if (!direct) return null;
   if (direct.kind === "base64") {
@@ -1155,7 +1287,10 @@ async function tryResolveGeneratedAsset(
   if (direct.value.startsWith("data:")) {
     return dataUrlToAsset(direct.value, fallbackExtension);
   }
-  return downloadAsset(resolved, direct.value, signal, fallbackExtension, context);
+  const asset = await downloadAsset(resolved, direct.value, signal, fallbackExtension, context);
+  const expiry = isRecord(parsed) ? parsed.expires_at : undefined;
+  const expiryMs = typeof expiry === "number" ? expiry * 1000 : typeof expiry === "string" ? Date.parse(expiry) : NaN;
+  return Number.isFinite(expiryMs) ? { ...asset, sourceUrlExpiresAt: new Date(expiryMs).toISOString() } : asset;
 }
 
 async function downloadAsset(
@@ -1164,13 +1299,15 @@ async function downloadAsset(
   signal: AbortSignal | undefined,
   fallbackExtension: string,
   context: CapabilityResponseErrorContext = {}
-): Promise<{ bytes: Buffer; mimeType: string; extension: string }> {
+): Promise<GeneratedAsset> {
+  let publiclyAccessible = true;
   let response = await fetchWithTimeout(url, {
     method: "GET",
     headers: {},
     signal
   }, resolved.timeoutMs, `${context.capabilityLabel || "生成结果"}下载`);
-  if ((response.status === 401 || response.status === 403) && resolved.apiKey) {
+  if ((response.status === 401 || response.status === 403) && resolved.apiKey && new URL(url).origin === new URL(resolved.baseUrl).origin) {
+    publiclyAccessible = false;
     await discardCapabilityResponse(response);
     response = await fetchWithTimeout(url, {
       method: "GET",
@@ -1181,6 +1318,7 @@ async function downloadAsset(
   if (!response.ok) throw new CapabilityUpstreamResponseError(await formatResponseError(response, context));
   const mimeType = response.headers.get("content-type")?.split(";")[0]?.trim() || mimeFromExtension(fallbackExtension);
   return {
+    ...(publiclyAccessible ? { sourceUrl: url } : {}),
     bytes: await readCapabilityResponseBytes(response),
     mimeType,
     extension: extensionFromMime(mimeType) || extensionFromUrl(url) || fallbackExtension
@@ -1602,7 +1740,7 @@ function mediaTaskDetails(record: MediaTaskRecord): Record<string, unknown> {
     timeoutMs: record.timeoutMs,
     startedAt: record.startedAt,
     upstreamState: record.upstreamState,
-    ...(record.output ?? {}),
+    ...(record.output ? { filePath: record.output.filePath, projectPath: record.output.projectPath, mimeType: record.output.mimeType } : {}),
     ...(record.error ? { error: record.error } : {})
   };
 }
@@ -1706,7 +1844,7 @@ function throwIfCapabilityAborted(signal: AbortSignal | undefined, operation: st
   throw new DOMException(`${operation} aborted`, "AbortError");
 }
 
-async function resolveImageInputValues(resolved: ResolvedCapabilityModel, kind: ExecutableCapabilityKind, cwd: string, inputs: string[], label: string): Promise<string[]> {
+export async function resolveImageInputValues(resolved: ResolvedCapabilityModel, kind: ExecutableCapabilityKind, cwd: string, inputs: string[], label: string, sessionId?: string): Promise<ReferenceImage[]> {
   ensureReferenceImageInputSupported(resolved, kind, inputs.length);
   const maxImages = normalizePositiveInteger(resolved.model.maxInputImages);
   if (maxImages !== null && inputs.length > maxImages) {
@@ -1718,18 +1856,19 @@ async function resolveImageInputValues(resolved: ResolvedCapabilityModel, kind: 
   const localInputCount = Math.max(1, inputs.filter((input) => !/^https?:\/\//i.test(input)).length);
   const perImageMaxBytes = Math.max(1, Math.floor(maxBytes / localInputCount));
   let totalBytes = 0;
-  const resolvedInputs: string[] = [];
+  const resolvedInputs: ReferenceImage[] = [];
 
   for (const input of inputs) {
     if (/^https?:\/\//i.test(input)) {
-      resolvedInputs.push(input);
+      resolvedInputs.push({ sourceUrl: input });
       continue;
     }
     if (/^data:/i.test(input)) {
       const prepared = await prepareReferenceImageDataUrl(input, { ...imageLimits, maxBytes: perImageMaxBytes }, `${label} data URL`);
       totalBytes += prepared.bytes;
       assertReferenceImageByteLimit(kind, totalBytes, maxBytes);
-      resolvedInputs.push(prepared.dataUrl);
+      const asset = dataUrlToAsset(prepared.dataUrl, "png");
+      resolvedInputs.push({ bytes: asset.bytes, mimeType: asset.mimeType });
       continue;
     }
 
@@ -1737,13 +1876,118 @@ async function resolveImageInputValues(resolved: ResolvedCapabilityModel, kind: 
     const prepared = await prepareReferenceImageFile(filePath, { ...imageLimits, maxBytes: perImageMaxBytes }, input);
     totalBytes += prepared.bytes;
     assertReferenceImageByteLimit(kind, totalBytes, maxBytes);
-    resolvedInputs.push(prepared.dataUrl);
+    const asset = dataUrlToAsset(prepared.dataUrl, "png");
+    const output = sessionId ? getMediaTaskRegistry().list(sessionId, "image")
+      .find((record) => record.status === "succeeded" && record.output && resolve(record.output.filePath) === filePath)?.output : undefined;
+    // Reuse a URL only for the exact original file, never a modified or resized image.
+    const originalHash = createHash("sha256").update(readFileSync(filePath)).digest("hex");
+    const sourceUrl = output?.sourceUrl && output.contentHash === originalHash
+      && output.contentHash === createHash("sha256").update(asset.bytes).digest("hex")
+      && (!output.sourceUrlExpiresAt || Date.parse(output.sourceUrlExpiresAt) > Date.now())
+      ? output.sourceUrl : undefined;
+    resolvedInputs.push({ bytes: asset.bytes, mimeType: asset.mimeType, sourcePath: filePath, ...(sourceUrl ? { sourceUrl } : {}) });
   }
 
   return resolvedInputs;
 }
 
+async function referenceImageValues(images: ReferenceImage[], resolved: ResolvedCapabilityModel, signal?: AbortSignal): Promise<string[]> {
+  const configured = normalizeReferenceImageFormat(resolved.model.referenceImageFormat);
+  const format = configured === "auto" ? mediaProtocolCapabilities(resolved.model.api).referenceFormat : configured;
+  let remainingBytes = normalizePositiveInteger(resolved.model.maxInputBytes) ?? mediaInputDefaultMaxBytes;
+  const values: string[] = [];
+  try {
+    for (let index = 0; index < images.length; index++) {
+      let image = images[index]!;
+      const sourceUrl = typeof image === "string" ? image : image.sourceUrl ?? "";
+      if (format === "data-url" && !(typeof image !== "string" && image.bytes) && /^https?:\/\//i.test(sourceUrl)) {
+        const limits = resolveReferenceImageLimits(resolved.model, remainingBytes);
+        const downloaded = await loadOpenAiEditImage(image, index, resolved, signal, limits.maxDecodeBytes);
+        const prepared = await prepareReferenceImageBuffer(downloaded.bytes, downloaded.mimeType, limits, `reference[${index}]`);
+        image = prepared.dataUrl;
+      }
+      const value = referenceImageValue(image, resolved);
+      if (value.startsWith("data:")) {
+        const bytes = estimateDataUrlDecodedBytes(value);
+        if (bytes > remainingBytes) throwReferenceImageTooLarge(`reference[${index}]`, bytes, remainingBytes);
+        remainingBytes -= bytes;
+      }
+      values.push(value);
+    }
+    return values;
+  } catch (error) {
+    if (isAbortError(error) || error instanceof CapabilityRequestSetupError) throw error;
+    throw new CapabilityRequestSetupError("参考图片准备", error);
+  }
+}
+
+function referenceImageValue(image: ReferenceImage, resolved: ResolvedCapabilityModel): string {
+  const configured = normalizeReferenceImageFormat(resolved.model.referenceImageFormat);
+  const format = configured === "auto" ? mediaProtocolCapabilities(resolved.model.api).referenceFormat : configured;
+  const sourceUrl = typeof image === "string" ? (/^https?:\/\//i.test(image) ? image : "") : image.sourceUrl ?? "";
+  if (format === "url") {
+    if (sourceUrl) return sourceUrl;
+    throw new CapabilityRequestSetupError("参考图片", new Error("当前协议需要可访问的图片 URL；此本地附件没有可复用的生成来源 URL。若上游支持 Base64，可在功能模型设置中选择 Base64 Data URI；否则需要提供有效图片 URL。"));
+  }
+  if (typeof image === "string") return image;
+  if (image.bytes) return `data:${image.mimeType || "image/png"};base64,${image.bytes.toString("base64")}`;
+  if (sourceUrl) return sourceUrl;
+  throw new CapabilityRequestSetupError("参考图片", new Error("图片引用没有可读取的内容或 URL"));
+}
+
+function assetSourceMetadata(asset: GeneratedAsset): { sourceUrl?: string; contentHash?: string; sourceUrlExpiresAt?: string } {
+  return asset.sourceUrl ? { sourceUrl: asset.sourceUrl, contentHash: createHash("sha256").update(asset.bytes).digest("hex"),
+    ...(asset.sourceUrlExpiresAt ? { sourceUrlExpiresAt: asset.sourceUrlExpiresAt } : {}) } : {};
+}
+
+export function mediaModelOperations(model: UiCapabilityModelConfig): MediaOperation[] {
+  const protocol = mediaProtocolCapabilities(model.api);
+  const declared = normalizeMediaOperations(model.mediaOperations);
+  return protocol.operations.filter((operation) =>
+    (declared.length === 0 || declared.includes(operation)) && (operation === "text" ? model.input.includes("text") : model.input.includes("image")));
+}
+
+function assertMediaOperation(resolved: ResolvedCapabilityModel, operation: MediaOperation): void {
+  if (!mediaModelOperations(resolved.model).includes(operation)) {
+    throw new CapabilityRequestSetupError("媒体生成", new Error(`当前协议 / 模型未声明支持 ${operation} 输入用途`));
+  }
+}
+
+function assertVideoInputs(resolved: ResolvedCapabilityModel, references: number, firstFrame: boolean, lastFrame: boolean): void {
+  const caps = mediaProtocolCapabilities(resolved.model.api);
+  if (references && (firstFrame || lastFrame)) throw new CapabilityRequestSetupError("视频生成", new Error("参考图和首尾帧不能混用，请明确图片用途"));
+  if ((firstFrame && !caps.firstFrame) || (lastFrame && !caps.lastFrame)) throw new CapabilityRequestSetupError("视频生成", new Error("当前视频协议不支持指定的首帧 / 尾帧"));
+  ensureReferenceImageInputSupported(resolved, "videoGeneration", references + Number(firstFrame) + Number(lastFrame));
+  const max = normalizePositiveInteger(resolved.model.maxInputImages);
+  if (max && references + Number(firstFrame) + Number(lastFrame) > max) throw new CapabilityRequestSetupError("视频生成", new Error(`当前模型最多支持 ${max} 张图片`));
+  assertMediaOperation(resolved, firstFrame || lastFrame ? "keyframe" : references ? "reference" : "text");
+}
+
+function selectedMediaModel(kind: "imageGeneration" | "videoGeneration"): UiCapabilityModelConfig | undefined {
+  const group = readModelsConfig().capabilityModels[kind];
+  return group.models.find((model) => capabilityModelKey(model) === group.defaultModel) ?? group.models[0];
+}
+
+export function mediaToolImageParameters(kind: "imageGeneration" | "videoGeneration", model = selectedMediaModel(kind)) {
+  const operations = model ? mediaModelOperations(model) : ["text", "reference"];
+  const caps = mediaProtocolCapabilities(model?.api || defaultCapabilityProtocols[kind]);
+  const maxItems = normalizePositiveInteger(model?.maxInputImages);
+  return {
+    ...(operations.includes("reference") ? {
+      inputImagePaths: Type.Optional(Type.Array(Type.String({ description: "Project-local image path, data URL, or HTTP URL used as a content/style reference." }), maxItems ? { maxItems } : {}))
+    } : {}),
+    ...(kind === "videoGeneration" && operations.includes("keyframe") && caps.firstFrame ? {
+      firstFrameImagePath: Type.Optional(Type.String({ description: "Project image path, data URL, or HTTP URL to animate as the first frame." }))
+    } : {}),
+    ...(kind === "videoGeneration" && operations.includes("keyframe") && caps.lastFrame ? {
+      lastFrameImagePath: Type.Optional(Type.String({ description: "Project image path, data URL, or HTTP URL used as the final frame." }))
+    } : {})
+  };
+}
+
 function ensureReferenceImageInputSupported(resolved: ResolvedCapabilityModel, kind: ExecutableCapabilityKind, inputCount: number): void {
+  const maxImages = normalizePositiveInteger(resolved.model.maxInputImages);
+  if (maxImages && inputCount > maxImages) throw new CapabilityRequestSetupError("参考图片", new Error(`当前模型最多支持 ${maxImages} 张参考图`));
   if (inputCount === 0 || resolved.model.input.includes("image")) return;
   throw new Error(`${capabilityKindLabel(kind)} 当前模型未声明支持图片输入，不能使用 inputImagePaths。请在模型设置中启用“支持图像输入”，并确认上游模型确实支持参考图。`);
 }

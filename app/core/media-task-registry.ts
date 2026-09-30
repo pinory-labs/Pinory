@@ -19,6 +19,9 @@ export type MediaTaskOutput = {
   filePath: string;
   projectPath: string;
   mimeType: string;
+  sourceUrl?: string;
+  sourceUrlExpiresAt?: string;
+  contentHash?: string;
 };
 
 export type MediaTaskRecord = {
@@ -522,6 +525,9 @@ function classifyTaskError(
   if (code === "PIAGENTUI_CAPABILITY_REQUEST_SETUP_ERROR") {
     return { status: "failed", phase: "setup_failed", upstreamState: "not_sent", message };
   }
+  if (code === "PIAGENTUI_CAPABILITY_TASK_QUERY_ERROR") {
+    return { status: "failed", phase: "query_failed", upstreamState: "unknown", message };
+  }
   if (code === "PIAGENTUI_CAPABILITY_UPSTREAM_ERROR") {
     return { status: "failed", phase: "upstream_rejected", upstreamState: "rejected", message };
   }
@@ -617,7 +623,12 @@ function normalizeOutput(value: unknown): MediaTaskOutput | null {
     || typeof value.projectPath !== "string"
     || typeof value.mimeType !== "string"
   ) return null;
-  return { filePath: value.filePath, projectPath: value.projectPath, mimeType: value.mimeType };
+  return {
+    filePath: value.filePath, projectPath: value.projectPath, mimeType: value.mimeType,
+    ...(typeof value.sourceUrl === "string" && /^https?:\/\//i.test(value.sourceUrl) ? { sourceUrl: value.sourceUrl } : {}),
+    ...(typeof value.sourceUrlExpiresAt === "string" && Number.isFinite(Date.parse(value.sourceUrlExpiresAt)) ? { sourceUrlExpiresAt: value.sourceUrlExpiresAt } : {}),
+    ...(typeof value.contentHash === "string" && /^[a-f0-9]{64}$/.test(value.contentHash) ? { contentHash: value.contentHash } : {})
+  };
 }
 
 function normalizeDateString(value: unknown, fallback: string): string {

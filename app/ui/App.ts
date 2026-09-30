@@ -60,6 +60,7 @@ import ProjectExplorer from "./components/ProjectExplorer.vue";
 import SecretApprovalDialog from "./components/SecretApprovalDialog.vue";
 import type { PendingSecretRequest, SecretApprovalStatus } from "./app/secret-approval";
 import { isAbortMessage } from "../shared/abort-message";
+import { mediaOperationOptions, mediaProtocolCapabilities } from "../shared/model-capability-protocols";
 import { parseMediaTaskSummary } from "../shared/media-task-summary";
 import { parseTurnPlanResult, turnPlanToolName, type TurnPlanState } from "../shared/turn-plan";
 import { compactSkillInvocationContent } from "../shared/skill-invocation";
@@ -1779,6 +1780,10 @@ export default defineComponent({
         authHeader: model.authHeader ?? false,
         imageResponseMode: model.imageResponseMode ?? "auto",
         videoCreateEndpointMode: model.videoCreateEndpointMode ?? "auto",
+        defaultImageSize: model.defaultImageSize ?? "",
+        defaultVideoSize: model.defaultVideoSize ?? "",
+        referenceImageFormat: model.referenceImageFormat ?? "auto",
+        mediaOperations: model.mediaOperations ? [...model.mediaOperations] : [],
         speechFormatMode: model.speechFormatMode ?? "auto",
         transcriptionFormatMode: model.transcriptionFormatMode ?? "auto",
         input: model.input && model.input.length > 0 ? [...model.input] : defaultCapabilityInput(kind),
@@ -8405,6 +8410,8 @@ export default defineComponent({
       handleCapabilityToolEnabledChange,
       capabilityManagerTabs,
       capabilityApiOptions,
+      mediaOperationOptions,
+      mediaProtocolCapabilities,
       imageResponseModeOptions,
       videoCreateEndpointModeOptions,
       speechFormatModeOptions,
