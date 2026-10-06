@@ -32,12 +32,11 @@ test("parses, deduplicates, and orders right-side plugin panels", () => {
   }
 });
 
-test("reads OpenClaw runtime entries from package metadata without loading them", () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-ui-panel-openclaw-"));
+test("reads Pinory runtime entries from the manifest without loading them", () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-ui-panel-runtime-"));
   try {
-    writeFileSync(join(root, "openclaw.plugin.json"), JSON.stringify({ id: "openclaw-demo" }), "utf8");
-    writeFileSync(join(root, "package.json"), JSON.stringify({
-      openclaw: { extensions: ["first.mjs", "second.mjs"] }
+    writeFileSync(join(root, "plugin.json"), JSON.stringify({
+      id: "pinory-demo", runtimeEntries: ["first.mjs", "second.mjs"]
     }), "utf8");
     writeFileSync(join(root, "first.mjs"), "throw new Error('must stay lazy')", "utf8");
     writeFileSync(join(root, "second.mjs"), "throw new Error('must stay lazy')", "utf8");
@@ -55,8 +54,8 @@ test("rejects panel entry, asset, and media path escapes", () => {
     writeFileSync(join(root, "ui", "panel.js"), "console.log('ok')", "utf8");
     assert.equal(resolvePluginUiPanelEntry(root, "ui/index.html").entryPath.endsWith("index.html"), true);
     assert.equal(resolvePluginUiPanelAsset(root, "ui/index.html", "panel.js").contentType, "text/javascript; charset=utf-8");
-    assert.throws(() => resolvePluginUiPanelEntry(root, "../outside.html"), /Invalid plugin UI panel path/);
-    assert.throws(() => resolvePluginUiPanelAsset(root, "ui/index.html", "../../outside.js"), /Invalid plugin UI panel path/);
+    assert.throws(() => resolvePluginUiPanelEntry(root, "../outside.html"), /Invalid extension UI panel path/);
+    assert.throws(() => resolvePluginUiPanelAsset(root, "ui/index.html", "../../outside.js"), /Invalid extension UI panel path/);
 
     const projectDir = join(root, "project");
     const mediaDir = join(projectDir, ".pi", "data", "demo", "ui-panels", "browser", "session-1");

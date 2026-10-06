@@ -83,7 +83,7 @@ real userdata/
 
 Packaged plugins must not depend on excluded `app/` source files. `resources/extensions/**` may import the public host helper under `resources/plugin-runtime/`, but must not import `app/core`, `app/server`, or `app/plugin-api`. The packaging script rejects those imports before creating release archives.
 
-`resources/extensions/pi-browser-automation` is a built-in lazy system plugin and must be included with `resources/`. Do not bundle Chrome or fingerprint-chromium with PiAgentUI; the plugin detects an installed browser or downloads its pinned Windows x64/Linux x64 backend only after an explicitly confirmed plugin action. Docker must persist `PIAGENTUI_RUNTIME_DIR` (the release compose uses `/data/runtime`) separately from the project/user data tree.
+`resources/extensions/pi-browser-automation` is a built-in lazy system plugin and must be included with `resources/`. Do not bundle Chrome or fingerprint-chromium with Pinory; the plugin detects an installed browser or downloads its pinned Windows x64/Linux x64 backend only after an explicitly confirmed plugin action. Docker must persist `PINORY_RUNTIME_DIR` (the release compose uses `/data/runtime`) separately from the project/user data tree.
 
 Do not exclude `resources/extensions/mempalace/vendor` from the Windows package when it is present, but treat it as MemPalace's Python package dependency area, not as a language runtime. Python itself belongs in `runtime/python` for portable starts, or comes from the system `PATH` when no bundled runtime is used. The plugin can still be overridden with `plugins.entries.mempalace.config.command`.
 
@@ -98,7 +98,7 @@ release/tool-cache/pi-coding-agent/win32/bin/
 The first package build may populate that cache from a real system install, by using `pi-coding-agent`'s `ensureTool()`, or by falling back to GitHub release asset downloads when the GitHub API is rate-limited. Later builds copy the cached binaries into:
 
 ```text
-PiAgentUI-win-v<version>/resources/tools/win32/bin/
+Pinory-win-v<version>/resources/tools/win32/bin/
 ```
 
 The release stage is deleted on every build, so do not use `release/stage/.../resources/tools` as the cache.
@@ -110,19 +110,19 @@ The Docker release zip should contain:
 ```text
 docker-compose.yml
 README_RELEASE.txt
-piagentui-v<version>.tar
+pinory-v<version>.tar
 ```
 
-The exported Docker image itself must include `docs/` and `README.md`, because the runtime system prompt tells the agent to read `docs/README.md` for PiAgentUI behavior. Do not rely on host source files being mounted into the container.
+The exported Docker image itself must include `docs/` and `README.md`, because the runtime system prompt tells the agent to read `docs/README.md` for Pinory behavior. Do not rely on host source files being mounted into the container.
 
-The packaging script now refuses to create the Docker release zip if image export fails. If you ever see an older or manually created package that contains `BUILD_IMAGE.txt` instead of `piagentui-v<version>.tar`, treat it as incomplete and do not deploy it.
+The packaging script now refuses to create the Docker release zip if image export fails. If you ever see an older or manually created package that contains `BUILD_IMAGE.txt` instead of `pinory-v<version>.tar`, treat it as incomplete and do not deploy it.
 
 Before exporting the image, the script must build the image first:
 
 ```text
 docker compose build
-docker tag piagentui-piagentui:latest piagentui:<version>
-docker save -o piagentui-v<version>.tar piagentui:<version>
+docker tag pinory:local pinory:<version>
+docker save -o pinory-v<version>.tar pinory:<version>
 ```
 
 Do not export a stale image just because one already exists locally.
@@ -136,18 +136,18 @@ The Docker release zip is different: its bundled `docker-compose.yml` mounts the
 When Docker is only available inside WSL, avoid writing `docker save` directly to a Windows mounted path if it hangs or leaves files such as:
 
 ```text
-.tmp-piagentui-v<version>.tar*
+.tmp-pinory-v<version>.tar*
 BUILD_IMAGE.txt
 ```
 
 Use the WSL filesystem as the temporary target, then copy the completed tar back to the release stage. The packaging script should do this automatically in its WSL fallback path:
 
 ```bash
-docker save -o /tmp/piagentui-v<version>.tar piagentui:<version>
-cp /tmp/piagentui-v<version>.tar /mnt/f/PiAgentUI/release/stage/PiAgentUI-docker-v<version>/piagentui-v<version>.tar
+docker save -o /tmp/pinory-v<version>.tar pinory:<version>
+cp /tmp/pinory-v<version>.tar /mnt/f/PiAgentUI/release/stage/Pinory-docker-v<version>/pinory-v<version>.tar
 ```
 
-The final Docker zip must contain `piagentui-v<version>.tar`, not `.tmp-*` and not `BUILD_IMAGE.txt`.
+The final Docker zip must contain `pinory-v<version>.tar`, not `.tmp-*` and not `BUILD_IMAGE.txt`.
 
 ## WSL Path
 
@@ -172,18 +172,18 @@ The legacy launcher can report that the WSL2 kernel needs updating even when the
 If and only if you need the packaging script to use WSL for Docker export, set:
 
 ```powershell
-$env:PIAGENTUI_WSL_EXE = "C:\Program Files\WSL\wsl.exe"
+$env:PINORY_WSL_EXE = "C:\Program Files\WSL\wsl.exe"
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-release.ps1
 ```
 
-If `PIAGENTUI_WSL_EXE` is not set, the script should not try to discover a system WSL entry on its own.
+If `PINORY_WSL_EXE` is not set, the script should not try to discover a system WSL entry on its own.
 
 ## Verification Checklist
 
 After packaging, verify Windows zip contents:
 
 ```powershell
-tar -tf release\PiAgentUI-win-v<version>.zip
+tar -tf release\Pinory-win-v<version>.zip
 ```
 
 Expected:
@@ -206,13 +206,13 @@ real userdata files
 Verify Docker zip contents:
 
 ```powershell
-tar -tf release\PiAgentUI-docker-v<version>.zip
+tar -tf release\Pinory-docker-v<version>.zip
 ```
 
 Expected:
 
 ```text
-piagentui-v<version>.tar
+pinory-v<version>.tar
 docker-compose.yml
 README_RELEASE.txt
 ```
@@ -236,7 +236,7 @@ runtime\node\corepack.cmd pnpm run build
 Create release packages:
 
 ```powershell
-$env:PIAGENTUI_WSL_EXE = "C:\Program Files\WSL\wsl.exe"
+$env:PINORY_WSL_EXE = "C:\Program Files\WSL\wsl.exe"
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-release.ps1
 ```
 
@@ -248,7 +248,7 @@ For routine NAS updates, use the dedicated deployment script instead of manually
 creating and extracting the Docker release zip:
 
 ```powershell
-$env:PIAGENTUI_WSL_EXE = "C:\Program Files\WSL\wsl.exe"
+$env:PINORY_WSL_EXE = "C:\Program Files\WSL\wsl.exe"
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy-nas.ps1
 ```
 
@@ -261,15 +261,15 @@ The script:
 - uses `sudo` only for Docker operations and the atomic image tar replacement;
 - verifies the running container and `/app/docs/README.md`;
 - restores the previous image tag and container if the new container fails verification;
-- removes WSL credentials, temporary tar files, failed uploads, and the replaced PiAgentUI image.
+- removes WSL credentials, temporary tar files, failed uploads, and the replaced Pinory image.
 
 The NAS password is requested interactively. For unattended local runs, set it
 only for the current process:
 
 ```powershell
-$env:PIAGENTUI_NAS_PASSWORD = "<password>"
+$env:PINORY_NAS_PASSWORD = "<password>"
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy-nas.ps1
-Remove-Item Env:PIAGENTUI_NAS_PASSWORD
+Remove-Item Env:PINORY_NAS_PASSWORD
 ```
 
 Useful overrides:
@@ -278,7 +278,7 @@ Useful overrides:
 # Verify route, SSH, deploy directory, and sudo without building or uploading.
 powershell -File scripts\deploy-nas.ps1 -PreflightOnly
 
-# Use an explicit endpoint and an already-built piagentui:<version> image.
+# Use an explicit endpoint and an already-built pinory:<version> image.
 powershell -File scripts\deploy-nas.ps1 -NasEndpoint 192.168.1.37 -SkipBuild
 
 # Also remove all untagged Docker images on the NAS.
@@ -294,7 +294,7 @@ and passes the selected IP to WSL explicitly.
 For the Feiniu NAS deployment at:
 
 ```text
-/vol2/1000/docker/PiAgentUI-docker-v<version>/
+/vol2/1000/docker/Pinory-docker-v<version>/
 ```
 
 Preserve these files and directories unless the user explicitly asks to reset the install:
@@ -308,20 +308,20 @@ docker-compose.yml
 To update the image, extract the Docker release zip locally and replace only:
 
 ```text
-piagentui-v<version>.tar
+pinory-v<version>.tar
 ```
 
 Then load and restart the compose project on the NAS:
 
 ```bash
-cd /vol2/1000/docker/PiAgentUI-docker-v<version>
-docker load -i piagentui-v<version>.tar
+cd /vol2/1000/docker/Pinory-docker-v<version>
+docker load -i pinory-v<version>.tar
 docker compose up -d
 ```
 
 After restart, verify:
 
 ```bash
-docker ps --filter name=piagentui
-docker exec piagentui test -f /app/docs/README.md
+docker compose ps pinory
+docker compose exec -T pinory test -f /app/docs/README.md
 ```

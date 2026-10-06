@@ -46,7 +46,7 @@ test("deletes a provider with all nested models and overrides while preserving o
   const stored = JSON.parse(readFileSync(modelsFile, "utf8"));
   assert.deepEqual(stored, {
     providers: { keep: survivor },
-    piagentui,
+    pinory: { ...piagentui, hostConfigVersion: 1 },
     customTopLevelOption: { untouched: true }
   });
   assert.deepEqual(result.providers.map((provider) => provider.name), ["keep"]);

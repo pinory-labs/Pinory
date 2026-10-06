@@ -2,40 +2,27 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-test("plugin manifest declares a bundled Skill and lazy MCP server", () => {
+test("legacy plugin is only a facade; the core owns its MCP Worker, Skill and panel", () => {
   const manifest = JSON.parse(readFileSync(new URL("../plugin.json", import.meta.url), "utf8"));
   assert.equal(manifest.id, "pi-browser-automation");
   assert.equal(manifest.lifecycle, "lazy");
   assert.equal(manifest.version, "0.22.4");
   const packageManifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  const serverSource = readFileSync(new URL("../mcp/server.mjs", import.meta.url), "utf8");
+  const serverSource = readFileSync(new URL("../../../browser/mcp/server.mjs", import.meta.url), "utf8");
   assert.equal(packageManifest.version, manifest.version);
   assert.match(serverSource, new RegExp(`version: "${manifest.version.replaceAll(".", "\\.")}"`));
-  assert.deepEqual(manifest.skills, ["./skills/browser-automation/SKILL.md"]);
-  assert.deepEqual(manifest.uiPanels, [{
-    placement: "right",
-    id: "browser",
-    label: "浏览器",
-    entry: "./ui/browser-panel.html",
-    icon: "browser",
-    order: 100
-  }]);
-  assert.deepEqual(manifest.serverApis["browser-panel"], {
-    entry: "./lib/panel-api.mjs",
-    handler: "handleBrowserPanelApi"
-  });
+  assert.deepEqual(manifest.skills, []);
+  assert.deepEqual(manifest.uiPanels, []);
+  assert.deepEqual(manifest.serverApis, {});
+  assert.equal(manifest.mcp, undefined);
+  assert.match(readFileSync(new URL("../mcp/server.mjs", import.meta.url), "utf8"), /throw new Error/);
+  assert.ok(readFileSync(new URL("../../../skills/browser-automation/SKILL.md", import.meta.url), "utf8").length > 0);
   assert.deepEqual(manifest.secrets, {
     permissions: [{
       secretRefProvider: "*",
       actions: ["browser_type"]
     }]
   });
-  assert.equal(manifest.mcp.servers.browser.transport, "stdio");
-  assert.equal(manifest.mcp.servers.browser.requestTimeoutMs, 120000);
-  assert.equal(manifest.mcp.servers.browser.toolTimeouts.workflow_replay, 3660000);
-  assert.equal(manifest.mcp.servers.browser.toolTimeouts.workflow_resume, 3660000);
-  assert.equal(manifest.mcp.servers.browser.toolTimeouts.canvas_consistency_probe, 600000);
-  assert.equal(manifest.mcp.servers.browser.restartMaxAttempts, 2);
   const panelCss = readFileSync(new URL("../ui/browser-panel.css", import.meta.url), "utf8");
   assert.match(panelCss, /\[hidden\]\s*\{\s*display:\s*none\s*!important;/);
 });

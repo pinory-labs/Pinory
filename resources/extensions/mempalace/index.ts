@@ -1,15 +1,11 @@
-import { execFile, type ExecFileException } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Client as McpSdkClient } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { Type } from "typebox";
 import {
 	type BackgroundServiceHandle,
@@ -210,7 +206,7 @@ function extensionDir(): string {
 }
 
 function mempalaceDataDir(): string {
-	return path.join(agentDir(), "data", "mempalace");
+	return path.join(agentDir(), "data", "plugins", PLUGIN_NAME);
 }
 
 function mempalaceRuntimeHome(): string {
@@ -222,11 +218,28 @@ function defaultGlobalPalace(): string {
 }
 
 function projectMempalaceDataDir(cwd: string): string {
-	return path.join(cwd, ".pi", "data", "mempalace");
+	return path.join(cwd, ".pi", "data", "plugins", PLUGIN_NAME);
 }
 
 function defaultLocalPalace(cwd: string): string {
 	return path.join(projectMempalaceDataDir(cwd), "palace");
+}
+
+async function migrateLegacyDataDirectory(legacy: string, current: string): Promise<void> {
+	try {
+		if (existsSync(current) || !lstatSync(legacy).isDirectory() || lstatSync(legacy).isSymbolicLink()) return;
+		await mkdir(path.dirname(current), { recursive: true });
+		await rename(legacy, current);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT" && (error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+	}
+}
+
+async function migrateLegacyData(cwd: string): Promise<void> {
+	await Promise.all([
+		migrateLegacyDataDirectory(path.join(agentDir(), "data", PLUGIN_NAME), mempalaceDataDir()),
+		migrateLegacyDataDirectory(path.join(cwd, ".pi", "data", PLUGIN_NAME), projectMempalaceDataDir(cwd)),
+	]);
 }
 
 const DEFAULT_PLUGIN_SETTINGS: Required<MemPalacePluginSettings> = {
@@ -340,6 +353,7 @@ function normalizeLlmSettings(value: unknown): Required<MemPalaceLlmSettings> {
 }
 
 async function loadConfig(cwd: string): Promise<LoadedConfig> {
+	await migrateLegacyData(cwd);
 	const globalPath = globalSettingsPath();
 	const projectPath = projectSettingsPath(cwd);
 	const globalSettings = await readJsonObject(globalPath);
@@ -405,12 +419,6 @@ function isBenignEmptyOutput(text: string): boolean {
 	);
 }
 
-function formatExecFailure(error: ExecFileException, output: string): string {
-	const status = error.killed ? "timeout" : `exit code ${error.code ?? "unknown"}`;
-	const signal = error.signal ? ` signal ${error.signal}` : "";
-	return `${status}${signal}${output ? `\n${output}` : ""}`;
-}
-
 async function ensureRuntimeDirs(): Promise<{ runtimeHome: string; runtimeCache: string }> {
 	const runtimeHome = mempalaceRuntimeHome();
 	const runtimeCache = path.join(runtimeHome, ".cache");
@@ -441,33 +449,23 @@ async function runMemPalace(config: LoadedConfig, args: string[], timeoutMs = co
 	const timeout = clampPositiveInt(timeoutMs, DEFAULT_PLUGIN_SETTINGS.timeoutMs, 1000, 120000);
 	const { runtimeHome, runtimeCache } = await ensureRuntimeDirs();
 	const commandSpec = mempalaceCommandSpec(config.command);
-	return new Promise((resolve, reject) => {
-		const child = execFile(
-			commandSpec.command,
-			[...commandSpec.argsPrefix, ...args],
-			{
-				timeout,
-				windowsHide: true,
-				env: mempalaceEnv(runtimeHome, runtimeCache, config),
-				maxBuffer: 1024 * 1024,
-			},
-			(error, stdout, stderr) => {
-				const out = String(stdout ?? "").trim();
-				const err = String(stderr ?? "").trim();
-				const output = out || err;
-				if (!error) {
-					resolve(output);
-					return;
-				}
-				if (options.emptyOk && isBenignEmptyOutput(output)) {
-					resolve("");
-					return;
-				}
-				reject(new Error(formatExecFailure(error, output)));
-			},
-		);
-		if (options.stdin !== undefined) child.stdin?.end(options.stdin);
+	const api = getPiAgentUIHostApi(PLUGIN_NAME, process.cwd());
+	const result = await api.security.runCommand({
+		projectDir: process.cwd(),
+		executable: commandSpec.command,
+		arguments: [...commandSpec.argsPrefix, ...args],
+		cwd: process.cwd(),
+		env: mempalaceEnv(runtimeHome, runtimeCache, config),
+		stdin: options.stdin,
+		timeoutMs: timeout,
+		maxOutputBytes: 1024 * 1024,
+		operation: "mempalace.cli",
+		background: true
 	});
+	const output = `${result.stdout}\n${result.stderr}`.trim();
+	if (result.code === 0) return output;
+	if (options.emptyOk && isBenignEmptyOutput(output)) return "";
+	throw new Error(result.timedOut ? `timeout after ${timeout} ms\n${output}` : `exit code ${result.code ?? "unknown"}\n${output}`);
 }
 
 function hasSearchablePalace(palace: string): boolean {
@@ -519,35 +517,35 @@ async function createMcpWorker(config: LoadedConfig, palace: string): Promise<Me
 	const args = ["--palace", palace];
 	if (config.backend) args.push("--backend", config.backend);
 	const commandSpec = mempalaceMcpCommandSpec(config.command);
-	const transport = new StdioClientTransport({
+	const api = getPiAgentUIHostApi(PLUGIN_NAME, process.cwd());
+	const connection = await api.security.connectMcp({
+		transport: "stdio",
 		command: commandSpec.command,
 		args: [...commandSpec.argsPrefix, ...args],
+		cwd: process.cwd(),
 		env: mempalaceEnv(runtimeHome, runtimeCache, config),
-		stderr: "pipe",
-	});
-	const client = new McpSdkClient(
-		{ name: "piagentui-mempalace", version: "0.1.0" },
-		{ capabilities: {} },
-	);
-	await client.connect(transport);
+		connectionTimeoutMs: config.timeoutMs,
+		requestTimeoutMs: config.timeoutMs
+	}, { projectDir: process.cwd() });
+	await connection.connect();
 	let closed = false;
 	return {
 		status: `MemPalace MCP: ${slashPath(palace)}`,
 		async search(query, results, timeoutMs) {
 			const timeout = clampPositiveInt(timeoutMs, DEFAULT_PLUGIN_SETTINGS.timeoutMs, 500, 120000);
-			const response = await client.callTool({
+			const response = await connection.callTool({
 				name: "mempalace_search",
 				arguments: {
 					query,
 					limit: clampPositiveInt(results, 3, 1, 10),
 				},
-			}, undefined, { timeout });
+			}, { timeout });
 			return formatMcpSearchPayload(mcpToolText(response));
 		},
 		async stop() {
 			if (closed) return;
 			closed = true;
-			await Promise.allSettled([client.close(), transport.close()]);
+			await connection.close();
 		},
 	};
 }

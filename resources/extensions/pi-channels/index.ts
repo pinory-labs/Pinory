@@ -474,7 +474,7 @@ function isProjectDirectoryRestrictionEnabled(cwd: string): boolean {
   try {
     const parsed = JSON.parse(readFileSync(settingsPath, "utf8")) as unknown;
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
-    const appSettings = (parsed as Record<string, unknown>).piagentui;
+    const appSettings = ((parsed as Record<string, unknown>).pinory ?? (parsed as Record<string, unknown>).piagentui);
     return typeof appSettings === "object" &&
       appSettings !== null &&
       !Array.isArray(appSettings) &&

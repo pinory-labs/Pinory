@@ -3,6 +3,7 @@
   "name": "MemPalace",
   "description": "长期记忆插件，支持项目记忆、全局记忆、自动搜索和记忆治理。",
   "version": "1.0.1",
+  "dataScopes": ["project", "global"],
   "lifecycle": "project",
   "contracts": {
     "tools": [
@@ -73,7 +74,7 @@
     },
     "globalPalace": {
       "label": "全局记忆库",
-      "help": "跨项目共享的记忆库目录。项目本地记忆固定放在项目 .pi/data/mempalace。"
+      "help": "跨项目共享的记忆库目录。项目本地记忆放在项目 .pi/data/plugins/mempalace。"
     },
     "globalResults": {
       "label": "全局结果数"

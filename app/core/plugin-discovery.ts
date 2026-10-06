@@ -16,6 +16,7 @@ export function discoverPluginResources(options: {
   cwd: string;
   agentDir: string;
   includeDisabled?: boolean;
+  tolerateInvalid?: boolean;
 }): PluginResource[] {
   const candidates = [
     ...readPluginDirectory(resourceExtensionsDir, "system"),
@@ -29,7 +30,9 @@ export function discoverPluginResources(options: {
     const key = pathKey(candidate.path);
     if (seen.has(key)) continue;
     seen.add(key);
-    const enabled = isExtensionAllowedByPluginSettings(options.cwd, options.agentDir, candidate.path);
+    let enabled: boolean;
+    try { enabled = isExtensionAllowedByPluginSettings(options.cwd, options.agentDir, candidate.path); }
+    catch (error) { if (!options.tolerateInvalid) throw error; enabled = false; }
     if (!enabled && !options.includeDisabled) continue;
     resources.push({ ...candidate, enabled });
   }

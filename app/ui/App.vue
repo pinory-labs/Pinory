@@ -14,7 +14,7 @@
       />
       <section v-if="isAuthChecking || !authStatus" class="auth-screen">
         <div class="auth-card">
-          <strong>PiAgentUI</strong>
+          <strong>Pinory｜元栖</strong>
           <span v-if="isAuthChecking">正在检查登录状态...</span>
           <template v-else>
             <p class="auth-error">{{ authError || '暂时无法连接服务器，请重试。' }}</p>
@@ -25,7 +25,7 @@
       <section v-else-if="authRequired && !authAuthenticated" class="auth-screen">
         <form class="auth-card" @submit.prevent="void submitLogin()">
           <div class="auth-head">
-            <strong>PiAgentUI</strong>
+            <strong>Pinory｜元栖</strong>
             <span>{{ authModeLabel }}</span>
           </div>
           <template v-if="authMode === 'password'">
@@ -48,7 +48,7 @@
           <button class="primary" type="submit" :disabled="isLoggingIn">{{ isLoggingIn ? '登录中' : '登录' }}</button>
         </form>
       </section>
-      <main v-else class="workspace" :class="{ 'sidebar-hidden': !isSidebarOpen, 'right-panel-hidden': !isRightPanelVisible }" :style="workspaceStyle">
+      <main v-else class="workspace" :class="{ 'sidebar-hidden': !isSidebarOpen, 'right-panel-hidden': !isRightPanelVisible, 'app-open': Boolean(activeAppTab), 'app-drawer-mode': Boolean(activeAppTab) && isAppDrawerMode, 'chat-drawer-open': isChatDrawerOpen }" :style="workspaceStyle">
         <button
           v-if="isSidebarBackdropVisible"
           class="sidebar-backdrop"
@@ -58,9 +58,9 @@
         ></button>
         <aside v-if="isSidebarOpen" class="sidebar">
           <div class="sidebar-top">
-            <button class="brand-button" type="button" @click="openDialog('settings')">
+            <button class="brand-button" type="button" title="Pinory｜元栖" @click="openSettings('tasks')">
               <span class="brand-mark">π</span>
-              <span class="brand-title">PiAgentUI</span>
+              <span class="brand-title">Pinory｜元栖</span>
             </button>
             <button class="new-button" type="button" title="新建会话" @click="createNewSession">新建</button>
             <button class="refresh-button" :class="{ spinning: isRefreshingAll, done: refreshAllDone }" type="button" :title="refreshAllDone ? '已刷新' : '刷新'" aria-label="刷新" :disabled="isRefreshingAll" @click="refreshAll">
@@ -198,6 +198,7 @@
             </div>
           </section>
 
+          <div class="sidebar-lists" :class="{ 'apps-collapsed': !isAppsExpanded }">
           <section class="sidebar-section sessions-section">
             <div class="sessions-list">
               <div
@@ -270,24 +271,45 @@
               </div>
             </div>
 
-            <ProjectExplorer
-              :project-id="activeProjectId"
-              :refresh-key="fileTreeRefreshKey"
-              :workspace-open="isFileWorkspaceOpen"
-              @preview="previewProjectFile"
-              @reference="referenceProjectEntry"
-              @open-workspace="openFileWorkspace"
-              @toggle-workspace="toggleFileWorkspace"
-            />
           </section>
+            <section class="apps-section" aria-label="常用应用">
+              <div class="apps-section-head">
+                <button type="button" class="apps-section-toggle" :aria-expanded="isAppsExpanded" @click="isAppsExpanded = !isAppsExpanded">
+                  <svg class="apps-section-chevron" :class="{ collapsed: !isAppsExpanded }" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
+                  <span>常用应用</span><span class="apps-count">{{ (isAllAppsOpen ? availableApps : pinnedApps).length }}</span>
+                </button>
+                <div class="apps-section-actions">
+                  <button type="button" class="apps-view-button" :aria-label="appListView === 'list' ? '切换为图标视图' : '切换为列表视图'" :title="appListView === 'list' ? '切换为图标视图' : '切换为列表视图'" @click="toggleAppListView">
+                    <svg v-if="appListView === 'list'" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg>
+                    <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>
+                  </button>
+                  <button type="button" class="apps-all-button" :class="{ active: isAllAppsOpen }" :aria-pressed="isAllAppsOpen" @click="isAllAppsOpen = !isAllAppsOpen; isAppsExpanded = true">{{ isAllAppsOpen ? '常用' : '全部' }}</button>
+                </div>
+              </div>
+              <div v-if="isAppsExpanded" class="apps-list" :class="'apps-view-' + appListView" :aria-label="appListView === 'list' ? '应用列表' : '应用图标'">
+                <div v-for="app in (isAllAppsOpen ? availableApps : pinnedApps)" :key="app.key" class="app-list-row" :class="{ active: activeAppKey === app.key }">
+                  <button type="button" class="app-list-item" :title="app.label" :aria-label="'打开 ' + app.label" :aria-current="activeAppKey === app.key ? 'page' : undefined" @click="void openApp(app)">
+                    <AppIcon :icon="app.icon" /><span class="app-list-copy"><span class="app-list-label">{{ app.label }}</span><span class="app-list-caption">{{ app.packageName === app.label ? app.packageId : app.packageName }}</span></span>
+                  </button>
+                  <button type="button" class="app-list-state" :class="{ pinned: appIsPinned(app) }" :aria-label="appIsPinned(app) ? '取消固定 ' + app.label : '固定 ' + app.label" :aria-pressed="appIsPinned(app)" :title="appIsPinned(app) ? '取消固定' : '固定到常用'" @click="togglePinnedApp(app)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 3 6 0-1 6 4 4H6l4-4-1-6Zm3 10v8"/></svg></button>
+                </div>
+                <div v-if="(isAllAppsOpen ? availableApps : pinnedApps).length === 0" class="apps-empty"><AppIcon/><strong>{{ isAllAppsOpen ? '暂无可用应用' : '还没有常用应用' }}</strong><span>{{ isAllAppsOpen ? '在扩展中添加或启用应用' : '点击「全部」选择要固定的应用' }}</span></div>
+                <span v-if="appError" class="apps-error">{{ appError }}</span>
+              </div>
+            </section>
+
+          </div>
 
           <div class="sidebar-footer">
+            <details ref="settingsNav" class="settings-nav" @keydown.esc="settingsNav && (settingsNav.open = false)">
+              <summary role="button" aria-label="设置">设置 <em v-if="securityPendingCount || planRunStats.errors" class="sidebar-footer-badge">{{ securityPendingCount || planRunStats.errors }}</em></summary>
+              <nav aria-label="设置分类">
+                <button type="button" @click="openSettings('tasks')">任务</button>
+                <button type="button" @click="openSettings('permissions')">权限 <em v-if="securityPendingCount" class="sidebar-footer-badge">{{ securityPendingCount }}</em></button>
+              </nav>
+            </details>
             <button type="button" @click="openDialog('modelManager')">模型</button>
-            <button type="button" @click="openDialog('skillManager')">Skill/插件</button>
-            <button type="button" @click="openDialog('settings')">
-              <span>任务</span>
-              <em v-if="planRunStats.errors" class="sidebar-footer-badge">{{ planRunStats.errors }}</em>
-            </button>
+            <button type="button" @click="openDialog('skillManager')">扩展</button>
           </div>
         </aside>
 
@@ -300,13 +322,15 @@
         ></div>
 
         <section
-          v-show="!isFileWorkspaceOpen"
+          v-show="!activeAppTab || (rightPanelTab === 'chat' && isChatDrawerOpen)"
           class="chat-panel"
-          :class="{ 'blank-session-start': isBlankSessionStart }"
+          :class="{ 'blank-session-start': isBlankSessionStart, 'app-chat-drawer': activeAppTab && isAppDrawerMode }"
           :style="{ '--composer-status-clearance': composerStatusClearance }"
         >
+          <RightPanelTabs v-if="activeAppTab" :active-tab="rightPanelTab" :show-chat="true" :panels="rightPluginPanels" @select="selectRightPanelTab" @close="closeRightPanel" />
           <div class="chat-topbar">
             <button
+              v-show="!activeAppTab"
               class="topbar-icon-button"
               :class="{ active: !isSidebarOpen }"
               type="button"
@@ -314,17 +338,10 @@
               :aria-label="sidebarToggleTitle"
               @click="toggleSidebar"
             >
-              <svg v-if="isSidebarOpen" viewBox="0 0 24 24" aria-hidden="true">
-                <rect x="3" y="3" width="18" height="18" rx="2"></rect>
-                <path d="M9 3v18"></path>
-              </svg>
-              <svg v-else viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M4 6h16"></path>
-                <path d="M4 12h16"></path>
-                <path d="M4 18h16"></path>
-              </svg>
+              <WorkspaceIcon kind="left-panel" />
             </button>
             <button
+              v-show="!activeAppTab"
               class="topbar-icon-button"
               :class="{ active: isDarkMode }"
               type="button"
@@ -333,24 +350,20 @@
               :aria-pressed="isDarkMode"
               @click="toggleTheme"
             >
-              <svg v-if="isDarkMode" viewBox="0 0 24 24" aria-hidden="true">
-                <circle cx="12" cy="12" r="4"></circle>
-                <path d="M12 2v2"></path>
-                <path d="M12 20v2"></path>
-                <path d="m4.93 4.93 1.41 1.41"></path>
-                <path d="m17.66 17.66 1.41 1.41"></path>
-                <path d="M2 12h2"></path>
-                <path d="M20 12h2"></path>
-                <path d="m6.34 17.66-1.41 1.41"></path>
-                <path d="m19.07 4.93-1.41 1.41"></path>
-              </svg>
-              <svg v-else viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
-              </svg>
+              <WorkspaceIcon kind="theme" :dark="isDarkMode" />
             </button>
 
             <div ref="topPanelTriggerGroup" class="topbar-session-tools">
-              <button class="topbar-text-button" type="button" title="导出 HTML" :disabled="isBlankSession" @click="exportHtml">
+              <details v-if="activeAppTab" class="session-actions-menu" @keydown.esc="($event.currentTarget as HTMLDetailsElement).open = false">
+                <summary>会话操作</summary>
+                <div class="session-actions-list">
+                  <button type="button" :disabled="isBlankSession" @click="($event.currentTarget as HTMLElement).closest('details')!.open = false; exportHtml()">导出 HTML</button>
+                  <button type="button" @click="($event.currentTarget as HTMLElement).closest('details')!.open = false; toggleTopPanel('branches')">分支</button>
+                  <button type="button" @click="($event.currentTarget as HTMLElement).closest('details')!.open = false; toggleTopPanel('system')">提示词</button>
+                </div>
+              </details>
+              <span v-show="!activeAppTab" class="topbar-session-inline">
+              <button class="topbar-text-button" type="button" title="导出 HTML" aria-label="导出 HTML" :disabled="isBlankSession" @click="exportHtml">
                 <svg viewBox="0 0 24 24" aria-hidden="true">
                   <path d="M12 3v12"></path>
                   <path d="m7 10 5 5 5-5"></path>
@@ -363,6 +376,7 @@
                 :class="{ active: activeTopPanel === 'branches' }"
                 type="button"
                 title="分支"
+                aria-label="分支"
                 @click="toggleTopPanel('branches')"
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -378,6 +392,7 @@
                 :class="{ active: activeTopPanel === 'system' }"
                 type="button"
                 title="提示词"
+                aria-label="提示词"
                 @click="toggleTopPanel('system')"
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -387,6 +402,7 @@
                 </svg>
                 <span>提示词</span>
               </button>
+              </span>
             </div>
 
             <details class="topbar-token-details">
@@ -397,6 +413,15 @@
                 </span>
               </summary>
               <div class="topbar-token-breakdown">
+                <div class="topbar-token-breakdown-head">
+                  <strong>会话统计</strong>
+                </div>
+                <div class="topbar-token-breakdown-list">
+                  <span v-for="item in topbarStats" :key="item.label">
+                    <em>{{ item.label }}</em>
+                    <strong>{{ item.value }}</strong>
+                  </span>
+                </div>
                 <div class="topbar-token-breakdown-head">
                   <strong>Token 来源明细</strong>
                   <span>本地估算，不代表供应商账单</span>
@@ -410,6 +435,7 @@
               </div>
             </details>
             <button
+              v-show="!activeAppTab"
               class="topbar-icon-button right-panel-toggle"
               :class="{ active: !isRightPanelVisible }"
               type="button"
@@ -417,15 +443,7 @@
               :aria-label="rightPanelToggleTitle"
               @click="toggleRightPanel"
             >
-              <svg v-if="isRightPanelVisible" viewBox="0 0 24 24" aria-hidden="true">
-                <rect x="3" y="3" width="18" height="18" rx="2"></rect>
-                <path d="M15 3v18"></path>
-              </svg>
-              <svg v-else viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M4 6h16"></path>
-                <path d="M4 12h16"></path>
-                <path d="M4 18h16"></path>
-              </svg>
+              <WorkspaceIcon kind="right-panel" />
             </button>
           </div>
 
@@ -796,17 +814,18 @@
             <div v-if="isBlankSessionStart" class="blank-session-brand" aria-label="新会话">
               <div>
                 <span class="blank-session-mark">π</span>
-                <strong>PiAgentUI</strong>
+                <strong>Pinory｜元栖</strong>
                 <em>新会话</em>
               </div>
             </div>
             <div
-              v-if="turnPlan || isStreaming || activeBackgroundMediaTask"
+              v-if="securityPendingCount || turnPlan || isStreaming || activeBackgroundMediaTask"
               ref="composerStatusStack"
               class="composer-status-stack"
-              :class="{ muted: showJumpToBottom }"
+              :class="{ muted: showJumpToBottom && !securityPendingCount, 'with-approvals': securityPendingCount > 0 }"
               aria-live="polite"
             >
+              <SecurityApprovalPanel pending-only :active-session-id="activeSessionId" :sessions="securitySessions" :plugins="securityPlugins" />
               <section v-if="turnPlan" class="composer-turn-plan" :class="{ expanded: isTurnPlanExpanded, finished: turnPlan.finished }">
                 <button
                   class="composer-turn-plan-summary"
@@ -864,6 +883,7 @@
               @drop.prevent="void handleAttachmentDrop($event)"
               @submit.prevent="submitPrompt"
             >
+            <div v-if="compactError || compactStatus" class="composer-compact-feedback" :class="`compact-status-${compactError ? 'error' : compactStatusKind}`" role="status">{{ compactError || compactStatus }}</div>
             <input ref="fileInput" class="composer-file-input" type="file" multiple @change="void handleAttachmentChange($event)" />
             <div v-if="isAttachmentDragActive" class="composer-drop-target" aria-hidden="true">
               <strong>松开添加附件</strong>
@@ -950,7 +970,7 @@
                   <span>{{ gitReviewChangeCount }} 个改动</span>
                   <em>+{{ gitReviewAdditions }} -{{ gitReviewDeletions }}</em>
                 </button>
-                <div class="composer-popover-anchor">
+                <div class="composer-popover-anchor composer-skill-control">
                   <button class="composer-tool-button composer-capability-button" type="button" title="选择 Skill 或能力" @click="toggleCapabilityPicker">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M4 5h16v14H4z"></path>
@@ -980,7 +1000,7 @@
                     </div>
                   </div>
                 </div>
-                <div class="composer-popover-anchor">
+                <div class="composer-popover-anchor composer-model-control">
                   <button class="composer-model-chip" type="button" title="切换模型" @click="toggleModelDropdown">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       <rect x="4" y="4" width="16" height="16" rx="2"></rect>
@@ -1007,7 +1027,7 @@
                     <div v-if="models.length === 0" class="composer-menu-empty">未配置模型</div>
                   </div>
                 </div>
-                <div class="composer-popover-anchor">
+                <div class="composer-popover-anchor composer-thinking-control">
                   <button class="composer-tool-button" type="button" title="切换思考等级" @click="toggleThinkingDropdown">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M9.5 2A5.5 5.5 0 0 0 4 7.5c0 1.7.78 3.21 2 4.21V14a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1v-2.29c1.22-1 2-2.51 2-4.21A5.5 5.5 0 0 0 9.5 2z"></path>
@@ -1030,6 +1050,11 @@
                     </button>
                   </div>
                 </div>
+              </div>
+              <div class="composer-right">
+              <details class="composer-more" @keydown.esc="($event.currentTarget as HTMLDetailsElement).open = false">
+                <summary class="composer-tool-button" :title="currentToolPresetLabel">更多 <span aria-hidden="true">⌄</span></summary>
+                <div class="composer-more-menu">
                 <div class="composer-popover-anchor" @focusout="handleCapabilityQuickFocusOut">
                   <button class="composer-tool-button" type="button" title="功能模型" @click="toggleCapabilityQuickPanel">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -1082,36 +1107,6 @@
                     <span v-if="isSavingCapabilityModels" class="capability-quick-saving">保存中...</span>
                   </div>
                 </div>
-              </div>
-              <div class="composer-right">
-                <div class="composer-popover-anchor">
-                  <button
-                    class="composer-tool-button"
-                    type="button"
-                    title="目录限制"
-                    :disabled="isSavingDirectoryRestriction || isStreaming"
-                    @click="toggleDirectoryRestrictionDropdown"
-                  >
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M3 6h5l2 2h11v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
-                      <path d="M3 6v12"></path>
-                    </svg>
-                    <span>{{ directoryRestrictionLabel }}</span>
-                  </button>
-                  <div v-if="isDirectoryRestrictionOpen && !isMobileLayout" class="composer-popover tool-preset-popover">
-                    <button
-                      v-for="option in directoryRestrictionOptions"
-                      :key="option.id"
-                      class="tool-preset-option"
-                      :class="{ active: directoryRestriction === option.id }"
-                      type="button"
-                      @click="void applyDirectoryRestriction(option.id)"
-                    >
-                      <span>{{ option.label }}</span>
-                      <em>{{ option.description }}</em>
-                    </button>
-                  </div>
-                </div>
                 <div class="composer-popover-anchor">
                   <button class="composer-tool-button" type="button" title="工具预设" @click="toggleToolPresetDropdown">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -1135,14 +1130,6 @@
                   </div>
                 </div>
                 <div class="composer-popover-anchor">
-                  <div v-if="compactError" class="compact-error-popover">{{ compactError }}</div>
-                  <div
-                    v-else-if="compactStatus"
-                    class="compact-status-popover"
-                    :class="`compact-status-${compactStatusKind}`"
-                  >
-                    {{ compactStatus }}
-                  </div>
                   <button
                     class="composer-tool-button compact-button"
                     :class="{ compacting: isCompacting }"
@@ -1163,6 +1150,8 @@
                     <span>{{ isCompacting ? '总结中...' : '总结' }}</span>
                   </button>
                 </div>
+                </div>
+              </details>
                 <button v-if="isStreaming" class="composer-tool-button stop-inline-button" type="button" title="停止生成" :disabled="isStoppingGeneration" @click="stopGeneration">
                   <svg viewBox="0 0 10 10" aria-hidden="true">
                     <rect x="1.5" y="1.5" width="7" height="7" rx="1.5"></rect>
@@ -1175,22 +1164,44 @@
           </div>
         </section>
 
-        <FileWorkspace
-          v-if="isFileWorkspaceOpen"
-          :project-id="activeProjectId"
-          :project-path="activeProject.path"
-          :refresh-key="fileTreeRefreshKey"
-          :initial-path="fileWorkspaceInitialPath"
-          :initial-type="fileWorkspaceInitialType"
-          :navigation-key="fileWorkspaceNavigationKey"
-          @close="closeFileWorkspace"
-          @preview="previewProjectFile"
-          @reference="referenceProjectEntry"
-          @changed="handleFileWorkspaceChanged"
-        />
+        <section v-if="activeAppTab" class="app-workspace-panel" aria-label="应用工作区">
+          <nav class="app-workspace-tabs" aria-label="打开的应用">
+            <button type="button" class="app-nav-action topbar-icon-button" :class="{ active: !isSidebarOpen }" :aria-label="sidebarToggleTitle" :title="sidebarToggleTitle" @click="toggleSidebar">
+              <WorkspaceIcon kind="left-panel" />
+            </button>
+            <div class="app-tab-list">
+              <div v-for="tab in appTabs" :key="tab.id" class="app-tab" :class="{ active: activeAppKey === tab.definition.key }">
+                <button type="button" @click="activeAppKey = tab.definition.key"><span>{{ tab.definition.label }}</span><span v-if="appDirty[tab.id]" title="有未保存的修改">●</span></button>
+                <button type="button" class="app-tab-close" :aria-label="'关闭 ' + tab.definition.label" :title="'关闭 ' + tab.definition.label" @click="void closeApp(tab.definition.key)">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"></path></svg>
+                </button>
+              </div>
+            </div>
+            <button type="button" class="app-nav-action topbar-icon-button" :class="{ active: isDarkMode }" :aria-label="themeToggleTitle" :title="themeToggleTitle" :aria-pressed="isDarkMode" @click="toggleTheme">
+              <WorkspaceIcon kind="theme" :dark="isDarkMode" />
+            </button>
+            <button type="button" class="app-nav-action topbar-icon-button right-panel-toggle" :class="{ active: !isRightPanelVisible && !isChatDrawerOpen }" :aria-label="rightPanelToggleTitle" :title="rightPanelToggleTitle" @click="toggleRightPanel">
+              <WorkspaceIcon kind="right-panel" />
+            </button>
+          </nav>
+          <WorkspaceAppView
+            v-for="tab in appTabs"
+            :key="tab.id"
+            v-show="tab.definition.key === activeAppKey"
+            :tab="tab"
+            :active="tab.definition.key === activeAppKey"
+            :project-id="activeProjectId" :project-path="activeProject.path" :refresh-key="fileTreeRefreshKey"
+            :dark="isDarkMode"
+            @close="void closeApp(tab.definition.key)"
+            @snapshot="tab.connection && handleAppChanged(tab.connection, $event)"
+            @dirty="appDirty[tab.id] = $event"
+            @invalidated="tab.connection && handleAppInvalidated(tab.connection, $event)"
+            @reference="referenceProjectEntry" @files-changed="handleFileWorkspaceChanged" @image="openImageViewer"
+          />
+        </section>
 
         <div
-          v-if="isRightPanelVisible && !isMobileLayout"
+          v-if="!isMobileLayout && (activeAppTab ? !isAppDrawerMode && (isChatDrawerOpen || isRightPanelVisible) : isRightPanelVisible)"
           class="column-resizer right-panel-resizer"
           role="separator"
           aria-label="调整右侧栏宽度"
@@ -1205,62 +1216,25 @@
           @click="closeRightPanel"
         ></button>
 
-        <aside v-if="isRightPanelVisible" class="right-panel with-tabs" aria-label="右侧面板">
-          <nav class="right-panel-tabs" aria-label="右侧面板视图">
-            <button
-              type="button"
-              :class="{ active: rightPanelTab === 'resources' }"
-              title="资源预览"
-              @click="selectRightPanelTab('resources')"
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M3 5h7l2 2h9v12H3Z"></path>
-              </svg>
-              <span>资源</span>
-            </button>
-            <button
-              type="button"
-              :class="{ active: rightPanelTab === 'review' }"
-              title="审核文件改动"
-              @click="selectRightPanelTab('review')"
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <circle cx="6" cy="5" r="2"></circle>
-                <circle cx="6" cy="19" r="2"></circle>
-                <circle cx="18" cy="12" r="2"></circle>
-                <path d="M6 7v10M8 5h3a7 7 0 0 1 7 7"></path>
-              </svg>
-              <span>审核</span>
-            </button>
-            <button
-              v-for="panel in rightPluginPanels"
-              :key="panel.key"
-              type="button"
-              :class="{ active: activeRightPluginPanel?.key === panel.key }"
-              :title="`${panel.pluginName} · ${panel.label}`"
-              @click="selectRightPanelTab(panel.key)"
-            >
-              <svg v-if="panel.icon === 'browser'" viewBox="0 0 24 24" aria-hidden="true">
-                <rect x="3" y="4" width="18" height="16" rx="2"></rect>
-                <path d="M3 9h18"></path>
-                <path d="M7 6.5h.01M10 6.5h.01"></path>
-              </svg>
-              <svg v-else viewBox="0 0 24 24" aria-hidden="true">
-                <rect x="3" y="3" width="18" height="18" rx="2"></rect>
-                <path d="M9 3v18"></path>
-              </svg>
-              <span>{{ panel.label }}</span>
-            </button>
-            <button class="right-panel-tabs-close" type="button" title="关闭右侧栏" @click="closeRightPanel">
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M18 6 6 18"></path>
-                <path d="m6 6 12 12"></path>
-              </svg>
-            </button>
-          </nav>
+        <button
+          v-if="activeAppTab && isAppDrawerMode && isChatDrawerOpen"
+          class="chat-drawer-backdrop"
+          type="button"
+          aria-label="隐藏对话"
+          @click="closeChatDrawer"
+        ></button>
+
+        <aside v-show="isRightPanelVisible && (!activeAppTab || rightPanelTab !== 'chat')" class="right-panel with-tabs" :class="{ 'app-aux-drawer': activeAppTab && isAppDrawerMode }" aria-label="右侧面板">
+          <RightPanelTabs
+            :active-tab="rightPanelTab"
+            :show-chat="Boolean(activeAppTab)"
+            :panels="rightPluginPanels"
+            @select="selectRightPanelTab"
+            @close="closeRightPanel"
+          />
           <div class="right-panel-body" :class="{ 'plugin-active': activeRightPluginPanel }">
             <ReviewPanel
-              v-if="rightPanelTab === 'review'"
+              v-if="isRightPanelVisible && rightPanelTab === 'review'"
               :project-id="activeProjectId"
               :summary="gitReviewSummary"
               :loading="isGitReviewLoading"
@@ -1268,13 +1242,14 @@
               @refresh="void refreshGitReview()"
               @updated="updateGitReviewSummary"
             />
-            <div v-else-if="activeRightPluginPanel" class="plugin-panel-host">
+            <BrowserPanel v-else-if="isRightPanelVisible && rightPanelTab === 'browser'" :key="activeProjectId" :project-id="activeProjectId" :session-id="activeSessionId" />
+            <div v-else-if="isRightPanelVisible && activeRightPluginPanel" class="plugin-panel-host">
               <iframe
                 v-if="pluginPanelSourceUrl"
                 :key="pluginPanelSourceUrl"
                 :src="pluginPanelSourceUrl"
                 :title="activeRightPluginPanel.label"
-                sandbox="allow-scripts allow-forms allow-same-origin allow-downloads"
+                sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
                 referrerpolicy="no-referrer"
               ></iframe>
               <div v-else class="right-panel-empty">
@@ -1282,117 +1257,48 @@
                 <span>当前没有可加载的持久会话。</span>
               </div>
             </div>
-            <div v-else-if="previewResource" class="right-panel-preview">
-              <div class="right-panel-preview-head">
-                <span class="preview-title">
-                  <strong>{{ previewResource.name }}</strong>
-                  <em>{{ shortPath(previewResource.path) }}</em>
-                </span>
-                <span class="preview-meta">{{ previewResourceMeta(previewResource) }}</span>
-                <a class="preview-action" :href="previewDownloadUrl" :download="previewResource.name" title="下载文件">
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                    <path d="M7 10l5 5 5-5"></path>
-                    <path d="M12 15V3"></path>
-                  </svg>
-                </a>
-                <template v-if="canEditPreviewText">
-                  <button v-if="!isPreviewEditing" type="button" title="编辑文本" @click="startPreviewEdit">
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M12 20h9"></path>
-                      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"></path>
-                    </svg>
-                  </button>
-                  <button v-else type="button" title="保存" :disabled="isSavingPreview" @click="void savePreviewEdit()">
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M20 6 9 17l-5-5"></path>
-                    </svg>
-                  </button>
-                  <button v-if="isPreviewEditing" type="button" title="取消编辑" :disabled="isSavingPreview" @click="cancelPreviewEdit">
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M18 6 6 18"></path>
-                      <path d="m6 6 12 12"></path>
-                    </svg>
-                  </button>
-                </template>
-                <button v-if="previewResource.kind === 'text' && !isPreviewMarkdown && !isPreviewHtml" type="button" :title="previewWrapLines ? '关闭自动换行' : '开启自动换行'" @click="togglePreviewWrapLines">
-                  <span>{{ previewWrapLines ? '换行' : '不换行' }}</span>
-                </button>
-                <button
-                  v-if="isPreviewMarkdown || isPreviewHtml || previewResource.kind === 'docx'"
-                  class="preview-mode-toggle"
-                  type="button"
-                  :title="previewMode === 'preview' ? '查看源码' : '查看预览'"
-                  :aria-label="previewMode === 'preview' ? '查看源码' : '查看预览'"
-                  @click="previewMode = previewMode === 'preview' ? 'source' : 'preview'"
-                >
-                  <svg v-if="previewMode === 'preview'" viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="m16 18 6-6-6-6"></path>
-                    <path d="m8 6-6 6 6 6"></path>
-                  </svg>
-                  <svg v-else viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"></path>
-                    <circle cx="12" cy="12" r="3"></circle>
-                  </svg>
-                  <span>{{ previewMode === 'preview' ? '源码' : '预览' }}</span>
-                </button>
-                <button type="button" title="关闭预览" @click="closePreviewResource">
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M18 6 6 18"></path>
-                    <path d="m6 6 12 12"></path>
-                  </svg>
-                </button>
-              </div>
-              <div class="right-panel-preview-content">
-                <textarea
-                  v-if="isPreviewEditing"
-                  v-model="previewEditContent"
-                  class="preview-editor"
-                  :class="{ nowrap: !previewWrapLines }"
-                  spellcheck="false"
-                ></textarea>
-                <div v-else-if="isPreviewMarkdown && previewMode === 'preview'" class="markdown-preview" v-html="renderMarkdownPreview(previewResource.content)"></div>
-                <iframe v-else-if="isPreviewHtml && previewMode === 'preview'" :srcdoc="previewResource.content" sandbox="allow-scripts" :title="previewResource.name"></iframe>
-                <div v-else-if="previewResource.kind === 'docx' && previewMode === 'preview'" class="docx-preview" v-html="previewResource.content || previewResource.message"></div>
-                <pre v-else-if="previewResource.kind === 'text'" :class="{ nowrap: !previewWrapLines }">{{ previewResource.content }}</pre>
-                <pre v-else-if="previewResource.kind === 'docx'">{{ previewResource.content || previewResource.message }}</pre>
-                <button v-else-if="previewResource.kind === 'image'" class="preview-image-button" type="button" title="查看大图" @click="openPreviewImage">
-                  <img :src="previewSourceUrl" :alt="previewResource.name" />
-                </button>
-                <video v-else-if="previewResource.kind === 'video'" controls :src="previewSourceUrl" preload="metadata"></video>
-                <audio v-else-if="previewResource.kind === 'audio'" controls :src="previewSourceUrl" preload="metadata"></audio>
-                <iframe v-else-if="previewResource.kind === 'pdf'" :src="previewSourceUrl" :title="previewResource.name"></iframe>
-                <div v-else class="right-panel-empty inline">
-                  <strong>{{ previewResource.name }}</strong>
-                  <span>{{ previewResource.message || '暂不支持预览这个文件类型。' }}</span>
-                </div>
-              </div>
-            </div>
             <div v-else class="right-panel-empty">
-              <strong>未打开文件</strong>
-              <span>从左侧工作目录点击文件后会在这里预览。</span>
+              <strong>选择右侧视图</strong>
+              <span>查看文件改动、浏览器或插件面板。</span>
             </div>
           </div>
         </aside>
       </main>
 
+      <div v-if="closeConfirmAppKey" class="dialog-backdrop" @click.self="closeConfirmAppKey = ''">
+        <section class="dialog app-close-dialog" role="alertdialog" aria-modal="true" aria-label="应用有未保存的修改" @keydown.esc="closeConfirmAppKey = ''">
+          <header><strong>应用有未保存的修改</strong></header>
+          <div class="dialog-body">可以返回应用保存，或放弃这次修改并关闭标签。</div>
+          <footer><button type="button" autofocus @click="closeConfirmAppKey = ''">返回应用</button><button type="button" class="manager-danger" @click="void closeApp(closeConfirmAppKey, true)">放弃并关闭</button></footer>
+        </section>
+      </div>
+
       <div v-if="activeDialog" class="dialog-backdrop" @click.self="closeDialog">
-        <section class="dialog" :class="{ 'model-settings-dialog': activeDialog === 'modelManager' }">
+        <section class="dialog" :class="{ 'model-settings-dialog': activeDialog === 'modelManager', 'permission-settings-dialog': activeDialog === 'settings' && settingsCategory === 'permissions' }">
           <header>
             <span class="dialog-title-block">
               <strong v-if="activeDialog === 'newSession'">新建空白会话</strong>
               <strong v-else-if="activeDialog === 'modelManager'">模型</strong>
-              <strong v-else-if="activeDialog === 'skillManager'">Skill/插件</strong>
-              <strong v-else-if="activeDialog === 'settings'">任务</strong>
+              <strong v-else-if="activeDialog === 'skillManager'">扩展</strong>
+              <strong v-else-if="activeDialog === 'settings'">{{ settingsCategory === 'permissions' ? 'AI 操作权限' : '任务' }}</strong>
               <strong v-else-if="activeDialog === 'fork'">从当前消息分叉</strong>
               <strong v-else>总结会话</strong>
               <code v-if="activeDialog === 'modelManager'">~/.pi/models.json</code>
               <code v-else-if="activeDialog === 'skillManager'">{{ activeProject.path }}</code>
             </span>
             <span class="dialog-header-actions">
-              <span v-if="activeDialog === 'settings' && planSaveStatus" class="dialog-status" :class="{ error: planSaveStatus.includes('失败') }">{{ planSaveStatus }}</span>
+              <span v-if="activeDialog === 'settings' && settingsCategory === 'tasks' && planSaveStatus" class="dialog-status" :class="{ error: planSaveStatus.includes('失败') }">{{ planSaveStatus }}</span>
               <button
-                v-if="activeDialog === 'settings' && !isUserTaskPanel"
+                v-if="activeDialog === 'settings' && settingsCategory === 'permissions'"
+                class="primary dialog-save-button"
+                type="button"
+                :disabled="isSavingExecutionPolicy"
+                @click="void saveExecutionPolicySettings()"
+              >
+                {{ isSavingExecutionPolicy ? '保存中' : '保存权限设置' }}
+              </button>
+              <button
+                v-if="activeDialog === 'settings' && settingsCategory === 'tasks' && !isUserTaskPanel"
                 class="primary dialog-save-button"
                 type="button"
                 :disabled="isSavingPlan || !isTasksPluginEnabled"
@@ -1572,6 +1478,86 @@
                           </select>
                         </label>
                       </div>
+                    </section>
+                    <section v-if="selectedProviderAuth?.oauthSupported" class="model-oauth-card">
+                      <div class="model-oauth-head">
+                        <div>
+                          <strong>Pi OAuth</strong>
+                          <span>{{ selectedProviderAuth?.oauthName || '由 Pi 管理的供应商登录' }}</span>
+                        </div>
+                        <span class="model-oauth-status" :class="{ connected: selectedProviderAuth.oauthConfigured }">
+                          {{ selectedProviderAuth.oauthConfigured ? '已登录' : '未登录' }}
+                        </span>
+                      </div>
+                      <p class="settings-note">
+                        OAuth 凭据由 Pi 保存并自动刷新，Pinory 只负责发起登录和显示状态，不会读取或展示 Token。
+                      </p>
+                      <div class="model-oauth-actions">
+                        <button
+                          v-if="!selectedProviderAuth.oauthConfigured"
+                          class="manager-primary"
+                          type="button"
+                          :disabled="modelAuthBusy || isSavingModelProvider || !modelAuthProviderId"
+                          @click="void startModelOAuthLogin()"
+                        >
+                          {{ modelAuthBusy ? '登录处理中…' : (selectedProviderAuth.oauthLoginLabel || '使用 Pi OAuth 登录') }}
+                        </button>
+                        <button
+                          v-else
+                          class="manager-secondary"
+                          type="button"
+                          :disabled="modelAuthBusy"
+                          @click="void logoutModelOAuth()"
+                        >
+                          {{ modelAuthBusy ? '处理中…' : '退出 OAuth' }}
+                        </button>
+                        <span v-if="selectedProviderAuth?.oauthSubscription" class="model-oauth-subscription">订阅登录</span>
+                      </div>
+                      <div v-if="modelAuthOperation" class="model-oauth-progress">
+                        <div class="model-oauth-progress-head">
+                          <strong>
+                            {{ modelAuthOperation.status === 'waiting_for_prompt' ? '等待授权输入' : modelAuthOperation.status === 'succeeded' ? '登录完成' : modelAuthOperation.status === 'failed' ? '登录失败' : '正在登录' }}
+                          </strong>
+                          <span>{{ modelAuthOperation.providerId }}</span>
+                        </div>
+                        <div v-if="modelAuthEvents.length" class="model-oauth-events">
+                          <div v-for="(event, index) in modelAuthEvents" :key="index" class="model-oauth-event">
+                            <template v-if="event.type === 'auth_url'">
+                              <span>{{ event.instructions || '请打开授权页面完成登录。' }}</span>
+                              <a :href="event.url" target="_blank" rel="noreferrer">打开授权页面</a>
+                            </template>
+                            <template v-else-if="event.type === 'device_code'">
+                              <span>设备码：<code>{{ event.userCode }}</code></span>
+                              <a :href="event.verificationUri" target="_blank" rel="noreferrer">打开验证页面</a>
+                            </template>
+                            <span v-else>{{ event.message }}</span>
+                          </div>
+                        </div>
+                        <form v-if="modelAuthOperation.status === 'waiting_for_prompt' && modelAuthOperation.prompt" class="model-oauth-prompt" @submit.prevent="void submitModelAuthPrompt()">
+                          <label v-if="modelAuthOperation.prompt.type !== 'select'" class="field-line">
+                            {{ modelAuthOperation.prompt.message }}
+                            <input
+                              v-model="modelAuthPromptValue"
+                              :type="modelAuthOperation.prompt.type === 'secret' ? 'password' : 'text'"
+                              :placeholder="modelAuthOperation.prompt.placeholder || ''"
+                              autocomplete="off"
+                              autofocus
+                            />
+                          </label>
+                          <label v-else class="field-line">
+                            {{ modelAuthOperation.prompt.message }}
+                            <select v-model="modelAuthPromptValue">
+                              <option value="" disabled>请选择</option>
+                              <option v-for="option in modelAuthOperation.prompt.options" :key="option.id" :value="option.id">
+                                {{ option.label }}{{ option.description ? ` · ${option.description}` : '' }}
+                              </option>
+                            </select>
+                          </label>
+                          <button class="manager-primary" type="submit" :disabled="!modelAuthPromptValue.trim()">提交</button>
+                        </form>
+                        <p v-if="modelAuthError" class="model-oauth-error">{{ modelAuthError }}</p>
+                      </div>
+                      <p v-else-if="modelAuthError" class="model-oauth-error">{{ modelAuthError }}</p>
                     </section>
                     <section v-if="hasFetchedProviderModels" class="fetched-models-panel">
                       <div class="fetched-models-head">
@@ -1910,8 +1896,20 @@
               </div>
             </template>
             <template v-else-if="activeDialog === 'skillManager'">
+              <nav class="extension-category-tabs" aria-label="扩展分类">
+                <button type="button" :class="{ active: extensionTab === 'apps' }" @click="selectExtensionTab('apps')">应用</button>
+                <button type="button" :class="{ active: extensionTab === 'plugins' }" @click="selectExtensionTab('plugins')">插件</button>
+                <button type="button" :class="{ active: extensionTab === 'skills' }" @click="selectExtensionTab('skills')">Skill</button>
+              </nav>
               <div class="manager-layout skill-manager">
                 <aside class="manager-list">
+                  <template v-if="extensionTab === 'apps'">
+                    <button v-for="app in apps" :key="app.key" class="manager-list-item skill-list-item" :class="{ active: selectedApp?.key === app.key, muted: !app.enabled || !app.available }" type="button" @click="selectApp(app)">
+                      <span class="skill-status-dot" :class="{ muted: !app.enabled || !app.available }"></span><strong>{{ app.label }}</strong>
+                    </button>
+                    <div v-if="!apps.length" class="manager-empty">{{ appError || '没有扫描到应用。导入含 app.json 的应用包后即可使用。' }}</div>
+                  </template>
+                  <template v-if="extensionTab === 'skills'">
                   <span class="manager-group-label">Skill</span>
                   <div v-if="isLoadingSkills" class="manager-empty">正在加载 Skill...</div>
                   <div v-else-if="skillError" class="manager-empty error">{{ skillError }}</div>
@@ -1929,6 +1927,8 @@
                     </button>
                     <div v-if="skills.length === 0" class="manager-empty">当前没有 Skill。</div>
                   </template>
+                  </template>
+                  <template v-if="extensionTab === 'plugins'">
                   <span class="manager-group-label">插件</span>
                   <button
                     v-for="resource in extensionResources"
@@ -1942,23 +1942,57 @@
                     <strong>{{ resource.name }}</strong>
                   </button>
                   <div v-if="extensionResources.length === 0" class="manager-empty">没有扫描到插件。</div>
+                  </template>
                   <button
                     class="manager-list-item skill-add-item"
                     :class="{ active: skillAddMode }"
                     type="button"
-                    @click="skillAddMode = true; skillPluginMode = false; selectedSkillPath = ''"
+                    @click="skillAddMode = true; skillPluginMode = false; selectedSkillPath = ''; setResourceImportKind(extensionTab === 'skills' ? 'skill' : extensionTab === 'apps' ? 'app' : 'plugin')"
                   >
-                    <strong>添加 Skill</strong>
+                    <strong>{{ extensionTab === 'skills' ? '添加 Skill' : extensionTab === 'apps' ? '导入应用包' : '导入插件包' }}</strong>
                   </button>
                 </aside>
                 <section class="manager-detail">
-                  <template v-if="skillPluginMode">
+                  <template v-if="extensionTab === 'apps' && !skillAddMode">
+                    <div v-if="appError" class="manager-empty error">{{ appError }}</div>
+                    <div v-if="selectedApp" class="extension-detail">
+                      <div class="manager-title skill-detail-title">
+                        <span><strong>{{ selectedApp.label }}</strong><em>{{ { system: '内置', global: '全局安装', project: '项目安装' }[selectedApp.installationScope] }} · {{ selectedApp.packageId }} · {{ selectedApp.packageVersion || '未标记版本' }}</em></span>
+                        <span class="extension-toggle-group">
+                          <button v-if="selectedApp.installationScope !== 'system'" class="manager-danger" type="button" :disabled="appAvailabilityBusy" @click="void uninstallApp(selectedApp)">卸载</button>
+                          <button v-if="selectedApp.installationScope !== 'project'" class="skill-toggle labeled" :class="{ active: appDraft(selectedApp).globalEnabled }" type="button" :disabled="appAvailabilityBusy" @click="toggleAppEnabled(selectedApp, 'global')"><em>全局</em><span></span></button>
+                          <button class="skill-toggle labeled" :class="{ active: appProjectEnabled(selectedApp) }" type="button" :disabled="appAvailabilityBusy" @click="toggleAppEnabled(selectedApp, 'project')"><em>项目</em><span></span></button>
+                        </span>
+                      </div>
+                      <div class="extension-summary">
+                        <p v-if="selectedApp.description">{{ selectedApp.description }}</p>
+                        <div class="list-row"><strong>配置位置</strong><span>{{ appConfigScope === 'global' && selectedApp.installationScope !== 'project' ? '~/.pi/settings.json' : '.pi/settings.json' }} · apps.entries.{{ selectedApp.packageId }}.config</span></div>
+                        <div v-if="selectedApp.skills.length" class="list-row"><strong>附带 Skill</strong><span>{{ selectedApp.skills.join('、') }}</span></div>
+                        <div class="list-row"><strong>应用数据</strong><span>{{ selectedApp.instanceScope === 'global' ? '全局共享' : '当前项目' }}</span></div>
+                        <div class="list-row"><strong>状态</strong><span>{{ selectedApp.error || (selectedApp.enabled ? '可用' : '已关闭') }}</span></div>
+                      </div>
+                      <div class="extension-app-actions">
+                        <button class="primary" type="button" :disabled="!selectedApp.available || !selectedApp.enabled" @click="void openApp(selectedApp); closeDialog()">打开</button>
+                        <button type="button" @click="togglePinnedApp(selectedApp)">{{ appIsPinned(selectedApp) ? '取消固定' : '固定到常用' }}</button>
+                      </div>
+                      <div class="extension-config-head">
+                        <span><strong>应用配置</strong><em>{{ appConfigScope === 'global' && selectedApp.installationScope !== 'project' ? '全局生效值，保存时只写全局差异' : '当前项目生效值，保存时只写项目差异' }}</em></span>
+                        <span v-if="selectedApp.installationScope !== 'project'" class="skill-scope-tabs"><button type="button" :class="{ active: appConfigScope === 'project' }" @click="appConfigScope = 'project'">项目</button><button type="button" :class="{ active: appConfigScope === 'global' }" @click="appConfigScope = 'global'">全局</button></span>
+                        <button v-if="hiddenAppFieldCount" class="manager-add compact-add extension-advanced-toggle" type="button" @click="appAdvancedOpen = !appAdvancedOpen">{{ appAdvancedOpen ? '收起高级配置' : '显示高级配置' }}</button>
+                      </div>
+                      <div v-if="selectedApp.configPanel" class="extension-panel-host"><iframe class="extension-config-panel-frame" :src="appConfigPanelUrl(selectedApp)" :style="{ height: `${selectedApp.configPanel.height || 640}px` }" title="应用配置面板" sandbox="allow-scripts allow-forms allow-same-origin allow-modals" allow="clipboard-write"></iframe></div>
+                      <ExtensionConfigForm v-if="selectedAppFields.length" :key="selectedApp.packageId" :fields="visibleAppFields" :model-options="pluginModelOptionsForField" @update="updateAppConfigFieldValue" />
+                      <div v-else-if="!selectedApp.configPanel" class="manager-empty detail">这个应用没有声明可配置项。</div>
+                    </div>
+                    <div v-else class="manager-empty detail">导入应用包以添加应用。</div>
+                  </template>
+                  <template v-else-if="extensionTab === 'plugins' && !skillAddMode">
                     <div v-if="extensionError" class="manager-empty error">{{ extensionError }}</div>
                     <div v-if="selectedExtension" class="extension-detail">
                       <div class="manager-title skill-detail-title">
                         <span>
                           <strong>{{ selectedExtension.name }}</strong>
-                          <em>{{ extensionLevelLabel(selectedExtension) }} · {{ selectedExtension.manifest?.format === 'openclaw' ? 'OpenClaw manifest' : selectedExtension.manifest?.format === 'plugin' ? 'plugin.json' : '无 manifest' }} · {{ shortPath(selectedExtension.path) }}</em>
+                          <em>{{ extensionLevelLabel(selectedExtension) }} · {{ selectedExtension.manifest?.format === 'plugin' ? 'plugin.json' : '无 manifest' }} · {{ shortPath(selectedExtension.path) }}</em>
                         </span>
                         <span class="extension-toggle-group">
                           <button
@@ -2041,104 +2075,7 @@
                           allow="clipboard-write"
                         ></iframe>
                       </div>
-                      <div v-if="selectedExtensionHasConfig" class="plugin-config-form">
-                        <div v-for="field in visibleExtensionFields" :key="field.path" class="plugin-config-field" :class="{ boolean: field.type === 'boolean', wide: field.type === 'object' || field.type === 'array' || field.type === 'json' || field.help.length > 16 || field.path === 'sourceDir' || field.path.endsWith('.sourceDir') }">
-                          <span>
-                            <strong>{{ field.label }}</strong>
-                            <em v-if="field.help">{{ field.help }}</em>
-                          </span>
-                          <input
-                            v-if="field.type === 'boolean'"
-                            type="checkbox"
-                            :checked="Boolean(field.value)"
-                            @change="updateExtensionConfigField(field, $event)"
-                          />
-                          <select
-                            v-else-if="field.type === 'enum'"
-                            :value="pluginConfigFieldTextValue(field)"
-                            @change="updateExtensionConfigField(field, $event)"
-                          >
-                            <option v-if="!field.enumValues.includes('')" value="">默认</option>
-                            <option v-for="item in field.enumValues" :key="item" :value="item">{{ pluginEnumLabel(field, item) }}</option>
-                          </select>
-                          <div v-else-if="field.type === 'array' && field.itemEnumValues.length > 0" class="plugin-model-checklist plugin-array-checklist">
-                            <label v-for="item in field.itemEnumValues" :key="item">
-                              <input
-                                type="checkbox"
-                                :checked="pluginArrayEnumSelected(field, item)"
-                                @change="updatePluginArrayEnumField(field, item, $event)"
-                              />
-                              <span>{{ pluginItemEnumLabel(field, item) }}</span>
-                              <em>{{ item }}</em>
-                            </label>
-                          </div>
-                          <input
-                            v-else-if="field.type === 'number' || field.type === 'integer'"
-                            type="number"
-                            :value="pluginConfigFieldTextValue(field)"
-                            @input="updateExtensionConfigField(field, $event)"
-                          />
-                          <select
-                            v-else-if="isModelPrimaryPluginField(field)"
-                            :value="pluginConfigFieldTextValue(field)"
-                            @change="updatePluginPrimaryModelField(field, $event)"
-                          >
-                            <option value="">默认模型</option>
-                            <option v-for="option in pluginModelOptionsForField(field)" :key="option.value" :value="option.value">
-                              {{ pluginModelOptionLabel(option) }}
-                            </option>
-                          </select>
-                          <details v-else-if="isModelFallbackPluginField(field)" class="plugin-model-multiselect">
-                            <summary>{{ pluginFallbackModelSummary(field) }}</summary>
-                            <div class="plugin-model-checklist">
-                              <label v-for="option in pluginModelOptionsForField(field)" :key="option.value">
-                                <input
-                                  type="checkbox"
-                                  :checked="pluginFallbackModelSelected(field, option.value)"
-                                  @change="updatePluginFallbackModelField(field, option.value, $event)"
-                                />
-                                <span>{{ option.label }}</span>
-                                <em>{{ option.value }}</em>
-                              </label>
-                              <small v-if="pluginModelOptionsForField(field).length === 0">还没有可选模型。</small>
-                            </div>
-                          </details>
-                          <textarea
-                            v-else-if="field.multiline"
-                            rows="4"
-                            :value="pluginConfigFieldTextValue(field)"
-                            :placeholder="field.placeholder"
-                            @input="updateExtensionConfigField(field, $event)"
-                          ></textarea>
-                          <span v-else-if="field.sensitive" class="secret-input">
-                            <input
-                              :type="visibleSecretFields[field.path] ? 'text' : 'password'"
-                              :value="pluginConfigFieldTextValue(field)"
-                              :placeholder="field.placeholder"
-                              @input="updateExtensionConfigField(field, $event)"
-                            />
-                            <button type="button" :title="visibleSecretFields[field.path] ? '隐藏' : '显示'" @click="toggleSecretField(field.path)">
-                              <svg viewBox="0 0 24 24" aria-hidden="true">
-                                <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"></path>
-                                <circle cx="12" cy="12" r="3"></circle>
-                              </svg>
-                            </button>
-                          </span>
-                          <textarea
-                            v-else-if="field.type === 'object' || field.type === 'array' || field.type === 'json'"
-                            rows="5"
-                            :value="pluginConfigFieldTextValue(field)"
-                            @input="updateExtensionConfigField(field, $event)"
-                          ></textarea>
-                          <input
-                            v-else
-                            type="text"
-                            :value="pluginConfigFieldTextValue(field)"
-                            :placeholder="field.placeholder"
-                            @input="updateExtensionConfigField(field, $event)"
-                          />
-                        </div>
-                      </div>
+                      <ExtensionConfigForm v-if="selectedExtensionHasConfig" :key="selectedExtension.path" :fields="visibleExtensionFields" :model-options="pluginModelOptionsForField" @update="updateExtensionConfigFieldValue" />
                       <div v-else class="manager-empty detail">这个插件没有声明可配置项。</div>
                     </div>
                     <div v-else class="manager-empty detail">没有扫描到插件。</div>
@@ -2146,11 +2083,11 @@
                   <template v-else-if="skillAddMode">
                     <div class="manager-title skill-detail-title">
                       <span>
-                        <strong>添加 Skill</strong>
-                        <em>{{ skillInstallScope === 'project' ? activeProject.path + '\\.pi\\skills' : (configSummary?.agentDir ?? '~/.pi') + '\\skills' }}</em>
+                        <strong>{{ extensionTab === 'skills' ? '添加 Skill' : extensionTab === 'apps' ? '导入应用包' : '导入插件包' }}</strong>
+                        <em>{{ activeProject.path }}</em>
                       </span>
                     </div>
-                    <div class="skill-search-row">
+                    <div v-if="extensionTab === 'skills'" class="skill-search-row">
                       <input
                         v-model="skillSearchQuery"
                         type="text"
@@ -2161,12 +2098,12 @@
                         {{ isSearchingSkills ? '搜索中' : '搜索' }}
                       </button>
                     </div>
-                    <div class="skill-scope-tabs">
+                    <div v-if="extensionTab === 'skills'" class="skill-scope-tabs">
                       <button type="button" :class="{ active: skillInstallScope === 'global' }" @click="skillInstallScope = 'global'">全局</button>
                       <button type="button" :class="{ active: skillInstallScope === 'project' }" @click="skillInstallScope = 'project'">项目</button>
                     </div>
-                    <div v-if="skillSearchError" class="manager-empty error">{{ skillSearchError }}</div>
-                    <div v-if="skillSearchResults.length > 0" class="skill-search-results">
+                    <div v-if="extensionTab === 'skills' && skillSearchError" class="manager-empty error">{{ skillSearchError }}</div>
+                    <div v-if="extensionTab === 'skills' && skillSearchResults.length > 0" class="skill-search-results">
                       <div v-for="result in skillSearchResults" :key="result.package" class="skill-search-result">
                         <span>
                           <strong>{{ result.package.split('@').pop() }}</strong>
@@ -2182,18 +2119,19 @@
                         </button>
                       </div>
                     </div>
-                    <div v-else-if="!skillSearchError" class="manager-empty detail">搜索并安装 Skill。安装动作会调用 skills 工具，不会写进 PiAgentUI 自己的依赖。</div>
+                    <div v-else-if="extensionTab === 'skills' && !skillSearchError" class="manager-empty detail">搜索并安装 Skill。安装动作会调用 skills 工具，不会写进 Pinory 自己的依赖。</div>
                     <div class="resource-import-panel">
                       <div class="extension-config-head">
                         <span>
                           <strong>本地导入</strong>
-                          <em>OpenClaw 来源会迁移到 PiAgentUI 目录规则，不会运行时扫描原路径。</em>
+                          <em>OpenClaw 来源会迁移到 Pinory 目录规则，不会运行时扫描原路径。</em>
                         </span>
                       </div>
                       <div class="resource-import-controls">
                         <span class="skill-scope-tabs">
                           <button type="button" :class="{ active: resourceImportKind === 'skill' }" @click="setResourceImportKind('skill')">Skill</button>
-                          <button type="button" :class="{ active: resourceImportKind === 'plugin' }" @click="setResourceImportKind('plugin')">插件</button>
+                          <button type="button" :class="{ active: resourceImportKind === 'app' }" @click="setResourceImportKind('app')">应用包</button>
+                          <button type="button" :class="{ active: resourceImportKind === 'plugin' }" @click="setResourceImportKind('plugin')">插件包</button>
                         </span>
                         <span class="skill-scope-tabs">
                           <button type="button" :class="{ active: resourceImportScope === 'project' }" @click="setResourceImportScope('project')">项目</button>
@@ -2204,7 +2142,7 @@
                         <input
                           v-model="resourceImportPath"
                           type="text"
-                          :placeholder="resourceImportKind === 'plugin' ? '插件目录、plugin.json 所在目录，或单个 .ts/.js 文件' : 'SKILL.md 文件或包含 SKILL.md 的目录'"
+                          :placeholder="resourceImportKind === 'app' ? '包含 app.json 的应用目录' : resourceImportKind === 'plugin' ? '插件目录、plugin.json 所在目录，或单个 .ts/.js 文件' : 'SKILL.md 文件或包含 SKILL.md 的目录'"
                           @input="resourceImportPreview = null; resourceImportError = ''"
                           @keydown.enter="previewResourceImport"
                         />
@@ -2215,7 +2153,7 @@
                       <div v-if="resourceImportError" class="manager-empty error">{{ resourceImportError }}</div>
                       <div v-if="resourceImportPreview" class="resource-import-preview">
                         <div class="list-row"><strong>名称</strong><span>{{ resourceImportPreview.name }}</span></div>
-                        <div class="list-row"><strong>来源</strong><span>{{ resourceImportPreview.manifestFormat === 'openclaw' ? 'OpenClaw manifest' : resourceImportPreview.kind === 'plugin' ? 'plugin.json' : 'SKILL.md' }}</span></div>
+                        <div class="list-row"><strong>来源</strong><span>{{ resourceImportPreview.manifestFormat === 'openclaw' ? 'OpenClaw manifest' : resourceImportPreview.kind === 'plugin' ? 'plugin.json' : resourceImportPreview.kind === 'app' ? 'app.json' : 'SKILL.md' }}</span></div>
                         <div class="list-row"><strong>目标</strong><span>{{ resourceImportPreview.targetLabel }}</span></div>
                         <div v-if="resourceImportPreview.skills.length" class="list-row"><strong>附带 Skill</strong><span>{{ resourceImportPreview.skills.join('、') }}</span></div>
                         <div class="resource-import-actions">
@@ -2276,8 +2214,8 @@
               </div>
             </template>
             <template v-else-if="activeDialog === 'settings'">
-              <div class="manager-layout settings-manager plan-manager">
-                <aside class="manager-list task-manager-list">
+              <div class="manager-layout settings-manager plan-manager" :class="{ 'permissions-manager': settingsCategory === 'permissions' }">
+                <aside v-if="settingsCategory === 'tasks'" class="manager-list task-manager-list">
                   <div class="task-nav-main">
                     <button class="manager-list-item" :class="{ active: selectedPlanTaskId === 'custom' }" type="button" @click="selectedPlanTaskId = 'custom'">
                       <strong>待办事项</strong>
@@ -2302,14 +2240,50 @@
                       <strong>心跳</strong>
                       <span>{{ taskStatusLabel(heartbeatTask) }}</span>
                     </button>
-                    <button class="manager-list-item" :class="{ active: selectedPlanTaskId === 'dream' }" type="button" @click="selectedPlanTaskId = 'dream'">
-                      <strong>梦境</strong>
-                      <span>{{ taskStatusLabel(dreamTask) }}</span>
-                    </button>
+                   <button class="manager-list-item" :class="{ active: selectedPlanTaskId === 'dream' }" type="button" @click="selectedPlanTaskId = 'dream'">
+                     <strong>梦境</strong>
+                     <span>{{ taskStatusLabel(dreamTask) }}</span>
+                   </button>
+
                   </div>
                 </aside>
                 <section class="manager-detail settings-detail">
-                  <div v-if="isLoadingPlan" class="manager-empty detail">正在加载任务...</div>
+                  <template v-if="settingsCategory === 'permissions'">
+                    <div class="settings-section permission-settings-section">
+                      <p class="permissions-project">当前项目 <strong>{{ activeProject.name }}</strong></p>
+                      <p class="permission-settings-intro">这里的设置只回答“AI 最多能访问哪里、哪些操作需要确认”。当前项目只是默认工作位置；文件 App 正在浏览的目录、App/插件/Skill 的私有数据目录，以及某一次操作的确认，都不会改变这里的安全边界。</p>
+                      <label class="field-line wide-field">
+                        访问范围
+                        <select v-model="directoryRestriction" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty">
+                          <option v-for="option in directoryRestrictionOptions" :key="option.id" :value="option.id">{{ option.label }}</option>
+                        </select>
+                      </label>
+                      <p class="settings-note">这是当前项目的硬边界。选择“仅当前项目”后，AI、命令、插件和 Skill 都不能越过项目目录；隔离环境还会继续收窄范围。扩展自己的数据仍按安装层级存放在各自的 `.pi/data` 目录中。</p>
+                      <label class="field-line wide-field">
+                        运行位置
+                        <select v-model="executionProfile" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty">
+                          <option value="trusted-local">这台电脑（适合自己的项目）</option>
+                          <option value="isolated-strict">隔离环境（需要先配置）</option>
+                        </select>
+                      </label>
+                      <label class="field-line wide-field">
+                        哪些操作先问你
+                        <select v-model="approvalMode" aria-describedby="approval-mode-description" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty">
+                          <option value="smart">日常操作自动通过（推荐）</option>
+                          <option value="manual">修改文件、运行命令等先确认</option>
+                          <option value="off">不等待确认，缺少授权就停止</option>
+                        </select>
+                      </label>
+                      <p id="approval-mode-description" class="approval-mode-description">
+                        <template v-if="approvalMode === 'smart'">普通文件读写、命令、外部工具和已启用插件的启动直接通过。后台执行、凭据使用等仍需单独授权；选择隔离环境也遵循这条规则。</template>
+                        <template v-else-if="approvalMode === 'manual'">读取文件无需确认；修改文件、运行命令、调用外部工具、启动插件等先问你。已经记住的相同操作直接通过。</template>
+                        <template v-else>允许的操作直接执行；需要确认却没有授权的操作会停止，不弹出审批。适合无人值守任务。</template>
+                      </p>
+                      <SecurityRunnerSettings :execution-profile="executionProfile" />
+                      <SecurityApprovalPanel :active-session-id="activeSessionId" :sessions="securitySessions" :plugins="securityPlugins" />
+                    </div>
+                  </template>
+                  <div v-else-if="isLoadingPlan" class="manager-empty detail">正在加载任务...</div>
                   <div v-else-if="!isTasksPluginEnabled" class="manager-empty detail">{{ tasksDisabledMessage }}</div>
                   <div v-else-if="planError" class="manager-empty error">{{ planError }}</div>
                   <template v-else>
@@ -2661,16 +2635,16 @@
               </button>
             </template>
             <template v-else-if="activeDialog === 'skillManager'">
-              <span v-if="extensionSaveStatus" class="dialog-status" :class="{ error: extensionSaveStatus.includes('失败') }">{{ extensionSaveStatus }}</span>
+              <span v-if="extensionTab === 'apps' ? appSaveStatus : extensionSaveStatus" class="dialog-status" :class="{ error: (extensionTab === 'apps' ? appSaveStatus : extensionSaveStatus).includes('失败') }">{{ extensionTab === 'apps' ? appSaveStatus : extensionSaveStatus }}</span>
               <button type="button" @click="closeDialog">关闭</button>
               <button
-                v-if="skillPluginMode"
+                v-if="!skillAddMode && (extensionTab === 'apps' || extensionTab === 'plugins')"
                 class="primary dialog-save-button"
                 type="button"
-                :disabled="isSavingExtensions || !hasExtensionDraftChanges"
-                @click="void saveExtensionChanges()"
+                :disabled="extensionTab === 'apps' ? appAvailabilityBusy || !hasAppDraftChanges : isSavingExtensions || !hasExtensionDraftChanges"
+                @click="extensionTab === 'apps' ? void saveAppChanges() : void saveExtensionChanges()"
               >
-                {{ isSavingExtensions ? '保存中' : '保存并重载' }}
+                {{ isSavingExtensions || appAvailabilityBusy ? '保存中' : '保存并重载' }}
               </button>
             </template>
             <template v-else>
@@ -2773,19 +2747,6 @@
               </button>
               <div v-if="isCapabilitiesLoading" class="composer-menu-empty">加载中...</div>
               <div v-else-if="visibleCapabilities.length === 0" class="composer-menu-empty">没有匹配的能力</div>
-            </template>
-            <template v-else-if="isDirectoryRestrictionOpen">
-              <button
-                v-for="option in directoryRestrictionOptions"
-                :key="option.id"
-                class="tool-preset-option"
-                :class="{ active: directoryRestriction === option.id }"
-                type="button"
-                @click="void applyDirectoryRestriction(option.id)"
-              >
-                <span>{{ option.label }}</span>
-                <em>{{ option.description }}</em>
-              </button>
             </template>
             <template v-else-if="isToolPresetOpen">
               <button

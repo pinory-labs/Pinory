@@ -1,27 +1,52 @@
 # 架构
 
-PiAgentUI 是一套轻量的 agent 外壳。它把底层会话运行能力作为依赖接入，但对外只暴露 PiAgentUI 自己的项目、会话、模型、插件和任务模型。
+Pinory 是一套轻量的 agent 外壳。它把底层会话运行能力作为依赖接入，但对外只暴露 Pinory 自己的项目、会话、模型、插件和任务模型。
 
 ## 组成
 
 ```text
-app\ui       前端界面，负责三栏布局、聊天、项目、模型、插件、任务设置
-app\core     后台运行核心，负责项目、会话、资源、模型、插件、任务、MCP
-app\server   HTTP API 适配层，负责路由、请求解析、响应返回、文件预览
-resources    PiAgentUI 内置默认资源，随 core 一起提供运行默认值
+app\ui       前端界面，负责三栏布局、聊天、项目、模型、插件、App、任务设置
+app\core     后台运行核心，负责项目、会话、资源、模型、插件、App、任务、MCP
+app\server   HTTP API 适配层，负责路由、请求解析、响应返回、文件预览和 App 宿主协议
+resources    Pinory 内置默认资源，随 core 一起提供运行默认值
 userdata     用户配置、会话、项目、插件数据
 runtime      绿色运行时，例如 node / git / python
 ```
 
-PiAgentUI 按“核心 + 适配器 + 前端”设计：
+Pinory 当前按“核心 + HTTP 接口 + Web 前端”设计：
 
 ```text
 后台核心：app\core + resources，负责真实运行能力
-接口适配：app\server、未来 app\tui，负责把不同入口接到 core
-前端界面：app\ui，以及以后可能出现的桌面壳、手机壳
+HTTP 接口：app\server，负责把 Web 前端接到 core
+Web 前端：app\ui，负责当前的浏览器界面
 ```
 
-Web 前台不是唯一入口，只是后台核心的一个客户端。TUI 也应该接入同一套 core 能力，不应该绕开会话运行通道。
+当前 Web 前端是 Pinory 已实现的用户入口，所有真实数据和会话操作都通过 `app\server` 进入同一套 core 能力。
+
+## App、插件与 Skill
+
+扩展身份由安装目录和清单确定，三类扩展分别发现和管理：
+
+| 类型 | 内置 | 全局安装 | 项目安装 | 清单 |
+| --- | --- | --- | --- | --- |
+| App | `resources/apps` | `userdata/.pi/apps` | `<project>/.pi/apps` | `app.json` |
+| 插件 | `resources/extensions` | `userdata/.pi/extensions` | `<project>/.pi/extensions` | `plugin.json` |
+| Skill | `resources/skills` | `userdata/.pi/skills` | `<project>/.pi/skills` | `SKILL.md` |
+
+`resources` 是系统随包提供的资源目录。用户设置了 `PINORY_HOME` 时，全局安装目录跟随该用户数据根目录。
+同类包按项目、全局、内置的顺序覆盖；同名 App 与插件属于不同命名空间，互不覆盖。
+
+App 与插件共用设置接入合同：`configSchema` 描述配置，`uiHints` 描述表单提示，`configPanel` 提供可选的自定义面板及 RPC。
+后台的 `extension-settings.ts` 负责默认值、配置合并和差异存储，`extension-assets.ts` 负责面板文件边界，
+`extension-config-panel.ts` 负责经过授权的面板进程执行。前端通过同一个 `ExtensionConfigForm.vue` 渲染两类表单。
+
+应用注册与状态服务仍位于 `core/apps`，使用 `/api/apps`；插件发现与运行时仍使用插件接口。
+应用设置写入 `settings.json` 的 `apps.entries.<packageId>`，插件设置写入 `plugins.entries.<pluginId>`。
+内置和全局 App 可配置全局默认及项目覆盖，项目 App 只有项目配置。
+安装范围只决定包来源及可用的数据层级，配置作用域决定本次设置保存在哪一层，目录声明和执行隔离共同决定实际访问边界。
+
+文件 App 的清单是 `resources/apps/pinory-files/app.json`。它和其他 App 共用注册、启用、配置、连接及标签页规则，
+其 Vue 渲染器负责文件浏览、编辑和预览。完整合同与接口见 [apps.md](apps.md)。
 
 ## 端口
 
@@ -46,14 +71,16 @@ Web 前台不是唯一入口，只是后台核心的一个客户端。TUI 也应
 
 ```text
 <cwd>\.pi\settings.json
-piagentui.directoryRestriction
+pinory.directoryRestriction
 ```
 
-`unrestricted` 表示不追加目录边界；`project` 表示本项目所有会话、任务和 channel 后台回复都应只操作该项目目录及其子目录。这个限制不是操作系统级沙箱，但 PiAgentUI 会做三层约束：运行时追加目录边界提示；文件类工具 `read`、`write`、`edit`、`grep`、`find`、`ls` 在执行前拒绝项目外路径；`bash` 在工具调用和直接执行通道里拒绝明显的项目外绝对路径、主目录引用和 `..` 路径跳转。channel 回复 worker 会启动同一套 PiAgentUI 项目会话，目录 guard 和运行提示按该项目资源策略生效。人工在界面里导入插件或 skill 属于用户主动管理操作，不受这个开关拦截。
+`unrestricted` 表示不追加目录边界；`project` 表示本项目所有会话、任务和 channel 后台回复都应只操作该项目目录及其子目录。这个限制不是操作系统级沙箱，但 Pinory 会做三层约束：运行时追加目录边界提示；文件类工具 `read`、`write`、`edit`、`grep`、`find`、`ls` 在执行前拒绝项目外路径；`bash` 在工具调用和直接执行通道里拒绝明显的项目外绝对路径、主目录引用和 `..` 路径跳转。channel 回复 worker 会启动同一套 Pinory 项目会话，目录 guard 和运行提示按该项目资源策略生效。人工在界面里导入插件或 skill 属于用户主动管理操作，不受这个开关拦截。
+
+目录限制与「AI 操作权限」是不同设置：不限制目录也会执行文件工具权限检查。审批、项目授权范围、Windows Job Object 与容器/OS 隔离的区别，以及维护 AI 应使用的代码入口见 [security.md](security.md)。开发设计保留在 `reports/`，正式行为以该专题文档为准。
 
 ## 会话运行通道
 
-PiAgentUI 只保留一套当前会话运行通道：
+Pinory 只保留一套当前会话运行通道：
 
 ```text
 POST /api/agent/new
@@ -101,13 +128,13 @@ Web 前端独立于 core，通过 HTTP/API 接入 core。channel 是项目级外
 
 channel 插件必须绑定明确的项目上下文。外部消息投递时必须带项目 cwd、项目会话 id 或由插件明确创建项目会话，不能依赖 Web 当前选中的项目。插件未启用时，不动态加载、不监听、不连接外部平台。
 
-channel 后台回复按对应项目 cwd 启动同一套 PiAgentUI 项目会话，所以提示词、插件、Skill、MCP、目录限制和 Web 项目会话一致。回复 worker 不作为 channel 常驻后台服务预热；插件停用、项目删除、保存并重载或应用退出时会停止监听并清理已有回复 worker。
+channel 后台回复按对应项目 cwd 启动同一套 Pinory 项目会话，所以提示词、插件、Skill、MCP、目录限制和 Web 项目会话一致。回复 worker 不作为 channel 常驻后台服务预热；插件停用、项目删除、保存并重载或应用退出时会停止监听并清理已有回复 worker。
 
 `app\core\channel` 当前只保留 channel 会话运行和任务通知需要的内部共享桥。微信、飞书等平台 API 仍在 `pi-channels` 插件内，不写进 core。更细的插件生命周期和 channel 边界见 `plugin-management.md`。
 
 ## 资源合成
 
-PiAgentUI 在运行时把三层资源合成为一次会话使用的配置：
+Pinory 在运行时把三层资源合成为一次会话使用的配置：
 
 ```text
 resources                  程序内置默认
@@ -115,7 +142,7 @@ userdata\.pi         用户全局
 <cwd>\.pi                  当前项目
 ```
 
-最终行为以 PiAgentUI 合成后的结果为准。
+最终行为以 Pinory 合成后的结果为准。
 
 ## 右侧插件面板信息流
 

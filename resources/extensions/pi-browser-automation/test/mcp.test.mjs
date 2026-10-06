@@ -16,7 +16,7 @@ test("MCP server initializes and lists browser tools", async () => {
   const skillDirectory = join(root, "skills", "inspect-mcp", "references");
   mkdirSync(skillDirectory, { recursive: true });
   writeFileSync(join(skillDirectory, "workflow.json"), JSON.stringify({ version: 1, name: "MCP Inspect", parameters: {}, steps: [], outputs: {} }));
-  const child = spawn(process.execPath, [resolve(pluginRoot, "mcp/server.mjs")], {
+  const child = spawn(process.execPath, [resolve(pluginRoot, "../../browser/mcp/server.mjs")], {
     cwd: pluginRoot,
     env: { ...process.env, PI_BROWSER_AUTOMATION_PI_ROOT: root },
     stdio: ["pipe", "pipe", "pipe"]

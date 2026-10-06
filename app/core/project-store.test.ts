@@ -4,6 +4,25 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { deleteProjectData, normalizeRpcMessages, readSessionFileInfo } from "./project-store.ts";
+import type { JsonValue } from "./types.ts";
+
+test("keeps Pi prompt and tool updates in raw context but out of chat projection", () => {
+  const raw: JsonValue = {
+    messages: [
+      { role: "system", content: "", sections: { preamble: "internal instructions" }, toolsAdded: [{ name: "read" }] },
+      { role: "user", content: "question" },
+      { role: "system", content: "", sections: { preamble: null }, toolsRemoved: [{ name: "read" }] },
+      { role: "system", content: "additional model instructions" },
+      { role: "assistant", content: [{ type: "text", text: "answer" }] }
+    ]
+  };
+  const snapshot = JSON.stringify(raw);
+  const projected = normalizeRpcMessages(raw);
+
+  assert.deepEqual(projected.map(message => message.role), ["user", "assistant"]);
+  assert.deepEqual(projected.map(message => message.text), ["question", "answer"]);
+  assert.equal(JSON.stringify(raw), snapshot);
+});
 
 test("preserves client message ids when projecting persisted messages", () => {
   const messages = normalizeRpcMessages({

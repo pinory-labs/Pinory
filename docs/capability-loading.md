@@ -1,6 +1,6 @@
 # 能力选择与延迟工具加载
 
-PiAgentUI 的发送栏能力选择器用于显式调用 Skill、插件能力组和 MCP 工具组。它是系统级发送能力，不依赖 Harness 或某个具体插件。
+Pinory 的发送栏能力选择器用于显式调用 Skill、插件能力组和 MCP 工具组。它是系统级发送能力，不依赖 Harness 或某个具体插件。
 
 ## 四个不同状态
 
@@ -22,7 +22,7 @@ PiAgentUI 的发送栏能力选择器用于显式调用 Skill、插件能力组�
 - Skill frontmatter；
 - 插件 manifest；
 - 插件在当前项目的启用状态；
-- manifest 内的 MCP 工具声明或 PiAgentUI 已有的 MCP schema 缓存。
+- manifest 内的 MCP 工具声明或 Pinory 已有的 MCP schema 缓存。
 
 读取目录不创建 Agent session、不调用模型、不写聊天历史，也不启动 MCP worker。目录结果包含 Skill、插件和工具组的稳定 ID、名称、说明、插件归属、是否只能手动调用、工具组以及可用状态。
 
@@ -86,11 +86,13 @@ runtime plan 中省略 `config.tools` 表示元数据尚未就绪，不等同于
 
 初始工具描述只附带每个已启用插件的一行名称和工具数量，不注入完整工具目录。搜索不使用 embedding、数据库、网络或额外模型调用。
 
-Skill 正文或普通 prompt 中以调用表达式或结构化 `tool` 字段使用准确工具名时，PiAgentUI 在首个模型请求前本地解析这些引用并激活真实工具 Schema。模型在运行中通过 `read` 读取独立 Skill 后，PiAgentUI 也会在下一次模型请求前解析其中的调用表达式。两个路径都不启动 MCP worker，也不需要额外模型调用。普通文字提及不会自动激活，避免把“禁止调用”列表误当成依赖。
+Pi 1.0 的原生工具搜索器负责英文 BM25 排序和增量激活。宿主保留历史入口名、3/6 项预算、准确名称和中文召回兼容层，因为上游分词器目前只接受英文字母和数字。延迟工具使用 Pi 原生 `exposure`，无需复制工具执行器。
 
-PiAgentUI 不使用“代理工具内部直接执行目标工具”的方式。模型最终调用的始终是真实工具，因此目标工具原有的参数校验、`tool_call/tool_result` 钩子、权限、Secret Broker、超时、取消、进度、审计和 worker 生命周期保持一致。
+Skill 正文或普通 prompt 中以调用表达式或结构化 `tool` 字段使用准确工具名时，Pinory 在首个模型请求前本地解析这些引用并激活真实工具 Schema。模型在运行中通过 `read` 读取独立 Skill 后，Pinory 也会在下一次模型请求前解析其中的调用表达式。两个路径都不启动 MCP worker，也不需要额外模型调用。普通文字提及不会自动激活，避免把“禁止调用”列表误当成依赖。
 
-能力组明确声明 `tools` 子集时，PiAgentUI 仍可在 prompt 前精确追加该子集；能力组只声明整个 deferred server 时，不会激活该 server 的全部 Schema。
+Pinory 不使用“代理工具内部直接执行目标工具”的方式。模型最终调用的始终是真实工具，因此目标工具原有的参数校验、`tool_call/tool_result` 钩子、权限、Secret Broker、超时、取消、进度、审计和 worker 生命周期保持一致。
+
+能力组明确声明 `tools` 子集时，Pinory 仍可在 prompt 前精确追加该子集；能力组只声明整个 deferred server 时，不会激活该 server 的全部 Schema。
 
 模型只在工具名未知，或者运行中出现尚未激活的准确工具名时使用搜索器。搜索默认返回 3 项、最多 6 项，因此宽泛查询可能只返回同类工具的一部分；准确名称搜索优先于描述匹配。已经在发送前或独立 Skill 调用表达式中使用的准确工具会本地激活，不依赖有界搜索结果。
 
@@ -100,7 +102,7 @@ PiAgentUI 不使用“代理工具内部直接执行目标工具”的方式。�
 
 ## Manifest 契约
 
-PiAgentUI 读取 OpenClaw 顶层 `contracts`、`toolMetadata` 和 `activation`，不需要加载插件运行时代码。需要把一个 Skill 精确映射到 MCP server 或部分工具时，可增加通用能力组：
+Pinory 从 `plugin.json` 读取 `capabilities.contracts`、`toolMetadata` 和 `activation`，不需要加载插件运行时代码。历史 OpenClaw 清单仅在导入时转换。需要把一个 Skill 精确映射到 MCP server 或部分工具时，可增加通用能力组：
 
 ```json
 {
@@ -122,6 +124,6 @@ PiAgentUI 读取 OpenClaw 顶层 `contracts`、`toolMetadata` 和 `activation`�
 
 ## 包管理边界
 
-PiAgentUI 根项目固定使用 `pnpm@10.32.1` 和 `node-linker=hoisted`。这会让根项目直接依赖的 `pi-ai`、`pi-agent-core` 与 `pi-coding-agent` 共享同版本物理包，避免 npm shrinkwrap 产生重复依赖树，同时保持 Windows 发布包需要的平坦 `node_modules` 形态。
+Pinory 根项目固定使用 `pnpm@10.32.1` 和 `node-linker=hoisted`。这会让根项目直接依赖的 `pi-ai`、`pi-agent-core` 与 `pi-coding-agent` 共享同版本物理包，避免 npm shrinkwrap 产生重复依赖树，同时保持 Windows 发布包需要的平坦 `node_modules` 形态。
 
 插件自己的依赖仍按插件隔离规则安装。不要把根项目 pnpm 迁移扩展成强制修改第三方插件包管理器。

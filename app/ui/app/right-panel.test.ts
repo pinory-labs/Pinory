@@ -36,7 +36,7 @@ test("right panel tabs include only enabled plugin panels in stable order", () =
   ]);
   assert.deepEqual(panels.map((panel) => panel.key), ["plugin:alpha:a", "plugin:zeta:z"]);
   assert.equal(activeRightPanelTab("review", panels), "review");
-  assert.equal(activeRightPanelTab("plugin:missing:panel", panels), "resources");
+  assert.equal(activeRightPanelTab("plugin:missing:panel", panels), "review");
   assert.equal(rightPanelMode(true), "drawer");
   assert.equal(rightPanelMode(false), "column");
 });

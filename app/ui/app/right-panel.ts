@@ -6,11 +6,11 @@ export type RightPluginPanel = PluginPanel & {
   key: string;
 };
 
-export type RightPanelTab = "resources" | "review" | `plugin:${string}:${string}`;
+export type RightPanelTab = "chat" | "review" | "browser" | `plugin:${string}:${string}`;
 
 export function collectRightPluginPanels(resources: ResourceItem[]): RightPluginPanel[] {
   return resources
-    .filter((resource) => resource.type === "extension" && resource.enabled && resource.manifest?.uiPanels)
+    .filter((resource) => resource.type === "extension" && resource.enabled && resource.manifest?.id !== "pi-browser-automation" && resource.manifest?.uiPanels)
     .flatMap((resource) => {
       const manifest = resource.manifest;
       if (!manifest) return [];
@@ -31,8 +31,8 @@ export function pluginPanelKey(pluginId: string, panelId: string): `plugin:${str
 }
 
 export function activeRightPanelTab(tab: string, panels: RightPluginPanel[]): RightPanelTab {
-  if (tab === "resources" || tab === "review") return tab;
-  return panels.some((panel) => panel.key === tab) ? tab as RightPanelTab : "resources";
+  if (tab === "chat" || tab === "review" || tab === "browser") return tab;
+  return panels.some((panel) => panel.key === tab) ? tab as RightPanelTab : "review";
 }
 
 export function buildPluginPanelUrl(options: {

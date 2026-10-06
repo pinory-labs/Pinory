@@ -1,6 +1,6 @@
 # 启动和运行时
 
-PiAgentUI 的绿色运行时由启动脚本处理，不由 core 决定。
+Pinory 的绿色运行时由启动脚本处理，不由 core 决定。
 
 ## 一键启动
 
@@ -16,9 +16,33 @@ http://127.0.0.1:30142
 
 `start.cmd` 会先启动后端并等待 `http://127.0.0.1:30143/api/health` 可用，再启动前端。后端启动失败时脚本会退出并打印日志尾部，不再只留下一个可访问但无法调用 API 的前端页面。
 
+启动前会先停止当前安装的旧启动器，再停止源码服务、编译服务和开发前端，并检查 30142 / 30143 没有残留监听。清理会保护本次启动器及其父进程。清理失败或端口被其它程序占用会明确退出并报告端口和 PID，避免健康检查误认旧服务。开发前端固定使用 30142，端口冲突不会自动换端口。
+
+同一局域网的手机可以使用 `http://电脑名:30142` 或 `http://电脑局域网IP:30142`。生产模式由后端在 30143 直接提供页面。
+
+开发服务、预览和生产后端都读取统一的全局配置 `PINORY_HOME/.pi/settings.json`（默认 `userdata/.pi/settings.json`）中的入口规则，修改后重启服务：
+
+```json
+{
+  "pinory": {
+    "web": {
+      "allowLocalHosts": true,
+      "allowedHosts": [],
+      "deniedHosts": []
+    }
+  }
+}
+```
+
+`allowLocalHosts` 默认开启，允许 localhost、本机电脑名、本机网络接口 IP，以及 IP 地址、局域网短名称（例如 `fnos`）、`.local` 和 `.home.arpa` 名称。Docker 端口映射后的 NAS 名称和 IP 无需手改配置，新安装直接打开 `http://fnos:30143/` 或 `http://NAS的IP:30143/` 即可；不依赖容器内部的主机名。公网域名默认仍需在 `allowedHosts` 添加，例如 `["pinory.example.com", ".team.example.com"]`，点号前缀同时匹配该域名及其子域名。`deniedHosts` 使用同样格式，优先拒绝，包括默认入口也可以拒绝。关闭 `allowLocalHosts` 后只允许 `allowedHosts` 中的入口；空名单会拒绝全部入口。主机名不带协议、端口或路径，IPv6 写为 `[::1]`；`"*"` 表示任意主机名。升级保留用户明确配置的规则，不自动放宽严格名单。
+
+这些规则校验 HTTP Host，与账号/令牌认证分别生效。Vite 把主机检查交给 Pinory 的共享中间件，不再使用自己的 IP/localhost 例外和独立名单；拒绝提示指向统一 `settings.json`，开发 HMR WebSocket 也应用同一规则。反向代理应保留已配置的 Host，或者把实际转发的主机名加入允许名单。配置只在服务启动时读取，不会在每次请求中读取磁盘，也不启动 Pi 会话或产生模型请求。
+
+私有 `/api/_secret-broker/` 是插件与宿主之间的凭据通道，沿用真实 loopback TCP 连接和运行时令牌校验，不受浏览器入口名单影响。代理转发或仅有 Web 登录凭据不能访问该通道；拒绝 localhost 入口不会中断插件的内部凭据调用。
+
 根依赖使用 pnpm hoisted 布局。启动器只在 `node_modules/.modules.yaml` 不存在时执行冻结安装；停服后会先删除可重建的旧或不完整根依赖树，再按 lockfile 安装，因此旧 npm 嵌套包不会残留在 `.ignored` 中。安装中断时下一次启动会重新生成，正常启动不会重复安装。该清理只允许操作项目根 `node_modules`，不会处理插件 vendor 或 `userdata`。
 
-开发模式的 Vite 不监视 `PIAGENTUI_HOME`（默认 `userdata`）。用户会话、项目文件和全局/项目插件都属于运行数据；把这些目录交给 Vite watcher 会在 Windows 持有大量目录句柄，并阻止插件事务把旧目录 rename 为 backup。排除运行数据不会影响前端源码 HMR。
+开发模式的 Vite 不监视 `PINORY_HOME`（默认 `userdata`）。用户会话、项目文件和全局/项目插件都属于运行数据；把这些目录交给 Vite watcher 会在 Windows 持有大量目录句柄，并阻止插件事务把旧目录 rename 为 backup。排除运行数据不会影响前端源码 HMR。
 
 当前启动日志写入：
 
@@ -64,9 +88,11 @@ resources\tools\win32
 
 core 会对后端、Agent、channel 和插件子进程统一补齐实际存在的便携 runtime 路径，并放在继承的系统 PATH 前面。因此即使后端不是由 `start.cmd` 启动，Agent 的 bash 也不会误选 Windows 的 WSL `bash.exe`。目录不存在时不加入 PATH，继续使用系统或镜像环境。
 
-core 还会补 PiAgentUI 自己必须的通用环境变量，例如 `PI_CODING_AGENT_DIR`、`PI_CODING_AGENT_SESSION_DIR`、`PI_PACKAGE_DIR` 和 `PIAGENTUI_RESOURCES_DIR`。MemPalace、fd、rg 等可执行文件继续来自插件 vendor、`resources/tools`、系统 PATH 或 Docker 镜像。
+core 还会补 Pinory 自己必须的通用环境变量，例如 `PI_CODING_AGENT_DIR`、`PI_CODING_AGENT_SESSION_DIR`、`PI_PACKAGE_DIR` 和 `PINORY_RESOURCES_DIR`。MemPalace、fd、rg 等可执行文件继续来自插件 vendor、`resources/tools`、系统 PATH 或 Docker 镜像。
 
-便携子进程的用户主目录统一为 `userdata\runtime-home`，Docker 中对应 `/data/runtime-home`。`HOME`、`USERPROFILE`、Windows `AppData`、XDG、`TEMP/TMP` 以及 npm/pnpm/pip/Corepack 缓存都在这个目录下生成，避免工具把运行文件散落到用户数据根目录。这里不保存 PiAgentUI 会话、项目和配置，停服后可以整体清理并按需重建。
+便携子进程的用户主目录统一为 `userdata\runtime-home`，Docker 中对应 `/data/runtime-home`。这里承载 `HOME`、`USERPROFILE`、Windows `AppData`、XDG 配置/数据、`TEMP/TMP` 和已安装全局 npm 工具；工具可能保存证书等配置，不能把整个主目录当可删除缓存。
+
+应用缓存统一为 `PINORY_CACHE_DIR`，默认 `PINORY_HOME/.pi/cache`。MCP 工具清单、模型目录、XDG 缓存与 npm/pnpm/pip/Corepack 下载缓存共用这个根目录。首次启动只迁移旧 `.pinory` / `.piagentui` 和指定旧缓存位置，不扫描整个用户数据、不连接 MCP 或调用模型。迁移必须在旧服务停止后执行；目录占用、符号链接或重叠等错误会明确停止启动。Windows 启动器先清理旧服务并检查端口，再启动迁移；需要自定义缓存盘时可设置 `PINORY_CACHE_DIR`。
 
 ## 启动预热
 
@@ -83,6 +109,8 @@ RPC 会话管理
 ```
 
 如果用户先发起对话，请求路径会直接按需加载缺失模块；后台预热失败只记录警告，不影响 Web 先打开。
+
+建会话时，小型宿主扩展通过动态原生导入和 Pi 的具名 `extensionFactories` 复用模块，避免逐个经过 Jiti 冷加载。目录 guard 只在启用限制时加载；MCP、功能模型和用户插件仍沿用按需路径。无工具模式提前返回，不创建这些扩展或 Codemode worker。
 
 ## 加载顺序
 
@@ -126,9 +154,9 @@ runtime\git
 
 ## 脚本边界
 
-`scripts` 目录只放 PiAgentUI 自己的启动、安装、诊断和维护脚本。
+`scripts` 目录只放 Pinory 自己的启动、安装、诊断和维护脚本。
 
-脚本默认只读写当前 PiAgentUI 目录下的文件。导入旧数据必须做成显式导入脚本，不要在启动时自动扫描旧安装。
+脚本默认只读写当前 Pinory 目录下的文件。导入旧数据必须做成显式导入脚本，不要在启动时自动扫描旧安装。
 
 ## 端口冲突
 

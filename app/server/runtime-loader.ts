@@ -135,7 +135,7 @@ async function preloadRuntimeModules(modules: Array<[string, () => Promise<unkno
     try {
       await load();
     } catch (error) {
-      console.warn(`[PiAgentUI] runtime preload failed: ${name}: ${formatRuntimeLoadError(error)}`);
+      console.warn(`[Pinory] runtime preload failed: ${name}: ${formatRuntimeLoadError(error)}`);
     }
     await delay(preloadGapMs);
   }

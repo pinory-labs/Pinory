@@ -57,7 +57,7 @@ test("model test uses the selected Anthropic and Google adapters", async (t) => 
       assert.equal(result.ok, false);
       assert.equal(result.status, 400, JSON.stringify(result));
     });
-    assert.equal(request?.url, "https://models.example.test/v1/messages");
+    assert.equal(request?.url, "https://models.example.test/v1/messages?beta=true");
     assert.equal(request?.headers.get("x-api-key"), "test-key");
   });
 

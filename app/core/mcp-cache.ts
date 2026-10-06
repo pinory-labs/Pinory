@@ -1,17 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { createMcpConnection, type HostMcpConnection } from "./mcp-client.ts";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
-import { agentDir, appHomeDir, runtimeDir } from "./paths.ts";
+import { agentDir, cacheDir, runtimeDir } from "./paths.ts";
+import { writeJsonAtomic } from "./brand-migration.ts";
 import { registerMcpRuntime, waitForMcpProcessExit } from "./mcp-runtime-registry.ts";
 import { collectSensitiveValues } from "./mcp-security.ts";
 import type { McpServerPlan } from "./mcp-plan.ts";
 import { pathKey } from "./path-utils.ts";
+import { authorizeExecutionAsync } from "./execution-policy.ts";
 import { createMcpWorkerEnvironment } from "./mcp-worker-env.ts";
 import type { JsonValue, UiMcpServerConfig, UiMcpToolConfig } from "./types.ts";
 
@@ -45,7 +43,7 @@ export type McpToolCacheRefreshResult = {
 };
 
 const defaultConnectionTimeoutMs = 15_000;
-const mcpToolCacheDir = join(appHomeDir, ".piagentui", "mcp-tools");
+const mcpToolCacheDir = join(cacheDir, "mcp-tools");
 
 export function readCachedMcpTools(plan: McpServerPlan): UiMcpToolConfig[] | undefined {
   const cacheFile = mcpToolCacheFileForPlan(plan);
@@ -100,29 +98,18 @@ function shouldSkipMcpToolRefresh(plan: McpServerPlan): boolean {
 
 async function refreshMcpToolCache(plan: McpServerPlan): Promise<McpToolCacheRefreshResult> {
   const cacheFile = mcpToolCacheFileForPlan(plan);
-  let client: Client | undefined;
-  let transport: Transport | undefined;
+  if (plan.coreService === "browser") {
+    const { coreBrowserTools } = await import("./browser/plan.ts");
+    writeMcpToolCache(plan, coreBrowserTools());
+    return { pluginId: plan.pluginId, serverName: plan.serverName, success: true, toolCount: coreBrowserTools().length, cacheFile };
+  }
+  let connection: HostMcpConnection | undefined;
   let runtime: ReturnType<typeof registerMcpRuntime> | undefined;
   let closePromise: Promise<void> | undefined;
   const close = () => {
     closePromise ??= (async () => {
-      const pid = transport instanceof StdioClientTransport ? transport.pid ?? undefined : undefined;
-      if (client) {
-        try {
-          await client.close();
-        } catch (clientError) {
-          if (transport) {
-            try {
-              await transport.close();
-            } catch (transportError) {
-              throw new AggregateError([clientError, transportError], "Failed to close MCP cache refresh client and transport");
-            }
-          }
-          throw clientError;
-        }
-      } else if (transport) {
-        await transport.close();
-      }
+      const pid = connection?.pid;
+      await connection?.close();
       if (pid && !(await waitForMcpProcessExit(pid))) {
         throw new Error(`MCP worker did not exit after shutdown: PID ${pid}`);
       }
@@ -131,16 +118,31 @@ async function refreshMcpToolCache(plan: McpServerPlan): Promise<McpToolCacheRef
   };
   let result: McpToolCacheRefreshResult;
   try {
-    transport = createTransport(plan);
-    client = new Client(
-      {
-        name: "piagentui",
-        version: "0.1.0"
-      },
-      {
-        capabilities: {}
-      }
-    );
+    const workerEnv = createMcpWorkerEnvironment(plan.config.env, {
+      PINORY_AGENT_DIR: agentDir,
+      PINORY_PROJECT_DIR: plan.projectPath,
+      PINORY_RUNTIME_DIR: runtimeDir
+    });
+    const executionConstraints = {
+      cwd: plan.config.cwd ?? plan.projectPath,
+      roots: [plan.projectPath, ...(plan.config.cwd ? [plan.config.cwd] : [])],
+      network: plan.config.transport === "stdio" ? "deny" as const : "allow" as const,
+      timeoutMs: plan.config.connectionTimeoutMs ?? defaultConnectionTimeoutMs,
+      maxOutputBytes: 4 * 1024 * 1024,
+      allowedEnvironment: Object.keys(workerEnv)
+    };
+    const authorization = await authorizeExecutionAsync({
+      projectDir: plan.projectPath,
+      capability: "mcp-start",
+      source: "mcp",
+      operation: "metadata-refresh",
+      networkHost: plan.config.url,
+      resourceKind: plan.config.transport === "stdio" ? "command" : "network",
+      resource: plan.config.transport === "stdio" ? plan.config.command : plan.config.url,
+      command: plan.config.transport === "stdio" ? plan.config.command : undefined,
+      constraints: executionConstraints
+    });
+    connection = await createMcpConnection(plan.config, workerEnv, { projectDir: plan.projectPath, authorization, constraints: executionConstraints });
     const configSensitiveValues = [
       ...collectSensitiveValues(plan.config.env, undefined),
       ...collectSensitiveValues(plan.config.headers, undefined)
@@ -157,13 +159,12 @@ async function refreshMcpToolCache(plan: McpServerPlan): Promise<McpToolCacheRef
       sensitiveValues: configSensitiveValues,
       stop: close
     });
-    const stdio = transport instanceof StdioClientTransport ? transport : undefined;
-    stdio?.stderr?.on("data", (chunk: Buffer | string) => runtime?.appendStderr(String(chunk)));
+    connection.onstderr = (chunk) => runtime?.appendStderr(chunk);
     const timeout = plan.config.connectionTimeoutMs ?? defaultConnectionTimeoutMs;
-    await withTimeout(client.connect(transport), timeout, `MCP server connection timed out: ${plan.serverName}`);
-    runtime.update({ status: "running", pid: stdio?.pid ?? undefined });
-    const listed = await client.listTools({}, { timeout });
-    const tools = listed.tools.map(toUiMcpToolConfig);
+    await withTimeout(connection.connect(), timeout, `MCP server connection timed out: ${plan.serverName}`);
+    runtime.update({ status: "running", pid: connection.pid });
+    const listed = await connection.listTools({ timeout });
+    const tools = listed.map(toUiMcpToolConfig);
     writeMcpToolCache(plan, tools);
     result = {
       pluginId: plan.pluginId,
@@ -173,7 +174,7 @@ async function refreshMcpToolCache(plan: McpServerPlan): Promise<McpToolCacheRef
       cacheFile
     };
   } catch (error) {
-    const failedPid = transport instanceof StdioClientTransport ? transport.pid ?? undefined : undefined;
+    const failedPid = connection?.pid;
     if (failedPid) runtime?.update({ pid: failedPid });
     await runtime?.unregister("crashed", formatError(error));
     const staleTools = readCachedMcpTools(plan) ?? readLatestStaleMcpTools(plan);
@@ -228,36 +229,8 @@ function writeMcpToolCache(plan: McpServerPlan, tools: UiMcpToolConfig[]): void 
   };
   const cacheFile = mcpToolCacheFileForPlan(plan);
   mkdirSync(dirname(cacheFile), { recursive: true });
-  writeFileSync(cacheFile, `${JSON.stringify(cache, null, 2)}\n`, "utf8");
+  writeJsonAtomic(cacheFile, cache);
   removeSupersededMcpToolCaches(plan, cacheFile);
-}
-
-function createTransport(plan: McpServerPlan): Transport {
-  const config = plan.config;
-  if (config.transport === "stdio") {
-    if (!config.command) throw new Error("stdio MCP server is missing command");
-    return new StdioClientTransport({
-      command: config.command,
-      args: config.args ?? [],
-      env: createMcpWorkerEnvironment(config.env, {
-        PIAGENTUI_AGENT_DIR: agentDir,
-        PIAGENTUI_PROJECT_DIR: plan.projectPath,
-        PIAGENTUI_RUNTIME_DIR: runtimeDir
-      }),
-      cwd: config.cwd,
-      stderr: "pipe"
-    });
-  }
-
-  if (!config.url) throw new Error("HTTP MCP server is missing url");
-  const requestInit = createRequestInit(config.headers);
-  if (config.transport === "streamable-http") {
-    return new StreamableHTTPClientTransport(new URL(config.url), { requestInit });
-  }
-  return new SSEClientTransport(new URL(config.url), {
-    eventSourceInit: requestInit ? { fetch: (input, init) => fetch(input, { ...init, ...requestInit }) } : undefined,
-    requestInit
-  });
 }
 
 function toUiMcpToolConfig(tool: Tool): UiMcpToolConfig {
@@ -281,6 +254,10 @@ export function mcpServerPlanFingerprint(plan: McpServerPlan): string {
 }
 
 export function mcpServerSchemaFingerprint(plan: McpServerPlan): string {
+  return schemaFingerprint(plan, false);
+}
+
+function schemaFingerprint(plan: McpServerPlan, legacy: boolean): string {
   const hashInput = JSON.stringify({
     pluginId: plan.pluginId,
     pluginPath: pathKey(plan.pluginPath),
@@ -288,6 +265,8 @@ export function mcpServerSchemaFingerprint(plan: McpServerPlan): string {
     manifestFingerprint: plan.manifestFingerprint,
     serverName: plan.serverName,
     transport: plan.config.transport,
+    ...(!legacy ? { protocolVersion: plan.config.protocolVersion,
+      authenticationScope: plan.config.transport !== "stdio" || plan.secrets?.permissions.length ? pathKey(plan.projectPath) : undefined } : {}),
     command: plan.config.command,
     args: plan.config.args,
     cwd: plan.config.cwd ? pathKey(plan.config.cwd) : undefined,
@@ -308,7 +287,8 @@ export function mcpServerSchemaFingerprint(plan: McpServerPlan): string {
 function readCompatibleMcpTools(plan: McpServerPlan): UiMcpToolConfig[] | undefined {
   if (!existsSync(mcpToolCacheDir)) return undefined;
   const schemaFingerprint = mcpServerSchemaFingerprint(plan);
-  let latest: { generatedAt: string; tools: UiMcpToolConfig[] } | undefined;
+  const legacyFingerprint = plan.config.protocolVersion === undefined ? legacySchemaFingerprint(plan) : undefined;
+  let latest: { generatedAt: string; tools: UiMcpToolConfig[]; legacy: boolean } | undefined;
   for (const name of readdirSync(mcpToolCacheDir)) {
     if (!name.endsWith(".json")) continue;
     try {
@@ -317,17 +297,23 @@ function readCompatibleMcpTools(plan: McpServerPlan): UiMcpToolConfig[] | undefi
       if (parsed.pluginId !== plan.pluginId || parsed.serverName !== plan.serverName) continue;
       if (typeof parsed.pluginPath !== "string" || pathKey(parsed.pluginPath) !== pathKey(plan.pluginPath)) continue;
       if (parsed.pluginVersion !== plan.pluginVersion || parsed.manifestFingerprint !== plan.manifestFingerprint) continue;
-      if (typeof parsed.schemaFingerprint === "string" && parsed.schemaFingerprint !== schemaFingerprint) continue;
+      const legacy = !!legacyFingerprint && parsed.schemaFingerprint === legacyFingerprint
+        && typeof parsed.projectPath === "string" && pathKey(parsed.projectPath) === pathKey(plan.projectPath)
+        && parsed.configFingerprint === hashJson({ projectPath: pathKey(plan.projectPath), schemaFingerprint: legacyFingerprint });
+      if (parsed.schemaFingerprint !== schemaFingerprint && !legacy) continue;
       const tools = readValidatedCachedTools(parsed);
       if (!tools) continue;
       const generatedAt = typeof parsed.generatedAt === "string" ? parsed.generatedAt : "";
-      if (!latest || generatedAt > latest.generatedAt) latest = { generatedAt, tools };
+      if (!latest || generatedAt > latest.generatedAt) latest = { generatedAt, tools, legacy };
     } catch {
       continue;
     }
   }
+  if (latest?.legacy) writeMcpToolCache(plan, latest.tools);
   return latest?.tools;
 }
+
+function legacySchemaFingerprint(plan: McpServerPlan): string { return schemaFingerprint(plan, true); }
 
 function readValidatedCachedTools(value: unknown): UiMcpToolConfig[] | undefined {
   if (!isObject(value) || value.status !== "fresh" || !Array.isArray(value.tools)) return undefined;
@@ -401,9 +387,7 @@ function hashJson(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-function createRequestInit(headers: Record<string, string> | undefined): RequestInit | undefined {
-  return headers ? { headers } : undefined;
-}
+
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
   return new Promise((resolvePromise, rejectPromise) => {

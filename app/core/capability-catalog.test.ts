@@ -87,7 +87,7 @@ test("keeps MCP tools scoped to the matching plugin path when IDs collide", asyn
   }
 });
 
-test("uses OpenClaw contract tool names for non-MCP plugin capabilities", async () => {
+test("uses Pinory contract tool names for non-MCP plugin capabilities", async () => {
   const root = mkdtempSync(join(tmpdir(), "piagentui-capability-contracts-"));
   const agentDir = join(root, "agent");
   const project = join(root, "project");
@@ -95,7 +95,7 @@ test("uses OpenClaw contract tool names for non-MCP plugin capabilities", async 
   try {
     mkdirSync(plugin, { recursive: true });
     mkdirSync(agentDir, { recursive: true });
-    writeFileSync(join(plugin, "openclaw.plugin.json"), JSON.stringify({
+    writeFileSync(join(plugin, "plugin.json"), JSON.stringify({
       id: "runtime-tools",
       contracts: { tools: ["runtime_lookup", "runtime_capture"] }
     }), "utf8");

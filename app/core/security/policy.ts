@@ -1,0 +1,231 @@
+import { resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { pathInside, principalFingerprint, resourceFingerprint } from "./resources.ts";
+import { redactSecurityResource, redactSecurityText } from "./audit.ts";
+import type {
+  AuthorizationResult,
+  Capability,
+  CapabilityRequest,
+  ExecutionConstraints,
+  PermissionEffect,
+  PolicySnapshot,
+  SecurityGrant,
+  SecurityPolicy,
+  SecurityRule
+} from "./types.ts";
+
+const defaultEffects: Record<Capability, PermissionEffect> = {
+  "fs.read": "allow",
+  "fs.write": "ask",
+  "process.exec": "ask",
+  "process.shell": "deny",
+  "process.spawn": "ask",
+  "process.signal": "ask",
+  "net.connect": "deny",
+  "net.listen": "deny",
+  "secret.use": "ask",
+  "browser.control": "ask",
+  "mcp.connect": "ask",
+  "mcp.invoke": "ask",
+  "plugin.load": "ask",
+  "plugin.install": "ask",
+  "codemode.run": "ask",
+  "task.schedule": "ask",
+  "task.run": "ask",
+  "system.modify": "deny",
+  "device.access": "ask"
+};
+
+export function createDefaultSecurityPolicy(projectRoots: string[] = []): SecurityPolicy {
+  return {
+    version: 1,
+    defaults: { ...defaultEffects },
+    hardDeny: ["system.modify"],
+    rules: [],
+    projectRoots: projectRoots.map((root) => resolve(root)),
+    runner: {
+    defaultBackend: "restricted-local",
+      requireIsolationFor: ["process.shell", "system.modify", "net.listen"]
+    }
+  };
+}
+
+export type EvaluatePolicyOptions = {
+  policy: SecurityPolicy;
+  grants?: SecurityGrant[];
+  now?: Date;
+};
+
+export function evaluateCapabilityRequest(
+  request: CapabilityRequest,
+  options: EvaluatePolicyOptions
+): AuthorizationResult {
+  const now = options.now ?? new Date();
+  const policy = options.policy;
+  const grants = (options.grants ?? []).filter((grant) => !isExpired(grant, now) && !grant.revokedAt);
+  const matchedRuleIds: string[] = [];
+
+  let effect: PermissionEffect = "deny";
+  let reason = "Pinory 安全策略默认拒绝此能力";
+  const rules = policy.rules.filter((rule) => matchesRule(rule, request, now));
+  const applicableGrants = grants.filter((grant) => matchesGrant(grant, request, now));
+  const pathResource = request.resource?.kind === "path" ? request.resource : undefined;
+  for (const rule of rules) matchedRuleIds.push(rule.id);
+  for (const grant of applicableGrants) matchedRuleIds.push(grant.id);
+
+  if (matchesAnyCapability(policy.hardDeny, request.capability)) {
+    reason = "此能力属于安装级硬性禁止项";
+  } else if (request.resource?.kind === "command") {
+    const command = [request.resource.executable, ...(request.resource.arguments ?? [])].join(" ");
+    const dangerousReason = findDangerousCommandReason(command);
+    if (dangerousReason) reason = dangerousReason;
+    else {
+      const decision = resolveDecision(policy, rules, applicableGrants, request);
+      effect = decision.effect;
+      reason = decision.reason;
+    }
+  } else if (pathResource && policy.projectRoots?.length
+    && !policy.projectRoots.some((root) => pathInside(root, pathResource.path, request.principal.projectPath))) {
+    reason = "资源路径超出项目授权根目录";
+  } else {
+    const decision = resolveDecision(policy, rules, applicableGrants, request);
+    effect = decision.effect;
+    reason = decision.reason;
+  }
+
+  const snapshot: PolicySnapshot = {
+    id: randomUUID(),
+    createdAt: now.toISOString(),
+    policyVersion: policy.version,
+    request: structuredClone({
+      ...request,
+      resource: redactSecurityResource(request.resource, request.sensitiveValues),
+      reason: request.reason ? redactSecurityText(request.reason, request.sensitiveValues) : request.reason,
+      summary: request.summary ? redactSecurityText(request.summary, request.sensitiveValues) : request.summary,
+      sensitiveValues: undefined
+    }),
+    grants: structuredClone(applicableGrants),
+    effectiveConstraints: mergeConstraints(policy, request)
+  };
+
+  return { effect, reason, snapshot, matchedRuleIds };
+}
+
+function resolveDecision(
+  policy: SecurityPolicy,
+  rules: SecurityRule[],
+  grants: SecurityGrant[],
+  request: CapabilityRequest,
+): { effect: PermissionEffect; reason: string } {
+  const denyRule = rules.find((rule) => rule.effect === "deny");
+  if (denyRule) return { effect: "deny", reason: denyRule.reason ?? `策略规则：${denyRule.id}` };
+  const denyGrant = grants.find((grant) => grant.effect === "deny");
+  if (denyGrant) return { effect: "deny", reason: denyGrant.reason ?? `授权拒绝：${denyGrant.id}` };
+  const allowGrant = grants.find((grant) => grant.effect === "allow");
+  if (allowGrant) return { effect: "allow", reason: allowGrant.reason ?? `授权：${allowGrant.id}` };
+  const askRule = rules.find((rule) => rule.effect === "ask");
+  if (askRule) return { effect: "ask", reason: askRule.reason ?? `策略规则：${askRule.id}` };
+  if (request.approvalRequired) return { effect: "ask", reason: request.reason ?? "此操作需要用户审批" };
+  const allowRule = rules.find((rule) => rule.effect === "allow");
+  if (allowRule) return { effect: "allow", reason: allowRule.reason ?? `策略规则：${allowRule.id}` };
+  const effect = policy.defaults[request.capability] ?? "deny";
+  return { effect, reason: `默认策略：${effect}` };
+}
+
+export function mergeConstraints(policy: SecurityPolicy, request: CapabilityRequest): ExecutionConstraints {
+  const constraints = { ...(request.constraints ?? {}) };
+  const policyBackend = policy.runner?.defaultBackend;
+  if (policyBackend && !constraints.runner) constraints.runner = policyBackend;
+  if (policyBackend === "isolated-strict" && !["isolated-strict", "container", "linux-sandbox", "macos-sandbox", "windows-sandbox"].includes(constraints.runner ?? "")) {
+    // A caller-supplied local/cgroup/namespace backend cannot weaken a strict policy.
+    constraints.runner = "isolated-strict";
+  }
+  if (!constraints.roots && policy.projectRoots?.length) constraints.roots = [...policy.projectRoots];
+  if (request.capability === "process.shell" && !constraints.runner) constraints.runner = "restricted-local";
+  if (request.capability === "net.connect" && !constraints.network) constraints.network = "deny";
+  constraints.timeoutMs = clamp(constraints.timeoutMs ?? 300_000, 1, request.capability === "browser.control" ? 3660000 : 10 * 60 * 1000);
+  constraints.maxOutputBytes = clamp(constraints.maxOutputBytes ?? 4 * 1024 * 1024, 1024, 64 * 1024 * 1024);
+  return constraints;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : min;
+}
+
+export function matchesRule(rule: SecurityRule, request: CapabilityRequest, now: Date): boolean {
+  if (!matchesCapability(rule.capability, request.capability)) return false;
+  if (rule.expiresAt && new Date(rule.expiresAt).getTime() <= now.getTime()) return false;
+  if (rule.principal && !matchesPrincipal(rule.principal, request)) return false;
+  if (rule.resourceKind && rule.resourceKind !== request.resource?.kind) return false;
+  if (rule.resourcePattern && !matchesResourcePattern(rule.resourcePattern, request)) return false;
+  return true;
+}
+
+export function matchesGrant(grant: SecurityGrant, request: CapabilityRequest, now: Date): boolean {
+  if (grant.expiresAt && new Date(grant.expiresAt).getTime() <= now.getTime()) return false;
+  if (!matchesCapability(grant.capability, request.capability)) return false;
+  if (grant.principalId !== "*" && !request.principal.chain.some((principal) => principal.id === grant.principalId)) return false;
+  if (grant.scope === "once" && grant.requestId !== request.principal.requestId) return false;
+  if (grant.scope === "session" && (!grant.sessionId || grant.sessionId !== request.principal.sessionId)) return false;
+  if (grant.scope === "task" && (!grant.taskId || grant.taskId !== request.principal.taskId)) return false;
+  if (grant.scope === "project" && (!grant.projectId || grant.projectId !== request.principal.projectId)) return false;
+  if (grant.projectId && grant.projectId !== request.principal.projectId) return false;
+  if (grant.sessionId && grant.sessionId !== request.principal.sessionId) return false;
+  if (grant.taskId && grant.taskId !== request.principal.taskId) return false;
+  if (grant.operation && grant.operation !== request.operation) return false;
+  if (grant.resourceFingerprint && grant.resourceFingerprint !== resourceFingerprint(request)) return false;
+  if (grant.principalFingerprint && grant.principalFingerprint !== principalFingerprint(request)) return false;
+  if (grant.resourceKind && grant.resourceKind !== request.resource?.kind) return false;
+  if (grant.resourcePattern && !matchesResourcePattern(grant.resourcePattern, request)) return false;
+  return true;
+}
+
+export function matchesCapability(pattern: string, capability: Capability): boolean {
+  return pattern === "*" || pattern === capability || (pattern.endsWith(".*") && capability.startsWith(pattern.slice(0, -1)));
+}
+
+export function findDangerousCommandReason(command: string): string | undefined {
+  const normalized = command.trim();
+  if (!normalized) return "命令不能为空";
+  if (/\$\([^\r\n]*\)|`[^`\r\n]+`/.test(normalized)) return "命令包含命令替换";
+  if (/(^|[\s;&|])(?:sudo|runas)(?=\s|$)/i.test(normalized)) return "命令包含 sudo/runas，尝试提升权限";
+  if (/\b(?:Start-Process\s+[^\r\n]*-Verb\s+RunAs|Set-ExecutionPolicy|Invoke-Expression|iex\s+)/i.test(normalized)) return "命令包含 PowerShell 提权或动态执行";
+  if (/\b(?:diskpart|format(?:\.com)?|schtasks|bcdedit)\b/i.test(normalized)) return "命令涉及磁盘、计划任务或启动配置";
+  if (/\b(?:curl|wget|Invoke-WebRequest)\b[^\r\n]*\|\s*(?:sh|bash|pwsh|powershell)\b/i.test(normalized)) return "命令把下载内容直接交给解释器";
+  if (/(?:-EncodedCommand|\s-e\s+[A-Za-z0-9+/=]{32,})/i.test(normalized)) return "命令包含编码脚本";
+  return undefined;
+}
+
+function matchesRuleCapability(pattern: string, capability: Capability): boolean {
+  return matchesCapability(pattern, capability);
+}
+
+function matchesAnyCapability(patterns: Array<Capability | `${string}.*` | "*">, capability: Capability): boolean {
+  return patterns.some((pattern) => matchesRuleCapability(pattern, capability));
+}
+
+function matchesPrincipal(pattern: string | string[], request: CapabilityRequest): boolean {
+  const patterns = Array.isArray(pattern) ? pattern : [pattern];
+  return patterns.some((item) => item === "*" || request.principal.chain.some((principal) => principal.id === item || principal.kind === item));
+}
+
+function matchesResourcePattern(pattern: string, request: CapabilityRequest): boolean {
+  const resource = request.resource;
+  if (!resource) return false;
+  const value = resource.kind === "path" ? resource.path
+    : resource.kind === "command" ? resource.executable
+      : resource.kind === "network" ? resource.host
+        : resource.kind === "secret" ? `${resource.provider}:${resource.reference ?? ""}`
+          : resource.kind === "mcp" ? `${resource.server}:${resource.tool ?? ""}`
+            : resource.kind === "plugin" ? resource.plugin
+              : resource.kind === "task" ? resource.task
+                : resource.kind === "browser" ? `${resource.instance ?? ""}:${resource.origin ?? ""}`
+                  : resource.value;
+  if (pattern === "*") return true;
+  if (pattern.endsWith("*")) return value.startsWith(pattern.slice(0, -1));
+  return value === pattern;
+}
+
+function isExpired(grant: SecurityGrant, now: Date): boolean {
+  return Boolean(grant.expiresAt && new Date(grant.expiresAt).getTime() <= now.getTime());
+}

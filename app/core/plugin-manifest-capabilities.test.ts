@@ -5,10 +5,10 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { readPluginManifest, readPluginSkillPaths } from "./plugin-manifest.ts";
 
-test("normalizes OpenClaw contracts, tool metadata, and activation without loading runtime code", () => {
+test("normalizes Pinory contracts, tool metadata, and activation without loading runtime code", () => {
   const root = mkdtempSync(join(tmpdir(), "piagentui-openclaw-manifest-"));
   try {
-    writeFileSync(join(root, "openclaw.plugin.json"), JSON.stringify({
+    writeFileSync(join(root, "plugin.json"), JSON.stringify({
       id: "sample",
       contracts: { tools: ["lookup", "search"] },
       toolMetadata: { lookup: { optional: true, aliases: ["find"] } },
@@ -33,6 +33,18 @@ test("normalizes OpenClaw contracts, tool metadata, and activation without loadi
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("OpenClaw packages require explicit import migration before runtime discovery", () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-legacy-manifest-"));
+  try {
+    writeFileSync(join(root, "openclaw.plugin.json"), JSON.stringify({ id: "legacy", skills: ["./skills"] }));
+    writeFileSync(join(root, "package.json"), JSON.stringify({ openclaw: { extensions: ["./runtime.mjs"] } }));
+    const manifest = readPluginManifest(root);
+    assert.equal(manifest.format, "none");
+    assert.deepEqual(manifest.runtimeEntries, []);
+    assert.deepEqual(manifest.skills, []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("rejects manifest Skill paths outside the plugin root", () => {

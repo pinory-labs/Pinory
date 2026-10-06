@@ -1,18 +1,19 @@
 services:
-  piagentui:
+  pinory:
+    image: pinory:local
     build:
       context: .
       args:
-        NODE_IMAGE: ${PIAGENTUI_DOCKER_NODE_IMAGE:-docker.m.daocloud.io/node:22-bookworm-slim}
-        DEBIAN_MIRROR: ${PIAGENTUI_DOCKER_DEBIAN_MIRROR:-http://mirrors.tuna.tsinghua.edu.cn/debian}
-        DEBIAN_SECURITY_MIRROR: ${PIAGENTUI_DOCKER_DEBIAN_SECURITY_MIRROR:-http://mirrors.tuna.tsinghua.edu.cn/debian-security}
-        PIP_INDEX_URL: ${PIAGENTUI_DOCKER_PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
+        NODE_IMAGE: ${PINORY_DOCKER_NODE_IMAGE:-${PIAGENTUI_DOCKER_NODE_IMAGE:-docker.m.daocloud.io/node:22-bookworm-slim}}
+        DEBIAN_MIRROR: ${PINORY_DOCKER_DEBIAN_MIRROR:-${PIAGENTUI_DOCKER_DEBIAN_MIRROR:-http://mirrors.tuna.tsinghua.edu.cn/debian}}
+        DEBIAN_SECURITY_MIRROR: ${PINORY_DOCKER_DEBIAN_SECURITY_MIRROR:-${PIAGENTUI_DOCKER_DEBIAN_SECURITY_MIRROR:-http://mirrors.tuna.tsinghua.edu.cn/debian-security}}
+        PIP_INDEX_URL: ${PINORY_DOCKER_PIP_INDEX_URL:-${PIAGENTUI_DOCKER_PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}}
     ports:
       - "30143:30143"
     volumes:
       - ./docker-data/userdata:/data
     environment:
-      PIAGENTUI_HOME: /data
-      PIAGENTUI_RUNTIME_DIR: /data/runtime
-      PIAGENTUI_HOST: 0.0.0.0
-      PIAGENTUI_PORT: "30143"
+      PINORY_HOME: /data
+      PINORY_RUNTIME_DIR: /data/runtime
+      PINORY_HOST: 0.0.0.0
+      PINORY_PORT: "30143"

@@ -219,12 +219,7 @@ export type PluginCapabilitySet = {
   tools: string[];
 };
 
-export type PluginConfigPanel = {
-  entry: string;
-  rpcEntry?: string;
-  height?: number;
-  timeoutMs?: number;
-};
+export type PluginConfigPanel = import("../../shared/extension-config").ExtensionConfigPanel;
 
 export type PluginMcpManifest = {
   servers: Record<string, McpServerConfig>;
@@ -249,27 +244,9 @@ export type McpServerConfig = {
   toolLoading?: "eager" | "deferred";
 };
 
-export type PluginConfigUiHint = {
-  label?: string;
-  help?: string;
-  placeholder?: string;
-  sensitive?: boolean;
-  advanced?: boolean;
-  multiline?: boolean;
-  enumLabels?: Record<string, string>;
-  itemEnumLabels?: Record<string, string>;
-  modelKind?: ModelCapabilityKind | "chat";
-};
+export type PluginConfigUiHint = import("../../shared/extension-config").ExtensionConfigHint;
 
-export type PluginConfigState = {
-  system: Record<string, unknown>;
-  global: Record<string, unknown>;
-  project: Record<string, unknown>;
-  globalEffective: Record<string, unknown>;
-  effective: Record<string, unknown>;
-  globalSettingsPath: string;
-  projectSettingsPath: string;
-};
+export type PluginConfigState = import("../../shared/extension-config").ExtensionConfigState;
 
 export type SkillItem = {
   name: string;
@@ -300,7 +277,7 @@ export type PreparedCapability = CapabilityItem & {
   toolNames: string[];
 };
 
-export type ResourceImportKind = "plugin" | "skill";
+export type ResourceImportKind = "app" | "plugin" | "skill";
 
 export type ResourceImportScope = "global" | "project";
 
@@ -313,7 +290,7 @@ export type ResourceImportPreview = {
   sourceType: "directory" | "file";
   name: string;
   id: string;
-  manifestFormat: "plugin" | "openclaw" | "none";
+  manifestFormat: "app" | "plugin" | "openclaw" | "none";
   targetPath: string;
   detailPath: string;
   targetLabel: string;
@@ -340,6 +317,9 @@ export type FilePreview = {
   language: string;
   content?: string;
   contentBase64?: string;
+  width?: number;
+  height?: number;
+  imagePreviewBlocked?: boolean;
   truncated?: boolean;
   message?: string;
 };
@@ -351,6 +331,8 @@ export type ConfigSummary = {
   agentDir: string;
   projectDir: string;
   directoryRestriction: DirectoryRestrictionMode;
+  executionProfile: "trusted-local" | "isolated-strict";
+  approvalMode: "smart" | "manual" | "off";
   globalSettingsPath: string;
   projectSettingsPath: string;
   modelsPath: string;
@@ -545,7 +527,42 @@ export type ModelConfigProvider = {
   authHeader: boolean;
   supportsDeveloperRole: boolean;
   developerRoleMode?: ModelDeveloperRoleMode;
+  auth?: ModelProviderAuth;
   models: ModelConfigModel[];
+};
+
+export type AppDefinition = import("../../shared/apps.ts").AppDefinition;
+export type AppConnection = import("../../shared/apps.ts").AppConnection;
+export type AppSnapshot = import("../../shared/apps.ts").AppSnapshot;
+
+export type ModelProviderAuth = {
+  oauthSupported: boolean;
+  oauthConfigured: boolean;
+  oauthName?: string;
+  oauthLoginLabel?: string;
+  oauthSubscription?: boolean;
+  authType: "api_key" | "oauth" | null;
+  configured: boolean;
+  source?: string;
+};
+
+export type ModelAuthPrompt =
+  | { type: "text" | "secret" | "manual_code"; message: string; placeholder?: string }
+  | { type: "select"; message: string; options: Array<{ id: string; label: string; description?: string }> };
+
+export type ModelAuthEvent =
+  | { type: "info"; message: string; links?: Array<{ url: string; label?: string }> }
+  | { type: "auth_url"; url: string; instructions?: string }
+  | { type: "device_code"; userCode: string; verificationUri: string; intervalSeconds?: number; expiresInSeconds?: number }
+  | { type: "progress"; message: string };
+
+export type ModelAuthOperation = {
+  operationId: string;
+  providerId: string;
+  status: "running" | "waiting_for_prompt" | "succeeded" | "failed";
+  events: ModelAuthEvent[];
+  prompt?: ModelAuthPrompt;
+  error?: string;
 };
 
 export type ModelCapabilityKind = "embedding" | "imageGeneration" | "videoGeneration" | "textToSpeech" | "speechToText";
@@ -597,6 +614,7 @@ export type AgentState = {
   systemPrompt?: string;
   autoCompactionEnabled: boolean;
   messageCount: number;
+  internalMessageCount?: number;
   pendingMessageCount: number;
   sessionStats?: SessionStats;
   contextUsage?: {

@@ -1,0 +1,111 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { CapabilityBroker, createSystemPrincipal } from "./broker.ts";
+import { ExecutionRunner } from "./runner.ts";
+import { startWindowsJob } from "./windows-job.ts";
+import { spawn } from "node:child_process";
+import { createDefaultSecurityPolicy } from "./policy.ts";
+
+function setup() {
+  const root = mkdtempSync(join(tmpdir(), "pinory-runner-lifecycle-"));
+  const principal = createSystemPrincipal({ projectId: root, projectPath: root, sessionId: "lifecycle", chain: [{ kind: "user", id: "test-user" }] });
+  const broker = new CapabilityBroker({ policy: createDefaultSecurityPolicy([root]) });
+  broker.addGrant({ scope: "session", sessionId: "lifecycle", principalId: "test-user", capability: "process.exec", effect: "allow" });
+  return { root, runner: new ExecutionRunner(broker), principal };
+}
+
+test("short-lived commands preserve stdout, stderr, argument escaping and exit status", async () => {
+  const { root, runner, principal } = setup();
+  try {
+    const values = ["中文", "a b", 'a"b', "C:\\a path\\", "", "a\\\"b"];
+    for (let iteration = 0; iteration < 3; iteration++) {
+      const result = await runner.run({ executable: process.execPath,
+        arguments: ["-e", "process.stdout.write(JSON.stringify(process.argv.slice(1))); process.stderr.write('stderr-value'); process.exitCode=7", ...values], cwd: root, principal });
+      assert.equal(result.code, 7); assert.deepEqual(JSON.parse(result.stdout), values); assert.equal(result.stderr, "stderr-value");
+    }
+  } finally { await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
+});
+
+test("Windows Job termination kills the target and a detached descendant", { skip: process.platform !== "win32" }, async () => {
+  const { root, runner, principal } = setup();
+  let managed: Awaited<ReturnType<ExecutionRunner["start"]>> | undefined;
+  try {
+    managed = await runner.start({ executable: process.execPath, cwd: root, principal,
+      arguments: ["-e", "const {spawn}=require('node:child_process'); const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'}); process.stdout.write(JSON.stringify([process.pid,c.pid])+'\\n'); setInterval(()=>{},1000)"] });
+    const pids = await new Promise<number[]>((resolvePids, reject) => {
+      const timer = setTimeout(() => reject(new Error("Fixture did not start")), 5000);
+      managed!.child.stdout.once("data", chunk => { clearTimeout(timer); resolvePids(JSON.parse(String(chunk))); });
+    });
+    await managed.terminate();
+    for (let attempt = 0; attempt < 30 && pids.some(alive); attempt++) await new Promise(resolveWait => setTimeout(resolveWait, 50));
+    assert.deepEqual(pids.map(alive), [false, false]);
+  } finally { await managed?.terminate(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
+});
+
+test("timeout returns a completed failure and releases the process controller", async () => {
+  const { root, runner, principal } = setup();
+  try {
+    // Allow the interpreter to initialize under Windows/antivirus load before
+    // checking output; 150ms can expire before user code starts at all.
+    const result = await runner.run({ executable: process.execPath, arguments: ["-e", "process.stdout.write('started'); setInterval(()=>{},1000)"], cwd: root, principal, constraints: { timeoutMs: 1000 } });
+    assert.equal(result.timedOut, true); assert.equal(result.stdout, "started"); assert.notEqual(result.code, 0);
+  } finally { await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
+});
+
+test("Windows Job memory enforcement prevents a target from writing its marker", { skip: process.platform !== "win32" }, async () => {
+  const { root, runner, principal } = setup(); const marker = join(root, "must-not-exist");
+  try {
+    const result = await runner.run({ executable: process.execPath,
+      arguments: ["-e", `require('node:fs').writeFileSync(${JSON.stringify(marker)},'executed')`], cwd: root, principal,
+      constraints: { maxMemoryBytes: 4096 } });
+    assert.notEqual(result.code, 0);
+    assert.equal(existsSync(marker), false);
+  } finally { await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
+});
+
+test("Windows supervisor rejects startup failure without unhandled stream errors", { skip: process.platform !== "win32" }, async () => {
+  await assert.rejects(startWindowsJob({ executable: "pinory-command-that-does-not-exist.exe", arguments: [], env: process.env, readyToken: "PINORY_TEST_FAILURE" }), /CreateProcess/);
+});
+
+test("Windows Job enforces active process limit on target descendants", { skip: process.platform !== "win32" }, async () => {
+  const { root, runner, principal } = setup(); const marker = join(root, "descendant-must-not-run");
+  try {
+    const childCode = `require('node:fs').writeFileSync(${JSON.stringify(marker)},'escaped')`;
+    const result = await runner.run({ executable: process.execPath, cwd: root, principal, constraints: { maxProcesses: 1 },
+      arguments: ["-e", `process.stdout.write('started');const c=require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(childCode)}]); let reported=false;const report=()=>{if(!reported){reported=true;process.stdout.write('blocked')}};c.on('error',report);c.on('close',code=>{if(code!==0)report()});`] });
+    assert.equal(existsSync(marker), false); assert.match(result.stdout, /^started/);
+    assert.ok(result.stdout.includes("blocked") || result.code !== 0, `Unexpected descendant outcome: ${JSON.stringify(result)}`);
+  } finally { await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
+});
+
+test("Windows Job closes and kills detached descendants when Node owner dies", { skip: process.platform !== "win32" }, async () => {
+  const { root } = setup();
+  const targetCode = "const c=require('node:child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'}); console.log(JSON.stringify([process.pid,c.pid]));setInterval(()=>{},1000)";
+  const script = `import {startWindowsJob} from ${JSON.stringify(new URL('./windows-job.ts', import.meta.url).href)}; const managed=await startWindowsJob({executable:process.execPath,arguments:['-e',${JSON.stringify(targetCode)}],cwd:${JSON.stringify(root)},env:process.env,readyToken:'PINORY_PARENT_DEATH_TEST'});managed.child.stdout.on('data',chunk=>process.stdout.write(chunk));`;
+  const owner = spawn(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  let pids: number[] = [];
+  try {
+    pids = await new Promise<number[]>((resolvePids, reject) => {
+      let data = "", stderr = "";
+      const timer = setTimeout(() => reject(new Error(`Owner fixture timed out: ${stderr}`)), 10_000);
+      owner.stderr.on("data", chunk => { stderr += String(chunk); });
+      owner.stdout.on("data", chunk => { data += String(chunk); if (data.includes("\n")) { clearTimeout(timer); resolvePids(JSON.parse(data.split("\n")[0])); } });
+      owner.once("error", error => { clearTimeout(timer); reject(error); });
+      owner.once("exit", code => { clearTimeout(timer); if (!data.includes("\n")) reject(new Error(`Owner exited ${code}: ${stderr}`)); });
+    });
+    owner.kill();
+    for (let attempt = 0; attempt < 60 && pids.some(alive); attempt++) await new Promise(resolveWait => setTimeout(resolveWait, 50));
+    assert.deepEqual(pids.map(alive), [false, false]);
+  } finally {
+    owner.kill(); for (const pid of pids) if (alive(pid)) try { process.kill(pid); } catch {}
+    // Yield to libuv so process/pipe close events can release Windows directory
+    // handles. Synchronous retries block those events after forced termination.
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+function alive(pid: number): boolean { try { process.kill(pid, 0); return true; } catch { return false; } }

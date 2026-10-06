@@ -23,7 +23,7 @@ RUN sed -i \
       -e "s#http://deb.debian.org/debian#${DEBIAN_MIRROR}#g" \
       /etc/apt/sources.list.d/debian.sources \
     && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update \
-    && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ca-certificates git python3 python3-venv ripgrep fd-find \
+    && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ca-certificates git python3 python3-venv ripgrep fd-find tigervnc-standalone-server tigervnc-common xfwm4 xfce4-settings xfdesktop4 xfce4-panel dbus-x11 xauth x11-utils x11-xserver-utils x11-xkb-utils fonts-dejavu-core fonts-noto-cjk libnss3 libatk-bridge2.0-0 libgbm1 libasound2 \
     && ln -sf /usr/bin/fdfind /usr/local/bin/fd \
     && python3 -m venv /opt/mempalace \
     && /opt/mempalace/bin/pip install --no-cache-dir --timeout 30 --retries 3 --index-url "${PIP_INDEX_URL}" --upgrade pip \
@@ -32,10 +32,10 @@ RUN sed -i \
     && rm -rf /var/lib/apt/lists/*
 
 ENV NODE_ENV=production \
-    PIAGENTUI_HOME=/data \
-    PIAGENTUI_RUNTIME_DIR=/data/runtime \
-    PIAGENTUI_HOST=0.0.0.0 \
-    PIAGENTUI_PORT=30143 \
+    PINORY_HOME=/data \
+    PINORY_RUNTIME_DIR=/data/runtime \
+    PINORY_HOST=0.0.0.0 \
+    PINORY_PORT=30143 \
     PI_OFFLINE=1 \
     PI_SKIP_VERSION_CHECK=1
 
@@ -48,11 +48,13 @@ COPY --from=build /app/docs ./docs
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/README.md ./README.md
-COPY docker/entrypoint.sh /usr/local/bin/piagentui-entrypoint
+COPY docker/entrypoint.sh /usr/local/bin/pinory-entrypoint
 
-RUN chmod +x /usr/local/bin/piagentui-entrypoint
+RUN chmod +x /usr/local/bin/pinory-entrypoint \
+    && groupadd --gid 65532 pinory \
+    && useradd --uid 65532 --gid 65532 --home-dir /tmp --no-create-home pinory
 
 VOLUME ["/data"]
 EXPOSE 30143
-ENTRYPOINT ["piagentui-entrypoint"]
+ENTRYPOINT ["pinory-entrypoint"]
 

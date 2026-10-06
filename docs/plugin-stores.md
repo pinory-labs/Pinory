@@ -1,6 +1,6 @@
 # OpenClaw 商店迁移安装
 
-PiAgentUI 里有两条不同的安装线，不能混在一起。
+Pinory 里有两条不同的安装线，不能混在一起。
 
 ## 两条安装线
 
@@ -25,7 +25,7 @@ https://cn.clawhub-mirror.com/
 官方 ClawHub
 ```
 
-这条线的目标不是原样运行 OpenClaw runtime，而是从商店获取 Skill 或插件包，做兼容检查和目录迁移，再落到 PiAgentUI 的目录规则里。
+这条线的目标不是原样运行 OpenClaw runtime，而是从商店获取 Skill 或插件包，做兼容检查和目录迁移，再落到 Pinory 的目录规则里。
 
 当前已实现安装闭环：
 
@@ -43,9 +43,9 @@ action: openclaw-store-search | openclaw-store-inspect | openclaw-store-install
 包含 SKILL.md                         -> 安装为 Skill
 ```
 
-Skill 包会完整写入 `SKILL.md`、references、assets、agents、scripts 等包内文件，并额外写入 PiAgentUI 的 `_piagentui_meta.json`。插件包会写入 extensions 目录；`openclaw.plugin.json` 会转译为 PiAgentUI `plugin.json`，只保留 PiAgentUI 支持的静态字段。腾讯 SkillHub 页面源可配置，但暂未接入可用搜索 API。
+Skill 包会完整写入 `SKILL.md`、references、assets、agents、scripts 等包内文件，并额外写入 Pinory 的 `_piagentui_meta.json`。插件包会写入 extensions 目录；`openclaw.plugin.json` 会转译为 Pinory `plugin.json`，只保留 Pinory 支持的静态字段。腾讯 SkillHub 页面源可配置，但暂未接入可用搜索 API。
 
-如果 OpenClaw skill 包内包含 CommonJS `.js` 脚本但没有自己的 `package.json`，安装器会补一个最小 `package.json`，声明 `type: commonjs`。这样 agent 执行脚本时不会继承 PiAgentUI 主项目的 ESM 包边界；已有 `package.json` 的 skill 保持原样。
+如果 OpenClaw skill 包内包含 CommonJS `.js` 脚本但没有自己的 `package.json`，安装器会补一个最小 `package.json`，声明 `type: commonjs`。这样 agent 执行脚本时不会继承 Pinory 主项目的 ESM 包边界；已有 `package.json` 的 skill 保持原样。
 
 如果 OpenClaw skill 的 `SKILL.md` 明确使用 `runtime.conf`，且包里有明显的 `scripts/*cli*.js` 入口，安装器会补一个 `runtime.conf`，使用 `node <skill_dir>/...`。这样 Windows 下不会因为 `python3` 指向 Microsoft Store 占位符而误走失败路径；Node 仍由启动器或系统 PATH 提供。
 
@@ -131,8 +131,8 @@ warnings        安装前警告
 兼容级别：
 
 ```text
-compatible   可直接安装到 PiAgentUI 目录规则
-migrate      可转译为 PiAgentUI 目录规则
+compatible   可直接安装到 Pinory 目录规则
+migrate      可转译为 Pinory 目录规则
 partial      只能迁移 Skill、MCP、配置等静态部分
 unsupported  依赖无法映射的 runtime、hook、provider 或 channel API
 ```
@@ -216,7 +216,7 @@ workspace\skills\<name> -> .pi\skills\<name>
 manifest skills -> plugin.json skills
 mcp.servers -> plugin.json mcp.servers
 serverApis / projectServices -> 原样保留
-secrets.permissions -> 原样保留（运行时仍由 PiAgentUI 重新校验）
+secrets.permissions -> 原样保留（运行时仍由 Pinory 重新校验）
 configSchema / uiHints / configPanel -> 原样保留
 channels -> plugin.json channels
 contracts -> plugin.json capabilities.contracts
@@ -228,7 +228,7 @@ contracts -> plugin.json capabilities.contracts
 OpenClaw channel / service 注册 API
 ```
 
-这类插件可以在迁移时生成 PiAgentUI 入口或挂接薄适配层，把 OpenClaw 风格注册映射到 PiAgentUI 的项目级插件服务规则。适配层只翻译可自然映射的能力，不接管完整 OpenClaw runtime。具体生命周期边界见 `plugin-management.md`。
+这类插件可以在迁移时生成 Pinory 入口或挂接薄适配层，把 OpenClaw 风格注册映射到 Pinory 的项目级插件服务规则。适配层只翻译可自然映射的能力，不接管完整 OpenClaw runtime。具体生命周期边界见 `plugin-management.md`。
 
 不自动兼容：
 
@@ -245,7 +245,7 @@ OpenClaw 安装管理和账号体系
 当用户明确要求从 SkillHub、ClawHub 或 OpenClaw 商店安装时，Agent 应走插件管理器流程：
 
 ```text
-1. 使用本地 PiAgentUI 后端 API，默认 http://127.0.0.1:30143。
+1. 使用本地 Pinory 后端 API，默认 http://127.0.0.1:30143。
 2. 调用 /api/plugin-api，传 pluginId=pi-plugin-manager、apiId=manager、action=openclaw-store-search、query、limit、projectId 或 cwd；需要限定类型时传 kind=skill/plugin/all。
 3. 展示候选结果、来源、版本、兼容级别和警告。
 4. 用户确认目标和安装作用域。

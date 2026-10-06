@@ -1,0 +1,25 @@
+{
+  "id": "pinory-files",
+  "name": "文件",
+  "version": "1.0.0",
+  "description": "浏览项目文件、预览和编辑文件、管理目录与文件引用。",
+  "directoryAccess": "project",
+  "dataScopes": ["project"],
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "showHiddenFiles": { "type": "boolean", "default": false, "title": "默认显示隐藏文件" },
+      "previewWrap": { "type": "boolean", "default": true, "title": "预览自动换行" }
+    },
+    "additionalProperties": false
+  },
+  "uiHints": {
+    "showHiddenFiles": { "help": "打开文件应用时显示以点开头的文件和目录。" },
+    "previewWrap": { "help": "文本预览的默认换行方式。" }
+  },
+  "apps": [{
+    "id": "files", "label": "文件", "icon": "folder", "renderer": "files", "entry": "",
+    "adapterVersion": 1, "instanceScope": "project", "storageVersion": 1,
+    "directoryAccess": "project", "dataScopes": ["project"], "initialState": null, "actions": [], "capabilities": []
+  }]
+}

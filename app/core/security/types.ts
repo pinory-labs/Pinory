@@ -1,0 +1,199 @@
+export type SecurityPlatform = "windows" | "linux" | "darwin" | "other";
+
+export type PermissionEffect = "deny" | "ask" | "allow";
+export type GrantScope = "once" | "session" | "task" | "project" | "installation" | "permanent";
+
+export type Capability =
+  | "fs.read"
+  | "fs.write"
+  | "process.exec"
+  | "process.shell"
+  | "process.spawn"
+  | "process.signal"
+  | "net.connect"
+  | "net.listen"
+  | "secret.use"
+  | "browser.control"
+  | "mcp.connect"
+  | "mcp.invoke"
+  | "plugin.load"
+  | "plugin.install"
+  | "codemode.run"
+  | "task.schedule"
+  | "task.run"
+  | "system.modify"
+  | "device.access";
+
+export type PrincipalKind =
+  | "user"
+  | "project"
+  | "session"
+  | "runtime"
+  | "plugin"
+  | "app"
+  | "skill"
+  | "mcp-server"
+  | "codemode"
+  | "task-run"
+  | "channel-worker"
+  | "child-process";
+
+export type PrincipalRef = {
+  kind: PrincipalKind;
+  id: string;
+  label?: string;
+  version?: string;
+  fingerprint?: string;
+};
+
+export type PrincipalContext = {
+  requestId: string;
+  root: PrincipalRef;
+  chain: PrincipalRef[];
+  projectId?: string;
+  projectPath?: string;
+  sessionId?: string;
+  taskId?: string;
+  pluginId?: string;
+  appId?: string;
+  appInstanceId?: string;
+  mcpServerId?: string;
+  createdAt: string;
+};
+
+export type ResourceSelector =
+  | { kind: "path"; path: string; access?: "read" | "write" | "delete" }
+  | { kind: "command"; executable: string; arguments?: string[]; cwd?: string; shell?: string }
+  | { kind: "network"; protocol?: string; host: string; port?: number; direction?: "outbound" | "inbound" }
+  | { kind: "secret"; provider: string; reference?: string; field?: string }
+  | { kind: "mcp"; server: string; tool?: string; configuration?: string; argumentsHash?: string }
+  | { kind: "plugin"; plugin: string; version?: string; fingerprint?: string }
+  | { kind: "task"; task: string }
+  | { kind: "browser"; instance?: string; origin?: string }
+  | { kind: "generic"; value: string };
+
+export type ExecutionConstraints = {
+  cwd?: string;
+  roots?: string[];
+  network?: "allow" | "deny" | "proxy";
+  timeoutMs?: number;
+  maxOutputBytes?: number;
+  maxMemoryBytes?: number;
+  maxProcesses?: number;
+  containerImage?: string;
+  containerUser?: string;
+  allowedEnvironment?: string[];
+  runner?: "local" | "restricted-local" | "linux-cgroup" | "linux-namespace" | "linux-sandbox" | "macos-sandbox" | "container" | "windows-sandbox" | "isolated-strict";
+};
+
+export type CapabilityRequest = {
+  capability: Capability;
+  operation: string;
+  resource?: ResourceSelector;
+  principal: PrincipalContext;
+  constraints?: ExecutionConstraints;
+  reason?: string;
+  interactive?: boolean;
+  parentRequestId?: string;
+  source?: string;
+  summary?: string;
+  sensitiveValues?: string[];
+  approvalRequired?: boolean;
+};
+
+export type SecurityRule = {
+  id: string;
+  effect: PermissionEffect;
+  capability: Capability | `${string}.*` | "*";
+  principal?: string | string[];
+  resourceKind?: ResourceSelector["kind"];
+  resourcePattern?: string;
+  scope?: GrantScope;
+  expiresAt?: string;
+  reason?: string;
+};
+
+export type SecurityPolicy = {
+  version: number;
+  defaults: Partial<Record<Capability, PermissionEffect>>;
+  hardDeny: Array<Capability | `${string}.*` | "*">;
+  rules: SecurityRule[];
+  projectRoots?: string[];
+  runner?: {
+    defaultBackend?: ExecutionConstraints["runner"];
+    requireIsolationFor?: Capability[];
+  };
+};
+
+export type SecurityGrant = {
+  sourcePluginId?: string;
+  id: string;
+  effect: "allow" | "deny";
+  scope: GrantScope;
+  capability: Capability | `${string}.*` | "*";
+  principalId: string;
+  resourceKind?: ResourceSelector["kind"];
+  resourcePattern?: string;
+  createdAt: string;
+  requestId?: string;
+  expiresAt?: string;
+  taskId?: string;
+  sessionId?: string;
+  projectId?: string;
+  reason?: string;
+  revokedAt?: string;
+  operation?: string;
+  resourceFingerprint?: string;
+  principalFingerprint?: string;
+};
+
+export type PolicySnapshot = {
+  id: string;
+  createdAt: string;
+  policyVersion: number;
+  request: CapabilityRequest;
+  grants: SecurityGrant[];
+  effectiveConstraints: ExecutionConstraints;
+};
+
+export type AuthorizationResult = {
+  effect: PermissionEffect;
+  reason: string;
+  snapshot: PolicySnapshot;
+  matchedRuleIds: string[];
+};
+
+export type SecurityAuditEvent = {
+  id: string;
+  at: string;
+  type: "requested" | "evaluated" | "approved" | "denied" | "started" | "completed" | "failed" | "cancelled" | "revoked" | "secret-issued";
+  requestId: string;
+  parentRequestId?: string;
+  principal: PrincipalContext;
+  capability: Capability | `${string}.*` | "*";
+  operation: string;
+  resource?: ResourceSelector;
+  effect?: PermissionEffect;
+  reason?: string;
+  policyVersion?: number;
+  grantId?: string;
+  runner?: string;
+  pid?: number;
+  durationMs?: number;
+  errorCode?: string;
+  metadata?: Record<string, string | number | boolean | null>;
+};
+
+export type SecurityAuditSink = (event: SecurityAuditEvent) => void;
+
+export type SecurityGrantStore = {
+  load(): SecurityGrant[];
+  save(grants: SecurityGrant[]): void;
+};
+
+export function currentSecurityPlatform(): SecurityPlatform {
+  if (process.platform === "win32") return "windows";
+  if (process.platform === "linux") return "linux";
+  if (process.platform === "darwin") return "darwin";
+  return "other";
+}

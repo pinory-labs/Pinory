@@ -459,6 +459,9 @@ function createTestExtension(): {
     getActiveTools() {
       return [...activeTools];
     },
+    getAllTools() {
+      return [...tools];
+    },
     setActiveTools(names: string[]) {
       activeTools = [...names];
     }

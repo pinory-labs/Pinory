@@ -1,0 +1,142 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createServer, type ServerResponse } from "node:http";
+import { createMcpConnection, isMcpTimeout } from "./mcp-client.ts";
+import { CapabilityBroker, createSystemPrincipal } from "./security/broker.ts";
+import { createDefaultSecurityPolicy } from "./security/policy.ts";
+// @ts-expect-error The fixture is deliberately runnable by a plain Node worker.
+import { respond } from "./test-fixtures/mcp-server.mjs";
+
+for (const protocolVersion of [undefined, "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"] as const) {
+  const modern = protocolVersion === "2026-07-28";
+  const label = modern ? "SDK2 pinned" : `Pi ${protocolVersion ?? "default"}`;
+  test(`MCP ${label} starts one worker, paginates, preserves metadata and cancels`, async () => {
+    const home = mkdtempSync(join(tmpdir(), "pinory-mcp-"));
+    const log = join(home, "workers.log");
+    const client = await createMcpConnection({ transport: "stdio", command: process.execPath,
+      args: [fileURLToPath(new URL("./test-fixtures/mcp-server.mjs", import.meta.url)), modern ? "modern" : "legacy", log],
+      protocolVersion });
+    try {
+      assert.equal(client.backend, modern ? "sdk2" : "pi");
+      assert.equal(client.pid, undefined);
+      await client.connect();
+      assert.equal(readFileSync(log, "utf8"), "start\n");
+      assert.deepEqual((await client.listTools()).map(tool => tool.name), ["first", "second"]);
+      const result = await client.callTool({ name: "first", arguments: {}, _meta: { fixture: "kept" } });
+      assert.equal((result.structuredContent as Record<string, unknown>).metadata, "kept");
+      await assert.rejects(client.callTool({ name: "hang" }, { timeout: 40 }), isMcpTimeout);
+      const abort = new AbortController();
+      const pending = client.callTool({ name: "hang" }, { signal: abort.signal });
+      abort.abort();
+      await assert.rejects(pending);
+      if (modern) await assert.rejects(client.callTool({ name: "input" }), /input|required|Input/i);
+      if (modern) {
+        await assert.rejects(client.callTool({ name: "mismatch" }));
+        assert.equal(readFileSync(log, "utf8").split("\n").filter(line => line === "mismatch").length, 1);
+      }
+      assert.equal(readFileSync(log, "utf8").split("\n").filter(line => line === "start").length, 1);
+      assert.equal(readFileSync(log, "utf8").split("\n").filter(line => line === "input").length, modern ? 1 : 0);
+      await assert.rejects(client.callTool({ name: "disconnect" }));
+      assert.equal(readFileSync(log, "utf8").split("\n").filter(line => line === "disconnect").length, 1);
+    } finally { await client.close(); rmSync(home, { recursive: true, force: true }); }
+    assert.equal(client.pid, undefined);
+  });
+
+  test(`MCP ${label} Streamable HTTP works without submitting discovery tool calls`, async () => {
+    let calls = 0;
+    const offeredVersions: string[] = [];
+    const server = createServer(async (request, response) => {
+      if (request.method !== "POST") { response.writeHead(405).end(); return; }
+      const chunks = []; for await (const chunk of request) chunks.push(chunk);
+      const message = JSON.parse(Buffer.concat(chunks).toString());
+      if (message.id === undefined) { response.writeHead(202).end(); return; }
+      if (message.method === "initialize") offeredVersions.push(message.params.protocolVersion);
+      if (message.method === "tools/call") calls++;
+      respond(message, (result: unknown) => { response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result)); }, modern);
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const client = await createMcpConnection({ transport: "streamable-http", url: `http://127.0.0.1:${port}/mcp`,
+      protocolVersion });
+    try {
+      await client.connect();
+      assert.deepEqual(offeredVersions, modern ? [] : [protocolVersion ?? "2025-11-25"]);
+      assert.equal((await client.listTools()).length, 2);
+      assert.equal(calls, 0);
+      assert.equal((await client.callTool({ name: "first" })).isError, undefined);
+      assert.equal(calls, 1);
+    } finally { await client.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+  });
+}
+
+test("legacy HTTP+SSE connects to a 2024 server with separate receive and POST endpoints", async () => {
+  let stream: ServerResponse | undefined;
+  let calls = 0;
+  const server = createServer(async (request, response) => {
+    if (request.headers.authorization !== "Bearer fixture") { response.writeHead(403).end(); return; }
+    if (request.method === "GET" && request.url === "/events") {
+      stream = response;
+      response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+      response.write("event: endpoint\ndata: /messages\n\n");
+      return;
+    }
+    if (request.method !== "POST" || request.url !== "/messages" || !stream) { response.writeHead(404).end(); return; }
+    const chunks = []; for await (const chunk of request) chunks.push(chunk);
+    const message = JSON.parse(Buffer.concat(chunks).toString());
+    if (message.method === "tools/call") calls++;
+    if (message.method === "initialize") message.params.protocolVersion = "2024-11-05";
+    respond(message, (result: unknown) => stream!.write(`event: message\ndata: ${JSON.stringify(result)}\n\n`));
+    response.writeHead(202).end();
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  const client = await createMcpConnection({ transport: "sse", url: `http://127.0.0.1:${port}/events`, headers: { Authorization: "Bearer fixture" } });
+  try {
+    assert.equal(client.backend, "legacy-sse");
+    await client.connect();
+    assert.deepEqual((await client.listTools()).map(tool => tool.name), ["first", "second"]);
+    assert.equal(calls, 0);
+    assert.deepEqual((await client.callTool({ name: "first" })).content, [{ type: "text", text: "ok" }]);
+    assert.equal(calls, 1);
+  } finally { await client.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+test("strict MCP HTTP refuses a host-side network transport before connecting", async () => {
+  const projectDir = mkdtempSync(join(tmpdir(), "pinory-mcp-strict-http-"));
+  try {
+    const principal = createSystemPrincipal({
+      projectId: projectDir,
+      projectPath: projectDir,
+      sessionId: "strict-http-session",
+      chain: [{ kind: "user", id: "fixture-user" }]
+    });
+    const broker = new CapabilityBroker({ policy: createDefaultSecurityPolicy([projectDir]) });
+    broker.addGrant({ scope: "session", effect: "allow", capability: "mcp.connect", principalId: "fixture-user", sessionId: "strict-http-session" });
+    const authorization = broker.authorize({
+      capability: "mcp.connect",
+      operation: "streamable-http.start",
+      principal,
+      resource: { kind: "network", host: "127.0.0.1", direction: "outbound" },
+      constraints: { runner: "windows-sandbox", network: "allow", roots: [projectDir] }
+    });
+    assert.equal(authorization.effect, "allow");
+    await assert.rejects(
+      () => createMcpConnection(
+        { transport: "streamable-http", url: "http://127.0.0.1:1/mcp" },
+        undefined,
+        {
+          projectDir,
+          authorization: { request: authorization.snapshot.request, result: authorization },
+          constraints: authorization.snapshot.effectiveConstraints
+        }
+      ),
+      /windows-sandbox|生命周期后端/
+    );
+  } finally {
+    rmSync(projectDir, { recursive: true, force: true });
+  }
+});

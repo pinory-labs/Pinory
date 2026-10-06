@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -7,6 +7,9 @@ import { notifySessionFileChanged, notifySessionRuntimeEvent } from "../session-
 import { appDir, buildDir } from "../paths.ts";
 import { pathKey } from "../path-utils.ts";
 import { createPiAgentUiEnvironment } from "../runtime-env.ts";
+import { authorizeExecutionAsync } from "../execution-policy.ts";
+import { getSecurityRuntime } from "../security/runtime.ts";
+import { ExecutionRunner, type AuthorizedExecution, type ManagedExecutionProcess } from "../security/runner.ts";
 import { getChannelTurnContext } from "./context.ts";
 
 export type ChannelRunRecord = Record<string, unknown>;
@@ -135,6 +138,7 @@ type ChannelReplyWorker = {
   idleTimer: ReturnType<typeof setTimeout> | null;
   holdCount: number;
   closed: boolean;
+  managed: ManagedExecutionProcess;
 };
 
 type ChannelWorkerExecutable = {
@@ -146,6 +150,7 @@ declare global {
 }
 
 const channelReplyWorkers = new Map<string, ChannelReplyWorker>();
+const channelReplyWorkerHoldReservations = new Map<string, number>();
 const channelReplyWorkerIdleMs = 300_000;
 const maxWorkerStderrLength = 4000;
 const channelSlashCommandNames = new Set<ChannelSlashCommandName>(["help", "new", "reset", "stop", "compact"]);
@@ -293,8 +298,9 @@ export async function runChannelReply(options: ChannelTextReplyOptions): Promise
   throw new Error(errors.join("\n"));
 }
 
-function runChannelReplyAttempt(options: ChannelTextReplyOptions, modelPattern: string | undefined): Promise<ChannelReply> {
-  const worker = getChannelReplyWorker(options);
+async function runChannelReplyAttempt(options: ChannelTextReplyOptions, modelPattern: string | undefined): Promise<ChannelReply> {
+  const authorization = await ensureChannelReplyWorkerAuthorized(options);
+  const worker = await getChannelReplyWorker(options, authorization);
   return sendChannelWorkerRequest(worker, "prompt", options, modelPattern);
 }
 
@@ -304,7 +310,8 @@ export async function runChannelCompact(options: ChannelControlOptions): Promise
   const errors: string[] = [];
   for (const modelPattern of attempts) {
     try {
-      const worker = getChannelReplyWorker(options);
+      const authorization = await ensureChannelReplyWorkerAuthorized(options);
+      const worker = await getChannelReplyWorker(options, authorization);
       return (await sendChannelWorkerRequest(worker, "compact", options, modelPattern)).text;
     } catch (error) {
       const label = modelPattern ? `模型 ${modelPattern}` : "默认模型";
@@ -330,10 +337,10 @@ export async function resetChannelSession(options: ChannelControlOptions): Promi
   return true;
 }
 
-function getChannelReplyWorker(options: ChannelReplyWorkerRetainOptions): ChannelReplyWorker {
+async function getChannelReplyWorker(options: ChannelReplyWorkerRetainOptions, authorization: AuthorizedExecution | undefined): Promise<ChannelReplyWorker> {
   const executable = resolveChannelWorkerExecutable();
   if (!executable) {
-    throw new Error("PiAgentUI channel worker does not exist");
+    throw new Error("Pinory channel worker does not exist");
   }
 
   const key = channelReplyWorkerKey(options);
@@ -343,12 +350,9 @@ function getChannelReplyWorker(options: ChannelReplyWorkerRetainOptions): Channe
     return existing;
   }
 
-  const child = spawn(process.execPath, executable.args, {
-    cwd: options.cwd,
-    env: channelWorkerEnv(options.workerEnv),
-    windowsHide: true,
-    stdio: ["pipe", "pipe", "pipe"]
-  });
+  if (!authorization) throw new Error("channel worker authorization is missing");
+  const managed = await awaitManagedChannelWorker(options, executable, authorization);
+  const child = managed.child;
   const worker: ChannelReplyWorker = {
     key,
     cwd: path.resolve(options.cwd),
@@ -358,9 +362,11 @@ function getChannelReplyWorker(options: ChannelReplyWorkerRetainOptions): Channe
     stdoutBuffer: "",
     stderr: "",
     idleTimer: null,
-    holdCount: 0,
-    closed: false
+    holdCount: channelReplyWorkerHoldReservations.get(key) ?? 0,
+    closed: false,
+    managed
   };
+  channelReplyWorkerHoldReservations.delete(key);
   channelReplyWorkers.set(key, worker);
 
   child.stdout.on("data", (chunk: Buffer) => {
@@ -371,12 +377,29 @@ function getChannelReplyWorker(options: ChannelReplyWorkerRetainOptions): Channe
   });
   child.on("error", (error) => {
     closeChannelReplyWorker(worker, error);
+    void managed.cleanup();
   });
   child.on("close", (code) => {
     closeChannelReplyWorker(worker, new Error((worker.stderr || `channel 回复 worker 退出：${code}`).slice(-1000)));
+    void managed.cleanup();
   });
 
   return worker;
+}
+
+async function awaitManagedChannelWorker(
+  options: ChannelReplyWorkerRetainOptions,
+  executable: ChannelWorkerExecutable,
+  authorization: AuthorizedExecution
+): Promise<ManagedExecutionProcess> {
+  return await new ExecutionRunner(getSecurityRuntime(options.cwd).broker).start({
+    executable: process.execPath,
+    arguments: executable.args,
+    cwd: options.cwd,
+    env: channelWorkerEnv(options.workerEnv) as Record<string, string>,
+    principal: authorization.request.principal,
+    authorization
+  });
 }
 
 function resolveChannelWorkerExecutable(): ChannelWorkerExecutable | undefined {
@@ -388,16 +411,50 @@ function resolveChannelWorkerExecutable(): ChannelWorkerExecutable | undefined {
 }
 
 export function retainChannelReplyWorker(options: ChannelReplyWorkerRetainOptions): () => void {
-  const worker = getChannelReplyWorker(options);
-  worker.holdCount += 1;
-  clearChannelReplyWorkerIdleTimer(worker);
+  const key = channelReplyWorkerKey(options);
+  const worker = channelReplyWorkers.get(key);
+  if (worker && !worker.closed && worker.child.exitCode === null) {
+    worker.holdCount += 1;
+    clearChannelReplyWorkerIdleTimer(worker);
+  } else {
+    channelReplyWorkerHoldReservations.set(key, (channelReplyWorkerHoldReservations.get(key) ?? 0) + 1);
+  }
   let released = false;
   return () => {
     if (released) return;
     released = true;
-    worker.holdCount = Math.max(worker.holdCount - 1, 0);
-    scheduleChannelReplyWorkerIdle(worker);
+    const current = channelReplyWorkers.get(key);
+    if (current && !current.closed) {
+      current.holdCount = Math.max(current.holdCount - 1, 0);
+      scheduleChannelReplyWorkerIdle(current);
+      return;
+    }
+    const reserved = channelReplyWorkerHoldReservations.get(key) ?? 0;
+    if (reserved <= 1) channelReplyWorkerHoldReservations.delete(key);
+    else channelReplyWorkerHoldReservations.set(key, reserved - 1);
   };
+}
+
+async function ensureChannelReplyWorkerAuthorized(options: ChannelTextReplyOptions | ChannelControlOptions): Promise<AuthorizedExecution | undefined> {
+  const key = channelReplyWorkerKey(options);
+  const existing = channelReplyWorkers.get(key);
+  if (existing && !existing.closed && existing.child.exitCode === null) return undefined;
+  return await authorizeExecutionAsync({
+    projectDir: options.cwd,
+    capability: "process-management",
+    source: "system",
+    operation: "channel-worker.start",
+    resourceKind: "generic",
+    resource: `channel-worker:${options.channelId}`,
+    sessionId: channelSessionId({
+      cwd: options.cwd,
+      channelId: options.channelId,
+      participantId: options.participantId,
+      sessionPrefix: options.sessionPrefix,
+      sessionScope: options.sessionScope
+    }),
+    background: true
+  });
 }
 
 function sendChannelWorkerRequest(
@@ -538,7 +595,7 @@ function stopChannelReplyWorker(worker: ChannelReplyWorker): void {
     pending.reject(new Error("channel reply worker is closed"));
   }
   worker.pending.clear();
-  worker.child.kill();
+  void worker.managed.terminate();
 }
 
 function scheduleChannelReplyWorkerIdle(worker: ChannelReplyWorker): void {

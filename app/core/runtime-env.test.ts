@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { delimiter, join } from "node:path";
 import test from "node:test";
-import { runtimeHomeDir } from "./paths.ts";
+import { cacheDir, runtimeHomeDir } from "./paths.ts";
 import { createPiAgentUiEnvironment, prependPathEntries } from "./runtime-env.ts";
 
 test("portable runtime paths take precedence without duplicating inherited entries", () => {
@@ -20,7 +20,7 @@ test("portable runtime paths take precedence without duplicating inherited entri
   ]);
 });
 
-test("portable child processes keep generated home data under runtime-home", () => {
+test("portable child processes share one cache root while keeping their HOME separate", () => {
   const environment = createPiAgentUiEnvironment({
     HOME: "outside-home",
     USERPROFILE: "outside-profile",
@@ -30,10 +30,15 @@ test("portable child processes keep generated home data under runtime-home", () 
 
   assert.equal(environment.HOME, runtimeHomeDir);
   assert.equal(environment.USERPROFILE, runtimeHomeDir);
-  assert.equal(environment.XDG_CACHE_HOME, join(runtimeHomeDir, ".cache"));
-  assert.equal(environment.COREPACK_HOME, join(runtimeHomeDir, "tool-cache", "corepack"));
-  assert.equal(environment.NPM_CONFIG_STORE_DIR, join(runtimeHomeDir, "tool-cache", "pnpm-store"));
-  assert.equal(environment.PIP_CACHE_DIR, join(runtimeHomeDir, "tool-cache", "pip-cache"));
+  assert.equal(environment.PINORY_CACHE_DIR, cacheDir);
+  assert.equal(environment.PIAGENTUI_CACHE_DIR, cacheDir);
+  assert.equal(environment.XDG_CACHE_HOME, join(cacheDir, "xdg"));
+  assert.equal(environment.COREPACK_HOME, join(cacheDir, "corepack"));
+  assert.equal(environment.NPM_CONFIG_CACHE, join(cacheDir, "npm-cache"));
+  assert.equal(environment.NPM_CONFIG_STORE_DIR, join(cacheDir, "pnpm-store"));
+  assert.equal(environment.PNPM_STORE_DIR, join(cacheDir, "pnpm-store"));
+  assert.equal(environment.PIP_CACHE_DIR, join(cacheDir, "pip-cache"));
+  assert.equal(environment.NPM_CONFIG_PREFIX, join(runtimeHomeDir, "npm-global"));
   if (process.platform === "win32") {
     assert.equal(environment.APPDATA, join(runtimeHomeDir, "AppData", "Roaming"));
     assert.equal(environment.LOCALAPPDATA, join(runtimeHomeDir, "AppData", "Local"));

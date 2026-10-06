@@ -1,66 +1,22 @@
 {
   "id": "pi-browser-automation",
-  "name": "浏览器自动化",
-  "description": "Windows x64 和 Linux x64 浏览器控制、账号/Profile 隔离、fingerprint-chromium 固定身份、人工化交互和确定性工作流 Skill。Linux/Docker 无显示服务时自动使用无头模式。",
+  "name": "浏览器兼容入口（已内置）",
+  "description": "浏览器由 Pinory 基础服务管理；保留旧工具别名与导入路径。",
   "version": "0.22.4",
   "lifecycle": "lazy",
-  "uiPanels": [
-    {
-      "placement": "right",
-      "id": "browser",
-      "label": "浏览器",
-      "entry": "./ui/browser-panel.html",
-      "icon": "browser",
-      "order": 100
-    }
-  ],
-  "serverApis": {
-    "browser-panel": {
-      "entry": "./lib/panel-api.mjs",
-      "handler": "handleBrowserPanelApi"
-    }
-  },
-  "skills": [
-    "./skills/browser-automation/SKILL.md"
-  ],
-  "capabilitySets": [
-    {
-      "id": "browser-automation",
-      "label": "浏览器自动化",
-      "description": "控制浏览器、复用固定身份并执行可重复工作流。",
-      "skills": ["browser-automation"],
-      "mcpServers": ["browser"]
-    }
-  ],
+  "uiPanels": [],
+  "serverApis": {},
+  "skills": [],
+  "capabilitySets": [],
   "secrets": {
     "permissions": [
       {
         "secretRefProvider": "*",
-        "actions": ["browser_type"]
+        "actions": [
+          "browser_type"
+        ]
       }
     ]
-  },
-  "mcp": {
-    "servers": {
-      "browser": {
-        "transport": "stdio",
-        "command": "node",
-        "args": ["mcp/server.mjs"],
-        "cwd": ".",
-        "connectionTimeoutMs": 30000,
-        "requestTimeoutMs": 120000,
-        "toolTimeouts": {
-          "workflow_replay": 3660000,
-          "workflow_resume": 3660000,
-          "fingerprint_seed_search": 600000,
-          "canvas_consistency_probe": 600000
-        },
-        "idleTimeoutMs": 900000,
-        "restartMaxAttempts": 2,
-        "restartBackoffMs": 500,
-        "toolLoading": "deferred"
-      }
-    }
   },
   "configSchema": {
     "type": "object",

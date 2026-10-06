@@ -2,13 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import { pathKey } from "../../path-utils.ts";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { ErrorCode, McpError, type CallToolResult, type Progress } from "@modelcontextprotocol/sdk/types.js";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { CallToolResult, Progress } from "@modelcontextprotocol/sdk/types.js";
+import { createMcpConnection, isMcpTimeout, isMcpConnectionClosed, type HostMcpConnection } from "../../mcp-client.ts";
+import { authorizeExecutionAsync } from "../../execution-policy.ts";
+import type { UiMcpServerConfig } from "../../types.ts";
+import { createToolSearchExtension, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type, Unsafe } from "typebox";
 import { preferJsonSchemaConstrainedSampling } from "../constrained-sampling.ts";
 import {
@@ -27,8 +25,9 @@ import {
 } from "../../mcp-runtime-coordinator.ts";
 import { registerMcpRuntime, waitForMcpProcessExit } from "../../mcp-runtime-registry.ts";
 import { secretBroker, type SecretPermission } from "../../secret-broker.ts";
-import { createMcpWorkerEnvironment } from "../../mcp-worker-env.ts";
 import { agentDir, runtimeDir } from "../../paths.ts";
+import { enforceExecutionAsync } from "../../execution-policy.ts";
+import { createMcpWorkerEnvironment } from "../../mcp-worker-env.ts";
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 type JsonObject = Record<string, unknown>;
@@ -37,6 +36,7 @@ type McpTransportKind = "stdio" | "sse" | "streamable-http";
 
 type McpServerConfig = {
   transport: McpTransportKind;
+  protocolVersion?: UiMcpServerConfig["protocolVersion"];
   command?: string;
   args?: string[];
   env?: Record<string, string>;
@@ -61,6 +61,7 @@ type McpToolPlan = {
 };
 
 type McpServerPlan = {
+  coreService?: "browser";
   projectId?: string;
   pluginId: string;
   pluginName: string;
@@ -88,8 +89,7 @@ type McpRuntimePlan = {
 type ActiveMcpServer = {
   runtimeId: string;
   plan: McpServerPlan;
-  client: Client;
-  transport: Transport;
+  connection: HostMcpConnection;
   idleTimer: ReturnType<typeof setTimeout> | undefined;
   closing: boolean;
   closePromise?: Promise<void>;
@@ -146,6 +146,7 @@ export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
   let generation = 0;
   let ownerId = `${instanceId}:0`;
   let currentCwd = process.cwd();
+  let currentSessionId: string | undefined;
   let resultBudget: McpResultBudget = createMcpResultBudget();
   let secretTaskId: string | undefined;
 
@@ -170,6 +171,7 @@ export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
     generation += 1;
     ownerId = `${instanceId}:${generation}`;
     currentCwd = ctx.cwd;
+    currentSessionId = ctx.sessionManager?.getSessionId?.();
     resultBudget = createMcpResultBudget(ctx.model?.contextWindow);
     cleanupMcpResultArtifacts(currentCwd);
     await releaseSharedMcpRuntimesForOwner(previousOwnerId);
@@ -194,6 +196,7 @@ export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
           scheduleMcpIdleStop,
           () => restartStates.delete(mcpServerKey(serverPlan)),
           () => currentCwd,
+          () => currentSessionId,
           () => resultBudget,
           () => secretTaskId
         );
@@ -258,7 +261,7 @@ export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
       const server = await acquireSharedMcpRuntime({
         id: runtimeId,
         ownerId: serverOwnerId,
-        start: () => startMcpServer(plan, runtimeId, serverCwd, () => {
+        start: () => startMcpServer(plan, runtimeId, serverCwd, currentSessionId, () => {
           recordMcpRestartFailure(plan, restartStates, key);
         }),
         stop: stopMcpServer
@@ -292,34 +295,49 @@ function registerDeferredToolSearch(
 
   if (!registeredTools.has(deferredToolSearchName)) {
     registeredTools.add(deferredToolSearchName);
-    pi.registerTool({
-      name: deferredToolSearchName,
-      label: "搜索工具",
-      description: `搜索并激活当前任务所需的扩展工具。指令或 Skill 提到尚未可用的准确工具名时，按该名称搜索；能力未知时按任务搜索。可用插件：${directory}`,
-      parameters: Type.Object({
-        query: Type.String({ description: "需要查找的能力或任务" }),
-        limit: Type.Optional(Type.Integer({ minimum: 1, maximum: maxDeferredToolSearchLimit }))
-      }),
-      constrainedSampling: preferJsonSchemaConstrainedSampling,
-      async execute(_toolCallId, params) {
-        const limit = Math.min(maxDeferredToolSearchLimit, Math.max(1, params.limit ?? defaultDeferredToolSearchLimit));
-        const matches = searchDeferredTools(catalog, params.query, limit);
-        if (matches.length === 0) {
+    const nativeSearch = createToolSearchExtension();
+    const catalogNames = new Set(catalog.map(tool => tool.name));
+    // Keep the persisted tool name; Pi handles English ranking and activation.
+    nativeSearch(new Proxy(pi, { get(target, key) {
+      if (key === "getAllTools") return () => target.getAllTools().filter(tool => catalogNames.has(tool.name));
+      if (key !== "registerTool") return Reflect.get(target, key);
+      return (nativeTool: ToolDefinition) => target.registerTool({
+        name: deferredToolSearchName,
+        exposure: nativeTool.exposure,
+        defaultActive: true,
+        label: "搜索工具",
+        description: `搜索并激活当前任务所需的扩展工具。指令或 Skill 提到尚未可用的准确工具名时，按该名称搜索；能力未知时按任务搜索。可用插件：${directory}`,
+        parameters: Type.Object({
+          query: Type.String({ description: "需要查找的能力或任务" }),
+          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: maxDeferredToolSearchLimit }))
+        }),
+        constrainedSampling: preferJsonSchemaConstrainedSampling,
+        async execute(_toolCallId, params, signal, onUpdate, ctx) {
+          const limit = Math.min(maxDeferredToolSearchLimit, Math.max(1, params.limit ?? defaultDeferredToolSearchLimit));
+          const query = params.query.trim().toLowerCase();
+          const exact = catalog.some(tool => tool.name.toLowerCase() === query || tool.localName.toLowerCase() === query);
+          if (!exact && !/[\p{Script=Han}]/u.test(query)) {
+            const result = await nativeTool.execute(_toolCallId, { query: params.query, limit }, signal, onUpdate, ctx);
+            if ((result.details as { loaded?: string[] } | undefined)?.loaded?.length) return result;
+          }
+          const matches = searchDeferredTools(catalog, params.query, limit);
+          if (matches.length === 0) {
+            return {
+              content: [{ type: "text", text: `未找到与“${params.query}”匹配的扩展工具。` }],
+              details: { matches: [], added: [] }
+            };
+          }
+          const active = pi.getActiveTools();
+          const added = matches.filter((name) => !active.includes(name));
+          pi.setActiveTools([...new Set([...active, ...added])]);
+          const summaries = matches.map((name) => formatDeferredToolMatch(requireCatalogToolByName(catalog, name)));
           return {
-            content: [{ type: "text", text: `未找到与“${params.query}”匹配的扩展工具。` }],
-            details: { matches: [], added: [] }
+            content: [{ type: "text", text: summaries.join("\n") }],
+            details: { matches, added }
           };
         }
-        const active = pi.getActiveTools();
-        const added = matches.filter((name) => !active.includes(name));
-        pi.setActiveTools([...new Set([...active, ...added])]);
-        const summaries = matches.map((name) => formatDeferredToolMatch(requireCatalogToolByName(catalog, name)));
-        return {
-          content: [{ type: "text", text: summaries.join("\n") }],
-          details: { matches, added }
-        };
-      }
-    });
+      });
+    } }));
   }
 }
 
@@ -475,21 +493,45 @@ async function startMcpServer(
   plan: McpServerPlan,
   runtimeId: string,
   cwd: string,
+  sessionId: string | undefined,
   onCrashed: () => void
 ): Promise<ActiveMcpServer> {
-  const client = new Client(
-    {
-      name: "piagentui",
-      version: "0.1.0"
-    },
-    {
-      capabilities: {}
-    }
-  );
+  if (plan.coreService === "browser") {
+    const { browserMcpConnection } = await import("../../browser/service.ts");
+    return { runtimeId, plan, connection: browserMcpConnection(cwd, { sessionId }), idleTimer: undefined, closing: false, sensitiveValues: new Set() };
+  }
   const configSensitiveValues = [
     ...collectSensitiveValues(plan.config.env, undefined),
     ...collectSensitiveValues(plan.config.headers, undefined)
   ];
+  const brokerEnv = createSecretBrokerEnvironment(plan, runtimeId, cwd);
+  const workerEnv = createMcpWorkerEnvironment(plan.config.env, {
+    ...brokerEnv,
+    PIAGENTUI_AGENT_DIR: agentDir,
+    PIAGENTUI_PROJECT_DIR: cwd,
+    PIAGENTUI_RUNTIME_DIR: runtimeDir
+  });
+  const executionConstraints = {
+    cwd: plan.config.cwd ?? cwd,
+    roots: [cwd, ...(plan.config.cwd ? [plan.config.cwd] : [])],
+    network: plan.config.transport === "stdio" ? "deny" as const : "allow" as const,
+    timeoutMs: plan.config.connectionTimeoutMs ?? defaultConnectionTimeoutMs,
+    maxOutputBytes: 4 * 1024 * 1024,
+    allowedEnvironment: Object.keys(workerEnv)
+  };
+  const authorization = await authorizeExecutionAsync({
+    projectDir: cwd,
+    capability: "mcp-start",
+    source: "mcp",
+    operation: "start",
+    networkHost: plan.config.url,
+    resourceKind: plan.config.transport === "stdio" ? "command" : "network",
+    resource: plan.config.transport === "stdio" ? plan.config.command : plan.config.url,
+    command: plan.config.transport === "stdio" ? plan.config.command : undefined,
+    usesSecret: Boolean(plan.secrets),
+    sessionId,
+    constraints: executionConstraints
+  });
   let server: ActiveMcpServer | undefined;
   const runtime = registerMcpRuntime({
     id: runtimeId,
@@ -511,24 +553,21 @@ async function startMcpServer(
       if (server) await stopMcpServer(server);
     }
   });
-  const brokerEnv = createSecretBrokerEnvironment(plan, runtimeId, cwd);
-  const workerEnv = {
-    ...brokerEnv,
-    PIAGENTUI_AGENT_DIR: agentDir,
-    PIAGENTUI_PROJECT_DIR: cwd,
-    PIAGENTUI_RUNTIME_DIR: runtimeDir
-  };
   const brokerToken = brokerEnv?.PIAGENTUI_SECRET_BROKER_TOKEN;
   if (brokerToken) {
     configSensitiveValues.push(brokerToken);
     runtime.addSensitiveValues([brokerToken]);
   }
-  const transport = createTransport(plan.config, workerEnv);
+  const connection = await createMcpConnection(plan.config, workerEnv, {
+    projectDir: cwd,
+    sessionId,
+    authorization,
+    constraints: executionConstraints
+  });
   server = {
     runtimeId,
     plan,
-    client,
-    transport,
+    connection,
     idleTimer: undefined,
     closing: false,
     sensitiveValues: new Set(configSensitiveValues),
@@ -537,15 +576,14 @@ async function startMcpServer(
   server.unregisterRuntime = runtime.unregister;
   server.updateRuntimeError = (lastError) => runtime.update({ lastError });
   server.addRuntimeSensitiveValues = runtime.addSensitiveValues;
-  const stdio = transport instanceof StdioClientTransport ? transport : undefined;
-  stdio?.stderr?.on("data", (chunk: Buffer | string) => runtime.appendStderr(String(chunk)));
+  connection.onstderr = (chunk) => runtime.appendStderr(chunk);
   try {
     await withTimeout(
-      client.connect(transport),
+      connection.connect(),
       plan.config.connectionTimeoutMs ?? defaultConnectionTimeoutMs,
       `MCP server connection timed out: ${plan.serverName}`
     );
-    runtime.update({ status: "running", pid: stdio?.pid ?? undefined });
+    runtime.update({ status: "running", pid: connection.pid });
     observeMcpServer(server, {
       onClosed(error) {
         if (server.closing) return;
@@ -557,11 +595,11 @@ async function startMcpServer(
     });
     return server;
   } catch (error) {
-    const failedPid = stdio?.pid ?? undefined;
+    const failedPid = connection.pid;
     if (failedPid) runtime.update({ pid: failedPid });
     server?.revokeSecretBrokerRuntime?.();
     await runtime.unregister("crashed", formatError(error));
-    await closeMcpClient(client, transport).catch(() => {});
+    await connection.close().catch(() => {});
     throw error;
   }
 }
@@ -573,8 +611,8 @@ function stopMcpServer(server: ActiveMcpServer): Promise<void> {
   server.closePromise = (async () => {
     clearMcpIdleTimer(server);
     server.revokeSecretBrokerRuntime?.();
-    const pid = server.transport instanceof StdioClientTransport ? server.transport.pid ?? undefined : undefined;
-    await closeMcpClient(server.client, server.transport);
+    const pid = server.connection.pid;
+    await server.connection.close();
     if (pid && !(await waitForMcpProcessExit(pid))) {
       throw new Error(`MCP worker did not exit after shutdown: PID ${pid}`);
     }
@@ -584,59 +622,23 @@ function stopMcpServer(server: ActiveMcpServer): Promise<void> {
 }
 
 function observeMcpServer(server: ActiveMcpServer, handlers: { onClosed: (error?: string) => void }): void {
-  const previousClose = server.transport.onclose;
-  const previousError = server.transport.onerror;
-  server.transport.onclose = () => {
+  const previousClose = server.connection.onclose;
+  const previousError = server.connection.onerror;
+  server.connection.onclose = () => {
     previousClose?.();
     handlers.onClosed();
   };
-  server.transport.onerror = (error) => {
+  server.connection.onerror = (error) => {
     previousError?.(error);
     if (server.closing) return;
     server.updateRuntimeError?.(redactMcpText(error.message));
   };
 }
 
-async function closeMcpClient(client: Client, transport: Transport): Promise<void> {
-  try {
-    await client.close();
-  } catch (clientError) {
-    try {
-      await transport.close();
-    } catch (transportError) {
-      throw new AggregateError([clientError, transportError], "Failed to close MCP client and transport");
-    }
-    throw clientError;
-  }
-}
-
 function clearMcpIdleTimer(server: ActiveMcpServer): void {
   if (!server.idleTimer) return;
   clearTimeout(server.idleTimer);
   server.idleTimer = undefined;
-}
-
-function createTransport(config: McpServerConfig, extraEnv?: Record<string, string>): Transport {
-  if (config.transport === "stdio") {
-    if (!config.command) throw new Error("stdio MCP server is missing command");
-    return new StdioClientTransport({
-      command: config.command,
-      args: config.args ?? [],
-      env: createMcpWorkerEnvironment(config.env, extraEnv),
-      cwd: config.cwd,
-      stderr: "pipe"
-    });
-  }
-
-  if (!config.url) throw new Error("HTTP MCP server is missing url");
-  const requestInit = createRequestInit(config.headers);
-  if (config.transport === "streamable-http") {
-    return new StreamableHTTPClientTransport(new URL(config.url), { requestInit });
-  }
-  return new SSEClientTransport(new URL(config.url), {
-    eventSourceInit: requestInit ? { fetch: (input, init) => fetch(input, { ...init, ...requestInit }) } : undefined,
-    requestInit
-  });
 }
 
 function registerMcpTool(
@@ -654,6 +656,9 @@ function registerMcpTool(
     name: toolName,
     label: tool.title ?? tool.name,
     description: tool.description ?? `MCP tool ${tool.name} from ${plan.serverName}`,
+    exposure: plan.config.toolLoading === "deferred" ? "deferred" : "direct",
+    outputSchema: Unsafe({ type: "object", properties: { content: { type: "array", items: { type: "object" } },
+      structuredContent: { type: "object" }, isError: { type: "boolean" } }, required: ["content"], additionalProperties: true }),
     parameters: Unsafe(normalizeInputSchema(tool.inputSchema)),
     prepareArguments(args) {
       return prepareMcpArguments(args, tool.inputSchema);
@@ -670,6 +675,7 @@ function createMcpToolExecutor(
   scheduleIdleStop: (server: ActiveMcpServer) => void,
   markServerHealthy: () => void,
   getCwd: () => string,
+  getSessionId: () => string | undefined,
   getResultBudget: () => McpResultBudget,
   getSecretTaskId: () => string | undefined
 ): McpToolExecutor {
@@ -678,12 +684,17 @@ function createMcpToolExecutor(
       const preparedArguments = prepareMcpArguments(params, tool.inputSchema);
       const hydratedArguments = hydrateMcpSensitiveValues(preparedArguments, secrets);
       const toolArguments = isObject(hydratedArguments) ? hydratedArguments : {};
+      if (plan.coreService !== "browser") await enforceExecutionAsync({
+        projectDir: getCwd(), capability: "mcp-invoke", source: "mcp", operation: "invoke",
+        resource: `${plan.serverName}:${tool.name}`, sessionId: getSessionId(),
+        usesSecret: collectSensitiveValues(toolArguments, tool.inputSchema).length > 0
+      });
       const sensitivePlaintext = collectSensitiveValues(toolArguments, tool.inputSchema);
       const startedTaskId = getSecretTaskId();
       const server = await getServer();
       if (signal?.aborted || startedTaskId !== getSecretTaskId()) throw new Error("MCP tool call task ended before it started");
-      const taskId = server.revokeSecretBrokerRuntime ? startedTaskId : undefined;
-      if (taskId) secretBroker().registerTask(server.runtimeId, taskId);
+      const taskId = server.revokeSecretBrokerRuntime || plan.coreService === "browser" ? startedTaskId : undefined;
+      if (taskId && plan.coreService !== "browser") secretBroker().registerTask(server.runtimeId, taskId);
       for (const value of sensitivePlaintext) server.sensitiveValues.add(value);
       server.addRuntimeSensitiveValues?.(sensitivePlaintext);
       const redactionValues = [...server.sensitiveValues];
@@ -706,13 +717,12 @@ function createMcpToolExecutor(
       };
       signal?.addEventListener("abort", onAbort, { once: true });
       try {
-        const result = await server.client.callTool(
+        const result = await server.connection.callTool(
           {
             name: tool.name,
             arguments: toolArguments,
             ...(taskId ? { _meta: { piagentuiSecretTaskId: taskId } } : {})
           },
-          undefined,
           {
             timeout: timeoutMs,
             maxTotalTimeout: timeoutMs,
@@ -734,13 +744,16 @@ function createMcpToolExecutor(
         }
         markServerHealthy();
         const toolResult = toPiToolResult(normalized, server.plan, tool.name, redactionValues);
-        return limitMcpResultForModel(toolResult, {
+        const bounded = limitMcpResultForModel(toolResult, {
           cwd: getCwd(),
           pluginId: plan.pluginId,
           serverName: plan.serverName,
           toolName: tool.name,
           budget: getResultBudget()
         });
+        const details = isObject(bounded.details) ? bounded.details : {};
+        return { ...bounded, structuredContent: toJsonValue({ content: bounded.content,
+          ...(details.structuredContent !== undefined ? { structuredContent: details.structuredContent } : {}) }) };
       } catch (error) {
         throw classifyMcpCallError(error, {
           serverName: server.plan.serverName,
@@ -1078,10 +1091,10 @@ function classifyMcpCallError(error: unknown, context: {
   if (context.aborted || isAbortError(error)) {
     return new Error(`MCP tool cancelled: ${context.serverName}/${context.toolName}. Cancellation was sent; server termination was not confirmed. Upstream: ${upstream}`);
   }
-  if (error instanceof McpError && error.code === ErrorCode.RequestTimeout) {
+  if (isMcpTimeout(error)) {
     return new Error(`MCP client timed out after ${context.timeoutMs} ms: ${context.serverName}/${context.toolName}. Cancellation was sent; background state is unknown. Upstream: ${upstream}`);
   }
-  if (error instanceof McpError && error.code === ErrorCode.ConnectionClosed) {
+  if (isMcpConnectionClosed(error)) {
     return new Error(`MCP worker exited while running ${context.serverName}/${context.toolName}. Upstream: ${upstream}`);
   }
   if (error instanceof McpBusinessError) {
@@ -1207,9 +1220,7 @@ function isMcpServerConfig(value: JsonObject): value is McpServerConfig {
   return value.transport === "stdio" || value.transport === "sse" || value.transport === "streamable-http";
 }
 
-function createRequestInit(headers: Record<string, string> | undefined): RequestInit | undefined {
-  return headers ? { headers } : undefined;
-}
+
 
 function sanitizeToolName(name: string): string {
   return name.trim().replace(/[^a-zA-Z0-9_]+/g, "_").replace(/^_+|_+$/g, "") || "tool";

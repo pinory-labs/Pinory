@@ -20,13 +20,13 @@
 
 “拉取模型”显示服务器目录、内置推荐或缓存目录及获取时间。可搜索和批量添加；取消目录勾选不会删除已保存的模型。目录只表示模型资料，账号可调用性需要单独测试。
 
-成功获取的目录缓存在运行数据目录的 `.pi/model-catalog-cache.json`，按接口、地址和账号凭据的哈希隔离，不保存原始密钥。运行时仅使用 24 小时内的缓存；获取失败可返回旧缓存或协议内置推荐，并显示失败说明。成功返回空目录不会替换成旧目录。缓存文件损坏时安全忽略无效内容。
+成功获取的目录缓存在统一缓存目录的 `.pi/cache/model-catalog-cache.json`，按接口、地址和账号凭据的哈希隔离，不保存原始密钥。设置 `PINORY_CACHE_DIR` 时使用该缓存根目录，旧 `.pi/model-catalog-cache.json` 在启动时迁移。运行时仅使用 24 小时内的缓存；获取失败可返回旧缓存或协议内置推荐，并显示失败说明。成功返回空目录不会替换成旧目录。缓存文件损坏时安全忽略无效内容。
 
 文字生成测试仅验证文字请求；工具调用测试要求返回指定工具及正确参数，不执行工具。测试结果带时间，编辑请求相关配置后失效。功能模型页面明确显示尚未进行实际生成测试。
 
 ## 保存与接口
 
-`GET /api/models-config` 返回供应商、功能模型、`defaultChatModel` 和当前项目工具设置。聊天能力模式存于 `piagentui.chatModelPreferences`；全局默认聊天模型存于 `.pi/settings.json` 的 `defaultProvider` / `defaultModel`，保留其它设置。供应商改名同步引用，删除默认聊天模型或其供应商会清除该默认选择。
+`GET /api/models-config` 返回供应商、功能模型、`defaultChatModel` 和当前项目工具设置。聊天能力模式存于 `pinory.chatModelPreferences`；全局默认聊天模型存于 `.pi/settings.json` 的 `defaultProvider` / `defaultModel`，保留其它设置。供应商改名同步引用，删除默认聊天模型或其供应商会清除该默认选择。
 
 `POST /api/models-config/provider` 与 `DELETE /api/models-config/provider` 返回 `{ config, updateScope }`：
 
@@ -40,4 +40,4 @@
 
 `POST /api/models-config/fetch` 返回 `models`、可选能力资料、`catalogSource`、`fetchedAt` 和可选 `warning`。`POST /api/models-config/test` 接收 `testKind: "generation" | "tools"`，默认文字测试，返回测试类型和时间。
 
-隔离浏览器检查使用 `scripts/verify-model-settings.mjs`，先构建前后端再运行。上游为 localhost 模拟服务，浏览器禁止访问其它地址，可通过 `PIAGENTUI_CHROME_PATH` 指定 Chrome，通过 `PIAGENTUI_SCREENSHOT_DIR` 输出截图。
+隔离浏览器检查使用 `scripts/verify-model-settings.mjs`，先构建前后端再运行。上游为 localhost 模拟服务，浏览器禁止访问其它地址，可通过 `PINORY_CHROME_PATH` 指定 Chrome，通过 `PINORY_SCREENSHOT_DIR` 输出截图。

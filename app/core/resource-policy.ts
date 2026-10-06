@@ -1,3 +1,4 @@
+import { appSkillPaths } from "./apps/registry.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import {
@@ -16,13 +17,13 @@ import {
   resourceSkillsDir,
   resourceThemesDir
 } from "./paths.ts";
-import { directoryGuardExtensionDir, isDirectoryRestrictionEnabled } from "./directory-guard.ts";
 import { ensureMcpToolMetadata } from "./mcp-cache.ts";
 import { enabledCapabilityKinds } from "./model-config.ts";
 import { collectMcpServerPlans, defaultMcpPlanPath, hasMcpServers, mcpBridgeExtensionDir, writeMcpRuntimePlan } from "./mcp-plan.ts";
 import { discoverPluginResources } from "./plugin-discovery.ts";
 import { readPluginSkillPaths } from "./plugin-manifest.ts";
-import { buildDirectoryRestrictionPrompt } from "./project-settings.ts";
+import { buildDirectoryRestrictionPrompt, readProjectRuntimeSettings } from "./project-settings.ts";
+import { governedCodemodeExtension } from "./governed-codemode.ts";
 import { findProjectNameByPath } from "./project-store.ts";
 
 type ResourceLoaderOptions = NonNullable<CreateAgentSessionServicesOptions["resourceLoaderOptions"]>;
@@ -38,9 +39,6 @@ const systemPromptNames = ["SYSTEM.md", "system.md"];
 const appendSystemPromptNames = ["APPEND_SYSTEM.md", "append_system.md"];
 const agentsFileNames = ["AGENTS.md", "agents.md"];
 const modelCapabilityExtensionDir = internalPiExtensionPath("model-capabilities");
-const mediaReferencesExtensionDir = internalPiExtensionPath("media-references");
-const contextErrorsExtensionDir = internalPiExtensionPath("context-errors");
-const turnPlanExtensionDir = internalPiExtensionPath("turn-plan");
 const identityStartMarker = "<!-- PIAGENTUI_ASSISTANT_IDENTITY_START -->";
 const identityEndMarker = "<!-- PIAGENTUI_ASSISTANT_IDENTITY_END -->";
 const windowsAbsolutePathPattern = /^[A-Za-z]:[\\/]/;
@@ -49,42 +47,68 @@ export async function createPiAgentUiResourceOptions(options: {
   cwd: string;
   agentDir: string;
   settingsManager: SettingsManager;
+  noTools?: boolean;
+  catalogOnly?: boolean;
 }): Promise<ResourceLoaderOptions> {
   await options.settingsManager.reload();
 
+  if (options.noTools) return {
+    noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+    systemPromptOverride: () => "", appendSystemPromptOverride: () => [], agentsFilesOverride: createAgentsFilesOverride(),
+    extensionFactories: [(pi) => { pi.on("before_agent_start", event => { event.systemPromptOptions.forceSystemPrompt = ""; }); }]
+  };
+
   const resourceSettings = readResourceSettings();
   const enabledExtensionPaths = await collectEnabledExtensionPaths(options.cwd, options.agentDir, options.settingsManager);
+  const additionalSkillPaths = dedupePaths([
+    ...collectBuiltInResourcePaths(resourceSkillsDir, resourceSettings.skills),
+    ...collectExistingPaths([
+      join(options.agentDir, "skills"),
+      join(options.cwd, ".pi", "skills")
+    ]),
+    ...enabledExtensionPaths.flatMap((extensionPath) => readPluginSkillPaths(extensionPath)),
+    ...appSkillPaths(options.cwd, options.agentDir)
+  ]);
+  // Management queries need Skill metadata without preparing any executable resources.
+  if (options.catalogOnly) return {
+    noExtensions: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+    additionalSkillPaths,
+    systemPromptOverride: () => "", appendSystemPromptOverride: () => [], agentsFilesOverride: createAgentsFilesOverride()
+  };
+
   let mcpServerPlans = await collectMcpServerPlans(options);
   if (mcpServerPlans.some((plan) => plan.config.tools === undefined)) {
     await ensureMcpToolMetadata(mcpServerPlans);
     mcpServerPlans = await collectMcpServerPlans(options);
   }
   const enabledModelCapabilityKinds = enabledCapabilityKinds(["imageGeneration", "videoGeneration", "textToSpeech", "speechToText"], options.cwd);
-  process.env.PIAGENTUI_MCP_PLAN_DIR = defaultMcpPlanPath();
-  process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS = enabledModelCapabilityKinds.join(",");
+  process.env.PINORY_MCP_PLAN_DIR = process.env.PIAGENTUI_MCP_PLAN_DIR = defaultMcpPlanPath();
+  process.env.PINORY_MODEL_CAPABILITY_KINDS = process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS = enabledModelCapabilityKinds.join(",");
   writeMcpRuntimePlan(options.cwd, mcpServerPlans);
   const systemPrompt = buildSystemPrompt(options.cwd, options.agentDir);
   const appendSystemPrompt = buildAppendSystemPrompt(options.cwd, options.agentDir);
+  // Host-owned factories share native modules and avoid Jiti's cold loader cost.
+  const extensionFactories: NonNullable<ResourceLoaderOptions["extensionFactories"]> = [
+    { name: "pinory-context-errors", factory: (await import("./pi-extensions/context-errors/index.ts")).default },
+    { name: "pinory-media-references", factory: (await import("./pi-extensions/media-references/index.ts")).default },
+    { name: "pinory-turn-plan", factory: (await import("./pi-extensions/turn-plan/index.ts")).default }
+  ];
+  // This factory also carries the execution policy for unrestricted projects;
+  // the directory-specific checks remain conditional inside the extension.
+  extensionFactories.push({
+    name: "pinory-directory-guard", factory: (await import("./pi-extensions/directory-guard/index.ts")).default
+  });
+  if (readProjectRuntimeSettings(options.cwd).codemodeEnabled) extensionFactories.push(governedCodemodeExtension);
 
   const resourceOptions: ResourceLoaderOptions = {
     noExtensions: true,
+    extensionFactories,
     additionalExtensionPaths: dedupePaths([
-      contextErrorsExtensionDir,
-      mediaReferencesExtensionDir,
-      turnPlanExtensionDir,
-      ...(isDirectoryRestrictionEnabled(options.cwd) ? [directoryGuardExtensionDir] : []),
       ...enabledExtensionPaths,
       ...(enabledModelCapabilityKinds.length > 0 ? [modelCapabilityExtensionDir] : []),
       ...(hasMcpServers(mcpServerPlans) ? [mcpBridgeExtensionDir] : [])
     ]),
-    additionalSkillPaths: dedupePaths([
-      ...collectBuiltInResourcePaths(resourceSkillsDir, resourceSettings.skills),
-      ...collectExistingPaths([
-        join(options.agentDir, "skills"),
-        join(options.cwd, ".pi", "skills")
-      ]),
-      ...enabledExtensionPaths.flatMap((extensionPath) => readPluginSkillPaths(extensionPath))
-    ]),
+    additionalSkillPaths,
     additionalPromptTemplatePaths: collectBuiltInResourcePaths(resourcePromptsDir, resourceSettings.prompts),
     additionalThemePaths: collectBuiltInResourcePaths(resourceThemesDir, resourceSettings.themes),
     agentsFilesOverride: createAgentsFilesOverride()
@@ -139,7 +163,7 @@ function buildAppendSystemPrompt(cwd: string, agentDir: string): string[] {
 
 function buildDocsReadmePrompt(): string | undefined {
   if (!existsSync(docsReadmeFile)) return undefined;
-  return `涉及 PiAgentUI 行为时，优先阅读这个文档入口：${docsReadmeFile}。再按其中链接继续阅读同目录相关文档。`;
+  return `涉及 Pinory 行为时，优先阅读这个文档入口：${docsReadmeFile}。再按其中链接继续阅读同目录相关文档。`;
 }
 
 function buildAgentsPromptSections(cwd: string, agentDir: string): string[] {
@@ -199,7 +223,7 @@ function readResourceSettings(): PiAgentUiResourceSettings {
       themes: readStringArray(parsed, "themes")
     };
   } catch (error) {
-    console.warn(`Could not read PiAgentUI resource settings: ${formatError(error)}`);
+    console.warn(`Could not read Pinory resource settings: ${formatError(error)}`);
     return {};
   }
 }

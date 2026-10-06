@@ -4,6 +4,7 @@ import { basename, dirname, resolve } from "node:path";
 import type { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { collectMcpServerPlans, type McpServerPlan } from "./mcp-plan.ts";
 import { discoverPluginResources, type PluginResource } from "./plugin-discovery.ts";
+import { appSkillPaths } from "./apps/registry.ts";
 import { readPluginManifest, readPluginSkillPaths } from "./plugin-manifest.ts";
 import { pathKey } from "./path-utils.ts";
 import type { UiCapability, UiPluginCapabilitySet, UiPluginManifest, UiSkillItem } from "./types.ts";
@@ -32,13 +33,18 @@ export async function collectCapabilityCatalog(options: {
     includeDisabled: true
   });
   const plansByPluginPath = groupPlansByPluginPath(plans);
-  const staticSkills = collectStaticSkills(options.skills ?? [], options.skillRoots ?? []);
+  const staticSkills = collectStaticSkills(options.skills ?? [], [...options.skillRoots ?? [], ...appSkillPaths(options.cwd, options.agentDir)]);
   const skillByPath = new Map(staticSkills.map((skill) => [pathKey(skill.filePath), skill]));
   const pluginOwnedSkillPaths = new Set<string>();
   const entries: CapabilityCatalogEntry[] = [];
+  const coreBrowser = plans.find(plan => plan.coreService === "browser");
+  if (coreBrowser) entries.push({ id: "builtin:browser", kind: "tool-set", label: "浏览器", description: "Pinory 内置浏览器、账号与确定性工作流。",
+    manualOnly: false, toolSets: ["pinory-browser:browser"], toolNames: (coreBrowser.config.tools ?? []).map(t => `${coreBrowser.toolPrefix}${t.name}`),
+    requiresTools: true, pendingToolMetadata: false, usesDeferredToolSearch: true, availability: "available" });
 
   for (const resource of resources) {
     const manifest = readPluginManifest(resource.path);
+    if (manifest.id === "pi-browser-automation") continue;
     const pluginSkills = collectPluginSkills(resource.path, skillByPath);
     for (const skill of pluginSkills) pluginOwnedSkillPaths.add(pathKey(skill.filePath));
     const pluginPlans = plansByPluginPath.get(pathKey(resource.path)) ?? [];

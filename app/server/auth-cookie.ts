@@ -1,4 +1,5 @@
-export const authCookieName = "piagentui_auth";
+export const authCookieName = "pinory_auth";
+export const legacyAuthCookieName = "piagentui_auth";
 export const authCookieMaxAgeSeconds = 30 * 24 * 60 * 60;
 
 export function createAuthCookie(value: string, now = Date.now()): string {
@@ -8,6 +9,15 @@ export function createAuthCookie(value: string, now = Date.now()): string {
 
 export function clearAuthCookie(): string {
   return `${authCookieName}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
+}
+
+export function clearAuthCookies(): string[] {
+  return [clearAuthCookie(), clearAuthCookie().replace(`${authCookieName}=`, `${legacyAuthCookieName}=`)];
+}
+
+export function readAuthCookie(header: string): string | undefined {
+  const cookies = parseCookies(header);
+  return cookies[authCookieName] ?? cookies[legacyAuthCookieName];
 }
 
 export function parseCookies(header: string): Record<string, string> {

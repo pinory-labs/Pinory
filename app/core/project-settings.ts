@@ -1,16 +1,28 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { migrateHostNamespace, writeJsonAtomic } from "./brand-migration.ts";
 
 export type DirectoryRestrictionMode = "unrestricted" | "project";
 
 export type ProjectRuntimeSettings = {
   directoryRestriction: DirectoryRestrictionMode;
   disabledCapabilityTools: string[];
+  codemodeEnabled: boolean;
+  executionProfile: "trusted-local" | "isolated-strict";
+  approvalMode: "smart" | "manual" | "off";
 };
+
+export function isExecutionProfile(value: unknown): value is ProjectRuntimeSettings["executionProfile"] {
+  return value === "trusted-local" || value === "isolated-strict";
+}
+
+export function isApprovalMode(value: unknown): value is ProjectRuntimeSettings["approvalMode"] {
+  return value === "smart" || value === "manual" || value === "off";
+}
 
 type SettingsRecord = Record<string, unknown>;
 
-const namespaceKey = "piagentui";
+const namespaceKey = "pinory";
 const defaultDisabledCapabilityTools = ["imageGeneration", "videoGeneration", "textToSpeech", "speechToText"];
 
 export function readProjectRuntimeSettings(projectDir: string): ProjectRuntimeSettings {
@@ -18,7 +30,10 @@ export function readProjectRuntimeSettings(projectDir: string): ProjectRuntimeSe
   const appSettings = readRecord(settings[namespaceKey]);
   return {
     directoryRestriction: readDirectoryRestrictionMode(appSettings.directoryRestriction),
-    disabledCapabilityTools: readDisabledCapabilityTools(appSettings)
+    disabledCapabilityTools: readDisabledCapabilityTools(appSettings),
+    codemodeEnabled: appSettings.codemodeEnabled === true,
+    executionProfile: readExecutionProfile(appSettings.executionProfile),
+    approvalMode: readApprovalMode(appSettings.approvalMode)
   };
 }
 
@@ -29,6 +44,9 @@ export function writeProjectRuntimeSettings(
   const filePath = projectSettingsPath(projectDir);
   const settings = readSettingsRecord(filePath);
   const appSettings = { ...readRecord(settings[namespaceKey]) };
+  if (patch.codemodeEnabled !== undefined) appSettings.codemodeEnabled = patch.codemodeEnabled === true;
+  if (patch.executionProfile !== undefined) appSettings.executionProfile = readExecutionProfile(patch.executionProfile);
+  if (patch.approvalMode !== undefined) appSettings.approvalMode = readApprovalMode(patch.approvalMode);
 
   if (patch.directoryRestriction !== undefined) {
     const mode = readDirectoryRestrictionMode(patch.directoryRestriction);
@@ -52,7 +70,7 @@ export function writeProjectRuntimeSettings(
   }
 
   mkdirSync(join(projectDir, ".pi"), { recursive: true });
-  writeFileSync(filePath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
+  writeJsonAtomic(filePath, settings);
   return readProjectRuntimeSettings(projectDir);
 }
 
@@ -75,6 +93,14 @@ function readDirectoryRestrictionMode(value: unknown): DirectoryRestrictionMode 
   return isDirectoryRestrictionMode(value) ? value : "unrestricted";
 }
 
+function readExecutionProfile(value: unknown): ProjectRuntimeSettings["executionProfile"] {
+  return isExecutionProfile(value) ? value : "trusted-local";
+}
+
+function readApprovalMode(value: unknown): ProjectRuntimeSettings["approvalMode"] {
+  return isApprovalMode(value) ? value : "smart";
+}
+
 export function isCapabilityToolEnabledInProject(settings: ProjectRuntimeSettings, kind: string): boolean {
   return !settings.disabledCapabilityTools.includes(kind);
 }
@@ -85,12 +111,12 @@ function projectSettingsPath(projectDir: string): string {
 
 function readSettingsRecord(filePath: string): SettingsRecord {
   if (!existsSync(filePath)) return {};
-  try {
-    const parsed = JSON.parse(stripBom(readFileSync(filePath, "utf8"))) as unknown;
-    return readRecord(parsed);
-  } catch {
-    return {};
-  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(stripBom(readFileSync(filePath, "utf8"))); }
+  catch { return {}; }
+  const settings = readRecord(parsed);
+  if (migrateHostNamespace(settings)) writeJsonAtomic(filePath, settings);
+  return settings;
 }
 
 function stripBom(content: string): string {

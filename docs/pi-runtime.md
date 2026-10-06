@@ -1,14 +1,18 @@
 # Pi 运行时契约
 
-PiAgentUI 直接复用 `@earendil-works/pi-coding-agent` 和 `@earendil-works/pi-ai`。版本在 `package.json` 精确锁定，配套包和 `typebox` 必须保持同一版本族；升级后不保留旧 API 分支。
+Pinory 直接复用 `@earendil-works/pi-coding-agent`、`pi-ai`、`pi-mcp`、`pi-codemode` 1.0.0，TypeBox 为 1.3.27。版本在 `package.json` 与 `pnpm-lock.yaml` 精确锁定；配套包升级必须一起验证，运行时不保留旧 Pi API 分支。
 
-`pi-coding-agent` 的发布包自带 `npm-shrinkwrap.json`，因此 npm 会把它锁定的 `pi-ai`、`pi-agent-core`、`pi-tui` 和传递依赖安装在包内。PiAgentUI 自身又必须直接使用 `pi-ai` 的模型运行时、流接口和类型，所以同版本 `pi-ai` 会出现根级与包内两份。不要手工删除包内副本；只有上游取消该 shrinkwrap 边界或提供稳定重导出后才能安全合并。
+`pi-coding-agent` 的发布包自带 `npm-shrinkwrap.json`；直接用 npm 安装可能形成包内副本。Pinory 使用 pnpm 10.32.1 与 `node-linker=hoisted`，让配套依赖共享锁定的物理包并保持 Windows 发布所需的平坦目录。不要手工删除依赖文件；安装和发布均以冻结的 pnpm 锁文件为准。
 
 ## 当前集成
 
 - 模型和认证统一通过异步 `ModelRuntime` 创建，继续读取 `.pi/auth.json` 和 `.pi/models.json`。不再直接创建或兼容旧 `AuthStorage` / `ModelRegistry.create()`。
 - 内置系统插件同样必须使用 `ModelRuntime`；导入契约测试会实际加载插件模块，防止主程序已升级而按需插件仍引用 Pi 已移除的命名导出。
-- 会话内模型查找统一使用 `AgentSession.modelRuntime.getModel(provider, modelId)`。0.83 不再暴露旧的 `AgentSession.modelRegistry`；新建会话、发送时绑定模型和显式切换模型必须共用当前会话的 `ModelRuntime`。
+- 会话内模型查找统一使用 `AgentSession.modelRuntime.getModel(provider, modelId)`；新建会话、发送时绑定模型和显式切换模型共用当前会话的 `ModelRuntime`。
+- Pi 1.0 的 `TranscriptContext` 在 system message 中携带系统提示和工具声明。模型测试与 Responses guard 按原生结构读取，不重建旧式上下文。
+- `message_update` 沿用 AgentSession SDK 的 `message` / `assistantMessageEvent`；CLI RPC 的字段精简不改变这里的 SDK 订阅。Codemode 脚本的敏感内容在 SSE 边界投影脱敏。
+- `cacheWarming` 固定关闭，防止空闲时新增模型请求。无工具模式同时关闭扩展、Skills 和上下文资源，不在后台注册脚本执行能力。
+- context-errors、media-references、turn-plan 和按需目录 guard 使用动态原生导入，作为具名 `extensionFactories` 交给 Pi，减少小型宿主扩展的 Jiti 冷加载成本。插件、MCP 和功能模型扩展继续按启用清单从路径加载；无工具模式在加载这些模块前返回。
 - 自定义 Responses 完整性校验包装 `agent.streamFunction`。显式上游错误和取消原样保留，缺失终止事件才转换为可重试错误。
 - `agent_end` 是一次低层模型运行结束，不是用户请求完成。前端、短期计划和临时媒体只在 `agent_settled` 后收尾，确保自动重试、自动总结和排队续跑期间状态连续。
 - 会话总结和分支摘要复用 Pi 的有限重试策略。界面消费总结重试事件，但最终状态只以 `compaction_end` 为准。
@@ -16,48 +20,54 @@ PiAgentUI 直接复用 `@earendil-works/pi-coding-agent` 和 `@earendil-works/pi
 - 思考等级支持 `max`，模型管理界面保留 Pi 当前支持的 thinking format 和已有兼容字段。
 - OpenAI 兼容模型使用当前 `sessionAffinityFormat` 契约；模型管理器可选择 OpenAI、无 `session_id` 的 OpenAI 兼容模式或 OpenRouter，不保留旧 `sendSessionIdHeader` 字段。
 
-## 0.79.1 到 0.83.0 升级审计
+## 0.83.0 到 1.0.0 升级审计
 
-| Pi 变化 | PiAgentUI 处理 |
+| Pi 变化 | Pinory 处理 |
 | --- | --- |
-| `ModelRuntime` 统一模型、认证和动态目录 | 已改用异步运行时；模型列表读取禁止启动期联网，保持按需加载 |
-| `streamFunction` 取代旧流函数入口 | Responses 完整性校验已迁移，不保留旧入口分支 |
-| `agent_settled` 区分低层运行与整轮完成 | 已用于流式收尾、本轮计划和临时媒体清理，避免重试、总结或跟进期间提前结束 |
-| 总结和分支摘要有限重试 | 已接入重试状态，并增加瞬时 503 后成功的回归测试 |
-| 完整会话、工具、总结和分支摘要用量统计 | 顶部统计改用同一次 `get_state` 返回的权威数据，不增加请求和 Token |
-| `max` 与扩展 thinking format | 模型目录、RPC、设置保存和界面均已支持 |
-| `sessionAffinityFormat` 取代 `sendSessionIdHeader` | 已提供通用模型级设置，默认不强制覆盖 Pi 判断 |
-| 原始供应商终止原因、DNS/连接错误重试和 Responses 提前结束修复 | 直接继承；本地 guard 只补充缺失有效终止事件的完整性校验，不覆盖明确上游错误 |
-| Bash 会话环境变量与 RPC 输出事件 | 内置 Bash 自动获得会话、模型和思考等级信息；PiAgentUI 不额外启动桥接进程 |
-| 大会话只解析一次、模型目录刷新移出启动路径 | 直接继承；模型列表兜底关闭创建期联网，避免拖慢服务监听 |
-| 动态工具加载和工具搜索 | 暂不全局自动开启；召回和代理协议未经验证时会漏工具或破坏请求 |
-| 约束采样 | PiAgentUI 自有且 Schema 固定的工具使用 `strict: prefer`；模型必须显式启用“严格工具参数”，动态 MCP 工具不继承 |
-| 供应商 OAuth、凭据导出、TUI 展示增强 | 底层能力继续保留；不在 Web UI 增加当前没有工作流需求的入口 |
-| TypeBox 1.3.7 与更严格流终止错误 | 已统一依赖版本并覆盖核心、UI、类型和生产构建回归 |
+| TranscriptContext、SDK 事件与模型测试 | 使用 system message 的工具和提示；延续 `agent_settled`、重试、总结与完整用量统计 |
+| 原生图片模型 | 使用 `ImageModel` / `generateImages`；现有协议注册为 Provider operation；宿主保留任务账本、去重、落盘和原会话续跑 |
+| chat / image / classifier 混合目录 | 保存聊天供应商不会覆盖非聊天目录；视频、音频和 Embedding 继续使用现有宿主执行器 |
+| 原生 PowerShell | “完整”工具预设可用；目录 guard 与嵌套工具调用生效；默认 read/bash/edit/write 不变 |
+| exposure 与工具搜索 | 延迟 MCP 按原生 exposure 注册；英文复用 Pi BM25 / stemming，中文与准确名称保留宿主召回；保持旧历史工具名 |
+| Codemode | 项目显式开启；复用 Pi 执行器、通过 `ctx.executeTool` 调用工具；原生裸模型访问关闭 |
+| Virtual models / classifier | `pinory.modelRouting` 可注册规则型 Virtual Model；默认关闭且零额外请求。Classifier 只有配置 `enabled: true` 才在虚拟模型路由中调用，每轮会增加一次分类请求，默认不启用 |
+| 缓存预热 | 宿主固定 `off`；保留普通 Provider 缓存利用 |
+| 独立 pi-mcp | 延迟连接仍由宿主管理；新版协议通过官方 SDK2 的隔离适配，详情见 `mcp.md` |
+| pi-durable | 无收费隔离恢复验证；不导入默认聊天路径、不迁移现有 JSONL |
 
 ## 新版入口取舍
 
 | 能力 | 当前取舍 | 原因 |
 | --- | --- | --- |
-| 动态工具加载 / 工具搜索 | 未全局启用 | 首轮隐藏工具后必须依赖召回器；关键词召回会漏工具，非原生延迟协议还会改变缓存前缀。这是唯一因 Agent 能力损失风险而明确暂缓的优化。 |
+| 动态工具加载 / 工具搜索 | 已适配现有 deferred MCP | 只对配置为延迟的工具使用；准确引用可在首个请求前本地激活。搜索默认返回 3 个、最多 6 个，不启动 worker 或调用模型。现有 eager 工具不自动隐藏。 |
 | Constrained Sampling | 有限启用 | `turn_plan`、图片/视频/语音能力工具和延迟工具搜索使用 JSON Schema `prefer`。模型设置中的“严格工具参数”默认关闭，确认模型和代理均支持后才按 API 写入 `compat.supportsStrictMode=true`（OpenAI/Google）或 `compat.supportsStrictTools=true`（Anthropic）；Provider 默认写入 `false`，因此未启用时仍走普通工具调用。任意 MCP schema 不自动继承，不使用 `require` 或 Grammar。该功能主要减少工具参数错误，不直接减少 Schema Token。 |
 | 启动期模型目录联网刷新 | 继续关闭 | 保持服务快速监听且不依赖外网。当前模型配置与手动拉取路径不受影响，代价只是启动时不自动发现远端新模型。 |
-| Pi OAuth、凭据导出和完整 Provider 扩展入口 | 不复制到 Web UI | PiAgentUI 已有模型配置和 Secret Provider/Broker；再加一套控制面会造成状态分叉，不会提升现有 Agent 能力。 |
-| TUI renderer、`outputPad` 和终端交互增强 | 不接入 | PiAgentUI 使用自己的 Web 信息流，这些接口只服务 Pi TUI。 |
+| Codemode | 默认关闭 | 在项目 `.pi/settings.json` 中设置 `pinory.codemodeEnabled: true` 后加载。嵌套调用串行经过工具钩子、目录限制和秘密策略；脚本存储只接受小型 JSON，媒体返回路径。工具预设为“关闭”时不会加载。 |
+| 功能模型的脚本入口 | 通过宿主工具 | `models` 脚本 API 不暴露，避免绕过默认模型、去重、任务账本和预算；可用 `tools.image_generate` 等受管入口。 |
+| Pi OAuth、凭据导出和完整 Provider 扩展入口 | 不复制到 Web UI | Pinory 已有模型配置和 Secret Provider/Broker；再加一套控制面会造成状态分叉，不会提升现有 Agent 能力。 |
+| TUI renderer、`outputPad` 和终端交互增强 | 不接入 | Pinory 使用自己的 Web 信息流，这些接口只服务 Pi TUI。 |
 | Prompt cache miss notice | 不显示为聊天消息 | 只增加可观测性和界面噪音，不减少 Token；现有用量统计已覆盖缓存读。 |
+
+## 可选模型路由
+
+模型路由配置写在全局或项目 `.pi/settings.json` 的 `pinory.modelRouting`，不写入 Vite 配置。全局配置提供默认值，项目配置可以覆盖同名设置。`enabled` 默认为 `false`，关闭时不会注册虚拟模型，也不会增加启动工作或模型请求。
+
+规则型 Virtual Model 只在请求前根据本地上下文选择已配置的物理模型，支持 `has_image`、`thinking_high`、`long_context` 和 `has_tools`。Pi 会继续在会话中显示虚拟模型选择，并在 assistant 消息中记录实际物理模型。
+
+Classifier 路由是显式高成本选项：配置 `classifier.enabled: true` 后，每次由虚拟模型路由都会先调用一次分类模型，再选择 `trueTarget` 或 `falseTarget`。这会增加一次请求和 token，未启用时绝不会调用。配置示例见 `docs/model-routing.md`。
 
 ## 提示词与工具
 
-核心工具提示应只保留调用条件和必要约束。PiAgentUI 的自定义 `SYSTEM.md` 模式不消费 `promptSnippet` 和 `promptGuidelines`；工具能力与参数放在 schema `description`，无法从 schema 推导的调用条件才由扩展通过 `before_agent_start` 注入一次。
+核心工具提示应只保留调用条件和必要约束。Pinory 的自定义 `SYSTEM.md` 模式不消费 `promptSnippet` 和 `promptGuidelines`；工具能力与参数放在 schema `description`，无法从 schema 推导的调用条件才由扩展通过 `before_agent_start` 注入一次。
 
-Pi 支持动态工具加载，但 PiAgentUI 不自动隐藏现有工具。只有具备可靠工具目录和召回策略的扩展才可启用：
+Pi 支持动态工具加载，但 Pinory 不自动隐藏现有工具。只有具备可靠工具目录和召回策略的扩展才可启用：
 
 1. 保持一个小型 loader 工具始终激活。
 2. 新工具只能增量激活，不能在同一步替换活动工具集。
 3. 延迟工具依赖自身 `description`，不要附加会改变系统提示词的 `promptSnippet` 或 `promptGuidelines`。
 4. 自定义代理只有验证支持对应原生协议后，才能声明 `supportsToolSearch` 或 `supportsToolReferences`。
 
-简单关键词检索容易漏掉工具，会直接损失 Agent 能力，因此不能只为了降低 Token 默认启用。
+延迟工具必须具备有效目录和召回策略；未经确认的自定义代理不声明原生远端搜索协议支持。具体行为见 `capability-loading.md`。
 
 ## 升级检查
 

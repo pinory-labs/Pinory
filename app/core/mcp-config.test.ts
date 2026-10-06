@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +7,7 @@ import test from "node:test";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import {
   invalidateMcpToolCaches,
+  ensureMcpToolMetadata,
   mcpServerPlanFingerprint,
   mcpServerSchemaFingerprint,
   readCachedMcpTools,
@@ -19,6 +21,39 @@ import {
 } from "./mcp-plan.ts";
 import { readPluginManifest } from "./plugin-manifest.ts";
 import { createPiAgentUiResourceOptions } from "./resource-policy.ts";
+import { cacheDir } from "./paths.ts";
+import { pathKey } from "./path-utils.ts";
+import { migrateRuntimeLayout } from "./runtime-layout.ts";
+
+test("legacy MCP cache survives directory migration without connecting, within its project and original protocol", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-legacy-cache-"));
+  const pluginId = `legacy-${process.pid}-${Date.now()}`;
+  const plan: McpServerPlan = { projectPath: root, pluginId, pluginName: "Legacy", pluginPath: root,
+    pluginVersion: "1", manifestFingerprint: "fixture", serverName: "http", toolPrefix: "fixture__",
+    config: { transport: "streamable-http", url: "http://127.0.0.1:9/mcp" } };
+  const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const schemaFingerprint = hash({ pluginId, pluginPath: pathKey(root), pluginVersion: "1", manifestFingerprint: "fixture", serverName: "http", transport: "streamable-http", url: plan.config.url });
+  const configFingerprint = hash({ projectPath: pathKey(root), schemaFingerprint });
+  const tools = [{ name: "fixture", inputSchema: { type: "object" } }];
+  const toolCacheDir = join(cacheDir, "mcp-tools");
+  const legacyDir = join(root, ".pinory", "mcp-tools");
+  mkdirSync(legacyDir, { recursive: true });
+  const file = join(toolCacheDir, `${configFingerprint.slice(0, 16)}.json`);
+  writeFileSync(join(legacyDir, `${configFingerprint.slice(0, 16)}.json`), JSON.stringify({ ...plan, generatedAt: new Date().toISOString(), status: "fresh", schemaFingerprint, configFingerprint, schemaHash: hash(tools), tools }));
+  try {
+    assert.equal(readCachedMcpTools(plan), undefined);
+    migrateRuntimeLayout({ appHomeDir: root, runtimeHomeDir: join(root, "runtime-home"), hostStateDir: join(root, ".pi", "pinory"), cacheDir });
+    assert.equal(existsSync(join(root, ".pinory")), false);
+    assert.equal(existsSync(file), true);
+    assert.equal(readCachedMcpTools({ ...plan, projectPath: join(root, "other") }), undefined);
+    assert.equal(readCachedMcpTools({ ...plan, config: { ...plan.config, protocolVersion: "2026-07-28" } }), undefined);
+    assert.deepEqual(readCachedMcpTools(plan), tools);
+    assert.equal(existsSync(file), false);
+    assert.ok(existsSync(join(toolCacheDir, `${mcpServerPlanFingerprint(plan).slice(0, 16)}.json`)));
+    assert.deepEqual(await ensureMcpToolMetadata([plan]), []);
+    assert.equal(readCachedMcpTools({ ...plan, projectPath: join(root, "other") }), undefined);
+  } finally { invalidateMcpToolCaches({ pluginId, pluginPath: root }); rmSync(root, { recursive: true, force: true }); }
+});
 
 test("plugin manifests preserve bounded MCP request and restart settings", () => {
   const root = mkdtempSync(join(tmpdir(), "piagentui-mcp-config-"));

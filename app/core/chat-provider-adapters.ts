@@ -1,4 +1,4 @@
-import type { Api, Model } from '@earendil-works/pi-ai';
+import type { Api, Model, StreamOptions, ModelsRequestTransforms } from '@earendil-works/pi-ai';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { resolveChatRequestHeaders, chatProtocolDefaults, hasAutomaticChatHeaders } from '../shared/chat-protocol-defaults.ts';
 import { resolveModelConnection } from '../shared/model-connections.ts';
@@ -10,7 +10,7 @@ const ownedRegistrations = new WeakMap<ModelRuntime, Map<string, ReturnType<Mode
 function installRequestPolicy(runtime: ModelRuntime, providers: Map<string, UiModelConfigProvider>) {
   // Extension stream callbacks only handle the supplier's default API. This public
   // boundary also handles per-model API overrides and compaction.
-  const prepareOptions = <T extends Parameters<ModelRuntime['streamSimple']>[2]>(model: Model<Api>, options: T): T => {
+  const prepareOptions = <T extends (StreamOptions & ModelsRequestTransforms) | undefined>(model: Model<Api>, options: T): T => {
     const provider = providers.get(model.provider);
     if (!provider || runtime.getRegisteredProviderConfig(model.provider) !== ownedRegistrations.get(runtime)?.get(model.provider)) return options;
     const connection = resolveModelConnection(provider, model);
@@ -71,7 +71,8 @@ export async function installConfiguredChatAdapters(runtime: ModelRuntime): Prom
       return { ...effective, compat: { ...defaults.compat, ...model.compat } as Model<Api>['compat'], thinkingLevelMap: defaults.thinkingLevelMap };
     });
     if (models.length) {
-      runtime.registerProvider(provider.name, { api: provider.api as Api, models });
+      const otherModels = runtime.getAllModels(provider.name).filter(model => model.type === 'image' || model.type === 'classifier');
+      runtime.registerProvider(provider.name, { api: provider.api as Api, models: [...models, ...otherModels] });
       ownedRegistrations.get(runtime)!.set(provider.name, runtime.getRegisteredProviderConfig(provider.name));
     }
   }

@@ -33,10 +33,12 @@ test("legacy preferences migrate without backup files; connection and compatibil
   assert.deepEqual(model.capabilities, { operations: ["text", "keyframe"], maxInputImages: 5 });
   assert.equal(model.transport?.referenceImageFormat, "url");
   const stored = JSON.parse(readFileSync(modelsFile, "utf8"));
-  assert.equal(stored.piagentui.capabilityConfigVersion, 2);
-  assert.equal(stored.piagentui.capabilityModels.videoGeneration.models[0].defaultVideoSize, undefined);
-  assert.equal(stored.piagentui.capabilityModels.videoGeneration.models[0].defaultImageSize, undefined);
-  assert.equal(stored.piagentui.capabilityModels.videoGeneration.models[0].vendorField, 9);
+  assert.equal(stored.piagentui, undefined);
+  assert.equal(stored.pinory.hostConfigVersion, 1);
+  assert.equal(stored.pinory.capabilityConfigVersion, 2);
+  assert.equal(stored.pinory.capabilityModels.videoGeneration.models[0].defaultVideoSize, undefined);
+  assert.equal(stored.pinory.capabilityModels.videoGeneration.models[0].defaultImageSize, undefined);
+  assert.equal(stored.pinory.capabilityModels.videoGeneration.models[0].vendorField, 9);
   const migrated = readFileSync(modelsFile, "utf8");
   readModelsConfig();
   assert.equal(readFileSync(modelsFile, "utf8"), migrated);
@@ -46,9 +48,9 @@ test("legacy preferences migrate without backup files; connection and compatibil
   const saved = JSON.parse(readFileSync(modelsFile, "utf8"));
   assert.deepEqual(saved.providers, JSON.parse(old).providers);
   assert.deepEqual(saved.unrelated, { keep: true });
-  assert.equal(saved.piagentui.otherSetting, 7);
-  assert.equal(saved.piagentui.capabilityModels.videoGeneration.groupSetting, true);
-  assert.equal(saved.piagentui.capabilityModels.videoGeneration.models[0].vendorField, 9);
+  assert.equal(saved.pinory.otherSetting, 7);
+  assert.equal(saved.pinory.capabilityModels.videoGeneration.groupSetting, true);
+  assert.equal(saved.pinory.capabilityModels.videoGeneration.models[0].vendorField, 9);
 });
 
 test("internal capabilities round-trip and clearing connection overrides restores provider inheritance", () => {
@@ -69,7 +71,7 @@ test("internal capabilities round-trip and clearing connection overrides restore
   reloaded.imageGeneration.models[0]!.apiKey = "";
   reloaded.textToSpeech.models[0]!.defaults = undefined;
   saveCapabilityModelsConfig({ capabilityModels: reloaded });
-  const model = JSON.parse(readFileSync(modelsFile, "utf8")).piagentui.capabilityModels.imageGeneration.models[0];
+  const model = JSON.parse(readFileSync(modelsFile, "utf8")).pinory.capabilityModels.imageGeneration.models[0];
   assert.equal(model.baseUrl, undefined);
   assert.equal(model.apiKey, undefined);
   assert.equal(readModelsConfig().capabilityModels.textToSpeech.models[0]!.defaults, undefined);

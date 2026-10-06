@@ -65,8 +65,17 @@ export function onSequencedSessionEvent(listener: SequencedSessionEventListener)
   };
 }
 
-export function getSessionReplayEvents(sessionId: string, afterSeq = 0): SequencedSessionEvent[] {
+export function getSessionReplayEvents(sessionId: string, afterSeq = 0, activeOnly = false): SequencedSessionEvent[] {
   const events = replayEventsBySession.get(sessionId) ?? [];
+  if (activeOnly && afterSeq === 0) {
+    // History supplies settled turns; replay only the unfinished turn on first load.
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      if (events[index].event.type === "agent_settled") {
+        afterSeq = events[index].seq;
+        break;
+      }
+    }
+  }
   return events.filter((event) => event.seq > afterSeq);
 }
 

@@ -4,10 +4,13 @@ import { readFileSync } from "node:fs";
 import {
   createAgentSessionFromServices,
   createAgentSessionServices,
+  createBashToolDefinition,
+  createPowerShellToolDefinition,
   SessionManager,
   SettingsManager,
   stripFrontmatter,
-  type AgentSession
+  type AgentSession,
+  type BashOperations
 } from "@earendil-works/pi-coding-agent";
 import { type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { clampChatThinkingLevel } from "../shared/chat-protocol-defaults.ts";
@@ -20,6 +23,7 @@ import { projectSessionTreeForTransport, pruneHistoryImageBlocks } from "./histo
 import { extensionPluginName, readPluginEnableState } from "./plugin-manifest.ts";
 import "./plugin-host-api.ts";
 import { createPiAgentUiResourceOptions } from "./resource-policy.ts";
+import { projectCodemodeEvent } from "./governed-codemode.ts";
 import { applyPiAgentUiEnvironment } from "./runtime-env.ts";
 import { cacheSessionPath } from "./session-reader.ts";
 import { resolveSessionEntryPath } from "./session-path.ts";
@@ -27,10 +31,12 @@ import { hasActiveMediaTaskForSession } from "./media-task-registry.ts";
 import { notifySessionRuntimeEvent } from "./session-events.ts";
 import { installResponsesStreamGuard } from "./responses-stream-guard.ts";
 import { installConfiguredChatAdapters, refreshConfiguredChatAdapters } from "./chat-provider-adapters.ts";
+import { registerConfiguredVirtualModels } from "./model-routing.ts";
 import type { ModelConfigChange } from './model-config-changes.ts';
 import { isCapabilityToolEnabledInProject, readProjectRuntimeSettings } from './project-settings.ts';
 import type { UiModelCapabilityKind } from './model-config.ts';
 import { deferredMcpToolNames } from "./mcp-plan.ts";
+import { createPinoryBashOperations } from "./security/pi-bash.ts";
 import { pathKey } from "./path-utils.ts";
 import type { JsonValue, RpcCommand } from "./types.ts";
 import type { AgentSessionLike } from "./pi-types.ts";
@@ -56,7 +62,7 @@ export interface AgentEvent {
 export type PiRpcEvent = AgentEvent;
 type EventListener = (event: AgentEvent) => void;
 type ThinkingLevel = ModelThinkingLevel;
-const allCodingToolNames = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+const allCodingToolNames = ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"];
 const allCodingToolNameSet = new Set<string>(allCodingToolNames);
 // AgentSessionWrapper
 // Wraps AgentSession with the same interface the rest of the app expects
@@ -74,9 +80,11 @@ export class AgentSessionWrapper {
   private modelConfigRefreshPromise: Promise<void> | null = null;
   private _alive = true;
   readonly inner: AgentSessionLike;
+  private readonly bashOperations?: BashOperations;
 
-  constructor(inner: AgentSessionLike) {
+  constructor(inner: AgentSessionLike, bashOperations?: BashOperations) {
     this.inner = inner;
+    this.bashOperations = bashOperations;
   }
 
   get sessionId(): string {
@@ -127,7 +135,7 @@ export class AgentSessionWrapper {
   start(): void {
     pruneHistoryImageBlocks(this.inner.messages, { pruneAllImages: true });
     this.unsubscribe = this.inner.subscribe((event) => {
-      const normalized = this.annotateClientIdsForEvent(event as AgentEvent);
+      const normalized = this.annotateClientIdsForEvent(projectCodemodeEvent(event) as AgentEvent);
       this.resetIdleTimer();
       notifySessionRuntimeEvent({ sessionId: this.sessionId, event: normalized });
       for (const listener of this.listeners) listener(normalized);
@@ -324,7 +332,8 @@ export class AgentSessionWrapper {
       case "bash":
         assertCommandAllowedByDirectoryRestriction(this.inner.sessionManager.getCwd(), typedCommand.command);
         return cloneToJsonValue(await this.inner.executeBash(typedCommand.command, undefined, {
-          excludeFromContext: typedCommand.excludeFromContext
+          excludeFromContext: typedCommand.excludeFromContext,
+          ...(this.bashOperations ? { operations: this.bashOperations } : {})
         }));
       case "abort_bash":
         this.inner.abortBash();
@@ -610,10 +619,13 @@ export async function startRpcSession(
 
   const starting = (async () => {
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: true });
+    // Host background requests are opt-in; Pi 1.0 otherwise warms caches with model calls.
+    settingsManager.getCacheWarmingMode = () => "off";
     const resourceLoaderOptions = await createPiAgentUiResourceOptions({
       cwd,
       agentDir,
-      settingsManager
+      settingsManager,
+      noTools: toolNames?.length === 0
     });
     const services = await createAgentSessionServices({
       cwd,
@@ -622,6 +634,7 @@ export async function startRpcSession(
       resourceLoaderOptions
     });
     await installConfiguredChatAdapters(services.modelRuntime);
+    registerConfiguredVirtualModels(services.modelRuntime, cwd);
     const sessionManager = sessionFile
       ? SessionManager.open(sessionFile, sessionDir)
       : SessionManager.create(cwd, sessionDir, options.newSessionId ? { id: options.newSessionId } : undefined);
@@ -633,10 +646,16 @@ export async function startRpcSession(
     }
 
     const initialTools = toolNames?.length === 0 ? [] : undefined;
+    const bashOperations = createPinoryBashOperations({ projectDir: cwd, sessionId: sessionManager.getSessionId(), source: "pi", shell: "bash" });
+    const powershellOperations = createPinoryBashOperations({ projectDir: cwd, sessionId: sessionManager.getSessionId(), source: "pi", shell: "powershell" });
     const { session: inner } = await createAgentSessionFromServices({
       services,
       sessionManager,
-      ...(initialTools !== undefined ? { tools: initialTools } : {})
+      ...(initialTools !== undefined ? { tools: initialTools } : {}),
+      customTools: [
+        createBashToolDefinition(cwd, { operations: bashOperations }),
+        createPowerShellToolDefinition(cwd, { operations: powershellOperations })
+      ] as any
     });
     const typedInner = inner as AgentSessionLike;
     installResponsesStreamGuard(typedInner);
@@ -645,11 +664,9 @@ export async function startRpcSession(
     if (toolNames && toolNames.length > 0) {
       inner.setActiveToolsByName(expandToolPresetNames(typedInner, toolNames));
     }
-    if (toolNames?.length === 0) {
-      inner.agent.state.systemPrompt = "";
-    }
 
-    const wrapper = new AgentSessionWrapper(typedInner);
+    const rpcBashOperations = createPinoryBashOperations({ projectDir: cwd, sessionId: sessionManager.getSessionId(), source: "rpc", shell: "bash" });
+    const wrapper = new AgentSessionWrapper(typedInner, rpcBashOperations);
     wrapper.start();
 
     const realSessionId = inner.sessionId;
@@ -687,6 +704,7 @@ function getSessionState(session: AgentSession): JsonValue {
     autoCompactionEnabled: session.autoCompactionEnabled,
     autoRetryEnabled: session.autoRetryEnabled,
     messageCount: session.messages.length,
+    internalMessageCount: session.messages.reduce((count, message) => count + Number(message.role === "system"), 0),
     pendingMessageCount: session.pendingMessageCount,
     sessionStats: normalizeSessionStats(sessionStats),
     contextUsage: contextUsage

@@ -8,7 +8,8 @@
     "listener": {
       "entry": "./index.ts",
       "start": "startPiChannelsProject",
-      "stop": "stopPiChannelsProject"
+      "stop": "stopPiChannelsProject",
+      "network": "allow"
     }
   },
   "configPanel": {

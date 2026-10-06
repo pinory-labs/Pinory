@@ -1,7 +1,13 @@
+import { runExtensionConfigPanelProcess } from "../core/extension-config-panel.ts";
 import { chatProtocolDefaults } from "../shared/chat-protocol-defaults.ts";
 import { createServer, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
+import { handleBrowserApi, invalidateBrowserViewers } from "./browser-api.ts";
+import { handleAppApi } from "./app-api.ts";
+import { readFileImageMetadata } from "./file-image-preview.ts";
+import { invalidateAppConnections } from "../core/apps/service.ts";
+import { upgradeBrowserDisplay } from "./browser-display-bridge.ts";
+import { revokeBrowserPlugin, stopBrowserServices } from "../core/browser/service.ts";
 import { createHmac, randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
 import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
@@ -9,6 +15,7 @@ import type { SessionEntry, Skill } from "@earendil-works/pi-coding-agent";
 import { dispatchAgentCommand } from "./agent-command.ts";
 import { readCapabilityModelDetails } from "../shared/media-capabilities.ts";
 import { fetchProviderModelCatalog, saveDefaultChatModel } from "../core/model-config.ts";
+import { registerConfiguredVirtualModels } from "../core/model-routing.ts";
 import { assertCapabilityModelProtocols, deleteProviderConfig, fetchProviderModelIds, normalizeDeveloperRoleMode, normalizeMaxTokensField, normalizeRuntimeModelInput, normalizeSessionAffinityFormat, normalizeThinkingCompatFormat, normalizeThinkingLevelMap, readModelsConfig, saveCapabilityModelsConfig, saveProviderConfig, testProviderModel, type UiCapabilityModelConfig, type UiModelCapabilityGroups, type UiModelCapabilityKind, type UiModelConfigModel, type UiModelsConfig } from "../core/model-config.ts";
 import {
   agentDir,
@@ -47,14 +54,14 @@ import {
 } from "../core/plugin-manifest.ts";
 import { discoverPluginResources } from "../core/plugin-discovery.ts";
 import type { McpServerPlan } from "../core/mcp-plan.ts";
-import { isDirectoryRestrictionMode, readProjectRuntimeSettings, writeProjectRuntimeSettings } from "../core/project-settings.ts";
+import { isApprovalMode, isDirectoryRestrictionMode, isExecutionProfile, readProjectRuntimeSettings, writeProjectRuntimeSettings } from "../core/project-settings.ts";
 import { applyResourceImport, previewResourceImport, type ResourceImportKind, type ResourceImportScope } from "../core/resource-import.ts";
 import { PluginTransactionError, removePathTransaction } from "../core/plugin-transaction.ts";
 import { setPluginLifecycleCoordinator } from "../core/plugin-lifecycle-coordinator.ts";
 import { cleanupOrphanedMcpWorkers, listMcpRuntimes, stopMcpRuntimes } from "../core/mcp-runtime-registry.ts";
 import { readAppAuthSettings, verifyAppPassword, verifyAuthToken, type AppAuthSettings } from "../core/auth-settings.ts";
 import { isPathInsideDirectory, isSameOrInsideDirectory, normalizePathInput, normalizeRelativePathForCompare, pathKey } from "../core/path-utils.ts";
-import { createPiAgentUiEnvironment } from "../core/runtime-env.ts";
+import { createPiAgentUiEnvironment, ensurePiAgentUiRuntimeDirs } from "../core/runtime-env.ts";
 import { getSessionReplayEvents, onSequencedSessionEvent, type SequencedSessionEvent } from "../core/session-events.ts";
 import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiFilePreview, UiMessagePage, UiPluginConfigPanel, UiProject, UiPromptFile, UiResourceItem, UiSkillItem } from "../core/types.ts";
 import { estimateBase64DecodedBytes, mediaInputDefaultMaxDecodeBytes } from "../shared/media-policy.ts";
@@ -84,8 +91,8 @@ import { callPluginServerApi, invalidatePluginServerApiModules } from "./plugin-
 import { createMessagePage, normalizeSessionPathMessages } from "./session-message-projection.ts";
 import { findEnabledPluginUiPanel, resolvePluginUiPanelAsset, resolvePluginUiPanelHostedMedia, resolvePluginUiPanelMedia } from "../core/plugin-ui-panels.ts";
 import { invalidatePluginUiRuntime, isPluginUiActionPayloadValid, loadPluginUiRuntime } from "../core/plugin-ui-runtime.ts";
-import { requiresApiAuthentication } from "./api-auth-policy.ts";
-import { authCookieName, clearAuthCookie, createAuthCookie, parseCookies } from "./auth-cookie.ts";
+import { isAppViewPath, requiresApiAuthentication } from "./api-auth-policy.ts";
+import { clearAuthCookies, createAuthCookie, readAuthCookie } from "./auth-cookie.ts";
 import { applyGitReviewAction, readGitReviewDiff, readGitReviewSummary, type GitReviewAction } from "../core/git-review.ts";
 import { emptyTurnReview, readLatestTurnReview, readLatestTurnReviewDiff } from "../core/turn-review.ts";
 import {
@@ -102,9 +109,17 @@ import {
 import { SecretBroker, SecretBrokerError, configureSecretBroker, secretBroker } from "../core/secret-broker.ts";
 import { SecretProviderRegistry } from "../core/secret-provider-registry.ts";
 import { collectCapabilityCatalog, publicCapability, type CapabilityCatalogEntry } from "../core/capability-catalog.ts";
+import { readWebAccessSettings } from "../core/web-settings.ts";
+import { rejectDisallowedWebHost, rejectDisallowedWebUpgrade } from "./web-host-policy.ts";
+import { getSecurityRuntime } from "../core/security/runtime.ts";
+import { authorizeExecutionAsync } from "../core/execution-policy.ts";
+import { ExecutionRunner } from "../core/security/runner.ts";
+import { runnerConfigStore } from "../core/security/runner-config.ts";
+import { runnerConfigurationStatus, checkContainerRunner } from "../core/security/runner-probe.ts";
 
-const host = process.env.PIAGENTUI_HOST ?? "127.0.0.1";
-const port = Number.parseInt(process.env.PIAGENTUI_PORT ?? "30143", 10);
+const host = process.env.PINORY_HOST ?? process.env.PIAGENTUI_HOST ?? "127.0.0.1";
+const port = Number.parseInt(process.env.PINORY_PORT ?? process.env.PIAGENTUI_PORT ?? "30143", 10);
+const webAccess = readWebAccessSettings(globalSettingsFile);
 const uiPanelSessionOwnershipCacheTtlMs = 30_000;
 const uiPanelSessionOwnershipCacheLimit = 512;
 const uiPanelSessionOwnershipCache = new Map<string, { projectPath: string; expiresAt: number }>();
@@ -115,6 +130,22 @@ const runtimePreloadDelayMs = 1200;
 const projectPluginStartupDelayMs = 5000;
 const requestBodyMaxBytes = mediaInputDefaultMaxDecodeBytes;
 let runtimePreloadScheduled = false;
+
+type ModelAuthOperationState = {
+  operationId: string;
+  providerId: string;
+  status: "running" | "waiting_for_prompt" | "succeeded" | "failed";
+  events: Array<Record<string, unknown>>;
+  prompt?: Record<string, unknown>;
+  promptResolve?: (value: string) => void;
+  promptReject?: (error: Error) => void;
+  error?: string;
+  controller: AbortController;
+  createdAt: number;
+};
+
+const modelAuthOperations = new Map<string, ModelAuthOperationState>();
+const modelAuthOperationTtlMs = 10 * 60 * 1000;
 
 const secretProviderRegistry = new SecretProviderRegistry();
 
@@ -129,8 +160,10 @@ setPluginLifecycleCoordinator({
   }
 });
 
+ensurePiAgentUiRuntimeDirs();
 Object.assign(process.env, createPiAgentUiEnvironment());
-process.env.PIAGENTUI_SECRET_BROKER_URL ??= `http://127.0.0.1:${port}`;
+process.env.PINORY_SECRET_BROKER_URL ??= process.env.PIAGENTUI_SECRET_BROKER_URL ?? `http://127.0.0.1:${port}`;
+process.env.PIAGENTUI_SECRET_BROKER_URL = process.env.PINORY_SECRET_BROKER_URL;
 configureSecretBroker(new SecretBroker((projectPath, secretRef, options) => secretProviderRegistry.resolve(projectPath, secretRef, options)));
 
 class HttpError extends Error {
@@ -176,11 +209,15 @@ const server = createServer(async (request, response) => {
 try {
   await cleanupOrphanedMcpWorkers();
 } catch (error) {
-  console.warn(`[PiAgentUI] MCP orphan cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+  console.warn(`[Pinory] MCP orphan cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
 }
 
+server.on("upgrade", (request, socket, head) => {
+  rejectDisallowedWebUpgrade(request, socket, webAccess);
+  if (!socket.destroyed && !upgradeBrowserDisplay(request, socket, head)) socket.destroy();
+});
 server.listen(port, host, () => {
-  console.log(`PiAgentUI server listening on http://${host}:${port}`);
+  console.log(`Pinory server listening on http://${host}:${port}`);
   scheduleStartupProjectPluginServices();
 });
 
@@ -255,8 +292,25 @@ async function getLoadedRpcSession(sessionId: string) {
 }
 
 async function route(request: IncomingMessage, response: ServerResponse): Promise<void> {
-  const url = new URL(request.url ?? "/", `http://${request.headers.host ?? `${host}:${port}`}`);
+  const url = new URL(request.url ?? "/", "http://localhost");
   const pathname = url.pathname;
+
+  // The private worker channel has its own direct-loopback and runtime-token checks.
+  if (pathname.startsWith("/api/_secret-broker/")) {
+    if (!isDirectLoopbackRequest(request)) {
+      sendJson(response, 403, { error: "Secret broker only accepts direct loopback connections" }, noStoreHeaders());
+      return;
+    }
+    await handleSecretBrokerWorkerRequest(request, response, pathname);
+    return;
+  }
+
+  if (rejectDisallowedWebHost(request, response, webAccess)) return;
+
+  // Opaque App frames can load their assets, but cannot call host APIs directly.
+  if (request.headers.origin === "null" && pathname.startsWith("/api/") && !isAppViewPath(pathname)) {
+    sendJson(response, 403, { error: "App frames must use the host adapter" }); return;
+  }
 
   if (pathname === "/api/auth/status" && request.method === "GET") {
     sendJson(response, 200, getAuthStatus(request, response));
@@ -270,17 +324,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/auth/logout" && request.method === "POST") {
     sendJson(response, 200, { success: true }, {
-      "Set-Cookie": clearAuthCookie()
+      "Set-Cookie": clearAuthCookies()
     });
-    return;
-  }
-
-  if (pathname.startsWith("/api/_secret-broker/")) {
-    if (!isDirectLoopbackRequest(request)) {
-      sendJson(response, 403, { error: "Secret broker only accepts direct loopback connections" }, noStoreHeaders());
-      return;
-    }
-    await handleSecretBrokerWorkerRequest(request, response, pathname);
     return;
   }
 
@@ -787,6 +832,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
         ...importOptions,
         overwrite: readOptionalBoolean(body, "overwrite") ?? false,
         stopResources: async (preview) => {
+          if (preview.kind === "app") { invalidateAppConnections(preview.id, preview.scope === "global" ? undefined : project.path); return; }
           if (preview.kind !== "plugin") return;
           await stopPluginResourcesForMutation(project.path, preview.scope, preview.id, preview.targetPath);
         },
@@ -1280,7 +1326,17 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       sendJson(response, 400, { error: "directoryRestriction 必须是 unrestricted 或 project" });
       return;
     }
-    const settings = writeProjectRuntimeSettings(project.path, { directoryRestriction });
+    const executionProfile = readOptionalString(body, "executionProfile");
+    if (executionProfile !== undefined && !isExecutionProfile(executionProfile)) {
+      sendJson(response, 400, { error: "executionProfile 必须是 trusted-local 或 isolated-strict" });
+      return;
+    }
+    const approvalMode = readOptionalString(body, "approvalMode");
+    if (approvalMode !== undefined && !isApprovalMode(approvalMode)) {
+      sendJson(response, 400, { error: "approvalMode 必须是 smart、manual 或 off" });
+      return;
+    }
+    const settings = writeProjectRuntimeSettings(project.path, { directoryRestriction, executionProfile, approvalMode });
     await invalidateRpcSessions();
     sendJson(response, 200, settings);
     return;
@@ -1336,7 +1392,152 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/models-config" && request.method === "GET") {
     const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
-    sendJson(response, 200, withProjectCapabilityModelSettings(readModelsConfig(), project?.path));
+    const config = withProjectCapabilityModelSettings(readModelsConfig(), project?.path);
+    try {
+      const auth = await readModelsAuthState();
+      const authByProvider = new Map(auth.providers.map((item) => [item.providerId, item]));
+      sendJson(response, 200, {
+        ...config,
+        providers: config.providers.map((provider) => ({ ...provider, auth: authByProvider.get(provider.name) }))
+      });
+    } catch {
+      sendJson(response, 200, config);
+    }
+    return;
+  }
+
+  if (await handleAppApi({ request, response, url, findProject, readBody: readJsonBody, onAppsChanged: invalidateRpcSessions })) return;
+
+  if (pathname === "/api/browser" && request.method === "POST") {
+    sendJson(response, 200, await handleBrowserApi(await readJsonBody(request)), noStoreHeaders());
+    return;
+  }
+
+  if (pathname === "/api/security/runner-status" && request.method === "GET") {
+    sendJson(response, 200, runnerConfigurationStatus(), noStoreHeaders());
+    return;
+  }
+
+  if (pathname === "/api/security/runner-config" && request.method === "POST") {
+    try {
+      runnerConfigStore.save(await readJsonBody(request));
+      sendJson(response, 200, runnerConfigurationStatus(), noStoreHeaders());
+    } catch (error) { sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) }); }
+    return;
+  }
+
+  if (pathname === "/api/security/runner-check" && request.method === "POST") {
+    sendJson(response, 200, await checkContainerRunner(), noStoreHeaders());
+    return;
+  }
+
+  if (pathname === "/api/security/approvals" && request.method === "GET") {
+    const requestedProjectId = url.searchParams.get("projectId");
+    const project = requestedProjectId ? findProject(requestedProjectId) : listProjects()[0];
+    if (requestedProjectId && !project) { sendJson(response, 404, { error: "Project not found" }); return; }
+    sendJson(response, 200, { approvals: project ? getSecurityRuntime(project.path, readProjectRuntimeSettings(project.path)).approvals.list() : [] });
+    return;
+  }
+
+  if (pathname === "/api/security/grants" && request.method === "GET") {
+    const requestedProjectId = url.searchParams.get("projectId");
+    const project = requestedProjectId ? findProject(requestedProjectId) : listProjects()[0];
+    if (requestedProjectId && !project) { sendJson(response, 404, { error: "Project not found" }); return; }
+    sendJson(response, 200, { grants: project ? getSecurityRuntime(project.path, readProjectRuntimeSettings(project.path)).broker.listGrants() : [] });
+    return;
+  }
+
+  const securityApprovalMatch = pathname.match(/^\/api\/security\/approvals\/([^/]+)$/);
+  if (securityApprovalMatch && request.method === "POST") {
+    const body = await readJsonBody(request);
+    const requestedProjectId = readOptionalString(body, "projectId");
+    const project = requestedProjectId ? findProject(requestedProjectId) : listProjects()[0];
+    if (!project) { sendJson(response, 404, { error: "Project not found" }); return; }
+    const runtime = getSecurityRuntime(project.path, readProjectRuntimeSettings(project.path));
+    const action = readOptionalString(body, "action") ?? "deny";
+    const approvalId = decodeURIComponent(securityApprovalMatch[1]);
+    try {
+      if (action === "approve") {
+        const scope = readOptionalString(body, "scope");
+        const allowedScopes = new Set(["once", "session", "task", "project", "installation", "permanent"]);
+        const result = runtime.approvals.approve(approvalId, allowedScopes.has(scope ?? "") ? scope as never : "once");
+        sendJson(response, 200, { result });
+      } else if (action === "deny") {
+        runtime.approvals.deny(approvalId);
+        sendJson(response, 200, { success: true });
+      } else {
+        sendJson(response, 400, { error: "action 必须是 approve 或 deny" });
+      }
+    } catch (error) {
+      sendJson(response, 409, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
+  const securityGrantMatch = pathname.match(/^\/api\/security\/grants\/([^/]+)$/);
+  if (securityGrantMatch && request.method === "DELETE") {
+    const requestedProjectId = url.searchParams.get("projectId");
+    const project = requestedProjectId ? findProject(requestedProjectId) : listProjects()[0];
+    if (!project) { sendJson(response, 404, { error: "Project not found" }); return; }
+    const revoked = getSecurityRuntime(project.path, readProjectRuntimeSettings(project.path)).broker.revokeGrant(decodeURIComponent(securityGrantMatch[1]));
+    if (revoked) invalidateBrowserViewers(project.path);
+    sendJson(response, revoked ? 200 : 404, { revoked });
+    return;
+  }
+
+  if (pathname === "/api/models-auth" && request.method === "GET") {
+    sendJson(response, 200, await readModelsAuthState());
+    return;
+  }
+
+  if (pathname === "/api/models-auth/login" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    const operation = await startModelAuthLogin(readString(body, "providerId"));
+    sendJson(response, 202, publicModelAuthOperation(operation));
+    return;
+  }
+
+  const modelAuthOperationMatch = pathname.match(/^\/api\/models-auth\/login\/([^/]+)$/);
+  if (modelAuthOperationMatch && request.method === "GET") {
+    const operation = modelAuthOperations.get(decodeURIComponent(modelAuthOperationMatch[1]));
+    if (!operation) {
+      sendJson(response, 404, { error: "OAuth 登录任务不存在或已过期" });
+      return;
+    }
+    sendJson(response, 200, publicModelAuthOperation(operation));
+    return;
+  }
+
+  const modelAuthPromptMatch = pathname.match(/^\/api\/models-auth\/login\/([^/]+)\/prompt$/);
+  if (modelAuthPromptMatch && request.method === "POST") {
+    const operation = modelAuthOperations.get(decodeURIComponent(modelAuthPromptMatch[1]));
+    if (!operation) {
+      sendJson(response, 404, { error: "OAuth 登录任务不存在或已过期" });
+      return;
+    }
+    if (operation.status !== "waiting_for_prompt" || !operation.promptResolve) {
+      sendJson(response, 409, { error: "当前没有等待输入的 OAuth 步骤" });
+      return;
+    }
+    const body = await readJsonBody(request);
+    const value = readString(body, "value");
+    const resolvePrompt = operation.promptResolve;
+    operation.prompt = undefined;
+    operation.promptResolve = undefined;
+    operation.promptReject = undefined;
+    operation.status = "running";
+    resolvePrompt(value);
+    sendJson(response, 200, publicModelAuthOperation(operation));
+    return;
+  }
+
+  if (pathname === "/api/models-auth/logout" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    const providerId = readString(body, "providerId");
+    const runtime = await createModelRuntime();
+    await runtime.logout(providerId);
+    await invalidateRpcSessions();
+    sendJson(response, 200, { success: true, auth: (await readModelsAuthState()).providers.find((item) => item.providerId === providerId) ?? null });
     return;
   }
 
@@ -1357,7 +1558,9 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       models: readModelConfigModels(body, "models")
     });
     const updateScope = await applyModelConfigChange(before, config);
-    sendJson(response, 200, { config, updateScope });
+    const auth = await readModelsAuthState().catch(() => ({ providers: [] }));
+    const authByProvider = new Map(auth.providers.map((item) => [item.providerId, item]));
+    sendJson(response, 200, { config: { ...config, providers: config.providers.map((provider) => ({ ...provider, auth: authByProvider.get(provider.name) })) }, updateScope });
     return;
   }
 
@@ -1366,7 +1569,9 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const before = readModelsConfig();
     const config = deleteProviderConfig(readString(body, "name"));
     const updateScope = await applyModelConfigChange(before, config);
-    sendJson(response, 200, { config, updateScope });
+    const auth = await readModelsAuthState().catch(() => ({ providers: [] }));
+    const authByProvider = new Map(auth.providers.map((item) => [item.providerId, item]));
+    sendJson(response, 200, { config: { ...config, providers: config.providers.map((provider) => ({ ...provider, auth: authByProvider.get(provider.name) })) }, updateScope });
     return;
   }
 
@@ -1573,12 +1778,12 @@ function isRequestAuthenticated(request: IncomingMessage, response: ServerRespon
 }
 
 function renewAuthCookie(request: IncomingMessage, response: ServerResponse): void {
-  const value = parseCookies(request.headers.cookie ?? "")[authCookieName];
+  const value = readAuthCookie(request.headers.cookie ?? "");
   if (value) response.setHeader("Set-Cookie", createAuthCookie(value));
 }
 
 function isAuthCookieValid(request: IncomingMessage, settings: AppAuthSettings): boolean {
-  const cookie = parseCookies(request.headers.cookie ?? "")[authCookieName];
+  const cookie = readAuthCookie(request.headers.cookie ?? "");
   if (!cookie) return false;
   if (settings.mode === "token") {
     return cookie.startsWith("token:") && verifyAuthToken(settings, cookie.slice("token:".length));
@@ -1609,7 +1814,142 @@ function isLocalRequest(request: IncomingMessage): boolean {
 }
 
 function isDirectLoopbackRequest(request: IncomingMessage): boolean {
-  return isLocalAddress(request.socket.remoteAddress ?? "");
+  return isLocalAddress(request.socket.remoteAddress ?? "")
+    && !Object.keys(request.headers).some(name => name === "forwarded" || name.startsWith("x-forwarded-"));
+}
+
+async function createModelRuntime() {
+  const { ModelRuntime } = await loadPiCodingAgent();
+  return ModelRuntime.create({
+    authPath: join(agentDir, "auth.json"),
+    modelsPath: globalModelsFile,
+    allowModelNetwork: false,
+    refreshOnCreate: false
+  });
+}
+
+function pruneModelAuthOperations(): void {
+  const cutoff = Date.now() - modelAuthOperationTtlMs;
+  for (const [id, operation] of modelAuthOperations) {
+    if (operation.createdAt < cutoff && operation.status !== "running" && operation.status !== "waiting_for_prompt") {
+      modelAuthOperations.delete(id);
+    }
+  }
+}
+
+async function readModelsAuthState() {
+  const runtime = await createModelRuntime();
+  const config = readModelsConfig();
+  return {
+    providers: config.providers.map((provider) => {
+      const runtimeProvider = runtime.getProvider(provider.name);
+      const oauth = runtimeProvider?.auth.oauth;
+      const status = runtime.getProviderAuthStatus(provider.name);
+      const oauthConfigured = Boolean(oauth && runtime.isUsingOAuth(provider.name));
+      return {
+        providerId: provider.name,
+        oauthSupported: Boolean(oauth),
+        oauthConfigured,
+        ...(oauth?.name ? { oauthName: oauth.name } : {}),
+        ...(oauth?.loginLabel ? { oauthLoginLabel: oauth.loginLabel } : {}),
+        ...(oauth?.isSubscription !== undefined ? { oauthSubscription: oauth.isSubscription } : {}),
+        authType: oauthConfigured ? "oauth" : status.configured ? "api_key" : null,
+        configured: status.configured,
+        ...(status.source ? { source: status.source } : {})
+      };
+    })
+  };
+}
+
+function publicModelAuthOperation(operation: ModelAuthOperationState) {
+  return {
+    operationId: operation.operationId,
+    providerId: operation.providerId,
+    status: operation.status,
+    events: operation.events,
+    ...(operation.prompt ? { prompt: operation.prompt } : {}),
+    ...(operation.error ? { error: operation.error } : {})
+  };
+}
+
+function appendModelAuthEvent(operation: ModelAuthOperationState, event: Record<string, unknown>): void {
+  operation.events.push(event);
+  if (operation.events.length > 50) operation.events.splice(0, operation.events.length - 50);
+}
+
+function normalizeAuthPrompt(prompt: Record<string, unknown>): Record<string, unknown> {
+  const type = prompt.type;
+  if (type === "select" && Array.isArray(prompt.options)) {
+    return {
+      type,
+      message: typeof prompt.message === "string" ? prompt.message : "请选择",
+      options: prompt.options.map((item) => ({
+        id: typeof item?.id === "string" ? item.id : "",
+        label: typeof item?.label === "string" ? item.label : "",
+        ...(typeof item?.description === "string" ? { description: item.description } : {})
+      }))
+    };
+  }
+  return {
+    type: type === "secret" || type === "manual_code" ? type : "text",
+    message: typeof prompt.message === "string" ? prompt.message : "请输入",
+    ...(typeof prompt.placeholder === "string" ? { placeholder: prompt.placeholder } : {})
+  };
+}
+
+async function startModelAuthLogin(providerId: string): Promise<ModelAuthOperationState> {
+  pruneModelAuthOperations();
+  const runtime = await createModelRuntime();
+  const { SettingsManager } = await loadPiCodingAgent();
+  // Pi's OpenAI ChatGPT OAuth flow requires a stable installation UUID. Keep
+  // it in Pi's global settings so every login and runtime instance uses the
+  // same device identity without touching models.json.
+  const settingsManager = SettingsManager.create(appHomeDir, agentDir, { projectTrusted: true });
+  const deviceId = (settingsManager as unknown as { getOrCreateDeviceId?: () => string }).getOrCreateDeviceId?.();
+  if (!deviceId) throw new HttpError(500, "Pi OAuth device ID could not be initialized");
+  await settingsManager.flush();
+  const provider = runtime.getProvider(providerId);
+  if (!provider?.auth.oauth) throw new HttpError(400, `供应商 ${providerId} 不支持 Pi OAuth 登录`);
+  const operation: ModelAuthOperationState = {
+    operationId: randomUUID(),
+    providerId,
+    status: "running",
+    events: [],
+    controller: new AbortController(),
+    createdAt: Date.now()
+  };
+  modelAuthOperations.set(operation.operationId, operation);
+  const interaction = {
+    signal: operation.controller.signal,
+    notify: (event: Record<string, unknown>) => {
+      appendModelAuthEvent(operation, event);
+    },
+    prompt: (prompt: Record<string, unknown>) => {
+      if (operation.promptResolve) throw new Error("OAuth prompt already pending");
+      operation.prompt = normalizeAuthPrompt(prompt);
+      operation.status = "waiting_for_prompt";
+      return new Promise<string>((resolve, reject) => {
+        operation.promptResolve = resolve;
+        operation.promptReject = reject;
+      });
+    }
+  };
+  void runtime.login(providerId, "oauth", interaction as never, { getDeviceId: () => deviceId })
+    .then(() => {
+      operation.status = "succeeded";
+      operation.prompt = undefined;
+      operation.promptResolve = undefined;
+      operation.promptReject = undefined;
+      void invalidateRpcSessions();
+    })
+    .catch((error) => {
+      operation.status = "failed";
+      operation.prompt = undefined;
+      operation.promptResolve = undefined;
+      operation.promptReject = undefined;
+      operation.error = error instanceof Error ? error.message : String(error);
+    });
+  return operation;
 }
 
 function readBearerToken(header: string | undefined): string | undefined {
@@ -1675,6 +2015,7 @@ async function readAvailableModels(): Promise<ModelsResponse> {
       modelsPath: globalModelsFile,
       allowModelNetwork: false
     });
+    registerConfiguredVirtualModels(modelRuntime, appHomeDir);
     const available = await modelRuntime.getAvailable();
 
     for (const model of available) {
@@ -2098,8 +2439,9 @@ async function handleAgentSessionEvents(sessionId: string, request: IncomingMess
     if (event.sessionId !== sessionId) return;
     writeSequencedSessionEvent(response, event);
   });
-  const afterSeq = readLastSessionEventSeq(request, new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`));
-  for (const event of getSessionReplayEvents(sessionId, afterSeq)) {
+  const eventUrl = new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`);
+  const afterSeq = readLastSessionEventSeq(request, eventUrl);
+  for (const event of getSessionReplayEvents(sessionId, afterSeq, eventUrl.searchParams.get("replay") === "active")) {
     writeSequencedSessionEvent(response, event);
   }
   const heartbeat = setInterval(() => {
@@ -2388,7 +2730,7 @@ function reparentDirectChildSessions(deletedSessionPath: string, nextParentSessi
   }
 }
 
-function sendJson(response: ServerResponse, statusCode: number, data: JsonValue, headers: OutgoingHttpHeaders = {}): void {
+function sendJson(response: ServerResponse, statusCode: number, data: unknown, headers: OutgoingHttpHeaders = {}): void {
   const body = JSON.stringify(data);
   response.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
@@ -2455,8 +2797,8 @@ function contentType(filePath: string): string {
 }
 
 async function listResources(projectDir: string): Promise<UiResourceItem[]> {
-  const resourceLoaderOptions = await createResourceLoaderOptions(projectDir);
-  const extensionEnabled = createResourceEnabledChecker(resourceLoaderOptions.additionalExtensionPaths ?? [], projectDir);
+  const plugins = discoverPluginResources({ cwd: projectDir, agentDir, includeDisabled: true });
+  const extensionEnabled = createResourceEnabledChecker(plugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.path), projectDir);
 
   const resources = [
     ...readResourceDir(resourceSkillsDir, "builtin", "skill", true),
@@ -2470,8 +2812,7 @@ async function listResources(projectDir: string): Promise<UiResourceItem[]> {
     ...readResourceDir(join(projectDir, ".pi", "extensions"), "project", "extension", extensionEnabled)
   ];
   const discoveredPlugins = new Map(
-    discoverPluginResources({ cwd: projectDir, agentDir, includeDisabled: true })
-      .map((resource) => [pathKey(resource.path), resource.enabled])
+    plugins.map((resource) => [pathKey(resource.path), resource.enabled])
   );
   return resources.map((resource) => withExtensionEnableState(resource, projectDir, discoveredPlugins));
 }
@@ -2525,7 +2866,8 @@ async function listSkills(projectDir: string): Promise<UiSkillItem[]> {
   const resourceLoaderOptions = await createPiAgentUiResourceOptions({
     cwd: projectDir,
     agentDir,
-    settingsManager
+    settingsManager,
+    catalogOnly: true
   });
   const loader = new DefaultResourceLoader({
     cwd: projectDir,
@@ -2656,6 +2998,10 @@ function updateExtensionEnabled(options: {
   const settingsPath = join(baseDir, "settings.json");
   const settings = readSettingsRecord(settingsPath);
   setPluginEnabled(settings, extensionPluginName(options.path), options.enabled);
+  if (!options.enabled) {
+    const projects = options.targetScope === "global" ? listProjects() : [{ path: options.projectDir }];
+    for (const project of projects) revokeBrowserPlugin(project.path, extensionPluginName(options.path));
+  }
 
   mkdirSync(baseDir, { recursive: true });
   writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
@@ -2920,7 +3266,7 @@ async function dispatchPluginUiRuntimeHttpRoute(options: {
 }
 
 function injectPanelContext(html: string, serializedContext: string): string {
-  const script = `<script>window.__PIAGENTUI_PANEL_CONTEXT__=Object.freeze(${serializedContext});</script>`;
+  const script = `<script>window.__PINORY_PANEL_CONTEXT__=window.__PIAGENTUI_PANEL_CONTEXT__=Object.freeze(${serializedContext});</script>`;
   const headIndex = html.search(/<head(?:\s[^>]*)?>/i);
   if (headIndex < 0) return `${script}${html}`;
   const headEnd = html.indexOf(">", headIndex);
@@ -2985,7 +3331,7 @@ async function runExtensionConfigPanelRpc(options: {
 
   const dataDir = join(options.projectDir, ".pi", "data", manifest.id || extensionPluginName(resource.path));
   mkdirSync(dataDir, { recursive: true });
-  const output = await runPluginConfigPanelProcess(entryPath, {
+  const output = await runPluginConfigPanelProcess(options.projectDir, entryPath, {
     method: options.method,
     projectDir: options.projectDir,
     pluginDir: rootPath,
@@ -3009,54 +3355,8 @@ function extensionRootPath(extensionPath: string): string {
   return statSync(extensionPath).isDirectory() ? extensionPath : dirname(extensionPath);
 }
 
-function runPluginConfigPanelProcess(
-  entryPath: string,
-  input: Record<string, JsonValue>,
-  panel: UiPluginConfigPanel
-): Promise<string> {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(process.execPath, ["--experimental-strip-types", entryPath], {
-      cwd: dirname(entryPath),
-      env: createPiAgentUiEnvironment({ FORCE_COLOR: "0" }),
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"]
-    });
-    let stdout = "";
-    let stderr = "";
-    let settled = false;
-    const timeoutMs = panel.timeoutMs ?? 120_000;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      child.kill();
-      rejectPromise(new Error("插件配置面板 RPC 超时"));
-    }, timeoutMs);
-
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString("utf8");
-      if (stdout.length > 2 * 1024 * 1024) child.kill();
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString("utf8");
-    });
-    child.on("error", (error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      rejectPromise(error);
-    });
-    child.on("close", (code) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (code === 0) {
-        resolvePromise(stdout);
-        return;
-      }
-      rejectPromise(new Error((stderr || stdout).slice(-1000) || `插件配置面板 RPC 退出：${code}`));
-    });
-    child.stdin.end(`${JSON.stringify(input)}\n`, "utf8");
-  });
+function runPluginConfigPanelProcess(projectDir: string, entryPath: string, input: Record<string, JsonValue>, panel: UiPluginConfigPanel): Promise<string> {
+  return runExtensionConfigPanelProcess({ projectDir, entryPath, input, panel, kind: "plugin" });
 }
 
 function parsePluginConfigPanelOutput(output: string): JsonValue {
@@ -3221,29 +3521,41 @@ async function installSkill(pkg: string, scope: "global" | "project", projectDir
   }
 }
 
-function runProcess(command: string, args: string[], cwd: string): Promise<string> {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(command, args, {
+async function runProcess(command: string, args: string[], cwd: string): Promise<string> {
+  const authorization = await authorizeExecutionAsync({
+    projectDir: cwd,
+    capability: "command-execute",
+    source: "rpc",
+    operation: "server.command",
+    resourceKind: "command",
+    resource: command,
+    command,
+    background: false,
+    constraints: {
       cwd,
-      env: createPiAgentUiEnvironment({ FORCE_COLOR: "0" }),
-      windowsHide: true
-    });
-    let output = "";
-    child.stdout.on("data", (chunk: Buffer) => {
-      output += chunk.toString("utf8");
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      output += chunk.toString("utf8");
-    });
-    child.on("error", rejectPromise);
-    child.on("close", (code) => {
-      if (code === 0) {
-        resolvePromise(output);
-        return;
-      }
-      rejectPromise(new Error(output.slice(-500) || `命令退出：${code}`));
-    });
+      roots: [cwd],
+      timeoutMs: 120_000,
+      maxOutputBytes: 4 * 1024 * 1024
+    }
   });
+  const result = await new ExecutionRunner(getSecurityRuntime(cwd).broker).run({
+    executable: command,
+    arguments: args,
+    cwd,
+    env: createPiAgentUiEnvironment({ FORCE_COLOR: "0" }) as Record<string, string>,
+    authorization,
+    constraints: {
+      ...authorization.result.snapshot.effectiveConstraints,
+      cwd,
+      roots: [cwd],
+      timeoutMs: authorization.result.snapshot.effectiveConstraints.timeoutMs ?? 120_000,
+      maxOutputBytes: 4 * 1024 * 1024
+    }
+  });
+  const output = `${result.stdout}${result.stderr ? `\n${result.stderr}` : ""}`;
+  if (result.timedOut) throw new Error(`命令超时：${command}`);
+  if (result.code !== 0) throw new Error(output.slice(-500) || `命令退出：${result.code}`);
+  return output;
 }
 
 function formatSkillInstalls(count: number | undefined): string {
@@ -3326,6 +3638,8 @@ function readConfigSummary(projectDir: string): UiConfigSummary {
     agentDir,
     projectDir,
     directoryRestriction: runtimeSettings.directoryRestriction,
+    executionProfile: runtimeSettings.executionProfile,
+    approvalMode: runtimeSettings.approvalMode,
     globalSettingsPath: globalSettingsFile,
     projectSettingsPath,
     modelsPath: globalModelsFile,
@@ -3363,17 +3677,6 @@ function readPromptFiles(projectDir: string): UiPromptFile[] {
       exists,
       content: exists ? readLimitedText(candidate.path, 256 * 1024) : ""
     };
-  });
-}
-
-async function createResourceLoaderOptions(projectDir: string) {
-  const { SettingsManager } = await loadPiCodingAgent();
-  const { createPiAgentUiResourceOptions } = await loadResourcePolicy();
-  const settingsManager = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
-  return createPiAgentUiResourceOptions({
-    cwd: projectDir,
-    agentDir,
-    settingsManager
   });
 }
 
@@ -3477,12 +3780,14 @@ async function stopPluginResourcesForMutation(
   pluginId: string,
   pluginPath: string
 ): Promise<void> {
+  invalidateAppConnections(pluginId, scope === "global" ? undefined : projectDir);
   const stoppedWorkers = await stopMcpRuntimes({ pluginId, pluginPath }, "plugin-replace");
   const failedWorkers = stoppedWorkers.filter((worker) => worker.status === "crashed");
   if (failedWorkers.length > 0) {
     throw new Error(`Failed to stop MCP workers: ${failedWorkers.map((worker) => `${worker.serverName}: ${worker.lastError ?? "unknown error"}`).join("; ")}`);
   }
   const projects = scope === "global" ? listProjects() : listProjects().filter((project) => pathKey(project.path) === pathKey(projectDir));
+  for (const project of projects) revokeBrowserPlugin(project.path, pluginId);
   await Promise.all(projects.map((project) => stopProjectPluginServicesForPlugin(project.path, pluginId, "reload")));
   invalidatePluginServerApiModules(pluginPath);
   invalidatePluginUiRuntime(pluginPath);
@@ -3629,7 +3934,7 @@ async function readFilePreview(projectDir: string, relativePath: string): Promis
     language
   };
   if (mime.startsWith("image/")) {
-    return { ...base, kind: "image" };
+    return { ...base, kind: "image", ...await readFileImageMetadata(filePath, stats.size) };
   }
   if (mime.startsWith("video/")) {
     return { ...base, kind: "video" };
@@ -4082,7 +4387,7 @@ function readOptionalStringArray(body: Record<string, unknown>, key: string): st
 
 function readResourceImportKind(body: Record<string, unknown>): ResourceImportKind {
   const value = readString(body, "kind");
-  if (value === "plugin" || value === "skill") return value;
+  if (value === "app" || value === "plugin" || value === "skill") return value;
   throw new Error("kind 必须是 plugin 或 skill");
 }
 
@@ -4144,6 +4449,7 @@ function readPiPackageVersion(): string | undefined {
 }
 
 async function shutdown(): Promise<void> {
+  await stopBrowserServices();
   await stopAllProjectPluginServices(listProjects(), "shutdown");
   await secretProviderRegistry.invalidate();
   await destroyAllRpcSessions();

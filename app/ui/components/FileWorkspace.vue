@@ -1,10 +1,14 @@
 <template>
   <section class="file-workspace" @dragover.prevent @drop.prevent="void handleDrop($event)">
     <header class="file-workspace-topbar">
-      <button class="file-toolbar-button" type="button" title="返回聊天" aria-label="返回聊天" @click="emit('close')">
+      <button class="file-toolbar-button" type="button" :title="currentPath ? '返回上一级目录' : '关闭文件'" :aria-label="currentPath ? '返回上一级目录' : '关闭文件'" @click="void navigateBack()">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg>
       </button>
       <strong>文件</strong>
+      <button class="file-root-button" type="button" title="返回项目根目录" @click="void openDirectory('')">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 11 9-8 9 8"></path><path d="M5 10v10h14V10"></path><path d="M9 20v-6h6v6"></path></svg>
+        <span>项目根目录</span>
+      </button>
       <nav class="file-breadcrumbs" aria-label="当前目录">
         <button type="button" @click="void openDirectory('')">{{ projectName }}</button>
         <template v-for="crumb in breadcrumbs" :key="crumb.path">
@@ -100,14 +104,24 @@
           >
             <input type="checkbox" :checked="selectedPaths.has(entry.path)" :aria-label="`选择 ${entry.name}`" @click.stop @change="toggleEntrySelection(entry)" />
             <span class="file-list-name">
-              <svg v-if="entry.type === 'folder'" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h4l2 2h7A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5v-9Z"></path></svg>
+              <svg v-if="entry.type === 'folder'" class="file-entry-icon folder" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h4l2 2h7A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5v-9Z"></path></svg>
               <svg v-else-if="entry.type === 'symlink'" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.1 0l2.1-2.1a5 5 0 0 0-7.1-7.1L11 4.9"></path><path d="M14 11a5 5 0 0 0-7.1 0l-2.1 2.1a5 5 0 0 0 7.1 7.1L13 19.1"></path></svg>
+              <svg v-else-if="isImageEntry(entry)" class="file-entry-icon image" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><path d="m3 17 5-5 4 4 4-6 5 7"></path></svg>
               <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6V3Z"></path><path d="M14 3v5h5"></path></svg>
               <span><strong>{{ entry.name }}</strong><em v-if="searchActive">{{ entry.path }}</em></span>
             </span>
             <span>{{ entry.type === 'file' ? formatBytes(entry.size ?? 0) : '' }}</span>
             <span>{{ formatModifiedAt(entry.modifiedAt) }}</span>
             <span class="file-list-row-actions">
+              <a v-if="entry.type === 'file'" class="file-row-action" :href="downloadUrl(entry)" :download="entry.name" title="下载" aria-label="下载" @click.stop>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12m-5-5 5 5 5-5"></path><path d="M5 20h14"></path></svg>
+              </a>
+              <button v-if="entry.type === 'file'" class="file-row-action" type="button" title="加入引用" aria-label="加入引用" @click.stop="emit('reference', entry)">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.1 0l2.1-2.1a5 5 0 0 0-7.1-7.1L11 4.9"></path><path d="M14 11a5 5 0 0 0-7.1 0l-2.1 2.1a5 5 0 0 0 7.1 7.1L13 19.1"></path></svg>
+              </button>
+              <button v-if="entry.canWrite !== false" class="file-row-action" type="button" title="重命名" aria-label="重命名" @click.stop="selectEntry(entry); openOperation('rename')">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>
+              </button>
               <button v-if="entry.canDelete" type="button" title="删除" aria-label="删除" @click.stop="requestRemoveEntries([entry])">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 15H6L5 6M10 11v6M14 11v6"></path></svg>
               </button>
@@ -184,13 +198,15 @@ const props = withDefaults(defineProps<{
   initialPath?: string;
   initialType?: ProjectFile["type"];
   navigationKey?: number;
-}>(), { refreshKey: 0, initialPath: "", initialType: "folder", navigationKey: 0 });
+  defaultShowHidden?: boolean;
+}>(), { refreshKey: 0, initialPath: "", initialType: "folder", navigationKey: 0, defaultShowHidden: false });
 
 const emit = defineEmits<{
   close: [];
   preview: [entry: ProjectFile];
   reference: [entry: ProjectFile];
   changed: [];
+  dirty: [value: boolean];
 }>();
 
 const currentPath = ref("");
@@ -205,7 +221,7 @@ const searching = ref(false);
 const uploading = ref(false);
 const error = ref("");
 const status = ref("");
-const showHidden = ref(false);
+const showHidden = ref(props.defaultShowHidden);
 const searchQuery = ref("");
 const searchResult = ref<ProjectSearchResult | null>(null);
 const treeRefreshKey = ref(0);
@@ -217,6 +233,9 @@ const deleteError = ref("");
 const deleting = ref(false);
 let directoryRequestSeq = 0;
 let searchRequestSeq = 0;
+
+const dirty = computed(() => Boolean(operation.value) || uploading.value || deleting.value);
+watch(dirty, value => emit("dirty", value), { immediate: true, flush: "sync" });
 
 const projectName = computed(() => props.projectPath.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "项目");
 const breadcrumbs = computed(() => {
@@ -241,6 +260,7 @@ watch(() => props.projectId, () => void reset());
 watch(() => props.refreshKey, () => void refreshAll());
 watch(() => props.navigationKey, () => void openInitialEntry());
 watch(showHidden, () => void refreshAll());
+watch(() => props.defaultShowHidden, value => { showHidden.value = value; });
 
 async function openInitialEntry() {
   const path = normalizeProjectPath(props.initialPath);
@@ -533,6 +553,17 @@ async function copyPath(absolute: boolean) {
 
 function downloadUrl(entry: ProjectFile) {
   return `/api/file-download?projectId=${encodeURIComponent(props.projectId)}&path=${encodeURIComponent(entry.path)}`;
+}
+
+async function navigateBack() {
+  if (currentPath.value) await openDirectory(projectParentPath(currentPath.value));
+  else emit("close");
+}
+
+function isImageEntry(entry: ProjectFile) {
+  if (entry.type !== "file") return false;
+  const extension = (entry.extension ?? entry.name.split(".").pop() ?? "").toLowerCase();
+  return ["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif", "svg", "ico", "tif", "tiff"].includes(extension);
 }
 
 function formatBytes(bytes: number) {

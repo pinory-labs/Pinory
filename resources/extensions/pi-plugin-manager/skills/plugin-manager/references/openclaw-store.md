@@ -1,6 +1,6 @@
 # OpenClaw 商店操作
 
-通过本地 PiAgentUI 后端的 `POST /api/plugin-api` 调用插件管理器，默认地址为 `http://127.0.0.1:30143`。请求使用 `pluginId=pi-plugin-manager`、`apiId=manager`，并传 `projectId` 或 `cwd` 定位项目。
+通过本地 Pinory 后端的 `POST /api/plugin-api` 调用插件管理器，默认地址为 `http://127.0.0.1:30143`。请求使用 `pluginId=pi-plugin-manager`、`apiId=manager`，并传 `projectId` 或 `cwd` 定位项目。
 
 ## 来源
 

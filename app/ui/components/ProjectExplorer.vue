@@ -9,8 +9,8 @@
         class="explorer-refresh-button"
         :class="{ active: workspaceOpen }"
         type="button"
-        :title="workspaceOpen ? '关闭文件工作台' : '文件工作台'"
-        :aria-label="workspaceOpen ? '关闭文件工作台' : '文件工作台'"
+        :title="workspaceOpen ? '关闭文件' : '文件'"
+        :aria-label="workspaceOpen ? '关闭文件' : '文件'"
         @click="emit('toggleWorkspace')"
       >
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4z"></path><path d="M9 5v14"></path></svg>

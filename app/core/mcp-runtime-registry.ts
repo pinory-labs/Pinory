@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { basename, join } from "node:path";
-import { appHomeDir } from "./paths.ts";
+import { hostStateDir } from "./paths.ts";
 import { pathKey } from "./path-utils.ts";
 import { redactMcpText } from "./mcp-security.ts";
 
@@ -50,7 +50,7 @@ declare global {
 
 const maxStderrChars = 8_000;
 const processStartedAt = globalThis.__piAgentUiProcessStartedAt ??= new Date(Date.now() - process.uptime() * 1_000).toISOString();
-const workerOwnershipDir = join(appHomeDir, ".piagentui");
+const workerOwnershipDir = hostStateDir;
 const workerOwnershipFile = join(workerOwnershipDir, `mcp-workers-${process.pid}.json`);
 const processStartToleranceMs = 15_000;
 
@@ -350,6 +350,8 @@ function readOwnershipFile(filePath: string): WorkerOwnershipFile | undefined {
 type ProcessIdentity = { startedAtMs: number; executable?: string };
 
 async function inspectProcess(pid: number): Promise<ProcessIdentity | undefined> {
+  // This is a control-plane identity probe used only while recovering MCP
+  // ownership files. User commands are authorized and started by ExecutionRunner.
   if (!Number.isInteger(pid) || pid <= 0) return undefined;
   if (process.platform === "win32") return inspectWindowsProcess(pid);
   if (process.platform === "linux") {
@@ -388,6 +390,8 @@ function inspectPosixProcess(pid: number): Promise<ProcessIdentity | undefined> 
 }
 
 function runProcess(command: string, args: string[]): Promise<string> {
+  // Process inspection is intentionally separate from user execution. The
+  // command is fixed by the platform and receives only a validated PID.
   return new Promise((resolvePromise, rejectPromise) => {
     execFile(command, args, { windowsHide: true, timeout: 5_000 }, (error, stdout) => {
       if (error) rejectPromise(error);

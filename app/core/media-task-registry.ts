@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { agentDir } from "./paths.ts";
+import { readMediaUsage, type MediaUsage } from "./media-usage.ts";
 
 export type MediaTaskKind = "image" | "video";
 export type MediaTaskStatus =
@@ -24,6 +25,7 @@ export type MediaTaskOutput = {
   contentHash?: string;
   additionalFiles?: MediaTaskOutput[];
   warnings?: string[];
+  usage?: MediaUsage;
 };
 
 export type MediaTaskRecord = {
@@ -362,7 +364,7 @@ export class MediaTaskRegistry {
         record.status = "interrupted";
         record.phase = "interrupted";
         record.upstreamState = wasQueued ? "not_sent" : "unknown";
-        record.error = "PiAgentUI 在任务完成前退出，本地连接已丢失；上游状态未知，请先核对上游记录后再决定是否重试。";
+        record.error = "Pinory 在任务完成前退出，本地连接已丢失；上游状态未知，请先核对上游记录后再决定是否重试。";
         record.updatedAt = now;
         record.endedAt = now;
         record.delivery = "pending";
@@ -507,7 +509,7 @@ function classifyTaskError(
       status: "timed_out",
       phase: "timed_out",
       upstreamState: state.upstreamState === "not_sent" ? "not_sent" : "unknown",
-      message: `媒体任务等待超过 ${formatDuration(state.timeoutMs)}，PiAgentUI 已停止等待；上游状态可能未知，请勿立即重复提交。`
+      message: `媒体任务等待超过 ${formatDuration(state.timeoutMs)}，Pinory 已停止等待；上游状态可能未知，请勿立即重复提交。`
     };
   }
   if (state.cancelRequested || (error instanceof Error && error.name === "AbortError")) {
@@ -627,6 +629,7 @@ function normalizeOutput(value: unknown): MediaTaskOutput | null {
   ) return null;
   return {
     filePath: value.filePath, projectPath: value.projectPath, mimeType: value.mimeType,
+    ...(readMediaUsage(value.usage) ? { usage: readMediaUsage(value.usage) } : {}),
     ...(typeof value.sourceUrl === "string" && /^https?:\/\//i.test(value.sourceUrl) ? { sourceUrl: value.sourceUrl } : {}),
     ...(typeof value.sourceUrlExpiresAt === "string" && Number.isFinite(Date.parse(value.sourceUrlExpiresAt)) ? { sourceUrlExpiresAt: value.sourceUrlExpiresAt } : {}),
     ...(typeof value.contentHash === "string" && /^[a-f0-9]{64}$/.test(value.contentHash) ? { contentHash: value.contentHash } : {}),

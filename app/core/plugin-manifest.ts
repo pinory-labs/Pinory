@@ -21,6 +21,10 @@ import type {
   UiPluginServerApi
 } from "./types.ts";
 import { readSecretAction, readSecretRef } from "./secret-ref.ts";
+import { configDefaults as readPluginConfigDefaults, diffConfig as diffJsonConfig, mergeConfig as deepMergeJson, readConfigHints as readUiHints, readConfigPanel as readPluginConfigPanel, readExtensionConfigState, setExtensionEntry, extensionEntry, readSettingsRecord } from "./extension-settings.ts";
+import { defaultDirectoryAccessScope, isDirectoryAccessScope, normalizeExtensionDataScopes } from "../shared/extension-scope.ts";
+
+export { readSettingsRecord } from "./extension-settings.ts";
 
 export type SettingsRecord = Record<string, unknown>;
 
@@ -38,7 +42,7 @@ export type PluginConfigPatch = {
   config: Record<string, JsonValue>;
 };
 
-const manifestFileNames = ["plugin.json", "openclaw.plugin.json"];
+const manifestFileNames = ["plugin.json"];
 
 export function extensionPluginName(extensionPath: string): string {
   const manifest = readPluginManifest(extensionPath);
@@ -54,6 +58,7 @@ export function readPluginManifest(extensionPath: string): UiPluginManifest {
     const manifestPath = join(rootPath, fileName);
     if (!existsSync(manifestPath)) continue;
     const raw = readJsonObject(manifestPath);
+    if (raw.apps !== undefined) throw new Error("Applications belong in apps directories with app.json, not plugin.json");
     const fallbackId = basename(rootPath);
     const id = readNonEmptyString(raw.id) ?? fallbackId;
     return {
@@ -62,10 +67,12 @@ export function readPluginManifest(extensionPath: string): UiPluginManifest {
       description: readNonEmptyString(raw.description),
       version: readNonEmptyString(raw.version),
       lifecycle: readPluginLifecycle(raw.lifecycle),
-      format: fileName === "openclaw.plugin.json" ? "openclaw" : "plugin",
+      format: "plugin",
       manifestPath,
       skills: readStringArray(raw.skills),
-      runtimeEntries: readPluginRuntimeEntries(rootPath, fileName, raw),
+      directoryAccess: isDirectoryAccessScope(raw.directoryAccess) ? raw.directoryAccess : defaultDirectoryAccessScope,
+      dataScopes: normalizeExtensionDataScopes(raw.dataScopes),
+      runtimeEntries: readStringArray(raw.runtimeEntries),
       projectServices: readProjectServices(raw.projectServices),
       serverApis: readServerApis(raw.serverApis),
       configPanel: readPluginConfigPanel(raw.configPanel),
@@ -90,6 +97,8 @@ export function readPluginManifest(extensionPath: string): UiPluginManifest {
     lifecycle: "lazy",
     format: "none",
     skills: [],
+    directoryAccess: defaultDirectoryAccessScope,
+    dataScopes: ["project"],
     runtimeEntries: [],
     projectServices: {},
     serverApis: {},
@@ -208,41 +217,16 @@ function readPluginSecretProvider(value: unknown): UiPluginSecretProvider | unde
   return { provider, entry, factory };
 }
 
-export function readPluginConfigState(
-  projectDir: string,
-  pluginId: string,
-  manifest?: UiPluginManifest,
-  agentDirPath = agentDir
-): UiPluginConfigState {
-  const globalSettingsPath = join(agentDirPath, "settings.json");
-  const projectSettingsPath = join(projectDir, ".pi", "settings.json");
-  const systemConfig = readPluginConfigDefaults(manifest?.configSchema);
-  const globalConfig = readPluginConfig(readSettingsRecord(globalSettingsPath), pluginId);
-  const projectConfig = readPluginConfig(readSettingsRecord(projectSettingsPath), pluginId);
-  const globalEffective = deepMergeJson(systemConfig, globalConfig);
-  return {
-    system: systemConfig,
-    global: globalConfig,
-    project: projectConfig,
-    globalEffective,
-    effective: deepMergeJson(globalEffective, projectConfig),
-    globalSettingsPath,
-    projectSettingsPath
-  };
+export function readPluginConfigState(projectDir: string, pluginId: string, manifest?: UiPluginManifest, agentDirPath = agentDir): UiPluginConfigState {
+  return readExtensionConfigState(projectDir, agentDirPath, "plugins", pluginId, manifest?.configSchema);
 }
 
 export function setPluginEnabled(settings: SettingsRecord, pluginId: string, enabled: boolean): void {
-  const entry = ensurePluginEntry(settings, pluginId);
-  entry.enabled = enabled;
+  setExtensionEntry(settings, "plugins", pluginId, { enabled });
 }
 
 export function setPluginConfig(settings: SettingsRecord, pluginId: string, config: Record<string, JsonValue>): void {
-  const entry = ensurePluginEntry(settings, pluginId);
-  if (Object.keys(config).length === 0) {
-    delete entry.config;
-    return;
-  }
-  entry.config = config;
+  setExtensionEntry(settings, "plugins", pluginId, { config });
 }
 
 export function isExtensionAllowedByPluginSettings(cwd: string, agentDirPath: string, extensionPath: string): boolean {
@@ -295,37 +279,12 @@ export function normalizePluginConfigPatch(projectDir: string, patch: PluginConf
 }
 
 export function pluginEntryFromSettings(settings: SettingsRecord, pluginId: string): SettingsRecord {
-  const plugins = settings.plugins;
-  if (!isRecord(plugins)) return {};
-  const entries = plugins.entries;
-  if (!isRecord(entries)) return {};
-  const entry = entries[pluginId];
-  return isRecord(entry) ? entry : {};
-}
-
-export function readSettingsRecord(filePath: string): SettingsRecord {
-  if (!existsSync(filePath)) return {};
-  try {
-    const parsed = JSON.parse(stripBom(readFileSync(filePath, "utf8"))) as unknown;
-    return isRecord(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
+  return extensionEntry(settings, "plugins", pluginId);
 }
 
 function pluginRootPath(extensionPath: string): string {
   if (!existsSync(extensionPath)) return extensionPath;
   return statSync(extensionPath).isDirectory() ? extensionPath : dirname(extensionPath);
-}
-
-function ensurePluginEntry(settings: SettingsRecord, pluginId: string): SettingsRecord {
-  const plugins = isRecord(settings.plugins) ? settings.plugins : {};
-  const entries = isRecord(plugins.entries) ? plugins.entries : {};
-  const entry = isRecord(entries[pluginId]) ? entries[pluginId] : {};
-  entries[pluginId] = entry;
-  plugins.entries = entries;
-  settings.plugins = plugins;
-  return entry;
 }
 
 function readPluginEnabled(settings: SettingsRecord, pluginId: string): boolean | undefined {
@@ -337,11 +296,6 @@ function readPluginConfig(settings: SettingsRecord, pluginId: string): Record<st
   const entry = pluginEntryFromSettings(settings, pluginId);
   if (!isRecord(entry.config)) return {};
   return sanitizeJsonObject(entry.config);
-}
-
-function readPluginConfigDefaults(schema: JsonValue | undefined): Record<string, JsonValue> {
-  if (schema === undefined || !isJsonRecord(schema)) return {};
-  return readSchemaDefaults(schema);
 }
 
 function readPluginCapabilities(value: unknown): UiPluginCapabilities | undefined {
@@ -425,29 +379,6 @@ function readStringListRecord(value: unknown): Record<string, string[]> | undefi
   return Object.keys(result).length > 0 ? result : undefined;
 }
 
-function readSchemaDefaults(schema: Record<string, JsonValue>): Record<string, JsonValue> {
-  if (Object.prototype.hasOwnProperty.call(schema, "default")) {
-    const defaultValue = schema.default;
-    return isJsonRecord(defaultValue) ? defaultValue : {};
-  }
-  const properties = schema.properties;
-  if (!isJsonRecord(properties)) return {};
-
-  const result: Record<string, JsonValue> = {};
-  for (const [key, childSchema] of Object.entries(properties)) {
-    if (!isJsonRecord(childSchema)) continue;
-    if (Object.prototype.hasOwnProperty.call(childSchema, "default")) {
-      result[key] = childSchema.default;
-      continue;
-    }
-    const nestedDefaults = readSchemaDefaults(childSchema);
-    if (Object.keys(nestedDefaults).length > 0) {
-      result[key] = nestedDefaults;
-    }
-  }
-  return result;
-}
-
 function readJsonObject(filePath: string): SettingsRecord {
   try {
     const parsed = JSON.parse(stripBom(readFileSync(filePath, "utf8"))) as unknown;
@@ -461,37 +392,6 @@ function stripBom(content: string): string {
   return content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
 }
 
-function readUiHints(value: unknown): Record<string, UiPluginConfigUiHint> {
-  if (!isRecord(value)) return {};
-  const result: Record<string, UiPluginConfigUiHint> = {};
-  for (const [key, rawHint] of Object.entries(value)) {
-    if (!isRecord(rawHint)) continue;
-    result[key] = {
-      label: readNonEmptyString(rawHint.label),
-      help: readNonEmptyString(rawHint.help),
-      placeholder: readNonEmptyString(rawHint.placeholder),
-      sensitive: typeof rawHint.sensitive === "boolean" ? rawHint.sensitive : undefined,
-      advanced: typeof rawHint.advanced === "boolean" ? rawHint.advanced : undefined,
-      multiline: typeof rawHint.multiline === "boolean" ? rawHint.multiline : undefined,
-      enumLabels: readStringRecord(rawHint.enumLabels),
-      itemEnumLabels: readStringRecord(rawHint.itemEnumLabels),
-      modelKind: readPluginHintModelKind(rawHint.modelKind)
-    };
-  }
-  return result;
-}
-
-function readPluginHintModelKind(value: unknown): UiPluginConfigUiHint["modelKind"] {
-  return value === "chat"
-    || value === "embedding"
-    || value === "imageGeneration"
-    || value === "videoGeneration"
-    || value === "textToSpeech"
-    || value === "speechToText"
-    ? value
-    : undefined;
-}
-
 function readMcpManifest(value: unknown): { servers: Record<string, UiMcpServerConfig> } | undefined {
   if (!isRecord(value) || !isRecord(value.servers)) return undefined;
   const servers: Record<string, UiMcpServerConfig> = {};
@@ -502,28 +402,6 @@ function readMcpManifest(value: unknown): { servers: Record<string, UiMcpServerC
     if (server) servers[serverName] = server;
   }
   return Object.keys(servers).length > 0 ? { servers } : undefined;
-}
-
-function readPluginConfigPanel(value: unknown): UiPluginConfigPanel | undefined {
-  if (!isRecord(value)) return undefined;
-  const entry = readNonEmptyString(value.entry);
-  if (!entry) return undefined;
-  return {
-    entry,
-    rpcEntry: readNonEmptyString(value.rpcEntry),
-    height: readPositiveNumber(value.height),
-    timeoutMs: readPositiveNumber(value.timeoutMs)
-  };
-}
-
-function readPluginRuntimeEntries(rootPath: string, manifestFileName: string, raw: SettingsRecord): string[] {
-  const declaredEntries = readStringArray(raw.runtimeEntries);
-  if (declaredEntries.length > 0 || manifestFileName !== "openclaw.plugin.json") return declaredEntries;
-  const packagePath = join(rootPath, "package.json");
-  if (!existsSync(packagePath)) return [];
-  const packageJson = readJsonObject(packagePath);
-  const openClaw = isRecord(packageJson.openclaw) ? packageJson.openclaw : undefined;
-  return readStringArray(openClaw?.extensions);
 }
 
 function readPluginPanels(value: unknown): UiPluginPanel[] {
@@ -570,7 +448,8 @@ function readProjectServices(value: unknown): Record<string, UiPluginProjectServ
     result[normalizedServiceId] = {
       entry,
       start,
-      stop: readNonEmptyString(rawService.stop)
+      stop: readNonEmptyString(rawService.stop),
+      ...(rawService.network === "allow" || rawService.network === "deny" ? { network: rawService.network } : {})
     };
   }
   return result;
@@ -614,11 +493,16 @@ function readMcpServerConfig(raw: SettingsRecord): UiMcpServerConfig | undefined
   const url = readNonEmptyString(raw.url);
   const transport = readMcpTransport(raw.transport, command, url);
   if (!transport) return undefined;
+  const protocolVersion = readNonEmptyString(raw.protocolVersion);
+  if (protocolVersion && !["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"].includes(protocolVersion)) {
+    throw new Error(`Unsupported MCP protocolVersion: ${protocolVersion}`);
+  }
 
   if (transport === "stdio") {
     if (!command) return undefined;
     return {
       transport,
+      protocolVersion: protocolVersion as UiMcpServerConfig["protocolVersion"],
       command,
       args: readStringArray(raw.args),
       env: readStringRecord(raw.env),
@@ -637,6 +521,7 @@ function readMcpServerConfig(raw: SettingsRecord): UiMcpServerConfig | undefined
   if (!url) return undefined;
   return {
     transport,
+    protocolVersion: protocolVersion as UiMcpServerConfig["protocolVersion"],
     url,
     headers: readStringRecord(raw.headers),
     connectionTimeoutMs: readMcpTimeoutMs(raw.connectionTimeoutMs),
@@ -750,41 +635,6 @@ function sanitizeJsonObject(value: Record<string, unknown>): Record<string, Json
     }
   }
   return result;
-}
-
-function diffJsonConfig(base: Record<string, JsonValue>, target: Record<string, JsonValue>): Record<string, JsonValue> {
-  const result: Record<string, JsonValue> = {};
-  for (const [key, value] of Object.entries(target)) {
-    const baseValue = base[key];
-    if (isJsonRecord(baseValue) && isJsonRecord(value)) {
-      const nested = diffJsonConfig(baseValue, value);
-      if (Object.keys(nested).length > 0) {
-        result[key] = nested;
-      }
-      continue;
-    }
-    if (!sameJsonValue(baseValue, value)) {
-      result[key] = value;
-    }
-  }
-  return result;
-}
-
-function sameJsonValue(left: JsonValue | undefined, right: JsonValue | undefined): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
-}
-
-function deepMergeJson(left: Record<string, JsonValue>, right: Record<string, JsonValue>): Record<string, JsonValue> {
-  const result: Record<string, JsonValue> = { ...left };
-  for (const [key, value] of Object.entries(right)) {
-    const oldValue = result[key];
-    result[key] = isJsonRecord(oldValue) && isJsonRecord(value) ? deepMergeJson(oldValue, value) : value;
-  }
-  return result;
-}
-
-function isJsonRecord(value: JsonValue): value is Record<string, JsonValue> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isRecord(value: unknown): value is SettingsRecord {

@@ -4,7 +4,7 @@ import {
   createAssistantMessageEventStream,
   type AssistantMessage,
   type AssistantMessageEvent,
-  type Context,
+  normalizeContext,
   type Model
 } from "@earendil-works/pi-ai";
 import {
@@ -13,7 +13,7 @@ import {
   stripResponsesReasoningStatus
 } from "./responses-stream-guard.ts";
 
-const context: Context = { messages: [] };
+const context = normalizeContext({ messages: [] });
 
 test("passes through a normal Responses completion", async () => {
   const message = createMessage({ content: [], totalTokens: 12 });

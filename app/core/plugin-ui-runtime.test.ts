@@ -10,7 +10,7 @@ declare global {
   var __piAgentUiRuntimeOrder: string[] | undefined;
 }
 
-test("lazy OpenClaw-style UI runtime registration is shared and invalidatable", async () => {
+test("lazy Pinory UI runtime registration is shared and invalidatable", async () => {
   const root = mkdtempSync(join(tmpdir(), "piagentui-ui-runtime-"));
   try {
     const projectDir = join(root, "project");
@@ -46,7 +46,7 @@ test("lazy OpenClaw-style UI runtime registration is shared and invalidatable", 
   }
 });
 
-test("disabled OpenClaw-style runtime is not loaded", async () => {
+test("disabled runtime is not loaded", async () => {
   const root = mkdtempSync(join(tmpdir(), "piagentui-ui-runtime-disabled-"));
   try {
     const projectDir = join(root, "project");
@@ -63,7 +63,7 @@ test("disabled OpenClaw-style runtime is not loaded", async () => {
   }
 });
 
-test("multiple runtime entries share OpenClaw facades, config, routes, and media registration", async () => {
+test("multiple runtime entries share Pinory config, routes, and media registration", async () => {
   const root = mkdtempSync(join(tmpdir(), "piagentui-ui-runtime-multi-"));
   try {
     const projectDir = join(root, "project");
@@ -82,8 +82,9 @@ test("multiple runtime entries share OpenClaw facades, config, routes, and media
       export default { register(api) {
         globalThis.__piAgentUiRuntimeOrder = [...(globalThis.__piAgentUiRuntimeOrder || []), "first"];
         if (api.pluginConfig.mode !== "test") throw new Error("plugin config missing");
-        api.session.controls.registerControlUiDescriptor({ id: "status", surface: "session", label: "Status", placement: "session-sidebar" });
-        api.session.controls.registerSessionAction({ id: "refresh", handler: () => ({ result: { refreshed: true } }) });
+        if (api.session !== undefined || api.on !== undefined) throw new Error("obsolete runtime facade");
+        api.registerControlUiDescriptor({ id: "status", surface: "session", label: "Status", placement: "session-sidebar" });
+        api.registerSessionAction({ id: "refresh", handler: () => ({ result: { refreshed: true } }) });
       } };
     `, "utf8");
     writeFileSync(join(pluginDir, "second.mjs"), `

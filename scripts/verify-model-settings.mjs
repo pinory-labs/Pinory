@@ -11,7 +11,8 @@ import { chromium } from 'playwright';
 // Build first. All upstream requests go to an isolated local fixture.
 const tempBase = resolve(tmpdir());
 const root = mkdtempSync(join(tempBase, 'pi-model-settings-ui-'));
-const screenshots = process.env.PIAGENTUI_SCREENSHOT_DIR;
+const screenshots = process.env.PINORY_SCREENSHOT_DIR || process.env.PIAGENTUI_SCREENSHOT_DIR;
+const chromePath = process.env.PINORY_CHROME_PATH || process.env.PIAGENTUI_CHROME_PATH;
 let child, browser, page;
 let catalogAvailable = true;
 const upstreamRequests = [];
@@ -64,7 +65,7 @@ try {
     child.stdout.on('data', chunk => { output += String(chunk); if (output.includes('server listening')) { clearTimeout(timer); ready(); } });
     child.stderr.resume();
   });
-  browser = await chromium.launch({ headless: true, ...(process.env.PIAGENTUI_CHROME_PATH ? { executablePath: process.env.PIAGENTUI_CHROME_PATH } : {}) });
+  browser = await chromium.launch({ headless: true, ...(chromePath ? { executablePath: chromePath } : {}) });
   page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
   page.setDefaultTimeout(10000);
   const errors = [];
@@ -83,6 +84,9 @@ try {
   };
   const screenshot = async name => { if (screenshots) { mkdirSync(screenshots, { recursive: true }); await manager.screenshot({ path: join(screenshots, name + '.png') }); } };
   await page.goto(origin);
+  assert.equal(await page.title(), 'Pinory｜元栖');
+  await page.locator('.brand-title').filter({ hasText: 'Pinory｜元栖' }).waitFor();
+  if (screenshots) { mkdirSync(screenshots, { recursive: true }); await page.screenshot({ path: join(screenshots, 'pinory-workspace-desktop.png') }); }
   await page.locator('.sidebar-footer').getByRole('button', { name: '模型', exact: true }).click();
   await supplier().click();
   assert.equal(await modelNode('图片模型').count(), 1);
@@ -140,7 +144,7 @@ try {
   await manager.getByRole('button', { name: '默认用途与工具', exact: true }).click();
   assert.equal(await manager.getByLabel('默认聊天模型', { exact: true }).inputValue(), 'fixture:fixture-chat-extra');
   await save('capabilities');
-  assert.equal(JSON.parse(readFileSync(modelsFile, 'utf8')).piagentui.capabilityModels.imageGeneration.models[0].defaults.quality, 'high');
+  assert.equal(JSON.parse(readFileSync(modelsFile, 'utf8')).pinory.capabilityModels.imageGeneration.models[0].defaults.quality, 'high');
   const settings = JSON.parse(readFileSync(join(root, '.pi', 'settings.json'), 'utf8'));
   assert.equal(settings.defaultModel, 'fixture-chat-extra');
   assert.equal(settings.custom, 'preserved');

@@ -1,13 +1,17 @@
-# PiAgentUI
+# Pinory｜元栖
 
-PiAgentUI 是一个轻量图形界面和后端适配层，自带用户数据目录和绿色运行时目录，不依赖外部旧安装。
+Pinory 是一个轻量图形界面和后端适配层，自带用户数据目录和绿色运行时目录，不依赖外部旧安装。
+
+由 Pi 出发，让应用与智能能力共同栖居的本地运行空间。应用与智能，共栖一处。
+
+当前内核为 Pi 1.0.0。Pinory Runtime｜元栖运行时提供宿主能力，Pinory Studio｜元栖工作台沿用现有 Web 工作界面；Pinory SDK｜元栖开发套件保留为后续接口方向。升级详情见 [Pi 运行时契约](docs/pi-runtime.md)。
 
 ## 目录
 
 ```text
-app\          PiAgentUI 程序代码
-resources\    PiAgentUI 内置 prompt / skill / extension / theme 默认资源
-docs\         PiAgentUI 文档
+app\          Pinory 程序代码
+resources\    Pinory 内置 prompt / skill / extension / theme 默认资源
+docs\         Pinory 文档
 node_modules\ 程序主体依赖，pnpm hoisted 布局，未纳入 Git
 runtime\      绿色运行时，未纳入 Git
 userdata\     用户配置、会话、插件数据，未纳入 Git
@@ -67,7 +71,7 @@ userdata\.pi\web-auth.json
 
 ## 文档
 
-PiAgentUI 的使用和开发规则从这里进入：
+Pinory 的使用和开发规则从这里进入：
 
 ```text
 docs\README.md
@@ -79,7 +83,7 @@ docs\README.md
 resources < userdata\.pi < 当前项目\.pi
 ```
 
-插件目录存在不等于加载，只有 PiAgentUI 启用清单里的插件才会加载。
+插件目录存在不等于加载，只有 Pinory 启用清单里的插件才会加载。
 
 ## 已接入能力
 

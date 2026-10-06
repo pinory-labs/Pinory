@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeMediaTasks, latestActiveMediaTask, mergeToolResultMediaBlocks, normalizeRuntimeMessageRole, preserveMessageDisplayIds, shouldParseMessageTextMedia } from "./message-flow.ts";
+import { activeMediaTasks, applyMessagePageToList, latestActiveMediaTask, mergeToolResultMediaBlocks, normalizeRuntimeMessageRole, preserveMessageDisplayIds, shouldParseMessageTextMedia } from "./message-flow.ts";
 import type { ChatMessage, ChatMessageBlock } from "./types.ts";
 
 const message = (id: string, role: ChatMessage["role"], extra: Partial<ChatMessage> = {}): ChatMessage => ({
@@ -44,6 +44,36 @@ test("projects visible media task events as assistant messages in the live flow"
   assert.equal(normalizeRuntimeMessageRole("custom", "piagentui.media-task", true), "assistant");
   assert.equal(normalizeRuntimeMessageRole("custom", "piagentui.media-task", false), null);
   assert.equal(normalizeRuntimeMessageRole("custom", "unrelated", true), null);
+});
+
+test("excludes Pi system messages from the live chat flow", () => {
+  assert.equal(normalizeRuntimeMessageRole("system"), null);
+  assert.equal(normalizeRuntimeMessageRole("user"), "user");
+  assert.equal(normalizeRuntimeMessageRole("assistant"), "assistant");
+  assert.equal(normalizeRuntimeMessageRole("toolResult"), "tool");
+});
+
+test("hides internal history rows while preserving summaries, cursors and live ids", () => {
+  const page = {
+    messages: [
+      message("internal", "system"),
+      message("compaction-summary", "system", { seq: 2 }),
+      message("persisted-user", "user", { entryId: "entry-user", seq: 3, clientMessageId: "client-1", text: "hello" })
+    ],
+    total: 6,
+    limit: 3,
+    hasMoreBefore: true,
+    nextCursor: "entry-before"
+  };
+  const current = [message("live-user", "user", { clientMessageId: "client-1", text: "hello" })];
+  const replaced = applyMessagePageToList(current, page, "replace", true);
+  assert.deepEqual(replaced.map((item) => item.id), ["compaction-summary", "live-user"]);
+  assert.deepEqual(replaced.map((item) => item.seq), [2, 3]);
+  assert.equal(page.nextCursor, "entry-before");
+  assert.equal(page.total, 6);
+
+  const prepended = applyMessagePageToList(replaced, page, "prepend");
+  assert.deepEqual(prepended.map((item) => item.id), ["compaction-summary", "live-user"]);
 });
 
 test("keeps a detached media task visible until its terminal event arrives", () => {

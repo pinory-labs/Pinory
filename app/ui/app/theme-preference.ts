@@ -1,6 +1,8 @@
+import { readBrandStorage } from "./brand-storage.ts";
+
 export type UiTheme = "light" | "dark";
 
-export const themeStorageKey = "piagentui.theme";
+export const themeStorageKey = "pinory.theme";
 
 export function resolveThemePreference(storedValue: string | null, prefersDark: boolean): UiTheme {
   if (storedValue === "dark" || storedValue === "light") return storedValue;
@@ -10,7 +12,7 @@ export function resolveThemePreference(storedValue: string | null, prefersDark: 
 export function readThemePreference(): UiTheme {
   let storedValue: string | null = null;
   try {
-    storedValue = window.localStorage.getItem(themeStorageKey);
+    storedValue = readBrandStorage(themeStorageKey);
   } catch {
     // Storage can be unavailable in restricted browser contexts.
   }

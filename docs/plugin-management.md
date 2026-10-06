@@ -1,6 +1,6 @@
 # 插件管理
 
-本文档是 PiAgentUI 插件规则的主入口。插件目录、启用、配置、后台生命周期、OpenClaw 迁移和系统插件边界都以这里为准。
+本文档是 Pinory 插件规则的主入口。插件目录、启用、配置、后台生命周期、OpenClaw 迁移和系统插件边界都以这里为准。
 
 插件数据不得从安装级别或启用范围推导。全局/项目数据的分类、默认读写、合并、删除和审计规则统一见
 [`plugin-data-scopes.md`](plugin-data-scopes.md)。插件开发和评审必须先为每类持久化数据选择该契约中的数据类型。
@@ -33,7 +33,7 @@
 项目插件：<cwd>\.pi\extensions
 ```
 
-系统插件跟随 PiAgentUI 发布，不能删除或卸载，只能启用或停用。全局插件由用户安装，可以卸载，卸载会影响所有项目。项目插件只属于当前项目，只能在当前项目启用或停用，删除项目时可以随项目数据一起删除。
+系统插件跟随 Pinory 发布，不能删除或卸载，只能启用或停用。全局插件由用户安装，可以卸载，卸载会影响所有项目。项目插件只属于当前项目，只能在当前项目启用或停用，删除项目时可以随项目数据一起删除。
 
 插件管理器位于：
 
@@ -49,7 +49,7 @@ resources\extensions\pi-plugin-manager
 resources\extensions\pi-browser-automation
 ```
 
-它是默认不启用的系统插件。启用只让 manifest、Skill、右侧 Browser Panel 和 MCP 声明进入项目运行范围；`lifecycle=lazy` 保证未打开面板、未调用工具时不启动 MCP worker 或浏览器。进入运行范围不等于把 deferred MCP 的全部 schema 立即加入模型请求；准确工具名通过稳定桥接直接调用，未知能力才按需搜索并激活工具，用户无需每轮重复选择浏览器 Skill。Skill 模型可见性、本轮显式选择和工具激活的区别见 [`capability-loading.md`](capability-loading.md)。Windows x64 是当前正式支持平台，普通 Chrome 的 macOS/Linux 路径仍属于实验能力，浏览器二进制不随 PiAgentUI 打包。
+它是默认不启用的系统插件。启用只让 manifest、Skill、右侧 Browser Panel 和 MCP 声明进入项目运行范围；`lifecycle=lazy` 保证未打开面板、未调用工具时不启动 MCP worker 或浏览器。进入运行范围不等于把 deferred MCP 的全部 schema 立即加入模型请求；准确工具名通过稳定桥接直接调用，未知能力才按需搜索并激活工具，用户无需每轮重复选择浏览器 Skill。Skill 模型可见性、本轮显式选择和工具激活的区别见 [`capability-loading.md`](capability-loading.md)。Windows x64 是当前正式支持平台，普通 Chrome 的 macOS/Linux 路径仍属于实验能力，浏览器二进制不随 Pinory 打包。
 
 ## 启用和加载
 
@@ -109,7 +109,7 @@ Server API：plugin.json serverApis
 
 可安装插件的 `secrets.permissions` 通常通过 `secretRefConfig` 声明保存 SecretRef 的配置路径和允许动作；固定部署才直接声明完整 `secretRef`。需要在动作执行时由用户选择凭据的插件，可以使用 `secretRefProvider` 声明 Provider 范围，但仍必须限制具体动作，不能借此列出或读取凭据。核心只把有效配置引用或声明的 Provider 范围解析进 MCP runtime plan，缺失或无效引用不会获得 Broker 身份。Provider 管理界面必须使用认证的 Secret Provider 管理接口，不能把秘密值写入 `configSchema`、通用插件配置或 config panel RPC。
 
-`plugin.json` 是 PiAgentUI 主格式；没有时可以读取 `openclaw.plugin.json` 并在导入时迁移成 `plugin.json`。运行时不保留两套 manifest 规则。
+`plugin.json` 是 Pinory 主格式；没有时可以读取 `openclaw.plugin.json` 并在导入时迁移成 `plugin.json`。运行时不保留两套 manifest 规则。
 
 `configPanel` iframe 的 URL 固定带 `theme=light|dark`。配置面板应在首屏读取该参数并设置自己的 `color-scheme` 和配色；用户切换主题时 iframe 会按新参数重新加载，主 UI 不为具体插件维护主题特例。
 
@@ -128,7 +128,11 @@ Server API：plugin.json serverApis
 
 调用统一使用 `POST /api/plugin-api`，请求体带 `projectId` 或 `cwd`、`pluginId`、`apiId` 和插件自己的参数。`app\server` 不新增插件专属路由，`app\core` 不 import 具体插件实现。只有插件自己目录里的代码可以包含插件业务逻辑。
 
-Plugin code must not import PiAgentUI private app modules such as `app/core`, `app/server`, or the removed `app/plugin-api`. Runtime capabilities are provided by the host-injected API exposed through `resources/plugin-runtime/piagentui-host.ts`. `/api/plugin-api` is only the HTTP management endpoint; it is not a source module for plugins to import.
+Plugin code must not import Pinory private app modules such as `app/core`, `app/server`, or the removed `app/plugin-api`. Runtime capabilities are provided by the host-injected API exposed through `resources/plugin-runtime/pinory-host.ts` (`getPinoryHostApi`). The old `piagentui-host.ts` entry and export names remain compatible. `/api/plugin-api` is only the HTTP management endpoint; it is not a source module for plugins to import.
+
+### App 扩展
+
+App 与插件分别安装：内置 App 位于 `resources/apps`，全局 App 位于 `userdata/.pi/apps`，项目 App 位于 `<project>/.pi/apps`，使用独立的 `app.json`。两者共用 `configSchema`、`uiHints`、`configPanel`、作用域合并和保存规则，但 App 在应用分类中独立配置，写入 `apps.entries`，插件写入 `plugins.entries`。App 的连接、状态提交、SSE 通知和布局见 [`apps.md`](apps.md)。文件是内置 App，没有表格演示应用。
 
 ## 后台生命周期
 
@@ -161,7 +165,7 @@ pi-knowledge：项目进入后异步触发自动索引，检索仍按需执行�
 
 `pi-tasks` 是项目级后台服务：调度器由 `projectServices.scheduler` 启动，命令和工具仍由普通插件入口在会话内注册。自动任务不依赖 Web 当前项目；只有 `current-session` 投递需要活动交互会话，后台项目会延后这类任务。
 
-第三方或 OpenClaw 插件没有 PiAgentUI 可识别的项目服务入口时，默认策略是按需加载、按需调用，不自动常驻、不自动预热、不自动监听。
+第三方或 OpenClaw 插件没有 Pinory 可识别的项目服务入口时，默认策略是按需加载、按需调用，不自动常驻、不自动预热、不自动监听。
 
 ## Channel 边界
 
@@ -173,7 +177,7 @@ resources\extensions\pi-channels
 
 `pi-channels` 负责扫码绑定、平台 API、轮询或 WebSocket、群聊策略、媒体落盘、消息去重和外部平台投递。插件禁用时不动态加载、不监听、不连接外部平台、不启动回复 worker。
 
-PiAgentUI 当前保留 `app\core\channel` 作为内部共享桥，负责 channel 会话 ID、任务通知目标快照、回复 worker 和项目会话运行路径。它不是微信或飞书平台逻辑，也不是给某个插件写的特殊平台实现。现在把这层强行搬进插件会增加额外桥接层，并影响任务提醒和 channel 会话复用，收益不高。
+Pinory 当前保留 `app\core\channel` 作为内部共享桥，负责 channel 会话 ID、任务通知目标快照、回复 worker 和项目会话运行路径。它不是微信或飞书平台逻辑，也不是给某个插件写的特殊平台实现。现在把这层强行搬进插件会增加额外桥接层，并影响任务提醒和 channel 会话复用，收益不高。
 
 channel 附件只在 core 暴露通用契约：`ChannelAttachment = { path, name?, mimeType? }`。core 可以从本轮工具结果和最终回复中提取当前会话目录策略允许访问的真实文件路径，也可以让任务通知显式传入附件；但上传、加密、媒体 key、消息类型和平台限制必须由 channel 插件处理。新增平台时扩展插件，不改 core 平台分支。
 
@@ -182,7 +186,7 @@ channel 附件只在 core 暴露通用契约：`ChannelAttachment = { path, name
 ```text
 平台逻辑在 pi-channels 插件内。
 附件平台发送在 pi-channels 插件内。
-项目会话回复桥和任务通知快照在 PiAgentUI 内部共享。
+项目会话回复桥和任务通知快照在 Pinory 内部共享。
 外部消息最终走对应项目 cwd 的同一套会话运行路径。
 ```
 
@@ -204,7 +208,7 @@ channel 回复不读取 Web 当前模型下拉框；没有显式 channel 模型�
 插件附带 Skill：插件 manifest 的 skills 字段
 ```
 
-OpenClaw 的 `workspace\skills` 不作为 PiAgentUI 运行时扫描目录。需要兼容时，只能作为导入来源，导入后迁移到 `<cwd>\.pi\skills`。
+OpenClaw 的 `workspace\skills` 不作为 Pinory 运行时扫描目录。需要兼容时，只能作为导入来源，导入后迁移到 `<cwd>\.pi\skills`。
 
 ## MCP 边界
 
@@ -220,9 +224,9 @@ mcp__<plugin-id>__<server-name>__<tool-name>
 
 ## OpenClaw 兼容
 
-PiAgentUI 对 OpenClaw 的目标是迁移兼容，不是完整复刻 OpenClaw runtime。兼容应发生在安装或导入阶段，导入后必须落到 PiAgentUI 自己的目录规则。
+Pinory 对 OpenClaw 的目标是迁移兼容，不是完整复刻 OpenClaw runtime。兼容应发生在安装或导入阶段，导入后必须落到 Pinory 自己的目录规则。
 
-OpenClaw compatibility must not make installation require manual source edits. The plugin manager should translate supported OpenClaw metadata and layouts into PiAgentUI `plugin.json`, skills, MCP declarations, config schema, and project service entries where possible. Unsupported runtime APIs should be reported as compatibility warnings instead of forcing third-party plugins to import PiAgentUI internals.
+OpenClaw compatibility must not make installation require manual source edits. The plugin manager should translate supported OpenClaw metadata and layouts into Pinory `plugin.json`, skills, MCP declarations, config schema, and project service entries where possible. Unsupported runtime APIs should be reported as compatibility warnings instead of forcing third-party plugins to import Pinory internals.
 
 当前支持：
 
@@ -248,11 +252,11 @@ OpenClaw 安装管理、账号体系和权限策略
 workspace\skills 运行时扫描
 ```
 
-OpenClaw 插件如果依赖 channel、hook、provider 或自定义后台生命周期，需要迁移成 PiAgentUI 插件，或只保留其中能按 PiAgentUI 规则表达的 manifest、MCP、Skill 和配置部分。
+OpenClaw 插件如果依赖 channel、hook、provider 或自定义后台生命周期，需要迁移成 Pinory 插件，或只保留其中能按 Pinory 规则表达的 manifest、MCP、Skill 和配置部分。
 
 ## 导入和商店
 
-插件管理器提供本地导入和 OpenClaw 商店入口，执行逻辑由 PiAgentUI 核心 API 完成：
+插件管理器提供本地导入和 OpenClaw 商店入口，执行逻辑由 Pinory 核心 API 完成：
 
 ```text
 导入插件：复制到 userdata\.pi\extensions 或 <cwd>\.pi\extensions
@@ -289,7 +293,7 @@ cleanup
 
 `cleanup` 只发生在新版本已经激活且资源刷新成功之后。如果删除旧 backup 失败，事务保留当前已验证的新版本，并在 `transaction.phases` 中返回 `cleanup: failed`；不能为了清理失败再删除已经工作的版本，也不能用可能已被部分删除的 backup 覆盖它。
 
-覆盖、配置变更和停用前，只停止 PiAgentUI 注册表中与目标 plugin ID/path 对应的 MCP transport，以及监督器跟踪的项目服务。stdio transport 先正常关闭并等待 SDK 的有限退出流程，必要时只终止它自己持有的 PID，并再次有限等待确认该 PID 已退出；不扫描或终止其他 Node 进程。
+覆盖、配置变更和停用前，只停止 Pinory 注册表中与目标 plugin ID/path 对应的 MCP transport，以及监督器跟踪的项目服务。stdio transport 先正常关闭并等待 SDK 的有限退出流程，必要时只终止它自己持有的 PID，并再次有限等待确认该 PID 已退出；不扫描或终止其他 Node 进程。
 
 项目服务更新采用严格停止：仍在执行的 `start` 最多等待 3 秒，`stop` 最多等待 5 秒。启动尚未结束、缺少 stop 导出、stop 报错或 stop 超时时，本次覆盖、配置变更、停用或卸载直接失败，旧插件目录保持不动，服务仍保留在监督器注册表中，不能把“停止状态未知”当作已经释放文件句柄。
 
@@ -299,7 +303,7 @@ cleanup
 
 ## 插件依赖
 
-PiAgentUI 根目录 `node_modules` 只属于程序主体。用户插件不要把依赖安装到根目录。
+Pinory 根目录 `node_modules` 只属于程序主体。用户插件不要把依赖安装到根目录。
 
 依赖解析优先级：
 
@@ -307,7 +311,7 @@ PiAgentUI 根目录 `node_modules` 只属于程序主体。用户插件不要把
 插件自己的 node_modules
 > 项目 .pi\node_modules
 > 用户全局 userdata\.pi\node_modules
-> PiAgentUI 根目录 node_modules
+> Pinory 根目录 node_modules
 ```
 
 安装原则：
@@ -317,7 +321,7 @@ PiAgentUI 根目录 `node_modules` 只属于程序主体。用户插件不要把
 2. 先检查上级是否已有兼容依赖。
 3. 兼容就复用，不兼容就装到插件自己的 node_modules。
 4. 原生二进制、强版本、容易冲突的依赖优先插件自带。
-5. 禁止为了用户插件修改 PiAgentUI 根目录 node_modules。
+5. 禁止为了用户插件修改 Pinory 根目录 node_modules。
 ```
 
 插件需要自带可执行依赖或离线程序时，放在插件自己的目录下：
@@ -353,7 +357,7 @@ resources\extensions\<plugin-id>\vendor
 
 静态 `uiPanels` 是首选路径。读取 manifest 不执行插件代码，不启动 MCP、project service 或 Agent，也不产生模型 Token。只有用户选中对应 Tab 时才创建 iframe；切换到资源预览、禁用插件或卸载插件后，该面板立即不可加载。
 
-PiAgentUI 同时支持按需捕获 OpenClaw 风格 UI runtime 注册。`plugin.json.runtimeEntries` 或导入时从 `package.json.openclaw.extensions` 迁移出的入口，不参与右栏 Tab 发现；只有该插件 iframe 首次请求 runtime metadata、session action、命名空间 HTTP 或 hosted media URL 时才加载。同一插件的多个入口按 manifest 顺序合并到一个共享注册实例，插件覆盖、禁用和卸载时整体失效。UI runtime 接管以下注册：
+Pinory 同时支持按需捕获 OpenClaw 风格 UI runtime 注册。`plugin.json.runtimeEntries` 或导入时从 `package.json.openclaw.extensions` 迁移出的入口，不参与右栏 Tab 发现；只有该插件 iframe 首次请求 runtime metadata、session action、命名空间 HTTP 或 hosted media URL 时才加载。同一插件的多个入口按 manifest 顺序合并到一个共享注册实例，插件覆盖、禁用和卸载时整体失效。UI runtime 接管以下注册：
 
 ```text
 registerControlUiDescriptor
@@ -364,13 +368,13 @@ registerSessionAction
 
 `api.session.controls.registerControlUiDescriptor(...)` 和 `api.session.controls.registerSessionAction(...)` 与旧的平铺注册形式都可捕获。OpenClaw 原生 descriptor 只描述 `id/surface/label/schema/requiredScopes`，不包含 HTML 入口，因此它不会被错误解释成右栏 Tab；iframe 可通过 runtime metadata 接口读取 descriptor 和 action schema，再按自己的界面呈现。session action 的 payload 会在 handler 执行前按声明的 JSON Schema 校验。其他 OpenClaw runtime 注册在 UI-only 加载中为空操作，不能因为右栏交互而启动 provider、tool、channel、service、模型调用或后台监听。
 
-PiAgentUI 兼容的是上述宿主注册契约，不内置完整 OpenClaw SDK 依赖树。runtime 文件若在运行时 import `openclaw/plugin-sdk/*`，插件包必须自行携带或打包对应运行时代码；只有 TypeScript `import type` 的依赖不会进入运行时。这样不会为了未使用的插件把 OpenClaw 整套运行时塞进 PiAgentUI 进程。
+Pinory 兼容的是上述宿主注册契约，不内置完整 OpenClaw SDK 依赖树。runtime 文件若在运行时 import `openclaw/plugin-sdk/*`，插件包必须自行携带或打包对应运行时代码；只有 TypeScript `import type` 的依赖不会进入运行时。这样不会为了未使用的插件把 OpenClaw 整套运行时塞进 Pinory 进程。
 
 OpenClaw Canvas/A2UI 是消息或工具结果的预览协议，不是 `registerControlUiDescriptor` 的 iframe 入口。右侧插件面板可在自己的 HTML 内使用任意前端框架，但本通道不启动 OpenClaw Canvas gateway，也不实现 noVNC、视频流、CDP screencast 或 DOM 镜像。
 
-面板 iframe 通过同源认证 Cookie 加载，并使用 sandbox。宿主注入只读的 `window.__PIAGENTUI_PANEL_CONTEXT__`，包含 project/session/plugin/panel 标识以及 action、media、runtime metadata、runtime HTTP 地址。刷新面板只允许读取这些状态，不能创建 Agent session、发送模型请求、写聊天历史或改 Token 上下文。插件代码本身已拥有 Node 级信任，因此 iframe sandbox 主要用于限制意外导航和浏览器能力，不作为恶意插件的安全边界。
+面板 iframe 通过同源认证 Cookie 加载，并使用 sandbox。宿主注入只读的 `window.__PINORY_PANEL_CONTEXT__`，包含 project/session/plugin/panel 标识以及 action、media、runtime metadata、runtime HTTP 地址。刷新面板只允许读取这些状态，不能创建 Agent session、发送模型请求、写聊天历史或改 Token 上下文。插件代码本身已拥有 Node 级信任，因此 iframe sandbox 主要用于限制意外导航和浏览器能力，不作为恶意插件的安全边界。
 
-面板静态入口和相对 CSS/JS/图片资产必须位于插件真实目录内。宿主同时检查规范化路径和 realpath，拒绝 `..`、绝对路径及符号链接/junction 越界。动态 runtime HTTP 路由统一挂到已认证的 `/api/extensions/ui-runtime/<pluginId>/...` 命名空间，不允许覆盖 PiAgentUI 核心路由。
+面板静态入口和相对 CSS/JS/图片资产必须位于插件真实目录内。宿主同时检查规范化路径和 realpath，拒绝 `..`、绝对路径及符号链接/junction 越界。动态 runtime HTTP 路由统一挂到已认证的 `/api/extensions/ui-runtime/<pluginId>/...` 命名空间，不允许覆盖 Pinory 核心路由。
 
 截图等二进制媒体不得通过 `/api/plugin-api` 或消息 JSON 传 Base64。插件将文件写到：
 
@@ -431,9 +435,9 @@ Task reminders and other cross-plugin notifications must resolve channel provide
 
 Allowed `modelKind` values are `chat`, `embedding`, `imageGeneration`, `videoGeneration`, `textToSpeech`, and `speechToText`. Missing `modelKind` means `chat`.
 
-PiAgentUI currently ships built-in execution tools for `imageGeneration`, `videoGeneration`, `textToSpeech`, and `speechToText`. They are disabled by default and are only mounted for a session when the current project enables that tool category and at least one model is configured in the matching capability group. Model definitions stay global in `models.json`; project-level switches only control built-in tool categories and are stored as `piagentui.disabledCapabilityTools` in the project `.pi/settings.json`. Plugin configuration dropdowns still show all configured capability models, even when a project disables a built-in tool category, because model definitions are static configuration.
+Pinory currently ships built-in execution tools for `imageGeneration`, `videoGeneration`, `textToSpeech`, and `speechToText`. They are disabled by default and are only mounted for a session when the current project enables that tool category and at least one model is configured in the matching capability group. Model definitions stay global in `models.json`; project-level switches only control built-in tool categories and are stored as `pinory.disabledCapabilityTools` in the project `.pi/settings.json`. Plugin configuration dropdowns still show all configured capability models, even when a project disables a built-in tool category, because model definitions are static configuration.
 
-PiAgentUI uses one runtime rule for all plugins: resolve the final enabled state for each registered project, then run the plugin by its declared lifecycle. The current Web project is not special for background services.
+Pinory uses one runtime rule for all plugins: resolve the final enabled state for each registered project, then run the plugin by its declared lifecycle. The current Web project is not special for background services.
 
 Final enabled state:
 
@@ -472,7 +476,7 @@ Project service instances are keyed by:
 projectPath + pluginId + serviceId
 ```
 
-The module may be imported once by Node, but service state must be per project. Project service import/start is queued in the background so multiple enabled plugins do not all compete during startup. A service should not spawn external processes unless the specific project service actually needs them. If `lifecycle` is missing, PiAgentUI treats the plugin as `lazy`. If `lifecycle` is `project` but `projectServices` is missing or invalid, no project background service is started.
+The module may be imported once by Node, but service state must be per project. Project service import/start is queued in the background so multiple enabled plugins do not all compete during startup. A service should not spawn external processes unless the specific project service actually needs them. If `lifecycle` is missing, Pinory treats the plugin as `lazy`. If `lifecycle` is `project` but `projectServices` is missing or invalid, no project background service is started.
 
 Project service start rule:
 
@@ -482,7 +486,7 @@ Long polling, WebSocket/SSE, MCP worker warmup, indexing, file scanning, and net
 stop/reload must cancel delayed background work and close active handles.
 ```
 
-Plugin-owned file watchers, streams, child processes, and other directory handles must be closed by the declared `stop` handler. PiAgentUI does not close arbitrary process-wide watchers because their ownership and watched paths cannot be determined safely.
+Plugin-owned file watchers, streams, child processes, and other directory handles must be closed by the declared `stop` handler. Pinory does not close arbitrary process-wide watchers because their ownership and watched paths cannot be determined safely.
 
 After `stop_resources`, the transaction yields once so completed close callbacks can release their Windows handles. Backup, activation, and rollback renames retry only transient `EBUSY`, `EPERM`, and `EACCES` failures with bounded backoff (about four seconds total). Other filesystem errors fail immediately, and a handle that remains locked is reported as a `backup` phase failure without changing the old plugin directory.
 
@@ -509,3 +513,9 @@ pi-tasks: scheduler, starts one scheduler per enabled project.
 mempalace: memory, warms memory worker per enabled project when useful.
 pi-knowledge: indexer, runs project knowledge indexing per enabled project.
 ```
+
+## 浏览器已升为基础服务
+
+`pi-browser-automation` 是历史兼容入口；它的 lib 文件转发到 `resources/browser/lib`，manifest 不再加载浏览器 Worker、Skill 或 UI。停用/卸载这个兼容插件不会删除核心账号/Profile，已有旧工具限定名继续由核心提供。浏览器 Skill 由 `resources/skills/browser-automation` 独立加载。
+
+插件调用 `pinory.browser.call(toolName, args, options)`，宿主固定实际插件身份与版本指纹，执行时另查 `browser.control`，不能用插件加载授权代替。停用/卸载调用插件会取消其未完成调用和审批，并撤销以该插件为来源的授权。当前 SDK 提供工具调用；尚未提供云浏览器 Provider 注册协议，不能将规划中的扩展点当作已完成 API。配置和维护规则见 [browser.md](browser.md)。

@@ -20,3 +20,9 @@ test("all plugin panel and binary media routes remain behind API authentication"
   }
   assert.equal(requiresApiAuthentication("/assets/panel.js"), false);
 });
+
+test("only opaque App static assets with a valid connection view ID omit cookie authentication", () => {
+  assert.equal(requiresApiAuthentication("/api/apps/view/23fe8019-abcd-4def-8abc-abc123456789/module.js"), false);
+  for (const path of ["/api/apps/view/", "/api/apps/view/not-a-uuid/module.js", "/api/apps/open", "/api/apps/read", "/api/apps/events", "/api/apps/save"])
+    assert.equal(requiresApiAuthentication(path), true, path);
+});

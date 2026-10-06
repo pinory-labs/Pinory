@@ -1,12 +1,15 @@
 import { rmSync } from "node:fs";
 import { build } from "esbuild";
 
+await build({ entryPoints: ["app/core/browser/rfb-input-filter.ts"], outfile: "resources/browser/lib/rfb-input-filter.mjs", platform: "node", format: "esm", target: "node22", legalComments: "inline" });
+
 rmSync("build", { recursive: true, force: true });
 
 await build({
   entryPoints: {
     "server/server": "app/server/server.ts",
     "server/channel-worker": "app/core/channel/worker.ts",
+    "server/security-worker": "app/core/security/worker-entry.ts",
     "pi-extensions/context-errors/index": "app/core/pi-extensions/context-errors/index.ts",
     "pi-extensions/directory-guard/index": "app/core/pi-extensions/directory-guard/index.ts",
     "pi-extensions/mcp-bridge/index": "app/core/pi-extensions/mcp-bridge/index.ts",

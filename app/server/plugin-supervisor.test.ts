@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { stopProjectPluginServicesForPlugin } from "./plugin-supervisor.ts";
+import { writeFileSync } from "node:fs";
+import { assertProjectPluginServiceExecutionAllowed, stopProjectPluginServicesForPlugin } from "./plugin-supervisor.ts";
 
 type TestProjectService = {
   pluginId: string;
@@ -43,6 +44,20 @@ test("strict plugin shutdown keeps an uninterruptible project service tracked", 
   } finally {
     registry.clear();
     delete globals.__piAgentUiProjectPluginServices;
+    rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test("strict mode refuses to load project plugin services in the host process", () => {
+  const projectDir = mkdtempSync(join(tmpdir(), "pinory-plugin-strict-"));
+  try {
+    mkdirSync(join(projectDir, ".pi"), { recursive: true });
+    writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ pinory: { executionProfile: "isolated-strict" } }));
+    assert.throws(
+      () => assertProjectPluginServiceExecutionAllowed(projectDir, "demo", "worker"),
+      /尚未接入 Runner worker|isolated-strict/
+    );
+  } finally {
     rmSync(projectDir, { recursive: true, force: true });
   }
 });

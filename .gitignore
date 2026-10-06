@@ -2,6 +2,10 @@ node_modules/
 dist/
 build/
 .vite/
+reports/
+.tmp-*/
+__pycache__/
+*.py[cod]
 
 userdata/
 /.pi/data/

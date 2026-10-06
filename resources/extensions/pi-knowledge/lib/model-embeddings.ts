@@ -179,7 +179,7 @@ function readStoredModel(value: JsonObject): StoredModelConfig {
 }
 
 function readCapabilityEmbeddingModels(parsed: JsonObject): StoredCapabilityModelConfig[] {
-  const piagentui = isRecord(parsed.piagentui) ? parsed.piagentui : {};
+  const piagentui = isRecord(parsed.pinory) ? parsed.pinory : isRecord(parsed.piagentui) ? parsed.piagentui : {};
   const capabilityModels = isRecord(piagentui.capabilityModels) ? piagentui.capabilityModels : {};
   const embedding = isRecord(capabilityModels.embedding) ? capabilityModels.embedding : {};
   const models = Array.isArray(embedding.models) ? embedding.models : [];

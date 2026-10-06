@@ -39,7 +39,7 @@
             <span>{{ row.entry.name }}</span>
           </button>
           <div v-if="compact && !foldersOnly" class="project-tree-actions">
-            <button v-if="row.entry.type === 'folder'" class="project-tree-action" type="button" title="在文件工作台打开" aria-label="在文件工作台打开" @click.stop="emit('openWorkspace', row.entry)">
+            <button v-if="row.entry.type === 'folder'" class="project-tree-action" type="button" title="在文件打开" aria-label="在文件打开" @click.stop="emit('openWorkspace', row.entry)">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4z"></path><path d="M9 5v14"></path></svg>
             </button>
             <button class="project-tree-action" type="button" title="引用" aria-label="引用" @click.stop="emit('reference', row.entry)">

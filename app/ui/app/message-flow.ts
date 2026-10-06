@@ -31,7 +31,8 @@ export function normalizeRuntimeMessageRole(
   customType?: unknown,
   display?: unknown
 ): ChatMessage["role"] | null {
-  if (role === "user" || role === "assistant" || role === "system") return role;
+  // Pi system messages configure the model; summary markers are projected separately.
+  if (role === "user" || role === "assistant") return role;
   if (role === "toolResult" || role === "tool") return "tool";
   if (role === "custom" && customType === mediaTaskCustomType && display !== false) return "assistant";
   return null;
@@ -50,14 +51,18 @@ export function applyMessagePageToList(
   mode: MessagePageMode = "replace",
   preserveDisplayIds = false
 ): ChatMessage[] {
+  // Older backends may still include internal Pi messages in history pages.
+  const visibleMessages = page.messages.filter((message) => (
+    message.role !== "system" || message.id.startsWith("compaction-")
+  ));
   if (mode !== "prepend") {
     return preserveDisplayIds
-      ? preserveMessageDisplayIds(currentMessages, page.messages)
-      : page.messages;
+      ? preserveMessageDisplayIds(currentMessages, visibleMessages)
+      : visibleMessages;
   }
 
   const existingIds = new Set(currentMessages.map((message) => messageKey(message)));
-  const olderMessages = page.messages.filter((message) => !existingIds.has(messageKey(message)));
+  const olderMessages = visibleMessages.filter((message) => !existingIds.has(messageKey(message)));
   return [...olderMessages, ...currentMessages];
 }
 

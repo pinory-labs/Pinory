@@ -2,10 +2,16 @@ import { existsSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { agentDir } from "../core/paths.ts";
+import { authorizeExecutionAsync } from "../core/execution-policy.ts";
+import { readProjectRuntimeSettings } from "../core/project-settings.ts";
+import { RunnerUnavailableError } from "../core/security/runner.ts";
 import { createPluginHostApi, type PluginProjectServiceStartRequest, type PluginProjectServiceStopRequest } from "../core/plugin-host-api.ts";
 import { discoverPluginResources } from "../core/plugin-discovery.ts";
 import { readPluginEnableState, readPluginManifest } from "../core/plugin-manifest.ts";
 import type { UiPluginManifest, UiPluginProjectService, UiProject } from "../core/types.ts";
+import { createPluginServiceWorker, type PluginServiceWorker } from "./plugin-service-worker.ts";
+import { getRunnerCapabilities } from "../core/security/runner.ts";
+import type { AuthorizedExecution } from "../core/security/runner.ts";
 
 export type ProjectPluginServiceReason = "startup" | "reload" | "shutdown" | "project-delete";
 
@@ -15,9 +21,13 @@ type ProjectServiceModule = {
 
 type LoadedProjectService = {
   pluginId: string;
+  pluginName?: string;
   serviceId: string;
   cwd: string;
   entryPath: string;
+  pluginPath?: string;
+  worker?: PluginServiceWorker;
+  network?: "allow" | "deny";
   modulePromise?: Promise<ProjectServiceModule>;
   startPromise?: Promise<void>;
   stopPromise?: Promise<void>;
@@ -49,7 +59,7 @@ export function scheduleProjectPluginServicesReconcile(
   const snapshot = projects.map((project) => ({ ...project }));
   const timer = setTimeout(() => {
     void reconcileProjectPluginServices(snapshot, reason).catch((error: unknown) => {
-      console.warn(`[PiAgentUI] project plugin supervisor failed: ${formatError(error)}`);
+      console.warn(`[Pinory] project plugin supervisor failed: ${formatError(error)}`);
     });
   }, projectServiceScheduleDelay(reason));
   timer.unref();
@@ -59,7 +69,7 @@ export function scheduleProjectEntryServices(project: UiProject, reason: Project
   const snapshot = { ...project };
   const timer = setTimeout(() => {
     void reconcileProjectEntryServices(snapshot, reason).catch((error: unknown) => {
-      console.warn(`[PiAgentUI] project entry services failed: ${formatError(error)}`);
+      console.warn(`[Pinory] project entry services failed: ${formatError(error)}`);
     });
   }, projectServiceScheduleDelay(reason));
   timer.unref();
@@ -71,7 +81,7 @@ export function reconcileProjectPluginServices(
 ): Promise<void> {
   const next = reconcileQueue.catch(() => {}).then(() => runProjectPluginServicesReconcile(projects, reason));
   reconcileQueue = next.catch((error: unknown) => {
-    console.warn(`[PiAgentUI] project plugin supervisor failed: ${formatError(error)}`);
+    console.warn(`[Pinory] project plugin supervisor failed: ${formatError(error)}`);
   });
   return next;
 }
@@ -135,6 +145,7 @@ async function reconcileProjectServices(projectDir: string, reason: ProjectPlugi
       await startProjectService({
         projectDir,
         pluginId: manifest.id,
+        pluginName: manifest.name,
         pluginPath: resource.path,
         serviceId,
         service
@@ -160,6 +171,7 @@ function shouldRunProjectServices(projectDir: string, manifest: UiPluginManifest
 async function startProjectService(options: {
   projectDir: string;
   pluginId: string;
+  pluginName?: string;
   pluginPath: string;
   serviceId: string;
   service: UiPluginProjectService;
@@ -168,15 +180,19 @@ async function startProjectService(options: {
   const registry = projectServiceRegistry();
   const existing = registry.get(key);
   if (existing) {
+    existing.pluginName = options.pluginName;
     queueProjectServiceStart(existing, options.service.start, options.projectDir);
     return;
   }
 
   const loaded: LoadedProjectService = {
     pluginId: options.pluginId,
+    pluginName: options.pluginName,
     serviceId: options.serviceId,
     cwd: resolve(options.projectDir),
     entryPath: resolveProjectServiceEntry(options.pluginPath, options.service.entry),
+    pluginPath: existsSync(options.pluginPath) && statSync(options.pluginPath).isDirectory() ? resolve(options.pluginPath) : dirname(resolve(options.pluginPath)),
+    network: options.service.network,
     stopName: options.service.stop
   };
   registry.set(key, loaded);
@@ -194,10 +210,13 @@ function queueProjectServiceStart(
       if (projectServiceRegistry().get(serviceKey(service)) === service) {
         projectServiceRegistry().delete(serviceKey(service));
       }
-      console.warn(`[PiAgentUI] project plugin service start failed: ${service.pluginId}.${service.serviceId}: ${formatError(error)}`);
+      console.warn(`[Pinory] project plugin service start failed: ${service.pluginId}.${service.serviceId}: ${formatError(error)}`);
       throw error;
     });
   service.startPromise = actualStart;
+  // Keep the rejection available to shutdown bookkeeping while preventing an
+  // unhandled rejection when no caller is waiting on the background start.
+  void actualStart.catch(() => {});
 }
 
 async function runQueuedProjectServiceStart(
@@ -226,9 +245,64 @@ async function runProjectServiceStart(
   startName: string,
   projectDir: string
 ): Promise<void> {
+  assertProjectPluginServiceExecutionAllowed(projectDir, service.pluginId, service.serviceId);
+  const authorization = await authorizeProjectServiceStart(service.pluginId, service.serviceId, projectDir, service.network, service.pluginName);
+  const backend = authorization.result.snapshot.effectiveConstraints.runner;
+  if (backend && backend !== "local" && backend !== "restricted-local") {
+    service.worker ??= await createPluginServiceWorker({
+      projectDir, pluginId: service.pluginId, serviceId: service.serviceId,
+      entryPath: service.entryPath, pluginPath: service.pluginPath ?? dirname(service.entryPath),
+      startName, stopName: service.stopName, authorization
+    });
+    if (projectServiceRegistry().get(serviceKey(service)) !== service || service.stopping) { await service.worker.stop("shutdown"); return; }
+    try { await service.worker.start(); } catch (error) { await service.worker.stop("shutdown").catch(() => {}); throw error; }
+    return;
+  }
   const moduleValue = await loadProjectServiceModule(service);
   if (projectServiceRegistry().get(serviceKey(service)) !== service || service.stopping) return;
   await callProjectServiceStart(moduleValue, service.pluginId, service.serviceId, startName, projectDir);
+}
+
+/** Preflight the strict backend before creating approvals. Actual plugin import
+ * takes place in a Runner worker after authorization. */
+export function assertProjectPluginServiceExecutionAllowed(
+  projectDir: string,
+  pluginId: string,
+  serviceId: string
+): void {
+  if (readProjectRuntimeSettings(projectDir).executionProfile === "isolated-strict"
+    && !getRunnerCapabilities().some(item => item.backend === "isolated-strict" && item.available)) {
+    throw new RunnerUnavailableError(
+      "isolated-strict",
+      `项目插件服务 ${pluginId}:${serviceId} 没有可用的完整隔离后端，已拒绝在宿主进程加载`
+    );
+  }
+}
+
+async function authorizeProjectServiceStart(pluginId: string, serviceId: string, projectDir: string, network?: "allow" | "deny", pluginName?: string): Promise<AuthorizedExecution> {
+  const chain = [{ kind: "project" as const, id: projectDir }, { kind: "plugin" as const, id: pluginId, label: pluginName }];
+  const settings = readProjectRuntimeSettings(projectDir);
+  const projectRoots = settings.directoryRestriction === "project" || settings.executionProfile === "isolated-strict"
+    ? [projectDir]
+    : undefined;
+  if (network === "allow" && settings.executionProfile === "isolated-strict") {
+    await authorizeExecutionAsync({ projectDir, capability: "network-access", source: "plugin", operation: "plugin.service.network",
+      resourceKind: "plugin", resource: `${pluginId}:${serviceId}`, background: true,
+      chain,
+      constraints: { cwd: projectDir, ...(projectRoots ? { roots: projectRoots } : {}), network: "allow" } });
+  }
+  return await authorizeExecutionAsync({
+    projectDir,
+    capability: "plugin-run",
+    source: "plugin",
+    operation: "service.start",
+    resourceKind: "plugin",
+    resource: `${pluginId}:${serviceId}`,
+    background: true,
+    enabledPluginServiceStart: true,
+    chain,
+    constraints: { cwd: projectDir, ...(projectRoots ? { roots: projectRoots } : {}), network: network ?? "deny" }
+  });
 }
 
 function loadProjectServiceModule(service: LoadedProjectService): Promise<ProjectServiceModule> {
@@ -256,12 +330,14 @@ async function callProjectServiceStart(
   if (typeof start !== "function") {
     throw new Error(`${pluginId}.${serviceId} start export not found: ${startName}`);
   }
+  const hostApi = createPluginHostApi({ pluginId, cwd: projectDir });
   const request: PluginProjectServiceStartRequest = {
     cwd: projectDir,
     projectDir,
     pluginId,
     serviceId,
-    piagentui: createPluginHostApi({ pluginId, cwd: projectDir })
+    pinory: hostApi,
+    piagentui: hostApi
   };
   await start(request);
 }
@@ -284,7 +360,7 @@ async function waitForProjectServiceStart(
     delay(projectServiceStartSlotWaitMs)
   ]);
   if (!settled) {
-    console.warn(`[PiAgentUI] project plugin service start still running: ${pluginId}.${serviceId}`);
+    console.warn(`[Pinory] project plugin service start still running: ${pluginId}.${serviceId}`);
   }
 }
 
@@ -353,6 +429,11 @@ async function stopLoadedProjectService(
   service.stopping = true;
   try {
     const startStatus = await waitForProjectServiceBeforeStop(service);
+    if (service.worker) {
+      try { await service.worker.stop(serviceStopReason(reason)); }
+      finally { if (registry.get(key) === service) registry.delete(key); }
+      return;
+    }
     if (startStatus === "timeout" && failOnTimeout) {
       throw new Error(`Project service is still starting: ${service.pluginId}.${service.serviceId}`);
     }
@@ -378,13 +459,15 @@ async function stopLoadedProjectService(
       if (registry.get(key) === service) registry.delete(key);
       return;
     }
+    const hostApi = createPluginHostApi({ pluginId: service.pluginId, cwd: service.cwd });
     const request: PluginProjectServiceStopRequest = {
       cwd: service.cwd,
       projectDir: service.cwd,
       pluginId: service.pluginId,
       serviceId: service.serviceId,
       reason: serviceStopReason(reason),
-      piagentui: createPluginHostApi({ pluginId: service.pluginId, cwd: service.cwd })
+      pinory: hostApi,
+      piagentui: hostApi
     };
     service.stopPromise ??= Promise.resolve(stop(request));
     await withTimeout(
@@ -407,7 +490,7 @@ async function waitForProjectServiceBeforeStop(service: LoadedProjectService): P
     delay(projectServiceStopStartWaitMs).then(() => "timeout" as const)
   ]);
   if (status === "timeout") {
-    console.warn(`[PiAgentUI] project plugin service stop skipped waiting for slow start: ${service.pluginId}.${service.serviceId}`);
+    console.warn(`[Pinory] project plugin service stop skipped waiting for slow start: ${service.pluginId}.${service.serviceId}`);
   }
   return status;
 }
@@ -431,7 +514,7 @@ async function waitForProjectServiceModuleBeforeStop(
     delay(projectServiceStopStartWaitMs)
   ]);
   if (!settled) {
-    console.warn(`[PiAgentUI] project plugin service stop skipped waiting for slow import: ${service.pluginId}.${service.serviceId}`);
+    console.warn(`[Pinory] project plugin service stop skipped waiting for slow import: ${service.pluginId}.${service.serviceId}`);
   }
   return moduleValue;
 }

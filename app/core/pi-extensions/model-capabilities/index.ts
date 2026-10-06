@@ -28,6 +28,8 @@ import type { MediaModelCapabilities } from "../../../shared/media-capabilities.
 import { capabilityConnectionBaseUrl } from "../../../shared/provider-profiles.ts";
 import { resolveModelConnection } from '../../../shared/model-connections.ts';
 import { requestResponsesImage } from "./responses-image.ts";
+import { registerPiImageModel, requestPiImage } from "./pi-images.ts";
+import { readMediaUsage, type MediaUsage } from "../../media-usage.ts";
 import { requestNativeImage, requestNativeVideo } from "./native-media-adapters.ts";
 import { requestProviderImage, requestProviderVideo, type AdapterHttp } from "./media-adapters.ts";
 import { requestProviderSpeech } from "./speech-adapters.ts";
@@ -107,7 +109,7 @@ export type ReferenceImage = string | {
   sourceUrl?: string;
   sourcePath?: string;
 };
-export type GeneratedAsset = { bytes: Buffer; mimeType: string; extension: string; sourceUrl?: string; sourceUrlExpiresAt?: string; additionalAssets?: GeneratedAsset[]; warnings?: string[] };
+export type GeneratedAsset = { bytes: Buffer; mimeType: string; extension: string; sourceUrl?: string; sourceUrlExpiresAt?: string; additionalAssets?: GeneratedAsset[]; warnings?: string[]; usage?: MediaUsage };
 export type ImageRequestOptions = GenerationParameters & { prompt: string; inputImages: ReferenceImage[]; signal?: AbortSignal };
 export type VideoRequestOptions = GenerationParameters & {
   prompt: string; inputImages: ReferenceImage[]; firstFrame?: ReferenceImage; lastFrame?: ReferenceImage;
@@ -143,7 +145,19 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
     const sessionId = ctx.sessionManager.getSessionId();
     getMediaTaskRegistry().deliverPending(sessionId, (record) => deliverMediaTaskMessage(pi, ctx, record));
   };
-  pi.on("session_start", deliverPendingTasks);
+  pi.on("session_start", (event, ctx) => {
+    if (readEnabledCapabilityKinds().has("imageGeneration")) {
+      const config = readModelsConfig();
+      for (const model of config.capabilityModels.imageGeneration.models) {
+        const provider = config.providers.find(item => item.name === model.provider);
+        const connection = resolveModelConnection(provider, model, "imageGeneration");
+        registerPiImageModel(ctx.modelRegistry, { key: capabilityModelKey(model), id: model.id, name: model.name,
+          baseUrl: connection.baseUrl, reference: mediaModelOperations(model).includes("reference") },
+          () => resolveCapabilityModel("imageGeneration", capabilityModelKey(model), ctx.cwd), requestImage);
+      }
+    }
+    deliverPendingTasks(event, ctx);
+  });
   pi.on("session_tree", deliverPendingTasks);
   pi.on("agent_settled", deliverPendingTasks);
 
@@ -151,7 +165,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
   if (enabledKinds.has("imageGeneration")) pi.registerTool({
     name: "image_generate",
     label: "Image Generate",
-    description: "Generate an image file using the configured PiAgentUI image generation capability model. Supports optional image-to-image inputs through inputImagePaths when the selected provider/model supports them. " + generationParameterGuidance,
+    description: "Generate an image file using the configured Pinory image generation capability model. Supports optional image-to-image inputs through inputImagePaths when the selected provider/model supports them. " + generationParameterGuidance,
     parameters: Type.Object({
       action: Type.Optional(Type.String({ description: "Optional action: generate (default), status, or cancel. Use status/cancel only when the user explicitly requests it in a later turn; never poll a running task." })),
       taskId: Type.Optional(Type.String({ description: "Task ID for an explicit status or cancel request. Omit it to use the latest image task in this session." })),
@@ -195,12 +209,12 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
         deliver: (record) => deliverMediaTaskMessage(pi, ctx, record),
         run: async (taskSignal, updatePhase) => {
           updatePhase("waiting_upstream");
-          const asset = await requestImage(resolved, {
+          const asset = await requestPiImage(ctx.modelRegistry, resolved, {
             prompt,
             ...generation,
             inputImages,
             signal: taskSignal
-          });
+          }, requestImage);
           updatePhase("saving_result", "completed");
           const outputPath = writeMediaTaskAttachment(ctx.cwd, params.outputFileName, `image.${asset.extension}`, asset.bytes, "图片生成");
           const additionalFiles = (asset.additionalAssets ?? []).map((extra, index) => {
@@ -214,6 +228,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
             projectPath: formatProjectPath(ctx.cwd, outputPath),
             mimeType: asset.mimeType,
             ...assetSourceMetadata(asset),
+            ...(asset.usage ? { usage: asset.usage } : {}),
             ...(additionalFiles.length ? { additionalFiles } : {})
           };
         }
@@ -225,7 +240,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
   if (enabledKinds.has("videoGeneration")) pi.registerTool({
     name: "video_generate",
     label: "Video Generate",
-    description: "Generate a video file using the configured PiAgentUI video generation capability model. Supports optional reference images through inputImagePaths when the selected provider/model supports it. " + generationParameterGuidance,
+    description: "Generate a video file using the configured Pinory video generation capability model. Supports optional reference images through inputImagePaths when the selected provider/model supports it. " + generationParameterGuidance,
     parameters: Type.Object({
       action: Type.Optional(Type.String({ description: "Optional action: generate (default), status, or cancel. Use status/cancel only when the user explicitly requests it in a later turn; never poll a running task." })),
       taskId: Type.Optional(Type.String({ description: "Task ID for an explicit status or cancel request. Omit it to use the latest video task in this session." })),
@@ -306,7 +321,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
   if (enabledKinds.has("textToSpeech")) pi.registerTool({
     name: "text_to_speech",
     label: "Text to Speech",
-    description: "Generate an audio file from text using the configured PiAgentUI text-to-speech capability model.",
+    description: "Generate an audio file from text using the configured Pinory text-to-speech capability model.",
     parameters: Type.Object({
       text: Type.String({ description: "Text to synthesize." }),
       ...speechToolParameters("textToSpeech"),
@@ -349,7 +364,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
   if (enabledKinds.has("speechToText")) pi.registerTool({
     name: "speech_to_text",
     label: "Speech to Text",
-    description: "Transcribe an audio file using the configured PiAgentUI speech-to-text capability model.",
+    description: "Transcribe an audio file using the configured Pinory speech-to-text capability model.",
     parameters: Type.Object({
       audioPath: Type.String({ description: "Audio file path, relative to the current project when possible." }),
       ...speechToolParameters("speechToText"),
@@ -392,7 +407,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
 }
 
 function readEnabledCapabilityKinds(): Set<ExecutableCapabilityKind> {
-  const raw = process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS ?? "";
+  const raw = process.env.PINORY_MODEL_CAPABILITY_KINDS ?? process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS ?? "";
   const allowed = new Set<ExecutableCapabilityKind>(["imageGeneration", "videoGeneration", "textToSpeech", "speechToText"]);
   return new Set(raw.split(",").filter((item): item is ExecutableCapabilityKind => allowed.has(item as ExecutableCapabilityKind)));
 }
@@ -1193,7 +1208,7 @@ export class CapabilityRequestTimeoutError extends Error {
 
   constructor(operation: string, timeoutMs: number, cause?: unknown) {
     super(
-      `${operation}等待超过 ${formatTimeoutDuration(timeoutMs)}，PiAgentUI 已停止等待；上游任务可能仍在运行或计费，请勿立即重试。可在功能模型设置中调大超时。`,
+      `${operation}等待超过 ${formatTimeoutDuration(timeoutMs)}，Pinory 已停止等待；上游任务可能仍在运行或计费，请勿立即重试。可在功能模型设置中调大超时。`,
       cause === undefined ? undefined : { cause }
     );
     this.name = "CapabilityRequestTimeoutError";
@@ -1475,7 +1490,8 @@ async function resolveImageAssets(resolved: ResolvedCapabilityModel, parsed: unk
   const entries = isRecord(parsed) && Array.isArray(parsed.data) && parsed.data.length ? parsed.data : [parsed];
   const assets: GeneratedAsset[] = [];
   for (const entry of entries) assets.push(await resolveGeneratedAsset(resolved, entry, signal, extension, context));
-  return { ...assets[0]!, ...(assets.length > 1 ? { additionalAssets: assets.slice(1) } : {}) };
+  const usage = readMediaUsage(isRecord(parsed) ? parsed.usage : undefined);
+  return { ...assets[0]!, ...(usage ? { usage } : {}), ...(assets.length > 1 ? { additionalAssets: assets.slice(1) } : {}) };
 }
 async function resolveGeneratedAsset(
   resolved: ResolvedCapabilityModel,

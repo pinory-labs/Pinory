@@ -123,9 +123,22 @@ test("browser child environment uses one resolved temporary directory", () => {
   const env = buildBrowserEnv(
     { proxyRef: "BROWSER_PROXY_PASSWORD", timezone: "Asia/Shanghai" },
     "/tmp/pi-browser-automation-1000",
-    { BROWSER_PROXY_PASSWORD: "secret", TMPDIR: "/old-a", TEMP: "/old-b", TMP: "/old-c" }
+    {
+      BROWSER_PROXY_PASSWORD: "secret",
+      OPENAI_API_KEY: "secret-2",
+      PIAGENTUI_SECRET_BROKER_TOKEN: "secret-3",
+      SAFE_BROWSER_FLAG: "1",
+      DISPLAY: ":0",
+      TMPDIR: "/old-a",
+      TEMP: "/old-b",
+      TMP: "/old-c"
+    }
   );
   assert.equal(env.BROWSER_PROXY_PASSWORD, undefined);
+  assert.equal(env.OPENAI_API_KEY, undefined);
+  assert.equal(env.PIAGENTUI_SECRET_BROKER_TOKEN, undefined);
+  assert.equal(env.SAFE_BROWSER_FLAG, "1");
+  assert.equal(env.DISPLAY, ":0");
   assert.equal(env.TZ, "Asia/Shanghai");
   assert.equal(env.TMPDIR, "/tmp/pi-browser-automation-1000");
   assert.equal(env.TEMP, env.TMPDIR);

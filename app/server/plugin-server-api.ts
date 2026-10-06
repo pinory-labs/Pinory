@@ -2,6 +2,7 @@ import { existsSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { agentDir } from "../core/paths.ts";
+import { enforceExecutionAsync } from "../core/execution-policy.ts";
 import { createPluginHostApi, type PluginServerApiHandler } from "../core/plugin-host-api.ts";
 import { discoverPluginResources } from "../core/plugin-discovery.ts";
 import { readPluginEnableState, readPluginManifest } from "../core/plugin-manifest.ts";
@@ -39,11 +40,23 @@ export async function callPluginServerApi(options: {
   body: Record<string, unknown>;
 }): Promise<JsonValue> {
   const binding = findPluginServerApi(options.projectDir, options.pluginId, options.apiId);
+  await enforceExecutionAsync({
+    projectDir: options.projectDir,
+    capability: "plugin-run",
+    source: "plugin",
+    operation: `server-api.${options.apiId}`,
+    resourceKind: "plugin",
+    resource: `${options.pluginId}:${options.apiId}`,
+    chain: [{ kind: "project", id: options.projectDir }, { kind: "plugin", id: options.pluginId, label: binding.pluginName }],
+    directoryAccess: binding.directoryAccess, extensionDataScopes: binding.dataScopes,
+    extensionInstallationScope: binding.installationScope, extensionId: options.pluginId, extensionKind: "plugin"
+  });
   const moduleValue = await loadPluginServerApiModule(binding.entryPath);
   const handler = moduleValue[binding.api.handler];
   if (typeof handler !== "function") {
     throw new Error(`${options.pluginId}.${options.apiId} handler export not found: ${binding.api.handler}`);
   }
+  const hostApi = createPluginHostApi({ pluginId: options.pluginId, cwd: options.projectDir });
   return await (handler as PluginServerApiHandler)({
     body: options.body,
     context: {
@@ -51,7 +64,8 @@ export async function callPluginServerApi(options: {
       agentDir,
       pluginId: options.pluginId,
       apiId: options.apiId,
-      piagentui: createPluginHostApi({ pluginId: options.pluginId, cwd: options.projectDir })
+      pinory: hostApi,
+      piagentui: hostApi
     }
   });
 }
@@ -60,7 +74,8 @@ function findPluginServerApi(
   projectDir: string,
   pluginId: string,
   apiId: string
-): { api: UiPluginServerApi; entryPath: string } {
+): { api: UiPluginServerApi; entryPath: string; pluginName?: string; directoryAccess: import("../shared/extension-scope.ts").DirectoryAccessScope;
+  dataScopes: import("../shared/extension-scope.ts").ExtensionDataScope[]; installationScope: import("../shared/extension-scope.ts").ExtensionInstallationScope } {
   for (const resource of discoverPluginResources({ cwd: projectDir, agentDir, includeDisabled: true })) {
     const manifest = readPluginManifest(resource.path);
     if (manifest.id !== pluginId) continue;
@@ -71,6 +86,10 @@ function findPluginServerApi(
     if (!api) throw new Error(`Plugin server API not found: ${pluginId}.${apiId}`);
     return {
       api,
+      pluginName: manifest.name,
+      directoryAccess: manifest.directoryAccess,
+      dataScopes: manifest.dataScopes,
+      installationScope: resource.scope,
       entryPath: resolvePluginEntry(resource.path, api.entry)
     };
   }

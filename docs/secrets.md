@@ -1,6 +1,6 @@
 # SecretRef 与 Secret Broker
 
-PiAgentUI 用 `SecretRef` 表示执行动作时临时取得的秘密。Skill、Workflow、插件配置、trace、run、聊天和日志只保存引用，不保存 Provider 解析出的值。
+Pinory 用 `SecretRef` 表示执行动作时临时取得的秘密。Skill、Workflow、插件配置、trace、run、聊天和日志只保存引用，不保存 Provider 解析出的值。
 
 唯一引用结构：
 
@@ -79,7 +79,7 @@ Provider factory 接收当前项目、插件 ID、有效非秘密配置和宿主
 
 ```text
 MCP worker 发起 request（runtime token + 一次性 nonce）
--> PiAgentUI 校验 project ID / plugin ID / runtime ID / SecretRef / action
+-> Pinory 校验 project ID / plugin ID / runtime ID / SecretRef / action
 -> Web 用户解锁并确认或拒绝（任务内有效授权可复用）
 -> worker 使用原 nonce 单次 consume
 -> Provider 临时解析值
@@ -90,9 +90,9 @@ MCP worker 发起 request（runtime token + 一次性 nonce）
 
 worker 私有接口只接受 TCP 连接的真实 remote address 为 `127.0.0.1` 或 `::1` 的请求，不信任 `X-Forwarded-For`。runtime token 只存在于内存和对应 worker 环境；worker 停止、崩溃、空闲关闭或插件更新时立即撤销。nonce 只能使用一次，确认请求默认两分钟过期，consume 只能成功一次。
 
-worker 使用宿主注入的 `PIAGENTUI_SECRET_BROKER_URL`、`PIAGENTUI_SECRET_BROKER_RUNTIME_ID`、`PIAGENTUI_SECRET_BROKER_TOKEN`、`PIAGENTUI_SECRET_BROKER_PROJECT_ID` 和 `PIAGENTUI_SECRET_BROKER_PLUGIN_ID`。私有端点为 `/api/_secret-broker/request`、`/consume`、`/release`、`/task/start` 和 `/task/end`。`task/start` 接收 `{ runtimeId, parentTaskId? }` 并返回 `{ task: { id } }`；`task/end` 接收 `{ runtimeId, taskId }`，同时撤销子任务、待确认请求和 lease。`request` 可携带 `taskId` 和 `origin`；有任务标识的 `browser_type` 必须携带规范化的 HTTP(S) origin。`consume` 返回 `{ value, leaseId, expiresAt }`，调用方必须在动作完成或失败后的 `finally` 中用 `leaseId` 调用 `release`。未批准返回 409，可有限轮询；拒绝、过期、任务结束或已经消费返回 404，立即停止等待。
+worker 使用宿主注入的 `PINORY_SECRET_BROKER_URL`、`PINORY_SECRET_BROKER_RUNTIME_ID`、`PINORY_SECRET_BROKER_TOKEN`、`PINORY_SECRET_BROKER_PROJECT_ID` 和 `PINORY_SECRET_BROKER_PLUGIN_ID`。私有端点为 `/api/_secret-broker/request`、`/consume`、`/release`、`/task/start` 和 `/task/end`。`task/start` 接收 `{ runtimeId, parentTaskId? }` 并返回 `{ task: { id } }`；`task/end` 接收 `{ runtimeId, taskId }`，同时撤销子任务、待确认请求和 lease。`request` 可携带 `taskId` 和 `origin`；有任务标识的 `browser_type` 必须携带规范化的 HTTP(S) origin。`consume` 返回 `{ value, leaseId, expiresAt }`，调用方必须在动作完成或失败后的 `finally` 中用 `leaseId` 调用 `release`。未批准返回 409，可有限轮询；拒绝、过期、任务结束或已经消费返回 404，立即停止等待。
 
-Web 确认接口沿用 PiAgentUI 认证。前端只在当前项目存在启用的 SecretRef 消费插件时低频查询待确认项；详情只提供解锁状态和可用的凭据名称，不返回账号、主密码或秘密值。请求消失、项目切换或退出登录时关闭弹窗，网络失败不会将请求标记为已处理。查询不会创建 Agent session、调用模型、写聊天历史或进入 Token 上下文。
+Web 确认接口沿用 Pinory 认证。前端只在当前项目存在启用的 SecretRef 消费插件时低频查询待确认项；详情只提供解锁状态和可用的凭据名称，不返回账号、主密码或秘密值。请求消失、项目切换或退出登录时关闭弹窗，网络失败不会将请求标记为已处理。查询不会创建 Agent session、调用模型、写聊天历史或进入 Token 上下文。
 
 ## 本地凭据插件
 
@@ -127,7 +127,7 @@ resources/extensions/pi-secrets-local
 userdata/.pi/data/pi-secrets-local/secrets.vault
 ```
 
-Docker 或自定义 `PIAGENTUI_HOME` 时，`userdata` 替换为对应数据目录。保险库使用：
+Docker 或自定义 `PINORY_HOME` 时，`userdata` 替换为对应数据目录。保险库使用：
 
 ```text
 scrypt（N=32768, r=8, p=1）派生 256 位密钥
@@ -136,7 +136,7 @@ AES-256-GCM 加密
 固定版本 AAD
 ```
 
-主密码和派生密钥不写盘。派生密钥只在 PiAgentUI 主进程内存中保留；锁定或替换密钥时覆盖 Buffer。服务重启后保险库恢复为锁定状态，下次使用时在授权弹窗输入主密码即可。遗失主密码无法恢复保险库内容。
+主密码和派生密钥不写盘。派生密钥只在 Pinory 主进程内存中保留；锁定或替换密钥时覆盖 Buffer。服务重启后保险库恢复为锁定状态，下次使用时在授权弹窗输入主密码即可。遗失主密码无法恢复保险库内容。
 
 写入时先生成同目录加密临时文件，再通过 backup/rename 事务替换。进程在旧文件已移走但新文件未激活时退出，下一次访问会恢复 backup。临时文件和 backup 同样只包含密文。
 
@@ -194,12 +194,12 @@ secrets:
     file: ./secrets/browser_password
 
 services:
-  piagentui:
+  pinory:
     secrets:
       - browser_password
 ```
 
-默认目录为 `/run/secrets`，可以通过 `PIAGENTUI_DOCKER_SECRETS_DIR` 指定其他只读目录。引用格式：
+默认目录为 `/run/secrets`，可以通过 `PINORY_DOCKER_SECRETS_DIR` 指定其他只读目录。引用格式：
 
 ```json
 {
@@ -216,6 +216,6 @@ Docker Secret 引用仍必须由消费插件 manifest 声明，并经过同一 B
 ## 安全边界
 
 - 本地保险库解决静态文件明文和消息流泄漏，不替代操作系统账号与磁盘权限。
-- 同一操作系统用户下可调试 PiAgentUI 主进程的程序仍可能读取进程内存。
+- 同一操作系统用户下可调试 Pinory 主进程的程序仍可能读取进程内存。
 - 模型供应商已经收到的请求、第三方 MCP server 绕过 Broker 写出的日志，以及绕过 SecretRef 契约的插件私有持久化不属于平台能够反向清除的范围。
 - `pi-secrets-local` 是受信任系统插件；第三方插件不能注册同名 Provider，也不能通过 Provider 管理接口访问停用项目。

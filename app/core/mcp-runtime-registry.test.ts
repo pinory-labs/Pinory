@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { appHomeDir } from "./paths.ts";
+import { hostStateDir } from "./paths.ts";
 import { listMcpRuntimes, registerMcpRuntime } from "./mcp-runtime-registry.ts";
 
 test("MCP registry rejects replacement of an active runtime id", async () => {
@@ -22,7 +22,7 @@ test("MCP registry rejects replacement of an active runtime id", async () => {
 
 test("MCP registry keeps a live PID and its ownership file until exit is confirmed", async () => {
   const id = `registry-live-pid-${process.pid}-${Date.now()}`;
-  const ownershipFile = join(appHomeDir, ".piagentui", `mcp-workers-${process.pid}.json`);
+  const ownershipFile = join(hostStateDir, `mcp-workers-${process.pid}.json`);
   let child: ChildProcess | undefined;
   let runtime: ReturnType<typeof registerMcpRuntime> | undefined;
   try {

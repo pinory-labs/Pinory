@@ -53,8 +53,8 @@ test('functional-only suppliers save; automatic protocols follow provider change
   assert.equal(config.capabilityModels.imageGeneration.models[0]?.provider, 'renamed');
   const raw = JSON.parse(readFileSync(modelsFile, 'utf8'));
   assert.equal(raw.unrelated.keep, true);
-  assert.equal(raw.piagentui.otherSetting, 7);
-  assert.equal(raw.piagentui.capabilityModels.imageGeneration.models[0].apiKey, undefined);
+  assert.equal(raw.pinory.otherSetting, 7);
+  assert.equal(raw.pinory.capabilityModels.imageGeneration.models[0].apiKey, undefined);
   assert.equal(readModelsConfig().providers.length, 1);
   // Validate functional-only providers against the same runtime used by the server.
   const { ModelRuntime } = await import('@earendil-works/pi-coding-agent');

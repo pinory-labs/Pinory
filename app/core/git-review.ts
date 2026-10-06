@@ -1,7 +1,9 @@
-import { spawn } from "node:child_process";
 import { closeSync, lstatSync, openSync, readFileSync, readSync, rmSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { isSameOrInsideDirectory } from "./path-utils.ts";
+import { authorizeExecutionAsync } from "./execution-policy.ts";
+import { getSecurityRuntime } from "./security/runtime.ts";
+import { ExecutionRunner } from "./security/runner.ts";
 
 export type GitReviewFileStatus = "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflicted";
 
@@ -385,44 +387,40 @@ async function runGitChecked(projectDir: string, args: string[]): Promise<GitCom
 }
 
 function runGit(projectDir: string, args: string[]): Promise<GitCommandResult> {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn("git", ["-c", "core.quotepath=false", "-c", "status.relativePaths=true", "-C", projectDir, ...args], {
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"]
-    });
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    let outputBytes = 0;
-    let settled = false;
-    const finish = (callback: () => void) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      callback();
-    };
-    const timer = setTimeout(() => {
-      child.kill();
-      finish(() => rejectPromise(new Error(`Git 命令等待超过 ${gitCommandTimeoutMs}ms。`)));
-    }, gitCommandTimeoutMs);
-    timer.unref();
+  return runGitThroughSecurity(projectDir, args);
+}
 
-    const collect = (target: Buffer[], chunk: Buffer) => {
-      if (settled) return;
-      outputBytes += chunk.byteLength;
-      if (outputBytes > gitCommandMaxBytes) {
-        child.kill();
-        finish(() => rejectPromise(new Error("Git 命令输出过大，已停止读取。")));
-        return;
-      }
-      target.push(chunk);
-    };
-    child.stdout.on("data", (chunk: Buffer) => collect(stdout, chunk));
-    child.stderr.on("data", (chunk: Buffer) => collect(stderr, chunk));
-    child.on("error", (error) => finish(() => rejectPromise(error)));
-    child.on("close", (code) => finish(() => resolvePromise({
-      code: code ?? 1,
-      stdout: Buffer.concat(stdout).toString("utf8"),
-      stderr: Buffer.concat(stderr).toString("utf8")
-    })));
+async function runGitThroughSecurity(projectDir: string, args: string[]): Promise<GitCommandResult> {
+  const cwd = resolve(projectDir);
+  const commandArgs = ["-c", "core.quotepath=false", "-c", "status.relativePaths=true", "-C", cwd, ...args];
+  const authorization = await authorizeExecutionAsync({
+    projectDir: cwd,
+    capability: "command-execute",
+    source: "rpc",
+    operation: "git.review.command",
+    resourceKind: "command",
+    resource: "git",
+    command: "git",
+    constraints: {
+      cwd,
+      roots: [cwd],
+      timeoutMs: gitCommandTimeoutMs,
+      maxOutputBytes: gitCommandMaxBytes,
+      network: "deny"
+    }
   });
+  const result = await new ExecutionRunner(getSecurityRuntime(cwd).broker).run({
+    executable: "git",
+    arguments: commandArgs,
+    cwd,
+    authorization,
+    constraints: authorization.result.snapshot.effectiveConstraints
+  });
+  if (result.timedOut) throw new Error(`Git 命令等待超过 ${gitCommandTimeoutMs}ms。`);
+  if (result.truncated) throw new Error("Git 命令输出过大，已停止读取。");
+  return {
+    code: result.code ?? 1,
+    stdout: result.stdout,
+    stderr: result.stderr
+  };
 }

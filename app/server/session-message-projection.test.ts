@@ -3,6 +3,29 @@ import test from "node:test";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { normalizeSessionPathMessages, replacePersistedImageDataWithReferences } from "./session-message-projection.ts";
 
+test("hides persisted Pi system updates while preserving branch order and compaction markers", () => {
+  const timestamp = new Date().toISOString();
+  const entries = [
+    { type: "message", id: "setup", parentId: null, timestamp,
+      message: { role: "system", content: "", sections: { preamble: "internal prompt" }, toolsAdded: [{ name: "read" }] } },
+    sessionMessage("user", "setup", "user", "question"),
+    { type: "message", id: "update", parentId: "user", timestamp,
+      message: { role: "system", content: "", sections: { preamble: "updated prompt" }, toolsRemoved: [{ name: "read" }] } },
+    sessionMessage("answer", "update", "assistant", "answer"),
+    { type: "compaction", id: "summary", parentId: "answer", timestamp,
+      summary: "model-only summary", firstKeptEntryId: "user", tokensBefore: 1200 },
+    sessionMessage("next-user", "summary", "user", "next question")
+  ];
+  const snapshot = JSON.stringify(entries);
+  const messages = normalizeSessionPathMessages(entries as unknown as SessionEntry[], "next-user", []);
+
+  assert.deepEqual(messages.map(message => message.id), ["user", "answer", "compaction-summary", "next-user"]);
+  assert.deepEqual(messages.map(message => message.role), ["user", "assistant", "system", "user"]);
+  assert.deepEqual(messages.map(message => message.seq), [1, 2, 3, 4]);
+  assert.match(messages[2]?.text ?? "", /Context summary/);
+  assert.equal(JSON.stringify(entries), snapshot);
+});
+
 test("projects persisted read images as paths without returning base64", () => {
   const projected = replacePersistedImageDataWithReferences({
     role: "toolResult",

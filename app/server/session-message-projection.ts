@@ -36,7 +36,7 @@ export function normalizeSessionPathMessages(entries: SessionEntry[], leafId: st
       if (converted) normalized.push(converted);
       continue;
     }
-    if (entry.type !== "message") continue;
+    if (entry.type !== "message" || entry.message.role === "system") continue;
     const message = replacePersistedImageDataWithReferences(
       contextByEntryId.get(entry.id) ?? entry.message,
       mediaPathByToolCallId

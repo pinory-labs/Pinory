@@ -1,5 +1,7 @@
-import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import MarkdownIt from "markdown-it";
+import ExtensionConfigForm from "./components/ExtensionConfigForm.vue";
+import { flattenConfigFields as flattenPluginSchemaFields, configFieldText as pluginConfigFieldTextValue, readConfigFieldInput as readPluginFieldInputValue, splitModelPatterns as splitPluginModelPatterns, type ExtensionConfigField as PluginSchemaField } from "./app/extension-config";
+import type { ExtensionConfigDeclaration } from "../shared/extension-config";
+import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { thinkingLevels } from "./app/constants";
 import {
   activeMediaTasks,
@@ -30,6 +32,7 @@ import { stripPromptMetadataBlocks } from "./app/prompt-metadata";
 import { splitExplicitThinkingBlocks } from "./app/thinking-blocks";
 import { messageCanProvideRecentMedia, recentMediaReferenceMaxItems, recentMediaReferenceMaxTurns } from "./app/recent-media";
 import { applyDocumentTheme, persistThemePreference, readThemePreference } from "./app/theme-preference";
+import { readBrandStorage } from "./app/brand-storage";
 import { activeRightPanelTab, buildPluginPanelUrl, collectRightPluginPanels, type RightPanelTab, type RightPluginPanel } from "./app/right-panel";
 import { buildAssistantTurnProcessLayout, displayToolActivityName, groupAssistantDisplayBlocks, shouldShowAssistantReplyDivider as shouldShowAssistantReplyDividerForItems, toolActivityStatus, type AssistantDisplayItem, type AssistantProcessViewEntry, type AssistantTurnProcessLayout, type ToolActivityItem, type ToolActivityState } from "./app/tool-activity";
 import {
@@ -58,12 +61,20 @@ import {
   type ComposerDraftSnapshot
 } from "./app/composer-draft";
 import AssistantProcessGroup from "./components/AssistantProcessGroup.vue";
+import BrowserPanel from "./components/BrowserPanel.vue";
 import ReviewPanel from "./components/ReviewPanel.vue";
 import ToolActivityGroup from "./components/ToolActivityGroup.vue";
-import FileWorkspace from "./components/FileWorkspace.vue";
+import WorkspaceAppView from "./components/WorkspaceAppView.vue";
+import WorkspaceIcon from "./components/WorkspaceIcon.vue";
+import AppIcon from "./components/AppIcon.vue";
+import type { AppWorkspaceTab } from "../shared/apps";
 import ProjectExplorer from "./components/ProjectExplorer.vue";
 import SecretApprovalDialog from "./components/SecretApprovalDialog.vue";
+import SecurityApprovalPanel from "./components/SecurityApprovalPanel.vue";
+import SecurityRunnerSettings from "./components/SecurityRunnerSettings.vue";
+import { securityApprovalsKey, useSecurityApprovals } from "./app/security-approvals";
 import CapabilityParameterSettings from "./components/CapabilityParameterSettings.vue";
+import RightPanelTabs from "./components/RightPanelTabs.vue";
 import type { PendingSecretRequest, SecretApprovalStatus } from "./app/secret-approval";
 import { isAbortMessage } from "../shared/abort-message";
 import { parseMediaTaskSummary } from "../shared/media-task-summary";
@@ -81,7 +92,7 @@ import {
   uploadImageWebpQuality
 } from "../shared/media-policy";
 import type { ClientTurnIds } from "./app/message-flow";
-import type { AgentHealth, AgentState, Attachment, BootstrapData, CapabilityItem, CapabilityModelConfig, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ConfigSummary, DialogKey, DirectoryRestrictionMode, FilePreview, ForkMessage, GitReviewSummary, LoopControlAction, LoopEvent, McpServerConfig, MessagePage, Model, ModelCapabilityGroups, ModelCapabilityKind, ModelConfigModel, ModelConfigProvider, ModelsConfigResponse, PreparedCapability, Project, ProjectFile, PromptFile, ResourceImportKind, ResourceImportPreview, ResourceImportScope, ResourceItem, Session, SessionStats, SessionTreeEntry, SessionTreeNode, SkillItem, TaskDelivery, TaskDraft, TaskItem, TaskRun, TaskScheduleKind, TasksConfig, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./app/types";
+import type { AgentHealth, AgentState, AppConnection, AppDefinition, AppSnapshot, Attachment, BootstrapData, CapabilityItem, CapabilityModelConfig, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ConfigSummary, DialogKey, DirectoryRestrictionMode, FilePreview, ForkMessage, GitReviewSummary, LoopControlAction, LoopEvent, McpServerConfig, MessagePage, Model, ModelAuthOperation, ModelAuthPrompt, ModelCapabilityGroups, ModelCapabilityKind, ModelConfigModel, ModelConfigProvider, ModelProviderAuth, ModelsConfigResponse, PreparedCapability, Project, ProjectFile, PromptFile, ResourceImportKind, ResourceImportPreview, ResourceImportScope, ResourceItem, Session, SessionStats, SessionTreeEntry, SessionTreeNode, SkillItem, TaskDelivery, TaskDraft, TaskItem, TaskRun, TaskScheduleKind, TasksConfig, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./app/types";
 
 const maxComposerCapabilities = 8;
 
@@ -208,35 +219,6 @@ type ExtensionDraft = {
   projectConfig: Record<string, unknown>;
 };
 type PluginConfigScope = "global" | "project";
-type PluginSchemaField = {
-  path: string;
-  key: string;
-  label: string;
-  help: string;
-  placeholder: string;
-  sensitive: boolean;
-  advanced: boolean;
-  multiline: boolean;
-  type: "string" | "number" | "integer" | "boolean" | "enum" | "object" | "array" | "json";
-  enumValues: string[];
-  enumLabels: Record<string, string>;
-  itemEnumValues: string[];
-  itemEnumLabels: Record<string, string>;
-  modelKind?: ModelManagerTab;
-  value: unknown;
-  defaultValue: unknown;
-};
-type PluginConfigHint = {
-  label?: string;
-  help?: string;
-  placeholder?: string;
-  sensitive?: boolean;
-  advanced?: boolean;
-  multiline?: boolean;
-  enumLabels?: Record<string, string>;
-  itemEnumLabels?: Record<string, string>;
-  modelKind?: ModelManagerTab;
-};
 type PluginConfigGroup = {
   id: string;
   label: string;
@@ -317,15 +299,9 @@ type PlanSavePayload = Omit<PlanForm, "dream"> & {
   dream: Omit<PlanForm["dream"], "prompt"> & { prompt?: string };
 };
 
-const markdown = new MarkdownIt({
-  html: false,
-  linkify: true,
-  breaks: true
-});
-
 const messagePageSize = 200;
 const maxToolPanelTextLength = 64 * 1024;
-const activeProjectStorageKey = "piagentui.activeProjectId";
+const activeProjectStorageKey = "pinory.activeProjectId";
 const tasksPluginId = "pi-tasks";
 const tasksApiId = "tasks";
 
@@ -334,7 +310,7 @@ function apiUrl(path: string): string {
 }
 
 function eventStreamUrl(sessionId: string, afterSeq = 0): string {
-  const params = afterSeq > 0 ? `?after=${encodeURIComponent(String(afterSeq))}` : "";
+  const params = afterSeq > 0 ? `?after=${encodeURIComponent(String(afterSeq))}` : "?replay=active";
   const path = `/api/agent/${encodeURIComponent(sessionId)}/events${params}`;
   const { hostname, port, protocol } = window.location;
   if ((hostname === "127.0.0.1" || hostname === "localhost") && port && port !== "30143") {
@@ -359,12 +335,12 @@ async function sendAgentCommand<T = unknown>(sessionId: string, command: Record<
 const toolPresetOptions: Array<{ id: ToolPresetId; label: string; description: string; tools: string[] }> = [
   { id: "none", label: "关闭", description: "不启用工具，纯聊天", tools: [] },
   { id: "default", label: "默认", description: "read、bash、edit、write", tools: ["read", "bash", "edit", "write"] },
-  { id: "full", label: "完整", description: "read、bash、edit、write、grep、find、ls", tools: ["bash", "read", "edit", "write", "grep", "find", "ls"] }
+  { id: "full", label: "完整", description: "read、bash、powershell、edit、write、grep、find、ls", tools: ["bash", "powershell", "read", "edit", "write", "grep", "find", "ls"] }
 ];
 const builtInToolNames = new Set(toolPresetOptions.flatMap((preset) => preset.tools));
 const directoryRestrictionOptions: Array<{ id: DirectoryRestrictionMode; label: string; description: string }> = [
-  { id: "unrestricted", label: "无限制", description: "不追加项目目录边界" },
-  { id: "project", label: "项目目录", description: "限制在本 agent 的项目目录内操作" }
+  { id: "unrestricted", label: "项目外可访问", description: "不额外收窄项目的文件访问范围" },
+  { id: "project", label: "仅当前项目", description: "限制在当前项目目录及其子目录内" }
 ];
 
 const thinkingLevelDescriptions: Record<string, string> = {
@@ -390,10 +366,42 @@ type SettingsPanelId = "runtime" | "model" | "resources" | "about";
 
 export default defineComponent({
   name: "App",
-  components: { AssistantProcessGroup, FileWorkspace, ProjectExplorer, ReviewPanel, ToolActivityGroup, SecretApprovalDialog, CapabilityParameterSettings },
+  components: { ExtensionConfigForm, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ProjectExplorer, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings },
   setup() {
     const projects = ref<Project[]>([]);
     const sessions = ref<Session[]>([]);
+    const apps = ref<AppDefinition[]>([]);
+    const extensionTab = ref<"apps" | "plugins" | "skills">("apps");
+    const selectedAppKey = ref("");
+    const appAvailabilityBusy = ref(false);
+    const appDrafts = ref<Record<string, ExtensionDraft>>({});
+    const appConfigScope = ref<PluginConfigScope>("project");
+    const appAdvancedOpen = ref(false);
+    const appPanelNeedsReload = ref(false);
+    const appSaveStatus = ref("");
+
+    const appTabs = ref<AppWorkspaceTab[]>([]);
+    const appConnections = computed(() => appTabs.value.flatMap(tab => tab.connection ? [tab.connection] : []));
+    const activeAppKey = ref("");
+    const appError = ref("");
+    const isAppsExpanded = ref(true);
+    const isAllAppsOpen = ref(false);
+    const appListView = ref<"list" | "icons">((() => {
+      try { return window.localStorage.getItem("pinory.apps.view") === "icons" ? "icons" : "list"; }
+      catch { return "list"; }
+    })());
+    function toggleAppListView() {
+      appListView.value = appListView.value === "list" ? "icons" : "list";
+      try { window.localStorage.setItem("pinory.apps.view", appListView.value); } catch { /* Storage may be unavailable. */ }
+    }
+    const isChatDrawerOpen = ref(false);
+    const workspaceWidth = ref(window.innerWidth);
+    const appDirty = ref<Record<string, boolean>>({});
+    const closeConfirmAppKey = ref("");
+    const pinnedAppsRevision = ref(0);
+    const openingApps = new Map<string, Promise<void>>();
+    let appProjectRevision = 0;
+    let appCatalogRequest = 0;
     const projectFiles = ref<ProjectFile[]>([]);
     const gitReviewSummary = ref<GitReviewSummary | null>(null);
     const isGitReviewLoading = ref(false);
@@ -489,7 +497,26 @@ export default defineComponent({
     const activeThinkingLevel = ref<ThinkingLevelId>("off");
     const sendThinkingLevel = ref<SendThinkingLevelId>("auto");
     const directoryRestriction = ref<DirectoryRestrictionMode>("unrestricted");
+    const executionProfile = ref<ConfigSummary["executionProfile"]>("trusted-local");
+    const approvalMode = ref<ConfigSummary["approvalMode"]>("smart");
+    const isSavingExecutionPolicy = ref(false);
+    const executionPolicyDirty = ref(false);
+    let executionPolicyRevision = 0;
+    watch(activeProjectId, (projectId, previousProjectId) => {
+      executionPolicyDirty.value = false;
+      executionPolicyRevision++;
+      if (projectId !== previousProjectId) {
+        appProjectRevision++;
+        for (const tab of [...appTabs.value]) void closeApp(tab.definition.key, true);
+        closeConfirmAppKey.value = "";
+        isChatDrawerOpen.value = false;
+        apps.value = [];
+        void loadApps(projectId);
+      }
+    }, { flush: "sync" });
     const activeDialog = ref<DialogKey>(null);
+    const settingsCategory = ref<"tasks" | "permissions">("tasks");
+    const settingsNav = ref<HTMLDetailsElement | null>(null);
     const settingsPanel = ref<SettingsPanelId>("runtime");
     const isProjectMenuOpen = ref(false);
     const isCustomProjectOpen = ref(false);
@@ -539,6 +566,13 @@ export default defineComponent({
     const testingModelKey = ref("");
     const modelTestResult = ref<{ ok: boolean; message: string; latencyMs?: number; status?: number } | null>(null);
     const modelSaveStatus = ref("");
+    const modelAuthOperation = ref<ModelAuthOperation | null>(null);
+    const modelAuthPromptValue = ref("");
+    const modelAuthBusy = ref(false);
+    const modelAuthError = ref("");
+    const modelAuthHandledEvents = ref(0);
+    const modelAuthConfiguredProvider = ref("");
+    let modelAuthPopup: Window | null = null;
     const isSavingModelProvider = ref(false);
     const isDeletingModelProvider = ref(false);
     const providerDraftBaseline = ref("");
@@ -546,10 +580,6 @@ export default defineComponent({
     let modelTestRequestSeq = 0;
     const showApiKey = ref(false);
     const isExplorerOpen = ref(true);
-    const isFileWorkspaceOpen = ref(false);
-    const fileWorkspaceInitialPath = ref("");
-    const fileWorkspaceInitialType = ref<ProjectFile["type"]>("folder");
-    const fileWorkspaceNavigationKey = ref(0);
     const fileTreeRefreshKey = ref(0);
     const isRefreshingAll = ref(false);
     const isRefreshingFiles = ref(false);
@@ -560,9 +590,9 @@ export default defineComponent({
     const isSidebarVisible = ref(true);
     const isSidebarDrawerOpen = ref(false);
     const isRightPanelVisible = ref(false);
-    const rightPanelTab = ref<RightPanelTab>("resources");
-    const sidebarWidth = ref(readStoredNumber("piagentui.sidebarWidth", 260));
-    const rightPanelWidth = ref(readStoredNumber("piagentui.rightPanelWidth", 320));
+    const rightPanelTab = ref<RightPanelTab>("review");
+    const sidebarWidth = ref(readStoredNumber("pinory.sidebarWidth", 260));
+    const rightPanelWidth = ref(readStoredNumber("pinory.rightPanelWidth", 320));
     const activeColumnResize = ref<"sidebar" | "right" | null>(null);
     const isDarkMode = ref(readThemePreference() === "dark");
     const activeTopPanel = ref<TopPanelKey | null>(null);
@@ -577,9 +607,7 @@ export default defineComponent({
     const selectedCapabilities = ref<CapabilityItem[]>([]);
     let capabilityCatalogRevision = 0;
     const isSavingCapabilityModels = ref(false);
-    const isDirectoryRestrictionOpen = ref(false);
     const isToolPresetOpen = ref(false);
-    const isSavingDirectoryRestriction = ref(false);
     const selectedToolPreset = ref<ToolPresetId>("default");
     const isStreaming = ref(false);
     const isStoppingGeneration = ref(false);
@@ -616,15 +644,9 @@ export default defineComponent({
     let contextLoadRevision = 0;
     let modelsConfigLoadSeq = 0;
     let gitReviewRequestSeq = 0;
-    const previewResource = ref<FilePreview | null>(null);
-    const previewMode = ref<"source" | "preview">("source");
     const imageViewer = ref<ImageViewerState | null>(null);
     const imageViewerViewport = ref<HTMLElement | null>(null);
     const imageViewerImage = ref<HTMLImageElement | null>(null);
-    const previewWrapLines = ref(true);
-    const previewEditContent = ref("");
-    const isPreviewEditing = ref(false);
-    const isSavingPreview = ref(false);
     const expandedToolMessageId = ref<string | null>(null);
     const expandedUserMessageId = ref<string | null>(null);
     const copiedMessageId = ref("");
@@ -1135,6 +1157,32 @@ export default defineComponent({
     const isChatModelConfigDirty = computed(() => providerDraftFingerprint() !== providerDraftBaseline.value);
     const isCapabilityModelConfigDirty = computed(() => capabilityDraftFingerprint() !== capabilityDraftBaseline.value);
     const selectedProviderDisplayName = computed(() => providerDisplayNameDraft.value || providerNameDraft.value || "新供应商");
+    const oauthProfileProviderIds: Record<string, string> = {
+      openai: "openai",
+      anthropic: "anthropic",
+      openrouter: "openrouter",
+      xai: "xai"
+    };
+    const draftOAuthProviderId = computed(() => oauthProfileProviderIds[providerProfileDraft.value] ?? "");
+    const selectedProviderAuth = computed<ModelProviderAuth | null>(() => {
+      const saved = selectedProviderName.value
+        ? modelsConfig.value?.providers.find((provider) => provider.name === selectedProviderName.value)?.auth
+        : undefined;
+      if (saved?.oauthSupported) return saved;
+      if (!draftOAuthProviderId.value) return saved ?? null;
+      return {
+        oauthSupported: true,
+        oauthConfigured: modelAuthConfiguredProvider.value === draftOAuthProviderId.value,
+        oauthName: providerProfiles.find((profile) => profile.id === providerProfileDraft.value)?.label,
+        authType: modelAuthConfiguredProvider.value === draftOAuthProviderId.value ? "oauth" : null,
+        configured: modelAuthConfiguredProvider.value === draftOAuthProviderId.value
+      };
+    });
+    const modelAuthProviderId = computed(() => {
+      if (selectedProviderAuth.value?.oauthSupported && selectedProviderName.value) return selectedProviderName.value;
+      return draftOAuthProviderId.value || selectedProviderName.value;
+    });
+    const modelAuthEvents = computed(() => modelAuthOperation.value?.events ?? []);
     const activeChatProviderKey = computed(() => selectedProviderName.value || "__draft__");
     const chatProviderTreeItems = computed<ChatProviderTreeItem[]>(() => {
       const providers = modelsConfig.value?.providers ?? [];
@@ -1317,18 +1365,12 @@ export default defineComponent({
       const presetTools = toolPresetOptions.find((preset) => preset.id === selectedToolPreset.value)?.tools;
       return presetTools ? [...presetTools] : [];
     }
-    const previewSourceUrl = computed(() => {
-      const preview = previewResource.value;
-      if (!preview) return "";
-      if (preview.contentBase64) return `data:${preview.mime};base64,${preview.contentBase64}`;
-      return `/api/file-download?projectId=${encodeURIComponent(activeProjectId.value)}&path=${encodeURIComponent(projectRelativePreviewPath(preview))}&inline=1`;
-    });
     const rightPluginPanels = computed(() => {
       return collectRightPluginPanels(resources.value);
     });
     const activeRightPluginPanel = computed<RightPluginPanel | null>(() => {
       const tab = activeRightPanelTab(rightPanelTab.value, rightPluginPanels.value);
-      if (tab === "resources" || tab === "review") return null;
+      if (tab === "chat" || tab === "review" || tab === "browser") return null;
       return rightPluginPanels.value.find((panel) => panel.key === tab) ?? null;
     });
     const gitReviewChangeCount = computed(() => {
@@ -1354,10 +1396,6 @@ export default defineComponent({
         darkMode: isDarkMode.value
       });
     });
-    const previewDownloadUrl = computed(() => {
-      if (!previewResource.value) return "";
-      return `/api/file-download?projectId=${encodeURIComponent(activeProjectId.value)}&path=${encodeURIComponent(projectRelativePreviewPath(previewResource.value))}`;
-    });
     const imageViewerStyle = computed(() => {
       const viewer = imageViewer.value;
       if (!viewer?.naturalWidth || !viewer.naturalHeight) return undefined;
@@ -1376,24 +1414,15 @@ export default defineComponent({
       if (viewer.size !== null) parts.push(formatBytes(viewer.size));
       return parts.join(" · ");
     });
-    const isPreviewMarkdown = computed(() => previewResource.value?.kind === "text" && previewResource.value.language === "markdown");
-    const isPreviewHtml = computed(() => previewResource.value?.kind === "text" && previewResource.value.language === "html");
-    const previewLineCount = computed(() => (previewResource.value?.content ?? "").split(/\r?\n/).length);
-    const canEditPreviewText = computed(() => {
-      const preview = previewResource.value;
-      return preview?.kind === "text"
-        && preview.truncated !== true;
-    });
     const isSidebarOpen = computed(() => isMobileLayout.value ? isSidebarDrawerOpen.value : isSidebarVisible.value);
     const isSidebarBackdropVisible = computed(() => isMobileLayout.value && isSidebarDrawerOpen.value);
-    const isRightPanelBackdropVisible = computed(() => isMobileLayout.value && isRightPanelVisible.value);
+    const isRightPanelBackdropVisible = computed(() => (isMobileLayout.value || (activeAppTab.value && isAppDrawerMode.value)) && isRightPanelVisible.value);
     const isMobileComposerPopoverOpen = computed(() =>
       isMobileLayout.value && (
         isModelDropdownOpen.value ||
         isThinkingDropdownOpen.value ||
         isCapabilityQuickOpen.value ||
         isCapabilityPickerOpen.value ||
-        isDirectoryRestrictionOpen.value ||
         isToolPresetOpen.value
       )
     );
@@ -1401,6 +1430,17 @@ export default defineComponent({
       if (isMobileLayout.value) {
         return {
           gridTemplateColumns: "minmax(0, 1fr)"
+        };
+      }
+      if (activeAppTab.value) {
+        if (isAppDrawerMode.value || (!isChatDrawerOpen.value && !isRightPanelVisible.value)) return { gridTemplateColumns: isSidebarVisible.value ? `${sidebarWidth.value}px 6px minmax(0, 1fr)` : "minmax(0, 1fr)" };
+        if (isSidebarVisible.value) {
+          return {
+            gridTemplateColumns: `${sidebarWidth.value}px 6px minmax(0, 1fr) 6px ${rightPanelWidth.value}px`
+          };
+        }
+        return {
+          gridTemplateColumns: `minmax(0, 1fr) 6px ${rightPanelWidth.value}px`
         };
       }
       if (isSidebarVisible.value && isRightPanelVisible.value) {
@@ -1428,8 +1468,235 @@ export default defineComponent({
         : availableSendThinkingLevels.value.find((level) => level.id === sendThinkingLevel.value)?.label ?? "中"
     );
     const sidebarToggleTitle = computed(() => (isSidebarOpen.value ? "隐藏侧边栏" : "显示侧边栏"));
-    const rightPanelToggleTitle = computed(() => (isRightPanelVisible.value ? "隐藏右侧栏" : "显示右侧栏"));
+    const rightPanelToggleTitle = computed(() => ((isRightPanelVisible.value || (activeAppTab.value && isChatDrawerOpen.value)) ? "隐藏右侧栏" : "显示右侧栏"));
     const themeToggleTitle = computed(() => (isDarkMode.value ? "切换浅色模式" : "切换深色模式"));
+    const activeAppTab = computed(() => appTabs.value.find((item) => item.definition.key === activeAppKey.value) ?? null);
+    const isAppDrawerMode = computed(() => isMobileLayout.value
+      || workspaceWidth.value - (isSidebarVisible.value ? sidebarWidth.value + 6 : 0) - rightPanelWidth.value - 6 < 400);
+    const selectedApp = computed(() => apps.value.find(item => item.key === selectedAppKey.value) ?? apps.value[0] ?? null);
+
+    const selectedAppConfig = computed(() => {
+      const app = selectedApp.value;
+      if (!app) return {};
+      const draft = appDraft(app);
+      return appConfigScope.value === "global" && app.installationScope !== "project" ? draft.globalConfig : draft.projectConfig;
+    });
+    const selectedAppFields = computed(() => selectedApp.value ? pluginSchemaFields({ manifest: selectedApp.value }, selectedAppConfig.value) : []);
+    const visibleAppFields = computed(() => selectedAppFields.value.filter(field => appAdvancedOpen.value || !field.advanced));
+    const hiddenAppFieldCount = computed(() => selectedAppFields.value.filter(field => field.advanced).length);
+    const hasAppDraftChanges = computed(() => appPanelNeedsReload.value || apps.value.some(app => appDraftChanged(app)));
+    function appDraft(app: AppDefinition): ExtensionDraft {
+      return appDrafts.value[app.packageId] ?? { globalEnabled: app.globalEnabled, projectEnabled: app.projectConfigured ? app.projectEnabled : null,
+        globalConfig: cloneConfig(app.config.globalEffective), projectConfig: cloneConfig(app.config.effective) };
+    }
+    function resetAppDrafts() {
+      appDrafts.value = {};
+      for (const app of apps.value) appDrafts.value[app.packageId] = appDraft(app);
+      appPanelNeedsReload.value = false; appSaveStatus.value = "";
+    }
+    function appDraftChanged(app: AppDefinition) {
+      const draft = appDrafts.value[app.packageId];
+      return Boolean(draft && (draft.globalEnabled !== app.globalEnabled || draft.projectEnabled !== (app.projectConfigured ? app.projectEnabled : null)
+        || !sameJsonObject(draft.globalConfig, app.config.globalEffective) || !sameJsonObject(draft.projectConfig, app.config.effective)));
+    }
+    function appProjectEnabled(app: AppDefinition) { const draft = appDraft(app); return draft.projectEnabled ?? draft.globalEnabled; }
+    function toggleAppEnabled(app: AppDefinition, scope: PluginConfigScope) {
+      const draft = appDraft(app);
+      appDrafts.value = { ...appDrafts.value, [app.packageId]: { ...draft, [scope === "global" ? "globalEnabled" : "projectEnabled"]:
+        scope === "global" ? !draft.globalEnabled : !appProjectEnabled(app) } };
+      appSaveStatus.value = "待保存并重载";
+    }
+    function updateAppConfigFieldValue(field: PluginSchemaField, value: unknown) {
+      const app = selectedApp.value;
+      if (!app) return;
+      const draft = appDraft(app), key = appConfigScope.value === "global" && app.installationScope !== "project" ? "globalConfig" : "projectConfig";
+      appDrafts.value = { ...appDrafts.value, [app.packageId]: { ...draft, [key]: setNestedConfigValue(draft[key], field.path, value) } };
+      appSaveStatus.value = "待保存并重载";
+    }
+    async function uninstallApp(app: AppDefinition) {
+      const projectId = activeProjectId.value;
+      if (!projectId || appAvailabilityBusy.value || app.installationScope === "system") return;
+      if (!window.confirm(`卸载应用“${app.packageName}”？`)) return;
+      appAvailabilityBusy.value = true;
+      try {
+        const response = await fetch("/api/apps/uninstall", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId, packageId: app.packageId }) });
+        const data = await response.json() as { error?: string };
+        if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
+        if (projectId === activeProjectId.value) { await loadApps(projectId); await loadSkills(); }
+      } catch (error) { if (projectId === activeProjectId.value) appError.value = error instanceof Error ? error.message : String(error); }
+      finally { appAvailabilityBusy.value = false; }
+    }
+    function appConfigPanelUrl(app: AppDefinition) {
+      return `/api/apps/config-panel?${new URLSearchParams({ projectId: activeProjectId.value, packageId: app.packageId, scope: appConfigScope.value })}`;
+    }
+    async function saveAppChanges() {
+      const projectId = activeProjectId.value;
+      if (!projectId || appAvailabilityBusy.value) return;
+      const patches: { packageId: string; scope: PluginConfigScope; enabled?: boolean; config?: Record<string, unknown> }[] = [];
+      for (const app of [...new Map(apps.value.map(app => [app.packageId, app])).values()]) {
+        const draft = appDraft(app);
+        for (const scope of ["global", "project"] as const) {
+          if (scope === "global" && app.installationScope === "project") continue;
+          const enabled = scope === "global" ? draft.globalEnabled : draft.projectEnabled;
+          const currentEnabled = scope === "global" ? app.globalEnabled : app.projectConfigured ? app.projectEnabled : null;
+          const config = scope === "global" ? draft.globalConfig : draft.projectConfig;
+          const currentConfig = scope === "global" ? app.config.globalEffective : app.config.effective;
+          if (enabled !== currentEnabled || !sameJsonObject(config, currentConfig)) patches.push({ packageId: app.packageId, scope,
+            ...(enabled !== null && enabled !== currentEnabled ? { enabled } : {}), ...(!sameJsonObject(config, currentConfig) ? { config } : {}) });
+        }
+      }
+      appAvailabilityBusy.value = true;
+      try {
+        const response = await fetch("/api/apps/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId, patches }) });
+        const data = await response.json() as { error?: string };
+        if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
+        if (projectId !== activeProjectId.value) return;
+        await loadApps(projectId); await loadSkills();
+        appSaveStatus.value = "已保存并重载";
+      } catch (error) { if (projectId === activeProjectId.value) appSaveStatus.value = `保存失败：${error instanceof Error ? error.message : String(error)}`; }
+      finally { appAvailabilityBusy.value = false; }
+    }
+    function selectExtensionTab(tab: "apps" | "plugins" | "skills") {
+      extensionTab.value = tab;
+      skillAddMode.value = false;
+      skillPluginMode.value = tab === "plugins";
+    }
+    function selectApp(app: AppDefinition) {
+      selectedAppKey.value = app.key;
+      appAdvancedOpen.value = false;
+      if (app.installationScope === "project") appConfigScope.value = "project";
+      skillAddMode.value = false;
+    }
+    async function setAppAvailability(app: AppDefinition, enabled: boolean, scope: "project" | "global") {
+      const projectId = activeProjectId.value;
+      if (appAvailabilityBusy.value || !projectId) return;
+      appAvailabilityBusy.value = true;
+      try {
+        const response = await fetch("/api/apps/availability", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId, key: app.key, enabled, scope }) });
+        const result = await response.json() as { error?: string };
+        if (!response.ok) throw new Error(result.error ?? `HTTP ${response.status}`);
+        if (projectId === activeProjectId.value) await loadApps(projectId);
+      } catch (error) { if (projectId === activeProjectId.value) appError.value = error instanceof Error ? error.message : String(error); }
+      finally { appAvailabilityBusy.value = false; }
+    }
+    const availableApps = computed(() => apps.value.filter((item) => item.available && item.enabled));
+    const pinnedAppKeys = computed(() => {
+      void pinnedAppsRevision.value;
+      if (!activeProjectId.value || typeof window === "undefined") return new Set<string>();
+      try {
+        const stored = window.localStorage.getItem(`pinory.pinnedApps.${activeProjectId.value}`);
+        const raw = stored === null ? apps.value.filter(app => app.renderer === "files").map(app => app.key) : JSON.parse(stored);
+        return new Set(Array.isArray(raw) ? raw.filter((item): item is string => typeof item === "string") : []);
+      } catch { return new Set<string>(); }
+    });
+    const pinnedApps = computed(() => availableApps.value.filter((item) => pinnedAppKeys.value.has(item.key)));
+    function savePinnedAppKeys(keys: Set<string>) {
+      if (!activeProjectId.value || typeof window === "undefined") return;
+      window.localStorage.setItem(`pinory.pinnedApps.${activeProjectId.value}`, JSON.stringify([...keys]));
+      pinnedAppsRevision.value++;
+    }
+    function togglePinnedApp(app: AppDefinition) {
+      const keys = new Set(pinnedAppKeys.value);
+      if (keys.has(app.key)) keys.delete(app.key); else keys.add(app.key);
+      savePinnedAppKeys(keys);
+    }
+    function appIsPinned(app: AppDefinition) { return pinnedAppKeys.value.has(app.key); }
+    async function loadApps(projectId = activeProjectId.value) {
+      const request = ++appCatalogRequest;
+      if (!projectId) { apps.value = []; return; }
+      try {
+        const response = await fetch(`/api/apps/catalog?projectId=${encodeURIComponent(projectId)}`);
+        const data = await response.json() as { apps?: AppDefinition[]; error?: string };
+        if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
+        if (projectId !== activeProjectId.value || request !== appCatalogRequest) return;
+        apps.value = data.apps ?? [];
+        resetAppDrafts();
+        appError.value = "";
+        for (const tab of appTabs.value) {
+          const current = apps.value.find((item) => item.key === tab.definition.key);
+          if (current?.renderer === "files" && tab.definition.renderer === "files" && current.enabled && current.available) {
+            tab.definition = current;
+          } else if (!current || !current.enabled || !current.available || JSON.stringify(current) !== JSON.stringify(tab.definition)) {
+            void closeApp(tab.definition.key, true);
+          }
+        }
+      } catch (error) {
+        if (projectId !== activeProjectId.value || request !== appCatalogRequest) return;
+        apps.value = [];
+        appError.value = error instanceof Error ? error.message : String(error);
+      }
+    }
+    async function openApp(app: AppDefinition) {
+      if (!app.available || !app.enabled || !activeProjectId.value) return;
+      appError.value = "";
+      const existing = appTabs.value.find((item) => item.definition.key === app.key);
+      if (existing) {
+        activeAppKey.value = app.key; isChatDrawerOpen.value = !isAppDrawerMode.value;
+        rightPanelTab.value = "chat"; isRightPanelVisible.value = false;
+        if (isMobileLayout.value) closeSidebarDrawer();
+        return;
+      }
+      const projectId = activeProjectId.value;
+      const revision = appProjectRevision;
+      const pendingKey = `${revision}:${app.key}`;
+      const pending = openingApps.get(pendingKey);
+      if (pending) return pending;
+      const opening = (async () => { try {
+        const response = await fetch("/api/apps/open", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectId, key: app.key }) });
+        const data = await response.json() as AppConnection & { error?: string };
+        if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
+        if (projectId !== activeProjectId.value || revision !== appProjectRevision) {
+          await releaseAppConnection(data); return;
+        }
+        appTabs.value = [...appTabs.value, { id: data.token, definition: data.definition, connection: data }];
+        activeAppKey.value = app.key;
+        isChatDrawerOpen.value = !isAppDrawerMode.value;
+        rightPanelTab.value = "chat";
+        isRightPanelVisible.value = false;
+        if (isMobileLayout.value) closeSidebarDrawer();
+      } catch (error) {
+        if (projectId !== activeProjectId.value || revision !== appProjectRevision) return;
+        appError.value = error instanceof Error ? error.message : String(error);
+      } finally { openingApps.delete(pendingKey); } })();
+      openingApps.set(pendingKey, opening);
+      return opening;
+    }
+    async function releaseAppConnection(connection: AppConnection) {
+      await fetch("/api/apps/close", { method: "POST", headers: { "Content-Type": "application/json", "x-pinory-app-connection": connection.token }, body: "{}", keepalive: true }).catch(() => {});
+    }
+    async function closeApp(key: string, discard = false) {
+      const tab = appTabs.value.find((item) => item.definition.key === key);
+      if (!tab) return;
+      if (appDirty.value[tab.id] && !discard) { closeConfirmAppKey.value = key; return; }
+      if (closeConfirmAppKey.value === key) closeConfirmAppKey.value = "";
+      delete appDirty.value[tab.id];
+      const index = appTabs.value.findIndex((item) => item.definition.key === key);
+      if (index < 0) return;
+      const next = appTabs.value.filter((item) => item.definition.key !== key);
+      appTabs.value = next;
+      if (activeAppKey.value === key) activeAppKey.value = next[Math.min(index, next.length - 1)]?.definition.key ?? "";
+      if (!next.length) { isChatDrawerOpen.value = false; if (rightPanelTab.value === "chat") isRightPanelVisible.value = false; }
+      if (tab.connection) await releaseAppConnection(tab.connection);
+    }
+    function handleAppChanged(connection: AppConnection, snapshot: AppSnapshot) {
+      appTabs.value = appTabs.value.map(tab => tab.connection?.token === connection.token && snapshot.revision >= tab.connection.snapshot.revision
+        ? { ...tab, connection: { ...tab.connection, snapshot } } : tab);
+    }
+    function handleAppInvalidated(connection: AppConnection, message: string) {
+      if (!appConnections.value.some(item => item.token === connection.token)) return;
+      appError.value = message;
+      void closeApp(connection.definition.key, true);
+    }
+    function openChatDrawer() {
+      rightPanelTab.value = "chat";
+      isRightPanelVisible.value = false;
+      isChatDrawerOpen.value = true;
+      closeSidebarDrawer();
+    }
+    function closeChatDrawer() {
+      isChatDrawerOpen.value = false;
+    }
     const topbarStats = computed(() => [
       { label: "消息", value: formatStat(reportedSessionStats.value.totalMessages) },
       { label: "输入", value: formatStat(reportedSessionStats.value.tokens.input) },
@@ -2527,6 +2794,9 @@ export default defineComponent({
             body: JSON.stringify({ projectId: activeProjectId.value })
           });
         }
+        // Project IDs can remain unchanged during a manual refresh, so the
+        // project watcher is not guaranteed to reload the App catalog.
+        await loadApps(activeProjectId.value);
         await refreshHealth();
         await loadProjectDetails(activeProjectId.value);
         await Promise.all([
@@ -2564,6 +2834,7 @@ export default defineComponent({
         sessions.value = bootstrapMatchesProject ? data.sessions : [];
         projectFiles.value = bootstrapMatchesProject ? data.files : [];
         activeSessionId.value = bootstrapMatchesProject ? data.sessions[0]?.id ?? "" : "";
+        await loadApps(initialProjectId);
         applyMessagePage({ messages: [], total: 0, limit: 0, hasMoreBefore: false });
         if (bootstrapMatchesProject) void refreshGitReview(initialProjectId);
         await loadInitialProjectDetails(initialProjectId, bootstrapMatchesProject);
@@ -3765,9 +4036,12 @@ export default defineComponent({
 
     async function loadResources() {
       if (!activeProjectId.value) return;
-      const response = await fetch(`/api/resources?projectId=${encodeURIComponent(activeProjectId.value)}`);
+      const projectId = activeProjectId.value;
+      const response = await fetch(`/api/resources?projectId=${encodeURIComponent(projectId)}`);
       if (!response.ok) return;
       const data = (await response.json()) as { resources?: ResourceItem[] };
+      if (projectId !== activeProjectId.value) return;
+      void loadApps(projectId);
       invalidateCapabilityCatalogCache();
       resources.value = data.resources ?? [];
       resetExtensionDrafts();
@@ -3820,11 +4094,24 @@ export default defineComponent({
 
     async function loadConfigSummary() {
       if (!activeProjectId.value) return;
-      const response = await fetch(`/api/config-summary?projectId=${encodeURIComponent(activeProjectId.value)}`);
+      const projectId = activeProjectId.value, policyRevision = executionPolicyRevision;
+      const response = await fetch(`/api/config-summary?projectId=${encodeURIComponent(projectId)}`);
       if (!response.ok) return;
       const data = (await response.json()) as ConfigSummary;
+      if (projectId !== activeProjectId.value) return;
+      const preservePolicy = executionPolicyDirty.value || policyRevision !== executionPolicyRevision;
+      const previousPolicy = configSummary.value;
       configSummary.value = data;
-      directoryRestriction.value = data.directoryRestriction;
+      if (preservePolicy && previousPolicy) configSummary.value = { ...data, directoryRestriction: previousPolicy.directoryRestriction, executionProfile: previousPolicy.executionProfile, approvalMode: previousPolicy.approvalMode };
+      if (preservePolicy && previousPolicy) {
+        directoryRestriction.value = previousPolicy.directoryRestriction;
+      } else {
+        directoryRestriction.value = data.directoryRestriction;
+      }
+      if (!preservePolicy) {
+        executionProfile.value = data.executionProfile;
+        approvalMode.value = data.approvalMode;
+      }
     }
 
     async function loadPromptFiles() {
@@ -3889,10 +4176,10 @@ export default defineComponent({
     function scheduleTasksPolling() {
       if (tasksPollTimer.value !== null) return;
       if (!isTasksPluginEnabled.value) return;
-      if (activeDialog.value !== "settings" || !hasActiveLoopRun.value) return;
+      if (activeDialog.value !== "settings" || settingsCategory.value !== "tasks" || !hasActiveLoopRun.value) return;
       tasksPollTimer.value = window.setTimeout(() => {
         tasksPollTimer.value = null;
-        if (activeDialog.value !== "settings") return;
+        if (activeDialog.value !== "settings" || settingsCategory.value !== "tasks") return;
         void loadTasksConfig({ silent: true });
       }, 3000);
     }
@@ -4267,6 +4554,112 @@ export default defineComponent({
       resetProviderDraft();
     }
 
+    async function pollModelAuthOperation(operationId: string): Promise<void> {
+      try {
+        const response = await fetch(`/api/models-auth/login/${encodeURIComponent(operationId)}`);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const operation = (await response.json()) as ModelAuthOperation;
+        if (modelAuthOperation.value?.operationId !== operationId) return;
+        const previousEvents = modelAuthHandledEvents.value;
+        modelAuthOperation.value = operation;
+        for (const event of operation.events.slice(previousEvents)) {
+          if (event.type === "auth_url") {
+            if (modelAuthPopup && !modelAuthPopup.closed) modelAuthPopup.location.href = event.url;
+            else window.open(event.url, "pinory-pi-oauth");
+          }
+        }
+        modelAuthHandledEvents.value = operation.events.length;
+        if (operation.status === "succeeded") {
+          modelAuthBusy.value = false;
+          modelAuthError.value = "";
+          modelAuthConfiguredProvider.value = operation.providerId;
+          notice.value = "Pi OAuth 登录成功，模型凭据已写入 Pi。";
+          return;
+        }
+        if (operation.status === "failed") {
+          modelAuthBusy.value = false;
+          modelAuthError.value = operation.error ?? "Pi OAuth 登录失败";
+          if (modelAuthPopup && !modelAuthPopup.closed) modelAuthPopup.close();
+          modelAuthPopup = null;
+          return;
+        }
+        window.setTimeout(() => void pollModelAuthOperation(operationId), 700);
+      } catch (error) {
+        if (modelAuthOperation.value?.operationId !== operationId) return;
+        modelAuthBusy.value = false;
+        modelAuthError.value = error instanceof Error ? error.message : String(error);
+        if (modelAuthPopup && !modelAuthPopup.closed) modelAuthPopup.close();
+        modelAuthPopup = null;
+      }
+    }
+
+    async function startModelOAuthLogin() {
+      const providerId = modelAuthProviderId.value;
+      if (!providerId || !selectedProviderAuth.value?.oauthSupported || modelAuthBusy.value) return;
+      modelAuthBusy.value = true;
+      modelAuthError.value = "";
+      modelAuthPromptValue.value = "";
+      modelAuthHandledEvents.value = 0;
+      modelAuthPopup = window.open("about:blank", "pinory-pi-oauth", "popup,width=640,height=760");
+      try {
+        const response = await fetch("/api/models-auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ providerId })
+        });
+        const operation = (await response.json().catch(() => ({}))) as ModelAuthOperation & { error?: string };
+        if (!response.ok || !operation.operationId) throw new Error(operation.error ?? `HTTP ${response.status}`);
+        modelAuthOperation.value = operation;
+        void pollModelAuthOperation(operation.operationId);
+      } catch (error) {
+        modelAuthBusy.value = false;
+        modelAuthError.value = error instanceof Error ? error.message : String(error);
+        if (modelAuthPopup && !modelAuthPopup.closed) modelAuthPopup.close();
+        modelAuthPopup = null;
+      }
+    }
+
+    async function submitModelAuthPrompt() {
+      const operation = modelAuthOperation.value;
+      if (!operation || operation.status !== "waiting_for_prompt" || !modelAuthPromptValue.value.trim()) return;
+      try {
+        const response = await fetch(`/api/models-auth/login/${encodeURIComponent(operation.operationId)}/prompt`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ value: modelAuthPromptValue.value })
+        });
+        const data = (await response.json().catch(() => ({}))) as ModelAuthOperation & { error?: string };
+        if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
+        modelAuthPromptValue.value = "";
+        modelAuthOperation.value = data;
+        void pollModelAuthOperation(operation.operationId);
+      } catch (error) {
+        modelAuthError.value = error instanceof Error ? error.message : String(error);
+      }
+    }
+
+    async function logoutModelOAuth() {
+      const providerId = modelAuthProviderId.value;
+      if (!providerId || modelAuthBusy.value) return;
+      modelAuthBusy.value = true;
+      modelAuthError.value = "";
+      try {
+        const response = await fetch("/api/models-auth/logout", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ providerId })
+        });
+        const data = (await response.json().catch(() => ({}))) as { error?: string };
+        if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
+        if (modelAuthConfiguredProvider.value === providerId) modelAuthConfiguredProvider.value = "";
+        notice.value = "已退出 Pi OAuth。";
+      } catch (error) {
+        modelAuthError.value = error instanceof Error ? error.message : String(error);
+      } finally {
+        modelAuthBusy.value = false;
+      }
+    }
+
     function resetProviderDraft() {
       modelTestRequestSeq += 1;
       testingModelKey.value = "";
@@ -4285,6 +4678,8 @@ export default defineComponent({
       resetFetchedProviderModels();
       modelTestResult.value = null;
       modelSaveStatus.value = "";
+      modelAuthOperation.value = null;
+      modelAuthError.value = "";
       providerDraftBaseline.value = providerDraftFingerprint();
     }
 
@@ -4308,6 +4703,8 @@ export default defineComponent({
       resetFetchedProviderModels();
       modelTestResult.value = null;
       modelSaveStatus.value = "";
+      modelAuthOperation.value = null;
+      modelAuthError.value = "";
       providerDraftBaseline.value = providerDraftFingerprint();
     }
 
@@ -4536,6 +4933,7 @@ export default defineComponent({
         }
         case "message_start":
           if (isMediaTaskCustomMessage(data.message)) break;
+          if (isRecord(data.message) && data.message.role === "system") break;
           if (isRecord(data.message) && data.message.role !== "user") {
             agentPhase.value = { kind: "waiting_model" };
           }
@@ -4546,7 +4944,7 @@ export default defineComponent({
             ? assistantEvent.partial
             : null;
           const msg = partial ?? data.message;
-          if (!isRecord(msg) || msg.role === "user") break;
+          if (!isRecord(msg) || msg.role === "user" || msg.role === "system") break;
           if (readAssistantMessageDelta(assistantEvent) !== null && !hasActiveStructuredStreamingMessage()) {
             const hasVisibleText = updateStreamingMessage(normalizeStreamingTextDeltaMessage(msg), assistantEvent);
             if (hasVisibleText) {
@@ -4564,6 +4962,7 @@ export default defineComponent({
           break;
         }
         case "message_end": {
+          if (isRecord(data.message) && data.message.role === "system") break;
           const mediaTaskMessage = isMediaTaskCustomMessage(data.message);
           const completed = normalizeEventMessage(data.message, `stream-${Date.now()}`);
           clearStreamingMessage();
@@ -4759,7 +5158,9 @@ export default defineComponent({
         viewRevision: requestViewRevision
       });
       if (!isCurrentRuntimeView(requestSessionId, requestViewRevision)) return null;
-      const runtimeMessageCount = typeof state?.messageCount === "number" ? state.messageCount : null;
+      const runtimeMessageCount = typeof state?.messageCount === "number"
+        ? Math.max(0, state.messageCount - (state.internalMessageCount ?? 0))
+        : null;
       const shouldReloadMessages =
         options.forceReloadMessages === true ||
         !options.mergeMessages ||
@@ -4874,9 +5275,6 @@ export default defineComponent({
       capabilityCatalogProjectId.value = "";
       capabilityCatalogRevision += 1;
       capabilitySearch.value = "";
-      fileWorkspaceInitialPath.value = "";
-      fileWorkspaceInitialType.value = "folder";
-      fileWorkspaceNavigationKey.value += 1;
       fileTreeRefreshKey.value += 1;
       storeActiveProjectId(projectId);
       gitReviewSummary.value = null;
@@ -4989,24 +5387,30 @@ export default defineComponent({
     }
 
     function openFileWorkspace(entry?: ProjectFile) {
-      fileWorkspaceInitialPath.value = entry?.path ?? "";
-      fileWorkspaceInitialType.value = entry?.type ?? "folder";
-      fileWorkspaceNavigationKey.value += 1;
-      isFileWorkspaceOpen.value = true;
-      closeSidebarDrawer();
+      const app = apps.value.find(item => item.renderer === "files");
+      if (!app) { appError.value = "文件尚未加载"; return; }
+      if (!app.available || !app.enabled) { appError.value = "文件应用已停用，请在应用管理中启用"; return; }
+      const revision = appProjectRevision;
+      void openApp(app).then(() => {
+        if (revision !== appProjectRevision) return;
+        const tab = appTabs.value.find(item => item.definition.key === app.key);
+        if (tab && entry) tab.navigation = { path: entry.path, type: entry.type === "folder" ? "folder" : "file", revision: (tab.navigation?.revision ?? 0) + 1 };
+      });
     }
 
     function closeFileWorkspace() {
-      isFileWorkspaceOpen.value = false;
+      const tab = appTabs.value.find(item => item.definition.renderer === "files");
+      if (tab) void closeApp(tab.definition.key);
     }
 
     function toggleFileWorkspace() {
-      if (isFileWorkspaceOpen.value) closeFileWorkspace();
+      if (activeAppTab.value?.definition.renderer === "files") closeFileWorkspace();
       else openFileWorkspace();
     }
 
-    function handleFileWorkspaceChanged() {
+    function handleFileWorkspaceChanged(reloaded = false) {
       fileTreeRefreshKey.value += 1;
+      if (reloaded) void refreshRuntimeAfterFileReload();
     }
 
     function openCustomProject() {
@@ -5173,7 +5577,6 @@ export default defineComponent({
         isModelDropdownOpen.value = false;
         isThinkingDropdownOpen.value = false;
         isCapabilityPickerOpen.value = false;
-        isDirectoryRestrictionOpen.value = false;
         isToolPresetOpen.value = false;
       }
     }
@@ -5193,12 +5596,12 @@ export default defineComponent({
       const rect = workspace.getBoundingClientRect();
       if (activeColumnResize.value === "sidebar") {
         sidebarWidth.value = clampNumber(event.clientX - rect.left, 220, 420);
-        window.localStorage.setItem("piagentui.sidebarWidth", String(sidebarWidth.value));
+        window.localStorage.setItem("pinory.sidebarWidth", String(sidebarWidth.value));
         return;
       }
 
       rightPanelWidth.value = clampNumber(rect.right - event.clientX, 240, 520);
-      window.localStorage.setItem("piagentui.rightPanelWidth", String(rightPanelWidth.value));
+      window.localStorage.setItem("pinory.rightPanelWidth", String(rightPanelWidth.value));
     }
 
     function stopColumnResize() {
@@ -5677,6 +6080,7 @@ export default defineComponent({
         isSidebarDrawerOpen.value = nextOpen;
         if (nextOpen) {
           isRightPanelVisible.value = false;
+          isChatDrawerOpen.value = false;
         }
         notice.value = isSidebarDrawerOpen.value ? "已显示侧边栏。" : "已隐藏侧边栏。";
         return;
@@ -5692,6 +6096,7 @@ export default defineComponent({
     }
 
     function closeRightPanel() {
+      closeChatDrawer();
       if (isRightPanelVisible.value) {
         isRightPanelVisible.value = false;
       }
@@ -5699,6 +6104,7 @@ export default defineComponent({
 
     function closeMobileDrawers() {
       closeSidebarDrawer();
+      closeChatDrawer();
       if (isMobileLayout.value) closeRightPanel();
     }
 
@@ -5710,18 +6116,27 @@ export default defineComponent({
     }
 
     function toggleRightPanel() {
+      if (activeAppTab.value) {
+        if (isRightPanelVisible.value || isChatDrawerOpen.value) closeRightPanel();
+        else selectRightPanelTab(rightPanelTab.value);
+        return;
+      }
       if (isMobileLayout.value && !isRightPanelVisible.value) {
         closeSidebarDrawer();
+        closeChatDrawer();
       }
       isRightPanelVisible.value = !isRightPanelVisible.value;
+      if (isRightPanelVisible.value && rightPanelTab.value === "chat") rightPanelTab.value = "review";
+      if (isRightPanelVisible.value && rightPanelTab.value === "review") void refreshGitReview();
       notice.value = isRightPanelVisible.value ? "已显示右侧栏。" : "已隐藏右侧栏。";
     }
 
     function selectRightPanelTab(tab: string) {
       rightPanelTab.value = activeRightPanelTab(tab, rightPluginPanels.value);
       if (rightPanelTab.value === "review") void refreshGitReview();
-      if (isMobileLayout.value) closeSidebarDrawer();
-      isRightPanelVisible.value = true;
+      if (isMobileLayout.value || (activeAppTab.value && isAppDrawerMode.value)) closeSidebarDrawer();
+      isChatDrawerOpen.value = rightPanelTab.value === "chat" && Boolean(activeAppTab.value);
+      isRightPanelVisible.value = rightPanelTab.value !== "chat";
     }
 
     function toggleTheme() {
@@ -5751,10 +6166,12 @@ export default defineComponent({
 
     function handleTopPanelPointerDown(event: PointerEvent) {
       closeTopPanelIfOutside(event.target);
+      if (event.target instanceof Node && settingsNav.value && !settingsNav.value.contains(event.target)) settingsNav.value.open = false;
     }
 
     function handleTopPanelFocusIn(event: FocusEvent) {
       closeTopPanelIfOutside(event.target);
+      if (event.target instanceof Node && settingsNav.value && !settingsNav.value.contains(event.target)) settingsNav.value.open = false;
     }
 
     async function exportHtml() {
@@ -5778,12 +6195,20 @@ export default defineComponent({
       }
     }
 
+    function openSettings(category: "tasks" | "permissions") {
+      settingsCategory.value = category;
+      if (category === "permissions") { executionPolicyDirty.value = false; executionPolicyRevision++; }
+      if (settingsNav.value) settingsNav.value.open = false;
+      openDialog("settings");
+    }
+
     function openDialog(dialog: Exclude<DialogKey, null>) {
       closeSidebarDrawer();
       activeDialog.value = dialog;
       if (dialog === "fork") {
         void loadForkMessages();
       } else if (dialog === "skillManager") {
+        void loadApps();
         void loadResources();
         void loadSkills();
         void loadConfigSummary();
@@ -5799,7 +6224,8 @@ export default defineComponent({
         });
       } else if (dialog === "settings") {
         selectedPlanTaskId.value = "custom";
-        void refreshSettingsData();
+        if (settingsCategory.value === "permissions") void loadConfigSummary();
+        else if (settingsCategory.value === "tasks") void refreshSettingsData();
       }
     }
 
@@ -6407,7 +6833,6 @@ export default defineComponent({
       isThinkingDropdownOpen.value = false;
       isCapabilityQuickOpen.value = false;
       isCapabilityPickerOpen.value = false;
-      isDirectoryRestrictionOpen.value = false;
       isToolPresetOpen.value = false;
     }
 
@@ -6519,12 +6944,6 @@ export default defineComponent({
       await saveCapabilityModels();
     }
 
-    function toggleDirectoryRestrictionDropdown() {
-      const nextOpen = !isDirectoryRestrictionOpen.value;
-      closeComposerPopovers();
-      isDirectoryRestrictionOpen.value = nextOpen;
-    }
-
     function toggleToolPresetDropdown() {
       const nextOpen = !isToolPresetOpen.value;
       closeComposerPopovers();
@@ -6532,11 +6951,6 @@ export default defineComponent({
     }
 
 
-    async function referencePreviewResource() {
-      const preview = previewResource.value;
-      if (!preview) return;
-      await referenceProjectPath(projectRelativePreviewPath(preview), preview.name);
-    }
 
     function openFilePicker(accept?: string) {
       if (fileInput.value) {
@@ -7061,46 +7475,9 @@ export default defineComponent({
     }
 
     async function previewProjectFile(file: ProjectFile) {
-      if (file.type === "folder") {
-        toggleProjectFile(file);
-        return;
-      }
-      const response = await fetch(`/api/file-preview?projectId=${encodeURIComponent(activeProjectId.value)}&path=${encodeURIComponent(file.path)}`);
-      if (!response.ok) {
-        const data = (await response.json()) as { error?: string };
-        notice.value = `预览失败：${data.error ?? `HTTP ${response.status}`}`;
-        return;
-      }
-      const data = (await response.json()) as FilePreview;
-      previewResource.value = data;
-      rightPanelTab.value = "resources";
-      previewMode.value = data.language === "markdown" || data.kind === "docx" ? "preview" : "source";
-      previewWrapLines.value = true;
-      isPreviewEditing.value = false;
-      previewEditContent.value = data.kind === "text" ? data.content ?? "" : "";
-      if (!isRightPanelVisible.value) isRightPanelVisible.value = true;
-      notice.value = `已打开 ${file.name}。`;
+      openFileWorkspace(file);
     }
 
-    function closePreviewResource() {
-      previewResource.value = null;
-      isPreviewEditing.value = false;
-      previewEditContent.value = "";
-      isRightPanelVisible.value = false;
-    }
-
-    function previewResourceMeta(preview: FilePreview) {
-      const parts = [preview.language, formatBytes(preview.size)].filter(Boolean);
-      if (preview.kind === "text") parts.splice(1, 0, `${previewLineCount.value} 行`);
-      if (preview.truncated) parts.push("已截断");
-      return parts.join(" · ");
-    }
-
-    function projectRelativePreviewPath(preview: FilePreview) {
-      const projectPath = activeProject.value.path.replace(/[\\/]+$/, "");
-      if (!isSameOrChildDisplayPath(preview.path, projectPath)) return preview.path;
-      return preview.path.slice(projectPath.length).replace(/^[/\\]+/, "");
-    }
 
     function openImageViewer(next: Omit<ImageViewerState, "naturalWidth" | "naturalHeight" | "zoom" | "fitMode">) {
       imageViewer.value = {
@@ -7126,18 +7503,6 @@ export default defineComponent({
       });
     }
 
-    function openPreviewImage() {
-      const preview = previewResource.value;
-      if (!preview || preview.kind !== "image" || !previewSourceUrl.value) return;
-      openImageViewer({
-        src: previewSourceUrl.value,
-        downloadUrl: previewDownloadUrl.value || previewSourceUrl.value,
-        name: preview.name || basenameForDisplay(preview.path) || "图片",
-        path: projectRelativePreviewPath(preview),
-        mimeType: preview.mime,
-        size: preview.size
-      });
-    }
 
     function closeImageViewer() {
       imageViewer.value = null;
@@ -7218,92 +7583,47 @@ export default defineComponent({
     }
 
     function handleImageViewerResize() {
+      workspaceWidth.value = window.innerWidth;
       if (imageViewer.value?.fitMode) fitImageViewer();
     }
 
-    function togglePreviewWrapLines() {
-      previewWrapLines.value = !previewWrapLines.value;
-    }
 
-    function startPreviewEdit() {
-      if (!canEditPreviewText.value || !previewResource.value) return;
-      previewEditContent.value = previewResource.value.content ?? "";
-      isPreviewEditing.value = true;
-      previewMode.value = "source";
-    }
-
-    function cancelPreviewEdit() {
-      previewEditContent.value = previewResource.value?.content ?? "";
-      isPreviewEditing.value = false;
-    }
-
-    async function savePreviewEdit() {
-      const preview = previewResource.value;
-      if (!preview || !canEditPreviewText.value) return;
-      isSavingPreview.value = true;
-      try {
-        const response = await fetch("/api/file-text", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            projectId: activeProjectId.value,
-            path: projectRelativePreviewPath(preview),
-            content: previewEditContent.value
-          })
-        });
-        const data = (await response.json().catch(() => ({}))) as { preview?: FilePreview; error?: string; reloaded?: boolean };
-        if (!response.ok || data.error || !data.preview) throw new Error(data.error ?? `HTTP ${response.status}`);
-        previewResource.value = data.preview;
-        previewEditContent.value = data.preview.content ?? "";
-        isPreviewEditing.value = false;
-        await loadProjectFiles(activeProjectId.value);
-        if (data.reloaded) {
-          await refreshRuntimeAfterFileReload();
-          notice.value = `已保存 ${data.preview.name}，并重载当前会话。`;
-        } else {
-          notice.value = `已保存 ${data.preview.name}。`;
-        }
-      } catch (error) {
-        notice.value = `保存失败：${error instanceof Error ? error.message : String(error)}`;
-      } finally {
-        isSavingPreview.value = false;
-      }
-    }
-
-    async function applyDirectoryRestriction(mode: DirectoryRestrictionMode) {
-      if (mode === directoryRestriction.value) {
-        isDirectoryRestrictionOpen.value = false;
-        return;
-      }
-      if (isStreaming.value) {
-        notice.value = "生成中不能切换目录限制。";
-        isDirectoryRestrictionOpen.value = false;
-        return;
-      }
-      const previous = directoryRestriction.value;
-      directoryRestriction.value = mode;
-      isDirectoryRestrictionOpen.value = false;
-      isSavingDirectoryRestriction.value = true;
+    async function saveExecutionPolicySettings() {
+      if (!activeProjectId.value || isSavingExecutionPolicy.value) return;
+      const projectId = activeProjectId.value;
+      isSavingExecutionPolicy.value = true;
       try {
         const response = await fetch("/api/project-runtime-settings", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ projectId: activeProjectId.value, directoryRestriction: mode })
+          body: JSON.stringify({
+            projectId,
+            directoryRestriction: directoryRestriction.value,
+            executionProfile: executionProfile.value,
+            approvalMode: approvalMode.value
+          })
         });
-        const data = (await response.json().catch(() => ({}))) as { directoryRestriction?: DirectoryRestrictionMode; error?: string };
-        if (!response.ok || data.error || !data.directoryRestriction) throw new Error(data.error ?? `HTTP ${response.status}`);
+        const data = (await response.json().catch(() => ({}))) as Partial<ConfigSummary> & { error?: string };
+        if (!response.ok || data.error || !data.directoryRestriction || !data.executionProfile || !data.approvalMode) {
+          throw new Error(data.error ?? `HTTP ${response.status}`);
+        }
+        if (projectId !== activeProjectId.value) return;
+        executionPolicyRevision++; executionPolicyDirty.value = false;
+        executionProfile.value = data.executionProfile;
+        approvalMode.value = data.approvalMode;
         directoryRestriction.value = data.directoryRestriction;
         if (configSummary.value) {
-          configSummary.value = { ...configSummary.value, directoryRestriction: data.directoryRestriction };
+          configSummary.value = { ...configSummary.value, directoryRestriction: data.directoryRestriction, executionProfile: data.executionProfile, approvalMode: data.approvalMode };
         }
-        notice.value = `目录限制已切换为：${directoryRestrictionLabel.value}。`;
+        notice.value = "当前项目的访问范围和 AI 操作权限已保存。";
       } catch (error) {
-        directoryRestriction.value = previous;
-        notice.value = `目录限制设置失败：${error instanceof Error ? error.message : String(error)}`;
+        if (projectId === activeProjectId.value) notice.value = `AI 操作权限保存失败：${error instanceof Error ? error.message : String(error)}`;
       } finally {
-        isSavingDirectoryRestriction.value = false;
+        isSavingExecutionPolicy.value = false;
       }
     }
+
+    function markExecutionPolicyDirty() { executionPolicyDirty.value = true; executionPolicyRevision++; }
 
     async function applyToolPreset(presetId: ToolPresetId) {
       const preset = toolPresetOptions.find((item) => item.id === presetId);
@@ -7498,12 +7818,17 @@ export default defineComponent({
         resources.value = data.resources ?? resources.value;
         skills.value = data.skills ?? skills.value;
         resetExtensionDrafts();
-        if (data.preview.kind === "plugin") {
+        if (data.preview.kind === "app") {
+          extensionTab.value = "apps"; skillPluginMode.value = false; skillAddMode.value = false;
+          await loadApps(); selectedAppKey.value = apps.value.find(app => app.packageId === data.preview?.id)?.key ?? "";
+        } else if (data.preview.kind === "plugin") {
+          extensionTab.value = "plugins";
           skillPluginMode.value = true;
           skillAddMode.value = false;
           selectedSkillPath.value = "";
           selectedExtensionPath.value = data.preview.targetPath;
         } else {
+          extensionTab.value = "skills";
           skillPluginMode.value = false;
           skillAddMode.value = false;
           selectedSkillPath.value = data.preview.detailPath;
@@ -7696,14 +8021,19 @@ export default defineComponent({
       if (event.origin !== window.location.origin) return;
       const data = event.data as unknown;
       if (!isRecord(data)) return;
-      if (data.type === "piagentui:extension-config-dirty") {
+      if (data.type === "pinory:app-config-dirty") {
+        const app = selectedApp.value;
+        if (app && data.packageId === app.packageId) { appPanelNeedsReload.value = true; appSaveStatus.value = "待保存并重载"; }
+        return;
+      }
+      if (data.type === "pinory:extension-config-dirty" || data.type === "piagentui:extension-config-dirty") {
         const resource = selectedExtension.value;
         if (!resource || data.path !== resource.path) return;
         extensionPanelNeedsReload.value = true;
         extensionSaveStatus.value = "待保存并重载";
         return;
       }
-      if (data.type !== "piagentui:extension-config-group") return;
+      if (data.type !== "pinory:extension-config-group" && data.type !== "piagentui:extension-config-group") return;
       const resource = selectedExtension.value;
       if (!resource || data.path !== resource.path || typeof data.groupId !== "string") return;
       if (!extensionConfigGroups.value.some((group) => group.id === data.groupId)) return;
@@ -8291,8 +8621,8 @@ export default defineComponent({
       });
     });
 
-    watch([activeDialog, hasActiveLoopRun], () => {
-      if (activeDialog.value === "settings" && hasActiveLoopRun.value) {
+    watch([activeDialog, settingsCategory, hasActiveLoopRun], () => {
+      if (activeDialog.value === "settings" && settingsCategory.value === "tasks" && hasActiveLoopRun.value) {
         scheduleTasksPolling();
       } else {
         stopTasksPolling();
@@ -8425,6 +8755,17 @@ export default defineComponent({
       }
     }
 
+    const securityQueue = useSecurityApprovals(activeProjectId,
+      computed(() => !isAuthChecking.value && (!authRequired.value || authAuthenticated.value)),
+      computed(() => activeDialog.value === "settings" && settingsCategory.value === "permissions"),
+      computed(() => isStreaming.value || hasActiveLoopRun.value));
+    provide(securityApprovalsKey, securityQueue);
+    const securityPendingCount = computed(() => securityQueue.approvals.value.length);
+    const securityPlugins = computed(() => Object.fromEntries(resources.value.flatMap(resource => {
+      const id = resource.pluginId || resource.manifest?.id;
+      return id ? [[id, resource.manifest?.name || id]] : [];
+    })));
+
     if (mobileLayoutMediaQuery) {
       mobileLayoutMediaQuery.addEventListener("change", handleMobileLayoutChange);
     }
@@ -8440,6 +8781,8 @@ export default defineComponent({
     scheduleSecretConfirmationPolling();
     void initializeApp();
     onBeforeUnmount(() => {
+      appProjectRevision++;
+      for (const tab of [...appTabs.value]) void closeApp(tab.definition.key, true);
       if (mobileLayoutMediaQuery) {
         mobileLayoutMediaQuery.removeEventListener("change", handleMobileLayoutChange);
       }
@@ -8480,6 +8823,9 @@ export default defineComponent({
     });
 
     return {
+      uninstallApp, appDraft, appProjectEnabled, toggleAppEnabled, appConfigScope, appAdvancedOpen, visibleAppFields, selectedAppFields, hiddenAppFieldCount, hasAppDraftChanges, appSaveStatus, appConfigPanelUrl, updateAppConfigFieldValue, saveAppChanges,
+      extensionTab, selectedAppKey, selectedApp, selectExtensionTab, selectApp, setAppAvailability, appAvailabilityBusy,
+      appDirty, closeConfirmAppKey, isAppDrawerMode,
       secretApprovalRequest,
       secretApprovalStatus,
       secretApprovalBusy,
@@ -8513,6 +8859,28 @@ export default defineComponent({
       activeProject,
       activeProjectFiles,
       activeProjectId,
+      apps,
+      appConnections,
+      appTabs,
+      activeAppKey,
+      activeAppTab,
+      appListView,
+      toggleAppListView,
+      availableApps,
+      pinnedApps,
+      appError,
+      isAppsExpanded,
+      isAllAppsOpen,
+      isChatDrawerOpen,
+      togglePinnedApp,
+      appIsPinned,
+      loadApps,
+      openApp,
+      closeApp,
+      handleAppChanged,
+      handleAppInvalidated,
+      openChatDrawer,
+      closeChatDrawer,
       addManualModel,
       abortRetry,
       apiOptions,
@@ -8567,10 +8935,6 @@ export default defineComponent({
       fetchedProviderModelIds,
       hasFetchedProviderModels,
       isExplorerOpen,
-      isFileWorkspaceOpen,
-      fileWorkspaceInitialPath,
-      fileWorkspaceInitialType,
-      fileWorkspaceNavigationKey,
       fileTreeRefreshKey,
       hasEarlierMessages,
       hasEarlierConversationMessages,
@@ -8648,6 +9012,7 @@ export default defineComponent({
       closeFileWorkspace,
       toggleFileWorkspace,
       handleFileWorkspaceChanged,
+      openImageViewer,
       messages,
       messageWindowSummary,
       isLoadingEarlierMessages,
@@ -8696,6 +9061,16 @@ export default defineComponent({
       modelSetupHint,
       modelDrafts,
       modelSaveStatus,
+      selectedProviderAuth,
+      modelAuthProviderId,
+      modelAuthOperation,
+      modelAuthPromptValue,
+      modelAuthBusy,
+      modelAuthError,
+      modelAuthEvents,
+      startModelOAuthLogin,
+      submitModelAuthPrompt,
+      logoutModelOAuth,
       modelTestResult,
       notice,
       planError,
@@ -8720,22 +9095,12 @@ export default defineComponent({
       promptFiles,
       promptResources,
       previewProjectFile,
-      previewResource,
-      previewSourceUrl,
-      previewDownloadUrl,
       imageViewer,
       imageViewerViewport,
       imageViewerImage,
       imageViewerStyle,
       imageViewerZoomLabel,
       imageViewerMeta,
-      previewEditContent,
-      previewMode,
-      previewResourceMeta,
-      previewWrapLines,
-      isPreviewEditing,
-      isSavingPreview,
-      canEditPreviewText,
       deletingProjectId,
       projectNameDraft,
       providerApiKey,
@@ -8819,10 +9184,11 @@ export default defineComponent({
       thinkingLevels,
       thinkingLevelDescriptions,
       directoryRestriction,
+      executionProfile,
+      approvalMode,
       directoryRestrictionOptions,
       directoryRestrictionLabel,
-      isDirectoryRestrictionOpen,
-      isSavingDirectoryRestriction,
+      isSavingExecutionPolicy,
       testingModelKey,
       tools,
       toolPresetOptions,
@@ -8854,6 +9220,7 @@ export default defineComponent({
       deleteModelProvider,
       saveCapabilityModels,
       saveTasksConfig,
+      saveExecutionPolicySettings,
       resetDreamPrompt,
       createUserTask,
       createTaskDraftFromTask,
@@ -8894,13 +9261,19 @@ export default defineComponent({
       openDefaultProject,
       openCustomProject,
       openDialog,
+      openSettings,
+      settingsCategory,
+      settingsNav,
+      securityPendingCount,
+      securitySessions: sessions,
+      securityPlugins,
+      markExecutionPolicyDirty,
       toggleModelDropdown,
       toggleThinkingDropdown,
       toggleCapabilityQuickPanel,
       toggleCapabilityPicker,
       selectCapability,
       removeSelectedCapability,
-      toggleDirectoryRestrictionDropdown,
       toggleToolPresetDropdown,
       cloneSession,
       copyMessage,
@@ -8949,7 +9322,7 @@ export default defineComponent({
       selectExtensionResource,
       extensionConfigPanelUrl,
       extensionConfigPanelHeight,
-      updateExtensionConfigField,
+      updateExtensionConfigField, updateExtensionConfigFieldValue,
       updatePluginPrimaryModelField,
       updatePluginFallbackModelField,
       updatePluginArrayEnumField,
@@ -8964,7 +9337,6 @@ export default defineComponent({
       pluginFallbackModelSummary,
       isModelPrimaryPluginField,
       isModelFallbackPluginField,
-      applyDirectoryRestriction,
       applyToolPreset,
       refreshAll,
       refreshSettingsData,
@@ -9019,19 +9391,13 @@ export default defineComponent({
       toggleTheme,
       toggleTopPanel,
       toggleModelImageInput,
-      closePreviewResource,
       openMessageImage,
-      openPreviewImage,
       closeImageViewer,
       handleImageViewerLoad,
       handleImageViewerWheel,
       zoomImageViewer,
       fitImageViewer,
       showImageAtActualSize,
-      togglePreviewWrapLines,
-      startPreviewEdit,
-      cancelPreviewEdit,
-      savePreviewEdit,
       isAssistantMessageError,
       isToolMessageError,
       canEditFromMessage,
@@ -9104,9 +9470,6 @@ export default defineComponent({
       runTimeLabel,
       runTriggerLabel,
       tasksConfig,
-      isPreviewHtml,
-      isPreviewMarkdown,
-      renderMarkdownPreview,
       setThinkingLevelMode,
       setThinkingLevelValue,
       shortPath,
@@ -9149,10 +9512,6 @@ function readDownloadFileName(disposition: string | null): string {
 
   const asciiMatch = /filename="([^"]+)"/i.exec(disposition);
   return asciiMatch?.[1] || `pi-session-${Date.now()}.html`;
-}
-
-function renderMarkdownPreview(content: string | undefined): string {
-  return markdown.render(content ?? "");
 }
 
 function buildActivePath(nodes: SessionTreeNode[], targetId: string | null): Set<string> {
@@ -9756,7 +10115,7 @@ function createTaskChannelOptions(resources: ResourceItem[]): TaskChannelOption[
   return result;
 }
 
-function pluginSchemaFields(resource: ResourceItem, config: Record<string, unknown>): PluginSchemaField[] {
+function pluginSchemaFields(resource: { manifest?: ExtensionConfigDeclaration }, config: Record<string, unknown>): PluginSchemaField[] {
   const schema = resource.manifest?.configSchema;
   if (!isRecord(schema) || !isRecord(schema.properties)) return [];
   return flattenPluginSchemaFields(schema.properties, resource.manifest?.uiHints ?? {}, config, "");
@@ -9813,17 +10172,6 @@ function createCapabilityModelPatternOptions(groups: ModelCapabilityGroups): Mod
     );
 }
 
-function pluginModelKindFromHint(value: unknown): ModelManagerTab | undefined {
-  return value === "chat"
-    || value === "embedding"
-    || value === "imageGeneration"
-    || value === "videoGeneration"
-    || value === "textToSpeech"
-    || value === "speechToText"
-    ? value
-    : undefined;
-}
-
 function pluginModelOptionsForField(field: PluginSchemaField, options: ModelPatternOption[]): ModelPatternOption[] {
   const knownValues = new Set(options.map((option) => option.value));
   const currentValues = isModelFallbackPluginField(field)
@@ -9853,93 +10201,6 @@ function isModelFallbackPluginField(field: PluginSchemaField): boolean {
   return field.path.endsWith(".model.fallbacks");
 }
 
-function splitPluginModelPatterns(value: string): string[] {
-  const result: string[] = [];
-  const seen = new Set<string>();
-  for (const item of value.split(/[\n,，;；]+/)) {
-    const trimmed = item.trim();
-    if (!trimmed || seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    result.push(trimmed);
-  }
-  return result;
-}
-
-function flattenPluginSchemaFields(
-  properties: Record<string, unknown>,
-  hints: Record<string, PluginConfigHint>,
-  config: Record<string, unknown>,
-  prefix: string
-): PluginSchemaField[] {
-  const fields: PluginSchemaField[] = [];
-  for (const [key, rawSchema] of Object.entries(properties)) {
-    if (!isRecord(rawSchema)) continue;
-    const path = prefix ? `${prefix}.${key}` : key;
-    const hint = hints[path] ?? {};
-    const type = pluginSchemaFieldType(rawSchema);
-    const configValue = readNestedConfigValue(config, path);
-    const defaultValue = rawSchema.default;
-    const value = configValue === undefined ? defaultValue : configValue;
-    const itemSchema = isRecord(rawSchema.items) ? rawSchema.items : {};
-    if (type === "object" && isRecord(rawSchema.properties)) {
-      fields.push(...flattenPluginSchemaFields(rawSchema.properties, hints, config, path));
-      continue;
-    }
-    fields.push({
-      path,
-      key,
-      label: hint.label ?? (typeof rawSchema.title === "string" ? rawSchema.title : path),
-      help: hint.help ?? (typeof rawSchema.description === "string" ? rawSchema.description : ""),
-      placeholder: hint.placeholder ?? "",
-      sensitive: hint.sensitive === true || /(?:api|token|secret|password|key)$/i.test(path),
-      advanced: hint.advanced === true,
-      multiline: hint.multiline === true,
-      type,
-      enumValues: Array.isArray(rawSchema.enum) ? rawSchema.enum.filter((item): item is string => typeof item === "string") : [],
-      enumLabels: normalizePluginEnumLabels(hint),
-      itemEnumValues: Array.isArray(itemSchema.enum) ? itemSchema.enum.filter((item): item is string => typeof item === "string") : [],
-      itemEnumLabels: normalizePluginItemEnumLabels(hint),
-      modelKind: pluginModelKindFromHint(hint.modelKind),
-      value,
-      defaultValue
-    });
-  }
-  return fields;
-}
-
-function normalizePluginEnumLabels(hint: PluginConfigHint): Record<string, string> {
-  return hint.enumLabels && isRecord(hint.enumLabels)
-    ? Object.fromEntries(Object.entries(hint.enumLabels).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
-    : {};
-}
-
-function normalizePluginItemEnumLabels(hint: PluginConfigHint): Record<string, string> {
-  return hint.itemEnumLabels && isRecord(hint.itemEnumLabels)
-    ? Object.fromEntries(Object.entries(hint.itemEnumLabels).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
-    : {};
-}
-
-function pluginSchemaFieldType(schema: Record<string, unknown>): PluginSchemaField["type"] {
-  if (Array.isArray(schema.enum)) return "enum";
-  const rawType = Array.isArray(schema.type) ? schema.type.find((item) => typeof item === "string" && item !== "null") : schema.type;
-  if (rawType === "boolean") return "boolean";
-  if (rawType === "number") return "number";
-  if (rawType === "integer") return "integer";
-  if (rawType === "object") return "object";
-  if (rawType === "array") return "array";
-  if (rawType === "string") return "string";
-  return "json";
-}
-
-function readNestedConfigValue(config: Record<string, unknown>, path: string): unknown {
-  let current: unknown = config;
-  for (const part of path.split(".")) {
-    if (!isRecord(current)) return undefined;
-    current = current[part];
-  }
-  return current;
-}
-
 function setNestedConfigValue(config: Record<string, unknown>, path: string, value: unknown): Record<string, unknown> {
   const parts = path.split(".");
   const result = cloneConfig(config);
@@ -9957,27 +10218,6 @@ function setNestedConfigValue(config: Record<string, unknown>, path: string, val
     current[key] = value;
   }
   return pruneEmptyObjects(result);
-}
-
-function readPluginFieldInputValue(field: PluginSchemaField, input: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement): unknown {
-  if (field.type === "boolean") {
-    return input instanceof HTMLInputElement ? input.checked : input.value === "true";
-  }
-  if (field.type === "number" || field.type === "integer") {
-    if (!input.value.trim()) return undefined;
-    const parsed = Number(input.value);
-    if (!Number.isFinite(parsed)) return undefined;
-    return field.type === "integer" ? Math.floor(parsed) : parsed;
-  }
-  if (field.type === "array" || field.type === "object" || field.type === "json") {
-    if (!input.value.trim()) return undefined;
-    try {
-      return JSON.parse(input.value) as unknown;
-    } catch {
-      return input.value;
-    }
-  }
-  return input.value;
 }
 
 function cloneConfig(config: Record<string, unknown>): Record<string, unknown> {
@@ -9999,14 +10239,6 @@ function pruneEmptyObjects(value: Record<string, unknown>): Record<string, unkno
     }
   }
   return result;
-}
-
-function pluginConfigFieldTextValue(field: PluginSchemaField): string {
-  if (field.value === undefined || field.value === null) return "";
-  if (field.type === "array" || field.type === "object" || field.type === "json") {
-    return typeof field.value === "string" ? field.value : JSON.stringify(field.value, null, 2);
-  }
-  return String(field.value);
 }
 
 function inferToolPreset(tools: ToolEntry[]): ToolPresetId {
@@ -10501,14 +10733,14 @@ function clampDurationMs(value: number, min: number, max: number): number {
 }
 
 function readStoredNumber(key: string, fallback: number): number {
-  const value = window.localStorage.getItem(key);
+  const value = readBrandStorage(key);
   if (value === null) return fallback;
   const parsed = Number.parseInt(value, 10);
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
 function resolveInitialProjectId(projects: Project[]): string {
-  const storedProjectId = window.localStorage.getItem(activeProjectStorageKey);
+  const storedProjectId = readBrandStorage(activeProjectStorageKey);
   if (storedProjectId && projects.some((project) => project.id === storedProjectId)) return storedProjectId;
   return projects[0]?.id ?? "";
 }

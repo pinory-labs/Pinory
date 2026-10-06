@@ -191,38 +191,7 @@ async function registerRuntimeEntry(runtime: PluginUiRuntime, options: {
     registerSessionAction
   };
 
-  apiTarget.session = {
-    state: { registerSessionExtension: noop },
-    workflow: {
-      enqueueNextTurnInjection: async (injection: unknown) => ({
-        enqueued: false,
-        id: "",
-        sessionKey: isRecord(injection) && typeof injection.sessionKey === "string" ? injection.sessionKey : ""
-      }),
-      registerSessionSchedulerJob: noop,
-      sendSessionAttachment: async () => ({ ok: false, error: "not available in UI runtime" }),
-      scheduleSessionTurn: async () => undefined,
-      unscheduleSessionTurnsByTag: async () => ({ removed: 0, failed: 0 })
-    },
-    controls: { registerControlUiDescriptor, registerSessionAction }
-  };
-  apiTarget.agent = {
-    events: {
-      registerAgentEventSubscription: noop,
-      emitAgentEvent: () => ({ emitted: false, reason: "not available in UI runtime" })
-    }
-  };
-  apiTarget.runContext = { setRunContext: () => false, getRunContext: noop, clearRunContext: noop };
-  apiTarget.lifecycle = { registerRuntimeLifecycle: noop };
-
-  const api = new Proxy(apiTarget, {
-    get(target, property, receiver) {
-      if (Reflect.has(target, property)) return Reflect.get(target, property, receiver);
-      if (typeof property === "string" && (property.startsWith("register") || property === "on")) return noop;
-      return undefined;
-    }
-  });
-  await (register as (api: unknown) => unknown)(api);
+  await (register as (api: unknown) => unknown)(apiTarget);
 }
 
 function registerControlDescriptor(runtime: PluginUiRuntime, source: string, value: unknown): void {

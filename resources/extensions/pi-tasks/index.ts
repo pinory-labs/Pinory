@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { appendFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -1117,8 +1116,19 @@ function taskSessionId(cwd: string, task: Task, runIdValue: string, isolateRun: 
 }
 
 async function runPiPrint(cwd: string, task: Task, runIdValue: string, prompt: string, options: PiPrintOptions = {}): Promise<{ ok: boolean; message: string; durationMs: number; exitCode: number | null; signal: string | null }> {
+	const sessionId = taskSessionId(cwd, task, runIdValue, Boolean(options.isolateRun));
+	await getPiAgentUIHostApi(PLUGIN_NAME, cwd).security.enforceExecution({
+		capability: "background-task",
+		source: "task",
+		operation: "task.run",
+		resourceKind: "task",
+		resource: task.id,
+		taskId: task.id,
+		sessionId,
+		background: true
+	});
 	const cli = piCliPath();
-	const args = [cli, "--print", "--mode", "text", "--session-id", taskSessionId(cwd, task, runIdValue, Boolean(options.isolateRun)), prompt];
+	const args = [cli, "--print", "--mode", "text", "--session-id", sessionId, prompt];
 	const env = {
 		...process.env,
 		[ENV_WORKER]: "1",
@@ -1126,29 +1136,18 @@ async function runPiPrint(cwd: string, task: Task, runIdValue: string, prompt: s
 		PI_CODING_AGENT_SESSION_DIR: path.join(agentDir(cwd), "sessions"),
 	};
 	return new Promise((resolve) => {
-		let stdout = "";
-		let stderr = "";
 		let settled = false;
-		let timedOut = false;
 		let cancelCheckRunning = false;
 		let cancelTimer: ReturnType<typeof setInterval> | null = null;
 		const startedAt = Date.now();
-		const child = spawn(process.execPath, args, { cwd, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+		const abortController = new AbortController();
+		const api = getPiAgentUIHostApi(PLUGIN_NAME, cwd);
 		const finish = (ok: boolean, message: string, exitCode: number | null = null, signal: string | null = null) => {
 			if (settled) return;
 			settled = true;
-			clearTimeout(timeout);
 			if (cancelTimer) clearInterval(cancelTimer);
 			resolve({ ok, message, durationMs: Date.now() - startedAt, exitCode, signal });
 		};
-		const timeout = setTimeout(() => {
-			timedOut = true;
-			try {
-				child.kill();
-			} catch {
-				// Child process may already be gone.
-			}
-		}, SUBPROCESS_TIMEOUT_MS);
 		const isCancelRequested = options.isCancelRequested;
 		cancelTimer = isCancelRequested
 			? setInterval(() => {
@@ -1156,28 +1155,35 @@ async function runPiPrint(cwd: string, task: Task, runIdValue: string, prompt: s
 				cancelCheckRunning = true;
 				void isCancelRequested()
 					.then((cancelled) => {
-						if (!cancelled || settled) return;
-						try {
-							child.kill();
-						} catch {
-							// Child process may already be gone.
-						}
-						finish(false, "用户已取消长任务", null, "SIGTERM");
+						if (cancelled && !settled) abortController.abort();
 					})
-					.finally(() => {
-						cancelCheckRunning = false;
-					});
+					.finally(() => { cancelCheckRunning = false; });
 			}, 1_000)
 			: null;
-		child.stdout?.on("data", (chunk) => { stdout += String(chunk); });
-		child.stderr?.on("data", (chunk) => { stderr += String(chunk); });
-		child.on("error", (error) => finish(false, `spawn failed: ${error.message}`));
-		child.on("close", (code, signal) => {
-			const output = limitOutput([stdout.trim(), stderr.trim()].filter(Boolean).join("\n\n[stderr]\n"));
-			if (timedOut) return finish(false, `timeout after ${SUBPROCESS_TIMEOUT_MS}ms${output ? `\n${output}` : ""}`, code, signal);
-			if (code === 0) return finish(true, output || "completed", code, signal);
-			return finish(false, `exit code ${code}${signal ? ` signal ${signal}` : ""}${output ? `\n${output}` : ""}`, code, signal);
-		});
+		void api.security.runCommand({
+			projectDir: cwd,
+			executable: process.execPath,
+			arguments: args,
+			cwd,
+			env: env as Record<string, string>,
+			timeoutMs: SUBPROCESS_TIMEOUT_MS,
+			maxOutputBytes: MAX_SUBPROCESS_OUTPUT_CHARS * 8,
+			capability: "background-task",
+			source: "task",
+			operation: "task.run",
+			resourceKind: "task",
+			resource: task.id,
+			background: true,
+			sessionId,
+			taskId: task.id,
+			signal: abortController.signal
+		}).then((result) => {
+			const output = limitOutput([result.stdout.trim(), result.stderr.trim()].filter(Boolean).join("\n\n[stderr]\n"));
+			if (result.timedOut) return finish(false, `timeout after ${SUBPROCESS_TIMEOUT_MS}ms${output ? `\n${output}` : ""}`, result.code, result.signal);
+			if (abortController.signal.aborted) return finish(false, "用户已取消长任务", result.code, result.signal ?? "SIGTERM");
+			if (result.code === 0) return finish(true, output || "completed", result.code, result.signal);
+			return finish(false, `exit code ${result.code}${result.signal ? ` signal ${result.signal}` : ""}${output ? `\n${output}` : ""}`, result.code, result.signal);
+		}).catch((error: unknown) => finish(false, error instanceof Error ? error.message : String(error)));
 	});
 }
 

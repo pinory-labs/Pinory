@@ -1,5 +1,8 @@
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
+import type { HostMcpConnection } from "../../app/core/mcp-client.ts";
+import type { UiMcpServerConfig } from "../../app/core/types.ts";
+
 export type BackgroundServiceStopReason = "shutdown" | "reload" | "idle" | "error";
 
 export type BackgroundServiceHandle = {
@@ -14,6 +17,75 @@ export type BackgroundServiceStartOptions = {
   signature: string;
   idleTimeoutMs?: number;
   start: () => BackgroundServiceHandle | Promise<BackgroundServiceHandle>;
+};
+
+export type SecurityExecutionRequest = {
+  capability:
+    | "file-read" | "file-write" | "command-execute" | "network-access" | "mcp-start"
+    | "mcp-invoke" | "plugin-run" | "credential-use" | "background-task" | "codemode" | "process-management";
+  source?: "pi" | "rpc" | "mcp" | "plugin" | "codemode" | "task" | "system";
+  operation?: string;
+  resource?: string;
+  resourceKind?: "path" | "command" | "network" | "secret" | "mcp" | "plugin" | "task" | "browser" | "generic";
+  command?: string;
+  networkHost?: string;
+  background?: boolean;
+  usesSecret?: boolean;
+  sessionId?: string;
+  taskId?: string;
+  parentRequestId?: string;
+  signal?: AbortSignal;
+	constraints?: {
+		cwd?: string;
+		roots?: string[];
+		network?: "allow" | "deny" | "proxy";
+		timeoutMs?: number;
+		maxOutputBytes?: number;
+		maxMemoryBytes?: number;
+		maxProcesses?: number;
+		runner?: "local" | "restricted-local" | "linux-cgroup" | "linux-namespace" | "linux-sandbox" | "macos-sandbox" | "container" | "windows-sandbox" | "isolated-strict";
+		allowedEnvironment?: string[];
+	};
+};
+
+export type SecurityCommandRequest = {
+	executable: string;
+	arguments?: string[];
+	cwd?: string;
+	env?: Record<string, string>;
+	stdin?: string;
+	timeoutMs?: number;
+	maxOutputBytes?: number;
+	capability?: SecurityExecutionRequest["capability"];
+	source?: SecurityExecutionRequest["source"];
+	operation?: string;
+	resource?: string;
+	resourceKind?: SecurityExecutionRequest["resourceKind"];
+	background?: boolean;
+	sessionId?: string;
+	taskId?: string;
+	signal?: AbortSignal;
+	constraints?: SecurityExecutionRequest["constraints"];
+};
+
+export type SecurityCommandResult = {
+	code: number | null;
+	signal: NodeJS.Signals | null;
+	stdout: string;
+	stderr: string;
+	timedOut: boolean;
+	truncated: boolean;
+	backend: string;
+  durationMs: number;
+};
+
+export type SecurityCommandHandle = {
+  pid: number | undefined;
+  stdin: NodeJS.WritableStream;
+  stdout: NodeJS.ReadableStream;
+  stderr: NodeJS.ReadableStream;
+  terminate: () => Promise<void>;
+  cleanup: () => Promise<void>;
 };
 
 export type ChannelRunRecord = Record<string, unknown>;
@@ -178,6 +250,18 @@ export type PiAgentUIHostApi = {
     }) => T | undefined;
     stopServices: (options?: { cwd?: string; pluginId?: string; reason?: BackgroundServiceStopReason }) => Promise<void>;
   };
+  security: {
+    enforceExecution: (request: SecurityExecutionRequest & { projectDir?: string }) => Promise<void>;
+	runCommand: (request: SecurityCommandRequest & { projectDir?: string }) => Promise<SecurityCommandResult>;
+    startCommand: (request: SecurityCommandRequest & { projectDir?: string }) => Promise<SecurityCommandHandle>;
+    connectMcp: (config: UiMcpServerConfig, options?: {
+      projectDir?: string;
+      sessionId?: string;
+      taskId?: string;
+      constraints?: SecurityExecutionRequest["constraints"];
+    }) => Promise<HostMcpConnection>;
+  };
+  browser: { call: (name: string, args?: Record<string, unknown>, options?: { signal?: AbortSignal; sessionId?: string; taskId?: string }) => Promise<import("@modelcontextprotocol/sdk/types.js").CallToolResult> };
   channel: {
     dataDir: (cwd: string, pluginId: string, channelId: string) => string;
     readNotificationTarget: (dir: string) => ChannelNotificationTarget | null;
@@ -225,6 +309,7 @@ export type PluginProjectServiceStartRequest = {
   pluginId: string;
   serviceId: string;
   piagentui: PiAgentUIHostApi;
+  pinory?: PiAgentUIHostApi;
 };
 
 export type PluginProjectServiceStopRequest = PluginProjectServiceStartRequest & {
@@ -239,6 +324,7 @@ export type PluginServerApiRequest = {
     pluginId: string;
     apiId: string;
     piagentui: PiAgentUIHostApi;
+    pinory?: PiAgentUIHostApi;
   };
 };
 
@@ -248,10 +334,14 @@ type PiAgentUIHostApiRegistry = {
 
 declare global {
   var __piAgentUiPluginHostApi: PiAgentUIHostApiRegistry | undefined;
+  var __pinoryPluginHostApi: PiAgentUIHostApiRegistry | undefined;
 }
 
 export function getPiAgentUIHostApi(pluginId: string, cwd?: string): PiAgentUIHostApi {
-  const registry = globalThis.__piAgentUiPluginHostApi;
-  if (!registry) throw new Error("PiAgentUI plugin host API is not available");
+  const registry = globalThis.__pinoryPluginHostApi ?? globalThis.__piAgentUiPluginHostApi;
+  if (!registry) throw new Error("Pinory plugin host API is not available");
   return registry.get({ pluginId, cwd });
 }
+
+export type PinoryHostApi = PiAgentUIHostApi;
+export const getPinoryHostApi = getPiAgentUIHostApi;

@@ -1,0 +1,55 @@
+import { Writable } from "node:stream";
+import { pathToFileURL } from "node:url";
+import { resolve } from "node:path";
+import { WorkerRpc } from "./worker-rpc.ts";
+import { createNetworkMcpClient } from "../mcp-network-client.ts";
+import { createWorkerPluginApi } from "./plugin-worker-api.ts";
+import type { HostMcpConnection } from "../mcp-client.ts";
+
+if (process.env.PINORY_RUNNER_MANAGED !== "1") throw new Error("Security worker must be launched by ExecutionRunner");
+// Preserve a protocol-only writer before plugin console/stdout output is redirected.
+const protocolWrite = process.stdout.write.bind(process.stdout);
+const output = new Writable({ write(chunk, _encoding, done) { protocolWrite(chunk, done); } });
+process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
+let network: HostMcpConnection | undefined;
+let plugin: ReturnType<typeof createWorkerPluginApi> | undefined;
+let moduleValue: Record<string, unknown> | undefined;
+let pluginContext: any;
+const rpc = new WorkerRpc(process.stdin, output, async (method, { value, signal }) => {
+  if (method === "network.init") {
+    if (network || plugin) throw new Error("Worker already initialized");
+    if (value.config.transport === "stdio") throw new Error("Network worker only supports HTTP/SSE");
+    network = await createNetworkMcpClient(value.config); return { backend: network.backend };
+  }
+  if (method === "network.connect") { if (!network) throw new Error("Worker not initialized"); await network.connect(); return; }
+  if (method === "network.listTools") { if (!network) throw new Error("Worker not initialized"); return await network.listTools({ ...value?.options, signal }); }
+  if (method === "network.callTool") {
+    if (!network) throw new Error("Worker not initialized");
+    return await network.callTool(value.params, { ...value.options, signal,
+      onprogress: value.reportProgress ? item => { void rpc.call("network.progress", { id: value.id, progress: item }).catch(() => {}); } : undefined });
+  }
+  if (method === "plugin.init") {
+    if (network || plugin) throw new Error("Worker already initialized");
+    plugin = createWorkerPluginApi(rpc, value); pluginContext = value;
+    const registry = { get(options: { pluginId: string; cwd?: string }) {
+      if (options.pluginId !== value.pluginId || options.cwd && resolve(options.cwd) !== resolve(value.projectDir)) throw new Error("Plugin host API is bound to its worker principal");
+      return plugin!.api;
+    } };
+    globalThis.__piAgentUiPluginHostApi = globalThis.__pinoryPluginHostApi = registry;
+    // This import is reached only after the Runner boundary has been established.
+    moduleValue = await import(pathToFileURL(value.entryPath).href); return;
+  }
+  if (method === "plugin.start" || method === "plugin.stop") {
+    if (!plugin || !moduleValue) throw new Error("Plugin worker not initialized");
+    const name = method === "plugin.start" ? pluginContext.startName : pluginContext.stopName;
+    const fn = name ? moduleValue[name] : undefined;
+    if (typeof fn !== "function" && method === "plugin.start") throw new Error(`Plugin export not found: ${name}`);
+    if (typeof fn === "function") await fn({ cwd: pluginContext.projectDir, projectDir: pluginContext.projectDir, pluginId: pluginContext.pluginId, serviceId: pluginContext.serviceId,
+      reason: value?.reason, pinory: plugin.api, piagentui: plugin.api });
+    if (method === "plugin.stop") await plugin.stop(); return;
+  }
+  if (method === "shutdown") { await network?.close(); await plugin?.stop(); setImmediate(() => process.exit(0)); return; }
+  if (plugin) return await plugin.handle(method, value);
+  throw new Error(`Worker method is unavailable: ${method}`);
+});
+rpc.onclose = () => { void Promise.allSettled([network?.close(), plugin?.stop()]).finally(() => process.exit(0)); };

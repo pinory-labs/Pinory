@@ -1,6 +1,6 @@
 /** Migrate only functional-model settings. Preserve providers, credentials and unknown fields. */
 export function migrateCapabilityModelSettings(config: Record<string, unknown>): boolean {
-  const ui = record(config.piagentui);
+  const ui = record(config.pinory ?? config.piagentui);
   const groups = record(ui?.capabilityModels);
   if (!groups) return false;
   let changed = false;

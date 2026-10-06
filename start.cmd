@@ -7,13 +7,15 @@ set "NODE_DIR=%ROOT%\runtime\node"
 set "COREPACK_CMD=%NODE_DIR%\corepack.cmd"
 set "USERDATA=%ROOT%\userdata"
 set "RUNTIME_HOME=%USERDATA%\runtime-home"
+if not defined PINORY_CACHE_DIR if defined PIAGENTUI_CACHE_DIR set "PINORY_CACHE_DIR=%PIAGENTUI_CACHE_DIR%"
+if not defined PINORY_CACHE_DIR set "PINORY_CACHE_DIR=%USERDATA%\.pi\cache"
 set "LOG_DIR=%USERDATA%\logs"
 set "SERVER_OUT_LOG=%LOG_DIR%\server-current.out.log"
 set "SERVER_ERR_LOG=%LOG_DIR%\server-current.err.log"
 
 if not exist "%COREPACK_CMD%" (
   echo Portable Corepack not found at "%COREPACK_CMD%".
-  echo Run setup first to install PiAgentUI runtime.
+  echo Run setup first to install Pinory runtime.
   exit /b 1
 )
 
@@ -28,8 +30,8 @@ if exist "%ROOT%\runtime\git\bin\bash.exe" (
 if exist "%ROOT%\resources\tools\win32\bin" (
   set "PATH=%ROOT%\resources\tools\win32\bin;%PATH%"
 )
-set "PIAGENTUI_HOME=%USERDATA%"
-set "PIAGENTUI_RUNTIME_HOME=%RUNTIME_HOME%"
+set "PINORY_HOME=%USERDATA%"
+set "PINORY_RUNTIME_HOME=%RUNTIME_HOME%"
 set "HOME=%RUNTIME_HOME%"
 set "USERPROFILE=%RUNTIME_HOME%"
 set "APPDATA=%RUNTIME_HOME%\AppData\Roaming"
@@ -38,23 +40,27 @@ set "TEMP=%RUNTIME_HOME%\Temp"
 set "TMP=%RUNTIME_HOME%\Temp"
 set "TMPDIR=%RUNTIME_HOME%\Temp"
 set "XDG_CONFIG_HOME=%RUNTIME_HOME%\.config"
-set "XDG_CACHE_HOME=%RUNTIME_HOME%\.cache"
+set "XDG_CACHE_HOME=%PINORY_CACHE_DIR%\xdg"
 set "XDG_DATA_HOME=%RUNTIME_HOME%\.local\share"
-set "COREPACK_HOME=%RUNTIME_HOME%\tool-cache\corepack"
-set "NPM_CONFIG_CACHE=%RUNTIME_HOME%\tool-cache\npm-cache"
-set "NPM_CONFIG_PREFIX=%RUNTIME_HOME%\tool-cache\npm-global"
-set "NPM_CONFIG_STORE_DIR=%RUNTIME_HOME%\tool-cache\pnpm-store"
-set "PIP_CACHE_DIR=%RUNTIME_HOME%\tool-cache\pip-cache"
-set "PNPM_STORE_DIR=%RUNTIME_HOME%\tool-cache\pnpm-store"
-set "PIAGENTUI_HOST=0.0.0.0"
-set "PIAGENTUI_PORT=30143"
+set "COREPACK_HOME=%PINORY_CACHE_DIR%\corepack"
+set "NPM_CONFIG_CACHE=%PINORY_CACHE_DIR%\npm-cache"
+set "NPM_CONFIG_PREFIX=%RUNTIME_HOME%\npm-global"
+set "NPM_CONFIG_STORE_DIR=%PINORY_CACHE_DIR%\pnpm-store"
+set "PIP_CACHE_DIR=%PINORY_CACHE_DIR%\pip-cache"
+set "PNPM_STORE_DIR=%PINORY_CACHE_DIR%\pnpm-store"
+set "PINORY_HOST=0.0.0.0"
+set "PINORY_PORT=30143"
 set "NEXT_TELEMETRY_DISABLED=1"
 
 cd /d "%ROOT%"
 if not exist "%APPDATA%" mkdir "%APPDATA%"
 if not exist "%LOCALAPPDATA%" mkdir "%LOCALAPPDATA%"
 if not exist "%TEMP%" mkdir "%TEMP%"
-powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\stop-piagentui.ps1" >NUL 2>NUL
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\stop-piagentui.ps1" -RequireFreePorts
+if errorlevel 1 (
+  echo Pinory could not clean up the previous runtime or free its ports.
+  exit /b 1
+)
 
 if not exist "%ROOT%\node_modules\.modules.yaml" (
   powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\prepare-root-dependencies.ps1" -Root "%ROOT%"
@@ -67,11 +73,11 @@ if not exist "%LOG_DIR%" mkdir "%LOG_DIR%"
 type NUL > "%SERVER_OUT_LOG%"
 type NUL > "%SERVER_ERR_LOG%"
 
-start "PiAgentUI Server" /min cmd /d /c ""%NODE_DIR%\node.exe" --experimental-strip-types "%ROOT%\app\server\server.ts" 1>>"%SERVER_OUT_LOG%" 2>>"%SERVER_ERR_LOG%""
-"%NODE_DIR%\node.exe" "%ROOT%\scripts\wait-piagentui-server.mjs" "http://127.0.0.1:%PIAGENTUI_PORT%/api/health" 30000 "%SERVER_OUT_LOG%" "%SERVER_ERR_LOG%"
+start "Pinory Runtime" /min cmd /d /c ""%NODE_DIR%\node.exe" --experimental-strip-types "%ROOT%\app\server\server.ts" 1>>"%SERVER_OUT_LOG%" 2>>"%SERVER_ERR_LOG%""
+"%NODE_DIR%\node.exe" --experimental-strip-types "%ROOT%\scripts\wait-piagentui-server.mjs" "http://127.0.0.1:%PINORY_PORT%/api/health" 30000 "%SERVER_OUT_LOG%" "%SERVER_ERR_LOG%"
 if errorlevel 1 (
   echo.
-  echo PiAgentUI backend failed to start. See logs:
+  echo Pinory backend failed to start. See logs:
   echo   %SERVER_OUT_LOG%
   echo   %SERVER_ERR_LOG%
   powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\stop-piagentui.ps1" >NUL 2>NUL

@@ -14,6 +14,7 @@ import {
 
 import { readCapabilityModelDetails, type CapabilityModelDetails } from "../shared/media-capabilities.ts";
 import { migrateCapabilityModelSettings } from "./model-capability-migration.ts";
+import { migrateHostNamespace, writeJsonAtomic } from "./brand-migration.ts";
 import { fetchProviderModelCatalog as fetchAdapterModelCatalog, fetchChatModelCatalog } from "./provider-model-catalog.ts";
 import { providerProfiles, providerProfile, recommendedCapabilityApi } from "../shared/provider-profiles.ts";
 import { resolveChatRequestHeaders, chatProtocolDefaults } from "../shared/chat-protocol-defaults.ts";
@@ -160,7 +161,7 @@ export type TestProviderModelResult = {
 
 type ModelsConfigFile = {
   providers: Record<string, StoredProviderConfig>;
-  piagentui?: StoredPiAgentUiConfig;
+  pinory?: StoredPiAgentUiConfig;
 };
 
 type StoredPiAgentUiConfig = {
@@ -203,6 +204,7 @@ type StoredProviderConfig = {
 
 type StoredModelConfig = {
   id: string;
+  type?: string;
   name?: string;
   api?: string;
   baseUrl?: string;
@@ -240,9 +242,9 @@ export function readModelsConfig(): UiModelsConfig {
     path: globalModelsFile,
     exists: existsSync(globalModelsFile),
     providers: Object.entries(config.providers)
-      .map(([providerName, providerConfig]) => toUiProvider(providerName, providerConfig, config.piagentui?.providerProfiles?.[providerName], config.piagentui?.chatModelPreferences?.[providerName]))
+      .map(([providerName, providerConfig]) => toUiProvider(providerName, providerConfig, config.pinory?.providerProfiles?.[providerName], config.pinory?.chatModelPreferences?.[providerName]))
       .sort((a, b) => a.name.localeCompare(b.name)),
-    capabilityModels: toUiCapabilityGroups(config.piagentui?.capabilityModels, config),
+    capabilityModels: toUiCapabilityGroups(config.pinory?.capabilityModels, config),
     defaultChatModel: readDefaultChatModel(),
     projectDisabledCapabilityTools: []
   };
@@ -341,21 +343,28 @@ export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
     apiKey,
     authHeader: input.authHeader ?? existing?.authHeader,
     compat: mergeProviderCompat(existing?.compat, input.supportsDeveloperRole, input.developerRoleMode),
-    models: models.map((model) => mergeStoredModel(existingModels.get(model.id), model, model.api || api))
+    models: [
+      ...models.map((model) => {
+        const previous = existingModels.get(model.id);
+        if (previous?.type && previous.type !== "chat") throw new Error(`模型 ID 已用于 ${previous.type}：${model.id}`);
+        return mergeStoredModel(previous, model, model.api || api);
+      }),
+      ...(existing?.models ?? []).filter(model => model.type && model.type !== "chat")
+    ]
   };
 
-  const profiles = { ...config.piagentui?.providerProfiles };
+  const profiles = { ...config.pinory?.providerProfiles };
   profiles[providerName] = input.profile ?? profiles[originalName] ?? profiles[providerName] ?? providerProfile({ baseUrl, api }).id;
   if (originalName !== providerName) delete profiles[originalName];
-  const preferences = { ...config.piagentui?.chatModelPreferences };
+  const preferences = { ...config.pinory?.chatModelPreferences };
   preferences[providerName] = Object.fromEntries(models.map(model => [model.id, {
     ...(model.reasoningMode ? { reasoningMode: capabilityMode(model.reasoningMode) } : {}),
     ...(model.visionMode ? { visionMode: capabilityMode(model.visionMode) } : {})
   }]));
   if (originalName !== providerName) delete preferences[originalName];
-  config.piagentui = { ...config.piagentui, providerProfiles: profiles, chatModelPreferences: preferences };
+  config.pinory = { ...config.pinory, providerProfiles: profiles, chatModelPreferences: preferences };
   if (originalName !== providerName) {
-    for (const group of Object.values(config.piagentui.capabilityModels ?? {})) {
+    for (const group of Object.values(config.pinory.capabilityModels ?? {})) {
       for (const model of group.models ?? []) if (model.provider === originalName) model.provider = providerName;
       if (group.defaultModel?.startsWith(originalName + "/")) group.defaultModel = providerName + group.defaultModel.slice(originalName.length);
     }
@@ -372,8 +381,8 @@ export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
 export function saveCapabilityModelsConfig(input: SaveCapabilityModelsInput): UiModelsConfig {
   assertCapabilityModelProtocols(input.capabilityModels);
   const config = readRawModelsConfigFile();
-  const previous = isRecord(config.piagentui) ? config.piagentui : {};
-  config.piagentui = {
+  const previous = isRecord(config.pinory) ? config.pinory : {};
+  config.pinory = {
     ...previous,
     capabilityConfigVersion: 2,
     capabilityModels: fromUiCapabilityGroups(input.capabilityModels, previous.capabilityModels)
@@ -696,8 +705,8 @@ function readModelsConfigFile(): ModelsConfigFile {
       result.providers[providerName] = normalizeStoredProvider(providerConfig);
     }
   }
-  const piagentui = normalizeStoredPiAgentUi(parsed.piagentui);
-  if (piagentui) result.piagentui = piagentui;
+  const piagentui = normalizeStoredPiAgentUi(parsed.pinory);
+  if (piagentui) result.pinory = piagentui;
   return result;
 }
 
@@ -707,13 +716,14 @@ function readRawModelsConfigFile(): Record<string, unknown> & { providers: Recor
   if (!isRecord(parsed)) throw new Error("models.json 顶层必须是对象");
   if (!isRecord(parsed.providers)) throw new Error("models.json 缺少 providers 对象");
   const config = { ...parsed, providers: parsed.providers };
-  if (migrateCapabilityModelSettings(config)) writeModelsConfigFile(config);
+  const migrated = migrateHostNamespace(config);
+  if (migrateCapabilityModelSettings(config) || migrated) writeModelsConfigFile(config);
   return config;
 }
 
 function writeModelsConfigFile(config: ModelsConfigFile | Record<string, unknown>): void {
   mkdirSync(dirname(globalModelsFile), { recursive: true });
-  writeFileSync(globalModelsFile, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+  writeJsonAtomic(globalModelsFile, config);
 }
 
 function toUiProvider(providerName: string, providerConfig: StoredProviderConfig, profile?: string, preferences?: NonNullable<StoredPiAgentUiConfig['chatModelPreferences']>[string]): UiModelConfigProvider {
@@ -731,7 +741,7 @@ function toUiProvider(providerName: string, providerConfig: StoredProviderConfig
     supportsDeveloperRole: readSupportsDeveloperRole(providerConfig.compat),
     developerRoleMode: readDeveloperRoleMode(providerConfig.compat),
     ...(providerConfig.modelOverrides ? { modelOverrides: providerConfig.modelOverrides } : {}),
-    models: (providerConfig.models ?? []).map((model) => {
+    models: (providerConfig.models ?? []).filter(model => !model.type || model.type === "chat").map((model) => {
       const catalog = readChatModelMetadata(resolveModelConnection(connection, model), model.id, key);
       const reasoningMode = preferences?.[model.id]?.reasoningMode ?? (model.reasoning === undefined ? 'auto' : model.reasoning ? 'supported' : 'unsupported');
       const visionMode = preferences?.[model.id]?.visionMode ?? (model.input === undefined ? 'auto' : model.input.includes('image') ? 'supported' : 'unsupported');
@@ -787,10 +797,10 @@ function toUiCapabilityGroups(value: Partial<Record<UiModelCapabilityKind, Store
       const provider = config.providers[model.provider];
       const previousApi = model.api;
       if (provider) model.api = recommendedCapabilityApi(kind, {
-        baseUrl: provider.baseUrl ?? "", api: provider.api, profile: config.piagentui?.providerProfiles?.[model.provider]
+        baseUrl: provider.baseUrl ?? "", api: provider.api, profile: config.pinory?.providerProfiles?.[model.provider]
       });
       if (model.api !== previousApi) model.catalog = undefined;
-      const declaration = provider && providerProfile({ baseUrl: provider.baseUrl ?? "", profile: config.piagentui?.providerProfiles?.[model.provider] }).capabilities[kind]?.modelCapabilities;
+      const declaration = provider && providerProfile({ baseUrl: provider.baseUrl ?? "", profile: config.pinory?.providerProfiles?.[model.provider] }).capabilities[kind]?.modelCapabilities;
       if (declaration) model.catalog = structuredClone(declaration);
     }
     result[kind] = {
@@ -956,6 +966,7 @@ function normalizeStoredModel(value: Record<string, unknown>): StoredModelConfig
   if (!id) return null;
   return {
     id,
+    type: readOptionalString(value.type),
     name: readOptionalString(value.name),
     api: readOptionalString(value.api),
     baseUrl: readOptionalString(value.baseUrl),

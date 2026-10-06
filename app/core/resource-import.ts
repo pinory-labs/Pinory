@@ -2,8 +2,9 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFil
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { agentDir } from "./paths.ts";
 import type { JsonValue } from "./types.ts";
+import { readAppManifest } from "./apps/manifest.ts";
 
-export type ResourceImportKind = "plugin" | "skill";
+export type ResourceImportKind = "app" | "plugin" | "skill";
 export type ResourceImportScope = "global" | "project";
 
 export type ResourceImportPreview = {
@@ -13,7 +14,7 @@ export type ResourceImportPreview = {
   sourceType: "directory" | "file";
   name: string;
   id: string;
-  manifestFormat: "plugin" | "openclaw" | "none";
+  manifestFormat: "app" | "plugin" | "openclaw" | "none";
   targetPath: string;
   detailPath: string;
   targetLabel: string;
@@ -66,6 +67,16 @@ export function previewResourceImport(options: ResourceImportOptions): ResourceI
   }
   const sourceStat = statSync(sourcePath);
   const targetRoot = targetRootFor(options.scope, options.projectDir);
+  if (options.kind === "app") {
+    if (!sourceStat.isDirectory()) throw new Error("应用来源必须是包含 app.json 的目录");
+    const manifest = readAppManifest(sourcePath);
+    if (options.scope === "project" && manifest.apps.some(app => app.instanceScope === "global")) throw new Error("项目安装的应用不能使用全局实例数据");
+    const targetAppsRoot = join(targetRoot, "apps");
+    const targetPath = assertTargetPath(join(targetAppsRoot, manifest.id), targetAppsRoot);
+    return { kind: "app", scope: options.scope, sourcePath, sourceType: "directory", name: manifest.name, id: manifest.id,
+      manifestFormat: "app", targetPath, detailPath: targetPath, targetLabel: targetLabel(options.scope, "apps", manifest.id),
+      exists: existsSync(targetPath), openClawMigration: false, actions: ["复制整个应用目录", "按 app.json 注册应用及设置"], warnings: [], skills: manifest.skills };
+  }
   return options.kind === "plugin"
     ? previewPluginImport(sourcePath, sourceStat.isDirectory(), options.scope, targetRoot)
     : previewSkillImport(sourcePath, sourceStat.isDirectory(), options.scope, targetRoot);
@@ -93,6 +104,7 @@ export async function applyResourceImport(options: ResourceImportApplyOptions): 
       }
     },
     validate(stagePath) {
+      if (preview.kind === "app") readAppManifest(stagePath);
       if (preview.kind === "plugin" && preview.sourceType === "directory") readPluginManifestInfo(stagePath);
       if (preview.kind === "skill" && !existsSync(join(stagePath, "SKILL.md"))) throw new Error("Staged Skill is missing SKILL.md");
     },
@@ -216,7 +228,7 @@ function targetRootFor(scope: ResourceImportScope, projectDir: string): string {
   return scope === "global" ? agentDir : join(projectDir, ".pi");
 }
 
-function targetLabel(scope: ResourceImportScope, folder: "extensions" | "skills", name: string): string {
+function targetLabel(scope: ResourceImportScope, folder: "apps" | "extensions" | "skills", name: string): string {
   return scope === "global"
     ? `~/.pi/${folder}/${name}`
     : `.pi/${folder}/${name}`;
@@ -227,6 +239,7 @@ function readPluginManifestInfo(pluginDir: string): ManifestInfo {
     const manifestPath = join(pluginDir, fileName);
     if (!existsSync(manifestPath)) continue;
     const raw = readJsonObject(manifestPath);
+    if (raw.apps !== undefined) throw new Error("应用应使用 app.json 并导入 apps 目录");
     const fallbackId = basename(pluginDir);
     const id = readNonEmptyString(raw.id) ?? fallbackId;
     return {

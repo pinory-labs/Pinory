@@ -1,10 +1,10 @@
 # 长期记忆
 
-PiAgentUI 的长期记忆以项目隔离为基本原则，同时允许全局记忆作为补充。
+Pinory 的长期记忆以项目隔离为基本原则，同时允许全局记忆作为补充。
 
 ## MemPalace
 
-MemPalace 是 PiAgentUI 当前内置的长期记忆插件范本。
+MemPalace 是 Pinory 当前内置的长期记忆插件范本。
 
 插件桥接代码：
 
@@ -114,7 +114,7 @@ staging 构建失败时 live palace 和活动来源都不得变化；换入失�
 
 ## MemPalace Embedding
 
-MemPalace 不使用 PiAgentUI `功能模型 / Embedding` 里的 OpenAI-compatible `/embeddings` 配置。它的向量化由 MemPalace 本地 ONNX embedding 模型完成。
+MemPalace 不使用 Pinory `功能模型 / Embedding` 里的 OpenAI-compatible `/embeddings` 配置。它的向量化由 MemPalace 本地 ONNX embedding 模型完成。
 
 插件配置里可以设置：
 
@@ -129,7 +129,7 @@ embedding.device  留空、auto、cpu、cuda、coreml、dml
 
 MemPalace 的 LLM-assisted refinement 默认关闭。关闭时，插件在 init/rebuild 时强制传 `--no-llm`，不会访问本机 Ollama，也不会调用外部模型。
 
-需要开启时，在 MemPalace 插件配置里打开 `llm.enabled`，并从 PiAgentUI 已配置模型中选择 `llm.model.primary`。当前只支持 OpenAI-compatible Chat Completions 模型；配置不完整时应直接报错，不允许静默回退到 Ollama。
+需要开启时，在 MemPalace 插件配置里打开 `llm.enabled`，并从 Pinory 已配置模型中选择 `llm.model.primary`。当前只支持 OpenAI-compatible Chat Completions 模型；配置不完整时应直接报错，不允许静默回退到 Ollama。
 
 ## 梦境任务
 

@@ -46,7 +46,54 @@ import {
   readPluginManifest,
   type PluginEnableState
 } from "./plugin-manifest.ts";
-import type { JsonValue, UiPluginConfigState, UiPluginManifest } from "./types.ts";
+import type { JsonValue, UiMcpServerConfig, UiPluginConfigState, UiPluginManifest } from "./types.ts";
+import type { ExecutionRequest } from "./execution-policy.ts";
+import { authorizeExecutionAsync } from "./execution-policy.ts";
+import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
+import { ExecutionRunner } from "./security/runner.ts";
+import { getSecurityRuntime } from "./security/runtime.ts";
+import type { ExecutionConstraints } from "./security/types.ts";
+import { createMcpConnection, type HostMcpConnection } from "./mcp-client.ts";
+
+type SecurityCommandRequest = {
+  executable: string;
+  arguments?: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  stdin?: string;
+  timeoutMs?: number;
+  maxOutputBytes?: number;
+  capability?: ExecutionRequest["capability"];
+  source?: ExecutionRequest["source"];
+  operation?: string;
+  resource?: string;
+  resourceKind?: ExecutionRequest["resourceKind"];
+  background?: boolean;
+  sessionId?: string;
+  taskId?: string;
+  signal?: AbortSignal;
+  constraints?: ExecutionConstraints;
+};
+
+type SecurityCommandResult = {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  truncated: boolean;
+  backend: string;
+  durationMs: number;
+};
+
+type SecurityCommandHandle = {
+  pid: number | undefined;
+  stdin: NodeJS.WritableStream;
+  stdout: NodeJS.ReadableStream;
+  stderr: NodeJS.ReadableStream;
+  terminate: () => Promise<void>;
+  cleanup: () => Promise<void>;
+};
 import { replaceManagedResource, type ManagedResourceReplaceOptions, type ManagedResourceReplaceResult } from "./plugin-lifecycle-coordinator.ts";
 
 export type PiAgentUIPluginHostApi = {
@@ -69,6 +116,18 @@ export type PiAgentUIPluginHostApi = {
     stopServices: (options?: BackgroundServicesStopOptions) => Promise<void>;
     stopService: (options: BackgroundServiceStopOptions) => Promise<void>;
   };
+  security: {
+    enforceExecution: (request: Omit<ExecutionRequest, "projectDir"> & { projectDir?: string }) => Promise<void>;
+    runCommand: (request: SecurityCommandRequest & { projectDir?: string }) => Promise<SecurityCommandResult>;
+    startCommand: (request: SecurityCommandRequest & { projectDir?: string }) => Promise<SecurityCommandHandle>;
+    connectMcp: (config: UiMcpServerConfig, options?: {
+      projectDir?: string;
+      sessionId?: string;
+      taskId?: string;
+      constraints?: ExecutionConstraints;
+    }) => Promise<HostMcpConnection>;
+  };
+  browser: { call: (name: string, args?: Record<string, unknown>, options?: { signal?: AbortSignal; sessionId?: string; taskId?: string }) => Promise<import("@modelcontextprotocol/sdk/types.js").CallToolResult> };
   channel: {
     dataDir: (cwd: string, pluginId: string, channelId: string) => string;
     readNotificationTarget: (dir: string) => ChannelNotificationTarget | null;
@@ -106,6 +165,7 @@ export type PluginProjectServiceStartRequest = {
   pluginId: string;
   serviceId: string;
   piagentui: PiAgentUIPluginHostApi;
+  pinory: PinoryPluginHostApi;
 };
 
 export type PluginProjectServiceStopRequest = PluginProjectServiceStartRequest & {
@@ -120,6 +180,7 @@ export type PluginServerApiRequest = {
     pluginId: string;
     apiId: string;
     piagentui: PiAgentUIPluginHostApi;
+    pinory: PinoryPluginHostApi;
   };
 };
 
@@ -131,16 +192,34 @@ export type PiAgentUIPluginHostApiRegistry = {
 
 declare global {
   var __piAgentUiPluginHostApi: PiAgentUIPluginHostApiRegistry | undefined;
+  var __pinoryPluginHostApi: PiAgentUIPluginHostApiRegistry | undefined;
 }
 
+export type PinoryPluginHostApi = PiAgentUIPluginHostApi;
+
 export function installPluginHostApi(): void {
-  globalThis.__piAgentUiPluginHostApi = {
+  globalThis.__pinoryPluginHostApi = globalThis.__piAgentUiPluginHostApi = {
     get: createPluginHostApi
   };
 }
 
 export function createPluginHostApi(options: { pluginId: string; cwd?: string }): PiAgentUIPluginHostApi {
   const cwd = options.cwd ?? process.cwd();
+  const pluginResource = [...discoverPluginResources({ cwd, agentDir, includeDisabled: true, tolerateInvalid: true })]
+    .reverse().find(resource => { try { return readPluginManifest(resource.path).id === options.pluginId; } catch { return false; } });
+  const pluginManifest = pluginResource ? readPluginManifest(pluginResource.path) : undefined;
+  const directoryAccess = pluginManifest?.directoryAccess ?? "unrestricted";
+  const extensionDataScopes = pluginManifest?.dataScopes;
+  const extensionInstallationScope = pluginResource?.scope ?? "project";
+  const authorizePluginExecution = (request: ExecutionRequest) => {
+    const parent = currentSecurityContext();
+    const chain = [...(parent?.chain ?? request.chain ?? [{ kind: "project" as const, id: request.projectDir }])];
+    if (chain.at(-1)?.kind !== "plugin" || chain.at(-1)?.id !== options.pluginId) chain.push({ kind: "plugin", id: options.pluginId });
+    const attributed: ExecutionRequest = { ...request, chain, enabledPluginServiceStart: false,
+      directoryAccess, extensionId: options.pluginId, extensionKind: "plugin" as const,
+      extensionDataScopes, extensionInstallationScope };
+    return parent ? withSecurityContext({ ...parent, chain }, () => authorizeExecutionAsync(attributed)) : authorizeExecutionAsync(attributed);
+  };
   return {
     version: 1,
     pluginId: options.pluginId,
@@ -157,6 +236,95 @@ export function createPluginHostApi(options: { pluginId: string; cwd?: string })
       stopServices: stopBackgroundServices,
       stopService: stopBackgroundService
     },
+    security: {
+      enforceExecution: async (request) => { await authorizePluginExecution({ ...request, projectDir: request.projectDir ?? cwd }); },
+      runCommand: async (request) => {
+        const projectDir = request.projectDir ?? cwd;
+        const authorization = await authorizePluginExecution({
+          projectDir,
+          capability: request.capability ?? "command-execute",
+          source: request.source ?? "plugin",
+          operation: request.operation ?? "plugin.command",
+          resourceKind: request.resourceKind ?? "command",
+          resource: request.resource ?? request.executable,
+          command: request.resource ?? request.executable,
+          background: request.background,
+          sessionId: request.sessionId,
+          taskId: request.taskId,
+          signal: request.signal,
+          constraints: {
+            ...request.constraints,
+            ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
+            ...(request.maxOutputBytes === undefined ? {} : { maxOutputBytes: request.maxOutputBytes }),
+            cwd: request.cwd ?? projectDir,
+            roots: request.constraints?.roots ?? [projectDir]
+          }
+        });
+        return await new ExecutionRunner(getSecurityRuntime(projectDir).broker).run({
+          executable: request.executable,
+          arguments: request.arguments,
+          cwd: request.cwd ?? projectDir,
+          env: request.env,
+          stdin: request.stdin,
+          signal: request.signal,
+          authorization,
+          constraints: authorization.result.snapshot.effectiveConstraints
+        });
+      },
+      startCommand: async (request) => {
+        const projectDir = request.projectDir ?? cwd;
+        const constraints = {
+          ...request.constraints,
+          ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
+          ...(request.maxOutputBytes === undefined ? {} : { maxOutputBytes: request.maxOutputBytes }),
+          cwd: request.cwd ?? projectDir,
+          roots: request.constraints?.roots ?? [projectDir]
+        };
+        const authorization = await authorizePluginExecution({
+          projectDir,
+          capability: request.capability ?? "command-execute",
+          source: request.source ?? "plugin",
+          operation: request.operation ?? "plugin.command.start",
+          resourceKind: request.resourceKind ?? "command",
+          resource: request.resource ?? request.executable,
+          command: request.resource ?? request.executable,
+          background: request.background,
+          sessionId: request.sessionId,
+          taskId: request.taskId,
+          signal: request.signal,
+          constraints
+        });
+        const managed = await new ExecutionRunner(getSecurityRuntime(projectDir).broker).start({
+          executable: request.executable,
+          arguments: request.arguments,
+          cwd: request.cwd ?? projectDir,
+          env: request.env,
+          stdin: request.stdin,
+          signal: request.signal,
+          authorization,
+          constraints: authorization.result.snapshot.effectiveConstraints
+        });
+        return {
+          pid: managed.processPid ?? managed.child.pid,
+          stdin: managed.child.stdin,
+          stdout: managed.child.stdout,
+          stderr: managed.child.stderr,
+          terminate: managed.terminate,
+          cleanup: managed.cleanup
+        };
+      },
+      connectMcp: async (config, options) => await createMcpConnection(config, undefined, {
+        projectDir: options?.projectDir ?? cwd,
+        sessionId: options?.sessionId,
+        taskId: options?.taskId,
+        constraints: options?.constraints
+      })
+    },
+    browser: { call: async (name, args, callOptions) => {
+      const { browserCall } = await import("./browser/service.ts");
+      const context = currentSecurityContext();
+      return browserCall(cwd, name, args, { pluginId: options.pluginId, sessionId: context?.sessionId, taskId: context?.taskId }, { signal: callOptions?.signal });
+    } },
     channel: {
       dataDir: channelDataDir,
       readNotificationTarget: readChannelNotificationTarget,

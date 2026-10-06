@@ -1,6 +1,6 @@
 # MCP
 
-PiAgentUI 把 MCP 作为插件能力处理，不作为独立的常驻系统。
+Pinory 把 MCP 作为插件能力处理，不作为独立的常驻系统。
 
 ## 加载原则
 
@@ -13,26 +13,26 @@ PiAgentUI 把 MCP 作为插件能力处理，不作为独立的常驻系统。
 会话销毁或重载：立即关闭本会话按需启动过的 MCP 连接。
 ```
 
-这条规则的目的，是避免 MCP 影响 PiAgentUI 的启动速度、项目切换速度和普通聊天速度。
+这条规则的目的，是避免 MCP 影响 Pinory 的启动速度、项目切换速度和普通聊天速度。
 
-PiAgentUI 销毁会话时会先发送 `session_shutdown`，再释放底层会话。这样 MCP bridge 不依赖前端切换状态，也不会在配置重载、删除会话或服务退出时继续占用已启动的 MCP 进程。`mcp.servers.<server>.idleTimeoutMs` 可覆盖默认空闲关闭时间。
+Pinory 销毁会话时会先发送 `session_shutdown`，再释放底层会话。这样 MCP bridge 不依赖前端切换状态，也不会在配置重载、删除会话或服务退出时继续占用已启动的 MCP 进程。`mcp.servers.<server>.idleTimeoutMs` 可覆盖默认空闲关闭时间。
 
 MCP worker 由进程级共享 coordinator 按 `项目 cwd + plugin path + plugin ID + server name + 生效配置` 生成确定性 runtime ID。多个扩展实例或会话刷新上下文并发首次调用同一 server 时，共用一个启动 Promise、Client 和 transport；运行时注册表禁止覆盖仍处于 starting/running/stopping 或 PID 仍存活的同 ID 记录。共享 runtime 按会话代次记录 owner，最后一个 owner 释放后才关闭；启动尚未完成时释放最后一个 owner，也会等待启动收敛后关闭，不会清空局部 Map 后遗留 worker。插件事务通过运行时注册表直接停止 worker 时，也会同步失效 coordinator 中对应的 runtime；当前 agent session 后续调用会按需创建新 Client 和 transport，不会复用已关闭的连接。整个过程由事件驱动，不做后台轮询。
 
-stdio worker 只会通过 SDK transport 关闭 PiAgentUI 自己启动并持有 PID 的子进程，不按命令行模糊匹配其他 Node 进程。registry 只有在确认对应 PID 已退出后才能注销 stopped runtime；关闭失败或 PID 仍存活时保留 crashed 记录并返回错误，不能让后续启动静默覆盖。
+stdio worker 只会通过 SDK transport 关闭 Pinory 自己启动并持有 PID 的子进程，不按命令行模糊匹配其他 Node 进程。registry 只有在确认对应 PID 已退出后才能注销 stopped runtime；关闭失败或 PID 仍存活时保留 crashed 记录并返回错误，不能让后续启动静默覆盖。
 
-运行中的 stdio PID 会写入当前 PiAgentUI 进程独立的轻量 ownership 文件。只有确认记录中的 worker 已退出，文件才会删除对应记录；孤立 worker 终止失败、仍存活或暂时无法确认状态时保留 ownership 文件，供下次启动继续处理。非正常退出后的下一次启动只在确认原父进程已不存在，并且子进程的 PID、启动时间和可执行文件名仍与记录一致时清理孤立 worker。另一个仍在运行的 PiAgentUI 实例不会被处理。该检查只在启动时读取一次，不增加轮询开销。
+运行中的 stdio PID 会写入当前 Pinory 进程独立的轻量 ownership 文件。只有确认记录中的 worker 已退出，文件才会删除对应记录；孤立 worker 终止失败、仍存活或暂时无法确认状态时保留 ownership 文件，供下次启动继续处理。非正常退出后的下一次启动只在确认原父进程已不存在，并且子进程的 PID、启动时间和可执行文件名仍与记录一致时清理孤立 worker。另一个仍在运行的 Pinory 实例不会被处理。该检查只在启动时读取一次，不增加轮询开销。
 
 ## 工具清单
 
-PiAgentUI 注册 MCP 工具需要知道工具名、描述和参数 schema。工具清单有两个来源：
+Pinory 注册 MCP 工具需要知道工具名、描述和参数 schema。工具清单有两个来源：
 
 ```text
 1. 插件 manifest 可选声明：mcp.servers.<server>.tools
-2. PiAgentUI 缓存：userdata\.piagentui\mcp-tools
+2. 应用统一缓存：userdata\.pi\cache\mcp-tools
 ```
 
-第三方 MCP 不要求为了 PiAgentUI 改 manifest。没有静态声明时，PiAgentUI 通过刷新工具清单连接一次 MCP server，调用 `tools/list`，再把结果写入缓存。
+第三方 MCP 不要求为了 Pinory 改 manifest。没有静态声明时，Pinory 通过刷新工具清单连接一次 MCP server，调用 `tools/list`，再把结果写入缓存。
 
 ## 刷新规则
 
@@ -46,11 +46,11 @@ PiAgentUI 注册 MCP 工具需要知道工具名、描述和参数 schema。工�
 
 缓存键包含项目路径、plugin ID、plugin version、manifest 内容指纹、MCP server 配置和静态工具 schema。项目路径参与刷新、失效和运行状态归属，项目级操作不会覆盖或清理其他项目的有效工具清单；当 plugin path、版本、manifest 和 MCP 配置完全一致时，新项目可以只复用已有工具 schema，不复用 worker 或项目运行状态。成功刷新后还会记录返回 schema 的内容哈希，读取时重新校验；合法的空工具清单也会作为有效缓存保留。刷新失败不会覆盖已有成功缓存；接口会返回 `success: false`、`stale` 和上游错误，不能把旧 schema 当作新版本刷新成功。
 
-PiAgentUI 不在应用启动时连接所有 MCP。定向刷新只发生在明确的插件生命周期操作或手动刷新时，因此不会增加普通启动时间。
+Pinory 不在应用启动时连接所有 MCP。定向刷新只发生在明确的插件生命周期操作或手动刷新时，因此不会增加普通启动时间。
 
 ## Manifest
 
-PiAgentUI 只读取标准 `mcp.servers` 结构：
+Pinory 只读取标准 `mcp.servers` 结构：
 
 ```json
 {
@@ -106,11 +106,47 @@ PiAgentUI 只读取标准 `mcp.servers` 结构：
 
 静态工具声明是性能优化，不是兼容要求。
 
+## 客户端与协议
+
+MCP 的协议版本用日期表示，例如 `2026-07-28`；TypeScript SDK 的 `2.x` 是客户端库的版本号，两者不是同一编号。当前安装的官方 v2 客户端是 `@modelcontextprotocol/client` **2.3.0**，v1 兼容库是 `@modelcontextprotocol/sdk` **1.32.0**。接入 v2 客户端不代表宿主已经实现协议的全部交互。
+
+默认 `stdio` 和 `streamable-http` 使用 Pi 1.0 的 `@earendil-works/pi-mcp` 独立客户端，由宿主 coordinator 管理懒连接、共享和回收。默认协议为 2025-11-25，不加载 Pi 会话启动时自动连接所有 server 的扩展。
+
+当前基础工具接入覆盖五个协议日期：`2024-11-05`、`2025-03-26`、`2025-06-18`、`2025-11-25` 和 `2026-07-28`。前四个使用 Pi 客户端协商，最后一个显式选择官方 SDK2 分支。这个范围不是对任意未来协议或每个版本所有可选功能的兼容承诺。
+
+需要新协议时，在插件 manifest 的 `mcp.servers.<server>` 中显式设置 `"protocolVersion": "2026-07-28"`，按需加载官方 `@modelcontextprotocol/client` 2.3.0。例如支持该协议的 HTTP server 可以声明：
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "demo": {
+        "transport": "streamable-http",
+        "url": "http://127.0.0.1:8000/mcp",
+        "protocolVersion": "2026-07-28"
+      }
+    }
+  }
+}
+```
+
+这表示只为该 server 选择并固定新协议，不是按日期触发更新，也不会把所有已安装 MCP 自动升级。上游 server 必须支持该版本；固定版本不匹配时返回错误，不把可能产生副作用的调用切换客户端后重发。保留默认 Pi 客户端是为了配合 Pi 本身，同时维持已有 server 的连接契约。
+
+新版目前支持普通 `tools/list`、`tools/call`、进度及取消。MRTR/input-required（工具要求宿主追加输入或交互）和远端 Tasks（MCP 服务端的异步任务）尚无宿主交互入口，收到非完整结果会明确报错，不自动重提调用。sampling（MCP 服务端请求宿主调用模型）默认不启用。因此当前是新版协议的工具调用接入，不能称为完整实现所有 v2 能力。
+
+已有 `transport: "sse"` 使用按需加载的 SDK 1.32.0 兼容分支。这里的“旧 SSE”特指早期 MCP 的 **HTTP+SSE 传输方式**：先连接 SSE 接收地址，服务端再提供另一个 POST 地址接收客户端消息。新的 Streamable HTTP 使用同一个 MCP 地址处理请求，也可以用 SSE 流返回内容；SSE 这项流式技术本身并没有过时。聊天界面的 SSE 事件连接不受这项 MCP 兼容选择影响。
+
+HTTP+SSE 是 `2024-11-05` 时代的标准远程传输，`2025-03-26` 起由 Streamable HTTP 替代。传输方式与协议版本是两个维度，不能把所有使用 SSE 流的服务都归为某一个协议日期。
+
+“隔离”指兼容代码分支与导入分离，并非额外启动一个兼容服务。官方 SDK v2 不再提供旧 HTTP+SSE 客户端，因此旧服务仍需要 v1 兼容分支。2026-07-28 只允许 stdio 或 Streamable HTTP。SDK2 禁止 schema 失配后自动重提交可能有副作用的调用；HTTP 恢复也不重放工具调用。协议选择和认证配置参与缓存及 runtime 标识。
+
+延迟工具使用 Pi 原生 `exposure: "deferred"`。搜索保留历史工具名 `piagentui_search_tools`，英文由 Pi 原生搜索器排序和激活，准确名称、中文和插件目录由小型兼容层补足；不联网、不调用模型。默认 eager 行为保持。
+
 ## 超时、进度和取消
 
 `connectionTimeoutMs` 只限制连接和初始化，默认 15 秒。工具调用使用独立的 `requestTimeoutMs`，默认 60 秒；`toolTimeouts.<tool-name>` 可以覆盖单个工具。所有超时都必须是有限正数且不超过 24 小时，不支持无限等待。`restartMaxAttempts` 必须是 0 到 10 的整数。
 
-MCP 标准 `notifications/progress` 会通过 Pi 的 `tool_execution_update` 进入界面，活动工具显示 `Running`、elapsed time、progress 和 message。用户停止生成时，AbortSignal 会让 MCP SDK 发送 `notifications/cancelled`，界面显示 `Cancelling`。服务端若忽略取消通知，PiAgentUI 无法证明后台任务已经停止，因此超时和取消错误会明确写出“已发送取消，后台状态未知/未确认终止”，不会假装任务已停止。
+MCP 标准 `notifications/progress` 会通过 Pi 的 `tool_execution_update` 进入界面，活动工具显示 `Running`、elapsed time、progress 和 message。用户停止生成时，AbortSignal 会让 MCP SDK 发送 `notifications/cancelled`，界面显示 `Cancelling`。服务端若忽略取消通知，Pinory 无法证明后台任务已经停止，因此超时和取消错误会明确写出“已发送取消，后台状态未知/未确认终止”，不会假装任务已停止。
 
 错误分为：
 
@@ -160,7 +196,7 @@ Crashed：worker 意外退出；可查看经过脱敏和长度限制的最近错
 
 ## 工具名
 
-MCP 工具在 PiAgentUI 运行时注册为：
+MCP 工具在 Pinory 运行时注册为：
 
 ```text
 mcp__<plugin-id>__<server-name>__<tool-name>
@@ -180,3 +216,9 @@ mcp__<plugin-id>__<server-name>__<tool-name>
 - 返回给模型的内容不会包含原始大文本或大体积结构化内容。敏感值会在生成模型结果和文件前统一脱敏。
 
 这项限制保护的是尚未形成最终答复的当前活动轮次；它不改写已完成的历史，也不参与界面上的过程/结果分区。
+
+## 内置浏览器兼容入口
+
+浏览器的 58 个工具由 `app/core/browser/plan.ts` 登记，静态 schema 位于 `resources/browser/tools.json`。继续使用旧限定名 `mcp__pi_browser_automation__browser__*`，按需加载 schema；更新目录不启动 Worker。核心服务由 `app/core/browser/service.ts` 通过 ExecutionRunner 管理，一个项目只有一个 Worker，面板与工具共用它。
+
+旧浏览器插件 manifest 不再登记 MCP、面板或账号数据。通用 bridge 不再对核心浏览器重复申请 `mcp.invoke`，实际操作在核心申请 `browser.control`；旧明确的浏览器工具拒绝仍有效。插件 SDK 调用见 [browser.md](browser.md)，审批与执行位置见 [security.md](security.md)。

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { globalModelsFile } from './paths.ts';
+import { cacheDir } from './paths.ts';
 import type { ChatModelMetadata } from '../shared/chat-model-capabilities.ts';
 import type { MediaModelCapabilities } from '../shared/media-capabilities.ts';
 
@@ -13,7 +13,7 @@ export type ModelCatalog = {
   fetchedAt: string;
   warning?: string;
 };
-const cacheFile = join(dirname(globalModelsFile), 'model-catalog-cache.json');
+const cacheFile = join(cacheDir, 'model-catalog-cache.json');
 const ttl = 24 * 60 * 60 * 1000;
 const keyFor = (baseUrl: string, apiKey: string, api: string) => createHash('sha256').update(api + '\0' + baseUrl.replace(/\/+$/, '') + '\0' + apiKey).digest('hex');
 function isCatalog(value: unknown): value is ModelCatalog {

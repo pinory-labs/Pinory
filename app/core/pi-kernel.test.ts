@@ -1,0 +1,97 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { createProvider, fauxProvider, fauxAssistantMessage, getSystemMessageText, type ClassifierModel } from "@earendil-works/pi-ai";
+import { createAgentSessionServices, createAgentSessionFromServices, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { createPiAgentUiResourceOptions } from "./resource-policy.ts";
+
+test("Skill catalog keeps enabled plugin Skills without initializing MCP or executing extensions", async () => {
+  const home = mkdtempSync(join(tmpdir(), "pinory-resource-catalog-"));
+  const cwd = join(home, "project"), agentDir = join(home, "agent");
+  const plugin = join(cwd, ".pi", "extensions", "catalog-fixture");
+  const skillDir = join(plugin, "skills", "catalog-fixture");
+  const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
+  const previousKinds = process.env.PINORY_MODEL_CAPABILITY_KINDS;
+  try {
+    mkdirSync(skillDir, { recursive: true }); mkdirSync(agentDir);
+    writeFileSync(join(plugin, "index.ts"), 'throw new Error("catalog must not execute extension code");');
+    writeFileSync(join(plugin, "plugin.json"), JSON.stringify({ id: "catalog-fixture", skills: ["./skills"],
+      mcp: { servers: { main: { transport: "stdio", command: "catalog-must-not-spawn", toolLoading: "eager" } } } }));
+    writeFileSync(join(skillDir, "SKILL.md"), "---\nname: catalog-fixture\ndescription: Catalog fixture\n---\n");
+    writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: { "catalog-fixture": { enabled: true } } } }));
+    const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: true });
+    const resourceOptions = await createPiAgentUiResourceOptions({ cwd, agentDir, settingsManager, catalogOnly: true });
+    assert.equal(resourceOptions.additionalExtensionPaths, undefined);
+    assert.equal(resourceOptions.extensionFactories, undefined);
+    assert.equal(process.env.PINORY_MCP_PLAN_DIR, previousPlanDir);
+    assert.equal(process.env.PINORY_MODEL_CAPABILITY_KINDS, previousKinds);
+    const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, ...resourceOptions });
+    await loader.reload();
+    assert.deepEqual(loader.getExtensions().extensions, []);
+    assert.deepEqual(loader.getExtensions().errors, []);
+    assert.ok(loader.getSkills().skills.some(skill => skill.name === "catalog-fixture"));
+    writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: { "catalog-fixture": { enabled: false } } } }));
+    const disabledOptions = await createPiAgentUiResourceOptions({ cwd, agentDir, settingsManager, catalogOnly: true });
+    const disabledLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, ...disabledOptions });
+    await disabledLoader.reload();
+    assert.ok(!disabledLoader.getSkills().skills.some(skill => skill.name === "catalog-fixture"));
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("no-tools policy suppresses resources and virtual routing uses one physical request", async () => {
+  const home = mkdtempSync(join(tmpdir(), "pinory-kernel-"));
+  const cwd = join(home, "project"), agentDir = join(home, "agent");
+  mkdirSync(cwd); mkdirSync(agentDir);
+  writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ plugins: { entries: { "must-not-load": { enabled: true } } } }));
+  const settingsManager = SettingsManager.create(cwd, agentDir);
+  settingsManager.getCacheWarmingMode = () => "off";
+  const runtime = await ModelRuntime.create({ modelsPath: null, authPath: join(agentDir, "auth.json"), allowModelNetwork: false });
+  const faux = fauxProvider({ provider: "fixture", models: [{ id: "physical" }] });
+  runtime.registerNativeProvider(faux.provider);
+  runtime.registerVirtualModel({ provider: "fixture", id: "auto", name: "Auto", route: () => ({ model: faux.getModel(), thinkingLevel: "off" }) });
+  const resourceLoaderOptions = await createPiAgentUiResourceOptions({ cwd, agentDir, settingsManager, noTools: true });
+  assert.equal(resourceLoaderOptions.additionalExtensionPaths, undefined);
+  assert.equal(resourceLoaderOptions.additionalSkillPaths, undefined);
+  const services = await createAgentSessionServices({ cwd, agentDir, modelRuntime: runtime, settingsManager, resourceLoaderOptions });
+  const { session } = await createAgentSessionFromServices({ services, tools: [], model: runtime.getModel("fixture", "auto")!, sessionManager: SessionManager.inMemory(cwd) });
+  try {
+    await session.bindExtensions({});
+    faux.setResponses([(context, _options, _state, model) => {
+      assert.equal(model.id, "physical");
+      for (const message of context.messages) if (message.role === "system") {
+        assert.equal(getSystemMessageText(message), "");
+        assert.equal(message.toolsAdded?.length ?? 0, 0);
+      }
+      return fauxAssistantMessage("done");
+    }]);
+    await session.prompt("fixture");
+    assert.equal(faux.state.callCount, 1);
+    assert.equal(session.messages.find(message => message.role === "assistant")?.model, "physical");
+    assert.equal(session.model?.id, "auto");
+  } finally { await session.dispose(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test("native classifier remains explicit and returns structured answers", async () => {
+  const home = mkdtempSync(join(tmpdir(), "pinory-classifier-"));
+  try {
+    const runtime = await ModelRuntime.create({ modelsPath: null, authPath: join(home, "auth.json"), allowModelNetwork: false });
+    const faux = fauxProvider({ provider: "classifier-fixture" });
+    const model: ClassifierModel<string> = { ...faux.getModel(), type: "classifier", api: "fixture-classify", id: "judge" };
+    let calls = 0;
+    runtime.registerNativeProvider(createProvider({ id: model.provider, auth: faux.provider.auth, models: [model], classifiers: {
+      "fixture-classify": { async classify(requestModel, context) {
+        calls++;
+        assert.ok(context.questions.route);
+        return { api: requestModel.api, provider: requestModel.provider, model: requestModel.id, answers: { route: { type: "bool", probability: 0.9 } }, stopReason: "stop", timestamp: Date.now() };
+      } }
+    } }));
+    assert.equal(calls, 0);
+    assert.equal(runtime.getModels(model.provider).length, 0);
+    const result = await runtime.classify(runtime.getModelsOfType("classifier", model.provider)[0]!, { state: {}, questions: { route: { type: "bool", instructions: "fixture", criteria: { true: "yes", false: "no" } } } });
+    assert.equal(calls, 1);
+    assert.equal(result.stopReason, "stop");
+    assert.deepEqual(result.answers.route, { type: "bool", probability: 0.9 });
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});

@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import test, { after } from "node:test";
 import { FormData as UndiciFormData } from "undici";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type {
   ResolvedCapabilityModel
 } from "./index.ts";
@@ -114,7 +115,8 @@ test("generation tool returns adaptation notes and actual parameters to the agen
       return imageResponse();
     }, async () => {
       const result = await tool!.execute("adaptation-test", { prompt: "p", size: "1920x1080", format: "GIF" }, undefined, undefined, {
-        cwd: projectDir, sessionManager: { getSessionId: () => "adaptation-session", getLeafId: () => null }
+        cwd: projectDir, modelRegistry: new ModelRegistry(await ModelRuntime.create({ modelsPath: null, authPath: join(testHome, "auth.json"), refreshOnCreate: false })),
+        sessionManager: { getSessionId: () => "adaptation-session", getLeafId: () => null }
       } as unknown as ExtensionContext);
       assert.deepEqual(result.details.generationParameters, { size: "1536x1024" });
       assert.ok(result.details.parameterNotes?.some(note => note.includes("format=GIF") && note.includes("已省略")));
@@ -146,7 +148,8 @@ test("saved defaults reach outgoing requests, call overrides win, and clearing s
   type Tool = { name: string; execute: (id: string, params: Record<string, unknown>, signal: undefined, update: undefined, ctx: ExtensionContext) => Promise<unknown> };
   const tools = new Map<string, Tool>();
   const previousKinds = process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS;
-  const ctx = { cwd: projectDir, sessionManager: { getSessionId: () => "defaults-session", getLeafId: () => null } } as unknown as ExtensionContext;
+  const ctx = { cwd: projectDir, modelRegistry: new ModelRegistry(await ModelRuntime.create({ modelsPath: null, authPath: join(testHome, "auth.json"), refreshOnCreate: false })),
+    sessionManager: { getSessionId: () => "defaults-session", getLeafId: () => null } } as unknown as ExtensionContext;
   const images: Record<string, unknown>[] = [], speech: Record<string, unknown>[] = [], transcripts: Record<string, unknown>[] = [];
   let video: Record<string, unknown> | undefined;
   try {

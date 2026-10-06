@@ -11,6 +11,7 @@ process.env.PIAGENTUI_HOME = home;
 const { installConfiguredChatAdapters, refreshConfiguredChatAdapters } = await import('./chat-provider-adapters.ts');
 const { readModelsConfig, saveProviderConfig } = await import('./model-config.ts');
 const { ModelRuntime } = await import('@earendil-works/pi-coding-agent');
+const { createProvider, fauxProvider } = await import('@earendil-works/pi-ai');
 const modelsFile = join(home, '.pi', 'models.json');
 mkdirSync(dirname(modelsFile), { recursive: true });
 after(() => { assert.equal(dirname(home), resolve(tmpdir())); rmSync(home, { recursive: true, force: true }); });
@@ -47,6 +48,7 @@ test('runtime adapters produce native reasoning and auth requests without writin
     minimaxAccount: { baseUrl: 'https://api.minimaxi.com/anthropic', apiKey: 'fixture-key', api: 'anthropic-messages', models: [{ id: 'MiniMax-M2', input: ['text'] }] },
     custom: { baseUrl: 'https://proxy.example/v1', apiKey: 'fixture-key', api: 'openai-completions', compat: { supportsDeveloperRole: false }, models: [{ id: 'manual', reasoning: true, thinkingLevelMap: { high: 'highest', max: null }, compat: { maxTokensField: 'max_completion_tokens', supportsDeveloperRole: true, thinkingFormat: 'string-thinking' } }] }
   }, piagentui: { providerProfiles: { qwenAccount: 'dashscope', minimaxAccount: 'minimax', custom: 'custom' } } }));
+  readModelsConfig();
   const before = readFileSync(modelsFile, 'utf8');
   const runtime = await ModelRuntime.create({ authPath: join(home, '.pi', 'auth.json'), modelsPath: modelsFile, allowModelNetwork: false });
   await installConfiguredChatAdapters(runtime);
@@ -115,7 +117,7 @@ test('per-model API overrides apply authentication to both simple and direct str
   } finally { globalThis.fetch = originalFetch; }
   assert.equal(requests.length, 3);
   for (const request of requests.slice(0, 2)) {
-    assert.equal(request.url, 'https://api.minimaxi.com/anthropic/v1/messages');
+    assert.equal(request.url, 'https://api.minimaxi.com/anthropic/v1/messages?beta=true');
     assert.equal(request.headers.get('authorization'), 'Bearer fixture-key');
     assert.equal(request.headers.get('x-api-key'), null);
   }
@@ -165,4 +167,30 @@ test('refreshing metadata does not resurrect removed models from previous adapte
   await refreshConfiguredChatAdapters(runtime);
   assert.equal(runtime.getModel('fixture', 'old'), undefined);
   assert.equal(runtime.getModel('fixture', 'new')?.id, 'new');
+});
+
+test('chat settings save and adapter refresh preserve native image and classifier registrations', async () => {
+  const others = [
+    { id: 'paint', type: 'image', api: 'openrouter-images', input: ['text'], output: ['image'] },
+    { id: 'judge', type: 'classifier', api: 'llama-cpp-classify', input: ['text'], contextWindow: 1024 }
+  ];
+  writeFileSync(modelsFile, JSON.stringify({ providers: { mixed: { api: 'openai-completions', baseUrl: 'https://fixture.example/v1', apiKey: 'fixture-key', models: [{ id: 'chat' }, ...others] } } }));
+  const provider = readModelsConfig().providers.find(item => item.name === 'mixed')!;
+  assert.deepEqual(provider.models.map(model => model.id), ['chat']);
+  saveProviderConfig({ ...provider, models: provider.models });
+  const saved = JSON.parse(readFileSync(modelsFile, 'utf8')).providers.mixed.models;
+  assert.deepEqual(saved.filter((model: { type?: string }) => model.type && model.type !== 'chat'), others);
+  const runtime = await ModelRuntime.create({ authPath: join(home, '.pi', 'auth.json'), modelsPath: modelsFile, allowModelNetwork: false });
+  assert.equal(runtime.getError(), undefined);
+  // Pi models.json is chat-only; non-chat operations enter through native providers.
+  const faux = fauxProvider({ provider: 'mixed', models: [{ id: 'chat' }] });
+  runtime.registerNativeProvider(createProvider({ id: 'mixed', auth: faux.provider.auth,
+    api: { stream: faux.provider.stream.bind(faux.provider), streamSimple: faux.provider.streamSimple.bind(faux.provider) },
+    models: [faux.getModel(), ...others.map(model => ({ ...faux.getModel(), ...model, provider: 'mixed', baseUrl: 'https://fixture.example/v1' }))] as Parameters<typeof createProvider>[0]['models'] }));
+  assert.equal(runtime.getModelsOfType('image', 'mixed')[0]?.id, 'paint', 'catalog before adapters');
+  await installConfiguredChatAdapters(runtime);
+  assert.equal(runtime.getModelsOfType('image', 'mixed')[0]?.id, 'paint', 'catalog after install');
+  await refreshConfiguredChatAdapters(runtime);
+  assert.equal(runtime.getModelsOfType('image', 'mixed')[0]?.id, 'paint');
+  assert.equal(runtime.getModelsOfType('classifier', 'mixed')[0]?.id, 'judge');
 });

@@ -1,4 +1,5 @@
 import type { MediaTaskSummary } from "../shared/media-task-summary.ts";
+import type { DirectoryAccessScope, ExtensionDataScope, ExtensionInstallationScope } from "../shared/extension-scope.ts";
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
@@ -138,9 +139,14 @@ export type UiPluginManifest = {
   description?: string;
   version?: string;
   lifecycle: UiPluginLifecycle;
-  format: "plugin" | "openclaw" | "none";
+  format: "plugin" | "none";
   manifestPath?: string;
   skills: string[];
+  /** Filesystem boundary for plugin runtime and attached Skills. */
+  directoryAccess: DirectoryAccessScope;
+  /** Named private data roots, filtered by installation scope at authorization time. */
+  dataScopes: ExtensionDataScope[];
+  installationScope?: ExtensionInstallationScope;
   runtimeEntries: string[];
   projectServices: Record<string, UiPluginProjectService>;
   serverApis: Record<string, UiPluginServerApi>;
@@ -205,6 +211,7 @@ export type UiPluginProjectService = {
   entry: string;
   start: string;
   stop?: string;
+  network?: "allow" | "deny";
 };
 
 export type UiPluginServerApi = {
@@ -247,12 +254,7 @@ export type UiPluginCapabilitySet = {
   tools: string[];
 };
 
-export type UiPluginConfigPanel = {
-  entry: string;
-  rpcEntry?: string;
-  height?: number;
-  timeoutMs?: number;
-};
+export type UiPluginConfigPanel = import("../shared/extension-config.ts").ExtensionConfigPanel;
 
 export type UiPluginMcpManifest = {
   servers: Record<string, UiMcpServerConfig>;
@@ -262,6 +264,7 @@ export type UiMcpServerTransport = "stdio" | "sse" | "streamable-http";
 
 export type UiMcpServerConfig = {
   transport: UiMcpServerTransport;
+  protocolVersion?: "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25" | "2026-07-28";
   command?: string;
   args?: string[];
   env?: Record<string, string>;
@@ -285,27 +288,9 @@ export type UiMcpToolConfig = {
   inputSchema: JsonValue;
 };
 
-export type UiPluginConfigUiHint = {
-  label?: string;
-  help?: string;
-  placeholder?: string;
-  sensitive?: boolean;
-  advanced?: boolean;
-  multiline?: boolean;
-  enumLabels?: Record<string, string>;
-  itemEnumLabels?: Record<string, string>;
-  modelKind?: "chat" | "embedding" | "imageGeneration" | "videoGeneration" | "textToSpeech" | "speechToText";
-};
+export type UiPluginConfigUiHint = import("../shared/extension-config.ts").ExtensionConfigHint;
 
-export type UiPluginConfigState = {
-  system: Record<string, JsonValue>;
-  global: Record<string, JsonValue>;
-  project: Record<string, JsonValue>;
-  globalEffective: Record<string, JsonValue>;
-  effective: Record<string, JsonValue>;
-  globalSettingsPath: string;
-  projectSettingsPath: string;
-};
+export type UiPluginConfigState = import("../shared/extension-config.ts").ExtensionConfigState<JsonValue>;
 
 export type UiSkillItem = {
   name: string;
@@ -358,6 +343,9 @@ export type UiFilePreview = {
   language: string;
   content?: string;
   contentBase64?: string;
+  width?: number;
+  height?: number;
+  imagePreviewBlocked?: boolean;
   truncated?: boolean;
   message?: string;
 };
@@ -369,6 +357,8 @@ export type UiConfigSummary = {
   agentDir: string;
   projectDir: string;
   directoryRestriction: DirectoryRestrictionMode;
+  executionProfile: "trusted-local" | "isolated-strict";
+  approvalMode: "smart" | "manual" | "off";
   globalSettingsPath: string;
   projectSettingsPath: string;
   modelsPath: string;

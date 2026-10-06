@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import type { SettingsManager } from "@earendil-works/pi-coding-agent";
-import { appHomeDir, internalPiExtensionPath } from "./paths.ts";
+import { hostStateDir, internalPiExtensionPath } from "./paths.ts";
 import { readCachedMcpTools } from "./mcp-cache.ts";
 import { discoverPluginResources } from "./plugin-discovery.ts";
 import { readPluginConfigState, readPluginManifest, resolvePluginSecrets } from "./plugin-manifest.ts";
@@ -11,6 +11,7 @@ import { listProjects } from "./project-store.ts";
 import type { UiMcpServerConfig, UiResolvedPluginSecrets } from "./types.ts";
 
 export type McpServerPlan = {
+  coreService?: "browser";
   projectPath: string;
   projectId?: string;
   pluginId: string;
@@ -30,7 +31,7 @@ export type McpRuntimePlan = {
   servers: McpServerPlan[];
 };
 
-export const mcpPlanDir = join(appHomeDir, ".piagentui", "mcp-plans");
+export const mcpPlanDir = join(hostStateDir, "mcp-plans");
 export const mcpBridgeExtensionDir = internalPiExtensionPath("mcp-bridge");
 
 export async function collectMcpServerPlans(options: {
@@ -46,6 +47,7 @@ export async function collectMcpServerPlans(options: {
 
   for (const resource of discoverPluginResources(options)) {
     const manifest = readPluginManifest(resource.path);
+    if (manifest.id === "pi-browser-automation") continue;
     if (!manifest.mcp?.servers) continue;
     const pluginConfig = readPluginConfigState(options.cwd, manifest.id, manifest, options.agentDir).effective;
     const resolvedSecrets = resolvePluginSecrets(manifest.secrets, pluginConfig);
@@ -70,6 +72,8 @@ export async function collectMcpServerPlans(options: {
     }
   }
 
+  const { coreBrowserPlan } = await import("./browser/plan.ts");
+  plans.push(coreBrowserPlan(options.cwd, projectId));
   return plans;
 }
 

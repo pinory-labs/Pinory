@@ -360,11 +360,11 @@ function assertDeletableProjectPath(projectPath: string): void {
   }
 
   if (isSameOrParent(projectPath, projectRoot)) {
-    throw new Error("不能删除 PiAgentUI 安装目录或它的上级目录");
+    throw new Error("不能删除 Pinory 安装目录或它的上级目录");
   }
 
   if (isPathInsideDirectory(projectRoot, projectPath) && !isPathInsideDirectory(appHomeDir, projectPath)) {
-    throw new Error("不能删除 PiAgentUI 程序目录内的非 userdata 路径");
+    throw new Error("不能删除 Pinory 程序目录内的非 userdata 路径");
   }
 
   if (isSameOrParent(projectPath, appHomeDir)) {
@@ -372,7 +372,7 @@ function assertDeletableProjectPath(projectPath: string): void {
   }
 
   if (isPathInsideDirectory(join(appHomeDir, ".pi"), projectPath)) {
-    throw new Error("不能删除 PiAgentUI 全局配置目录");
+    throw new Error("不能删除 Pinory 全局配置目录");
   }
 }
 
@@ -683,7 +683,6 @@ function normalizeRole(record: Record<string, unknown>): UiMessage["role"] | nul
   const role = record.role;
   if (role === "user" || role === "assistant") return role;
   if (role === "toolResult") return "tool";
-  if (role === "system") return "system";
   if (role === "custom" && record.customType === mediaTaskCustomType && record.display !== false) return "assistant";
   return null;
 }

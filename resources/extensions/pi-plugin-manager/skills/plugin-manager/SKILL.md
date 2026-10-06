@@ -1,16 +1,16 @@
 ---
 name: plugin-manager
-description: 当用户要安装、导入、迁移、启用、停用、卸载或检查 PiAgentUI 插件、普通 Skill 或 OpenClaw 生态资源时使用。
+description: 当用户要安装、导入、迁移、启用、停用、卸载或检查 Pinory 插件、普通 Skill 或 OpenClaw 生态资源时使用。
 ---
 
 # 插件管理器
 
-通过 PiAgentUI 插件管理功能处理资源，不要直接复制、覆盖或删除受管理目录。
+通过 Pinory 插件管理功能处理资源，不要直接复制、覆盖或删除受管理目录。
 
 ## 先判断资源类型
 
-- PiAgentUI 插件：包内有 `plugin.json`，安装到 extensions 目录。
-- OpenClaw 插件：包内有 `openclaw.plugin.json`，导入时转译为 PiAgentUI `plugin.json`。
+- Pinory 插件：包内有 `plugin.json`，安装到 extensions 目录。
+- OpenClaw 插件：包内有 `openclaw.plugin.json`，导入时转译为 Pinory `plugin.json`。
 - 普通 Skill：包内只有 `SKILL.md`，完整安装 Skill 目录及其 `references`、`assets`、`agents`、`scripts`。
 - 现有界面的 Skill 搜索安装属于普通 piagent Skill 安装线，不要改走 OpenClaw 商店流程。
 
@@ -23,7 +23,7 @@ description: 当用户要安装、导入、迁移、启用、停用、卸载或�
 - 项目插件：`<项目目录>/.pi/extensions`，只影响当前项目。
 - 普通 Skill 仅使用 `resources/skills`、`userdata/.pi/skills`、`<项目目录>/.pi/skills`。
 
-插件启停、覆盖、卸载和后台资源关闭必须走 PiAgentUI 核心 API。不要用 shell 绕过事务与生命周期管理。
+插件启停、覆盖、卸载和后台资源关闭必须走 Pinory 核心 API。不要用 shell 绕过事务与生命周期管理。
 
 ## 按需读取
 

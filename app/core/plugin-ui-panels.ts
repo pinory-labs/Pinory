@@ -1,3 +1,5 @@
+import { resolveExtensionPanelEntry as resolvePluginUiPanelEntry, resolveExtensionPanelAsset as resolvePluginUiPanelAsset } from "./extension-assets.ts";
+export { resolveExtensionPanelEntry as resolvePluginUiPanelEntry, resolveExtensionPanelAsset as resolvePluginUiPanelAsset, resolveExtensionRuntimeEntry as resolvePluginRuntimeEntry } from "./extension-assets.ts";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { discoverPluginResources, type PluginResource } from "./plugin-discovery.ts";
@@ -27,29 +29,6 @@ const mediaTypes = new Map<string, string>([
   [".pdf", "application/pdf"]
 ]);
 
-const assetTypes = new Map<string, string>([
-  [".html", "text/html; charset=utf-8"],
-  [".htm", "text/html; charset=utf-8"],
-  [".js", "text/javascript; charset=utf-8"],
-  [".mjs", "text/javascript; charset=utf-8"],
-  [".css", "text/css; charset=utf-8"],
-  [".json", "application/json; charset=utf-8"],
-  [".map", "application/json; charset=utf-8"],
-  [".txt", "text/plain; charset=utf-8"],
-  [".webmanifest", "application/manifest+json; charset=utf-8"],
-  [".wasm", "application/wasm"],
-  [".svg", "image/svg+xml"],
-  [".png", "image/png"],
-  [".jpg", "image/jpeg"],
-  [".jpeg", "image/jpeg"],
-  [".webp", "image/webp"],
-  [".gif", "image/gif"],
-  [".ico", "image/x-icon"],
-  [".woff", "font/woff"],
-  [".woff2", "font/woff2"],
-  [".ttf", "font/ttf"],
-  [".otf", "font/otf"]
-]);
 
 export function findEnabledPluginUiPanel(options: {
   projectDir: string;
@@ -73,29 +52,8 @@ export function findEnabledPluginUiPanel(options: {
   return matches[0];
 }
 
-export function resolvePluginUiPanelEntry(extensionPath: string, entry: string): { rootPath: string; entryPath: string } {
-  const rootPath = pluginRootPath(extensionPath);
-  const entryPath = resolveExistingFileInside(rootPath, entry);
-  const extension = extname(entryPath).toLowerCase();
-  if (extension !== ".html" && extension !== ".htm") {
-    throw new Error("Plugin UI panel entry must be an HTML file");
-  }
-  return { rootPath: realpathSync(rootPath), entryPath };
-}
 
-export function resolvePluginRuntimeEntry(extensionPath: string, entry: string): { rootPath: string; entryPath: string } {
-  const rootPath = pluginRootPath(extensionPath);
-  return { rootPath: realpathSync(rootPath), entryPath: resolveExistingFileInside(rootPath, entry) };
-}
 
-export function resolvePluginUiPanelAsset(extensionPath: string, panelEntry: string, assetPath: string): { filePath: string; contentType: string } {
-  const rootPath = pluginRootPath(extensionPath);
-  const entryPath = resolveExistingFileInside(rootPath, panelEntry);
-  const filePath = resolveExistingFileInside(rootPath, join(relative(rootPath, dirname(entryPath)), assetPath));
-  const contentType = assetTypes.get(extname(filePath).toLowerCase());
-  if (!contentType) throw new Error("Unsupported plugin UI panel asset type");
-  return { filePath, contentType };
-}
 
 export function resolvePluginUiPanelMedia(options: {
   projectDir: string;

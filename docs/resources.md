@@ -1,6 +1,6 @@
 # 资源
 
-PiAgentUI 资源包括 skill、prompt template、theme、内置插件声明等。
+Pinory 资源包括 skill、prompt template、theme、内置插件声明等。
 
 ## 资源层级
 
@@ -18,24 +18,33 @@ userdata\.pi         用户全局
 
 `resources` 只提供默认值，不写用户数据。
 
-## 插件运行数据作用域
+## 扩展数据作用域
 
-插件代码、安装级运行组件、全局用户资产和项目数据是四种不同内容，不能共享一个 `dataRoot`：
+App、插件和 Skill 共用扩展规则；App 额外提供 UI 和交互。扩展代码、安装级运行组件、全局用户资产和项目数据是不同内容，不能共享一个 `dataRoot`：
 
 ```text
-resources/extensions/<plugin-id>        内置插件代码，只读
+resources/extensions/<extension-id>     系统插件代码，只读
+resources/apps/<package-id>             系统应用代码，只读
+userdata/.pi/apps/<package-id>           全局安装应用
+<cwd>/.pi/apps/<package-id>              项目安装应用
 runtime/<component>                     当前安装共享、可重新下载的运行组件
-userdata/.pi/data/<plugin-id>           用户显式创建的全局数据
-<cwd>/.pi/data/<plugin-id>              当前项目数据，默认作用域
+userdata/.pi/data/apps/<package-id>     用户全局 App 数据
+userdata/.pi/data/plugins/<plugin-id>   用户全局插件数据
+userdata/.pi/data/skills/<skill-id>     用户全局 Skill 数据
+<cwd>/.pi/data/{apps,plugins,skills}/... 当前项目扩展数据
+resources/.pi/data/{apps,plugins,skills}/<extension-id> 系统扩展只读数据
 ```
 
+项目扩展只拥有项目数据；全局扩展可声明项目和全局数据；系统扩展可声明项目、全局和系统数据。
+清单声明受安装范围封顶，运行时隔离再继续收窄。详见 [`plugin-data-scopes.md`](plugin-data-scopes.md)。
+
 `pi-browser-automation` 的 fingerprint-chromium 安装在
-`${PIAGENTUI_RUNTIME_DIR}/browsers/fingerprint-chromium`（未设置时为安装目录的 `runtime/browsers/fingerprint-chromium`），整个 PiAgentUI 安装只下载一次。当前正式支持 Windows x64 和 Linux x64；账号和 Profile 默认写入当前项目；
+`${PINORY_RUNTIME_DIR}/browsers/fingerprint-chromium`（未设置时为安装目录的 `runtime/browsers/fingerprint-chromium`），整个 Pinory 安装只下载一次。当前正式支持 Windows x64 和 Linux x64；账号和 Profile 默认写入当前项目；
 只有调用方显式传入 `accountScope: "global"` 时才读取或修改全局账号和 Profile。同名账号不合并、不覆盖、
 不自动 fallback，因此裸 `default` 始终表示当前项目的 `project:default`。
 
 Workflow、运行记录、任务、截图、下载、控制状态和运行锁都属于当前项目。MCP 宿主必须注入
-`PIAGENTUI_RUNTIME_DIR`、`PIAGENTUI_AGENT_DIR` 和 `PIAGENTUI_PROJECT_DIR`，插件不得根据自身位于
+`PINORY_RUNTIME_DIR`、`PINORY_AGENT_DIR` 和 `PINORY_PROJECT_DIR`，插件不得根据自身位于
 `resources/extensions` 的安装路径推测任何可写目录。
 
 ## Skills
@@ -58,7 +67,7 @@ userdata\.pi\skills
 <cwd>\.pi\skills
 ```
 
-PiAgentUI 不扫描 `<cwd>\skills`。外部项目如果带有这种 Skill 目录，应在导入时迁移到 `<cwd>\.pi\skills`。
+Pinory 不扫描 `<cwd>\skills`。外部项目如果带有这种 Skill 目录，应在导入时迁移到 `<cwd>\.pi\skills`。
 
 导入 Skill 时会复制完整 Skill 目录，而不是只复制 `SKILL.md`。这样 `scripts`、`references`、`assets` 等相对路径资源可以继续使用。
 
@@ -81,7 +90,7 @@ description: 说明这个 skill 解决什么问题，什么时候使用。
 ---
 ```
 
-系统插件自带 Skill 也遵循渐进加载：`SKILL.md` 只保留触发条件、最短可靠流程、关键边界和参考文档路由；详细 API、平台差异、操作手册和扩展案例放入同级 `references`，由 Agent 在具体任务需要时读取。PiAgentUI 的回归测试只检查 manifest 实际声明的系统 Skill，不扫描插件 vendor 里的依赖文档。
+系统插件自带 Skill 也遵循渐进加载：`SKILL.md` 只保留触发条件、最短可靠流程、关键边界和参考文档路由；详细 API、平台差异、操作手册和扩展案例放入同级 `references`，由 Agent 在具体任务需要时读取。Pinory 的回归测试只检查 manifest 实际声明的系统 Skill，不扫描插件 vendor 里的依赖文档。
 
 ## Prompt Templates
 
@@ -154,7 +163,7 @@ resources\extensions
 plugins.entries.<plugin-id>.enabled
 ```
 
-PiAgentUI 不再通过 `settings.extensions` 或 `resources\settings.json` 的 `extensions` 字段加载插件。所有插件都必须放在系统、全局或项目插件目录，并通过 `plugins.entries.<plugin-id>.enabled` 启用。
+Pinory 不再通过 `settings.extensions` 或 `resources\settings.json` 的 `extensions` 字段加载插件。所有插件都必须放在系统、全局或项目插件目录，并通过 `plugins.entries.<plugin-id>.enabled` 启用。
 
 ## 插件 Manifest
 
@@ -169,19 +178,10 @@ openclaw.plugin.json
 
 ```text
 pi-browser-automation  浏览器控制与 Workflow；MCP worker 首次调用时才启动
-harness-creator       Harness 创建与审计，并提供会话 Hook
 pi-plugin-manager     插件、普通 Skill 与 OpenClaw 商店资源管理
 ```
 
-`harness-creator` 的项目 Harness 数据固定放在：
-
-```text
-<cwd>\.pi\data\harness
-```
-
-插件启用时通过 `before_agent_start` 动态加载 `<cwd>\.pi\data\harness\agents.md`；停用后不加载。该文件只是 Harness 数据，与 PiAgentUI 自动加载的 `<cwd>\.pi\AGENTS.md` 不同。Harness 不创建、修改或删除项目助手规则文件。
-
-PiAgentUI 读取其中的：
+Pinory 读取其中的：
 
 ```text
 id
@@ -197,6 +197,8 @@ uiHints
 
 `configSchema` 和 `uiHints` 用来生成插件配置表单。配置值不写进 manifest，而是写进对应作用域的 `settings.json`。
 
+资源和 Skills 目录查询只读取发现结果及 Pi Skill 元数据，不刷新 MCP 工具缓存、不写运行计划，也不执行插件入口或宿主扩展工厂。显式启停、刷新工具和真正建会话仍使用原有运行准备路径。现有 `get_tools` 为列举动态注册工具仍可能恢复 AgentSession，不能把它视为纯静态目录查询。
+
 ## 本地导入
 
 资源管理入口支持本地导入：
@@ -206,6 +208,6 @@ uiHints
 Skill -> userdata\.pi\skills 或 <cwd>\.pi\skills
 ```
 
-OpenClaw 来源只作为导入来源。导入后必须落到 PiAgentUI 目录规则，不作为运行时额外扫描路径。
+OpenClaw 来源只作为导入来源。导入后必须落到 Pinory 目录规则，不作为运行时额外扫描路径。
 
 导入、启停或修改资源，以及修改模型和运行配置时，需要让已有 Agent 会话重新加载运行时。空闲会话可以立即销毁并按需重建；正在生成、执行工具或总结的会话只能标记为待刷新，不能中断当前轮次。忙碌会话在本轮完成后继续保留稳定结果，并在下一次 Agent 命令前重建，新资源从该命令开始生效。
