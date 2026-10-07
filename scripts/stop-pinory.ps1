@@ -4,6 +4,20 @@ $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent (Split-Path -Parent $PSCommandPath)
 $normalizedRoot = $root.Replace("/", "\").ToLowerInvariant()
+$argumentStart = '(?:^|[\s"])'
+$argumentEnd = '(?=$|[\s"])'
+$rootPathPattern = [regex]::Escape("$normalizedRoot\")
+$launcherPattern = $argumentStart + $rootPathPattern + 'start\.cmd' + $argumentEnd
+$relativeLauncherPattern = $argumentStart + '(?:\.\\)?start\.cmd' + $argumentEnd
+$runtimeEntrypoints = @(
+  'app\server\server.ts',
+  'build\server\server.js',
+  'node_modules\vite\bin\vite.js',
+  'runtime\node\node_modules\npm\bin\npm-cli.js'
+)
+$entrypointAlternatives = ($runtimeEntrypoints | ForEach-Object { [regex]::Escape($_) }) -join '|'
+# Entrypoints may be absolute, relative, or prefixed with .\; match whole arguments.
+$runtimePattern = $argumentStart + '(?:' + $rootPathPattern + '|\.\\)?(?:' + $entrypointAlternatives + ')' + $argumentEnd
 
 $processInventory = @(Get-CimInstance Win32_Process)
 $processById = @{}
@@ -34,16 +48,36 @@ $targets = @($processInventory | Where-Object {
   if (!$commandLine.Contains("$normalizedRoot\") -and !$executablePath.StartsWith("$normalizedRoot\")) {
     return $false
   }
-  $commandLine.Contains("$normalizedRoot\start.cmd") -or
-    $commandLine.Contains("\app\server\server.ts") -or
-    $commandLine.Contains("build\server\server.js") -or
-    $commandLine.Contains("\node_modules\vite\bin\vite.js") -or
-    $commandLine.Contains("\runtime\node\node_modules\npm\bin\npm-cli.js")
+  $commandLine -match $launcherPattern -or $commandLine -match $runtimePattern
 })
+
+# A relative start.cmd has no project path; its owned runtime children prove ownership.
+$targetIds = [System.Collections.Generic.HashSet[int]]::new()
+$launcherIds = [System.Collections.Generic.HashSet[int]]::new()
+foreach ($process in $targets) {
+  [void]$targetIds.Add([int]$process.ProcessId)
+  if ($process.Name -eq 'cmd.exe' -and ([string]$process.CommandLine).Replace('/', '\').ToLowerInvariant() -match $launcherPattern) {
+    [void]$launcherIds.Add([int]$process.ProcessId)
+  }
+}
+foreach ($process in @($targets)) {
+  $visitedIds = [System.Collections.Generic.HashSet[int]]::new()
+  $ancestorId = [int]$process.ParentProcessId
+  while ($ancestorId -gt 0 -and !$protectedIds.Contains($ancestorId) -and $visitedIds.Add($ancestorId)) {
+    $ancestor = $processById[$ancestorId]
+    if ($null -eq $ancestor) { break }
+    $ancestorCommand = ([string]$ancestor.CommandLine).Replace('/', '\').ToLowerInvariant()
+    if ($ancestor.Name -eq 'cmd.exe' -and $ancestorCommand -match $relativeLauncherPattern) {
+      [void]$launcherIds.Add($ancestorId)
+      if ($targetIds.Add($ancestorId)) { $targets += $ancestor }
+    }
+    $ancestorId = [int]$ancestor.ParentProcessId
+  }
+}
 
 # Old launchers run cleanup after Vite exits; stop them before their children.
 $targets = @($targets | Sort-Object {
-  if ($_.Name -eq "cmd.exe" -and ([string]$_.CommandLine).Replace("/", "\").ToLowerInvariant().Contains("$normalizedRoot\start.cmd")) { 0 } else { 1 }
+  if ($launcherIds.Contains([int]$_.ProcessId)) { 0 } else { 1 }
 })
 
 $failures = @()

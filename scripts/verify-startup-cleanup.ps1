@@ -40,7 +40,7 @@ function Invoke-MockCleanup([object[]]$Inventory, [int[]]$FailIds = @()) {
 
 $inventory = @(
   (New-MockProcess $PID 990001 'powershell.exe' 'current cleanup' 'powershell.exe'),
-  (New-MockProcess 990001 990002 'cmd.exe' "cmd /c $workspaceRoot\start.cmd" 'cmd.exe'),
+  (New-MockProcess 990001 990002 'cmd.exe' 'cmd /c .\start.cmd' 'cmd.exe'),
   (New-MockProcess 990002 0 'cmd.exe' "cmd /c $workspaceRoot\start.cmd" 'cmd.exe'),
   (New-MockProcess 990011 990010 'cmd.exe' "cmd /c $nodePath $workspaceRoot\app\server\server.ts" 'cmd.exe'),
   (New-MockProcess 990012 990011 'node.exe' "$nodePath --experimental-strip-types $workspaceRoot\app\server\server.ts" $nodePath),
@@ -51,12 +51,28 @@ $inventory = @(
   (New-MockProcess 990017 0 'cmd.exe' "cmd /c ${workspaceRoot}-other\start.cmd" 'cmd.exe'),
   (New-MockProcess 990018 0 'node.exe' 'C:\other\node.exe C:\other\app\server\server.ts' 'C:\other\node.exe'),
   (New-MockProcess 990019 990010 'node.exe' "$nodePath $workspaceRoot\runtime\node\node_modules\npm\bin\npm-cli.js" $nodePath),
+  (New-MockProcess 990020 0 'node.exe' "$nodePath --experimental-strip-types app/server/server.ts" $nodePath),
+  (New-MockProcess 990021 0 'node.exe' "$nodePath --experimental-strip-types ./app/server/server.ts" $nodePath),
+  (New-MockProcess 990022 0 'node.exe' "$nodePath node_modules/vite/bin/vite.js --host 0.0.0.0 --port 30142" $nodePath),
+  (New-MockProcess 990023 0 'node.exe' "$nodePath ./node_modules/vite/bin/vite.js" $nodePath),
+  (New-MockProcess 990024 0 'node.exe' "$nodePath ./build/server/server.js" $nodePath),
+  (New-MockProcess 990025 0 'node.exe' "$nodePath runtime/node/node_modules/npm/bin/npm-cli.js run server" $nodePath),
+  (New-MockProcess 990026 0 'node.exe' "$nodePath $workspaceRoot\app\server\server.ts.backup" $nodePath),
+  (New-MockProcess 990027 0 'node.exe' "$nodePath $workspaceRoot\tools\app\server\server.ts" $nodePath),
+  (New-MockProcess 990028 0 'node.exe' "$nodePath C:\other\app\server\server.ts" $nodePath),
+  (New-MockProcess 990029 0 'cmd.exe' "cmd /c $workspaceRoot\start.cmd.backup" 'cmd.exe'),
+  (New-MockProcess 990030 0 'node.exe' "`"$nodePath`" --experimental-strip-types `"$workspaceRoot\app\server\server.ts`"" $nodePath),
+  (New-MockProcess 990031 0 'node.exe' "$nodePath --experimental-strip-types `".\app\server\server.ts`"" $nodePath),
+  (New-MockProcess 990040 0 'cmd.exe' 'cmd /c start.cmd' 'cmd.exe'),
+  (New-MockProcess 990041 990040 'node.exe' "$nodePath ./node_modules/vite/bin/vite.js" $nodePath),
+  (New-MockProcess 990042 0 'cmd.exe' 'cmd /c start.cmd' 'cmd.exe'),
   (New-MockProcess 990010 0 'cmd.exe' "cmd /c $workspaceRoot\start.cmd" 'cmd.exe')
 )
 
 $normal = Invoke-MockCleanup $inventory
-$expected = @(990010, 990011, 990012, 990013, 990014, 990015, 990019)
-if ($normal.Error -or $normal.InventoryReads -ne 1 -or $normal.Stopped[0] -ne 990010 -or
+$expected = @(990010, 990011, 990012, 990013, 990014, 990015, 990019, 990020, 990021, 990022, 990023, 990024, 990025, 990030, 990031, 990040, 990041)
+if ($normal.Error -or $normal.InventoryReads -ne 1 -or
+  (@($normal.Stopped | Select-Object -First 2 | Sort-Object) -join ',') -ne '990010,990040' -or
   (@($normal.Stopped | Sort-Object) -join ',') -ne (@($expected | Sort-Object) -join ',')) {
   throw "Cleanup ordering or ownership failed: $($normal | ConvertTo-Json -Compress)"
 }
@@ -71,8 +87,11 @@ $report = [ordered]@{
   realProcessesStopped = 0
   currentLauncherAndAncestorsProtected = $true
   oldLauncherStoppedFirst = $true
+  relativeLauncherOwnershipVerifiedFromChildren = $true
   otherWorkspaceAndToolProcessesExcluded = $true
   sourceCompiledAndViteMatched = $true
+  absoluteRelativeAndQuotedPathsMatched = $true
+  similarAndOtherProjectPathsExcluded = $true
   stopFailurePropagated = $true
   cases = @($normal, $failure)
 }
