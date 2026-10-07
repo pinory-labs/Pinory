@@ -204,7 +204,7 @@ export function createPluginHostApi(options: { pluginId: string; cwd?: string; e
   const cwd = options.cwd ?? process.cwd();
   const extensionKind = options.extensionKind ?? "plugin";
   const pluginResource = extensionKind === "plugin" ? [...discoverPluginResources({ cwd, agentDir, includeDisabled: true, tolerateInvalid: true })]
-    .reverse().find(resource => { try { return readPluginManifest(resource.path).id === options.pluginId; } catch { return false; } });
+    .reverse().find(resource => { try { return readPluginManifest(resource.path).id === options.pluginId; } catch { return false; } }) : undefined;
   const appResource = extensionKind === "app" ? [...discoverAppResources(cwd, agentDir)].reverse().find(resource => resource.manifest.id === options.pluginId) : undefined;
   const pluginManifest = pluginResource ? readPluginManifest(pluginResource.path) : undefined;
   const appManifest = appResource?.manifest;
