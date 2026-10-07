@@ -250,36 +250,60 @@ test("smart ordinary operations never enter the queue and retain the selected ex
   } finally { clearSecurityRuntime(projectDir); rmSync(projectDir, { recursive: true, force: true }); }
 });
 
-test("only supervisor-authorized enabled service starts skip smart background approval", async () => {
-  const projectDir = mkdtempSync(join(tmpdir(), "pinory-service-smart-"));
-  const request = { projectDir, capability: "plugin-run" as const, source: "plugin" as const,
-    operation: "service.start", resourceKind: "plugin" as const, resource: "demo:worker", background: true,
-    chain: [{ kind: "project" as const, id: projectDir }, { kind: "plugin" as const, id: "demo", label: "示例插件" }] };
+for (const kind of ["plugin", "app"] as const) {
+  test(`only supervisor-authorized enabled ${kind} service starts skip smart background approval`, async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "pinory-service-smart-"));
+    const request = { projectDir, capability: kind === "app" ? "app-run" as const : "plugin-run" as const, source: kind,
+      operation: "service.start", resourceKind: kind, resource: "demo:worker", background: true,
+      chain: [{ kind: "project" as const, id: projectDir }, { kind, id: "demo", label: "示例扩展" }] };
+    try {
+      writeProjectRuntimeSettings(projectDir, { approvalMode: "smart" });
+      const runtime = getSecurityRuntime(projectDir);
+      await authorizeExecutionAsync({ ...request, enabledPluginServiceStart: true });
+      assert.equal(runtime.approvals.list().length, 0);
+      const ordinaryStart = authorizeExecutionAsync(request);
+      assert.equal(runtime.approvals.list().length, 1, "A worker-supplied service.start string cannot claim the exemption");
+      assert.match(runtime.approvals.list()[0].decisionReason, /后台任务/);
+      runtime.approvals.approve(runtime.approvals.list()[0].id);
+      await ordinaryStart;
+      const sideEffect = authorizeExecutionAsync({ ...request, enabledPluginServiceStart: true,
+        capability: "command-execute", command: "node --version" });
+      assert.equal(runtime.approvals.list().length, 1, "The lifecycle exemption cannot allow background commands");
+      runtime.approvals.approve(runtime.approvals.list()[0].id);
+      await sideEffect;
+      await assert.rejects(authorizeExecutionAsync({ ...request, enabledPluginServiceStart: true,
+        capability: "command-execute", command: "sudo node --version" }), /sudo/);
+      writeProjectRuntimeSettings(projectDir, { approvalMode: "manual" });
+      const manualStart = authorizeExecutionAsync({ ...request, enabledPluginServiceStart: true });
+      const pending = runtime.approvals.list()[0];
+      assert.ok(pending, "Manual mode must still confirm enabled extension startup");
+      assert.equal(pending.request.capability, `${kind}.load`);
+      assert.equal(pending.request.resource?.kind, kind);
+      assert.equal(pending.request.principal.chain[1].label, "示例扩展");
+      assert.match(pending.decisionReason, /手动审批/);
+      runtime.approvals.approve(pending.id);
+      await manualStart;
+    } finally { clearSecurityRuntime(projectDir); rmSync(projectDir, { recursive: true, force: true }); }
+  });
+}
+
+test("remembered App authorization matches only its service and does not authorize a same-name plugin", async () => {
+  const projectDir = mkdtempSync(join(tmpdir(), "pinory-app-grant-"));
+  const request = { projectDir, capability: "app-run" as const, source: "app" as const,
+    operation: "service.start", resourceKind: "app" as const, resource: "demo:worker", background: true,
+    chain: [{ kind: "app" as const, id: "demo" }] };
   try {
-    writeProjectRuntimeSettings(projectDir, { approvalMode: "smart" });
-    const runtime = getSecurityRuntime(projectDir);
-    await authorizeExecutionAsync({ ...request, enabledPluginServiceStart: true });
-    assert.equal(runtime.approvals.list().length, 0);
-    const ordinaryStart = authorizeExecutionAsync(request);
-    assert.equal(runtime.approvals.list().length, 1, "A worker-supplied service.start string cannot claim the exemption");
-    assert.match(runtime.approvals.list()[0].decisionReason, /后台任务/);
-    runtime.approvals.approve(runtime.approvals.list()[0].id);
-    await ordinaryStart;
-    const sideEffect = authorizeExecutionAsync({ ...request, enabledPluginServiceStart: true,
-      capability: "command-execute", command: "node --version" });
-    assert.equal(runtime.approvals.list().length, 1, "The lifecycle exemption cannot allow background commands");
-    runtime.approvals.approve(runtime.approvals.list()[0].id);
-    await sideEffect;
-    await assert.rejects(authorizeExecutionAsync({ ...request, enabledPluginServiceStart: true,
-      capability: "command-execute", command: "sudo node --version" }), /sudo/);
     writeProjectRuntimeSettings(projectDir, { approvalMode: "manual" });
-    const manualStart = authorizeExecutionAsync({ ...request, enabledPluginServiceStart: true });
-    const pending = runtime.approvals.list()[0];
-    assert.ok(pending, "Manual mode must still confirm enabled plugin startup");
-    assert.equal(pending.request.principal.chain[1].label, "示例插件");
-    assert.match(pending.decisionReason, /手动审批/);
-    runtime.approvals.approve(pending.id);
-    await manualStart;
+    const runtime = getSecurityRuntime(projectDir);
+    const pending = authorizeExecutionAsync(request);
+    runtime.approvals.approve(runtime.approvals.list()[0].id, "project");
+    await pending;
+    writeProjectRuntimeSettings(projectDir, { approvalMode: "off" });
+    await authorizeExecutionAsync(request);
+    assert.equal(runtime.approvals.list().length, 0);
+    await assert.rejects(authorizeExecutionAsync({ ...request, resource: "demo:other" }), /不等待确认/);
+    await assert.rejects(authorizeExecutionAsync({ ...request, capability: "plugin-run", source: "plugin", resourceKind: "plugin",
+      chain: [{ kind: "plugin", id: "demo" }] }), /不等待确认/);
   } finally { clearSecurityRuntime(projectDir); rmSync(projectDir, { recursive: true, force: true }); }
 });
 

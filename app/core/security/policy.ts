@@ -28,6 +28,7 @@ const defaultEffects: Record<Capability, PermissionEffect> = {
   "mcp.connect": "ask",
   "mcp.invoke": "ask",
   "plugin.load": "ask",
+  "app.load": "ask",
   "plugin.install": "ask",
   "codemode.run": "ask",
   "task.schedule": "ask",
@@ -219,8 +220,9 @@ function matchesResourcePattern(pattern: string, request: CapabilityRequest): bo
           : resource.kind === "mcp" ? `${resource.server}:${resource.tool ?? ""}`
             : resource.kind === "plugin" ? resource.plugin
               : resource.kind === "task" ? resource.task
-                : resource.kind === "browser" ? `${resource.instance ?? ""}:${resource.origin ?? ""}`
-                  : resource.value;
+                : resource.kind === "app" ? resource.app
+                  : resource.kind === "browser" ? `${resource.instance ?? ""}:${resource.origin ?? ""}`
+                    : resource.value;
   if (pattern === "*") return true;
   if (pattern.endsWith("*")) return value.startsWith(pattern.slice(0, -1));
   return value === pattern;

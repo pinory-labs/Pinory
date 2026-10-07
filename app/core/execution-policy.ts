@@ -29,7 +29,7 @@ export type ExecutionRequest = {
   command?: string;
   networkHost?: string;
   background?: boolean;
-  /** Set only by the supervisor after checking that this plugin service is enabled.
+  /** Set only by the supervisor after checking that this extension service is enabled.
    * This exempts its lifecycle start, never its subsequent background operations. */
   enabledPluginServiceStart?: boolean;
   usesSecret?: boolean;
@@ -258,6 +258,7 @@ function createExecutionSecurityPolicy(projectDir: string, settings: ProjectRunt
   defaults["mcp.connect"] = requiresInteractiveApproval ? "ask" : "allow";
   defaults["mcp.invoke"] = requiresInteractiveApproval ? "ask" : "allow";
   defaults["plugin.load"] = requiresInteractiveApproval ? "ask" : "allow";
+  defaults["app.load"] = requiresInteractiveApproval ? "ask" : "allow";
   defaults["browser.control"] = requiresInteractiveApproval ? "ask" : "allow";
   defaults["codemode.run"] = requiresInteractiveApproval ? "ask" : "allow";
   if (settings.executionProfile === "isolated-strict") {
@@ -344,8 +345,9 @@ function approvalRequiredForSettings(request: ExecutionRequest, settings: Projec
 function requiresBackgroundApproval(request: ExecutionRequest): boolean {
   if (!request.background || !requiresApproval(request)) return false;
   const enabledServiceStart = request.enabledPluginServiceStart === true && !request.usesSecret
-    && request.capability === "plugin-run" && request.source === "plugin"
-    && request.operation === "service.start" && (request.resourceKind === "plugin" || request.resourceKind === "app");
+    && ((request.capability === "plugin-run" && request.source === "plugin" && request.resourceKind === "plugin")
+      || (request.capability === "app-run" && request.source === "app" && request.resourceKind === "app"))
+    && request.operation === "service.start";
   return !enabledServiceStart;
 }
 
@@ -359,6 +361,7 @@ function mapCapability(capability: ExecutionCapability): Capability {
     case "mcp-start": return "mcp.connect";
     case "mcp-invoke": return "mcp.invoke";
     case "plugin-run": return "plugin.load";
+    case "app-run": return "app.load";
     case "credential-use": return "secret.use";
     case "background-task": return "task.run";
     case "codemode": return "codemode.run";
@@ -370,7 +373,7 @@ function requiresApproval(request: ExecutionRequest): boolean {
   return request.capability === "browser-control" || request.usesSecret === true
     || request.capability === "file-write" || request.capability === "command-execute"
     || request.capability === "network-access" || request.capability === "mcp-start" || request.capability === "mcp-invoke"
-    || request.capability === "plugin-run" || request.capability === "credential-use"
+    || request.capability === "plugin-run" || request.capability === "app-run" || request.capability === "credential-use"
     || request.capability === "codemode" || request.capability === "process-management"
     || request.capability === "background-task";
 }

@@ -97,7 +97,6 @@ export function useTaskManager(options: {
   const planSaveStatus = ref("");
   const isDreamPromptEditorOpen = ref(false);
 
-  const tasksPluginResource = computed(() => extensionResources.value.find((resource) => resource.pluginId === tasksAppId || resource.manifest?.id === tasksAppId) ?? null);
   const isTasksPluginEnabled = computed(() => true);
   const tasksDisabledMessage = computed(() => "任务 App 尚未加载。");
   const taskChannelOptions = computed(() => createTaskChannelOptions(extensionResources.value));

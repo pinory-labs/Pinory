@@ -1,7 +1,7 @@
 import { onBeforeUnmount, onMounted, ref, watch, type InjectionKey, type Ref } from "vue";
 
 export type Resource = { kind: string; [key: string]: unknown };
-export type Principal = { sessionId?: string; taskId?: string; projectId?: string; pluginId?: string; mcpServerId?: string; chain?: Array<{ label?: string; id: string; kind: string }> };
+export type Principal = { sessionId?: string; taskId?: string; projectId?: string; pluginId?: string; appId?: string; mcpServerId?: string; chain?: Array<{ label?: string; id: string; kind: string }> };
 export type RequestSummary = { capability: string; operation: string; resource?: Resource; principal: Principal; source?: string; reason?: string; summary?: string };
 export type Approval = { id: string; request: RequestSummary; createdAt: string; expiresAt: string; decisionReason?: string };
 export type Grant = { id: string; capability: string; scope: string; resourcePattern?: string; operation?: string; createdAt: string; expiresAt?: string; revokedAt?: string };

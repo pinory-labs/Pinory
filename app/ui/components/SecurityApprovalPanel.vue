@@ -75,26 +75,32 @@ function capabilityLabel(value: string) {
   const labels: Record<string, string> = {
     "fs.read": "读取文件", "fs.write": "修改文件", "process.exec": "运行命令", "process.shell": "运行终端脚本",
     "process.spawn": "启动进程", "net.connect": "连接网络", "secret.use": "使用凭据", "browser.control": "控制浏览器",
-    "mcp.connect": "连接外部工具服务", "mcp.invoke": "调用外部工具", "plugin.load": "运行插件", "codemode.run": "用代码组合工具", "task.run": "运行任务"
+    "mcp.connect": "连接外部工具服务", "mcp.invoke": "调用外部工具", "plugin.load": "运行插件", "app.load": "运行应用", "codemode.run": "用代码组合工具", "task.run": "运行任务"
   };
   return labels[value] ?? value;
 }
 function pluginName(id: string, label?: string) {
   return label || props.plugins?.[id] || approvals.value.flatMap(item => item.request.principal.chain ?? []).find(item => item.kind === "plugin" && item.id === id)?.label || id;
 }
+function appName(id: string, label?: string) {
+  return label || approvals.value.flatMap(item => item.request.principal.chain ?? []).find(item => item.kind === "app" && item.id === id)?.label || id;
+}
 function sourceLabel(request: RequestSummary) {
+  const app = request.principal.chain?.filter(item => item.kind === "app").at(-1);
+  const appId = app?.id || request.principal.appId || (request.resource?.kind === "app" ? String(request.resource.app ?? "").split(":")[0] : "");
+  if (appId) return '应用 · ' + appName(appId, app?.label);
   const plugin = request.principal.chain?.filter(item => item.kind === "plugin").at(-1);
   const pluginId = plugin?.id || request.principal.pluginId || (request.resource?.kind === "plugin" ? String(request.resource.plugin ?? "").split(":")[0] : "");
   if (pluginId) return '插件 · ' + pluginName(pluginId, plugin?.label);
   const server = request.principal.chain?.find(item => item.kind === "mcp-server");
   const serverId = server?.id || request.principal.mcpServerId;
   if (serverId) return '外部工具 · ' + (server?.label || serverId);
-  if (request.source) return ({ pi: "AI 工具", rpc: "终端命令", mcp: "外部工具服务", plugin: "插件（名称未提供）", codemode: "工具组合代码", task: "后台任务", system: "应用" }[request.source] ?? request.source);
+  if (request.source) return ({ pi: "AI 工具", rpc: "终端命令", mcp: "外部工具服务", plugin: "插件（名称未提供）", app: "应用（名称未提供）", codemode: "工具组合代码", task: "后台任务", system: "应用" }[request.source] ?? request.source);
   const principal = request.principal.chain?.find(item => item.kind !== "project");
   return principal?.label || principal?.id || "应用";
 }
 function actionLabel(request: RequestSummary) {
-  return ({ "service.start": "启动插件服务", "plugin.service.network": "开启插件服务网络" }[request.operation] ?? capabilityLabel(request.capability));
+  return ({ "service.start": request.capability === "app.load" ? "启动应用服务" : "启动插件服务", "plugin.service.network": "开启插件服务网络", "app.service.network": "开启应用服务网络" }[request.operation] ?? capabilityLabel(request.capability));
 }
 function reasonLabel(item: Approval) {
   const reason = item.decisionReason || item.request.reason;
@@ -121,6 +127,7 @@ function resourceLabel(resource: Resource) {
     case "network": return String(resource.host ?? "网络") + (resource.port ? ':' + resource.port : "");
     case "mcp": return String(resource.server ?? "MCP") + (resource.tool ? ' · ' + resource.tool : "");
     case "plugin": { const [id, ...service] = String(resource.plugin ?? "").split(":"); return pluginName(id) + (service.length ? ' / ' + service.join(":") : ""); }
+    case "app": { const [id, ...service] = String(resource.app ?? "").split(":"); return appName(id) + (service.length ? ' / ' + service.join(":") : ""); }
     case "task": return String(resource.task ?? "后台任务");
     case "secret": return String(resource.provider ?? "凭据") + " · 已隐藏引用";
     case "browser": return String(resource.origin ?? resource.instance ?? "浏览器");

@@ -7,6 +7,7 @@ import { writeFileSync } from "node:fs";
 import { assertProjectPluginServiceExecutionAllowed, stopProjectPluginServicesForPlugin } from "./plugin-supervisor.ts";
 
 type TestProjectService = {
+  extensionKind: "app" | "plugin";
   pluginId: string;
   serviceId: string;
   cwd: string;
@@ -20,6 +21,7 @@ type TestProjectService = {
 test("strict plugin shutdown keeps an uninterruptible project service tracked", async () => {
   const projectDir = mkdtempSync(join(tmpdir(), "pinory-plugin-supervisor-"));
   const service: TestProjectService = {
+    extensionKind: "plugin",
     pluginId: "demo",
     serviceId: "worker",
     cwd: resolve(projectDir),
@@ -27,7 +29,7 @@ test("strict plugin shutdown keeps an uninterruptible project service tracked", 
     modulePromise: Promise.resolve({}),
     startPromise: Promise.resolve()
   };
-  const key = `${resolve(projectDir).toLowerCase()}|demo|worker`;
+  const key = `${resolve(projectDir).toLowerCase()}|plugin|demo|worker`;
   const registry = new Map<string, TestProjectService>([[key, service]]);
   const globals = globalThis as typeof globalThis & {
     __pinoryProjectPluginServices?: Map<string, TestProjectService>;

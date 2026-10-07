@@ -41,7 +41,6 @@ import { isSameOrInsideDirectory, pathKey } from "./path-utils.ts";
 import { agentDir, globalModelsFile, resourceExtensionsDir } from "./paths.ts";
 import { discoverPluginResources, type PluginResource } from "./plugin-discovery.ts";
 import { discoverAppResources } from "./apps/registry.ts";
-import { readAppManifest } from "./apps/manifest.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
 import {
   readPluginConfigState,
@@ -166,7 +165,8 @@ export type PluginProjectServiceStartRequest = {
   cwd: string;
   projectDir: string;
   pluginId: string;
-  serviceId: string;  pinory: PinoryHostApi;
+  serviceId: string;
+  pinory: PinoryHostApi;
 };
 
 export type PluginProjectServiceStopRequest = PluginProjectServiceStartRequest & {
@@ -179,7 +179,9 @@ export type PluginServerApiRequest = {
     projectDir: string;
     agentDir: string;
     pluginId: string;
-    apiId: string;    pinory: PinoryHostApi;
+    apiId: string;
+    extensionKind: ExtensionKind;
+    pinory: PinoryHostApi;
   };
 };
 

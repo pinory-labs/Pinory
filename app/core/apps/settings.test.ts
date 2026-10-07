@@ -45,7 +45,6 @@ test("App and plugin identities are independent even with the same package ID", 
   assert.deepEqual(readPluginConfigState(project, "same-name").effective, { mode: "plugin" });
   assert.deepEqual(settings(project).plugins.entries["same-name"], { enabled: false, config: { mode: "plugin" } });
   assert.equal(definition("same-name").enabled, false);
-  assert.ok(!discoverApps(project).some(app => app.packageId === "pinory-tasks"));
   const mixed = join(root, "mixed"); mkdirSync(mixed);
   writeFileSync(join(mixed, "plugin.json"), '{"id":"mixed","apps":[]}');
   assert.throws(() => readPluginManifest(mixed), /app.json/);

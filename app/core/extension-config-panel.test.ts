@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { runExtensionConfigPanelProcess } from "./extension-config-panel.ts";
 import { writeProjectRuntimeSettings } from "./project-settings.ts";
 import { extensionDataPath } from "../../resources/plugin-runtime/extension-data.ts";
+import { clearSecurityRuntime, getSecurityRuntime } from "./security/runtime.ts";
 
 test("App and plugin configuration RPC share private cwd, JSON context and execution boundaries", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-config-rpc-"));
@@ -26,4 +27,25 @@ test("App and plugin configuration RPC share private cwd, JSON context and execu
       kind: "app", id: "outside", installationScope: "project", dataScopes: ["global"], panel: { entry: "index.html", rpcEntry: "config.mjs" }, input: {} }));
     assert.equal(existsSync(extensionDataPath(isolated, "outside", "app")), false);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("configuration RPC approval keeps App and plugin identities separate", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-config-identity-"));
+  try {
+    writeProjectRuntimeSettings(root, { approvalMode: "manual" });
+    const source = join(root, "config.mjs");
+    writeFileSync(source, "console.log('{}');");
+    const runtime = getSecurityRuntime(root);
+    for (const kind of ["app", "plugin"] as const) {
+      const pending = runExtensionConfigPanelProcess({ projectDir: root, entryPath: source, kind, id: "fixture",
+        panel: { entry: "index.html", rpcEntry: "config.mjs" }, input: {} });
+      const approval = runtime.approvals.list()[0];
+      assert.ok(approval);
+      assert.equal(approval.request.capability, `${kind}.load`);
+      assert.equal(approval.request.resource?.kind, kind);
+      assert.equal(approval.request.principal.chain.at(-1)?.kind, kind);
+      runtime.approvals.approve(approval.id);
+      await pending;
+    }
+  } finally { clearSecurityRuntime(root); rmSync(root, { recursive: true, force: true }); }
 });

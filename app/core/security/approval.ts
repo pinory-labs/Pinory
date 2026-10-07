@@ -217,6 +217,7 @@ function resourcePattern(request: CapabilityRequest): string {
     case "secret": return `${resource.provider}:${resource.reference ?? ""}`;
     case "mcp": return `${resource.server}:${resource.tool ?? ""}`;
     case "plugin": return resource.plugin;
+    case "app": return resource.app;
     case "task": return resource.task;
     case "browser": return `${resource.instance ?? ""}:${resource.origin ?? ""}`;
     case "generic": return resource.value;

@@ -24,18 +24,22 @@ test("plugin host approvals keep plugin identity and the inherited caller chain"
   } finally { clearSecurityRuntime(projectDir); await rm(projectDir, { recursive: true, force: true }); }
 });
 
-test("plugin host API cannot claim the supervisor service-start exemption", async () => {
-  const projectDir = mkdtempSync(join(tmpdir(), "pinory-plugin-start-"));
-  try {
-    writeProjectRuntimeSettings(projectDir, { approvalMode: "smart" });
-    const host = createPluginHostApi({ pluginId: "example-plugin", cwd: projectDir });
-    const runtime = getSecurityRuntime(projectDir);
-    const pending = host.security.enforceExecution({ capability: "plugin-run", source: "plugin", operation: "service.start",
-      resourceKind: "plugin", resource: "example-plugin:worker", background: true, enabledPluginServiceStart: true });
-    const approval = runtime.approvals.list()[0];
-    assert.ok(approval);
-    assert.match(approval.decisionReason, /后台任务/);
-    runtime.approvals.approve(approval.id);
-    await pending;
-  } finally { clearSecurityRuntime(projectDir); await rm(projectDir, { recursive: true, force: true }); }
-});
+for (const kind of ["plugin", "app"] as const) {
+  test(`${kind} host API cannot claim the supervisor service-start exemption`, async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "pinory-plugin-start-"));
+    try {
+      writeProjectRuntimeSettings(projectDir, { approvalMode: "smart" });
+      const host = createPluginHostApi({ pluginId: "example-extension", cwd: projectDir, extensionKind: kind });
+      const runtime = getSecurityRuntime(projectDir);
+      const pending = host.security.enforceExecution({ capability: kind === "app" ? "app-run" : "plugin-run", source: kind, operation: "service.start",
+        resourceKind: kind, resource: "example-extension:worker", background: true, enabledPluginServiceStart: true });
+      const approval = runtime.approvals.list()[0];
+      assert.ok(approval);
+      assert.equal(approval.request.capability, `${kind}.load`);
+      assert.equal(approval.request.principal.chain.at(-1)?.kind, kind);
+      assert.match(approval.decisionReason, /后台任务/);
+      runtime.approvals.approve(approval.id);
+      await pending;
+    } finally { clearSecurityRuntime(projectDir); await rm(projectDir, { recursive: true, force: true }); }
+  });
+}
