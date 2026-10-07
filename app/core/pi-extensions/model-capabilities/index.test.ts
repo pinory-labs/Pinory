@@ -12,7 +12,7 @@ import type {
 } from "./index.ts";
 
 const testHome = mkdtempSync(join(tmpdir(), "pi-capability-tools-"));
-process.env.PIAGENTUI_HOME = testHome;
+process.env.PINORY_HOME = testHome;
 after(() => {
   assert.equal(dirname(testHome), resolve(tmpdir()));
   assert.ok(basename(testHome).startsWith("pi-capability-tools-"));
@@ -49,7 +49,7 @@ const onePixelPng = Buffer.from(
 );
 
 test("capability tools inject one compact active-tool prompt without duplicate metadata", async () => {
-  const previousKinds = process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS;
+  const previousKinds = process.env.PINORY_MODEL_CAPABILITY_KINDS;
   const handlers: BeforeAgentStartHandler[] = [];
   const eventNames: string[] = [];
   const tools: PromptTool[] = [];
@@ -64,7 +64,7 @@ test("capability tools inject one compact active-tool prompt without duplicate m
   } as unknown as ExtensionAPI;
 
   try {
-    process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS = "imageGeneration,videoGeneration,textToSpeech,speechToText";
+    process.env.PINORY_MODEL_CAPABILITY_KINDS = "imageGeneration,videoGeneration,textToSpeech,speechToText";
     modelCapabilities(pi);
 
     assert.deepEqual(tools.map((tool) => tool.name), ["image_generate", "video_generate", "text_to_speech", "speech_to_text"]);
@@ -82,8 +82,8 @@ test("capability tools inject one compact active-tool prompt without duplicate m
       "base\n\nCapability tools:\n- Use `image_generate` to create or edit images; pass image-to-image references in `inputImagePaths`. A detached generation ends the current turn, then wakes the session once with its result so you can continue the original request. Never poll, cancel, or resubmit it unless the user explicitly asks in a later turn."
     );
   } finally {
-    if (previousKinds === undefined) delete process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS;
-    else process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS = previousKinds;
+    if (previousKinds === undefined) delete process.env.PINORY_MODEL_CAPABILITY_KINDS;
+    else process.env.PINORY_MODEL_CAPABILITY_KINDS = previousKinds;
   }
 });
 
@@ -96,14 +96,14 @@ test("generation tool returns adaptation notes and actual parameters to the agen
   groups.imageGeneration = { defaultModel: "fixture/gpt-image-1", models: [createResolvedModel().model] };
   Object.assign(groups.imageGeneration.models[0]!, { id: "gpt-image-1", provider: "fixture", baseUrl: "https://fixture.example/v1", apiKey: "fixture-key" });
   saveCapabilityModelsConfig({ capabilityModels: groups });
-  const previousKinds = process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS;
+  const previousKinds = process.env.PINORY_MODEL_CAPABILITY_KINDS;
   type GenerationTool = { name: string; description: string; execute: (
     id: string, params: Record<string, unknown>, signal: undefined, update: undefined, ctx: ExtensionContext
   ) => Promise<{ content: { text: string }[]; details: { generationParameters?: unknown; parameterNotes?: string[] } }> };
   let tool: GenerationTool | undefined;
   const pi = { on() {}, registerTool(value: GenerationTool) { if (value.name === "image_generate") tool = value; } } as unknown as ExtensionAPI;
   try {
-    process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS = "imageGeneration";
+    process.env.PINORY_MODEL_CAPABILITY_KINDS = "imageGeneration";
     modelCapabilities(pi);
     assert.ok(tool);
     assert.match(tool.description, /preserving their requested values/);
@@ -123,8 +123,8 @@ test("generation tool returns adaptation notes and actual parameters to the agen
       assert.match(result.content.map(item => item.text).join("\n"), /参数适配：[\s\S]*size=1920x1080 已适配为 1536x1024/);
     });
   } finally {
-    if (previousKinds === undefined) delete process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS;
-    else process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS = previousKinds;
+    if (previousKinds === undefined) delete process.env.PINORY_MODEL_CAPABILITY_KINDS;
+    else process.env.PINORY_MODEL_CAPABILITY_KINDS = previousKinds;
   }
 });
 
@@ -147,13 +147,13 @@ test("saved defaults reach outgoing requests, call overrides win, and clearing s
   saveCapabilityModelsConfig({ capabilityModels: groups });
   type Tool = { name: string; execute: (id: string, params: Record<string, unknown>, signal: undefined, update: undefined, ctx: ExtensionContext) => Promise<unknown> };
   const tools = new Map<string, Tool>();
-  const previousKinds = process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS;
+  const previousKinds = process.env.PINORY_MODEL_CAPABILITY_KINDS;
   const ctx = { cwd: projectDir, modelRegistry: new ModelRegistry(await ModelRuntime.create({ modelsPath: null, authPath: join(testHome, "auth.json"), refreshOnCreate: false })),
     sessionManager: { getSessionId: () => "defaults-session", getLeafId: () => null } } as unknown as ExtensionContext;
   const images: Record<string, unknown>[] = [], speech: Record<string, unknown>[] = [], transcripts: Record<string, unknown>[] = [];
   let video: Record<string, unknown> | undefined;
   try {
-    process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS = "imageGeneration,videoGeneration,textToSpeech,speechToText";
+    process.env.PINORY_MODEL_CAPABILITY_KINDS = "imageGeneration,videoGeneration,textToSpeech,speechToText";
     modelCapabilities({ on() {}, registerTool(tool: Tool) { tools.set(tool.name, tool); } } as unknown as ExtensionAPI);
     const run = (name: string, params: Record<string, unknown>) => tools.get(name)!.execute("defaults-test", params, undefined, undefined, ctx);
     await withFetch(async (input, init) => {
@@ -193,8 +193,8 @@ test("saved defaults reach outgoing requests, call overrides win, and clearing s
     assert.deepEqual(transcripts, [{ language: "zh", prompt: "project terms" }, { language: "en", prompt: "other terms" }]);
     assert.deepEqual(video, { size: "720x1280", seconds: "8" });
   } finally {
-    if (previousKinds === undefined) delete process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS;
-    else process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS = previousKinds;
+    if (previousKinds === undefined) delete process.env.PINORY_MODEL_CAPABILITY_KINDS;
+    else process.env.PINORY_MODEL_CAPABILITY_KINDS = previousKinds;
   }
 });
 
@@ -518,7 +518,7 @@ test("image request timeout is explicit and never retries a paid generation", as
       }),
       (error: unknown) => {
         assert.ok(error instanceof CapabilityRequestTimeoutError);
-        assert.equal(error.code, "PIAGENTUI_CAPABILITY_REQUEST_TIMEOUT");
+        assert.equal(error.code, "PINORY_CAPABILITY_REQUEST_TIMEOUT");
         assert.match(error.message, /上游任务可能仍在运行或计费/);
         return true;
       }

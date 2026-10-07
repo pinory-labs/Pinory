@@ -1,4 +1,5 @@
-import { dirname, join, resolve } from "node:path";
+import { extensionDataPath } from "../../resources/plugin-runtime/extension-data.ts";
+import { dirname, resolve } from "node:path";
 import { isSameOrInsideDirectory } from "./path-utils.ts";
 import { recordExecutionAudit } from "./execution-audit.ts";
 import { readProjectRuntimeSettings, type ProjectRuntimeSettings } from "./project-settings.ts";
@@ -7,7 +8,7 @@ import { createDefaultSecurityPolicy, findDangerousCommandReason as findSecurity
 import { getSecurityRuntime } from "./security/runtime.ts";
 import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
 import { agentDir, resourcesDir } from "./paths.ts";
-import type { AuthorizationResult, Capability, CapabilityRequest, ResourceSelector, ExecutionConstraints } from "./security/types.ts";
+import type { Capability, CapabilityRequest, ResourceSelector, ExecutionConstraints } from "./security/types.ts";
 import type { AuthorizedExecution } from "./security/runner.ts";
 import { effectiveExtensionDataScopes, type DirectoryAccessScope, type ExtensionDataScope, type ExtensionInstallationScope } from "../shared/extension-scope.ts";
 
@@ -109,15 +110,15 @@ export function enforceExecution(request: ExecutionRequest): void {
   request = bindExecutionContext(request);
   const settings = readProjectRuntimeSettings(request.projectDir);
   request = applyDirectoryAccessBoundary(request, settings);
-  const legacyDecision = evaluateExecutionRequest(request, settings);
-  if (legacyDecision.effect !== "allow") {
-    recordExecutionAudit({ request, decision: legacyDecision });
-    throw new ExecutionPolicyError(legacyDecision, request);
+  const projectDecision = evaluateExecutionRequest(request, settings);
+  if (projectDecision.effect !== "allow") {
+    recordExecutionAudit({ request, decision: projectDecision });
+    throw new ExecutionPolicyError(projectDecision, request);
   }
-  const policy = createCompatibilitySecurityPolicy(request.projectDir, settings);
+  const policy = createExecutionSecurityPolicy(request.projectDir, settings);
   const broker = getSecurityRuntime(request.projectDir, settings).broker;
   broker.setPolicy(policy);
-  const capabilityRequest = toCapabilityRequest(request, settings, legacyDecision.reason);
+  const capabilityRequest = toCapabilityRequest(request, settings, projectDecision.reason);
   const result = broker.authorize(capabilityRequest);
   const decision: ExecutionDecision = { effect: result.effect, reason: result.reason };
   recordExecutionAudit({ request, decision });
@@ -137,15 +138,15 @@ export async function authorizeExecutionAsync(request: ExecutionRequest): Promis
   request = bindExecutionContext(request);
   const settings = readProjectRuntimeSettings(request.projectDir);
   request = applyDirectoryAccessBoundary(request, settings);
-  const legacyDecision = evaluateExecutionRequest(request, settings);
-  if (legacyDecision.effect === "deny") {
-    recordExecutionAudit({ request, decision: legacyDecision });
-    throw new ExecutionPolicyError(legacyDecision, request);
+  const projectDecision = evaluateExecutionRequest(request, settings);
+  if (projectDecision.effect === "deny") {
+    recordExecutionAudit({ request, decision: projectDecision });
+    throw new ExecutionPolicyError(projectDecision, request);
   }
-  const policy = createCompatibilitySecurityPolicy(request.projectDir, settings);
+  const policy = createExecutionSecurityPolicy(request.projectDir, settings);
   const runtime = getSecurityRuntime(request.projectDir, settings);
   runtime.broker.setPolicy(policy);
-  const capabilityRequest = toCapabilityRequest(request, settings, legacyDecision.reason);
+  const capabilityRequest = toCapabilityRequest(request, settings, projectDecision.reason);
   const result = await withSecurityContext({
     projectDir: request.projectDir,
     sessionId: request.sessionId,
@@ -190,11 +191,8 @@ function bindExecutionContext(request: ExecutionRequest): ExecutionRequest {
 
 /** Resolve the declared extension scope against the active isolation roots. */
 export function applyDirectoryAccessBoundary(request: ExecutionRequest, settings: ProjectRuntimeSettings): ExecutionRequest {
-  const isolationRoots = request.constraints?.roots?.length
-    ? request.constraints.roots
-    : settings.executionProfile === "isolated-strict" || settings.directoryRestriction === "project"
-      ? [request.projectDir]
-      : undefined;
+  const isolationRoots = intersectDirectoryRoots(request.constraints?.roots,
+    settings.executionProfile === "isolated-strict" || settings.directoryRestriction === "project" ? [request.projectDir] : undefined);
   const scope = request.directoryAccess ?? "unrestricted";
   const extensionId = request.extensionId ?? principalExtensionId(request);
   const dataRoots = scope === "data" ? extensionDataRoots(request.projectDir, extensionId, request.extensionKind,
@@ -215,12 +213,8 @@ export function applyDirectoryAccessBoundary(request: ExecutionRequest, settings
 }
 
 export function extensionDataRoot(projectDir: string, extensionId?: string, kind: ExecutionRequest["extensionKind"] = "plugin"): string | undefined {
-  if (!extensionId || !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(extensionId)) return undefined;
-  const parts = extensionId.split(":").filter(Boolean);
-  const directory = kind === "app" && parts.length > 1
-    ? ["apps", parts[0]!, parts.slice(1).join(":")]
-    : [kind === "skill" ? "skills" : kind === "app" ? "apps" : "plugins", extensionId];
-  return join(resolve(projectDir), ".pi", "data", ...directory.map(item => item.replaceAll(":", "_")));
+  if (!extensionId) return undefined;
+  try { return extensionDataPath(projectDir, extensionId, kind); } catch { return undefined; }
 }
 
 function extensionDataRoots(projectDir: string, extensionId: string | undefined, kind: ExecutionRequest["extensionKind"] = "plugin",
@@ -239,12 +233,12 @@ function principalExtensionId(request: ExecutionRequest): string | undefined {
 }
 
 function intersectDirectoryRoots(declared?: string[], isolation?: string[]): string[] | undefined {
-  if (!declared?.length) return isolation;
-  if (!isolation?.length) return declared;
+  if (declared === undefined) return isolation;
+  if (isolation === undefined) return declared;
   const result: string[] = [];
   for (const left of declared) for (const right of isolation) {
-    if (isSameOrInsideDirectory(left, right)) result.push(resolve(left));
-    else if (isSameOrInsideDirectory(right, left)) result.push(resolve(right));
+    if (isSameOrInsideDirectory(left, right)) result.push(resolve(right));
+    else if (isSameOrInsideDirectory(right, left)) result.push(resolve(left));
   }
   return [...new Set(result)];
 }
@@ -253,7 +247,7 @@ export function findDangerousCommandReason(command: string): string | undefined 
   return findSecurityDangerousCommandReason(command);
 }
 
-function createCompatibilitySecurityPolicy(projectDir: string, settings: ProjectRuntimeSettings) {
+function createExecutionSecurityPolicy(projectDir: string, settings: ProjectRuntimeSettings) {
   const policy = createDefaultSecurityPolicy(settings.directoryRestriction === "project" || settings.executionProfile === "isolated-strict" ? [projectDir] : []);
   const defaults = policy.defaults;
   const requiresInteractiveApproval = settings.approvalMode === "manual";
@@ -330,7 +324,7 @@ function toCapabilityRequest(request: ExecutionRequest, settings: ProjectRuntime
     interactive: !request.background,
     parentRequestId: request.parentRequestId,
     source: request.source,
-    approvalRequired: legacyApprovalRequired(request, settings),
+    approvalRequired: approvalRequiredForSettings(request, settings),
     constraints: request.constraints
   };
 }
@@ -339,7 +333,7 @@ function isPathResource(request: ExecutionRequest): boolean {
   return !request.resourceKind || request.resourceKind === "path";
 }
 
-function legacyApprovalRequired(request: ExecutionRequest, settings: ProjectRuntimeSettings): boolean {
+function approvalRequiredForSettings(request: ExecutionRequest, settings: ProjectRuntimeSettings): boolean {
   if (settings.approvalMode === "manual") return requiresApproval(request);
   return requiresBackgroundApproval(request);
 }

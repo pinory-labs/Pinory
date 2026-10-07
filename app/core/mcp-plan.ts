@@ -47,7 +47,7 @@ export async function collectMcpServerPlans(options: {
 
   for (const resource of discoverPluginResources(options)) {
     const manifest = readPluginManifest(resource.path);
-    if (manifest.id === "pi-browser-automation") continue;
+    if (manifest.id === "pinory-browser") continue;
     if (!manifest.mcp?.servers) continue;
     const pluginConfig = readPluginConfigState(options.cwd, manifest.id, manifest, options.agentDir).effective;
     const resolvedSecrets = resolvePluginSecrets(manifest.secrets, pluginConfig);

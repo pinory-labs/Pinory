@@ -54,7 +54,7 @@ export async function runLoop(options: LoopRunOptions): Promise<LoopRunResult> {
 
 	for (let step = 1; step <= maxSteps; step += 1) {
 		if (Date.now() >= deadlineMs) {
-			return budgetExhausted(options.runId, step - 1, startedAt, lastResult);
+			return budgetExhausted(step - 1, startedAt, lastResult);
 		}
 		const control = await waitWhilePaused(options, step, startedAt);
 		if (control) return control;
@@ -125,7 +125,7 @@ export async function runLoop(options: LoopRunOptions): Promise<LoopRunResult> {
 			};
 		}
 		if (step === maxSteps) {
-			return budgetExhausted(options.runId, step, startedAt, result);
+			return budgetExhausted(step, startedAt, result);
 		}
 		prompt = buildContinuationPrompt({
 			step: step + 1,
@@ -135,7 +135,7 @@ export async function runLoop(options: LoopRunOptions): Promise<LoopRunResult> {
 		});
 	}
 
-	return budgetExhausted(options.runId, maxSteps, startedAt, lastResult);
+	return budgetExhausted(maxSteps, startedAt, lastResult);
 }
 
 async function isCancelRequested(options: LoopRunOptions): Promise<boolean> {
@@ -237,7 +237,7 @@ function limitContext(text: string): string {
 	return text.slice(text.length - MAX_CONTEXT_CHARS);
 }
 
-function budgetExhausted(runId: string, stepCount: number, startedAt: number, lastResult: LoopStepResult | undefined): LoopRunResult {
+function budgetExhausted(stepCount: number, startedAt: number, lastResult: LoopStepResult | undefined): LoopRunResult {
 	return {
 		ok: false,
 		message: formatLoopSummary("budget-exhausted", stepCount, lastResult ? stripLoopMarkers(lastResult.message) : "长任务未完成。"),

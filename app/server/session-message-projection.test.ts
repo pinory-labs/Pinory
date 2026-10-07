@@ -88,7 +88,7 @@ test("projects media task completion entries without adding base64 to the sessio
       id: "media-result",
       parentId: "user",
       timestamp,
-      customType: "piagentui.media-task",
+      customType: "pinory.media-task",
       content: "图片生成任务已完成：\n\n![生成图片](<Attachments/result.png>)",
       display: true,
       details: {

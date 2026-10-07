@@ -204,7 +204,7 @@ export async function startFeishuScan(dataDir: string, config: FeishuConfig): Pr
     throw new Error("飞书没有返回可扫码的应用注册二维码");
   }
   const qrUrl = new URL(begin.verification_uri_complete);
-  qrUrl.searchParams.set("from", "piagentui_onboard");
+  qrUrl.searchParams.set("from", "pinory_onboard");
   qrUrl.searchParams.set("tp", "ob_cli_app");
   const intervalSeconds = clampInt(begin.interval, 1, 30, 5);
   const expireSeconds = clampInt(begin.expire_in, 60, 3600, 600);

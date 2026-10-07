@@ -140,7 +140,7 @@ HTTP+SSE 是 `2024-11-05` 时代的标准远程传输，`2025-03-26` 起由 Stre
 
 “隔离”指兼容代码分支与导入分离，并非额外启动一个兼容服务。官方 SDK v2 不再提供旧 HTTP+SSE 客户端，因此旧服务仍需要 v1 兼容分支。2026-07-28 只允许 stdio 或 Streamable HTTP。SDK2 禁止 schema 失配后自动重提交可能有副作用的调用；HTTP 恢复也不重放工具调用。协议选择和认证配置参与缓存及 runtime 标识。
 
-延迟工具使用 Pi 原生 `exposure: "deferred"`。搜索保留历史工具名 `piagentui_search_tools`，英文由 Pi 原生搜索器排序和激活，准确名称、中文和插件目录由小型兼容层补足；不联网、不调用模型。默认 eager 行为保持。
+延迟工具使用 Pi 原生 `exposure: "deferred"`。搜索保留历史工具名 `pinory_search_tools`，英文由 Pi 原生搜索器排序和激活，准确名称、中文和插件目录由小型兼容层补足；不联网、不调用模型。默认 eager 行为保持。
 
 ## 超时、进度和取消
 
@@ -167,19 +167,19 @@ worker 意外退出后不会后台无限重启，也不会重放可能有副作�
 ```json
 {
   "type": "string",
-  "x-piagentui-sensitive": true
+  "x-pinory-sensitive": true
 }
 ```
 
-界面、MCP 进度、结果、错误和受控 stderr 使用固定 `[REDACTED]`，不显示秘密长度。最终 assistant tool call 在会话落盘前会把标记字段替换为仅当前会话内存有效的 `piagentui-secret://...` 引用，执行时临时 hydrate。服务重启后引用失效，重试必须重新提供秘密，不会从普通历史参数恢复明文。
+界面、MCP 进度、结果、错误和受控 stderr 使用固定 `[REDACTED]`，不显示秘密长度。最终 assistant tool call 在会话落盘前会把标记字段替换为仅当前会话内存有效的 `pinory-secret://...` 引用，执行时临时 hydrate。服务重启后引用失效，重试必须重新提供秘密，不会从普通历史参数恢复明文。
 
-`x-piagentui-sensitive` 适合本轮用户直接输入但不应落盘的敏感参数。需要重复使用的外部秘密必须走 `SecretRef` 与 Secret Broker，不能把明文写进 MCP manifest、插件配置或工具参数。完整规则见 `secrets.md`。
+`x-pinory-sensitive` 适合本轮用户直接输入但不应落盘的敏感参数。需要重复使用的外部秘密必须走 `SecretRef` 与 Secret Broker，不能把明文写进 MCP manifest、插件配置或工具参数。完整规则见 `secrets.md`。
 
 声明 `secrets.permissions` 的 stdio worker 只在真实启动时获得内存态 Broker 身份；普通 worker 不获得相关环境变量。主进程中的外部 Provider 凭据不会继承到普通 MCP worker，也不允许通过 `mcp.servers.<server>.env` 显式写回保留字段。Broker 解析出的值会在 lease 存续期间动态加入当前 runtime 的结果与 stderr 脱敏集合，release 或自动过期后移除。本地保险库和 Docker Secrets 的完整规则见 `secrets.md`。
 
 模型供应商已经收到的请求、第三方 MCP server 自己绕过 Broker 写出的日志，以及绕过 schema 和 SecretRef 契约的插件私有持久化不属于平台能够反向清除的范围。
 
-凭据使用采用统一弹窗：锁定的本地保险库在该弹窗输入主密码并允许，已解锁时只需允许。授权按宿主当前 Agent 任务、plugin/runtime、完整 SecretRef 和 action 限定，并覆盖该凭据的账号及秘密值；每次消费仍使用独立 nonce 和短期 lease。宿主把任务标识放入 `_meta.piagentuiSecretTaskId`，不写入模型工具参数，任务结束或取消立即撤销。非浏览器操作不要求网站；浏览器输入额外绑定当前页面或 iframe 的真实 HTTP(S) origin。工作流使用子任务，完成、失败、取消和暂停后关闭，恢复时重新授权。未适配任务标识的 worker 保持单次使用确认。
+凭据使用采用统一弹窗：锁定的本地保险库在该弹窗输入主密码并允许，已解锁时只需允许。授权按宿主当前 Agent 任务、plugin/runtime、完整 SecretRef 和 action 限定，并覆盖该凭据的账号及秘密值；每次消费仍使用独立 nonce 和短期 lease。宿主把任务标识放入 `_meta.pinorySecretTaskId`，不写入模型工具参数，任务结束或取消立即撤销。非浏览器操作不要求网站；浏览器输入额外绑定当前页面或 iframe 的真实 HTTP(S) origin。工作流使用子任务，完成、失败、取消和暂停后关闭，恢复时重新授权。未适配任务标识的 worker 保持单次使用确认。
 
 ## Worker 状态
 
@@ -219,6 +219,6 @@ mcp__<plugin-id>__<server-name>__<tool-name>
 
 ## 内置浏览器兼容入口
 
-浏览器的 58 个工具由 `app/core/browser/plan.ts` 登记，静态 schema 位于 `resources/browser/tools.json`。继续使用旧限定名 `mcp__pi_browser_automation__browser__*`，按需加载 schema；更新目录不启动 Worker。核心服务由 `app/core/browser/service.ts` 通过 ExecutionRunner 管理，一个项目只有一个 Worker，面板与工具共用它。
+浏览器的 58 个工具由 `app/core/browser/plan.ts` 登记，静态 schema 位于 `resources/browser/tools.json`。继续使用旧限定名 `mcp__pinory_browser__browser__*`，按需加载 schema；更新目录不启动 Worker。核心服务由 `app/core/browser/service.ts` 通过 ExecutionRunner 管理，一个项目只有一个 Worker，面板与工具共用它。
 
 旧浏览器插件 manifest 不再登记 MCP、面板或账号数据。通用 bridge 不再对核心浏览器重复申请 `mcp.invoke`，实际操作在核心申请 `browser.control`；旧明确的浏览器工具拒绝仍有效。插件 SDK 调用见 [browser.md](browser.md)，审批与执行位置见 [security.md](security.md)。

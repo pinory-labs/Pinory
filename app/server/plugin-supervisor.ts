@@ -36,7 +36,7 @@ type LoadedProjectService = {
 };
 
 declare global {
-  var __piAgentUiProjectPluginServices: Map<string, LoadedProjectService> | undefined;
+  var __pinoryProjectPluginServices: Map<string, LoadedProjectService> | undefined;
 }
 
 let reconcileQueue: Promise<void> = Promise.resolve();
@@ -336,8 +336,7 @@ async function callProjectServiceStart(
     projectDir,
     pluginId,
     serviceId,
-    pinory: hostApi,
-    piagentui: hostApi
+    pinory: hostApi
   };
   await start(request);
 }
@@ -466,8 +465,7 @@ async function stopLoadedProjectService(
       pluginId: service.pluginId,
       serviceId: service.serviceId,
       reason: serviceStopReason(reason),
-      pinory: hostApi,
-      piagentui: hostApi
+      pinory: hostApi
     };
     service.stopPromise ??= Promise.resolve(stop(request));
     await withTimeout(
@@ -526,10 +524,10 @@ function resolveProjectServiceEntry(pluginPath: string, entry: string): string {
 }
 
 function projectServiceRegistry(): Map<string, LoadedProjectService> {
-  if (!globalThis.__piAgentUiProjectPluginServices) {
-    globalThis.__piAgentUiProjectPluginServices = new Map();
+  if (!globalThis.__pinoryProjectPluginServices) {
+    globalThis.__pinoryProjectPluginServices = new Map();
   }
-  return globalThis.__piAgentUiProjectPluginServices;
+  return globalThis.__pinoryProjectPluginServices;
 }
 
 function serviceKey(service: LoadedProjectService): string {

@@ -1,7 +1,7 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { importedPluginManifest } from "../../resources/plugin-runtime/import-plugin-manifest.ts";
+import { cpSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { agentDir } from "./paths.ts";
-import type { JsonValue } from "./types.ts";
 import { readAppManifest } from "./apps/manifest.ts";
 
 export type ResourceImportKind = "app" | "plugin" | "skill";
@@ -257,37 +257,7 @@ function readPluginManifestInfo(pluginDir: string): ManifestInfo {
 
 function writeMigratedPluginManifest(targetPath: string, sourcePath: string): void {
   const sourceManifest = readPluginManifestInfo(sourcePath);
-  const raw = sourceManifest.raw;
-  const migrated: Record<string, JsonValue> = {
-    id: sourceManifest.id,
-    name: sourceManifest.name,
-    skills: sourceManifest.skills,
-    runtimeEntries: sourceManifest.runtimeEntries
-  };
-  const description = readNonEmptyString(raw.description);
-  const version = readNonEmptyString(raw.version);
-  const lifecycle = toJsonValue(raw.lifecycle);
-  const projectServices = toJsonValue(raw.projectServices);
-  const serverApis = toJsonValue(raw.serverApis);
-  const configPanel = toJsonValue(raw.configPanel);
-  const uiPanels = toJsonValue(raw.uiPanels);
-  const configSchema = toJsonValue(raw.configSchema);
-  const uiHints = toJsonValue(raw.uiHints);
-  const mcp = toJsonValue(raw.mcp);
-  const channels = toJsonValue(raw.channels);
-  const capabilities = migrateOpenClawCapabilities(raw);
-  if (description) migrated.description = description;
-  if (version) migrated.version = version;
-  if (lifecycle !== undefined) migrated.lifecycle = lifecycle;
-  if (projectServices !== undefined) migrated.projectServices = projectServices;
-  if (serverApis !== undefined) migrated.serverApis = serverApis;
-  if (configPanel !== undefined) migrated.configPanel = configPanel;
-  if (uiPanels !== undefined) migrated.uiPanels = uiPanels;
-  if (mcp !== undefined) migrated.mcp = mcp;
-  if (channels !== undefined) migrated.channels = channels;
-  if (capabilities !== undefined) migrated.capabilities = capabilities;
-  if (configSchema !== undefined) migrated.configSchema = configSchema;
-  if (uiHints !== undefined) migrated.uiHints = uiHints;
+  const migrated = importedPluginManifest(sourceManifest.raw, sourceManifest.id, sourceManifest.runtimeEntries);
 
   writeFileSync(join(targetPath, "plugin.json"), `${JSON.stringify(migrated, null, 2)}\n`, "utf8");
   rmSync(join(targetPath, "openclaw.plugin.json"), { force: true });
@@ -301,12 +271,6 @@ function readPluginRuntimeEntries(pluginDir: string, manifestFileName: string, r
   const packageJson = readJsonObject(packagePath);
   const openClaw = isRecord(packageJson.openclaw) ? packageJson.openclaw : undefined;
   return readStringArray(openClaw?.extensions);
-}
-
-function migrateOpenClawCapabilities(raw: Record<string, unknown>): JsonValue | undefined {
-  const contracts = isRecord(raw.contracts) ? toJsonValue(raw.contracts) : undefined;
-  if (!isRecord(contracts)) return undefined;
-  return { contracts };
 }
 
 function importSourceRoot(preview: ResourceImportPreview): string {
@@ -370,22 +334,6 @@ function readNonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
 }
 
-function toJsonValue(value: unknown): JsonValue | undefined {
-  if (value === undefined) return undefined;
-  if (value === null || typeof value === "boolean" || typeof value === "number" || typeof value === "string") return value;
-  if (Array.isArray(value)) {
-    return value
-      .map((item) => toJsonValue(item))
-      .filter((item): item is JsonValue => item !== undefined);
-  }
-  if (!isRecord(value)) return undefined;
-  const result: Record<string, JsonValue> = {};
-  for (const [key, item] of Object.entries(value)) {
-    const jsonValue = toJsonValue(item);
-    if (jsonValue !== undefined) result[key] = jsonValue;
-  }
-  return result;
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

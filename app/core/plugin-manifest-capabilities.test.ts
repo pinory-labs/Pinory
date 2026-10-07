@@ -6,7 +6,7 @@ import test from "node:test";
 import { readPluginManifest, readPluginSkillPaths } from "./plugin-manifest.ts";
 
 test("normalizes Pinory contracts, tool metadata, and activation without loading runtime code", () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-openclaw-manifest-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-openclaw-manifest-"));
   try {
     writeFileSync(join(root, "plugin.json"), JSON.stringify({
       id: "sample",
@@ -48,7 +48,7 @@ test("OpenClaw packages require explicit import migration before runtime discove
 });
 
 test("rejects manifest Skill paths outside the plugin root", () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-plugin-skill-boundary-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-plugin-skill-boundary-"));
   const plugin = join(root, "plugin");
   const outside = join(root, "outside", "SKILL.md");
   try {

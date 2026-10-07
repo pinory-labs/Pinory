@@ -1,17 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createMcpConnection, type HostMcpConnection } from "./mcp-client.ts";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { agentDir, cacheDir, runtimeDir } from "./paths.ts";
-import { writeJsonAtomic } from "./brand-migration.ts";
+import { writeJsonAtomic } from "./json-file.ts";
 import { registerMcpRuntime, waitForMcpProcessExit } from "./mcp-runtime-registry.ts";
 import { collectSensitiveValues } from "./mcp-security.ts";
 import type { McpServerPlan } from "./mcp-plan.ts";
 import { pathKey } from "./path-utils.ts";
 import { authorizeExecutionAsync } from "./execution-policy.ts";
 import { createMcpWorkerEnvironment } from "./mcp-worker-env.ts";
-import type { JsonValue, UiMcpServerConfig, UiMcpToolConfig } from "./types.ts";
+import type { JsonValue, UiMcpToolConfig } from "./types.ts";
 
 type JsonObject = Record<string, unknown>;
 
@@ -254,10 +254,6 @@ export function mcpServerPlanFingerprint(plan: McpServerPlan): string {
 }
 
 export function mcpServerSchemaFingerprint(plan: McpServerPlan): string {
-  return schemaFingerprint(plan, false);
-}
-
-function schemaFingerprint(plan: McpServerPlan, legacy: boolean): string {
   const hashInput = JSON.stringify({
     pluginId: plan.pluginId,
     pluginPath: pathKey(plan.pluginPath),
@@ -265,8 +261,8 @@ function schemaFingerprint(plan: McpServerPlan, legacy: boolean): string {
     manifestFingerprint: plan.manifestFingerprint,
     serverName: plan.serverName,
     transport: plan.config.transport,
-    ...(!legacy ? { protocolVersion: plan.config.protocolVersion,
-      authenticationScope: plan.config.transport !== "stdio" || plan.secrets?.permissions.length ? pathKey(plan.projectPath) : undefined } : {}),
+    protocolVersion: plan.config.protocolVersion,
+    authenticationScope: plan.config.transport !== "stdio" || plan.secrets?.permissions.length ? pathKey(plan.projectPath) : undefined,
     command: plan.config.command,
     args: plan.config.args,
     cwd: plan.config.cwd ? pathKey(plan.config.cwd) : undefined,
@@ -287,8 +283,7 @@ function schemaFingerprint(plan: McpServerPlan, legacy: boolean): string {
 function readCompatibleMcpTools(plan: McpServerPlan): UiMcpToolConfig[] | undefined {
   if (!existsSync(mcpToolCacheDir)) return undefined;
   const schemaFingerprint = mcpServerSchemaFingerprint(plan);
-  const legacyFingerprint = plan.config.protocolVersion === undefined ? legacySchemaFingerprint(plan) : undefined;
-  let latest: { generatedAt: string; tools: UiMcpToolConfig[]; legacy: boolean } | undefined;
+  let latest: { generatedAt: string; tools: UiMcpToolConfig[] } | undefined;
   for (const name of readdirSync(mcpToolCacheDir)) {
     if (!name.endsWith(".json")) continue;
     try {
@@ -297,23 +292,17 @@ function readCompatibleMcpTools(plan: McpServerPlan): UiMcpToolConfig[] | undefi
       if (parsed.pluginId !== plan.pluginId || parsed.serverName !== plan.serverName) continue;
       if (typeof parsed.pluginPath !== "string" || pathKey(parsed.pluginPath) !== pathKey(plan.pluginPath)) continue;
       if (parsed.pluginVersion !== plan.pluginVersion || parsed.manifestFingerprint !== plan.manifestFingerprint) continue;
-      const legacy = !!legacyFingerprint && parsed.schemaFingerprint === legacyFingerprint
-        && typeof parsed.projectPath === "string" && pathKey(parsed.projectPath) === pathKey(plan.projectPath)
-        && parsed.configFingerprint === hashJson({ projectPath: pathKey(plan.projectPath), schemaFingerprint: legacyFingerprint });
-      if (parsed.schemaFingerprint !== schemaFingerprint && !legacy) continue;
+      if (parsed.schemaFingerprint !== schemaFingerprint) continue;
       const tools = readValidatedCachedTools(parsed);
       if (!tools) continue;
       const generatedAt = typeof parsed.generatedAt === "string" ? parsed.generatedAt : "";
-      if (!latest || generatedAt > latest.generatedAt) latest = { generatedAt, tools, legacy };
+      if (!latest || generatedAt > latest.generatedAt) latest = { generatedAt, tools };
     } catch {
       continue;
     }
   }
-  if (latest?.legacy) writeMcpToolCache(plan, latest.tools);
   return latest?.tools;
 }
-
-function legacySchemaFingerprint(plan: McpServerPlan): string { return schemaFingerprint(plan, true); }
 
 function readValidatedCachedTools(value: unknown): UiMcpToolConfig[] | undefined {
   if (!isObject(value) || value.status !== "fresh" || !Array.isArray(value.tools)) return undefined;

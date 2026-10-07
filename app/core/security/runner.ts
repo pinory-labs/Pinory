@@ -329,7 +329,7 @@ function buildEnvironment(requested: Record<string, string> | undefined, allowed
   // launchers use these markers to reject an unmanaged escape path.
   env.PINORY_RUNNER_MANAGED = "1";
   env.PINORY_RUNNER_BACKEND = backend;
-  env.PIAGENTUI_REQUIRE_RUNNER = "1";
+  env.PINORY_REQUIRE_RUNNER = "1";
   return env;
 }
 
@@ -338,7 +338,7 @@ function normalizeEnvironmentKey(key: string): string {
 }
 
 function isSecretEnvironmentName(name: string): boolean {
-  return /(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH)/i.test(name) || /(?:PINORY|PIAGENTUI).*BROKER/i.test(name);
+  return /(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH)/i.test(name) || /PINORY.*BROKER/i.test(name);
 }
 
 function prepareCommand(
@@ -499,7 +499,7 @@ function resolveContainerUser(constraints: ExecutionConstraints): string {
 }
 
 function isContainerEnvironmentKey(key: string, allowed: string[] | undefined): boolean {
-  if (["LANG", "LANGUAGE", "LC_ALL", "TERM", "CI", "NO_COLOR", "PINORY_RUNNER_MANAGED", "PINORY_RUNNER_BACKEND", "PIAGENTUI_REQUIRE_RUNNER"].includes(key.toUpperCase())) return true;
+  if (["LANG", "LANGUAGE", "LC_ALL", "TERM", "CI", "NO_COLOR", "PINORY_RUNNER_MANAGED", "PINORY_RUNNER_BACKEND", "PINORY_REQUIRE_RUNNER"].includes(key.toUpperCase())) return true;
   return Boolean(allowed?.some((item) => normalizeEnvironmentKey(item) === normalizeEnvironmentKey(key))
     && !/^(?:PATH|PATHEXT|COMSPEC|SystemRoot|WINDIR|TEMP|TMP|HOME|USERPROFILE|APPDATA|LOCALAPPDATA)$/i.test(key));
 }

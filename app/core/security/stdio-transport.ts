@@ -27,7 +27,6 @@ export type RunnerStdioProcess = ManagedExecutionProcess;
 export class RunnerPiStdioTransport {
   readonly options: Readonly<RunnerStdioOptions>;
   private managed?: ManagedExecutionProcess;
-  private buffer = "";
   private started = false;
   private closed = false;
   private closeEmitted = false;

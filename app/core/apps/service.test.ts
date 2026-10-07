@@ -12,7 +12,21 @@ mkdirSync(project); mkdirSync(process.env.PINORY_HOME);
 const { discoverApps, resolveApp, setAppAvailable } = await import("./registry.ts");
 const { openAppConnection, appOperation, getAppConnection, closeAppConnection, invalidateAppConnections, subscribeApp, AppUnavailable } = await import("./service.ts");
 const { handleAppApi } = await import("../../server/app-api.ts");
+const { writeProjectRuntimeSettings } = await import("../project-settings.ts");
 after(() => { invalidateAppConnections(); rmSync(root, { recursive: true, force: true }); });
+
+test("isolated Apps cannot create global state, and existing connections obey tightened isolation", () => {
+  const isolated = join(root, "isolated-app-project"); mkdirSync(isolated);
+  install(process.env.PINORY_HOME!, "isolated-global", { instanceScope: "global" });
+  writeProjectRuntimeSettings(isolated, { executionProfile: "isolated-strict" });
+  assert.throws(() => openAppConnection(isolated, "isolated", "isolated-global:test"), /安全策略/);
+  assert.equal(existsSync(join(process.env.PINORY_HOME!, ".pi/data/app.isolated-global")), false);
+  writeProjectRuntimeSettings(isolated, { executionProfile: "trusted-local" });
+  const opened = openAppConnection(isolated, "isolated", "isolated-global:test");
+  writeProjectRuntimeSettings(isolated, { executionProfile: "isolated-strict" });
+  assert.throws(() => getAppConnection(opened.token), /安全策略/);
+  closeAppConnection(opened.token);
+});
 
 const app = { id: "test", label: "Protocol fixture", entry: "ui/index.html", adapterVersion: 1, instanceScope: "project", storageVersion: 1,
   initialState: { value: "initial" }, stateSchema: { type: "object", properties: { value: { type: "string" } }, required: ["value"], additionalProperties: false },
@@ -80,7 +94,7 @@ test("system Apps share the catalog and open through the unified connection", ()
   assert.equal(discoverApps(other).find(item => item.key === key)!.enabled, false);
   setAppAvailable(project, key, true, "global");
   assert.equal(discoverApps(other).find(item => item.key === key)!.enabled, true);
-  assert.equal(existsSync(join(project, ".pi", "data", "apps", "pinory-files", "files", "default")), true);
+  assert.equal(existsSync(join(project, ".pi", "data", "app.pinory-files", "files", "default")), true);
 });
 
 test("only system apps can select host renderers; project apps use the normal override hierarchy", () => {

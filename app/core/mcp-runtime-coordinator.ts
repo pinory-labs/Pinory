@@ -9,7 +9,7 @@ type SharedMcpRuntimeSlot = {
 };
 
 declare global {
-  var __piAgentUiSharedMcpRuntimes: Map<string, SharedMcpRuntimeSlot> | undefined;
+  var __pinorySharedMcpRuntimes: Map<string, SharedMcpRuntimeSlot> | undefined;
 }
 
 export async function acquireSharedMcpRuntime<T>(options: {
@@ -117,8 +117,8 @@ function stopSharedSlot(slot: SharedMcpRuntimeSlot, force: boolean): Promise<voi
 }
 
 function sharedRuntimes(): Map<string, SharedMcpRuntimeSlot> {
-  globalThis.__piAgentUiSharedMcpRuntimes ??= new Map<string, SharedMcpRuntimeSlot>();
-  return globalThis.__piAgentUiSharedMcpRuntimes;
+  globalThis.__pinorySharedMcpRuntimes ??= new Map<string, SharedMcpRuntimeSlot>();
+  return globalThis.__pinorySharedMcpRuntimes;
 }
 
 function sharedStopError(slot: SharedMcpRuntimeSlot): Error {

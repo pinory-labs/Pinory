@@ -90,8 +90,9 @@ installation scope before calculating paths:
 | global | current project and user-global data |
 | system | current project, user-global, and system data |
 
-The project and global roots are `.pi/data/apps`, `.pi/data/plugins`, or
-`.pi/data/skills`, followed by the package identity. The installation scope is
+Private roots sit immediately under `.pi/data`: `app.<packageId>`,
+`plugin.<pluginId>`, and `skill.<skillId>`. The type prefix prevents identical
+IDs in different extension kinds from sharing state. The installation scope is
 the maximum data layer: project packages can declare only project data, global
 packages can declare project and global data, and system packages can declare
 all three layers. Views inherit the package directory and data declarations and
@@ -127,8 +128,8 @@ when declared in the App manifest and validated against its input schema.
 State is stored atomically below:
 
 ```text
-<project>/.pi/data/apps/<packageId>/<appId>/<instanceId>/state.json
-userdata/.pi/data/apps/<packageId>/<appId>/<instanceId>/state.json
+<project>/.pi/data/app.<packageId>/<appId>/<instanceId>/state.json
+userdata/.pi/data/app.<packageId>/<appId>/<instanceId>/state.json
 ```
 
 Installation directories remain read-only. State files reject links, traversal,

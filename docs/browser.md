@@ -64,7 +64,7 @@ Workflow 中途接管进入 `waiting_for_user`，保留原 runId 和完成步骤
 | Hermes Screen Vue 移植 | `app/ui/components/BrowserPanel.vue`、`app/ui/app/browser-display.ts` |
 | Linux 桌面与 RFB 输入过滤 | `resources/browser/lib/display-runtime.mjs`、`app/core/browser/rfb-input-filter.ts`、`resources/browser-display/launcher.sh` |
 
-旧 `resources/extensions/pi-browser-automation/lib/` 是 import 兼容入口，不能再拥有独立 MCP Worker。旧限定名 `mcp__pi_browser_automation__browser__*` 保留。数据继续位于 `<project>/.pi/data/pi-browser-automation`，参数集位于 `<project>/.pi/data/workflow-inputs`。不要重新生成基线、搬 Profile 或让两个 Worker 同时争用它。
+`resources/browser/lib/` 是核心浏览器服务的唯一实现；MCP Worker 由核心管理，工具前缀为 `mcp__pinory_browser__browser__*`。数据位于 `<project>/.pi/data/pinory-browser`，参数集位于 `<project>/.pi/data/workflow-inputs`。不要重新生成基线、搬 Profile 或让两个 Worker 同时争用它。
 
 Hermes 来源固定为提交 `79af3f6cea8067284a7ea5725078578b3f790adb`：移植 screen-pane、screen-connection、screen-state、display.py、rfb_filter、lease 和 Linux launcher/runtime 的机制。MIT 版权保存在 `resources/browser-display/LICENSE.hermes*`；noVNC 1.7.0 的 MPL 许可随依赖保留。详细来源与映射见 `reports/browser-core-service-plan-2026-10-06.md`。
 

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { isSameOrInsideDirectory, pathKey } from "../core/path-utils.ts";
-import { authorizeExecutionAsync, enforceExecutionAsync, type ExecutionRequest } from "../core/execution-policy.ts";
+import { authorizeExecutionAsync, type ExecutionRequest } from "../core/execution-policy.ts";
 import { createPluginHostApi } from "../core/plugin-host-api.ts";
 import { getSecurityRuntime } from "../core/security/runtime.ts";
 import { ExecutionRunner, type AuthorizedExecution, type ManagedExecutionProcess } from "../core/security/runner.ts";

@@ -261,7 +261,7 @@ test("writes client ids onto the user message that PiAgent persists", async () =
 test("activates explicit capabilities and expands multiple Skills immediately before prompting", async () => {
   const calls: string[] = [];
   let activeTools = ["read"];
-  const root = mkdtempSync(join(tmpdir(), "piagentui-rpc-skills-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-rpc-skills-"));
   const sampleSkill = createTestSkill(root, "sample-skill", "Sample instructions");
   const auditSkill = createTestSkill(root, "audit-skill", "Audit instructions");
   const inner = {
@@ -329,7 +329,7 @@ test("activates explicit capabilities and expands multiple Skills immediately be
 test("matches a Skill-only expanded message to its client ids", async () => {
   let emitUpstreamEvent: ((event: AgentSessionEvent) => void) | undefined;
   let persistedMessage: Record<string, unknown> | undefined;
-  const root = mkdtempSync(join(tmpdir(), "piagentui-rpc-skill-only-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-rpc-skill-only-"));
   const sampleSkill = createTestSkill(root, "sample-skill", "Instructions");
   const inner = {
     sessionId: "skill-only-session",
@@ -493,10 +493,10 @@ test("idle cleanup waits for an active tool turn to finish", async (t) => {
 
 test("idle cleanup keeps a detached media task session alive", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const previousRegistry = globalThis.__piAgentUiMediaTaskRegistry;
+  const previousRegistry = globalThis.__pinoryMediaTaskRegistry;
   let mediaTaskActive = true;
   let disposeCount = 0;
-  globalThis.__piAgentUiMediaTaskRegistry = {
+  globalThis.__pinoryMediaTaskRegistry = {
     hasActiveForSession(sessionId: string) {
       assert.equal(sessionId, "media-session");
       return mediaTaskActive;
@@ -527,7 +527,7 @@ test("idle cleanup keeps a detached media task session alive", async (t) => {
     assert.equal(session.isAlive(), false);
     assert.equal(disposeCount, 1);
   } finally {
-    globalThis.__piAgentUiMediaTaskRegistry = previousRegistry;
+    globalThis.__pinoryMediaTaskRegistry = previousRegistry;
     await session.destroy();
     t.mock.timers.reset();
   }

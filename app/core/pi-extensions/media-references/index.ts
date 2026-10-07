@@ -6,7 +6,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 type ImageBlock = { type: "image"; data: string; mimeType: string };
 type MessageRecord = { role?: unknown; content?: unknown; [key: string]: unknown };
 
-export default function piAgentUiMediaReferences(pi: ExtensionAPI): void {
+export default function pinoryMediaReferences(pi: ExtensionAPI): void {
   const transientImages = new Map<string, ImageBlock>();
 
   pi.on("tool_result", (event, ctx) => {

@@ -46,7 +46,7 @@ resources\extensions\pi-plugin-manager
 浏览器自动化位于：
 
 ```text
-resources\extensions\pi-browser-automation
+resources\browser
 ```
 
 它是默认不启用的系统插件。启用只让 manifest、Skill、右侧 Browser Panel 和 MCP 声明进入项目运行范围；`lifecycle=lazy` 保证未打开面板、未调用工具时不启动 MCP worker 或浏览器。进入运行范围不等于把 deferred MCP 的全部 schema 立即加入模型请求；准确工具名通过稳定桥接直接调用，未知能力才按需搜索并激活工具，用户无需每轮重复选择浏览器 Skill。Skill 模型可见性、本轮显式选择和工具激活的区别见 [`capability-loading.md`](capability-loading.md)。Windows x64 是当前正式支持平台，普通 Chrome 的 macOS/Linux 路径仍属于实验能力，浏览器二进制不随 Pinory 打包。
@@ -64,7 +64,7 @@ resources\extensions\pi-browser-automation
 
 后台任务或外部 channel 属于哪个项目，就按哪个项目的插件启用状态加载，不能依赖 Web 当前选中的项目。
 
-`pi-browser-automation` 的平台选择由运行时完成：Windows x64 和 Linux x64 可使用固定 fingerprint-chromium 构建；Linux/Docker 没有显示环境时默认无头，只有显式要求有头且存在 `DISPLAY` 或 `WAYLAND_DISPLAY` 才启动可见浏览器。插件不会在启用或状态查询时下载浏览器，下载只发生在用户确认的首次 fingerprint 启动。
+`pinory-browser` 的平台选择由运行时完成：Windows x64 和 Linux x64 可使用固定 fingerprint-chromium 构建；Linux/Docker 没有显示环境时默认无头，只有显式要求有头且存在 `DISPLAY` 或 `WAYLAND_DISPLAY` 才启动可见浏览器。插件不会在启用或状态查询时下载浏览器，下载只发生在用户确认的首次 fingerprint 启动。
 
 ## 配置合并
 
@@ -128,7 +128,7 @@ Server API：plugin.json serverApis
 
 调用统一使用 `POST /api/plugin-api`，请求体带 `projectId` 或 `cwd`、`pluginId`、`apiId` 和插件自己的参数。`app\server` 不新增插件专属路由，`app\core` 不 import 具体插件实现。只有插件自己目录里的代码可以包含插件业务逻辑。
 
-Plugin code must not import Pinory private app modules such as `app/core`, `app/server`, or the removed `app/plugin-api`. Runtime capabilities are provided by the host-injected API exposed through `resources/plugin-runtime/pinory-host.ts` (`getPinoryHostApi`). The old `piagentui-host.ts` entry and export names remain compatible. `/api/plugin-api` is only the HTTP management endpoint; it is not a source module for plugins to import.
+Plugin code must not import Pinory private app modules such as `app/core`, `app/server`, or the removed `app/plugin-api`. Runtime capabilities are provided by the host-injected API exposed through `resources/plugin-runtime/pinory-host.ts` (`getPinoryHostApi`). The old `pinory-host.ts` entry and export names remain compatible. `/api/plugin-api` is only the HTTP management endpoint; it is not a source module for plugins to import.
 
 ### App 扩展
 
@@ -418,7 +418,7 @@ Common fields:
 
 Task reminders and other cross-plugin notifications must resolve channel providers from enabled plugin manifests. They must not hardcode a concrete channel plugin ID such as the built-in channel plugin.
 
-`capabilities.contracts` is a static declaration of plugin-provided capability providers. It mirrors the useful part of OpenClaw manifest contracts, for example `embeddingProviders`, `imageGenerationProviders`, `videoGenerationProviders`, `textToSpeechProviders`, and `speechToTextProviders`. Declaring a capability does not start runtime code by itself. Actual loading still follows the same plugin enabled state and lifecycle rules.
+`contracts` is a static declaration of plugin-provided capability providers. It mirrors the useful part of OpenClaw manifest contracts, for example `embeddingProviders`, `imageGenerationProviders`, `videoGenerationProviders`, `textToSpeechProviders`, and `speechToTextProviders`. Declaring a capability does not start runtime code by itself. Actual loading still follows the same plugin enabled state and lifecycle rules.
 
 `uiHints` may mark model fields with a purpose so the generic plugin config UI can show the right model list:
 
@@ -516,6 +516,6 @@ pi-knowledge: indexer, runs project knowledge indexing per enabled project.
 
 ## 浏览器已升为基础服务
 
-`pi-browser-automation` 是历史兼容入口；它的 lib 文件转发到 `resources/browser/lib`，manifest 不再加载浏览器 Worker、Skill 或 UI。停用/卸载这个兼容插件不会删除核心账号/Profile，已有旧工具限定名继续由核心提供。浏览器 Skill 由 `resources/skills/browser-automation` 独立加载。
+浏览器实现位于 `resources/browser`，由核心独立管理 Worker、账号/Profile 和界面；没有浏览器插件转发层。工具前缀为 `mcp__pinory_browser__browser__*`，浏览器 Skill 从 `resources/skills/browser-automation` 独立加载。
 
 插件调用 `pinory.browser.call(toolName, args, options)`，宿主固定实际插件身份与版本指纹，执行时另查 `browser.control`，不能用插件加载授权代替。停用/卸载调用插件会取消其未完成调用和审批，并撤销以该插件为来源的授权。当前 SDK 提供工具调用；尚未提供云浏览器 Provider 注册协议，不能将规划中的扩展点当作已完成 API。配置和维护规则见 [browser.md](browser.md)。

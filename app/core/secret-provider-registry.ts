@@ -1,6 +1,7 @@
+import { extensionDataPath } from "../../resources/plugin-runtime/extension-data.ts";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { agentDir } from "./paths.ts";
 import { discoverPluginResources } from "./plugin-discovery.ts";
@@ -193,7 +194,7 @@ export class SecretProviderRegistry {
     const provider = await (factory as SecretProviderFactory)({
       projectDir: binding.projectDir,
       pluginId: binding.pluginId,
-      dataDir: join(agentDir, "data", binding.pluginId),
+      dataDir: extensionDataPath(dirname(agentDir), binding.pluginId),
       config: binding.config
     });
     if (!provider || typeof provider.resolve !== "function" || typeof provider.status !== "function") {

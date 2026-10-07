@@ -6,7 +6,7 @@ import test from "node:test";
 import { createLocalSecretProvider } from "../../resources/extensions/pi-secrets-local/provider.ts";
 
 test("local secret provider encrypts values and keeps management responses secret-free", async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-local-secrets-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-local-secrets-"));
   const dataDir = join(root, "vault");
   const provider = createLocalSecretProvider({ dataDir });
   try {
@@ -77,13 +77,13 @@ test("local secret provider encrypts values and keeps management responses secre
 });
 
 test("local secret provider resolves only bounded Docker Secret files", async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-docker-secrets-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-docker-secrets-"));
   const dataDir = join(root, "vault");
   const secretsDir = join(root, "run-secrets");
   mkdirSync(secretsDir, { recursive: true });
   writeFileSync(join(secretsDir, "browser_password"), "docker-secret\n", { encoding: "utf8", mode: 0o600 });
-  const previous = process.env.PIAGENTUI_DOCKER_SECRETS_DIR;
-  process.env.PIAGENTUI_DOCKER_SECRETS_DIR = secretsDir;
+  const previous = process.env.PINORY_DOCKER_SECRETS_DIR;
+  process.env.PINORY_DOCKER_SECRETS_DIR = secretsDir;
   try {
     const provider = createLocalSecretProvider({ dataDir });
     const checked = record(await provider.manage("check-docker-secret", { name: "browser_password" }));
@@ -103,8 +103,8 @@ test("local secret provider resolves only bounded Docker Secret files", async ()
       /INVALID_REFERENCE/
     );
   } finally {
-    if (previous === undefined) delete process.env.PIAGENTUI_DOCKER_SECRETS_DIR;
-    else process.env.PIAGENTUI_DOCKER_SECRETS_DIR = previous;
+    if (previous === undefined) delete process.env.PINORY_DOCKER_SECRETS_DIR;
+    else process.env.PINORY_DOCKER_SECRETS_DIR = previous;
     rmSync(root, { recursive: true, force: true });
   }
 });

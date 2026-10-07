@@ -49,7 +49,7 @@ const unlockedKeys = new Map<string, Buffer>();
 export function createLocalSecretProvider(options: ProviderOptions) {
   const dataDir = resolve(options.dataDir);
   const vaultPath = join(dataDir, vaultFileName);
-  const dockerSecretsDir = resolve(process.env.PIAGENTUI_DOCKER_SECRETS_DIR ?? "/run/secrets");
+  const dockerSecretsDir = resolve(process.env.PINORY_DOCKER_SECRETS_DIR ?? "/run/secrets");
 
   return {
     async approvalStatus(secretRef: SecretRef) {

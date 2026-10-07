@@ -13,7 +13,7 @@ const schema = {
   type: "object",
   properties: {
     username: { type: "string" },
-    password: { type: "string", "x-piagentui-sensitive": true }
+    password: { type: "string", "x-pinory-sensitive": true }
   }
 };
 
@@ -23,14 +23,14 @@ test("MCP sensitive schema fields use opaque references and fixed masks", () => 
     { username: "alice", password: "top-secret" },
     schema,
     (value) => {
-      const reference = "piagentui-secret://test";
+      const reference = "pinory-secret://test";
       secrets.set(reference, value);
       return reference;
     }
   ) as Record<string, unknown>;
 
   assert.equal(externalized.username, "alice");
-  assert.equal(externalized.password, "piagentui-secret://test");
+  assert.equal(externalized.password, "pinory-secret://test");
   assert.deepEqual(hydrateMcpSensitiveValues(externalized, secrets), { username: "alice", password: "top-secret" });
   assert.deepEqual(redactMcpValue({ username: "alice", password: "top-secret" }, schema), {
     username: "alice",
@@ -49,7 +49,7 @@ test("MCP text redaction hides common credentials without leaking their length",
 
 test("expired opaque sensitive references fail closed", () => {
   assert.throws(
-    () => hydrateMcpSensitiveValues({ password: "piagentui-secret://expired" }, new Map()),
+    () => hydrateMcpSensitiveValues({ password: "pinory-secret://expired" }, new Map()),
     /provide it again/
   );
 });

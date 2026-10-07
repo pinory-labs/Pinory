@@ -28,9 +28,9 @@ resources/apps/<package-id>             系统应用代码，只读
 userdata/.pi/apps/<package-id>           全局安装应用
 <cwd>/.pi/apps/<package-id>              项目安装应用
 runtime/<component>                     当前安装共享、可重新下载的运行组件
-userdata/.pi/data/apps/<package-id>     用户全局 App 数据
-userdata/.pi/data/plugins/<plugin-id>   用户全局插件数据
-userdata/.pi/data/skills/<skill-id>     用户全局 Skill 数据
+userdata/.pi/data/app.<package-id>     用户全局 App 数据
+userdata/.pi/data/plugin.<plugin-id>   用户全局插件数据
+userdata/.pi/data/skill.<skill-id>     用户全局 Skill 数据
 <cwd>/.pi/data/{apps,plugins,skills}/... 当前项目扩展数据
 resources/.pi/data/{apps,plugins,skills}/<extension-id> 系统扩展只读数据
 ```
@@ -38,7 +38,7 @@ resources/.pi/data/{apps,plugins,skills}/<extension-id> 系统扩展只读数据
 项目扩展只拥有项目数据；全局扩展可声明项目和全局数据；系统扩展可声明项目、全局和系统数据。
 清单声明受安装范围封顶，运行时隔离再继续收窄。详见 [`plugin-data-scopes.md`](plugin-data-scopes.md)。
 
-`pi-browser-automation` 的 fingerprint-chromium 安装在
+`pinory-browser` 的 fingerprint-chromium 安装在
 `${PINORY_RUNTIME_DIR}/browsers/fingerprint-chromium`（未设置时为安装目录的 `runtime/browsers/fingerprint-chromium`），整个 Pinory 安装只下载一次。当前正式支持 Windows x64 和 Linux x64；账号和 Profile 默认写入当前项目；
 只有调用方显式传入 `accountScope: "global"` 时才读取或修改全局账号和 Profile。同名账号不合并、不覆盖、
 不自动 fallback，因此裸 `default` 始终表示当前项目的 `project:default`。
@@ -177,7 +177,7 @@ openclaw.plugin.json
 当前内置且声明 Skill 的系统插件包括：
 
 ```text
-pi-browser-automation  浏览器控制与 Workflow；MCP worker 首次调用时才启动
+pinory-browser  浏览器控制与 Workflow；MCP worker 首次调用时才启动
 pi-plugin-manager     插件、普通 Skill 与 OpenClaw 商店资源管理
 ```
 

@@ -6,7 +6,7 @@ import test from "node:test";
 import { hydrateTransientImages, offloadImageBlocks } from "./index.ts";
 
 test("persists only a project reference and hydrates the current request", () => {
-  const cwd = mkdtempSync(join(tmpdir(), "piagentui-media-"));
+  const cwd = mkdtempSync(join(tmpdir(), "pinory-media-"));
   try {
     mkdirSync(join(cwd, "Attachments"), { recursive: true });
     writeFileSync(join(cwd, "Attachments", "input.png"), "source");
@@ -25,7 +25,7 @@ test("persists only a project reference and hydrates the current request", () =>
 });
 
 test("caches image bytes when no stable project path exists", () => {
-  const cwd = mkdtempSync(join(tmpdir(), "piagentui-media-"));
+  const cwd = mkdtempSync(join(tmpdir(), "pinory-media-"));
   try {
     const image = { type: "image" as const, data: "aGVsbG8=", mimeType: "image/png" };
     const transient = new Map<string, typeof image>();

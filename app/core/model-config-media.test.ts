@@ -4,26 +4,26 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 
-const testHome = mkdtempSync(join(tmpdir(), "piagentui-media-config-"));
-process.env.PIAGENTUI_HOME = testHome;
+const testHome = mkdtempSync(join(tmpdir(), "pinory-media-config-"));
+process.env.PINORY_HOME = testHome;
 const { readModelsConfig, saveCapabilityModelsConfig } = await import("./model-config.ts");
 const modelsFile = join(testHome, ".pi", "models.json");
 
 after(() => {
   assert.equal(dirname(testHome), resolve(tmpdir()));
-  assert.ok(basename(testHome).startsWith("piagentui-media-config-"));
+  assert.ok(basename(testHome).startsWith("pinory-media-config-"));
   rmSync(testHome, { recursive: true, force: true });
 });
 
-test("legacy preferences migrate without backup files; connection and compatibility data survive", () => {
+test("current capability configuration reads without mutation and preserves unrelated fields on save", () => {
   mkdirSync(dirname(modelsFile), { recursive: true });
   const old = JSON.stringify({
     providers: { fixture: { apiKey: "fixture-key", headers: { "x-vendor": "keep" }, vendorField: 42, models: [] } },
     unrelated: { keep: true },
-    piagentui: { otherSetting: 7, capabilityModels: { videoGeneration: { defaultModel: "fixture/video", groupSetting: true, models: [{
+    pinory: { otherSetting: 7, capabilityModels: { videoGeneration: { defaultModel: "fixture/video", groupSetting: true, models: [{
       id: "video", provider: "fixture", api: "agnes-video-async", timeoutMs: 20_000,
-      defaultVideoSize: "720P", defaultImageSize: "2K", maxInputImages: 5,
-      mediaOperations: ["text", "keyframe"], referenceImageFormat: "url", vendorField: 9
+      capabilities: { operations: ["text", "keyframe"], maxInputImages: 5 },
+      transport: { referenceImageFormat: "url" }, vendorField: 9
     }] } } }
   }, null, 2);
   writeFileSync(modelsFile, old);
@@ -33,17 +33,11 @@ test("legacy preferences migrate without backup files; connection and compatibil
   assert.deepEqual(model.capabilities, { operations: ["text", "keyframe"], maxInputImages: 5 });
   assert.equal(model.transport?.referenceImageFormat, "url");
   const stored = JSON.parse(readFileSync(modelsFile, "utf8"));
-  assert.equal(stored.piagentui, undefined);
-  assert.equal(stored.pinory.hostConfigVersion, 1);
-  assert.equal(stored.pinory.capabilityConfigVersion, 2);
-  assert.equal(stored.pinory.capabilityModels.videoGeneration.models[0].defaultVideoSize, undefined);
-  assert.equal(stored.pinory.capabilityModels.videoGeneration.models[0].defaultImageSize, undefined);
   assert.equal(stored.pinory.capabilityModels.videoGeneration.models[0].vendorField, 9);
-  const migrated = readFileSync(modelsFile, "utf8");
+  assert.equal(readFileSync(modelsFile, "utf8"), old);
   readModelsConfig();
-  assert.equal(readFileSync(modelsFile, "utf8"), migrated);
-  const backups = readdirSync(dirname(modelsFile)).filter(name => name.includes("before-capability-v2"));
-  assert.equal(backups.length, 0);
+  assert.equal(readFileSync(modelsFile, "utf8"), old);
+  assert.deepEqual(readdirSync(dirname(modelsFile)), ["models.json"]);
   saveCapabilityModelsConfig({ capabilityModels: first.capabilityModels });
   const saved = JSON.parse(readFileSync(modelsFile, "utf8"));
   assert.deepEqual(saved.providers, JSON.parse(old).providers);

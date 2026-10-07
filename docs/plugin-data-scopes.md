@@ -6,13 +6,14 @@ App、插件和 Skill 使用同一套扩展规则，App 额外提供 UI 和交�
 ## 标准目录
 
 ```text
-resources/extensions/<extension-id>      随程序发布的只读扩展代码和固定依赖
+resources/apps/<package-id>             内置系统应用代码
+resources/extensions/<plugin-id>        内置系统插件代码
 runtime/<component>                       当前安装共享、可重新下载或重建的运行组件
-userdata/.pi/data/apps/<package-id>       用户全局 App 数据
-userdata/.pi/data/plugins/<plugin-id>     用户全局插件数据
-userdata/.pi/data/skills/<skill-id>       用户全局 Skill 数据
-<cwd>/.pi/data/{apps,plugins,skills}/...  当前项目扩展数据
-resources/.pi/data/{apps,plugins,skills}/<extension-id> 系统扩展数据（只读）
+userdata/.pi/data/app.<package-id>       用户全局 App 数据
+userdata/.pi/data/plugin.<plugin-id>     用户全局插件数据
+userdata/.pi/data/skill.<skill-id>       用户全局 Skill 数据
+<cwd>/.pi/data/<kind>.<extension-id>     当前项目扩展数据
+resources/.pi/data/<kind>.<extension-id> 系统扩展数据（只读）
 userdata/.pi/cache                       应用共享缓存（MCP、模型目录和工具下载）
 userdata/runtime-home                     子进程 HOME、工具配置、已安装工具和临时文件
 ```
@@ -32,7 +33,7 @@ userdata/runtime-home                     子进程 HOME、工具配置、已安
 插件不得根据自己的安装路径反推可写目录。Pinory 内运行的插件使用 Host API；MCP worker 使用宿主注入的
 `PINORY_RUNTIME_DIR`、`PINORY_AGENT_DIR` 和 `PINORY_PROJECT_DIR`。
 
-App 的私有状态位于 `.pi/data/apps/<packageId>/<appId>/<instanceId>/`。`instanceScope` 可选择项目或全局实例，
+App 的私有状态位于 `.pi/data/app.<packageId>/<appId>/<instanceId>/`。`instanceScope` 可选择项目或全局实例，
 但仍受包安装范围封顶；项目安装的 App 不能选择全局实例。完整的宿主协议和并发规则见 [`apps.md`](apps.md)。
 
 ## 数据分类
@@ -47,7 +48,7 @@ App 的私有状态位于 `.pi/data/apps/<packageId>/<appId>/<instanceId>/`。`i
 | 安装组件与缓存 | 安装 runtime | 安装 runtime | 所有项目共享，不属于用户业务数据 | 下载的 Chromium、语言 runtime |
 
 安装级组件可以按需获取，但必须由真正需要该组件且已经确认的操作触发。只读状态查询不得触发下载。
-`pi-browser-automation` 在第一次确认启动 fingerprint 浏览器时自动下载固定版本、校验 SHA-256，并写入
+`pinory-browser` 在第一次确认启动 fingerprint 浏览器时自动下载固定版本、校验 SHA-256，并写入
 `${PINORY_RUNTIME_DIR}/browsers/fingerprint-chromium`（未设置时为安装目录的 `runtime/browsers/fingerprint-chromium`）；Windows x64 使用 ZIP，Linux x64 使用 TAR.XZ，之后所有项目复用当前平台的同一份安装。
 
 ## 合并与命名
@@ -58,20 +59,19 @@ App 的私有状态位于 `.pi/data/apps/<packageId>/<appId>/<instanceId>/`。`i
 身份、Profile、Workflow、Task 等非叠加数据不做隐式合并。名称只在自己的作用域内唯一；如果 API 同时
 支持项目和全局数据，必须提供显式 `scope` 字段。裸名称固定表示项目作用域，禁止“项目不存在就回退全局”。
 
-## 删除与迁移
+## 删除
 
 - 删除项目时，只删除该项目 `.pi/data` 中的数据，不删除全局数据和安装组件。
 - 卸载全局插件代码时，不默认删除其全局数据；数据清理必须是独立、明确的操作。
 - 可重建索引和缓存可以直接清理；账号、Profile、记忆、保险库等用户资产不能按缓存处理。
-- 从旧单根布局迁移时，先按数据语义分类；无法判断归属的身份数据保留为 global，执行数据迁入实际项目。
-- MemPalace 从旧 `.pi/data/mempalace` 路径迁移时，仅当新目录不存在才整体搬迁；新旧目录同时存在时保留两者，不自动合并数据库。
+- 新项目不提供旧目录或旧字段兼容；运行时不自动搬迁、合并或删除已有用户数据。
 
-## 内置插件审计
+## 内置扩展和核心服务审计
 
 | 插件 | 数据模型 | 结论 |
 | --- | --- | --- |
 | `mempalace` | 默认搜索项目记忆 + 全局记忆；写入默认项目、global 显式 | 合理，符合可叠加知识规则 |
-| `pi-browser-automation` | 浏览器在 `runtime`；项目账号/Profile 默认；global 显式；执行数据项目级 | 合理，已整改 |
+| `pinory-browser` | 浏览器在 `runtime`；项目账号/Profile 默认；global 显式；执行数据项目级 | 合理，已整改 |
 | `pi-channels` | 绑定、消息状态、附件和运行记录按项目/channel 隔离 | 合理，不应自动读取全局绑定 |
 | `pi-knowledge` | 源和索引均按项目；索引可重建 | 合理，全局知识应通过独立全局源功能实现，不能隐式串库 |
 | `pi-plugin-manager` | 配置分层继承；安装目标 scope 必须显式 | 合理，安装位置不等于数据作用域 |

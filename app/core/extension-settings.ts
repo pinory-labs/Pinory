@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readJsonFile } from "./json-file.ts";
 import { join } from "node:path";
 import type { JsonValue } from "./types.ts";
 import type { ExtensionConfigHint, ExtensionConfigPanel, ExtensionConfigState } from "../shared/extension-config.ts";
@@ -9,9 +9,10 @@ export const isSettingsRecord = (value: unknown): value is SettingsRecord => val
 const safeKey = (key: string) => !["__proto__", "constructor", "prototype"].includes(key);
 
 export function readSettingsRecord(path: string): SettingsRecord {
-  if (!existsSync(path)) return {};
-  try { const value = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, "")); return isSettingsRecord(value) ? value : {}; }
-  catch { return {}; }
+  const value = readJsonFile(path);
+  if (value === undefined) return {};
+  if (!isSettingsRecord(value)) throw new Error(`Settings must contain a JSON object: ${path}`);
+  return value;
 }
 export function extensionEntry(settings: SettingsRecord, namespace: ExtensionNamespace, id: string): SettingsRecord {
   if (!safeKey(id)) throw new Error("Invalid extension identifier");

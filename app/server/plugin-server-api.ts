@@ -64,8 +64,7 @@ export async function callPluginServerApi(options: {
       agentDir,
       pluginId: options.pluginId,
       apiId: options.apiId,
-      pinory: hostApi,
-      piagentui: hostApi
+      pinory: hostApi
     }
   });
 }

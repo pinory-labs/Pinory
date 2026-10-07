@@ -1,7 +1,7 @@
 type JsonObject = Record<string, unknown>;
 
 export const mcpSensitiveMask = "[REDACTED]";
-export const mcpSecretReferencePrefix = "piagentui-secret://";
+export const mcpSecretReferencePrefix = "pinory-secret://";
 
 const sensitiveKeyPattern = /(?:authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|password|passwd|secret|cookie|credential|private[-_]?key)/i;
 
@@ -33,7 +33,7 @@ export function redactMcpValue(value: unknown, schema?: unknown, sensitiveValues
 
 export function redactMcpText(value: string, sensitiveValues: string[] = []): string {
   let result = value
-    .replace(/piagentui-secret:\/\/[A-Za-z0-9-]+/g, mcpSensitiveMask)
+    .replace(/pinory-secret:\/\/[A-Za-z0-9-]+/g, mcpSensitiveMask)
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, `Bearer ${mcpSensitiveMask}`)
     .replace(/((?:["']?(?:authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|password|passwd|secret|cookie|credential|private[-_]?key)["']?)\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, `$1${mcpSensitiveMask}`);
   for (const secret of sensitiveValues) {
@@ -106,7 +106,7 @@ function collectScalarStrings(value: unknown, values: Set<string>): void {
 }
 
 function isSensitiveSchema(value: unknown): boolean {
-  return isObject(value) && value["x-piagentui-sensitive"] === true;
+  return isObject(value) && value["x-pinory-sensitive"] === true;
 }
 
 function isObject(value: unknown): value is JsonObject {

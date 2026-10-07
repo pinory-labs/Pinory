@@ -6,7 +6,7 @@ import { basename, join } from "node:path";
 import { discoverPluginResources } from "./plugin-discovery.ts";
 
 test("discovers plugins in a stable name order within each scope", () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-plugin-order-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-plugin-order-"));
   const agentDir = join(root, "agent");
   const cwd = join(root, "project");
 

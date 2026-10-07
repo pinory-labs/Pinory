@@ -11,7 +11,7 @@ type MessageRecord = {
   [key: string]: unknown;
 };
 
-export default function piAgentUiContextErrors(pi: ExtensionAPI): void {
+export default function pinoryContextErrors(pi: ExtensionAPI): void {
   pi.on("context", (event) => {
     const messages = event.messages.map((message) => projectAssistantErrorMessage(message) as typeof message);
     return messages.some((message, index) => message !== event.messages[index]) ? { messages } : undefined;

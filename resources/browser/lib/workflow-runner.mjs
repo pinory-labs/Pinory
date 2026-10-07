@@ -311,7 +311,7 @@ async function releaseTargetHandleSet(connection, scope) {
 
 async function executeLeafWithPolicy(context, step, run, path, items) {
   const attempts = clamp(step.maxAttempts ?? 1, 1, 10);
-  const timeoutMs = clamp(step.timeoutMs ?? defaultTimeout(step.type, step.sensitive), 100, 300000);
+  const timeoutMs = clamp(step.timeoutMs ?? defaultTimeout(step), 100, 300000);
   const started = Date.now();
   const record = {
     id: step.id,
@@ -989,7 +989,9 @@ function checkRunBounds(context) {
   if (context.transitions > context.maxTransitions) throw new Error("workflow transition limit exceeded");
 }
 
-function defaultTimeout(type, sensitive = false) {
+function defaultTimeout({ type, sensitive = false, milliseconds }) {
+  // A timed wait needs room for its full duration and browser state checks.
+  if (type === "wait") return Math.max(10000, clamp(milliseconds ?? 1000, 0, 30000) + 5000);
   if (type === "type" && sensitive) return 120000;
   if (type.startsWith("waitFor")) return 15000;
   if (["open", "scrollIntoView", "dragDrop", "downloadWait", "popupWait"].includes(type)) return 30000;

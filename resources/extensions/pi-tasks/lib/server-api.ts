@@ -1,4 +1,4 @@
-import type { JsonValue, PluginServerApiRequest } from "../../../plugin-runtime/piagentui-host.ts";
+import type { JsonValue, PluginServerApiRequest } from "../../../plugin-runtime/pinory-host.ts";
 import {
   controlPiTaskRun,
   createPiTask,

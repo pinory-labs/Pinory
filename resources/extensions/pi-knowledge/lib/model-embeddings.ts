@@ -179,8 +179,8 @@ function readStoredModel(value: JsonObject): StoredModelConfig {
 }
 
 function readCapabilityEmbeddingModels(parsed: JsonObject): StoredCapabilityModelConfig[] {
-  const piagentui = isRecord(parsed.pinory) ? parsed.pinory : isRecord(parsed.piagentui) ? parsed.piagentui : {};
-  const capabilityModels = isRecord(piagentui.capabilityModels) ? piagentui.capabilityModels : {};
+  const pinory = isRecord(parsed.pinory) ? parsed.pinory : isRecord(parsed.pinory) ? parsed.pinory : {};
+  const capabilityModels = isRecord(pinory.capabilityModels) ? pinory.capabilityModels : {};
   const embedding = isRecord(capabilityModels.embedding) ? capabilityModels.embedding : {};
   const models = Array.isArray(embedding.models) ? embedding.models : [];
   return models.flatMap((item) => isRecord(item) ? [readCapabilityModel(item)] : []);
@@ -229,7 +229,7 @@ function resolveTemplateValue(value: string): string {
   if (value.startsWith("!")) {
     throw new Error("知识库 embedding 暂不执行命令型 API Key，请改用明文或 $ENV 环境变量");
   }
-  return value.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (match, name: string) => {
+  return value.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (_match, name: string) => {
     const envValue = process.env[name];
     if (envValue === undefined) throw new Error(`环境变量 ${name} 未设置`);
     return envValue;

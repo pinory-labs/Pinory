@@ -10,7 +10,7 @@ export type RightPanelTab = "chat" | "review" | "browser" | `plugin:${string}:${
 
 export function collectRightPluginPanels(resources: ResourceItem[]): RightPluginPanel[] {
   return resources
-    .filter((resource) => resource.type === "extension" && resource.enabled && resource.manifest?.id !== "pi-browser-automation" && resource.manifest?.uiPanels)
+    .filter((resource) => resource.type === "extension" && resource.enabled && resource.manifest?.uiPanels)
     .flatMap((resource) => {
       const manifest = resource.manifest;
       if (!manifest) return [];

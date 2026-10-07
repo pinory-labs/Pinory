@@ -1,4 +1,4 @@
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { internalPiExtensionPath } from "./paths.ts";
 import { isSameOrInsideDirectory } from "./path-utils.ts";
 import { readProjectRuntimeSettings } from "./project-settings.ts";

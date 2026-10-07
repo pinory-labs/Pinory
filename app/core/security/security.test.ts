@@ -80,7 +80,7 @@ test("runner can execute an explicitly granted command", async () => {
     const principal = createSystemPrincipal({ projectId: root, projectPath: root, sessionId: "test-session", chain: [{ kind: "user", id: "user-a" }] });
     const broker = new CapabilityBroker({ policy: createDefaultSecurityPolicy([root]) });
     broker.addGrant({ scope: "session", effect: "allow", capability: "process.exec", principalId: "user-a", sessionId: "test-session" });
-    const result = await new ExecutionRunner(broker).run({ executable: process.execPath, arguments: ["-e", "process.stdout.write(JSON.stringify({ managed: process.env.PINORY_RUNNER_MANAGED, backend: process.env.PINORY_RUNNER_BACKEND, required: process.env.PIAGENTUI_REQUIRE_RUNNER }))"], cwd: root, principal, constraints: { roots: [root], timeoutMs: 5000 } });
+    const result = await new ExecutionRunner(broker).run({ executable: process.execPath, arguments: ["-e", "process.stdout.write(JSON.stringify({ managed: process.env.PINORY_RUNNER_MANAGED, backend: process.env.PINORY_RUNNER_BACKEND, required: process.env.PINORY_REQUIRE_RUNNER }))"], cwd: root, principal, constraints: { roots: [root], timeoutMs: 5000 } });
     assert.equal(result.code, 0);
     assert.deepEqual(JSON.parse(result.stdout), { managed: "1", backend: "restricted-local", required: "1" });
   } finally {

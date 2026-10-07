@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { createProvider, fauxProvider, fauxAssistantMessage, getSystemMessageText, type ClassifierModel } from "@earendil-works/pi-ai";
 import { createAgentSessionServices, createAgentSessionFromServices, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { createPiAgentUiResourceOptions } from "./resource-policy.ts";
+import { createPinoryResourceOptions } from "./resource-policy.ts";
 
 test("Skill catalog keeps enabled plugin Skills without initializing MCP or executing extensions", async () => {
   const home = mkdtempSync(join(tmpdir(), "pinory-resource-catalog-"));
@@ -22,7 +22,7 @@ test("Skill catalog keeps enabled plugin Skills without initializing MCP or exec
     writeFileSync(join(skillDir, "SKILL.md"), "---\nname: catalog-fixture\ndescription: Catalog fixture\n---\n");
     writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: { "catalog-fixture": { enabled: true } } } }));
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: true });
-    const resourceOptions = await createPiAgentUiResourceOptions({ cwd, agentDir, settingsManager, catalogOnly: true });
+    const resourceOptions = await createPinoryResourceOptions({ cwd, agentDir, settingsManager, catalogOnly: true });
     assert.equal(resourceOptions.additionalExtensionPaths, undefined);
     assert.equal(resourceOptions.extensionFactories, undefined);
     assert.equal(process.env.PINORY_MCP_PLAN_DIR, previousPlanDir);
@@ -33,7 +33,7 @@ test("Skill catalog keeps enabled plugin Skills without initializing MCP or exec
     assert.deepEqual(loader.getExtensions().errors, []);
     assert.ok(loader.getSkills().skills.some(skill => skill.name === "catalog-fixture"));
     writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: { "catalog-fixture": { enabled: false } } } }));
-    const disabledOptions = await createPiAgentUiResourceOptions({ cwd, agentDir, settingsManager, catalogOnly: true });
+    const disabledOptions = await createPinoryResourceOptions({ cwd, agentDir, settingsManager, catalogOnly: true });
     const disabledLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, ...disabledOptions });
     await disabledLoader.reload();
     assert.ok(!disabledLoader.getSkills().skills.some(skill => skill.name === "catalog-fixture"));
@@ -51,7 +51,7 @@ test("no-tools policy suppresses resources and virtual routing uses one physical
   const faux = fauxProvider({ provider: "fixture", models: [{ id: "physical" }] });
   runtime.registerNativeProvider(faux.provider);
   runtime.registerVirtualModel({ provider: "fixture", id: "auto", name: "Auto", route: () => ({ model: faux.getModel(), thinkingLevel: "off" }) });
-  const resourceLoaderOptions = await createPiAgentUiResourceOptions({ cwd, agentDir, settingsManager, noTools: true });
+  const resourceLoaderOptions = await createPinoryResourceOptions({ cwd, agentDir, settingsManager, noTools: true });
   assert.equal(resourceLoaderOptions.additionalExtensionPaths, undefined);
   assert.equal(resourceLoaderOptions.additionalSkillPaths, undefined);
   const services = await createAgentSessionServices({ cwd, agentDir, modelRuntime: runtime, settingsManager, resourceLoaderOptions });

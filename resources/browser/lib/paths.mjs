@@ -3,16 +3,11 @@ import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 
 const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const legacyPiRoot = process.env.PI_BROWSER_AUTOMATION_PI_ROOT ? resolve(process.env.PI_BROWSER_AUTOMATION_PI_ROOT) : null;
-const agentRoot = process.env.PIAGENTUI_AGENT_DIR ? resolve(process.env.PIAGENTUI_AGENT_DIR) : legacyPiRoot ?? join(pluginRoot, ".dev-global-pi");
-const projectRoot = process.env.PIAGENTUI_PROJECT_DIR ? resolve(process.env.PIAGENTUI_PROJECT_DIR) : legacyPiRoot ?? join(pluginRoot, ".dev-project");
-const runtimeRoot = process.env.PIAGENTUI_RUNTIME_DIR ? resolve(process.env.PIAGENTUI_RUNTIME_DIR) : join(pluginRoot, ".dev-runtime");
-const globalDataRoot = join(agentRoot, "data", "pi-browser-automation");
-const projectDataRoot = process.env.PIAGENTUI_PROJECT_DIR
-  ? join(projectRoot, ".pi", "data", "pi-browser-automation")
-  : legacyPiRoot
-    ? join(legacyPiRoot, "data", "pi-browser-automation")
-    : join(projectRoot, ".pi", "data", "pi-browser-automation");
+const agentRoot = process.env.PINORY_AGENT_DIR ? resolve(process.env.PINORY_AGENT_DIR) : resolve(process.env.PINORY_HOME ?? join(pluginRoot, "../../userdata"), ".pi");
+const projectRoot = process.env.PINORY_PROJECT_DIR ? resolve(process.env.PINORY_PROJECT_DIR) : resolve(process.cwd());
+const runtimeRoot = process.env.PINORY_RUNTIME_DIR ? resolve(process.env.PINORY_RUNTIME_DIR) : resolve(process.env.PINORY_HOME ?? join(pluginRoot, "../../userdata"), "runtime");
+const globalDataRoot = join(agentRoot, "data", "pinory-browser");
+const projectDataRoot = join(projectRoot, ".pi", "data", "pinory-browser");
 
 const defaultPaths = Object.freeze({
   pluginRoot,
@@ -41,18 +36,18 @@ const defaultPaths = Object.freeze({
   globalProfilesDir: join(globalDataRoot, "profiles"),
   artifactsDir: join(projectDataRoot, "artifacts"),
   downloadsDir: join(projectDataRoot, "downloads"),
-  runtimeDownloadsDir: join(runtimeRoot, "downloads", "pi-browser-automation"),
+  runtimeDownloadsDir: join(runtimeRoot, "downloads", "pinory-browser"),
   fingerprintDir: join(runtimeRoot, "browsers", "fingerprint-chromium"),
   globalSkillsDir: join(agentRoot, "skills"),
   projectSkillsDir: projectRoot ? join(projectRoot, ".pi", "skills") : null
 });
 
-// Explicit per-request paths for multi-project host callers. Worker defaults retain legacy env.
+// Explicit per-request paths for multi-project host callers. Worker defaults use the same explicit environment contract.
 const contexts = new AsyncLocalStorage();
 export function browserPathsFor(projectDir, agentDir = defaultPaths.agentRoot) {
   const projectRoot = resolve(projectDir), agentRoot = resolve(agentDir);
-  const dataRoot = join(projectRoot, ".pi", "data", "pi-browser-automation");
-  const globalDataRoot = join(agentRoot, "data", "pi-browser-automation");
+  const dataRoot = join(projectRoot, ".pi", "data", "pinory-browser");
+  const globalDataRoot = join(agentRoot, "data", "pinory-browser");
   return Object.fromEntries(Object.entries(defaultPaths).map(([key, value]) => {
     if (key === "projectRoot") return [key, projectRoot];
     if (key === "agentRoot") return [key, agentRoot];

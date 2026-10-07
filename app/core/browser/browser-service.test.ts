@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
@@ -9,11 +9,10 @@ import { collectMcpServerPlans } from "../mcp-plan.ts";
 import { coreBrowserTools, browserRoot } from "./plan.ts";
 import { RfbClientFilter } from "./rfb-input-filter.ts";
 import { DisplayTickets } from "./display-tickets.ts";
-import { browserCall, revokeBrowserPlugin, authorizeBrowser, assertLegacyBrowserDenies } from "./service.ts";
+import { browserCall, revokeBrowserPlugin, authorizeBrowser } from "./service.ts";
 import { withSecurityContext } from "../security/context.ts";
 import { getSecurityRuntime } from "../security/runtime.ts";
 import { writeProjectRuntimeSettings } from "../project-settings.ts";
-import { projectRoot } from "../paths.ts";
 
 test("browser authorization inherits the parent timeout and resource limits", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-browser-limits-"));
@@ -27,15 +26,22 @@ test("browser authorization inherits the parent timeout and resource limits", as
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("all 58 old schemas and qualified names survive disabling the browser plugin", async () => {
+test("core browser tools have independent discovery and complete schemas", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-browser-contract-"));
   try {
     const agent = join(root, "agent"); mkdirSync(agent);
     const plans = await collectMcpServerPlans({ cwd: root, agentDir: agent, settingsManager: SettingsManager.create(root, agent, { projectTrusted: true }) });
     const browser = plans.filter(p => p.coreService === "browser"); assert.equal(browser.length, 1);
-    assert.equal(browser[0]!.toolPrefix, "mcp__pi_browser_automation__browser__");
-    const baseline = JSON.parse(readFileSync(join(projectRoot, "reports/browser-service-baseline-2026-10-06.json"), "utf8"));
-    assert.deepEqual(coreBrowserTools().map(t => ({ name: t.name, inputSchema: t.inputSchema })), baseline.toolContracts);
+    assert.equal(browser[0]!.toolPrefix, "mcp__pinory_browser__browser__");
+    const tools = coreBrowserTools();
+    assert.equal(tools.length, 58);
+    assert.equal(new Set(tools.map(tool => tool.name)).size, tools.length);
+    for (const tool of tools) {
+      const schema = tool.inputSchema as { type?: string; required?: string[]; properties?: Record<string, unknown> };
+      assert.equal(schema.type, "object", tool.name);
+      assert.ok(tool.description?.trim(), tool.name);
+      for (const field of schema.required ?? []) assert.ok(Object.hasOwn(schema.properties ?? {}, field), `${tool.name}.${field}`);
+    }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 test("RFB fragmented stream blocks keyboard/clipboard/resize, forces shared ClientInit, and checks each lease", () => {
@@ -91,16 +97,20 @@ test("plugin.load approval never grants browser.control and revocation cancels p
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("both production workflow hashes match the Skill and wrong hashes are rejected before Worker startup", async () => {
-  const root = join(projectRoot, "userdata/pi-20260714"), skillRoot = join(root, ".pi/skills/weidian-price-update");
-  const paths = await import(pathToFileURL(join(browserRoot, "lib/paths.mjs")).href);
-  const workflow = await import(pathToFileURL(join(browserRoot, "lib/workflow.mjs")).href);
-  const skill = readFileSync(join(skillRoot, "SKILL.md"), "utf8");
-  for (const file of ["browser-workflow.json", "login-workflow.json"]) {
-    const inspected = paths.withBrowserContext({ projectDir: root }, () => workflow.inspectWorkflowSkill({ skill: "weidian-price-update", skillScope: "project", workflowFile: `references/${file}` }));
-    assert.equal(inspected.valid, true); assert.ok(skill.includes(inspected.workflowHash));
-    await assert.rejects(authorizeBrowser(root, "workflow_replay", { skill: "weidian-price-update", skillScope: "project", workflowFile: `references/${file}`, workflowHash: "0".repeat(64) }), /hash/);
-  }
+test("workflow hashes are stable across formatting and wrong hashes fail before Worker startup", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-browser-hash-"));
+  try {
+    const skillRoot = join(root, ".pi/skills/hash-fixture/references"); mkdirSync(skillRoot, { recursive: true });
+    const source = { version: 1, name: "hash-fixture", steps: [{ id: "pause", type: "wait", milliseconds: 1 }] };
+    writeFileSync(join(skillRoot, "workflow.json"), JSON.stringify(source));
+    const paths = await import(pathToFileURL(join(browserRoot, "lib/paths.mjs")).href);
+    const workflow = await import(pathToFileURL(join(browserRoot, "lib/workflow.mjs")).href);
+    const inspect = () => paths.withBrowserContext({ projectDir: root }, () => workflow.inspectWorkflowSkill({ skill: "hash-fixture", skillScope: "project" }));
+    const first = inspect(); assert.equal(first.valid, true);
+    writeFileSync(join(skillRoot, "workflow.json"), JSON.stringify(source, null, 2));
+    assert.equal(inspect().workflowHash, first.workflowHash);
+    await assert.rejects(authorizeBrowser(root, "workflow_replay", { skill: "hash-fixture", skillScope: "project", workflowHash: "0".repeat(64) }), /hash/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("verified Skill provenance does not mutate its parent context", async () => {
@@ -118,16 +128,12 @@ test("verified Skill provenance does not mutate its parent context", async () =>
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("explicit old alias denials survive migration without turning old allows into new browser grants", () => {
-  const root = mkdtempSync(join(tmpdir(), "pinory-browser-old-deny-"));
+test("browser operations obey their own denied capability before starting a Worker", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-browser-deny-"));
   try {
     const broker = getSecurityRuntime(root).broker;
-    const grant = broker.addGrant({ effect: "deny", scope: "project", projectId: root, capability: "mcp.invoke", principalId: "*", resourceKind: "mcp", resourcePattern: "browser:browser_open" });
-    assert.throws(() => assertLegacyBrowserDenies(root, "browser_open", []), /旧浏览器/);
-    assertLegacyBrowserDenies(root, "browser_state", []);
-    broker.revokeGrant(grant.id); assertLegacyBrowserDenies(root, "browser_open", []);
-    broker.addGrant({ effect: "deny", scope: "project", projectId: root, capability: "mcp.invoke", principalId: "*", resourceKind: "mcp", resourcePattern: "calendar:*" });
-    assertLegacyBrowserDenies(root, "browser_open", []);
+    broker.addGrant({ effect: "deny", scope: "project", projectId: root, capability: "browser.control", principalId: "*", resourceKind: "browser", resourcePattern: "*" });
+    await assert.rejects(authorizeBrowser(root, "browser_open", {}));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

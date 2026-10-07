@@ -975,7 +975,7 @@ export function buildBrowserEnv(account, browserTempDir, sourceEnv = process.env
 
 function isSensitiveEnvironmentName(name) {
   return /(?:^|_)(?:API_)?(?:KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIALS?|AUTH(?:ORIZATION)?)(?:_|$)/i.test(name)
-    || /(?:PINORY|PIAGENTUI).*BROKER/i.test(name);
+    || /PINORY.*BROKER/i.test(name);
 }
 
 export function resolveBrowserTempDir({
@@ -985,7 +985,7 @@ export function resolveBrowserTempDir({
   fsOps = browserTempFs,
   warn = console.warn
 } = {}) {
-  const explicit = nonEmptyEnvironmentPath(env.PI_BROWSER_AUTOMATION_TMP_DIR);
+  const explicit = nonEmptyEnvironmentPath(env.PINORY_BROWSER_TMP_DIR);
   if (platform !== "linux") {
     return normalizeTempPath(explicit ?? env.TMPDIR ?? env.TEMP ?? env.TMP ?? tmpdir(), platform);
   }
@@ -996,7 +996,7 @@ export function resolveBrowserTempDir({
       ensureStrictPrivateTempRoot(explicitPath, platform, fsOps);
       return explicitPath;
     } catch (error) {
-      throw new Error(`PI_BROWSER_AUTOMATION_TMP_DIR must support strict 0700 permissions: ${explicitPath}: ${formatError(error)}`);
+      throw new Error(`PINORY_BROWSER_TMP_DIR must support strict 0700 permissions: ${explicitPath}: ${formatError(error)}`);
     }
   }
 
@@ -1011,7 +1011,7 @@ export function resolveBrowserTempDir({
   if (!Number.isInteger(uid) || uid < 0) {
     throw new Error("Cannot resolve the Linux uid for the Chromium temporary directory");
   }
-  const fallback = `/tmp/pi-browser-automation-${uid}`;
+  const fallback = `/tmp/pinory-browser-${uid}`;
   try {
     ensureStrictPrivateTempRoot(fallback, platform, fsOps);
   } catch (error) {
@@ -1021,7 +1021,7 @@ export function resolveBrowserTempDir({
   const warningKey = `${inheritedCandidates.join("\u0000")}\u0000${fallback}`;
   if (failures.length > 0 && !warnedTempFallbacks.has(warningKey)) {
     warnedTempFallbacks.add(warningKey);
-    warn(`pi-browser-automation: inherited temporary directory does not preserve mode 0700; using ${fallback} for Chromium only (${failures.join("; ")})`);
+    warn(`pinory-browser: inherited temporary directory does not preserve mode 0700; using ${fallback} for Chromium only (${failures.join("; ")})`);
   }
   return fallback;
 }

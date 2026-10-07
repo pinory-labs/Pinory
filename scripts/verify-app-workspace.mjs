@@ -122,6 +122,29 @@ async function vm(page, fn, arg) {
   return page.evaluate(({ fn, arg }) => { const instance = document.querySelector("#app").__vue_app__._instance.proxy; return new Function("vm", "arg", `return (${fn})(vm,arg)`)(instance, arg); }, { fn: fn.toString(), arg });
 }
 async function settled(page) { await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))); }
+async function setAppEnabled(page, match, enabled) {
+  await vm(page, async (v, { match, enabled }) => {
+    const app = v.apps.find(a => match.renderer ? a.renderer === match.renderer : a.id === match.id);
+    if (v.appProjectEnabled(app) !== enabled) v.toggleAppEnabled(app, 'project');
+    await v.saveAppChanges();
+  }, { match, enabled });
+  assert.equal(await vm(page, v => v.appSaveStatus), '已保存并重载');
+}
+async function composerToolsFit(page, label) {
+  const controls = await page.locator('.composer-footer').evaluate(n => {
+    const footer = n.getBoundingClientRect();
+    return Array.from(n.querySelectorAll('.composer-left > button, .composer-left > .composer-popover-anchor > button, .composer-right > .composer-more > summary'))
+      .filter(button => button.checkVisibility()).map(button => {
+        const r = button.getBoundingClientRect();
+        return { title: button.title || button.textContent, x: r.x, right: r.right, y: r.y, bottom: r.bottom, leftBound: footer.x, rightBound: footer.right };
+      });
+  });
+  for (let i = 0; i < controls.length; i++) {
+    const r = controls[i], previous = controls[i - 1];
+    assert.ok(r.x >= r.leftBound - 1 && r.right <= r.rightBound + 1, `${label}: toolbar control overflows ${JSON.stringify(r)}`);
+    if (previous) assert.ok(r.x >= previous.right - 1 && Math.abs(r.y - previous.y) <= 2, `${label}: toolbar controls overlap or wrap ${JSON.stringify([previous,r])}`);
+  }
+}
 async function frameReady(frame, predicate, arg) {
   const deadline = Date.now() + 30000;
   // Playwright's waitForFunction uses eval inside the document. Evaluate each
@@ -205,19 +228,19 @@ try {
   await page.getByRole("alertdialog").waitFor(); await page.getByRole("button", { name: "返回应用", exact: true }).click();
   assert.equal(await frame.locator("input").inputValue(), "unsaved draft");
   // Ignore host-window messages that forge an App request.
-  const beforeForgery = await vm(page, v => v.appConnections[0].snapshot.revision);
+  const beforeForgery = await vm(page, v => v.appTabs.flatMap(t => t.connection ? [t.connection] : [])[0].snapshot.revision);
   await page.evaluate(() => window.postMessage({ type:'pinory-app-request', id:'forged', method:'save', payload:{expectedRevision:1,requestId:'forged',state:{value:'forged'}} }, '*'));
-  await settled(page); assert.equal(await vm(page, v => v.appConnections[0].snapshot.revision), beforeForgery);
+  await settled(page); assert.equal(await vm(page, v => v.appTabs.flatMap(t => t.connection ? [t.connection] : [])[0].snapshot.revision), beforeForgery);
   // A delayed successful save must not clear newer edits, nor roll back a newer SSE snapshot.
   saveDelay=350; await frame.locator("#save").click();
   await frameReady(frame, () => fixture.snapshot.revision === 2);
   await frame.locator("input").fill("new edit during save");
-  const token = await vm(page, v => v.appConnections[0].token);
+  const token = await vm(page, v => v.appTabs.flatMap(t => t.connection ? [t.connection] : [])[0].token);
   const external = await context.request.post(`${origin}/api/apps/save`, { headers: { "x-pinory-app-connection": token }, data: { expectedRevision: 2, requestId: "external", state: { value: "external" } } }); assert.equal(external.status(),200);
   await frameReady(frame, () => fixture.snapshot.revision === 3);
   await page.waitForTimeout(420); saveDelay=0;
-  assert.equal(await vm(page, v => v.appDirty[v.appConnections[0].token]), true);
-  assert.equal(await vm(page, v => v.appConnections[0].snapshot.revision), 3, "late HTTP result must not roll back newer SSE");
+  assert.equal(await vm(page, v => v.appDirty[v.appTabs.flatMap(t => t.connection ? [t.connection] : [])[0].token]), true);
+  assert.equal(await vm(page, v => v.appTabs.flatMap(t => t.connection ? [t.connection] : [])[0].snapshot.revision), 3, "late HTTP result must not roll back newer SSE");
   assert.equal(await frame.evaluate(() => fixture.snapshot.revision), 3);
   const conflictId = await frame.evaluate(() => fixture.send("save", { expectedRevision: 1, requestId: "conflict", state: { value: "old" } }));
   await frameReady(frame, id => fixture.responses[id]?.status === 409, conflictId);
@@ -229,10 +252,15 @@ try {
 
   for (const [width,height] of [[1440,1000],[1024,768],[720,900],[430,932],[390,844],[360,800],[320,568],[844,390]]) {
     await page.setViewportSize({width,height}); await settled(page);
-    await vm(page, v => v.openChatDrawer()); await settled(page);
+    await vm(page, v => v.selectRightPanelTab("chat")); await settled(page);
     await contained(page, ".app-workspace-tabs", `${width} App header`);
     await contained(page, ".chat-panel,.chat-topbar,.composer,.composer-submit-row", `${width} chat`);
     await contained(page, ".composer-footer button", `${width} tools`);
+    await composerToolsFit(page, `${width} tools`);
+    const savedSummary = await vm(page, v => v.gitReviewSummary);
+    await vm(page, v => { v.gitReviewSummary = { repository: {}, files: Array.from({length:42}, () => ({})), additions:12345, deletions:6789 }; });
+    await settled(page); await composerToolsFit(page, `${width} tools with Git changes`);
+    await vm(page, (v, summary) => { v.gitReviewSummary = summary; }, savedSummary);
     await page.locator('.session-actions-menu summary').click();
     await contained(page, '.session-actions-list,.session-actions-list button', `${width} session menu`);
     await page.locator('.session-actions-menu summary').press('Escape');
@@ -258,7 +286,7 @@ try {
     if (await vm(page, v => v.isAppDrawerMode)) {
       await vm(page, v => v.toggleSidebar()); await settled(page);
       assert.equal(await page.locator(".chat-panel").isVisible(), false);
-      await vm(page, v => v.openChatDrawer()); await settled(page);
+      await vm(page, v => v.selectRightPanelTab("chat")); await settled(page);
       assert.equal(await vm(page, v => v.isSidebarOpen), false);
       await page.locator('.chat-panel .right-panel-tabs').getByRole('button',{name:'审核',exact:true}).click();
       assert.equal(await page.locator('.chat-panel').isVisible(),false);
@@ -276,7 +304,7 @@ try {
   }
   assert.deepEqual(await input.evaluate(n => [n.selectionStart,n.selectionEnd]), [2,5]);
   await page.setViewportSize({width:390,height:844});
-  await vm(page, v => { v.openChatDrawer(); v.openDialog('skillManager'); }); await settled(page);
+  await vm(page, v => { v.selectRightPanelTab("chat"); v.openDialog('skillManager'); }); await settled(page);
   await page.locator('.extension-category-tabs').getByRole('button',{name:'应用',exact:true}).click();
   await page.locator('.dialog > header').getByRole('button',{name:'关闭',exact:true}).click();
   await page.setViewportSize({width:1440,height:1000}); await settled(page);
@@ -312,7 +340,7 @@ try {
   await page.getByRole('button', { name:'打开 文件', exact:true }).click();
   assert.equal(await page.locator('.app-tab').count(), 3, 'native open deduplicates');
   assert.equal(report.appOpens, sandboxOpens + 1, 'File opens through the unified App connection');
-  assert.equal(await vm(page, v => v.appConnections.length), 3);
+  assert.equal(await vm(page, v => v.appTabs.flatMap(t => t.connection ? [t.connection] : []).length), 3);
   assert.equal(await page.locator('.settings-nav button').filter({hasText:'文件'}).count(), 0);
   await page.getByRole('button',{name:'新建文件',exact:true}).click();
   await page.locator('.file-operation-dialog input').fill('pending-file.txt');
@@ -379,7 +407,7 @@ try {
   await page.screenshot({path:join(reportDir,'files-list-320.png')});
   await contained(page,'.native-file-app .file-list-row-actions > *','mobile inline file actions');
   await page.setViewportSize({width:1440,height:1000}); await settled(page);
-  await vm(page,v => v.openChatDrawer()); await settled(page);
+  await vm(page,v => v.selectRightPanelTab("chat")); await settled(page);
   const withRightColumn = (await page.locator('.app-workspace-panel').boundingBox()).width;
   await page.locator('.app-workspace-tabs .right-panel-toggle').click(); await settled(page);
   assert.equal(await page.locator('.chat-panel').isVisible(),false);
@@ -387,11 +415,11 @@ try {
   assert.ok((await page.locator('.app-workspace-panel').boundingBox()).width > withRightColumn + 300);
   await page.locator('.app-workspace-tabs .right-panel-toggle').click(); await settled(page);
   assert.equal(await page.locator('.chat-panel').isVisible(),true);
-  await vm(page,v => v.openFileWorkspace({path:'nested',name:'nested',type:'folder'}));
+  await vm(page,v => { v.activeAppTab.navigation = { path:'nested', type:'folder', revision:(v.activeAppTab.navigation?.revision ?? 0)+1 }; });
   await page.locator('.file-breadcrumbs').getByRole('button',{name:'nested',exact:true}).waitFor();
   await page.locator('.file-root-button').click();
   await page.locator('.file-breadcrumbs').getByRole('button',{name:'nested',exact:true}).waitFor({state:'detached'});
-  await vm(page,v => v.previewProjectFile({path:'safe.png',name:'safe.png',type:'file'}));
+  await vm(page,v => { v.activeAppTab.navigation = { path:'safe.png', type:'file', revision:(v.activeAppTab.navigation?.revision ?? 0)+1 }; });
   const safeImage = page.locator('.native-file-app .preview-image-button img'); await safeImage.waitFor();
   await page.waitForFunction(() => document.querySelector('.native-file-app img')?.naturalWidth === 1);
   assert.equal(imageDownloads,1);
@@ -400,13 +428,13 @@ try {
   await page.locator('.app-tab').filter({hasText:'文件'}).locator('button').first().click(); await safeImage.waitFor();
   await page.waitForFunction(() => document.querySelector('.native-file-app img')?.naturalWidth === 1);
   const downloadsBeforeBlocked = imageDownloads;
-  await vm(page,v => v.previewProjectFile({path:'large.png',name:'large.png',type:'file'}));
+  await vm(page,v => { v.activeAppTab.navigation = { path:'large.png', type:'file', revision:(v.activeAppTab.navigation?.revision ?? 0)+1 }; });
   await page.locator('.native-file-app .preview-large-file').waitFor();
   assert.equal(await page.locator('.native-file-app img').count(),0);
   assert.equal(imageDownloads,downloadsBeforeBlocked,'compressed large image does not load');
   assert.equal(await page.locator('.right-panel-tabs').getByRole('button',{name:'资源',exact:true}).count(),0);
   await filePanel.locator('button[title="关闭预览"]').click();
-  report.checks.push('right column close/reopen releases space', 'explicit root navigation', 'file references open File App', 'safe image loads on demand and unloads across tabs', 'compressed large image never downloads', 'no duplicate Resources view');
+  report.checks.push('right column close/reopen releases space', 'explicit root navigation', 'File App receives folder and preview navigation', 'safe image loads on demand and unloads across tabs', 'compressed large image never downloads', 'no duplicate Resources view');
   await page.setViewportSize({width:320,height:568}); await settled(page);
   await vm(page,v => v.toggleSidebar()); await settled(page);
   for(const view of ['list','icons']) {
@@ -421,7 +449,7 @@ try {
   report.checks.push('extension categories and immediate pin updates', 'unified App catalog and connection deduplication', 'file drafts across tabs and dirty close/preview guards', 'file operation form dirty close protection', 'file save retains newer edits', 'file App desktop columns, 720/390/320 preview and mobile return', 'desktop and mobile list/icon screenshots');
 
   // Disable an active App through real availability API and assert immediate invalidation.
-  await vm(page,async v => await v.setAppAvailability(v.apps.find(a => a.id==='a0'),false,'project'));
+  await setAppEnabled(page,{id:'a0'},false);
   await page.waitForFunction(() => document.querySelectorAll('.app-tab').length===0);
   assert.throws(() => getAppConnection(token));
   await vm(page,async v => await v.closeApp(v.activeAppKey,true));
@@ -430,15 +458,15 @@ try {
   // Native availability and project changes follow the same workspace lifecycle.
   await vm(page,async v => await v.openApp(v.apps.find(a => a.renderer === 'files')));
   await page.locator('.native-file-app').waitFor();
-  await vm(page,async v => await v.setAppAvailability(v.apps.find(a => a.renderer === 'files'),false,'project'));
+  await setAppEnabled(page,{renderer:'files'},false);
   assert.equal(await page.locator('.native-file-app').count(),0);
-  await vm(page,async v => await v.setAppAvailability(v.apps.find(a => a.renderer === 'files'),true,'project'));
+  await setAppEnabled(page,{renderer:'files'},true);
   await vm(page,async v => await v.openApp(v.apps.find(a => a.renderer === 'files')));
   await page.locator('.native-file-app').waitFor();
   // Switching projects while open is pending releases its late connection.
   delayOpen=250;
   const opensBefore=report.appOpens, closesBefore=report.appCloses;
-  await vm(page,async v => await v.setAppAvailability(v.apps.find(a => a.id==='a0'),true,'project'));
+  await setAppEnabled(page,{id:'a0'},true);
   await vm(page,v => { void v.openApp(v.apps.find(a => a.id==='a2')); void v.openApp(v.apps.find(a => a.id==='a2')); });
   await vm(page,async v => await v.selectProject('p2'));
   await page.waitForTimeout(400); delayOpen=0;

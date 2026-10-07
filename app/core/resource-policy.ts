@@ -29,7 +29,7 @@ import { findProjectNameByPath } from "./project-store.ts";
 type ResourceLoaderOptions = NonNullable<CreateAgentSessionServicesOptions["resourceLoaderOptions"]>;
 type AgentsFilesOverride = NonNullable<ResourceLoaderOptions["agentsFilesOverride"]>;
 
-interface PiAgentUiResourceSettings {
+interface PinoryResourceSettings {
   skills?: string[];
   prompts?: string[];
   themes?: string[];
@@ -39,11 +39,11 @@ const systemPromptNames = ["SYSTEM.md", "system.md"];
 const appendSystemPromptNames = ["APPEND_SYSTEM.md", "append_system.md"];
 const agentsFileNames = ["AGENTS.md", "agents.md"];
 const modelCapabilityExtensionDir = internalPiExtensionPath("model-capabilities");
-const identityStartMarker = "<!-- PIAGENTUI_ASSISTANT_IDENTITY_START -->";
-const identityEndMarker = "<!-- PIAGENTUI_ASSISTANT_IDENTITY_END -->";
+const identityStartMarker = "<!-- PINORY_ASSISTANT_IDENTITY_START -->";
+const identityEndMarker = "<!-- PINORY_ASSISTANT_IDENTITY_END -->";
 const windowsAbsolutePathPattern = /^[A-Za-z]:[\\/]/;
 
-export async function createPiAgentUiResourceOptions(options: {
+export async function createPinoryResourceOptions(options: {
   cwd: string;
   agentDir: string;
   settingsManager: SettingsManager;
@@ -82,8 +82,8 @@ export async function createPiAgentUiResourceOptions(options: {
     mcpServerPlans = await collectMcpServerPlans(options);
   }
   const enabledModelCapabilityKinds = enabledCapabilityKinds(["imageGeneration", "videoGeneration", "textToSpeech", "speechToText"], options.cwd);
-  process.env.PINORY_MCP_PLAN_DIR = process.env.PIAGENTUI_MCP_PLAN_DIR = defaultMcpPlanPath();
-  process.env.PINORY_MODEL_CAPABILITY_KINDS = process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS = enabledModelCapabilityKinds.join(",");
+  process.env.PINORY_MCP_PLAN_DIR = defaultMcpPlanPath();
+  process.env.PINORY_MODEL_CAPABILITY_KINDS = enabledModelCapabilityKinds.join(",");
   writeMcpRuntimePlan(options.cwd, mcpServerPlans);
   const systemPrompt = buildSystemPrompt(options.cwd, options.agentDir);
   const appendSystemPrompt = buildAppendSystemPrompt(options.cwd, options.agentDir);
@@ -210,7 +210,7 @@ function resolveResourcePath(path: string, baseDir: string): string {
   return resolve(baseDir, path);
 }
 
-function readResourceSettings(): PiAgentUiResourceSettings {
+function readResourceSettings(): PinoryResourceSettings {
   const raw = readTextFile(resourceSettingsFile);
   if (!raw) return {};
 

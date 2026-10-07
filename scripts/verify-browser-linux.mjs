@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 const root = mkdtempSync(join(tmpdir(), "pinory-linux-screen-")); mkdirSync(join(root, "agent"));
 const site = createServer((_req, res) => { res.setHeader("Content-Type", "text/html"); res.end('<html><title>Pinory Linux acceptance</title><body style="background:#cfe5ff;padding:40px"><h1>Linux Screen</h1><input id="typing" autofocus><p id="value"></p><script>typing.oninput=()=>value.textContent=typing.value</script></body></html>'); });
 site.listen(0, "127.0.0.1"); await new Promise(r => site.once("listening", r));
-const worker = spawn(process.execPath, ["/app/resources/browser/mcp/server.mjs"], { env: { ...process.env, HOME: "/tmp", PIAGENTUI_PROJECT_DIR: root, PIAGENTUI_AGENT_DIR: join(root, "agent"), PIAGENTUI_RUNTIME_DIR: join(root, "runtime"), PIAGENTUI_REQUIRE_RUNNER: "1", PINORY_RUNNER_MANAGED: "1", PINORY_BROWSER_CORE_SERVICE: "1" }, stdio: ["pipe", "pipe", "pipe"] });
+const worker = spawn(process.execPath, ["/app/resources/browser/mcp/server.mjs"], { env: { ...process.env, HOME: "/tmp", PINORY_PROJECT_DIR: root, PINORY_AGENT_DIR: join(root, "agent"), PINORY_RUNTIME_DIR: join(root, "runtime"), PINORY_REQUIRE_RUNNER: "1", PINORY_RUNNER_MANAGED: "1", PINORY_BROWSER_CORE_SERVICE: "1" }, stdio: ["pipe", "pipe", "pipe"] });
 let seq = 0, pending = new Map(), lineBuffer = "", rfb = Buffer.alloc(0), bytes = 0, errors = "";
 worker.stderr.on("data", b => { errors = (errors + b.toString()).slice(-4000); });
 worker.stdout.on("data", b => {

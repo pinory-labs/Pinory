@@ -59,7 +59,7 @@ export function createFeishuWsMonitor(params: FeishuWsMonitorParams): FeishuWsMo
         appSecret: params.config.appSecret,
         domain: resolveLarkDomain(params.config.baseUrl),
         loggerLevel: Lark.LoggerLevel.error,
-        source: "piagentui",
+        source: "pinory",
         onReady: () => params.onStatus?.("飞书：WebSocket 已连接"),
         onReconnecting: () => params.onStatus?.("飞书：WebSocket 重连中"),
         onReconnected: () => params.onStatus?.("飞书：WebSocket 已重连"),

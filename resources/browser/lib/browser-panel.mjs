@@ -459,7 +459,7 @@ async function detectPageChallenge(connection) {
 }
 
 function writePanelScreenshot(state, data) {
-  const dir = join(state.projectDir, ".pi", "data", "pi-browser-automation", "ui-panels", panelId, state.sessionId);
+  const dir = join(state.projectDir, ".pi", "data", "pinory-browser", "ui-panels", panelId, state.sessionId);
   mkdirSync(dir, { recursive: true });
   const fileName = `view-${state.epoch % 2}.jpg`;
   const target = join(dir, fileName);
@@ -501,7 +501,7 @@ function isLoopbackCdpUrl(value) {
 }
 
 function prunePanelMedia(projectDir, currentSessionId) {
-  const root = join(projectDir, ".pi", "data", "pi-browser-automation", "ui-panels", panelId);
+  const root = join(projectDir, ".pi", "data", "pinory-browser", "ui-panels", panelId);
   if (!existsSync(root)) return;
   const entries = readdirSync(root, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && entry.name !== currentSessionId)

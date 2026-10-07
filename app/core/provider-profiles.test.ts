@@ -7,7 +7,7 @@ import { providerProfiles, providerProfile, recommendedCapabilityApi, capability
 import { isSupportedCapabilityProtocol } from '../shared/model-capability-protocols.ts';
 
 const home = mkdtempSync(join(tmpdir(), 'pi-provider-profiles-'));
-process.env.PIAGENTUI_HOME = home;
+process.env.PINORY_HOME = home;
 const { saveProviderConfig, readModelsConfig, saveCapabilityModelsConfig } = await import('./model-config.ts');
 const modelsFile = join(home, '.pi', 'models.json');
 after(() => { assert.equal(dirname(home), resolve(tmpdir())); rmSync(home, { recursive: true, force: true }); });
@@ -32,7 +32,7 @@ test('custom proxy addresses win over native hosts, including trailing slash nor
 
 test('functional-only suppliers save; automatic protocols follow provider changes while manual models stay explicit', async () => {
   mkdirSync(dirname(modelsFile), { recursive: true });
-  writeFileSync(modelsFile, JSON.stringify({ unrelated: { keep: true }, providers: {}, piagentui: { otherSetting: 7 } }));
+  writeFileSync(modelsFile, JSON.stringify({ unrelated: { keep: true }, providers: {}, pinory: { otherSetting: 7 } }));
   const input = { name: 'shared', displayName: 'Shared', baseUrl: 'https://queue.fal.run', api: 'openai-completions', apiKey: 'fixture-key', models: [], profile: 'fal' };
   let config = saveProviderConfig(input);
   assert.equal(config.providers[0]?.models.length, 0);

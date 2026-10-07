@@ -1,6 +1,7 @@
+import { extensionDataPath } from "../../plugin-runtime/extension-data.ts";
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync } from "node:fs";
-import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,19 +11,17 @@ import { Type } from "typebox";
 import {
 	type BackgroundServiceHandle,
 	type BackgroundServiceStopReason,
-	getPiAgentUIHostApi,
-} from "../../plugin-runtime/piagentui-host.ts";
+	getPinoryHostApi,
+} from "../../plugin-runtime/pinory-host.ts";
 import {
 	rebuildPalaceTransactionLocked,
 	rebuildPalaceWithSourcesLocked,
-	removeWithRetry,
 	withPalaceOperation,
 } from "./palace-maintenance.ts";
 import {
 	type MemoryRecord,
 	type MemoryScope,
 	memoryFileId,
-	migrateLegacySources,
 	pathExists,
 	readActiveMemories,
 	readActiveMemorySources,
@@ -109,7 +108,7 @@ type LlmEndpoint = {
 const PLUGIN_NAME = "mempalace";
 const MEMORY_CONTEXT_TYPE = "mempalace-context";
 const ENV_AGENT_DIR = "PI_CODING_AGENT_DIR";
-const ENV_PIAGENTUI_RESOURCES_DIR = "PIAGENTUI_RESOURCES_DIR";
+const ENV_PINORY_RESOURCES_DIR = "PINORY_RESOURCES_DIR";
 const MAX_AUTO_SEARCH_CACHE = 64;
 const autoSearchCache = new Map<string, string>();
 const warmTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -201,12 +200,12 @@ function mcpCommandFrom(command: string): string {
 }
 
 function extensionDir(): string {
-	const resourcesDir = process.env[ENV_PIAGENTUI_RESOURCES_DIR]?.trim();
+	const resourcesDir = process.env[ENV_PINORY_RESOURCES_DIR]?.trim();
 	return resourcesDir ? path.join(resourcesDir, "extensions", "mempalace") : path.dirname(fileURLToPath(import.meta.url));
 }
 
 function mempalaceDataDir(): string {
-	return path.join(agentDir(), "data", "plugins", PLUGIN_NAME);
+	return extensionDataPath(path.dirname(agentDir()), PLUGIN_NAME);
 }
 
 function mempalaceRuntimeHome(): string {
@@ -218,28 +217,11 @@ function defaultGlobalPalace(): string {
 }
 
 function projectMempalaceDataDir(cwd: string): string {
-	return path.join(cwd, ".pi", "data", "plugins", PLUGIN_NAME);
+	return extensionDataPath(cwd, PLUGIN_NAME);
 }
 
 function defaultLocalPalace(cwd: string): string {
 	return path.join(projectMempalaceDataDir(cwd), "palace");
-}
-
-async function migrateLegacyDataDirectory(legacy: string, current: string): Promise<void> {
-	try {
-		if (existsSync(current) || !lstatSync(legacy).isDirectory() || lstatSync(legacy).isSymbolicLink()) return;
-		await mkdir(path.dirname(current), { recursive: true });
-		await rename(legacy, current);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "ENOENT" && (error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-	}
-}
-
-async function migrateLegacyData(cwd: string): Promise<void> {
-	await Promise.all([
-		migrateLegacyDataDirectory(path.join(agentDir(), "data", PLUGIN_NAME), mempalaceDataDir()),
-		migrateLegacyDataDirectory(path.join(cwd, ".pi", "data", PLUGIN_NAME), projectMempalaceDataDir(cwd)),
-	]);
 }
 
 const DEFAULT_PLUGIN_SETTINGS: Required<MemPalacePluginSettings> = {
@@ -353,7 +335,6 @@ function normalizeLlmSettings(value: unknown): Required<MemPalaceLlmSettings> {
 }
 
 async function loadConfig(cwd: string): Promise<LoadedConfig> {
-	await migrateLegacyData(cwd);
 	const globalPath = globalSettingsPath();
 	const projectPath = projectSettingsPath(cwd);
 	const globalSettings = await readJsonObject(globalPath);
@@ -449,7 +430,7 @@ async function runMemPalace(config: LoadedConfig, args: string[], timeoutMs = co
 	const timeout = clampPositiveInt(timeoutMs, DEFAULT_PLUGIN_SETTINGS.timeoutMs, 1000, 120000);
 	const { runtimeHome, runtimeCache } = await ensureRuntimeDirs();
 	const commandSpec = mempalaceCommandSpec(config.command);
-	const api = getPiAgentUIHostApi(PLUGIN_NAME, process.cwd());
+	const api = getPinoryHostApi(PLUGIN_NAME, process.cwd());
 	const result = await api.security.runCommand({
 		projectDir: process.cwd(),
 		executable: commandSpec.command,
@@ -493,7 +474,7 @@ function serviceOptions(cwd: string, serviceId: string): { cwd: string; pluginId
 
 async function startMcpWorkerUnlocked(config: LoadedConfig, cwd: string, palace: string, serviceId: string, waitMs: number): Promise<MemPalaceMcpWorker> {
 	const service = serviceOptions(cwd, serviceId);
-	const api = getPiAgentUIHostApi(PLUGIN_NAME, cwd);
+	const api = getPinoryHostApi(PLUGIN_NAME, cwd);
 	const existing = api.background.getServiceHandle<MemPalaceMcpWorker>(service);
 	if (existing) {
 		return existing;
@@ -517,7 +498,7 @@ async function createMcpWorker(config: LoadedConfig, palace: string): Promise<Me
 	const args = ["--palace", palace];
 	if (config.backend) args.push("--backend", config.backend);
 	const commandSpec = mempalaceMcpCommandSpec(config.command);
-	const api = getPiAgentUIHostApi(PLUGIN_NAME, process.cwd());
+	const api = getPinoryHostApi(PLUGIN_NAME, process.cwd());
 	const connection = await api.security.connectMcp({
 		transport: "stdio",
 		command: commandSpec.command,
@@ -741,7 +722,7 @@ function resolveTemplateValue(value: string): string {
 	if (value.startsWith("!")) {
 		throw new Error("MemPalace LLM 精炼暂不执行命令型 API Key，请改用明文或 $ENV 环境变量。");
 	}
-	return value.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (match, name: string) => {
+	return value.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (_match, name: string) => {
 		const envValue = process.env[name];
 		if (envValue === undefined) throw new Error(`环境变量 ${name} 未设置`);
 		return envValue;
@@ -861,16 +842,6 @@ async function rebuildPalaceFromSources(config: LoadedConfig, palace: string, so
 	}
 }
 
-async function removeLegacyPalaceBackups(palace: string): Promise<number> {
-	const parent = path.dirname(palace);
-	const prefix = `${path.basename(palace)}.backup-`;
-	let entries: string[] = [];
-	try { entries = await readdir(parent); } catch { return 0; }
-	const backups = entries.filter((entry) => entry.startsWith(prefix));
-	for (const backup of backups) await removeWithRetry(path.join(parent, backup));
-	return backups.length;
-}
-
 async function validateStagedPalace(staging: string, inboxDir: string, scope: MemoryScope): Promise<boolean> {
 	if (hasSearchablePalace(staging)) return true;
 	return (await readActiveMemories(inboxDir, scope)).length === 0 && existsSync(path.join(staging, "mempalace.yaml"));
@@ -879,7 +850,7 @@ async function validateStagedPalace(staging: string, inboxDir: string, scope: Me
 async function stopMcpWorkersForMaintenance(cwd: string, scope: "local" | "global"): Promise<void> {
 	if (scope === "global") {
 		cancelAllWarmMcpWorkers();
-		await getPiAgentUIHostApi(PLUGIN_NAME, cwd).background.stopServices({ pluginId: PLUGIN_NAME, reason: "reload" });
+		await getPinoryHostApi(PLUGIN_NAME, cwd).background.stopServices({ pluginId: PLUGIN_NAME, reason: "reload" });
 		return;
 	}
 	cancelWarmMcpWorkers(cwd);
@@ -894,13 +865,11 @@ async function rebuildPalaceTransaction(
 	const palace = memoryPalace(config, cwd, scope);
 	const inbox = memoryInbox(cwd, scope);
 	return withPalaceOperation(palace, async () => {
-		await migrateLegacySources(inbox, memoryArchive(cwd, scope), scope);
 		return rebuildPalaceTransactionLocked({
 			palace,
 			build: (staging) => rebuildPalaceFromSources(config, staging, inbox, scope),
 			validate: (staging) => validateStagedPalace(staging, inbox, scope),
 			stopWorkers: () => stopMcpWorkersForMaintenance(cwd, scope),
-			cleanupLegacyBackups: () => removeLegacyPalaceBackups(palace),
 			onActivated: async () => {
 				autoSearchCache.clear();
 				await writeSourceManifest(memoryDataDir(cwd, scope), await sourceFingerprint(inbox, scope));
@@ -921,18 +890,15 @@ async function archiveRemovedSources(oldSources: string | undefined, archiveDir:
 async function ensureMemoryReady(config: LoadedConfig, cwd: string, scope: MemoryScope): Promise<void> {
 	const palace = memoryPalace(config, cwd, scope);
 	const inbox = memoryInbox(cwd, scope);
-	const archive = memoryArchive(cwd, scope);
 	return withPalaceOperation(palace, async () => {
-		const migration = await migrateLegacySources(inbox, archive, scope);
 		const fingerprint = await sourceFingerprint(inbox, scope);
 		const manifest = await readSourceManifest(memoryDataDir(cwd, scope));
-		if (!migration.migrated && manifest === fingerprint && existsSync(path.join(palace, "mempalace.yaml"))) return;
+		if (manifest === fingerprint && existsSync(path.join(palace, "mempalace.yaml"))) return;
 		await rebuildPalaceTransactionLocked({
 			palace,
 			build: (staging) => rebuildPalaceFromSources(config, staging, inbox, scope),
 			validate: (staging) => validateStagedPalace(staging, inbox, scope),
 			stopWorkers: () => stopMcpWorkersForMaintenance(cwd, scope),
-			cleanupLegacyBackups: () => removeLegacyPalaceBackups(palace),
 			onActivated: async () => {
 				autoSearchCache.clear();
 				await writeSourceManifest(memoryDataDir(cwd, scope), fingerprint);
@@ -948,7 +914,6 @@ async function replaceMemorySet(config: LoadedConfig, cwd: string, scope: Memory
 	const retainedIds = new Set(nextRecords.map((record) => record.memoryId));
 	if (retainedIds.size !== nextRecords.length) throw new Error("Memory update contains duplicate memory IDs.");
 	await withPalaceOperation(palace, async () => {
-		await migrateLegacySources(inbox, archive, scope);
 		await rebuildPalaceWithSourcesLocked({
 			palace,
 			activeSources: inbox,
@@ -972,7 +937,6 @@ async function rememberMemory(config: LoadedConfig, cwd: string, content: string
 	const record: MemoryRecord = { memoryId: randomUUID(), scope, content: content.trim(), createdAt: new Date().toISOString() };
 	const palace = memoryPalace(config, cwd, scope);
 	await withPalaceOperation(palace, async () => {
-		await migrateLegacySources(inbox, memoryArchive(cwd, scope), scope);
 		const current = await readActiveMemories(inbox, scope);
 		await rebuildPalaceWithSourcesLocked({
 			palace,
@@ -999,7 +963,6 @@ async function deleteMemories(config: LoadedConfig, cwd: string, scope: MemorySc
 	const archive = memoryArchive(cwd, scope);
 	const requested = new Set(memoryIds);
 	return withPalaceOperation(palace, async () => {
-		await migrateLegacySources(inbox, archive, scope);
 		const current = await readActiveMemories(inbox, scope);
 		const found = current.filter((record) => requested.has(record.memoryId));
 		const missing = memoryIds.filter((memoryId) => !found.some((record) => record.memoryId === memoryId));
@@ -1097,7 +1060,7 @@ function warmProjectKey(cwd: string): string {
 }
 
 async function stopProjectMcpWorkers(cwd: string, reason: BackgroundServiceStopReason): Promise<void> {
-	await getPiAgentUIHostApi(PLUGIN_NAME, cwd).background.stopServices({ cwd, pluginId: PLUGIN_NAME, reason });
+	await getPinoryHostApi(PLUGIN_NAME, cwd).background.stopServices({ cwd, pluginId: PLUGIN_NAME, reason });
 }
 
 export async function startMemPalaceProject(request: { cwd: string }): Promise<void> {

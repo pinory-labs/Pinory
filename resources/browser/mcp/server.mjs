@@ -6,14 +6,14 @@ import { assertAgentControl } from "../lib/manual-control.mjs";
 import { setSecretHostTransport } from "../lib/secret-broker-client.mjs";
 import { formatToolError, getToolErrorReport } from "../lib/error-report.mjs";
 
-const serverInfo = { name: "pi-browser-automation", version: "0.22.4" };
+const serverInfo = { name: "pinory-browser", version: "0.22.4" };
 const protocolVersion = "2024-11-05";
 const activeRequests = new Map();
 let shuttingDown = false;
 const secretRequests = new Map();
 // A Runner-contained worker uses the same authenticated stdin/stdout channel for SecretRef.
 // Container loopback never accidentally points at a separate host/credentials service.
-if (process.env.PIAGENTUI_REQUIRE_RUNNER === "1") setSecretHostTransport((broker, path, body, signal) => new Promise((resolve, reject) => {
+if (process.env.PINORY_REQUIRE_RUNNER === "1") setSecretHostTransport((broker, path, body, signal) => new Promise((resolve, reject) => {
   const id = `secret-${crypto.randomUUID()}`;
   const timer = setTimeout(() => finish(new Error("Secret Broker tunnel timed out")), 10000);
   const onAbort = () => finish(new Error("Secret Broker request cancelled"));
@@ -84,7 +84,7 @@ async function handleRequest(method, params, context) {
     return runtime ? { session: runtime.session, accountId: runtime.accountId, accountScope: runtime.accountScope, origin } : {};
   }
   if (method === "pinory/panel") {
-    const result = await handleBrowserPanelRequest({ projectDir: process.env.PIAGENTUI_PROJECT_DIR, ...params });
+    const result = await handleBrowserPanelRequest({ projectDir: process.env.PINORY_PROJECT_DIR, ...params });
     return { ...result, display: displayMetadata(result.session) };
   }
   if (method === "pinory/display.open") { await openDisplayStream(params, data => send({jsonrpc:"2.0",method:"pinory/display.data",params:data})); return {}; }
@@ -126,7 +126,7 @@ function requestContext(params, signal) {
   return {
     signal,
     env: params?._meta?.pinorySecretEnv ? { ...process.env, ...params._meta.pinorySecretEnv } : process.env,
-    taskId: typeof params?._meta?.piagentuiSecretTaskId === "string" ? params._meta.piagentuiSecretTaskId : undefined,
+    taskId: typeof params?._meta?.pinorySecretTaskId === "string" ? params._meta.pinorySecretTaskId : undefined,
     reportProgress(update = {}) {
       if (progressToken === undefined || progressToken === null) return;
       send({

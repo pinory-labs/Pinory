@@ -12,10 +12,10 @@ Plugin-bundled Python package dependencies:
 resources/extensions/mempalace/vendor
 
 Global plugin data:
-userdata/.pi/data/plugins/mempalace
+userdata/.pi/data/plugin.mempalace
 
 Project-local memory:
-<project>/.pi/data/plugins/mempalace
+<project>/.pi/data/plugin.mempalace
 ```
 
 `resources/extensions/mempalace` is the plugin boundary. MemPalace-specific Python packages belong under `resources/extensions/mempalace/vendor`. The Python interpreter itself is a reusable language runtime and belongs under `runtime/python` for portable starts, or on the system `PATH` when no bundled runtime is used.
@@ -65,13 +65,13 @@ project-local memory first + global user memory
 Project-local memory is fixed at:
 
 ```text
-<project>/.pi/data/plugins/mempalace
+<project>/.pi/data/plugin.mempalace
 ```
 
 Global memory is stored under:
 
 ```text
-userdata/.pi/data/plugins/mempalace
+userdata/.pi/data/plugin.mempalace
 ```
 
 ## Settings
@@ -173,7 +173,7 @@ Docker/Linux builds may instead install `mempalace` into the image or host Pytho
 MemPalace native commands may create files such as `mempalace.yaml`, `entities.json`, or native cache/registry state. This plugin redirects native HOME-like state to:
 
 ```text
-userdata/.pi/data/plugins/mempalace/runtime-home
+userdata/.pi/data/plugin.mempalace/runtime-home
 ```
 
 `/mem-init` only prepares PiAgentUI-managed memory directories. It does not mine project files and does not run broad native initialization against arbitrary project folders.

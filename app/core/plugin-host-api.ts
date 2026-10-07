@@ -55,7 +55,7 @@ import { getSecurityRuntime } from "./security/runtime.ts";
 import type { ExecutionConstraints } from "./security/types.ts";
 import { createMcpConnection, type HostMcpConnection } from "./mcp-client.ts";
 
-type SecurityCommandRequest = {
+export type SecurityCommandRequest = {
   executable: string;
   arguments?: string[];
   cwd?: string;
@@ -75,7 +75,7 @@ type SecurityCommandRequest = {
   constraints?: ExecutionConstraints;
 };
 
-type SecurityCommandResult = {
+export type SecurityCommandResult = {
   code: number | null;
   signal: NodeJS.Signals | null;
   stdout: string;
@@ -86,7 +86,7 @@ type SecurityCommandResult = {
   durationMs: number;
 };
 
-type SecurityCommandHandle = {
+export type SecurityCommandHandle = {
   pid: number | undefined;
   stdin: NodeJS.WritableStream;
   stdout: NodeJS.ReadableStream;
@@ -96,7 +96,7 @@ type SecurityCommandHandle = {
 };
 import { replaceManagedResource, type ManagedResourceReplaceOptions, type ManagedResourceReplaceResult } from "./plugin-lifecycle-coordinator.ts";
 
-export type PiAgentUIPluginHostApi = {
+export type PinoryHostApi = {
   version: 1;
   pluginId: string;
   cwd: string;
@@ -163,9 +163,7 @@ export type PluginProjectServiceStartRequest = {
   cwd: string;
   projectDir: string;
   pluginId: string;
-  serviceId: string;
-  piagentui: PiAgentUIPluginHostApi;
-  pinory: PinoryPluginHostApi;
+  serviceId: string;  pinory: PinoryHostApi;
 };
 
 export type PluginProjectServiceStopRequest = PluginProjectServiceStartRequest & {
@@ -178,32 +176,28 @@ export type PluginServerApiRequest = {
     projectDir: string;
     agentDir: string;
     pluginId: string;
-    apiId: string;
-    piagentui: PiAgentUIPluginHostApi;
-    pinory: PinoryPluginHostApi;
+    apiId: string;    pinory: PinoryHostApi;
   };
 };
 
 export type PluginServerApiHandler = (request: PluginServerApiRequest) => JsonValue | Promise<JsonValue>;
 
-export type PiAgentUIPluginHostApiRegistry = {
-  get: (options: { pluginId: string; cwd?: string }) => PiAgentUIPluginHostApi;
+export type PinoryHostApiRegistry = {
+  get: (options: { pluginId: string; cwd?: string }) => PinoryHostApi;
 };
 
 declare global {
-  var __piAgentUiPluginHostApi: PiAgentUIPluginHostApiRegistry | undefined;
-  var __pinoryPluginHostApi: PiAgentUIPluginHostApiRegistry | undefined;
+  var __pinoryPluginHostApi: PinoryHostApiRegistry | undefined;
 }
 
-export type PinoryPluginHostApi = PiAgentUIPluginHostApi;
 
 export function installPluginHostApi(): void {
-  globalThis.__pinoryPluginHostApi = globalThis.__piAgentUiPluginHostApi = {
+  globalThis.__pinoryPluginHostApi = {
     get: createPluginHostApi
   };
 }
 
-export function createPluginHostApi(options: { pluginId: string; cwd?: string }): PiAgentUIPluginHostApi {
+export function createPluginHostApi(options: { pluginId: string; cwd?: string }): PinoryHostApi {
   const cwd = options.cwd ?? process.cwd();
   const pluginResource = [...discoverPluginResources({ cwd, agentDir, includeDisabled: true, tolerateInvalid: true })]
     .reverse().find(resource => { try { return readPluginManifest(resource.path).id === options.pluginId; } catch { return false; } });

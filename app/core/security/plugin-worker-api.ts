@@ -1,3 +1,4 @@
+import { extensionDataPath } from "../../../resources/plugin-runtime/extension-data.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -6,7 +7,7 @@ import * as background from "../background-service-host.ts";
 import { isSameOrInsideDirectory, pathKey } from "../path-utils.ts";
 import { readPluginConfigState, readPluginEnableState, readPluginManifest } from "../plugin-manifest.ts";
 import { parseChannelSlashCommand } from "../channel/slash-commands.ts";
-import type { PiAgentUIPluginHostApi } from "../plugin-host-api.ts";
+import type { PinoryHostApi } from "../plugin-host-api.ts";
 import type { WorkerRpc } from "./worker-rpc.ts";
 
 /** Files and callbacks stay in the worker. Only the enumerated asynchronous
@@ -22,7 +23,7 @@ export function createWorkerPluginApi(rpc: WorkerRpc, context: { projectDir: str
   };
   const remote = (method: string, params?: unknown) => rpc.call(method, params);
   const channel = {
-    dataDir: (cwd: string, pluginId: string, channelId: string) => dataPath(join(cwd, ".pi", "data", safeId(pluginId), safeId(channelId))),
+    dataDir: (cwd: string, pluginId: string, channelId: string) => dataPath(join(extensionDataPath(cwd, pluginId), safeId(channelId))),
     readNotificationTarget: (dir: string) => readJson(dataPath(join(dir, "notification-target.json"))),
     writeNotificationTarget: (dir: string, target: unknown) => { dataPath(dir); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, "notification-target.json"), JSON.stringify(target)); },
     claimMessage: (dir: string, key: string) => {
@@ -108,7 +109,7 @@ export function createWorkerPluginApi(rpc: WorkerRpc, context: { projectDir: str
       }
     },
     path: { key: pathKey, isSameOrInsideDirectory }
-  } as unknown as PiAgentUIPluginHostApi;
+  } as unknown as PinoryHostApi;
   return {
     api,
     async handle(method: string, value: any) {

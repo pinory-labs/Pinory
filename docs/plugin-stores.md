@@ -43,7 +43,7 @@ action: openclaw-store-search | openclaw-store-inspect | openclaw-store-install
 包含 SKILL.md                         -> 安装为 Skill
 ```
 
-Skill 包会完整写入 `SKILL.md`、references、assets、agents、scripts 等包内文件，并额外写入 Pinory 的 `_piagentui_meta.json`。插件包会写入 extensions 目录；`openclaw.plugin.json` 会转译为 Pinory `plugin.json`，只保留 Pinory 支持的静态字段。腾讯 SkillHub 页面源可配置，但暂未接入可用搜索 API。
+Skill 包会完整写入 `SKILL.md`、references、assets、agents、scripts 等包内文件，并额外写入 Pinory 的 `_pinory_meta.json`。插件包会写入 extensions 目录；`openclaw.plugin.json` 会转译为 Pinory `plugin.json`，只保留 Pinory 支持的静态字段。腾讯 SkillHub 页面源可配置，但暂未接入可用搜索 API。
 
 如果 OpenClaw skill 包内包含 CommonJS `.js` 脚本但没有自己的 `package.json`，安装器会补一个最小 `package.json`，声明 `type: commonjs`。这样 agent 执行脚本时不会继承 Pinory 主项目的 ESM 包边界；已有 `package.json` 的 skill 保持原样。
 
@@ -204,7 +204,7 @@ verdict=warn 必须带 confirmSecurityWarnings=true。
 AI 分析开启时，install 必须带 aiReviewSummary 和 aiReviewVerdict。
 ```
 
-安装后的 `_piagentui_meta.json` 会记录安全扫描和 AI 分析结果。
+安装后的 `_pinory_meta.json` 会记录安全扫描和 AI 分析结果。
 
 ## 转译规则
 
@@ -219,7 +219,7 @@ serverApis / projectServices -> 原样保留
 secrets.permissions -> 原样保留（运行时仍由 Pinory 重新校验）
 configSchema / uiHints / configPanel -> 原样保留
 channels -> plugin.json channels
-contracts -> plugin.json capabilities.contracts
+contracts -> plugin.json contracts
 ```
 
 需要适配的后台能力：

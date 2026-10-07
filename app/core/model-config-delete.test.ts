@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 
-const testHome = mkdtempSync(join(tmpdir(), "piagentui-provider-delete-"));
-process.env.PIAGENTUI_HOME = testHome;
+const testHome = mkdtempSync(join(tmpdir(), "pinory-provider-delete-"));
+process.env.PINORY_HOME = testHome;
 const { deleteProviderConfig, readModelsConfig } = await import("./model-config.ts");
 const modelsFile = join(testHome, ".pi", "models.json");
 mkdirSync(dirname(modelsFile), { recursive: true });
@@ -23,9 +23,13 @@ test("deletes a provider with all nested models and overrides while preserving o
     models: [{ id: "shared-model", customModelOption: true }],
     customProviderOption: { untouched: true }
   };
-  const piagentui = {
+  const pinory = {
+    providerProfiles: { remove: "openai", keep: "openai" },
+    chatModelPreferences: { remove: { defaultModel: "removed" }, keep: { defaultModel: "shared-model" } },
     capabilityModels: {
-      embedding: { defaultModel: "remove/embedding", models: [{ provider: "remove", id: "embedding" }] }
+      embedding: { defaultModel: "remove/embedding", models: [{ provider: "remove", id: "embedding" }, { provider: "keep", id: "surviving-embedding" }] },
+      rerank: { defaultModel: "keep/rank", models: [{ provider: "keep", id: "rank" }] },
+      transcription: { defaultModel: "remove/missing" }
     },
     customOption: true
   };
@@ -38,7 +42,7 @@ test("deletes a provider with all nested models and overrides while preserving o
       },
       keep: survivor
     },
-    piagentui,
+    pinory,
     customTopLevelOption: { untouched: true }
   }));
 
@@ -46,12 +50,13 @@ test("deletes a provider with all nested models and overrides while preserving o
   const stored = JSON.parse(readFileSync(modelsFile, "utf8"));
   assert.deepEqual(stored, {
     providers: { keep: survivor },
-    pinory: { ...piagentui, hostConfigVersion: 1 },
+    pinory: { ...pinory, providerProfiles: { keep: "openai" }, chatModelPreferences: { keep: { defaultModel: "shared-model" } },
+      capabilityModels: { ...pinory.capabilityModels, embedding: { defaultModel: "", models: [{ provider: "keep", id: "surviving-embedding" }] }, transcription: { defaultModel: "" } } },
     customTopLevelOption: { untouched: true }
   });
   assert.deepEqual(result.providers.map((provider) => provider.name), ["keep"]);
   assert.equal(result.providers[0].models[0].id, "shared-model");
-  assert.equal(result.capabilityModels.embedding.models[0].provider, "remove");
+  assert.equal(result.capabilityModels.embedding.models.length, 1);
 });
 
 test("deletes the final provider and persists an empty providers object", () => {

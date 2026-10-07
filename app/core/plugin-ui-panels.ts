@@ -1,7 +1,7 @@
-import { resolveExtensionPanelEntry as resolvePluginUiPanelEntry, resolveExtensionPanelAsset as resolvePluginUiPanelAsset } from "./extension-assets.ts";
+import { resolveExtensionPanelEntry as resolvePluginUiPanelEntry } from "./extension-assets.ts";
 export { resolveExtensionPanelEntry as resolvePluginUiPanelEntry, resolveExtensionPanelAsset as resolvePluginUiPanelAsset, resolveExtensionRuntimeEntry as resolvePluginRuntimeEntry } from "./extension-assets.ts";
 import { existsSync, realpathSync, statSync } from "node:fs";
-import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { discoverPluginResources, type PluginResource } from "./plugin-discovery.ts";
 import { readPluginManifest } from "./plugin-manifest.ts";
 import type { UiPluginManifest, UiPluginPanel } from "./types.ts";
@@ -134,10 +134,6 @@ function resolveExistingFileInside(rootPath: string, relativePath: string): stri
   return resolvedPath;
 }
 
-function pluginRootPath(extensionPath: string): string {
-  if (!existsSync(extensionPath)) return extensionPath;
-  return statSync(extensionPath).isDirectory() ? extensionPath : dirname(extensionPath);
-}
 
 function isInside(rootPath: string, targetPath: string): boolean {
   const childPath = relative(rootPath, targetPath);

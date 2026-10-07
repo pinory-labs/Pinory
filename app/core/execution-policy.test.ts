@@ -17,6 +17,20 @@ const baseSettings: ProjectRuntimeSettings = {
   approvalMode: "smart"
 };
 
+test("caller roots cannot enlarge strict isolation and empty roots remain denied", () => {
+  const projectDir = mkdtempSync(join(tmpdir(), "pinory-root-intersection-"));
+  try {
+    const request = { projectDir, capability: "file-read" as const, source: "plugin" as const,
+      resource: join(dirname(projectDir), "outside.txt"), constraints: { roots: [dirname(projectDir)] } };
+    assert.equal(evaluateExecutionRequest(request, { ...baseSettings, executionProfile: "isolated-strict" }).effect, "deny");
+    assert.equal(evaluateExecutionRequest({ ...request, resource: join(projectDir, "inside.txt"), constraints: { roots: [] } }, baseSettings).effect, "deny");
+    const strict = { ...baseSettings, executionProfile: "isolated-strict" as const };
+    const dataRequest = { ...request, directoryAccess: "data" as const, extensionId: "demo", constraints: undefined };
+    assert.equal(evaluateExecutionRequest({ ...dataRequest, resource: join(extensionDataRoot(projectDir, "demo")!, "state.json") }, strict).effect, "allow");
+    assert.equal(evaluateExecutionRequest({ ...dataRequest, resource: join(projectDir, "sibling.txt") }, strict).effect, "deny");
+  } finally { rmSync(projectDir, { recursive: true, force: true }); }
+});
+
 test("local policy allows ordinary project commands", () => {
   assert.deepEqual(evaluateExecutionRequest({
     projectDir: "C:/project",
@@ -46,8 +60,8 @@ test("project restriction applies to explicit resources", () => {
 test("extension data access is limited to its own private data directory", () => {
   const projectDir = mkdtempSync(join(tmpdir(), "pinory-data-scope-"));
   try {
-    const privateFile = join(projectDir, ".pi", "data", "plugins", "demo", "state.json");
-    const siblingFile = join(projectDir, ".pi", "data", "plugins", "other", "state.json");
+    const privateFile = join(projectDir, ".pi", "data", "plugin.demo", "state.json");
+    const siblingFile = join(projectDir, ".pi", "data", "plugin.other", "state.json");
     const privateDecision = evaluateExecutionRequest({
       projectDir, capability: "file-write", source: "plugin", resource: privateFile,
       directoryAccess: "data", extensionId: "demo", extensionKind: "plugin"
@@ -64,7 +78,7 @@ test("extension data access is limited to its own private data directory", () =>
 test("a host supplied data root may only narrow the extension root", () => {
   const projectDir = mkdtempSync(join(tmpdir(), "pinory-data-root-"));
   try {
-    const instanceRoot = join(projectDir, ".pi", "data", "apps", "pkg", "editor", "default");
+    const instanceRoot = join(projectDir, ".pi", "data", "app.pkg", "editor", "default");
     const allowed = evaluateExecutionRequest({
       projectDir, capability: "file-write", source: "plugin", resource: join(instanceRoot, "state.json"),
       directoryAccess: "data", extensionId: "pkg:editor", extensionKind: "app", directoryRoot: instanceRoot
@@ -81,7 +95,7 @@ test("a host supplied data root may only narrow the extension root", () => {
 test("declared extension roots are intersected with strict isolation roots", () => {
   const projectDir = mkdtempSync(join(tmpdir(), "pinory-data-isolation-"));
   try {
-    const inside = join(projectDir, ".pi", "data", "plugins", "demo", "state.json");
+    const inside = join(projectDir, ".pi", "data", "plugin.demo", "state.json");
     const outside = join(projectDir, "..", "outside.txt");
     const insideDecision = evaluateExecutionRequest({
       projectDir, capability: "file-read", source: "plugin", resource: inside,

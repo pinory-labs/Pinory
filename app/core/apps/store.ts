@@ -1,10 +1,16 @@
-import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync, renameSync, unlinkSync, realpathSync } from "node:fs";
-import { dirname, join, relative, isAbsolute, resolve } from "node:path";
+import { extensionDataPath, extensionDataSegments } from "../../../resources/plugin-runtime/extension-data.ts";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync, unlinkSync, realpathSync } from "node:fs";
+import { join, relative, isAbsolute, resolve } from "node:path";
+import { writeJsonAtomic } from "../json-file.ts";
 import { checkAppValue, maxAppStateBytes } from "./validation.ts";
 export { checkAppValue, maxAppStateBytes } from "./validation.ts";
 import { appSegment } from "./manifest.ts";
 import type { AppDeclaration, AppSnapshot, AppPatch } from "../../shared/apps.ts";
+
+export function appDataPath(ownerRoot: string, packageId: string, appId: string, instanceId = "default"): string {
+  return join(extensionDataPath(ownerRoot, appSegment(packageId), "app"), appSegment(appId), appSegment(instanceId));
+}
 
 export class AppConflict extends Error {
   readonly snapshot: AppSnapshot;
@@ -17,7 +23,7 @@ type StoredSnapshot = AppSnapshot & { receipts?: Receipt[] };
 export function appDataDirectory(ownerRoot: string, packageId: string, appId: string, instanceId = "default"): string {
   const root = realpathSync(ownerRoot);
   let current = root;
-  for (const segment of [".pi", "data", "apps", appSegment(packageId), appSegment(appId), appSegment(instanceId)]) {
+  for (const segment of [".pi", "data", ...extensionDataSegments(appSegment(packageId), "app"), appSegment(appId), appSegment(instanceId)]) {
     current = join(current, segment);
     if (!existsSync(current)) {
       try { mkdirSync(current); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
@@ -106,10 +112,7 @@ export async function commitAppState(options: {
 }
 
 export function atomicAppJson(path: string, value: unknown): void {
-  if (existsSync(path) && lstatSync(path).isSymbolicLink()) throw new Error("App file must not be a link");
-  const temporary = join(dirname(path), `.app-${randomUUID()}.tmp`);
-  try { writeFileSync(temporary, JSON.stringify(value), { flag: "wx", mode: 0o600 }); renameSync(temporary, path); }
-  finally { if (existsSync(temporary)) unlinkSync(temporary); }
+  writeJsonAtomic(path, value, { compact: true });
 }
 
 async function lockDirectory(directory: string): Promise<() => void> {

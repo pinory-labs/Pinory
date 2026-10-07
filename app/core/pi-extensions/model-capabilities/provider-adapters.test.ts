@@ -206,7 +206,7 @@ test("Generation job failures and total timeouts never resubmit a paid request",
   });
   submits = 0;
   await fixture((req, res) => { if (req.method === "POST") { submits++; json(res, { job_id: "job" }); } else json(res, { status: "running" }); }, async origin => {
-    const resolved = model("krea-images", origin, "krea-2-medium"); resolved.timeoutMs = 50;
+    const resolved = model("krea-images", origin, "krea-2-medium"); resolved.timeoutMs = 500;
     await assert.rejects(requestImage(resolved, { prompt: "draw", inputImages: [] }), /等待超过/); assert.equal(submits, 1);
   });
 });

@@ -7,7 +7,7 @@ import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { collectCapabilityCatalog } from "./capability-catalog.ts";
 
 test("discovers a manual-only Skill owned by a disabled plugin without creating a session", async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-capability-catalog-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-capability-catalog-"));
   const agentDir = join(root, "agent");
   const project = join(root, "project");
   const plugin = join(project, ".pi", "extensions", "sample-plugin");
@@ -53,7 +53,7 @@ test("discovers a manual-only Skill owned by a disabled plugin without creating 
 });
 
 test("keeps MCP tools scoped to the matching plugin path when IDs collide", async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-capability-scope-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-capability-scope-"));
   const agentDir = join(root, "agent");
   const project = join(root, "project");
   const globalPlugin = join(agentDir, "extensions", "global-sample");
@@ -88,7 +88,7 @@ test("keeps MCP tools scoped to the matching plugin path when IDs collide", asyn
 });
 
 test("uses Pinory contract tool names for non-MCP plugin capabilities", async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-capability-contracts-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-capability-contracts-"));
   const agentDir = join(root, "agent");
   const project = join(root, "project");
   const plugin = join(project, ".pi", "extensions", "runtime-tools");
@@ -112,7 +112,7 @@ test("uses Pinory contract tool names for non-MCP plugin capabilities", async ()
 });
 
 test("discovers standalone Skills from static roots", async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-capability-skills-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-capability-skills-"));
   const agentDir = join(root, "agent");
   const project = join(root, "project");
   const skillRoot = join(root, "skills");
@@ -134,7 +134,7 @@ test("discovers standalone Skills from static roots", async () => {
 });
 
 test("keeps an enabled deferred MCP capability selectable before its first schema load", async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-capability-pending-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-capability-pending-"));
   const agentDir = join(root, "agent");
   const project = join(root, "project");
   const plugin = join(project, ".pi", "extensions", "deferred-plugin");
@@ -172,7 +172,7 @@ test("keeps an enabled deferred MCP capability selectable before its first schem
 });
 
 test("keeps a broad deferred MCP capability on tool search after schemas are known", async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-capability-deferred-search-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-capability-deferred-search-"));
   const agentDir = join(root, "agent");
   const project = join(root, "project");
   const plugin = join(project, ".pi", "extensions", "search-plugin");

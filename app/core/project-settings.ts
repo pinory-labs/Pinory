@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { migrateHostNamespace, writeJsonAtomic } from "./brand-migration.ts";
+import { writeJsonAtomic } from "./json-file.ts";
+import { readSettingsRecord } from "./extension-settings.ts";
 
 export type DirectoryRestrictionMode = "unrestricted" | "project";
 
@@ -59,7 +60,6 @@ export function writeProjectRuntimeSettings(
 
   if (patch.disabledCapabilityTools !== undefined) {
     const disabledCapabilityTools = dedupeStrings(patch.disabledCapabilityTools);
-    delete appSettings.disabledCapabilityModels;
     appSettings.disabledCapabilityTools = disabledCapabilityTools;
   }
 
@@ -109,20 +109,6 @@ function projectSettingsPath(projectDir: string): string {
   return join(projectDir, ".pi", "settings.json");
 }
 
-function readSettingsRecord(filePath: string): SettingsRecord {
-  if (!existsSync(filePath)) return {};
-  let parsed: unknown;
-  try { parsed = JSON.parse(stripBom(readFileSync(filePath, "utf8"))); }
-  catch { return {}; }
-  const settings = readRecord(parsed);
-  if (migrateHostNamespace(settings)) writeJsonAtomic(filePath, settings);
-  return settings;
-}
-
-function stripBom(content: string): string {
-  return content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
-}
-
 function readRecord(value: unknown): SettingsRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as SettingsRecord : {};
 }
@@ -135,8 +121,7 @@ function readDisabledCapabilityTools(appSettings: SettingsRecord): string[] {
   if (Object.prototype.hasOwnProperty.call(appSettings, "disabledCapabilityTools")) {
     return readStringArray(appSettings.disabledCapabilityTools);
   }
-  const legacy = dedupeStrings(readStringArray(appSettings.disabledCapabilityModels).map((item) => item.split(":")[0] ?? ""));
-  return legacy.length > 0 ? legacy : [...defaultDisabledCapabilityTools];
+  return [...defaultDisabledCapabilityTools];
 }
 
 function dedupeStrings(values: string[]): string[] {

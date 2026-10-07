@@ -1,7 +1,8 @@
+import { extensionDataPath } from "../../../plugin-runtime/extension-data.ts";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { getPiAgentUIHostApi, type ChannelNotificationTarget } from "../../../plugin-runtime/piagentui-host.ts";
+import { getPinoryHostApi, type ChannelNotificationTarget } from "../../../plugin-runtime/pinory-host.ts";
 
 type JsonObject = Record<string, unknown>;
 type TaskKind = "heartbeat" | "dream" | "agent" | "reminder" | "todo";
@@ -547,7 +548,7 @@ export function controlPiTaskRun(projectDir: string, runId: string, action: unkn
 }
 
 function loadConfig(projectDir: string): TaskConfig {
-  const api = getPiAgentUIHostApi(PLUGIN_NAME, projectDir);
+  const api = getPinoryHostApi(PLUGIN_NAME, projectDir);
   const projectSettings = readJsonObject(projectSettingsPath(projectDir));
   const mergedSettings = deepMerge(readJsonObject(join(api.paths.agentDir, "settings.json")), projectSettings);
   const rawPluginSettings = deepMerge(DEFAULT_CONFIG as unknown as JsonObject, pluginSettingsFrom(mergedSettings));
@@ -888,7 +889,7 @@ function projectSettingsPath(projectDir: string): string {
 }
 
 function dataDir(projectDir: string): string {
-  return join(projectDir, ".pi", "data", PLUGIN_NAME);
+  return extensionDataPath(projectDir, PLUGIN_NAME);
 }
 
 function customTasksPath(projectDir: string): string {
@@ -917,7 +918,7 @@ function promptsOverridePath(projectDir: string): string {
 
 function projectKey(projectDir: string): string {
   const base = basename(projectDir).replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 48) || "pi-project";
-  const hash = createHash("sha1").update(getPiAgentUIHostApi(PLUGIN_NAME, projectDir).path.key(projectDir)).digest("hex").slice(0, 10);
+  const hash = createHash("sha1").update(getPinoryHostApi(PLUGIN_NAME, projectDir).path.key(projectDir)).digest("hex").slice(0, 10);
   return `${base}-${hash}`;
 }
 
@@ -980,7 +981,7 @@ function channelNotificationTargetFromDraft(projectDir: string, draft: UiTaskDra
 
 function readLatestChannelNotificationTarget(projectDir: string, channelId: string): ChannelNotificationTarget | undefined {
   let latest: ChannelNotificationTarget | undefined;
-  const api = getPiAgentUIHostApi(PLUGIN_NAME, projectDir);
+  const api = getPinoryHostApi(PLUGIN_NAME, projectDir);
   for (const provider of channelProviders(projectDir, channelId)) {
     const target = api.channel.readNotificationTarget(api.channel.dataDir(projectDir, provider.pluginId, channelId));
     if (!target) continue;
@@ -994,7 +995,7 @@ function readLatestChannelNotificationTarget(projectDir: string, channelId: stri
 
 function channelProviders(projectDir: string, channelId: string): Array<{ pluginId: string }> {
   const providers: Array<{ pluginId: string }> = [];
-  const api = getPiAgentUIHostApi(PLUGIN_NAME, projectDir);
+  const api = getPinoryHostApi(PLUGIN_NAME, projectDir);
   for (const resource of api.plugins.discoverResources({ cwd: projectDir, agentDir: api.paths.agentDir, includeDisabled: false })) {
     const manifest = api.plugins.readManifest(resource.path);
     if (Object.prototype.hasOwnProperty.call(manifest.channels, channelId)) {
@@ -1207,12 +1208,6 @@ function inferTimeOfDay(text: string): { hour: number; minute: number } | undefi
   return { hour, minute };
 }
 
-function msUntilNextTime(hour: number, minute: number): number {
-  const next = new Date();
-  next.setHours(hour, minute, 0, 0);
-  if (next.getTime() <= Date.now()) next.setDate(next.getDate() + 1);
-  return Math.max(MIN_TICK_INTERVAL_MS, next.getTime() - Date.now());
-}
 
 function uniqueTaskId(tasks: CustomTask[]): string {
   const existing = new Set(tasks.map((task) => task.id));

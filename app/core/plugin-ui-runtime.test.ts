@@ -6,12 +6,12 @@ import test from "node:test";
 import { invalidatePluginUiRuntime, isPluginUiActionPayloadValid, loadPluginUiRuntime } from "./plugin-ui-runtime.ts";
 
 declare global {
-  var __piAgentUiRuntimeLoads: number | undefined;
-  var __piAgentUiRuntimeOrder: string[] | undefined;
+  var __pinoryRuntimeLoads: number | undefined;
+  var __pinoryRuntimeOrder: string[] | undefined;
 }
 
 test("lazy Pinory UI runtime registration is shared and invalidatable", async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-ui-runtime-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-ui-runtime-"));
   try {
     const projectDir = join(root, "project");
     const agentDir = join(root, "agent");
@@ -21,7 +21,7 @@ test("lazy Pinory UI runtime registration is shared and invalidatable", async ()
     writeFileSync(join(pluginDir, "plugin.json"), JSON.stringify({ id: "runtime-demo", runtimeEntries: ["runtime.mjs"] }), "utf8");
     writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ plugins: { entries: { "runtime-demo": { enabled: true } } } }), "utf8");
     writeFileSync(join(pluginDir, "runtime.mjs"), `
-      globalThis.__piAgentUiRuntimeLoads = (globalThis.__piAgentUiRuntimeLoads || 0) + 1;
+      globalThis.__pinoryRuntimeLoads = (globalThis.__pinoryRuntimeLoads || 0) + 1;
       export default { register(api) {
         api.registerControlUiDescriptor({ id: "browser", surface: "session", label: "Browser", placement: "right", entry: "panel.html" });
         api.registerSessionAction({ id: "refresh", handler: () => ({ ok: true }) });
@@ -34,20 +34,20 @@ test("lazy Pinory UI runtime registration is shared and invalidatable", async ()
     assert.equal(first, second);
     assert.equal(first?.descriptors[0]?.id, "browser");
     assert.equal(first?.sessionActions[0]?.id, "refresh");
-    assert.equal(globalThis.__piAgentUiRuntimeLoads, 1);
+    assert.equal(globalThis.__pinoryRuntimeLoads, 1);
 
     invalidatePluginUiRuntime(pluginDir);
     const third = await loadPluginUiRuntime({ projectDir, agentDir, pluginId: "runtime-demo" });
     assert.notEqual(third, first);
-    assert.equal(globalThis.__piAgentUiRuntimeLoads, 2);
+    assert.equal(globalThis.__pinoryRuntimeLoads, 2);
   } finally {
-    delete globalThis.__piAgentUiRuntimeLoads;
+    delete globalThis.__pinoryRuntimeLoads;
     rmSync(root, { recursive: true, force: true });
   }
 });
 
 test("disabled runtime is not loaded", async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-ui-runtime-disabled-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-ui-runtime-disabled-"));
   try {
     const projectDir = join(root, "project");
     const agentDir = join(root, "agent");
@@ -64,7 +64,7 @@ test("disabled runtime is not loaded", async () => {
 });
 
 test("multiple runtime entries share Pinory config, routes, and media registration", async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-ui-runtime-multi-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-ui-runtime-multi-"));
   try {
     const projectDir = join(root, "project");
     const agentDir = join(root, "agent");
@@ -80,7 +80,7 @@ test("multiple runtime entries share Pinory config, routes, and media registrati
     }), "utf8");
     writeFileSync(join(pluginDir, "first.mjs"), `
       export default { register(api) {
-        globalThis.__piAgentUiRuntimeOrder = [...(globalThis.__piAgentUiRuntimeOrder || []), "first"];
+        globalThis.__pinoryRuntimeOrder = [...(globalThis.__pinoryRuntimeOrder || []), "first"];
         if (api.pluginConfig.mode !== "test") throw new Error("plugin config missing");
         if (api.session !== undefined || api.on !== undefined) throw new Error("obsolete runtime facade");
         api.registerControlUiDescriptor({ id: "status", surface: "session", label: "Status", placement: "session-sidebar" });
@@ -89,23 +89,23 @@ test("multiple runtime entries share Pinory config, routes, and media registrati
     `, "utf8");
     writeFileSync(join(pluginDir, "second.mjs"), `
       export function register(api) {
-        globalThis.__piAgentUiRuntimeOrder = [...(globalThis.__piAgentUiRuntimeOrder || []), "second"];
+        globalThis.__pinoryRuntimeOrder = [...(globalThis.__pinoryRuntimeOrder || []), "second"];
         api.registerHttpRoute({ path: "/state", auth: "gateway", handler() {} });
         api.registerHostedMediaResolver((url) => url === "demo://shot" ? "C:/media/shot.png" : null);
         api.registerSessionAction({ id: "close", handler: () => ({ ok: true }) });
       }
     `, "utf8");
 
-    assert.equal(globalThis.__piAgentUiRuntimeOrder, undefined);
+    assert.equal(globalThis.__pinoryRuntimeOrder, undefined);
     const runtime = await loadPluginUiRuntime({ projectDir, agentDir, pluginId: "runtime-multi" });
-    assert.deepEqual(globalThis.__piAgentUiRuntimeOrder, ["first", "second"]);
+    assert.deepEqual(globalThis.__pinoryRuntimeOrder, ["first", "second"]);
     assert.deepEqual(runtime?.descriptors.map((item) => item.id), ["status"]);
     assert.deepEqual(runtime?.sessionActions.map((item) => item.id), ["refresh", "close"]);
     assert.deepEqual(runtime?.httpRoutes.map((item) => item.path), ["/state"]);
     assert.equal(await runtime?.hostedMediaResolvers[0]?.("demo://shot"), "C:/media/shot.png");
     assert.deepEqual(runtime?.diagnostics, []);
   } finally {
-    delete globalThis.__piAgentUiRuntimeOrder;
+    delete globalThis.__pinoryRuntimeOrder;
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -124,7 +124,7 @@ test("session action schemas validate payloads without running a plugin handler"
 });
 
 test("invalid session action schema is diagnosed and not registered", async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-ui-runtime-schema-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-ui-runtime-schema-"));
   try {
     const projectDir = join(root, "project");
     const agentDir = join(root, "agent");

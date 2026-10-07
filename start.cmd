@@ -7,7 +7,6 @@ set "NODE_DIR=%ROOT%\runtime\node"
 set "COREPACK_CMD=%NODE_DIR%\corepack.cmd"
 set "USERDATA=%ROOT%\userdata"
 set "RUNTIME_HOME=%USERDATA%\runtime-home"
-if not defined PINORY_CACHE_DIR if defined PIAGENTUI_CACHE_DIR set "PINORY_CACHE_DIR=%PIAGENTUI_CACHE_DIR%"
 if not defined PINORY_CACHE_DIR set "PINORY_CACHE_DIR=%USERDATA%\.pi\cache"
 set "LOG_DIR=%USERDATA%\logs"
 set "SERVER_OUT_LOG=%LOG_DIR%\server-current.out.log"
@@ -56,13 +55,14 @@ cd /d "%ROOT%"
 if not exist "%APPDATA%" mkdir "%APPDATA%"
 if not exist "%LOCALAPPDATA%" mkdir "%LOCALAPPDATA%"
 if not exist "%TEMP%" mkdir "%TEMP%"
-powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\stop-piagentui.ps1" -RequireFreePorts
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\stop-pinory.ps1" -RequireFreePorts
 if errorlevel 1 (
   echo Pinory could not clean up the previous runtime or free its ports.
   exit /b 1
 )
 
-if not exist "%ROOT%\node_modules\.modules.yaml" (
+"%NODE_DIR%\node.exe" "%ROOT%\scripts\check-dependencies.mjs" "%ROOT%"
+if errorlevel 1 (
   powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\prepare-root-dependencies.ps1" -Root "%ROOT%"
   if errorlevel 1 exit /b 1
   call "%COREPACK_CMD%" pnpm install --frozen-lockfile --ignore-scripts --store-dir "%PNPM_STORE_DIR%"
@@ -74,19 +74,19 @@ type NUL > "%SERVER_OUT_LOG%"
 type NUL > "%SERVER_ERR_LOG%"
 
 start "Pinory Runtime" /min cmd /d /c ""%NODE_DIR%\node.exe" --experimental-strip-types "%ROOT%\app\server\server.ts" 1>>"%SERVER_OUT_LOG%" 2>>"%SERVER_ERR_LOG%""
-"%NODE_DIR%\node.exe" --experimental-strip-types "%ROOT%\scripts\wait-piagentui-server.mjs" "http://127.0.0.1:%PINORY_PORT%/api/health" 30000 "%SERVER_OUT_LOG%" "%SERVER_ERR_LOG%"
+"%NODE_DIR%\node.exe" --experimental-strip-types "%ROOT%\scripts\wait-pinory-server.mjs" "http://127.0.0.1:%PINORY_PORT%/api/health" 30000 "%SERVER_OUT_LOG%" "%SERVER_ERR_LOG%"
 if errorlevel 1 (
   echo.
   echo Pinory backend failed to start. See logs:
   echo   %SERVER_OUT_LOG%
   echo   %SERVER_ERR_LOG%
-  powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\stop-piagentui.ps1" >NUL 2>NUL
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\stop-pinory.ps1" >NUL 2>NUL
   exit /b 1
 )
 
 "%NODE_DIR%\node.exe" "%ROOT%\node_modules\vite\bin\vite.js" --host 0.0.0.0 --port 30142
 set "EXIT_CODE=%ERRORLEVEL%"
 
-powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\stop-piagentui.ps1" >NUL 2>NUL
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\stop-pinory.ps1" >NUL 2>NUL
 
 exit /b %EXIT_CODE%

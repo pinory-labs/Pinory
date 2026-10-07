@@ -59,7 +59,7 @@ test("preserves only the safe Responses text phase for UI grouping", () => {
 });
 
 test("complete project deletion removes the project directory itself", () => {
-  const testRoot = mkdtempSync(join(tmpdir(), "piagentui-project-delete-"));
+  const testRoot = mkdtempSync(join(tmpdir(), "pinory-project-delete-"));
   const projectDir = join(testRoot, "project");
   mkdirSync(join(projectDir, "nested"), { recursive: true });
   writeFileSync(join(projectDir, "nested", "data.txt"), "data");
@@ -73,7 +73,7 @@ test("complete project deletion removes the project directory itself", () => {
 });
 
 test("reads the latest session name when large messages exclude it from prefix and tail samples", () => {
-  const testRoot = mkdtempSync(join(tmpdir(), "piagentui-session-title-"));
+  const testRoot = mkdtempSync(join(tmpdir(), "pinory-session-title-"));
   const sessionPath = join(testRoot, "session.jsonl");
   const records = [
     { type: "session", id: "session-1", cwd: testRoot },

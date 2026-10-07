@@ -9,7 +9,7 @@ Extension source:
 resources/extensions/pi-tasks
 
 Plugin data:
-<project>/.pi/data/pi-tasks
+<project>/.pi/data/plugin.pi-tasks
 
 Project enumeration is owned by PiAgentUI core:
 userdata/projects.json
@@ -24,7 +24,7 @@ PiAgent 计划任务扩展：统一管理定时 heartbeat、定时 dream，以�
 - 这是一个 PiAgent extension，不修改 PiAgent / PiWeb 本体。
 - 原生 Pi 可放在 `~/.pi/agent/extensions/pi-tasks`，但 PiAgentUI 会关闭默认自动加载，由自己的插件启用清单决定是否加载。
 - 各项目是否执行任务由自己的 `plugins.entries.pi-tasks.enabled` 控制。
-- 项目数据放在当前项目自己的 `.pi/data/pi-tasks/`。
+- 项目数据放在当前项目自己的 `.pi/data/plugin.pi-tasks/`。
 - 插件不维护全局数据。多项目枚举由 PiAgentUI 宿主读取 `userdata/projects.json`，它不是 `pi-tasks` 数据。
 
 ## 特殊内置任务
@@ -110,10 +110,10 @@ pi_tasks
 后台任务结果以运行记录为准：
 
 ```text
-<project>/.pi/data/pi-tasks/runs.jsonl
-<project>/.pi/data/pi-tasks/state.json
-<project>/.pi/data/pi-tasks/loop-events/<runId>.jsonl
-<project>/.pi/data/pi-tasks/loop-control/<runId>.json
+<project>/.pi/data/plugin.pi-tasks/runs.jsonl
+<project>/.pi/data/plugin.pi-tasks/state.json
+<project>/.pi/data/plugin.pi-tasks/loop-events/<runId>.jsonl
+<project>/.pi/data/plugin.pi-tasks/loop-control/<runId>.json
 ```
 
 PiAgentUI 不单独做混合运行记录页。运行记录跟着具体计划显示：心跳详情看心跳记录，梦境详情看梦境记录，自定义任务下面看自己的最近记录。自动后台任务不会把 B 项目的结果塞进 A 项目的聊天；只提醒任务通过已启用 channel 提供者投递到任务保存时固定的指定 channel 目标，没有可投递目标时只写运行记录。
@@ -134,7 +134,7 @@ node <pi-coding-agent>/dist/cli.js --print --mode text --session-id pi-tasks-<pr
 
 - 子进程 cwd 是目标项目目录，所以加载目标项目自己的 `.pi/settings.json`、extensions、skills、prompt、`.pi/AGENTS.md` 等。PiAgentUI 忽略项目根目录 `AGENTS.md`。
 - 子进程设置 `PI_TASKS_WORKER=1`，防止子进程再启动 scheduler 造成递归。
-- 子进程执行完成后退出，结果写入该项目自己的 `.pi/data/pi-tasks/runs.jsonl` / `.pi/data/pi-tasks/state.json`。
+- 子进程执行完成后退出，结果写入该项目自己的 `.pi/data/plugin.pi-tasks/runs.jsonl` / `.pi/data/plugin.pi-tasks/state.json`。
 
 长任务：
 

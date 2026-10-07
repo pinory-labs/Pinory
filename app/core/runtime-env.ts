@@ -1,11 +1,7 @@
 import { existsSync, mkdirSync } from "node:fs";
-import { hostEnvironmentAliases } from "./brand-migration.ts";
 import { platform } from "node:os";
 import { delimiter, join } from "node:path";
-import { agentDir, appHomeDir, cacheDir, hostStateDir, piPackageDir, projectRoot, resourcesDir, runtimeGitDir, runtimeHomeDir, runtimeNodeDir, sessionDir } from "./paths.ts";
-import { migrateRuntimeLayout } from "./runtime-layout.ts";
-
-let runtimeLayoutInitialized = false;
+import { agentDir, cacheDir, piPackageDir, projectRoot, resourcesDir, runtimeGitDir, runtimeHomeDir, runtimeNodeDir, sessionDir } from "./paths.ts";
 
 function packagedToolsDir(): string {
   return join(resourcesDir, "tools", platform(), "bin");
@@ -36,12 +32,7 @@ export function prependPathEntries(existingPath: string, entries: string[]): str
     .join(delimiter);
 }
 
-export function ensurePiAgentUiRuntimeDirs(cwd?: string): void {
-  if (!runtimeLayoutInitialized) {
-    const migration = migrateRuntimeLayout({ appHomeDir, runtimeHomeDir, cacheDir, hostStateDir });
-    if (migration.conflicts.length) console.warn(`[Pinory] Runtime directory conflicts retained in ${join(hostStateDir, "migration-conflicts")}`);
-    runtimeLayoutInitialized = true;
-  }
+export function ensurePinoryRuntimeDirs(cwd?: string): void {
   mkdirSync(agentDir, { recursive: true });
   mkdirSync(sessionDir, { recursive: true });
   mkdirSync(cacheDir, { recursive: true });
@@ -54,7 +45,7 @@ export function ensurePiAgentUiRuntimeDirs(cwd?: string): void {
   if (cwd) mkdirSync(cwd, { recursive: true });
 }
 
-export function createPiAgentUiEnvironment(extraEnv: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+export function createPinoryEnvironment(extraEnv: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const toolsDir = packagedToolsDir();
   const binDir = join(agentDir, "bin");
   const portablePython = join(projectRoot, "runtime", "python", "python.exe");
@@ -82,12 +73,12 @@ export function createPiAgentUiEnvironment(extraEnv: NodeJS.ProcessEnv = {}): No
     portableHomeEnv.TEMP = join(runtimeHomeDir, "Temp");
     portableHomeEnv.TMP = join(runtimeHomeDir, "Temp");
   }
-  return hostEnvironmentAliases({
+  return {
     ...process.env,
     PI_CODING_AGENT_DIR: agentDir,
     PI_CODING_AGENT_SESSION_DIR: sessionDir,
     PI_PACKAGE_DIR: piPackageDir,
-    PIAGENTUI_RESOURCES_DIR: resourcesDir,
+    PINORY_RESOURCES_DIR: resourcesDir,
     PINORY_CACHE_DIR: cacheDir,
     ...extraEnv,
     ...portableHomeEnv,
@@ -95,10 +86,10 @@ export function createPiAgentUiEnvironment(extraEnv: NodeJS.ProcessEnv = {}): No
     ...(skipVersionCheck ? { PI_SKIP_VERSION_CHECK: skipVersionCheck } : {}),
     ...(existsSync(portablePython) ? { PYTHONNOUSERSITE: "1" } : {}),
     PATH: mergedPath
-  });
+  };
 }
 
-export function applyPiAgentUiEnvironment(cwd?: string): void {
-  ensurePiAgentUiRuntimeDirs(cwd);
-  Object.assign(process.env, createPiAgentUiEnvironment());
+export function applyPinoryEnvironment(cwd?: string): void {
+  ensurePinoryRuntimeDirs(cwd);
+  Object.assign(process.env, createPinoryEnvironment());
 }

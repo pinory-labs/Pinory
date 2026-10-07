@@ -14,7 +14,7 @@ function makePlugin(root: string, id: string, manifest: Record<string, unknown>)
 }
 
 test("parses, deduplicates, and orders right-side plugin panels", () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-ui-panel-manifest-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-ui-panel-manifest-"));
   try {
     writeFileSync(join(root, "plugin.json"), JSON.stringify({
       id: "demo",
@@ -47,7 +47,7 @@ test("reads Pinory runtime entries from the manifest without loading them", () =
 });
 
 test("rejects panel entry, asset, and media path escapes", () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-ui-panel-boundary-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-ui-panel-boundary-"));
   try {
     mkdirSync(join(root, "ui"), { recursive: true });
     writeFileSync(join(root, "ui", "index.html"), "<html></html>", "utf8");
@@ -72,8 +72,8 @@ test("rejects panel entry, asset, and media path escapes", () => {
 });
 
 test("rejects a media directory junction that escapes the project", () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-ui-panel-junction-"));
-  const outside = mkdtempSync(join(tmpdir(), "piagentui-ui-panel-outside-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-ui-panel-junction-"));
+  const outside = mkdtempSync(join(tmpdir(), "pinory-ui-panel-outside-"));
   try {
     const projectDir = join(root, "project");
     const mediaRoot = join(projectDir, ".pi", "data", "demo", "ui-panels", "browser");
@@ -88,7 +88,7 @@ test("rejects a media directory junction that escapes the project", () => {
 });
 
 test("only enabled plugins expose panel entries", () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-ui-panel-enabled-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-ui-panel-enabled-"));
   try {
     const projectDir = join(root, "project");
     const agentDir = join(root, "agent");

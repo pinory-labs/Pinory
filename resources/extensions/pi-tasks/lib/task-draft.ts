@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import type { Api, AssistantMessage, Message, Model } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { getPiAgentUIHostApi } from "../../../plugin-runtime/piagentui-host.ts";
+import { getPinoryHostApi } from "../../../plugin-runtime/pinory-host.ts";
 import { inferPiTaskDraft, normalizePiTaskDraft, type UiTaskDraft } from "./task-config.ts";
 
 type PreferredTaskDraftModel = {
@@ -48,7 +48,7 @@ export async function createTaskDraft(text: string, preferredModel?: PreferredTa
 }
 
 async function createAiTaskDraft(text: string, preferredModel: PreferredTaskDraftModel | undefined): Promise<UiTaskDraft> {
-  const api = getPiAgentUIHostApi("pi-tasks");
+  const api = getPinoryHostApi("pi-tasks");
   const modelRuntime = await ModelRuntime.create({
     authPath: join(api.paths.agentDir, "auth.json"),
     modelsPath: api.paths.globalModelsFile,

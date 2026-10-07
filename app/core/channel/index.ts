@@ -1,3 +1,4 @@
+import { extensionDataPath } from "../../../resources/plugin-runtime/extension-data.ts";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -6,11 +7,10 @@ import { invalidateSessionPathCache, resolveSessionPath } from "../session-reade
 import { notifySessionFileChanged, notifySessionRuntimeEvent } from "../session-events.ts";
 import { appDir, buildDir } from "../paths.ts";
 import { pathKey } from "../path-utils.ts";
-import { createPiAgentUiEnvironment } from "../runtime-env.ts";
+import { createPinoryEnvironment } from "../runtime-env.ts";
 import { authorizeExecutionAsync } from "../execution-policy.ts";
 import { getSecurityRuntime } from "../security/runtime.ts";
 import { ExecutionRunner, type AuthorizedExecution, type ManagedExecutionProcess } from "../security/runner.ts";
-import { getChannelTurnContext } from "./context.ts";
 
 export type ChannelRunRecord = Record<string, unknown>;
 
@@ -146,7 +146,7 @@ type ChannelWorkerExecutable = {
 };
 
 declare global {
-  var __piAgentUiChannelNotifyHandlers: Map<string, ChannelNotifyHandlerEntry> | undefined;
+  var __pinoryChannelNotifyHandlers: Map<string, ChannelNotifyHandlerEntry> | undefined;
 }
 
 const channelReplyWorkers = new Map<string, ChannelReplyWorker>();
@@ -156,7 +156,7 @@ const maxWorkerStderrLength = 4000;
 const channelSlashCommandNames = new Set<ChannelSlashCommandName>(["help", "new", "reset", "stop", "compact"]);
 
 export function channelDataDir(cwd: string, pluginId: string, channelId: string): string {
-  return path.join(cwd, ".pi", "data", pluginId, safeId(channelId));
+  return path.join(extensionDataPath(cwd, pluginId), safeId(channelId));
 }
 
 export function readChannelNotificationTarget(dir: string): ChannelNotificationTarget | null {
@@ -672,8 +672,8 @@ export function channelSessionId(params: {
 }
 
 function channelWorkerEnv(workerEnv: string | undefined): NodeJS.ProcessEnv {
-  return createPiAgentUiEnvironment({
-    PIAGENTUI_CHANNEL_WORKER: "1",
+  return createPinoryEnvironment({
+    PINORY_CHANNEL_WORKER: "1",
     ...(workerEnv ? { [workerEnv]: "1" } : {}),
     FORCE_COLOR: "0"
   });
@@ -705,10 +705,10 @@ function isChannelSlashCommandName(value: string | undefined): value is ChannelS
 }
 
 function channelNotifyHandlers(): Map<string, ChannelNotifyHandlerEntry> {
-  if (!globalThis.__piAgentUiChannelNotifyHandlers) {
-    globalThis.__piAgentUiChannelNotifyHandlers = new Map();
+  if (!globalThis.__pinoryChannelNotifyHandlers) {
+    globalThis.__pinoryChannelNotifyHandlers = new Map();
   }
-  return globalThis.__piAgentUiChannelNotifyHandlers;
+  return globalThis.__pinoryChannelNotifyHandlers;
 }
 
 function channelNotifyHandlerKey(cwd: string, pluginId: string): string {

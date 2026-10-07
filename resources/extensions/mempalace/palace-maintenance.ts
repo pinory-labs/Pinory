@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, rename, rm } from "node:fs/promises";
+import { mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 
 const operationTails = new Map<string, Promise<void>>();
@@ -10,7 +10,6 @@ export type PalaceTransactionOptions = {
 	build: (staging: string) => Promise<string>;
 	validate: (staging: string) => boolean | Promise<boolean>;
 	stopWorkers: () => Promise<void>;
-	cleanupLegacyBackups?: () => Promise<number>;
 	onActivated?: () => void | Promise<void>;
 };
 
@@ -82,7 +81,7 @@ export async function rebuildPalaceTransaction(options: PalaceTransactionOptions
 }
 
 export async function rebuildPalaceTransactionLocked(options: PalaceTransactionOptions): Promise<string> {
-	const { palace, build, validate, stopWorkers, cleanupLegacyBackups, onActivated } = options;
+	const { palace, build, validate, stopWorkers, onActivated } = options;
 	return (async () => {
 		const token = `${new Date().toISOString().replace(/[:.]/g, "-")}-${process.pid}-${randomUUID()}`;
 		const staging = `${palace}.rebuild-${token}`;
@@ -120,14 +119,6 @@ export async function rebuildPalaceTransactionLocked(options: PalaceTransactionO
 
 		const cleanupWarnings: string[] = [];
 		try { await removeWithRetry(old); } catch (error) { cleanupWarnings.push(`old index cleanup failed: ${error instanceof Error ? error.message : String(error)}`); }
-		if (cleanupLegacyBackups) {
-			try {
-				const removedBackups = await cleanupLegacyBackups();
-				if (removedBackups > 0) cleanupWarnings.push(`removed ${removedBackups} legacy palace backup(s)`);
-			} catch (error) {
-				cleanupWarnings.push(`legacy backup cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
-			}
-		}
 		await onActivated?.();
 		const warning = cleanupWarnings.length > 0 ? `\n\nCleanup: ${cleanupWarnings.join("; ")}` : "";
 		return `Palace rebuilt atomically at ${palace}.\n\n${buildResult}${warning}`;
@@ -154,6 +145,7 @@ export async function rebuildPalaceWithSourcesLocked(options: PalaceSourceTransa
 		let palaceMoved = false;
 		let sourcesMoved = false;
 		let sourcesActivated = false;
+		let palaceActivated = false;
 		let buildResult = "";
 
 		try {
@@ -170,6 +162,7 @@ export async function rebuildPalaceWithSourcesLocked(options: PalaceSourceTransa
 				palaceMoved = true;
 			}
 			await renameWithRetry(staging, palace);
+			palaceActivated = true;
 			if (existsSync(activeSources)) {
 				await renameWithRetry(activeSources, oldSources);
 				sourcesMoved = true;
@@ -180,6 +173,7 @@ export async function rebuildPalaceWithSourcesLocked(options: PalaceSourceTransa
 			try {
 				if (sourcesActivated && existsSync(activeSources)) await renameWithRetry(activeSources, stagingSources);
 				if (sourcesMoved && !existsSync(activeSources) && existsSync(oldSources)) await renameWithRetry(oldSources, activeSources);
+				if (palaceActivated && existsSync(palace)) await renameWithRetry(palace, staging);
 				if (palaceMoved && !existsSync(palace) && existsSync(oldPalace)) await renameWithRetry(oldPalace, palace);
 			} catch (restoreError) {
 				const original = error instanceof Error ? error.message : String(error);
@@ -192,15 +186,17 @@ export async function rebuildPalaceWithSourcesLocked(options: PalaceSourceTransa
 		}
 
 		const warnings: string[] = [];
+		let sourcesFinalized = !finalizeSources;
 		if (finalizeSources) {
 			try {
 				const result = await finalizeSources(sourcesMoved ? oldSources : undefined);
 				if (result) warnings.push(result);
+				sourcesFinalized = true;
 			} catch (error) {
 				warnings.push(`source archive cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
 		}
-		try { if (sourcesMoved) await removeWithRetry(oldSources); } catch (error) { warnings.push(`old source cleanup failed: ${error instanceof Error ? error.message : String(error)}`); }
+		try { if (sourcesMoved && sourcesFinalized) await removeWithRetry(oldSources); } catch (error) { warnings.push(`old source cleanup failed: ${error instanceof Error ? error.message : String(error)}`); }
 		try { if (palaceMoved) await removeWithRetry(oldPalace); } catch (error) { warnings.push(`old index cleanup failed: ${error instanceof Error ? error.message : String(error)}`); }
 		await onActivated?.();
 		const warning = warnings.length > 0 ? `\n\nCleanup: ${warnings.join("; ")}` : "";

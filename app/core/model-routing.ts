@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readSettingsRecord } from "./extension-settings.ts";
 import { join } from "node:path";
-import type { Message, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { Message, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ModelRuntime, VirtualModelDefinition } from "@earendil-works/pi-coding-agent";
 import { agentDir } from "./paths.ts";
 
@@ -38,14 +38,6 @@ export type ModelRoutingConfig = {
   classifier?: ClassifierRouteConfig;
 };
 
-function readObject(file: string): Record<string, unknown> {
-  if (!existsSync(file)) return {};
-  try {
-    const value = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
-    return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
-  } catch { return {}; }
-}
-
 function object(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
@@ -57,8 +49,8 @@ function validTarget(value: unknown): { provider: string; modelId: string; think
 }
 
 export function readModelRoutingConfig(projectDir?: string): ModelRoutingConfig {
-  const global = object(readObject(join(agentDir, "settings.json")).pinory);
-  const project = projectDir ? object(readObject(join(projectDir, ".pi", "settings.json")).pinory) : {};
+  const global = object(readSettingsRecord(join(agentDir, "settings.json")).pinory);
+  const project = projectDir ? object(readSettingsRecord(join(projectDir, ".pi", "settings.json")).pinory) : {};
   const raw = { ...object(global.modelRouting), ...object(project.modelRouting) };
   const virtualModels: VirtualModelConfig[] = [];
   if (Array.isArray(raw.virtualModels)) for (const item of raw.virtualModels) {

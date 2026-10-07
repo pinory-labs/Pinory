@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { agentDir } from "./paths.ts";
 import { isSameOrInsideDirectory } from "./path-utils.ts";
@@ -7,10 +7,7 @@ import type {
   UiMcpServerConfig,
   UiMcpToolConfig,
   UiPluginChannel,
-  UiPluginCapabilities,
-  UiPluginConfigPanel,
   UiPluginConfigState,
-  UiPluginConfigUiHint,
   UiPluginLifecycle,
   UiPluginManifest,
   UiPluginPanel,
@@ -23,6 +20,7 @@ import type {
 import { readSecretAction, readSecretRef } from "./secret-ref.ts";
 import { configDefaults as readPluginConfigDefaults, diffConfig as diffJsonConfig, mergeConfig as deepMergeJson, readConfigHints as readUiHints, readConfigPanel as readPluginConfigPanel, readExtensionConfigState, setExtensionEntry, extensionEntry, readSettingsRecord } from "./extension-settings.ts";
 import { defaultDirectoryAccessScope, isDirectoryAccessScope, normalizeExtensionDataScopes } from "../shared/extension-scope.ts";
+import { writeJsonAtomic } from "./json-file.ts";
 
 export { readSettingsRecord } from "./extension-settings.ts";
 
@@ -81,8 +79,7 @@ export function readPluginManifest(extensionPath: string): UiPluginManifest {
       secretProvider: readPluginSecretProvider(raw.secretProvider),
       mcp: readMcpManifest(raw.mcp),
       channels: readPluginChannels(raw.channels),
-      capabilities: readPluginCapabilities(raw.capabilities),
-      contracts: readPluginContracts(raw.contracts, raw.capabilities),
+      contracts: readStringListRecord(raw.contracts),
       toolMetadata: readPluginToolMetadata(raw.toolMetadata),
       activation: readPluginActivation(raw.activation),
       capabilitySets: readPluginCapabilitySets(raw.capabilitySets),
@@ -106,7 +103,6 @@ export function readPluginManifest(extensionPath: string): UiPluginManifest {
     secrets: undefined,
     secretProvider: undefined,
     channels: {},
-    capabilities: undefined,
     contracts: undefined,
     toolMetadata: {},
     activation: undefined,
@@ -262,12 +258,12 @@ export function writePluginConfigPatch(projectDir: string, patch: PluginConfigPa
   const baseDir = patch.targetScope === "project" ? join(projectDir, ".pi") : agentDir;
   const settingsPath = join(baseDir, "settings.json");
   const settings = readSettingsRecord(settingsPath);
-  setPluginConfig(settings, pluginId, normalizePluginConfigPatch(projectDir, patch));
+  setPluginConfig(settings, pluginId, normalizePluginConfigPatch(patch));
   mkdirSync(baseDir, { recursive: true });
-  writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
+  writeJsonAtomic(settingsPath, settings);
 }
 
-export function normalizePluginConfigPatch(projectDir: string, patch: PluginConfigPatch): Record<string, JsonValue> {
+export function normalizePluginConfigPatch(patch: PluginConfigPatch): Record<string, JsonValue> {
   const pluginId = extensionPluginName(patch.path);
   const manifest = readPluginManifest(patch.path);
   const systemConfig = readPluginConfigDefaults(manifest.configSchema);
@@ -296,24 +292,6 @@ function readPluginConfig(settings: SettingsRecord, pluginId: string): Record<st
   const entry = pluginEntryFromSettings(settings, pluginId);
   if (!isRecord(entry.config)) return {};
   return sanitizeJsonObject(entry.config);
-}
-
-function readPluginCapabilities(value: unknown): UiPluginCapabilities | undefined {
-  if (!isRecord(value)) return undefined;
-  const rawContracts = isRecord(value.contracts) ? value.contracts : value;
-  const contracts: Record<string, string[]> = {};
-  for (const [key, rawValue] of Object.entries(rawContracts)) {
-    const values = readStringArray(rawValue);
-    if (values.length > 0) contracts[key] = values;
-  }
-  return Object.keys(contracts).length > 0 ? { contracts } : undefined;
-}
-
-function readPluginContracts(value: unknown, legacyCapabilities: unknown): Record<string, string[]> | undefined {
-  const direct = readStringListRecord(value);
-  if (direct) return direct;
-  if (!isRecord(legacyCapabilities)) return undefined;
-  return readStringListRecord(isRecord(legacyCapabilities.contracts) ? legacyCapabilities.contracts : legacyCapabilities);
 }
 
 function readPluginToolMetadata(value: unknown): UiPluginManifest["toolMetadata"] {
@@ -601,9 +579,6 @@ function readMcpRestartAttempts(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 10 ? value : undefined;
 }
 
-function readPositiveNumber(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
-}
 
 function readStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return [];

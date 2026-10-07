@@ -367,7 +367,7 @@ async function sendWechatMessageItem(params: {
         from_user_id: "",
         to_user_id: params.to,
         group_id: params.groupId,
-        client_id: `piagentui-wechat-${randomUUID()}`,
+        client_id: `pinory-wechat-${randomUUID()}`,
         message_type: 2,
         message_state: 2,
         item_list: [params.item],

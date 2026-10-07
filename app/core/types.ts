@@ -156,7 +156,6 @@ export type UiPluginManifest = {
   secretProvider?: UiPluginSecretProvider;
   mcp?: UiPluginMcpManifest;
   channels: Record<string, UiPluginChannel>;
-  capabilities?: UiPluginCapabilities;
   contracts?: Record<string, string[]>;
   toolMetadata: Record<string, UiPluginToolMetadata>;
   activation?: UiPluginActivation;
@@ -222,10 +221,6 @@ export type UiPluginServerApi = {
 export type UiPluginChannel = {
   label?: string;
   description?: string;
-};
-
-export type UiPluginCapabilities = {
-  contracts?: Record<string, string[]>;
 };
 
 export type UiPluginToolMetadata = {

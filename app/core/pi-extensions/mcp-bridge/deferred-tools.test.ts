@@ -45,9 +45,9 @@ test("exact local-name collisions activate every qualified candidate", () => {
 });
 
 test("get_tools exposes deferred search and exact searches activate upgraded browser tools", async () => {
-  const planDir = mkdtempSync(join(tmpdir(), "piagentui-deferred-mcp-"));
+  const planDir = mkdtempSync(join(tmpdir(), "pinory-deferred-mcp-"));
   const cwd = join(planDir, "project");
-  const previousPlanDir = process.env.PIAGENTUI_MCP_PLAN_DIR;
+  const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
   const handlers = new Map<string, (event: unknown, context: unknown) => unknown>();
   const tools = new Map<string, { constrainedSampling?: unknown; execute: (...args: any[]) => Promise<unknown> }>();
   let active = ["read"];
@@ -71,7 +71,7 @@ test("get_tools exposes deferred search and exact searches activate upgraded bro
   } as unknown as ExtensionAPI;
 
   try {
-    process.env.PIAGENTUI_MCP_PLAN_DIR = planDir;
+    process.env.PINORY_MCP_PLAN_DIR = planDir;
     const hash = createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16);
     writeFileSync(join(planDir, `${hash}.json`), JSON.stringify({
       cwd,
@@ -105,7 +105,7 @@ test("get_tools exposes deferred search and exact searches activate upgraded bro
     mcpBridge(pi);
     await handlers.get("session_start")?.({}, { cwd });
     assert.deepEqual(active.sort(), [
-      "piagentui_search_tools",
+      "pinory_search_tools",
       "read"
     ]);
     assert.equal(tools.has("mcp__sample__main__browser_launch"), true);
@@ -123,9 +123,9 @@ test("get_tools exposes deferred search and exact searches activate upgraded bro
     } as unknown as AgentSessionLike;
     const session = new AgentSessionWrapper(inner);
     const listed = await session.send({ type: "get_tools" }) as { tools: Array<{ name: string; active: boolean }> };
-    assert.equal(listed.tools.find((tool) => tool.name === "piagentui_search_tools")?.active, true);
-    assert.equal(listed.tools.some((tool) => tool.name === "piagentui_describe_tools"), false);
-    assert.equal(listed.tools.some((tool) => tool.name === "piagentui_call_tool"), false);
+    assert.equal(listed.tools.find((tool) => tool.name === "pinory_search_tools")?.active, true);
+    assert.equal(listed.tools.some((tool) => tool.name === "pinory_describe_tools"), false);
+    assert.equal(listed.tools.some((tool) => tool.name === "pinory_call_tool"), false);
 
     await handlers.get("before_agent_start")?.({
       prompt: "<skill>Call browser_launch({ url: requestedUrl }).</skill>"
@@ -140,11 +140,11 @@ test("get_tools exposes deferred search and exact searches activate upgraded bro
     }, { cwd });
     assert.equal(active.includes("mcp__sample__main__workflow_replay"), true);
 
-    const loader = tools.get("piagentui_search_tools");
+    const loader = tools.get("pinory_search_tools");
     assert.ok(loader);
     assert.deepEqual(loader.constrainedSampling, { type: "json_schema", strict: "prefer" });
     assert.equal(tools.get("mcp__sample__main__browser_launch")?.constrainedSampling, undefined);
-    pi.setActiveTools(["read", "piagentui_search_tools"]);
+    pi.setActiveTools(["read", "pinory_search_tools"]);
     await handlers.get("tool_result")?.({
       toolName: "read",
       input: { path: "C:/project/README.md" },
@@ -156,22 +156,22 @@ test("get_tools exposes deferred search and exact searches activate upgraded bro
     assert.equal(active.includes("mcp__sample__main__workflow_replay"), false);
     await loader.execute("call-2", { query: "workflow_replay", limit: 1 }, undefined, undefined, {});
     assert.equal(active.includes("mcp__sample__main__workflow_replay"), true);
-    pi.setActiveTools(["read", "piagentui_search_tools"]);
+    pi.setActiveTools(["read", "pinory_search_tools"]);
     const nativeResult = await loader.execute("call-3", { query: "workflows", limit: 1 }, undefined, undefined, {}) as { details: { loaded: string[] } };
     assert.deepEqual(nativeResult.details.loaded, ["mcp__sample__main__workflow_replay"]);
     assert.equal(active.includes("mcp__sample__main__workflow_replay"), true);
     await session.destroy();
   } finally {
-    if (previousPlanDir === undefined) delete process.env.PIAGENTUI_MCP_PLAN_DIR;
-    else process.env.PIAGENTUI_MCP_PLAN_DIR = previousPlanDir;
+    if (previousPlanDir === undefined) delete process.env.PINORY_MCP_PLAN_DIR;
+    else process.env.PINORY_MCP_PLAN_DIR = previousPlanDir;
     rmSync(planDir, { recursive: true, force: true });
   }
 });
 
 test("session start rejects a deferred MCP server whose tool metadata is unresolved", async () => {
-  const planDir = mkdtempSync(join(tmpdir(), "piagentui-pending-mcp-"));
+  const planDir = mkdtempSync(join(tmpdir(), "pinory-pending-mcp-"));
   const cwd = join(planDir, "project");
-  const previousPlanDir = process.env.PIAGENTUI_MCP_PLAN_DIR;
+  const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
   const handlers = new Map<string, (event: unknown, context: unknown) => unknown>();
   const pi = {
     on(name: string, handler: (event: unknown, context: unknown) => unknown) {
@@ -183,7 +183,7 @@ test("session start rejects a deferred MCP server whose tool metadata is unresol
   } as unknown as ExtensionAPI;
 
   try {
-    process.env.PIAGENTUI_MCP_PLAN_DIR = planDir;
+    process.env.PINORY_MCP_PLAN_DIR = planDir;
     const hash = createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16);
     writeFileSync(join(planDir, `${hash}.json`), JSON.stringify({
       cwd,
@@ -204,8 +204,8 @@ test("session start rejects a deferred MCP server whose tool metadata is unresol
       /MCP tool metadata is pending: pending\/main/
     );
   } finally {
-    if (previousPlanDir === undefined) delete process.env.PIAGENTUI_MCP_PLAN_DIR;
-    else process.env.PIAGENTUI_MCP_PLAN_DIR = previousPlanDir;
+    if (previousPlanDir === undefined) delete process.env.PINORY_MCP_PLAN_DIR;
+    else process.env.PINORY_MCP_PLAN_DIR = previousPlanDir;
     rmSync(planDir, { recursive: true, force: true });
   }
 });

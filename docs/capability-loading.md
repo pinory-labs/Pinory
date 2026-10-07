@@ -82,7 +82,7 @@ runtime plan 中省略 `config.tools` 表示元数据尚未就绪，不等同于
 
 已启用插件的 MCP 工具进入当前项目经过启用状态和策略过滤的服务端目录。eager 工具维持原有直接调用；只要存在 deferred server，初始请求只额外携带一个稳定的小工具：
 
-- `piagentui_search_tools`：按准确工具名或任务描述搜索，并按需激活少量原生工具 Schema。
+- `pinory_search_tools`：按准确工具名或任务描述搜索，并按需激活少量原生工具 Schema。
 
 初始工具描述只附带每个已启用插件的一行名称和工具数量，不注入完整工具目录。搜索不使用 embedding、数据库、网络或额外模型调用。
 
@@ -102,7 +102,7 @@ Pinory 不使用“代理工具内部直接执行目标工具”的方式。模�
 
 ## Manifest 契约
 
-Pinory 从 `plugin.json` 读取 `capabilities.contracts`、`toolMetadata` 和 `activation`，不需要加载插件运行时代码。历史 OpenClaw 清单仅在导入时转换。需要把一个 Skill 精确映射到 MCP server 或部分工具时，可增加通用能力组：
+Pinory 从 `plugin.json` 读取 `contracts`、`toolMetadata` 和 `activation`，不需要加载插件运行时代码。历史 OpenClaw 清单仅在导入时转换。需要把一个 Skill 精确映射到 MCP server 或部分工具时，可增加通用能力组：
 
 ```json
 {
@@ -120,7 +120,7 @@ Pinory 从 `plugin.json` 读取 `capabilities.contracts`、`toolMetadata` 和 `a
 
 `tools` 省略时，eager server 使用所列 server 的全部缓存工具；deferred server 保持搜索加载，不会因选择能力而一次激活全部工具。需要稳定激活固定子集时应明确填写 `tools`。core 不允许按插件 ID 写特殊分支。
 
-独立的全局或项目 Skill 不会隐式继承另一插件的全部 capability set。跨插件流程在调用示例中使用准确工具名即可，平台会在 Skill 发送或读取后本地激活真实工具；只有纯文字提及且工具尚未激活时，模型才使用通用搜索器。Skill 不需要写 `piagentui_search_tools` 指令。需要发送前检查插件或固定预激活一组 Schema 时，仍可由 manifest capability set 显式声明 `tools` 子集，但该元数据不是普通 Skill 正确执行的前置条件。
+独立的全局或项目 Skill 不会隐式继承另一插件的全部 capability set。跨插件流程在调用示例中使用准确工具名即可，平台会在 Skill 发送或读取后本地激活真实工具；只有纯文字提及且工具尚未激活时，模型才使用通用搜索器。Skill 不需要写 `pinory_search_tools` 指令。需要发送前检查插件或固定预激活一组 Schema 时，仍可由 manifest capability set 显式声明 `tools` 子集，但该元数据不是普通 Skill 正确执行的前置条件。
 
 ## 包管理边界
 

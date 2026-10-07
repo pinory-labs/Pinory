@@ -8,7 +8,7 @@ import test from "node:test";
 import { PluginTransactionError, removePathTransaction, replacePathTransaction } from "./plugin-transaction.ts";
 
 test("plugin replacement is serialized and leaves no stage or backup directories", async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-plugin-transaction-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-plugin-transaction-"));
   const target = join(root, "demo");
   try {
     for (let version = 1; version <= 10; version += 1) {
@@ -35,7 +35,7 @@ test("plugin replacement is serialized and leaves no stage or backup directories
 });
 
 test("plugin replacement restores the old payload when activation refresh fails", async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-plugin-rollback-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-plugin-rollback-"));
   const target = join(root, "demo.txt");
   writeFileSync(target, "old", "utf8");
   try {
@@ -65,7 +65,7 @@ test("plugin replacement restores the old payload when activation refresh fails"
 });
 
 test("plugin replacement leaves the old payload untouched when resource shutdown fails", async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-plugin-stop-failure-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-plugin-stop-failure-"));
   const target = join(root, "demo.txt");
   writeFileSync(target, "old", "utf8");
   try {
@@ -100,7 +100,7 @@ test("plugin replacement leaves the old payload untouched when resource shutdown
 test("plugin replacement waits for a stopped Windows process to release the plugin directory", {
   skip: process.platform !== "win32"
 }, async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-plugin-handle-release-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-plugin-handle-release-"));
   const target = join(root, "demo");
   mkdirSync(target);
   writeFileSync(join(target, "version.txt"), "old", "utf8");
@@ -147,7 +147,7 @@ test("plugin replacement waits for a stopped Windows process to release the plug
 });
 
 test("plugin uninstall restores the old payload when lifecycle refresh fails", async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-plugin-uninstall-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-plugin-uninstall-"));
   const target = join(root, "demo.txt");
   writeFileSync(target, "old", "utf8");
   try {

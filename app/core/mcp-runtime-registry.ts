@@ -44,12 +44,12 @@ type RegisterMcpRuntimeOptions = Omit<McpRuntimeSnapshot, "startedAt" | "status"
 };
 
 declare global {
-  var __piAgentUiMcpRuntimes: Map<string, McpRuntimeEntry> | undefined;
-  var __piAgentUiProcessStartedAt: string | undefined;
+  var __pinoryMcpRuntimes: Map<string, McpRuntimeEntry> | undefined;
+  var __pinoryProcessStartedAt: string | undefined;
 }
 
 const maxStderrChars = 8_000;
-const processStartedAt = globalThis.__piAgentUiProcessStartedAt ??= new Date(Date.now() - process.uptime() * 1_000).toISOString();
+const processStartedAt = globalThis.__pinoryProcessStartedAt ??= new Date(Date.now() - process.uptime() * 1_000).toISOString();
 const workerOwnershipDir = hostStateDir;
 const workerOwnershipFile = join(workerOwnershipDir, `mcp-workers-${process.pid}.json`);
 const processStartToleranceMs = 15_000;
@@ -284,8 +284,8 @@ function toSnapshot(entry: McpRuntimeEntry): McpRuntimeSnapshot {
 }
 
 function registry(): Map<string, McpRuntimeEntry> {
-  globalThis.__piAgentUiMcpRuntimes ??= new Map<string, McpRuntimeEntry>();
-  return globalThis.__piAgentUiMcpRuntimes;
+  globalThis.__pinoryMcpRuntimes ??= new Map<string, McpRuntimeEntry>();
+  return globalThis.__pinoryMcpRuntimes;
 }
 
 function persistOwnedWorkers(): void {

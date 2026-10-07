@@ -27,7 +27,7 @@ skills
 configSchema
 uiHints
 mcp.servers
-contracts -> capabilities.contracts
+contracts
 ```
 
 普通 Skill 和插件附带 Skill 是两条通道：
@@ -46,7 +46,7 @@ openclaw.plugin.json -> plugin.json
 
 迁移时会复制完整目录。插件附带 Skill 仍由 manifest 的 `skills` 字段声明，普通 Skill 仍只按 Pinory 的 Skill 目录加载。
 
-OpenClaw manifest 的 `contracts` 会迁移为 Pinory `plugin.json.capabilities.contracts`。这只是静态能力声明，例如 `embeddingProviders`、`imageGenerationProviders`、`videoGenerationProviders`、`textToSpeechProviders`、`speechToTextProviders`，便于插件管理和后续工具选择；不会自动运行 OpenClaw provider runtime。
+OpenClaw manifest 的 `contracts` 会迁移为 Pinory `plugin.json.contracts`。这只是静态能力声明，例如 `embeddingProviders`、`imageGenerationProviders`、`videoGenerationProviders`、`textToSpeechProviders`、`speechToTextProviders`，便于插件管理和后续工具选择；不会自动运行 OpenClaw provider runtime。
 
 不兼容范围：
 
@@ -128,11 +128,11 @@ Pinory 只保留一套当前会话运行通道，不保留隐藏全局 client。
 
 目的：避免消息流、分叉、总结、模型切换走不同实现导致行为不一致。
 
-## 品牌迁移
+## 宿主接入
 
-对外名称为 Pinory｜元栖。`PINORY_*` 环境变量优先，旧 `PIAGENTUI_*` 仍可读取；插件 worker 在同一宿主边界获得两种拼写。旧配置命名空间 `piagentui` 合并到 `pinory`，已有新配置优先，JSON 原子保存。
-
-运行状态统一到 `userdata/.pi/pinory`，应用缓存统一到 `userdata/.pi/cache`；旧 `.piagentui` / `.pinory` 的 MCP 清单、运行计划和 worker 归属记录，以及 `runtime-home` 的指定缓存，在旧服务停止后的首次启动迁移。新位置已有数据优先，旧冲突内容归档到 `.pi/pinory/migration-conflicts`，相同内容去重。浏览器主题、草稿等本地状态和旧认证 Cookie 有兼容读取。Pi 的会话 ID、SecretRef、历史工具名及插件数据格式继续使用原契约。
+环境变量使用 `PINORY_*`，宿主配置使用 `pinory` 命名空间，认证 Cookie 使用 `pinory_auth`。
+插件通过 `resources/plugin-runtime/pinory-host.ts` 接入唯一宿主契约，配置面板上下文使用 `__PINORY_PANEL_CONTEXT__`。
+应用和插件的声明、设置及生命周期分别管理，共用基础设施。启动和配置读取不执行历史品牌或旧配置格式迁移。
 
 ## 浏览器核心升级契约
 

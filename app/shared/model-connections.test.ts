@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resolveModelConnection } from './model-connections.ts';
+
+test('an explicit model authHeader overrides the provider in both directions', () => {
+  const provider = { baseUrl: 'https://fixture.test/v1', authHeader: true };
+  assert.equal(resolveModelConnection(provider).authHeader, true);
+  assert.equal(resolveModelConnection(provider, { authHeader: false }).authHeader, false);
+  assert.equal(resolveModelConnection({ ...provider, authHeader: false }, { authHeader: true }).authHeader, true);
+});
 test('chat and functional models inherit one connection while explicit overrides win', () => {
   const provider = { profile: 'minimax', baseUrl: 'https://api.minimaxi.com/anthropic', api: 'anthropic-messages', apiKey: '$FIXTURE' };
   assert.equal(resolveModelConnection(provider).api, 'anthropic-messages');

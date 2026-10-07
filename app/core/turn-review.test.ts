@@ -10,7 +10,7 @@ function entry(message: Record<string, unknown>): string {
 }
 
 test("reviews successful edit and write tools from only the latest user turn", () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-turn-review-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-turn-review-"));
   const sessionFile = join(root, "session.jsonl");
   try {
     mkdirSync(join(root, "src"), { recursive: true });
@@ -61,7 +61,7 @@ test("reviews successful edit and write tools from only the latest user turn", (
 });
 
 test("invalidates the turn review cache when the session grows", () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-turn-review-cache-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-turn-review-cache-"));
   const sessionFile = join(root, "session.jsonl");
   try {
     writeFileSync(sessionFile, [

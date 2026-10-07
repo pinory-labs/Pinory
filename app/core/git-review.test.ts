@@ -29,10 +29,10 @@ test("summarizes, previews, stages, unstages, and reverts a repository", async (
     context.skip("Git is unavailable");
     return;
   }
-  const root = mkdtempSync(join(tmpdir(), "piagentui-git-review-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-git-review-"));
   try {
     git(root, "init");
-    git(root, "config", "user.email", "piagentui@example.invalid");
+    git(root, "config", "user.email", "pinory@example.invalid");
     git(root, "config", "user.name", "PiAgentUI Test");
     writeFileSync(join(root, "tracked.txt"), "before\n", "utf8");
     git(root, "add", "tracked.txt");
@@ -67,7 +67,7 @@ test("does not treat a project ignored by a parent repository as a review worksp
     context.skip("Git is unavailable");
     return;
   }
-  const root = mkdtempSync(join(tmpdir(), "piagentui-ignored-review-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-ignored-review-"));
   const project = join(root, "userdata", "project");
   try {
     git(root, "init");

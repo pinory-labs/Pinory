@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { readFileSync, mkdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolveExtensionPanelAsset } from "../core/extension-assets.ts";
 import { discoverApps, setAppAvailable, findAppPackage, writeAppSettings, type AppSettingsPatch } from "../core/apps/registry.ts";
 import { resolveExtensionPanelEntry, resolveExtensionRuntimeEntry } from "../core/extension-assets.ts";
@@ -115,7 +115,6 @@ export async function handleAppApi(options: {
         if (scope === "global" && resource.scope === "project") throw new Error("项目应用只能使用项目设置");
         const { entryPath } = resolveExtensionRuntimeEntry(resource.path, panel.rpcEntry);
         const dataDir = extensionDataRoot(project.path, resource.manifest.id, "app")!;
-        mkdirSync(dataDir, { recursive: true });
         const output = await runExtensionConfigPanelProcess({ projectDir: project.path, entryPath, panel, kind: "app", id: resource.manifest.id,
           directoryAccess: resource.manifest.directoryAccess, dataScopes: resource.manifest.dataScopes, installationScope: resource.scope,
           input: { method: body.method, payload: body.payload, scope, projectDir: project.path, appDir: resource.path, extensionDir: resource.path,

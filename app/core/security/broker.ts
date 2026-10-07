@@ -8,7 +8,6 @@ import { hostStateDir } from "../paths.ts";
 import type {
   AuthorizationResult,
   CapabilityRequest,
-  PermissionEffect,
   PrincipalContext,
   SecurityAuditEvent,
   SecurityAuditSink,

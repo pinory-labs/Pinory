@@ -387,15 +387,15 @@ export class SecretBrokerError extends Error {
 }
 
 declare global {
-  var __piAgentUiSecretBroker: SecretBroker | undefined;
+  var __pinorySecretBroker: SecretBroker | undefined;
 }
 
 export function configureSecretBroker(broker: SecretBroker): void {
-  globalThis.__piAgentUiSecretBroker = broker;
+  globalThis.__pinorySecretBroker = broker;
 }
 
 export function secretBroker(): SecretBroker {
-  const broker = globalThis.__piAgentUiSecretBroker;
+  const broker = globalThis.__pinorySecretBroker;
   if (!broker) throw new Error("Secret broker is unavailable");
   return broker;
 }

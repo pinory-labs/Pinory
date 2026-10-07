@@ -123,7 +123,7 @@ function findEnabledPluginRuntime(options: {
 
 async function importRuntimeEntry(entryPath: string, generation: number): Promise<Record<string, unknown>> {
   const url = new URL(pathToFileURL(entryPath).href);
-  url.searchParams.set("piagentui", `${statSync(entryPath).mtimeMs}-${generation}`);
+  url.searchParams.set("pinory", `${statSync(entryPath).mtimeMs}-${generation}`);
   return await import(url.href) as Record<string, unknown>;
 }
 
@@ -200,8 +200,7 @@ function registerControlDescriptor(runtime: PluginUiRuntime, source: string, val
     return;
   }
   const id = readNonEmptyString(value.id);
-  const legacyName = readNonEmptyString(value.name);
-  const label = readNonEmptyString(value.label) ?? legacyName;
+  const label = readNonEmptyString(value.label);
   const surface = controlSurfaces.has(value.surface as UiRuntimeControlDescriptor["surface"])
     ? value.surface as UiRuntimeControlDescriptor["surface"]
     : value.surface === undefined

@@ -689,10 +689,6 @@ button > svg {
   box-shadow: inset 0 -2px #2dd4bf;
 }
 
-.app-shell.dark .right-panel-tabs .right-panel-tabs-close {
-  background: #172033;
-}
-
 .app-shell.dark .review-panel-head,
 .app-shell.dark .review-mode-switch,
 .app-shell.dark .review-actions,
@@ -4567,6 +4563,7 @@ pre {
 
 .composer {
   position: relative;
+  container: composer / inline-size;
   width: 92%;
   max-width: 100%;
   margin: 0 auto;
@@ -4996,7 +4993,6 @@ pre {
   display: flex;
   flex-wrap: nowrap;
   gap: 8px;
-  align-items: center;
   justify-content: space-between;
   padding: 6px 8px;
   border-top: 1px solid #e3e8f0;
@@ -7714,6 +7710,18 @@ textarea {
 .app-shell.dark .file-workspace {
   color: #e5e7eb;
   background: #121923;
+}
+
+.app-shell.dark .file-root-button {
+  color: #cbd5e1;
+  background: #202b3a;
+  border-color: #334155;
+}
+
+.app-shell.dark .file-root-button:hover {
+  color: #99f6e4;
+  background: #173b39;
+  border-color: #2d7770;
 }
 
 .app-shell.dark .file-workspace-topbar,
@@ -11919,68 +11927,18 @@ textarea {
 
 /* App tabs use the same compact toolbar language as the chat header. Keep the
    close affordance visible even when an inactive tab is not hovered. */
-.app-tab-close {
-  flex: 0 0 26px;
-  width: 26px;
-  height: 26px;
-  justify-content: center;
-  padding: 0 !important;
-  color: #64748b !important;
-  border-radius: 5px;
-}
-.app-tab-close svg {
-  width: 14px;
-  height: 14px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  stroke-linecap: round;
-}
-.app-tab-close:hover { color: #b42318 !important; background: #fee4e2; }
-.app-shell.dark .app-tab-close { color: #94a3b8 !important; }
-.app-shell.dark .app-tab-close:hover { color: #fecaca !important; background: #44252b; }
 
 /* The composer footer is one compact tool strip. Popovers may still escape
    upward, while the strip itself never creates a second or third tool row. */
 .composer-footer {
-  display: flex !important;
-  flex-wrap: nowrap !important;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
   overflow-x: auto;
   overflow-y: visible;
-  scrollbar-width: thin;
-}
-.composer-footer .composer-left {
-  display: flex !important;
-  flex: 1 1 auto;
-  align-items: center;
-  min-width: 0;
-  gap: 4px;
 }
 .composer-footer .composer-left > *,
 .composer-footer .composer-right > * { flex: 0 0 auto; }
-.composer-footer .composer-right {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-.composer-footer .composer-model-control { min-width: 0; flex: 1 1 130px; }
-.composer-footer .composer-model-chip { max-width: 180px; }
-.composer-footer .composer-skill-control { min-width: 0; }
-.composer-footer .composer-review-chip { flex: 0 0 auto; max-width: 180px; }
 .composer-footer .composer-tool-button,
 .composer-footer .composer-icon-button { flex: 0 0 auto; }
 @media (max-width: 600px) {
-  .composer-footer { gap: 4px; padding-inline: 6px; }
-  .composer-footer .composer-model-control { flex: 0 1 112px; }
-  .composer-footer .composer-model-chip { max-width: 112px; }
-  .composer-footer .composer-review-chip { max-width: 116px; }
-  .composer-footer .composer-tool-button span { max-width: 68px; overflow: hidden; text-overflow: ellipsis; }
-  .composer-footer .composer-right .composer-more summary span { display: none; }
 }
 
 /* App views share the existing chat and auxiliary panels. */
@@ -12009,10 +11967,9 @@ textarea {
   height: 36px;
   min-height: 36px;
   padding: 0;
-  border-right: 1px solid #dfe5ee;
   border-radius: 0;
 }
-.app-workspace-tabs .app-nav-action:last-child { margin-left: 0; border-right: 0; border-left: 1px solid #dfe5ee; }
+.app-workspace-tabs .app-nav-action:last-child { margin-left: 0; }
 .app-workspace-tabs .app-nav-action:hover,
 .app-workspace-tabs .app-nav-action.active { color: #1f2937; background: #eef2f7; }
 .app-workspace-tabs .app-nav-action svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
@@ -12074,7 +12031,6 @@ textarea {
 .composer-more-menu { position: absolute; bottom: calc(100% + 8px); right: 0; z-index: 30; display: grid; gap: 4px; min-width: 180px; max-width: calc(100vw - 32px); padding: 6px; border: 1px solid #dfe5ee; border-radius: 8px; background: #fff; box-shadow: 0 8px 24px #0f172a26; }
 .composer-more-menu > .composer-popover-anchor > button { width: 100%; justify-content: flex-start; }
 .composer-more-menu .composer-popover { right: 0; left: auto; }
-.composer-footer { overflow: visible; }
 .composer-left, .composer-right { min-width: 0; max-width: 100%; }
 .composer-footer .composer-model-chip { min-width: 0; }
 .composer-footer .composer-tool-button { height: 28px; padding-inline: 6px; }
@@ -12195,9 +12151,9 @@ textarea {
 }
 .composer-footer .composer-left > *, .composer-footer .composer-right > * { flex: 0 0 auto; }
 .composer-footer .composer-right { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; min-width: 0; }
-.composer-footer .composer-model-control { min-width: 0; flex: 1 1 130px; }
-.composer-footer .composer-model-chip { max-width: 180px; }
-.composer-footer .composer-skill-control { min-width: 0; }
+.composer-footer .composer-model-control { min-width: 35px; flex: 1 1 130px; }
+.composer-footer .composer-model-chip { width: 100%; max-width: 180px; padding-inline: 6px; }
+.composer-footer .composer-skill-control { min-width: 0; max-width: 90px; flex: 0 1 auto; }
 .composer-footer .composer-review-chip { flex: 0 0 auto; max-width: 180px; }
 .composer-footer .composer-tool-button, .composer-footer .composer-icon-button { flex: 0 0 auto; }
 @media (max-width: 600px) {
@@ -12207,4 +12163,17 @@ textarea {
   .composer-footer .composer-review-chip { max-width: 116px; }
   .composer-footer .composer-tool-button span { max-width: 68px; overflow: hidden; text-overflow: ellipsis; }
   .composer-footer .composer-right .composer-more summary span { display: none; }
+}
+
+@container composer (max-width: 480px) {
+  .composer-footer .composer-review-chip { width: 28px; max-width: 28px; padding: 0; }
+  .composer-footer .composer-review-chip span,
+  .composer-footer .composer-review-chip em { display: none; }
+}
+
+@container composer (max-width: 360px) {
+  .composer-footer .composer-skill-control > button,
+  .composer-footer .composer-thinking-control > button { width: 28px; padding: 0; }
+  .composer-footer .composer-skill-control > button > span,
+  .composer-footer .composer-thinking-control > button > span { display: none; }
 }

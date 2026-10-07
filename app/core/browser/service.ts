@@ -8,8 +8,6 @@ import { authorizeExecutionAsync } from "../execution-policy.ts";
 import { currentSecurityContext, withSecurityContext } from "../security/context.ts";
 import { getSecurityRuntime } from "../security/runtime.ts";
 import { ExecutionRunner, resolveBackend, type AuthorizedExecution, type ManagedExecutionProcess } from "../security/runner.ts";
-import { createSystemPrincipal } from "../security/broker.ts";
-import { matchesGrant } from "../security/policy.ts";
 import { effectiveRunnerConfig } from "../security/runner-config.ts";
 import { readProjectRuntimeSettings } from "../project-settings.ts";
 import { readPluginEnableState, readPluginManifest, readPluginConfigState, resolvePluginSecrets } from "../plugin-manifest.ts";
@@ -20,7 +18,7 @@ import { secretBroker, SecretBrokerError } from "../secret-broker.ts";
 import { registerMcpRuntime } from "../mcp-runtime-registry.ts";
 import { coreBrowserTools, browserRoot } from "./plan.ts";
 import type { HostMcpConnection, McpCallOptions } from "../mcp-client.ts";
-import type { PrincipalRef, ResourceSelector } from "../security/types.ts";
+import type { PrincipalRef } from "../security/types.ts";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
 export type BrowserCaller = { sessionId?: string; taskId?: string; pluginId?: string; chain?: PrincipalRef[] };
@@ -66,11 +64,11 @@ class BrowserWorker {
     const sandboxed = mapped || backend === "macos-sandbox";
     const projectPath = mapped ? "/workspace" : this.projectDir;
     const env = createMcpWorkerEnvironment(undefined, {
-      PIAGENTUI_PROJECT_DIR: projectPath,
-      PIAGENTUI_AGENT_DIR: sandboxed ? `${projectPath}/.pi/data/browser-service-agent` : agentDir,
-      PIAGENTUI_RUNTIME_DIR: sandboxed ? `${projectPath}/.pi/data/pi-browser-automation/browser-runtime` : runtimeDir,
+      PINORY_PROJECT_DIR: projectPath,
+      PINORY_AGENT_DIR: sandboxed ? `${projectPath}/.pi/data/browser-service-agent` : agentDir,
+      PINORY_RUNTIME_DIR: sandboxed ? `${projectPath}/.pi/data/pinory-browser/browser-runtime` : runtimeDir,
       ...(sandboxed ? { PINORY_BROWSER_GLOBAL_ACCOUNTS: "0", PINORY_BROWSER_GLOBAL_SKILLS_DIR: mapped ? "/pinory/global-skills" : join(agentDir, "skills") } : {}),
-      PIAGENTUI_REQUIRE_RUNNER: "1", PINORY_RUNNER_MANAGED: "1", PINORY_BROWSER_CORE_SERVICE: "1"
+      PINORY_REQUIRE_RUNNER: "1", PINORY_RUNNER_MANAGED: "1", PINORY_BROWSER_CORE_SERVICE: "1"
     });
     if (sandboxed) { env.TEMP = "/tmp"; env.TMP = "/tmp"; env.HOME = "/tmp"; }
     this.managed = await new ExecutionRunner(getSecurityRuntime(this.projectDir).broker).start({
@@ -174,7 +172,7 @@ export async function authorizeBrowser(projectDir: string, operation: string, ar
   }
   if (operation === "workflow_resume" && typeof args.runId === "string") {
     if (!/^[a-f0-9]{32}$/.test(args.runId)) throw new Error("无效的 Workflow 运行编号");
-    const run = JSON.parse(readFileSync(join(projectDir, ".pi/data/pi-browser-automation/workflow-runs", `${args.runId}.json`), "utf8"));
+    const run = JSON.parse(readFileSync(join(projectDir, ".pi/data/pinory-browser/workflow-runs", `${args.runId}.json`), "utf8"));
     args = { ...args, ...run.source, session: args.session ?? run.session };
   }
   if (["workflow_replay", "workflow_resume"].includes(operation) && typeof args.skill === "string") {
@@ -186,7 +184,6 @@ export async function authorizeBrowser(projectDir: string, operation: string, ar
     if (!source.valid || source.workflowHash !== args.workflowHash) throw new Error("Skill 工作流 hash 不匹配，未启动执行");
     chain.push({ kind: "skill", id: args.skill, label: args.skill, fingerprint: source.workflowHash });
   }
-  assertLegacyBrowserDenies(projectDir, operation, chain, caller);
   const w = worker(projectDir);
   const identity = w.managed ? await w.request("pinory/identity", { session: args.session }) : {};
   const scopedArgs = identity.session && typeof args.session === "string" ? { ...args, accountId: identity.accountId, accountScope: identity.accountScope } : args;
@@ -203,16 +200,6 @@ export async function authorizeBrowser(projectDir: string, operation: string, ar
   }));
 }
 
-// Keep explicit legacy denials at the old alias boundary; never promote an old allow.
-export function assertLegacyBrowserDenies(projectDir: string, operation: string, chain: PrincipalRef[], caller: BrowserCaller = {}) {
-  const resources: ResourceSelector[] = [{ kind: "path", path: `browser:${operation}`, access: "write" }, { kind: "mcp", server: "browser", tool: operation }];
-  const principal = createSystemPrincipal({ projectId: projectDir, projectPath: projectDir, sessionId: caller.sessionId, taskId: caller.taskId,
-    chain: [...chain, { kind: "plugin", id: "pi-browser-automation" }] });
-  const denied = getSecurityRuntime(projectDir).broker.listGrants().find(grant => grant.effect === "deny" && !grant.revokedAt
-    && resources.some(resource => matchesGrant({ ...grant, principalFingerprint: undefined, resourceFingerprint: grant.resourcePattern ? undefined : grant.resourceFingerprint },
-      { capability: "mcp.invoke", operation: "invoke", principal, resource, source: "mcp" }, new Date())));
-  if (denied) throw new Error(`旧浏览器工具拒绝规则仍有效：${denied.reason ?? denied.id}`);
-}
 export async function browserCall(projectDir: string, name: string, args: Record<string, unknown> = {}, caller: BrowserCaller = {}, options: McpCallOptions = {}): Promise<CallToolResult> {
   if (!coreBrowserTools().some(t => t.name === name)) throw new Error(`未知浏览器工具：${name}`);
   const controller = new AbortController(); const key = `${pathKey(projectDir)}\0${caller.pluginId ?? ""}`;
@@ -230,7 +217,7 @@ export async function browserCall(projectDir: string, name: string, args: Record
     const w = worker(projectDir); await w.start(authorization);
     const projectId = listProjects().find(p => pathKey(p.path) === pathKey(projectDir))?.id;
     let secretEnv: Record<string, string> | undefined;
-    const brokerUrl = process.env.PIAGENTUI_SECRET_BROKER_URL ?? process.env.PINORY_SECRET_BROKER_URL;
+    const brokerUrl = process.env.PINORY_SECRET_BROKER_URL;
     if (projectId && brokerUrl) {
       let permissions: any[] = [{ provider: "*", actions: ["browser_type"] }];
       if (caller.pluginId) {
@@ -241,17 +228,17 @@ export async function browserCall(projectDir: string, name: string, args: Record
       const token = secretBroker().registerRuntime({ projectId, projectPath: projectDir, pluginId: caller.pluginId ?? "pinory-browser", runtimeId: secretRuntime, permissions });
       secretRegistered = true;
       if (caller.taskId) secretBroker().registerTask(secretRuntime, caller.taskId);
-      secretEnv = { PIAGENTUI_SECRET_BROKER_URL: brokerUrl, PIAGENTUI_SECRET_BROKER_RUNTIME_ID: secretRuntime, PIAGENTUI_SECRET_BROKER_TOKEN: token,
-        PIAGENTUI_SECRET_BROKER_PROJECT_ID: projectId, PIAGENTUI_SECRET_BROKER_PLUGIN_ID: caller.pluginId ?? "pinory-browser" };
+      secretEnv = { PINORY_SECRET_BROKER_URL: brokerUrl, PINORY_SECRET_BROKER_RUNTIME_ID: secretRuntime, PINORY_SECRET_BROKER_TOKEN: token,
+        PINORY_SECRET_BROKER_PROJECT_ID: projectId, PINORY_SECRET_BROKER_PLUGIN_ID: caller.pluginId ?? "pinory-browser" };
     }
     const callTimeout = options.maxTotalTimeout ?? options.timeout ?? (/^workflow_(replay|resume)$/.test(name) ? 3660000 : /probe|seed_search/.test(name) ? 600000 : 120000);
-    return await w.request("tools/call", { name, arguments: args, _meta: { piagentuiSecretTaskId: caller.taskId, pinorySecretEnv: secretEnv } },
+    return await w.request("tools/call", { name, arguments: args, _meta: { pinorySecretTaskId: caller.taskId, pinorySecretEnv: secretEnv } },
       { ...options, signal, maxTotalTimeout: Math.min(callTimeout, authorization.result.snapshot.effectiveConstraints.timeoutMs ?? callTimeout) });
   } finally { receipts.delete(controller); if (secretRegistered) secretBroker().revokeRuntime(secretRuntime); active.delete(controller); if (!active.size) pluginCalls.delete(key); worker(projectDir).scheduleIdle(); }
 }
 export function browserMcpConnection(projectDir: string, caller: BrowserCaller = {}): HostMcpConnection {
   return { backend: "pi", pid: undefined, connect: async () => {}, listTools: async () => coreBrowserTools() as any,
-    callTool: async (params, options) => browserCall(projectDir, params.name, params.arguments, { ...caller, taskId: typeof params._meta?.piagentuiSecretTaskId === "string" ? params._meta.piagentuiSecretTaskId : caller.taskId }, options),
+    callTool: async (params, options) => browserCall(projectDir, params.name, params.arguments, { ...caller, taskId: typeof params._meta?.pinorySecretTaskId === "string" ? params._meta.pinorySecretTaskId : caller.taskId }, options),
     close: async () => {} };
 }
 export async function browserPanelCall(projectDir: string, viewer: string, action: string, payload: Record<string, unknown> = {}, signal?: AbortSignal): Promise<any> {

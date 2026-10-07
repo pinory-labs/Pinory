@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
  * launcher when the host requires Runner ownership.
  */
 export function spawnWithinRunner(command, args = [], options = {}) {
-  if (process.env.PIAGENTUI_REQUIRE_RUNNER === "1" && process.env.PINORY_RUNNER_MANAGED !== "1") {
+  if (process.env.PINORY_REQUIRE_RUNNER === "1" && process.env.PINORY_RUNNER_MANAGED !== "1") {
     throw new Error("browser child process requires a Pinory ExecutionRunner-owned MCP worker");
   }
   return spawn(command, args, {

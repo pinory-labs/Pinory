@@ -101,7 +101,7 @@ try {
   writeFileSync(join(home, ".pi", "settings.json"), JSON.stringify({ pinory: { web: {
     allowLocalHosts: false, allowedHosts: ["studio.pinory.example"], deniedHosts: []
   } } }));
-  const readiness = spawn(process.execPath, ["--experimental-strip-types", "scripts/wait-piagentui-server.mjs",
+  const readiness = spawn(process.execPath, ["--experimental-strip-types", "scripts/wait-pinory-server.mjs",
     `http://127.0.0.1:${backendPort}/api/health`, "3000"], { windowsHide: true, stdio: "pipe", env: { ...process.env, PINORY_HOME: home } });
   let readinessOutput = "";
   readiness.stderr.on("data", chunk => { readinessOutput += chunk; });

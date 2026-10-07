@@ -6,7 +6,7 @@ import test from "node:test";
 import { readPluginManifest, resolvePluginSecrets } from "./plugin-manifest.ts";
 
 test("plugin manifest parses SecretRef permissions and provider declarations fail closed", () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-secret-manifest-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-secret-manifest-"));
   try {
     writeFileSync(join(root, "plugin.json"), JSON.stringify({
       id: "demo",

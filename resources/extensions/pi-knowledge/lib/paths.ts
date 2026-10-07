@@ -1,10 +1,11 @@
+import { extensionDataPath } from "../../../plugin-runtime/extension-data.ts";
 import { join } from "node:path";
 
 export const pluginId = "pi-knowledge";
 export const contextMessageType = "pi-knowledge-context";
 
 export function projectKnowledgeDataDir(projectDir: string): string {
-  return join(projectDir, ".pi", "data", pluginId);
+  return extensionDataPath(projectDir, pluginId);
 }
 
 export function projectKnowledgeIndexDir(projectDir: string): string {

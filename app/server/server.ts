@@ -1,22 +1,28 @@
+import { extensionDataPath } from "../../resources/plugin-runtime/extension-data.ts";
+import { findProjectOrDefault } from "../core/project-store.ts";
+import { HttpError, readJsonBody, readRequiredQueryString, sendJson, sendText, sendHtml, contentType, readIntegerQuery, readString, readOptionalString, readBoolean, readOptionalBoolean, readStringArray } from "./http.ts";
+import { readLimitedText } from "../core/text-file.ts";
+import { handleFileApi, getAttachmentDisposition } from "./file-api.ts";
 import { runExtensionConfigPanelProcess } from "../core/extension-config-panel.ts";
+import { readSettingsRecord } from "../core/extension-settings.ts";
+import { writeJsonAtomic } from "../core/json-file.ts";
 import { chatProtocolDefaults } from "../shared/chat-protocol-defaults.ts";
 import { createServer, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { handleBrowserApi, invalidateBrowserViewers } from "./browser-api.ts";
 import { handleAppApi } from "./app-api.ts";
-import { readFileImageMetadata } from "./file-image-preview.ts";
 import { invalidateAppConnections } from "../core/apps/service.ts";
 import { upgradeBrowserDisplay } from "./browser-display-bridge.ts";
 import { revokeBrowserPlugin, stopBrowserServices } from "../core/browser/service.ts";
 import { createHmac, randomUUID } from "node:crypto";
-import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, normalize, resolve } from "node:path";
 import type { SessionEntry, Skill } from "@earendil-works/pi-coding-agent";
 import { dispatchAgentCommand } from "./agent-command.ts";
 import { readCapabilityModelDetails } from "../shared/media-capabilities.ts";
 import { fetchProviderModelCatalog, saveDefaultChatModel } from "../core/model-config.ts";
 import { registerConfiguredVirtualModels } from "../core/model-routing.ts";
-import { assertCapabilityModelProtocols, deleteProviderConfig, fetchProviderModelIds, normalizeDeveloperRoleMode, normalizeMaxTokensField, normalizeRuntimeModelInput, normalizeSessionAffinityFormat, normalizeThinkingCompatFormat, normalizeThinkingLevelMap, readModelsConfig, saveCapabilityModelsConfig, saveProviderConfig, testProviderModel, type UiCapabilityModelConfig, type UiModelCapabilityGroups, type UiModelCapabilityKind, type UiModelConfigModel, type UiModelsConfig } from "../core/model-config.ts";
+import { assertCapabilityModelProtocols, deleteProviderConfig, normalizeDeveloperRoleMode, normalizeMaxTokensField, normalizeRuntimeModelInput, normalizeSessionAffinityFormat, normalizeThinkingCompatFormat, normalizeThinkingLevelMap, readModelsConfig, saveCapabilityModelsConfig, saveProviderConfig, testProviderModel, type UiCapabilityModelConfig, type UiModelCapabilityGroups, type UiModelCapabilityKind, type UiModelConfigModel, type UiModelsConfig } from "../core/model-config.ts";
 import {
   agentDir,
   appHomeDir,
@@ -60,15 +66,13 @@ import { PluginTransactionError, removePathTransaction } from "../core/plugin-tr
 import { setPluginLifecycleCoordinator } from "../core/plugin-lifecycle-coordinator.ts";
 import { cleanupOrphanedMcpWorkers, listMcpRuntimes, stopMcpRuntimes } from "../core/mcp-runtime-registry.ts";
 import { readAppAuthSettings, verifyAppPassword, verifyAuthToken, type AppAuthSettings } from "../core/auth-settings.ts";
-import { isPathInsideDirectory, isSameOrInsideDirectory, normalizePathInput, normalizeRelativePathForCompare, pathKey } from "../core/path-utils.ts";
-import { createPiAgentUiEnvironment, ensurePiAgentUiRuntimeDirs } from "../core/runtime-env.ts";
+import { isSameOrInsideDirectory, normalizePathInput, pathKey } from "../core/path-utils.ts";
+import { createPinoryEnvironment, ensurePinoryRuntimeDirs } from "../core/runtime-env.ts";
 import { getSessionReplayEvents, onSequencedSessionEvent, type SequencedSessionEvent } from "../core/session-events.ts";
-import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiFilePreview, UiMessagePage, UiPluginConfigPanel, UiProject, UiPromptFile, UiResourceItem, UiSkillItem } from "../core/types.ts";
-import { estimateBase64DecodedBytes, mediaInputDefaultMaxDecodeBytes } from "../shared/media-policy.ts";
+import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiMessagePage, UiProject, UiPromptFile, UiResourceItem, UiSkillItem } from "../core/types.ts";
 import { projectSessionTreeForTransport } from "../core/history-images.ts";
 import {
   loadedRpcManager,
-  loadMammoth,
   loadMcpCache,
   loadMcpPlan,
   loadPiAi,
@@ -92,20 +96,9 @@ import { createMessagePage, normalizeSessionPathMessages } from "./session-messa
 import { findEnabledPluginUiPanel, resolvePluginUiPanelAsset, resolvePluginUiPanelHostedMedia, resolvePluginUiPanelMedia } from "../core/plugin-ui-panels.ts";
 import { invalidatePluginUiRuntime, isPluginUiActionPayloadValid, loadPluginUiRuntime } from "../core/plugin-ui-runtime.ts";
 import { isAppViewPath, requiresApiAuthentication } from "./api-auth-policy.ts";
-import { clearAuthCookies, createAuthCookie, readAuthCookie } from "./auth-cookie.ts";
+import { clearAuthCookie, createAuthCookie, readAuthCookie } from "./auth-cookie.ts";
 import { applyGitReviewAction, readGitReviewDiff, readGitReviewSummary, type GitReviewAction } from "../core/git-review.ts";
 import { emptyTurnReview, readLatestTurnReview, readLatestTurnReviewDiff } from "../core/turn-review.ts";
-import {
-  assertProjectPathWritable,
-  createProjectEntry,
-  deleteProjectEntry,
-  deleteProjectEntries,
-  listProjectDirectory,
-  moveProjectEntry,
-  moveProjectEntries,
-  resolveExistingProjectPath,
-  searchProjectFiles
-} from "../core/project-files.ts";
 import { SecretBroker, SecretBrokerError, configureSecretBroker, secretBroker } from "../core/secret-broker.ts";
 import { SecretProviderRegistry } from "../core/secret-provider-registry.ts";
 import { collectCapabilityCatalog, publicCapability, type CapabilityCatalogEntry } from "../core/capability-catalog.ts";
@@ -117,8 +110,8 @@ import { ExecutionRunner } from "../core/security/runner.ts";
 import { runnerConfigStore } from "../core/security/runner-config.ts";
 import { runnerConfigurationStatus, checkContainerRunner } from "../core/security/runner-probe.ts";
 
-const host = process.env.PINORY_HOST ?? process.env.PIAGENTUI_HOST ?? "127.0.0.1";
-const port = Number.parseInt(process.env.PINORY_PORT ?? process.env.PIAGENTUI_PORT ?? "30143", 10);
+const host = process.env.PINORY_HOST ?? "127.0.0.1";
+const port = Number.parseInt(process.env.PINORY_PORT ?? "30143", 10);
 const webAccess = readWebAccessSettings(globalSettingsFile);
 const uiPanelSessionOwnershipCacheTtlMs = 30_000;
 const uiPanelSessionOwnershipCacheLimit = 512;
@@ -128,7 +121,6 @@ const maxMessageLimit = 1000;
 const piPackageVersion = readPiPackageVersion();
 const runtimePreloadDelayMs = 1200;
 const projectPluginStartupDelayMs = 5000;
-const requestBodyMaxBytes = mediaInputDefaultMaxDecodeBytes;
 let runtimePreloadScheduled = false;
 
 type ModelAuthOperationState = {
@@ -160,20 +152,10 @@ setPluginLifecycleCoordinator({
   }
 });
 
-ensurePiAgentUiRuntimeDirs();
-Object.assign(process.env, createPiAgentUiEnvironment());
-process.env.PINORY_SECRET_BROKER_URL ??= process.env.PIAGENTUI_SECRET_BROKER_URL ?? `http://127.0.0.1:${port}`;
-process.env.PIAGENTUI_SECRET_BROKER_URL = process.env.PINORY_SECRET_BROKER_URL;
+ensurePinoryRuntimeDirs();
+Object.assign(process.env, createPinoryEnvironment());
+process.env.PINORY_SECRET_BROKER_URL ??= process.env.PINORY_SECRET_BROKER_URL ?? `http://127.0.0.1:${port}`;
 configureSecretBroker(new SecretBroker((projectPath, secretRef, options) => secretProviderRegistry.resolve(projectPath, secretRef, options)));
-
-class HttpError extends Error {
-  readonly statusCode: number;
-
-  constructor(statusCode: number, message: string) {
-    super(message);
-    this.statusCode = statusCode;
-  }
-}
 
 const server = createServer(async (request, response) => {
   try {
@@ -324,7 +306,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/auth/logout" && request.method === "POST") {
     sendJson(response, 200, { success: true }, {
-      "Set-Cookie": clearAuthCookies()
+      "Set-Cookie": clearAuthCookie()
     });
     return;
   }
@@ -354,7 +336,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   }
 
   if (pathname === "/api/secrets/providers" && request.method === "GET") {
-    const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
+    const project = findProjectOrDefault(url.searchParams.get("projectId"));
     if (!project) {
       sendJson(response, 404, { error: "Project not found" }, noStoreHeaders());
       return;
@@ -389,7 +371,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   }
 
   if (pathname === "/api/secrets/pending" && request.method === "GET") {
-    const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
+    const project = findProjectOrDefault(url.searchParams.get("projectId"));
     if (!project) {
       sendJson(response, 404, { error: "Project not found" }, noStoreHeaders());
       return;
@@ -510,6 +492,13 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
 
+  if (await handleFileApi({ request, response, url, onProjectFilesChanged: async project => {
+    await invalidateRpcSessions();
+    invalidateAppConnections(undefined, project.path);
+    await reconcileProjectPluginServices([project], "reload");
+    scheduleProjectEntryServices(project, "reload");
+  } })) return;
+
   if (pathname === "/api/project-files" && request.method === "GET") {
     sendJson(response, 200, { files: listProjectFiles(url.searchParams.get("projectId") ?? "") });
     return;
@@ -522,112 +511,6 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const pending = secretBroker().getPending(project.id, decodeURIComponent(secretPendingMatch[1]!));
     const providerStatus = await secretProviderRegistry.approvalStatus(project.path, pending.secretRef);
     sendJson(response, 200, { request: pending, providerStatus }, noStoreHeaders());
-    return;
-  }
-
-  if (pathname === "/api/project-directory" && request.method === "GET") {
-    const project = findProject(url.searchParams.get("projectId") ?? "");
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return;
-    }
-    try {
-      sendJson(response, 200, listProjectDirectory(project.path, url.searchParams.get("path") ?? "", {
-        cursor: readIntegerQuery(url, "cursor"),
-        limit: readIntegerQuery(url, "limit"),
-        showHidden: url.searchParams.get("showHidden") === "1"
-      }));
-    } catch (error) {
-      sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
-    }
-    return;
-  }
-
-  if (pathname === "/api/project-search" && request.method === "GET") {
-    const project = findProject(url.searchParams.get("projectId") ?? "");
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return;
-    }
-    try {
-      sendJson(response, 200, searchProjectFiles(project.path, url.searchParams.get("query") ?? "", {
-        path: url.searchParams.get("path") ?? "",
-        limit: readIntegerQuery(url, "limit"),
-        showHidden: url.searchParams.get("showHidden") === "1"
-      }));
-    } catch (error) {
-      sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
-    }
-    return;
-  }
-
-  if (pathname === "/api/project-entry" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    const project = findProject(readString(body, "projectId"));
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return;
-    }
-    const type = readOptionalString(body, "type");
-    if (type !== "file" && type !== "folder") {
-      sendJson(response, 400, { error: "Invalid entry type" });
-      return;
-    }
-    try {
-      sendJson(response, 200, {
-        entry: createProjectEntry(project.path, readOptionalString(body, "parentPath") ?? "", readString(body, "name"), type)
-      });
-    } catch (error) {
-      sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
-    }
-    return;
-  }
-
-  if (pathname === "/api/project-move" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    const project = findProject(readString(body, "projectId"));
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return;
-    }
-    try {
-      sendJson(response, 200, {
-        entry: moveProjectEntry(
-          project.path,
-          readString(body, "sourcePath"),
-          readOptionalString(body, "targetDirectoryPath") ?? "",
-          readOptionalString(body, "name")
-        )
-      });
-    } catch (error) {
-      sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
-    }
-    return;
-  }
-
-  if (pathname === "/api/project-batch" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    const project = findProject(readString(body, "projectId"));
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return;
-    }
-    try {
-      const action = readString(body, "action");
-      const paths = readStringArray(body, "paths");
-      if (action === "delete") {
-        sendJson(response, 200, { action, paths: deleteProjectEntries(project.path, paths) });
-      } else if (action === "move") {
-        sendJson(response, 200, {
-          action,
-          entries: moveProjectEntries(project.path, paths, readOptionalString(body, "targetDirectoryPath") ?? "")
-        });
-      } else {
-        sendJson(response, 400, { error: "Invalid project batch action" });
-      }
-    } catch (error) {
-      sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
-    }
     return;
   }
 
@@ -716,78 +599,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
 
-  if (pathname === "/api/file-preview" && request.method === "GET") {
-    const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return;
-    }
-    sendJson(response, 200, await readFilePreview(project.path, url.searchParams.get("path") ?? ""));
-    return;
-  }
-
-  if (pathname === "/api/file-download" && request.method === "GET") {
-    const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return;
-    }
-    sendFileDownload(
-      request,
-      response,
-      resolveExistingProjectPath(project.path, url.searchParams.get("path") ?? ""),
-      url.searchParams.get("inline") === "1" ? "inline" : "attachment"
-    );
-    return;
-  }
-
-  if (pathname === "/api/file-delete" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return;
-    }
-    try {
-      deleteProjectEntry(project.path, readString(body, "path"));
-    } catch (error) {
-      sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
-      return;
-    }
-    sendJson(response, 200, { success: true, files: listProjectFiles(project.id) });
-    return;
-  }
-
-  if (pathname === "/api/file-text" && request.method === "PATCH") {
-    const body = await readJsonBody(request);
-    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return;
-    }
-    const relativePath = readString(body, "path");
-    const shouldReload = shouldReloadAfterProjectTextFileSave(relativePath);
-    try {
-      saveProjectTextFile(project.path, relativePath, readString(body, "content"));
-    } catch (error) {
-      sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
-      return;
-    }
-    if (shouldReload) {
-      await invalidateRpcSessions();
-      await reconcileProjectPluginServices([project], "reload");
-      scheduleProjectEntryServices(project, "reload");
-    }
-    sendJson(response, 200, {
-      success: true,
-      preview: await readFilePreview(project.path, relativePath),
-      reloaded: shouldReload
-    });
-    return;
-  }
-
   if (pathname === "/api/resources" && request.method === "GET") {
-    const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
+    const project = findProjectOrDefault(url.searchParams.get("projectId"));
     sendJson(response, 200, { resources: project ? await listResources(project.path) : [] });
     return;
   }
@@ -795,7 +608,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/resources/import/preview" && request.method === "POST") {
     const body = await readJsonBody(request);
-    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
+    const project = findProjectOrDefault(readOptionalString(body, "projectId"));
     if (!project) {
       sendJson(response, 404, { error: "Project not found" });
       return;
@@ -814,7 +627,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/resources/import/apply" && request.method === "POST") {
     const body = await readJsonBody(request);
-    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
+    const project = findProjectOrDefault(readOptionalString(body, "projectId"));
     if (!project) {
       sendJson(response, 404, { error: "Project not found" });
       return;
@@ -865,7 +678,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   }
 
   if (pathname === "/api/skills" && request.method === "GET") {
-    const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
+    const project = findProjectOrDefault(url.searchParams.get("projectId"));
     sendJson(response, 200, { skills: project ? await listSkills(project.path) : [] });
     return;
   }
@@ -992,7 +805,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/extensions" && request.method === "PATCH") {
     const body = await readJsonBody(request);
-    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
+    const project = findProjectOrDefault(readOptionalString(body, "projectId"));
     if (!project) {
       sendJson(response, 404, { error: "Project not found" });
       return;
@@ -1044,7 +857,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   }
 
   if (pathname === "/api/extensions/config-panel" && request.method === "GET") {
-    const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
+    const project = findProjectOrDefault(url.searchParams.get("projectId"));
     if (!project) {
       sendJson(response, 404, { error: "Project not found" });
       return;
@@ -1058,7 +871,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/extensions/config-panel/rpc" && request.method === "POST") {
     const body = await readJsonBody(request);
-    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
+    const project = findProjectOrDefault(readOptionalString(body, "projectId"));
     if (!project) {
       sendJson(response, 404, { error: "Project not found" });
       return;
@@ -1075,7 +888,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/mcp-tools/refresh" && request.method === "POST") {
     const body = await readJsonBody(request);
-    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
+    const project = findProjectOrDefault(readOptionalString(body, "projectId"));
     if (!project) {
       sendJson(response, 404, { error: "Project not found" });
       return;
@@ -1243,7 +1056,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/resources/uninstall" && request.method === "POST") {
     const body = await readJsonBody(request);
-    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
+    const project = findProjectOrDefault(readOptionalString(body, "projectId"));
     if (!project) {
       sendJson(response, 404, { error: "Project not found" });
       return;
@@ -1289,7 +1102,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   }
 
   if (pathname === "/api/mcp-workers" && request.method === "GET") {
-    const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
+    const project = findProjectOrDefault(url.searchParams.get("projectId"));
     sendJson(response, 200, { workers: listMcpRuntimes(project ? { cwd: project.path } : undefined) });
     return;
   }
@@ -1302,21 +1115,21 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/skills/install" && request.method === "POST") {
     const body = await readJsonBody(request);
-    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
+    const project = findProjectOrDefault(readOptionalString(body, "projectId"));
     await installSkill(readString(body, "package"), readOptionalString(body, "scope") === "project" ? "project" : "global", project?.path);
     sendJson(response, 200, { success: true });
     return;
   }
 
   if (pathname === "/api/config-summary" && request.method === "GET") {
-    const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
+    const project = findProjectOrDefault(url.searchParams.get("projectId"));
     sendJson(response, 200, readConfigSummary(project?.path ?? appHomeDir));
     return;
   }
 
   if (pathname === "/api/project-runtime-settings" && request.method === "PATCH") {
     const body = await readJsonBody(request);
-    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
+    const project = findProjectOrDefault(readOptionalString(body, "projectId"));
     if (!project) {
       sendJson(response, 404, { error: "Project not found" });
       return;
@@ -1343,7 +1156,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   }
 
   if (pathname === "/api/prompt-files" && request.method === "GET") {
-    const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
+    const project = findProjectOrDefault(url.searchParams.get("projectId"));
     sendJson(response, 200, { files: project ? readPromptFiles(project.path) : [] });
     return;
   }
@@ -1391,7 +1204,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   }
 
   if (pathname === "/api/models-config" && request.method === "GET") {
-    const project = findProject(url.searchParams.get("projectId") ?? "") ?? listProjects()[0];
+    const project = findProjectOrDefault(url.searchParams.get("projectId"));
     const config = withProjectCapabilityModelSettings(readModelsConfig(), project?.path);
     try {
       const auth = await readModelsAuthState();
@@ -1577,7 +1390,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/models-config/capabilities" && request.method === "POST") {
     const body = await readJsonBody(request);
-    const project = findProject(readOptionalString(body, "projectId") ?? "") ?? listProjects()[0];
+    const project = findProjectOrDefault(readOptionalString(body, "projectId"));
     const before = readModelsConfig();
     let capabilityModels: UiModelCapabilityGroups;
     try {
@@ -1630,7 +1443,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const body = await readJsonBody(request);
     sendJson(response, 200, await testProviderModel({
       ...(body.testKind === 'generation' || body.testKind === 'tools' ? { testKind: body.testKind } : {}),
-      provider: readOptionalString(body, "provider") ?? "piagentui-model-test",
+      provider: readOptionalString(body, "provider") ?? "pinory-model-test",
       profile: readOptionalString(body, "profile"),
       baseUrl: readString(body, "baseUrl"),
       apiKey: readOptionalString(body, "apiKey") ?? "",
@@ -1642,16 +1455,6 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       maxTokensField: readMaxTokensField(body, "maxTokensField"),
       sessionAffinityFormat: readSessionAffinityFormat(body, "sessionAffinityFormat")
     }));
-    return;
-  }
-
-  if (pathname === "/api/upload" && request.method === "POST") {
-    await handleUploadRequest(request, response, url, false);
-    return;
-  }
-
-  if (pathname === "/api/upload-temp" && request.method === "POST") {
-    await handleUploadRequest(request, response, url, true);
     return;
   }
 
@@ -2026,7 +1829,7 @@ async function readAvailableModels(): Promise<ModelsResponse> {
         name: model.name,
         provider: model.provider,
         providerDisplayName: model.provider,
-        input: normalizeRuntimeModelInput(model.provider, undefined, model.id, model.input)
+        input: normalizeRuntimeModelInput(model.input)
       });
 
       thinkingLevels[key] = getSupportedThinkingLevels(model);
@@ -2347,7 +2150,7 @@ async function handleSessionExport(response: ServerResponse, sessionId: string):
     return;
   }
 
-  const outputDir = join(tmpdir(), "piagentui-export");
+  const outputDir = join(tmpdir(), "pinory-export");
   mkdirSync(outputDir, { recursive: true });
   const outputPath = join(outputDir, `${randomUUID()}.html`);
   try {
@@ -2474,111 +2277,6 @@ function readLastSessionEventSeq(request: IncomingMessage, url: URL): number {
   return Math.max(afterSeq, headerSeq);
 }
 
-function readIntegerQuery(url: URL, key: string): number | undefined {
-  const value = url.searchParams.get(key);
-  if (value === null || value.trim() === "") return undefined;
-  const parsed = Number.parseInt(value, 10);
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-type UploadRequestPayload = {
-  projectId: string;
-  name: string;
-  mimeType?: string;
-  directory?: string;
-  data: Buffer;
-};
-
-async function handleUploadRequest(request: IncomingMessage, response: ServerResponse, url: URL, temporary: boolean): Promise<void> {
-  const payload = await readUploadRequestPayload(request, url);
-  const project = findProject(payload.projectId);
-  if (!project) {
-    sendJson(response, 404, { error: "Project not found" });
-    return;
-  }
-
-  const name = sanitizeUploadName(payload.name);
-  const mimeType = payload.mimeType ?? contentType(name);
-  const uploadDir = temporary
-    ? join(project.path, ".pi", "tmp")
-    : payload.directory !== undefined
-      ? resolveExistingProjectPath(project.path, payload.directory)
-      : join(project.path, "Attachments");
-  if (!temporary && payload.directory === undefined) mkdirSync(uploadDir, { recursive: true });
-  if (!temporary) {
-    if (!statSync(uploadDir).isDirectory()) throw new Error("Upload target is not a directory");
-    assertProjectPathWritable(project.path, uploadDir);
-  }
-  mkdirSync(uploadDir, { recursive: true });
-  if (temporary) cleanupTempUploadDir(uploadDir);
-  const fileName = getAvailableUploadName(uploadDir, name);
-  const filePath = join(uploadDir, fileName);
-  writeFileSync(filePath, payload.data);
-
-  sendJson(response, 200, {
-    name: fileName,
-    path: filePath,
-    relativePath: relative(project.path, filePath).replace(/\\/g, "/"),
-    mimeType
-  });
-}
-
-async function readUploadRequestPayload(request: IncomingMessage, url: URL): Promise<UploadRequestPayload> {
-  if (isJsonRequest(request)) {
-    const body = await readJsonBody(request);
-    const contentBase64 = readString(body, "contentBase64");
-    const decodedBytes = estimateBase64DecodedBytes(contentBase64);
-    if (decodedBytes > requestBodyMaxBytes) {
-      throw new HttpError(413, "Upload too large");
-    }
-    const data = Buffer.from(contentBase64, "base64");
-    if (data.length > requestBodyMaxBytes) {
-      throw new HttpError(413, "Upload too large");
-    }
-    return {
-      projectId: readOptionalString(body, "projectId") ?? "",
-      name: readString(body, "name"),
-      mimeType: readOptionalString(body, "mimeType"),
-      directory: readOptionalString(body, "directory"),
-      data
-    };
-  }
-
-  return {
-    projectId: url.searchParams.get("projectId") ?? "",
-    name: readRequiredQueryString(url, "name"),
-    mimeType: url.searchParams.get("mimeType") ?? readRequestMimeType(request),
-    directory: url.searchParams.has("directory") ? url.searchParams.get("directory") ?? "" : undefined,
-    data: await readBinaryBody(request, requestBodyMaxBytes)
-  };
-}
-
-function isJsonRequest(request: IncomingMessage): boolean {
-  return readRequestMimeType(request) === "application/json";
-}
-
-function readRequestMimeType(request: IncomingMessage): string | undefined {
-  const value = readHeaderValue(request, "content-type");
-  return value?.split(";", 1)[0]?.trim().toLowerCase() || undefined;
-}
-
-function readHeaderValue(request: IncomingMessage, key: string): string | undefined {
-  const value = request.headers[key];
-  if (Array.isArray(value)) return value[0];
-  return typeof value === "string" ? value : undefined;
-}
-
-function readRequiredQueryString(url: URL, key: string): string {
-  const value = url.searchParams.get(key);
-  if (value === null) {
-    throw new HttpError(400, "Invalid request");
-  }
-  return value;
-}
-
-function clampInteger(value: number, min: number, max: number): number {
-  return Math.min(Math.max(Math.trunc(value), min), max);
-}
 
 function sendHtmlDownload(response: ServerResponse, filePath: string, fileName: string): void {
   const data = readFileSync(filePath);
@@ -2588,55 +2286,6 @@ function sendHtmlDownload(response: ServerResponse, filePath: string, fileName: 
     "Cache-Control": "no-store"
   });
   response.end(data);
-}
-
-function sendFileDownload(
-  request: IncomingMessage,
-  response: ServerResponse,
-  filePath: string,
-  disposition: "attachment" | "inline" = "attachment"
-): void {
-  const stats = statSync(filePath);
-  const inline = disposition === "inline";
-  const etag = `"${stats.size.toString(16)}-${Math.trunc(stats.mtimeMs).toString(16)}"`;
-  const headers: OutgoingHttpHeaders = {
-    "Content-Type": downloadMimeType(filePath, readFileHeader(filePath)),
-    "Content-Disposition": getContentDisposition(disposition, basename(filePath)),
-    "Content-Length": stats.size,
-    "Cache-Control": inline ? "private, no-cache" : "no-store",
-    ...(inline ? { ETag: etag, "Last-Modified": stats.mtime.toUTCString() } : {})
-  };
-
-  if (inline && request.headers["if-none-match"] === etag) {
-    delete headers["Content-Length"];
-    response.writeHead(304, headers);
-    response.end();
-    return;
-  }
-
-  response.writeHead(200, headers);
-  const stream = createReadStream(filePath);
-  stream.on("error", (error) => response.destroy(error));
-  stream.pipe(response);
-}
-
-function getContentDisposition(disposition: "attachment" | "inline", fileName: string): string {
-  return `${disposition}; ${getDispositionFileName(fileName)}`;
-}
-
-function getAttachmentDisposition(fileName: string): string {
-  return `attachment; ${getDispositionFileName(fileName)}`;
-}
-
-function getDispositionFileName(fileName: string): string {
-  const fallback = fileName.replace(/[^\x20-\x7e]|["\\;\r\n]/g, "_") || "session.html";
-  return `filename="${fallback}"; filename*=UTF-8''${encodeHeaderValue(fileName)}`;
-}
-
-function encodeHeaderValue(value: string): string {
-  return encodeURIComponent(value).replace(/[!'()*]/g, (character) =>
-    `%${character.charCodeAt(0).toString(16).toUpperCase()}`
-  );
 }
 
 function createDefaultCwd(): string {
@@ -2730,33 +2379,6 @@ function reparentDirectChildSessions(deletedSessionPath: string, nextParentSessi
   }
 }
 
-function sendJson(response: ServerResponse, statusCode: number, data: unknown, headers: OutgoingHttpHeaders = {}): void {
-  const body = JSON.stringify(data);
-  response.writeHead(statusCode, {
-    "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-store",
-    ...headers
-  });
-  response.end(body);
-}
-
-function sendText(response: ServerResponse, statusCode: number, data: string): void {
-  response.writeHead(statusCode, {
-    "Content-Type": "text/plain; charset=utf-8",
-    "Cache-Control": "no-store"
-  });
-  response.end(data);
-}
-
-function sendHtml(response: ServerResponse, statusCode: number, data: string, extraHeaders: OutgoingHttpHeaders = {}): void {
-  response.writeHead(statusCode, {
-    "Content-Type": "text/html; charset=utf-8",
-    "Cache-Control": "no-store",
-    ...extraHeaders
-  });
-  response.end(data);
-}
-
 function serveStatic(pathname: string, response: ServerResponse): void {
   const normalized = normalize(pathname === "/" ? "/index.html" : pathname).replace(/^([/\\])+/, "");
   const filePath = join(projectRoot, "dist", normalized);
@@ -2774,25 +2396,6 @@ function serveStatic(pathname: string, response: ServerResponse): void {
     response.end(data);
   } catch {
     sendJson(response, 404, { error: "Not found" });
-  }
-}
-
-function contentType(filePath: string): string {
-  switch (extname(filePath)) {
-    case ".html":
-      return "text/html; charset=utf-8";
-    case ".js":
-      return "text/javascript; charset=utf-8";
-    case ".css":
-      return "text/css; charset=utf-8";
-    case ".json":
-      return "application/json; charset=utf-8";
-    case ".png":
-      return "image/png";
-    case ".svg":
-      return "image/svg+xml";
-    default:
-      return "application/octet-stream";
   }
 }
 
@@ -2861,9 +2464,9 @@ function extensionLevelForScope(scope: UiResourceItem["scope"]): "system" | "glo
 
 async function listSkills(projectDir: string): Promise<UiSkillItem[]> {
   const { DefaultResourceLoader, SettingsManager } = await loadPiCodingAgent();
-  const { createPiAgentUiResourceOptions } = await loadResourcePolicy();
+  const { createPinoryResourceOptions } = await loadResourcePolicy();
   const settingsManager = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
-  const resourceLoaderOptions = await createPiAgentUiResourceOptions({
+  const resourceLoaderOptions = await createPinoryResourceOptions({
     cwd: projectDir,
     agentDir,
     settingsManager,
@@ -3003,8 +2606,7 @@ function updateExtensionEnabled(options: {
     for (const project of projects) revokeBrowserPlugin(project.path, extensionPluginName(options.path));
   }
 
-  mkdirSync(baseDir, { recursive: true });
-  writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
+  writeJsonAtomic(settingsPath, settings);
 }
 
 function updateExtensionConfig(options: {
@@ -3017,13 +2619,12 @@ function updateExtensionConfig(options: {
   const baseDir = options.targetScope === "project" ? join(options.projectDir, ".pi") : agentDir;
   const settingsPath = join(baseDir, "settings.json");
   const settings = readSettingsRecord(settingsPath);
-  setPluginConfig(settings, extensionPluginName(options.path), normalizePluginConfigPatch(options.projectDir, {
+  setPluginConfig(settings, extensionPluginName(options.path), normalizePluginConfigPatch({
     path: options.path,
     targetScope: options.targetScope,
     config: options.config
   }));
-  mkdirSync(baseDir, { recursive: true });
-  writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
+  writeJsonAtomic(settingsPath, settings);
 }
 
 function assertExtensionScopeWritable(path: string, projectDir: string, targetScope: "global" | "project"): void {
@@ -3240,25 +2841,25 @@ async function dispatchPluginUiRuntimeHttpRoute(options: {
   if (!registration) throw new HttpError(404, "Plugin UI runtime route not found or disabled");
 
   const previousUrl = options.request.url;
-  const previousProjectId = options.request.headers["x-piagentui-project-id"];
-  const previousSessionId = options.request.headers["x-piagentui-session-id"];
-  const previousPluginId = options.request.headers["x-piagentui-plugin-id"];
-  const previousPanelId = options.request.headers["x-piagentui-panel-id"];
+  const previousProjectId = options.request.headers["x-pinory-project-id"];
+  const previousSessionId = options.request.headers["x-pinory-session-id"];
+  const previousPluginId = options.request.headers["x-pinory-plugin-id"];
+  const previousPanelId = options.request.headers["x-pinory-panel-id"];
   const forwardedUrl = new URL(options.url.toString());
   forwardedUrl.pathname = options.routePath;
   options.request.url = `${forwardedUrl.pathname}${forwardedUrl.search}`;
-  options.request.headers["x-piagentui-project-id"] = options.projectId;
-  options.request.headers["x-piagentui-session-id"] = options.sessionId;
-  options.request.headers["x-piagentui-plugin-id"] = options.pluginId;
-  options.request.headers["x-piagentui-panel-id"] = options.panelId;
+  options.request.headers["x-pinory-project-id"] = options.projectId;
+  options.request.headers["x-pinory-session-id"] = options.sessionId;
+  options.request.headers["x-pinory-plugin-id"] = options.pluginId;
+  options.request.headers["x-pinory-panel-id"] = options.panelId;
   try {
     await registration.handler(options.request, options.response);
   } finally {
     options.request.url = previousUrl;
-    restoreRequestHeader(options.request, "x-piagentui-project-id", previousProjectId);
-    restoreRequestHeader(options.request, "x-piagentui-session-id", previousSessionId);
-    restoreRequestHeader(options.request, "x-piagentui-plugin-id", previousPluginId);
-    restoreRequestHeader(options.request, "x-piagentui-panel-id", previousPanelId);
+    restoreRequestHeader(options.request, "x-pinory-project-id", previousProjectId);
+    restoreRequestHeader(options.request, "x-pinory-session-id", previousSessionId);
+    restoreRequestHeader(options.request, "x-pinory-plugin-id", previousPluginId);
+    restoreRequestHeader(options.request, "x-pinory-panel-id", previousPanelId);
   }
   if (!options.response.headersSent && !options.response.writableEnded) {
     throw new HttpError(404, "Plugin UI runtime route did not handle the request");
@@ -3266,7 +2867,7 @@ async function dispatchPluginUiRuntimeHttpRoute(options: {
 }
 
 function injectPanelContext(html: string, serializedContext: string): string {
-  const script = `<script>window.__PINORY_PANEL_CONTEXT__=window.__PIAGENTUI_PANEL_CONTEXT__=Object.freeze(${serializedContext});</script>`;
+  const script = `<script>window.__PINORY_PANEL_CONTEXT__ =Object.freeze(${serializedContext});</script>`;
   const headIndex = html.search(/<head(?:\s[^>]*)?>/i);
   if (headIndex < 0) return `${script}${html}`;
   const headEnd = html.indexOf(">", headIndex);
@@ -3329,20 +2930,21 @@ async function runExtensionConfigPanelRpc(options: {
     throw new Error("Invalid request");
   }
 
-  const dataDir = join(options.projectDir, ".pi", "data", manifest.id || extensionPluginName(resource.path));
-  mkdirSync(dataDir, { recursive: true });
-  const output = await runPluginConfigPanelProcess(options.projectDir, entryPath, {
+  const dataDir = extensionDataPath(options.projectDir, manifest.id || extensionPluginName(resource.path));
+  const output = await runExtensionConfigPanelProcess({ projectDir: options.projectDir, entryPath, panel, kind: "plugin",
+    id: manifest.id, directoryAccess: manifest.directoryAccess, dataScopes: manifest.dataScopes, installationScope: resource.scope,
+    input: {
     method: options.method,
     projectDir: options.projectDir,
     pluginDir: rootPath,
     dataDir,
-    agentDir,
+    agentDir: resource.scope === "project" ? undefined : agentDir,
     payload: options.payload
-  }, panel);
+  } });
   return parsePluginConfigPanelOutput(output);
 }
 
-function findDeclaredExtension(projectDir: string, extensionPath: string): { path: string } {
+function findDeclaredExtension(projectDir: string, extensionPath: string) {
   const normalized = pathKey(extensionPath);
   const match = discoverPluginResources({ cwd: projectDir, agentDir, includeDisabled: true })
     .find((resource) => pathKey(resource.path) === normalized);
@@ -3353,10 +2955,6 @@ function findDeclaredExtension(projectDir: string, extensionPath: string): { pat
 function extensionRootPath(extensionPath: string): string {
   if (!existsSync(extensionPath)) return extensionPath;
   return statSync(extensionPath).isDirectory() ? extensionPath : dirname(extensionPath);
-}
-
-function runPluginConfigPanelProcess(projectDir: string, entryPath: string, input: Record<string, JsonValue>, panel: UiPluginConfigPanel): Promise<string> {
-  return runExtensionConfigPanelProcess({ projectDir, entryPath, input, panel, kind: "plugin" });
 }
 
 function parsePluginConfigPanelOutput(output: string): JsonValue {
@@ -3455,19 +3053,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function readSettingsRecord(filePath: string): Record<string, unknown> {
-  if (!existsSync(filePath)) return {};
-  try {
-    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-  } catch {
-    return {};
-  }
-  return {};
-}
-
 type SkillSearchResult = {
   package: string;
   installs: string;
@@ -3542,7 +3127,7 @@ async function runProcess(command: string, args: string[], cwd: string): Promise
     executable: command,
     arguments: args,
     cwd,
-    env: createPiAgentUiEnvironment({ FORCE_COLOR: "0" }) as Record<string, string>,
+    env: createPinoryEnvironment({ FORCE_COLOR: "0" }) as Record<string, string>,
     authorization,
     constraints: {
       ...authorization.result.snapshot.effectiveConstraints,
@@ -3738,42 +3323,6 @@ function isUnderDirectory(filePath: string, dir: string): boolean {
   return isSameOrInsideDirectory(dir, filePath);
 }
 
-const textPreviewMaxBytes = 256 * 1024;
-const binaryPreviewMaxBytes = 10 * 1024 * 1024;
-const tempUploadMaxAgeMs = 7 * 24 * 60 * 60 * 1000;
-
-const previewMimeTypes: Record<string, string> = {
-  ".avif": "image/avif",
-  ".bmp": "image/bmp",
-  ".gif": "image/gif",
-  ".ico": "image/x-icon",
-  ".jpeg": "image/jpeg",
-  ".jpg": "image/jpeg",
-  ".png": "image/png",
-  ".svg": "image/svg+xml",
-  ".webp": "image/webp",
-  ".aac": "audio/aac",
-  ".flac": "audio/flac",
-  ".m4a": "audio/mp4",
-  ".mp3": "audio/mpeg",
-  ".oga": "audio/ogg",
-  ".ogg": "audio/ogg",
-  ".opus": "audio/ogg",
-  ".wav": "audio/wav",
-  ".weba": "audio/webm",
-  ".m4v": "video/mp4",
-  ".mov": "video/quicktime",
-  ".mp4": "video/mp4",
-  ".ogv": "video/ogg",
-  ".webm": "video/webm",
-  ".pdf": "application/pdf",
-  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-};
-
-function downloadMimeType(filePath: string, data: Buffer): string {
-  return mediaMimeTypeFromBytes(data) ?? previewMimeTypes[extname(filePath).toLowerCase()] ?? contentType(filePath);
-}
-
 async function stopPluginResourcesForMutation(
   projectDir: string,
   scope: ResourceImportScope,
@@ -3825,312 +3374,6 @@ function assertMcpRefreshSucceeded(results: Awaited<ReturnType<typeof refreshPro
   const failed = results.filter((result) => !result.success);
   if (failed.length === 0) return;
   throw new Error(failed.map((result) => `${result.pluginId}/${result.serverName}: ${result.error ?? "MCP tools/list failed"}`).join("; "));
-}
-
-function filePreviewMimeType(filePath: string): string {
-  return mediaMimeTypeFromBytes(readFileHeader(filePath)) ?? previewMimeTypes[extname(filePath).toLowerCase()] ?? textMimeType(filePath);
-}
-
-function readFileHeader(filePath: string, length = 64): Buffer {
-  const fd = openSync(filePath, "r");
-  try {
-    const buffer = Buffer.alloc(length);
-    const bytesRead = readSync(fd, buffer, 0, length, 0);
-    return buffer.subarray(0, bytesRead);
-  } finally {
-    closeSync(fd);
-  }
-}
-
-function mediaMimeTypeFromBytes(data: Buffer): string | undefined {
-  if (startsWithBytes(data, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
-  if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return "image/jpeg";
-  if (startsWithAscii(data, "GIF87a") || startsWithAscii(data, "GIF89a")) return "image/gif";
-  if (data.length >= 12 && startsWithAscii(data, "RIFF") && data.subarray(8, 12).toString("ascii") === "WEBP") return "image/webp";
-  if (startsWithAscii(data, "BM")) return "image/bmp";
-  if (startsWithBytes(data, [0x00, 0x00, 0x01, 0x00])) return "image/x-icon";
-  if (data.length >= 12 && data.subarray(4, 8).toString("ascii") === "ftyp") {
-    const brand = data.subarray(8, Math.min(data.length, 32)).toString("ascii");
-    if (brand.includes("avif") || brand.includes("avis")) return "image/avif";
-  }
-  return undefined;
-}
-
-function startsWithBytes(data: Buffer, prefix: number[]): boolean {
-  return data.length >= prefix.length && prefix.every((byte, index) => data[index] === byte);
-}
-
-function startsWithAscii(data: Buffer, prefix: string): boolean {
-  return data.length >= prefix.length && data.subarray(0, prefix.length).toString("ascii") === prefix;
-}
-
-const previewLanguages: Record<string, string> = {
-  ".bash": "bash",
-  ".c": "c",
-  ".cmd": "batch",
-  ".cpp": "cpp",
-  ".cs": "csharp",
-  ".css": "css",
-  ".env": "bash",
-  ".go": "go",
-  ".h": "c",
-  ".hpp": "cpp",
-  ".htm": "html",
-  ".html": "html",
-  ".java": "java",
-  ".js": "javascript",
-  ".json": "json",
-  ".jsonl": "json",
-  ".jsx": "javascript",
-  ".kt": "kotlin",
-  ".less": "css",
-  ".md": "markdown",
-  ".mdx": "markdown",
-  ".mjs": "javascript",
-  ".ps1": "powershell",
-  ".py": "python",
-  ".pyi": "python",
-  ".rb": "ruby",
-  ".rs": "rust",
-  ".scss": "css",
-  ".sh": "bash",
-  ".sql": "sql",
-  ".swift": "swift",
-  ".toml": "toml",
-  ".ts": "typescript",
-  ".tsx": "typescript",
-  ".txt": "text",
-  ".xml": "xml",
-  ".yaml": "yaml",
-  ".yml": "yaml"
-};
-
-function resolveProjectFilePath(projectDir: string, relativePath: string): string {
-  return resolveExistingProjectPath(projectDir, relativePath);
-}
-
-async function readFilePreview(projectDir: string, relativePath: string): Promise<JsonValue> {
-  const filePath = resolveProjectFilePath(projectDir, relativePath);
-  const stats = statSync(filePath);
-  const ext = extname(filePath).toLowerCase();
-  const language = previewLanguage(filePath);
-  if (stats.isDirectory()) {
-    return {
-      kind: "binary",
-      path: filePath,
-      name: basename(filePath),
-      size: 0,
-      mime: "inode/directory",
-      language: "folder",
-      message: "Preview unavailable"
-    };
-  }
-  const mime = filePreviewMimeType(filePath);
-  const base: Pick<UiFilePreview, "path" | "name" | "size" | "mime" | "language"> = {
-    path: filePath,
-    name: basename(filePath),
-    size: stats.size,
-    mime,
-    language
-  };
-  if (mime.startsWith("image/")) {
-    return { ...base, kind: "image", ...await readFileImageMetadata(filePath, stats.size) };
-  }
-  if (mime.startsWith("video/")) {
-    return { ...base, kind: "video" };
-  }
-  if (mime.startsWith("audio/")) {
-    return { ...base, kind: "audio" };
-  }
-  if (mime === "application/pdf") {
-    return { ...base, kind: "pdf" };
-  }
-  if (ext === ".docx") {
-    if (stats.size > binaryPreviewMaxBytes) {
-      return { ...base, kind: "binary", message: "Preview unavailable" };
-    }
-    try {
-      const mammoth = await loadMammoth();
-      const result = await mammoth.convertToHtml(
-        { path: filePath },
-        { convertImage: mammoth.images.dataUri }
-      );
-      const message = result.messages.map((item) => item.message).filter(Boolean).join("\n");
-      return message
-        ? { ...base, kind: "docx", content: result.value, message }
-        : { ...base, kind: "docx", content: result.value };
-    } catch (error) {
-      return {
-        ...base,
-        kind: "binary",
-        message: "Preview unavailable"
-      };
-    }
-  }
-  if (!isTextPreviewPath(filePath)) {
-    return { ...base, kind: "binary", message: "Preview unavailable" };
-  }
-  if (stats.size > textPreviewMaxBytes) {
-    return {
-      ...base,
-      kind: "text",
-      content: readFileSync(filePath, "utf8").slice(0, textPreviewMaxBytes),
-      truncated: true
-    };
-  }
-  return { ...base, kind: "text", content: readFileSync(filePath, "utf8") };
-}
-
-function textMimeType(filePath: string): string {
-  const ext = extname(filePath).toLowerCase();
-  if (previewLanguages[ext]) return "text/plain";
-  return "application/octet-stream";
-}
-
-function previewLanguage(filePath: string): string {
-  const base = basename(filePath).toLowerCase();
-  if (base.endsWith(".docx")) return "docx";
-  if (base === "dockerfile" || base.startsWith("dockerfile.")) return "dockerfile";
-  if (base === "makefile" || base === "gnumakefile") return "makefile";
-  if (base === ".env" || base.startsWith(".env.")) return "bash";
-  return previewLanguages[extname(filePath).toLowerCase()] ?? "text";
-}
-
-function isTextPreviewPath(filePath: string): boolean {
-  const ext = extname(filePath).toLowerCase();
-  const base = basename(filePath).toLowerCase();
-  return Boolean(previewLanguages[ext]) || base === "dockerfile" || base.startsWith("dockerfile.") || base === "makefile";
-}
-
-function saveProjectTextFile(projectDir: string, relativePath: string, content: string): void {
-  const filePath = resolveProjectFilePath(projectDir, relativePath);
-  assertProjectPathWritable(projectDir, filePath);
-  if (!existsSync(filePath)) {
-    throw new Error("Invalid request");
-  }
-  const stats = statSync(filePath);
-  if (!stats.isFile()) {
-    throw new Error("Invalid request");
-  }
-  if (!isTextPreviewPath(filePath)) {
-    throw new Error("Invalid request");
-  }
-  writeFileSync(filePath, content, "utf8");
-}
-
-function shouldReloadAfterProjectTextFileSave(relativePath: string): boolean {
-  const normalizedPath = normalizeRelativePathForCompare(relativePath);
-  if ([
-    ".pi/settings.json",
-    ".pi/agents.md",
-    ".pi/append_system.md",
-    ".pi/system.md"
-  ].includes(normalizedPath)) {
-    return true;
-  }
-  return [
-    ".pi/prompts/",
-    ".pi/skills/",
-    ".pi/extensions/"
-  ].some((prefix) => normalizedPath.startsWith(prefix));
-}
-
-function readLimitedText(filePath: string, maxBytes: number): string {
-  const stats = statSync(filePath);
-  if (stats.size > maxBytes) {
-    return `${readFileSync(filePath, "utf8").slice(0, maxBytes)}\n\n[File truncated]`;
-  }
-  return readFileSync(filePath, "utf8");
-}
-
-function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
-  return new Promise((resolve, reject) => {
-    let body = "";
-    let bytes = 0;
-    let rejected = false;
-    request.on("data", (chunk: Buffer) => {
-      if (rejected) return;
-      bytes += chunk.length;
-      if (bytes > requestBodyMaxBytes) {
-        rejected = true;
-        reject(new HttpError(413, "Request body too large"));
-        return;
-      }
-      body += chunk.toString("utf8");
-    });
-    request.on("end", () => {
-      if (rejected) return;
-      const jsonBody = body.replace(/^\uFEFF/, "");
-      if (!jsonBody.trim()) {
-        resolve({});
-        return;
-      }
-
-      try {
-        const parsed = JSON.parse(jsonBody) as unknown;
-        if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-          resolve(parsed as Record<string, unknown>);
-          return;
-        }
-        reject(new Error("Invalid request"));
-      } catch (error) {
-        reject(error instanceof Error ? error : new Error(String(error)));
-      }
-    });
-    request.on("error", reject);
-  });
-}
-
-function readBinaryBody(request: IncomingMessage, maxBytes: number): Promise<Buffer> {
-  const contentLength = readRequestContentLength(request);
-  if (contentLength !== undefined && contentLength > maxBytes) {
-    throw new HttpError(413, "Upload too large");
-  }
-
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let total = 0;
-    let rejected = false;
-    request.on("data", (chunk: Buffer) => {
-      if (rejected) return;
-      total += chunk.length;
-      if (total > maxBytes) {
-        rejected = true;
-        reject(new HttpError(413, "Upload too large"));
-        return;
-      }
-      chunks.push(chunk);
-    });
-    request.on("end", () => {
-      if (rejected) return;
-      resolve(Buffer.concat(chunks, total));
-    });
-    request.on("error", reject);
-  });
-}
-
-function readRequestContentLength(request: IncomingMessage): number | undefined {
-  const value = readHeaderValue(request, "content-length");
-  if (!value) return undefined;
-  const parsed = Number.parseInt(value, 10);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
-}
-
-function readString(body: Record<string, unknown>, key: string): string {
-  const value = body[key];
-  if (typeof value !== "string") {
-    throw new Error("Invalid request");
-  }
-  return value;
-}
-
-function readOptionalString(body: Record<string, unknown>, key: string): string | undefined {
-  const value = body[key];
-  if (value === undefined) return undefined;
-  if (typeof value !== "string") {
-    throw new Error("Invalid request");
-  }
-  return value;
 }
 
 type RequestProjectResolution = {
@@ -4186,29 +3429,12 @@ function findRequestProject(body: Record<string, unknown>): RequestProjectResolu
   };
 }
 
-function readBoolean(body: Record<string, unknown>, key: string): boolean {
-  const value = body[key];
-  if (typeof value !== "boolean") {
-    throw new Error("Invalid request");
-  }
-  return value;
-}
-
-function readOptionalBoolean(body: Record<string, unknown>, key: string): boolean | undefined {
-  const value = body[key];
-  if (value === undefined) return undefined;
-  if (typeof value !== "boolean") {
-    throw new Error("Invalid request");
-  }
-  return value;
-}
-
 function readModelConfigModels(body: Record<string, unknown>, key: string): UiModelConfigModel[] {
   const value = body[key];
   if (!Array.isArray(value)) {
     throw new Error("Invalid request");
   }
-  return value.map((item, index) => {
+  return value.map((item) => {
     if (typeof item !== "object" || item === null || Array.isArray(item)) {
       throw new Error("Invalid request");
     }
@@ -4367,15 +3593,6 @@ function readOptionalNumber(body: Record<string, unknown>, key: string): number 
   return value;
 }
 
-function readStringArray(body: Record<string, unknown>, key: string): string[] {
-  const value = body[key];
-  if (value === undefined) return [];
-  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
-    throw new Error("Invalid request");
-  }
-  return value;
-}
-
 function readOptionalStringArray(body: Record<string, unknown>, key: string): string[] | undefined {
   const value = body[key];
   if (value === undefined) return undefined;
@@ -4400,42 +3617,6 @@ function readResourceImportScope(body: Record<string, unknown>): ResourceImportS
 function omitKeys(body: Record<string, unknown>, keys: string[]): Record<string, unknown> {
   const omitted = new Set(keys);
   return Object.fromEntries(Object.entries(body).filter(([key]) => !omitted.has(key)));
-}
-
-function sanitizeUploadName(name: string): string {
-  const safeName = basename(name).replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").trim();
-  return safeName || "attachment";
-}
-
-function getAvailableUploadName(uploadDir: string, name: string): string {
-  if (!existsSync(join(uploadDir, name))) return name;
-
-  const extension = extname(name);
-  const stem = extension ? name.slice(0, -extension.length) : name;
-  for (let index = 1; index < 10_000; index += 1) {
-    const candidate = `${stem}-${index}${extension}`;
-    if (!existsSync(join(uploadDir, candidate))) return candidate;
-  }
-  return `${stem}-${randomUUID().slice(0, 8)}${extension}`;
-}
-
-function cleanupTempUploadDir(uploadDir: string): void {
-  const cutoff = Date.now() - tempUploadMaxAgeMs;
-  try {
-    for (const entry of readdirSync(uploadDir, { withFileTypes: true })) {
-      if (!entry.isFile()) continue;
-      const filePath = join(uploadDir, entry.name);
-      try {
-        if (statSync(filePath).mtimeMs < cutoff) {
-          rmSync(filePath, { force: true });
-        }
-      } catch {
-        // Best-effort temp cleanup must not block upload.
-      }
-    }
-  } catch {
-    // The temp directory may not exist yet or may be transiently unavailable.
-  }
 }
 
 function readPiPackageVersion(): string | undefined {

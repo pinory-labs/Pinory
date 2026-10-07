@@ -53,7 +53,7 @@ userdata\
 
 `userdata\.pi` 是用户全局配置/数据目录，不是某个名叫 `agent` 的项目助手目录。
 
-Pinory 将 Pi 和宿主作为同一个应用管理：全局配置与持久资产放在 `.pi`，应用可控的缓存统一放在 `.pi/cache`，内部运行记录放在 `.pi/pinory`。不再使用同级 `.pinory` / `.piagentui` 目录，也不在 `runtime-home/tool-cache` 维护第二份缓存。Pi 原生的会话、Skills 和插件目录契约保留。主要职责是：
+Pinory 将 Pi 和宿主作为同一个应用管理：全局配置与持久资产放在 `.pi`，应用可控的缓存统一放在 `.pi/cache`，内部运行记录放在 `.pi/pinory`。不再使用同级 `.pinory` / `.pinory` 目录，也不在 `runtime-home/tool-cache` 维护第二份缓存。Pi 原生的会话、Skills 和插件目录契约保留。主要职责是：
 
 | 目录/文件 | 内容与保留要求 |
 | --- | --- |
@@ -72,9 +72,9 @@ Pinory 将 Pi 和宿主作为同一个应用管理：全局配置与持久资产
 
 本机 `pi-20260714`、`pi-20260717`、`pi-cwd-20260613` 是 `projects.json` 中登记的活动项目工作目录，含附件、知识和生成结果，不能把它们当作旧版 Pi 安装目录清理。项目可以位于任意用户选择的路径；默认项目仍位于 `default`。
 
-旧 `.pinory` / `.piagentui`、`.pi/model-catalog-cache.json`、`runtime-home/.cache` 和 `runtime-home/tool-cache` 会在所有旧服务停止后的首次启动迁移。正常启动只检查固定路径是否存在，不扫描整个 userdata，也不联网刷新 MCP。同名同内容的文件去重；同名不同内容保留新位置的数据，旧内容归档在 `.pi/pinory/migration-conflicts`，不会覆盖或悄悄丢弃。符号链接、目录重叠和文件占用等异常明确报错；不要在旧服务仍运行时执行迁移。
+启动直接使用当前目录布局，不执行旧状态或缓存目录迁移。
 
-`PINORY_CACHE_DIR` 可覆盖统一缓存根目录，旧 `PIAGENTUI_CACHE_DIR` 兼容；默认值为 `PINORY_HOME/.pi/cache`。工具环境变量和 MCP 缓存读取使用同一个值。第三方工具不遵守缓存环境变量而自行写入 HOME 的文件，需要按该工具的接口处理，不能把整个 HOME 当缓存搬走。
+`PINORY_CACHE_DIR` 可覆盖统一缓存根目录，默认值为 `PINORY_HOME/.pi/cache`。工具环境变量和 MCP 缓存读取使用同一个值。第三方工具不遵守缓存环境变量而自行写入 HOME 的文件，需要按该工具的接口处理，不能把整个 HOME 当缓存搬走。
 
 当前仍有其它历史布局：媒体任务账本在 `.pi/runtime`，项目列表在 userdata 根目录，`logs` 中留有早期截图和历史命名，另有需要单独审查来源的 `.pi/agent`。新的诊断截图和验证报告应写入 `reports`，不要继续混入 `logs`。本轮不移动项目或修改项目标识、会话索引和绝对路径引用。
 
@@ -131,8 +131,8 @@ resources\presets             内置预设
 runtime\browsers\fingerprint-chromium
 ```
 
-浏览器账号、Cookie 和 Profile 是用户数据，不是程序资源。默认保存在 `<cwd>\.pi\data\pi-browser-automation`；
-只有显式选择全局作用域的数据才保存在 `userdata\.pi\data\pi-browser-automation`。
+浏览器账号、Cookie 和 Profile 是用户数据，不是程序资源。默认保存在 `<cwd>\.pi\data\pinory-browser`；
+只有显式选择全局作用域的数据才保存在 `userdata\.pi\data\pinory-browser`。
 
 内置系统插件放在 `resources\extensions` 只代表“可用”，不代表自动加载。`app\core\pi-extensions` 是 Pinory core 自己注入 PiAgent 会话的内部桥接扩展，不给用户安装插件使用。
 
@@ -222,6 +222,6 @@ userdata\.pi\data
 <cwd>\.pi\data
 ```
 
-功能模型旧配置首次加载时，直接迁移内部能力与协议声明、移除旧的默认生成规格，不创建自动备份文件。可选参数偏好可在功能模型设置页编辑和清空，保存在 `models.json` 的功能模型 `defaults` 中；设置页保存其它字段时会保留它们。页面控件位于 `app/ui/components/CapabilityParameterSettings.vue`，共用读取、校验和合并规则位于 `app/shared/capability-request-defaults.ts`。配置和迁移规则见 [models.md](models.md#参数设置与配置迁移)。
+功能模型配置只读取当前结构，不执行旧字段迁移或创建自动备份。可选参数偏好可在功能模型设置页编辑和清空，保存在 `models.json` 的功能模型 `defaults` 中；设置页保存其它字段时会保留它们。页面控件位于 `app/ui/components/CapabilityParameterSettings.vue`，共用读取、校验和合并规则位于 `app/shared/capability-request-defaults.ts`。配置规则见 [models.md](models.md#参数设置)。
 
-内置浏览器实现位于 `resources/browser`；Hermes launcher/许可位于 `resources/browser-display`。旧 `resources/extensions/pi-browser-automation` 仅保留兼容路径。`workflow-runs`、账号/Profile 和 workflow-inputs 保持旧格式和路径。严格容器/bubblewrap 将项目映射到 `/workspace`，源码以只读 `/pinory/resources` 挂载，可变浏览器 runtime 写入 `/workspace/.pi/data/pi-browser-automation/browser-runtime`；macOS sandbox 保留宿主路径，不能误用容器挂载路径。参见 [browser.md](browser.md)。
+内置浏览器实现位于 `resources/browser`；Hermes launcher/许可位于 `resources/browser-display`。浏览器由核心服务管理，不再保留插件转发层。`workflow-runs`、账号/Profile 和 workflow-inputs 使用当前显式作用域契约。严格容器/bubblewrap 将项目映射到 `/workspace`，源码以只读 `/pinory/resources` 挂载，可变浏览器 runtime 写入 `/workspace/.pi/data/pinory-browser/browser-runtime`；macOS sandbox 保留宿主路径，不能误用容器挂载路径。参见 [browser.md](browser.md)。

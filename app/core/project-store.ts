@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, parse, relative, resolve } from "node:path";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from "node:fs";
+import { writeJsonAtomic } from "./json-file.ts";
+import { basename, join, parse, resolve } from "node:path";
 import { isAbortMessage } from "../shared/abort-message.ts";
 import { parseMediaTaskSummary } from "../shared/media-task-summary.ts";
 import { listProjectDirectory } from "./project-files.ts";
 import { mediaTaskCustomType } from "./media-task-registry.ts";
 import { appHomeDir, defaultProjectDir, projectRoot, projectsFile, sessionDir } from "./paths.ts";
-import { isPathInsideDirectory, isSameOrInsideDirectory, normalizePathInput, normalizeRelativePathForCompare, pathKey, pathsEqual } from "./path-utils.ts";
+import { isPathInsideDirectory, isSameOrInsideDirectory, normalizePathInput, pathKey, pathsEqual } from "./path-utils.ts";
 import type { JsonValue, UiMessage, UiMessageBlock, UiMessageContent, UiMessageContentBlock, UiMessageImageContent, UiProject, UiProjectFile, UiSession } from "./types.ts";
 
 type StoredProjects = {
@@ -71,7 +72,7 @@ export function listProjects(): UiProject[] {
   ensureUserdata();
   if (!existsSync(projectsFile)) {
     const defaults: StoredProjects = { projects: [createDefaultProject()] };
-    writeFileSync(projectsFile, `${JSON.stringify(defaults, null, 2)}\n`, "utf8");
+    writeJsonAtomic(projectsFile, defaults);
     projectsCache = readProjectsCacheEntry(defaults.projects);
     return defaults.projects;
   }
@@ -117,6 +118,11 @@ export function addProject(path: string, name?: string): UiProject {
 
 export function findProject(projectId: string): UiProject | undefined {
   return listProjects().find((project) => project.id === projectId);
+}
+
+/** Only an omitted project ID selects a default; unknown IDs must fail. */
+export function findProjectOrDefault(projectId?: string | null): UiProject | undefined {
+  return projectId ? findProject(projectId) : listProjects()[0];
 }
 
 export function findProjectNameByPath(projectPath: string): string | undefined {
@@ -180,7 +186,7 @@ export function listSessions(projectId: string): UiSession[] {
     }))
     .filter((record) => sessionBelongsToProject(record.sessionInfo, projectPath))
     .sort((a, b) => b.stats.mtimeMs - a.stats.mtimeMs)
-    .map((record, index) => ({
+    .map((record) => ({
       filePath: record.filePath,
       sessionInfo: record.sessionInfo,
       modifiedMs: record.stats.mtimeMs,
@@ -273,7 +279,7 @@ function ensureUserdata(): void {
 
 function writeProjects(projects: UiProject[]): void {
   ensureUserdata();
-  writeFileSync(projectsFile, `${JSON.stringify({ projects }, null, 2)}\n`, "utf8");
+  writeJsonAtomic(projectsFile, { projects });
   projectsCache = readProjectsCacheEntry(projects);
   sessionsCache.clear();
 }

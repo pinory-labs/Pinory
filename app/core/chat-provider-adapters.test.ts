@@ -7,7 +7,7 @@ import { after, test } from 'node:test';
 import { chatProtocolDefaults, automaticChatHeaders, clampChatThinkingLevel } from '../shared/chat-protocol-defaults.ts';
 
 const home = mkdtempSync(join(tmpdir(), 'pi-chat-adapters-'));
-process.env.PIAGENTUI_HOME = home;
+process.env.PINORY_HOME = home;
 const { installConfiguredChatAdapters, refreshConfiguredChatAdapters } = await import('./chat-provider-adapters.ts');
 const { readModelsConfig, saveProviderConfig } = await import('./model-config.ts');
 const { ModelRuntime } = await import('@earendil-works/pi-coding-agent');
@@ -47,7 +47,7 @@ test('runtime adapters produce native reasoning and auth requests without writin
     qwenAccount: { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', apiKey: 'fixture-key', api: 'openai-completions', compat: { supportsStrictMode: false }, models: [{ id: 'qwen3-plus', reasoning: true, input: ['text'] }, { id: 'gpt-6-sol', api: 'openai-responses', baseUrl: 'https://response-proxy.example/v1', reasoning: true, input: ['text'] }] },
     minimaxAccount: { baseUrl: 'https://api.minimaxi.com/anthropic', apiKey: 'fixture-key', api: 'anthropic-messages', models: [{ id: 'MiniMax-M2', input: ['text'] }] },
     custom: { baseUrl: 'https://proxy.example/v1', apiKey: 'fixture-key', api: 'openai-completions', compat: { supportsDeveloperRole: false }, models: [{ id: 'manual', reasoning: true, thinkingLevelMap: { high: 'highest', max: null }, compat: { maxTokensField: 'max_completion_tokens', supportsDeveloperRole: true, thinkingFormat: 'string-thinking' } }] }
-  }, piagentui: { providerProfiles: { qwenAccount: 'dashscope', minimaxAccount: 'minimax', custom: 'custom' } } }));
+  }, pinory: { providerProfiles: { qwenAccount: 'dashscope', minimaxAccount: 'minimax', custom: 'custom' } } }));
   readModelsConfig();
   const before = readFileSync(modelsFile, 'utf8');
   const runtime = await ModelRuntime.create({ authPath: join(home, '.pi', 'auth.json'), modelsPath: modelsFile, allowModelNetwork: false });
@@ -98,7 +98,7 @@ test('per-model API overrides apply authentication to both simple and direct str
   writeFileSync(modelsFile, JSON.stringify({ providers: { connection: {
     api: 'openai-completions', baseUrl: 'https://proxy.example/v1', apiKey: 'fixture-key',
     models: [{ id: 'MiniMax-M2', api: 'anthropic-messages', baseUrl: 'https://api.minimaxi.com/anthropic', input: ['text'] }]
-  } }, piagentui: { providerProfiles: { connection: 'minimax' } } }));
+  } }, pinory: { providerProfiles: { connection: 'minimax' } } }));
   const runtime = await ModelRuntime.create({ authPath: join(home, '.pi', 'auth.json'), modelsPath: modelsFile, allowModelNetwork: false });
   await installConfiguredChatAdapters(runtime);
   await installConfiguredChatAdapters(runtime);

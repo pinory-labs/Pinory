@@ -74,7 +74,7 @@
     },
     "globalPalace": {
       "label": "全局记忆库",
-      "help": "跨项目共享的记忆库目录。项目本地记忆放在项目 .pi/data/plugins/mempalace。"
+      "help": "跨项目共享的记忆库目录。项目本地记忆放在项目 .pi/data/plugin.mempalace。"
     },
     "globalResults": {
       "label": "全局结果数"

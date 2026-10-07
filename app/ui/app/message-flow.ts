@@ -9,7 +9,7 @@ export type ClientTurnIds = {
 export type MessagePageMode = "replace" | "prepend";
 
 const markdownMediaToolNames = new Set(["image_generate", "video_generate"]);
-export const mediaTaskCustomType = "piagentui.media-task";
+export const mediaTaskCustomType = "pinory.media-task";
 
 export function activeMediaTasks(messages: readonly ChatMessage[]): MediaTaskSummary[] {
   const active = new Map<string, MediaTaskSummary>();

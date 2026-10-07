@@ -1,11 +1,11 @@
 import { randomBytes } from "node:crypto";
 
 const brokerEnvironmentNames = {
-  url: "PIAGENTUI_SECRET_BROKER_URL",
-  runtimeId: "PIAGENTUI_SECRET_BROKER_RUNTIME_ID",
-  token: "PIAGENTUI_SECRET_BROKER_TOKEN",
-  projectId: "PIAGENTUI_SECRET_BROKER_PROJECT_ID",
-  pluginId: "PIAGENTUI_SECRET_BROKER_PLUGIN_ID"
+  url: "PINORY_SECRET_BROKER_URL",
+  runtimeId: "PINORY_SECRET_BROKER_RUNTIME_ID",
+  token: "PINORY_SECRET_BROKER_TOKEN",
+  projectId: "PINORY_SECRET_BROKER_PROJECT_ID",
+  pluginId: "PINORY_SECRET_BROKER_PLUGIN_ID"
 };
 const providerPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const defaultApprovalTimeoutMs = 110_000;

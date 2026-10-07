@@ -2,10 +2,24 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { watch, type FSWatcher } from "node:fs";
 import { agentDir } from "../paths.ts";
-import { authorizeExecutionAsync } from "../execution-policy.ts";
+import { authorizeExecutionAsync, evaluateExecutionRequest, ExecutionPolicyError, type ExecutionRequest } from "../execution-policy.ts";
 import { resolveApp } from "./registry.ts";
-import { appDataDirectory, readAppState, commitAppState, checkAppValue } from "./store.ts";
-import type { AppConnection, AppPatch, AppSnapshot } from "../../shared/apps.ts";
+import { appDataDirectory, appDataPath, readAppState, commitAppState, checkAppValue } from "./store.ts";
+import type { AppConnection, AppDefinition, AppPatch, AppSnapshot } from "../../shared/apps.ts";
+
+/** UI edits may be explicit, but their private storage still obeys installation and isolation limits. */
+function storageDirectory(projectDir: string, definition: AppDefinition, instanceId = "default"): string {
+  const owner = definition.instanceScope === "global" ? dirname(agentDir) : projectDir;
+  const request: ExecutionRequest = {
+    projectDir, source: "system", capability: "file-read", resourceKind: "path",
+    resource: appDataPath(owner, definition.packageId, definition.id, instanceId),
+    directoryAccess: "data", extensionKind: "app", extensionId: definition.key,
+    extensionDataScopes: definition.dataScopes, extensionInstallationScope: definition.installationScope,
+  };
+  const decision = evaluateExecutionRequest(request);
+  if (decision.effect === "deny") throw new ExecutionPolicyError(decision, request);
+  return appDataDirectory(owner, definition.packageId, definition.id, instanceId);
+}
 
 type Connection = {
   id: string; token: string; projectDir: string; projectId: string; key: string; instanceId: string;
@@ -21,8 +35,7 @@ export class AppUnavailable extends Error {}
 export function openAppConnection(projectDir: string, projectId: string, key: string): AppConnection {
   if (connections.size >= 256) throw new Error("打开的应用连接过多，请关闭不用的页面");
   const { definition, resource } = resolveApp(projectDir, key);
-  const directory = appDataDirectory(definition.instanceScope === "global" ? dirname(agentDir) : projectDir,
-    definition.packageId, definition.id);
+  const directory = storageDirectory(projectDir, definition);
   const token = randomBytes(32).toString("base64url");
   const id = randomUUID();
   const connection: Connection = { id, token, projectDir, projectId, key, instanceId: "default", directory,
@@ -52,8 +65,7 @@ export function getAppConnection(token: string): Connection {
     closeAppConnection(token); throw new AppUnavailable("应用已更新或停用，请重新打开");
   }
   // Recheck data paths on every request, not just the initial handshake.
-  const directory = appDataDirectory(current.definition.instanceScope === "global" ? dirname(agentDir) : connection.projectDir,
-    connection.packageId, current.definition.id, connection.instanceId);
+  const directory = storageDirectory(connection.projectDir, current.definition, connection.instanceId);
   if (directory !== connection.directory) throw new Error("App data location changed");
   connection.expiresAt = Date.now() + 90_000;
   return connection;

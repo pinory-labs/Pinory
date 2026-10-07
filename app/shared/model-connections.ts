@@ -17,7 +17,7 @@ export function resolveModelConnection(provider: ModelConnectionProvider | undef
   return {
     profile: provider?.profile, api, baseUrl,
     apiKey: model.apiKey?.trim() || provider?.apiKey?.trim() || '',
-    authHeader: model.authHeader || provider?.authHeader || false,
+    authHeader: model.authHeader ?? provider?.authHeader ?? false,
     addressInherited: !model.baseUrl?.trim(),
     credentialInherited: !model.apiKey?.trim(),
     protocolInherited: kind ? model.protocolMode === 'auto' : !model.api

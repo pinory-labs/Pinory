@@ -11,8 +11,8 @@ import { chromium } from 'playwright';
 // Build first. All upstream requests go to an isolated local fixture.
 const tempBase = resolve(tmpdir());
 const root = mkdtempSync(join(tempBase, 'pi-model-settings-ui-'));
-const screenshots = process.env.PINORY_SCREENSHOT_DIR || process.env.PIAGENTUI_SCREENSHOT_DIR;
-const chromePath = process.env.PINORY_CHROME_PATH || process.env.PIAGENTUI_CHROME_PATH;
+const screenshots = process.env.PINORY_SCREENSHOT_DIR;
+const chromePath = process.env.PINORY_CHROME_PATH;
 let child, browser, page;
 let catalogAvailable = true;
 const upstreamRequests = [];
@@ -32,7 +32,7 @@ const upstream = createHttpServer(async (request, response) => {
   }
   if (request.url === '/v1/chat/completions') {
     response.setHeader('content-type', 'text/event-stream');
-    const delta = body.tools?.length ? { role: 'assistant', tool_calls: [{ index: 0, id: 'fixture-call', type: 'function', function: { name: 'piagentui_model_test', arguments: '{"value":"ok"}' } }] } : { role: 'assistant', content: 'ok' };
+    const delta = body.tools?.length ? { role: 'assistant', tool_calls: [{ index: 0, id: 'fixture-call', type: 'function', function: { name: 'pinory_model_test', arguments: '{"value":"ok"}' } }] } : { role: 'assistant', content: 'ok' };
     response.end('data: ' + JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta, finish_reason: null }] })
       + '\n\ndata: ' + JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta: {}, finish_reason: body.tools?.length ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }) + '\n\ndata: [DONE]\n\n');
     return;
@@ -48,7 +48,7 @@ try {
   writeFileSync(modelsFile, JSON.stringify({ providers: {
     fixture: { name: '工作账号', api: 'openai-completions', baseUrl: upstreamOrigin + '/v1', apiKey: 'fixture-key', models: [{ id: 'fixture-reasoner' }] },
     other: { name: '备用账号', api: 'openai-completions', baseUrl: upstreamOrigin + '/v1', apiKey: 'other-fixture-key', models: [{ id: 'plain-chat' }] }
-  }, piagentui: { providerProfiles: { fixture: 'custom', other: 'custom' }, capabilityModels: {
+  }, pinory: { providerProfiles: { fixture: 'custom', other: 'custom' }, capabilityModels: {
     imageGeneration: { defaultModel: 'fixture/fixture-image', models: [{ id: 'fixture-image', name: '图片模型', provider: 'fixture', api: 'openai-images', protocolMode: 'auto', defaults: { size: '1024x1024', quality: 'low' } }] },
     textToSpeech: { defaultModel: 'fixture/fixture-speech', models: [{ id: 'fixture-speech', name: '语音模型', provider: 'fixture', api: 'openai-audio-speech', protocolMode: 'auto' }] }
   } } }));
@@ -56,7 +56,7 @@ try {
   const socket = createServer(); socket.listen(0, '127.0.0.1'); await once(socket, 'listening');
   const port = socket.address().port; await new Promise(done => socket.close(done));
   const origin = 'http://127.0.0.1:' + port;
-  child = spawn(process.execPath, ['build/server/server.js'], { env: { ...process.env, PIAGENTUI_HOME: root, PIAGENTUI_RUNTIME_HOME: join(root, 'runtime-home'), PIAGENTUI_PORT: String(port), PIAGENTUI_HOST: '127.0.0.1', PIAGENTUI_SECRET_BROKER_URL: origin }, stdio: ['ignore', 'pipe', 'pipe'] });
+  child = spawn(process.execPath, ['build/server/server.js'], { env: { ...process.env, PINORY_HOME: root, PINORY_RUNTIME_HOME: join(root, 'runtime-home'), PINORY_PORT: String(port), PINORY_HOST: '127.0.0.1', PINORY_SECRET_BROKER_URL: origin }, stdio: ['ignore', 'pipe', 'pipe'] });
   await new Promise((ready, reject) => {
     let output = '';
     const timer = setTimeout(() => reject(new Error('Isolated UI startup timed out')), 15000);
@@ -86,7 +86,7 @@ try {
   await page.goto(origin);
   assert.equal(await page.title(), 'Pinory｜元栖');
   await page.locator('.brand-title').filter({ hasText: 'Pinory｜元栖' }).waitFor();
-  if (screenshots) { mkdirSync(screenshots, { recursive: true }); await page.screenshot({ path: join(screenshots, 'pinory-workspace-desktop.png') }); }
+  if (screenshots) { mkdirSync(screenshots, { recursive: true }); await page.screenshot({ path: join(screenshots, 'pinory-settings-desktop.png') }); }
   await page.locator('.sidebar-footer').getByRole('button', { name: '模型', exact: true }).click();
   await supplier().click();
   assert.equal(await modelNode('图片模型').count(), 1);

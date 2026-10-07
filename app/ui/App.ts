@@ -1,7 +1,10 @@
+import { useProjectRequests } from "./app/project-requests";
+import { useTaskManager } from "./app/task-manager";
+import { useAppWorkspace } from "./app/app-workspace";
 import ExtensionConfigForm from "./components/ExtensionConfigForm.vue";
-import { flattenConfigFields as flattenPluginSchemaFields, configFieldText as pluginConfigFieldTextValue, readConfigFieldInput as readPluginFieldInputValue, splitModelPatterns as splitPluginModelPatterns, type ExtensionConfigField as PluginSchemaField } from "./app/extension-config";
+import { flattenConfigFields as flattenPluginSchemaFields, configFieldText as pluginConfigFieldTextValue, splitModelPatterns as splitPluginModelPatterns, type ExtensionConfigField as PluginSchemaField } from "./app/extension-config";
 import type { ExtensionConfigDeclaration } from "../shared/extension-config";
-import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
+import { computed, defineAsyncComponent, defineComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { thinkingLevels } from "./app/constants";
 import {
   activeMediaTasks,
@@ -16,23 +19,21 @@ import {
   mediaTaskCustomType,
   messageKey,
   normalizeRuntimeMessageRole,
-  shouldParseMessageTextMedia,
-  upsertMessageById
-} from "./app/message-flow";
+  shouldParseMessageTextMedia} from "./app/message-flow";
 import { isImageMediaPath, isVideoMediaPath, mediaBlockDedupeKey, normalizeMarkdownMediaUrl, splitMarkdownMediaBlocks } from "./app/markdown-media";
-import { providerProfiles, providerProfile, recommendedCapabilityApi, capabilityConnectionBaseUrl } from "../shared/provider-profiles";
+import { providerProfiles, providerProfile, recommendedCapabilityApi } from "../shared/provider-profiles";
 import { capabilityApiOptions, capabilityKindDescriptions, capabilityKindLabels, capabilityManagerTabs, defaultCapabilityInput, defaultCapabilityOutput } from "./app/model-capabilities";
 import type { MediaModelCapabilities } from "../shared/media-capabilities";
 import { mergeFetchedModelDrafts, modelConfigFingerprint, nextProviderId } from "./app/model-manager-state";
 import { chatProtocolDefaults } from "../shared/chat-protocol-defaults";
 import { resolveModelConnection } from '../shared/model-connections';
-import { resolveCapability, type ChatModelMetadata, type CapabilityMode } from '../shared/chat-model-capabilities';
+import { resolveCapability, type ChatModelMetadata } from '../shared/chat-model-capabilities';
 import { attachPromptModelSelection, reconcileRuntimeModelSelection, snapshotPromptModelSelection, type PromptModelSelection } from "./app/model-selection";
 import { stripPromptMetadataBlocks } from "./app/prompt-metadata";
 import { splitExplicitThinkingBlocks } from "./app/thinking-blocks";
 import { messageCanProvideRecentMedia, recentMediaReferenceMaxItems, recentMediaReferenceMaxTurns } from "./app/recent-media";
 import { applyDocumentTheme, persistThemePreference, readThemePreference } from "./app/theme-preference";
-import { readBrandStorage } from "./app/brand-storage";
+import { readLocalStorage } from "./app/local-storage";
 import { activeRightPanelTab, buildPluginPanelUrl, collectRightPluginPanels, type RightPanelTab, type RightPluginPanel } from "./app/right-panel";
 import { buildAssistantTurnProcessLayout, displayToolActivityName, groupAssistantDisplayBlocks, shouldShowAssistantReplyDivider as shouldShowAssistantReplyDividerForItems, toolActivityStatus, type AssistantDisplayItem, type AssistantProcessViewEntry, type AssistantTurnProcessLayout, type ToolActivityItem, type ToolActivityState } from "./app/tool-activity";
 import {
@@ -61,19 +62,13 @@ import {
   type ComposerDraftSnapshot
 } from "./app/composer-draft";
 import AssistantProcessGroup from "./components/AssistantProcessGroup.vue";
-import BrowserPanel from "./components/BrowserPanel.vue";
-import ReviewPanel from "./components/ReviewPanel.vue";
 import ToolActivityGroup from "./components/ToolActivityGroup.vue";
 import WorkspaceAppView from "./components/WorkspaceAppView.vue";
 import WorkspaceIcon from "./components/WorkspaceIcon.vue";
 import AppIcon from "./components/AppIcon.vue";
-import type { AppWorkspaceTab } from "../shared/apps";
-import ProjectExplorer from "./components/ProjectExplorer.vue";
 import SecretApprovalDialog from "./components/SecretApprovalDialog.vue";
 import SecurityApprovalPanel from "./components/SecurityApprovalPanel.vue";
-import SecurityRunnerSettings from "./components/SecurityRunnerSettings.vue";
 import { securityApprovalsKey, useSecurityApprovals } from "./app/security-approvals";
-import CapabilityParameterSettings from "./components/CapabilityParameterSettings.vue";
 import RightPanelTabs from "./components/RightPanelTabs.vue";
 import type { PendingSecretRequest, SecretApprovalStatus } from "./app/secret-approval";
 import { isAbortMessage } from "../shared/abort-message";
@@ -92,8 +87,12 @@ import {
   uploadImageWebpQuality
 } from "../shared/media-policy";
 import type { ClientTurnIds } from "./app/message-flow";
-import type { AgentHealth, AgentState, AppConnection, AppDefinition, AppSnapshot, Attachment, BootstrapData, CapabilityItem, CapabilityModelConfig, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ConfigSummary, DialogKey, DirectoryRestrictionMode, FilePreview, ForkMessage, GitReviewSummary, LoopControlAction, LoopEvent, McpServerConfig, MessagePage, Model, ModelAuthOperation, ModelAuthPrompt, ModelCapabilityGroups, ModelCapabilityKind, ModelConfigModel, ModelConfigProvider, ModelProviderAuth, ModelsConfigResponse, PreparedCapability, Project, ProjectFile, PromptFile, ResourceImportKind, ResourceImportPreview, ResourceImportScope, ResourceItem, Session, SessionStats, SessionTreeEntry, SessionTreeNode, SkillItem, TaskDelivery, TaskDraft, TaskItem, TaskRun, TaskScheduleKind, TasksConfig, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./app/types";
+import type { AgentHealth, AgentState, AppDefinition, Attachment, BootstrapData, CapabilityItem, CapabilityModelConfig, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ConfigSummary, DialogKey, DirectoryRestrictionMode, ForkMessage, GitReviewSummary, McpServerConfig, MessagePage, Model, ModelAuthOperation, ModelCapabilityGroups, ModelCapabilityKind, ModelConfigModel, ModelConfigProvider, ModelProviderAuth, ModelsConfigResponse, PreparedCapability, Project, ProjectFile, PromptFile, ResourceImportKind, ResourceImportPreview, ResourceImportScope, ResourceItem, Session, SessionStats, SessionTreeEntry, SessionTreeNode, SkillItem, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./app/types";
 
+const BrowserPanel = defineAsyncComponent(() => import("./components/BrowserPanel.vue"));
+const ReviewPanel = defineAsyncComponent(() => import("./components/ReviewPanel.vue"));
+const SecurityRunnerSettings = defineAsyncComponent(() => import("./components/SecurityRunnerSettings.vue"));
+const CapabilityParameterSettings = defineAsyncComponent(() => import("./components/CapabilityParameterSettings.vue"));
 const maxComposerCapabilities = 8;
 
 type BranchTreeRow = {
@@ -208,10 +207,6 @@ type StreamAction =
 type NormalizeEventMessageOptions = {
   cacheDisplayBlocks?: boolean;
 };
-type PlanTaskId = "heartbeat" | "dream";
-type UserTaskPanelId = "custom" | "open" | "completed" | "recurring";
-type PlanPanelId = PlanTaskId | UserTaskPanelId;
-type TaskDraftMode = TaskDraft["mode"];
 type ExtensionDraft = {
   globalEnabled: boolean;
   projectEnabled: boolean | null;
@@ -220,10 +215,6 @@ type ExtensionDraft = {
 };
 type PluginConfigScope = "global" | "project";
 type PluginConfigGroup = {
-  id: string;
-  label: string;
-};
-type TaskChannelOption = {
   id: string;
   label: string;
 };
@@ -273,38 +264,9 @@ type ChatProviderTreeItem = {
   provider: ModelConfigProvider | null;
   models: ModelConfigModel[];
 };
-type PlanForm = {
-  tickIntervalMs: number;
-  maxDuePerTick: number;
-  displayTriggeredMessages: boolean;
-  dryRun: boolean;
-  heartbeat: {
-    enabled: boolean;
-    intervalMs: number;
-    firstDelayMs: number;
-    maxFailures: number;
-    prompt: string;
-  };
-  dream: {
-    enabled: boolean;
-    intervalMs: number;
-    firstDelayMs: number;
-    maxFailures: number;
-    govern: boolean;
-    discover: boolean;
-    prompt: string;
-  };
-};
-type PlanSavePayload = Omit<PlanForm, "dream"> & {
-  dream: Omit<PlanForm["dream"], "prompt"> & { prompt?: string };
-};
-
 const messagePageSize = 200;
 const maxToolPanelTextLength = 64 * 1024;
 const activeProjectStorageKey = "pinory.activeProjectId";
-const tasksPluginId = "pi-tasks";
-const tasksApiId = "tasks";
-
 function apiUrl(path: string): string {
   return path;
 }
@@ -353,24 +315,15 @@ const thinkingLevelDescriptions: Record<string, string> = {
   max: "最高"
 };
 
-const taskSchedulePresetOptions = [
-  { id: "every-morning", label: "每天早上", cron: "0 8 * * *" },
-  { id: "every-evening", label: "每天晚上", cron: "0 18 * * *" },
-  { id: "hourly", label: "每小时", cron: "0 * * * *" },
-  { id: "weekdays", label: "工作日", cron: "0 9 * * 1-5" },
-  { id: "weekly", label: "每周一", cron: "0 9 * * 1" },
-  { id: "monthly", label: "每月1号", cron: "0 9 1 * *" }
-] as const;
-
-type SettingsPanelId = "runtime" | "model" | "resources" | "about";
 
 export default defineComponent({
   name: "App",
-  components: { ExtensionConfigForm, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ProjectExplorer, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings },
+  components: { ExtensionConfigForm, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings },
   setup() {
+    const activeProjectId = ref("");
+    const projectRequests = useProjectRequests(activeProjectId);
     const projects = ref<Project[]>([]);
     const sessions = ref<Session[]>([]);
-    const apps = ref<AppDefinition[]>([]);
     const extensionTab = ref<"apps" | "plugins" | "skills">("apps");
     const selectedAppKey = ref("");
     const appAvailabilityBusy = ref(false);
@@ -380,28 +333,19 @@ export default defineComponent({
     const appPanelNeedsReload = ref(false);
     const appSaveStatus = ref("");
 
-    const appTabs = ref<AppWorkspaceTab[]>([]);
-    const appConnections = computed(() => appTabs.value.flatMap(tab => tab.connection ? [tab.connection] : []));
-    const activeAppKey = ref("");
-    const appError = ref("");
-    const isAppsExpanded = ref(true);
-    const isAllAppsOpen = ref(false);
-    const appListView = ref<"list" | "icons">((() => {
-      try { return window.localStorage.getItem("pinory.apps.view") === "icons" ? "icons" : "list"; }
-      catch { return "list"; }
-    })());
-    function toggleAppListView() {
-      appListView.value = appListView.value === "list" ? "icons" : "list";
-      try { window.localStorage.setItem("pinory.apps.view", appListView.value); } catch { /* Storage may be unavailable. */ }
-    }
     const isChatDrawerOpen = ref(false);
     const workspaceWidth = ref(window.innerWidth);
-    const appDirty = ref<Record<string, boolean>>({});
-    const closeConfirmAppKey = ref("");
-    const pinnedAppsRevision = ref(0);
-    const openingApps = new Map<string, Promise<void>>();
-    let appProjectRevision = 0;
-    let appCatalogRequest = 0;
+    const { apps, appTabs, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, availableApps, pinnedApps, togglePinnedApp, appIsPinned, loadApps, openApp, closeApp, handleAppChanged, handleAppInvalidated } = useAppWorkspace({
+      projectId: activeProjectId,
+      onCatalogLoaded: () => resetAppDrafts(),
+      onActivate: () => {
+        isChatDrawerOpen.value = !isAppDrawerMode.value;
+        rightPanelTab.value = "chat";
+        isRightPanelVisible.value = false;
+        if (isMobileLayout.value) closeSidebarDrawer();
+      },
+      onEmpty: () => { isChatDrawerOpen.value = false; if (rightPanelTab.value === "chat") isRightPanelVisible.value = false; },
+    });
     const projectFiles = ref<ProjectFile[]>([]);
     const gitReviewSummary = ref<GitReviewSummary | null>(null);
     const isGitReviewLoading = ref(false);
@@ -443,7 +387,6 @@ export default defineComponent({
     const extensionConfigScope = ref<PluginConfigScope>("project");
     const extensionConfigGroupId = ref("");
     const extensionAdvancedOpen = ref(false);
-    const visibleSecretFields = ref<Record<string, boolean>>({});
     let secretConfirmationTimer: number | null = null;
     let secretConfirmationPollBusy = false;
     let secretApprovalRevision = 0;
@@ -454,24 +397,6 @@ export default defineComponent({
     const secretApprovalPluginLabel = computed(() => resources.value.find((resource) => resource.pluginId === secretApprovalRequest.value?.pluginId)?.manifest?.name ?? secretApprovalRequest.value?.pluginId ?? "插件");
     const promptFiles = ref<PromptFile[]>([]);
     const configSummary = ref<ConfigSummary | null>(null);
-    const tasksConfig = ref<TasksConfig | null>(null);
-    const selectedPlanTaskId = ref<PlanPanelId>("custom");
-    const newTaskText = ref("");
-    const taskDraft = ref<TaskDraft | null>(null);
-    const taskDraftTargetId = ref("");
-    const taskMutationId = ref("");
-    const loopRunMutationId = ref("");
-    const expandedLoopRunId = ref("");
-    const tasksPollTimer = ref<number | null>(null);
-    const editingTaskId = ref("");
-    const taskTitleDraft = ref("");
-    const deletingTaskId = ref("");
-    const planForm = ref<PlanForm>(createDefaultPlanForm());
-    const isLoadingPlan = ref(false);
-    const isSavingPlan = ref(false);
-    const planError = ref("");
-    const planSaveStatus = ref("");
-    const isDreamPromptEditorOpen = ref(false);
     const modelsConfig = ref<ModelsConfigResponse | null>(null);
     const tools = ref<ToolEntry[]>([]);
     const agentState = ref<AgentState | null>(null);
@@ -487,7 +412,6 @@ export default defineComponent({
     const activeLeafId = ref<string | null>(null);
     const pendingEditTargetId = ref<string | null>(null);
     const systemPrompt = ref<string | null>(null);
-    const activeProjectId = ref("");
     const activeSessionId = ref("");
     const isBlankSession = ref(false);
     const blankSessionId = ref("");
@@ -502,22 +426,13 @@ export default defineComponent({
     const isSavingExecutionPolicy = ref(false);
     const executionPolicyDirty = ref(false);
     let executionPolicyRevision = 0;
-    watch(activeProjectId, (projectId, previousProjectId) => {
+    watch(activeProjectId, () => {
       executionPolicyDirty.value = false;
       executionPolicyRevision++;
-      if (projectId !== previousProjectId) {
-        appProjectRevision++;
-        for (const tab of [...appTabs.value]) void closeApp(tab.definition.key, true);
-        closeConfirmAppKey.value = "";
-        isChatDrawerOpen.value = false;
-        apps.value = [];
-        void loadApps(projectId);
-      }
     }, { flush: "sync" });
     const activeDialog = ref<DialogKey>(null);
     const settingsCategory = ref<"tasks" | "permissions">("tasks");
     const settingsNav = ref<HTMLDetailsElement | null>(null);
-    const settingsPanel = ref<SettingsPanelId>("runtime");
     const isProjectMenuOpen = ref(false);
     const isCustomProjectOpen = ref(false);
     const editingProjectId = ref<string | null>(null);
@@ -579,7 +494,6 @@ export default defineComponent({
     const capabilityDraftBaseline = ref("");
     let modelTestRequestSeq = 0;
     const showApiKey = ref(false);
-    const isExplorerOpen = ref(true);
     const fileTreeRefreshKey = ref(0);
     const isRefreshingAll = ref(false);
     const isRefreshingFiles = ref(false);
@@ -705,7 +619,6 @@ export default defineComponent({
     const notice = ref("正在连接 PiAgent...");
     const agentHealth = ref<AgentHealth | null>(null);
     const fallbackProject: Project = { id: "", name: "未选择项目", path: "", summary: "" };
-    const fallbackSession: Session = { id: "", projectId: "", title: "新会话", time: "", branch: "主线", depth: 0 };
     const fallbackModel: Model = { id: "", label: "未配置模型", provider: "", providerLabel: "", modelId: "", api: "", note: "", reasoning: false, thinkingLevelMap: {}, input: ["text"] };
     const apiOptions = [
       { id: "openai-completions", label: "OpenAI Chat Completions" },
@@ -734,12 +647,8 @@ export default defineComponent({
     ];
 
     const activeProject = computed(() => projects.value.find((project) => project.id === activeProjectId.value) ?? projects.value[0] ?? fallbackProject);
-    const activeProjectFiles = computed(() => visibleProjectFiles(projectFiles.value, expandedProjectFilePaths.value));
-    const skillResources = computed(() => resources.value.filter((resource) => resource.type === "skill"));
     const selectedSkill = computed(() => skills.value.find((skill) => skill.filePath === selectedSkillPath.value) ?? skills.value[0] ?? null);
-    const promptResources = computed(() => resources.value.filter((resource) => resource.type === "prompt"));
     const extensionResources = computed(() => resources.value.filter((resource) => resource.type === "extension"));
-    const enabledExtensionCount = computed(() => extensionResources.value.filter((resource) => resource.enabled).length);
     const hasExtensionDraftChanges = computed(() =>
       extensionPanelNeedsReload.value || extensionResources.value.some((resource) => extensionDraftChanged(resource))
     );
@@ -767,14 +676,9 @@ export default defineComponent({
     const visibleExtensionFields = computed(() => groupedExtensionFields.value.filter((field) => extensionAdvancedOpen.value || !field.advanced));
     const hiddenExtensionFieldCount = computed(() => groupedExtensionFields.value.filter((field) => field.advanced).length);
     const selectedExtensionHasConfig = computed(() => selectedExtensionFields.value.length > 0);
-    const tasksPluginResource = computed(() => extensionResources.value.find((resource) => resource.pluginId === tasksPluginId || resource.manifest?.id === tasksPluginId) ?? null);
-    const isTasksPluginEnabled = computed(() => tasksPluginResource.value?.enabled === true);
-    const tasksDisabledMessage = computed(() =>
-      tasksPluginResource.value
-        ? "\u5f53\u524d\u9879\u76ee\u672a\u542f\u7528\u4efb\u52a1\u63d2\u4ef6\u3002\u8bf7\u5728 Skill/\u63d2\u4ef6 \u4e2d\u542f\u7528\u4efb\u52a1\u63d2\u4ef6\u5e76\u4fdd\u5b58\u91cd\u8f7d\u540e\u518d\u4f7f\u7528\u3002"
-        : "\u6ca1\u6709\u626b\u63cf\u5230\u4efb\u52a1\u63d2\u4ef6\u3002"
-    );
-    const taskChannelOptions = computed(() => createTaskChannelOptions(extensionResources.value));
+    const { selectedPlanTaskId, newTaskText, taskDraft, taskMutationId, loopRunMutationId, editingTaskId, taskTitleDraft, deletingTaskId, planForm, isLoadingPlan, isSavingPlan, planError, planSaveStatus, isDreamPromptEditorOpen, isTasksPluginEnabled, tasksDisabledMessage, taskChannelOptions, heartbeatTask, dreamTask, openUserTasks, completedUserTasks, openTaskItems, recurringUserTasks, visibleUserTasks, isTaskDraftVisible, selectedUserTaskPanelTitle, selectedUserTaskPanelCount, isUserTaskPanel, planRunStats, hasActiveLoopRun, planMinutes, setPlanMinutes, taskStatusLabel, taskScheduleLabel, taskTimelineLabel, taskDraftSourceLabel, taskDraftEveryMinutes, setTaskDraftEveryMinutes, taskDraftOnceLocalValue, setTaskDraftOnceAt, setTaskDraftScheduleKind, setTaskDraftPreset, setTaskDraftCronExpr, setTaskDraftCronTz, normalizeTaskDraftSchedule, taskBadgeLabels, taskBadgeClass, hasActiveTaskRun, isExecutableTask, planRunsForTask, runStatusLabel, runTriggerLabel, runDeliveryLabel, runStatusClass, runTimeLabel, runDurationLabel, runMessagePreview, loopRunSummary, loopEventStatusLabel, loopEventPreview, isLoopRunExpanded, toggleLoopRunExpanded, canPauseLoopRun, canResumeLoopRun, canCancelLoopRun, loadTasksConfig, stopTasksPolling, controlLoopRun, saveTasksConfig, resetDreamPrompt, createUserTask, createTaskDraftFromTask, confirmTaskDraft, cancelTaskDraft, setUserTaskCompletedFromEvent, startTaskTitleEdit, cancelTaskTitleEdit, saveTaskTitleEdit, startDeleteUserTask, cancelDeleteUserTask, confirmDeleteUserTask, taskSchedulePresetOptions } = useTaskManager({ projectId: activeProjectId, resources: extensionResources,
+      panelVisible: computed(() => activeDialog.value === "settings" && settingsCategory.value === "tasks"),
+      onConfigChanged: () => Promise.all([loadResources(), loadTools(), loadRuntimeState()]) });
     const authRequired = computed(() => authStatus.value?.required === true);
     const authAuthenticated = computed(() => authStatus.value?.authenticated === true);
     const authMode = computed<AuthMode>(() => authStatus.value?.mode ?? "token");
@@ -783,56 +687,12 @@ export default defineComponent({
       if (authMode.value === "none") return "无限制";
       return "Token 登录";
     });
-    const settingsResourceCount = computed(() => resources.value.length);
-    const existingPromptFiles = computed(() => promptFiles.value.filter((file) => file.exists));
-    const heartbeatTask = computed(() => tasksConfig.value?.tasks.find((task) => task.id === "heartbeat") ?? null);
-    const dreamTask = computed(() => tasksConfig.value?.tasks.find((task) => task.id === "dream") ?? null);
-    const customPlanTasks = computed(() => tasksConfig.value?.tasks.filter((task) => !task.builtIn) ?? []);
-    const unfinishedUserTasks = computed(() => customPlanTasks.value.filter((task) => !task.completed));
-    const openUserTasks = computed(() => unfinishedUserTasks.value);
-    const completedUserTasks = computed(() => customPlanTasks.value.filter((task) => task.completed));
-    const openTaskItems = computed(() => unfinishedUserTasks.value.filter((task) => isExecutableTask(task)));
-    const recurringUserTasks = computed(() => openTaskItems.value.filter((task) => isRecurringTask(task)));
-    const planRuns = computed(() => tasksConfig.value?.runs ?? []);
-    const activeLoopRunByTaskId = computed(() => {
-      const result = new Map<string, TaskRun>();
-      for (const run of planRuns.value) {
-        if (!isActiveLoopRun(run)) continue;
-        const existing = result.get(run.taskId);
-        if (!existing || runSortTime(run) > runSortTime(existing)) result.set(run.taskId, run);
-      }
-      return result;
-    });
-    const visibleUserTasks = computed(() => {
-      if (selectedPlanTaskId.value === "open") return sortUserTasksByRunState(openTaskItems.value);
-      if (selectedPlanTaskId.value === "completed") return sortUserTasksByRunState(completedUserTasks.value);
-      if (selectedPlanTaskId.value === "recurring") return sortUserTasksByRunState(recurringUserTasks.value);
-      return sortUserTasksByRunState(openUserTasks.value);
-    });
-    const isTaskDraftVisible = computed(() => Boolean(
-      taskDraft.value &&
-      (!taskDraftTargetId.value || visibleUserTasks.value.some((task) => task.id === taskDraftTargetId.value))
-    ));
-    const selectedUserTaskPanelTitle = computed(() => {
-      if (selectedPlanTaskId.value === "open") return "未完成任务";
-      if (selectedPlanTaskId.value === "completed") return "已完成事项";
-      if (selectedPlanTaskId.value === "recurring") return "周期任务";
-      return "待办事项";
-    });
-    const selectedUserTaskPanelCount = computed(() => visibleUserTasks.value.length);
-    const isUserTaskPanel = computed(() => selectedPlanTaskId.value === "custom" || selectedPlanTaskId.value === "open" || selectedPlanTaskId.value === "completed" || selectedPlanTaskId.value === "recurring");
-    const planRunStats = computed(() => ({
-      total: planRuns.value.length,
-      errors: planRuns.value.filter((run) => run.status === "error").length,
-      success: planRuns.value.filter((run) => run.status === "success").length,
-      skipped: planRuns.value.filter((run) => run.status === "skipped").length
-    }));
-    const hasActiveLoopRun = computed(() => activeLoopRunByTaskId.value.size > 0);
     const activeBranchPathIds = computed(() => buildActivePath(sessionTree.value, activeLeafId.value));
     const branchRootNode = computed(() => {
       if (sessionTree.value.length === 0) return null;
       return compressSessionTreeNode(sessionTree.value[0]).node;
     });
+
     const branchRows = computed(() => {
       const rootNode = branchRootNode.value;
       if (!rootNode || !sessionTreeHasBranch(sessionTree.value)) return [];
@@ -861,12 +721,6 @@ export default defineComponent({
 
       return result;
     });
-    const activeSession = computed(() => {
-      if (isBlankSession.value) {
-        return { id: blankSessionId.value, projectId: activeProjectId.value, title: "空白会话", time: "", branch: "草稿", depth: 0 };
-      }
-      return sessions.value.find((session) => session.id === activeSessionId.value) ?? visibleSessions.value[0] ?? sessions.value[0] ?? fallbackSession;
-    });
     const activeModel = computed(() => models.value.find((model) => model.id === activeModelId.value) ?? models.value[0] ?? fallbackModel);
     const sendModel = computed(() => models.value.find((model) => model.id === sendModelId.value) ?? models.value[0] ?? fallbackModel);
     const pluginModelOptions = computed(() => createModelPatternOptions(models.value));
@@ -882,9 +736,6 @@ export default defineComponent({
     });
     const capabilityProviderOptions = computed(() => modelsConfig.value?.providers ?? []);
     const providerSupportsChat = computed(() => providerProfiles.find(item => item.id === providerProfileDraft.value)?.supportsChat !== false);
-    function capabilitySelectableProviders(kind: ModelCapabilityKind, model: CapabilityModelConfig) {
-      return capabilityProviderOptions.value;
-    }
     watch(capabilityProviderOptions, () => {
       for (const kind of Object.keys(capabilityModelDrafts.value) as ModelCapabilityKind[]) {
         for (const model of capabilityModelDrafts.value[kind].models) if (model.protocolMode === "auto") {
@@ -1151,9 +1002,6 @@ export default defineComponent({
       const available = thinkingLevels.filter(level => typeof thinkingLevelMap[level.id] === "string");
       return available.map(level => available.filter(item => item.id !== "off").length === 1 && level.id !== "off" ? "开启" : level.label).join(" / ") || "未声明可用等级";
     });
-    const providerUsesOpenAICompat = computed(() =>
-      providerApiType.value === "openai-completions" || providerApiType.value === "openai-responses"
-    );
     const isChatModelConfigDirty = computed(() => providerDraftFingerprint() !== providerDraftBaseline.value);
     const isCapabilityModelConfigDirty = computed(() => capabilityDraftFingerprint() !== capabilityDraftBaseline.value);
     const selectedProviderDisplayName = computed(() => providerDisplayNameDraft.value || providerNameDraft.value || "新供应商");
@@ -1298,10 +1146,6 @@ export default defineComponent({
     const selectedFetchedModelCount = computed(() =>
       fetchedProviderModelIds.value.filter((modelId) => selectedFetchedModelIds.value[modelId]).length
     );
-    const selectedDirectoryRestrictionOption = computed(() =>
-      directoryRestrictionOptions.find((option) => option.id === directoryRestriction.value) ?? directoryRestrictionOptions[0]
-    );
-    const directoryRestrictionLabel = computed(() => selectedDirectoryRestrictionOption.value.label);
     const currentToolPreset = computed<ToolPresetId>(() => selectedToolPreset.value);
     const currentToolPresetLabel = computed(() => {
       return toolPresetOptions.find((preset) => preset.id === currentToolPreset.value)?.label ?? "默认";
@@ -1470,7 +1314,6 @@ export default defineComponent({
     const sidebarToggleTitle = computed(() => (isSidebarOpen.value ? "隐藏侧边栏" : "显示侧边栏"));
     const rightPanelToggleTitle = computed(() => ((isRightPanelVisible.value || (activeAppTab.value && isChatDrawerOpen.value)) ? "隐藏右侧栏" : "显示右侧栏"));
     const themeToggleTitle = computed(() => (isDarkMode.value ? "切换浅色模式" : "切换深色模式"));
-    const activeAppTab = computed(() => appTabs.value.find((item) => item.definition.key === activeAppKey.value) ?? null);
     const isAppDrawerMode = computed(() => isMobileLayout.value
       || workspaceWidth.value - (isSidebarVisible.value ? sidebarWidth.value + 6 : 0) - rightPanelWidth.value - 6 < 400);
     const selectedApp = computed(() => apps.value.find(item => item.key === selectedAppKey.value) ?? apps.value[0] ?? null);
@@ -1567,133 +1410,6 @@ export default defineComponent({
       if (app.installationScope === "project") appConfigScope.value = "project";
       skillAddMode.value = false;
     }
-    async function setAppAvailability(app: AppDefinition, enabled: boolean, scope: "project" | "global") {
-      const projectId = activeProjectId.value;
-      if (appAvailabilityBusy.value || !projectId) return;
-      appAvailabilityBusy.value = true;
-      try {
-        const response = await fetch("/api/apps/availability", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId, key: app.key, enabled, scope }) });
-        const result = await response.json() as { error?: string };
-        if (!response.ok) throw new Error(result.error ?? `HTTP ${response.status}`);
-        if (projectId === activeProjectId.value) await loadApps(projectId);
-      } catch (error) { if (projectId === activeProjectId.value) appError.value = error instanceof Error ? error.message : String(error); }
-      finally { appAvailabilityBusy.value = false; }
-    }
-    const availableApps = computed(() => apps.value.filter((item) => item.available && item.enabled));
-    const pinnedAppKeys = computed(() => {
-      void pinnedAppsRevision.value;
-      if (!activeProjectId.value || typeof window === "undefined") return new Set<string>();
-      try {
-        const stored = window.localStorage.getItem(`pinory.pinnedApps.${activeProjectId.value}`);
-        const raw = stored === null ? apps.value.filter(app => app.renderer === "files").map(app => app.key) : JSON.parse(stored);
-        return new Set(Array.isArray(raw) ? raw.filter((item): item is string => typeof item === "string") : []);
-      } catch { return new Set<string>(); }
-    });
-    const pinnedApps = computed(() => availableApps.value.filter((item) => pinnedAppKeys.value.has(item.key)));
-    function savePinnedAppKeys(keys: Set<string>) {
-      if (!activeProjectId.value || typeof window === "undefined") return;
-      window.localStorage.setItem(`pinory.pinnedApps.${activeProjectId.value}`, JSON.stringify([...keys]));
-      pinnedAppsRevision.value++;
-    }
-    function togglePinnedApp(app: AppDefinition) {
-      const keys = new Set(pinnedAppKeys.value);
-      if (keys.has(app.key)) keys.delete(app.key); else keys.add(app.key);
-      savePinnedAppKeys(keys);
-    }
-    function appIsPinned(app: AppDefinition) { return pinnedAppKeys.value.has(app.key); }
-    async function loadApps(projectId = activeProjectId.value) {
-      const request = ++appCatalogRequest;
-      if (!projectId) { apps.value = []; return; }
-      try {
-        const response = await fetch(`/api/apps/catalog?projectId=${encodeURIComponent(projectId)}`);
-        const data = await response.json() as { apps?: AppDefinition[]; error?: string };
-        if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
-        if (projectId !== activeProjectId.value || request !== appCatalogRequest) return;
-        apps.value = data.apps ?? [];
-        resetAppDrafts();
-        appError.value = "";
-        for (const tab of appTabs.value) {
-          const current = apps.value.find((item) => item.key === tab.definition.key);
-          if (current?.renderer === "files" && tab.definition.renderer === "files" && current.enabled && current.available) {
-            tab.definition = current;
-          } else if (!current || !current.enabled || !current.available || JSON.stringify(current) !== JSON.stringify(tab.definition)) {
-            void closeApp(tab.definition.key, true);
-          }
-        }
-      } catch (error) {
-        if (projectId !== activeProjectId.value || request !== appCatalogRequest) return;
-        apps.value = [];
-        appError.value = error instanceof Error ? error.message : String(error);
-      }
-    }
-    async function openApp(app: AppDefinition) {
-      if (!app.available || !app.enabled || !activeProjectId.value) return;
-      appError.value = "";
-      const existing = appTabs.value.find((item) => item.definition.key === app.key);
-      if (existing) {
-        activeAppKey.value = app.key; isChatDrawerOpen.value = !isAppDrawerMode.value;
-        rightPanelTab.value = "chat"; isRightPanelVisible.value = false;
-        if (isMobileLayout.value) closeSidebarDrawer();
-        return;
-      }
-      const projectId = activeProjectId.value;
-      const revision = appProjectRevision;
-      const pendingKey = `${revision}:${app.key}`;
-      const pending = openingApps.get(pendingKey);
-      if (pending) return pending;
-      const opening = (async () => { try {
-        const response = await fetch("/api/apps/open", { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ projectId, key: app.key }) });
-        const data = await response.json() as AppConnection & { error?: string };
-        if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
-        if (projectId !== activeProjectId.value || revision !== appProjectRevision) {
-          await releaseAppConnection(data); return;
-        }
-        appTabs.value = [...appTabs.value, { id: data.token, definition: data.definition, connection: data }];
-        activeAppKey.value = app.key;
-        isChatDrawerOpen.value = !isAppDrawerMode.value;
-        rightPanelTab.value = "chat";
-        isRightPanelVisible.value = false;
-        if (isMobileLayout.value) closeSidebarDrawer();
-      } catch (error) {
-        if (projectId !== activeProjectId.value || revision !== appProjectRevision) return;
-        appError.value = error instanceof Error ? error.message : String(error);
-      } finally { openingApps.delete(pendingKey); } })();
-      openingApps.set(pendingKey, opening);
-      return opening;
-    }
-    async function releaseAppConnection(connection: AppConnection) {
-      await fetch("/api/apps/close", { method: "POST", headers: { "Content-Type": "application/json", "x-pinory-app-connection": connection.token }, body: "{}", keepalive: true }).catch(() => {});
-    }
-    async function closeApp(key: string, discard = false) {
-      const tab = appTabs.value.find((item) => item.definition.key === key);
-      if (!tab) return;
-      if (appDirty.value[tab.id] && !discard) { closeConfirmAppKey.value = key; return; }
-      if (closeConfirmAppKey.value === key) closeConfirmAppKey.value = "";
-      delete appDirty.value[tab.id];
-      const index = appTabs.value.findIndex((item) => item.definition.key === key);
-      if (index < 0) return;
-      const next = appTabs.value.filter((item) => item.definition.key !== key);
-      appTabs.value = next;
-      if (activeAppKey.value === key) activeAppKey.value = next[Math.min(index, next.length - 1)]?.definition.key ?? "";
-      if (!next.length) { isChatDrawerOpen.value = false; if (rightPanelTab.value === "chat") isRightPanelVisible.value = false; }
-      if (tab.connection) await releaseAppConnection(tab.connection);
-    }
-    function handleAppChanged(connection: AppConnection, snapshot: AppSnapshot) {
-      appTabs.value = appTabs.value.map(tab => tab.connection?.token === connection.token && snapshot.revision >= tab.connection.snapshot.revision
-        ? { ...tab, connection: { ...tab.connection, snapshot } } : tab);
-    }
-    function handleAppInvalidated(connection: AppConnection, message: string) {
-      if (!appConnections.value.some(item => item.token === connection.token)) return;
-      appError.value = message;
-      void closeApp(connection.definition.key, true);
-    }
-    function openChatDrawer() {
-      rightPanelTab.value = "chat";
-      isRightPanelVisible.value = false;
-      isChatDrawerOpen.value = true;
-      closeSidebarDrawer();
-    }
     function closeChatDrawer() {
       isChatDrawerOpen.value = false;
     }
@@ -1737,418 +1453,6 @@ export default defineComponent({
       }
       return "models.json 已配置供应商，但 PiAgent 仍判断没有可用授权。检查 API Key、authHeader 和 provider 名称后保存并重载。";
     });
-
-    function createDefaultPlanForm(): PlanForm {
-      return {
-        tickIntervalMs: 60000,
-        maxDuePerTick: 1,
-        displayTriggeredMessages: true,
-        dryRun: false,
-        heartbeat: {
-          enabled: false,
-          intervalMs: 15 * 60000,
-          firstDelayMs: 15 * 60000,
-          maxFailures: 3,
-          prompt: ""
-        },
-        dream: {
-          enabled: false,
-          intervalMs: 24 * 60 * 60000,
-          firstDelayMs: 24 * 60 * 60000,
-          maxFailures: 3,
-          govern: true,
-          discover: false,
-          prompt: ""
-        }
-      };
-    }
-
-    function createPlanForm(config: TasksConfig): PlanForm {
-      const heartbeat = config.tasks.find((task) => task.id === "heartbeat");
-      const dream = config.tasks.find((task) => task.id === "dream");
-      const fallback = createDefaultPlanForm();
-      return {
-        tickIntervalMs: config.tickIntervalMs,
-        maxDuePerTick: config.maxDuePerTick,
-        displayTriggeredMessages: true,
-        dryRun: config.dryRun,
-        heartbeat: {
-          enabled: heartbeat?.enabled ?? fallback.heartbeat.enabled,
-          intervalMs: heartbeat?.intervalMs ?? fallback.heartbeat.intervalMs,
-          firstDelayMs: heartbeat?.firstDelayMs ?? fallback.heartbeat.firstDelayMs,
-          maxFailures: heartbeat?.maxFailures ?? fallback.heartbeat.maxFailures,
-          prompt: heartbeat?.prompt ?? fallback.heartbeat.prompt
-        },
-        dream: {
-          enabled: dream?.enabled ?? fallback.dream.enabled,
-          intervalMs: dream?.intervalMs ?? fallback.dream.intervalMs,
-          firstDelayMs: dream?.firstDelayMs ?? fallback.dream.firstDelayMs,
-          maxFailures: dream?.maxFailures ?? fallback.dream.maxFailures,
-          govern: dream?.govern ?? fallback.dream.govern,
-          discover: dream?.discover ?? fallback.dream.discover,
-          prompt: dream?.prompt ?? fallback.dream.prompt
-        }
-      };
-    }
-
-    function normalizePlanForm(form: PlanForm): PlanForm {
-      const minute = 60000;
-      return {
-        tickIntervalMs: clampDurationMs(form.tickIntervalMs, 5000, 24 * 60 * minute),
-        maxDuePerTick: clampIntegerInput(form.maxDuePerTick, 1, 20),
-        displayTriggeredMessages: true,
-        dryRun: form.dryRun,
-        heartbeat: {
-          enabled: form.heartbeat.enabled,
-          intervalMs: clampDurationMs(form.heartbeat.intervalMs, 5000, 365 * 24 * 60 * minute),
-          firstDelayMs: clampDurationMs(form.heartbeat.firstDelayMs, 0, 365 * 24 * 60 * minute),
-          maxFailures: clampIntegerInput(form.heartbeat.maxFailures, 0, 100),
-          prompt: form.heartbeat.prompt.trim()
-        },
-        dream: {
-          enabled: form.dream.enabled,
-          intervalMs: clampDurationMs(form.dream.intervalMs, 5000, 365 * 24 * 60 * minute),
-          firstDelayMs: clampDurationMs(form.dream.firstDelayMs, 0, 365 * 24 * 60 * minute),
-          maxFailures: clampIntegerInput(form.dream.maxFailures, 0, 100),
-          govern: form.dream.govern,
-          discover: form.dream.discover,
-          prompt: form.dream.prompt.trim()
-        }
-      };
-    }
-
-    function planMinutes(taskId: PlanTaskId, field: "intervalMs" | "firstDelayMs"): number {
-      const source = taskId === "heartbeat" ? planForm.value.heartbeat : planForm.value.dream;
-      return Math.round(source[field] / 60000);
-    }
-
-    function planTickMinutes(): number {
-      return Math.round(planForm.value.tickIntervalMs / 60000);
-    }
-
-    function setPlanTickMinutes(event: Event) {
-      const input = event.target as HTMLInputElement | null;
-      const minutes = input ? Number(input.value) : NaN;
-      planForm.value.tickIntervalMs = (Number.isFinite(minutes) ? Math.max(1, Math.floor(minutes)) : 1) * 60000;
-    }
-
-    function setPlanMinutes(taskId: PlanTaskId, field: "intervalMs" | "firstDelayMs", event: Event) {
-      const input = event.target as HTMLInputElement | null;
-      const minutes = input ? Number(input.value) : NaN;
-      const value = Number.isFinite(minutes) ? Math.max(0, Math.floor(minutes)) * 60000 : 0;
-      if (taskId === "heartbeat") {
-        planForm.value.heartbeat[field] = value;
-      } else {
-        planForm.value.dream[field] = value;
-      }
-    }
-
-    function taskStatusLabel(task: TaskItem | null) {
-      if (!task) return "未加载";
-      if (task.completed) return "已完成";
-      if (task.kind === "reminder" && task.onceAt && Date.parse(task.onceAt) <= Date.now()) return "到期";
-      if (task.kind === "todo") return "待办";
-      if (!task.enabled) return "已停用";
-      if (task.lastStatus) return task.lastStatus;
-      if (task.nextRunAt) return `下次 ${formatPlanTime(task.nextRunAt)}`;
-      return "等待调度";
-    }
-
-    function taskScheduleLabel(task: TaskItem | null) {
-      if (!task) return "";
-      if (task.kind === "todo") return "待办";
-      if (task.onceAt) return `一次性：${formatPlanTime(task.onceAt)}`;
-      if (task.scheduleKind === "preset") return taskPresetLabel(task.schedulePreset);
-      if (task.scheduleKind === "cron") return `cron：${task.scheduleCronExpr || "-"}`;
-      const interval = task.intervalMs ? formatDurationLabel(task.intervalMs) : "-";
-      const firstDelay = task.firstDelayMs ? formatDurationLabel(task.firstDelayMs) : "立即";
-      return `每 ${interval}，首次 ${firstDelay}`;
-    }
-
-    function taskTimelineLabel(task: TaskItem) {
-      if (!task.completed) return taskScheduleLabel(task);
-      const started = task.createdAt ? `开始 ${formatPlanTime(task.createdAt)}` : "";
-      const completed = task.completedAt ? `完成 ${formatPlanTime(task.completedAt)}` : "已完成";
-      return [started, completed].filter(Boolean).join(" · ");
-    }
-
-    function taskDraftModeLabel(draft: TaskDraft | null) {
-      if (!draft) return "";
-      if (draft.mode === "agent") return "自动任务";
-      if (draft.mode === "reminder") return "到点提醒";
-      return "普通待办";
-    }
-
-    function taskDraftScheduleLabel(draft: TaskDraft | null) {
-      if (!draft || draft.scheduleKind === "none") return "无时间";
-      if (draft.scheduleKind === "once") return draft.onceAt ? formatPlanTime(draft.onceAt) : "一次性时间未识别";
-      if (draft.scheduleKind === "preset") return taskPresetLabel(draft.schedulePreset);
-      if (draft.scheduleKind === "cron") return `cron：${draft.cronExpr || "-"}`;
-      const interval = draft.everyMs ? formatDurationLabel(draft.everyMs) : "-";
-      const firstDelay = draft.firstDelayMs ? formatDurationLabel(draft.firstDelayMs) : "立即";
-      return `每 ${interval}，首次 ${firstDelay}`;
-    }
-
-    function taskDraftSourceLabel(draft: TaskDraft | null) {
-      if (!draft) return "";
-      const source = draft.source === "ai" ? "AI 草案" : "规则兜底";
-      const confidence = draft.confidence === "high" ? "高置信" : draft.confidence === "medium" ? "中置信" : "低置信";
-      return `${source} · ${confidence}`;
-    }
-
-    function taskDraftEveryMinutes() {
-      const everyMs = taskDraft.value?.everyMs ?? 60 * 60000;
-      return Math.max(1, Math.round(everyMs / 60000));
-    }
-
-    function setTaskDraftEveryMinutes(event: Event) {
-      if (!taskDraft.value) return;
-      const input = event.target as HTMLInputElement | null;
-      const minutes = input ? Number(input.value) : NaN;
-      const value = (Number.isFinite(minutes) ? Math.max(1, Math.floor(minutes)) : 1) * 60000;
-      taskDraft.value.everyMs = value;
-      if (taskDraft.value.firstDelayMs === null || taskDraft.value.firstDelayMs === undefined) {
-        taskDraft.value.firstDelayMs = value;
-      }
-    }
-
-    function taskDraftOnceLocalValue() {
-      return toDateTimeLocalValue(taskDraft.value?.onceAt ?? "");
-    }
-
-    function setTaskDraftOnceAt(event: Event) {
-      if (!taskDraft.value) return;
-      const input = event.target as HTMLInputElement | null;
-      taskDraft.value.onceAt = fromDateTimeLocalValue(input?.value ?? "");
-    }
-
-    function setTaskDraftScheduleKind(event: Event) {
-      if (!taskDraft.value) return;
-      const input = event.target as HTMLSelectElement | null;
-      taskDraft.value.scheduleKind = normalizeTaskScheduleKind(input?.value);
-      normalizeTaskDraftSchedule();
-    }
-
-    function setTaskDraftPreset(value: TaskDraft["schedulePreset"]) {
-      if (!taskDraft.value) return;
-      taskDraft.value.schedulePreset = value;
-      taskDraft.value.scheduleKind = "preset";
-    }
-
-    function setTaskDraftCronExpr(event: Event) {
-      if (!taskDraft.value) return;
-      const input = event.target as HTMLInputElement | null;
-      taskDraft.value.cronExpr = input?.value ?? "";
-    }
-
-    function setTaskDraftCronTz(event: Event) {
-      if (!taskDraft.value) return;
-      const input = event.target as HTMLInputElement | null;
-      taskDraft.value.cronTz = input?.value ?? "";
-    }
-
-    function normalizeTaskDraftSchedule() {
-      const draft = taskDraft.value;
-      if (!draft) return;
-      if (draft.scheduleKind === "once" && !draft.onceAt) {
-        draft.onceAt = new Date(Date.now() + 60 * 60000).toISOString();
-      }
-      if (draft.scheduleKind === "interval" && !draft.everyMs) {
-        draft.everyMs = 60 * 60000;
-        draft.firstDelayMs = 60 * 60000;
-      }
-      if (draft.scheduleKind === "preset" && !draft.schedulePreset) {
-        draft.schedulePreset = "every-morning";
-      }
-      if (draft.scheduleKind === "cron" && !draft.cronExpr) {
-        draft.cronExpr = "0 9 * * *";
-        draft.cronTz = draft.cronTz || "Asia/Shanghai";
-      }
-      draft.executionMode = normalizeTaskExecutionMode(draft.executionMode, draft.mode);
-      draft.channelTarget = normalizeTaskChannelTarget(draft.channelTarget, draft.mode);
-      draft.loopMaxSteps = normalizeLoopBudget(draft.loopMaxSteps, 5, 1, 20);
-      draft.loopMaxMinutes = normalizeLoopBudget(draft.loopMaxMinutes, 15, 1, 180);
-    }
-
-    function normalizeTaskScheduleKind(value: unknown): TaskScheduleKind {
-      if (value === "once" || value === "interval" || value === "preset" || value === "cron") return value;
-      return "none";
-    }
-
-    function toDateTimeLocalValue(value: string) {
-      const date = value ? new Date(value) : null;
-      if (!date || !Number.isFinite(date.getTime())) return "";
-      const offsetMs = date.getTimezoneOffset() * 60000;
-      return new Date(date.getTime() - offsetMs).toISOString().slice(0, 16);
-    }
-
-    function fromDateTimeLocalValue(value: string) {
-      if (!value) return "";
-      const date = new Date(value);
-      return Number.isFinite(date.getTime()) ? date.toISOString() : "";
-    }
-
-    function taskBadgeLabels(task: TaskItem) {
-      const labels: string[] = [];
-      if (task.kind === "agent") labels.push("自动任务");
-      if (task.executionMode === "loop") labels.push("长任务");
-      if (task.kind === "reminder") labels.push(taskChannelTargetLabel(task.channelTarget, task.channelTargetLabel));
-      if (isRecurringTask(task)) labels.push("周期");
-      if (!task.enabled && task.kind !== "todo" && !task.completed) labels.push("未启用");
-      if (hasActiveTaskRun(task) || task.lastStatus === "running" || task.lastStatus === "queued") labels.push("运行中");
-      if (task.lastStatus === "error" || task.lastError) labels.push("执行失败");
-      return Array.from(new Set(labels));
-    }
-
-    function taskBadgeClass(label: string) {
-      if (label === "执行失败") return "error";
-      if (label === "运行中" || label === "执行中") return "running";
-      if (label === "已完成") return "done";
-      if (label === "周期") return "cycle";
-      if (label === "自动任务") return "agent";
-      if (label === "长任务") return "agent";
-      return "";
-    }
-
-    function sortUserTasksByRunState(tasks: TaskItem[]) {
-      return [...tasks].sort((a, b) => {
-        const aRun = activeLoopRunByTaskId.value.get(a.id);
-        const bRun = activeLoopRunByTaskId.value.get(b.id);
-        if (aRun && bRun) return runSortTime(bRun) - runSortTime(aRun);
-        if (aRun) return -1;
-        if (bRun) return 1;
-        return 0;
-      });
-    }
-
-    function hasActiveTaskRun(task: TaskItem) {
-      return activeLoopRunByTaskId.value.has(task.id);
-    }
-
-    function isExecutableTask(task: TaskItem) {
-      return task.kind === "agent" || task.kind === "reminder";
-    }
-
-    function isRecurringTask(task: TaskItem) {
-      return task.scheduleKind === "interval" || task.scheduleKind === "preset" || task.scheduleKind === "cron";
-    }
-
-    function taskPresetLabel(value: TaskDraft["schedulePreset"]) {
-      return taskSchedulePresetOptions.find((item) => item.id === value)?.label ?? "预设";
-    }
-
-    function planRunsForTask(taskId: string) {
-      return planRuns.value.filter((run) => run.taskId === taskId);
-    }
-
-    function runStatusLabel(run: TaskRun) {
-      if (run.status === "success") return "成功";
-      if (run.status === "error") return "失败";
-      if (run.status === "skipped") return "跳过";
-      if (run.status === "dry-run") return "演练";
-      if (isActiveLoopRun(run)) {
-        if (run.loopControl === "pause") return "暂停中";
-        if (run.loopControl === "cancel") return "取消中";
-        return "运行中";
-      }
-      return "已投递";
-    }
-
-    function runTriggerLabel(run: TaskRun) {
-      return run.trigger === "manual" ? "手动" : "自动";
-    }
-
-    function runDeliveryLabel(run: TaskRun) {
-      if (run.delivery === "headless") return "后台";
-      if (run.delivery === "new-session") return "新会话";
-      if (run.delivery === "channel") return "通道";
-      if (run.delivery === "current-session") return run.displayed === false ? "当前会话-隐藏" : "当前会话";
-      return "不投递";
-    }
-
-    function runStatusClass(run: TaskRun) {
-      return {
-        success: run.status === "success",
-        error: run.status === "error",
-        skipped: run.status === "skipped",
-        queued: run.status === "queued",
-        dry: run.status === "dry-run"
-      };
-    }
-
-    function runTimeLabel(run: TaskRun) {
-      return run.finishedAt ? formatPlanTime(run.finishedAt) : formatPlanTime(run.startedAt || run.createdAt);
-    }
-
-    function runDurationLabel(run: TaskRun) {
-      return typeof run.durationMs === "number" ? formatDurationLabel(run.durationMs) : "-";
-    }
-
-    function runMessagePreview(run: TaskRun) {
-      const text = run.message.trim().replace(/\s+/g, " ");
-      return text.length > 180 ? `${text.slice(0, 180)}...` : text;
-    }
-
-    function isActiveLoopRun(run: TaskRun) {
-      return run.executionMode === "loop" && run.status === "queued" && !run.finishedAt;
-    }
-
-    function runSortTime(run: TaskRun) {
-      const time = Date.parse(run.startedAt || run.createdAt);
-      return Number.isFinite(time) ? time : 0;
-    }
-
-    function loopRunSummary(run: TaskRun) {
-      const stepCount = run.loopStepCount ?? run.loopEvents.filter((event) => event.status !== "running").length;
-      const outcome = loopOutcomeLabel(run.loopOutcome);
-      const control = run.loopControl === "pause" ? " · 已请求暂停" : run.loopControl === "cancel" ? " · 已请求取消" : "";
-      return [`长任务`, stepCount > 0 ? `${stepCount} 轮` : "等待开始", outcome].filter(Boolean).join(" · ") + control;
-    }
-
-    function loopOutcomeLabel(outcome: string) {
-      if (outcome === "done") return "已完成";
-      if (outcome === "waiting") return "等待确认";
-      if (outcome === "paused") return "已暂停";
-      if (outcome === "cancelled") return "已取消";
-      if (outcome === "budget-exhausted") return "达到预算";
-      if (outcome === "error") return "执行失败";
-      return "";
-    }
-
-    function loopEventStatusLabel(event: LoopEvent) {
-      if (event.status === "running") return "执行中";
-      if (event.status === "success") return "完成";
-      if (event.status === "error") return "失败";
-      if (event.status === "waiting") return "等待";
-      if (event.status === "paused") return "暂停";
-      if (event.status === "cancelled") return "取消";
-      return "预算";
-    }
-
-    function loopEventPreview(event: LoopEvent) {
-      const text = event.message.trim().replace(/\s+/g, " ");
-      return text.length > 220 ? `${text.slice(0, 220)}...` : text;
-    }
-
-    function isLoopRunExpanded(run: TaskRun) {
-      return expandedLoopRunId.value === run.runId;
-    }
-
-    function toggleLoopRunExpanded(run: TaskRun) {
-      expandedLoopRunId.value = isLoopRunExpanded(run) ? "" : run.runId;
-    }
-
-    function canPauseLoopRun(run: TaskRun) {
-      return isActiveLoopRun(run) && run.loopControl !== "pause" && run.loopControl !== "cancel";
-    }
-
-    function canResumeLoopRun(run: TaskRun) {
-      return isActiveLoopRun(run) && run.loopControl === "pause";
-    }
-
-    function canCancelLoopRun(run: TaskRun) {
-      return isActiveLoopRun(run) && run.loopControl !== "cancel";
-    }
 
     function createModelDraft(model: Partial<ModelConfigModel> = {}): ModelConfigModel {
       return {
@@ -3218,14 +2522,6 @@ export default defineComponent({
       messageWindowHasMoreBefore.value = false;
     }
 
-    function upsertRuntimeMessage(message: ChatMessage) {
-      const nextMessages = upsertMessageById(messages.value, message);
-      if (nextMessages.length > messages.value.length) {
-        messageWindowTotal.value = Math.max(messageWindowTotal.value + 1, nextMessages.length);
-      }
-      messages.value = nextMessages;
-      clearResolvedPendingMessages();
-    }
 
     function appendRuntimeMessage(message: ChatMessage) {
       const nextMessages = appendRuntimeMessageToList(messages.value, message);
@@ -3470,10 +2766,10 @@ export default defineComponent({
     }
 
     function streamDispatch(action: StreamAction) {
-      streamState.value = streamReducer(streamState.value, action);
+      streamState.value = streamReducer(action);
     }
 
-    function streamReducer(state: StreamingState, action: StreamAction): StreamingState {
+    function streamReducer(action: StreamAction): StreamingState {
       switch (action.type) {
         case "start":
           return { isStreaming: true, streamingMessage: null };
@@ -4035,12 +3331,13 @@ export default defineComponent({
     }
 
     async function loadResources() {
+      const request = projectRequests.begin("loadResources");
       if (!activeProjectId.value) return;
       const projectId = activeProjectId.value;
       const response = await fetch(`/api/resources?projectId=${encodeURIComponent(projectId)}`);
       if (!response.ok) return;
       const data = (await response.json()) as { resources?: ResourceItem[] };
-      if (projectId !== activeProjectId.value) return;
+      if (!request.current()) return;
       void loadApps(projectId);
       invalidateCapabilityCatalogCache();
       resources.value = data.resources ?? [];
@@ -4053,6 +3350,7 @@ export default defineComponent({
     }
 
     async function loadSkills() {
+      const request = projectRequests.begin("loadSkills");
       if (!activeProjectId.value) return;
       isLoadingSkills.value = true;
       skillError.value = "";
@@ -4063,42 +3361,47 @@ export default defineComponent({
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
         const data = (await response.json()) as { skills?: SkillItem[] };
+        if (!request.current()) return;
         invalidateCapabilityCatalogCache();
         skills.value = data.skills ?? [];
         if (!skills.value.some((skill) => skill.filePath === selectedSkillPath.value)) {
           selectedSkillPath.value = skills.value[0]?.filePath ?? "";
         }
       } catch (error) {
+        if (!request.current()) return;
         skills.value = [];
         selectedSkillPath.value = "";
         skillError.value = error instanceof Error ? error.message : String(error);
       } finally {
-        isLoadingSkills.value = false;
+        if (request.current()) isLoadingSkills.value = false;
       }
     }
 
     async function loadTools() {
+      const request = projectRequests.begin("loadTools");
       const sid = activeSessionId.value;
       if (!sid || isBlankSession.value) {
         return;
       }
       try {
         const data = await sendAgentCommand<ToolEntry[] | { tools?: ToolEntry[] }>(sid, { type: "get_tools" });
+        if (!request.current() || sid !== activeSessionId.value) return;
         const loadedTools = normalizeToolEntries(data);
         tools.value = loadedTools;
         selectedToolPreset.value = inferToolPreset(loadedTools);
       } catch {
-        tools.value = [];
+        if (request.current() && sid === activeSessionId.value) tools.value = [];
       }
     }
 
     async function loadConfigSummary() {
+      const request = projectRequests.begin("loadConfigSummary");
       if (!activeProjectId.value) return;
       const projectId = activeProjectId.value, policyRevision = executionPolicyRevision;
       const response = await fetch(`/api/config-summary?projectId=${encodeURIComponent(projectId)}`);
       if (!response.ok) return;
       const data = (await response.json()) as ConfigSummary;
-      if (projectId !== activeProjectId.value) return;
+      if (!request.current()) return;
       const preservePolicy = executionPolicyDirty.value || policyRevision !== executionPolicyRevision;
       const previousPolicy = configSummary.value;
       configSummary.value = data;
@@ -4115,418 +3418,13 @@ export default defineComponent({
     }
 
     async function loadPromptFiles() {
+      const request = projectRequests.begin("loadPromptFiles");
       if (!activeProjectId.value) return;
       const response = await fetch(`/api/prompt-files?projectId=${encodeURIComponent(activeProjectId.value)}`);
       if (!response.ok) return;
       const data = (await response.json()) as { files?: PromptFile[] };
+      if (!request.current()) return;
       promptFiles.value = data.files ?? [];
-    }
-
-    async function callPluginApi<T>(pluginId: string, apiId: string, body: Record<string, unknown>): Promise<T> {
-      if (!activeProjectId.value) throw new Error("Project not found");
-      const response = await fetch("/api/plugin-api", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          projectId: activeProjectId.value,
-          pluginId,
-          apiId,
-          ...body
-        })
-      });
-      const data = (await response.json().catch(() => ({}))) as { error?: string };
-      if (!response.ok || data.error) {
-        throw new Error(data.error ?? `HTTP ${response.status}`);
-      }
-      return data as T;
-    }
-
-    async function loadTasksConfig(options: { silent?: boolean } = {}) {
-      if (!activeProjectId.value) return;
-      if (!isTasksPluginEnabled.value) {
-        tasksConfig.value = null;
-        planError.value = "";
-        stopTasksPolling();
-        if (!options.silent) isLoadingPlan.value = false;
-        return;
-      }
-      if (!options.silent) {
-        isLoadingPlan.value = true;
-        planError.value = "";
-      }
-      try {
-        const data = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, { action: "read-config" });
-        tasksConfig.value = data;
-        planForm.value = createPlanForm(data);
-        if (
-          (selectedPlanTaskId.value === "heartbeat" || selectedPlanTaskId.value === "dream") &&
-          !data.tasks.some((task) => task.id === selectedPlanTaskId.value)
-        ) {
-          selectedPlanTaskId.value = "heartbeat";
-        }
-      } catch (error) {
-        if (!options.silent) tasksConfig.value = null;
-        planError.value = error instanceof Error ? error.message : String(error);
-      } finally {
-        if (!options.silent) isLoadingPlan.value = false;
-        scheduleTasksPolling();
-      }
-    }
-
-    function scheduleTasksPolling() {
-      if (tasksPollTimer.value !== null) return;
-      if (!isTasksPluginEnabled.value) return;
-      if (activeDialog.value !== "settings" || settingsCategory.value !== "tasks" || !hasActiveLoopRun.value) return;
-      tasksPollTimer.value = window.setTimeout(() => {
-        tasksPollTimer.value = null;
-        if (activeDialog.value !== "settings" || settingsCategory.value !== "tasks") return;
-        void loadTasksConfig({ silent: true });
-      }, 3000);
-    }
-
-    function stopTasksPolling() {
-      if (tasksPollTimer.value === null) return;
-      window.clearTimeout(tasksPollTimer.value);
-      tasksPollTimer.value = null;
-    }
-
-    function ensureTasksPluginEnabled() {
-      if (isTasksPluginEnabled.value) return true;
-      planError.value = tasksDisabledMessage.value;
-      return false;
-    }
-
-    async function controlLoopRun(run: TaskRun, action: LoopControlAction) {
-      if (!ensureTasksPluginEnabled()) return;
-      if (!activeProjectId.value || !isActiveLoopRun(run)) return;
-      loopRunMutationId.value = `${run.runId}:${action}`;
-      planError.value = "";
-      try {
-        tasksConfig.value = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, {
-          action: "run-control",
-          runId: run.runId,
-          actionValue: action
-        });
-        scheduleTasksPolling();
-      } catch (error) {
-        planError.value = error instanceof Error ? error.message : String(error);
-      } finally {
-        loopRunMutationId.value = "";
-      }
-    }
-
-    async function saveTasksConfig() {
-      if (!ensureTasksPluginEnabled()) return;
-      if (!activeProjectId.value) return;
-      isSavingPlan.value = true;
-      planError.value = "";
-      planSaveStatus.value = "";
-      try {
-        const normalized = normalizePlanForm(planForm.value);
-        const payload: PlanSavePayload = { ...normalized, dream: { ...normalized.dream } };
-        if (!isDreamPromptEditorOpen.value) delete payload.dream.prompt;
-        const data = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, {
-          action: "write-config",
-          ...payload
-        });
-        tasksConfig.value = data;
-        planForm.value = createPlanForm(data);
-        await Promise.all([loadResources(), loadTools(), loadRuntimeState()]);
-        planSaveStatus.value = "已保存并重载";
-      } catch (error) {
-        planError.value = error instanceof Error ? error.message : String(error);
-        planSaveStatus.value = "保存失败";
-      } finally {
-        isSavingPlan.value = false;
-      }
-    }
-
-    async function resetDreamPrompt() {
-      if (!ensureTasksPluginEnabled()) return;
-      if (!activeProjectId.value) return;
-      isSavingPlan.value = true;
-      planError.value = "";
-      planSaveStatus.value = "";
-      try {
-        const data = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, {
-          action: "write-config",
-          dream: { resetPrompt: true }
-        });
-        tasksConfig.value = data;
-        planForm.value = createPlanForm(data);
-        isDreamPromptEditorOpen.value = false;
-        await Promise.all([loadResources(), loadTools(), loadRuntimeState()]);
-        planSaveStatus.value = "梦境提示词已恢复默认";
-      } catch (error) {
-        planError.value = error instanceof Error ? error.message : String(error);
-        planSaveStatus.value = "恢复失败";
-      } finally {
-        isSavingPlan.value = false;
-      }
-    }
-
-    function taskToDraft(task: TaskItem): TaskDraft {
-      const mode: TaskDraftMode = task.kind === "reminder" ? "reminder" : task.kind === "agent" ? "agent" : "todo";
-      return {
-        source: "rules",
-        originalText: task.title || task.id,
-        title: task.title || task.id,
-        mode,
-        scheduleKind: task.scheduleKind,
-        onceAt: task.onceAt,
-        everyMs: task.intervalMs,
-        firstDelayMs: task.firstDelayMs,
-        schedulePreset: task.schedulePreset,
-        cronExpr: task.scheduleCronExpr,
-        cronTz: task.scheduleCronTz,
-        delivery: task.delivery,
-        channelTarget: task.channelTarget,
-        executionMode: task.executionMode,
-        loopMaxSteps: task.loopMaxSteps,
-        loopMaxMinutes: task.loopMaxMinutes,
-        prompt: task.prompt || task.title || task.id,
-        confidence: "high",
-        notes: []
-      };
-    }
-
-    function normalizeTaskDraftForForm(draft: TaskDraft, fallbackTitle: string): TaskDraft {
-      const title = draft.title.trim() || fallbackTitle.trim();
-      const mode: TaskDraftMode = draft.mode === "reminder" ? "reminder" : "agent";
-      const executionMode = normalizeTaskExecutionMode(draft.executionMode, mode);
-      return {
-        ...draft,
-        title,
-        mode,
-        scheduleKind: normalizeTaskScheduleKind(draft.scheduleKind),
-        onceAt: draft.onceAt || "",
-        everyMs: draft.everyMs,
-        firstDelayMs: draft.firstDelayMs,
-        schedulePreset: draft.schedulePreset,
-        cronExpr: draft.cronExpr,
-        cronTz: draft.cronTz,
-        delivery: normalizeTaskDeliveryForExecution(draft.delivery, mode, executionMode),
-        channelTarget: normalizeTaskChannelTarget(draft.channelTarget, mode),
-        executionMode,
-        loopMaxSteps: normalizeLoopBudget(draft.loopMaxSteps, 5, 1, 20),
-        loopMaxMinutes: normalizeLoopBudget(draft.loopMaxMinutes, 15, 1, 180),
-        prompt: title,
-        notes: draft.notes
-      };
-    }
-
-    function prepareTaskDraftForSave(draft: TaskDraft): TaskDraft {
-      const title = draft.title.trim();
-      const mode = draft.mode;
-      const executionMode = normalizeTaskExecutionMode(draft.executionMode, mode);
-      return {
-        ...draft,
-        title,
-        originalText: draft.originalText || title,
-        scheduleKind: mode === "todo" ? "none" : normalizeTaskScheduleKind(draft.scheduleKind),
-        onceAt: draft.scheduleKind === "once" ? draft.onceAt : "",
-        everyMs: draft.scheduleKind === "interval" ? draft.everyMs : null,
-        firstDelayMs: draft.scheduleKind === "interval" ? draft.firstDelayMs : null,
-        schedulePreset: draft.scheduleKind === "preset" ? draft.schedulePreset : "",
-        cronExpr: draft.scheduleKind === "cron" ? draft.cronExpr.trim() : "",
-        cronTz: draft.scheduleKind === "cron" ? draft.cronTz.trim() : "",
-        delivery: normalizeTaskDeliveryForExecution(draft.delivery, mode, executionMode),
-        channelTarget: normalizeTaskChannelTarget(draft.channelTarget, mode),
-        executionMode,
-        loopMaxSteps: normalizeLoopBudget(draft.loopMaxSteps, 5, 1, 20),
-        loopMaxMinutes: normalizeLoopBudget(draft.loopMaxMinutes, 15, 1, 180),
-        prompt: mode === "agent" ? title : ""
-      };
-    }
-
-    function normalizeTaskDelivery(value: unknown, mode: TaskDraftMode): TaskDelivery {
-      if (mode === "todo") return "none";
-      if (mode === "reminder") return "channel";
-      if (value === "current-session" || value === "new-session") return value;
-      return "headless";
-    }
-
-    function normalizeTaskExecutionMode(value: unknown, mode: TaskDraftMode): TaskDraft["executionMode"] {
-      return mode === "agent" && value === "loop" ? "loop" : "single";
-    }
-
-    function normalizeTaskChannelTarget(value: unknown, mode: TaskDraftMode): TaskDraft["channelTarget"] {
-      if (mode !== "reminder") return "";
-      const options = taskChannelOptions.value;
-      const stringValue = typeof value === "string" ? value : "";
-      if (options.some((option) => option.id === stringValue)) return stringValue;
-      return options[0]?.id ?? "";
-    }
-
-    function taskChannelTargetLabel(value: TaskDraft["channelTarget"], targetLabel = "") {
-      const suffix = targetLabel ? `：${targetLabel}` : "";
-      const channelLabel = taskChannelOptions.value.find((option) => option.id === value)?.label || value;
-      return channelLabel ? `${channelLabel}提醒${suffix}` : "未指定提醒";
-    }
-
-    function normalizeTaskDeliveryForExecution(value: unknown, mode: TaskDraftMode, executionMode: TaskDraft["executionMode"]): TaskDelivery {
-      const delivery = normalizeTaskDelivery(value, mode);
-      return executionMode === "loop" && delivery === "current-session" ? "headless" : delivery;
-    }
-
-    function normalizeLoopBudget(value: unknown, fallback: number, min: number, max: number) {
-      const number = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
-      if (!Number.isFinite(number)) return fallback;
-      return Math.min(max, Math.max(min, Math.floor(number)));
-    }
-
-    async function createUserTask() {
-      const text = newTaskText.value.trim();
-      if (!ensureTasksPluginEnabled()) return;
-      if (!activeProjectId.value || !text) return;
-      taskMutationId.value = "create";
-      planError.value = "";
-      try {
-        tasksConfig.value = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, {
-          action: "create-todo",
-          text
-        });
-        newTaskText.value = "";
-      } catch (error) {
-        planError.value = error instanceof Error ? error.message : String(error);
-      } finally {
-        taskMutationId.value = "";
-      }
-    }
-
-    async function createTaskDraftFromTask(task: TaskItem) {
-      if (!ensureTasksPluginEnabled()) return;
-      if (!activeProjectId.value || task.builtIn) return;
-      if (isExecutableTask(task)) {
-        taskDraftTargetId.value = task.id;
-        taskDraft.value = taskToDraft(task);
-        normalizeTaskDraftSchedule();
-        return;
-      }
-      taskMutationId.value = task.id;
-      taskDraftTargetId.value = task.id;
-      planError.value = "";
-      try {
-        const data = await callPluginApi<{ draft: TaskDraft }>(tasksPluginId, tasksApiId, {
-          action: "create-draft",
-          text: task.title || task.id
-        });
-        taskDraft.value = normalizeTaskDraftForForm(data.draft, task.title || task.id);
-        normalizeTaskDraftSchedule();
-      } catch (error) {
-        planError.value = error instanceof Error ? error.message : String(error);
-        taskDraftTargetId.value = "";
-      } finally {
-        taskMutationId.value = "";
-      }
-    }
-
-    async function confirmTaskDraft() {
-      if (!ensureTasksPluginEnabled()) return;
-      if (!activeProjectId.value || !taskDraft.value) return;
-      if (taskDraft.value.mode === "reminder" && taskChannelOptions.value.length === 0) {
-        planError.value = "没有可用提醒通道。请先启用通道插件并完成通道配置。";
-        return;
-      }
-      taskMutationId.value = "confirm";
-      planError.value = "";
-      try {
-        const hasTarget = Boolean(taskDraftTargetId.value);
-        const draft = prepareTaskDraftForSave(taskDraft.value);
-        tasksConfig.value = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, {
-          action: hasTarget ? "update-task" : "create-task",
-          taskId: taskDraftTargetId.value,
-          draft
-        });
-        newTaskText.value = "";
-        taskDraft.value = null;
-        taskDraftTargetId.value = "";
-      } catch (error) {
-        planError.value = error instanceof Error ? error.message : String(error);
-      } finally {
-        taskMutationId.value = "";
-      }
-    }
-
-    function cancelTaskDraft() {
-      taskDraft.value = null;
-      taskDraftTargetId.value = "";
-    }
-
-    async function setUserTaskCompleted(task: TaskItem, completed: boolean) {
-      if (!ensureTasksPluginEnabled()) return;
-      await patchUserTask(task, { completed });
-    }
-
-    function setUserTaskCompletedFromEvent(task: TaskItem, event: Event) {
-      const input = event.target as HTMLInputElement | null;
-      void setUserTaskCompleted(task, Boolean(input?.checked));
-    }
-
-    function startTaskTitleEdit(task: TaskItem) {
-      if (!ensureTasksPluginEnabled()) return;
-      if (task.builtIn) return;
-      editingTaskId.value = task.id;
-      taskTitleDraft.value = task.title || task.id;
-    }
-
-    function cancelTaskTitleEdit() {
-      editingTaskId.value = "";
-      taskTitleDraft.value = "";
-    }
-
-    async function saveTaskTitleEdit(task: TaskItem) {
-      const title = taskTitleDraft.value.trim();
-      if (!ensureTasksPluginEnabled()) return;
-      if (!title) return;
-      await patchUserTask(task, { title });
-      cancelTaskTitleEdit();
-    }
-
-    function startDeleteUserTask(task: TaskItem) {
-      if (!ensureTasksPluginEnabled()) return;
-      if (task.builtIn) return;
-      deletingTaskId.value = task.id;
-    }
-
-    function cancelDeleteUserTask() {
-      deletingTaskId.value = "";
-    }
-
-    async function confirmDeleteUserTask(task: TaskItem) {
-      if (!ensureTasksPluginEnabled()) return;
-      if (!activeProjectId.value || task.builtIn) return;
-      taskMutationId.value = task.id;
-      planError.value = "";
-      try {
-        tasksConfig.value = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, {
-          action: "delete-task",
-          taskId: task.id
-        });
-        if (deletingTaskId.value === task.id) deletingTaskId.value = "";
-      } catch (error) {
-        planError.value = error instanceof Error ? error.message : String(error);
-      } finally {
-        taskMutationId.value = "";
-      }
-    }
-
-    async function patchUserTask(task: TaskItem, patch: Record<string, unknown>) {
-      if (!ensureTasksPluginEnabled()) return;
-      if (!activeProjectId.value || task.builtIn) return;
-      taskMutationId.value = task.id;
-      planError.value = "";
-      try {
-        tasksConfig.value = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, {
-          action: "update-task",
-          taskId: task.id,
-          ...patch
-        });
-      } catch (error) {
-        planError.value = error instanceof Error ? error.message : String(error);
-      } finally {
-        taskMutationId.value = "";
-      }
     }
 
     async function loadModelsConfig() {
@@ -5129,14 +4027,6 @@ export default defineComponent({
       }
     }
 
-    function scheduleRuntimeRefresh() {
-      if (isStreaming.value) return;
-      if (refreshTimer.value !== null) return;
-      refreshTimer.value = window.setTimeout(() => {
-        refreshTimer.value = null;
-        void refreshActiveRuntime({ mergeMessages: true });
-      }, 350);
-    }
 
     async function refreshActiveRuntime(options: {
       mergeMessages?: boolean;
@@ -5210,25 +4100,6 @@ export default defineComponent({
       return null;
     }
 
-    async function syncSessionListToRuntime() {
-      const requestSessionId = activeSessionId.value;
-      const requestViewRevision = runtimeViewRevision;
-      if (!requestSessionId || isBlankSession.value) return;
-      const state = await loadRuntimeState({ sessionId: requestSessionId, viewRevision: requestViewRevision });
-      if (!isCurrentRuntimeView(requestSessionId, requestViewRevision)) return;
-      if (state?.sessionId) {
-        activeSessionId.value = state.sessionId;
-      }
-      await loadProjectDetails(activeProjectId.value);
-      if (runtimeViewRevision !== requestViewRevision || isBlankSession.value) return;
-      if (state?.sessionId) {
-        activeSessionId.value = state.sessionId;
-        await loadMessages(sessions.value.find((session) => session.id === state.sessionId), {
-          viewRevision: requestViewRevision
-        });
-      }
-      await loadSessionTree(activeSessionId.value, requestViewRevision);
-    }
 
     async function selectRuntimeSession(sessionId: string, sessionFile?: string) {
       closeMobileDrawers();
@@ -5386,30 +4257,12 @@ export default defineComponent({
       fileTreeRefreshKey.value += 1;
     }
 
-    function openFileWorkspace(entry?: ProjectFile) {
-      const app = apps.value.find(item => item.renderer === "files");
-      if (!app) { appError.value = "文件尚未加载"; return; }
-      if (!app.available || !app.enabled) { appError.value = "文件应用已停用，请在应用管理中启用"; return; }
-      const revision = appProjectRevision;
-      void openApp(app).then(() => {
-        if (revision !== appProjectRevision) return;
-        const tab = appTabs.value.find(item => item.definition.key === app.key);
-        if (tab && entry) tab.navigation = { path: entry.path, type: entry.type === "folder" ? "folder" : "file", revision: (tab.navigation?.revision ?? 0) + 1 };
-      });
-    }
 
-    function closeFileWorkspace() {
-      const tab = appTabs.value.find(item => item.definition.renderer === "files");
-      if (tab) void closeApp(tab.definition.key);
-    }
 
-    function toggleFileWorkspace() {
-      if (activeAppTab.value?.definition.renderer === "files") closeFileWorkspace();
-      else openFileWorkspace();
-    }
 
     function handleFileWorkspaceChanged(reloaded = false) {
       fileTreeRefreshKey.value += 1;
+      void loadApps();
       if (reloaded) void refreshRuntimeAfterFileReload();
     }
 
@@ -5664,10 +4517,6 @@ export default defineComponent({
       modelTestResult.value = null;
     }
 
-    function toggleModelImageInput(model: ModelConfigModel) {
-      model.input = model.input.includes("image") ? model.input.filter((item) => item !== "image") : [...model.input, "image"];
-      if (!model.input.includes("text")) model.input = ["text", ...model.input];
-    }
 
     async function fetchProviderModels() {
       notice.value = "正在从供应商拉取模型...";
@@ -6477,76 +5326,11 @@ export default defineComponent({
       notice.value = `思考等级已切到“${thinkingLabel.value}”。`;
     }
 
-    async function setAutoCompaction(enabled: boolean) {
-      const sid = activeSessionId.value;
-      if (!sid) return;
-      try {
-        await sendAgentCommand(sid, { type: "set_auto_compaction", enabled });
-      } catch (error) {
-        notice.value = `自动总结设置失败：${error instanceof Error ? error.message : String(error)}`;
-        await loadRuntimeState();
-        return;
-      }
-      await loadRuntimeState();
-      notice.value = enabled ? "已开启自动总结。" : "已关闭自动总结。";
-    }
 
-    async function setAutoRetry(enabled: boolean) {
-      const sid = activeSessionId.value;
-      if (!sid) return;
-      try {
-        await sendAgentCommand(sid, { type: "set_auto_retry", enabled });
-      } catch (error) {
-        notice.value = `自动重试设置失败：${error instanceof Error ? error.message : String(error)}`;
-        await loadRuntimeState();
-        return;
-      }
-      await loadRuntimeState();
-      notice.value = enabled ? "已开启自动重试。" : "已关闭自动重试。";
-    }
 
-    async function abortRetry() {
-      const sid = activeSessionId.value;
-      if (!sid) return;
-      try {
-        await sendAgentCommand(sid, { type: "abort_retry" });
-      } catch (error) {
-        notice.value = `取消重试失败：${error instanceof Error ? error.message : String(error)}`;
-        return;
-      }
-      await loadRuntimeState();
-      notice.value = "已取消当前自动重试。";
-    }
 
-    async function setQueueMode(kind: "steering" | "followUp", mode: "all" | "one-at-a-time") {
-      const sid = activeSessionId.value;
-      if (!sid) return;
-      try {
-        await sendAgentCommand(sid, { type: kind === "steering" ? "set_steering_mode" : "set_follow_up_mode", mode });
-      } catch (error) {
-        notice.value = `队列模式设置失败：${error instanceof Error ? error.message : String(error)}`;
-        await loadRuntimeState();
-        return;
-      }
-      await loadRuntimeState();
-      notice.value = "队列模式已更新。";
-    }
 
-    function handleAutoCompactionChange(event: Event) {
-      const target = event.target;
-      if (target instanceof HTMLInputElement) {
-        void setAutoCompaction(target.checked);
-      }
-    }
 
-    function handleQueueModeChange(kind: "steering" | "followUp", event: Event) {
-      const target = event.target;
-      if (!(target instanceof HTMLSelectElement)) return;
-      const value = target.value;
-      if (value === "all" || value === "one-at-a-time") {
-        void setQueueMode(kind, value);
-      }
-    }
 
     async function copyMessage(message: ChatMessage) {
       try {
@@ -7392,25 +6176,8 @@ export default defineComponent({
       return { ...command, images: preparedMessage.images };
     }
 
-    function isProjectFileExpanded(file: ProjectFile) {
-      return expandedProjectFilePaths.value[file.path] ?? shouldProjectFileExpandByDefault(file);
-    }
 
-    function toggleProjectFile(file: ProjectFile) {
-      if (file.type !== "folder") return;
-      expandedProjectFilePaths.value = {
-        ...expandedProjectFilePaths.value,
-        [file.path]: !isProjectFileExpanded(file)
-      };
-    }
 
-    function handleProjectFileClick(file: ProjectFile) {
-      if (file.type === "folder") {
-        toggleProjectFile(file);
-        return;
-      }
-      void previewProjectFile(file);
-    }
 
     async function referenceProjectEntry(file: ProjectFile) {
       const kind = file.type === "folder" ? "文件夹" : "文件";
@@ -7474,9 +6241,6 @@ export default defineComponent({
       return { name: data.name, relativePath: data.relativePath };
     }
 
-    async function previewProjectFile(file: ProjectFile) {
-      openFileWorkspace(file);
-    }
 
 
     function openImageViewer(next: Omit<ImageViewerState, "naturalWidth" | "naturalHeight" | "zoom" | "fitMode">) {
@@ -7940,11 +6704,6 @@ export default defineComponent({
       return `${typeof height === "number" && Number.isFinite(height) ? Math.max(180, height) : 260}px`;
     }
 
-    function updateExtensionConfigField(field: PluginSchemaField, event: Event) {
-      const input = event.target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
-      const value = readPluginFieldInputValue(field, input);
-      updateExtensionConfigFieldValue(field, value);
-    }
 
     function updateExtensionConfigFieldValue(field: PluginSchemaField, value: unknown) {
       const resource = selectedExtension.value;
@@ -7962,19 +6721,7 @@ export default defineComponent({
       };
     }
 
-    function updatePluginPrimaryModelField(field: PluginSchemaField, event: Event) {
-      const input = event.target as HTMLSelectElement;
-      updateExtensionConfigFieldValue(field, input.value);
-    }
 
-    function updatePluginFallbackModelField(field: PluginSchemaField, value: string, event: Event) {
-      const input = event.target as HTMLInputElement;
-      const selected = splitPluginModelPatterns(pluginConfigFieldTextValue(field));
-      const next = input.checked
-        ? [...selected.filter((item) => item !== value), value]
-        : selected.filter((item) => item !== value);
-      updateExtensionConfigFieldValue(field, next.join("、"));
-    }
 
     function pluginModelOptionsForSelectedField(field: PluginSchemaField) {
       const kind = field.modelKind ?? "chat";
@@ -7984,38 +6731,11 @@ export default defineComponent({
       return pluginModelOptionsForField(field, options);
     }
 
-    function pluginFallbackModelSummary(field: PluginSchemaField) {
-      const selected = splitPluginModelPatterns(pluginConfigFieldTextValue(field));
-      if (selected.length === 0) return "未选择备用模型";
-      const labelByValue = new Map(pluginModelOptionsForSelectedField(field).map((option) => [option.value, option.label]));
-      const labels = selected.map((value) => labelByValue.get(value) ?? value);
-      return labels.length <= 2 ? labels.join("、") : `已选 ${labels.length} 个：${labels.slice(0, 2).join("、")}...`;
-    }
 
-    function pluginEnumLabel(field: PluginSchemaField, value: string) {
-      return field.enumLabels[value] ?? value;
-    }
 
-    function pluginItemEnumLabel(field: PluginSchemaField, value: string) {
-      return field.itemEnumLabels[value] ?? value;
-    }
 
-    function pluginArrayEnumSelected(field: PluginSchemaField, value: string) {
-      return Array.isArray(field.value) && field.value.includes(value);
-    }
 
-    function updatePluginArrayEnumField(field: PluginSchemaField, value: string, event: Event) {
-      const input = event.target as HTMLInputElement;
-      const selected = Array.isArray(field.value) ? field.value.filter((item): item is string => typeof item === "string") : [];
-      const next = input.checked
-        ? [...selected.filter((item) => item !== value), value]
-        : selected.filter((item) => item !== value);
-      updateExtensionConfigFieldValue(field, next);
-    }
 
-    function pluginModelOptionLabel(option: ModelPatternOption) {
-      return `${option.label} · ${option.providerLabel || option.provider}`;
-    }
 
     function handleExtensionConfigPanelMessage(event: MessageEvent) {
       if (event.origin !== window.location.origin) return;
@@ -8026,14 +6746,14 @@ export default defineComponent({
         if (app && data.packageId === app.packageId) { appPanelNeedsReload.value = true; appSaveStatus.value = "待保存并重载"; }
         return;
       }
-      if (data.type === "pinory:extension-config-dirty" || data.type === "piagentui:extension-config-dirty") {
+      if (data.type === "pinory:extension-config-dirty") {
         const resource = selectedExtension.value;
         if (!resource || data.path !== resource.path) return;
         extensionPanelNeedsReload.value = true;
         extensionSaveStatus.value = "待保存并重载";
         return;
       }
-      if (data.type !== "pinory:extension-config-group" && data.type !== "piagentui:extension-config-group") return;
+      if (data.type !== "pinory:extension-config-group") return;
       const resource = selectedExtension.value;
       if (!resource || data.path !== resource.path || typeof data.groupId !== "string") return;
       if (!extensionConfigGroups.value.some((group) => group.id === data.groupId)) return;
@@ -8041,12 +6761,6 @@ export default defineComponent({
       extensionAdvancedOpen.value = false;
     }
 
-    function toggleSecretField(path: string) {
-      visibleSecretFields.value = {
-        ...visibleSecretFields.value,
-        [path]: !visibleSecretFields.value[path]
-      };
-    }
 
     async function saveExtensionChanges() {
       if (!activeProjectId.value || !hasExtensionDraftChanges.value) return;
@@ -8140,11 +6854,6 @@ export default defineComponent({
       return skill.disableModelInvocation ? "允许模型自动看到该 Skill" : "从模型提示词隐藏该 Skill";
     }
 
-    function resourceScopeLabel(scope: ResourceItem["scope"]) {
-      if (scope === "project") return "项目";
-      if (scope === "global") return "全局";
-      return "内置";
-    }
 
     function extensionLevelLabel(resource: ResourceItem) {
       if (resource.extensionLevel === "project") return "项目插件";
@@ -8160,17 +6869,6 @@ export default defineComponent({
       return extensionCanUseGlobalScope(resource) ? extensionConfigScope.value : "project";
     }
 
-    function extensionStatusLabel(resource: ResourceItem) {
-      const draft = extensionDraft(resource);
-      const prefix = extensionDraftChanged(resource) ? "待保存：" : "";
-      if (!extensionCanUseGlobalScope(resource)) {
-        return prefix + (draft.projectEnabled ? "本项目启用" : "本项目停用");
-      }
-      if (draft.projectEnabled === true) return prefix + "本项目启用";
-      if (draft.projectEnabled === false) return prefix + "本项目停用";
-      if (draft.globalEnabled) return prefix + "继承全局启用";
-      return prefix + "未启用";
-    }
 
     function shortPath(path: string) {
       const normalized = path.replace(/\\/g, "/");
@@ -8621,14 +7319,6 @@ export default defineComponent({
       });
     });
 
-    watch([activeDialog, settingsCategory, hasActiveLoopRun], () => {
-      if (activeDialog.value === "settings" && settingsCategory.value === "tasks" && hasActiveLoopRun.value) {
-        scheduleTasksPolling();
-      } else {
-        stopTasksPolling();
-      }
-    });
-
     watch(
       () => visibleMessages.value.length,
       () => {
@@ -8781,8 +7471,6 @@ export default defineComponent({
     scheduleSecretConfirmationPolling();
     void initializeApp();
     onBeforeUnmount(() => {
-      appProjectRevision++;
-      for (const tab of [...appTabs.value]) void closeApp(tab.definition.key, true);
       if (mobileLayoutMediaQuery) {
         mobileLayoutMediaQuery.removeEventListener("change", handleMobileLayoutChange);
       }
@@ -8824,7 +7512,7 @@ export default defineComponent({
 
     return {
       uninstallApp, appDraft, appProjectEnabled, toggleAppEnabled, appConfigScope, appAdvancedOpen, visibleAppFields, selectedAppFields, hiddenAppFieldCount, hasAppDraftChanges, appSaveStatus, appConfigPanelUrl, updateAppConfigFieldValue, saveAppChanges,
-      extensionTab, selectedAppKey, selectedApp, selectExtensionTab, selectApp, setAppAvailability, appAvailabilityBusy,
+      extensionTab, selectedApp, selectExtensionTab, selectApp, appAvailabilityBusy,
       appDirty, closeConfirmAppKey, isAppDrawerMode,
       secretApprovalRequest,
       secretApprovalStatus,
@@ -8845,22 +7533,16 @@ export default defineComponent({
       authUsername,
       authPassword,
       authError,
-      agentPhase,
       turnPlan,
       isTurnPlanExpanded,
       turnPlanProgressLabel,
       turnPlanCurrentLabel,
-      abortCompaction,
       apiKeyInput,
       topPanelTriggerGroup,
       topPanelPopover,
-      agentHealth,
-      activeModel,
       activeProject,
-      activeProjectFiles,
       activeProjectId,
       apps,
-      appConnections,
       appTabs,
       activeAppKey,
       activeAppTab,
@@ -8874,21 +7556,17 @@ export default defineComponent({
       isChatDrawerOpen,
       togglePinnedApp,
       appIsPinned,
-      loadApps,
       openApp,
       closeApp,
       handleAppChanged,
       handleAppInvalidated,
-      openChatDrawer,
       closeChatDrawer,
       addManualModel,
-      abortRetry,
       apiOptions,
       attachmentImageSrc,
       thinkingCompatOptions,
       sessionAffinityOptions,
       activeTopPanel,
-      agentState,
       cancelDeleteSession,
       cancelRenameProject,
       cancelRenameSession,
@@ -8896,21 +7574,17 @@ export default defineComponent({
       isAttachmentDragActive,
       isUploadingAttachments,
       pendingAttachmentUploadCount,
-      availableThinkingLevels,
       availableSendThinkingLevels,
       collapsedSessionIds,
-      configSummary,
       compactError,
       compactStatus,
       compactStatusKind,
       closeComposerPopovers,
-      capabilities,
       capabilitySearch,
       visibleCapabilities,
       selectedCapabilities,
       selectedCapabilityIds,
       selectedCapabilityButtonLabel,
-      customPlanTasks,
       completedUserTasks,
       customProjectError,
       customProjectMode,
@@ -8918,9 +7592,7 @@ export default defineComponent({
       customProjectInput,
       projectPicker,
       deletingSessionId,
-      activeSession,
       activeSessionId,
-      activeThinkingLevel,
       draft,
       draftInput,
       composerForm,
@@ -8934,9 +7606,7 @@ export default defineComponent({
       closeRightPanel,
       fetchedProviderModelIds,
       hasFetchedProviderModels,
-      isExplorerOpen,
       fileTreeRefreshKey,
-      hasEarlierMessages,
       hasEarlierConversationMessages,
       isBlankSession,
       isBlankSessionStart,
@@ -8972,9 +7642,7 @@ export default defineComponent({
       isChatModelConfigDirty,
       isCapabilityModelConfigDirty,
       isRefreshingAll,
-      isRefreshingFiles,
       refreshAllDone,
-      refreshFilesDone,
       gitReviewSummary,
       gitReviewChangeCount,
       gitReviewAdditions,
@@ -9001,16 +7669,7 @@ export default defineComponent({
       isActiveUserMessage,
       isCollapsibleUserMessage,
       isUserMessageExpanded,
-      loadProjectDetails,
-      loadEarlierMessages,
       showEarlierConversationMessages,
-      loadPromptFiles,
-      loadResources,
-      loadSessionTree,
-      refreshProjectFiles,
-      openFileWorkspace,
-      closeFileWorkspace,
-      toggleFileWorkspace,
       handleFileWorkspaceChanged,
       openImageViewer,
       messages,
@@ -9020,17 +7679,15 @@ export default defineComponent({
       messageContent,
       showJumpToBottom,
       models,
-      modelsConfig,
       activeModelManagerTab,
       showModelDefaults, modelManagerFilter, modelManagerSearch, visibleProviderTreeItems,
-      providerCapabilityNodes, standaloneCapabilityNodes, matchesModelFilter, selectProviderCapability, addProviderCapability, handleAddProviderCapability,
+      providerCapabilityNodes, standaloneCapabilityNodes, matchesModelFilter, selectProviderCapability, handleAddProviderCapability,
       defaultChatModelDraft, defaultChatModelOptions, openModelDefaults,
       providerModelSearch, filteredFetchedProviderModels, selectFilteredFetchedModels, applyFetchedModelSelection, providerCatalogStatus, catalogStatusLabel,
       capabilityModelSearch, capabilityCatalogStatus, capabilityConnection,
       selectedModelConnection, selectedModelCapabilityState, capabilityStateLabel, resetChatConnection, resetCapabilityConnection,
       modelTestKind, selectedModelAvailability,
       activeChatProviderKey,
-      chatProviderTreeItems,
       capabilityModelDrafts,
       activeCapabilityGroup,
       activeCapabilityKind,
@@ -9043,8 +7700,7 @@ export default defineComponent({
       isCapabilityToolEnabled,
       handleCapabilityToolEnabledChange,
       capabilityManagerTabs,
-      capabilityApiOptions,
-      providerProfiles, providerProfileDraft, applyProviderProfile, providerSupportsChat, capabilitySelectableProviders,
+      providerProfiles, providerProfileDraft, applyProviderProfile, providerSupportsChat,
       capabilityProtocolRecommendation, capabilityProtocolTitle, changeCapabilityProtocol, capabilityProvider, capabilityVisibleProtocolOptions,
       capabilityProviderOptions,
       capabilityFetchedModels,
@@ -9072,12 +7728,10 @@ export default defineComponent({
       submitModelAuthPrompt,
       logoutModelOAuth,
       modelTestResult,
-      notice,
       planError,
       planForm,
       newTaskText,
       taskDraft,
-      taskDraftTargetId,
       tasksDisabledMessage,
       taskChannelOptions,
       isTaskDraftVisible,
@@ -9086,15 +7740,9 @@ export default defineComponent({
       deletingTaskId,
       planMinutes,
       planSaveStatus,
-      planTickMinutes,
       extensionResources,
-      enabledExtensionCount,
-      existingPromptFiles,
       branchRows,
       branchEmptyText,
-      promptFiles,
-      promptResources,
-      previewProjectFile,
       imageViewer,
       imageViewerViewport,
       imageViewerImage,
@@ -9110,22 +7758,16 @@ export default defineComponent({
       providerDeveloperRoleMode,
       providerDisplayNameDraft,
       providerNameDraft,
-      providerNameOriginal,
       projects,
-      resources,
       renamingSessionId,
       rightPanelToggleTitle,
       sendModel,
       sendModelId,
       sendThinkingLevel,
-      settingsPanel,
-      settingsResourceCount,
       selectedModelDraft,
       selectedModelUsesOpenAICompat,
-      selectedModelEffectiveApi,
       selectedModelUsesOpenAICompletions,
       selectedModelThinkingSummary,
-      providerUsesOpenAICompat,
       selectedModelIndex,
       selectedPlanTaskId,
       selectedFetchedModelIds,
@@ -9137,7 +7779,6 @@ export default defineComponent({
       sidebarToggleTitle,
       showApiKey,
       systemPrompt,
-      skillResources,
       skills,
       selectedSkill,
       selectedSkillPath,
@@ -9147,8 +7788,6 @@ export default defineComponent({
       skillCanToggleModelInvocation,
       skillToggleTitle,
       taskMutationId,
-      taskDraftModeLabel,
-      taskDraftScheduleLabel,
       taskDraftSourceLabel,
       taskDraftEveryMinutes,
       setTaskDraftEveryMinutes,
@@ -9182,12 +7821,10 @@ export default defineComponent({
       installingSkillPackage,
       thinkingLabel,
       thinkingLevels,
-      thinkingLevelDescriptions,
       directoryRestriction,
       executionProfile,
       approvalMode,
       directoryRestrictionOptions,
-      directoryRestrictionLabel,
       isSavingExecutionPolicy,
       testingModelKey,
       tools,
@@ -9195,10 +7832,8 @@ export default defineComponent({
       currentToolPreset,
       currentToolPresetLabel,
       activeToolSummary,
-      phaseLabel,
       topbarStats,
       tokenBreakdownRows,
-      displayedConversationMessages,
       renderedConversationMessages,
       visibleStreamingMessage,
       visibleMessages,
@@ -9233,12 +7868,8 @@ export default defineComponent({
       startDeleteUserTask,
       cancelDeleteUserTask,
       confirmDeleteUserTask,
-      selectProviderConfig,
-      selectProviderSettings,
       setFetchedModelSelected,
       setPlanMinutes,
-      setPlanTickMinutes,
-      setUserTaskCompleted,
       setUserTaskCompletedFromEvent,
       startDeleteProject,
       forkFromMessage,
@@ -9256,8 +7887,6 @@ export default defineComponent({
       handleThinkingLevelModeChange,
       handleThinkingLevelValueInput,
       handleCapabilityQuickFocusOut,
-      handleAutoCompactionChange,
-      handleQueueModeChange,
       openDefaultProject,
       openCustomProject,
       openDialog,
@@ -9283,7 +7912,6 @@ export default defineComponent({
       referenceProjectEntry,
       referenceMediaBlock,
       canReferenceMediaBlock,
-      handleProjectFileClick,
       handleAttachmentChange,
       searchSkills,
       installSkillPackage,
@@ -9293,66 +7921,41 @@ export default defineComponent({
       applyResourceImport,
       toggleExtensionResource,
       saveExtensionChanges,
-      resetExtensionDrafts,
       extensionGlobalEnabled,
       extensionProjectEnabled,
       hasExtensionDraftChanges,
       isSavingExtensions,
-      extensionTogglePath,
       extensionError,
       extensionSaveStatus,
       selectedExtension,
       selectedExtensionPath,
       extensionConfigScope,
       extensionAdvancedOpen,
-      selectedExtensionFields,
       visibleExtensionFields,
       hiddenExtensionFieldCount,
       selectedExtensionHasConfig,
-      visibleSecretFields,
-      resourceScopeLabel,
       extensionLevelLabel,
       extensionCanUseGlobalScope,
       extensionConfigScopeFor,
-      extensionStatusLabel,
       mcpServerSummary,
       mcpServerRuntimeLabel,
       mcpServerRuntimeTitle,
       uninstallExtensionResource,
       selectExtensionResource,
       extensionConfigPanelUrl,
-      extensionConfigPanelHeight,
-      updateExtensionConfigField, updateExtensionConfigFieldValue,
-      updatePluginPrimaryModelField,
-      updatePluginFallbackModelField,
-      updatePluginArrayEnumField,
-      toggleSecretField,
-      pluginConfigFieldTextValue,
+      extensionConfigPanelHeight, updateExtensionConfigFieldValue,
       pluginModelOptionsForField: pluginModelOptionsForSelectedField,
-      pluginEnumLabel,
-      pluginItemEnumLabel,
-      pluginArrayEnumSelected,
-      pluginModelOptionLabel,
-      pluginFallbackModelSelected,
-      pluginFallbackModelSummary,
-      isModelPrimaryPluginField,
-      isModelFallbackPluginField,
       applyToolPreset,
       refreshAll,
-      refreshSettingsData,
-      refreshHealth,
-      resizeDraftInput,
       scrollMessagesToBottom,
       selectProject,
       selectSession,
       sendSteer,
       sendFollowUp,
-      setAutoRetry,
       selectModelDraft,
       openFilePicker,
       removeAttachment,
       removeManualModel,
-      resetProviderDraft,
       startDeleteSession,
       startColumnResize,
       startRenameProject,
@@ -9375,7 +7978,6 @@ export default defineComponent({
       applyCapabilityQuickDefaultModel,
       openCapabilityQuickManager,
       openCapabilityQuickSettings,
-      applyCapabilityProvider,
       handleCapabilityProviderChange,
       resetCapabilityModelDetails,
       fetchCapabilityModels,
@@ -9384,13 +7986,11 @@ export default defineComponent({
       capabilityModelTitle,
       themeToggleTitle,
       toggleProjectMenu,
-      isProjectFileExpanded,
       toggleRightPanel,
       selectRightPanelTab,
       toggleSidebar,
       toggleTheme,
       toggleTopPanel,
-      toggleModelImageInput,
       openMessageImage,
       closeImageViewer,
       handleImageViewerLoad,
@@ -9404,13 +8004,11 @@ export default defineComponent({
       canForkFromMessage,
       hasSessionChildren,
       toggleSessionCollapsed,
-      assistantOrderedBlocks,
       messageDisplayBlocks,
       codeBlockId,
       codeBlockLanguage,
       messageImageSrc,
       messageVideoSrc,
-      assistantMetaLabel,
       assistantTurnMetaLabel,
       assistantTurnUsageLabel,
       formatStreamingSpeed,
@@ -9422,14 +8020,12 @@ export default defineComponent({
       assistantErrorTitle,
       assistantDisplayItems,
       shouldShowAssistantReplyDivider,
-      hasCompletedAssistantProcess,
       shouldShowCompletedAssistantProcess,
       isCompletedAssistantProcessExpanded,
       toggleCompletedAssistantProcess,
       shouldShowAssistantDisplayItem,
       shouldHideAssistantProcessMessage,
       completedAssistantProcessLabel,
-      formatUsage,
       isAssistantTurnContinuation,
       isAssistantTurnFinal,
       isAssistantProcessActive,
@@ -9437,16 +8033,8 @@ export default defineComponent({
       shouldShowAssistantHeader,
       shouldShowAssistantFooter,
       shouldVirtualizeMessage,
-      isToolCallBlockExpanded,
-      toolCallInputText,
-      toolCallPreview,
-      toolCallStatus,
-      toolCallTitle,
       toolActivityItems,
       toolMessageActivityItems,
-      toolMessagePreview,
-      toolMessageOutput,
-      toolMessageStatus,
       toggleToolActivity,
       toggleUserMessageExpansion,
       taskScheduleLabel,
@@ -9469,9 +8057,6 @@ export default defineComponent({
       runStatusLabel,
       runTimeLabel,
       runTriggerLabel,
-      tasksConfig,
-      setThinkingLevelMode,
-      setThinkingLevelValue,
       shortPath,
       skillSourceLabel,
       thinkingLevelMode,
@@ -10063,29 +8648,6 @@ function readOptionalString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-function visibleProjectFiles(files: ProjectFile[], expandedPaths: Record<string, boolean>): ProjectFile[] {
-  const result: ProjectFile[] = [];
-  const collapsedDepths: number[] = [];
-
-  for (const file of files) {
-    while (collapsedDepths.length > 0 && collapsedDepths[collapsedDepths.length - 1] >= file.depth) {
-      collapsedDepths.pop();
-    }
-    if (collapsedDepths.length > 0) continue;
-
-    result.push(file);
-    const isExpanded = expandedPaths[file.path] ?? shouldProjectFileExpandByDefault(file);
-    if (file.type === "folder" && !isExpanded) {
-      collapsedDepths.push(file.depth);
-    }
-  }
-
-  return result;
-}
-
-function shouldProjectFileExpandByDefault(file: ProjectFile): boolean {
-  return file.depth < 1 && file.path.replace(/\\/g, "/").toLowerCase() !== ".pi";
-}
 
 function readNumber(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
@@ -10098,21 +8660,6 @@ function isThinkingLevelId(value: unknown): value is ThinkingLevelId {
 function normalizeToolEntries(value: ToolEntry[] | { tools?: ToolEntry[] } | undefined): ToolEntry[] {
   if (Array.isArray(value)) return value;
   return value?.tools ?? [];
-}
-
-function createTaskChannelOptions(resources: ResourceItem[]): TaskChannelOption[] {
-  const result: TaskChannelOption[] = [];
-  const seen = new Set<string>();
-  for (const resource of resources) {
-    if (!resource.enabled) continue;
-    const channels = resource.manifest?.channels ?? {};
-    for (const [id, channel] of Object.entries(channels)) {
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      result.push({ id, label: channel.label || id });
-    }
-  }
-  return result;
 }
 
 function pluginSchemaFields(resource: { manifest?: ExtensionConfigDeclaration }, config: Record<string, unknown>): PluginSchemaField[] {
@@ -10189,13 +8736,7 @@ function pluginModelOptionsForField(field: PluginSchemaField, options: ModelPatt
   return [...missingOptions, ...options];
 }
 
-function pluginFallbackModelSelected(field: PluginSchemaField, value: string): boolean {
-  return splitPluginModelPatterns(pluginConfigFieldTextValue(field)).includes(value);
-}
 
-function isModelPrimaryPluginField(field: PluginSchemaField): boolean {
-  return field.path.endsWith(".model.primary");
-}
 
 function isModelFallbackPluginField(field: PluginSchemaField): boolean {
   return field.path.endsWith(".model.fallbacks");
@@ -10703,44 +9244,15 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function formatDurationLabel(ms: number): string {
-  const minutes = Math.round(ms / 60000);
-  if (minutes < 60) return `${minutes} 分钟`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 48) return `${hours} 小时`;
-  return `${Math.round(hours / 24)} 天`;
-}
-
-function formatPlanTime(value: string): string {
-  const ms = Date.parse(value);
-  if (!Number.isFinite(ms)) return value;
-  return new Intl.DateTimeFormat("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit"
-  }).format(new Date(ms));
-}
-
-function clampIntegerInput(value: number, min: number, max: number): number {
-  if (!Number.isFinite(value)) return min;
-  return Math.min(max, Math.max(min, Math.floor(value)));
-}
-
-function clampDurationMs(value: number, min: number, max: number): number {
-  if (!Number.isFinite(value)) return min;
-  return Math.min(max, Math.max(min, Math.floor(value)));
-}
-
 function readStoredNumber(key: string, fallback: number): number {
-  const value = readBrandStorage(key);
+  const value = readLocalStorage(key);
   if (value === null) return fallback;
   const parsed = Number.parseInt(value, 10);
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
 function resolveInitialProjectId(projects: Project[]): string {
-  const storedProjectId = readBrandStorage(activeProjectStorageKey);
+  const storedProjectId = readLocalStorage(activeProjectStorageKey);
   if (storedProjectId && projects.some((project) => project.id === storedProjectId)) return storedProjectId;
   return projects[0]?.id ?? "";
 }

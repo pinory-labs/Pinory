@@ -34,7 +34,7 @@ const turnPlanParameters = Type.Object({
   }))
 });
 
-export default function piAgentUiTurnPlan(pi: ExtensionAPI): void {
+export default function pinoryTurnPlan(pi: ExtensionAPI): void {
   let revision = 0;
   let items: TurnPlanItem[] = [];
 

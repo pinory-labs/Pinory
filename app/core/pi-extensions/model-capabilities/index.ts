@@ -25,7 +25,6 @@ import { isCapabilityToolEnabledInProject, readProjectRuntimeSettings } from "..
 import { mergeCapabilityRequestDefaults, speechAudioFormats, type CapabilityRequestDefaults } from "../../../shared/capability-request-defaults.ts";
 import { speechParameterRules, openRouterVideoCapabilities, adaptMediaInputParameters } from "../../../shared/provider-capabilities.ts";
 import type { MediaModelCapabilities } from "../../../shared/media-capabilities.ts";
-import { capabilityConnectionBaseUrl } from "../../../shared/provider-profiles.ts";
 import { resolveModelConnection } from '../../../shared/model-connections.ts';
 import { requestResponsesImage } from "./responses-image.ts";
 import { registerPiImageModel, requestPiImage } from "./pi-images.ts";
@@ -140,7 +139,7 @@ const generationParameterGuidance = "Only pass generation options explicitly req
 
 const mediaTaskQuickResultWaitMs = 1_000;
 
-export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
+export default function pinoryModelCapabilities(pi: ExtensionAPI): void {
   const deliverPendingTasks = (_event: unknown, ctx: ExtensionContext) => {
     const sessionId = ctx.sessionManager.getSessionId();
     getMediaTaskRegistry().deliverPending(sessionId, (record) => deliverMediaTaskMessage(pi, ctx, record));
@@ -407,7 +406,7 @@ export default function piAgentUiModelCapabilities(pi: ExtensionAPI): void {
 }
 
 function readEnabledCapabilityKinds(): Set<ExecutableCapabilityKind> {
-  const raw = process.env.PINORY_MODEL_CAPABILITY_KINDS ?? process.env.PIAGENTUI_MODEL_CAPABILITY_KINDS ?? "";
+  const raw = process.env.PINORY_MODEL_CAPABILITY_KINDS ?? "";
   const allowed = new Set<ExecutableCapabilityKind>(["imageGeneration", "videoGeneration", "textToSpeech", "speechToText"]);
   return new Set(raw.split(",").filter((item): item is ExecutableCapabilityKind => allowed.has(item as ExecutableCapabilityKind)));
 }
@@ -424,7 +423,7 @@ function resolveCapabilityModel(kind: ExecutableCapabilityKind, requested: strin
     throw new Error(`${capabilityKindLabel(kind)} 能力模型未配置`);
   }
 
-  const model = findCapabilityModel(kind, enabledModels, group.defaultModel, requested);
+  const model = findCapabilityModel(enabledModels, group.defaultModel, requested);
   const provider = config.providers.find((item) => item.name === model.provider);
   const connection = resolveModelConnection(provider, model, kind);
   const baseUrl = connection.baseUrl;
@@ -448,7 +447,6 @@ export function resolveCapabilityTimeoutMs(
 }
 
 function findCapabilityModel(
-  kind: UiModelCapabilityKind,
   models: UiCapabilityModelConfig[],
   defaultModel: string,
   requested: string
@@ -1203,7 +1201,7 @@ export function speechToolParameters(kind: "textToSpeech" | "speechToText", mode
 }
 
 export class CapabilityRequestTimeoutError extends Error {
-  readonly code = "PIAGENTUI_CAPABILITY_REQUEST_TIMEOUT";
+  readonly code = "PINORY_CAPABILITY_REQUEST_TIMEOUT";
   readonly timeoutMs: number;
 
   constructor(operation: string, timeoutMs: number, cause?: unknown) {
@@ -1217,7 +1215,7 @@ export class CapabilityRequestTimeoutError extends Error {
 }
 
 export class CapabilityTransportError extends Error {
-  readonly code = "PIAGENTUI_CAPABILITY_TRANSPORT_ERROR";
+  readonly code = "PINORY_CAPABILITY_TRANSPORT_ERROR";
 
   constructor(operation: string, cause: unknown) {
     const details = formatTransportErrorCause(cause);
@@ -1230,7 +1228,7 @@ export class CapabilityTransportError extends Error {
 }
 
 export class CapabilityRequestSetupError extends Error {
-  readonly code = "PIAGENTUI_CAPABILITY_REQUEST_SETUP_ERROR";
+  readonly code = "PINORY_CAPABILITY_REQUEST_SETUP_ERROR";
 
   constructor(operation: string, cause: unknown) {
     const details = formatTransportErrorCause(cause);
@@ -1243,7 +1241,7 @@ export class CapabilityRequestSetupError extends Error {
 }
 
 export class CapabilityUpstreamResponseError extends Error {
-  readonly code = "PIAGENTUI_CAPABILITY_UPSTREAM_ERROR";
+  readonly code = "PINORY_CAPABILITY_UPSTREAM_ERROR";
   readonly status?: number;
 
   constructor(message: string, status?: number) {
@@ -1261,7 +1259,7 @@ class VideoGenerationTaskFailedError extends CapabilityUpstreamResponseError {
 }
 
 class VideoTaskQueryError extends Error {
-  readonly code = "PIAGENTUI_CAPABILITY_TASK_QUERY_ERROR";
+  readonly code = "PINORY_CAPABILITY_TASK_QUERY_ERROR";
 
   constructor(message: string, cause: unknown) {
     super(`${message}。视频生成已提交，但无法确认上游最终状态，请勿重复提交生成请求。`, { cause });
@@ -1270,7 +1268,7 @@ class VideoTaskQueryError extends Error {
 }
 
 class MediaOutputSaveError extends Error {
-  readonly code = "PIAGENTUI_MEDIA_OUTPUT_SAVE_ERROR";
+  readonly code = "PINORY_MEDIA_OUTPUT_SAVE_ERROR";
 
   constructor(operation: string, cause: unknown) {
     const details = formatTransportErrorCause(cause);
@@ -2024,7 +2022,7 @@ function writeMediaTaskAttachment(
   operation: string
 ): string {
   const { attachmentsDir, target } = resolveAttachmentTarget(cwd, requestedName, fallbackName);
-  const temporaryFile = join(attachmentsDir, `.piagentui-${randomUUID()}.partial`);
+  const temporaryFile = join(attachmentsDir, `.pinory-${randomUUID()}.partial`);
   try {
     writeFileSync(temporaryFile, bytes);
     renameSync(temporaryFile, target);
@@ -2372,7 +2370,7 @@ function getReferenceImageProcessor(): ReturnType<typeof createRastermill> {
       outputPixels: mediaInputProcessorMaxPixels
     },
     temp: {
-      prefix: "piagentui-img-"
+      prefix: "pinory-img-"
     }
   });
   return referenceImageProcessor;

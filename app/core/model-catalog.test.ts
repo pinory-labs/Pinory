@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, renameSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { after, test } from 'node:test';
 import { parseChatModelMetadata, resolveCapability, metadataThinkingMap } from '../shared/chat-model-capabilities.ts';
-import { migrateRuntimeLayout } from './runtime-layout.ts';
 
 const home = mkdtempSync(join(tmpdir(), 'pi-catalog-'));
-process.env.PIAGENTUI_HOME = home;
 process.env.PINORY_HOME = home;
 process.env.PINORY_CACHE_DIR = join(home, '.pi', 'cache');
 const { fetchChatModelCatalog } = await import('./provider-model-catalog.ts');
@@ -28,7 +26,7 @@ test('catalog capabilities distinguish unknown, explicit negatives and mandatory
   assert.equal(resolveCapability('unsupported', true), false);
 });
 
-test('catalog metadata survives cache migration without network reads and remains isolated by account and URL', async () => {
+test('catalog metadata persists without additional network reads and remains isolated by account and URL', async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
   globalThis.fetch = async () => {
@@ -40,12 +38,6 @@ test('catalog metadata survives cache migration without network reads and remain
     const catalog = await fetchChatModelCatalog('https://catalog.example/v1', 'key-a', 'openai-completions');
     assert.equal(catalog.catalogSource, 'live');
     assert.equal(catalog.chatModelMetadata!['catalog-model']!.vision, true);
-    const legacyFile = join(home, '.pi', 'model-catalog-cache.json');
-    const currentFile = join(home, '.pi', 'cache', 'model-catalog-cache.json');
-    renameSync(currentFile, legacyFile);
-    migrateRuntimeLayout({ appHomeDir: home, runtimeHomeDir: join(home, 'runtime-home'),
-      hostStateDir: join(home, '.pi', 'pinory'), cacheDir: join(home, '.pi', 'cache') });
-    assert.equal(existsSync(legacyFile), false);
     assert.equal(readCachedModelCatalog('https://catalog.example/v1', 'key-a', 'openai-completions')?.chatModelMetadata!['catalog-model']!.vision, true);
     assert.equal(readCachedModelCatalog('https://catalog.example/v1', 'key-b', 'openai-completions'), undefined);
     assert.equal(readCachedModelCatalog('https://different.example/v1', 'key-a', 'openai-completions'), undefined);
@@ -78,11 +70,11 @@ test('an empty server catalog is a successful response and never replaced by old
   } finally { globalThis.fetch = originalFetch; }
 });
 
-test('missing legacy capability fields retain automatic modes', () => {
+test('omitted capability choices retain automatic modes', () => {
   const modelsPath = join(home, '.pi', 'models.json');
   const original = readFileSync(modelsPath, 'utf8');
   try {
-    writeFileSync(modelsPath, JSON.stringify({ providers: { legacy: { baseUrl: 'https://legacy.example/v1', apiKey: 'legacy-key',
+    writeFileSync(modelsPath, JSON.stringify({ providers: { fixture: { baseUrl: 'https://fixture.example/v1', apiKey: 'fixture-key',
       api: 'openai-completions', models: [{ id: 'unknown' }, { id: 'explicit', reasoning: false, input: ['text'] }] } } }));
     const models = readModelsConfig().providers[0]!.models;
     assert.equal(models[0]!.reasoningMode, 'auto');

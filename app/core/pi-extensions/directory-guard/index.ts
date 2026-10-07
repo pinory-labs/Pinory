@@ -6,7 +6,7 @@ import {
 } from "../../directory-guard.ts";
 import { enforceExecutionAsync } from "../../execution-policy.ts";
 
-export default function piAgentUiDirectoryGuard(pi: ExtensionAPI) {
+export default function pinoryDirectoryGuard(pi: ExtensionAPI) {
   let enabled = false;
 
   pi.on("session_start", (_event, ctx) => {

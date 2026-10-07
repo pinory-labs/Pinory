@@ -41,8 +41,8 @@ test("keeps markdown media parsing for assistants and media-producing tools", ()
 });
 
 test("projects visible media task events as assistant messages in the live flow", () => {
-  assert.equal(normalizeRuntimeMessageRole("custom", "piagentui.media-task", true), "assistant");
-  assert.equal(normalizeRuntimeMessageRole("custom", "piagentui.media-task", false), null);
+  assert.equal(normalizeRuntimeMessageRole("custom", "pinory.media-task", true), "assistant");
+  assert.equal(normalizeRuntimeMessageRole("custom", "pinory.media-task", false), null);
   assert.equal(normalizeRuntimeMessageRole("custom", "unrelated", true), null);
 });
 

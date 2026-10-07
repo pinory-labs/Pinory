@@ -13,8 +13,8 @@ test("HTTP functional-model save preserves capabilities, removes preferences and
   mkdirSync(join(root, ".pi"));
   const modelsPath = join(root, ".pi", "models.json");
   const old = JSON.stringify({ providers: { fixture: { apiKey: "fixture-key", headers: { "x-keep": "yes" }, models: [] } },
-    other: { keep: true }, piagentui: { capabilityModels: { videoGeneration: { defaultModel: "fixture/agnes-video-2.5-flash", models: [{
-      id: "agnes-video-2.5-flash", provider: "fixture", api: "agnes-video-async", defaultVideoSize: "720P", maxInputImages: 5
+    other: { keep: true }, pinory: { capabilityModels: { videoGeneration: { defaultModel: "fixture/agnes-video-2.5-flash", models: [{
+      id: "agnes-video-2.5-flash", provider: "fixture", api: "agnes-video-async", capabilities: { maxInputImages: 5 }
     }] } } } });
   writeFileSync(modelsPath, old);
   const socket = createServer();
@@ -23,7 +23,7 @@ test("HTTP functional-model save preserves capabilities, removes preferences and
   const port = (socket.address() as { port: number }).port;
   await new Promise<void>(resolve => socket.close(() => resolve()));
   const child = spawn(process.execPath, ["--experimental-strip-types", fileURLToPath(new URL("./server.ts", import.meta.url))], {
-    env: { ...process.env, PIAGENTUI_HOME: root, PIAGENTUI_PORT: String(port), PIAGENTUI_HOST: "127.0.0.1", PIAGENTUI_SECRET_BROKER_URL: `http://127.0.0.1:${port}` },
+    env: { ...process.env, PINORY_HOME: root, PINORY_PORT: String(port), PINORY_HOST: "127.0.0.1", PINORY_SECRET_BROKER_URL: `http://127.0.0.1:${port}` },
     stdio: ["ignore", "pipe", "pipe"]
   });
   const ready = new Promise<void>((resolveReady, reject) => {

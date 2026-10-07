@@ -12,7 +12,9 @@ if ($expectedParent -ne $resolvedRoot -or [System.IO.Path]::GetFileName($nodeMod
   throw "Refusing to prepare dependencies outside the project root: $nodeModules"
 }
 
-if (Test-Path -LiteralPath (Join-Path $nodeModules ".modules.yaml")) {
+$dependencyNode = Join-Path $resolvedRoot "runtime/node/node.exe"
+& $dependencyNode (Join-Path $resolvedRoot "scripts/check-dependencies.mjs") $resolvedRoot
+if ($LASTEXITCODE -eq 0) {
   exit 0
 }
 

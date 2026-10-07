@@ -3,7 +3,7 @@ param([string]$ReportPath = 'reports/pinory-kernel-plan-2026-10-03/startup-clean
 $ErrorActionPreference = 'Stop'
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
 $nodePath = Join-Path $workspaceRoot 'runtime\node\node.exe'
-$cleanupPath = Join-Path $PSScriptRoot 'stop-piagentui.ps1'
+$cleanupPath = Join-Path $PSScriptRoot 'stop-pinory.ps1'
 
 function New-MockProcess([int]$Id, [int]$ParentId, [string]$Name, [string]$Command, [string]$Executable) {
   [pscustomobject]@{ ProcessId = $Id; ParentProcessId = $ParentId; Name = $Name; CommandLine = $Command; ExecutablePath = $Executable }

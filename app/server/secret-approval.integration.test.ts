@@ -8,10 +8,10 @@ import { join } from "node:path";
 import test from "node:test";
 
 test("HTTP approval unlocks inline, preserves failed requests, reuses task grants and revokes on end", { timeout: 60_000 }, async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-approval-http-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-approval-http-"));
   mkdirSync(join(root, ".pi"));
   writeFileSync(join(root, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: {
-    "pi-secrets-local": { enabled: true }, "pi-browser-automation": { enabled: true }
+    "pi-secrets-local": { enabled: true }, "pinory-browser": { enabled: true }
   } } }));
   const socket = createServer();
   socket.listen(0, "127.0.0.1");
@@ -24,10 +24,10 @@ test("HTTP approval unlocks inline, preserves failed requests, reuses task grant
     const { listProjects } = await import(${JSON.stringify(new URL("../core/project-store.ts", import.meta.url).href)});
     const project = listProjects()[0];
     const token = secretBroker().registerRuntime({ projectId: project.id, projectPath: project.path,
-      pluginId: "pi-browser-automation", runtimeId: "test-runtime",
+      pluginId: "pinory-browser", runtimeId: "test-runtime",
       permissions: [{ provider: "local", actions: ["browser_type", "api_auth"] }] });
     process.send({ projectId: project.id, token });
-  `], { env: { ...process.env, PIAGENTUI_HOME: root, PIAGENTUI_PORT: String(port), PIAGENTUI_HOST: "127.0.0.1", PIAGENTUI_SECRET_BROKER_URL: `http://127.0.0.1:${port}` }, stdio: ["ignore", "pipe", "pipe", "ipc"] });
+  `], { env: { ...process.env, PINORY_HOME: root, PINORY_PORT: String(port), PINORY_HOST: "127.0.0.1", PINORY_SECRET_BROKER_URL: `http://127.0.0.1:${port}` }, stdio: ["ignore", "pipe", "pipe", "ipc"] });
   let log = "";
   child.stdout!.on("data", (chunk) => { log += String(chunk); });
   child.stderr!.on("data", (chunk) => { log += String(chunk); });
@@ -57,7 +57,7 @@ test("HTTP approval unlocks inline, preserves failed requests, reuses task grant
     const task = (await (await api("/api/_secret-broker/task/start", { runtimeId: "test-runtime" }, true)).json()).task;
     const create = async (field: string, action = "browser_type", taskId = task.id) => {
       const requestNonce = `test_nonce_${++nonce}_123456789`;
-      const response = await api("/api/_secret-broker/request", { projectId: ready.projectId, pluginId: "pi-browser-automation", runtimeId: "test-runtime", secretRef, field, action, taskId, ...(action === "browser_type" ? { origin: "https://example.test" } : {}), nonce: requestNonce }, true);
+      const response = await api("/api/_secret-broker/request", { projectId: ready.projectId, pluginId: "pinory-browser", runtimeId: "test-runtime", secretRef, field, action, taskId, ...(action === "browser_type" ? { origin: "https://example.test" } : {}), nonce: requestNonce }, true);
       assert.equal(response.status, 202);
       const { request } = await response.json();
       return { request, consume: () => api("/api/_secret-broker/consume", { runtimeId: "test-runtime", requestId: request.id, nonce: requestNonce }, true) };
@@ -86,7 +86,7 @@ test("HTTP approval unlocks inline, preserves failed requests, reuses task grant
     assert.equal((await afterLock.consume()).status, 404);
 
     // Opt-in real UI checks use the built app and an entirely temporary vault.
-    if (process.env.PIAGENTUI_BROWSER_TESTS === "1") {
+    if (process.env.PINORY_BROWSER_TESTS === "1") {
       const { chromium } = await import("playwright");
       browser = await chromium.launch({ headless: true });
       const page = await browser.newPage();

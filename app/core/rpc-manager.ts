@@ -1,5 +1,4 @@
-﻿import { mkdirSync } from "node:fs";
-import { basename, dirname, extname, join } from "node:path";
+﻿import { basename, dirname, extname } from "node:path";
 import { readFileSync } from "node:fs";
 import {
   createAgentSessionFromServices,
@@ -22,9 +21,9 @@ import { assertCommandAllowedByDirectoryRestriction } from "./directory-guard.ts
 import { projectSessionTreeForTransport, pruneHistoryImageBlocks } from "./history-images.ts";
 import { extensionPluginName, readPluginEnableState } from "./plugin-manifest.ts";
 import "./plugin-host-api.ts";
-import { createPiAgentUiResourceOptions } from "./resource-policy.ts";
+import { createPinoryResourceOptions } from "./resource-policy.ts";
 import { projectCodemodeEvent } from "./governed-codemode.ts";
-import { applyPiAgentUiEnvironment } from "./runtime-env.ts";
+import { applyPinoryEnvironment } from "./runtime-env.ts";
 import { cacheSessionPath } from "./session-reader.ts";
 import { resolveSessionEntryPath } from "./session-path.ts";
 import { hasActiveMediaTaskForSession } from "./media-task-registry.ts";
@@ -607,7 +606,7 @@ export async function startRpcSession(
   toolNames?: string[],
   options: StartRpcSessionOptions = {}
 ): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
-  preparePiAgentUiEnvironment(cwd);
+  preparePinoryEnvironment(cwd);
   const registry = getRegistry();
   const locks = getLocks();
 
@@ -621,7 +620,7 @@ export async function startRpcSession(
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: true });
     // Host background requests are opt-in; Pi 1.0 otherwise warms caches with model calls.
     settingsManager.getCacheWarmingMode = () => "off";
-    const resourceLoaderOptions = await createPiAgentUiResourceOptions({
+    const resourceLoaderOptions = await createPinoryResourceOptions({
       cwd,
       agentDir,
       settingsManager,
@@ -684,8 +683,8 @@ export async function startRpcSession(
   return starting;
 }
 
-function preparePiAgentUiEnvironment(cwd: string): void {
-  applyPiAgentUiEnvironment(cwd);
+function preparePinoryEnvironment(cwd: string): void {
+  applyPinoryEnvironment(cwd);
 }
 function getSessionState(session: AgentSession): JsonValue {
   const sessionStats = session.getSessionStats();

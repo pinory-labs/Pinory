@@ -138,7 +138,7 @@ speechToText
 }
 ```
 
-未声明 `modelKind` 的插件字段仍显示聊天模型，保持旧插件兼容。
+未声明 `modelKind` 的插件字段仍显示聊天模型，默认使用聊天模型类别。
 
 ## 能力模型怎么使用
 
@@ -233,7 +233,7 @@ Responses 中“图片工具模型 ID”是工具自身的图片模型，位于�
 
 腾讯云签名类多模态接口、百度旧版凭证交换接口、百炼原生实时语音、豆包实时语音等独立协议尚未接入；此处对应模板只声明已适配功能。兼容聊天模板不等同于覆盖厂商全部产品。
 
-### 参数设置与配置迁移
+### 参数设置
 
 #### 供应商协议与参数目录
 
@@ -241,7 +241,7 @@ Responses 中“图片工具模型 ID”是工具自身的图片模型，位于�
 
 | 类别 | 新增协议 | 请求格式 |
 | --- | --- | --- |
-| 图片 | `openai-images` | 标准 Images API；是否支持参考图由模型 / 供应商能力声明控制，旧的文字专用协议 ID 保留兼容 |
+| 图片 | `openai-images` | 标准 Images API；是否支持参考图由模型 / 供应商能力声明控制 |
 | 图片 | `openrouter-images` | 专用 Images API 的 `resolution` / `aspect_ratio` / `input_references` |
 | 图片 | `openrouter-image-chat` | OpenRouter / Nous `/chat/completions` 的图文消息、`modalities`、`image_config`，解析 `message.images` |
 | 图片 | `fal-images` | 模型专用创建 / 编辑路径、字段白名单、队列任务，`Authorization: Key` |
@@ -271,7 +271,7 @@ FAL API 地址填 `https://queue.fal.run`，Krea 为 `https://api.krea.ai`，Ele
 
 此表覆盖 API provider。Edge、本地 Whisper / Kokoro / NeuTTS、命令式 provider、Nous 托管登录及 OpenAI Codex 专用 OAuth 流程尚未接入功能模型表单。Gemini 的其它音频容器转换尚未提供。
 
-#### 参数保存与配置迁移
+#### 参数保存
 
 功能模型表单保留供应商、模型 ID、名称、协议、地址、密钥、默认模型和超时；工具启用仍按项目设置。地址与密钥留空时继承供应商，超时以秒显示、以毫秒保存。Embedding 单独保留向量维度，留空使用上游默认；已有知识库索引应保持原有维度。
 
@@ -296,7 +296,7 @@ FAL API 地址填 `https://queue.fal.run`，Krea 为 `https://api.krea.ai`，Ele
 4. URL / Base64 返回方式属于传输协议；PNG / JPEG / WebP、MP3 / WAV 等属于用户要求的文件格式，只有对应协议支持时才发送。
 5. 所有适配后的媒体参数参与任务去重，包括零值、明确关闭的开关及原生参数；本次调用的原生参数逐项覆盖已保存原生参数。实际提交规格相同的在途请求合并为同一个任务。
 
-首次读取旧配置时，直接迁移内部字段并移除 `defaultImageSize`、`defaultVideoSize`，不创建自动备份文件。旧参数不会在隐藏后继续作为用户默认值生效。迁移幂等，保留供应商、密钥、模型、无关字段和默认模型选择；代码与文档通过 Git 管理版本。
+模型配置只使用当前结构；读取不执行旧字段转换、目录搬迁或自动备份。代码和文档通过 Git 管理版本。
 
 协议兼容信息和真实能力限制放在内部结构中，供适配器及开发者维护，普通设置页不提供技术开关：
 
@@ -307,7 +307,7 @@ FAL API 地址填 `https://queue.fal.run`，Krea 为 `https://api.krea.ai`，Ele
 | `transport` | 必要的旧接口返回格式、附件编码、端点兼容信息；新配置按所选协议工作 |
 | `limits` | 输入总字节数、预处理边长和单图像素预算 |
 
-旧 `mediaOperations` / `maxInputImages` 迁移到 `capabilities`；返回格式及附件方式等迁移到 `transport`；参考图资源预算迁移到 `limits`。未修改模型时保留已有声明；通过设置页切换模型 ID、协议或供应商时清除旧模型的内部覆盖，重新按所选协议和目录工作。自定义接口需开发者根据明确文档维护声明，新增不同协议仍需注册适配器。
+能力、传输和资源预算分别声明在 `capabilities`、`transport`、`limits` 中。未修改模型时保留已有声明；通过设置页切换模型 ID、协议或供应商时清除旧模型的内部覆盖，重新按所选协议和目录工作。自定义接口需开发者根据明确文档维护声明，新增不同协议仍需注册适配器。
 
 参数适配是共用机制，不根据供应商名称或模型名片段推测限制。协议描述可发送的字段及编码方式，精确模型目录或内部能力声明描述档位与范围；未知模型沿用协议契约，没有已知限制的字段交给上游验证。新增同协议模型无需增加归一化分支。工具 Schema 保留可用字段并说明输出范围，允许传入用户原始要求，由执行层统一适配，避免 Schema 提前阻断越界请求。未填比例、分辨率、时长不会因模型目录存在支持值而自动选择第一个值；只有协议明确必填的字段才由该协议适配器补齐。
 
@@ -334,7 +334,7 @@ Agnes 接入以官方文档为准：
 
 - 插件配置字段通过 `uiHints.<field>.modelKind` 让配置界面显示对应模型列表；这个下拉显示全局已配置的能力模型，不受当前项目内置工具开关影响。
 - 插件运行时读取自己的配置值，例如 `provider/model`，再按 `models.json` 里的 `pinory.capabilityModels.<kind>` 找到对应能力模型。
-- OpenClaw 插件的 `contracts` 会迁移到 `plugin.json.capabilities.contracts`，用于声明插件提供或需要的能力；这只是静态声明，不会自动运行 OpenClaw provider runtime。
+- OpenClaw 插件的 `contracts` 在导入时保存到 `plugin.json.contracts`，用于声明插件提供或需要的能力；这只是静态声明，不会自动运行 OpenClaw provider runtime。
 
 ## 常用字段
 

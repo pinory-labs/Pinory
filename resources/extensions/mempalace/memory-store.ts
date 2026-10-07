@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 export type MemoryScope = "local" | "global";
@@ -13,7 +13,6 @@ export type MemoryRecord = {
 
 export type MemorySource = MemoryRecord & {
 	filePath: string;
-	legacy: boolean;
 };
 
 const MEMORY_PREFIX = "Please remember this ";
@@ -34,13 +33,7 @@ function extractContent(value: Record<string, unknown>): string {
 	return raw.startsWith(MEMORY_PREFIX) && lineBreak !== -1 ? raw.slice(lineBreak + 1).trim() : raw;
 }
 
-function extractCreatedAt(value: Record<string, unknown>, fallback: string): string {
-	return typeof value.createdAt === "string" && value.createdAt.trim() ? value.createdAt : fallback;
-}
-
 async function readJsonLines(filePath: string, scope: MemoryScope): Promise<MemorySource[]> {
-	const fileStat = await stat(filePath);
-	const fallbackCreatedAt = fileStat.mtime.toISOString();
 	const raw = await readFile(filePath, "utf8");
 	const lines = raw.split(/\r?\n/).filter(Boolean);
 	const parsed: MemorySource[] = [];
@@ -54,7 +47,10 @@ async function readJsonLines(filePath: string, scope: MemoryScope): Promise<Memo
 		if (value.type !== "human" || message?.role !== "user") continue;
 		const content = extractContent(value);
 		if (!content) continue;
-		const memoryId = isStableMemoryId(value.memoryId) ? value.memoryId : randomUUID();
+		if (!isStableMemoryId(value.memoryId) || path.basename(filePath) !== `${value.memoryId}.jsonl` || typeof value.createdAt !== "string" || !Number.isFinite(Date.parse(value.createdAt))) {
+			throw new Error(`Invalid memory record in ${filePath}`);
+		}
+		const memoryId = value.memoryId;
 		// The directory is the scope boundary. Ignore a stale/malicious field in
 		// an imported record instead of allowing it to cross local/global scope.
 		const recordScope = scope;
@@ -62,9 +58,8 @@ async function readJsonLines(filePath: string, scope: MemoryScope): Promise<Memo
 			memoryId,
 			scope: recordScope,
 			content,
-			createdAt: extractCreatedAt(value, fallbackCreatedAt),
+			createdAt: value.createdAt,
 			filePath,
-			legacy: !isStableMemoryId(value.memoryId),
 		});
 	}
 	return parsed;
@@ -72,7 +67,10 @@ async function readJsonLines(filePath: string, scope: MemoryScope): Promise<Memo
 
 async function activeFiles(inboxDir: string): Promise<string[]> {
 	let entries: string[] = [];
-	try { entries = await readdir(inboxDir); } catch { return []; }
+	try { entries = await readdir(inboxDir); } catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
 	return entries
 		.filter((entry) => entry.endsWith(".jsonl") && !entry.startsWith("."))
 		.sort()
@@ -93,10 +91,11 @@ export async function readActiveMemorySources(inboxDir: string, scope: MemorySco
 }
 
 export async function readActiveMemories(inboxDir: string, scope: MemoryScope): Promise<MemoryRecord[]> {
-	return (await readActiveMemorySources(inboxDir, scope)).map(({ filePath: _filePath, legacy: _legacy, ...record }) => record);
+	return (await readActiveMemorySources(inboxDir, scope)).map(({ filePath: _filePath, ...record }) => record);
 }
 
 export async function writeMemorySource(inboxDir: string, record: MemoryRecord): Promise<string> {
+	if (!isStableMemoryId(record.memoryId) || !record.content.trim() || !Number.isFinite(Date.parse(record.createdAt))) throw new Error("Invalid memory record");
 	await mkdir(inboxDir, { recursive: true });
 	const filePath = path.join(inboxDir, `${record.memoryId}.jsonl`);
 	const lines = [
@@ -122,46 +121,6 @@ export async function writeMemorySource(inboxDir: string, record: MemoryRecord):
 export async function writeMemorySnapshot(directory: string, records: MemoryRecord[]): Promise<void> {
 	await mkdir(directory, { recursive: true });
 	for (const record of records) await writeMemorySource(directory, record);
-}
-
-export async function moveLegacyArchive(inboxDir: string, archiveDir: string): Promise<boolean> {
-	const legacyArchive = path.join(inboxDir, ".archived");
-	try { await stat(legacyArchive); } catch { return false; }
-	await mkdir(archiveDir, { recursive: true });
-	const destination = path.join(archiveDir, `legacy-${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID()}`);
-	await rename(legacyArchive, destination);
-	return true;
-}
-
-export async function migrateLegacySources(inboxDir: string, archiveDir: string, scope: MemoryScope): Promise<{ migrated: boolean; records: MemoryRecord[] }> {
-	await mkdir(inboxDir, { recursive: true });
-	const sources = await readActiveMemorySources(inboxDir, scope);
-	const needsMigration = sources.some((source) => source.legacy || path.basename(source.filePath) !== `${source.memoryId}.jsonl`);
-	const movedArchive = await moveLegacyArchive(inboxDir, archiveDir);
-	if (!needsMigration) return { migrated: movedArchive, records: sources.map(({ filePath: _filePath, legacy: _legacy, ...record }) => record) };
-
-	const records = sources.map(({ filePath: _filePath, legacy: _legacy, ...record }) => record);
-	const staging = `${inboxDir}.migrate-${randomUUID()}`;
-	await writeMemorySnapshot(staging, records);
-	const oldInbox = `${inboxDir}.legacy-${randomUUID()}`;
-	let newInboxActivated = false;
-	try {
-		await rename(inboxDir, oldInbox);
-		await rename(staging, inboxDir);
-		newInboxActivated = true;
-		await mkdir(archiveDir, { recursive: true });
-		await rename(oldInbox, path.join(archiveDir, `migration-${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID()}`));
-	} catch (error) {
-		if (newInboxActivated && await pathExists(inboxDir)) {
-			try { await rename(inboxDir, staging); } catch { /* preserve original error */ }
-		}
-		try { await rm(staging, { recursive: true, force: true }); } catch { /* preserve original error */ }
-		if (!await pathExists(inboxDir) && await pathExists(oldInbox)) {
-			try { await rename(oldInbox, inboxDir); } catch { /* preserve original error */ }
-		}
-		throw error;
-	}
-	return { migrated: true, records };
 }
 
 export function sourceManifestPath(dataDir: string): string {

@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { pbkdf2Sync, randomBytes, timingSafeEqual } from "node:crypto";
 import { agentDir } from "./paths.ts";
+import { readJsonFile, writeJsonAtomic } from "./json-file.ts";
 
 export type AppAuthMode = "none" | "token" | "password";
 
@@ -43,18 +43,14 @@ export function verifyAuthToken(settings: AppAuthSettings, token: string): boole
 }
 
 function writeAppAuthSettings(settings: AppAuthSettings): void {
-  mkdirSync(dirname(authSettingsFile), { recursive: true });
-  writeFileSync(authSettingsFile, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
+  writeJsonAtomic(authSettingsFile, settings);
 }
 
 function readSettingsFile(): Partial<AppAuthSettings> {
-  if (!existsSync(authSettingsFile)) return {};
-  try {
-    const parsed = JSON.parse(readFileSync(authSettingsFile, "utf8")) as unknown;
-    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed as Partial<AppAuthSettings> : {};
-  } catch {
-    return {};
-  }
+  const parsed = readJsonFile(authSettingsFile);
+  if (parsed === undefined) return {};
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("Web authentication settings must be an object");
+  return parsed as Partial<AppAuthSettings>;
 }
 
 function settingsEqual(existing: Partial<AppAuthSettings>, next: AppAuthSettings): boolean {

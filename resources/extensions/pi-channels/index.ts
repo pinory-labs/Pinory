@@ -4,16 +4,15 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
-  getPiAgentUIHostApi,
+  getPinoryHostApi,
   type BackgroundServiceHandle,
   type BackgroundServiceStopReason,
   type ChannelAttachment,
   type ChannelNotificationTarget,
   type ChannelNotifyResult,
   type ChannelSlashCommand
-} from "../../plugin-runtime/piagentui-host.ts";
+} from "../../plugin-runtime/pinory-host.ts";
 import {
-  feishuCallbackUrl,
   hasFeishuCredentials,
   hasFeishuWebhookCredentials,
   isFeishuUrlVerification,
@@ -92,7 +91,7 @@ const pluginId = "pi-channels";
 const wechatChannelId = "wechat";
 const feishuChannelId = "feishu";
 const workerEnv = "PI_CHANNELS_WORKER";
-const genericWorkerEnv = "PIAGENTUI_CHANNEL_WORKER";
+const genericWorkerEnv = "PINORY_CHANNEL_WORKER";
 const wechatMonitorRetryBaseMs = 1000;
 const wechatMonitorRetryMaxMs = 30000;
 
@@ -134,22 +133,22 @@ const defaultFeishuConfig: FeishuConfig = {
 };
 
 declare global {
-  var __piAgentUiChannelWechatMonitors: Map<string, WechatMonitorState> | undefined;
-  var __piAgentUiChannelFeishuMonitors: Map<string, FeishuMonitorState> | undefined;
+  var __pinoryChannelWechatMonitors: Map<string, WechatMonitorState> | undefined;
+  var __pinoryChannelFeishuMonitors: Map<string, FeishuMonitorState> | undefined;
 }
 
 function wechatMonitorRegistry(): Map<string, WechatMonitorState> {
-  if (!globalThis.__piAgentUiChannelWechatMonitors) {
-    globalThis.__piAgentUiChannelWechatMonitors = new Map();
+  if (!globalThis.__pinoryChannelWechatMonitors) {
+    globalThis.__pinoryChannelWechatMonitors = new Map();
   }
-  return globalThis.__piAgentUiChannelWechatMonitors;
+  return globalThis.__pinoryChannelWechatMonitors;
 }
 
 function feishuMonitorRegistry(): Map<string, FeishuMonitorState> {
-  if (!globalThis.__piAgentUiChannelFeishuMonitors) {
-    globalThis.__piAgentUiChannelFeishuMonitors = new Map();
+  if (!globalThis.__pinoryChannelFeishuMonitors) {
+    globalThis.__pinoryChannelFeishuMonitors = new Map();
   }
-  return globalThis.__piAgentUiChannelFeishuMonitors;
+  return globalThis.__pinoryChannelFeishuMonitors;
 }
 
 export default function (pi: ExtensionAPI) {
@@ -191,7 +190,7 @@ export async function stopPiChannelsProject(
   request: { cwd: string; reason?: BackgroundServiceStopReason }
 ): Promise<void> {
   channelApi(request.cwd).unregisterNotifyHandler({ cwd: request.cwd, pluginId });
-  await getPiAgentUIHostApi(pluginId, request.cwd).background.stopServices({
+  await getPinoryHostApi(pluginId, request.cwd).background.stopServices({
     cwd: request.cwd,
     pluginId,
     reason: request.reason ?? "shutdown"
@@ -201,14 +200,14 @@ export async function stopPiChannelsProject(
 
 async function startChannelBackgroundServices(cwd: string, config: ChannelsConfig): Promise<string[]> {
   const starts = [
-    getPiAgentUIHostApi(pluginId, cwd).background.startService({
+    getPinoryHostApi(pluginId, cwd).background.startService({
       cwd,
       pluginId,
       serviceId: "wechat-listener",
       signature: wechatServiceSignature(cwd, config.wechat),
       start: () => startWechatBackgroundService(cwd, config.wechat)
     }),
-    getPiAgentUIHostApi(pluginId, cwd).background.startService({
+    getPinoryHostApi(pluginId, cwd).background.startService({
       cwd,
       pluginId,
       serviceId: "feishu-listener",
@@ -432,7 +431,7 @@ function normalizeChannelAttachments(cwd: string, attachments: ChannelAttachment
   for (const attachment of attachments) {
     if (!attachment?.path?.trim()) continue;
     const filePath = resolveAttachmentPath(cwd, attachment.path);
-    if (restrictToProject && !channelApi(cwd).path.isSameOrInsideDirectory(projectRoot, filePath)) continue;
+    if (restrictToProject && !getPinoryHostApi(pluginId, cwd).path.isSameOrInsideDirectory(projectRoot, filePath)) continue;
     let stat;
     try {
       stat = statSync(filePath);
@@ -474,7 +473,7 @@ function isProjectDirectoryRestrictionEnabled(cwd: string): boolean {
   try {
     const parsed = JSON.parse(readFileSync(settingsPath, "utf8")) as unknown;
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
-    const appSettings = ((parsed as Record<string, unknown>).pinory ?? (parsed as Record<string, unknown>).piagentui);
+    const appSettings = ((parsed as Record<string, unknown>).pinory ?? (parsed as Record<string, unknown>).pinory);
     return typeof appSettings === "object" &&
       appSettings !== null &&
       !Array.isArray(appSettings) &&
@@ -1685,7 +1684,7 @@ function feishuDataDir(cwd: string): string {
 }
 
 function channelApi(cwd: string) {
-  return getPiAgentUIHostApi(pluginId, cwd).channel;
+  return getPinoryHostApi(pluginId, cwd).channel;
 }
 
 function agentDir(): string {

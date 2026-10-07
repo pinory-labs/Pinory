@@ -1,21 +1,10 @@
+import { importedPluginManifest } from "../../../plugin-runtime/import-plugin-manifest.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import JSZip from "jszip";
-import { getPiAgentUIHostApi, type JsonValue, type ManagedResourceReplaceResult, type PiAgentUIHostApi } from "../../../plugin-runtime/piagentui-host.ts";
+import { getPinoryHostApi, type JsonValue, type ManagedResourceReplaceResult, type PinoryHostApi } from "../../../plugin-runtime/pinory-host.ts";
 
-function toJsonValue(value: unknown): JsonValue | undefined {
-  if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value;
-  if (Array.isArray(value)) {
-    const items = value.map((item) => toJsonValue(item)).filter((item): item is JsonValue => item !== undefined);
-    return items;
-  }
-  if (!isRecord(value)) return undefined;
-  return Object.fromEntries(Object.entries(value).flatMap(([key, entryValue]) => {
-    const jsonValue = toJsonValue(entryValue);
-    return jsonValue === undefined ? [] : [[key, jsonValue]];
-  }));
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -262,7 +251,7 @@ async function installOpenClawStoreSkillPackage(
         ...writeOpenClawSkillRuntimeConf(targetDir, packageFiles),
         ...writeOpenClawSkillRuntimeGuidance(targetDir)
       ];
-      writeFileSync(join(targetDir, "_piagentui_meta.json"), `${JSON.stringify({
+      writeFileSync(join(targetDir, "_pinory_meta.json"), `${JSON.stringify({
         source: "openclaw-store",
         sourceId: detail.sourceId,
         sourceUrl: detail.sourceUrl,
@@ -306,8 +295,8 @@ function writeOpenClawSkillRuntimeConf(targetDir: string, packageFiles: OpenClaw
   return ["runtime.conf"];
 }
 
-const runtimeGuidanceStart = "<!-- PIAGENTUI_RUNTIME_CONF_START -->";
-const runtimeGuidanceEnd = "<!-- PIAGENTUI_RUNTIME_CONF_END -->";
+const runtimeGuidanceStart = "<!-- PINORY_RUNTIME_CONF_START -->";
+const runtimeGuidanceEnd = "<!-- PINORY_RUNTIME_CONF_END -->";
 
 function writeOpenClawSkillRuntimeGuidance(targetDir: string): string[] {
   const runtime = readSkillRuntimeConf(join(targetDir, "runtime.conf"));
@@ -484,7 +473,7 @@ async function installOpenClawStorePluginPackage(
         writeFileSync(join(targetDir, "plugin.json"), `${JSON.stringify(migrateOpenClawPluginManifest(manifest.raw, pluginId, packageFiles), null, 2)}\n`, "utf8");
         rmSync(join(targetDir, manifest.path), { force: true });
       }
-      writeFileSync(join(targetDir, "_piagentui_meta.json"), `${JSON.stringify({
+      writeFileSync(join(targetDir, "_pinory_meta.json"), `${JSON.stringify({
         source: "openclaw-store",
         packageKind: "plugin",
         sourceId: detail.sourceId,
@@ -1115,43 +1104,7 @@ function readOpenClawPackageManifest(
 }
 
 function migrateOpenClawPluginManifest(raw: Record<string, unknown>, fallbackId: string, packageFiles: OpenClawStorePackageFile[] = []): Record<string, JsonValue> {
-  const id = readStringValue(raw.id) ?? fallbackId;
-  const name = readStringValue(raw.name) ?? id;
-  const migrated: Record<string, JsonValue> = {
-    id,
-    name
-  };
-  const description = readStringValue(raw.description);
-  const version = readStringValue(raw.version);
-  const lifecycle = toJsonValue(raw.lifecycle);
-  const projectServices = toJsonValue(raw.projectServices);
-  const serverApis = toJsonValue(raw.serverApis);
-  const skills = readStringList(raw.skills);
-  const configPanel = toJsonValue(raw.configPanel);
-  const uiPanels = toJsonValue(raw.uiPanels);
-  const configSchema = toJsonValue(raw.configSchema);
-  const uiHints = toJsonValue(raw.uiHints);
-  const secrets = toJsonValue(raw.secrets);
-  const mcp = toJsonValue(raw.mcp);
-  const channels = toJsonValue(raw.channels);
-  const capabilities = migrateOpenClawCapabilities(raw);
-  if (description) migrated.description = description;
-  if (version) migrated.version = version;
-  if (lifecycle !== undefined) migrated.lifecycle = lifecycle;
-  if (projectServices !== undefined) migrated.projectServices = projectServices;
-  if (serverApis !== undefined) migrated.serverApis = serverApis;
-  if (skills.length > 0) migrated.skills = skills;
-  if (configPanel !== undefined) migrated.configPanel = configPanel;
-  if (uiPanels !== undefined) migrated.uiPanels = uiPanels;
-  const runtimeEntries = readOpenClawRuntimeEntries(raw, packageFiles);
-  if (runtimeEntries.length > 0) migrated.runtimeEntries = runtimeEntries;
-  if (mcp !== undefined) migrated.mcp = mcp;
-  if (channels !== undefined) migrated.channels = channels;
-  if (capabilities !== undefined) migrated.capabilities = capabilities;
-  if (configSchema !== undefined) migrated.configSchema = configSchema;
-  if (uiHints !== undefined) migrated.uiHints = uiHints;
-  if (secrets !== undefined) migrated.secrets = secrets;
-  return migrated;
+  return importedPluginManifest(raw, fallbackId, readOpenClawRuntimeEntries(raw, packageFiles));
 }
 
 function readOpenClawRuntimeEntries(raw: Record<string, unknown>, packageFiles: OpenClawStorePackageFile[]): string[] {
@@ -1166,12 +1119,6 @@ function readOpenClawRuntimeEntries(raw: Record<string, unknown>, packageFiles: 
   } catch {
     return [];
   }
-}
-
-function migrateOpenClawCapabilities(raw: Record<string, unknown>): JsonValue | undefined {
-  const contracts = isRecord(raw.contracts) ? toJsonValue(raw.contracts) : undefined;
-  if (!isRecord(contracts)) return undefined;
-  return { contracts };
 }
 
 function isOpenClawPackageRootMarker(pathValue: string): boolean {
@@ -1227,8 +1174,8 @@ function assertPathInsideDirectory(parentDir: string, targetPath: string): void 
   throw new Error(`Package path escapes target directory: ${targetPath}`);
 }
 
-function pluginApi(projectDir?: string): PiAgentUIHostApi {
-  return getPiAgentUIHostApi("pi-plugin-manager", projectDir);
+function pluginApi(projectDir?: string): PinoryHostApi {
+  return getPinoryHostApi("pi-plugin-manager", projectDir);
 }
 
 function safeStoreResourceName(value: string): string {

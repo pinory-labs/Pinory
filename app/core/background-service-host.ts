@@ -51,7 +51,7 @@ type BackgroundServiceEntry = {
 };
 
 declare global {
-  var __piAgentUiBackgroundServices: Map<string, BackgroundServiceEntry> | undefined;
+  var __pinoryBackgroundServices: Map<string, BackgroundServiceEntry> | undefined;
 }
 
 const stopReadyWaitMs = 3000;
@@ -142,10 +142,10 @@ export async function stopBackgroundServices(options: BackgroundServicesStopOpti
 }
 
 function backgroundServiceRegistry(): Map<string, BackgroundServiceEntry> {
-  if (!globalThis.__piAgentUiBackgroundServices) {
-    globalThis.__piAgentUiBackgroundServices = new Map();
+  if (!globalThis.__pinoryBackgroundServices) {
+    globalThis.__pinoryBackgroundServices = new Map();
   }
-  return globalThis.__piAgentUiBackgroundServices;
+  return globalThis.__pinoryBackgroundServices;
 }
 
 async function stopBackgroundServiceEntry(entry: BackgroundServiceEntry, reason: BackgroundServiceStopReason): Promise<void> {

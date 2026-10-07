@@ -327,7 +327,7 @@
     window.addEventListener("message", (event) => {
       if (event.origin !== location.origin) return;
       const data = event.data || {};
-      if (data.type !== "piagentui:extension-config-group" || data.path !== path) return;
+      if (data.type !== "pinory:extension-config-group" || data.path !== path) return;
       if (data.groupId === "wechat" || data.groupId === "feishu") switchChannel(data.groupId, false);
     });
     wechatStartButton.addEventListener("click", () => {
@@ -379,7 +379,7 @@
 
     function notifyParentChannel(channel) {
       window.parent.postMessage({
-        type: "piagentui:extension-config-group",
+        type: "pinory:extension-config-group",
         path,
         groupId: channel
       }, location.origin);
@@ -387,7 +387,7 @@
 
     function notifyParentNeedsReload() {
       window.parent.postMessage({
-        type: "piagentui:extension-config-dirty",
+        type: "pinory:extension-config-dirty",
         path
       }, location.origin);
     }

@@ -95,14 +95,14 @@ type MediaTaskRegistryOptions = {
   maxRecords?: number;
 };
 
-const mediaTaskCustomType = "piagentui.media-task";
+const mediaTaskCustomType = "pinory.media-task";
 const defaultMediaTaskStoreFile = join(agentDir, "runtime", "media-tasks.json");
 const defaultRetentionMs = 14 * 24 * 60 * 60_000;
 const defaultMaxRecords = 200;
 const maxPersistedErrorLength = 4_000;
 
 declare global {
-  var __piAgentUiMediaTaskRegistry: MediaTaskRegistry | undefined;
+  var __pinoryMediaTaskRegistry: MediaTaskRegistry | undefined;
 }
 
 export class MediaTaskRegistry {
@@ -354,7 +354,12 @@ export class MediaTaskRegistry {
   private load(): void {
     const loadedPrimary = this.loadStoreFile(this.storeFile);
     const loadedFromBackup = !loadedPrimary && this.loadStoreFile(`${this.storeFile}.bak`);
-    if (!loadedPrimary && !loadedFromBackup) return;
+    if (!loadedPrimary && !loadedFromBackup) {
+      if (existsSync(this.storeFile) || existsSync(`${this.storeFile}.bak`)) {
+        throw new Error(`Media task ledger is unreadable; original files have been preserved: ${this.storeFile}`);
+      }
+      return;
+    }
 
     let recovered = false;
     const now = this.now().toISOString();
@@ -386,7 +391,8 @@ export class MediaTaskRegistry {
       const records: MediaTaskRecord[] = [];
       for (const value of parsed.tasks) {
         const record = normalizeStoredRecord(value);
-        if (record) records.push(record);
+        if (!record) return false;
+        records.push(record);
       }
       this.records.clear();
       for (const record of records) this.records.set(record.id, record);
@@ -469,8 +475,8 @@ export class MediaTaskRegistry {
 }
 
 export function getMediaTaskRegistry(): MediaTaskRegistry {
-  globalThis.__piAgentUiMediaTaskRegistry ??= new MediaTaskRegistry();
-  return globalThis.__piAgentUiMediaTaskRegistry;
+  globalThis.__pinoryMediaTaskRegistry ??= new MediaTaskRegistry();
+  return globalThis.__pinoryMediaTaskRegistry;
 }
 
 export function hasActiveMediaTaskForSession(sessionId: string): boolean {
@@ -520,22 +526,22 @@ function classifyTaskError(
       message: message || "媒体任务已取消；上游是否已停止未知。"
     };
   }
-  if (code === "PIAGENTUI_CAPABILITY_REQUEST_TIMEOUT") {
+  if (code === "PINORY_CAPABILITY_REQUEST_TIMEOUT") {
     return { status: "timed_out", phase: "timed_out", upstreamState: "unknown", message };
   }
-  if (code === "PIAGENTUI_CAPABILITY_TRANSPORT_ERROR") {
+  if (code === "PINORY_CAPABILITY_TRANSPORT_ERROR") {
     return { status: "failed", phase: "transport_failed", upstreamState: "unknown", message };
   }
-  if (code === "PIAGENTUI_CAPABILITY_REQUEST_SETUP_ERROR") {
+  if (code === "PINORY_CAPABILITY_REQUEST_SETUP_ERROR") {
     return { status: "failed", phase: "setup_failed", upstreamState: "not_sent", message };
   }
-  if (code === "PIAGENTUI_CAPABILITY_TASK_QUERY_ERROR") {
+  if (code === "PINORY_CAPABILITY_TASK_QUERY_ERROR") {
     return { status: "failed", phase: "query_failed", upstreamState: "unknown", message };
   }
-  if (code === "PIAGENTUI_CAPABILITY_UPSTREAM_ERROR") {
+  if (code === "PINORY_CAPABILITY_UPSTREAM_ERROR") {
     return { status: "failed", phase: "upstream_rejected", upstreamState: "rejected", message };
   }
-  if (code === "PIAGENTUI_MEDIA_OUTPUT_SAVE_ERROR" || state.upstreamState === "completed") {
+  if (code === "PINORY_MEDIA_OUTPUT_SAVE_ERROR" || state.upstreamState === "completed") {
     return { status: "failed", phase: "saving_failed", upstreamState: "completed", message };
   }
   return {

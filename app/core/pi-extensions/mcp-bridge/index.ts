@@ -124,7 +124,7 @@ const defaultRequestTimeoutMs = 60_000;
 const defaultIdleTimeoutMs = 3 * 60_000;
 const defaultRestartMaxAttempts = 2;
 const defaultRestartBackoffMs = 500;
-const deferredToolSearchName = "piagentui_search_tools";
+const deferredToolSearchName = "pinory_search_tools";
 const defaultDeferredToolSearchLimit = 3;
 const maxDeferredToolSearchLimit = 6;
 export const MCP_SINGLE_RESULT_MAX_BYTES = 50 * 1024;
@@ -136,7 +136,7 @@ const mcpResultArtifactDirectory = join(".pi", "tmp", "mcp-results");
 
 class McpBusinessError extends Error {}
 
-export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
+export default function pinoryMcpBridge(pi: ExtensionAPI) {
   const registeredTools = new Set<string>();
   const sensitiveToolSchemas = new Map<string, JsonValue>();
   const sensitiveValues = new Map<string, unknown>();
@@ -151,7 +151,7 @@ export default function piAgentUiMcpBridge(pi: ExtensionAPI) {
   let secretTaskId: string | undefined;
 
   function endSecretTask() {
-    if (secretTaskId) globalThis.__piAgentUiSecretBroker?.revokeTask(secretTaskId);
+    if (secretTaskId) globalThis.__pinorySecretBroker?.revokeTask(secretTaskId);
     secretTaskId = undefined;
   }
 
@@ -507,9 +507,9 @@ async function startMcpServer(
   const brokerEnv = createSecretBrokerEnvironment(plan, runtimeId, cwd);
   const workerEnv = createMcpWorkerEnvironment(plan.config.env, {
     ...brokerEnv,
-    PIAGENTUI_AGENT_DIR: agentDir,
-    PIAGENTUI_PROJECT_DIR: cwd,
-    PIAGENTUI_RUNTIME_DIR: runtimeDir
+    PINORY_AGENT_DIR: agentDir,
+    PINORY_PROJECT_DIR: cwd,
+    PINORY_RUNTIME_DIR: runtimeDir
   });
   const executionConstraints = {
     cwd: plan.config.cwd ?? cwd,
@@ -553,7 +553,7 @@ async function startMcpServer(
       if (server) await stopMcpServer(server);
     }
   });
-  const brokerToken = brokerEnv?.PIAGENTUI_SECRET_BROKER_TOKEN;
+  const brokerToken = brokerEnv?.PINORY_SECRET_BROKER_TOKEN;
   if (brokerToken) {
     configSensitiveValues.push(brokerToken);
     runtime.addSensitiveValues([brokerToken]);
@@ -721,7 +721,7 @@ function createMcpToolExecutor(
           {
             name: tool.name,
             arguments: toolArguments,
-            ...(taskId ? { _meta: { piagentuiSecretTaskId: taskId } } : {})
+            ...(taskId ? { _meta: { pinorySecretTaskId: taskId } } : {})
           },
           {
             timeout: timeoutMs,
@@ -1136,7 +1136,7 @@ function readRuntimePlan(cwd: string): McpRuntimePlan | undefined {
 }
 
 function runtimePlanFileForCwd(cwd: string): string {
-  const planDir = process.env.PIAGENTUI_MCP_PLAN_DIR;
+  const planDir = process.env.PINORY_MCP_PLAN_DIR;
   if (!planDir) return "";
   const hash = createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16);
   return join(planDir, `${hash}.json`);
@@ -1179,7 +1179,7 @@ function createSecretBrokerEnvironment(
 ): Record<string, string> | undefined {
   if (plan.config.transport !== "stdio" || !plan.projectId) return undefined;
   const permissions = readSecretPermissions(plan.secrets);
-  const brokerUrl = process.env.PIAGENTUI_SECRET_BROKER_URL;
+  const brokerUrl = process.env.PINORY_SECRET_BROKER_URL;
   if (permissions.length === 0 || !brokerUrl) return undefined;
   const token = secretBroker().registerRuntime({
     projectId: plan.projectId,
@@ -1189,11 +1189,11 @@ function createSecretBrokerEnvironment(
     permissions
   });
   return {
-    PIAGENTUI_SECRET_BROKER_URL: brokerUrl,
-    PIAGENTUI_SECRET_BROKER_RUNTIME_ID: runtimeId,
-    PIAGENTUI_SECRET_BROKER_TOKEN: token,
-    PIAGENTUI_SECRET_BROKER_PROJECT_ID: plan.projectId,
-    PIAGENTUI_SECRET_BROKER_PLUGIN_ID: plan.pluginId
+    PINORY_SECRET_BROKER_URL: brokerUrl,
+    PINORY_SECRET_BROKER_RUNTIME_ID: runtimeId,
+    PINORY_SECRET_BROKER_TOKEN: token,
+    PINORY_SECRET_BROKER_PROJECT_ID: plan.projectId,
+    PINORY_SECRET_BROKER_PLUGIN_ID: plan.pluginId
   };
 }
 

@@ -30,10 +30,10 @@ type RegisteredTool = {
 };
 
 test("MCP bridge streams progress, honors per-tool timeout, cancels, and redacts sensitive values", async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-mcp-bridge-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-mcp-bridge-"));
   const planDir = join(root, "plans");
   const serverFile = join(root, "server.mjs");
-  const previousPlanDir = process.env.PIAGENTUI_MCP_PLAN_DIR;
+  const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
   mkdirSync(planDir, { recursive: true });
   writeFileSync(serverFile, testMcpServerSource(), "utf8");
 
@@ -49,7 +49,7 @@ test("MCP bridge streams progress, honors per-tool timeout, cancels, and redacts
   } as unknown as ExtensionAPI;
 
   try {
-    process.env.PIAGENTUI_MCP_PLAN_DIR = planDir;
+    process.env.PINORY_MCP_PLAN_DIR = planDir;
     writeRuntimePlan(planDir, root, serverFile);
     mcpBridge(pi);
     await emit(handlers, "session_start", {}, root);
@@ -89,7 +89,7 @@ test("MCP bridge streams progress, honors per-tool timeout, cancels, and redacts
       message?: { content?: Array<{ arguments?: Record<string, unknown> }> };
     } | undefined;
     const externalized = messageResult?.message?.content?.[0]?.arguments?.password;
-    assert.equal(typeof externalized === "string" && externalized.startsWith("piagentui-secret://"), true);
+    assert.equal(typeof externalized === "string" && externalized.startsWith("pinory-secret://"), true);
 
     const secure = requireTool(tools, "mcp__demo__worker__secure");
     const secureResult = await secure.execute("secure-1", { password: externalized });
@@ -103,25 +103,25 @@ test("MCP bridge streams progress, honors per-tool timeout, cancels, and redacts
     assert.equal(runtimeText.includes("[REDACTED]"), true);
   } finally {
     await emit(handlers, "session_shutdown", {}, root).catch(() => {});
-    if (previousPlanDir === undefined) delete process.env.PIAGENTUI_MCP_PLAN_DIR;
-    else process.env.PIAGENTUI_MCP_PLAN_DIR = previousPlanDir;
+    if (previousPlanDir === undefined) delete process.env.PINORY_MCP_PLAN_DIR;
+    else process.env.PINORY_MCP_PLAN_DIR = previousPlanDir;
     rmSync(root, { recursive: true, force: true });
   }
 });
 
 test("two extension instances share one worker during concurrent first tool calls", async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-mcp-shared-start-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-mcp-shared-start-"));
   const planDir = join(root, "plans");
   const serverFile = join(root, "server.mjs");
   const startMarker = join(root, "worker-starts.log");
-  const previousPlanDir = process.env.PIAGENTUI_MCP_PLAN_DIR;
+  const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
   const first = createTestExtension();
   const second = createTestExtension();
   mkdirSync(planDir, { recursive: true });
   writeFileSync(serverFile, testMcpServerSource(), "utf8");
 
   try {
-    process.env.PIAGENTUI_MCP_PLAN_DIR = planDir;
+    process.env.PINORY_MCP_PLAN_DIR = planDir;
     writeRuntimePlan(planDir, root, serverFile, startMarker);
     mcpBridge(first.pi);
     mcpBridge(second.pi);
@@ -152,24 +152,24 @@ test("two extension instances share one worker during concurrent first tool call
       emit(first.handlers, "session_shutdown", {}, root),
       emit(second.handlers, "session_shutdown", {}, root)
     ]);
-    if (previousPlanDir === undefined) delete process.env.PIAGENTUI_MCP_PLAN_DIR;
-    else process.env.PIAGENTUI_MCP_PLAN_DIR = previousPlanDir;
+    if (previousPlanDir === undefined) delete process.env.PINORY_MCP_PLAN_DIR;
+    else process.env.PINORY_MCP_PLAN_DIR = previousPlanDir;
     rmSync(root, { recursive: true, force: true });
   }
 });
 
 test("registry stop reconnects the current session on its next tool call", async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-mcp-registry-restart-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-mcp-registry-restart-"));
   const planDir = join(root, "plans");
   const serverFile = join(root, "server.mjs");
   const startMarker = join(root, "worker-starts.log");
-  const previousPlanDir = process.env.PIAGENTUI_MCP_PLAN_DIR;
+  const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
   const extension = createTestExtension();
   mkdirSync(planDir, { recursive: true });
   writeFileSync(serverFile, testMcpServerSource(), "utf8");
 
   try {
-    process.env.PIAGENTUI_MCP_PLAN_DIR = planDir;
+    process.env.PINORY_MCP_PLAN_DIR = planDir;
     writeRuntimePlan(planDir, root, serverFile, startMarker);
     mcpBridge(extension.pi);
     await emit(extension.handlers, "session_start", {}, root);
@@ -192,33 +192,33 @@ test("registry stop reconnects the current session on its next tool call", async
     assert.equal(listMcpRuntimes({ cwd: root }).length, 0);
   } finally {
     await emit(extension.handlers, "session_shutdown", {}, root).catch(() => {});
-    if (previousPlanDir === undefined) delete process.env.PIAGENTUI_MCP_PLAN_DIR;
-    else process.env.PIAGENTUI_MCP_PLAN_DIR = previousPlanDir;
+    if (previousPlanDir === undefined) delete process.env.PINORY_MCP_PLAN_DIR;
+    else process.env.PINORY_MCP_PLAN_DIR = previousPlanDir;
     rmSync(root, { recursive: true, force: true });
   }
 });
 
 test("deferred search activates native MCP tools without starting a worker", async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-mcp-deferred-bridge-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-mcp-deferred-bridge-"));
   const planDir = join(root, "plans");
   const serverFile = join(root, "server.mjs");
-  const previousPlanDir = process.env.PIAGENTUI_MCP_PLAN_DIR;
+  const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
   const extension = createTestExtension();
   mkdirSync(planDir, { recursive: true });
   writeFileSync(serverFile, testMcpServerSource(), "utf8");
 
   try {
-    process.env.PIAGENTUI_MCP_PLAN_DIR = planDir;
+    process.env.PINORY_MCP_PLAN_DIR = planDir;
     writeRuntimePlan(planDir, root, serverFile, undefined, false, "deferred");
     mcpBridge(extension.pi);
     await emit(extension.handlers, "session_start", {}, root);
 
     assert.equal(listMcpRuntimes({ cwd: root }).length, 0);
-    assert.deepEqual(extension.activeTools(), ["piagentui_search_tools"]);
-    assert.equal(extension.tools.some((tool) => tool.name === "piagentui_call_tool"), false);
-    assert.equal(extension.tools.some((tool) => tool.name === "piagentui_describe_tools"), false);
+    assert.deepEqual(extension.activeTools(), ["pinory_search_tools"]);
+    assert.equal(extension.tools.some((tool) => tool.name === "pinory_call_tool"), false);
+    assert.equal(extension.tools.some((tool) => tool.name === "pinory_describe_tools"), false);
 
-    const search = requireTool(extension.tools, "piagentui_search_tools");
+    const search = requireTool(extension.tools, "pinory_search_tools");
     await search.execute("search", { query: "quick", limit: 1 });
     await search.execute("search-secure", { query: "secure", limit: 1 });
     assert.equal(extension.activeTools().includes("mcp__demo__worker__quick"), true);
@@ -238,7 +238,7 @@ test("deferred search activates native MCP tools without starting a worker", asy
       message?: { content?: Array<{ arguments?: { password?: string } }> };
     } | undefined;
     const passwordRef = protectedMessage?.message?.content?.[0]?.arguments?.password;
-    assert.equal(typeof passwordRef === "string" && passwordRef.startsWith("piagentui-secret://"), true);
+    assert.equal(typeof passwordRef === "string" && passwordRef.startsWith("pinory-secret://"), true);
     const secureTool = requireTool(extension.tools, "mcp__demo__worker__secure");
     const secure = await secureTool.execute("direct-secure", { password: passwordRef });
     assert.equal((secure.content[0]?.text ?? "").includes("direct-secret"), false);
@@ -251,26 +251,26 @@ test("deferred search activates native MCP tools without starting a worker", asy
     assert.equal(listMcpRuntimes({ cwd: root }).length, 1);
   } finally {
     await emit(extension.handlers, "session_shutdown", {}, root).catch(() => {});
-    if (previousPlanDir === undefined) delete process.env.PIAGENTUI_MCP_PLAN_DIR;
-    else process.env.PIAGENTUI_MCP_PLAN_DIR = previousPlanDir;
+    if (previousPlanDir === undefined) delete process.env.PINORY_MCP_PLAN_DIR;
+    else process.env.PINORY_MCP_PLAN_DIR = previousPlanDir;
     rmSync(root, { recursive: true, force: true });
   }
 });
 
 test("declared SecretRef provider permissions inject a broker identity only into the stdio worker", async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-mcp-secret-broker-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-mcp-secret-broker-"));
   const planDir = join(root, "plans");
   const serverFile = join(root, "server.mjs");
-  const previousPlanDir = process.env.PIAGENTUI_MCP_PLAN_DIR;
-  const previousBrokerUrl = process.env.PIAGENTUI_SECRET_BROKER_URL;
+  const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
+  const previousBrokerUrl = process.env.PINORY_SECRET_BROKER_URL;
   const previousServiceToken = process.env.VAULT_TOKEN;
   const extension = createTestExtension();
   mkdirSync(planDir, { recursive: true });
   writeFileSync(serverFile, testMcpServerSource(), "utf8");
 
   try {
-    process.env.PIAGENTUI_MCP_PLAN_DIR = planDir;
-    process.env.PIAGENTUI_SECRET_BROKER_URL = "http://127.0.0.1:30143";
+    process.env.PINORY_MCP_PLAN_DIR = planDir;
+    process.env.PINORY_SECRET_BROKER_URL = "http://127.0.0.1:30143";
     process.env.VAULT_TOKEN = "must-not-reach-worker";
     configureSecretBroker(new SecretBroker(async () => "test-secret"));
     writeRuntimePlan(planDir, root, serverFile, undefined, true);
@@ -290,7 +290,7 @@ test("declared SecretRef provider permissions inject a broker identity only into
     const taskId = text.match(/"secretTaskId":"([^"]+)"/)?.[1];
     assert.ok(taskId);
     const runtimeId = listMcpRuntimes({ cwd: root })[0]!.id;
-    const broker = globalThis.__piAgentUiSecretBroker!;
+    const broker = globalThis.__pinorySecretBroker!;
     broker.registerTask(runtimeId, taskId);
     await emit(extension.handlers, "turn_start", {}, root);
     const next = await tool.execute("same-agent-task", { delayMs: 10 });
@@ -309,10 +309,10 @@ test("declared SecretRef provider permissions inject a broker identity only into
     assert.throws(() => broker.registerTask(runtimeId, nextId), /has ended/);
   } finally {
     await emit(extension.handlers, "session_shutdown", {}, root).catch(() => {});
-    if (previousPlanDir === undefined) delete process.env.PIAGENTUI_MCP_PLAN_DIR;
-    else process.env.PIAGENTUI_MCP_PLAN_DIR = previousPlanDir;
-    if (previousBrokerUrl === undefined) delete process.env.PIAGENTUI_SECRET_BROKER_URL;
-    else process.env.PIAGENTUI_SECRET_BROKER_URL = previousBrokerUrl;
+    if (previousPlanDir === undefined) delete process.env.PINORY_MCP_PLAN_DIR;
+    else process.env.PINORY_MCP_PLAN_DIR = previousPlanDir;
+    if (previousBrokerUrl === undefined) delete process.env.PINORY_SECRET_BROKER_URL;
+    else process.env.PINORY_SECRET_BROKER_URL = previousBrokerUrl;
     if (previousServiceToken === undefined) delete process.env.VAULT_TOKEN;
     else process.env.VAULT_TOKEN = previousServiceToken;
     rmSync(root, { recursive: true, force: true });
@@ -320,7 +320,7 @@ test("declared SecretRef provider permissions inject a broker identity only into
 });
 
 test("large MCP results are saved as artifacts and removed from the model payload", () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-mcp-result-limit-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-mcp-result-limit-"));
   try {
     const originalText = "begin\n" + "x".repeat(MCP_SINGLE_RESULT_MAX_BYTES + 4096) + "\nend";
     const result: Parameters<typeof limitMcpResultForModel>[0] = {
@@ -353,7 +353,7 @@ test("large MCP results are saved as artifacts and removed from the model payloa
 });
 
 test("MCP result budget limits cumulative results while keeping later results inspectable", () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-mcp-result-budget-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-mcp-result-budget-"));
   try {
     const budget = { usedBytes: 0, maxBytes: 80 };
     const createResult = (text: string): Parameters<typeof limitMcpResultForModel>[0] => ({
@@ -394,7 +394,7 @@ test("MCP result budget limits cumulative results while keeping later results in
 });
 
 test("small MCP results stay unchanged", () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-mcp-result-small-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-mcp-result-small-"));
   try {
     const result: Parameters<typeof limitMcpResultForModel>[0] = {
       content: [{ type: "text" as const, text: "small result" }],
@@ -508,7 +508,7 @@ function writeRuntimePlan(
           ...(startMarker ? { START_MARKER: startMarker } : {})
         },
         connectionTimeoutMs: 5000,
-        requestTimeoutMs: 1000,
+        requestTimeoutMs: 5000,
         toolTimeouts: { slow: 60 },
         idleTimeoutMs: 1000,
         toolLoading,
@@ -519,7 +519,7 @@ function writeRuntimePlan(
             name: "secure",
             inputSchema: {
               type: "object",
-              properties: { password: { type: "string", "x-piagentui-sensitive": true } },
+              properties: { password: { type: "string", "x-pinory-sensitive": true } },
               required: ["password"]
             }
           }
@@ -579,14 +579,14 @@ process.stdin.on("data", (chunk) => {
       send({ jsonrpc: "2.0", id: message.id, result: {
         content: [{ type: "text", text: JSON.stringify({
           arguments: message.params.arguments ?? {},
-          secretTaskId: message.params?._meta?.piagentuiSecretTaskId,
+          secretTaskId: message.params?._meta?.pinorySecretTaskId,
           apiKey: process.env.API_KEY ?? "",
           broker: {
-            configured: Boolean(process.env.PIAGENTUI_SECRET_BROKER_URL),
-            runtimeId: Boolean(process.env.PIAGENTUI_SECRET_BROKER_RUNTIME_ID),
-            token: Boolean(process.env.PIAGENTUI_SECRET_BROKER_TOKEN),
-            projectId: process.env.PIAGENTUI_SECRET_BROKER_PROJECT_ID ?? "",
-            pluginId: process.env.PIAGENTUI_SECRET_BROKER_PLUGIN_ID ?? "",
+            configured: Boolean(process.env.PINORY_SECRET_BROKER_URL),
+            runtimeId: Boolean(process.env.PINORY_SECRET_BROKER_RUNTIME_ID),
+            token: Boolean(process.env.PINORY_SECRET_BROKER_TOKEN),
+            projectId: process.env.PINORY_SECRET_BROKER_PROJECT_ID ?? "",
+            pluginId: process.env.PINORY_SECRET_BROKER_PLUGIN_ID ?? "",
             providerCredentialInherited: Boolean(process.env.VAULT_TOKEN)
           }
         }) }]

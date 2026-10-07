@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { readWebAccessSettings } from "./app/core/web-settings.ts";
 import { rejectDisallowedWebHost, rejectDisallowedWebUpgrade } from "./app/server/web-host-policy.ts";
 
-const runtimeDataPath = normalizeWatchPath(resolve(process.env.PINORY_HOME ?? process.env.PIAGENTUI_HOME ?? "userdata"));
+const runtimeDataPath = normalizeWatchPath(resolve(process.env.PINORY_HOME ?? "userdata"));
 const webAccess = readWebAccessSettings(resolve(runtimeDataPath, ".pi/settings.json"));
 
 function normalizeWatchPath(value: string): string {
@@ -38,7 +38,7 @@ export default defineConfig({
     __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: false
   },
   server: {
-    host: process.env.PINORY_WEB_HOST ?? process.env.PIAGENTUI_WEB_HOST ?? "0.0.0.0",
+    host: process.env.PINORY_WEB_HOST ?? "0.0.0.0",
     port: 30142,
     strictPort: true,
     // Shared Pinory middleware enforces the global rules, including IP and deny entries.

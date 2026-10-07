@@ -129,7 +129,7 @@ test("rejects batch operations that include the project root", () => {
 });
 
 test("rejects traversal and links that escape the project", (context) => {
-  const parent = mkdtempSync(join(tmpdir(), "piagentui-project-boundary-"));
+  const parent = mkdtempSync(join(tmpdir(), "pinory-project-boundary-"));
   const root = join(parent, "project");
   const outside = join(parent, "outside");
   mkdirSync(root);
@@ -169,7 +169,7 @@ test("searches the requested subtree without requiring a watcher", () => {
 });
 
 function withProject(run: (root: string) => void): void {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-project-files-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-project-files-"));
   try {
     run(root);
   } finally {

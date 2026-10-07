@@ -41,7 +41,7 @@ export function redactAuditEvent(event: SecurityAuditEvent): SecurityAuditEvent 
 /** Redact values before they can be shown in an approval card or persisted in an audit sink. */
 export function redactSecurityText(value: string, sensitiveValues: readonly string[] = []): string {
   let result = value
-    .replace(/piagentui-secret:\/\/[A-Za-z0-9-]+/g, securityRedaction)
+    .replace(/pinory-secret:\/\/[A-Za-z0-9-]+/g, securityRedaction)
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, `Bearer ${securityRedaction}`);
   for (const secret of sensitiveValues) {
     if (secret.length > 0) result = result.split(secret).join(securityRedaction);

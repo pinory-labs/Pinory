@@ -1,4 +1,4 @@
-import { readBrandStorage } from "./brand-storage.ts";
+import { readLocalStorage } from "./local-storage.ts";
 
 export type UiTheme = "light" | "dark";
 
@@ -12,7 +12,7 @@ export function resolveThemePreference(storedValue: string | null, prefersDark: 
 export function readThemePreference(): UiTheme {
   let storedValue: string | null = null;
   try {
-    storedValue = readBrandStorage(themeStorageKey);
+    storedValue = readLocalStorage(themeStorageKey);
   } catch {
     // Storage can be unavailable in restricted browser contexts.
   }

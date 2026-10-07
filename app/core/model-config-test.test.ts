@@ -25,7 +25,7 @@ test("model test uses the selected Chat Completions API and probes strict tools"
   assert.equal(requestBody.model, "test-model");
   assert.equal(requestBody.stream, true);
   const tools = requestBody.tools as Array<{ function?: { name?: string; strict?: boolean } }>;
-  assert.equal(tools[0]?.function?.name, "piagentui_model_test");
+  assert.equal(tools[0]?.function?.name, "pinory_model_test");
   assert.equal(tools[0]?.function?.strict, true);
 });
 
@@ -132,7 +132,7 @@ test('generation testing remains separate from strict tool configuration', async
 function chatCompletionStream(toolCall = false): string {
   return [
     'data: ' + JSON.stringify({ id: 'chatcmpl-test', object: 'chat.completion.chunk', created: 1, model: 'test-model', choices: [{ index: 0,
-      delta: toolCall ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call-fixture', type: 'function', function: { name: 'piagentui_model_test', arguments: '{"value":"ok"}' } }] } : { role: 'assistant', content: 'ok' }, finish_reason: null }] }),
+      delta: toolCall ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call-fixture', type: 'function', function: { name: 'pinory_model_test', arguments: '{"value":"ok"}' } }] } : { role: 'assistant', content: 'ok' }, finish_reason: null }] }),
     "",
     'data: {"id":"chatcmpl-test","object":"chat.completion.chunk","created":1,"model":"test-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}',
     "",

@@ -53,19 +53,8 @@ async function pointerClick(manager, { session, ref, sensitive = false, confirm 
   await assertNoChallenge(runtime.connection);
   await focusPage(runtime.connection);
   const element = getRef(runtime, ref);
-  await scrollElementHumanized(runtime, element, false);
-  await ensureActionableForInteraction(runtime, element);
-  const rect = await resolveElement(runtime.connection, element);
-  const target = pointerTarget(rect);
+  const { target, pointerMoves } = await positionPointerForInteraction(runtime, element);
   const humanized = runtime.interactionMode !== "direct";
-  let pointerMoves;
-  if (humanized) {
-    pointerMoves = await movePointer(runtime, target, rect);
-    await sleep(randomInt(80, 260));
-  } else {
-    await runtime.connection.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: target.x, y: target.y, button: "none" });
-    pointerMoves = 1;
-  }
   let releasePromise;
   for (let count = 1; count <= clickCount; count += 1) {
     await runtime.connection.send("Input.dispatchMouseEvent", { type: "mousePressed", x: target.x, y: target.y, button, clickCount: count });
@@ -92,6 +81,32 @@ async function pointerClick(manager, { session, ref, sensitive = false, confirm 
   await assertNoChallenge(runtime.connection);
   const pauseMs = humanized ? await taskAwarePause(runtime.connection, "click") : 0;
   return { clicked: true, action: actionType, ref: Number(ref), selector: element.selector, interactionMode: runtime.interactionMode ?? "humanized", pointerMoves, settled, pauseMs };
+}
+
+async function positionPointerForInteraction(runtime, element) {
+  await scrollElementHumanized(runtime, element, false);
+  await ensureActionableForInteraction(runtime, element);
+  let rect = await resolveElement(runtime.connection, element);
+  const humanized = runtime.interactionMode !== "direct";
+  let pointerMoves = 0, lastState;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const target = pointerTarget(rect);
+    if (humanized) {
+      pointerMoves += await movePointer(runtime, target, rect);
+      await sleep(randomInt(80, 260));
+    } else {
+      await runtime.connection.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: target.x, y: target.y, button: "none" });
+      pointerMoves++;
+    }
+    runtime.mouse = target;
+    // Hover handlers can change layout while the pointer travels. Correct the
+    // position before any press, so a correction never repeats a business action.
+    lastState = await ensureActionableForInteraction(runtime, element);
+    const current = await resolveElement(runtime.connection, element);
+    if (boxesAreStable(rect, current)) return { target, pointerMoves };
+    rect = current;
+  }
+  throw actionabilityError("element moved repeatedly during pointer movement", element.selector, lastState);
 }
 
 export async function typeText(manager, {
@@ -616,7 +631,7 @@ async function ensureActionable(runtime, element, { editable = false } = {}) {
   for (let sample = 0; sample < 6; sample += 1) {
     const state = await evaluate(runtime.connection, `(() => {
       const element = ${resolveNodeExpression(element.selector)};
-      const diagnosticKey = Symbol.for('piagentui.browserAutomationDiagnostics');
+      const diagnosticKey = Symbol.for('pinory.browserAutomationDiagnostics');
       const diagnosticStore = globalThis[diagnosticKey] || {documentId: String(Date.now()) + '-' + String(Math.random()), nextId: 0, nodes: new WeakMap()};
       if (!globalThis[diagnosticKey]) Object.defineProperty(globalThis, diagnosticKey, {value: diagnosticStore});
       if (!element || !element.isConnected) return {attached:false, nodeIdentity:null, targetCenter:null, hitPoint:null, hitElement:null};

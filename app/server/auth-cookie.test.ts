@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { authCookieMaxAgeSeconds, authCookieName, clearAuthCookie, clearAuthCookies, createAuthCookie, parseCookies, readAuthCookie } from "./auth-cookie.ts";
+import { authCookieMaxAgeSeconds, authCookieName, clearAuthCookie, createAuthCookie, parseCookies, readAuthCookie } from "./auth-cookie.ts";
 
 test("login cookies persist for 30 days across browser restarts", () => {
   const now = Date.parse("2026-09-30T00:00:00Z");
@@ -31,15 +31,13 @@ test("logout clears the persistent cookie at the same name and path", () => {
 });
 
 test("malformed unrelated cookies do not prevent authentication", () => {
-  const parsed = parseCookies("broken=%E0%A4%A; piagentui_auth=token%3Atest-token; no-value");
-  assert.equal(readAuthCookie("piagentui_auth=token%3Atest-token"), "token:test-token");
+  const parsed = parseCookies("broken=%E0%A4%A; pinory_auth=token%3Atest-token; no-value");
+  assert.equal(readAuthCookie("pinory_auth=token%3Atest-token"), "token:test-token");
   assert.equal(parsed.broken, undefined);
-  assert.equal(parseCookies("piagentui_auth=%")[authCookieName], undefined);
+  assert.equal(parseCookies("pinory_auth=%")[authCookieName], undefined);
 });
 
-test("brand migration prefers the new cookie and logout clears both names", () => {
-  assert.equal(readAuthCookie("pinory_auth=new; piagentui_auth=old"), "new");
-  assert.equal(readAuthCookie("pinory_auth=; piagentui_auth=old"), "");
-  assert.equal(clearAuthCookies().length, 2);
-  assert.match(clearAuthCookies()[1], /^piagentui_auth=;.*Max-Age=0/);
+test("authentication reads only the declared cookie name", () => {
+  assert.equal(readAuthCookie("unrelated_auth=token"), undefined);
+  assert.equal(readAuthCookie("pinory_auth=; unrelated_auth=token"), "");
 });

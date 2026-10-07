@@ -9,7 +9,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 test("HTTP deletion accepts provider 123 and removes its models and overrides from disk", { timeout: 30_000 }, async () => {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-provider-delete-http-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-provider-delete-http-"));
   mkdirSync(join(root, ".pi"));
   const modelsPath = join(root, ".pi", "models.json");
   const otherProvider = { baseUrl: "https://example.test/v1", api: "openai-completions", models: [{ id: "keep-model" }] };
@@ -23,7 +23,7 @@ test("HTTP deletion accepts provider 123 and removes its models and overrides fr
   const port = (socket.address() as { port: number }).port;
   await new Promise<void>((resolve) => socket.close(() => resolve()));
   const child = spawn(process.execPath, ["--experimental-strip-types", fileURLToPath(new URL("./server.ts", import.meta.url))], {
-    env: { ...process.env, PIAGENTUI_HOME: root, PIAGENTUI_PORT: String(port), PIAGENTUI_HOST: "127.0.0.1", PIAGENTUI_SECRET_BROKER_URL: `http://127.0.0.1:${port}` },
+    env: { ...process.env, PINORY_HOME: root, PINORY_PORT: String(port), PINORY_HOST: "127.0.0.1", PINORY_SECRET_BROKER_URL: `http://127.0.0.1:${port}` },
     stdio: ["ignore", "pipe", "pipe"]
   });
   const ready = new Promise<void>((resolve, reject) => {

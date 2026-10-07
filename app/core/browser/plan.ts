@@ -11,9 +11,9 @@ export function coreBrowserTools(): UiMcpToolConfig[] {
 }
 export function coreBrowserPlan(cwd: string, projectId?: string): McpServerPlan {
   return { coreService: "browser", projectPath: resolve(cwd), projectId,
-    pluginId: "pi-browser-automation", pluginName: "Pinory 浏览器", pluginPath: browserRoot,
+    pluginId: "pinory-browser", pluginName: "Pinory 浏览器", pluginPath: browserRoot,
     pluginVersion: "1", manifestFingerprint: "pinory-browser-v1", serverName: "browser",
-    toolPrefix: "mcp__pi_browser_automation__browser__",
+    toolPrefix: "mcp__pinory_browser__browser__",
     config: { transport: "stdio", command: "node", args: ["mcp/server.mjs"], cwd: browserRoot,
       toolLoading: "deferred", tools: coreBrowserTools(), requestTimeoutMs: 120000,
       toolTimeouts: { workflow_replay: 3660000, workflow_resume: 3660000, fingerprint_seed_search: 600000, canvas_consistency_probe: 600000 },

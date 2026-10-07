@@ -16,16 +16,16 @@ test("MCP worker environments exclude provider credentials and accept broker-sco
   process.env.VAULT_TOKEN = "provider-master-token";
   try {
     const env = createMcpWorkerEnvironment(
-      { DEMO: "configured", PINORY_AGENT_DIR: "bad-global", PIAGENTUI_PROJECT_DIR: "bad-project", PIAGENTUI_RUNTIME_DIR: "bad-runtime" },
-      { PIAGENTUI_SECRET_BROKER_TOKEN: "runtime-token", PIAGENTUI_AGENT_DIR: "global", PIAGENTUI_PROJECT_DIR: "project", PIAGENTUI_RUNTIME_DIR: "runtime" }
+      { DEMO: "configured", PINORY_AGENT_DIR: "bad-global", PINORY_PROJECT_DIR: "bad-project", PINORY_RUNTIME_DIR: "bad-runtime" },
+      { PINORY_SECRET_BROKER_TOKEN: "runtime-token", PINORY_AGENT_DIR: "global", PINORY_PROJECT_DIR: "project", PINORY_RUNTIME_DIR: "runtime" }
     );
     assert.equal(env.VAULT_TOKEN, undefined);
     assert.equal(env.DEMO, "configured");
-    assert.equal(env.PIAGENTUI_SECRET_BROKER_TOKEN, "runtime-token");
-    assert.equal(env.PIAGENTUI_AGENT_DIR, "global");
+    assert.equal(env.PINORY_SECRET_BROKER_TOKEN, "runtime-token");
     assert.equal(env.PINORY_AGENT_DIR, "global");
-    assert.equal(env.PIAGENTUI_PROJECT_DIR, "project");
-    assert.equal(env.PIAGENTUI_RUNTIME_DIR, "runtime");
+    assert.equal(env.PINORY_AGENT_DIR, "global");
+    assert.equal(env.PINORY_PROJECT_DIR, "project");
+    assert.equal(env.PINORY_RUNTIME_DIR, "runtime");
     assert.throws(
       () => createMcpWorkerEnvironment({ VAULT_TOKEN: "inline" }),
       /Secret Provider credential/

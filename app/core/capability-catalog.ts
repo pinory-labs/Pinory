@@ -44,7 +44,6 @@ export async function collectCapabilityCatalog(options: {
 
   for (const resource of resources) {
     const manifest = readPluginManifest(resource.path);
-    if (manifest.id === "pi-browser-automation") continue;
     const pluginSkills = collectPluginSkills(resource.path, skillByPath);
     for (const skill of pluginSkills) pluginOwnedSkillPaths.add(pathKey(skill.filePath));
     const pluginPlans = plansByPluginPath.get(pathKey(resource.path)) ?? [];

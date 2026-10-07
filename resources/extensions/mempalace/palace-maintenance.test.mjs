@@ -14,11 +14,9 @@ async function makeLivePalace() {
 	return { root, palace };
 }
 
-test("builds beside live, stops workers before swap, and cleans legacy backups", async () => {
+test("builds beside live and stops workers before swapping the index", async () => {
 	const { root, palace } = await makeLivePalace();
 	try {
-		const backup = `${palace}.backup-old`;
-		await mkdir(backup, { recursive: true });
 		const events = [];
 		const result = await rebuildPalaceTransaction({
 			palace,
@@ -33,17 +31,12 @@ test("builds beside live, stops workers before swap, and cleans legacy backups",
 				events.push("stop");
 				assert.equal(await readFile(path.join(palace, "chroma.sqlite3"), "utf8"), "old");
 			},
-			cleanupLegacyBackups: async () => {
-				await rm(backup, { recursive: true, force: true });
-				return 1;
-			},
 		});
 
 		assert.deepEqual(events, ["build", "stop"]);
 		assert.equal(await readFile(path.join(palace, "chroma.sqlite3"), "utf8"), "new");
 		assert.match(result, /Palace rebuilt atomically/);
 		assert.equal((await readdir(root)).some((entry) => entry.includes(".old-") || entry.includes(".rebuild-")), false);
-		assert.equal((await readdir(root)).includes("palace.backup-old"), false);
 	} finally {
 		await rm(root, { recursive: true, force: true });
 	}
@@ -163,4 +156,49 @@ test("source/index transaction swaps active sources only after validation", asyn
 	} finally {
 		await rm(root, { recursive: true, force: true });
 	}
+});
+
+test("source activation failure restores both live directories", async () => {
+  const { root, palace } = await makeLivePalace();
+  const sources = path.join(root, "inbox");
+  try {
+    await mkdir(sources);
+    await writeFile(path.join(sources, "old.jsonl"), "old");
+    await assert.rejects(rebuildPalaceWithSources({
+      palace, activeSources: sources,
+      build: async (staging, stagedSources) => {
+        await mkdir(staging); await writeFile(path.join(staging, "chroma.sqlite3"), "new");
+        await mkdir(stagedSources); return "built";
+      },
+      validate: async (_palace, stagedSources) => {
+        // Simulate a staged source disappearing after validation.
+        await rm(stagedSources, { recursive: true }); return true;
+      },
+      stopWorkers: async () => {},
+    }));
+    assert.equal(await readFile(path.join(palace, "chroma.sqlite3"), "utf8"), "old");
+    assert.equal(await readFile(path.join(sources, "old.jsonl"), "utf8"), "old");
+    assert.equal((await readdir(root)).some(item => item.includes(".old-")), false);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("archive failure retains the old sources for recovery", async () => {
+  const { root, palace } = await makeLivePalace();
+  const sources = path.join(root, "inbox");
+  try {
+    await mkdir(sources); await writeFile(path.join(sources, "old.jsonl"), "old");
+    const result = await rebuildPalaceWithSources({
+      palace, activeSources: sources,
+      build: async (staging, stagedSources) => {
+        await mkdir(staging); await writeFile(path.join(staging, "chroma.sqlite3"), "new");
+        await mkdir(stagedSources); return "built";
+      },
+      validate: () => true, stopWorkers: async () => {},
+      finalizeSources: async () => { throw new Error("archive unavailable"); },
+    });
+    assert.match(result, /archive unavailable/);
+    const retained = (await readdir(root)).find(item => item.startsWith("inbox.old-"));
+    assert.ok(retained);
+    assert.equal(await readFile(path.join(root, retained, "old.jsonl"), "utf8"), "old");
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

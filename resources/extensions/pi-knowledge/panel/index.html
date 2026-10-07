@@ -267,7 +267,7 @@
     function applyHostHints(data) {
       if (data && data.host && data.host.needsReload === true) {
         window.parent.postMessage({
-          type: "piagentui:extension-config-dirty",
+          type: "pinory:extension-config-dirty",
           path
         }, location.origin);
       }

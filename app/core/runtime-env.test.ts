@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 import { cacheDir, runtimeHomeDir } from "./paths.ts";
-import { createPiAgentUiEnvironment, prependPathEntries } from "./runtime-env.ts";
+import { createPinoryEnvironment, prependPathEntries } from "./runtime-env.ts";
 
 test("portable runtime paths take precedence without duplicating inherited entries", () => {
   const runtimeBashDir = "runtime-git-bin";
@@ -21,7 +21,7 @@ test("portable runtime paths take precedence without duplicating inherited entri
 });
 
 test("portable child processes share one cache root while keeping their HOME separate", () => {
-  const environment = createPiAgentUiEnvironment({
+  const environment = createPinoryEnvironment({
     HOME: "outside-home",
     USERPROFILE: "outside-profile",
     APPDATA: "outside-appdata",
@@ -31,7 +31,6 @@ test("portable child processes share one cache root while keeping their HOME sep
   assert.equal(environment.HOME, runtimeHomeDir);
   assert.equal(environment.USERPROFILE, runtimeHomeDir);
   assert.equal(environment.PINORY_CACHE_DIR, cacheDir);
-  assert.equal(environment.PIAGENTUI_CACHE_DIR, cacheDir);
   assert.equal(environment.XDG_CACHE_HOME, join(cacheDir, "xdg"));
   assert.equal(environment.COREPACK_HOME, join(cacheDir, "corepack"));
   assert.equal(environment.NPM_CONFIG_CACHE, join(cacheDir, "npm-cache"));

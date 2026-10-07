@@ -228,6 +228,19 @@ export function resolveProjectPath(projectDir: string, relativePath: string): st
   return target;
 }
 
+/** Create each component only after its parent has been checked against the project root. */
+export function ensureProjectDirectory(projectDir: string, relativePath: string): string {
+  const target = resolveProjectPath(projectDir, relativePath);
+  let current = resolve(projectDir);
+  for (const segment of relative(current, target).split(/[\\/]/).filter(Boolean)) {
+    current = resolve(current, segment);
+    if (!existsSync(current)) mkdirSync(current);
+    resolveExistingProjectPath(projectDir, relative(projectDir, current));
+    if (!statSync(current).isDirectory()) throw new Error("Path is not a directory");
+  }
+  return target;
+}
+
 export function assertProjectPathWritable(projectDir: string, filePath: string): void {
   assertLexicallyInsideProject(projectDir, filePath);
 }

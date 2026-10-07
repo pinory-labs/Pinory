@@ -18,7 +18,7 @@ type TestProjectService = {
 };
 
 test("strict plugin shutdown keeps an uninterruptible project service tracked", async () => {
-  const projectDir = mkdtempSync(join(tmpdir(), "piagentui-plugin-supervisor-"));
+  const projectDir = mkdtempSync(join(tmpdir(), "pinory-plugin-supervisor-"));
   const service: TestProjectService = {
     pluginId: "demo",
     serviceId: "worker",
@@ -30,9 +30,9 @@ test("strict plugin shutdown keeps an uninterruptible project service tracked", 
   const key = `${resolve(projectDir).toLowerCase()}|demo|worker`;
   const registry = new Map<string, TestProjectService>([[key, service]]);
   const globals = globalThis as typeof globalThis & {
-    __piAgentUiProjectPluginServices?: Map<string, TestProjectService>;
+    __pinoryProjectPluginServices?: Map<string, TestProjectService>;
   };
-  globals.__piAgentUiProjectPluginServices = registry;
+  globals.__pinoryProjectPluginServices = registry;
 
   try {
     await assert.rejects(
@@ -43,7 +43,7 @@ test("strict plugin shutdown keeps an uninterruptible project service tracked", 
     assert.equal(service.stopping, false);
   } finally {
     registry.clear();
-    delete globals.__piAgentUiProjectPluginServices;
+    delete globals.__pinoryProjectPluginServices;
     rmSync(projectDir, { recursive: true, force: true });
   }
 });

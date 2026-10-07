@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import test from "node:test";
 import {
   createMediaTaskRequestHash,
@@ -188,7 +188,7 @@ test("keeps completed upstream state when saving the generated file fails", asyn
       run: async (_signal, updatePhase) => {
         updatePhase("waiting_upstream");
         updatePhase("saving_result", "completed");
-        throw Object.assign(new Error("disk full"), { code: "PIAGENTUI_MEDIA_OUTPUT_SAVE_ERROR" });
+        throw Object.assign(new Error("disk full"), { code: "PINORY_MEDIA_OUTPUT_SAVE_ERROR" });
       },
       deliver: () => true
     });
@@ -270,6 +270,18 @@ test("recovers from the last valid backup when the primary ledger is malformed",
   }
 });
 
+test("refuses to replace a damaged ledger when neither snapshot can be recovered", () => {
+  const fixture = createFixture(false);
+  try {
+    mkdirSync(dirname(fixture.storeFile), { recursive: true });
+    writeFileSync(fixture.storeFile, "{damaged-primary");
+    writeFileSync(`${fixture.storeFile}.bak`, "{damaged-backup");
+    assert.throws(() => new MediaTaskRegistry({ storeFile: fixture.storeFile }), /original files have been preserved/);
+    assert.equal(readFileSync(fixture.storeFile, "utf8"), "{damaged-primary");
+    assert.equal(readFileSync(`${fixture.storeFile}.bak`, "utf8"), "{damaged-backup");
+  } finally { fixture.cleanup(); }
+});
+
 test("refuses dispatch and rolls back memory state when the initial ledger cannot be written", () => {
   const fixture = createFixture(false);
   const unwritableStore = join(fixture.root, "ledger-directory");
@@ -294,7 +306,7 @@ test("refuses dispatch and rolls back memory state when the initial ledger canno
 });
 
 function createFixture(createRegistry = true) {
-  const root = mkdtempSync(join(tmpdir(), "piagentui-media-task-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-media-task-"));
   const storeFile = join(root, "media-tasks.json");
   return {
     root,

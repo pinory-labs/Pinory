@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { globalModelsFile, globalSettingsFile } from "./paths.ts";
@@ -13,8 +13,8 @@ import {
 } from "../shared/model-capability-protocols.ts";
 
 import { readCapabilityModelDetails, type CapabilityModelDetails } from "../shared/media-capabilities.ts";
-import { migrateCapabilityModelSettings } from "./model-capability-migration.ts";
-import { migrateHostNamespace, writeJsonAtomic } from "./brand-migration.ts";
+import { writeJsonAtomic } from "./json-file.ts";
+import { readSettingsRecord } from "./extension-settings.ts";
 import { fetchProviderModelCatalog as fetchAdapterModelCatalog, fetchChatModelCatalog } from "./provider-model-catalog.ts";
 import { providerProfiles, providerProfile, recommendedCapabilityApi } from "../shared/provider-profiles.ts";
 import { resolveChatRequestHeaders, chatProtocolDefaults } from "../shared/chat-protocol-defaults.ts";
@@ -161,10 +161,10 @@ export type TestProviderModelResult = {
 
 type ModelsConfigFile = {
   providers: Record<string, StoredProviderConfig>;
-  pinory?: StoredPiAgentUiConfig;
+  pinory?: StoredPinoryConfig;
 };
 
-type StoredPiAgentUiConfig = {
+type StoredPinoryConfig = {
   providerProfiles?: Record<string, string>;
   chatModelPreferences?: Record<string, Record<string, { reasoningMode?: CapabilityMode; visionMode?: CapabilityMode }>>;
   capabilityModels?: Partial<Record<UiModelCapabilityKind, StoredCapabilityModelGroup>>;
@@ -251,11 +251,9 @@ export function readModelsConfig(): UiModelsConfig {
 }
 
 export function readDefaultChatModel(): { provider: string; modelId: string } | null {
-  try {
-    const value = JSON.parse(readFileSync(globalSettingsFile, 'utf8').replace(/^\uFEFF/, ''));
-    return typeof value.defaultProvider === 'string' && typeof value.defaultModel === 'string'
-      ? { provider: value.defaultProvider, modelId: value.defaultModel } : null;
-  } catch { return null; }
+  const value = readSettingsRecord(globalSettingsFile);
+  return typeof value.defaultProvider === 'string' && typeof value.defaultModel === 'string'
+    ? { provider: value.defaultProvider, modelId: value.defaultModel } : null;
 }
 
 export function saveDefaultChatModel(provider: string, modelId: string): void {
@@ -263,16 +261,10 @@ export function saveDefaultChatModel(provider: string, modelId: string): void {
   if ((provider || modelId) && !config.providers.some(item => item.name === provider && item.models.some(model => model.id === modelId))) {
     throw new Error('默认聊天模型必须是已保存的模型');
   }
-  let settings: Record<string, unknown> = {};
-  if (existsSync(globalSettingsFile)) {
-    const value = JSON.parse(readFileSync(globalSettingsFile, 'utf8').replace(/^\uFEFF/, ''));
-    if (!isRecord(value)) throw new Error('现有 settings.json 格式无效');
-    settings = value;
-  }
+  const settings = readSettingsRecord(globalSettingsFile);
   if (provider && modelId) { settings.defaultProvider = provider; settings.defaultModel = modelId; }
   else { delete settings.defaultProvider; delete settings.defaultModel; }
-  mkdirSync(dirname(globalSettingsFile), { recursive: true });
-  writeFileSync(globalSettingsFile, JSON.stringify(settings, null, 2) + '\n', 'utf8');
+  writeJsonAtomic(globalSettingsFile, settings);
 }
 
 export function hasEnabledCapabilityModels(kinds: UiModelCapabilityKind[] = [...capabilityKinds], projectDir?: string): boolean {
@@ -395,9 +387,18 @@ export function deleteProviderConfig(name: string): UiModelsConfig {
   if (!name.trim()) throw new Error("供应商名称不能为空");
   const config = readRawModelsConfigFile();
   if (!Object.hasOwn(config.providers, name)) throw new Error(`供应商不存在：${name}`);
+  const defaultChatModel = readDefaultChatModel();
   delete config.providers[name];
+  const pinory = isRecord(config.pinory) ? config.pinory : undefined;
+  if (isRecord(pinory?.providerProfiles)) delete pinory.providerProfiles[name];
+  if (isRecord(pinory?.chatModelPreferences)) delete pinory.chatModelPreferences[name];
+  for (const group of Object.values(isRecord(pinory?.capabilityModels) ? pinory.capabilityModels : {})) {
+    if (!isRecord(group)) continue;
+    if (Array.isArray(group.models)) group.models = group.models.filter(model => !isRecord(model) || model.provider !== name);
+    if (typeof group.defaultModel === "string" && group.defaultModel.startsWith(`${name}/`)) group.defaultModel = "";
+  }
   writeModelsConfigFile(config);
-  if (readDefaultChatModel()?.provider === name) saveDefaultChatModel('', '');
+  if (defaultChatModel?.provider === name) saveDefaultChatModel('', '');
   return readModelsConfig();
 }
 
@@ -524,7 +525,7 @@ export async function testProviderModel(input: TestProviderModelInput): Promise<
       id: modelId,
       name: modelId,
       api: api as Api,
-      provider: input.provider.trim() || "piagentui-model-test",
+      provider: input.provider.trim() || "pinory-model-test",
       baseUrl,
       reasoning: false,
       input: ["text"],
@@ -535,7 +536,7 @@ export async function testProviderModel(input: TestProviderModelInput): Promise<
     } as Model<Api>;
     const strictTool = testKind === 'tools'
       ? {
-          name: "piagentui_model_test",
+          name: "pinory_model_test",
           description: "Return the requested test value.",
           parameters: Type.Object({ value: Type.String() }, { additionalProperties: false }),
           ...(input.strictTools ? { constrainedSampling: { type: "json_schema", strict: "prefer" } as const } : {})
@@ -545,7 +546,7 @@ export async function testProviderModel(input: TestProviderModelInput): Promise<
       messages: [{
         role: "user",
         content: strictTool
-          ? "Call piagentui_model_test with value ok. Do not answer with plain text."
+          ? "Call pinory_model_test with value ok. Do not answer with plain text."
           : "Reply exactly: ok",
         timestamp: Date.now()
       }],
@@ -705,8 +706,8 @@ function readModelsConfigFile(): ModelsConfigFile {
       result.providers[providerName] = normalizeStoredProvider(providerConfig);
     }
   }
-  const piagentui = normalizeStoredPiAgentUi(parsed.pinory);
-  if (piagentui) result.pinory = piagentui;
+  const pinory = normalizeStoredPinory(parsed.pinory);
+  if (pinory) result.pinory = pinory;
   return result;
 }
 
@@ -716,8 +717,6 @@ function readRawModelsConfigFile(): Record<string, unknown> & { providers: Recor
   if (!isRecord(parsed)) throw new Error("models.json 顶层必须是对象");
   if (!isRecord(parsed.providers)) throw new Error("models.json 缺少 providers 对象");
   const config = { ...parsed, providers: parsed.providers };
-  const migrated = migrateHostNamespace(config);
-  if (migrateCapabilityModelSettings(config) || migrated) writeModelsConfigFile(config);
   return config;
 }
 
@@ -726,7 +725,7 @@ function writeModelsConfigFile(config: ModelsConfigFile | Record<string, unknown
   writeJsonAtomic(globalModelsFile, config);
 }
 
-function toUiProvider(providerName: string, providerConfig: StoredProviderConfig, profile?: string, preferences?: NonNullable<StoredPiAgentUiConfig['chatModelPreferences']>[string]): UiModelConfigProvider {
+function toUiProvider(providerName: string, providerConfig: StoredProviderConfig, profile?: string, preferences?: NonNullable<StoredPinoryConfig['chatModelPreferences']>[string]): UiModelConfigProvider {
   const connection = { ...providerConfig, name: providerName, profile, baseUrl: providerConfig.baseUrl ?? '' };
   let key = '';
   try { key = resolveTemplateConfigValue(providerConfig.apiKey ?? '') ?? ''; } catch { /* Command credentials are resolved by the runtime only. */ }
@@ -876,11 +875,11 @@ function normalizeCapabilityModelForStore(kind: UiModelCapabilityKind, model: Ui
   };
 }
 
-function normalizeStoredPiAgentUi(value: unknown): StoredPiAgentUiConfig | undefined {
+function normalizeStoredPinory(value: unknown): StoredPinoryConfig | undefined {
   if (!isRecord(value)) return undefined;
   const capabilityModels = normalizeStoredCapabilityGroups(value.capabilityModels);
   const providerProfiles = readStringRecord(value.providerProfiles);
-  const chatModelPreferences = isRecord(value.chatModelPreferences) ? value.chatModelPreferences as StoredPiAgentUiConfig['chatModelPreferences'] : undefined;
+  const chatModelPreferences = isRecord(value.chatModelPreferences) ? value.chatModelPreferences as StoredPinoryConfig['chatModelPreferences'] : undefined;
   return capabilityModels || providerProfiles || chatModelPreferences ? { capabilityModels, providerProfiles, chatModelPreferences } : undefined;
 }
 
@@ -1059,7 +1058,7 @@ function normalizeModelInput(value: string[] | undefined): string[] {
   return normalized.length > 0 ? Array.from(new Set(normalized)) : ["text"];
 }
 
-export function normalizeRuntimeModelInput(providerName: string, baseUrl: string | undefined, modelId: string, value: string[] | undefined): string[] {
+export function normalizeRuntimeModelInput(value: string[] | undefined): string[] {
   return normalizeModelInput(value);
 }
 

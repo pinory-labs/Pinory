@@ -35,7 +35,7 @@ const rpc = new WorkerRpc(process.stdin, output, async (method, { value, signal 
       if (options.pluginId !== value.pluginId || options.cwd && resolve(options.cwd) !== resolve(value.projectDir)) throw new Error("Plugin host API is bound to its worker principal");
       return plugin!.api;
     } };
-    globalThis.__piAgentUiPluginHostApi = globalThis.__pinoryPluginHostApi = registry;
+    globalThis.__pinoryPluginHostApi = registry;
     // This import is reached only after the Runner boundary has been established.
     moduleValue = await import(pathToFileURL(value.entryPath).href); return;
   }
@@ -45,7 +45,7 @@ const rpc = new WorkerRpc(process.stdin, output, async (method, { value, signal 
     const fn = name ? moduleValue[name] : undefined;
     if (typeof fn !== "function" && method === "plugin.start") throw new Error(`Plugin export not found: ${name}`);
     if (typeof fn === "function") await fn({ cwd: pluginContext.projectDir, projectDir: pluginContext.projectDir, pluginId: pluginContext.pluginId, serviceId: pluginContext.serviceId,
-      reason: value?.reason, pinory: plugin.api, piagentui: plugin.api });
+      reason: value?.reason, pinory: plugin.api });
     if (method === "plugin.stop") await plugin.stop(); return;
   }
   if (method === "shutdown") { await network?.close(); await plugin?.stop(); setImmediate(() => process.exit(0)); return; }
