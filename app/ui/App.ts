@@ -2,6 +2,8 @@ import { useProjectRequests } from "./app/project-requests";
 import { useTaskManager } from "./app/task-manager";
 import { useAppWorkspace } from "./app/app-workspace";
 import ExtensionConfigForm from "./components/ExtensionConfigForm.vue";
+import HorizontalToolStrip from "./components/HorizontalToolStrip.vue";
+import ComposerPopover from "./components/ComposerPopover.vue";
 import { flattenConfigFields as flattenPluginSchemaFields, configFieldText as pluginConfigFieldTextValue, splitModelPatterns as splitPluginModelPatterns, type ExtensionConfigField as PluginSchemaField } from "./app/extension-config";
 import type { ExtensionConfigDeclaration } from "../shared/extension-config";
 import { computed, defineAsyncComponent, defineComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
@@ -106,7 +108,6 @@ type BranchTreeRow = {
   isOnPath: boolean;
 };
 
-type ToolPresetId = "none" | "default" | "full";
 type ProjectDeleteMode = "keepData" | "deleteData";
 type AuthMode = "none" | "token" | "password";
 type AuthStatus = {
@@ -294,12 +295,6 @@ async function sendAgentCommand<T = unknown>(sessionId: string, command: Record<
   return body.data as T;
 }
 
-const toolPresetOptions: Array<{ id: ToolPresetId; label: string; description: string; tools: string[] }> = [
-  { id: "none", label: "关闭", description: "不启用工具，纯聊天", tools: [] },
-  { id: "default", label: "默认", description: "read、bash、edit、write", tools: ["read", "bash", "edit", "write"] },
-  { id: "full", label: "完整", description: "read、bash、powershell、edit、write、grep、find、ls", tools: ["bash", "powershell", "read", "edit", "write", "grep", "find", "ls"] }
-];
-const builtInToolNames = new Set(toolPresetOptions.flatMap((preset) => preset.tools));
 const directoryRestrictionOptions: Array<{ id: DirectoryRestrictionMode; label: string; description: string }> = [
   { id: "unrestricted", label: "项目外可访问", description: "不额外收窄项目的文件访问范围" },
   { id: "project", label: "仅当前项目", description: "限制在当前项目目录及其子目录内" }
@@ -318,7 +313,7 @@ const thinkingLevelDescriptions: Record<string, string> = {
 
 export default defineComponent({
   name: "App",
-  components: { ExtensionConfigForm, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings },
+  components: { ExtensionConfigForm, HorizontalToolStrip, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings },
   setup() {
     const activeProjectId = ref("");
     const projectRequests = useProjectRequests(activeProjectId);
@@ -521,8 +516,7 @@ export default defineComponent({
     const selectedCapabilities = ref<CapabilityItem[]>([]);
     let capabilityCatalogRevision = 0;
     const isSavingCapabilityModels = ref(false);
-    const isToolPresetOpen = ref(false);
-    const selectedToolPreset = ref<ToolPresetId>("default");
+    const composerPopoverAnchor = ref<HTMLElement | null>(null);
     const isStreaming = ref(false);
     const isStoppingGeneration = ref(false);
     const expandedCompletedProcessTurns = ref<Record<string, boolean>>({});
@@ -1146,21 +1140,6 @@ export default defineComponent({
     const selectedFetchedModelCount = computed(() =>
       fetchedProviderModelIds.value.filter((modelId) => selectedFetchedModelIds.value[modelId]).length
     );
-    const currentToolPreset = computed<ToolPresetId>(() => selectedToolPreset.value);
-    const currentToolPresetLabel = computed(() => {
-      return toolPresetOptions.find((preset) => preset.id === currentToolPreset.value)?.label ?? "默认";
-    });
-    const activeToolSummary = computed(() => {
-      const presetTools = toolPresetOptions.find((preset) => preset.id === selectedToolPreset.value)?.tools ?? [];
-      if (isBlankSession.value) {
-        return presetTools.length === 0 ? "新会话将不启用工具。" : `新会话将启用：${presetTools.join("、")}`;
-      }
-      const activeNames = tools.value.length > 0
-        ? tools.value.filter((tool) => tool.active).map((tool) => tool.name)
-        : presetTools;
-      if (activeNames.length === 0) return "当前没有启用工具。";
-      return `当前启用：${activeNames.join("、")}`;
-    });
     const capabilityQuickItems = computed<CapabilityQuickItem[]>(() =>
       executableCapabilityKinds.map((kind) => {
         const group = capabilityModelDrafts.value[kind];
@@ -1205,10 +1184,6 @@ export default defineComponent({
       if (selectedCapabilities.value.length === 1) return selectedCapabilities.value[0]?.label ?? "Skill";
       return `${selectedCapabilities.value.length} 个能力`;
     });
-    function activeToolNamesForNewSession() {
-      const presetTools = toolPresetOptions.find((preset) => preset.id === selectedToolPreset.value)?.tools;
-      return presetTools ? [...presetTools] : [];
-    }
     const rightPluginPanels = computed(() => {
       return collectRightPluginPanels(resources.value);
     });
@@ -1261,14 +1236,11 @@ export default defineComponent({
     const isSidebarOpen = computed(() => isMobileLayout.value ? isSidebarDrawerOpen.value : isSidebarVisible.value);
     const isSidebarBackdropVisible = computed(() => isMobileLayout.value && isSidebarDrawerOpen.value);
     const isRightPanelBackdropVisible = computed(() => (isMobileLayout.value || (activeAppTab.value && isAppDrawerMode.value)) && isRightPanelVisible.value);
-    const isMobileComposerPopoverOpen = computed(() =>
-      isMobileLayout.value && (
+    const isComposerPopoverOpen = computed(() =>
         isModelDropdownOpen.value ||
         isThinkingDropdownOpen.value ||
         isCapabilityQuickOpen.value ||
-        isCapabilityPickerOpen.value ||
-        isToolPresetOpen.value
-      )
+        isCapabilityPickerOpen.value
     );
     const workspaceStyle = computed(() => {
       if (isMobileLayout.value) {
@@ -3388,7 +3360,6 @@ export default defineComponent({
         if (!request.current() || sid !== activeSessionId.value) return;
         const loadedTools = normalizeToolEntries(data);
         tools.value = loadedTools;
-        selectedToolPreset.value = inferToolPreset(loadedTools);
       } catch {
         if (request.current() && sid === activeSessionId.value) tools.value = [];
       }
@@ -4426,12 +4397,6 @@ export default defineComponent({
         closeProjectMenu();
       }
 
-      if (!target.closest(".composer-popover-anchor") && !target.closest(".composer-mobile-popover-layer")) {
-        isModelDropdownOpen.value = false;
-        isThinkingDropdownOpen.value = false;
-        isCapabilityPickerOpen.value = false;
-        isToolPresetOpen.value = false;
-      }
     }
 
     function startColumnResize(kind: "sidebar" | "right", event: PointerEvent) {
@@ -5115,7 +5080,6 @@ export default defineComponent({
       activeLeafId.value = null;
       pendingEditTargetId.value = null;
       systemPrompt.value = null;
-      selectedToolPreset.value = "default";
       closeDialog();
       notice.value = "已准备空白会话，发送第一条消息后创建。";
       void focusDraftInput();
@@ -5617,30 +5581,34 @@ export default defineComponent({
       isThinkingDropdownOpen.value = false;
       isCapabilityQuickOpen.value = false;
       isCapabilityPickerOpen.value = false;
-      isToolPresetOpen.value = false;
+      composerPopoverAnchor.value = null;
     }
 
-    function toggleModelDropdown() {
+    function toggleModelDropdown(event: MouseEvent) {
       const nextOpen = !isModelDropdownOpen.value;
       closeComposerPopovers();
+      composerPopoverAnchor.value = event.currentTarget as HTMLElement;
       isModelDropdownOpen.value = nextOpen;
     }
 
-    function toggleThinkingDropdown() {
+    function toggleThinkingDropdown(event: MouseEvent) {
       const nextOpen = !isThinkingDropdownOpen.value;
       closeComposerPopovers();
+      composerPopoverAnchor.value = event.currentTarget as HTMLElement;
       isThinkingDropdownOpen.value = nextOpen;
     }
 
-    function toggleCapabilityQuickPanel() {
+    function toggleCapabilityQuickPanel(event: MouseEvent) {
       const nextOpen = !isCapabilityQuickOpen.value;
       closeComposerPopovers();
+      composerPopoverAnchor.value = event.currentTarget as HTMLElement;
       isCapabilityQuickOpen.value = nextOpen;
     }
 
-    function toggleCapabilityPicker() {
+    function toggleCapabilityPicker(event: MouseEvent) {
       const nextOpen = !isCapabilityPickerOpen.value;
       closeComposerPopovers();
+      composerPopoverAnchor.value = event.currentTarget as HTMLElement;
       isCapabilityPickerOpen.value = nextOpen;
       if (nextOpen) void loadCapabilityCatalog();
     }
@@ -5696,14 +5664,6 @@ export default defineComponent({
       selectedCapabilities.value = selectedCapabilities.value.filter((item) => item.id !== id);
     }
 
-    function handleCapabilityQuickFocusOut(event: FocusEvent) {
-      const current = event.currentTarget;
-      const next = event.relatedTarget;
-      if (!(current instanceof HTMLElement)) return;
-      if (next instanceof Node && current.contains(next)) return;
-      isCapabilityQuickOpen.value = false;
-    }
-
     function openCapabilityQuickManager(kind: ExecutableCapabilityKind) {
       isCapabilityQuickOpen.value = false;
       openCapabilityModelManager(kind);
@@ -5727,14 +5687,6 @@ export default defineComponent({
       setCapabilityDefaultModel(kind, target.value);
       await saveCapabilityModels();
     }
-
-    function toggleToolPresetDropdown() {
-      const nextOpen = !isToolPresetOpen.value;
-      closeComposerPopovers();
-      isToolPresetOpen.value = nextOpen;
-    }
-
-
 
     function openFilePicker(accept?: string) {
       if (fileInput.value) {
@@ -6388,36 +6340,6 @@ export default defineComponent({
     }
 
     function markExecutionPolicyDirty() { executionPolicyDirty.value = true; executionPolicyRevision++; }
-
-    async function applyToolPreset(presetId: ToolPresetId) {
-      const preset = toolPresetOptions.find((item) => item.id === presetId);
-      if (!preset) return;
-      const toolNames = [...preset.tools];
-      selectedToolPreset.value = preset.id;
-      tools.value = applyToolSelection(tools.value, toolNames);
-      await applyToolNames(toolNames, `工具预设已切换为：${preset.label}。`);
-    }
-
-    async function applyToolNames(toolNames: string[], successMessage: string) {
-      const sid = activeSessionId.value;
-      if (!sid || isBlankSession.value) {
-        isToolPresetOpen.value = false;
-        notice.value = successMessage;
-        return;
-      }
-      try {
-        const data = await sendAgentCommand<ToolEntry[] | { tools?: ToolEntry[] }>(sid, { type: "set_tools", toolNames });
-        const nextTools = normalizeToolEntries(data);
-        tools.value = nextTools.length > 0 ? nextTools : applyToolSelection(tools.value, toolNames);
-        selectedToolPreset.value = inferToolPreset(tools.value);
-      } catch (error) {
-        notice.value = `工具预设设置失败：${error instanceof Error ? error.message : String(error)}`;
-        selectedToolPreset.value = inferToolPreset(tools.value);
-        return;
-      }
-      isToolPresetOpen.value = false;
-      notice.value = successMessage;
-    }
 
     async function toggleSkillModelInvocation(skill: SkillItem) {
       if (!skillCanToggleModelInvocation(skill)) {
@@ -7226,7 +7148,6 @@ export default defineComponent({
               sessionId: clientSessionId,
               provider: promptModel.provider,
               modelId: promptModel.modelId,
-              toolNames: activeToolNamesForNewSession(),
               ...(sendThinkingLevel.value !== "auto" ? { thinkingLevel: sendThinkingLevel.value } : {})
             })
           });
@@ -7659,11 +7580,11 @@ export default defineComponent({
       isRightPanelBackdropVisible,
       isSidebarBackdropVisible,
       isMobileLayout,
-      isMobileComposerPopoverOpen,
+      isComposerPopoverOpen,
+      composerPopoverAnchor,
       isSidebarOpen,
       isSidebarVisible,
       isThinkingDropdownOpen,
-      isToolPresetOpen,
       isStreaming,
       isStoppingGeneration,
       isActiveUserMessage,
@@ -7828,10 +7749,6 @@ export default defineComponent({
       isSavingExecutionPolicy,
       testingModelKey,
       tools,
-      toolPresetOptions,
-      currentToolPreset,
-      currentToolPresetLabel,
-      activeToolSummary,
       topbarStats,
       tokenBreakdownRows,
       renderedConversationMessages,
@@ -7886,7 +7803,6 @@ export default defineComponent({
       handleAttachmentDrop,
       handleThinkingLevelModeChange,
       handleThinkingLevelValueInput,
-      handleCapabilityQuickFocusOut,
       openDefaultProject,
       openCustomProject,
       openDialog,
@@ -7903,7 +7819,6 @@ export default defineComponent({
       toggleCapabilityPicker,
       selectCapability,
       removeSelectedCapability,
-      toggleToolPresetDropdown,
       cloneSession,
       copyMessage,
       copyCodeBlock,
@@ -7945,7 +7860,6 @@ export default defineComponent({
       extensionConfigPanelUrl,
       extensionConfigPanelHeight, updateExtensionConfigFieldValue,
       pluginModelOptionsForField: pluginModelOptionsForSelectedField,
-      applyToolPreset,
       refreshAll,
       scrollMessagesToBottom,
       selectProject,
@@ -8780,23 +8694,6 @@ function pruneEmptyObjects(value: Record<string, unknown>): Record<string, unkno
     }
   }
   return result;
-}
-
-function inferToolPreset(tools: ToolEntry[]): ToolPresetId {
-  const activeNames = tools.filter((tool) => tool.active && builtInToolNames.has(tool.name)).map((tool) => tool.name).sort();
-  if (activeNames.length === 0) return "none";
-  for (const preset of toolPresetOptions) {
-    if (activeNames.join(",") === [...preset.tools].sort().join(",")) return preset.id;
-  }
-  return "default";
-}
-
-function applyToolSelection(tools: ToolEntry[], toolNames: string[]): ToolEntry[] {
-  const selectedNames = new Set(toolNames);
-  return tools.map((tool) => ({
-    ...tool,
-    active: builtInToolNames.has(tool.name) ? selectedNames.has(tool.name) : tool.active
-  }));
 }
 
 function isTextMessageBlock(block: ChatMessageBlock): block is TextMessageBlock {

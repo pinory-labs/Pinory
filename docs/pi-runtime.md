@@ -27,7 +27,7 @@ Pinory 直接复用 `@earendil-works/pi-coding-agent`、`pi-ai`、`pi-mcp`、`pi
 | TranscriptContext、SDK 事件与模型测试 | 使用 system message 的工具和提示；延续 `agent_settled`、重试、总结与完整用量统计 |
 | 原生图片模型 | 使用 `ImageModel` / `generateImages`；现有协议注册为 Provider operation；宿主保留任务账本、去重、落盘和原会话续跑 |
 | chat / image / classifier 混合目录 | 保存聊天供应商不会覆盖非聊天目录；视频、音频和 Embedding 继续使用现有宿主执行器 |
-| 原生 PowerShell | “完整”工具预设可用；目录 guard 与嵌套工具调用生效；默认 read/bash/edit/write 不变 |
+| 原生 PowerShell | 已加载扩展工具自动可用；目录 guard 与嵌套工具调用生效；默认 read/bash/edit/write 不变 |
 | exposure 与工具搜索 | 延迟 MCP 按原生 exposure 注册；英文复用 Pi BM25 / stemming，中文与准确名称保留宿主召回；保持旧历史工具名 |
 | Codemode | 项目显式开启；复用 Pi 执行器、通过 `ctx.executeTool` 调用工具；原生裸模型访问关闭 |
 | Virtual models / classifier | `pinory.modelRouting` 可注册规则型 Virtual Model；默认关闭且零额外请求。Classifier 只有配置 `enabled: true` 才在虚拟模型路由中调用，每轮会增加一次分类请求，默认不启用 |
@@ -42,7 +42,7 @@ Pinory 直接复用 `@earendil-works/pi-coding-agent`、`pi-ai`、`pi-mcp`、`pi
 | 动态工具加载 / 工具搜索 | 已适配现有 deferred MCP | 只对配置为延迟的工具使用；准确引用可在首个请求前本地激活。搜索默认返回 3 个、最多 6 个，不启动 worker 或调用模型。现有 eager 工具不自动隐藏。 |
 | Constrained Sampling | 有限启用 | `turn_plan`、图片/视频/语音能力工具和延迟工具搜索使用 JSON Schema `prefer`。模型设置中的“严格工具参数”默认关闭，确认模型和代理均支持后才按 API 写入 `compat.supportsStrictMode=true`（OpenAI/Google）或 `compat.supportsStrictTools=true`（Anthropic）；Provider 默认写入 `false`，因此未启用时仍走普通工具调用。任意 MCP schema 不自动继承，不使用 `require` 或 Grammar。该功能主要减少工具参数错误，不直接减少 Schema Token。 |
 | 启动期模型目录联网刷新 | 继续关闭 | 保持服务快速监听且不依赖外网。当前模型配置与手动拉取路径不受影响，代价只是启动时不自动发现远端新模型。 |
-| Codemode | 默认关闭 | 在项目 `.pi/settings.json` 中设置 `pinory.codemodeEnabled: true` 后加载。嵌套调用串行经过工具钩子、目录限制和秘密策略；脚本存储只接受小型 JSON，媒体返回路径。工具预设为“关闭”时不会加载。 |
+| Codemode | 默认关闭 | 在项目 `.pi/settings.json` 中设置 `pinory.codemodeEnabled: true` 后加载。嵌套调用串行经过工具钩子、目录限制和秘密策略；脚本存储只接受小型 JSON，媒体返回路径。 |
 | 功能模型的脚本入口 | 通过宿主工具 | `models` 脚本 API 不暴露，避免绕过默认模型、去重、任务账本和预算；可用 `tools.image_generate` 等受管入口。 |
 | Pi OAuth、凭据导出和完整 Provider 扩展入口 | 不复制到 Web UI | Pinory 已有模型配置和 Secret Provider/Broker；再加一套控制面会造成状态分叉，不会提升现有 Agent 能力。 |
 | TUI renderer、`outputPad` 和终端交互增强 | 不接入 | Pinory 使用自己的 Web 信息流，这些接口只服务 Pi TUI。 |

@@ -412,7 +412,7 @@ export class AgentSessionWrapper {
       case "get_tools":
         return getTools(this.inner);
       case "set_tools":
-        this.inner.setActiveToolsByName(expandToolPresetNames(this.inner, typedCommand.toolNames));
+        this.inner.setActiveToolsByName(withLoadedExtensionTools(this.inner, typedCommand.toolNames));
         return getTools(this.inner);
       case "set_session_name":
         this.inner.setSessionName(typedCommand.name);
@@ -661,7 +661,7 @@ export async function startRpcSession(
     await typedInner.bindExtensions({});
 
     if (toolNames && toolNames.length > 0) {
-      inner.setActiveToolsByName(expandToolPresetNames(typedInner, toolNames));
+      inner.setActiveToolsByName(withLoadedExtensionTools(typedInner, toolNames));
     }
 
     const rpcBashOperations = createPinoryBashOperations({ projectDir: cwd, sessionId: sessionManager.getSessionId(), source: "rpc", shell: "bash" });
@@ -792,7 +792,7 @@ export function estimateToolSchemaTokens(tool: unknown): number {
   }
 }
 
-function expandToolPresetNames(session: AgentSessionLike, toolNames: string[]): string[] {
+function withLoadedExtensionTools(session: AgentSessionLike, toolNames: string[]): string[] {
   if (toolNames.length === 0) return [];
   const names = new Set(toolNames);
   const cwd = session.sessionManager.getCwd();

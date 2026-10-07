@@ -579,8 +579,6 @@ button > svg {
 .app-shell.dark .composer-model-chip:hover,
 .app-shell.dark .composer-menu-item:hover,
 .app-shell.dark .composer-menu-item.active,
-.app-shell.dark .tool-preset-option:hover,
-.app-shell.dark .tool-preset-option.active,
 .app-shell.dark .capability-quick-head button:hover,
 .app-shell.dark .capability-quick-controls button:hover,
 .app-shell.dark .right-panel-preview-head button:hover,
@@ -628,13 +626,6 @@ button > svg {
 .app-shell.dark .project-menu {
   border-color: #2b384c;
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.34);
-}
-
-.app-shell.dark .thinking-popover {
-  color: #d1d5db;
-  background: #182231;
-  border-color: #2b384c;
-  box-shadow: 0 -12px 30px rgba(0, 0, 0, 0.28);
 }
 
 .app-shell.dark .topbar-icon-button,
@@ -866,8 +857,7 @@ button > svg {
 .app-shell.dark .skill-detail-block p,
 .app-shell.dark .drawer-section-title,
 .app-shell.dark .file-row,
-.app-shell.dark .drawer-file-row,
-.app-shell.dark .tool-preset-option span {
+.app-shell.dark .drawer-file-row {
   color: #d1d5db;
 }
 
@@ -4990,34 +4980,23 @@ pre {
 }
 
 .composer-footer {
-  display: flex;
-  flex-wrap: nowrap;
-  gap: 8px;
-  justify-content: space-between;
-  padding: 6px 8px;
+  min-width: 0;
+  padding: 4px 6px;
   border-top: 1px solid #e3e8f0;
 }
 
-.composer-left,
-.composer-right {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
+.composer-footer .composer-icon-button { width: 28px; height: 28px; }
 
-.composer-left {
-  flex: 1 1 auto;
-  max-width: 100%;
-  overflow: visible;
-}
+.composer-footer .composer-tool-button,
+.composer-footer .composer-model-chip,
+.composer-footer .composer-review-chip { height: 28px; padding-inline: 6px; }
 
-.composer-right {
-  flex: 0 0 auto;
-  margin-left: auto;
-  justify-content: flex-end;
-}
+.composer-footer .composer-model-chip,
+.composer-footer .composer-capability-button { max-width: 180px; }
+
+.composer-footer .composer-review-chip { max-width: 200px; }
+
+.composer-footer button:focus-visible { outline: 2px solid #0d9488; outline-offset: -2px; }
 
 .composer-icon-button,
 .composer-tool-button,
@@ -5182,14 +5161,6 @@ pre {
   white-space: nowrap;
 }
 
-.composer-popover-anchor {
-  position: relative;
-  display: inline-flex;
-  min-width: 0;
-  max-width: 100%;
-  z-index: 1;
-}
-
 .composer-popover {
   position: absolute;
   right: 0;
@@ -5206,28 +5177,8 @@ pre {
   box-shadow: 0 -8px 24px rgba(17, 24, 39, 0.12);
 }
 
-.composer-popover.menu-wide {
-  left: 0;
-  right: auto;
-  min-width: min(360px, 78vw);
-}
-
 .composer-model-chip {
   cursor: pointer;
-}
-
-.thinking-popover {
-  min-width: 220px;
-  padding: 6px;
-  background: #ffffff;
-}
-
-.thinking-popover .composer-menu-item {
-  min-height: 34px;
-}
-
-.thinking-popover .composer-menu-item em {
-  justify-self: end;
 }
 
 .composer-menu-item {
@@ -5264,71 +5215,6 @@ pre {
 }
 
 .composer-menu-empty {
-  padding: 8px;
-}
-
-.tool-preset-popover {
-  width: 260px;
-  display: grid;
-  gap: 5px;
-  padding: 7px;
-}
-
-.tool-preset-option {
-  display: grid;
-  gap: 3px;
-  width: 100%;
-  min-height: 46px;
-  padding: 7px 8px;
-  color: #6b7280;
-  background: transparent;
-  border-radius: 7px;
-  text-align: left;
-}
-
-.tool-preset-option:hover,
-.tool-preset-option.active {
-  background: #eef2f7;
-}
-
-.tool-preset-option span {
-  color: #1f2937;
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.tool-preset-option em {
-  color: #8b96a5;
-  font-size: 11px;
-  font-style: normal;
-  line-height: 1.45;
-}
-
-.tool-preset-desc {
-  display: block;
-  padding: 2px 8px;
-  color: #8b96a5;
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.capability-quick-popover {
-  left: 0;
-  right: auto;
-  width: min(420px, 84vw);
-  max-height: min(420px, calc(100vh - 160px));
-  display: grid;
-  gap: 8px;
-  padding: 8px;
-}
-
-.capability-picker-popover {
-  left: 0;
-  right: auto;
-  width: min(420px, 86vw);
-  max-height: min(430px, calc(100vh - 160px));
-  display: grid;
-  gap: 6px;
   padding: 8px;
 }
 
@@ -5407,26 +5293,26 @@ pre {
 }
 
 .app-shell.dark .capability-picker-search,
-.composer-mobile-popover-layer.dark .capability-picker-search {
+.composer-popover-layer.dark .capability-picker-search {
   color: #e5e7eb;
   background: #111a27;
   border-color: #334155;
 }
 
 .app-shell.dark .capability-picker-item,
-.composer-mobile-popover-layer.dark .capability-picker-item {
+.composer-popover-layer.dark .capability-picker-item {
   color: #d1d5db;
 }
 
 .app-shell.dark .capability-picker-item strong,
-.composer-mobile-popover-layer.dark .capability-picker-item strong {
+.composer-popover-layer.dark .capability-picker-item strong {
   color: #f3f4f6;
 }
 
 .app-shell.dark .capability-picker-item:hover,
 .app-shell.dark .capability-picker-item.active,
-.composer-mobile-popover-layer.dark .capability-picker-item:hover,
-.composer-mobile-popover-layer.dark .capability-picker-item.active {
+.composer-popover-layer.dark .capability-picker-item:hover,
+.composer-popover-layer.dark .capability-picker-item.active {
   background: #243a38;
 }
 
@@ -5536,60 +5422,52 @@ pre {
   font-size: 12px;
 }
 
-.composer-mobile-popover-layer {
+.composer-popover-layer {
   position: fixed;
   inset: 0;
   z-index: 140;
+  pointer-events: none;
+}
+
+.composer-popover-layer.mobile { pointer-events: auto; }
+
+.composer-detached-popover {
+  position: fixed;
+  right: auto;
+  min-width: 0;
+  max-width: none;
+  display: grid;
+  gap: 5px;
   pointer-events: auto;
 }
 
-.composer-mobile-popover {
-  position: fixed;
-  left: 12px;
-  right: 12px;
-  bottom: calc(72px + env(safe-area-inset-bottom));
-  width: auto;
-  min-width: 0;
-  max-width: none;
-  max-height: min(320px, calc(100dvh - 120px));
-  display: grid;
-  gap: 5px;
-  z-index: 141;
-}
-
-.composer-mobile-popover-layer.dark .composer-mobile-popover {
+.composer-popover-layer.dark .composer-detached-popover {
   color: #d1d5db;
   background: #182231;
   border-color: #2b384c;
   box-shadow: 0 -12px 30px rgba(0, 0, 0, 0.28);
 }
 
-.composer-mobile-popover-layer.dark .composer-menu-item:hover,
-.composer-mobile-popover-layer.dark .composer-menu-item.active,
-.composer-mobile-popover-layer.dark .tool-preset-option:hover,
-.composer-mobile-popover-layer.dark .tool-preset-option.active {
+.composer-popover-layer.dark .composer-menu-item:hover,
+.composer-popover-layer.dark .composer-menu-item.active {
   color: #f3f4f6;
   background: #243047;
 }
 
-.composer-mobile-popover-layer.dark .tool-preset-option span {
-  color: #e5e7eb;
-}
-
-.composer-mobile-popover-layer.dark .capability-quick-item {
+.composer-popover-layer.dark .capability-quick-item {
   color: #d1d5db;
   background: #182231;
   border-color: #263244;
 }
 
-.composer-mobile-popover-layer.dark .capability-quick-head strong,
-.composer-mobile-popover-layer.dark .capability-quick-toggle strong {
+.composer-popover-layer.dark .capability-quick-head strong,
+.composer-popover-layer.dark .capability-quick-toggle strong {
   color: #f3f4f6;
 }
 
-.composer-mobile-popover-layer.dark .capability-quick-controls select,
-.composer-mobile-popover-layer.dark .capability-quick-head button,
-.composer-mobile-popover-layer.dark .capability-quick-controls button {
+.composer-popover-layer.dark .capability-quick-controls select,
+.composer-popover-layer.dark .capability-quick-head button,
+.composer-popover-layer.dark .capability-quick-controls button {
   color: #d1d5db;
   background: #182231;
   border-color: #2b384c;
@@ -8015,35 +7893,6 @@ textarea {
 
   .message-list {
     padding-inline: 12px;
-  }
-
-  .composer-footer {
-    display: flex;
-    flex-wrap: nowrap;
-    align-items: center;
-    gap: 6px;
-    overflow-x: auto;
-    overflow-y: visible;
-    white-space: nowrap;
-    scrollbar-width: thin;
-  }
-
-  .composer-left,
-  .composer-right {
-    flex: 0 0 auto;
-    overflow-x: visible;
-    flex-wrap: nowrap;
-    min-width: 0;
-    scrollbar-width: none;
-  }
-
-  .composer-left::-webkit-scrollbar,
-  .composer-right::-webkit-scrollbar {
-    display: none;
-  }
-
-  .composer-right {
-    justify-content: flex-end;
   }
 
   .composer-model-chip {
@@ -11781,11 +11630,6 @@ textarea {
     min-height: 34px;
   }
 
-  .composer-footer {
-    gap: 6px;
-    padding: 6px;
-  }
-
   .composer-tool-button span,
   .composer-model-chip span {
     max-width: 42vw;
@@ -11928,19 +11772,6 @@ textarea {
 /* App tabs use the same compact toolbar language as the chat header. Keep the
    close affordance visible even when an inactive tab is not hovered. */
 
-/* The composer footer is one compact tool strip. Popovers may still escape
-   upward, while the strip itself never creates a second or third tool row. */
-.composer-footer {
-  overflow-x: auto;
-  overflow-y: visible;
-}
-.composer-footer .composer-left > *,
-.composer-footer .composer-right > * { flex: 0 0 auto; }
-.composer-footer .composer-tool-button,
-.composer-footer .composer-icon-button { flex: 0 0 auto; }
-@media (max-width: 600px) {
-}
-
 /* App views share the existing chat and auxiliary panels. */
 .sidebar-lists {
   display: grid;
@@ -12025,18 +11856,8 @@ textarea {
 .session-actions-list button { text-align: left; padding: 8px; color: #475569; background: transparent; border-radius: 4px; }
 .session-actions-list button:hover { background: #eef2f7; }
 .session-actions-list button:disabled { opacity: .5; }
-.composer-more { position: relative; margin-left: auto; flex: 0 0 auto; }
-.composer-more summary { display: flex; cursor: pointer; list-style: none; }
-.composer-more summary::-webkit-details-marker { display: none; }
-.composer-more-menu { position: absolute; bottom: calc(100% + 8px); right: 0; z-index: 30; display: grid; gap: 4px; min-width: 180px; max-width: calc(100vw - 32px); padding: 6px; border: 1px solid #dfe5ee; border-radius: 8px; background: #fff; box-shadow: 0 8px 24px #0f172a26; }
-.composer-more-menu > .composer-popover-anchor > button { width: 100%; justify-content: flex-start; }
-.composer-more-menu .composer-popover { right: 0; left: auto; }
-.composer-left, .composer-right { min-width: 0; max-width: 100%; }
-.composer-footer .composer-model-chip { min-width: 0; }
-.composer-footer .composer-tool-button { height: 28px; padding-inline: 6px; }
-.composer-footer .composer-capability-button { max-width: 100%; }
 .composer-compact-feedback { padding: 6px 10px; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
-.app-shell.dark .session-actions-list, .app-shell.dark .composer-more-menu { color: #d1d5db; background: #202b3a; border-color: #334155; }
+.app-shell.dark .session-actions-list { color: #d1d5db; background: #202b3a; border-color: #334155; }
 .app-shell.dark .session-actions-list button { color: #d1d5db; }
 .app-shell.dark .session-actions-list button:hover { background: #334155; }
 .workspace.app-open .topbar-popover { grid-row: 3; }
@@ -12107,19 +11928,14 @@ textarea {
   .topbar-token-summary span:nth-child(-n + 3) { display: none; }
   .composer-tool-button { max-width: 100%; padding-inline: 6px; }
   .composer-model-chip { max-width: 150px; }
-  .composer-left { overflow-x: auto; scrollbar-width: none; }
-  .composer-left::-webkit-scrollbar { display: none; }
-  .composer-right { flex: 0 0 auto; }
   .blank-session-brand { margin: 0 4px 10px; }
-  .composer-popover { max-width: calc(100cqw - 20px); }
 }
 @media (max-width: 720px) {
   .workspace { --workspace-toolbar-height: 40px; }
-  .composer-left { flex: 1 1 auto; }
   .composer-model-chip { max-width: 150px; }
 }
 
-/* Unified App toolbar and compact composer overrides. */
+/* App tab close controls. */
 .app-tab-close {
   flex: 0 0 26px;
   width: 26px;
@@ -12133,47 +11949,3 @@ textarea {
 .app-tab-close:hover { color: #b42318 !important; background: #fee4e2; }
 .app-shell.dark .app-tab-close { color: #94a3b8 !important; }
 .app-shell.dark .app-tab-close:hover { color: #fecaca !important; background: #44252b; }
-.composer-footer {
-  display: flex !important;
-  flex-wrap: nowrap !important;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  overflow: visible;
-  scrollbar-width: thin;
-}
-.composer-footer .composer-left {
-  display: flex !important;
-  flex: 1 1 auto;
-  align-items: center;
-  min-width: 0;
-  gap: 4px;
-}
-.composer-footer .composer-left > *, .composer-footer .composer-right > * { flex: 0 0 auto; }
-.composer-footer .composer-right { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; min-width: 0; }
-.composer-footer .composer-model-control { min-width: 35px; flex: 1 1 130px; }
-.composer-footer .composer-model-chip { width: 100%; max-width: 180px; padding-inline: 6px; }
-.composer-footer .composer-skill-control { min-width: 0; max-width: 90px; flex: 0 1 auto; }
-.composer-footer .composer-review-chip { flex: 0 0 auto; max-width: 180px; }
-.composer-footer .composer-tool-button, .composer-footer .composer-icon-button { flex: 0 0 auto; }
-@media (max-width: 600px) {
-  .composer-footer { gap: 4px; padding-inline: 6px; }
-  .composer-footer .composer-model-control { flex: 0 1 112px; }
-  .composer-footer .composer-model-chip { max-width: 112px; }
-  .composer-footer .composer-review-chip { max-width: 116px; }
-  .composer-footer .composer-tool-button span { max-width: 68px; overflow: hidden; text-overflow: ellipsis; }
-  .composer-footer .composer-right .composer-more summary span { display: none; }
-}
-
-@container composer (max-width: 480px) {
-  .composer-footer .composer-review-chip { width: 28px; max-width: 28px; padding: 0; }
-  .composer-footer .composer-review-chip span,
-  .composer-footer .composer-review-chip em { display: none; }
-}
-
-@container composer (max-width: 360px) {
-  .composer-footer .composer-skill-control > button,
-  .composer-footer .composer-thinking-control > button { width: 28px; padding: 0; }
-  .composer-footer .composer-skill-control > button > span,
-  .composer-footer .composer-thinking-control > button > span { display: none; }
-}

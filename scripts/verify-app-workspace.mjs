@@ -42,7 +42,7 @@ const { invalidateAppConnections, getAppConnection } = await import("../app/core
 const { createServer } = await import("vite");
 const { default: vue } = await import("@vitejs/plugin-vue");
 const reportDir = resolve("reports/app-architecture-verification-2026-10-07"); mkdirSync(reportDir, { recursive: true });
-const report = { verifiedAt: new Date().toISOString(), passed: false, viewports: [], checks: [], pageErrors: [], consoleErrors: [], unexpectedApis: [], externalRequests: [], modelRequests: 0, appOpens: 0, appCloses: 0, sessionStreams: 0 };
+const report = { verifiedAt: new Date().toISOString(), passed: false, viewports: [], checks: [], pageErrors: [], consoleErrors: [], unexpectedApis: [], externalRequests: [], modelRequests: 0, mockPrompts: 0, newSessionRequests: [], appOpens: 0, appCloses: 0, sessionStreams: 0 };
 const sessions = Array.from({ length: 35 }, (_, i) => ({ id: `session-${i}`, projectId: "p1", title: `测试会话 ${i}`, time: "10:00", branch: "主线", depth: 0, name: `测试会话 ${i}`, firstMessage: `测试会话 ${i}`, path: join(root, `session-${i}.jsonl`),
   cwd: projects[0].path, createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString(), messageCount: 1 }));
 const messages = [{ id: "message", role: "user", text: "隔离测试聊天消息", time: "10:00", attachments: [] }];
@@ -80,16 +80,27 @@ async function mockHost(req, res, next) {
   if (/^\/api\/agent\/[^/]+\/events$/.test(path)) {
     report.sessionStreams++; res.writeHead(200, { "content-type": "text/event-stream" }); res.write(": fixture\n\n"); return;
   }
+  if (path === '/api/agent/new') {
+    const body = await readBody(req);
+    assert.equal(body.createOnly, true, 'session initialization itself must not invoke a model');
+    assert.equal(Object.hasOwn(body, 'toolNames'), false, 'the runtime owns automatic tool selection');
+    report.newSessionRequests.push(body);
+    return json(res, { sessionId: 'fixture-new-session' });
+  }
   if (/^\/api\/agent\/[^/]+$/.test(path)) {
     if (req.method === "GET") return json(res, { running: false });
     const body = await readBody(req);
     if (body.type === "get_tools" || body.type === "get_commands") return json(res, { success: true, data: [] });
+    if (path === '/api/agent/fixture-new-session' && body.type === 'prompt') {
+      report.mockPrompts++; return json(res, { success: true });
+    }
     report.modelRequests++; return json(res, { error: "Model requests forbidden in verification" }, 403);
   }
   if (path === "/api/models") return json(res, { modelList: [{ id: "fixture", name: "Fixture", provider: "fixture" }], defaultModel: { provider: "fixture", modelId: "fixture" } });
   if (path === "/api/models-config") return json(res, { providers: [], capabilityModels: [], defaults: {} });
   if (path === "/api/resources") return json(res, { resources: [] });
   if (path === "/api/skills") return json(res, { skills: [] });
+  if (path === "/api/capabilities") return json(res, { capabilities: [] });
   if (path === "/api/prompt-files") return json(res, { files: [] });
   if (path === "/api/config-summary") return json(res, { projectRoot: resolve("."), resourcesDir: join(root, "resources"), userDataDir: process.env.PINORY_HOME, agentDir: join(process.env.PINORY_HOME, ".pi"), projectDir: projects[0].path, directoryRestriction: "workspace", executionProfile: "trusted-local", approvalMode: "smart" });
   if (path === "/api/review") return json(res, { available: false, isRepository: false, files: [], groups: [], totals: { files: 0, additions: 0, deletions: 0 } });
@@ -131,19 +142,61 @@ async function setAppEnabled(page, match, enabled) {
   assert.equal(await vm(page, v => v.appSaveStatus), '已保存并重载');
 }
 async function composerToolsFit(page, label) {
-  const controls = await page.locator('.composer-footer').evaluate(n => {
-    const footer = n.getBoundingClientRect();
-    return Array.from(n.querySelectorAll('.composer-left > button, .composer-left > .composer-popover-anchor > button, .composer-right > .composer-more > summary'))
-      .filter(button => button.checkVisibility()).map(button => {
-        const r = button.getBoundingClientRect();
-        return { title: button.title || button.textContent, x: r.x, right: r.right, y: r.y, bottom: r.bottom, leftBound: footer.x, rightBound: footer.right };
-      });
+  await contained(page, '.composer-footer,.horizontal-tool-strip,.tool-strip-viewport', label);
+  const { controls, height, arrows } = await page.locator('.composer-footer').evaluate(n => {
+    const rect = button => {
+      const r = button.getBoundingClientRect();
+      return { title: button.title || button.textContent, x: r.x, right: r.right, y: r.y, height: r.height };
+    };
+    return {
+      height: n.getBoundingClientRect().height,
+      controls: Array.from(n.querySelectorAll('.tool-strip-content > button')).map(rect),
+      arrows: Array.from(n.querySelectorAll('.tool-strip-arrow')).map(button => button.getBoundingClientRect().width)
+    };
   });
+  assert.ok(controls.length >= 7, `${label}: all message options remain available`);
+  assert.ok(height <= 38, `${label}: tool strip must occupy only one compact row, got ${height}`);
+  for (const width of arrows) assert.ok(width <= 18, `${label}: arrow wastes horizontal space`);
   for (let i = 0; i < controls.length; i++) {
     const r = controls[i], previous = controls[i - 1];
-    assert.ok(r.x >= r.leftBound - 1 && r.right <= r.rightBound + 1, `${label}: toolbar control overflows ${JSON.stringify(r)}`);
     if (previous) assert.ok(r.x >= previous.right - 1 && Math.abs(r.y - previous.y) <= 2, `${label}: toolbar controls overlap or wrap ${JSON.stringify([previous,r])}`);
   }
+}
+async function revealComposerControl(page, selector) {
+  const button = page.locator(`.composer-footer ${selector}`);
+  await button.evaluate(n => {
+    const viewport = n.closest('.tool-strip-viewport');
+    const r = n.getBoundingClientRect(), v = viewport.getBoundingClientRect();
+    if (r.x < v.x) viewport.scrollLeft -= v.x - r.x;
+    else if (r.right > v.right) viewport.scrollLeft += r.right - v.right;
+  });
+  await settled(page);
+  return button;
+}
+async function verifyArrowNavigation(page, label) {
+  const viewport = page.locator('.tool-strip-viewport');
+  const overflow = await viewport.evaluate(n => n.scrollWidth > n.clientWidth + 1);
+  if (!overflow) {
+    assert.equal(await page.locator('.tool-strip-arrow').count(), 0, `${label}: no arrows when content fits`);
+    return;
+  }
+  await viewport.evaluate(n => n.scrollLeft = 0); await settled(page);
+  const left = page.getByRole('button', { name: '向左滚动工具栏', exact: true });
+  const right = page.getByRole('button', { name: '向右滚动工具栏', exact: true });
+  assert.equal(await left.isVisible(), false, `${label}: beginning hides left arrow`);
+  for (let i = 0; i < 20 && await right.isVisible(); i++) {
+    await right.click();
+    await page.waitForTimeout(350);
+  }
+  assert.equal(await right.isVisible(), false, `${label}: end hides right arrow`);
+  const atEnd = await viewport.evaluate(n => n.scrollWidth - n.clientWidth - n.scrollLeft);
+  assert.ok(atEnd <= 1, `${label}: click navigation reaches the end`);
+  for (let i = 0; i < 20 && await left.isVisible(); i++) {
+    await left.click();
+    await page.waitForTimeout(350);
+  }
+  assert.equal(await left.isVisible(), false, `${label}: click navigation returns to the beginning`);
+  assert.ok(await viewport.evaluate(n => n.scrollLeft <= 1));
 }
 async function frameReady(frame, predicate, arg) {
   const deadline = Date.now() + 30000;
@@ -255,7 +308,6 @@ try {
     await vm(page, v => v.selectRightPanelTab("chat")); await settled(page);
     await contained(page, ".app-workspace-tabs", `${width} App header`);
     await contained(page, ".chat-panel,.chat-topbar,.composer,.composer-submit-row", `${width} chat`);
-    await contained(page, ".composer-footer button", `${width} tools`);
     await composerToolsFit(page, `${width} tools`);
     const savedSummary = await vm(page, v => v.gitReviewSummary);
     await vm(page, v => { v.gitReviewSummary = { repository: {}, files: Array.from({length:42}, () => ({})), additions:12345, deletions:6789 }; });
@@ -265,18 +317,23 @@ try {
     await contained(page, '.session-actions-list,.session-actions-list button', `${width} session menu`);
     await page.locator('.session-actions-menu summary').press('Escape');
     assert.equal(await page.locator('.session-actions-menu').evaluate(n => n.open), false);
-    await page.locator('.composer-more summary').click();
-    await contained(page, '.composer-more-menu,.composer-more-menu > .composer-popover-anchor > button', `${width} more menu`);
-    for (const title of ['功能模型','工具预设']) {
-      await page.locator(`.composer-more-menu button[title="${title}"]`).click();
-      await contained(page,'.composer-popover:visible',`${width} ${title}`);
-      await vm(page, v => v.closeComposerPopovers());
+    assert.equal(await page.getByRole('button', { name: /工具预设/ }).count(), 0);
+    for (const title of ['选择 Skill 或能力','切换模型','切换思考等级','功能模型']) {
+      const control = await revealComposerControl(page, `button[title="${title}"]`);
+      await control.click();
+      await contained(page,'.composer-detached-popover:visible',`${width} ${title}`);
+      assert.equal(await page.locator('.composer-detached-popover').evaluate(n => n.closest('.tool-strip-viewport') === null), true, 'menu escapes scroll clipping');
+      await page.keyboard.press('Escape');
+      assert.equal(await page.locator('.composer-detached-popover').count(), 0);
+      assert.equal(await control.evaluate(n => document.activeElement === n), true, 'Escape restores the trigger focus');
     }
-    await page.locator('.composer-more summary').press('Escape');
+    await verifyArrowNavigation(page, `${width} tools`);
     await vm(page, v => { v.compactStatus='总结状态仍然可见'; v.isStreaming=true; }); await settled(page);
+    await revealComposerControl(page, '.stop-inline-button');
     await contained(page,'.composer-compact-feedback,.stop-inline-button',`${width} generation controls`);
     assert.equal(await page.locator('.stop-inline-button').evaluate(n => n.closest('details')===null),true);
     await vm(page, v => { v.compactStatus=''; v.isStreaming=false; }); await settled(page);
+    await page.locator('.tool-strip-viewport').evaluate(n => n.scrollLeft = 0); await settled(page);
     assert.equal(await page.locator(".chat-panel").count(), 1);
     assert.equal(await input.inputValue(), "保留草稿与选区");
     assert.equal(await input.evaluate(n => n === window.originalComposer && document.querySelector('.chat-panel') === window.originalChat), true);
@@ -300,7 +357,8 @@ try {
   await page.setViewportSize({width:1440,height:1000});
   for (const width of [320,380,440]) {
     await vm(page,(v,w) => { v.rightPanelWidth=w; v.isSidebarVisible=false; },width); await settled(page);
-    await contained(page,'.composer,.composer-footer button,.chat-topbar',`right column ${width}`);
+    await contained(page,'.composer,.chat-topbar',`right column ${width}`);
+    await composerToolsFit(page, `right column ${width}`);
   }
   assert.deepEqual(await input.evaluate(n => [n.selectionStart,n.selectionEnd]), [2,5]);
   await page.setViewportSize({width:390,height:844});
@@ -481,6 +539,50 @@ try {
   await page.getByRole('button',{name:'关闭 文件',exact:true}).click();
   assert.equal(await page.locator('.app-tab').count(),0);
   report.checks.push("availability invalidation for native and sandbox", "last App restores chat", "deduplicated opens and late project cleanup", 'native project isolation and default pin');
+
+  // Verify the native touch scroller and automatic new-session tool selection
+  // in a fresh context. All session and prompt responses remain local fixtures.
+  const touchContext = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await touchContext.addInitScript(() => localStorage.setItem('pinory.activeProjectId', 'p1'));
+  await touchContext.route('**/*', route => {
+    if (new URL(route.request().url()).origin !== origin) { report.externalRequests.push(route.request().url()); return route.abort(); }
+    return route.continue();
+  });
+  const touchPage = await touchContext.newPage();
+  touchPage.on('pageerror', error => report.pageErrors.push(error.message));
+  await touchPage.goto(origin, { waitUntil: 'domcontentloaded' });
+  await touchPage.locator('.tool-strip-viewport').waitFor();
+  await settled(touchPage);
+  await composerToolsFit(touchPage, 'native touch');
+  const touchScroller = touchPage.locator('.tool-strip-viewport');
+  const touchBox = await touchScroller.boundingBox();
+  const cdp = await touchContext.newCDPSession(touchPage);
+  const y = touchBox.y + touchBox.height / 2, x = touchBox.x + touchBox.width - 20;
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+  for (let i = 1; i <= 6; i++) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x - i * 24, y }] });
+    await touchPage.waitForTimeout(25);
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await touchPage.waitForTimeout(250);
+  assert.ok(await touchScroller.evaluate(n => n.scrollLeft > 40), 'a real touch swipe scrolls the tool strip');
+  const vertical = await touchPage.evaluate(() => scrollY);
+  assert.equal(vertical, 0, 'horizontal swipe does not scroll the document');
+  const modelControl = await revealComposerControl(touchPage, 'button[title="切换模型"]');
+  await modelControl.tap();
+  await contained(touchPage, '.composer-detached-popover', 'touch model menu');
+  // The detached layer intentionally owns pointer events, so tap its backdrop
+  // instead of targeting an element underneath it.
+  await touchPage.locator('.composer-popover-layer').tap({ position: { x: 2, y: 2 } });
+  assert.equal(await touchPage.locator('.composer-detached-popover').count(), 0, 'tap outside closes the menu');
+  await vm(touchPage, v => v.createNewSession());
+  await touchPage.locator('.composer textarea').fill('自动工具初始化验证');
+  await vm(touchPage, async v => await v.submitPrompt());
+  assert.equal(report.newSessionRequests.length, 1);
+  assert.equal(report.mockPrompts, 1);
+  await touchPage.screenshot({ path: join(reportDir, 'composer-touch-390.png') });
+  await touchContext.close();
+  report.checks.push('single-row overflow and compact click arrows across all viewports', 'all four menus escape clipping and Escape restores focus', 'native touch swipe and outside-tap dismissal', 'new sessions delegate tool selection to the runtime');
   assert.equal(report.modelRequests,0); assert.deepEqual(report.externalRequests,[]); assert.deepEqual(report.unexpectedApis,[]); assert.deepEqual(report.pageErrors,[]);
   report.passed=true;
   await context.close();

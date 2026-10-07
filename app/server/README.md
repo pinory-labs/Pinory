@@ -14,7 +14,7 @@ POST /api/agent/:id
 GET  /api/agent/:id/events
 ```
 
-所有聊天、流式事件、模型切换、思考等级、工具预设、总结、分支、从这里编辑等运行时能力，都必须通过当前会话的 `/api/agent/:id` 发送命令，不再保留隐藏的全局 PiAgent client。
+所有聊天、流式事件、模型切换、思考等级、总结、分支、从这里编辑等运行时能力，都必须通过当前会话的 `/api/agent/:id` 发送命令，不再保留隐藏的全局 PiAgent client。工具由已加载的 Skill、插件和 App 自动注册。
 
 普通管理接口：
 

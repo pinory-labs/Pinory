@@ -940,7 +940,7 @@
               </div>
             </div>
             <div class="composer-footer">
-              <div class="composer-left">
+              <HorizontalToolStrip label="消息选项">
                 <button class="composer-icon-button" type="button" title="添加图片" @click="openFilePicker('image/*')">
                   <svg viewBox="0 0 24 24" aria-hidden="true">
                     <rect x="3" y="3" width="18" height="18" rx="2"></rect>
@@ -970,195 +970,69 @@
                   <span>{{ gitReviewChangeCount }} 个改动</span>
                   <em>+{{ gitReviewAdditions }} -{{ gitReviewDeletions }}</em>
                 </button>
-                <div class="composer-popover-anchor composer-skill-control">
-                  <button class="composer-tool-button composer-capability-button" type="button" title="选择 Skill 或能力" @click="toggleCapabilityPicker">
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M4 5h16v14H4z"></path>
-                      <path d="M8 9h8M8 13h5"></path>
-                    </svg>
-                    <span>{{ selectedCapabilityButtonLabel }}</span>
-                  </button>
-                  <div v-if="isCapabilityPickerOpen && !isMobileLayout" class="composer-popover capability-picker-popover">
-                    <input v-model="capabilitySearch" class="capability-picker-search" type="search" placeholder="搜索 Skill 或能力" />
-                    <div class="capability-picker-list">
-                      <button
-                        v-for="item in visibleCapabilities"
-                        :key="item.id"
-                        class="capability-picker-item"
-                        :class="{ active: selectedCapabilityIds.has(item.id), disabled: item.availability === 'unavailable' }"
-                        type="button"
-                        :disabled="item.availability === 'unavailable'"
-                        @click="selectCapability(item)"
-                      >
-                        <span><strong>{{ item.label }}</strong><em>{{ item.description }}</em></span>
-                        <small v-if="item.availability === 'plugin-disabled'">插件未启用</small>
-                        <small v-else-if="item.availability === 'metadata-pending'">发送时加载</small>
-                        <small v-else-if="item.manualOnly">手动调用</small>
-                      </button>
-                      <div v-if="isCapabilitiesLoading" class="composer-menu-empty">加载中...</div>
-                      <div v-else-if="visibleCapabilities.length === 0" class="composer-menu-empty">没有匹配的能力</div>
-                    </div>
-                  </div>
-                </div>
-                <div class="composer-popover-anchor composer-model-control">
-                  <button class="composer-model-chip" type="button" title="切换模型" @click="toggleModelDropdown">
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <rect x="4" y="4" width="16" height="16" rx="2"></rect>
-                      <rect x="9" y="9" width="6" height="6"></rect>
-                      <path d="M9 1v3"></path>
-                      <path d="M15 1v3"></path>
-                      <path d="M9 20v3"></path>
-                      <path d="M15 20v3"></path>
-                    </svg>
-                    <span>{{ sendModel.label || '未配置模型' }}</span>
-                  </button>
-                  <div v-if="isModelDropdownOpen && !isMobileLayout" class="composer-popover menu-wide">
-                    <button
-                      v-for="model in models"
-                      :key="model.id"
-                      class="composer-menu-item"
-                      :class="{ active: model.id === sendModelId }"
-                      type="button"
-                      @click="sendModelId = model.id; isModelDropdownOpen = false; void applyModelInline()"
-                    >
-                      <span>{{ model.label }}</span>
-                      <em>{{ model.providerLabel || model.provider }}</em>
-                    </button>
-                    <div v-if="models.length === 0" class="composer-menu-empty">未配置模型</div>
-                  </div>
-                </div>
-                <div class="composer-popover-anchor composer-thinking-control">
-                  <button class="composer-tool-button" type="button" title="切换思考等级" @click="toggleThinkingDropdown">
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M9.5 2A5.5 5.5 0 0 0 4 7.5c0 1.7.78 3.21 2 4.21V14a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1v-2.29c1.22-1 2-2.51 2-4.21A5.5 5.5 0 0 0 9.5 2z"></path>
-                      <path d="M7 18h5"></path>
-                      <path d="M8 21h3"></path>
-                    </svg>
-                    <span>{{ thinkingLabel }}</span>
-                  </button>
-                  <div v-if="isThinkingDropdownOpen && !isMobileLayout" class="composer-popover thinking-popover">
-                    <button
-                      v-for="level in availableSendThinkingLevels"
-                      :key="level.id"
-                      class="composer-menu-item"
-                      :class="{ active: level.id === sendThinkingLevel }"
-                      type="button"
-                      @click="void applyThinkingInline(level.id)"
-                    >
-                      <span>{{ level.label }}</span>
-                      <em>{{ level.description }}</em>
-                    </button>
-                  </div>
-                </div>
-              </div>
-              <div class="composer-right">
-              <details class="composer-more" @keydown.esc="($event.currentTarget as HTMLDetailsElement).open = false">
-                <summary class="composer-tool-button" :title="currentToolPresetLabel">更多 <span aria-hidden="true">⌄</span></summary>
-                <div class="composer-more-menu">
-                <div class="composer-popover-anchor" @focusout="handleCapabilityQuickFocusOut">
-                  <button class="composer-tool-button" type="button" title="功能模型" @click="toggleCapabilityQuickPanel">
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M4 7h5"></path>
-                      <path d="M15 7h5"></path>
-                      <circle cx="12" cy="7" r="2"></circle>
-                      <path d="M4 17h9"></path>
-                      <path d="M19 17h1"></path>
-                      <circle cx="16" cy="17" r="2"></circle>
-                    </svg>
-                    <span>功能模型</span>
-                  </button>
-                  <div v-if="isCapabilityQuickOpen && !isMobileLayout" class="composer-popover capability-quick-popover">
-                    <div class="capability-quick-head">
-                      <strong>功能模型</strong>
-                      <button type="button" @click="openCapabilityQuickSettings">完整设置</button>
-                    </div>
-                    <div class="capability-quick-list">
-                      <section
-                        v-for="item in capabilityQuickItems"
-                        :key="item.kind"
-                        class="capability-quick-item"
-                        :class="{ disabled: !item.enabled, missing: !item.configured }"
-                      >
-                        <label class="capability-quick-toggle">
-                          <input
-                            type="checkbox"
-                            :checked="item.enabled"
-                            :disabled="isSavingCapabilityModels"
-                            @change="void applyCapabilityQuickToolEnabled(item.kind, $event)"
-                          />
-                          <span>
-                            <strong>{{ item.label }}</strong>
-                            <em>{{ item.statusLabel }}</em>
-                          </span>
-                        </label>
-                        <div class="capability-quick-controls">
-                          <select
-                            :value="item.defaultModel"
-                            :disabled="!item.configured || isSavingCapabilityModels"
-                            @change="void applyCapabilityQuickDefaultModel(item.kind, $event)"
-                          >
-                            <option v-if="!item.configured" value="">未配置</option>
-                            <option v-for="model in item.modelOptions" :key="model.key" :value="model.key">{{ model.label }}</option>
-                          </select>
-                          <button type="button" @click="openCapabilityQuickManager(item.kind)">{{ item.configured ? '管理' : '配置' }}</button>
-                        </div>
-                      </section>
-                    </div>
-                    <span v-if="isSavingCapabilityModels" class="capability-quick-saving">保存中...</span>
-                  </div>
-                </div>
-                <div class="composer-popover-anchor">
-                  <button class="composer-tool-button" type="button" title="工具预设" @click="toggleToolPresetDropdown">
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path>
-                    </svg>
-                    <span>{{ currentToolPresetLabel }}</span>
-                  </button>
-                  <div v-if="isToolPresetOpen && !isMobileLayout" class="composer-popover tool-preset-popover">
-                    <button
-                      v-for="preset in toolPresetOptions"
-                      :key="preset.id"
-                      class="tool-preset-option"
-                      :class="{ active: currentToolPreset === preset.id }"
-                      type="button"
-                      @click="void applyToolPreset(preset.id)"
-                    >
-                      <span>{{ preset.label }}</span>
-                      <em>{{ preset.description }}</em>
-                    </button>
-                    <span class="tool-preset-desc">{{ activeToolSummary }}</span>
-                  </div>
-                </div>
-                <div class="composer-popover-anchor">
-                  <button
-                    class="composer-tool-button compact-button"
-                    :class="{ compacting: isCompacting }"
-                    type="button"
-                    :title="isCompacting ? '停止总结' : '总结上下文'"
-                    :disabled="isStreaming && !isCompacting"
-                    @click="void compactSession()"
-                  >
-                    <svg v-if="isCompacting" viewBox="0 0 10 10" aria-hidden="true">
-                      <rect x="2" y="2" width="6" height="6" rx="1"></rect>
-                    </svg>
-                    <svg v-else viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M4 14h6v6"></path>
-                      <path d="M20 10h-6V4"></path>
-                      <path d="m10 14-7 7"></path>
-                      <path d="m21 3-7 7"></path>
-                    </svg>
-                    <span>{{ isCompacting ? '总结中...' : '总结' }}</span>
-                  </button>
-                </div>
-                </div>
-              </details>
+                <button class="composer-tool-button composer-capability-button" type="button" title="选择 Skill 或能力" @click="toggleCapabilityPicker">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M4 5h16v14H4z"></path>
+                    <path d="M8 9h8M8 13h5"></path>
+                  </svg>
+                  <span>{{ selectedCapabilityButtonLabel }}</span>
+                </button>
+                <button class="composer-model-chip" type="button" title="切换模型" @click="toggleModelDropdown">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="4" y="4" width="16" height="16" rx="2"></rect>
+                    <rect x="9" y="9" width="6" height="6"></rect>
+                    <path d="M9 1v3"></path>
+                    <path d="M15 1v3"></path>
+                    <path d="M9 20v3"></path>
+                    <path d="M15 20v3"></path>
+                  </svg>
+                  <span>{{ sendModel.label || '未配置模型' }}</span>
+                </button>
+                <button class="composer-tool-button" type="button" title="切换思考等级" @click="toggleThinkingDropdown">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M9.5 2A5.5 5.5 0 0 0 4 7.5c0 1.7.78 3.21 2 4.21V14a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1v-2.29c1.22-1 2-2.51 2-4.21A5.5 5.5 0 0 0 9.5 2z"></path>
+                    <path d="M7 18h5"></path>
+                    <path d="M8 21h3"></path>
+                  </svg>
+                  <span>{{ thinkingLabel }}</span>
+                </button>
+                <button class="composer-tool-button" type="button" title="功能模型" @click="toggleCapabilityQuickPanel">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M4 7h5"></path>
+                    <path d="M15 7h5"></path>
+                    <circle cx="12" cy="7" r="2"></circle>
+                    <path d="M4 17h9"></path>
+                    <path d="M19 17h1"></path>
+                    <circle cx="16" cy="17" r="2"></circle>
+                  </svg>
+                  <span>功能模型</span>
+                </button>
+                <button
+                  class="composer-tool-button compact-button"
+                  :class="{ compacting: isCompacting }"
+                  type="button"
+                  :title="isCompacting ? '停止总结' : '总结上下文'"
+                  :disabled="isStreaming && !isCompacting"
+                  @click="void compactSession()"
+                >
+                  <svg v-if="isCompacting" viewBox="0 0 10 10" aria-hidden="true">
+                    <rect x="2" y="2" width="6" height="6" rx="1"></rect>
+                  </svg>
+                  <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M4 14h6v6"></path>
+                    <path d="M20 10h-6V4"></path>
+                    <path d="m10 14-7 7"></path>
+                    <path d="m21 3-7 7"></path>
+                  </svg>
+                  <span>{{ isCompacting ? '总结中...' : '总结' }}</span>
+                </button>
                 <button v-if="isStreaming" class="composer-tool-button stop-inline-button" type="button" title="停止生成" :disabled="isStoppingGeneration" @click="stopGeneration">
                   <svg viewBox="0 0 10 10" aria-hidden="true">
                     <rect x="1.5" y="1.5" width="7" height="7" rx="1.5"></rect>
                   </svg>
                   <span>{{ isStoppingGeneration ? '停止中' : '停止' }}</span>
                 </button>
-              </div>
+              </HorizontalToolStrip>
             </div>
             </form>
           </div>
@@ -2657,114 +2531,99 @@
           </footer>
         </section>
       </div>
-      <Teleport to="body">
-        <div
-          v-if="isMobileComposerPopoverOpen"
-          class="composer-mobile-popover-layer"
-          :class="{ dark: isDarkMode }"
-          @pointerdown.self="closeComposerPopovers"
-        >
-          <div class="composer-popover composer-mobile-popover" @pointerdown.stop>
-            <template v-if="isModelDropdownOpen">
-              <button
-                v-for="model in models"
-                :key="model.id"
-                class="composer-menu-item"
-                :class="{ active: model.id === sendModelId }"
-                type="button"
-                @click="sendModelId = model.id; isModelDropdownOpen = false; void applyModelInline()"
-              >
-                <span>{{ model.label }}</span>
-                <em>{{ model.providerLabel || model.provider }}</em>
-              </button>
-              <div v-if="models.length === 0" class="composer-menu-empty">未配置模型</div>
-            </template>
-            <template v-else-if="isThinkingDropdownOpen">
-              <button
-                v-for="level in availableSendThinkingLevels"
-                :key="level.id"
-                class="composer-menu-item"
-                :class="{ active: level.id === sendThinkingLevel }"
-                type="button"
-                @click="void applyThinkingInline(level.id)"
-              >
-                <span>{{ level.label }}</span>
-                <em>{{ level.description }}</em>
-              </button>
-            </template>
-            <template v-else-if="isCapabilityQuickOpen">
-              <div class="capability-quick-head">
-                <strong>功能模型</strong>
-                <button type="button" @click="openCapabilityQuickSettings">完整设置</button>
-              </div>
-              <section
-                v-for="item in capabilityQuickItems"
-                :key="item.kind"
-                class="capability-quick-item"
-                :class="{ disabled: !item.enabled, missing: !item.configured }"
-              >
-                <label class="capability-quick-toggle">
-                  <input
-                    type="checkbox"
-                    :checked="item.enabled"
-                    :disabled="isSavingCapabilityModels"
-                    @change="void applyCapabilityQuickToolEnabled(item.kind, $event)"
-                  />
-                  <span>
-                    <strong>{{ item.label }}</strong>
-                    <em>{{ item.statusLabel }}</em>
-                  </span>
-                </label>
-                <div class="capability-quick-controls">
-                  <select
-                    :value="item.defaultModel"
-                    :disabled="!item.configured || isSavingCapabilityModels"
-                    @change="void applyCapabilityQuickDefaultModel(item.kind, $event)"
-                  >
-                    <option v-if="!item.configured" value="">未配置</option>
-                    <option v-for="model in item.modelOptions" :key="model.key" :value="model.key">{{ model.label }}</option>
-                  </select>
-                  <button type="button" @click="openCapabilityQuickManager(item.kind)">{{ item.configured ? '管理' : '配置' }}</button>
-                </div>
-              </section>
-              <span v-if="isSavingCapabilityModels" class="capability-quick-saving">保存中...</span>
-            </template>
-            <template v-else-if="isCapabilityPickerOpen">
-              <input v-model="capabilitySearch" class="capability-picker-search" type="search" placeholder="搜索 Skill 或能力" />
-              <button
-                v-for="item in visibleCapabilities"
-                :key="item.id"
-                class="capability-picker-item"
-                :class="{ active: selectedCapabilityIds.has(item.id), disabled: item.availability === 'unavailable' }"
-                type="button"
-                :disabled="item.availability === 'unavailable'"
-                @click="selectCapability(item)"
-              >
-                <span><strong>{{ item.label }}</strong><em>{{ item.description }}</em></span>
-                <small v-if="item.availability === 'plugin-disabled'">插件未启用</small>
-                <small v-else-if="item.availability === 'metadata-pending'">发送时加载</small>
-                <small v-else-if="item.manualOnly">手动调用</small>
-              </button>
-              <div v-if="isCapabilitiesLoading" class="composer-menu-empty">加载中...</div>
-              <div v-else-if="visibleCapabilities.length === 0" class="composer-menu-empty">没有匹配的能力</div>
-            </template>
-            <template v-else-if="isToolPresetOpen">
-              <button
-                v-for="preset in toolPresetOptions"
-                :key="preset.id"
-                class="tool-preset-option"
-                :class="{ active: currentToolPreset === preset.id }"
-                type="button"
-                @click="void applyToolPreset(preset.id)"
-              >
-                <span>{{ preset.label }}</span>
-                <em>{{ preset.description }}</em>
-              </button>
-              <span class="tool-preset-desc">{{ activeToolSummary }}</span>
-            </template>
+      <ComposerPopover
+        v-if="isComposerPopoverOpen"
+        :anchor="composerPopoverAnchor"
+        :mobile="isMobileLayout"
+        :dark="isDarkMode"
+        :label="isModelDropdownOpen ? '切换模型' : isThinkingDropdownOpen ? '思考等级' : isCapabilityQuickOpen ? '功能模型' : '选择 Skill 或能力'"
+        :width="isCapabilityPickerOpen || isCapabilityQuickOpen ? 420 : 360"
+        @close="closeComposerPopovers"
+      >
+        <template v-if="isModelDropdownOpen">
+          <button
+            v-for="model in models"
+            :key="model.id"
+            class="composer-menu-item"
+            :class="{ active: model.id === sendModelId }"
+            type="button"
+            @click="sendModelId = model.id; isModelDropdownOpen = false; void applyModelInline()"
+          >
+            <span>{{ model.label }}</span>
+            <em>{{ model.providerLabel || model.provider }}</em>
+          </button>
+          <div v-if="models.length === 0" class="composer-menu-empty">未配置模型</div>
+        </template>
+        <template v-else-if="isThinkingDropdownOpen">
+          <button
+            v-for="level in availableSendThinkingLevels"
+            :key="level.id"
+            class="composer-menu-item"
+            :class="{ active: level.id === sendThinkingLevel }"
+            type="button"
+            @click="void applyThinkingInline(level.id)"
+          >
+            <span>{{ level.label }}</span>
+            <em>{{ level.description }}</em>
+          </button>
+        </template>
+        <template v-else-if="isCapabilityQuickOpen">
+          <div class="capability-quick-head">
+            <strong>功能模型</strong>
+            <button type="button" @click="openCapabilityQuickSettings">完整设置</button>
           </div>
-        </div>
-      </Teleport>
+          <section
+            v-for="item in capabilityQuickItems"
+            :key="item.kind"
+            class="capability-quick-item"
+            :class="{ disabled: !item.enabled, missing: !item.configured }"
+          >
+            <label class="capability-quick-toggle">
+              <input
+                type="checkbox"
+                :checked="item.enabled"
+                :disabled="isSavingCapabilityModels"
+                @change="void applyCapabilityQuickToolEnabled(item.kind, $event)"
+              />
+              <span>
+                <strong>{{ item.label }}</strong>
+                <em>{{ item.statusLabel }}</em>
+              </span>
+            </label>
+            <div class="capability-quick-controls">
+              <select
+                :value="item.defaultModel"
+                :disabled="!item.configured || isSavingCapabilityModels"
+                @change="void applyCapabilityQuickDefaultModel(item.kind, $event)"
+              >
+                <option v-if="!item.configured" value="">未配置</option>
+                <option v-for="model in item.modelOptions" :key="model.key" :value="model.key">{{ model.label }}</option>
+              </select>
+              <button type="button" @click="openCapabilityQuickManager(item.kind)">{{ item.configured ? '管理' : '配置' }}</button>
+            </div>
+          </section>
+          <span v-if="isSavingCapabilityModels" class="capability-quick-saving">保存中...</span>
+        </template>
+        <template v-else-if="isCapabilityPickerOpen">
+          <input v-model="capabilitySearch" class="capability-picker-search" type="search" placeholder="搜索 Skill 或能力" />
+          <button
+            v-for="item in visibleCapabilities"
+            :key="item.id"
+            class="capability-picker-item"
+            :class="{ active: selectedCapabilityIds.has(item.id), disabled: item.availability === 'unavailable' }"
+            type="button"
+            :disabled="item.availability === 'unavailable'"
+            @click="selectCapability(item)"
+          >
+            <span><strong>{{ item.label }}</strong><em>{{ item.description }}</em></span>
+            <small v-if="item.availability === 'plugin-disabled'">插件未启用</small>
+            <small v-else-if="item.availability === 'metadata-pending'">发送时加载</small>
+            <small v-else-if="item.manualOnly">手动调用</small>
+          </button>
+          <div v-if="isCapabilitiesLoading" class="composer-menu-empty">加载中...</div>
+          <div v-else-if="visibleCapabilities.length === 0" class="composer-menu-empty">没有匹配的能力</div>
+        </template>
+      </ComposerPopover>
       <Teleport to="body">
         <div v-if="imageViewer" class="image-viewer" :class="{ dark: isDarkMode }" role="dialog" aria-modal="true" aria-label="图片查看器" @click.self="closeImageViewer">
           <header class="image-viewer-toolbar">

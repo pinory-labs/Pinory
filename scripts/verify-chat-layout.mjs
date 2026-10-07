@@ -93,7 +93,7 @@ try {
       session.messagePage.messages.length);
     await page.waitForTimeout(150);
     const metrics = await assertContained(page, ".chat-panel,.chat-topbar,.message-list,.composer,.composer-submit-row", label);
-    await assertContained(page, ".chat-topbar button,.topbar-token-summary,.composer-footer button", label);
+    await assertContained(page, ".chat-topbar button,.topbar-token-summary,.composer-footer,.tool-strip-viewport", label);
     await page.locator(".topbar-token-summary").click();
     await assertContained(page, ".topbar-token-breakdown", label);
     assert.equal(await page.locator(".topbar-token-breakdown-list").first().locator("span").count(), 5);
@@ -102,7 +102,7 @@ try {
     await page.locator(".composer-model-chip span").evaluate(element => {
       element.textContent = "very-long-provider-model-name-".repeat(6);
     });
-    await assertContained(page, ".composer-footer button", `${label}: long model`);
+    await assertContained(page, ".composer-footer,.tool-strip-viewport", `${label}: long model`);
     await page.locator(".message-list-content").evaluate(element => {
       const article = document.createElement("article");
       article.className = "message assistant-message";
@@ -125,7 +125,7 @@ try {
       return { client: element.clientWidth, scroll: element.scrollWidth, left: element.scrollLeft };
     });
     assert.ok(codeScroll.left > 0, `${label}: long code must remain locally scrollable`);
-    await assertContained(page, ".composer,.composer-footer button", `${label}: long content`);
+    await assertContained(page, ".composer,.composer-footer,.tool-strip-viewport", `${label}: long content`);
     if (width <= 980) {
       await page.getByRole("button", { name: "显示侧边栏", exact: true }).click();
       await assertContained(page, ".sidebar", `${label}: left drawer`);
@@ -148,7 +148,7 @@ try {
       for (const [nextWidth, nextHeight] of [[390, 844], [844, 390], [1440, 1000]]) {
         await page.setViewportSize({ width: nextWidth, height: nextHeight });
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-        await assertContained(page, ".chat-panel,.chat-topbar,.message-list,.composer,.composer-footer button",
+        await assertContained(page, ".chat-panel,.chat-topbar,.message-list,.composer,.composer-footer,.tool-strip-viewport",
           `resize ${nextWidth}x${nextHeight}`);
         report.viewportTransitions.push({ width: nextWidth, height: nextHeight, passed: true });
       }

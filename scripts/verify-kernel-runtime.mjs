@@ -198,8 +198,7 @@ try {
     await page.goto(origin);
     await page.locator(".send-button").waitFor();
     await page.locator(".new-button").click();
-    await page.locator('.composer-tool-button[title="工具预设"]').click();
-    await page.locator(".tool-preset-option").filter({ hasText: "完整" }).click();
+    assert.equal(await page.getByRole("button", { name: /工具预设/ }).count(), 0);
     const expectedUsers = [];
     for (let turn = 1; turn <= 2; turn++) {
       if (turn === 2) await post(`/api/agent/${uiSession.sessionId}`, { type: "set_tools", toolNames: ["read", "powershell", "turn_plan"] });
@@ -249,10 +248,6 @@ try {
     assert.ok((await page.locator(".system-prompt-panel pre").innerText()).length > 0);
     await screenshot("system-message-refreshed");
     await page.locator('.topbar-text-button[title="提示词"]').click();
-    await page.locator('.composer-tool-button[title="工具预设"]').click();
-    await page.locator(".tool-preset-desc").waitFor();
-    assert.match(await page.locator(".tool-preset-desc").innerText(), /read/);
-    await page.locator('.composer-tool-button[title="工具预设"]').click();
     await page.setViewportSize({ width: 390, height: 844 });
     assert.equal(await internalRows.count(), 0);
     const mobileMessages = await chat.locator("article.message").evaluateAll(messages => messages.map(message =>
