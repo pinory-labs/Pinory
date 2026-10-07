@@ -103,7 +103,7 @@ core 只把实际存在的 `runtime/node`、`runtime/git`、`runtime/python` 放
 
 镜像默认入口启动 Pinory 服务器；传入命令时直接执行该命令，不创建服务器数据目录。例如 `docker run --rm pinory:local node --version` 应输出版本后退出。严格 Runner 需要这一行为来启动 Worker，不能把 Worker 命令误当作启动整个服务器。执行边界还取决于 Runner 的只读挂载、网络和 UID 配置；镜像包含桌面依赖本身不提供隔离。
 
-2026-10-06 已在 WSL Docker 和 NAS 独立测试容器验证 fingerprint-chromium 150.0.7871.186 的真实网页 → noVNC → WebSocket → Worker → Xvnc，包括持续连接、两窗口接管、旧窗口重连及交还。NAS 测试通过 SSH 通道访问，未证明用户所有外部反向代理均已正确配置。既有 NAS Compose 的 privileged、host PID 和宿主挂载属于原部署设置，不能据此宣称 NAS 应用外层具有严格隔离。详细发布证据见 [实施报告](../reports/browser-core-service-implementation-2026-10-06.md)。
+通过外部反向代理访问 noVNC 时，需要验证 WebSocket 持续连接、窗口接管、重连与交还。Compose 的 `privileged`、host PID 和宿主挂载会影响外层隔离，不能因为浏览器运行在容器内就认定整个应用具有严格隔离。实际执行边界见 [安全与隔离](security.md)。
 
 Docker 镜像会直接安装 `fd` 和 `ripgrep`，保证 Pinory 的基础搜索能力可用，不依赖启动时联网下载。
 

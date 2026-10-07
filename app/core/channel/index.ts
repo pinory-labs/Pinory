@@ -1,4 +1,4 @@
-import { extensionDataPath } from "../../../resources/plugin-runtime/extension-data.ts";
+import { channelDataPath } from "../../../resources/plugin-runtime/channel-data.ts";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -49,11 +49,13 @@ export type ChannelNotifyHandler = (request: ChannelNotifyRequest) => Promise<Ch
 type ChannelNotifyHandlerEntry = {
   cwd: string;
   pluginId: string;
+  extensionKind?: "app" | "plugin";
   handler: ChannelNotifyHandler;
 };
 
 export type ChannelNotificationTarget = {
   pluginId?: string;
+  extensionKind?: "app" | "plugin";
   channelId: string;
   targetId: string;
   participantId: string;
@@ -155,8 +157,8 @@ const channelReplyWorkerIdleMs = 300_000;
 const maxWorkerStderrLength = 4000;
 const channelSlashCommandNames = new Set<ChannelSlashCommandName>(["help", "new", "reset", "stop", "compact"]);
 
-export function channelDataDir(cwd: string, pluginId: string, channelId: string): string {
-  return path.join(extensionDataPath(cwd, pluginId), safeId(channelId));
+export function channelDataDir(cwd: string, pluginId: string, channelId: string, kind: "app" | "plugin" = "plugin"): string {
+  return channelDataPath(cwd, pluginId, channelId, kind);
 }
 
 export function readChannelNotificationTarget(dir: string): ChannelNotificationTarget | null {
@@ -174,12 +176,14 @@ export function writeChannelNotificationTarget(dir: string, target: ChannelNotif
 export function registerChannelNotifyHandler(options: {
   cwd: string;
   pluginId: string;
+  extensionKind?: "app" | "plugin";
   handler: ChannelNotifyHandler;
 }): () => void {
-  const key = channelNotifyHandlerKey(options.cwd, options.pluginId);
+  const key = channelNotifyHandlerKey(options.cwd, options.pluginId, options.extensionKind);
   channelNotifyHandlers().set(key, {
     cwd: path.resolve(options.cwd),
     pluginId: options.pluginId,
+    extensionKind: options.extensionKind ?? "plugin",
     handler: options.handler
   });
   return () => {
@@ -190,15 +194,16 @@ export function registerChannelNotifyHandler(options: {
 export function unregisterChannelNotifyHandler(options: {
   cwd: string;
   pluginId: string;
+  extensionKind?: "app" | "plugin";
 }): void {
-  channelNotifyHandlers().delete(channelNotifyHandlerKey(options.cwd, options.pluginId));
+  channelNotifyHandlers().delete(channelNotifyHandlerKey(options.cwd, options.pluginId, options.extensionKind));
 }
 
 export async function sendChannelNotification(request: ChannelNotifyRequest): Promise<ChannelNotifyResult> {
   const targetPluginId = request.target?.pluginId?.trim();
   const handlers = [...channelNotifyHandlers().values()].filter((entry) => {
     if (pathKey(entry.cwd) !== pathKey(request.cwd)) return false;
-    return !targetPluginId || entry.pluginId === targetPluginId;
+    return !targetPluginId || entry.pluginId === targetPluginId && (entry.extensionKind ?? "plugin") === (request.target?.extensionKind ?? "plugin");
   });
   if (handlers.length === 0) {
     return { delivered: false, message: "channel plugin is not enabled", deliveries: [] };
@@ -711,6 +716,6 @@ function channelNotifyHandlers(): Map<string, ChannelNotifyHandlerEntry> {
   return globalThis.__pinoryChannelNotifyHandlers;
 }
 
-function channelNotifyHandlerKey(cwd: string, pluginId: string): string {
-  return `${pathKey(cwd)}|${pluginId}`;
+function channelNotifyHandlerKey(cwd: string, pluginId: string, kind: "app" | "plugin" = "plugin"): string {
+  return `${pathKey(cwd)}|${kind}|${pluginId}`;
 }

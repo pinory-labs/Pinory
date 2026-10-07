@@ -1,37 +1,35 @@
 import { randomUUID } from "node:crypto";
-import { readTextPrefix } from "../core/text-file.ts";
-import { ensureProjectDirectory } from "../core/project-files.ts";
-import { findProjectOrDefault } from "../core/project-store.ts";
+import { readTextPrefix } from "../../../plugin-runtime/text.ts";
+import { ensureProjectDirectory } from "./project-files.ts";
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join, relative } from "node:path";
-import { findProject, listProjectFiles } from "../core/project-store.ts";
-import { normalizeRelativePathForCompare } from "../core/path-utils.ts";
-import { assertProjectPathWritable, createProjectEntry, deleteProjectEntry, deleteProjectEntries, listProjectDirectory, moveProjectEntry, moveProjectEntries, resolveExistingProjectPath, searchProjectFiles } from "../core/project-files.ts";
-import type { JsonValue, UiFilePreview, UiProject } from "../core/types.ts";
-import { estimateBase64DecodedBytes } from "../shared/media-policy.ts";
+import { normalizeRelativePathForCompare } from "../../../plugin-runtime/path.ts";
+import { assertProjectPathWritable, createProjectEntry, deleteProjectEntry, deleteProjectEntries, listProjectDirectory, moveProjectEntry, moveProjectEntries, resolveExistingProjectPath, searchProjectFiles } from "./project-files.ts";
+import type { JsonValue, PinoryHostApi } from "../../../plugin-runtime/pinory-host.ts";
+import type { FilePreview as UiFilePreview } from "../ui/types.ts";
+type UiProject = { id: string; path: string };
+import { estimateBase64DecodedBytes } from "../../../plugin-runtime/media.ts";
 import { readFileImageMetadata } from "./file-image-preview.ts";
-import { loadMammoth } from "./runtime-loader.ts";
-import { HttpError, requestBodyMaxBytes, readJsonBody, readBinaryBody, readString, readOptionalString, readStringArray, readIntegerQuery, readRequiredQueryString, readRequestMimeType, isJsonRequest, sendJson, contentType } from "./http.ts";
+import { HttpError, requestBodyMaxBytes, readJsonBody, readBinaryBody, readString, readOptionalString, readStringArray, readIntegerQuery, readRequiredQueryString, readRequestMimeType, isJsonRequest, sendJson, contentType } from "../../../plugin-runtime/http.ts";
 
 /** File transport belongs to the Files App; the host owns runtime invalidation. */
 export async function handleFileApi(options: {
   request: IncomingMessage; response: ServerResponse; url: URL;
+  project: UiProject;
+  pinory: PinoryHostApi;
   onProjectFilesChanged: (project: UiProject) => Promise<void>;
 }): Promise<boolean> {
   const { request, response, url } = options;
-  const pathname = url.pathname;
+  const operation = url.searchParams.get("operation");
+  const project = options.project;
+  await options.pinory.security.enforceExecution({ source: "app", capability: request.method === "GET" ? "file-read" : "file-write", resourceKind: "path", resource: project.path, operation: `files.${operation}` });
   async function notifyChanges(project: UiProject, paths: string[]): Promise<boolean> {
     const reloaded = paths.some(shouldReloadAfterProjectTextFileSave);
     if (reloaded) await options.onProjectFilesChanged(project);
     return reloaded;
   }
-  if (pathname === "/api/project-directory" && request.method === "GET") {
-    const project = findProject(url.searchParams.get("projectId") ?? "");
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return true;
-    }
+  if (operation === "directory" && request.method === "GET") {
     try {
       sendJson(response, 200, listProjectDirectory(project.path, url.searchParams.get("path") ?? "", {
         cursor: readIntegerQuery(url, "cursor"),
@@ -44,12 +42,7 @@ export async function handleFileApi(options: {
     return true;
   }
 
-  if (pathname === "/api/project-search" && request.method === "GET") {
-    const project = findProject(url.searchParams.get("projectId") ?? "");
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return true;
-    }
+  if (operation === "search" && request.method === "GET") {
     try {
       sendJson(response, 200, searchProjectFiles(project.path, url.searchParams.get("query") ?? "", {
         path: url.searchParams.get("path") ?? "",
@@ -62,13 +55,8 @@ export async function handleFileApi(options: {
     return true;
   }
 
-  if (pathname === "/api/project-entry" && request.method === "POST") {
+  if (operation === "entry" && request.method === "POST") {
     const body = await readJsonBody(request);
-    const project = findProject(readString(body, "projectId"));
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return true;
-    }
     const type = readOptionalString(body, "type");
     if (type !== "file" && type !== "folder") {
       sendJson(response, 400, { error: "Invalid entry type" });
@@ -83,13 +71,8 @@ export async function handleFileApi(options: {
     return true;
   }
 
-  if (pathname === "/api/project-move" && request.method === "POST") {
+  if (operation === "move" && request.method === "POST") {
     const body = await readJsonBody(request);
-    const project = findProject(readString(body, "projectId"));
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return true;
-    }
     try {
       const sourcePath = readString(body, "sourcePath");
       const entry = moveProjectEntry(
@@ -105,13 +88,8 @@ export async function handleFileApi(options: {
     return true;
   }
 
-  if (pathname === "/api/project-batch" && request.method === "POST") {
+  if (operation === "batch" && request.method === "POST") {
     const body = await readJsonBody(request);
-    const project = findProject(readString(body, "projectId"));
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return true;
-    }
     try {
       const action = readString(body, "action");
       const paths = readStringArray(body, "paths");
@@ -130,22 +108,12 @@ export async function handleFileApi(options: {
     return true;
   }
 
-  if (pathname === "/api/file-preview" && request.method === "GET") {
-    const project = findProjectOrDefault(url.searchParams.get("projectId"));
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return true;
-    }
+  if (operation === "preview" && request.method === "GET") {
     sendJson(response, 200, await readFilePreview(project.path, url.searchParams.get("path") ?? ""));
     return true;
   }
 
-  if (pathname === "/api/file-download" && request.method === "GET") {
-    const project = findProjectOrDefault(url.searchParams.get("projectId"));
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return true;
-    }
+  if (operation === "download" && request.method === "GET") {
     sendFileDownload(
       request,
       response,
@@ -155,13 +123,8 @@ export async function handleFileApi(options: {
     return true;
   }
 
-  if (pathname === "/api/file-delete" && request.method === "POST") {
+  if (operation === "delete" && request.method === "POST") {
     const body = await readJsonBody(request);
-    const project = findProjectOrDefault(readOptionalString(body, "projectId"));
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return true;
-    }
     try {
       deleteProjectEntry(project.path, readString(body, "path"));
       await notifyChanges(project, [readString(body, "path")]);
@@ -169,17 +132,12 @@ export async function handleFileApi(options: {
       sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
       return true;
     }
-    sendJson(response, 200, { success: true, files: listProjectFiles(project.id) });
+    sendJson(response, 200, { success: true, files: listProjectDirectory(project.path).entries });
     return true;
   }
 
-  if (pathname === "/api/file-text" && request.method === "PATCH") {
+  if (operation === "text" && request.method === "PATCH") {
     const body = await readJsonBody(request);
-    const project = findProjectOrDefault(readOptionalString(body, "projectId"));
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return true;
-    }
     const relativePath = readString(body, "path");
     const shouldReload = shouldReloadAfterProjectTextFileSave(relativePath);
     try {
@@ -199,13 +157,13 @@ export async function handleFileApi(options: {
     return true;
   }
 
-  if (pathname === "/api/upload" && request.method === "POST") {
-    await handleUploadRequest(request, response, url, false, options.onProjectFilesChanged);
+  if (operation === "upload" && request.method === "POST") {
+    await handleUploadRequest(request, response, url, project, false, options.onProjectFilesChanged);
     return true;
   }
 
-  if (pathname === "/api/upload-temp" && request.method === "POST") {
-    await handleUploadRequest(request, response, url, true);
+  if (operation === "upload-temp" && request.method === "POST") {
+    await handleUploadRequest(request, response, url, project, true);
     return true;
   }
   return false;
@@ -219,13 +177,8 @@ type UploadRequestPayload = {
   data: Buffer;
 };
 
-async function handleUploadRequest(request: IncomingMessage, response: ServerResponse, url: URL, temporary: boolean, onProjectFilesChanged?: (project: UiProject) => Promise<void>): Promise<void> {
+async function handleUploadRequest(request: IncomingMessage, response: ServerResponse, url: URL, project: UiProject, temporary: boolean, onProjectFilesChanged?: (project: UiProject) => Promise<void>): Promise<void> {
   const payload = await readUploadRequestPayload(request, url);
-  const project = findProject(payload.projectId);
-  if (!project) {
-    sendJson(response, 404, { error: "Project not found" });
-    return;
-  }
 
   const name = sanitizeUploadName(payload.name);
   const mimeType = payload.mimeType ?? contentType(name);
@@ -313,6 +266,7 @@ export function sendFileDownload(
 
   response.writeHead(200, headers);
   const stream = createReadStream(filePath);
+  response.on("close", () => stream.destroy());
   stream.on("error", (error) => response.destroy(error));
   stream.pipe(response);
 }
@@ -498,7 +452,7 @@ async function readFilePreview(projectDir: string, relativePath: string): Promis
       return { ...base, kind: "binary", message: "Preview unavailable" };
     }
     try {
-      const mammoth = await loadMammoth();
+      const mammoth = (await import("mammoth")).default;
       const result = await mammoth.convertToHtml(
         { path: filePath },
         { convertImage: mammoth.images.dataUri }

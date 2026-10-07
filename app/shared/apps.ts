@@ -7,7 +7,7 @@ export type AppAction = {
 };
 import type { DirectoryAccessScope, ExtensionDataScope, ExtensionInstallationScope } from "./extension-scope.ts";
 import type { ExtensionConfigDeclaration, ExtensionConfigState } from "./extension-config.ts";
-import type { ExtensionRuntimeManifest } from "./extension-runtime.ts";
+import type { UiExtensionManifest } from "../core/types.ts";
 export type AppDeclaration = {
   id: string;
   label: string;
@@ -25,7 +25,7 @@ export type AppDeclaration = {
   /** Named private data roots the App may use, subject to installation scope. */
   dataScopes?: ExtensionDataScope[];
 };
-export type AppManifest = ExtensionConfigDeclaration & {
+export type AppManifest = Omit<UiExtensionManifest, "name" | "format"> & {
   id: string;
   name: string;
   description?: string;
@@ -33,12 +33,10 @@ export type AppManifest = ExtensionConfigDeclaration & {
   skills: string[];
   directoryAccess: DirectoryAccessScope;
   dataScopes: ExtensionDataScope[];
-  apps: (AppDeclaration & { renderer?: "files" })[];
-  runtime: ExtensionRuntimeManifest;
+  format: "app";
+  apps: AppDeclaration[];
 };
 export type AppDefinition = AppDeclaration & ExtensionConfigDeclaration & {
-  /** Internal UI implementation. It does not change the App connection protocol. */
-  renderer?: "files";
   key: string;
   packageId: string;
   packageName: string;
@@ -46,6 +44,7 @@ export type AppDefinition = AppDeclaration & ExtensionConfigDeclaration & {
   description?: string;
   skills: string[];
   config: ExtensionConfigState;
+  uiPanels: UiExtensionManifest["uiPanels"];
   installationScope: ExtensionInstallationScope;
   enabled: boolean;
   globalEnabled: boolean;
@@ -70,4 +69,4 @@ export type AppConnection = {
   sourceUrl: string;
 };
 export type AppPatch = { op: "set" | "remove"; path: string[]; value?: unknown };
-export type AppMessage = { id: string; method: "read" | "save" | "action" | "rpc" | "dirty"; payload?: Record<string, unknown> };
+export type AppMessage = { id: string; method: "read" | "save" | "action" | "rpc" | "dirty" | "compose" | "close"; payload?: Record<string, unknown> };

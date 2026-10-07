@@ -1,0 +1,100 @@
+# 扩展架构：插件、App、权限与目录
+
+本文是 Pinory 扩展开发的总入口。App 是插件能力的超集：两者共用发现、配置、Pi 工具注册、Skill、MCP、后台服务、业务 API、授权和生命周期；App 额外提供主工作区 UI、浏览器 Bridge 和 UI 交互。App 和插件仍是不同资源，拥有独立安装目录、身份和配置命名空间。
+
+## Core 与扩展的边界
+
+| 归属 | 职责 |
+| --- | --- |
+| Core | 项目与会话、模型运行、扩展发现与加载、工具分发、认证与授权、隔离执行、通用传输、生命周期 |
+| 插件 | 自己实现工具、命令、Skill、MCP、服务、业务 API，可声明设置面板与辅助面板 |
+| App | 插件的全部能力，加主工作区视图、Bridge 和 UI 交互 |
+
+文件管理、文件预览和任务调度是扩展业务，代码在各自 App 包内。宿主执行扩展注册的工具，不能依赖某个 App 的业务模块或固定包 ID。聊天附件属于会话的输入输出能力，Core 自己维护它，不依赖文件 App。
+
+App 自己读写文件、生成下载流和实现预览。宿主提供连接与执行边界，业务无需围绕一套宿主文件 API 编写。直接在宿主 Node 进程运行的扩展属于受信任代码；清单和审批不能自动拦截任意 `fs`、网络、子进程调用。强制隔离需要受管执行环境，无法满足隔离的入口应拒绝执行。
+
+## 安装、配置与身份
+
+| 安装层 | App | 插件 |
+| --- | --- | --- |
+| 系统 | `resources/apps/<id>/app.json` | `resources/extensions/<id>/plugin.json` |
+| 全局 | `userdata/.pi/apps/<id>/app.json` | `userdata/.pi/extensions/<id>/plugin.json` |
+| 项目 | `<project>/.pi/apps/<id>/app.json` | `<project>/.pi/extensions/<id>/plugin.json` |
+
+`resources` 是 Pinory 安装资源目录。运行时数据目录可由部署环境指定，上表 `userdata` 表示默认位置。
+
+选择键是 `(kind, id)`，同类资源按 **项目 > 全局 > 系统** 选择一个安装。高层包停用或无效时仍遮蔽低层包，不能悄悄加载另一版本。插件支持 Pi 原生独立 `.ts/.js` 入口；App 需要声明 HTML 视图清单。同名 App 与插件可以同时存在，不共享配置、私有数据或后台服务实例。
+
+App 配置在 `apps.entries.<id>`，插件在 `plugins.entries.<id>`。两者共用 `configSchema`、`uiHints`、`configPanel` 和配置合并代码。系统/全局安装按清单默认值 → 全局设置 → 项目设置合并；项目安装只用清单默认值和项目设置。App 不放进插件设置。
+
+## 四种目录概念
+
+| 概念 | 决定什么 | 不能决定什么 |
+| --- | --- | --- |
+| 代码安装层 | 从哪里发现代码、选哪份安装、可声明的数据层上限 | 不代表可以访问整个磁盘 |
+| `dataScopes` | 私有数据在哪些层存放 | 不限制全部业务文件只能放在数据目录 |
+| `directoryAccess` | 受控操作的工作目录范围 | 不改变数据层上限 |
+| 项目权限与隔离 | 收窄最终执行范围，决定是否需审批 | 批准不能扩大硬边界 |
+
+私有数据直接放在 `.pi/data/` 下：
+
+```text
+<project>/.pi/data/app.<id>/       <project>/.pi/data/plugin.<id>/
+userdata/.pi/data/app.<id>/        userdata/.pi/data/plugin.<id>/
+resources/.pi/data/app.<id>/       resources/.pi/data/plugin.<id>/
+```
+
+项目安装最多声明 `project`；全局安装可声明 `project/global`；系统安装可声明 `project/global/system`。系统数据只读。默认声明为 `["project"]`。全局记忆插件可同时存放项目记忆和全局记忆；项目记忆插件没有全局私有数据层。
+
+`directoryAccess` 默认 `unrestricted`，清单不额外限制一般工作目录；`project` 收窄到当前项目；`data` 收窄到当前扩展在合法 `dataScopes` 下的私有数据根。一般工作目录最终边界是：
+
+```text
+directoryAccess 解析得到的目录根
+  ∩ 项目访问范围
+  ∩ 父调用的约束
+  ∩ 实际隔离环境的目录根
+```
+
+只有 `directoryAccess: "data"` 才把合法数据根用作一般工作目录边界。数据层与任意文件访问是两个维度，不能直接写成 `任意工作目录 ∩ dataScopes`。设置“仅当前项目”或严格隔离后，全局数据未被允许挂载时不可访问；声明全局数据不能突破隔离。
+
+聊天输入框的文件引用与文件 App 当前浏览目录只是操作目标，不增加权限。用户只需理解项目访问范围和操作确认，开发者负责声明所需范围。细节见 [目录权限](directory-access.md)、[数据作用域](plugin-data-scopes.md) 和 [安全与隔离](security.md)。
+
+## 一条加载与执行流程
+
+```mermaid
+flowchart TD
+  A[扫描系统、全局、项目安装] --> B[按 kind 和 ID 选择一份安装]
+  B --> C[验证清单、入口路径、数据层上限]
+  C --> D[读取启用状态与有效配置]
+  D --> E[通过 Pi 加载工具、命令、hooks 和 Skill]
+  D --> F[注册 MCP、项目服务与声明的业务 API]
+  D --> G[App 打开视图并建立绑定项目的连接]
+  E --> H[调用携带扩展身份与父调用链]
+  F --> H
+  G --> H
+  H --> I[授权、目录约束与执行环境检查]
+  I --> J[执行扩展自己的业务实现]
+  D --> K[停用、更新或卸载]
+  K --> L[关闭连接、停止服务、撤销运行资源并刷新注册]
+```
+
+运行入口沿用 Pi 的 `DefaultResourceLoader` 和 `additionalExtensionPaths`，导出原生 Pi `ExtensionAPI` 工厂，通过 `pi.registerTool`、`pi.registerCommand`、`pi.on` 注册能力。不会把同一个 factory 再当作另一套 UI `register/activate` 协议执行。Hermes 的工具由插件注册并实现、宿主管理执行的职责划分可以参考；Pinory 实际运行协议仍是 Pi。
+
+两种资源都使用顶层 `runtimeEntries`、`projectServices`、`serverApis`；App 额外声明 `apps`。不支持另一套嵌套 `runtime` 字段。工具随已启用扩展自动进入可用能力，不另设工具预设。
+
+插件的 `configPanel`、静态辅助 `uiPanels` 和通道声明也适用于 App，按资源类型与包 ID 隔开。MCP 的启动与后续工具调用都保留扩展身份、父调用链和连接授权约束，停用后不能继续通过旧 Host API 发起调用。
+
+业务 API 可用 JSON 或 HTTP。App Bridge 的 RPC 与 HTTP URL 都绑定连接的包和项目，界面不能通过参数切到另一 App 或项目。HTTP 是通用传输，下载、媒体与预览逻辑由扩展实现。当前宿主进程业务 API 不支持严格隔离，宿主会明确拒绝；项目服务可走受管 Worker，设置面板 RPC 使用受管进程。
+
+关闭标签只结束该 UI 连接；项目后台服务随启用与配置生命周期运行。停用或卸载回收连接、服务、模块缓存和工具注册。卸载代码默认保留业务数据；删除业务数据是另一项明确操作。
+
+## 开发入口
+
+- [App 开发与接入](apps.md)：清单、Bridge、配置面板与业务 API 示例。
+- [插件管理](plugin-management.md)：安装、配置与生命周期。
+- [Pi 运行时](pi-runtime.md)：原生工具和事件接入。
+- `resources/plugin-runtime/pinory-host.ts`：共用 Node SDK。
+- `resources/app-runtime/bridge.ts`：App 浏览器 SDK。
+
+新增扩展先遵循这些规则。规则不足时修改通用契约和验证，不在 Core 添加包 ID、业务类型或内置 App 专属分支。

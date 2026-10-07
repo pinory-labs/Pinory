@@ -39,19 +39,12 @@ import {
 import { getChannelTurnContext } from "./channel/context.ts";
 import { isSameOrInsideDirectory, pathKey } from "./path-utils.ts";
 import { agentDir, globalModelsFile, resourceExtensionsDir } from "./paths.ts";
-import { discoverPluginResources, type PluginResource } from "./plugin-discovery.ts";
-import { discoverAppResources } from "./apps/registry.ts";
+import { discoverExtensionResources, extensionConfigState, type ExtensionResource } from "./extension-discovery.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
-import {
-  readPluginConfigState,
-  readPluginEnableState,
-  readPluginManifest,
-  type PluginEnableState
-} from "./plugin-manifest.ts";
-import type { JsonValue, UiMcpServerConfig, UiPluginConfigState, UiPluginManifest } from "./types.ts";
+import type { JsonValue, UiMcpServerConfig, UiExtensionConfigState, UiExtensionManifest } from "./types.ts";
 import type { ExecutionRequest } from "./execution-policy.ts";
-import { authorizeExecutionAsync } from "./execution-policy.ts";
-import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
+import { currentSecurityContext } from "./security/context.ts";
+import { createExtensionAuthorizer } from "./extension-authorization.ts";
 import { ExecutionRunner } from "./security/runner.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
 import type { ExecutionConstraints } from "./security/types.ts";
@@ -96,11 +89,12 @@ export type SecurityCommandHandle = {
   terminate: () => Promise<void>;
   cleanup: () => Promise<void>;
 };
-import { replaceManagedResource, type ManagedResourceReplaceOptions, type ManagedResourceReplaceResult } from "./plugin-lifecycle-coordinator.ts";
+import { replaceManagedResource, type ManagedResourceReplaceOptions, type ManagedResourceReplaceResult } from "./extension-lifecycle-coordinator.ts";
 
 export type PinoryHostApi = {
   version: 1;
-  pluginId: string;
+  extensionId: string;
+  extensionKind: ExtensionKind;
   cwd: string;
   agentDir: string;
   paths: {
@@ -148,11 +142,10 @@ export type PinoryHostApi = {
     getTurnContext: () => ChannelTurnContext | undefined;
     parseSlashCommand: (text: string) => ChannelSlashCommand | null;
   };
-  plugins: {
-    discoverResources: (options: { cwd: string; agentDir: string; includeDisabled?: boolean }) => PluginResource[];
-    readManifest: (extensionPath: string) => UiPluginManifest;
-    readConfigState: (projectDir: string, pluginId: string, manifest?: UiPluginManifest) => UiPluginConfigState;
-    readEnableState: (cwd: string, agentDirPath: string, pluginId: string) => PluginEnableState;
+  extensions: {
+    discoverResources: (options: { cwd: string; agentDir: string; includeDisabled?: boolean }) => ExtensionResource[];
+    readManifest: (extensionPath: string, kind?: ExtensionKind) => UiExtensionManifest;
+    readConfigState: (projectDir: string, extensionId: string, manifest?: UiExtensionManifest, kind?: ExtensionKind) => UiExtensionConfigState;
     replaceResource: (options: Omit<ManagedResourceReplaceOptions, "projectDir"> & { projectDir?: string }) => Promise<ManagedResourceReplaceResult>;
   };
   path: {
@@ -161,70 +154,60 @@ export type PinoryHostApi = {
   };
 };
 
-export type PluginProjectServiceStartRequest = {
+export type ExtensionProjectServiceStartRequest = {
   cwd: string;
   projectDir: string;
-  pluginId: string;
+  extensionId: string;
+  extensionKind: ExtensionKind;
   serviceId: string;
   pinory: PinoryHostApi;
 };
 
-export type PluginProjectServiceStopRequest = PluginProjectServiceStartRequest & {
+export type ExtensionProjectServiceStopRequest = ExtensionProjectServiceStartRequest & {
   reason: "reload" | "shutdown";
 };
 
-export type PluginServerApiRequest = {
+export type ExtensionServerApiRequest = {
   body: Record<string, unknown>;
   context: {
     projectDir: string;
     agentDir: string;
-    pluginId: string;
+    extensionId: string;
     apiId: string;
     extensionKind: ExtensionKind;
     pinory: PinoryHostApi;
+    request?: import("node:http").IncomingMessage;
+    response?: import("node:http").ServerResponse;
+    url?: URL;
+    onResourcesChanged?: () => Promise<void>;
   };
 };
 
-export type PluginServerApiHandler = (request: PluginServerApiRequest) => JsonValue | Promise<JsonValue>;
+export type ExtensionServerApiHandler = (request: ExtensionServerApiRequest) => JsonValue | Promise<JsonValue>;
 
 export type PinoryHostApiRegistry = {
-  get: (options: { pluginId: string; cwd?: string; extensionKind?: ExtensionKind }) => PinoryHostApi;
+  get: (options: { extensionId: string; cwd?: string; extensionKind?: ExtensionKind }) => PinoryHostApi;
 };
 
 declare global {
-  var __pinoryPluginHostApi: PinoryHostApiRegistry | undefined;
+  var __pinoryExtensionHostApi: PinoryHostApiRegistry | undefined;
 }
 
 
-export function installPluginHostApi(): void {
-  globalThis.__pinoryPluginHostApi = {
-    get: createPluginHostApi
+export function installExtensionHostApi(): void {
+  globalThis.__pinoryExtensionHostApi = {
+    get: createExtensionHostApi
   };
 }
 
-export function createPluginHostApi(options: { pluginId: string; cwd?: string; extensionKind?: ExtensionKind }): PinoryHostApi {
+export function createExtensionHostApi(options: { extensionId: string; cwd?: string; extensionKind?: ExtensionKind }): PinoryHostApi {
   const cwd = options.cwd ?? process.cwd();
   const extensionKind = options.extensionKind ?? "plugin";
-  const pluginResource = extensionKind === "plugin" ? [...discoverPluginResources({ cwd, agentDir, includeDisabled: true, tolerateInvalid: true })]
-    .reverse().find(resource => { try { return readPluginManifest(resource.path).id === options.pluginId; } catch { return false; } }) : undefined;
-  const appResource = extensionKind === "app" ? [...discoverAppResources(cwd, agentDir)].reverse().find(resource => resource.manifest.id === options.pluginId) : undefined;
-  const pluginManifest = pluginResource ? readPluginManifest(pluginResource.path) : undefined;
-  const appManifest = appResource?.manifest;
-  const directoryAccess = pluginManifest?.directoryAccess ?? appManifest?.directoryAccess ?? "unrestricted";
-  const extensionDataScopes = pluginManifest?.dataScopes ?? appManifest?.dataScopes;
-  const extensionInstallationScope = pluginResource?.scope ?? appResource?.scope ?? "project";
-  const authorizePluginExecution = (request: ExecutionRequest) => {
-    const parent = currentSecurityContext();
-    const chain = [...(parent?.chain ?? request.chain ?? [{ kind: "project" as const, id: request.projectDir }])];
-    if (chain.at(-1)?.kind !== extensionKind || chain.at(-1)?.id !== options.pluginId) chain.push({ kind: extensionKind, id: options.pluginId });
-    const attributed: ExecutionRequest = { ...request, chain, enabledPluginServiceStart: false,
-      directoryAccess, extensionId: options.pluginId, extensionKind,
-      extensionDataScopes, extensionInstallationScope };
-    return parent ? withSecurityContext({ ...parent, chain }, () => authorizeExecutionAsync(attributed)) : authorizeExecutionAsync(attributed);
-  };
-  return {
+  const authorizeExtensionExecution = createExtensionAuthorizer({ cwd, agentDir, extensionId: options.extensionId, extensionKind });
+  const api: PinoryHostApi = {
     version: 1,
-    pluginId: options.pluginId,
+    extensionId: options.extensionId,
+    extensionKind,
     cwd,
     agentDir,
     paths: {
@@ -233,19 +216,19 @@ export function createPluginHostApi(options: { pluginId: string; cwd?: string; e
       resourceExtensionsDir
     },
     background: {
-      startService: startBackgroundService,
-      getServiceHandle: getBackgroundServiceHandle,
-      stopServices: stopBackgroundServices,
-      stopService: stopBackgroundService
+      startService: value => startBackgroundService({ ...value, cwd, pluginId: options.extensionId, extensionKind }),
+      getServiceHandle: value => getBackgroundServiceHandle({ ...value, cwd, pluginId: options.extensionId, extensionKind }),
+      stopServices: value => stopBackgroundServices({ ...value, cwd, pluginId: options.extensionId, extensionKind }),
+      stopService: value => stopBackgroundService({ ...value, cwd, pluginId: options.extensionId, extensionKind })
     },
     security: {
-      enforceExecution: async (request) => { await authorizePluginExecution({ ...request, projectDir: request.projectDir ?? cwd }); },
+      enforceExecution: async (request) => { await authorizeExtensionExecution({ ...request, projectDir: request.projectDir ?? cwd }); },
       runCommand: async (request) => {
         const projectDir = request.projectDir ?? cwd;
-        const authorization = await authorizePluginExecution({
+        const authorization = await authorizeExtensionExecution({
           projectDir,
           capability: request.capability ?? "command-execute",
-          source: request.source ?? "plugin",
+          source: extensionKind,
           operation: request.operation ?? "plugin.command",
           resourceKind: request.resourceKind ?? "command",
           resource: request.resource ?? request.executable,
@@ -282,10 +265,10 @@ export function createPluginHostApi(options: { pluginId: string; cwd?: string; e
           cwd: request.cwd ?? projectDir,
           roots: request.constraints?.roots ?? [projectDir]
         };
-        const authorization = await authorizePluginExecution({
+        const authorization = await authorizeExtensionExecution({
           projectDir,
           capability: request.capability ?? "command-execute",
-          source: request.source ?? "plugin",
+          source: extensionKind,
           operation: request.operation ?? "plugin.command.start",
           resourceKind: request.resourceKind ?? "command",
           resource: request.resource ?? request.executable,
@@ -315,27 +298,35 @@ export function createPluginHostApi(options: { pluginId: string; cwd?: string; e
           cleanup: managed.cleanup
         };
       },
-      connectMcp: async (config, options) => await createMcpConnection(config, undefined, {
-        projectDir: options?.projectDir ?? cwd,
-        sessionId: options?.sessionId,
-        taskId: options?.taskId,
-        constraints: options?.constraints
-      })
+      connectMcp: async (config, callOptions) => {
+        const projectDir = callOptions?.projectDir ?? cwd;
+        if (pathKey(projectDir) !== pathKey(cwd)) throw new Error("Extension host API is bound to its project");
+        return createMcpConnection(config, undefined, {
+          projectDir,
+          sessionId: callOptions?.sessionId,
+          taskId: callOptions?.taskId,
+          constraints: callOptions?.constraints,
+          authorize: authorizeExtensionExecution
+        });
+      }
     },
     browser: { call: async (name, args, callOptions) => {
       const { browserCall } = await import("./browser/service.ts");
       const context = currentSecurityContext();
-      return browserCall(cwd, name, args, { pluginId: options.pluginId, sessionId: context?.sessionId, taskId: context?.taskId }, { signal: callOptions?.signal });
+      return browserCall(cwd, name, args, { extensionId: options.extensionId, extensionKind, sessionId: callOptions?.sessionId ?? context?.sessionId, taskId: callOptions?.taskId ?? context?.taskId }, { signal: callOptions?.signal });
     } },
     channel: {
-      dataDir: channelDataDir,
+      dataDir: (projectDir, id, channelId) => {
+        if (id !== options.extensionId || pathKey(projectDir) !== pathKey(cwd)) throw new Error("Channel data identity mismatch");
+        return channelDataDir(projectDir, id, channelId, extensionKind);
+      },
       readNotificationTarget: readChannelNotificationTarget,
       writeNotificationTarget: writeChannelNotificationTarget,
       claimMessage: claimMessageForProcessing,
       messageKey: channelMessageKey,
       appendRun: appendChannelRun,
-      registerNotifyHandler: registerChannelNotifyHandler,
-      unregisterNotifyHandler: unregisterChannelNotifyHandler,
+      registerNotifyHandler: value => registerChannelNotifyHandler({ ...value, cwd, pluginId: options.extensionId, extensionKind }),
+      unregisterNotifyHandler: value => unregisterChannelNotifyHandler({ ...value, cwd, pluginId: options.extensionId, extensionKind }),
       sendNotification: sendChannelNotification,
       runTextReply: runChannelTextReply,
       runReply: runChannelReply,
@@ -345,11 +336,18 @@ export function createPluginHostApi(options: { pluginId: string; cwd?: string; e
       getTurnContext: getChannelTurnContext,
       parseSlashCommand: parseChannelSlashCommand
     },
-    plugins: {
-      discoverResources: discoverPluginResources,
-      readManifest: readPluginManifest,
-      readConfigState: readPluginConfigState,
-      readEnableState: readPluginEnableState,
+    extensions: {
+      discoverResources: ({ cwd: resourceCwd, agentDir: resourceAgentDir, includeDisabled }) => discoverExtensionResources({ cwd: resourceCwd, agentDir: resourceAgentDir, includeDisabled }),
+      readManifest: (extensionPath, kind = extensionKind) => {
+        const item = discoverExtensionResources({ cwd, agentDir, includeDisabled: true, tolerateInvalid: true }).find(resource => resource.kind === kind && pathKey(resource.path) === pathKey(extensionPath));
+        if (!item) throw new Error("Extension manifest not found");
+        return item.manifest;
+      },
+      readConfigState: (projectDir, extensionId, _manifest, kind = extensionKind) => {
+        const target = discoverExtensionResources({ cwd: projectDir, agentDir, includeDisabled: true }).find(item => item.kind === kind && item.manifest.id === extensionId);
+        if (!target || target.error) throw new Error("Extension configuration unavailable");
+        return extensionConfigState(projectDir, agentDir, target);
+      },
       replaceResource: (replaceOptions) => replaceManagedResource({
         ...replaceOptions,
         projectDir: replaceOptions.projectDir ?? cwd
@@ -360,6 +358,7 @@ export function createPluginHostApi(options: { pluginId: string; cwd?: string; e
       isSameOrInsideDirectory
     }
   };
+  return api;
 }
 
-installPluginHostApi();
+installExtensionHostApi();

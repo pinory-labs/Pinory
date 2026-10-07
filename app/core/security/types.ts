@@ -18,7 +18,7 @@ export type Capability =
   | "mcp.invoke"
   | "plugin.load"
   | "app.load"
-  | "plugin.install"
+  | "extension.install"
   | "codemode.run"
   | "task.schedule"
   | "task.run"

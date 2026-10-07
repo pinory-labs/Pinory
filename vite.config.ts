@@ -65,6 +65,8 @@ export default defineConfig({
     __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: false
   },
   server: {
+    // The API owns CORS for opaque App frames, including OPTIONS preflights.
+    cors: false,
     host: process.env.PINORY_WEB_HOST ?? "0.0.0.0",
     port: 30142,
     strictPort: true,

@@ -11,6 +11,7 @@ export type BackgroundServiceHandle = {
 export type BackgroundServiceStartOptions = {
   cwd: string;
   pluginId: string;
+  extensionKind?: "app" | "plugin";
   serviceId: string;
   signature: string;
   idleTimeoutMs?: number;
@@ -20,6 +21,7 @@ export type BackgroundServiceStartOptions = {
 export type BackgroundServiceStopOptions = {
   cwd: string;
   pluginId: string;
+  extensionKind?: "app" | "plugin";
   serviceId: string;
   reason?: BackgroundServiceStopReason;
 };
@@ -27,6 +29,7 @@ export type BackgroundServiceStopOptions = {
 export type BackgroundServicesStopOptions = {
   cwd?: string;
   pluginId?: string;
+  extensionKind?: "app" | "plugin";
   reason?: BackgroundServiceStopReason;
 };
 
@@ -39,6 +42,7 @@ type BackgroundServiceEntry = {
   key: string;
   cwd: string;
   pluginId: string;
+  extensionKind?: "app" | "plugin";
   serviceId: string;
   signature: string;
   status: string;
@@ -57,7 +61,7 @@ declare global {
 const stopReadyWaitMs = 3000;
 
 export async function startBackgroundService(options: BackgroundServiceStartOptions): Promise<BackgroundServiceStartResult> {
-  const key = serviceKey(options.cwd, options.pluginId, options.serviceId);
+  const key = serviceKey(options.cwd, options.pluginId, options.serviceId, options.extensionKind);
   const registry = backgroundServiceRegistry();
   const existing = registry.get(key);
   if (existing && existing.signature === options.signature && !existing.stopping) {
@@ -75,6 +79,7 @@ export async function startBackgroundService(options: BackgroundServiceStartOpti
     key,
     cwd: resolve(options.cwd),
     pluginId: options.pluginId,
+    extensionKind: options.extensionKind ?? "plugin",
     serviceId: options.serviceId,
     signature: options.signature,
     status: "starting",
@@ -103,19 +108,21 @@ export async function startBackgroundService(options: BackgroundServiceStartOpti
 export function getBackgroundServiceHandle<T extends BackgroundServiceHandle = BackgroundServiceHandle>(options: {
   cwd: string;
   pluginId: string;
+  extensionKind?: "app" | "plugin";
   serviceId: string;
 }): T | undefined {
-  const entry = backgroundServiceRegistry().get(serviceKey(options.cwd, options.pluginId, options.serviceId));
+  const entry = backgroundServiceRegistry().get(serviceKey(options.cwd, options.pluginId, options.serviceId, options.extensionKind));
   return entry?.handle as T | undefined;
 }
 
 export function touchBackgroundService(options: {
   cwd: string;
   pluginId: string;
+  extensionKind?: "app" | "plugin";
   serviceId: string;
   idleTimeoutMs?: number;
 }): boolean {
-  const entry = backgroundServiceRegistry().get(serviceKey(options.cwd, options.pluginId, options.serviceId));
+  const entry = backgroundServiceRegistry().get(serviceKey(options.cwd, options.pluginId, options.serviceId, options.extensionKind));
   if (!entry || entry.stopping) return false;
   entry.lastUsedAt = Date.now();
   if (options.idleTimeoutMs !== undefined) entry.idleTimeoutMs = options.idleTimeoutMs;
@@ -124,7 +131,7 @@ export function touchBackgroundService(options: {
 }
 
 export async function stopBackgroundService(options: BackgroundServiceStopOptions): Promise<void> {
-  const entry = backgroundServiceRegistry().get(serviceKey(options.cwd, options.pluginId, options.serviceId));
+  const entry = backgroundServiceRegistry().get(serviceKey(options.cwd, options.pluginId, options.serviceId, options.extensionKind));
   if (!entry) return;
   await releaseBackgroundServiceEntry(entry, options.reason ?? "shutdown");
 }
@@ -134,6 +141,7 @@ export async function stopBackgroundServices(options: BackgroundServicesStopOpti
   const entries = [...backgroundServiceRegistry().values()].filter((entry) => {
     if (cwd && pathKey(entry.cwd) !== cwd) return false;
     if (options.pluginId && entry.pluginId !== options.pluginId) return false;
+    if (options.extensionKind && entry.extensionKind !== options.extensionKind) return false;
     return true;
   });
   await Promise.allSettled(
@@ -194,6 +202,6 @@ function delay(ms: number): Promise<void> {
   });
 }
 
-function serviceKey(cwd: string, pluginId: string, serviceId: string): string {
-  return `${pathKey(cwd)}|${pluginId}|${serviceId}`;
+function serviceKey(cwd: string, pluginId: string, serviceId: string, kind: "app" | "plugin" = "plugin"): string {
+  return `${pathKey(cwd)}|${kind}|${pluginId}|${serviceId}`;
 }

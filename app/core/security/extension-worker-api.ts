@@ -1,18 +1,19 @@
-import { extensionDataPath } from "../../../resources/plugin-runtime/extension-data.ts";
+import { channelDataPath } from "../../../resources/plugin-runtime/channel-data.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import * as background from "../background-service-host.ts";
 import { isSameOrInsideDirectory, pathKey } from "../path-utils.ts";
-import { readPluginConfigState, readPluginEnableState, readPluginManifest } from "../plugin-manifest.ts";
+import type { ExtensionResource } from "../extension-discovery.ts";
+import type { UiExtensionConfigState } from "../types.ts";
 import { parseChannelSlashCommand } from "../channel/slash-commands.ts";
-import type { PinoryHostApi } from "../plugin-host-api.ts";
+import type { PinoryHostApi } from "../extension-host-api.ts";
 import type { WorkerRpc } from "./worker-rpc.ts";
 
 /** Files and callbacks stay in the worker. Only the enumerated asynchronous
  * operations cross the host RPC boundary. */
-export function createWorkerPluginApi(rpc: WorkerRpc, context: { projectDir: string; pluginId: string; pluginPath: string }) {
+export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: string; pluginId: string; pluginPath: string; resource: ExtensionResource; config: UiExtensionConfigState }) {
   const handles = new Map<string, { stdout: PassThrough; stderr: PassThrough }>();
   let notify: ((request: any) => unknown | Promise<unknown>) | undefined;
   const safeId = (value: string) => value.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 160);
@@ -23,7 +24,10 @@ export function createWorkerPluginApi(rpc: WorkerRpc, context: { projectDir: str
   };
   const remote = (method: string, params?: unknown) => rpc.call(method, params);
   const channel = {
-    dataDir: (cwd: string, pluginId: string, channelId: string) => dataPath(join(extensionDataPath(cwd, pluginId), safeId(channelId))),
+    dataDir: (cwd: string, pluginId: string, channelId: string) => {
+      if (pluginId !== context.pluginId || pathKey(cwd) !== pathKey(context.projectDir)) throw new Error("Channel data identity mismatch");
+      return dataPath(channelDataPath(cwd, pluginId, channelId, context.resource.kind));
+    },
     readNotificationTarget: (dir: string) => readJson(dataPath(join(dir, "notification-target.json"))),
     writeNotificationTarget: (dir: string, target: unknown) => { dataPath(dir); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, "notification-target.json"), JSON.stringify(target)); },
     claimMessage: (dir: string, key: string) => {
@@ -46,8 +50,8 @@ export function createWorkerPluginApi(rpc: WorkerRpc, context: { projectDir: str
     getTurnContext: () => undefined,
     parseSlashCommand: parseChannelSlashCommand
   };
-  const api = {
-    version: 1, pluginId: context.pluginId, cwd: context.projectDir, agentDir: join(context.projectDir, ".pi"),
+  const api: PinoryHostApi = {
+    version: 1, extensionId: context.pluginId, extensionKind: context.resource.kind, cwd: context.projectDir, agentDir: join(context.projectDir, ".pi"),
     paths: { agentDir: join(context.projectDir, ".pi"), globalModelsFile: join(context.projectDir, ".pi", "models.json"), resourceExtensionsDir: resolve(context.pluginPath, "..") },
     background: {
       ...background,
@@ -79,11 +83,11 @@ export function createWorkerPluginApi(rpc: WorkerRpc, context: { projectDir: str
       }
     },
     channel,
-    plugins: {
-      discoverResources: () => [{ id: context.pluginId, path: context.pluginPath }],
-      readManifest: (path: string) => { if (!isSameOrInsideDirectory(context.pluginPath, path)) throw new Error("Plugin path is outside worker code"); return readPluginManifest(path); },
-      readConfigState: (cwd: string, pluginId: string, manifest?: any) => readPluginConfigState(dataPath(cwd), pluginId, manifest),
-      readEnableState: (cwd: string, agent: string, pluginId: string) => readPluginEnableState(dataPath(cwd), dataPath(agent), pluginId),
+    browser: { call: (name, args, options) => rpc.call("browser.call", { name, args }, { signal: options?.signal }) },
+    extensions: {
+      discoverResources: () => [context.resource],
+      readManifest: (path, kind = context.resource.kind) => { if (pathKey(path) !== pathKey(context.pluginPath) || kind !== context.resource.kind) throw new Error("Extension path is outside worker code"); return context.resource.manifest; },
+      readConfigState: (cwd, id, _manifest, kind = context.resource.kind) => { if (pathKey(cwd) !== pathKey(context.projectDir) || id !== context.pluginId || kind !== context.resource.kind) throw new Error("Extension configuration is outside worker identity"); return context.config; },
       async replaceResource(options: any) {
         if (options.scope !== "project" || typeof options.writeStage !== "function") throw new Error("Worker replacement requires a project-scoped staging callback");
         const stagingRoot = join(context.projectDir, ".pi", "data", "worker-staging"); mkdirSync(stagingRoot, { recursive: true });
@@ -104,16 +108,16 @@ export function createWorkerPluginApi(rpc: WorkerRpc, context: { projectDir: str
             }
           };
           collect(stage, "");
-          return await remote("plugins.replaceResource", { kind: options.kind, scope: "project", resourceId: options.resourceId, overwrite: options.overwrite, files });
+          return await remote("extensions.replaceResource", { kind: options.kind, scope: "project", resourceId: options.resourceId, overwrite: options.overwrite, files });
         } finally { rmSync(stage, { recursive: true, force: true }); }
       }
     },
     path: { key: pathKey, isSameOrInsideDirectory }
-  } as unknown as PinoryHostApi;
+  };
   return {
     api,
     async handle(method: string, value: any) {
-      if (method === "plugin.notify") { if (!notify) throw new Error("Plugin notification handler is unavailable"); return await notify(value); }
+      if (method === "extension.notify") { if (!notify) throw new Error("Plugin notification handler is unavailable"); return await notify(value); }
       if (method === "command.data") {
         const handle = handles.get(value.id); if (!handle) return;
         const stream = value.stream === "stdout" ? handle.stdout : handle.stderr;

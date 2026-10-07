@@ -23,10 +23,11 @@ const schema = { type: "object", properties: { display: { type: "object", proper
   compact: { type: "boolean", default: false }, title: { type: "string", default: "Default" } }, additionalProperties: false } }, additionalProperties: false };
 function install(owner: string, id: string, config: Record<string, unknown> = {}) {
   const path = join(owner, ".pi", "apps", id); mkdirSync(join(path, "ui"), { recursive: true });
-  writeFileSync(join(path, "app.json"), JSON.stringify({ id, name: id, configSchema: schema, dataScopes: ["project", "global"],
+  const dataScopes = Array.isArray(config.dataScopes) ? config.dataScopes : owner === project ? ["project"] : ["project", "global"];
+  writeFileSync(join(path, "app.json"), JSON.stringify({ id, name: id, configSchema: schema, dataScopes,
     uiHints: { "display.compact": { label: "Compact", advanced: true } }, ...config,
     apps: [{ id: "main", label: id, entry: "ui/index.html", adapterVersion: 1, instanceScope: "project", storageVersion: 1,
-      initialState: null, dataScopes: ["project", "global"] }] }));
+      initialState: null, dataScopes }] }));
   writeFileSync(join(path, "ui", "index.html"), '<html><head></head><script src="./main.js"></script></html>');
   writeFileSync(join(path, "ui", "main.js"), 'window.appReady=true;');
   return path;
@@ -85,7 +86,7 @@ test("project Apps have only project configuration and attached Skills follow Ap
 
 test("App import uses apps directories, validates app.json, and preserves plugin settings", async () => {
   const sourceOwner = join(root, "source"); mkdirSync(sourceOwner);
-  const source = install(sourceOwner, "imported");
+  const source = install(sourceOwner, "imported", { dataScopes: ["project"] });
   const preview = previewResourceImport({ kind: "app", scope: "project", sourcePath: source, projectDir: project });
   assert.equal(preview.targetPath, join(project, ".pi", "apps", "imported"));
   assert.equal(preview.manifestFormat, "app");
@@ -95,6 +96,8 @@ test("App import uses apps directories, validates app.json, and preserves plugin
   assert.equal(settings(project).plugins.entries["same-name"].config.mode, "plugin");
   const globalPreview = previewResourceImport({ kind: "app", scope: "global", sourcePath: source, projectDir: project });
   assert.equal(globalPreview.targetPath, join(agent, "apps", "imported"));
+  const invalidSource = install(sourceOwner, "invalid-project-import", { dataScopes: ["global"] });
+  assert.throws(() => previewResourceImport({ kind: "app", scope: "project", sourcePath: invalidSource, projectDir: project }), /data scope/);
 });
 
 test("App settings and custom panels have independent HTTP endpoints and invalidate their own connections", async () => {

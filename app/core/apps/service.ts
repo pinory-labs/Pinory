@@ -55,7 +55,7 @@ export function openAppConnection(projectDir: string, projectId: string, key: st
     }, 30_000);
     expiryTimer.unref();
   }
-  return { token, instanceId: "default", definition, snapshot, sourceUrl: `/api/apps/view/${id}/` };
+  return { token, instanceId: "default", definition, snapshot, sourceUrl: `/api/apps/view/${id}/?projectId=${encodeURIComponent(projectId)}` };
 }
 
 export function getAppConnection(token: string): Connection {
@@ -76,6 +76,12 @@ export function getAppConnection(token: string): Connection {
   if (directory !== connection.directory) throw new Error("App data location changed");
   connection.expiresAt = Date.now() + 90_000;
   return connection;
+}
+
+export function getAppConnectionById(id: string): Connection {
+  const connection = [...connections.values()].find(item => item.id === id);
+  if (!connection) throw new AppUnavailable("App connection is unavailable");
+  return getAppConnection(connection.token);
 }
 
 export function appView(id: string) {

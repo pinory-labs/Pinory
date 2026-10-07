@@ -9,6 +9,7 @@ import { redactMcpText } from "./mcp-security.ts";
 export type McpRuntimeStatus = "starting" | "running" | "stopping" | "stopped" | "crashed";
 
 export type McpRuntimeSnapshot = {
+  extensionKind?: "app" | "plugin";
   id: string;
   ownerId: string;
   cwd: string;
@@ -139,7 +140,7 @@ export async function clearMcpRuntimesForOwner(ownerId: string): Promise<void> {
   await Promise.allSettled(entries.map((entry) => stopEntry(entry, "owner-release")));
 }
 
-export function listMcpRuntimes(filter?: { cwd?: string; pluginId?: string; pluginPath?: string }): McpRuntimeSnapshot[] {
+export function listMcpRuntimes(filter?: McpRuntimeFilter): McpRuntimeSnapshot[] {
   return [...registry().values()]
     .filter((entry) => matches(entry, filter))
     .map(toSnapshot)
@@ -178,7 +179,7 @@ export function removeMcpRuntimeSensitiveValues(runtimeId: string, values: strin
 }
 
 export async function stopMcpRuntimes(
-  filter: { cwd?: string; pluginId?: string; pluginPath?: string },
+  filter: McpRuntimeFilter,
   reason: string
 ): Promise<McpRuntimeSnapshot[]> {
   const entries = [...registry().values()].filter((entry) => matches(entry, filter));
@@ -257,10 +258,13 @@ function stopEntry(entry: McpRuntimeEntry, reason: string): Promise<void> {
   return entry.stopPromise;
 }
 
-function matches(entry: McpRuntimeEntry, filter?: { cwd?: string; pluginId?: string; pluginPath?: string }): boolean {
+type McpRuntimeFilter = { cwd?: string; pluginId?: string; pluginPath?: string; extensionKind?: "app" | "plugin" };
+
+function matches(entry: McpRuntimeEntry, filter?: McpRuntimeFilter): boolean {
   if (!filter) return true;
   if (filter.cwd && pathKey(entry.cwd) !== pathKey(filter.cwd)) return false;
   if (filter.pluginId && entry.pluginId !== filter.pluginId) return false;
+  if (filter.extensionKind && entry.extensionKind !== filter.extensionKind) return false;
   if (filter.pluginPath && pathKey(entry.pluginPath) !== pathKey(filter.pluginPath)) return false;
   return true;
 }
@@ -269,6 +273,7 @@ function toSnapshot(entry: McpRuntimeEntry): McpRuntimeSnapshot {
   const recentStderr = entry.stderrChunks.join("").slice(-maxStderrChars).trim();
   return {
     id: entry.id,
+    extensionKind: entry.extensionKind,
     ownerId: entry.ownerId,
     cwd: entry.cwd,
     pluginId: entry.pluginId,

@@ -187,15 +187,16 @@ export async function startPiChannelsProject(request: { cwd: string }): Promise<
 }
 
 export async function stopPiChannelsProject(
-  request: { cwd: string; reason?: BackgroundServiceStopReason }
+  request: { cwd: string; reason?: BackgroundServiceStopReason; pinory?: ReturnType<typeof getPinoryHostApi> }
 ): Promise<void> {
-  channelApi(request.cwd).unregisterNotifyHandler({ cwd: request.cwd, pluginId });
-  await getPinoryHostApi(pluginId, request.cwd).background.stopServices({
+  const api = request.pinory ?? getPinoryHostApi(pluginId, request.cwd);
+  api.channel.unregisterNotifyHandler({ cwd: request.cwd, pluginId });
+  await api.background.stopServices({
     cwd: request.cwd,
     pluginId,
     reason: request.reason ?? "shutdown"
   });
-  channelApi(request.cwd).shutdownReplyWorkers(request.cwd);
+  api.channel.shutdownReplyWorkers(request.cwd);
 }
 
 async function startChannelBackgroundServices(cwd: string, config: ChannelsConfig): Promise<string[]> {

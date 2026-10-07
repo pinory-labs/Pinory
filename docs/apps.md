@@ -1,6 +1,6 @@
 # App 开发与接入
 
-App 是带主工作区 UI 的扩展包，插件与 App 使用相同的配置、权限、Skill 和后台运行契约。它们仍是不同身份：App 用 `app.json` 和 `apps.entries`，插件用 `plugin.json` 和 `plugins.entries`。宿主负责发现、连接、持久状态和服务生命周期；业务 UI、业务 API 和业务数据放在扩展包内。
+App 是插件能力的超集，增加主工作区 UI、Bridge 和 UI 交互。两者共用配置、权限、Skill 和后台运行契约，总流程见 [扩展架构](extension-contract.md)。它们仍是不同身份：App 用 `app.json` 和 `apps.entries`，插件用 `plugin.json` 和 `plugins.entries`。宿主负责发现、连接、持久状态和服务生命周期；业务 UI、业务 API 和业务数据放在扩展包内。
 
 ## 安装与发现
 
@@ -53,13 +53,13 @@ App 是带主工作区 UI 的扩展包，插件与 App 使用相同的配置、�
 
 包 ID 和视图 ID 使用字母、数字、点、下划线或连字符，首字符为字母或数字，最长 96 字符，不能使用 Windows 保留设备名。入口必须是包内 HTML，相对资源不能越出包目录。清单至少声明一个视图。
 
-`adapterVersion` 当前为 `1`；`storageVersion` 为正整数。图标可选 `app`、`folder`、`document`、`code`、`image`、`chart`。`capabilities` 目前只能省略或为空数组。`renderer: "files"` 是系统文件应用的宿主实现标记，外部 App 不能声明。
+`adapterVersion` 当前为 `1`；`storageVersion` 为正整数。图标可选 `app`、`folder`、`document`、`code`、`image`、`chart`。`capabilities` 目前只能省略或为空数组。不支持 `renderer`，所有 App 都使用包内 HTML 入口。
 
 `instanceScope: "project"` 将状态保存在当前项目。全局实例需要全局或系统安装，并在包及视图 `dataScopes` 中声明 `global`。视图可收窄包的目录和数据范围，不能扩大。
 
 ## 主界面的 Bridge
 
-主工作区 App 在无同源权限的 iframe 内运行，不能读取宿主 DOM、登录凭据、浏览器存储或自行调用宿主 HTTP API。脚本和样式应随包发布。表单用 JavaScript 处理提交，不进行页面跳转；外部请求由声明的后端 API 通过受控能力完成。
+主工作区 App 在无同源权限的 iframe 内运行，不能读取宿主 DOM、登录凭据或浏览器存储。业务 HTTP 请求使用 Bridge 生成的连接 URL。脚本和样式应随包发布。表单用 JavaScript 处理提交，不进行页面跳转；外部请求由声明的后端 API 通过受控能力完成。
 
 浏览器 SDK 为 `resources/app-runtime/bridge.ts`。开发时将 SDK 随 UI 一起打包；普通 JavaScript App 可编译该文件后引用。下面示例中的 `./bridge.js` 是随包发布的编译结果：
 
@@ -153,27 +153,26 @@ App 与插件共同使用 `configSchema`、`uiHints`、可选 `configPanel`，�
 
 ```json
 {
-  "runtime": {
-    "serverApis": {"notes": {"entry": "./runtime/api.ts", "handler": "handleNotes"}},
-    "projectServices": {"sync": {"entry": "./runtime/service.ts", "start": "startSync", "stop": "stopSync"}}
-  }
+  "runtimeEntries": ["./runtime/index.ts"],
+  "serverApis": {"notes": {"entry": "./runtime/api.ts", "handler": "handleNotes"}},
+  "projectServices": {"sync": {"entry": "./runtime/service.ts", "start": "startSync", "stop": "stopSync"}}
 }
 ```
 
 Server API 的示例：
 
 ```ts
-import type { PluginServerApiRequest } from "<sdk>/pinory-host.ts";
+import type { ExtensionServerApiRequest } from "<sdk>/pinory-host.ts";
 
-export async function handleNotes({body, context}: PluginServerApiRequest) {
+export async function handleNotes({body, context}: ExtensionServerApiRequest) {
   if (body.action !== "version") throw new Error("Unknown action");
   return {version: 1};
 }
 ```
 
-UI 调用 `bridge.rpc("notes", {action: "version"})`。`context` 包含 `projectDir`、`agentDir`、`pluginId`、`apiId`、`extensionKind` 和 `pinory`。共享类型中的 `pluginId` 表示扩展包 ID；App 的 `extensionKind` 始终是 `"app"`。身份和项目由宿主连接绑定，后端不能信任请求正文自报的 ID 或 cwd。参数由处理器验证，返回值必须可 JSON 序列化。
+UI 调用 `bridge.rpc("notes", {action: "version"})`。`context` 包含 `projectDir`、`agentDir`、`extensionId`、`apiId`、`extensionKind` 和 `pinory`。App 的 `extensionKind` 始终是 `"app"`。身份和项目由宿主连接绑定，后端不能信任请求正文自报的 ID 或 cwd。参数由处理器验证，返回值必须可 JSON 序列化。
 
-项目服务的 `start` 接收 `{cwd, projectDir, pluginId, serviceId, pinory}`，`stop` 接收同样字段和 `reason: "reload" | "shutdown"`。后台逻辑应按 cwd 管理实例，启动和停止可重复调用，停止时释放计时器、连接和子进程。服务跟随项目启用和配置生命周期；关闭 UI 标签不停止项目服务。
+项目服务的 `start` 接收 `{cwd, projectDir, extensionId, extensionKind, serviceId, pinory}`，`stop` 接收同样字段和 `reason: "reload" | "shutdown"`。后台逻辑应按 cwd 管理实例，启动和停止可重复调用，停止时释放计时器、连接和子进程。服务跟随项目启用和配置生命周期；关闭 UI 标签不停止项目服务。
 
 Node SDK 是 `resources/plugin-runtime/pinory-host.ts`。`<sdk>` 是开发时对该 SDK 的真实相对路径或构建别名；外部包必须在构建阶段解析它，不可直接发布示例占位路径。运行时优先使用注入的 `context.pinory` 或服务的 `pinory`，也可用 `getPinoryHostApi(packageId, cwd, "app")` 获取。
 
@@ -184,11 +183,41 @@ Node SDK 是 `resources/plugin-runtime/pinory-host.ts`。`<sdk>` 是开发时对
 | `browser` | 调用 Pinory 浏览器工具 |
 | `channel` | 通知目标、通知发送、通道回复和会话控制 |
 | `paths`、`path` | 宿主路径信息和路径比较 |
-| `plugins` | 插件发现、配置、启用状态和资源替换 |
+| `extensions` | 扩展发现、清单、配置和资源替换 |
 
-完整签名见 `app/core/plugin-host-api.ts`。通道回复接口不是任意 Web 会话控制接口；目前没有通用模型供应商 API、事件总线或自动数据迁移服务。注册 Agent 工具和命令使用 [Pi 运行时合同](pi-runtime.md)，不要直接 import Pinory server 或 UI 内部模块。
+完整签名见 `app/core/extension-host-api.ts`。通道回复接口不是任意 Web 会话控制接口；目前没有通用模型供应商 API、事件总线或自动数据迁移服务。注册 Agent 工具和命令使用 [Pi 运行时合同](pi-runtime.md)，不要直接 import Pinory server 或 UI 内部模块。
 
-本地 Server API 是受信任的宿主 Node 代码。通过 SDK 的操作会执行授权检查，但任意直接 `fs`、网络或子进程调用不会自动获得操作系统隔离。需要运行外部程序时使用 `pinory.security.runCommand/startCommand` 或受控后台服务；隔离限制不能靠声明字段实现。
+本地 Server API 是受信任的宿主 Node 代码。严格隔离或容器执行策略下，当前 JSON/HTTP 宿主 API 会拒绝执行，不能在宿主偷偷降级。通过 SDK 的操作会执行授权检查，但任意直接 `fs`、网络或子进程调用不会自动获得操作系统隔离。需要运行外部程序时使用 `pinory.security.runCommand/startCommand` 或受控后台服务；隔离限制不能靠声明字段实现。
+
+## 辅助面板与通道
+
+App 也可使用插件的顶层 `uiPanels`，例如：
+
+```json
+{"uiPanels": [{"id": "summary", "placement": "right", "label": "摘要", "entry": "./ui/summary.html", "order": 10}]}
+```
+
+宿主按包收集辅助面板，同一 App 的多个主视图不会产生重复标签。面板身份包含资源类型、包 ID 和面板 ID，同名插件与 App 互不覆盖。辅助面板绑定当前项目和持久会话，使用同源面板上下文 `window.__PINORY_PANEL_CONTEXT__`，其中有 `projectId`、`sessionId`、`extensionId`、`extensionKind`、`panelId` 和 `mediaUrl`；它不是主视图的 Bridge。辅助面板随启用状态加载，项目没有持久会话时不加载。
+
+辅助面板媒体目录为 `<project>/.pi/data/<kind>.<id>/ui-panels/<panel-id>/<session-id>/`，用 `mediaUrl` 追加 `path` 取得包内生成的媒体。入口、静态资源与媒体都不能越出各自目录；不支持动态注册第二套 UI 运行时。
+
+通道也由插件或 App 声明并实现。`pinory.channel.dataDir` 绑定当前扩展，用于自身通道状态。跨扩展读取已发布的通知目标时，从 `pinory.extensions.discoverResources` 获取启用资源和 `resource.manifest.channels`，用 SDK `channel-data.ts` 的 `channelDataPath(projectDir, resource.manifest.id, channelId, resource.kind)` 定位，再调用 `readNotificationTarget`；不能冒充其他扩展身份。通知目标的 `extensionKind` 与包 ID 一起确定提供者，受同一项目及隔离边界约束。
+
+资源安装可用 `pinory.extensions.replaceResource`，`kind` 接受 `app/plugin/skill`。宿主在临时目录完成校验后，才停止旧资源、替换代码和刷新注册；刷新失败会回滚。App 与插件共用这条事务流程，隔离 Worker 仅能申请项目范围的资源安装，审批能力为 `extension.install`。
+
+## HTTP、下载与预览
+
+两种扩展都可声明 `serverApis` 的 `transport: "http"`。App 用 `bridge.httpUrl(apiId, query)` 取得当前连接的 HTTP URL，例如：
+
+```ts
+const url = bridge.httpUrl("media", { operation: "preview", path: "image.png" });
+const response = await fetch(url);
+// 也可把 URL 用于 img、audio、video 或下载链接。
+```
+
+HTTP handler 的 `context` 额外有 Node `request`、`response`、`url`。宿主已绑定项目、扩展身份和调用约束，处理器自行验证业务参数、检查操作权限、生成响应并释放流。不得根据正文或 query 中的 projectId/cwd 改写项目。关闭连接会取消关联响应。通用 `onResourcesChanged` 回调用于通知宿主重新加载修改后的扩展资源。
+
+Bridge 还提供 `compose(text)` 将文字插入聊天草稿、`close()` 请求关闭当前标签；不自动发送消息。初始化带当前 `project` 和可选 `navigation`，导航变化通过事件通知。文件引用就是 App 生成文字后调用 compose，Core 不处理文件 App 专属事件。
 
 ## 数据、Skill 和构建
 

@@ -276,7 +276,8 @@ test("Anchor probe audits main-first AND filtering and remains read-only", { tim
     const after = await manager.get("probe").connection.send("Runtime.evaluate", { expression: "document.body.dataset.touched || ''", returnByValue: true });
     assert.equal(after.result.value, before.result.value);
   } finally {
-    try { await manager.stop("probe"); } catch {}
-    server.close();
+    const shutdown = await manager.shutdown();
+    assert.equal(shutdown.failures, 0, "Test browser must stop before deleting its profile");
+    await new Promise(resolve => server.close(resolve));
   }
 });

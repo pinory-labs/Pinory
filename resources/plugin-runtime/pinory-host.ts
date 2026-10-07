@@ -1,9 +1,9 @@
-/** Plugin SDK: types come from the host contract, and runtime access uses one registry. */
+/** Shared extension SDK: App and plugin runtimes use the same host registry. */
 export type {
-  PinoryHostApi, PluginProjectServiceStartRequest, PluginProjectServiceStopRequest,
-  PluginServerApiRequest, SecurityCommandRequest, SecurityCommandResult, SecurityCommandHandle
-} from "../../app/core/plugin-host-api.ts";
-export type { JsonValue, UiPluginManifest, UiPluginConfigState, UiMcpServerConfig } from "../../app/core/types.ts";
+  PinoryHostApi, ExtensionProjectServiceStartRequest, ExtensionProjectServiceStopRequest,
+  ExtensionServerApiRequest, SecurityCommandRequest, SecurityCommandResult, SecurityCommandHandle
+} from "../../app/core/extension-host-api.ts";
+export type { JsonValue, UiExtensionManifest, UiExtensionConfigState, UiMcpServerConfig } from "../../app/core/types.ts";
 export type { ExecutionRequest as SecurityExecutionRequest } from "../../app/core/execution-policy.ts";
 export type { BackgroundServiceHandle, BackgroundServiceStartOptions, BackgroundServiceStopReason } from "../../app/core/background-service-host.ts";
 export type {
@@ -13,11 +13,11 @@ export type {
 } from "../../app/core/channel/index.ts";
 export type { PluginResource } from "../../app/core/plugin-discovery.ts";
 export type { PluginTransactionPhase } from "../../app/core/plugin-transaction.ts";
-export type { ManagedResourceReplaceResult } from "../../app/core/plugin-lifecycle-coordinator.ts";
-import type { PinoryHostApi } from "../../app/core/plugin-host-api.ts";
+export type { ManagedResourceReplaceResult } from "../../app/core/extension-lifecycle-coordinator.ts";
+import type { PinoryHostApi } from "../../app/core/extension-host-api.ts";
 
-export function getPinoryHostApi(pluginId: string, cwd?: string, extensionKind: "app" | "plugin" = "plugin"): PinoryHostApi {
-  const registry = globalThis.__pinoryPluginHostApi;
-  if (!registry) throw new Error("Pinory plugin host API is not available");
-  return registry.get({ pluginId, cwd, extensionKind });
+export function getPinoryHostApi(extensionId: string, cwd?: string, extensionKind: "app" | "plugin" = "plugin"): PinoryHostApi {
+  const registry = globalThis.__pinoryExtensionHostApi;
+  if (!registry) throw new Error("Pinory extension host API is not available");
+  return registry.get({ extensionId, cwd, extensionKind });
 }

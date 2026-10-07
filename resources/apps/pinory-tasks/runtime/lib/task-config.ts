@@ -1,4 +1,5 @@
 import { extensionDataPath } from "../../../../plugin-runtime/extension-data.ts";
+import { channelDataPath } from "../../../../plugin-runtime/channel-data.ts";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -983,9 +984,9 @@ function readLatestChannelNotificationTarget(projectDir: string, channelId: stri
   let latest: ChannelNotificationTarget | undefined;
   const api = getPinoryHostApi(APP_ID, projectDir, "app");
   for (const provider of channelProviders(projectDir, channelId)) {
-    const target = api.channel.readNotificationTarget(api.channel.dataDir(projectDir, provider.pluginId, channelId));
+    const target = api.channel.readNotificationTarget(channelDataPath(projectDir, provider.extensionId, channelId, provider.kind));
     if (!target) continue;
-    const candidate: ChannelNotificationTarget = { ...target, pluginId: target.pluginId ?? provider.pluginId };
+    const candidate: ChannelNotificationTarget = { ...target, pluginId: provider.extensionId, extensionKind: provider.kind };
     if (!latest || Date.parse(candidate.updatedAt) > Date.parse(latest.updatedAt)) {
       latest = candidate;
     }
@@ -993,13 +994,13 @@ function readLatestChannelNotificationTarget(projectDir: string, channelId: stri
   return latest;
 }
 
-function channelProviders(projectDir: string, channelId: string): Array<{ pluginId: string }> {
-  const providers: Array<{ pluginId: string }> = [];
+function channelProviders(projectDir: string, channelId: string): Array<{ extensionId: string; kind: "app" | "plugin" }> {
+  const providers: Array<{ extensionId: string; kind: "app" | "plugin" }> = [];
   const api = getPinoryHostApi(APP_ID, projectDir, "app");
-  for (const resource of api.plugins.discoverResources({ cwd: projectDir, agentDir: api.paths.agentDir, includeDisabled: false })) {
-    const manifest = api.plugins.readManifest(resource.path);
+  for (const resource of api.extensions.discoverResources({ cwd: projectDir, agentDir: api.paths.agentDir, includeDisabled: false })) {
+    const manifest = resource.manifest;
     if (Object.prototype.hasOwnProperty.call(manifest.channels, channelId)) {
-      providers.push({ pluginId: manifest.id });
+      providers.push({ extensionId: manifest.id, kind: resource.kind });
     }
   }
   return providers;
@@ -1008,8 +1009,8 @@ function channelProviders(projectDir: string, channelId: string): Array<{ plugin
 function availableChannels(projectDir: string): Array<{ id: string; label: string }> {
   const channels = new Map<string, string>();
   const api = getPinoryHostApi(APP_ID, projectDir, "app");
-  for (const resource of api.plugins.discoverResources({ cwd: projectDir, agentDir: api.paths.agentDir, includeDisabled: false })) {
-    const manifest = api.plugins.readManifest(resource.path);
+  for (const resource of api.extensions.discoverResources({ cwd: projectDir, agentDir: api.paths.agentDir, includeDisabled: false })) {
+    const manifest = resource.manifest;
     for (const [id, channel] of Object.entries(manifest.channels)) channels.set(id, channel.label ?? id);
   }
   return [...channels].map(([id, label]) => ({ id, label }));
@@ -1023,6 +1024,7 @@ function normalizeChannelNotificationTarget(value: unknown, channelTarget: TaskC
   if (typeof value.updatedAt !== "string" || !value.updatedAt.trim()) return undefined;
   return {
     pluginId: typeof value.pluginId === "string" && value.pluginId.trim() ? value.pluginId : undefined,
+    extensionKind: value.extensionKind === "app" ? "app" : "plugin",
     channelId: channelTarget,
     targetId: value.targetId,
     participantId: value.participantId,

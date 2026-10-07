@@ -29,7 +29,7 @@ const defaultEffects: Record<Capability, PermissionEffect> = {
   "mcp.invoke": "ask",
   "plugin.load": "ask",
   "app.load": "ask",
-  "plugin.install": "ask",
+  "extension.install": "ask",
   "codemode.run": "ask",
   "task.schedule": "ask",
   "task.run": "ask",

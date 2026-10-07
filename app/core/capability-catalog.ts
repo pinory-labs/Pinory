@@ -3,15 +3,14 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import type { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { collectMcpServerPlans, type McpServerPlan } from "./mcp-plan.ts";
-import { discoverPluginResources, type PluginResource } from "./plugin-discovery.ts";
-import { appSkillPaths } from "./apps/registry.ts";
-import { readPluginManifest, readPluginSkillPaths } from "./plugin-manifest.ts";
+import { discoverExtensionResources } from "./extension-discovery.ts";
+import type { ExtensionInstallationScope } from "../shared/extension-scope.ts";
 import { pathKey } from "./path-utils.ts";
-import type { UiCapability, UiPluginCapabilitySet, UiPluginManifest, UiSkillItem } from "./types.ts";
+import type { UiCapability, UiCapabilityKind, UiPluginCapabilitySet, UiExtensionManifest, UiSkillItem } from "./types.ts";
 
 export type CapabilityCatalogEntry = UiCapability & {
   pluginPath?: string;
-  pluginScope?: PluginResource["scope"];
+  pluginScope?: ExtensionInstallationScope;
   toolNames: string[];
   requiresTools: boolean;
   pendingToolMetadata: boolean;
@@ -25,7 +24,7 @@ export async function collectCapabilityCatalog(options: {
   skills?: UiSkillItem[];
   skillRoots?: string[];
 }): Promise<CapabilityCatalogEntry[]> {
-  const resources = discoverPluginResources({ cwd: options.cwd, agentDir: options.agentDir, includeDisabled: true });
+  const resources = discoverExtensionResources({ cwd: options.cwd, agentDir: options.agentDir, includeDisabled: true });
   const plans = await collectMcpServerPlans({
     cwd: options.cwd,
     agentDir: options.agentDir,
@@ -33,7 +32,7 @@ export async function collectCapabilityCatalog(options: {
     includeDisabled: true
   });
   const plansByPluginPath = groupPlansByPluginPath(plans);
-  const staticSkills = collectStaticSkills(options.skills ?? [], [...options.skillRoots ?? [], ...appSkillPaths(options.cwd, options.agentDir)]);
+  const staticSkills = collectStaticSkills(options.skills ?? [], [...options.skillRoots ?? []]);
   const skillByPath = new Map(staticSkills.map((skill) => [pathKey(skill.filePath), skill]));
   const pluginOwnedSkillPaths = new Set<string>();
   const entries: CapabilityCatalogEntry[] = [];
@@ -43,14 +42,14 @@ export async function collectCapabilityCatalog(options: {
     requiresTools: true, pendingToolMetadata: false, usesDeferredToolSearch: true, availability: "available" });
 
   for (const resource of resources) {
-    const manifest = readPluginManifest(resource.path);
-    const pluginSkills = collectPluginSkills(resource.path, skillByPath);
+    const manifest = resource.manifest;
+    const pluginSkills = collectPluginSkills(resource.path, manifest, skillByPath);
     for (const skill of pluginSkills) pluginOwnedSkillPaths.add(pathKey(skill.filePath));
     const pluginPlans = plansByPluginPath.get(pathKey(resource.path)) ?? [];
     const sets = normalizeCapabilitySets(manifest, pluginPlans);
     const resolvedSets = sets.map((set) => ({
       set,
-      key: `${manifest.id}:${set.id}`,
+      key: `${resource.kind}:${manifest.id}:${set.id}`,
       toolNames: toolNamesForSet(set, pluginPlans),
       pendingToolMetadata: capabilitySetMetadataPending(set, pluginPlans),
       usesDeferredToolSearch: capabilitySetUsesDeferredToolSearch(set, pluginPlans)
@@ -59,10 +58,11 @@ export async function collectCapabilityCatalog(options: {
     const pluginSetAvailability = capabilitySetsAvailability(resolvedSets);
 
     entries.push({
-      id: stableCapabilityId("plugin", resource.path, manifest.id),
-      kind: "plugin",
+      id: stableCapabilityId(resource.kind, resource.path, manifest.id),
+      kind: resource.kind,
       label: manifest.name ?? manifest.id,
       description: manifest.description ?? "",
+      extensionKind: resource.kind,
       pluginId: manifest.id,
       pluginEnabled: resource.enabled,
       pluginPath: resource.path,
@@ -82,7 +82,8 @@ export async function collectCapabilityCatalog(options: {
         kind: "tool-set",
         label: resolvedSet.set.label ?? manifest.name ?? resolvedSet.set.id,
         description: resolvedSet.set.description ?? manifest.description ?? "",
-        pluginId: manifest.id,
+        extensionKind: resource.kind,
+      pluginId: manifest.id,
         pluginEnabled: resource.enabled,
         pluginPath: resource.path,
         pluginScope: resource.scope,
@@ -109,7 +110,8 @@ export async function collectCapabilityCatalog(options: {
         label: skill.name,
         description: skill.description,
         skillName: skill.name,
-        pluginId: manifest.id,
+        extensionKind: resource.kind,
+      pluginId: manifest.id,
         pluginEnabled: resource.enabled,
         pluginPath: resource.path,
         pluginScope: resource.scope,
@@ -169,9 +171,9 @@ export function publicCapability(entry: CapabilityCatalogEntry): UiCapability {
   return capability;
 }
 
-function collectPluginSkills(pluginPath: string, knownSkills: Map<string, UiSkillItem>): UiSkillItem[] {
+function collectPluginSkills(pluginPath: string, manifest: UiExtensionManifest, knownSkills: Map<string, UiSkillItem>): UiSkillItem[] {
   const result = new Map<string, UiSkillItem>();
-  for (const declaredPath of readPluginSkillPaths(pluginPath)) {
+  for (const declaredPath of manifest.skills.map(entry => resolve(pluginPath, entry))) {
     for (const skillFile of collectSkillFiles(declaredPath)) {
       const known = knownSkills.get(pathKey(skillFile));
       const skill = known ?? readStaticSkill(skillFile);
@@ -232,7 +234,7 @@ function readFrontmatter(content: string): Record<string, string | boolean> {
   return result;
 }
 
-function normalizeCapabilitySets(manifest: UiPluginManifest, plans: McpServerPlan[]): UiPluginCapabilitySet[] {
+function normalizeCapabilitySets(manifest: UiExtensionManifest, plans: McpServerPlan[]): UiPluginCapabilitySet[] {
   if (manifest.capabilitySets.length > 0) return manifest.capabilitySets;
   if (plans.length === 0 && (manifest.contracts?.tools?.length ?? 0) === 0) return [];
   return [{
@@ -328,7 +330,7 @@ function dedupeCatalog(entries: CapabilityCatalogEntry[]): CapabilityCatalogEntr
 }
 
 function compareCapabilities(left: CapabilityCatalogEntry, right: CapabilityCatalogEntry): number {
-  const order = { skill: 0, "tool-set": 1, plugin: 2 } as const;
+  const order: Record<UiCapabilityKind, number> = { skill: 0, "tool-set": 1, plugin: 2, app: 3 };
   return order[left.kind] - order[right.kind] || left.label.localeCompare(right.label, "zh-CN") || left.id.localeCompare(right.id);
 }
 

@@ -2,13 +2,13 @@ import { extensionDataPath } from "../../resources/plugin-runtime/extension-data
 import { findProjectOrDefault } from "../core/project-store.ts";
 import { HttpError, readJsonBody, readRequiredQueryString, sendJson, sendText, sendHtml, contentType, readIntegerQuery, readString, readOptionalString, readBoolean, readOptionalBoolean, readStringArray } from "./http.ts";
 import { readLimitedText } from "../core/text-file.ts";
-import { handleFileApi, getAttachmentDisposition } from "./file-api.ts";
 import { runExtensionConfigPanelProcess } from "../core/extension-config-panel.ts";
 import { readSettingsRecord } from "../core/extension-settings.ts";
 import { writeJsonAtomic } from "../core/json-file.ts";
 import { chatProtocolDefaults } from "../shared/chat-protocol-defaults.ts";
 import { createServer, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { handleBrowserApi, invalidateBrowserViewers } from "./browser-api.ts";
+import { handleAttachmentApi } from "./attachment-api.ts";
 import { handleAppApi } from "./app-api.ts";
 import { invalidateAppConnections } from "../core/apps/service.ts";
 import { upgradeBrowserDisplay } from "./browser-display-bridge.ts";
@@ -63,7 +63,7 @@ import type { McpServerPlan } from "../core/mcp-plan.ts";
 import { isApprovalMode, isDirectoryRestrictionMode, isExecutionProfile, readProjectRuntimeSettings, writeProjectRuntimeSettings } from "../core/project-settings.ts";
 import { applyResourceImport, previewResourceImport, type ResourceImportKind, type ResourceImportScope } from "../core/resource-import.ts";
 import { PluginTransactionError, removePathTransaction } from "../core/plugin-transaction.ts";
-import { setPluginLifecycleCoordinator } from "../core/plugin-lifecycle-coordinator.ts";
+import { setExtensionLifecycleCoordinator } from "../core/extension-lifecycle-coordinator.ts";
 import { cleanupOrphanedMcpWorkers, listMcpRuntimes, stopMcpRuntimes } from "../core/mcp-runtime-registry.ts";
 import { readAppAuthSettings, verifyAppPassword, verifyAuthToken, type AppAuthSettings } from "../core/auth-settings.ts";
 import { isSameOrInsideDirectory, normalizePathInput, pathKey } from "../core/path-utils.ts";
@@ -88,13 +88,14 @@ import {
   scheduleProjectEntryServices,
   scheduleProjectPluginServicesReconcile,
   stopAllProjectPluginServices,
-  stopProjectPluginServicesForPlugin,
+  stopProjectExtensionServices,
   stopProjectPluginServicesForProject
 } from "./plugin-supervisor.ts";
-import { callPluginServerApi, invalidatePluginServerApiModules } from "./plugin-server-api.ts";
+import { callExtensionServerApi, invalidateExtensionServerApiModules } from "./extension-server-api.ts";
 import { createMessagePage, normalizeSessionPathMessages } from "./session-message-projection.ts";
-import { findEnabledPluginUiPanel, resolvePluginUiPanelAsset, resolvePluginUiPanelHostedMedia, resolvePluginUiPanelMedia } from "../core/plugin-ui-panels.ts";
-import { invalidatePluginUiRuntime, isPluginUiActionPayloadValid, loadPluginUiRuntime } from "../core/plugin-ui-runtime.ts";
+import { findEnabledExtensionUiPanel, resolveExtensionUiPanelMedia } from "../core/extension-ui-panels.ts";
+import { resolveExtensionPanelAsset } from "../core/extension-assets.ts";
+import type { ExtensionKind } from "../shared/extension-runtime.ts";
 import { isAppViewPath, requiresApiAuthentication } from "./api-auth-policy.ts";
 import { clearAuthCookie, createAuthCookie, readAuthCookie } from "./auth-cookie.ts";
 import { applyGitReviewAction, readGitReviewDiff, readGitReviewSummary, type GitReviewAction } from "../core/git-review.ts";
@@ -141,14 +142,14 @@ const modelAuthOperationTtlMs = 10 * 60 * 1000;
 
 const secretProviderRegistry = new SecretProviderRegistry();
 
-setPluginLifecycleCoordinator({
-  stop: (options) => stopPluginResourcesForMutation(options.projectDir, options.scope, options.pluginId, options.pluginPath),
+setExtensionLifecycleCoordinator({
+  stop: (options) => stopExtensionResourcesForMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, options.extensionKind),
   async refresh(options) {
-    await refreshPluginAfterMutation(options.projectDir, options.scope, options.pluginId, options.pluginPath, true);
+    await refreshExtensionAfterMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, true, options.extensionKind);
   },
   async restore(options) {
-    await stopPluginResourcesForMutation(options.projectDir, options.scope, options.pluginId, options.pluginPath);
-    await refreshPluginAfterMutation(options.projectDir, options.scope, options.pluginId, options.pluginPath, true);
+    await stopExtensionResourcesForMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, options.extensionKind);
+    await refreshExtensionAfterMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, true, options.extensionKind);
   }
 });
 
@@ -492,12 +493,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
 
-  if (await handleFileApi({ request, response, url, onProjectFilesChanged: async project => {
-    await invalidateRpcSessions();
-    invalidateAppConnections(undefined, project.path);
-    await reconcileProjectPluginServices([project], "reload");
-    scheduleProjectEntryServices(project, "reload");
-  } })) return;
+  if (await handleAttachmentApi({ request, response, url, findProject })) return;
 
   if (pathname === "/api/project-files" && request.method === "GET") {
     sendJson(response, 200, { files: listProjectFiles(url.searchParams.get("projectId") ?? "") });
@@ -645,18 +641,17 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
         ...importOptions,
         overwrite: readOptionalBoolean(body, "overwrite") ?? false,
         stopResources: async (preview) => {
-          if (preview.kind === "app") { invalidateAppConnections(preview.id, preview.scope === "global" ? undefined : project.path); return; }
-          if (preview.kind !== "plugin") return;
-          await stopPluginResourcesForMutation(project.path, preview.scope, preview.id, preview.targetPath);
+          if (preview.kind === "skill") return;
+          await stopExtensionResourcesForMutation(project.path, preview.scope, preview.id, preview.targetPath, preview.kind);
         },
         refresh: async (preview) => {
-          if (preview.kind !== "plugin") return;
-          mcpToolCache = await refreshPluginAfterMutation(project.path, preview.scope, preview.id, preview.targetPath, true);
+          if (preview.kind === "skill") return;
+          mcpToolCache = await refreshExtensionAfterMutation(project.path, preview.scope, preview.id, preview.targetPath, true, preview.kind);
         },
         restoreAfterRollback: async (preview) => {
-          if (preview.kind !== "plugin") return;
-          await stopPluginResourcesForMutation(project.path, preview.scope, preview.id, preview.targetPath);
-          await refreshPluginAfterMutation(project.path, preview.scope, preview.id, preview.targetPath, true);
+          if (preview.kind === "skill") return;
+          await stopExtensionResourcesForMutation(project.path, preview.scope, preview.id, preview.targetPath, preview.kind);
+          await refreshExtensionAfterMutation(project.path, preview.scope, preview.id, preview.targetPath, true, preview.kind);
         }
       });
     } catch (error) {
@@ -825,7 +820,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     }
     const changedPlugins = [...changedPluginsByPath.values()];
     for (const plugin of changedPlugins) {
-      await stopPluginResourcesForMutation(project.path, plugin.scope, plugin.id, plugin.path);
+      await stopExtensionResourcesForMutation(project.path, plugin.scope, plugin.id, plugin.path);
     }
     for (const change of extensionChanges) {
       updateExtensionEnabled({
@@ -845,7 +840,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     }
     const mcpToolCache: Awaited<ReturnType<typeof refreshProjectMcpToolCaches>> = [];
     for (const plugin of changedPlugins) {
-      mcpToolCache.push(...await refreshPluginAfterMutation(project.path, plugin.scope, plugin.id, plugin.path));
+      mcpToolCache.push(...await refreshExtensionAfterMutation(project.path, plugin.scope, plugin.id, plugin.path));
     }
     if (changedPlugins.length === 0 && shouldReload) {
       await invalidateRpcSessions();
@@ -913,9 +908,9 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       return;
     }
     const project = projectResolution.project;
-    const result = await callPluginServerApi({
+    const result = await callExtensionServerApi({
       projectDir: project.path,
-      pluginId: readString(body, "pluginId"),
+      extensionId: readString(body, "pluginId"),
       apiId: readString(body, "apiId"),
       extensionKind: body.extensionKind === "app" ? "app" : "plugin",
       body
@@ -924,40 +919,14 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
 
-  const uiRuntimeRouteMatch = pathname.match(/^\/api\/extensions\/ui-runtime\/([^/]+)\/([^/]+)\/([^/]+)\/([^/]+)(\/.*)?$/);
-  if (uiRuntimeRouteMatch) {
-    const projectId = decodeURIComponent(uiRuntimeRouteMatch[1]);
-    const sessionId = decodeURIComponent(uiRuntimeRouteMatch[2]);
-    const pluginId = decodeURIComponent(uiRuntimeRouteMatch[3]);
-    const panelId = decodeURIComponent(uiRuntimeRouteMatch[4]);
-    const project = findProject(projectId);
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return;
-    }
-    await assertSessionBelongsToProject(project, sessionId);
-    assertEnabledPluginUiPanel(project.path, pluginId, panelId);
-    await dispatchPluginUiRuntimeHttpRoute({
-      projectDir: project.path,
-      pluginId,
-      panelId,
-      projectId,
-      sessionId,
-      routePath: uiRuntimeRouteMatch[5] || "/",
-      request,
-      response,
-      url
-    });
-    return;
-  }
-
-  const uiPanelPathMatch = pathname.match(/^\/api\/extensions\/ui-panel\/([^/]+)\/([^/]+)\/([^/]+)\/([^/]+)(?:\/(.*))?$/);
+  const uiPanelPathMatch = pathname.match(/^\/api\/extensions\/ui-panel\/(app|plugin)\/([^/]+)\/([^/]+)\/([^/]+)\/([^/]+)(?:\/(.*))?$/);
   if (uiPanelPathMatch && request.method === "GET") {
-    const projectId = decodeURIComponent(uiPanelPathMatch[1]);
-    const sessionId = decodeURIComponent(uiPanelPathMatch[2]);
-    const pluginId = decodeURIComponent(uiPanelPathMatch[3]);
-    const panelId = decodeURIComponent(uiPanelPathMatch[4]);
-    const assetPath = uiPanelPathMatch[5] ? decodeURIComponent(uiPanelPathMatch[5]) : "";
+    const extensionKind = uiPanelPathMatch[1] as ExtensionKind;
+    const projectId = decodeURIComponent(uiPanelPathMatch[2]);
+    const sessionId = decodeURIComponent(uiPanelPathMatch[3]);
+    const extensionId = decodeURIComponent(uiPanelPathMatch[4]);
+    const panelId = decodeURIComponent(uiPanelPathMatch[5]);
+    const assetPath = uiPanelPathMatch[6] ? decodeURIComponent(uiPanelPathMatch[6]) : "";
     const project = findProject(projectId);
     if (!project) {
       sendJson(response, 404, { error: "Project not found" });
@@ -965,46 +934,10 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     }
     await assertSessionBelongsToProject(project, sessionId);
     if (assetPath) {
-      await sendPluginUiPanelAsset({ projectDir: project.path, pluginId, panelId, assetPath }, response);
+      await sendExtensionUiPanelAsset({ projectDir: project.path, extensionId, extensionKind, panelId, assetPath }, response);
     } else {
-      await sendPluginUiPanel({ projectId: project.id, projectDir: project.path, pluginId, panelId, sessionId }, response);
+      await sendExtensionUiPanel({ projectId: project.id, projectDir: project.path, extensionId, extensionKind, panelId, sessionId }, response);
     }
-    return;
-  }
-
-  if (pathname === "/api/extensions/ui-panel" && request.method === "GET") {
-    const projectId = readRequiredQueryString(url, "projectId");
-    const project = findProject(projectId);
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return;
-    }
-    const sessionId = readRequiredQueryString(url, "sessionId");
-    await assertSessionBelongsToProject(project, sessionId);
-    await sendPluginUiPanel({
-      projectId: project.id,
-      projectDir: project.path,
-      pluginId: readRequiredQueryString(url, "pluginId"),
-      panelId: readRequiredQueryString(url, "panelId"),
-      sessionId
-    }, response);
-    return;
-  }
-
-  if (pathname === "/api/extensions/ui-panel/runtime" && request.method === "GET") {
-    const projectId = readRequiredQueryString(url, "projectId");
-    const project = findProject(projectId);
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return;
-    }
-    const sessionId = readRequiredQueryString(url, "sessionId");
-    await assertSessionBelongsToProject(project, sessionId);
-    sendJson(response, 200, await readPluginUiPanelRuntimeMetadata({
-      projectDir: project.path,
-      pluginId: readRequiredQueryString(url, "pluginId"),
-      panelId: readRequiredQueryString(url, "panelId")
-    }));
     return;
   }
 
@@ -1018,40 +951,19 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const sessionId = readRequiredQueryString(url, "sessionId");
     await assertSessionBelongsToProject(project, sessionId);
     const mediaPath = url.searchParams.get("path") ?? undefined;
-    const mediaUrl = url.searchParams.get("url") ?? undefined;
-    if ((!mediaPath && !mediaUrl) || (mediaPath && mediaUrl)) {
-      throw new HttpError(400, "Exactly one plugin media path or URL is required");
+    if (!mediaPath) {
+      throw new HttpError(400, "Extension media path is required");
     }
-    await sendPluginUiPanelMedia({
+    const extensionKind = readRequiredQueryString(url, "extensionKind");
+    if (extensionKind !== "app" && extensionKind !== "plugin") throw new HttpError(400, "Invalid extension kind");
+    await sendExtensionUiPanelMedia({
       projectDir: project.path,
-      pluginId: readRequiredQueryString(url, "pluginId"),
+      extensionId: readRequiredQueryString(url, "extensionId"),
+      extensionKind,
       panelId: readRequiredQueryString(url, "panelId"),
       sessionId,
-      mediaPath,
-      mediaUrl
+      mediaPath
     }, response);
-    return;
-  }
-
-  if (pathname === "/api/extensions/ui-panel/action" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    const projectId = readString(body, "projectId");
-    const project = findProject(projectId);
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return;
-    }
-    const sessionId = readString(body, "sessionId");
-    await assertSessionBelongsToProject(project, sessionId);
-    const result = await runPluginUiPanelAction({
-      projectDir: project.path,
-      pluginId: readString(body, "pluginId"),
-      panelId: readString(body, "panelId"),
-      actionId: readString(body, "actionId"),
-      sessionId,
-      payload: toJsonValue(body.payload)
-    });
-    sendJson(response, 200, result);
     return;
   }
 
@@ -1075,12 +987,12 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
             targetPath: resourcePath,
             stopResources: () => {
               if (!resource.canUninstall || !resource.pluginId) throw new Error("Plugin cannot be uninstalled");
-              return stopPluginResourcesForMutation(project.path, scope, resource.pluginId, resourcePath);
+              return stopExtensionResourcesForMutation(project.path, scope, resource.pluginId, resourcePath);
             },
-            refresh: () => refreshPluginAfterMutation(project.path, scope, resource.pluginId!, resourcePath, true).then(() => {}),
+            refresh: () => refreshExtensionAfterMutation(project.path, scope, resource.pluginId!, resourcePath, true).then(() => {}),
             restoreAfterRollback: async () => {
-              await stopPluginResourcesForMutation(project.path, scope, resource.pluginId!, resourcePath);
-              await refreshPluginAfterMutation(project.path, scope, resource.pluginId!, resourcePath, true);
+              await stopExtensionResourcesForMutation(project.path, scope, resource.pluginId!, resourcePath);
+              await refreshExtensionAfterMutation(project.path, scope, resource.pluginId!, resourcePath, true);
             }
           })
         : await removePathTransaction({
@@ -1220,7 +1132,23 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
 
-  if (await handleAppApi({ request, response, url, findProject, readBody: readJsonBody, onAppsChanged: invalidateRpcSessions })) return;
+  if (await handleAppApi({ request, response, url, findProject, readBody: readJsonBody,
+    onAppStopping: async change => {
+      await stopExtensionResourcesForMutation(change.projectDir, change.scope, change.packageId, change.path, "app");
+    },
+    onAppsChanged: async change => {
+      if (change) await refreshExtensionAfterMutation(change.projectDir, change.scope, change.packageId, change.path, false, "app");
+    },
+    onResourcesChanged: async project => {
+      await invalidateRpcSessionsForProject(project.path);
+      invalidateAppConnections(undefined, project.path);
+      const current = findProject(project.id);
+      if (current) {
+        await reconcileProjectPluginServices([current], "reload");
+        scheduleProjectEntryServices(current, "reload");
+      }
+    }
+  })) return;
 
   if (pathname === "/api/browser" && request.method === "POST") {
     sendJson(response, 200, await handleBrowserApi(await readJsonBody(request)), noStoreHeaders());
@@ -2283,7 +2211,7 @@ function sendHtmlDownload(response: ServerResponse, filePath: string, fileName: 
   const data = readFileSync(filePath);
   response.writeHead(200, {
     "Content-Type": "text/html; charset=utf-8",
-    "Content-Disposition": getAttachmentDisposition(fileName),
+    "Content-Disposition": `attachment; filename="${fileName.replace(/[\"\\;\r\n]/g, "_")}"`,
     "Cache-Control": "no-store"
   });
   response.end(data);
@@ -2652,30 +2580,24 @@ function sendExtensionConfigPanel(options: {
   sendHtml(response, 200, readFileSync(entryPath, "utf8"));
 }
 
-async function sendPluginUiPanel(options: {
+async function sendExtensionUiPanel(options: {
   projectId: string;
   projectDir: string;
-  pluginId: string;
+  extensionId: string;
+  extensionKind: ExtensionKind;
   panelId: string;
   sessionId: string;
 }, response: ServerResponse): Promise<void> {
-  const resolved = resolvePluginUiPanelEntry({
-    projectDir: options.projectDir,
-    agentDir,
-    pluginId: options.pluginId,
-    panelId: options.panelId
-  });
-  if (!resolved) throw new HttpError(404, "Plugin UI panel not found or disabled");
+  const resolved = findEnabledExtensionUiPanel({ ...options, agentDir });
+  if (!resolved) throw new HttpError(404, "Extension UI panel not found or disabled");
 
   const context = serializeInlineScriptJson({
     projectId: options.projectId,
     sessionId: options.sessionId,
-    pluginId: options.pluginId,
+    extensionId: options.extensionId,
+    extensionKind: options.extensionKind,
     panelId: options.panelId,
-    actionUrl: "/api/extensions/ui-panel/action",
-    mediaUrl: `/api/extensions/ui-panel/media?projectId=${encodeURIComponent(options.projectId)}&sessionId=${encodeURIComponent(options.sessionId)}&pluginId=${encodeURIComponent(options.pluginId)}&panelId=${encodeURIComponent(options.panelId)}`,
-    runtimeMetadataUrl: `/api/extensions/ui-panel/runtime?projectId=${encodeURIComponent(options.projectId)}&sessionId=${encodeURIComponent(options.sessionId)}&pluginId=${encodeURIComponent(options.pluginId)}&panelId=${encodeURIComponent(options.panelId)}`,
-    runtimeBaseUrl: `/api/extensions/ui-runtime/${encodeURIComponent(options.projectId)}/${encodeURIComponent(options.sessionId)}/${encodeURIComponent(options.pluginId)}/${encodeURIComponent(options.panelId)}`
+    mediaUrl: `/api/extensions/ui-panel/media?${new URLSearchParams({ projectId: options.projectId, sessionId: options.sessionId, extensionId: options.extensionId, extensionKind: options.extensionKind, panelId: options.panelId })}`,
   });
   const html = injectPanelContext(readFileSync(resolved.entryPath, "utf8"), context);
   sendHtml(response, 200, html, {
@@ -2684,20 +2606,16 @@ async function sendPluginUiPanel(options: {
   });
 }
 
-async function sendPluginUiPanelAsset(options: {
+async function sendExtensionUiPanelAsset(options: {
   projectDir: string;
-  pluginId: string;
+  extensionId: string;
+  extensionKind: ExtensionKind;
   panelId: string;
   assetPath: string;
 }, response: ServerResponse): Promise<void> {
-  const resolved = resolvePluginUiPanelEntry({
-    projectDir: options.projectDir,
-    agentDir,
-    pluginId: options.pluginId,
-    panelId: options.panelId
-  });
-  if (!resolved) throw new HttpError(404, "Plugin UI panel not found or disabled");
-  const asset = resolvePluginUiPanelAsset(resolved.pluginPath, resolved.panelEntry, options.assetPath);
+  const resolved = findEnabledExtensionUiPanel({ ...options, agentDir });
+  if (!resolved) throw new HttpError(404, "Extension UI panel not found or disabled");
+  const asset = resolveExtensionPanelAsset(resolved.resource.path, resolved.panel.entry, options.assetPath);
   const size = statSync(asset.filePath).size;
   response.writeHead(200, {
     "Content-Type": asset.contentType,
@@ -2709,47 +2627,16 @@ async function sendPluginUiPanelAsset(options: {
   createReadStream(asset.filePath).pipe(response);
 }
 
-async function sendPluginUiPanelMedia(options: {
+async function sendExtensionUiPanelMedia(options: {
   projectDir: string;
-  pluginId: string;
+  extensionId: string;
+  extensionKind: ExtensionKind;
   panelId: string;
   sessionId: string;
   mediaPath?: string;
-  mediaUrl?: string;
 }, response: ServerResponse): Promise<void> {
-  assertEnabledPluginUiPanel(options.projectDir, options.pluginId, options.panelId);
-  let media: { filePath: string; contentType: string };
-  if (options.mediaUrl) {
-    const runtime = await loadPluginUiRuntime({ projectDir: options.projectDir, agentDir, pluginId: options.pluginId });
-    let hostedPath: string | undefined;
-    for (const resolver of runtime?.hostedMediaResolvers ?? []) {
-      try {
-        const result = await resolver(options.mediaUrl);
-        if (typeof result === "string" && result.trim()) {
-          hostedPath = result;
-          break;
-        }
-      } catch {
-        continue;
-      }
-    }
-    if (!hostedPath) throw new HttpError(404, "Plugin UI panel media URL was not resolved");
-    media = resolvePluginUiPanelHostedMedia({
-      projectDir: options.projectDir,
-      pluginId: options.pluginId,
-      panelId: options.panelId,
-      sessionId: options.sessionId,
-      filePath: hostedPath
-    });
-  } else {
-    media = resolvePluginUiPanelMedia({
-      projectDir: options.projectDir,
-      pluginId: options.pluginId,
-      panelId: options.panelId,
-      sessionId: options.sessionId,
-      mediaPath: options.mediaPath ?? ""
-    });
-  }
+  if (!findEnabledExtensionUiPanel({ ...options, agentDir })) throw new HttpError(404, "Extension UI panel not found or disabled");
+  const media = resolveExtensionUiPanelMedia({ ...options, mediaPath: options.mediaPath ?? "" });
   const size = statSync(media.filePath).size;
   response.writeHead(200, {
     "Content-Type": media.contentType,
@@ -2759,112 +2646,6 @@ async function sendPluginUiPanelMedia(options: {
     "Content-Disposition": "inline"
   });
   createReadStream(media.filePath).pipe(response);
-}
-
-function resolvePluginUiPanelEntry(options: {
-  projectDir: string;
-  agentDir: string;
-  pluginId: string;
-  panelId: string;
-}): { pluginPath: string; panelEntry: string; entryPath: string } | undefined {
-  const staticPanel = findEnabledPluginUiPanel(options);
-  return staticPanel
-    ? { pluginPath: staticPanel.resource.path, panelEntry: staticPanel.panel.entry, entryPath: staticPanel.entryPath }
-    : undefined;
-}
-
-async function readPluginUiPanelRuntimeMetadata(options: {
-  projectDir: string;
-  pluginId: string;
-  panelId: string;
-}): Promise<JsonValue> {
-  assertEnabledPluginUiPanel(options.projectDir, options.pluginId, options.panelId);
-  const runtime = await loadPluginUiRuntime({ projectDir: options.projectDir, agentDir, pluginId: options.pluginId });
-  if (!runtime) return { descriptors: [], actions: [], diagnostics: [] };
-  return {
-    descriptors: runtime.descriptors,
-    actions: runtime.sessionActions.map((action) => ({
-      id: action.id,
-      ...(action.description ? { description: action.description } : {}),
-      ...(action.schema !== undefined ? { schema: action.schema } : {}),
-      ...(action.requiredScopes ? { requiredScopes: action.requiredScopes } : {})
-    })),
-    diagnostics: runtime.diagnostics.map((diagnostic) => ({ level: diagnostic.level, message: diagnostic.message }))
-  };
-}
-
-async function runPluginUiPanelAction(options: {
-  projectDir: string;
-  pluginId: string;
-  panelId: string;
-  actionId: string;
-  sessionId: string;
-  payload?: JsonValue;
-}): Promise<JsonValue> {
-  assertEnabledPluginUiPanel(options.projectDir, options.pluginId, options.panelId);
-  const runtime = await loadPluginUiRuntime({ projectDir: options.projectDir, agentDir, pluginId: options.pluginId });
-  const action = runtime?.sessionActions.find((item) => item.id === options.actionId);
-  if (!action) throw new HttpError(404, "Plugin UI action not found or disabled");
-  if (!isPluginUiActionPayloadValid(action.schema, options.payload)) {
-    throw new HttpError(400, "Plugin UI action payload does not match its schema");
-  }
-  const result = await action.handler({
-    pluginId: options.pluginId,
-    actionId: options.actionId,
-    sessionKey: options.sessionId,
-    payload: options.payload,
-    client: { scopes: ["operator.admin"] }
-  });
-  if (result === undefined) return { ok: true };
-  const jsonResult = toJsonValue(result);
-  if (jsonResult === undefined) throw new HttpError(500, "Plugin UI action returned a non-JSON result");
-  if (typeof jsonResult === "object" && jsonResult !== null && !Array.isArray(jsonResult)) {
-    return typeof jsonResult.ok === "boolean" ? jsonResult : { ok: true, ...jsonResult };
-  }
-  return { ok: true, result: jsonResult };
-}
-
-async function dispatchPluginUiRuntimeHttpRoute(options: {
-  projectDir: string;
-  pluginId: string;
-  panelId: string;
-  projectId: string;
-  sessionId: string;
-  routePath: string;
-  request: IncomingMessage;
-  response: ServerResponse;
-  url: URL;
-}): Promise<void> {
-  const runtime = await loadPluginUiRuntime({ projectDir: options.projectDir, agentDir, pluginId: options.pluginId });
-  const registration = runtime?.httpRoutes.find((route) => route.match === "prefix"
-    ? options.routePath === route.path || options.routePath.startsWith(`${route.path.replace(/\/$/, "")}/`)
-    : options.routePath === route.path);
-  if (!registration) throw new HttpError(404, "Plugin UI runtime route not found or disabled");
-
-  const previousUrl = options.request.url;
-  const previousProjectId = options.request.headers["x-pinory-project-id"];
-  const previousSessionId = options.request.headers["x-pinory-session-id"];
-  const previousPluginId = options.request.headers["x-pinory-plugin-id"];
-  const previousPanelId = options.request.headers["x-pinory-panel-id"];
-  const forwardedUrl = new URL(options.url.toString());
-  forwardedUrl.pathname = options.routePath;
-  options.request.url = `${forwardedUrl.pathname}${forwardedUrl.search}`;
-  options.request.headers["x-pinory-project-id"] = options.projectId;
-  options.request.headers["x-pinory-session-id"] = options.sessionId;
-  options.request.headers["x-pinory-plugin-id"] = options.pluginId;
-  options.request.headers["x-pinory-panel-id"] = options.panelId;
-  try {
-    await registration.handler(options.request, options.response);
-  } finally {
-    options.request.url = previousUrl;
-    restoreRequestHeader(options.request, "x-pinory-project-id", previousProjectId);
-    restoreRequestHeader(options.request, "x-pinory-session-id", previousSessionId);
-    restoreRequestHeader(options.request, "x-pinory-plugin-id", previousPluginId);
-    restoreRequestHeader(options.request, "x-pinory-panel-id", previousPanelId);
-  }
-  if (!options.response.headersSent && !options.response.writableEnded) {
-    throw new HttpError(404, "Plugin UI runtime route did not handle the request");
-  }
 }
 
 function injectPanelContext(html: string, serializedContext: string): string {
@@ -2877,12 +2658,6 @@ function injectPanelContext(html: string, serializedContext: string): string {
 
 function serializeInlineScriptJson(value: JsonValue): string {
   return JSON.stringify(value).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026");
-}
-
-function assertEnabledPluginUiPanel(projectDir: string, pluginId: string, panelId: string): void {
-  if (!findEnabledPluginUiPanel({ projectDir, agentDir, pluginId, panelId })) {
-    throw new HttpError(404, "Plugin UI panel not found or disabled");
-  }
 }
 
 async function assertSessionBelongsToProject(project: UiProject, sessionId: string): Promise<void> {
@@ -2907,13 +2682,6 @@ async function assertSessionBelongsToProject(project: UiProject, sessionId: stri
   }
 }
 
-function restoreRequestHeader(request: IncomingMessage, name: string, value: string | string[] | undefined): void {
-  if (value === undefined) {
-    delete request.headers[name];
-    return;
-  }
-  request.headers[name] = value;
-}
 
 async function runExtensionConfigPanelRpc(options: {
   projectDir: string;
@@ -3324,36 +3092,36 @@ function isUnderDirectory(filePath: string, dir: string): boolean {
   return isSameOrInsideDirectory(dir, filePath);
 }
 
-async function stopPluginResourcesForMutation(
+async function stopExtensionResourcesForMutation(
   projectDir: string,
   scope: ResourceImportScope,
   pluginId: string,
-  pluginPath: string
+  pluginPath: string,
+  extensionKind: "app" | "plugin" = "plugin"
 ): Promise<void> {
-  invalidateAppConnections(pluginId, scope === "global" ? undefined : projectDir);
-  const stoppedWorkers = await stopMcpRuntimes({ pluginId, pluginPath }, "plugin-replace");
+  if (extensionKind === "app") invalidateAppConnections(pluginId, scope === "global" ? undefined : projectDir);
+  const stoppedWorkers = await stopMcpRuntimes({ pluginId, pluginPath, extensionKind }, "extension-replace");
   const failedWorkers = stoppedWorkers.filter((worker) => worker.status === "crashed");
   if (failedWorkers.length > 0) {
     throw new Error(`Failed to stop MCP workers: ${failedWorkers.map((worker) => `${worker.serverName}: ${worker.lastError ?? "unknown error"}`).join("; ")}`);
   }
   const projects = scope === "global" ? listProjects() : listProjects().filter((project) => pathKey(project.path) === pathKey(projectDir));
-  for (const project of projects) revokeBrowserPlugin(project.path, pluginId);
-  await Promise.all(projects.map((project) => stopProjectPluginServicesForPlugin(project.path, pluginId, "reload")));
-  invalidatePluginServerApiModules(pluginPath);
-  invalidatePluginUiRuntime(pluginPath);
-  await secretProviderRegistry.invalidate(pluginId);
+  for (const project of projects) revokeBrowserPlugin(project.path, pluginId, extensionKind);
+  await Promise.all(projects.map((project) => stopProjectExtensionServices(project.path, pluginId, extensionKind, "reload")));
+  invalidateExtensionServerApiModules(pluginPath);
+  await secretProviderRegistry.invalidate(pluginId, extensionKind);
   await invalidateRpcSessions();
 }
 
-async function refreshPluginAfterMutation(
+async function refreshExtensionAfterMutation(
   projectDir: string,
   scope: ResourceImportScope,
   pluginId: string,
   pluginPath: string,
-  requireMcpSuccess = false
+  requireMcpSuccess = false,
+  extensionKind: ExtensionKind = "plugin"
 ) {
-  invalidatePluginServerApiModules(pluginPath);
-  invalidatePluginUiRuntime(pluginPath);
+  invalidateExtensionServerApiModules(pluginPath);
   const projects = scope === "global" ? listProjects() : listProjects().filter((project) => pathKey(project.path) === pathKey(projectDir));
   const cacheResults = (await Promise.all(projects.map((project) => refreshProjectMcpToolCaches(project.path, [pluginPath], true)))).flat();
   if (cacheResults.length === 0) {
@@ -3361,7 +3129,8 @@ async function refreshPluginAfterMutation(
     invalidateMcpToolCaches({
       projectPath: scope === "project" ? projectDir : undefined,
       pluginId,
-      pluginPath
+      pluginPath,
+      extensionKind
     });
   }
   if (requireMcpSuccess) assertMcpRefreshSucceeded(cacheResults);

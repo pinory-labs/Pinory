@@ -1,43 +1,42 @@
 import { join, resolve } from "node:path";
-import { existsSync, lstatSync, readFileSync, readdirSync, mkdirSync } from "node:fs";
-import { agentDir, resourceAppsDir } from "../paths.ts";
+import { existsSync, lstatSync, readFileSync, mkdirSync } from "node:fs";
+import { agentDir } from "../paths.ts";
 import { resolveExtensionPanelEntry } from "../extension-assets.ts";
 import { extensionEntry, readSettingsRecord, readExtensionConfigState, setExtensionEntry, diffConfig, mergeConfig, configDefaults, isSettingsRecord } from "../extension-settings.ts";
+import { parseExtensionManifest } from "../plugin-manifest.ts";
 import { appSegment, readAppManifest } from "./manifest.ts";
 import { atomicAppJson, checkAppValue } from "./store.ts";
 import type { JsonValue } from "../types.ts";
 import type { AppDefinition, AppManifest } from "../../shared/apps.ts";
 import type { ExtensionInstallationScope } from "../../shared/extension-scope.ts";
+import { extensionInstallations, extensionDataScopeError } from "../extension-installations.ts";
 
 export type AppResource = { path: string; scope: ExtensionInstallationScope; manifest: AppManifest; error?: string };
 
 /** Independent App package discovery: shipped resources, user install, project install. */
 export function discoverAppResources(projectDir: string, globalAgentDir = agentDir): AppResource[] {
   const packages = new Map<string, AppResource>();
-  for (const [root, scope] of [[resourceAppsDir, "system"], [join(globalAgentDir, "apps"), "global"], [join(projectDir, ".pi", "apps"), "project"]] as const) {
-    if (!existsSync(root)) continue;
-    if (lstatSync(root).isSymbolicLink() || !lstatSync(root).isDirectory()) throw new Error("Invalid App installation directory");
-    for (const entry of readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (entry.name.startsWith(".") || !entry.isDirectory() || entry.isSymbolicLink()) continue;
-      const path = join(root, entry.name);
+  for (const { path, scope } of extensionInstallations(projectDir, globalAgentDir, "app")) {
       let resource: AppResource;
-      try { resource = { path, scope, manifest: readAppManifest(path) }; }
+      try {
+        const manifest = readAppManifest(path);
+        resource = { path, scope, manifest, error: extensionDataScopeError(manifest.dataScopes, scope) };
+      }
       catch (caught) {
         // A broken project copy still shadows the global copy; never execute the fallback.
         let raw: Record<string, unknown> = {};
         try { const file = join(path, "app.json"); if (lstatSync(file).size < 2 * 1024 * 1024) raw = JSON.parse(readFileSync(file, "utf8")); } catch { /* Report the invalid package. */ }
         let id: string;
-        try { id = appSegment(raw.id ?? entry.name); } catch { continue; }
+        try { id = appSegment(raw.id ?? path.split(/[\\/]/).at(-1)); } catch { continue; }
         const views: AppManifest["apps"] = [];
         for (const item of Array.isArray(raw.apps) && raw.apps.length ? raw.apps.slice(0, 32) : [{ id: "app", label: id }]) {
           try { views.push({ id: appSegment(item.id), label: typeof item.label === "string" ? item.label : id, entry: "", adapterVersion: 1,
             instanceScope: "project", storageVersion: 1, initialState: null, actions: [], capabilities: [], directoryAccess: "unrestricted", dataScopes: ["project"] }); } catch { /* Skip unroutable view IDs. */ }
         }
         resource = { path, scope, error: caught instanceof Error ? caught.message : String(caught),
-          manifest: { id, name: typeof raw.name === "string" ? raw.name : id, apps: views, skills: [], directoryAccess: "unrestricted", dataScopes: ["project"], uiHints: {}, runtime: { projectServices: {}, serverApis: {} } } };
+          manifest: { ...parseExtensionManifest({ id }, path, "app"), format: "app", name: typeof raw.name === "string" ? raw.name : id, apps: views } };
       }
       packages.set(resource.manifest.id, resource);
-    }
   }
   return [...packages.values()];
 }
@@ -57,7 +56,7 @@ export function discoverApps(projectDir: string, globalAgentDir = agentDir): App
         ? "Global App instance storage requires global data scope and a system or global installation" : undefined);
       return { ...declaration, key: `${manifest.id}:${declaration.id}`, packageId: manifest.id, packageName: manifest.name,
         packageVersion: manifest.version, description: manifest.description, skills: manifest.skills, configSchema: manifest.configSchema,
-        uiHints: manifest.uiHints, configPanel: manifest.configPanel, config, installationScope: scope,
+        uiHints: manifest.uiHints, configPanel: manifest.configPanel, uiPanels: manifest.uiPanels, config, installationScope: scope,
         globalEnabled, projectEnabled, globalConfigured: typeof global.enabled === "boolean", projectConfigured: typeof project.enabled === "boolean",
         enabled: projectEnabled, available: !error, error } satisfies AppDefinition;
     });
@@ -73,13 +72,16 @@ export function resolveApp(projectDir: string, key: string, globalAgentDir = age
   const definition = discoverApps(projectDir, globalAgentDir).find(app => app.key === key);
   if (!definition?.enabled || !definition.available) throw new Error(definition?.error ?? "应用已停用或未安装");
   const resource = findAppPackage(projectDir, definition.packageId, globalAgentDir);
-  if (definition.renderer) return { definition, resource };
   return { definition, resource, ...resolveExtensionPanelEntry(resource.path, definition.entry) };
 }
 
 export type AppSettingsPatch = { packageId: string; scope: "project" | "global"; enabled?: boolean; config?: Record<string, unknown> };
 /** Settings are package scoped, like plugins, in the separate apps.entries namespace. */
 export function writeAppSettings(projectDir: string, patches: AppSettingsPatch[], globalAgentDir = agentDir): void {
+  applyAppSettings(prepareAppSettings(projectDir, patches, globalAgentDir));
+}
+
+export function prepareAppSettings(projectDir: string, patches: AppSettingsPatch[], globalAgentDir = agentDir) {
   const documents = new Map<string, Record<string, unknown>>();
   // Normalize project differences against the newly saved global values in the same batch.
   for (const patch of [...patches].sort((a, b) => Number(a.scope === "project") - Number(b.scope === "project"))) {
@@ -104,6 +106,10 @@ export function writeAppSettings(projectDir: string, patches: AppSettingsPatch[]
     setExtensionEntry(settings, "apps", patch.packageId, update);
     documents.set(file, settings);
   }
+  return documents;
+}
+
+export function applyAppSettings(documents: Map<string, Record<string, unknown>>): void {
   for (const [file, settings] of documents) {
     const directory = resolve(file, "..");
     mkdirSync(directory, { recursive: true });

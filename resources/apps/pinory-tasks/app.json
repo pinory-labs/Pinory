@@ -21,21 +21,6 @@
       "actions": []
     }
   ],
-  "runtime": {
-    "projectServices": {
-      "scheduler": {
-        "entry": "./runtime/index.ts",
-        "start": "startPiTasksProject",
-        "stop": "stopPiTasksProject"
-      }
-    },
-    "serverApis": {
-      "tasks": {
-        "entry": "./runtime/lib/server-api.ts",
-        "handler": "handleTaskServerApi"
-      }
-    }
-  },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
@@ -147,5 +132,21 @@
     "dream": {
       "label": "梦境"
     }
-  }
+  },
+  "projectServices": {
+    "scheduler": {
+      "entry": "./runtime/index.ts",
+      "start": "startPiTasksProject",
+      "stop": "stopPiTasksProject"
+    }
+  },
+  "serverApis": {
+    "tasks": {
+      "entry": "./runtime/lib/server-api.ts",
+      "handler": "handleTaskServerApi"
+    }
+  },
+  "runtimeEntries": [
+    "./runtime/index.ts"
+  ]
 }

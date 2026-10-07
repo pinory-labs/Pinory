@@ -620,6 +620,7 @@ function normalizeChannelNotificationTarget(value: unknown, channelTarget: TaskC
 	if (typeof value.updatedAt !== "string" || !value.updatedAt.trim()) return undefined;
 	return {
 		pluginId: typeof value.pluginId === "string" && value.pluginId.trim() ? value.pluginId : undefined,
+		extensionKind: value.extensionKind === "app" ? "app" : "plugin",
 		channelId: channelTarget,
 		targetId: value.targetId,
 		participantId: value.participantId,

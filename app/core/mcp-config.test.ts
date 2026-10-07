@@ -36,6 +36,8 @@ test("MCP caches require the current schema, protocol and authentication scope",
     schemaHash: createHash("sha256").update(JSON.stringify(tools)).digest("hex"), tools }));
   try {
     assert.deepEqual(readCachedMcpTools(plan), tools);
+    assert.notEqual(mcpServerPlanFingerprint({ ...plan, extensionKind: "app" }), mcpServerPlanFingerprint({ ...plan, extensionKind: "plugin" }));
+    assert.equal(readCachedMcpTools({ ...plan, extensionKind: "app" }), undefined);
     assert.equal(readCachedMcpTools({ ...plan, projectPath: join(root, "other") }), undefined);
     assert.equal(readCachedMcpTools({ ...plan, config: { ...plan.config, protocolVersion: "2026-07-28" } }), undefined);
   } finally { rmSync(stored, { force: true }); rmSync(root, { recursive: true, force: true }); }

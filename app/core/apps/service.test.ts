@@ -33,7 +33,8 @@ const app = { id: "test", label: "Protocol fixture", entry: "ui/index.html", ada
   actions: [{ id: "inspect", operation: "read" }, { id: "replace", operation: "replace" }, { id: "patch", operation: "patch" }] };
 function install(owner: string, id: string, overrides = {}) {
   const directory = join(owner, ".pi", "apps", id); mkdirSync(join(directory, "ui"), { recursive: true });
-  writeFileSync(join(directory, "app.json"), JSON.stringify({ id, version: "1", dataScopes: ["project", "global"], apps: [{ ...app, ...overrides }], runtimeEntries: ["runtime.mjs"] }));
+  const dataScopes = owner === process.env.PINORY_HOME ? ["project", "global"] : ["project"];
+  writeFileSync(join(directory, "app.json"), JSON.stringify({ id, version: "1", dataScopes, apps: [{ ...app, ...overrides }], runtimeEntries: ["runtime.mjs"] }));
   writeFileSync(join(directory, "runtime.mjs"), "throw new Error('App discovery must never execute this')");
   writeFileSync(join(directory, "ui", "index.html"), '<script type="module" src="./main.js"></script>');
   writeFileSync(join(directory, "ui", "main.js"), "export const ready = true;");
@@ -76,10 +77,9 @@ test("registry respects project override, disabled packages, invalid manifests, 
 test("system Apps share the catalog and open through the unified connection", () => {
   const key = "pinory-files:files";
   const native = () => discoverApps(project).find(item => item.key === key)!;
-  assert.equal(native().renderer, "files");
   assert.equal(native().icon, "folder");
   assert.equal(native().installationScope, "system");
-  assert.equal(resolveApp(project, key).definition.renderer, "files");
+  assert.equal(resolveApp(project, key).definition.entry.length > 0, true);
   const connection = openAppConnection(project, "p", key);
   assert.equal(connection.definition.key, key);
   assert.equal(connection.instanceId, "default");
@@ -97,17 +97,17 @@ test("system Apps share the catalog and open through the unified connection", ()
   assert.equal(existsSync(join(project, ".pi", "data", "app.pinory-files", "files", "default")), true);
 });
 
-test("only system apps can select host renderers; project apps use the normal override hierarchy", () => {
-  install(project, "fake-native", { renderer: "files" });
+test("project Apps use the normal override hierarchy", () => {
+  const invalid = install(project, "fake-native");
+  const manifest = JSON.parse(readFileSync(join(invalid, "app.json"), "utf8"));
+  manifest.dataScopes = ["project", "global"];
+  writeFileSync(join(invalid, "app.json"), JSON.stringify(manifest));
   const fake = discoverApps(project).find(item => item.key === "fake-native:test")!;
   assert.equal(fake.available, false);
-  assert.equal(fake.renderer, undefined);
-  assert.match(fake.error!, /host renderer/);
   const projectFiles = install(project, "pinory-files", { id: "files", label: "Project files" });
   const host = discoverApps(project).filter(item => item.packageId === "pinory-files");
   assert.equal(host.length, 1);
   assert.equal(host[0]!.label, "Project files");
-  assert.equal(host[0]!.renderer, undefined);
   rmSync(projectFiles, { recursive: true });
 });
 
@@ -164,9 +164,9 @@ test("HTTP routes distinguish validation/conflict/expiry and SSE releases watche
     const conflict = await post("save", { state: { value: "second" }, expectedRevision: 0, requestId: "two" });
     assert.equal(conflict.status, 409); assert.equal((await conflict.json()).snapshot.revision, 1);
     assert.equal((await post("save", { state: { value: 9 }, expectedRevision: 1, requestId: "invalid" })).status, 400);
-    const module = await fetch(origin + connection.sourceUrl + "main.js", { headers: { Origin: "null" } });
+    const module = await fetch(new URL("main.js", origin + connection.sourceUrl), { headers: { Origin: "null" } });
     assert.equal(module.status, 200); assert.equal(module.headers.get("access-control-allow-origin"), "*");
-    assert.equal((await fetch(origin + connection.sourceUrl + "..%2fplugin.json")).status, 400);
+    assert.equal((await fetch(new URL("..%2fapp.json", origin + connection.sourceUrl))).status, 400);
     const stream = await fetch(origin + "/api/apps/events", { headers: { "x-pinory-app-connection": token } });
     assert.equal(stream.status, 200);
     const reader = stream.body!.getReader(); await reader.read();

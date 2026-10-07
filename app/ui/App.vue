@@ -326,7 +326,7 @@
           :class="{ 'blank-session-start': isBlankSessionStart, 'app-chat-drawer': activeAppTab && isAppDrawerMode }"
           :style="{ '--composer-status-clearance': composerStatusClearance }"
         >
-          <RightPanelTabs v-if="activeAppTab" :active-tab="rightPanelTab" :show-chat="true" :panels="rightPluginPanels" @select="selectRightPanelTab" @close="closeRightPanel" />
+          <RightPanelTabs v-if="activeAppTab" :active-tab="rightPanelTab" :show-chat="true" :panels="rightExtensionPanels" @select="selectRightPanelTab" @close="closeRightPanel" />
           <div class="chat-topbar">
             <button
               v-show="!activeAppTab"
@@ -1069,7 +1069,7 @@
             @snapshot="tab.connection && handleAppChanged(tab.connection, $event)"
             @dirty="appDirty[tab.id] = $event"
             @invalidated="tab.connection && handleAppInvalidated(tab.connection, $event)"
-            @reference="referenceProjectEntry" @files-changed="handleFileWorkspaceChanged" @image="openImageViewer"
+            @compose="composeFromApp"
           />
         </section>
 
@@ -1101,11 +1101,11 @@
           <RightPanelTabs
             :active-tab="rightPanelTab"
             :show-chat="Boolean(activeAppTab)"
-            :panels="rightPluginPanels"
+            :panels="rightExtensionPanels"
             @select="selectRightPanelTab"
             @close="closeRightPanel"
           />
-          <div class="right-panel-body" :class="{ 'plugin-active': activeRightPluginPanel }">
+          <div class="right-panel-body" :class="{ 'extension-active': activeRightExtensionPanel }">
             <ReviewPanel
               v-if="isRightPanelVisible && rightPanelTab === 'review'"
               :project-id="activeProjectId"
@@ -1116,23 +1116,23 @@
               @updated="updateGitReviewSummary"
             />
             <BrowserPanel v-else-if="isRightPanelVisible && rightPanelTab === 'browser'" :key="activeProjectId" :project-id="activeProjectId" :session-id="activeSessionId" />
-            <div v-else-if="isRightPanelVisible && activeRightPluginPanel" class="plugin-panel-host">
+            <div v-else-if="isRightPanelVisible && activeRightExtensionPanel" class="extension-panel-host">
               <iframe
-                v-if="pluginPanelSourceUrl"
-                :key="pluginPanelSourceUrl"
-                :src="pluginPanelSourceUrl"
-                :title="activeRightPluginPanel.label"
+                v-if="extensionPanelSourceUrl"
+                :key="extensionPanelSourceUrl"
+                :src="extensionPanelSourceUrl"
+                :title="activeRightExtensionPanel.label"
                 sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
                 referrerpolicy="no-referrer"
               ></iframe>
               <div v-else class="right-panel-empty">
-                <strong>{{ activeRightPluginPanel.label }}</strong>
+                <strong>{{ activeRightExtensionPanel.label }}</strong>
                 <span>当前没有可加载的持久会话。</span>
               </div>
             </div>
             <div v-else class="right-panel-empty">
               <strong>选择右侧视图</strong>
-              <span>查看文件改动、浏览器或插件面板。</span>
+              <span>查看文件改动、浏览器或扩展面板。</span>
             </div>
           </div>
         </aside>

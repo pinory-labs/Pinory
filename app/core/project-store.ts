@@ -4,7 +4,6 @@ import { writeJsonAtomic } from "./json-file.ts";
 import { basename, join, parse, resolve } from "node:path";
 import { isAbortMessage } from "../shared/abort-message.ts";
 import { parseMediaTaskSummary } from "../shared/media-task-summary.ts";
-import { listProjectDirectory } from "./project-files.ts";
 import { mediaTaskCustomType } from "./media-task-registry.ts";
 import { appHomeDir, defaultProjectDir, projectRoot, projectsFile, sessionDir } from "./paths.ts";
 import { isPathInsideDirectory, isSameOrInsideDirectory, normalizePathInput, pathKey, pathsEqual } from "./path-utils.ts";
@@ -160,7 +159,11 @@ function normalizeAssistantName(name: string | undefined): string {
 export function listProjectFiles(projectId: string): UiProjectFile[] {
   const project = listProjects().find((item) => item.id === projectId) ?? listProjects()[0];
   if (!project || !existsSync(project.path)) return [];
-  return listProjectDirectory(project.path, "", { limit: 300 }).entries;
+  // Root names used by the chat reference picker; file management belongs to Apps.
+  return readdirSync(project.path, { withFileTypes: true })
+    .filter(entry => !entry.name.startsWith(".") && !entry.isSymbolicLink() && (entry.isFile() || entry.isDirectory()))
+    .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
+    .slice(0, 300).map(entry => ({ name: entry.name, path: entry.name, type: entry.isDirectory() ? "folder" : "file", depth: 0, canDelete: false }));
 }
 
 export function listSessions(projectId: string): UiSession[] {

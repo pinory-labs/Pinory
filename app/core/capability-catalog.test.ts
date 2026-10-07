@@ -38,7 +38,7 @@ test("discovers a manual-only Skill owned by a disabled plugin without creating 
     assert.equal(skill?.pluginEnabled, false);
     assert.equal(skill?.availability, "plugin-disabled");
     assert.equal(skill?.manualOnly, true);
-    assert.deepEqual(skill?.toolNames, ["mcp__sample_plugin__main__lookup"]);
+    assert.deepEqual(skill?.toolNames, ["mcp__plugin__sample_plugin__main__lookup"]);
     assert.equal(skill?.usesDeferredToolSearch, false);
 
     mkdirSync(join(project, ".pi"), { recursive: true });
@@ -52,7 +52,7 @@ test("discovers a manual-only Skill owned by a disabled plugin without creating 
   }
 });
 
-test("keeps MCP tools scoped to the matching plugin path when IDs collide", async () => {
+test("project installation overrides global MCP tools with the same plugin ID", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-capability-scope-"));
   const agentDir = join(root, "agent");
   const project = join(root, "project");
@@ -80,8 +80,8 @@ test("keeps MCP tools scoped to the matching plugin path when IDs collide", asyn
     const globalEntry = catalog.find((item) => item.kind === "plugin" && item.pluginPath === globalPlugin);
     const projectEntry = catalog.find((item) => item.kind === "plugin" && item.pluginPath === projectPlugin);
 
-    assert.deepEqual(globalEntry?.toolNames, ["mcp__shared_id__main__global_lookup"]);
-    assert.deepEqual(projectEntry?.toolNames, ["mcp__shared_id__main__project_lookup"]);
+    assert.equal(globalEntry, undefined);
+    assert.deepEqual(projectEntry?.toolNames, ["mcp__plugin__shared_id__main__project_lookup"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

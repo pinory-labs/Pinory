@@ -173,6 +173,7 @@
 </template>
 
 <script setup lang="ts">
+import { fileUrl } from "./client";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import {
   createProjectEntry,
@@ -184,8 +185,8 @@ import {
   projectParentPath,
   searchProjectDirectory,
   uploadProjectFile
-} from "../app/project-file-api";
-import type { ProjectDirectoryPage, ProjectFile, ProjectSearchResult } from "../app/types";
+} from "./file-api";
+import type { ProjectDirectoryPage, ProjectFile, ProjectSearchResult } from "./types";
 import ProjectDirectoryTree from "./ProjectDirectoryTree.vue";
 
 type OperationKind = "new-file" | "new-folder" | "rename" | "move";
@@ -552,7 +553,7 @@ async function copyPath(absolute: boolean) {
 }
 
 function downloadUrl(entry: ProjectFile) {
-  return `/api/file-download?projectId=${encodeURIComponent(props.projectId)}&path=${encodeURIComponent(entry.path)}`;
+  return fileUrl("download", { path: entry.path });
 }
 
 async function navigateBack() {

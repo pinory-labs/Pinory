@@ -232,7 +232,7 @@ async function installOpenClawStoreSkillPackage(
   const skillId = safeStoreResourceName(detail.slug);
   const api = pluginApi(options.projectDir);
   let compatibilityFiles: string[] = [];
-  const replaced = await api.plugins.replaceResource({
+  const replaced = await api.extensions.replaceResource({
     projectDir: options.projectDir,
     kind: "skill",
     scope: options.scope,
@@ -455,7 +455,7 @@ async function installOpenClawStorePluginPackage(
 ): Promise<OpenClawStoreInstallResult> {
   const pluginId = safeStoreResourceName(readStringValue(manifest.raw.id) ?? detail.slug);
   const api = pluginApi(options.projectDir);
-  const replaced = await api.plugins.replaceResource({
+  const replaced = await api.extensions.replaceResource({
     projectDir: options.projectDir,
     kind: "plugin",
     scope: options.scope,
@@ -588,8 +588,8 @@ async function fetchOpenClawStoreDetail(source: OpenClawStoreSource, slug: strin
 
 function readOpenClawStoreSources(projectDir: string): OpenClawStoreSource[] {
   const api = pluginApi(projectDir);
-  const manifest = api.plugins.readManifest(join(api.paths.resourceExtensionsDir, "pi-plugin-manager"));
-  const config = api.plugins.readConfigState(projectDir, "pi-plugin-manager", manifest);
+  const manifest = api.extensions.readManifest(join(api.paths.resourceExtensionsDir, "pi-plugin-manager"));
+  const config = api.extensions.readConfigState(projectDir, "pi-plugin-manager", manifest);
   const enabledSourceIds = readEnabledOpenClawStoreSourceIds(config.effective.enabledSources);
   const builtInSources = builtInOpenClawStoreSources.filter((source) => enabledSourceIds.has(source.id));
   const customSourcesText = typeof config.effective.customSources === "string" ? config.effective.customSources : "";
@@ -883,8 +883,8 @@ function readOpenClawAiReview(
 
 function resolveOpenClawSecurityPolicy(projectDir: string, request: OpenClawSecurityRequest): OpenClawSecurityPolicy {
   const api = pluginApi(projectDir);
-  const manifest = api.plugins.readManifest(join(api.paths.resourceExtensionsDir, "pi-plugin-manager"));
-  const config = api.plugins.readConfigState(projectDir, "pi-plugin-manager", manifest);
+  const manifest = api.extensions.readManifest(join(api.paths.resourceExtensionsDir, "pi-plugin-manager"));
+  const config = api.extensions.readConfigState(projectDir, "pi-plugin-manager", manifest);
   const defaultScan = config.effective.securityScanDefault !== false;
   const defaultAi = config.effective.aiSecurityAnalysisDefault === true;
   const scanHasOverride = typeof request.scan === "boolean";

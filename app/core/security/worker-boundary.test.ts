@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer, type ServerResponse } from "node:http";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -8,7 +8,7 @@ import { CapabilityBroker, createSystemPrincipal } from "./broker.ts";
 import { createDefaultSecurityPolicy } from "./policy.ts";
 import { clearSecurityRuntime, getSecurityRuntime } from "./runtime.ts";
 import { createRunnerNetworkMcpConnection } from "../mcp-network-worker.ts";
-import { createPluginServiceWorker } from "../../server/plugin-service-worker.ts";
+import { createExtensionServiceWorker } from "../../server/extension-service-worker.ts";
 // @ts-expect-error The network fixture is plain Node JavaScript.
 import { respond } from "../test-fixtures/mcp-server.mjs";
 
@@ -80,7 +80,15 @@ for (const protocolVersion of [undefined, "2026-07-28", "2024-11-05"] as const) 
 
 test("plugin service imports in a Runner worker and its host API binds project and backend", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-plugin-worker-"));
-  const entryPath = join(root, "plugin.mjs");
+  const pluginPath = join(root, ".pi", "extensions", "fixture-plugin");
+  mkdirSync(pluginPath, { recursive: true });
+  const entryPath = join(pluginPath, "plugin.mjs");
+  writeFileSync(join(pluginPath, "plugin.json"), JSON.stringify({
+    id: "fixture-plugin",
+    name: "Fixture plugin",
+    projectServices: { service: { entry: "plugin.mjs", start: "start", stop: "stop" } }
+  }));
+  writeFileSync(join(root, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: { "fixture-plugin": { enabled: true } } } }));
   writeFileSync(entryPath, `import {writeFileSync} from 'node:fs'; import {join} from 'node:path';
     globalThis.__pinoryFixturePluginImported = true;
     console.log('plugin console output must not corrupt RPC');
@@ -93,9 +101,9 @@ test("plugin service imports in a Runner worker and its host API binds project a
   const runtime = getSecurityRuntime(root);
   const authorization = fixtureAuthorization(root, "plugin.load", runtime.broker);
   runtime.broker.addGrant({ scope: "session", effect: "allow", principalId: "fixture-plugin", sessionId: "worker-session", capability: "process.exec" });
-  let service: Awaited<ReturnType<typeof createPluginServiceWorker>> | undefined;
+  let service: Awaited<ReturnType<typeof createExtensionServiceWorker>> | undefined;
   try {
-    service = await createPluginServiceWorker({ projectDir: root, pluginId: "fixture-plugin", serviceId: "service", pluginPath: root,
+    service = await createExtensionServiceWorker({ projectDir: root, pluginId: "fixture-plugin", serviceId: "service", pluginPath,
       entryPath, startName: "start", stopName: "stop", authorization });
     await service.start(); const value = JSON.parse(readFileSync(join(root, "started.json"), "utf8"));
     assert.notEqual(value.pid, process.pid); assert.equal((globalThis as any).__pinoryFixturePluginImported, undefined);

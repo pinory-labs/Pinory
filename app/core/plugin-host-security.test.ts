@@ -1,19 +1,28 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createPluginHostApi } from "./plugin-host-api.ts";
+import { createExtensionHostApi } from "./extension-host-api.ts";
 import { writeProjectRuntimeSettings } from "./project-settings.ts";
 import { clearSecurityRuntime, getSecurityRuntime } from "./security/runtime.ts";
 import { withSecurityContext } from "./security/context.ts";
 
+function install(projectDir: string, id: string, kind: "plugin" | "app" = "plugin") {
+  const dir = join(projectDir, ".pi", kind === "app" ? "apps" : "extensions", id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${kind}.json`), JSON.stringify({ id, name: id, ...(kind === "app" ? { apps: [{ id: "main", label: id, entry: "ui.html", adapterVersion: 1, instanceScope: "project", storageVersion: 1, initialState: null }] } : {}) }));
+  writeFileSync(join(dir, "ui.html"), "<html></html>");
+  writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ [kind === "app" ? "apps" : "plugins"]: { entries: { [id]: { enabled: true } } } }));
+}
+
 test("plugin host approvals keep plugin identity and the inherited caller chain", async () => {
   const projectDir = mkdtempSync(join(tmpdir(), "pinory-plugin-identity-"));
   try {
+    install(projectDir, "example-plugin");
     writeProjectRuntimeSettings(projectDir, { approvalMode: "manual" });
-    const host = createPluginHostApi({ pluginId: "example-plugin", cwd: projectDir });
+    const host = createExtensionHostApi({ extensionId: "example-plugin", cwd: projectDir });
     const runtime = getSecurityRuntime(projectDir);
     const pending = withSecurityContext({ projectDir, chain: [{ kind: "runtime", id: "parent-runtime" }] },
       () => host.security.enforceExecution({ capability: "command-execute", source: "plugin", command: "node --version" }));
@@ -25,11 +34,41 @@ test("plugin host approvals keep plugin identity and the inherited caller chain"
 });
 
 for (const kind of ["plugin", "app"] as const) {
+  test(`${kind} MCP connection and later tool calls keep the extension principal`, async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "pinory-mcp-principal-"));
+    let connection: Awaited<ReturnType<ReturnType<typeof createExtensionHostApi>["security"]["connectMcp"]>> | undefined;
+    try {
+      install(projectDir, "mcp-owner", kind);
+      writeProjectRuntimeSettings(projectDir, { approvalMode: "manual" });
+      const host = createExtensionHostApi({ extensionId: "mcp-owner", cwd: projectDir, extensionKind: kind });
+      const config = { transport: "streamable-http" as const, url: "http://127.0.0.1:1/mcp" };
+      await assert.rejects(host.security.connectMcp(config, { projectDir: tmpdir() }), /bound to its project/);
+      const runtime = getSecurityRuntime(projectDir);
+      const pending = withSecurityContext({ projectDir, chain: [{ kind: "runtime", id: "parent" }] }, () => host.security.connectMcp(config));
+      const approval = runtime.approvals.list()[0];
+      assert.deepEqual(approval.request.principal.chain, [{ kind: "runtime", id: "parent" }, { kind, id: "mcp-owner" }]);
+      runtime.approvals.approve(approval.id);
+      connection = await pending;
+      const call = connection.callTool({ name: "inspect" });
+      const callRejected = assert.rejects(call);
+      const invoke = runtime.approvals.list().find(item => item.request.operation === "tools/call:inspect")!;
+      assert.ok(invoke);
+      assert.deepEqual(invoke.request.principal.chain, [{ kind: "runtime", id: "parent" }, { kind, id: "mcp-owner" }]);
+      assert.equal(invoke.request.principal.chain.at(-1)?.kind, kind);
+      assert.equal(invoke.request.principal.chain.at(-1)?.id, "mcp-owner");
+      runtime.approvals.deny(invoke.id);
+      await callRejected;
+      writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ [kind === "app" ? "apps" : "plugins"]: { entries: { "mcp-owner": { enabled: false } } } }));
+      await assert.rejects(connection.callTool({ name: "inspect" }), /stopped or replaced/);
+    } finally { await connection?.close(); clearSecurityRuntime(projectDir); await rm(projectDir, { recursive: true, force: true }); }
+  });
+
   test(`${kind} host API cannot claim the supervisor service-start exemption`, async () => {
     const projectDir = mkdtempSync(join(tmpdir(), "pinory-plugin-start-"));
     try {
+      install(projectDir, "example-extension", kind);
       writeProjectRuntimeSettings(projectDir, { approvalMode: "smart" });
-      const host = createPluginHostApi({ pluginId: "example-extension", cwd: projectDir, extensionKind: kind });
+      const host = createExtensionHostApi({ extensionId: "example-extension", cwd: projectDir, extensionKind: kind });
       const runtime = getSecurityRuntime(projectDir);
       const pending = host.security.enforceExecution({ capability: kind === "app" ? "app-run" : "plugin-run", source: kind, operation: "service.start",
         resourceKind: kind, resource: "example-extension:worker", background: true, enabledPluginServiceStart: true });

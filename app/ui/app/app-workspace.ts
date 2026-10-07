@@ -49,7 +49,7 @@ export function useAppWorkspace(options: {
     if (!activeProjectId.value || typeof window === "undefined") return new Set<string>();
     try {
       const stored = window.localStorage.getItem(`pinory.pinnedApps.${activeProjectId.value}`);
-      const raw = stored === null ? apps.value.filter(app => app.renderer === "files").map(app => app.key) : JSON.parse(stored);
+      const raw = stored === null ? [] : JSON.parse(stored);
       return new Set(Array.isArray(raw) ? raw.filter((item): item is string => typeof item === "string") : []);
     } catch { return new Set<string>(); }
   });
@@ -78,7 +78,7 @@ export function useAppWorkspace(options: {
       appError.value = "";
       for (const tab of appTabs.value) {
         const current = apps.value.find((item) => item.key === tab.definition.key);
-        if (current?.renderer === "files" && tab.definition.renderer === "files" && current.enabled && current.available) {
+        if (current && current.enabled && current.available && current.key === tab.definition.key) {
           tab.definition = current;
         } else if (!current || !current.enabled || !current.available || JSON.stringify(current) !== JSON.stringify(tab.definition)) {
           void closeApp(tab.definition.key, true);

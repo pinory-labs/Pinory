@@ -1,38 +1,54 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readFileSync } from "node:fs";
 import { resolveExtensionPanelAsset } from "../core/extension-assets.ts";
-import { discoverApps, setAppAvailable, findAppPackage, writeAppSettings, type AppSettingsPatch } from "../core/apps/registry.ts";
+import { discoverApps, setAppAvailable, findAppPackage, prepareAppSettings, applyAppSettings, type AppSettingsPatch } from "../core/apps/registry.ts";
 import { resolveExtensionPanelEntry, resolveExtensionRuntimeEntry } from "../core/extension-assets.ts";
 import { runExtensionConfigPanelProcess } from "../core/extension-config-panel.ts";
 import { extensionDataRoot } from "../core/execution-policy.ts";
 import { agentDir } from "../core/paths.ts";
 import { isSettingsRecord } from "../core/extension-settings.ts";
 import { removePathTransaction } from "../core/plugin-transaction.ts";
-import { AppUnavailable, appOperation, appView, closeAppConnection, getAppConnection, invalidateAppConnections, openAppConnection, subscribeApp } from "../core/apps/service.ts";
+import { AppUnavailable, appOperation, appView, closeAppConnection, getAppConnection, getAppConnectionById, invalidateAppConnections, openAppConnection, subscribeApp } from "../core/apps/service.ts";
 import { AppConflict } from "../core/apps/store.ts";
-import { callPluginServerApi } from "./plugin-server-api.ts";
+import { callExtensionServerApi, callExtensionHttpApi } from "./extension-server-api.ts";
+
+export type AppPackageChange = { projectDir: string; packageId: string; path: string; scope: "project" | "global" };
 
 export async function handleAppApi(options: {
   request: IncomingMessage; response: ServerResponse; url: URL;
   findProject: (id: string) => { id: string; path: string } | undefined;
   readBody: (request: IncomingMessage) => Promise<Record<string, unknown>>;
-  onAppsChanged?: () => Promise<void>;
+  onAppStopping?: (change: AppPackageChange) => Promise<void>;
+  onAppsChanged?: (change?: AppPackageChange) => Promise<void>;
+  onResourcesChanged?: (project: { id: string; path: string }) => Promise<void>;
 }): Promise<boolean> {
   const { request, response, url } = options;
   if (!url.pathname.startsWith("/api/apps/")) return false;
   const json = (status: number, value: unknown) => { response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }); response.end(JSON.stringify(value)); };
   try {
+    const http = url.pathname.match(/^\/api\/apps\/view\/([^/]+)\/_api\/([^/]+)$/);
+    if (http) {
+      response.setHeader("Access-Control-Allow-Origin", "*");
+      const connection = getAppConnectionById(http[1]!);
+      const definition = appView(connection.id).definition;
+      await callExtensionHttpApi({ projectDir: connection.projectDir, extensionKind: "app", extensionId: connection.packageId,
+        apiId: decodeURIComponent(http[2]!), request, response, url,
+        signal: connection.controller.signal,
+        boundary: definition,
+        onResourcesChanged: () => options.onResourcesChanged?.({ id: connection.projectId, path: connection.projectDir }) ?? Promise.resolve() });
+      return true;
+    }
     const view = url.pathname.match(/^\/api\/apps\/view\/([a-zA-Z0-9-]+)\/(.*)$/);
     if (view && request.method === "GET") {
       const current = appView(view[1]!);
-      if (current.definition.renderer === "files" || !current.resource || !("entryPath" in current)) throw new Error("This App uses a host renderer");
+      if (!current.resource || !("entryPath" in current)) throw new Error("App entry is unavailable");
       const asset = decodeURIComponent(view[2]!);
       if (asset && (asset.split(/[\\/]/).includes("..") || asset.startsWith("/") || asset.includes("\\"))) throw new Error("Invalid App asset path");
       const file = asset ? resolveExtensionPanelAsset(current.resource.path, current.definition.entry, asset)
         : { filePath: current.entryPath, contentType: "text/html; charset=utf-8" };
       response.writeHead(200, { "Content-Type": file.contentType, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer", "Access-Control-Allow-Origin": "*",
-        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms" });
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms allow-downloads" });
       response.end(readFileSync(file.filePath)); return true;
     }
     if (url.pathname === "/api/apps/catalog" && request.method === "GET") {
@@ -92,9 +108,10 @@ export async function handleAppApi(options: {
       if (!project) { json(404, { error: "Project not found" }); return true; }
       const resource = findAppPackage(project.path, String(body.packageId ?? ""));
       if (resource.scope === "system") throw new Error("内置应用不能卸载");
+      const change: AppPackageChange = { projectDir: project.path, packageId: resource.manifest.id, path: resource.path, scope: resource.scope };
       await removePathTransaction({ targetPath: resource.path,
-        stopResources: () => { invalidateAppConnections(resource.manifest.id, resource.scope === "global" ? undefined : project.path); },
-        refresh: options.onAppsChanged, restoreAfterRollback: options.onAppsChanged });
+        stopResources: async () => { invalidateAppConnections(resource.manifest.id, resource.scope === "global" ? undefined : project.path); await options.onAppStopping?.(change); },
+        refresh: () => options.onAppsChanged?.(change), restoreAfterRollback: () => options.onAppsChanged?.(change) });
       json(200, { apps: discoverApps(project.path) }); return true;
     }
     if (url.pathname === "/api/apps/settings" || url.pathname === "/api/apps/config-panel/rpc") {
@@ -102,9 +119,12 @@ export async function handleAppApi(options: {
       if (!project) { json(404, { error: "Project not found" }); return true; }
       if (url.pathname.endsWith("/settings")) {
         if (!Array.isArray(body.patches) || body.patches.length > 128 || body.patches.some(patch => !isSettingsRecord(patch))) throw new Error("Invalid App settings patches");
-        writeAppSettings(project.path, body.patches as AppSettingsPatch[]);
+        const settings = prepareAppSettings(project.path, body.patches as AppSettingsPatch[]);
+        const changes = (body.patches as AppSettingsPatch[]).map(patch => ({ projectDir: project.path, packageId: patch.packageId, path: findAppPackage(project.path, patch.packageId).path, scope: patch.scope }));
+        for (const change of changes) await options.onAppStopping?.(change);
+        applyAppSettings(settings);
         for (const patch of body.patches as AppSettingsPatch[]) invalidateAppConnections(patch.packageId, patch.scope === "global" ? undefined : project.path);
-        await options.onAppsChanged?.();
+        for (const change of changes) await options.onAppsChanged?.(change);
         json(200, { apps: discoverApps(project.path) });
       } else {
         const resource = findAppPackage(project.path, String(body.packageId ?? ""));
@@ -131,18 +151,23 @@ export async function handleAppApi(options: {
       if (url.pathname.endsWith("/open")) json(200, openAppConnection(project.path, project.id, String(body.key ?? "")));
       else {
         if (typeof body.enabled !== "boolean" || !["project", "global"].includes(String(body.scope))) throw new Error("Invalid App availability settings");
+        const packageId = discoverApps(project.path).find(app => app.key === body.key)?.packageId;
+        if (!packageId) throw new Error("App not found");
+        const change: AppPackageChange = { projectDir: project.path, packageId, path: findAppPackage(project.path, packageId).path, scope: body.scope as "project" | "global" };
+        await options.onAppStopping?.(change);
         setAppAvailable(project.path, String(body.key), body.enabled, body.scope as "project" | "global");
         const app = discoverApps(project.path).find(item => item.key === body.key)!;
         invalidateAppConnections(app.packageId, body.scope === "global" ? undefined : project.path);
-        await options.onAppsChanged?.();
+        await options.onAppsChanged?.(change);
         json(200, { apps: discoverApps(project.path) });
       }
     } else if (url.pathname === "/api/apps/close") { closeAppConnection(token); json(200, { ok: true }); }
     else if (url.pathname === "/api/apps/rpc") {
       const connection = getAppConnection(token);
       if (typeof body.apiId !== "string" || !isSettingsRecord(body.body)) throw new Error("Invalid App RPC request");
-      const result = await callPluginServerApi({ projectDir: connection.projectDir, pluginId: connection.packageId,
+      const result = await callExtensionServerApi({ projectDir: connection.projectDir, extensionId: connection.packageId,
         extensionKind: "app", apiId: body.apiId, body: body.body, signal: connection.controller.signal,
+        boundary: appView(connection.id).definition,
         validate: () => { getAppConnection(token); } });
       getAppConnection(token);
       json(200, { result });

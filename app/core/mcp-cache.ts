@@ -9,13 +9,14 @@ import { registerMcpRuntime, waitForMcpProcessExit } from "./mcp-runtime-registr
 import { collectSensitiveValues } from "./mcp-security.ts";
 import type { McpServerPlan } from "./mcp-plan.ts";
 import { pathKey } from "./path-utils.ts";
-import { authorizeExecutionAsync } from "./execution-policy.ts";
+import { createMcpAuthorizer } from "./mcp-authorization.ts";
 import { createMcpWorkerEnvironment } from "./mcp-worker-env.ts";
 import type { JsonValue, UiMcpToolConfig } from "./types.ts";
 
 type JsonObject = Record<string, unknown>;
 
 type CachedMcpTools = {
+  extensionKind?: "app" | "plugin";
   generatedAt: string;
   status: "fresh";
   projectPath: string;
@@ -131,7 +132,8 @@ async function refreshMcpToolCache(plan: McpServerPlan): Promise<McpToolCacheRef
       maxOutputBytes: 4 * 1024 * 1024,
       allowedEnvironment: Object.keys(workerEnv)
     };
-    const authorization = await authorizeExecutionAsync({
+    const authorize = createMcpAuthorizer(plan, plan.projectPath);
+    const authorization = await authorize({
       projectDir: plan.projectPath,
       capability: "mcp-start",
       source: "mcp",
@@ -142,7 +144,7 @@ async function refreshMcpToolCache(plan: McpServerPlan): Promise<McpToolCacheRef
       command: plan.config.transport === "stdio" ? plan.config.command : undefined,
       constraints: executionConstraints
     });
-    connection = await createMcpConnection(plan.config, workerEnv, { projectDir: plan.projectPath, authorization, constraints: executionConstraints });
+    connection = await createMcpConnection(plan.config, workerEnv, { projectDir: plan.projectPath, authorization, constraints: executionConstraints, authorize });
     const configSensitiveValues = [
       ...collectSensitiveValues(plan.config.env, undefined),
       ...collectSensitiveValues(plan.config.headers, undefined)
@@ -153,6 +155,7 @@ async function refreshMcpToolCache(plan: McpServerPlan): Promise<McpToolCacheRef
       cwd: plan.projectPath,
       pluginId: plan.pluginId,
       pluginPath: plan.pluginPath,
+      extensionKind: plan.extensionKind,
       serverName: plan.serverName,
       transport: plan.config.transport,
       executable: plan.config.transport === "stdio" ? plan.config.command : undefined,
@@ -213,6 +216,7 @@ function mcpRefreshFailure(
 
 function writeMcpToolCache(plan: McpServerPlan, tools: UiMcpToolConfig[]): void {
   const cache: CachedMcpTools = {
+    extensionKind: plan.extensionKind,
     generatedAt: new Date().toISOString(),
     status: "fresh",
     projectPath: plan.projectPath,
@@ -255,6 +259,8 @@ export function mcpServerPlanFingerprint(plan: McpServerPlan): string {
 
 export function mcpServerSchemaFingerprint(plan: McpServerPlan): string {
   const hashInput = JSON.stringify({
+    agentDir: plan.agentDir,
+    extensionKind: plan.extensionKind,
     pluginId: plan.pluginId,
     pluginPath: pathKey(plan.pluginPath),
     pluginVersion: plan.pluginVersion,
@@ -290,6 +296,7 @@ function readCompatibleMcpTools(plan: McpServerPlan): UiMcpToolConfig[] | undefi
       const parsed = JSON.parse(readFileSync(join(mcpToolCacheDir, name), "utf8")) as unknown;
       if (!isObject(parsed)) continue;
       if (parsed.pluginId !== plan.pluginId || parsed.serverName !== plan.serverName) continue;
+      if (parsed.extensionKind !== plan.extensionKind) continue;
       if (typeof parsed.pluginPath !== "string" || pathKey(parsed.pluginPath) !== pathKey(plan.pluginPath)) continue;
       if (parsed.pluginVersion !== plan.pluginVersion || parsed.manifestFingerprint !== plan.manifestFingerprint) continue;
       if (parsed.schemaFingerprint !== schemaFingerprint) continue;
@@ -311,7 +318,7 @@ function readValidatedCachedTools(value: unknown): UiMcpToolConfig[] | undefined
   return tools.length === value.tools.length ? tools : undefined;
 }
 
-export function invalidateMcpToolCaches(filter: { projectPath?: string; pluginId?: string; pluginPath?: string }): string[] {
+export function invalidateMcpToolCaches(filter: { projectPath?: string; pluginId?: string; pluginPath?: string; extensionKind?: "app" | "plugin" }): string[] {
   if (!existsSync(mcpToolCacheDir)) return [];
   const removed: string[] = [];
   for (const name of readdirSync(mcpToolCacheDir)) {
@@ -322,6 +329,7 @@ export function invalidateMcpToolCaches(filter: { projectPath?: string; pluginId
       if (!isObject(parsed)) continue;
       if (filter.projectPath && (typeof parsed.projectPath !== "string" || pathKey(parsed.projectPath) !== pathKey(filter.projectPath))) continue;
       if (filter.pluginId && parsed.pluginId !== filter.pluginId) continue;
+      if (filter.extensionKind && parsed.extensionKind !== filter.extensionKind) continue;
       if (filter.pluginPath && (typeof parsed.pluginPath !== "string" || pathKey(parsed.pluginPath) !== pathKey(filter.pluginPath))) continue;
       rmSync(filePath, { force: true });
       removed.push(filePath);
@@ -342,6 +350,7 @@ function readLatestStaleMcpTools(plan: McpServerPlan): UiMcpToolConfig[] | undef
       if (!isObject(parsed) || parsed.status !== "fresh" || !Array.isArray(parsed.tools)) continue;
       if (typeof parsed.projectPath !== "string" || pathKey(parsed.projectPath) !== pathKey(plan.projectPath)) continue;
       if (parsed.pluginId !== plan.pluginId || parsed.serverName !== plan.serverName) continue;
+      if (parsed.extensionKind !== plan.extensionKind) continue;
       if (typeof parsed.pluginPath !== "string" || pathKey(parsed.pluginPath) !== pathKey(plan.pluginPath)) continue;
       if (parsed.schemaHash !== hashJson(parsed.tools)) continue;
       const tools = parsed.tools.filter(isMcpToolConfig);
@@ -363,6 +372,7 @@ function removeSupersededMcpToolCaches(plan: McpServerPlan, currentFile: string)
     try {
       const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
       if (!isObject(parsed) || parsed.pluginId !== plan.pluginId || parsed.serverName !== plan.serverName) continue;
+      if (parsed.extensionKind !== plan.extensionKind) continue;
       if (typeof parsed.projectPath !== "string" || pathKey(parsed.projectPath) !== pathKey(plan.projectPath)) continue;
       if (typeof parsed.pluginPath !== "string" || pathKey(parsed.pluginPath) !== pathKey(plan.pluginPath)) continue;
       rmSync(filePath, { force: true });

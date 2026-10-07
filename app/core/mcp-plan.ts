@@ -4,13 +4,15 @@ import { dirname, join, resolve } from "node:path";
 import type { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { hostStateDir, internalPiExtensionPath } from "./paths.ts";
 import { readCachedMcpTools } from "./mcp-cache.ts";
-import { discoverPluginResources } from "./plugin-discovery.ts";
-import { readPluginConfigState, readPluginManifest, resolvePluginSecrets } from "./plugin-manifest.ts";
+import { discoverExtensionResources, extensionConfigState } from "./extension-discovery.ts";
+import { resolvePluginSecrets } from "./plugin-manifest.ts";
 import { pathKey } from "./path-utils.ts";
 import { listProjects } from "./project-store.ts";
 import type { UiMcpServerConfig, UiResolvedPluginSecrets } from "./types.ts";
 
 export type McpServerPlan = {
+  agentDir?: string;
+  extensionKind?: "app" | "plugin";
   coreService?: "browser";
   projectPath: string;
   projectId?: string;
@@ -45,14 +47,16 @@ export async function collectMcpServerPlans(options: {
   const plans: McpServerPlan[] = [];
   const projectId = listProjects().find((project) => pathKey(project.path) === pathKey(options.cwd))?.id;
 
-  for (const resource of discoverPluginResources(options)) {
-    const manifest = readPluginManifest(resource.path);
-    if (manifest.id === "pinory-browser") continue;
+  for (const resource of discoverExtensionResources(options)) {
+    const manifest = resource.manifest;
+    if (resource.kind === "plugin" && manifest.id === "pinory-browser") continue;
     if (!manifest.mcp?.servers) continue;
-    const pluginConfig = readPluginConfigState(options.cwd, manifest.id, manifest, options.agentDir).effective;
+    const pluginConfig = extensionConfigState(options.cwd, options.agentDir, resource).effective;
     const resolvedSecrets = resolvePluginSecrets(manifest.secrets, pluginConfig);
     for (const [serverName, config] of Object.entries(manifest.mcp.servers)) {
       const basePlan = {
+        agentDir: options.agentDir,
+        extensionKind: resource.kind,
         projectPath: resolve(options.cwd),
         projectId,
         pluginId: manifest.id,
@@ -61,7 +65,7 @@ export async function collectMcpServerPlans(options: {
         pluginVersion: manifest.version,
         manifestFingerprint: pluginManifestFingerprint(manifest.manifestPath),
         serverName,
-        toolPrefix: `mcp__${sanitizeToolSegment(manifest.id)}__${sanitizeToolSegment(serverName)}__`,
+        toolPrefix: `mcp__${resource.kind}__${sanitizeToolSegment(manifest.id)}__${sanitizeToolSegment(serverName)}__`,
         secrets: resolvedSecrets,
         config: resolveMcpServerConfig(config, resource.path)
       };

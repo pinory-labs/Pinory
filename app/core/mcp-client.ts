@@ -1,7 +1,7 @@
 import type { CallToolResult, Progress, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { createMcpWorkerEnvironment } from "./mcp-worker-env.ts";
 import type { UiMcpServerConfig } from "./types.ts";
-import { authorizeExecutionAsync } from "./execution-policy.ts";
+import { authorizeExecutionAsync, type ExecutionRequest } from "./execution-policy.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
 import { RunnerPiStdioTransport, createRunnerSdkStdioTransport, type RunnerStdioOptions } from "./security/stdio-transport.ts";
 import { prepareWindowsJob } from "./security/windows-job.ts";
@@ -31,14 +31,18 @@ export type HostMcpConnection = {
 
 const identity = { name: "pinory", version: "0.1.0" };
 
-/** Construction does not start a worker; the coordinator owns connect and shutdown. */
-export async function createMcpConnection(config: UiMcpServerConfig, extraEnv?: Record<string, string>, execution?: {
+export type McpExecutionOptions = {
   projectDir?: string;
   sessionId?: string;
   taskId?: string;
   authorization?: AuthorizedExecution;
   constraints?: ExecutionConstraints;
-}): Promise<HostMcpConnection> {
+  /** Bind every authorization, including later calls, to the owning extension. */
+  authorize?: (request: ExecutionRequest) => Promise<AuthorizedExecution>;
+};
+
+/** Construction does not start a worker; the coordinator owns connect and shutdown. */
+export async function createMcpConnection(config: UiMcpServerConfig, extraEnv?: Record<string, string>, execution?: McpExecutionOptions): Promise<HostMcpConnection> {
   if (config.transport === "stdio" && !config.command) throw new Error("stdio MCP server is missing command");
   if (config.transport !== "stdio" && !config.url) throw new Error("HTTP MCP server is missing url");
   if (config.protocolVersion && config.protocolVersion !== "2026-07-28" && !["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"].includes(config.protocolVersion)) {
@@ -49,7 +53,7 @@ export async function createMcpConnection(config: UiMcpServerConfig, extraEnv?: 
   const projectDir = execution?.projectDir ?? config.cwd ?? process.cwd();
   const networkAuthorization = config.transport === "stdio" || execution?.authorization
     ? execution?.authorization
-    : await authorizeExecutionAsync({
+    : await (execution?.authorize ?? authorizeExecutionAsync)({
       projectDir,
       capability: "mcp-start",
       source: "mcp",
@@ -68,8 +72,9 @@ export async function createMcpConnection(config: UiMcpServerConfig, extraEnv?: 
         maxOutputBytes: execution?.constraints?.maxOutputBytes ?? 4 * 1024 * 1024
       }
     });
+  let connectionAuthorization = execution?.authorization ?? networkAuthorization;
   const authorizeToolCall = async (name: string, options?: McpCallOptions): Promise<void> => {
-    await authorizeExecutionAsync({
+    await (execution?.authorize ?? authorizeExecutionAsync)({
       projectDir,
       capability: "mcp-invoke",
       source: "mcp",
@@ -78,7 +83,9 @@ export async function createMcpConnection(config: UiMcpServerConfig, extraEnv?: 
       resource: config.command ?? config.url ?? "mcp-server",
       sessionId: execution?.sessionId,
       taskId: execution?.taskId,
-      parentRequestId: (execution?.authorization ?? networkAuthorization)?.request.principal.requestId,
+      parentRequestId: connectionAuthorization?.request.principal.requestId,
+      chain: connectionAuthorization?.request.principal.chain,
+      constraints: connectionAuthorization?.result.snapshot.effectiveConstraints,
       signal: options?.signal,
     });
   };
@@ -97,6 +104,7 @@ export async function createMcpConnection(config: UiMcpServerConfig, extraEnv?: 
     return connection;
   }
   const stdioOptions = await createRunnerStdioOptions(config, env, projectDir, execution);
+  connectionAuthorization = stdioOptions.authorization;
   if (config.protocolVersion !== "2026-07-28") {
     const pi = await import("@earendil-works/pi-mcp");
     const client = new pi.McpClient({ ...identity, capabilities: {}, requestTimeoutMs: config.requestTimeoutMs,
@@ -160,7 +168,7 @@ async function createRunnerStdioOptions(
   config: UiMcpServerConfig,
   env: Record<string, string> | undefined,
   projectDir: string,
-  execution?: { sessionId?: string; taskId?: string; authorization?: AuthorizedExecution; constraints?: ExecutionConstraints }
+  execution?: McpExecutionOptions
 ): Promise<RunnerStdioOptions> {
   const allowedEnvironment = Object.keys(env ?? {});
   const constraints: ExecutionConstraints = {
@@ -173,7 +181,7 @@ async function createRunnerStdioOptions(
     }),
     allowedEnvironment: [...new Set([...(execution?.constraints?.allowedEnvironment ?? []), ...allowedEnvironment])]
   };
-  const authorization = execution?.authorization ?? await authorizeExecutionAsync({
+  const authorization = execution?.authorization ?? await (execution?.authorize ?? authorizeExecutionAsync)({
     projectDir,
     capability: "mcp-start",
     source: "mcp",

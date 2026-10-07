@@ -17,8 +17,8 @@
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { AppConnection, AppMessage, AppSnapshot } from "../../shared/apps";
 
-const props = defineProps<{ connection: AppConnection; dark?: boolean; active?: boolean; refreshKey?: number }>();
-const emit = defineEmits<{ close: []; changed: [snapshot: AppSnapshot]; dirty: [value: boolean]; invalidated: [message: string] }>();
+const props = defineProps<{ connection: AppConnection; projectId: string; projectPath: string; navigation?: Record<string, unknown>; dark?: boolean; active?: boolean; refreshKey?: number }>();
+const emit = defineEmits<{ close: []; compose: [text: string]; changed: [snapshot: AppSnapshot]; dirty: [value: boolean]; invalidated: [message: string] }>();
 const frame = ref<HTMLIFrameElement | null>(null);
 const error = ref("");
 const dirty = ref(false);
@@ -45,7 +45,8 @@ function sendInit() {
   // The bearer connection token stays in the host. App code only receives the
   // declared App metadata and its current snapshot through the bridge.
   const { config, ...metadata } = props.connection.definition;
-  post({ type: "pinory-app-init", version: 1, app: { ...metadata, config: config.effective }, snapshot: latestSnapshot, theme: props.dark ? "dark" : "light", active: props.active !== false });
+  post({ type: "pinory-app-init", version: 1, app: { ...metadata, config: config.effective }, httpBaseUrl: new URL("_api/", location.origin + props.connection.sourceUrl).pathname,
+    project: { id: props.projectId, path: props.projectPath }, navigation: props.navigation, snapshot: latestSnapshot, theme: props.dark ? "dark" : "light", active: props.active !== false });
 }
 
 function acceptSnapshot(snapshot: AppSnapshot): boolean {
@@ -58,6 +59,7 @@ function acceptSnapshot(snapshot: AppSnapshot): boolean {
 watch(() => props.dark, dark => post({ type: "pinory-app-event", event: { type: "theme", theme: dark ? "dark" : "light" } }));
 watch(() => props.active, active => post({ type: "pinory-app-event", event: { type: "visibility", active: active !== false } }));
 watch(() => props.refreshKey, () => post({ type: "pinory-app-event", event: { type: "refresh" } }));
+watch(() => props.navigation, navigation => post({ type: "pinory-app-event", event: { type: "navigation", navigation } }));
 
 async function callApi(method: "read" | "save" | "action" | "rpc", payload: Record<string, unknown>) {
   const response = await fetch(`/api/apps/${method}`, {
@@ -86,6 +88,16 @@ function onMessage(event: MessageEvent) {
   if (!message || message.type !== "pinory-app-request" || typeof message.id !== "string" || message.id.length > 128
     || (message.payload !== undefined && (!message.payload || typeof message.payload !== "object" || Array.isArray(message.payload)))) return;
   const method = message.method;
+  if (method === "compose" || method === "close") {
+    if (method === "compose") {
+      const text = message.payload?.text;
+      if (typeof text !== "string" || text.length > 100_000) return;
+      emit("compose", text);
+    }
+    post({ type: "pinory-app-response", id: message.id, ok: true, result: {} });
+    if (method === "close") emit("close");
+    return;
+  }
   if (method !== "read" && method !== "save" && method !== "action" && method !== "rpc" && method !== "dirty") return;
   if (method === "dirty") {
     dirty.value = Boolean(message.payload?.dirty);

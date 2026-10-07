@@ -1,47 +1,51 @@
 import type { PluginPanel, ResourceItem } from "./types.ts";
+import type { AppDefinition } from "../../shared/apps.ts";
+import type { ExtensionKind } from "../../shared/extension-runtime.ts";
 
-export type RightPluginPanel = PluginPanel & {
-  pluginId: string;
-  pluginName: string;
+export type RightExtensionPanel = PluginPanel & {
+  extensionId: string;
+  extensionKind: ExtensionKind;
+  extensionName: string;
   key: string;
 };
 
-export type RightPanelTab = "chat" | "review" | "browser" | `plugin:${string}:${string}`;
+export type RightPanelTab = "chat" | "review" | "browser" | `${ExtensionKind}:${string}:${string}`;
 
-export function collectRightPluginPanels(resources: ResourceItem[]): RightPluginPanel[] {
-  return resources
+export function collectRightExtensionPanels(resources: ResourceItem[], apps: Pick<AppDefinition, "enabled" | "available" | "packageId" | "packageName" | "uiPanels">[] = []): RightExtensionPanel[] {
+  const packages = resources
     .filter((resource) => resource.type === "extension" && resource.enabled && resource.manifest?.uiPanels)
-    .flatMap((resource) => {
-      const manifest = resource.manifest;
-      if (!manifest) return [];
-      return manifest.uiPanels
-        .filter((panel) => panel.placement === "right")
-        .map((panel) => ({
-          ...panel,
-          pluginId: manifest.id,
-          pluginName: manifest.name ?? manifest.id,
-          key: pluginPanelKey(manifest.id, panel.id)
-        }));
-    })
-    .sort((left, right) => left.order - right.order || left.pluginName.localeCompare(right.pluginName) || left.label.localeCompare(right.label));
+    .flatMap(resource => resource.manifest ? [{ kind: "plugin" as ExtensionKind, id: resource.manifest.id,
+      name: resource.manifest.name ?? resource.manifest.id, panels: resource.manifest.uiPanels }] : []);
+  packages.push(...apps.filter(app => app.enabled && app.available)
+    .map(app => ({ kind: "app" as ExtensionKind, id: app.packageId, name: app.packageName, panels: app.uiPanels })));
+  const unique = new Map<string, RightExtensionPanel>();
+  for (const item of packages) {
+    for (const panel of item.panels) {
+      if (panel.placement !== "right") continue;
+      const key = extensionPanelKey(item.kind, item.id, panel.id);
+      unique.set(key, { ...panel, extensionId: item.id, extensionKind: item.kind, extensionName: item.name, key });
+    }
+  }
+  return [...unique.values()]
+    .sort((left, right) => left.order - right.order || left.extensionName.localeCompare(right.extensionName) || left.label.localeCompare(right.label));
 }
 
-export function pluginPanelKey(pluginId: string, panelId: string): `plugin:${string}:${string}` {
-  return `plugin:${pluginId}:${panelId}`;
+export function extensionPanelKey(kind: ExtensionKind, extensionId: string, panelId: string): `${ExtensionKind}:${string}:${string}` {
+  return `${kind}:${extensionId}:${panelId}`;
 }
 
-export function activeRightPanelTab(tab: string, panels: RightPluginPanel[]): RightPanelTab {
+export function activeRightPanelTab(tab: string, panels: RightExtensionPanel[]): RightPanelTab {
   if (tab === "chat" || tab === "review" || tab === "browser") return tab;
   return panels.some((panel) => panel.key === tab) ? tab as RightPanelTab : "review";
 }
 
-export function buildPluginPanelUrl(options: {
+export function buildExtensionPanelUrl(options: {
   projectId: string;
   sessionId: string;
-  panel: RightPluginPanel;
+  panel: RightExtensionPanel;
   darkMode: boolean;
 }): string {
-  const path = [options.projectId, options.sessionId, options.panel.pluginId, options.panel.id]
+  const path = [options.panel.extensionKind, options.projectId, options.sessionId, options.panel.extensionId, options.panel.id]
     .map((value) => encodeURIComponent(value))
     .join("/");
   const query = new URLSearchParams({ theme: options.darkMode ? "dark" : "light" });

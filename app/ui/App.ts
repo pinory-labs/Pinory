@@ -35,7 +35,7 @@ import { splitExplicitThinkingBlocks } from "./app/thinking-blocks";
 import { messageCanProvideRecentMedia, recentMediaReferenceMaxItems, recentMediaReferenceMaxTurns } from "./app/recent-media";
 import { applyDocumentTheme, persistThemePreference, readThemePreference } from "./app/theme-preference";
 import { readLocalStorage } from "./app/local-storage";
-import { activeRightPanelTab, buildPluginPanelUrl, collectRightPluginPanels, type RightPanelTab, type RightPluginPanel } from "./app/right-panel";
+import { activeRightPanelTab, buildExtensionPanelUrl, collectRightExtensionPanels, type RightPanelTab, type RightExtensionPanel } from "./app/right-panel";
 import { buildAssistantTurnProcessLayout, displayToolActivityName, groupAssistantDisplayBlocks, shouldShowAssistantReplyDivider as shouldShowAssistantReplyDividerForItems, toolActivityStatus, type AssistantDisplayItem, type AssistantProcessViewEntry, type AssistantTurnProcessLayout, type ToolActivityItem, type ToolActivityState } from "./app/tool-activity";
 import {
   buildAssistantRenderProjection,
@@ -1179,13 +1179,13 @@ export default defineComponent({
       if (selectedCapabilities.value.length === 1) return selectedCapabilities.value[0]?.label ?? "Skill";
       return `${selectedCapabilities.value.length} 个能力`;
     });
-    const rightPluginPanels = computed(() => {
-      return collectRightPluginPanels(resources.value);
+    const rightExtensionPanels = computed(() => {
+      return collectRightExtensionPanels(resources.value, apps.value);
     });
-    const activeRightPluginPanel = computed<RightPluginPanel | null>(() => {
-      const tab = activeRightPanelTab(rightPanelTab.value, rightPluginPanels.value);
+    const activeRightExtensionPanel = computed<RightExtensionPanel | null>(() => {
+      const tab = activeRightPanelTab(rightPanelTab.value, rightExtensionPanels.value);
       if (tab === "chat" || tab === "review" || tab === "browser") return null;
-      return rightPluginPanels.value.find((panel) => panel.key === tab) ?? null;
+      return rightExtensionPanels.value.find((panel) => panel.key === tab) ?? null;
     });
     const gitReviewChangeCount = computed(() => {
       const turnCount = gitReviewSummary.value?.turn?.files.length ?? 0;
@@ -1200,10 +1200,10 @@ export default defineComponent({
       const turn = gitReviewSummary.value?.turn;
       return turn && turn.files.length > 0 ? turn.deletions : gitReviewSummary.value?.deletions ?? 0;
     });
-    const pluginPanelSourceUrl = computed(() => {
-      const panel = activeRightPluginPanel.value;
+    const extensionPanelSourceUrl = computed(() => {
+      const panel = activeRightExtensionPanel.value;
       if (!panel || !activeProjectId.value || !activeSessionId.value || isBlankSession.value) return "";
-      return buildPluginPanelUrl({
+      return buildExtensionPanelUrl({
         projectId: activeProjectId.value,
         sessionId: activeSessionId.value,
         panel,
@@ -1764,7 +1764,7 @@ export default defineComponent({
       document.addEventListener("pointerdown", handleCapabilityPickerPointerDown, true);
     });
 
-    watch(rightPluginPanels, (panels) => {
+    watch(rightExtensionPanels, (panels) => {
       rightPanelTab.value = activeRightPanelTab(rightPanelTab.value, panels);
     });
     onBeforeUnmount(() => {
@@ -4938,7 +4938,7 @@ export default defineComponent({
     }
 
     function selectRightPanelTab(tab: string) {
-      rightPanelTab.value = activeRightPanelTab(tab, rightPluginPanels.value);
+      rightPanelTab.value = activeRightPanelTab(tab, rightExtensionPanels.value);
       if (rightPanelTab.value === "review") void refreshGitReview();
       if (isMobileLayout.value || (activeAppTab.value && isAppDrawerMode.value)) closeSidebarDrawer();
       isChatDrawerOpen.value = rightPanelTab.value === "chat" && Boolean(activeAppTab.value);
@@ -5708,7 +5708,7 @@ export default defineComponent({
           if (prepared.content.size > mediaInputDefaultMaxDecodeBytes) {
             throw new Error(`文件为 ${formatBytes(prepared.content.size)}，单文件上限为 ${formatBytes(mediaInputDefaultMaxDecodeBytes)}`);
           }
-          const response = await uploadPreparedAttachment("/api/upload", prepared, projectId);
+          const response = await uploadPreparedAttachment("/api/attachments?operation=upload", prepared, projectId);
           if (!response.ok) throw new Error(await readAttachmentUploadError(response));
           const data = (await response.json()) as { name?: string; path?: string; mimeType?: string };
           if (!data.name || !data.path || !data.mimeType) throw new Error("上传接口返回的数据不完整");
@@ -6073,7 +6073,7 @@ export default defineComponent({
     }
 
     async function preparePromptImagePayload(sourcePath: string): Promise<PreparedPromptImage> {
-      const response = await fetch(`/api/file-download?projectId=${encodeURIComponent(activeProjectId.value)}&path=${encodeURIComponent(sourcePath)}`);
+          const response = await fetch(`/api/attachments?operation=download&projectId=${encodeURIComponent(activeProjectId.value)}&path=${encodeURIComponent(sourcePath)}`);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const blob = await response.blob();
       const file = new File([blob], basenameForDisplay(sourcePath), { type: blob.type || "application/octet-stream" });
@@ -6107,13 +6107,9 @@ export default defineComponent({
 
 
 
-    async function referenceProjectEntry(file: ProjectFile) {
-      const kind = file.type === "folder" ? "文件夹" : "文件";
-      await referenceProjectPath(file.path, `${kind} ${file.name}`);
-    }
-
-    async function referenceProjectPath(path: string, name: string) {
-      appendProjectReference(path, `已引用 ${name}。`);
+    function composeFromApp(text: string) {
+      draft.value = `${draft.value.trimEnd()}${draft.value.trimEnd() ? "\n" : ""}${text}`;
+      void nextTick(() => { resizeDraftInput(); draftInput.value?.focus(); });
     }
 
     function canReferenceMediaBlock(block: ChatMessageBlock): boolean {
@@ -6153,7 +6149,7 @@ export default defineComponent({
     }
 
     async function optimizeReferencedProjectImage(path: string, name: string, force = false): Promise<{ name: string; relativePath: string } | null> {
-      const response = await fetch(`/api/file-download?projectId=${encodeURIComponent(activeProjectId.value)}&path=${encodeURIComponent(path)}`);
+      const response = await fetch(`/api/attachments?operation=download&projectId=${encodeURIComponent(activeProjectId.value)}&path=${encodeURIComponent(path)}`);
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
@@ -6161,7 +6157,7 @@ export default defineComponent({
       const sourceFile = new File([blob], name, { type: blob.type || "application/octet-stream" });
       const prepared = await prepareAttachmentFileForUpload(sourceFile, force);
       if (!prepared.optimized) return null;
-      const uploadResponse = await uploadPreparedAttachment("/api/upload-temp", prepared, activeProjectId.value);
+      const uploadResponse = await uploadPreparedAttachment("/api/attachments?operation=upload-temp", prepared, activeProjectId.value);
       const data = (await uploadResponse.json().catch(() => ({}))) as { name?: string; relativePath?: string; error?: string };
       if (!uploadResponse.ok || data.error || !data.name || !data.relativePath) {
         throw new Error(data.error ?? `HTTP ${uploadResponse.status}`);
@@ -7535,9 +7531,9 @@ export default defineComponent({
       updateGitReviewSummary,
       isRightPanelVisible,
       rightPanelTab,
-      rightPluginPanels,
-      activeRightPluginPanel,
-      pluginPanelSourceUrl,
+      rightExtensionPanels,
+      activeRightExtensionPanel,
+      extensionPanelSourceUrl,
       isRightPanelBackdropVisible,
       isSidebarBackdropVisible,
       isMobileLayout,
@@ -7739,7 +7735,7 @@ export default defineComponent({
       copyCodeBlock,
       copiedCodeBlockId,
       editFromMessage,
-      referenceProjectEntry,
+      composeFromApp,
       referenceMediaBlock,
       canReferenceMediaBlock,
       handleAttachmentChange,
@@ -8351,11 +8347,11 @@ function mediaReferencePathFromUrl(url: string, projectPath?: string): string {
 }
 
 function readFileDownloadPath(value: string): string {
-  if (!value.includes("/api/file-download")) return "";
+  if (!value.includes("/api/attachments")) return "";
   try {
     const baseUrl = typeof window === "undefined" ? "http://localhost" : window.location.origin;
     const parsed = new URL(value, baseUrl);
-    if (parsed.pathname !== "/api/file-download") return "";
+    if (parsed.pathname !== "/api/attachments" || parsed.searchParams.get("operation") !== "download") return "";
     return parsed.searchParams.get("path") ?? "";
   } catch {
     return "";
@@ -8762,7 +8758,7 @@ function resolveMediaUrl(url: string, projectId?: string, projectPath?: string):
 
   const relativePath = mediaProjectRelativePath(value, projectPath);
   if (!relativePath || !projectId) return value.startsWith("/") ? value : "";
-  return `/api/file-download?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(relativePath)}&inline=1`;
+  return `/api/attachments?operation=download&projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(relativePath)}&inline=1`;
 }
 
 function mediaProjectRelativePath(url: string, projectPath?: string): string {
@@ -8872,7 +8868,7 @@ type PreparedAttachmentUpload = {
   optimized: boolean;
 };
 
-async function uploadPreparedAttachment(endpoint: "/api/upload" | "/api/upload-temp", prepared: PreparedAttachmentUpload, projectId: string): Promise<Response> {
+async function uploadPreparedAttachment(endpoint: string, prepared: PreparedAttachmentUpload, projectId: string): Promise<Response> {
   const params = new URLSearchParams({
     projectId,
     name: prepared.name,

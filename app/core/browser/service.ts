@@ -10,8 +10,8 @@ import { getSecurityRuntime } from "../security/runtime.ts";
 import { ExecutionRunner, resolveBackend, type AuthorizedExecution, type ManagedExecutionProcess } from "../security/runner.ts";
 import { effectiveRunnerConfig } from "../security/runner-config.ts";
 import { readProjectRuntimeSettings } from "../project-settings.ts";
-import { readPluginEnableState, readPluginManifest, readPluginConfigState, resolvePluginSecrets } from "../plugin-manifest.ts";
-import { discoverPluginResources } from "../plugin-discovery.ts";
+import { resolvePluginSecrets } from "../plugin-manifest.ts";
+import { discoverExtensionResources, extensionConfigState } from "../extension-discovery.ts";
 import { createMcpWorkerEnvironment } from "../mcp-worker-env.ts";
 import { listProjects } from "../project-store.ts";
 import { secretBroker, SecretBrokerError } from "../secret-broker.ts";
@@ -21,7 +21,7 @@ import type { HostMcpConnection, McpCallOptions } from "../mcp-client.ts";
 import type { PrincipalRef } from "../security/types.ts";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
-export type BrowserCaller = { sessionId?: string; taskId?: string; pluginId?: string; chain?: PrincipalRef[] };
+export type BrowserCaller = { sessionId?: string; taskId?: string; extensionId?: string; extensionKind?: "app" | "plugin"; chain?: PrincipalRef[] };
 type Pending = { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout; cleanup: () => void; progress?: McpCallOptions["onprogress"] };
 // Bundled extension and server entrypoints must share ownership as well as source builds.
 const shared = globalThis as typeof globalThis & { __pinoryBrowserWorkers?: Map<string, BrowserWorker>; __pinoryBrowserCalls?: Map<string, Set<AbortController>>; __pinoryBrowserRevocations?: Set<(projectDir: string) => void>; __pinoryBrowserReceipts?: Map<AbortController, AuthorizedExecution>; __pinoryBrowserBrokers?: WeakSet<object> };
@@ -151,13 +151,14 @@ function worker(projectDir: string) {
   if (!value) { value = new BrowserWorker(resolve(projectDir)); workers.set(key, value); } return value;
 }
 function callerChain(projectDir: string, caller: BrowserCaller): PrincipalRef[] {
-  if (!caller.pluginId) return [...(currentSecurityContext()?.chain ?? caller.chain ?? [{ kind: "project", id: projectDir }, { kind: "runtime", id: "pinory-browser", label: "Pinory 浏览器" }])];
-  const resource = discoverPluginResources({ cwd: projectDir, agentDir }).find(r => readPluginManifest(r.path).id === caller.pluginId);
-  if (!resource || !readPluginEnableState(projectDir, agentDir, caller.pluginId).loadEnabled) throw new Error(`插件已停用或卸载：${caller.pluginId}`);
-  const manifest = readPluginManifest(resource.path);
+  if (!caller.extensionId) return [...(currentSecurityContext()?.chain ?? caller.chain ?? [{ kind: "project", id: projectDir }, { kind: "runtime", id: "pinory-browser", label: "Pinory 浏览器" }])];
+  const kind = caller.extensionKind ?? "plugin";
+  const resource = discoverExtensionResources({ cwd: projectDir, agentDir }).find(r => r.kind === kind && r.manifest.id === caller.extensionId);
+  if (!resource || resource.error) throw new Error(`扩展已停用或卸载：${kind}:${caller.extensionId}`);
+  const manifest = resource.manifest;
   const file = manifest.manifestPath ?? resource.path;
   const fingerprint = createHash("sha256").update(readFileSync(file)).update(String(statSync(file).mtimeMs)).digest("hex");
-  return [{ kind: "project", id: projectDir }, { kind: "plugin", id: caller.pluginId, label: manifest.name, version: manifest.version, fingerprint }];
+  return [{ kind: "project", id: projectDir }, { kind, id: caller.extensionId, label: manifest.name, version: manifest.version, fingerprint }];
 }
 export async function authorizeBrowser(projectDir: string, operation: string, args: Record<string, unknown>, caller: BrowserCaller = {}, signal?: AbortSignal) {
   if (readProjectRuntimeSettings(projectDir).executionProfile === "isolated-strict" && args.accountScope === "global") throw new Error("严格浏览器 Runner 当前只挂载项目账号；全局 Profile 未授权挂载，已拒绝执行。请使用项目账号或本机模式。");
@@ -192,7 +193,7 @@ export async function authorizeBrowser(projectDir: string, operation: string, ar
     try { origin = new URL(args.url).origin; } catch { throw new Error("浏览器地址必须是完整有效的 URL"); }
   }
   const envKeys = Object.keys(createMcpWorkerEnvironment());
-  return await withSecurityContext({ ...currentSecurityContext(), projectDir, chain }, () => authorizeExecutionAsync({ projectDir, capability: "browser-control", source: caller.pluginId ? "plugin" : "pi",
+  return await withSecurityContext({ ...currentSecurityContext(), projectDir, chain }, () => authorizeExecutionAsync({ projectDir, capability: "browser-control", source: caller.extensionId ? caller.extensionKind ?? "plugin" : "pi",
     operation, resourceKind: "browser", resource: `${scopedArgs.accountScope ?? "project"}/${scopedArgs.accountId ?? args.session ?? "default"}${origin ? `@${origin}` : ""}`,
     sessionId: caller.sessionId, taskId: caller.taskId, chain, signal,
     constraints: { cwd: projectDir, roots: currentSecurityContext()?.constraints?.roots ?? (readProjectRuntimeSettings(projectDir).executionProfile === "isolated-strict" ? [projectDir] : [projectDir, agentDir, runtimeDir]), network: "allow", allowedEnvironment: envKeys,
@@ -202,7 +203,7 @@ export async function authorizeBrowser(projectDir: string, operation: string, ar
 
 export async function browserCall(projectDir: string, name: string, args: Record<string, unknown> = {}, caller: BrowserCaller = {}, options: McpCallOptions = {}): Promise<CallToolResult> {
   if (!coreBrowserTools().some(t => t.name === name)) throw new Error(`未知浏览器工具：${name}`);
-  const controller = new AbortController(); const key = `${pathKey(projectDir)}\0${caller.pluginId ?? ""}`;
+  const controller = new AbortController(); const key = `${pathKey(projectDir)}\0${caller.extensionKind ?? "plugin"}\0${caller.extensionId ?? ""}`;
   const active = pluginCalls.get(key) ?? new Set<AbortController>(); active.add(controller); pluginCalls.set(key, active);
   const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
   const secretRuntime = `browser-call:${randomUUID()}`;
@@ -212,7 +213,7 @@ export async function browserCall(projectDir: string, name: string, args: Record
     receipts.set(controller, authorization);
     // Recheck lifecycle after the user has approved a pending request.
     const currentChain = callerChain(projectDir, caller);
-    if (caller.pluginId && currentChain.find(p => p.kind === "plugin")?.fingerprint !== authorization.request.principal.chain.find(p => p.kind === "plugin")?.fingerprint) throw new Error("等待审批期间插件版本已改变，原浏览器授权失效");
+    if (caller.extensionId && currentChain.find(p => p.kind === (caller.extensionKind ?? "plugin"))?.fingerprint !== authorization.request.principal.chain.find(p => p.kind === (caller.extensionKind ?? "plugin"))?.fingerprint) throw new Error("等待审批期间插件版本已改变，原浏览器授权失效");
     signal.throwIfAborted();
     const w = worker(projectDir); await w.start(authorization);
     const projectId = listProjects().find(p => pathKey(p.path) === pathKey(projectDir))?.id;
@@ -220,16 +221,15 @@ export async function browserCall(projectDir: string, name: string, args: Record
     const brokerUrl = process.env.PINORY_SECRET_BROKER_URL;
     if (projectId && brokerUrl) {
       let permissions: any[] = [{ provider: "*", actions: ["browser_type"] }];
-      if (caller.pluginId) {
-        const resource = discoverPluginResources({ cwd: projectDir, agentDir }).find(r => readPluginManifest(r.path).id === caller.pluginId)!;
-        const manifest = readPluginManifest(resource.path);
-        permissions = resolvePluginSecrets(manifest.secrets, readPluginConfigState(projectDir, caller.pluginId, manifest).effective)?.permissions ?? [];
+      if (caller.extensionId) {
+        const resource = discoverExtensionResources({ cwd: projectDir, agentDir }).find(r => r.kind === (caller.extensionKind ?? "plugin") && r.manifest.id === caller.extensionId)!;
+        permissions = resolvePluginSecrets(resource.manifest.secrets, extensionConfigState(projectDir, agentDir, resource).effective)?.permissions ?? [];
       }
-      const token = secretBroker().registerRuntime({ projectId, projectPath: projectDir, pluginId: caller.pluginId ?? "pinory-browser", runtimeId: secretRuntime, permissions });
+      const token = secretBroker().registerRuntime({ projectId, projectPath: projectDir, pluginId: caller.extensionId ?? "pinory-browser", runtimeId: secretRuntime, permissions });
       secretRegistered = true;
       if (caller.taskId) secretBroker().registerTask(secretRuntime, caller.taskId);
       secretEnv = { PINORY_SECRET_BROKER_URL: brokerUrl, PINORY_SECRET_BROKER_RUNTIME_ID: secretRuntime, PINORY_SECRET_BROKER_TOKEN: token,
-        PINORY_SECRET_BROKER_PROJECT_ID: projectId, PINORY_SECRET_BROKER_PLUGIN_ID: caller.pluginId ?? "pinory-browser" };
+        PINORY_SECRET_BROKER_PROJECT_ID: projectId, PINORY_SECRET_BROKER_PLUGIN_ID: caller.extensionId ?? "pinory-browser" };
     }
     const callTimeout = options.maxTotalTimeout ?? options.timeout ?? (/^workflow_(replay|resume)$/.test(name) ? 3660000 : /probe|seed_search/.test(name) ? 600000 : 120000);
     return await w.request("tools/call", { name, arguments: args, _meta: { pinorySecretTaskId: caller.taskId, pinorySecretEnv: secretEnv } },
@@ -257,10 +257,10 @@ export const browserStreams = {
   input: (projectDir: string, id: string, data: Buffer) => worker(projectDir).sendStream(id, data),
   close: (projectDir: string, id: string) => worker(projectDir).closeStream(id)
 };
-export function revokeBrowserPlugin(projectDir: string, pluginId: string): void {
-  for (const controller of pluginCalls.get(`${pathKey(projectDir)}\0${pluginId}`) ?? []) controller.abort();
+export function revokeBrowserPlugin(projectDir: string, pluginId: string, kind: "app" | "plugin" = "plugin"): void {
+  for (const controller of pluginCalls.get(`${pathKey(projectDir)}\0${kind}\0${pluginId}`) ?? []) controller.abort();
   const runtime = getSecurityRuntime(projectDir);
-  runtime.approvals.cancelWhere(r => r.principal.chain.some(p => p.kind === "plugin" && p.id === pluginId));
+  runtime.approvals.cancelWhere(r => r.principal.chain.some(p => p.kind === kind && p.id === pluginId));
   for (const grant of runtime.broker.listGrants()) if (grant.sourcePluginId === pluginId) runtime.broker.revokeGrant(grant.id, "插件已停用或卸载");
 }
 export async function stopBrowserServices(projectDir?: string): Promise<void> {

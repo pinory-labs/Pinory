@@ -1,4 +1,5 @@
 import type { ProjectDirectoryPage, ProjectFile, ProjectSearchResult } from "./types";
+import { fileUrl } from "./client";
 
 export async function fetchProjectDirectory(options: {
   projectId: string;
@@ -14,7 +15,8 @@ export async function fetchProjectDirectory(options: {
   });
   if (options.cursor) params.set("cursor", options.cursor);
   if (options.showHidden) params.set("showHidden", "1");
-  return requestJson<ProjectDirectoryPage>(`/api/project-directory?${params.toString()}`);
+  params.set("operation", "directory");
+  return requestJson<ProjectDirectoryPage>(fileUrl(params.get("operation" )!, Object.fromEntries(params)));
 }
 
 export async function searchProjectDirectory(options: {
@@ -29,7 +31,8 @@ export async function searchProjectDirectory(options: {
     path: options.path ?? ""
   });
   if (options.showHidden) params.set("showHidden", "1");
-  return requestJson<ProjectSearchResult>(`/api/project-search?${params.toString()}`);
+  params.set("operation", "search");
+  return requestJson<ProjectSearchResult>(fileUrl(params.get("operation" )!, Object.fromEntries(params)));
 }
 
 export async function createProjectEntry(options: {
@@ -38,7 +41,7 @@ export async function createProjectEntry(options: {
   name: string;
   type: "file" | "folder";
 }): Promise<ProjectFile> {
-  const payload = await requestJson<{ entry: ProjectFile }>("/api/project-entry", {
+  const payload = await requestJson<{ entry: ProjectFile }>(fileUrl("entry"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(options)
@@ -52,7 +55,7 @@ export async function moveProjectEntry(options: {
   targetDirectoryPath: string;
   name?: string;
 }): Promise<ProjectFile> {
-  const payload = await requestJson<{ entry: ProjectFile }>("/api/project-move", {
+  const payload = await requestJson<{ entry: ProjectFile }>(fileUrl("move"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(options)
@@ -61,7 +64,7 @@ export async function moveProjectEntry(options: {
 }
 
 export async function deleteProjectEntry(projectId: string, path: string): Promise<void> {
-  await requestJson("/api/file-delete", {
+  await requestJson(fileUrl("delete"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ projectId, path })
@@ -69,7 +72,7 @@ export async function deleteProjectEntry(projectId: string, path: string): Promi
 }
 
 export async function deleteProjectEntries(projectId: string, paths: string[]): Promise<void> {
-  await requestJson("/api/project-batch", {
+  await requestJson(fileUrl("batch"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ projectId, action: "delete", paths })
@@ -81,7 +84,7 @@ export async function moveProjectEntries(options: {
   sourcePaths: string[];
   targetDirectoryPath: string;
 }): Promise<ProjectFile[]> {
-  const payload = await requestJson<{ entries: ProjectFile[] }>("/api/project-batch", {
+  const payload = await requestJson<{ entries: ProjectFile[] }>(fileUrl("batch"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -101,7 +104,8 @@ export async function uploadProjectFile(projectId: string, directory: string, fi
     name: file.name,
     mimeType: file.type || "application/octet-stream"
   });
-  const payload = await requestJson<{ relativePath: string; name: string }>(`/api/upload?${params.toString()}`, {
+  params.set("operation", "upload");
+  const payload = await requestJson<{ relativePath: string; name: string }>(fileUrl(params.get("operation" )!, Object.fromEntries(params)), {
     method: "POST",
     headers: { "Content-Type": file.type || "application/octet-stream" },
     body: file

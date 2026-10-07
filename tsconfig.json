@@ -19,7 +19,7 @@
     "noEmit": true,
     "jsx": "preserve"
   },
-  "include": ["app/**/*.ts", "app/**/*.vue", "resources/plugin-runtime/**/*.ts", "resources/app-runtime/**/*.ts", "resources/apps/**/ui/**/*.ts", "resources/apps/**/ui/**/*.vue", "resources/extensions/**/*.ts"],
+  "include": ["app/**/*.ts", "app/**/*.vue", "resources/plugin-runtime/**/*.ts", "resources/app-runtime/**/*.ts", "resources/apps/**/*.ts", "resources/apps/**/*.vue", "resources/extensions/**/*.ts"],
   "exclude": ["**/vendor/**", "**/node_modules/**"],
   "references": []
 }

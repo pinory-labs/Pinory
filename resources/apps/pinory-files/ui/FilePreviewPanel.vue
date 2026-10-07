@@ -96,8 +96,8 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import MarkdownIt from "markdown-it";
-import type { FilePreview } from "../app/types";
-import { fileImagePreviewMaxBytes, fileImagePreviewMaxPixels, fileImagePreviewMaxSide } from "../../shared/file-preview-policy";
+import type { FilePreview } from "./types";
+import { fileImagePreviewMaxBytes, fileImagePreviewMaxPixels, fileImagePreviewMaxSide } from "../shared/file-preview-policy";
 const props = withDefaults(defineProps<{ preview: FilePreview; draft: string; editing: boolean; saving: boolean; mode: "preview" | "source"; wrap: boolean; sourceUrl: string; downloadUrl: string; active?: boolean }>(), { active: true });
 const emit = defineEmits<{ "update:draft": [value: string]; "update:mode": [value: "preview" | "source"]; "update:wrap": [value: boolean]; edit: []; save: []; cancel: []; close: []; image: [] }>();
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true });

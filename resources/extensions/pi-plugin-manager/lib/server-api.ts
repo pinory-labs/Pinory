@@ -1,4 +1,4 @@
-import type { JsonValue, PluginServerApiRequest } from "../../../plugin-runtime/pinory-host.ts";
+import type { JsonValue, ExtensionServerApiRequest } from "../../../plugin-runtime/pinory-host.ts";
 import {
   inspectOpenClawStoreResource,
   installOpenClawStoreResource,
@@ -8,7 +8,7 @@ import {
   searchOpenClawStore
 } from "./openclaw-store.ts";
 
-export async function handlePluginManagerServerApi(request: PluginServerApiRequest): Promise<JsonValue> {
+export async function handlePluginManagerServerApi(request: ExtensionServerApiRequest): Promise<JsonValue> {
   const action = readString(request.body, "action");
   const projectDir = request.context.projectDir;
   switch (action) {

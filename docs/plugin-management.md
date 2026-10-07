@@ -54,7 +54,7 @@
 
 `skills` 使用包内相对 Skill 目录。启用后参与统一资源发现；Skill 的详细 API 和示例应放在同目录 `references/`，入口保持简短。工具由已加载扩展和 MCP 自动提供，用户无需额外配置工具预设。MCP 的声明、缓存和连接方式见 [mcp.md](mcp.md)。Agent 工具、命令和事件注册使用 [pi-runtime.md](pi-runtime.md) 的运行时合同。
 
-宿主业务 API 使用 `runtime.serverApis`，后台项目服务使用 `runtime.projectServices`。两类声明、处理器签名和服务生命周期与 App 相同，参见 [后端 API 与项目服务](apps.md#后端-api-与项目服务)。插件 Server API 的 `context.extensionKind` 为 `"plugin"`，App 为 `"app"`；共享类型中的 `pluginId` 不改变身份。
+宿主业务 API 使用顶层 `serverApis`，后台项目服务使用顶层 `projectServices`，Pi 原生入口使用 `runtimeEntries`。两类扩展共用处理器签名和服务生命周期，参见 [后端 API 与项目服务](apps.md#后端-api-与项目服务)。Server API 的 `context.extensionKind` 区分 `"plugin"` 和 `"app"`，`context.extensionId` 表示包 ID。
 
 Node 宿主 SDK 位于 `resources/plugin-runtime/pinory-host.ts`。处理器和项目服务优先使用宿主注入的 `pinory`；其他运行入口可用 `getPinoryHostApi(pluginId, cwd)`。后台进程、命令和 MCP 通过受控 SDK 启动，停止时释放计时器、连接和进程。项目移除、扩展停用、重载及 Pinory 退出由宿主协调生命周期。
 

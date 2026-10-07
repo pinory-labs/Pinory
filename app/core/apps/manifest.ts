@@ -1,12 +1,11 @@
 import { lstatSync, readFileSync, existsSync, realpathSync } from "node:fs";
-import { join, resolve, relative, isAbsolute } from "node:path";
+import { join, relative, isAbsolute } from "node:path";
 import type { AppDeclaration, AppManifest } from "../../shared/apps.ts";
 import { readConfigHints, readConfigPanel } from "../extension-settings.ts";
-import { resourceAppsDir } from "../paths.ts";
+import { parseExtensionManifest } from "../plugin-manifest.ts";
 import { resolveExtensionPanelEntry, resolveExtensionRuntimeEntry } from "../extension-assets.ts";
 import { defaultDirectoryAccessScope, isDirectoryAccessScope, normalizeExtensionDataScopes } from "../../shared/extension-scope.ts";
 import { checkAppSchema, checkAppValue } from "./validation.ts";
-import type { ExtensionRuntimeManifest } from "../../shared/extension-runtime.ts";
 
 export function appSegment(value: unknown): string {
   if (typeof value !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(value)
@@ -14,21 +13,21 @@ export function appSegment(value: unknown): string {
   return value;
 }
 
-export function readAppDeclarations(value: unknown, hostRenderer = false): AppManifest["apps"] {
+export function readAppDeclarations(value: unknown): AppManifest["apps"] {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > 32) throw new Error("apps must be an array of at most 32 declarations");
   const seen = new Set<string>();
   return value.map(raw => {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid App declaration");
     const item = raw as Record<string, unknown>;
-    if (item.renderer !== undefined && (!hostRenderer || item.renderer !== "files")) throw new Error("Only system Apps can select a host renderer");
+    if (item.renderer !== undefined) throw new Error("App UI must use a package HTML entry");
     const id = appSegment(item.id);
     if (seen.has(id)) throw new Error(`Duplicate App: ${id}`);
     seen.add(id);
     if (item.adapterVersion !== 1) throw new Error(`App ${id}: unsupported adapterVersion (expected 1)`);
     if (typeof item.label !== "string" || !item.label.trim() || item.label.length > 120) throw new Error(`App ${id}: label is required`);
     if (item.icon !== undefined && (typeof item.icon !== "string" || !["app", "folder", "document", "code", "image", "chart"].includes(item.icon))) throw new Error(`App ${id}: invalid icon`);
-    if (!item.renderer && (typeof item.entry !== "string" || !/^(?:\.\/)?[a-zA-Z0-9_./-]+\.html?$/.test(item.entry)
+    if ((typeof item.entry !== "string" || !/^(?:\.\/)?[a-zA-Z0-9_./-]+\.html?$/.test(item.entry)
       || item.entry.split("/").includes("..") || item.entry.startsWith("/"))) throw new Error(`App ${id}: invalid HTML entry`);
     if (item.instanceScope !== "project" && item.instanceScope !== "global") throw new Error(`App ${id}: invalid instanceScope`);
     if (item.directoryAccess !== undefined && !isDirectoryAccessScope(item.directoryAccess)) throw new Error(`App ${id}: invalid directoryAccess`);
@@ -49,7 +48,7 @@ export function readAppDeclarations(value: unknown, hostRenderer = false): AppMa
     });
     checkAppSchema(item.stateSchema);
     checkAppValue(item.initialState ?? null, item.stateSchema);
-    return { id, label: item.label.trim(), icon: item.icon as AppDeclaration["icon"], entry: item.renderer ? "" : item.entry as string, renderer: item.renderer as "files" | undefined, adapterVersion: 1,
+    return { id, label: item.label.trim(), icon: item.icon as AppDeclaration["icon"], entry: item.entry as string, adapterVersion: 1,
       instanceScope: item.instanceScope, storageVersion: Number(item.storageVersion), stateSchema: item.stateSchema,
       initialState: item.initialState ?? null, capabilities: [], actions,
       directoryAccess: (item.directoryAccess as AppDeclaration["directoryAccess"] | undefined) ?? defaultDirectoryAccessScope,
@@ -64,13 +63,12 @@ export function readAppManifest(directory: string): AppManifest {
   const raw = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid App manifest");
   const id = appSegment(raw.id);
-  const system = resolve(directory).startsWith(resolve(resourceAppsDir) + "/") || resolve(directory).startsWith(resolve(resourceAppsDir) + "\\");
   if (raw.directoryAccess !== undefined && !isDirectoryAccessScope(raw.directoryAccess)) throw new Error("Invalid App package directoryAccess");
   if (raw.dataScopes !== undefined && (!Array.isArray(raw.dataScopes) || raw.dataScopes.some((scope: unknown) => !["project", "global", "system"].includes(String(scope))))) throw new Error("Invalid App package dataScopes");
   const directoryAccess = raw.directoryAccess ?? defaultDirectoryAccessScope;
   const dataScopes = normalizeExtensionDataScopes(raw.dataScopes);
   const declarations = Array.isArray(raw.apps) ? raw.apps.map((item: Record<string, unknown>) => ({ ...item, directoryAccess: item?.directoryAccess ?? directoryAccess, dataScopes: item?.dataScopes ?? dataScopes })) : raw.apps;
-  const apps = readAppDeclarations(declarations, system);
+  const apps = readAppDeclarations(declarations);
   const directoryOrder = ["data", "project", "unrestricted"];
   if (apps.some(app => directoryOrder.indexOf(app.directoryAccess) > directoryOrder.indexOf(directoryAccess)
     || app.dataScopes?.some(scope => !dataScopes.includes(scope)))) throw new Error("App views cannot expand package directory or data scopes");
@@ -84,37 +82,14 @@ export function readAppManifest(directory: string): AppManifest {
     if (child.startsWith("..") || isAbsolute(child)) throw new Error("App Skill path escaped its package");
   }
   checkAppSchema(raw.configSchema);
-  const runtime = readAppRuntime(raw.runtime, directory);
+  const shared = parseExtensionManifest(raw, directory, "app");
+  for (const entry of [...shared.runtimeEntries, ...Object.values(shared.projectServices).map(item => item.entry), ...Object.values(shared.serverApis).map(item => item.entry)]) resolveExtensionRuntimeEntry(directory, entry);
   const configPanel = readConfigPanel(raw.configPanel);
   if (configPanel) {
     resolveExtensionPanelEntry(directory, configPanel.entry);
     if (configPanel.rpcEntry) resolveExtensionRuntimeEntry(directory, configPanel.rpcEntry);
   }
-  for (const app of apps) if (!app.renderer) resolveExtensionPanelEntry(directory, app.entry);
-  return { id, name: typeof raw.name === "string" ? raw.name : id, description: typeof raw.description === "string" ? raw.description : undefined,
-    version: typeof raw.version === "string" ? raw.version : undefined, apps, skills, directoryAccess, dataScopes, configSchema: raw.configSchema, uiHints: readConfigHints(raw.uiHints), configPanel, runtime };
-}
-
-function readAppRuntime(value: unknown, directory: string): ExtensionRuntimeManifest {
-  if (value === undefined) return { projectServices: {}, serverApis: {} };
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid App runtime");
-  const raw = value as Record<string, unknown>;
-  const readEntries = (input: unknown, service: boolean) => {
-    if (input === undefined) return {};
-    if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid App runtime declarations");
-    const result: Record<string, any> = {};
-    for (const [id, item] of Object.entries(input as Record<string, unknown>)) {
-      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/.test(id) || !item || typeof item !== "object" || Array.isArray(item)) throw new Error("Invalid App runtime declaration");
-      const entry = (item as Record<string, unknown>).entry;
-      const handler = service ? (item as Record<string, unknown>).start : (item as Record<string, unknown>).handler;
-      if (typeof entry !== "string" || typeof handler !== "string" || entry.includes("..") || entry.startsWith("/") || /^[A-Za-z]:/.test(entry)) throw new Error(`Invalid App runtime entry: ${id}`);
-      const parsed: any = service ? { entry, start: handler } : { entry, handler };
-      if (service && typeof (item as Record<string, unknown>).stop === "string") parsed.stop = (item as Record<string, unknown>).stop;
-      if (service && ((item as Record<string, unknown>).network === "allow" || (item as Record<string, unknown>).network === "deny")) parsed.network = (item as Record<string, unknown>).network;
-      result[id] = parsed;
-      resolveExtensionRuntimeEntry(directory, entry);
-    }
-    return result;
-  };
-  return { projectServices: readEntries(raw.projectServices, true), serverApis: readEntries(raw.serverApis, false) };
+  for (const app of apps) resolveExtensionPanelEntry(directory, app.entry);
+  return { ...shared, format: "app", id, name: typeof raw.name === "string" ? raw.name : id, description: typeof raw.description === "string" ? raw.description : undefined,
+    version: typeof raw.version === "string" ? raw.version : undefined, apps, skills, directoryAccess, dataScopes, configSchema: raw.configSchema, uiHints: readConfigHints(raw.uiHints), configPanel };
 }

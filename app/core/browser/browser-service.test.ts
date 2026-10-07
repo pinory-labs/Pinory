@@ -90,7 +90,7 @@ test("plugin.load approval never grants browser.control and revocation cancels p
     writeFileSync(join(root, ".pi/settings.json"), JSON.stringify({ plugins: { entries: { caller: { enabled: true } } }, pinory: { approvalMode: "manual" } }));
     const runtime = getSecurityRuntime(root);
     runtime.broker.addGrant({ effect: "allow", scope: "permanent", capability: "plugin.load", principalId: "*" });
-    const call = browserCall(root, "browser_environment", {}, { pluginId: "caller" });
+    const call = browserCall(root, "browser_environment", {}, { extensionId: "caller" });
     const rejected = assert.rejects(call, /取消/);
     await new Promise(r => setTimeout(r, 10)); assert.equal(runtime.approvals.list()[0]?.request.capability, "browser.control");
     revokeBrowserPlugin(root, "caller"); await rejected; assert.equal(runtime.approvals.list().length, 0);

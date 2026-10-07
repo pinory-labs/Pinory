@@ -1,4 +1,4 @@
-import type { JsonValue, PluginServerApiRequest } from "../../../../plugin-runtime/pinory-host.ts";
+import type { JsonValue, ExtensionServerApiRequest } from "../../../../plugin-runtime/pinory-host.ts";
 import {
   controlPiTaskRun,
   createPiTask,
@@ -10,7 +10,7 @@ import {
 } from "./task-config.ts";
 import { createTaskDraft } from "./task-draft.ts";
 
-export async function handleTaskServerApi(request: PluginServerApiRequest): Promise<JsonValue> {
+export async function handleTaskServerApi(request: ExtensionServerApiRequest): Promise<JsonValue> {
   const action = readString(request.body, "action");
   const projectDir = request.context.projectDir;
   switch (action) {

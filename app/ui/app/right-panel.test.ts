@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeRightPanelTab, buildPluginPanelUrl, collectRightPluginPanels, rightPanelMode } from "./right-panel.ts";
+import { activeRightPanelTab, buildExtensionPanelUrl, collectRightExtensionPanels, rightPanelMode } from "./right-panel.ts";
 import type { ResourceItem } from "./types.ts";
 
 function extension(id: string, enabled: boolean, panels: Array<{ id: string; label: string; order: number }>): ResourceItem {
@@ -29,7 +29,7 @@ function extension(id: string, enabled: boolean, panels: Array<{ id: string; lab
 }
 
 test("right panel tabs include only enabled plugin panels in stable order", () => {
-  const panels = collectRightPluginPanels([
+  const panels = collectRightExtensionPanels([
     extension("zeta", true, [{ id: "z", label: "Z", order: 20 }]),
     extension("alpha", false, [{ id: "hidden", label: "Hidden", order: 1 }]),
     extension("alpha", true, [{ id: "a", label: "A", order: 10 }])
@@ -42,8 +42,18 @@ test("right panel tabs include only enabled plugin panels in stable order", () =
 });
 
 test("plugin panel URL carries only routing context, not media bytes", () => {
-  const [panel] = collectRightPluginPanels([extension("demo", true, [{ id: "browser", label: "Browser", order: 1 }])]);
-  const url = buildPluginPanelUrl({ projectId: "project-1", sessionId: "session-1", panel: panel!, darkMode: true });
-  assert.match(url, /\/api\/extensions\/ui-panel\/project-1\/session-1\/demo\/browser\/?\?theme=dark/);
+  const [panel] = collectRightExtensionPanels([extension("demo", true, [{ id: "browser", label: "Browser", order: 1 }])]);
+  const url = buildExtensionPanelUrl({ projectId: "project-1", sessionId: "session-1", panel: panel!, darkMode: true });
+  assert.match(url, /\/api\/extensions\/ui-panel\/plugin\/project-1\/session-1\/demo\/browser\/?\?theme=dark/);
   assert.equal(url.includes("base64"), false);
+});
+
+test("App panels are deduplicated across views and remain distinct from same-ID plugins", () => {
+  const plugin = extension("demo", true, [{ id: "summary", label: "Summary", order: 1 }]);
+  const app = { packageId: "demo", packageName: "Demo App", enabled: true, available: true, uiPanels: plugin.manifest!.uiPanels };
+  const panels = collectRightExtensionPanels([plugin], [app, app, { ...app, packageId: "disabled", enabled: false }, { ...app, packageId: "invalid", available: false }]);
+  assert.deepEqual(new Set(panels.map(panel => panel.key)), new Set(["app:demo:summary", "plugin:demo:summary"]));
+  assert.equal(panels.length, 2);
+  assert.equal(activeRightPanelTab("app:demo:summary", panels), "app:demo:summary");
+  assert.match(buildExtensionPanelUrl({ projectId: "p", sessionId: "s", panel: panels.find(panel => panel.extensionKind === "app")!, darkMode: false }), /ui-panel\/app\/p\/s\/demo\/summary\//);
 });

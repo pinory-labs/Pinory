@@ -1,12 +1,12 @@
 # MCP
 
-Pinory 把 MCP 作为插件能力处理，不作为独立的常驻系统。
+Pinory 把 MCP 作为插件和 App 的共用能力处理。两者使用相同的 `mcp.servers` 声明、工具发现、连接管理和权限流程。
 
 ## 加载原则
 
 ```text
-插件未启用：不加载插件，不启动 MCP，不连接 HTTP/SSE，不注册工具。
-插件启用：只允许该插件的 MCP 进入可用范围。
+扩展未启用：不加载扩展，不启动 MCP，不连接 HTTP/SSE，不注册工具。
+扩展启用：只允许该扩展的 MCP 进入可用范围。
 开会话：只读取 manifest 静态工具声明或本地 MCP 工具清单缓存，不主动连接 MCP server。
 调用工具：只有真正执行 MCP 工具时，才连接对应 MCP server。
 工具调用结束：连接进入空闲复用状态，默认 3 分钟无调用后关闭。
@@ -17,7 +17,9 @@ Pinory 把 MCP 作为插件能力处理，不作为独立的常驻系统。
 
 Pinory 销毁会话时会先发送 `session_shutdown`，再释放底层会话。这样 MCP bridge 不依赖前端切换状态，也不会在配置重载、删除会话或服务退出时继续占用已启动的 MCP 进程。`mcp.servers.<server>.idleTimeoutMs` 可覆盖默认空闲关闭时间。
 
-MCP worker 由进程级共享 coordinator 按 `项目 cwd + plugin path + plugin ID + server name + 生效配置` 生成确定性 runtime ID。多个扩展实例或会话刷新上下文并发首次调用同一 server 时，共用一个启动 Promise、Client 和 transport；运行时注册表禁止覆盖仍处于 starting/running/stopping 或 PID 仍存活的同 ID 记录。共享 runtime 按会话代次记录 owner，最后一个 owner 释放后才关闭；启动尚未完成时释放最后一个 owner，也会等待启动收敛后关闭，不会清空局部 Map 后遗留 worker。插件事务通过运行时注册表直接停止 worker 时，也会同步失效 coordinator 中对应的 runtime；当前 agent session 后续调用会按需创建新 Client 和 transport，不会复用已关闭的连接。整个过程由事件驱动，不做后台轮询。
+MCP worker 由进程级共享 coordinator 按 `项目 cwd + 资源类型 + 扩展路径 + 包 ID + server name + 生效配置` 生成确定性 runtime ID。同名 App 与插件拥有独立连接。多个会话并发首次调用同一扩展的 server 时，共用一个启动 Promise、Client 和 transport；运行时注册表禁止覆盖仍活跃或 PID 仍存活的同 ID 记录。共享 runtime 按会话代次记录 owner，最后一个 owner 释放后才关闭；启动尚未完成时，也会等待启动收敛后关闭。扩展事务直接停止 worker 时，同步失效共享 runtime；会话后续调用会按需创建新连接。整个过程由事件驱动，不做后台轮询。
+
+工具清单刷新、连接启动和后续调用都携带真实扩展身份与父调用约束，复用宿主 SDK 的授权绑定。清单的目录范围、项目权限和隔离限制在这些入口同样生效；停用后的旧连接不能继续发起工具调用。
 
 stdio worker 只会通过 SDK transport 关闭 Pinory 自己启动并持有 PID 的子进程，不按命令行模糊匹配其他 Node 进程。registry 只有在确认对应 PID 已退出后才能注销 stopped runtime；关闭失败或 PID 仍存活时保留 crashed 记录并返回错误，不能让后续启动静默覆盖。
 
@@ -28,8 +30,8 @@ stdio worker 只会通过 SDK transport 关闭 Pinory 自己启动并持有 PID 
 Pinory 注册 MCP 工具需要知道工具名、描述和参数 schema。工具清单有两个来源：
 
 ```text
-1. 插件 manifest 可选声明：mcp.servers.<server>.tools
-2. 应用统一缓存：userdata\.pi\cache\mcp-tools
+1. 插件或 App manifest 可选声明：mcp.servers.<server>.tools
+2. 宿主统一缓存：userdata\.pi\cache\mcp-tools
 ```
 
 第三方 MCP 不要求为了 Pinory 改 manifest。没有静态声明时，Pinory 通过刷新工具清单连接一次 MCP server，调用 `tools/list`，再把结果写入缓存。
@@ -37,16 +39,16 @@ Pinory 注册 MCP 工具需要知道工具名、描述和参数 schema。工具�
 ## 刷新规则
 
 ```text
-安装、覆盖、启用或修改插件：强制刷新本次改动插件的 MCP 工具清单缓存。
-停用插件：停止对应 worker、使缓存失效并重建会话，不再挂载旧工具。
+安装、覆盖、启用或修改扩展：强制刷新本次改动扩展的 MCP 工具清单缓存。
+停用扩展：停止对应 worker、使缓存失效并重建会话，不再挂载旧工具。
 手动刷新 MCP 工具清单：强制连接当前项目已启用 MCP server，并重新生成缓存。
 ```
 
-工具清单刷新使用的临时 transport 也进入同一 worker 注册表；手动刷新会先关闭当前项目中对应的活动 transport，避免同一项目/plugin/server 同时保留执行连接和 schema 刷新连接。
+工具清单刷新使用的临时 transport 也进入同一 worker 注册表；手动刷新会先关闭当前项目中对应的活动 transport，避免同一项目/kind/包/server 同时保留执行连接和 schema 刷新连接。
 
-缓存键包含项目路径、plugin ID、plugin version、manifest 内容指纹、MCP server 配置和静态工具 schema。项目路径参与刷新、失效和运行状态归属，项目级操作不会覆盖或清理其他项目的有效工具清单；当 plugin path、版本、manifest 和 MCP 配置完全一致时，新项目可以只复用已有工具 schema，不复用 worker 或项目运行状态。成功刷新后还会记录返回 schema 的内容哈希，读取时重新校验；合法的空工具清单也会作为有效缓存保留。刷新失败不会覆盖已有成功缓存；接口会返回 `success: false`、`stale` 和上游错误，不能把旧 schema 当作新版本刷新成功。
+缓存键包含项目路径、资源类型、包 ID、版本、manifest 内容指纹、MCP server 配置和静态工具 schema。项目级操作不会清理其他项目的有效工具清单；扩展类型、路径、版本、manifest 和 MCP 配置完全一致时，新项目可以只复用已有工具 schema，不复用 worker 或项目运行状态。成功刷新后记录 schema 内容哈希，读取时重新校验；空工具清单也是有效缓存。刷新失败不会覆盖已有成功缓存；接口返回 `success: false`、`stale` 和上游错误。
 
-Pinory 不在应用启动时连接所有 MCP。定向刷新只发生在明确的插件生命周期操作或手动刷新时，因此不会增加普通启动时间。
+Pinory 不在应用启动时连接所有 MCP。定向刷新发生在扩展生命周期操作或手动刷新时。
 
 ## Manifest
 
@@ -199,7 +201,7 @@ Crashed：worker 意外退出；可查看经过脱敏和长度限制的最近错
 MCP 工具在 Pinory 运行时注册为：
 
 ```text
-mcp__<plugin-id>__<server-name>__<tool-name>
+mcp__<kind>__<extension-id>__<server-name>__<tool-name>
 ```
 
 只有存在工具清单的 MCP server 才会挂载 MCP bridge。没有工具清单时，不注册占位工具，也不为了探测而拖慢会话启动；需要工具清单时走“刷新 MCP 工具清单”入口，由刷新流程单独连接一次 MCP server 并写入缓存。
@@ -219,6 +221,6 @@ mcp__<plugin-id>__<server-name>__<tool-name>
 
 ## 内置浏览器兼容入口
 
-浏览器的 58 个工具由 `app/core/browser/plan.ts` 登记，静态 schema 位于 `resources/browser/tools.json`。继续使用旧限定名 `mcp__pinory_browser__browser__*`，按需加载 schema；更新目录不启动 Worker。核心服务由 `app/core/browser/service.ts` 通过 ExecutionRunner 管理，一个项目只有一个 Worker，面板与工具共用它。
+浏览器的 58 个工具由 `app/core/browser/plan.ts` 登记，静态 schema 位于 `resources/browser/tools.json`。核心工具限定名为 `mcp__pinory_browser__browser__*`，按需加载 schema；更新目录不启动 Worker。核心服务由 `app/core/browser/service.ts` 通过 ExecutionRunner 管理，一个项目只有一个 Worker，面板与工具共用它。
 
 旧浏览器插件 manifest 不再登记 MCP、面板或账号数据。通用 bridge 不再对核心浏览器重复申请 `mcp.invoke`，实际操作在核心申请 `browser.control`；旧明确的浏览器工具拒绝仍有效。插件 SDK 调用见 [browser.md](browser.md)，审批与执行位置见 [security.md](security.md)。

@@ -20,7 +20,7 @@ import {
 import { assertCommandAllowedByDirectoryRestriction } from "./directory-guard.ts";
 import { projectSessionTreeForTransport, pruneHistoryImageBlocks } from "./history-images.ts";
 import { extensionPluginName, readPluginEnableState } from "./plugin-manifest.ts";
-import "./plugin-host-api.ts";
+import "./extension-host-api.ts";
 import { createPinoryResourceOptions } from "./resource-policy.ts";
 import { projectCodemodeEvent } from "./governed-codemode.ts";
 import { applyPinoryEnvironment } from "./runtime-env.ts";

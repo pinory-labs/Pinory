@@ -89,18 +89,6 @@ export type UiProjectFile = {
   hasChildren?: boolean;
 };
 
-export type UiProjectDirectoryPage = {
-  path: string;
-  entries: UiProjectFile[];
-  nextCursor?: string;
-};
-
-export type UiProjectSearchResult = {
-  entries: UiProjectFile[];
-  truncated: boolean;
-  scanned: number;
-};
-
 export type UiResourceItem = {
   name: string;
   scope: "builtin" | "global" | "project";
@@ -118,8 +106,8 @@ export type UiResourceItem = {
   projectConfigured?: boolean;
   description?: string;
   pluginId?: string;
-  manifest?: UiPluginManifest;
-  config?: UiPluginConfigState;
+  manifest?: UiExtensionManifest;
+  config?: UiExtensionConfigState;
   mcpWorkers?: UiMcpWorker[];
 };
 
@@ -133,13 +121,13 @@ export type UiMcpWorker = {
   recentStderr?: string;
 };
 
-export type UiPluginManifest = {
+export type UiExtensionManifest = {
   id: string;
   name?: string;
   description?: string;
   version?: string;
   lifecycle: UiPluginLifecycle;
-  format: "plugin" | "none";
+  format: "plugin" | "app" | "none";
   manifestPath?: string;
   skills: string[];
   /** Filesystem boundary for plugin runtime and attached Skills. */
@@ -148,8 +136,8 @@ export type UiPluginManifest = {
   dataScopes: ExtensionDataScope[];
   installationScope?: ExtensionInstallationScope;
   runtimeEntries: string[];
-  projectServices: Record<string, UiPluginProjectService>;
-  serverApis: Record<string, UiPluginServerApi>;
+  projectServices: Record<string, UiExtensionProjectService>;
+  serverApis: Record<string, UiExtensionServerApi>;
   configPanel?: UiPluginConfigPanel;
   uiPanels: UiPluginPanel[];
   secrets?: UiPluginSecrets;
@@ -206,16 +194,17 @@ export type UiPluginPanel = {
 
 export type UiPluginLifecycle = "static" | "lazy" | "project";
 
-export type UiPluginProjectService = {
+export type UiExtensionProjectService = {
   entry: string;
   start: string;
   stop?: string;
   network?: "allow" | "deny";
 };
 
-export type UiPluginServerApi = {
+export type UiExtensionServerApi = {
   entry: string;
   handler: string;
+  transport?: "json" | "http";
 };
 
 export type UiPluginChannel = {
@@ -285,7 +274,7 @@ export type UiMcpToolConfig = {
 
 export type UiPluginConfigUiHint = import("../shared/extension-config.ts").ExtensionConfigHint;
 
-export type UiPluginConfigState = import("../shared/extension-config.ts").ExtensionConfigState<JsonValue>;
+export type UiExtensionConfigState = import("../shared/extension-config.ts").ExtensionConfigState<JsonValue>;
 
 export type UiSkillItem = {
   name: string;
@@ -299,10 +288,11 @@ export type UiSkillItem = {
   };
 };
 
-export type UiCapabilityKind = "skill" | "plugin" | "tool-set";
+export type UiCapabilityKind = "skill" | "plugin" | "app" | "tool-set";
 export type UiCapabilityAvailability = "available" | "plugin-disabled" | "metadata-pending" | "unavailable";
 
 export type UiCapability = {
+  extensionKind?: "app" | "plugin";
   id: string;
   kind: UiCapabilityKind;
   label: string;
@@ -327,22 +317,6 @@ export type UiToolEntry = {
   name: string;
   description: string;
   active: boolean;
-};
-
-export type UiFilePreview = {
-  kind: "text" | "image" | "video" | "audio" | "pdf" | "docx" | "binary";
-  path: string;
-  name: string;
-  size: number;
-  mime: string;
-  language: string;
-  content?: string;
-  contentBase64?: string;
-  width?: number;
-  height?: number;
-  imagePreviewBlocked?: boolean;
-  truncated?: boolean;
-  message?: string;
 };
 
 export type UiConfigSummary = {

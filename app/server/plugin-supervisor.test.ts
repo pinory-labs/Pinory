@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { writeFileSync } from "node:fs";
-import { assertProjectPluginServiceExecutionAllowed, stopProjectPluginServicesForPlugin } from "./plugin-supervisor.ts";
+import { assertProjectPluginServiceExecutionAllowed, stopProjectPluginServicesForPlugin, stopProjectExtensionServices } from "./plugin-supervisor.ts";
+import { createExtensionHostApi, type PinoryHostApi } from "../core/extension-host-api.ts";
 
 type TestProjectService = {
   extensionKind: "app" | "plugin";
@@ -16,6 +17,7 @@ type TestProjectService = {
   startPromise: Promise<void>;
   stopName?: string;
   stopping?: boolean;
+  hostApi?: PinoryHostApi;
 };
 
 test("strict plugin shutdown keeps an uninterruptible project service tracked", async () => {
@@ -48,6 +50,32 @@ test("strict plugin shutdown keeps an uninterruptible project service tracked", 
     delete globals.__pinoryProjectPluginServices;
     rmSync(projectDir, { recursive: true, force: true });
   }
+});
+
+test("stopping a disabled App uses its retained host and does not stop a same-ID plugin", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "pinory-app-lifecycle-"));
+  const calls: string[] = [];
+  const registry = new Map<string, TestProjectService>();
+  const globals = globalThis as typeof globalThis & { __pinoryProjectPluginServices?: Map<string, TestProjectService> };
+  try {
+    for (const kind of ["app", "plugin"] as const) {
+      const directory = join(cwd, ".pi", kind === "app" ? "apps" : "extensions", "demo"); mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, `${kind}.json`), JSON.stringify({ id: "demo", name: kind, ...(kind === "app" ? { apps: [{ id: "main", label: "Demo", entry: "index.html", adapterVersion: 1, storageVersion: 1, instanceScope: "project", initialState: null }] } : {}) }));
+      writeFileSync(join(directory, "index.html"), "<html></html>");
+    }
+    const settings = join(cwd, ".pi", "settings.json");
+    writeFileSync(settings, JSON.stringify({ plugins: { entries: { demo: { enabled: true } } }, apps: { entries: { demo: { enabled: true } } } }));
+    for (const kind of ["app", "plugin"] as const) {
+      const hostApi = createExtensionHostApi({ extensionId: "demo", extensionKind: kind, cwd });
+      registry.set(`${resolve(cwd).toLowerCase()}|${kind}|demo|worker`, { extensionKind: kind, pluginId: "demo", serviceId: "worker", cwd: resolve(cwd), entryPath: join(cwd, "entry.mjs"), hostApi,
+        startPromise: Promise.resolve(), stopName: "stop", modulePromise: Promise.resolve({ stop: async ({ pinory }: { pinory: PinoryHostApi }) => { calls.push(pinory.extensionKind); await pinory.background.stopServices(); } }) });
+    }
+    globals.__pinoryProjectPluginServices = registry;
+    writeFileSync(settings, JSON.stringify({ plugins: { entries: { demo: { enabled: true } } }, apps: { entries: { demo: { enabled: false } } } }));
+    await stopProjectExtensionServices(cwd, "demo", "app", "reload");
+    assert.deepEqual(calls, ["app"]);
+    assert.equal(registry.size, 1); assert.equal([...registry.values()][0]?.extensionKind, "plugin");
+  } finally { registry.clear(); delete globals.__pinoryProjectPluginServices; rmSync(cwd, { recursive: true, force: true }); }
 });
 
 test("strict mode refuses to load project plugin services in the host process", () => {

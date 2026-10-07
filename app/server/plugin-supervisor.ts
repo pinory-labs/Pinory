@@ -5,12 +5,10 @@ import { agentDir } from "../core/paths.ts";
 import { authorizeExecutionAsync } from "../core/execution-policy.ts";
 import { readProjectRuntimeSettings } from "../core/project-settings.ts";
 import { RunnerUnavailableError } from "../core/security/runner.ts";
-import { createPluginHostApi, type PluginProjectServiceStartRequest, type PluginProjectServiceStopRequest } from "../core/plugin-host-api.ts";
-import { discoverPluginResources } from "../core/plugin-discovery.ts";
-import { discoverAppResources, discoverApps } from "../core/apps/registry.ts";
-import { readPluginEnableState, readPluginManifest } from "../core/plugin-manifest.ts";
-import type { UiPluginManifest, UiPluginProjectService, UiProject } from "../core/types.ts";
-import { createPluginServiceWorker, type PluginServiceWorker } from "./plugin-service-worker.ts";
+import { createExtensionHostApi, type PinoryHostApi, type ExtensionProjectServiceStartRequest, type ExtensionProjectServiceStopRequest } from "../core/extension-host-api.ts";
+import { discoverExtensionResources } from "../core/extension-discovery.ts";
+import type { UiExtensionProjectService, UiProject } from "../core/types.ts";
+import { createExtensionServiceWorker, type ExtensionServiceWorker } from "./extension-service-worker.ts";
 import { getRunnerCapabilities } from "../core/security/runner.ts";
 import type { AuthorizedExecution } from "../core/security/runner.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
@@ -29,7 +27,8 @@ type LoadedProjectService = {
   cwd: string;
   entryPath: string;
   pluginPath?: string;
-  worker?: PluginServiceWorker;
+  worker?: ExtensionServiceWorker;
+  hostApi?: PinoryHostApi;
   network?: "allow" | "deny";
   modulePromise?: Promise<ProjectServiceModule>;
   startPromise?: Promise<void>;
@@ -101,7 +100,11 @@ export async function stopProjectPluginServicesForPlugin(
   pluginId: string,
   reason: ProjectPluginServiceReason
 ): Promise<void> {
-  await stopPluginProjectServices(projectDir, pluginId, reason, true);
+  await stopProjectExtensionServices(projectDir, pluginId, "plugin", reason);
+}
+
+export async function stopProjectExtensionServices(projectDir: string, id: string, kind: ExtensionKind, reason: ProjectPluginServiceReason): Promise<void> {
+  await stopExtensionProjectServices(projectDir, id, reason, true, kind);
 }
 
 export async function stopAllProjectPluginServices(
@@ -136,32 +139,12 @@ async function reconcileProjectServices(projectDir: string, reason: ProjectPlugi
   }
 
   const expected = new Set<string>();
-  for (const resource of discoverPluginResources({ cwd: projectDir, agentDir, includeDisabled: true })) {
-    const manifest = readPluginManifest(resource.path);
-    if (!shouldRunProjectServices(projectDir, manifest)) {
-      await stopPluginProjectServices(projectDir, manifest.id, reason);
-      continue;
-    }
-
-    for (const [serviceId, service] of Object.entries(manifest.projectServices)) {
-      expected.add(projectServiceKey(projectDir, manifest.id, serviceId, "plugin"));
-      await startProjectService({
-        projectDir,
-        extensionKind: "plugin",
-        pluginId: manifest.id,
-        pluginName: manifest.name,
-        pluginPath: resource.path,
-        serviceId,
-        service
-      });
-    }
-  }
-  for (const resource of discoverAppResources(projectDir, agentDir)) {
+  for (const resource of discoverExtensionResources({ cwd: projectDir, agentDir, includeDisabled: true })) {
     const manifest = resource.manifest;
-    if (resource.error || !discoverApps(projectDir, agentDir).some((app) => app.packageId === manifest.id && app.enabled && app.available)) continue;
-    for (const [serviceId, service] of Object.entries(manifest.runtime.projectServices)) {
-      expected.add(projectServiceKey(projectDir, manifest.id, serviceId, "app"));
-      await startProjectService({ projectDir, extensionKind: "app", pluginId: manifest.id, pluginName: manifest.name, pluginPath: resource.path, serviceId, service });
+    if (!resource.enabled || resource.error || manifest.lifecycle !== "project") continue;
+    for (const [serviceId, service] of Object.entries(manifest.projectServices)) {
+      expected.add(projectServiceKey(projectDir, manifest.id, serviceId, resource.kind));
+      await startProjectService({ projectDir, extensionKind: resource.kind, pluginId: manifest.id, pluginName: manifest.name, pluginPath: resource.path, serviceId, service });
     }
   }
 
@@ -174,12 +157,6 @@ async function reconcileProjectServices(projectDir: string, reason: ProjectPlugi
   );
 }
 
-function shouldRunProjectServices(projectDir: string, manifest: UiPluginManifest): boolean {
-  if (manifest.lifecycle !== "project") return false;
-  if (Object.keys(manifest.projectServices).length === 0) return false;
-  return readPluginEnableState(projectDir, agentDir, manifest.id).loadEnabled;
-}
-
 async function startProjectService(options: {
   projectDir: string;
   extensionKind: ExtensionKind;
@@ -187,7 +164,7 @@ async function startProjectService(options: {
   pluginName?: string;
   pluginPath: string;
   serviceId: string;
-  service: UiPluginProjectService;
+  service: UiExtensionProjectService;
 }): Promise<void> {
   const key = projectServiceKey(options.projectDir, options.pluginId, options.serviceId, options.extensionKind);
   const registry = projectServiceRegistry();
@@ -263,7 +240,7 @@ async function runProjectServiceStart(
   const authorization = await authorizeProjectServiceStart(service.pluginId, service.serviceId, projectDir, service.network, service.pluginName, service.extensionKind);
   const backend = authorization.result.snapshot.effectiveConstraints.runner;
   if (backend && backend !== "local" && backend !== "restricted-local") {
-    service.worker ??= await createPluginServiceWorker({
+    service.worker ??= await createExtensionServiceWorker({ extensionKind: service.extensionKind,
       projectDir, pluginId: service.pluginId, serviceId: service.serviceId,
       entryPath: service.entryPath, pluginPath: service.pluginPath ?? dirname(service.entryPath),
       startName, stopName: service.stopName, authorization
@@ -274,7 +251,7 @@ async function runProjectServiceStart(
   }
   const moduleValue = await loadProjectServiceModule(service);
   if (projectServiceRegistry().get(serviceKey(service)) !== service || service.stopping) return;
-  await callProjectServiceStart(moduleValue, service.pluginId, service.serviceId, startName, projectDir, service.extensionKind);
+  service.hostApi = await callProjectServiceStart(moduleValue, service.pluginId, service.serviceId, startName, projectDir, service.extensionKind);
 }
 
 /** Preflight the strict backend before creating approvals. Actual plugin import
@@ -342,20 +319,22 @@ async function callProjectServiceStart(
   startName: string,
   projectDir: string,
   extensionKind: ExtensionKind
-): Promise<void> {
+): Promise<PinoryHostApi> {
   const start = moduleValue[startName];
   if (typeof start !== "function") {
     throw new Error(`${pluginId}.${serviceId} start export not found: ${startName}`);
   }
-  const hostApi = createPluginHostApi({ pluginId, cwd: projectDir, extensionKind });
-  const request: PluginProjectServiceStartRequest = {
+  const hostApi = createExtensionHostApi({ extensionId: pluginId, cwd: projectDir, extensionKind });
+  const request: ExtensionProjectServiceStartRequest = {
     cwd: projectDir,
     projectDir,
-    pluginId,
+    extensionId: pluginId,
+    extensionKind,
     serviceId,
     pinory: hostApi
   };
   await start(request);
+  return hostApi;
 }
 
 async function waitForProjectServiceStart(
@@ -399,16 +378,17 @@ function releaseProjectServiceStartSlot(): void {
   if (next) next();
 }
 
-async function stopPluginProjectServices(
+async function stopExtensionProjectServices(
   projectDir: string,
   pluginId: string,
   reason: ProjectPluginServiceReason,
-  failOnError = false
+  failOnError = false,
+  kind?: ExtensionKind
 ): Promise<void> {
   const projectKey = normalizedProjectKey(projectDir);
   const results = await Promise.allSettled(
     [...projectServiceRegistry().values()]
-      .filter((service) => normalizedProjectKey(service.cwd) === projectKey && service.pluginId === pluginId)
+      .filter((service) => normalizedProjectKey(service.cwd) === projectKey && service.pluginId === pluginId && (!kind || service.extensionKind === kind))
       .map((service) => stopLoadedProjectService(service, reason, failOnError))
   );
   if (!failOnError) return;
@@ -475,11 +455,12 @@ async function stopLoadedProjectService(
       if (registry.get(key) === service) registry.delete(key);
       return;
     }
-    const hostApi = createPluginHostApi({ pluginId: service.pluginId, cwd: service.cwd, extensionKind: service.extensionKind });
-    const request: PluginProjectServiceStopRequest = {
+    const hostApi = service.hostApi ?? createExtensionHostApi({ extensionId: service.pluginId, cwd: service.cwd, extensionKind: service.extensionKind });
+    const request: ExtensionProjectServiceStopRequest = {
       cwd: service.cwd,
       projectDir: service.cwd,
-      pluginId: service.pluginId,
+      extensionId: service.pluginId,
+      extensionKind: service.extensionKind,
       serviceId: service.serviceId,
       reason: serviceStopReason(reason),
       pinory: hostApi

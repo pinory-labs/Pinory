@@ -1,0 +1,55 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { discoverExtensionResources, extensionConfigState } from "./extension-discovery.ts";
+import { createExtensionHostApi } from "./extension-host-api.ts";
+import { extensionDataPath } from "../../resources/plugin-runtime/extension-data.ts";
+import { startBackgroundService, getBackgroundServiceHandle, stopBackgroundServices } from "./background-service-host.ts";
+import { SettingsManager } from "@earendil-works/pi-coding-agent";
+import { collectMcpServerPlans } from "./mcp-plan.ts";
+import { createMcpAuthorizer } from "./mcp-authorization.ts";
+import { mcpServerPlanFingerprint } from "./mcp-cache.ts";
+import { clearSecurityRuntime } from "./security/runtime.ts";
+
+test("same-ID App and plugin keep independent configuration, data and service instances", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-extension-contract-"));
+  const agent = join(root, "global", ".pi"); mkdirSync(agent, { recursive: true });
+  try {
+    for (const kind of ["app", "plugin"] as const) {
+      const dir = join(root, ".pi", kind === "app" ? "apps" : "extensions", "sample"); mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${kind}.json`), JSON.stringify({ id: "sample", name: kind,
+        directoryAccess: "project", mcp: { servers: { echo: { transport: "stdio", command: "node", tools: [] } } },
+        configSchema: { type: "object", properties: { value: { type: "string", default: "default" } } },
+        ...(kind === "app" ? { apps: [{ id: "main", label: "Sample", entry: "ui.html", adapterVersion: 1, storageVersion: 1, instanceScope: "project", initialState: null }] } : {}) }));
+      writeFileSync(join(dir, "ui.html"), "<html></html>");
+    }
+    writeFileSync(join(agent, "settings.json"), JSON.stringify({ plugins: { entries: { sample: { config: { value: "must-not-inherit" } } } } }));
+    writeFileSync(join(root, ".pi", "settings.json"), JSON.stringify({ apps: { entries: { sample: { enabled: true, config: { value: "app" } } } }, plugins: { entries: { sample: { enabled: true, config: { value: "plugin" } } } } }));
+    const resources = discoverExtensionResources({ cwd: root, agentDir: agent }).filter(r => r.manifest.id === "sample");
+    assert.equal(resources.length, 2);
+    for (const resource of resources) assert.equal(extensionConfigState(root, agent, resource).effective.value, resource.kind);
+    assert.notEqual(extensionDataPath(root, "sample", "app"), extensionDataPath(root, "sample", "plugin"));
+    const plans = (await collectMcpServerPlans({ cwd: root, agentDir: agent, settingsManager: SettingsManager.create(root, agent) }))
+      .filter(plan => plan.pluginId === "sample");
+    assert.equal(plans.length, 2);
+    assert.notEqual(plans[0]!.toolPrefix, plans[1]!.toolPrefix);
+    assert.notEqual(mcpServerPlanFingerprint(plans[0]!), mcpServerPlanFingerprint(plans[1]!));
+    for (const plan of plans) {
+      const authorize = createMcpAuthorizer(plan, root);
+      const allowed = await authorize({ projectDir: root, capability: "file-read", source: "mcp", resource: join(root, "inside.txt") });
+      assert.equal(allowed.request.principal.chain.at(-1)?.kind, plan.extensionKind);
+      await assert.rejects(async () => authorize({ projectDir: root, capability: "file-read", source: "mcp", resource: join(root, "..", "outside.txt") }), /目录|directory|roots/);
+    }
+    const handles = { app: { stop() {} }, plugin: { stop() {} } };
+    for (const kind of ["app", "plugin"] as const) await startBackgroundService({ cwd: root, pluginId: "sample", extensionKind: kind, serviceId: "sync", signature: "same", start: () => handles[kind] });
+    await stopBackgroundServices({ cwd: root, pluginId: "sample", extensionKind: "app" });
+    assert.equal(getBackgroundServiceHandle({ cwd: root, pluginId: "sample", extensionKind: "app", serviceId: "sync" }), undefined);
+    assert.equal(getBackgroundServiceHandle({ cwd: root, pluginId: "sample", serviceId: "sync" }), handles.plugin);
+    const app = createExtensionHostApi({ extensionId: "sample", extensionKind: "app", cwd: root });
+    assert.equal(app.extensions.readManifest(resources.find(r => r.kind === "app")!.path).id, "sample");
+    await assert.rejects(app.security.enforceExecution({ projectDir: join(root, "outside"), source: "plugin", capability: "file-read" }), /bound to its project/);
+    assert.throws(() => createExtensionHostApi({ extensionId: "missing", cwd: root }), /Extension unavailable/);
+  } finally { clearSecurityRuntime(root); await stopBackgroundServices({ cwd: root }); rmSync(root, { recursive: true, force: true }); }
+});

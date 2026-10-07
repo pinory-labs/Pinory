@@ -29,17 +29,16 @@ userdata/.pi/data/skill.<id>/          全局 Skill 数据
 
 `system` 是随 Pinory 发布的只读资源层。全局扩展可以同时拥有项目数据和全局数据，适合记忆、账号索引等跨项目能力；项目扩展永远不能获得全局数据。
 
-有效目录是：
+合法私有数据层由 `dataScopes` 和安装层上限决定，非法清单会被拒绝。一般工作目录另外计算：
 
 ```text
-manifest.directoryAccess
-∩ dataScopes
-∩ installation scope
+directoryAccess 解析得到的目录根
 ∩ project permission roots
+∩ inherited caller roots
 ∩ isolated runner roots
 ```
 
-`isolated-strict` 的交集结果优先级最高。扩展不能通过绝对路径、`directoryRoot`、环境变量或符号链接越界。
+`directoryAccess: "data"` 使用合法私有数据根；`project` 使用项目根；`unrestricted` 不额外限制业务目录。严格隔离继续收窄实际挂载范围，全局数据声明不能扩大隔离。受控调用拒绝路径绕过，同进程任意 Node 调用的限制见 [扩展架构](extension-contract.md)。
 
 ## 数据类型
 

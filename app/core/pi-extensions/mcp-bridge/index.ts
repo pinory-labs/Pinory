@@ -4,7 +4,7 @@ import { basename, join, relative, resolve } from "node:path";
 import { pathKey } from "../../path-utils.ts";
 import type { CallToolResult, Progress } from "@modelcontextprotocol/sdk/types.js";
 import { createMcpConnection, isMcpTimeout, isMcpConnectionClosed, type HostMcpConnection } from "../../mcp-client.ts";
-import { authorizeExecutionAsync } from "../../execution-policy.ts";
+import { createMcpAuthorizer } from "../../mcp-authorization.ts";
 import type { UiMcpServerConfig } from "../../types.ts";
 import { createToolSearchExtension, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type, Unsafe } from "typebox";
@@ -26,7 +26,6 @@ import {
 import { registerMcpRuntime, waitForMcpProcessExit } from "../../mcp-runtime-registry.ts";
 import { secretBroker, type SecretPermission } from "../../secret-broker.ts";
 import { agentDir, runtimeDir } from "../../paths.ts";
-import { enforceExecutionAsync } from "../../execution-policy.ts";
 import { createMcpWorkerEnvironment } from "../../mcp-worker-env.ts";
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
@@ -61,6 +60,8 @@ type McpToolPlan = {
 };
 
 type McpServerPlan = {
+  agentDir?: string;
+  extensionKind?: "app" | "plugin";
   coreService?: "browser";
   projectId?: string;
   pluginId: string;
@@ -519,7 +520,8 @@ async function startMcpServer(
     maxOutputBytes: 4 * 1024 * 1024,
     allowedEnvironment: Object.keys(workerEnv)
   };
-  const authorization = await authorizeExecutionAsync({
+  const authorize = createMcpAuthorizer(plan, cwd);
+  const authorization = await authorize({
     projectDir: cwd,
     capability: "mcp-start",
     source: "mcp",
@@ -539,6 +541,7 @@ async function startMcpServer(
     cwd,
     pluginId: plan.pluginId,
     pluginPath: plan.pluginPath,
+    extensionKind: plan.extensionKind,
     serverName: plan.serverName,
     transport: plan.config.transport,
     executable: plan.config.transport === "stdio" ? plan.config.command : undefined,
@@ -562,6 +565,7 @@ async function startMcpServer(
     projectDir: cwd,
     sessionId,
     authorization,
+    authorize,
     constraints: executionConstraints
   });
   server = {
@@ -684,7 +688,7 @@ function createMcpToolExecutor(
       const preparedArguments = prepareMcpArguments(params, tool.inputSchema);
       const hydratedArguments = hydrateMcpSensitiveValues(preparedArguments, secrets);
       const toolArguments = isObject(hydratedArguments) ? hydratedArguments : {};
-      if (plan.coreService !== "browser") await enforceExecutionAsync({
+      if (plan.coreService !== "browser") await createMcpAuthorizer(plan, getCwd())({
         projectDir: getCwd(), capability: "mcp-invoke", source: "mcp", operation: "invoke",
         resource: `${plan.serverName}:${tool.name}`, sessionId: getSessionId(),
         usesSecret: collectSensitiveValues(toolArguments, tool.inputSchema).length > 0
@@ -1145,6 +1149,7 @@ function runtimePlanFileForCwd(cwd: string): string {
 function isMcpServerPlan(value: unknown): value is McpServerPlan {
   if (!isObject(value) || !isObject(value.config)) return false;
   return (
+    (value.extensionKind === undefined || value.extensionKind === "plugin" || value.extensionKind === "app") &&
     (value.projectId === undefined || typeof value.projectId === "string") &&
     typeof value.pluginId === "string" &&
     typeof value.pluginName === "string" &&
@@ -1231,11 +1236,13 @@ function qualifiedMcpToolName(plan: McpServerPlan, name: string): string {
 }
 
 function mcpServerKey(plan: McpServerPlan): string {
-  return `${plan.pluginId}:${plan.serverName}`;
+  return `${plan.extensionKind ?? "core"}:${plan.pluginId}:${plan.serverName}`;
 }
 
 function mcpRuntimeId(cwd: string, plan: McpServerPlan): string {
   const identity = JSON.stringify({
+    agentDir: plan.agentDir,
+    extensionKind: plan.extensionKind,
     cwd: pathKey(cwd),
     projectId: plan.projectId,
     pluginId: plan.pluginId,

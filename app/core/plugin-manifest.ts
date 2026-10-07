@@ -1,21 +1,22 @@
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { agentDir } from "./paths.ts";
+import { extensionInstallations } from "./extension-installations.ts";
 import { isSameOrInsideDirectory } from "./path-utils.ts";
 import type {
   JsonValue,
   UiMcpServerConfig,
   UiMcpToolConfig,
   UiPluginChannel,
-  UiPluginConfigState,
+  UiExtensionConfigState,
   UiPluginLifecycle,
-  UiPluginManifest,
+  UiExtensionManifest,
   UiPluginPanel,
-  UiPluginProjectService,
+  UiExtensionProjectService,
   UiPluginSecretProvider,
   UiPluginSecrets,
   UiResolvedPluginSecrets,
-  UiPluginServerApi
+  UiExtensionServerApi
 } from "./types.ts";
 import { readSecretAction, readSecretRef } from "./secret-ref.ts";
 import { configDefaults as readPluginConfigDefaults, diffConfig as diffJsonConfig, mergeConfig as deepMergeJson, readConfigHints as readUiHints, readConfigPanel as readPluginConfigPanel, readExtensionConfigState, setExtensionEntry, extensionEntry, readSettingsRecord } from "./extension-settings.ts";
@@ -50,27 +51,33 @@ export function extensionPluginName(extensionPath: string): string {
   return extension ? basename(name, extension) : name;
 }
 
-export function readPluginManifest(extensionPath: string): UiPluginManifest {
-  const rootPath = pluginRootPath(extensionPath);
-  for (const fileName of manifestFileNames) {
-    const manifestPath = join(rootPath, fileName);
-    if (!existsSync(manifestPath)) continue;
-    const raw = readJsonObject(manifestPath);
-    if (raw.apps !== undefined) throw new Error("Applications belong in apps directories with app.json, not plugin.json");
-    const fallbackId = basename(rootPath);
-    const id = readNonEmptyString(raw.id) ?? fallbackId;
-    return {
+export function parseExtensionManifest(raw: SettingsRecord, rootPath: string, kind: "plugin" | "app"): UiExtensionManifest {
+  if (raw.runtime !== undefined) throw new Error("Use top-level runtimeEntries, projectServices and serverApis");
+  if (raw.directoryAccess !== undefined && !isDirectoryAccessScope(raw.directoryAccess)) throw new Error("Invalid extension directoryAccess");
+  if (raw.dataScopes !== undefined && (!Array.isArray(raw.dataScopes) || raw.dataScopes.some(scope => !["project", "global", "system"].includes(String(scope))))) throw new Error("Invalid extension dataScopes");
+  if (raw.lifecycle !== undefined && !["static", "lazy", "project"].includes(String(raw.lifecycle))) throw new Error("Invalid extension lifecycle");
+  const id = readNonEmptyString(raw.id) ?? basename(rootPath);
+  const manifestPath = join(rootPath, kind === "app" ? "app.json" : "plugin.json");
+  return {
       id,
       name: readNonEmptyString(raw.name),
       description: readNonEmptyString(raw.description),
       version: readNonEmptyString(raw.version),
       lifecycle: readPluginLifecycle(raw.lifecycle),
-      format: "plugin",
+      format: kind,
       manifestPath,
       skills: readStringArray(raw.skills),
       directoryAccess: isDirectoryAccessScope(raw.directoryAccess) ? raw.directoryAccess : defaultDirectoryAccessScope,
       dataScopes: normalizeExtensionDataScopes(raw.dataScopes),
-      runtimeEntries: readStringArray(raw.runtimeEntries),
+      // Pi packages without an explicit list use the native package entry.
+      // Keeping this default in the shared manifest parser makes plugins and
+      // Apps enter the same resource-loader path; only the manifest file name
+      // and UI declarations distinguish them.
+      runtimeEntries: readStringArray(raw.runtimeEntries).length > 0
+        ? readStringArray(raw.runtimeEntries)
+        : existsSync(join(rootPath, "index.ts"))
+          ? ["./index.ts"]
+          : existsSync(join(rootPath, "index.js")) ? ["./index.js"] : [],
       projectServices: readProjectServices(raw.projectServices),
       serverApis: readServerApis(raw.serverApis),
       configPanel: readPluginConfigPanel(raw.configPanel),
@@ -86,9 +93,20 @@ export function readPluginManifest(extensionPath: string): UiPluginManifest {
       configSchema: toJsonValue(raw.configSchema),
       uiHints: readUiHints(raw.uiHints)
     };
+}
+
+export function readPluginManifest(extensionPath: string): UiExtensionManifest {
+  const rootPath = pluginRootPath(extensionPath);
+  for (const fileName of manifestFileNames) {
+    const manifestPath = join(rootPath, fileName);
+    if (!existsSync(manifestPath)) continue;
+    const raw = readJsonObject(manifestPath);
+    if (raw.apps !== undefined) throw new Error("Applications belong in apps directories with app.json, not plugin.json");
+    return parseExtensionManifest(raw, rootPath, "plugin");
   }
 
-  const fallbackId = basename(rootPath);
+  const directEntry = existsSync(extensionPath) && statSync(extensionPath).isFile();
+  const fallbackId = directEntry ? basename(extensionPath, extname(extensionPath)) : basename(rootPath);
   return {
     id: fallbackId,
     lifecycle: "lazy",
@@ -96,7 +114,7 @@ export function readPluginManifest(extensionPath: string): UiPluginManifest {
     skills: [],
     directoryAccess: defaultDirectoryAccessScope,
     dataScopes: ["project"],
-    runtimeEntries: [],
+    runtimeEntries: directEntry ? [`./${basename(extensionPath)}`] : [],
     projectServices: {},
     serverApis: {},
     uiPanels: [],
@@ -213,8 +231,8 @@ function readPluginSecretProvider(value: unknown): UiPluginSecretProvider | unde
   return { provider, entry, factory };
 }
 
-export function readPluginConfigState(projectDir: string, pluginId: string, manifest?: UiPluginManifest, agentDirPath = agentDir): UiPluginConfigState {
-  return readExtensionConfigState(projectDir, agentDirPath, "plugins", pluginId, manifest?.configSchema);
+export function readPluginConfigState(projectDir: string, pluginId: string, manifest?: UiExtensionManifest, agentDirPath = agentDir): UiExtensionConfigState {
+  return readExtensionConfigState(projectDir, agentDirPath, "plugins", pluginId, manifest?.configSchema, hasProjectPlugin(projectDir, agentDirPath, pluginId));
 }
 
 export function setPluginEnabled(settings: SettingsRecord, pluginId: string, enabled: boolean): void {
@@ -232,7 +250,7 @@ export function isExtensionAllowedByPluginSettings(cwd: string, agentDirPath: st
 }
 
 export function readPluginEnableState(cwd: string, agentDirPath: string, pluginId: string): PluginEnableState {
-  const globalEnabled = readPluginEnabled(readSettingsRecord(join(agentDirPath, "settings.json")), pluginId);
+  const globalEnabled = hasProjectPlugin(cwd, agentDirPath, pluginId) ? undefined : readPluginEnabled(readSettingsRecord(join(agentDirPath, "settings.json")), pluginId);
   const projectEnabled = readPluginEnabled(readSettingsRecord(join(cwd, ".pi", "settings.json")), pluginId);
   const loadEnabled = projectEnabled !== undefined ? projectEnabled : globalEnabled === true;
   return {
@@ -242,6 +260,13 @@ export function readPluginEnableState(cwd: string, agentDirPath: string, pluginI
     globalConfigured: globalEnabled !== undefined,
     projectConfigured: projectEnabled !== undefined
   };
+}
+
+function hasProjectPlugin(cwd: string, agentDirPath: string, id: string): boolean {
+  return extensionInstallations(cwd, agentDirPath, "plugin").some(resource => {
+    if (resource.scope !== "project") return false;
+    try { return readPluginManifest(resource.path).id === id; } catch { return false; }
+  });
 }
 
 export function readPluginSkillPaths(extensionPath: string): string[] {
@@ -294,9 +319,9 @@ function readPluginConfig(settings: SettingsRecord, pluginId: string): Record<st
   return sanitizeJsonObject(entry.config);
 }
 
-function readPluginToolMetadata(value: unknown): UiPluginManifest["toolMetadata"] {
+function readPluginToolMetadata(value: unknown): UiExtensionManifest["toolMetadata"] {
   if (!isRecord(value)) return {};
-  const result: UiPluginManifest["toolMetadata"] = {};
+  const result: UiExtensionManifest["toolMetadata"] = {};
   for (const [toolName, rawMetadata] of Object.entries(value)) {
     const name = readNonEmptyString(toolName);
     if (!name || !isRecord(rawMetadata)) continue;
@@ -309,7 +334,7 @@ function readPluginToolMetadata(value: unknown): UiPluginManifest["toolMetadata"
   return result;
 }
 
-function readPluginActivation(value: unknown): UiPluginManifest["activation"] {
+function readPluginActivation(value: unknown): UiExtensionManifest["activation"] {
   if (!isRecord(value)) return undefined;
   const onCapabilities = readStringArray(value.onCapabilities)
     .filter((item): item is "provider" | "channel" | "tool" | "hook" => item === "provider" || item === "channel" || item === "tool" || item === "hook");
@@ -326,9 +351,9 @@ function readPluginActivation(value: unknown): UiPluginManifest["activation"] {
   return Object.values(activation).some((item) => item !== undefined && (!Array.isArray(item) || item.length > 0)) ? activation : undefined;
 }
 
-function readPluginCapabilitySets(value: unknown): UiPluginManifest["capabilitySets"] {
+function readPluginCapabilitySets(value: unknown): UiExtensionManifest["capabilitySets"] {
   if (!Array.isArray(value)) return [];
-  const sets: UiPluginManifest["capabilitySets"] = [];
+  const sets: UiExtensionManifest["capabilitySets"] = [];
   const seen = new Set<string>();
   for (const rawSet of value) {
     if (!isRecord(rawSet)) continue;
@@ -414,9 +439,9 @@ function readPluginLifecycle(value: unknown): UiPluginLifecycle {
   return "lazy";
 }
 
-function readProjectServices(value: unknown): Record<string, UiPluginProjectService> {
+function readProjectServices(value: unknown): Record<string, UiExtensionProjectService> {
   if (!isRecord(value)) return {};
-  const result: Record<string, UiPluginProjectService> = {};
+  const result: Record<string, UiExtensionProjectService> = {};
   for (const [serviceId, rawService] of Object.entries(value)) {
     const normalizedServiceId = normalizeServiceId(serviceId);
     if (!normalizedServiceId || !isRecord(rawService)) continue;
@@ -433,16 +458,16 @@ function readProjectServices(value: unknown): Record<string, UiPluginProjectServ
   return result;
 }
 
-function readServerApis(value: unknown): Record<string, UiPluginServerApi> {
+function readServerApis(value: unknown): Record<string, UiExtensionServerApi> {
   if (!isRecord(value)) return {};
-  const result: Record<string, UiPluginServerApi> = {};
+  const result: Record<string, UiExtensionServerApi> = {};
   for (const [apiId, rawApi] of Object.entries(value)) {
     const normalizedApiId = normalizeServiceId(apiId);
     if (!normalizedApiId || !isRecord(rawApi)) continue;
     const entry = readNonEmptyString(rawApi.entry);
     const handler = readNonEmptyString(rawApi.handler);
     if (!entry || !handler) continue;
-    result[normalizedApiId] = { entry, handler };
+    result[normalizedApiId] = { entry, handler, transport: rawApi.transport === "http" ? "http" : "json" };
   }
   return result;
 }

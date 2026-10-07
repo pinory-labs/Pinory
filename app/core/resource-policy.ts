@@ -1,4 +1,5 @@
-import { appSkillPaths } from "./apps/registry.ts";
+import { discoverExtensionResources } from "./extension-discovery.ts";
+import { resolveExtensionRuntimeEntry } from "./extension-assets.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import {
@@ -20,8 +21,6 @@ import {
 import { ensureMcpToolMetadata } from "./mcp-cache.ts";
 import { enabledCapabilityKinds } from "./model-config.ts";
 import { collectMcpServerPlans, defaultMcpPlanPath, hasMcpServers, mcpBridgeExtensionDir, writeMcpRuntimePlan } from "./mcp-plan.ts";
-import { discoverPluginResources } from "./plugin-discovery.ts";
-import { readPluginSkillPaths } from "./plugin-manifest.ts";
 import { buildDirectoryRestrictionPrompt, readProjectRuntimeSettings } from "./project-settings.ts";
 import { governedCodemodeExtension } from "./governed-codemode.ts";
 import { findProjectNameByPath } from "./project-store.ts";
@@ -66,8 +65,7 @@ export async function createPinoryResourceOptions(options: {
       join(options.agentDir, "skills"),
       join(options.cwd, ".pi", "skills")
     ]),
-    ...enabledExtensionPaths.flatMap((extensionPath) => readPluginSkillPaths(extensionPath)),
-    ...appSkillPaths(options.cwd, options.agentDir)
+    ...discoverExtensionResources(options).flatMap(resource => resource.manifest.skills.map(entry => resolve(resource.path, entry)))
   ]);
   // Management queries need Skill metadata without preparing any executable resources.
   if (options.catalogOnly) return {
@@ -129,9 +127,8 @@ async function collectEnabledExtensionPaths(
   agentDir: string,
   _settingsManager: SettingsManager
 ): Promise<string[]> {
-  return dedupePaths([
-    ...discoverPluginResources({ cwd, agentDir }).map((resource) => resource.path)
-  ]);
+  return dedupePaths(discoverExtensionResources({ cwd, agentDir }).flatMap(resource =>
+    resource.manifest.runtimeEntries.map(entry => resolveExtensionRuntimeEntry(resource.path, entry).entryPath)));
 }
 
 function buildSystemPrompt(cwd: string, agentDir: string): string | undefined {

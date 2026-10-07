@@ -19,12 +19,13 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import type { AppWorkspaceTab } from "../../shared/apps";
-import type { FilePreview, ProjectFile } from "../app/types";
+import { fileUrl } from "./client";
+type AppNavigation = { path: string; type: "file" | "folder"; revision: number };
+import type { FilePreview, ProjectFile } from "./types";
 import FileWorkspace from "./FileWorkspace.vue";
 import FilePreviewPanel from "./FilePreviewPanel.vue";
 
-const props = withDefaults(defineProps<{ projectId: string; projectPath: string; refreshKey?: number; navigation?: AppWorkspaceTab["navigation"]; active?: boolean; config?: Record<string, unknown> }>(), { refreshKey: 0, active: true, config: () => ({}) });
+const props = withDefaults(defineProps<{ projectId: string; projectPath: string; refreshKey?: number; navigation?: AppNavigation; active?: boolean; config?: Record<string, unknown> }>(), { refreshKey: 0, active: true, config: () => ({}) });
 const emit = defineEmits<{ close: []; dirty: [value: boolean]; reference: [entry: ProjectFile]; changed: [reloaded: boolean]; image: [value: { src: string; downloadUrl: string; name: string; path: string; mimeType: string; size: number }] }>();
 const preview = ref<FilePreview | null>(null);
 const previewPath = ref("");
@@ -44,7 +45,7 @@ let requestRevision = 0;
 let alive = true;
 const dirty = computed(() => saving.value || (editing.value && draft.value !== (preview.value?.content ?? "")));
 watch(() => dirty.value || workspaceDirty.value, value => emit("dirty", value), { immediate: true, flush: "sync" });
-const downloadUrl = computed(() => `/api/file-download?${new URLSearchParams({ projectId: props.projectId, path: previewPath.value })}`);
+const downloadUrl = computed(() => fileUrl("download", { path: previewPath.value }));
 const sourceUrl = computed(() => preview.value?.contentBase64 ? `data:${preview.value.mime};base64,${preview.value.contentBase64}` : downloadUrl.value + "&inline=1");
 
 function requestPreview(entry: ProjectFile) {
@@ -55,7 +56,7 @@ async function loadPreview(entry: ProjectFile) {
   const revision = ++requestRevision;
   const projectId = props.projectId;
   try {
-    const response = await fetch(`/api/file-preview?${new URLSearchParams({ projectId, path: entry.path })}`, { signal: controller.signal });
+    const response = await fetch(fileUrl("preview", { path: entry.path }), { signal: controller.signal });
     const result = await response.json() as FilePreview & { error?: string };
     if (!alive || revision !== requestRevision || projectId !== props.projectId) return;
     if (!response.ok || result.error) throw new Error(result.error ?? `HTTP ${response.status}`);
@@ -84,7 +85,7 @@ async function save() {
   const target = preview.value, path = previewPath.value, content = draft.value, projectId = props.projectId;
   saving.value = true; status.value = "";
   try {
-    const response = await fetch("/api/file-text", { method: "PATCH", headers: { "Content-Type": "application/json" },
+    const response = await fetch(fileUrl("text"), { method: "PATCH", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ projectId, path, content }), signal: controller.signal });
     const result = await response.json() as { preview?: FilePreview; reloaded?: boolean; error?: string };
     if (!alive || props.projectId !== projectId) return;

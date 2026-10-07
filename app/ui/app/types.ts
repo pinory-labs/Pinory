@@ -43,18 +43,6 @@ export type ProjectFile = {
   hasChildren?: boolean;
 };
 
-export type ProjectDirectoryPage = {
-  path: string;
-  entries: ProjectFile[];
-  nextCursor?: string;
-};
-
-export type ProjectSearchResult = {
-  entries: ProjectFile[];
-  truncated: boolean;
-  scanned: number;
-};
-
 export type GitReviewFileStatus = "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflicted";
 
 export type GitReviewFile = {
@@ -138,7 +126,7 @@ export type PluginManifest = {
   manifestPath?: string;
   skills: string[];
   runtimeEntries: string[];
-  projectServices: Record<string, PluginProjectService>;
+  projectServices: Record<string, ExtensionProjectService>;
   configPanel?: PluginConfigPanel;
   uiPanels: PluginPanel[];
   secrets?: PluginSecrets;
@@ -178,7 +166,7 @@ export type PluginPanel = {
   order: number;
 };
 
-export type PluginProjectService = {
+export type ExtensionProjectService = {
   entry: string;
   start: string;
   stop?: string;
@@ -306,22 +294,6 @@ export type ToolEntry = {
   description: string;
   active: boolean;
   schemaTokens?: number;
-};
-
-export type FilePreview = {
-  kind: "text" | "image" | "video" | "audio" | "pdf" | "docx" | "binary";
-  path: string;
-  name: string;
-  size: number;
-  mime: string;
-  language: string;
-  content?: string;
-  contentBase64?: string;
-  width?: number;
-  height?: number;
-  imagePreviewBlocked?: boolean;
-  truncated?: boolean;
-  message?: string;
 };
 
 export type ConfigSummary = {

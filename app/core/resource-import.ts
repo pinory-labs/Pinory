@@ -3,6 +3,8 @@ import { cpSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } fro
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { agentDir } from "./paths.ts";
 import { readAppManifest } from "./apps/manifest.ts";
+import { readPluginManifest } from "./plugin-manifest.ts";
+import { extensionDataScopeError } from "./extension-installations.ts";
 
 export type ResourceImportKind = "app" | "plugin" | "skill";
 export type ResourceImportScope = "global" | "project";
@@ -70,6 +72,8 @@ export function previewResourceImport(options: ResourceImportOptions): ResourceI
   if (options.kind === "app") {
     if (!sourceStat.isDirectory()) throw new Error("应用来源必须是包含 app.json 的目录");
     const manifest = readAppManifest(sourcePath);
+    const dataError = extensionDataScopeError(manifest.dataScopes, options.scope);
+    if (dataError) throw new Error(dataError);
     if (options.scope === "project" && manifest.apps.some(app => app.instanceScope === "global")) throw new Error("项目安装的应用不能使用全局实例数据");
     const targetAppsRoot = join(targetRoot, "apps");
     const targetPath = assertTargetPath(join(targetAppsRoot, manifest.id), targetAppsRoot);
@@ -104,7 +108,11 @@ export async function applyResourceImport(options: ResourceImportApplyOptions): 
       }
     },
     validate(stagePath) {
-      if (preview.kind === "app") readAppManifest(stagePath);
+      if (preview.kind === "app" || preview.kind === "plugin") {
+        const manifest = preview.kind === "app" ? readAppManifest(stagePath) : readPluginManifest(stagePath);
+        const dataError = extensionDataScopeError(manifest.dataScopes, preview.scope);
+        if (dataError) throw new Error(dataError);
+      }
       if (preview.kind === "plugin" && preview.sourceType === "directory") readPluginManifestInfo(stagePath);
       if (preview.kind === "skill" && !existsSync(join(stagePath, "SKILL.md"))) throw new Error("Staged Skill is missing SKILL.md");
     },

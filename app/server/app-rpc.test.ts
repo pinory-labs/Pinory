@@ -13,17 +13,17 @@ const { openAppConnection, closeAppConnection, getAppConnection, invalidateAppCo
 const { setAppAvailable } = await import("../core/apps/registry.ts");
 const { writeProjectRuntimeSettings } = await import("../core/project-settings.ts");
 const { getSecurityRuntime, clearSecurityRuntime } = await import("../core/security/runtime.ts");
-const { installPluginHostApi } = await import("../core/plugin-host-api.ts");
-installPluginHostApi();
+const { installExtensionHostApi } = await import("../core/extension-host-api.ts");
+installExtensionHostApi();
 after(() => { invalidateAppConnections(); clearSecurityRuntime(); rmSync(root, { recursive: true, force: true }); });
 
 function project(name: string) { const directory = join(root, name); mkdirSync(directory); return directory; }
 function install(directory: string) {
   const app = join(directory, ".pi/apps/rpc-fixture"); mkdirSync(join(app, "ui"), { recursive: true });
   writeFileSync(join(app, "ui/index.html"), "<main>fixture</main>");
-  writeFileSync(join(app, "api.mjs"), "export function echo({body, context}) { return {body, project: context.projectDir, id: context.pluginId, kind: context.extensionKind}; }");
+  writeFileSync(join(app, "api.mjs"), "export function echo({body, context}) { return {body, project: context.projectDir, id: context.extensionId, kind: context.extensionKind}; }");
   writeFileSync(join(app, "app.json"), JSON.stringify({ id: "rpc-fixture", apps: [{ id: "main", label: "Fixture", entry: "ui/index.html", adapterVersion: 1, instanceScope: "project", storageVersion: 1 }],
-    runtime: { serverApis: { echo: { entry: "api.mjs", handler: "echo" } } } }));
+    serverApis: { echo: { entry: "api.mjs", handler: "echo" } } }));
 }
 async function serve(t: test.TestContext, directory: string) {
   const server = createServer((request, response) => { void handleAppApi({ request, response,

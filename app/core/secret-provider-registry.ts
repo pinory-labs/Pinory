@@ -4,8 +4,7 @@ import { createHash } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { agentDir } from "./paths.ts";
-import { discoverPluginResources } from "./plugin-discovery.ts";
-import { readPluginConfigState, readPluginManifest } from "./plugin-manifest.ts";
+import { discoverExtensionResources, extensionConfigState, type ExtensionResource } from "./extension-discovery.ts";
 import { isSameOrInsideDirectory } from "./path-utils.ts";
 import type { JsonValue, UiPluginSecretProvider } from "./types.ts";
 import { readSecretField, type SecretRef, type SecretResolveOptions } from "./secret-ref.ts";
@@ -35,6 +34,7 @@ export type SecretProviderFactory = (options: {
 }) => SecretProvider | Promise<SecretProvider>;
 
 type ProviderBinding = {
+  extensionKind: "app" | "plugin";
   projectDir: string;
   pluginId: string;
   pluginPath: string;
@@ -50,7 +50,7 @@ type ProviderModule = Record<string, unknown>;
  */
 export class SecretProviderRegistry {
   private readonly moduleCache = new Map<string, Promise<ProviderModule>>();
-  private readonly providerCache = new Map<string, { pluginId: string; provider: Promise<SecretProvider> }>();
+  private readonly providerCache = new Map<string, { pluginId: string; extensionKind: "app" | "plugin"; provider: Promise<SecretProvider> }>();
 
   async resolve(projectDir: string, secretRef: SecretRef, options: SecretResolveOptions = {}): Promise<string> {
     const field = options.field ?? "secret";
@@ -67,11 +67,11 @@ export class SecretProviderRegistry {
   }
 
   async statuses(projectDir: string): Promise<SecretProviderStatus[]> {
-    const resources = discoverPluginResources({ cwd: projectDir, agentDir, includeDisabled: true });
+    const resources = discoverExtensionResources({ cwd: projectDir, agentDir, includeDisabled: true });
     const results: SecretProviderStatus[] = [];
     for (const resource of resources) {
       if (resource.scope !== "system") continue;
-      const manifest = readPluginManifest(resource.path);
+      const manifest = resource.manifest;
       if (!manifest.secretProvider) continue;
       const provider = manifest.secretProvider;
       if (!resource.enabled) {
@@ -79,7 +79,7 @@ export class SecretProviderRegistry {
         continue;
       }
       try {
-        const binding = this.bindingFromResource(projectDir, resource.path, manifest.id, provider);
+        const binding = this.bindingFromResource(projectDir, resource, provider);
         const status = await (await this.createProvider(binding)).status();
         results.push({
           provider: provider.provider,
@@ -132,10 +132,11 @@ export class SecretProviderRegistry {
     if ((await this.approvalStatus(projectDir, secretRef)).requiresUnlock) throw new Error("保险库仍处于锁定状态。");
   }
 
-  async invalidate(pluginId?: string): Promise<void> {
+  async invalidate(pluginId?: string, extensionKind?: "app" | "plugin"): Promise<void> {
     const providers: Promise<SecretProvider>[] = [];
     for (const [key, cached] of this.providerCache) {
       if (pluginId && cached.pluginId !== pluginId) continue;
+      if (extensionKind && cached.extensionKind !== extensionKind) continue;
       this.providerCache.delete(key);
       providers.push(cached.provider);
     }
@@ -147,12 +148,12 @@ export class SecretProviderRegistry {
   }
 
   private findBinding(projectDir: string, providerName: string): ProviderBinding {
-    const matches = discoverPluginResources({ cwd: projectDir, agentDir })
+    const matches = discoverExtensionResources({ cwd: projectDir, agentDir })
       .filter((resource) => resource.scope === "system")
       .map((resource) => {
-        const manifest = readPluginManifest(resource.path);
+        const manifest = resource.manifest;
         return manifest.secretProvider?.provider === providerName
-          ? this.bindingFromResource(projectDir, resource.path, manifest.id, manifest.secretProvider)
+          ? this.bindingFromResource(projectDir, resource, manifest.secretProvider)
           : undefined;
       })
       .filter((binding): binding is ProviderBinding => binding !== undefined);
@@ -160,15 +161,9 @@ export class SecretProviderRegistry {
     return matches[0]!;
   }
 
-  private bindingFromResource(
-    projectDir: string,
-    pluginPath: string,
-    pluginId: string,
-    provider: UiPluginSecretProvider
-  ): ProviderBinding {
-    const manifest = readPluginManifest(pluginPath);
-    const config = readPluginConfigState(projectDir, pluginId, manifest).effective;
-    return { projectDir, pluginId, pluginPath, provider, config };
+  private bindingFromResource(projectDir: string, resource: ExtensionResource, provider: UiPluginSecretProvider): ProviderBinding {
+    const config = extensionConfigState(projectDir, agentDir, resource).effective;
+    return { projectDir, extensionKind: resource.kind, pluginId: resource.manifest.id, pluginPath: resource.path, provider, config };
   }
 
   private async createProvider(binding: ProviderBinding): Promise<SecretProvider> {
@@ -178,7 +173,7 @@ export class SecretProviderRegistry {
     const cached = this.providerCache.get(cacheKey);
     if (cached) return cached.provider;
     const provider = this.instantiateProvider(binding, entryPath);
-    this.providerCache.set(cacheKey, { pluginId: binding.pluginId, provider });
+    this.providerCache.set(cacheKey, { pluginId: binding.pluginId, extensionKind: binding.extensionKind, provider });
     try {
       return await provider;
     } catch (error) {
@@ -194,7 +189,7 @@ export class SecretProviderRegistry {
     const provider = await (factory as SecretProviderFactory)({
       projectDir: binding.projectDir,
       pluginId: binding.pluginId,
-      dataDir: extensionDataPath(dirname(agentDir), binding.pluginId),
+      dataDir: extensionDataPath(dirname(agentDir), binding.pluginId, binding.extensionKind),
       config: binding.config
     });
     if (!provider || typeof provider.resolve !== "function" || typeof provider.status !== "function") {
@@ -217,7 +212,7 @@ export class SecretProviderRegistry {
 
 function providerCacheKey(binding: ProviderBinding, entryPath: string): string {
   const configHash = createHash("sha256").update(JSON.stringify(binding.config)).digest("hex").slice(0, 24);
-  return `${binding.projectDir}:${binding.pluginId}:${entryPath}:${statSync(entryPath).mtimeMs}:${configHash}`;
+  return `${binding.projectDir}:${binding.extensionKind}:${binding.pluginId}:${entryPath}:${statSync(entryPath).mtimeMs}:${configHash}`;
 }
 
 function resolveProviderEntry(pluginPath: string, entry: string): string | undefined {

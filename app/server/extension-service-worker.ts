@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { isSameOrInsideDirectory, pathKey } from "../core/path-utils.ts";
 import { authorizeExecutionAsync, type ExecutionRequest } from "../core/execution-policy.ts";
-import { createPluginHostApi } from "../core/plugin-host-api.ts";
+import { createExtensionHostApi } from "../core/extension-host-api.ts";
 import { getSecurityRuntime } from "../core/security/runtime.ts";
 import { ExecutionRunner, type AuthorizedExecution, type ManagedExecutionProcess } from "../core/security/runner.ts";
 import { RunnerWorker, planRunnerWorker } from "../core/security/worker-client.ts";
@@ -11,28 +11,30 @@ import { withSecurityContext } from "../core/security/context.ts";
 import type { HostMcpConnection } from "../core/mcp-client.ts";
 import { createMcpConnection } from "../core/mcp-client.ts";
 import { createSystemPrincipal } from "../core/security/broker.ts";
-import { replaceManagedResource } from "../core/plugin-lifecycle-coordinator.ts";
+import { replaceManagedResource } from "../core/extension-lifecycle-coordinator.ts";
 import { readProjectRuntimeSettings } from "../core/project-settings.ts";
-import { readPluginManifest } from "../core/plugin-manifest.ts";
-import { discoverPluginResources } from "../core/plugin-discovery.ts";
+import { discoverExtensionResources, extensionConfigState } from "../core/extension-discovery.ts";
+import type { ExtensionKind } from "../shared/extension-runtime.ts";
 import { agentDir } from "../core/paths.ts";
 
-export type PluginServiceWorker = { pid: number | undefined; start: () => Promise<void>; stop: (reason: "reload" | "shutdown") => Promise<void> };
+export type ExtensionServiceWorker = { pid: number | undefined; start: () => Promise<void>; stop: (reason: "reload" | "shutdown") => Promise<void> };
 
-export async function createPluginServiceWorker(options: {
-  projectDir: string; pluginId: string; serviceId: string; entryPath: string; pluginPath: string;
+export async function createExtensionServiceWorker(options: {
+  extensionKind?: ExtensionKind; projectDir: string; pluginId: string; serviceId: string; entryPath: string; pluginPath: string;
   startName: string; stopName?: string; authorization: AuthorizedExecution;
-}): Promise<PluginServiceWorker> {
+}): Promise<ExtensionServiceWorker> {
   const { projectDir, pluginId, serviceId, authorization } = options;
-  const pluginManifest = readPluginManifest(options.pluginPath);
+  const extensionKind = options.extensionKind ?? "plugin";
+  const resource = discoverExtensionResources({ cwd: projectDir, agentDir, includeDisabled: true }).find(item => item.kind === extensionKind && pathKey(item.path) === pathKey(options.pluginPath));
+  if (!resource?.enabled || resource.error) throw new Error("Extension service is unavailable");
+  const pluginManifest = resource.manifest;
   const directoryAccess = pluginManifest.directoryAccess;
-  const installationScope = discoverPluginResources({ cwd: projectDir, agentDir, includeDisabled: true, tolerateInvalid: true })
-    .find(resource => pathKey(resource.path) === pathKey(options.pluginPath))?.scope ?? "project";
+  const installationScope = resource.scope;
   const plan = planRunnerWorker(projectDir, authorization, options.pluginPath);
   const constraints = authorization.result.snapshot.effectiveConstraints;
-  const host = createPluginHostApi({ pluginId, cwd: projectDir });
-  const chain = [...authorization.request.principal.chain.filter(item => item.kind !== "plugin"),
-    authorization.request.principal.chain.find(item => item.kind === "plugin" && item.id === pluginId) ?? { kind: "plugin" as const, id: pluginId }];
+  const host = createExtensionHostApi({ extensionId: pluginId, cwd: projectDir, extensionKind });
+  const chain = [...authorization.request.principal.chain.filter(item => item.kind !== extensionKind),
+    authorization.request.principal.chain.find(item => item.kind === extensionKind && item.id === pluginId) ?? { kind: extensionKind, id: pluginId }];
   const children = new Map<string, ManagedExecutionProcess>();
   const connections = new Map<string, HostMcpConnection>();
   const controller = new AbortController();
@@ -53,8 +55,8 @@ export async function createPluginServiceWorker(options: {
     return Math.min(typeof value === "number" ? value : fallback, limit ?? fallback);
   };
   const authorize = (request: Omit<ExecutionRequest, "projectDir" | "source">, signal?: AbortSignal) => authorizeExecutionAsync({
-    ...request, projectDir, source: "plugin", background: true, chain,
-    directoryAccess, extensionId: pluginId, extensionKind: "plugin",
+    ...request, projectDir, source: extensionKind, background: true, chain,
+    directoryAccess, extensionId: pluginId, extensionKind,
     extensionDataScopes: pluginManifest.dataScopes, extensionInstallationScope: installationScope,
     sessionId: authorization.request.principal.sessionId, taskId: authorization.request.principal.taskId,
     parentRequestId: authorization.request.principal.requestId,
@@ -94,6 +96,7 @@ export async function createPluginServiceWorker(options: {
     worker = await RunnerWorker.start(getSecurityRuntime(projectDir).broker, authorization, plan, async (method, { value, signal }) => {
       if (controller.signal.aborted) throw new Error("Plugin worker is stopping");
       switch (method) {
+        case "browser.call": return await withSecurityContext({ projectDir, chain, constraints, background: true, signal }, () => host.browser.call(value.name, value.args, { signal }));
         case "security.enforceExecution": {
           const allowed = ["file-read", "file-write", "command-execute", "network-access", "mcp-start", "mcp-invoke", "plugin-run", "credential-use", "background-task", "codemode", "process-management"];
           if (!value || !allowed.includes(value.capability)) throw new Error("Unknown worker capability");
@@ -141,7 +144,7 @@ export async function createPluginServiceWorker(options: {
         }
         case "channel.registerNotifyHandler":
           unregister?.(); unregister = host.channel.registerNotifyHandler({ cwd: projectDir, pluginId,
-            handler: request => worker.rpc.call("plugin.notify", { ...request, cwd: plan.projectDir }) }); return;
+            handler: request => worker.rpc.call("extension.notify", { ...request, cwd: plan.projectDir }) }); return;
         case "channel.unregisterNotifyHandler": unregister?.(); unregister = undefined; return;
         case "channel.sendNotification":
           await authorize({ capability: "network-access", operation: method, resourceKind: "generic", resource: pluginId }, signal);
@@ -152,9 +155,9 @@ export async function createPluginServiceWorker(options: {
           return await withSecurityContext({ projectDir, chain, constraints, background: true, parentRequestId: authorization.request.principal.requestId, signal }, () => fn({ ...value, cwd: projectDir }));
         }
         case "channel.shutdownReplyWorkers": host.channel.shutdownReplyWorkers(projectDir); return;
-        case "plugins.replaceResource": {
-          if (!value || value.scope !== "project" || !["plugin", "skill"].includes(value.kind) || !Array.isArray(value.files)
-            || value.files.length > 2000 || value.resourceId === pluginId) throw new Error("Invalid worker resource transaction");
+        case "extensions.replaceResource": {
+          if (!value || value.scope !== "project" || !["app", "plugin", "skill"].includes(value.kind) || !Array.isArray(value.files)
+            || value.files.length > 2000 || value.resourceId === pluginId && value.kind === extensionKind) throw new Error("Invalid worker resource transaction");
           const files = new Map<string, Buffer>(); let bytes = 0;
           for (const file of value.files) {
             if (typeof file.path !== "string" || typeof file.data !== "string" || file.path.split(/[\\/]/).some((part: string) => !part || part === "." || part === ".." || /[<>:"|?*\x00-\x1f]/.test(part))) throw new Error("Invalid staged file path");
@@ -163,9 +166,9 @@ export async function createPluginServiceWorker(options: {
             files.set(file.path, data);
           }
           const permitted = await getSecurityRuntime(projectDir).approvals.request({
-            capability: "plugin.install", operation: "worker.resource.replace", resource: { kind: "plugin", plugin: value.resourceId },
+            capability: "extension.install", operation: "worker.resource.replace", resource: { kind: "generic", value: `${value.kind}:${value.resourceId}` },
             principal: createSystemPrincipal({ projectId: projectDir, projectPath: projectDir, chain }),
-            source: "plugin", parentRequestId: authorization.request.principal.requestId, constraints, approvalRequired: true
+            source: extensionKind, parentRequestId: authorization.request.principal.requestId, constraints, approvalRequired: true
           }, undefined, AbortSignal.any([signal, controller.signal]), readProjectRuntimeSettings(projectDir).approvalMode !== "off");
           if (permitted.effect !== "allow") throw new Error("Worker resource replacement was denied");
           return await replaceManagedResource({ projectDir, kind: value.kind, scope: "project", resourceId: value.resourceId, overwrite: value.overwrite === true,
@@ -177,16 +180,17 @@ export async function createPluginServiceWorker(options: {
     worker.onclose = () => { void cleanup(); };
     const entryRelative = relative(options.pluginPath, options.entryPath);
     if (!isSameOrInsideDirectory(options.pluginPath, options.entryPath)) throw new Error("Plugin entry must remain inside its approved code directory");
-    await worker.rpc.call("plugin.init", {
-      projectDir: plan.projectDir, pluginId, serviceId, pluginPath: plan.pluginPath,
+    await worker.rpc.call("extension.init", {
+      projectDir: plan.projectDir, extensionKind, pluginId, serviceId, pluginPath: plan.pluginPath,
       entryPath: plan.projectDir === "/workspace" ? `${plan.pluginPath}/${entryRelative.replaceAll("\\", "/")}` : options.entryPath,
       startName: options.startName, stopName: options.stopName
+      , resource: { ...resource, path: plan.pluginPath }, config: extensionConfigState(projectDir, agentDir, resource)
     }, { timeoutMs: 15_000 });
     return {
       get pid() { return worker.pid; },
-      start: () => worker.rpc.call("plugin.start"),
+      start: () => worker.rpc.call("extension.start"),
       async stop(reason) {
-        try { await worker.rpc.call("plugin.stop", { reason }, { timeoutMs: 5000 }); }
+        try { await worker.rpc.call("extension.stop", { reason }, { timeoutMs: 5000 }); }
         finally { await cleanup(); await worker.close(); }
       }
     };

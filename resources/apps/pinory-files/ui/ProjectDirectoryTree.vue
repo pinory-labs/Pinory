@@ -56,8 +56,8 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import { fetchProjectDirectory, normalizeProjectPath } from "../app/project-file-api";
-import type { ProjectDirectoryPage, ProjectFile } from "../app/types";
+import { fetchProjectDirectory, normalizeProjectPath } from "./file-api";
+import type { ProjectDirectoryPage, ProjectFile } from "./types";
 
 type TreeRow =
   | { kind: "entry"; key: string; depth: number; entry: ProjectFile }

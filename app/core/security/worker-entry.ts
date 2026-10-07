@@ -3,7 +3,7 @@ import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { WorkerRpc } from "./worker-rpc.ts";
 import { createNetworkMcpClient } from "../mcp-network-client.ts";
-import { createWorkerPluginApi } from "./plugin-worker-api.ts";
+import { createWorkerExtensionApi } from "./extension-worker-api.ts";
 import type { HostMcpConnection } from "../mcp-client.ts";
 
 if (process.env.PINORY_RUNNER_MANAGED !== "1") throw new Error("Security worker must be launched by ExecutionRunner");
@@ -12,7 +12,7 @@ const protocolWrite = process.stdout.write.bind(process.stdout);
 const output = new Writable({ write(chunk, _encoding, done) { protocolWrite(chunk, done); } });
 process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
 let network: HostMcpConnection | undefined;
-let plugin: ReturnType<typeof createWorkerPluginApi> | undefined;
+let plugin: ReturnType<typeof createWorkerExtensionApi> | undefined;
 let moduleValue: Record<string, unknown> | undefined;
 let pluginContext: any;
 const rpc = new WorkerRpc(process.stdin, output, async (method, { value, signal }) => {
@@ -28,25 +28,25 @@ const rpc = new WorkerRpc(process.stdin, output, async (method, { value, signal 
     return await network.callTool(value.params, { ...value.options, signal,
       onprogress: value.reportProgress ? item => { void rpc.call("network.progress", { id: value.id, progress: item }).catch(() => {}); } : undefined });
   }
-  if (method === "plugin.init") {
+  if (method === "extension.init") {
     if (network || plugin) throw new Error("Worker already initialized");
-    plugin = createWorkerPluginApi(rpc, value); pluginContext = value;
-    const registry = { get(options: { pluginId: string; cwd?: string }) {
-      if (options.pluginId !== value.pluginId || options.cwd && resolve(options.cwd) !== resolve(value.projectDir)) throw new Error("Plugin host API is bound to its worker principal");
+    plugin = createWorkerExtensionApi(rpc, value); pluginContext = value;
+    const registry = { get(options: { extensionId: string; cwd?: string; extensionKind?: string }) {
+      if (options.extensionId !== value.pluginId || options.extensionKind && options.extensionKind !== value.extensionKind || options.cwd && resolve(options.cwd) !== resolve(value.projectDir)) throw new Error("Extension host API is bound to its worker principal");
       return plugin!.api;
     } };
-    globalThis.__pinoryPluginHostApi = registry;
+    globalThis.__pinoryExtensionHostApi = registry;
     // This import is reached only after the Runner boundary has been established.
     moduleValue = await import(pathToFileURL(value.entryPath).href); return;
   }
-  if (method === "plugin.start" || method === "plugin.stop") {
+  if (method === "extension.start" || method === "extension.stop") {
     if (!plugin || !moduleValue) throw new Error("Plugin worker not initialized");
-    const name = method === "plugin.start" ? pluginContext.startName : pluginContext.stopName;
+    const name = method === "extension.start" ? pluginContext.startName : pluginContext.stopName;
     const fn = name ? moduleValue[name] : undefined;
-    if (typeof fn !== "function" && method === "plugin.start") throw new Error(`Plugin export not found: ${name}`);
-    if (typeof fn === "function") await fn({ cwd: pluginContext.projectDir, projectDir: pluginContext.projectDir, pluginId: pluginContext.pluginId, serviceId: pluginContext.serviceId,
+    if (typeof fn !== "function" && method === "extension.start") throw new Error(`Extension export not found: ${name}`);
+    if (typeof fn === "function") await fn({ cwd: pluginContext.projectDir, projectDir: pluginContext.projectDir, extensionId: pluginContext.pluginId, extensionKind: pluginContext.extensionKind, serviceId: pluginContext.serviceId,
       reason: value?.reason, pinory: plugin.api });
-    if (method === "plugin.stop") await plugin.stop(); return;
+    if (method === "extension.stop") await plugin.stop(); return;
   }
   if (method === "shutdown") { await network?.close(); await plugin?.stop(); setImmediate(() => process.exit(0)); return; }
   if (plugin) return await plugin.handle(method, value);

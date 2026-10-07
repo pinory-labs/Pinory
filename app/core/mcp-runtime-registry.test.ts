@@ -5,7 +5,19 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { hostStateDir } from "./paths.ts";
-import { listMcpRuntimes, registerMcpRuntime } from "./mcp-runtime-registry.ts";
+import { listMcpRuntimes, registerMcpRuntime, stopMcpRuntimes } from "./mcp-runtime-registry.ts";
+
+test("same-ID App and plugin MCP runtimes stop independently", async () => {
+  const rootId = `registry-kind-${process.pid}-${Date.now()}`;
+  const stopped: string[] = [];
+  const registrations = ["app", "plugin"].map(kind => registerMcpRuntime({ ...runtimeOptions(`${rootId}-${kind}`),
+    pluginId: rootId, extensionKind: kind as "app" | "plugin", stop: async () => { stopped.push(kind); } }));
+  try {
+    await stopMcpRuntimes({ pluginId: rootId, extensionKind: "app" }, "test");
+    assert.deepEqual(stopped, ["app"]);
+    assert.equal(listMcpRuntimes({ pluginId: rootId, extensionKind: "plugin" }).length, 1);
+  } finally { await Promise.all(registrations.map(runtime => runtime.unregister("stopped"))); }
+});
 
 test("MCP registry rejects replacement of an active runtime id", async () => {
   const id = `registry-duplicate-${process.pid}-${Date.now()}`;
