@@ -9,7 +9,7 @@ test("task responses and errors cannot overwrite another project or survive disp
   t.mock.method(globalThis, "fetch", () => new Promise<Response>(resolve => pending.push(resolve)));
   const projectId = ref("one"), scope = effectScope();
   const manager = scope.run(() => useTaskManager({ projectId,
-    resources: ref([{ pluginId: "pi-tasks", enabled: true } as ResourceItem]), panelVisible: ref(false), onConfigChanged: async () => {} }))!;
+    resources: ref([{ pluginId: "pinory-tasks", enabled: true } as ResourceItem]), panelVisible: ref(false), onConfigChanged: async () => {} }))!;
   const old = manager.loadTasksConfig();
   projectId.value = "two";
   const current = manager.loadTasksConfig();
@@ -38,7 +38,7 @@ test("silent task refresh preserves the edited form", async (t) => {
   t.mock.method(globalThis, "fetch", async () => Response.json({ tasks: [], runs: [], tickIntervalMs: 1000 }));
   const scope = effectScope();
   const manager = scope.run(() => useTaskManager({ projectId: ref("one"),
-    resources: ref([{ pluginId: "pi-tasks", enabled: true } as ResourceItem]), panelVisible: ref(false), onConfigChanged: async () => {} }))!;
+    resources: ref([{ pluginId: "pinory-tasks", enabled: true } as ResourceItem]), panelVisible: ref(false), onConfigChanged: async () => {} }))!;
   try {
     await manager.loadTasksConfig();
     manager.planForm.value.tickIntervalMs = 9999;

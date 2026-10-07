@@ -16,8 +16,8 @@ export type { PluginTransactionPhase } from "../../app/core/plugin-transaction.t
 export type { ManagedResourceReplaceResult } from "../../app/core/plugin-lifecycle-coordinator.ts";
 import type { PinoryHostApi } from "../../app/core/plugin-host-api.ts";
 
-export function getPinoryHostApi(pluginId: string, cwd?: string): PinoryHostApi {
+export function getPinoryHostApi(pluginId: string, cwd?: string, extensionKind: "app" | "plugin" = "plugin"): PinoryHostApi {
   const registry = globalThis.__pinoryPluginHostApi;
   if (!registry) throw new Error("Pinory plugin host API is not available");
-  return registry.get({ pluginId, cwd });
+  return registry.get({ pluginId, cwd, extensionKind });
 }

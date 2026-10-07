@@ -2195,7 +2195,7 @@
                           心跳巡检说明
                           <textarea v-model="planForm.heartbeat.prompt" class="plan-prompt-textarea" rows="8"></textarea>
                         </label>
-                        <p class="settings-note">心跳只做轻量巡检和提醒；提示词覆盖保存到 .pi/data/plugin.pi-tasks/prompts-override.json。</p>
+                        <p class="settings-note">心跳只做轻量巡检和提醒；提示词覆盖保存到 .pi/data/app.pinory-tasks/prompts-override.json。</p>
                         <div v-if="planRunsForTask('heartbeat').length > 0" class="plan-run-list compact-list">
                           <div v-for="run in planRunsForTask('heartbeat').slice(0, 5)" :key="run.runId" class="plan-run-row compact" :class="runStatusClass(run)">
                             <span class="plan-run-status" :class="runStatusClass(run)">{{ runStatusLabel(run) }}</span>
@@ -2265,7 +2265,7 @@
                             <textarea v-model="planForm.dream.prompt" class="plan-prompt-textarea" rows="10"></textarea>
                           </label>
                         </div>
-                        <p class="settings-note">提示词覆盖保存到 .pi/data/plugin.pi-tasks/prompts-override.json；不编辑则使用内置默认。</p>
+                            <p class="settings-note">提示词覆盖保存到 .pi/data/app.pinory-tasks/prompts-override.json；不编辑则使用内置默认。</p>
                         <div v-if="planRunsForTask('dream').length > 0" class="plan-run-list compact-list">
                           <div v-for="run in planRunsForTask('dream').slice(0, 5)" :key="run.runId" class="plan-run-row compact" :class="runStatusClass(run)">
                             <span class="plan-run-status" :class="runStatusClass(run)">{{ runStatusLabel(run) }}</span>

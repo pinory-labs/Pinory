@@ -5,6 +5,7 @@ import { agentDir } from "../core/paths.ts";
 import { enforceExecutionAsync } from "../core/execution-policy.ts";
 import { createPluginHostApi, type PluginServerApiHandler } from "../core/plugin-host-api.ts";
 import { discoverPluginResources } from "../core/plugin-discovery.ts";
+import { discoverAppResources, discoverApps } from "../core/apps/registry.ts";
 import { readPluginEnableState, readPluginManifest } from "../core/plugin-manifest.ts";
 import type { JsonValue, UiPluginServerApi } from "../core/types.ts";
 import { isSameOrInsideDirectory } from "../core/path-utils.ts";
@@ -14,6 +15,7 @@ export type PluginServerApiContext = {
   agentDir: string;
   pluginId: string;
   apiId: string;
+  extensionKind?: "app" | "plugin";
 };
 
 export type PluginServerApiRequest = {
@@ -38,25 +40,27 @@ export async function callPluginServerApi(options: {
   pluginId: string;
   apiId: string;
   body: Record<string, unknown>;
+  extensionKind?: "app" | "plugin";
 }): Promise<JsonValue> {
-  const binding = findPluginServerApi(options.projectDir, options.pluginId, options.apiId);
+  const kind = options.extensionKind ?? "plugin";
+  const binding = kind === "app" ? findAppServerApi(options.projectDir, options.pluginId, options.apiId) : findPluginServerApi(options.projectDir, options.pluginId, options.apiId);
   await enforceExecutionAsync({
     projectDir: options.projectDir,
-    capability: "plugin-run",
-    source: "plugin",
+    capability: kind === "app" ? "app-run" : "plugin-run",
+    source: kind,
     operation: `server-api.${options.apiId}`,
-    resourceKind: "plugin",
+    resourceKind: kind,
     resource: `${options.pluginId}:${options.apiId}`,
-    chain: [{ kind: "project", id: options.projectDir }, { kind: "plugin", id: options.pluginId, label: binding.pluginName }],
+    chain: [{ kind: "project", id: options.projectDir }, { kind, id: options.pluginId, label: binding.pluginName }],
     directoryAccess: binding.directoryAccess, extensionDataScopes: binding.dataScopes,
-    extensionInstallationScope: binding.installationScope, extensionId: options.pluginId, extensionKind: "plugin"
+    extensionInstallationScope: binding.installationScope, extensionId: options.pluginId, extensionKind: kind
   });
   const moduleValue = await loadPluginServerApiModule(binding.entryPath);
   const handler = moduleValue[binding.api.handler];
   if (typeof handler !== "function") {
     throw new Error(`${options.pluginId}.${options.apiId} handler export not found: ${binding.api.handler}`);
   }
-  const hostApi = createPluginHostApi({ pluginId: options.pluginId, cwd: options.projectDir });
+  const hostApi = createPluginHostApi({ pluginId: options.pluginId, cwd: options.projectDir, extensionKind: kind });
   return await (handler as PluginServerApiHandler)({
     body: options.body,
     context: {
@@ -64,9 +68,21 @@ export async function callPluginServerApi(options: {
       agentDir,
       pluginId: options.pluginId,
       apiId: options.apiId,
+      extensionKind: kind,
       pinory: hostApi
     }
   });
+}
+
+function findAppServerApi(projectDir: string, appId: string, apiId: string): { api: UiPluginServerApi; entryPath: string; pluginName?: string; directoryAccess: import("../shared/extension-scope.ts").DirectoryAccessScope; dataScopes: import("../shared/extension-scope.ts").ExtensionDataScope[]; installationScope: import("../shared/extension-scope.ts").ExtensionInstallationScope } {
+  for (const resource of discoverAppResources(projectDir, agentDir)) {
+    if (resource.manifest.id !== appId) continue;
+    const api = resource.manifest.runtime.serverApis[apiId];
+    if (!api) throw new Error(`App server API not found: ${appId}.${apiId}`);
+    if (!discoverApps(projectDir, agentDir).some((app) => app.packageId === appId && app.enabled && app.available)) throw new Error(`App is disabled: ${appId}`);
+    return { api, pluginName: resource.manifest.name, directoryAccess: resource.manifest.directoryAccess, dataScopes: resource.manifest.dataScopes, installationScope: resource.scope, entryPath: resolvePluginEntry(resource.path, api.entry) };
+  }
+  throw new Error(`App not found: ${appId}`);
 }
 
 function findPluginServerApi(

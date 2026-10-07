@@ -68,6 +68,7 @@ export type ResourceSelector =
   | { kind: "secret"; provider: string; reference?: string; field?: string }
   | { kind: "mcp"; server: string; tool?: string; configuration?: string; argumentsHash?: string }
   | { kind: "plugin"; plugin: string; version?: string; fingerprint?: string }
+  | { kind: "app"; app: string; version?: string; fingerprint?: string }
   | { kind: "task"; task: string }
   | { kind: "browser"; instance?: string; origin?: string }
   | { kind: "generic"; value: string };

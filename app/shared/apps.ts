@@ -7,6 +7,7 @@ export type AppAction = {
 };
 import type { DirectoryAccessScope, ExtensionDataScope, ExtensionInstallationScope } from "./extension-scope.ts";
 import type { ExtensionConfigDeclaration, ExtensionConfigState } from "./extension-config.ts";
+import type { ExtensionRuntimeManifest } from "./extension-runtime.ts";
 export type AppDeclaration = {
   id: string;
   label: string;
@@ -33,6 +34,7 @@ export type AppManifest = ExtensionConfigDeclaration & {
   directoryAccess: DirectoryAccessScope;
   dataScopes: ExtensionDataScope[];
   apps: (AppDeclaration & { renderer?: "files" })[];
+  runtime: ExtensionRuntimeManifest;
 };
 export type AppDefinition = AppDeclaration & ExtensionConfigDeclaration & {
   /** Internal UI implementation. It does not change the App connection protocol. */

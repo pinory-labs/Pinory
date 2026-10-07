@@ -6,6 +6,7 @@ import { resourceAppsDir } from "../paths.ts";
 import { resolveExtensionPanelEntry, resolveExtensionRuntimeEntry } from "../extension-assets.ts";
 import { defaultDirectoryAccessScope, isDirectoryAccessScope, normalizeExtensionDataScopes } from "../../shared/extension-scope.ts";
 import { checkAppSchema, checkAppValue } from "./validation.ts";
+import type { ExtensionRuntimeManifest } from "../../shared/extension-runtime.ts";
 
 export function appSegment(value: unknown): string {
   if (typeof value !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(value)
@@ -83,6 +84,7 @@ export function readAppManifest(directory: string): AppManifest {
     if (child.startsWith("..") || isAbsolute(child)) throw new Error("App Skill path escaped its package");
   }
   checkAppSchema(raw.configSchema);
+  const runtime = readAppRuntime(raw.runtime, directory);
   const configPanel = readConfigPanel(raw.configPanel);
   if (configPanel) {
     resolveExtensionPanelEntry(directory, configPanel.entry);
@@ -90,5 +92,29 @@ export function readAppManifest(directory: string): AppManifest {
   }
   for (const app of apps) if (!app.renderer) resolveExtensionPanelEntry(directory, app.entry);
   return { id, name: typeof raw.name === "string" ? raw.name : id, description: typeof raw.description === "string" ? raw.description : undefined,
-    version: typeof raw.version === "string" ? raw.version : undefined, apps, skills, directoryAccess, dataScopes, configSchema: raw.configSchema, uiHints: readConfigHints(raw.uiHints), configPanel };
+    version: typeof raw.version === "string" ? raw.version : undefined, apps, skills, directoryAccess, dataScopes, configSchema: raw.configSchema, uiHints: readConfigHints(raw.uiHints), configPanel, runtime };
+}
+
+function readAppRuntime(value: unknown, directory: string): ExtensionRuntimeManifest {
+  if (value === undefined) return { projectServices: {}, serverApis: {} };
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid App runtime");
+  const raw = value as Record<string, unknown>;
+  const readEntries = (input: unknown, service: boolean) => {
+    if (input === undefined) return {};
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid App runtime declarations");
+    const result: Record<string, any> = {};
+    for (const [id, item] of Object.entries(input as Record<string, unknown>)) {
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/.test(id) || !item || typeof item !== "object" || Array.isArray(item)) throw new Error("Invalid App runtime declaration");
+      const entry = (item as Record<string, unknown>).entry;
+      const handler = service ? (item as Record<string, unknown>).start : (item as Record<string, unknown>).handler;
+      if (typeof entry !== "string" || typeof handler !== "string" || entry.includes("..") || entry.startsWith("/") || /^[A-Za-z]:/.test(entry)) throw new Error(`Invalid App runtime entry: ${id}`);
+      const parsed: any = service ? { entry, start: handler } : { entry, handler };
+      if (service && typeof (item as Record<string, unknown>).stop === "string") parsed.stop = (item as Record<string, unknown>).stop;
+      if (service && ((item as Record<string, unknown>).network === "allow" || (item as Record<string, unknown>).network === "deny")) parsed.network = (item as Record<string, unknown>).network;
+      result[id] = parsed;
+      resolveExtensionRuntimeEntry(directory, entry);
+    }
+    return result;
+  };
+  return { projectServices: readEntries(raw.projectServices, true), serverApis: readEntries(raw.serverApis, false) };
 }

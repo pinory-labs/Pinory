@@ -917,6 +917,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       projectDir: project.path,
       pluginId: readString(body, "pluginId"),
       apiId: readString(body, "apiId"),
+      extensionKind: body.extensionKind === "app" ? "app" : "plugin",
       body
     });
     sendJson(response, 200, result);

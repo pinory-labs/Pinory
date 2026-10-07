@@ -16,8 +16,8 @@ export type ExecutionProfile = "trusted-local" | "isolated-strict";
 export type ApprovalMode = "smart" | "manual" | "off";
 export type ExecutionCapability =
   | "browser-control" | "file-read" | "file-write" | "command-execute" | "network-access" | "mcp-start"
-  | "mcp-invoke" | "plugin-run" | "credential-use" | "background-task" | "codemode" | "process-management";
-export type ExecutionSource = "pi" | "rpc" | "mcp" | "plugin" | "codemode" | "task" | "system";
+  | "mcp-invoke" | "plugin-run" | "app-run" | "credential-use" | "background-task" | "codemode" | "process-management";
+export type ExecutionSource = "pi" | "rpc" | "mcp" | "plugin" | "app" | "codemode" | "task" | "system";
 
 export type ExecutionRequest = {
   projectDir: string;
@@ -291,6 +291,9 @@ function toCapabilityRequest(request: ExecutionRequest, settings: ProjectRuntime
       case "plugin":
         resource = { kind: "plugin", plugin: request.resource };
         break;
+      case "app":
+        resource = { kind: "app", app: request.resource };
+        break;
       case "task":
         resource = { kind: "task", task: request.resource };
         break;
@@ -342,7 +345,7 @@ function requiresBackgroundApproval(request: ExecutionRequest): boolean {
   if (!request.background || !requiresApproval(request)) return false;
   const enabledServiceStart = request.enabledPluginServiceStart === true && !request.usesSecret
     && request.capability === "plugin-run" && request.source === "plugin"
-    && request.operation === "service.start" && request.resourceKind === "plugin";
+    && request.operation === "service.start" && (request.resourceKind === "plugin" || request.resourceKind === "app");
   return !enabledServiceStart;
 }
 

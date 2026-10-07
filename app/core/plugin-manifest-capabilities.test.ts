@@ -68,7 +68,6 @@ test("rejects manifest Skill paths outside the plugin root", () => {
 test("bundled direct-tool plugins publish static tool contracts", () => {
   const expected = new Map<string, string[]>([
     ["pi-knowledge", ["knowledge_search"]],
-    ["pi-tasks", ["pi_tasks"]],
     ["mempalace", [
       "mempalace_remember",
       "mempalace_search",

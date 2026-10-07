@@ -1,8 +1,8 @@
-import { extensionDataPath } from "../../../plugin-runtime/extension-data.ts";
+import { extensionDataPath } from "../../../../plugin-runtime/extension-data.ts";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { getPinoryHostApi, type ChannelNotificationTarget } from "../../../plugin-runtime/pinory-host.ts";
+import { getPinoryHostApi, type ChannelNotificationTarget } from "../../../../plugin-runtime/pinory-host.ts";
 
 type JsonObject = Record<string, unknown>;
 type TaskKind = "heartbeat" | "dream" | "agent" | "reminder" | "todo";
@@ -185,7 +185,7 @@ export type UiTaskDraft = {
   notes: string[];
 };
 
-const PLUGIN_NAME = "pi-tasks";
+const PLUGIN_NAME = "pinory-tasks";
 const MIN_TICK_INTERVAL_MS = 5_000;
 const DEFAULT_TICK_INTERVAL_MS = 60_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 15 * 60_000;
@@ -548,7 +548,7 @@ export function controlPiTaskRun(projectDir: string, runId: string, action: unkn
 }
 
 function loadConfig(projectDir: string): TaskConfig {
-  const api = getPinoryHostApi(PLUGIN_NAME, projectDir);
+  const api = getPinoryHostApi(PLUGIN_NAME, projectDir, "app");
   const projectSettings = readJsonObject(projectSettingsPath(projectDir));
   const mergedSettings = deepMerge(readJsonObject(join(api.paths.agentDir, "settings.json")), projectSettings);
   const rawPluginSettings = deepMerge(DEFAULT_CONFIG as unknown as JsonObject, pluginSettingsFrom(mergedSettings));
@@ -918,7 +918,7 @@ function promptsOverridePath(projectDir: string): string {
 
 function projectKey(projectDir: string): string {
   const base = basename(projectDir).replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 48) || "pi-project";
-  const hash = createHash("sha1").update(getPinoryHostApi(PLUGIN_NAME, projectDir).path.key(projectDir)).digest("hex").slice(0, 10);
+  const hash = createHash("sha1").update(getPinoryHostApi(PLUGIN_NAME, projectDir, "app").path.key(projectDir)).digest("hex").slice(0, 10);
   return `${base}-${hash}`;
 }
 
@@ -981,7 +981,7 @@ function channelNotificationTargetFromDraft(projectDir: string, draft: UiTaskDra
 
 function readLatestChannelNotificationTarget(projectDir: string, channelId: string): ChannelNotificationTarget | undefined {
   let latest: ChannelNotificationTarget | undefined;
-  const api = getPinoryHostApi(PLUGIN_NAME, projectDir);
+  const api = getPinoryHostApi(PLUGIN_NAME, projectDir, "app");
   for (const provider of channelProviders(projectDir, channelId)) {
     const target = api.channel.readNotificationTarget(api.channel.dataDir(projectDir, provider.pluginId, channelId));
     if (!target) continue;
@@ -995,7 +995,7 @@ function readLatestChannelNotificationTarget(projectDir: string, channelId: stri
 
 function channelProviders(projectDir: string, channelId: string): Array<{ pluginId: string }> {
   const providers: Array<{ pluginId: string }> = [];
-  const api = getPinoryHostApi(PLUGIN_NAME, projectDir);
+  const api = getPinoryHostApi(PLUGIN_NAME, projectDir, "app");
   for (const resource of api.plugins.discoverResources({ cwd: projectDir, agentDir: api.paths.agentDir, includeDisabled: false })) {
     const manifest = api.plugins.readManifest(resource.path);
     if (Object.prototype.hasOwnProperty.call(manifest.channels, channelId)) {

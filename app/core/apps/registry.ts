@@ -34,7 +34,7 @@ export function discoverAppResources(projectDir: string, globalAgentDir = agentD
             instanceScope: "project", storageVersion: 1, initialState: null, actions: [], capabilities: [], directoryAccess: "unrestricted", dataScopes: ["project"] }); } catch { /* Skip unroutable view IDs. */ }
         }
         resource = { path, scope, error: caught instanceof Error ? caught.message : String(caught),
-          manifest: { id, name: typeof raw.name === "string" ? raw.name : id, apps: views, skills: [], directoryAccess: "unrestricted", dataScopes: ["project"], uiHints: {} } };
+          manifest: { id, name: typeof raw.name === "string" ? raw.name : id, apps: views, skills: [], directoryAccess: "unrestricted", dataScopes: ["project"], uiHints: {}, runtime: { projectServices: {}, serverApis: {} } } };
       }
       packages.set(resource.manifest.id, resource);
     }

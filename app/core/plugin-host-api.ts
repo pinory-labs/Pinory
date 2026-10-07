@@ -40,6 +40,9 @@ import { getChannelTurnContext } from "./channel/context.ts";
 import { isSameOrInsideDirectory, pathKey } from "./path-utils.ts";
 import { agentDir, globalModelsFile, resourceExtensionsDir } from "./paths.ts";
 import { discoverPluginResources, type PluginResource } from "./plugin-discovery.ts";
+import { discoverAppResources } from "./apps/registry.ts";
+import { readAppManifest } from "./apps/manifest.ts";
+import type { ExtensionKind } from "../shared/extension-runtime.ts";
 import {
   readPluginConfigState,
   readPluginEnableState,
@@ -183,7 +186,7 @@ export type PluginServerApiRequest = {
 export type PluginServerApiHandler = (request: PluginServerApiRequest) => JsonValue | Promise<JsonValue>;
 
 export type PinoryHostApiRegistry = {
-  get: (options: { pluginId: string; cwd?: string }) => PinoryHostApi;
+  get: (options: { pluginId: string; cwd?: string; extensionKind?: ExtensionKind }) => PinoryHostApi;
 };
 
 declare global {
@@ -197,20 +200,23 @@ export function installPluginHostApi(): void {
   };
 }
 
-export function createPluginHostApi(options: { pluginId: string; cwd?: string }): PinoryHostApi {
+export function createPluginHostApi(options: { pluginId: string; cwd?: string; extensionKind?: ExtensionKind }): PinoryHostApi {
   const cwd = options.cwd ?? process.cwd();
-  const pluginResource = [...discoverPluginResources({ cwd, agentDir, includeDisabled: true, tolerateInvalid: true })]
+  const extensionKind = options.extensionKind ?? "plugin";
+  const pluginResource = extensionKind === "plugin" ? [...discoverPluginResources({ cwd, agentDir, includeDisabled: true, tolerateInvalid: true })]
     .reverse().find(resource => { try { return readPluginManifest(resource.path).id === options.pluginId; } catch { return false; } });
+  const appResource = extensionKind === "app" ? [...discoverAppResources(cwd, agentDir)].reverse().find(resource => resource.manifest.id === options.pluginId) : undefined;
   const pluginManifest = pluginResource ? readPluginManifest(pluginResource.path) : undefined;
-  const directoryAccess = pluginManifest?.directoryAccess ?? "unrestricted";
-  const extensionDataScopes = pluginManifest?.dataScopes;
-  const extensionInstallationScope = pluginResource?.scope ?? "project";
+  const appManifest = appResource?.manifest;
+  const directoryAccess = pluginManifest?.directoryAccess ?? appManifest?.directoryAccess ?? "unrestricted";
+  const extensionDataScopes = pluginManifest?.dataScopes ?? appManifest?.dataScopes;
+  const extensionInstallationScope = pluginResource?.scope ?? appResource?.scope ?? "project";
   const authorizePluginExecution = (request: ExecutionRequest) => {
     const parent = currentSecurityContext();
     const chain = [...(parent?.chain ?? request.chain ?? [{ kind: "project" as const, id: request.projectDir }])];
-    if (chain.at(-1)?.kind !== "plugin" || chain.at(-1)?.id !== options.pluginId) chain.push({ kind: "plugin", id: options.pluginId });
+    if (chain.at(-1)?.kind !== extensionKind || chain.at(-1)?.id !== options.pluginId) chain.push({ kind: extensionKind, id: options.pluginId });
     const attributed: ExecutionRequest = { ...request, chain, enabledPluginServiceStart: false,
-      directoryAccess, extensionId: options.pluginId, extensionKind: "plugin" as const,
+      directoryAccess, extensionId: options.pluginId, extensionKind,
       extensionDataScopes, extensionInstallationScope };
     return parent ? withSecurityContext({ ...parent, chain }, () => authorizeExecutionAsync(attributed)) : authorizeExecutionAsync(attributed);
   };

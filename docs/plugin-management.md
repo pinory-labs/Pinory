@@ -4,4 +4,4 @@
 
 插件：`plugin.json`，设置位于 `plugins.entries.<id>`。App：`app.json`，设置位于 `apps.entries.<id>`。目录决定身份，不能互相声明或互相加载。
 
-`pi-tasks` 当前仍可能以项目级插件运行，这是迁移状态。目标是把它和 UI 一起迁移成任务 App，并通过通用扩展运行时获得后台服务、会话、工具和通知能力。监督器、权限系统和 server 不得加入任务专用判断。
+任务功能作为 `pinory-tasks` App 提供。App 与插件并列发现、配置和授权，后台服务与 server API 通过通用扩展运行时接入，监督器、权限系统和 server 不包含任务专用判断。

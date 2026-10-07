@@ -47,7 +47,7 @@ const taskSchedulePresetOptions = [
 ] as const;
 
 
-const tasksPluginId = "pi-tasks", tasksApiId = "tasks";
+const tasksAppId = "pinory-tasks", tasksApiId = "tasks";
 /** Task forms, requests and polling share one project lifetime. */
 export function useTaskManager(options: {
   projectId: Ref<string>; resources: Ref<ResourceItem[]>; panelVisible: Readonly<Ref<boolean>>;
@@ -97,13 +97,9 @@ export function useTaskManager(options: {
   const planSaveStatus = ref("");
   const isDreamPromptEditorOpen = ref(false);
 
-  const tasksPluginResource = computed(() => extensionResources.value.find((resource) => resource.pluginId === tasksPluginId || resource.manifest?.id === tasksPluginId) ?? null);
-  const isTasksPluginEnabled = computed(() => tasksPluginResource.value?.enabled === true);
-  const tasksDisabledMessage = computed(() =>
-    tasksPluginResource.value
-      ? "\u5f53\u524d\u9879\u76ee\u672a\u542f\u7528\u4efb\u52a1\u63d2\u4ef6\u3002\u8bf7\u5728 Skill/\u63d2\u4ef6 \u4e2d\u542f\u7528\u4efb\u52a1\u63d2\u4ef6\u5e76\u4fdd\u5b58\u91cd\u8f7d\u540e\u518d\u4f7f\u7528\u3002"
-      : "\u6ca1\u6709\u626b\u63cf\u5230\u4efb\u52a1\u63d2\u4ef6\u3002"
-  );
+  const tasksPluginResource = computed(() => extensionResources.value.find((resource) => resource.pluginId === tasksAppId || resource.manifest?.id === tasksAppId) ?? null);
+  const isTasksPluginEnabled = computed(() => true);
+  const tasksDisabledMessage = computed(() => "任务 App 尚未加载。");
   const taskChannelOptions = computed(() => createTaskChannelOptions(extensionResources.value));
 
   const heartbeatTask = computed(() => tasksConfig.value?.tasks.find((task) => task.id === "heartbeat") ?? null);
@@ -570,6 +566,7 @@ export function useTaskManager(options: {
       body: JSON.stringify({
         projectId: activeProjectId.value,
         pluginId,
+        extensionKind: pluginId === tasksAppId ? "app" : "plugin",
         apiId,
         ...body
       })
@@ -596,7 +593,7 @@ export function useTaskManager(options: {
     }
     const operation = beginOperation("load");
     try {
-      const data = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, { action: "read-config" });
+      const data = await callPluginApi<TasksConfig>(tasksAppId, tasksApiId, { action: "read-config" });
       if (!operation.current()) return;
       tasksConfig.value = data;
       if (!options.silent) planForm.value = createPlanForm(data);
@@ -650,7 +647,7 @@ export function useTaskManager(options: {
     planError.value = "";
     const operation = beginOperation();
     try {
-      const data = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, {
+      const data = await callPluginApi<TasksConfig>(tasksAppId, tasksApiId, {
         action: "run-control",
         runId: run.runId,
         actionValue: action
@@ -680,7 +677,7 @@ export function useTaskManager(options: {
       const normalized = normalizePlanForm(planForm.value);
       const payload: PlanSavePayload = { ...normalized, dream: { ...normalized.dream } };
       if (!isDreamPromptEditorOpen.value) delete payload.dream.prompt;
-      const data = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, {
+      const data = await callPluginApi<TasksConfig>(tasksAppId, tasksApiId, {
         action: "write-config",
         ...payload
       });
@@ -710,7 +707,7 @@ export function useTaskManager(options: {
     planSaveStatus.value = "";
     const operation = beginOperation();
     try {
-      const data = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, {
+      const data = await callPluginApi<TasksConfig>(tasksAppId, tasksApiId, {
         action: "write-config",
         dream: { resetPrompt: true }
       });
@@ -851,7 +848,7 @@ export function useTaskManager(options: {
     planError.value = "";
     const operation = beginOperation();
     try {
-      const data = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, {
+      const data = await callPluginApi<TasksConfig>(tasksAppId, tasksApiId, {
         action: "create-todo",
         text
       });
@@ -883,7 +880,7 @@ export function useTaskManager(options: {
     planError.value = "";
     const operation = beginOperation();
     try {
-      const data = await callPluginApi<{ draft: TaskDraft }>(tasksPluginId, tasksApiId, {
+      const data = await callPluginApi<{ draft: TaskDraft }>(tasksAppId, tasksApiId, {
         action: "create-draft",
         text: task.title || task.id
       });
@@ -915,7 +912,7 @@ export function useTaskManager(options: {
     try {
       const hasTarget = Boolean(taskDraftTargetId.value);
       const draft = prepareTaskDraftForSave(taskDraft.value);
-      const data = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, {
+      const data = await callPluginApi<TasksConfig>(tasksAppId, tasksApiId, {
         action: hasTarget ? "update-task" : "create-task",
         taskId: taskDraftTargetId.value,
         draft
@@ -990,7 +987,7 @@ export function useTaskManager(options: {
     planError.value = "";
     const operation = beginOperation();
     try {
-      const data = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, {
+      const data = await callPluginApi<TasksConfig>(tasksAppId, tasksApiId, {
         action: "delete-task",
         taskId: task.id
       });
@@ -1015,7 +1012,7 @@ export function useTaskManager(options: {
     planError.value = "";
     const operation = beginOperation();
     try {
-      const data = await callPluginApi<TasksConfig>(tasksPluginId, tasksApiId, {
+      const data = await callPluginApi<TasksConfig>(tasksAppId, tasksApiId, {
         action: "update-task",
         taskId: task.id,
         ...patch

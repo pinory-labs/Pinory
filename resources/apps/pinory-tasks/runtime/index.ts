@@ -1,4 +1,4 @@
-import { extensionDataPath } from "../../plugin-runtime/extension-data.ts";
+import { extensionDataPath } from "../../../plugin-runtime/extension-data.ts";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { appendFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -6,11 +6,11 @@ import os from "node:os";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { getPinoryHostApi, type ChannelNotificationTarget, type ChannelNotifyResult } from "../../plugin-runtime/pinory-host.ts";
+import { getPinoryHostApi, type ChannelNotificationTarget, type ChannelNotifyResult } from "../../../plugin-runtime/pinory-host.ts";
 import { runLoop, type LoopControlAction, type LoopEvent } from "./lib/loop.ts";
 
-const PLUGIN_NAME = "pi-tasks";
-const MESSAGE_TYPE = "pi-tasks";
+const PLUGIN_NAME = "pinory-tasks";
+const MESSAGE_TYPE = "pinory-tasks";
 const ENV_AGENT_DIR = "PI_CODING_AGENT_DIR";
 const ENV_WORKER = "PI_TASKS_WORKER";
 const BUILTIN_TASK_IDS = new Set(["heartbeat", "dream"]);
@@ -1039,7 +1039,7 @@ async function triggerTaskReminder(cwd: string, config: LoadedConfig, task: Task
 	const old = state.tasks[task.id] ?? {};
 	const notification: ChannelNotifyResult = config.dryRun
 		? { delivered: false, message: "dry-run: channel reminder not sent", deliveries: [] }
-		: await getPinoryHostApi(PLUGIN_NAME, cwd).channel.sendNotification({
+		: await getPinoryHostApi(PLUGIN_NAME, cwd, "app").channel.sendNotification({
 			cwd,
 			text: `[pi-tasks] ${task.title}`,
 			channelId: task.channelTarget,
@@ -1118,7 +1118,7 @@ function taskSessionId(cwd: string, task: Task, runIdValue: string, isolateRun: 
 
 async function runPiPrint(cwd: string, task: Task, runIdValue: string, prompt: string, options: PiPrintOptions = {}): Promise<{ ok: boolean; message: string; durationMs: number; exitCode: number | null; signal: string | null }> {
 	const sessionId = taskSessionId(cwd, task, runIdValue, Boolean(options.isolateRun));
-	await getPinoryHostApi(PLUGIN_NAME, cwd).security.enforceExecution({
+	await getPinoryHostApi(PLUGIN_NAME, cwd, "app").security.enforceExecution({
 		capability: "background-task",
 		source: "task",
 		operation: "task.run",
@@ -1142,7 +1142,7 @@ async function runPiPrint(cwd: string, task: Task, runIdValue: string, prompt: s
 		let cancelTimer: ReturnType<typeof setInterval> | null = null;
 		const startedAt = Date.now();
 		const abortController = new AbortController();
-		const api = getPinoryHostApi(PLUGIN_NAME, cwd);
+		const api = getPinoryHostApi(PLUGIN_NAME, cwd, "app");
 		const finish = (ok: boolean, message: string, exitCode: number | null = null, signal: string | null = null) => {
 			if (settled) return;
 			settled = true;
@@ -1381,7 +1381,7 @@ async function dashboard(cwd: string, config: LoadedConfig): Promise<string> {
 			`| ${task.id} | ${task.builtIn ? "yes" : "no"} | ${task.kind} | ${task.enabled ? "enabled" : "paused"} | ${scheduleText(task)} | ${s.lastRunAt ? formatTime(s.lastRunAt) : "-"} | ${nextRunFor(task, s) ? formatTime(nextRunFor(task, s)!) : "-"} | ${s.lastStatus ?? "-"} |`,
 		);
 	}
-	lines.push("", "特殊内置任务 `heartbeat` 和 `dream` 可以启停、编辑 prompt/周期/失败阈值等配置，但不能删除、改名或改成普通任务。开关、周期和失败阈值写入项目 `.pi/settings.json`，prompt 写入项目 `.pi/data/plugin.pi-tasks/prompts-override.json`。自定义任务可通过对话工具或命令添加、修改、删除。");
+	lines.push("", "特殊内置任务 `heartbeat` 和 `dream` 可以启停、编辑 prompt/周期/失败阈值等配置，但不能删除、改名或改成普通任务。开关、周期和失败阈值写入项目 `.pi/settings.json`，prompt 写入项目 `.pi/data/app.pinory-tasks/prompts-override.json`。自定义任务可通过对话工具或命令添加、修改、删除。");
 	return lines.join("\n");
 }
 
