@@ -1,6 +1,6 @@
 # Pinory 文档入口
 
-本文档目录只描述 Pinory 的能力边界。底层依赖能力已经按 Pinory 的包装方式整理进各专题文档，不单独维护一套底层项目文档。
+本目录提供 Pinory 的正式使用说明与扩展开发合同，也供 Agent 追溯实现细节。开发记录、测量结果和设计过程放在 `reports/`；底层依赖能力按 Pinory 的接入方式整理进专题文档。
 
 ## 优先阅读顺序
 
@@ -15,13 +15,13 @@
 | 项目助手、cwd、工作目录、文件、本轮文件改动与 Git 工作区审核 | `projects.md` |
 | 会话、分叉、从这里编辑、总结标记、分页 | `sessions.md` |
 | 发送消息、流式输出、本轮计划、工具事件、滚动体验 | `chat-flow.md` |
-| 通用 App 扩展、宿主协议、实例数据和生命周期 | `apps.md` |
+| App 安装、UI Bridge、配置、RPC、后台服务与开发示例 | [apps.md](apps.md) |
 | Pi 依赖版本、运行时 API、生命周期与升级契约 | `pi-runtime.md` |
 | 模型供应商、模型列表、思考等级、兼容项 | `models.md` |
 | SYSTEM / AGENTS / APPEND_SYSTEM 合成规则 | `prompts.md` |
 | skill / prompt / theme 资源层级 | `resources.md` |
-| 插件加载、启用、配置、右侧插件面板、后台生命周期、依赖、OpenClaw 兼容 | `plugin-management.md` |
-| 插件全局/项目数据、默认读取、写入、合并、删除和内置插件审计 | `plugin-data-scopes.md` |
+| 插件安装、启用、配置和共享宿主运行合同 | [plugin-management.md](plugin-management.md) |
+| 扩展全局/项目/系统数据、路径 SDK 与边界 | [plugin-data-scopes.md](plugin-data-scopes.md) |
 | OpenClaw 商店、SkillHub / ClawHub 搜索、迁移安装 | `plugin-stores.md` |
 | MCP 工具、工具清单缓存、按需连接 | `mcp.md` |
 | AI 操作权限、批准/拒绝、授权范围、执行隔离、运行成本 | `security.md` |
@@ -45,6 +45,15 @@ secrets.md                 SecretRef 权限、用户确认、Broker 和 Provider
 ```
 
 任务主题直接读 `tasks.md`；记忆相关直接读 `memory.md`。不再保留单独的旧扩展指南、旧任务指南或单独后台服务文档。
+
+## 扩展开发阅读顺序
+
+1. [architecture.md](architecture.md)：宿主与业务扩展的边界。
+2. [apps.md](apps.md) 或 [plugin-management.md](plugin-management.md)：目录、清单、配置和接入示例。
+3. [plugin-data-scopes.md](plugin-data-scopes.md)、[directory-access.md](directory-access.md)、[security.md](security.md)：数据路径与授权约束。
+4. [pi-runtime.md](pi-runtime.md)、[capability-loading.md](capability-loading.md)、[mcp.md](mcp.md)：Agent 工具、Skill 和运行环境。
+
+任务 App 的使用和数据说明见 [tasks.md](tasks.md)，完整源码示例位于 `resources/apps/pinory-tasks/`。
 
 ## 文档原则
 

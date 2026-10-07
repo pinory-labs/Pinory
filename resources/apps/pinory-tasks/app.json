@@ -5,26 +5,147 @@
   "version": "1.0.0",
   "lifecycle": "project",
   "directoryAccess": "unrestricted",
-  "dataScopes": ["project"],
-  "apps": [{
-    "id": "tasks",
-    "label": "任务",
-    "icon": "app",
-    "entry": "./ui/tasks.html",
-    "adapterVersion": 1,
-    "instanceScope": "project",
-    "storageVersion": 1,
-    "initialState": null,
-    "actions": []
-  }],
+  "dataScopes": [
+    "project"
+  ],
+  "apps": [
+    {
+      "id": "tasks",
+      "label": "任务",
+      "icon": "app",
+      "entry": "./ui/dist/index.html",
+      "adapterVersion": 1,
+      "instanceScope": "project",
+      "storageVersion": 1,
+      "initialState": null,
+      "actions": []
+    }
+  ],
   "runtime": {
-    "projectServices": { "scheduler": { "entry": "./runtime/index.ts", "start": "startPiTasksProject", "stop": "stopPiTasksProject" } },
-    "serverApis": { "tasks": { "entry": "./runtime/lib/server-api.ts", "handler": "handleTaskServerApi" } }
+    "projectServices": {
+      "scheduler": {
+        "entry": "./runtime/index.ts",
+        "start": "startPiTasksProject",
+        "stop": "stopPiTasksProject"
+      }
+    },
+    "serverApis": {
+      "tasks": {
+        "entry": "./runtime/lib/server-api.ts",
+        "handler": "handleTaskServerApi"
+      }
+    }
   },
-  "configSchema": { "type": "object", "additionalProperties": false, "properties": {
-    "tickIntervalMs": { "type": "integer", "minimum": 5000, "maximum": 86400000, "default": 60000 },
-    "maxDuePerTick": { "type": "integer", "minimum": 1, "maximum": 20, "default": 1 },
-    "displayTriggeredMessages": { "type": "boolean", "default": true },
-    "dryRun": { "type": "boolean", "default": false }
-  }}
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "tickIntervalMs": {
+        "type": "integer",
+        "minimum": 5000,
+        "maximum": 86400000,
+        "default": 60000
+      },
+      "maxDuePerTick": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 20,
+        "default": 1
+      },
+      "displayTriggeredMessages": {
+        "type": "boolean",
+        "default": true
+      },
+      "dryRun": {
+        "type": "boolean",
+        "default": false
+      },
+      "heartbeat": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "default": false
+          },
+          "intervalMs": {
+            "type": "integer",
+            "minimum": 5000,
+            "maximum": 31536000000,
+            "default": 900000
+          },
+          "firstDelayMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 31536000000,
+            "default": 900000
+          },
+          "maxFailures": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "default": 3
+          }
+        }
+      },
+      "dream": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "default": false
+          },
+          "intervalMs": {
+            "type": "integer",
+            "minimum": 5000,
+            "maximum": 31536000000,
+            "default": 86400000
+          },
+          "firstDelayMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 31536000000,
+            "default": 86400000
+          },
+          "maxFailures": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "default": 3
+          },
+          "govern": {
+            "type": "boolean",
+            "default": true
+          },
+          "discover": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      }
+    }
+  },
+  "uiHints": {
+    "tickIntervalMs": {
+      "label": "调度检查间隔（毫秒）",
+      "advanced": true
+    },
+    "maxDuePerTick": {
+      "label": "每次最多触发任务数",
+      "advanced": true
+    },
+    "displayTriggeredMessages": {
+      "label": "在会话显示任务结果"
+    },
+    "dryRun": {
+      "label": "仅模拟执行"
+    },
+    "heartbeat": {
+      "label": "心跳"
+    },
+    "dream": {
+      "label": "梦境"
+    }
+  }
 }

@@ -17,7 +17,7 @@
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { AppConnection, AppMessage, AppSnapshot } from "../../shared/apps";
 
-const props = defineProps<{ connection: AppConnection; dark?: boolean }>();
+const props = defineProps<{ connection: AppConnection; dark?: boolean; active?: boolean; refreshKey?: number }>();
 const emit = defineEmits<{ close: []; changed: [snapshot: AppSnapshot]; dirty: [value: boolean]; invalidated: [message: string] }>();
 const frame = ref<HTMLIFrameElement | null>(null);
 const error = ref("");
@@ -45,7 +45,7 @@ function sendInit() {
   // The bearer connection token stays in the host. App code only receives the
   // declared App metadata and its current snapshot through the bridge.
   const { config, ...metadata } = props.connection.definition;
-  post({ type: "pinory-app-init", version: 1, app: { ...metadata, config: config.effective }, snapshot: latestSnapshot, theme: props.dark ? "dark" : "light" });
+  post({ type: "pinory-app-init", version: 1, app: { ...metadata, config: config.effective }, snapshot: latestSnapshot, theme: props.dark ? "dark" : "light", active: props.active !== false });
 }
 
 function acceptSnapshot(snapshot: AppSnapshot): boolean {
@@ -56,8 +56,10 @@ function acceptSnapshot(snapshot: AppSnapshot): boolean {
 }
 
 watch(() => props.dark, dark => post({ type: "pinory-app-event", event: { type: "theme", theme: dark ? "dark" : "light" } }));
+watch(() => props.active, active => post({ type: "pinory-app-event", event: { type: "visibility", active: active !== false } }));
+watch(() => props.refreshKey, () => post({ type: "pinory-app-event", event: { type: "refresh" } }));
 
-async function callApi(method: "read" | "save" | "action", payload: Record<string, unknown>) {
+async function callApi(method: "read" | "save" | "action" | "rpc", payload: Record<string, unknown>) {
   const response = await fetch(`/api/apps/${method}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-pinory-app-connection": props.connection.token },
@@ -73,17 +75,18 @@ async function callApi(method: "read" | "save" | "action", payload: Record<strin
     }
     throw new AppApiError(data.error ?? `HTTP ${response.status}`, response.status, data.snapshot);
   }
-  if (data.revision !== undefined && !acceptSnapshot(data as unknown as AppSnapshot)) return latestSnapshot;
-  return data;
+  if (method !== "rpc" && data.revision !== undefined && !acceptSnapshot(data as unknown as AppSnapshot)) return latestSnapshot;
+  return method === "rpc" ? data.result : data;
 }
 
 function onMessage(event: MessageEvent) {
   if (event.source !== frame.value?.contentWindow || event.origin !== "null") return;
   const message = event.data as Partial<AppMessage> & { type?: string };
+  if (message?.type === "pinory-app-ready") { sendInit(); return; }
   if (!message || message.type !== "pinory-app-request" || typeof message.id !== "string" || message.id.length > 128
     || (message.payload !== undefined && (!message.payload || typeof message.payload !== "object" || Array.isArray(message.payload)))) return;
   const method = message.method;
-  if (method !== "read" && method !== "save" && method !== "action" && method !== "dirty") return;
+  if (method !== "read" && method !== "save" && method !== "action" && method !== "rpc" && method !== "dirty") return;
   if (method === "dirty") {
     dirty.value = Boolean(message.payload?.dirty);
     editRevision++;

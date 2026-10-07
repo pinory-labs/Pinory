@@ -1,14 +1,10 @@
 import { computed, ref, watch, onScopeDispose, type Ref } from "vue";
-import type { ResourceItem, TasksConfig, TaskDraft, TaskRun, TaskItem, TaskScheduleKind, TaskDelivery, LoopControlAction, LoopEvent } from "./types";
+import type { TasksConfig, TaskDraft, TaskRun, TaskItem, TaskScheduleKind, TaskDelivery, LoopControlAction, LoopEvent } from "./types";
 type PlanTaskId = "heartbeat" | "dream";
 type UserTaskPanelId = "custom" | "open" | "completed" | "recurring";
 type PlanPanelId = PlanTaskId | UserTaskPanelId;
 type TaskDraftMode = TaskDraft["mode"];
 
-type TaskChannelOption = {
-  id: string;
-  label: string;
-};
 
 type PlanForm = {
   tickIntervalMs: number;
@@ -47,36 +43,24 @@ const taskSchedulePresetOptions = [
 ] as const;
 
 
-const tasksAppId = "pinory-tasks", tasksApiId = "tasks";
+
 /** Task forms, requests and polling share one project lifetime. */
 export function useTaskManager(options: {
-  projectId: Ref<string>; resources: Ref<ResourceItem[]>; panelVisible: Readonly<Ref<boolean>>;
-  onConfigChanged: () => Promise<unknown>;
+  panelVisible: Readonly<Ref<boolean>>;
+  callApi: <T>(body: Record<string, unknown>) => Promise<T>;
 }) {
 
-  const activeProjectId = options.projectId;
-  const extensionResources = options.resources;
   let disposed = false;
   let generation = 0;
   let loadSequence = 0;
   let mutationSequence = 0;
   function beginOperation(kind: "load" | "mutation" = "mutation") {
-    const projectId = activeProjectId.value, epoch = generation;
+    const epoch = generation;
     const request = kind === "load" ? ++loadSequence : ++mutationSequence;
     if (kind === "mutation") { loadSequence++; isLoadingPlan.value = false; stopTasksPolling(); }
-    return { current: () => !disposed && generation === epoch && activeProjectId.value === projectId
+    return { current: () => !disposed && generation === epoch
       && request === (kind === "load" ? loadSequence : mutationSequence) };
   }
-  watch(activeProjectId, () => {
-    generation++;
-    stopTasksPolling();
-    tasksConfig.value = null; planForm.value = createDefaultPlanForm();
-    taskDraft.value = null; taskDraftTargetId.value = "";
-    taskMutationId.value = ""; loopRunMutationId.value = "";
-    editingTaskId.value = ""; deletingTaskId.value = ""; expandedLoopRunId.value = "";
-    isLoadingPlan.value = false; isSavingPlan.value = false;
-    planError.value = ""; planSaveStatus.value = ""; newTaskText.value = "";
-  }, { flush: "sync" });
   onScopeDispose(() => { disposed = true; generation++; stopTasksPolling(); });
   const tasksConfig = ref<TasksConfig | null>(null);
   const selectedPlanTaskId = ref<PlanPanelId>("custom");
@@ -97,9 +81,9 @@ export function useTaskManager(options: {
   const planSaveStatus = ref("");
   const isDreamPromptEditorOpen = ref(false);
 
-  const isTasksPluginEnabled = computed(() => true);
-  const tasksDisabledMessage = computed(() => "任务 App 尚未加载。");
-  const taskChannelOptions = computed(() => createTaskChannelOptions(extensionResources.value));
+  const taskChannelOptions = computed(() => tasksConfig.value?.channels ?? []);
+  const savedForm = ref("");
+  const hasUnsavedChanges = computed(() => !!newTaskText.value.trim() || !!taskDraft.value || !!editingTaskId.value || (Boolean(savedForm.value) && JSON.stringify(planForm.value) !== savedForm.value));
 
   const heartbeatTask = computed(() => tasksConfig.value?.tasks.find((task) => task.id === "heartbeat") ?? null);
   const dreamTask = computed(() => tasksConfig.value?.tasks.find((task) => task.id === "dream") ?? null);
@@ -176,7 +160,7 @@ export function useTaskManager(options: {
     return {
       tickIntervalMs: config.tickIntervalMs,
       maxDuePerTick: config.maxDuePerTick,
-      displayTriggeredMessages: true,
+      displayTriggeredMessages: config.displayTriggeredMessages,
       dryRun: config.dryRun,
       heartbeat: {
         enabled: heartbeat?.enabled ?? fallback.heartbeat.enabled,
@@ -202,7 +186,7 @@ export function useTaskManager(options: {
     return {
       tickIntervalMs: clampDurationMs(form.tickIntervalMs, 5000, 24 * 60 * minute),
       maxDuePerTick: clampIntegerInput(form.maxDuePerTick, 1, 20),
-      displayTriggeredMessages: true,
+      displayTriggeredMessages: form.displayTriggeredMessages,
       dryRun: form.dryRun,
       heartbeat: {
         enabled: form.heartbeat.enabled,
@@ -557,45 +541,22 @@ export function useTaskManager(options: {
   }
 
 
-  async function callPluginApi<T>(pluginId: string, apiId: string, body: Record<string, unknown>): Promise<T> {
-    if (disposed || !activeProjectId.value) throw new Error("Project not found");
-    const response = await fetch("/api/plugin-api", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        projectId: activeProjectId.value,
-        pluginId,
-        extensionKind: pluginId === tasksAppId ? "app" : "plugin",
-        apiId,
-        ...body
-      })
-    });
-    const data = (await response.json().catch(() => ({}))) as { error?: string };
-    if (!response.ok || data.error) {
-      throw new Error(data.error ?? `HTTP ${response.status}`);
-    }
-    return data as T;
-  }
-
-  async function loadTasksConfig(options: { silent?: boolean } = {}) {
-    if (disposed || !activeProjectId.value || isSavingPlan.value || taskMutationId.value || loopRunMutationId.value) return;
-    if (!isTasksPluginEnabled.value) {
-      tasksConfig.value = null;
-      planError.value = "";
-      stopTasksPolling();
-      if (!options.silent) isLoadingPlan.value = false;
-      return;
-    }
-    if (!options.silent) {
+  async function loadTasksConfig(loadOptions: { silent?: boolean } = {}) {
+    if (disposed || isSavingPlan.value || taskMutationId.value || loopRunMutationId.value) return;
+    if (!loadOptions.silent) {
       isLoadingPlan.value = true;
       planError.value = "";
     }
     const operation = beginOperation("load");
     try {
-      const data = await callPluginApi<TasksConfig>(tasksAppId, tasksApiId, { action: "read-config" });
+      const data = await options.callApi<TasksConfig>({ action: "read-config" });
       if (!operation.current()) return;
       tasksConfig.value = data;
-      if (!options.silent) planForm.value = createPlanForm(data);
+      if (!loadOptions.silent || !savedForm.value || JSON.stringify(planForm.value) === savedForm.value) {
+        planForm.value = createPlanForm(data);
+        savedForm.value = JSON.stringify(planForm.value);
+      }
+      planError.value = "";
       if (
         (selectedPlanTaskId.value === "heartbeat" || selectedPlanTaskId.value === "dream") &&
         !data.tasks.some((task) => task.id === selectedPlanTaskId.value)
@@ -604,12 +565,11 @@ export function useTaskManager(options: {
       }
     } catch (error) {
       if (!operation.current()) return;
-      if (!options.silent) tasksConfig.value = null;
+      if (!loadOptions.silent) tasksConfig.value = null;
       planError.value = error instanceof Error ? error.message : String(error);
     } finally {
       if (operation.current()) {
-        if (!options.silent) isLoadingPlan.value = false;
-        scheduleTasksPolling();
+        isLoadingPlan.value = false;
         scheduleTasksPolling();
       }
     }
@@ -617,13 +577,12 @@ export function useTaskManager(options: {
 
   function scheduleTasksPolling() {
     if (disposed || tasksPollTimer !== null || isSavingPlan.value || taskMutationId.value || loopRunMutationId.value) return;
-    if (!isTasksPluginEnabled.value) return;
-    if (!options.panelVisible.value || !hasActiveLoopRun.value) return;
+    if (!options.panelVisible.value) return;
     tasksPollTimer = setTimeout(() => {
       tasksPollTimer = null;
       if (!options.panelVisible.value) return;
       void loadTasksConfig({ silent: true });
-    }, 3000);
+    }, 5000);
   }
 
   function stopTasksPolling() {
@@ -632,21 +591,18 @@ export function useTaskManager(options: {
     tasksPollTimer = null;
   }
 
-  function ensureTasksPluginEnabled() {
-    if (disposed || isSavingPlan.value || taskMutationId.value || loopRunMutationId.value) return false;
-    if (isTasksPluginEnabled.value) return true;
-    planError.value = tasksDisabledMessage.value;
-    return false;
+  function canMutate() {
+    return !disposed && !isSavingPlan.value && !taskMutationId.value && !loopRunMutationId.value;
   }
 
   async function controlLoopRun(run: TaskRun, action: LoopControlAction) {
-    if (!ensureTasksPluginEnabled()) return;
-    if (!activeProjectId.value || !isActiveLoopRun(run)) return;
+    if (!canMutate()) return;
+    if (!isActiveLoopRun(run)) return;
     loopRunMutationId.value = `${run.runId}:${action}`;
     planError.value = "";
     const operation = beginOperation();
     try {
-      const data = await callPluginApi<TasksConfig>(tasksAppId, tasksApiId, {
+      const data = await options.callApi<TasksConfig>({
         action: "run-control",
         runId: run.runId,
         actionValue: action
@@ -666,8 +622,7 @@ export function useTaskManager(options: {
   }
 
   async function saveTasksConfig() {
-    if (!ensureTasksPluginEnabled()) return;
-    if (!activeProjectId.value) return;
+    if (!canMutate()) return;
     isSavingPlan.value = true;
     planError.value = "";
     planSaveStatus.value = "";
@@ -676,16 +631,15 @@ export function useTaskManager(options: {
       const normalized = normalizePlanForm(planForm.value);
       const payload: PlanSavePayload = { ...normalized, dream: { ...normalized.dream } };
       if (!isDreamPromptEditorOpen.value) delete payload.dream.prompt;
-      const data = await callPluginApi<TasksConfig>(tasksAppId, tasksApiId, {
+      const data = await options.callApi<TasksConfig>({
         action: "write-config",
         ...payload
       });
       if (!operation.current()) return;
       tasksConfig.value = data;
-      planForm.value = createPlanForm(data);
-      await options.onConfigChanged();
+      planForm.value = createPlanForm(data); savedForm.value = JSON.stringify(planForm.value);
       if (!operation.current()) return;
-      planSaveStatus.value = "已保存并重载";
+      planSaveStatus.value = "已保存";
     } catch (error) {
       if (!operation.current()) return;
       planError.value = error instanceof Error ? error.message : String(error);
@@ -699,22 +653,20 @@ export function useTaskManager(options: {
   }
 
   async function resetDreamPrompt() {
-    if (!ensureTasksPluginEnabled()) return;
-    if (!activeProjectId.value) return;
+    if (!canMutate()) return;
     isSavingPlan.value = true;
     planError.value = "";
     planSaveStatus.value = "";
     const operation = beginOperation();
     try {
-      const data = await callPluginApi<TasksConfig>(tasksAppId, tasksApiId, {
+      const data = await options.callApi<TasksConfig>({
         action: "write-config",
         dream: { resetPrompt: true }
       });
       if (!operation.current()) return;
       tasksConfig.value = data;
-      planForm.value = createPlanForm(data);
+      planForm.value = createPlanForm(data); savedForm.value = JSON.stringify(planForm.value);
       isDreamPromptEditorOpen.value = false;
-      await options.onConfigChanged();
       if (!operation.current()) return;
       planSaveStatus.value = "梦境提示词已恢复默认";
     } catch (error) {
@@ -841,13 +793,13 @@ export function useTaskManager(options: {
 
   async function createUserTask() {
     const text = newTaskText.value.trim();
-    if (!ensureTasksPluginEnabled()) return;
-    if (!activeProjectId.value || !text) return;
+    if (!canMutate()) return;
+    if (!text) return;
     taskMutationId.value = "create";
     planError.value = "";
     const operation = beginOperation();
     try {
-      const data = await callPluginApi<TasksConfig>(tasksAppId, tasksApiId, {
+      const data = await options.callApi<TasksConfig>({
         action: "create-todo",
         text
       });
@@ -866,8 +818,8 @@ export function useTaskManager(options: {
   }
 
   async function createTaskDraftFromTask(task: TaskItem) {
-    if (!ensureTasksPluginEnabled()) return;
-    if (!activeProjectId.value || task.builtIn) return;
+    if (!canMutate()) return;
+    if (task.builtIn) return;
     if (isExecutableTask(task)) {
       taskDraftTargetId.value = task.id;
       taskDraft.value = taskToDraft(task);
@@ -879,7 +831,7 @@ export function useTaskManager(options: {
     planError.value = "";
     const operation = beginOperation();
     try {
-      const data = await callPluginApi<{ draft: TaskDraft }>(tasksAppId, tasksApiId, {
+      const data = await options.callApi<{ draft: TaskDraft }>({
         action: "create-draft",
         text: task.title || task.id
       });
@@ -899,8 +851,8 @@ export function useTaskManager(options: {
   }
 
   async function confirmTaskDraft() {
-    if (!ensureTasksPluginEnabled()) return;
-    if (!activeProjectId.value || !taskDraft.value) return;
+    if (!canMutate()) return;
+    if (!taskDraft.value) return;
     if (taskDraft.value.mode === "reminder" && taskChannelOptions.value.length === 0) {
       planError.value = "没有可用提醒通道。请先启用通道插件并完成通道配置。";
       return;
@@ -911,7 +863,7 @@ export function useTaskManager(options: {
     try {
       const hasTarget = Boolean(taskDraftTargetId.value);
       const draft = prepareTaskDraftForSave(taskDraft.value);
-      const data = await callPluginApi<TasksConfig>(tasksAppId, tasksApiId, {
+      const data = await options.callApi<TasksConfig>({
         action: hasTarget ? "update-task" : "create-task",
         taskId: taskDraftTargetId.value,
         draft
@@ -938,7 +890,7 @@ export function useTaskManager(options: {
   }
 
   async function setUserTaskCompleted(task: TaskItem, completed: boolean) {
-    if (!ensureTasksPluginEnabled()) return;
+    if (!canMutate()) return;
     await patchUserTask(task, { completed });
   }
 
@@ -948,7 +900,7 @@ export function useTaskManager(options: {
   }
 
   function startTaskTitleEdit(task: TaskItem) {
-    if (!ensureTasksPluginEnabled()) return;
+    if (!canMutate()) return;
     if (task.builtIn) return;
     editingTaskId.value = task.id;
     taskTitleDraft.value = task.title || task.id;
@@ -961,7 +913,7 @@ export function useTaskManager(options: {
 
   async function saveTaskTitleEdit(task: TaskItem) {
     const title = taskTitleDraft.value.trim();
-    if (!ensureTasksPluginEnabled()) return;
+    if (!canMutate()) return;
     if (!title) return;
     const revision = generation;
     await patchUserTask(task, { title });
@@ -970,7 +922,7 @@ export function useTaskManager(options: {
   }
 
   function startDeleteUserTask(task: TaskItem) {
-    if (!ensureTasksPluginEnabled()) return;
+    if (!canMutate()) return;
     if (task.builtIn) return;
     deletingTaskId.value = task.id;
   }
@@ -980,13 +932,13 @@ export function useTaskManager(options: {
   }
 
   async function confirmDeleteUserTask(task: TaskItem) {
-    if (!ensureTasksPluginEnabled()) return;
-    if (!activeProjectId.value || task.builtIn) return;
+    if (!canMutate()) return;
+    if (task.builtIn) return;
     taskMutationId.value = task.id;
     planError.value = "";
     const operation = beginOperation();
     try {
-      const data = await callPluginApi<TasksConfig>(tasksAppId, tasksApiId, {
+      const data = await options.callApi<TasksConfig>({
         action: "delete-task",
         taskId: task.id
       });
@@ -1005,13 +957,13 @@ export function useTaskManager(options: {
   }
 
   async function patchUserTask(task: TaskItem, patch: Record<string, unknown>) {
-    if (!ensureTasksPluginEnabled()) return;
-    if (!activeProjectId.value || task.builtIn) return;
+    if (!canMutate()) return;
+    if (task.builtIn) return;
     taskMutationId.value = task.id;
     planError.value = "";
     const operation = beginOperation();
     try {
-      const data = await callPluginApi<TasksConfig>(tasksAppId, tasksApiId, {
+      const data = await options.callApi<TasksConfig>({
         action: "update-task",
         taskId: task.id,
         ...patch
@@ -1030,25 +982,9 @@ export function useTaskManager(options: {
   }
 
 
-  watch([options.panelVisible, hasActiveLoopRun], () => { if (options.panelVisible.value && hasActiveLoopRun.value) scheduleTasksPolling(); else stopTasksPolling(); });
-  return { tasksConfig, selectedPlanTaskId, newTaskText, taskDraft, taskDraftTargetId, taskMutationId, loopRunMutationId, editingTaskId, taskTitleDraft, deletingTaskId, planForm, isLoadingPlan, isSavingPlan, planError, planSaveStatus, isDreamPromptEditorOpen, isTasksPluginEnabled, tasksDisabledMessage, taskChannelOptions, heartbeatTask, dreamTask, customPlanTasks, openUserTasks, completedUserTasks, openTaskItems, recurringUserTasks, visibleUserTasks, isTaskDraftVisible, selectedUserTaskPanelTitle, selectedUserTaskPanelCount, isUserTaskPanel, planRunStats, hasActiveLoopRun, planMinutes, planTickMinutes, setPlanTickMinutes, setPlanMinutes, taskStatusLabel, taskScheduleLabel, taskTimelineLabel, taskDraftModeLabel, taskDraftScheduleLabel, taskDraftSourceLabel, taskDraftEveryMinutes, setTaskDraftEveryMinutes, taskDraftOnceLocalValue, setTaskDraftOnceAt, setTaskDraftScheduleKind, setTaskDraftPreset, setTaskDraftCronExpr, setTaskDraftCronTz, normalizeTaskDraftSchedule, taskBadgeLabels, taskBadgeClass, hasActiveTaskRun, isExecutableTask, planRunsForTask, runStatusLabel, runTriggerLabel, runDeliveryLabel, runStatusClass, runTimeLabel, runDurationLabel, runMessagePreview, loopRunSummary, loopEventStatusLabel, loopEventPreview, isLoopRunExpanded, toggleLoopRunExpanded, canPauseLoopRun, canResumeLoopRun, canCancelLoopRun, loadTasksConfig, stopTasksPolling, controlLoopRun, saveTasksConfig, resetDreamPrompt, createUserTask, createTaskDraftFromTask, confirmTaskDraft, cancelTaskDraft, setUserTaskCompleted, setUserTaskCompletedFromEvent, startTaskTitleEdit, cancelTaskTitleEdit, saveTaskTitleEdit, startDeleteUserTask, cancelDeleteUserTask, confirmDeleteUserTask, taskSchedulePresetOptions };
+  watch(options.panelVisible, () => { if (options.panelVisible.value) scheduleTasksPolling(); else stopTasksPolling(); });
+  return { tasksConfig, selectedPlanTaskId, newTaskText, taskDraft, taskDraftTargetId, taskMutationId, loopRunMutationId, editingTaskId, taskTitleDraft, deletingTaskId, planForm, isLoadingPlan, isSavingPlan, planError, planSaveStatus, isDreamPromptEditorOpen, hasUnsavedChanges, taskChannelOptions, heartbeatTask, dreamTask, customPlanTasks, openUserTasks, completedUserTasks, openTaskItems, recurringUserTasks, visibleUserTasks, isTaskDraftVisible, selectedUserTaskPanelTitle, selectedUserTaskPanelCount, isUserTaskPanel, planRunStats, hasActiveLoopRun, planMinutes, planTickMinutes, setPlanTickMinutes, setPlanMinutes, taskStatusLabel, taskScheduleLabel, taskTimelineLabel, taskDraftModeLabel, taskDraftScheduleLabel, taskDraftSourceLabel, taskDraftEveryMinutes, setTaskDraftEveryMinutes, taskDraftOnceLocalValue, setTaskDraftOnceAt, setTaskDraftScheduleKind, setTaskDraftPreset, setTaskDraftCronExpr, setTaskDraftCronTz, normalizeTaskDraftSchedule, taskBadgeLabels, taskBadgeClass, hasActiveTaskRun, isExecutableTask, planRunsForTask, runStatusLabel, runTriggerLabel, runDeliveryLabel, runStatusClass, runTimeLabel, runDurationLabel, runMessagePreview, loopRunSummary, loopEventStatusLabel, loopEventPreview, isLoopRunExpanded, toggleLoopRunExpanded, canPauseLoopRun, canResumeLoopRun, canCancelLoopRun, loadTasksConfig, stopTasksPolling, controlLoopRun, saveTasksConfig, resetDreamPrompt, createUserTask, createTaskDraftFromTask, confirmTaskDraft, cancelTaskDraft, setUserTaskCompleted, setUserTaskCompletedFromEvent, startTaskTitleEdit, cancelTaskTitleEdit, saveTaskTitleEdit, startDeleteUserTask, cancelDeleteUserTask, confirmDeleteUserTask, taskSchedulePresetOptions };
 }
-function createTaskChannelOptions(resources: ResourceItem[]): TaskChannelOption[] {
-  const result: TaskChannelOption[] = [];
-  const seen = new Set<string>();
-  for (const resource of resources) {
-    if (!resource.enabled) continue;
-    const channels = resource.manifest?.channels ?? {};
-    for (const [id, channel] of Object.entries(channels)) {
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      result.push({ id, label: channel.label || id });
-    }
-  }
-  return result;
-}
-
-
 function formatDurationLabel(ms: number): string {
   const minutes = Math.round(ms / 60000);
   if (minutes < 60) return `${minutes} 分钟`;

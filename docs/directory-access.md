@@ -61,7 +61,7 @@ App、插件和 Skill 使用相同的清单字段：
 | 全局扩展 | `project`、`global` | 同时保存项目数据和跨项目数据，例如全局记忆 |
 | 系统扩展 | `project`、`global`、`system` | 使用随 Pinory 发布的系统数据；`system` 数据只读 |
 
-全局扩展可以同时拥有项目数据和全局数据；项目扩展永远不能申请全局数据。系统数据位于 `resources/.pi/data/<apps|plugins|skills>/...`，不是用户全局数据，也不允许普通扩展写入。
+全局扩展可以同时拥有项目数据和全局数据；项目扩展永远不能申请全局数据。系统数据位于 `resources/.pi/data/app.<id>/`、`plugin.<id>/` 或 `skill.<id>/`，属于只读资源。
 
 ## 用户只需要记住什么
 

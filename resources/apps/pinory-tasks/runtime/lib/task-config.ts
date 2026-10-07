@@ -150,6 +150,7 @@ export type UiTaskItem = {
 };
 
 export type UiTasksConfig = {
+  channels: Array<{ id: string; label: string }>;
   enabled: boolean;
   tickIntervalMs: number;
   maxDuePerTick: number;
@@ -185,7 +186,7 @@ export type UiTaskDraft = {
   notes: string[];
 };
 
-const PLUGIN_NAME = "pinory-tasks";
+const APP_ID = "pinory-tasks";
 const MIN_TICK_INTERVAL_MS = 5_000;
 const DEFAULT_TICK_INTERVAL_MS = 60_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 15 * 60_000;
@@ -213,7 +214,7 @@ const DEFAULT_DREAM_PROMPT = [
 ].join("\n");
 
 const DEFAULT_CONFIG: TaskConfig = {
-  enabled: false,
+  enabled: true,
   tickIntervalMs: DEFAULT_TICK_INTERVAL_MS,
   maxDuePerTick: 1,
   displayTriggeredMessages: true,
@@ -275,6 +276,7 @@ export function readPiTasksConfig(projectDir: string): UiTasksConfig {
   ];
 
   return {
+    channels: availableChannels(normalizedProjectDir),
     enabled: config.enabled,
     tickIntervalMs: config.tickIntervalMs,
     maxDuePerTick: config.maxDuePerTick,
@@ -293,9 +295,9 @@ export function writePiTasksConfig(projectDir: string, patch: JsonObject): UiTas
   const normalizedProjectDir = resolve(projectDir);
   const settingsPath = projectSettingsPath(normalizedProjectDir);
   const settings = readJsonObject(settingsPath);
-  const plugins = isObject(settings.plugins) ? settings.plugins : {};
-  const entries = isObject(plugins.entries) ? plugins.entries : {};
-  const entry = isObject(entries[PLUGIN_NAME]) ? entries[PLUGIN_NAME] : {};
+  const apps = isObject(settings.apps) ? settings.apps : {};
+  const entries = isObject(apps.entries) ? apps.entries : {};
+  const entry = isObject(entries[APP_ID]) ? entries[APP_ID] : {};
   const plugin = isObject(entry.config) ? entry.config : {};
 
   assignOptionalNumber(plugin, patch, "tickIntervalMs", MIN_TICK_INTERVAL_MS, 24 * 60 * 60_000);
@@ -354,9 +356,9 @@ export function writePiTasksConfig(projectDir: string, patch: JsonObject): UiTas
   }
 
   entry.config = plugin;
-  entries[PLUGIN_NAME] = entry;
-  plugins.entries = entries;
-  settings.plugins = plugins;
+  entries[APP_ID] = entry;
+  apps.entries = entries;
+  settings.apps = apps;
   mkdirSync(dirname(settingsPath), { recursive: true });
   writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
   return readPiTasksConfig(normalizedProjectDir);
@@ -548,12 +550,10 @@ export function controlPiTaskRun(projectDir: string, runId: string, action: unkn
 }
 
 function loadConfig(projectDir: string): TaskConfig {
-  const api = getPinoryHostApi(PLUGIN_NAME, projectDir, "app");
+  const api = getPinoryHostApi(APP_ID, projectDir, "app");
   const projectSettings = readJsonObject(projectSettingsPath(projectDir));
   const mergedSettings = deepMerge(readJsonObject(join(api.paths.agentDir, "settings.json")), projectSettings);
-  const rawPluginSettings = deepMerge(DEFAULT_CONFIG as unknown as JsonObject, pluginSettingsFrom(mergedSettings));
-  const projectPluginSettings = pluginSettingsFrom(projectSettings);
-  rawPluginSettings.enabled = typeof projectPluginSettings.enabled === "boolean" ? projectPluginSettings.enabled : DEFAULT_CONFIG.enabled;
+  const rawPluginSettings = deepMerge(DEFAULT_CONFIG as unknown as JsonObject, appSettingsFrom(mergedSettings));
   const config = normalizeConfig(rawPluginSettings);
   const prompts = readPromptsOverride(projectDir);
   if (typeof prompts.heartbeat === "string" && prompts.heartbeat.trim()) config.heartbeat.prompt = prompts.heartbeat.trim();
@@ -889,7 +889,7 @@ function projectSettingsPath(projectDir: string): string {
 }
 
 function dataDir(projectDir: string): string {
-  return extensionDataPath(projectDir, PLUGIN_NAME);
+  return extensionDataPath(projectDir, APP_ID, "app");
 }
 
 function customTasksPath(projectDir: string): string {
@@ -918,7 +918,7 @@ function promptsOverridePath(projectDir: string): string {
 
 function projectKey(projectDir: string): string {
   const base = basename(projectDir).replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 48) || "pi-project";
-  const hash = createHash("sha1").update(getPinoryHostApi(PLUGIN_NAME, projectDir, "app").path.key(projectDir)).digest("hex").slice(0, 10);
+  const hash = createHash("sha1").update(getPinoryHostApi(APP_ID, projectDir, "app").path.key(projectDir)).digest("hex").slice(0, 10);
   return `${base}-${hash}`;
 }
 
@@ -981,7 +981,7 @@ function channelNotificationTargetFromDraft(projectDir: string, draft: UiTaskDra
 
 function readLatestChannelNotificationTarget(projectDir: string, channelId: string): ChannelNotificationTarget | undefined {
   let latest: ChannelNotificationTarget | undefined;
-  const api = getPinoryHostApi(PLUGIN_NAME, projectDir, "app");
+  const api = getPinoryHostApi(APP_ID, projectDir, "app");
   for (const provider of channelProviders(projectDir, channelId)) {
     const target = api.channel.readNotificationTarget(api.channel.dataDir(projectDir, provider.pluginId, channelId));
     if (!target) continue;
@@ -995,7 +995,7 @@ function readLatestChannelNotificationTarget(projectDir: string, channelId: stri
 
 function channelProviders(projectDir: string, channelId: string): Array<{ pluginId: string }> {
   const providers: Array<{ pluginId: string }> = [];
-  const api = getPinoryHostApi(PLUGIN_NAME, projectDir, "app");
+  const api = getPinoryHostApi(APP_ID, projectDir, "app");
   for (const resource of api.plugins.discoverResources({ cwd: projectDir, agentDir: api.paths.agentDir, includeDisabled: false })) {
     const manifest = api.plugins.readManifest(resource.path);
     if (Object.prototype.hasOwnProperty.call(manifest.channels, channelId)) {
@@ -1003,6 +1003,16 @@ function channelProviders(projectDir: string, channelId: string): Array<{ plugin
     }
   }
   return providers;
+}
+
+function availableChannels(projectDir: string): Array<{ id: string; label: string }> {
+  const channels = new Map<string, string>();
+  const api = getPinoryHostApi(APP_ID, projectDir, "app");
+  for (const resource of api.plugins.discoverResources({ cwd: projectDir, agentDir: api.paths.agentDir, includeDisabled: false })) {
+    const manifest = api.plugins.readManifest(resource.path);
+    for (const [id, channel] of Object.entries(manifest.channels)) channels.set(id, channel.label ?? id);
+  }
+  return [...channels].map(([id, label]) => ({ id, label }));
 }
 
 function normalizeChannelNotificationTarget(value: unknown, channelTarget: TaskChannelTarget): ChannelNotificationTarget | undefined {
@@ -1222,12 +1232,12 @@ function safeId(value: string): string {
   return value.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
 }
 
-function pluginSettingsFrom(settings: JsonObject): JsonObject {
-  const plugins = settings.plugins;
-  if (!isObject(plugins)) return {};
-  const entries = plugins.entries;
+function appSettingsFrom(settings: JsonObject): JsonObject {
+  const apps = settings.apps;
+  if (!isObject(apps)) return {};
+  const entries = apps.entries;
   if (!isObject(entries)) return {};
-  const entry = entries[PLUGIN_NAME];
+  const entry = entries[APP_ID];
   if (!isObject(entry)) return {};
   const config = isObject(entry.config) ? entry.config : {};
   return {

@@ -41,6 +41,8 @@ export async function callPluginServerApi(options: {
   apiId: string;
   body: Record<string, unknown>;
   extensionKind?: "app" | "plugin";
+  signal?: AbortSignal;
+  validate?: () => void;
 }): Promise<JsonValue> {
   const kind = options.extensionKind ?? "plugin";
   const binding = kind === "app" ? findAppServerApi(options.projectDir, options.pluginId, options.apiId) : findPluginServerApi(options.projectDir, options.pluginId, options.apiId);
@@ -53,9 +55,11 @@ export async function callPluginServerApi(options: {
     resource: `${options.pluginId}:${options.apiId}`,
     chain: [{ kind: "project", id: options.projectDir }, { kind, id: options.pluginId, label: binding.pluginName }],
     directoryAccess: binding.directoryAccess, extensionDataScopes: binding.dataScopes,
-    extensionInstallationScope: binding.installationScope, extensionId: options.pluginId, extensionKind: kind
+    extensionInstallationScope: binding.installationScope, extensionId: options.pluginId, extensionKind: kind, signal: options.signal
   });
   const moduleValue = await loadPluginServerApiModule(binding.entryPath);
+  options.signal?.throwIfAborted();
+  options.validate?.();
   const handler = moduleValue[binding.api.handler];
   if (typeof handler !== "function") {
     throw new Error(`${options.pluginId}.${options.apiId} handler export not found: ${binding.api.handler}`);

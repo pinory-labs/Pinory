@@ -162,10 +162,9 @@ try {
     await chat.getByRole('button', { name: '拒绝', exact: true }).click();
     await chat.waitFor({ state: 'hidden' });
     if (!await page.locator('.settings-nav').isVisible()) await page.getByRole('button', { name: '显示侧边栏', exact: true }).click();
-    await page.locator('.settings-nav summary').click();
-    await page.getByRole('navigation', { name: '设置分类' }).getByRole('button', { name: '任务', exact: true }).click();
-    await page.locator('.task-manager-list').waitFor();
-    await page.getByRole('button', { name: '关闭', exact: true }).first().click();
+    assert.equal(await page.getByRole('navigation', { name: '设置分类' }).getByRole('button', { name: '任务', exact: true }).count(), 0,
+      'Task management is opened from the Tasks App, not a second settings menu');
+    assert.equal(await page.locator('.task-manager-list').count(), 0, 'Settings must not contain a duplicate task board');
     report.viewports.push({ width, height, theme, notice, expandedLayout, layout, chatShot, expandedShot, settingsShot, counts, sharedPollsDuring2800ms: polls });
     await context.close();
   }

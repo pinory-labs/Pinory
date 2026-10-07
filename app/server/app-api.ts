@@ -10,6 +10,7 @@ import { isSettingsRecord } from "../core/extension-settings.ts";
 import { removePathTransaction } from "../core/plugin-transaction.ts";
 import { AppUnavailable, appOperation, appView, closeAppConnection, getAppConnection, invalidateAppConnections, openAppConnection, subscribeApp } from "../core/apps/service.ts";
 import { AppConflict } from "../core/apps/store.ts";
+import { callPluginServerApi } from "./plugin-server-api.ts";
 
 export async function handleAppApi(options: {
   request: IncomingMessage; response: ServerResponse; url: URL;
@@ -31,7 +32,7 @@ export async function handleAppApi(options: {
         : { filePath: current.entryPath, contentType: "text/html; charset=utf-8" };
       response.writeHead(200, { "Content-Type": file.contentType, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer", "Access-Control-Allow-Origin": "*",
-        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts" });
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms" });
       response.end(readFileSync(file.filePath)); return true;
     }
     if (url.pathname === "/api/apps/catalog" && request.method === "GET") {
@@ -137,6 +138,15 @@ export async function handleAppApi(options: {
         json(200, { apps: discoverApps(project.path) });
       }
     } else if (url.pathname === "/api/apps/close") { closeAppConnection(token); json(200, { ok: true }); }
+    else if (url.pathname === "/api/apps/rpc") {
+      const connection = getAppConnection(token);
+      if (typeof body.apiId !== "string" || !isSettingsRecord(body.body)) throw new Error("Invalid App RPC request");
+      const result = await callPluginServerApi({ projectDir: connection.projectDir, pluginId: connection.packageId,
+        extensionKind: "app", apiId: body.apiId, body: body.body, signal: connection.controller.signal,
+        validate: () => { getAppConnection(token); } });
+      getAppConnection(token);
+      json(200, { result });
+    }
     else if (["/api/apps/read", "/api/apps/save", "/api/apps/action"].includes(url.pathname)) {
       json(200, await appOperation(token, url.pathname.split("/").at(-1) as "read" | "save" | "action", body));
     } else json(404, { error: "Unknown App route" });

@@ -70,4 +70,4 @@ export type AppConnection = {
   sourceUrl: string;
 };
 export type AppPatch = { op: "set" | "remove"; path: string[]; value?: unknown };
-export type AppMessage = { id: string; method: "read" | "save" | "action" | "dirty"; payload?: Record<string, unknown> };
+export type AppMessage = { id: string; method: "read" | "save" | "action" | "rpc" | "dirty"; payload?: Record<string, unknown> };

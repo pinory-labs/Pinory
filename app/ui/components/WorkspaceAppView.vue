@@ -4,7 +4,7 @@
     :project-id="projectId" :project-path="projectPath" :refresh-key="refreshKey" :navigation="tab.navigation" :active="active" :config="tab.definition.config.effective"
     @close="emit('close')" @dirty="emit('dirty', $event)" @reference="emit('reference', $event)"
     @changed="emit('filesChanged', $event)" @image="emit('image', $event)" />
-  <AppHost v-else-if="tab.connection" :connection="tab.connection" :dark="dark"
+  <AppHost v-else-if="tab.connection" :connection="tab.connection" :dark="dark" :active="active" :refresh-key="refreshKey"
     @changed="emit('snapshot', $event)" @dirty="emit('dirty', $event)" @invalidated="emit('invalidated', $event)" />
   </div>
 </template>

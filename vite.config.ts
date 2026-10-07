@@ -3,6 +3,7 @@ import vue from "@vitejs/plugin-vue";
 import { resolve } from "node:path";
 import { readWebAccessSettings } from "./app/core/web-settings.ts";
 import { rejectDisallowedWebHost, rejectDisallowedWebUpgrade } from "./app/server/web-host-policy.ts";
+import { buildAppUis } from "./scripts/build-apps.mjs";
 
 const runtimeDataPath = normalizeWatchPath(resolve(process.env.PINORY_HOME ?? "userdata"));
 const webAccess = readWebAccessSettings(resolve(runtimeDataPath, ".pi/settings.json"));
@@ -19,6 +20,32 @@ function isRuntimeDataPath(value: string): boolean {
 
 export default defineConfig({
   plugins: [vue(), {
+    name: "pinory-app-ui-builds",
+    apply: "build",
+    buildStart: buildAppUis,
+  }, {
+    name: "pinory-app-ui-development",
+    apply: "serve",
+    async configureServer(server) {
+      await buildAppUis();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let building = Promise.resolve();
+      const appsRoot = normalizeWatchPath(resolve("resources/apps"));
+      const sdkRoot = normalizeWatchPath(resolve("resources/app-runtime"));
+      server.watcher.add([resolve("resources/apps"), resolve("resources/app-runtime")]);
+      server.watcher.on("change", path => {
+        const file = normalizeWatchPath(path);
+        if ((file.startsWith(appsRoot + "/") && file.includes("/ui/") && !file.includes("/dist/")) || file.startsWith(sdkRoot + "/")) {
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(() => {
+            building = building.then(buildAppUis).then(() => { server.ws.send({ type: "full-reload" }); })
+              .catch(error => { server.config.logger.error(String(error)); });
+          }, 100);
+        }
+      });
+      server.httpServer?.on("close", () => { if (timer) clearTimeout(timer); });
+    },
+  }, {
     name: "pinory-web-host-policy",
     configureServer(server) {
       server.middlewares.use((request, response, next) => {

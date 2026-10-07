@@ -18,6 +18,7 @@ Pinory 是多项目助手。项目可以理解成不同工作目录下的独立�
     skills\
     prompts\
     extensions\
+    apps\
     data\
 ```
 
@@ -27,9 +28,11 @@ Pinory 是多项目助手。项目可以理解成不同工作目录下的独立�
 - skill
 - prompt
 - extension 启用状态
-- 插件数据
+- App 和插件的启用状态、配置与私有数据
 - 长期记忆
 - 任务配置
+
+项目 App 安装在 `.pi/apps/<package-id>/`，设置在 `.pi/settings.json` 的 `apps.entries.<package-id>`，私有数据在 `.pi/data/app.<package-id>/`。系统 App 安装在 Pinory 的 `resources/apps/`，不属于项目目录。接入与后台服务规则见 [apps.md](apps.md)。
 
 ## 目录操作边界
 

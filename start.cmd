@@ -69,6 +69,9 @@ if errorlevel 1 (
   if errorlevel 1 exit /b 1
 )
 
+"%NODE_DIR%\node.exe" "%ROOT%\scripts\build-apps.mjs"
+if errorlevel 1 exit /b 1
+
 if not exist "%LOG_DIR%" mkdir "%LOG_DIR%"
 type NUL > "%SERVER_OUT_LOG%"
 type NUL > "%SERVER_ERR_LOG%"

@@ -78,7 +78,7 @@ userdata/.pi/apps/<package>       全局应用；跟随 PINORY_HOME
 | `app/server/http.ts` | 有界请求读取、严格输入解析与 HTTP 响应 |
 | `app/server/file-api.ts` | 文件浏览、预览、下载、上传与变更通知 |
 | `app/ui/app/app-workspace.ts` | 应用目录、标签、固定偏好和连接生命周期 |
-| `app/ui/app/task-manager.ts` | 任务表单、请求、执行状态和轮询生命周期 |
+| `resources/apps/pinory-tasks/ui/task-manager.ts` | 任务表单、请求、执行状态和轮询生命周期 |
 | `app/ui/app/project-requests.ts` | 前端项目读取的生命周期与过期响应判断 |
 | `resources/browser` | 唯一浏览器核心实现和其测试，无插件转发副本 |
 

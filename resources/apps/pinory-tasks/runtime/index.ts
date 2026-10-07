@@ -2,14 +2,13 @@ import { extensionDataPath } from "../../../plugin-runtime/extension-data.ts";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { appendFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { getPinoryHostApi, type ChannelNotificationTarget, type ChannelNotifyResult } from "../../../plugin-runtime/pinory-host.ts";
 import { runLoop, type LoopControlAction, type LoopEvent } from "./lib/loop.ts";
 
-const PLUGIN_NAME = "pinory-tasks";
+const APP_ID = "pinory-tasks";
 const MESSAGE_TYPE = "pinory-tasks";
 const ENV_AGENT_DIR = "PI_CODING_AGENT_DIR";
 const ENV_WORKER = "PI_TASKS_WORKER";
@@ -182,7 +181,7 @@ const DEFAULT_DREAM_PROMPT = [
 ].join("\n");
 
 const DEFAULT_CONFIG: PluginConfig = {
-	enabled: false,
+	enabled: true,
 	tickIntervalMs: DEFAULT_TICK_INTERVAL_MS,
 	maxDuePerTick: 1,
 	displayTriggeredMessages: true,
@@ -236,39 +235,8 @@ function deepMerge(base: JsonObject, override: JsonObject): JsonObject {
 	return result;
 }
 
-function portableHomeDir(): string {
-	return process.env.HOME || process.env.USERPROFILE || os.homedir();
-}
-
-function configuredAgentDir(): string | undefined {
-	const value = process.env[ENV_AGENT_DIR]?.trim();
-	return value ? path.resolve(value) : undefined;
-}
-
 function projectSettingsPath(cwd: string): string {
 	return path.join(cwd, ".pi", "settings.json");
-}
-
-function inferAgentDirFromProjectSettings(cwd: string): string | undefined {
-	try {
-		const settingsPath = projectSettingsPath(cwd);
-		if (!existsSync(settingsPath)) return undefined;
-		const parsed = JSON.parse(readFileSync(settingsPath, "utf8")) as unknown;
-		if (!isObject(parsed) || !Array.isArray(parsed.extensions)) return undefined;
-		for (const item of parsed.extensions) {
-			if (typeof item !== "string" || !item.includes(PLUGIN_NAME)) continue;
-			const resolved = path.resolve(cwd, item);
-			const extensionDir = path.basename(resolved) === PLUGIN_NAME ? resolved : path.dirname(resolved);
-			const availableExtensionsDir = path.dirname(extensionDir);
-			const candidate = path.dirname(availableExtensionsDir);
-			if (path.basename(availableExtensionsDir) === "available-extensions" && path.basename(candidate) === "agent") {
-				return candidate;
-			}
-		}
-	} catch {
-		return undefined;
-	}
-	return undefined;
 }
 
 function normalizeCwd(cwd = currentCwd): string {
@@ -291,7 +259,7 @@ function getScheduler(cwd: string): ProjectScheduler {
 }
 
 function agentDir(cwd = currentCwd): string {
-	return configuredAgentDir() ?? inferAgentDirFromProjectSettings(cwd) ?? path.join(portableHomeDir(), ".pi");
+	return getPinoryHostApi(APP_ID, cwd, "app").paths.agentDir;
 }
 
 function globalSettingsPath(cwd = currentCwd): string {
@@ -309,7 +277,7 @@ function projectKey(cwd: string): string {
 }
 
 function dataDir(cwd: string): string {
-	return extensionDataPath(normalizeCwd(cwd), PLUGIN_NAME);
+	return extensionDataPath(normalizeCwd(cwd), APP_ID, "app");
 }
 
 function customTasksPath(cwd: string): string {
@@ -378,12 +346,12 @@ async function savePromptsOverride(cwd: string, overrides: Record<string, string
 	await writeFile(filePath, `${JSON.stringify(cleaned, null, 2)}\n`, "utf8");
 }
 
-function pluginSettingsFrom(settings: JsonObject): JsonObject {
-	const plugins = settings.plugins;
-	if (!isObject(plugins)) return {};
-	const entries = plugins.entries;
+function appSettingsFrom(settings: JsonObject): JsonObject {
+	const apps = settings.apps;
+	if (!isObject(apps)) return {};
+	const entries = apps.entries;
 	if (!isObject(entries)) return {};
-	const entry = entries[PLUGIN_NAME];
+	const entry = entries[APP_ID];
 	if (!isObject(entry)) return {};
 	const config = isObject(entry.config) ? entry.config : {};
 	return {
@@ -478,9 +446,7 @@ async function loadConfig(cwd: string): Promise<LoadedConfig> {
 	const globalSettings = await readJsonObject(globalPath);
 	const projectSettings = await readJsonObject(projectPath);
 	const mergedSettings = deepMerge(globalSettings.value, projectSettings.value);
-	const mergedPluginSettings = deepMerge(DEFAULT_CONFIG as unknown as JsonObject, pluginSettingsFrom(mergedSettings));
-	const projectPluginSettings = pluginSettingsFrom(projectSettings.value);
-	mergedPluginSettings.enabled = typeof projectPluginSettings.enabled === "boolean" ? projectPluginSettings.enabled : DEFAULT_CONFIG.enabled;
+	const mergedPluginSettings = deepMerge(DEFAULT_CONFIG as unknown as JsonObject, appSettingsFrom(mergedSettings));
 	const config = normalizeConfig(mergedPluginSettings);
 	// Apply prompt override from data directory (not settings.json)
 	const prompts = await readPromptsOverride(cwd);
@@ -1039,7 +1005,7 @@ async function triggerTaskReminder(cwd: string, config: LoadedConfig, task: Task
 	const old = state.tasks[task.id] ?? {};
 	const notification: ChannelNotifyResult = config.dryRun
 		? { delivered: false, message: "dry-run: channel reminder not sent", deliveries: [] }
-		: await getPinoryHostApi(PLUGIN_NAME, cwd, "app").channel.sendNotification({
+		: await getPinoryHostApi(APP_ID, cwd, "app").channel.sendNotification({
 			cwd,
 			text: `[pi-tasks] ${task.title}`,
 			channelId: task.channelTarget,
@@ -1118,7 +1084,7 @@ function taskSessionId(cwd: string, task: Task, runIdValue: string, isolateRun: 
 
 async function runPiPrint(cwd: string, task: Task, runIdValue: string, prompt: string, options: PiPrintOptions = {}): Promise<{ ok: boolean; message: string; durationMs: number; exitCode: number | null; signal: string | null }> {
 	const sessionId = taskSessionId(cwd, task, runIdValue, Boolean(options.isolateRun));
-	await getPinoryHostApi(PLUGIN_NAME, cwd, "app").security.enforceExecution({
+	await getPinoryHostApi(APP_ID, cwd, "app").security.enforceExecution({
 		capability: "background-task",
 		source: "task",
 		operation: "task.run",
@@ -1142,7 +1108,7 @@ async function runPiPrint(cwd: string, task: Task, runIdValue: string, prompt: s
 		let cancelTimer: ReturnType<typeof setInterval> | null = null;
 		const startedAt = Date.now();
 		const abortController = new AbortController();
-		const api = getPinoryHostApi(PLUGIN_NAME, cwd, "app");
+		const api = getPinoryHostApi(APP_ID, cwd, "app");
 		const finish = (ok: boolean, message: string, exitCode: number | null = null, signal: string | null = null) => {
 			if (settled) return;
 			settled = true;
@@ -1281,6 +1247,10 @@ async function schedulerTick(cwd: string): Promise<void> {
 	scheduler.running = true;
 	try {
 		const config = await loadConfig(scheduler.cwd);
+		if (scheduler.timer && scheduler.config?.tickIntervalMs !== config.tickIntervalMs) {
+			clearInterval(scheduler.timer);
+			scheduler.timer = setInterval(() => { void schedulerTick(scheduler.cwd); }, config.tickIntervalMs);
+		}
 		scheduler.config = config;
 		if (!config.enabled) return;
 		const state = await loadState(scheduler.cwd);
@@ -1451,12 +1421,12 @@ async function updateBuiltInTask(cwd: string, id: string, patch: JsonObject): Pr
 	const projectPath = projectSettingsPath(cwd);
 	const settingsFile = await readJsonObject(projectPath);
 	const settings = settingsFile.value;
-	if (!isObject(settings.plugins)) settings.plugins = {};
-	const plugins = settings.plugins as JsonObject;
-	if (!isObject(plugins.entries)) plugins.entries = {};
-	const entries = plugins.entries as JsonObject;
-	if (!isObject(entries[PLUGIN_NAME])) entries[PLUGIN_NAME] = {};
-	const entry = entries[PLUGIN_NAME] as JsonObject;
+	if (!isObject(settings.apps)) settings.apps = {};
+	const apps = settings.apps as JsonObject;
+	if (!isObject(apps.entries)) apps.entries = {};
+	const entries = apps.entries as JsonObject;
+	if (!isObject(entries[APP_ID])) entries[APP_ID] = {};
+	const entry = entries[APP_ID] as JsonObject;
 	if (!isObject(entry.config)) entry.config = {};
 	const plugin = entry.config as JsonObject;
 	if (!isObject(plugin[id])) plugin[id] = {};
@@ -1562,7 +1532,7 @@ async function setTaskEnabled(cwd: string, id: string, enabled: boolean): Promis
 }
 
 async function commandRunTask(pi: ExtensionAPI, cwd: string, config: LoadedConfig, id: string): Promise<RunRecord> {
-	if (!config.enabled) throw new Error("当前项目未启用 pi-tasks，请先在 Skill/插件 里打开项目启用");
+	if (!config.enabled) throw new Error("当前项目未启用任务 App，请先在扩展的应用设置中启用");
 	const safe = safeId(id);
 	const tasks = await allTasks(cwd, config);
 	const task = tasks.find((item) => item.id === safe);
@@ -1576,7 +1546,7 @@ function toolResult(text: string, details: JsonObject = {}) {
 
 function setStatusSafe(ctx: ExtensionContext | null | undefined, text: string | undefined): void {
 	try {
-		ctx?.ui?.setStatus(PLUGIN_NAME, text);
+		ctx?.ui?.setStatus(APP_ID, text);
 	} catch {
 		// Status UI is best-effort; never let it break scheduling.
 	}

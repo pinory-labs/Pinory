@@ -43,10 +43,21 @@ manifest.directoryAccess
 
 ## 数据类型
 
-业务数据、运行状态、缓存和密钥必须分别声明。可重建缓存可以清理；记忆、账号、任务记录和用户配置不能按缓存处理。跨作用域读取必须在 API 中显式携带 `scope`，禁止项目不存在时隐式回退到全局。
+扩展应区分业务数据、运行状态、可重建缓存和凭据；清单当前只声明数据作用域，没有数据类型注册接口。记忆、账号、任务记录和用户配置不能按缓存处理，凭据遵循 [Secret Broker](secrets.md)。跨作用域读取应由扩展 API 显式指定 `scope`，项目数据不存在时不要隐式回退全局。
 
 ## 删除和迁移
 
-卸载代码不自动删除全局数据。删除数据必须是单独、明确、可审计的操作。新项目不提供旧目录或旧字段兼容迁移；版本升级使用扩展自己声明的 storage migration。
+卸载代码不自动删除全局数据。删除数据必须是单独、明确、可审计的操作。宿主不提供旧目录、旧字段兼容或自动 storage migration。App 状态版本不匹配时保留原数据并拒绝打开；业务数据升级由扩展自己的明确流程处理。
 
-具体 App/插件不得自行计算根路径，统一通过 `ExtensionContext.data.root(scope)` 获取。
+## 路径 SDK 与授权
+
+共享路径 helper 位于 `resources/plugin-runtime/extension-data.ts`：
+
+```ts
+extensionDataPath(ownerRoot, extensionId, "app" | "plugin" | "skill")
+ensureExtensionDataDirectory(ownerRoot, extensionId, "app" | "plugin" | "skill")
+```
+
+`ownerRoot` 的项目值是宿主注入的 `projectDir`，全局值是 `dirname(agentDir)`，系统值是 Pinory `resources` 目录。创建 helper 会拒绝链接目录；系统资源只读，不使用创建 helper。
+
+helper 只计算路径和检查目录，不能授予访问权。扩展必须验证声明与安装上限，并通过宿主授权接口检查具体操作。不要从包代码所在位置推测可写数据根。主界面 App 的结构化状态由宿主负责持久化，后端业务数据由扩展负责。

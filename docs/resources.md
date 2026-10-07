@@ -31,8 +31,10 @@ runtime/<component>                     当前安装共享、可重新下载的�
 userdata/.pi/data/app.<package-id>     用户全局 App 数据
 userdata/.pi/data/plugin.<plugin-id>   用户全局插件数据
 userdata/.pi/data/skill.<skill-id>     用户全局 Skill 数据
-<cwd>/.pi/data/{apps,plugins,skills}/... 当前项目扩展数据
-resources/.pi/data/{apps,plugins,skills}/<extension-id> 系统扩展只读数据
+<cwd>/.pi/data/app.<package-id>          当前项目 App 数据
+<cwd>/.pi/data/plugin.<plugin-id>        当前项目插件数据
+<cwd>/.pi/data/skill.<skill-id>          当前项目 Skill 数据
+resources/.pi/data/<kind>.<id>          系统扩展只读数据（kind 为 app、plugin 或 skill）
 ```
 
 项目扩展只拥有项目数据；全局扩展可声明项目和全局数据；系统扩展可声明项目、全局和系统数据。

@@ -32,6 +32,13 @@ const connections = new Map<string, Connection>();
 let expiryTimer: ReturnType<typeof setInterval> | undefined;
 export class AppUnavailable extends Error {}
 
+function connectionDefinition(definition: AppDefinition): string {
+  // Runtime APIs may update their own settings. Installation, availability and
+  // capability changes still invalidate the connection; config values do not.
+  const { config: _config, ...binding } = definition;
+  return JSON.stringify(binding);
+}
+
 export function openAppConnection(projectDir: string, projectId: string, key: string): AppConnection {
   if (connections.size >= 256) throw new Error("打开的应用连接过多，请关闭不用的页面");
   const { definition, resource } = resolveApp(projectDir, key);
@@ -39,7 +46,7 @@ export function openAppConnection(projectDir: string, projectId: string, key: st
   const token = randomBytes(32).toString("base64url");
   const id = randomUUID();
   const connection: Connection = { id, token, projectDir, projectId, key, instanceId: "default", directory,
-    packageId: definition.packageId, installedPath: resource?.path ?? `system:${definition.packageId}`, definitionHash: JSON.stringify(definition), listeners: new Set(), controller: new AbortController(), expiresAt: Date.now() + 90_000 };
+    packageId: definition.packageId, installedPath: resource?.path ?? `system:${definition.packageId}`, definitionHash: connectionDefinition(definition), listeners: new Set(), controller: new AbortController(), expiresAt: Date.now() + 90_000 };
   const snapshot = readAppState(directory, definition);
   connections.set(token, connection);
   if (!expiryTimer) {
@@ -61,7 +68,7 @@ export function getAppConnection(token: string): Connection {
     closeAppConnection(token);
     throw new AppUnavailable("应用已更新或停用，请重新打开");
   }
-  if ((current.resource?.path ?? `system:${current.definition.packageId}`) !== connection.installedPath || JSON.stringify(current.definition) !== connection.definitionHash) {
+  if ((current.resource?.path ?? `system:${current.definition.packageId}`) !== connection.installedPath || connectionDefinition(current.definition) !== connection.definitionHash) {
     closeAppConnection(token); throw new AppUnavailable("应用已更新或停用，请重新打开");
   }
   // Recheck data paths on every request, not just the initial handshake.

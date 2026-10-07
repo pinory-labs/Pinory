@@ -1,5 +1,4 @@
 import { useProjectRequests } from "./app/project-requests";
-import { useTaskManager } from "./app/task-manager";
 import { useAppWorkspace } from "./app/app-workspace";
 import ExtensionConfigForm from "./components/ExtensionConfigForm.vue";
 import HorizontalToolStrip from "./components/HorizontalToolStrip.vue";
@@ -426,7 +425,6 @@ export default defineComponent({
       executionPolicyRevision++;
     }, { flush: "sync" });
     const activeDialog = ref<DialogKey>(null);
-    const settingsCategory = ref<"tasks" | "permissions">("tasks");
     const settingsNav = ref<HTMLDetailsElement | null>(null);
     const isProjectMenuOpen = ref(false);
     const isCustomProjectOpen = ref(false);
@@ -670,9 +668,6 @@ export default defineComponent({
     const visibleExtensionFields = computed(() => groupedExtensionFields.value.filter((field) => extensionAdvancedOpen.value || !field.advanced));
     const hiddenExtensionFieldCount = computed(() => groupedExtensionFields.value.filter((field) => field.advanced).length);
     const selectedExtensionHasConfig = computed(() => selectedExtensionFields.value.length > 0);
-    const { selectedPlanTaskId, newTaskText, taskDraft, taskMutationId, loopRunMutationId, editingTaskId, taskTitleDraft, deletingTaskId, planForm, isLoadingPlan, isSavingPlan, planError, planSaveStatus, isDreamPromptEditorOpen, isTasksPluginEnabled, tasksDisabledMessage, taskChannelOptions, heartbeatTask, dreamTask, openUserTasks, completedUserTasks, openTaskItems, recurringUserTasks, visibleUserTasks, isTaskDraftVisible, selectedUserTaskPanelTitle, selectedUserTaskPanelCount, isUserTaskPanel, planRunStats, hasActiveLoopRun, planMinutes, setPlanMinutes, taskStatusLabel, taskScheduleLabel, taskTimelineLabel, taskDraftSourceLabel, taskDraftEveryMinutes, setTaskDraftEveryMinutes, taskDraftOnceLocalValue, setTaskDraftOnceAt, setTaskDraftScheduleKind, setTaskDraftPreset, setTaskDraftCronExpr, setTaskDraftCronTz, normalizeTaskDraftSchedule, taskBadgeLabels, taskBadgeClass, hasActiveTaskRun, isExecutableTask, planRunsForTask, runStatusLabel, runTriggerLabel, runDeliveryLabel, runStatusClass, runTimeLabel, runDurationLabel, runMessagePreview, loopRunSummary, loopEventStatusLabel, loopEventPreview, isLoopRunExpanded, toggleLoopRunExpanded, canPauseLoopRun, canResumeLoopRun, canCancelLoopRun, loadTasksConfig, stopTasksPolling, controlLoopRun, saveTasksConfig, resetDreamPrompt, createUserTask, createTaskDraftFromTask, confirmTaskDraft, cancelTaskDraft, setUserTaskCompletedFromEvent, startTaskTitleEdit, cancelTaskTitleEdit, saveTaskTitleEdit, startDeleteUserTask, cancelDeleteUserTask, confirmDeleteUserTask, taskSchedulePresetOptions } = useTaskManager({ projectId: activeProjectId, resources: extensionResources,
-      panelVisible: computed(() => activeDialog.value === "settings" && settingsCategory.value === "tasks"),
-      onConfigChanged: () => Promise.all([loadResources(), loadTools(), loadRuntimeState()]) });
     const authRequired = computed(() => authStatus.value?.required === true);
     const authAuthenticated = computed(() => authStatus.value?.authenticated === true);
     const authMode = computed<AuthMode>(() => authStatus.value?.mode ?? "token");
@@ -2086,7 +2081,6 @@ export default defineComponent({
           loadRuntimeState(),
           loadSessionTree()
         ]);
-        await loadTasksConfig();
         notice.value = "已刷新。";
         markRefreshDone("all");
       } catch (error) {
@@ -2127,7 +2121,6 @@ export default defineComponent({
           loadPromptFiles()
         ]);
         await loadTools();
-        await loadTasksConfig();
       } catch (error) {
         notice.value = `初始化失败：${error instanceof Error ? error.message : String(error)}`;
       }
@@ -4167,7 +4160,6 @@ export default defineComponent({
           targetSession && !isBlankSession.value ? loadMessages(targetSession) : Promise.resolve()
         ]);
         if (activeProjectId.value !== projectId) return;
-        await loadTasksConfig();
         if (activeProjectId.value !== projectId) return;
         notice.value = "已切换项目。";
       } catch (error) {
@@ -5009,9 +5001,8 @@ export default defineComponent({
       }
     }
 
-    function openSettings(category: "tasks" | "permissions") {
-      settingsCategory.value = category;
-      if (category === "permissions") { executionPolicyDirty.value = false; executionPolicyRevision++; }
+    function openSettings() {
+      executionPolicyDirty.value = false; executionPolicyRevision++;
       if (settingsNav.value) settingsNav.value.open = false;
       openDialog("settings");
     }
@@ -5037,9 +5028,7 @@ export default defineComponent({
           }
         });
       } else if (dialog === "settings") {
-        selectedPlanTaskId.value = "custom";
-        if (settingsCategory.value === "permissions") void loadConfigSummary();
-        else if (settingsCategory.value === "tasks") void refreshSettingsData();
+        void loadConfigSummary();
       }
     }
 
@@ -5048,22 +5037,9 @@ export default defineComponent({
         resetExtensionDrafts();
         resetResourceImportPreview();
       }
-      if (activeDialog.value === "settings") {
-        stopTasksPolling();
-      }
       activeDialog.value = null;
     }
 
-    async function refreshSettingsData() {
-      await Promise.all([
-        refreshHealth(),
-        loadConfigSummary(),
-        loadResources(),
-        loadPromptFiles(),
-        loadRuntimeState()
-      ]);
-      await loadTasksConfig();
-    }
 
     function createNewSession() {
       closeMobileDrawers();
@@ -7368,8 +7344,8 @@ export default defineComponent({
 
     const securityQueue = useSecurityApprovals(activeProjectId,
       computed(() => !isAuthChecking.value && (!authRequired.value || authAuthenticated.value)),
-      computed(() => activeDialog.value === "settings" && settingsCategory.value === "permissions"),
-      computed(() => isStreaming.value || hasActiveLoopRun.value));
+      computed(() => activeDialog.value === "settings"),
+      computed(() => isStreaming.value));
     provide(securityApprovalsKey, securityQueue);
     const securityPendingCount = computed(() => securityQueue.approvals.value.length);
     const securityPlugins = computed(() => Object.fromEntries(resources.value.flatMap(resource => {
@@ -7425,7 +7401,6 @@ export default defineComponent({
       if (secretConfirmationTimer !== null) {
         window.clearTimeout(secretConfirmationTimer);
       }
-      stopTasksPolling();
       stopStreamStatsRefresh();
       cancelTurnPlanClear();
       stopColumnResize();
@@ -7506,7 +7481,6 @@ export default defineComponent({
       selectedCapabilities,
       selectedCapabilityIds,
       selectedCapabilityButtonLabel,
-      completedUserTasks,
       customProjectError,
       customProjectMode,
       customProjectPath,
@@ -7535,24 +7509,11 @@ export default defineComponent({
       isCustomProjectOpen,
       isDarkMode,
       isCreatingDefaultProject,
-      heartbeatTask,
-      dreamTask,
-      openUserTasks,
-      openTaskItems,
-      recurringUserTasks,
-      visibleUserTasks,
-      selectedUserTaskPanelTitle,
-      selectedUserTaskPanelCount,
-      isUserTaskPanel,
-      planRunStats,
       isFetchingProviderModels,
       copiedMessageId,
-      loopRunMutationId,
       isProjectMenuOpen,
       isLoadingSkills,
       isLoadingMessages,
-      isLoadingPlan,
-      isTasksPluginEnabled,
       isModelDropdownOpen,
       isCapabilityQuickOpen,
       isCapabilityPickerOpen,
@@ -7649,18 +7610,6 @@ export default defineComponent({
       submitModelAuthPrompt,
       logoutModelOAuth,
       modelTestResult,
-      planError,
-      planForm,
-      newTaskText,
-      taskDraft,
-      tasksDisabledMessage,
-      taskChannelOptions,
-      isTaskDraftVisible,
-      editingTaskId,
-      taskTitleDraft,
-      deletingTaskId,
-      planMinutes,
-      planSaveStatus,
       extensionResources,
       branchRows,
       branchEmptyText,
@@ -7690,7 +7639,6 @@ export default defineComponent({
       selectedModelUsesOpenAICompletions,
       selectedModelThinkingSummary,
       selectedModelIndex,
-      selectedPlanTaskId,
       selectedFetchedModelIds,
       selectedFetchedModelCount,
       selectBranchLeaf,
@@ -7708,21 +7656,6 @@ export default defineComponent({
       skillTogglePath,
       skillCanToggleModelInvocation,
       skillToggleTitle,
-      taskMutationId,
-      taskDraftSourceLabel,
-      taskDraftEveryMinutes,
-      setTaskDraftEveryMinutes,
-      taskDraftOnceLocalValue,
-      setTaskDraftOnceAt,
-      setTaskDraftScheduleKind,
-      taskSchedulePresetOptions,
-      setTaskDraftPreset,
-      setTaskDraftCronExpr,
-      setTaskDraftCronTz,
-      taskBadgeLabels,
-      taskBadgeClass,
-      hasActiveTaskRun,
-      isExecutableTask,
       skillAddMode,
       skillInstallScope,
       skillSearchQuery,
@@ -7737,8 +7670,6 @@ export default defineComponent({
       isPreviewingResourceImport,
       isApplyingResourceImport,
       isSearchingSkills,
-      isSavingPlan,
-      isDreamPromptEditorOpen,
       installingSkillPackage,
       thinkingLabel,
       thinkingLevels,
@@ -7771,23 +7702,8 @@ export default defineComponent({
       saveModelProvider,
       deleteModelProvider,
       saveCapabilityModels,
-      saveTasksConfig,
       saveExecutionPolicySettings,
-      resetDreamPrompt,
-      createUserTask,
-      createTaskDraftFromTask,
-      confirmTaskDraft,
-      controlLoopRun,
-      cancelTaskDraft,
-      startTaskTitleEdit,
-      cancelTaskTitleEdit,
-      saveTaskTitleEdit,
-      startDeleteUserTask,
-      cancelDeleteUserTask,
-      confirmDeleteUserTask,
       setFetchedModelSelected,
-      setPlanMinutes,
-      setUserTaskCompletedFromEvent,
       startDeleteProject,
       forkFromMessage,
       forkMessages,
@@ -7807,7 +7723,6 @@ export default defineComponent({
       openCustomProject,
       openDialog,
       openSettings,
-      settingsCategory,
       settingsNav,
       securityPendingCount,
       securitySessions: sessions,
@@ -7951,26 +7866,6 @@ export default defineComponent({
       toolMessageActivityItems,
       toggleToolActivity,
       toggleUserMessageExpansion,
-      taskScheduleLabel,
-      taskTimelineLabel,
-      taskStatusLabel,
-      normalizeTaskDraftSchedule,
-      planRunsForTask,
-      runDeliveryLabel,
-      runDurationLabel,
-      loopEventPreview,
-      loopEventStatusLabel,
-      loopRunSummary,
-      isLoopRunExpanded,
-      toggleLoopRunExpanded,
-      canPauseLoopRun,
-      canResumeLoopRun,
-      canCancelLoopRun,
-      runMessagePreview,
-      runStatusClass,
-      runStatusLabel,
-      runTimeLabel,
-      runTriggerLabel,
       shortPath,
       skillSourceLabel,
       thinkingLevelMode,

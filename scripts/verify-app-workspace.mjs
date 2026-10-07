@@ -1,7 +1,7 @@
 // Isolated integration verification: real App API/store and Vue UI, mock host
 // business APIs, temporary App fixtures, no real sessions or model calls.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createServer as createSocketServer } from "node:net";
@@ -39,6 +39,11 @@ for (const project of projects) {
 const { handleAppApi } = await import("../app/server/app-api.ts");
 const { isAppViewPath, requiresApiAuthentication } = await import("../app/server/api-auth-policy.ts");
 const { invalidateAppConnections, getAppConnection } = await import("../app/core/apps/service.ts");
+const { installPluginHostApi } = await import("../app/core/plugin-host-api.ts");
+const { clearSecurityRuntime } = await import("../app/core/security/runtime.ts");
+const { createPiTodo } = await import("../resources/apps/pinory-tasks/runtime/lib/task-config.ts");
+const { buildAppUis } = await import("./build-apps.mjs");
+installPluginHostApi();
 const { createServer } = await import("vite");
 const { default: vue } = await import("@vitejs/plugin-vue");
 const reportDir = resolve("reports/app-architecture-verification-2026-10-07"); mkdirSync(reportDir, { recursive: true });
@@ -221,6 +226,7 @@ async function currentFrame(page) {
   await frameReady(frame, () => document.body.dataset.ready === "true"); return frame;
 }
 try {
+  await buildAppUis();
   const fixturePort = await new Promise((resolve, reject) => {
     const socket = createSocketServer(); socket.once('error', reject);
     socket.listen(0, '127.0.0.2', () => { const port = socket.address().port; socket.close(() => resolve(port)); });
@@ -231,8 +237,8 @@ try {
   // fixture, so every request stays inside this isolated temporary server.
   await server.listen(); const origin = `http://127.0.0.2:${server.httpServer.address().port}`;
   assert.equal((await fetch(origin, { signal: AbortSignal.timeout(30000) })).status, 200, 'fixture server responds before browser navigation');
-  const executablePath = ["C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"].find(existsSync);
-  browser = await chromium.launch({ headless: true, args: ["--no-proxy-server"], ...(executablePath ? { executablePath } : {}) });
+  const executablePath = [process.env.PINORY_VERIFY_BROWSER, "C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", chromium.executablePath()].filter(Boolean).find(existsSync);
+  browser = await chromium.launch({ headless: true, args: ["--no-proxy-server", "--window-size=1600,1200"], ...(executablePath ? { executablePath } : {}) });
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   await context.addInitScript(keys => { if (window !== window.top) return; localStorage.setItem("pinory.activeProjectId", "p1"); localStorage.setItem("pinory.pinnedApps.p1", JSON.stringify(keys)); }, apps.map(x => `protocol-fixture:${x.id}`));
   await context.route("**/*", route => {
@@ -245,6 +251,7 @@ try {
   console.log("Isolated server and browser ready");
   await page.goto(origin, { waitUntil: "domcontentloaded" });
   await page.locator(".app-list-row").first().waitFor();
+  if (!process.env.PINORY_VERIFY_TASKS_ONLY) {
   assert.equal(await page.locator('.apps-view-list').count(), 1);
   await page.getByRole('button', { name: '切换为图标视图', exact: true }).click();
   assert.equal(await page.locator('.apps-view-icons .app-list-row').count(), 24);
@@ -583,6 +590,90 @@ try {
   await touchPage.screenshot({ path: join(reportDir, 'composer-touch-390.png') });
   await touchContext.close();
   report.checks.push('single-row overflow and compact click arrows across all viewports', 'all four menus escape clipping and Escape restores focus', 'native touch swipe and outside-tap dismissal', 'new sessions delegate tool selection to the runtime');
+  }
+
+  // The shipped task UI and its RPC run unchanged against temporary project data.
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await vm(page, async v => { await v.selectProject('p1'); v.isAllAppsOpen = true; });
+  assert.equal(await vm(page, v => v.apps.find(a => a.key === 'pinory-tasks:tasks')?.available), true);
+  await page.getByRole('button', { name: '打开 任务', exact: true }).click();
+  const taskFrame = await (await page.locator('.app-host:visible iframe').elementHandle()).contentFrame();
+  await taskFrame.getByRole('button', { name: /待办事项/ }).waitFor();
+  await taskFrame.getByText('暂无任务。', { exact: true }).waitFor();
+  assert.equal(await taskFrame.getByText('任务 App 已加载', { exact: true }).count(), 0);
+  const taskToken = await vm(page, v => v.activeAppTab.connection.token);
+  const seeded = createPiTodo(projects[0].path, '任务 App 验收待办');
+  const seededTask = seeded.tasks.find(task => !task.builtIn);
+  await taskFrame.getByRole('button', { name: '刷新', exact: true }).click();
+  await taskFrame.getByText(seededTask.title, { exact: true }).waitFor();
+  await taskFrame.getByRole('button', { name: '修改内容', exact: true }).click();
+  await taskFrame.locator('.task-title-edit input').fill('已修改的验收待办');
+  await taskFrame.getByRole('button', { name: '保存', exact: true }).click();
+  await taskFrame.getByText('已修改的验收待办', { exact: true }).waitFor();
+  await taskFrame.locator('.task-note-row input[type="checkbox"]').check();
+  await taskFrame.getByRole('button', { name: /已完成事项/ }).click();
+  await taskFrame.getByText('已修改的验收待办', { exact: true }).waitFor();
+  await taskFrame.getByRole('button', { name: '删除', exact: true }).click();
+  await taskFrame.getByText('确认删除？', { exact: true }).waitFor();
+  await taskFrame.getByRole('button', { name: '删除', exact: true }).click();
+  await taskFrame.getByText('暂无任务。', { exact: true }).waitFor();
+  await taskFrame.locator('.task-nav-system button').first().click();
+  const heartbeatPrompt = taskFrame.locator('.plan-prompt-textarea');
+  await heartbeatPrompt.waitFor();
+  await heartbeatPrompt.fill('任务 App 验收心跳提示');
+  await taskFrame.getByRole('button', { name: '保存设置', exact: true }).click();
+  await taskFrame.getByRole('status').getByText('已保存', { exact: true }).waitFor();
+  assert.equal(await heartbeatPrompt.inputValue(), '任务 App 验收心跳提示');
+  assert.ok(getAppConnection(taskToken), 'saving task settings keeps the App connected');
+  const taskSettings = JSON.parse(readFileSync(join(projects[0].path, '.pi/settings.json'), 'utf8'));
+  assert.ok(taskSettings.apps.entries['pinory-tasks'].config.heartbeat);
+  assert.equal(taskSettings.plugins, undefined);
+  assert.ok(existsSync(join(projects[0].path, '.pi/data/app.pinory-tasks/prompts-override.json')));
+  await taskFrame.getByRole('button', { name: /^梦境/ }).click();
+  await taskFrame.getByLabel('启用梦境任务').waitFor();
+  assert.equal(await taskFrame.locator('.task-error').count(), 0);
+  for (const [width, height] of [[1440, 1000], [720, 900], [390, 844], [320, 568]]) {
+    await page.setViewportSize({ width, height }); await settled(page);
+    await contained(taskFrame, '.task-app,.task-toolbar,.manager-detail', `${width} task App`);
+    assert.equal(await taskFrame.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, 'task document fits');
+    await page.screenshot({ path: join(reportDir, `tasks-${width}.png`) });
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await vm(page, v => v.toggleTheme());
+  await frameReady(taskFrame, dark => document.querySelector('.task-app').classList.contains('dark') === dark, await vm(page, v => v.isDarkMode));
+  await taskFrame.getByRole('button', { name: /待办事项/ }).click();
+  await taskFrame.locator('.task-capture input').fill('未提交的任务草稿');
+  await page.getByRole('button', { name: '关闭 任务', exact: true }).click();
+  await page.getByRole('alertdialog').waitFor();
+  await page.getByRole('button', { name: '返回应用', exact: true }).click();
+  assert.equal(await taskFrame.locator('.task-capture input').inputValue(), '未提交的任务草稿');
+  await taskFrame.locator('.task-capture input').fill('');
+  await page.getByRole('button', { name: '关闭 任务', exact: true }).click();
+  await vm(page, v => { v.isSidebarVisible = true; v.openDialog('skillManager'); v.selectApp(v.apps.find(a => a.packageId === 'pinory-tasks')); });
+  assert.equal(await page.locator('.settings-nav').getByRole('button', { name: '任务', exact: true }).count(), 0);
+  assert.equal(await page.locator('.dialog .task-capture').count(), 0, 'settings does not contain a second task board');
+  await page.screenshot({ path: join(reportDir, 'tasks-extension-settings.png') });
+  await vm(page, v => v.closeDialog());
+  await vm(page, async v => { await v.selectProject('p2'); v.isAllAppsOpen = true; });
+  await page.getByText('Fixture p2', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '打开 任务', exact: true }).click();
+  const otherTaskFrame = await (await page.locator('.app-host:visible iframe').elementHandle()).contentFrame();
+  await otherTaskFrame.getByText('暂无任务。', { exact: true }).waitFor();
+  const otherSystemTaskButtons = otherTaskFrame.locator('.task-nav-system .manager-list-item');
+  const otherHeartbeatButton = otherSystemTaskButtons.nth(0);
+  await page.screenshot({ path: join(reportDir, 'tasks-project-switch.png') });
+  await otherHeartbeatButton.click();
+  assert.match(await otherHeartbeatButton.getAttribute('class'), /\bactive\b/, 'heartbeat navigation selects its panel after switching projects');
+  await otherTaskFrame.locator('.plan-prompt-textarea').waitFor();
+  assert.notEqual(await otherTaskFrame.locator('.plan-prompt-textarea').inputValue(), '任务 App 验收心跳提示');
+  const otherDreamButton = otherSystemTaskButtons.nth(1);
+  await otherDreamButton.click();
+  assert.match(await otherDreamButton.getAttribute('class'), /\bactive\b/, 'dream navigation selects its panel after switching projects');
+  await otherTaskFrame.getByLabel('启用梦境任务').waitFor();
+  await otherTaskFrame.locator('.plan-advanced-prompt-actions button').nth(0).click();
+  await otherTaskFrame.locator('.plan-prompt-textarea').waitFor();
+  await page.getByRole('button', { name: '关闭 任务', exact: true }).click();
+  report.checks.push('shipped task App discovery and opening from All Apps', 'task edit, completion and delete through real RPC', 'heartbeat save preserves connection and App data namespace', 'dream and task navigation after project switch', 'dream and task UI on desktop/mobile', 'task theme and dirty close', 'no duplicate settings task board', 'task project isolation');
   assert.equal(report.modelRequests,0); assert.deepEqual(report.externalRequests,[]); assert.deepEqual(report.unexpectedApis,[]); assert.deepEqual(report.pageErrors,[]);
   report.passed=true;
   await context.close();
@@ -592,7 +683,7 @@ try {
   throw error;
 }
 finally {
-  await browser?.close(); invalidateAppConnections(); server?.httpServer?.closeAllConnections(); await server?.close();
+  await browser?.close(); invalidateAppConnections(); clearSecurityRuntime(); server?.httpServer?.closeAllConnections(); await server?.close();
   writeFileSync(join(reportDir,'verification.json'),JSON.stringify(report,null,2));
   rmSync(root,{recursive:true,force:true});
   console.log(JSON.stringify(report,null,2));
