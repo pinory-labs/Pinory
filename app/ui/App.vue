@@ -2080,42 +2080,39 @@
             <template v-else-if="activeDialog === 'settings'">
               <div class="manager-layout settings-manager permissions-manager">
                 <section class="manager-detail settings-detail">
-                  <template>
-                    <div class="settings-section permission-settings-section">
-                      <p class="permissions-project">当前项目 <strong>{{ activeProject.name }}</strong></p>
-                      <p class="permission-settings-intro">这里的设置只回答“AI 最多能访问哪里、哪些操作需要确认”。当前项目只是默认工作位置；文件 App 正在浏览的目录、App/插件/Skill 的私有数据目录，以及某一次操作的确认，都不会改变这里的安全边界。</p>
-                      <label class="field-line wide-field">
-                        访问范围
-                        <select v-model="directoryRestriction" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty">
-                          <option v-for="option in directoryRestrictionOptions" :key="option.id" :value="option.id">{{ option.label }}</option>
-                        </select>
-                      </label>
-                      <p class="settings-note">这是当前项目的硬边界。选择“仅当前项目”后，AI、命令、插件和 Skill 都不能越过项目目录；隔离环境还会继续收窄范围。扩展自己的数据仍按安装层级存放在各自的 `.pi/data` 目录中。</p>
-                      <label class="field-line wide-field">
-                        运行位置
-                        <select v-model="executionProfile" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty">
-                          <option value="trusted-local">这台电脑（适合自己的项目）</option>
-                          <option value="isolated-strict">隔离环境（需要先配置）</option>
-                        </select>
-                      </label>
-                      <label class="field-line wide-field">
-                        哪些操作先问你
-                        <select v-model="approvalMode" aria-describedby="approval-mode-description" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty">
-                          <option value="smart">日常操作自动通过（推荐）</option>
-                          <option value="manual">修改文件、运行命令等先确认</option>
-                          <option value="off">不等待确认，缺少授权就停止</option>
-                        </select>
-                      </label>
-                      <p id="approval-mode-description" class="approval-mode-description">
-                        <template v-if="approvalMode === 'smart'">普通文件读写、命令、外部工具和已启用插件的启动直接通过。后台执行、凭据使用等仍需单独授权；选择隔离环境也遵循这条规则。</template>
-                        <template v-else-if="approvalMode === 'manual'">读取文件无需确认；修改文件、运行命令、调用外部工具、启动插件等先问你。已经记住的相同操作直接通过。</template>
-                        <template v-else>允许的操作直接执行；需要确认却没有授权的操作会停止，不弹出审批。适合无人值守任务。</template>
-                      </p>
-                      <SecurityRunnerSettings :execution-profile="executionProfile" />
-                      <SecurityApprovalPanel :active-session-id="activeSessionId" :sessions="securitySessions" :plugins="securityPlugins" />
-                    </div>
-                  </template>
-
+                  <div class="settings-section permission-settings-section">
+                    <p class="permissions-project">当前项目 <strong>{{ activeProject.name }}</strong></p>
+                    <p class="permission-settings-intro">这里的设置只回答“AI 最多能访问哪里、哪些操作需要确认”。当前项目只是默认工作位置；文件 App 正在浏览的目录、App/插件/Skill 的私有数据目录，以及某一次操作的确认，都不会改变这里的安全边界。</p>
+                    <label class="field-line wide-field">
+                      访问范围
+                      <select v-model="directoryRestriction" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty">
+                        <option v-for="option in directoryRestrictionOptions" :key="option.id" :value="option.id">{{ option.label }}</option>
+                      </select>
+                    </label>
+                    <p class="settings-note">这是当前项目的硬边界。选择“仅当前项目”后，AI、命令、插件和 Skill 都不能越过项目目录；隔离环境还会继续收窄范围。扩展自己的数据仍按安装层级存放在各自的 `.pi/data` 目录中。</p>
+                    <label class="field-line wide-field">
+                      运行位置
+                      <select v-model="executionProfile" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty">
+                        <option value="trusted-local">这台电脑（适合自己的项目）</option>
+                        <option value="isolated-strict">隔离环境（需要先配置）</option>
+                      </select>
+                    </label>
+                    <label class="field-line wide-field">
+                      哪些操作先问你
+                      <select v-model="approvalMode" aria-describedby="approval-mode-description" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty">
+                        <option value="smart">日常操作自动通过（推荐）</option>
+                        <option value="manual">修改文件、运行命令等先确认</option>
+                        <option value="off">不等待确认，缺少授权就停止</option>
+                      </select>
+                    </label>
+                    <p id="approval-mode-description" class="approval-mode-description">
+                      <template v-if="approvalMode === 'smart'">普通文件读写、命令、外部工具和已启用插件的启动直接通过。后台执行、凭据使用等仍需单独授权；选择隔离环境也遵循这条规则。</template>
+                      <template v-else-if="approvalMode === 'manual'">读取文件无需确认；修改文件、运行命令、调用外部工具、启动插件等先问你。已经记住的相同操作直接通过。</template>
+                      <template v-else>允许的操作直接执行；需要确认却没有授权的操作会停止，不弹出审批。适合无人值守任务。</template>
+                    </p>
+                    <SecurityRunnerSettings :execution-profile="executionProfile" />
+                    <SecurityApprovalPanel :active-session-id="activeSessionId" :sessions="securitySessions" :plugins="securityPlugins" />
+                  </div>
                 </section>
               </div>
             </template>

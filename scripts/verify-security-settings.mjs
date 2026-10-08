@@ -114,6 +114,9 @@ try {
     await page.getByRole('navigation', { name: '设置分类' }).getByRole('button', { name: '权限', exact: true }).click();
     await page.getByRole('button', { name: '保存权限设置', exact: true }).waitFor();
     const settings = page.locator('.settings-detail');
+    for (const label of ['访问范围', '运行位置', '哪些操作先问你']) {
+      await settings.getByLabel(label).waitFor({ state: 'visible' });
+    }
     assert.equal(await page.locator('.task-manager-list').count(), 0);
     const mode = settings.getByLabel('哪些操作先问你'), location = settings.getByLabel('运行位置');
     await mode.selectOption('smart');
@@ -122,7 +125,7 @@ try {
     const settingsShot = resolve('reports/security-settings-' + suffix + '.png');
     await page.screenshot({ path: settingsShot, fullPage: true });
     assert.ok(layout.width <= 580 && layout.left >= -1 && layout.right <= width + 1);
-    assert.ok(layout.height < (width < 600 ? 580 : 480), 'Collapsed permissions should not inherit the large task dialog: ' + JSON.stringify(layout));
+    assert.ok(layout.height <= Math.min(620, height - 40), 'Permissions must fit their own dialog and viewport: ' + JSON.stringify(layout));
     assert.ok(layout.scrollWidth <= layout.clientWidth + 1);
     assert.equal(await settings.locator('.security-grant-row:visible').count(), 0);
     await settings.locator('.security-grants summary').click();
