@@ -11,6 +11,7 @@ import { ExecutionRunner, RunnerUnavailableError, getRunnerCapabilities } from "
 import { createJsonGrantStore } from "./store.ts";
 import { RunnerPiStdioTransport } from "./stdio-transport.ts";
 import { createJsonlAuditSink } from "./audit.ts";
+import { principalFingerprint, resourceFingerprint } from "./resources.ts";
 
 function request(overrides: Partial<Parameters<CapabilityBroker["authorize"]>[0]> = {}) {
   return {
@@ -209,6 +210,120 @@ test("approval queue converts a user approval into a scoped grant", async () => 
   queue.approve(pending[0].id, "session");
   assert.equal((await pendingResult).effect, "allow");
   assert.equal(queue.list().length, 0);
+});
+
+function taskRequest(taskId: string, kind: "app" | "plugin" = "app") {
+  return request({
+    capability: "task.run",
+    operation: "task.run",
+    source: kind,
+    resource: { kind: "task", task: taskId },
+    principal: createSystemPrincipal({
+      projectId: "project-a", projectPath: "C:/project-a", sessionId: "session-a", taskId,
+      chain: [{ kind: "project", id: "project-a" }, { kind, id: "scheduler", version: "1" },
+        { kind: "session", id: "session-a" }, { kind: "task-run", id: `run-${taskId}` }]
+    }),
+    constraints: { roots: ["C:/project-a"], runner: "restricted-local" }
+  });
+}
+
+for (const kind of ["app", "plugin"] as const) {
+  for (const capability of ["task.run", "task.schedule"] as const) {
+    test(`${kind} project ${capability} approval covers new tasks and survives restart`, async () => {
+      const root = mkdtempSync(join(tmpdir(), "pinory-task-grant-"));
+      try {
+        const store = createJsonGrantStore(join(root, "grants.json"));
+        const broker = new CapabilityBroker({ grantStore: store });
+        const queue = new ApprovalQueue(broker, 5000);
+        const first = { ...taskRequest("first", kind), capability, operation: capability };
+        const pending = queue.request(first);
+        queue.approve(queue.list()[0].id, "project");
+        assert.equal((await pending).effect, "allow");
+        assert.equal(broker.listGrants()[0].resourcePattern, "*");
+        const second = { ...taskRequest("second", kind), capability, operation: capability, summary: "A different task prompt",
+          principal: { ...taskRequest("second", kind).principal, sessionId: "session-b",
+            chain: [{ kind: "project" as const, id: "project-a" }, { kind, id: "scheduler", version: "1" },
+              { kind: "session" as const, id: "session-b" }, { kind: "task-run" as const, id: "another-run" }] } };
+        assert.equal((await queue.request(second)).effect, "allow");
+        assert.equal(queue.list().length, 0);
+        const restarted = new CapabilityBroker({ grantStore: store });
+        assert.equal(restarted.authorize(second).effect, "allow");
+        assert.equal(restarted.revokeGrant(restarted.listGrants()[0].id), true);
+        assert.equal(restarted.authorize(second).effect, "ask");
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    });
+  }
+}
+
+test("project task approval preserves project, source, operation and execution boundaries", async () => {
+  const broker = new CapabilityBroker();
+  const queue = new ApprovalQueue(broker, 5000);
+  const first = taskRequest("first");
+  const pending = queue.request(first);
+  queue.approve(queue.list()[0].id, "project");
+  await pending;
+  const second = taskRequest("second");
+  assert.equal(broker.authorize(second).effect, "allow");
+  for (const changed of [
+    { ...second, principal: { ...second.principal, projectId: "project-b" } },
+    { ...second, source: "plugin" },
+    taskRequest("second", "plugin"),
+    { ...second, principal: { ...second.principal, chain: [{ kind: "project" as const, id: "project-a" }, { kind: "app" as const, id: "other-app" }] } },
+    { ...second, principal: { ...second.principal, chain: [{ kind: "project" as const, id: "project-a" }, { kind: "app" as const, id: "scheduler", version: "2" }] } },
+    { ...second, capability: "task.schedule" as const },
+    { ...second, operation: "task.delete" },
+    { ...second, constraints: { ...second.constraints, runner: "isolated-strict" as const } },
+    { ...second, constraints: { ...second.constraints, roots: ["C:/"] } },
+    { ...second, resource: { kind: "command" as const, executable: "node", arguments: ["-e", "console.log(123)"] } },
+    { ...second, capability: "fs.write" as const, resource: { kind: "path" as const, path: "C:/project-a/output.txt" } },
+    { ...second, capability: "secret.use" as const, resource: { kind: "secret" as const, provider: "vault", reference: "key" } }
+  ]) assert.notEqual(broker.authorize(changed).effect, "allow", JSON.stringify(changed));
+  assert.equal(broker.authorize({ ...second, capability: "net.connect", resource: { kind: "network", host: "example.test" } }).effect, "deny");
+  const denied = broker.getPolicy();
+  denied.hardDeny.push("task.run");
+  broker.setPolicy(denied);
+  assert.equal(broker.authorize(second).effect, "deny");
+});
+
+test("explicit single-task project grants retain their declared target", () => {
+  const broker = new CapabilityBroker();
+  const first = taskRequest("first");
+  broker.addGrant({
+    scope: "project", effect: "allow", capability: first.capability,
+    principalId: "project-a", projectId: "project-a", operation: first.operation,
+    resourceKind: "task", resourcePattern: "first",
+    principalFingerprint: principalFingerprint(first), resourceFingerprint: resourceFingerprint(first)
+  });
+  assert.equal(broker.authorize(first).effect, "allow");
+  assert.equal(broker.authorize(taskRequest("second")).effect, "ask");
+});
+
+for (const scope of ["once", "task", "session"] as const) {
+  test(`${scope} task approvals remain limited to the approved request or task`, async () => {
+    const broker = new CapabilityBroker();
+    const queue = new ApprovalQueue(broker, 5000);
+    const first = taskRequest("first");
+    const pending = queue.request(first);
+    queue.approve(queue.list()[0].id, scope);
+    assert.equal((await pending).effect, "allow");
+    assert.equal(broker.authorize(taskRequest("second")).effect, "ask");
+    assert.equal(broker.authorize(first).effect, scope === "once" ? "ask" : "allow");
+    if (scope === "session") assert.equal(broker.authorize({ ...first, principal: { ...first.principal, sessionId: "session-b" } }).effect, "ask");
+  });
+}
+
+test("project command and file approvals still bind the full target and arguments", async () => {
+  for (const first of [request(), request({ capability: "fs.write", resource: { kind: "path", path: "C:/project-a/first.txt", access: "write" } })]) {
+    const broker = new CapabilityBroker();
+    const queue = new ApprovalQueue(broker, 5000);
+    const pending = queue.request(first);
+    queue.approve(queue.list()[0].id, "project");
+    await pending;
+    assert.equal(broker.authorize(first).effect, "allow");
+    const resource = first.resource?.kind === "command" ? { ...first.resource, arguments: ["-e", "console.log(123)"] }
+      : { kind: "path" as const, path: "C:/project-a/second.txt", access: "write" as const };
+    assert.equal(broker.authorize({ ...first, resource }).effect, "ask");
+  }
 });
 
 test("duplicate approvals share one pending request and both callers resume", async () => {

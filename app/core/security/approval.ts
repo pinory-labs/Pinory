@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { CapabilityBroker } from "./broker.ts";
 import { redactSecurityResource, redactSecurityText } from "./audit.ts";
 import type { AuthorizationResult, CapabilityRequest, GrantScope, SecurityGrant } from "./types.ts";
-import { principalFingerprint, resourceFingerprint, securityFingerprint } from "./resources.ts";
+import { grantResource, principalFingerprint, resourceFingerprint, securityFingerprint } from "./resources.ts";
 
 export type ApprovalRequest = {
   id: string;
@@ -115,9 +115,9 @@ export class ApprovalQueue {
       sessionId: scope === "session" ? request.principal.sessionId : undefined,
       taskId: scope === "task" ? request.principal.taskId : undefined,
       resourceKind: request.resource?.kind,
-      resourcePattern: request.resource ? resourcePattern(request) : undefined,
+      resourcePattern: request.resource ? resourcePattern(request, scope) : undefined,
       operation: request.operation,
-      resourceFingerprint: resourceFingerprint(request),
+      resourceFingerprint: resourceFingerprint(request, scope),
       principalFingerprint: principalFingerprint(request),
       reason
     };
@@ -207,8 +207,8 @@ function sanitizeRequest(request: CapabilityRequest): CapabilityRequest {
   };
 }
 
-function resourcePattern(request: CapabilityRequest): string {
-  const resource = request.resource;
+function resourcePattern(request: CapabilityRequest, scope: GrantScope): string {
+  const resource = grantResource(request, scope);
   if (!resource) return "*";
   switch (resource.kind) {
     case "path": return resource.path;

@@ -286,7 +286,9 @@ function toCapabilityRequest(request: ExecutionRequest, settings: ProjectRuntime
     chain: request.chain ?? [{ kind: "project", id: request.projectDir }, { kind: "runtime", id: "pinory-runtime" }]
   });
   let resource: ResourceSelector | undefined;
-  if (request.command) {
+  // An explicit logical target (for example a task) keeps its identity even
+  // when the operation uses a command as its execution transport.
+  if (request.command && (!request.resource || !request.resourceKind || request.resourceKind === "command")) {
     const shell = request.operation === "bash" || request.operation === "powershell";
     resource = { kind: "command", executable: request.command, cwd: request.projectDir, shell: shell ? "shell" : undefined };
   } else if (request.networkHost) {

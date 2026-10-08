@@ -34,6 +34,31 @@ test("plugin host approvals keep plugin identity and the inherited caller chain"
 });
 
 for (const kind of ["plugin", "app"] as const) {
+  test(`${kind} managed task commands reuse project approval for different task identities`, async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "pinory-managed-task-"));
+    try {
+      install(projectDir, "task-extension", kind);
+      const host = createExtensionHostApi({ extensionId: "task-extension", cwd: projectDir, extensionKind: kind });
+      const runtime = getSecurityRuntime(projectDir);
+      const command = (id: string) => host.security.runCommand({
+        executable: process.execPath, arguments: ["-e", "process.stdout.write(process.argv[1])", id],
+        capability: "background-task", operation: "task.run", resourceKind: "task", resource: id,
+        taskId: id, sessionId: `session-${id}`, background: true, timeoutMs: 5000
+      });
+      const first = command("first");
+      const approval = runtime.approvals.list()[0];
+      assert.ok(approval);
+      assert.equal(approval.request.capability, "task.run");
+      assert.deepEqual(approval.request.resource, { kind: "task", task: "first" });
+      runtime.approvals.approve(approval.id, "project");
+      const firstResult = await first;
+      assert.equal(firstResult.code, 0); assert.equal(firstResult.stdout, "first");
+      const secondResult = await command("second");
+      assert.equal(secondResult.code, 0); assert.equal(secondResult.stdout, "second");
+      assert.equal(runtime.approvals.list().length, 0);
+    } finally { clearSecurityRuntime(projectDir); await rm(projectDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
+  });
+
   test(`${kind} MCP connection and later tool calls keep the extension principal`, async () => {
     const projectDir = mkdtempSync(join(tmpdir(), "pinory-mcp-principal-"));
     let connection: Awaited<ReturnType<ReturnType<typeof createExtensionHostApi>["security"]["connectMcp"]>> | undefined;

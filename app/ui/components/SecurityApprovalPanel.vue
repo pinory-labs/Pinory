@@ -37,7 +37,7 @@
           <button type="button" class="approval-allow" :disabled="Boolean(busyId)" @click="void decide(selected, 'approve', approvalScope)">{{ busyId === selected.id ? '处理中…' : '允许' }}</button>
           <button type="button" class="security-text-button approval-deny" :disabled="Boolean(busyId)" @click="void decide(selected, 'deny')">拒绝</button>
         </div>
-        <p v-if="approvalScope !== 'once'" class="scope-note">{{ scopes.find(scope => scope.value === approvalScope)?.description }}</p>
+        <p v-if="approvalScope !== 'once'" class="scope-note">{{ scopeDescription(selected, approvalScope) }}</p>
       </article>
     </div>
 
@@ -46,7 +46,7 @@
       <p v-if="!grants.length" class="security-muted">暂无可撤销授权。</p>
       <div v-else class="security-grant-list">
         <div v-for="grant in grants" :key="grant.id" class="security-grant-row">
-          <div><strong>{{ capabilityLabel(grant.capability) }}</strong><span>{{ grantScopeLabel(grant.scope) }} · {{ grant.resourcePattern || '全部资源' }}</span></div>
+          <div><strong>{{ capabilityLabel(grant.capability) }}</strong><span>{{ grantScopeLabel(grant.scope) }} · {{ grantTargetLabel(grant) }}</span></div>
           <button type="button" class="security-text-button approval-deny" :disabled="Boolean(busyId)" @click="void revoke(grant.id)">撤销</button>
         </div>
       </div>
@@ -56,7 +56,7 @@
 
 <script setup lang="ts">
 import { computed, inject, ref, watch } from "vue";
-import { securityApprovalsKey, type Approval, type RequestSummary, type Resource, type Scope } from "../app/security-approvals";
+import { securityApprovalsKey, type Approval, type Grant, type RequestSummary, type Resource, type Scope } from "../app/security-approvals";
 const props = defineProps<{ pendingOnly?: boolean; activeSessionId?: string; sessions?: Array<{ id: string; title: string }>; plugins?: Record<string, string> }>();
 const state = inject(securityApprovalsKey);
 if (!state) throw new Error("Security approvals require the App queue");
@@ -71,11 +71,18 @@ const scopes: Scope[] = [
   { value: "task", label: "这个任务记住", description: "这个任务内，相同来源和目标的相同操作不再询问；重启后失效。" },
   { value: "project", label: "这个项目记住", description: "保存相同来源、目标和参数的授权，可在权限设置中撤销。" }
 ];
+function scopeDescription(item: Approval, scope: Scope["value"]) {
+  if (scope === "project" && item.request.resource?.kind === "task" && ["task.run", "task.schedule"].includes(item.request.capability)) {
+    const action = item.request.capability === "task.run" ? "执行" : "安排";
+    return `允许此来源在当前项目${action}任务，新增任务和任务内容变化不再重复确认。任务内部的文件、网络等操作仍按各自权限处理，可在权限设置中撤销。`;
+  }
+  return scopes.find(item => item.value === scope)?.description;
+}
 function capabilityLabel(value: string) {
   const labels: Record<string, string> = {
     "fs.read": "读取文件", "fs.write": "修改文件", "process.exec": "运行命令", "process.shell": "运行终端脚本",
     "process.spawn": "启动进程", "net.connect": "连接网络", "secret.use": "使用凭据", "browser.control": "控制浏览器",
-    "mcp.connect": "连接外部工具服务", "mcp.invoke": "调用外部工具", "plugin.load": "运行插件", "app.load": "运行应用", "codemode.run": "用代码组合工具", "task.run": "运行任务"
+    "mcp.connect": "连接外部工具服务", "mcp.invoke": "调用外部工具", "plugin.load": "运行插件", "app.load": "运行应用", "codemode.run": "用代码组合工具", "task.run": "运行任务", "task.schedule": "安排任务"
   };
   return labels[value] ?? value;
 }
@@ -133,6 +140,10 @@ function resourceLabel(resource: Resource) {
     case "browser": return String(resource.origin ?? resource.instance ?? "浏览器");
     default: return String(resource.value ?? resource.kind);
   }
+}
+function grantTargetLabel(grant: Grant) {
+  if (grant.resourcePattern === "*" && ["task.run", "task.schedule"].includes(grant.capability)) return "全部任务";
+  return grant.resourcePattern && grant.resourcePattern !== "*" ? grant.resourcePattern : "全部资源";
 }
 function grantScopeLabel(scope: string) { return scopes.find(item => item.value === scope)?.label ?? ({ installation: "本机", permanent: "永久" }[scope] ?? scope); }
 function expiryLabel(value: string) {

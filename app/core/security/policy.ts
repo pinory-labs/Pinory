@@ -174,7 +174,10 @@ export function matchesGrant(grant: SecurityGrant, request: CapabilityRequest, n
   if (grant.sessionId && grant.sessionId !== request.principal.sessionId) return false;
   if (grant.taskId && grant.taskId !== request.principal.taskId) return false;
   if (grant.operation && grant.operation !== request.operation) return false;
-  if (grant.resourceFingerprint && grant.resourceFingerprint !== resourceFingerprint(request)) return false;
+  // A grant's declared target determines whether it covers all task identities.
+  // Explicit single-target grants remain exact, regardless of their lifetime.
+  const fingerprintScope = grant.resourcePattern === "*" ? grant.scope : undefined;
+  if (grant.resourceFingerprint && grant.resourceFingerprint !== resourceFingerprint(request, fingerprintScope)) return false;
   if (grant.principalFingerprint && grant.principalFingerprint !== principalFingerprint(request)) return false;
   if (grant.resourceKind && grant.resourceKind !== request.resource?.kind) return false;
   if (grant.resourcePattern && !matchesResourcePattern(grant.resourcePattern, request)) return false;

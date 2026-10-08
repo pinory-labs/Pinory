@@ -354,7 +354,7 @@ test("real Pi MCP entry binds each invocation even when two chats share the App 
   assert.equal(listMcpRuntimes({ cwd }).length, 1, "the test must exercise a shared connection");
 });
 
-test("scheduled new-session work waits for approval and Agent completion, reuses project approval, and records real chats", { timeout: 60000 }, async t => {
+test("scheduled new-session work waits for Agent completion and reuses project approval across different tasks", { timeout: 60000 }, async t => {
   const cwd = project("new-session-approval");
   const { getSecurityRuntime, clearSecurityRuntime } = await import("../../../../../app/core/security/runtime.ts");
   const { getRpcSession, destroyAllRpcSessions } = await import("../../../../../app/core/rpc-manager.ts");
@@ -390,6 +390,14 @@ test("scheduled new-session work waits for approval and Agent completion, reuses
   assert.equal(second.status, "success", JSON.stringify(second)); assert.notEqual(second.sessionId, run.sessionId);
   assert.ok(await resolveSessionPath(second.sessionId)); assert.equal(security.approvals.list().length, 0);
   assert.equal(provider.requests.length, 2);
+  const different = ui.createPiTask(cwd, { title: "Another task", mode: "agent", prompt: "A different prompt in another new chat", scheduleKind: "once", onceAt: "2030-01-01T00:00:00Z", delivery: "new-session" }).tasks.find(item => item.title === "Another task");
+  assert.notEqual(different.id, task.id);
+  const third = await runtime.runPiTask({ cwd, taskId: different.id });
+  assert.equal(third.status, "success", JSON.stringify(third));
+  assert.notEqual(third.sessionId, second.sessionId); assert.ok(await resolveSessionPath(third.sessionId));
+  assert.match(third.message, /fixture-reply/); assert.equal(security.approvals.list().length, 0);
+  assert.equal(provider.requests.length, 3);
+  assert.match(JSON.stringify(provider.requests.at(-1)), /A different prompt in another new chat/);
 });
 
 test("approval denial, timeout and scheduler stop cannot create chats or report successful delivery", { timeout: 30000 }, async t => {
