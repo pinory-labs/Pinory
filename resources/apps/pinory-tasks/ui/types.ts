@@ -1,3 +1,6 @@
+import type { TaskConditions } from "../runtime/lib/task-domain";
+export type { TaskConditions };
+
 export type TaskKind = "heartbeat" | "dream" | "agent" | "reminder" | "todo";
 export type TaskRunStatus = "queued" | "success" | "skipped" | "error" | "dry-run";
 export type TaskScheduleKind = "none" | "once" | "interval" | "preset" | "cron";
@@ -40,6 +43,7 @@ export type TaskItem = {
   loopMaxSteps: number;
   loopMaxMinutes: number;
   maxFailures: number;
+  conditions: TaskConditions;
   prompt: string;
   completed: boolean;
   govern?: boolean;

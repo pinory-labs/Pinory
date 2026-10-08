@@ -82,6 +82,7 @@
                           <textarea v-model="planForm.heartbeat.prompt" class="plan-prompt-textarea" rows="8"></textarea>
                         </label>
                         <p class="settings-note">心跳只做轻量巡检和提醒；提示词覆盖在这里编辑并保存。</p>
+                        <TaskConditionsEditor v-model="planForm.heartbeat.conditions" />
                         <div v-if="planRunsForTask('heartbeat').length > 0" class="plan-run-list compact-list">
                           <div v-for="run in planRunsForTask('heartbeat').slice(0, 5)" :key="run.runId" class="plan-run-row compact" :class="runStatusClass(run)">
                             <span class="plan-run-status" :class="runStatusClass(run)">{{ runStatusLabel(run) }}</span>
@@ -152,6 +153,7 @@
                           </label>
                         </div>
                             <p class="settings-note">不编辑提示词则使用内置默认。</p>
+                        <TaskConditionsEditor v-model="planForm.dream.conditions" />
                         <div v-if="planRunsForTask('dream').length > 0" class="plan-run-list compact-list">
                           <div v-for="run in planRunsForTask('dream').slice(0, 5)" :key="run.runId" class="plan-run-row compact" :class="runStatusClass(run)">
                             <span class="plan-run-status" :class="runStatusClass(run)">{{ runStatusLabel(run) }}</span>
@@ -361,6 +363,7 @@
 import { computed, onBeforeUnmount, ref, watch, nextTick } from "vue";
 import { createAppClient } from "../../../app-runtime/client";
 import { useTaskManager } from "./task-manager";
+import TaskConditionsEditor from "./TaskConditionsEditor.vue";
 const dark = ref(false), active = ref(false);
 const client = createAppClient({ name: "pinory-tasks",
   init(context, theme) { dark.value = theme === "dark"; active.value = context.active; void loadTasksConfig(); },

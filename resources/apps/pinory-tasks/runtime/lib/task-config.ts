@@ -4,7 +4,7 @@ import {
   updateStoredTask, safeId, normalizeExecutionMode, normalizeLoopPolicy,
   normalizeChannelTarget, type JsonObject, type Task as CustomTask, type TaskKind,
   type ScheduleKind, type SchedulePreset, type TaskDelivery, type TaskChannelTarget,
-  type TaskExecutionMode, type TaskLoopPolicy, type Schedule,
+  type TaskExecutionMode, type TaskLoopPolicy, type Schedule, type TaskConditions,
 } from "./task-domain.ts";
 import { channelDataPath } from "../../../../plugin-runtime/channel-data.ts";
 import { createHash } from "node:crypto";
@@ -83,6 +83,7 @@ export type UiTaskItem = {
   loopMaxSteps: number;
   loopMaxMinutes: number;
   maxFailures: number;
+  conditions: TaskConditions;
   prompt: string;
   completed: boolean;
   govern?: boolean;
@@ -357,6 +358,7 @@ function toUiTask(task: CustomTask, state: TaskState | undefined, extra: Pick<Ui
     loopMaxSteps: task.loop.maxSteps,
     loopMaxMinutes: task.loop.maxMinutes,
     maxFailures: task.maxFailures,
+    conditions: task.conditions ?? {},
     prompt: task.prompt,
     completed: task.completed,
     lastRunAt: state?.lastRunAt ?? "",

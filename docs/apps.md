@@ -177,9 +177,25 @@ UI 可通过标准工具 progress 接收文本候选增量，并使用 AbortSign
 
 HTTP/REST 继续适用于业务 API、上传下载、图片、视频和流式响应。声明 `serverApis` 后，UI 使用 `client.httpUrl(apiId, query)` 获取绑定本包、项目和视图的 URL。宿主只分发，业务 handler 处理请求与响应；普通业务参数不能切换包或项目。JSON 后台入口仍可使用共用 Server API 合同，详见 [扩展合同](extension-contract.md)。
 
-## 配置、服务与发布
+## 配置接入
 
 App 使用与插件相同的 `configSchema`、`uiHints`、可选 `configPanel`、`runtimeEntries`、`projectServices` 和 `serverApis`。配置存放在 `apps.entries.<id>.config`，启用状态为同级 `enabled`；项目安装仅有项目配置。读取有效配置使用共享 Host SDK，不能另行合并 settings 文件。设置面板合同独立于主工作区 MCP Apps UI。
+
+`configSchema` 定义配置结构、默认值和校验规则；`uiHints` 决定宿主通用表单的展示方式。由 App 自己的界面管理的业务设置可声明 `uiHints.<path>.hidden: true`，宿主表单不生成该字段；对象字段隐藏后，其整个子树也不生成，展开高级配置也不会显示。该声明对 App 和插件通用，只影响表单展示，不改变配置存储、合并、校验或读写权限。修改其它配置项时，宿主保留未展示字段。
+
+```json
+{
+  "uiHints": {
+    "workflow": {"hidden": true},
+    "endpoint": {"label": "服务地址"},
+    "timeoutMs": {"label": "超时（毫秒）", "advanced": true}
+  }
+}
+```
+
+扩展管理页用于安装、启停、作用域和包声明的接入配置。App 内业务设置集中在自己的界面；开发者隐藏字段时应提供对应编辑入口，避免同一设置让用户在两处维护。
+
+## 服务与发布
 
 私有数据根为 `.pi/data/app.<id>`，按安装与声明解析项目/全局/系统数据层。业务文件可以位于声明的一般工作目录范围内。App 停用或移除应停止拥有的服务、子进程、监听器及连接；完成 stop 回调代表活动工作已回收，不能删除其它扩展或共享目录的数据。
 

@@ -1,5 +1,5 @@
 import { computed, ref, onScopeDispose, type Ref } from "vue";
-import type { TasksConfig, TaskDraft, TaskRun, TaskItem, TaskScheduleKind, TaskDelivery, LoopControlAction, LoopEvent } from "./types";
+import type { TasksConfig, TaskDraft, TaskRun, TaskItem, TaskScheduleKind, TaskDelivery, LoopControlAction, LoopEvent, TaskConditions } from "./types";
 type PlanTaskId = "heartbeat" | "dream";
 type UserTaskPanelId = "custom" | "open" | "completed" | "recurring";
 type PlanPanelId = PlanTaskId | UserTaskPanelId;
@@ -16,6 +16,7 @@ type PlanForm = {
     intervalMs: number;
     firstDelayMs: number;
     maxFailures: number;
+    conditions: TaskConditions;
     prompt: string;
   };
   dream: {
@@ -23,6 +24,7 @@ type PlanForm = {
     intervalMs: number;
     firstDelayMs: number;
     maxFailures: number;
+    conditions: TaskConditions;
     govern: boolean;
     discover: boolean;
     prompt: string;
@@ -139,6 +141,7 @@ export function useTaskManager(options: {
         intervalMs: 15 * 60000,
         firstDelayMs: 15 * 60000,
         maxFailures: 3,
+        conditions: {},
         prompt: ""
       },
       dream: {
@@ -146,6 +149,7 @@ export function useTaskManager(options: {
         intervalMs: 24 * 60 * 60000,
         firstDelayMs: 24 * 60 * 60000,
         maxFailures: 3,
+        conditions: {},
         govern: true,
         discover: false,
         prompt: ""
@@ -167,6 +171,7 @@ export function useTaskManager(options: {
         intervalMs: heartbeat?.intervalMs ?? fallback.heartbeat.intervalMs,
         firstDelayMs: heartbeat?.firstDelayMs ?? fallback.heartbeat.firstDelayMs,
         maxFailures: heartbeat?.maxFailures ?? fallback.heartbeat.maxFailures,
+        conditions: copyConditions(heartbeat?.conditions ?? {}),
         prompt: heartbeat?.prompt ?? fallback.heartbeat.prompt
       },
       dream: {
@@ -174,6 +179,7 @@ export function useTaskManager(options: {
         intervalMs: dream?.intervalMs ?? fallback.dream.intervalMs,
         firstDelayMs: dream?.firstDelayMs ?? fallback.dream.firstDelayMs,
         maxFailures: dream?.maxFailures ?? fallback.dream.maxFailures,
+        conditions: copyConditions(dream?.conditions ?? {}),
         govern: dream?.govern ?? fallback.dream.govern,
         discover: dream?.discover ?? fallback.dream.discover,
         prompt: dream?.prompt ?? fallback.dream.prompt
@@ -193,6 +199,7 @@ export function useTaskManager(options: {
         intervalMs: clampDurationMs(form.heartbeat.intervalMs, 5000, 365 * 24 * 60 * minute),
         firstDelayMs: clampDurationMs(form.heartbeat.firstDelayMs, 0, 365 * 24 * 60 * minute),
         maxFailures: clampIntegerInput(form.heartbeat.maxFailures, 0, 100),
+        conditions: checkedConditions(form.heartbeat.conditions),
         prompt: form.heartbeat.prompt.trim()
       },
       dream: {
@@ -200,6 +207,7 @@ export function useTaskManager(options: {
         intervalMs: clampDurationMs(form.dream.intervalMs, 5000, 365 * 24 * 60 * minute),
         firstDelayMs: clampDurationMs(form.dream.firstDelayMs, 0, 365 * 24 * 60 * minute),
         maxFailures: clampIntegerInput(form.dream.maxFailures, 0, 100),
+        conditions: checkedConditions(form.dream.conditions),
         govern: form.dream.govern,
         discover: form.dream.discover,
         prompt: form.dream.prompt.trim()
@@ -990,6 +998,23 @@ function formatPlanTime(value: string): string {
 function clampIntegerInput(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
   return Math.min(max, Math.max(min, Math.floor(value)));
+}
+
+function copyConditions(conditions: TaskConditions): TaskConditions {
+  return JSON.parse(JSON.stringify(conditions)) as TaskConditions;
+}
+
+function checkedConditions(conditions: TaskConditions): TaskConditions {
+  for (const window of conditions.timeWindows ?? []) {
+    if (![window.start, window.end].every(value => /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(value))) {
+      throw new Error("执行时段必须填写有效的开始和结束时间");
+    }
+  }
+  if (conditions.retryAfterMs !== undefined && (!Number.isFinite(conditions.retryAfterMs)
+    || conditions.retryAfterMs < 5000 || conditions.retryAfterMs > 30 * 24 * 60 * 60000)) {
+    throw new Error("条件不满足时的重试间隔应在 5 秒到 30 天之间");
+  }
+  return copyConditions(conditions);
 }
 
 function clampDurationMs(value: number, min: number, max: number): number {

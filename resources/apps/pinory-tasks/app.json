@@ -259,18 +259,12 @@
       "label": "仅模拟执行"
     },
     "heartbeat": {
-      "label": "心跳"
+      "label": "心跳",
+      "hidden": true
     },
     "dream": {
-      "label": "梦境"
-    },
-    "heartbeat.conditions": {
-      "label": "心跳执行条件",
-      "advanced": true
-    },
-    "dream.conditions": {
-      "label": "梦境执行条件",
-      "advanced": true
+      "label": "梦境",
+      "hidden": true
     }
   },
   "projectServices": {

@@ -28,6 +28,7 @@ export function flattenConfigFields(
     if (!isRecord(rawSchema)) continue;
     const path = prefix ? `${prefix}.${key}` : key;
     const hint = hints[path] ?? {};
+    if (hint.hidden === true) continue;
     const type = schemaFieldType(rawSchema);
     const configValue = readNestedConfigValue(config, path);
     const defaultValue = rawSchema.default;
