@@ -11,6 +11,7 @@ import { createNetworkMcpClient } from "./mcp-network-client.ts";
 import { createRunnerNetworkMcpConnection } from "./mcp-network-worker.ts";
 import { assertAppMcpConfig } from "../shared/mcp-policy.ts";
 import { modernMcpClient, modernMcpConnection } from "./mcp-modern-client.ts";
+import { currentSecurityContext } from "./security/context.ts";
 
 export type McpCallOptions = {
   timeout?: number;
@@ -89,6 +90,7 @@ export async function createMcpConnection(config: UiMcpServerConfig, extraEnv?: 
     });
   let connectionAuthorization = execution?.authorization ?? networkAuthorization;
   const authorizeToolCall = async (name: string, options?: McpCallOptions): Promise<void> => {
+    const context = currentSecurityContext();
     await (execution?.authorize ?? authorizeExecutionAsync)({
       projectDir,
       capability: "mcp-invoke",
@@ -96,8 +98,8 @@ export async function createMcpConnection(config: UiMcpServerConfig, extraEnv?: 
       operation: `tools/call:${name}`,
       resourceKind: "mcp",
       resource: config.command ?? config.url ?? "mcp-server",
-      sessionId: execution?.sessionId,
-      taskId: execution?.taskId,
+      sessionId: context ? context.sessionId : execution?.sessionId,
+      taskId: context ? context.taskId : execution?.taskId,
       parentRequestId: connectionAuthorization?.request.principal.requestId,
       chain: connectionAuthorization?.request.principal.chain,
       constraints: connectionAuthorization?.result.snapshot.effectiveConstraints,

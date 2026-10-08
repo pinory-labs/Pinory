@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { effectScope, ref } from "vue";
 import { useTaskManager } from "./task-manager.ts";
-import type { TasksConfig, TaskConditions, TaskItem } from "./types.ts";
+import type { TasksConfig, TaskConditions, TaskItem, TaskRun } from "./types.ts";
 
 function config(tickIntervalMs = 60000): TasksConfig {
   return { enabled: true, tickIntervalMs, maxDuePerTick: 1, displayTriggeredMessages: false,
@@ -18,6 +18,21 @@ function task(id: "heartbeat" | "dream", conditions: TaskConditions): TaskItem {
     conditions, completed: false, govern: true, discover: false, lastRunAt: "", nextRunAt: "", lastStatus: "",
     lastError: "", failureCount: 0, triggerCount: 0 };
 }
+
+test("accepted or approval-blocked runs never display successful delivery", () => {
+  const scope = effectScope();
+  const manager = scope.run(() => useTaskManager({ panelVisible: ref(false), callApi: async <T>() => config() as T }))!;
+  try {
+    for (const executionMode of ["single", "loop"] as const) {
+      const run = { status: "queued", executionMode, finishedAt: "", loopControl: "", delivery: "new-session" } as TaskRun;
+      assert.match(manager.runStatusLabel(run), /执行中|运行中/);
+      assert.doesNotMatch(manager.runStatusLabel(run), /已投递|成功/);
+      assert.equal(manager.runStatusLabel({ ...run, status: "error", message: "权限审批超时" }), "失败");
+      assert.equal(manager.runStatusLabel({ ...run, status: "skipped" }), "跳过");
+      assert.equal(manager.runStatusLabel({ ...run, status: "success" }), "成功");
+    }
+  } finally { scope.stop(); }
+});
 
 test("App condition edits preserve other settings, avoid mutating loaded data, and reject invalid times", async () => {
   const scope = effectScope(), requests: Record<string, unknown>[] = [];

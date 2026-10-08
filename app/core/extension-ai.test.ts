@@ -94,6 +94,13 @@ test("existing-session capture requires an explicit or inherited same-project ad
   assert.equal(origin.sessionId, "explicit"); releaseExtensionOrigin(owner, origin.id);
 });
 
+test("explicit new-session capture cannot inherit the initiating conversation", () => {
+  const origin = withSecurityContext({ projectDir: root, sessionId: "initiating-session" },
+    () => captureExtensionOrigin({ ...owner, createSession: true }));
+  assert.notEqual(origin.sessionId, "initiating-session");
+  releaseExtensionOrigin(owner, origin.id);
+});
+
 test("an existing-session target that is missing fails without creating or choosing another session", async () => {
   const sessionId = randomUUID(), origin = captureExtensionOrigin({ ...owner, sessionId });
   const work = startExtensionWork({ ...owner, originId: origin.id, text: "must not recreate" });

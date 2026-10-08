@@ -513,7 +513,7 @@ function taskWorkerPrompt(task: Task, cwd: string): string {
 }
 
 function taskSessionId(cwd: string, task: Task, runIdValue: string, isolateRun: boolean): string {
-	if (task.delivery === "new-session" || isolateRun) {
+	if (isolateRun) {
 		return `pi-tasks-${safeId(projectKey(cwd))}-${safeId(task.id)}-${safeId(runIdValue)}`;
 	}
 	return `pi-tasks-${safeId(projectKey(cwd))}-${safeId(task.id)}`;
@@ -521,16 +521,6 @@ function taskSessionId(cwd: string, task: Task, runIdValue: string, isolateRun: 
 
 async function runPiPrint(cwd: string, task: Task, runIdValue: string, prompt: string, options: PiPrintOptions = {}): Promise<{ ok: boolean; message: string; durationMs: number; exitCode: number | null; signal: string | null }> {
 	const sessionId = taskSessionId(cwd, task, runIdValue, Boolean(options.isolateRun));
-	await getPinoryHostApi(APP_ID, cwd, "app").security.enforceExecution({
-		capability: "background-task",
-		source: "task",
-		operation: "task.run",
-		resourceKind: "task",
-		resource: task.id,
-		taskId: task.id,
-		sessionId,
-		background: true
-	});
 	const cli = piCliPath();
 	const args = [cli, "--print", "--mode", "text", "--session-id", sessionId, prompt];
 	const env = {
@@ -593,21 +583,20 @@ async function runPiPrint(cwd: string, task: Task, runIdValue: string, prompt: s
 }
 
 async function runTaskExecution(cwd: string, task: Task, runIdValue: string, signal?: AbortSignal, trigger: "auto" | "manual" = "auto"): Promise<{ ok: boolean; postponed?: boolean; message: string; durationMs: number; exitCode: number | null; signal: string | null; loopStepCount?: number; loopOutcome?: string }> {
-	if (task.delivery === "current-session") return runSessionTask(getPinoryHostApi(APP_ID, cwd, "app"), task, taskMessage(task, trigger, cwd), signal);
-	const prompt = taskWorkerPrompt(task, cwd);
+	const sessionDelivery = task.delivery === "current-session" || task.delivery === "new-session";
+	const prompt = sessionDelivery ? taskMessage(task, trigger, cwd) : taskWorkerPrompt(task, cwd);
 	if (signal?.aborted) return { ok: false, message: "task stopped", durationMs: 0, exitCode: null, signal: "SIGTERM", loopOutcome: "cancelled" };
-	if (task.executionMode !== "loop") return runPiPrint(cwd, task, runIdValue, prompt, { signal });
+	const execute = (text: string, loop = false) => sessionDelivery
+		? runSessionTask(getPinoryHostApi(APP_ID, cwd, "app"), task, text, signal, loop ? async () => (await readLoopControl(cwd, runIdValue)) === "cancel" : undefined)
+		: runPiPrint(cwd, task, runIdValue, text, { isolateRun: loop, signal, isCancelRequested: loop ? async () => (await readLoopControl(cwd, runIdValue)) === "cancel" : undefined });
+	if (task.executionMode !== "loop") return execute(prompt);
 	const result = await runLoop({
 		signal,
 		runId: runIdValue,
 		initialPrompt: prompt,
 		maxSteps: task.loop.maxSteps,
 		maxMinutes: task.loop.maxMinutes,
-		runStep: (stepPrompt) => runPiPrint(cwd, task, runIdValue, stepPrompt, {
-			isolateRun: true,
-			signal,
-			isCancelRequested: async () => (await readLoopControl(cwd, runIdValue)) === "cancel",
-		}),
+		runStep: (stepPrompt) => execute(stepPrompt, true),
 		writeEvent: (event) => appendLoopEvent(cwd, event),
 		readControl: () => readLoopControl(cwd, runIdValue),
 	});
@@ -627,6 +616,8 @@ async function triggerTaskAgent(cwd: string, config: LoadedConfig, task: Task, s
 	const state = await loadState(cwd);
 	const old = state.tasks[task.id] ?? {};
 	const recordRunId = runId(task.id);
+	// A new conversation is owned by this run, never by the calling chat or a CLI process.
+	if (task.delivery === "new-session") task = { ...task, sessionTarget: { sessionId: randomUUID(), createSession: true } };
 	const record: RunRecord = {
 		runId: recordRunId,
 		taskId: task.id,
@@ -634,13 +625,13 @@ async function triggerTaskAgent(cwd: string, config: LoadedConfig, task: Task, s
 		taskKind: task.kind,
 		trigger,
 		status: config.dryRun ? "dry-run" : "queued",
-		message: config.dryRun ? "dry-run: Agent not started" : task.delivery === "current-session" ? "started Agent work in the bound session" : task.executionMode === "loop" ? "started isolated headless pi loop" : "started isolated headless pi subprocess",
+		message: config.dryRun ? "dry-run: Agent not started" : task.delivery === "current-session" || task.delivery === "new-session" ? "等待授权并执行会话任务" : task.executionMode === "loop" ? "等待授权并执行后台长任务" : "等待授权并执行后台任务",
 		createdAt: now,
 		startedAt: now,
 		projectCwd: cwd,
 		projectKey: projectKey(cwd),
 		delivery: config.dryRun ? "none" : task.delivery === "current-session" ? "current-session" : task.delivery === "new-session" ? "new-session" : "headless",
-		sessionId: task.delivery === "current-session" ? task.sessionTarget?.sessionId : undefined,
+		sessionId: task.delivery === "current-session" || task.delivery === "new-session" ? task.sessionTarget?.sessionId : undefined,
 		executionMode: task.executionMode,
 	};
 
@@ -724,7 +715,7 @@ async function schedulerTick(cwd: string, signal?: AbortSignal): Promise<void> {
 			}
 			if (task.kind === "reminder") {
 				record = await triggerTaskReminder(scheduler.cwd, config, task, "auto");
-			} else if (task.delivery === "current-session") {
+			} else if (task.delivery === "current-session" || task.delivery === "new-session") {
 				record = await triggerTaskAgent(scheduler.cwd, config, task, signal);
 			} else if (task.delivery === "none") {
 				await skipTask(scheduler.cwd, task, "task delivery is none; logged only", nowMs);

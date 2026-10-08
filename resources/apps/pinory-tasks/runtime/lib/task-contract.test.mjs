@@ -211,7 +211,7 @@ test("stop cancels and waits for the active tick despite timer reentry, without 
   let command, complete, stopping, stopped = false, calls = 0;
   globalThis.__pinoryExtensionHostApi = { get(options) {
     const api = registry.get(options);
-    return { ...api, security: { ...api.security, enforceExecution: async () => {}, runCommand: request => {
+    return { ...api, security: { ...api.security, enforceExecution: async () => { throw new Error("Headless execution must authorize only through runCommand"); }, runCommand: request => {
       command = request; calls++;
       return new Promise(resolve => { complete = () => resolve({ code: 0, signal: null, stdout: "Finished", stderr: "", timedOut: false }); });
     } } };
@@ -276,6 +276,7 @@ test("current-session tasks bind through MCP, survive session switches and execu
   const { createAgentProvider } = await import("../../../../../scripts/fixtures/agent-provider.ts");
   const provider = await createAgentProvider(process.env.PINORY_HOME);
   getSecurityRuntime(cwd).broker.addGrant({ effect: "allow", scope: "project", projectId: cwd, principalId: "*", capability: "net.connect", resourceKind: "network", resourcePattern: "*" });
+  getSecurityRuntime(cwd).broker.addGrant({ effect: "allow", scope: "project", projectId: cwd, principalId: "*", capability: "task.run", resourceKind: "task", resourcePattern: "*" });
   t.after(async () => { await runtime.stopPiTasksProject({ cwd }); await destroyAllRpcSessions(); clearSecurityRuntime(); await provider.close(); writeJson(join(agentDir, "settings.json"), {}); });
   const original = randomUUID(), other = randomUUID();
   const { session } = await startRpcSession(original, "", cwd, [], { newSessionId: original });
@@ -311,6 +312,112 @@ test("current-session tasks bind through MCP, survive session switches and execu
   assert.equal(missingRun.status, "error"); assert.match(missingRun.message, /目标会话不存在/);
 });
 
+test("real Pi MCP entry binds each invocation even when two chats share the App connection", { timeout: 30000 }, async t => {
+  const cwd = project("bridge-session");
+  const { SettingsManager } = await import("@earendil-works/pi-coding-agent");
+  const { collectMcpServerPlans, writeMcpRuntimePlan } = await import("../../../../../app/core/mcp-plan.ts");
+  const { createMcpConnection } = await import("../../../../../app/core/mcp-client.ts");
+  const { getSecurityRuntime, clearSecurityRuntime } = await import("../../../../../app/core/security/runtime.ts");
+  const { withSecurityContext } = await import("../../../../../app/core/security/context.ts");
+  const { default: bridge } = await import("../../../../../app/core/pi-extensions/mcp-bridge/index.ts");
+  const { listMcpRuntimes, stopMcpRuntimes } = await import("../../../../../app/core/mcp-runtime-registry.ts");
+  for (const capability of ["mcp.connect", "mcp.invoke"]) getSecurityRuntime(cwd).broker.addGrant({
+    effect: "allow", scope: "project", projectId: cwd, principalId: "*", capability });
+  const plan = (await collectMcpServerPlans({ cwd, agentDir, settingsManager: SettingsManager.create(cwd, agentDir) }))
+    .find(item => item.extensionKind === "app" && item.pluginId === "pinory-tasks");
+  const direct = await createMcpConnection(plan.config, undefined, { projectDir: cwd, extensionKind: "app", extensionId: "pinory-tasks", sessionId: "direct-session" });
+  t.after(async () => { await direct.close(); await stopMcpRuntimes({ cwd }); clearSecurityRuntime(cwd); });
+  await direct.connect();
+  const draft = title => ({ title, mode: "agent", prompt: "Reply", scheduleKind: "once", onceAt: "2030-01-01T00:00:00Z", delivery: "current-session" });
+  const result = await direct.callTool({ name: "tasks.manage", arguments: { action: "create-task", draft: draft("Direct") } });
+  assert.equal(result.isError, undefined);
+  assert.equal(ui.readPiTasksConfig(cwd).tasks.find(item => item.title === "Direct").sessionTarget.sessionId, "direct-session");
+  const absent = await withSecurityContext({ projectDir: cwd }, () => direct.callTool({ name: "tasks.manage", arguments: { action: "create-task", draft: draft("No source") } }));
+  assert.equal(absent.isError, true); // An ambient request cannot inherit a stale connection's address.
+  plan.config = { ...plan.config, tools: await direct.listTools(), toolLoading: "eager" };
+  writeMcpRuntimePlan(cwd, [plan]);
+  const chat = sessionId => {
+    const handlers = new Map(), tools = [];
+    bridge({ on: (name, handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]), registerTool: tool => tools.push(tool) });
+    return { tools, emit: async name => { for (const handler of handlers.get(name) ?? []) await handler({}, { cwd, sessionManager: { getSessionId: () => sessionId } }); } };
+  };
+  const first = chat("first-chat"), second = chat("second-chat");
+  t.after(async () => { await first.emit("session_shutdown"); await second.emit("session_shutdown"); });
+  await first.emit("session_start"); await second.emit("session_start");
+  const invoke = (chat, title) => chat.tools.find(tool => tool.name === `${plan.toolPrefix}tasks_manage`).execute(title, { action: "create-task", draft: draft(title) });
+  await Promise.all([invoke(first, "First"), invoke(second, "Second")]);
+  await invoke(second, "Second again");
+  const tasks = ui.readPiTasksConfig(cwd).tasks;
+  for (const [title, id] of [["First", "first-chat"], ["Second", "second-chat"], ["Second again", "second-chat"]]) {
+    assert.equal(tasks.find(item => item.title === title)?.sessionTarget?.sessionId, id, title);
+  }
+  assert.equal(listMcpRuntimes({ cwd }).length, 1, "the test must exercise a shared connection");
+});
+
+test("scheduled new-session work waits for approval and Agent completion, reuses project approval, and records real chats", { timeout: 60000 }, async t => {
+  const cwd = project("new-session-approval");
+  const { getSecurityRuntime, clearSecurityRuntime } = await import("../../../../../app/core/security/runtime.ts");
+  const { getRpcSession, destroyAllRpcSessions } = await import("../../../../../app/core/rpc-manager.ts");
+  const { resolveSessionPath } = await import("../../../../../app/core/session-reader.ts");
+  const { createAgentProvider } = await import("../../../../../scripts/fixtures/agent-provider.ts");
+  let releaseReply;
+  const replyGate = new Promise(resolve => { releaseReply = resolve; });
+  const provider = await createAgentProvider(process.env.PINORY_HOME, () => replyGate);
+  const security = getSecurityRuntime(cwd);
+  security.broker.addGrant({ effect: "allow", scope: "project", projectId: cwd, principalId: "*", capability: "net.connect", resourceKind: "network", resourcePattern: "*" });
+  t.after(async () => { releaseReply(); await runtime.stopPiTasksProject({ cwd }); await destroyAllRpcSessions(); clearSecurityRuntime(cwd); await provider.close(); writeJson(join(agentDir, "settings.json"), {}); });
+  const task = ui.createPiTask(cwd, { title: "Approved reply", mode: "agent", prompt: "Hello in a new chat", scheduleKind: "once", onceAt: "2020-01-01T00:00:00Z", delivery: "new-session" }).tasks.find(item => item.title === "Approved reply");
+  await runtime.startPiTasksProject({ cwd });
+  await waitFor(() => security.approvals.list().length === 1);
+  const approval = security.approvals.list()[0];
+  assert.equal(approval.request.capability, "task.run"); assert.equal(approval.request.principal.taskId, task.id);
+  let run = ui.readPiTasksConfig(cwd).runs[0];
+  assert.equal(run.status, "queued"); assert.equal(run.sessionId, approval.request.principal.sessionId);
+  assert.equal(getRpcSession(run.sessionId), undefined); assert.equal(provider.requests.length, 0);
+  security.approvals.approve(approval.id, "project");
+  await waitFor(() => provider.requests.length === 1, 30000);
+  assert.equal(security.approvals.list().length, 0, "execution must not ask twice for task.run");
+  assert.equal(ui.readPiTasksConfig(cwd).runs[0].status, "queued", "a partial Agent response is not task success");
+  releaseReply();
+  await waitFor(() => ui.readPiTasksConfig(cwd).runs[0].status !== "queued", 30000);
+  await runtime.stopPiTasksProject({ cwd });
+  run = ui.readPiTasksConfig(cwd).runs[0];
+  assert.equal(run.status, "success", JSON.stringify(run)); assert.equal(run.delivery, "new-session"); assert.equal(run.trigger, "auto");
+  assert.match(run.message, /fixture-reply/); assert.ok(await resolveSessionPath(run.sessionId));
+  assert.ok(getRpcSession(run.sessionId));
+  assert.equal(ui.readPiTasksConfig(cwd).tasks.find(item => item.id === task.id).sessionTarget, undefined);
+  const second = await runtime.runPiTask({ cwd, taskId: task.id });
+  assert.equal(second.status, "success", JSON.stringify(second)); assert.notEqual(second.sessionId, run.sessionId);
+  assert.ok(await resolveSessionPath(second.sessionId)); assert.equal(security.approvals.list().length, 0);
+  assert.equal(provider.requests.length, 2);
+});
+
+test("approval denial, timeout and scheduler stop cannot create chats or report successful delivery", { timeout: 30000 }, async t => {
+  const { getSecurityRuntime, clearSecurityRuntime } = await import("../../../../../app/core/security/runtime.ts");
+  const { ApprovalQueue } = await import("../../../../../app/core/security/approval.ts");
+  const { getRpcSession } = await import("../../../../../app/core/rpc-manager.ts");
+  const { resolveSessionPath } = await import("../../../../../app/core/session-reader.ts");
+  for (const mode of ["deny", "timeout", "stop"]) await t.test(mode, async () => {
+    const cwd = project(`approval-${mode}`), security = getSecurityRuntime(cwd);
+    security.approvals = new ApprovalQueue(security.broker, mode === "timeout" ? 500 : 5000);
+    const task = ui.createPiTask(cwd, { title: mode, mode: "agent", prompt: "Should not run", scheduleKind: "once", onceAt: "2020-01-01T00:00:00Z", delivery: "new-session" }).tasks.find(item => item.title === mode);
+    try {
+      await runtime.startPiTasksProject({ cwd });
+      await waitFor(() => security.approvals.list().length === 1);
+      assert.equal(ui.readPiTasksConfig(cwd).runs[0].status, "queued");
+      if (mode === "deny") security.approvals.deny(security.approvals.list()[0].id, "Test denial");
+      if (mode === "stop") await runtime.stopPiTasksProject({ cwd });
+      await waitFor(() => ui.readPiTasksConfig(cwd).runs[0].status !== "queued");
+      const current = ui.readPiTasksConfig(cwd), run = current.runs[0];
+      assert.equal(run.status, mode === "stop" ? "skipped" : "error", JSON.stringify(run));
+      if (mode === "timeout") assert.match(run.message, /权限审批超时/);
+      if (mode === "deny") assert.match(run.message, /Test denial/);
+      assert.equal(getRpcSession(run.sessionId), undefined); assert.equal(await resolveSessionPath(run.sessionId), null);
+      assert.ok(current.tasks.some(item => item.id === task.id)); assert.equal(security.approvals.list().length, 0);
+    } finally { await runtime.stopPiTasksProject({ cwd }); clearSecurityRuntime(cwd); }
+  });
+});
+
 test("busy session tasks postpone without failure or deletion; stopping cancels and waits for accepted Agent work", async t => {
   const cwd = project("session-stop"), data = taskData(cwd);
   const task = ui.createPiTask(cwd, { title: "Busy", mode: "agent", prompt: "Run", scheduleKind: "once", onceAt: "2020-01-01T00:00:00Z", delivery: "current-session" }, { sessionId: "original", createSession: false }).tasks.find(item => item.title === "Busy");
@@ -320,7 +427,7 @@ test("busy session tasks postpone without failure or deletion; stopping cancels 
   let onUpdate, cancellation, mode = "busy", calls = 0;
   globalThis.__pinoryExtensionHostApi = { get(options) {
     const api = registry.get(options);
-    return { ...api, agent: { ...api.agent, start: async request => {
+    return { ...api, security: { ...api.security, enforceExecution: async () => {} }, agent: { ...api.agent, start: async request => {
       calls++; onUpdate = request.onUpdate;
       assert.equal(request.sessionId, "original"); assert.equal(request.createSession, false);
       return { id: "work", sessionId: "original", status: mode === "busy" ? "failed" : "running", error: mode === "busy" ? "会话正在执行，请等待完成后再发起 App 工作" : undefined };

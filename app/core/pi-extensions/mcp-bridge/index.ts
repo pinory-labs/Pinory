@@ -28,6 +28,7 @@ import { registerMcpRuntime, waitForMcpProcessExit } from "../../mcp-runtime-reg
 import { secretBroker, type SecretPermission } from "../../secret-broker.ts";
 import { agentDir, runtimeDir } from "../../paths.ts";
 import { createMcpWorkerEnvironment } from "../../mcp-worker-env.ts";
+import { currentSecurityContext, withSecurityContext } from "../../security/context.ts";
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 type JsonObject = Record<string, unknown>;
@@ -688,13 +689,17 @@ function createMcpToolExecutor(
   getSecretTaskId: () => string | undefined
 ): McpToolExecutor {
   return async (_toolCallId, params, signal, onUpdate) => {
+    const projectDir = getCwd(), sessionId = getSessionId(), parent = currentSecurityContext();
+    if (parent && pathKey(parent.projectDir) !== pathKey(projectDir)) throw new Error("MCP tool call belongs to another project");
+    // Connections are shared; the return address belongs to this invocation.
+    return withSecurityContext({ ...parent, projectDir, sessionId, signal: parent?.signal && signal ? AbortSignal.any([parent.signal, signal]) : signal ?? parent?.signal }, async () => {
       if (signal?.aborted) throw new Error("MCP tool call cancelled before it started");
       const preparedArguments = prepareMcpArguments(params, tool.inputSchema);
       const hydratedArguments = hydrateMcpSensitiveValues(preparedArguments, secrets);
       const toolArguments = isObject(hydratedArguments) ? hydratedArguments : {};
-      if (plan.coreService !== "browser") await createMcpAuthorizer(plan, getCwd())({
-        projectDir: getCwd(), capability: "mcp-invoke", source: "mcp", operation: "invoke",
-        resource: `${plan.serverName}:${tool.name}`, sessionId: getSessionId(),
+      if (plan.coreService !== "browser") await createMcpAuthorizer(plan, projectDir)({
+        projectDir, capability: "mcp-invoke", source: "mcp", operation: "invoke",
+        resource: `${plan.serverName}:${tool.name}`, sessionId, signal,
         usesSecret: collectSensitiveValues(toolArguments, tool.inputSchema).length > 0
       });
       const sensitivePlaintext = collectSensitiveValues(toolArguments, tool.inputSchema);
@@ -753,7 +758,7 @@ function createMcpToolExecutor(
         markServerHealthy();
         const toolResult = toPiToolResult(normalized, server.plan, tool.name, redactionValues);
         const bounded = limitMcpResultForModel(toolResult, {
-          cwd: getCwd(),
+          cwd: projectDir,
           pluginId: plan.pluginId,
           serverName: plan.serverName,
           toolName: tool.name,
@@ -774,6 +779,7 @@ function createMcpToolExecutor(
         signal?.removeEventListener("abort", onAbort);
         scheduleIdleStop(server);
       }
+    });
   };
 }
 

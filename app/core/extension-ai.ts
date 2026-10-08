@@ -43,7 +43,7 @@ function snapshotOrigin(options: ExtensionOriginOptions): Origin {
   const parent = currentSecurityContext();
   const inheritedSession = parent && pathKey(parent.projectDir) === pathKey(options.projectDir) ? parent.sessionId : undefined;
   if (!options.sessionId && !inheritedSession && options.createSession === false) throw new Error("没有可用的目标会话");
-  const sessionId = options.sessionId || inheritedSession || randomUUID();
+  const sessionId = options.sessionId || (options.createSession === true ? undefined : inheritedSession) || randomUUID();
   let context: unknown;
   try {
     const encoded = JSON.stringify(options.context ?? {});

@@ -165,7 +165,9 @@ try {
 
 完整 Agent 工作使用上面的消息路径，可以使用会话上下文和工具。独立推理使用共享扩展 Host SDK 的 `api.ai.generate({prompt, systemPrompt?, provider?, modelId?, maxTokens?, signal?, onText?})`，复用配置模型、凭据和供应商适配。它同样提供给插件，不创建聊天记录或工具执行循环。App 可把它封装为自己的 MCP 工具，也可以自行连接自己的 AI 服务。
 
-Node 扩展使用 `api.agent.start({text, sessionId?, createSession?, context?, onUpdate?})`、`api.agent.read(requestId)`、`api.agent.cancel(requestId)` 执行完整 Agent 工作。省略目标时，优先继承同项目调用上下文的会话，没有来源会话才生成新会话。显式目标默认必须存在；只有明确创建新会话或空白占位时才传 `createSession: true`。
+Node 扩展使用 `api.agent.start({text, sessionId?, createSession?, context?, onUpdate?})`、`api.agent.read(requestId)`、`api.agent.cancel(requestId)` 执行完整 Agent 工作。省略目标时，优先继承同项目调用上下文的会话，没有来源会话才生成新会话。显式目标默认必须存在；只有明确创建新会话或空白占位时才传 `createSession: true`。不传 `sessionId` 且明确指定 `createSession: true` 时，生成独立的新会话，不继承调用者的聊天。
+
+Agent 发起包内 MCP 工具调用时，宿主按每次调用传递项目、会话和执行上下文。项目内多个聊天可以共享 MCP 连接，连接建立时的会话不能作为后来调用的回报地址。`api.agent.capture({createSession: false})` 捕获本次调用的会话；缺少来源时明确失败，App 不应静默改用新会话或直接改写存储绕过工具错误。
 
 后台异步业务先 `const origin = await api.agent.capture({sessionId?, createSession?, context?})`，完成后 `api.agent.start({originId: origin.id, text, onUpdate?})`，不能同时传新目标或上下文。放弃操作调用 `api.agent.release(origin.id)`。来源捕获发起时的调用上下文；回报不重新读取后来调用的会话。读取、取消和来源操作绑定原扩展身份及项目；原生与 Worker 使用相同接口。UI 来源还绑定视图，不能作为后台来源转交给另一个调用者。
 

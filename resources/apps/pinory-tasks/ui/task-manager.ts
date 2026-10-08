@@ -423,7 +423,7 @@ export function useTaskManager(options: {
       if (run.loopControl === "cancel") return "取消中";
       return "运行中";
     }
-    return "已投递";
+    return "执行中";
   }
 
   function runTriggerLabel(run: TaskRun) {
