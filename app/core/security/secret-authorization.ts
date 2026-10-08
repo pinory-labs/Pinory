@@ -1,0 +1,68 @@
+import { CapabilityBroker, createSystemPrincipal } from "./broker.ts";
+import { createApprovalGrant } from "./approval.ts";
+import { getSecurityRuntime } from "./runtime.ts";
+import { readProjectRuntimeSettings } from "../project-settings.ts";
+import type { SecretAuthorization, SecretBrokerPendingRequest, SecretBrokerRuntime } from "../secret-broker.ts";
+import type { CapabilityRequest } from "./types.ts";
+
+function requestFor(runtime: SecretBrokerRuntime, pending: SecretBrokerPendingRequest): CapabilityRequest {
+  return {
+    capability: "secret.use",
+    operation: pending.action,
+    approvalRequired: true,
+    resource: { kind: "secret", provider: pending.secretRef.provider, reference: pending.secretRef.id, field: pending.field },
+    principal: createSystemPrincipal({
+      projectId: runtime.projectPath,
+      projectPath: runtime.projectPath,
+      requestId: pending.id,
+      sessionId: runtime.sessionId,
+      taskId: pending.taskId,
+      chain: runtime.chain ?? [{ kind: "plugin", id: runtime.pluginId }]
+    })
+  };
+}
+
+/** Secret leases use the same owner/category grants as every other host capability. */
+type SecretSecurity = { broker: CapabilityBroker; recheck?: () => void; promptAllowed?: boolean };
+
+function createSecretAuthorization(securityFor: (runtime: SecretBrokerRuntime) => SecretSecurity): SecretAuthorization {
+  return {
+    evaluate(runtime, pending) {
+      const security = securityFor(runtime);
+      const result = security.broker.authorize(requestFor(runtime, pending));
+      return result.effect === "ask" && security.promptAllowed === false ? "deny" : result.effect;
+    },
+    approve(runtime, pending, scope) {
+      const request = requestFor(runtime, pending);
+      const security = securityFor(runtime);
+      security.broker.addGrant(createApprovalGrant(request, scope));
+      const result = security.broker.authorize(request);
+      security.recheck?.();
+      if (result.effect !== "allow") throw new Error(result.reason);
+    }
+  };
+}
+
+/** Standalone brokers use the same category model, without project persistence. */
+export function createMemorySecretAuthorization(): SecretAuthorization {
+  const brokers = new Map<string, CapabilityBroker>();
+  return createSecretAuthorization(runtime => {
+    let broker = brokers.get(runtime.projectPath);
+    if (!broker) {
+      broker = new CapabilityBroker();
+      brokers.set(runtime.projectPath, broker);
+    }
+    return { broker };
+  });
+}
+
+/** Production credentials share the project's capability broker and saved grants. */
+export const projectSecretAuthorization = createSecretAuthorization(runtime => {
+  const settings = readProjectRuntimeSettings(runtime.projectPath);
+  const security = getSecurityRuntime(runtime.projectPath, settings);
+  return {
+    broker: security.broker,
+    recheck: () => security.approvals.recheck(settings.approvalMode !== "off"),
+    promptAllowed: settings.approvalMode !== "off"
+  };
+});

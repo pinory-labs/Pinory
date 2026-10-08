@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
-import { pathInside, principalFingerprint, resourceFingerprint } from "./resources.ts";
+import { pathInside, permissionOwner, principalFingerprint, resourceFingerprint } from "./resources.ts";
+import { permissionCategory } from "../../shared/permission-categories.ts";
 import { redactSecurityResource, redactSecurityText } from "./audit.ts";
 import type {
   AuthorizationResult,
@@ -21,7 +22,7 @@ const defaultEffects: Record<Capability, PermissionEffect> = {
   "process.shell": "deny",
   "process.spawn": "ask",
   "process.signal": "ask",
-  "net.connect": "deny",
+  "net.connect": "ask",
   "net.listen": "deny",
   "secret.use": "ask",
   "browser.control": "ask",
@@ -45,7 +46,7 @@ export function createDefaultSecurityPolicy(projectRoots: string[] = []): Securi
     rules: [],
     projectRoots: projectRoots.map((root) => resolve(root)),
     runner: {
-    defaultBackend: "restricted-local",
+      defaultBackend: "restricted-local",
       requireIsolationFor: ["process.shell", "system.modify", "net.listen"]
     }
   };
@@ -74,7 +75,13 @@ export function evaluateCapabilityRequest(
   for (const rule of rules) matchedRuleIds.push(rule.id);
   for (const grant of applicableGrants) matchedRuleIds.push(grant.id);
 
-  if (matchesAnyCapability(policy.hardDeny, request.capability)) {
+  if (pathResource && policy.projectRoots?.length
+    && !policy.projectRoots.some((root) => pathInside(root, pathResource.path, request.principal.projectPath))) {
+    reason = "资源路径超出项目授权根目录";
+  } else if (policy.approvalMode === "trusted") {
+    effect = "allow";
+    reason = "完全信任模式";
+  } else if (matchesAnyCapability(policy.hardDeny, request.capability)) {
     reason = "此能力属于安装级硬性禁止项";
   } else if (request.resource?.kind === "command") {
     const command = [request.resource.executable, ...(request.resource.arguments ?? [])].join(" ");
@@ -85,9 +92,6 @@ export function evaluateCapabilityRequest(
       effect = decision.effect;
       reason = decision.reason;
     }
-  } else if (pathResource && policy.projectRoots?.length
-    && !policy.projectRoots.some((root) => pathInside(root, pathResource.path, request.principal.projectPath))) {
-    reason = "资源路径超出项目授权根目录";
   } else {
     const decision = resolveDecision(policy, rules, applicableGrants, request);
     effect = decision.effect;
@@ -141,9 +145,16 @@ export function mergeConstraints(policy: SecurityPolicy, request: CapabilityRequ
     // A caller-supplied local/cgroup/namespace backend cannot weaken a strict policy.
     constraints.runner = "isolated-strict";
   }
-  if (!constraints.roots && policy.projectRoots?.length) constraints.roots = [...policy.projectRoots];
+  if (policy.projectRoots?.length) {
+    const projectRoots = policy.projectRoots;
+    constraints.roots = constraints.roots === undefined ? [...projectRoots]
+      : [...new Set(constraints.roots.flatMap(root => projectRoots.flatMap(projectRoot => {
+        if (pathInside(projectRoot, root, request.principal.projectPath)) return [resolve(request.principal.projectPath ?? ".", root)];
+        if (pathInside(root, projectRoot, request.principal.projectPath)) return [projectRoot];
+        return [];
+      })))];
+  }
   if (request.capability === "process.shell" && !constraints.runner) constraints.runner = "restricted-local";
-  if (request.capability === "net.connect" && !constraints.network) constraints.network = "deny";
   constraints.timeoutMs = clamp(constraints.timeoutMs ?? 300_000, 1, request.capability === "browser.control" ? 3660000 : 10 * 60 * 1000);
   constraints.maxOutputBytes = clamp(constraints.maxOutputBytes ?? 4 * 1024 * 1024, 1024, 64 * 1024 * 1024);
   return constraints;
@@ -164,7 +175,7 @@ export function matchesRule(rule: SecurityRule, request: CapabilityRequest, now:
 
 export function matchesGrant(grant: SecurityGrant, request: CapabilityRequest, now: Date): boolean {
   if (grant.expiresAt && new Date(grant.expiresAt).getTime() <= now.getTime()) return false;
-  if (!matchesCapability(grant.capability, request.capability)) return false;
+  if (grant.category ? grant.category !== permissionCategory(request.capability) : !matchesCapability(grant.capability, request.capability)) return false;
   if (grant.principalId !== "*" && !request.principal.chain.some((principal) => principal.id === grant.principalId)) return false;
   if (grant.scope === "once" && grant.requestId !== request.principal.requestId) return false;
   if (grant.scope === "session" && (!grant.sessionId || grant.sessionId !== request.principal.sessionId)) return false;
@@ -173,11 +184,12 @@ export function matchesGrant(grant: SecurityGrant, request: CapabilityRequest, n
   if (grant.projectId && grant.projectId !== request.principal.projectId) return false;
   if (grant.sessionId && grant.sessionId !== request.principal.sessionId) return false;
   if (grant.taskId && grant.taskId !== request.principal.taskId) return false;
+  if (grant.owner) {
+    const owner = permissionOwner(request);
+    if (grant.owner.kind !== owner.kind || grant.owner.id !== owner.id) return false;
+  }
   if (grant.operation && grant.operation !== request.operation) return false;
-  // A grant's declared target determines whether it covers all task identities.
-  // Explicit single-target grants remain exact, regardless of their lifetime.
-  const fingerprintScope = grant.resourcePattern === "*" ? grant.scope : undefined;
-  if (grant.resourceFingerprint && grant.resourceFingerprint !== resourceFingerprint(request, fingerprintScope)) return false;
+  if (grant.resourceFingerprint && grant.resourceFingerprint !== resourceFingerprint(request)) return false;
   if (grant.principalFingerprint && grant.principalFingerprint !== principalFingerprint(request)) return false;
   if (grant.resourceKind && grant.resourceKind !== request.resource?.kind) return false;
   if (grant.resourcePattern && !matchesResourcePattern(grant.resourcePattern, request)) return false;

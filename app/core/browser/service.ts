@@ -225,7 +225,8 @@ export async function browserCall(projectDir: string, name: string, args: Record
         const resource = discoverExtensionResources({ cwd: projectDir, agentDir }).find(r => r.kind === (caller.extensionKind ?? "plugin") && r.manifest.id === caller.extensionId)!;
         permissions = resolvePluginSecrets(resource.manifest.secrets, extensionConfigState(projectDir, agentDir, resource).effective)?.permissions ?? [];
       }
-      const token = secretBroker().registerRuntime({ projectId, projectPath: projectDir, pluginId: caller.extensionId ?? "pinory-browser", runtimeId: secretRuntime, permissions });
+      const token = secretBroker().registerRuntime({ projectId, projectPath: projectDir, pluginId: caller.extensionId ?? "pinory-browser", runtimeId: secretRuntime, permissions,
+        chain: authorization.request.principal.chain, sessionId: caller.sessionId });
       secretRegistered = true;
       if (caller.taskId) secretBroker().registerTask(secretRuntime, caller.taskId);
       secretEnv = { PINORY_SECRET_BROKER_URL: brokerUrl, PINORY_SECRET_BROKER_RUNTIME_ID: secretRuntime, PINORY_SECRET_BROKER_TOKEN: token,
@@ -261,7 +262,7 @@ export function revokeBrowserPlugin(projectDir: string, pluginId: string, kind: 
   for (const controller of pluginCalls.get(`${pathKey(projectDir)}\0${kind}\0${pluginId}`) ?? []) controller.abort();
   const runtime = getSecurityRuntime(projectDir);
   runtime.approvals.cancelWhere(r => r.principal.chain.some(p => p.kind === kind && p.id === pluginId));
-  for (const grant of runtime.broker.listGrants()) if (grant.sourcePluginId === pluginId) runtime.broker.revokeGrant(grant.id, "插件已停用或卸载");
+  for (const grant of runtime.broker.listGrants()) if (grant.owner?.kind === kind && grant.owner.id === pluginId) runtime.broker.revokeGrant(grant.id, "扩展已停用或卸载");
 }
 export async function stopBrowserServices(projectDir?: string): Promise<void> {
   for (const [key, w] of workers) if (!projectDir || pathKey(projectDir) === key) {

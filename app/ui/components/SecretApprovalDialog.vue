@@ -9,7 +9,7 @@
           <dt>操作</dt><dd>{{ request.action === 'browser_type' ? '浏览器输入' : request.action }}</dd>
           <dt>允许字段</dt><dd>{{ request.approvalFields.includes('username') && request.approvalFields.includes('secret') ? '账号和秘密值' : request.field === 'username' ? '账号' : '秘密值' }}</dd>
         </dl>
-        <p id="secret-approval-scope" class="secret-approval-hint">{{ request.taskId ? `授权仅用于${request.taskLabel || '当前任务'}的这条凭据和此操作${request.origin ? '，并限于上述网站' : ''}。任务结束或取消后失效。` : '授权仅用于本次操作。' }}</p>
+        <p id="secret-approval-scope" class="secret-approval-hint">{{ scope === 'once' ? '仅允许本次凭据请求。' : '记住此来源的凭据使用权限，换凭据、网站或操作无需再次审批。' }} 凭据库解锁、运行身份和声明范围仍生效。</p>
         <label v-if="status.requiresUnlock" class="secret-approval-password">
           保险库主密码
           <input ref="passwordInput" v-model="password" type="password" autocomplete="off" required :disabled="busy" />
@@ -17,8 +17,13 @@
         </label>
         <p v-if="error" role="alert" class="secret-approval-error">{{ error }}</p>
         <div class="secret-approval-actions">
+          <select v-model="scope" aria-label="凭据授权范围" :disabled="busy">
+            <option value="once">仅这一次</option>
+            <option v-if="request.taskId" value="task">这个任务记住</option>
+            <option value="project">这个项目记住</option>
+          </select>
           <button ref="denyButton" type="button" :disabled="busy" @click="emit('deny')">拒绝</button>
-          <button type="submit" :disabled="busy" class="primary">{{ busy ? '处理中…' : status.requiresUnlock ? '解锁并允许' : request.taskId ? '允许本次任务使用' : '允许本次使用' }}</button>
+          <button type="submit" :disabled="busy" class="primary">{{ busy ? '处理中…' : status.requiresUnlock ? '解锁并允许' : '允许' }}</button>
         </div>
       </form>
     </div>
@@ -30,8 +35,9 @@ import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { PendingSecretRequest, SecretApprovalStatus } from "../app/secret-approval";
 
 const props = defineProps<{ request: PendingSecretRequest; status: SecretApprovalStatus; pluginLabel: string; busy: boolean; error: string; dark: boolean }>();
-const emit = defineEmits<{ approve: [password: string]; deny: [] }>();
+const emit = defineEmits<{ approve: [password: string, scope: 'once' | 'task' | 'project']; deny: [] }>();
 const password = ref("");
+const scope = ref<'once' | 'task' | 'project'>('once');
 const dialog = ref<HTMLFormElement | null>(null);
 const passwordInput = ref<HTMLInputElement | null>(null);
 const denyButton = ref<HTMLButtonElement | null>(null);
@@ -41,7 +47,7 @@ function approve() {
   if (props.busy) return;
   const value = password.value;
   password.value = "";
-  emit("approve", value);
+  emit("approve", value, scope.value);
 }
 
 function focusInitial() { (passwordInput.value ?? denyButton.value)?.focus(); }
@@ -52,14 +58,14 @@ function handleKeydown(event: KeyboardEvent) {
     if (!props.busy) emit("deny");
   }
   if (event.key !== "Tab") return;
-  const elements = Array.from(dialog.value?.querySelectorAll<HTMLElement>("input:not(:disabled), button:not(:disabled)") ?? []);
+  const elements = Array.from(dialog.value?.querySelectorAll<HTMLElement>("input:not(:disabled), select:not(:disabled), button:not(:disabled)") ?? []);
   const first = elements[0];
   const last = elements.at(-1);
   if (!first) { event.preventDefault(); return; }
   if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
   else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
 }
-watch(() => props.request.id, async () => { password.value = ""; await nextTick(); focusInitial(); });
+watch(() => props.request.id, async () => { password.value = ""; scope.value = 'once'; await nextTick(); focusInitial(); });
 watch(() => props.busy, async (busy) => { if (!busy && props.error) { await nextTick(); focusInitial(); } });
 onMounted(focusInitial);
 onBeforeUnmount(() => { password.value = ""; previousFocus?.focus(); });
@@ -78,8 +84,15 @@ dt { opacity: .65; } dd { margin: 0; overflow-wrap: anywhere; }
 input { box-sizing: border-box; width: 100%; padding: 10px; border: 1px solid #8886; border-radius: 6px; background: transparent; color: inherit; }
 .secret-approval-error { color: #d34949; font-size: 14px; }
 .secret-approval-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+select { min-width: 0; flex: 1; border: 1px solid #8886; border-radius: 6px; background: transparent; color: inherit; font: inherit; }
 button { padding: 9px 16px; border: 1px solid #8886; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
 button.primary { background: #4263eb; border-color: #4263eb; color: #fff; }
 button:disabled { opacity: .5; cursor: default; }
-input:focus-visible, button:focus-visible { outline: 2px solid #4263eb; outline-offset: 2px; }
+input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid #4263eb; outline-offset: 2px; }
+@media (max-width: 420px) {
+  .secret-approval-backdrop { padding: 12px; }
+  .secret-approval-dialog { padding: 16px; }
+  .secret-approval-actions { gap: 6px; }
+  button { padding: 9px 10px; white-space: nowrap; }
+}
 </style>

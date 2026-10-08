@@ -2051,7 +2051,7 @@
                         <option v-for="option in directoryRestrictionOptions" :key="option.id" :value="option.id">{{ option.label }}</option>
                       </select>
                     </label>
-                    <p class="settings-note">这是当前项目的硬边界。选择“仅当前项目”后，AI、命令、插件和 Skill 都不能越过项目目录；隔离环境还会继续收窄范围。扩展自己的数据仍按安装层级存放在各自的 `.pi/data` 目录中。</p>
+                    <p class="settings-note">选择“仅当前项目”后，宿主管理的文件和执行入口受项目目录限制，隔离环境还会继续收窄范围。可信 Node 扩展的直接系统调用需要操作系统隔离才能强制限制。扩展数据按安装层级存放在各自的 `.pi/data` 目录中。</p>
                     <label class="field-line wide-field">
                       运行位置
                       <select v-model="executionProfile" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty">
@@ -2065,11 +2065,13 @@
                         <option value="smart">日常操作自动通过（推荐）</option>
                         <option value="manual">修改文件、运行命令等先确认</option>
                         <option value="off">不等待确认，缺少授权就停止</option>
+                        <option value="trusted">完全信任（无需任何审批）</option>
                       </select>
                     </label>
                     <p id="approval-mode-description" class="approval-mode-description">
                       <template v-if="approvalMode === 'smart'">普通文件读写、命令、外部工具和已启用插件的启动直接通过。后台执行、凭据使用等仍需单独授权；选择隔离环境也遵循这条规则。</template>
-                      <template v-else-if="approvalMode === 'manual'">读取文件无需确认；修改文件、运行命令、调用外部工具、启动插件等先问你。已经记住的相同操作直接通过。</template>
+                      <template v-else-if="approvalMode === 'manual'">读取文件无需确认；修改文件、运行命令、调用外部工具、启动扩展等先问你。记住的是此来源的能力类别，目标和参数变化不再询问。</template>
+                      <template v-else-if="approvalMode === 'trusted'">所有能力直接通过，包括后台执行、网络及凭据使用，无需审批。目录范围、隔离环境和凭据库解锁仍分别生效。</template>
                       <template v-else>允许的操作直接执行；需要确认却没有授权的操作会停止，不弹出审批。适合无人值守任务。</template>
                     </p>
                     <SecurityRunnerSettings :execution-profile="executionProfile" />

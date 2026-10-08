@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { writeFileSync } from "node:fs";
-import { assertProjectPluginServiceExecutionAllowed, stopProjectPluginServicesForPlugin, stopProjectExtensionServices } from "./plugin-supervisor.ts";
+import { assertProjectPluginServiceExecutionAllowed, reconcileProjectPluginServices, stopProjectPluginServicesForProject, stopProjectPluginServicesForPlugin, stopProjectExtensionServices } from "./plugin-supervisor.ts";
 import { createExtensionHostApi, type PinoryHostApi } from "../core/extension-host-api.ts";
+import { discoverExtensionResources } from "../core/extension-discovery.ts";
+import { agentDir } from "../core/paths.ts";
+import { clearSecurityRuntime, getSecurityRuntime } from "../core/security/runtime.ts";
 
 type TestProjectService = {
   extensionKind: "app" | "plugin";
@@ -89,5 +91,75 @@ test("strict mode refuses to load project plugin services in the host process", 
     );
   } finally {
     rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test("one host extension permission starts different plugins and Apps without authorizing their business", { timeout: 10_000 }, async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "pinory-extension-category-"));
+  const fixtures = [{ kind: "plugin", id: "fixture-first" }, { kind: "plugin", id: "fixture-second" }, { kind: "app", id: "fixture-app" }] as const;
+  const controller = new AbortController();
+  const waitUntil = async (ready: () => boolean) => {
+    const deadline = Date.now() + 4000;
+    while (!ready()) {
+      assert.ok(Date.now() < deadline, "Supervisor did not reach the expected permission state");
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  };
+  try {
+    // Disable unrelated resources in this temporary project, including built-in services.
+    const plugins: Record<string, { enabled: boolean }> = {};
+    const apps: Record<string, { enabled: boolean }> = {};
+    for (const resource of discoverExtensionResources({ cwd, agentDir, includeDisabled: true, tolerateInvalid: true })) {
+      (resource.kind === "app" ? apps : plugins)[resource.manifest.id] = { enabled: false };
+    }
+    for (const fixture of fixtures) {
+      const directory = join(cwd, ".pi", fixture.kind === "app" ? "apps" : "extensions", fixture.id);
+      mkdirSync(directory, { recursive: true });
+      (fixture.kind === "app" ? apps : plugins)[fixture.id] = { enabled: true };
+      writeFileSync(join(directory, `${fixture.kind}.json`), JSON.stringify({
+        id: fixture.id, name: fixture.id, lifecycle: "project",
+        projectServices: { worker: { entry: "worker.mjs", start: "start", stop: "stop" } },
+        ...(fixture.kind === "app" ? {
+          mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://localhost:1234/mcp" } } },
+          apps: [{ id: "main", label: "Demo", entry: "index.html", server: "main", resourceUri: "ui://fixture/main.html", instanceScope: "project" }]
+        } : {})
+      }));
+      writeFileSync(join(directory, "index.html"), "<html></html>");
+      writeFileSync(join(directory, "worker.mjs"), 'import { writeFileSync } from "node:fs"; import { join } from "node:path"; export async function start({ cwd, extensionId }) { writeFileSync(join(cwd, extensionId + ".started"), "started"); } export async function stop() {}');
+    }
+    writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ pinory: { approvalMode: "manual" }, plugins: { entries: plugins }, apps: { entries: apps } }));
+    const runtime = getSecurityRuntime(cwd);
+    await reconcileProjectPluginServices([{ id: "fixture", name: "Fixture", path: cwd, summary: "Test project" }], "reload");
+    const services = [...(globalThis.__pinoryProjectPluginServices?.values() ?? [])].filter(service => service.cwd === resolve(cwd));
+    assert.equal(services.length, 3);
+    await waitUntil(() => runtime.approvals.list().length > 0);
+    const first = runtime.approvals.list()[0];
+    assert.equal(first.request.principal.chain.at(-1)?.kind, "runtime");
+    runtime.approvals.approve(first.id, "project");
+    await waitUntil(() => fixtures.every(fixture => existsSync(join(cwd, `${fixture.id}.started`))));
+    await Promise.all(services.map(service => service.startPromise));
+    assert.equal(runtime.approvals.list().length, 0);
+    assert.ok(fixtures.every(fixture => existsSync(join(cwd, `${fixture.id}.started`))));
+    const grant = runtime.broker.listGrants()[0];
+    assert.equal(grant.category, "extensions");
+    assert.equal(grant.owner?.kind, "runtime");
+    assert.equal(runtime.broker.listGrants().length, 1);
+
+    const host = createExtensionHostApi({ extensionId: "fixture-app", extensionKind: "app", cwd });
+    const business = host.security.enforceExecution({ capability: "app-run", source: "system", enabledPluginServiceStart: true,
+      operation: "service.start", resourceKind: "app", resource: "another-target", background: true, signal: controller.signal });
+    const stopped = assert.rejects(business, /取消/);
+    await waitUntil(() => runtime.approvals.list().length > 0);
+    const ownRequest = runtime.approvals.list()[0].request;
+    assert.equal(ownRequest.principal.chain.at(-1)?.kind, "app");
+    assert.equal(ownRequest.principal.chain.at(-1)?.id, "fixture-app");
+    controller.abort();
+    await stopped;
+  } finally {
+    controller.abort();
+    getSecurityRuntime(cwd).approvals.cancelWhere(() => true);
+    await stopProjectPluginServicesForProject(cwd, "shutdown");
+    clearSecurityRuntime(cwd);
+    rmSync(cwd, { recursive: true, force: true });
   }
 });

@@ -1,3 +1,4 @@
+import type { ApprovalMode } from "../shared/permission-categories.ts";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { writeJsonAtomic } from "./json-file.ts";
@@ -10,7 +11,7 @@ export type ProjectRuntimeSettings = {
   disabledCapabilityTools: string[];
   codemodeEnabled: boolean;
   executionProfile: "trusted-local" | "isolated-strict";
-  approvalMode: "smart" | "manual" | "off";
+  approvalMode: ApprovalMode;
 };
 
 export function isExecutionProfile(value: unknown): value is ProjectRuntimeSettings["executionProfile"] {
@@ -18,7 +19,7 @@ export function isExecutionProfile(value: unknown): value is ProjectRuntimeSetti
 }
 
 export function isApprovalMode(value: unknown): value is ProjectRuntimeSettings["approvalMode"] {
-  return value === "smart" || value === "manual" || value === "off";
+  return value === "smart" || value === "manual" || value === "off" || value === "trusted";
 }
 
 type SettingsRecord = Record<string, unknown>;

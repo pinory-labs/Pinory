@@ -7298,14 +7298,14 @@ export default defineComponent({
 
     watch([activeProjectId, authAuthenticated], clearSecretApproval, { flush: "sync" });
 
-    async function submitSecretApproval(approved: boolean, password = "") {
+    async function submitSecretApproval(approved: boolean, password = "", scope = "once") {
       const pending = secretApprovalRequest.value;
       if (!pending || pending.projectId !== activeProjectId.value || secretApprovalBusy.value) return;
       secretApprovalBusy.value = true;
       secretApprovalRevision += 1;
       secretApprovalError.value = "";
       try {
-        const body = JSON.stringify({ projectId: pending.projectId, ...(approved && password ? { password } : {}) });
+        const body = JSON.stringify({ projectId: pending.projectId, scope, ...(approved && password ? { password } : {}) });
         password = "";
         const response = await fetch(apiUrl(`/api/secrets/pending/${encodeURIComponent(pending.id)}/${approved ? "confirm" : "deny"}`), {
           method: "POST", headers: { "Content-Type": "application/json" }, body
@@ -7326,18 +7326,16 @@ export default defineComponent({
       }
     }
 
-    function approveSecret(password: string) { return submitSecretApproval(true, password); }
+    function approveSecret(password: string, scope: string) { return submitSecretApproval(true, password, scope); }
 
     async function pollSecretConfirmations() {
       secretConfirmationTimer = null;
       if (secretApprovalRequest.value && Date.parse(secretApprovalRequest.value.expiresAt) <= Date.now()) clearSecretApproval();
       const projectId = activeProjectId.value;
-      const hasConsumer = resources.value.some((resource) =>
-        resource.enabled && (resource.manifest?.secrets?.permissions.length ?? 0) > 0
-      );
-      if (secretConfirmationPollBusy || secretApprovalBusy.value || document.visibilityState !== "visible" || !projectId || !hasConsumer || (authRequired.value && !authAuthenticated.value)) {
-        if (!projectId || !hasConsumer || (authRequired.value && !authAuthenticated.value)) clearSecretApproval();
-        scheduleSecretConfirmationPolling(hasConsumer ? 3000 : 8000);
+      // Pending requests are authoritative; Apps and host services need not appear in the plugin list.
+      if (secretConfirmationPollBusy || secretApprovalBusy.value || document.visibilityState !== "visible" || !projectId || (authRequired.value && !authAuthenticated.value)) {
+        if (!projectId || (authRequired.value && !authAuthenticated.value)) clearSecretApproval();
+        scheduleSecretConfirmationPolling(3000);
         return;
       }
       secretConfirmationPollBusy = true;

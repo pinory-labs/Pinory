@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { CapabilityBroker, createSystemPrincipal, SecurityAuthorizationError } from "./broker.ts";
-import { ApprovalQueue } from "./approval.ts";
+import { ApprovalQueue, createApprovalGrant } from "./approval.ts";
 import { createDefaultSecurityPolicy, evaluateCapabilityRequest, mergeConstraints } from "./policy.ts";
 import { ExecutionRunner, RunnerUnavailableError, getRunnerCapabilities } from "./runner.ts";
 import { createJsonGrantStore } from "./store.ts";
@@ -239,7 +239,8 @@ for (const kind of ["app", "plugin"] as const) {
         const pending = queue.request(first);
         queue.approve(queue.list()[0].id, "project");
         assert.equal((await pending).effect, "allow");
-        assert.equal(broker.listGrants()[0].resourcePattern, "*");
+        assert.equal(broker.listGrants()[0].category, "tasks");
+        assert.equal(broker.listGrants()[0].owner?.id, "scheduler");
         const second = { ...taskRequest("second", kind), capability, operation: capability, summary: "A different task prompt",
           principal: { ...taskRequest("second", kind).principal, sessionId: "session-b",
             chain: [{ kind: "project" as const, id: "project-a" }, { kind, id: "scheduler", version: "1" },
@@ -255,7 +256,7 @@ for (const kind of ["app", "plugin"] as const) {
   }
 }
 
-test("project task approval preserves project, source, operation and execution boundaries", async () => {
+test("remembered approval binds the owner, category and project rather than transient call details", async () => {
   const broker = new CapabilityBroker();
   const queue = new ApprovalQueue(broker, 5000);
   const first = taskRequest("first");
@@ -266,19 +267,22 @@ test("project task approval preserves project, source, operation and execution b
   assert.equal(broker.authorize(second).effect, "allow");
   for (const changed of [
     { ...second, principal: { ...second.principal, projectId: "project-b" } },
-    { ...second, source: "plugin" },
     taskRequest("second", "plugin"),
     { ...second, principal: { ...second.principal, chain: [{ kind: "project" as const, id: "project-a" }, { kind: "app" as const, id: "other-app" }] } },
-    { ...second, principal: { ...second.principal, chain: [{ kind: "project" as const, id: "project-a" }, { kind: "app" as const, id: "scheduler", version: "2" }] } },
-    { ...second, capability: "task.schedule" as const },
-    { ...second, operation: "task.delete" },
-    { ...second, constraints: { ...second.constraints, runner: "isolated-strict" as const } },
-    { ...second, constraints: { ...second.constraints, roots: ["C:/"] } },
-    { ...second, resource: { kind: "command" as const, executable: "node", arguments: ["-e", "console.log(123)"] } },
     { ...second, capability: "fs.write" as const, resource: { kind: "path" as const, path: "C:/project-a/output.txt" } },
     { ...second, capability: "secret.use" as const, resource: { kind: "secret" as const, provider: "vault", reference: "key" } }
   ]) assert.notEqual(broker.authorize(changed).effect, "allow", JSON.stringify(changed));
-  assert.equal(broker.authorize({ ...second, capability: "net.connect", resource: { kind: "network", host: "example.test" } }).effect, "deny");
+  for (const changed of [
+    { ...second, source: "plugin" },
+    { ...second, principal: { ...second.principal, chain: [{ kind: "app" as const, id: "scheduler", version: "2" }] } },
+    { ...second, capability: "task.schedule" as const, operation: "task.schedule" },
+    { ...second, constraints: { ...second.constraints, runner: "isolated-strict" as const } }
+  ]) {
+    const result = broker.authorize(changed);
+    assert.equal(result.effect, "allow");
+    assert.equal(result.snapshot.effectiveConstraints.runner, changed.constraints?.runner);
+  }
+  assert.equal(broker.authorize({ ...second, capability: "net.connect", resource: { kind: "network", host: "example.test" } }).effect, "ask");
   const denied = broker.getPolicy();
   denied.hardDeny.push("task.run");
   broker.setPolicy(denied);
@@ -299,42 +303,122 @@ test("explicit single-task project grants retain their declared target", () => {
 });
 
 for (const scope of ["once", "task", "session"] as const) {
-  test(`${scope} task approvals remain limited to the approved request or task`, async () => {
+  test(`${scope} approvals enforce their context boundary`, async () => {
     const broker = new CapabilityBroker();
     const queue = new ApprovalQueue(broker, 5000);
     const first = taskRequest("first");
     const pending = queue.request(first);
     queue.approve(queue.list()[0].id, scope);
     assert.equal((await pending).effect, "allow");
-    assert.equal(broker.authorize(taskRequest("second")).effect, "ask");
+    assert.equal(broker.authorize(taskRequest("second")).effect, scope === "session" ? "allow" : "ask");
     assert.equal(broker.authorize(first).effect, scope === "once" ? "ask" : "allow");
     if (scope === "session") assert.equal(broker.authorize({ ...first, principal: { ...first.principal, sessionId: "session-b" } }).effect, "ask");
   });
 }
 
-test("project command and file approvals still bind the full target and arguments", async () => {
-  for (const first of [request(), request({ capability: "fs.write", resource: { kind: "path", path: "C:/project-a/first.txt", access: "write" } })]) {
+test("category approvals cover changing command, file, network, browser, MCP and extension targets", async () => {
+  const cases = [
+    [request(), request({ resource: { kind: "command", executable: "node", arguments: ["-e", "console.log(123)"] } })],
+    [request({ capability: "fs.write", resource: { kind: "path", path: "C:/project-a/first.txt" } }), request({ capability: "fs.write", resource: { kind: "path", path: "C:/project-a/second.txt" } })],
+    [request({ capability: "net.connect", resource: { kind: "network", host: "first.test" } }), request({ capability: "net.connect", resource: { kind: "network", host: "second.test" } })],
+    [request({ capability: "browser.control", resource: { kind: "browser", instance: "first" } }), request({ capability: "browser.control", resource: { kind: "browser", instance: "second" }, operation: "download" })],
+    [request({ capability: "mcp.connect", resource: { kind: "mcp", server: "first" } }), request({ capability: "mcp.invoke", resource: { kind: "mcp", server: "second", tool: "search", argumentsHash: "changed-arguments" } })],
+    [request({ capability: "plugin.load", resource: { kind: "plugin", plugin: "first" } }), request({ capability: "app.load", resource: { kind: "app", app: "second" } })],
+    [request({ capability: "secret.use", resource: { kind: "secret", provider: "local", reference: "first" } }), request({ capability: "secret.use", resource: { kind: "secret", provider: "external", reference: "second" } })]
+  ];
+  for (const [first, second] of cases) {
     const broker = new CapabilityBroker();
     const queue = new ApprovalQueue(broker, 5000);
     const pending = queue.request(first);
     queue.approve(queue.list()[0].id, "project");
     await pending;
     assert.equal(broker.authorize(first).effect, "allow");
-    const resource = first.resource?.kind === "command" ? { ...first.resource, arguments: ["-e", "console.log(123)"] }
-      : { kind: "path" as const, path: "C:/project-a/second.txt", access: "write" as const };
-    assert.equal(broker.authorize({ ...first, resource }).effect, "ask");
+    assert.equal(broker.authorize(second).effect, "allow", second.capability);
+    assert.equal(queue.list().length, 0);
   }
 });
 
-test("duplicate approvals share one pending request and both callers resume", async () => {
+test("once approval releases only one invocation and each invocation retains its own snapshot", async () => {
   const broker = new CapabilityBroker({ policy: createDefaultSecurityPolicy(["C:/project-a"]) });
   const queue = new ApprovalQueue(broker, 5000);
   const first = queue.request(request());
   const second = queue.request(request());
-  assert.equal(queue.list().length, 1);
+  assert.equal(queue.list().length, 2);
   queue.approve(queue.list()[0].id, "once");
-  assert.equal((await first).effect, "allow");
-  assert.equal((await second).effect, "allow");
+  const firstResult = await first;
+  assert.equal(firstResult.effect, "allow");
+  assert.equal(queue.list().length, 1);
+  queue.approve(queue.list()[0].id, "project");
+  const secondResult = await second;
+  assert.equal(secondResult.effect, "allow");
+  assert.notEqual(firstResult.snapshot.request.principal.requestId, secondResult.snapshot.request.principal.requestId);
+});
+
+test("remembering a category resumes all matching pending operations with individual constraints", async () => {
+  const broker = new CapabilityBroker();
+  const queue = new ApprovalQueue(broker, 5000);
+  const first = queue.request(request({ constraints: { timeoutMs: 1000 } }));
+  const second = queue.request(request({ constraints: { timeoutMs: 2000 } }));
+  queue.approve(queue.list()[0].id, "project");
+  const results = await Promise.all([first, second]);
+  assert.deepEqual(results.map(result => result.snapshot.effectiveConstraints.timeoutMs), [1000, 2000]);
+  assert.notEqual(results[0].snapshot.request.principal.requestId, results[1].snapshot.request.principal.requestId);
+  assert.equal(queue.list().length, 0);
+});
+
+test("context scopes cannot be issued without that context", () => {
+  for (const scope of ["session", "task", "project"] as const) {
+    const req = request({ principal: createSystemPrincipal() });
+    assert.throws(() => createApprovalGrant(req, scope), /上下文/);
+  }
+});
+
+test("complete trust bypasses all approval policies but preserves execution boundaries", () => {
+  const policy = createDefaultSecurityPolicy(["C:/project-a"]);
+  policy.approvalMode = "trusted";
+  policy.runner!.defaultBackend = "isolated-strict";
+  const broker = new CapabilityBroker({ policy });
+  for (const capability of Object.keys(policy.defaults) as Array<keyof typeof policy.defaults>) {
+    if (!capability) continue;
+    const req = request({ capability, approvalRequired: true, resource: { kind: "generic", value: "target" }, constraints: { network: "deny" } });
+    policy.rules = [{ id: "blocked", effect: "deny", capability }];
+    broker.setPolicy(policy);
+    const result = broker.authorize(req);
+    assert.equal(result.effect, "allow", capability);
+    assert.equal(result.snapshot.effectiveConstraints.runner, "isolated-strict");
+    assert.equal(result.snapshot.effectiveConstraints.network, "deny");
+  }
+  assert.equal(broker.authorize(request({ resource: { kind: "command", executable: "sudo node" } })).effect, "allow");
+  assert.equal(broker.authorize(request({ capability: "fs.write", resource: { kind: "path", path: "C:/outside.txt" } })).effect, "deny");
+});
+
+test("mode changes resolve existing pending requests without further approval", async () => {
+  for (const mode of ["trusted", "off"] as const) {
+    const broker = new CapabilityBroker();
+    const queue = new ApprovalQueue(broker, 5000);
+    const pending = queue.request(request());
+    broker.setPolicy({ ...broker.getPolicy(), approvalMode: mode });
+    queue.recheck(mode !== "off");
+    assert.equal((await pending).effect, mode === "trusted" ? "allow" : "deny");
+    assert.equal(queue.list().length, 0);
+  }
+});
+
+test("pending approvals apply narrowed project boundaries to their own execution constraints", async () => {
+  const broker = new CapabilityBroker();
+  const queue = new ApprovalQueue(broker, 5000);
+  const first = queue.request(request({ constraints: { roots: ["C:/"], timeoutMs: 1000 } }));
+  const second = queue.request(request({ constraints: { roots: ["C:/project-a/private"], timeoutMs: 2000 } }));
+  const outside = queue.request(request({ constraints: { roots: ["C:/other-project"] } }));
+  const policy = createDefaultSecurityPolicy(["C:/project-a"]);
+  policy.approvalMode = "trusted";
+  broker.setPolicy(policy);
+  queue.recheck();
+  const results = await Promise.all([first, second, outside]);
+  assert.deepEqual(results.map(result => result.snapshot.effectiveConstraints.roots), [
+    [resolve("C:/project-a")], [resolve("C:/project-a/private")], []
+  ]);
+  assert.deepEqual(results.slice(0, 2).map(result => result.snapshot.effectiveConstraints.timeoutMs), [1000, 2000]);
 });
 
 test("expired approval rejects the waiting operation and is removed from the UI queue", async () => {

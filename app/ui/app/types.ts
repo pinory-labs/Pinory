@@ -1,3 +1,4 @@
+import type { ApprovalMode } from "../../shared/permission-categories.ts";
 import type { MediaTaskSummary } from "../../shared/media-task-summary";
 
 export type DialogKey =
@@ -304,7 +305,7 @@ export type ConfigSummary = {
   projectDir: string;
   directoryRestriction: DirectoryRestrictionMode;
   executionProfile: "trusted-local" | "isolated-strict";
-  approvalMode: "smart" | "manual" | "off";
+  approvalMode: ApprovalMode;
   globalSettingsPath: string;
   projectSettingsPath: string;
   modelsPath: string;

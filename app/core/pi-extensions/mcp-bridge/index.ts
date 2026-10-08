@@ -1201,6 +1201,7 @@ function createSecretBrokerEnvironment(
     projectPath,
     pluginId: plan.pluginId,
     runtimeId,
+    chain: [{ kind: "project", id: projectPath }, ...(plan.extensionKind ? [{ kind: plan.extensionKind, id: plan.pluginId, label: plan.pluginName }] : [])],
     permissions
   });
   return {

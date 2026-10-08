@@ -7,6 +7,7 @@ import { CapabilityBroker } from "./broker.ts";
 import { createDefaultSecurityPolicy } from "./policy.ts";
 import { createJsonGrantStore } from "./store.ts";
 import type { ProjectRuntimeSettings } from "../project-settings.ts";
+import { readProjectRuntimeSettings } from "../project-settings.ts";
 
 export type SecurityRuntime = {
   broker: CapabilityBroker;
@@ -18,10 +19,14 @@ const runtimes = new Map<string, SecurityRuntime>();
 export function getSecurityRuntime(projectDir: string, settings?: ProjectRuntimeSettings): SecurityRuntime {
   const key = process.platform === "win32" ? projectDir.toLowerCase() : projectDir;
   const existing = runtimes.get(key);
-  // Looking up a queue (including UI polling) must not reset the policy used
-  // to authorize its pending operations. Execution entrypoints install policy.
-  if (existing) return existing;
-  const policy = createDefaultSecurityPolicy(settings?.directoryRestriction === "project" ? [projectDir] : []);
+  const policy = createProjectSecurityPolicy(projectDir, settings ?? readProjectRuntimeSettings(projectDir));
+  if (existing) {
+    if (JSON.stringify(existing.broker.getPolicy()) !== JSON.stringify(policy)) {
+      existing.broker.setPolicy(policy);
+      existing.approvals.recheck(policy.approvalMode !== "off");
+    }
+    return existing;
+  }
   const fingerprint = createHash("sha256").update(projectDir).digest("hex").slice(0, 24);
   const securityDir = join(hostStateDir, "security", "projects");
   const broker = new CapabilityBroker({
@@ -32,6 +37,16 @@ export function getSecurityRuntime(projectDir: string, settings?: ProjectRuntime
   const runtime = { broker, approvals: new ApprovalQueue(broker) };
   runtimes.set(key, runtime);
   return runtime;
+}
+
+export function createProjectSecurityPolicy(projectDir: string, settings: ProjectRuntimeSettings) {
+  const policy = createDefaultSecurityPolicy(settings.directoryRestriction === "project" || settings.executionProfile === "isolated-strict" ? [projectDir] : []);
+  policy.approvalMode = settings.approvalMode;
+  for (const capability of ["process.exec", "fs.write", "mcp.connect", "mcp.invoke", "plugin.load", "app.load", "browser.control", "codemode.run"] as const) {
+    policy.defaults[capability] = settings.approvalMode === "manual" ? "ask" : "allow";
+  }
+  if (settings.executionProfile === "isolated-strict") policy.runner = { ...policy.runner, defaultBackend: "isolated-strict" };
+  return policy;
 }
 
 export function clearSecurityRuntime(projectDir?: string): void {

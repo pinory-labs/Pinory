@@ -35,7 +35,7 @@ export async function createExtensionServiceWorker(options: {
   const constraints = authorization.result.snapshot.effectiveConstraints;
   const host = createExtensionHostApi({ extensionId: pluginId, cwd: projectDir, extensionKind });
   const chain = [...authorization.request.principal.chain.filter(item => item.kind !== extensionKind),
-    authorization.request.principal.chain.find(item => item.kind === extensionKind && item.id === pluginId) ?? { kind: extensionKind, id: pluginId }];
+    authorization.request.principal.chain.find(item => item.kind === extensionKind && item.id === pluginId) ?? { kind: extensionKind, id: pluginId, label: pluginManifest.name }];
   const children = new Map<string, ManagedExecutionProcess>();
   const connections = new Map<string, HostMcpConnection>();
   const subscriptions = new Map<string, { owner: string; stop: () => Promise<void> }>();

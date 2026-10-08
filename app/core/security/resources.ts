@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import type { CapabilityRequest, GrantScope } from "./types.ts";
+import type { CapabilityRequest, PrincipalRef } from "./types.ts";
+import { permissionOwnerFromChain } from "../../shared/permission-categories.ts";
 
 // Resolve existing ancestors too: new files behind a symlink/junction still need a real boundary.
 export function canonicalPath(path: string, base?: string): string {
@@ -32,16 +33,13 @@ function stable(value: unknown): unknown {
   return value;
 }
 
-/** Project task approval covers the operation, rather than one task's identity. */
-export function grantResource(request: CapabilityRequest, scope?: GrantScope): CapabilityRequest["resource"] {
-  if (scope === "project" && request.resource?.kind === "task" && ["task.run", "task.schedule"].includes(request.capability)) {
-    return { kind: "task", task: "*" };
-  }
-  return request.resource;
+/** Targets and transient transport identities never become the permission owner. */
+export function permissionOwner(request: CapabilityRequest): PrincipalRef {
+  return permissionOwnerFromChain(request.principal.chain) as PrincipalRef;
 }
 
-export function resourceFingerprint(request: CapabilityRequest, scope?: GrantScope): string {
-  const resource = grantResource(request, scope);
+export function resourceFingerprint(request: CapabilityRequest): string {
+  const resource = request.resource;
   const normalized = resource?.kind === "path" ? { ...resource, path: canonicalPath(resource.path, request.principal.projectPath) }
     : resource?.kind === "command" ? { ...resource, cwd: resource.cwd ? canonicalPath(resource.cwd) : undefined }
     : resource?.kind === "network" ? { ...resource, host: resource.host.toLowerCase() } : resource;

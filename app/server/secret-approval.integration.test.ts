@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-test("HTTP approval unlocks inline, preserves failed requests, reuses task grants and revokes on end", { timeout: 60_000 }, async () => {
+test("HTTP permissions share credential grants, enforce scope and modes, and support grouped revocation", { timeout: 120_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-approval-http-"));
   mkdirSync(join(root, ".pi"));
   writeFileSync(join(root, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: {
@@ -26,13 +26,13 @@ test("HTTP approval unlocks inline, preserves failed requests, reuses task grant
     const token = secretBroker().registerRuntime({ projectId: project.id, projectPath: project.path,
       pluginId: "pinory-browser", runtimeId: "test-runtime",
       permissions: [{ provider: "local", actions: ["browser_type", "api_auth"] }] });
-    process.send({ projectId: project.id, token });
+    process.send({ projectId: project.id, projectPath: project.path, token });
   `], { env: { ...process.env, PINORY_HOME: root, PINORY_PORT: String(port), PINORY_HOST: "127.0.0.1", PINORY_SECRET_BROKER_URL: `http://127.0.0.1:${port}` }, stdio: ["ignore", "pipe", "pipe", "ipc"] });
   let log = "";
   child.stdout!.on("data", (chunk) => { log += String(chunk); });
   child.stderr!.on("data", (chunk) => { log += String(chunk); });
   const ready = await Promise.race([
-    once(child, "message").then(([message]) => message as { projectId: string; token: string }),
+    once(child, "message").then(([message]) => message as { projectId: string; projectPath: string; token: string }),
     once(child, "exit").then(() => { throw new Error("Isolated test server failed to start"); }),
     new Promise<never>((_, reject) => { const timer = setTimeout(() => reject(new Error("Isolated test server startup timed out")), 15_000); timer.unref(); })
   ]).catch(async (error) => {
@@ -41,23 +41,25 @@ test("HTTP approval unlocks inline, preserves failed requests, reuses task grant
     throw error;
   });
   const base = `http://127.0.0.1:${port}`;
-  const api = (path: string, body?: unknown, worker = false) => fetch(base + path, {
-    method: body === undefined ? "GET" : "POST",
+  const api = (path: string, body?: unknown, worker = false, method = body === undefined ? "GET" : "POST") => fetch(base + path, {
+    method,
     headers: { "content-type": "application/json", ...(worker ? { authorization: `Bearer ${ready.token}` } : {}) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) })
   });
   const manage = (method: string, payload = {}) => api("/api/secrets/provider/manage", { projectId: ready.projectId, provider: "local", method, payload });
   let nonce = 0;
   let browser: import("playwright").Browser | undefined;
+  let page: import("playwright").Page | undefined;
+  const pageErrors: string[] = [];
   try {
     assert.equal((await manage("create", { password: "test master password" })).status, 200);
     const added = await (await manage("add", { label: "Test service", username: "test-user", secret: "test-private-value" })).json();
     const secretRef = added.entry.secretRef;
     await manage("lock");
     const task = (await (await api("/api/_secret-broker/task/start", { runtimeId: "test-runtime" }, true)).json()).task;
-    const create = async (field: string, action = "browser_type", taskId = task.id) => {
+    const create = async (field: string, action = "browser_type", taskId: string | null = task.id, ref = secretRef) => {
       const requestNonce = `test_nonce_${++nonce}_123456789`;
-      const response = await api("/api/_secret-broker/request", { projectId: ready.projectId, pluginId: "pinory-browser", runtimeId: "test-runtime", secretRef, field, action, taskId, ...(action === "browser_type" ? { origin: "https://example.test" } : {}), nonce: requestNonce }, true);
+      const response = await api("/api/_secret-broker/request", { projectId: ready.projectId, pluginId: "pinory-browser", runtimeId: "test-runtime", secretRef: ref, field, action, ...(taskId ? { taskId } : {}), ...(action === "browser_type" ? { origin: "https://example.test" } : {}), nonce: requestNonce }, true);
       assert.equal(response.status, 202);
       const { request } = await response.json();
       return { request, consume: () => api("/api/_secret-broker/consume", { runtimeId: "test-runtime", requestId: request.id, nonce: requestNonce }, true) };
@@ -71,7 +73,7 @@ test("HTTP approval unlocks inline, preserves failed requests, reuses task grant
       assert.equal((await api(`${path}/confirm`, { projectId: ready.projectId, password })).status, 400);
       assert.equal((await (await api(`/api/secrets/pending?projectId=${ready.projectId}`)).json()).requests.length, 1);
     }
-    const approved = await api(`${path}/confirm`, { projectId: ready.projectId, password: "test master password" });
+    const approved = await api(`${path}/confirm`, { projectId: ready.projectId, password: "test master password", scope: "task" });
     assert.equal(approved.status, 200);
     assert.equal((await approved.text()).includes("test master password"), false);
     for (const [entry, value] of [[username, "test-user"], [await create("secret"), "test-private-value"]] as const) {
@@ -81,7 +83,7 @@ test("HTTP approval unlocks inline, preserves failed requests, reuses task grant
     }
     await manage("lock");
     const afterLock = await create("secret");
-    assert.equal((await afterLock.consume()).status, 409);
+    assert.equal((await afterLock.consume()).status, 503);
     await api("/api/_secret-broker/task/end", { runtimeId: "test-runtime", taskId: task.id }, true);
     assert.equal((await afterLock.consume()).status, 404);
 
@@ -89,15 +91,25 @@ test("HTTP approval unlocks inline, preserves failed requests, reuses task grant
     if (process.env.PINORY_BROWSER_TESTS === "1") {
       const { chromium } = await import("playwright");
       browser = await chromium.launch({ headless: true });
-      const page = await browser.newPage();
-      const pageErrors: string[] = [];
+      page = await browser.newPage();
       page.on("pageerror", (error) => pageErrors.push(error.message));
       await page.goto(base);
+      // The registered runtime is sufficient; no plugin-list consumer is needed to show approval.
       const uiTask = (await (await api("/api/_secret-broker/task/start", { runtimeId: "test-runtime" }, true)).json()).task;
       const uiPending = await create("secret", "api_auth", uiTask.id);
       const dialog = page.getByRole("dialog", { name: "使用凭据" });
       await dialog.waitFor({ state: "visible", timeout: 20_000 });
       assert.equal(await dialog.getByText("目标网站", { exact: true }).count(), 0);
+      for (const width of [320, 390, 1280]) {
+        await page.setViewportSize({ width, height: 850 });
+        const size = await dialog.evaluate(element => ({ width: element.clientWidth, scrollWidth: element.scrollWidth }));
+        assert.ok(size.scrollWidth <= size.width + 1, `Credential dialog overflows at ${width}px`);
+        for (const element of await dialog.locator("select, button, input").all()) {
+          const box = await element.boundingBox();
+          assert.ok(box && box.x >= 0 && box.x + box.width <= width, `Credential action is outside viewport at ${width}px`);
+        }
+        if (process.env.PINORY_PERMISSION_SCREENSHOT_DIR) await page.screenshot({ path: join(process.env.PINORY_PERMISSION_SCREENSHOT_DIR, `permission-credentials-${width}.png`) });
+      }
       await dialog.getByLabel("保险库主密码").fill("incorrect password");
       await dialog.getByRole("button", { name: "解锁并允许" }).click();
       await dialog.getByRole("alert").waitFor();
@@ -112,7 +124,7 @@ test("HTTP approval unlocks inline, preserves failed requests, reuses task grant
       await dialog.waitFor({ state: "visible" });
       assert.equal(await dialog.getByLabel("保险库主密码").count(), 0);
       await page.route("**/api/secrets/pending/*/confirm", (route) => route.abort("failed"), { times: 1 });
-      await dialog.getByRole("button", { name: "允许本次任务使用" }).click();
+      await dialog.getByRole("button", { name: "允许", exact: true }).click();
       await dialog.getByRole("alert").waitFor();
       assert.match(await dialog.getByRole("alert").innerText(), /请重试/);
       // A slow poll started before denial must not reopen the completed dialog.
@@ -136,9 +148,91 @@ test("HTTP approval unlocks inline, preserves failed requests, reuses task grant
       await dialog.waitFor({ state: "visible" });
       await api("/api/_secret-broker/task/end", { runtimeId: "test-runtime", taskId: unlockedTask.id }, true);
       await dialog.waitFor({ state: "hidden" });
-      assert.deepEqual(pageErrors, []);
     }
+
+    // Scope validation happens before unlocking, and project grants outlive a business task.
+    await manage("lock");
+    const noTask = await create("secret", "api_auth", null);
+    for (const scope of ["invalid", "task"]) {
+      assert.equal((await api(`/api/secrets/pending/${noTask.request.id}/confirm`, { projectId: ready.projectId, scope, password: "test master password" })).status, 400);
+      assert.equal((await (await api(`/api/secrets/pending/${noTask.request.id}?projectId=${ready.projectId}`)).json()).providerStatus.requiresUnlock, true);
+    }
+    assert.equal((await api(`/api/secrets/pending/${noTask.request.id}/deny`, { projectId: ready.projectId })).status, 200);
+    const projectTask = (await (await api("/api/_secret-broker/task/start", { runtimeId: "test-runtime" }, true)).json()).task;
+    const projectPending = await create("secret", "api_auth", projectTask.id);
+    assert.equal((await api(`/api/secrets/pending/${projectPending.request.id}/confirm`, { projectId: ready.projectId, scope: "project", password: "test master password" })).status, 200);
+    const grants = (await (await api(`/api/security/grants?projectId=${ready.projectId}`)).json()).grants;
+    const credentialGrant = grants.find((grant: { category: string; scope: string }) => grant.category === "credentials" && grant.scope === "project");
+    assert.ok(credentialGrant);
+    assert.equal(credentialGrant.owner.kind, "plugin");
+    assert.equal(credentialGrant.owner.id, "pinory-browser");
+    assert.equal(credentialGrant.projectId, ready.projectPath);
+    assert.equal((await projectPending.consume()).status, 200);
+    await api("/api/_secret-broker/task/end", { runtimeId: "test-runtime", taskId: projectTask.id }, true);
+    const otherRef = (await (await manage("add", { label: "Another service", username: "other-user", secret: "other-test-private-value" })).json()).entry.secretRef;
+    const nextTask = (await (await api("/api/_secret-broker/task/start", { runtimeId: "test-runtime" }, true)).json()).task;
+    assert.equal((await (await create("username", "browser_type", nextTask.id, otherRef)).consume()).status, 200);
+    assert.equal((await (await api(`/api/secrets/pending?projectId=${ready.projectId}`)).json()).requests.length, 0);
+
+    if (page) {
+      await page.getByRole("button", { name: "设置", exact: true }).click();
+      await page.getByRole("button", { name: "权限", exact: true }).click();
+      const permissions = page.getByRole("dialog", { name: "AI 操作权限" });
+      await permissions.waitFor({ state: "visible" });
+      await permissions.locator(".security-grants > summary").click();
+      const group = permissions.locator(".security-grant-group").filter({ hasText: "pinory-browser" });
+      await group.waitFor();
+      const rows = group.locator(".security-grant-row").filter({ hasText: "使用凭据" });
+      assert.equal(await rows.count(), 1, "Credential task and project grants must be combined into one row");
+      for (const width of [320, 390, 1280]) {
+        await page.setViewportSize({ width, height: 850 });
+        const size = await permissions.evaluate(element => ({ width: element.clientWidth, scrollWidth: element.scrollWidth }));
+        assert.ok(size.scrollWidth <= size.width + 1, `Permission settings overflow at ${width}px`);
+        await rows.getByRole("button", { name: "撤销" }).scrollIntoViewIfNeeded();
+        const box = await rows.getByRole("button", { name: "撤销" }).boundingBox();
+        assert.ok(box && box.x >= 0 && box.x + box.width <= width);
+        if (process.env.PINORY_PERMISSION_SCREENSHOT_DIR) await page.screenshot({ path: join(process.env.PINORY_PERMISSION_SCREENSHOT_DIR, `permission-groups-${width}.png`) });
+      }
+      assert.equal(await permissions.getByLabel("哪些操作先问你").locator('option[value="trusted"]').innerText(), "完全信任（无需任何审批）");
+      await rows.getByRole("button", { name: "撤销" }).click();
+      await group.waitFor({ state: "hidden" });
+      await permissions.getByRole("button", { name: "关闭", exact: true }).first().click();
+      const active = (await (await api(`/api/security/grants?projectId=${ready.projectId}`)).json()).grants.filter((grant: { revokedAt?: string }) => !grant.revokedAt);
+      assert.equal(active.length, 0);
+    } else {
+      const ids = grants.map((grant: { id: string }) => grant.id);
+      const revoked = await api("/api/security/grants/revoke", { projectId: ready.projectId, ids: [...ids, credentialGrant.id] });
+      assert.equal(revoked.status, 200);
+      assert.deepEqual(new Set((await revoked.json()).revoked), new Set(ids));
+    }
+    for (const ids of [[], [42], [""], ["x".repeat(129)]]) {
+      assert.equal((await api("/api/security/grants/revoke", { projectId: ready.projectId, ids })).status, 400);
+    }
+    assert.equal((await api("/api/security/grants/revoke", { projectId: "unknown-project", ids: [credentialGrant.id] })).status, 404);
+    const afterRevoke = await create("secret", "api_auth", nextTask.id);
+    assert.equal((await afterRevoke.consume()).status, 409);
+    const setMode = async (approvalMode: string) => {
+      assert.equal((await api("/api/project-runtime-settings", { projectId: ready.projectId, approvalMode }, false, "PATCH")).status, 200);
+    };
+    await setMode("trusted");
+    assert.equal((await (await api(`/api/secrets/pending?projectId=${ready.projectId}`)).json()).requests.length, 0);
+    assert.equal((await afterRevoke.consume()).status, 200);
+    await manage("lock");
+    const trustedLocked = await create("secret", "api_auth", nextTask.id);
+    assert.equal((await trustedLocked.consume()).status, 503, "Full trust cannot unlock the vault");
+    assert.equal((await (await api(`/api/secrets/pending?projectId=${ready.projectId}`)).json()).requests.length, 0);
+    await setMode("off");
+    assert.equal((await api("/api/_secret-broker/request", { projectId: ready.projectId, pluginId: "pinory-browser", runtimeId: "test-runtime", secretRef, action: "api_auth", taskId: nextTask.id, nonce: `off_mode_nonce_${++nonce}_123456789` }, true)).status, 403);
+    assert.equal((await (await api(`/api/secrets/pending?projectId=${ready.projectId}`)).json()).requests.length, 0);
+    await api("/api/_secret-broker/task/end", { runtimeId: "test-runtime", taskId: nextTask.id }, true);
+    assert.deepEqual(pageErrors, []);
     for (const sensitive of ["test master password", "test-user", "test-private-value", "incorrect password"]) assert.equal(log.includes(sensitive), false);
+  } catch (error) {
+    if (page && process.env.PINORY_PERMISSION_SCREENSHOT_DIR) {
+      await page.screenshot({ path: join(process.env.PINORY_PERMISSION_SCREENSHOT_DIR, "permission-failure.png") });
+      console.error("Permission UI failure:", pageErrors, await page.locator("body").innerText());
+    }
+    throw error;
   } finally {
     await browser?.close();
     if (child.exitCode === null) { child.kill(); await once(child, "exit"); }

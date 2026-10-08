@@ -287,13 +287,13 @@ async function authorizeProjectServiceStart(pluginId: string, serviceId: string,
   return await authorizeExecutionAsync({
     projectDir,
     capability: extensionKind === "app" ? "app-run" : "plugin-run",
-    source,
+    source: "system",
     operation: "service.start",
     resourceKind,
     resource: `${pluginId}:${serviceId}`,
     background: true,
     enabledPluginServiceStart: true,
-    chain,
+    chain: [{ kind: "project", id: projectDir }, { kind: "runtime", id: "pinory-runtime", label: "Pinory / Agent" }],
     constraints: { cwd: projectDir, ...(projectRoots ? { roots: projectRoots } : {}), network: network ?? "deny" }
   });
 }

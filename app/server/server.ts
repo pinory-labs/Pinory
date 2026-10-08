@@ -1,3 +1,4 @@
+import { projectSecretAuthorization } from "../core/security/secret-authorization.ts";
 import { extensionDataPath } from "../../resources/plugin-runtime/extension-data.ts";
 import { findProjectOrDefault } from "../core/project-store.ts";
 import { HttpError, readJsonBody, readRequiredQueryString, sendJson, sendText, sendHtml, contentType, readIntegerQuery, readString, readOptionalString, readBoolean, readOptionalBoolean, readStringArray } from "./http.ts";
@@ -156,7 +157,7 @@ setExtensionLifecycleCoordinator({
 ensurePinoryRuntimeDirs();
 Object.assign(process.env, createPinoryEnvironment());
 process.env.PINORY_SECRET_BROKER_URL ??= process.env.PINORY_SECRET_BROKER_URL ?? `http://127.0.0.1:${port}`;
-configureSecretBroker(new SecretBroker((projectPath, secretRef, options) => secretProviderRegistry.resolve(projectPath, secretRef, options)));
+configureSecretBroker(new SecretBroker((projectPath, secretRef, options) => secretProviderRegistry.resolve(projectPath, secretRef, options), undefined, undefined, projectSecretAuthorization));
 
 const server = createServer(async (request, response) => {
   try {
@@ -392,6 +393,9 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const requestId = decodeURIComponent(secretConfirmationMatch[1]!);
     if (secretConfirmationMatch[2] === "confirm") {
       const pending = secretBroker().getPending(project.id, requestId);
+      const scope = readOptionalString(body, "scope") ?? "once";
+      if (scope !== "once" && scope !== "task" && scope !== "project") throw new HttpError(400, "无效的凭据授权范围");
+      if (scope === "task" && !pending.taskId) throw new HttpError(400, "当前请求没有任务上下文");
       const status = await secretProviderRegistry.approvalStatus(project.path, pending.secretRef);
       if (status.requiresUnlock) {
         const password = readOptionalString(body, "password");
@@ -402,7 +406,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
           throw new HttpError(400, "保险库解锁失败，请检查主密码。");
         }
       }
-      sendJson(response, 200, { request: secretBroker().confirm(project.id, requestId) }, noStoreHeaders());
+      sendJson(response, 200, { request: secretBroker().confirm(project.id, requestId, scope) }, noStoreHeaders());
       return;
     }
     secretBroker().deny(project.id, requestId);
@@ -1059,10 +1063,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     }
     const approvalMode = readOptionalString(body, "approvalMode");
     if (approvalMode !== undefined && !isApprovalMode(approvalMode)) {
-      sendJson(response, 400, { error: "approvalMode 必须是 smart、manual 或 off" });
+      sendJson(response, 400, { error: "approvalMode 必须是 smart、manual、off 或 trusted" });
       return;
     }
     const settings = writeProjectRuntimeSettings(project.path, { directoryRestriction, executionProfile, approvalMode });
+    getSecurityRuntime(project.path, settings);
     await invalidateRpcSessions();
     sendJson(response, 200, settings);
     return;
@@ -1189,6 +1194,21 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
 
+  if (pathname === "/api/security/grants/revoke" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    const project = findProject(readString(body, "projectId"));
+    if (!project) { sendJson(response, 404, { error: "Project not found" }); return; }
+    const ids = body.ids;
+    if (!Array.isArray(ids) || !ids.length || ids.length > 1000 || ids.some(id => typeof id !== "string" || !id || id.length > 128)) {
+      sendJson(response, 400, { error: "ids 必须是有效的授权 ID 列表" }); return;
+    }
+    const runtime = getSecurityRuntime(project.path);
+    const revoked = [...new Set(ids as string[])].filter(id => runtime.broker.revokeGrant(id));
+    if (revoked.length) invalidateBrowserViewers(project.path);
+    sendJson(response, 200, { revoked });
+    return;
+  }
+
   const securityApprovalMatch = pathname.match(/^\/api\/security\/approvals\/([^/]+)$/);
   if (securityApprovalMatch && request.method === "POST") {
     const body = await readJsonBody(request);
@@ -1200,9 +1220,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const approvalId = decodeURIComponent(securityApprovalMatch[1]);
     try {
       if (action === "approve") {
-        const scope = readOptionalString(body, "scope");
-        const allowedScopes = new Set(["once", "session", "task", "project", "installation", "permanent"]);
-        const result = runtime.approvals.approve(approvalId, allowedScopes.has(scope ?? "") ? scope as never : "once");
+        const scope = readOptionalString(body, "scope") ?? "once";
+        if (scope !== "once" && scope !== "session" && scope !== "task" && scope !== "project") {
+          sendJson(response, 400, { error: "无效的授权范围" }); return;
+        }
+        const result = runtime.approvals.approve(approvalId, scope);
         sendJson(response, 200, { result });
       } else if (action === "deny") {
         runtime.approvals.deny(approvalId);

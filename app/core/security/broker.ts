@@ -1,10 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
 import { evaluateCapabilityRequest, createDefaultSecurityPolicy } from "./policy.ts";
-import { createJsonlAuditSink } from "./audit.ts";
 import { redactSecurityResource, redactSecurityText } from "./audit.ts";
-import { createJsonGrantStore } from "./store.ts";
-import { hostStateDir } from "../paths.ts";
 import type {
   AuthorizationResult,
   CapabilityRequest,
@@ -174,8 +170,3 @@ export function createSystemPrincipal(overrides: Partial<PrincipalContext> = {})
 function grantPrincipal(grant: SecurityGrant): PrincipalContext {
   return createSystemPrincipal({ chain: [{ kind: "user", id: grant.principalId }] });
 }
-
-export const defaultCapabilityBroker = new CapabilityBroker({
-  grantStore: createJsonGrantStore(join(hostStateDir, "security", "grants.json")),
-  audit: createJsonlAuditSink(join(hostStateDir, "security", "audit.jsonl"))
-});

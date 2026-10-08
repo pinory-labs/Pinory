@@ -1,5 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { registerMcpRuntimeSensitiveValues, removeMcpRuntimeSensitiveValues } from "./mcp-runtime-registry.ts";
+import type { GrantScope, PermissionEffect, PrincipalRef } from "./security/types.ts";
+import { createMemorySecretAuthorization } from "./security/secret-authorization.ts";
 import {
   readSecretAction,
   readSecretField,
@@ -38,7 +40,9 @@ export type SecretBrokerLease = {
   expiresAt: string;
 };
 
-type SecretBrokerRuntime = {
+export type SecretBrokerRuntime = {
+  chain?: PrincipalRef[];
+  sessionId?: string;
   projectId: string;
   projectPath: string;
   pluginId: string;
@@ -50,12 +54,19 @@ type SecretBrokerRuntime = {
 type PendingSecretRequest = SecretBrokerPendingRequest & {
   nonce: string;
   confirmed: boolean;
+  approvalScope?: GrantScope;
+};
+
+export type SecretAuthorization = {
+  evaluate(runtime: SecretBrokerRuntime, request: SecretBrokerPendingRequest): PermissionEffect;
+  approve(runtime: SecretBrokerRuntime, request: SecretBrokerPendingRequest, scope: GrantScope): void;
 };
 
 type SecretLease = {
   id: string;
   runtimeId: string;
   value: string;
+  provider: string;
   expiresAt: string;
   timer: ReturnType<typeof setTimeout>;
   taskId?: string;
@@ -67,7 +78,6 @@ type SecretTask = {
   parentId?: string;
   label: string;
   expiresAt: number;
-  grants: Map<string, Set<SecretField>>;
 };
 
 type SecretBrokerResolver = (
@@ -93,24 +103,21 @@ export class SecretBroker {
   private readonly resolveSecret: SecretBrokerResolver;
   private readonly pendingRequestTtlMs: number;
   private readonly secretLeaseTtlMs: number;
+  private readonly authorization: SecretAuthorization;
 
   constructor(
     resolveSecret: SecretBrokerResolver,
     pendingRequestTtlMs = defaultPendingRequestTtlMs,
-    secretLeaseTtlMs = defaultSecretLeaseTtlMs
+    secretLeaseTtlMs = defaultSecretLeaseTtlMs,
+    authorization: SecretAuthorization = createMemorySecretAuthorization()
   ) {
     this.resolveSecret = resolveSecret;
     this.pendingRequestTtlMs = pendingRequestTtlMs;
     this.secretLeaseTtlMs = secretLeaseTtlMs;
+    this.authorization = authorization;
   }
 
-  registerRuntime(options: {
-    projectId: string;
-    projectPath: string;
-    pluginId: string;
-    runtimeId: string;
-    permissions: SecretPermission[];
-  }): string {
+  registerRuntime(options: Omit<SecretBrokerRuntime, "token">): string {
     this.cleanupExpired();
     this.revokeRuntime(options.runtimeId);
     const token = randomBytes(32).toString("base64url");
@@ -122,8 +129,7 @@ export class SecretBroker {
     for (const task of [...this.tasks.values()]) {
       if (task.runtimeId === runtimeId) this.revokeTask(task.id, runtimeId);
     }
-    // A replacement worker receives a new token and must request fresh approval.
-    // Old task tombstones only need to bind the revoked runtime generation.
+    // Runtime tokens and task lifetimes are independent from remembered permissions.
     for (const key of this.closedTasks.keys()) {
       if (JSON.parse(key)[0] === runtimeId) this.closedTasks.delete(key);
     }
@@ -144,7 +150,7 @@ export class SecretBroker {
     if (this.closedTasks.has(key)) throw new SecretBrokerError(410, "Secret task has ended");
     const parent = parentId ? this.readTask(runtimeId, parentId) : undefined;
     if (!this.tasks.has(key)) this.tasks.set(key, {
-      id: taskId, runtimeId, parentId, label, expiresAt: Math.min(parent?.expiresAt ?? Infinity, Date.now() + taskMaxLifetimeMs), grants: new Map()
+      id: taskId, runtimeId, parentId, label, expiresAt: Math.min(parent?.expiresAt ?? Infinity, Date.now() + taskMaxLifetimeMs)
     });
   }
 
@@ -182,19 +188,16 @@ export class SecretBroker {
       for (const lease of this.leases.values()) {
         if (lease.runtimeId === task.runtimeId && lease.taskId === task.id) this.releaseLease(lease);
       }
-      task.grants.clear();
     }
   }
 
   revokeProvider(provider: string): void {
     this.providerEpochs.set(provider, (this.providerEpochs.get(provider) ?? 0) + 1);
-    for (const task of this.tasks.values()) {
-      for (const key of task.grants.keys()) {
-        if (JSON.parse(key)[0].provider === provider) task.grants.delete(key);
-      }
+    for (const lease of this.leases.values()) {
+      if (lease.provider === provider) this.releaseLease(lease);
     }
     for (const request of this.pending.values()) {
-      if (request.secretRef.provider === provider) request.confirmed = false;
+      if (request.secretRef.provider === provider) { request.confirmed = false; request.approvalScope = undefined; }
     }
   }
 
@@ -231,32 +234,41 @@ export class SecretBroker {
       taskId: task?.id,
       taskLabel: task?.label,
       origin: request.origin,
-      approvalFields: task ? ["username", "secret"] : [request.field],
-      confirmed: task?.grants.get(grantKey(request))?.has(request.field) === true,
+      approvalFields: [request.field],
+      confirmed: false,
       createdAt: new Date(now).toISOString(),
       expiresAt: new Date(now + this.pendingRequestTtlMs).toISOString()
     };
+    const effect = this.authorization.evaluate(runtime, pending);
+    if (effect === "deny") throw new SecretBrokerError(403, "Credential use is denied by the current permission mode");
+    pending.confirmed = effect === "allow";
     this.pending.set(pending.id, pending);
     return toPendingSnapshot(pending);
   }
 
   listPending(projectId: string): SecretBrokerPendingRequest[] {
     this.cleanupExpired();
+    for (const request of this.pending.values()) {
+      if (request.projectId !== projectId) continue;
+      const runtime = this.runtimes.get(request.runtimeId);
+      if (runtime) {
+        const effect = this.authorization.evaluate(runtime, request);
+        if (effect === "deny") this.pending.delete(request.id);
+        else request.confirmed = effect === "allow" || request.approvalScope === "once" && request.confirmed;
+      }
+    }
     return [...this.pending.values()]
       .filter((request) => request.projectId === projectId && !request.confirmed)
       .map(toPendingSnapshot)
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
   }
 
-  confirm(projectId: string, requestId: string): SecretBrokerPendingRequest {
+  confirm(projectId: string, requestId: string, scope: GrantScope = "once"): SecretBrokerPendingRequest {
     const request = this.readPendingForProject(projectId, requestId);
-    if (request.taskId) {
-      const task = this.readTask(request.runtimeId, request.taskId);
-      task.grants.set(grantKey(request), new Set(request.approvalFields));
-      for (const candidate of this.pending.values()) {
-        if (candidate.runtimeId === request.runtimeId && candidate.taskId === request.taskId && grantKey(candidate) === grantKey(request)) candidate.confirmed = true;
-      }
-    }
+    const runtime = this.runtimes.get(request.runtimeId);
+    if (!runtime) throw new SecretBrokerError(401, "Secret runtime is unavailable");
+    this.authorization.approve(runtime, request, scope);
+    request.approvalScope = scope;
     request.confirmed = true;
     return toPendingSnapshot(request);
   }
@@ -272,7 +284,6 @@ export class SecretBroker {
     const runtime = this.authorizeRuntime(token, request.runtimeId);
     const pending = this.pending.get(request.requestId);
     if (!pending) throw new SecretBrokerError(404, "Secret request was not found or has ended");
-    if (!pending.confirmed) throw new SecretBrokerError(409, "Secret request is not confirmed");
     if (
       pending.runtimeId !== runtime.runtimeId
       || pending.projectId !== runtime.projectId
@@ -281,6 +292,10 @@ export class SecretBroker {
     ) {
       throw new SecretBrokerError(403, "Secret request does not belong to this runtime");
     }
+    const effect = this.authorization.evaluate(runtime, pending);
+    if (effect === "deny") throw new SecretBrokerError(403, "Credential authorization is no longer active");
+    pending.confirmed = effect === "allow" || pending.approvalScope === "once" && pending.confirmed;
+    if (!pending.confirmed) throw new SecretBrokerError(409, "Secret request is not confirmed");
     const task = pending.taskId ? this.readTask(runtime.runtimeId, pending.taskId) : undefined;
     const providerEpoch = this.providerEpochs.get(pending.secretRef.provider) ?? 0;
     this.pending.delete(pending.id);
@@ -291,11 +306,12 @@ export class SecretBroker {
         throw new SecretBrokerError(401, "Secret broker runtime is no longer active");
       }
       if ((this.providerEpochs.get(pending.secretRef.provider) ?? 0) !== providerEpoch
-        || (task && (task.expiresAt <= Date.now() || this.tasks.get(taskKey(runtime.runtimeId, task.id)) !== task || !task.grants.get(grantKey(pending))?.has(pending.field)))) {
+        || !this.authorizationActive(runtime, pending)
+        || (task && (task.expiresAt <= Date.now() || this.tasks.get(taskKey(runtime.runtimeId, task.id)) !== task))) {
         throw new SecretBrokerError(403, "Secret authorization is no longer active");
       }
       registerMcpRuntimeSensitiveValues(runtime.runtimeId, [value]);
-      const lease = this.createLease(runtime.runtimeId, value, task?.id);
+      const lease = this.createLease(runtime.runtimeId, value, pending.secretRef.provider, task?.id);
       return { value, leaseId: lease.id, expiresAt: lease.expiresAt };
     } catch (error) {
       if (error instanceof SecretBrokerError) throw error;
@@ -319,6 +335,11 @@ export class SecretBroker {
     return request;
   }
 
+  private authorizationActive(runtime: SecretBrokerRuntime, pending: PendingSecretRequest): boolean {
+    const effect = this.authorization.evaluate(runtime, pending);
+    return effect === "allow" || effect === "ask" && pending.approvalScope === "once" && pending.confirmed;
+  }
+
   private authorizeRuntime(token: string, runtimeId: string): SecretBrokerRuntime {
     const runtime = this.runtimes.get(runtimeId);
     if (!runtime || !tokensEqual(token, runtime.token)) throw new SecretBrokerError(401, "Secret broker credentials are invalid");
@@ -339,7 +360,7 @@ export class SecretBroker {
     return task;
   }
 
-  private createLease(runtimeId: string, value: string, taskId?: string): SecretLease {
+  private createLease(runtimeId: string, value: string, provider: string, taskId?: string): SecretLease {
     const id = randomUUID();
     const expiresAt = new Date(Date.now() + this.secretLeaseTtlMs).toISOString();
     const timer = setTimeout(() => {
@@ -347,7 +368,7 @@ export class SecretBroker {
       if (lease) this.releaseLease(lease);
     }, this.secretLeaseTtlMs);
     timer.unref?.();
-    const lease = { id, runtimeId, value, expiresAt, timer, taskId };
+    const lease = { id, runtimeId, value, provider, expiresAt, timer, taskId };
     this.leases.set(id, lease);
     return lease;
   }
@@ -444,10 +465,6 @@ function readOrigin(value: unknown): string | undefined {
 
 function taskKey(runtimeId: string, taskId: string): string {
   return JSON.stringify([runtimeId, taskId]);
-}
-
-function grantKey(request: Pick<SecretBrokerPendingRequest, "secretRef" | "action" | "origin">): string {
-  return JSON.stringify([request.secretRef, request.action, request.origin ?? ""]);
 }
 
 function readBrokerConsumeRequest(value: unknown): { runtimeId: string; requestId: string; nonce: string } {

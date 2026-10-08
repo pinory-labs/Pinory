@@ -27,8 +27,8 @@ test("one task approval covers both credential fields with fresh single-use leas
   const { broker, token, request } = taskFixture();
   const username = request();
   const password = request({ field: "secret" });
-  assert.deepEqual(username.pending.approvalFields, ["username", "secret"]);
-  broker.confirm("p", username.pending.id);
+  assert.deepEqual(username.pending.approvalFields, ["username"]);
+  broker.confirm("p", username.pending.id, "task");
   assert.equal(broker.listPending("p").length, 0);
   for (const entry of [username, password, request({ field: "secret" })]) {
     const lease = await entry.consume();
@@ -38,35 +38,56 @@ test("one task approval covers both credential fields with fresh single-use leas
   }
 });
 
-test("task approval cannot cross credential, action, website, runtime, or task boundaries", async () => {
+test("credential category approval covers references, actions and websites but not another task or owner", async () => {
   const { broker, request } = taskFixture();
-  broker.confirm("p", request().pending.id);
+  broker.confirm("p", request().pending.id, "task");
   broker.registerTask("r", "task-2");
   for (const patch of [
     { secretRef: { ...secretRef, id: "local://vault/other" } },
     { action: "api_auth", origin: undefined },
-    { origin: "https://other.test" },
-    { taskId: "task-2" }
+    { origin: "https://other.test" }
   ]) {
     const next = request(patch);
-    await assert.rejects(next.consume(), /not confirmed/);
+    assert.equal((await next.consume()).value, "test-username");
   }
+  await assert.rejects(request({ taskId: "task-2" }).consume(), /not confirmed/);
   const otherToken = broker.registerRuntime({ projectId: "p", projectPath: "C:/test", pluginId: "other-plugin", runtimeId: "other-runtime", permissions: [{ provider: "*", actions: ["browser_type"] }] });
   broker.registerTask("other-runtime", "task-1");
   const pending = broker.createPending(otherToken, { projectId: "p", pluginId: "other-plugin", runtimeId: "other-runtime", secretRef, action: "browser_type", taskId: "task-1", origin: "https://example.test", nonce: "other_runtime_nonce_12345" });
   await assert.rejects(broker.consume(otherToken, { runtimeId: "other-runtime", requestId: pending.id, nonce: "other_runtime_nonce_12345" }), /not confirmed/);
 });
 
-test("non-browser credentials reuse approval by task and action without a website", async () => {
+test("non-browser credentials reuse category approval without a website", async () => {
   const { broker, token, request } = taskFixture();
   const account = request({ action: "database_connect", origin: undefined });
   assert.equal(account.pending.origin, undefined);
-  broker.confirm("p", account.pending.id);
+  broker.confirm("p", account.pending.id, "task");
   const password = request({ action: "database_connect", origin: undefined, field: "secret" });
   const lease = await password.consume();
   assert.equal(lease.value, "test-secret");
   broker.release(token, { runtimeId: "r", leaseId: lease.leaseId });
-  await assert.rejects(request({ action: "api_auth", origin: undefined }).consume(), /not confirmed/);
+  const apiLease = await request({ action: "api_auth", origin: undefined }).consume();
+  broker.release(token, { runtimeId: "r", leaseId: apiLease.leaseId });
+});
+
+test("once approval permits only the selected request even for identical credential calls", async () => {
+  const { broker, request } = taskFixture();
+  const first = request(), second = request();
+  broker.confirm("p", first.pending.id);
+  assert.equal((await first.consume()).value, "test-username");
+  await assert.rejects(second.consume(), /not confirmed/);
+  assert.equal(broker.listPending("p").length, 1);
+  broker.deny("p", second.pending.id);
+});
+
+test("project credential permission survives a fresh task but never grants another project", async () => {
+  const { broker, request } = taskFixture();
+  broker.confirm("p", request().pending.id, "project");
+  broker.registerTask("r", "task-2");
+  assert.equal((await request({ taskId: "task-2", origin: "https://other.test", action: "api_auth" }).consume()).value, "test-username");
+  const token = broker.registerRuntime({ projectId: "other", projectPath: "C:/other", pluginId: "consumer", runtimeId: "other", permissions: [{ provider: "*", actions: ["api_auth"] }] });
+  const pending = broker.createPending(token, { projectId: "other", pluginId: "consumer", runtimeId: "other", secretRef, action: "api_auth", nonce: "other_project_nonce_12345" });
+  await assert.rejects(broker.consume(token, { runtimeId: "other", requestId: pending.id, nonce: "other_project_nonce_12345" }), /not confirmed/);
 });
 
 test("parent task termination revokes child requests, leases, and prevents scope resurrection", async () => {
@@ -100,15 +121,24 @@ test("task/provider revocation during resolution never delivers a late secret", 
   }
 });
 
-test("vault locking revokes only its provider grants and denied requests stop waiting", async () => {
-  const { broker, token, request } = taskFixture();
-  broker.confirm("p", request().pending.id);
+test("vault locking revokes only its provider leases and leaves category permission intact", async () => {
+  let locked = false;
+  const { broker, token, request } = taskFixture(async (_path, ref, options) => {
+    if (locked && (ref as typeof secretRef).provider === "local") throw new Error("locked");
+    return `test-${options.field}`;
+  });
+  broker.confirm("p", request().pending.id, "project");
   const externalRef = { ...secretRef, provider: "external" };
-  broker.confirm("p", request({ secretRef: externalRef }).pending.id);
-  broker.revokeProvider("local");
-  await assert.rejects(request().consume(), /not confirmed/);
+  const local = await request().consume();
   const external = await request({ secretRef: externalRef }).consume();
+  locked = true;
+  broker.revokeProvider("local");
+  assert.throws(() => broker.release(token, { runtimeId: "r", leaseId: local.leaseId }), /not found/);
+  await assert.rejects(request().consume(), /could not be resolved/);
   broker.release(token, { runtimeId: "r", leaseId: external.leaseId });
+  assert.equal(broker.listPending("p").length, 0);
+  locked = false;
+  assert.equal((await request().consume()).value, "test-username");
   const denied = request();
   broker.deny("p", denied.pending.id);
   await assert.rejects(denied.consume(), /not found/);

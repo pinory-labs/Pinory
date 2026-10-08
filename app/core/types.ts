@@ -1,3 +1,4 @@
+import type { ApprovalMode } from "../shared/permission-categories.ts";
 import type { MediaTaskSummary } from "../shared/media-task-summary.ts";
 import type { DirectoryAccessScope, ExtensionDataScope, ExtensionInstallationScope } from "../shared/extension-scope.ts";
 
@@ -333,7 +334,7 @@ export type UiConfigSummary = {
   projectDir: string;
   directoryRestriction: DirectoryRestrictionMode;
   executionProfile: "trusted-local" | "isolated-strict";
-  approvalMode: "smart" | "manual" | "off";
+  approvalMode: ApprovalMode;
   globalSettingsPath: string;
   projectSettingsPath: string;
   modelsPath: string;

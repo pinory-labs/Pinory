@@ -1,3 +1,4 @@
+import type { ApprovalMode, PermissionCategory } from "../../shared/permission-categories.ts";
 export type SecurityPlatform = "windows" | "linux" | "darwin" | "other";
 
 export type PermissionEffect = "deny" | "ask" | "allow";
@@ -116,6 +117,7 @@ export type SecurityRule = {
 };
 
 export type SecurityPolicy = {
+  approvalMode?: ApprovalMode;
   version: number;
   defaults: Partial<Record<Capability, PermissionEffect>>;
   hardDeny: Array<Capability | `${string}.*` | "*">;
@@ -128,7 +130,8 @@ export type SecurityPolicy = {
 };
 
 export type SecurityGrant = {
-  sourcePluginId?: string;
+  category?: PermissionCategory;
+  owner?: PrincipalRef;
   id: string;
   effect: "allow" | "deny";
   scope: GrantScope;

@@ -1,6 +1,6 @@
 # AI 操作权限与执行隔离
 
-本页描述当前实现、使用方式和实际隔离边界。
+本页是 Pinory 权限系统的统一规则，适用于 Agent、App、插件、Skill、MCP、浏览器和后台服务。权限在宿主管理的执行入口生效，不为具体应用制定例外。
 
 目录访问的统一规则见 [目录权限模型](directory-access.md)。App、插件和 Skill 共用同一套路径边界；本页的运行位置和操作确认是另外两项设置。
 
@@ -21,11 +21,11 @@
 
 普通文件读取不打断你。修改文件、运行命令、启动插件和调用外部工具等会要求确认。点「拒绝」或默认约 60 秒内未处理，这次操作停止，AI 收到拒绝或超时结果。超时后需要重新发起操作。
 
-习惯后可改成 **日常操作自动通过**，减少日常开发打断。后台执行、写入和凭据使用仍有独立的授权要求。
+习惯后可改成 **日常操作自动通过**，减少日常开发打断。希望所有操作都不审批时选择 **完全信任（无需任何审批）**。这两种模式的含义不同，见下表。
 
 ## 两个设置分别管什么
 
-「运行位置」决定命令和工作进程在哪里执行；「哪些操作先问你」决定运行前是否需要你批准。批准不会安装隔离环境，也不能绕过硬性禁止项。
+「运行位置」决定命令和工作进程在哪里执行；「哪些操作先问你」决定运行前是否需要你批准。批准不会安装隔离环境，也不会扩大目录边界。
 
 | 运行位置 | 实际效果 | 适合的情况 |
 | --- | --- | --- |
@@ -35,29 +35,61 @@
 | 哪些操作先问你 | 实际效果 |
 | --- | --- |
 | 日常操作自动通过 | 普通文件读写、命令、MCP 连接/调用、已启用插件服务的启动与 Codemode 自动通过；后台有副作用操作、凭据等仍要求授权。使用固定策略判断，不额外调用模型审核。两种运行位置均遵循此规则。 |
-| 修改文件、运行命令等先确认 | 普通读取放行；文件写入、命令、外部工具连接/调用、插件运行等先等待批准。匹配已授权的相同操作可直接通过。 |
+| 修改文件、运行命令等先确认 | 普通读取放行；文件写入、命令、外部工具连接/调用、扩展运行等先等待批准。匹配此来源、能力类别和范围的已保存权限时直接通过。 |
 | 不等待确认，缺少授权就停止 | 规则允许或匹配已有授权的操作继续。原本需要批准但无授权的操作立即拒绝，不创建待审批项。适合无人值守任务，不能用它绕过限制。 |
+| 完全信任（无需任何审批） | 所有受控能力直接通过操作授权，不弹审批，不受审批策略中的拒绝规则或危险命令判断阻挡。目录边界、隔离环境、连接身份、扩展启用状态、凭据声明和保险库锁定仍生效。 |
 
 隔离环境决定执行边界，审批模式决定哪些操作要问你，两者独立。隔离环境下选择「日常操作自动通过」，普通操作也不会进入审批队列；找不到隔离后端仍然拒绝执行，不回退本机。smart 下已启用插件服务的启动不额外确认，但它随后运行的后台命令、写入、网络和凭据操作仍独立授权；插件 Worker 不能自行声明这项启动豁免。
 
-凭据保险库的解锁、站点与 SecretRef 确认由 Secret Broker 管理，详见 [secrets.md](secrets.md)；本页的审批设置不关闭那些检查。项目目录限制是另外的路径规则：手动审批无需开启目录限制也会生效；审批不能突破已经配置的项目路径限制。
+凭据使用也遵循本页的来源、类别、范围与审批模式；保险库解锁是获取密钥的独立过程，不属于操作审批。完全信任不会自动解锁保险库，锁定时需在凭据设置中解锁。详见 [secrets.md](secrets.md)。项目目录限制是另外的路径规则：手动审批无需开启目录限制也会生效；任何审批模式都不能突破已经配置的项目路径限制。保存项目设置后，后续调用和正在等待的审批立即重新判断；切到完全信任可恢复等待中的操作，切到不等待确认会停止仍缺少授权的操作。
+
+凭据确认界面读取当前项目实际的待审批请求，支持 App、插件和宿主服务，不依赖插件列表里是否声明了凭据消费者。
+
+## 来源、目标、能力与边界
+
+持久授权的匹配条件是 **真实来源 + 能力类别 + 授权范围**。具体目标、命令参数、网站、下载对象、工具参数和业务文本记录在请求与审计中，供用户理解本次操作，不作为类别授权的身份。
+
+- **来源**：真正使用受控能力的 App、插件、Skill 或渠道；没有扩展来源时归为宿主 `Pinory / Agent`。App 和插件即使包 ID 相同也拥有不同身份。中间 MCP server、子进程、版本、代码指纹和传输方式不是新的授权来源。调用链保留它们用于追溯。
+- **目标**：被操作的文件、网站、扩展包、工具或凭据。宿主启动已启用扩展的服务时，来源是宿主，目标是扩展；批准宿主的“运行应用与插件”后，换一个扩展目标可复用权限。扩展随后请求命令、网络、文件或凭据能力时，来源是该扩展，不能借用宿主或其他扩展的权限。
+- **范围**：这一次、这段对话、这个任务或这个项目。任务 ID 和会话 ID 只在选择对应范围时限制授权，不会把项目授权变成逐任务授权。
+- **边界**：每次调用仍重新计算目录、继承约束、运行环境和资源上限。改变执行限制不会制造新的审批身份，也不能用已有类别授权扩大父调用的限制。
+
+类别集中定义在 `app/shared/permission-categories.ts`，内核和界面共用，不允许 App 自己定义专用审批算法：
+
+| 用户授权的类别 | 受控能力 |
+| --- | --- |
+| 读取文件 | `fs.read` |
+| 修改文件 | `fs.write` |
+| 运行命令与代码 | `process.exec`、`process.shell`、`process.spawn`、`process.signal`、`codemode.run` |
+| 访问网络 | `net.connect` |
+| 提供网络服务 | `net.listen` |
+| 使用浏览器 | `browser.control` |
+| 使用外部工具 | `mcp.connect`、`mcp.invoke` |
+| 运行应用与插件 | `plugin.load`、`app.load` |
+| 安装与更新扩展 | `extension.install` |
+| 使用凭据 | `secret.use` |
+| 安排与执行任务 | `task.schedule`、`task.run` |
+| 修改系统 | `system.modify` |
+| 访问设备 | `device.access` |
+
+例如，同来源的浏览器授权可覆盖不同网站；MCP 连接与调用属于同一外部工具类别；命令与 Codemode 属于同一执行类别。浏览器权限不自动授予凭据使用，扩展运行权限也不自动授予扩展内部的受控能力。普通模式下显式拒绝策略和危险命令判断仍可拒绝操作；完全信任跳过这些操作授权判断。上述类别描述宿主能力，不要求可信 Node 扩展把每个直接系统调用改为宿主 API。
 
 ## 允许范围有什么区别
 
 | 允许范围 | 记住多久 |
 | --- | --- |
-| 仅这一次 | 只放行正在等待的操作，随后消费掉授权 |
-| 这段对话记住 | 同一对话内相同操作不再询问；保存在内存，服务重启后失效 |
-| 这个任务记住 | 同一任务内相同操作不再询问；保存在内存，服务重启后失效 |
-| 这个项目记住 | 同一项目的相同操作保存到磁盘，服务重启后仍有效，直到撤销 |
+| 仅这一次 | 绑定当前请求、能力、操作、资源及调用链，批准后消费；两个相同的并发请求也各自独立 |
+| 这段对话记住 | 同项目、同对话内，此来源的同类能力不再询问；保存在内存，服务重启后失效 |
+| 这个任务记住 | 同项目、同任务内，此来源的同类能力不再询问；保存在内存，服务重启后失效 |
+| 这个项目记住 | 此来源在当前项目的同类能力保存到磁盘；跨对话、任务和重启复用，直到撤销 |
 
-允许范围通过请求底部的选择框切换，默认仅这一次；任务选项只在请求带有任务身份时出现，对话选项同理。匹配会检查能力、操作、完整资源和调用来源。命令参数、目标路径、MCP 工具参数或来源改变，通常需要重新批准。
+允许范围通过请求底部的选择框切换，默认仅这一次；任务选项只在请求带有任务身份时出现，对话选项同理。选择记住后，改变命令参数、目标路径、网站、MCP 工具参数或业务内容不会再次审批；换来源、类别或超出授权范围则重新判断。每个等待中的调用保留自己的超时、取消和执行快照；记住一类权限后，其他匹配的等待调用分别重新判断并恢复。
 
-任务执行或安排请求（`task.run` / `task.schedule`，目标类型为 `task`）选择「这个项目记住」时，批准同项目、同来源、同操作和执行限制下的所有任务，不绑定某一个任务 ID、标题或文本。新增任务、修改任务内容或改用另一聊天不会重复询问这项权限；跨项目、换来源或改变执行限制需要重新批准。「仅这一次」「这个任务记住」仍限定当前请求或任务。任务执行授权不代替其内部文件、网络、命令或凭据的授权，也不能突破目录和隔离边界。这是通用任务资源的授权规则，所有 App 和插件共用，宿主不识别具体任务应用。
+调用若确实要求精确限制，可通过宿主策略明确指定目标模式；这属于显式策略，不是普通“记住权限”的默认行为。系统不会把已有精确授权自动扩大为类别授权。
 
 聊天默认只显示一条紧凑提示及待确认数量，展开后一次只显示一个请求；多个请求通过选择框切换，处理后自动显示下一项，也可随时收起。来源显示具体插件名称，缺少名称时显示插件 ID；插件服务目标显示插件及服务名称。特殊请求显示实际策略原因，说明自动模式下为何仍需要授权。其他对话和后台任务请求标明所属，切换项目后只显示新项目的请求。自动通过的操作不入队、不显示审批提示。
 
-在折叠的「已经允许的操作」中点 **撤销** 可撤销匹配授权。内置浏览器会取消使用该授权的未完成调用，并使观看连接失效；插件停用/卸载也取消它的待审批与浏览器调用。其他已经启动的进程仍应通过对应停止入口结束。已完成的网站写入不会回滚。Secret lease 的撤销规则另见凭据文档。
+权限页的「已保存的权限」按来源分组，一个来源下相同类别的授权合并显示，保留对话、任务与显式目标限制的详情。点类别旁的 **撤销** 会批量撤销这一行包含的授权。内置浏览器会取消使用该授权的未完成调用，并使观看连接失效；扩展停用/卸载也取消它的待审批与浏览器调用。其他已经启动的进程仍应通过对应停止入口结束。已完成的操作不会回滚。凭据解析和交付前会重新验证授权，已结束的 lease 另见凭据文档。完全信任模式下撤销授权不会触发审批；要恢复审批需修改模式。
 
 ## 隔离环境需要什么
 
@@ -102,8 +134,10 @@ docker build -f docker/security-runner.Dockerfile -t pinory-security-runner:loca
 | `app/core/execution-policy.ts` | 调用上下文与目录约束解析、项目策略、异步授权和完整快照 |
 | `app/core/security/policy.ts` | 硬拒绝、规则、授权匹配及限制合并；实时检查，不缓存允许结果 |
 | `app/core/security/broker.ts` | 管理 grant、一次授权消费、持久授权、脱敏审计 |
-| `app/core/security/approval.ts` | 去重、等待、批准/拒绝、60 秒默认超时、取消；不发模型请求 |
-| `app/core/security/runtime.ts` | 项目级 Broker/队列复用；读取队列不得重置策略 |
+| `app/shared/permission-categories.ts` | 统一模式、类别映射、来源身份与类别名称 |
+| `app/core/security/approval.ts` | 每调用独立等待、创建一次或类别授权、批准/拒绝、60 秒默认超时、取消及重新判断；不发模型请求 |
+| `app/core/security/runtime.ts` | 项目级 Broker/队列复用，统一生成项目策略；设置变化时同步策略并重新判断等待项 |
+| `app/core/security/secret-authorization.ts` / `app/core/secret-broker.ts` | 凭据接入同一项目授权记录；runtime、nonce、任务、Provider 和短期 lease 的秘密交付边界 |
 | `app/core/security/runner.ts` / `windows-job.ts` | 命令与工作进程执行、平台边界、资源限制、超时/清理 |
 | `app/core/pi-extensions/directory-guard/index.ts` | 文件工具的异步审批与可选路径限制；Bash 由专用 operations 授权 |
 | `app/core/security/pi-bash.ts` / `app/core/rpc-manager.ts` | Pi/RPC 命令执行入口 |
@@ -111,8 +145,8 @@ docker build -f docker/security-runner.Dockerfile -t pinory-security-runner:loca
 | `app/core/governed-codemode.ts` / `app/server/extension-service-worker.ts` | Codemode 与插件 Worker 的授权入口 |
 | `app/core/extension-host-api.ts` / `app/server/extension-server-api.ts` / `app/server/plugin-supervisor.ts` | 扩展 API 传播身份与约束；受控宿主能力授权实际操作；启动授权只用于真实服务启动 |
 | `app/ui/app/security-approvals.ts` | 应用唯一审批轮询器；聊天与设置共享状态、切项目/登出/隐藏页清理 |
-| `app/ui/components/SecurityApprovalPanel.vue` | 聊天直接批准、拒绝和项目授权管理 |
-| `app/core/apps/` / `app/server/app-api.ts` / `app/ui/components/AppHost.vue` | App 连接、自有结构化状态、受限 iframe、并发提交和失效通知；外部 capabilities 拒绝，Agent 调用入口尚未接入 |
+| `app/ui/components/SecurityApprovalPanel.vue` / `app/ui/app/permission-groups.ts` | 聊天批准/拒绝；按来源和类别展示、批量撤销项目授权 |
+| `app/core/apps/` / `app/server/app-api.ts` / `app/ui/components/AppHost.vue` | App 会话绑定、MCP Apps UI 传输、宿主能力交互、受限 iframe 和连接失效通知；受控调用使用相同来源模型 |
 | `runner-config.ts` / `runner-probe.ts` / `SecurityRunnerSettings.vue` | 本机隔离配置持久化、部署覆盖、显式实际运行检测 |
 | `native/windows-job.c` / `scripts/build-windows-job.mjs` | Windows 原生管理程序源码与跨架构构建 |
 
@@ -120,7 +154,7 @@ docker build -f docker/security-runner.Dockerfile -t pinory-security-runner:loca
 
 已启用插件和 App 的 JSON/HTTP 业务请求检查身份、项目、可用性和执行环境，不重复申请 `plugin.load/app.load`。扩展在可信 Node 环境直接实现文件、网络等业务，不强制逐次调用授权 SDK；使用 Pinory 的受控命令、MCP 或浏览器能力时，对应入口检查实际操作。设置面板 RPC 启动受管进程时检查 `process.exec`。这些规则对所有扩展一致。
 
-配置值：`pinory.executionProfile` 为 `trusted-local` / `isolated-strict`，`pinory.approvalMode` 为 `smart` / `manual` / `off`，位于项目 `.pi/settings.json`。UI 的中文名称变更不要求迁移数据。
+配置值：`pinory.executionProfile` 为 `trusted-local` / `isolated-strict`，`pinory.approvalMode` 为 `smart` / `manual` / `off` / `trusted`，位于项目 `.pi/settings.json`。`trusted-local` 是本机执行位置，只有 `approvalMode: "trusted"` 表示完全信任；两者不能混为一谈。
 
 接口：
 
@@ -131,6 +165,7 @@ docker build -f docker/security-runner.Dockerfile -t pinory-security-runner:loca
 - `POST /api/security/approvals/:id`：`{ projectId, action: "approve" | "deny", scope: "once" | "session" | "task" | "project" }`。
 - `GET /api/security/grants?projectId=…`：当前授权。
 - `DELETE /api/security/grants/:id?projectId=…`：撤销后续匹配授权。
+- `POST /api/security/grants/revoke`：`{ projectId, ids: string[] }`，批量撤销当前项目授权；最多 1000 个 ID，重复 ID 只处理一次。
 
 `hostStateDir` 为 Pinory 的宿主状态目录（默认 `userdata/.pi/pinory`；实际以 `app/core/paths.ts` 为准）。本机隔离配置为 `security-runner.json`。项目授权存为 `security/projects/<project-path-sha256前24位>.grants.json`，审计存为同目录的 `.audit.jsonl`；执行日志为 `audit/execution.jsonl`。仅项目、本机和永久授权落盘；一次、对话和任务授权留内存。审计文件不注入模型上下文。
 

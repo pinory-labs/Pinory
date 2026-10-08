@@ -20,7 +20,7 @@ export function createExtensionAuthorizer(options: {
     const parent = currentSecurityContext();
     const chain = [...(parent?.chain ?? request.chain ?? [{ kind: "project" as const, id: options.cwd }])];
     if (chain.at(-1)?.kind !== options.extensionKind || chain.at(-1)?.id !== options.extensionId) {
-      chain.push({ kind: options.extensionKind, id: options.extensionId });
+      chain.push({ kind: options.extensionKind, id: options.extensionId, label: current.manifest.name });
     }
     const attributed: ExecutionRequest = { ...request, source: options.extensionKind, chain, enabledPluginServiceStart: false,
       directoryAccess: current.manifest.directoryAccess, extensionId: options.extensionId, extensionKind: options.extensionKind,

@@ -4,7 +4,7 @@ import { isSameOrInsideDirectory } from "./path-utils.ts";
 import { recordExecutionAudit } from "./execution-audit.ts";
 import { readProjectRuntimeSettings, type ProjectRuntimeSettings } from "./project-settings.ts";
 import { createSystemPrincipal } from "./security/broker.ts";
-import { createDefaultSecurityPolicy, findDangerousCommandReason as findSecurityDangerousCommandReason } from "./security/policy.ts";
+import { findDangerousCommandReason as findSecurityDangerousCommandReason } from "./security/policy.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
 import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
 import { agentDir, resourcesDir } from "./paths.ts";
@@ -13,7 +13,7 @@ import type { AuthorizedExecution } from "./security/runner.ts";
 import { effectiveExtensionDataScopes, type DirectoryAccessScope, type ExtensionDataScope, type ExtensionInstallationScope } from "../shared/extension-scope.ts";
 
 export type ExecutionProfile = "trusted-local" | "isolated-strict";
-export type ApprovalMode = "smart" | "manual" | "off";
+export type { ApprovalMode } from "../shared/permission-categories.ts";
 export { EXECUTION_CAPABILITIES, isExecutionCapability } from "../shared/execution-capabilities.ts";
 export type { ExecutionCapability } from "../shared/execution-capabilities.ts";
 import type { ExecutionCapability } from "../shared/execution-capabilities.ts";
@@ -85,7 +85,7 @@ export function evaluateExecutionRequest(
       return { effect: "deny", reason: "命令工作目录超出扩展获得的目录范围" };
     }
   }
-  if (request.capability === "command-execute" && request.command) {
+  if (settings.approvalMode !== "trusted" && request.capability === "command-execute" && request.command) {
     const dangerousReason = findDangerousCommandReason(request.command);
     if (dangerousReason) return { effect: "deny", reason: dangerousReason };
   }
@@ -101,6 +101,7 @@ export function evaluateExecutionRequest(
     }
   }
 
+  if (settings.approvalMode === "trusted") return { effect: "allow" };
   if (settings.approvalMode === "manual" && requiresApproval(request)) {
     return { effect: "ask", reason: "手动审批模式要求用户确认此操作" };
   }
@@ -114,13 +115,13 @@ export function enforceExecution(request: ExecutionRequest): void {
   const settings = readProjectRuntimeSettings(request.projectDir);
   request = resolveExecutionContext(request, settings);
   const projectDecision = evaluateExecutionRequest(request, settings);
-  if (projectDecision.effect !== "allow") {
+  if (projectDecision.effect === "deny") {
     recordExecutionAudit({ request, decision: projectDecision });
     throw new ExecutionPolicyError(projectDecision, request);
   }
-  const policy = createExecutionSecurityPolicy(request.projectDir, settings);
+
   const broker = getSecurityRuntime(request.projectDir, settings).broker;
-  broker.setPolicy(policy);
+
   const capabilityRequest = toCapabilityRequest(request, settings, projectDecision.reason);
   const result = broker.authorize(capabilityRequest);
   const decision: ExecutionDecision = { effect: result.effect, reason: result.reason };
@@ -145,9 +146,8 @@ export async function authorizeExecutionAsync(request: ExecutionRequest): Promis
     recordExecutionAudit({ request, decision: projectDecision });
     throw new ExecutionPolicyError(projectDecision, request);
   }
-  const policy = createExecutionSecurityPolicy(request.projectDir, settings);
   const runtime = getSecurityRuntime(request.projectDir, settings);
-  runtime.broker.setPolicy(policy);
+
   const capabilityRequest = toCapabilityRequest(request, settings, projectDecision.reason);
   const result = await withSecurityContext({
     projectDir: request.projectDir,
@@ -254,28 +254,6 @@ export function findDangerousCommandReason(command: string): string | undefined 
   return findSecurityDangerousCommandReason(command);
 }
 
-function createExecutionSecurityPolicy(projectDir: string, settings: ProjectRuntimeSettings) {
-  const policy = createDefaultSecurityPolicy(settings.directoryRestriction === "project" || settings.executionProfile === "isolated-strict" ? [projectDir] : []);
-  const defaults = policy.defaults;
-  const requiresInteractiveApproval = settings.approvalMode === "manual";
-  defaults["process.exec"] = requiresInteractiveApproval ? "ask" : "allow";
-  defaults["process.shell"] = "deny";
-  defaults["fs.read"] = "allow";
-  defaults["fs.write"] = requiresInteractiveApproval ? "ask" : "allow";
-  defaults["mcp.connect"] = requiresInteractiveApproval ? "ask" : "allow";
-  defaults["mcp.invoke"] = requiresInteractiveApproval ? "ask" : "allow";
-  defaults["plugin.load"] = requiresInteractiveApproval ? "ask" : "allow";
-  defaults["app.load"] = requiresInteractiveApproval ? "ask" : "allow";
-  defaults["browser.control"] = requiresInteractiveApproval ? "ask" : "allow";
-  defaults["codemode.run"] = requiresInteractiveApproval ? "ask" : "allow";
-  if (settings.executionProfile === "isolated-strict") {
-    // Strict mode must resolve to a platform sandbox (or fail closed). A
-    // restricted local process does not provide a file or network boundary.
-    policy.runner = { ...policy.runner, defaultBackend: "isolated-strict" };
-  }
-  return policy;
-}
-
 function toCapabilityRequest(request: ExecutionRequest, settings: ProjectRuntimeSettings, reason?: string): CapabilityRequest {
   const capability = mapCapability(request.capability);
   const principal = createSystemPrincipal({
@@ -347,6 +325,7 @@ function isPathResource(request: ExecutionRequest): boolean {
 }
 
 function approvalRequiredForSettings(request: ExecutionRequest, settings: ProjectRuntimeSettings): boolean {
+  if (settings.approvalMode === "trusted") return false;
   if (settings.approvalMode === "manual") return requiresApproval(request);
   return requiresBackgroundApproval(request);
 }
@@ -354,8 +333,9 @@ function approvalRequiredForSettings(request: ExecutionRequest, settings: Projec
 function requiresBackgroundApproval(request: ExecutionRequest): boolean {
   if (!request.background || !requiresApproval(request)) return false;
   const enabledServiceStart = request.enabledPluginServiceStart === true && !request.usesSecret
-    && ((request.capability === "plugin-run" && request.source === "plugin" && request.resourceKind === "plugin")
-      || (request.capability === "app-run" && request.source === "app" && request.resourceKind === "app"))
+    && request.source === "system"
+    && ((request.capability === "plugin-run" && request.resourceKind === "plugin")
+      || (request.capability === "app-run" && request.resourceKind === "app"))
     && request.operation === "service.start";
   return !enabledServiceStart;
 }

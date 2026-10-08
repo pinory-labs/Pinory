@@ -4,7 +4,7 @@ export type Resource = { kind: string; [key: string]: unknown };
 export type Principal = { sessionId?: string; taskId?: string; projectId?: string; pluginId?: string; appId?: string; mcpServerId?: string; chain?: Array<{ label?: string; id: string; kind: string }> };
 export type RequestSummary = { capability: string; operation: string; resource?: Resource; principal: Principal; source?: string; reason?: string; summary?: string };
 export type Approval = { id: string; request: RequestSummary; createdAt: string; expiresAt: string; decisionReason?: string };
-export type Grant = { id: string; capability: string; scope: string; resourcePattern?: string; operation?: string; createdAt: string; expiresAt?: string; revokedAt?: string };
+export type Grant = { id: string; capability: string; category?: string; owner?: { kind: string; id: string; label?: string }; effect?: "allow" | "deny"; scope: string; principalId?: string; sessionId?: string; taskId?: string; resourcePattern?: string; operation?: string; createdAt: string; expiresAt?: string; revokedAt?: string };
 export type Scope = { value: "once" | "session" | "task" | "project"; label: string; description: string };
 export const securityApprovalsKey: InjectionKey<ReturnType<typeof useSecurityApprovals>> = Symbol("security-approvals");
 
@@ -70,8 +70,9 @@ export function useSecurityApprovals(project: Ref<string>, enabled: Ref<boolean>
     if (Date.parse(item.expiresAt) <= Date.now()) { await refresh(); return; }
     await mutate(`/api/security/approvals/${encodeURIComponent(item.id)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId: project.value, action, scope }) }, item.id);
   }
-  async function revoke(id: string) {
-    await mutate(`/api/security/grants/${encodeURIComponent(id)}?projectId=${encodeURIComponent(project.value)}`, { method: "DELETE" }, id);
+  async function revoke(ids: string[]) {
+    if (!ids.length) return;
+    await mutate("/api/security/grants/revoke", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId: project.value, ids }) }, ids[0]);
   }
   function reset() {
     revision++; controller?.abort(); controller = undefined; queuedGrants = false;

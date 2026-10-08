@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { authorizeExecutionAsync, enforceExecutionAsync, evaluateExecutionRequest, ExecutionPolicyError, extensionDataRoot, findDangerousCommandReason } from "./execution-policy.ts";
+import { authorizeExecutionAsync, enforceExecution, enforceExecutionAsync, evaluateExecutionRequest, ExecutionPolicyError, extensionDataRoot, findDangerousCommandReason } from "./execution-policy.ts";
 import type { ProjectRuntimeSettings } from "./project-settings.ts";
 import { clearSecurityRuntime, getSecurityRuntime } from "./security/runtime.ts";
 import { writeProjectRuntimeSettings } from "./project-settings.ts";
@@ -219,7 +219,7 @@ test("looking up approval and grant lists preserves the strict pending execution
     writeProjectRuntimeSettings(projectDir, { executionProfile: "isolated-strict", approvalMode: "manual" });
     const runtime = getSecurityRuntime(projectDir);
     const pending = authorizeExecutionAsync({ projectDir, capability: "command-execute", source: "rpc", command: "node --version" });
-    const lookup = getSecurityRuntime(projectDir, { ...baseSettings, executionProfile: "isolated-strict" });
+    const lookup = getSecurityRuntime(projectDir, { ...baseSettings, executionProfile: "isolated-strict", approvalMode: "manual" });
     lookup.approvals.list(); lookup.broker.listGrants();
     lookup.approvals.approve(lookup.approvals.list()[0].id, "once");
     assert.equal((await pending).result.snapshot.effectiveConstraints.runner, "isolated-strict");
@@ -259,7 +259,7 @@ for (const kind of ["plugin", "app"] as const) {
     try {
       writeProjectRuntimeSettings(projectDir, { approvalMode: "smart" });
       const runtime = getSecurityRuntime(projectDir);
-      await authorizeExecutionAsync({ ...request, enabledPluginServiceStart: true });
+      await authorizeExecutionAsync({ ...request, source: "system", chain: [{ kind: "runtime", id: "pinory-runtime" }], enabledPluginServiceStart: true });
       assert.equal(runtime.approvals.list().length, 0);
       const ordinaryStart = authorizeExecutionAsync(request);
       assert.equal(runtime.approvals.list().length, 1, "A worker-supplied service.start string cannot claim the exemption");
@@ -287,7 +287,7 @@ for (const kind of ["plugin", "app"] as const) {
   });
 }
 
-test("remembered App authorization matches only its service and does not authorize a same-name plugin", async () => {
+test("remembered App authorization covers different services and does not authorize a same-name plugin", async () => {
   const projectDir = mkdtempSync(join(tmpdir(), "pinory-app-grant-"));
   const request = { projectDir, capability: "app-run" as const, source: "app" as const,
     operation: "service.start", resourceKind: "app" as const, resource: "demo:worker", background: true,
@@ -301,7 +301,7 @@ test("remembered App authorization matches only its service and does not authori
     writeProjectRuntimeSettings(projectDir, { approvalMode: "off" });
     await authorizeExecutionAsync(request);
     assert.equal(runtime.approvals.list().length, 0);
-    await assert.rejects(authorizeExecutionAsync({ ...request, resource: "demo:other" }), /不等待确认/);
+    await authorizeExecutionAsync({ ...request, resource: "demo:other" });
     await assert.rejects(authorizeExecutionAsync({ ...request, capability: "plugin-run", source: "plugin", resourceKind: "plugin",
       chain: [{ kind: "plugin", id: "demo" }] }), /不等待确认/);
   } finally { clearSecurityRuntime(projectDir); rmSync(projectDir, { recursive: true, force: true }); }
@@ -329,6 +329,42 @@ test("manual execution waits in the shared approval queue and resumes after appr
     clearSecurityRuntime(projectDir);
     rmSync(projectDir, { recursive: true, force: true });
   }
+});
+
+test("synchronous enforcement reuses the same saved category authorization as async enforcement", async () => {
+  const projectDir = mkdtempSync(join(tmpdir(), "pinory-sync-grant-"));
+  try {
+    writeProjectRuntimeSettings(projectDir, { approvalMode: "manual" });
+    const runtime = getSecurityRuntime(projectDir);
+    const request = { projectDir, capability: "command-execute" as const, source: "rpc" as const, command: "node --version" };
+    const pending = authorizeExecutionAsync(request);
+    runtime.approvals.approve(runtime.approvals.list()[0].id, "project");
+    await pending;
+    assert.doesNotThrow(() => enforceExecution({ ...request, command: "node -e console.log(1)" }));
+    assert.throws(() => enforceExecution({ ...request, chain: [{ kind: "app", id: "other" }] }), /权限确认/);
+  } finally { clearSecurityRuntime(projectDir); rmSync(projectDir, { recursive: true, force: true }); }
+});
+
+test("switching project approval mode resumes pending work and preserves isolation", async () => {
+  const projectDir = mkdtempSync(join(tmpdir(), "pinory-trusted-policy-"));
+  try {
+    writeProjectRuntimeSettings(projectDir, { approvalMode: "manual", directoryRestriction: "project" });
+    const runtime = getSecurityRuntime(projectDir);
+    const pending = authorizeExecutionAsync({ projectDir, capability: "command-execute", source: "rpc", command: "node --version" });
+    writeProjectRuntimeSettings(projectDir, { approvalMode: "trusted" });
+    getSecurityRuntime(projectDir);
+    await pending;
+    assert.equal(runtime.approvals.list().length, 0);
+    await authorizeExecutionAsync({ projectDir, capability: "network-access", source: "app", networkHost: "any.test", background: true });
+    await authorizeExecutionAsync({ projectDir, capability: "command-execute", source: "rpc", command: "sudo node --version" });
+    await assert.rejects(authorizeExecutionAsync({ projectDir, capability: "file-write", source: "rpc", resource: join(projectDir, "..", "outside.txt") }), /目录/);
+    writeProjectRuntimeSettings(projectDir, { approvalMode: "manual" });
+    const refused = authorizeExecutionAsync({ projectDir, capability: "file-write", source: "rpc", resource: "inside.txt" });
+    writeProjectRuntimeSettings(projectDir, { approvalMode: "off" });
+    getSecurityRuntime(projectDir);
+    await assert.rejects(refused, /不等待确认/);
+    assert.equal(runtime.approvals.list().length, 0);
+  } finally { clearSecurityRuntime(projectDir); rmSync(projectDir, { recursive: true, force: true }); }
 });
 
 test("manual execution is blocked after an approval denial", async () => {

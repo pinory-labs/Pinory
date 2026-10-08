@@ -42,13 +42,18 @@
     </div>
 
     <details v-if="!pendingOnly" class="security-grants">
-      <summary>已经允许的操作 <span>{{ grants.length }} 条</span></summary>
+      <summary>已保存的权限 <span>{{ grantGroups.length }} 个来源</span></summary>
       <p v-if="!grants.length" class="security-muted">暂无可撤销授权。</p>
       <div v-else class="security-grant-list">
-        <div v-for="grant in grants" :key="grant.id" class="security-grant-row">
-          <div><strong>{{ capabilityLabel(grant.capability) }}</strong><span>{{ grantScopeLabel(grant.scope) }} · {{ grantTargetLabel(grant) }}</span></div>
-          <button type="button" class="security-text-button approval-deny" :disabled="Boolean(busyId)" @click="void revoke(grant.id)">撤销</button>
-        </div>
+        <section v-for="group in grantGroups" :key="group.key" class="security-grant-group">
+          <div class="security-group-title"><strong>{{ group.label }}</strong><span>{{ ownerKindLabel(group.kind) }}<template v-if="group.label !== group.id && group.kind !== 'runtime'"> · {{ group.id }}</template></span></div>
+          <div v-for="permission in group.permissions" :key="permission.key" class="security-grant-row">
+            <div><strong>{{ permission.label }}</strong><span>{{ [...new Set(permission.grants.map(grant => grantScopeLabel(grant.scope)))].join(' · ') }}</span>
+              <details v-if="permission.grants.some(grant => grant.sessionId || grant.taskId || grant.resourcePattern || grant.operation)"><summary>授权范围详情</summary><p v-for="grant in permission.grants" :key="grant.id">{{ grantScopeLabel(grant.scope) }}<template v-if="grant.sessionId"> · 对话 {{ sessions?.find(session => session.id === grant.sessionId)?.title || grant.sessionId }}</template><template v-if="grant.taskId"> · 任务 {{ grant.taskId }}</template><template v-if="grant.resourcePattern"> · 指定目标 {{ grant.resourcePattern }}</template><template v-if="grant.operation"> · {{ grant.operation }}</template></p></details>
+            </div>
+            <button type="button" class="security-text-button approval-deny" :disabled="Boolean(busyId)" @click="void revoke(permission.grants.map(grant => grant.id))">撤销</button>
+          </div>
+        </section>
       </div>
     </details>
   </section>
@@ -56,7 +61,9 @@
 
 <script setup lang="ts">
 import { computed, inject, ref, watch } from "vue";
-import { securityApprovalsKey, type Approval, type Grant, type RequestSummary, type Resource, type Scope } from "../app/security-approvals";
+import { securityApprovalsKey, type Approval, type RequestSummary, type Resource, type Scope } from "../app/security-approvals";
+import { groupPermissionGrants } from "../app/permission-groups";
+import { permissionCategory, permissionCategoryLabel, permissionOwnerFromChain } from "../../shared/permission-categories.ts";
 const props = defineProps<{ pendingOnly?: boolean; activeSessionId?: string; sessions?: Array<{ id: string; title: string }>; plugins?: Record<string, string> }>();
 const state = inject(securityApprovalsKey);
 if (!state) throw new Error("Security approvals require the App queue");
@@ -64,28 +71,21 @@ const { approvals, grants, loading, busyId, error, refresh, decide, revoke } = s
 const expanded = ref(false), selectedId = ref(""), approvalScope = ref<Scope["value"]>("once");
 const selected = computed(() => approvals.value.find(item => item.id === selectedId.value) ?? approvals.value[0]);
 const selectedIndex = computed(() => approvals.value.findIndex(item => item.id === selected.value?.id));
+const grantGroups = computed(() => groupPermissionGrants(grants.value));
 watch(() => selected.value?.id, id => { selectedId.value = id ?? ""; approvalScope.value = "once"; if (!id) expanded.value = false; }, { immediate: true });
 const scopes: Scope[] = [
   { value: "once", label: "仅这一次", description: "只允许这次操作" },
-  { value: "session", label: "这段对话记住", description: "这段对话内，相同来源和目标的相同操作不再询问；重启后失效。" },
-  { value: "task", label: "这个任务记住", description: "这个任务内，相同来源和目标的相同操作不再询问；重启后失效。" },
-  { value: "project", label: "这个项目记住", description: "保存相同来源、目标和参数的授权，可在权限设置中撤销。" }
+  { value: "session", label: "这段对话记住", description: "这段对话内，此来源的同类能力不再询问；重启后失效。" },
+  { value: "task", label: "这个任务记住", description: "这个任务内，此来源的同类能力不再询问；重启后失效。" },
+  { value: "project", label: "这个项目记住", description: "保存此来源在项目内的同类能力授权，可在权限设置中撤销。" }
 ];
 function scopeDescription(item: Approval, scope: Scope["value"]) {
-  if (scope === "project" && item.request.resource?.kind === "task" && ["task.run", "task.schedule"].includes(item.request.capability)) {
-    const action = item.request.capability === "task.run" ? "执行" : "安排";
-    return `允许此来源在当前项目${action}任务，新增任务和任务内容变化不再重复确认。任务内部的文件、网络等操作仍按各自权限处理，可在权限设置中撤销。`;
-  }
-  return scopes.find(item => item.value === scope)?.description;
+  return `${scopes.find(item => item.value === scope)?.description} 授权类别：${capabilityLabel(item.request.capability)}。目标、内容和参数变化不再审批；目录及隔离限制仍生效。`;
 }
 function capabilityLabel(value: string) {
-  const labels: Record<string, string> = {
-    "fs.read": "读取文件", "fs.write": "修改文件", "process.exec": "运行命令", "process.shell": "运行终端脚本",
-    "process.spawn": "启动进程", "net.connect": "连接网络", "secret.use": "使用凭据", "browser.control": "控制浏览器",
-    "mcp.connect": "连接外部工具服务", "mcp.invoke": "调用外部工具", "plugin.load": "运行插件", "app.load": "运行应用", "codemode.run": "用代码组合工具", "task.run": "运行任务", "task.schedule": "安排任务"
-  };
-  return labels[value] ?? value;
+  return permissionCategoryLabel(permissionCategory(value) ?? value);
 }
+function ownerKindLabel(kind: string) { return ({ app: "应用", plugin: "插件", skill: "Skill", runtime: "宿主", user: "用户", "channel-worker": "渠道", principal: "策略主体" }[kind] ?? kind); }
 function pluginName(id: string, label?: string) {
   return label || props.plugins?.[id] || approvals.value.flatMap(item => item.request.principal.chain ?? []).find(item => item.kind === "plugin" && item.id === id)?.label || id;
 }
@@ -93,18 +93,9 @@ function appName(id: string, label?: string) {
   return label || approvals.value.flatMap(item => item.request.principal.chain ?? []).find(item => item.kind === "app" && item.id === id)?.label || id;
 }
 function sourceLabel(request: RequestSummary) {
-  const app = request.principal.chain?.filter(item => item.kind === "app").at(-1);
-  const appId = app?.id || request.principal.appId || (request.resource?.kind === "app" ? String(request.resource.app ?? "").split(":")[0] : "");
-  if (appId) return '应用 · ' + appName(appId, app?.label);
-  const plugin = request.principal.chain?.filter(item => item.kind === "plugin").at(-1);
-  const pluginId = plugin?.id || request.principal.pluginId || (request.resource?.kind === "plugin" ? String(request.resource.plugin ?? "").split(":")[0] : "");
-  if (pluginId) return '插件 · ' + pluginName(pluginId, plugin?.label);
-  const server = request.principal.chain?.find(item => item.kind === "mcp-server");
-  const serverId = server?.id || request.principal.mcpServerId;
-  if (serverId) return '外部工具 · ' + (server?.label || serverId);
-  if (request.source) return ({ pi: "AI 工具", rpc: "终端命令", mcp: "外部工具服务", plugin: "插件（名称未提供）", app: "应用（名称未提供）", codemode: "工具组合代码", task: "后台任务", system: "应用" }[request.source] ?? request.source);
-  const principal = request.principal.chain?.find(item => item.kind !== "project");
-  return principal?.label || principal?.id || "应用";
+  const owner = permissionOwnerFromChain(request.principal.chain ?? []);
+  const label = owner.kind === "plugin" ? pluginName(owner.id, owner.label === owner.id ? undefined : owner.label) : owner.label;
+  return ownerKindLabel(owner.kind) + " · " + label;
 }
 function actionLabel(request: RequestSummary) {
   return ({ "service.start": request.capability === "app.load" ? "启动应用服务" : "启动插件服务", "plugin.service.network": "开启插件服务网络", "app.service.network": "开启应用服务网络" }[request.operation] ?? capabilityLabel(request.capability));
@@ -140,10 +131,6 @@ function resourceLabel(resource: Resource) {
     case "browser": return String(resource.origin ?? resource.instance ?? "浏览器");
     default: return String(resource.value ?? resource.kind);
   }
-}
-function grantTargetLabel(grant: Grant) {
-  if (grant.resourcePattern === "*" && ["task.run", "task.schedule"].includes(grant.capability)) return "全部任务";
-  return grant.resourcePattern && grant.resourcePattern !== "*" ? grant.resourcePattern : "全部资源";
 }
 function grantScopeLabel(scope: string) { return scopes.find(item => item.value === scope)?.label ?? ({ installation: "本机", permanent: "永久" }[scope] ?? scope); }
 function expiryLabel(value: string) {
@@ -190,6 +177,9 @@ select { height: 30px; padding: 0 7px; border: 1px solid var(--approval-border);
 .security-grants[open] summary::before { transform: rotate(90deg); }
 .security-grants summary span { margin-left: auto; color: var(--approval-muted); }
 .security-grant-list { display: grid; gap: 6px; margin-top: 10px; }
+.security-grant-group { border: 1px solid var(--approval-border); border-radius: 8px; padding: 10px; }
+.security-group-title { display: grid; gap: 3px; margin-bottom: 6px; overflow-wrap: anywhere; }
+.security-group-title span { color: var(--approval-muted); }
 .security-grant-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px; border: 1px solid var(--approval-border); border-radius: 6px; }
 .security-grant-row > div { display: grid; gap: 3px; min-width: 0; }
 .security-grant-row span { overflow-wrap: anywhere; color: var(--approval-muted); }
