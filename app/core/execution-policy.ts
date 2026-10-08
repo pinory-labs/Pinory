@@ -14,9 +14,9 @@ import { effectiveExtensionDataScopes, type DirectoryAccessScope, type Extension
 
 export type ExecutionProfile = "trusted-local" | "isolated-strict";
 export type ApprovalMode = "smart" | "manual" | "off";
-export type ExecutionCapability =
-  | "browser-control" | "file-read" | "file-write" | "command-execute" | "network-access" | "mcp-start"
-  | "mcp-invoke" | "plugin-run" | "app-run" | "credential-use" | "background-task" | "codemode" | "process-management";
+export { EXECUTION_CAPABILITIES, isExecutionCapability } from "../shared/execution-capabilities.ts";
+export type { ExecutionCapability } from "../shared/execution-capabilities.ts";
+import type { ExecutionCapability } from "../shared/execution-capabilities.ts";
 export type ExecutionSource = "pi" | "rpc" | "mcp" | "plugin" | "app" | "codemode" | "task" | "system";
 
 export type ExecutionRequest = {

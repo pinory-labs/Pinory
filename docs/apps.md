@@ -59,7 +59,7 @@ App 是插件能力的超集，增加主工作区 UI、Bridge 和 UI 交互。�
 
 ## 主界面的 Bridge
 
-主工作区 App 在无同源权限的 iframe 内运行，不能读取宿主 DOM、登录凭据或浏览器存储。业务 HTTP 请求使用 Bridge 生成的连接 URL。脚本和样式应随包发布。表单用 JavaScript 处理提交，不进行页面跳转；外部请求由声明的后端 API 通过受控能力完成。
+主工作区 App 在无同源权限的 iframe 内运行，不能读取宿主 DOM、登录凭据或浏览器存储。业务 HTTP 请求使用 Bridge 生成的连接 URL。脚本和样式应随包发布。表单用 JavaScript 处理提交，不进行页面跳转；外部请求交给声明的后端 API。可信 Node 后端可以直接使用普通网络能力；选择使用宿主托管能力时，由对应入口检查授权。连接认证不等于每次网络操作审批。
 
 浏览器 SDK 为 `resources/app-runtime/bridge.ts`。开发时将 SDK 随 UI 一起打包；普通 JavaScript App 可编译该文件后引用。下面示例中的 `./bridge.js` 是随包发布的编译结果：
 
@@ -145,6 +145,20 @@ App 与插件共同使用 `configSchema`、`uiHints`、可选 `configPanel`，�
 
 配置按清单默认值、全局配置、项目配置合并。项目安装 App 只读取和保存项目配置。`uiHints` 可声明标签、帮助文本、密码字段、多行文本、枚举显示名、模型类型和高级字段，完整字段见 `app/shared/extension-config.ts`。
 
+后端应读取共享 SDK 的有效配置，不要自行合并两个 settings 文件。启用状态来自资源发现结果，与 `config` 分开：
+
+```ts
+const api = getPinoryHostApi("my-notes", projectDir, "app");
+const resource = api.extensions.discoverResources({
+  cwd: projectDir, agentDir: api.paths.agentDir, includeDisabled: true
+}).find(item => item.kind === "app" && item.manifest.id === "my-notes");
+if (!resource || resource.error) throw new Error("App unavailable");
+const enabled = resource.enabled;
+const config = api.extensions.readConfigState(
+  projectDir, "my-notes", resource.manifest, "app"
+).effective;
+```
+
 复杂设置可声明 `configPanel: {entry, rpcEntry?, height?, timeoutMs?}`。配置面板是设置页里的独立界面，和主工作区 Bridge 使用不同合同：宿主注入 `window.__PINORY_CONFIG_CONTEXT__`，包含 `kind`、`projectId`、`packageId`、`scope`、`settingsUrl` 和 `rpcUrl`。App 使用 `/api/apps/settings` 和 `/api/apps/config-panel/rpc`；插件使用自己的路由。`rpcEntry` 作为受控 Node 进程执行，从 stdin 接收 JSON，stdout 返回 JSON；不要在 stdout 输出日志。参考 `app/server/app-api.ts` 与内置插件的配置面板，不能将主工作区请求协议直接用于配置面板。
 
 ## 后端 API 与项目服务
@@ -172,7 +186,7 @@ export async function handleNotes({body, context}: ExtensionServerApiRequest) {
 
 UI 调用 `bridge.rpc("notes", {action: "version"})`。`context` 包含 `projectDir`、`agentDir`、`extensionId`、`apiId`、`extensionKind` 和 `pinory`。App 的 `extensionKind` 始终是 `"app"`。身份和项目由宿主连接绑定，后端不能信任请求正文自报的 ID 或 cwd。参数由处理器验证，返回值必须可 JSON 序列化。
 
-项目服务的 `start` 接收 `{cwd, projectDir, extensionId, extensionKind, serviceId, pinory}`，`stop` 接收同样字段和 `reason: "reload" | "shutdown"`。后台逻辑应按 cwd 管理实例，启动和停止可重复调用，停止时释放计时器、连接和子进程。服务跟随项目启用和配置生命周期；关闭 UI 标签不停止项目服务。
+项目服务的 `start` 接收 `{cwd, projectDir, extensionId, extensionKind, serviceId, pinory}`，`stop` 接收同样字段和 `reason: "reload" | "shutdown"`。后台逻辑应按 cwd 管理实例，启动和停止可重复调用。`stop` 必须先禁止新工作、取消活动工作，再等待自己拥有的 Promise、子进程和连接结束；回调完成后不得继续执行或写入。服务跟随项目启用和配置生命周期；关闭 UI 标签不停止项目服务。
 
 Node SDK 是 `resources/plugin-runtime/pinory-host.ts`。`<sdk>` 是开发时对该 SDK 的真实相对路径或构建别名；外部包必须在构建阶段解析它，不可直接发布示例占位路径。运行时优先使用注入的 `context.pinory` 或服务的 `pinory`，也可用 `getPinoryHostApi(packageId, cwd, "app")` 获取。
 
@@ -228,5 +242,21 @@ App 私有数据在 `.pi/data/app.<id>/`，全局数据在 `userdata/.pi/data/ap
 `skills` 声明包内相对 Skill 目录。启用 App 后随包进入资源清单，工具和 Skill 遵循 [能力加载](capability-loading.md) 的自动规则。App 不需要独立工具预设。
 
 使用 Vite 时设置 `base: "./"`，入口指向构建后的 HTML。Pinory 的 `scripts/build-apps.mjs` 只构建系统 App 中 `ui/vite.config.ts` 声明的 UI；全局和项目 App 必须自己构建并随包发布全部本地资源。
+
+### 制作可安装包
+
+源码目录与安装成品分开。包内 `package.json` 声明 `type: "module"` 及全部 Node 运行依赖；UI 构建依赖由开发环境提供。建议把 HTML 及其资源放在独立目录，例如 `ui/dist/`，便于只发布运行文件；HTML 也可放在包根目录，此时脚本复制包内资源，排除依赖目录和版本控制目录。SDK helper 可以在源码中相对引用，发布前必须打包进去。直接移动内置源码目录不是安装流程。
+
+仓库提供通用打包脚本，不依赖 App ID：
+
+```powershell
+# 从仓库根目录执行；输出必须是新目录或空目录。
+node scripts/package-app.mjs resources/apps/pinory-files F:/app-packages/pinory-files
+node scripts/package-app.mjs resources/apps/pinory-tasks F:/app-packages/pinory-tasks
+```
+
+脚本构建 `ui/vite.config.ts`，打包清单中的 Pi 入口、Server API、项目服务和配置面板 RPC，重写清单路径，并复制声明的 HTML 资源目录及 Skill。Node 入口使用共享 ESM chunks，使同一包的各入口共用业务模块和状态。裸包依赖保持外部依赖，按输出的 `package.json` 在成品目录执行 `npm install --omit=dev`，随包发布生成的 lockfile。也可加 `--with-dependencies` 复制开发环境中已安装的运行依赖闭包，生成无需联网安装的成品；目标 Node、操作系统和架构须与这些依赖匹配。`--skip-ui-build` 仅用于 UI 已构建的场景。
+
+把整个成品放到 `userdata/.pi/apps/<id>/` 或 `<project>/.pi/apps/<id>/`。安装验证必须脱离原源码路径：发现清单、导入所有 Node 入口、调用 RPC/HTTP、启动再停止项目服务、注册 Pi 工具；仅验证 UI 编译不能证明后端可安装。声明的资源目录应只包含准备发布的文件。
 
 内置完整示例是 `resources/apps/pinory-tasks/`：`ui/` 管理界面，`runtime/lib/server-api.ts` 提供 RPC，`runtime/index.ts` 管理调度和 Agent 工具。安装后验证发现、设置保存、RPC 参数错误、项目隔离、切换主题、隐藏/恢复、未保存关闭、冲突、停用和手机布局。开发验证记录放在 `reports/`，正式使用及接入合同放在 `docs/`。

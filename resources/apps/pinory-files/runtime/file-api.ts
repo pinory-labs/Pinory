@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readTextPrefix } from "../../../plugin-runtime/text.ts";
 import { ensureProjectDirectory } from "./project-files.ts";
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
-import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join, relative } from "node:path";
 import { normalizeRelativePathForCompare } from "../../../plugin-runtime/path.ts";
 import { assertProjectPathWritable, createProjectEntry, deleteProjectEntry, deleteProjectEntries, listProjectDirectory, moveProjectEntry, moveProjectEntries, resolveExistingProjectPath, searchProjectFiles } from "./project-files.ts";
@@ -156,12 +156,7 @@ export async function handleFileApi(options: {
   }
 
   if (operation === "upload" && request.method === "POST") {
-    await handleUploadRequest(request, response, url, project, false, options.onProjectFilesChanged);
-    return true;
-  }
-
-  if (operation === "upload-temp" && request.method === "POST") {
-    await handleUploadRequest(request, response, url, project, true);
+    await handleUploadRequest(request, response, url, project, options.onProjectFilesChanged);
     return true;
   }
   return false;
@@ -175,28 +170,23 @@ type UploadRequestPayload = {
   data: Buffer;
 };
 
-async function handleUploadRequest(request: IncomingMessage, response: ServerResponse, url: URL, project: UiProject, temporary: boolean, onProjectFilesChanged?: (project: UiProject) => Promise<void>): Promise<void> {
+async function handleUploadRequest(request: IncomingMessage, response: ServerResponse, url: URL, project: UiProject, onProjectFilesChanged?: (project: UiProject) => Promise<void>): Promise<void> {
   const payload = await readUploadRequestPayload(request, url);
 
   const name = sanitizeUploadName(payload.name);
   const mimeType = payload.mimeType ?? contentType(name);
-  const uploadDir = temporary
-    ? ensureProjectDirectory(project.path, ".pi/tmp")
-    : payload.directory !== undefined
-      ? resolveExistingProjectPath(project.path, payload.directory)
-      : ensureProjectDirectory(project.path, "Attachments");
-  if (!temporary && payload.directory === undefined) mkdirSync(uploadDir, { recursive: true });
-  if (!temporary) {
-    if (!statSync(uploadDir).isDirectory()) throw new Error("Upload target is not a directory");
-    assertProjectPathWritable(project.path, uploadDir);
-  }
+  const uploadDir = payload.directory !== undefined
+    ? resolveExistingProjectPath(project.path, payload.directory)
+    : ensureProjectDirectory(project.path, "Attachments");
+  if (payload.directory === undefined) mkdirSync(uploadDir, { recursive: true });
+  if (!statSync(uploadDir).isDirectory()) throw new Error("Upload target is not a directory");
+  assertProjectPathWritable(project.path, uploadDir);
   mkdirSync(uploadDir, { recursive: true });
-  if (temporary) cleanupTempUploadDir(uploadDir);
   const fileName = getAvailableUploadName(uploadDir, name);
   const filePath = join(uploadDir, fileName);
   writeFileSync(filePath, payload.data, { flag: "wx" });
   const relativePath = relative(project.path, filePath).replace(/\\/g, "/");
-  const reloaded = !temporary && shouldReloadAfterProjectTextFileSave(relativePath);
+  const reloaded = shouldReloadAfterProjectTextFileSave(relativePath);
   if (reloaded) await onProjectFilesChanged?.(project);
 
   sendJson(response, 200, {
@@ -293,7 +283,6 @@ const textPreviewMaxBytes = 256 * 1024;
 
 const binaryPreviewMaxBytes = 10 * 1024 * 1024;
 
-const tempUploadMaxAgeMs = 7 * 24 * 60 * 60 * 1000;
 
 const previewMimeTypes: Record<string, string> = {
   ".avif": "image/avif",
@@ -546,23 +535,4 @@ function getAvailableUploadName(uploadDir: string, name: string): string {
     if (!existsSync(join(uploadDir, candidate))) return candidate;
   }
   return `${stem}-${randomUUID().slice(0, 8)}${extension}`;
-}
-
-function cleanupTempUploadDir(uploadDir: string): void {
-  const cutoff = Date.now() - tempUploadMaxAgeMs;
-  try {
-    for (const entry of readdirSync(uploadDir, { withFileTypes: true })) {
-      if (!entry.isFile()) continue;
-      const filePath = join(uploadDir, entry.name);
-      try {
-        if (statSync(filePath).mtimeMs < cutoff) {
-          rmSync(filePath, { force: true });
-        }
-      } catch {
-        // Best-effort temp cleanup must not block upload.
-      }
-    }
-  } catch {
-    // The temp directory may not exist yet or may be transiently unavailable.
-  }
 }

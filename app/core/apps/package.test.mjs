@@ -1,0 +1,138 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import test, { after } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
+import { packageApp } from "../../../scripts/package-app.mjs";
+
+const sandbox = mkdtempSync(join(tmpdir(), "pinory-app-package-"));
+const root = fileURLToPath(new URL("../../../", import.meta.url));
+process.env.PINORY_HOME = join(sandbox, "home");
+process.env.PINORY_RUNTIME_HOME = join(sandbox, "runtime");
+process.env.PINORY_CACHE_DIR = join(sandbox, "cache");
+const { discoverAppResources, discoverApps } = await import("./registry.ts");
+const { createExtensionHostApi } = await import("../extension-host-api.ts");
+after(() => rmSync(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+const write = (file, content) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, content); };
+const json = (file, value) => write(file, JSON.stringify(value));
+
+test("generic packaging supports root HTML, Node builtins, import-only dependencies and nested version shadowing", async () => {
+  const source = join(sandbox, "fixture"), output = join(sandbox, "fixture-built");
+  json(join(source, "package.json"), { name: "package-fixture", version: "1.0.0", type: "module",
+    dependencies: { parent: "1", base: "1", child: "1", "import-only": "1" } });
+  json(join(source, "app.json"), { id: "package-fixture", runtimeEntries: ["runtime.mjs"],
+    apps: [{ id: "main", entry: "index.html" }] });
+  write(join(source, "index.html"), '<link rel="stylesheet" href="style.css">');
+  write(join(source, "style.css"), "body{color:blue}");
+  write(join(source, "runtime.mjs"), "import fs from 'fs'; import parent from 'parent'; import value from 'import-only'; export default [parent,value,typeof fs.readFileSync];");
+  const dependency = (directory, name, version, content, dependencies = {}, importOnly = false) => {
+    json(join(directory, "package.json"), { name, version, type: "module", dependencies,
+      exports: importOnly ? { import: "./index.mjs" } : "./index.mjs" });
+    write(join(directory, "index.mjs"), content);
+  };
+  const modules = join(source, "node_modules");
+  dependency(join(modules, "base"), "base", "1.0.0", "export default 'one';");
+  dependency(join(modules, "child"), "child", "1.0.0", "export default 'root-child';");
+  dependency(join(modules, "import-only"), "import-only", "1.0.0", "export default 'import-only';", {}, true);
+  dependency(join(modules, "parent"), "parent", "1.0.0", "import base from 'base'; import child from 'child'; export default [base,child];", { base: "2", child: "2" });
+  dependency(join(modules, "parent/node_modules/base"), "base", "2.0.0", "export default 'two';");
+  dependency(join(modules, "parent/node_modules/child"), "child", "2.0.0", "import base from 'base'; export default base;", { base: "1" });
+  dependency(join(modules, "parent/node_modules/child/node_modules/base"), "base", "1.0.0", "export default 'one';");
+  await packageApp(source, output, { withDependencies: true });
+  const manifest = JSON.parse(readFileSync(join(output, "app.json"), "utf8"));
+  const module = await import(pathToFileURL(resolve(output, manifest.runtimeEntries[0])).href);
+  assert.deepEqual(module.default, [["two", "one"], "import-only", "function"]);
+  assert.equal(readFileSync(join(output, "style.css"), "utf8"), "body{color:blue}");
+  await assert.rejects(packageApp(source, output), /new or empty/);
+  await assert.rejects(packageApp(source, join(source, "build")), /overlap/);
+});
+
+test("both real App packages discover and execute independently in global and project installations", async () => {
+  const project = join(sandbox, "project"); mkdirSync(project);
+  const packages = new Map();
+  const nodeEnv = process.env.NODE_ENV;
+  for (const id of ["pinory-files", "pinory-tasks"]) {
+    const output = join(process.env.PINORY_HOME, ".pi", "apps", id);
+    await packageApp(join(root, "resources/apps", id), output, { withDependencies: true });
+    packages.set(id, output);
+  }
+  assert.equal(process.env.NODE_ENV, nodeEnv);
+  for (const scope of ["global", "project"]) {
+    if (scope === "project") {
+      for (const [id, previous] of packages) {
+        const next = join(project, ".pi", "apps", id); mkdirSync(dirname(next), { recursive: true });
+        renameSync(previous, next); packages.set(id, next);
+      }
+    }
+    const resources = discoverAppResources(project);
+    const modules = new Map();
+    for (const [id, output] of packages) {
+      const resource = resources.find(item => item.manifest.id === id);
+      assert.equal(resource.scope, scope); assert.equal(resource.error, undefined);
+      assert.equal(resource.path, output);
+      const app = discoverApps(project).find(item => item.packageId === id);
+      assert.equal(app.installationScope, scope); assert.equal(app.available, true);
+      const manifest = resource.manifest;
+      const entries = new Set([...manifest.runtimeEntries, ...Object.values(manifest.serverApis).map(item => item.entry),
+        ...Object.values(manifest.projectServices).map(item => item.entry)]);
+      for (const entry of entries) {
+        const module = await import(pathToFileURL(resolve(output, entry)).href);
+        modules.set(id + ":" + entry, module);
+      }
+      assert.ok(existsSync(resolve(output, manifest.apps[0].entry)));
+    }
+    const files = resources.find(item => item.manifest.id === "pinory-files");
+    const fileApi = files.manifest.serverApis.files;
+    const httpHandler = modules.get("pinory-files:" + fileApi.entry)[fileApi.handler];
+    const server = createServer((request, response) => {
+      void httpHandler({ body: {}, context: { projectDir: project, extensionKind: "app", extensionId: "pinory-files",
+        request, response, url: new URL(request.url, "http://127.0.0.1"), onResourcesChanged: async () => {} } })
+        .catch(error => response.writeHead(500).end(String(error)));
+    });
+    server.listen(0, "127.0.0.1"); await once(server, "listening");
+    const base = `http://127.0.0.1:${server.address().port}`;
+    try {
+      const upload = await fetch(base + "/?operation=upload", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "packaged-" + scope + ".txt", directory: "", contentBase64: Buffer.from("Movable App").toString("base64") }) });
+      assert.equal(upload.status, 200, await upload.text());
+      const preview = await fetch(base + "/?operation=preview&path=packaged-" + scope + ".txt");
+      assert.equal(preview.status, 200); assert.match(JSON.stringify(await preview.json()), /Movable App/);
+      assert.equal(await (await fetch(base + "/?operation=download&path=packaged-" + scope + ".txt")).text(), "Movable App");
+    } finally { server.closeAllConnections(); await new Promise(done => server.close(done)); }
+
+    const tasks = resources.find(item => item.manifest.id === "pinory-tasks");
+    const taskApi = tasks.manifest.serverApis.tasks;
+    const taskHandler = modules.get("pinory-tasks:" + taskApi.entry)[taskApi.handler];
+    const context = { projectDir: project, extensionId: "pinory-tasks", extensionKind: "app",
+      pinory: createExtensionHostApi({ cwd: project, extensionId: "pinory-tasks", extensionKind: "app" }) };
+    const rpc = body => taskHandler({ body, context });
+    const service = tasks.manifest.projectServices.scheduler;
+    const runtime = modules.get("pinory-tasks:" + service.entry);
+    let tool; runtime.default({ on() {}, registerCommand() {}, registerTool(value) { tool = value; } });
+    const created = await rpc({ action: "create-todo", text: "Movable todo " + scope });
+    const todo = created.tasks.find(item => item.kind === "todo" && item.title.endsWith(scope));
+    await tool.execute("package-call", { action: "update", id: todo.id, title: "Updated " + scope }, new AbortController().signal, () => {}, { cwd: project });
+    assert.equal((await rpc({ action: "read-config" })).tasks.find(item => item.id === todo.id).kind, "todo");
+    await assert.rejects(rpc({ action: "not-an-action" }), /Invalid request/);
+    await tool.execute("package-call", { action: "add", id: "due-" + scope, prompt: "Stub", onceAt: "2020-01-01T00:00:00Z" }, new AbortController().signal, () => {}, { cwd: project });
+    const registry = globalThis.__pinoryExtensionHostApi;
+    let command;
+    globalThis.__pinoryExtensionHostApi = { get(options) {
+      const api = registry.get(options);
+      return { ...api, security: { ...api.security, enforceExecution: async () => {}, runCommand: async request => {
+        command = request; return { code: 0, signal: null, stdout: "Stub complete", stderr: "", timedOut: false };
+      } } };
+    } };
+    try {
+      await runtime[service.start]({ cwd: project });
+      const deadline = Date.now() + 5000;
+      while (!command) { assert.ok(Date.now() < deadline, "Packaged scheduler did not run"); await delay(10); }
+      assert.equal(command.arguments[0], join(packages.get("pinory-tasks"), "node_modules/@earendil-works/pi-coding-agent/dist/cli.js"));
+    } finally { await runtime[service.stop]({ cwd: project }); globalThis.__pinoryExtensionHostApi = registry; }
+    await tool.execute("package-call", { action: "delete", id: "due-" + scope }, new AbortController().signal, () => {}, { cwd: project });
+  }
+});

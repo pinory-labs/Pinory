@@ -1,22 +1,18 @@
-import { extensionDataPath } from "../../../../plugin-runtime/extension-data.ts";
+import {
+  APP_ID, MIN_TICK_INTERVAL_MS, DEFAULT_LOOP_MAX_STEPS, DEFAULT_LOOP_MAX_MINUTES,
+  dataDir, readJsonObject, builtInTasks, writeTaskConfig, deleteStoredTask, loadTaskConfig, readCustomTasks, addStoredTask,
+  updateStoredTask, safeId, normalizeExecutionMode, normalizeLoopPolicy,
+  normalizeChannelTarget, type JsonObject, type Task as CustomTask, type TaskKind,
+  type ScheduleKind, type SchedulePreset, type TaskDelivery, type TaskChannelTarget,
+  type TaskExecutionMode, type TaskLoopPolicy, type Schedule,
+} from "./task-domain.ts";
 import { channelDataPath } from "../../../../plugin-runtime/channel-data.ts";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { getPinoryHostApi, type ChannelNotificationTarget } from "../../../../plugin-runtime/pinory-host.ts";
 
-type JsonObject = Record<string, unknown>;
-type TaskKind = "heartbeat" | "dream" | "agent" | "reminder" | "todo";
-type ScheduleKind = "interval" | "once" | "preset" | "cron";
-type TaskDelivery = "headless" | "current-session" | "new-session" | "channel" | "none";
-type TaskChannelTarget = string;
-type SchedulePreset = "every-morning" | "every-evening" | "hourly" | "weekdays" | "weekly" | "monthly";
-type TaskExecutionMode = "single" | "loop";
 type LoopControlAction = "pause" | "resume" | "cancel";
-type TaskLoopPolicy = {
-  maxSteps: number;
-  maxMinutes: number;
-};
 
 type TaskState = {
   lastRunAt?: string;
@@ -25,57 +21,6 @@ type TaskState = {
   lastError?: string;
   failureCount?: number;
   triggerCount?: number;
-};
-
-type TaskConfig = {
-  enabled: boolean;
-  tickIntervalMs: number;
-  maxDuePerTick: number;
-  displayTriggeredMessages: boolean;
-  dryRun: boolean;
-  heartbeat: {
-    enabled: boolean;
-    intervalMs: number;
-    firstDelayMs: number;
-    maxFailures: number;
-    prompt: string;
-  };
-  dream: {
-    enabled: boolean;
-    intervalMs: number;
-    firstDelayMs: number;
-    maxFailures: number;
-    prompt: string;
-    govern: boolean;
-    discover: boolean;
-  };
-};
-
-type CustomTask = {
-  id: string;
-  title: string;
-  kind: TaskKind;
-  createdAt?: string;
-  completedAt?: string;
-  enabled: boolean;
-  builtIn: boolean;
-  prompt: string;
-  completed: boolean;
-  schedule?: {
-    kind?: ScheduleKind;
-    everyMs?: number;
-    at?: string;
-    firstDelayMs?: number;
-    preset?: SchedulePreset;
-    expr?: string;
-    tz?: string;
-  };
-  delivery: TaskDelivery;
-  channelTarget: TaskChannelTarget;
-  channelNotificationTarget?: ChannelNotificationTarget;
-  executionMode: TaskExecutionMode;
-  loop: TaskLoopPolicy;
-  maxFailures: number;
 };
 
 type TaskRunStatus = "queued" | "success" | "skipped" | "error" | "dry-run";
@@ -187,94 +132,12 @@ export type UiTaskDraft = {
   notes: string[];
 };
 
-const APP_ID = "pinory-tasks";
-const MIN_TICK_INTERVAL_MS = 5_000;
-const DEFAULT_TICK_INTERVAL_MS = 60_000;
-const DEFAULT_HEARTBEAT_INTERVAL_MS = 15 * 60_000;
-const DEFAULT_DREAM_INTERVAL_MS = 24 * 60 * 60_000;
-const DEFAULT_LOOP_MAX_STEPS = 5;
-const DEFAULT_LOOP_MAX_MINUTES = 15;
-
-const DEFAULT_HEARTBEAT_PROMPT = [
-  "你是 Pi 项目心跳巡检器，不是后台任务执行器。",
-  "只检查计划任务运行状态、连续失败、反复跳过、梦境结果，以及确实需要用户注意的后台事项。",
-  "没有需要用户处理的事情时，只输出 HEARTBEAT_OK。需要提醒时，输出一段简短、可执行的提醒。",
-  "不要从旧聊天里脑补任务，不要执行重活，不要进行破坏性修改。"
-].join("\n");
-
-const DEFAULT_DREAM_PROMPT = [
-  "你是 Pi 长期记忆治理器，不是聊天总结器。",
-  "",
-  "只根据本次任务消息里启用的梦境模式执行：",
-  "- 整理记忆：检查已有 local/global 记忆，合并重复、冲突、过细的长期记忆。",
-  "- 挖掘信息：从最近会话中提取稳定偏好、长期项目决策、可复用流程。",
-  "",
-  "每次梦境任务最多执行 3 条长期记忆写入、修改、合并或删除操作。优先使用当前项目已启用的长期记忆工具；没有可用记忆工具时跳过相关步骤，不要报错中断。",
-  "不要记录临时排错细节、失败命令、日志、路径噪声，也不要记录 token、cookie、密码、私钥、API key 等敏感信息。",
-  "无治理价值或无新增长期记忆时，输出一句简短说明。"
-].join("\n");
-
-const DEFAULT_CONFIG: TaskConfig = {
-  enabled: true,
-  tickIntervalMs: DEFAULT_TICK_INTERVAL_MS,
-  maxDuePerTick: 1,
-  displayTriggeredMessages: true,
-  dryRun: false,
-  heartbeat: {
-    enabled: false,
-    intervalMs: DEFAULT_HEARTBEAT_INTERVAL_MS,
-    firstDelayMs: DEFAULT_HEARTBEAT_INTERVAL_MS,
-    maxFailures: 3,
-    prompt: DEFAULT_HEARTBEAT_PROMPT
-  },
-  dream: {
-    enabled: false,
-    intervalMs: DEFAULT_DREAM_INTERVAL_MS,
-    firstDelayMs: DEFAULT_DREAM_INTERVAL_MS,
-    maxFailures: 3,
-    prompt: DEFAULT_DREAM_PROMPT,
-    govern: true,
-    discover: false
-  }
-};
-
 export function readPiTasksConfig(projectDir: string): UiTasksConfig {
   const normalizedProjectDir = resolve(projectDir);
-  const config = loadConfig(normalizedProjectDir);
+  const config = loadTaskConfig(normalizedProjectDir);
   const state = loadState(normalizedProjectDir);
-  const tasks = [
-    toUiTask({
-      id: "heartbeat",
-      title: "Heartbeat",
-      kind: "heartbeat",
-      builtIn: true,
-      enabled: config.heartbeat.enabled,
-      prompt: config.heartbeat.prompt,
-      completed: false,
-      schedule: { kind: "interval", everyMs: config.heartbeat.intervalMs, firstDelayMs: config.heartbeat.firstDelayMs },
-      delivery: "headless",
-      channelTarget: "",
-      executionMode: "single",
-      loop: normalizeLoopPolicy(undefined),
-      maxFailures: config.heartbeat.maxFailures
-    }, state.heartbeat),
-    toUiTask({
-      id: "dream",
-      title: "Dream",
-      kind: "dream",
-      builtIn: true,
-      enabled: config.dream.enabled,
-      prompt: config.dream.prompt,
-      completed: false,
-      schedule: { kind: "interval", everyMs: config.dream.intervalMs, firstDelayMs: config.dream.firstDelayMs },
-      delivery: "headless",
-      channelTarget: "",
-      executionMode: "single",
-      loop: normalizeLoopPolicy(undefined),
-      maxFailures: config.dream.maxFailures
-    }, state.dream, { govern: config.dream.govern, discover: config.dream.discover }),
-    ...loadCustomTasks(normalizedProjectDir).map((task) => toUiTask(task, state[task.id]))
-  ];
+  const tasks = [...builtInTasks(config), ...readCustomTasks(normalizedProjectDir)]
+    .map(task => toUiTask(task, state[task.id], task.dreamModes ?? {}));
 
   return {
     channels: availableChannels(normalizedProjectDir),
@@ -293,76 +156,8 @@ export function readPiTasksConfig(projectDir: string): UiTasksConfig {
 }
 
 export function writePiTasksConfig(projectDir: string, patch: JsonObject): UiTasksConfig {
-  const normalizedProjectDir = resolve(projectDir);
-  const settingsPath = projectSettingsPath(normalizedProjectDir);
-  const settings = readJsonObject(settingsPath);
-  const apps = isObject(settings.apps) ? settings.apps : {};
-  const entries = isObject(apps.entries) ? apps.entries : {};
-  const entry = isObject(entries[APP_ID]) ? entries[APP_ID] : {};
-  const plugin = isObject(entry.config) ? entry.config : {};
-
-  assignOptionalNumber(plugin, patch, "tickIntervalMs", MIN_TICK_INTERVAL_MS, 24 * 60 * 60_000);
-  assignOptionalNumber(plugin, patch, "maxDuePerTick", 1, 20);
-  assignOptionalBoolean(plugin, patch, "displayTriggeredMessages");
-  assignOptionalBoolean(plugin, patch, "dryRun");
-
-  const heartbeatPatch = readOptionalObject(patch, "heartbeat");
-  if (heartbeatPatch) {
-    const heartbeat = isObject(plugin.heartbeat) ? plugin.heartbeat : {};
-    assignOptionalBoolean(heartbeat, heartbeatPatch, "enabled");
-    assignOptionalNumber(heartbeat, heartbeatPatch, "intervalMs", MIN_TICK_INTERVAL_MS, 365 * 24 * 60 * 60_000);
-    assignOptionalNumber(heartbeat, heartbeatPatch, "firstDelayMs", 0, 365 * 24 * 60 * 60_000);
-    assignOptionalNumber(heartbeat, heartbeatPatch, "maxFailures", 0, 100);
-    plugin.heartbeat = heartbeat;
-
-    if (heartbeatPatch.resetPrompt === true) {
-      const overrides = readPromptsOverride(normalizedProjectDir);
-      delete overrides.heartbeat;
-      writePromptsOverride(normalizedProjectDir, overrides);
-      delete heartbeat.prompt;
-    } else if (typeof heartbeatPatch.prompt === "string") {
-      const prompt = heartbeatPatch.prompt.trim();
-      if (!prompt) throw new Error("heartbeat prompt 不能为空");
-      const overrides = readPromptsOverride(normalizedProjectDir);
-      overrides.heartbeat = prompt;
-      writePromptsOverride(normalizedProjectDir, overrides);
-      delete heartbeat.prompt;
-    }
-  }
-
-  const dreamPatch = readOptionalObject(patch, "dream");
-  if (dreamPatch) {
-    const dream = isObject(plugin.dream) ? plugin.dream : {};
-    assignOptionalBoolean(dream, dreamPatch, "enabled");
-    assignOptionalNumber(dream, dreamPatch, "intervalMs", MIN_TICK_INTERVAL_MS, 365 * 24 * 60 * 60_000);
-    assignOptionalNumber(dream, dreamPatch, "firstDelayMs", 0, 365 * 24 * 60 * 60_000);
-    assignOptionalNumber(dream, dreamPatch, "maxFailures", 0, 100);
-    assignOptionalBoolean(dream, dreamPatch, "govern");
-    assignOptionalBoolean(dream, dreamPatch, "discover");
-    plugin.dream = dream;
-
-    if (dreamPatch.resetPrompt === true) {
-      const overrides = readPromptsOverride(normalizedProjectDir);
-      delete overrides.dream;
-      writePromptsOverride(normalizedProjectDir, overrides);
-      delete dream.prompt;
-    } else if (typeof dreamPatch.prompt === "string") {
-      const prompt = dreamPatch.prompt.trim();
-      if (!prompt) throw new Error("dream prompt 不能为空");
-      const overrides = readPromptsOverride(normalizedProjectDir);
-      overrides.dream = prompt;
-      writePromptsOverride(normalizedProjectDir, overrides);
-      delete dream.prompt;
-    }
-  }
-
-  entry.config = plugin;
-  entries[APP_ID] = entry;
-  apps.entries = entries;
-  settings.apps = apps;
-  mkdirSync(dirname(settingsPath), { recursive: true });
-  writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
-  return readPiTasksConfig(normalizedProjectDir);
+  writeTaskConfig(projectDir, patch);
+  return readPiTasksConfig(projectDir);
 }
 
 export function createPiTask(projectDir: string, draftInput: unknown): UiTasksConfig {
@@ -370,7 +165,7 @@ export function createPiTask(projectDir: string, draftInput: unknown): UiTasksCo
   const draft = normalizePiTaskDraft(draftInput);
   const title = draft.title.trim();
   if (!title) throw new Error("任务内容不能为空");
-  const tasks = loadCustomTasks(normalizedProjectDir);
+  const tasks = readCustomTasks(normalizedProjectDir);
   const schedule = scheduleFromDraft(draft);
   const kind = taskKindFromDraft(draft);
   const now = new Date().toISOString();
@@ -392,7 +187,7 @@ export function createPiTask(projectDir: string, draftInput: unknown): UiTasksCo
     loop: loopPolicyFromDraft(draft),
     maxFailures: 3
   };
-  writeCustomTasks(normalizedProjectDir, [task, ...tasks]);
+  addStoredTask(normalizedProjectDir, task);
   return readPiTasksConfig(normalizedProjectDir);
 }
 
@@ -400,7 +195,7 @@ export function createPiTodo(projectDir: string, textInput: unknown): UiTasksCon
   const normalizedProjectDir = resolve(projectDir);
   const title = stringValue(textInput, "").trim();
   if (!title) throw new Error("事项内容不能为空");
-  const tasks = loadCustomTasks(normalizedProjectDir);
+  const tasks = readCustomTasks(normalizedProjectDir);
   const now = new Date().toISOString();
   const task: CustomTask = {
     id: uniqueTaskId(tasks),
@@ -418,7 +213,7 @@ export function createPiTodo(projectDir: string, textInput: unknown): UiTasksCon
     loop: normalizeLoopPolicy(undefined),
     maxFailures: 3
   };
-  writeCustomTasks(normalizedProjectDir, [task, ...tasks]);
+  addStoredTask(normalizedProjectDir, task);
   return readPiTasksConfig(normalizedProjectDir);
 }
 
@@ -487,7 +282,7 @@ export function updatePiTask(projectDir: string, taskId: string, patch: JsonObje
   const normalizedProjectDir = resolve(projectDir);
   const safeTaskId = safeId(taskId);
   if (!safeTaskId) throw new Error("任务不存在");
-  const tasks = loadCustomTasks(normalizedProjectDir);
+  const tasks = readCustomTasks(normalizedProjectDir);
   const index = tasks.findIndex((task) => task.id === safeTaskId);
   if (index < 0) throw new Error("任务不存在");
   const task = { ...tasks[index] };
@@ -509,34 +304,20 @@ export function updatePiTask(projectDir: string, taskId: string, patch: JsonObje
     task.loop = loopPolicyFromDraft(draft);
     task.enabled = !task.completed && kind !== "todo" && schedule !== undefined;
   }
+  const changes: JsonObject = patch.draft !== undefined ? task as unknown as JsonObject : {};
+  if (typeof patch.title === "string" && patch.title.trim()) changes.title = patch.title.trim();
   if (typeof patch.completed === "boolean") {
-    const wasCompleted = task.completed;
-    task.completed = patch.completed;
-    if (task.completed) {
-      task.enabled = false;
-      if (!wasCompleted || !task.completedAt) task.completedAt = new Date().toISOString();
-    } else if (task.kind !== "todo" && task.schedule) {
-      task.enabled = true;
-      task.completedAt = "";
-    } else {
-      task.completedAt = "";
-    }
+    changes.completed = patch.completed;
+    if (patch.completed === false && patch.enabled === undefined) delete changes.enabled;
   }
-  if (typeof patch.enabled === "boolean") task.enabled = task.completed ? false : patch.enabled;
-  tasks[index] = task;
-  writeCustomTasks(normalizedProjectDir, tasks);
-  clearTaskState(normalizedProjectDir, safeTaskId);
+  if (typeof patch.enabled === "boolean") changes.enabled = patch.enabled;
+  updateStoredTask(normalizedProjectDir, safeTaskId, changes);
   return readPiTasksConfig(normalizedProjectDir);
 }
 
 export function deletePiTask(projectDir: string, taskId: string): UiTasksConfig {
-  const normalizedProjectDir = resolve(projectDir);
-  const safeTaskId = safeId(taskId);
-  const tasks = loadCustomTasks(normalizedProjectDir).filter((task) => task.id !== safeTaskId);
-  writeCustomTasks(normalizedProjectDir, tasks);
-  clearTaskState(normalizedProjectDir, safeTaskId);
-  removeTaskRuns(normalizedProjectDir, safeTaskId);
-  return readPiTasksConfig(normalizedProjectDir);
+  deleteStoredTask(projectDir, taskId);
+  return readPiTasksConfig(projectDir);
 }
 
 export function controlPiTaskRun(projectDir: string, runId: string, action: unknown): UiTasksConfig {
@@ -550,48 +331,8 @@ export function controlPiTaskRun(projectDir: string, runId: string, action: unkn
   return readPiTasksConfig(normalizedProjectDir);
 }
 
-function loadConfig(projectDir: string): TaskConfig {
-  const api = getPinoryHostApi(APP_ID, projectDir, "app");
-  const projectSettings = readJsonObject(projectSettingsPath(projectDir));
-  const mergedSettings = deepMerge(readJsonObject(join(api.paths.agentDir, "settings.json")), projectSettings);
-  const rawPluginSettings = deepMerge(DEFAULT_CONFIG as unknown as JsonObject, appSettingsFrom(mergedSettings));
-  const config = normalizeConfig(rawPluginSettings);
-  const prompts = readPromptsOverride(projectDir);
-  if (typeof prompts.heartbeat === "string" && prompts.heartbeat.trim()) config.heartbeat.prompt = prompts.heartbeat.trim();
-  if (typeof prompts.dream === "string" && prompts.dream.trim()) config.dream.prompt = prompts.dream.trim();
-  return config;
-}
-
-function normalizeConfig(raw: JsonObject): TaskConfig {
-  const heartbeat = readOptionalObject(raw, "heartbeat") ?? {};
-  const dream = readOptionalObject(raw, "dream") ?? {};
-  return {
-    enabled: booleanValue(raw.enabled, DEFAULT_CONFIG.enabled),
-    tickIntervalMs: numberValue(raw.tickIntervalMs, DEFAULT_CONFIG.tickIntervalMs, MIN_TICK_INTERVAL_MS, 24 * 60 * 60_000),
-    maxDuePerTick: numberValue(raw.maxDuePerTick, DEFAULT_CONFIG.maxDuePerTick, 1, 20),
-    displayTriggeredMessages: booleanValue(raw.displayTriggeredMessages, DEFAULT_CONFIG.displayTriggeredMessages),
-    dryRun: booleanValue(raw.dryRun, DEFAULT_CONFIG.dryRun),
-    heartbeat: {
-      enabled: booleanValue(heartbeat.enabled, DEFAULT_CONFIG.heartbeat.enabled),
-      intervalMs: numberValue(heartbeat.intervalMs, DEFAULT_CONFIG.heartbeat.intervalMs, MIN_TICK_INTERVAL_MS, 365 * 24 * 60 * 60_000),
-      firstDelayMs: numberValue(heartbeat.firstDelayMs, DEFAULT_CONFIG.heartbeat.firstDelayMs, 0, 365 * 24 * 60 * 60_000),
-      maxFailures: numberValue(heartbeat.maxFailures, DEFAULT_CONFIG.heartbeat.maxFailures, 0, 100),
-      prompt: DEFAULT_CONFIG.heartbeat.prompt
-    },
-    dream: {
-      enabled: booleanValue(dream.enabled, DEFAULT_CONFIG.dream.enabled),
-      intervalMs: numberValue(dream.intervalMs, DEFAULT_CONFIG.dream.intervalMs, MIN_TICK_INTERVAL_MS, 365 * 24 * 60 * 60_000),
-      firstDelayMs: numberValue(dream.firstDelayMs, DEFAULT_CONFIG.dream.firstDelayMs, 0, 365 * 24 * 60 * 60_000),
-      maxFailures: numberValue(dream.maxFailures, DEFAULT_CONFIG.dream.maxFailures, 0, 100),
-      prompt: DEFAULT_CONFIG.dream.prompt,
-      govern: booleanValue(dream.govern, DEFAULT_CONFIG.dream.govern),
-      discover: booleanValue(dream.discover, DEFAULT_CONFIG.dream.discover)
-    }
-  };
-}
-
 function toUiTask(task: CustomTask, state: TaskState | undefined, extra: Pick<UiTaskItem, "govern" | "discover"> = {}): UiTaskItem {
-  const schedule = task.schedule ?? {};
+  const schedule: Partial<Schedule> = task.schedule ?? {};
   const isOnce = schedule.kind === "once";
   const scheduleKind = task.schedule?.kind ?? "none";
   return {
@@ -628,61 +369,6 @@ function toUiTask(task: CustomTask, state: TaskState | undefined, extra: Pick<Ui
   };
 }
 
-function loadCustomTasks(projectDir: string): CustomTask[] {
-  const store = readJsonObject(customTasksPath(projectDir));
-  const rawTasks = Array.isArray(store.tasks) ? store.tasks : [];
-  const tasks: CustomTask[] = [];
-  for (const item of rawTasks) {
-    if (!isObject(item)) continue;
-    const id = stringValue(item.id, "");
-    const kind: TaskKind = item.kind === "todo" ? "todo" : item.kind === "reminder" ? "reminder" : "agent";
-    const prompt = stringValue(item.prompt, "");
-    if (!id || (kind === "agent" && !prompt)) continue;
-    const executionMode = normalizeExecutionMode(item.executionMode, kind);
-    const schedule = isObject(item.schedule) ? item.schedule : {};
-    const scheduleKind = normalizeStoredScheduleKind(schedule.kind);
-    const hasSchedule = hasStoredSchedule(schedule, scheduleKind);
-    tasks.push({
-      id,
-      title: stringValue(item.title, id),
-      kind,
-      createdAt: stringValue(item.createdAt, ""),
-      completedAt: stringValue(item.completedAt, ""),
-      enabled: kind !== "todo" && booleanValue(item.enabled, true),
-      builtIn: false,
-      prompt,
-      completed: booleanValue(item.completed, false),
-      schedule: hasSchedule ? normalizeStoredSchedule(schedule, scheduleKind) : undefined,
-      delivery: normalizeDeliveryForExecution(item.delivery, kind, executionMode),
-      channelTarget: normalizeChannelTarget(item.channelTarget, kind),
-      channelNotificationTarget: normalizeChannelNotificationTarget(item.channelNotificationTarget, normalizeChannelTarget(item.channelTarget, kind)),
-      executionMode,
-      loop: normalizeLoopPolicy(item.loop),
-      maxFailures: numberValue(item.maxFailures, 3, 0, 100)
-    });
-  }
-  return tasks;
-}
-
-function writeCustomTasks(projectDir: string, tasks: CustomTask[]): void {
-  const filePath = customTasksPath(projectDir);
-  if (tasks.length === 0) {
-    rmSync(filePath, { force: true });
-    return;
-  }
-  mkdirSync(dirname(filePath), { recursive: true });
-  writeFileSync(filePath, `${JSON.stringify({ tasks }, null, 2)}\n`, "utf8");
-}
-
-function clearTaskState(projectDir: string, taskId: string): void {
-  const filePath = statePath(projectDir);
-  const state = readJsonObject(filePath);
-  if (!isObject(state.tasks) || !isObject(state.tasks[taskId])) return;
-  delete state.tasks[taskId];
-  mkdirSync(dirname(filePath), { recursive: true });
-  writeFileSync(filePath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
-}
-
 function loadState(projectDir: string): Record<string, TaskState> {
   const raw = readJsonObject(statePath(projectDir)).tasks;
   if (!isObject(raw)) return {};
@@ -716,43 +402,6 @@ function loadRuns(projectDir: string, visibleTaskIds: ReadonlySet<string>): UiTa
     })
     .filter((item): item is UiTaskRun => item !== null && visibleTaskIds.has(item.taskId))
     .reverse();
-}
-
-function removeTaskRuns(projectDir: string, taskId: string): void {
-  const filePath = runsPath(projectDir);
-  if (!existsSync(filePath)) return;
-  const lines = readFileSync(filePath, "utf8").split(/\r?\n/).filter(Boolean);
-  const kept = lines.filter((line) => {
-    try {
-      const value = JSON.parse(line) as unknown;
-      return !isObject(value) || stringValue(value.taskId, "") !== taskId;
-    } catch {
-      return true;
-    }
-  });
-  if (kept.length === lines.length) return;
-  if (kept.length === 0) {
-    rmSync(filePath, { force: true });
-    removeTaskLoopFiles(projectDir, taskId, lines);
-    return;
-  }
-  writeFileSync(filePath, `${kept.join("\n")}\n`, "utf8");
-  removeTaskLoopFiles(projectDir, taskId, lines.filter((line) => !kept.includes(line)));
-}
-
-function removeTaskLoopFiles(projectDir: string, taskId: string, lines: string[]): void {
-  for (const line of lines) {
-    try {
-      const value = JSON.parse(line) as unknown;
-      if (!isObject(value) || stringValue(value.taskId, "") !== taskId) continue;
-      const runId = stringValue(value.runId, "");
-      if (!runId) continue;
-      rmSync(loopEventsPath(projectDir, runId), { force: true });
-      rmSync(loopControlPath(projectDir, runId), { force: true });
-    } catch {
-      // Ignore corrupt run rows while deleting task-owned loop files.
-    }
-  }
 }
 
 function normalizeRun(value: unknown, projectDir: string): UiTaskRun | null {
@@ -856,45 +505,8 @@ function normalizeDelivery(value: unknown): UiTaskRun["delivery"] {
   return "none";
 }
 
-function readPromptsOverride(projectDir: string): Record<string, string> {
-  const raw = readJsonObject(promptsOverridePath(projectDir));
-  const result: Record<string, string> = {};
-  for (const [key, value] of Object.entries(raw)) {
-    if (typeof value === "string" && value.trim()) result[key] = value.trim();
-  }
-  return result;
-}
-
-function writePromptsOverride(projectDir: string, overrides: Record<string, string>): void {
-  const filePath = promptsOverridePath(projectDir);
-  if (Object.keys(overrides).length === 0) {
-    rmSync(filePath, { force: true });
-    return;
-  }
-  mkdirSync(dirname(filePath), { recursive: true });
-  writeFileSync(filePath, `${JSON.stringify(overrides, null, 2)}\n`, "utf8");
-}
-
-function readJsonObject(filePath: string): JsonObject {
-  if (!existsSync(filePath)) return {};
-  try {
-    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
-    return isObject(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
 function projectSettingsPath(projectDir: string): string {
   return join(projectDir, ".pi", "settings.json");
-}
-
-function dataDir(projectDir: string): string {
-  return extensionDataPath(projectDir, APP_ID, "app");
-}
-
-function customTasksPath(projectDir: string): string {
-  return join(dataDir(projectDir), "custom-tasks.json");
 }
 
 function statePath(projectDir: string): string {
@@ -1016,26 +628,6 @@ function availableChannels(projectDir: string): Array<{ id: string; label: strin
   return [...channels].map(([id, label]) => ({ id, label }));
 }
 
-function normalizeChannelNotificationTarget(value: unknown, channelTarget: TaskChannelTarget): ChannelNotificationTarget | undefined {
-  if (!channelTarget || !isObject(value)) return undefined;
-  if (value.channelId !== channelTarget) return undefined;
-  if (typeof value.targetId !== "string" || !value.targetId.trim()) return undefined;
-  if (typeof value.participantId !== "string" || !value.participantId.trim()) return undefined;
-  if (typeof value.updatedAt !== "string" || !value.updatedAt.trim()) return undefined;
-  return {
-    pluginId: typeof value.pluginId === "string" && value.pluginId.trim() ? value.pluginId : undefined,
-    extensionKind: value.extensionKind === "app" ? "app" : "plugin",
-    channelId: channelTarget,
-    targetId: value.targetId,
-    participantId: value.participantId,
-    updatedAt: value.updatedAt,
-    groupId: typeof value.groupId === "string" && value.groupId.trim() ? value.groupId : undefined,
-    contextToken: typeof value.contextToken === "string" && value.contextToken.trim() ? value.contextToken : undefined,
-    lastMessageId: typeof value.lastMessageId === "string" && value.lastMessageId.trim() ? value.lastMessageId : undefined,
-    targetLabel: typeof value.targetLabel === "string" && value.targetLabel.trim() ? value.targetLabel : undefined
-  };
-}
-
 function channelTargetLabel(task: CustomTask): string {
   if (task.kind !== "reminder") return "";
   if (task.channelNotificationTarget?.targetLabel) return task.channelNotificationTarget.targetLabel;
@@ -1053,15 +645,6 @@ function loopPolicyFromDraft(draft: UiTaskDraft): TaskLoopPolicy {
   };
 }
 
-function normalizeExecutionMode(value: unknown, kind: TaskKind): TaskExecutionMode {
-  return kind === "agent" && value === "loop" ? "loop" : "single";
-}
-
-function normalizeDeliveryForExecution(value: unknown, kind: TaskKind, executionMode: TaskExecutionMode): TaskDelivery {
-  const delivery = normalizeTaskDeliveryForKind(value, kind);
-  return executionMode === "loop" && delivery === "current-session" ? "headless" : delivery;
-}
-
 function normalizeLoopControlAction(value: unknown): LoopControlAction {
   if (value === "pause" || value === "resume" || value === "cancel") return value;
   throw new Error("长任务控制动作必须是 pause、resume 或 cancel");
@@ -1069,14 +652,6 @@ function normalizeLoopControlAction(value: unknown): LoopControlAction {
 
 function normalizeLoopControlActionOrEmpty(value: unknown): LoopControlAction | "" {
   return value === "pause" || value === "resume" || value === "cancel" ? value : "";
-}
-
-function normalizeLoopPolicy(raw: unknown): TaskLoopPolicy {
-  const value = isObject(raw) ? raw : {};
-  return {
-    maxSteps: numberValue(value.maxSteps, DEFAULT_LOOP_MAX_STEPS, 1, 20),
-    maxMinutes: numberValue(value.maxMinutes, DEFAULT_LOOP_MAX_MINUTES, 1, 180)
-  };
 }
 
 function normalizeDraftScheduleKind(value: unknown): UiTaskDraft["scheduleKind"] {
@@ -1089,49 +664,9 @@ function normalizeSchedulePreset(value: unknown): SchedulePreset | "" {
   return "";
 }
 
-function normalizeStoredScheduleKind(value: unknown): ScheduleKind {
-  if (value === "once" || value === "interval" || value === "preset" || value === "cron") return value;
-  return "interval";
-}
-
-function hasStoredSchedule(schedule: JsonObject, kind: ScheduleKind): boolean {
-  if (kind === "once") return typeof schedule.at === "string" && schedule.at.trim().length > 0;
-  if (kind === "interval") return schedule.everyMs !== undefined || schedule.firstDelayMs !== undefined;
-  if (kind === "preset") return Boolean(normalizeSchedulePreset(schedule.preset));
-  return typeof schedule.expr === "string" && isValidCronExpression(schedule.expr);
-}
-
-function normalizeStoredSchedule(schedule: JsonObject, kind: ScheduleKind): NonNullable<CustomTask["schedule"]> {
-  if (kind === "once") {
-    return { kind, at: typeof schedule.at === "string" ? schedule.at : "" };
-  }
-  if (kind === "interval") {
-    return {
-      kind,
-      everyMs: numberOrNull(schedule.everyMs) ?? 60 * 60_000,
-      firstDelayMs: numberOrNull(schedule.firstDelayMs) ?? numberOrNull(schedule.everyMs) ?? 60 * 60_000
-    };
-  }
-  if (kind === "preset") {
-    return { kind, preset: normalizeSchedulePreset(schedule.preset) || "every-morning" };
-  }
-  return { kind, expr: typeof schedule.expr === "string" ? schedule.expr.trim() : "", tz: typeof schedule.tz === "string" ? schedule.tz.trim() : "" };
-}
-
 function normalizeTaskDelivery(value: unknown): TaskDelivery {
   if (value === "current-session" || value === "new-session" || value === "channel" || value === "none") return value;
   return "headless";
-}
-
-function normalizeTaskDeliveryForKind(value: unknown, kind: TaskKind): TaskDelivery {
-  if (kind === "todo") return "none";
-  if (kind === "reminder") return "channel";
-  return normalizeTaskDelivery(value);
-}
-
-function normalizeChannelTarget(value: unknown, kind: TaskKind): TaskChannelTarget {
-  if (kind !== "reminder") return "";
-  return typeof value === "string" ? value.trim() : "";
 }
 
 function isValidCronExpression(value: string): boolean {
@@ -1220,7 +755,6 @@ function inferTimeOfDay(text: string): { hour: number; minute: number } | undefi
   return { hour, minute };
 }
 
-
 function uniqueTaskId(tasks: CustomTask[]): string {
   const existing = new Set(tasks.map((task) => task.id));
   for (let index = 0; index < 1000; index += 1) {
@@ -1228,57 +762,6 @@ function uniqueTaskId(tasks: CustomTask[]): string {
     if (!existing.has(id)) return id;
   }
   throw new Error("无法创建任务 id");
-}
-
-function safeId(value: string): string {
-  return value.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
-}
-
-function appSettingsFrom(settings: JsonObject): JsonObject {
-  const apps = settings.apps;
-  if (!isObject(apps)) return {};
-  const entries = apps.entries;
-  if (!isObject(entries)) return {};
-  const entry = entries[APP_ID];
-  if (!isObject(entry)) return {};
-  const config = isObject(entry.config) ? entry.config : {};
-  return {
-    ...config,
-    ...(typeof entry.enabled === "boolean" ? { enabled: entry.enabled } : {})
-  };
-}
-
-function deepMerge(base: JsonObject, override: JsonObject): JsonObject {
-  const result: JsonObject = { ...base };
-  for (const [key, value] of Object.entries(override)) {
-    const oldValue = result[key];
-    result[key] = isObject(oldValue) && isObject(value) ? deepMerge(oldValue, value) : value;
-  }
-  return result;
-}
-
-function readOptionalObject(body: JsonObject, key: string): JsonObject | undefined {
-  const value = body[key];
-  if (value === undefined) return undefined;
-  if (!isObject(value)) throw new Error(`${key} 必须是对象`);
-  return value;
-}
-
-function assignOptionalBoolean(target: JsonObject, source: JsonObject, key: string): void {
-  if (source[key] === undefined) return;
-  if (typeof source[key] !== "boolean") throw new Error(`${key} 必须是布尔值`);
-  target[key] = source[key];
-}
-
-function assignOptionalNumber(target: JsonObject, source: JsonObject, key: string, min: number, max: number): void {
-  if (source[key] === undefined) return;
-  const value = source[key];
-  if (typeof value !== "number" || !Number.isFinite(value)) throw new Error(`${key} 必须是数字`);
-  target[key] = Math.min(max, Math.max(min, Math.floor(value)));
-}
-
-function booleanValue(value: unknown, fallback: boolean): boolean {
-  return typeof value === "boolean" ? value : fallback;
 }
 
 function numberValue(value: unknown, fallback: number, min: number, max: number): number {

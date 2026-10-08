@@ -1,0 +1,9 @@
+{
+  "name": "pinory-files",
+  "version": "1.0.0",
+  "type": "module",
+  "dependencies": {
+    "mammoth": "1.12.0",
+    "rastermill": "0.3.1"
+  }
+}

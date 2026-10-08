@@ -15,6 +15,7 @@ import { replaceManagedResource } from "../core/extension-lifecycle-coordinator.
 import { readProjectRuntimeSettings } from "../core/project-settings.ts";
 import { discoverExtensionResources, extensionConfigState } from "../core/extension-discovery.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
+import { isExecutionCapability } from "../shared/execution-capabilities.ts";
 import { agentDir } from "../core/paths.ts";
 
 export type ExtensionServiceWorker = { pid: number | undefined; start: () => Promise<void>; stop: (reason: "reload" | "shutdown") => Promise<void> };
@@ -98,8 +99,7 @@ export async function createExtensionServiceWorker(options: {
       switch (method) {
         case "browser.call": return await withSecurityContext({ projectDir, chain, constraints, background: true, signal }, () => host.browser.call(value.name, value.args, { signal }));
         case "security.enforceExecution": {
-          const allowed = ["file-read", "file-write", "command-execute", "network-access", "mcp-start", "mcp-invoke", "plugin-run", "credential-use", "background-task", "codemode", "process-management"];
-          if (!value || !allowed.includes(value.capability)) throw new Error("Unknown worker capability");
+          if (!value || !isExecutionCapability(value.capability)) throw new Error("Unknown worker capability");
           await authorize({ capability: value.capability, operation: value.operation,
             resource: value.resourceKind === "path" || !value.resourceKind ? value.resource ? hostPath(value.resource) : undefined : value.resource,
             resourceKind: value.resourceKind, command: value.command, networkHost: value.networkHost, usesSecret: value.usesSecret }, signal); return;

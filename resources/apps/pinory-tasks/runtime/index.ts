@@ -1,88 +1,27 @@
-import { extensionDataPath } from "../../../plugin-runtime/extension-data.ts";
+import {
+	APP_ID, BUILTIN_TASK_IDS, MIN_TICK_INTERVAL_MS, dataDir, loadTaskConfig,
+	readCustomTasks, writeCustomTasks, addStoredTask, updateStoredTask, writeTaskConfig, deleteStoredTask, builtInTasks,
+	safeId, normalizeSchedule, normalizeDeliveryForExecution, normalizeExecutionMode,
+	normalizeLoopPolicy, normalizeConditions, numberInRange, boolValue, stringValue, isObject,
+	type Task, type TaskKind, type TaskDelivery, type TaskExecutionMode, type Schedule,
+	type SchedulePreset, type TimeWindow, type JsonObject,
+} from "./lib/task-domain.ts";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { appendFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { getPinoryHostApi, type ChannelNotificationTarget, type ChannelNotifyResult } from "../../../plugin-runtime/pinory-host.ts";
+import { getPinoryHostApi, type ChannelNotifyResult } from "../../../plugin-runtime/pinory-host.ts";
 import { runLoop, type LoopControlAction, type LoopEvent } from "./lib/loop.ts";
 
-const APP_ID = "pinory-tasks";
 const MESSAGE_TYPE = "pinory-tasks";
 const ENV_AGENT_DIR = "PI_CODING_AGENT_DIR";
 const ENV_WORKER = "PI_TASKS_WORKER";
-const BUILTIN_TASK_IDS = new Set(["heartbeat", "dream"]);
-const DEFAULT_TICK_INTERVAL_MS = 60_000;
-const MIN_TICK_INTERVAL_MS = 5_000;
-const DEFAULT_HEARTBEAT_INTERVAL_MS = 15 * 60_000;
-const DEFAULT_DREAM_INTERVAL_MS = 24 * 60 * 60_000;
 const MAX_RUN_LOG_ITEMS = 200;
 const SUBPROCESS_TIMEOUT_MS = 30 * 60_000;
 const MAX_SUBPROCESS_OUTPUT_CHARS = 12_000;
-const DEFAULT_LOOP_MAX_STEPS = 5;
-const DEFAULT_LOOP_MAX_MINUTES = 15;
-
-type JsonObject = Record<string, unknown>;
-type TaskKind = "heartbeat" | "dream" | "agent" | "reminder" | "todo";
-type ScheduleKind = "interval" | "once" | "preset" | "cron";
-type SchedulePreset = "every-morning" | "every-evening" | "hourly" | "weekdays" | "weekly" | "monthly";
-type TaskDelivery = "current-session" | "headless" | "new-session" | "channel" | "none";
-type TaskChannelTarget = string;
-type TaskExecutionMode = "single" | "loop";
-type TaskLoopPolicy = {
-	maxSteps: number;
-	maxMinutes: number;
-};
-
-type Schedule = {
-	kind: ScheduleKind;
-	everyMs?: number;
-	at?: string;
-	firstDelayMs?: number;
-	preset?: SchedulePreset;
-	expr?: string;
-	tz?: string;
-};
-
-type TimeWindow = {
-	start: string;
-	end: string;
-};
-
-type TaskConditions = {
-	onlyWhenIdle?: boolean;
-	daysOfWeek?: number[];
-	timeWindows?: TimeWindow[];
-	requireFiles?: string[];
-	skipIfFilesExist?: string[];
-	requireEnv?: string[];
-	skipIfEnv?: string[];
-	retryAfterMs?: number;
-};
-
-type Task = {
-	id: string;
-	title: string;
-	kind: TaskKind;
-	enabled: boolean;
-	builtIn: boolean;
-	prompt: string;
-	schedule: Schedule;
-	delivery: TaskDelivery;
-	channelTarget: TaskChannelTarget;
-	channelNotificationTarget?: ChannelNotificationTarget;
-	executionMode: TaskExecutionMode;
-	loop: TaskLoopPolicy;
-	maxFailures: number;
-	conditions: TaskConditions;
-	completed?: boolean;
-	deleteAfterRun?: boolean;
-	dreamModes?: {
-		govern: boolean;
-		discover: boolean;
-	};
-};
 
 type TaskState = {
 	lastRunAt?: string;
@@ -120,124 +59,29 @@ type RunRecord = {
 type PiPrintOptions = {
 	isolateRun?: boolean;
 	isCancelRequested?: () => Promise<boolean>;
-};
-
-type DynamicTaskStore = {
-	tasks: Task[];
+	signal?: AbortSignal;
 };
 
 type StateStore = {
 	tasks: Record<string, TaskState>;
 };
 
-type PluginConfig = {
-	enabled: boolean;
-	tickIntervalMs: number;
-	maxDuePerTick: number;
-	displayTriggeredMessages: boolean;
-	dryRun: boolean;
-	heartbeat: {
-		enabled: boolean;
-		intervalMs: number;
-		firstDelayMs: number;
-		prompt: string;
-		maxFailures: number;
-		conditions: TaskConditions;
-	};
-	dream: {
-		enabled: boolean;
-		intervalMs: number;
-		firstDelayMs: number;
-		prompt: string;
-		maxFailures: number;
-		conditions: TaskConditions;
-		govern: boolean;
-		discover: boolean;
-	};
-};
-
-type LoadedConfig = PluginConfig & {
-	globalSettingsPath: string;
-	projectSettingsPath: string;
-};
-
-const DEFAULT_HEARTBEAT_PROMPT = [
-	"你是 Pi 项目心跳巡检器，不是后台任务执行器。",
-	"只检查计划任务运行状态、连续失败、反复跳过、梦境结果，以及确实需要用户注意的后台事项。",
-	"没有需要用户处理的事情时，只输出 HEARTBEAT_OK。需要提醒时，输出一段简短、可执行的提醒。",
-	"不要从旧聊天里脑补任务，不要执行重活，不要进行破坏性修改。",
-].join("\n");
-
-const DEFAULT_DREAM_PROMPT = [
-	"你是 Pi 长期记忆治理器，不是聊天总结器。",
-	"",
-	"只根据本次任务消息里启用的梦境模式执行：",
-	"- 整理记忆：检查已有 local/global 记忆，合并重复、冲突、过细的长期记忆。",
-	"- 挖掘信息：从最近会话中提取稳定偏好、长期项目决策、可复用流程。",
-	"",
-	"每次梦境任务最多执行 3 条长期记忆写入、修改、合并或删除操作。优先使用 mempalace_maintain / mempalace_remember 工具；MemPalace 未启用或不可用时跳过相关步骤，不要报错中断。",
-	"不要记录临时排错细节、失败命令、日志、路径噪声，也不要记录 token、cookie、密码、私钥、API key 等敏感信息。",
-	"无治理价值或无新增长期记忆时，输出一句简短说明。",
-].join("\n");
-
-const DEFAULT_CONFIG: PluginConfig = {
-	enabled: true,
-	tickIntervalMs: DEFAULT_TICK_INTERVAL_MS,
-	maxDuePerTick: 1,
-	displayTriggeredMessages: true,
-	dryRun: false,
-	heartbeat: {
-		enabled: false,
-		intervalMs: DEFAULT_HEARTBEAT_INTERVAL_MS,
-		firstDelayMs: DEFAULT_HEARTBEAT_INTERVAL_MS,
-		prompt: DEFAULT_HEARTBEAT_PROMPT,
-		maxFailures: 3,
-		conditions: {},
-	},
-	dream: {
-		enabled: false,
-		intervalMs: DEFAULT_DREAM_INTERVAL_MS,
-		firstDelayMs: DEFAULT_DREAM_INTERVAL_MS,
-		prompt: DEFAULT_DREAM_PROMPT,
-		maxFailures: 3,
-		conditions: {},
-		govern: true,
-		discover: false,
-	},
-};
+type LoadedConfig = ReturnType<typeof loadTaskConfig>;
 
 type ProjectScheduler = {
 	cwd: string;
 	timer: ReturnType<typeof setInterval> | null;
 	running: boolean;
 	config: LoadedConfig | null;
+	stopController: AbortController | null;
+	tickPromise: Promise<void> | null;
 };
 
 const schedulers = new Map<string, ProjectScheduler>();
+const lifecycleTransitions = new Map<string, Promise<void>>();
 let lastContext: ExtensionContext | null = null;
 let currentCwd = process.cwd();
 let activeSubprocessCount = 0;
-
-function isObject(value: unknown): value is JsonObject {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function deepMerge(base: JsonObject, override: JsonObject): JsonObject {
-	const result: JsonObject = { ...base };
-	for (const [key, value] of Object.entries(override)) {
-		const oldValue = result[key];
-		if (isObject(oldValue) && isObject(value)) {
-			result[key] = deepMerge(oldValue, value);
-		} else {
-			result[key] = value;
-		}
-	}
-	return result;
-}
-
-function projectSettingsPath(cwd: string): string {
-	return path.join(cwd, ".pi", "settings.json");
-}
 
 function normalizeCwd(cwd = currentCwd): string {
 	return path.resolve(cwd || process.cwd());
@@ -252,7 +96,7 @@ function getScheduler(cwd: string): ProjectScheduler {
 	const key = schedulerKey(normalized);
 	let scheduler = schedulers.get(key);
 	if (!scheduler) {
-		scheduler = { cwd: normalized, timer: null, running: false, config: null };
+		scheduler = { cwd: normalized, timer: null, running: false, config: null, stopController: null, tickPromise: null };
 		schedulers.set(key, scheduler);
 	}
 	return scheduler;
@@ -260,10 +104,6 @@ function getScheduler(cwd: string): ProjectScheduler {
 
 function agentDir(cwd = currentCwd): string {
 	return getPinoryHostApi(APP_ID, cwd, "app").paths.agentDir;
-}
-
-function globalSettingsPath(cwd = currentCwd): string {
-	return path.join(agentDir(cwd), "settings.json");
 }
 
 function projectKeyBase(cwd: string): string {
@@ -274,14 +114,6 @@ function projectKey(cwd: string): string {
 	const base = projectKeyBase(cwd).slice(0, 48) || "pi-project";
 	const hash = createHash("sha1").update(normalizeCwd(cwd).toLowerCase()).digest("hex").slice(0, 10);
 	return `${base}-${hash}`;
-}
-
-function dataDir(cwd: string): string {
-	return extensionDataPath(normalizeCwd(cwd), APP_ID, "app");
-}
-
-function customTasksPath(cwd: string): string {
-	return path.join(dataDir(cwd), "custom-tasks.json");
 }
 
 function statePath(cwd: string): string {
@@ -308,10 +140,6 @@ function loopControlPath(cwd: string, runIdValue: string): string {
 	return path.join(loopControlDir(cwd), `${safeId(runIdValue) || "run"}.json`);
 }
 
-function promptsOverridePath(cwd: string): string {
-	return path.join(dataDir(cwd), "prompts-override.json");
-}
-
 async function readJsonObject(filePath: string): Promise<{ exists: boolean; value: JsonObject }> {
 	try {
 		const raw = await readFile(filePath, "utf8");
@@ -320,159 +148,6 @@ async function readJsonObject(filePath: string): Promise<{ exists: boolean; valu
 	} catch {
 		return { exists: false, value: {} };
 	}
-}
-
-async function readPromptsOverride(cwd: string): Promise<Record<string, string>> {
-	const file = await readJsonObject(promptsOverridePath(cwd));
-	const result: Record<string, string> = {};
-	for (const [key, value] of Object.entries(file.value)) {
-		if (typeof value === "string" && value.trim()) result[key] = value.trim();
-	}
-	return result;
-}
-
-async function savePromptsOverride(cwd: string, overrides: Record<string, string>): Promise<void> {
-	const filePath = promptsOverridePath(cwd);
-	await mkdir(dataDir(cwd), { recursive: true });
-	// Remove entries with empty strings to keep file minimal
-	const cleaned: Record<string, string> = {};
-	for (const [key, value] of Object.entries(overrides)) {
-		if (value.trim()) cleaned[key] = value.trim();
-	}
-	if (Object.keys(cleaned).length === 0) {
-		await rm(filePath, { force: true });
-		return;
-	}
-	await writeFile(filePath, `${JSON.stringify(cleaned, null, 2)}\n`, "utf8");
-}
-
-function appSettingsFrom(settings: JsonObject): JsonObject {
-	const apps = settings.apps;
-	if (!isObject(apps)) return {};
-	const entries = apps.entries;
-	if (!isObject(entries)) return {};
-	const entry = entries[APP_ID];
-	if (!isObject(entry)) return {};
-	const config = isObject(entry.config) ? entry.config : {};
-	return {
-		...config,
-		...(typeof entry.enabled === "boolean" ? { enabled: entry.enabled } : {}),
-	};
-}
-
-function numberInRange(value: unknown, fallback: number, min: number, max: number): number {
-	const n = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
-	if (!Number.isFinite(n)) return fallback;
-	return Math.max(min, Math.min(max, Math.floor(n)));
-}
-
-function boolValue(value: unknown, fallback: boolean): boolean {
-	return typeof value === "boolean" ? value : fallback;
-}
-
-function stringValue(value: unknown, fallback: string): string {
-	return typeof value === "string" && value.trim() ? value : fallback;
-}
-
-function nestedSettings(raw: JsonObject, key: "heartbeat" | "dream"): JsonObject {
-	const value = raw[key];
-	return isObject(value) ? value : {};
-}
-
-function stringArrayValue(value: unknown): string[] | undefined {
-	if (!Array.isArray(value)) return undefined;
-	const items = value.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((item) => item.trim());
-	return items.length ? items : undefined;
-}
-
-function normalizeConditions(raw: unknown): TaskConditions {
-	if (!isObject(raw)) return {};
-	const result: TaskConditions = {};
-	if (typeof raw.onlyWhenIdle === "boolean") result.onlyWhenIdle = raw.onlyWhenIdle;
-	if (Array.isArray(raw.daysOfWeek)) {
-		const days = raw.daysOfWeek
-			.map((item) => (typeof item === "number" ? item : typeof item === "string" ? Number(item) : NaN))
-			.filter((item) => Number.isInteger(item) && item >= 0 && item <= 6);
-		if (days.length) result.daysOfWeek = [...new Set(days)];
-	}
-	if (Array.isArray(raw.timeWindows)) {
-		const windows = raw.timeWindows
-			.filter(isObject)
-			.map((item) => ({ start: stringValue(item.start, ""), end: stringValue(item.end, "") }))
-			.filter((item) => /^\d{2}:\d{2}$/.test(item.start) && /^\d{2}:\d{2}$/.test(item.end));
-		if (windows.length) result.timeWindows = windows;
-	}
-	result.requireFiles = stringArrayValue(raw.requireFiles);
-	result.skipIfFilesExist = stringArrayValue(raw.skipIfFilesExist);
-	result.requireEnv = stringArrayValue(raw.requireEnv);
-	result.skipIfEnv = stringArrayValue(raw.skipIfEnv);
-	if (raw.retryAfterMs !== undefined) result.retryAfterMs = numberInRange(raw.retryAfterMs, 5 * 60_000, MIN_TICK_INTERVAL_MS, 30 * 24 * 60 * 60_000);
-	return result;
-}
-
-function normalizeConfig(raw: JsonObject): PluginConfig {
-	const heartbeat = nestedSettings(raw, "heartbeat");
-	const dream = nestedSettings(raw, "dream");
-	return {
-		enabled: boolValue(raw.enabled, DEFAULT_CONFIG.enabled),
-		tickIntervalMs: numberInRange(raw.tickIntervalMs, DEFAULT_CONFIG.tickIntervalMs, MIN_TICK_INTERVAL_MS, 24 * 60 * 60_000),
-		maxDuePerTick: numberInRange(raw.maxDuePerTick, DEFAULT_CONFIG.maxDuePerTick, 1, 20),
-		displayTriggeredMessages: boolValue(raw.displayTriggeredMessages, DEFAULT_CONFIG.displayTriggeredMessages),
-		dryRun: boolValue(raw.dryRun, DEFAULT_CONFIG.dryRun),
-		heartbeat: {
-			enabled: boolValue(heartbeat.enabled, DEFAULT_CONFIG.heartbeat.enabled),
-			intervalMs: numberInRange(heartbeat.intervalMs, DEFAULT_CONFIG.heartbeat.intervalMs, MIN_TICK_INTERVAL_MS, 365 * 24 * 60 * 60_000),
-			firstDelayMs: numberInRange(heartbeat.firstDelayMs, DEFAULT_CONFIG.heartbeat.firstDelayMs, 0, 365 * 24 * 60 * 60_000),
-			prompt: DEFAULT_CONFIG.heartbeat.prompt,
-			maxFailures: numberInRange(heartbeat.maxFailures, DEFAULT_CONFIG.heartbeat.maxFailures, 0, 100),
-			conditions: normalizeConditions(heartbeat.conditions),
-		},
-		dream: {
-			enabled: boolValue(dream.enabled, DEFAULT_CONFIG.dream.enabled),
-			intervalMs: numberInRange(dream.intervalMs, DEFAULT_CONFIG.dream.intervalMs, MIN_TICK_INTERVAL_MS, 365 * 24 * 60 * 60_000),
-			firstDelayMs: numberInRange(dream.firstDelayMs, DEFAULT_CONFIG.dream.firstDelayMs, 0, 365 * 24 * 60 * 60_000),
-			prompt: DEFAULT_CONFIG.dream.prompt,
-			maxFailures: numberInRange(dream.maxFailures, DEFAULT_CONFIG.dream.maxFailures, 0, 100),
-			conditions: normalizeConditions(dream.conditions),
-			govern: boolValue(dream.govern, DEFAULT_CONFIG.dream.govern),
-			discover: boolValue(dream.discover, DEFAULT_CONFIG.dream.discover),
-		},
-	};
-}
-
-async function loadConfig(cwd: string): Promise<LoadedConfig> {
-	const globalPath = globalSettingsPath(cwd);
-	const projectPath = projectSettingsPath(cwd);
-	const globalSettings = await readJsonObject(globalPath);
-	const projectSettings = await readJsonObject(projectPath);
-	const mergedSettings = deepMerge(globalSettings.value, projectSettings.value);
-	const mergedPluginSettings = deepMerge(DEFAULT_CONFIG as unknown as JsonObject, appSettingsFrom(mergedSettings));
-	const config = normalizeConfig(mergedPluginSettings);
-	// Apply prompt override from data directory (not settings.json)
-	const prompts = await readPromptsOverride(cwd);
-	if (prompts.heartbeat) config.heartbeat.prompt = prompts.heartbeat;
-	if (prompts.dream) config.dream.prompt = prompts.dream;
-	return {
-		...config,
-		globalSettingsPath: globalPath,
-		projectSettingsPath: projectPath,
-	};
-}
-
-async function loadCustomTasks(cwd: string): Promise<Task[]> {
-	const file = await readJsonObject(customTasksPath(cwd));
-	const rawTasks = Array.isArray(file.value.tasks) ? file.value.tasks : [];
-	return rawTasks.map(normalizeCustomTask).filter((task): task is Task => task !== null);
-}
-
-async function saveCustomTasks(cwd: string, tasks: Task[]): Promise<void> {
-	const store: DynamicTaskStore = { tasks: tasks.filter((task) => !task.builtIn && !BUILTIN_TASK_IDS.has(task.id)) };
-	if (store.tasks.length === 0) {
-		await rm(customTasksPath(cwd), { force: true });
-		return;
-	}
-	await mkdir(dataDir(cwd), { recursive: true });
-	await writeFile(customTasksPath(cwd), `${JSON.stringify(store, null, 2)}\n`, "utf8");
 }
 
 async function loadState(cwd: string): Promise<StateStore> {
@@ -531,194 +206,8 @@ async function clearLoopControl(cwd: string, runIdValue: string): Promise<void> 
 	await rm(loopControlPath(cwd, runIdValue), { force: true });
 }
 
-function removeTaskRuns(cwd: string, taskId: string): void {
-	const filePath = runsPath(cwd);
-	if (!existsSync(filePath)) return;
-	const lines = readFileSync(filePath, "utf8").split(/\r?\n/).filter(Boolean);
-	const kept = lines.filter((line) => {
-		try {
-			const value = JSON.parse(line) as unknown;
-			return !isObject(value) || stringValue(value.taskId, "") !== taskId;
-		} catch {
-			return true;
-		}
-	});
-	if (kept.length === lines.length) return;
-	if (kept.length === 0) {
-		rmSync(filePath, { force: true });
-		removeTaskLoopEvents(cwd, taskId, lines);
-		return;
-	}
-	writeFileSync(filePath, `${kept.join("\n")}\n`, "utf8");
-	removeTaskLoopEvents(cwd, taskId, lines.filter((line) => !kept.includes(line)));
-}
-
-function removeTaskLoopEvents(cwd: string, taskId: string, lines: string[]): void {
-	for (const line of lines) {
-		try {
-			const value = JSON.parse(line) as unknown;
-			if (!isObject(value) || stringValue(value.taskId, "") !== taskId) continue;
-			const id = stringValue(value.runId, "");
-			if (id) {
-				rmSync(loopEventsPath(cwd, id), { force: true });
-				rmSync(loopControlPath(cwd, id), { force: true });
-			}
-		} catch {
-			// Ignore corrupt run rows while deleting task-owned event files.
-		}
-	}
-}
-
-function safeId(value: string): string {
-	return value.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
-}
-
-function normalizeSchedule(raw: unknown, fallbackMs: number): Schedule {
-	if (isObject(raw)) {
-		const kind = normalizeScheduleKind(raw.kind);
-		if (kind === "once") {
-			return { kind, at: stringValue(raw.at, new Date(Date.now() + fallbackMs).toISOString()) };
-		}
-		if (kind === "preset") return { kind, preset: normalizeSchedulePreset(raw.preset) || "every-morning" };
-		if (kind === "cron") return { kind, expr: stringValue(raw.expr, "0 9 * * *"), tz: stringValue(raw.tz, "") };
-		return {
-			kind,
-			everyMs: numberInRange(raw.everyMs, fallbackMs, MIN_TICK_INTERVAL_MS, 365 * 24 * 60 * 60_000),
-			firstDelayMs: numberInRange(raw.firstDelayMs, fallbackMs, 0, 365 * 24 * 60 * 60_000),
-		};
-	}
-	return { kind: "interval", everyMs: fallbackMs, firstDelayMs: fallbackMs };
-}
-
-function normalizeScheduleKind(value: unknown): ScheduleKind {
-	if (value === "once" || value === "interval" || value === "preset" || value === "cron") return value;
-	return "interval";
-}
-
-function normalizeTaskDelivery(value: unknown, kind: TaskKind): TaskDelivery {
-	if (kind === "todo") return "none";
-	if (kind === "reminder") return "channel";
-	if (value === "current-session" || value === "new-session" || value === "channel" || value === "none") return value;
-	return "headless";
-}
-
-function normalizeDeliveryForExecution(value: unknown, kind: TaskKind, executionMode: TaskExecutionMode): TaskDelivery {
-	const delivery = normalizeTaskDelivery(value, kind);
-	return executionMode === "loop" && delivery === "current-session" ? "headless" : delivery;
-}
-
-function normalizeChannelTarget(value: unknown, kind: TaskKind): TaskChannelTarget {
-	if (kind !== "reminder") return "";
-	return typeof value === "string" ? value.trim() : "";
-}
-
-function normalizeChannelNotificationTarget(value: unknown, channelTarget: TaskChannelTarget): ChannelNotificationTarget | undefined {
-	if (!channelTarget || !isObject(value)) return undefined;
-	if (value.channelId !== channelTarget) return undefined;
-	if (typeof value.targetId !== "string" || !value.targetId.trim()) return undefined;
-	if (typeof value.participantId !== "string" || !value.participantId.trim()) return undefined;
-	if (typeof value.updatedAt !== "string" || !value.updatedAt.trim()) return undefined;
-	return {
-		pluginId: typeof value.pluginId === "string" && value.pluginId.trim() ? value.pluginId : undefined,
-		extensionKind: value.extensionKind === "app" ? "app" : "plugin",
-		channelId: channelTarget,
-		targetId: value.targetId,
-		participantId: value.participantId,
-		updatedAt: value.updatedAt,
-		groupId: typeof value.groupId === "string" && value.groupId.trim() ? value.groupId : undefined,
-		contextToken: typeof value.contextToken === "string" && value.contextToken.trim() ? value.contextToken : undefined,
-		lastMessageId: typeof value.lastMessageId === "string" && value.lastMessageId.trim() ? value.lastMessageId : undefined,
-		targetLabel: typeof value.targetLabel === "string" && value.targetLabel.trim() ? value.targetLabel : undefined,
-	};
-}
-
-function normalizeExecutionMode(value: unknown, kind: TaskKind): TaskExecutionMode {
-	if (kind !== "agent") return "single";
-	return value === "loop" ? "loop" : "single";
-}
-
-function normalizeLoopPolicy(raw: unknown): TaskLoopPolicy {
-	const value = isObject(raw) ? raw : {};
-	return {
-		maxSteps: numberInRange(value.maxSteps, DEFAULT_LOOP_MAX_STEPS, 1, 20),
-		maxMinutes: numberInRange(value.maxMinutes, DEFAULT_LOOP_MAX_MINUTES, 1, 180),
-	};
-}
-
-function normalizeSchedulePreset(value: unknown): SchedulePreset | undefined {
-	if (value === "every-morning" || value === "every-evening" || value === "hourly" || value === "weekdays" || value === "weekly" || value === "monthly") return value;
-	return undefined;
-}
-
-function normalizeCustomTask(raw: unknown): Task | null {
-	if (!isObject(raw)) return null;
-	const id = safeId(typeof raw.id === "string" ? raw.id : "");
-	if (!id || BUILTIN_TASK_IDS.has(id)) return null;
-	const kind: TaskKind = raw.kind === "todo" ? "todo" : raw.kind === "reminder" ? "reminder" : "agent";
-	const prompt = stringValue(raw.prompt, "");
-	if (kind === "agent" && !prompt) return null;
-	const executionMode = normalizeExecutionMode(raw.executionMode, kind);
-	return {
-		id,
-		title: stringValue(raw.title, id),
-		kind,
-		enabled: kind !== "todo" && boolValue(raw.enabled, true),
-		builtIn: false,
-		prompt,
-		schedule: normalizeSchedule(raw.schedule, 60 * 60_000),
-		delivery: normalizeDeliveryForExecution(raw.delivery, kind, executionMode),
-		channelTarget: normalizeChannelTarget(raw.channelTarget, kind),
-		channelNotificationTarget: normalizeChannelNotificationTarget(raw.channelNotificationTarget, normalizeChannelTarget(raw.channelTarget, kind)),
-		executionMode,
-		loop: normalizeLoopPolicy(raw.loop),
-		maxFailures: numberInRange(raw.maxFailures, 3, 0, 100),
-		conditions: normalizeConditions(raw.conditions),
-		completed: boolValue(raw.completed, false),
-		deleteAfterRun: boolValue(raw.deleteAfterRun, false),
-	};
-}
-
-function builtInTasks(config: LoadedConfig): Task[] {
-	return [
-		{
-			id: "heartbeat",
-			title: "PiAgent Heartbeat",
-			kind: "heartbeat",
-			enabled: config.heartbeat.enabled,
-			builtIn: true,
-			prompt: config.heartbeat.prompt,
-			schedule: { kind: "interval", everyMs: config.heartbeat.intervalMs, firstDelayMs: config.heartbeat.firstDelayMs },
-			delivery: "headless",
-			channelTarget: "",
-			executionMode: "single",
-			loop: normalizeLoopPolicy(undefined),
-			maxFailures: config.heartbeat.maxFailures,
-			conditions: config.heartbeat.conditions,
-		},
-		{
-			id: "dream",
-			title: "PiAgent Dream Tick",
-			kind: "dream",
-			enabled: config.dream.enabled,
-			builtIn: true,
-			prompt: config.dream.prompt,
-			schedule: { kind: "interval", everyMs: config.dream.intervalMs, firstDelayMs: config.dream.firstDelayMs },
-			delivery: "headless",
-			channelTarget: "",
-			executionMode: "single",
-			loop: normalizeLoopPolicy(undefined),
-			maxFailures: config.dream.maxFailures,
-			conditions: config.dream.conditions,
-			dreamModes: {
-				govern: config.dream.govern,
-				discover: config.dream.discover,
-			},
-		},
-	];
-}
-
 async function allTasks(cwd: string, config: LoadedConfig): Promise<Task[]> {
-	return [...builtInTasks(config), ...(await loadCustomTasks(cwd))];
+	return [...builtInTasks(config), ...(readCustomTasks(cwd))];
 }
 
 function isoNow(): string {
@@ -726,7 +215,7 @@ function isoNow(): string {
 }
 
 function nextRunFor(task: Task, state: TaskState | undefined, nowMs = Date.now()): string | undefined {
-	if (task.kind === "todo" || task.completed) return undefined;
+	if (task.kind === "todo" || task.completed || !task.schedule) return undefined;
 	if (!task.enabled) return undefined;
 	if (state?.nextRunAt) return state.nextRunAt;
 	if (task.schedule.kind === "once") return state?.lastRunAt ? undefined : task.schedule.at;
@@ -736,7 +225,7 @@ function nextRunFor(task: Task, state: TaskState | undefined, nowMs = Date.now()
 }
 
 function computeFollowingRun(task: Task, nowMs = Date.now()): string | undefined {
-	if (!task.enabled) return undefined;
+	if (!task.enabled || !task.schedule) return undefined;
 	if (task.schedule.kind === "once") return undefined;
 	if (task.schedule.kind === "preset" || task.schedule.kind === "cron") return nextCronRun(task.schedule, nowMs + 60_000);
 	return new Date(nowMs + (task.schedule.everyMs ?? 60 * 60_000)).toISOString();
@@ -901,7 +390,7 @@ async function skipTask(cwd: string, task: Task, reason: string, nowMs = Date.no
 	const now = new Date(nowMs).toISOString();
 	const state = await loadState(cwd);
 	const old = state.tasks[task.id] ?? {};
-	const retryAfterMs = task.conditions.retryAfterMs ?? 5 * 60_000;
+	const retryAfterMs = task.conditions?.retryAfterMs ?? 5 * 60_000;
 	const record: RunRecord = {
 		runId: runId(task.id),
 		taskId: task.id,
@@ -1055,15 +544,9 @@ function limitOutput(text: string): string {
 
 function piCliPath(): string {
 	const explicit = process.env.PI_TASKS_PI_CLI?.trim();
-	const candidates = [
-		explicit,
-		path.join(process.cwd(), "node_modules", "@earendil-works", "pi-coding-agent", "dist", "cli.js"),
-		process.argv[1] ? path.join(path.dirname(path.dirname(path.dirname(path.dirname(process.argv[1])))), "@earendil-works", "pi-coding-agent", "dist", "cli.js") : "",
-	].filter((item): item is string => Boolean(item));
-	for (const candidate of candidates) {
-		if (existsSync(candidate)) return candidate;
-	}
-	return candidates[candidates.length - 1];
+	const cli = explicit || path.join(path.dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))), "cli.js");
+	if (!existsSync(cli)) throw new Error("Pi CLI is unavailable: " + cli);
+	return cli;
 }
 
 function taskWorkerPrompt(task: Task, cwd: string): string {
@@ -1109,6 +592,7 @@ async function runPiPrint(cwd: string, task: Task, runIdValue: string, prompt: s
 		let cancelTimer: ReturnType<typeof setInterval> | null = null;
 		const startedAt = Date.now();
 		const abortController = new AbortController();
+		const signal = options.signal ? AbortSignal.any([abortController.signal, options.signal]) : abortController.signal;
 		const api = getPinoryHostApi(APP_ID, cwd, "app");
 		const finish = (ok: boolean, message: string, exitCode: number | null = null, signal: string | null = null) => {
 			if (settled) return;
@@ -1144,27 +628,30 @@ async function runPiPrint(cwd: string, task: Task, runIdValue: string, prompt: s
 			background: true,
 			sessionId,
 			taskId: task.id,
-			signal: abortController.signal
+			signal
 		}).then((result) => {
 			const output = limitOutput([result.stdout.trim(), result.stderr.trim()].filter(Boolean).join("\n\n[stderr]\n"));
 			if (result.timedOut) return finish(false, `timeout after ${SUBPROCESS_TIMEOUT_MS}ms${output ? `\n${output}` : ""}`, result.code, result.signal);
-			if (abortController.signal.aborted) return finish(false, "用户已取消长任务", result.code, result.signal ?? "SIGTERM");
+			if (signal.aborted) return finish(false, "用户已取消长任务", result.code, result.signal ?? "SIGTERM");
 			if (result.code === 0) return finish(true, output || "completed", result.code, result.signal);
 			return finish(false, `exit code ${result.code}${result.signal ? ` signal ${result.signal}` : ""}${output ? `\n${output}` : ""}`, result.code, result.signal);
 		}).catch((error: unknown) => finish(false, error instanceof Error ? error.message : String(error)));
 	});
 }
 
-async function runTaskExecution(cwd: string, task: Task, runIdValue: string): Promise<{ ok: boolean; message: string; durationMs: number; exitCode: number | null; signal: string | null; loopStepCount?: number; loopOutcome?: string }> {
+async function runTaskExecution(cwd: string, task: Task, runIdValue: string, signal?: AbortSignal): Promise<{ ok: boolean; message: string; durationMs: number; exitCode: number | null; signal: string | null; loopStepCount?: number; loopOutcome?: string }> {
 	const prompt = taskWorkerPrompt(task, cwd);
-	if (task.executionMode !== "loop") return runPiPrint(cwd, task, runIdValue, prompt);
+	if (signal?.aborted) return { ok: false, message: "task stopped", durationMs: 0, exitCode: null, signal: "SIGTERM", loopOutcome: "cancelled" };
+	if (task.executionMode !== "loop") return runPiPrint(cwd, task, runIdValue, prompt, { signal });
 	const result = await runLoop({
+		signal,
 		runId: runIdValue,
 		initialPrompt: prompt,
 		maxSteps: task.loop.maxSteps,
 		maxMinutes: task.loop.maxMinutes,
 		runStep: (stepPrompt) => runPiPrint(cwd, task, runIdValue, stepPrompt, {
 			isolateRun: true,
+			signal,
 			isCancelRequested: async () => (await readLoopControl(cwd, runIdValue)) === "cancel",
 		}),
 		writeEvent: (event) => appendLoopEvent(cwd, event),
@@ -1181,7 +668,7 @@ async function runTaskExecution(cwd: string, task: Task, runIdValue: string): Pr
 	};
 }
 
-async function triggerTaskSubprocess(cwd: string, config: LoadedConfig, task: Task): Promise<RunRecord> {
+async function triggerTaskSubprocess(cwd: string, config: LoadedConfig, task: Task, signal?: AbortSignal): Promise<RunRecord> {
 	const now = isoNow();
 	const state = await loadState(cwd);
 	const old = state.tasks[task.id] ?? {};
@@ -1216,10 +703,10 @@ async function triggerTaskSubprocess(cwd: string, config: LoadedConfig, task: Ta
 	await saveRunRecord(cwd, record);
 
 	if (!config.dryRun) {
-		const result = await runTaskExecution(cwd, task, recordRunId);
-		const cancelled = result.loopOutcome === "cancelled";
-		record.status = result.ok ? "success" : cancelled ? "skipped" : "error";
-		record.message = result.message;
+		const result = await runTaskExecution(cwd, task, recordRunId, signal);
+		const cancelled = signal?.aborted === true || result.loopOutcome === "cancelled";
+		record.status = cancelled ? "skipped" : result.ok ? "success" : "error";
+		record.message = cancelled ? "task stopped" : result.message;
 		record.finishedAt = isoNow();
 		record.durationMs = result.durationMs;
 		record.exitCode = result.exitCode;
@@ -1230,7 +717,7 @@ async function triggerTaskSubprocess(cwd: string, config: LoadedConfig, task: Ta
 		const previous = latest.tasks[task.id] ?? state.tasks[task.id] ?? {};
 		latest.tasks[task.id] = {
 			...previous,
-			lastStatus: result.ok ? "success" : cancelled ? "skipped" : "error",
+			lastStatus: cancelled ? "skipped" : result.ok ? "success" : "error",
 			lastError: result.ok || cancelled ? undefined : result.message,
 			failureCount: result.ok || cancelled ? (previous.failureCount ?? 0) : (previous.failureCount ?? 0) + 1,
 			updatedAt: isoNow(),
@@ -1242,20 +729,22 @@ async function triggerTaskSubprocess(cwd: string, config: LoadedConfig, task: Ta
 	return record;
 }
 
-async function schedulerTick(cwd: string): Promise<void> {
+async function schedulerTick(cwd: string, signal?: AbortSignal): Promise<void> {
 	const scheduler = getScheduler(cwd);
-	if (scheduler.running) return;
+	if (scheduler.running || signal?.aborted) return;
 	scheduler.running = true;
 	try {
-		const config = await loadConfig(scheduler.cwd);
+		const config = loadTaskConfig(scheduler.cwd);
+		if (signal?.aborted) return;
 		if (scheduler.timer && scheduler.config?.tickIntervalMs !== config.tickIntervalMs) {
 			clearInterval(scheduler.timer);
-			scheduler.timer = setInterval(() => { void schedulerTick(scheduler.cwd); }, config.tickIntervalMs);
+			scheduler.timer = setInterval(() => launchSchedulerTick(scheduler), config.tickIntervalMs);
 		}
 		scheduler.config = config;
 		if (!config.enabled) return;
 		const state = await loadState(scheduler.cwd);
 		const tasks = await allTasks(scheduler.cwd, config);
+		if (signal?.aborted) return;
 		let changed = false;
 		const nowMs = Date.now();
 		for (const task of tasks) {
@@ -1270,6 +759,7 @@ async function schedulerTick(cwd: string): Promise<void> {
 		const due = tasks.filter((task) => isDue(task, state.tasks[task.id], nowMs));
 		let triggered = 0;
 		for (const task of due) {
+			if (signal?.aborted) break;
 			const skipReason = conditionSkipReason(task, scheduler.cwd, null, nowMs);
 			if (skipReason) {
 				await skipTask(scheduler.cwd, task, skipReason, nowMs);
@@ -1290,15 +780,16 @@ async function schedulerTick(cwd: string): Promise<void> {
 				}
 				activeSubprocessCount += 1;
 				try {
-					await triggerTaskSubprocess(scheduler.cwd, config, task);
+					await triggerTaskSubprocess(scheduler.cwd, config, task, signal);
 				} finally {
 					activeSubprocessCount = Math.max(0, activeSubprocessCount - 1);
 				}
 			}
+			if (signal?.aborted) break;
 			triggered += 1;
 			if (task.deleteAfterRun && !task.builtIn) {
-				const custom = await loadCustomTasks(scheduler.cwd);
-				await saveCustomTasks(scheduler.cwd, custom.filter((item) => item.id !== task.id));
+				const custom = readCustomTasks(scheduler.cwd);
+				writeCustomTasks(scheduler.cwd, custom.filter((item) => item.id !== task.id));
 			}
 			if (triggered >= config.maxDuePerTick) break;
 		}
@@ -1307,6 +798,15 @@ async function schedulerTick(cwd: string): Promise<void> {
 	} finally {
 		scheduler.running = false;
 	}
+}
+
+function launchSchedulerTick(scheduler: ProjectScheduler): void {
+	if (scheduler.tickPromise || !scheduler.stopController || scheduler.stopController.signal.aborted) return;
+	const pending = schedulerTick(scheduler.cwd, scheduler.stopController?.signal);
+	scheduler.tickPromise = pending;
+	void pending.finally(() => {
+		if (scheduler.tickPromise === pending) scheduler.tickPromise = null;
+	});
 }
 
 function formatTime(iso: string): string {
@@ -1328,6 +828,7 @@ function formatDuration(ms: number | undefined): string {
 }
 
 function scheduleText(task: Task): string {
+	if (!task.schedule) return "none";
 	if (task.schedule.kind === "once") return `once @ ${task.schedule.at ?? "-"}`;
 	if (task.schedule.kind === "preset") return `preset ${task.schedule.preset ?? "-"}`;
 	if (task.schedule.kind === "cron") return `cron ${task.schedule.expr ?? "-"}`;
@@ -1340,7 +841,7 @@ async function dashboard(cwd: string, config: LoadedConfig): Promise<string> {
 	const lines = [
 		"# Pi Tasks 计划任务看板",
 		"",
-		`插件：${config.enabled ? "enabled" : "disabled"} | tickInterval: ${formatDuration(config.tickIntervalMs)} | dryRun: ${config.dryRun ? "true" : "false"}`,
+		`任务 App：${config.enabled ? "enabled" : "disabled"} | tickInterval: ${formatDuration(config.tickIntervalMs)} | dryRun: ${config.dryRun ? "true" : "false"}`,
 		`数据目录：${dataDir(cwd).replace(/\\/g, "/")}`,
 		"",
 		"| ID | 内置 | 类型 | 状态 | 计划 | 上次运行 | 下次运行 | 最近状态 |",
@@ -1388,6 +889,8 @@ function taskFromAddPayload(payload: JsonObject): Task {
 		title: stringValue(payload.title, id),
 		kind: "agent",
 		enabled: boolValue(payload.enabled, true),
+		completed: false,
+		createdAt: new Date().toISOString(),
 		builtIn: false,
 		prompt,
 		schedule,
@@ -1402,11 +905,7 @@ function taskFromAddPayload(payload: JsonObject): Task {
 }
 
 async function addTask(cwd: string, payload: JsonObject): Promise<Task> {
-	const task = taskFromAddPayload(payload);
-	const tasks = await loadCustomTasks(cwd);
-	if (tasks.some((item) => item.id === task.id)) throw new Error(`task already exists: ${task.id}`);
-	await saveCustomTasks(cwd, [...tasks, task]);
-	return task;
+	return addStoredTask(cwd, taskFromAddPayload(payload));
 }
 
 async function updateBuiltInTask(cwd: string, id: string, patch: JsonObject): Promise<Task> {
@@ -1417,114 +916,37 @@ async function updateBuiltInTask(cwd: string, id: string, patch: JsonObject): Pr
 	const schedulePatch = isObject(patch.schedule) ? patch.schedule : {};
 	if (schedulePatch.kind !== undefined && schedulePatch.kind !== "interval") throw new Error("heartbeat/dream are interval tasks; schedule.kind cannot be changed");
 
-	const config = await loadConfig(cwd);
-	const current = id === "heartbeat" ? config.heartbeat : config.dream;
-	const projectPath = projectSettingsPath(cwd);
-	const settingsFile = await readJsonObject(projectPath);
-	const settings = settingsFile.value;
-	if (!isObject(settings.apps)) settings.apps = {};
-	const apps = settings.apps as JsonObject;
-	if (!isObject(apps.entries)) apps.entries = {};
-	const entries = apps.entries as JsonObject;
-	if (!isObject(entries[APP_ID])) entries[APP_ID] = {};
-	const entry = entries[APP_ID] as JsonObject;
-	if (!isObject(entry.config)) entry.config = {};
-	const plugin = entry.config as JsonObject;
-	if (!isObject(plugin[id])) plugin[id] = {};
-	const target = plugin[id] as JsonObject;
-
-	if (typeof patch.enabled === "boolean") target.enabled = patch.enabled;
-	// prompt 存到数据目录，不写进 settings.json
-	if (patch.resetPrompt === true) {
-		const prompts = await readPromptsOverride(cwd);
-		delete prompts[id];
-		await savePromptsOverride(cwd, prompts);
-		delete target.prompt;
-	} else if (typeof patch.prompt === "string") {
-		if (!patch.prompt.trim()) throw new Error("prompt cannot be empty");
-		const prompts = await readPromptsOverride(cwd);
-		prompts[id] = patch.prompt.trim();
-		await savePromptsOverride(cwd, prompts);
-		delete target.prompt;
-	}
-	// dream 特有配置项
-	if (id === "dream") {
-		if (typeof patch.govern === "boolean") (target as JsonObject).govern = patch.govern;
-		if (typeof patch.discover === "boolean") (target as JsonObject).discover = patch.discover;
-	}
-	if (patch.intervalMs !== undefined || schedulePatch.everyMs !== undefined) {
-		target.intervalMs = numberInRange(patch.intervalMs ?? schedulePatch.everyMs, current.intervalMs, MIN_TICK_INTERVAL_MS, 365 * 24 * 60 * 60_000);
-	}
-	if (patch.firstDelayMs !== undefined || schedulePatch.firstDelayMs !== undefined) {
-		target.firstDelayMs = numberInRange(patch.firstDelayMs ?? schedulePatch.firstDelayMs, current.firstDelayMs, 0, 365 * 24 * 60 * 60_000);
-	}
-	if (patch.maxFailures !== undefined) {
-		target.maxFailures = numberInRange(patch.maxFailures, current.maxFailures, 0, 100);
-	}
-	if (patch.conditions !== undefined) {
-		target.conditions = normalizeConditions(patch.conditions) as unknown as JsonObject;
-	}
-
-	// 如果 target 只剩空对象，不写 settings.json（避免污染）
-	const hasConfig = Object.keys(target).length > 0;
-	if (hasConfig) {
-		await mkdir(path.dirname(projectPath), { recursive: true });
-		await writeFile(projectPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
-	}
-	const state = await loadState(cwd);
-	delete state.tasks[id]?.nextRunAt;
-	await saveState(cwd, state);
-	const updatedConfig = await loadConfig(cwd);
-	return builtInTasks(updatedConfig).find((task) => task.id === id)!;
+	const configPatch: JsonObject = { ...patch };
+	if (patch.intervalMs !== undefined || schedulePatch.everyMs !== undefined) configPatch.intervalMs = patch.intervalMs ?? schedulePatch.everyMs;
+	if (patch.firstDelayMs !== undefined || schedulePatch.firstDelayMs !== undefined) configPatch.firstDelayMs = patch.firstDelayMs ?? schedulePatch.firstDelayMs;
+	writeTaskConfig(cwd, { [id]: configPatch });
+	return builtInTasks(loadTaskConfig(cwd)).find(task => task.id === id)!;
 }
 
 async function updateTask(cwd: string, id: string, patch: JsonObject): Promise<Task> {
 	const safe = safeId(id);
 	if (!safe) throw new Error("task id is required");
 	if (BUILTIN_TASK_IDS.has(safe)) return updateBuiltInTask(cwd, safe, patch);
-	const tasks = await loadCustomTasks(cwd);
+	const tasks = readCustomTasks(cwd);
 	const index = tasks.findIndex((item) => item.id === safe);
 	if (index < 0) throw new Error(`task not found: ${safe}`);
 	const old = tasks[index];
-	const merged: JsonObject = {
-		...old,
-		...patch,
-		schedule: isObject(patch.schedule) ? patch.schedule : old.schedule,
-		id: old.id,
-		builtIn: false,
-		kind: "agent",
-	};
+	const merged: JsonObject = { ...patch };
 	if (typeof patch.intervalMs === "number" || typeof patch.firstDelayMs === "number" || typeof patch.onceAt === "string") {
 		const onceAt = typeof patch.onceAt === "string" && patch.onceAt.trim() ? patch.onceAt.trim() : "";
 		merged.schedule = onceAt
 			? { kind: "once", at: onceAt }
 			: {
 				kind: "interval",
-				everyMs: numberInRange(patch.intervalMs, old.schedule.everyMs ?? 60 * 60_000, MIN_TICK_INTERVAL_MS, 365 * 24 * 60 * 60_000),
-				firstDelayMs: numberInRange(patch.firstDelayMs, old.schedule.firstDelayMs ?? old.schedule.everyMs ?? 60 * 60_000, 0, 365 * 24 * 60 * 60_000),
+				everyMs: numberInRange(patch.intervalMs, old.schedule?.everyMs ?? 60 * 60_000, MIN_TICK_INTERVAL_MS, 365 * 24 * 60 * 60_000),
+				firstDelayMs: numberInRange(patch.firstDelayMs, old.schedule?.firstDelayMs ?? old.schedule?.everyMs ?? 60 * 60_000, 0, 365 * 24 * 60 * 60_000),
 			};
 	}
-	const updated = normalizeCustomTask(merged);
-	if (!updated) throw new Error("updated task is invalid; id and prompt are required");
-	tasks[index] = updated;
-	await saveCustomTasks(cwd, tasks);
-	const state = await loadState(cwd);
-	delete state.tasks[safe]?.nextRunAt;
-	await saveState(cwd, state);
-	return updated;
+	return updateStoredTask(cwd, safe, merged);
 }
 
 async function deleteTask(cwd: string, id: string): Promise<void> {
-	const safe = safeId(id);
-	if (BUILTIN_TASK_IDS.has(safe)) throw new Error("heartbeat/dream are special built-in tasks and cannot be deleted or renamed");
-	const tasks = await loadCustomTasks(cwd);
-	const next = tasks.filter((item) => item.id !== safe);
-	if (next.length === tasks.length) throw new Error(`task not found: ${safe}`);
-	await saveCustomTasks(cwd, next);
-	const state = await loadState(cwd);
-	delete state.tasks[safe];
-	await saveState(cwd, state);
-	removeTaskRuns(cwd, safe);
+	deleteStoredTask(cwd, id);
 }
 
 async function setTaskEnabled(cwd: string, id: string, enabled: boolean): Promise<Task> {
@@ -1554,17 +976,31 @@ function setStatusSafe(ctx: ExtensionContext | null | undefined, text: string | 
 }
 
 export async function startPiTasksProject(request: { cwd: string }): Promise<void> {
-	const cwd = request.cwd;
-	const config = await loadConfig(cwd);
-	startProjectScheduler(cwd, config);
+	await transitionProjectScheduler(request.cwd, async () => {
+		const config = loadTaskConfig(request.cwd);
+		startProjectScheduler(request.cwd, config);
+	});
 }
 
-export function stopPiTasksProject(request: { cwd: string }): void {
-	stopProjectScheduler(request.cwd);
+export async function stopPiTasksProject(request: { cwd: string }): Promise<void> {
+	await transitionProjectScheduler(request.cwd, () => stopProjectScheduler(request.cwd));
+}
+
+async function transitionProjectScheduler(cwd: string, action: () => Promise<void>): Promise<void> {
+	const key = schedulerKey(cwd);
+	const pending = (lifecycleTransitions.get(key) ?? Promise.resolve()).catch(() => {}).then(action);
+	lifecycleTransitions.set(key, pending);
+	try {
+		await pending;
+	} finally {
+		if (lifecycleTransitions.get(key) === pending) lifecycleTransitions.delete(key);
+	}
 }
 
 function startProjectScheduler(cwd: string, config: LoadedConfig): ProjectScheduler {
 	const scheduler = getScheduler(cwd);
+	if (scheduler.stopController) return scheduler;
+	scheduler.stopController = new AbortController();
 	scheduler.config = config;
 	if (scheduler.timer) clearInterval(scheduler.timer);
 	if (!config.enabled) {
@@ -1572,18 +1008,24 @@ function startProjectScheduler(cwd: string, config: LoadedConfig): ProjectSchedu
 		return scheduler;
 	}
 	scheduler.timer = setInterval(() => {
-		void schedulerTick(scheduler.cwd);
+		launchSchedulerTick(scheduler);
 	}, config.tickIntervalMs);
-	void schedulerTick(scheduler.cwd);
+	launchSchedulerTick(scheduler);
 	return scheduler;
 }
 
-function stopProjectScheduler(cwd: string): void {
+async function stopProjectScheduler(cwd: string): Promise<void> {
 	const scheduler = schedulers.get(schedulerKey(cwd));
 	if (!scheduler) return;
 	if (scheduler.timer) clearInterval(scheduler.timer);
 	scheduler.timer = null;
+	scheduler.stopController?.abort();
+	const pending = scheduler.tickPromise;
+	if (pending) await pending;
 	scheduler.running = false;
+	scheduler.tickPromise = null;
+	scheduler.stopController = null;
+	schedulers.delete(schedulerKey(cwd));
 }
 
 export default function (pi: ExtensionAPI) {
@@ -1604,7 +1046,7 @@ export default function (pi: ExtensionAPI) {
 		handler: async (_args, ctx) => {
 			lastContext = ctx;
 			const cwd = ctx.cwd ?? currentCwd;
-			const config = await loadConfig(cwd);
+			const config = loadTaskConfig(cwd);
 			await showMessage(pi, await dashboard(cwd, config), { command: "tasks" });
 		},
 	});
@@ -1614,7 +1056,7 @@ export default function (pi: ExtensionAPI) {
 		handler: async (_args, ctx) => {
 			lastContext = ctx;
 			const cwd = ctx.cwd ?? currentCwd;
-			const config = await loadConfig(cwd);
+			const config = loadTaskConfig(cwd);
 			await showMessage(pi, await dashboard(cwd, config), { command: "tasks-status" });
 		},
 	});
@@ -1668,7 +1110,7 @@ export default function (pi: ExtensionAPI) {
 		description: "Run any scheduled task now by id",
 		handler: async (args, ctx) => {
 			const cwd = ctx.cwd ?? currentCwd;
-			const config = await loadConfig(cwd);
+			const config = loadTaskConfig(cwd);
 			const record = await commandRunTask(pi, cwd, config, args.trim());
 			await showMessage(pi, `已手动触发计划任务：${record.taskId}`, { run: record });
 		},
@@ -1678,7 +1120,7 @@ export default function (pi: ExtensionAPI) {
 		description: "Run built-in dream task now",
 		handler: async (_args, ctx) => {
 			const cwd = ctx.cwd ?? currentCwd;
-			const config = await loadConfig(cwd);
+			const config = loadTaskConfig(cwd);
 			const record = await commandRunTask(pi, cwd, config, "dream");
 			await showMessage(pi, `已手动触发 dream：${record.runId}`, { run: record });
 		},
@@ -1688,7 +1130,7 @@ export default function (pi: ExtensionAPI) {
 		description: "Run built-in heartbeat task now",
 		handler: async (_args, ctx) => {
 			const cwd = ctx.cwd ?? currentCwd;
-			const config = await loadConfig(cwd);
+			const config = loadTaskConfig(cwd);
 			const record = await commandRunTask(pi, cwd, config, "heartbeat");
 			await showMessage(pi, `已手动触发 heartbeat：${record.runId}`, { run: record });
 		},
@@ -1727,7 +1169,7 @@ export default function (pi: ExtensionAPI) {
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const cwd = ctx.cwd ?? currentCwd;
-			const config = await loadConfig(cwd);
+			const config = loadTaskConfig(cwd);
 			if (params.action === "list") return toolResult(await dashboard(cwd, config));
 			if (params.action === "add") {
 				const task = await addTask(cwd, params as JsonObject);

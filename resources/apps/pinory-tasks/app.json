@@ -70,6 +70,73 @@
             "minimum": 0,
             "maximum": 100,
             "default": 3
+          },
+          "conditions": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "onlyWhenIdle": {
+                "type": "boolean"
+              },
+              "daysOfWeek": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 6
+                }
+              },
+              "timeWindows": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "start",
+                    "end"
+                  ],
+                  "properties": {
+                    "start": {
+                      "type": "string",
+                      "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"
+                    },
+                    "end": {
+                      "type": "string",
+                      "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"
+                    }
+                  }
+                }
+              },
+              "requireFiles": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "skipIfFilesExist": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "requireEnv": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "skipIfEnv": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "retryAfterMs": {
+                "type": "integer",
+                "minimum": 5000,
+                "maximum": 2592000000
+              }
+            }
           }
         }
       },
@@ -106,6 +173,73 @@
           "discover": {
             "type": "boolean",
             "default": false
+          },
+          "conditions": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "onlyWhenIdle": {
+                "type": "boolean"
+              },
+              "daysOfWeek": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 6
+                }
+              },
+              "timeWindows": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "start",
+                    "end"
+                  ],
+                  "properties": {
+                    "start": {
+                      "type": "string",
+                      "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"
+                    },
+                    "end": {
+                      "type": "string",
+                      "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"
+                    }
+                  }
+                }
+              },
+              "requireFiles": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "skipIfFilesExist": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "requireEnv": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "skipIfEnv": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "retryAfterMs": {
+                "type": "integer",
+                "minimum": 5000,
+                "maximum": 2592000000
+              }
+            }
           }
         }
       }
@@ -131,6 +265,14 @@
     },
     "dream": {
       "label": "梦境"
+    },
+    "heartbeat.conditions": {
+      "label": "心跳执行条件",
+      "advanced": true
+    },
+    "dream.conditions": {
+      "label": "梦境执行条件",
+      "advanced": true
     }
   },
   "projectServices": {

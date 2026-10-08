@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+
 export type LoopStepResult = {
 	ok: boolean;
 	message: string;
@@ -37,6 +39,7 @@ export type LoopRunOptions = {
 	runStep: (prompt: string, step: number) => Promise<LoopStepResult>;
 	writeEvent: (event: LoopEvent) => Promise<void>;
 	readControl?: () => Promise<LoopControlAction>;
+	signal?: AbortSignal;
 };
 
 const DONE_MARKER = /^\s*PI_LOOP_DONE\s*$/im;
@@ -56,7 +59,7 @@ export async function runLoop(options: LoopRunOptions): Promise<LoopRunResult> {
 		if (Date.now() >= deadlineMs) {
 			return budgetExhausted(step - 1, startedAt, lastResult);
 		}
-		const control = await waitWhilePaused(options, step, startedAt);
+		const control = await waitWhilePaused(options, step, startedAt, deadlineMs);
 		if (control) return control;
 		await options.writeEvent({
 			runId: options.runId,
@@ -67,8 +70,8 @@ export async function runLoop(options: LoopRunOptions): Promise<LoopRunResult> {
 		});
 		const result = await options.runStep(prompt, step);
 		lastResult = result;
-		if (!result.ok) {
-			const cancelled = await isCancelRequested(options);
+		const cancelled = await isCancelRequested(options);
+		if (!result.ok || cancelled) {
 			await options.writeEvent({
 				runId: options.runId,
 				step,
@@ -139,15 +142,14 @@ export async function runLoop(options: LoopRunOptions): Promise<LoopRunResult> {
 }
 
 async function isCancelRequested(options: LoopRunOptions): Promise<boolean> {
-	return options.readControl ? (await options.readControl()) === "cancel" : false;
+	return options.signal?.aborted === true || (options.readControl ? (await options.readControl()) === "cancel" : false);
 }
 
-async function waitWhilePaused(options: LoopRunOptions, step: number, startedAt: number): Promise<LoopRunResult | null> {
+async function waitWhilePaused(options: LoopRunOptions, step: number, startedAt: number, deadlineMs: number): Promise<LoopRunResult | null> {
 	const readControl = options.readControl;
-	if (!readControl) return null;
 	let pausedEventWritten = false;
 	for (;;) {
-		const action = await readControl();
+		const action = options.signal?.aborted ? "cancel" : readControl ? await readControl() : "none";
 		if (action === "cancel") {
 			await options.writeEvent({
 				runId: options.runId,
@@ -166,6 +168,7 @@ async function waitWhilePaused(options: LoopRunOptions, step: number, startedAt:
 				outcome: "cancelled",
 			};
 		}
+		if (Date.now() >= deadlineMs) return budgetExhausted(step - 1, startedAt, undefined);
 		if (action !== "pause") return null;
 		if (!pausedEventWritten) {
 			pausedEventWritten = true;
@@ -177,7 +180,11 @@ async function waitWhilePaused(options: LoopRunOptions, step: number, startedAt:
 				createdAt: new Date().toISOString(),
 			});
 		}
-		await sleep(1_000);
+		try {
+			await delay(Math.min(1_000, deadlineMs - Date.now()), undefined, { signal: options.signal });
+		} catch (error) {
+			if (!options.signal?.aborted) throw error;
+		}
 	}
 }
 
@@ -262,10 +269,4 @@ function formatLoopSummary(outcome: LoopRunResult["outcome"], stepCount: number,
 						? "达到预算停止"
 						: "执行失败";
 	return [`[长任务] ${label} · ${stepCount} 轮`, message.trim()].filter(Boolean).join("\n\n");
-}
-
-function sleep(ms: number): Promise<void> {
-	return new Promise((resolve) => {
-		setTimeout(resolve, ms);
-	});
 }

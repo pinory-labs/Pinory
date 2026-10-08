@@ -58,8 +58,10 @@ export type AppWorkspaceTab = {
   id: string;
   definition: AppDefinition;
   connection?: AppConnection;
-  navigation?: { path: string; type: "file" | "folder"; revision: number };
+  /** Opaque navigation payload interpreted by the App that receives it. */
+  navigation?: AppNavigation;
 };
+export type AppNavigation = Record<string, unknown> & { revision?: number };
 export type AppSnapshot = { revision: number; storageVersion: number; state: unknown; updatedAt: string };
 export type AppConnection = {
   token: string;

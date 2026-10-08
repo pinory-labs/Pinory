@@ -93,14 +93,19 @@ test("plugin service imports in a Runner worker and its host API binds project a
     globalThis.__pinoryFixturePluginImported = true;
     console.log('plugin console output must not corrupt RPC');
     export async function start({pinory,cwd}) {
+      for (const capability of ['app-run','browser-control']) await pinory.security.enforceExecution({capability,resourceKind:'generic',resource:'fixture'});
+      let unknownRejected = false; try { await pinory.security.enforceExecution({capability:'unknown-fixture'}); } catch { unknownRejected=true; }
       const result = await pinory.security.runCommand({executable:process.execPath,arguments:['-e','process.stdout.write("command-value")'],capability:'file-read',constraints:{runner:'local'}});
       let rejected = false; try { await pinory.security.runCommand({executable:process.execPath,cwd:join(cwd,'..','outside-project')}); } catch { rejected=true; }
-      writeFileSync(join(cwd,'started.json'),JSON.stringify({pid:process.pid,result,rejected}));
+      writeFileSync(join(cwd,'started.json'),JSON.stringify({pid:process.pid,result,rejected,unknownRejected}));
     }
     export function stop({cwd}) {writeFileSync(join(cwd,'stopped'),'yes');}`);
   const runtime = getSecurityRuntime(root);
   const authorization = fixtureAuthorization(root, "plugin.load", runtime.broker);
   runtime.broker.addGrant({ scope: "session", effect: "allow", principalId: "fixture-plugin", sessionId: "worker-session", capability: "process.exec" });
+  for (const capability of ["app.load", "browser.control"] as const) {
+    runtime.broker.addGrant({ scope: "session", effect: "allow", principalId: "fixture-plugin", sessionId: "worker-session", capability });
+  }
   let service: Awaited<ReturnType<typeof createExtensionServiceWorker>> | undefined;
   try {
     service = await createExtensionServiceWorker({ projectDir: root, pluginId: "fixture-plugin", serviceId: "service", pluginPath,
@@ -108,6 +113,7 @@ test("plugin service imports in a Runner worker and its host API binds project a
     await service.start(); const value = JSON.parse(readFileSync(join(root, "started.json"), "utf8"));
     assert.notEqual(value.pid, process.pid); assert.equal((globalThis as any).__pinoryFixturePluginImported, undefined);
     assert.equal(value.result.stdout, "command-value"); assert.equal(value.result.backend, "restricted-local"); assert.equal(value.rejected, true);
+    assert.equal(value.unknownRejected, true);
     await service.stop("shutdown"); assert.equal(readFileSync(join(root, "stopped"), "utf8"), "yes"); service = undefined;
   } finally { await service?.stop("shutdown").catch(() => {}); clearSecurityRuntime(root); rmSync(root, { recursive: true, force: true }); }
 });

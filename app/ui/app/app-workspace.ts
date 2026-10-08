@@ -1,5 +1,5 @@
 import { computed, onScopeDispose, ref, watch, type Ref } from "vue";
-import type { AppWorkspaceTab } from "../../shared/apps";
+import type { AppNavigation, AppWorkspaceTab } from "../../shared/apps";
 import type { AppConnection, AppDefinition, AppSnapshot } from "./types";
 
 /** Own the App catalog, tabs and connection lifetimes independently of chat state. */
@@ -148,7 +148,7 @@ export function useAppWorkspace(options: {
     void closeApp(connection.definition.key, true);
   }
 
-  async function navigateApp(app: AppDefinition, navigation?: { path: string; type: "file" | "folder" }) {
+  async function navigateApp(app: AppDefinition, navigation?: AppNavigation) {
     const revision = projectRevision;
     await openApp(app);
     if (disposed || revision !== projectRevision || !navigation) return;
