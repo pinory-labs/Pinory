@@ -1,12 +1,27 @@
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, existsSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 const root = mkdtempSync(join(tmpdir(), "pinory-extension-work-"));
 process.env.PINORY_HOME = join(root, "home"); process.env.PINORY_CACHE_DIR = join(root, "cache");
-const { startExtensionWork, readExtensionWork, cancelExtensionWork } = await import("./extension-ai.ts");
-after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+const { startExtensionWork, readExtensionWork, cancelExtensionWork, captureExtensionOrigin, releaseExtensionOrigin, releaseExtensionViewOrigins } = await import("./extension-ai.ts");
+const { withSecurityContext } = await import("./security/context.ts");
+const { getRpcSession, startRpcSession, destroyAllRpcSessions } = await import("./rpc-manager.ts");
+const { resolveSessionPath } = await import("./session-reader.ts");
+const { createAgentProvider } = await import("../../scripts/fixtures/agent-provider.ts");
+after(async () => { await destroyAllRpcSessions(); rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+const owner = { projectDir: root, extensionKind: "app" as const, extensionId: "fixture", instanceId: "view-a" };
+async function settled(projectDir: string, id: string) {
+  const deadline = Date.now() + 20000;
+  for (;;) {
+    const work = readExtensionWork(projectDir, id);
+    if (["completed", "failed", "cancelled"].includes(work.status)) return work;
+    assert.ok(Date.now() < deadline, JSON.stringify(work));
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+}
 test("queued work cancels before creating a session and freezes a copy of its context", async () => {
   const projectDir = join(root, "project"); mkdirSync(projectDir);
   const context = { draft: "original" };
@@ -15,9 +30,92 @@ test("queued work cancels before creating a session and freezes a copy of its co
   const cancelled = await cancelExtensionWork(projectDir, work.id);
   assert.equal(cancelled.status, "cancelled"); assert.deepEqual(cancelled.context, { draft: "original" });
   await new Promise(resolve => setTimeout(resolve, 100));
-  const result = readExtensionWork(projectDir, work.id); assert.equal(result.status, "cancelled"); assert.equal(result.sessionId, undefined);
+  const result = readExtensionWork(projectDir, work.id); assert.equal(result.status, "cancelled"); assert.equal(result.sessionId, work.sessionId); assert.ok(work.sessionId);
+  assert.equal(getRpcSession(work.sessionId), undefined); assert.equal(await resolveSessionPath(work.sessionId), null);
   assert.throws(() => readExtensionWork(join(root, "other"), work.id), /unavailable/);
 });
 test("invalid and oversized requests fail before acceptance", () => {
   for (const text of ["", " ", "x".repeat(100001)]) assert.throws(() => startExtensionWork({ projectDir: root, extensionId: "fixture", extensionKind: "plugin", text }), /Invalid/);
+  for (const originId of ["", " ", 123] as unknown as string[]) assert.throws(() => startExtensionWork({ ...owner, originId, text: "reply" }), /retargeted/);
+  for (const context of ["x".repeat(256001), { bigint: 1n }, () => {}]) assert.throws(() => captureExtensionOrigin({ ...owner, context }), /Invalid Agent context/);
+  assert.throws(() => captureExtensionOrigin({ ...owner, sessionId: "" }), /Invalid Agent target/);
+  assert.throws(() => captureExtensionOrigin({ ...owner, createSession: "yes" as unknown as boolean }), /Invalid Agent target/);
+});
+
+test("capturing has no session side effects and cancelled replies consume the original address once", async () => {
+  const context = { selected: { path: "a.txt" } }, sessionId = randomUUID();
+  const origin = captureExtensionOrigin({ ...owner, sessionId, createSession: true, context });
+  context.selected.path = "b.txt";
+  assert.equal(getRpcSession(sessionId), undefined); assert.equal(await resolveSessionPath(sessionId), null);
+  const work = startExtensionWork({ ...owner, originId: origin.id, text: "reply" });
+  assert.equal(work.sessionId, sessionId); assert.equal(work.originId, origin.id); assert.deepEqual(work.context, { selected: { path: "a.txt" } });
+  assert.throws(() => startExtensionWork({ ...owner, originId: origin.id, text: "again" }), /unavailable/);
+  await cancelExtensionWork(root, work.id);
+});
+
+test("origins bind extension kind, identity, project and view without being consumed by foreign calls", async () => {
+  const origin = captureExtensionOrigin(owner);
+  for (const other of [{ ...owner, extensionKind: "plugin" as const }, { ...owner, extensionId: "other" }, { ...owner, projectDir: join(root, "other") }, { ...owner, instanceId: "view-b" }, { ...owner, instanceId: undefined }]) {
+    assert.throws(() => startExtensionWork({ ...other, originId: origin.id, text: "stolen" }), /unavailable/);
+    assert.throws(() => releaseExtensionOrigin(other, origin.id), /unavailable/);
+  }
+  const work = startExtensionWork({ ...owner, originId: origin.id, text: "owned" });
+  assert.equal(work.sessionId, origin.sessionId); await cancelExtensionWork(root, work.id);
+});
+
+test("captured destinations reject retargeting, context replacement and invalid text before consumption", async () => {
+  const origin = captureExtensionOrigin(owner);
+  for (const extra of [{ sessionId: "other" }, { createSession: true }, { context: {} }]) assert.throws(() => startExtensionWork({ ...owner, originId: origin.id, text: "reply", ...extra }), /retargeted/);
+  assert.throws(() => startExtensionWork({ ...owner, originId: origin.id, text: "" }), /Invalid/);
+  const work = startExtensionWork({ ...owner, originId: origin.id, text: "valid" }); await cancelExtensionWork(root, work.id);
+});
+
+test("abandoned and closed-view origins become unusable while other views retain their addresses", async () => {
+  const released = captureExtensionOrigin(owner), closed = captureExtensionOrigin(owner);
+  const otherOwner = { ...owner, instanceId: "view-b" }, retained = captureExtensionOrigin(otherOwner);
+  releaseExtensionOrigin(owner, released.id); releaseExtensionViewOrigins(owner.instanceId);
+  for (const origin of [released, closed]) assert.throws(() => startExtensionWork({ ...owner, originId: origin.id, text: "late" }), /unavailable/);
+  const work = startExtensionWork({ ...otherOwner, originId: retained.id, text: "valid" }); await cancelExtensionWork(root, work.id);
+});
+
+test("backend captures inherit the initiating session only within their own project", async () => {
+  const first = withSecurityContext({ projectDir: root, sessionId: "session-a" }, () => captureExtensionOrigin(owner));
+  const work = withSecurityContext({ projectDir: root, sessionId: "session-b" }, () => startExtensionWork({ ...owner, originId: first.id, text: "late reply" }));
+  assert.equal(work.sessionId, "session-a"); await cancelExtensionWork(root, work.id);
+  const foreign = withSecurityContext({ projectDir: join(root, "foreign"), sessionId: "foreign-session" }, () => captureExtensionOrigin(owner));
+  assert.notEqual(foreign.sessionId, "foreign-session"); releaseExtensionOrigin(owner, foreign.id);
+});
+
+test("an existing-session target that is missing fails without creating or choosing another session", async () => {
+  const sessionId = randomUUID(), origin = captureExtensionOrigin({ ...owner, sessionId });
+  const work = startExtensionWork({ ...owner, originId: origin.id, text: "must not recreate" });
+  const final = await settled(root, work.id); assert.equal(final.status, "failed"); assert.match(final.error!, /目标会话不存在/);
+  assert.equal(final.sessionId, sessionId); assert.equal(getRpcSession(sessionId), undefined); assert.equal(await resolveSessionPath(sessionId), null);
+});
+
+test("real Agent creates the exact blank target, accepts a live unpersisted target and preserves delayed reply context", { timeout: 60000 }, async () => {
+  const projectDir = join(root, "runtime"); mkdirSync(projectDir);
+  const provider = await createAgentProvider(process.env.PINORY_HOME!);
+  const { getSecurityRuntime, clearSecurityRuntime } = await import("./security/runtime.ts");
+  getSecurityRuntime(projectDir).broker.addGrant({ effect: "allow", scope: "project", projectId: projectDir, principalId: "*", capability: "net.connect", resourceKind: "network", resourcePattern: "*" });
+  const own = { ...owner, projectDir }, sessionId = randomUUID();
+  try {
+    const options = { ...own, sessionId, createSession: true, text: "first app message", context: { draft: "original" } };
+    const work = startExtensionWork(options); options.text = "mutated"; options.sessionId = randomUUID(); options.context.draft = "changed";
+    assert.equal(work.sessionId, sessionId);
+    const final = await settled(projectDir, work.id); assert.equal(final.status, "completed", final.error);
+    assert.equal(getRpcSession(sessionId)?.sessionId, sessionId); assert.ok(existsSync((await resolveSessionPath(sessionId))!));
+    const userMessages = JSON.stringify(provider.requests.at(-1)?.messages.filter(message => message.role === "user"));
+    assert.match(userMessages, /first app message/); assert.doesNotMatch(userMessages, /mutated|changed/);
+    const blankId = randomUUID();
+    await startRpcSession(blankId, "", projectDir, [], { newSessionId: blankId });
+    assert.equal(await resolveSessionPath(blankId), null);
+    const origin = captureExtensionOrigin({ ...own, sessionId: blankId, context: { file: "before.txt" } });
+    const reply = withSecurityContext({ projectDir, sessionId }, () => startExtensionWork({ ...own, originId: origin.id, text: "delayed app reply" }));
+    const finished = await settled(projectDir, reply.id); assert.equal(finished.status, "completed", finished.error); assert.equal(finished.sessionId, blankId);
+    assert.match(JSON.stringify(provider.requests.at(-1)), /before.txt/);
+    assert.doesNotMatch(JSON.stringify(getRpcSession(sessionId)?.inner.messages), /delayed app reply/);
+    const foreign = startExtensionWork({ ...owner, sessionId: blankId, text: "wrong project" });
+    assert.match((await settled(root, foreign.id)).error!, /其它项目/);
+  } finally { await destroyAllRpcSessions(); await provider.close(); clearSecurityRuntime(projectDir); }
 });

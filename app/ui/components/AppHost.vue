@@ -9,15 +9,15 @@ import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge";
 import type { AppConnection, AppHostEvent } from "../../shared/apps";
 import { renderAppResource } from "../../shared/app-resource";
-const props = defineProps<{ connection: AppConnection; projectId: string; projectPath: string; sessionId?: string; navigation?: Record<string, unknown>; dark?: boolean; active?: boolean; refreshKey?: number }>();
-const emit = defineEmits<{ close: []; compose: [text: string]; dirty: [value: boolean]; invalidated: [message: string] }>();
+const props = defineProps<{ connection: AppConnection; projectId: string; projectPath: string; sessionId?: string; sessionPending?: boolean; navigation?: Record<string, unknown>; dark?: boolean; active?: boolean; refreshKey?: number }>();
+const emit = defineEmits<{ close: []; compose: [text: string]; dirty: [value: boolean]; invalidated: [message: string]; agentWork: [work: Record<string, unknown>] }>();
 const frame = ref<HTMLIFrameElement | null>(null), error = ref("");
 const controller = new AbortController();
 let bridge: AppBridge | undefined, mounted = true;
 const json = (value: unknown) => JSON.parse(JSON.stringify(value));
 const hostContext = () => ({ theme: props.dark ? "dark" as const : "light" as const, displayMode: "fullscreen" as const, availableDisplayModes: ["fullscreen" as const], locale: "zh-CN",
   "pinory": json({ project: { id: props.projectId, path: props.projectPath }, packageId: props.connection.definition.packageId, instanceId: props.connection.instanceId,
-    sessionId: props.sessionId,
+    sessionId: props.sessionId, sessionPending: props.sessionPending === true,
     config: props.connection.definition.config.effective, active: props.active !== false, navigation: props.navigation, refreshKey: props.refreshKey,
     httpBaseUrl: new URL("_api/", location.origin + props.connection.sourceUrl).href }) });
 async function api(route: string, body: unknown = {}, signal?: AbortSignal) {
@@ -31,7 +31,7 @@ async function consume(event: AppHostEvent) {
   if (!bridge) return;
   if (event.type === "invalidated") { emit("invalidated", "应用已停用或更新"); return; }
   if (event.type === "notification") await bridge.notification(event.notification as any);
-  if (event.type === "agent-work") await bridge.notification({ method: "pinory/notifications/agent-work", params: event.work } as any);
+  if (event.type === "agent-work") { emit("agentWork", { ...event.work, projectId: props.projectId }); await bridge.notification({ method: "pinory/notifications/agent-work", params: event.work } as any); }
   if (event.type === "ui-call") {
     try { await api("ui", { requestId: event.requestId, result: await bridge.callTool({ name: event.name, arguments: event.arguments }, { timeout: 25_000 }) }); }
     catch (caught) { await api("ui", { requestId: event.requestId, error: caught instanceof Error ? caught.message : String(caught) }); }
@@ -66,6 +66,15 @@ async function mount() {
   bridge.oncalltool = async (params, extra) => {
     if (params.name === "pinory.view.compose") { if (typeof params.arguments?.text !== "string") throw new Error("Invalid compose text"); emit("compose", params.arguments.text); return {content: []}; }
     if (params.name === "pinory.view.close") { emit("close"); return { content: [] }; }
+    if (params.name === "pinory.agent.capture") {
+      const origin = await api("agent", { capture: true, sessionId: props.sessionId || undefined, createSession: props.sessionPending === true || !props.sessionId, context: params.arguments?.context });
+      return { content: [], structuredContent: origin };
+    }
+    if (params.name === "pinory.agent.release" || params.name === "pinory.agent.reply") {
+      if (typeof params.arguments?.originId !== "string") throw new Error("Missing Agent origin");
+      const work = await api("agent", { originId: params.arguments.originId, ...(params.name === "pinory.agent.release" ? { release: true } : { text: params.arguments.text }) });
+      return { content: [], structuredContent: work };
+    }
     if (["pinory.agent.read", "pinory.agent.cancel"].includes(params.name)) {
       if (typeof params.arguments?.requestId !== "string") throw new Error("Missing Agent requestId");
       const work = await api("agent", { requestId: params.arguments.requestId, cancel: params.name === "pinory.agent.cancel" });
@@ -79,7 +88,7 @@ async function mount() {
   bridge.onmessage = async params => {
     const text = params.content.map(item => item.type === "text" ? item.text : item.type === "resource_link" ? item.uri : "").filter(Boolean).join("\n");
 
-    const work = await api("agent", { text, sessionId: props.sessionId }); return { _meta: { "pinory/requestId": work.id, "pinory/sessionId": work.sessionId } };
+    const work = await api("agent", { text, sessionId: props.sessionId || undefined, createSession: props.sessionPending === true || !props.sessionId }); return { _meta: { "pinory/requestId": work.id, "pinory/sessionId": work.sessionId } };
   };
   bridge.onerror = caught => { error.value = caught.message; };
   bridge.setNotificationHandler("notifications/tools/list_changed", () => { void publishTools().catch(caught => { error.value = String(caught); }); });
@@ -90,7 +99,7 @@ async function mount() {
   if (!content) throw new Error("MCP App UI resource is not HTML");
   frame.value!.srcdoc = renderAppResource(content.text, new URL(props.connection.sourceUrl, location.origin).href, content._meta?.ui);
 }
-watch(() => [props.dark, props.active, props.navigation, props.refreshKey, props.sessionId], () => bridge?.setHostContext(hostContext()), { deep: true });
+watch(() => [props.dark, props.active, props.navigation, props.refreshKey, props.sessionId, props.sessionPending], () => bridge?.setHostContext(hostContext()), { deep: true });
 onMounted(() => { void mount().catch(caught => { error.value = caught instanceof Error ? caught.message : String(caught); }); });
 onBeforeUnmount(() => { mounted = false; controller.abort(); void bridge?.teardownResource({}, { timeout: 1000 }).catch(() => {}).finally(() => bridge?.close()); });
 </script>

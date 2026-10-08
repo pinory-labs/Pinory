@@ -9,7 +9,7 @@ import { agentDir } from "../core/paths.ts";
 import { isSettingsRecord } from "../core/extension-settings.ts";
 import { removePathTransaction } from "../core/plugin-transaction.ts";
 import { AppUnavailable, appMcp, notifyApp, appView, closeAppConnection, disconnectAppUi, getAppConnection, getAppConnectionById, invalidateAppConnections, openAppConnection, subscribeApp } from "../core/apps/service.ts";
-import { startExtensionWork, readExtensionWork, cancelExtensionWork } from "../core/extension-ai.ts";
+import { startExtensionWork, readExtensionWork, cancelExtensionWork, captureExtensionOrigin, releaseExtensionOrigin } from "../core/extension-ai.ts";
 import { callExtensionServerApi, callExtensionHttpApi } from "./extension-server-api.ts";
 import { appVisibleMcpTool } from "../shared/mcp-policy.ts";
 
@@ -205,14 +205,21 @@ export async function handleAppApi(options: {
       json(200, {ok: true});
     } else if (url.pathname === "/api/apps/agent") {
       const connection = getAppConnection(token);
-      if (typeof body.requestId === "string") {
+      const owner = { projectDir: connection.projectDir, extensionKind: "app" as const, extensionId: connection.packageId, instanceId: connection.id };
+      if (body.capture === true) {
+        json(200, captureExtensionOrigin({ ...owner, sessionId: body.sessionId as string | undefined, createSession: body.createSession as boolean | undefined, context: body.context ?? connection.context }));
+      } else if (body.release === true) {
+        if (typeof body.originId !== "string") throw new Error("Missing Agent origin");
+        releaseExtensionOrigin(owner, body.originId); json(200, {ok: true});
+      } else if (typeof body.requestId === "string") {
         const work = readExtensionWork(connection.projectDir, body.requestId);
         if (work.instanceId !== connection.id) throw new Error("Agent request belongs to another instance");
         json(200, body.cancel ? await cancelExtensionWork(connection.projectDir, body.requestId) : work);
       } else {
         if (typeof body.text !== "string" || !body.text.trim() || body.text.length > 100_000 || body.sessionId !== undefined && typeof body.sessionId !== "string") throw new Error("Invalid Agent message");
-        json(202, startExtensionWork({projectDir: connection.projectDir, extensionKind: "app", extensionId: connection.packageId,
-          instanceId: connection.id, sessionId: body.sessionId as string | undefined, text: body.text, context: connection.context}, work => notifyApp(connection, {type: "agent-work", work})));
+        if (body.originId !== undefined && body.context !== undefined) throw new Error("A captured Agent origin cannot be retargeted");
+        json(202, startExtensionWork({ ...owner, originId: body.originId as string | undefined, sessionId: body.sessionId as string | undefined,
+          createSession: body.createSession as boolean | undefined, text: body.text, context: body.originId === undefined ? connection.context : undefined }, work => notifyApp(connection, {type: "agent-work", work})));
       }
     } else json(404, { error: "Unknown App route" });
 

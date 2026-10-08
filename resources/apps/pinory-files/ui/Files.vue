@@ -27,7 +27,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch, nextTick } from "vue";
-import { fileUrl, filesClient } from "./client";
+import { fileUrl, filesClient, type FilesClient } from "./client";
 type AppNavigation = { path: string; type: "file" | "folder"; revision: number };
 import type { FilePreview, ProjectFile } from "./types";
 import FileWorkspace from "./FileWorkspace.vue";
@@ -63,7 +63,7 @@ function requestPreview(entry: ProjectFile) {
   if (dirty.value || saving.value) { pending.value = { entry }; return; }
   void loadPreview(entry);
 }
-async function loadPreview(entry: ProjectFile) {
+async function loadPreview(entry: ProjectFile, preserveStatus = false) {
   const revision = ++requestRevision;
   const projectId = props.projectId;
   try {
@@ -77,7 +77,7 @@ async function loadPreview(entry: ProjectFile) {
     preview.value = result; previewPath.value = entry.path; draft.value = result.content ?? "";
     editing.value = false; wrap.value = props.config.previewWrap !== false;
     mode.value = result.language === "markdown" || result.kind === "docx" ? "preview" : "source";
-    status.value = ""; failed.value = false;
+    if (!preserveStatus) { status.value = ""; failed.value = false; }
   } catch (caught) {
     if (!alive || revision !== requestRevision) return;
     failed.value = true; status.value = `预览失败：${caught instanceof Error ? caught.message : String(caught)}`;
@@ -126,7 +126,8 @@ watch(() => props.navigation?.revision, () => {
 async function refreshPreview() {
   if (!preview.value || dirty.value) return;
   previewRefreshPending = false;
-  await loadPreview({ path: previewPath.value, type: "file", name: preview.value.name, depth: 0, canDelete: false });
+  // Background file refreshes must not erase a running operation or its result.
+  await loadPreview({ path: previewPath.value, type: "file", name: preview.value.name, depth: 0, canDelete: false }, true);
 }
 watch(() => props.refreshKey, () => { previewRefreshPending = true; void refreshPreview(); });
 watch(dirty, value => { if (!value && previewRefreshPending) void refreshPreview(); });
@@ -135,8 +136,15 @@ let polishController: AbortController | undefined;
 function readContext() { return { path: previewPath.value, draft: draft.value, revision: preview.value?.revision, dirty: dirty.value }; }
 watch([draft, previewPath], () => { void filesClient().updateContext(readContext()); });
 async function askAnalysis() {
-  try { await filesClient().updateContext(readContext()); const result = await filesClient().ask("分析当前选中的文件，结合引用的草稿与文件内容说明。"); agentRequestId.value = String(result._meta?.["pinory/requestId"] ?? ""); status.value = "正在分析当前文件…"; failed.value = false; }
+  let origin: Awaited<ReturnType<FilesClient["captureAgent"]>> | undefined;
+  try {
+    origin = await filesClient().captureAgent(readContext());
+    const result = await origin.reply("分析当前选中的文件，结合引用的草稿与文件内容说明。");
+    agentRequestId.value = String(result._meta?.["pinory/requestId"] ?? ""); status.value = "正在分析当前文件…"; failed.value = false;
+    workChanged(await filesClient().readWork(agentRequestId.value) as Record<string, unknown>);
+  }
   catch (error) { status.value = String(error); failed.value = true; }
+  finally { await origin?.release().catch(() => {}); }
 }
 async function polish() {
   if (!preview.value?.revision || aiPending.value) return;

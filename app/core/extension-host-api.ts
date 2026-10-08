@@ -93,7 +93,9 @@ import { replaceManagedResource, type ManagedResourceReplaceOptions, type Manage
 
 export type PinoryHostApi = {
   agent: {
-    start: (options: { text: string; sessionId?: string; context?: unknown; onUpdate?: (work: import("./extension-ai.ts").ExtensionWork) => void }) => Promise<import("./extension-ai.ts").ExtensionWork>;
+    capture: (options?: { sessionId?: string; createSession?: boolean; context?: unknown }) => Promise<import("./extension-ai.ts").ExtensionAgentOrigin>;
+    release: (originId: string) => Promise<void>;
+    start: (options: { text: string; sessionId?: string; createSession?: boolean; originId?: string; context?: unknown; onUpdate?: (work: import("./extension-ai.ts").ExtensionWork) => void }) => Promise<import("./extension-ai.ts").ExtensionWork>;
     read: (requestId: string) => Promise<import("./extension-ai.ts").ExtensionWork>;
     cancel: (requestId: string) => Promise<import("./extension-ai.ts").ExtensionWork>;
   };
@@ -227,7 +229,9 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
       return generateExtensionText(cwd, value, async url => { await authorizeExtensionExecution({ projectDir: cwd, source: extensionKind, capability: "network-access", operation: "ai.generate", resourceKind: "network", resource: url, networkHost: url, signal: value.signal }); });
     } },
     agent: {
-      start: async value => { available(); const { startExtensionWork } = await import("./extension-ai.ts"); return startExtensionWork({ projectDir: cwd, extensionId: options.extensionId, extensionKind, text: value.text, sessionId: value.sessionId, context: value.context }, value.onUpdate); },
+      capture: async (value = {}) => { available(); return (await import("./extension-ai.ts")).captureExtensionOrigin({ ...value, projectDir: cwd, extensionId: options.extensionId, extensionKind }); },
+      release: async id => { available(); (await import("./extension-ai.ts")).releaseExtensionOrigin({ projectDir: cwd, extensionId: options.extensionId, extensionKind }, id); },
+      start: async value => { available(); const { startExtensionWork } = await import("./extension-ai.ts"); return startExtensionWork({ projectDir: cwd, extensionId: options.extensionId, extensionKind, text: value.text, sessionId: value.sessionId, createSession: value.createSession, originId: value.originId, context: value.context }, value.onUpdate); },
       read: ownWork,
       cancel: async id => { await ownWork(id); return (await import("./extension-ai.ts")).cancelExtensionWork(cwd, id); }
     },

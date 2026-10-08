@@ -72,6 +72,40 @@ test("App RPC transport does not request load approval in manual mode", { timeou
   assert.equal(getSecurityRuntime(directory).approvals.list().length, 0);
 });
 
+test("App Agent origins bind the real view and project, reject replacement and are consumed once", async t => {
+  const directory = project("agent-origins"); install(directory);
+  const post = await serve(t, directory);
+  const first = openAppConnection(directory, "p", "rpc-fixture:main"), second = openAppConnection(directory, "p", "rpc-fixture:main");
+  const foreignDir = project("foreign-origins"); install(foreignDir);
+  const foreign = openAppConnection(foreignDir, "foreign", "rpc-fixture:main");
+  t.after(() => { for (const view of [first, second, foreign]) closeAppConnection(view.token); });
+  const response = await post(first.token, { capture: true, sessionId: "blank-a", createSession: true, context: { draft: "original" } }, "agent");
+  assert.equal(response.status, 200); const origin = await response.json(); assert.equal(origin.sessionId, "blank-a");
+  for (const view of [second, foreign]) {
+    assert.equal((await post(view.token, { originId: origin.id, text: "stolen" }, "agent")).status, 400);
+    assert.equal((await post(view.token, { release: true, originId: origin.id }, "agent")).status, 400);
+  }
+  for (const extra of [{ sessionId: "b" }, { createSession: true }, { context: { draft: "replaced" } }]) {
+    assert.equal((await post(first.token, { originId: origin.id, text: "retargeted", ...extra }, "agent")).status, 400);
+  }
+  const accepted = await post(first.token, { originId: origin.id, text: "owned" }, "agent");
+  assert.equal(accepted.status, 202); const work = await accepted.json();
+  assert.equal(work.sessionId, "blank-a"); assert.deepEqual(work.context, { draft: "original" });
+  assert.equal((await post(first.token, { originId: origin.id, text: "repeated" }, "agent")).status, 400);
+  assert.equal((await post(second.token, { requestId: work.id }, "agent")).status, 400);
+  assert.equal((await post(first.token, { requestId: work.id, cancel: true }, "agent")).status, 200);
+});
+
+test("closing an App view releases its unused Agent origins", async t => {
+  const directory = project("closed-origins"); install(directory);
+  const post = await serve(t, directory), opened = openAppConnection(directory, "p", "rpc-fixture:main");
+  const origin = await (await post(opened.token, { capture: true }, "agent")).json();
+  closeAppConnection(opened.token);
+  const { startExtensionWork } = await import("../core/extension-ai.ts");
+  assert.throws(() => startExtensionWork({ projectDir: directory, extensionKind: "app", extensionId: "rpc-fixture", instanceId: opened.instanceId, originId: origin.id, text: "late" }), /unavailable/);
+  assert.equal((await post(opened.token, { originId: origin.id, text: "late" }, "agent")).status, 410);
+});
+
 test("App host capability calls still require operation approval and closing cancels it", async t => {
   const directory = project("approval"); install(directory);
   writeProjectRuntimeSettings(directory, { approvalMode: "manual" });

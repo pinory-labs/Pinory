@@ -4,6 +4,7 @@ import { resolveApp } from "./registry.ts";
 import { resolveExtensionRuntimeEntry } from "../extension-assets.ts";
 import { createMcpConnection, type HostMcpConnection } from "../mcp-client.ts";
 import { createExtensionAuthorizer } from "../extension-authorization.ts";
+import { releaseExtensionViewOrigins } from "../extension-ai.ts";
 import { agentDir } from "../paths.ts";
 import type { AppConnection, AppDefinition, AppHostEvent } from "../../shared/apps.ts";
 export class AppUnavailable extends Error {}
@@ -47,6 +48,7 @@ export function notifyApp(connection: Connection, event: AppHostEvent) { for (co
 export function closeAppConnection(token: string): void {
   const connection = connections.get(token); if (!connection) return;
   connections.delete(token); connection.controller.abort();
+  releaseExtensionViewOrigins(connection.id);
   for (const call of connection.calls.values()) { clearTimeout(call.timer); call.reject(new AppUnavailable("App view closed")); }
   connection.calls.clear(); notifyApp(connection, { type: "invalidated" }); connection.listeners.clear();
   for (const [id, runtime] of runtimes) if (runtime.owners.delete(token) && !runtime.owners.size) {

@@ -131,22 +131,43 @@ UI 的业务工具与 Agent 工具调用相同业务函数。Core 不实现文�
 
 标准宿主上下文的 `pinory` 命名空间包含 `project`、`packageId`、`instanceId`、有效 `config`、`active`、`navigation`、`refreshKey` 和 `httpBaseUrl`。
 
-可选 `sessionId` 是宿主当前选中的会话。它变化时更新上下文；发送请求时冻结目标会话，后续切换不会把工作转移到其它会话。
+可选 `sessionId` 是宿主当前选中的会话，`sessionPending` 为 true 表示新建会话的占位 ID，还未启动 Agent。切换或新建聊天会更新这些字段，保留的 App 视图会看到新会话；已经提交的 Agent 工作以及已经捕获的操作来源仍属于原会话。
 
 - `instanceId` 标识一个打开的视图，不是协议会话 ID。切换聊天和隐藏保留实例，关闭撤销该实例的 UI 工具。
 - `updateModelContext` 只更新上下文。宿主保存它的副本；`structuredContent.dirty` 报告未保存状态，业务选择、草稿等由 App 自己定义。
-- `sendMessage` 提交 Agent 工作，绑定宿主接收时的会话、项目、视图和上下文快照。没有选中会话时创建项目会话；其它项目的会话或繁忙会话明确拒绝执行。
-- 标准消息回执确认接收；回执 `_meta` 中的 `pinory/requestId` 关联工作，`pinory/sessionId` 标识会话。它不代表工作完成。
+- `sendMessage`（薄 SDK 的 `ask`）适合立即发起请求，绑定宿主接收时的会话、项目、视图和上下文快照。空白会话用原占位 ID 创建；没有选中会话时生成新的项目会话。已存在的目标丢失、属于其它项目或正在执行时，工作明确失败，不能转投当前会话或静默重建。
+- 标准消息回执确认接收；回执 `_meta` 中的 `pinory/requestId` 关联工作，`pinory/sessionId` 从 queued 阶段起就标识固定会话。它不代表工作完成。
+- 异步业务完成后再回报，应在业务开始前调用 `pinory.agent.capture`（参数 `context` 可选），保存返回的 `{id, sessionId}`。捕获只保存来源，不创建会话或启动 Agent。完成后调用 `pinory.agent.reply({originId, text})`；回报只能使用这份来源，不能替换目标或上下文。成功接收消耗来源一次，重复提交拒绝；失败和取消的业务用 `pinory.agent.release({originId})` 释放未使用来源。薄 SDK 对应 `captureAgent(contextSnapshot?)`，返回 `reply(text)` 与 `release()`。
 - `pinory/notifications/agent-work` 通知关联工作状态、文本增量和结果。通过宿主工具 `pinory.agent.read`、`pinory.agent.cancel`（参数 `requestId`）或 `app_ui` 的 `request`、`cancel` 可读取和取消工作；薄 SDK 提供 `readWork`、`cancelWork`。
 - `pinory.view.compose` 和 `pinory.view.close` 是宿主通用工具约定，分别填写输入框和请求关闭视图。薄 SDK 提供 `compose`、`close`。
 
-视图关闭不自动取消已接收的 Agent 工作。后台业务工具和项目服务独立于界面。重新打开读取最新业务数据，未保存草稿的持久化由 App 决定。重新连接时恢复通知和读取；写操作不自动重放。
+来源绑定项目、扩展身份和发起视图，不能交给另一个视图或包使用。来源保存在当前宿主进程中，重启后失效；未使用来源最多 256 个，App 应及时释放放弃的操作。来源是回报地址，不是权限凭据，执行仍使用原扩展身份及已有执行策略。
+
+```ts
+const origin = await client.captureAgent({ selectedFile, draft });
+try {
+  const result = await performBusinessWork(); // 用户在这里切到 B 也不改变来源 A
+  const accepted = await origin.reply(`处理完成：${result}`);
+  const work = await client.readWork(String(accepted._meta?.["pinory/requestId"]));
+  // 通知可能早于回执到达，用 readWork 补读当前状态。
+} finally {
+  await origin.release().catch(() => {}); // 已接收时无需释放；视图已关闭时来源已回收
+}
+```
+
+直接使用官方 SDK 时，上述宿主工具通过标准 `app.callServerTool({name, arguments})` 调用，返回值在 `structuredContent`；检查 `isError`。不向标准 `ui/message` 添加自定义协议字段。示例笔记 App 展示了这种接法。
+
+视图关闭回收未使用来源，不自动取消已接收的 Agent 工作。已接收工作在原会话中继续，即使用户切换、新建聊天或关闭 App，也不自动选回原会话；完成时更新会话列表，仅刷新当前仍显示原会话的聊天内容。后台业务工具和项目服务独立于界面。重新打开读取最新业务数据，未保存草稿的持久化由 App 决定。重新连接时恢复通知和读取；写操作不自动重放。
 
 ## AI 与 HTTP
 
 完整 Agent 工作使用上面的消息路径，可以使用会话上下文和工具。独立推理使用共享扩展 Host SDK 的 `api.ai.generate({prompt, systemPrompt?, provider?, modelId?, maxTokens?, signal?, onText?})`，复用配置模型、凭据和供应商适配。它同样提供给插件，不创建聊天记录或工具执行循环。App 可把它封装为自己的 MCP 工具，也可以自行连接自己的 AI 服务。
 
-Node 扩展使用 `api.agent.start({text, sessionId?, context?, onUpdate?})`、`api.agent.read(requestId)`、`api.agent.cancel(requestId)` 执行完整 Agent 工作。读取和取消绑定原扩展身份；原生与 Worker 使用相同接口。工作状态为 queued/running/cancelling/cancelled/completed/failed，接收回执不等于完成。独立推理优先使用项目和全局默认模型，显式指定模型时必须同时给 provider 与 modelId。
+Node 扩展使用 `api.agent.start({text, sessionId?, createSession?, context?, onUpdate?})`、`api.agent.read(requestId)`、`api.agent.cancel(requestId)` 执行完整 Agent 工作。省略目标时，优先继承同项目调用上下文的会话，没有来源会话才生成新会话。显式目标默认必须存在；只有明确创建新会话或空白占位时才传 `createSession: true`。
+
+后台异步业务先 `const origin = await api.agent.capture({sessionId?, createSession?, context?})`，完成后 `api.agent.start({originId: origin.id, text, onUpdate?})`，不能同时传新目标或上下文。放弃操作调用 `api.agent.release(origin.id)`。来源捕获发起时的调用上下文；回报不重新读取后来调用的会话。读取、取消和来源操作绑定原扩展身份及项目；原生与 Worker 使用相同接口。UI 来源还绑定视图，不能作为后台来源转交给另一个调用者。
+
+工作状态为 queued/running/cancelling/cancelled/completed/failed，接收回执不等于完成。独立推理优先使用项目和全局默认模型，显式指定模型时必须同时给 provider 与 modelId。
 
 `ai.generate` 是宿主托管的模型网络访问，沿用统一扩展授权：记录真实扩展身份，检查 `net.connect`，使用项目中匹配该目标的授权。`approvalMode` 只接受 `smart`、`manual`、`off`；关闭确认不等于授予网络权限，也不能覆盖拒绝策略。开发和验证时应显式建立所需授权，不能通过不存在的模式或 App 专用放行分支跳过检查。App 自行实现的外部服务调用仍遵循扩展运行环境边界。
 

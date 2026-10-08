@@ -70,6 +70,8 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: 
       finally { inference.delete(id); }
     } },
     agent: {
+      capture: options => remote("agent.capture", options ?? {}),
+      release: originId => remote("agent.release", { originId }),
       async start(options) { const id = randomUUID(); if (options.onUpdate) agentUpdates.set(id, options.onUpdate);
         try { return await remote("agent.start", { ...options, onUpdate: undefined, subscriptionId: options.onUpdate ? id : undefined }); }
         catch (error) { agentUpdates.delete(id); throw error; }

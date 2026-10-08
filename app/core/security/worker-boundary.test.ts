@@ -97,7 +97,10 @@ test("plugin service imports in a Runner worker and its host API binds project a
       let unknownRejected = false; try { await pinory.security.enforceExecution({capability:'unknown-fixture'}); } catch { unknownRejected=true; }
       const result = await pinory.security.runCommand({executable:process.execPath,arguments:['-e','process.stdout.write("command-value")'],capability:'file-read',constraints:{runner:'local'}});
       let rejected = false; try { await pinory.security.runCommand({executable:process.execPath,cwd:join(cwd,'..','outside-project')}); } catch { rejected=true; }
-      writeFileSync(join(cwd,'started.json'),JSON.stringify({pid:process.pid,result,rejected,unknownRejected}));
+      const origin = await pinory.agent.capture({sessionId:'origin-a',context:{draft:'worker'}});
+      await pinory.agent.release(origin.id);
+      let originReleased = false; try { await pinory.agent.start({originId:origin.id,text:'must not run'}); } catch { originReleased=true; }
+      writeFileSync(join(cwd,'started.json'),JSON.stringify({pid:process.pid,result,rejected,unknownRejected,origin,originReleased}));
     }
     export function stop({cwd}) {writeFileSync(join(cwd,'stopped'),'yes');}`);
   const runtime = getSecurityRuntime(root);
@@ -114,6 +117,7 @@ test("plugin service imports in a Runner worker and its host API binds project a
     assert.notEqual(value.pid, process.pid); assert.equal((globalThis as any).__pinoryFixturePluginImported, undefined);
     assert.equal(value.result.stdout, "command-value"); assert.equal(value.result.backend, "restricted-local"); assert.equal(value.rejected, true);
     assert.equal(value.unknownRejected, true);
+    assert.equal(value.origin.sessionId, "origin-a"); assert.equal(value.originReleased, true);
     await service.stop("shutdown"); assert.equal(readFileSync(join(root, "stopped"), "utf8"), "yes"); service = undefined;
   } finally { await service?.stop("shutdown").catch(() => {}); clearSecurityRuntime(root); rmSync(root, { recursive: true, force: true }); }
 });

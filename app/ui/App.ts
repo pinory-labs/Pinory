@@ -5041,6 +5041,35 @@ export default defineComponent({
     }
 
 
+    async function handleAppAgentWork(work: Record<string, unknown>) {
+      const projectId = work.projectId, sessionId = work.sessionId;
+      if (projectId !== activeProjectId.value || typeof sessionId !== "string") return;
+      if (work.status === "running" && sessionId === activeSessionId.value && isBlankSession.value) {
+        isBlankSession.value = false;
+        blankSessionId.value = "";
+        if (!sessions.value.some(session => session.id === sessionId)) {
+          sessions.value = [{ id: sessionId, projectId: activeProjectId.value, title: "App 会话", time: formatEventTime(Date.now()), branch: "主线", depth: 0 }, ...sessions.value];
+        }
+        connectEvents(sessionId);
+      }
+      if (!["completed", "failed", "cancelled"].includes(String(work.status))) return;
+      const viewRevision = runtimeViewRevision;
+      try {
+        const response = await fetch(`/api/sessions?projectId=${encodeURIComponent(projectId)}`);
+        if (projectId !== activeProjectId.value) return;
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.json() as { sessions: Session[] };
+        if (projectId !== activeProjectId.value) return;
+        const completedSession = data.sessions.find(session => session.id === sessionId);
+        const localSessions = sessions.value.map(session => session.id === sessionId && completedSession ? completedSession : session);
+        sessions.value = mergeSessionLists(localSessions, data.sessions, projectId);
+        // Refresh only the view that still displays this request's original session.
+        if (isCurrentRuntimeView(sessionId, viewRevision) && !isBlankSession.value) await refreshActiveRuntime({ mergeMessages: true, forceReloadMessages: true, sessionId, viewRevision });
+      } catch (error) {
+        if (isCurrentRuntimeView(sessionId, viewRevision)) notice.value = `刷新 App 会话失败：${error instanceof Error ? error.message : String(error)}`;
+      }
+    }
+
     function createNewSession() {
       closeMobileDrawers();
       cancelBackgroundMessageLoad();
@@ -7452,6 +7481,7 @@ export default defineComponent({
       closeApp,
 
       handleAppInvalidated,
+      handleAppAgentWork,
       closeChatDrawer,
       addManualModel,
       apiOptions,

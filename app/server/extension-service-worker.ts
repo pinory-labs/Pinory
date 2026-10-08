@@ -99,6 +99,8 @@ export async function createExtensionServiceWorker(options: {
     worker = await RunnerWorker.start(getSecurityRuntime(projectDir).broker, authorization, plan, async (method, { value, signal }) => {
       if (controller.signal.aborted) throw new Error("Plugin worker is stopping");
       switch (method) {
+        case "agent.capture": return await withSecurityContext({ projectDir, chain, constraints, background: true, signal }, () => host.agent.capture(value));
+        case "agent.release": return await host.agent.release(value.originId);
         case "agent.start": return await withSecurityContext({ projectDir, chain, constraints, background: true, signal }, () => host.agent.start({ ...value,
           onUpdate: value.subscriptionId ? work => { void worker.rpc.call("agent.update", { id: value.subscriptionId, work }).catch(() => {}); } : undefined }));
         case "agent.read": return await host.agent.read(value.requestId);
