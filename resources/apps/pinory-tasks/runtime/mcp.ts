@@ -4,6 +4,7 @@ import { z } from "zod/v4";
 import { createAppServer, appResult, type AppMcpContext } from "../../../app-runtime/server.ts";
 import { handleTaskServerApi } from "./lib/server-api.ts";
 import { dataDir } from "./lib/task-domain.ts";
+import { heartbeatSettingsPatchSchema, dreamSettingsPatchSchema } from "./lib/task-settings.ts";
 const servers = new Map<string, ReturnType<typeof createAppServer>>();
 const draftSchema = z.object({ title: z.string(), mode: z.enum(["todo", "reminder", "agent"]), prompt: z.string().optional(),
   scheduleKind: z.enum(["none", "once", "interval", "preset", "cron"]), onceAt: z.string().optional(), everyMs: z.number().nullable().optional(), firstDelayMs: z.number().nullable().optional(),
@@ -21,11 +22,10 @@ export async function handleMcp(request: Request, context: AppMcpContext): Promi
       configure(mcp, changed) {
         const ui = { ui: { resourceUri } };
         mcp.registerTool("tasks.read", { description: "Read tasks, schedules, heartbeat, dream and recent runs in this project", inputSchema: z.object({}), _meta: ui, annotations: { readOnlyHint: true } }, async () => appResult(await call({ action: "read-config" })));
-        mcp.registerTool("tasks.manage", { description: "Create/edit/delete a task, generate a draft, change scheduler settings or execute/control a run. create-todo/create-draft need text; create-task needs draft; update-task/delete-task/run-task need taskId; run-control needs runId and actionValue. Heartbeat/dream edits use write-config with heartbeat/dream. A run-task response waits for execution to finish.",
-          inputSchema: z.object({ action: z.enum(["write-config", "create-draft", "create-todo", "create-task", "update-task", "delete-task", "run-control", "run-task"]),
+        mcp.registerTool("tasks.manage", { description: "Create/edit/delete a task, generate a draft, change App-owned heartbeat/dream settings or execute/control a run. create-todo/create-draft need text; create-task needs draft; update-task/delete-task/run-task need taskId; run-control needs runId and actionValue. Heartbeat/dream edits use write-settings with heartbeat/dream. Host service configuration is managed in extension settings. A run-task response waits for execution to finish.",
+          inputSchema: z.object({ action: z.enum(["write-settings", "create-draft", "create-todo", "create-task", "update-task", "delete-task", "run-control", "run-task"]),
             text: z.string().optional(), draft: draftSchema.optional(), taskId: z.string().optional(), title: z.string().optional(), completed: z.boolean().optional(), enabled: z.boolean().optional(),
-            tickIntervalMs: z.number().optional(), maxDuePerTick: z.number().optional(), dryRun: z.boolean().optional(), displayTriggeredMessages: z.boolean().optional(),
-            heartbeat: z.record(z.string(), z.unknown()).optional(), dream: z.record(z.string(), z.unknown()).optional(), runId: z.string().optional(), actionValue: z.enum(["pause", "resume", "cancel"]).optional()
+            heartbeat: heartbeatSettingsPatchSchema.optional(), dream: dreamSettingsPatchSchema.optional(), runId: z.string().optional(), actionValue: z.enum(["pause", "resume", "cancel"]).optional()
           }).passthrough(), _meta: ui }, async (args, extra) => {
           const result = await call(args, extra.mcpReq.signal); if (args.action !== "create-draft") changed(); return appResult(result);
         });

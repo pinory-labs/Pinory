@@ -5,8 +5,6 @@ export type ExtensionConfigHint = {
   placeholder?: string;
   sensitive?: boolean;
   advanced?: boolean;
-  /** Exclude this field or object subtree from the host's generated form. */
-  hidden?: boolean;
   multiline?: boolean;
   enumLabels?: Record<string, string>;
   itemEnumLabels?: Record<string, string>;

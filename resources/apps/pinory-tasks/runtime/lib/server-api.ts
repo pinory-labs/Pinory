@@ -6,7 +6,7 @@ import {
   deletePiTask,
   readPiTasksConfig,
   updatePiTask,
-  writePiTasksConfig
+  writePiTasksSettings
 } from "./task-config.ts";
 import { createTaskDraft } from "./task-draft.ts";
 import { runPiTask } from "../index.ts";
@@ -17,8 +17,10 @@ export async function handleTaskServerApi(request: ExtensionServerApiRequest): P
   switch (action) {
     case "read-config":
       return readPiTasksConfig(projectDir);
-    case "write-config":
-      return writePiTasksConfig(projectDir, request.body);
+    case "write-settings": {
+      const { action: _action, ...patch } = request.body;
+      return writePiTasksSettings(projectDir, patch);
+    }
     case "create-draft":
       return { draft: await createTaskDraft(readString(request.body, "text"), undefined, projectDir, request.signal) };
     case "create-todo":

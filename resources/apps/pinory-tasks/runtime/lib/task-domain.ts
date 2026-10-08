@@ -1,16 +1,14 @@
-import { extensionDataPath } from "../../../../plugin-runtime/extension-data.ts";
+import { APP_ID, MIN_TICK_INTERVAL_MS, dataDir, readTaskSettings, type TaskConditions, type TaskSettings } from "./task-settings.ts";
+export { APP_ID, MIN_TICK_INTERVAL_MS, dataDir } from "./task-settings.ts";
+export type { TaskConditions, TaskSettings } from "./task-settings.ts";
 import { getPinoryHostApi, type ChannelNotificationTarget } from "../../../../plugin-runtime/pinory-host.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 
-export const APP_ID = "pinory-tasks";
 export const BUILTIN_TASK_IDS = new Set(["heartbeat", "dream"]);
-export const MIN_TICK_INTERVAL_MS = 5_000;
 export const DEFAULT_LOOP_MAX_STEPS = 5;
 export const DEFAULT_LOOP_MAX_MINUTES = 15;
 const DEFAULT_TICK_INTERVAL_MS = 60_000;
-const DEFAULT_HEARTBEAT_INTERVAL_MS = 15 * 60_000;
-const DEFAULT_DREAM_INTERVAL_MS = 24 * 60 * 60_000;
 
 export type JsonObject = Record<string, unknown>;
 export type TaskKind = "heartbeat" | "dream" | "agent" | "reminder" | "todo";
@@ -39,17 +37,6 @@ export type TimeWindow = {
 	end: string;
 };
 
-export type TaskConditions = {
-	onlyWhenIdle?: boolean;
-	daysOfWeek?: number[];
-	timeWindows?: TimeWindow[];
-	requireFiles?: string[];
-	skipIfFilesExist?: string[];
-	requireEnv?: string[];
-	skipIfEnv?: string[];
-	retryAfterMs?: number;
-};
-
 export type Task = {
 	id: string;
 	title: string;
@@ -75,75 +62,21 @@ export type Task = {
 	};
 };
 
-export type TaskConfig = {
+export type TaskServiceConfig = {
 	enabled: boolean;
 	tickIntervalMs: number;
 	maxDuePerTick: number;
 	displayTriggeredMessages: boolean;
 	dryRun: boolean;
-	heartbeat: {
-		enabled: boolean;
-		intervalMs: number;
-		firstDelayMs: number;
-		prompt: string;
-		maxFailures: number;
-		conditions: TaskConditions;
-	};
-	dream: {
-		enabled: boolean;
-		intervalMs: number;
-		firstDelayMs: number;
-		prompt: string;
-		maxFailures: number;
-		conditions: TaskConditions;
-		govern: boolean;
-		discover: boolean;
-	};
 };
+export type TaskConfig = TaskServiceConfig & TaskSettings;
 
-const DEFAULT_HEARTBEAT_PROMPT = [
-	"你是 Pi 项目心跳巡检器，不是后台任务执行器。",
-	"只检查计划任务运行状态、连续失败、反复跳过、梦境结果，以及确实需要用户注意的后台事项。",
-	"没有需要用户处理的事情时，只输出 HEARTBEAT_OK。需要提醒时，输出一段简短、可执行的提醒。",
-	"不要从旧聊天里脑补任务，不要执行重活，不要进行破坏性修改。",
-].join("\n");
-
-const DEFAULT_DREAM_PROMPT = [
-	"你是 Pi 长期记忆治理器，不是聊天总结器。",
-	"",
-	"只根据本次任务消息里启用的梦境模式执行：",
-	"- 整理记忆：检查已有 local/global 记忆，合并重复、冲突、过细的长期记忆。",
-	"- 挖掘信息：从最近会话中提取稳定偏好、长期项目决策、可复用流程。",
-	"",
-	"每次梦境任务最多执行 3 条长期记忆写入、修改、合并或删除操作。优先使用当前项目已启用的长期记忆工具；没有可用记忆工具时跳过相关步骤，不要报错中断。",
-	"不要记录临时排错细节、失败命令、日志、路径噪声，也不要记录 token、cookie、密码、私钥、API key 等敏感信息。",
-	"无治理价值或无新增长期记忆时，输出一句简短说明。",
-].join("\n");
-
-const DEFAULT_CONFIG: TaskConfig = {
+const DEFAULT_SERVICE_CONFIG: TaskServiceConfig = {
 	enabled: true,
 	tickIntervalMs: DEFAULT_TICK_INTERVAL_MS,
 	maxDuePerTick: 1,
 	displayTriggeredMessages: true,
 	dryRun: false,
-	heartbeat: {
-		enabled: false,
-		intervalMs: DEFAULT_HEARTBEAT_INTERVAL_MS,
-		firstDelayMs: DEFAULT_HEARTBEAT_INTERVAL_MS,
-		prompt: DEFAULT_HEARTBEAT_PROMPT,
-		maxFailures: 3,
-		conditions: {},
-	},
-	dream: {
-		enabled: false,
-		intervalMs: DEFAULT_DREAM_INTERVAL_MS,
-		firstDelayMs: DEFAULT_DREAM_INTERVAL_MS,
-		prompt: DEFAULT_DREAM_PROMPT,
-		maxFailures: 3,
-		conditions: {},
-		govern: true,
-		discover: false,
-	},
 };
 
 export function safeId(value: string): string {
@@ -307,43 +240,14 @@ export function isObject(value: unknown): value is JsonObject {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function nestedSettings(raw: JsonObject, key: "heartbeat" | "dream"): JsonObject {
-	const value = raw[key];
-	return isObject(value) ? value : {};
-}
-
-export function normalizeConfig(raw: JsonObject): TaskConfig {
-	const heartbeat = nestedSettings(raw, "heartbeat");
-	const dream = nestedSettings(raw, "dream");
+function normalizeServiceConfig(raw: JsonObject): TaskServiceConfig {
 	return {
-		enabled: boolValue(raw.enabled, DEFAULT_CONFIG.enabled),
-		tickIntervalMs: numberInRange(raw.tickIntervalMs, DEFAULT_CONFIG.tickIntervalMs, MIN_TICK_INTERVAL_MS, 24 * 60 * 60_000),
-		maxDuePerTick: numberInRange(raw.maxDuePerTick, DEFAULT_CONFIG.maxDuePerTick, 1, 20),
-		displayTriggeredMessages: boolValue(raw.displayTriggeredMessages, DEFAULT_CONFIG.displayTriggeredMessages),
-		dryRun: boolValue(raw.dryRun, DEFAULT_CONFIG.dryRun),
-		heartbeat: {
-			enabled: boolValue(heartbeat.enabled, DEFAULT_CONFIG.heartbeat.enabled),
-			intervalMs: numberInRange(heartbeat.intervalMs, DEFAULT_CONFIG.heartbeat.intervalMs, MIN_TICK_INTERVAL_MS, 365 * 24 * 60 * 60_000),
-			firstDelayMs: numberInRange(heartbeat.firstDelayMs, DEFAULT_CONFIG.heartbeat.firstDelayMs, 0, 365 * 24 * 60 * 60_000),
-			prompt: DEFAULT_CONFIG.heartbeat.prompt,
-			maxFailures: numberInRange(heartbeat.maxFailures, DEFAULT_CONFIG.heartbeat.maxFailures, 0, 100),
-			conditions: normalizeConditions(heartbeat.conditions),
-		},
-		dream: {
-			enabled: boolValue(dream.enabled, DEFAULT_CONFIG.dream.enabled),
-			intervalMs: numberInRange(dream.intervalMs, DEFAULT_CONFIG.dream.intervalMs, MIN_TICK_INTERVAL_MS, 365 * 24 * 60 * 60_000),
-			firstDelayMs: numberInRange(dream.firstDelayMs, DEFAULT_CONFIG.dream.firstDelayMs, 0, 365 * 24 * 60 * 60_000),
-			prompt: DEFAULT_CONFIG.dream.prompt,
-			maxFailures: numberInRange(dream.maxFailures, DEFAULT_CONFIG.dream.maxFailures, 0, 100),
-			conditions: normalizeConditions(dream.conditions),
-			govern: boolValue(dream.govern, DEFAULT_CONFIG.dream.govern),
-			discover: boolValue(dream.discover, DEFAULT_CONFIG.dream.discover),
-		},
+		enabled: DEFAULT_SERVICE_CONFIG.enabled,
+		tickIntervalMs: numberInRange(raw.tickIntervalMs, DEFAULT_SERVICE_CONFIG.tickIntervalMs, MIN_TICK_INTERVAL_MS, 24 * 60 * 60_000),
+		maxDuePerTick: numberInRange(raw.maxDuePerTick, DEFAULT_SERVICE_CONFIG.maxDuePerTick, 1, 20),
+		displayTriggeredMessages: boolValue(raw.displayTriggeredMessages, DEFAULT_SERVICE_CONFIG.displayTriggeredMessages),
+		dryRun: boolValue(raw.dryRun, DEFAULT_SERVICE_CONFIG.dryRun),
 	};
-}
-
-export function dataDir(projectDir: string): string {
-  return extensionDataPath(resolve(projectDir), APP_ID, "app");
 }
 
 export function readJsonObject(file: string): JsonObject {
@@ -353,19 +257,13 @@ export function readJsonObject(file: string): JsonObject {
   return value;
 }
 
-export function loadTaskConfig(projectDir: string): TaskConfig & { globalSettingsPath: string; projectSettingsPath: string } {
+export function loadTaskConfig(projectDir: string): TaskConfig {
   const api = getPinoryHostApi(APP_ID, projectDir, "app");
   const resource = api.extensions.discoverResources({ cwd: projectDir, agentDir: api.paths.agentDir, includeDisabled: true })
     .find(item => item.kind === "app" && item.manifest.id === APP_ID);
   if (!resource || resource.error) throw new Error("Tasks App is unavailable");
   const state = api.extensions.readConfigState(projectDir, APP_ID, resource.manifest, "app");
-  const config = normalizeConfig(state.effective);
-  config.enabled = resource.enabled;
-  const prompts = readPromptsOverride(projectDir);
-  for (const id of ["heartbeat", "dream"] as const) {
-    if (typeof prompts[id] === "string" && prompts[id].trim()) config[id].prompt = prompts[id].trim();
-  }
-  return { ...config, globalSettingsPath: state.globalSettingsPath, projectSettingsPath: state.projectSettingsPath };
+  return { ...normalizeServiceConfig(state.effective), enabled: resource.enabled, ...readTaskSettings(projectDir) };
 }
 
 export function readCustomTasks(projectDir: string): Task[] {
@@ -376,11 +274,6 @@ export function readCustomTasks(projectDir: string): Task[] {
     if (!task) throw new Error("Invalid task data; the stored tasks have been preserved");
     return task;
   });
-}
-
-export function readPromptsOverride(projectDir: string): Record<string, string> {
-  const raw = readJsonObject(join(dataDir(projectDir), "prompts-override.json"));
-  return Object.fromEntries(Object.entries(raw).filter((entry): entry is [string, string] => typeof entry[1] === "string" && !!entry[1].trim()));
 }
 
 export function writeCustomTasks(projectDir: string, tasks: Task[]): void {
@@ -427,101 +320,6 @@ export function resetTaskSchedule(projectDir: string, id: string): void {
   delete state.tasks[id].nextRunAt;
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, JSON.stringify(state, null, 2) + "\n", "utf8");
-}
-
-export function writeTaskConfig(projectDir: string, patch: JsonObject): void {
-  const normalizedProjectDir = resolve(projectDir);
-  const settingsPath = projectSettingsPath(normalizedProjectDir);
-  const settings = readJsonObject(settingsPath);
-  const apps = isObject(settings.apps) ? settings.apps : {};
-  const entries = isObject(apps.entries) ? apps.entries : {};
-  const entry = isObject(entries[APP_ID]) ? entries[APP_ID] : {};
-  const config = isObject(entry.config) ? entry.config : {};
-
-  assignOptionalNumber(config, patch, "tickIntervalMs", MIN_TICK_INTERVAL_MS, 24 * 60 * 60_000);
-  assignOptionalNumber(config, patch, "maxDuePerTick", 1, 20);
-  assignOptionalBoolean(config, patch, "displayTriggeredMessages");
-  assignOptionalBoolean(config, patch, "dryRun");
-
-  const overrides = readPromptsOverride(normalizedProjectDir);
-  let promptsChanged = false;
-  for (const id of ["heartbeat", "dream"] as const) {
-    const taskPatch = readOptionalObject(patch, id);
-    if (!taskPatch) continue;
-    const taskConfig = isObject(config[id]) ? config[id] : {};
-    assignOptionalBoolean(taskConfig, taskPatch, "enabled");
-    assignOptionalNumber(taskConfig, taskPatch, "intervalMs", MIN_TICK_INTERVAL_MS, 365 * 24 * 60 * 60_000);
-    assignOptionalNumber(taskConfig, taskPatch, "firstDelayMs", 0, 365 * 24 * 60 * 60_000);
-    assignOptionalNumber(taskConfig, taskPatch, "maxFailures", 0, 100);
-    const conditions = readOptionalObject(taskPatch, "conditions");
-    if (conditions) taskConfig.conditions = normalizeConditions(conditions);
-    if (id === "dream") {
-      assignOptionalBoolean(taskConfig, taskPatch, "govern");
-      assignOptionalBoolean(taskConfig, taskPatch, "discover");
-    }
-    if (taskPatch.resetPrompt === true) {
-      delete overrides[id];
-      promptsChanged = true;
-    } else if (typeof taskPatch.prompt === "string") {
-      const prompt = taskPatch.prompt.trim();
-      if (!prompt) throw new Error(`${id} prompt 不能为空`);
-      overrides[id] = prompt;
-      promptsChanged = true;
-    }
-    config[id] = taskConfig;
-  }
-
-  entry.config = config;
-  entries[APP_ID] = entry;
-  apps.entries = entries;
-  settings.apps = apps;
-  mkdirSync(dirname(settingsPath), { recursive: true });
-  writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
-  if (promptsChanged) writePromptsOverride(normalizedProjectDir, overrides);
-  for (const id of ["heartbeat", "dream"]) {
-    const taskPatch = patch[id];
-    if (isObject(taskPatch) && ["enabled", "intervalMs", "firstDelayMs", "conditions"].some(key => key in taskPatch)) {
-      resetTaskSchedule(normalizedProjectDir, id);
-    }
-  }
-}
-
-function writePromptsOverride(projectDir: string, overrides: Record<string, string>): void {
-  const filePath = promptsOverridePath(projectDir);
-  if (Object.keys(overrides).length === 0) {
-    rmSync(filePath, { force: true });
-    return;
-  }
-  mkdirSync(dirname(filePath), { recursive: true });
-  writeFileSync(filePath, `${JSON.stringify(overrides, null, 2)}\n`, "utf8");
-}
-
-function readOptionalObject(body: JsonObject, key: string): JsonObject | undefined {
-  const value = body[key];
-  if (value === undefined) return undefined;
-  if (!isObject(value)) throw new Error(`${key} 必须是对象`);
-  return value;
-}
-
-function assignOptionalBoolean(target: JsonObject, source: JsonObject, key: string): void {
-  if (source[key] === undefined) return;
-  if (typeof source[key] !== "boolean") throw new Error(`${key} 必须是布尔值`);
-  target[key] = source[key];
-}
-
-function assignOptionalNumber(target: JsonObject, source: JsonObject, key: string, min: number, max: number): void {
-  if (source[key] === undefined) return;
-  const value = source[key];
-  if (typeof value !== "number" || !Number.isFinite(value)) throw new Error(`${key} 必须是数字`);
-  target[key] = Math.min(max, Math.max(min, Math.floor(value)));
-}
-
-function projectSettingsPath(projectDir: string): string {
-  return join(projectDir, ".pi", "settings.json");
-}
-
-function promptsOverridePath(projectDir: string): string {
-  return join(dataDir(projectDir), "prompts-override.json");
 }
 
 function removeTaskRuns(projectDir: string, taskId: string): void {

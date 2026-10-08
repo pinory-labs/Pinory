@@ -59,7 +59,7 @@ async function mcp(cwd, name, args) {
 }
 const pi = (cwd, params) => {
   const {id,action,...patch}=params;
-  if(action==="update" && ["heartbeat","dream"].includes(id))return mcp(cwd,"tasks.manage",{action:"write-config",[id]:patch});
+  if(action==="update" && ["heartbeat","dream"].includes(id))return mcp(cwd,"tasks.manage",{action:"write-settings",[id]:patch});
   if(action==="update")return mcp(cwd,"tasks.manage",{action:"update-task",taskId:id,...patch});
   if(action==="delete")return mcp(cwd,"tasks.manage",{action:"delete-task",taskId:id});
   return mcp(cwd,"tasks.read",{});
@@ -91,7 +91,8 @@ test("task configuration and enablement match Core and SDK at every installation
     config: { tickIntervalMs: 9000, dryRun: true } } } } });
   const local = project("project-config"); install(local);
   verify(local, "project", { enabled: true, tickIntervalMs: 60000, dryRun: false });
-  ui.writePiTasksConfig(local, { tickIntervalMs: 12000, dream: { enabled: true } });
+  writeJson(join(local, ".pi/settings.json"), { apps: { entries: { "pinory-tasks": { config: { tickIntervalMs: 12000 } } } } });
+  ui.writePiTasksSettings(local, { dream: { enabled: true } });
   verify(local, "project", { enabled: true, tickIntervalMs: 12000, dryRun: false });
   writeJson(join(local, ".pi/settings.json"), { apps: { entries: { "pinory-tasks": { enabled: false } } } });
   assert.equal(discoverApps(local).find(app => app.packageId === "pinory-tasks").enabled, false);
@@ -132,22 +133,36 @@ test("UI and MCP mutations preserve task kind, dates, scheduling and completion 
   assert.ok(created.tasks.some(task => task.title === "Agent" && task.kind === "agent"));
 });
 
-test("builtin task conditions persist through the common config schema and both entry points", async () => {
+test("builtin task settings belong to App data and UI/MCP never write host configuration", async () => {
   const cwd = project("builtin-config");
+  const hostPath = join(cwd, ".pi/settings.json");
+  writeJson(hostPath, { apps: { entries: { "pinory-tasks": { config: { tickIntervalMs: 15000, dryRun: true } } } }, unrelated: "preserved" });
+  const original = readFileSync(hostPath, "utf8");
   await pi(cwd, { action: "update", id: "heartbeat", conditions: { onlyWhenIdle: true, daysOfWeek: [1, 2], requireFiles: ["README.md"] } });
   const config = createExtensionHostApi({ cwd, extensionId: "pinory-tasks", extensionKind: "app" })
     .extensions.readConfigState(cwd, "pinory-tasks", undefined, "app").effective;
-  assert.deepEqual(config.heartbeat.conditions, { onlyWhenIdle: true, daysOfWeek: [1, 2], requireFiles: ["README.md"] });
+  assert.equal(config.heartbeat, undefined);
+  assert.equal(config.dream, undefined);
+  const appSettings = join(taskData(cwd), "settings.json");
+  assert.deepEqual(JSON.parse(readFileSync(appSettings, "utf8")).heartbeat.conditions,
+    { onlyWhenIdle: true, daysOfWeek: [1, 2], requireFiles: ["README.md"] });
   const stateFile = join(taskData(cwd), "state.json");
   writeJson(stateFile, { tasks: { heartbeat: { nextRunAt: "2030-01-01T00:00:00Z" } } });
-  ui.writePiTasksConfig(cwd, { heartbeat: { prompt: "Custom prompt" } });
+  ui.writePiTasksSettings(cwd, { heartbeat: { prompt: "Custom prompt" } });
   assert.equal(ui.readPiTasksConfig(cwd).tasks.find(task => task.id === "heartbeat").prompt, "Custom prompt");
   await pi(cwd, { action: "update", id: "heartbeat", resetPrompt: true });
   assert.notEqual(ui.readPiTasksConfig(cwd).tasks.find(task => task.id === "heartbeat").prompt, "Custom prompt");
-  assert.equal(existsSync(join(taskData(cwd), "prompts-override.json")), false);
+  assert.equal(JSON.parse(readFileSync(appSettings, "utf8")).heartbeat.prompt,
+    ui.readPiTasksConfig(cwd).tasks.find(task => task.id === "heartbeat").prompt);
   assert.equal(JSON.parse(readFileSync(stateFile, "utf8")).tasks.heartbeat.nextRunAt, "2030-01-01T00:00:00Z");
   await pi(cwd, { action: "update", id: "heartbeat", intervalMs: 12000 });
   assert.equal(JSON.parse(readFileSync(stateFile, "utf8")).tasks.heartbeat.nextRunAt, undefined);
+  assert.equal(readFileSync(hostPath, "utf8"), original);
+  const saved = readFileSync(appSettings, "utf8");
+  await assert.rejects(mcp(cwd, "tasks.manage", { action: "write-settings", tickIntervalMs: 5000,
+    heartbeat: { prompt: "Must not save" } }));
+  assert.equal(readFileSync(appSettings, "utf8"), saved);
+  assert.equal(readFileSync(hostPath, "utf8"), original);
 });
 
 test("MCP deletion cleans the same task-owned state and loop data as UI deletion", async () => {
@@ -181,7 +196,7 @@ test("invalid task stores are reported and remain intact instead of being overwr
 
 test("stop cancels and waits for the active tick despite timer reentry, without late writes or task deletion", async t => {
   const cwd = project("stop");
-  ui.writePiTasksConfig(cwd, { tickIntervalMs: 5000 });
+  writeJson(join(cwd, ".pi/settings.json"), { apps: { entries: { "pinory-tasks": { config: { tickIntervalMs: 5000 } } } } });
   const data = taskData(cwd);
   writeJson(join(data, "custom-tasks.json"), { tasks: [{ id: "active", kind: "agent", title: "Active", prompt: "Stub",
     enabled: true, schedule: { kind: "once", at: "2020-01-01T00:00:00Z" }, deleteAfterRun: true }] });

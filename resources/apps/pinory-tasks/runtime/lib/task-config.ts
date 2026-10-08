@@ -1,11 +1,12 @@
 import {
   APP_ID, MIN_TICK_INTERVAL_MS, DEFAULT_LOOP_MAX_STEPS, DEFAULT_LOOP_MAX_MINUTES,
-  dataDir, readJsonObject, builtInTasks, writeTaskConfig, deleteStoredTask, loadTaskConfig, readCustomTasks, addStoredTask,
+  dataDir, readJsonObject, builtInTasks, resetTaskSchedule, deleteStoredTask, loadTaskConfig, readCustomTasks, addStoredTask,
   updateStoredTask, safeId, normalizeExecutionMode, normalizeLoopPolicy,
   normalizeChannelTarget, type JsonObject, type Task as CustomTask, type TaskKind,
   type ScheduleKind, type SchedulePreset, type TaskDelivery, type TaskChannelTarget,
   type TaskExecutionMode, type TaskLoopPolicy, type Schedule, type TaskConditions,
 } from "./task-domain.ts";
+import { taskSettingsPath, writeTaskSettings } from "./task-settings.ts";
 import { channelDataPath } from "../../../../plugin-runtime/channel-data.ts";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -105,8 +106,7 @@ export type UiTasksConfig = {
   dryRun: boolean;
   projectKey: string;
   dataDir: string;
-  projectSettingsPath: string;
-  promptsOverridePath: string;
+  settingsPath: string;
   tasks: UiTaskItem[];
   runs: UiTaskRun[];
 };
@@ -149,15 +149,18 @@ export function readPiTasksConfig(projectDir: string): UiTasksConfig {
     dryRun: config.dryRun,
     projectKey: projectKey(normalizedProjectDir),
     dataDir: dataDir(normalizedProjectDir),
-    projectSettingsPath: projectSettingsPath(normalizedProjectDir),
-    promptsOverridePath: promptsOverridePath(normalizedProjectDir),
+    settingsPath: taskSettingsPath(normalizedProjectDir),
     tasks,
     runs: loadRuns(normalizedProjectDir, new Set(tasks.map((task) => task.id)))
   };
 }
 
-export function writePiTasksConfig(projectDir: string, patch: JsonObject): UiTasksConfig {
-  writeTaskConfig(projectDir, patch);
+export function writePiTasksSettings(projectDir: string, input: unknown): UiTasksConfig {
+  const patch = writeTaskSettings(projectDir, input);
+  for (const id of ["heartbeat", "dream"] as const) {
+    const change = patch[id];
+    if (change && ["enabled", "intervalMs", "firstDelayMs", "conditions"].some(key => key in change)) resetTaskSchedule(projectDir, id);
+  }
   return readPiTasksConfig(projectDir);
 }
 
@@ -507,10 +510,6 @@ function normalizeDelivery(value: unknown): UiTaskRun["delivery"] {
   return "none";
 }
 
-function projectSettingsPath(projectDir: string): string {
-  return join(projectDir, ".pi", "settings.json");
-}
-
 function statePath(projectDir: string): string {
   return join(dataDir(projectDir), "state.json");
 }
@@ -525,10 +524,6 @@ function loopEventsPath(projectDir: string, runId: string): string {
 
 function loopControlPath(projectDir: string, runId: string): string {
   return join(dataDir(projectDir), "loop-control", `${safeId(runId) || "run"}.json`);
-}
-
-function promptsOverridePath(projectDir: string): string {
-  return join(dataDir(projectDir), "prompts-override.json");
 }
 
 function projectKey(projectDir: string): string {

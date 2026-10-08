@@ -6,7 +6,9 @@
 
 从左栏常用应用或全部应用打开“任务”，中间工作区直接显示任务面板。包 ID 为 `pinory-tasks`，视图 ID 为 `tasks`，系统代码位于 `resources/apps/pinory-tasks/`。设置菜单不再保留另一份任务面板。
 
-在“扩展”的“应用”分类选择“任务”，设置项目/全局启用状态、调度检查间隔、每次触发上限、结果展示和模拟执行。表单与插件使用同一配置规则，保存到 `apps.entries.pinory-tasks`。心跳、梦境的启用、周期、首次延迟、失败提醒阈值、提示词、整理/挖掘模式和执行条件都在任务 App 对应页面中管理，点击“保存设置”保存到当前项目；扩展页不重复显示这些业务设置。
+在“扩展”的“应用”分类选择“任务”，设置项目/全局启用状态。服务配置只有调度检查间隔 `tickIntervalMs`、每次触发上限 `maxDuePerTick`、结果展示 `displayTriggeredMessages` 和模拟执行 `dryRun`，表单与插件使用同一配置规则，保存到 `apps.entries.pinory-tasks.config`。
+
+心跳、梦境的启用、周期、首次延迟、失败提醒阈值、提示词、整理/挖掘模式和执行条件都在任务 App 对应页面中管理，点击“保存设置”写入当前项目的 `.pi/data/app.pinory-tasks/settings.json`，由任务 App 校验。业务保存不会修改宿主 `.pi/settings.json`。任务 App 只声明项目数据层，各项目的计划设置互不影响；扩展页不重复显示这些业务设置。
 
 心跳、梦境页面的“执行条件”可限制 Agent 空闲状态、星期、执行时段、文件和环境变量，并设置条件不满足时的重试间隔。空列表表示不限制；执行时段使用本机时间，支持跨午夜。条件随当前项目设置保存，刷新会读取已有值。
 
@@ -34,7 +36,7 @@
 <project>/.pi/data/app.pinory-tasks/custom-tasks.json  任务定义
 <project>/.pi/data/app.pinory-tasks/state.json         调度状态
 <project>/.pi/data/app.pinory-tasks/runs.jsonl         运行记录
-<project>/.pi/data/app.pinory-tasks/prompts-override.json  项目提示词覆盖
+<project>/.pi/data/app.pinory-tasks/settings.json       心跳、梦境设置和提示词
 ```
 
 任务数据按项目独立保存；全局安装不代表任务列表跨项目共享。输入草稿和未保存设置会触发 App 关闭确认。切换标签保留草稿；后台变化通过 MCP 资源订阅通知界面，无需 UI 轮询。
@@ -50,3 +52,5 @@
 任务的可用功能会随项目权限、扩展启用状态和运行环境变化。扩展页管理应用是否可用，心跳、梦境页面管理各自是否执行。
 
 任务 UI 与 Agent 共用本包的 MCP `tasks.read` 和 `tasks.manage` 工具、任务定义和数据。Agent 通过工具创建或修改任务后，资源通知刷新面板并保留未保存表单；`app_ui` 可定位已打开视图并调用 `select_task`。`tasks.manage` 的 `run-task` 可手动执行可运行任务（包含心跳与梦境），等待实际结果；同项目已有运行时明确拒绝。调度服务也属于 App，不依赖 Core 任务专用代码。开发接入规则见 [apps.md](apps.md)，权限见 [security.md](security.md)。
+
+修改心跳、梦境使用 `tasks.manage` 的 `write-settings` 动作，只接受 `heartbeat`、`dream` 两个设置补丁；可修改上述业务字段，传入 `conditions: {}` 可清空条件，`resetPrompt: true` 恢复包内默认提示词。未提供的字段保留原值，无效补丁整体拒绝且不部分写入；服务参数必须通过扩展配置入口修改。

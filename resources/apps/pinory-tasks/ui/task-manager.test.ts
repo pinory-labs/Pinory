@@ -6,8 +6,8 @@ import type { TasksConfig, TaskConditions, TaskItem } from "./types.ts";
 
 function config(tickIntervalMs = 60000): TasksConfig {
   return { enabled: true, tickIntervalMs, maxDuePerTick: 1, displayTriggeredMessages: false,
-    dryRun: false, projectKey: "test", dataDir: "data", projectSettingsPath: "settings.json",
-    promptsOverridePath: "prompts.json", channels: [], tasks: [], runs: [] };
+    dryRun: false, projectKey: "test", dataDir: "data", settingsPath: "data/settings.json",
+    channels: [], tasks: [], runs: [] };
 }
 
 function task(id: "heartbeat" | "dream", conditions: TaskConditions): TaskItem {
@@ -33,6 +33,10 @@ test("App condition edits preserve other settings, avoid mutating loaded data, a
     assert.deepEqual(latest.tasks[0]!.conditions.daysOfWeek, [1]);
     await manager.saveTasksConfig();
     const saved = requests.at(-1)!;
+    assert.equal(saved.action, "write-settings");
+    for (const key of ["tickIntervalMs", "maxDuePerTick", "displayTriggeredMessages", "dryRun"]) {
+      assert.equal(key in saved, false);
+    }
     assert.deepEqual((saved.heartbeat as { conditions: TaskConditions }).conditions.daysOfWeek, [1, 3]);
     assert.deepEqual((saved.dream as { conditions: TaskConditions }).conditions, latest.tasks[1]!.conditions);
     assert.equal((saved.dream as { prompt?: string }).prompt, undefined);
@@ -73,24 +77,25 @@ test("task reads ignore older responses, mutations supersede reads, and disposal
 test("refresh preserves dirty forms, updates clean forms, and saves through the App API", async () => {
   const scope = effectScope();
   const requests: Record<string, unknown>[] = [];
-  let latest = config();
+  let latest = { ...config(), tasks: [task("heartbeat", {}), task("dream", {})] };
   const manager = scope.run(() => useTaskManager({ panelVisible: ref(false), callApi: async <T>(body: Record<string, unknown>) => {
     requests.push(body); return latest as T;
   } }))!;
   try {
     await manager.loadTasksConfig();
-    assert.equal(manager.planForm.value.displayTriggeredMessages, false);
     assert.equal(manager.hasUnsavedChanges.value, false);
-    manager.planForm.value.tickIntervalMs = 9999;
-    latest = config(5000); await manager.loadTasksConfig({ silent: true });
-    assert.equal(manager.planForm.value.tickIntervalMs, 9999);
+    manager.planForm.value.heartbeat.intervalMs = 9999;
+    latest = { ...latest, tickIntervalMs: 5000 }; await manager.loadTasksConfig({ silent: true });
+    assert.equal(manager.planForm.value.heartbeat.intervalMs, 9999);
     assert.equal(manager.hasUnsavedChanges.value, true);
     await manager.saveTasksConfig();
-    assert.equal(requests.at(-1)?.action, "write-config");
-    assert.equal(requests.at(-1)?.displayTriggeredMessages, false);
+    assert.equal(requests.at(-1)?.action, "write-settings");
+    assert.equal(requests.at(-1)?.tickIntervalMs, undefined);
     assert.equal(manager.hasUnsavedChanges.value, false);
-    latest = config(10000); await manager.loadTasksConfig({ silent: true });
-    assert.equal(manager.planForm.value.tickIntervalMs, 10000);
+    latest = { ...latest, tickIntervalMs: 10000 }; await manager.loadTasksConfig({ silent: true });
+    assert.equal(manager.planForm.value.heartbeat.intervalMs, 60000);
+    assert.equal(manager.hasUnsavedChanges.value, false);
+    assert.equal(manager.tasksConfig.value?.tickIntervalMs, 10000);
     manager.newTaskText.value = "unfinished";
     assert.equal(manager.hasUnsavedChanges.value, true);
     latest = { ...config(), channels: [{ id: "test", label: "Test" }] };
@@ -111,7 +116,7 @@ test("refresh recovers from errors without discarding drafts", async () => {
     await manager.loadTasksConfig({ silent: true });
     assert.equal(manager.planError.value, "");
     assert.equal(manager.newTaskText.value, "draft");
-    assert.equal(manager.planForm.value.tickIntervalMs, 60000);
+    assert.equal(manager.planForm.value.heartbeat.intervalMs, 15 * 60000);
     assert.equal(manager.isLoadingPlan.value, false);
   } finally { scope.stop(); }
 });

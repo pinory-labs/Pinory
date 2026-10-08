@@ -159,6 +159,10 @@ test("Files App uploads, downloads and previews its own files without transport 
 
 test("the task App owns its configuration and data, and settings writes preserve its connection", async t => {
   const directory = project("tasks");
+  mkdirSync(join(directory, ".pi"));
+  const hostPath = join(directory, ".pi/settings.json");
+  writeFileSync(hostPath, JSON.stringify({ apps: { entries: { "pinory-tasks": { config: { tickIntervalMs: 5000, displayTriggeredMessages: false } } } } }));
+  const original = readFileSync(hostPath, "utf8");
   const post = await serve(t, directory);
   const opened = openAppConnection(directory, "p", "pinory-tasks:tasks");
   async function call(body: unknown) {
@@ -172,13 +176,15 @@ test("the task App owns its configuration and data, and settings writes preserve
   assert.equal(task.title, "A real task");
   result = await call({ action: "update-task", taskId: task.id, title: "Changed", completed: true });
   assert.equal(result.tasks.find((item: { id: string }) => item.id === task.id).completed, true);
-  result = await call({ action: "write-config", tickIntervalMs: 5000, displayTriggeredMessages: false, heartbeat: { enabled: false, prompt: "My heartbeat" } });
+  result = await call({ action: "write-settings", heartbeat: { enabled: false, prompt: "My heartbeat" } });
   assert.equal(result.tickIntervalMs, 5000); assert.equal(result.displayTriggeredMessages, false);
   assert.equal(result.tasks.find((item: { id: string }) => item.id === "heartbeat").prompt, "My heartbeat");
-  const settings = JSON.parse(readFileSync(join(directory, ".pi/settings.json"), "utf8"));
+  assert.equal(readFileSync(hostPath, "utf8"), original);
+  const settings = JSON.parse(original);
   assert.equal(settings.apps.entries["pinory-tasks"].config.tickIntervalMs, 5000);
   assert.equal(settings.plugins, undefined);
-  assert.ok(existsSync(join(directory, ".pi/data/app.pinory-tasks/prompts-override.json")));
+  const appSettings = JSON.parse(readFileSync(join(directory, ".pi/data/app.pinory-tasks/settings.json"), "utf8"));
+  assert.equal(appSettings.heartbeat.prompt, "My heartbeat");
   assert.equal(existsSync(join(directory, ".pi/data/plugin.pinory-tasks")), false);
   assert.ok(getAppConnection(opened.token));
   result = await call({ action: "delete-task", taskId: task.id });

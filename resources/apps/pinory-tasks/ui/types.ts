@@ -90,8 +90,7 @@ export type TasksConfig = {
   dryRun: boolean;
   projectKey: string;
   dataDir: string;
-  projectSettingsPath: string;
-  promptsOverridePath: string;
+  settingsPath: string;
   tasks: TaskItem[];
   runs: TaskRun[];
 };

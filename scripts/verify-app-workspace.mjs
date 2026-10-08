@@ -67,7 +67,9 @@ try{
  await wait(async()=> (await taskFrame.locator('body').innerText()).includes('Subscription verified task'));check('Real task creation notifies and refreshes the production Tasks UI');
  const taskId=created.structuredContent.tasks.find(task=>task.title==='Subscription verified task').id;
  const selected=await callAppUi(projects.get('a').path,tasks.instanceId,'select_task',{id:taskId});assert.equal(selected.structuredContent.result.status,'applied');check('Tasks UI tool selects the actual task');
- await tasksClient.callTool({name:'tasks.manage',arguments:{action:'write-config',heartbeat:{conditions:{daysOfWeek:[1],requireFiles:['README.md'],timeWindows:[{start:'22:00',end:'06:00'}]}},dream:{conditions:{requireFiles:['memory.md'],retryAfterMs:90000}}}});
+ const hostSettingsPath=join(projects.get('a').path,'.pi/settings.json');
+ const originalHostSettings=readFileSync(hostSettingsPath,'utf8');
+ await tasksClient.callTool({name:'tasks.manage',arguments:{action:'write-settings',heartbeat:{conditions:{daysOfWeek:[1],requireFiles:['README.md'],timeWindows:[{start:'22:00',end:'06:00'}]}},dream:{conditions:{requireFiles:['memory.md'],retryAfterMs:90000}}}});
  await callAppUi(projects.get('a').path,tasks.instanceId,'select_task',{id:'heartbeat'});
  await taskFrame.locator('.task-conditions summary').click();
  await wait(()=>taskFrame.getByLabel('这些文件都存在时执行').inputValue().then(value=>value==='README.md'));
@@ -95,6 +97,11 @@ try{
  await taskFrame.getByRole('button',{name:'刷新',exact:true}).click();
  assert.equal(await taskFrame.getByLabel('这些文件都存在时执行').inputValue(),'');
  check('Heartbeat and dream conditions are edited, saved and reloaded inside the App without overwriting each other');
+ assert.equal(readFileSync(hostSettingsPath,'utf8'),originalHostSettings);
+ const appSettings=JSON.parse(readFileSync(join(projects.get('a').path,'.pi/data/app.pinory-tasks/settings.json'),'utf8'));
+ assert.deepEqual(appSettings.heartbeat.conditions.daysOfWeek,[1,3]);
+ assert.equal('tickIntervalMs' in appSettings,false);
+ check('App settings save to App-owned project data and leave host configuration unchanged');
  await page.setViewportSize({width:390,height:844});
  await page.addStyleTag({content:'#root > div > div {width:100% !important;} body {margin:0;}'});
  assert.equal(await taskFrame.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);

@@ -6,7 +6,7 @@ import test from "node:test";
 import "../../../../../app/core/extension-host-api.ts";
 import { channelDataPath } from "../../../../plugin-runtime/channel-data.ts";
 import { extensionDataPath } from "../../../../plugin-runtime/extension-data.ts";
-import { createPiTask, readPiTasksConfig, writePiTasksConfig } from "./task-config.ts";
+import { createPiTask, readPiTasksConfig, writePiTasksSettings } from "./task-config.ts";
 
 test("heartbeat and dream conditions can be read, edited and cleared in the App", () => {
   const projectDir = mkdtempSync(join(tmpdir(), "pinory-task-conditions-"));
@@ -14,14 +14,14 @@ test("heartbeat and dream conditions can be read, edited and cleared in the App"
     const heartbeat = { onlyWhenIdle: true, daysOfWeek: [1, 3], timeWindows: [{ start: "22:00", end: "06:00" }],
       requireFiles: ["README.md"], skipIfFilesExist: [".pi/paused"], requireEnv: ["READY"], skipIfEnv: ["PAUSED"], retryAfterMs: 90000 };
     const dream = { daysOfWeek: [0], retryAfterMs: 300000 };
-    writePiTasksConfig(projectDir, { heartbeat: { conditions: heartbeat }, dream: { conditions: dream } });
+    writePiTasksSettings(projectDir, { heartbeat: { conditions: heartbeat }, dream: { conditions: dream } });
     let config = readPiTasksConfig(projectDir);
     assert.deepEqual(config.tasks.find(task => task.id === "heartbeat")?.conditions, heartbeat);
     assert.equal(config.tasks.find(task => task.id === "dream")?.conditions.daysOfWeek?.[0], 0);
-    writePiTasksConfig(projectDir, { heartbeat: { intervalMs: 60000 } });
+    writePiTasksSettings(projectDir, { heartbeat: { intervalMs: 60000 } });
     config = readPiTasksConfig(projectDir);
     assert.deepEqual(config.tasks.find(task => task.id === "heartbeat")?.conditions, heartbeat);
-    writePiTasksConfig(projectDir, { heartbeat: { conditions: {} } });
+    writePiTasksSettings(projectDir, { heartbeat: { conditions: {} } });
     config = readPiTasksConfig(projectDir);
     assert.equal(config.tasks.find(task => task.id === "heartbeat")?.conditions.daysOfWeek, undefined);
     assert.equal(config.tasks.find(task => task.id === "dream")?.conditions.daysOfWeek?.[0], 0);

@@ -76,7 +76,7 @@ export function readConfigHints(value: unknown): Record<string, ExtensionConfigH
     const modelKind = typeof hint.modelKind === "string" && ["chat", "embedding", "imageGeneration", "videoGeneration", "textToSpeech", "speechToText"].includes(hint.modelKind) ? hint.modelKind as ExtensionConfigHint["modelKind"] : undefined;
     result[key] = { label: typeof hint.label === "string" ? hint.label : undefined, help: typeof hint.help === "string" ? hint.help : undefined,
       placeholder: typeof hint.placeholder === "string" ? hint.placeholder : undefined, sensitive: hint.sensitive === true, advanced: hint.advanced === true,
-      hidden: hint.hidden === true, multiline: hint.multiline === true, enumLabels: strings(hint.enumLabels), itemEnumLabels: strings(hint.itemEnumLabels), modelKind };
+      multiline: hint.multiline === true, enumLabels: strings(hint.enumLabels), itemEnumLabels: strings(hint.itemEnumLabels), modelKind };
   }
   return result;
 }

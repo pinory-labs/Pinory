@@ -179,21 +179,29 @@ HTTP/REST 继续适用于业务 API、上传下载、图片、视频和流式响
 
 ## 配置接入
 
-App 使用与插件相同的 `configSchema`、`uiHints`、可选 `configPanel`、`runtimeEntries`、`projectServices` 和 `serverApis`。配置存放在 `apps.entries.<id>.config`，启用状态为同级 `enabled`；项目安装仅有项目配置。读取有效配置使用共享 Host SDK，不能另行合并 settings 文件。设置面板合同独立于主工作区 MCP Apps UI。
+App 使用与插件相同的 `configSchema`、`uiHints`、可选 `configPanel`、`runtimeEntries`、`projectServices` 和 `serverApis`。宿主扩展配置与 App 内部设置有不同的职责和存储位置：
 
-`configSchema` 定义配置结构、默认值和校验规则；`uiHints` 决定宿主通用表单的展示方式。由 App 自己的界面管理的业务设置可声明 `uiHints.<path>.hidden: true`，宿主表单不生成该字段；对象字段隐藏后，其整个子树也不生成，展开高级配置也不会显示。该声明对 App 和插件通用，只影响表单展示，不改变配置存储、合并、校验或读写权限。修改其它配置项时，宿主保留未展示字段。
+| 类别 | 编辑入口 | 存储与校验 |
+| --- | --- | --- |
+| 宿主扩展配置 | 扩展管理页的通用表单或包声明的 `configPanel` | `apps.entries.<id>.config`，由共享配置合同校验、合并 |
+| App 内部设置和业务数据 | App 自己的 UI 或工具 | 包声明的私有数据层，由 App 自己定义结构、默认值、校验和读写 |
+
+宿主配置管理安装、启停、接入和运行默认参数，例如服务地址、凭据引用、调度服务检查间隔、并发上限。启用状态为 `apps.entries.<id>.enabled`；项目安装仅有项目配置。读取有效配置使用共享 Host SDK，不能另行合并 settings 文件。`configSchema` 定义这些配置的结构、默认值和校验规则，`uiHints` 控制表单展示。设置面板合同独立于主工作区 MCP Apps UI。
+
+App 内部设置管理用户在业务界面维护的状态，例如具体计划的执行周期、提示词、执行条件。它们属于 App 数据，不能为了复用宿主表单校验而放进宿主配置，再隐藏重复的编辑入口。App 自己通过既有 MCP 工具或业务 API 读写，UI 和 Agent 使用同一业务实现，无需新增宿主设置 API。保存内部设置不得顺带写回未编辑的宿主配置。
 
 ```json
 {
   "uiHints": {
-    "workflow": {"hidden": true},
     "endpoint": {"label": "服务地址"},
     "timeoutMs": {"label": "超时（毫秒）", "advanced": true}
   }
 }
 ```
 
-扩展管理页用于安装、启停、作用域和包声明的接入配置。App 内业务设置集中在自己的界面；开发者隐藏字段时应提供对应编辑入口，避免同一设置让用户在两处维护。
+同一配置只维护一份：如果 App UI 确实提供接入配置入口，仍应调用共享配置合同，而不是在私有数据里复制宿主配置。业务设置则只由本包管理，扩展页不重复展示。
+
+内部设置的数据层由 `dataScopes` 和包的业务设计决定，不自动继承宿主配置的全局、项目合并方式。全局安装的 App 可以声明项目和全局数据，但项目业务设置不因此变成所有项目共享。文件名和业务 schema 由 App 自行选择，宿主只提供通用数据目录、执行边界和生命周期。例如任务 App 只声明项目数据层，其内部设置存放在当前项目的 `.pi/data/app.pinory-tasks/settings.json`；这不是其它 App 必须采用的文件格式。
 
 ## 服务与发布
 
