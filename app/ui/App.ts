@@ -329,7 +329,7 @@ export default defineComponent({
 
     const isChatDrawerOpen = ref(false);
     const workspaceWidth = ref(window.innerWidth);
-    const { apps, appTabs, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, availableApps, pinnedApps, togglePinnedApp, appIsPinned, loadApps, openApp, closeApp, handleAppChanged, handleAppInvalidated } = useAppWorkspace({
+    const { apps, appTabs, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, availableApps, pinnedApps, togglePinnedApp, appIsPinned, loadApps, openApp, closeApp,  handleAppInvalidated } = useAppWorkspace({
       projectId: activeProjectId,
       onCatalogLoaded: () => resetAppDrafts(),
       onActivate: () => {
@@ -7450,7 +7450,7 @@ export default defineComponent({
       appIsPinned,
       openApp,
       closeApp,
-      handleAppChanged,
+
       handleAppInvalidated,
       closeChatDrawer,
       addManualModel,

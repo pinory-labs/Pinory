@@ -8,9 +8,10 @@ import { extensionDataRoot } from "../core/execution-policy.ts";
 import { agentDir } from "../core/paths.ts";
 import { isSettingsRecord } from "../core/extension-settings.ts";
 import { removePathTransaction } from "../core/plugin-transaction.ts";
-import { AppUnavailable, appOperation, appView, closeAppConnection, getAppConnection, getAppConnectionById, invalidateAppConnections, openAppConnection, subscribeApp } from "../core/apps/service.ts";
-import { AppConflict } from "../core/apps/store.ts";
+import { AppUnavailable, appMcp, notifyApp, appView, closeAppConnection, disconnectAppUi, getAppConnection, getAppConnectionById, invalidateAppConnections, openAppConnection, subscribeApp } from "../core/apps/service.ts";
+import { startExtensionWork, readExtensionWork, cancelExtensionWork } from "../core/extension-ai.ts";
 import { callExtensionServerApi, callExtensionHttpApi } from "./extension-server-api.ts";
+import { appVisibleMcpTool } from "../shared/mcp-policy.ts";
 
 export type AppPackageChange = { projectDir: string; packageId: string; path: string; scope: "project" | "global" };
 
@@ -98,7 +99,7 @@ export async function handleAppApi(options: {
         try { getAppConnection(token); if (!response.destroyed) response.write(": keepalive\n\n"); }
         catch { closeAppConnection(token); response.end(); }
       }, 25_000); keepalive.unref();
-      response.on("close", () => { stop(); clearInterval(keepalive); closeAppConnection(token); });
+      response.on("close", () => { stop(); clearInterval(keepalive); disconnectAppUi(token); });
       return true;
     }
     if (request.method !== "POST") { json(405, { error: "Method not allowed" }); return true; }
@@ -172,13 +173,52 @@ export async function handleAppApi(options: {
       getAppConnection(token);
       json(200, { result });
     }
-    else if (["/api/apps/read", "/api/apps/save", "/api/apps/action"].includes(url.pathname)) {
-      json(200, await appOperation(token, url.pathname.split("/").at(-1) as "read" | "save" | "action", body));
+    else if (url.pathname === "/api/apps/mcp") {
+      const connection = getAppConnection(token), client = await appMcp(token);
+      const cancellation = new AbortController(); response.once("close", () => cancellation.abort());
+      const signal = AbortSignal.any([connection.controller.signal, cancellation.signal]);
+      if (!isSettingsRecord(body.params)) throw new Error("Invalid MCP params");
+      const params = body.params;
+      const progressToken = (params._meta as Record<string, unknown> | undefined)?.progressToken;
+      if (progressToken !== undefined && typeof progressToken !== "string" && typeof progressToken !== "number") throw new Error("Invalid progress token");
+      // The backend SDK allocates its own token on the shared connection. Route
+      // progress back to the original token and view, never to other owners.
+      const onprogress = progressToken === undefined ? undefined : (progress: import("@modelcontextprotocol/sdk/types.js").Progress) => notifyApp(connection, { type: "notification", notification: { method: "notifications/progress", params: { ...progress, progressToken } } });
+      const current = appView(connection.id), serverConfig = current.resource.manifest.mcp!.servers[current.definition.server]!;
+      const timeout = typeof params.name === "string" ? serverConfig.toolTimeouts?.[params.name] ?? serverConfig.requestTimeoutMs : undefined;
+      if (body.method === "tools/call") { const tool = (await client.listTools()).find(tool => tool.name === params.name); if (!tool || !appVisibleMcpTool(tool)) throw new Error("MCP tool is unavailable to this App UI"); }
+      const result = body.method === "tools/list" ? { tools: (await client.listTools()).filter(appVisibleMcpTool) }
+        : body.method === "tools/call" && typeof params.name === "string" ? await client.callTool({ name: params.name, arguments: params.arguments as Record<string, unknown> | undefined }, {signal, onprogress, timeout: timeout ?? 120_000})
+        : body.method === "resources/list" ? await client.listResources!()
+        : body.method === "resources/read" && typeof params.uri === "string" ? await client.readResource!({uri: params.uri}, {signal})
+        : undefined;
+      if (result === undefined) throw new Error("Unsupported MCP operation"); getAppConnection(token); json(200, result);
+    } else if (url.pathname === "/api/apps/ui") {
+      const connection = getAppConnection(token);
+      if (body.tools !== undefined) {
+        if (!Array.isArray(body.tools) || body.tools.length > 64 || body.tools.some(tool => !isSettingsRecord(tool) || typeof tool.name !== "string" || !isSettingsRecord(tool.inputSchema))) throw new Error("Invalid UI tools");
+        connection.uiTools = body.tools;
+      }
+      if (body.context !== undefined) { if (!isSettingsRecord(body.context)) throw new Error("Invalid UI context"); connection.context = structuredClone(body.context); }
+      if (typeof body.requestId === "string") { const call = connection.calls.get(body.requestId); if (!call) throw new Error("UI request unavailable");
+        if (typeof body.error === "string") call.reject(new Error(body.error)); else call.resolve(body.result); }
+      json(200, {ok: true});
+    } else if (url.pathname === "/api/apps/agent") {
+      const connection = getAppConnection(token);
+      if (typeof body.requestId === "string") {
+        const work = readExtensionWork(connection.projectDir, body.requestId);
+        if (work.instanceId !== connection.id) throw new Error("Agent request belongs to another instance");
+        json(200, body.cancel ? await cancelExtensionWork(connection.projectDir, body.requestId) : work);
+      } else {
+        if (typeof body.text !== "string" || !body.text.trim() || body.text.length > 100_000 || body.sessionId !== undefined && typeof body.sessionId !== "string") throw new Error("Invalid Agent message");
+        json(202, startExtensionWork({projectDir: connection.projectDir, extensionKind: "app", extensionId: connection.packageId,
+          instanceId: connection.id, sessionId: body.sessionId as string | undefined, text: body.text, context: connection.context}, work => notifyApp(connection, {type: "agent-work", work})));
+      }
     } else json(404, { error: "Unknown App route" });
+
   } catch (error) {
     if (response.headersSent) response.end();
-    else json(error instanceof AppConflict ? 409 : error instanceof AppUnavailable ? 410 : 400, { error: error instanceof Error ? error.message : String(error),
-      ...(error instanceof AppConflict ? { snapshot: error.snapshot } : {}) });
+    else json(error instanceof AppUnavailable ? 410 : 400, { error: error instanceof Error ? error.message : String(error) });
   }
   return true;
 }

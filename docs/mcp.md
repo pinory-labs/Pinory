@@ -2,6 +2,8 @@
 
 Pinory 把 MCP 作为插件和 App 的共用能力处理。两者使用相同的 `mcp.servers` 声明、工具发现、连接管理和权限流程。
 
+App 仅接受核心协议 **2026-07-28**，必须声明版本和 stdio/Streamable HTTP 传输，实际握手也固定该版本；拒绝旧版本、旧 HTTP+SSE 和降级。下文涉及旧协议的支持仅适用于插件。App 的标准 UI 交互、资源以及完整示例见 [apps.md](apps.md)。
+
 ## 加载原则
 
 ```text
@@ -14,6 +16,8 @@ Pinory 把 MCP 作为插件和 App 的共用能力处理。两者使用相同的
 ```
 
 这条规则的目的，是避免 MCP 影响 Pinory 的启动速度、项目切换速度和普通聊天速度。
+
+App 打开视图时需要读取 UI 资源，因此建立由该项目、包和 server 的所有打开视图共享的 UI 连接，订阅声明的业务资源。最后一个视图关闭后释放这条连接及订阅。Agent 工具连接仍遵循上面的按需流程，关闭视图不撤销业务工具或 App 的项目服务。
 
 Pinory 销毁会话时会先发送 `session_shutdown`，再释放底层会话。这样 MCP bridge 不依赖前端切换状态，也不会在配置重载、删除会话或服务退出时继续占用已启动的 MCP 进程。`mcp.servers.<server>.idleTimeoutMs` 可覆盖默认空闲关闭时间。
 
@@ -135,6 +139,10 @@ MCP 的协议版本用日期表示，例如 `2026-07-28`；TypeScript SDK 的 `2
 这表示只为该 server 选择并固定新协议，不是按日期触发更新，也不会把所有已安装 MCP 自动升级。上游 server 必须支持该版本；固定版本不匹配时返回错误，不把可能产生副作用的调用切换客户端后重发。保留默认 Pi 客户端是为了配合 Pi 本身，同时维持已有 server 的连接契约。
 
 新版目前支持普通 `tools/list`、`tools/call`、进度及取消。MRTR/input-required（工具要求宿主追加输入或交互）和远端 Tasks（MCP 服务端的异步任务）尚无宿主交互入口，收到非完整结果会明确报错，不自动重提调用。sampling（MCP 服务端请求宿主调用模型）默认不启用。因此当前是新版协议的工具调用接入，不能称为完整实现所有 v2 能力。
+
+新版连接也支持 `resources/list`、`resources/read`、`subscriptions/listen` 和资源/工具清单通知；隔离 Worker 传递相同能力。工具的 `_meta`、`annotations` 和 `outputSchema` 保留到缓存。`_meta.ui.visibility: ["app"]` 的工具仅供界面调用，不注册到 Agent；包含 `model` 或未声明 visibility 时可提供给 Agent。官方 MCP Apps SDK **2.0.3** 负责 UI 协议，不能用 MCP 核心协议日期替代 UI 协议版本。
+
+包内服务可声明 `entry` 与 `handler`，由扩展返回标准 Web Response。这种新增 serving 方式也要求 2026-07-28；外部服务继续使用 `url`，受管 stdio 使用 `command`。协议和传输只决定通讯方式，业务工具仍由扩展实现；HTTP/REST 不被禁止。
 
 已有 `transport: "sse"` 使用按需加载的 SDK 1.32.0 兼容分支。这里的“旧 SSE”特指早期 MCP 的 **HTTP+SSE 传输方式**：先连接 SSE 接收地址，服务端再提供另一个 POST 地址接收客户端消息。新的 Streamable HTTP 使用同一个 MCP 地址处理请求，也可以用 SSE 流返回内容；SSE 这项流式技术本身并没有过时。聊天界面的 SSE 事件连接不受这项 MCP 兼容选择影响。
 

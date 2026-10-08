@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, ref, watch, type Ref } from "vue";
 import type { AppNavigation, AppWorkspaceTab } from "../../shared/apps";
-import type { AppConnection, AppDefinition, AppSnapshot } from "./types";
+import type { AppConnection, AppDefinition } from "./types";
 
 /** Own the App catalog, tabs and connection lifetimes independently of chat state. */
 export function useAppWorkspace(options: {
@@ -138,10 +138,6 @@ export function useAppWorkspace(options: {
     if (!next.length) options.onEmpty();
     if (tab.connection) await releaseAppConnection(tab.connection);
   }
-  function handleAppChanged(connection: AppConnection, snapshot: AppSnapshot) {
-    appTabs.value = appTabs.value.map(tab => tab.connection?.token === connection.token && snapshot.revision >= tab.connection.snapshot.revision
-      ? { ...tab, connection: { ...tab.connection, snapshot } } : tab);
-  }
   function handleAppInvalidated(connection: AppConnection, message: string) {
     if (!appConnections.value.some(item => item.token === connection.token)) return;
     appError.value = message;
@@ -155,5 +151,5 @@ export function useAppWorkspace(options: {
     const tab = appTabs.value.find(item => item.definition.key === app.key);
     if (tab) tab.navigation = { ...navigation, revision: (tab.navigation?.revision ?? 0) + 1 };
   }
-  return { navigateApp, apps, appTabs, appConnections, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, availableApps, pinnedAppKeys, pinnedApps, togglePinnedApp, appIsPinned, loadApps, openApp, closeApp, handleAppChanged, handleAppInvalidated };
+  return { navigateApp, apps, appTabs, appConnections, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, availableApps, pinnedAppKeys, pinnedApps, togglePinnedApp, appIsPinned, loadApps, openApp, closeApp, handleAppInvalidated };
 }

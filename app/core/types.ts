@@ -248,6 +248,9 @@ export type UiMcpServerTransport = "stdio" | "sse" | "streamable-http";
 
 export type UiMcpServerConfig = {
   transport: UiMcpServerTransport;
+  /** Package-owned standard HTTP MCP handler (alternative to a network URL). */
+  entry?: string;
+  handler?: string;
   protocolVersion?: "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25" | "2026-07-28";
   command?: string;
   args?: string[];
@@ -270,6 +273,9 @@ export type UiMcpToolConfig = {
   title?: string;
   description?: string;
   inputSchema: JsonValue;
+  _meta?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
+  annotations?: Record<string, unknown>;
 };
 
 export type UiPluginConfigUiHint = import("../shared/extension-config.ts").ExtensionConfigHint;

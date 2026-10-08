@@ -25,6 +25,7 @@ export type ProjectSearchResult = {
 };
 
 export type FilePreview = {
+  revision?: string;
   kind: "text" | "image" | "video" | "audio" | "pdf" | "docx" | "binary";
   path: string;
   name: string;

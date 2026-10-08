@@ -92,6 +92,12 @@ export type SecurityCommandHandle = {
 import { replaceManagedResource, type ManagedResourceReplaceOptions, type ManagedResourceReplaceResult } from "./extension-lifecycle-coordinator.ts";
 
 export type PinoryHostApi = {
+  agent: {
+    start: (options: { text: string; sessionId?: string; context?: unknown; onUpdate?: (work: import("./extension-ai.ts").ExtensionWork) => void }) => Promise<import("./extension-ai.ts").ExtensionWork>;
+    read: (requestId: string) => Promise<import("./extension-ai.ts").ExtensionWork>;
+    cancel: (requestId: string) => Promise<import("./extension-ai.ts").ExtensionWork>;
+  };
+  ai: { generate: (options: import("./extension-ai.ts").ExtensionInferenceOptions) => Promise<{ text: string; model: { provider: string; id: string }; usage: unknown }> };
   version: 1;
   extensionId: string;
   extensionKind: ExtensionKind;
@@ -169,6 +175,7 @@ export type ExtensionProjectServiceStopRequest = ExtensionProjectServiceStartReq
 
 export type ExtensionServerApiRequest = {
   body: Record<string, unknown>;
+  signal?: AbortSignal;
   context: {
     projectDir: string;
     agentDir: string;
@@ -204,11 +211,26 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
   const cwd = options.cwd ?? process.cwd();
   const extensionKind = options.extensionKind ?? "plugin";
   const authorizeExtensionExecution = createExtensionAuthorizer({ cwd, agentDir, extensionId: options.extensionId, extensionKind });
+  const available = () => {
+    const resource = discoverExtensionResources({ cwd, agentDir }).find(item => item.kind === extensionKind && item.manifest.id === options.extensionId);
+    if (!resource || resource.error) throw new Error("Extension unavailable");
+  };
+  const ownWork = async (id: string) => { available(); const work = (await import("./extension-ai.ts")).readExtensionWork(cwd, id); if (work.extensionId !== options.extensionId || work.extensionKind !== extensionKind) throw new Error("Agent work belongs to another extension"); return work; };
   const api: PinoryHostApi = {
     version: 1,
     extensionId: options.extensionId,
     extensionKind,
     cwd,
+    ai: { generate: async value => {
+      available();
+      const { generateExtensionText } = await import("./extension-ai.ts");
+      return generateExtensionText(cwd, value, async url => { await authorizeExtensionExecution({ projectDir: cwd, source: extensionKind, capability: "network-access", operation: "ai.generate", resourceKind: "network", resource: url, networkHost: url, signal: value.signal }); });
+    } },
+    agent: {
+      start: async value => { available(); const { startExtensionWork } = await import("./extension-ai.ts"); return startExtensionWork({ projectDir: cwd, extensionId: options.extensionId, extensionKind, text: value.text, sessionId: value.sessionId, context: value.context }, value.onUpdate); },
+      read: ownWork,
+      cancel: async id => { await ownWork(id); return (await import("./extension-ai.ts")).cancelExtensionWork(cwd, id); }
+    },
     agentDir,
     paths: {
       agentDir,
@@ -302,6 +324,7 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
         const projectDir = callOptions?.projectDir ?? cwd;
         if (pathKey(projectDir) !== pathKey(cwd)) throw new Error("Extension host API is bound to its project");
         return createMcpConnection(config, undefined, {
+          extensionKind, extensionId: options.extensionId,
           projectDir,
           sessionId: callOptions?.sessionId,
           taskId: callOptions?.taskId,

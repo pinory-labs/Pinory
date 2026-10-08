@@ -172,7 +172,7 @@
                         </div>
                         <div v-if="visibleUserTasks.length === 0" class="manager-empty detail">暂无任务。</div>
                         <div v-else class="settings-resource-list task-list">
-                          <div v-for="task in visibleUserTasks" :key="task.id" class="task-note-row" :class="{ completed: task.completed, running: hasActiveTaskRun(task) }">
+                          <div v-for="task in visibleUserTasks" :data-task-id="task.id" :key="task.id" class="task-note-row" :class="{ completed: task.completed, running: hasActiveTaskRun(task) }">
                             <div class="task-note-head">
                               <form v-if="editingTaskId === task.id" class="task-title-edit" @submit.prevent="void saveTaskTitleEdit(task)">
                                 <input v-model="taskTitleDraft" type="text" />
@@ -358,22 +358,26 @@
   </main>
 </template>
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { createAppBridge } from "../../../app-runtime/bridge";
+import { computed, onBeforeUnmount, ref, watch, nextTick } from "vue";
+import { createAppClient } from "../../../app-runtime/client";
 import { useTaskManager } from "./task-manager";
 const dark = ref(false), active = ref(false);
-const bridge = createAppBridge({
-  init(value) { dark.value = value.theme === "dark"; active.value = value.active; void loadTasksConfig(); },
-  event(value) {
-    if (value.type === "theme") dark.value = value.theme === "dark";
-    else if (value.type === "visibility") { active.value = value.active; if (value.active) void loadTasksConfig({ silent: true }); }
-    else if (value.type === "refresh") void loadTasksConfig({ silent: true });
-    else if (value.type === "invalidated") { active.value = false; planError.value = value.error; }
-  },
+const client = createAppClient({ name: "pinory-tasks",
+  init(context, theme) { dark.value = theme === "dark"; active.value = context.active; void loadTasksConfig(); },
+  changed(context, theme) { dark.value = theme === "dark"; const becameVisible = !active.value && context.active; active.value = context.active; if (becameVisible) void loadTasksConfig({silent: true}); },
+  resourcesChanged() { void loadTasksConfig({silent: true}); },
 });
-const manager = useTaskManager({ panelVisible: active, callApi: body => bridge.rpc("tasks", body) });
+const manager = useTaskManager({ panelVisible: active, callApi: body => client.call(body.action === "read-config" ? "tasks.read" : "tasks.manage", body) });
 const { tasksConfig, selectedPlanTaskId, newTaskText, taskDraft, taskMutationId, loopRunMutationId, editingTaskId, taskTitleDraft, deletingTaskId, planForm, isLoadingPlan, isSavingPlan, planError, planSaveStatus, isDreamPromptEditorOpen, taskChannelOptions, heartbeatTask, dreamTask, openUserTasks, completedUserTasks, openTaskItems, recurringUserTasks, visibleUserTasks, isTaskDraftVisible, selectedUserTaskPanelTitle, selectedUserTaskPanelCount, isUserTaskPanel, planMinutes, setPlanMinutes, taskStatusLabel, taskScheduleLabel, taskTimelineLabel, taskDraftSourceLabel, taskDraftEveryMinutes, setTaskDraftEveryMinutes, taskDraftOnceLocalValue, setTaskDraftOnceAt, setTaskDraftScheduleKind, setTaskDraftPreset, setTaskDraftCronExpr, setTaskDraftCronTz, normalizeTaskDraftSchedule, taskBadgeLabels, taskBadgeClass, hasActiveTaskRun, isExecutableTask, planRunsForTask, runStatusLabel, runTriggerLabel, runDeliveryLabel, runStatusClass, runTimeLabel, runDurationLabel, runMessagePreview, loopRunSummary, loopEventStatusLabel, loopEventPreview, isLoopRunExpanded, toggleLoopRunExpanded, canPauseLoopRun, canResumeLoopRun, canCancelLoopRun, loadTasksConfig, controlLoopRun, saveTasksConfig, resetDreamPrompt, createUserTask, createTaskDraftFromTask, confirmTaskDraft, cancelTaskDraft, setUserTaskCompletedFromEvent, startTaskTitleEdit, cancelTaskTitleEdit, saveTaskTitleEdit, startDeleteUserTask, cancelDeleteUserTask, confirmDeleteUserTask, taskSchedulePresetOptions } = manager;
+client.setTools([
+ {name: "select_task", description: "Select a task or scheduler panel in this view", inputSchema: {type: "object", properties: {id: {type: "string"}}, required: ["id"]}, async execute(args) {
+   if (typeof args.id !== "string" || !tasksConfig.value?.tasks.some(task => task.id === args.id)) throw new Error("Task unavailable"); if (args.id === "heartbeat" || args.id === "dream") selectedPlanTaskId.value = args.id; else { selectedPlanTaskId.value = "custom"; await nextTick(); const node = document.querySelector('[data-task-id="' + CSS.escape(args.id) + '"]'); if (!node) throw new Error("Task row unavailable"); node.scrollIntoView({block: "nearest"}); node.classList.add("agent-selected"); } return {status: "applied", id: args.id};
+ }},
+ {name: "read_view_context", description: "Read selected task and unsaved form state", inputSchema: {type: "object"}, execute() {return {selectedTask: selectedPlanTaskId.value, dirty: manager.hasUnsavedChanges.value, draft: taskDraft.value};}},
+ {name: "refresh", description: "Read current task data without discarding unsaved forms", inputSchema: {type: "object"}, async execute() {await loadTasksConfig({silent: true}); return {status: "applied"};}}
+]);
+watch([selectedPlanTaskId, taskDraft], () => {void client.updateContext({selectedTask: selectedPlanTaskId.value, draft: taskDraft.value});}, {deep: true});
 const dirty = computed(() => manager.hasUnsavedChanges.value);
-watch(dirty, value => { void bridge.dirty(value).catch(() => {}); });
-onBeforeUnmount(() => bridge.dispose());
+watch(dirty, value => { void client.dirty(value).catch(() => {}); });
+onBeforeUnmount(() => client.dispose());
 </script>

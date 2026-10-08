@@ -9,6 +9,8 @@ import { RunnerUnavailableError, type AuthorizedExecution } from "./security/run
 import type { ExecutionConstraints } from "./security/types.ts";
 import { createNetworkMcpClient } from "./mcp-network-client.ts";
 import { createRunnerNetworkMcpConnection } from "./mcp-network-worker.ts";
+import { assertAppMcpConfig } from "../shared/mcp-policy.ts";
+import { modernMcpClient, modernMcpConnection } from "./mcp-modern-client.ts";
 
 export type McpCallOptions = {
   timeout?: number;
@@ -24,6 +26,10 @@ export type HostMcpConnection = {
   listTools: (options?: McpCallOptions) => Promise<Tool[]>;
   callTool: (params: { name: string; arguments?: Record<string, unknown>; _meta?: Record<string, unknown> }, options?: McpCallOptions) => Promise<CallToolResult>;
   close: () => Promise<void>;
+  readResource?: (params: { uri: string }, options?: McpCallOptions) => Promise<import("@modelcontextprotocol/client").ReadResourceResult>;
+  listResources?: () => Promise<import("@modelcontextprotocol/client").ListResourcesResult>;
+  listen?: (uris: string[]) => Promise<() => Promise<void>>;
+  onNotification?: (listener: (notification: { method: string; params?: Record<string, unknown> }) => void) => () => void;
   onclose?: () => void;
   onerror?: (error: Error) => void;
   onstderr?: (chunk: string) => void;
@@ -32,6 +38,8 @@ export type HostMcpConnection = {
 const identity = { name: "pinory", version: "0.1.0" };
 
 export type McpExecutionOptions = {
+  extensionKind?: "app" | "plugin";
+  extensionId?: string;
   projectDir?: string;
   sessionId?: string;
   taskId?: string;
@@ -43,6 +51,13 @@ export type McpExecutionOptions = {
 
 /** Construction does not start a worker; the coordinator owns connect and shutdown. */
 export async function createMcpConnection(config: UiMcpServerConfig, extraEnv?: Record<string, string>, execution?: McpExecutionOptions): Promise<HostMcpConnection> {
+  if (execution?.extensionKind === "app") assertAppMcpConfig(config);
+  if (config.entry) {
+    assertAppMcpConfig(config);
+    if (!execution?.extensionId || !execution.projectDir) throw new Error("Package MCP requires an owning extension and project");
+    const { extensionMcpFetch } = await import("./extension-mcp-server.ts");
+    return await createNetworkMcpClient({ ...config, url: "http://pinory.extension/mcp" }, extensionMcpFetch(config, execution));
+  }
   if (config.transport === "stdio" && !config.command) throw new Error("stdio MCP server is missing command");
   if (config.transport !== "stdio" && !config.url) throw new Error("HTTP MCP server is missing url");
   if (config.protocolVersion && config.protocolVersion !== "2026-07-28" && !["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"].includes(config.protocolVersion)) {
@@ -131,31 +146,10 @@ export async function createMcpConnection(config: UiMcpServerConfig, extraEnv?: 
   }
 
   if (config.protocolVersion === "2026-07-28") {
-    const sdk = await import("@modelcontextprotocol/client");
-    const definitions = new Map<string, import("@modelcontextprotocol/client").Tool>();
-    const client = new sdk.Client(identity, { capabilities: {}, inputRequired: { autoFulfill: false },
-      versionNegotiation: { mode: { pin: "2026-07-28" }, probe: { timeoutMs: config.connectionTimeoutMs ?? 15_000, maxRetries: 0 } } });
     const transport = createRunnerSdkStdioTransport(stdioOptions);
-    const connection: HostMcpConnection = {
-      backend: "sdk2",
-      get pid() { return "pid" in transport ? transport.pid ?? undefined : undefined; },
-      async connect() { await client.connect(transport); },
-      async listTools(options) {
-        const tools = (await client.listTools({}, options)).tools;
-        definitions.clear();
-        for (const tool of tools) definitions.set(tool.name, tool);
-        return tools as Tool[];
-      },
-      async callTool(params, options) {
-        await authorizeToolCall(params.name, options);
-        // Explicit definitions disable SDK schema-refresh retries after a submitted call.
-        const toolDefinition = definitions.get(params.name) ?? { name: params.name, inputSchema: { type: "object" as const } };
-        return requireCompleteResult(await client.callTool(params, { ...options, toolDefinition }));
-      },
-      async close() { try { await client.close(); } finally { await transport.close(); } }
-    };
-    client.onclose = () => connection.onclose?.();
-    client.onerror = (error) => connection.onerror?.(error);
+    const connection = modernMcpConnection(modernMcpClient(config.connectionTimeoutMs), transport);
+    const call = connection.callTool.bind(connection);
+    connection.callTool = async (params, options) => { await authorizeToolCall(params.name, options); return call(params, options); };
     if ("stderr" in transport) transport.stderr?.on("data", (chunk: Buffer | string) => connection.onstderr?.(String(chunk)));
     return connection;
   }

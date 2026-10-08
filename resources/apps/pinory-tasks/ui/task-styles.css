@@ -1223,3 +1223,4 @@
     grid-template-columns: 1fr;
   }
 }
+.task-note-row.agent-selected { outline: 2px solid #6288e5; outline-offset: -2px; }

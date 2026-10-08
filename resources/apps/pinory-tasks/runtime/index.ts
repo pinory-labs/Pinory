@@ -1,8 +1,8 @@
 import {
-	APP_ID, BUILTIN_TASK_IDS, MIN_TICK_INTERVAL_MS, dataDir, loadTaskConfig,
-	readCustomTasks, writeCustomTasks, addStoredTask, updateStoredTask, writeTaskConfig, deleteStoredTask, builtInTasks,
-	safeId, normalizeSchedule, normalizeDeliveryForExecution, normalizeExecutionMode,
-	normalizeLoopPolicy, normalizeConditions, numberInRange, boolValue, stringValue, isObject,
+	APP_ID, dataDir, loadTaskConfig,
+	readCustomTasks, writeCustomTasks, builtInTasks,
+	safeId,
+	stringValue, isObject,
 	type Task, type TaskKind, type TaskDelivery, type TaskExecutionMode, type Schedule,
 	type SchedulePreset, type TimeWindow, type JsonObject,
 } from "./lib/task-domain.ts";
@@ -11,12 +11,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { appendFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
 import { getPinoryHostApi, type ChannelNotifyResult } from "../../../plugin-runtime/pinory-host.ts";
 import { runLoop, type LoopControlAction, type LoopEvent } from "./lib/loop.ts";
 
-const MESSAGE_TYPE = "pinory-tasks";
 const ENV_AGENT_DIR = "PI_CODING_AGENT_DIR";
 const ENV_WORKER = "PI_TASKS_WORKER";
 const MAX_RUN_LOG_ITEMS = 200;
@@ -79,11 +76,9 @@ type ProjectScheduler = {
 
 const schedulers = new Map<string, ProjectScheduler>();
 const lifecycleTransitions = new Map<string, Promise<void>>();
-let lastContext: ExtensionContext | null = null;
-let currentCwd = process.cwd();
 let activeSubprocessCount = 0;
 
-function normalizeCwd(cwd = currentCwd): string {
+function normalizeCwd(cwd = process.cwd()): string {
 	return path.resolve(cwd || process.cwd());
 }
 
@@ -102,7 +97,7 @@ function getScheduler(cwd: string): ProjectScheduler {
 	return scheduler;
 }
 
-function agentDir(cwd = currentCwd): string {
+function agentDir(cwd = process.cwd()): string {
 	return getPinoryHostApi(APP_ID, cwd, "app").paths.agentDir;
 }
 
@@ -364,10 +359,8 @@ function resolveTaskPath(cwd: string, item: string): string {
 	return path.isAbsolute(item) ? item : path.resolve(cwd, item);
 }
 
-function conditionSkipReason(task: Task, cwd: string, ctx?: ExtensionContext | null, nowMs = Date.now()): string | undefined {
+function conditionSkipReason(task: Task, cwd: string, nowMs = Date.now()): string | undefined {
 	const conditions = task.conditions ?? {};
-	// For background project schedulers there may be no interactive ctx. That is OK: tasks run in isolated headless child processes.
-	if (conditions.onlyWhenIdle && ctx && !ctx.isIdle()) return "agent is busy";
 	const now = new Date(nowMs);
 	if (conditions.daysOfWeek?.length && !conditions.daysOfWeek.includes(now.getDay())) return `day ${now.getDay()} is not allowed`;
 	if (conditions.timeWindows?.length && !conditions.timeWindows.some((window) => inTimeWindow(now, window))) return "outside allowed time window";
@@ -438,56 +431,6 @@ function taskMessage(task: Task, trigger: "auto" | "manual", cwd: string): strin
 	return lines.join("\n");
 }
 
-async function triggerTask(pi: ExtensionAPI, cwd: string, config: LoadedConfig, task: Task, trigger: "auto" | "manual"): Promise<RunRecord> {
-	const now = isoNow();
-	const state = await loadState(cwd);
-	const old = state.tasks[task.id] ?? {};
-	const displayMessage = trigger === "manual" || config.displayTriggeredMessages;
-	const triggersAgentTurn = task.kind !== "reminder" && task.delivery !== "none";
-	if (!triggersAgentTurn) {
-		return triggerTaskReminder(cwd, config, task, trigger);
-	}
-	const record: RunRecord = {
-		runId: runId(task.id),
-		taskId: task.id,
-		taskTitle: task.title,
-		taskKind: task.kind,
-		trigger,
-		status: config.dryRun ? "dry-run" : "queued",
-		message: config.dryRun ? "dry-run: not sent to agent" : "sent to current session as followUp message",
-		createdAt: now,
-		startedAt: now,
-		projectCwd: cwd,
-		projectKey: projectKey(cwd),
-		delivery: config.dryRun ? "none" : "current-session",
-		executionMode: task.executionMode,
-		displayed: displayMessage,
-	};
-
-	state.tasks[task.id] = {
-		...old,
-		lastRunAt: now,
-		nextRunAt: computeFollowingRun(task),
-		lastStatus: config.dryRun ? "dry-run" : "queued",
-		lastError: undefined,
-		failureCount: old.failureCount ?? 0,
-		triggerCount: (old.triggerCount ?? 0) + 1,
-		updatedAt: now,
-	};
-	await saveState(cwd, state);
-	await appendRun(cwd, record);
-
-	if (!config.dryRun) {
-		const message = {
-			customType: MESSAGE_TYPE,
-			content: taskMessage(task, trigger, cwd),
-			display: displayMessage,
-			details: { taskId: task.id, taskTitle: task.title, taskKind: task.kind, trigger, runId: record.runId, projectCwd: cwd, projectKey: projectKey(cwd) },
-		};
-		pi.sendMessage(message, { triggerTurn: true, deliverAs: "followUp" });
-	}
-	return record;
-}
 
 async function triggerTaskReminder(cwd: string, config: LoadedConfig, task: Task, trigger: "auto" | "manual"): Promise<RunRecord> {
 	const now = isoNow();
@@ -668,7 +611,7 @@ async function runTaskExecution(cwd: string, task: Task, runIdValue: string, sig
 	};
 }
 
-async function triggerTaskSubprocess(cwd: string, config: LoadedConfig, task: Task, signal?: AbortSignal): Promise<RunRecord> {
+async function triggerTaskSubprocess(cwd: string, config: LoadedConfig, task: Task, signal?: AbortSignal, trigger: "auto" | "manual" = "auto"): Promise<RunRecord> {
 	const now = isoNow();
 	const state = await loadState(cwd);
 	const old = state.tasks[task.id] ?? {};
@@ -678,7 +621,7 @@ async function triggerTaskSubprocess(cwd: string, config: LoadedConfig, task: Ta
 		taskId: task.id,
 		taskTitle: task.title,
 		taskKind: task.kind,
-		trigger: "auto",
+		trigger,
 		status: config.dryRun ? "dry-run" : "queued",
 		message: config.dryRun ? "dry-run: subprocess not started" : task.executionMode === "loop" ? "started isolated headless pi loop" : "started isolated headless pi subprocess",
 		createdAt: now,
@@ -760,7 +703,7 @@ async function schedulerTick(cwd: string, signal?: AbortSignal): Promise<void> {
 		let triggered = 0;
 		for (const task of due) {
 			if (signal?.aborted) break;
-			const skipReason = conditionSkipReason(task, scheduler.cwd, null, nowMs);
+			const skipReason = conditionSkipReason(task, scheduler.cwd, nowMs);
 			if (skipReason) {
 				await skipTask(scheduler.cwd, task, skipReason, nowMs);
 				continue;
@@ -794,7 +737,7 @@ async function schedulerTick(cwd: string, signal?: AbortSignal): Promise<void> {
 			if (triggered >= config.maxDuePerTick) break;
 		}
 	} catch (error) {
-		setStatusSafe(lastContext, `tasks error: ${path.basename(scheduler.cwd)}: ${error instanceof Error ? error.message : String(error)}`);
+		console.error(`tasks error: ${path.basename(scheduler.cwd)}: ${error instanceof Error ? error.message : String(error)}`);
 	} finally {
 		scheduler.running = false;
 	}
@@ -809,177 +752,26 @@ function launchSchedulerTick(scheduler: ProjectScheduler): void {
 	});
 }
 
-function formatTime(iso: string): string {
-	const ms = Date.parse(iso);
-	if (!Number.isFinite(ms)) return iso;
-	return new Date(ms).toLocaleString();
-}
-
-function formatDuration(ms: number | undefined): string {
-	if (!ms || !Number.isFinite(ms)) return "-";
-	const sec = Math.round(ms / 1000);
-	if (sec < 60) return `${sec}s`;
-	const min = Math.round(sec / 60);
-	if (min < 60) return `${min}m`;
-	const hour = Math.round(min / 60);
-	if (hour < 48) return `${hour}h`;
-	const day = Math.round(hour / 24);
-	return `${day}d`;
-}
-
-function scheduleText(task: Task): string {
-	if (!task.schedule) return "none";
-	if (task.schedule.kind === "once") return `once @ ${task.schedule.at ?? "-"}`;
-	if (task.schedule.kind === "preset") return `preset ${task.schedule.preset ?? "-"}`;
-	if (task.schedule.kind === "cron") return `cron ${task.schedule.expr ?? "-"}`;
-	return `every ${formatDuration(task.schedule.everyMs)}`;
-}
-
-async function dashboard(cwd: string, config: LoadedConfig): Promise<string> {
-	const state = await loadState(cwd);
-	const tasks = await allTasks(cwd, config);
-	const lines = [
-		"# Pi Tasks 计划任务看板",
-		"",
-		`任务 App：${config.enabled ? "enabled" : "disabled"} | tickInterval: ${formatDuration(config.tickIntervalMs)} | dryRun: ${config.dryRun ? "true" : "false"}`,
-		`数据目录：${dataDir(cwd).replace(/\\/g, "/")}`,
-		"",
-		"| ID | 内置 | 类型 | 状态 | 计划 | 上次运行 | 下次运行 | 最近状态 |",
-		"|---|---:|---|---|---|---|---|---|",
-	];
-	for (const task of tasks) {
-		const s = state.tasks[task.id] ?? {};
-		lines.push(
-			`| ${task.id} | ${task.builtIn ? "yes" : "no"} | ${task.kind} | ${task.enabled ? "enabled" : "paused"} | ${scheduleText(task)} | ${s.lastRunAt ? formatTime(s.lastRunAt) : "-"} | ${nextRunFor(task, s) ? formatTime(nextRunFor(task, s)!) : "-"} | ${s.lastStatus ?? "-"} |`,
-		);
-	}
-	lines.push("", "特殊内置任务 `heartbeat` 和 `dream` 可以启停、编辑 prompt/周期/失败阈值等配置，但不能删除、改名或改成普通任务。开关、周期和失败阈值写入项目 `.pi/settings.json`，prompt 写入项目 `.pi/data/app.pinory-tasks/prompts-override.json`。自定义任务可通过对话工具或命令添加、修改、删除。");
-	return lines.join("\n");
-}
-
-async function showMessage(pi: ExtensionAPI, content: string, details: JsonObject = {}): Promise<void> {
-	pi.sendMessage({ customType: MESSAGE_TYPE, content, display: true, details });
-}
-
-function parseJsonArgs(args: string): JsonObject | null {
-	try {
-		const parsed = JSON.parse(args.trim());
-		return isObject(parsed) ? parsed : null;
-	} catch {
-		return null;
-	}
-}
-
-function taskFromAddPayload(payload: JsonObject): Task {
-	const id = safeId(stringValue(payload.id, ""));
-	if (!id) throw new Error("task id is required");
-	if (BUILTIN_TASK_IDS.has(id)) throw new Error("heartbeat/dream are special built-in tasks and cannot be added, replaced, renamed, or converted");
-	const prompt = stringValue(payload.prompt, "");
-	if (!prompt) throw new Error("task prompt is required");
-	const intervalMs = numberInRange(payload.intervalMs, 60 * 60_000, MIN_TICK_INTERVAL_MS, 365 * 24 * 60 * 60_000);
-	const onceAt = typeof payload.onceAt === "string" && payload.onceAt.trim() ? payload.onceAt.trim() : "";
-	const schedule = isObject(payload.schedule)
-		? normalizeSchedule(payload.schedule, intervalMs)
-		: onceAt
-			? { kind: "once" as const, at: onceAt }
-			: { kind: "interval" as const, everyMs: intervalMs, firstDelayMs: numberInRange(payload.firstDelayMs, intervalMs, 0, 365 * 24 * 60 * 60_000) };
-	const executionMode = normalizeExecutionMode(payload.executionMode, "agent");
-	return {
-		id,
-		title: stringValue(payload.title, id),
-		kind: "agent",
-		enabled: boolValue(payload.enabled, true),
-		completed: false,
-		createdAt: new Date().toISOString(),
-		builtIn: false,
-		prompt,
-		schedule,
-		delivery: normalizeDeliveryForExecution(payload.delivery, "agent", executionMode),
-		channelTarget: "",
-		executionMode,
-		loop: normalizeLoopPolicy(payload.loop),
-		maxFailures: numberInRange(payload.maxFailures, 3, 0, 100),
-		conditions: normalizeConditions(payload.conditions),
-		deleteAfterRun: boolValue(payload.deleteAfterRun, false),
-	};
-}
-
-async function addTask(cwd: string, payload: JsonObject): Promise<Task> {
-	return addStoredTask(cwd, taskFromAddPayload(payload));
-}
-
-async function updateBuiltInTask(cwd: string, id: string, patch: JsonObject): Promise<Task> {
-	if (patch.id !== undefined && safeId(String(patch.id)) !== id) throw new Error("heartbeat/dream cannot be renamed");
-	if (patch.title !== undefined) throw new Error("heartbeat/dream cannot be renamed; title is fixed");
-	if (patch.kind !== undefined || patch.builtIn !== undefined || patch.deleteAfterRun !== undefined) throw new Error("heartbeat/dream cannot be converted to ordinary tasks");
-	if (patch.onceAt !== undefined) throw new Error("heartbeat/dream are interval tasks; onceAt is not allowed");
-	const schedulePatch = isObject(patch.schedule) ? patch.schedule : {};
-	if (schedulePatch.kind !== undefined && schedulePatch.kind !== "interval") throw new Error("heartbeat/dream are interval tasks; schedule.kind cannot be changed");
-
-	const configPatch: JsonObject = { ...patch };
-	if (patch.intervalMs !== undefined || schedulePatch.everyMs !== undefined) configPatch.intervalMs = patch.intervalMs ?? schedulePatch.everyMs;
-	if (patch.firstDelayMs !== undefined || schedulePatch.firstDelayMs !== undefined) configPatch.firstDelayMs = patch.firstDelayMs ?? schedulePatch.firstDelayMs;
-	writeTaskConfig(cwd, { [id]: configPatch });
-	return builtInTasks(loadTaskConfig(cwd)).find(task => task.id === id)!;
-}
-
-async function updateTask(cwd: string, id: string, patch: JsonObject): Promise<Task> {
-	const safe = safeId(id);
-	if (!safe) throw new Error("task id is required");
-	if (BUILTIN_TASK_IDS.has(safe)) return updateBuiltInTask(cwd, safe, patch);
-	const tasks = readCustomTasks(cwd);
-	const index = tasks.findIndex((item) => item.id === safe);
-	if (index < 0) throw new Error(`task not found: ${safe}`);
-	const old = tasks[index];
-	const merged: JsonObject = { ...patch };
-	if (typeof patch.intervalMs === "number" || typeof patch.firstDelayMs === "number" || typeof patch.onceAt === "string") {
-		const onceAt = typeof patch.onceAt === "string" && patch.onceAt.trim() ? patch.onceAt.trim() : "";
-		merged.schedule = onceAt
-			? { kind: "once", at: onceAt }
-			: {
-				kind: "interval",
-				everyMs: numberInRange(patch.intervalMs, old.schedule?.everyMs ?? 60 * 60_000, MIN_TICK_INTERVAL_MS, 365 * 24 * 60 * 60_000),
-				firstDelayMs: numberInRange(patch.firstDelayMs, old.schedule?.firstDelayMs ?? old.schedule?.everyMs ?? 60 * 60_000, 0, 365 * 24 * 60 * 60_000),
-			};
-	}
-	return updateStoredTask(cwd, safe, merged);
-}
-
-async function deleteTask(cwd: string, id: string): Promise<void> {
-	deleteStoredTask(cwd, id);
-}
-
-async function setTaskEnabled(cwd: string, id: string, enabled: boolean): Promise<Task> {
-	const safe = safeId(id);
-	return updateTask(cwd, safe, { enabled });
-}
-
-async function commandRunTask(pi: ExtensionAPI, cwd: string, config: LoadedConfig, id: string): Promise<RunRecord> {
-	if (!config.enabled) throw new Error("当前项目未启用任务 App，请先在扩展的应用设置中启用");
-	const safe = safeId(id);
-	const tasks = await allTasks(cwd, config);
-	const task = tasks.find((item) => item.id === safe);
-	if (!task) throw new Error(`task not found: ${safe}`);
-	return triggerTask(pi, cwd, config, task, "manual");
-}
-
-function toolResult(text: string, details: JsonObject = {}) {
-	return { content: [{ type: "text" as const, text }], details };
-}
-
-function setStatusSafe(ctx: ExtensionContext | null | undefined, text: string | undefined): void {
-	try {
-		ctx?.ui?.setStatus(APP_ID, text);
-	} catch {
-		// Status UI is best-effort; never let it break scheduling.
-	}
-}
-
 export async function startPiTasksProject(request: { cwd: string }): Promise<void> {
 	await transitionProjectScheduler(request.cwd, async () => {
 		const config = loadTaskConfig(request.cwd);
 		startProjectScheduler(request.cwd, config);
 	});
+}
+export async function runPiTask(request: { cwd: string; taskId: string; signal?: AbortSignal }): Promise<RunRecord> {
+  const config = loadTaskConfig(request.cwd);
+  if (!config.enabled) throw new Error("任务 App 已停用");
+  const task = (await allTasks(request.cwd, config)).find(item => item.id === safeId(request.taskId));
+  if (!task || task.kind === "todo") throw new Error("找不到可执行任务");
+  const scheduler = getScheduler(request.cwd);
+  if (scheduler.tickPromise) throw new Error("当前项目已有任务运行，请等待完成");
+  const ownsController = !scheduler.stopController, controller = scheduler.stopController ?? new AbortController();
+  const signal = AbortSignal.any([controller.signal, ...(request.signal ? [request.signal] : [])]); signal.throwIfAborted();
+  scheduler.stopController = controller;
+  const pending = task.kind === "reminder" || task.delivery === "none" ? triggerTaskReminder(request.cwd, config, task, "manual") : triggerTaskSubprocess(request.cwd, config, task, signal, "manual");
+  const tracked = pending.then(() => {}, () => {}); scheduler.tickPromise = tracked;
+  try { return await pending; }
+  finally { if (scheduler.tickPromise === tracked) scheduler.tickPromise = null; if (ownsController && scheduler.stopController === controller) scheduler.stopController = null; }
 }
 
 export async function stopPiTasksProject(request: { cwd: string }): Promise<void> {
@@ -1026,181 +818,4 @@ async function stopProjectScheduler(cwd: string): Promise<void> {
 	scheduler.tickPromise = null;
 	scheduler.stopController = null;
 	schedulers.delete(schedulerKey(cwd));
-}
-
-export default function (pi: ExtensionAPI) {
-	pi.on("session_start", async (_event, ctx) => {
-		lastContext = ctx;
-		currentCwd = normalizeCwd(ctx.cwd ?? process.cwd());
-		if (process.env[ENV_WORKER]) {
-			setStatusSafe(ctx, `tasks: worker | ${path.basename(currentCwd)} | scheduler disabled`);
-		}
-	});
-
-	pi.on("session_shutdown", () => {
-		lastContext = null;
-	});
-
-	pi.registerCommand("tasks", {
-		description: "Show Pi Tasks scheduled tasks dashboard",
-		handler: async (_args, ctx) => {
-			lastContext = ctx;
-			const cwd = ctx.cwd ?? currentCwd;
-			const config = loadTaskConfig(cwd);
-			await showMessage(pi, await dashboard(cwd, config), { command: "tasks" });
-		},
-	});
-
-	pi.registerCommand("tasks-status", {
-		description: "Show Pi Tasks status",
-		handler: async (_args, ctx) => {
-			lastContext = ctx;
-			const cwd = ctx.cwd ?? currentCwd;
-			const config = loadTaskConfig(cwd);
-			await showMessage(pi, await dashboard(cwd, config), { command: "tasks-status" });
-		},
-	});
-
-	pi.registerCommand("task-add", {
-		description: "Add a custom scheduled task. Usage: /task-add {json}",
-		handler: async (args, ctx) => {
-			const payload = parseJsonArgs(args);
-			if (!payload) return showMessage(pi, "用法：`/task-add {\"id\":\"my-task\",\"title\":\"...\",\"prompt\":\"...\",\"intervalMs\":3600000}`");
-			const task = await addTask(ctx.cwd ?? currentCwd, payload);
-			await showMessage(pi, `已添加计划任务：${task.id}`);
-		},
-	});
-
-	pi.registerCommand("task-update", {
-		description: "Update a custom scheduled task. Usage: /task-update <id> {json}",
-		handler: async (args, ctx) => {
-			const [id, ...rest] = args.trim().split(/\s+/);
-			const payload = parseJsonArgs(rest.join(" "));
-			if (!id || !payload) return showMessage(pi, "用法：`/task-update my-task {\"enabled\":false}`");
-			const task = await updateTask(ctx.cwd ?? currentCwd, id, payload);
-			await showMessage(pi, `已更新计划任务：${task.id}`);
-		},
-	});
-
-	pi.registerCommand("task-delete", {
-		description: "Delete a custom scheduled task. Built-in heartbeat/dream cannot be deleted.",
-		handler: async (args, ctx) => {
-			await deleteTask(ctx.cwd ?? currentCwd, args.trim());
-			await showMessage(pi, `已删除计划任务：${safeId(args)}`);
-		},
-	});
-
-	pi.registerCommand("task-pause", {
-		description: "Pause a custom scheduled task",
-		handler: async (args, ctx) => {
-			const task = await setTaskEnabled(ctx.cwd ?? currentCwd, args.trim(), false);
-			await showMessage(pi, `已暂停计划任务：${task.id}`);
-		},
-	});
-
-	pi.registerCommand("task-resume", {
-		description: "Resume a custom scheduled task",
-		handler: async (args, ctx) => {
-			const task = await setTaskEnabled(ctx.cwd ?? currentCwd, args.trim(), true);
-			await showMessage(pi, `已恢复计划任务：${task.id}`);
-		},
-	});
-
-	pi.registerCommand("task-run", {
-		description: "Run any scheduled task now by id",
-		handler: async (args, ctx) => {
-			const cwd = ctx.cwd ?? currentCwd;
-			const config = loadTaskConfig(cwd);
-			const record = await commandRunTask(pi, cwd, config, args.trim());
-			await showMessage(pi, `已手动触发计划任务：${record.taskId}`, { run: record });
-		},
-	});
-
-	pi.registerCommand("dream-now", {
-		description: "Run built-in dream task now",
-		handler: async (_args, ctx) => {
-			const cwd = ctx.cwd ?? currentCwd;
-			const config = loadTaskConfig(cwd);
-			const record = await commandRunTask(pi, cwd, config, "dream");
-			await showMessage(pi, `已手动触发 dream：${record.runId}`, { run: record });
-		},
-	});
-
-	pi.registerCommand("heartbeat-now", {
-		description: "Run built-in heartbeat task now",
-		handler: async (_args, ctx) => {
-			const cwd = ctx.cwd ?? currentCwd;
-			const config = loadTaskConfig(cwd);
-			const record = await commandRunTask(pi, cwd, config, "heartbeat");
-			await showMessage(pi, `已手动触发 heartbeat：${record.runId}`, { run: record });
-		},
-	});
-
-	pi.registerTool({
-		name: "pi_tasks",
-		label: "Pi Tasks Manager",
-		description: "List, add, update, delete, pause, resume, or run PiAgent scheduled tasks. Special built-in tasks heartbeat and dream can be paused/resumed and edited, but cannot be deleted or renamed.",
-		parameters: Type.Object({
-			action: Type.Union([
-				Type.Literal("list"),
-				Type.Literal("add"),
-				Type.Literal("update"),
-				Type.Literal("delete"),
-				Type.Literal("pause"),
-				Type.Literal("resume"),
-				Type.Literal("run"),
-			]),
-			id: Type.Optional(Type.String()),
-			title: Type.Optional(Type.String()),
-			prompt: Type.Optional(Type.String()),
-			intervalMs: Type.Optional(Type.Number()),
-			firstDelayMs: Type.Optional(Type.Number()),
-			onceAt: Type.Optional(Type.String()),
-			enabled: Type.Optional(Type.Boolean()),
-			maxFailures: Type.Optional(Type.Number()),
-			conditions: Type.Optional(Type.Any()),
-			deleteAfterRun: Type.Optional(Type.Boolean()),
-			executionMode: Type.Optional(Type.Union([Type.Literal("single"), Type.Literal("loop")])),
-			loop: Type.Optional(Type.Object({
-				maxSteps: Type.Optional(Type.Number()),
-				maxMinutes: Type.Optional(Type.Number()),
-			})),
-			resetPrompt: Type.Optional(Type.Boolean()),
-		}),
-		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const cwd = ctx.cwd ?? currentCwd;
-			const config = loadTaskConfig(cwd);
-			if (params.action === "list") return toolResult(await dashboard(cwd, config));
-			if (params.action === "add") {
-				const task = await addTask(cwd, params as JsonObject);
-				return toolResult(`已添加计划任务：${task.id}`, { task });
-			}
-			if (params.action === "update") {
-				if (!params.id) throw new Error("id is required");
-				const task = await updateTask(cwd, params.id, params as JsonObject);
-				return toolResult(`已更新计划任务：${task.id}`, { task });
-			}
-			if (params.action === "delete") {
-				if (!params.id) throw new Error("id is required");
-				await deleteTask(cwd, params.id);
-				return toolResult(`已删除计划任务：${safeId(params.id)}`);
-			}
-			if (params.action === "pause") {
-				if (!params.id) throw new Error("id is required");
-				const task = await setTaskEnabled(cwd, params.id, false);
-				return toolResult(`已暂停计划任务：${task.id}`, { task });
-			}
-			if (params.action === "resume") {
-				if (!params.id) throw new Error("id is required");
-				const task = await setTaskEnabled(cwd, params.id, true);
-				return toolResult(`已恢复计划任务：${task.id}`, { task });
-			}
-			if (params.action === "run") {
-				if (!params.id) throw new Error("id is required");
-				const record = await commandRunTask(pi, cwd, config, params.id);
-				return toolResult(`已触发计划任务：${record.taskId}`, { run: record });
-			}
-			return toolResult("unknown action");
-		},
-	});
 }

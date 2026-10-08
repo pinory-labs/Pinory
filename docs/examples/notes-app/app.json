@@ -1,0 +1,8 @@
+{
+  "id": "pinory-notes-example", "name": "笔记示例", "version": "1.0.0",
+  "directoryAccess": "data", "dataScopes": ["project"], "runtimeEntries": [],
+  "mcp": { "servers": { "main": { "transport": "streamable-http", "protocolVersion": "2026-07-28", "entry": "./runtime.mjs", "handler": "handleMcp" } } },
+  "apps": [{ "id": "notes", "label": "笔记示例", "icon": "document", "entry": "./ui/index.html", "instanceScope": "project", "server": "main", "resourceUri": "ui://pinory-notes-example/notes.html" }],
+  "configSchema": { "type": "object", "properties": { "placeholder": { "type": "string", "default": "输入笔记…" } }, "additionalProperties": false },
+  "uiHints": { "placeholder": { "label": "输入提示" } }
+}

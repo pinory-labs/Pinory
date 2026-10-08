@@ -9,6 +9,7 @@ export function createRunnerNetworkMcpConnection(config: UiMcpServerConfig, proj
   broker: CapabilityBroker, authorizeTool: (name: string, options?: McpCallOptions) => Promise<void>): HostMcpConnection {
   const plan = planRunnerWorker(projectDir, authorization);
   const progress = new Map<string, McpCallOptions["onprogress"]>();
+  const notifications = new Set<Parameters<NonNullable<HostMcpConnection["onNotification"]>>[0]>();
   let worker: RunnerWorker | undefined;
   let connecting: Promise<void> | undefined;
   let closed = false;
@@ -19,8 +20,9 @@ export function createRunnerNetworkMcpConnection(config: UiMcpServerConfig, proj
       if (closed) throw new Error("MCP connection is closed");
       return await (connecting ??= (async () => {
         worker = await RunnerWorker.start(broker, authorization, plan, (method, { value }) => {
-          if (method !== "network.progress") throw new Error("Network worker cannot call host capabilities");
-          progress.get(value.id)?.(value.progress);
+          if (method === "network.progress") progress.get(value.id)?.(value.progress);
+          else if (method === "network.notification") { for (const listener of notifications) listener(value); }
+          else throw new Error("Network worker cannot call host capabilities");
         });
         if (closed) { await worker.close(); throw new Error("MCP connection closed while starting"); }
         worker.onclose = () => { closed = true; connection.onclose?.(); };
@@ -41,8 +43,17 @@ export function createRunnerNetworkMcpConnection(config: UiMcpServerConfig, proj
       try { return await worker.rpc.call("network.callTool", { id, params, options: wireOptions(options), reportProgress: Boolean(options?.onprogress) }, { signal: options?.signal, timeoutMs: deadline === undefined ? undefined : deadline + 1000 }); }
       finally { progress.delete(id); }
     },
+    async listResources() { if (!worker || closed) throw new Error("MCP network worker is not connected"); return worker.rpc.call("network.listResources"); },
+    async readResource(params, options) { if (!worker || closed) throw new Error("MCP network worker is not connected"); return worker.rpc.call("network.readResource", { params, options: wireOptions(options) }, { signal: options?.signal }); },
+    async listen(uris) {
+      if (!worker || closed) throw new Error("MCP network worker is not connected");
+      const id = randomUUID(); await worker.rpc.call("network.listen", { id, uris });
+      return async () => { if (worker && !closed) await worker.rpc.call("network.unlisten", { id }); };
+    },
+    onNotification(listener) { notifications.add(listener); return () => { notifications.delete(listener); }; },
     async close() {
       closed = true;
+      notifications.clear(); progress.clear();
       // Do not wait for a failed/slow initialization to obtain ownership of its worker.
       if (worker) { try { await worker.rpc.call("shutdown", undefined, { timeoutMs: 2000 }); } catch { /* termination below is authoritative */ } await worker.close(); }
     }

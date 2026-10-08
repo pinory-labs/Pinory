@@ -1,0 +1,36 @@
+import { join } from "node:path";
+import { mkdirSync } from "node:fs";
+import { z } from "zod/v4";
+import { createAppServer, appResult, type AppMcpContext } from "../../../app-runtime/server.ts";
+import { handleTaskServerApi } from "./lib/server-api.ts";
+import { dataDir } from "./lib/task-domain.ts";
+const servers = new Map<string, ReturnType<typeof createAppServer>>();
+const draftSchema = z.object({ title: z.string(), mode: z.enum(["todo", "reminder", "agent"]), prompt: z.string().optional(),
+  scheduleKind: z.enum(["none", "once", "interval", "preset", "cron"]), onceAt: z.string().optional(), everyMs: z.number().nullable().optional(), firstDelayMs: z.number().nullable().optional(),
+  schedulePreset: z.string().optional(), cronExpr: z.string().optional(), cronTz: z.string().optional(), delivery: z.enum(["headless", "current-session", "new-session", "channel", "none"]).optional(),
+  channelTarget: z.string().optional(), executionMode: z.enum(["single", "loop"]).optional(), loopMaxSteps: z.number().optional(), loopMaxMinutes: z.number().optional()
+}).passthrough();
+export async function handleMcp(request: Request, context: AppMcpContext): Promise<Response> {
+  let server = servers.get(context.projectDir);
+  if (!server) {
+    mkdirSync(dataDir(context.projectDir), { recursive: true });
+    const call = (body: Record<string, unknown>, signal?: AbortSignal) => handleTaskServerApi({ body, signal, context: { ...context, agentDir: context.pinory.agentDir, apiId: "tasks" } });
+    const resourceUri = "ui://pinory-tasks/main.html";
+    server = createAppServer({ name: "pinory-tasks", resourceUri, htmlPath: join(import.meta.dirname, "../ui/dist/index.html"),
+      stateUri: "tasks://project/state", readState: () => call({ action: "read-config" }), watchPaths: [dataDir(context.projectDir), join(context.projectDir, ".pi/settings.json")],
+      configure(mcp, changed) {
+        const ui = { ui: { resourceUri } };
+        mcp.registerTool("tasks.read", { description: "Read tasks, schedules, heartbeat, dream and recent runs in this project", inputSchema: z.object({}), _meta: ui, annotations: { readOnlyHint: true } }, async () => appResult(await call({ action: "read-config" })));
+        mcp.registerTool("tasks.manage", { description: "Create/edit/delete a task, generate a draft, change scheduler settings or execute/control a run. create-todo/create-draft need text; create-task needs draft; update-task/delete-task/run-task need taskId; run-control needs runId and actionValue. Heartbeat/dream edits use write-config with heartbeat/dream. A run-task response waits for execution to finish.",
+          inputSchema: z.object({ action: z.enum(["write-config", "create-draft", "create-todo", "create-task", "update-task", "delete-task", "run-control", "run-task"]),
+            text: z.string().optional(), draft: draftSchema.optional(), taskId: z.string().optional(), title: z.string().optional(), completed: z.boolean().optional(), enabled: z.boolean().optional(),
+            tickIntervalMs: z.number().optional(), maxDuePerTick: z.number().optional(), dryRun: z.boolean().optional(), displayTriggeredMessages: z.boolean().optional(),
+            heartbeat: z.record(z.string(), z.unknown()).optional(), dream: z.record(z.string(), z.unknown()).optional(), runId: z.string().optional(), actionValue: z.enum(["pause", "resume", "cancel"]).optional()
+          }).passthrough(), _meta: ui }, async (args, extra) => {
+          const result = await call(args, extra.mcpReq.signal); if (args.action !== "create-draft") changed(); return appResult(result);
+        });
+      } });
+    servers.set(context.projectDir, server);
+  }
+  return server.fetch(request);
+}

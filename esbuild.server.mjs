@@ -13,6 +13,7 @@ await build({
     "pi-extensions/context-errors/index": "app/core/pi-extensions/context-errors/index.ts",
     "pi-extensions/directory-guard/index": "app/core/pi-extensions/directory-guard/index.ts",
     "pi-extensions/mcp-bridge/index": "app/core/pi-extensions/mcp-bridge/index.ts",
+    "pi-extensions/app-interaction/index": "app/core/pi-extensions/app-interaction/index.ts",
     "pi-extensions/media-references/index": "app/core/pi-extensions/media-references/index.ts",
     "pi-extensions/model-capabilities/index": "app/core/pi-extensions/model-capabilities/index.ts",
     "pi-extensions/turn-plan/index": "app/core/pi-extensions/turn-plan/index.ts"

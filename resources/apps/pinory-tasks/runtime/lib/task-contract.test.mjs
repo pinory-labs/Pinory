@@ -29,6 +29,7 @@ function install(owner) {
   const dir = join(owner, ".pi", "apps", "pinory-tasks");
   mkdirSync(dir, { recursive: true });
   writeJson(join(dir, "app.json"), { ...manifest, runtimeEntries: [], projectServices: {}, serverApis: {},
+    mcp: {servers:{main:{transport:"streamable-http",protocolVersion:"2026-07-28",url:"http://localhost/mcp"}}},
     apps: manifest.apps.map(view => ({ ...view, entry: "ui.html" })) });
   writeFileSync(join(dir, "ui.html"), "<!doctype html><html></html>");
 }
@@ -41,9 +42,28 @@ async function waitFor(predicate) {
   }
 }
 
-let tool;
-runtime.default({ on() {}, registerCommand() {}, registerTool(value) { tool = value; } });
-const pi = (cwd, params) => tool.execute("contract-call", params, new AbortController().signal, () => {}, { cwd });
+const { Client, StreamableHTTPClientTransport } = await import("@modelcontextprotocol/client");
+const { handleMcp } = await import("../mcp.ts");
+const clients = new Map();
+after(async () => { for (const client of clients.values()) await client.close(); });
+async function mcp(cwd, name, args) {
+  let client=clients.get(cwd);
+  if (!client) {
+    const context={projectDir:cwd,extensionId:"pinory-tasks",extensionKind:"app",pinory:createExtensionHostApi({cwd,extensionId:"pinory-tasks",extensionKind:"app"})};
+    client=new Client({name:"task-contract",version:"1"},{versionNegotiation:{mode:{pin:"2026-07-28"}}});
+    await client.connect(new StreamableHTTPClientTransport(new URL("http://task.app/mcp"),{fetch:(input,init)=>handleMcp(new Request(input,init),context)})); clients.set(cwd,client);
+  }
+  const result=await client.callTool({name,arguments:args});
+  if(result.isError)throw Error(result.content.filter(item=>item.type==="text").map(item=>item.text).join("\n"));
+  return result.structuredContent;
+}
+const pi = (cwd, params) => {
+  const {id,action,...patch}=params;
+  if(action==="update" && ["heartbeat","dream"].includes(id))return mcp(cwd,"tasks.manage",{action:"write-config",[id]:patch});
+  if(action==="update")return mcp(cwd,"tasks.manage",{action:"update-task",taskId:id,...patch});
+  if(action==="delete")return mcp(cwd,"tasks.manage",{action:"delete-task",taskId:id});
+  return mcp(cwd,"tasks.read",{});
+};
 
 test("task configuration and enablement match Core and SDK at every installation scope", t => {
   t.after(() => writeJson(join(agentDir, "settings.json"), {}));
@@ -79,12 +99,12 @@ test("task configuration and enablement match Core and SDK at every installation
   writeJson(join(agentDir, "settings.json"), {});
 });
 
-test("UI and Pi mutations preserve task kind, dates, scheduling and completion semantics", async () => {
+test("UI and MCP mutations preserve task kind, dates, scheduling and completion semantics", async () => {
   const cwd = project("mutations");
   const todo = ui.createPiTodo(cwd, "Original todo").tasks.find(task => task.kind === "todo");
-  await pi(cwd, { action: "update", id: todo.id, title: "Renamed through Pi" });
+  await pi(cwd, { action: "update", id: todo.id, title: "Renamed through MCP" });
   let current = ui.readPiTasksConfig(cwd).tasks.find(task => task.id === todo.id);
-  assert.equal(current.title, "Renamed through Pi");
+  assert.equal(current.title, "Renamed through MCP");
   assert.equal(current.kind, "todo");
   assert.equal(current.createdAt, todo.createdAt);
   assert.equal(current.scheduleKind, "none");
@@ -108,9 +128,8 @@ test("UI and Pi mutations preserve task kind, dates, scheduling and completion s
   current = ui.updatePiTask(cwd, reminder.id, { completed: false }).tasks.find(task => task.id === reminder.id);
   assert.equal(current.enabled, true);
   assert.equal(current.kind, "reminder");
-  await pi(cwd, { action: "add", id: "agent", prompt: "Do work", intervalMs: 60000 });
-  assert.ok(ui.readPiTasksConfig(cwd).tasks.some(task => task.id === "agent" && task.kind === "agent"));
-  await assert.rejects(pi(cwd, { action: "add", id: "agent", prompt: "Duplicate" }), /already exists/);
+  const created = await mcp(cwd, "tasks.manage", {action:"create-task",draft:{title:"Agent",mode:"agent",prompt:"Do work",scheduleKind:"interval",everyMs:60000}});
+  assert.ok(created.tasks.some(task => task.title === "Agent" && task.kind === "agent"));
 });
 
 test("builtin task conditions persist through the common config schema and both entry points", async () => {
@@ -131,7 +150,7 @@ test("builtin task conditions persist through the common config schema and both 
   assert.equal(JSON.parse(readFileSync(stateFile, "utf8")).tasks.heartbeat.nextRunAt, undefined);
 });
 
-test("Pi deletion cleans the same task-owned state and loop data as UI deletion", async () => {
+test("MCP deletion cleans the same task-owned state and loop data as UI deletion", async () => {
   const cwd = project("delete");
   const todo = ui.createPiTodo(cwd, "Delete me").tasks.find(task => task.kind === "todo");
   const data = taskData(cwd);

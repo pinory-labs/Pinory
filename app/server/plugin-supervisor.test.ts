@@ -60,7 +60,7 @@ test("stopping a disabled App uses its retained host and does not stop a same-ID
   try {
     for (const kind of ["app", "plugin"] as const) {
       const directory = join(cwd, ".pi", kind === "app" ? "apps" : "extensions", "demo"); mkdirSync(directory, { recursive: true });
-      writeFileSync(join(directory, `${kind}.json`), JSON.stringify({ id: "demo", name: kind, ...(kind === "app" ? { apps: [{ id: "main", label: "Demo", entry: "index.html", adapterVersion: 1, storageVersion: 1, instanceScope: "project", initialState: null }] } : {}) }));
+      writeFileSync(join(directory, `${kind}.json`), JSON.stringify({ id: "demo", name: kind, ...(kind === "app" ? { mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://localhost:1234/mcp" } } }, apps: [{ id: "main", label: "Demo", entry: "index.html", server: "main", resourceUri: "ui://fixture/main.html",  instanceScope: "project" }] } : {}) }));
       writeFileSync(join(directory, "index.html"), "<html></html>");
     }
     const settings = join(cwd, ".pi", "settings.json");

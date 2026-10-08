@@ -5,7 +5,7 @@ import { readConfigHints, readConfigPanel } from "../extension-settings.ts";
 import { parseExtensionManifest } from "../plugin-manifest.ts";
 import { resolveExtensionPanelEntry, resolveExtensionRuntimeEntry } from "../extension-assets.ts";
 import { defaultDirectoryAccessScope, isDirectoryAccessScope, normalizeExtensionDataScopes } from "../../shared/extension-scope.ts";
-import { checkAppSchema, checkAppValue } from "./validation.ts";
+import { checkAppSchema } from "./validation.ts";
 
 export function appSegment(value: unknown): string {
   if (typeof value !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(value)
@@ -24,7 +24,8 @@ export function readAppDeclarations(value: unknown): AppManifest["apps"] {
     const id = appSegment(item.id);
     if (seen.has(id)) throw new Error(`Duplicate App: ${id}`);
     seen.add(id);
-    if (item.adapterVersion !== 1) throw new Error(`App ${id}: unsupported adapterVersion (expected 1)`);
+    for (const field of ["adapterVersion", "storageVersion", "stateSchema", "initialState", "actions", "capabilities"]) if (item[field] !== undefined) throw new Error(`App ${id}: obsolete field ${field}; use MCP Apps`);
+    if (typeof item.server !== "string" || !item.server.trim() || typeof item.resourceUri !== "string" || !item.resourceUri.startsWith("ui://")) throw new Error(`App ${id}: MCP server and ui:// resourceUri are required`);
     if (typeof item.label !== "string" || !item.label.trim() || item.label.length > 120) throw new Error(`App ${id}: label is required`);
     if (item.icon !== undefined && (typeof item.icon !== "string" || !["app", "folder", "document", "code", "image", "chart"].includes(item.icon))) throw new Error(`App ${id}: invalid icon`);
     if ((typeof item.entry !== "string" || !/^(?:\.\/)?[a-zA-Z0-9_./-]+\.html?$/.test(item.entry)
@@ -32,25 +33,8 @@ export function readAppDeclarations(value: unknown): AppManifest["apps"] {
     if (item.instanceScope !== "project" && item.instanceScope !== "global") throw new Error(`App ${id}: invalid instanceScope`);
     if (item.directoryAccess !== undefined && !isDirectoryAccessScope(item.directoryAccess)) throw new Error(`App ${id}: invalid directoryAccess`);
     if (item.dataScopes !== undefined && (!Array.isArray(item.dataScopes) || item.dataScopes.some(scope => !["project", "global", "system"].includes(scope as string)))) throw new Error(`App ${id}: invalid dataScopes`);
-    if (!Number.isSafeInteger(item.storageVersion) || Number(item.storageVersion) < 1) throw new Error(`App ${id}: invalid storageVersion`);
-    // External host capabilities are deliberately fail-closed until a managed adapter exists.
-    if (item.capabilities !== undefined && (!Array.isArray(item.capabilities) || item.capabilities.length)) throw new Error(`App ${id}: unsupported host capabilities`);
-    if (item.actions !== undefined && (!Array.isArray(item.actions) || item.actions.length > 32)) throw new Error(`App ${id}: invalid actions`);
-    const actionIds = new Set<string>();
-    const actions = ((item.actions ?? []) as Record<string, unknown>[]).map(action => {
-      const actionId = appSegment(action?.id);
-      if (actionIds.has(actionId)) throw new Error(`App ${id}: duplicate action ${actionId}`);
-      actionIds.add(actionId);
-      if (typeof action.operation !== "string" || !["read", "replace", "patch"].includes(action.operation)) throw new Error(`App ${id}: invalid action operation`);
-      checkAppSchema(action.inputSchema);
-      return { id: actionId, label: typeof action.label === "string" ? action.label : actionId,
-        operation: action.operation as "read" | "replace" | "patch", inputSchema: action.inputSchema };
-    });
-    checkAppSchema(item.stateSchema);
-    checkAppValue(item.initialState ?? null, item.stateSchema);
-    return { id, label: item.label.trim(), icon: item.icon as AppDeclaration["icon"], entry: item.entry as string, adapterVersion: 1,
-      instanceScope: item.instanceScope, storageVersion: Number(item.storageVersion), stateSchema: item.stateSchema,
-      initialState: item.initialState ?? null, capabilities: [], actions,
+    return { id, label: item.label.trim(), icon: item.icon as AppDeclaration["icon"], entry: item.entry as string,
+      server: item.server, resourceUri: item.resourceUri, instanceScope: item.instanceScope,
       directoryAccess: (item.directoryAccess as AppDeclaration["directoryAccess"] | undefined) ?? defaultDirectoryAccessScope,
       dataScopes: normalizeExtensionDataScopes(item.dataScopes, ["project", "global"]) };
   });
@@ -83,6 +67,8 @@ export function readAppManifest(directory: string): AppManifest {
   }
   checkAppSchema(raw.configSchema);
   const shared = parseExtensionManifest(raw, directory, "app");
+  for (const view of apps) if (!shared.mcp?.servers[view.server]) throw new Error('App MCP server not declared: ' + view.server);
+  for (const server of Object.values(shared.mcp?.servers ?? {})) if (server.entry) resolveExtensionRuntimeEntry(directory, server.entry);
   for (const entry of [...shared.runtimeEntries, ...Object.values(shared.projectServices).map(item => item.entry), ...Object.values(shared.serverApis).map(item => item.entry)]) resolveExtensionRuntimeEntry(directory, entry);
   const configPanel = readConfigPanel(raw.configPanel);
   if (configPanel) {

@@ -22,7 +22,7 @@ test("same-ID App and plugin keep independent configuration, data and service in
       writeFileSync(join(dir, `${kind}.json`), JSON.stringify({ id: "sample", name: kind,
         directoryAccess: "project", mcp: { servers: { echo: { transport: "stdio", command: "node", tools: [] } } },
         configSchema: { type: "object", properties: { value: { type: "string", default: "default" } } },
-        ...(kind === "app" ? { apps: [{ id: "main", label: "Sample", entry: "ui.html", adapterVersion: 1, storageVersion: 1, instanceScope: "project", initialState: null }] } : {}) }));
+        ...(kind === "app" ? { mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://localhost:1234/mcp" } } }, apps: [{ id: "main", label: "Sample", entry: "ui.html", server: "main", resourceUri: "ui://fixture/main.html",  instanceScope: "project" }] } : {}) }));
       writeFileSync(join(dir, "ui.html"), "<html></html>");
     }
     writeFileSync(join(agent, "settings.json"), JSON.stringify({ plugins: { entries: { sample: { config: { value: "must-not-inherit" } } } } }));

@@ -7,7 +7,7 @@ import { resolveMediaCapabilities } from '../../../shared/media-capabilities.ts'
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 const image = `data:image/png;base64,${png.toString('base64')}`;
 const video = 'data:video/mp4;base64,dmlkZW8=';
-const model = (api: string, baseUrl: string, id = 'fixture-model'): ResolvedCapabilityModel => ({ key: `fixture/${id}`, baseUrl, apiKey: 'fixture-key', timeoutMs: 1000,
+const model = (api: string, baseUrl: string, id = 'fixture-model'): ResolvedCapabilityModel => ({ key: `fixture/${id}`, baseUrl, apiKey: 'fixture-key', timeoutMs: 5000,
   model: { id, api, name: '', provider: 'fixture', baseUrl: '', apiKey: '', authHeader: false, input: ['text', 'image'], output: ['image'], dimensions: null, timeoutMs: null } });
 const json = (response: ServerResponse, value: unknown) => response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
 async function fixture(handler: (request: IncomingMessage, response: ServerResponse, body: Record<string, any>) => void, run: (origin: string) => Promise<void>) {

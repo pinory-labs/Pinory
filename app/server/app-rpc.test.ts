@@ -28,7 +28,7 @@ function install(directory: string) {
       return {ok: true};
     }
   `);
-  writeFileSync(join(app, "app.json"), JSON.stringify({ id: "rpc-fixture", apps: [{ id: "main", label: "Fixture", entry: "ui/index.html", adapterVersion: 1, instanceScope: "project", storageVersion: 1 }],
+  writeFileSync(join(app, "app.json"), JSON.stringify({ id: "rpc-fixture", mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://localhost:1234/mcp" } } }, apps: [{ id: "main", label: "Fixture", entry: "ui/index.html", server: "main", resourceUri: "ui://fixture/main.html", instanceScope: "project" }],
     serverApis: { echo: { entry: "api.mjs", handler: "echo" }, managed: { entry: "api.mjs", handler: "managed" } } }));
 }
 async function serve(t: test.TestContext, directory: string) {
@@ -37,7 +37,7 @@ async function serve(t: test.TestContext, directory: string) {
     readBody: async req => { const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(chunk); return JSON.parse(Buffer.concat(chunks).toString()); } }); });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
-  return (token: string, body: unknown) => fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/apps/rpc`, {
+  return (token: string, body: unknown, route = "rpc") => fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/apps/${route}`, {
     method: "POST", headers: { "content-type": "application/json", "x-pinory-app-connection": token }, body: JSON.stringify(body) });
 }
 
@@ -128,8 +128,9 @@ test("the task App owns its configuration and data, and settings writes preserve
   const post = await serve(t, directory);
   const opened = openAppConnection(directory, "p", "pinory-tasks:tasks");
   async function call(body: unknown) {
-    const response = await post(opened.token, { apiId: "tasks", body });
-    const data = await response.json(); assert.equal(response.status, 200, JSON.stringify(data)); return data.result;
+    const args = body as {action: string};
+    const response = await post(opened.token, { method: "tools/call", params: { name: args.action === "read-config" ? "tasks.read" : "tasks.manage", arguments: args } }, "mcp");
+    const data = await response.json(); assert.equal(response.status, 200, JSON.stringify(data)); assert.equal(data.isError, undefined, JSON.stringify(data)); return data.structuredContent;
   }
   assert.equal((await call({ action: "read-config" })).enabled, true);
   let result = await call({ action: "create-todo", text: "A real task" });

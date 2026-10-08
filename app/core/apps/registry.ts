@@ -5,7 +5,8 @@ import { resolveExtensionPanelEntry } from "../extension-assets.ts";
 import { extensionEntry, readSettingsRecord, readExtensionConfigState, setExtensionEntry, diffConfig, mergeConfig, configDefaults, isSettingsRecord } from "../extension-settings.ts";
 import { parseExtensionManifest } from "../plugin-manifest.ts";
 import { appSegment, readAppManifest } from "./manifest.ts";
-import { atomicAppJson, checkAppValue } from "./store.ts";
+import { writeJsonAtomic } from "../json-file.ts";
+import { checkAppValue } from "./validation.ts";
 import type { JsonValue } from "../types.ts";
 import type { AppDefinition, AppManifest } from "../../shared/apps.ts";
 import type { ExtensionInstallationScope } from "../../shared/extension-scope.ts";
@@ -30,8 +31,8 @@ export function discoverAppResources(projectDir: string, globalAgentDir = agentD
         try { id = appSegment(raw.id ?? path.split(/[\\/]/).at(-1)); } catch { continue; }
         const views: AppManifest["apps"] = [];
         for (const item of Array.isArray(raw.apps) && raw.apps.length ? raw.apps.slice(0, 32) : [{ id: "app", label: id }]) {
-          try { views.push({ id: appSegment(item.id), label: typeof item.label === "string" ? item.label : id, entry: "", adapterVersion: 1,
-            instanceScope: "project", storageVersion: 1, initialState: null, actions: [], capabilities: [], directoryAccess: "unrestricted", dataScopes: ["project"] }); } catch { /* Skip unroutable view IDs. */ }
+          try { views.push({ id: appSegment(item.id), label: typeof item.label === "string" ? item.label : id, entry: "", server: "", resourceUri: "",
+            instanceScope: "project", directoryAccess: "unrestricted", dataScopes: ["project"] }); } catch { /* Skip unroutable view IDs. */ }
         }
         resource = { path, scope, error: caught instanceof Error ? caught.message : String(caught),
           manifest: { ...parseExtensionManifest({ id }, path, "app"), format: "app", name: typeof raw.name === "string" ? raw.name : id, apps: views } };
@@ -114,7 +115,7 @@ export function applyAppSettings(documents: Map<string, Record<string, unknown>>
     const directory = resolve(file, "..");
     mkdirSync(directory, { recursive: true });
     if (lstatSync(directory).isSymbolicLink()) throw new Error("Invalid App settings directory");
-    atomicAppJson(file, settings);
+    writeJsonAtomic(file, settings);
   }
 }
 export function setAppAvailable(projectDir: string, key: string, enabled: boolean, scope: "project" | "global") {

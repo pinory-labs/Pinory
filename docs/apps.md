@@ -1,262 +1,171 @@
 # App 开发与接入
 
-App 是插件能力的超集，增加主工作区 UI、Bridge 和 UI 交互。两者共用配置、权限、Skill 和后台运行契约，总流程见 [扩展架构](extension-contract.md)。它们仍是不同身份：App 用 `app.json` 和 `apps.entries`，插件用 `plugin.json` 和 `plugins.entries`。宿主负责发现、连接、持久状态和服务生命周期；业务 UI、业务 API 和业务数据放在扩展包内。
+App 包含插件的扩展能力，增加主工作区界面和界面交互。App 与插件共用发现、配置、Skill、原生 Pi hooks、项目服务、目录和执行策略；身份、安装目录和设置命名空间独立。总边界见 [扩展合同](extension-contract.md)。
 
-## 安装与发现
+[完整笔记示例](examples/notes-app/README.md) 可独立构建和安装，展示官方 SDK 接入、配置、资源订阅、UI 工具、Agent 请求和版本冲突；不会自动加载为内置 App。
 
-| 层级 | App 目录 | 配置文件 |
+## 安装和清单
+
+| 安装层 | 包目录 | 设置 |
 | --- | --- | --- |
-| 系统 | `resources/apps/<package-id>/` | 清单的配置默认值 |
-| 全局 | `userdata/.pi/apps/<package-id>/` | `userdata/.pi/settings.json` |
-| 项目 | `<project>/.pi/apps/<package-id>/` | `<project>/.pi/settings.json` |
+| 系统 | `resources/apps/<id>` | 全局和项目覆盖 |
+| 全局 | `userdata/.pi/apps/<id>` | 全局和项目覆盖 |
+| 项目 | `<project>/.pi/apps/<id>` | 仅当前项目 |
 
-`resources/apps` 属于 Pinory 安装目录。项目应用只放在项目 `.pi/apps` 内。相同包 ID 按项目、全局、系统顺序选择；高层包即使清单无效，也会遮蔽低层同 ID 包并报告错误，不会静默加载其他版本。
-
-在“扩展”的“应用”分类启用和配置 App，从左栏常用应用或全部应用打开。一个包可声明多个视图，视图身份为 `<package-id>:<view-id>`。重复打开切到已有标签；标签隐藏时保留界面与草稿。关闭最后一个 App 会恢复会话。聊天与 App 共用当前项目，但 App 连接不依赖当前会话。
-
-## 最小包
-
-```text
-<project>/.pi/apps/my-notes/
-  app.json
-  ui/
-    index.html
-    main.js
-```
+项目包覆盖同 ID 的全局包，全局包覆盖系统包。高层包损坏时报告错误，不回退到低层包。私有数据根、安装层级和一般工作目录是独立维度，见 [数据作用域](plugin-data-scopes.md) 与 [目录权限](directory-access.md)。
 
 ```json
 {
   "id": "my-notes",
   "name": "笔记",
   "version": "1.0.0",
-  "directoryAccess": "data",
+  "directoryAccess": "project",
   "dataScopes": ["project"],
+  "runtimeEntries": [],
+  "mcp": {"servers": {"main": {
+    "transport": "streamable-http",
+    "protocolVersion": "2026-07-28",
+    "entry": "./runtime/mcp.ts",
+    "handler": "handleMcp"
+  }}},
   "apps": [{
-    "id": "notes",
-    "label": "笔记",
-    "icon": "document",
-    "entry": "./ui/index.html",
-    "adapterVersion": 1,
-    "instanceScope": "project",
-    "storageVersion": 1,
-    "initialState": {"text": ""},
-    "stateSchema": {
-      "type": "object",
-      "properties": {"text": {"type": "string"}},
-      "required": ["text"],
-      "additionalProperties": false
-    },
-    "actions": []
-  }]
+    "id": "notes", "label": "笔记", "icon": "document",
+    "entry": "./ui/dist/index.html", "instanceScope": "project",
+    "server": "main", "resourceUri": "ui://my-notes/main.html"
+  }],
+  "configSchema": {"type": "object", "properties": {
+    "compact": {"type": "boolean", "default": false}
+  }, "additionalProperties": false},
+  "uiHints": {"compact": {"label": "紧凑显示"}}
 }
 ```
 
-包 ID 和视图 ID 使用字母、数字、点、下划线或连字符，首字符为字母或数字，最长 96 字符，不能使用 Windows 保留设备名。入口必须是包内 HTML，相对资源不能越出包目录。清单至少声明一个视图。
+`entry` 是包内 HTML 的资产定位路径；界面内容通过 `server` 对应服务的标准 `resources/read` 获取，MIME 为 `text/html;profile=mcp-app`。`resourceUri` 必须是 `ui://` URI。工具用标准 `_meta.ui.resourceUri` 关联界面，`_meta.ui.visibility` 区分 `app` 与 `model` 可见性。
 
-`adapterVersion` 当前为 `1`；`storageVersion` 为正整数。图标可选 `app`、`folder`、`document`、`code`、`image`、`chart`。`capabilities` 目前只能省略或为空数组。不支持 `renderer`，所有 App 都使用包内 HTML 入口。
+`instanceScope` 为 `project` 或 `global`，说明视图业务归属。全局业务实例要求包的安装层和数据声明支持全局；界面连接始终绑定打开时的项目，跨项目共享业务数据由 App 自己明确实现。视图的目录及数据声明可以收窄包声明，不能扩大。
 
-`instanceScope: "project"` 将状态保存在当前项目。全局实例需要全局或系统安装，并在包及视图 `dataScopes` 中声明 `global`。视图可收窄包的目录和数据范围，不能扩大。
+`adapterVersion`、`storageVersion`、`stateSchema`、`initialState`、`actions` 和旧 `capabilities` 字段已移除，出现时拒绝清单。宿主不要求业务采用统一 JSON 状态快照。业务数据、草稿存储、事务和版本冲突由 App 所有。
 
-## 主界面的 Bridge
+## MCP 接入版本
 
-主工作区 App 在无同源权限的 iframe 内运行，不能读取宿主 DOM、登录凭据或浏览器存储。业务 HTTP 请求使用 Bridge 生成的连接 URL。脚本和样式应随包发布。表单用 JavaScript 处理提交，不进行页面跳转；外部请求交给声明的后端 API。可信 Node 后端可以直接使用普通网络能力；选择使用宿主托管能力时，由对应入口检查授权。连接认证不等于每次网络操作审批。
+App 的 MCP 接入只接受核心协议 `2026-07-28`，传输为 stdio 或 Streamable HTTP。版本必须明确声明；旧 SSE、旧版本和协商降级均拒绝。清单与实际连接分别校验，声明新版不能让旧服务器通过。插件保留已有协议适配。MCP Apps 的 UI 协议是独立协议，由官方 SDK 协商，不按核心协议日期比较新旧。
 
-浏览器 SDK 为 `resources/app-runtime/bridge.ts`。开发时将 SDK 随 UI 一起打包；普通 JavaScript App 可编译该文件后引用。下面示例中的 `./bridge.js` 是随包发布的编译结果：
+包内服务使用上述 `entry`、`handler`；宿主把标准 Web `Request` 交给导出的 handler，并接收 Web `Response`。第二个参数包含 `projectDir`、`packageDir`、`extensionId`、`extensionKind` 和共享 `pinory` Host SDK；使用 `packageDir` 定位资产可避免打包后入口目录变化。它适用于 App 与插件，不依赖固定业务包名。外部服务使用 `url`；stdio 使用 `command`、`args`、`cwd`。包内 serving 与 URL/command 互斥。
 
-```html
-<!doctype html>
-<html><head><meta charset="utf-8"><title>笔记</title></head>
-<body>
-  <textarea aria-label="笔记"></textarea>
-  <button type="button">保存</button>
-  <script type="module" src="./main.js"></script>
-</body></html>
-```
-
-```js
-import { createAppBridge, AppBridgeError } from "./bridge.js";
-
-const input = document.querySelector("textarea");
-const save = document.querySelector("button");
-let snapshot;
-save.disabled = true;
-const bridge = createAppBridge({
-  init(value) {
-    snapshot = value.snapshot;
-    input.value = snapshot.state.text;
-    document.documentElement.dataset.theme = value.theme;
-    save.disabled = false;
-  },
-  event(value) {
-    if (value.type === "theme") document.documentElement.dataset.theme = value.theme;
-    if (value.type === "invalidated") save.disabled = true;
-  }
-});
-input.addEventListener("input", () => { void bridge.dirty(true); });
-save.addEventListener("click", async () => {
-  const text = input.value;
-  save.disabled = true;
-  try {
-    snapshot = await bridge.request("save", {
-      state: {text}, expectedRevision: snapshot.revision, requestId: crypto.randomUUID()
+```ts
+import { join } from "node:path";
+import { z } from "zod/v4";
+import { createAppServer, appResult } from "../../../app-runtime/server.ts";
+// 开发时使用共享 SDK；独立发布时打包进去。
+const servers = new Map();
+export async function handleMcp(request, context) {
+  const project = context.projectDir;
+  let service = servers.get(project);
+  if (!service) {
+    // readNotes/saveNotes 是本包业务层，实现数据目录、持久化与冲突检查。
+    const resourceUri = "ui://my-notes/main.html";
+    service = createAppServer({
+      name: "my-notes", resourceUri,
+      htmlPath: join(import.meta.dirname, "../ui/dist/index.html"),
+      stateUri: "notes://project/state", readState: () => readNotes(project),
+      configure(server, changed) {
+        server.registerTool("notes.read", {
+          inputSchema: z.object({}), _meta: {ui: {resourceUri}},
+          annotations: {readOnlyHint: true}
+        }, async () => appResult(await readNotes(project)));
+        server.registerTool("notes.save", {
+          inputSchema: z.object({text: z.string(), expectedRevision: z.number()}),
+          _meta: {ui: {resourceUri}}
+        }, async input => {
+          const value = await saveNotes(project, input);
+          changed(); return appResult(value);
+        });
+      }
     });
-    if (input.value !== text) await bridge.dirty(true);
-  } catch (error) {
-    if (error instanceof AppBridgeError && error.status === 409) {
-      snapshot = error.snapshot;
-      // 保留本地草稿，显示冲突并由用户决定合并或重新保存。
-    }
-    console.error(error);
-  } finally {
-    save.disabled = false;
+    servers.set(project, service);
   }
+  return service.fetch(request);
+}
+```
+
+共享 helper 使用官方 `createMcpHandler`、`legacy: "reject"` 和每请求 Server 工厂。业务状态存放在业务层。视图初始工具输入发送一次，持续数据变化使用资源订阅。自写服务器也必须遵守这些标准边界，无需使用 helper。
+
+包内 Node handler 属于可信扩展代码，可以直接使用 `fs`、网络和子进程。使用宿主托管的能力时，由对应能力入口检查策略。强制隔离配置下，宿主在导入包内 handler 前拒绝运行；需要这种隔离的包应使用受管 stdio 服务。传输认证不等于逐次审批内部系统调用。
+
+## MCP Apps 界面
+
+使用官方 `@modelcontextprotocol/ext-apps` 的 `App`。Pinory 的可选薄封装是 `resources/app-runtime/client.ts`，用于读取宿主上下文及通用宿主补充约定；它不实现第二套 UI 协议。
+
+```ts
+import { createAppClient } from "../../../app-runtime/client.ts";
+const client = createAppClient({
+  name: "my-notes",
+  init(context, theme) { renderProject(context.project, theme); void refresh(); },
+  changed(context, theme) { renderTheme(theme); },
+  resourcesChanged() { void refresh(); },
+  workChanged(work) { renderAgentProgress(work); }
 });
-window.addEventListener("pagehide", () => bridge.dispose());
-```
-
-初始化包含视图元数据、合并后的 `app.config`、`snapshot`、主题和可见状态。事件包括 `theme`、`visibility`、`refresh`、`state` 和 `invalidated`。隐藏视图应停止轮询；关闭时调用 `dispose()` 释放监听器和等待中的请求。
-
-| Bridge 方法 | 用途 |
-| --- | --- |
-| `request("read")` | 读取最新状态快照 |
-| `request("save", {state, expectedRevision, requestId})` | 替换状态 |
-| `request("action", {actionId, ...})` | 执行清单声明的 `read`、`replace` 或 `patch` 状态操作 |
-| `rpc(apiId, body)` | 调用本包声明的 Server API |
-| `dirty(boolean)` | 报告未保存内容，启用关闭保护 |
-| `dispose()` | 释放 Bridge |
-
-写入必须携带旧快照的 `expectedRevision` 和唯一 `requestId`。修订冲突返回 `AppBridgeError`，`status` 为 `409`，`snapshot` 是最新数据；App 保留本地草稿并明确处理冲突。`state` 事件也不能直接覆盖未保存的编辑。重试同一次提交使用相同请求 ID。
-
-状态为 JSON，最大 2 MiB，可由 `stateSchema` 校验。默认路径为 `.pi/data/app.<package-id>/<view-id>/<instance-id>/state.json`。业务文件通过后端放在包私有数据目录；不要把大文件塞进状态。宿主不自动迁移旧 `storageVersion`，版本不匹配会保留数据并拒绝打开。
-
-## 配置接入
-
-App 与插件共同使用 `configSchema`、`uiHints`、可选 `configPanel`，并使用同一个配置表单实现。字段值只保存到 `apps.entries.<package-id>.config`，启用开关为同级 `enabled`。
-
-```json
-{
-  "apps": {
-    "entries": {
-      "my-notes": {"enabled": true, "config": {"autoSave": false}}
-    }
-  }
+client.setTools([{
+  name: "read_view_context", description: "Read selection and unsaved draft",
+  inputSchema: {type: "object"}, execute: () => ({selection, draft, dirty})
+}]);
+async function refresh() {
+  const data = await client.call("notes.read");
+  renderDataWithoutReplacingDirtyDraft(data);
 }
+// 点击普通按钮直接调用工具，不启动模型。
+// client.call("notes.save", {text, expectedRevision});
+// client.updateContext({selection, draft, dirty}); // 不启动 Agent
+// client.ask("分析当前选择"); // 创建完整 Agent 工作
+// client.compose("@notes.md"); // 只填写会话输入框
+window.addEventListener("pagehide", () => client.dispose());
 ```
 
-配置按清单默认值、全局配置、项目配置合并。项目安装 App 只读取和保存项目配置。`uiHints` 可声明标签、帮助文本、密码字段、多行文本、枚举显示名、模型类型和高级字段，完整字段见 `app/shared/extension-config.ts`。
+UI 运行在不允许同源访问的 iframe 内。SDK 与脚本、样式随包发布，界面不能读取宿主 DOM、认证信息或存储。Pinory 的连接凭据留在宿主。UI 工具在连接时通过标准 `tools/list` 发现、通过 `tools/call` 执行；应在真实界面应用操作后返回回执，目标不存在或草稿阻止操作时报告失败。
 
-后端应读取共享 SDK 的有效配置，不要自行合并两个 settings 文件。启用状态来自资源发现结果，与 `config` 分开：
+HTML 资源的 `_meta.ui.csp` 可声明 `resourceDomains`、`connectDomains`、`frameDomains`、`baseUriDomains`。宿主在 srcdoc 内应用 CSP，默认只允许当前视图资产、本包 HTTP 地址和 data/blob 媒体；额外来源必须声明，不能通过修改 HTML base 绕过。inline 模块由宿主 nonce 允许；不默认开放 unsafe-eval。
 
-```ts
-const api = getPinoryHostApi("my-notes", projectDir, "app");
-const resource = api.extensions.discoverResources({
-  cwd: projectDir, agentDir: api.paths.agentDir, includeDisabled: true
-}).find(item => item.kind === "app" && item.manifest.id === "my-notes");
-if (!resource || resource.error) throw new Error("App unavailable");
-const enabled = resource.enabled;
-const config = api.extensions.readConfigState(
-  projectDir, "my-notes", resource.manifest, "app"
-).effective;
-```
+UI 的业务工具与 Agent 工具调用相同业务函数。Core 不实现文件、任务或其它 App 的业务方法。`app_ui` 是 Pi 的通用视图发现和调用工具：`list` 返回当前项目的实例、工具 schema 和上下文，`call` 必须指定 `instanceId`、`tool`、`arguments`。该入口代理标准 UI 工具，不针对固定 App。
 
-复杂设置可声明 `configPanel: {entry, rpcEntry?, height?, timeoutMs?}`。配置面板是设置页里的独立界面，和主工作区 Bridge 使用不同合同：宿主注入 `window.__PINORY_CONFIG_CONTEXT__`，包含 `kind`、`projectId`、`packageId`、`scope`、`settingsUrl` 和 `rpcUrl`。App 使用 `/api/apps/settings` 和 `/api/apps/config-panel/rpc`；插件使用自己的路由。`rpcEntry` 作为受控 Node 进程执行，从 stdin 接收 JSON，stdout 返回 JSON；不要在 stdout 输出日志。参考 `app/server/app-api.ts` 与内置插件的配置面板，不能将主工作区请求协议直接用于配置面板。
+## Pinory 宿主补充约定
 
-## 后端 API 与项目服务
+标准宿主上下文的 `pinory` 命名空间包含 `project`、`packageId`、`instanceId`、有效 `config`、`active`、`navigation`、`refreshKey` 和 `httpBaseUrl`。
 
-业务后端通过清单声明，宿主按扩展身份加载，没有任务等业务专用路由：
+可选 `sessionId` 是宿主当前选中的会话。它变化时更新上下文；发送请求时冻结目标会话，后续切换不会把工作转移到其它会话。
 
-```json
-{
-  "runtimeEntries": ["./runtime/index.ts"],
-  "serverApis": {"notes": {"entry": "./runtime/api.ts", "handler": "handleNotes"}},
-  "projectServices": {"sync": {"entry": "./runtime/service.ts", "start": "startSync", "stop": "stopSync"}}
-}
-```
+- `instanceId` 标识一个打开的视图，不是协议会话 ID。切换聊天和隐藏保留实例，关闭撤销该实例的 UI 工具。
+- `updateModelContext` 只更新上下文。宿主保存它的副本；`structuredContent.dirty` 报告未保存状态，业务选择、草稿等由 App 自己定义。
+- `sendMessage` 提交 Agent 工作，绑定宿主接收时的会话、项目、视图和上下文快照。没有选中会话时创建项目会话；其它项目的会话或繁忙会话明确拒绝执行。
+- 标准消息回执确认接收；回执 `_meta` 中的 `pinory/requestId` 关联工作，`pinory/sessionId` 标识会话。它不代表工作完成。
+- `pinory/notifications/agent-work` 通知关联工作状态、文本增量和结果。通过宿主工具 `pinory.agent.read`、`pinory.agent.cancel`（参数 `requestId`）或 `app_ui` 的 `request`、`cancel` 可读取和取消工作；薄 SDK 提供 `readWork`、`cancelWork`。
+- `pinory.view.compose` 和 `pinory.view.close` 是宿主通用工具约定，分别填写输入框和请求关闭视图。薄 SDK 提供 `compose`、`close`。
 
-Server API 的示例：
+视图关闭不自动取消已接收的 Agent 工作。后台业务工具和项目服务独立于界面。重新打开读取最新业务数据，未保存草稿的持久化由 App 决定。重新连接时恢复通知和读取；写操作不自动重放。
 
-```ts
-import type { ExtensionServerApiRequest } from "<sdk>/pinory-host.ts";
+## AI 与 HTTP
 
-export async function handleNotes({body, context}: ExtensionServerApiRequest) {
-  if (body.action !== "version") throw new Error("Unknown action");
-  return {version: 1};
-}
-```
+完整 Agent 工作使用上面的消息路径，可以使用会话上下文和工具。独立推理使用共享扩展 Host SDK 的 `api.ai.generate({prompt, systemPrompt?, provider?, modelId?, maxTokens?, signal?, onText?})`，复用配置模型、凭据和供应商适配。它同样提供给插件，不创建聊天记录或工具执行循环。App 可把它封装为自己的 MCP 工具，也可以自行连接自己的 AI 服务。
 
-UI 调用 `bridge.rpc("notes", {action: "version"})`。`context` 包含 `projectDir`、`agentDir`、`extensionId`、`apiId`、`extensionKind` 和 `pinory`。App 的 `extensionKind` 始终是 `"app"`。身份和项目由宿主连接绑定，后端不能信任请求正文自报的 ID 或 cwd。参数由处理器验证，返回值必须可 JSON 序列化。
+Node 扩展使用 `api.agent.start({text, sessionId?, context?, onUpdate?})`、`api.agent.read(requestId)`、`api.agent.cancel(requestId)` 执行完整 Agent 工作。读取和取消绑定原扩展身份；原生与 Worker 使用相同接口。工作状态为 queued/running/cancelling/cancelled/completed/failed，接收回执不等于完成。独立推理优先使用项目和全局默认模型，显式指定模型时必须同时给 provider 与 modelId。
 
-项目服务的 `start` 接收 `{cwd, projectDir, extensionId, extensionKind, serviceId, pinory}`，`stop` 接收同样字段和 `reason: "reload" | "shutdown"`。后台逻辑应按 cwd 管理实例，启动和停止可重复调用。`stop` 必须先禁止新工作、取消活动工作，再等待自己拥有的 Promise、子进程和连接结束；回调完成后不得继续执行或写入。服务跟随项目启用和配置生命周期；关闭 UI 标签不停止项目服务。
+`ai.generate` 是宿主托管的模型网络访问，沿用统一扩展授权：记录真实扩展身份，检查 `net.connect`，使用项目中匹配该目标的授权。`approvalMode` 只接受 `smart`、`manual`、`off`；关闭确认不等于授予网络权限，也不能覆盖拒绝策略。开发和验证时应显式建立所需授权，不能通过不存在的模式或 App 专用放行分支跳过检查。App 自行实现的外部服务调用仍遵循扩展运行环境边界。
 
-Node SDK 是 `resources/plugin-runtime/pinory-host.ts`。`<sdk>` 是开发时对该 SDK 的真实相对路径或构建别名；外部包必须在构建阶段解析它，不可直接发布示例占位路径。运行时优先使用注入的 `context.pinory` 或服务的 `pinory`，也可用 `getPinoryHostApi(packageId, cwd, "app")` 获取。
+UI 可通过标准工具 progress 接收文本候选增量，并使用 AbortSignal 取消。宿主为共享 MCP 连接分配独立进度关联，返回原视图的 token，不把其它视图的进度混进来。服务端仍必须响应取消；外部服务忽略取消时，宿主不能证明远端执行已结束。
 
-| 宿主接口 | 已开放能力 |
-| --- | --- |
-| `security` | 授权、受控命令执行和启动、MCP 连接 |
-| `background` | 启动、查询和停止后台服务 |
-| `browser` | 调用 Pinory 浏览器工具 |
-| `channel` | 通知目标、通知发送、通道回复和会话控制 |
-| `paths`、`path` | 宿主路径信息和路径比较 |
-| `extensions` | 扩展发现、清单、配置和资源替换 |
+界面内生成应显示运行、失败及取消状态，输出先作为候选。应用候选时检查源版本和本地草稿，冲突保留内容并让用户合并或重新生成。文件 App 使用这个流程。
 
-完整签名见 `app/core/extension-host-api.ts`。通道回复接口不是任意 Web 会话控制接口；目前没有通用模型供应商 API、事件总线或自动数据迁移服务。注册 Agent 工具和命令使用 [Pi 运行时合同](pi-runtime.md)，不要直接 import Pinory server 或 UI 内部模块。
+HTTP/REST 继续适用于业务 API、上传下载、图片、视频和流式响应。声明 `serverApis` 后，UI 使用 `client.httpUrl(apiId, query)` 获取绑定本包、项目和视图的 URL。宿主只分发，业务 handler 处理请求与响应；普通业务参数不能切换包或项目。JSON 后台入口仍可使用共用 Server API 合同，详见 [扩展合同](extension-contract.md)。
 
-本地 Server API 是已启用扩展提供的受信任 Node 代码，JSON/HTTP 请求不再次申请扩展加载权限。业务可直接使用 Node 的 `fs`、网络和子进程能力；需要 Pinory 管理授权、执行环境或进程生命周期时，使用对应 SDK 能力。SDK 入口检查实际操作，不能拦截扩展的任意直接系统调用。直接创建的连接、计时器和子进程由扩展负责清理。
+## 配置、服务与发布
 
-严格隔离或继承的容器、系统沙箱执行约束下，当前 JSON/HTTP 宿主入口在导入模块前拒绝执行，不能降级到宿主。目录清单和上下文约束可限制受控调用，但不能代替操作系统隔离。
+App 使用与插件相同的 `configSchema`、`uiHints`、可选 `configPanel`、`runtimeEntries`、`projectServices` 和 `serverApis`。配置存放在 `apps.entries.<id>.config`，启用状态为同级 `enabled`；项目安装仅有项目配置。读取有效配置使用共享 Host SDK，不能另行合并 settings 文件。设置面板合同独立于主工作区 MCP Apps UI。
 
-## 辅助面板与通道
+私有数据根为 `.pi/data/app.<id>`，按安装与声明解析项目/全局/系统数据层。业务文件可以位于声明的一般工作目录范围内。App 停用或移除应停止拥有的服务、子进程、监听器及连接；完成 stop 回调代表活动工作已回收，不能删除其它扩展或共享目录的数据。
 
-App 也可使用插件的顶层 `uiPanels`，例如：
-
-```json
-{"uiPanels": [{"id": "summary", "placement": "right", "label": "摘要", "entry": "./ui/summary.html", "order": 10}]}
-```
-
-宿主按包收集辅助面板，同一 App 的多个主视图不会产生重复标签。面板身份包含资源类型、包 ID 和面板 ID，同名插件与 App 互不覆盖。辅助面板绑定当前项目和持久会话，使用同源面板上下文 `window.__PINORY_PANEL_CONTEXT__`，其中有 `projectId`、`sessionId`、`extensionId`、`extensionKind`、`panelId` 和 `mediaUrl`；它不是主视图的 Bridge。辅助面板随启用状态加载，项目没有持久会话时不加载。
-
-辅助面板媒体目录为 `<project>/.pi/data/<kind>.<id>/ui-panels/<panel-id>/<session-id>/`，用 `mediaUrl` 追加 `path` 取得包内生成的媒体。入口、静态资源与媒体都不能越出各自目录；不支持动态注册第二套 UI 运行时。
-
-通道也由插件或 App 声明并实现。`pinory.channel.dataDir` 绑定当前扩展，用于自身通道状态。跨扩展读取已发布的通知目标时，从 `pinory.extensions.discoverResources` 获取启用资源和 `resource.manifest.channels`，用 SDK `channel-data.ts` 的 `channelDataPath(projectDir, resource.manifest.id, channelId, resource.kind)` 定位，再调用 `readNotificationTarget`；不能冒充其他扩展身份。通知目标的 `extensionKind` 与包 ID 一起确定提供者，受同一项目及隔离边界约束。
-
-资源安装可用 `pinory.extensions.replaceResource`，`kind` 接受 `app/plugin/skill`。宿主在临时目录完成校验后，才停止旧资源、替换代码和刷新注册；刷新失败会回滚。App 与插件共用这条事务流程，隔离 Worker 仅能申请项目范围的资源安装，审批能力为 `extension.install`。
-
-## HTTP、下载与预览
-
-两种扩展都可声明 `serverApis` 的 `transport: "http"`。App 用 `bridge.httpUrl(apiId, query)` 取得当前连接的 HTTP URL，例如：
-
-```ts
-const url = bridge.httpUrl("media", { operation: "preview", path: "image.png" });
-const response = await fetch(url);
-// 也可把 URL 用于 img、audio、video 或下载链接。
-```
-
-HTTP handler 的 `context` 额外有 Node `request`、`response`、`url`。宿主绑定项目、扩展身份和调用约束，处理器自行验证业务参数、执行业务、生成响应并释放流。上传、下载和预览不要求额外向宿主申请加载或文件操作权限；如调用受控宿主能力，其入口会检查相应权限。不得根据正文或 query 中的 projectId/cwd 改写项目。关闭连接会取消关联响应。通用 `onResourcesChanged` 回调用于通知宿主重新加载修改后的扩展资源。
-
-Bridge 还提供 `compose(text)` 将文字插入聊天草稿、`close()` 请求关闭当前标签；不自动发送消息。初始化带当前 `project` 和可选 `navigation`，导航变化通过事件通知。文件引用就是 App 生成文字后调用 compose，Core 不处理文件 App 专属事件。
-
-## 数据、Skill 和构建
-
-App 私有数据在 `.pi/data/app.<id>/`，全局数据在 `userdata/.pi/data/app.<id>/`，系统数据在 `resources/.pi/data/app.<id>/` 且只读。项目安装包只能声明项目数据，全局包可声明项目和全局数据，系统包还可声明系统数据。默认 `dataScopes` 为 `["project"]`；默认 `directoryAccess` 为 `"unrestricted"`，仍受项目权限和隔离边界限制。完整规则及路径 helper 见 [数据作用域](plugin-data-scopes.md) 和 [目录权限](directory-access.md)。
-
-`skills` 声明包内相对 Skill 目录。启用 App 后随包进入资源清单，工具和 Skill 遵循 [能力加载](capability-loading.md) 的自动规则。App 不需要独立工具预设。
-
-使用 Vite 时设置 `base: "./"`，入口指向构建后的 HTML。Pinory 的 `scripts/build-apps.mjs` 只构建系统 App 中 `ui/vite.config.ts` 声明的 UI；全局和项目 App 必须自己构建并随包发布全部本地资源。
-
-### 制作可安装包
-
-源码目录与安装成品分开。包内 `package.json` 声明 `type: "module"` 及全部 Node 运行依赖；UI 构建依赖由开发环境提供。建议把 HTML 及其资源放在独立目录，例如 `ui/dist/`，便于只发布运行文件；HTML 也可放在包根目录，此时脚本复制包内资源，排除依赖目录和版本控制目录。SDK helper 可以在源码中相对引用，发布前必须打包进去。直接移动内置源码目录不是安装流程。
-
-仓库提供通用打包脚本，不依赖 App ID：
+构建 UI 后运行：
 
 ```powershell
-# 从仓库根目录执行；输出必须是新目录或空目录。
-node scripts/package-app.mjs resources/apps/pinory-files F:/app-packages/pinory-files
-node scripts/package-app.mjs resources/apps/pinory-tasks F:/app-packages/pinory-tasks
+.\runtime\node\node.exe scripts/package-app.mjs resources/apps/my-notes reports/my-notes-package --with-dependencies
 ```
 
-脚本构建 `ui/vite.config.ts`，打包清单中的 Pi 入口、Server API、项目服务和配置面板 RPC，重写清单路径，并复制声明的 HTML 资源目录及 Skill。Node 入口使用共享 ESM chunks，使同一包的各入口共用业务模块和状态。裸包依赖保持外部依赖，按输出的 `package.json` 在成品目录执行 `npm install --omit=dev`，随包发布生成的 lockfile。也可加 `--with-dependencies` 复制开发环境中已安装的运行依赖闭包，生成无需联网安装的成品；目标 Node、操作系统和架构须与这些依赖匹配。`--skip-ui-build` 仅用于 UI 已构建的场景。
-
-把整个成品放到 `userdata/.pi/apps/<id>/` 或 `<project>/.pi/apps/<id>/`。安装验证必须脱离原源码路径：发现清单、导入所有 Node 入口、调用 RPC/HTTP、启动再停止项目服务、注册 Pi 工具；仅验证 UI 编译不能证明后端可安装。声明的资源目录应只包含准备发布的文件。
-
-内置完整示例是 `resources/apps/pinory-tasks/`：`ui/` 管理界面，`runtime/lib/server-api.ts` 提供 RPC，`runtime/index.ts` 管理调度和 Agent 工具。安装后验证发现、设置保存、RPC 参数错误、项目隔离、切换主题、隐藏/恢复、未保存关闭、冲突、停用和手机布局。开发验证记录放在 `reports/`，正式使用及接入合同放在 `docs/`。
+打包器收集 UI、Skill、原生运行入口、项目服务、业务 API 和包内 MCP handler，打包共享源码依赖。外部 npm 运行依赖必须声明在本包 `package.json`。成品可放入任一合法安装目录，不依赖源码仓库或 Core 业务代码。正式文档说明公共合同；开发验证记录留在 `reports`。

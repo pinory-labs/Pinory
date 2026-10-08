@@ -20,7 +20,7 @@ import {
 } from "./paths.ts";
 import { ensureMcpToolMetadata } from "./mcp-cache.ts";
 import { enabledCapabilityKinds } from "./model-config.ts";
-import { collectMcpServerPlans, defaultMcpPlanPath, hasMcpServers, mcpBridgeExtensionDir, writeMcpRuntimePlan } from "./mcp-plan.ts";
+import { collectMcpServerPlans, defaultMcpPlanPath, hasMcpServers, writeMcpRuntimePlan } from "./mcp-plan.ts";
 import { buildDirectoryRestrictionPrompt, readProjectRuntimeSettings } from "./project-settings.ts";
 import { governedCodemodeExtension } from "./governed-codemode.ts";
 import { findProjectNameByPath } from "./project-store.ts";
@@ -87,10 +87,14 @@ export async function createPinoryResourceOptions(options: {
   const appendSystemPrompt = buildAppendSystemPrompt(options.cwd, options.agentDir);
   // Host-owned factories share native modules and avoid Jiti's cold loader cost.
   const extensionFactories: NonNullable<ResourceLoaderOptions["extensionFactories"]> = [
+    { name: "pinory-app-interaction", factory: (await import("./pi-extensions/app-interaction/index.ts")).default },
     { name: "pinory-context-errors", factory: (await import("./pi-extensions/context-errors/index.ts")).default },
     { name: "pinory-media-references", factory: (await import("./pi-extensions/media-references/index.ts")).default },
     { name: "pinory-turn-plan", factory: (await import("./pi-extensions/turn-plan/index.ts")).default }
   ];
+  if (hasMcpServers(mcpServerPlans)) extensionFactories.push({
+    name: "pinory-mcp-bridge", factory: (await import("./pi-extensions/mcp-bridge/index.ts")).default
+  });
   // This factory also carries the execution policy for unrestricted projects;
   // the directory-specific checks remain conditional inside the extension.
   extensionFactories.push({
@@ -103,8 +107,7 @@ export async function createPinoryResourceOptions(options: {
     extensionFactories,
     additionalExtensionPaths: dedupePaths([
       ...enabledExtensionPaths,
-      ...(enabledModelCapabilityKinds.length > 0 ? [modelCapabilityExtensionDir] : []),
-      ...(hasMcpServers(mcpServerPlans) ? [mcpBridgeExtensionDir] : [])
+      ...(enabledModelCapabilityKinds.length > 0 ? [modelCapabilityExtensionDir] : [])
     ]),
     additionalSkillPaths,
     additionalPromptTemplatePaths: collectBuiltInResourcePaths(resourcePromptsDir, resourceSettings.prompts),

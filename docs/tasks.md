@@ -35,7 +35,7 @@
 <project>/.pi/data/app.pinory-tasks/prompts-override.json  项目提示词覆盖
 ```
 
-任务数据按项目独立保存；全局安装不代表任务列表跨项目共享。输入草稿和未保存设置会触发 App 关闭确认。切换标签保留草稿，隐藏时暂停 UI 轮询。
+任务数据按项目独立保存；全局安装不代表任务列表跨项目共享。输入草稿和未保存设置会触发 App 关闭确认。切换标签保留草稿；后台变化通过 MCP 资源订阅通知界面，无需 UI 轮询。
 
 关闭任务 App 不会停止已经授权的后台运行；停止、暂停或取消请在任务运行记录中操作。
 
@@ -47,4 +47,4 @@
 
 任务 App 的设置位于应用设置中。任务的可用功能会随项目权限、扩展启用状态和运行环境变化。
 
-任务 UI 使用通用 App Bridge 和本包 `tasks` Server API，后台沿用相同任务定义和数据，没有另一套宿主任务 API。Agent 的 `pi_tasks` 工具和任务命令由该 App 的运行扩展注册。开发接入规则见 [apps.md](apps.md)，权限见 [security.md](security.md)。
+任务 UI 与 Agent 共用本包的 MCP `tasks.read` 和 `tasks.manage` 工具、任务定义和数据。Agent 通过工具创建或修改任务后，资源通知刷新面板并保留未保存表单；`app_ui` 可定位已打开视图并调用 `select_task`。`tasks.manage` 的 `run-task` 可手动执行可运行任务（包含心跳与梦境），等待实际结果；同项目已有运行时明确拒绝。调度服务也属于 App，不依赖 Core 任务专用代码。开发接入规则见 [apps.md](apps.md)，权限见 [security.md](security.md)。

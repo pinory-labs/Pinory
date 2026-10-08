@@ -1,11 +1,19 @@
 <template>
   <section class="native-file-app" :class="{ 'has-preview': Boolean(preview) }" aria-label="文件应用">
-    <FileWorkspace :project-id="projectId" :project-path="projectPath" :refresh-key="localRefresh + refreshKey"
+    <FileWorkspace ref="workspace" :project-id="projectId" :project-path="projectPath" :refresh-key="localRefresh + refreshKey"
       :initial-path="navigation?.path" :initial-type="navigation?.type" :navigation-key="navigation?.revision" :default-show-hidden="config.showHiddenFiles === true"
       @close="emit('close')" @preview="requestPreview" @reference="emit('reference', $event)" @changed="filesChanged" @dirty="workspaceDirty = $event" />
     <FilePreviewPanel v-if="preview" :preview="preview" v-model:draft="draft" v-model:mode="mode" v-model:wrap="wrap"
       :editing="editing" :saving="saving" :source-url="sourceUrl" :download-url="downloadUrl" :active="active"
       @edit="editing = true; mode = 'source'" @cancel="cancelEdit" @save="save" @close="requestClosePreview" @image="openImage" />
+    <div v-if="preview" class="files-ai-actions">
+      <button type="button" :disabled="aiPending" @click="askAnalysis">分析此文件</button>
+      <button v-if="preview.kind === 'text'" type="button" :disabled="aiPending" @click="polish">{{ aiPending ? '正在润色…' : '润色' }}</button>
+      <button v-if="aiPending" type="button" @click="polishController?.abort()">取消生成</button>
+      <button v-if="candidate" type="button" :disabled="saving || aiPending" @click="applyCandidate">应用候选</button>
+      <button v-if="candidate" type="button" @click="candidate = null">放弃候选</button>
+    </div>
+    <pre v-if="candidate" class="files-ai-candidate">{{ candidate.text }}</pre>
     <p v-if="status" class="native-file-status" :class="{ error: failed }" role="status">{{ status }}</p>
     <div v-if="pending" class="file-operation-backdrop">
       <section class="file-operation-dialog" role="alertdialog" aria-label="文件有未保存的修改">
@@ -18,8 +26,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { fileUrl } from "./client";
+import { computed, onBeforeUnmount, ref, watch, nextTick } from "vue";
+import { fileUrl, filesClient } from "./client";
 type AppNavigation = { path: string; type: "file" | "folder"; revision: number };
 import type { FilePreview, ProjectFile } from "./types";
 import FileWorkspace from "./FileWorkspace.vue";
@@ -28,6 +36,7 @@ import FilePreviewPanel from "./FilePreviewPanel.vue";
 const props = withDefaults(defineProps<{ projectId: string; projectPath: string; refreshKey?: number; navigation?: AppNavigation; active?: boolean; config?: Record<string, unknown> }>(), { refreshKey: 0, active: true, config: () => ({}) });
 const emit = defineEmits<{ close: []; dirty: [value: boolean]; reference: [entry: ProjectFile]; changed: [reloaded: boolean]; image: [value: { src: string; downloadUrl: string; name: string; path: string; mimeType: string; size: number }] }>();
 const preview = ref<FilePreview | null>(null);
+const workspace = ref<InstanceType<typeof FileWorkspace> | null>(null);
 const previewPath = ref("");
 const draft = ref("");
 const editing = ref(false);
@@ -39,10 +48,12 @@ watch(() => props.config.previewWrap, value => { wrap.value = value !== false; }
 const localRefresh = ref(0);
 const status = ref("");
 const failed = ref(false);
+const agentRequestId = ref("");
 const pending = ref<{ entry?: ProjectFile } | null>(null);
 const controller = new AbortController();
 let requestRevision = 0;
 let alive = true;
+let previewRefreshPending = false;
 const dirty = computed(() => saving.value || (editing.value && draft.value !== (preview.value?.content ?? "")));
 watch(() => dirty.value || workspaceDirty.value, value => emit("dirty", value), { immediate: true, flush: "sync" });
 const downloadUrl = computed(() => fileUrl("download", { path: previewPath.value }));
@@ -60,6 +71,9 @@ async function loadPreview(entry: ProjectFile) {
     const result = await response.json() as FilePreview & { error?: string };
     if (!alive || revision !== requestRevision || projectId !== props.projectId) return;
     if (!response.ok || result.error) throw new Error(result.error ?? `HTTP ${response.status}`);
+    // A resource update may race with typing. Never replace a draft created
+    // after the read began; its original revision remains the save boundary.
+    if (dirty.value) { previewRefreshPending = true; return; }
     preview.value = result; previewPath.value = entry.path; draft.value = result.content ?? "";
     editing.value = false; wrap.value = props.config.previewWrap !== false;
     mode.value = result.language === "markdown" || result.kind === "docx" ? "preview" : "source";
@@ -86,7 +100,7 @@ async function save() {
   saving.value = true; status.value = "";
   try {
     const response = await fetch(fileUrl("text"), { method: "PATCH", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ projectId, path, content }), signal: controller.signal });
+      body: JSON.stringify({ projectId, path, content, expectedRevision: target.revision }), signal: controller.signal });
     const result = await response.json() as { preview?: FilePreview; reloaded?: boolean; error?: string };
     if (!alive || props.projectId !== projectId) return;
     if (!response.ok || !result.preview || result.error) throw new Error(result.error ?? `HTTP ${response.status}`);
@@ -109,5 +123,52 @@ watch(() => props.navigation?.revision, () => {
   const entry = props.navigation;
   if (entry?.type === "file") requestPreview({ path: entry.path, type: entry.type, name: entry.path.split(/[\\/]/).pop() ?? entry.path, depth: 0, canDelete: false });
 }, { immediate: true });
+async function refreshPreview() {
+  if (!preview.value || dirty.value) return;
+  previewRefreshPending = false;
+  await loadPreview({ path: previewPath.value, type: "file", name: preview.value.name, depth: 0, canDelete: false });
+}
+watch(() => props.refreshKey, () => { previewRefreshPending = true; void refreshPreview(); });
+watch(dirty, value => { if (!value && previewRefreshPending) void refreshPreview(); });
+const aiPending = ref(false), candidate = ref<{ text: string; sourceRevision: string; path: string; sourceDraft: string } | null>(null);
+let polishController: AbortController | undefined;
+function readContext() { return { path: previewPath.value, draft: draft.value, revision: preview.value?.revision, dirty: dirty.value }; }
+watch([draft, previewPath], () => { void filesClient().updateContext(readContext()); });
+async function askAnalysis() {
+  try { await filesClient().updateContext(readContext()); const result = await filesClient().ask("分析当前选中的文件，结合引用的草稿与文件内容说明。"); agentRequestId.value = String(result._meta?.["pinory/requestId"] ?? ""); status.value = "正在分析当前文件…"; failed.value = false; }
+  catch (error) { status.value = String(error); failed.value = true; }
+}
+async function polish() {
+  if (!preview.value?.revision || aiPending.value) return;
+  aiPending.value = true; const sourceDraft = draft.value, sourceRevision = preview.value.revision, path = previewPath.value;
+  polishController = new AbortController();
+  candidate.value = { text: "", sourceRevision, path, sourceDraft };
+  try { candidate.value = { ...await filesClient().call<{ text: string }>("files.polish", { text: sourceDraft }, { signal: AbortSignal.any([polishController.signal, controller.signal]), onprogress: value => { if (candidate.value && value.message) candidate.value.text = value.message; } }), sourceRevision, path, sourceDraft }; status.value = "候选已生成，可以检查后应用。"; failed.value = false; }
+  catch (error) { candidate.value = null; status.value = polishController?.signal.aborted ? "生成已取消。" : String(error); failed.value = !polishController?.signal.aborted; }
+  finally { aiPending.value = false; }
+}
+async function applyCandidate() {
+  const proposal = candidate.value; if (!proposal || aiPending.value || proposal.path !== previewPath.value) return;
+  if (proposal.sourceDraft !== draft.value) { status.value = "草稿已有修改，候选已保留，请重新生成或手动合并。"; failed.value = true; return; }
+  saving.value = true;
+  try { const saved = await filesClient().call<FilePreview>("files.write", { path: proposal.path, content: proposal.text, expectedRevision: proposal.sourceRevision }); preview.value = saved; draft.value = saved.content ?? ""; candidate.value = null; editing.value = false; filesChanged(); }
+  catch (error) { status.value = String(error); failed.value = true; }
+  finally { saving.value = false; }
+}
+async function navigate(args: Record<string, unknown>) {
+  if (typeof args.path !== "string" || !["file", "folder"].includes(String(args.type))) throw new Error("Invalid navigation target");
+  if (dirty.value || saving.value) throw new Error("当前文件有未保存内容，导航未应用");
+  if (args.type === "file") { await loadPreview({ path: args.path, type: "file", name: args.path.split('/').pop() ?? args.path, depth: 0, canDelete: false }); if (previewPath.value !== args.path || failed.value) throw new Error(status.value || "File unavailable"); }
+  else { if (!workspace.value) throw new Error("Directory view unavailable"); await workspace.value.navigate(args.path); closePreview(); }
+  await nextTick(); return { status: "applied", ...readContext() };
+}
+function workChanged(work: Record<string, unknown>) {
+  if (work.id !== agentRequestId.value) return;
+  if (work.status === "completed") status.value = "分析已完成，可在会话中查看结果。";
+  else if (work.status === "failed") { status.value = String(work.error ?? "分析失败"); failed.value = true; }
+  else if (work.status === "cancelled") status.value = "分析已取消。";
+}
+async function refresh() { await Promise.all([workspace.value?.refresh(), refreshPreview()]); return { status: "applied", ...readContext() }; }
+defineExpose({ navigate, readContext, workChanged, refresh });
 onBeforeUnmount(() => { alive = false; controller.abort(); });
 </script>

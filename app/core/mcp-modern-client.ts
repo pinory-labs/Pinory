@@ -1,0 +1,42 @@
+import { Client, type Transport } from "@modelcontextprotocol/client";
+import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
+import type { HostMcpConnection } from "./mcp-client.ts";
+import { appMcpProtocolVersion } from "../shared/mcp-policy.ts";
+
+export function modernMcpClient(timeoutMs = 15_000): Client {
+  return new Client({ name: "pinory", version: "0.1.0" }, { capabilities: {}, inputRequired: { autoFulfill: false },
+    versionNegotiation: { mode: { pin: appMcpProtocolVersion }, probe: { timeoutMs, maxRetries: 0 } } });
+}
+
+/** Shared standard SDK adapter. Transport and execution policy are supplied separately. */
+export function modernMcpConnection(client: Client, transport: Transport): HostMcpConnection {
+  const definitions = new Map<string, import("@modelcontextprotocol/client").Tool>();
+  const listeners = new Set<(notification: { method: string; params?: Record<string, unknown> }) => void>();
+  for (const method of ["notifications/resources/updated", "notifications/resources/list_changed", "notifications/tools/list_changed"] as const) {
+    client.setNotificationHandler(method, notification => {
+      for (const listener of listeners) listener(notification as { method: string; params?: Record<string, unknown> });
+    });
+  }
+  const connection: HostMcpConnection = {
+    backend: "sdk2", get pid() { return "pid" in transport ? (transport as { pid?: number }).pid : undefined; },
+    async connect() { await client.connect(transport); },
+    async listTools(options) {
+      const tools = (await client.listTools({}, options)).tools;
+      definitions.clear(); for (const tool of tools) definitions.set(tool.name, tool);
+      return tools as Tool[];
+    },
+    async callTool(params, options) {
+      const result = await client.callTool(params, { ...options, toolDefinition: definitions.get(params.name) ?? { name: params.name, inputSchema: { type: "object" } } });
+      if (result.resultType && result.resultType !== "complete") throw new Error(`MCP ${result.resultType} requires explicit host support; the operation was not replayed`);
+      if (!Array.isArray(result.content)) throw new Error("MCP tool returned invalid content");
+      return result as CallToolResult;
+    },
+    async readResource(params, options) { return await client.readResource(params, options); },
+    async listResources() { return await client.listResources({}); },
+    async listen(uris) { const subscription = await client.listen({ resourceSubscriptions: uris }); return () => subscription.close(); },
+    onNotification(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    async close() { listeners.clear(); try { await client.close(); } finally { await transport.close(); } },
+  };
+  client.onclose = () => connection.onclose?.(); client.onerror = error => connection.onerror?.(error);
+  return connection;
+}

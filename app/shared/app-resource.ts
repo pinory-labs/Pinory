@@ -1,0 +1,28 @@
+type ResourceCsp = { connectDomains?: string[]; resourceDomains?: string[]; frameDomains?: string[]; baseUriDomains?: string[] };
+const escapeAttribute = (value: string) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+function origins(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 64) throw new Error("Invalid MCP App CSP domains");
+  return value.map(item => {
+    if (typeof item !== "string" || !/^(https?|wss?):\/\/[a-zA-Z0-9.*:[\]-]+\/?$/.test(item)) throw new Error("CSP domain must be an HTTP or WebSocket origin");
+    const url = new URL(item); if (url.username || url.password) throw new Error("Invalid CSP origin");
+    return url.origin;
+  });
+}
+/** Render resource metadata in the sandboxed document, including srcdoc views. */
+export function renderAppResource(html: string, baseUrl: string, metadata: { csp?: ResourceCsp } = {}): string {
+  const base = new URL(baseUrl); base.search = ""; base.hash = "";
+  if (!["http:", "https:"].includes(base.protocol)) throw new Error("Invalid App asset base");
+  const directory = new URL(".", base).href, business = new URL("_api/", directory).href;
+  const resources = [directory, ...origins(metadata.csp?.resourceDomains)].join(" ");
+  const connects = [business, ...origins(metadata.csp?.connectDomains)].join(" ");
+  const frames = ["blob:", ...origins(metadata.csp?.frameDomains)].join(" ");
+  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+  const policy = `default-src 'none'; script-src 'nonce-${nonce}' ${resources}; style-src 'unsafe-inline' ${resources}; img-src data: blob: ${resources} ${business}; media-src blob: ${resources} ${business}; font-src ${resources}; connect-src ${connects}; frame-src ${frames}; object-src 'none'; base-uri ${base.origin} ${origins(metadata.csp?.baseUriDomains).join(" ")}; form-action 'none'`;
+  const prefix = `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(policy)}"><base href="${escapeAttribute(base.href)}">`;
+  // Host-selected asset base and policy must precede package markup. Nonces
+  // allow bundled inline modules without opening arbitrary inline execution.
+  const content = html.replace(/<base\b[^>]*>/gi, "").replace(/<script\b([^>]*)>/gi, (_, attrs: string) => `<script${attrs.replace(/\snonce\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")} nonce="${nonce}">`);
+  if (/<head(?:\s[^>]*)?>/i.test(content)) return content.replace(/<head(?:\s[^>]*)?>/i, head => `${head}${prefix}`);
+  return `<!doctype html><html><head>${prefix}</head><body>${content}</body></html>`;
+}

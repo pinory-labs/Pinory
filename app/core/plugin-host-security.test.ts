@@ -12,7 +12,7 @@ import { withSecurityContext } from "./security/context.ts";
 function install(projectDir: string, id: string, kind: "plugin" | "app" = "plugin") {
   const dir = join(projectDir, ".pi", kind === "app" ? "apps" : "extensions", id);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, `${kind}.json`), JSON.stringify({ id, name: id, ...(kind === "app" ? { apps: [{ id: "main", label: id, entry: "ui.html", adapterVersion: 1, instanceScope: "project", storageVersion: 1, initialState: null }] } : {}) }));
+  writeFileSync(join(dir, `${kind}.json`), JSON.stringify({ id, name: id, ...(kind === "app" ? { mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://localhost/mcp" } } }, apps: [{ id: "main", label: id, entry: "ui.html", instanceScope: "project", server: "main", resourceUri: "ui://fixture/main.html" }] } : {}) }));
   writeFileSync(join(dir, "ui.html"), "<html></html>");
   writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ [kind === "app" ? "apps" : "plugins"]: { entries: { [id]: { enabled: true } } } }));
 }
@@ -41,7 +41,7 @@ for (const kind of ["plugin", "app"] as const) {
       install(projectDir, "mcp-owner", kind);
       writeProjectRuntimeSettings(projectDir, { approvalMode: "manual" });
       const host = createExtensionHostApi({ extensionId: "mcp-owner", cwd: projectDir, extensionKind: kind });
-      const config = { transport: "streamable-http" as const, url: "http://127.0.0.1:1/mcp" };
+      const config = { transport: "streamable-http" as const, url: "http://127.0.0.1:1/mcp", ...(kind === "app" ? { protocolVersion: "2026-07-28" as const } : {}) };
       await assert.rejects(host.security.connectMcp(config, { projectDir: tmpdir() }), /bound to its project/);
       const runtime = getSecurityRuntime(projectDir);
       const pending = withSecurityContext({ projectDir, chain: [{ kind: "runtime", id: "parent" }] }, () => host.security.connectMcp(config));

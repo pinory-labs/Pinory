@@ -4,25 +4,16 @@ import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 
 /** Protocol adapters only. Authorization belongs to the host; when isolated,
  * every fetch/EventSource created here runs in the Runner worker. */
-export async function createNetworkMcpClient(config: UiMcpServerConfig): Promise<HostMcpConnection> {
+export async function createNetworkMcpClient(config: UiMcpServerConfig, customFetch?: typeof fetch): Promise<HostMcpConnection> {
   const identity = { name: "pinory", version: "0.1.0" };
   if (config.protocolVersion === "2026-07-28") {
-    const sdk = await import("@modelcontextprotocol/client");
-    const definitions = new Map<string, import("@modelcontextprotocol/client").Tool>();
-    const client = new sdk.Client(identity, { capabilities: {}, inputRequired: { autoFulfill: false },
-      versionNegotiation: { mode: { pin: "2026-07-28" }, probe: { timeoutMs: config.connectionTimeoutMs ?? 15_000, maxRetries: 0 } } });
-    const transport = new sdk.StreamableHTTPClientTransport(new URL(config.url!), { requestInit: { headers: config.headers },
+    const { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/client");
+    const { modernMcpClient, modernMcpConnection } = await import("./mcp-modern-client.ts");
+    const transport = new StreamableHTTPClientTransport(new URL(config.url!), { fetch: customFetch, requestInit: { headers: config.headers },
       reconnectionOptions: { maxRetries: 0, maxReconnectionDelay: 0, initialReconnectionDelay: 0, reconnectionDelayGrowFactor: 1 } });
-    const connection: HostMcpConnection = {
-      backend: "sdk2", pid: undefined,
-      async connect() { await client.connect(transport); },
-      async listTools(options) { const tools = (await client.listTools({}, options)).tools; definitions.clear(); for (const tool of tools) definitions.set(tool.name, tool); return tools as Tool[]; },
-      async callTool(params, options) { return complete(await client.callTool(params, { ...options, toolDefinition: definitions.get(params.name) ?? { name: params.name, inputSchema: { type: "object" as const } } })); },
-      async close() { try { await client.close(); } finally { await transport.close(); } }
-    };
-    client.onclose = () => connection.onclose?.(); client.onerror = error => connection.onerror?.(error);
-    return connection;
+    return modernMcpConnection(modernMcpClient(config.connectionTimeoutMs), transport);
   }
+
   if (config.transport !== "sse") {
     const pi = await import("@earendil-works/pi-mcp");
     const client = new pi.McpClient({ ...identity, capabilities: {}, requestTimeoutMs: config.requestTimeoutMs,

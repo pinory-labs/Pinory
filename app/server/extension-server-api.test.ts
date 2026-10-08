@@ -51,7 +51,7 @@ function fixture(name: string, kind: "app" | "plugin", directoryAccess = "projec
   `);
   writeFileSync(join(directory, "ui.html"), "<main>fixture</main>");
   writeFileSync(join(directory, `${kind}.json`), JSON.stringify({ id: "sample", name: `Sample ${kind}`, directoryAccess,
-    ...(kind === "app" ? { apps: [{ id: "main", label: "Sample", entry: "ui.html", adapterVersion: 1, storageVersion: 1, instanceScope: "project" }] } : {}),
+    ...(kind === "app" ? { mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://localhost:1234/mcp" } } }, apps: [{ id: "main", label: "Sample", entry: "ui.html", server: "main", resourceUri: "ui://fixture/main.html",  instanceScope: "project" }] } : {}),
     serverApis: { echo: { entry: "api.mjs", handler: "echo" }, managed: { entry: "api.mjs", handler: "managed" },
       media: { entry: "api.mjs", handler: "media", transport: "http" } } }));
   writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({

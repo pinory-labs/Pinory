@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import type { SettingsManager } from "@earendil-works/pi-coding-agent";
-import { hostStateDir, internalPiExtensionPath } from "./paths.ts";
+import { hostStateDir } from "./paths.ts";
 import { readCachedMcpTools } from "./mcp-cache.ts";
 import { discoverExtensionResources, extensionConfigState } from "./extension-discovery.ts";
 import { resolvePluginSecrets } from "./plugin-manifest.ts";
@@ -34,7 +34,6 @@ export type McpRuntimePlan = {
 };
 
 export const mcpPlanDir = join(hostStateDir, "mcp-plans");
-export const mcpBridgeExtensionDir = internalPiExtensionPath("mcp-bridge");
 
 export async function collectMcpServerPlans(options: {
   cwd: string;
@@ -110,6 +109,7 @@ export function writeMcpRuntimePlan(cwd: string, servers: McpServerPlan[]): stri
 }
 
 function resolveMcpServerConfig(config: UiMcpServerConfig, pluginPath: string): UiMcpServerConfig {
+  if (config.entry) return { ...config, entry: resolveRelativePath(config.entry, pluginPath) };
   if (config.transport !== "stdio") return config;
   return {
     ...config,

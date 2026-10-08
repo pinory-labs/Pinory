@@ -50,6 +50,7 @@ export async function callExtensionServerApi(options: {
     const hostApi = createExtensionHostApi({ extensionId: options.extensionId, cwd: options.projectDir, extensionKind: kind });
     return await (handler as ExtensionServerApiHandler)({
       body: options.body,
+      signal: options.signal,
       context: {
         projectDir: options.projectDir, agentDir, extensionId: options.extensionId,
         apiId: options.apiId, extensionKind: kind, pinory: hostApi

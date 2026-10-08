@@ -1,161 +1,96 @@
 <template>
   <section class="app-host" :class="{ dark }">
     <span v-if="error" class="app-host-error" role="status">{{ error }}</span>
-    <iframe
-      ref="frame"
-      class="app-host-frame"
-      :src="connection.sourceUrl"
-      :title="connection.definition.label"
-      sandbox="allow-scripts allow-forms allow-downloads"
-      referrerpolicy="no-referrer"
-      @load="sendInit"
-    ></iframe>
+    <iframe ref="frame" class="app-host-frame" :title="connection.definition.label" sandbox="allow-scripts allow-forms allow-downloads" referrerpolicy="no-referrer"></iframe>
   </section>
 </template>
-
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
-import type { AppConnection, AppMessage, AppSnapshot } from "../../shared/apps";
-
-const props = defineProps<{ connection: AppConnection; projectId: string; projectPath: string; navigation?: Record<string, unknown>; dark?: boolean; active?: boolean; refreshKey?: number }>();
-const emit = defineEmits<{ close: []; compose: [text: string]; changed: [snapshot: AppSnapshot]; dirty: [value: boolean]; invalidated: [message: string] }>();
-const frame = ref<HTMLIFrameElement | null>(null);
-const error = ref("");
-const dirty = ref(false);
-let eventAbort: AbortController | undefined;
-const requestAbort = new AbortController();
-let editRevision = 0;
-let mounted = true;
-let latestSnapshot = props.connection.snapshot;
-
-class AppApiError extends Error {
-  constructor(message: string, readonly status: number, readonly snapshot?: AppSnapshot) { super(message); }
+import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge";
+import type { AppConnection, AppHostEvent } from "../../shared/apps";
+import { renderAppResource } from "../../shared/app-resource";
+const props = defineProps<{ connection: AppConnection; projectId: string; projectPath: string; sessionId?: string; navigation?: Record<string, unknown>; dark?: boolean; active?: boolean; refreshKey?: number }>();
+const emit = defineEmits<{ close: []; compose: [text: string]; dirty: [value: boolean]; invalidated: [message: string] }>();
+const frame = ref<HTMLIFrameElement | null>(null), error = ref("");
+const controller = new AbortController();
+let bridge: AppBridge | undefined, mounted = true;
+const json = (value: unknown) => JSON.parse(JSON.stringify(value));
+const hostContext = () => ({ theme: props.dark ? "dark" as const : "light" as const, displayMode: "fullscreen" as const, availableDisplayModes: ["fullscreen" as const], locale: "zh-CN",
+  "pinory": json({ project: { id: props.projectId, path: props.projectPath }, packageId: props.connection.definition.packageId, instanceId: props.connection.instanceId,
+    sessionId: props.sessionId,
+    config: props.connection.definition.config.effective, active: props.active !== false, navigation: props.navigation, refreshKey: props.refreshKey,
+    httpBaseUrl: new URL("_api/", location.origin + props.connection.sourceUrl).href }) });
+async function api(route: string, body: unknown = {}, signal?: AbortSignal) {
+  const response = await fetch(`/api/apps/${route}`, { method: "POST", headers: { "Content-Type": "application/json", "x-pinory-app-connection": props.connection.token }, body: JSON.stringify(body), signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal });
+  const value = await response.json();
+  if (!response.ok) { if (response.status === 410) emit("invalidated", value.error); throw new Error(value.error ?? `HTTP ${response.status}`); }
+  return value;
 }
-
-function post(value: unknown) {
-  // The sandbox intentionally omits allow-same-origin, so the App has an
-  // opaque origin (`null`). Targeting the host origin would silently drop the
-  // message. The source-window check below still binds replies to this frame.
-  // Vue props and snapshots may be reactive proxies, which postMessage cannot
-  // clone. This protocol only carries validated JSON, so unwrap it at the edge.
-  frame.value?.contentWindow?.postMessage(JSON.parse(JSON.stringify(value)), "*");
-}
-
-function sendInit() {
-  // The bearer connection token stays in the host. App code only receives the
-  // declared App metadata and its current snapshot through the bridge.
-  const { config, ...metadata } = props.connection.definition;
-  post({ type: "pinory-app-init", version: 1, app: { ...metadata, config: config.effective }, httpBaseUrl: new URL("_api/", location.origin + props.connection.sourceUrl).pathname,
-    project: { id: props.projectId, path: props.projectPath }, navigation: props.navigation, snapshot: latestSnapshot, theme: props.dark ? "dark" : "light", active: props.active !== false });
-}
-
-function acceptSnapshot(snapshot: AppSnapshot): boolean {
-  if (!mounted || !Number.isSafeInteger(snapshot.revision) || snapshot.revision < latestSnapshot.revision) return false;
-  latestSnapshot = snapshot;
-  emit("changed", snapshot);
-  return true;
-}
-
-watch(() => props.dark, dark => post({ type: "pinory-app-event", event: { type: "theme", theme: dark ? "dark" : "light" } }));
-watch(() => props.active, active => post({ type: "pinory-app-event", event: { type: "visibility", active: active !== false } }));
-watch(() => props.refreshKey, () => post({ type: "pinory-app-event", event: { type: "refresh" } }));
-watch(() => props.navigation, navigation => post({ type: "pinory-app-event", event: { type: "navigation", navigation } }));
-
-async function callApi(method: "read" | "save" | "action" | "rpc", payload: Record<string, unknown>) {
-  const response = await fetch(`/api/apps/${method}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-pinory-app-connection": props.connection.token },
-    body: JSON.stringify(payload), signal: requestAbort.signal
-  });
-  const data = await response.json().catch(() => ({})) as { error?: string; snapshot?: AppSnapshot } & Record<string, unknown>;
-  if (!mounted) throw new DOMException("App closed", "AbortError");
-  if (!response.ok) {
-    if (response.status === 409 && data.snapshot) acceptSnapshot(data.snapshot);
-    if (response.status === 410) {
-      error.value = data.error ?? "应用连接已失效";
-      emit("invalidated", error.value);
-    }
-    throw new AppApiError(data.error ?? `HTTP ${response.status}`, response.status, data.snapshot);
+async function publishTools() { const value = await bridge!.listTools({}); await api("ui", { tools: value.tools }); }
+async function consume(event: AppHostEvent) {
+  if (!bridge) return;
+  if (event.type === "invalidated") { emit("invalidated", "应用已停用或更新"); return; }
+  if (event.type === "notification") await bridge.notification(event.notification as any);
+  if (event.type === "agent-work") await bridge.notification({ method: "pinory/notifications/agent-work", params: event.work } as any);
+  if (event.type === "ui-call") {
+    try { await api("ui", { requestId: event.requestId, result: await bridge.callTool({ name: event.name, arguments: event.arguments }, { timeout: 25_000 }) }); }
+    catch (caught) { await api("ui", { requestId: event.requestId, error: caught instanceof Error ? caught.message : String(caught) }); }
   }
-  if (method !== "rpc" && data.revision !== undefined && !acceptSnapshot(data as unknown as AppSnapshot)) return latestSnapshot;
-  return method === "rpc" ? data.result : data;
 }
-
-function onMessage(event: MessageEvent) {
-  if (event.source !== frame.value?.contentWindow || event.origin !== "null") return;
-  const message = event.data as Partial<AppMessage> & { type?: string };
-  if (message?.type === "pinory-app-ready") { sendInit(); return; }
-  if (!message || message.type !== "pinory-app-request" || typeof message.id !== "string" || message.id.length > 128
-    || (message.payload !== undefined && (!message.payload || typeof message.payload !== "object" || Array.isArray(message.payload)))) return;
-  const method = message.method;
-  if (method === "compose" || method === "close") {
-    if (method === "compose") {
-      const text = message.payload?.text;
-      if (typeof text !== "string" || text.length > 100_000) return;
-      emit("compose", text);
-    }
-    post({ type: "pinory-app-response", id: message.id, ok: true, result: {} });
-    if (method === "close") emit("close");
-    return;
-  }
-  if (method !== "read" && method !== "save" && method !== "action" && method !== "rpc" && method !== "dirty") return;
-  if (method === "dirty") {
-    dirty.value = Boolean(message.payload?.dirty);
-    editRevision++;
-    emit("dirty", dirty.value);
-    post({ type: "pinory-app-response", id: message.id, ok: true, result: { dirty: dirty.value } });
-    return;
-  }
-  const requestEditRevision = editRevision;
-  void callApi(method, message.payload ?? {}).then((result) => {
-    if (!mounted) return;
-    const wrote = method === "save" || (method === "action"
-      && props.connection.definition.actions.find(action => action.id === message.payload?.actionId)?.operation !== "read");
-    if (wrote && editRevision === requestEditRevision) { dirty.value = false; emit("dirty", false); }
-    error.value = "";
-    post({ type: "pinory-app-response", id: message.id, ok: true, result });
-  }).catch((caught) => {
-    if (!mounted) return;
-    post({ type: "pinory-app-response", id: message.id, ok: false, error: caught instanceof Error ? caught.message : String(caught),
-      ...(caught instanceof AppApiError ? { status: caught.status, snapshot: caught.snapshot } : {}) });
-  });
-}
-
 async function watchEvents() {
-  eventAbort = new AbortController();
-  try {
-    const response = await fetch("/api/apps/events", { headers: { "x-pinory-app-connection": props.connection.token }, signal: eventAbort.signal });
-    if (!response.ok || !response.body) throw new Error("应用状态通道不可用");
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    while (true) {
-      const next = await reader.read();
-      if (next.done) throw new Error("应用状态连接已断开，请重新打开");
-      buffer += decoder.decode(next.value, { stream: true });
-      const chunks = buffer.split("\n\n"); buffer = chunks.pop() ?? "";
-      for (const chunk of chunks) {
-        const line = chunk.split("\n").find((item) => item.startsWith("data: "));
-        if (!line) continue;
-        const event = JSON.parse(line.slice(6)) as { type: string; snapshot?: AppSnapshot };
-        if (event.type === "state" && event.snapshot && acceptSnapshot(event.snapshot)) {
-          post({ type: "pinory-app-event", event });
-        } else if (event.type === "invalidated") {
-          error.value = "应用已停用或更新，请重新打开";
-          post({ type: "pinory-app-invalidated", error: error.value });
-          emit("invalidated", error.value);
-          return;
-        }
+  let retry = 500;
+  while (mounted) {
+    try {
+      const response = await fetch("/api/apps/events", { headers: { "x-pinory-app-connection": props.connection.token }, signal: controller.signal });
+      if (response.status === 410) { emit("invalidated", "应用连接已失效"); return; }
+      if (!response.ok || !response.body) throw new Error("App event stream unavailable");
+      await publishTools();
+      const resources = await api("mcp", { method: "resources/list", params: {} });
+      for (const resource of resources.resources) if (!resource.uri.startsWith("ui://")) await consume({ type: "notification", notification: { method: "notifications/resources/updated", params: { uri: resource.uri } } });
+      error.value = ""; retry = 500;
+      const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = "";
+      for (;;) { const chunk = await reader.read(); if (chunk.done) throw new Error("App stream disconnected"); buffer += decoder.decode(chunk.value, { stream: true });
+        const messages = buffer.split("\n\n"); buffer = messages.pop() ?? "";
+        for (const message of messages) { const line = message.split("\n").find(item => item.startsWith("data: ")); if (line) void consume(JSON.parse(line.slice(6))).catch(caught => { error.value = String(caught); }); }
       }
-    }
-  } catch (caught) {
-    if (mounted && (caught as Error).name !== "AbortError") {
-      error.value = caught instanceof Error ? caught.message : String(caught);
-      emit("invalidated", error.value);
+    } catch (caught) {
+      if (!mounted || controller.signal.aborted) return;
+      error.value = `正在恢复应用连接：${caught instanceof Error ? caught.message : String(caught)}`;
+      await new Promise<void>(resolve => { const done = () => { clearTimeout(timer); controller.signal.removeEventListener("abort", done); resolve(); }; const timer = setTimeout(done, retry); controller.signal.addEventListener("abort", done, { once: true }); });
+      retry = Math.min(retry * 2, 8000);
     }
   }
 }
+async function mount() {
+  bridge = new AppBridge(null, { name: "Pinory", version: "0.1.0" }, { serverTools: {}, serverResources: {}, message: { text: {}, resourceLink: {} }, updateModelContext: { text: {}, structuredContent: {} } }, { hostContext: hostContext() });
+  bridge.oncalltool = async (params, extra) => {
+    if (params.name === "pinory.view.compose") { if (typeof params.arguments?.text !== "string") throw new Error("Invalid compose text"); emit("compose", params.arguments.text); return {content: []}; }
+    if (params.name === "pinory.view.close") { emit("close"); return { content: [] }; }
+    if (["pinory.agent.read", "pinory.agent.cancel"].includes(params.name)) {
+      if (typeof params.arguments?.requestId !== "string") throw new Error("Missing Agent requestId");
+      const work = await api("agent", { requestId: params.arguments.requestId, cancel: params.name === "pinory.agent.cancel" });
+      return { content: [{type: "text", text: JSON.stringify(work)}], structuredContent: work };
+    }
+    return api("mcp", { method: "tools/call", params }, extra.mcpReq.signal);
+  };
+  bridge.onreadresource = (params, extra) => api("mcp", { method: "resources/read", params }, extra.mcpReq.signal);
+  bridge.onlistresources = params => api("mcp", { method: "resources/list", params });
+  bridge.onupdatemodelcontext = async params => { const data = params.structuredContent as Record<string, unknown> | undefined; emit("dirty", Boolean(data?.dirty)); await api("ui", { context: params }); return {}; };
+  bridge.onmessage = async params => {
+    const text = params.content.map(item => item.type === "text" ? item.text : item.type === "resource_link" ? item.uri : "").filter(Boolean).join("\n");
 
-onMounted(() => { window.addEventListener("message", onMessage); void watchEvents(); });
-onBeforeUnmount(() => { mounted = false; window.removeEventListener("message", onMessage); eventAbort?.abort(); requestAbort.abort(); });
+    const work = await api("agent", { text, sessionId: props.sessionId }); return { _meta: { "pinory/requestId": work.id, "pinory/sessionId": work.sessionId } };
+  };
+  bridge.onerror = caught => { error.value = caught.message; };
+  bridge.setNotificationHandler("notifications/tools/list_changed", () => { void publishTools().catch(caught => { error.value = String(caught); }); });
+  bridge.oninitialized = () => { void bridge!.sendToolInput({ arguments: {} }); void watchEvents(); };
+  await bridge.connect(new PostMessageTransport(frame.value!.contentWindow!, frame.value!.contentWindow!));
+  const resource = await api("mcp", { method: "resources/read", params: { uri: props.connection.definition.resourceUri } });
+  const content = resource.contents.find((item: any) => item.mimeType === "text/html;profile=mcp-app" && typeof item.text === "string");
+  if (!content) throw new Error("MCP App UI resource is not HTML");
+  frame.value!.srcdoc = renderAppResource(content.text, new URL(props.connection.sourceUrl, location.origin).href, content._meta?.ui);
+}
+watch(() => [props.dark, props.active, props.navigation, props.refreshKey, props.sessionId], () => bridge?.setHostContext(hostContext()), { deep: true });
+onMounted(() => { void mount().catch(caught => { error.value = caught instanceof Error ? caught.message : String(caught); }); });
+onBeforeUnmount(() => { mounted = false; controller.abort(); void bridge?.teardownResource({}, { timeout: 1000 }).catch(() => {}).finally(() => bridge?.close()); });
 </script>

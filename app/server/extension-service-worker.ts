@@ -38,6 +38,7 @@ export async function createExtensionServiceWorker(options: {
     authorization.request.principal.chain.find(item => item.kind === extensionKind && item.id === pluginId) ?? { kind: extensionKind, id: pluginId }];
   const children = new Map<string, ManagedExecutionProcess>();
   const connections = new Map<string, HostMcpConnection>();
+  const subscriptions = new Map<string, { owner: string; stop: () => Promise<void> }>();
   const controller = new AbortController();
   let unregister: (() => void) | undefined;
   let worker: RunnerWorker;
@@ -67,6 +68,7 @@ export async function createExtensionServiceWorker(options: {
   const cleanup = () => cleanupPromise ??= (async () => {
     controller.abort(); unregister?.();
     await Promise.allSettled([...children.values()].map(child => child.terminate())); children.clear();
+    await Promise.allSettled([...subscriptions.values()].map(item => item.stop())); subscriptions.clear();
     await Promise.allSettled([...connections.values()].map(connection => connection.close())); connections.clear();
   })();
 
@@ -97,6 +99,12 @@ export async function createExtensionServiceWorker(options: {
     worker = await RunnerWorker.start(getSecurityRuntime(projectDir).broker, authorization, plan, async (method, { value, signal }) => {
       if (controller.signal.aborted) throw new Error("Plugin worker is stopping");
       switch (method) {
+        case "agent.start": return await withSecurityContext({ projectDir, chain, constraints, background: true, signal }, () => host.agent.start({ ...value,
+          onUpdate: value.subscriptionId ? work => { void worker.rpc.call("agent.update", { id: value.subscriptionId, work }).catch(() => {}); } : undefined }));
+        case "agent.read": return await host.agent.read(value.requestId);
+        case "agent.cancel": return await host.agent.cancel(value.requestId);
+        case "ai.generate": return await withSecurityContext({ projectDir, chain, constraints, background: true, signal }, () => host.ai.generate({ ...value, signal,
+          onText: value.streamId ? text => { void worker.rpc.call("ai.text", { id: value.streamId, text }).catch(() => {}); } : undefined }));
         case "browser.call": return await withSecurityContext({ projectDir, chain, constraints, background: true, signal }, () => host.browser.call(value.name, value.args, { signal }));
         case "security.enforceExecution": {
           if (!value || !isExecutionCapability(value.capability)) throw new Error("Unknown worker capability");
@@ -132,14 +140,22 @@ export async function createExtensionServiceWorker(options: {
             command: value.config.transport === "stdio" ? [value.config.command, ...(value.config.args ?? [])].join(" ") : undefined,
             networkHost: value.config.transport === "stdio" ? undefined : value.config.url }, signal);
           const config = { ...value.config, cwd: requestedCwd ?? permitted.result.snapshot.effectiveConstraints.roots?.[0] ?? projectDir };
-          const connection = await createMcpConnection(config, undefined, { projectDir, authorization: permitted, constraints });
-          const id = randomUUID(); connections.set(id, connection); return { id, backend: connection.backend };
+          const connection = await createMcpConnection(config, undefined, { extensionKind, extensionId: pluginId, projectDir, authorization: permitted, constraints });
+          const id = randomUUID(); connections.set(id, connection);
+          connection.onNotification?.(notification => { void worker.rpc.call("mcp.notification", { id, notification }).catch(() => {}); });
+          return { id, backend: connection.backend };
         }
-        case "mcp.connect": case "mcp.listTools": case "mcp.callTool": case "mcp.close": {
+        case "mcp.connect": case "mcp.listTools": case "mcp.callTool": case "mcp.close": case "mcp.listResources": case "mcp.readResource": case "mcp.listen": case "mcp.unlisten": {
           const connection = connections.get(value?.id); if (!connection) throw new Error("Unknown MCP handle");
           if (method === "mcp.connect") return await connection.connect();
           if (method === "mcp.listTools") return await connection.listTools({ ...value.options, signal });
-          if (method === "mcp.callTool") return await withSecurityContext({ projectDir, chain, constraints, background: true, parentRequestId: authorization.request.principal.requestId, signal }, () => connection.callTool(value.params, { ...value.options, signal }));
+          if (method === "mcp.listResources") { if (!connection.listResources) throw new Error("MCP resources unavailable"); return connection.listResources(); }
+          if (method === "mcp.readResource") { if (!connection.readResource) throw new Error("MCP resources unavailable"); return connection.readResource(value.params, { ...value.options, signal }); }
+          if (method === "mcp.listen") { if (!connection.listen || subscriptions.size >= 32) throw new Error("MCP subscription unavailable"); subscriptions.set(value.subscriptionId, { owner: value.id, stop: await connection.listen(value.uris) }); return; }
+          if (method === "mcp.unlisten") { const item = subscriptions.get(value.subscriptionId); if (!item || item.owner !== value.id) throw new Error("Unknown MCP subscription"); await item.stop(); subscriptions.delete(value.subscriptionId); return; }
+          if (method === "mcp.callTool") return await withSecurityContext({ projectDir, chain, constraints, background: true, parentRequestId: authorization.request.principal.requestId, signal }, () => connection.callTool(value.params, { ...value.options, signal,
+            onprogress: value.progressId ? progress => { void worker.rpc.call("mcp.progress", { id: value.progressId, progress }).catch(() => {}); } : undefined }));
+          for (const [key, item] of subscriptions) if (item.owner === value.id) { await item.stop(); subscriptions.delete(key); }
           await connection.close(); connections.delete(value.id); return;
         }
         case "channel.registerNotifyHandler":

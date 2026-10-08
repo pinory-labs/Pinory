@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { modelVisibleMcpTool } from "../../../shared/mcp-policy.ts";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import { pathKey } from "../../path-utils.ts";
@@ -53,6 +54,7 @@ type McpServerConfig = {
 };
 
 type McpToolPlan = {
+  _meta?: Record<string, unknown>;
   name: string;
   title?: string;
   description?: string;
@@ -187,6 +189,7 @@ export default function pinoryMcpBridge(pi: ExtensionAPI) {
     for (const serverPlan of plan.servers) {
       const tools = await resolveMcpToolsForSession(serverPlan);
       for (const tool of tools) {
+        if (!modelVisibleMcpTool(tool)) continue;
         const qualifiedName = qualifiedMcpToolName(serverPlan, tool.name);
         sensitiveToolSchemas.set(qualifiedName, tool.inputSchema);
         const execute = createMcpToolExecutor(
@@ -562,6 +565,7 @@ async function startMcpServer(
     runtime.addSensitiveValues([brokerToken]);
   }
   const connection = await createMcpConnection(plan.config, workerEnv, {
+    extensionKind: plan.extensionKind, extensionId: plan.pluginId,
     projectDir: cwd,
     sessionId,
     authorization,

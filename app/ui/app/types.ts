@@ -390,7 +390,7 @@ export type ModelConfigProvider = {
 
 export type AppDefinition = import("../../shared/apps.ts").AppDefinition;
 export type AppConnection = import("../../shared/apps.ts").AppConnection;
-export type AppSnapshot = import("../../shared/apps.ts").AppSnapshot;
+
 
 export type ModelProviderAuth = {
   oauthSupported: boolean;

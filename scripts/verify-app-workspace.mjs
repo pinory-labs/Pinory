@@ -1,82 +1,86 @@
-// Real packaged App UIs, AppHost, Bridge and business APIs. No model requests.
-import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
-import { spawn } from "node:child_process";
-import { createServer as socketServer } from "node:net";
-import { chromium } from "playwright";
+import assert from 'node:assert/strict';
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync, existsSync } from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,resolve,relative} from 'node:path';
+import {spawn} from 'node:child_process';
+import {createServer as socketServer} from 'node:net';
+import {createServer} from 'node:http';
+import {build} from 'vite';
+import vue from '@vitejs/plugin-vue';
+import {chromium} from 'playwright';
+const workspace=resolve(import.meta.dirname,'..');
+const reportDir=join(workspace,'reports','app-interaction-verification');mkdirSync(reportDir,{recursive:true});
+const directory=mkdtempSync(join(tmpdir(),'pinory-production-apps-'));
+process.once('exit',()=>{rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});});
+process.env.PINORY_HOME=join(directory,'home');process.env.PINORY_CACHE_DIR=join(directory,'cache');mkdirSync(process.env.PINORY_HOME);
+const withModel=process.argv.includes('--with-model');
+if(withModel){const data=join(process.env.PINORY_HOME,'.pi');mkdirSync(data);for(const file of ['settings.json','models.json','auth.json']){const live=join(workspace,'userdata/.pi',file);if(existsSync(live))cpSync(live,join(data,file));}}
+const projects=new Map(['a','b'].map(id=>{const path=join(directory,id);mkdirSync(path);writeFileSync(join(path,'note.txt'),'This is a test document.');return [id,{id,path}];}));
+const {handleAppApi}=await import('../app/server/app-api.ts');
+const {installExtensionHostApi}=await import('../app/core/extension-host-api.ts');installExtensionHostApi();
+const {appMcp,listAppViews,callAppUi,invalidateAppConnections,subscribeApp}=await import('../app/core/apps/service.ts');
+const {writeProjectRuntimeSettings}=await import('../app/core/project-settings.ts');
+const {getSecurityRuntime}=await import('../app/core/security/runtime.ts');
+for(const project of projects.values()){
+  // Keep this verification on the real authorization path. `smart` is the
+  // production default; the model call is allowed by an explicit project
+  // grant rather than by an unsupported approval mode or a test bypass.
+  writeProjectRuntimeSettings(project.path,{approvalMode:'smart'});
+  getSecurityRuntime(project.path).broker.addGrant({effect:'allow',scope:'project',projectId:project.path,principalId:'*',capability:'net.connect',resourceKind:'network',resourcePattern:'*',reason:'App workspace verification model access'});
+}
+await build({configFile:false,plugins:[vue()],build:{outDir:join(directory,'web'),emptyOutDir:true,rollupOptions:{input:join(import.meta.dirname,'fixtures/app-host.ts'),output:{entryFileNames:'host.js'}}},logLevel:'warn'});
+const errors=[],expectedErrors=[],checks=[];let origin,expectSaveConflict=false;
+const server=createServer(async(req,res)=>{
+ try {const url=new URL(req.url,origin);
+  if(await handleAppApi({request:req,response:res,url,findProject:id=>projects.get(id),readBody:async req=>{const chunks=[];for await(const chunk of req)chunks.push(chunk);return JSON.parse(Buffer.concat(chunks).toString()||'{}');}}))return;
+  if(url.pathname==='/'){res.writeHead(200,{'content-type':'text/html'}).end('<div id="root"></div><style>iframe{width:100%;height:100%;border:0}.app-host{height:100%}</style><script type="module" src="/host.js"></script>');return;}
+  if(url.pathname.includes('..'))throw Error('invalid asset');res.writeHead(200,{'content-type':'text/javascript'}).end(readFileSync(join(directory,'web',url.pathname)));
+ }catch(error){res.writeHead(500).end(String(error));}
+});
+await new Promise(done=>server.listen(0,'127.0.0.1',done));origin='http://127.0.0.1:'+server.address().port;
+const browser=await chromium.launch({headless:true});const page=await browser.newPage({viewport:{width:1200,height:950}});
+page.on('pageerror',error=>errors.push(error.message));page.on('console',msg=>{if(msg.type()==='error'){if(expectSaveConflict && msg.text().includes('400 (Bad Request)'))expectedErrors.push(msg.text());else errors.push(msg.text());}});
+const check=name=>{checks.push(name);console.log('PASS',name);};
+const wait=async(fn)=>{for(let i=0;i<100;i++){if(await fn())return;await new Promise(done=>setTimeout(done,100));}throw Error('Timeout; '+JSON.stringify(errors));};
+try{
+ await page.goto(origin);await page.waitForFunction(()=>window.fixture);
+ const files=await page.evaluate(([path])=>window.fixture.open('a','pinory-files:files',path),[projects.get('a').path]);
+ await wait(()=>listAppViews(projects.get('a').path).some(view=>view.tools.length>0));
+ const frame=page.frames().find(frame=>frame.parentFrame());await frame.waitForSelector('.native-file-app',{timeout:12000});check('Production Files UI initializes through MCP resource and official AppBridge');
+ const filesClient=await appMcp(files.token);const tools=await filesClient.listTools();assert.ok(tools.some(tool=>tool._meta?.ui?.resourceUri==='ui://pinory-files/main.html'));check('Real Files tools preserve MCP Apps metadata');
+ const receipt=await callAppUi(projects.get('a').path,files.instanceId,'navigate',{path:'note.txt',type:'file'});assert.equal(receipt.structuredContent.result.status,'applied');check('Agent UI tool opens a real file and returns an applied receipt');
+ await filesClient.callTool({name:'files.write',arguments:{path:'note.txt',content:'Agent updated content',expectedRevision:(await filesClient.callTool({name:'files.read',arguments:{path:'note.txt'}})).structuredContent.revision}});
+ await wait(async()=> (await callAppUi(projects.get('a').path,files.instanceId,'read_view_context',{})).structuredContent.result.draft==='Agent updated content');
+ check('MCP write refreshes the current clean file preview');
+ await frame.getByRole('button',{name:'编辑文本',exact:true}).click();await frame.locator('textarea').first().fill('Unsaved local draft');
+ const original=(await filesClient.callTool({name:'files.read',arguments:{path:'note.txt'}})).structuredContent;
+ await filesClient.callTool({name:'files.write',arguments:{path:'note.txt',content:'Concurrent change',expectedRevision:original.revision}});
+ await new Promise(done=>setTimeout(done,250));
+ assert.equal((await callAppUi(projects.get('a').path,files.instanceId,'read_view_context',{})).structuredContent.result.draft,'Unsaved local draft');
+ expectSaveConflict=true;await frame.getByRole('button',{name:'保存',exact:true}).click();await wait(async()=> (await frame.locator('body').innerText()).includes('保存失败'));expectSaveConflict=false;
+ assert.equal(readFileSync(join(projects.get('a').path,'note.txt'),'utf8'),'Concurrent change');check('Resource updates preserve dirty draft and conflicting saves fail');
+ const blocked=await callAppUi(projects.get('a').path,files.instanceId,'navigate',{path:'',type:'folder'});assert.equal(blocked.isError,true);check('UI navigation reports a real dirty-draft failure');
+ const tasks=await page.evaluate(([path])=>window.fixture.open('a','pinory-tasks:tasks',path),[projects.get('a').path]);
+ await wait(()=>listAppViews(projects.get('a').path).some(view=>view.instanceId===tasks.instanceId&&view.tools.length>0));
+ const taskFrame=page.frames().filter(frame=>frame.parentFrame()).at(-1);await taskFrame.waitForSelector('.tasks-app',{timeout:3000}).catch(()=>{});
+ const tasksClient=await appMcp(tasks.token);const created=await tasksClient.callTool({name:'tasks.manage',arguments:{action:'create-todo',text:'Subscription verified task'}});assert.ok(created.structuredContent.tasks.some(task=>task.title==='Subscription verified task'));
+ await wait(async()=> (await taskFrame.locator('body').innerText()).includes('Subscription verified task'));check('Real task creation notifies and refreshes the production Tasks UI');
+ const taskId=created.structuredContent.tasks.find(task=>task.title==='Subscription verified task').id;
+ const selected=await callAppUi(projects.get('a').path,tasks.instanceId,'select_task',{id:taskId});assert.equal(selected.structuredContent.result.status,'applied');check('Tasks UI tool selects the actual task');
+ if(withModel)await verifyModelScenarios({files,tasks,frame,taskFrame});
+ await page.evaluate(id=>window.fixture.hide(id,true),files.instanceId);assert.equal((await callAppUi(projects.get('a').path,files.instanceId,'read_view_context',{})).structuredContent.result.path,'note.txt');await page.evaluate(id=>window.fixture.hide(id,false),files.instanceId);check('Hidden Files view retains its instance and selection');
+ assert.throws(()=>callAppUi(projects.get('b').path,files.instanceId,'read_view_context',{}),/project/);check('Cross-project UI tool calls are rejected');
+ await page.evaluate(id=>window.fixture.close(id),tasks.instanceId);assert.throws(()=>callAppUi(projects.get('a').path,tasks.instanceId,'refresh',{}),/unavailable/);check('Closing Tasks removes its UI tools');
+ assert.equal(errors.length,0,JSON.stringify(errors));
+ await verifyCoreWithoutApps();
+ await page.screenshot({path:join(reportDir,'apps.png')});
+ writeFileSync(join(reportDir,'report.json'),JSON.stringify({passed:true,withModel,checks,errors,expectedErrors},null,2));
+}finally{invalidateAppConnections();if(withModel){const {destroyAllRpcSessions}=await import('../app/core/rpc-manager.ts');await destroyAllRpcSessions();}await browser.close();server.closeAllConnections();await new Promise(done=>server.close(done));rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
 
-const workspace = resolve(import.meta.dirname, "..");
-const root = mkdtempSync(join(tmpdir(), "pinory-app-contract-"));
-process.env.PINORY_HOME = join(root, "home"); mkdirSync(process.env.PINORY_HOME);
-const project = { id: "fixture", path: join(root, "project") }; mkdirSync(join(project.path, ".pi"), { recursive: true });
-writeFileSync(join(project.path, ".pi", "settings.json"), JSON.stringify({ pinory: { approvalMode: "off" } }));
-writeFileSync(join(project.path, "fixture.txt"), "真实文件预览");
-writeFileSync(join(project.path, "pixel.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64"));
-const { handleAppApi } = await import("../app/server/app-api.ts");
-const { readJsonBody } = await import("../app/server/http.ts");
-const { openAppConnection, invalidateAppConnections } = await import("../app/core/apps/service.ts");
-const { installExtensionHostApi } = await import("../app/core/extension-host-api.ts");
-installExtensionHostApi();
-const { createServer } = await import("vite");
-const { default: vue } = await import("@vitejs/plugin-vue");
-const reportDir = join(workspace, "reports", "extension-contract-verification"); mkdirSync(reportDir, { recursive: true });
-const report = { passed: false, checks: [], pageErrors: [], consoleErrors: [] };
-let browser, server, child;
-try {
-  const middleware = async (req, res, next) => {
-    const url = new URL(req.url, "http://localhost");
-    if (url.pathname.startsWith("/api/apps/")) return handleAppApi({ request: req, response: res, url, readBody: readJsonBody, findProject: id => id === project.id ? project : undefined });
-    if (url.pathname !== "/fixture") return next();
-    try {
-      const connection = openAppConnection(project.path, project.id, url.searchParams.get("key"));
-      const html = `<!doctype html><meta charset="utf-8"><style>html,body,#app{height:100%;margin:0}.app-host,.app-host-frame{width:100%;height:100%;border:0}</style><div id="app"></div><script type="module">
-        import {createApp,h,reactive} from 'vue';
-        import AppHost from '/app/ui/components/AppHost.vue';
-        const state=reactive({dark:false,active:true}); const events=[]; window.fixture={state,events};
-        createApp({render:()=>h(AppHost,{connection:${JSON.stringify(connection).replaceAll("<", "\\u003c")},projectId:${JSON.stringify(project.id)},projectPath:${JSON.stringify(project.path)},...state,onCompose:text=>events.push(text)})}).mount('#app');
-      </script>`;
-      res.setHeader("content-type", "text/html; charset=utf-8"); res.end(await server.transformIndexHtml(req.url, html));
-    } catch (error) { res.statusCode = 500; res.end(String(error)); }
-  };
-  server = await createServer({ root: workspace, configFile: false, cacheDir: join(root, "vite-cache"), plugins: [vue(), { name: "verification-host", configureServer(vite) { vite.middlewares.use(middleware); } }], server: { host: "127.0.0.1", port: 0, cors: false, watch: { ignored: ["**/userdata/**", "**/runtime/**"] } }, optimizeDeps: { entries: [], include: ["vue"] } });
-  await server.listen();
-  const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
-  browser = await chromium.launch({ headless: true }); const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
-  page.on("pageerror", error => report.pageErrors.push(error.message));
-  page.on("console", message => { if (message.type() === "error") report.consoleErrors.push(message.text()); });
-  await page.goto(origin + "/fixture?key=pinory-files:files");
-  const files = page.frameLocator("iframe");
-  // Rows expose a filename button independently of row actions.
-  await files.getByText("fixture.txt", { exact: true }).first().dblclick();
-  await files.getByText("真实文件预览", { exact: true }).waitFor();
-  assert.equal(await page.frames()[1].evaluate(() => { try { return parent.document.body !== null; } catch { return false; } }), false);
-  await files.getByRole("button", { name: "编辑文本", exact: true }).click();
-  await files.locator("textarea").fill("App 自己保存的内容");
-  await files.getByRole("button", { name: "保存", exact: true }).click();
-  await page.waitForFunction(() => !document.querySelector('.app-host-error'));
-  await files.getByText("App 自己保存的内容", { exact: true }).waitFor();
-  assert.equal(readFileSync(join(project.path, "fixture.txt"), "utf8"), "App 自己保存的内容");
-  report.checks.push("Files App loads in opaque sandbox, previews and saves through its own HTTP API");
-  await files.getByRole("button", { name: "关闭预览", exact: true }).click();
-  await files.getByText("pixel.png", { exact: true }).first().dblclick();
-  await files.locator(".preview-image-button img").waitFor();
-  assert.equal(await files.locator(".preview-image-button img").evaluate(image => new Promise(done => {
-    if (image.complete) done(image.naturalWidth > 0); else { image.onload = () => done(image.naturalWidth > 0); image.onerror = () => done(false); }
-  })), true);
-  await page.screenshot({ path: join(reportDir, "files-desktop.png") });
-  await page.setViewportSize({ width: 390, height: 844 }); await page.screenshot({ path: join(reportDir, "files-mobile.png") });
-  report.checks.push("Image preview uses authenticated connection URL on desktop and mobile");
-  await page.goto(origin + "/fixture?key=pinory-tasks:tasks");
-  const tasks = page.frameLocator("iframe"); await tasks.getByText("暂无任务。", { exact: true }).waitFor();
-  await tasks.getByRole("button", { name: "心跳", exact: false }).click(); await tasks.getByLabel("启用心跳巡检").waitFor();
-  await tasks.getByRole("button", { name: "梦境", exact: false }).click(); await tasks.getByLabel("启用梦境任务").waitFor();
-  await page.screenshot({ path: join(reportDir, "tasks-mobile.png") });
-  report.checks.push("Tasks App loads its actual panel and switches heartbeat/dream through common RPC");
-  assert.deepEqual(report.pageErrors, []); assert.deepEqual(report.consoleErrors, []);
-
-  // Start the compiled Core from a package that contains no apps directory.
+async function verifyCoreWithoutApps(){
+ let child;const root=directory,report={checks};
+ if(!existsSync(join(workspace,'build/server/server.js')))throw Error('Build the backend before verification');
+ try{  // Start the compiled Core from a package that contains no apps directory.
   const packageRoot = join(root, "package"); mkdirSync(packageRoot);
   cpSync(join(workspace, "build"), join(packageRoot, "build"), { recursive: true });
   cpSync(join(workspace, "resources"), join(packageRoot, "resources"), { recursive: true, filter: path => { const rel = relative(join(workspace, "resources"), path).replaceAll("\\", "/"); return rel !== "apps" && !rel.startsWith("apps/"); } });
@@ -98,11 +102,31 @@ try {
   const download = await fetch(coreOrigin + `/api/attachments?operation=download&projectId=${coreProject.id}&path=${encodeURIComponent(uploaded.relativePath)}`);
   assert.equal(await download.text(), "Core independent attachment");
   report.checks.push("Compiled Core starts with all Apps removed and chat attachments still upload/download");
-  report.passed = true;
-} finally {
-  child?.kill(); await browser?.close(); await server?.close(); invalidateAppConnections();
-  writeFileSync(join(reportDir, "report.json"), JSON.stringify(report, null, 2));
-  if (child && child.exitCode === null) await new Promise(done => { child.once("exit", done); setTimeout(done, 3000); });
-  if (!relative(realpathSync(tmpdir()), realpathSync(root)).startsWith("..")) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+
+console.log('PASS',checks.at(-1));}
+ finally{child?.kill();if(child&&child.exitCode===null)await new Promise(done=>{child.once('exit',done);setTimeout(done,3000);});}
 }
-console.log(JSON.stringify(report));
+
+async function verifyModelScenarios({files,tasks,frame,taskFrame}){
+ const {SettingsManager}=await import('@earendil-works/pi-coding-agent');
+ const {collectMcpServerPlans}=await import('../app/core/mcp-plan.ts');const {refreshMcpToolCaches}=await import('../app/core/mcp-cache.ts');
+ const cwd=projects.get('a').path,agentDir=join(process.env.PINORY_HOME,'.pi');
+ const plans=await collectMcpServerPlans({cwd,agentDir,settingsManager:SettingsManager.create(cwd,agentDir)});
+ const refreshed=await refreshMcpToolCaches(plans.filter(plan=>plan.extensionKind==='app'),{force:true});assert.ok(refreshed.every(item=>item.success),JSON.stringify(refreshed));
+ const {readExtensionWork}=await import('../app/core/extension-ai.ts');
+ const response=await fetch(origin+'/api/apps/agent',{method:'POST',headers:{'content-type':'application/json','x-pinory-app-connection':tasks.token},body:JSON.stringify({text:'Use the task App tasks.manage MCP tool to create exactly one todo with action=create-todo and text="Model verified todo". Do not use create-draft, do not run tasks, and do not modify other files. Then report completion.'})});
+ const accepted=await response.json();assert.equal(response.status,202,JSON.stringify(accepted));
+ for(let i=0;i<180;i++){const work=readExtensionWork(cwd,accepted.id);if(['failed','cancelled'].includes(work.status))throw Error('Task Agent: '+work.error);if(work.status==='completed')break;if(i===179)throw Error('Agent deadline exceeded');await new Promise(done=>setTimeout(done,500));}
+ const final=readExtensionWork(cwd,accepted.id);writeFileSync(join(reportDir,'agent-evidence.json'),JSON.stringify({work:final,plans:plans.filter(plan=>plan.extensionKind==='app').map(plan=>({id:plan.pluginId,tools:plan.config.tools?.map(tool=>tool.name)}))},null,2));
+ await wait(async()=>(await taskFrame.locator('body').innerText()).includes('Model verified todo'));check('Real Agent creates a task through App MCP and production UI refreshes');
+ await frame.getByRole('button',{name:'取消编辑',exact:true}).click();await callAppUi(cwd,files.instanceId,'refresh',{});
+ await frame.getByRole('button',{name:'分析此文件',exact:true}).click();
+ for(let i=0;i<180;i++){const text=await frame.locator('body').innerText();if(text.includes('分析已完成'))break;if(text.includes('分析失败')||text.includes('Error:'))throw Error(text);if(i===179)throw Error('File analysis deadline exceeded');await new Promise(done=>setTimeout(done,500));}
+ check('Production Files UI sends selected-file context to a real Agent and receives completion');
+ const progress=[],foreign=[];const stop=subscribeApp(files.token,event=>{if(event.type==='notification'&&event.notification.method==='notifications/progress')progress.push(event.notification);});
+ const stopForeign=subscribeApp(tasks.token,event=>{if(event.type==='notification'&&event.notification.method==='notifications/progress')foreign.push(event.notification);});
+ try{await frame.getByRole('button',{name:'润色',exact:true}).click();for(let i=0;i<180;i++){if((await frame.locator('body').innerText()).includes('候选已生成'))break;if(i===179)throw Error('Polish deadline exceeded');await new Promise(done=>setTimeout(done,500));}
+ assert.ok(progress.length>0,'No standard progress received');assert.equal(foreign.length,0);assert.ok((await frame.locator('.files-ai-candidate').innerText()).trim());
+ assert.equal(readFileSync(join(cwd,'note.txt'),'utf8'),'Concurrent change');check('Real model streams a UI candidate to the owning view without overwriting the file');
+ }finally{stop();stopForeign();}
+}

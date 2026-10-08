@@ -26,8 +26,8 @@ function install(owner: string, id: string, config: Record<string, unknown> = {}
   const dataScopes = Array.isArray(config.dataScopes) ? config.dataScopes : owner === project ? ["project"] : ["project", "global"];
   writeFileSync(join(path, "app.json"), JSON.stringify({ id, name: id, configSchema: schema, dataScopes,
     uiHints: { "display.compact": { label: "Compact", advanced: true } }, ...config,
-    apps: [{ id: "main", label: id, entry: "ui/index.html", adapterVersion: 1, instanceScope: "project", storageVersion: 1,
-      initialState: null, dataScopes }] }));
+    mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://localhost:1234/mcp" } } }, apps: [{ id: "main", label: id, entry: "ui/index.html", server: "main", resourceUri: "ui://fixture/main.html", instanceScope: "project",
+       dataScopes }] }));
   writeFileSync(join(path, "ui", "index.html"), '<html><head></head><script src="./main.js"></script></html>');
   writeFileSync(join(path, "ui", "main.js"), 'window.appReady=true;');
   return path;

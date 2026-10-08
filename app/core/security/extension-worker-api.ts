@@ -15,6 +15,10 @@ import type { WorkerRpc } from "./worker-rpc.ts";
  * operations cross the host RPC boundary. */
 export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: string; pluginId: string; pluginPath: string; resource: ExtensionResource; config: UiExtensionConfigState }) {
   const handles = new Map<string, { stdout: PassThrough; stderr: PassThrough }>();
+  const inference = new Map<string, (text: string) => void>();
+  const agentUpdates = new Map<string, (work: import("../extension-ai.ts").ExtensionWork) => void>();
+  const mcpEvents = new Map<string, Set<(notification: { method: string; params?: Record<string, unknown> }) => void>>();
+  const mcpProgress = new Map<string, (progress: import("@modelcontextprotocol/sdk/types.js").Progress) => void>();
   let notify: ((request: any) => unknown | Promise<unknown>) | undefined;
   const safeId = (value: string) => value.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 160);
   const readJson = (file: string) => { try { return JSON.parse(readFileSync(file, "utf8")); } catch { return null; } };
@@ -60,6 +64,18 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: 
       stopService: background.stopBackgroundService,
       stopServices: background.stopBackgroundServices
     },
+    ai: { async generate(options) {
+      const id = randomUUID(); if (options.onText) inference.set(id, options.onText);
+      try { return await rpc.call("ai.generate", { ...options, signal: undefined, onText: undefined, streamId: options.onText ? id : undefined }, { signal: options.signal }); }
+      finally { inference.delete(id); }
+    } },
+    agent: {
+      async start(options) { const id = randomUUID(); if (options.onUpdate) agentUpdates.set(id, options.onUpdate);
+        try { return await remote("agent.start", { ...options, onUpdate: undefined, subscriptionId: options.onUpdate ? id : undefined }); }
+        catch (error) { agentUpdates.delete(id); throw error; }
+      },
+      read: requestId => remote("agent.read", { requestId }), cancel: requestId => remote("agent.cancel", { requestId })
+    },
     security: {
       enforceExecution: (request: unknown) => remote("security.enforceExecution", request),
       runCommand: (request: unknown) => remote("security.runCommand", request),
@@ -76,10 +92,19 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: 
       },
       async connectMcp(config: unknown, options?: unknown) {
         const { id, backend } = await remote("security.connectMcp", { config, options });
+        const listeners = new Set<(notification: { method: string; params?: Record<string, unknown> }) => void>(); mcpEvents.set(id, listeners);
         return { backend, pid: undefined, connect: () => remote("mcp.connect", { id }),
           listTools: (options: any) => remote("mcp.listTools", { id, options: wireOptions(options) }),
-          callTool: (params: unknown, options: any) => rpc.call("mcp.callTool", { id, params, options: wireOptions(options) }, { signal: options?.signal }),
-          close: () => remote("mcp.close", { id }) };
+          callTool: async (params: unknown, options: any) => {
+            const progressId = randomUUID(); if (options?.onprogress) mcpProgress.set(progressId, options.onprogress);
+            try { return await rpc.call("mcp.callTool", { id, params, options: wireOptions(options), progressId: options?.onprogress ? progressId : undefined }, { signal: options?.signal }); }
+            finally { mcpProgress.delete(progressId); }
+          },
+          listResources: () => remote("mcp.listResources", { id }),
+          readResource: (params: unknown, options: any) => rpc.call("mcp.readResource", { id, params, options: wireOptions(options) }, { signal: options?.signal }),
+          listen: async (uris: string[]) => { const subscriptionId = randomUUID(); await remote("mcp.listen", { id, subscriptionId, uris }); return async () => { await remote("mcp.unlisten", { id, subscriptionId }); }; },
+          onNotification: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+          close: async () => { mcpEvents.delete(id); await remote("mcp.close", { id }); } };
       }
     },
     channel,
@@ -117,6 +142,10 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: 
   return {
     api,
     async handle(method: string, value: any) {
+      if (method === "ai.text") { inference.get(value.id)?.(value.text); return; }
+      if (method === "agent.update") { agentUpdates.get(value.id)?.(value.work); if (["failed", "completed", "cancelled"].includes(value.work.status)) agentUpdates.delete(value.id); return; }
+      if (method === "mcp.notification") { for (const listener of mcpEvents.get(value.id) ?? []) listener(value.notification); return; }
+      if (method === "mcp.progress") { mcpProgress.get(value.id)?.(value.progress); return; }
       if (method === "extension.notify") { if (!notify) throw new Error("Plugin notification handler is unavailable"); return await notify(value); }
       if (method === "command.data") {
         const handle = handles.get(value.id); if (!handle) return;
@@ -125,7 +154,7 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: 
       }
       throw new Error(`Worker method is unavailable: ${method}`);
     },
-    async stop() { await background.stopBackgroundServices(); for (const handle of handles.values()) { handle.stdout.end(); handle.stderr.end(); } handles.clear(); }
+    async stop() { await background.stopBackgroundServices(); for (const handle of handles.values()) { handle.stdout.end(); handle.stderr.end(); } handles.clear(); inference.clear(); agentUpdates.clear(); mcpEvents.clear(); mcpProgress.clear(); }
   };
 }
 

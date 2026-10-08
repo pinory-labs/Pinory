@@ -116,7 +116,7 @@ test("Apps reuse auxiliary panels without sharing identity or enabled state with
     const appDir = join(projectDir, ".pi", "apps", "demo");
     mkdirSync(appDir, { recursive: true });
     writeFileSync(join(appDir, "app.json"), JSON.stringify({ id: "demo", name: "Demo", uiPanels,
-      apps: [{ id: "main", label: "Demo", entry: "main.html", adapterVersion: 1, instanceScope: "project", storageVersion: 1, initialState: null }] }));
+      mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://localhost:1234/mcp" } } }, apps: [{ id: "main", label: "Demo", entry: "main.html", server: "main", resourceUri: "ui://fixture/main.html", instanceScope: "project",   }] }));
     writeFileSync(join(appDir, "main.html"), "<html>App</html>");
     writeFileSync(join(appDir, "panel.html"), "<html>App panel</html>");
     const pluginDir = makePlugin(join(projectDir, ".pi", "extensions"), "demo", { uiPanels });

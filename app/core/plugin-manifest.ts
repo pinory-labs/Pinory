@@ -1,3 +1,4 @@
+import { assertAppMcpConfig } from "../shared/mcp-policy.ts";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { agentDir } from "./paths.ts";
@@ -84,7 +85,7 @@ export function parseExtensionManifest(raw: SettingsRecord, rootPath: string, ki
       uiPanels: readPluginPanels(raw.uiPanels),
       secrets: readPluginSecrets(raw.secrets),
       secretProvider: readPluginSecretProvider(raw.secretProvider),
-      mcp: readMcpManifest(raw.mcp),
+      mcp: readMcpManifest(raw.mcp, kind),
       channels: readPluginChannels(raw.channels),
       contracts: readStringListRecord(raw.contracts),
       toolMetadata: readPluginToolMetadata(raw.toolMetadata),
@@ -395,13 +396,16 @@ function stripBom(content: string): string {
   return content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
 }
 
-function readMcpManifest(value: unknown): { servers: Record<string, UiMcpServerConfig> } | undefined {
+function readMcpManifest(value: unknown, kind: "app" | "plugin"): { servers: Record<string, UiMcpServerConfig> } | undefined {
+  if (kind === "app" && value !== undefined && (!isRecord(value) || !isRecord(value.servers))) throw new Error("Invalid App MCP servers");
   if (!isRecord(value) || !isRecord(value.servers)) return undefined;
   const servers: Record<string, UiMcpServerConfig> = {};
   for (const [name, rawServer] of Object.entries(value.servers)) {
     const serverName = normalizeMcpServerName(name);
+    if (kind === "app" && (!serverName || serverName !== name || !isRecord(rawServer))) throw new Error(`Invalid App MCP server: ${name}`);
     if (!serverName || !isRecord(rawServer)) continue;
-    const server = readMcpServerConfig(rawServer);
+    const server = readMcpServerConfig(rawServer, kind);
+    if (kind === "app" && !server) throw new Error(`Invalid App MCP server: ${name}`);
     if (server) servers[serverName] = server;
   }
   return Object.keys(servers).length > 0 ? { servers } : undefined;
@@ -491,12 +495,20 @@ function normalizeServiceId(value: string): string | undefined {
   return normalized.length > 0 ? normalized : undefined;
 }
 
-function readMcpServerConfig(raw: SettingsRecord): UiMcpServerConfig | undefined {
+function readMcpServerConfig(raw: SettingsRecord, kind: "app" | "plugin"): UiMcpServerConfig | undefined {
   const command = readNonEmptyString(raw.command);
   const url = readNonEmptyString(raw.url);
   const transport = readMcpTransport(raw.transport, command, url);
+  if (kind === "app" && (!transport || raw.transport !== transport)) throw new Error("App MCP requires an explicit supported transport");
   if (!transport) return undefined;
   const protocolVersion = readNonEmptyString(raw.protocolVersion);
+  if (kind === "app") assertAppMcpConfig({ transport, protocolVersion });
+  if (raw.entry !== undefined) {
+    if (transport !== "streamable-http" || protocolVersion !== "2026-07-28" || !readNonEmptyString(raw.entry) || !readNonEmptyString(raw.handler) || raw.url || raw.command) throw new Error("Package MCP handler requires 2026-07-28 Streamable HTTP, entry and handler");
+    return { transport, protocolVersion: protocolVersion as UiMcpServerConfig["protocolVersion"], entry: String(raw.entry), handler: String(raw.handler),
+      connectionTimeoutMs: readMcpTimeoutMs(raw.connectionTimeoutMs), requestTimeoutMs: readMcpTimeoutMs(raw.requestTimeoutMs),
+      toolTimeouts: readMcpTimeoutRecord(raw.toolTimeouts), tools: readMcpTools(raw.tools), toolLoading: readMcpToolLoading(raw.toolLoading) };
+  }
   if (protocolVersion && !["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"].includes(protocolVersion)) {
     throw new Error(`Unsupported MCP protocolVersion: ${protocolVersion}`);
   }
@@ -553,7 +565,8 @@ function readMcpTools(value: unknown): UiMcpToolConfig[] | undefined {
         name,
         title: readNonEmptyString(item.title),
         description: readNonEmptyString(item.description),
-        inputSchema: toJsonValue(item.inputSchema) ?? { type: "object", properties: {} }
+        inputSchema: toJsonValue(item.inputSchema) ?? { type: "object", properties: {} },
+        _meta: isRecord(item._meta) ? item._meta : undefined, outputSchema: isRecord(item.outputSchema) ? item.outputSchema : undefined, annotations: isRecord(item.annotations) ? item.annotations : undefined
       }
     ];
   });

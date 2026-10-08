@@ -144,7 +144,7 @@ async function refreshMcpToolCache(plan: McpServerPlan): Promise<McpToolCacheRef
       command: plan.config.transport === "stdio" ? plan.config.command : undefined,
       constraints: executionConstraints
     });
-    connection = await createMcpConnection(plan.config, workerEnv, { projectDir: plan.projectPath, authorization, constraints: executionConstraints, authorize });
+    connection = await createMcpConnection(plan.config, workerEnv, { extensionKind: plan.extensionKind, extensionId: plan.pluginId, projectDir: plan.projectPath, authorization, constraints: executionConstraints, authorize });
     const configSensitiveValues = [
       ...collectSensitiveValues(plan.config.env, undefined),
       ...collectSensitiveValues(plan.config.headers, undefined)
@@ -242,7 +242,8 @@ function toUiMcpToolConfig(tool: Tool): UiMcpToolConfig {
     name: tool.name,
     title: typeof tool.title === "string" ? tool.title : undefined,
     description: typeof tool.description === "string" ? tool.description : undefined,
-    inputSchema: toJsonValue(tool.inputSchema) ?? { type: "object", properties: {} }
+    inputSchema: toJsonValue(tool.inputSchema) ?? { type: "object", properties: {} },
+    _meta: tool._meta, outputSchema: tool.outputSchema, annotations: tool.annotations
   };
 }
 

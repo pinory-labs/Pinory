@@ -14,11 +14,9 @@
       "label": "任务",
       "icon": "app",
       "entry": "./ui/dist/index.html",
-      "adapterVersion": 1,
       "instanceScope": "project",
-      "storageVersion": 1,
-      "initialState": null,
-      "actions": []
+      "server": "main",
+      "resourceUri": "ui://pinory-tasks/main.html"
     }
   ],
   "configSchema": {
@@ -282,13 +280,15 @@
       "stop": "stopPiTasksProject"
     }
   },
-  "serverApis": {
-    "tasks": {
-      "entry": "./runtime/lib/server-api.ts",
-      "handler": "handleTaskServerApi"
+  "runtimeEntries": [],
+  "mcp": {
+    "servers": {
+      "main": {
+        "transport": "streamable-http",
+        "protocolVersion": "2026-07-28",
+        "entry": "./runtime/mcp.ts",
+        "handler": "handleMcp"
+      }
     }
-  },
-  "runtimeEntries": [
-    "./runtime/index.ts"
-  ]
+  }
 }

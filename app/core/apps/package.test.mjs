@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test, { after } from "node:test";
@@ -105,20 +105,22 @@ test("both real App packages discover and execute independently in global and pr
     } finally { server.closeAllConnections(); await new Promise(done => server.close(done)); }
 
     const tasks = resources.find(item => item.manifest.id === "pinory-tasks");
-    const taskApi = tasks.manifest.serverApis.tasks;
-    const taskHandler = modules.get("pinory-tasks:" + taskApi.entry)[taskApi.handler];
-    const context = { projectDir: project, extensionId: "pinory-tasks", extensionKind: "app",
-      pinory: createExtensionHostApi({ cwd: project, extensionId: "pinory-tasks", extensionKind: "app" }) };
-    const rpc = body => taskHandler({ body, context });
+    const { Client, StreamableHTTPClientTransport } = await import("@modelcontextprotocol/client");
+    const context = { projectDir: project, extensionId: "pinory-tasks", extensionKind: "app", pinory: createExtensionHostApi({cwd: project, extensionId: "pinory-tasks", extensionKind: "app"}) };
+    const declaration = tasks.manifest.mcp.servers.main;
+    const mcpModule = await import(pathToFileURL(resolve(packages.get("pinory-tasks"), declaration.entry)).href);
+    const client = new Client({name: "package-test", version:"1"}, {versionNegotiation:{mode:{pin:"2026-07-28"}}});
+    await client.connect(new StreamableHTTPClientTransport(new URL("http://packaged.app/mcp"), {fetch: (input, init) => mcpModule[declaration.handler](new Request(input,init),context)}));
+    const rpc = async body => (await client.callTool({name:body.action==="read-config"?"tasks.read":"tasks.manage", arguments:body})).structuredContent;
     const service = tasks.manifest.projectServices.scheduler;
     const runtime = modules.get("pinory-tasks:" + service.entry);
-    let tool; runtime.default({ on() {}, registerCommand() {}, registerTool(value) { tool = value; } });
+
     const created = await rpc({ action: "create-todo", text: "Movable todo " + scope });
     const todo = created.tasks.find(item => item.kind === "todo" && item.title.endsWith(scope));
-    await tool.execute("package-call", { action: "update", id: todo.id, title: "Updated " + scope }, new AbortController().signal, () => {}, { cwd: project });
+    await rpc({action:"update-task",taskId:todo.id,title:"Updated "+scope});
     assert.equal((await rpc({ action: "read-config" })).tasks.find(item => item.id === todo.id).kind, "todo");
-    await assert.rejects(rpc({ action: "not-an-action" }), /Invalid request/);
-    await tool.execute("package-call", { action: "add", id: "due-" + scope, prompt: "Stub", onceAt: "2020-01-01T00:00:00Z" }, new AbortController().signal, () => {}, { cwd: project });
+    const rejected = await client.callTool({name:"tasks.manage",arguments:{action:"not-an-action"}}); assert.equal(rejected.isError,true);
+    const due = await rpc({action:"create-task",draft:{title:"Due "+scope,mode:"agent",prompt:"Stub",scheduleKind:"once",onceAt:"2020-01-01T00:00:00Z",delivery:"headless"}});
     const registry = globalThis.__pinoryExtensionHostApi;
     let command;
     globalThis.__pinoryExtensionHostApi = { get(options) {
@@ -133,6 +135,28 @@ test("both real App packages discover and execute independently in global and pr
       while (!command) { assert.ok(Date.now() < deadline, "Packaged scheduler did not run"); await delay(10); }
       assert.equal(command.arguments[0], join(packages.get("pinory-tasks"), "node_modules/@earendil-works/pi-coding-agent/dist/cli.js"));
     } finally { await runtime[service.stop]({ cwd: project }); globalThis.__pinoryExtensionHostApi = registry; }
-    await tool.execute("package-call", { action: "delete", id: "due-" + scope }, new AbortController().signal, () => {}, { cwd: project });
+    await rpc({action:"delete-task",taskId:due.tasks.find(item=>item.title==="Due "+scope).id}); await client.close();
   }
+});
+test("the documented example packages, serves standard MCP resources and preserves data on uninstall", async () => {
+  const source = join(sandbox, "notes-source"), project = join(sandbox, "notes-project"), id = "pinory-notes-example";
+  cpSync(join(root, "docs/examples/notes-app"), source, { recursive: true }); mkdirSync(project);
+  symlinkSync(join(root, "node_modules"), join(source, "node_modules"), "junction");
+  const { build } = await import("esbuild");
+  await build({ entryPoints: [join(root, "docs/examples/notes-app/ui/client.mjs")], outfile: join(source, "ui/client.js"), bundle: true, format: "esm", platform: "browser" });
+  const output = join(project, ".pi/apps", id); await packageApp(source, output, { withDependencies: true });
+  const resource = discoverAppResources(project).find(item => item.manifest.id === id); assert.equal(resource.error, undefined);
+  const { createMcpConnection } = await import("../mcp-client.ts");
+  const config = resource.manifest.mcp.servers.main;
+  const client = await createMcpConnection({ ...config, entry: resolve(output, config.entry) }, undefined, { projectDir: project, extensionKind: "app", extensionId: id });
+  try {
+    await client.connect(); await client.listTools();
+    const resource = await client.readResource({uri: "ui://pinory-notes-example/notes.html"}); assert.match(resource.contents[0].text, /client.js/);
+    const saved = await client.callTool({name: "notes.save", arguments:{text:"Independent example",expectedRevision:"empty"}}); assert.equal(saved.isError, undefined);
+    const conflict = await client.callTool({name: "notes.save", arguments:{text:"Overwrite",expectedRevision:"empty"}}); assert.equal(conflict.isError, true);
+    assert.equal((await client.callTool({name:"notes.read",arguments:{}})).structuredContent.text,"Independent example");
+  } finally { await client.close(); }
+  const data = join(project, ".pi/data", `app.${id}`, "note.json");
+  rmSync(output, { recursive: true, force: true });
+  assert.equal(discoverApps(project).some(app => app.packageId === id), false); assert.equal(JSON.parse(readFileSync(data,"utf8")).text,"Independent example");
 });

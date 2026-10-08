@@ -1,4 +1,4 @@
-import { computed, ref, watch, onScopeDispose, type Ref } from "vue";
+import { computed, ref, onScopeDispose, type Ref } from "vue";
 import type { TasksConfig, TaskDraft, TaskRun, TaskItem, TaskScheduleKind, TaskDelivery, LoopControlAction, LoopEvent } from "./types";
 type PlanTaskId = "heartbeat" | "dream";
 type UserTaskPanelId = "custom" | "open" | "completed" | "recurring";
@@ -44,7 +44,7 @@ const taskSchedulePresetOptions = [
 
 
 
-/** Task forms, requests and polling share one project lifetime. */
+/** Task forms and requests share one project lifetime. */
 export function useTaskManager(options: {
   panelVisible: Readonly<Ref<boolean>>;
   callApi: <T>(body: Record<string, unknown>) => Promise<T>;
@@ -57,11 +57,11 @@ export function useTaskManager(options: {
   function beginOperation(kind: "load" | "mutation" = "mutation") {
     const epoch = generation;
     const request = kind === "load" ? ++loadSequence : ++mutationSequence;
-    if (kind === "mutation") { loadSequence++; isLoadingPlan.value = false; stopTasksPolling(); }
+    if (kind === "mutation") { loadSequence++; isLoadingPlan.value = false;  }
     return { current: () => !disposed && generation === epoch
       && request === (kind === "load" ? loadSequence : mutationSequence) };
   }
-  onScopeDispose(() => { disposed = true; generation++; stopTasksPolling(); });
+  onScopeDispose(() => { disposed = true; generation++;  });
   const tasksConfig = ref<TasksConfig | null>(null);
   const selectedPlanTaskId = ref<PlanPanelId>("custom");
   const newTaskText = ref("");
@@ -70,7 +70,7 @@ export function useTaskManager(options: {
   const taskMutationId = ref("");
   const loopRunMutationId = ref("");
   const expandedLoopRunId = ref("");
-  let tasksPollTimer: ReturnType<typeof setTimeout> | null = null;
+
   const editingTaskId = ref("");
   const taskTitleDraft = ref("");
   const deletingTaskId = ref("");
@@ -570,25 +570,9 @@ export function useTaskManager(options: {
     } finally {
       if (operation.current()) {
         isLoadingPlan.value = false;
-        scheduleTasksPolling();
+
       }
     }
-  }
-
-  function scheduleTasksPolling() {
-    if (disposed || tasksPollTimer !== null || isSavingPlan.value || taskMutationId.value || loopRunMutationId.value) return;
-    if (!options.panelVisible.value) return;
-    tasksPollTimer = setTimeout(() => {
-      tasksPollTimer = null;
-      if (!options.panelVisible.value) return;
-      void loadTasksConfig({ silent: true });
-    }, 5000);
-  }
-
-  function stopTasksPolling() {
-    if (tasksPollTimer === null) return;
-    clearTimeout(tasksPollTimer);
-    tasksPollTimer = null;
   }
 
   function canMutate() {
@@ -609,14 +593,14 @@ export function useTaskManager(options: {
       });
       if (!operation.current()) return;
       tasksConfig.value = data;
-      scheduleTasksPolling();
+
     } catch (error) {
       if (!operation.current()) return;
       planError.value = error instanceof Error ? error.message : String(error);
     } finally {
       if (operation.current()) {
         loopRunMutationId.value = "";
-        scheduleTasksPolling();
+
       }
     }
   }
@@ -647,7 +631,7 @@ export function useTaskManager(options: {
     } finally {
       if (operation.current()) {
         isSavingPlan.value = false;
-        scheduleTasksPolling();
+
       }
     }
   }
@@ -676,7 +660,7 @@ export function useTaskManager(options: {
     } finally {
       if (operation.current()) {
         isSavingPlan.value = false;
-        scheduleTasksPolling();
+
       }
     }
   }
@@ -812,7 +796,7 @@ export function useTaskManager(options: {
     } finally {
       if (operation.current()) {
         taskMutationId.value = "";
-        scheduleTasksPolling();
+
       }
     }
   }
@@ -845,7 +829,7 @@ export function useTaskManager(options: {
     } finally {
       if (operation.current()) {
         taskMutationId.value = "";
-        scheduleTasksPolling();
+
       }
     }
   }
@@ -879,7 +863,7 @@ export function useTaskManager(options: {
     } finally {
       if (operation.current()) {
         taskMutationId.value = "";
-        scheduleTasksPolling();
+
       }
     }
   }
@@ -951,7 +935,7 @@ export function useTaskManager(options: {
     } finally {
       if (operation.current()) {
         taskMutationId.value = "";
-        scheduleTasksPolling();
+
       }
     }
   }
@@ -976,14 +960,13 @@ export function useTaskManager(options: {
     } finally {
       if (operation.current()) {
         taskMutationId.value = "";
-        scheduleTasksPolling();
+
       }
     }
   }
 
 
-  watch(options.panelVisible, () => { if (options.panelVisible.value) scheduleTasksPolling(); else stopTasksPolling(); });
-  return { tasksConfig, selectedPlanTaskId, newTaskText, taskDraft, taskDraftTargetId, taskMutationId, loopRunMutationId, editingTaskId, taskTitleDraft, deletingTaskId, planForm, isLoadingPlan, isSavingPlan, planError, planSaveStatus, isDreamPromptEditorOpen, hasUnsavedChanges, taskChannelOptions, heartbeatTask, dreamTask, customPlanTasks, openUserTasks, completedUserTasks, openTaskItems, recurringUserTasks, visibleUserTasks, isTaskDraftVisible, selectedUserTaskPanelTitle, selectedUserTaskPanelCount, isUserTaskPanel, planRunStats, hasActiveLoopRun, planMinutes, planTickMinutes, setPlanTickMinutes, setPlanMinutes, taskStatusLabel, taskScheduleLabel, taskTimelineLabel, taskDraftModeLabel, taskDraftScheduleLabel, taskDraftSourceLabel, taskDraftEveryMinutes, setTaskDraftEveryMinutes, taskDraftOnceLocalValue, setTaskDraftOnceAt, setTaskDraftScheduleKind, setTaskDraftPreset, setTaskDraftCronExpr, setTaskDraftCronTz, normalizeTaskDraftSchedule, taskBadgeLabels, taskBadgeClass, hasActiveTaskRun, isExecutableTask, planRunsForTask, runStatusLabel, runTriggerLabel, runDeliveryLabel, runStatusClass, runTimeLabel, runDurationLabel, runMessagePreview, loopRunSummary, loopEventStatusLabel, loopEventPreview, isLoopRunExpanded, toggleLoopRunExpanded, canPauseLoopRun, canResumeLoopRun, canCancelLoopRun, loadTasksConfig, stopTasksPolling, controlLoopRun, saveTasksConfig, resetDreamPrompt, createUserTask, createTaskDraftFromTask, confirmTaskDraft, cancelTaskDraft, setUserTaskCompleted, setUserTaskCompletedFromEvent, startTaskTitleEdit, cancelTaskTitleEdit, saveTaskTitleEdit, startDeleteUserTask, cancelDeleteUserTask, confirmDeleteUserTask, taskSchedulePresetOptions };
+  return { tasksConfig, selectedPlanTaskId, newTaskText, taskDraft, taskDraftTargetId, taskMutationId, loopRunMutationId, editingTaskId, taskTitleDraft, deletingTaskId, planForm, isLoadingPlan, isSavingPlan, planError, planSaveStatus, isDreamPromptEditorOpen, hasUnsavedChanges, taskChannelOptions, heartbeatTask, dreamTask, customPlanTasks, openUserTasks, completedUserTasks, openTaskItems, recurringUserTasks, visibleUserTasks, isTaskDraftVisible, selectedUserTaskPanelTitle, selectedUserTaskPanelCount, isUserTaskPanel, planRunStats, hasActiveLoopRun, planMinutes, planTickMinutes, setPlanTickMinutes, setPlanMinutes, taskStatusLabel, taskScheduleLabel, taskTimelineLabel, taskDraftModeLabel, taskDraftScheduleLabel, taskDraftSourceLabel, taskDraftEveryMinutes, setTaskDraftEveryMinutes, taskDraftOnceLocalValue, setTaskDraftOnceAt, setTaskDraftScheduleKind, setTaskDraftPreset, setTaskDraftCronExpr, setTaskDraftCronTz, normalizeTaskDraftSchedule, taskBadgeLabels, taskBadgeClass, hasActiveTaskRun, isExecutableTask, planRunsForTask, runStatusLabel, runTriggerLabel, runDeliveryLabel, runStatusClass, runTimeLabel, runDurationLabel, runMessagePreview, loopRunSummary, loopEventStatusLabel, loopEventPreview, isLoopRunExpanded, toggleLoopRunExpanded, canPauseLoopRun, canResumeLoopRun, canCancelLoopRun, loadTasksConfig, controlLoopRun, saveTasksConfig, resetDreamPrompt, createUserTask, createTaskDraftFromTask, confirmTaskDraft, cancelTaskDraft, setUserTaskCompleted, setUserTaskCompletedFromEvent, startTaskTitleEdit, cancelTaskTitleEdit, saveTaskTitleEdit, startDeleteUserTask, cancelDeleteUserTask, confirmDeleteUserTask, taskSchedulePresetOptions };
 }
 function formatDurationLabel(ms: number): string {
   const minutes = Math.round(ms / 60000);

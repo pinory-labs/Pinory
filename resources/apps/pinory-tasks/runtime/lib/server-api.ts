@@ -9,6 +9,7 @@ import {
   writePiTasksConfig
 } from "./task-config.ts";
 import { createTaskDraft } from "./task-draft.ts";
+import { runPiTask } from "../index.ts";
 
 export async function handleTaskServerApi(request: ExtensionServerApiRequest): Promise<JsonValue> {
   const action = readString(request.body, "action");
@@ -19,7 +20,7 @@ export async function handleTaskServerApi(request: ExtensionServerApiRequest): P
     case "write-config":
       return writePiTasksConfig(projectDir, request.body);
     case "create-draft":
-      return { draft: await createTaskDraft(readString(request.body, "text")) };
+      return { draft: await createTaskDraft(readString(request.body, "text"), undefined, projectDir, request.signal) };
     case "create-todo":
       return createPiTodo(projectDir, request.body.text);
     case "create-task":
@@ -31,6 +32,8 @@ export async function handleTaskServerApi(request: ExtensionServerApiRequest): P
       return deletePiTask(projectDir, readString(request.body, "taskId"));
     case "run-control":
       return controlPiTaskRun(projectDir, readString(request.body, "runId"), readString(request.body, "actionValue"));
+    case "run-task":
+      return { run: await runPiTask({ cwd: projectDir, taskId: readString(request.body, "taskId"), signal: request.signal }) };
     default:
       throw new Error("Invalid request");
   }

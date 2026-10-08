@@ -307,6 +307,7 @@ async function openDirectory(path: string) {
     if (requestId === directoryRequestSeq) loading.value = false;
   }
 }
+defineExpose({ refresh: refreshAll, async navigate(path: string) { await openDirectory(path); if (error.value || currentPath.value !== normalizeProjectPath(path)) throw new Error(error.value || "Navigation not applied"); return { path: currentPath.value }; } });
 
 async function refreshAll() {
   treeRefreshKey.value += 1;

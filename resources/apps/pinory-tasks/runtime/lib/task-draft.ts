@@ -1,6 +1,6 @@
-import { join } from "node:path";
-import type { Api, AssistantMessage, Message, Model } from "@earendil-works/pi-ai";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+
+
+
 import { getPinoryHostApi } from "../../../../plugin-runtime/pinory-host.ts";
 import { inferPiTaskDraft, normalizePiTaskDraft, type UiTaskDraft } from "./task-config.ts";
 
@@ -36,70 +36,24 @@ const TASK_DRAFT_SYSTEM_PROMPT = [
   "不要把 token、密码、API key、cookie、私钥等敏感内容写进标题或执行提示。"
 ].join("\n");
 
-export async function createTaskDraft(text: string, preferredModel?: PreferredTaskDraftModel): Promise<UiTaskDraft> {
+export async function createTaskDraft(text: string, preferredModel?: PreferredTaskDraftModel, projectDir?: string, signal?: AbortSignal): Promise<UiTaskDraft> {
   const normalizedText = text.trim();
   if (!normalizedText) throw new Error("任务内容不能为空");
   try {
-    return normalizePiTaskDraft(await createAiTaskDraft(normalizedText, preferredModel));
+    return normalizePiTaskDraft(await createAiTaskDraft(normalizedText, preferredModel, projectDir, signal));
   } catch (error) {
+    signal?.throwIfAborted();
     const message = error instanceof Error ? error.message : String(error);
     return inferPiTaskDraft(normalizedText, `AI 转换失败，已用本地规则生成低置信度草案：${message}`);
   }
 }
 
-async function createAiTaskDraft(text: string, preferredModel: PreferredTaskDraftModel | undefined): Promise<UiTaskDraft> {
-  const api = getPinoryHostApi("pinory-tasks", undefined, "app");
-  const modelRuntime = await ModelRuntime.create({
-    authPath: join(api.paths.agentDir, "auth.json"),
-    modelsPath: api.paths.globalModelsFile,
-    allowModelNetwork: false
-  });
-  const model = await selectModel(modelRuntime, preferredModel);
-  if (!model) throw new Error("没有可用模型");
-
+async function createAiTaskDraft(text: string, preferredModel: PreferredTaskDraftModel | undefined, projectDir?: string, signal?: AbortSignal): Promise<UiTaskDraft> {
+  const api = getPinoryHostApi("pinory-tasks", projectDir, "app");
   const now = new Date();
-  const userMessage: Message = {
-    role: "user",
-    content: [{
-      type: "text",
-      text: [
-        `当前时间：${formatLocalTime(now)}（Asia/Shanghai）`,
-        `当前 UTC：${now.toISOString()}`,
-        "",
-        "用户输入：",
-        text
-      ].join("\n")
-    }],
-    timestamp: Date.now()
-  };
-
-  const response = await modelRuntime.complete(
-    model,
-    {
-      systemPrompt: TASK_DRAFT_SYSTEM_PROMPT,
-      messages: [userMessage]
-    },
-    {
-      maxTokens: 800,
-      temperature: 0,
-      signal: AbortSignal.timeout(45_000)
-    }
-  );
-  if (response.stopReason === "error" || response.stopReason === "aborted") {
-    throw new Error(response.errorMessage ?? `模型返回 ${response.stopReason}`);
-  }
-
-  const parsed = parseJsonObject(extractAssistantText(response.content));
-  return normalizeAiDraft(parsed, text);
-}
-
-async function selectModel(modelRuntime: ModelRuntime, preferredModel: PreferredTaskDraftModel | undefined): Promise<Model<Api> | undefined> {
-  const available = await modelRuntime.getAvailable();
-  if (preferredModel?.provider && preferredModel.modelId) {
-    const selected = modelRuntime.getModel(preferredModel.provider, preferredModel.modelId);
-    if (selected && available.some((model) => model.provider === selected.provider && model.id === selected.id)) return selected;
-  }
-  return available[0];
+  const result = await api.ai.generate({ prompt: '当前时间：' + formatLocalTime(now) + '（Asia/Shanghai）\n当前UTC：' + now.toISOString() + '\n用户输入：' + text,
+    systemPrompt: TASK_DRAFT_SYSTEM_PROMPT, provider: preferredModel?.provider, modelId: preferredModel?.modelId, maxTokens: 800, signal: AbortSignal.any([AbortSignal.timeout(45_000), ...(signal ? [signal] : [])]) });
+  return normalizeAiDraft(parseJsonObject(result.text), text);
 }
 
 function normalizeAiDraft(value: JsonObject, originalText: string): UiTaskDraft {
@@ -194,14 +148,6 @@ function readString(value: unknown, fallback: string): string {
 function readNotes(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((item) => item.trim()).slice(0, 5);
-}
-
-function extractAssistantText(content: AssistantMessage["content"]): string {
-  return content
-    .filter((item): item is { type: "text"; text: string } => item.type === "text" && typeof item.text === "string")
-    .map((item) => item.text)
-    .join("\n")
-    .trim();
 }
 
 function parseJsonObject(text: string): JsonObject {

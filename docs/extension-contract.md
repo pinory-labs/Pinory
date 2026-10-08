@@ -1,6 +1,6 @@
 # 扩展架构：插件、App、权限与目录
 
-本文是 Pinory 扩展开发的总入口。App 是插件能力的超集：两者共用发现、配置、Pi 工具注册、Skill、MCP、后台服务、业务 API、授权和生命周期；App 额外提供主工作区 UI、浏览器 Bridge 和 UI 交互。App 和插件仍是不同资源，拥有独立安装目录、身份和配置命名空间。
+本文是 Pinory 扩展开发的总入口。App 是插件能力的超集：两者共用发现、配置、Pi 工具注册、Skill、MCP、后台服务、业务 API、授权和生命周期；App 额外提供主工作区 UI 和标准 MCP Apps 交互。App 和插件仍是不同资源，拥有独立安装目录、身份和配置命名空间。App 只接受 MCP 核心协议 `2026-07-28`；插件保留已有版本支持。MCP Apps UI 协议由官方 SDK 独立协商。
 
 ## Core 与扩展的边界
 
@@ -8,7 +8,7 @@
 | --- | --- |
 | Core | 项目与会话、模型运行、扩展发现与加载、工具分发、认证与授权、隔离执行、通用传输、生命周期 |
 | 插件 | 自己实现工具、命令、Skill、MCP、服务、业务 API，可声明设置面板与辅助面板 |
-| App | 插件的全部能力，加主工作区视图、Bridge 和 UI 交互 |
+| App | 插件的全部能力，加主工作区视图和 MCP Apps UI 交互；MCP 接入必须使用新版 |
 
 文件管理、文件预览和任务调度是扩展业务，代码在各自 App 包内。宿主执行扩展注册的工具，不能依赖某个 App 的业务模块或固定包 ID。聊天附件属于会话的输入输出能力，Core 自己维护它，不依赖文件 App。
 
@@ -88,18 +88,22 @@ flowchart TD
 
 插件的 `configPanel`、静态辅助 `uiPanels` 和通道声明也适用于 App，按资源类型与包 ID 隔开。MCP 的启动与后续工具调用都保留扩展身份、父调用链和连接授权约束，停用后不能继续通过旧 Host API 发起调用。
 
-业务 API 可用 JSON 或 HTTP。App Bridge 的 RPC 与 HTTP URL 都绑定连接的包和项目，界面不能通过参数切到另一 App 或项目。每次请求检查连接、启用状态、声明的入口并传播调用上下文，不再次申请 `app.load/plugin.load`。HTTP 是通用传输，下载、媒体与预览逻辑由扩展实现。当前宿主进程业务 API 不支持严格隔离，宿主在导入模块前明确拒绝；项目服务可走受管 Worker。设置面板 RPC 使用受管进程，启动检查 `process.exec`，不把设置请求当作重新加载扩展。
+业务 API 可用 JSON 或 HTTP。App 的标准 MCP 工具、资源及 HTTP URL 都绑定连接的包和项目，界面不能通过参数切到另一 App 或项目。每次请求检查连接、启用状态、声明的入口并传播调用上下文，不再次申请 `app.load/plugin.load`。HTTP 是通用传输，下载、媒体与预览逻辑由扩展实现。包内 MCP handler 使用标准 Web Request/Response，不增加文件或任务专用 API。当前宿主进程业务 API 与包内 MCP handler 不支持严格隔离，宿主在导入模块前明确拒绝；需要严格隔离的 MCP 使用受管 stdio，项目服务可走受管 Worker。设置面板 RPC 使用受管进程，启动检查 `process.exec`，不把设置请求当作重新加载扩展。
+
+共享 Host SDK 的 `ai.generate` 提供独立模型推理，`agent.start/read/cancel` 提供完整项目 Agent 工作。两者都提供给 App 和插件；复用实际扩展身份、模型配置和已有执行策略。UI 通过标准 MCP Apps 消息提交工作、更新上下文或调用工具。Core 只处理通用路由与运行，业务流程由包实现。
 
 关闭标签只结束该 UI 连接；项目后台服务随启用与配置生命周期运行。停用或卸载回收连接、服务、模块缓存和工具注册。卸载代码默认保留业务数据；删除业务数据是另一项明确操作。
 
-服务的 stop 回调完成表示该服务拥有的活动工作已结束：先停止接收新工作，取消并等待任务、子进程和连接，再返回。宿主协调生命周期，不替扩展处理业务。缓存清理只针对扩展拥有的数据，不能删除共享临时目录或其他所有者的文件。数据规则见 [数据作用域](plugin-data-scopes.md)；源码到独立安装成品的构建流程见 [App 开发与接入](apps.md#制作可安装包)。
+服务的 stop 回调完成表示该服务拥有的活动工作已结束：先停止接收新工作，取消并等待任务、子进程和连接，再返回。宿主协调生命周期，不替扩展处理业务。缓存清理只针对扩展拥有的数据，不能删除共享临时目录或其他所有者的文件。数据规则见 [数据作用域](plugin-data-scopes.md)；源码到独立安装成品的构建流程见 [App 开发与接入](apps.md#配置服务与发布)。
 
 ## 开发入口
 
-- [App 开发与接入](apps.md)：清单、Bridge、配置面板与业务 API 示例。
+- [App 开发与接入](apps.md)：清单、MCP Apps、配置面板与业务 API 示例。
 - [插件管理](plugin-management.md)：安装、配置与生命周期。
 - [Pi 运行时](pi-runtime.md)：原生工具和事件接入。
 - `resources/plugin-runtime/pinory-host.ts`：共用 Node SDK。
-- `resources/app-runtime/bridge.ts`：App 浏览器 SDK。
+- `resources/app-runtime/client.ts`：官方 MCP Apps 浏览器 SDK 的薄封装。
+- `resources/app-runtime/server.ts`：官方 MCP Server 的可选包内 helper。
+- [可安装笔记示例](examples/notes-app/README.md)：独立 App 的完整源码。
 
 新增扩展先遵循这些规则。规则不足时修改通用契约和验证，不在 Core 添加包 ID、业务类型或内置 App 专属分支。

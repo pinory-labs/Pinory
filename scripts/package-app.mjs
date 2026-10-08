@@ -1,9 +1,10 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { builtinModules, createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build as bundle } from "esbuild";
-import { build as buildUi } from "vite";
+import { build as buildUi, resolveConfig } from "vite";
 
 const builtins = new Set(builtinModules.flatMap(name => [name, `node:${name}`]));
 
@@ -25,16 +26,30 @@ export async function packageApp(sourceDirectory, outputDirectory, { withDepende
   const manifest = JSON.parse(readFileSync(join(source, "app.json"), "utf8"));
   const packageJson = JSON.parse(readFileSync(join(source, "package.json"), "utf8"));
   if (packageJson.type !== "module") throw new Error("App package.json must declare type: module");
+  const uiStage = mkdtempSync(join(tmpdir(), "pinory-app-ui-"));
+  let uiOutput;
+  try {
   const localPath = entry => {
     if (typeof entry !== "string" || !entry || isAbsolute(entry)) throw new Error("Invalid App entry");
-    const path = realpathSync(resolve(source, entry));
+    const declared = resolve(source, entry);
+    if (!inside(source, declared)) throw new Error("App entry escapes its package: " + entry);
+    if (uiOutput && inside(uiOutput.source, declared)) {
+      const built = realpathSync(resolve(uiOutput.built, relative(uiOutput.source, declared)));
+      if (!inside(uiOutput.built, built)) throw new Error("App build asset escapes its output: " + entry);
+      return built;
+    }
+    const path = realpathSync(declared);
     if (!inside(source, path)) throw new Error("App entry escapes its package: " + entry);
     return path;
   };
   const configFile = join(source, "ui/vite.config.ts");
   if (!skipUiBuild && existsSync(configFile)) {
     const nodeEnv = process.env.NODE_ENV;
-    try { await buildUi({ configFile }); }
+    try {
+      const resolved = await resolveConfig({ configFile }, "build");
+      uiOutput = { source: resolve(resolved.root, resolved.build.outDir), built: uiStage };
+      await buildUi({ configFile, build: { outDir: uiStage, emptyOutDir: true } });
+    }
     finally {
       if (nodeEnv === undefined) delete process.env.NODE_ENV;
       else process.env.NODE_ENV = nodeEnv;
@@ -50,6 +65,7 @@ export async function packageApp(sourceDirectory, outputDirectory, { withDepende
   };
   manifest.runtimeEntries = (manifest.runtimeEntries ?? []).map(rewriteRuntime);
   for (const item of [...Object.values(manifest.serverApis ?? {}), ...Object.values(manifest.projectServices ?? {})]) item.entry = rewriteRuntime(item.entry);
+  for (const server of Object.values(manifest.mcp?.servers ?? {})) if (server.entry) server.entry = rewriteRuntime(server.entry);
   if (manifest.configPanel?.rpcEntry) manifest.configPanel.rpcEntry = rewriteRuntime(manifest.configPanel.rpcEntry);
   if (entries.size) {
     const result = await bundle({
@@ -67,14 +83,14 @@ export async function packageApp(sourceDirectory, outputDirectory, { withDepende
     if (undeclared.size) throw new Error("Declare App runtime dependencies in package.json: " + [...undeclared].join(", "));
   }
   // Copy each declared HTML asset directory, preserving local scripts, styles and media.
-  const assetRoots = new Set();
+  const assetRoots = new Map();
   for (const item of [...(manifest.apps ?? []), ...(manifest.uiPanels ?? []), ...(manifest.configPanel ? [manifest.configPanel] : [])]) {
     const path = localPath(item.entry);
     const directory = dirname(path);
-    assetRoots.add(directory);
+    assetRoots.set(directory, relative(source, dirname(resolve(source, item.entry))));
   }
-  for (const entry of manifest.skills ?? []) assetRoots.add(localPath(entry));
-  for (const directory of assetRoots) cpSync(directory, join(output, relative(source, directory)), { recursive: true, dereference: true,
+  for (const entry of manifest.skills ?? []) assetRoots.set(localPath(entry), relative(source, resolve(source, entry)));
+  for (const [directory, destination] of assetRoots) cpSync(directory, join(output, destination), { recursive: true, dereference: true,
     filter: path => !["node_modules", ".git", ".pi", "runtime-dist"].includes(basename(path)) });
   writeFileSync(join(output, "app.json"), JSON.stringify(manifest, null, 2) + "\n");
   writeFileSync(join(output, "package.json"), JSON.stringify({ name: packageJson.name, version: packageJson.version,
@@ -82,6 +98,7 @@ export async function packageApp(sourceDirectory, outputDirectory, { withDepende
     peerDependencies: packageJson.peerDependencies, peerDependenciesMeta: packageJson.peerDependenciesMeta }, null, 2) + "\n");
   if (withDependencies) copyDependencies(source, output, packageJson);
   return output;
+  } finally { rmSync(uiStage, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 }
 
 function findPackage(owner, name) {

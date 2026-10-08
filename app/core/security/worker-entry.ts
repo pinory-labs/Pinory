@@ -12,6 +12,7 @@ const protocolWrite = process.stdout.write.bind(process.stdout);
 const output = new Writable({ write(chunk, _encoding, done) { protocolWrite(chunk, done); } });
 process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
 let network: HostMcpConnection | undefined;
+const subscriptions = new Map<string, () => Promise<void>>();
 let plugin: ReturnType<typeof createWorkerExtensionApi> | undefined;
 let moduleValue: Record<string, unknown> | undefined;
 let pluginContext: any;
@@ -19,10 +20,16 @@ const rpc = new WorkerRpc(process.stdin, output, async (method, { value, signal 
   if (method === "network.init") {
     if (network || plugin) throw new Error("Worker already initialized");
     if (value.config.transport === "stdio") throw new Error("Network worker only supports HTTP/SSE");
-    network = await createNetworkMcpClient(value.config); return { backend: network.backend };
+    network = await createNetworkMcpClient(value.config);
+    network.onNotification?.(notification => { void rpc.call("network.notification", notification).catch(() => {}); });
+    return { backend: network.backend };
   }
   if (method === "network.connect") { if (!network) throw new Error("Worker not initialized"); await network.connect(); return; }
   if (method === "network.listTools") { if (!network) throw new Error("Worker not initialized"); return await network.listTools({ ...value?.options, signal }); }
+  if (method === "network.listResources") { if (!network?.listResources) throw new Error("MCP resources unavailable"); return network.listResources(); }
+  if (method === "network.readResource") { if (!network?.readResource) throw new Error("MCP resources unavailable"); return network.readResource(value.params, { ...value.options, signal }); }
+  if (method === "network.listen") { if (!network?.listen || subscriptions.size >= 32) throw new Error("MCP subscription unavailable"); subscriptions.set(value.id, await network.listen(value.uris)); return; }
+  if (method === "network.unlisten") { await subscriptions.get(value.id)?.(); subscriptions.delete(value.id); return; }
   if (method === "network.callTool") {
     if (!network) throw new Error("Worker not initialized");
     return await network.callTool(value.params, { ...value.options, signal,
@@ -48,7 +55,7 @@ const rpc = new WorkerRpc(process.stdin, output, async (method, { value, signal 
       reason: value?.reason, pinory: plugin.api });
     if (method === "extension.stop") await plugin.stop(); return;
   }
-  if (method === "shutdown") { await network?.close(); await plugin?.stop(); setImmediate(() => process.exit(0)); return; }
+  if (method === "shutdown") { await Promise.allSettled([...subscriptions.values()].map(stop => stop())); subscriptions.clear(); await network?.close(); await plugin?.stop(); setImmediate(() => process.exit(0)); return; }
   if (plugin) return await plugin.handle(method, value);
   throw new Error(`Worker method is unavailable: ${method}`);
 });

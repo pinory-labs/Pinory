@@ -7,7 +7,7 @@ import { basename, extname, join, relative } from "node:path";
 import { normalizeRelativePathForCompare } from "../../../plugin-runtime/path.ts";
 import { assertProjectPathWritable, createProjectEntry, deleteProjectEntry, deleteProjectEntries, listProjectDirectory, moveProjectEntry, moveProjectEntries, resolveExistingProjectPath, searchProjectFiles } from "./project-files.ts";
 import type { JsonValue } from "../../../plugin-runtime/pinory-host.ts";
-import type { FilePreview as UiFilePreview } from "../ui/types.ts";
+
 type UiProject = { id: string; path: string };
 import { estimateBase64DecodedBytes } from "../../../plugin-runtime/media.ts";
 import { readFileImageMetadata } from "./file-image-preview.ts";
@@ -139,7 +139,7 @@ export async function handleFileApi(options: {
     const relativePath = readString(body, "path");
     const shouldReload = shouldReloadAfterProjectTextFileSave(relativePath);
     try {
-      saveProjectTextFile(project.path, relativePath, readString(body, "content"));
+      saveProjectTextFile(project.path, relativePath, readString(body, "content"), readOptionalString(body, "expectedRevision"));
     } catch (error) {
       sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
       return true;
@@ -398,7 +398,7 @@ function resolveProjectFilePath(projectDir: string, relativePath: string): strin
   return resolveExistingProjectPath(projectDir, relativePath);
 }
 
-async function readFilePreview(projectDir: string, relativePath: string): Promise<JsonValue> {
+export async function readFilePreview(projectDir: string, relativePath: string): Promise<JsonValue> {
   const filePath = resolveProjectFilePath(projectDir, relativePath);
   const stats = statSync(filePath);
   const ext = extname(filePath).toLowerCase();
@@ -415,7 +415,8 @@ async function readFilePreview(projectDir: string, relativePath: string): Promis
     };
   }
   const mime = filePreviewMimeType(filePath);
-  const base: Pick<UiFilePreview, "path" | "name" | "size" | "mime" | "language"> = {
+  const base = {
+    revision: `${stats.mtimeMs}:${stats.ctimeMs}:${stats.size}`,
     path: filePath,
     name: basename(filePath),
     size: stats.size,
@@ -484,7 +485,7 @@ function isTextPreviewPath(filePath: string): boolean {
   return Boolean(previewLanguages[ext]) || base === "dockerfile" || base.startsWith("dockerfile.") || base === "makefile";
 }
 
-function saveProjectTextFile(projectDir: string, relativePath: string, content: string): void {
+export function saveProjectTextFile(projectDir: string, relativePath: string, content: string, expectedRevision?: string): void {
   const filePath = resolveProjectFilePath(projectDir, relativePath);
   assertProjectPathWritable(projectDir, filePath);
   if (!existsSync(filePath)) {
@@ -494,6 +495,7 @@ function saveProjectTextFile(projectDir: string, relativePath: string, content: 
   if (!stats.isFile()) {
     throw new Error("Invalid request");
   }
+  if (expectedRevision !== undefined && expectedRevision !== `${stats.mtimeMs}:${stats.ctimeMs}:${stats.size}`) throw new Error("文件已被修改，请重新读取后合并；当前草稿已保留");
   if (!isTextPreviewPath(filePath)) {
     throw new Error("Invalid request");
   }

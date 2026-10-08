@@ -20,7 +20,7 @@ test("App and plugin resource replacement share validation, lifecycle and rollba
         writeStage(stagePath) {
           mkdirSync(stagePath, { recursive: true });
           writeFileSync(join(stagePath, `${kind}.json`), JSON.stringify({ id: "sample", version: String(version), dataScopes,
-            ...(kind === "app" ? { apps: [{ id: "main", label: "Sample", entry: "ui.html", adapterVersion: 1, instanceScope: "project", storageVersion: 1, initialState: null }] } : {}) }));
+            ...(kind === "app" ? { mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://localhost/mcp" } } }, apps: [{ id: "main", label: "Sample", entry: "ui.html", instanceScope: "project", server: "main", resourceUri: "ui://fixture/main.html" }] } : {}) }));
           writeFileSync(join(stagePath, "ui.html"), "<html></html>");
         } });
       const installed = await install(1);

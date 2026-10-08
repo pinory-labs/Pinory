@@ -1063,10 +1063,10 @@
             v-show="tab.definition.key === activeAppKey"
             :tab="tab"
             :active="tab.definition.key === activeAppKey"
-            :project-id="activeProjectId" :project-path="activeProject.path" :refresh-key="fileTreeRefreshKey"
+            :session-id="activeSessionId" :project-id="activeProjectId" :project-path="activeProject.path" :refresh-key="fileTreeRefreshKey"
             :dark="isDarkMode"
             @close="void closeApp(tab.definition.key)"
-            @snapshot="tab.connection && handleAppChanged(tab.connection, $event)"
+
             @dirty="appDirty[tab.id] = $event"
             @invalidated="tab.connection && handleAppInvalidated(tab.connection, $event)"
             @compose="composeFromApp"
