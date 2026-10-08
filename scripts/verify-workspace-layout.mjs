@@ -90,9 +90,40 @@ try {
     };
     await showSidebar();
     const launcher = page.locator('.apps-section');
+    const toggle = launcher.locator('.apps-section-toggle');
+    const verifyAppRowHitArea = async () => {
+      const row = await box(launcher.locator('.app-list-row').first());
+      const points = [
+        [row.left + 1, (row.top + row.bottom) / 2],
+        [row.right - 1, (row.top + row.bottom) / 2],
+        [(row.left + row.right) / 2, row.top + 1],
+        [(row.left + row.right) / 2, row.bottom - 1],
+      ];
+      for (const [x, y] of points) {
+        assert.ok(await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.app-list-item'), { x, y }), 'App row edges and decoration must open the App');
+      }
+    };
+    const verifyToggleHitArea = async () => {
+      for (const corner of ['start', 'middle', 'end']) {
+        for (const expanded of ['false', 'true']) {
+          // Collapsing the list moves the header within the sidebar.
+          const header = await box(launcher.locator('.apps-section-head'));
+          const actions = await box(launcher.locator('.apps-section-actions'));
+          const [x, y] = corner === 'start' ? [header.left + 2, header.top + 2]
+            : corner === 'end' ? [actions.left - 2, header.bottom - 2]
+            : [(header.left + actions.left) / 2, (header.top + header.bottom) / 2];
+          assert.ok(await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.apps-section-toggle'), { x, y }), 'The entire launcher header must toggle, including empty space');
+          await page.mouse.click(x, y);
+          assert.equal(await toggle.getAttribute('aria-expanded'), expanded);
+        }
+      }
+    };
+    await verifyToggleHitArea();
     await launcher.getByRole('button', { name: '全部', exact: true }).click();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true', 'Header actions must not collapse the launcher');
     const labels = () => launcher.locator('.app-list-label').allTextContents();
     assert.deepEqual(await labels(), ['文件', '任务', '示例']);
+    await verifyAppRowHitArea();
     await launcher.getByRole('button', { name: '调整应用排序' }).click();
     await launcher.getByRole('button', { name: '上移 示例' }).click();
     assert.deepEqual(await labels(), ['文件', '示例', '任务']);
@@ -113,7 +144,9 @@ try {
     await stop.waitFor(); await showSidebar();
     assert.deepEqual(await labels(), expected, 'Pinned order must survive reload');
     await launcher.getByRole('button', { name: '切换为图标视图' }).click();
+    await verifyToggleHitArea();
     assert.deepEqual(await labels(), expected);
+    await verifyAppRowHitArea();
     await launcher.getByRole('button', { name: '调整应用排序' }).click();
     await launcher.getByRole('button', { name: '下移 ' + expected[0] }).click();
     assert.deepEqual(await labels(), [expected[1], expected[0], ...expected.slice(2)]);
@@ -127,6 +160,7 @@ try {
     await page.keyboard.press('Alt+ArrowUp');
     assert.deepEqual(await labels(), expected);
     await launcher.getByRole('button', { name: '切换为列表视图' }).click();
+    await verifyAppRowHitArea();
     await page.screenshot({ path: resolve(reportDir, `launcher-${width}-${theme}.png`) });
 
     const dialogs = [];
@@ -183,6 +217,12 @@ try {
     await page.mouse.click(hit.x + hit.width - 42, hit.y + hit.height - 3);
     await page.locator('.workspace.app-open').waitFor();
     assert.equal(opens, 1, 'The entire row must open its App');
+    await showSidebar();
+    await verifyAppRowHitArea();
+    const activeRow = await row.boundingBox();
+    await page.mouse.click(activeRow.x + 1, activeRow.y + activeRow.height / 2);
+    assert.equal(opens, 1, 'The active marker must not intercept row clicks or open a duplicate App');
+    if (width < 600) assert.equal(await launcher.isVisible(), false, 'Clicking an active row edge must activate its App and close the mobile sidebar');
     if (!await stop.isVisible()) await page.locator('.app-workspace-tabs .right-panel-toggle').click();
     await stop.waitFor();
     const drawerStop = await box(stop); fits(drawerStop, width, height);

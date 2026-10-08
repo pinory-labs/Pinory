@@ -1930,10 +1930,9 @@ button > svg {
 }
 
 .apps-section-head {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
   min-height: 36px;
 }
 
@@ -1952,6 +1951,10 @@ button > svg {
 }
 
 .apps-section-toggle {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  cursor: pointer;
   font-weight: 600;
 }
 
@@ -1991,7 +1994,7 @@ button > svg {
 .app-list-row { position: relative; display: flex; align-items: center; min-width: 0; border-radius: 8px; }
 .app-list-row:hover { background: var(--ui-hover); }
 .app-list-row.active, .app-list-row.active:hover { background: var(--ui-accent-soft); }
-.app-list-row.active::before { position: absolute; content: ""; left: 0; width: 3px; height: 18px; border-radius: 2px; background: var(--ui-accent); }
+.app-list-row.active::before { position: absolute; content: ""; left: 0; width: 3px; height: 18px; border-radius: 2px; background: var(--ui-accent); pointer-events: none; }
 .app-list-item {
   display: grid;
   grid-template-columns: 32px minmax(0, 1fr);
@@ -2008,6 +2011,7 @@ button > svg {
   border-radius: 8px;
   text-align: left;
   font-size: 12px;
+  cursor: pointer;
 }
 
 .app-list-copy { display: grid; gap: 3px; min-width: 0; }
