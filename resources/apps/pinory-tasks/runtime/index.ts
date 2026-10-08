@@ -6,13 +6,14 @@ import {
 	type Task, type TaskKind, type TaskDelivery, type TaskExecutionMode, type Schedule,
 	type SchedulePreset, type TimeWindow, type JsonObject,
 } from "./lib/task-domain.ts";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { appendFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getPinoryHostApi, type ChannelNotifyResult } from "../../../plugin-runtime/pinory-host.ts";
 import { runLoop, type LoopControlAction, type LoopEvent } from "./lib/loop.ts";
+import { runSessionTask } from "./lib/agent-execution.ts";
 
 const ENV_AGENT_DIR = "PI_CODING_AGENT_DIR";
 const ENV_WORKER = "PI_TASKS_WORKER";
@@ -45,6 +46,7 @@ type RunRecord = {
 	projectCwd: string;
 	projectKey: string;
 	delivery: TaskDelivery;
+	sessionId?: string;
 	executionMode?: TaskExecutionMode;
 	loopStepCount?: number;
 	loopOutcome?: string;
@@ -153,7 +155,15 @@ async function loadState(cwd: string): Promise<StateStore> {
 
 async function saveState(cwd: string, state: StateStore): Promise<void> {
 	await mkdir(dataDir(cwd), { recursive: true });
-	await writeFile(statePath(cwd), `${JSON.stringify(state, null, 2)}\n`, "utf8");
+	await replaceTaskFile(statePath(cwd), `${JSON.stringify(state, null, 2)}\n`);
+}
+
+async function replaceTaskFile(file: string, content: string): Promise<void> {
+	const stage = `${file}.${randomUUID()}.tmp`;
+	try {
+		await writeFile(stage, content, "utf8");
+		await rename(stage, file);
+	} finally { await rm(stage, { force: true }); }
 }
 
 async function appendRun(cwd: string, record: RunRecord): Promise<void> {
@@ -182,7 +192,7 @@ async function saveRunRecord(cwd: string, record: RunRecord): Promise<void> {
 	});
 	if (!replaced) next.push(JSON.stringify(record));
 	await mkdir(dataDir(cwd), { recursive: true });
-	await writeFile(filePath, `${next.slice(-MAX_RUN_LOG_ITEMS).join("\n")}\n`, "utf8");
+	await replaceTaskFile(filePath, `${next.slice(-MAX_RUN_LOG_ITEMS).join("\n")}\n`);
 }
 
 async function appendLoopEvent(cwd: string, event: LoopEvent): Promise<void> {
@@ -582,7 +592,8 @@ async function runPiPrint(cwd: string, task: Task, runIdValue: string, prompt: s
 	});
 }
 
-async function runTaskExecution(cwd: string, task: Task, runIdValue: string, signal?: AbortSignal): Promise<{ ok: boolean; message: string; durationMs: number; exitCode: number | null; signal: string | null; loopStepCount?: number; loopOutcome?: string }> {
+async function runTaskExecution(cwd: string, task: Task, runIdValue: string, signal?: AbortSignal, trigger: "auto" | "manual" = "auto"): Promise<{ ok: boolean; postponed?: boolean; message: string; durationMs: number; exitCode: number | null; signal: string | null; loopStepCount?: number; loopOutcome?: string }> {
+	if (task.delivery === "current-session") return runSessionTask(getPinoryHostApi(APP_ID, cwd, "app"), task, taskMessage(task, trigger, cwd), signal);
 	const prompt = taskWorkerPrompt(task, cwd);
 	if (signal?.aborted) return { ok: false, message: "task stopped", durationMs: 0, exitCode: null, signal: "SIGTERM", loopOutcome: "cancelled" };
 	if (task.executionMode !== "loop") return runPiPrint(cwd, task, runIdValue, prompt, { signal });
@@ -611,7 +622,7 @@ async function runTaskExecution(cwd: string, task: Task, runIdValue: string, sig
 	};
 }
 
-async function triggerTaskSubprocess(cwd: string, config: LoadedConfig, task: Task, signal?: AbortSignal, trigger: "auto" | "manual" = "auto"): Promise<RunRecord> {
+async function triggerTaskAgent(cwd: string, config: LoadedConfig, task: Task, signal?: AbortSignal, trigger: "auto" | "manual" = "auto"): Promise<RunRecord> {
 	const now = isoNow();
 	const state = await loadState(cwd);
 	const old = state.tasks[task.id] ?? {};
@@ -623,12 +634,13 @@ async function triggerTaskSubprocess(cwd: string, config: LoadedConfig, task: Ta
 		taskKind: task.kind,
 		trigger,
 		status: config.dryRun ? "dry-run" : "queued",
-		message: config.dryRun ? "dry-run: subprocess not started" : task.executionMode === "loop" ? "started isolated headless pi loop" : "started isolated headless pi subprocess",
+		message: config.dryRun ? "dry-run: Agent not started" : task.delivery === "current-session" ? "started Agent work in the bound session" : task.executionMode === "loop" ? "started isolated headless pi loop" : "started isolated headless pi subprocess",
 		createdAt: now,
 		startedAt: now,
 		projectCwd: cwd,
 		projectKey: projectKey(cwd),
-		delivery: config.dryRun ? "none" : task.delivery === "new-session" ? "new-session" : "headless",
+		delivery: config.dryRun ? "none" : task.delivery === "current-session" ? "current-session" : task.delivery === "new-session" ? "new-session" : "headless",
+		sessionId: task.delivery === "current-session" ? task.sessionTarget?.sessionId : undefined,
 		executionMode: task.executionMode,
 	};
 
@@ -646,9 +658,9 @@ async function triggerTaskSubprocess(cwd: string, config: LoadedConfig, task: Ta
 	await saveRunRecord(cwd, record);
 
 	if (!config.dryRun) {
-		const result = await runTaskExecution(cwd, task, recordRunId, signal);
-		const cancelled = signal?.aborted === true || result.loopOutcome === "cancelled";
-		record.status = cancelled ? "skipped" : result.ok ? "success" : "error";
+		const result: Awaited<ReturnType<typeof runTaskExecution>> = await runTaskExecution(cwd, task, recordRunId, signal, trigger).catch(error => ({ ok: false, message: error instanceof Error ? error.message : String(error), durationMs: Date.now() - Date.parse(now), exitCode: null, signal: null }));
+		const cancelled = signal?.aborted === true || result.loopOutcome === "cancelled" || result.signal === "SIGTERM";
+		record.status = cancelled || result.postponed ? "skipped" : result.ok ? "success" : "error";
 		record.message = cancelled ? "task stopped" : result.message;
 		record.finishedAt = isoNow();
 		record.durationMs = result.durationMs;
@@ -660,9 +672,10 @@ async function triggerTaskSubprocess(cwd: string, config: LoadedConfig, task: Ta
 		const previous = latest.tasks[task.id] ?? state.tasks[task.id] ?? {};
 		latest.tasks[task.id] = {
 			...previous,
-			lastStatus: cancelled ? "skipped" : result.ok ? "success" : "error",
+			nextRunAt: result.postponed ? new Date(Date.now() + (task.conditions?.retryAfterMs ?? 5 * 60_000)).toISOString() : previous.nextRunAt,
+			lastStatus: record.status,
 			lastError: result.ok || cancelled ? undefined : result.message,
-			failureCount: result.ok || cancelled ? (previous.failureCount ?? 0) : (previous.failureCount ?? 0) + 1,
+			failureCount: result.ok || cancelled || result.postponed ? (previous.failureCount ?? 0) : (previous.failureCount ?? 0) + 1,
 			updatedAt: isoNow(),
 		};
 		await saveState(cwd, latest);
@@ -702,6 +715,7 @@ async function schedulerTick(cwd: string, signal?: AbortSignal): Promise<void> {
 		const due = tasks.filter((task) => isDue(task, state.tasks[task.id], nowMs));
 		let triggered = 0;
 		for (const task of due) {
+			let record: RunRecord | undefined;
 			if (signal?.aborted) break;
 			const skipReason = conditionSkipReason(task, scheduler.cwd, nowMs);
 			if (skipReason) {
@@ -709,10 +723,9 @@ async function schedulerTick(cwd: string, signal?: AbortSignal): Promise<void> {
 				continue;
 			}
 			if (task.kind === "reminder") {
-				await triggerTaskReminder(scheduler.cwd, config, task, "auto");
+				record = await triggerTaskReminder(scheduler.cwd, config, task, "auto");
 			} else if (task.delivery === "current-session") {
-				await skipTask(scheduler.cwd, task, "current session delivery requires an active interactive session; postponed", nowMs);
-				continue;
+				record = await triggerTaskAgent(scheduler.cwd, config, task, signal);
 			} else if (task.delivery === "none") {
 				await skipTask(scheduler.cwd, task, "task delivery is none; logged only", nowMs);
 				continue;
@@ -723,14 +736,14 @@ async function schedulerTick(cwd: string, signal?: AbortSignal): Promise<void> {
 				}
 				activeSubprocessCount += 1;
 				try {
-					await triggerTaskSubprocess(scheduler.cwd, config, task, signal);
+					record = await triggerTaskAgent(scheduler.cwd, config, task, signal);
 				} finally {
 					activeSubprocessCount = Math.max(0, activeSubprocessCount - 1);
 				}
 			}
 			if (signal?.aborted) break;
 			triggered += 1;
-			if (task.deleteAfterRun && !task.builtIn) {
+			if (task.deleteAfterRun && !task.builtIn && record?.status === "success") {
 				const custom = readCustomTasks(scheduler.cwd);
 				writeCustomTasks(scheduler.cwd, custom.filter((item) => item.id !== task.id));
 			}
@@ -768,7 +781,7 @@ export async function runPiTask(request: { cwd: string; taskId: string; signal?:
   const ownsController = !scheduler.stopController, controller = scheduler.stopController ?? new AbortController();
   const signal = AbortSignal.any([controller.signal, ...(request.signal ? [request.signal] : [])]); signal.throwIfAborted();
   scheduler.stopController = controller;
-  const pending = task.kind === "reminder" || task.delivery === "none" ? triggerTaskReminder(request.cwd, config, task, "manual") : triggerTaskSubprocess(request.cwd, config, task, signal, "manual");
+  const pending = task.kind === "reminder" || task.delivery === "none" ? triggerTaskReminder(request.cwd, config, task, "manual") : triggerTaskAgent(request.cwd, config, task, signal, "manual");
   const tracked = pending.then(() => {}, () => {}); scheduler.tickPromise = tracked;
   try { return await pending; }
   finally { if (scheduler.tickPromise === tracked) scheduler.tickPromise = null; if (ownsController && scheduler.stopController === controller) scheduler.stopController = null; }

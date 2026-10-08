@@ -37,6 +37,7 @@ export type TaskItem = {
   scheduleCronExpr: string;
   scheduleCronTz: string;
   delivery: TaskDelivery;
+  sessionTarget?: { sessionId: string; createSession: boolean };
   channelTarget: TaskChannelTarget;
   channelTargetLabel: string;
   executionMode: TaskExecutionMode;
@@ -71,6 +72,7 @@ export type TaskRun = {
   projectCwd: string;
   projectKey: string;
   delivery: "current-session" | "headless" | "new-session" | "channel" | "none";
+  sessionId: string;
   executionMode: TaskExecutionMode;
   loopStepCount: number | null;
   loopOutcome: string;

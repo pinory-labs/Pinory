@@ -86,6 +86,14 @@ test("backend captures inherit the initiating session only within their own proj
   assert.notEqual(foreign.sessionId, "foreign-session"); releaseExtensionOrigin(owner, foreign.id);
 });
 
+test("existing-session capture requires an explicit or inherited same-project address", () => {
+  assert.throws(() => captureExtensionOrigin({ ...owner, createSession: false }), /没有可用的目标会话/);
+  assert.throws(() => withSecurityContext({ projectDir: join(root, "foreign"), sessionId: "foreign" },
+    () => captureExtensionOrigin({ ...owner, createSession: false })), /没有可用的目标会话/);
+  const origin = captureExtensionOrigin({ ...owner, sessionId: "explicit", createSession: false });
+  assert.equal(origin.sessionId, "explicit"); releaseExtensionOrigin(owner, origin.id);
+});
+
 test("an existing-session target that is missing fails without creating or choosing another session", async () => {
   const sessionId = randomUUID(), origin = captureExtensionOrigin({ ...owner, sessionId });
   const work = startExtensionWork({ ...owner, originId: origin.id, text: "must not recreate" });

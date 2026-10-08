@@ -43,7 +43,9 @@
 
 关闭任务 App 不会停止已经授权的后台运行；停止、暂停或取消请在任务运行记录中操作。
 
-调度由 App 声明的项目后台服务承担，项目已加载且任务 App 已启用时运行，不要求打开面板。停用扩展或停止 Pinory 会结束服务生命周期。当前会话执行需要可用的会话上下文；没有可用会话时查看运行记录中的跳过或错误原因。
+调度由 App 声明的项目后台服务承担。Pinory 后端启动时，为所有已登记、任务 App 有效启用的项目启动调度，不需要打开该项目页面或任务面板。全局启用设置由各项目继承，项目设置可以覆盖它；这不代表存在一份跨项目共享的任务列表。停用扩展或停止 Pinory 会结束服务生命周期；Pinory 后端未运行时不会执行，到期任务在后端恢复后检查执行。
+
+“在绑定会话执行”（`current-session`）在确认保存时记录目标会话。UI 使用当时关联的会话，Agent 创建任务时继承发起工具调用的会话。以后切换项目、切换会话、新建会话、关闭面板或重启后端都不会改变回复地址；编辑已有任务也保留原地址。空白新会话允许首次执行时创建同一 ID 的会话，创建后不再允许自动重建。目标会话忙时按任务重试间隔延期；目标会话已删除或属于其它项目时明确报错，不转投其它会话。运行记录保存目标 `sessionId`，自动执行和手动执行使用同一链路。
 
 ## 执行结果
 
@@ -54,3 +56,5 @@
 任务 UI 与 Agent 共用本包的 MCP `tasks.read` 和 `tasks.manage` 工具、任务定义和数据。Agent 通过工具创建或修改任务后，资源通知刷新面板并保留未保存表单；`app_ui` 可定位已打开视图并调用 `select_task`。`tasks.manage` 的 `run-task` 可手动执行可运行任务（包含心跳与梦境），等待实际结果；同项目已有运行时明确拒绝。调度服务也属于 App，不依赖 Core 任务专用代码。开发接入规则见 [apps.md](apps.md)，权限见 [security.md](security.md)。
 
 修改心跳、梦境使用 `tasks.manage` 的 `write-settings` 动作，只接受 `heartbeat`、`dream` 两个设置补丁；可修改上述业务字段，传入 `conditions: {}` 可清空条件，`resetPrompt: true` 恢复包内默认提示词。未提供的字段保留原值，无效补丁整体拒绝且不部分写入；服务参数必须通过扩展配置入口修改。
+
+UI 创建或从其它执行方式改为 `current-session` 时，向 `tasks.manage` 的 `create-task` / `update-task` 传 `sessionTarget: { sessionId, createSession }`（`createSession` 仅空白新会话为 `true`）。Agent 发起工具调用可省略此参数，任务 App 通过已有 `pinory.agent.capture` 捕获调用会话，保存地址后释放临时 origin。调度使用 `pinory.agent.start` 执行并等待实际完成，后台服务停止时调用 `pinory.agent.cancel`；这些都是扩展通用能力，不依赖打开的 UI 或 Core 任务特例。

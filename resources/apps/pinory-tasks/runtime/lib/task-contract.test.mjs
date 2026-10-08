@@ -34,8 +34,8 @@ function install(owner) {
   writeFileSync(join(dir, "ui.html"), "<!doctype html><html></html>");
 }
 
-async function waitFor(predicate) {
-  const deadline = Date.now() + 5000;
+async function waitFor(predicate, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
   while (!predicate()) {
     if (Date.now() >= deadline) throw new Error("Task contract test timed out");
     await delay(10);
@@ -66,7 +66,10 @@ const pi = (cwd, params) => {
 };
 
 test("task configuration and enablement match Core and SDK at every installation scope", t => {
-  t.after(() => writeJson(join(agentDir, "settings.json"), {}));
+  t.after(() => {
+    writeJson(join(agentDir, "settings.json"), {});
+    rmSync(join(agentDir, "apps", "pinory-tasks"), { recursive: true, force: true });
+  });
   writeJson(join(agentDir, "settings.json"), { apps: { entries: { "pinory-tasks": { enabled: true,
     config: { tickIntervalMs: 9000, dryRun: true } } } } });
   const system = project("system-config");
@@ -261,4 +264,87 @@ test("paused loops respond to service cancellation without executing another ste
   const result = await pending;
   assert.equal(result.outcome, "cancelled");
   assert.equal(steps, 0);
+});
+
+test("current-session tasks bind through MCP, survive session switches and execute on the real Agent without UI", { timeout: 60000 }, async t => {
+  const cwd = project("session-task");
+  const { randomUUID } = await import("node:crypto");
+  const { withSecurityContext } = await import("../../../../../app/core/security/context.ts");
+  const { getSecurityRuntime, clearSecurityRuntime } = await import("../../../../../app/core/security/runtime.ts");
+  const { startRpcSession, getRpcSession, destroyAllRpcSessions } = await import("../../../../../app/core/rpc-manager.ts");
+  const { resolveSessionPath } = await import("../../../../../app/core/session-reader.ts");
+  const { createAgentProvider } = await import("../../../../../scripts/fixtures/agent-provider.ts");
+  const provider = await createAgentProvider(process.env.PINORY_HOME);
+  getSecurityRuntime(cwd).broker.addGrant({ effect: "allow", scope: "project", projectId: cwd, principalId: "*", capability: "net.connect", resourceKind: "network", resourcePattern: "*" });
+  t.after(async () => { await runtime.stopPiTasksProject({ cwd }); await destroyAllRpcSessions(); clearSecurityRuntime(); await provider.close(); writeJson(join(agentDir, "settings.json"), {}); });
+  const original = randomUUID(), other = randomUUID();
+  const { session } = await startRpcSession(original, "", cwd, [], { newSessionId: original });
+  await session.inner.prompt("Persist the original conversation", { expandPromptTemplates: false });
+  assert.ok(await resolveSessionPath(original));
+  const draft = { title: "Scheduled reply", mode: "agent", prompt: "Reply 123 in the original conversation", scheduleKind: "once", onceAt: "2020-01-01T00:00:00Z", delivery: "current-session" };
+  await assert.rejects(mcp(cwd, "tasks.manage", { action: "create-task", draft }), /没有可用的目标会话/);
+  const created = await withSecurityContext({ projectDir: cwd, sessionId: original }, () => mcp(cwd, "tasks.manage", { action: "create-task", draft }));
+  const task = created.tasks.find(item => item.title === draft.title);
+  assert.deepEqual(task.sessionTarget, { sessionId: original, createSession: false });
+  await withSecurityContext({ projectDir: cwd, sessionId: other }, () => mcp(cwd, "tasks.manage", { action: "update-task", taskId: task.id, draft: { ...draft, title: "Edited after switching" }, sessionTarget: { sessionId: other, createSession: false } }));
+  await destroyAllRpcSessions();
+  assert.equal(getRpcSession(original), undefined);
+  await runtime.startPiTasksProject({ cwd });
+  await waitFor(() => ui.readPiTasksConfig(cwd).runs.some(run => run.status !== "queued"), 30000);
+  await runtime.stopPiTasksProject({ cwd });
+  let run = ui.readPiTasksConfig(cwd).runs[0];
+  assert.equal(run.status, "success", JSON.stringify(run));
+  assert.equal(run.trigger, "auto"); assert.equal(run.delivery, "current-session"); assert.equal(run.sessionId, original);
+  assert.match(run.message, /fixture-reply/);
+  assert.ok(getRpcSession(original)); assert.equal(getRpcSession(other), undefined);
+  assert.match(JSON.stringify(provider.requests.at(-1)), /Reply 123 in the original conversation/);
+  run = await runtime.runPiTask({ cwd, taskId: task.id });
+  assert.equal(run.status, "success"); assert.equal(run.trigger, "manual"); assert.equal(run.sessionId, original);
+  const blank = randomUUID();
+  const blankConfig = await mcp(cwd, "tasks.manage", { action: "create-task", draft: { ...draft, title: "Blank target" }, sessionTarget: { sessionId: blank, createSession: true } });
+  const blankTask = blankConfig.tasks.find(item => item.title === "Blank target");
+  const blankRun = await runtime.runPiTask({ cwd, taskId: blankTask.id });
+  assert.equal(blankRun.status, "success"); assert.ok(await resolveSessionPath(blank));
+  assert.deepEqual(ui.readPiTasksConfig(cwd).tasks.find(item => item.id === blankTask.id).sessionTarget, { sessionId: blank, createSession: false });
+  const missing = await mcp(cwd, "tasks.manage", { action: "create-task", draft: { ...draft, title: "Missing target" }, sessionTarget: { sessionId: randomUUID(), createSession: false } });
+  const missingRun = await runtime.runPiTask({ cwd, taskId: missing.tasks.find(item => item.title === "Missing target").id });
+  assert.equal(missingRun.status, "error"); assert.match(missingRun.message, /目标会话不存在/);
+});
+
+test("busy session tasks postpone without failure or deletion; stopping cancels and waits for accepted Agent work", async t => {
+  const cwd = project("session-stop"), data = taskData(cwd);
+  const task = ui.createPiTask(cwd, { title: "Busy", mode: "agent", prompt: "Run", scheduleKind: "once", onceAt: "2020-01-01T00:00:00Z", delivery: "current-session" }, { sessionId: "original", createSession: false }).tasks.find(item => item.title === "Busy");
+  const { updateStoredTask } = await import("./task-domain.ts");
+  updateStoredTask(cwd, task.id, { deleteAfterRun: true });
+  const registry = globalThis.__pinoryExtensionHostApi;
+  let onUpdate, cancellation, mode = "busy", calls = 0;
+  globalThis.__pinoryExtensionHostApi = { get(options) {
+    const api = registry.get(options);
+    return { ...api, agent: { ...api.agent, start: async request => {
+      calls++; onUpdate = request.onUpdate;
+      assert.equal(request.sessionId, "original"); assert.equal(request.createSession, false);
+      return { id: "work", sessionId: "original", status: mode === "busy" ? "failed" : "running", error: mode === "busy" ? "会话正在执行，请等待完成后再发起 App 工作" : undefined };
+    }, cancel: async () => new Promise(resolve => { cancellation = () => { const work = { id: "work", sessionId: "original", status: "cancelled" }; onUpdate(work); resolve(work); }; }) } };
+  } };
+  t.after(async () => { cancellation?.(); await runtime.stopPiTasksProject({ cwd }); globalThis.__pinoryExtensionHostApi = registry; });
+  await runtime.startPiTasksProject({ cwd });
+  await waitFor(() => ui.readPiTasksConfig(cwd).runs.some(run => run.status === "skipped"));
+  await runtime.stopPiTasksProject({ cwd });
+  let current = ui.readPiTasksConfig(cwd);
+  assert.equal(current.tasks.find(item => item.id === task.id).failureCount, 0);
+  assert.ok(Date.parse(current.tasks.find(item => item.id === task.id).nextRunAt) > Date.now());
+  mode = "running";
+  writeJson(join(data, "state.json"), { tasks: { [task.id]: { nextRunAt: "2020-01-01T00:00:00Z", failureCount: 2 } } });
+  await runtime.startPiTasksProject({ cwd }); await waitFor(() => calls === 2);
+  let stopped = false;
+  const stopping = runtime.stopPiTasksProject({ cwd }).then(() => { stopped = true; });
+  await waitFor(() => cancellation); assert.equal(stopped, false);
+  cancellation(); await stopping;
+  current = ui.readPiTasksConfig(cwd);
+  assert.ok(current.tasks.some(item => item.id === task.id));
+  assert.equal(current.tasks.find(item => item.id === task.id).failureCount, 2);
+  assert.equal(current.runs[0].status, "skipped");
+  const saved = readFileSync(join(data, "runs.jsonl"), "utf8");
+  onUpdate({ id: "work", status: "completed", result: { content: [{ type: "text", text: "Late" }] } });
+  await delay(30); assert.equal(readFileSync(join(data, "runs.jsonl"), "utf8"), saved);
 });

@@ -297,7 +297,7 @@
                               <select v-model="taskDraft.delivery">
                                 <option value="headless">后台执行</option>
                                 <option value="new-session">新会话执行</option>
-                                <option v-if="taskDraft.executionMode !== 'loop'" value="current-session">当前会话执行</option>
+                                <option v-if="taskDraft.executionMode !== 'loop'" value="current-session">在绑定会话执行</option>
                               </select>
                             </label>
                             <label v-if="taskDraft.mode === 'reminder'">
@@ -361,16 +361,24 @@
 </template>
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch, nextTick } from "vue";
-import { createAppClient } from "../../../app-runtime/client";
+import { createAppClient, type AppHostContext } from "../../../app-runtime/client";
 import { useTaskManager } from "./task-manager";
 import TaskConditionsEditor from "./TaskConditionsEditor.vue";
 const dark = ref(false), active = ref(false);
+let hostContext: AppHostContext | undefined;
 const client = createAppClient({ name: "pinory-tasks",
-  init(context, theme) { dark.value = theme === "dark"; active.value = context.active; void loadTasksConfig(); },
-  changed(context, theme) { dark.value = theme === "dark"; const becameVisible = !active.value && context.active; active.value = context.active; if (becameVisible) void loadTasksConfig({silent: true}); },
+  init(context, theme) { hostContext = context; dark.value = theme === "dark"; active.value = context.active; void loadTasksConfig(); },
+  changed(context, theme) { hostContext = context; dark.value = theme === "dark"; const becameVisible = !active.value && context.active; active.value = context.active; if (becameVisible) void loadTasksConfig({silent: true}); },
   resourcesChanged() { void loadTasksConfig({silent: true}); },
 });
-const manager = useTaskManager({ panelVisible: active, callApi: body => client.call(body.action === "read-config" ? "tasks.read" : "tasks.manage", body) });
+const manager = useTaskManager({ panelVisible: active, callApi: body => {
+  const draft = body.draft as { mode?: string; delivery?: string; executionMode?: string } | undefined;
+  if (draft?.mode === "agent" && draft.delivery === "current-session" && draft.executionMode !== "loop") {
+    if (!hostContext?.sessionId) throw new Error("请先选择会话，再保存当前会话任务");
+    body = { ...body, sessionTarget: { sessionId: hostContext.sessionId, createSession: hostContext.sessionPending === true } };
+  }
+  return client.call(body.action === "read-config" ? "tasks.read" : "tasks.manage", body);
+} });
 const { tasksConfig, selectedPlanTaskId, newTaskText, taskDraft, taskMutationId, loopRunMutationId, editingTaskId, taskTitleDraft, deletingTaskId, planForm, isLoadingPlan, isSavingPlan, planError, planSaveStatus, isDreamPromptEditorOpen, taskChannelOptions, heartbeatTask, dreamTask, openUserTasks, completedUserTasks, openTaskItems, recurringUserTasks, visibleUserTasks, isTaskDraftVisible, selectedUserTaskPanelTitle, selectedUserTaskPanelCount, isUserTaskPanel, planMinutes, setPlanMinutes, taskStatusLabel, taskScheduleLabel, taskTimelineLabel, taskDraftSourceLabel, taskDraftEveryMinutes, setTaskDraftEveryMinutes, taskDraftOnceLocalValue, setTaskDraftOnceAt, setTaskDraftScheduleKind, setTaskDraftPreset, setTaskDraftCronExpr, setTaskDraftCronTz, normalizeTaskDraftSchedule, taskBadgeLabels, taskBadgeClass, hasActiveTaskRun, isExecutableTask, planRunsForTask, runStatusLabel, runTriggerLabel, runDeliveryLabel, runStatusClass, runTimeLabel, runDurationLabel, runMessagePreview, loopRunSummary, loopEventStatusLabel, loopEventPreview, isLoopRunExpanded, toggleLoopRunExpanded, canPauseLoopRun, canResumeLoopRun, canCancelLoopRun, loadTasksConfig, controlLoopRun, saveTasksConfig, resetDreamPrompt, createUserTask, createTaskDraftFromTask, confirmTaskDraft, cancelTaskDraft, setUserTaskCompletedFromEvent, startTaskTitleEdit, cancelTaskTitleEdit, saveTaskTitleEdit, startDeleteUserTask, cancelDeleteUserTask, confirmDeleteUserTask, taskSchedulePresetOptions } = manager;
 client.setTools([
  {name: "select_task", description: "Select a task or scheduler panel in this view", inputSchema: {type: "object", properties: {id: {type: "string"}}, required: ["id"]}, async execute(args) {

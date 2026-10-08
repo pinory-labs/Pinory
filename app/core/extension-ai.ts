@@ -42,6 +42,7 @@ function snapshotOrigin(options: ExtensionOriginOptions): Origin {
       (options.createSession !== undefined && typeof options.createSession !== "boolean")) throw new Error("Invalid Agent target");
   const parent = currentSecurityContext();
   const inheritedSession = parent && pathKey(parent.projectDir) === pathKey(options.projectDir) ? parent.sessionId : undefined;
+  if (!options.sessionId && !inheritedSession && options.createSession === false) throw new Error("没有可用的目标会话");
   const sessionId = options.sessionId || inheritedSession || randomUUID();
   let context: unknown;
   try {

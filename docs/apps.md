@@ -96,6 +96,8 @@ export async function handleMcp(request, context) {
 
 使用官方 `@modelcontextprotocol/ext-apps` 的 `App`。Pinory 的可选薄封装是 `resources/app-runtime/client.ts`，用于读取宿主上下文及通用宿主补充约定；它不实现第二套 UI 协议。
 
+MCP 工具参数、结果和 UI 上下文使用 JSON 数据。薄封装在发送时生成 JSON 快照，支持 Vue 等框架的响应式表单；函数、循环引用和其它非 JSON 值不得作为消息数据传递。
+
 ```ts
 import { createAppClient } from "../../../app-runtime/client.ts";
 const client = createAppClient({

@@ -46,6 +46,7 @@ export type Task = {
 	prompt: string;
 	schedule?: Schedule;
 	delivery: TaskDelivery;
+	sessionTarget?: { sessionId: string; createSession: boolean };
 	channelTarget: TaskChannelTarget;
 	channelNotificationTarget?: ChannelNotificationTarget;
 	executionMode: TaskExecutionMode;
@@ -178,6 +179,8 @@ export function normalizeCustomTask(raw: unknown): Task | null {
 		prompt,
 		schedule,
 		delivery: normalizeDeliveryForExecution(raw.delivery, kind, executionMode),
+		sessionTarget: isObject(raw.sessionTarget) && typeof raw.sessionTarget.sessionId === "string" && raw.sessionTarget.sessionId.trim()
+			? { sessionId: raw.sessionTarget.sessionId.trim(), createSession: raw.sessionTarget.createSession === true } : undefined,
 		channelTarget: normalizeChannelTarget(raw.channelTarget, kind),
 		channelNotificationTarget: normalizeChannelNotificationTarget(raw.channelNotificationTarget, normalizeChannelTarget(raw.channelTarget, kind)),
 		executionMode,

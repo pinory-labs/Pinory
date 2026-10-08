@@ -52,6 +52,7 @@ export type UiTaskRun = {
   projectCwd: string;
   projectKey: string;
   delivery: "current-session" | "headless" | "new-session" | "channel" | "none";
+  sessionId: string;
   executionMode: TaskExecutionMode;
   loopStepCount: number | null;
   loopOutcome: string;
@@ -78,6 +79,7 @@ export type UiTaskItem = {
   scheduleCronExpr: string;
   scheduleCronTz: string;
   delivery: TaskDelivery;
+  sessionTarget?: CustomTask["sessionTarget"];
   channelTarget: TaskChannelTarget;
   channelTargetLabel: string;
   executionMode: TaskExecutionMode;
@@ -164,7 +166,7 @@ export function writePiTasksSettings(projectDir: string, input: unknown): UiTask
   return readPiTasksConfig(projectDir);
 }
 
-export function createPiTask(projectDir: string, draftInput: unknown): UiTasksConfig {
+export function createPiTask(projectDir: string, draftInput: unknown, sessionTarget?: CustomTask["sessionTarget"]): UiTasksConfig {
   const normalizedProjectDir = resolve(projectDir);
   const draft = normalizePiTaskDraft(draftInput);
   const title = draft.title.trim();
@@ -185,6 +187,7 @@ export function createPiTask(projectDir: string, draftInput: unknown): UiTasksCo
     completed: false,
     schedule,
     delivery: deliveryFromDraft(draft, kind),
+    sessionTarget: deliveryFromDraft(draft, kind) === "current-session" ? requireSessionTarget(sessionTarget) : undefined,
     channelTarget: channelTargetFromDraft(draft, kind),
     channelNotificationTarget: channelNotificationTargetFromDraft(normalizedProjectDir, draft, kind),
     executionMode: executionModeFromDraft(draft, kind),
@@ -282,7 +285,7 @@ export function normalizePiTaskDraft(value: unknown): UiTaskDraft {
   };
 }
 
-export function updatePiTask(projectDir: string, taskId: string, patch: JsonObject): UiTasksConfig {
+export function updatePiTask(projectDir: string, taskId: string, patch: JsonObject, sessionTarget?: CustomTask["sessionTarget"]): UiTasksConfig {
   const normalizedProjectDir = resolve(projectDir);
   const safeTaskId = safeId(taskId);
   if (!safeTaskId) throw new Error("任务不存在");
@@ -302,6 +305,7 @@ export function updatePiTask(projectDir: string, taskId: string, patch: JsonObje
     task.prompt = kind === "agent" ? (draft.prompt.trim() || title) : "";
     task.schedule = schedule;
     task.delivery = deliveryFromDraft(draft, kind);
+    task.sessionTarget = task.delivery === "current-session" ? requireSessionTarget(task.sessionTarget ?? sessionTarget) : undefined;
     task.channelTarget = channelTargetFromDraft(draft, kind);
     task.channelNotificationTarget = channelNotificationTargetFromDraft(normalizedProjectDir, draft, kind);
     task.executionMode = executionModeFromDraft(draft, kind);
@@ -317,6 +321,11 @@ export function updatePiTask(projectDir: string, taskId: string, patch: JsonObje
   if (typeof patch.enabled === "boolean") changes.enabled = patch.enabled;
   updateStoredTask(normalizedProjectDir, safeTaskId, changes);
   return readPiTasksConfig(normalizedProjectDir);
+}
+
+function requireSessionTarget(target: CustomTask["sessionTarget"]): NonNullable<CustomTask["sessionTarget"]> {
+  if (!target?.sessionId?.trim()) throw new Error("当前会话任务缺少目标会话，请重新确认任务设置");
+  return { sessionId: target.sessionId.trim(), createSession: target.createSession === true };
 }
 
 export function deletePiTask(projectDir: string, taskId: string): UiTasksConfig {
@@ -355,6 +364,7 @@ function toUiTask(task: CustomTask, state: TaskState | undefined, extra: Pick<Ui
     scheduleCronExpr: schedule.kind === "cron" && typeof schedule.expr === "string" ? schedule.expr : "",
     scheduleCronTz: schedule.kind === "cron" && typeof schedule.tz === "string" ? schedule.tz : "",
     delivery: task.delivery,
+    sessionTarget: task.sessionTarget,
     channelTarget: task.channelTarget,
     channelTargetLabel: channelTargetLabel(task),
     executionMode: task.executionMode,
@@ -433,6 +443,7 @@ function normalizeRun(value: unknown, projectDir: string): UiTaskRun | null {
     projectCwd: stringValue(value.projectCwd, projectDir),
     projectKey: stringValue(value.projectKey, projectKey(projectDir)),
     delivery: normalizeDelivery(value.delivery),
+    sessionId: stringValue(value.sessionId, ""),
     executionMode,
     loopStepCount: numberOrNull(value.loopStepCount),
     loopOutcome: typeof value.loopOutcome === "string" ? value.loopOutcome : "",
