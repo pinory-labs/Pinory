@@ -125,7 +125,10 @@ try {
     const settingsShot = resolve('reports/security-settings-' + suffix + '.png');
     await page.screenshot({ path: settingsShot, fullPage: true });
     assert.ok(layout.width <= 580 && layout.left >= -1 && layout.right <= width + 1);
-    assert.ok(layout.height <= Math.min(620, height - 40), 'Permissions must fit their own dialog and viewport: ' + JSON.stringify(layout));
+    const maxDialogHeight = width <= 600 ? height - 24 : Math.min(620, height - 40);
+    assert.ok(layout.height <= maxDialogHeight && layout.top >= 0 && layout.bottom <= height, 'Permissions must fit the shared dialog layout and viewport: ' + JSON.stringify(layout));
+    const footerLayout = await bounds(page.locator('.permission-settings-dialog .dialog-footer'));
+    assert.ok(footerLayout.top >= layout.top && footerLayout.bottom <= layout.bottom, 'Save and close must remain visible outside the scrolling body');
     assert.ok(layout.scrollWidth <= layout.clientWidth + 1);
     assert.equal(await settings.locator('.security-grant-row:visible').count(), 0);
     await settings.locator('.security-grants summary').click();

@@ -2,6 +2,8 @@ import { useProjectRequests } from "./app/project-requests";
 import { useAppWorkspace } from "./app/app-workspace";
 import ExtensionConfigForm from "./components/ExtensionConfigForm.vue";
 import HorizontalToolStrip from "./components/HorizontalToolStrip.vue";
+import AppsLauncher from "./components/AppsLauncher.vue";
+import DialogFrame from "./components/DialogFrame.vue";
 import ComposerPopover from "./components/ComposerPopover.vue";
 import { flattenConfigFields as flattenPluginSchemaFields, configFieldText as pluginConfigFieldTextValue, splitModelPatterns as splitPluginModelPatterns, type ExtensionConfigField as PluginSchemaField } from "./app/extension-config";
 import type { ExtensionConfigDeclaration } from "../shared/extension-config";
@@ -312,7 +314,7 @@ const thinkingLevelDescriptions: Record<string, string> = {
 
 export default defineComponent({
   name: "App",
-  components: { ExtensionConfigForm, HorizontalToolStrip, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings },
+  components: { ExtensionConfigForm, HorizontalToolStrip, AppsLauncher, DialogFrame, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings },
   setup() {
     const activeProjectId = ref("");
     const projectRequests = useProjectRequests(activeProjectId);
@@ -329,7 +331,7 @@ export default defineComponent({
 
     const isChatDrawerOpen = ref(false);
     const workspaceWidth = ref(window.innerWidth);
-    const { apps, appTabs, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, availableApps, pinnedApps, togglePinnedApp, appIsPinned, loadApps, openApp, closeApp,  handleAppInvalidated } = useAppWorkspace({
+    const { apps, appTabs, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, availableApps, pinnedApps, pinnedAppKeys, reorderApps, togglePinnedApp, appIsPinned, loadApps, openApp, closeApp,  handleAppInvalidated } = useAppWorkspace({
       projectId: activeProjectId,
       onCatalogLoaded: () => resetAppDrafts(),
       onActivate: () => {
@@ -7471,6 +7473,8 @@ export default defineComponent({
       toggleAppListView,
       availableApps,
       pinnedApps,
+      pinnedAppKeys,
+      reorderApps,
       appError,
       isAppsExpanded,
       isAllAppsOpen,

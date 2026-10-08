@@ -272,31 +272,13 @@
             </div>
 
           </section>
-            <section class="apps-section" aria-label="常用应用">
-              <div class="apps-section-head">
-                <button type="button" class="apps-section-toggle" :aria-expanded="isAppsExpanded" @click="isAppsExpanded = !isAppsExpanded">
-                  <svg class="apps-section-chevron" :class="{ collapsed: !isAppsExpanded }" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
-                  <span>常用应用</span><span class="apps-count">{{ (isAllAppsOpen ? availableApps : pinnedApps).length }}</span>
-                </button>
-                <div class="apps-section-actions">
-                  <button type="button" class="apps-view-button" :aria-label="appListView === 'list' ? '切换为图标视图' : '切换为列表视图'" :title="appListView === 'list' ? '切换为图标视图' : '切换为列表视图'" @click="toggleAppListView">
-                    <svg v-if="appListView === 'list'" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg>
-                    <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>
-                  </button>
-                  <button type="button" class="apps-all-button" :class="{ active: isAllAppsOpen }" :aria-pressed="isAllAppsOpen" @click="isAllAppsOpen = !isAllAppsOpen; isAppsExpanded = true">{{ isAllAppsOpen ? '常用' : '全部' }}</button>
-                </div>
-              </div>
-              <div v-if="isAppsExpanded" class="apps-list" :class="'apps-view-' + appListView" :aria-label="appListView === 'list' ? '应用列表' : '应用图标'">
-                <div v-for="app in (isAllAppsOpen ? availableApps : pinnedApps)" :key="app.key" class="app-list-row" :class="{ active: activeAppKey === app.key }">
-                  <button type="button" class="app-list-item" :title="app.label" :aria-label="'打开 ' + app.label" :aria-current="activeAppKey === app.key ? 'page' : undefined" @click="void openApp(app)">
-                    <AppIcon :icon="app.icon" /><span class="app-list-copy"><span class="app-list-label">{{ app.label }}</span><span class="app-list-caption">{{ app.packageName === app.label ? app.packageId : app.packageName }}</span></span>
-                  </button>
-                  <button type="button" class="app-list-state" :class="{ pinned: appIsPinned(app) }" :aria-label="appIsPinned(app) ? '取消固定 ' + app.label : '固定 ' + app.label" :aria-pressed="appIsPinned(app)" :title="appIsPinned(app) ? '取消固定' : '固定到常用'" @click="togglePinnedApp(app)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 3 6 0-1 6 4 4H6l4-4-1-6Zm3 10v8"/></svg></button>
-                </div>
-                <div v-if="(isAllAppsOpen ? availableApps : pinnedApps).length === 0" class="apps-empty"><AppIcon/><strong>{{ isAllAppsOpen ? '暂无可用应用' : '还没有常用应用' }}</strong><span>{{ isAllAppsOpen ? '在扩展中添加或启用应用' : '点击「全部」选择要固定的应用' }}</span></div>
-                <span v-if="appError" class="apps-error">{{ appError }}</span>
-              </div>
-            </section>
+          <AppsLauncher
+            :apps="isAllAppsOpen ? availableApps : pinnedApps" :pinned-keys="pinnedAppKeys" :active-key="activeAppKey"
+            :view="appListView" :expanded="isAppsExpanded" :all="isAllAppsOpen" :error="appError"
+            @open="void openApp($event)" @toggle-pin="togglePinnedApp" @reorder="reorderApps"
+            @toggle-expanded="isAppsExpanded = !isAppsExpanded" @expand="isAppsExpanded = true"
+            @toggle-view="toggleAppListView" @toggle-all="isAllAppsOpen = !isAllAppsOpen; isAppsExpanded = true"
+          />
 
           </div>
 
@@ -931,15 +913,19 @@
                 ></textarea>
               </div>
               <div class="composer-submit-column">
-                <div class="composer-submit-row">
-                  <button v-if="isStreaming" class="guide-button" type="button" title="引导当前生成" @click="sendSteer">引导</button>
-                  <button v-if="isStreaming" class="follow-button" type="button" title="排队到当前生成之后" @click="sendFollowUp">跟进</button>
-                  <button v-else class="send-button" type="submit">发送</button>
-                </div>
+                <button v-if="isStreaming" class="stop-inline-button" type="button" title="停止生成" :disabled="isStoppingGeneration" @click="stopGeneration">
+                  <svg viewBox="0 0 10 10" aria-hidden="true">
+                    <rect x="1.5" y="1.5" width="7" height="7" rx="1.5"></rect>
+                  </svg>
+                  <span>{{ isStoppingGeneration ? '停止中' : '停止' }}</span>
+                </button>
+                <button v-else class="send-button" type="submit">发送</button>
               </div>
             </div>
             <div class="composer-footer">
               <HorizontalToolStrip label="消息选项">
+                <button v-if="isStreaming" class="composer-tool-button" type="button" title="引导当前生成" @click="sendSteer">引导</button>
+                <button v-if="isStreaming" class="composer-tool-button" type="button" title="排队到当前生成之后" @click="sendFollowUp">跟进</button>
                 <button class="composer-icon-button" type="button" title="添加图片" @click="openFilePicker('image/*')">
                   <svg viewBox="0 0 24 24" aria-hidden="true">
                     <rect x="3" y="3" width="18" height="18" rx="2"></rect>
@@ -1025,12 +1011,7 @@
                   </svg>
                   <span>{{ isCompacting ? '总结中...' : '总结' }}</span>
                 </button>
-                <button v-if="isStreaming" class="composer-tool-button stop-inline-button" type="button" title="停止生成" :disabled="isStoppingGeneration" @click="stopGeneration">
-                  <svg viewBox="0 0 10 10" aria-hidden="true">
-                    <rect x="1.5" y="1.5" width="7" height="7" rx="1.5"></rect>
-                  </svg>
-                  <span>{{ isStoppingGeneration ? '停止中' : '停止' }}</span>
-                </button>
+
               </HorizontalToolStrip>
             </div>
             </form>
@@ -1147,34 +1128,15 @@
         </section>
       </div>
 
-      <div v-if="activeDialog" class="dialog-backdrop" @click.self="closeDialog">
-        <section class="dialog" :class="{ 'model-settings-dialog': activeDialog === 'modelManager', 'permission-settings-dialog': activeDialog === 'settings' }">
-          <header>
-            <span class="dialog-title-block">
-              <strong v-if="activeDialog === 'newSession'">新建空白会话</strong>
-              <strong v-else-if="activeDialog === 'modelManager'">模型</strong>
-              <strong v-else-if="activeDialog === 'skillManager'">扩展</strong>
-              <strong v-else-if="activeDialog === 'settings'">AI 操作权限</strong>
-              <strong v-else-if="activeDialog === 'fork'">从当前消息分叉</strong>
-              <strong v-else>总结会话</strong>
-              <code v-if="activeDialog === 'modelManager'">~/.pi/models.json</code>
-              <code v-else-if="activeDialog === 'skillManager'">{{ activeProject.path }}</code>
-            </span>
-            <span class="dialog-header-actions">
-              <button
-                v-if="activeDialog === 'settings'"
-                class="primary dialog-save-button"
-                type="button"
-                :disabled="isSavingExecutionPolicy"
-                @click="void saveExecutionPolicySettings()"
-              >
-                {{ isSavingExecutionPolicy ? '保存中' : '保存权限设置' }}
-              </button>
-              <button type="button" @click="closeDialog">关闭</button>
-            </span>
-          </header>
-
-          <div class="dialog-body">
+      <DialogFrame
+        v-if="activeDialog" :key="activeDialog"
+        :title="activeDialog === 'modelManager' ? '模型' : activeDialog === 'skillManager' ? '扩展' : activeDialog === 'settings' ? 'AI 操作权限' : activeDialog === 'fork' ? '从当前消息分叉' : activeDialog === 'newSession' ? '新建空白会话' : '总结会话'"
+        :subtitle="activeDialog === 'settings' || activeDialog === 'skillManager' ? activeProject.name : activeDialog === 'modelManager' ? '管理供应商、模型与默认设置' : undefined"
+        :settings="['modelManager', 'skillManager', 'settings'].includes(activeDialog)"
+        :wide="activeDialog === 'modelManager' || activeDialog === 'skillManager'"
+        :panel-class="activeDialog === 'modelManager' ? 'model-settings-dialog' : activeDialog === 'skillManager' ? 'extension-settings-dialog' : activeDialog === 'settings' ? 'permission-settings-dialog' : undefined"
+        @close="closeDialog"
+      >
             <template v-if="activeDialog === 'modelManager'">
               <div class="manager-layout model-manager" :inert="isDeletingModelProvider">
                 <aside class="manager-list model-manager-sidebar">
@@ -2140,10 +2102,12 @@
               <div class="list-row"><strong>项目</strong><span>{{ activeProject.name }}</span></div>
               <div class="list-row"><strong>路径</strong><span>{{ activeProject.path }}</span></div>
             </template>
-          </div>
-
-          <footer v-if="activeDialog !== 'settings'">
-            <template v-if="activeDialog === 'modelManager'">
+          <template #footer>
+            <template v-if="activeDialog === 'settings'">
+              <button type="button" @click="closeDialog">关闭</button>
+              <button class="primary dialog-save-button" type="button" :disabled="isSavingExecutionPolicy" @click="void saveExecutionPolicySettings()">{{ isSavingExecutionPolicy ? '保存中' : '保存权限设置' }}</button>
+            </template>
+            <template v-else-if="activeDialog === 'modelManager'">
               <span v-if="modelSaveStatus" class="dialog-status" :class="{ error: modelSaveStatus.includes('失败') }">{{ modelSaveStatus }}</span>
               <button type="button" :disabled="isDeletingModelProvider" @click="closeDialog">关闭</button>
               <button
@@ -2175,9 +2139,8 @@
               <button v-else-if="activeDialog === 'fork'" class="primary" type="button" @click="void cloneSession()">克隆当前</button>
               <button v-else class="primary" type="button" @click="closeDialog">确认</button>
             </template>
-          </footer>
-        </section>
-      </div>
+          </template>
+      </DialogFrame>
       <ComposerPopover
         v-if="isComposerPopoverOpen"
         :anchor="composerPopoverAnchor"

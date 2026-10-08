@@ -82,11 +82,9 @@ onBeforeUnmount(() => observer?.disconnect());
 .tool-strip-viewport::-webkit-scrollbar { display: none; }
 .tool-strip-content { display: flex; align-items: center; gap: 4px; width: max-content; }
 .tool-strip-content :deep(> *) { flex: 0 0 auto; }
-.tool-strip-arrow { display: flex; flex: 0 0 18px; align-items: center; justify-content: center; width: 18px; height: 28px; padding: 0; border-radius: 4px; color: #64748b; background: transparent; }
+.tool-strip-arrow { display: flex; flex: 0 0 18px; align-items: center; justify-content: center; width: 18px; height: 28px; padding: 0; border-radius: 4px; color: var(--ui-text-muted); background: transparent; }
 .tool-strip-arrow.hidden { visibility: hidden; }
-.tool-strip-arrow:hover { color: #1f2937; background: #eef2f7; }
-.tool-strip-arrow:focus-visible { outline: 2px solid #0d9488; outline-offset: -2px; }
+.tool-strip-arrow:hover { color: var(--ui-text); background: var(--ui-hover); }
+.tool-strip-arrow:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -2px; }
 .tool-strip-arrow svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-:global(.app-shell.dark) .tool-strip-arrow { color: #94a3b8; }
-:global(.app-shell.dark) .tool-strip-arrow:hover { color: #f3f4f6; background: #243047; }
 </style>

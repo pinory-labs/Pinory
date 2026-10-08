@@ -25,7 +25,8 @@ export function useAppWorkspace(options: {
   }
   const appDirty = ref<Record<string, boolean>>({});
   const closeConfirmAppKey = ref("");
-  const pinnedAppsRevision = ref(0);
+  const pinnedAppKeys = ref(new Set<string>());
+  const appOrderKeys = ref<string[]>([]);
   const openingApps = new Map<string, Promise<void>>();
   let projectRevision = 0;
   let appCatalogRequest = 0;
@@ -43,21 +44,39 @@ export function useAppWorkspace(options: {
   projectRevision++;
   for (const tab of [...appTabs.value]) void closeApp(tab.definition.key, true);
   });
-  const availableApps = computed(() => apps.value.filter((item) => item.available && item.enabled));
-  const pinnedAppKeys = computed(() => {
-    void pinnedAppsRevision.value;
-    if (!activeProjectId.value || typeof window === "undefined") return new Set<string>();
+  function readPreference(key: string): string[] {
+    if (typeof window === "undefined") return [];
     try {
-      const stored = window.localStorage.getItem(`pinory.pinnedApps.${activeProjectId.value}`);
-      const raw = stored === null ? [] : JSON.parse(stored);
-      return new Set(Array.isArray(raw) ? raw.filter((item): item is string => typeof item === "string") : []);
-    } catch { return new Set<string>(); }
+      const raw: unknown = JSON.parse(window.localStorage.getItem(key) ?? "[]");
+      return Array.isArray(raw) ? [...new Set(raw.filter((item): item is string => typeof item === "string"))] : [];
+    } catch { return []; }
+  }
+  watch(activeProjectId, projectId => {
+    pinnedAppKeys.value = new Set(readPreference(`pinory.pinnedApps.${projectId}`));
+    appOrderKeys.value = readPreference(`pinory.apps.order.${projectId}`);
+  }, { immediate: true, flush: "sync" });
+  const availableApps = computed(() => {
+    const rank = new Map(appOrderKeys.value.map((key, index) => [key, index]));
+    return apps.value.filter(item => item.available && item.enabled)
+      .sort((a, b) => (rank.get(a.key) ?? rank.size) - (rank.get(b.key) ?? rank.size));
   });
   const pinnedApps = computed(() => availableApps.value.filter((item) => pinnedAppKeys.value.has(item.key)));
   function savePinnedAppKeys(keys: Set<string>) {
     if (!activeProjectId.value || typeof window === "undefined") return;
+    pinnedAppKeys.value = keys;
     try { window.localStorage.setItem(`pinory.pinnedApps.${activeProjectId.value}`, JSON.stringify([...keys])); } catch { /* Preferences may be unavailable. */ }
-    pinnedAppsRevision.value++;
+  }
+  function reorderApps(key: string, targetKey: string) {
+    const keys = availableApps.value.map(app => app.key);
+    const source = keys.indexOf(key), target = keys.indexOf(targetKey);
+    if (source < 0 || target < 0 || source === target) return;
+    keys.splice(source, 1); keys.splice(target, 0, key);
+    // Retain the position of temporarily disabled or unavailable Apps.
+    const visible = new Set(keys);
+    let next = 0;
+    const ordered = [...new Set([...appOrderKeys.value, ...keys])].map(item => visible.has(item) ? keys[next++]! : item);
+    appOrderKeys.value = ordered;
+    try { window.localStorage.setItem(`pinory.apps.order.${activeProjectId.value}`, JSON.stringify(ordered)); } catch { /* Keep the order for this visit if storage is unavailable. */ }
   }
   function togglePinnedApp(app: AppDefinition) {
     const keys = new Set(pinnedAppKeys.value);
@@ -151,5 +170,5 @@ export function useAppWorkspace(options: {
     const tab = appTabs.value.find(item => item.definition.key === app.key);
     if (tab) tab.navigation = { ...navigation, revision: (tab.navigation?.revision ?? 0) + 1 };
   }
-  return { navigateApp, apps, appTabs, appConnections, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, availableApps, pinnedAppKeys, pinnedApps, togglePinnedApp, appIsPinned, loadApps, openApp, closeApp, handleAppInvalidated };
+  return { navigateApp, apps, appTabs, appConnections, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, availableApps, pinnedAppKeys, pinnedApps, togglePinnedApp, appIsPinned, reorderApps, loadApps, openApp, closeApp, handleAppInvalidated };
 }
