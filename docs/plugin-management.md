@@ -56,7 +56,7 @@
 
 宿主业务 API 使用顶层 `serverApis`，后台项目服务使用顶层 `projectServices`，Pi 原生入口使用 `runtimeEntries`。两类扩展共用处理器签名和服务生命周期，参见 [后端 API 与项目服务](apps.md#后端-api-与项目服务)。Server API 的 `context.extensionKind` 区分 `"plugin"` 和 `"app"`，`context.extensionId` 表示包 ID。
 
-Node 宿主 SDK 位于 `resources/plugin-runtime/pinory-host.ts`。处理器和项目服务优先使用宿主注入的 `pinory`；其他运行入口可用 `getPinoryHostApi(pluginId, cwd)`。后台进程、命令和 MCP 通过受控 SDK 启动，停止时释放计时器、连接和进程。项目移除、扩展停用、重载及 Pinory 退出由宿主协调生命周期。
+Node 宿主 SDK 位于 `resources/plugin-runtime/pinory-host.ts`。使用宿主能力时，处理器和项目服务优先使用注入的 `pinory`；其他运行入口可用 `getPinoryHostApi(pluginId, cwd)`。插件业务可以直接使用普通 Node 能力，不必将内部文件操作改成宿主 API。需要 Pinory 托管执行、授权或生命周期的进程、命令和 MCP 使用对应 SDK；这些入口按实际能力检查权限。JSON/HTTP 业务请求不重复申请插件加载权限。扩展停止时释放自己创建的计时器、连接和进程，项目移除、扩展停用、重载及 Pinory 退出由宿主协调生命周期。
 
 ## 权限和数据
 

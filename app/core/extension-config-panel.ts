@@ -20,11 +20,11 @@ export async function runExtensionConfigPanelProcess(options: {
   const dataDecision = evaluateExecutionRequest(dataRequest);
   if (dataDecision.effect === "deny") throw new ExecutionPolicyError(dataDecision, dataRequest);
   const constraints = { cwd: dataDir, timeoutMs: panel.timeoutMs ?? 120_000, maxOutputBytes: 2 * 1024 * 1024 };
-  const authorization = await authorizeExecutionAsync({ projectDir, capability: options.kind === "app" ? "app-run" : "plugin-run", source: "rpc",
-    operation: `${options.kind}.config-panel.rpc`, resourceKind: options.kind, resource: entryPath, background: false,
+  const authorization = await authorizeExecutionAsync({ projectDir, capability: "command-execute", source: options.kind,
+    operation: `${options.kind}.config-panel.rpc`, resourceKind: "command", command: process.execPath, background: false,
     extensionKind: options.kind, extensionId: options.id, directoryAccess: options.directoryAccess,
     extensionDataScopes: options.dataScopes, extensionInstallationScope: options.installationScope,
-    chain: options.id ? [{ kind: options.kind, id: options.id }] : undefined,
+    chain: [{ kind: "project", id: projectDir }, { kind: options.kind, id: options.id }],
     constraints });
   ensureExtensionDataDirectory(projectDir, options.id, options.kind);
   const result = await new ExecutionRunner(getSecurityRuntime(projectDir).broker).run({ executable: process.execPath,

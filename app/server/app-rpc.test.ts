@@ -21,9 +21,15 @@ function project(name: string) { const directory = join(root, name); mkdirSync(d
 function install(directory: string) {
   const app = join(directory, ".pi/apps/rpc-fixture"); mkdirSync(join(app, "ui"), { recursive: true });
   writeFileSync(join(app, "ui/index.html"), "<main>fixture</main>");
-  writeFileSync(join(app, "api.mjs"), "export function echo({body, context}) { return {body, project: context.projectDir, id: context.extensionId, kind: context.extensionKind}; }");
+  writeFileSync(join(app, "api.mjs"), `
+    export function echo({body, context}) { return {body, project: context.projectDir, id: context.extensionId, kind: context.extensionKind}; }
+    export async function managed({context}) {
+      await context.pinory.security.enforceExecution({capability: "file-write", source: "plugin", resource: context.projectDir});
+      return {ok: true};
+    }
+  `);
   writeFileSync(join(app, "app.json"), JSON.stringify({ id: "rpc-fixture", apps: [{ id: "main", label: "Fixture", entry: "ui/index.html", adapterVersion: 1, instanceScope: "project", storageVersion: 1 }],
-    serverApis: { echo: { entry: "api.mjs", handler: "echo" } } }));
+    serverApis: { echo: { entry: "api.mjs", handler: "echo" }, managed: { entry: "api.mjs", handler: "managed" } } }));
 }
 async function serve(t: test.TestContext, directory: string) {
   const server = createServer((request, response) => { void handleAppApi({ request, response,
@@ -52,21 +58,69 @@ test("App RPC binds identity and project to the connection and rejects undeclare
   assert.equal((await post(expired.token, { apiId: "echo", body: {} })).status, 410);
 });
 
-test("App RPC still requires execution authorization and closing cancels pending approval", async t => {
+test("App RPC transport does not request load approval in manual mode", { timeout: 5000 }, async t => {
+  const directory = project("manual-rpc"); install(directory);
+  writeProjectRuntimeSettings(directory, { approvalMode: "manual" });
+  const post = await serve(t, directory);
+  const opened = openAppConnection(directory, "p", "rpc-fixture:main");
+  t.after(() => closeAppConnection(opened.token));
+  for (let i = 0; i < 3; i++) {
+    const response = await post(opened.token, { apiId: "echo", body: { value: i } });
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).result.body, { value: i });
+  }
+  assert.equal(getSecurityRuntime(directory).approvals.list().length, 0);
+});
+
+test("App host capability calls still require operation approval and closing cancels it", async t => {
   const directory = project("approval"); install(directory);
   writeProjectRuntimeSettings(directory, { approvalMode: "manual" });
   const post = await serve(t, directory);
   const opened = openAppConnection(directory, "p", "rpc-fixture:main");
-  const pending = post(opened.token, { apiId: "echo", body: {} });
+  const pending = post(opened.token, { apiId: "managed", body: {} });
   const queue = getSecurityRuntime(directory).approvals;
   for (let attempt = 0; queue.list().length === 0 && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(queue.list().length, 1);
+  assert.equal(queue.list()[0]!.request.capability, "fs.write");
   assert.equal(queue.list()[0]!.request.principal.chain.at(-1)?.kind, "app");
   closeAppConnection(opened.token);
   const denied = await pending;
   assert.equal(denied.status, 400);
   assert.match((await denied.json()).error, /取消/);
   assert.equal(queue.list().length, 0);
+});
+
+test("Files App uploads, downloads and previews its own files without transport or filesystem approval", { timeout: 10_000 }, async t => {
+  const directory = project("manual-files");
+  writeProjectRuntimeSettings(directory, { approvalMode: "manual" });
+  const server = createServer((request, response) => { void handleAppApi({ request, response,
+    url: new URL(request.url!, "http://localhost"), findProject: id => id === "p" ? { id, path: directory } : undefined,
+    readBody: async () => ({}) }); });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const opened = openAppConnection(directory, "p", "pinory-files:files");
+  t.after(async () => {
+    closeAppConnection(opened.token);
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const path = new URL(opened.sourceUrl, origin).pathname + "_api/files";
+  const payload = "uploaded by the Files App";
+  const uploaded = await fetch(`${origin}${path}?operation=upload&name=note.txt&directory=`, {
+    method: "POST", headers: { "content-type": "application/octet-stream" }, body: payload, signal: AbortSignal.timeout(3000) });
+  assert.equal(uploaded.status, 200, await uploaded.text());
+  assert.equal(readFileSync(join(directory, "note.txt"), "utf8"), payload);
+  const preview = await fetch(`${origin}${path}?operation=preview&path=note.txt`, { signal: AbortSignal.timeout(3000) });
+  assert.equal(preview.status, 200);
+  assert.equal((await preview.json()).content, payload);
+  const download = await fetch(`${origin}${path}?operation=download&path=note.txt`, { signal: AbortSignal.timeout(3000) });
+  assert.equal(download.status, 200);
+  assert.match(download.headers.get("content-disposition")!, /attachment/);
+  assert.equal(await download.text(), payload);
+  assert.equal(getSecurityRuntime(directory).approvals.list().length, 0);
+  closeAppConnection(opened.token);
+  const closed = await fetch(`${origin}${path}?operation=download&path=note.txt`);
+  assert.equal(closed.status, 410);
 });
 
 test("the task App owns its configuration and data, and settings writes preserve its connection", async t => {

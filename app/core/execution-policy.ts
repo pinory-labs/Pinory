@@ -52,6 +52,10 @@ export type ExecutionRequest = {
 
 export type ExecutionDecision = { effect: "allow" | "deny" | "ask"; reason?: string };
 
+type ExecutionContextRequest = Pick<ExecutionRequest,
+  "projectDir" | "constraints" | "chain" | "background" | "parentRequestId" | "signal" |
+  "directoryAccess" | "extensionId" | "extensionKind" | "extensionDataScopes" | "extensionInstallationScope" | "directoryRoot">;
+
 export class ExecutionPolicyError extends Error {
   readonly decision: ExecutionDecision;
   readonly request: ExecutionRequest;
@@ -107,9 +111,8 @@ export function evaluateExecutionRequest(
 }
 
 export function enforceExecution(request: ExecutionRequest): void {
-  request = bindExecutionContext(request);
   const settings = readProjectRuntimeSettings(request.projectDir);
-  request = applyDirectoryAccessBoundary(request, settings);
+  request = resolveExecutionContext(request, settings);
   const projectDecision = evaluateExecutionRequest(request, settings);
   if (projectDecision.effect !== "allow") {
     recordExecutionAudit({ request, decision: projectDecision });
@@ -135,9 +138,8 @@ export async function enforceExecutionAsync(request: ExecutionRequest): Promise<
  * consumed once and then accidentally re-authorizing a different request.
  */
 export async function authorizeExecutionAsync(request: ExecutionRequest): Promise<AuthorizedExecution> {
-  request = bindExecutionContext(request);
   const settings = readProjectRuntimeSettings(request.projectDir);
-  request = applyDirectoryAccessBoundary(request, settings);
+  request = resolveExecutionContext(request, settings);
   const projectDecision = evaluateExecutionRequest(request, settings);
   if (projectDecision.effect === "deny") {
     recordExecutionAudit({ request, decision: projectDecision });
@@ -163,7 +165,12 @@ export async function authorizeExecutionAsync(request: ExecutionRequest): Promis
   return { request: capabilityRequest, result };
 }
 
-function bindExecutionContext(request: ExecutionRequest): ExecutionRequest {
+/** Bind identity and constraints without requesting approval or granting a capability. */
+export function resolveExecutionContext<T extends ExecutionContextRequest>(request: T, settings = readProjectRuntimeSettings(request.projectDir)): T & ExecutionContextRequest {
+  return applyDirectoryAccessBoundary(bindExecutionContext(request), settings);
+}
+
+function bindExecutionContext<T extends ExecutionContextRequest>(request: T): T & ExecutionContextRequest {
   const parent = currentSecurityContext();
   if (!parent) return request;
   if (resolve(parent.projectDir) !== resolve(request.projectDir)) throw new Error("执行请求不能跨越当前授权项目");
@@ -173,7 +180,7 @@ function bindExecutionContext(request: ExecutionRequest): ExecutionRequest {
     const desired = constraints ?? {};
     const minimum = (a?: number, b?: number) => a === undefined ? b : b === undefined ? a : Math.min(a, b);
     const roots = desired.roots ?? inherited.roots;
-    if (inherited.roots?.length && roots?.some(root => !inherited.roots!.some(parentRoot => isSameOrInsideDirectory(parentRoot, root)))) throw new Error("子请求不能扩大授权根目录");
+    if (inherited.roots && roots?.some(root => !inherited.roots!.some(parentRoot => isSameOrInsideDirectory(parentRoot, root)))) throw new Error("子请求不能扩大授权根目录");
     constraints = { ...inherited, ...desired,
       runner: inherited.runner ?? desired.runner,
       roots,
@@ -190,7 +197,7 @@ function bindExecutionContext(request: ExecutionRequest): ExecutionRequest {
 }
 
 /** Resolve the declared extension scope against the active isolation roots. */
-export function applyDirectoryAccessBoundary(request: ExecutionRequest, settings: ProjectRuntimeSettings): ExecutionRequest {
+export function applyDirectoryAccessBoundary<T extends ExecutionContextRequest>(request: T, settings: ProjectRuntimeSettings): T & ExecutionContextRequest {
   const isolationRoots = intersectDirectoryRoots(request.constraints?.roots,
     settings.executionProfile === "isolated-strict" || settings.directoryRestriction === "project" ? [request.projectDir] : undefined);
   const scope = request.directoryAccess ?? "unrestricted";
@@ -227,7 +234,7 @@ function extensionDataRoots(projectDir: string, extensionId: string | undefined,
   return roots.filter((root): root is string => Boolean(root));
 }
 
-function principalExtensionId(request: ExecutionRequest): string | undefined {
+function principalExtensionId(request: Pick<ExecutionRequest, "chain">): string | undefined {
   const principal = [...(request.chain ?? [])].reverse().find(item => item.kind === "app" || item.kind === "plugin" || item.kind === "skill");
   return principal?.id;
 }

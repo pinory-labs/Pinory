@@ -187,7 +187,9 @@ Node SDK 是 `resources/plugin-runtime/pinory-host.ts`。`<sdk>` 是开发时对
 
 完整签名见 `app/core/extension-host-api.ts`。通道回复接口不是任意 Web 会话控制接口；目前没有通用模型供应商 API、事件总线或自动数据迁移服务。注册 Agent 工具和命令使用 [Pi 运行时合同](pi-runtime.md)，不要直接 import Pinory server 或 UI 内部模块。
 
-本地 Server API 是受信任的宿主 Node 代码。严格隔离或容器执行策略下，当前 JSON/HTTP 宿主 API 会拒绝执行，不能在宿主偷偷降级。通过 SDK 的操作会执行授权检查，但任意直接 `fs`、网络或子进程调用不会自动获得操作系统隔离。需要运行外部程序时使用 `pinory.security.runCommand/startCommand` 或受控后台服务；隔离限制不能靠声明字段实现。
+本地 Server API 是已启用扩展提供的受信任 Node 代码，JSON/HTTP 请求不再次申请扩展加载权限。业务可直接使用 Node 的 `fs`、网络和子进程能力；需要 Pinory 管理授权、执行环境或进程生命周期时，使用对应 SDK 能力。SDK 入口检查实际操作，不能拦截扩展的任意直接系统调用。直接创建的连接、计时器和子进程由扩展负责清理。
+
+严格隔离或继承的容器、系统沙箱执行约束下，当前 JSON/HTTP 宿主入口在导入模块前拒绝执行，不能降级到宿主。目录清单和上下文约束可限制受控调用，但不能代替操作系统隔离。
 
 ## 辅助面板与通道
 
@@ -215,7 +217,7 @@ const response = await fetch(url);
 // 也可把 URL 用于 img、audio、video 或下载链接。
 ```
 
-HTTP handler 的 `context` 额外有 Node `request`、`response`、`url`。宿主已绑定项目、扩展身份和调用约束，处理器自行验证业务参数、检查操作权限、生成响应并释放流。不得根据正文或 query 中的 projectId/cwd 改写项目。关闭连接会取消关联响应。通用 `onResourcesChanged` 回调用于通知宿主重新加载修改后的扩展资源。
+HTTP handler 的 `context` 额外有 Node `request`、`response`、`url`。宿主绑定项目、扩展身份和调用约束，处理器自行验证业务参数、执行业务、生成响应并释放流。上传、下载和预览不要求额外向宿主申请加载或文件操作权限；如调用受控宿主能力，其入口会检查相应权限。不得根据正文或 query 中的 projectId/cwd 改写项目。关闭连接会取消关联响应。通用 `onResourcesChanged` 回调用于通知宿主重新加载修改后的扩展资源。
 
 Bridge 还提供 `compose(text)` 将文字插入聊天草稿、`close()` 请求关闭当前标签；不自动发送消息。初始化带当前 `project` 和可选 `navigation`，导航变化通过事件通知。文件引用就是 App 生成文字后调用 compose，Core 不处理文件 App 专属事件。
 

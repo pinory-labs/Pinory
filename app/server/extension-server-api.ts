@@ -2,9 +2,10 @@ import { statSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { agentDir } from "../core/paths.ts";
-import { authorizeExecutionAsync } from "../core/execution-policy.ts";
+import { resolveExecutionContext } from "../core/execution-policy.ts";
+import { readProjectRuntimeSettings } from "../core/project-settings.ts";
 import { resolveExtensionRuntimeEntry } from "../core/extension-assets.ts";
-import { withSecurityContext } from "../core/security/context.ts";
+import { currentSecurityContext, withSecurityContext, type SecurityExecutionContext } from "../core/security/context.ts";
 import type { DirectoryAccessScope, ExtensionDataScope } from "../shared/extension-scope.ts";
 import { createExtensionHostApi, type ExtensionServerApiHandler, type ExtensionServerApiRequest } from "../core/extension-host-api.ts";
 import { discoverExtensionResources } from "../core/extension-discovery.ts";
@@ -36,40 +37,28 @@ export async function callExtensionServerApi(options: {
   const kind = options.extensionKind ?? "plugin";
   const binding = findExtensionServerApi(options.projectDir, options.extensionId, options.apiId, kind);
   if (binding.api.transport === "http") throw new Error("HTTP server API requires HTTP transport");
-  const authorization = await authorizeExecutionAsync({
-    projectDir: options.projectDir,
-    capability: kind === "app" ? "app-run" : "plugin-run",
-    source: kind,
-    operation: `server-api.${options.apiId}`,
-    resourceKind: kind,
-    resource: `${options.extensionId}:${options.apiId}`,
-    chain: [{ kind: "project", id: options.projectDir }, { kind, id: options.extensionId, label: binding.extensionName }],
-    directoryAccess: options.boundary?.directoryAccess ?? binding.directoryAccess, extensionDataScopes: options.boundary?.dataScopes ?? binding.dataScopes,
-    extensionInstallationScope: binding.installationScope, extensionId: options.extensionId, extensionKind: kind, signal: options.signal
-  });
-  assertHostExecution(authorization.result.snapshot.effectiveConstraints.runner);
-  const moduleValue = await loadExtensionServerApiModule(binding.entryPath);
-  options.signal?.throwIfAborted();
-  options.validate?.();
-  const handler = moduleValue[binding.api.handler];
-  if (typeof handler !== "function") {
-    throw new Error(`${options.extensionId}.${options.apiId} handler export not found: ${binding.api.handler}`);
-  }
-  const hostApi = createExtensionHostApi({ extensionId: options.extensionId, cwd: options.projectDir, extensionKind: kind });
-  return await withSecurityContext({ projectDir: options.projectDir, chain: authorization.request.principal.chain, constraints: authorization.result.snapshot.effectiveConstraints, signal: options.signal }, () => (handler as ExtensionServerApiHandler)({
-    body: options.body,
-    context: {
-      projectDir: options.projectDir,
-      agentDir,
-      extensionId: options.extensionId,
-      apiId: options.apiId,
-      extensionKind: kind,
-      pinory: hostApi
+  const execution = serverApiExecutionContext(options, binding, kind);
+  return await withSecurityContext(execution, async () => {
+    execution.signal?.throwIfAborted();
+    const moduleValue = await loadExtensionServerApiModule(binding.entryPath);
+    execution.signal?.throwIfAborted();
+    options.validate?.();
+    const handler = moduleValue[binding.api.handler];
+    if (typeof handler !== "function") {
+      throw new Error(`${options.extensionId}.${options.apiId} handler export not found: ${binding.api.handler}`);
     }
-  }));
+    const hostApi = createExtensionHostApi({ extensionId: options.extensionId, cwd: options.projectDir, extensionKind: kind });
+    return await (handler as ExtensionServerApiHandler)({
+      body: options.body,
+      context: {
+        projectDir: options.projectDir, agentDir, extensionId: options.extensionId,
+        apiId: options.apiId, extensionKind: kind, pinory: hostApi
+      }
+    });
+  });
 }
 
-/** Dispatches an extension-owned HTTP API while keeping identity and policy in the host. */
+/** Dispatch enabled extension code; transport does not request a load capability. */
 export async function callExtensionHttpApi(options: {
   projectDir: string;
   extensionId: string;
@@ -90,45 +79,50 @@ export async function callExtensionHttpApi(options: {
   options.response.setHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS");
   options.response.setHeader("Access-Control-Expose-Headers", "Content-Type, Content-Disposition, Content-Length, Content-Range");
   if (options.request.method === "OPTIONS") { options.response.writeHead(204); options.response.end(); return; }
-  const authorization = await authorizeExecutionAsync({
-    projectDir: options.projectDir,
-    capability: kind === "app" ? "app-run" : "plugin-run",
-    source: kind,
-    operation: `server-api.${options.apiId}`,
-    resourceKind: kind,
-    resource: `${options.extensionId}:${options.apiId}`,
-    chain: [{ kind: "project", id: options.projectDir }, { kind, id: options.extensionId, label: binding.extensionName }],
-    directoryAccess: options.boundary?.directoryAccess ?? binding.directoryAccess,
-    extensionDataScopes: options.boundary?.dataScopes ?? binding.dataScopes,
-    extensionInstallationScope: binding.installationScope,
-    extensionId: options.extensionId,
-    extensionKind: kind,
-    signal: options.signal
+  const execution = serverApiExecutionContext(options, binding, kind);
+  await withSecurityContext(execution, async () => {
+    execution.signal?.throwIfAborted();
+    const moduleValue = await loadExtensionServerApiModule(binding.entryPath);
+    execution.signal?.throwIfAborted();
+    const handler = moduleValue[binding.api.handler];
+    if (typeof handler !== "function") throw new Error(`${options.extensionId}.${options.apiId} handler export not found: ${binding.api.handler}`);
+    const abort = () => options.response.destroy();
+    execution.signal?.addEventListener("abort", abort, { once: true });
+    options.response.once("close", () => execution.signal?.removeEventListener("abort", abort));
+    const hostApi = createExtensionHostApi({ extensionId: options.extensionId, cwd: options.projectDir, extensionKind: kind });
+    await (handler as (request: ExtensionServerApiRequest) => Promise<void> | void)({
+      body: {},
+      context: {
+        projectDir: options.projectDir, agentDir, extensionId: options.extensionId,
+        apiId: options.apiId, extensionKind: kind, pinory: hostApi,
+        request: options.request, response: options.response, url: options.url,
+        onResourcesChanged: options.onResourcesChanged
+      }
+    });
   });
-  assertHostExecution(authorization.result.snapshot.effectiveConstraints.runner);
-  const moduleValue = await loadExtensionServerApiModule(binding.entryPath);
-  const handler = moduleValue[binding.api.handler];
-  if (typeof handler !== "function") throw new Error(`${options.extensionId}.${options.apiId} handler export not found: ${binding.api.handler}`);
-  options.signal?.throwIfAborted();
-  const abort = () => options.response.destroy();
-  options.signal?.addEventListener("abort", abort, { once: true });
-  options.response.once("close", () => options.signal?.removeEventListener("abort", abort));
-  const hostApi = createExtensionHostApi({ extensionId: options.extensionId, cwd: options.projectDir, extensionKind: kind });
-  await withSecurityContext({ projectDir: options.projectDir, chain: authorization.request.principal.chain, constraints: authorization.result.snapshot.effectiveConstraints, signal: options.signal }, () => (handler as (request: ExtensionServerApiRequest) => Promise<void> | void)({
-    body: {},
-    context: {
-      projectDir: options.projectDir,
-      agentDir,
-      extensionId: options.extensionId,
-      apiId: options.apiId,
-      extensionKind: kind,
-      pinory: hostApi,
-      request: options.request,
-      response: options.response,
-      url: options.url,
-      onResourcesChanged: options.onResourcesChanged
-    }
-  }));
+}
+
+/** Identity/constraint propagation is separate from authorizing a host capability. */
+function serverApiExecutionContext(options: {
+  projectDir: string; extensionId: string; signal?: AbortSignal;
+  boundary?: { directoryAccess: DirectoryAccessScope; dataScopes?: ExtensionDataScope[] };
+}, binding: ReturnType<typeof findExtensionServerApi>, kind: "app" | "plugin"): SecurityExecutionContext {
+  const settings = readProjectRuntimeSettings(options.projectDir);
+  const parent = currentSecurityContext();
+  const chain = [...(parent?.chain ?? [{ kind: "project" as const, id: options.projectDir }])];
+  if (chain.at(-1)?.kind !== kind || chain.at(-1)?.id !== options.extensionId) {
+    chain.push({ kind, id: options.extensionId, label: binding.extensionName });
+  }
+  return withSecurityContext({ ...parent, projectDir: parent?.projectDir ?? options.projectDir, chain }, () => {
+    const request = resolveExecutionContext({
+      projectDir: options.projectDir, chain, signal: options.signal,
+      directoryAccess: options.boundary?.directoryAccess ?? binding.directoryAccess,
+      extensionDataScopes: options.boundary?.dataScopes ?? binding.dataScopes,
+      extensionInstallationScope: binding.installationScope, extensionId: options.extensionId, extensionKind: kind
+    }, settings);
+    assertHostExecution(settings.executionProfile === "isolated-strict" ? "isolated-strict" : request.constraints?.runner);
+    return { ...parent, projectDir: options.projectDir, chain: request.chain, constraints: request.constraints, signal: request.signal };
+  });
 }
 
 function findExtensionServerApi(projectDir: string, id: string, apiId: string, kind: "app" | "plugin") {
@@ -165,5 +159,7 @@ export function invalidateExtensionServerApiModules(extensionPath: string): void
 }
 
 function assertHostExecution(runner: string | undefined): void {
-  if (runner === "isolated-strict" || runner === "container") throw new Error("Extension server API requires a host runtime; this project's isolation policy does not permit it");
+  if (runner && ["isolated-strict", "container", "linux-sandbox", "macos-sandbox", "windows-sandbox"].includes(runner)) {
+    throw new Error("Extension server API requires a host runtime; this project's isolation policy does not permit it");
+  }
 }

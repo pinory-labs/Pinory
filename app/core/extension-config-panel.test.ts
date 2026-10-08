@@ -29,7 +29,7 @@ test("App and plugin configuration RPC share private cwd, JSON context and execu
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("configuration RPC approval keeps App and plugin identities separate", async () => {
+test("configuration RPC authorizes the managed process and keeps App and plugin identities separate", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-config-identity-"));
   try {
     writeProjectRuntimeSettings(root, { approvalMode: "manual" });
@@ -41,8 +41,9 @@ test("configuration RPC approval keeps App and plugin identities separate", asyn
         panel: { entry: "index.html", rpcEntry: "config.mjs" }, input: {} });
       const approval = runtime.approvals.list()[0];
       assert.ok(approval);
-      assert.equal(approval.request.capability, `${kind}.load`);
-      assert.equal(approval.request.resource?.kind, kind);
+      assert.equal(approval.request.capability, "process.exec");
+      assert.equal(approval.request.resource?.kind, "command");
+      assert.equal(approval.request.source, kind);
       assert.equal(approval.request.principal.chain.at(-1)?.kind, kind);
       runtime.approvals.approve(approval.id);
       await pending;

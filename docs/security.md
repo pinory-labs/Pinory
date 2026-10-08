@@ -97,7 +97,7 @@ docker build -f docker/security-runner.Dockerfile -t pinory-security-runner:loca
 
 | 文件 | 责任 |
 | --- | --- |
-| `app/core/execution-policy.ts` | 项目设置、旧执行入口兼容、异步授权和完整快照 |
+| `app/core/execution-policy.ts` | 调用上下文与目录约束解析、项目策略、异步授权和完整快照 |
 | `app/core/security/policy.ts` | 硬拒绝、规则、授权匹配及限制合并；实时检查，不缓存允许结果 |
 | `app/core/security/broker.ts` | 管理 grant、一次授权消费、持久授权、脱敏审计 |
 | `app/core/security/approval.ts` | 去重、等待、批准/拒绝、60 秒默认超时、取消；不发模型请求 |
@@ -107,7 +107,7 @@ docker build -f docker/security-runner.Dockerfile -t pinory-security-runner:loca
 | `app/core/security/pi-bash.ts` / `app/core/rpc-manager.ts` | Pi/RPC 命令执行入口 |
 | `app/core/mcp-client.ts` / `mcp-network-worker.ts` | MCP 连接、调用、stdio/HTTP/SSE 执行通道 |
 | `app/core/governed-codemode.ts` / `app/server/extension-service-worker.ts` | Codemode 与插件 Worker 的授权入口 |
-| `app/core/extension-host-api.ts` / `app/server/extension-server-api.ts` / `app/server/plugin-supervisor.ts` | 宿主调用与插件启动保留具体插件身份、名称与父调用链；启动豁免仅由 supervisor 设置 |
+| `app/core/extension-host-api.ts` / `app/server/extension-server-api.ts` / `app/server/plugin-supervisor.ts` | 扩展 API 传播身份与约束；受控宿主能力授权实际操作；启动授权只用于真实服务启动 |
 | `app/ui/app/security-approvals.ts` | 应用唯一审批轮询器；聊天与设置共享状态、切项目/登出/隐藏页清理 |
 | `app/ui/components/SecurityApprovalPanel.vue` | 聊天直接批准、拒绝和项目授权管理 |
 | `app/core/apps/` / `app/server/app-api.ts` / `app/ui/components/AppHost.vue` | App 连接、自有结构化状态、受限 iframe、并发提交和失效通知；外部 capabilities 拒绝，Agent 调用入口尚未接入 |
@@ -115,6 +115,8 @@ docker build -f docker/security-runner.Dockerfile -t pinory-security-runner:loca
 | `native/windows-job.c` / `scripts/build-windows-job.mjs` | Windows 原生管理程序源码与跨架构构建 |
 
 文件工具由宿主执行路径检查与授权，并非把每次文件访问放进 OS 沙箱。严格 Runner 保护其启动的命令和工作进程，不应据此宣称所有同进程第三方插件都已成为不可逃逸沙箱。
+
+已启用插件和 App 的 JSON/HTTP 业务请求检查身份、项目、可用性和执行环境，不重复申请 `plugin.load/app.load`。扩展在可信 Node 环境直接实现文件、网络等业务，不强制逐次调用授权 SDK；使用 Pinory 的受控命令、MCP 或浏览器能力时，对应入口检查实际操作。设置面板 RPC 启动受管进程时检查 `process.exec`。这些规则对所有扩展一致。
 
 配置值：`pinory.executionProfile` 为 `trusted-local` / `isolated-strict`，`pinory.approvalMode` 为 `smart` / `manual` / `off`，位于项目 `.pi/settings.json`。UI 的中文名称变更不要求迁移数据。
 

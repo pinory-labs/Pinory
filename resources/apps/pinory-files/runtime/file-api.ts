@@ -6,7 +6,7 @@ import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readSync,
 import { basename, extname, join, relative } from "node:path";
 import { normalizeRelativePathForCompare } from "../../../plugin-runtime/path.ts";
 import { assertProjectPathWritable, createProjectEntry, deleteProjectEntry, deleteProjectEntries, listProjectDirectory, moveProjectEntry, moveProjectEntries, resolveExistingProjectPath, searchProjectFiles } from "./project-files.ts";
-import type { JsonValue, PinoryHostApi } from "../../../plugin-runtime/pinory-host.ts";
+import type { JsonValue } from "../../../plugin-runtime/pinory-host.ts";
 import type { FilePreview as UiFilePreview } from "../ui/types.ts";
 type UiProject = { id: string; path: string };
 import { estimateBase64DecodedBytes } from "../../../plugin-runtime/media.ts";
@@ -17,13 +17,11 @@ import { HttpError, requestBodyMaxBytes, readJsonBody, readBinaryBody, readStrin
 export async function handleFileApi(options: {
   request: IncomingMessage; response: ServerResponse; url: URL;
   project: UiProject;
-  pinory: PinoryHostApi;
   onProjectFilesChanged: (project: UiProject) => Promise<void>;
 }): Promise<boolean> {
   const { request, response, url } = options;
   const operation = url.searchParams.get("operation");
   const project = options.project;
-  await options.pinory.security.enforceExecution({ source: "app", capability: request.method === "GET" ? "file-read" : "file-write", resourceKind: "path", resource: project.path, operation: `files.${operation}` });
   async function notifyChanges(project: UiProject, paths: string[]): Promise<boolean> {
     const reloaded = paths.some(shouldReloadAfterProjectTextFileSave);
     if (reloaded) await options.onProjectFilesChanged(project);

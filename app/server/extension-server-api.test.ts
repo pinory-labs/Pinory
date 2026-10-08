@@ -1,0 +1,145 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { after } from "node:test";
+
+const root = mkdtempSync(join(tmpdir(), "pinory-extension-dispatch-"));
+process.env.PINORY_HOME = join(root, "home");
+const { callExtensionServerApi, callExtensionHttpApi } = await import("./extension-server-api.ts");
+const { writeProjectRuntimeSettings } = await import("../core/project-settings.ts");
+const { withSecurityContext } = await import("../core/security/context.ts");
+const { getSecurityRuntime, clearSecurityRuntime } = await import("../core/security/runtime.ts");
+after(() => { clearSecurityRuntime(); rmSync(root, { recursive: true, force: true }); });
+
+function fixture(name: string, kind: "app" | "plugin", directoryAccess = "project") {
+  const projectDir = join(root, name);
+  const directory = join(projectDir, ".pi", kind === "app" ? "apps" : "extensions", "sample");
+  mkdirSync(directory, { recursive: true });
+  const contextModule = new URL("../core/security/context.ts", import.meta.url).href;
+  writeFileSync(join(directory, "api.mjs"), `
+    import {writeFileSync, createReadStream} from "node:fs";
+    import {join} from "node:path";
+    import {currentSecurityContext} from ${JSON.stringify(contextModule)};
+    writeFileSync(join(${JSON.stringify(projectDir)}, "module-loaded"), "loaded");
+    const loadedChain = currentSecurityContext()?.chain;
+    export function echo({body, context}) {
+      if (body.write) writeFileSync(join(context.projectDir, context.extensionKind + ".txt"), body.value);
+      const execution = currentSecurityContext();
+      return {kind: context.extensionKind, id: context.extensionId, value: body.value ?? null,
+        chain: execution.chain, loadedChain, roots: execution.constraints?.roots ?? null,
+        sessionId: execution.sessionId ?? null, taskId: execution.taskId ?? null, background: execution.background ?? false};
+    }
+    export async function managed({body, context}) {
+      await context.pinory.security.enforceExecution({capability: "file-read", source: "system", resource: body.path,
+        constraints: body.roots ? {roots: body.roots} : undefined});
+      return {ok: true};
+    }
+    export async function media({context}) {
+      const {request, response} = context;
+      const file = join(context.projectDir, "binary.dat");
+      if (request.method === "POST") {
+        const chunks = []; for await (const chunk of request) chunks.push(chunk);
+        writeFileSync(file, Buffer.concat(chunks)); response.end("saved");
+      } else {
+        response.setHeader("Content-Type", "application/octet-stream");
+        response.setHeader("Content-Disposition", "attachment; filename=binary.dat");
+        createReadStream(file).pipe(response);
+      }
+    }
+  `);
+  writeFileSync(join(directory, "ui.html"), "<main>fixture</main>");
+  writeFileSync(join(directory, `${kind}.json`), JSON.stringify({ id: "sample", name: `Sample ${kind}`, directoryAccess,
+    ...(kind === "app" ? { apps: [{ id: "main", label: "Sample", entry: "ui.html", adapterVersion: 1, storageVersion: 1, instanceScope: "project" }] } : {}),
+    serverApis: { echo: { entry: "api.mjs", handler: "echo" }, managed: { entry: "api.mjs", handler: "managed" },
+      media: { entry: "api.mjs", handler: "media", transport: "http" } } }));
+  writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({
+    [kind === "app" ? "apps" : "plugins"]: { entries: { sample: { enabled: true } } }
+  }));
+  writeProjectRuntimeSettings(projectDir, { approvalMode: "manual" });
+  const call = (apiId: string, body: Record<string, unknown> = {}) => callExtensionServerApi({ projectDir, extensionId: "sample", extensionKind: kind, apiId, body });
+  return { projectDir, call };
+}
+
+async function httpServer(t: test.TestContext, projectDir: string, kind: "app" | "plugin") {
+  const server = createServer((request, response) => {
+    void callExtensionHttpApi({ projectDir, extensionId: "sample", extensionKind: kind, apiId: "media",
+      request, response, url: new URL(request.url!, "http://localhost") }).catch(error => {
+      response.writeHead(400); response.end(error.message);
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
+  return `http://127.0.0.1:${(server.address() as { port: number }).port}/media`;
+}
+
+for (const kind of ["app", "plugin"] as const) {
+  test(`${kind} JSON and HTTP handlers own their business operations without load approval`, { timeout: 10_000 }, async t => {
+    const { projectDir, call } = fixture(`${kind}-direct`, kind);
+    for (let i = 0; i < 3; i++) {
+      const result = await call("echo", { write: true, value: String(i) }) as Record<string, unknown>;
+      assert.equal(result.kind, kind); assert.equal(result.id, "sample");
+      assert.deepEqual(result.loadedChain, [{ kind: "project", id: projectDir }, { kind, id: "sample", label: `Sample ${kind}` }]);
+      assert.equal(readFileSync(join(projectDir, `${kind}.txt`), "utf8"), String(i));
+    }
+    const url = await httpServer(t, projectDir, kind);
+    const bytes = Buffer.from([0, 127, 255, 42]);
+    const uploaded = await fetch(url, { method: "POST", body: bytes, signal: AbortSignal.timeout(3000) });
+    assert.equal(uploaded.status, 200); assert.equal(await uploaded.text(), "saved");
+    const downloaded = await fetch(url, { signal: AbortSignal.timeout(3000) });
+    assert.equal(downloaded.status, 200);
+    assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), bytes);
+    assert.equal(getSecurityRuntime(projectDir).approvals.list().length, 0);
+  });
+
+  test(`${kind} dispatch preserves parent identity, data roots and host capability boundaries`, async () => {
+    const { projectDir, call } = fixture(`${kind}-context`, kind, "data");
+    const dataRoot = join(projectDir, ".pi", "data", `${kind}.sample`);
+    const chain = [{ kind: "session" as const, id: "original-session" }];
+    await withSecurityContext({ projectDir, chain, sessionId: "original-session", taskId: "task-1", background: true,
+      constraints: { roots: [projectDir] } }, async () => {
+      const result = await call("echo") as Record<string, unknown>;
+      assert.deepEqual(result.chain, [...chain, { kind, id: "sample", label: `Sample ${kind}` }]);
+      assert.deepEqual(result.roots, [dataRoot]);
+      assert.equal(result.sessionId, "original-session"); assert.equal(result.taskId, "task-1");
+      assert.equal(result.background, true);
+      assert.deepEqual(await call("managed", { path: join(dataRoot, "own.txt") }), { ok: true });
+      await assert.rejects(call("managed", { path: join(projectDir, "outside-private-data.txt") }), /目录|roots|directory/);
+    });
+    await withSecurityContext({ projectDir, constraints: { roots: [] } }, async () => {
+      const result = await call("echo") as Record<string, unknown>;
+      assert.deepEqual(result.roots, []);
+      await assert.rejects(call("managed", { path: join(dataRoot, "own.txt") }), /目录|roots|directory/);
+      await assert.rejects(call("managed", { path: join(dataRoot, "own.txt"), roots: [projectDir] }), /不能扩大/);
+    });
+    await assert.rejects(withSecurityContext({ projectDir: join(root, "another-project") }, () => call("echo")), /跨越/);
+    assert.equal(getSecurityRuntime(projectDir).approvals.list().length, 0);
+  });
+
+  test(`${kind} strict execution rejects JSON and HTTP before importing host code`, async t => {
+    const { projectDir, call } = fixture(`${kind}-strict`, kind);
+    for (const runner of ["container", "linux-sandbox", "macos-sandbox", "windows-sandbox"] as const) {
+      await assert.rejects(withSecurityContext({ projectDir, constraints: { runner } }, () => call("echo")), /isolation policy/);
+    }
+    writeProjectRuntimeSettings(projectDir, { executionProfile: "isolated-strict" });
+    await assert.rejects(call("echo"), /isolation policy/);
+    const url = await httpServer(t, projectDir, kind);
+    const response = await fetch(url);
+    assert.equal(response.status, 400); assert.match(await response.text(), /isolation policy/);
+    assert.equal(existsSync(join(projectDir, "module-loaded")), false);
+    assert.equal(getSecurityRuntime(projectDir).approvals.list().length, 0);
+  });
+
+  test(`${kind} dispatch rejects disabled, undeclared and already aborted requests`, async () => {
+    const { projectDir, call } = fixture(`${kind}-unavailable`, kind);
+    await assert.rejects(call("not-declared"), /not found/);
+    await assert.rejects(callExtensionServerApi({ projectDir, extensionKind: kind, extensionId: "sample", apiId: "echo", body: {}, signal: AbortSignal.abort() }), /abort/i);
+    assert.equal(existsSync(join(projectDir, "module-loaded")), false);
+    writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({
+      [kind === "app" ? "apps" : "plugins"]: { entries: { sample: { enabled: false } } }
+    }));
+    await assert.rejects(call("echo"), /unavailable/i);
+    assert.equal(existsSync(join(projectDir, "module-loaded")), false);
+  });
+}
