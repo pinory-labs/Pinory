@@ -1,0 +1,375 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  createAssistantMessageEventStream,
+  type AssistantMessage,
+  type AssistantMessageEvent,
+  type Message,
+  normalizeContext,
+  type Model
+} from "@earendil-works/pi-ai";
+import {
+  createModelStreamGuard,
+  incompleteResponsesStreamError,
+  projectToolTranscript,
+  stripResponsesReasoningStatus
+} from "./model-stream-guard.ts";
+import { Agent } from "@earendil-works/pi-agent-core";
+import { streamSimple as streamOpenAICompletions } from "@earendil-works/pi-ai/api/openai-completions";
+
+const context = normalizeContext({ messages: [] });
+
+test("passes through a normal Responses completion", async () => {
+  const message = createMessage({ content: [], totalTokens: 12 });
+  const events = await collectGuardedEvents(responsesModel(), [
+    { type: "start", partial: message },
+    { type: "done", reason: "stop", message }
+  ]);
+
+  assert.equal(events.at(-1)?.type, "done");
+  assert.equal((events.at(-1) as Extract<AssistantMessageEvent, { type: "done" }>).message, message);
+});
+
+test("allows a valid zero-content completion when usage confirms completion", async () => {
+  const message = createMessage({ content: [], totalTokens: 1 });
+  const events = await collectGuardedEvents(responsesModel(), [
+    { type: "start", partial: message },
+    { type: "done", reason: "stop", message }
+  ]);
+
+  assert.equal(events.at(-1)?.type, "done");
+});
+
+test("turns a zero-usage Responses success after thinking into an error", async () => {
+  const message = createMessage({
+    content: [{ type: "thinking", thinking: "partial plan" }],
+    totalTokens: 0
+  });
+  const events = await collectGuardedEvents(responsesModel(), [
+    { type: "start", partial: message },
+    { type: "thinking_start", contentIndex: 0, partial: message },
+    { type: "thinking_delta", contentIndex: 0, delta: "partial plan", partial: message },
+    { type: "done", reason: "stop", message }
+  ]);
+
+  const terminal = events.at(-1) as Extract<AssistantMessageEvent, { type: "error" }>;
+  assert.equal(terminal.type, "error");
+  assert.equal(terminal.reason, "error");
+  assert.equal(terminal.error.stopReason, "error");
+  assert.equal(terminal.error.errorMessage, incompleteResponsesStreamError);
+  assert.deepEqual(terminal.error.content, message.content);
+});
+
+test("turns a Responses EOF without a terminal event into an error", async () => {
+  const message = createMessage({ content: [{ type: "text", text: "partial" }], totalTokens: 0 });
+  const events = await collectGuardedEvents(
+    responsesModel(),
+    [{ type: "start", partial: message }],
+    true
+  );
+
+  const terminal = events.at(-1) as Extract<AssistantMessageEvent, { type: "error" }>;
+  assert.equal(terminal.type, "error");
+  assert.equal(terminal.error.errorMessage, incompleteResponsesStreamError);
+});
+
+test("preserves explicit upstream failures", async () => {
+  const message = createMessage({ content: [], totalTokens: 0, stopReason: "error", errorMessage: "upstream rejected" });
+  const failure: Extract<AssistantMessageEvent, { type: "error" }> = {
+    type: "error",
+    reason: "error",
+    error: message
+  };
+  const events = await collectGuardedEvents(responsesModel(), [failure]);
+
+  assert.equal(events.at(-1), failure);
+});
+
+test("preserves aborted streams", async () => {
+  const message = createMessage({ content: [], totalTokens: 0, stopReason: "aborted", errorMessage: "Request was aborted" });
+  const aborted: Extract<AssistantMessageEvent, { type: "error" }> = {
+    type: "error",
+    reason: "aborted",
+    error: message
+  };
+  const events = await collectGuardedEvents(responsesModel(), [aborted]);
+
+  assert.equal(events.at(-1), aborted);
+});
+
+test("preserves normal non-Responses completions", async () => {
+  const source = createEventStream([
+    { type: "done", reason: "stop", message: createMessage({ content: [], totalTokens: 0, api: "openai-completions" }) }
+  ]);
+  const guarded = createModelStreamGuard(async () => source);
+  const result = await guarded(completionsModel(), context, {});
+
+  assert.equal((await result.result()).stopReason, "stop");
+});
+
+test("removes output-only status from replayed Responses reasoning items", () => {
+  const payload = {
+    model: "test-model",
+    input: [
+      { type: "reasoning", id: "rs_1", status: "completed", encrypted_content: "ciphertext" },
+      { type: "message", role: "assistant", status: "completed", content: [] },
+      { type: "function_call_output", call_id: "call_1", output: "ok" }
+    ]
+  };
+
+  assert.deepEqual(stripResponsesReasoningStatus(payload), {
+    model: "test-model",
+    input: [
+      { type: "reasoning", id: "rs_1", encrypted_content: "ciphertext" },
+      { type: "message", role: "assistant", status: "completed", content: [] },
+      { type: "function_call_output", call_id: "call_1", output: "ok" }
+    ]
+  });
+});
+
+test("sanitizes a Responses payload after extension request transforms", async () => {
+  const source = createEventStream([
+    { type: "done", reason: "stop", message: createMessage({ content: [], totalTokens: 1 }) }
+  ]);
+  let receivedPayload: unknown;
+  const guarded = createModelStreamGuard(async (_model, _context, options) => {
+    receivedPayload = await options?.onPayload?.({
+      input: [{ type: "reasoning", status: "completed" }]
+    }, responsesModel());
+    return source;
+  });
+
+  await guarded(responsesModel(), context, {
+    onPayload: (payload) => ({ ...(payload as Record<string, unknown>), extensionMarker: true })
+  });
+
+  assert.deepEqual(receivedPayload, {
+    input: [{ type: "reasoning" }],
+    extensionMarker: true
+  });
+});
+
+test("rejects incomplete and ambiguous tool calls before execution for every API", async () => {
+  for (const api of ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"]) {
+    for (const content of [
+      [{ type: "toolCall" as const, id: "", name: "image_generate", arguments: {} }],
+      [{ type: "toolCall" as const, id: "call_1", name: " ", arguments: {} }],
+      [{ type: "toolCall" as const, id: "call_1", name: "image_generate", arguments: null }],
+      [validCall(), validCall()],
+      []
+    ]) {
+      const message = createMessage({ content: content as AssistantMessage["content"], totalTokens: 10, api, stopReason: "toolUse" });
+      const events = await collectGuardedEvents(createModel(api), [{ type: "done", reason: "toolUse", message }]);
+      const terminal = events.at(-1) as Extract<AssistantMessageEvent, { type: "error" }>;
+      assert.equal(terminal.type, "error");
+      assert.match(terminal.error.errorMessage!, /无效工具调用/);
+      assert.equal(terminal.error.content.some(block => block.type === "toolCall"), false);
+    }
+  }
+});
+
+test("waits for completed tool identity instead of rejecting partial streaming blocks", async () => {
+  const partial = createMessage({ content: [{ type: "toolCall", id: "", name: "", arguments: {} }], totalTokens: 0, api: "openai-completions" });
+  const completed = createMessage({ content: [validCall()], totalTokens: 10, api: "openai-completions", stopReason: "toolUse" });
+  const events = await collectGuardedEvents(completionsModel(), [
+    { type: "start", partial },
+    { type: "toolcall_start", contentIndex: 0, partial },
+    { type: "done", reason: "toolUse", message: completed }
+  ]);
+  assert.equal(events.at(-1)?.type, "done");
+  assert.equal((events.at(-1) as Extract<AssistantMessageEvent, { type: "done" }>).message, completed);
+});
+
+test("invalid call in a batch stops the whole batch and the next prompt can recover", async () => {
+  let requests = 0, executed = 0;
+  const agent = new Agent({
+    initialState: { model: completionsModel(), tools: [{ name: "image_generate", label: "Generate image", description: "fixture",
+      parameters: { type: "object", properties: {} }, execute: async () => { executed++; return { content: [{ type: "text", text: "generated" }], details: {} }; } }] },
+    streamFn: createModelStreamGuard(async () => {
+      requests++;
+      const message = createMessage({ content: requests === 1 ? [validCall(), { type: "toolCall", id: "", name: "", arguments: {} }]
+        : [{ type: "text", text: "recovered" }], totalTokens: 10, api: "openai-completions", stopReason: requests === 1 ? "toolUse" : "stop" });
+      return createEventStream([{ type: "start", partial: message }, { type: "done", reason: message.stopReason as "stop" | "toolUse", message }]);
+    })
+  });
+  await agent.prompt("generate fixture");
+  assert.equal(requests, 1);
+  assert.equal(executed, 0);
+  assert.equal(agent.state.messages.some(message => message.role === "toolResult"), false);
+  assert.equal((agent.state.messages.at(-1) as AssistantMessage).stopReason, "error");
+  await agent.prompt("try again");
+  assert.equal(requests, 2);
+  assert.equal((agent.state.messages.at(-1) as AssistantMessage).stopReason, "stop");
+});
+
+test("a valid tool call executes once and its result reaches the next model turn", async () => {
+  let requests = 0, executed = 0;
+  const agent = new Agent({ initialState: { model: completionsModel(), tools: [{ name: "image_generate", label: "Generate image", description: "fixture",
+    parameters: { type: "object", properties: {} }, execute: async () => { executed++; return { content: [{ type: "text", text: "generated" }], details: {} }; } }] },
+    streamFn: createModelStreamGuard(async (_model, input) => {
+      requests++;
+      if (requests === 2) {
+        const result = input.messages.find(message => message.role === "toolResult");
+        assert.equal(result?.toolCallId, "call_1");
+      }
+      const message = createMessage({ content: requests === 1 ? [validCall()] : [{ type: "text", text: "finished" }], totalTokens: 10,
+        api: "openai-completions", stopReason: requests === 1 ? "toolUse" : "stop" });
+      return createEventStream([{ type: "start", partial: message }, { type: "done", reason: message.stopReason as "stop" | "toolUse", message }]);
+    })
+  });
+  await agent.prompt("generate fixture");
+  assert.equal(executed, 1);
+  assert.equal(requests, 2);
+  assert.equal((agent.state.messages.at(-1) as AssistantMessage).stopReason, "stop");
+});
+
+test("projects broken histories without changing originals or valid result pairs", () => {
+  const valid = createMessage({ content: [validCall()], totalTokens: 10, stopReason: "toolUse" });
+  const broken = createMessage({ content: [{ type: "toolCall", id: "", name: "", arguments: {} }], totalTokens: 10, stopReason: "toolUse" });
+  const result = toolResult("call_1");
+  const invalidResult = toolResult("", "");
+  const history: Message[] = [broken, invalidResult, valid, { role: "system", content: "new tool declarations", timestamp: 1 }, result];
+  const before = JSON.stringify(history);
+  const projected = projectToolTranscript(history);
+  assert.equal(JSON.stringify(history), before);
+  assert.equal(projected.find(message => message.role === "toolResult"), result);
+  assert.equal(projected.find(message => message === valid), valid);
+  assert.equal(projected.filter(message => message.role === "toolResult").length, 1);
+  assert.equal(projected.some(message => message.role === "user" && JSON.stringify(message.content).includes("Tool not found")), true);
+  assert.equal(projectToolTranscript(projected), projected);
+  assert.equal(projectToolTranscript([valid, result])[0], valid);
+});
+
+test("keeps orphan evidence after a mixed batch so legitimate results stay paired", () => {
+  const assistant = createMessage({ content: [validCall(), { type: "toolCall", id: "", name: "", arguments: {} }], totalTokens: 10, stopReason: "toolUse" });
+  const result = toolResult("call_1");
+  const projected = projectToolTranscript([assistant, toolResult("", ""), { role: "system", content: "fixture", timestamp: 1 }, result,
+    { role: "user", content: "continue", timestamp: 1 }]);
+  assert.equal(projected[2], result);
+  assert.equal(projected[3].role, "user");
+  assert.equal(projected[4].role, "user");
+});
+
+test("unmatched, duplicate and errored tool results are contextual evidence", () => {
+  const failed = createMessage({ content: [validCall()], totalTokens: 10, stopReason: "error" });
+  const duplicate = createMessage({ content: [validCall(), validCall()], totalTokens: 10, stopReason: "toolUse" });
+  const projected = projectToolTranscript([toolResult("orphan"), failed, toolResult("call_1"), duplicate, toolResult("call_1")]);
+  assert.equal(projected.some(message => message.role === "toolResult"), false);
+  assert.equal(projected.filter(message => message.role === "user").length, 3);
+});
+
+test("real Pi Chat Completions parser rejects blank streamed tool identity and can replay affected history", async () => {
+  const requests: Record<string, unknown>[] = [];
+  let malformed = true;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    requests.push(await request.json());
+    const tool = malformed ? { index: 0, function: { arguments: "{}" } }
+      : { index: 0, id: "call_1", type: "function", function: { name: "image_generate", arguments: "{}" } };
+    const chunks = [
+      { id: "response_fixture", choices: [{ index: 0, delta: { role: "assistant", tool_calls: [tool] }, finish_reason: null }] },
+      { id: "response_fixture", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 } }
+    ];
+    return new Response(chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n", {
+      headers: { "Content-Type": "text/event-stream" }
+    });
+  };
+  try {
+    const guarded = createModelStreamGuard((model, input, options) => streamOpenAICompletions(model as Model<"openai-completions">, input, options));
+    const failed = await (await guarded(completionsModel(), normalizeContext({ messages: [{ role: "user", content: "generate", timestamp: 1 }] }), { apiKey: "fixture-key" })).result();
+    assert.equal(failed.stopReason, "error");
+    assert.match(failed.errorMessage!, /缺少工具调用 ID/);
+    const broken = createMessage({ content: [{ type: "toolCall", id: "", name: "", arguments: {} }], totalTokens: 10, api: "openai-completions", stopReason: "toolUse" });
+    malformed = false;
+    const recovered = await (await guarded(completionsModel(), normalizeContext({ messages: [
+      { role: "user", content: "generate", timestamp: 1 }, broken, toolResult("", ""), { role: "user", content: "retry", timestamp: 2 }
+    ] }), { apiKey: "fixture-key" })).result();
+    assert.equal(recovered.stopReason, "toolUse");
+    assert.equal(recovered.content.find(block => block.type === "toolCall")?.id, "call_1");
+    for (const body of requests) {
+      for (const message of body.messages as Array<{ role: string; tool_call_id?: string; tool_calls?: Array<{ id: string }> }>) {
+        if (message.role === "tool") assert.ok(message.tool_call_id);
+        for (const call of message.tool_calls ?? []) assert.ok(call.id);
+      }
+    }
+    assert.equal(JSON.stringify(requests[1]).includes("Tool not found"), true);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+function validCall() { return { type: "toolCall" as const, id: "call_1", name: "image_generate", arguments: {} }; }
+function toolResult(id: string, name = "image_generate"): Extract<Message, { role: "toolResult" }> {
+  return { role: "toolResult", toolCallId: id, toolName: name, content: [{ type: "text", text: "Tool not found" }], isError: true, timestamp: 1 };
+}
+
+async function collectGuardedEvents(
+  model: Model<string>,
+  sourceEvents: AssistantMessageEvent[],
+  endWithoutTerminal = false
+): Promise<AssistantMessageEvent[]> {
+  const source = createEventStream(sourceEvents, endWithoutTerminal);
+  const guardedFn = createModelStreamGuard(async () => source);
+  const guarded = await guardedFn(model, context, {});
+  const events: AssistantMessageEvent[] = [];
+  for await (const event of guarded) events.push(event);
+  return events;
+}
+
+function createEventStream(events: AssistantMessageEvent[], endWithoutTerminal = false) {
+  const stream = createAssistantMessageEventStream();
+  queueMicrotask(() => {
+    for (const event of events) stream.push(event);
+    if (endWithoutTerminal) stream.end();
+  });
+  return stream;
+}
+
+function createMessage(options: {
+  content: AssistantMessage["content"];
+  totalTokens: number;
+  api?: string;
+  stopReason?: AssistantMessage["stopReason"];
+  errorMessage?: string;
+}): AssistantMessage {
+  return {
+    role: "assistant",
+    content: options.content,
+    api: options.api ?? "openai-responses",
+    provider: "newapi",
+    model: "test-model",
+    usage: {
+      input: options.totalTokens,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: options.totalTokens,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+    },
+    stopReason: options.stopReason ?? "stop",
+    ...(options.errorMessage ? { errorMessage: options.errorMessage } : {}),
+    timestamp: Date.now()
+  };
+}
+
+function responsesModel(): Model<string> {
+  return createModel("openai-responses");
+}
+
+function completionsModel(): Model<string> {
+  return createModel("openai-completions");
+}
+
+function createModel(api: string): Model<string> {
+  return {
+    id: "test-model",
+    name: "Test model",
+    api,
+    provider: "newapi",
+    baseUrl: "http://127.0.0.1:3000/v1",
+    reasoning: false,
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 200000,
+    maxTokens: 8192
+  };
+}

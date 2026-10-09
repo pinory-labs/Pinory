@@ -28,7 +28,7 @@ import { cacheSessionPath } from "./session-reader.ts";
 import { resolveSessionEntryPath } from "./session-path.ts";
 import { hasActiveMediaTaskForSession } from "./media-task-registry.ts";
 import { notifySessionRuntimeEvent } from "./session-events.ts";
-import { installResponsesStreamGuard } from "./responses-stream-guard.ts";
+import { installModelStreamGuard } from "./model-stream-guard.ts";
 import { installConfiguredChatAdapters, refreshConfiguredChatAdapters } from "./chat-provider-adapters.ts";
 import { registerConfiguredVirtualModels } from "./model-routing.ts";
 import type { ModelConfigChange } from './model-config-changes.ts';
@@ -657,7 +657,7 @@ export async function startRpcSession(
       ] as any
     });
     const typedInner = inner as AgentSessionLike;
-    installResponsesStreamGuard(typedInner);
+    installModelStreamGuard(typedInner);
     await typedInner.bindExtensions({});
 
     if (toolNames && toolNames.length > 0) {
