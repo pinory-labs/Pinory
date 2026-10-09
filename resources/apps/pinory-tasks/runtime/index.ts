@@ -426,14 +426,8 @@ function runId(taskId: string): string {
 	return `${taskId}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function taskMessage(task: Task, trigger: "auto" | "manual", cwd: string): string {
-	const lines = [
-		`[pi-tasks] ${trigger === "auto" ? "自动" : "手动"}触发计划任务：${task.id} - ${task.title}`,
-		`任务类型：${task.kind}`,
-		`执行策略：${task.executionMode === "loop" ? `长任务，最多 ${task.loop.maxSteps} 轮 / ${task.loop.maxMinutes} 分钟` : "普通执行"}`,
-		`项目：${cwd}`,
-		`项目Key：${projectKey(cwd)}`,
-	];
+function taskMessage(task: Task): string {
+	const lines = [`计划任务：${task.title}`];
 	if (task.kind === "dream" && task.dreamModes) {
 		lines.push(`dream 模式：整理记忆=${task.dreamModes.govern ? "开" : "关"}，挖掘信息=${task.dreamModes.discover ? "开" : "关"}`);
 	}
@@ -502,9 +496,9 @@ function piCliPath(): string {
 	return cli;
 }
 
-function taskWorkerPrompt(task: Task, cwd: string): string {
+function taskWorkerPrompt(task: Task): string {
 	return [
-		taskMessage(task, "auto", cwd),
+		taskMessage(task),
 		"",
 		"执行环境要求：这是 pi-tasks 后台计划任务，由该项目自己的 headless Pi runtime 执行。",
 		"不要尝试关闭 Pi-Web 或父进程；不要影响用户当前正在进行的其他会话。",
@@ -582,9 +576,9 @@ async function runPiPrint(cwd: string, task: Task, runIdValue: string, prompt: s
 	});
 }
 
-async function runTaskExecution(cwd: string, task: Task, runIdValue: string, signal?: AbortSignal, trigger: "auto" | "manual" = "auto"): Promise<{ ok: boolean; postponed?: boolean; message: string; durationMs: number; exitCode: number | null; signal: string | null; loopStepCount?: number; loopOutcome?: string }> {
+async function runTaskExecution(cwd: string, task: Task, runIdValue: string, signal?: AbortSignal): Promise<{ ok: boolean; postponed?: boolean; message: string; durationMs: number; exitCode: number | null; signal: string | null; loopStepCount?: number; loopOutcome?: string }> {
 	const sessionDelivery = task.delivery === "current-session" || task.delivery === "new-session";
-	const prompt = sessionDelivery ? taskMessage(task, trigger, cwd) : taskWorkerPrompt(task, cwd);
+	const prompt = sessionDelivery ? taskMessage(task) : taskWorkerPrompt(task);
 	if (signal?.aborted) return { ok: false, message: "task stopped", durationMs: 0, exitCode: null, signal: "SIGTERM", loopOutcome: "cancelled" };
 	const execute = (text: string, loop = false) => sessionDelivery
 		? runSessionTask(getPinoryHostApi(APP_ID, cwd, "app"), task, text, signal, loop ? async () => (await readLoopControl(cwd, runIdValue)) === "cancel" : undefined)
@@ -649,7 +643,7 @@ async function triggerTaskAgent(cwd: string, config: LoadedConfig, task: Task, s
 	await saveRunRecord(cwd, record);
 
 	if (!config.dryRun) {
-		const result: Awaited<ReturnType<typeof runTaskExecution>> = await runTaskExecution(cwd, task, recordRunId, signal, trigger).catch(error => ({ ok: false, message: error instanceof Error ? error.message : String(error), durationMs: Date.now() - Date.parse(now), exitCode: null, signal: null }));
+		const result: Awaited<ReturnType<typeof runTaskExecution>> = await runTaskExecution(cwd, task, recordRunId, signal).catch(error => ({ ok: false, message: error instanceof Error ? error.message : String(error), durationMs: Date.now() - Date.parse(now), exitCode: null, signal: null }));
 		const cancelled = signal?.aborted === true || result.loopOutcome === "cancelled" || result.signal === "SIGTERM";
 		record.status = cancelled || result.postponed ? "skipped" : result.ok ? "success" : "error";
 		record.message = cancelled ? "task stopped" : result.message;

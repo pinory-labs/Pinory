@@ -130,6 +130,13 @@ test("real Agent creates the exact blank target, accepts a live unpersisted targ
     const finished = await settled(projectDir, reply.id); assert.equal(finished.status, "completed", finished.error); assert.equal(finished.sessionId, blankId);
     assert.match(JSON.stringify(provider.requests.at(-1)), /before.txt/);
     assert.doesNotMatch(JSON.stringify(getRpcSession(sessionId)?.inner.messages), /delayed app reply/);
+    const projectedUsers = JSON.stringify(provider.requests.flatMap(request => request.messages.filter(message => message.role === "user")));
+    assert.match(projectedUsers, /扩展上下文/);
+    assert.doesNotMatch(projectedUsers, /Extension request|instance backend|view-a/);
+    const emptyContext = startExtensionWork({ ...own, sessionId: blankId, text: "plain app message" });
+    assert.equal((await settled(projectDir, emptyContext.id)).status, "completed");
+    const latestUser = getRpcSession(blankId)!.inner.messages.filter(message => message.role === "user").at(-1)!;
+    assert.deepEqual(latestUser.content, [{ type: "text", text: "plain app message" }]);
     const foreign = startExtensionWork({ ...owner, sessionId: blankId, text: "wrong project" });
     assert.match((await settled(root, foreign.id)).error!, /其它项目/);
   } finally { await destroyAllRpcSessions(); await provider.close(); clearSecurityRuntime(projectDir); }

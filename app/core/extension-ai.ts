@@ -123,8 +123,11 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
       });
       emit();
       const { withSecurityContext } = await import("./security/context.ts");
+      const encodedContext = JSON.stringify(work.context);
+      const prompt = encodedContext === "{}" || encodedContext === "[]" || encodedContext === '""' || encodedContext === "null"
+        ? text : `${text}\n\n[扩展上下文]\n${encodedContext}`;
       await withSecurityContext({ ...parent, projectDir, sessionId: realSessionId, chain: [...(parent?.chain ?? []).filter(item => !(item.kind === extensionKind && item.id === extensionId)), { kind: "session", id: realSessionId }, { kind: extensionKind, id: extensionId }], parentRequestId: id, signal: work.controller.signal },
-        () => session.inner.prompt(`${text}\n\n[Extension request ${id}; instance ${instanceId ?? "backend"}]\n${JSON.stringify(work.context)}`, { source: "extension", expandPromptTemplates: false }));
+        () => session.inner.prompt(prompt, { source: "extension", expandPromptTemplates: false }));
       const result = session.inner.messages.slice(firstMessage).filter(message => message.role === "assistant").at(-1);
       work.result = result;
       if (work.controller.signal.aborted || result?.stopReason === "aborted") work.status = "cancelled";

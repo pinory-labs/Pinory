@@ -49,7 +49,7 @@ export async function runSessionTask(api: PinoryHostApi, task: Task, text: strin
       resourceKind: "task", resource: task.id, taskId: task.id, sessionId: target.sessionId, background: true, signal: stop });
     stop.throwIfAborted();
     const accepted = await api.agent.start({ sessionId: target.sessionId, createSession: target.createSession,
-      text, context: { taskId: task.id, taskTitle: task.title }, onUpdate: update });
+      text, onUpdate: update });
     requestId = accepted.id;
     update(accepted);
     if (stop.aborted) cancel();

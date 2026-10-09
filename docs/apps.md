@@ -173,6 +173,8 @@ Agent 发起包内 MCP 工具调用时，宿主按每次调用传递项目、会
 
 工作状态为 queued/running/cancelling/cancelled/completed/failed，接收回执不等于完成。独立推理优先使用项目和全局默认模型，显式指定模型时必须同时给 provider 与 modelId。
 
+`text` 是投递给 Agent 的业务指令；`context` 仅用于需要 Agent 理解的业务上下文，例如选中文件或草稿内容。请求 ID、视图 ID、任务 ID 等运行追踪信息保存在工作回执和业务运行记录中，不自动拼入聊天。没有业务上下文时省略 `context`。
+
 `ai.generate` 是宿主托管的模型网络访问，沿用统一扩展授权：记录真实 App 身份，检查 `net.connect`，复用相同来源在有效范围内的“访问网络”类别授权，不因模型服务目标变化再次审批。`approvalMode` 支持 `smart`、`manual`、`off`、`trusted`；`off` 是缺少授权就停止，`trusted` 是完全信任、无需操作审批。目录、隔离、身份和扩展启用状态独立生效；不能增加 App 专用放行分支。App 自行实现的外部服务调用仍遵循扩展运行环境边界。完整规则见 [权限系统](security.md)。
 
 UI 可通过标准工具 progress 接收文本候选增量，并使用 AbortSignal 取消。宿主为共享 MCP 连接分配独立进度关联，返回原视图的 token，不把其它视图的进度混进来。服务端仍必须响应取消；外部服务忽略取消时，宿主不能证明远端执行已结束。
