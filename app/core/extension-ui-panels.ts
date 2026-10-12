@@ -3,7 +3,7 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { discoverExtensionResources, type ExtensionResource } from "./extension-discovery.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
-import { extensionDataPath } from "../../resources/plugin-runtime/extension-data.ts";
+import { extensionDataPath } from "../../resources/extension-runtime/extension-data.ts";
 import type { UiExtensionManifest, UiPluginPanel } from "./types.ts";
 
 export type ResolvedExtensionUiPanel = {

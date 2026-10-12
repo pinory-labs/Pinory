@@ -11,7 +11,7 @@ import {
   type Dirent
 } from "node:fs";
 import { basename, dirname, extname, normalize, relative, resolve } from "node:path";
-import { isSameOrInsideDirectory, pathKey } from "../../../plugin-runtime/path.ts";
+import { isSameOrInsideDirectory, pathKey } from "../../../extension-runtime/path.ts";
 import type { ProjectDirectoryPage as UiProjectDirectoryPage, ProjectFile as UiProjectFile, ProjectSearchResult as UiProjectSearchResult } from "../ui/types.ts";
 
 const defaultDirectoryPageSize = 200;

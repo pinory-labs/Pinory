@@ -1,4 +1,4 @@
-/** Hermes display.observe: server-created viewer identity, single-use 30 second tickets. */
+/** Browser display viewer identity and single-use 30-second tickets. */
 import { randomBytes } from "node:crypto";
 export type DisplayViewer = { id: string; projectDir: string; session: string; expires: number; generation: number };
 export class DisplayTickets {

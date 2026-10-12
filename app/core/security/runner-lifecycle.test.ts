@@ -9,13 +9,15 @@ import { ExecutionRunner } from "./runner.ts";
 import { startWindowsJob } from "./windows-job.ts";
 import { spawn } from "node:child_process";
 import { createDefaultSecurityPolicy } from "./policy.ts";
+import type { SecurityAuditEvent } from "./types.ts";
 
 function setup() {
   const root = mkdtempSync(join(tmpdir(), "pinory-runner-lifecycle-"));
   const principal = createSystemPrincipal({ projectId: root, projectPath: root, sessionId: "lifecycle", chain: [{ kind: "user", id: "test-user" }] });
-  const broker = new CapabilityBroker({ policy: createDefaultSecurityPolicy([root]) });
+  const events: SecurityAuditEvent[] = [];
+  const broker = new CapabilityBroker({ policy: createDefaultSecurityPolicy([root]), audit: event => events.push(event) });
   broker.addGrant({ scope: "session", sessionId: "lifecycle", principalId: "test-user", capability: "process.exec", effect: "allow" });
-  return { root, runner: new ExecutionRunner(broker), principal };
+  return { root, runner: new ExecutionRunner(broker), principal, events };
 }
 
 test("short-lived commands preserve stdout, stderr, argument escaping and exit status", async () => {
@@ -47,12 +49,18 @@ test("Windows Job termination kills the target and a detached descendant", { ski
 });
 
 test("timeout returns a completed failure and releases the process controller", async () => {
-  const { root, runner, principal } = setup();
+  const { root, runner, principal, events } = setup();
   try {
-    // Allow the interpreter to initialize under Windows/antivirus load before
-    // checking output; 150ms can expire before user code starts at all.
-    const result = await runner.run({ executable: process.execPath, arguments: ["-e", "process.stdout.write('started'); setInterval(()=>{},1000)"], cwd: root, principal, constraints: { timeoutMs: 1000 } });
-    assert.equal(result.timedOut, true); assert.equal(result.stdout, "started"); assert.notEqual(result.code, 0);
+    // The deadline includes interpreter startup, which may consume the whole
+    // budget under load. Verify timeout and cleanup independently of stdout.
+    const result = await runner.run({ executable: process.execPath, arguments: ["-e", "setInterval(()=>{},1000)"], cwd: root, principal, constraints: { timeoutMs: 1000 } });
+    assert.equal(result.timedOut, true); assert.notEqual(result.code, 0);
+    const started = events.find(event => event.type === "started" && event.requestId === result.requestId);
+    assert.ok(started?.pid);
+    assert.equal(alive(started.pid), false);
+    const failed = events.find(event => event.type === "failed" && event.requestId === result.requestId);
+    assert.equal(failed?.errorCode, "TIMEOUT");
+    assert.equal(failed?.pid, started.pid);
   } finally { await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 

@@ -1,10 +1,8 @@
-import { pathToFileURL } from "node:url";
-import { statSync } from "node:fs";
 import { discoverExtensionResources } from "./extension-discovery.ts";
 import { agentDir } from "./paths.ts";
 import { resolveExtensionRuntimeEntry } from "./extension-assets.ts";
 import { readProjectRuntimeSettings } from "./project-settings.ts";
-import { createExtensionHostApi } from "./extension-host-api.ts";
+import { fetchExtensionModule } from "./extension-module-host.ts";
 import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
 import { pathKey } from "./path-utils.ts";
 import type { McpExecutionOptions } from "./mcp-client.ts";
@@ -24,16 +22,13 @@ export function extensionMcpFetch(config: UiMcpServerConfig, execution: McpExecu
     const profile = readProjectRuntimeSettings(projectDir).executionProfile;
     if (profile === "isolated-strict" || constraints?.runner && !["local", "restricted-local"].includes(constraints.runner)) throw new Error("Package MCP cannot run in the host when strict isolation is required; use a managed stdio server");
     const path = resolveExtensionRuntimeEntry(resource.path, declared.entry!).entryPath;
-    const module = await import(`${pathToFileURL(path).href}?v=${statSync(path).mtimeMs}`);
-    const handler = module[declared.handler!];
-    if (typeof handler !== "function") throw new Error("MCP handler export not found");
     const chain = [...(parent?.chain ?? []), { kind, id: resource.manifest.id }];
     const request = new Request(input instanceof Request ? input : String(input), init);
     return await withSecurityContext({ ...parent, projectDir, chain, constraints,
       sessionId: parent ? parent.sessionId : execution.sessionId, taskId: parent ? parent.taskId : execution.taskId,
-      signal: parent?.signal ? AbortSignal.any([parent.signal, request.signal]) : request.signal }, () => handler(request, {
-      projectDir, packageDir: resource.path, extensionId: resource.manifest.id, extensionKind: kind,
-      pinory: createExtensionHostApi({ extensionId: resource.manifest.id, extensionKind: kind, cwd: projectDir })
-    }));
+      signal: parent?.signal ? AbortSignal.any([parent.signal, request.signal]) : request.signal }, () => fetchExtensionModule({
+      projectDir, packagePath: resource.path, extensionId: resource.manifest.id, extensionKind: kind,
+      entry: path, handler: declared.handler!, mode: "mcp", context: currentSecurityContext()!
+    }, request));
   };
 }

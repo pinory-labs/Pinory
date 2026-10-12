@@ -8,7 +8,7 @@ const { readAppManifest } = await import("./manifest.ts");
 const { parseExtensionManifest } = await import("../plugin-manifest.ts");
 const { createMcpConnection } = await import("../mcp-client.ts");
 const { modelVisibleMcpTool } = await import("../../shared/mcp-policy.ts");
-const { openAppConnection, closeAppConnection, getAppConnection, listAppViews, callAppUi, subscribeApp, invalidateAppConnections } = await import("./service.ts");
+const { openAppConnection, closeAppConnection, getAppConnection, listAppViews, callAppUi, subscribeApp, disconnectAppUi, beginAppOperation, invalidateAppConnections } = await import("./service.ts");
 after(() => { invalidateAppConnections(); rmSync(directory, { recursive: true, force: true }); });
 function install(id: string, patch: Record<string, unknown> = {}) {
   const path = join(directory, ".pi/apps", id); mkdirSync(path, { recursive: true }); writeFileSync(join(path, "ui.html"), "<html></html>");
@@ -48,4 +48,74 @@ test("UI calls bind project and instance, await execution receipts, and disappea
   assert.throws(() => callAppUi(directory, opened.instanceId, "select", {}), /unavailable/);
   const expired = openAppConnection(directory, "p", "view:main"); getAppConnection(expired.token).expiresAt = 0;
   assert.throws(() => getAppConnection(expired.token), /失效/);
+});
+
+test("live streams survive delayed expiry checks; detached views receive bounded reconnect grace", (t) => {
+  install("lease");
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const opened = openAppConnection(directory, "p", "lease:main"), view = getAppConnection(opened.token);
+  const events: string[] = [], stop = subscribeApp(opened.token, event => events.push(event.type));
+  try {
+    view.expiresAt = 0;
+    t.mock.timers.tick(30_000);
+    assert.deepEqual(events, []);
+    assert.equal(getAppConnection(opened.token), view);
+    view.expiresAt = 0;
+    stop();
+    assert.ok(view.expiresAt > Date.now());
+    assert.equal(getAppConnection(opened.token), view);
+    // Once detached and past grace, both timer cleanup and access reject the view.
+    view.expiresAt = 0;
+    t.mock.timers.tick(30_000);
+    assert.throws(() => getAppConnection(opened.token), /失效/);
+  } finally { stop(); closeAppConnection(opened.token); }
+});
+
+test("long operations hold their view lease and release it after completion", () => {
+  install("operation-lease");
+  const opened = openAppConnection(directory, "p", "operation-lease:main"), view = getAppConnection(opened.token);
+  const finish = beginAppOperation(opened.token);
+  try {
+    view.expiresAt = 0;
+    assert.equal(getAppConnection(opened.token), view);
+    view.expiresAt = 0;
+    finish("succeeded"); finish("succeeded");
+    assert.equal(view.activeRequests, 0);
+    assert.ok(view.expiresAt > Date.now());
+    view.expiresAt = 0;
+    assert.throws(() => getAppConnection(opened.token), /失效/);
+  } finally { finish("cancelled"); closeAppConnection(opened.token); }
+});
+
+test("closing an old event stream cannot disconnect its replacement UI or pending receipt", async () => {
+  install("handover");
+  const opened = openAppConnection(directory, "p", "handover:main"), view = getAppConnection(opened.token);
+  view.uiTools = [{ name: "select", inputSchema: { type: "object" } }];
+  const stopOld = subscribeApp(opened.token, () => {});
+  let receiptId = "";
+  const stopNew = subscribeApp(opened.token, event => { if (event.type === "ui-call") receiptId = event.requestId; });
+  try {
+    const pending = callAppUi(directory, opened.instanceId, "select", {});
+    stopOld(); disconnectAppUi(opened.token);
+    assert.equal(view.uiTools.length, 1);
+    assert.equal(view.calls.size, 1);
+    view.calls.get(receiptId)!.resolve({ applied: true });
+    assert.deepEqual(await pending, { applied: true });
+    const abandoned = callAppUi(directory, opened.instanceId, "select", {});
+    stopNew(); disconnectAppUi(opened.token);
+    await assert.rejects(abandoned, /disconnected/);
+    assert.equal(view.calls.size, 0);
+    assert.equal(view.uiTools.length, 0);
+  } finally { stopOld(); stopNew(); closeAppConnection(opened.token); }
+});
+
+test("a live lease does not bypass package changes or explicit invalidation", () => {
+  const { path, raw } = install("changed-lease");
+  const opened = openAppConnection(directory, "p", "changed-lease:main");
+  const events: string[] = [], stop = subscribeApp(opened.token, event => events.push(event.type));
+  try {
+    writeFileSync(join(path, "app.json"), JSON.stringify({ ...raw, name: "Changed" }));
+    assert.throws(() => getAppConnection(opened.token), /更新或停用/);
+    assert.deepEqual(events, ["invalidated"]);
+  } finally { stop(); closeAppConnection(opened.token); }
 });

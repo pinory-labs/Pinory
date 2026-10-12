@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { mkdirSync } from "node:fs";
 import { z } from "zod/v4";
-import { createAppServer, appResult, type AppMcpContext } from "../../../app-runtime/server.ts";
+import { createAppServer, appResult, type AppMcpContext } from "../../../extension-runtime/app-server.ts";
 import { handleTaskServerApi } from "./lib/server-api.ts";
 import { dataDir } from "./lib/task-domain.ts";
 import { heartbeatSettingsPatchSchema, dreamSettingsPatchSchema } from "./lib/task-settings.ts";

@@ -179,7 +179,7 @@ test("registry stop reconnects the current session on its next tool call", async
     assert.match(firstResult.content[0]?.text ?? "", /20/);
     assert.equal(listMcpRuntimes({ cwd: root }).length, 1);
 
-    await stopMcpRuntimes({ cwd: root, pluginId: "demo", pluginPath: root }, "plugin-replace");
+    await stopMcpRuntimes({ cwd: root, pluginId: "demo", pluginPath: join(root, ".pi", "extensions", "demo") }, "plugin-replace");
     assert.equal(listMcpRuntimes({ cwd: root }).length, 0);
 
     const secondResult = await tool.execute("after-replace", { delayMs: 20 });
@@ -219,6 +219,18 @@ test("deferred search activates native MCP tools without starting a worker", asy
     assert.equal(extension.tools.some((tool) => tool.name === "pinory_describe_tools"), false);
 
     const search = requireTool(extension.tools, "pinory_search_tools");
+    const oldName = "mcp__previous__worker__quick";
+    const found = await search.execute("search-history", { query: oldName, limit: 1 });
+    assert.deepEqual((found.details as { matches: string[] }).matches, ["mcp__demo__worker__quick"]);
+    assert.equal(extension.tools.some(tool => tool.name === oldName), false);
+    const missing = { role: "toolResult", toolName: oldName, isError: true, content: [{ type: "text", text: `Tool ${oldName} not found` }] };
+    const original = JSON.stringify(missing);
+    const recovered = await emit(extension.handlers, "context", { messages: [missing] }, root) as { messages: unknown[] };
+    assert.match(JSON.stringify(recovered.messages), /mcp__demo__worker__quick/);
+    assert.equal(JSON.stringify(missing), original);
+    assert.equal(await emit(extension.handlers, "context", { messages: [missing, { role: "user", content: "next task" }] }, root), undefined);
+    const prompt = await emit(extension.handlers, "before_agent_start", { prompt: "next task" }, root) as { systemPrompt: string };
+    assert.equal(prompt.systemPrompt.includes("undefined"), false);
     await search.execute("search", { query: "quick", limit: 1 });
     await search.execute("search-secure", { query: "secure", limit: 1 });
     assert.equal(extension.activeTools().includes("mcp__demo__worker__quick"), true);
@@ -257,7 +269,7 @@ test("deferred search activates native MCP tools without starting a worker", asy
   }
 });
 
-test("declared SecretRef provider permissions inject a broker identity only into the stdio worker", async () => {
+test("a project stdio worker receives broker identity without a SecretRef declaration", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-mcp-secret-broker-"));
   const planDir = join(root, "plans");
   const serverFile = join(root, "server.mjs");
@@ -273,7 +285,7 @@ test("declared SecretRef provider permissions inject a broker identity only into
     process.env.PINORY_SECRET_BROKER_URL = "http://127.0.0.1:30143";
     process.env.VAULT_TOKEN = "must-not-reach-worker";
     configureSecretBroker(new SecretBroker(async () => "test-secret"));
-    writeRuntimePlan(planDir, root, serverFile, undefined, true);
+    writeRuntimePlan(planDir, root, serverFile, undefined, false, undefined, "project-demo");
     mcpBridge(extension.pi);
     await emit(extension.handlers, "session_start", {}, root);
 
@@ -475,8 +487,13 @@ function writeRuntimePlan(
   serverFile: string,
   startMarker?: string,
   withSecrets = false,
-  toolLoading?: "eager" | "deferred"
+  toolLoading?: "eager" | "deferred",
+  projectId?: string
 ): void {
+  const pluginPath = join(cwd, ".pi", "extensions", "demo");
+  mkdirSync(pluginPath, { recursive: true });
+  writeFileSync(join(pluginPath, "plugin.json"), JSON.stringify({ id: "demo", name: "Demo", version: "1.0.0" }));
+  writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: { demo: { enabled: true } } } }));
   const hash = createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16);
   const inputSchema = {
     type: "object",
@@ -486,10 +503,11 @@ function writeRuntimePlan(
     cwd,
     generatedAt: new Date().toISOString(),
     servers: [{
-      projectId: withSecrets ? "project-demo" : undefined,
+      projectId: projectId ?? (withSecrets ? "project-demo" : undefined),
       pluginId: "demo",
       pluginName: "Demo",
-      pluginPath: cwd,
+      pluginPath,
+      extensionKind: "plugin",
       serverName: "worker",
       toolPrefix: "mcp__demo__worker__",
       secrets: withSecrets ? {

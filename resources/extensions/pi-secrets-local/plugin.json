@@ -4,6 +4,9 @@
   "description": "使用本地加密保险库或 Docker Secrets 按授权引用临时提供凭据。",
   "version": "0.2.0",
   "lifecycle": "lazy",
+  "dataScopes": ["project", "global"],
+  "runtimeEntries": ["./index.ts"],
+  "contracts": { "tools": ["local_credentials_find", "local_credentials_get"] },
   "secretProvider": {
     "provider": "local",
     "entry": "./provider.ts",

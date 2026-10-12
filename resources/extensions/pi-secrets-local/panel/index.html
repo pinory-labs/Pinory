@@ -30,7 +30,8 @@
     }
     * { box-sizing: border-box; }
     body { margin: 0; color: var(--fg); background: var(--bg); }
-    button, input { font: inherit; }
+    button, input, select { font: inherit; }
+    select { max-width: 110px; padding: 4px; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 5px; }
     button { min-height: 30px; padding: 4px 10px; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 5px; cursor: pointer; }
     button:hover { border-color: var(--accent); }
     button:disabled { cursor: default; opacity: .55; }
@@ -78,6 +79,7 @@
 <body>
   <header class="topbar">
     <strong>本地凭据保险库</strong>
+    <select id="scope" aria-label="数据层"></select>
     <span id="status" class="status">正在读取</span>
     <button id="refresh" type="button">刷新</button>
   </header>
@@ -180,25 +182,38 @@
       DOCKER_SECRET_NOT_FOUND: "Docker Secret 不存在或不可读取。",
       DOCKER_SECRET_EMPTY: "Docker Secret 为空。",
       CONFIRMATION_REQUIRED: "需要确认删除保险库。",
-      INVALID_OPERATION: "不支持此操作。"
+      INVALID_OPERATION: "不支持此操作。",
+      INVALID_SCOPE: "数据层无效。",
+      DATA_UNAVAILABLE: "当前数据层不可用或不允许写入。"
     };
 
     let currentEntries = [];
     let currentDockerRef = null;
     let replacingEntry = null;
+    let selectedScope;
+    let pendingRequests = 0;
+    let refreshVersion = 0;
 
     async function call(method, payload = {}) {
+      const selector = document.getElementById("scope");
+      pendingRequests += 1;
+      selector.disabled = true;
+      try {
       const response = await fetch("/api/secrets/provider/manage", {
         method: "POST",
         credentials: "same-origin",
         cache: "no-store",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId, provider: "local", method, payload })
+        body: JSON.stringify({ projectId, provider: "local", method, payload: { ...(selectedScope ? { scope: selectedScope } : {}), ...payload } })
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || "请求失败。");
       if (result.ok === false) throw new Error(errorMessages[result.error] || "操作失败。");
       return result;
+      } finally {
+        pendingRequests -= 1;
+        selector.disabled = pendingRequests > 0;
+      }
     }
 
     function showError(error) {
@@ -223,16 +238,38 @@
     }
 
     async function refresh() {
+      const version = ++refreshVersion;
       clearError();
       try {
-        const state = await call("status");
+        const available = await call("status", { scope: undefined });
+        if (version !== refreshVersion) return;
+        const layers = available.layers.filter(layer => layer.scope === "project" || layer.scope === "global");
+        if (!layers.some(layer => layer.scope === selectedScope)) {
+          // Project is the write default; an initialized global vault must not
+          // silently change the layer selected for a new project.
+          selectedScope = (layers.find(layer => layer.scope === "project") || layers[0])?.scope;
+        }
+        const selector = document.getElementById("scope");
+        selector.replaceChildren(...layers.map(layer => {
+          const option = document.createElement("option");
+          option.value = layer.scope;
+          option.textContent = layer.scope === "project" ? "项目凭据" : "全局凭据";
+          return option;
+        }));
+        if (!selectedScope) throw new Error("当前隔离设置下没有可用的凭据数据层。");
+        selector.value = selectedScope;
+        const state = layers.find(layer => layer.scope === selectedScope);
         renderState(state);
+        currentEntries = [];
         if (state.unlocked) {
           const list = await call("list");
+          if (version !== refreshVersion) return;
           currentEntries = Array.isArray(list.entries) ? list.entries : [];
           renderEntries();
         }
+        if (state.error) showError(new Error(errorMessages[state.error] || "保险库不可用。"));
       } catch (error) {
+        if (version !== refreshVersion) return;
         showError(error);
         document.getElementById("status").textContent = "不可用";
         document.getElementById("status").className = "status bad";
@@ -337,7 +374,7 @@
       if (!window.confirm(`删除凭据“${entry.label}”？`)) return;
       clearError();
       try {
-        await call("remove", { id: entry.id });
+        await call("remove", { id: entry.id, scope: entry.scope });
         await refresh();
       } catch (error) {
         showError(error);
@@ -426,7 +463,7 @@
       clearError();
       const input = document.getElementById("replace-secret");
       try {
-        await call("replace", { id: replacingEntry.id, secret: input.value });
+        await call("replace", { id: replacingEntry.id, scope: replacingEntry.scope, secret: input.value });
         replacingEntry = null;
         form.reset();
         document.getElementById("replace-dialog").close();
@@ -495,6 +532,13 @@
       if (currentDockerRef) void copyRef(currentDockerRef);
     });
     document.getElementById("refresh").addEventListener("click", refresh);
+    document.getElementById("scope").addEventListener("change", event => {
+      selectedScope = event.target.value;
+      for (const form of document.forms) form.reset();
+      for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+      replacingEntry = null;
+      void refresh();
+    });
     void refresh();
   </script>
 </body>

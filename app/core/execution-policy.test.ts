@@ -140,10 +140,10 @@ test("installation scope limits which named data layers an extension can use", (
   try {
     const projectRoot = extensionDataRoot(projectDir, "demo", "plugin")!;
     const globalRoot = extensionDataRoot(dirname(agentDir), "demo", "plugin")!;
-    const projectInstallGlobal = evaluateExecutionRequest({
+    assert.throws(() => evaluateExecutionRequest({
       projectDir, capability: "file-read", source: "plugin", resource: join(globalRoot, "state.json"),
       directoryAccess: "data", extensionId: "demo", extensionKind: "plugin", extensionDataScopes: ["global"], extensionInstallationScope: "project"
-    }, baseSettings);
+    }, baseSettings), /not available from a project installation/);
     const globalInstallProject = evaluateExecutionRequest({
       projectDir, capability: "file-read", source: "plugin", resource: join(projectRoot, "state.json"),
       directoryAccess: "data", extensionId: "demo", extensionKind: "plugin", extensionDataScopes: ["project", "global"], extensionInstallationScope: "global"
@@ -154,10 +154,9 @@ test("installation scope limits which named data layers an extension can use", (
     }, baseSettings);
     const projectInstallProject = evaluateExecutionRequest({
       projectDir, capability: "file-read", source: "plugin", resource: join(projectRoot, "state.json"),
-      directoryAccess: "data", extensionId: "demo", extensionKind: "plugin", extensionDataScopes: ["project", "global"], extensionInstallationScope: "project"
+      directoryAccess: "data", extensionId: "demo", extensionKind: "plugin", extensionDataScopes: ["project"], extensionInstallationScope: "project"
     }, baseSettings);
     const systemRoot = extensionDataRoot(resourcesDir, "demo", "plugin")!;
-    assert.equal(projectInstallGlobal.effect, "deny");
     assert.equal(globalInstallProject.effect, "allow");
     assert.equal(globalInstallGlobal.effect, "allow");
     assert.equal(projectInstallProject.effect, "allow");

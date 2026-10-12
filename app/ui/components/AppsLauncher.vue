@@ -17,7 +17,7 @@
       </div>
     </div>
     <p v-if="expanded && sorting && apps.length" class="apps-sort-hint">拖动或点击箭头排序，顺序自动保存</p>
-    <div v-if="expanded" class="apps-list" :class="['apps-view-' + view, { sorting }]" :aria-label="view === 'list' ? '应用列表' : '应用图标'">
+    <div v-if="expanded" class="apps-list" :class="['apps-view-' + view, { sorting, 'apps-show-all': all }]" :aria-label="view === 'list' ? '应用列表' : '应用图标'">
       <div v-for="(app, index) in apps" :key="app.key" class="app-list-row" :class="{ active: activeKey === app.key, dragging: draggedKey === app.key, 'drop-target': dropKey === app.key }"
         :draggable="sorting" @dragstart="startDrag($event, app.key)" @dragend="endDrag" @dragover="dragOver($event, app.key)" @drop="drop($event, app.key)">
         <button type="button" class="app-list-item" :title="app.label" :aria-label="'打开 ' + app.label" :aria-current="activeKey === app.key ? 'page' : undefined" @click="emit('open', app)"
@@ -31,7 +31,7 @@
         <button v-else type="button" class="app-list-state" :class="{ pinned: pinnedKeys.has(app.key) }" :aria-label="(pinnedKeys.has(app.key) ? '取消固定 ' : '固定 ') + app.label" :aria-pressed="pinnedKeys.has(app.key)" :title="pinnedKeys.has(app.key) ? '取消固定' : '固定到常用'" @click="emit('toggle-pin', app)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 3 6 0-1 6 4 4H6l4-4-1-6Zm3 10v8"/></svg></button>
       </div>
       <div v-if="!apps.length" class="apps-empty"><AppIcon/><strong>{{ all ? '暂无可用应用' : '还没有常用应用' }}</strong><span>{{ all ? '在扩展中添加或启用应用' : '点击「全部」选择要固定的应用' }}</span></div>
-      <span v-if="error" class="apps-error">{{ error }}</span>
+      <span v-if="error" class="apps-error" role="status">应用加载失败 <button type="button" @click="emit('details')">查看详情</button></span>
     </div>
   </section>
 </template>
@@ -43,7 +43,7 @@ import type { AppDefinition } from "../app/types";
 const props = defineProps<{ apps: AppDefinition[]; pinnedKeys: Set<string>; activeKey: string; view: "list" | "icons"; expanded: boolean; all: boolean; error: string }>();
 const emit = defineEmits<{
   open: [app: AppDefinition]; 'toggle-pin': [app: AppDefinition]; reorder: [key: string, targetKey: string];
-  'toggle-expanded': []; expand: []; 'toggle-view': []; 'toggle-all': [];
+  'toggle-expanded': []; expand: []; 'toggle-view': []; 'toggle-all': []; details: [];
 }>();
 const sorting = ref(false), draggedKey = ref(""), dropKey = ref("");
 function move(index: number, direction: number) {

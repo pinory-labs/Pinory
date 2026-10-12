@@ -131,11 +131,11 @@ Pinory 只保留一套当前会话运行通道，不保留隐藏全局 client。
 ## 宿主接入
 
 环境变量使用 `PINORY_*`，宿主配置使用 `pinory` 命名空间，认证 Cookie 使用 `pinory_auth`。
-插件通过 `resources/plugin-runtime/pinory-host.ts` 接入唯一宿主契约，配置面板上下文使用 `__PINORY_PANEL_CONTEXT__`。
+插件使用注入的 `pinory` 接入唯一宿主契约；需要独立入口 helper 时，将 `resources/extension-runtime/pinory-host.ts` 的实现纳入本包构建，不能在安装后跨目录导入宿主源码。配置面板上下文使用 `__PINORY_PANEL_CONTEXT__`。
 应用和插件的声明、设置及生命周期分别管理，共用基础设施。启动和配置读取不执行历史品牌或旧配置格式迁移。
 
 ## 浏览器核心升级契约
 
-保留 58 个 schema、旧限定名、账号/Profile、参数集、32 位十六进制 runId 和原 `distributionResults`/finish-order 结果契约。微店业务 workflow 和脚本不改；只修复已审阅的登录 workflow hash 引用。Windows 原无头后端继续使用，Linux 显式有头会话按 Hermes Screen 使用 Xvnc/noVNC；不能把打开面板当作切换执行模式，也不能用另一份 Profile 伪装接管。
+保留 58 个 schema、旧限定名、账号/Profile、参数集、32 位十六进制 runId 和原 `distributionResults`/finish-order 结果契约。微店业务 workflow 和脚本不改；只修复已审阅的登录 workflow hash 引用。Windows 原无头后端继续使用，Linux 显式有头会话按 Pinory Browser Display 使用 Xvnc/noVNC；不能把打开面板当作切换执行模式，也不能用另一份 Profile 伪装接管。
 
 fingerprint-chromium 固定为官方 150.0.7871.186，下载校验对应平台 SHA-256；Chrome 仍可配置。升级在没有活动浏览器使用安装目录时激活并保留旧程序；回退不删除 Profile，不重新执行已写入订单。实际平台验证与限制见 `reports/browser-core-service-implementation-2026-10-06.md` 和 [browser.md](browser.md)。

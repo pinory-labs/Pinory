@@ -1,0 +1,35 @@
+import { MessageChannel, Worker } from "node:worker_threads";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { appDir, buildDir } from "./paths.ts";
+import { WorkerRpc, type RpcHandler } from "./security/worker-rpc.ts";
+import { createMessagePortStreams } from "./security/worker-message-transport.ts";
+
+/** A disposable module cache for trusted package code; not a security sandbox. */
+export class LocalExtensionWorker {
+  readonly rpc: WorkerRpc;
+  readonly pid = process.pid;
+  onclose?: () => void;
+  private closing?: Promise<void>;
+  private readonly worker: Worker;
+  private constructor(worker: Worker, port: MessageChannel["port1"], handler: RpcHandler) {
+    this.worker = worker;
+    const streams = createMessagePortStreams(port);
+    this.rpc = new WorkerRpc(streams.input, streams.output, handler, 16 * 1024 * 1024);
+    this.rpc.onclose = () => { this.onclose?.(); void this.close(); };
+    worker.once("error", error => this.rpc.close(error));
+    worker.once("exit", () => this.rpc.close());
+    worker.unref();
+  }
+  static async start(handler: RpcHandler): Promise<LocalExtensionWorker> {
+    const source = join(appDir, "core/security/worker-entry.ts");
+    const entry = existsSync(source) ? source : join(buildDir, "server/security-worker.js");
+    const channel = new MessageChannel();
+    const worker = new Worker(entry, { workerData: { transport: "message", port: channel.port2 }, transferList: [channel.port2],
+      stdout: true, stderr: true, env: { ...process.env, PINORY_RUNNER_MANAGED: "1" }, execArgv: ["--experimental-strip-types"] });
+    return new LocalExtensionWorker(worker, channel.port1, handler);
+  }
+  close(): Promise<void> {
+    return this.closing ??= this.worker.terminate().then(() => { this.rpc.close(); });
+  }
+}

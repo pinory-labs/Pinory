@@ -36,10 +36,6 @@ export async function collectCapabilityCatalog(options: {
   const skillByPath = new Map(staticSkills.map((skill) => [pathKey(skill.filePath), skill]));
   const pluginOwnedSkillPaths = new Set<string>();
   const entries: CapabilityCatalogEntry[] = [];
-  const coreBrowser = plans.find(plan => plan.coreService === "browser");
-  if (coreBrowser) entries.push({ id: "builtin:browser", kind: "tool-set", label: "浏览器", description: "Pinory 内置浏览器、账号与确定性工作流。",
-    manualOnly: false, toolSets: ["pinory-browser:browser"], toolNames: (coreBrowser.config.tools ?? []).map(t => `${coreBrowser.toolPrefix}${t.name}`),
-    requiresTools: true, pendingToolMetadata: false, usesDeferredToolSearch: true, availability: "available" });
 
   for (const resource of resources) {
     const manifest = resource.manifest;

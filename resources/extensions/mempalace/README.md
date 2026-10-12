@@ -173,10 +173,12 @@ Docker/Linux builds may instead install `mempalace` into the image or host Pytho
 MemPalace native commands may create files such as `mempalace.yaml`, `entities.json`, or native cache/registry state. This plugin redirects native HOME-like state to:
 
 ```text
-userdata/.pi/data/plugin.mempalace/runtime-home
+<project>/.pi/data/plugin.mempalace/runtime-home
 ```
 
 `/mem-init` only prepares PiAgentUI-managed memory directories. It does not mine project files and does not run broad native initialization against arbitrary project folders.
+
+Data roots come from the shared host context. Project data is the default runtime home; global memory uses the explicitly declared global layer. If project isolation excludes global data, mixed search uses the available project layer, while explicit global operations fail instead of writing into the project layer.
 
 ## Tools And Commands
 

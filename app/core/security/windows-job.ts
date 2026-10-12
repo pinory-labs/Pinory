@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { resourcesDir } from "../paths.ts";
+import { windowsJobDir } from "../paths.ts";
 import { windowsJobHashes } from "./windows-job-artifacts.ts";
 
 // Use only .NET Framework-compatible C#: Windows PowerShell 5.1 is supported.
@@ -83,7 +83,7 @@ function quoteArgument(value: string): string {
 let launcherPromise: Promise<string> | undefined;
 function bundledLauncher(): string | undefined {
   if (!windowsJobHashes[process.arch]) return undefined;
-  const file = join(resourcesDir, "security", `win32-${process.arch}`, "supervisor.exe");
+  const file = join(windowsJobDir, `win32-${process.arch}`, "supervisor.exe");
   return existsSync(file) ? file : undefined;
 }
 export function hasBundledWindowsJob(): boolean { return Boolean(bundledLauncher()); }

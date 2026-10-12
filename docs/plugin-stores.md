@@ -216,7 +216,7 @@ workspace\skills\<name> -> .pi\skills\<name>
 manifest skills -> plugin.json skills
 mcp.servers -> plugin.json mcp.servers
 serverApis / projectServices -> 原样保留
-secrets.permissions -> 原样保留（运行时仍由 Pinory 重新校验）
+secrets.permissions -> 原样保留（可选的自我收窄策略，不是凭据能力授予）
 configSchema / uiHints / configPanel -> 原样保留
 channels -> plugin.json channels
 contracts -> plugin.json contracts

@@ -1,0 +1,1398 @@
+import { randomUUID } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { basename, join, posix, resolve } from "node:path";
+import { assertNoChallenge, focusPage, taskAwarePause, waitForPageSettled } from "./behavior.mjs";
+import { acquireDirectoryLock, adoptDirectoryLock, isProcessAlive } from "./file-lock.mjs";
+import { connectPage, evaluate, listPageTargets, waitForCdp } from "./cdp.mjs";
+import { paths } from "./paths.mjs";
+import { discoverManagedChromium, installManagedChromium } from "./managed-chromium.mjs";
+import { fingerprintBuild, supportsFingerprintPlatform } from "./fingerprint-build.mjs";
+import { installedFingerprintVersion } from "./fingerprint-installation.mjs";
+import { assertAgentControl, clearControlHandoff, clearControlState, isAgentMutationMethod, noteAgentBrowserInput, readControlHandoff } from "./manual-control.mjs";
+import { resolveAccountProxy } from "./proxy-gateway.mjs";
+import { accountProfileDir, accountProfileLocksDir, assertSessionName, ensureDataDirs, findAccount, isInside, normalizeViewport, readJson, withDataLock, writeJson } from "./storage.mjs";
+import { sleep } from "./timing.mjs";
+import { startDisplay, stopDisplay } from "./display-runtime.mjs";
+import { spawnWithinRunner, terminateWithinRunner } from "./runner-boundary.mjs";
+
+const strictPrivatePermissionMask = 0o077;
+const strictPrivateDirectoryMode = 0o700;
+const warnedTempFallbacks = new Set();
+const browserTempFs = { chmodSync, mkdirSync, rmSync, statSync };
+
+export class BrowserManager {
+  constructor() {
+    ensureDataDirs();
+    this.sessions = new Map();
+    pruneStaleRuntimes();
+    this.restorePersistedRuntimes();
+  }
+
+  restorePersistedRuntimes() {
+    const persisted = Object.values(readRuntimeRegistry().runtimes ?? {});
+    for (const summary of persisted) {
+      const browserPid = Number(summary.pid);
+      const oldOwnerPid = Number(summary.ownerPid);
+      if (summary.mode === "attached" || summary.usesProxyGateway || summary.browserPidVerified !== true) continue;
+      if (!isProcessAlive(browserPid) || isProcessAlive(oldOwnerPid)) continue;
+      const profileRoot = summary.accountScope === "global" ? paths.globalProfilesDir : paths.profilesDir;
+      if (!summary.profileDir || !isInside(profileRoot, summary.profileDir)) continue;
+      const profileName = basename(summary.profileDir);
+      try {
+        const profileLock = adoptDirectoryLock(join(accountProfileLocksDir(summary.accountScope), `${profileName}.lock`), {
+          label: `browser Profile ${profileName}`,
+          expectedBrowserPid: browserPid,
+          expectedOwnerPid: oldOwnerPid,
+          metadata: { session: summary.session, accountId: summary.accountId, profileDir: summary.profileDir }
+        });
+        const runtime = {
+          ...summary,
+          browserPid,
+          pid: browserPid,
+          child: null,
+          profileLock,
+          proxyGateway: null,
+          policyAccount: summary.disposable ? { id: summary.accountId ?? summary.session, allowedDomains: summary.allowedDomains ?? [] } : null,
+          refs: new Map(),
+          events: [],
+          eventSequence: 0,
+          mouse: { x: 10, y: 10 },
+          recording: null,
+          trace: [],
+          recovered: true
+        };
+        this.sessions.set(runtime.session, runtime);
+        this.startHealthMonitor(runtime);
+        persistRuntime(runtime);
+      } catch {
+        // Another live worker or a mismatched lock remains authoritative.
+      }
+    }
+  }
+
+  environment() {
+    const chromePath = discoverChrome();
+    const managedChromiumPath = discoverManagedChromium();
+    const fingerprintPath = discoverFingerprint();
+    const fingerprintSupport = fingerprintBuild();
+    const defaultAccount = findAccount("default");
+    return {
+      platform: process.platform,
+      arch: process.arch,
+      node: process.version,
+      platformSupport: {
+        officiallySupported: supportsFingerprintPlatform(),
+        chrome: {
+          available: Boolean(chromePath),
+          supportLevel: process.platform === "win32" ? "supported" : "experimental"
+        },
+        fingerprint: {
+          available: Boolean(fingerprintSupport && fingerprintPath),
+          supportLevel: fingerprintSupport ? "supported" : "unsupported",
+          reason: fingerprintSupport ? undefined : "The pinned fingerprint-chromium build supports Windows x64 and Linux x64 only."
+        }
+      },
+      chrome: chromePath ? { available: true, path: chromePath } : { available: false },
+      managedChromium: managedChromiumPath
+        ? { available: true, path: managedChromiumPath }
+        : { available: false, expectedPath: paths.chromiumDir },
+      fingerprintChromium: fingerprintPath
+        ? { available: true, path: fingerprintPath, version: installedFingerprintVersion(), availableVersion: fingerprintSupport?.version }
+        : { available: false, expectedPath: join(paths.fingerprintDir, executableName()), version: null, availableVersion: fingerprintSupport?.version },
+      proxySupport: {
+        credentialFreeProtocols: ["http", "https", "socks4", "socks5"],
+        authenticatedGatewayProtocols: ["http", "https"],
+        secretSource: "uppercase environment variable referenced by proxyRef",
+        failClosed: true,
+        bindAddress: "127.0.0.1"
+      },
+      defaults: {
+        backend: "fingerprint",
+        accountId: "default",
+        accountScope: defaultAccount?.accountScope ?? "project",
+        interactionMode: "humanized",
+        viewport: { width: 1920, height: 1080 },
+        configured: defaultAccount?.mode === "fingerprint"
+      },
+      storage: {
+        projectDataRoot: paths.dataRoot,
+        globalDataRoot: paths.globalDataRoot,
+        browserRuntimeRoot: paths.runtimeRoot
+      },
+      activeSessions: [...this.sessions.values()].map(runtimeSummary),
+      persistedRuntimes: Object.values(readRuntimeRegistry().runtimes ?? {})
+    };
+  }
+
+  async launch({ session, accountId, accountScope, mode, url = "about:blank", headed, interactionMode, viewport, signal, transientAccount, disposable = false }) {
+    assertSessionName(session);
+    throwIfAborted(signal);
+    if (this.sessions.has(session)) throw new Error(`session already exists: ${session}`);
+    const account = transientAccount ?? (accountId ? findAccount(accountId, accountScope) : null);
+    if (accountId && !account) throw new Error(`unknown browser account: ${accountId} (searched ${accountScope ?? "project, global"})`);
+    const selectedMode = mode === "chrome" ? "chrome" : mode === "fingerprint" ? "fingerprint" : account?.mode ?? "chrome";
+    if (selectedMode === "fingerprint" && !fingerprintBuild()) {
+      throw new Error(`fingerprint-chromium is unavailable for ${process.platform} ${process.arch}; use mode=chrome or install a supported Windows x64/Linux x64 build`);
+    }
+    const needsDesktop = process.platform === "linux" && headed === true;
+    const resolvedHeaded = needsDesktop ? true : resolveHeaded(headed);
+    const selectedInteractionMode = interactionMode === "direct" ? "direct" : account?.interactionMode ?? "humanized";
+    const selectedViewport = normalizeViewport(viewport ?? account?.viewport);
+    validateBrowserUrl(url, account);
+    const configuredBrowserPath = account?.browserPath;
+    let executable = configuredBrowserPath || (selectedMode === "fingerprint" ? discoverFingerprint() : discoverChrome());
+    if (!executable && selectedMode === "fingerprint" && !account?.browserPath) {
+      const { installFingerprintChromium } = await import("./fingerprint-installer.mjs");
+      const installation = await installFingerprintChromium({ confirm: true });
+      executable = installation.path;
+    }
+    if (!executable && selectedMode === "chrome" && !configuredBrowserPath) {
+      const installation = await installManagedChromium();
+      executable = installation.path;
+    }
+    if (!executable || !existsSync(executable)) {
+      if (configuredBrowserPath) throw new Error(`configured browserPath does not exist: ${configuredBrowserPath}`);
+      throw new Error(selectedMode === "fingerprint"
+        ? "fingerprint-chromium installation is unavailable; retry the launch or set browserPath on the account"
+        : "Google Chrome/Chromium was not found and the managed Chromium download was unavailable");
+    }
+    const profileDir = account ? accountProfileDir(account) : join(paths.profilesDir, `session-${session}`);
+    const profileName = account?.profileName ?? `session-${session}`;
+    const profileLock = acquireDirectoryLock(join(accountProfileLocksDir(account?.accountScope), `${profileName}.lock`), {
+      label: `browser Profile ${profileName}`,
+      timeoutMs: 500,
+      metadata: { session, accountId: account?.id, profileDir }
+    });
+    let child;
+    let runtime;
+    let proxyGateway;
+    let desktop;
+    let installationLock;
+    try {
+      if (selectedMode === "fingerprint" && isInside(paths.fingerprintDir, executable)) installationLock = acquireDirectoryLock(`${paths.fingerprintDir}.install.lock`, { label: "fingerprint-chromium launch", timeoutMs: 1000 });
+      const proxy = await resolveAccountProxy(account);
+      proxyGateway = proxy.gateway;
+      mkdirSync(profileDir, { recursive: true });
+      const port = await allocatePort();
+      const cdpUrl = `http://127.0.0.1:${port}`;
+      const args = buildLaunchArgs({ account, selectedMode, profileDir, port, headed: resolvedHeaded, proxyServer: proxy.proxyServer, viewport: selectedViewport });
+      if (needsDesktop) desktop = await startDisplay(session, selectedViewport);
+      const browserTempDir = resolveBrowserTempDir();
+      child = spawnWithinRunner(executable, args, {
+        detached: process.platform !== "win32",
+        stdio: ["ignore", "ignore", "pipe"],
+        env: { ...buildBrowserEnv(account, browserTempDir), ...(desktop?.env ?? {}) },
+        windowsHide: resolvedHeaded === false
+      });
+      let startupStderr = "";
+      child.stderr?.on("data", (chunk) => {
+        startupStderr = `${startupStderr}${String(chunk)}`.slice(-8192);
+      });
+      profileLock.update({ browserPid: child.pid });
+      runtime = {
+        session,
+        accountId: transientAccount ? undefined : account?.id,
+        accountScope: transientAccount ? undefined : account?.accountScope,
+        mode: selectedMode,
+        displayBackend: desktop ? "rfb" : "cdp",
+        disposable,
+        allowedDomains: disposable ? account?.allowedDomains ?? [] : undefined,
+        usesProxyGateway: Boolean(proxyGateway),
+        policyAccount: transientAccount ?? null,
+        interactionMode: selectedInteractionMode,
+        viewport: selectedViewport,
+        cdpUrl,
+        executable,
+        profileDir,
+        pid: child.pid,
+        child,
+        profileLock,
+        proxyGateway,
+        refs: new Map(),
+        events: [],
+        eventSequence: 0,
+        mouse: { x: 10, y: 10 },
+        recording: null,
+        trace: [],
+        starting: true,
+        startedAt: new Date().toISOString()
+      };
+      if (installationLock) {
+        const usersDir = `${paths.fingerprintDir}.users`; mkdirSync(usersDir, { recursive: true });
+        runtime.installUsagePath = join(usersDir, `${child.pid}.json`);
+        writeFileSync(runtime.installUsagePath, JSON.stringify({ pid: child.pid, session, projectDir: paths.projectRoot }));
+      }
+      child.once("exit", (code, signal) => void this.handleChildExit(runtime, code, signal));
+      this.sessions.set(session, runtime);
+      await withAbort(waitForCdpOrExit(cdpUrl, child, 25000, () => startupStderr), signal);
+      const browserPid = await browserProcessId(cdpUrl).catch(() => null);
+      if (Number.isInteger(browserPid)) {
+        runtime.browserPid = browserPid;
+        runtime.pid = browserPid;
+        profileLock.update({ browserPid });
+      }
+      const startupTargets = await withAbort(listPageTargets(cdpUrl), signal);
+      const startupBlank = startupTargets.find((target) => target.url === "about:blank");
+      const targetId = startupBlank?.id ?? await withAbort(createPageTarget(cdpUrl, "about:blank"), signal);
+      await withAbort(this.ensurePage(session, targetId), signal);
+      if (url !== "about:blank") await withAbort(runtime.connection.send("Page.navigate", { url }), signal);
+      await withAbort(waitUntilReady(runtime.connection, 20000), signal);
+      const [actualUrl, actualTitle] = await withAbort(Promise.all([
+        evaluate(runtime.connection, "location.href"),
+        evaluate(runtime.connection, "document.title")
+      ]), signal);
+      runtime.target = { ...runtime.target, url: actualUrl, title: actualTitle };
+      runtime.actualViewport = await withAbort(evaluate(runtime.connection, "({ width: innerWidth, height: innerHeight })"), signal);
+      runtime.starting = false;
+      this.startHealthMonitor(runtime);
+      persistRuntime(runtime);
+      return runtimeSummary(runtime);
+    } catch (error) {
+      if (runtime) {
+        runtime.stopping = true;
+        runtime.connection?.close();
+        await closeBrowser(runtime.cdpUrl);
+        await waitForBrowserClosed(runtime.cdpUrl, 3000);
+        this.cleanupRuntime(runtime);
+      } else {
+        proxyGateway?.close();
+        profileLock.release();
+      }
+      try { child?.kill(); } catch { /* Best effort. */ }
+      await stopDisplay(session);
+      throw error;
+    } finally {
+      installationLock?.release();
+    }
+  }
+
+  async connect({ session, cdpUrl, accountId, accountScope, interactionMode = "humanized" }) {
+    assertSessionName(session);
+    if (this.sessions.has(session)) throw new Error(`session already exists: ${session}`);
+    const normalized = normalizeCdpUrl(cdpUrl);
+    await waitForCdp(normalized, 10000);
+    const runtime = {
+      session,
+      accountId,
+      accountScope: accountId ? accountScope : undefined,
+      mode: "attached",
+      interactionMode: interactionMode === "direct" ? "direct" : "humanized",
+      cdpUrl: normalized,
+      refs: new Map(),
+      events: [],
+      eventSequence: 0,
+      mouse: { x: 10, y: 10 },
+      recording: null,
+      trace: [],
+      startedAt: new Date().toISOString()
+    };
+    this.sessions.set(session, runtime);
+    await this.ensurePage(session);
+    persistRuntime(runtime);
+    return runtimeSummary(runtime);
+  }
+
+  get(session) {
+    assertSessionName(session);
+    const runtime = this.sessions.get(session);
+    if (!runtime) throw new Error(`unknown session: ${session}`);
+    return runtime;
+  }
+
+  async ensurePage(session, targetId, { skipHandoff = false } = {}) {
+    if (!skipHandoff && !targetId) {
+      const synchronized = await this.syncManualHandoff(session);
+      if (synchronized) return synchronized;
+    }
+    const runtime = this.get(session);
+    if (runtime.connection && (!targetId || runtime.target?.id === targetId)) return runtime;
+    runtime.connectionUnsubscribe?.();
+    runtime.connection?.close();
+    const page = await connectPage(runtime.cdpUrl, targetId, {
+      beforeSend: ({ method }) => {
+        const epoch = assertAgentControl(runtime.session);
+        if (isAgentMutationMethod(method)) noteAgentBrowserInput(runtime.session);
+        return epoch;
+      },
+      afterSend: ({ receipt, method }) => {
+        try { assertAgentControl(runtime.session, receipt); }
+        catch (error) { error.operationMayHaveCompleted = isAgentMutationMethod(method) || method === "Runtime.evaluate"; throw error; }
+      }
+    });
+    runtime.connection = page.connection;
+    runtime.connectionUnsubscribe = page.connection.onClose(() => void this.handleConnectionClose(runtime, page.connection));
+    runtime.target = page.target;
+    runtime.refs = new Map();
+    runtime.activeFrameTargetId = null;
+    runtime.activeFrameLocator = null;
+    runtime.frameSessions = new Map();
+    await this.configureRuntimeConnection(runtime, page.connection);
+    return runtime;
+  }
+
+  async syncManualHandoff(session) {
+    const handoff = readControlHandoff(session);
+    if (!handoff) return null;
+    const current = this.get(session);
+    const targets = await listPageTargets(current.cdpUrl);
+    const selected = targets.find((target) => target.id === handoff.targetId);
+    if (!selected) {
+      clearControlHandoff(session);
+      return null;
+    }
+      validateBrowserUrl(selected.url, current.policyAccount ?? (current.accountId ? findAccount(current.accountId, current.accountScope) : null));
+    const runtime = await this.ensurePage(session, selected.id, { skipHandoff: true });
+    clearControlHandoff(session);
+    return runtime;
+  }
+
+  async configureRuntimeConnection(runtime, connection) {
+    for (const unsubscribe of runtime.eventUnsubscribers ?? []) unsubscribe();
+    runtime.eventUnsubscribers = [];
+    const on = (method, handler) => runtime.eventUnsubscribers.push(connection.on(method, handler));
+    on("Page.javascriptDialogOpening", (params, sessionId) => {
+      runtime.dialog = {
+        type: params.type,
+        message: params.message,
+        defaultPrompt: params.defaultPrompt,
+        url: params.url,
+        sessionId
+      };
+      this.pushEvent(runtime, "dialog_opened", runtime.dialog);
+    });
+    on("Page.javascriptDialogClosed", (params) => {
+      this.pushEvent(runtime, "dialog_closed", { result: params.result });
+      runtime.dialog = null;
+    });
+    const downloadStarted = (params) => this.pushEvent(runtime, "download_started", {
+      guid: params.guid,
+      url: safeEventUrl(params.url),
+      suggestedFilename: params.suggestedFilename ? basename(params.suggestedFilename) : undefined
+    });
+    const downloadProgress = (params) => this.pushEvent(runtime, "download_progress", {
+      guid: params.guid,
+      state: params.state,
+      receivedBytes: params.receivedBytes,
+      totalBytes: params.totalBytes
+    });
+    on("Browser.downloadWillBegin", downloadStarted);
+    on("Browser.downloadProgress", downloadProgress);
+    on("Page.downloadWillBegin", downloadStarted);
+    on("Page.downloadProgress", downloadProgress);
+    on("Target.targetCreated", (params) => {
+      if (params.targetInfo?.type !== "page") return;
+      this.pushEvent(runtime, "target_created", { targetId: params.targetInfo.targetId, url: safeEventUrl(params.targetInfo.url), title: params.targetInfo.title || "" });
+    });
+    on("Target.targetDestroyed", (params) => this.pushEvent(runtime, "target_destroyed", { targetId: params.targetId }));
+    on("Target.attachedToTarget", (params, parentSessionId) => {
+      if (params.targetInfo?.type !== "iframe") return;
+      const frame = {
+        targetId: params.targetInfo.targetId,
+        sessionId: params.sessionId,
+        parentSessionId: parentSessionId ?? null,
+        title: params.targetInfo.title,
+        url: params.targetInfo.url,
+        attachedAt: new Date().toISOString()
+      };
+      runtime.frameSessions.set(frame.targetId, frame);
+      this.pushEvent(runtime, "frame_attached", { targetId: frame.targetId, url: safeEventUrl(frame.url) });
+      void this.initializeFrameSession(runtime, frame).catch((error) => {
+        runtime.frameSessions.delete(frame.targetId);
+        this.pushEvent(runtime, "frame_attach_failed", { targetId: frame.targetId, error: String(error?.message ?? error).slice(0, 300) });
+      });
+    });
+    on("Target.detachedFromTarget", (params) => {
+      const frame = [...runtime.frameSessions.values()].find((item) => item.sessionId === params.sessionId);
+      if (!frame) return;
+      runtime.frameSessions.delete(frame.targetId);
+      if (runtime.activeFrameTargetId === frame.targetId) {
+        runtime.activeFrameTargetId = null;
+        runtime.activeFrameKind = null;
+        runtime.activeFrameLocator = null;
+        runtime.refs = new Map();
+      }
+      this.pushEvent(runtime, "frame_detached", { targetId: frame.targetId });
+    });
+    on("Page.frameDetached", (params) => {
+      runtime.frameTreeFrames?.delete(params.frameId);
+      if (runtime.activeFrameTargetId !== params.frameId) return;
+      runtime.activeFrameTargetId = null;
+      runtime.activeFrameKind = null;
+      runtime.activeFrameLocator = null;
+      runtime.refs = new Map();
+      this.pushEvent(runtime, "frame_detached", { targetId: params.frameId });
+    });
+    await connection.send("Target.setDiscoverTargets", { discover: true });
+    await connection.send("Target.setAutoAttach", frameAutoAttachParams());
+    if (runtime.mode !== "attached") {
+      runtime.downloadDir ??= join(paths.downloadsDir, runtime.session);
+      mkdirSync(runtime.downloadDir, { recursive: true });
+      await connection.send("Browser.setDownloadBehavior", {
+        behavior: "allow",
+        downloadPath: runtime.downloadDir,
+        eventsEnabled: true
+      }).catch(async () => {
+        await connection.send("Page.setDownloadBehavior", {
+          behavior: "allow",
+          downloadPath: runtime.downloadDir
+        });
+      });
+    }
+  }
+
+  async initializeFrameSession(runtime, frame) {
+    const connection = runtime.connection;
+    await connection.sendTo(frame.sessionId, "Runtime.enable");
+    await connection.sendTo(frame.sessionId, "Page.enable").catch(() => {});
+    await connection.sendTo(frame.sessionId, "Target.setAutoAttach", frameAutoAttachParams());
+    frame.ready = true;
+  }
+
+  pushEvent(runtime, type, data = {}) {
+    runtime.events ??= [];
+    runtime.eventSequence = Number(runtime.eventSequence ?? 0) + 1;
+    runtime.events.push({ id: runtime.eventSequence, at: new Date().toISOString(), ...data, type });
+    if (runtime.events.length > 200) runtime.events.splice(0, runtime.events.length - 200);
+  }
+
+  events(session, drain = true) {
+    const runtime = this.get(session);
+    const events = [...(runtime.events ?? [])];
+    if (drain) runtime.events.length = 0;
+    return { session, events, drained: Boolean(drain) };
+  }
+
+  dialogState(session) {
+    const runtime = this.get(session);
+    return { session, open: Boolean(runtime.dialog), dialog: runtime.dialog ?? null };
+  }
+
+  async handleDialog(session, { accept, promptText }) {
+    const runtime = this.get(session);
+    if (!runtime.dialog) throw new Error("no browser dialog is open");
+    const type = runtime.dialog.type;
+    const sessionId = runtime.dialog.sessionId;
+    await runtime.connection.sendTo(sessionId, "Page.handleJavaScriptDialog", {
+      accept: Boolean(accept),
+      ...(promptText !== undefined ? { promptText: String(promptText) } : {})
+    });
+    return { handled: true, accepted: Boolean(accept), type };
+  }
+
+  async tabs(session) {
+    const runtime = this.get(session);
+    const targets = await listPageTargets(runtime.cdpUrl);
+    return targets.map((target) => ({ id: target.id, title: target.title, url: target.url, active: runtime.target?.id === target.id }));
+  }
+
+  async frames(session) {
+    const runtime = await this.ensurePage(session);
+    const [treeResponse, targetResponse] = await Promise.all([
+      runtime.connection.send("Page.getFrameTree"),
+      runtime.connection.send("Target.getTargets")
+    ]);
+    const iframeTargets = (targetResponse.targetInfos ?? []).filter((target) => target.type === "iframe");
+    const targetById = new Map(iframeTargets.map((target) => [target.targetId, target]));
+    const treeFrames = flattenFrameTree(treeResponse.frameTree).slice(1);
+    const targetOnlyFrames = iframeTargets
+      .filter((target) => !treeFrames.some((frame) => frame.id === target.targetId || (target.url && frame.url === target.url)))
+      .map((target) => ({ id: target.targetId, url: target.url, name: target.title, parentId: null, targetOnly: true }));
+    const frames = [...treeFrames, ...targetOnlyFrames];
+    runtime.frameTreeFrames = new Map(frames.map((frame) => [frame.id, frame]));
+    runtime.frameSessionByFrameId = new Map();
+    const listedFrameIds = new Set(frames.map((frame) => frame.id));
+    return frames.map((frame) => {
+      const target = targetById.get(frame.id) ?? iframeTargets.find((item) => item.url && item.url === frame.url);
+      const attached = runtime.frameSessions.get(frame.id) ?? (target ? runtime.frameSessions.get(target.targetId) : undefined);
+      if (attached) runtime.frameSessionByFrameId.set(frame.id, attached);
+      if (attached) {
+        attached.url = target?.url || frame.url || attached.url;
+        attached.title = target?.title || frame.name || attached.title;
+      }
+      return {
+        id: frame.id,
+        url: safeEventUrl(target?.url || frame.url),
+        title: target?.title || frame.name || "",
+        kind: attached?.ready ? "oopif" : "same-process",
+        attached: attached?.ready ?? true,
+        active: runtime.activeFrameTargetId === frame.id,
+        parentId: listedFrameIds.has(frame.parentId) ? frame.parentId : null
+      };
+    });
+  }
+
+  async switchFrame(session, targetId) {
+    const runtime = await this.ensurePage(session);
+    if (!targetId) {
+      runtime.activeFrameTargetId = null;
+      runtime.activeFrameKind = null;
+      runtime.activeFrameLocator = null;
+      runtime.refs = new Map();
+      return { session, context: "main", targetId: runtime.target.id, url: safeEventUrl(runtime.target.url) };
+    }
+    const listed = await this.frames(session);
+    const selected = listed.find((frame) => frame.id === targetId);
+    if (!selected?.attached) throw new Error("iframe is not attached or ready; call browser_frames again");
+    const internal = runtime.frameTreeFrames.get(targetId);
+      validateBrowserUrl(internal?.url, runtime.policyAccount ?? (runtime.accountId ? findAccount(runtime.accountId, runtime.accountScope) : null));
+    runtime.activeFrameTargetId = targetId;
+    runtime.activeFrameKind = selected.kind;
+    runtime.activeFrameLocator = buildFrameLocator(listed, selected);
+    runtime.refs = new Map();
+    return { session, context: selected.kind, targetId, url: selected.url, title: selected.title };
+  }
+
+  async switchFrameLocator(session, locator) {
+    if (!locator) return await this.switchFrame(session);
+    const listed = await this.frames(session);
+    const selected = resolveFrameLocator(listed, locator);
+    if (!selected) throw new Error("recorded iframe could not be resolved in the current page");
+    return await this.switchFrame(session, selected.id);
+  }
+
+  async ensureInteraction(session) {
+    const runtime = await this.ensurePage(session);
+    if (!runtime.activeFrameTargetId) return runtime;
+    let connection;
+    const frame = runtime.frameSessionByFrameId?.get(runtime.activeFrameTargetId) ?? runtime.frameSessions.get(runtime.activeFrameTargetId);
+    if (frame?.ready) {
+      connection = runtime.connection.session(frame.sessionId);
+    } else {
+      const listed = await this.frames(session);
+      const selected = listed.find((item) => item.id === runtime.activeFrameTargetId && item.kind === "same-process");
+      if (!selected) {
+        runtime.activeFrameTargetId = null;
+        runtime.activeFrameKind = null;
+        runtime.activeFrameLocator = null;
+        runtime.refs = new Map();
+        throw new Error("active iframe detached; call browser_frames and select a frame again");
+      }
+      connection = await createFrameContextConnection(runtime.connection, runtime.activeFrameTargetId);
+    }
+    return new Proxy(runtime, {
+      get(target, property) { return property === "connection" ? connection : Reflect.get(target, property); },
+      set(target, property, value) { return Reflect.set(target, property, value); }
+    });
+  }
+
+  async switchTab(session, targetId) {
+    await this.syncManualHandoff(session);
+    noteAgentBrowserInput(session);
+    const current = this.get(session);
+    const targets = await listPageTargets(current.cdpUrl);
+    const selected = targets.find((target) => target.id === targetId);
+    if (!selected) throw new Error("page target is no longer available");
+      validateBrowserUrl(selected.url, current.policyAccount ?? (current.accountId ? findAccount(current.accountId, current.accountScope) : null));
+    const runtime = await this.ensurePage(session, targetId);
+    await focusPage(runtime.connection);
+    const settled = await waitForPageSettled(runtime.connection, { timeoutMs: 3500, quietMs: 300 });
+    await assertNoChallenge(runtime.connection);
+    const pauseMs = runtime.interactionMode === "direct" ? 0 : await taskAwarePause(runtime.connection, "navigation");
+    return { id: runtime.target.id, title: runtime.target.title, url: runtime.target.url, interactionMode: runtime.interactionMode, settled, pauseMs };
+  }
+
+  async closePage(session, { returnTargetId, returnUrlContains, timeoutMs = 10000, postCloseWaitMs = 300 } = {}) {
+    await this.syncManualHandoff(session);
+    noteAgentBrowserInput(session);
+    const runtime = await this.ensurePage(session);
+    const closingTargetId = runtime.target?.id;
+    if (!closingTargetId) throw new Error("active page target is unavailable");
+    const before = await listPageTargets(runtime.cdpUrl);
+    if (before.length < 2) throw new Error("refusing to close the only page target");
+    await runtime.connection.send("Target.closeTarget", { targetId: closingTargetId });
+    const deadline = Date.now() + Math.max(100, Math.min(120000, Number(timeoutMs) || 10000));
+    let remaining = [];
+    while (Date.now() < deadline) {
+      remaining = await listPageTargets(runtime.cdpUrl);
+      if (!remaining.some((target) => target.id === closingTargetId)) break;
+      await sleep(100);
+    }
+    if (remaining.some((target) => target.id === closingTargetId)) throw new Error("page target did not close before timeout");
+    const selected = (returnTargetId ? remaining.find((target) => target.id === returnTargetId) : null)
+      ?? (returnUrlContains ? remaining.find((target) => target.url.includes(String(returnUrlContains))) : null);
+    if (!selected) throw new Error("return page target is no longer available");
+    const switched = await this.switchTab(session, selected.id);
+    const waitMs = Math.max(0, Math.min(30000, Number(postCloseWaitMs) || 0));
+    if (waitMs) await sleep(waitMs);
+    return { closed: true, closedTargetId: closingTargetId, returnTargetId: selected.id, title: switched.title, url: switched.url };
+  }
+
+  async waitForDownload(session, { guid, fileName, timeoutMs = 30000 } = {}) {
+    const runtime = this.get(session);
+    const deadline = Date.now() + Math.max(100, Math.min(300000, Number(timeoutMs) || 30000));
+    let matchedGuid = guid ? String(guid) : null;
+    const expectedName = fileName ? basename(String(fileName)) : null;
+    while (Date.now() < deadline) {
+      const events = runtime.events ?? [];
+      if (!matchedGuid) {
+        matchedGuid = events.findLast((event) => event.type === "download_started" && (!expectedName || event.suggestedFilename === expectedName))?.guid ?? null;
+      }
+      const failed = matchedGuid && events.findLast((event) => event.type === "download_progress" && event.guid === matchedGuid && event.state === "canceled");
+      if (failed) throw new Error("browser download was canceled");
+      const completed = matchedGuid && events.findLast((event) => event.type === "download_progress" && event.guid === matchedGuid && event.state === "completed");
+      const path = expectedName && runtime.downloadDir ? join(runtime.downloadDir, expectedName) : null;
+      if (completed && (!path || existsSync(path))) {
+        return { completed: true, guid: completed.guid, fileName: expectedName, path: path && existsSync(path) ? path : undefined, receivedBytes: completed.receivedBytes, totalBytes: completed.totalBytes };
+      }
+      await sleep(100);
+    }
+    throw new Error("download did not complete before timeout");
+  }
+
+  async waitForPopup(session, { urlContains, titleContains, timeoutMs = 10000, switchTo = true } = {}) {
+    const runtime = this.get(session);
+    const originalTargetId = runtime.target?.id;
+    const deadline = Date.now() + Math.max(100, Math.min(120000, Number(timeoutMs) || 10000));
+    while (Date.now() < deadline) {
+      const targets = await listPageTargets(runtime.cdpUrl);
+      const createdIds = [...(runtime.events ?? [])].reverse().filter((event) => event.type === "target_created").map((event) => event.targetId);
+      const selected = createdIds.map((id) => targets.find((target) => target.id === id)).find((target) => target && target.id !== originalTargetId &&
+        (!urlContains || target.url.includes(String(urlContains))) &&
+        (!titleContains || target.title.includes(String(titleContains))));
+      if (selected) {
+         validateBrowserUrl(selected.url, runtime.policyAccount ?? (runtime.accountId ? findAccount(runtime.accountId, runtime.accountScope) : null));
+        if (switchTo) await this.switchTab(session, selected.id);
+        return { found: true, switched: Boolean(switchTo), id: selected.id, title: selected.title, url: safeEventUrl(selected.url) };
+      }
+      await sleep(100);
+    }
+    throw new Error("popup did not appear before timeout");
+  }
+
+  async open(session, url, newTab = false) {
+    await this.syncManualHandoff(session);
+    noteAgentBrowserInput(session);
+    const runtime = this.get(session);
+         validateBrowserUrl(url, runtime.policyAccount ?? (runtime.accountId ? findAccount(runtime.accountId, runtime.accountScope) : null));
+    runtime.activeFrameTargetId = null;
+    runtime.activeFrameKind = null;
+    runtime.activeFrameLocator = null;
+    runtime.refs = new Map();
+    if (newTab) {
+      const response = await fetch(`${runtime.cdpUrl}/json/new?${encodeURIComponent(url)}`, { method: "PUT" });
+      if (!response.ok) throw new Error(`failed to create tab: HTTP ${response.status}`);
+      const target = await response.json();
+      await this.ensurePage(session, target.id);
+    } else {
+      await this.ensurePage(session);
+      await runtime.connection.send("Page.navigate", { url });
+    }
+    await waitUntilReady(runtime.connection, 20000);
+    const settled = await waitForPageSettled(runtime.connection, { timeoutMs: 5000, quietMs: 350 });
+    await assertNoChallenge(runtime.connection);
+    const pauseMs = runtime.interactionMode === "direct" ? 0 : await taskAwarePause(runtime.connection, "navigation");
+    this.record(session, { type: "open", url, newTab });
+    return { url: await evaluate(runtime.connection, "location.href"), title: await evaluate(runtime.connection, "document.title"), interactionMode: runtime.interactionMode, settled, pauseMs };
+  }
+
+  async stop(session, { force = false } = {}) {
+    if (!force) noteAgentBrowserInput(session);
+    const runtime = this.get(session);
+    runtime.stopping = true;
+    try {
+      runtime.connection?.close();
+      if (runtime.mode !== "attached") {
+        await closeBrowser(runtime.cdpUrl);
+        await waitForBrowserClosed(runtime.cdpUrl, 5000);
+        await sleep(2500);
+        if (runtime.child && runtime.child.exitCode === null) {
+          await waitForChildExit(runtime.child, 3000);
+          if (runtime.child.exitCode === null) {
+            await terminateWithinRunner(runtime.child);
+            await waitForChildExit(runtime.child, 1500);
+          }
+        }
+        await waitForProcessExit(runtime.pid, 5000);
+      }
+    } finally {
+      this.cleanupRuntime(runtime);
+    }
+    return { stopped: true, session };
+  }
+
+  async shutdown({ preserveManaged = false } = {}) {
+    const runtimes = [...this.sessions.values()];
+    let preserved = 0;
+    const results = await Promise.allSettled(runtimes.map(async (runtime) => {
+      if (preserveManaged && canPreserveRuntime(runtime)) {
+        this.detachRuntime(runtime);
+        preserved += 1;
+        return;
+      }
+      await this.stop(runtime.session, { force: true });
+    }));
+    return { stopped: runtimes.length - preserved, preserved, failures: results.filter((result) => result.status === "rejected").length };
+  }
+
+  detachRuntime(runtime) {
+    if (runtime.cleaned || runtime.stopping) return;
+    runtime.connectionUnsubscribe?.();
+    runtime.connectionUnsubscribe = null;
+    runtime.connection?.close();
+    runtime.connection = null;
+    if (runtime.healthTimer) clearInterval(runtime.healthTimer);
+    runtime.healthTimer = null;
+    for (const unsubscribe of runtime.eventUnsubscribers ?? []) unsubscribe();
+    runtime.eventUnsubscribers = [];
+    persistRuntime(runtime);
+    if (this.sessions.get(runtime.session) === runtime) this.sessions.delete(runtime.session);
+  }
+
+  startHealthMonitor(runtime) {
+    runtime.healthFailures = 0;
+    runtime.healthTimer = setInterval(async () => {
+      if (runtime.cleaned || runtime.stopping || runtime.healthChecking) return;
+      runtime.healthChecking = true;
+      try {
+        const response = await fetch(`${runtime.cdpUrl}/json/version`, { signal: AbortSignal.timeout(500) });
+        runtime.healthFailures = response.ok ? 0 : runtime.healthFailures + 1;
+      } catch {
+        runtime.healthFailures += 1;
+      } finally {
+        runtime.healthChecking = false;
+      }
+      if (runtime.healthFailures >= 2) {
+        await sleep(2500);
+        this.cleanupRuntime(runtime);
+      }
+    }, 1000);
+    runtime.healthTimer.unref?.();
+  }
+
+  async handleConnectionClose(runtime, connection) {
+    if (runtime.stopping || runtime.cleaned || runtime.connection !== connection) return;
+    try {
+      await waitForCdp(runtime.cdpUrl, 1200);
+      if (runtime.connection === connection) runtime.connection = null;
+    } catch {
+      await sleep(2500);
+      this.cleanupRuntime(runtime);
+    }
+  }
+
+  async handleChildExit(runtime, code, signal) {
+    if (runtime.stopping) return;
+    runtime.exit = { code, signal, at: new Date().toISOString() };
+    if (runtime.starting) {
+      runtime.child = null;
+      return;
+    }
+    try {
+      await waitForCdp(runtime.cdpUrl, 1200);
+      runtime.child = null;
+      return;
+    } catch {
+      runtime.connection?.close();
+      this.cleanupRuntime(runtime);
+    }
+  }
+
+  cleanupRuntime(runtime) {
+    if (runtime.cleaned) return;
+    runtime.cleaned = true;
+    if (this.sessions.get(runtime.session) === runtime) this.sessions.delete(runtime.session);
+    clearControlState(runtime.session);
+    if (runtime.installUsagePath) rmSync(runtime.installUsagePath, { force: true });
+    void stopDisplay(runtime.session);
+    if (runtime.healthTimer) clearInterval(runtime.healthTimer);
+    runtime.healthTimer = null;
+    runtime.connectionUnsubscribe?.();
+    runtime.connectionUnsubscribe = null;
+    for (const unsubscribe of runtime.eventUnsubscribers ?? []) unsubscribe();
+    runtime.eventUnsubscribers = [];
+    try { removePersistedRuntime(runtime.session); } catch { /* Best effort during process teardown. */ }
+    runtime.proxyGateway?.close();
+    runtime.proxyGateway = null;
+    runtime.profileLock?.release();
+    runtime.profileLock = null;
+    if (runtime.disposable && runtime.profileDir && !isProcessAlive(Number(runtime.pid))) {
+      try { rmSync(runtime.profileDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 }); } catch { /* Retry on the next stale-runtime prune. */ }
+    }
+  }
+
+  trace(session, clear = false) {
+    const runtime = this.get(session);
+    const actions = structuredClone(runtime.trace ?? []);
+    if (clear) runtime.trace = [];
+    return { session, actions, cleared: Boolean(clear) };
+  }
+
+  record(session, action) {
+    const runtime = this.get(session);
+    if (containsRuntimeTargetHandle(action)) return;
+    const entry = { ...structuredClone(action), recordedAt: new Date().toISOString() };
+    runtime.trace ??= [];
+    runtime.trace.push(entry);
+    if (runtime.trace.length > 500) runtime.trace.splice(0, runtime.trace.length - 500);
+    if (runtime.recording) runtime.recording.actions.push(entry);
+  }
+}
+
+function containsRuntimeTargetHandle(value) {
+  if (typeof value === "string") return value.startsWith("targethandle:");
+  if (Array.isArray(value)) return value.some(containsRuntimeTargetHandle);
+  if (!value || typeof value !== "object") return false;
+  return Object.values(value).some(containsRuntimeTargetHandle);
+}
+
+function canPreserveRuntime(runtime) {
+  return runtime.mode !== "attached" &&
+    runtime.disposable !== true &&
+    runtime.usesProxyGateway !== true &&
+    Number.isInteger(Number(runtime.browserPid)) &&
+    Number.isInteger(Number(runtime.pid)) &&
+    isProcessAlive(Number(runtime.pid)) &&
+    Boolean(runtime.profileLock);
+}
+
+function buildFrameLocator(frames, selected) {
+  const chain = [];
+  let current = selected;
+  while (current) {
+    const peers = frames.filter((item) => item.parentId === current.parentId && item.kind === current.kind && item.url === current.url && item.title === current.title);
+    chain.unshift({
+      kind: current.kind,
+      url: current.url,
+      title: current.title || undefined,
+      ordinal: Math.max(0, peers.findIndex((item) => item.id === current.id))
+    });
+    current = current.parentId ? frames.find((item) => item.id === current.parentId) : null;
+  }
+  return { version: 1, chain };
+}
+
+function resolveFrameLocator(frames, locator) {
+  if (locator?.version !== 1 || !Array.isArray(locator.chain) || locator.chain.length === 0) return null;
+  let parentId = null;
+  let selected = null;
+  for (const step of locator.chain) {
+    let candidates = frames.filter((item) => item.parentId === parentId && item.kind === step.kind && item.url === step.url);
+    if (step.title) {
+      const titled = candidates.filter((item) => item.title === step.title);
+      if (titled.length) candidates = titled;
+    }
+    selected = candidates[Math.max(0, Number(step.ordinal) || 0)] ?? null;
+    if (!selected) return null;
+    parentId = selected.id;
+  }
+  return selected;
+}
+
+function flattenFrameTree(tree, parentId = null) {
+  if (!tree?.frame) return [];
+  const frame = { ...tree.frame, parentId };
+  return [frame, ...(tree.childFrames ?? []).flatMap((child) => flattenFrameTree(child, frame.id))];
+}
+
+async function createFrameContextConnection(connection, frameId) {
+  const owner = await connection.send("DOM.getFrameOwner", { frameId });
+  await connection.send("DOM.scrollIntoViewIfNeeded", { backendNodeId: owner.backendNodeId }).catch(() => {});
+  const [box, world] = await Promise.all([
+    connection.send("DOM.getBoxModel", { backendNodeId: owner.backendNodeId }),
+    connection.send("Page.createIsolatedWorld", {
+      frameId,
+      worldName: "pi-browser-frame",
+      grantUniveralAccess: false
+    })
+  ]);
+  const quad = box.model?.content ?? box.model?.border;
+  if (!Array.isArray(quad) || quad.length < 8) throw new Error("iframe owner has no usable box model");
+  const offset = {
+    x: Math.min(quad[0], quad[2], quad[4], quad[6]),
+    y: Math.min(quad[1], quad[3], quad[5], quad[7])
+  };
+  return connection.context(world.executionContextId, offset);
+}
+
+function frameAutoAttachParams() {
+  return {
+    autoAttach: true,
+    waitForDebuggerOnStart: false,
+    flatten: true,
+    filter: [{ type: "iframe", exclude: false }]
+  };
+}
+
+function safeEventUrl(value) {
+  try {
+    const url = new URL(String(value));
+    url.username = "";
+    url.password = "";
+    url.search = "";
+    url.hash = "";
+    return url.href;
+  } catch {
+    return undefined;
+  }
+}
+
+export function buildLaunchArgs({ account, selectedMode, profileDir, port, headed, proxyServer, viewport }) {
+  const selectedViewport = normalizeViewport(viewport ?? account?.viewport);
+  const args = [
+    `--user-data-dir=${profileDir}`,
+    `--remote-debugging-port=${port}`,
+    "--remote-debugging-address=127.0.0.1",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-background-networking",
+    "--disable-component-update",
+    `--window-size=${selectedViewport.width},${selectedViewport.height}`
+  ];
+  if (!headed) args.push("--headless=new");
+  if (isContainerRoot() || process.platform === "linux" && existsSync("/.dockerenv") && process.env.PINORY_RUNNER_MANAGED === "1") args.push("--no-sandbox");
+  if (account?.locale) args.push(`--lang=${account.locale}`, `--accept-lang=${account.locale},en`);
+  if (proxyServer) {
+    args.push(
+      `--proxy-server=${proxyServer}`,
+      "--disable-quic",
+      "--disable-non-proxied-udp",
+      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+    );
+  }
+  if (selectedMode === "fingerprint") {
+    const seed = account?.fingerprintSeed;
+    if (account?.timezone) args.push(`--timezone=${account.timezone}`);
+    if (!Number.isInteger(seed)) throw new Error("fingerprint mode requires an account with fingerprintSeed");
+    args.push(
+      `--fingerprint=${seed}`,
+      `--fingerprint-platform=${process.platform === "linux" ? "linux" : "windows"}`,
+      "--fingerprint-brand=Chrome",
+      "--disable-non-proxied-udp"
+    );
+    const disabledSpoofing = new Set(account.disableSpoofing ?? []);
+    if (account.gpuMode === "real") disabledSpoofing.add("gpu");
+    if (disabledSpoofing.size) args.push(`--disable-spoofing=${[...disabledSpoofing].join(",")}`);
+  }
+  args.push("about:blank");
+  return args;
+}
+
+export function buildBrowserEnv(account, browserTempDir, sourceEnv = process.env) {
+  const env = {};
+  for (const [key, value] of Object.entries(sourceEnv ?? {})) {
+    if (value === undefined || isSensitiveEnvironmentName(key)) continue;
+    if (account?.proxyRef && key.toLowerCase() === String(account.proxyRef).toLowerCase()) continue;
+    env[key] = value;
+  }
+  if (account?.timezone) env.TZ = account.timezone;
+  const resolvedTempDir = browserTempDir ?? resolveBrowserTempDir({ env: sourceEnv });
+  env.TMPDIR = resolvedTempDir;
+  env.TEMP = resolvedTempDir;
+  env.TMP = resolvedTempDir;
+  return env;
+}
+
+function isSensitiveEnvironmentName(name) {
+  return /(?:^|_)(?:API_)?(?:KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIALS?|AUTH(?:ORIZATION)?)(?:_|$)/i.test(name)
+    || /PINORY.*BROKER/i.test(name);
+}
+
+export function resolveBrowserTempDir({
+  platform = process.platform,
+  env = process.env,
+  uid = process.getuid?.(),
+  fsOps = browserTempFs,
+  warn = console.warn
+} = {}) {
+  const explicit = nonEmptyEnvironmentPath(env.PINORY_BROWSER_TMP_DIR);
+  if (platform !== "linux") {
+    return normalizeTempPath(explicit ?? env.TMPDIR ?? env.TEMP ?? env.TMP ?? tmpdir(), platform);
+  }
+
+  if (explicit) {
+    const explicitPath = normalizeTempPath(explicit, platform);
+    try {
+      ensureStrictPrivateTempRoot(explicitPath, platform, fsOps);
+      return explicitPath;
+    } catch (error) {
+      throw new Error(`PINORY_BROWSER_TMP_DIR must support strict 0700 permissions: ${explicitPath}: ${formatError(error)}`);
+    }
+  }
+
+  const inheritedCandidates = uniqueEnvironmentPaths([env.TMPDIR, env.TEMP, env.TMP], platform);
+  const failures = [];
+  for (const candidate of inheritedCandidates) {
+    const probe = probeStrictPrivatePermissions(candidate, platform, fsOps);
+    if (probe.ok) return candidate;
+    failures.push(`${candidate}: ${probe.error}`);
+  }
+
+  if (!Number.isInteger(uid) || uid < 0) {
+    throw new Error("Cannot resolve the Linux uid for the Chromium temporary directory");
+  }
+  const fallback = `/tmp/pinory-browser-${uid}`;
+  try {
+    ensureStrictPrivateTempRoot(fallback, platform, fsOps);
+  } catch (error) {
+    throw new Error(`Cannot prepare the Chromium temporary directory ${fallback}: ${formatError(error)}`);
+  }
+
+  const warningKey = `${inheritedCandidates.join("\u0000")}\u0000${fallback}`;
+  if (failures.length > 0 && !warnedTempFallbacks.has(warningKey)) {
+    warnedTempFallbacks.add(warningKey);
+    warn(`pinory-browser: inherited temporary directory does not preserve mode 0700; using ${fallback} for Chromium only (${failures.join("; ")})`);
+  }
+  return fallback;
+}
+
+function ensureStrictPrivateTempRoot(directory, platform, fsOps) {
+  fsOps.mkdirSync(directory, { recursive: true, mode: strictPrivateDirectoryMode });
+  fsOps.chmodSync(directory, strictPrivateDirectoryMode);
+  assertStrictPrivateMode(directory, fsOps.statSync(directory).mode);
+  const probe = probeStrictPrivatePermissions(directory, platform, fsOps);
+  if (!probe.ok) throw new Error(probe.error);
+}
+
+function probeStrictPrivatePermissions(directory, platform, fsOps) {
+  const probePath = pathApi(platform).join(directory, `.pi-browser-tmp-check-${process.pid}-${randomUUID()}`);
+  let created = false;
+  let result;
+  try {
+    fsOps.mkdirSync(probePath, { mode: strictPrivateDirectoryMode });
+    created = true;
+    assertStrictPrivateMode(probePath, fsOps.statSync(probePath).mode);
+    result = { ok: true };
+  } catch (error) {
+    result = { ok: false, error: formatError(error) };
+  } finally {
+    if (created) {
+      try {
+        fsOps.rmSync(probePath, { recursive: true, force: true });
+      } catch (error) {
+        result = { ok: false, error: `cannot remove permission probe ${probePath}: ${formatError(error)}` };
+      }
+    }
+  }
+  return result;
+}
+
+function assertStrictPrivateMode(directory, mode) {
+  if ((mode & strictPrivatePermissionMask) === 0) return;
+  const actual = (mode & 0o777).toString(8).padStart(3, "0");
+  throw new Error(`directory permissions are ${actual}, expected group/other bits to be 0: ${directory}`);
+}
+
+function uniqueEnvironmentPaths(values, platform) {
+  return [...new Set(values
+    .map(nonEmptyEnvironmentPath)
+    .filter(Boolean)
+    .map((value) => normalizeTempPath(value, platform)))];
+}
+
+function nonEmptyEnvironmentPath(value) {
+  const normalized = typeof value === "string" ? value.trim() : "";
+  return normalized || undefined;
+}
+
+function normalizeTempPath(value, platform) {
+  return pathApi(platform).resolve(String(value));
+}
+
+function pathApi(platform) {
+  return platform === "linux" ? posix : { join, resolve };
+}
+
+function formatError(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export function discoverChrome() {
+  const candidates = process.platform === "win32"
+    ? [
+        process.env.PROGRAMW6432 && join(process.env.PROGRAMW6432, "Google", "Chrome", "Application", "chrome.exe"),
+        process.env.PROGRAMFILES && join(process.env.PROGRAMFILES, "Google", "Chrome", "Application", "chrome.exe"),
+        process.env["PROGRAMFILES(X86)"] && join(process.env["PROGRAMFILES(X86)"], "Google", "Chrome", "Application", "chrome.exe"),
+        process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Google", "Chrome", "Application", "chrome.exe")
+      ]
+    : ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"];
+  return candidates.filter(Boolean).find(existsSync) ?? null;
+}
+
+export function discoverFingerprint() {
+  if (!fingerprintBuild()) return null;
+  const candidates = process.platform === "win32"
+    ? [join(paths.fingerprintDir, "chrome.exe"), join(paths.fingerprintDir, "ungoogled-chromium", "chrome.exe")]
+    : [join(paths.fingerprintDir, "chrome"), join(paths.fingerprintDir, "Chromium.app", "Contents", "MacOS", "Chromium")];
+  return candidates.find(existsSync) ?? null;
+}
+
+export function resolveHeaded(value, env = process.env) {
+  if (value === true) {
+    if (process.platform !== "win32" && !hasDisplayServer(env)) {
+      throw new Error("headed browser requested but no DISPLAY or WAYLAND_DISPLAY is available; omit headed or set headed=false in Linux/Docker");
+    }
+    return true;
+  }
+  if (value === false) return false;
+  return process.platform === "win32" || hasDisplayServer(env);
+}
+
+function hasDisplayServer(env) {
+  return Boolean(String(env.DISPLAY ?? "").trim() || String(env.WAYLAND_DISPLAY ?? "").trim());
+}
+
+export function isContainerRoot() {
+  if (process.platform !== "linux" || process.getuid?.() !== 0) return false;
+  if (existsSync("/.dockerenv")) return true;
+  try {
+    return /(?:docker|containerd|kubepods|podman)/i.test(readFileSync("/proc/1/cgroup", "utf8"));
+  } catch {
+    return false;
+  }
+}
+
+async function waitForCdpOrExit(cdpUrl, child, timeoutMs, getStderr) {
+  let cleanup = () => {};
+  const exited = new Promise((_, reject) => {
+    const onExit = (code, signal) => reject(new Error(startupFailureMessage(cdpUrl, code, signal, getStderr())));
+    child.once("exit", onExit);
+    cleanup = () => child.off("exit", onExit);
+  });
+  try {
+    return await Promise.race([waitForCdp(cdpUrl, timeoutMs).catch((error) => {
+      throw new Error(startupFailureMessage(cdpUrl, null, null, getStderr(), error));
+    }), exited]);
+  } finally {
+    cleanup();
+  }
+}
+
+function startupFailureMessage(cdpUrl, code, signal, stderr, cause) {
+  const status = code === null && signal === null
+    ? `CDP endpoint did not open at ${cdpUrl}`
+    : `browser process exited before CDP opened (code=${code ?? "unknown"}, signal=${signal ?? "none"})`;
+  const detail = sanitizeStartupStderr(stderr);
+  return `${status}${cause ? `: ${cause instanceof Error ? cause.message : String(cause)}` : ""}${detail ? `; stderr tail: ${detail}` : ""}`;
+}
+
+function sanitizeStartupStderr(value) {
+  return String(value ?? "")
+    .replace(/(authorization|cookie|token|password|secret|api[_-]?key)(\s*[:=]\s*)\S+/gi, "$1$2[redacted]")
+    .replace(/\/\/[^\s/:@]+:[^\s/@]+@/g, "//[redacted]@")
+    .trim()
+    .slice(-8192);
+}
+
+function executableName() {
+  return process.platform === "win32" ? "chrome.exe" : "chrome";
+}
+
+async function allocatePort() {
+  return await new Promise((resolve, reject) => {
+    const server = createServer();
+    server.unref();
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+async function createPageTarget(cdpUrl, url) {
+  const response = await fetch(`${cdpUrl}/json/new?${encodeURIComponent(url)}`, { method: "PUT" });
+  if (!response.ok) throw new Error(`failed to create browser target: HTTP ${response.status}`);
+  const target = await response.json();
+  if (!target?.id) throw new Error("Chrome did not return a target id");
+  return target.id;
+}
+
+async function waitUntilReady(connection, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const state = await evaluate(connection, "document.readyState");
+      if (state === "interactive" || state === "complete") return;
+    } catch {
+      // Navigation can temporarily destroy the execution context.
+    }
+    await sleep(200);
+  }
+  throw new Error("page did not become ready before timeout");
+}
+
+export function validateBrowserUrl(value, account) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error("invalid URL");
+  }
+  if (!["http:", "https:", "about:"].includes(url.protocol)) throw new Error("only http, https, and about URLs are allowed");
+  if (url.protocol === "about:" && url.href !== "about:blank") throw new Error("only about:blank is allowed");
+  if (url.username || url.password) throw new Error("browser URLs must not contain credentials");
+  if (url.protocol !== "about:" && account?.allowedDomains?.length && !account.allowedDomains.some((domain) => url.hostname === domain || url.hostname.endsWith(`.${domain}`))) {
+    throw new Error(`domain is not allowed for account ${account.id}`);
+  }
+}
+
+function normalizeCdpUrl(value) {
+  const url = new URL(String(value));
+  if (url.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(url.hostname)) {
+    throw new Error("only local HTTP CDP endpoints are allowed");
+  }
+  return url.origin;
+}
+
+async function browserProcessId(cdpUrl) {
+  const version = await waitForCdp(cdpUrl, 2000);
+  const socket = new WebSocket(version.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("browser process query timed out")), 1500);
+    socket.addEventListener("open", () => { clearTimeout(timer); resolve(); }, { once: true });
+    socket.addEventListener("error", () => { clearTimeout(timer); reject(new Error("browser process query failed")); }, { once: true });
+  });
+  const result = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("browser process query timed out")), 1500);
+    socket.addEventListener("message", (event) => {
+      const message = JSON.parse(String(event.data));
+      if (message.id !== 1) return;
+      clearTimeout(timer);
+      if (message.error) reject(new Error(message.error.message || "browser process query failed"));
+      else resolve(message.result);
+    });
+    socket.send(JSON.stringify({ id: 1, method: "SystemInfo.getProcessInfo" }));
+  });
+  socket.close();
+  const processInfo = result?.processInfo?.find((item) => item.type === "browser");
+  return Number.isInteger(processInfo?.id) ? processInfo.id : null;
+}
+
+async function closeBrowser(cdpUrl) {
+  try {
+    const version = await waitForCdp(cdpUrl, 1000);
+    const socket = new WebSocket(version.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("browser close connection timed out")), 1500);
+      socket.addEventListener("open", () => {
+        clearTimeout(timer);
+        resolve();
+      }, { once: true });
+      socket.addEventListener("error", () => {
+        clearTimeout(timer);
+        reject(new Error("browser close connection failed"));
+      }, { once: true });
+    });
+    socket.send(JSON.stringify({ id: 1, method: "Browser.close" }));
+    await sleep(300);
+    socket.close();
+  } catch {
+    // Browser may already be gone.
+  }
+}
+
+function throwIfAborted(signal) {
+  if (!signal?.aborted) return;
+  const error = new Error(signal.reason instanceof Error ? signal.reason.message : "operation cancelled");
+  error.name = "AbortError";
+  throw error;
+}
+
+async function withAbort(promise, signal) {
+  if (!signal) return await promise;
+  throwIfAborted(signal);
+  return await new Promise((resolve, reject) => {
+    const onAbort = () => {
+      const error = new Error(signal.reason instanceof Error ? signal.reason.message : "operation cancelled");
+      error.name = "AbortError";
+      reject(error);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
+async function waitForBrowserClosed(cdpUrl, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(`${cdpUrl}/json/version`, { signal: AbortSignal.timeout(300) });
+      if (!response.ok) return;
+    } catch {
+      return;
+    }
+    await sleep(100);
+  }
+}
+
+async function waitForChildExit(child, timeoutMs) {
+  if (child.exitCode !== null) return;
+  await Promise.race([
+    new Promise((resolve) => child.once("exit", resolve)),
+    sleep(timeoutMs)
+  ]);
+}
+
+async function waitForProcessExit(pid, timeoutMs) {
+  const processId = Number(pid);
+  if (!Number.isInteger(processId) || processId <= 0) return;
+  const deadline = Date.now() + timeoutMs;
+  while (isProcessAlive(processId) && Date.now() < deadline) await sleep(100);
+}
+
+function runtimeSummary(runtime) {
+  return {
+    session: runtime.session,
+    accountId: runtime.accountId,
+    accountScope: runtime.accountScope,
+    mode: runtime.mode,
+    disposable: runtime.disposable === true || undefined,
+    recovered: runtime.recovered === true || undefined,
+    allowedDomains: runtime.disposable ? runtime.allowedDomains ?? [] : undefined,
+    usesProxyGateway: runtime.usesProxyGateway === true || undefined,
+    interactionMode: runtime.interactionMode ?? "humanized",
+    viewport: runtime.viewport,
+    actualViewport: runtime.actualViewport,
+    cdpUrl: runtime.cdpUrl,
+    pid: runtime.pid,
+    ownerPid: process.pid,
+    browserPidVerified: Number.isInteger(runtime.browserPid),
+    executable: runtime.executable ? basename(runtime.executable) : undefined,
+    profileDir: runtime.profileDir,
+    target: runtime.target ? { id: runtime.target.id, title: runtime.target.title, url: runtime.target.url } : undefined,
+    recording: runtime.recording ? { name: runtime.recording.name, actionCount: runtime.recording.actions.length } : undefined,
+    startedAt: runtime.startedAt
+  };
+}
+
+function readRuntimeRegistry() {
+  return readJson(paths.runtimesFile, { version: 1, runtimes: {} });
+}
+
+function persistRuntime(runtime) {
+  withDataLock(paths.runtimesLockDir, "browser runtime registry", () => {
+    const registry = readRuntimeRegistry();
+    registry.runtimes[runtime.session] = runtimeSummary(runtime);
+    writeJson(paths.runtimesFile, registry);
+  });
+}
+
+function removePersistedRuntime(session) {
+  withDataLock(paths.runtimesLockDir, "browser runtime registry", () => {
+    const registry = readRuntimeRegistry();
+    if (!registry.runtimes[session]) return;
+    delete registry.runtimes[session];
+    writeJson(paths.runtimesFile, registry);
+  });
+}
+
+function pruneStaleRuntimes() {
+  withDataLock(paths.runtimesLockDir, "browser runtime registry", () => {
+    const registry = readRuntimeRegistry();
+    let changed = false;
+    for (const [session, runtime] of Object.entries(registry.runtimes ?? {})) {
+      const verifiedBrowserAlive = runtime.browserPidVerified === true && isProcessAlive(Number(runtime.pid));
+      const ownerAlive = Number.isInteger(runtime.ownerPid) && isProcessAlive(runtime.ownerPid);
+      if (verifiedBrowserAlive || ownerAlive) continue;
+      if (runtime.disposable && runtime.profileDir && isInside(paths.profilesDir, runtime.profileDir)) {
+        try { rmSync(runtime.profileDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 }); } catch { /* Leave it for the next prune. */ }
+      }
+      delete registry.runtimes[session];
+      changed = true;
+    }
+    if (changed) writeJson(paths.runtimesFile, registry);
+  });
+}

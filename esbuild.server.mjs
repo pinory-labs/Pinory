@@ -1,7 +1,10 @@
-import { rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, rmSync } from "node:fs";
 import { build } from "esbuild";
+import { checkExtensionBoundaries } from "./scripts/check-extension-boundaries.mjs";
 
-await build({ entryPoints: ["app/core/browser/rfb-input-filter.ts"], outfile: "resources/browser/lib/rfb-input-filter.mjs", platform: "node", format: "esm", target: "node22", legalComments: "inline" });
+await checkExtensionBoundaries();
+
+await build({ entryPoints: ["app/core/browser/rfb-input-filter.ts"], outfile: "resources/extensions/pinory-browser/lib/rfb-input-filter.mjs", platform: "node", format: "esm", target: "node22", legalComments: "inline" });
 
 rmSync("build", { recursive: true, force: true });
 
@@ -27,3 +30,9 @@ await build({
   sourcemap: false,
   logLevel: "info"
 });
+
+for (const arch of ["x64", "arm64"]) {
+  const directory = `build/security/windows-job/win32-${arch}`;
+  mkdirSync(directory, { recursive: true });
+  copyFileSync(`app/core/security/windows-job/win32-${arch}/supervisor.exe`, `${directory}/supervisor.exe`);
+}

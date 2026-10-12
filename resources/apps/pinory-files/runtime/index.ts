@@ -1,5 +1,5 @@
 import { handleFileApi } from "./file-api.ts";
-import type { ExtensionServerApiRequest } from "../../../plugin-runtime/pinory-host.ts";
+import type { ExtensionServerApiRequest } from "../../../extension-runtime/pinory-host.ts";
 
 /** Files business transport belongs to this App; the host only dispatches it. */
 export async function handleFilesHttp(request: ExtensionServerApiRequest): Promise<void> {

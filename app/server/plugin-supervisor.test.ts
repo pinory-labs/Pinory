@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { assertProjectPluginServiceExecutionAllowed, reconcileProjectPluginServices, stopProjectPluginServicesForProject, stopProjectPluginServicesForPlugin, stopProjectExtensionServices } from "./plugin-supervisor.ts";
-import { createExtensionHostApi, type PinoryHostApi } from "../core/extension-host-api.ts";
+import { createExtensionHostApi } from "../core/extension-host-api.ts";
+import { disposeExtensionModules } from "../core/extension-module-host.ts";
 import { discoverExtensionResources } from "../core/extension-discovery.ts";
 import { agentDir } from "../core/paths.ts";
 import { clearSecurityRuntime, getSecurityRuntime } from "../core/security/runtime.ts";
@@ -15,11 +16,10 @@ type TestProjectService = {
   serviceId: string;
   cwd: string;
   entryPath: string;
-  modulePromise: Promise<Record<string, unknown>>;
   startPromise: Promise<void>;
   stopName?: string;
   stopping?: boolean;
-  hostApi?: PinoryHostApi;
+  worker?: { rpc: never; pid: number; start: () => Promise<void>; stop: (reason: string) => Promise<void> };
 };
 
 test("strict plugin shutdown keeps an uninterruptible project service tracked", async () => {
@@ -30,7 +30,7 @@ test("strict plugin shutdown keeps an uninterruptible project service tracked", 
     serviceId: "worker",
     cwd: resolve(projectDir),
     entryPath: join(projectDir, "worker.mjs"),
-    modulePromise: Promise.resolve({}),
+    worker: { rpc: undefined as never, pid: 0, start: async () => {}, stop: async () => { throw new Error("No stop handler"); } },
     startPromise: Promise.resolve()
   };
   const key = `${resolve(projectDir).toLowerCase()}|plugin|demo|worker`;
@@ -54,7 +54,7 @@ test("strict plugin shutdown keeps an uninterruptible project service tracked", 
   }
 });
 
-test("stopping a disabled App uses its retained host and does not stop a same-ID plugin", async () => {
+test("stopping a disabled App uses its retained worker and does not stop a same-ID plugin", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "pinory-app-lifecycle-"));
   const calls: string[] = [];
   const registry = new Map<string, TestProjectService>();
@@ -68,9 +68,8 @@ test("stopping a disabled App uses its retained host and does not stop a same-ID
     const settings = join(cwd, ".pi", "settings.json");
     writeFileSync(settings, JSON.stringify({ plugins: { entries: { demo: { enabled: true } } }, apps: { entries: { demo: { enabled: true } } } }));
     for (const kind of ["app", "plugin"] as const) {
-      const hostApi = createExtensionHostApi({ extensionId: "demo", extensionKind: kind, cwd });
-      registry.set(`${resolve(cwd).toLowerCase()}|${kind}|demo|worker`, { extensionKind: kind, pluginId: "demo", serviceId: "worker", cwd: resolve(cwd), entryPath: join(cwd, "entry.mjs"), hostApi,
-        startPromise: Promise.resolve(), stopName: "stop", modulePromise: Promise.resolve({ stop: async ({ pinory }: { pinory: PinoryHostApi }) => { calls.push(pinory.extensionKind); await pinory.background.stopServices(); } }) });
+      registry.set(`${resolve(cwd).toLowerCase()}|${kind}|demo|worker`, { extensionKind: kind, pluginId: "demo", serviceId: "worker", cwd: resolve(cwd), entryPath: join(cwd, "entry.mjs"),
+        startPromise: Promise.resolve(), stopName: "stop", worker: { rpc: undefined as never, pid: 0, start: async () => {}, stop: async () => { calls.push(kind); } } });
     }
     globals.__pinoryProjectPluginServices = registry;
     writeFileSync(settings, JSON.stringify({ plugins: { entries: { demo: { enabled: true } } }, apps: { entries: { demo: { enabled: false } } } }));
@@ -94,12 +93,13 @@ test("strict mode refuses to load project plugin services in the host process", 
   }
 });
 
-test("one host extension permission starts different plugins and Apps without authorizing their business", { timeout: 10_000 }, async () => {
+test("one host extension permission starts different plugins and Apps without authorizing their business", { timeout: 30_000 }, async () => {
   const cwd = mkdtempSync(join(tmpdir(), "pinory-extension-category-"));
   const fixtures = [{ kind: "plugin", id: "fixture-first" }, { kind: "plugin", id: "fixture-second" }, { kind: "app", id: "fixture-app" }] as const;
   const controller = new AbortController();
   const waitUntil = async (ready: () => boolean) => {
-    const deadline = Date.now() + 4000;
+    // Worker startup competes with package builds in the full Windows suite.
+    const deadline = Date.now() + 15_000;
     while (!ready()) {
       assert.ok(Date.now() < deadline, "Supervisor did not reach the expected permission state");
       await new Promise(resolve => setTimeout(resolve, 10));
@@ -159,6 +159,7 @@ test("one host extension permission starts different plugins and Apps without au
     controller.abort();
     getSecurityRuntime(cwd).approvals.cancelWhere(() => true);
     await stopProjectPluginServicesForProject(cwd, "shutdown");
+    for (const fixture of fixtures) await disposeExtensionModules(join(cwd, ".pi", fixture.kind === "app" ? "apps" : "extensions", fixture.id));
     clearSecurityRuntime(cwd);
     rmSync(cwd, { recursive: true, force: true });
   }

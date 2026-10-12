@@ -40,4 +40,4 @@
 
 `POST /api/models-config/fetch` 返回 `models`、可选能力资料、`catalogSource`、`fetchedAt` 和可选 `warning`。`POST /api/models-config/test` 接收 `testKind: "generation" | "tools"`，默认文字测试，返回测试类型和时间。
 
-隔离浏览器检查使用 `scripts/verify-model-settings.mjs`，先构建前后端再运行。上游为 localhost 模拟服务，浏览器禁止访问其它地址，可通过 `PINORY_CHROME_PATH` 指定 Chrome，通过 `PINORY_SCREENSHOT_DIR` 输出截图。
+隔离浏览器检查使用 `tests/verification/verify-model-settings.mjs`，先构建前后端再运行。上游为 localhost 模拟服务，浏览器禁止访问其它地址，可通过 `PINORY_CHROME_PATH` 指定 Chrome，通过 `PINORY_SCREENSHOT_DIR` 输出截图。

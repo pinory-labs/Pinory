@@ -1,17 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { readTextPrefix } from "../../../plugin-runtime/text.ts";
+import { readTextPrefix } from "../../../extension-runtime/text.ts";
 import { ensureProjectDirectory } from "./project-files.ts";
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join, relative } from "node:path";
-import { normalizeRelativePathForCompare } from "../../../plugin-runtime/path.ts";
+import { normalizeRelativePathForCompare } from "../../../extension-runtime/path.ts";
 import { assertProjectPathWritable, createProjectEntry, deleteProjectEntry, deleteProjectEntries, listProjectDirectory, moveProjectEntry, moveProjectEntries, resolveExistingProjectPath, searchProjectFiles } from "./project-files.ts";
-import type { JsonValue } from "../../../plugin-runtime/pinory-host.ts";
+import type { JsonValue } from "../../../extension-runtime/pinory-host.ts";
 
 type UiProject = { id: string; path: string };
-import { estimateBase64DecodedBytes } from "../../../plugin-runtime/media.ts";
+import { estimateBase64DecodedBytes } from "../../../extension-runtime/media.ts";
 import { readFileImageMetadata } from "./file-image-preview.ts";
-import { HttpError, requestBodyMaxBytes, readJsonBody, readBinaryBody, readString, readOptionalString, readStringArray, readIntegerQuery, readRequiredQueryString, readRequestMimeType, isJsonRequest, sendJson, contentType } from "../../../plugin-runtime/http.ts";
+import { HttpError, requestBodyMaxBytes, readJsonBody, readBinaryBody, readString, readOptionalString, readStringArray, readIntegerQuery, readRequiredQueryString, readRequestMimeType, isJsonRequest, sendJson, contentType } from "../../../extension-runtime/http.ts";
 
 /** File transport belongs to the Files App; the host owns runtime invalidation. */
 export async function handleFileApi(options: {

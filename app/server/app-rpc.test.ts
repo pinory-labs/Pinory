@@ -15,7 +15,12 @@ const { writeProjectRuntimeSettings } = await import("../core/project-settings.t
 const { getSecurityRuntime, clearSecurityRuntime } = await import("../core/security/runtime.ts");
 const { installExtensionHostApi } = await import("../core/extension-host-api.ts");
 installExtensionHostApi();
-after(() => { invalidateAppConnections(); clearSecurityRuntime(); rmSync(root, { recursive: true, force: true }); });
+after(async () => {
+  invalidateAppConnections();
+  await (await import("../core/rpc-manager.ts")).destroyAllRpcSessions();
+  await (await import("../core/extension-module-host.ts")).disposeExtensionModules();
+  clearSecurityRuntime(); rmSync(root, { recursive: true, force: true });
+});
 
 function project(name: string) { const directory = join(root, name); mkdirSync(directory); return directory; }
 function install(directory: string) {
@@ -58,7 +63,9 @@ test("App RPC binds identity and project to the connection and rejects undeclare
   assert.equal((await post(expired.token, { apiId: "echo", body: {} })).status, 410);
 });
 
-test("App RPC transport does not request load approval in manual mode", { timeout: 5000 }, async t => {
+// This starts a real extension Worker; concurrent package builds in the full
+// Windows suite can exceed five seconds before the first request completes.
+test("App RPC transport does not request load approval in manual mode", { timeout: 30_000 }, async t => {
   const directory = project("manual-rpc"); install(directory);
   writeProjectRuntimeSettings(directory, { approvalMode: "manual" });
   const post = await serve(t, directory);

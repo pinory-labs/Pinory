@@ -6,10 +6,11 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const compiler = process.argv[2] ?? 'zig';
-const source = resolve(root, 'native/windows-job.c');
+const nativeDirectory = resolve(root, 'app/core/security/windows-job');
+const source = resolve(nativeDirectory, 'supervisor.c');
 const hashes = {};
 for (const [arch, target] of [['x64', 'x86_64-windows-gnu'], ['arm64', 'aarch64-windows-gnu']]) {
-  const directory = resolve(root, 'resources/security', `win32-${arch}`);
+  const directory = resolve(nativeDirectory, `win32-${arch}`);
   mkdirSync(directory, { recursive: true });
   const output = resolve(directory, 'supervisor.exe');
   const result = spawnSync(compiler, ['cc', '-target', target, '-Os', '-s', '-municode', '-Wall', '-Wextra', '-Werror', source, '-o', output], { stdio: 'inherit', windowsHide: true });

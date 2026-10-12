@@ -11,7 +11,7 @@ const { callExtensionServerApi, callExtensionHttpApi } = await import("./extensi
 const { writeProjectRuntimeSettings } = await import("../core/project-settings.ts");
 const { withSecurityContext } = await import("../core/security/context.ts");
 const { getSecurityRuntime, clearSecurityRuntime } = await import("../core/security/runtime.ts");
-after(() => { clearSecurityRuntime(); rmSync(root, { recursive: true, force: true }); });
+after(async () => { await (await import("../core/extension-module-host.ts")).disposeExtensionModules(); clearSecurityRuntime(); rmSync(root, { recursive: true, force: true }); });
 
 function fixture(name: string, kind: "app" | "plugin", directoryAccess = "project") {
   const projectDir = join(root, name);
@@ -29,6 +29,7 @@ function fixture(name: string, kind: "app" | "plugin", directoryAccess = "projec
       const execution = currentSecurityContext();
       return {kind: context.extensionKind, id: context.extensionId, value: body.value ?? null,
         chain: execution.chain, loadedChain, roots: execution.constraints?.roots ?? null,
+        storage: execution.constraints?.extensionStorage ?? null,
         sessionId: execution.sessionId ?? null, taskId: execution.taskId ?? null, background: execution.background ?? false};
     }
     export async function managed({body, context}) {
@@ -93,7 +94,7 @@ for (const kind of ["app", "plugin"] as const) {
     assert.equal(getSecurityRuntime(projectDir).approvals.list().length, 0);
   });
 
-  test(`${kind} dispatch preserves parent identity, data roots and host capability boundaries`, async () => {
+  test(`${kind} dispatch preserves parent identity, independent own storage and host capability boundaries`, async () => {
     const { projectDir, call } = fixture(`${kind}-context`, kind, "data");
     const dataRoot = join(projectDir, ".pi", "data", `${kind}.sample`);
     const chain = [{ kind: "session" as const, id: "original-session" }];
@@ -101,7 +102,8 @@ for (const kind of ["app", "plugin"] as const) {
       constraints: { roots: [projectDir] } }, async () => {
       const result = await call("echo") as Record<string, unknown>;
       assert.deepEqual(result.chain, [...chain, { kind, id: "sample", label: `Sample ${kind}` }]);
-      assert.deepEqual(result.roots, [dataRoot]);
+      assert.deepEqual(result.roots, []);
+      assert.deepEqual(result.storage, { kind, id: "sample", data: { project: dataRoot, default: dataRoot } });
       assert.equal(result.sessionId, "original-session"); assert.equal(result.taskId, "task-1");
       assert.equal(result.background, true);
       assert.deepEqual(await call("managed", { path: join(dataRoot, "own.txt") }), { ok: true });
@@ -110,7 +112,8 @@ for (const kind of ["app", "plugin"] as const) {
     await withSecurityContext({ projectDir, constraints: { roots: [] } }, async () => {
       const result = await call("echo") as Record<string, unknown>;
       assert.deepEqual(result.roots, []);
-      await assert.rejects(call("managed", { path: join(dataRoot, "own.txt") }), /目录|roots|directory/);
+      assert.deepEqual(result.storage, { kind, id: "sample", data: { project: dataRoot, default: dataRoot } });
+      assert.deepEqual(await call("managed", { path: join(dataRoot, "own.txt") }), { ok: true });
       await assert.rejects(call("managed", { path: join(dataRoot, "own.txt"), roots: [projectDir] }), /不能扩大/);
     });
     await assert.rejects(withSecurityContext({ projectDir: join(root, "another-project") }, () => call("echo")), /跨越/);

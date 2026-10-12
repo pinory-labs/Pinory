@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join, resolve } from "node:path";
-import { extensionDataPath } from "../../resources/plugin-runtime/extension-data.ts";
+import { extensionDataPath } from "../../resources/extension-runtime/extension-data.ts";
 
 test("private data is flat, type-separated, and App instances are within their package", () => {
   const owner = resolve("fixture");

@@ -1,4 +1,4 @@
-import type { PinoryHostApi } from "../../../../plugin-runtime/pinory-host.ts";
+import type { PinoryHostApi } from "../../../../extension-runtime/pinory-host.ts";
 import { readCustomTasks, updateStoredTask, type Task } from "./task-domain.ts";
 
 type Work = Awaited<ReturnType<PinoryHostApi["agent"]["start"]>>;

@@ -21,6 +21,8 @@ export function modernMcpConnection(client: Client, transport: Transport): HostM
     backend: "sdk2", get pid() { return "pid" in transport ? (transport as { pid?: number }).pid : undefined; },
     async connect() { await client.connect(transport); },
     async listTools(options) {
+      const capabilities = client.getServerCapabilities();
+      if (capabilities && !capabilities.tools) { definitions.clear(); return []; }
       const tools = (await client.listTools({}, options)).tools;
       definitions.clear(); for (const tool of tools) definitions.set(tool.name, tool);
       return tools as Tool[];
@@ -32,8 +34,15 @@ export function modernMcpConnection(client: Client, transport: Transport): HostM
       return result as CallToolResult;
     },
     async readResource(params, options) { return await client.readResource(params, options); },
-    async listResources() { return await client.listResources({}); },
-    async listen(uris) { const subscription = await client.listen({ resourceSubscriptions: uris }); return () => subscription.close(); },
+    async listResources(options) {
+      const capabilities = client.getServerCapabilities();
+      return capabilities && !capabilities.resources ? { resources: [] } : await client.listResources({}, options);
+    },
+    async listen(uris) {
+      const capabilities = client.getServerCapabilities();
+      if (capabilities && !capabilities.resources?.subscribe) return async () => {};
+      const subscription = await client.listen({ resourceSubscriptions: uris }); return () => subscription.close();
+    },
     onNotification(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     async close() { listeners.clear(); try { await client.close(); } finally { await transport.close(); } },
   };

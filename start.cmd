@@ -23,8 +23,8 @@ if exist "%ROOT%\runtime\python\python.exe" (
   set "PATH=%ROOT%\runtime\python;%ROOT%\runtime\python\Scripts;%PATH%"
   set "PYTHONNOUSERSITE=1"
 )
-if exist "%ROOT%\runtime\git\bin\bash.exe" (
-  set "PATH=%ROOT%\runtime\git\bin;%ROOT%\runtime\git\cmd;%ROOT%\runtime\git\usr\bin;%PATH%"
+if exist "%ROOT%\runtime\git\cmd\git.exe" (
+  set "PATH=%ROOT%\runtime\git\cmd;%PATH%"
 )
 if exist "%ROOT%\resources\tools\win32\bin" (
   set "PATH=%ROOT%\resources\tools\win32\bin;%PATH%"

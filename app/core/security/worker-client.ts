@@ -4,11 +4,24 @@ import { appDir, buildDir, projectRoot } from "../paths.ts";
 import { ExecutionRunner, RunnerUnavailableError, resolveBackend, type AuthorizedExecution, type ManagedExecutionProcess } from "./runner.ts";
 import type { CapabilityBroker } from "./broker.ts";
 import { WorkerRpc, type RpcHandler } from "./worker-rpc.ts";
+import { mapExtensionDataDirectories } from "../../../resources/extension-runtime/extension-data.ts";
 
 export type WorkerPlan = {
   executable: string; args: string[]; cwd: string; mounts: Array<{ source: string; target: string }>;
+  writableMounts?: Array<{ source: string; target: string }>;
   projectDir: string; pluginPath?: string;
 };
+
+/** Host-owned extension code and its shared dependencies; data mounts are allocated separately. */
+export function planExtensionCodeMounts(pluginPath: string, backend: import("./runner.ts").RunnerBackend): WorkerPlan["mounts"] {
+  const mounts = [{ source: pluginPath, target: "/pinory/resources/extensions/plugin" }];
+  const runtime = join(projectRoot, "resources", "extension-runtime");
+  if (existsSync(runtime)) mounts.push({ source: runtime, target: "/pinory/resources/extension-runtime" });
+  if (backend !== "container") mounts.push({ source: join(projectRoot, "node_modules"), target: "/pinory/node_modules" });
+  if (backend === "macos-sandbox") mounts.push({ source: dirname(process.execPath), target: dirname(process.execPath) });
+  if (backend !== "container" && backend !== "linux-sandbox") for (const mount of mounts) mount.target = mount.source;
+  return mounts;
+}
 
 export function planRunnerWorker(projectDir: string, authorization: AuthorizedExecution, pluginPath?: string): WorkerPlan {
   const constraints = authorization.result.snapshot.effectiveConstraints;
@@ -23,20 +36,20 @@ export function planRunnerWorker(projectDir: string, authorization: AuthorizedEx
   const mounts = [{ source: dirname(entry), target: "/pinory/runtime" }];
   // Linux container dependencies belong to its image. Windows pnpm junctions
   // and native modules must never be treated as portable Linux dependencies.
-  if (backend !== "container") mounts.push({ source: join(projectRoot, "node_modules"), target: "/pinory/node_modules" });
-  if (pluginPath) {
-    mounts.push({ source: pluginPath, target: "/pinory/resources/extensions/plugin" });
-    const runtime = join(projectRoot, "resources", "plugin-runtime");
-    if (existsSync(runtime)) mounts.push({ source: runtime, target: "/pinory/resources/plugin-runtime" });
-  }
+  if (pluginPath) mounts.push(...planExtensionCodeMounts(pluginPath, backend));
+  else if (backend !== "container") mounts.push({ source: join(projectRoot, "node_modules"), target: "/pinory/node_modules" });
   // Non-virtual platforms retain their host paths, read-only in the macOS profile.
   if (!virtual) for (const mount of mounts) mount.target = mount.source;
-  if (backend === "macos-sandbox") mounts.push({ source: dirname(process.execPath), target: dirname(process.execPath) });
+  if (backend === "macos-sandbox" && !pluginPath) mounts.push({ source: dirname(process.execPath), target: dirname(process.execPath) });
   return {
     executable: backend === "container" ? "node" : process.execPath,
     args: ["--experimental-strip-types", "--experimental-default-type=module", virtual ? "/pinory/runtime/security-worker.js" : entry],
-    cwd: resolve(projectDir), mounts,
-    projectDir: virtual ? "/workspace" : resolve(projectDir),
+    cwd: resolve(constraints.cwd ?? projectDir), mounts,
+    // Project identity is not permission to mount its root. Data-only workers
+    // retain a logical project identifier even when that directory is absent.
+    projectDir: virtual ? mapExtensionDataDirectories({ project: projectDir }, [
+      { source: constraints.cwd ?? projectDir, target: "/workspace" }
+    ]).project ?? "/pinory/project" : resolve(projectDir),
     pluginPath: pluginPath ? virtual ? "/pinory/resources/extensions/plugin" : pluginPath : undefined
   };
 }
@@ -58,7 +71,7 @@ export class RunnerWorker {
   get pid(): number | undefined { return this.managed.processPid ?? this.managed.child.pid; }
   static async start(broker: CapabilityBroker, authorization: AuthorizedExecution, plan: WorkerPlan, handler: RpcHandler): Promise<RunnerWorker> {
     const managed = await new ExecutionRunner(broker).start({
-      executable: plan.executable, arguments: plan.args, cwd: plan.cwd, readOnlyMounts: plan.mounts,
+      executable: plan.executable, arguments: plan.args, cwd: plan.cwd, readOnlyMounts: plan.mounts, writableMounts: plan.writableMounts,
       authorization, constraints: authorization.result.snapshot.effectiveConstraints
     });
     return new RunnerWorker(managed, handler, Math.min(16 * 1024 * 1024, authorization.result.snapshot.effectiveConstraints.maxOutputBytes ?? 4 * 1024 * 1024));

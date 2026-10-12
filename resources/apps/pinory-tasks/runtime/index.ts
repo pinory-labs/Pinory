@@ -10,16 +10,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { getPinoryHostApi, type ChannelNotifyResult } from "../../../plugin-runtime/pinory-host.ts";
+import { getPinoryHostApi, type ChannelNotifyResult } from "../../../extension-runtime/pinory-host.ts";
 import { runLoop, type LoopControlAction, type LoopEvent } from "./lib/loop.ts";
 import { runSessionTask } from "./lib/agent-execution.ts";
 
-const ENV_AGENT_DIR = "PI_CODING_AGENT_DIR";
-const ENV_WORKER = "PI_TASKS_WORKER";
 const MAX_RUN_LOG_ITEMS = 200;
-const SUBPROCESS_TIMEOUT_MS = 30 * 60_000;
-const MAX_SUBPROCESS_OUTPUT_CHARS = 12_000;
 
 type TaskState = {
 	lastRunAt?: string;
@@ -55,7 +50,7 @@ type RunRecord = {
 	signal?: string | null;
 };
 
-type PiPrintOptions = {
+type BackgroundAgentOptions = {
 	isolateRun?: boolean;
 	isCancelRequested?: () => Promise<boolean>;
 	signal?: AbortSignal;
@@ -78,7 +73,7 @@ type ProjectScheduler = {
 
 const schedulers = new Map<string, ProjectScheduler>();
 const lifecycleTransitions = new Map<string, Promise<void>>();
-let activeSubprocessCount = 0;
+let activeBackgroundTaskCount = 0;
 
 function normalizeCwd(cwd = process.cwd()): string {
 	return path.resolve(cwd || process.cwd());
@@ -97,10 +92,6 @@ function getScheduler(cwd: string): ProjectScheduler {
 		schedulers.set(key, scheduler);
 	}
 	return scheduler;
-}
-
-function agentDir(cwd = process.cwd()): string {
-	return getPinoryHostApi(APP_ID, cwd, "app").paths.agentDir;
 }
 
 function projectKeyBase(cwd: string): string {
@@ -484,24 +475,11 @@ async function triggerTaskReminder(cwd: string, config: LoadedConfig, task: Task
 	return record;
 }
 
-function limitOutput(text: string): string {
-	if (text.length <= MAX_SUBPROCESS_OUTPUT_CHARS) return text;
-	return `${text.slice(0, MAX_SUBPROCESS_OUTPUT_CHARS)}\n...[truncated ${text.length - MAX_SUBPROCESS_OUTPUT_CHARS} chars]`;
-}
-
-function piCliPath(): string {
-	const explicit = process.env.PI_TASKS_PI_CLI?.trim();
-	const cli = explicit || path.join(path.dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))), "cli.js");
-	if (!existsSync(cli)) throw new Error("Pi CLI is unavailable: " + cli);
-	return cli;
-}
-
 function taskWorkerPrompt(task: Task): string {
 	return [
 		taskMessage(task),
 		"",
-		"执行环境要求：这是 pi-tasks 后台计划任务，由该项目自己的 headless Pi runtime 执行。",
-		"不要尝试关闭 Pi-Web 或父进程；不要影响用户当前正在进行的其他会话。",
+		"这是后台计划任务，在独立会话中执行。",
 		"任务完成后输出简洁结果摘要。",
 	].join("\n");
 }
@@ -513,67 +491,21 @@ function taskSessionId(cwd: string, task: Task, runIdValue: string, isolateRun: 
 	return `pi-tasks-${safeId(projectKey(cwd))}-${safeId(task.id)}`;
 }
 
-async function runPiPrint(cwd: string, task: Task, runIdValue: string, prompt: string, options: PiPrintOptions = {}): Promise<{ ok: boolean; message: string; durationMs: number; exitCode: number | null; signal: string | null }> {
+/**
+ * Run background work through the same Agent host boundary as every other
+ * extension request. This keeps headless work on the Core RPC/model pipeline,
+ * including model-stream validation and session persistence.
+ */
+async function runHeadlessAgent(cwd: string, task: Task, runIdValue: string, prompt: string, options: BackgroundAgentOptions = {}): Promise<{ ok: boolean; postponed?: boolean; message: string; durationMs: number; exitCode: number | null; signal: string | null }> {
+	const startedAt = Date.now();
 	const sessionId = taskSessionId(cwd, task, runIdValue, Boolean(options.isolateRun));
-	const cli = piCliPath();
-	const args = [cli, "--print", "--mode", "text", "--session-id", sessionId, prompt];
-	const env = {
-		...process.env,
-		[ENV_WORKER]: "1",
-		[ENV_AGENT_DIR]: agentDir(cwd),
-		PI_CODING_AGENT_SESSION_DIR: path.join(agentDir(cwd), "sessions"),
-	};
-	return new Promise((resolve) => {
-		let settled = false;
-		let cancelCheckRunning = false;
-		let cancelTimer: ReturnType<typeof setInterval> | null = null;
-		const startedAt = Date.now();
-		const abortController = new AbortController();
-		const signal = options.signal ? AbortSignal.any([abortController.signal, options.signal]) : abortController.signal;
-		const api = getPinoryHostApi(APP_ID, cwd, "app");
-		const finish = (ok: boolean, message: string, exitCode: number | null = null, signal: string | null = null) => {
-			if (settled) return;
-			settled = true;
-			if (cancelTimer) clearInterval(cancelTimer);
-			resolve({ ok, message, durationMs: Date.now() - startedAt, exitCode, signal });
-		};
-		const isCancelRequested = options.isCancelRequested;
-		cancelTimer = isCancelRequested
-			? setInterval(() => {
-				if (settled || cancelCheckRunning) return;
-				cancelCheckRunning = true;
-				void isCancelRequested()
-					.then((cancelled) => {
-						if (cancelled && !settled) abortController.abort();
-					})
-					.finally(() => { cancelCheckRunning = false; });
-			}, 1_000)
-			: null;
-		void api.security.runCommand({
-			projectDir: cwd,
-			executable: process.execPath,
-			arguments: args,
-			cwd,
-			env: env as Record<string, string>,
-			timeoutMs: SUBPROCESS_TIMEOUT_MS,
-			maxOutputBytes: MAX_SUBPROCESS_OUTPUT_CHARS * 8,
-			capability: "background-task",
-			source: "task",
-			operation: "task.run",
-			resourceKind: "task",
-			resource: task.id,
-			background: true,
-			sessionId,
-			taskId: task.id,
-			signal
-		}).then((result) => {
-			const output = limitOutput([result.stdout.trim(), result.stderr.trim()].filter(Boolean).join("\n\n[stderr]\n"));
-			if (result.timedOut) return finish(false, `timeout after ${SUBPROCESS_TIMEOUT_MS}ms${output ? `\n${output}` : ""}`, result.code, result.signal);
-			if (signal.aborted) return finish(false, "用户已取消长任务", result.code, result.signal ?? "SIGTERM");
-			if (result.code === 0) return finish(true, output || "completed", result.code, result.signal);
-			return finish(false, `exit code ${result.code}${result.signal ? ` signal ${result.signal}` : ""}${output ? `\n${output}` : ""}`, result.code, result.signal);
-		}).catch((error: unknown) => finish(false, error instanceof Error ? error.message : String(error)));
-	});
+	const api = getPinoryHostApi(APP_ID, cwd, "app");
+	const result = await runSessionTask(api, {
+		...task,
+		delivery: "new-session",
+		sessionTarget: { sessionId, createSession: true },
+	}, prompt, options.signal, options.isCancelRequested);
+	return { ...result, durationMs: Date.now() - startedAt, exitCode: null };
 }
 
 async function runTaskExecution(cwd: string, task: Task, runIdValue: string, signal?: AbortSignal): Promise<{ ok: boolean; postponed?: boolean; message: string; durationMs: number; exitCode: number | null; signal: string | null; loopStepCount?: number; loopOutcome?: string }> {
@@ -582,7 +514,7 @@ async function runTaskExecution(cwd: string, task: Task, runIdValue: string, sig
 	if (signal?.aborted) return { ok: false, message: "task stopped", durationMs: 0, exitCode: null, signal: "SIGTERM", loopOutcome: "cancelled" };
 	const execute = (text: string, loop = false) => sessionDelivery
 		? runSessionTask(getPinoryHostApi(APP_ID, cwd, "app"), task, text, signal, loop ? async () => (await readLoopControl(cwd, runIdValue)) === "cancel" : undefined)
-		: runPiPrint(cwd, task, runIdValue, text, { isolateRun: loop, signal, isCancelRequested: loop ? async () => (await readLoopControl(cwd, runIdValue)) === "cancel" : undefined });
+		: runHeadlessAgent(cwd, task, runIdValue, text, { isolateRun: loop, signal, isCancelRequested: loop ? async () => (await readLoopControl(cwd, runIdValue)) === "cancel" : undefined });
 	if (task.executionMode !== "loop") return execute(prompt);
 	const result = await runLoop({
 		signal,
@@ -715,15 +647,15 @@ async function schedulerTick(cwd: string, signal?: AbortSignal): Promise<void> {
 				await skipTask(scheduler.cwd, task, "task delivery is none; logged only", nowMs);
 				continue;
 			} else {
-				if (activeSubprocessCount > 0) {
+				if (activeBackgroundTaskCount > 0) {
 					await skipTask(scheduler.cwd, task, "another background pi task is running; postponed", nowMs);
 					continue;
 				}
-				activeSubprocessCount += 1;
+				activeBackgroundTaskCount += 1;
 				try {
 					record = await triggerTaskAgent(scheduler.cwd, config, task, signal);
 				} finally {
-					activeSubprocessCount = Math.max(0, activeSubprocessCount - 1);
+					activeBackgroundTaskCount = Math.max(0, activeBackgroundTaskCount - 1);
 				}
 			}
 			if (signal?.aborted) break;

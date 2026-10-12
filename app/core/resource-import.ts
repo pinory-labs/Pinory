@@ -1,4 +1,4 @@
-import { importedPluginManifest } from "../../resources/plugin-runtime/import-plugin-manifest.ts";
+import { importedPluginManifest } from "../../resources/extension-runtime/import-plugin-manifest.ts";
 import { cpSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { agentDir } from "./paths.ts";

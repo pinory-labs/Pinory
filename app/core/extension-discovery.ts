@@ -9,8 +9,9 @@ import type { ExtensionInstallationScope } from "../shared/extension-scope.ts";
 
 export type ExtensionResource = { kind: ExtensionKind; path: string; scope: ExtensionInstallationScope; enabled: boolean; manifest: UiExtensionManifest; error?: string };
 
-export function discoverExtensionResources(options: { cwd: string; agentDir: string; includeDisabled?: boolean; tolerateInvalid?: boolean }): ExtensionResource[] {
-  const plugins = discoverPluginResources(options).flatMap(resource => {
+export function discoverExtensionResources(options: { cwd: string; agentDir: string; kind?: ExtensionKind; includeDisabled?: boolean; tolerateInvalid?: boolean }): ExtensionResource[] {
+  // Runtime lookups already know their kind; avoid loading unrelated package manifests.
+  const plugins = options.kind === "app" ? [] : discoverPluginResources(options).flatMap(resource => {
     try { return [{ ...resource, kind: "plugin" as const, manifest: readPluginManifest(resource.path) }]; }
     catch (error) {
       if (!options.tolerateInvalid) throw error;
@@ -19,6 +20,7 @@ export function discoverExtensionResources(options: { cwd: string; agentDir: str
         manifest: parseExtensionManifest({ id: basename(resource.path, extname(resource.path)) }, resource.path, "plugin") }];
     }
   });
+  if (options.kind === "plugin") return plugins;
   const globalSettings = readSettingsRecord(join(options.agentDir, "settings.json"));
   const projectSettings = readSettingsRecord(join(options.cwd, ".pi", "settings.json"));
   const apps = discoverAppResources(options.cwd, options.agentDir).map(resource => {

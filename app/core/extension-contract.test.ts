@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { discoverExtensionResources, extensionConfigState } from "./extension-discovery.ts";
 import { createExtensionHostApi } from "./extension-host-api.ts";
-import { extensionDataPath } from "../../resources/plugin-runtime/extension-data.ts";
+import { extensionDataPath } from "../../resources/extension-runtime/extension-data.ts";
 import { startBackgroundService, getBackgroundServiceHandle, stopBackgroundServices } from "./background-service-host.ts";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { collectMcpServerPlans } from "./mcp-plan.ts";
@@ -29,6 +29,11 @@ test("same-ID App and plugin keep independent configuration, data and service in
     writeFileSync(join(root, ".pi", "settings.json"), JSON.stringify({ apps: { entries: { sample: { enabled: true, config: { value: "app" } } } }, plugins: { entries: { sample: { enabled: true, config: { value: "plugin" } } } } }));
     const resources = discoverExtensionResources({ cwd: root, agentDir: agent }).filter(r => r.manifest.id === "sample");
     assert.equal(resources.length, 2);
+    for (const kind of ["app", "plugin"] as const) {
+      const selected = discoverExtensionResources({ cwd: root, agentDir: agent, kind });
+      assert.ok(selected.every(resource => resource.kind === kind));
+      assert.deepEqual(selected.filter(resource => resource.manifest.id === "sample"), resources.filter(resource => resource.kind === kind));
+    }
     for (const resource of resources) assert.equal(extensionConfigState(root, agent, resource).effective.value, resource.kind);
     assert.notEqual(extensionDataPath(root, "sample", "app"), extensionDataPath(root, "sample", "plugin"));
     const plans = (await collectMcpServerPlans({ cwd: root, agentDir: agent, settingsManager: SettingsManager.create(root, agent) }))

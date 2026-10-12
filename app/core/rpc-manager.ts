@@ -532,6 +532,7 @@ export class AgentSessionWrapper {
 declare global {
   var __piSessions: Map<string, AgentSessionWrapper> | undefined;
   var __piStartLocks: Map<string, Promise<{ session: AgentSessionWrapper; realSessionId: string }>> | undefined;
+  var __piStartProjects: Map<string, string> | undefined;
 }
 
 function getRegistry(): Map<string, AgentSessionWrapper> {
@@ -554,6 +555,12 @@ export function getRpcSession(sessionId: string): AgentSessionWrapper | undefine
   return getRegistry().get(sessionId);
 }
 
+export function hasBusyRpcSessions(projectDirs: string[], exceptSessionId?: string): boolean {
+  const paths = new Set(projectDirs.map(pathKey));
+  return [...getLocks().keys()].some(id => id !== exceptSessionId && paths.has(globalThis.__piStartProjects?.get(id) ?? "")) || [...getRegistry().values()].some(session => session.sessionId !== exceptSessionId
+    && paths.has(pathKey(session.inner.sessionManager.getCwd())) && (session.inner.isStreaming || session.inner.isCompacting || hasActiveMediaTaskForSession(session.sessionId)));
+}
+
 export async function destroyAllRpcSessions(): Promise<void> {
   const registry = getRegistry();
   const pendingStarts = await Promise.allSettled([...getLocks().values()]);
@@ -564,6 +571,7 @@ export async function destroyAllRpcSessions(): Promise<void> {
   await Promise.allSettled([...sessions].map((session) => session.destroy()));
   registry.clear();
   getLocks().clear();
+  globalThis.__piStartProjects?.clear();
 }
 
 export async function invalidateRpcSessions(): Promise<void> {
@@ -677,8 +685,9 @@ export async function startRpcSession(
     if (sessionId !== realSessionId) registry.delete(sessionId);
 
     return { session: wrapper, realSessionId };
-  })().finally(() => locks.delete(sessionId));
+  })().finally(() => { locks.delete(sessionId); globalThis.__piStartProjects?.delete(sessionId); });
 
+  (globalThis.__piStartProjects ??= new Map()).set(sessionId, pathKey(cwd));
   locks.set(sessionId, starting);
   return starting;
 }

@@ -8,6 +8,7 @@ import {
   type SimpleStreamOptions
 } from "@earendil-works/pi-ai";
 import type { AgentSessionLike } from "./pi-types.ts";
+import { recordNormalizedToolCalls, recordProviderStreamEvent } from "./model-stream-diagnostics.ts";
 
 type AgentStreamFn = AgentSessionLike["agent"]["streamFunction"];
 
@@ -20,13 +21,20 @@ export function installModelStreamGuard(session: AgentSessionLike): void {
 export function createModelStreamGuard(streamFn: AgentStreamFn): AgentStreamFn {
   return async (model, context, options) => {
     const messages = projectToolTranscript(context.messages);
-    const upstream = await streamFn(model, messages === context.messages ? context : { ...context, messages }, isResponsesApi(model.api) ? {
+    const diagnosticsOptions = {
       ...options,
+      onProviderStreamEvent: async (event: unknown, eventModel: Model<string>) => {
+        recordProviderStreamEvent(eventModel, options?.sessionId, event);
+        await options?.onProviderStreamEvent?.(event, eventModel);
+      }
+    };
+    const upstream = await streamFn(model, messages === context.messages ? context : { ...context, messages }, isResponsesApi(model.api) ? {
+      ...diagnosticsOptions,
       onPayload: async (payload, requestModel) => {
         const transformed = await options?.onPayload?.(payload, requestModel);
         return stripResponsesReasoningStatus(transformed === undefined ? payload : transformed);
       }
-    } : options);
+    } : diagnosticsOptions);
 
     const guarded = createAssistantMessageEventStream();
     void forwardModelEvents(upstream, guarded, model, options);
@@ -135,6 +143,7 @@ async function forwardModelEvents(
       lastMessage = messageFromEvent(event) ?? lastMessage;
 
       if (event.type === "done") {
+        recordNormalizedToolCalls(model, options?.sessionId, event.message);
         const invalidCall = invalidToolCallsReason(event.message);
         if (isResponsesApi(model.api) && isUnconfirmedCompletion(event)) {
           guarded.push(createTerminalError(event.message, options?.signal));
@@ -152,6 +161,7 @@ async function forwardModelEvents(
       }
 
       if (event.type === "error") {
+        recordNormalizedToolCalls(model, options?.sessionId, event.error);
         guarded.push(event);
         return;
       }

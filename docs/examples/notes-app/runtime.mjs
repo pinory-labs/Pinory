@@ -9,7 +9,9 @@ const result = value => ({ content: [{ type: "text", text: JSON.stringify(value)
 export function handleMcp(request, context) {
   let handler = servers.get(context.projectDir);
   if (!handler) {
-    const directory = join(context.projectDir, ".pi/data", `app.${context.extensionId}`), file = join(directory, "note.json");
+    const directory = context.pinory.data.project;
+    if (!directory) throw new Error("Project data directory is unavailable in this execution context");
+    const file = join(directory, "note.json");
     const read = () => existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { text: "", revision: "empty" };
     handler = createMcpHandler(() => {
       const server = new McpServer({ name: context.extensionId, version: "1.0.0" }, { supportedProtocolVersions: ["2026-07-28"], capabilities: { resources: { subscribe: true } } });

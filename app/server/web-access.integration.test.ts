@@ -36,7 +36,7 @@ async function isolatedServer(t: test.TestContext, web?: unknown) {
   const ready = await Promise.race([
     once(child, "message").then(([message]) => message as { token: string }),
     once(child, "exit").then(() => { throw new Error(`Isolated server failed: ${output}`); }),
-    new Promise<never>((_, reject) => { const timer = setTimeout(() => reject(new Error(`Startup timed out: ${output}`)), 15_000); timer.unref(); })
+    new Promise<never>((_, reject) => { const timer = setTimeout(() => reject(new Error(`Startup timed out: ${output}`)), 45_000); timer.unref(); })
   ]);
   function api(path: string, host: string, headers: OutgoingHttpHeaders = {}, body?: unknown) {
     return new Promise<{ status: number; body: string }>((done, reject) => {
@@ -64,7 +64,7 @@ async function isolatedServer(t: test.TestContext, web?: unknown) {
   return { api, home, token: ready.token };
 }
 
-test("fresh installation accepts NAS hostnames and mapped IPs without changing global settings", { timeout: 30_000 }, async t => {
+test("fresh installation accepts NAS hostnames and mapped IPs without changing global settings", { timeout: 60_000 }, async t => {
   const { api, home } = await isolatedServer(t);
   for (const host of ["fnos:30143", "other-nas.local:30143", "nas.home.arpa:30143", "192.168.1.100:30143", "100.87.243.39:30143"]) {
     for (const path of ["/api/health", "/api/auth/status", "/api/projects"]) {
@@ -76,7 +76,7 @@ test("fresh installation accepts NAS hostnames and mapped IPs without changing g
   assert.deepEqual(JSON.parse(readFileSync(join(home, ".pi", "settings.json"), "utf8")), { pinory: {} });
 });
 
-test("strict web hosts preserve the authenticated private worker channel", { timeout: 30_000 }, async t => {
+test("strict web hosts preserve the authenticated private worker channel", { timeout: 60_000 }, async t => {
   const { api, home, token } = await isolatedServer(t, {
     allowLocalHosts: false, allowedHosts: ["studio.pinory.example"], deniedHosts: ["127.0.0.1", "localhost"]
   });

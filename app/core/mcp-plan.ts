@@ -13,7 +13,6 @@ import type { UiMcpServerConfig, UiResolvedPluginSecrets } from "./types.ts";
 export type McpServerPlan = {
   agentDir?: string;
   extensionKind?: "app" | "plugin";
-  coreService?: "browser";
   projectPath: string;
   projectId?: string;
   pluginId: string;
@@ -27,10 +26,18 @@ export type McpServerPlan = {
   config: UiMcpServerConfig;
 };
 
+export type McpServerDiagnostic = {
+  extensionKind: "app" | "plugin";
+  pluginId: string;
+  serverName: string;
+  error: string;
+};
+
 export type McpRuntimePlan = {
   cwd: string;
   generatedAt: string;
   servers: McpServerPlan[];
+  diagnostics: McpServerDiagnostic[];
 };
 
 export const mcpPlanDir = join(hostStateDir, "mcp-plans");
@@ -48,7 +55,6 @@ export async function collectMcpServerPlans(options: {
 
   for (const resource of discoverExtensionResources(options)) {
     const manifest = resource.manifest;
-    if (resource.kind === "plugin" && manifest.id === "pinory-browser") continue;
     if (!manifest.mcp?.servers) continue;
     const pluginConfig = extensionConfigState(options.cwd, options.agentDir, resource).effective;
     const resolvedSecrets = resolvePluginSecrets(manifest.secrets, pluginConfig);
@@ -75,8 +81,6 @@ export async function collectMcpServerPlans(options: {
     }
   }
 
-  const { coreBrowserPlan } = await import("./browser/plan.ts");
-  plans.push(coreBrowserPlan(options.cwd, projectId));
   return plans;
 }
 
@@ -96,11 +100,12 @@ function resolveMcpServerConfigWithTools(plan: McpServerPlan, includeCachedTools
   };
 }
 
-export function writeMcpRuntimePlan(cwd: string, servers: McpServerPlan[]): string {
+export function writeMcpRuntimePlan(cwd: string, servers: McpServerPlan[], diagnostics: McpServerDiagnostic[] = []): string {
   const plan: McpRuntimePlan = {
     cwd,
     generatedAt: new Date().toISOString(),
-    servers
+    servers,
+    diagnostics
   };
   const planFile = mcpPlanFileForCwd(cwd);
   mkdirSync(dirname(planFile), { recursive: true });
@@ -129,10 +134,6 @@ function isAbsoluteLike(pathValue: string): boolean {
 
 function sanitizeToolSegment(value: string): string {
   return value.trim().replace(/[^a-zA-Z0-9_]+/g, "_").replace(/^_+|_+$/g, "") || "server";
-}
-
-export function hasMcpServers(servers: McpServerPlan[]): boolean {
-  return servers.length > 0;
 }
 
 export function defaultMcpPlanPath(): string {

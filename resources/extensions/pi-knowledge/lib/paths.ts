@@ -1,11 +1,12 @@
-import { extensionDataPath } from "../../../plugin-runtime/extension-data.ts";
+import { requireExtensionDataDirectory } from "../../../extension-runtime/extension-data.ts";
+import { getExtensionDataDirectories } from "../../../extension-runtime/extension-context.ts";
 import { join } from "node:path";
 
 export const pluginId = "pi-knowledge";
 export const contextMessageType = "pi-knowledge-context";
 
 export function projectKnowledgeDataDir(projectDir: string): string {
-  return extensionDataPath(projectDir, pluginId);
+  return requireExtensionDataDirectory(getExtensionDataDirectories(pluginId, projectDir), "project");
 }
 
 export function projectKnowledgeIndexDir(projectDir: string): string {

@@ -49,6 +49,11 @@ import { ExecutionRunner } from "./security/runner.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
 import type { ExecutionConstraints } from "./security/types.ts";
 import { createMcpConnection, type HostMcpConnection } from "./mcp-client.ts";
+import { createExtensionDataDirectories } from "./extension-data-context.ts";
+import type { ExtensionDataDirectories } from "../../resources/extension-runtime/extension-data.ts";
+import { secretUnlocks } from "./secret-unlock.ts";
+import { listProjects } from "./project-store.ts";
+import { randomUUID } from "node:crypto";
 
 export type SecurityCommandRequest = {
   executable: string;
@@ -105,6 +110,7 @@ export type PinoryHostApi = {
   extensionKind: ExtensionKind;
   cwd: string;
   agentDir: string;
+  readonly data: ExtensionDataDirectories;
   paths: {
     agentDir: string;
     globalModelsFile: string;
@@ -132,6 +138,7 @@ export type PinoryHostApi = {
     }) => Promise<HostMcpConnection>;
   };
   browser: { call: (name: string, args?: Record<string, unknown>, options?: { signal?: AbortSignal; sessionId?: string; taskId?: string }) => Promise<import("@modelcontextprotocol/sdk/types.js").CallToolResult> };
+  secrets: { unlock: (options: { provider: string; scope: string; sessionId?: string; signal?: AbortSignal }) => Promise<void> };
   channel: {
     dataDir: (cwd: string, pluginId: string, channelId: string) => string;
     readNotificationTarget: (dir: string) => ChannelNotificationTarget | null;
@@ -214,7 +221,7 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
   const extensionKind = options.extensionKind ?? "plugin";
   const authorizeExtensionExecution = createExtensionAuthorizer({ cwd, agentDir, extensionId: options.extensionId, extensionKind });
   const available = () => {
-    const resource = discoverExtensionResources({ cwd, agentDir }).find(item => item.kind === extensionKind && item.manifest.id === options.extensionId);
+    const resource = discoverExtensionResources({ cwd, agentDir, kind: extensionKind }).find(item => item.manifest.id === options.extensionId);
     if (!resource || resource.error) throw new Error("Extension unavailable");
   };
   const ownWork = async (id: string) => { available(); const work = (await import("./extension-ai.ts")).readExtensionWork(cwd, id); if (work.extensionId !== options.extensionId || work.extensionKind !== extensionKind) throw new Error("Agent work belongs to another extension"); return work; };
@@ -223,6 +230,18 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
     extensionId: options.extensionId,
     extensionKind,
     cwd,
+    get data() { return createExtensionDataDirectories({ projectDir: cwd, extensionId: options.extensionId, extensionKind }); },
+    secrets: { unlock: async value => {
+      available();
+      if (!/^[a-z][a-z0-9-]{0,63}$/.test(value.scope)) throw new Error("Invalid Secret Provider unlock scope");
+      const resource = discoverExtensionResources({ cwd, agentDir, kind: extensionKind }).find(item => item.manifest.id === options.extensionId);
+      if (resource?.manifest.secretProvider?.provider !== value.provider) throw new Error("Extension does not own this Secret Provider");
+      const project = listProjects().find(item => pathKey(item.path) === pathKey(cwd));
+      if (!project) throw new Error("Secret unlock project is unavailable");
+      const context = currentSecurityContext();
+      await secretUnlocks().wait({ key: randomUUID(), projectId: project.id, projectPath: cwd, pluginId: options.extensionId,
+        sessionId: value.sessionId ?? context?.sessionId, provider: value.provider, target: { scope: value.scope } }, value.signal ?? context?.signal);
+    } },
     ai: { generate: async value => {
       available();
       const { generateExtensionText } = await import("./extension-ai.ts");
@@ -267,14 +286,15 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
             ...request.constraints,
             ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
             ...(request.maxOutputBytes === undefined ? {} : { maxOutputBytes: request.maxOutputBytes }),
-            cwd: request.cwd ?? projectDir,
-            roots: request.constraints?.roots ?? [projectDir]
+            cwd: request.cwd ?? request.constraints?.cwd,
+            roots: request.constraints?.roots
           }
         });
+        createExtensionDataDirectories({ projectDir, extensionId: options.extensionId, extensionKind });
         return await new ExecutionRunner(getSecurityRuntime(projectDir).broker).run({
           executable: request.executable,
           arguments: request.arguments,
-          cwd: request.cwd ?? projectDir,
+          cwd: request.cwd ?? authorization.result.snapshot.effectiveConstraints.cwd ?? projectDir,
           env: request.env,
           stdin: request.stdin,
           signal: request.signal,
@@ -288,8 +308,8 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
           ...request.constraints,
           ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
           ...(request.maxOutputBytes === undefined ? {} : { maxOutputBytes: request.maxOutputBytes }),
-          cwd: request.cwd ?? projectDir,
-          roots: request.constraints?.roots ?? [projectDir]
+          cwd: request.cwd ?? request.constraints?.cwd,
+          roots: request.constraints?.roots
         };
         const authorization = await authorizeExtensionExecution({
           projectDir,
@@ -305,10 +325,11 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
           signal: request.signal,
           constraints
         });
+        createExtensionDataDirectories({ projectDir, extensionId: options.extensionId, extensionKind });
         const managed = await new ExecutionRunner(getSecurityRuntime(projectDir).broker).start({
           executable: request.executable,
           arguments: request.arguments,
-          cwd: request.cwd ?? projectDir,
+          cwd: request.cwd ?? authorization.result.snapshot.effectiveConstraints.cwd ?? projectDir,
           env: request.env,
           stdin: request.stdin,
           signal: request.signal,
@@ -366,12 +387,12 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
     extensions: {
       discoverResources: ({ cwd: resourceCwd, agentDir: resourceAgentDir, includeDisabled }) => discoverExtensionResources({ cwd: resourceCwd, agentDir: resourceAgentDir, includeDisabled }),
       readManifest: (extensionPath, kind = extensionKind) => {
-        const item = discoverExtensionResources({ cwd, agentDir, includeDisabled: true, tolerateInvalid: true }).find(resource => resource.kind === kind && pathKey(resource.path) === pathKey(extensionPath));
+        const item = discoverExtensionResources({ cwd, agentDir, kind, includeDisabled: true, tolerateInvalid: true }).find(resource => pathKey(resource.path) === pathKey(extensionPath));
         if (!item) throw new Error("Extension manifest not found");
         return item.manifest;
       },
       readConfigState: (projectDir, extensionId, _manifest, kind = extensionKind) => {
-        const target = discoverExtensionResources({ cwd: projectDir, agentDir, includeDisabled: true }).find(item => item.kind === kind && item.manifest.id === extensionId);
+        const target = discoverExtensionResources({ cwd: projectDir, agentDir, kind, includeDisabled: true }).find(item => item.manifest.id === extensionId);
         if (!target || target.error) throw new Error("Extension configuration unavailable");
         return extensionConfigState(projectDir, agentDir, target);
       },

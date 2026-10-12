@@ -1,21 +1,39 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { platform } from "node:os";
-import { delimiter, join } from "node:path";
-import { agentDir, cacheDir, piPackageDir, projectRoot, resourcesDir, runtimeGitDir, runtimeHomeDir, runtimeNodeDir, sessionDir } from "./paths.ts";
+import { delimiter, join, resolve } from "node:path";
+import { agentDir, cacheDir, piPackageDir, resourcesDir, runtimeDir, runtimeGitDir, runtimeHomeDir, runtimeNodeDir, sessionDir } from "./paths.ts";
 
 function packagedToolsDir(): string {
   return join(resourcesDir, "tools", platform(), "bin");
 }
 
 function portableRuntimePathEntries(): string[] {
+  // Git Bash supplies its own Unix tools inside the Bash process. Exposing
+  // those tools to every Windows child shadows native System32 commands.
+  const gitEntries = platform() === "win32"
+    ? [join(runtimeGitDir, "cmd")]
+    : [join(runtimeGitDir, "bin"), join(runtimeGitDir, "cmd"), join(runtimeGitDir, "usr", "bin")];
   return [
-    join(runtimeGitDir, "bin"),
-    join(runtimeGitDir, "cmd"),
-    join(runtimeGitDir, "usr", "bin"),
-    join(projectRoot, "runtime", "python"),
-    join(projectRoot, "runtime", "python", "Scripts"),
+    ...gitEntries,
+    join(runtimeDir, "python"),
+    join(runtimeDir, "python", "Scripts"),
     runtimeNodeDir
   ].filter((entry) => existsSync(entry));
+}
+
+function pathEntryKey(entry: string): string {
+  const unquoted = entry.trim().replace(/^"(.*)"$/, "$1");
+  return process.platform === "win32" ? resolve(unquoted).toLowerCase() : unquoted;
+}
+
+function removePortableMsysPathEntries(existingPath: string): string {
+  if (platform() !== "win32") return existingPath;
+  const msysEntries = new Set([
+    join(runtimeGitDir, "bin"),
+    join(runtimeGitDir, "usr", "bin")
+  ].map(pathEntryKey));
+  // Also clean entries inherited from older launchers or a parent Pinory.
+  return existingPath.split(delimiter).filter((entry) => !msysEntries.has(pathEntryKey(entry))).join(delimiter);
 }
 
 export function prependPathEntries(existingPath: string, entries: string[]): string {
@@ -24,7 +42,7 @@ export function prependPathEntries(existingPath: string, entries: string[]): str
     .map((entry) => entry.trim())
     .filter((entry) => {
       if (!entry) return false;
-      const key = process.platform === "win32" ? entry.toLowerCase() : entry;
+      const key = pathEntryKey(entry);
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
@@ -48,8 +66,8 @@ export function ensurePinoryRuntimeDirs(cwd?: string): void {
 export function createPinoryEnvironment(extraEnv: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const toolsDir = packagedToolsDir();
   const binDir = join(agentDir, "bin");
-  const portablePython = join(projectRoot, "runtime", "python", "python.exe");
-  const existingPath = extraEnv.PATH ?? process.env.PATH ?? "";
+  const portablePython = join(runtimeDir, "python", "python.exe");
+  const existingPath = removePortableMsysPathEntries(extraEnv.PATH ?? extraEnv.Path ?? process.env.PATH ?? "");
   const mergedPath = prependPathEntries(existingPath, [binDir, toolsDir, ...portableRuntimePathEntries()]);
   const offline = extraEnv.PI_OFFLINE ?? process.env.PI_OFFLINE;
   const skipVersionCheck = extraEnv.PI_SKIP_VERSION_CHECK ?? process.env.PI_SKIP_VERSION_CHECK ?? "1";

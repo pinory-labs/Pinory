@@ -14,7 +14,7 @@ export type AppDefinition = AppDeclaration & ExtensionConfigDeclaration & {
   globalConfigured: boolean; projectConfigured: boolean; available: boolean; error?: string;
 };
 export type AppNavigation = Record<string, unknown> & { revision?: number };
-export type AppWorkspaceTab = { id: string; definition: AppDefinition; connection?: AppConnection; navigation?: AppNavigation };
+export type AppWorkspaceTab = { id: string; definition: AppDefinition; connection?: AppConnection; navigation?: AppNavigation; unavailable?: boolean; operationError?: string; transition?: "refresh" | "reload" };
 export type AppConnection = { token: string; instanceId: string; definition: AppDefinition; sourceUrl: string };
 export type AppNotification = { method: string; params?: Record<string, unknown> };
 export type AppHostEvent = { type: "invalidated" } | { type: "notification"; notification: AppNotification }

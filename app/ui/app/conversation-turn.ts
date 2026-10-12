@@ -129,7 +129,7 @@ function validTimestamp(value: string | undefined): boolean {
 }
 
 /**
- * Match Hermes' loaded-transcript projection: once an assistant bubble enters
+ * Match the loaded-transcript projection: once an assistant bubble enters
  * a tool loop, later assistant iterations stay in that bubble until a visible
  * non-assistant boundary. Live, failed, and pending messages remain separate.
  */

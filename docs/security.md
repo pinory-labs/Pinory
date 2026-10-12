@@ -37,9 +37,9 @@
 | 日常操作自动通过 | 普通文件读写、命令、MCP 连接/调用、已启用插件服务的启动与 Codemode 自动通过；后台有副作用操作、凭据等仍要求授权。使用固定策略判断，不额外调用模型审核。两种运行位置均遵循此规则。 |
 | 修改文件、运行命令等先确认 | 普通读取放行；文件写入、命令、外部工具连接/调用、扩展运行等先等待批准。匹配此来源、能力类别和范围的已保存权限时直接通过。 |
 | 不等待确认，缺少授权就停止 | 规则允许或匹配已有授权的操作继续。原本需要批准但无授权的操作立即拒绝，不创建待审批项。适合无人值守任务，不能用它绕过限制。 |
-| 完全信任（无需任何审批） | 所有受控能力直接通过操作授权，不弹审批，不受审批策略中的拒绝规则或危险命令判断阻挡。目录边界、隔离环境、连接身份、扩展启用状态、凭据声明和保险库锁定仍生效。 |
+| 完全信任（无需任何审批） | 所有受控能力直接通过操作授权，不弹审批，不受审批策略中的拒绝规则或危险命令判断阻挡。目录边界、隔离环境、连接身份、扩展启用状态、Secret Broker 身份和保险库锁定仍生效。 |
 
-隔离环境决定执行边界，审批模式决定哪些操作要问你，两者独立。隔离环境下选择「日常操作自动通过」，普通操作也不会进入审批队列；找不到隔离后端仍然拒绝执行，不回退本机。smart 下已启用插件服务的启动不额外确认，但它随后运行的后台命令、写入、网络和凭据操作仍独立授权；插件 Worker 不能自行声明这项启动豁免。
+隔离环境决定执行边界，审批模式决定哪些操作要问你，两者独立。隔离环境下选择「日常操作自动通过」，普通操作也不会进入审批队列；找不到隔离后端仍然拒绝执行，不回退本机。smart 下已启用扩展服务的启动不额外确认，但它随后运行的后台命令、业务文件写入、网络和凭据操作仍独立授权；Worker 不能自行声明这项启动豁免。本扩展合法声明的自有配置和数据读写无需逐次审批，系统数据仍只读。
 
 凭据使用也遵循本页的来源、类别、范围与审批模式；保险库解锁是获取密钥的独立过程，不属于操作审批。完全信任不会自动解锁保险库，锁定时需在凭据设置中解锁。详见 [secrets.md](secrets.md)。项目目录限制是另外的路径规则：手动审批无需开启目录限制也会生效；任何审批模式都不能突破已经配置的项目路径限制。保存项目设置后，后续调用和正在等待的审批立即重新判断；切到完全信任可恢复等待中的操作，切到不等待确认会停止仍缺少授权的操作。
 
@@ -115,7 +115,7 @@ docker build -f docker/security-runner.Dockerfile -t pinory-security-runner:loca
 
 镜像需已经存在，Runner 使用 `--pull=never`。Runner 默认非 root（`65532:65532`），工作区必须允许该用户读写；可通过 `PINORY_CONTAINER_USER` 配置数字 UID/GID，但不要为解决权限问题直接取消隔离。
 
-容器使用只读根文件系统、工作区显式挂载、`cap-drop=ALL`、`no-new-privileges`、PID 限制，可附加内存限制。网络默认关闭，只有有效约束显式允许才开通；代理网络边界当前未配置时直接拒绝。项目 `.pi` 配置挂为只读，`.pi/data` 保持可写。不会自动挂载 Docker socket 或宿主机用户目录。
+容器使用只读根文件系统、工作区显式挂载、`cap-drop=ALL`、`no-new-privileges`、PID 限制，可附加内存限制。网络默认关闭，只有有效约束显式允许才开通；代理网络边界当前未配置时直接拒绝。自有数据仅挂载本扩展声明的目录，项目、全局可写，系统只读；无法完成挂载则拒绝执行，不回退本机。普通项目工作区中的 `.pi` 与其他项目文件遵循同一目录权限，不额外设为只读。`directoryAccess: "data"` 的 Worker 从自有数据目录运行，不挂载整个项目。不会自动挂载整个全局 `.pi`、Docker socket 或宿主机用户目录。
 
 容器与 Linux 原生沙箱中可执行程序和路径不同于 Windows；这不是把任意 Windows 程序搬进 Linux 容器的兼容层。Linux/macOS 后端的正确性不能由 Windows 上的测试替代。bubblewrap 当前没有单独配置自定义 seccomp 过滤器；Docker/Podman 的默认安全策略也不应描述成 Pinory 自建的 seccomp 实现。
 
@@ -148,7 +148,7 @@ docker build -f docker/security-runner.Dockerfile -t pinory-security-runner:loca
 | `app/ui/components/SecurityApprovalPanel.vue` / `app/ui/app/permission-groups.ts` | 聊天批准/拒绝；按来源和类别展示、批量撤销项目授权 |
 | `app/core/apps/` / `app/server/app-api.ts` / `app/ui/components/AppHost.vue` | App 会话绑定、MCP Apps UI 传输、宿主能力交互、受限 iframe 和连接失效通知；受控调用使用相同来源模型 |
 | `runner-config.ts` / `runner-probe.ts` / `SecurityRunnerSettings.vue` | 本机隔离配置持久化、部署覆盖、显式实际运行检测 |
-| `native/windows-job.c` / `scripts/build-windows-job.mjs` | Windows 原生管理程序源码与跨架构构建 |
+| `app/core/security/windows-job/supervisor.c` / `scripts/build-windows-job.mjs` | Windows 原生管理程序源码与跨架构构建 |
 
 文件工具由宿主执行路径检查与授权，并非把每次文件访问放进 OS 沙箱。严格 Runner 保护其启动的命令和工作进程，不应据此宣称所有同进程第三方插件都已成为不可逃逸沙箱。
 
@@ -177,10 +177,10 @@ docker build -f docker/security-runner.Dockerfile -t pinory-security-runner:loca
 
 Windows x64/ARM64 分发 WinAPI 原生 supervisor，运行前校验 SHA-256。每个受管理进程仍使用独立 Job；先 suspended 创建、加入 Job、报告真实 PID，再恢复执行。管理进程没有 .NET 内存与首次编译成本。缺失受支持架构的分发程序时，源码开发环境仍有 PowerShell/.NET 兼容后备；原生程序校验或 Job 创建失败必须拒绝，不切换为普通进程。ARM64 为交叉构建，实际运行仍需 ARM64 Windows 验证。
 
-构建命令：`node scripts/build-windows-job.mjs <Zig 0.15.2 路径>`，同时生成两个架构的程序和 `windows-job-artifacts.ts` 中的哈希；修改 C 源码后必须重新构建。最终用户不需要安装编译器。发布包带原生程序、源码、Dockerfile 和构建脚本。
+构建命令：`node scripts/build-windows-job.mjs <Zig 0.15.2 路径>`，同时生成两个架构的程序和 `windows-job-artifacts.ts` 中的哈希；修改 C 源码后必须重新构建。执行 `node tests/verification/verify-windows-job.mjs` 校验源码、程序哈希及 PE 架构；加 `--compiled` 校验后端构建复制的程序。最终用户不需要安装编译器。发布包只带 `build/security/windows-job/` 中的原生程序，源码和构建脚本留在代码仓库。
 
 容器成本取决于 Docker/Podman daemon、虚拟机和任务；Windows 应用当前 PATH 中缺少容器程序。浏览器升级另通过 WSL Docker 验证了 Linux 容器与实际画面，该测试不代表 Windows Runner 可直接调用 WSL。测量范围见 `reports/browser-core-service-implementation-2026-10-06.md`。原生管理程序的实测对照见 `reports/security-performance-optimized-2026-10-06.json`。
 
 同步审计仍可能受磁盘、杀毒扫描或大量工具调用影响。当前避免重复创建日志目录、重复构建读取用策略及临时授权落盘，但保留实时安全检查。审计轮转、授权索引可以继续优化；异步写日志需先解决退出丢失、顺序和背压，不能直接把安全判断缓存起来。
 
-测量脚本：`node --expose-gc --experimental-strip-types scripts/benchmark-security-permissions.mjs`。数据和解释见本轮性能报告；结果仅代表该机器与该样本，不是完整应用内存或跨平台吞吐率承诺。
+测量脚本：`node --expose-gc --experimental-strip-types tests/benchmarks/benchmark-security-permissions.mjs`。数据和解释见本轮性能报告；结果仅代表该机器与该样本，不是完整应用内存或跨平台吞吐率承诺。

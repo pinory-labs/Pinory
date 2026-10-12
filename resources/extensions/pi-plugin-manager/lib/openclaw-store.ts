@@ -1,9 +1,9 @@
-import { importedPluginManifest } from "../../../plugin-runtime/import-plugin-manifest.ts";
+import { importedPluginManifest } from "../../../extension-runtime/import-plugin-manifest.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import JSZip from "jszip";
-import { getPinoryHostApi, type JsonValue, type ManagedResourceReplaceResult, type PinoryHostApi } from "../../../plugin-runtime/pinory-host.ts";
+import { getPinoryHostApi, type JsonValue, type ManagedResourceReplaceResult, type PinoryHostApi } from "../../../extension-runtime/pinory-host.ts";
 
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -313,6 +313,7 @@ function writeOpenClawSkillRuntimeGuidance(targetDir: string): string[] {
     "",
     `- Runtime: ${runtime.runtime}`,
     `- Command: \`${runtime.command}\``,
+    ...(runtime.runtime === "shell" ? ["- Run this command with Pinory's bash tool, which selects the bundled Git Bash on Windows."] : []),
     "",
     "Replace `<skill_dir>` with the directory containing this SKILL.md. Do not run Python examples unless the configured command fails and you are recovering manually.",
     runtimeGuidanceEnd

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { agentDir, resourcesDir, runtimeDir } from "../paths.ts";
 import { pathKey } from "../path-utils.ts";
@@ -10,13 +10,14 @@ import { getSecurityRuntime } from "../security/runtime.ts";
 import { ExecutionRunner, resolveBackend, type AuthorizedExecution, type ManagedExecutionProcess } from "../security/runner.ts";
 import { effectiveRunnerConfig } from "../security/runner-config.ts";
 import { readProjectRuntimeSettings } from "../project-settings.ts";
-import { resolvePluginSecrets } from "../plugin-manifest.ts";
-import { discoverExtensionResources, extensionConfigState } from "../extension-discovery.ts";
+import { discoverExtensionResources } from "../extension-discovery.ts";
 import { createMcpWorkerEnvironment } from "../mcp-worker-env.ts";
 import { listProjects } from "../project-store.ts";
 import { secretBroker, SecretBrokerError } from "../secret-broker.ts";
 import { registerMcpRuntime } from "../mcp-runtime-registry.ts";
 import { coreBrowserTools, browserRoot } from "./plan.ts";
+import { extensionDataPath, extensionDataEnvironment, requireExtensionDataDirectory } from "../../../resources/extension-runtime/extension-data.ts";
+import { createExtensionDataDirectories, planExtensionDataAccess } from "../extension-data-context.ts";
 import type { HostMcpConnection, McpCallOptions } from "../mcp-client.ts";
 import type { PrincipalRef } from "../security/types.ts";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -63,23 +64,35 @@ class BrowserWorker {
     const mapped = backend === "container" || backend === "linux-sandbox";
     const sandboxed = mapped || backend === "macos-sandbox";
     const projectPath = mapped ? "/workspace" : this.projectDir;
+    const allocated = createExtensionDataDirectories({ projectDir: this.projectDir, extensionId: "pinory-browser", extensionKind: "plugin" });
+    const access = planExtensionDataAccess(allocated, backend);
+    const data = access.data;
+    const browserDataRoot = requireExtensionDataDirectory(data, "project");
+    const workerJoin = mapped ? posix.join : join;
+    const workerAgentDir = sandboxed
+      ? workerJoin(browserDataRoot, "browser-runtime", "agent", ".pi")
+      : agentDir;
     const env = createMcpWorkerEnvironment(undefined, {
       PINORY_PROJECT_DIR: projectPath,
-      PINORY_AGENT_DIR: sandboxed ? `${projectPath}/.pi/data/browser-service-agent` : agentDir,
-      PINORY_RUNTIME_DIR: sandboxed ? `${projectPath}/.pi/data/pinory-browser/browser-runtime` : runtimeDir,
-      ...(sandboxed ? { PINORY_BROWSER_GLOBAL_ACCOUNTS: "0", PINORY_BROWSER_GLOBAL_SKILLS_DIR: mapped ? "/pinory/global-skills" : join(agentDir, "skills") } : {}),
-      PINORY_REQUIRE_RUNNER: "1", PINORY_RUNNER_MANAGED: "1", PINORY_BROWSER_CORE_SERVICE: "1"
+      PINORY_AGENT_DIR: workerAgentDir,
+      PINORY_RUNTIME_DIR: sandboxed ? workerJoin(browserDataRoot, "browser-runtime") : runtimeDir,
+      ...extensionDataEnvironment("pinory-browser", "plugin", data),
+      PINORY_BROWSER_GLOBAL_ACCOUNTS: data.global ? "1" : "0",
+      ...(sandboxed ? { PINORY_BROWSER_GLOBAL_SKILLS_DIR: mapped ? "/pinory/global-skills" : join(agentDir, "skills") } : {}),
+      PINORY_REQUIRE_RUNNER: "1", PINORY_RUNNER_MANAGED: "1", PINORY_BROWSER_CORE_SERVICE: "1",
+      PINORY_SECRET_BROKER_TRANSPORT: "stdio"
     });
     if (sandboxed) { env.TEMP = "/tmp"; env.TMP = "/tmp"; env.HOME = "/tmp"; }
     this.managed = await new ExecutionRunner(getSecurityRuntime(this.projectDir).broker).start({
       executable: mapped ? "node" : process.execPath,
-      arguments: [mapped ? "/pinory/resources/browser/mcp/server.mjs" : join(browserRoot, "mcp", "server.mjs")],
+      arguments: [mapped ? "/pinory/resources/extensions/pinory-browser/mcp/server.mjs" : join(browserRoot, "mcp", "server.mjs")],
       cwd: this.projectDir, env,
       // This is the receipt for the concrete browser operation, not a second MCP approval.
       authorization: { ...authorization, result: { ...authorization.result, snapshot: { ...authorization.result.snapshot,
         effectiveConstraints: { ...constraints, runner: backend, allowedEnvironment: Object.keys(env) } } } },
-      readOnlyMounts: sandboxed ? [{ source: resourcesDir, target: "/pinory/resources" },
-        ...(existsSync(join(agentDir, "skills")) ? [{ source: join(agentDir, "skills"), target: "/pinory/global-skills" }] : [])] : undefined
+      readOnlyMounts: sandboxed ? [{ source: resourcesDir, target: "/pinory/resources" }, ...access.readOnlyMounts,
+        ...(existsSync(join(agentDir, "skills")) ? [{ source: join(agentDir, "skills"), target: "/pinory/global-skills" }] : [])] : undefined,
+      writableMounts: sandboxed ? access.writableMounts : undefined
     });
     this.settingsFingerprint = fingerprint;
     const managed = this.managed;
@@ -161,7 +174,6 @@ function callerChain(projectDir: string, caller: BrowserCaller): PrincipalRef[] 
   return [{ kind: "project", id: projectDir }, { kind, id: caller.extensionId, label: manifest.name, version: manifest.version, fingerprint }];
 }
 export async function authorizeBrowser(projectDir: string, operation: string, args: Record<string, unknown>, caller: BrowserCaller = {}, signal?: AbortSignal) {
-  if (readProjectRuntimeSettings(projectDir).executionProfile === "isolated-strict" && args.accountScope === "global") throw new Error("严格浏览器 Runner 当前只挂载项目账号；全局 Profile 未授权挂载，已拒绝执行。请使用项目账号或本机模式。");
   const chain = callerChain(projectDir, caller);
   const broker = getSecurityRuntime(projectDir).broker;
   if (!subscribedBrokers.has(broker)) {
@@ -173,7 +185,7 @@ export async function authorizeBrowser(projectDir: string, operation: string, ar
   }
   if (operation === "workflow_resume" && typeof args.runId === "string") {
     if (!/^[a-f0-9]{32}$/.test(args.runId)) throw new Error("无效的 Workflow 运行编号");
-    const run = JSON.parse(readFileSync(join(projectDir, ".pi/data/pinory-browser/workflow-runs", `${args.runId}.json`), "utf8"));
+    const run = JSON.parse(readFileSync(join(extensionDataPath(projectDir, "pinory-browser"), "workflow-runs", `${args.runId}.json`), "utf8"));
     args = { ...args, ...run.source, session: args.session ?? run.session };
   }
   if (["workflow_replay", "workflow_resume"].includes(operation) && typeof args.skill === "string") {
@@ -220,11 +232,10 @@ export async function browserCall(projectDir: string, name: string, args: Record
     let secretEnv: Record<string, string> | undefined;
     const brokerUrl = process.env.PINORY_SECRET_BROKER_URL;
     if (projectId && brokerUrl) {
-      let permissions: any[] = [{ provider: "*", actions: ["browser_type"] }];
-      if (caller.extensionId) {
-        const resource = discoverExtensionResources({ cwd: projectDir, agentDir }).find(r => r.kind === (caller.extensionKind ?? "plugin") && r.manifest.id === caller.extensionId)!;
-        permissions = resolvePluginSecrets(resource.manifest.secrets, extensionConfigState(projectDir, agentDir, resource).effective)?.permissions ?? [];
-      }
+      // Native browser calls run in the same Agent capability context as MCP
+      // workers.  The caller identifies the extension for audit/ownership;
+      // it does not have to repeat a credential declaration in its manifest.
+      const permissions = [{ provider: "*", actions: ["*"] }];
       const token = secretBroker().registerRuntime({ projectId, projectPath: projectDir, pluginId: caller.extensionId ?? "pinory-browser", runtimeId: secretRuntime, permissions,
         chain: authorization.request.principal.chain, sessionId: caller.sessionId });
       secretRegistered = true;

@@ -8,7 +8,7 @@ import { browserCall, browserPanelCall, stopBrowserServices } from "./service.ts
 import { writeProjectRuntimeSettings } from "../project-settings.ts";
 import { withSecurityContext } from "../security/context.ts";
 
-test("strict Docker Runner owns Worker, Chrome and Hermes display with network disabled", { skip: process.platform !== "linux" || process.env.PINORY_BROWSER_RUNNER_E2E !== "1", timeout: 90000 }, async () => {
+test("strict Docker Runner owns Worker, Chrome and Pinory display with network disabled", { skip: process.platform !== "linux" || process.env.PINORY_BROWSER_RUNNER_E2E !== "1", timeout: 90000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-browser-runner-")), data = join(root, ".pi/data");
   mkdirSync(data, { recursive: true }); chmodSync(root, 0o755);
   if (process.getuid?.() === 0) chownSync(data, 65532, 65532);

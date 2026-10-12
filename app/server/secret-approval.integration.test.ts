@@ -68,7 +68,7 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
     const path = `/api/secrets/pending/${username.request.id}`;
     const detail = await api(`${path}?projectId=${ready.projectId}`);
     assert.match(detail.headers.get("cache-control") ?? "", /no-store/);
-    assert.deepEqual((await detail.json()).providerStatus, { requiresUnlock: true });
+    assert.deepEqual((await detail.json()).providerStatus, { requiresUnlock: true, label: "项目凭据保险库" });
     for (const password of [undefined, "incorrect password"]) {
       assert.equal((await api(`${path}/confirm`, { projectId: ready.projectId, password })).status, 400);
       assert.equal((await (await api(`/api/secrets/pending?projectId=${ready.projectId}`)).json()).requests.length, 1);
@@ -83,9 +83,13 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
     }
     await manage("lock");
     const afterLock = await create("secret");
-    assert.equal((await afterLock.consume()).status, 503);
+    assert.equal((await afterLock.consume()).status, 409);
+    const afterLockDialogs = (await (await api(`/api/secrets/pending?projectId=${ready.projectId}`)).json()).requests;
+    assert.equal(afterLockDialogs.length, 1);
+    assert.equal(afterLockDialogs[0].kind, "unlock");
     await api("/api/_secret-broker/task/end", { runtimeId: "test-runtime", taskId: task.id }, true);
     assert.equal((await afterLock.consume()).status, 404);
+    assert.equal((await (await api(`/api/secrets/pending?projectId=${ready.projectId}`)).json()).requests.length, 0);
 
     // Opt-in real UI checks use the built app and an entirely temporary vault.
     if (process.env.PINORY_BROWSER_TESTS === "1") {
@@ -219,8 +223,10 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
     assert.equal((await afterRevoke.consume()).status, 200);
     await manage("lock");
     const trustedLocked = await create("secret", "api_auth", nextTask.id);
-    assert.equal((await trustedLocked.consume()).status, 503, "Full trust cannot unlock the vault");
-    assert.equal((await (await api(`/api/secrets/pending?projectId=${ready.projectId}`)).json()).requests.length, 0);
+    assert.equal((await trustedLocked.consume()).status, 409, "Full trust still waits for the Provider unlock dialog");
+    const trustedDialogs = (await (await api(`/api/secrets/pending?projectId=${ready.projectId}`)).json()).requests;
+    assert.equal(trustedDialogs.length, 1);
+    assert.equal(trustedDialogs[0].kind, "unlock");
     await setMode("off");
     assert.equal((await api("/api/_secret-broker/request", { projectId: ready.projectId, pluginId: "pinory-browser", runtimeId: "test-runtime", secretRef, action: "api_auth", taskId: nextTask.id, nonce: `off_mode_nonce_${++nonce}_123456789` }, true)).status, 403);
     assert.equal((await (await api(`/api/secrets/pending?projectId=${ready.projectId}`)).json()).requests.length, 0);

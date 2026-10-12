@@ -1,71 +1,82 @@
-# 内置浏览器与任务画面
+# 浏览器平台与浏览器插件
 
-浏览器是 Pinory 的基础服务。账号、Profile、浏览器进程、Workflow、权限和右侧画面由核心管理。插件通过 `pinory.browser.call()` 使用它；卸载旧浏览器插件不会删掉账号、Cookie 或停止核心浏览器。
+Pinory 的浏览器由两层组成：Core 提供通用的 Browser Platform，`pinory-browser` 提供浏览器自动化能力。浏览器不是一个特殊的 Core MCP 工具集合，也不是一个独立的 Browser App。
 
-## 使用与配置
+## 职责边界
 
-打开聊天右侧的 **浏览器** 页签。任务启动浏览器后，这里显示同一个浏览器实例。**接管** 暂停 Agent 的页面读取和操作，让你登录、处理验证码或检查页面；完成后点 **交还 Agent**。关闭右侧面板只释放观看连接，活动任务继续执行。
+| 层 | 负责 | 不负责 |
+| --- | --- | --- |
+| Core Browser Platform | Chrome 与 Fingerprint Chromium Provider；浏览器运行时、可执行文件、完整性校验、启动/连接/停止、会话所有权、CDP 连接、显示租约和右侧浏览器面板 | 账号业务、指纹策略、站点 Workflow、浏览器操作工具、录制与回放规则 |
+| `pinory-browser` 插件 | 通过普通插件 MCP 暴露浏览器工具和 `browser-automation` Skill；选择 Provider；保存账号、Profile、seed、代理、时区、伪装开关和站点范围；实现页面操作、下载上传、Workflow、录制与回放 | 自己安装或维护 Core 的浏览器运行时；绕过 Core 的会话和显示边界 |
+| App | 在插件能力之上提供 UI 和交互 | 不能把浏览器业务规则重新写进 Core |
 
-点浏览器面板的 **齿轮**，选择已有账号，再选择浏览器：
+Core 的 Provider 是运行时能力，不等于插件的配置模型。Core 可以知道一个 Provider 是否支持 Chromium、是否支持附加 CDP，以及如何启动它；Core 不应该知道 `fingerprintSeed`、Canvas 策略或某个账号的站点规则。插件把这些配置保存在自己的数据作用域中，并以不透明的 Profile 引用请求一个浏览器会话。
 
-| 选项 | 怎么配置 |
+## Provider 与身份配置
+
+Core 固定提供两个 Provider：
+
+- `chrome`：使用用户配置或系统发现的 Chrome/Chromium。
+- `fingerprint`：使用 Pinory 管理的 Fingerprint Chromium 运行时。运行时下载、版本固定、SHA-256 校验和进程生命周期由 Core 负责。
+
+插件决定业务上使用哪个 Provider，并管理自己的身份配置：
+
+- 账号 ID 与账号作用域（项目或全局）。
+- Profile 名称和持久化目录引用。
+- Fingerprint seed、时区、语言、GPU/Canvas 等策略。
+- 代理、允许的站点和交互模式。
+
+这些字段不能被 Core 的通用平台合同扩展成一套账号设置。Core 接收的 Profile 只有插件拥有的 `id` 和 `scope`，因此卸载插件不会损坏 Core；卸载插件也不会自动删除它的数据。
+
+## 调用流程
+
+1. Pinory 按普通插件规则发现 `resources/extensions/pinory-browser`、全局 `.pi/extensions` 或项目 `.pi/extensions` 中的插件。
+2. 插件的 MCP server 通过 `tools/list` 发布浏览器工具，工具限定名为 `mcp__plugin__pinory_browser__browser__*`。
+3. Agent 调用插件工具，例如 `browser_launch`。插件读取自己的账号/Profile 配置，选择 `chrome` 或 `fingerprint`，然后请求一个 Core 浏览器会话。
+4. Core 校验 Provider、会话 ID、Profile 作用域、URL、viewport 和安全边界，启动或连接浏览器并返回 CDP/显示连接信息。
+5. 后续页面操作、下载上传和 Workflow 仍由插件执行。Core 只维护会话、连接、显示租约和资源生命周期。
+
+Core 不提供 `pinory.browser.call()` 这样的 Pinory 专用业务入口，也不把 58 个浏览器操作工具注册到 Core MCP plan。浏览器工具的 schema、超时和 Skill 由插件 manifest 与 MCP server 提供。
+
+Agent 必须使用本轮工具列表中的完整名称；启用工具搜索时，可以用 `pinory_search_tools` 发现后再调用。历史记录中的工具名不代表当前仍已注册，`Tool … not found` 也不能单独证明 MCP 连接中断。宿主提供当前名称的发现提示，不注册旧名称别名。
+
+执行 Workflow 前，先通过 `browser_environment` 确认实时会话；不存在的会话需要先启动，不能把历史会话名当成仍在运行的浏览器。账号通过 `account_list` 发现，不假定存在名为 `default` 的账号。启动时省略账号作用域，按项目到全局查找，Profile 保留命中账号的作用域；显式指定作用域则只查询该层。找不到账号时应明确报错，不能悄悄换成其他身份。
+
+Workflow 在会话检查阶段失败也会记录为失败并释放本次凭证任务范围，不会一直显示执行中；尚未开始步骤的参数集保留供重新执行。需要登录凭证时，通过凭证插件的发现工具获取名称和引用，再由受控凭证链路使用，不直接读取保险库文件。查询完整性及隔离规则见 [凭证](secrets.md)。
+
+## 数据与作用域
+
+插件数据遵循通用扩展规则：
+
+- 项目账号/Profile：`<project>/.pi/data/plugin.pinory-browser`。
+- 全局账号/Profile：`userdata/.pi/data/plugin.pinory-browser`。
+- 浏览器程序与运行时缓存：`runtime/browsers` 或 Core 指定的运行时目录，不属于项目账号数据。
+
+Core 根据插件清单和安装层分配数据目录，原生入口使用 `pinory.data`，受管 MCP 入口使用注入的 `PINORY_*_DATA_DIR`，共享 SDK 的 `getExtensionDataDirectories` 读取同一上下文。`PINORY_PROJECT_DIR`、`PINORY_AGENT_DIR` 和 `PINORY_RUNTIME_DIR` 分别描述项目、全局配置和 Core 运行时位置，不能拿它们绕过已分配的数据边界。账号、Profile、工作流、运行记录、截图和控制状态保存在对应的插件数据目录下，不读取旧的 `.pi/data/pinory-browser`。明确选择全局账号时，全局层不可用就报错，不回退项目层。完整默认与分层规则见 [扩展数据作用域](plugin-data-scopes.md)。
+
+其他 Skill 向浏览器工作流传递参数时，将参数集写入 `<project>/.pi/data/plugin.pinory-browser/workflow-inputs/<parameterSetId>.json`，再把 `parameterSetId` 传给工作流工具。这是浏览器插件拥有并负责消费、清理的输入目录，不跟随调用方的全局配置目录。
+
+严格隔离 Runner 显式挂载插件合法声明的自有数据，不挂载整个全局配置根；项目目录限制不移除自有全局层。项目插件不能声明全局数据；全局插件可以同时使用全局和项目数据。Provider 运行时路径由 Core 映射，插件不能通过 `browserPath` 或任意路径绕过这个边界。
+
+## 右侧浏览器面板
+
+右侧面板是 Core 提供的显示能力，不是浏览器业务插件的替代品。它可以显示当前会话、接受受控的人工接管输入、展示连接状态；浏览器插件卸载后，面板仍可以显示平台状态和已有会话的清理结果，但不会凭空提供页面操作工具。面板关闭只释放显示租约，不停止仍被 Agent 使用的会话。
+
+## 开发约定
+
+- 新的浏览器能力先判断它是 Provider/会话/显示基础设施，还是页面业务工具。前者进入 Core Platform，后者进入 `pinory-browser` 插件。
+- 插件不得直接启动 Core 管理的浏览器进程，也不得复制一份 CDP、Profile 锁或显示服务。
+- Core 不读取和解释插件的 Workflow schema、站点规则或指纹策略。
+- 插件可以卸载、禁用或替换，Core 仍能启动、管理和清理浏览器 Provider。
+- 浏览器 App 若将来需要 UI，应作为 `pinory-browser` 的 App 超集接入，不另建一套浏览器运行时。
+
+相关实现：
+
+| 内容 | 位置 |
 | --- | --- |
-| fingerprint-chromium | 保留已有账号的固定 seed；新账号填 1–4294967295。点「安装 / 更新指纹浏览器」下载并校验官方版本。Windows/Linux x64 支持；当前固定版本 150.0.7871.186。 |
-| Google Chrome | 电脑已安装 Chrome 时，路径留空自动查找。便携 Chrome 或 Linux 镜像中的自定义浏览器，填写运行环境内可访问的完整可执行文件路径。Linux 自动查找也兼容系统 Chromium。 |
-
-保存后对新启动的会话生效。已有任务应先完成；更新程序在浏览器正在使用安装目录时拒绝替换。升级校验 SHA-256，原版本暂存为 `fingerprint-chromium.previous`；确认新版正常且旧浏览器没有运行后，可以删除这个目录释放空间，账号和 Profile 位于独立的数据目录。选择浏览器不会搬迁 Profile，也不改变账号已有代理、时区、语言和 canvas 配置。更换 Chromium 版本可能影响网站登录状态，应按网站实际要求处理。
-
-现有微店 Skill 保持 `accountId=default`、固定 Profile 和 `headed=false`。不需要修改业务工作流，不增加登录预检，也不因为面板升级重新执行订单。
-
-## 画面与 Linux 环境
-
-| 会话 | 面板方式 |
-| --- | --- |
-| Windows 或现有无头会话 | 保留 CDP 截图兼容方式，最多约每秒刷新一次；键鼠仍操作原会话。 |
-| Linux 显式 `headed=true` 会话 | 按 Hermes Bot Screen 启动独立 TigerVNC/Xfce 桌面，以 noVNC 显示实时画面；不需要物理显示器。 |
-| macOS | 使用可用的 Chrome/CDP 后端；fingerprint 官方构建和 Hermes Linux Xvnc 不适用。平台实测状态见实施报告。 |
-
-新的 Pinory Dockerfile 和安全 Runner 镜像包含 Linux 桌面依赖。升级源码后需要重新构建镜像；只复制网页不会让旧镜像获得显示程序。
-
-2026-10-06 已在 Windows 原 CDP 后端、Linux fingerprint-chromium 150.0.7871.186 和 NAS 独立测试环境验收。Linux 验收使用实际发布网页与 noVNC，验证真实画面、接管输入、超过 30 秒连接、第二窗口接管后旧窗口恢复观看，以及交还后 Workflow 继续。测试仅使用独立账号和本地网页，未重新执行真实订单。
-
-Debian/Ubuntu 裸机安装命令：
-
-```sh
-sudo apt-get install --no-install-recommends tigervnc-standalone-server tigervnc-common xfwm4 xfce4-settings xfdesktop4 xfce4-panel dbus-x11 xauth x11-utils x11-xserver-utils x11-xkb-utils fonts-dejavu-core fonts-noto-cjk
-```
-
-这里 `xfce4-settings` 提供 `xfsettingsd` 程序。打开面板不会自动安装系统包。缺依赖时工具返回具体缺项；保持现有无头任务也能使用截图方式。已启动的无头会话不能通过打开面板改成有头会话。
-
-严格 Runner 挂载当前项目的账号/Profile；全局 Profile 尚无受控可写挂载，显式使用全局账号会被拒绝，避免误读成项目账号。全局 Skill 以只读目录挂载，仍做 hash 校验。本机模式的全局账号路径保持。Linux 挂载的项目 `.pi/data` 必须由容器 UID 可写；镜像登记默认 UID 65532，DBus 不接受没有系统用户条目的 UID。
-
-反向代理须允许同源 `/api/display/ws` WebSocket 升级，开发 Vite 已设置 `ws: true`。无需开放 VNC TCP 端口或搭建 websockify；RFB 只监听权限为 0600 的私有 Unix socket，通过原 Worker 的 stdin/stdout 隧道传输。严格隔离下 Worker、Chromium 和桌面必须在同一个 Runner 内；环境不可用就拒绝执行。
-
-## 权限、接管与恢复
-
-插件加载许可与 `browser.control` 分开。插件调用身份由宿主绑定，包含实际插件及版本指纹；Skill replay/resume 校验实际 Workflow hash。浏览器操作按项目、账号、目标 origin、操作和来源授权。旧 MCP 浏览器显式拒绝规则继续生效，旧 allow 不提升为新的浏览器许可。
-
-自动通过的普通操作不出现审批提示。需要批准的操作在聊天输入栏上方的紧凑提示处理，详见 [security.md](security.md)。凭据仍经过 Secret Broker 的任务、origin 和 nonce 校验；浏览器权限不会代替凭据授权。
-
-观看票据仅一次有效，30 秒过期。接管租约由服务端维护，键鼠/剪贴板在服务端再次过滤；前端禁用按钮不是权限边界。另一窗口接管后，原窗口恢复观看。断线重连沿用原 viewer；面板关闭释放租约。Agent 操作返回前再次检查租约 epoch，避免人工操作时的页面内容进入模型。
-
-Workflow 中途接管进入 `waiting_for_user`，保留原 runId 和完成步骤。恢复原运行，不重新 prepare 或 replay。若接管发生在保存返回途中，结果标记 `operationMayHaveCompleted`，禁止 `action=retry`；核实实际页面后才可 `action=continue`。实单失败必须遵守对应 Skill 的失败门禁。
-
-撤销被当前浏览器调用使用的授权会取消该调用并使观看连接失效。插件停用/卸载取消其未完成调用、待审批项和该插件来源的授权；账号/Profile 是核心数据，保留。已经完成的网站写入不会被撤销操作回滚。
-
-## 给维护 AI 的入口
-
-| 职责 | 文件 |
-| --- | --- |
-| 单项目 Worker 所有权、Runner、来源与授权 | `app/core/browser/service.ts` |
-| 58 工具、旧限定名与静态元数据 | `app/core/browser/plan.ts`、`resources/browser/tools.json` |
-| 浏览器执行、账号、Workflow、原数据路径 | `resources/browser/lib/`、`resources/browser/mcp/server.mjs` |
-| 面板 API、单次 ticket、WebSocket 隧道 | `app/server/browser-api.ts`、`browser-display-bridge.ts` |
-| Hermes Screen Vue 移植 | `app/ui/components/BrowserPanel.vue`、`app/ui/app/browser-display.ts` |
-| Linux 桌面与 RFB 输入过滤 | `resources/browser/lib/display-runtime.mjs`、`app/core/browser/rfb-input-filter.ts`、`resources/browser-display/launcher.sh` |
-
-`resources/browser/lib/` 是核心浏览器服务的唯一实现；MCP Worker 由核心管理，工具前缀为 `mcp__pinory_browser__browser__*`。数据位于 `<project>/.pi/data/pinory-browser`，参数集位于 `<project>/.pi/data/workflow-inputs`。不要重新生成基线、搬 Profile 或让两个 Worker 同时争用它。
-
-Hermes 来源固定为提交 `79af3f6cea8067284a7ea5725078578b3f790adb`：移植 screen-pane、screen-connection、screen-state、display.py、rfb_filter、lease 和 Linux launcher/runtime 的机制。MIT 版权保存在 `resources/browser-display/LICENSE.hermes*`；noVNC 1.7.0 的 MPL 许可随依赖保留。详细来源与映射见 `reports/browser-core-service-plan-2026-10-06.md`。
-
-服务按需启动：工具目录读取静态 schemas，不启动 Worker；noVNC 动态加载；无头业务不启动桌面；Worker 无会话/调用/显示流后 120 秒回收。图片、键鼠和显示轮询不发给模型，面板截图不持续写盘。实际验证与资源数据见 `reports/browser-core-service-implementation-2026-10-06.md`。
+| Provider 和会话合同 | `app/core/browser/platform.ts` |
+| Core 显示与连接平台 | `app/core/browser/`、`app/server/browser-display-bridge.ts` |
+| 浏览器插件 manifest 与 MCP server | `resources/extensions/pinory-browser/plugin.json`、`resources/extensions/pinory-browser/mcp/server.mjs` |
+| 插件浏览器工具、账号和 Workflow | `resources/extensions/pinory-browser/lib/` |
+| 浏览器 Skill | `resources/extensions/pinory-browser/skills/browser-automation/` |
+| Core 右侧面板 | `app/ui/components/BrowserPanel.vue`、`app/ui/app/browser-display.ts` |

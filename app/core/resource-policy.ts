@@ -18,9 +18,9 @@ import {
   resourceSkillsDir,
   resourceThemesDir
 } from "./paths.ts";
-import { ensureMcpToolMetadata } from "./mcp-cache.ts";
+import { prepareMcpToolMetadata } from "./mcp-cache.ts";
 import { enabledCapabilityKinds } from "./model-config.ts";
-import { collectMcpServerPlans, defaultMcpPlanPath, hasMcpServers, writeMcpRuntimePlan } from "./mcp-plan.ts";
+import { collectMcpServerPlans, defaultMcpPlanPath, writeMcpRuntimePlan } from "./mcp-plan.ts";
 import { buildDirectoryRestrictionPrompt, readProjectRuntimeSettings } from "./project-settings.ts";
 import { governedCodemodeExtension } from "./governed-codemode.ts";
 import { findProjectNameByPath } from "./project-store.ts";
@@ -74,15 +74,11 @@ export async function createPinoryResourceOptions(options: {
     systemPromptOverride: () => "", appendSystemPromptOverride: () => [], agentsFilesOverride: createAgentsFilesOverride()
   };
 
-  let mcpServerPlans = await collectMcpServerPlans(options);
-  if (mcpServerPlans.some((plan) => plan.config.tools === undefined)) {
-    await ensureMcpToolMetadata(mcpServerPlans);
-    mcpServerPlans = await collectMcpServerPlans(options);
-  }
+  const { servers: mcpServerPlans, diagnostics } = await prepareMcpToolMetadata(await collectMcpServerPlans(options));
   const enabledModelCapabilityKinds = enabledCapabilityKinds(["imageGeneration", "videoGeneration", "textToSpeech", "speechToText"], options.cwd);
   process.env.PINORY_MCP_PLAN_DIR = defaultMcpPlanPath();
   process.env.PINORY_MODEL_CAPABILITY_KINDS = enabledModelCapabilityKinds.join(",");
-  writeMcpRuntimePlan(options.cwd, mcpServerPlans);
+  writeMcpRuntimePlan(options.cwd, mcpServerPlans, diagnostics);
   const systemPrompt = buildSystemPrompt(options.cwd, options.agentDir);
   const appendSystemPrompt = buildAppendSystemPrompt(options.cwd, options.agentDir);
   // Host-owned factories share native modules and avoid Jiti's cold loader cost.
@@ -92,7 +88,7 @@ export async function createPinoryResourceOptions(options: {
     { name: "pinory-media-references", factory: (await import("./pi-extensions/media-references/index.ts")).default },
     { name: "pinory-turn-plan", factory: (await import("./pi-extensions/turn-plan/index.ts")).default }
   ];
-  if (hasMcpServers(mcpServerPlans)) extensionFactories.push({
+  if (mcpServerPlans.length || diagnostics.length) extensionFactories.push({
     name: "pinory-mcp-bridge", factory: (await import("./pi-extensions/mcp-bridge/index.ts")).default
   });
   // This factory also carries the execution policy for unrestricted projects;

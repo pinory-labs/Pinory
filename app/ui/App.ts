@@ -4,6 +4,10 @@ import ExtensionConfigForm from "./components/ExtensionConfigForm.vue";
 import HorizontalToolStrip from "./components/HorizontalToolStrip.vue";
 import AppsLauncher from "./components/AppsLauncher.vue";
 import DialogFrame from "./components/DialogFrame.vue";
+import AppActionsMenu from "./components/AppActionsMenu.vue";
+import AppDetailsDialog from "./components/AppDetailsDialog.vue";
+import ExtensionUninstallDialog from "./components/ExtensionUninstallDialog.vue";
+import type { ExtensionUninstallRequest } from "../shared/extension-uninstall";
 import ComposerPopover from "./components/ComposerPopover.vue";
 import { flattenConfigFields as flattenPluginSchemaFields, configFieldText as pluginConfigFieldTextValue, splitModelPatterns as splitPluginModelPatterns, type ExtensionConfigField as PluginSchemaField } from "./app/extension-config";
 import type { ExtensionConfigDeclaration } from "../shared/extension-config";
@@ -314,7 +318,7 @@ const thinkingLevelDescriptions: Record<string, string> = {
 
 export default defineComponent({
   name: "App",
-  components: { ExtensionConfigForm, HorizontalToolStrip, AppsLauncher, DialogFrame, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings },
+  components: { ExtensionConfigForm, HorizontalToolStrip, AppsLauncher, DialogFrame, AppActionsMenu, AppDetailsDialog, ExtensionUninstallDialog, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings },
   setup() {
     const activeProjectId = ref("");
     const projectRequests = useProjectRequests(activeProjectId);
@@ -331,7 +335,7 @@ export default defineComponent({
 
     const isChatDrawerOpen = ref(false);
     const workspaceWidth = ref(window.innerWidth);
-    const { apps, appTabs, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, availableApps, pinnedApps, pinnedAppKeys, reorderApps, togglePinnedApp, appIsPinned, loadApps, openApp, closeApp,  handleAppInvalidated } = useAppWorkspace({
+    const { apps, appTabs, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedApps, pinnedAppKeys, reorderApps, togglePinnedApp, appIsPinned, loadApps, openApp, closeApp,  handleAppInvalidated } = useAppWorkspace({
       projectId: activeProjectId,
       onCatalogLoaded: () => resetAppDrafts(),
       onActivate: () => {
@@ -352,6 +356,7 @@ export default defineComponent({
     const attachments = ref<Attachment[]>([]);
     const forkMessages = ref<ForkMessage[]>([]);
     const resources = ref<ResourceItem[]>([]);
+    const uninstallRequest = ref<ExtensionUninstallRequest | null>(null);
     const skills = ref<SkillItem[]>([]);
     const selectedSkillPath = ref("");
     const isLoadingSkills = ref(false);
@@ -601,6 +606,7 @@ export default defineComponent({
     const projectPicker = ref<HTMLElement | null>(null);
     const topPanelTriggerGroup = ref<HTMLElement | null>(null);
     const topPanelPopover = ref<HTMLElement | null>(null);
+    const tokenDetails = ref<HTMLDetailsElement | null>(null);
     const newProjectName = ref("");
     const customProjectPath = ref("");
     const customProjectError = ref("");
@@ -1325,18 +1331,10 @@ export default defineComponent({
       appDrafts.value = { ...appDrafts.value, [app.packageId]: { ...draft, [key]: setNestedConfigValue(draft[key], field.path, value) } };
       appSaveStatus.value = "待保存并重载";
     }
-    async function uninstallApp(app: AppDefinition) {
+    function uninstallApp(app: AppDefinition) {
       const projectId = activeProjectId.value;
       if (!projectId || appAvailabilityBusy.value || app.installationScope === "system") return;
-      if (!window.confirm(`卸载应用“${app.packageName}”？`)) return;
-      appAvailabilityBusy.value = true;
-      try {
-        const response = await fetch("/api/apps/uninstall", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId, packageId: app.packageId }) });
-        const data = await response.json() as { error?: string };
-        if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
-        if (projectId === activeProjectId.value) { await loadApps(projectId); await loadSkills(); }
-      } catch (error) { if (projectId === activeProjectId.value) appError.value = error instanceof Error ? error.message : String(error); }
-      finally { appAvailabilityBusy.value = false; }
+      uninstallRequest.value = { projectId, kind: "app", packageId: app.packageId, name: app.packageName };
     }
     function appConfigPanelUrl(app: AppDefinition) {
       return `/api/apps/config-panel?${new URLSearchParams({ projectId: activeProjectId.value, packageId: app.packageId, scope: appConfigScope.value })}`;
@@ -4912,7 +4910,9 @@ export default defineComponent({
 
     function closeMobileDrawers() {
       closeSidebarDrawer();
-      closeChatDrawer();
+      // The App chat drawer is a workspace layout choice.  Switching the
+      // conversation must not hide it on desktop; only mobile navigation
+      // drawers are transient and should be dismissed after a selection.
       if (isMobileLayout.value) closeRightPanel();
     }
 
@@ -4975,11 +4975,13 @@ export default defineComponent({
     function handleTopPanelPointerDown(event: PointerEvent) {
       closeTopPanelIfOutside(event.target);
       if (event.target instanceof Node && settingsNav.value && !settingsNav.value.contains(event.target)) settingsNav.value.open = false;
+      if (event.target instanceof Node && tokenDetails.value && !tokenDetails.value.contains(event.target)) tokenDetails.value.open = false;
     }
 
     function handleTopPanelFocusIn(event: FocusEvent) {
       closeTopPanelIfOutside(event.target);
       if (event.target instanceof Node && settingsNav.value && !settingsNav.value.contains(event.target)) settingsNav.value.open = false;
+      if (event.target instanceof Node && tokenDetails.value && !tokenDetails.value.contains(event.target)) tokenDetails.value.open = false;
     }
 
     async function exportHtml() {
@@ -6808,29 +6810,29 @@ export default defineComponent({
       return normalized;
     }
 
-    async function uninstallExtensionResource(resource: ResourceItem) {
-      if (!activeProjectId.value || !resource.canUninstall) return;
-      if (!window.confirm(`卸载插件“${resource.name}”？`)) return;
-      isSavingExtensions.value = true;
-      extensionError.value = "";
-      try {
-        const response = await fetch("/api/resources/uninstall", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ projectId: activeProjectId.value, path: resource.path })
-        });
-        const data = (await response.json()) as { resources?: ResourceItem[]; error?: string; transaction?: PluginTransactionSummary };
-        if (!response.ok) throw new Error(formatPluginTransactionError(data.error ?? `HTTP ${response.status}`, data.transaction));
-        resources.value = data.resources ?? [];
-        resetExtensionDrafts();
-        selectedExtensionPath.value = extensionResources.value[0]?.path ?? "";
-        await Promise.all([loadSkills(), loadTools(), loadRuntimeState()]);
-        notice.value = `已卸载插件：${resource.name}`;
-      } catch (error) {
-        extensionError.value = error instanceof Error ? error.message : String(error);
-      } finally {
-        isSavingExtensions.value = false;
-      }
+    function uninstallExtensionResource(resource: ResourceItem) {
+      if (!activeProjectId.value || resource.scope === "builtin" || !["extension", "skill"].includes(resource.type) || isSavingExtensions.value) return;
+      uninstallRequest.value = { projectId: activeProjectId.value, kind: resource.type === "skill" ? "skill" : "plugin", targetPath: resource.path, name: resource.name };
+    }
+
+    const selectedSkillUninstallResource = computed(() => {
+      const skill = selectedSkill.value;
+      if (!skill) return undefined;
+      return resources.value.find(resource => resource.type === "skill" && resource.scope !== "builtin" &&
+        (isSameDisplayPath(resource.path, skill.baseDir) || isSameDisplayPath(resource.path, skill.filePath)));
+    });
+
+    function isSameDisplayPath(left: string, right: string) {
+      return isSameOrChildDisplayPath(left, right) && isSameOrChildDisplayPath(right, left);
+    }
+
+    async function handleUninstallCompleted(request: ExtensionUninstallRequest, warning: string) {
+      uninstallRequest.value = null;
+      notice.value = warning || `已卸载${{ app: "应用", plugin: "插件", skill: "Skill" }[request.kind]}：${request.name}`;
+      if (request.projectId !== activeProjectId.value) return;
+      await Promise.all([loadResources(), loadApps(request.projectId), loadSkills(), loadTools(), loadRuntimeState()]);
+      resetExtensionDrafts();
+      if (!extensionResources.value.some(item => item.path === selectedExtensionPath.value)) selectedExtensionPath.value = extensionResources.value[0]?.path ?? "";
     }
 
     function isSameOrChildDisplayPath(path: string, root: string): boolean {
@@ -7305,7 +7307,7 @@ export default defineComponent({
       secretApprovalRevision += 1;
       secretApprovalError.value = "";
       try {
-        const body = JSON.stringify({ projectId: pending.projectId, scope, ...(approved && password ? { password } : {}) });
+        const body = JSON.stringify({ projectId: pending.projectId, ...(pending.kind === "use" ? { scope } : {}), ...(approved && password ? { password } : {}) });
         password = "";
         const response = await fetch(apiUrl(`/api/secrets/pending/${encodeURIComponent(pending.id)}/${approved ? "confirm" : "deny"}`), {
           method: "POST", headers: { "Content-Type": "application/json" }, body
@@ -7434,7 +7436,7 @@ export default defineComponent({
     return {
       uninstallApp, appDraft, appProjectEnabled, toggleAppEnabled, appConfigScope, appAdvancedOpen, visibleAppFields, selectedAppFields, hiddenAppFieldCount, hasAppDraftChanges, appSaveStatus, appConfigPanelUrl, updateAppConfigFieldValue, saveAppChanges,
       extensionTab, selectedApp, selectExtensionTab, selectApp, appAvailabilityBusy,
-      appDirty, closeConfirmAppKey, isAppDrawerMode,
+      appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, isAppDrawerMode,
       secretApprovalRequest,
       secretApprovalStatus,
       secretApprovalBusy,
@@ -7461,6 +7463,7 @@ export default defineComponent({
       apiKeyInput,
       topPanelTriggerGroup,
       topPanelPopover,
+      tokenDetails,
       activeProject,
       activeProjectId,
       apps,
@@ -7799,6 +7802,9 @@ export default defineComponent({
       mcpServerRuntimeLabel,
       mcpServerRuntimeTitle,
       uninstallExtensionResource,
+      uninstallRequest,
+      selectedSkillUninstallResource,
+      handleUninstallCompleted,
       selectExtensionResource,
       extensionConfigPanelUrl,
       extensionConfigPanelHeight, updateExtensionConfigFieldValue,

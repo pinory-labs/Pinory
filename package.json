@@ -13,7 +13,7 @@
     "build:server": "node esbuild.server.mjs",
     "preview": "vite preview --host 0.0.0.0 --port 30142",
     "check": "node ./node_modules/vue-tsc/bin/vue-tsc.js --noEmit",
-    "test": "node ./scripts/test.mjs"
+    "test": "node ./tests/run.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "1.0.0",
@@ -44,8 +44,6 @@
     "@modelcontextprotocol/server": "2.3.0"
   },
   "devDependencies": {
-    "@earendil-works/chord": "1.0.0",
-    "@earendil-works/pi-durable": "1.0.0",
     "@types/markdown-it": "14.1.2",
     "@types/qrcode-svg": "^1.1.5",
     "@types/ws": "8.18.1",

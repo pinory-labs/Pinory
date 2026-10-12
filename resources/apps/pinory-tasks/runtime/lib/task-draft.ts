@@ -1,7 +1,7 @@
 
 
 
-import { getPinoryHostApi } from "../../../../plugin-runtime/pinory-host.ts";
+import { getPinoryHostApi } from "../../../../extension-runtime/pinory-host.ts";
 import { inferPiTaskDraft, normalizePiTaskDraft, type UiTaskDraft } from "./task-config.ts";
 
 type PreferredTaskDraftModel = {

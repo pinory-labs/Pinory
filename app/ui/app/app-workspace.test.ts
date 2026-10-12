@@ -4,6 +4,92 @@ import { effectScope, ref } from "vue";
 import { useAppWorkspace } from "./app-workspace.ts";
 import type { AppConnection, AppDefinition } from "./types.ts";
 
+test("refresh confirms drafts, preserves the tab and replaces only its connection", async (t) => {
+  const app = { key: "fixture:editor", enabled: true, available: true, renderer: "iframe" } as unknown as AppDefinition;
+  const routes: string[] = []; let opened = 0, fail = false;
+  t.mock.method(globalThis, "fetch", async (url: string | URL | Request) => {
+    routes.push(String(url));
+    if (String(url).endsWith("/open")) return fail ? Response.json({ error: "Unavailable" }, { status: 503 }) : Response.json({ token: `view-${++opened}`, definition: app });
+    return Response.json({});
+  });
+  const scope = effectScope(), workspace = scope.run(() => useAppWorkspace({ projectId: ref("project"), onActivate() {}, onEmpty() {} }))!;
+  try {
+    await workspace.openApp(app);
+    const tab = workspace.appTabs.value[0]!, id = tab.id;
+    workspace.appDirty.value[id] = true;
+    await workspace.changeAppView("refresh");
+    assert.equal(opened, 1); assert.equal(workspace.closeConfirmAppKey.value, app.key);
+    await workspace.confirmAppAction();
+    assert.equal(workspace.appTabs.value[0]!.id, id); assert.equal(tab.connection!.token, "view-2");
+    assert.equal(workspace.appDirty.value[id], undefined);
+    assert.ok(!routes.some(route => route.endsWith("/reload")));
+    workspace.appDirty.value[id] = true; fail = true;
+    await workspace.changeAppView("refresh", true);
+    assert.equal(tab.connection!.token, "view-2"); assert.equal(workspace.appDirty.value[id], true);
+    assert.equal(tab.operationError, "Unavailable"); assert.equal(workspace.appBusy.value, false);
+  } finally { scope.stop(); }
+});
+
+for (const failReplacement of [false, true]) {
+  test(`reload treats old connection invalidation as a transition and ${failReplacement ? "reports replacement failure" : "clears it on success"}`, async (t) => {
+    const app = { key: "fixture:editor", enabled: true, available: true } as AppDefinition;
+    let opened = 0, replace!: (response: Response) => void;
+    t.mock.method(globalThis, "fetch", async (url: string | URL | Request) => {
+      if (String(url).endsWith("/open")) {
+        if (++opened === 1) return Response.json({ token: "old", definition: app });
+        return new Promise<Response>(resolve => { replace = resolve; });
+      }
+      if (String(url).endsWith("/reload")) workspace.handleAppInvalidated(workspace.activeAppTab.value!.connection!, "应用已停用或更新");
+      return Response.json({});
+    });
+    const scope = effectScope(), workspace = scope.run(() => useAppWorkspace({ projectId: ref("project"), onActivate() {}, onEmpty() {} }))!;
+    try {
+      await workspace.openApp(app);
+      const reloading = workspace.changeAppView("reload");
+      // Reach the replacement request after the server has invalidated the old view.
+      while (!replace) await Promise.resolve();
+      const tab = workspace.activeAppTab.value!;
+      assert.equal(tab.transition, "reload"); assert.equal(tab.unavailable, true);
+      assert.equal(workspace.appError.value, ""); assert.equal(tab.operationError, undefined);
+      replace(failReplacement ? Response.json({ error: "Failed to reconnect" }, { status: 503 }) : Response.json({ token: "new", definition: app }));
+      await reloading;
+      assert.equal(tab.transition, undefined); assert.equal(workspace.appBusy.value, false);
+      if (failReplacement) {
+        assert.equal(tab.connection!.token, "old"); assert.equal(tab.unavailable, true);
+        assert.equal(tab.operationError, "Failed to reconnect");
+      } else {
+        assert.equal(tab.connection!.token, "new"); assert.equal(tab.unavailable, false);
+        assert.equal(workspace.appError.value, "");
+      }
+    } finally { scope.stop(); }
+  });
+}
+
+for (const disposal of ["switch", "dispose", "close"] as const) {
+  test(`late refresh cannot resurrect a tab after ${disposal}`, async (t) => {
+    const app = { key: "fixture:editor", enabled: true, available: true, renderer: "iframe" } as unknown as AppDefinition;
+    let resolveRefresh!: (value: Response) => void, opens = 0; const closed: string[] = [];
+    t.mock.method(globalThis, "fetch", async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).endsWith("/open")) {
+        if (++opens === 1) return Response.json({ token: "original", definition: app });
+        return new Promise<Response>(resolve => { resolveRefresh = resolve; });
+      }
+      if (String(url).endsWith("/close")) closed.push((init?.headers as Record<string, string>)["x-pinory-app-connection"]!);
+      return Response.json({ apps: [app] });
+    });
+    const projectId = ref("one"), scope = effectScope(), workspace = scope.run(() => useAppWorkspace({ projectId, onActivate() {}, onEmpty() {} }))!;
+    try {
+      await workspace.openApp(app); const refreshing = workspace.changeAppView("refresh");
+      if (disposal === "switch") projectId.value = "two";
+      else if (disposal === "dispose") scope.stop();
+      else await workspace.closeApp(app.key, true);
+      resolveRefresh(Response.json({ token: "replacement", definition: app })); await refreshing;
+      assert.deepEqual(closed.sort(), ["original", "replacement"]);
+      assert.equal(workspace.appTabs.value.length, 0); assert.equal(workspace.appBusy.value, false);
+    } finally { scope.stop(); }
+  });
+}
+
 test("App ordering survives reload, pinning, temporary disablement and project switches", async (t) => {
   const storage = new Map<string, string>();
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");

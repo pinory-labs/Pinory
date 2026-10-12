@@ -95,7 +95,7 @@ PI_SKIP_VERSION_CHECK
 
 core 只把实际存在的 `runtime/node`、`runtime/git`、`runtime/python` 放到 `PATH` 前面。Linux/Docker 镜像不携带这些便携目录，因此仍由系统环境或镜像提供 Node、Git 和 Python。
 
-内置浏览器在 Linux x64/Docker 中使用 fingerprint-chromium 时，首次确认安装会将校验后的固定版本写入 `/data/runtime/browsers/fingerprint-chromium`。严格 Runner 则使用当前项目可写数据目录中的 runtime。没有显示服务时省略 `headed` 保持无头；显式 `headed=true` 按 Hermes launcher 启动会话独立的 TigerVNC/Xfce，无需物理屏幕。容器内受 Runner 管理的 Chromium 使用 `--no-sandbox`，执行边界由外层容器提供；不能由此宣称 Chromium 自身 sandbox 已启用。
+内置浏览器在 Linux x64/Docker 中使用 fingerprint-chromium 时，首次确认安装会将校验后的固定版本写入 `/data/runtime/browsers/fingerprint-chromium`。严格 Runner 则使用当前项目可写数据目录中的 runtime。没有显示服务时省略 `headed` 保持无头；显式 `headed=true` 按 Pinory Browser Display 启动会话独立的 TigerVNC/Xfce，无需物理屏幕。容器内受 Runner 管理的 Chromium 使用 `--no-sandbox`，执行边界由外层容器提供；不能由此宣称 Chromium 自身 sandbox 已启用。
 
 浏览器启动前会验证继承临时目录创建的 `0700` 测试目录没有 group/other 权限位。NAS 挂载或 ACL 将权限扩展为 `0705` 时，仅 Chromium 子进程的 `TMPDIR`、`TEMP`、`TMP` 自动切换到 `/tmp/pinory-browser-<uid>`；Pinory、Agent、Skill 和其他插件仍使用 `/data/runtime-home/Temp`。可通过 `PINORY_BROWSER_TMP_DIR` 指定其他浏览器专用目录，但目录无法保持严格权限时启动会明确失败。Profile 不会移到 `/tmp`。
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { importedPluginManifest } from "../../resources/plugin-runtime/import-plugin-manifest.ts";
+import { importedPluginManifest } from "../../resources/extension-runtime/import-plugin-manifest.ts";
 
 test("package imports preserve current contracts, secret permissions and directory declarations", () => {
   const raw = { id: "demo", contracts: { tools: ["inspect"] }, directoryAccess: "data", dataScopes: ["project"], secrets: { permissions: [{ actions: ["api_auth"], secretRefProvider: "local" }] }, toolMetadata: { inspect: { optional: true } } };

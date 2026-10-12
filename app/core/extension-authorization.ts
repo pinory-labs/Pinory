@@ -8,7 +8,7 @@ import type { ExtensionKind } from "../shared/extension-runtime.ts";
 export function createExtensionAuthorizer(options: {
   cwd: string; agentDir: string; extensionId: string; extensionKind: ExtensionKind; expectedPath?: string;
 }) {
-  const discover = () => discoverExtensionResources({ cwd: options.cwd, agentDir: options.agentDir, includeDisabled: true, tolerateInvalid: true })
+  const discover = () => discoverExtensionResources({ cwd: options.cwd, agentDir: options.agentDir, kind: options.extensionKind, includeDisabled: true, tolerateInvalid: true })
     .find(item => item.kind === options.extensionKind && item.manifest.id === options.extensionId);
   const resource = discover();
   if (!resource?.enabled || resource.error) throw new Error(`Extension unavailable: ${options.extensionKind}:${options.extensionId}`);
@@ -24,7 +24,7 @@ export function createExtensionAuthorizer(options: {
     }
     const attributed: ExecutionRequest = { ...request, source: options.extensionKind, chain, enabledPluginServiceStart: false,
       directoryAccess: current.manifest.directoryAccess, extensionId: options.extensionId, extensionKind: options.extensionKind,
-      extensionDataScopes: current.manifest.dataScopes, extensionInstallationScope: current.scope };
+      extensionDataScopes: current.manifest.dataScopes, extensionInstallationScope: current.scope, extensionAgentDir: options.agentDir };
     return parent ? withSecurityContext({ ...parent, chain }, () => authorizeExecutionAsync(attributed)) : authorizeExecutionAsync(attributed);
   };
 }

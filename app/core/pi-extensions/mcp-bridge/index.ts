@@ -65,7 +65,6 @@ type McpToolPlan = {
 type McpServerPlan = {
   agentDir?: string;
   extensionKind?: "app" | "plugin";
-  coreService?: "browser";
   projectId?: string;
   pluginId: string;
   pluginName: string;
@@ -88,6 +87,7 @@ type McpRuntimePlan = {
   cwd: string;
   generatedAt: string;
   servers: McpServerPlan[];
+  diagnostics: import("../../mcp-plan.ts").McpServerDiagnostic[];
 };
 
 type ActiveMcpServer = {
@@ -146,6 +146,7 @@ export default function pinoryMcpBridge(pi: ExtensionAPI) {
   const sensitiveValues = new Map<string, unknown>();
   const restartStates = new Map<string, { failures: number; nextAttemptAt: number }>();
   let toolCatalog: McpToolCatalogEntry[] = [];
+  let unavailableServers: McpRuntimePlan["diagnostics"] = [];
   const instanceId = randomUUID();
   let generation = 0;
   let ownerId = `${instanceId}:0`;
@@ -184,8 +185,13 @@ export default function pinoryMcpBridge(pi: ExtensionAPI) {
     sensitiveValues.clear();
     restartStates.clear();
     toolCatalog = [];
+    unavailableServers = [];
     const plan = readRuntimePlan(ctx.cwd);
-    if (!plan || plan.servers.length === 0) return;
+    if (!plan) return;
+    unavailableServers = plan.diagnostics;
+    for (const diagnostic of unavailableServers) {
+      ctx.ui?.notify(`扩展工具暂不可用 [${diagnostic.extensionKind}:${diagnostic.pluginId}/${diagnostic.serverName}]：${diagnostic.error}`, "warning");
+    }
 
     for (const serverPlan of plan.servers) {
       const tools = await resolveMcpToolsForSession(serverPlan);
@@ -228,6 +234,33 @@ export default function pinoryMcpBridge(pi: ExtensionAPI) {
 
   pi.on("before_agent_start", (event) => {
     activateReferencedDeferredTools(pi, toolCatalog, event.prompt);
+    if (!toolCatalog.length && !unavailableServers.length) return;
+    const discovery = registeredTools.has(deferredToolSearchName)
+      ? "未提供的能力先用 pinory_search_tools 按本地工具名或能力搜索，再使用返回的准确全名调用。"
+      : "请使用本轮工具列表中的准确名称。";
+    const unavailable = unavailableServers.length
+      ? `\n以下扩展服务初始化失败，其工具本轮不可用。涉及这些能力时说明错误，不声称已执行：\n${unavailableServers.map(item => `[${item.extensionKind}:${item.pluginId}/${item.serverName}] ${item.error}`).join("\n")}`
+      : "";
+    return { systemPrompt: `${event.systemPrompt ?? ""}\n\n扩展工具以本轮工具列表为准。历史会话和 Skill 中的名称不能代替当前注册名；${discovery}Tool not found 表示该名称不可调用，不表示浏览器或 MCP 服务断开；不要反复调用同一失效名称。${unavailable}` };
+  });
+
+  pi.on("context", (event) => {
+    // Unknown calls bypass Pi's tool_result hook. Supply recovery guidance in
+    // model context without rewriting history or registering obsolete aliases.
+    for (let index = event.messages.length - 1; index >= 0; index -= 1) {
+      const message = event.messages[index]!;
+      if (message.role === "user" || message.role === "toolResult" && !message.isError) break;
+      if (message.role !== "toolResult" || !message.isError || !message.toolName.startsWith("mcp__")) continue;
+      if (toolResultText(message.content).trim() !== `Tool ${message.toolName} not found`) continue;
+      const matches = searchDeferredTools(toolCatalog, message.toolName);
+      const discovery = registeredTools.has(deferredToolSearchName)
+        ? "先用 pinory_search_tools 搜索并激活所需工具，按返回的准确名称调用。"
+        : "请按本轮工具列表中的准确名称调用。";
+      const guidance = `${matches.length ? `当前候选工具：${matches.join(", ")}。` : ""}${discovery}不要重试这个未注册名称。`;
+      const messages = [...event.messages];
+      messages[index] = { ...message, content: [...message.content, { type: "text", text: guidance }] };
+      return { messages };
+    }
   });
 
   pi.on("tool_result", (event) => {
@@ -246,6 +279,7 @@ export default function pinoryMcpBridge(pi: ExtensionAPI) {
     sensitiveValues.clear();
     restartStates.clear();
     toolCatalog = [];
+    unavailableServers = [];
     resultBudget = createMcpResultBudget();
   });
 
@@ -302,16 +336,17 @@ function registerDeferredToolSearch(
     registeredTools.add(deferredToolSearchName);
     const nativeSearch = createToolSearchExtension();
     const catalogNames = new Set(catalog.map(tool => tool.name));
-    // Keep the persisted tool name; Pi handles English ranking and activation.
+    // Search the live session registry, including native and already-active tools.
+    // The MCP catalog adds local names and package metadata, not an allowlist.
     nativeSearch(new Proxy(pi, { get(target, key) {
-      if (key === "getAllTools") return () => target.getAllTools().filter(tool => catalogNames.has(tool.name));
+      if (key === "getAllTools") return () => target.getAllTools().filter(tool => tool.exposure !== "hidden" && tool.name !== deferredToolSearchName);
       if (key !== "registerTool") return Reflect.get(target, key);
       return (nativeTool: ToolDefinition) => target.registerTool({
         name: deferredToolSearchName,
         exposure: nativeTool.exposure,
         defaultActive: true,
         label: "搜索工具",
-        description: `搜索并激活当前任务所需的扩展工具。指令或 Skill 提到尚未可用的准确工具名时，按该名称搜索；能力未知时按任务搜索。可用插件：${directory}`,
+        description: `搜索当前会话的工具，包括原生插件、App、MCP 和已经启用的工具；未启用的匹配工具会被激活。指令或 Skill 提到准确工具名时，按该名称搜索；能力未知时按任务搜索。MCP 插件：${directory}`,
         parameters: Type.Object({
           query: Type.String({ description: "需要查找的能力或任务" }),
           limit: Type.Optional(Type.Integer({ minimum: 1, maximum: maxDeferredToolSearchLimit }))
@@ -320,22 +355,30 @@ function registerDeferredToolSearch(
         async execute(_toolCallId, params, signal, onUpdate, ctx) {
           const limit = Math.min(maxDeferredToolSearchLimit, Math.max(1, params.limit ?? defaultDeferredToolSearchLimit));
           const query = params.query.trim().toLowerCase();
-          const exact = catalog.some(tool => tool.name.toLowerCase() === query || tool.localName.toLowerCase() === query);
-          if (!exact && !/[\p{Script=Han}]/u.test(query)) {
+          const localQuery = query.includes("__") ? query.split("__").at(-1)! : query;
+          const liveCatalog = target.getAllTools()
+            .filter(tool => tool.exposure !== "hidden" && tool.name !== deferredToolSearchName)
+            .map(tool => catalog.find(entry => entry.name === tool.name) ?? {
+              name: tool.name, localName: tool.name, description: tool.description ?? "",
+              pluginId: tool.sourceInfo?.path ?? "", pluginName: "", serverName: "", deferred: false
+            });
+          const matches = searchDeferredTools(liveCatalog, params.query, limit);
+          const exact = liveCatalog.some(tool => tool.name.toLowerCase() === query || tool.localName.toLowerCase() === localQuery);
+          const hasNativeMatch = matches.some(name => !catalogNames.has(name));
+          if (!exact && !hasNativeMatch && !/[\p{Script=Han}]/u.test(query)) {
             const result = await nativeTool.execute(_toolCallId, { query: params.query, limit }, signal, onUpdate, ctx);
             if ((result.details as { loaded?: string[] } | undefined)?.loaded?.length) return result;
           }
-          const matches = searchDeferredTools(catalog, params.query, limit);
           if (matches.length === 0) {
             return {
-              content: [{ type: "text", text: `未找到与“${params.query}”匹配的扩展工具。` }],
+              content: [{ type: "text", text: `当前会话工具列表中未找到与“${params.query}”匹配的工具。搜索未命中不能判断插件是否启用、保险库是否解锁或服务是否运行。` }],
               details: { matches: [], added: [] }
             };
           }
           const active = pi.getActiveTools();
           const added = matches.filter((name) => !active.includes(name));
           pi.setActiveTools([...new Set([...active, ...added])]);
-          const summaries = matches.map((name) => formatDeferredToolMatch(requireCatalogToolByName(catalog, name)));
+          const summaries = matches.map((name) => formatDeferredToolMatch(requireCatalogToolByName(liveCatalog, name)));
           return {
             content: [{ type: "text", text: summaries.join("\n") }],
             details: { matches, added }
@@ -388,7 +431,7 @@ export function searchDeferredTools(
 
 function tokenizeToolSearch(value: string): string[] {
   const tokens = value.match(/[\p{L}\p{N}_]+/gu) ?? [];
-  const expanded = [...tokens];
+  const expanded = [...tokens, ...tokens.flatMap(token => token.includes("__") ? token.split("__").filter(Boolean) : [])];
   for (const token of tokens) {
     const sequences = token.match(/[\p{Script=Han}]+/gu) ?? [];
     for (const sequence of sequences) {
@@ -501,10 +544,6 @@ async function startMcpServer(
   sessionId: string | undefined,
   onCrashed: () => void
 ): Promise<ActiveMcpServer> {
-  if (plan.coreService === "browser") {
-    const { browserMcpConnection } = await import("../../browser/service.ts");
-    return { runtimeId, plan, connection: browserMcpConnection(cwd, { sessionId }), idleTimer: undefined, closing: false, sensitiveValues: new Set() };
-  }
   const configSensitiveValues = [
     ...collectSensitiveValues(plan.config.env, undefined),
     ...collectSensitiveValues(plan.config.headers, undefined)
@@ -517,8 +556,7 @@ async function startMcpServer(
     PINORY_RUNTIME_DIR: runtimeDir
   });
   const executionConstraints = {
-    cwd: plan.config.cwd ?? cwd,
-    roots: [cwd, ...(plan.config.cwd ? [plan.config.cwd] : [])],
+    cwd: plan.config.cwd ?? (plan.extensionKind ? undefined : cwd),
     network: plan.config.transport === "stdio" ? "deny" as const : "allow" as const,
     timeoutMs: plan.config.connectionTimeoutMs ?? defaultConnectionTimeoutMs,
     maxOutputBytes: 4 * 1024 * 1024,
@@ -566,6 +604,7 @@ async function startMcpServer(
     runtime.addSensitiveValues([brokerToken]);
   }
   const connection = await createMcpConnection(plan.config, workerEnv, {
+    agentDir: plan.agentDir,
     extensionKind: plan.extensionKind, extensionId: plan.pluginId,
     projectDir: cwd,
     sessionId,
@@ -697,7 +736,7 @@ function createMcpToolExecutor(
       const preparedArguments = prepareMcpArguments(params, tool.inputSchema);
       const hydratedArguments = hydrateMcpSensitiveValues(preparedArguments, secrets);
       const toolArguments = isObject(hydratedArguments) ? hydratedArguments : {};
-      if (plan.coreService !== "browser") await createMcpAuthorizer(plan, projectDir)({
+      await createMcpAuthorizer(plan, projectDir)({
         projectDir, capability: "mcp-invoke", source: "mcp", operation: "invoke",
         resource: `${plan.serverName}:${tool.name}`, sessionId, signal,
         usesSecret: collectSensitiveValues(toolArguments, tool.inputSchema).length > 0
@@ -706,8 +745,8 @@ function createMcpToolExecutor(
       const startedTaskId = getSecretTaskId();
       const server = await getServer();
       if (signal?.aborted || startedTaskId !== getSecretTaskId()) throw new Error("MCP tool call task ended before it started");
-      const taskId = server.revokeSecretBrokerRuntime || plan.coreService === "browser" ? startedTaskId : undefined;
-      if (taskId && plan.coreService !== "browser") secretBroker().registerTask(server.runtimeId, taskId);
+      const taskId = server.revokeSecretBrokerRuntime ? startedTaskId : undefined;
+      if (taskId) secretBroker().registerTask(server.runtimeId, taskId);
       for (const value of sensitivePlaintext) server.sensitiveValues.add(value);
       server.addRuntimeSensitiveValues?.(sensitivePlaintext);
       const redactionValues = [...server.sensitiveValues];
@@ -1142,11 +1181,17 @@ function readRuntimePlan(cwd: string): McpRuntimePlan | undefined {
     return {
       cwd: typeof parsed.cwd === "string" ? parsed.cwd : cwd,
       generatedAt: typeof parsed.generatedAt === "string" ? parsed.generatedAt : "",
-      servers: parsed.servers.filter(isMcpServerPlan)
+      servers: parsed.servers.filter(isMcpServerPlan),
+      diagnostics: Array.isArray(parsed.diagnostics) ? parsed.diagnostics.filter(isMcpServerDiagnostic).map(item => ({ ...item, error: redactMcpText(item.error) })) : []
     };
   } catch {
     return undefined;
   }
+}
+
+function isMcpServerDiagnostic(value: unknown): value is McpRuntimePlan["diagnostics"][number] {
+  return isObject(value) && (value.extensionKind === "app" || value.extensionKind === "plugin")
+    && typeof value.pluginId === "string" && typeof value.serverName === "string" && typeof value.error === "string";
 }
 
 function runtimePlanFileForCwd(cwd: string): string {
@@ -1193,9 +1238,16 @@ function createSecretBrokerEnvironment(
   projectPath: string
 ): Record<string, string> | undefined {
   if (plan.config.transport !== "stdio" || !plan.projectId) return undefined;
-  const permissions = readSecretPermissions(plan.secrets);
   const brokerUrl = process.env.PINORY_SECRET_BROKER_URL;
-  if (permissions.length === 0 || !brokerUrl) return undefined;
+  if (!brokerUrl) return undefined;
+  // Secret access belongs to the current Agent execution context.  A worker
+  // must receive a broker identity whenever it is started; a manifest is not a
+  // second capability grant.  An optional declaration can still narrow the
+  // provider/action set for a deliberately restricted extension.
+  const declaredPermissions = readSecretPermissions(plan.secrets);
+  const permissions: SecretPermission[] = declaredPermissions.length > 0
+    ? declaredPermissions
+    : [{ provider: "*", actions: ["*"] }];
   const token = secretBroker().registerRuntime({
     projectId: plan.projectId,
     projectPath,

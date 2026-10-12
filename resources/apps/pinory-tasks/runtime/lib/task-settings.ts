@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod/v4";
-import { extensionDataPath } from "../../../../plugin-runtime/extension-data.ts";
+import { requireExtensionDataDirectory } from "../../../../extension-runtime/extension-data.ts";
+import { getExtensionDataDirectories } from "../../../../extension-runtime/extension-context.ts";
 
 export const APP_ID = "pinory-tasks";
 export const MIN_TICK_INTERVAL_MS = 5_000;
@@ -59,7 +60,7 @@ export type TaskSettings = z.infer<typeof taskSettingsSchema>;
 export type TaskSettingsPatch = z.infer<typeof patchSchema>;
 
 export function dataDir(projectDir: string): string {
-  return extensionDataPath(resolve(projectDir), APP_ID, "app");
+  return requireExtensionDataDirectory(getExtensionDataDirectories(APP_ID, resolve(projectDir), "app"), "project");
 }
 export function taskSettingsPath(projectDir: string): string {
   return join(dataDir(projectDir), "settings.json");

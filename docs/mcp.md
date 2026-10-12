@@ -17,7 +17,7 @@ App 仅接受核心协议 **2026-07-28**，必须声明版本和 stdio/Streamabl
 
 这条规则的目的，是避免 MCP 影响 Pinory 的启动速度、项目切换速度和普通聊天速度。
 
-App 打开视图时需要读取 UI 资源，因此建立由该项目、包和 server 的所有打开视图共享的 UI 连接，订阅声明的业务资源。最后一个视图关闭后释放这条连接及订阅。Agent 工具连接仍遵循上面的按需流程，关闭视图不撤销业务工具或 App 的项目服务。
+App 打开视图时需要读取 UI 资源，因此建立由该项目、包和 server 的所有打开视图共享的 UI 连接；服务端声明 `resources.subscribe` 时才订阅业务资源。可读取资源不代表支持订阅。最后一个视图关闭后释放这条连接及订阅。Agent 工具连接仍遵循上面的按需流程，关闭视图不撤销业务工具或 App 的项目服务。
 
 Pinory 销毁会话时会先发送 `session_shutdown`，再释放底层会话。这样 MCP bridge 不依赖前端切换状态，也不会在配置重载、删除会话或服务退出时继续占用已启动的 MCP 进程。`mcp.servers.<server>.idleTimeoutMs` 可覆盖默认空闲关闭时间。
 
@@ -38,7 +38,9 @@ Pinory 注册 MCP 工具需要知道工具名、描述和参数 schema。工具�
 2. 宿主统一缓存：userdata\.pi\cache\mcp-tools
 ```
 
-第三方 MCP 不要求为了 Pinory 改 manifest。没有静态声明时，Pinory 通过刷新工具清单连接一次 MCP server，调用 `tools/list`，再把结果写入缓存。
+第三方 MCP 不要求为了 Pinory 改 manifest。没有静态声明时，Pinory 通过刷新工具清单连接一次 MCP server，根据协商的工具能力调用 `tools/list`，再把结果写入缓存。
+
+新版 MCP 适配器遵循协商得到的能力声明：未声明 `tools` 或 `resources` 时，对应发现结果为空，不调用未提供的接口；未声明 `resources.subscribe` 时不发起订阅。空工具列表是有效结果，纯界面或资源型 App 无需提供占位工具。已声明能力对应的接口失败仍报告错误，不用空结果掩盖。UI 自身的工具能力由 MCP Apps 单独协商，不能从后端是否有工具推断。
 
 ## 刷新规则
 
@@ -112,6 +114,12 @@ Pinory 只读取标准 `mcp.servers` 结构：
 
 静态工具声明是性能优化，不是兼容要求。
 
+## 受管进程的数据目录
+
+属于 App 或插件的 stdio worker 启动时，由宿主按安装层和 `dataScopes` 准备私有目录，并注入 `PINORY_EXTENSION_ID`、`PINORY_EXTENSION_KIND`、`PINORY_PROJECT_DIR`、`PINORY_DATA_DIR` 及项目、全局、系统的 `PINORY_*_DATA_DIR`。配置中同名变量不能覆盖分配结果；未分配层为空，虚拟执行环境只暴露实际挂载后的路径。合法自有数据不受一般业务目录交集过滤，隔离执行挂载失败则拒绝启动。不声明数据层时默认项目数据；未指定 `cwd` 时通常使用项目目录，`directoryAccess: "data"` 的扩展默认使用自有数据目录，显式 `cwd` 仍需符合目录范围。可直接读取变量或使用共享 `getExtensionDataDirectories`，详见 [数据作用域](plugin-data-scopes.md)。
+
+包内 handler 使用 `context.pinory.data`。外部 HTTP/SSE 服务在远端运行，不获得本机的数据目录或本机文件访问权；其持久化由服务自身管理。
+
 ## 客户端与协议
 
 MCP 的协议版本用日期表示，例如 `2026-07-28`；TypeScript SDK 的 `2.x` 是客户端库的版本号，两者不是同一编号。当前安装的官方 v2 客户端是 `@modelcontextprotocol/client` **2.3.0**，v1 兼容库是 `@modelcontextprotocol/sdk` **1.32.0**。接入 v2 客户端不代表宿主已经实现协议的全部交互。
@@ -150,7 +158,9 @@ HTTP+SSE 是 `2024-11-05` 时代的标准远程传输，`2025-03-26` 起由 Stre
 
 “隔离”指兼容代码分支与导入分离，并非额外启动一个兼容服务。官方 SDK v2 不再提供旧 HTTP+SSE 客户端，因此旧服务仍需要 v1 兼容分支。2026-07-28 只允许 stdio 或 Streamable HTTP。SDK2 禁止 schema 失配后自动重提交可能有副作用的调用；HTTP 恢复也不重放工具调用。协议选择和认证配置参与缓存及 runtime 标识。
 
-延迟工具使用 Pi 原生 `exposure: "deferred"`。搜索保留历史工具名 `pinory_search_tools`，英文由 Pi 原生搜索器排序和激活，准确名称、中文和插件目录由小型兼容层补足；不联网、不调用模型。默认 eager 行为保持。
+延迟工具使用 Pi 原生 `exposure: "deferred"`。`pinory_search_tools` 查询当前会话的完整可见工具列表，包括原生插件、App、MCP 和已经启用的工具；匹配的未启用工具会被激活，已有工具不会被关闭。准确名称、中文和包来源使用本地匹配，MCP 英文模糊查询由 Pi 原生搜索器补足；不联网、不调用模型。隐藏工具和未加载的扩展不参与搜索。搜索未命中不能推断插件被停用、保险库锁定或服务未运行。
+
+插件的项目开关覆盖全局开关。`lifecycle: "lazy"` 不会阻止已启用插件的 `runtimeEntries` 随 Agent 会话加载和注册工具；它与 MCP 的 `toolLoading: "deferred"`、保险库解锁是三件独立的事。开关变更后，空闲会话重新加载；正在执行的回合结束后再重新加载。
 
 ## 超时、进度和取消
 
@@ -185,7 +195,7 @@ worker 意外退出后不会后台无限重启，也不会重放可能有副作�
 
 `x-pinory-sensitive` 适合本轮用户直接输入但不应落盘的敏感参数。需要重复使用的外部秘密必须走 `SecretRef` 与 Secret Broker，不能把明文写进 MCP manifest、插件配置或工具参数。完整规则见 `secrets.md`。
 
-声明 `secrets.permissions` 的 stdio worker 只在真实启动时获得内存态 Broker 身份；普通 worker 不获得相关环境变量。主进程中的外部 Provider 凭据不会继承到普通 MCP worker，也不允许通过 `mcp.servers.<server>.env` 显式写回保留字段。Broker 解析出的值会在 lease 存续期间动态加入当前 runtime 的结果与 stderr 脱敏集合，release 或自动过期后移除。本地保险库和 Docker Secrets 的完整规则见 `secrets.md`。
+带项目上下文的 stdio worker 在真实启动时自动获得内存态 Broker 身份；是否在 manifest 写 `secrets.permissions` 不影响这一点。该字段最多用于扩展主动收窄 Provider/action 范围，不是能力授予。主进程中的外部 Provider 凭据不会继承到普通 MCP worker，也不允许通过 `mcp.servers.<server>.env` 显式写回保留字段。Broker 解析出的值会在 lease 存续期间动态加入当前 runtime 的结果与 stderr 脱敏集合，release 或自动过期后移除。本地保险库和 Docker Secrets 的完整规则见 `secrets.md`。
 
 模型供应商已经收到的请求、第三方 MCP server 自己绕过 Broker 写出的日志，以及绕过 schema 和 SecretRef 契约的插件私有持久化不属于平台能够反向清除的范围。
 
@@ -229,6 +239,6 @@ mcp__<kind>__<extension-id>__<server-name>__<tool-name>
 
 ## 内置浏览器兼容入口
 
-浏览器的 58 个工具由 `app/core/browser/plan.ts` 登记，静态 schema 位于 `resources/browser/tools.json`。核心工具限定名为 `mcp__pinory_browser__browser__*`，按需加载 schema；更新目录不启动 Worker。核心服务由 `app/core/browser/service.ts` 通过 ExecutionRunner 管理，一个项目只有一个 Worker，面板与工具共用它。
+浏览器工具由普通 `pinory-browser` 插件通过 MCP server 发布，工具限定名为 `mcp__plugin__pinory_browser__browser__*`，按 manifest 的 `toolLoading` 策略按需发现。Core Browser Platform 只提供 Provider、会话、CDP 连接和显示租约，不把页面操作工具注册到 Core MCP plan。
 
-旧浏览器插件 manifest 不再登记 MCP、面板或账号数据。通用 bridge 不再对核心浏览器重复申请 `mcp.invoke`，实际操作在核心申请 `browser.control`；旧明确的浏览器工具拒绝仍有效。插件 SDK 调用见 [browser.md](browser.md)，审批与执行位置见 [security.md](security.md)。
+插件负责浏览器账号、Profile、指纹策略、页面操作和 Workflow；Core 负责浏览器运行时与会话边界。插件接入遵循与其它插件相同的 MCP、权限和生命周期规则。平台边界与 Provider/插件职责见 [browser.md](browser.md)，审批与执行位置见 [security.md](security.md)。

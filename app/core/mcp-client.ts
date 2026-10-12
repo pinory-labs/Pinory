@@ -12,6 +12,11 @@ import { createRunnerNetworkMcpConnection } from "./mcp-network-worker.ts";
 import { assertAppMcpConfig } from "../shared/mcp-policy.ts";
 import { modernMcpClient, modernMcpConnection } from "./mcp-modern-client.ts";
 import { currentSecurityContext } from "./security/context.ts";
+import { resolveBackend } from "./security/runner.ts";
+import { createExtensionDataDirectories, planExtensionDataAccess } from "./extension-data-context.ts";
+import { extensionDataEnvironment, mapExtensionDataDirectories } from "../../resources/extension-runtime/extension-data.ts";
+import { createExtensionAuthorizer } from "./extension-authorization.ts";
+import { agentDir } from "./paths.ts";
 
 export type McpCallOptions = {
   timeout?: number;
@@ -28,7 +33,7 @@ export type HostMcpConnection = {
   callTool: (params: { name: string; arguments?: Record<string, unknown>; _meta?: Record<string, unknown> }, options?: McpCallOptions) => Promise<CallToolResult>;
   close: () => Promise<void>;
   readResource?: (params: { uri: string }, options?: McpCallOptions) => Promise<import("@modelcontextprotocol/client").ReadResourceResult>;
-  listResources?: () => Promise<import("@modelcontextprotocol/client").ListResourcesResult>;
+  listResources?: (options?: McpCallOptions) => Promise<import("@modelcontextprotocol/client").ListResourcesResult>;
   listen?: (uris: string[]) => Promise<() => Promise<void>>;
   onNotification?: (listener: (notification: { method: string; params?: Record<string, unknown> }) => void) => () => void;
   onclose?: () => void;
@@ -39,6 +44,7 @@ export type HostMcpConnection = {
 const identity = { name: "pinory", version: "0.1.0" };
 
 export type McpExecutionOptions = {
+  agentDir?: string;
   extensionKind?: "app" | "plugin";
   extensionId?: string;
   projectDir?: string;
@@ -67,6 +73,9 @@ export async function createMcpConnection(config: UiMcpServerConfig, extraEnv?: 
   if (config.transport === "sse" && config.protocolVersion === "2026-07-28") throw new Error("MCP 2026-07-28 requires stdio or Streamable HTTP");
   const env = config.transport === "stdio" ? createMcpWorkerEnvironment(config.env, extraEnv) : undefined;
   const projectDir = execution?.projectDir ?? config.cwd ?? process.cwd();
+  if (execution?.extensionId && !execution.authorize) execution = { ...execution,
+    authorize: createExtensionAuthorizer({ cwd: projectDir, agentDir: execution.agentDir ?? agentDir,
+      extensionId: execution.extensionId, extensionKind: execution.extensionKind ?? "plugin" }) };
   const networkAuthorization = config.transport === "stdio" || execution?.authorization
     ? execution?.authorization
     : await (execution?.authorize ?? authorizeExecutionAsync)({
@@ -82,8 +91,8 @@ export async function createMcpConnection(config: UiMcpServerConfig, extraEnv?: 
       constraints: {
         ...(execution?.constraints ?? {}),
         network: execution?.constraints?.network ?? "allow",
-        cwd: projectDir,
-        roots: execution?.constraints?.roots ?? [projectDir],
+        cwd: config.cwd ?? execution?.constraints?.cwd ?? (execution?.extensionId ? undefined : projectDir),
+        roots: execution?.constraints?.roots ?? (execution?.extensionId ? undefined : [projectDir]),
         timeoutMs: execution?.constraints?.timeoutMs ?? config.connectionTimeoutMs ?? 120_000,
         maxOutputBytes: execution?.constraints?.maxOutputBytes ?? 4 * 1024 * 1024
       }
@@ -169,15 +178,16 @@ async function createRunnerStdioOptions(
   const allowedEnvironment = Object.keys(env ?? {});
   const constraints: ExecutionConstraints = {
     ...(execution?.constraints ?? {
-      cwd: config.cwd ?? projectDir,
-      roots: [projectDir, ...(config.cwd ? [config.cwd] : [])],
+      cwd: config.cwd ?? (execution?.extensionId ? undefined : projectDir),
+      roots: execution?.extensionId ? undefined : [projectDir, ...(config.cwd ? [config.cwd] : [])],
       network: "deny" as const,
       timeoutMs: config.connectionTimeoutMs ?? 120_000,
       maxOutputBytes: 4 * 1024 * 1024
     }),
+    cwd: config.cwd ?? execution?.constraints?.cwd ?? (execution?.extensionId ? undefined : projectDir),
     allowedEnvironment: [...new Set([...(execution?.constraints?.allowedEnvironment ?? []), ...allowedEnvironment])]
   };
-  const authorization = execution?.authorization ?? await (execution?.authorize ?? authorizeExecutionAsync)({
+  let authorization = execution?.authorization ?? await (execution?.authorize ?? authorizeExecutionAsync)({
     projectDir,
     capability: "mcp-start",
     source: "mcp",
@@ -189,7 +199,21 @@ async function createRunnerStdioOptions(
     taskId: execution?.taskId,
     constraints
   });
-  const effectiveConstraints = authorization.result.snapshot.effectiveConstraints;
+  let effectiveConstraints = authorization.result.snapshot.effectiveConstraints;
+  let dataAccess: ReturnType<typeof planExtensionDataAccess> | undefined;
+  if (execution?.extensionId) {
+    const kind = execution.extensionKind ?? "plugin";
+    const cwd = config.cwd ?? effectiveConstraints.cwd ?? projectDir;
+    const backend = resolveBackend(effectiveConstraints.runner ?? "restricted-local", effectiveConstraints, cwd);
+    const data = createExtensionDataDirectories({ projectDir, extensionId: execution.extensionId, extensionKind: kind, agentDir: execution.agentDir });
+    const virtual = backend === "container" || backend === "linux-sandbox";
+    dataAccess = planExtensionDataAccess(data, backend);
+    const injected = { ...extensionDataEnvironment(execution.extensionId, kind, dataAccess.data),
+      PINORY_PROJECT_DIR: virtual ? mapExtensionDataDirectories({ project: projectDir }, [{ source: cwd, target: "/workspace" }]).project ?? "" : projectDir };
+    env = { ...env, ...injected };
+    effectiveConstraints = { ...effectiveConstraints, allowedEnvironment: [...new Set([...(effectiveConstraints.allowedEnvironment ?? Object.keys(env)), ...Object.keys(injected)])] };
+    authorization = { ...authorization, result: { ...authorization.result, snapshot: { ...authorization.result.snapshot, effectiveConstraints } } };
+  }
   if (process.platform === "win32" && (effectiveConstraints.runner ?? "restricted-local") === "restricted-local") {
     // Native Job Object compilation is runner startup work, not MCP protocol
     // handshake work, so prepare it before connectionTimeoutMs starts.
@@ -200,8 +224,10 @@ async function createRunnerStdioOptions(
     projectDir,
     command: config.command!,
     args: config.args,
-    cwd: config.cwd ?? projectDir,
+    cwd: config.cwd ?? effectiveConstraints.cwd ?? projectDir,
     env,
+    readOnlyMounts: dataAccess?.readOnlyMounts,
+    writableMounts: dataAccess?.writableMounts,
     authorization,
     constraints: effectiveConstraints,
     sessionId: execution?.sessionId,

@@ -1,5 +1,4 @@
 import { projectSecretAuthorization } from "../core/security/secret-authorization.ts";
-import { extensionDataPath } from "../../resources/plugin-runtime/extension-data.ts";
 import { findProjectOrDefault } from "../core/project-store.ts";
 import { HttpError, readJsonBody, readRequiredQueryString, sendJson, sendText, sendHtml, contentType, readIntegerQuery, readString, readOptionalString, readBoolean, readOptionalBoolean, readStringArray } from "./http.ts";
 import { readLimitedText } from "../core/text-file.ts";
@@ -11,7 +10,10 @@ import { createServer, type IncomingMessage, type OutgoingHttpHeaders, type Serv
 import { handleBrowserApi, invalidateBrowserViewers } from "./browser-api.ts";
 import { handleAttachmentApi } from "./attachment-api.ts";
 import { handleAppApi } from "./app-api.ts";
-import { invalidateAppConnections } from "../core/apps/service.ts";
+import { handleResourceUninstallApi } from "./resource-uninstall-api.ts";
+import { invalidateAppConnections, assertAppPackageReloadable } from "../core/apps/service.ts";
+import { hasActiveExtensionWork } from "../core/extension-ai.ts";
+import { currentSecurityContext } from "../core/security/context.ts";
 import { upgradeBrowserDisplay } from "./browser-display-bridge.ts";
 import { revokeBrowserPlugin, stopBrowserServices } from "../core/browser/service.ts";
 import { createHmac, randomUUID } from "node:crypto";
@@ -63,7 +65,7 @@ import { discoverPluginResources } from "../core/plugin-discovery.ts";
 import type { McpServerPlan } from "../core/mcp-plan.ts";
 import { isApprovalMode, isDirectoryRestrictionMode, isExecutionProfile, readProjectRuntimeSettings, writeProjectRuntimeSettings } from "../core/project-settings.ts";
 import { applyResourceImport, previewResourceImport, type ResourceImportKind, type ResourceImportScope } from "../core/resource-import.ts";
-import { PluginTransactionError, removePathTransaction } from "../core/plugin-transaction.ts";
+import { PluginTransactionError } from "../core/plugin-transaction.ts";
 import { setExtensionLifecycleCoordinator } from "../core/extension-lifecycle-coordinator.ts";
 import { cleanupOrphanedMcpWorkers, listMcpRuntimes, stopMcpRuntimes } from "../core/mcp-runtime-registry.ts";
 import { readAppAuthSettings, verifyAppPassword, verifyAuthToken, type AppAuthSettings } from "../core/auth-settings.ts";
@@ -92,6 +94,7 @@ import {
   stopProjectExtensionServices,
   stopProjectPluginServicesForProject
 } from "./plugin-supervisor.ts";
+import { disposeExtensionModules } from "../core/extension-module-host.ts";
 import { callExtensionServerApi, invalidateExtensionServerApiModules } from "./extension-server-api.ts";
 import { createMessagePage, normalizeSessionPathMessages } from "./session-message-projection.ts";
 import { findEnabledExtensionUiPanel, resolveExtensionUiPanelMedia } from "../core/extension-ui-panels.ts";
@@ -102,6 +105,7 @@ import { clearAuthCookie, createAuthCookie, readAuthCookie } from "./auth-cookie
 import { applyGitReviewAction, readGitReviewDiff, readGitReviewSummary, type GitReviewAction } from "../core/git-review.ts";
 import { emptyTurnReview, readLatestTurnReview, readLatestTurnReviewDiff } from "../core/turn-review.ts";
 import { SecretBroker, SecretBrokerError, configureSecretBroker, secretBroker } from "../core/secret-broker.ts";
+import { SecretUnlockRequests, SecretUnlockError, configureSecretUnlocks, secretUnlocks } from "../core/secret-unlock.ts";
 import { SecretProviderRegistry } from "../core/secret-provider-registry.ts";
 import { collectCapabilityCatalog, publicCapability, type CapabilityCatalogEntry } from "../core/capability-catalog.ts";
 import { readWebAccessSettings } from "../core/web-settings.ts";
@@ -141,9 +145,20 @@ type ModelAuthOperationState = {
 const modelAuthOperations = new Map<string, ModelAuthOperationState>();
 const modelAuthOperationTtlMs = 10 * 60 * 1000;
 
-const secretProviderRegistry = new SecretProviderRegistry();
+const secretProviderRegistry = new SecretProviderRegistry(provider => {
+  secretBroker().revokeProvider(provider);
+  secretUnlocks().cancelProvider(provider);
+});
+configureSecretUnlocks(new SecretUnlockRequests(secretProviderRegistry));
 
 setExtensionLifecycleCoordinator({
+  async assertReloadable(options) {
+    assertAppPackageReloadable(options.extensionPath);
+    if (hasActiveExtensionWork(options.extensionId, options.extensionKind, options.scope === "project" ? options.projectDir : undefined)) throw new Error("扩展发起的 Agent 工作尚未结束");
+    const projects = options.scope === "global" ? listProjects() : listProjects().filter(project => pathKey(project.path) === pathKey(options.projectDir));
+    const { hasBusyRpcSessions } = await loadRpcManager();
+    if (hasBusyRpcSessions(projects.map(project => project.path), currentSecurityContext()?.sessionId)) throw new Error("相关项目有正在运行的对话或任务，请完成后重载");
+  },
   stop: (options) => stopExtensionResourcesForMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, options.extensionKind),
   async refresh(options) {
     await refreshExtensionAfterMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, true, options.extensionKind);
@@ -157,7 +172,18 @@ setExtensionLifecycleCoordinator({
 ensurePinoryRuntimeDirs();
 Object.assign(process.env, createPinoryEnvironment());
 process.env.PINORY_SECRET_BROKER_URL ??= process.env.PINORY_SECRET_BROKER_URL ?? `http://127.0.0.1:${port}`;
-configureSecretBroker(new SecretBroker((projectPath, secretRef, options) => secretProviderRegistry.resolve(projectPath, secretRef, options), undefined, undefined, projectSecretAuthorization));
+configureSecretBroker(new SecretBroker((projectPath, secretRef, options) => secretProviderRegistry.resolve(projectPath, secretRef, options), undefined, undefined, projectSecretAuthorization, {
+  async ensure(runtime, pending) {
+    try {
+      return await secretUnlocks().ensure({ key: pending.id, projectId: runtime.projectId, projectPath: runtime.projectPath,
+        pluginId: runtime.pluginId, sessionId: runtime.sessionId, provider: pending.secretRef.provider, target: { secretRef: pending.secretRef } });
+    } catch (error) {
+      if (error instanceof SecretUnlockError) throw new SecretBrokerError(410, error.message);
+      throw new SecretBrokerError(503, "Secret Provider unlock status is unavailable");
+    }
+  },
+  cancel: id => secretUnlocks().cancel(id)
+}));
 
 const server = createServer(async (request, response) => {
   try {
@@ -363,8 +389,6 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
         method,
         readOptionalJsonObject(body, "payload") ?? {}
       );
-      if (result && typeof result === "object" && !Array.isArray(result) && result.ok === true
-        && ["lock", "reset", "change-password", "remove", "replace"].includes(method)) secretBroker().revokeProvider(providerName);
       sendJson(response, 200, result, noStoreHeaders());
     } catch {
       sendJson(response, 400, { error: "Secret provider request failed" }, noStoreHeaders());
@@ -378,7 +402,9 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       sendJson(response, 404, { error: "Project not found" }, noStoreHeaders());
       return;
     }
-    sendJson(response, 200, { requests: secretBroker().listPending(project.id) }, noStoreHeaders());
+    const requests = [...secretBroker().listPending(project.id).map(item => ({ ...item, kind: "use" })), ...secretUnlocks().listPending(project.id)]
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    sendJson(response, 200, { requests }, noStoreHeaders());
     return;
   }
 
@@ -391,6 +417,16 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       return;
     }
     const requestId = decodeURIComponent(secretConfirmationMatch[1]!);
+    if (secretUnlocks().has(project.id, requestId)) {
+      try {
+        if (secretConfirmationMatch[2] === "confirm") await secretUnlocks().confirm(project.id, requestId, readOptionalString(body, "password") ?? "");
+        else secretUnlocks().deny(project.id, requestId);
+      } catch (error) {
+        throw new HttpError(error instanceof SecretUnlockError ? 410 : 400, error instanceof SecretUnlockError ? error.message : "保险库解锁失败，请检查主密码。");
+      }
+      sendJson(response, 200, { success: true }, noStoreHeaders());
+      return;
+    }
     if (secretConfirmationMatch[2] === "confirm") {
       const pending = secretBroker().getPending(project.id, requestId);
       const scope = readOptionalString(body, "scope") ?? "once";
@@ -508,9 +544,16 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   if (secretPendingMatch && request.method === "GET") {
     const project = findProject(url.searchParams.get("projectId") ?? "");
     if (!project) throw new HttpError(404, "Project not found");
+    if (secretUnlocks().has(project.id, decodeURIComponent(secretPendingMatch[1]!))) {
+      try {
+        const pending = secretUnlocks().get(project.id, decodeURIComponent(secretPendingMatch[1]!));
+        sendJson(response, 200, { request: pending, providerStatus: { requiresUnlock: true, label: pending.label } }, noStoreHeaders());
+      } catch { throw new HttpError(410, "凭据解锁请求已结束。"); }
+      return;
+    }
     const pending = secretBroker().getPending(project.id, decodeURIComponent(secretPendingMatch[1]!));
     const providerStatus = await secretProviderRegistry.approvalStatus(project.path, pending.secretRef);
-    sendJson(response, 200, { request: pending, providerStatus }, noStoreHeaders());
+    sendJson(response, 200, { request: { ...pending, kind: "use" }, providerStatus }, noStoreHeaders());
     return;
   }
 
@@ -971,52 +1014,9 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
 
-  if (pathname === "/api/resources/uninstall" && request.method === "POST") {
-    const body = await readJsonBody(request);
-    const project = findProjectOrDefault(readOptionalString(body, "projectId"));
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return;
-    }
-    const resourcePath = resolve(readString(body, "path"));
-    const resource = (await listResources(project.path)).find((item) => pathKey(item.path) === pathKey(resourcePath));
-    if (!resource || resource.scope === "builtin" || !["extension", "skill"].includes(resource.type)) {
-      sendJson(response, 400, { error: "Resource cannot be uninstalled" });
-      return;
-    }
-    const scope: ResourceImportScope = resource.scope === "global" ? "global" : "project";
-    try {
-      const transaction = resource.type === "extension"
-        ? await removePathTransaction({
-            targetPath: resourcePath,
-            stopResources: () => {
-              if (!resource.canUninstall || !resource.pluginId) throw new Error("Plugin cannot be uninstalled");
-              return stopExtensionResourcesForMutation(project.path, scope, resource.pluginId, resourcePath);
-            },
-            refresh: () => refreshExtensionAfterMutation(project.path, scope, resource.pluginId!, resourcePath, true).then(() => {}),
-            restoreAfterRollback: async () => {
-              await stopExtensionResourcesForMutation(project.path, scope, resource.pluginId!, resourcePath);
-              await refreshExtensionAfterMutation(project.path, scope, resource.pluginId!, resourcePath, true);
-            }
-          })
-        : await removePathTransaction({
-            targetPath: resourcePath,
-            refresh: async () => {
-              const stillPresent = (await listResources(project.path)).some((item) => pathKey(item.path) === pathKey(resourcePath));
-              if (stillPresent) throw new Error("Skill remained visible after uninstall");
-            }
-          });
-      await invalidateRpcSessions();
-      sendJson(response, 200, { success: true, transaction, resources: await listResources(project.path), skills: await listSkills(project.path) });
-    } catch (error) {
-      if (error instanceof PluginTransactionError) {
-        sendJson(response, 500, { error: error.message, transaction: error.transaction });
-        return;
-      }
-      throw error;
-    }
-    return;
-  }
+  if (await handleResourceUninstallApi({ request, response, url, readBody: readJsonBody, findProject, listProjects,
+    onChanged: async () => { await invalidateRpcSessions(); }
+  })) return;
 
   if (pathname === "/api/mcp-workers" && request.method === "GET") {
     const project = findProjectOrDefault(url.searchParams.get("projectId"));
@@ -2721,14 +2721,12 @@ async function runExtensionConfigPanelRpc(options: {
     throw new Error("Invalid request");
   }
 
-  const dataDir = extensionDataPath(options.projectDir, manifest.id || extensionPluginName(resource.path));
-  const output = await runExtensionConfigPanelProcess({ projectDir: options.projectDir, entryPath, panel, kind: "plugin",
+  const output = await runExtensionConfigPanelProcess({ projectDir: options.projectDir, entryPath, packageDir: rootPath, panel, kind: "plugin",
     id: manifest.id, directoryAccess: manifest.directoryAccess, dataScopes: manifest.dataScopes, installationScope: resource.scope,
     input: {
     method: options.method,
     projectDir: options.projectDir,
     pluginDir: rootPath,
-    dataDir,
     agentDir: resource.scope === "project" ? undefined : agentDir,
     payload: options.payload
   } });
@@ -3130,9 +3128,10 @@ async function stopExtensionResourcesForMutation(
   const projects = scope === "global" ? listProjects() : listProjects().filter((project) => pathKey(project.path) === pathKey(projectDir));
   for (const project of projects) revokeBrowserPlugin(project.path, pluginId, extensionKind);
   await Promise.all(projects.map((project) => stopProjectExtensionServices(project.path, pluginId, extensionKind, "reload")));
-  invalidateExtensionServerApiModules(pluginPath);
+  await invalidateExtensionServerApiModules(pluginPath);
+  secretUnlocks().cancelRequester(pluginId);
   await secretProviderRegistry.invalidate(pluginId, extensionKind);
-  await invalidateRpcSessions();
+  await Promise.all(projects.map(project => invalidateRpcSessionsForProject(project.path)));
 }
 
 async function refreshExtensionAfterMutation(
@@ -3143,7 +3142,7 @@ async function refreshExtensionAfterMutation(
   requireMcpSuccess = false,
   extensionKind: ExtensionKind = "plugin"
 ) {
-  invalidateExtensionServerApiModules(pluginPath);
+  await invalidateExtensionServerApiModules(pluginPath);
   const projects = scope === "global" ? listProjects() : listProjects().filter((project) => pathKey(project.path) === pathKey(projectDir));
   const cacheResults = (await Promise.all(projects.map((project) => refreshProjectMcpToolCaches(project.path, [pluginPath], true)))).flat();
   if (cacheResults.length === 0) {
@@ -3156,7 +3155,7 @@ async function refreshExtensionAfterMutation(
     });
   }
   if (requireMcpSuccess) assertMcpRefreshSucceeded(cacheResults);
-  await invalidateRpcSessions();
+  await Promise.all(projects.map(project => invalidateRpcSessionsForProject(project.path)));
   await reconcileProjectPluginServices(projects, "reload");
   for (const project of projects) scheduleProjectEntryServices(project, "reload");
   return cacheResults;
@@ -3422,8 +3421,10 @@ function readPiPackageVersion(): string | undefined {
 }
 
 async function shutdown(): Promise<void> {
+  secretUnlocks().cancelProvider();
   await stopBrowserServices();
   await stopAllProjectPluginServices(listProjects(), "shutdown");
+  await disposeExtensionModules();
   await secretProviderRegistry.invalidate();
   await destroyAllRpcSessions();
   server.close(() => process.exit(0));

@@ -1,4 +1,4 @@
-/** Port of Hermes tools/bot_desktop/rfb_filter.py, commit 79af3f6c. MIT; see resources/browser-display/LICENSE.hermes. */
+/** Pinory Browser Display RFB input boundary. */
 const inputTypes = new Set([4, 5, 6, 251, 255]);
 const fixed = new Map([[0, 20], [3, 10], [4, 8], [5, 6], [150, 10], [255, 12]]);
 export class RfbClientFilter {

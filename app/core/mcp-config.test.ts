@@ -110,11 +110,16 @@ test("MCP cache preserves an empty tool list and rejects a schema hash mismatch"
   const root = mkdtempSync(join(tmpdir(), "pinory-mcp-empty-cache-"));
   const serverFile = join(root, "server.mjs");
   const pluginId = `empty-${process.pid}-${Date.now()}`;
+  const pluginPath = join(root, ".pi", "extensions", pluginId);
+  mkdirSync(pluginPath, { recursive: true });
+  writeFileSync(join(pluginPath, "plugin.json"), JSON.stringify({ id: pluginId, name: "Empty", version: "1.0.0" }));
+  writeFileSync(join(root, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: { [pluginId]: { enabled: true } } } }));
   const plan: McpServerPlan = {
     projectPath: root,
     pluginId,
     pluginName: "Empty",
-    pluginPath: root,
+    pluginPath,
+    extensionKind: "plugin",
     pluginVersion: "1.0.0",
     manifestFingerprint: "empty-manifest",
     serverName: "worker",
@@ -140,7 +145,7 @@ test("MCP cache preserves an empty tool list and rejects a schema hash mismatch"
     writeFileSync(refresh!.cacheFile, JSON.stringify(cache), "utf8");
     assert.equal(readCachedMcpTools(plan), undefined);
   } finally {
-    invalidateMcpToolCaches({ projectPath: root, pluginId, pluginPath: root });
+    invalidateMcpToolCaches({ projectPath: root, pluginId, pluginPath });
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -219,6 +224,83 @@ test("new sessions refresh deferred MCP schemas after a globally enabled plugin 
 
 function emptyMcpServerSource(): string {
   return mcpServerSource([]);
+}
+
+for (const brokenKind of ["app", "plugin"] as const) {
+  test(`a broken ${brokenKind} cannot block chat or the same-ID extension of the other kind`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "pinory-mcp-failure-"));
+    const agentDir = join(root, "agent"), project = join(root, "project");
+    const id = `failure-${process.pid}-${Date.now()}`;
+    const packagePaths = [join(project, ".pi/apps", id), join(project, ".pi/extensions", id)];
+    try {
+      mkdirSync(project, { recursive: true });
+      for (const kind of ["app", "plugin"] as const) {
+        const directory = join(project, ".pi", kind === "app" ? "apps" : "extensions", id);
+        mkdirSync(directory, { recursive: true });
+        writeFileSync(join(directory, "view.html"), "<!doctype html><title>Fixture</title>");
+        const broken = kind === brokenKind;
+        writeFileSync(join(directory, "server.mjs"), modernMcpServerSource());
+        writeFileSync(join(directory, "broken.mjs"), "import './missing-module.mjs'; export function handleMcp() {}");
+        writeFileSync(join(directory, kind === "app" ? "app.json" : "plugin.json"), JSON.stringify({
+          id, version: "1.0.0", runtimeEntries: [],
+          ...(kind === "app" ? { apps: [{ id: "main", label: "Fixture", instanceScope: "project", entry: "view.html", server: "main", resourceUri: `ui://${id}/main.html` }] } : {}),
+          mcp: { servers: { main: broken
+            // Exercise import diagnostics, not a race against concurrent worker startup.
+            ? { transport: "streamable-http", protocolVersion: "2026-07-28", entry: "./broken.mjs", handler: "handleMcp", connectionTimeoutMs: 15000 }
+            : { transport: "streamable-http", protocolVersion: "2026-07-28", entry: "./server.mjs", handler: "handleMcp", connectionTimeoutMs: 15000 }
+          } }
+        }));
+      }
+      mkdirSync(agentDir, { recursive: true });
+      writeFileSync(join(project, ".pi/settings.json"), JSON.stringify({
+        apps: { entries: { [id]: { enabled: true } } }, plugins: { entries: { [id]: { enabled: true } } }
+      }));
+      const settingsManager = SettingsManager.create(project, agentDir, { projectTrusted: true });
+      const plans = (await collectMcpServerPlans({ cwd: project, agentDir, settingsManager })).filter(plan => plan.pluginId === id);
+      assert.equal(plans.length, 2);
+      const options = await createPinoryResourceOptions({ cwd: project, agentDir, settingsManager });
+      assert.ok(options.extensionFactories?.some(factory => typeof factory === "object" && factory.name === "pinory-mcp-bridge"));
+      const runtime = readMcpRuntimePlan(project)!;
+      const servers = runtime.servers.filter(plan => plan.pluginId === id), diagnostics = runtime.diagnostics.filter(item => item.pluginId === id);
+      assert.equal(servers.length, 1, JSON.stringify(diagnostics));
+      assert.notEqual(servers[0]!.extensionKind, brokenKind);
+      assert.deepEqual(servers[0]!.config.tools?.map(tool => tool.name), ["healthy"]);
+      assert.equal(diagnostics.length, 1);
+      assert.equal(diagnostics[0]!.extensionKind, brokenKind);
+      assert.match(diagnostics[0]!.error, /missing-module/);
+
+      // A repaired installation is retried on the next resource load, without a permanent failure cache.
+      const brokenPath = join(project, ".pi", brokenKind === "app" ? "apps" : "extensions", id);
+      const manifestFile = join(brokenPath, brokenKind === "app" ? "app.json" : "plugin.json");
+      const repaired = JSON.parse(readFileSync(manifestFile, "utf8"));
+      repaired.version = "1.0.1";
+      repaired.mcp.servers.main = { transport: "streamable-http", protocolVersion: "2026-07-28", entry: "./server.mjs",
+        handler: "handleMcp", connectionTimeoutMs: 15000 };
+      writeFileSync(manifestFile, JSON.stringify(repaired));
+      await createPinoryResourceOptions({ cwd: project, agentDir, settingsManager });
+      const recovered = readMcpRuntimePlan(project)!;
+      assert.equal(recovered.servers.filter(plan => plan.pluginId === id).length, 2);
+      assert.deepEqual(recovered.diagnostics.filter(item => item.pluginId === id), []);
+    } finally {
+      const { disposeExtensionModules } = await import("./extension-module-host.ts");
+      for (const pluginPath of packagePaths) await disposeExtensionModules(pluginPath);
+      for (const pluginPath of packagePaths) invalidateMcpToolCaches({ pluginId: id, pluginPath });
+      rmSync(mcpPlanFileForCwd(project), { force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+function modernMcpServerSource(): string {
+  return `
+import { McpServer, createMcpHandler } from ${JSON.stringify(import.meta.resolve("@modelcontextprotocol/server"))};
+const handler = createMcpHandler(() => {
+  const server = new McpServer({ name: "healthy-fixture", version: "1.0.0" }, { supportedProtocolVersions: ["2026-07-28"] });
+  server.registerTool("healthy", { description: "Healthy tool", inputSchema: {} }, async () => ({ content: [] }));
+  return server;
+}, { legacy: "reject", keepAliveMs: 0 });
+export const handleMcp = request => handler.fetch(request);
+`;
 }
 
 function mcpServerSource(tools: Array<{ name: string; description: string }>): string {

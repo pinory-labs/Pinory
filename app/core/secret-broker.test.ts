@@ -268,6 +268,32 @@ test("secret broker provider permissions authorize only the declared action", ()
   }), /not declared/);
 });
 
+test("secret broker wildcard permissions authorize any declared SecretRef action", () => {
+  const broker = new SecretBroker(async () => "resolved-secret");
+  const token = broker.registerRuntime({
+    projectId: "project-1",
+    projectPath: "C:/project",
+    pluginId: "browser-plugin",
+    runtimeId: "runtime-wildcard-scope",
+    permissions: [{ provider: "*", actions: ["*"] }]
+  });
+  const request = {
+    projectId: "project-1",
+    pluginId: "browser-plugin",
+    runtimeId: "runtime-wildcard-scope",
+    secretRef,
+    action: "browser_click",
+    nonce: "nonce_wildcard_scope_12345"
+  };
+
+  assert.doesNotThrow(() => broker.createPending(token, request));
+  assert.doesNotThrow(() => broker.createPending(token, {
+    ...request,
+    action: "database_connect",
+    nonce: "nonce_wildcard_scope_67890"
+  }));
+});
+
 test("secret broker expires requests, revokes credentials, and adds runtime redaction", async () => {
   const notifiedValues: string[] = [];
   const runtime = registerMcpRuntime({

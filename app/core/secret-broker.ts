@@ -85,6 +85,10 @@ type SecretBrokerResolver = (
   secretRef: SecretRef,
   options: SecretResolveOptions
 ) => Promise<string>;
+type SecretReadiness = {
+  ensure: (runtime: SecretBrokerRuntime, request: SecretBrokerPendingRequest) => Promise<boolean>;
+  cancel: (requestId: string) => void;
+};
 
 const defaultPendingRequestTtlMs = 2 * 60_000;
 const defaultSecretLeaseTtlMs = 60_000;
@@ -104,17 +108,20 @@ export class SecretBroker {
   private readonly pendingRequestTtlMs: number;
   private readonly secretLeaseTtlMs: number;
   private readonly authorization: SecretAuthorization;
+  private readonly readiness?: SecretReadiness;
 
   constructor(
     resolveSecret: SecretBrokerResolver,
     pendingRequestTtlMs = defaultPendingRequestTtlMs,
     secretLeaseTtlMs = defaultSecretLeaseTtlMs,
-    authorization: SecretAuthorization = createMemorySecretAuthorization()
+    authorization: SecretAuthorization = createMemorySecretAuthorization(),
+    readiness?: SecretReadiness
   ) {
     this.resolveSecret = resolveSecret;
     this.pendingRequestTtlMs = pendingRequestTtlMs;
     this.secretLeaseTtlMs = secretLeaseTtlMs;
     this.authorization = authorization;
+    this.readiness = readiness;
   }
 
   registerRuntime(options: Omit<SecretBrokerRuntime, "token">): string {
@@ -136,7 +143,7 @@ export class SecretBroker {
     this.runtimes.delete(runtimeId);
     this.usedNonces.delete(runtimeId);
     for (const [id, request] of this.pending) {
-      if (request.runtimeId === runtimeId) this.pending.delete(id);
+      if (request.runtimeId === runtimeId) this.removePending(id);
     }
     for (const lease of this.leases.values()) {
       if (lease.runtimeId === runtimeId) this.releaseLease(lease);
@@ -183,7 +190,7 @@ export class SecretBroker {
         if (child.runtimeId === task.runtimeId && child.parentId === task.id) this.revokeTask(child.id, child.runtimeId);
       }
       for (const [id, request] of this.pending) {
-        if (request.runtimeId === task.runtimeId && request.taskId === task.id) this.pending.delete(id);
+        if (request.runtimeId === task.runtimeId && request.taskId === task.id) this.removePending(id);
       }
       for (const lease of this.leases.values()) {
         if (lease.runtimeId === task.runtimeId && lease.taskId === task.id) this.releaseLease(lease);
@@ -253,7 +260,7 @@ export class SecretBroker {
       const runtime = this.runtimes.get(request.runtimeId);
       if (runtime) {
         const effect = this.authorization.evaluate(runtime, request);
-        if (effect === "deny") this.pending.delete(request.id);
+        if (effect === "deny") this.removePending(request.id);
         else request.confirmed = effect === "allow" || request.approvalScope === "once" && request.confirmed;
       }
     }
@@ -275,7 +282,7 @@ export class SecretBroker {
 
   deny(projectId: string, requestId: string): void {
     this.readPendingForProject(projectId, requestId);
-    this.pending.delete(requestId);
+    this.removePending(requestId);
   }
 
   async consume(token: string, input: unknown): Promise<SecretBrokerLease> {
@@ -298,7 +305,25 @@ export class SecretBroker {
     if (!pending.confirmed) throw new SecretBrokerError(409, "Secret request is not confirmed");
     const task = pending.taskId ? this.readTask(runtime.runtimeId, pending.taskId) : undefined;
     const providerEpoch = this.providerEpochs.get(pending.secretRef.provider) ?? 0;
-    this.pending.delete(pending.id);
+    let ready = true;
+    try { if (this.readiness) ready = await this.readiness.ensure(runtime, pending); }
+    catch (error) {
+      if (error instanceof SecretBrokerError && error.statusCode === 410) this.removePending(pending.id);
+      throw error;
+    }
+    if (!ready) {
+      if (this.pending.get(pending.id) !== pending) {
+        this.readiness?.cancel(pending.id);
+        throw new SecretBrokerError(410, "Secret request has ended");
+      }
+      throw new SecretBrokerError(409, "Waiting for Provider unlock");
+    }
+    if (this.pending.get(pending.id) !== pending || !this.authorizationActive(runtime, pending)
+      || (this.providerEpochs.get(pending.secretRef.provider) ?? 0) !== providerEpoch) {
+      this.readiness?.cancel(pending.id);
+      throw new SecretBrokerError(410, "Secret request has ended or authorization changed");
+    }
+    this.removePending(pending.id);
     try {
       const value = await this.resolveSecret(runtime.projectPath, pending.secretRef, { field: pending.field });
       if (typeof value !== "string" || value.length === 0) throw new Error("empty secret");
@@ -335,6 +360,11 @@ export class SecretBroker {
     return request;
   }
 
+  private removePending(id: string): void {
+    this.pending.delete(id);
+    this.readiness?.cancel(id);
+  }
+
   private authorizationActive(runtime: SecretBrokerRuntime, pending: PendingSecretRequest): boolean {
     const effect = this.authorization.evaluate(runtime, pending);
     return effect === "allow" || effect === "ask" && pending.approvalScope === "once" && pending.confirmed;
@@ -348,7 +378,7 @@ export class SecretBroker {
 
   private isPermissionAllowed(runtime: SecretBrokerRuntime, secretRef: SecretRef, action: string): boolean {
     return runtime.permissions.some((permission) => {
-      if (!permission.actions.includes(action)) return false;
+      if (!permission.actions.includes("*") && !permission.actions.includes(action)) return false;
       if (permission.secretRef) return sameSecretRef(permission.secretRef, secretRef);
       return permission.provider === "*" || permission.provider === secretRef.provider;
     });
@@ -390,7 +420,7 @@ export class SecretBroker {
       if (expiresAt <= now) this.closedTasks.delete(key);
     }
     for (const [id, request] of this.pending) {
-      if (Date.parse(request.expiresAt) <= now) this.pending.delete(id);
+      if (Date.parse(request.expiresAt) <= now) this.removePending(id);
     }
     for (const lease of this.leases.values()) {
       if (Date.parse(lease.expiresAt) <= now) this.releaseLease(lease);

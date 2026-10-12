@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { pathInside, permissionOwner, principalFingerprint, resourceFingerprint } from "./resources.ts";
 import { permissionCategory } from "../../shared/permission-categories.ts";
 import { redactSecurityResource, redactSecurityText } from "./audit.ts";
+import { extensionStorageAccess } from "./directory-access.ts";
 import type {
   AuthorizationResult,
   Capability,
@@ -63,6 +64,11 @@ export function evaluateCapabilityRequest(
   options: EvaluatePolicyOptions
 ): AuthorizationResult {
   const now = options.now ?? new Date();
+  const storage = request.constraints?.extensionStorage;
+  const owner = [...request.principal.chain].reverse().find(item => ["app", "plugin", "skill"].includes(item.kind));
+  if (storage && (owner?.id !== storage.id || owner.kind !== storage.kind)) {
+    request = { ...request, constraints: { ...request.constraints, extensionStorage: undefined } };
+  }
   const policy = options.policy;
   const grants = (options.grants ?? []).filter((grant) => !isExpired(grant, now) && !grant.revokedAt);
   const matchedRuleIds: string[] = [];
@@ -72,10 +78,17 @@ export function evaluateCapabilityRequest(
   const rules = policy.rules.filter((rule) => matchesRule(rule, request, now));
   const applicableGrants = grants.filter((grant) => matchesGrant(grant, request, now));
   const pathResource = request.resource?.kind === "path" ? request.resource : undefined;
+  const storageAccess = pathResource && ["fs.read", "fs.write"].includes(request.capability)
+    ? extensionStorageAccess(request.constraints, pathResource.path, request.principal.projectPath) : undefined;
   for (const rule of rules) matchedRuleIds.push(rule.id);
   for (const grant of applicableGrants) matchedRuleIds.push(grant.id);
 
-  if (pathResource && policy.projectRoots?.length
+  if (storageAccess === "read" && request.capability === "fs.write") {
+    reason = "System extension data is read-only";
+  } else if (storageAccess) {
+    effect = "allow";
+    reason = "扩展自有数据目录";
+  } else if (pathResource && policy.projectRoots?.length
     && !policy.projectRoots.some((root) => pathInside(root, pathResource.path, request.principal.projectPath))) {
     reason = "资源路径超出项目授权根目录";
   } else if (policy.approvalMode === "trusted") {

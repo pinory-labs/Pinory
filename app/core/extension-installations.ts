@@ -1,7 +1,8 @@
 import { existsSync, readdirSync, lstatSync } from "node:fs";
 import { extname, join } from "node:path";
 import { resourceAppsDir, resourceExtensionsDir } from "./paths.ts";
-import { maximumExtensionDataScopes, type ExtensionInstallationScope } from "../shared/extension-scope.ts";
+import type { ExtensionInstallationScope } from "../shared/extension-scope.ts";
+export { extensionDataScopeError } from "../../resources/extension-runtime/extension-scopes.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
 
 export type ExtensionInstallation = { path: string; scope: ExtensionInstallationScope };
@@ -20,10 +21,4 @@ export function extensionInstallations(cwd: string, agentDir: string, kind: Exte
       .sort((a, b) => a.name.toLowerCase() < b.name.toLowerCase() ? -1 : a.name.toLowerCase() > b.name.toLowerCase() ? 1 : a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
       .map(entry => ({ path: join(root, entry.name), scope }));
   });
-}
-
-export function extensionDataScopeError(dataScopes: readonly string[], installationScope: ExtensionInstallationScope): string | undefined {
-  const allowed = new Set<string>(maximumExtensionDataScopes(installationScope));
-  const invalidScope = dataScopes.find(scope => !allowed.has(scope));
-  return invalidScope ? `Extension data scope '${invalidScope}' is not available from a ${installationScope} installation` : undefined;
 }

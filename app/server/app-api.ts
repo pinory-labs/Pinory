@@ -4,14 +4,13 @@ import { resolveExtensionPanelAsset } from "../core/extension-assets.ts";
 import { discoverApps, setAppAvailable, findAppPackage, prepareAppSettings, applyAppSettings, type AppSettingsPatch } from "../core/apps/registry.ts";
 import { resolveExtensionPanelEntry, resolveExtensionRuntimeEntry } from "../core/extension-assets.ts";
 import { runExtensionConfigPanelProcess } from "../core/extension-config-panel.ts";
-import { extensionDataRoot } from "../core/execution-policy.ts";
 import { agentDir } from "../core/paths.ts";
 import { isSettingsRecord } from "../core/extension-settings.ts";
-import { removePathTransaction } from "../core/plugin-transaction.ts";
 import { AppUnavailable, appMcp, notifyApp, appView, closeAppConnection, disconnectAppUi, getAppConnection, getAppConnectionById, invalidateAppConnections, openAppConnection, subscribeApp } from "../core/apps/service.ts";
 import { startExtensionWork, readExtensionWork, cancelExtensionWork, captureExtensionOrigin, releaseExtensionOrigin } from "../core/extension-ai.ts";
 import { callExtensionServerApi, callExtensionHttpApi } from "./extension-server-api.ts";
 import { appVisibleMcpTool } from "../shared/mcp-policy.ts";
+import { appDiagnostics, reloadAppInstance, beginAppOperation } from "../core/apps/service.ts";
 
 export type AppPackageChange = { projectDir: string; packageId: string; path: string; scope: "project" | "global" };
 
@@ -104,17 +103,6 @@ export async function handleAppApi(options: {
     }
     if (request.method !== "POST") { json(405, { error: "Method not allowed" }); return true; }
     const body = await options.readBody(request);
-    if (url.pathname === "/api/apps/uninstall") {
-      const project = options.findProject(String(body.projectId ?? ""));
-      if (!project) { json(404, { error: "Project not found" }); return true; }
-      const resource = findAppPackage(project.path, String(body.packageId ?? ""));
-      if (resource.scope === "system") throw new Error("内置应用不能卸载");
-      const change: AppPackageChange = { projectDir: project.path, packageId: resource.manifest.id, path: resource.path, scope: resource.scope };
-      await removePathTransaction({ targetPath: resource.path,
-        stopResources: async () => { invalidateAppConnections(resource.manifest.id, resource.scope === "global" ? undefined : project.path); await options.onAppStopping?.(change); },
-        refresh: () => options.onAppsChanged?.(change), restoreAfterRollback: () => options.onAppsChanged?.(change) });
-      json(200, { apps: discoverApps(project.path) }); return true;
-    }
     if (url.pathname === "/api/apps/settings" || url.pathname === "/api/apps/config-panel/rpc") {
       const project = options.findProject(String(body.projectId ?? ""));
       if (!project) { json(404, { error: "Project not found" }); return true; }
@@ -136,11 +124,10 @@ export async function handleAppApi(options: {
         if (scope !== "project" && scope !== "global") throw new Error("Invalid config panel scope");
         if (scope === "global" && resource.scope === "project") throw new Error("项目应用只能使用项目设置");
         const { entryPath } = resolveExtensionRuntimeEntry(resource.path, panel.rpcEntry);
-        const dataDir = extensionDataRoot(project.path, resource.manifest.id, "app")!;
-        const output = await runExtensionConfigPanelProcess({ projectDir: project.path, entryPath, panel, kind: "app", id: resource.manifest.id,
+        const output = await runExtensionConfigPanelProcess({ projectDir: project.path, entryPath, packageDir: resource.path, panel, kind: "app", id: resource.manifest.id,
           directoryAccess: resource.manifest.directoryAccess, dataScopes: resource.manifest.dataScopes, installationScope: resource.scope,
           input: { method: body.method, payload: body.payload, scope, projectDir: project.path, appDir: resource.path, extensionDir: resource.path,
-            dataDir, agentDir: resource.scope === "project" ? undefined : agentDir,
+            agentDir: resource.scope === "project" ? undefined : agentDir,
             config: discoverApps(project.path).find(app => app.packageId === resource.manifest.id)?.config[scope === "global" ? "globalEffective" : "effective"] } });
         json(200, output.trim() ? JSON.parse(output) : { status: "success" });
       }
@@ -173,9 +160,13 @@ export async function handleAppApi(options: {
       getAppConnection(token);
       json(200, { result });
     }
+    else if (url.pathname === "/api/apps/diagnostics") { const connection = getAppConnection(token); json(200, appDiagnostics(connection.projectDir, connection.id)); }
+    else if (url.pathname === "/api/apps/reload") { const connection = getAppConnection(token); json(200, await reloadAppInstance(connection.projectDir, connection.id, body.discardDirty === true)); }
     else if (url.pathname === "/api/apps/mcp") {
-      const connection = getAppConnection(token), client = await appMcp(token);
+      const done = beginAppOperation(token);
       const cancellation = new AbortController(); response.once("close", () => cancellation.abort());
+      try {
+      const connection = getAppConnection(token), client = await appMcp(token, cancellation.signal);
       const signal = AbortSignal.any([connection.controller.signal, cancellation.signal]);
       if (!isSettingsRecord(body.params)) throw new Error("Invalid MCP params");
       const params = body.params;
@@ -186,13 +177,16 @@ export async function handleAppApi(options: {
       const onprogress = progressToken === undefined ? undefined : (progress: import("@modelcontextprotocol/sdk/types.js").Progress) => notifyApp(connection, { type: "notification", notification: { method: "notifications/progress", params: { ...progress, progressToken } } });
       const current = appView(connection.id), serverConfig = current.resource.manifest.mcp!.servers[current.definition.server]!;
       const timeout = typeof params.name === "string" ? serverConfig.toolTimeouts?.[params.name] ?? serverConfig.requestTimeoutMs : undefined;
-      if (body.method === "tools/call") { const tool = (await client.listTools()).find(tool => tool.name === params.name); if (!tool || !appVisibleMcpTool(tool)) throw new Error("MCP tool is unavailable to this App UI"); }
-      const result = body.method === "tools/list" ? { tools: (await client.listTools()).filter(appVisibleMcpTool) }
+      if (body.method === "tools/call") { const tool = (await client.listTools({ signal, timeout: timeout ?? 120_000 })).find(tool => tool.name === params.name); if (!tool || !appVisibleMcpTool(tool)) throw new Error("MCP tool is unavailable to this App UI"); }
+      const result = body.method === "tools/list" ? { tools: (await client.listTools({ signal })).filter(appVisibleMcpTool) }
         : body.method === "tools/call" && typeof params.name === "string" ? await client.callTool({ name: params.name, arguments: params.arguments as Record<string, unknown> | undefined }, {signal, onprogress, timeout: timeout ?? 120_000})
-        : body.method === "resources/list" ? await client.listResources!()
+        : body.method === "resources/list" ? await client.listResources!({ signal })
         : body.method === "resources/read" && typeof params.uri === "string" ? await client.readResource!({uri: params.uri}, {signal})
         : undefined;
-      if (result === undefined) throw new Error("Unsupported MCP operation"); getAppConnection(token); json(200, result);
+      if (result === undefined) throw new Error("Unsupported MCP operation"); getAppConnection(token);
+      done((result as { isError?: boolean }).isError ? "failed" : "succeeded");
+      json(200, result);
+      } catch (error) { done(cancellation.signal.aborted ? "cancelled" : "failed"); throw error; }
     } else if (url.pathname === "/api/apps/ui") {
       const connection = getAppConnection(token);
       if (body.tools !== undefined) {

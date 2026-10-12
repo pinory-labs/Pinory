@@ -36,7 +36,7 @@ export function readAppDeclarations(value: unknown): AppManifest["apps"] {
     return { id, label: item.label.trim(), icon: item.icon as AppDeclaration["icon"], entry: item.entry as string,
       server: item.server, resourceUri: item.resourceUri, instanceScope: item.instanceScope,
       directoryAccess: (item.directoryAccess as AppDeclaration["directoryAccess"] | undefined) ?? defaultDirectoryAccessScope,
-      dataScopes: normalizeExtensionDataScopes(item.dataScopes, ["project", "global"]) };
+      dataScopes: normalizeExtensionDataScopes(item.dataScopes) };
   });
 }
 

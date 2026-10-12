@@ -50,6 +50,9 @@ COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/README.md ./README.md
 COPY docker/entrypoint.sh /usr/local/bin/pinory-entrypoint
 
+RUN --mount=type=bind,from=build,source=/app/tests/verification/verify-production-apps.mjs,target=/tmp/verify-production-apps.mjs \
+    node /tmp/verify-production-apps.mjs --runtime-root /app
+
 RUN chmod +x /usr/local/bin/pinory-entrypoint \
     && groupadd --gid 65532 pinory \
     && useradd --uid 65532 --gid 65532 --home-dir /tmp --no-create-home pinory

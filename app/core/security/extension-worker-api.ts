@@ -1,19 +1,28 @@
-import { channelDataPath } from "../../../resources/plugin-runtime/channel-data.ts";
+import { requireExtensionDataDirectory } from "../../../resources/extension-runtime/extension-data.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import * as background from "../background-service-host.ts";
 import { isSameOrInsideDirectory, pathKey } from "../path-utils.ts";
-import type { ExtensionResource } from "../extension-discovery.ts";
+import { discoverExtensionResources, extensionConfigState, type ExtensionResource } from "../extension-discovery.ts";
+import { readPluginManifest } from "../plugin-manifest.ts";
+import { readAppManifest } from "../apps/manifest.ts";
 import type { UiExtensionConfigState } from "../types.ts";
 import { parseChannelSlashCommand } from "../channel/slash-commands.ts";
 import type { PinoryHostApi } from "../extension-host-api.ts";
 import type { WorkerRpc } from "./worker-rpc.ts";
+import type { ExtensionDataDirectories } from "../../../resources/extension-runtime/extension-data.ts";
+import { currentSecurityContext } from "./context.ts";
+import { withSecurityContext } from "./context.ts";
+import { AsyncResource } from "node:async_hooks";
 
 /** Files and callbacks stay in the worker. Only the enumerated asynchronous
  * operations cross the host RPC boundary. */
-export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: string; pluginId: string; pluginPath: string; resource: ExtensionResource; config: UiExtensionConfigState }) {
+export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: string; pluginId: string; pluginPath: string; resource: ExtensionResource; config: UiExtensionConfigState; data: ExtensionDataDirectories; localModule?: boolean; hostPaths?: PinoryHostApi["paths"] }) {
+  const transport = rpc;
+  if (context.localModule) rpc = { call: (method: string, params: unknown, options: any) => transport.call(method,
+    { callId: currentSecurityContext()?.extensionCallId, params }, options), close: (error: Error) => transport.close(error) } as WorkerRpc;
   const handles = new Map<string, { stdout: PassThrough; stderr: PassThrough }>();
   const inference = new Map<string, (text: string) => void>();
   const agentUpdates = new Map<string, (work: import("../extension-ai.ts").ExtensionWork) => void>();
@@ -23,14 +32,17 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: 
   const safeId = (value: string) => value.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 160);
   const readJson = (file: string) => { try { return JSON.parse(readFileSync(file, "utf8")); } catch { return null; } };
   const dataPath = (file: string) => {
-    if (!isSameOrInsideDirectory(context.projectDir, file)) throw new Error("Worker data path is outside project");
+    if (![context.data.project, context.data.global].some(root => root && isSameOrInsideDirectory(root, file))) throw new Error("Worker data path is outside its own writable data");
     return file;
   };
   const remote = (method: string, params?: unknown) => rpc.call(method, params);
+  const ownService = <T extends Record<string, any>>(value: T): T => ({ ...value, cwd: context.projectDir, pluginId: context.pluginId, extensionKind: context.resource.kind });
   const channel = {
     dataDir: (cwd: string, pluginId: string, channelId: string) => {
       if (pluginId !== context.pluginId || pathKey(cwd) !== pathKey(context.projectDir)) throw new Error("Channel data identity mismatch");
-      return dataPath(channelDataPath(cwd, pluginId, channelId, context.resource.kind));
+      const segment = safeId(channelId);
+      if (!segment || segment === "." || segment === "..") throw new Error("Invalid channel identity");
+      return dataPath(join(requireExtensionDataDirectory(context.data, "project"), segment));
     },
     readNotificationTarget: (dir: string) => readJson(dataPath(join(dir, "notification-target.json"))),
     writeNotificationTarget: (dir: string, target: unknown) => { dataPath(dir); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, "notification-target.json"), JSON.stringify(target)); },
@@ -41,7 +53,7 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: 
     messageKey: (params: any) => params.id !== undefined ? `id:${params.id}` : params.seq !== undefined ? `seq:${params.seq}` : `hash:${createHash("sha1").update(JSON.stringify(params.fallback)).digest("hex")}`,
     appendRun: (dir: string, run: unknown) => { dataPath(dir); mkdirSync(dir, { recursive: true }); appendFileSync(join(dir, "runs.jsonl"), JSON.stringify(run) + "\n"); },
     registerNotifyHandler: (options: { handler: (request: any) => unknown }) => {
-      notify = options.handler; void remote("channel.registerNotifyHandler").catch(error => rpc.close(error));
+      notify = AsyncResource.bind(options.handler); void remote("channel.registerNotifyHandler").catch(error => rpc.close(error));
       return () => { notify = undefined; void remote("channel.unregisterNotifyHandler").catch(() => {}); };
     },
     unregisterNotifyHandler: () => { notify = undefined; void remote("channel.unregisterNotifyHandler").catch(() => {}); },
@@ -55,24 +67,39 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: 
     parseSlashCommand: parseChannelSlashCommand
   };
   const api: PinoryHostApi = {
-    version: 1, extensionId: context.pluginId, extensionKind: context.resource.kind, cwd: context.projectDir, agentDir: join(context.projectDir, ".pi"),
-    paths: { agentDir: join(context.projectDir, ".pi"), globalModelsFile: join(context.projectDir, ".pi", "models.json"), resourceExtensionsDir: resolve(context.pluginPath, "..") },
+    data: Object.freeze(context.data),
+    version: 1, extensionId: context.pluginId, extensionKind: context.resource.kind, cwd: context.projectDir, agentDir: context.hostPaths?.agentDir ?? join(context.projectDir, ".pi"),
+    paths: context.hostPaths ?? { agentDir: join(context.projectDir, ".pi"), globalModelsFile: join(context.projectDir, ".pi", "models.json"), resourceExtensionsDir: resolve(context.pluginPath, "..") },
     background: {
-      ...background,
-      startService: background.startBackgroundService,
-      getServiceHandle: background.getBackgroundServiceHandle,
-      stopService: background.stopBackgroundService,
-      stopServices: background.stopBackgroundServices
+      async startService(value) {
+        if (!context.localModule) return background.startBackgroundService(ownService(value));
+        const id = randomUUID(), parent = currentSecurityContext();
+        await remote("background.retain", { id });
+        let started = false;
+        try {
+          const result = await background.startBackgroundService(ownService({ ...value, start: () => withSecurityContext({ ...parent!, extensionCallId: id }, async () => {
+            const handle = await value.start(); started = true;
+            return { ...handle, stop: (reason: background.BackgroundServiceStopReason) => withSecurityContext({ ...parent!, extensionCallId: id }, async () => {
+              try { await handle.stop(reason); } finally { await remote("background.release", { id }); }
+            }) };
+          }) }));
+          if (!result.started) await remote("background.release", { id });
+          return result;
+        } catch (error) { if (!started) await remote("background.release", { id }); throw error; }
+      },
+      getServiceHandle: value => background.getBackgroundServiceHandle(ownService(value)),
+      stopService: value => background.stopBackgroundService(ownService(value)),
+      stopServices: value => background.stopBackgroundServices(ownService(value ?? {}))
     },
     ai: { async generate(options) {
-      const id = randomUUID(); if (options.onText) inference.set(id, options.onText);
+      const id = randomUUID(); if (options.onText) inference.set(id, AsyncResource.bind(options.onText));
       try { return await rpc.call("ai.generate", { ...options, signal: undefined, onText: undefined, streamId: options.onText ? id : undefined }, { signal: options.signal }); }
       finally { inference.delete(id); }
     } },
     agent: {
       capture: options => remote("agent.capture", options ?? {}),
       release: originId => remote("agent.release", { originId }),
-      async start(options) { const id = randomUUID(); if (options.onUpdate) agentUpdates.set(id, options.onUpdate);
+      async start(options) { const id = randomUUID(); if (options.onUpdate) agentUpdates.set(id, AsyncResource.bind(options.onUpdate));
         try { return await remote("agent.start", { ...options, onUpdate: undefined, subscriptionId: options.onUpdate ? id : undefined }); }
         catch (error) { agentUpdates.delete(id); throw error; }
       },
@@ -98,29 +125,34 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: 
         return { backend, pid: undefined, connect: () => remote("mcp.connect", { id }),
           listTools: (options: any) => remote("mcp.listTools", { id, options: wireOptions(options) }),
           callTool: async (params: unknown, options: any) => {
-            const progressId = randomUUID(); if (options?.onprogress) mcpProgress.set(progressId, options.onprogress);
+            const progressId = randomUUID(); if (options?.onprogress) mcpProgress.set(progressId, AsyncResource.bind(options.onprogress));
             try { return await rpc.call("mcp.callTool", { id, params, options: wireOptions(options), progressId: options?.onprogress ? progressId : undefined }, { signal: options?.signal }); }
             finally { mcpProgress.delete(progressId); }
           },
-          listResources: () => remote("mcp.listResources", { id }),
+          listResources: (options: any) => rpc.call("mcp.listResources", { id, options: wireOptions(options) }, { signal: options?.signal }),
           readResource: (params: unknown, options: any) => rpc.call("mcp.readResource", { id, params, options: wireOptions(options) }, { signal: options?.signal }),
           listen: async (uris: string[]) => { const subscriptionId = randomUUID(); await remote("mcp.listen", { id, subscriptionId, uris }); return async () => { await remote("mcp.unlisten", { id, subscriptionId }); }; },
-          onNotification: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+          onNotification: listener => { const bound = AsyncResource.bind(listener); listeners.add(bound); return () => { listeners.delete(bound); }; },
           close: async () => { mcpEvents.delete(id); await remote("mcp.close", { id }); } };
       }
     },
     channel,
-    browser: { call: (name, args, options) => rpc.call("browser.call", { name, args }, { signal: options?.signal }) },
+    secrets: { unlock: options => rpc.call("secrets.unlock", { ...options, signal: undefined }, { signal: options.signal, timeoutMs: 125_000 }) },
+    browser: { call: (name, args, options) => rpc.call("browser.call", { name, args, options: options ? { ...options, signal: undefined } : undefined }, { signal: options?.signal }) },
     extensions: {
-      discoverResources: () => [context.resource],
-      readManifest: (path, kind = context.resource.kind) => { if (pathKey(path) !== pathKey(context.pluginPath) || kind !== context.resource.kind) throw new Error("Extension path is outside worker code"); return context.resource.manifest; },
-      readConfigState: (cwd, id, _manifest, kind = context.resource.kind) => { if (pathKey(cwd) !== pathKey(context.projectDir) || id !== context.pluginId || kind !== context.resource.kind) throw new Error("Extension configuration is outside worker identity"); return context.config; },
+      discoverResources: options => context.localModule ? discoverExtensionResources(options) : [context.resource],
+      readManifest: (path, kind = context.resource.kind) => { if (context.localModule) return kind === "app" ? readAppManifest(path) : readPluginManifest(path); if (pathKey(path) !== pathKey(context.pluginPath) || kind !== context.resource.kind) throw new Error("Extension path is outside worker code"); return context.resource.manifest; },
+      readConfigState: (cwd, id, _manifest, kind = context.resource.kind) => {
+        if (context.localModule) { const resource = discoverExtensionResources({ cwd, agentDir: context.hostPaths!.agentDir, includeDisabled: true }).find(item => item.kind === kind && item.manifest.id === id); if (!resource) throw new Error("Extension unavailable"); return extensionConfigState(cwd, context.hostPaths!.agentDir, resource); }
+        if (pathKey(cwd) !== pathKey(context.projectDir) || id !== context.pluginId || kind !== context.resource.kind) throw new Error("Extension configuration is outside worker identity"); return context.config;
+      },
       async replaceResource(options: any) {
-        if (options.scope !== "project" || typeof options.writeStage !== "function") throw new Error("Worker replacement requires a project-scoped staging callback");
-        const stagingRoot = join(context.projectDir, ".pi", "data", "worker-staging"); mkdirSync(stagingRoot, { recursive: true });
+        if ((!context.localModule && options.scope !== "project") || typeof options.writeStage !== "function") throw new Error("Invalid resource staging callback");
+        const stagingRoot = join(requireExtensionDataDirectory(context.data), "worker-staging"); mkdirSync(stagingRoot, { recursive: true });
         const stage = mkdtempSync(join(stagingRoot, "resource-"));
         try {
           await options.writeStage(stage);
+          if (context.localModule) return await remote("extensions.replaceResource", { ...options, writeStage: undefined, stage });
           const files: Array<{ path: string; data: string }> = []; let bytes = 0;
           const collect = (directory: string, prefix: string) => {
             for (const name of readdirSync(directory)) {

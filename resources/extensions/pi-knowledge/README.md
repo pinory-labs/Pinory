@@ -13,7 +13,7 @@ PiAgentUI 内置知识库插件。它只在插件启用后加载，默认使用�
 索引缓存写入项目数据目录：
 
 ```text
-<project>\.pi\data\pi-knowledge
+<project>\.pi\data\plugin.pi-knowledge
 ```
 
 缓存包括文档清单、片段、关键词索引、向量索引和运行记录。源文件仍是唯一可信数据，索引可以随时重建。

@@ -1,0 +1,120 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve, relative } from "node:path";
+import { createServer, request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { pipeline } from "node:stream/promises";
+import { build } from "vite";
+import vue from "@vitejs/plugin-vue";
+import { chromium, expect } from "playwright/test";
+
+// Developer CLI only: reuse the production AppHost without adding controls to Pinory.
+const flags = new Map();
+for (let i = 2; i < process.argv.length; i += 2) {
+  const flag = process.argv[i];
+  if (!['--url', '--project', '--key', '--scenario', '--output', '--session'].includes(flag) || !process.argv[i + 1]) {
+    throw new Error('Usage: verify-installed-app.mjs --url <Pinory origin> --project <project ID> --key <package:view> [--scenario <JSON>] [--output <directory>] [--session <session ID>]');
+  }
+  flags.set(flag, process.argv[i + 1]);
+}
+assert.ok(flags.has('--url') && flags.has('--project') && flags.has('--key'), 'url, project and key are required');
+const target = new URL(flags.get('--url'));
+assert.ok(['http:', 'https:'].includes(target.protocol) && !target.username && !target.password && target.pathname === '/' && !target.search, 'url must be an HTTP origin without credentials');
+const scenario = flags.has('--scenario') ? JSON.parse(readFileSync(resolve(flags.get('--scenario')), 'utf8')) : { steps: [] };
+assert.ok(Array.isArray(scenario.steps) && scenario.steps.length <= 200, 'Scenario requires at most 200 steps');
+const viewport = scenario.viewport ?? { width: 1280, height: 900 };
+assert.ok([viewport.width, viewport.height].every(value => Number.isInteger(value) && value >= 240 && value <= 4000), 'Invalid viewport');
+const allowed = new Set(['click', 'fill', 'select', 'check', 'visible', 'hidden', 'text', 'value', 'count']);
+for (const step of scenario.steps) {
+  assert.ok(allowed.has(step.action) && step.target && typeof step.target === 'object', 'Invalid scenario action');
+  const { target: locator } = step;
+  assert.equal(['role', 'text', 'css'].filter(key => typeof locator[key] === 'string').length, 1, 'Each target requires exactly one role, text or css selector');
+  if (locator.role) assert.equal(typeof locator.name, 'string', 'Role selectors require a name');
+  if (['fill', 'select', 'text', 'value'].includes(step.action)) assert.equal(typeof step.value, 'string', 'Action requires a string value');
+  if (step.action === 'count') assert.ok(Number.isInteger(step.value) && step.value >= 0, 'Count requires a nonnegative integer');
+}
+const directory = mkdtempSync(join(tmpdir(), 'pinory-installed-app-'));
+const output = resolve(flags.get('--output') ?? 'reports/app-verification'); mkdirSync(output, { recursive: true });
+const auth = {
+  ...(process.env.PINORY_VERIFY_COOKIE ? { cookie: process.env.PINORY_VERIFY_COOKIE } : {}),
+  ...(process.env.PINORY_VERIFY_BEARER ? { authorization: `Bearer ${process.env.PINORY_VERIFY_BEARER}` } : {})
+};
+const report = { passed: false, mode: scenario.steps.length ? 'scenario' : 'mount-only', projectId: flags.get('--project'), key: flags.get('--key'), viewport, steps: [], pageErrors: [], resourceFailures: [] };
+let browser, page, connection, origin, server;
+try {
+  const response = await fetch(new URL('/api/projects', target), { headers: auth, signal: AbortSignal.timeout(15000) });
+  assert.equal(response.status, 200, 'Cannot read projects; set PINORY_VERIFY_COOKIE or PINORY_VERIFY_BEARER if authentication is enabled');
+  const project = (await response.json()).projects?.find(item => item.id === flags.get('--project'));
+  assert.ok(project?.path, 'Project ID was not found');
+  await build({ configFile: false, plugins: [vue()], logLevel: 'silent', build: { outDir: join(directory, 'web'), emptyOutDir: true,
+    rollupOptions: { input: resolve(import.meta.dirname, '../fixtures/app-host.ts'), output: { entryFileNames: 'host.js' } } } });
+  const assets = new Map();
+  const collect = path => { for (const entry of readdirSync(path, { withFileTypes: true })) {
+    const file = join(path, entry.name); if (entry.isDirectory()) collect(file); else assets.set('/' + relative(join(directory, 'web'), file).replaceAll('\\', '/'), file);
+  } }; collect(join(directory, 'web'));
+  server = createServer(async (request, response) => {
+    if (/^\/api\/apps(?:\/|\?|$)/.test(request.url)) {
+      const url = new URL(request.url, target), send = url.protocol === 'https:' ? httpsRequest : httpRequest;
+      const headers = { ...request.headers, ...auth, host: target.host, origin: target.origin };
+      const upstream = send(url, { method: request.method, headers }, incoming => {
+        response.writeHead(incoming.statusCode ?? 502, incoming.headers); void pipeline(incoming, response).catch(() => {});
+      });
+      upstream.on('error', () => { if (!response.headersSent) response.writeHead(502); response.end(); });
+      response.once('close', () => upstream.destroy()); void pipeline(request, upstream).catch(() => upstream.destroy()); return;
+    }
+    if (request.url === '/') {
+      response.writeHead(200, { 'content-type': 'text/html' }).end('<div id="root"></div><style>body{margin:0}.app-host{position:relative;height:100%}iframe{width:100%;height:100%;border:0}.app-host-error{position:absolute;top:0;left:0;right:0;font-size:12px;background:#fff1f2;padding:4px}</style><script type="module" src="/host.js"></script>'); return;
+    }
+    const file = assets.get(request.url);
+    if (!file) { response.writeHead(404).end(); return; }
+    response.writeHead(200, { 'content-type': file.endsWith('.css') ? 'text/css' : 'text/javascript' }).end(readFileSync(file));
+  });
+  await new Promise(done => server.listen(0, '127.0.0.1', done)); origin = `http://127.0.0.1:${server.address().port}`;
+  browser = await chromium.launch({ headless: true }); page = await browser.newPage({ viewport });
+  page.on('pageerror', error => report.pageErrors.push({ type: error.name }));
+  page.on('response', response => { if (response.status() >= 400) report.resourceFailures.push({ status: response.status(), route: new URL(response.url()).pathname }); });
+  await page.goto(origin); await page.waitForFunction(() => window.fixture);
+  await page.evaluate(session => { window.fixture.state.sessionId = session ?? ''; }, flags.get('--session'));
+  connection = await page.evaluate(([id, key, path]) => window.fixture.open(id, key, path), [project.id, flags.get('--key'), project.path]);
+  assert.ok(connection.token && connection.instanceId, 'App connection could not be opened');
+  const frame = page.frameLocator('iframe');
+  await expect(frame.locator('body')).not.toBeEmpty({ timeout: 30000 });
+  await page.waitForFunction(() => window.fixture.state.views[0]?.ready === true, undefined, { timeout: 30000 });
+  for (let i = 0; i < scenario.steps.length; i++) {
+    const step = scenario.steps[i], target = step.target;
+    let locator = target.role ? frame.getByRole(target.role, { name: target.name, exact: target.exact !== false })
+      : target.text ? frame.getByText(target.text, { exact: target.exact !== false }) : frame.locator(target.css);
+    if (target.index !== undefined) { assert.ok(Number.isInteger(target.index) && target.index >= 0, 'Invalid target index'); locator = locator.nth(target.index); }
+    const options = { timeout: 15000 }, entry = { index: i + 1, action: step.action, passed: false }; report.steps.push(entry);
+    if (step.action === 'click') await locator.click(options);
+    else if (step.action === 'fill') await locator.fill(step.value, options);
+    else if (step.action === 'select') await locator.selectOption(step.value, options);
+    else if (step.action === 'check') await locator.setChecked(step.value !== false, options);
+    else if (step.action === 'visible') await expect(locator).toBeVisible(options);
+    else if (step.action === 'hidden') await expect(locator).toBeHidden(options);
+    else if (step.action === 'text') await expect(locator).toContainText(step.value, options);
+    else if (step.action === 'value') await expect(locator).toHaveValue(step.value, options);
+    else await expect(locator).toHaveCount(step.value, options);
+    entry.passed = true;
+  }
+  await expect(page.locator('.app-host-error')).toHaveCount(0, { timeout: 10000 });
+  assert.equal(report.pageErrors.length, 0, 'App raised a page error');
+  assert.equal(report.resourceFailures.length, 0, 'App request or asset failed');
+  const diagnostics = await page.evaluate(async token => {
+    const response = await fetch('/api/apps/diagnostics', { method: 'POST', headers: { 'content-type': 'application/json', 'x-pinory-app-connection': token }, body: '{}' });
+    return response.ok ? response.json() : undefined;
+  }, connection.token);
+  if (diagnostics) report.diagnostics = diagnostics;
+  report.passed = true;
+} catch (error) {
+  report.failure = { type: error?.name ?? 'Error', step: report.steps.find(step => !step.passed)?.index ?? 'mount' };
+  process.exitCode = 1;
+} finally {
+  await page?.screenshot({ path: join(output, 'app.png'), fullPage: true }).catch(() => {});
+  if (connection?.instanceId) await page?.evaluate(id => window.fixture.close(id), connection.instanceId).catch(() => {});
+  await browser?.close(); server?.closeAllConnections(); if (server?.listening) await new Promise(done => server.close(done));
+  writeFileSync(join(output, 'report.json'), JSON.stringify(report, null, 2));
+  rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+}
+console.log(`${report.passed ? 'PASS' : 'FAIL'} ${report.mode}; ${report.steps.filter(step => step.passed).length}/${report.steps.length} steps; report: ${join(output, 'report.json')}`);

@@ -15,6 +15,7 @@ const actionPattern = /^[a-z][a-z0-9:_-]{0,127}$/i;
 
 export function readSecretRef(value: unknown): SecretRef | undefined {
   if (!isRecord(value) || value.source !== "provider") return undefined;
+  if (Object.keys(value).some(key => !["source", "provider", "id"].includes(key))) return undefined;
   const provider = readSecretName(value.provider);
   const id = typeof value.id === "string" ? value.id.trim() : "";
   if (!provider || !id || id.length > 2048) return undefined;

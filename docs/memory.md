@@ -25,20 +25,20 @@ Python 解释器不属于 MemPalace 插件目录。便携启动时由 `runtime\p
 全局记忆：
 
 ```text
-userdata\.pi\data\mempalace
+userdata\.pi\data\plugin.mempalace
 ```
 
 项目记忆：
 
 ```text
-<cwd>\.pi\data\mempalace
+<cwd>\.pi\data\plugin.mempalace
 ```
 
 项目本地记忆必须放项目目录，避免小红读到小白的项目记忆。
 
 ## 搜索顺序
 
-自动搜索默认同时读取项目记忆和全局记忆，不需要显式指定 global；项目记忆优先，全局记忆只作补充：
+自动搜索默认读取当前边界可用的项目记忆和全局记忆，不需要显式指定 global；项目记忆优先，全局记忆只作补充：
 
 ```text
 项目本地记忆 -> 全局记忆
@@ -46,7 +46,9 @@ userdata\.pi\data\mempalace
 
 项目本地结果应优先注入。
 
-手动 `mempalace_search` 同样默认搜索两层。写入采用不同规则：`mempalace_remember` 默认写当前项目，只有显式
+手动 `mempalace_search` 同样默认搜索声明的两层。项目目录限制和隔离不移除合法的全局记忆层；隔离执行时宿主显式挂载自有数据。显式请求未声明的层或数据访问失败时报告错误，不会改用项目目录。目录由宿主按[统一数据规则](plugin-data-scopes.md)分配。
+
+写入采用不同规则：`mempalace_remember` 默认写当前项目，只有显式
 指定 `scope: "global"` 才写全局。读取默认叠加、写入默认隔离，避免把项目决策意外扩散到所有项目。
 
 ## 写入规则

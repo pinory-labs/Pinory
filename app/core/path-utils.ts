@@ -1,54 +1,10 @@
-import { isAbsolute, normalize, posix, relative, resolve } from "node:path";
-
-export function normalizePathInput(pathValue: string): string {
-  const trimmed = pathValue.trim();
-  assertNativePathInput(trimmed);
-  return trimmed;
-}
-
-export function assertNativePathInput(pathValue: string): void {
-  if (process.platform === "win32") {
-    if (countWindowsDrivePrefixes(pathValue) > 1) {
-      throw new Error(`路径包含多个 Windows 盘符，疑似跨运行态污染：${pathValue}`);
-    }
-    if (/^[\\/]mnt[\\/][A-Za-z][\\/]/.test(pathValue)) {
-      throw new Error(`Windows 运行态不能使用 WSL 路径，请使用 Windows 路径：${pathValue}`);
-    }
-    return;
-  }
-
-  if (/[A-Za-z]:[\\/]/.test(pathValue)) {
-    throw new Error(`Linux/Docker 运行态不能使用 Windows 路径，请使用当前运行态的数据目录：${pathValue}`);
-  }
-}
-
-export function pathKey(pathValue: string): string {
-  const normalizedPath = trimTrailingPathSeparators(normalize(resolve(normalizePathInput(pathValue))));
-  return process.platform === "win32" ? normalizedPath.toLowerCase() : normalizedPath;
-}
-
-export function pathsEqual(left: string, right: string): boolean {
-  return pathKey(left) === pathKey(right);
-}
-
-export function isPathInsideDirectory(parentDir: string, targetPath: string): boolean {
-  const result = relative(resolve(normalizePathInput(parentDir)), resolve(normalizePathInput(targetPath)));
-  return result === "" || (!result.startsWith("..") && !isAbsolute(result));
-}
-
-export function isSameOrInsideDirectory(parentDir: string, targetPath: string): boolean {
-  return pathsEqual(parentDir, targetPath) || isPathInsideDirectory(parentDir, targetPath);
-}
-
-export function normalizeRelativePathForCompare(pathValue: string): string {
-  const normalizedPath = posix.normalize(pathValue.replace(/\\/g, "/")).replace(/^\/+/, "");
-  return process.platform === "win32" ? normalizedPath.toLowerCase() : normalizedPath;
-}
-
-function trimTrailingPathSeparators(pathValue: string): string {
-  return pathValue.replace(/[\\/]+$/g, "") || pathValue;
-}
-
-function countWindowsDrivePrefixes(pathValue: string): number {
-  return Array.from(pathValue.matchAll(/[A-Za-z]:[\\/]/g)).length;
-}
+/** Core-facing re-export of the runtime-safe shared path contract. */
+export {
+  assertNativePathInput,
+  isPathInsideDirectory,
+  isSameOrInsideDirectory,
+  normalizePathInput,
+  normalizeRelativePathForCompare,
+  pathKey,
+  pathsEqual,
+} from "../../resources/extension-runtime/path.ts";

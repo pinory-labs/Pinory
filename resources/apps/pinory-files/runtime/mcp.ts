@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { z } from "zod/v4";
-import { createAppServer, appResult, type AppMcpContext } from "../../../app-runtime/server.ts";
+import { createAppServer, appResult, type AppMcpContext } from "../../../extension-runtime/app-server.ts";
 import { listProjectDirectory, searchProjectFiles, createProjectEntry, moveProjectEntry, deleteProjectEntry } from "./project-files.ts";
 import { readFilePreview, saveProjectTextFile } from "./file-api.ts";
 const servers = new Map<string, ReturnType<typeof createAppServer>>();

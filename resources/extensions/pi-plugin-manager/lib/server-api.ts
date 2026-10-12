@@ -1,4 +1,4 @@
-import type { JsonValue, ExtensionServerApiRequest } from "../../../plugin-runtime/pinory-host.ts";
+import type { JsonValue, ExtensionServerApiRequest } from "../../../extension-runtime/pinory-host.ts";
 import {
   inspectOpenClawStoreResource,
   installOpenClawStoreResource,

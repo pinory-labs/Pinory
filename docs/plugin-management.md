@@ -28,6 +28,16 @@
 
 配置按清单默认值、全局配置、项目配置合并。保存启用和配置后重载对应扩展资源；忙碌中的会话在安全的命令边界应用变更，参见 [能力加载](capability-loading.md)。
 
+## 卸载
+
+在“扩展”中选择全局或项目安装的插件、应用、独立 Skill，点击详情顶部的“卸载”。系统内置扩展只支持启停；包内附带的 Skill 随所属插件或应用卸载，不能单独卸载。
+
+默认保留数据。选择“删除选中的数据目录”后，可逐项勾选 `.pi/data/<kind>.<id>/`：项目安装仅列出当前项目的数据；全局安装列出全局数据和所有已登记项目中存在的数据目录，不扫描未登记的项目。应用按包卸载，包中的多个界面一起移除。
+
+同种类、同 ID 的不同安装可能共享数据目录，界面会提示并默认不勾选这些共享目录。删除不会影响其他扩展的数据、系统只读数据或规则目录外的业务文件。设置与授权记录保留；重新安装可继续使用。
+
+所有扩展使用统一卸载事务：先停止相关运行资源，再暂存安装包和选中数据，刷新运行环境后删除暂存内容；刷新失败则一起恢复安装包与数据。清理失败会显示仍保留的备份路径，不会声称数据已完全删除。具体数据边界见 [数据作用域](plugin-data-scopes.md)。
+
 ## 清单与设置表单
 
 插件声明位于包根目录 `plugin.json`；OpenClaw 插件的声明、商店和迁移规则见 [plugin-stores.md](plugin-stores.md)。Pinory 使用的最小配置声明示例：
@@ -58,10 +68,10 @@
 
 宿主业务 API 使用顶层 `serverApis`，后台项目服务使用顶层 `projectServices`，Pi 原生入口使用 `runtimeEntries`。两类扩展共用处理器签名和服务生命周期，参见 [后端 API 与项目服务](apps.md#后端-api-与项目服务)。Server API 的 `context.extensionKind` 区分 `"plugin"` 和 `"app"`，`context.extensionId` 表示包 ID。
 
-Node 宿主 SDK 位于 `resources/plugin-runtime/pinory-host.ts`。使用宿主能力时，处理器和项目服务优先使用注入的 `pinory`；其他运行入口可用 `getPinoryHostApi(pluginId, cwd)`。插件业务可以直接使用普通 Node 能力，不必将内部文件操作改成宿主 API。需要 Pinory 托管执行、授权或生命周期的进程、命令和 MCP 使用对应 SDK；这些入口按实际能力检查权限。JSON/HTTP 业务请求不重复申请插件加载权限。扩展停止时释放自己创建的计时器、连接和进程，项目移除、扩展停用、重载及 Pinory 退出由宿主协调生命周期。
+Node 宿主 SDK 的源码位于 `resources/extension-runtime/pinory-host.ts`，该路径不是扩展安装后的导入入口。使用宿主能力时，处理器和项目服务优先使用注入的 `pinory`；其他运行入口可将 helper 纳入本包构建后使用 `getPinoryHostApi(pluginId, cwd)`。同一个发布包可安装到不同作用域，不能通过相对路径跨出安装包寻找宿主源码。插件业务可以直接使用普通 Node 能力，不必将内部文件操作改成宿主 API。需要 Pinory 托管执行、授权或生命周期的进程、命令和 MCP 使用对应 SDK；这些入口按实际能力检查权限。JSON/HTTP 业务请求不重复申请插件加载权限。扩展停止时释放自己创建的计时器、连接和进程，项目移除、扩展停用、重载及 Pinory 退出由宿主协调生命周期。
 
 ## 权限和数据
 
 安装层级决定可声明的数据上限，`directoryAccess` 默认 `unrestricted`，项目权限和隔离环境继续收窄。插件不能因已启用就绕过文件、执行、网络或凭据授权。宿主 Node 处理器是受信任代码；任意直接系统调用不会自动被操作系统隔离。
 
-私有数据直接放在 `.pi/data/plugin.<id>/`。全局插件可以同时拥有全局和项目数据；项目插件只能拥有项目数据；系统资源数据只读。具体路径 helper 和删除规则见 [plugin-data-scopes.md](plugin-data-scopes.md)，目录权限见 [directory-access.md](directory-access.md)，凭据见 [secrets.md](secrets.md)。
+私有数据由宿主分配到 `.pi/data/plugin.<id>/`，不声明 `dataScopes` 时所有安装层都默认使用项目数据。全局插件可显式声明全局和项目数据；项目插件只能拥有项目数据；系统资源数据只读。原生入口使用 `pinory.data`，受管 MCP 使用注入的目录变量；合法自有数据在项目限制与隔离下仍可用，准备或挂载失败则报错，不跨层改写。自有数据文件读写无需逐次审批，命令、网络和秘密使用继续统一授权。使用方式和删除规则见 [plugin-data-scopes.md](plugin-data-scopes.md)，目录权限见 [directory-access.md](directory-access.md)，凭据见 [secrets.md](secrets.md)。

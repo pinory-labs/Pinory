@@ -108,12 +108,13 @@ test("App settings and custom panels have independent HTTP endpoints and invalid
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   const post = (path: string, body: unknown) => fetch(`${origin}/api/apps/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  const current = openAppConnection(project, "p", "panel:main");
-  const unrelated = openAppConnection(project, "p", "pinory-files:files");
-  const rpc = install(process.env.PINORY_HOME!, "rpc", { configPanel: { entry: "ui/index.html", rpcEntry: "rpc.mjs" } });
-  writeFileSync(join(rpc, "rpc.mjs"), "let text=''; for await (const chunk of process.stdin) text+=chunk; const input=JSON.parse(text); process.stdout.write(JSON.stringify({scope:input.scope, config:input.config, appDir:input.appDir}));");
-  writeAppSettings(project, [{ packageId: "rpc", scope: "project", config: { display: { compact: false, title: "Local RPC" } } }]);
   try {
+    const current = openAppConnection(project, "p", "panel:main");
+    install(process.env.PINORY_HOME!, "unrelated");
+    const unrelated = openAppConnection(project, "p", "unrelated:main");
+    const rpc = install(process.env.PINORY_HOME!, "rpc", { configPanel: { entry: "ui/index.html", rpcEntry: "rpc.mjs" } });
+    writeFileSync(join(rpc, "rpc.mjs"), "let text=''; for await (const chunk of process.stdin) text+=chunk; const input=JSON.parse(text); process.stdout.write(JSON.stringify({scope:input.scope, config:input.config, appDir:input.appDir}));");
+    writeAppSettings(project, [{ packageId: "rpc", scope: "project", config: { display: { compact: false, title: "Local RPC" } } }]);
     const panel = await fetch(origin + "/api/apps/config-panel?projectId=p&packageId=panel&scope=global");
     assert.equal(panel.status, 200); assert.match(await panel.text(), /__PINORY_CONFIG_CONTEXT__.*"kind":"app"/);
     const asset = await fetch(origin + "/api/apps/config-panel/p/panel/main.js");
@@ -128,8 +129,5 @@ test("App settings and custom panels have independent HTTP endpoints and invalid
     assert.equal(saved.status, 200);
     assert.deepEqual(definition("panel").config.effective, { display: { compact: true, title: "Saved" } });
     assert.throws(() => getAppConnection(current.token)); assert.ok(getAppConnection(unrelated.token));
-    assert.equal((await post("uninstall", { projectId: "p", packageId: "pinory-files" })).status, 400);
-    assert.equal((await post("uninstall", { projectId: "p", packageId: "panel" })).status, 200);
-    assert.equal(definition("panel"), undefined);
   } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
 });

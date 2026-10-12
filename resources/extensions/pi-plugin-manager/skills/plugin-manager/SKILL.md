@@ -25,6 +25,8 @@ description: 当用户要安装、导入、迁移、启用、停用、卸载或�
 
 插件启停、覆盖、卸载和后台资源关闭必须走 Pinory 核心 API。不要用 shell 绕过事务与生命周期管理。
 
+卸载默认保留数据。删除数据须让用户明确选择；项目安装只处理当前项目数据，全局安装可选择全局及已登记项目的数据。同名安装可能共享数据，不能擅自清理。卸载入口和事务规则见 Pinory `docs/plugin-management.md` 的“卸载”。
+
 ## 按需读取
 
 - 从 SkillHub、ClawHub 或 OpenClaw 商店搜索、检查和安装时，读取 [openclaw-store.md](references/openclaw-store.md)。

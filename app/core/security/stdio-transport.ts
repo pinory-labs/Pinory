@@ -1,7 +1,7 @@
 import { PassThrough } from "node:stream";
 import type { JsonRpcMessage } from "@earendil-works/pi-mcp";
 import { authorizeExecutionAsync } from "../execution-policy.ts";
-import { ExecutionRunner, type AuthorizedExecution, type ManagedExecutionProcess } from "./runner.ts";
+import { ExecutionRunner, type AuthorizedExecution, type ManagedExecutionProcess, type CommandExecutionRequest } from "./runner.ts";
 import type { ExecutionConstraints } from "./types.ts";
 import type { CapabilityBroker } from "./broker.ts";
 
@@ -12,6 +12,8 @@ export type RunnerStdioOptions = {
   args?: readonly string[];
   cwd?: string;
   env?: Record<string, string>;
+  readOnlyMounts?: CommandExecutionRequest["readOnlyMounts"];
+  writableMounts?: CommandExecutionRequest["writableMounts"];
   authorization?: AuthorizedExecution;
   constraints?: ExecutionConstraints;
   sessionId?: string;
@@ -130,6 +132,8 @@ async function startRunnerStdio(options: RunnerStdioOptions): Promise<ManagedExe
     arguments: [...(options.args ?? [])],
     cwd: options.cwd ?? options.projectDir,
     env: options.env,
+    readOnlyMounts: options.readOnlyMounts,
+    writableMounts: options.writableMounts,
     authorization,
     signal: options.signal,
     constraints: authorization.result.snapshot.effectiveConstraints

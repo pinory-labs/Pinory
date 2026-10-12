@@ -278,6 +278,7 @@
             @open="void openApp($event)" @toggle-pin="togglePinnedApp" @reorder="reorderApps"
             @toggle-expanded="isAppsExpanded = !isAppsExpanded" @expand="isAppsExpanded = true"
             @toggle-view="toggleAppListView" @toggle-all="isAllAppsOpen = !isAllAppsOpen; isAppsExpanded = true"
+            @details="showAppErrorDetails"
           />
 
           </div>
@@ -335,15 +336,7 @@
             </button>
 
             <div ref="topPanelTriggerGroup" class="topbar-session-tools">
-              <details v-if="activeAppTab" class="session-actions-menu" @keydown.esc="($event.currentTarget as HTMLDetailsElement).open = false">
-                <summary>会话操作</summary>
-                <div class="session-actions-list">
-                  <button type="button" :disabled="isBlankSession" @click="($event.currentTarget as HTMLElement).closest('details')!.open = false; exportHtml()">导出 HTML</button>
-                  <button type="button" @click="($event.currentTarget as HTMLElement).closest('details')!.open = false; toggleTopPanel('branches')">分支</button>
-                  <button type="button" @click="($event.currentTarget as HTMLElement).closest('details')!.open = false; toggleTopPanel('system')">提示词</button>
-                </div>
-              </details>
-              <span v-show="!activeAppTab" class="topbar-session-inline">
+              <span class="topbar-session-inline">
               <button class="topbar-text-button" type="button" title="导出 HTML" aria-label="导出 HTML" :disabled="isBlankSession" @click="exportHtml">
                 <svg viewBox="0 0 24 24" aria-hidden="true">
                   <path d="M12 3v12"></path>
@@ -386,7 +379,7 @@
               </span>
             </div>
 
-            <details class="topbar-token-details">
+            <details ref="tokenDetails" class="topbar-token-details" @keydown.esc="tokenDetails && (tokenDetails.open = false)">
               <summary class="topbar-token-summary" aria-label="会话统计">
                 <span v-for="item in topbarStats" :key="item.label">
                   <em>{{ item.label }}</em>
@@ -1031,6 +1024,7 @@
                 </button>
               </div>
             </div>
+            <AppActionsMenu :busy="appBusy" :dark="isDarkMode" @action="$event === 'details' ? void showAppDetails() : void changeAppView($event)" />
             <button type="button" class="app-nav-action topbar-icon-button" :class="{ active: isDarkMode }" :aria-label="themeToggleTitle" :title="themeToggleTitle" :aria-pressed="isDarkMode" @click="toggleTheme">
               <WorkspaceIcon kind="theme" :dark="isDarkMode" />
             </button>
@@ -1050,6 +1044,7 @@
 
             @dirty="appDirty[tab.id] = $event"
             @invalidated="tab.connection && handleAppInvalidated(tab.connection, $event)"
+            @details="void showAppDetails($event, tab.definition.key)"
             @compose="composeFromApp"
             @agent-work="void handleAppAgentWork($event)"
           />
@@ -1120,16 +1115,15 @@
         </aside>
       </main>
 
-      <div v-if="closeConfirmAppKey" class="dialog-backdrop" @click.self="closeConfirmAppKey = ''">
-        <section class="dialog app-close-dialog" role="alertdialog" aria-modal="true" aria-label="应用有未保存的修改" @keydown.esc="closeConfirmAppKey = ''">
-          <header><strong>应用有未保存的修改</strong></header>
-          <div class="dialog-body">可以返回应用保存，或放弃这次修改并关闭标签。</div>
-          <footer><button type="button" autofocus @click="closeConfirmAppKey = ''">返回应用</button><button type="button" class="manager-danger" @click="void closeApp(closeConfirmAppKey, true)">放弃并关闭</button></footer>
-        </section>
-      </div>
+      <DialogFrame v-if="closeConfirmAppKey" title="应用有未保存的修改" @close="closeConfirmAppKey = ''">
+        可以返回应用保存，或放弃修改并{{ appConfirmAction === 'close' ? '关闭标签' : appConfirmAction === 'refresh' ? '刷新界面' : '重载应用' }}。
+        <template #footer><button type="button" @click="closeConfirmAppKey = ''">返回应用</button><button type="button" class="manager-danger" :disabled="appBusy" @click="void confirmAppAction()">放弃并{{ appConfirmAction === 'close' ? '关闭' : appConfirmAction === 'refresh' ? '刷新' : '重载' }}</button></template>
+      </DialogFrame>
+      <AppDetailsDialog v-if="appDetails" :details="appDetails" @close="appDetails = null" />
 
       <DialogFrame
         v-if="activeDialog" :key="activeDialog"
+        :inert="uninstallRequest !== null"
         :title="activeDialog === 'modelManager' ? '模型' : activeDialog === 'skillManager' ? '扩展' : activeDialog === 'settings' ? 'AI 操作权限' : activeDialog === 'fork' ? '从当前消息分叉' : activeDialog === 'newSession' ? '新建空白会话' : '总结会话'"
         :subtitle="activeDialog === 'settings' || activeDialog === 'skillManager' ? activeProject.name : activeDialog === 'modelManager' ? '管理供应商、模型与默认设置' : undefined"
         :settings="['modelManager', 'skillManager', 'settings'].includes(activeDialog)"
@@ -2009,6 +2003,8 @@
                         <strong>{{ selectedSkill.name }}</strong>
                         <em>{{ skillSourceLabel(selectedSkill) }}</em>
                       </span>
+                      <span class="extension-toggle-group">
+                      <button v-if="selectedSkillUninstallResource" class="manager-danger" type="button" :disabled="isSavingExtensions" @click="uninstallExtensionResource(selectedSkillUninstallResource)">卸载</button>
                       <button
                         class="skill-toggle labeled"
                         :class="{ active: !selectedSkill.disableModelInvocation }"
@@ -2020,6 +2016,7 @@
                         <em>{{ selectedSkill.disableModelInvocation ? '关闭' : '开启' }}</em>
                         <span></span>
                       </button>
+                      </span>
                     </div>
                     <div v-if="skillError" class="manager-empty error">{{ skillError }}</div>
                     <div class="skill-detail-block">
@@ -2143,6 +2140,7 @@
             </template>
           </template>
       </DialogFrame>
+      <ExtensionUninstallDialog v-if="uninstallRequest" :request="uninstallRequest" @close="uninstallRequest = null" @completed="handleUninstallCompleted" />
       <ComposerPopover
         v-if="isComposerPopoverOpen"
         :anchor="composerPopoverAnchor"

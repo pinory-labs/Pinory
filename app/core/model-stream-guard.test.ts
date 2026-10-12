@@ -265,7 +265,7 @@ test("real Pi Chat Completions parser rejects blank streamed tool identity and c
   globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     requests.push(await request.json());
-    const tool = malformed ? { index: 0, function: { arguments: "{}" } }
+    const tool = malformed ? { index: -1, function: { arguments: "{}" } }
       : { index: 0, id: "call_1", type: "function", function: { name: "image_generate", arguments: "{}" } };
     const chunks = [
       { id: "response_fixture", choices: [{ index: 0, delta: { role: "assistant", tool_calls: [tool] }, finish_reason: null }] },

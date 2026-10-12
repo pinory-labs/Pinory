@@ -1,4 +1,4 @@
-import { channelDataPath } from "../../../resources/plugin-runtime/channel-data.ts";
+import { channelDataPath } from "../../../resources/extension-runtime/channel-data.ts";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, rmSync, writeFileSync } from "node:fs";

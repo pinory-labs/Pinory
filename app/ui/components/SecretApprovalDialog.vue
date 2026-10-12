@@ -2,28 +2,30 @@
   <Teleport to="body">
     <div class="secret-approval-backdrop" :class="{ dark }" @keydown="handleKeydown">
       <form ref="dialog" class="secret-approval-dialog" role="dialog" aria-modal="true" aria-labelledby="secret-approval-title" aria-describedby="secret-approval-scope" @submit.prevent="approve">
-        <h2 id="secret-approval-title">使用凭据</h2>
-        <p><strong>{{ pluginLabel }}</strong> 请求使用 <strong>{{ status.label || `${request.secretRef.provider} 凭据` }}</strong>。</p>
-        <dl>
-          <template v-if="request.origin"><dt>目标网站</dt><dd>{{ request.origin }}</dd></template>
-          <dt>操作</dt><dd>{{ request.action === 'browser_type' ? '浏览器输入' : request.action }}</dd>
-          <dt>允许字段</dt><dd>{{ request.approvalFields.includes('username') && request.approvalFields.includes('secret') ? '账号和秘密值' : request.field === 'username' ? '账号' : '秘密值' }}</dd>
+        <h2 id="secret-approval-title">{{ unlockRequest ? '解锁凭据保险库' : '使用凭据' }}</h2>
+        <p v-if="unlockRequest"><strong>{{ pluginLabel }}</strong> 正在等待 <strong>{{ unlockRequest.label || `${unlockRequest.provider} 凭据保险库` }}</strong> 解锁。</p>
+        <p v-else-if="useRequest"><strong>{{ pluginLabel }}</strong> 请求使用 <strong>{{ status.label || `${useRequest.secretRef.provider} 凭据` }}</strong>。</p>
+        <dl v-if="useRequest">
+          <template v-if="useRequest.origin"><dt>目标网站</dt><dd>{{ useRequest.origin }}</dd></template>
+          <dt>操作</dt><dd>{{ useRequest.action === 'browser_type' ? '浏览器输入' : useRequest.action }}</dd>
+          <dt>允许字段</dt><dd>{{ useRequest.approvalFields.includes('username') && useRequest.approvalFields.includes('secret') ? '账号和秘密值' : useRequest.field === 'username' ? '账号' : '秘密值' }}</dd>
         </dl>
-        <p id="secret-approval-scope" class="secret-approval-hint">{{ scope === 'once' ? '仅允许本次凭据请求。' : '记住此来源的凭据使用权限，换凭据、网站或操作无需再次审批。' }} 凭据库解锁、运行身份和声明范围仍生效。</p>
+        <p v-if="unlockRequest" id="secret-approval-scope" class="secret-approval-hint">解锁后自动继续当前操作。主密码不会发送给 Agent；解锁不会新增任何权限授权。</p>
+        <p v-else id="secret-approval-scope" class="secret-approval-hint">{{ scope === 'once' ? '仅允许本次凭据请求。' : '记住此来源的凭据使用权限，换凭据、网站或操作无需再次审批。' }} 凭据库解锁、运行身份和声明范围仍生效。</p>
         <label v-if="status.requiresUnlock" class="secret-approval-password">
           保险库主密码
           <input ref="passwordInput" v-model="password" type="password" autocomplete="off" required :disabled="busy" />
-          <span class="secret-approval-hint">输入后直接解锁并授权，无需前往凭据设置页。</span>
+          <span class="secret-approval-hint">{{ unlockRequest ? '仅解锁所需保险库，无需前往设置页。' : '输入后直接解锁并授权，无需前往凭据设置页。' }}</span>
         </label>
         <p v-if="error" role="alert" class="secret-approval-error">{{ error }}</p>
         <div class="secret-approval-actions">
-          <select v-model="scope" aria-label="凭据授权范围" :disabled="busy">
+          <select v-if="useRequest" v-model="scope" aria-label="凭据授权范围" :disabled="busy">
             <option value="once">仅这一次</option>
-            <option v-if="request.taskId" value="task">这个任务记住</option>
+            <option v-if="useRequest.taskId" value="task">这个任务记住</option>
             <option value="project">这个项目记住</option>
           </select>
-          <button ref="denyButton" type="button" :disabled="busy" @click="emit('deny')">拒绝</button>
-          <button type="submit" :disabled="busy" class="primary">{{ busy ? '处理中…' : status.requiresUnlock ? '解锁并允许' : '允许' }}</button>
+          <button ref="denyButton" type="button" :disabled="busy" @click="emit('deny')">{{ unlockRequest ? '取消' : '拒绝' }}</button>
+          <button type="submit" :disabled="busy" class="primary">{{ busy ? '处理中…' : unlockRequest ? '解锁并继续' : status.requiresUnlock ? '解锁并允许' : '允许' }}</button>
         </div>
       </form>
     </div>
@@ -31,11 +33,13 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { PendingSecretRequest, SecretApprovalStatus } from "../app/secret-approval";
 
 const props = defineProps<{ request: PendingSecretRequest; status: SecretApprovalStatus; pluginLabel: string; busy: boolean; error: string; dark: boolean }>();
 const emit = defineEmits<{ approve: [password: string, scope: 'once' | 'task' | 'project']; deny: [] }>();
+const unlockRequest = computed(() => props.request.kind === 'unlock' ? props.request : null);
+const useRequest = computed(() => props.request.kind === 'use' ? props.request : null);
 const password = ref("");
 const scope = ref<'once' | 'task' | 'project'>('once');
 const dialog = ref<HTMLFormElement | null>(null);

@@ -1,4 +1,4 @@
-/** Hermes screen-connection.ts/screen-state.ts adaptation, MIT, commit 79af3f6c. */
+/** Pinory Browser Display client transport and session state. */
 export type DisplayLease = { active: boolean; heldByCurrentPanel: boolean; epoch?: number; expiresInMs?: number };
 export function screenWsUrl(ticket: string): string {
   const url = new URL("/api/display/ws", window.location.href); url.protocol = url.protocol === "https:" ? "wss:" : "ws:";

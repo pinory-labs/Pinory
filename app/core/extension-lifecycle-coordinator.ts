@@ -5,7 +5,7 @@ import { readPluginManifest } from "./plugin-manifest.ts";
 import { readAppManifest } from "./apps/manifest.ts";
 import { extensionDataScopeError } from "./extension-installations.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
-import { replacePathTransaction, type PluginTransactionResult } from "./plugin-transaction.ts";
+import { removePathTransaction, replacePathTransaction, type PluginTransactionResult } from "./plugin-transaction.ts";
 
 export type ManagedResourceKind = ExtensionKind | "skill";
 export type ManagedResourceScope = "global" | "project";
@@ -24,17 +24,30 @@ export type ManagedResourceReplaceResult = {
   transaction: PluginTransactionResult;
 };
 
-type ExtensionMutation = { projectDir: string; scope: ManagedResourceScope; extensionId: string; extensionKind: ExtensionKind; extensionPath: string };
+export type ExtensionMutation = { projectDir: string; scope: ManagedResourceScope; extensionId: string; extensionKind: ExtensionKind; extensionPath: string };
 export type ExtensionLifecycleCoordinator = {
   stop: (options: ExtensionMutation) => Promise<void>;
   refresh: (options: ExtensionMutation) => Promise<void>;
   restore: (options: ExtensionMutation) => Promise<void>;
+  assertReloadable?: (options: ExtensionMutation) => Promise<void>;
 };
 
 let coordinator: ExtensionLifecycleCoordinator | undefined;
 
 export function setExtensionLifecycleCoordinator(value: ExtensionLifecycleCoordinator): void {
   coordinator = value;
+}
+
+/** Reload is a lifecycle operation, not another installation or an App-specific loader. */
+export async function reloadManagedExtension(options: ExtensionMutation): Promise<void> {
+  const { withExtensionReloadLock } = await import("./extension-module-host.ts");
+  await withExtensionReloadLock(options.extensionPath, async () => {
+    const lifecycle = requireCoordinator();
+    if (!lifecycle.assertReloadable) throw new Error("Extension reload is unavailable");
+    await lifecycle.assertReloadable(options);
+    await lifecycle.stop(options);
+    await lifecycle.refresh(options);
+  });
 }
 
 export async function replaceManagedResource(options: ManagedResourceReplaceOptions): Promise<ManagedResourceReplaceResult> {
@@ -79,6 +92,21 @@ export async function replaceManagedResource(options: ManagedResourceReplaceOpti
 function requireCoordinator(): ExtensionLifecycleCoordinator {
   if (!coordinator) throw new Error("Extension lifecycle coordinator is not available");
   return coordinator;
+}
+
+/** Package and selected private data leave together and are restored together on failure. */
+export function removeManagedResource(options: {
+  projectDir: string; kind: ManagedResourceKind; scope: ManagedResourceScope;
+  resourceId: string; targetPath: string; dataPaths: string[]; validate: () => void;
+}): Promise<PluginTransactionResult> {
+  const lifecycleOptions: ExtensionMutation = { projectDir: options.projectDir, scope: options.scope,
+    extensionId: options.resourceId, extensionKind: options.kind === "app" ? "app" : "plugin", extensionPath: options.targetPath };
+  const lifecycle = options.kind === "skill" ? undefined : requireCoordinator();
+  return removePathTransaction({ targetPath: options.targetPath, additionalPaths: options.dataPaths, validate: options.validate,
+    stopResources: lifecycle ? () => lifecycle.stop(lifecycleOptions) : undefined,
+    refresh: lifecycle ? () => lifecycle.refresh(lifecycleOptions) : undefined,
+    stopBeforeRollback: lifecycle ? () => lifecycle.stop(lifecycleOptions) : undefined,
+    restoreAfterRollback: lifecycle ? () => lifecycle.restore(lifecycleOptions) : undefined });
 }
 
 function safeResourceId(value: string): string {

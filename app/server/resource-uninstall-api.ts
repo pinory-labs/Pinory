@@ -1,0 +1,42 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { planExtensionUninstall, uninstallExtension } from "../core/extension-uninstall.ts";
+import { PluginTransactionError } from "../core/plugin-transaction.ts";
+import type { UninstallResourceKind } from "../shared/extension-uninstall.ts";
+import { findAppPackage } from "../core/apps/registry.ts";
+
+/** All extension categories use the same uninstall contract and lifecycle. */
+export async function handleResourceUninstallApi(options: {
+  request: IncomingMessage; response: ServerResponse; url: URL;
+  readBody: (request: IncomingMessage) => Promise<Record<string, unknown>>;
+  findProject: (id: string) => { path: string } | undefined;
+  listProjects: () => { path: string; name?: string }[];
+  onChanged: (projectDir: string) => Promise<void>;
+}): Promise<boolean> {
+  const { request, response, url } = options;
+  if (!["/api/resources/uninstall-plan", "/api/resources/uninstall"].includes(url.pathname)) return false;
+  const json = (status: number, data: unknown) => { response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }); response.end(JSON.stringify(data)); };
+  if (request.method !== "POST") { json(405, { error: "Method not allowed" }); return true; }
+  try {
+    const body = await options.readBody(request);
+    const project = options.findProject(typeof body.projectId === "string" ? body.projectId : "");
+    if (!project) { json(404, { error: "Project not found" }); return true; }
+    if (typeof body.kind !== "string" || !["app", "plugin", "skill"].includes(body.kind)) throw new Error("Invalid extension uninstall request");
+    const targetPath = typeof body.targetPath === "string" ? body.targetPath : body.kind === "app" && typeof body.packageId === "string" ? findAppPackage(project.path, body.packageId).path : undefined;
+    if (!targetPath) throw new Error("Invalid extension uninstall path");
+    const context = { projectDir: project.path, kind: body.kind as UninstallResourceKind, targetPath, projects: options.listProjects() };
+    if (url.pathname.endsWith("-plan")) json(200, { plan: planExtensionUninstall(context) });
+    else {
+      if (typeof body.resourceId !== "string" || typeof body.scope !== "string" || !["global", "project"].includes(body.scope) || body.deleteDataPaths !== undefined &&
+        (!Array.isArray(body.deleteDataPaths) || body.deleteDataPaths.some(path => typeof path !== "string"))) throw new Error("Invalid extension uninstall selection");
+      const result = await uninstallExtension({ ...context, resourceId: body.resourceId, scope: body.scope as "global" | "project", deleteDataPaths: body.deleteDataPaths as string[] | undefined });
+      // The mutation is already committed. A catalog refresh failure must not look like an uninstall failure.
+      let warning: string | undefined;
+      try { await options.onChanged(project.path); } catch (error) { warning = `扩展已卸载，列表刷新失败：${error instanceof Error ? error.message : String(error)}`; }
+      json(200, { success: true, transaction: result.transaction, warning });
+    }
+  } catch (error) {
+    json(error instanceof PluginTransactionError ? 500 : 400, { error: error instanceof Error ? error.message : String(error),
+      ...(error instanceof PluginTransactionError ? { transaction: error.transaction } : {}) });
+  }
+  return true;
+}

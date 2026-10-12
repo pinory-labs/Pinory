@@ -1,4 +1,4 @@
-import { createAppClient } from "../../../app-runtime/client.ts";
+import { createAppClient } from "../../../extension-runtime/app-client.ts";
 export type FilesClient = ReturnType<typeof createAppClient>;
 let client: FilesClient | undefined;
 export function installFilesClient(value: FilesClient) { client = value; }

@@ -1,12 +1,13 @@
 import { spawn, spawnSync, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { isAbsolute, join, relative, resolve } from "node:path";
-import { getShellConfig } from "@earendil-works/pi-coding-agent";
+import { join, resolve } from "node:path";
 import { CapabilityBroker, createSystemPrincipal } from "./broker.ts";
 import type { CapabilityRequest, ExecutionConstraints, PrincipalContext } from "./types.ts";
 import { startWindowsJob, hasBundledWindowsJob } from "./windows-job.ts";
 import { effectiveRunnerConfig } from "./runner-config.ts";
+import { getPinoryShellConfig } from "./shell-config.ts";
+import { canAccessExecutionDirectory, extensionStorageAccess, planExtensionDataAccess } from "./directory-access.ts";
 
 export type RunnerBackend =
   | "local"
@@ -43,6 +44,8 @@ export type CommandExecutionRequest = {
   onData?: (data: Buffer) => void;
   /** Host-selected runtime/plugin code. Never accept mounts from worker RPC. */
   readOnlyMounts?: Array<{ source: string; target: string }>;
+  /** Host-selected writable data mounts. Never accept mounts from worker RPC. */
+  writableMounts?: Array<{ source: string; target: string }>;
 };
 
 export type AuthorizedExecution = {
@@ -183,6 +186,12 @@ export class ExecutionRunner {
     }
 
     const cwd = this.resolveCwd(request.cwd ?? constraints.cwd, constraints);
+    if (constraints.extensionStorage) {
+      const data = planExtensionDataAccess(constraints.extensionStorage.data, backend);
+      const mergeMounts = (mounts: Array<{ source: string; target: string }>) => [...new Map(mounts.map(mount => [mount.target, mount])).values()];
+      request = { ...request, readOnlyMounts: mergeMounts([...(request.readOnlyMounts ?? []), ...data.readOnlyMounts]),
+        writableMounts: mergeMounts([...(request.writableMounts ?? []), ...data.writableMounts]) };
+    }
     const env = buildEnvironment(request.env, constraints.allowedEnvironment, backend);
     const command = prepareCommand(request, backend, cwd, constraints, requestId);
     const startedAt = Date.now();
@@ -277,10 +286,8 @@ export class ExecutionRunner {
 
   private resolveCwd(cwd: string | undefined, constraints: ExecutionConstraints): string | undefined {
     if (!cwd) return constraints.cwd;
-    if (constraints.roots && !constraints.roots.length) throw new Error("执行工作目录没有可用的授权范围");
-    if (!constraints.roots?.length) return resolve(cwd);
     const candidate = resolve(cwd);
-    if (constraints.roots.some((root) => isInside(resolve(root), candidate))) return candidate;
+    if (canAccessExecutionDirectory(constraints, candidate)) return candidate;
     throw new Error("执行工作目录超出授权范围");
   }
 }
@@ -360,9 +367,9 @@ function prepareCommand(
     const args = ["--die-with-parent", "--new-session", "--unshare-all", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"];
     for (const systemPath of ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/ld.so.cache", "/etc/alternatives", "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/ssl/certs"])
       if (existsSync(systemPath)) args.push("--ro-bind", systemPath, systemPath);
-    if (cwd) args.push("--bind", cwd, "/workspace", "--chdir", "/workspace");
-    if (cwd) for (const mount of protectedProjectMounts(cwd)) args.push(mount.readOnly ? "--ro-bind" : "--bind", mount.source, mount.target);
+    if (cwd) args.push(extensionStorageAccess(constraints, cwd) === "read" ? "--ro-bind" : "--bind", cwd, "/workspace", "--chdir", "/workspace");
     for (const mount of request.readOnlyMounts ?? []) args.push("--ro-bind", mount.source, mount.target);
+    for (const mount of request.writableMounts ?? []) args.push("--bind", mount.source, mount.target);
     if (constraints.network === "proxy") throw new RunnerUnavailableError(backend, "未配置代理网络边界");
     if (constraints.network === "allow") args.push("--share-net");
     return { executable: bwrap, arguments: [...args, "--", command.executable, ...command.arguments], shell: false, stdin: command.stdin };
@@ -376,7 +383,7 @@ function prepareCommand(
   }
   if (backend !== "macos-sandbox") return { ...command, shell: false };
   if (!existsSync("/usr/bin/sandbox-exec")) throw new RunnerUnavailableError(backend, "sandbox-exec 不存在");
-  const profile = buildMacSandboxProfile(cwd, constraints, request.readOnlyMounts);
+  const profile = buildMacSandboxProfile(cwd, constraints, request.readOnlyMounts, request.writableMounts);
   return {
     executable: "/usr/bin/sandbox-exec",
     arguments: ["-p", profile, command.executable, ...command.arguments],
@@ -386,7 +393,7 @@ function prepareCommand(
 }
 
 function prepareShellCommand(request: CommandExecutionRequest): Pick<PreparedCommand, "executable" | "arguments" | "stdin"> {
-  const config = getShellConfig();
+  const config = getPinoryShellConfig();
   const commandText = [request.executable, ...(request.arguments ?? [])].join(" ");
   if (config.commandTransport === "stdin") {
     return { executable: config.shell, arguments: config.args, stdin: commandText };
@@ -394,7 +401,7 @@ function prepareShellCommand(request: CommandExecutionRequest): Pick<PreparedCom
   return { executable: config.shell, arguments: [...config.args, commandText], stdin: request.stdin };
 }
 
-function buildMacSandboxProfile(cwd: string | undefined, constraints: ExecutionConstraints, mounts?: CommandExecutionRequest["readOnlyMounts"]): string {
+function buildMacSandboxProfile(cwd: string | undefined, constraints: ExecutionConstraints, mounts?: CommandExecutionRequest["readOnlyMounts"], writableMounts?: CommandExecutionRequest["writableMounts"]): string {
   const quote = (value: string) => value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
   const lines = [
     "(version 1)",
@@ -405,10 +412,16 @@ function buildMacSandboxProfile(cwd: string | undefined, constraints: ExecutionC
   for (const root of [cwd, ...(constraints.roots ?? [])].filter(Boolean)) {
     const directory = resolve(root as string);
     lines.push(`(allow file-read* (subpath "${quote(directory)}"))`);
-    lines.push(`(allow file-write* (require-all (subpath "${quote(directory)}") (require-not (subpath "${quote(join(directory, ".pi"))}"))))`);
-    lines.push(`(allow file-write* (subpath "${quote(join(directory, ".pi", "data"))}"))`);
+    lines.push(`(allow file-write* (subpath "${quote(directory)}"))`);
   }
-  for (const mount of mounts ?? []) lines.push(`(allow file-read* (subpath "${quote(resolve(mount.source))}"))`);
+  for (const mount of mounts ?? []) {
+    lines.push(`(allow file-read* (subpath "${quote(resolve(mount.source))}"))`);
+    lines.push(`(deny file-write* (subpath "${quote(resolve(mount.source))}"))`);
+  }
+  for (const mount of writableMounts ?? []) {
+    lines.push(`(allow file-read* (subpath "${quote(resolve(mount.source))}"))`);
+    lines.push(`(allow file-write* (subpath "${quote(resolve(mount.source))}"))`);
+  }
   if (constraints.network === "proxy") throw new RunnerUnavailableError("macos-sandbox", "未配置代理网络边界");
   if (constraints.network === "allow") lines.push("(allow network*)");
   return lines.join(" ");
@@ -434,18 +447,21 @@ function prepareContainerCommand(
     "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
     "--pids-limit", String(Math.max(1, Math.floor(constraints.maxProcesses ?? 256))),
     "--tmpfs", "/tmp:rw,noexec,nosuid,nodev",
-    "--mount", `type=bind,source=${cwd},target=/workspace`,
+    "--mount", `type=bind,source=${cwd},target=/workspace${extensionStorageAccess(constraints, cwd) === "read" ? ",readonly" : ""}`,
     "--workdir", "/workspace", "--user", user,
     "--network", constraints.network === "allow" ? "bridge" : "none"
   ];
-  for (const mount of protectedProjectMounts(cwd)) {
-    args.push("--mount", `type=bind,source=${mount.source},target=${mount.target}${mount.readOnly ? ",readonly" : ""}`);
-  }
   for (const mount of request.readOnlyMounts ?? []) {
     if (mount.source.includes(",") || mount.target.includes(",") || !mount.target.startsWith("/pinory/")) {
       throw new RunnerUnavailableError("container", "无效的只读 runtime 挂载");
     }
     args.push("--mount", `type=bind,source=${mount.source},target=${mount.target},readonly`);
+  }
+  for (const mount of request.writableMounts ?? []) {
+    if (mount.source.includes(",") || mount.target.includes(",") || !mount.target.startsWith("/pinory/")) {
+      throw new RunnerUnavailableError("container", "无效的数据可写挂载");
+    }
+    args.push("--mount", `type=bind,source=${mount.source},target=${mount.target}`);
   }
   if (constraints.maxMemoryBytes !== undefined) {
     args.push("--memory", String(Math.max(1, Math.floor(constraints.maxMemoryBytes))));
@@ -473,18 +489,6 @@ export function resolveContainerRuntime(): ContainerRuntime | undefined {
     if (executable) return { name: name as ContainerRuntime["name"], executable };
   }
   return undefined;
-}
-
-function protectedProjectMounts(cwd: string): Array<{ source: string; target: string; readOnly: boolean }> {
-  // Policy/plugin configuration remains readable but cannot be changed by an
-  // isolated command to downgrade its own future execution profile.
-  const metadata = join(cwd, ".pi");
-  const data = join(metadata, "data");
-  if (!isInside(realpathSync(cwd), existsSync(metadata) ? realpathSync(metadata) : resolve(metadata))) throw new Error("Project metadata cannot be a link outside the workspace");
-  mkdirSync(metadata, { recursive: true });
-  if (existsSync(data) && !isInside(realpathSync(metadata), realpathSync(data))) throw new Error("Project data cannot be a link outside metadata");
-  mkdirSync(data, { recursive: true });
-  return [ { source: metadata, target: "/workspace/.pi", readOnly: true }, { source: data, target: "/workspace/.pi/data", readOnly: false } ];
 }
 
 function resolveContainerImage(constraints: ExecutionConstraints): string | undefined {
@@ -674,10 +678,6 @@ function createProcessGroupControl(pid: number): PlatformProcessControl {
   };
 }
 
-function isInside(root: string, candidate: string): boolean {
-  const rest = relative(root, candidate);
-  return rest === "" || (rest !== ".." && !rest.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`) && !isAbsolute(rest));
-}
 
 function findPowerShell(): string | undefined {
   const systemRoot = process.env.SystemRoot;

@@ -1,4 +1,5 @@
-export type PendingSecretRequest = {
+type PendingSecretUseRequest = {
+  kind: "use";
   id: string;
   projectId: string;
   pluginId: string;
@@ -11,5 +12,17 @@ export type PendingSecretRequest = {
   approvalFields: Array<"secret" | "username">;
   expiresAt: string;
 };
+type PendingSecretUnlockRequest = {
+  kind: "unlock";
+  id: string;
+  projectId: string;
+  pluginId: string;
+  sessionId?: string;
+  provider: string;
+  scope?: string;
+  label?: string;
+  expiresAt: string;
+};
+export type PendingSecretRequest = PendingSecretUseRequest | PendingSecretUnlockRequest;
 
 export type SecretApprovalStatus = { requiresUnlock: boolean; label?: string };

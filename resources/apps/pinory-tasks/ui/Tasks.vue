@@ -361,7 +361,7 @@
 </template>
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch, nextTick } from "vue";
-import { createAppClient, type AppHostContext } from "../../../app-runtime/client";
+import { createAppClient, type AppHostContext } from "../../../extension-runtime/app-client";
 import { useTaskManager } from "./task-manager";
 import TaskConditionsEditor from "./TaskConditionsEditor.vue";
 const dark = ref(false), active = ref(false);

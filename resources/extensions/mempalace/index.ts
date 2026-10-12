@@ -1,4 +1,5 @@
-import { extensionDataPath } from "../../plugin-runtime/extension-data.ts";
+import { requireExtensionDataDirectory } from "../../extension-runtime/extension-data.ts";
+import { getExtensionDataDirectories } from "../../extension-runtime/extension-context.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -12,7 +13,7 @@ import {
 	type BackgroundServiceHandle,
 	type BackgroundServiceStopReason,
 	getPinoryHostApi,
-} from "../../plugin-runtime/pinory-host.ts";
+} from "../../extension-runtime/pinory-host.ts";
 import {
 	rebuildPalaceTransactionLocked,
 	rebuildPalaceWithSourcesLocked,
@@ -80,6 +81,7 @@ type MemPalaceLlmSettings = {
 };
 
 type LoadedConfig = Required<MemPalacePluginSettings> & {
+  projectDir: string;
 	globalSettingsPath: string;
 	projectSettingsPath: string;
 	projectOverrideExists: boolean;
@@ -204,20 +206,16 @@ function extensionDir(): string {
 	return resourcesDir ? path.join(resourcesDir, "extensions", "mempalace") : path.dirname(fileURLToPath(import.meta.url));
 }
 
-function mempalaceDataDir(): string {
-	return extensionDataPath(path.dirname(agentDir()), PLUGIN_NAME);
+function mempalaceDataDir(cwd: string): string {
+	return requireExtensionDataDirectory(getExtensionDataDirectories(PLUGIN_NAME, cwd), "global");
 }
 
-function mempalaceRuntimeHome(): string {
-	return path.join(mempalaceDataDir(), "runtime-home");
-}
-
-function defaultGlobalPalace(): string {
-	return path.join(mempalaceDataDir(), "global-palace");
+function mempalaceRuntimeHome(cwd: string): string {
+	return path.join(requireExtensionDataDirectory(getExtensionDataDirectories(PLUGIN_NAME, cwd)), "runtime-home");
 }
 
 function projectMempalaceDataDir(cwd: string): string {
-	return extensionDataPath(cwd, PLUGIN_NAME);
+	return requireExtensionDataDirectory(getExtensionDataDirectories(PLUGIN_NAME, cwd), "project");
 }
 
 function defaultLocalPalace(cwd: string): string {
@@ -239,7 +237,7 @@ const DEFAULT_PLUGIN_SETTINGS: Required<MemPalacePluginSettings> = {
 			primary: "",
 		},
 	},
-	globalPalace: defaultGlobalPalace(),
+	globalPalace: "",
 	globalResults: 2,
 	localResults: 3,
 	maxGlobalChars: 1200,
@@ -291,7 +289,8 @@ function pluginSettingsFrom(settings: JsonObject): JsonObject {
 	};
 }
 
-function normalizePluginSettings(raw: JsonObject): Required<MemPalacePluginSettings> {
+function normalizePluginSettings(raw: JsonObject, cwd: string): Required<MemPalacePluginSettings> {
+	const globalData = getExtensionDataDirectories(PLUGIN_NAME, cwd).global;
 	return {
 		enabled: typeof raw.enabled === "boolean" ? raw.enabled : DEFAULT_PLUGIN_SETTINGS.enabled,
 		autoSearch: typeof raw.autoSearch === "boolean" ? raw.autoSearch : DEFAULT_PLUGIN_SETTINGS.autoSearch,
@@ -299,7 +298,7 @@ function normalizePluginSettings(raw: JsonObject): Required<MemPalacePluginSetti
 		backend: typeof raw.backend === "string" ? raw.backend : DEFAULT_PLUGIN_SETTINGS.backend,
 		embedding: normalizeEmbeddingSettings(raw.embedding),
 		llm: normalizeLlmSettings(raw.llm),
-		globalPalace: typeof raw.globalPalace === "string" && raw.globalPalace.trim() ? expandPortablePath(raw.globalPalace) : defaultGlobalPalace(),
+		globalPalace: globalData ? typeof raw.globalPalace === "string" && raw.globalPalace.trim() ? expandPortablePath(raw.globalPalace) : path.join(globalData, "global-palace") : "",
 		globalResults: typeof raw.globalResults === "number" ? raw.globalResults : DEFAULT_PLUGIN_SETTINGS.globalResults,
 		localResults: typeof raw.localResults === "number" ? raw.localResults : DEFAULT_PLUGIN_SETTINGS.localResults,
 		maxGlobalChars: typeof raw.maxGlobalChars === "number" ? raw.maxGlobalChars : DEFAULT_PLUGIN_SETTINGS.maxGlobalChars,
@@ -344,7 +343,8 @@ async function loadConfig(cwd: string): Promise<LoadedConfig> {
 	const projectPluginSettings = pluginSettingsFrom(projectSettings.value);
 	mergedPluginSettings.enabled = typeof projectPluginSettings.enabled === "boolean" ? projectPluginSettings.enabled : DEFAULT_PLUGIN_SETTINGS.enabled;
 	return {
-		...normalizePluginSettings(mergedPluginSettings),
+		...normalizePluginSettings(mergedPluginSettings, cwd),
+		projectDir: cwd,
 		globalSettingsPath: globalPath,
 		projectSettingsPath: projectPath,
 		projectOverrideExists: Object.keys(pluginSettingsFrom(projectSettings.value)).length > 0,
@@ -400,8 +400,8 @@ function isBenignEmptyOutput(text: string): boolean {
 	);
 }
 
-async function ensureRuntimeDirs(): Promise<{ runtimeHome: string; runtimeCache: string }> {
-	const runtimeHome = mempalaceRuntimeHome();
+async function ensureRuntimeDirs(cwd: string): Promise<{ runtimeHome: string; runtimeCache: string }> {
+	const runtimeHome = mempalaceRuntimeHome(cwd);
 	const runtimeCache = path.join(runtimeHome, ".cache");
 	await mkdir(runtimeHome, { recursive: true });
 	await mkdir(runtimeCache, { recursive: true });
@@ -428,14 +428,14 @@ function mempalaceEnv(runtimeHome: string, runtimeCache: string, config: LoadedC
 
 async function runMemPalace(config: LoadedConfig, args: string[], timeoutMs = config.timeoutMs, options: MemPalaceRunOptions = {}): Promise<string> {
 	const timeout = clampPositiveInt(timeoutMs, DEFAULT_PLUGIN_SETTINGS.timeoutMs, 1000, 120000);
-	const { runtimeHome, runtimeCache } = await ensureRuntimeDirs();
+	const { runtimeHome, runtimeCache } = await ensureRuntimeDirs(config.projectDir);
 	const commandSpec = mempalaceCommandSpec(config.command);
-	const api = getPinoryHostApi(PLUGIN_NAME, process.cwd());
+	const api = getPinoryHostApi(PLUGIN_NAME, config.projectDir);
 	const result = await api.security.runCommand({
-		projectDir: process.cwd(),
+		projectDir: config.projectDir,
 		executable: commandSpec.command,
 		arguments: [...commandSpec.argsPrefix, ...args],
-		cwd: process.cwd(),
+		cwd: config.projectDir,
 		env: mempalaceEnv(runtimeHome, runtimeCache, config),
 		stdin: options.stdin,
 		timeoutMs: timeout,
@@ -494,20 +494,20 @@ async function startMcpWorker(config: LoadedConfig, cwd: string, palace: string,
 }
 
 async function createMcpWorker(config: LoadedConfig, palace: string): Promise<MemPalaceMcpWorker> {
-	const { runtimeHome, runtimeCache } = await ensureRuntimeDirs();
+	const { runtimeHome, runtimeCache } = await ensureRuntimeDirs(config.projectDir);
 	const args = ["--palace", palace];
 	if (config.backend) args.push("--backend", config.backend);
 	const commandSpec = mempalaceMcpCommandSpec(config.command);
-	const api = getPinoryHostApi(PLUGIN_NAME, process.cwd());
+	const api = getPinoryHostApi(PLUGIN_NAME, config.projectDir);
 	const connection = await api.security.connectMcp({
 		transport: "stdio",
 		command: commandSpec.command,
 		args: [...commandSpec.argsPrefix, ...args],
-		cwd: process.cwd(),
+		cwd: config.projectDir,
 		env: mempalaceEnv(runtimeHome, runtimeCache, config),
 		connectionTimeoutMs: config.timeoutMs,
 		requestTimeoutMs: config.timeoutMs
-	}, { projectDir: process.cwd() });
+	}, { projectDir: config.projectDir });
 	await connection.connect();
 	let closed = false;
 	return {
@@ -634,8 +634,8 @@ function localMemoryInbox(cwd: string): string {
 	return path.join(projectMempalaceDataDir(cwd), "inbox");
 }
 
-function globalMemoryInbox(): string {
-	return path.join(mempalaceDataDir(), "inbox", "global");
+function globalMemoryInbox(cwd: string): string {
+	return path.join(mempalaceDataDir(cwd), "inbox", "global");
 }
 
 function localWingName(): string {
@@ -791,20 +791,21 @@ function hasSensitiveContent(text: string): boolean {
 // === Memory source and index lifecycle ===
 
 function memoryDataDir(cwd: string, scope: MemoryScope): string {
-	return scope === "global" ? mempalaceDataDir() : projectMempalaceDataDir(cwd);
+	return scope === "global" ? mempalaceDataDir(cwd) : projectMempalaceDataDir(cwd);
 }
 
 function memoryInbox(cwd: string, scope: MemoryScope): string {
-	return scope === "global" ? globalMemoryInbox() : localMemoryInbox(cwd);
+	return scope === "global" ? globalMemoryInbox(cwd) : localMemoryInbox(cwd);
 }
 
 function memoryArchive(cwd: string, scope: MemoryScope): string {
 	return scope === "global"
-		? path.join(mempalaceDataDir(), "archive", "global")
+		? path.join(mempalaceDataDir(cwd), "archive", "global")
 		: path.join(projectMempalaceDataDir(cwd), "archive");
 }
 
 function memoryPalace(config: LoadedConfig, cwd: string, scope: MemoryScope): string {
+	if (scope === "global") mempalaceDataDir(cwd);
 	return scope === "global" ? config.globalPalace : effectiveLocalPalace(cwd);
 }
 
@@ -990,12 +991,12 @@ async function deleteMemories(config: LoadedConfig, cwd: string, scope: MemorySc
 async function mixedSearch(config: LoadedConfig, cwd: string, query: string, timeoutMs = config.timeoutMs, options: SearchOptions = {}): Promise<string> {
 	await Promise.all([
 		ensureMemoryReady(config, cwd, "local"),
-		ensureMemoryReady(config, cwd, "global"),
+		config.globalPalace ? ensureMemoryReady(config, cwd, "global") : Promise.resolve(),
 	]);
 	const localPalace = effectiveLocalPalace(cwd);
 	const [localResult, globalResult] = await Promise.allSettled([
 		searchOne(config, cwd, localPalace, mcpServiceId("local"), query, config.localResults, timeoutMs, options),
-		searchOne(config, cwd, config.globalPalace, mcpServiceId("global"), query, config.globalResults, timeoutMs, options),
+		config.globalPalace ? searchOne(config, cwd, config.globalPalace, mcpServiceId("global"), query, config.globalResults, timeoutMs, options) : Promise.resolve(""),
 	]);
 	const sections: string[] = [];
 	if (localResult.status === "fulfilled" && localResult.value.trim()) {
@@ -1022,7 +1023,7 @@ async function warmMcpWorkers(config: LoadedConfig, cwd: string): Promise<void> 
 		hasSearchablePalace(localPalace)
 			? startMcpWorker(config, cwd, localPalace, mcpServiceId("local"), config.timeoutMs)
 			: Promise.resolve(),
-		hasSearchablePalace(config.globalPalace)
+		config.globalPalace && hasSearchablePalace(config.globalPalace)
 			? startMcpWorker(config, cwd, config.globalPalace, mcpServiceId("global"), config.timeoutMs)
 			: Promise.resolve(),
 	]);
@@ -1368,7 +1369,7 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 			const localPalace = effectiveLocalPalace(ctx.cwd);
 			const [localResult, globalResult] = await Promise.allSettled([
 				statusOne(config, localPalace),
-				statusOne(config, config.globalPalace),
+				config.globalPalace ? statusOne(config, config.globalPalace) : Promise.resolve("Global data unavailable"),
 			]);
 			const formatResult = (name: string, result: PromiseSettledResult<string>) =>
 				result.status === "fulfilled"
@@ -1390,7 +1391,7 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 			const localPalace = effectiveLocalPalace(ctx.cwd);
 			const [localResult, globalResult] = await Promise.allSettled([
 				preparePalaceDir(localPalace),
-				preparePalaceDir(config.globalPalace),
+				config.globalPalace ? preparePalaceDir(config.globalPalace) : Promise.resolve("Global data unavailable"),
 			]);
 			const formatResult = (name: string, result: PromiseSettledResult<string>) =>
 				result.status === "fulfilled"
@@ -1429,11 +1430,11 @@ export default function mempalaceMemory(pi: ExtensionAPI) {
 		handler: async (_args, ctx) => {
 			const config = await loadConfig(ctx.cwd);
 			if (isDisabled(config, ctx)) return;
-			await Promise.all([ensureMemoryReady(config, ctx.cwd, "local"), ensureMemoryReady(config, ctx.cwd, "global")]);
+			await Promise.all([ensureMemoryReady(config, ctx.cwd, "local"), config.globalPalace ? ensureMemoryReady(config, ctx.cwd, "global") : Promise.resolve()]);
 			const localPalace = effectiveLocalPalace(ctx.cwd);
 			const [localResult, globalResult] = await Promise.allSettled([
 				wakeUpOne(config, localPalace),
-				wakeUpOne(config, config.globalPalace),
+				config.globalPalace ? wakeUpOne(config, config.globalPalace) : Promise.resolve(""),
 			]);
 			const sections: string[] = [];
 			if (localResult.status === "fulfilled" && localResult.value.trim()) sections.push(`### Current Project Memory\n\n${truncateText(localResult.value, config.maxLocalChars)}`);

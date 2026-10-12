@@ -29,6 +29,9 @@ That is a development path, not a release path.
 dist/
 build/server/server.js
 build/server/channel-worker.js
+build/server/security-worker.js
+build/security/windows-job/win32-x64/supervisor.exe
+build/security/windows-job/win32-arm64/supervisor.exe
 build/pi-extensions/directory-guard/index.js
 build/pi-extensions/mcp-bridge/index.js
 build/pi-extensions/media-references/index.js
@@ -52,16 +55,18 @@ app/core/pi-extensions/*
 
 The Windows normal release is not a portable runtime bundle.
 
-Include:
+Include these runtime paths explicitly:
 
 ```text
-build/
+build/server/
+build/pi-extensions/
+build/security/
 dist/
 docs/
 node_modules/
 resources/
 resources/tools/
-scripts/
+scripts/stop-pinory.ps1
 package.json
 pnpm-lock.yaml
 .npmrc
@@ -76,14 +81,20 @@ Exclude:
 
 ```text
 app/
+tests/
+reports/
 runtime/
 reference/
 real userdata/
 ```
 
-Packaged plugins must not depend on excluded `app/` source files. `resources/extensions/**` may import the public host helper under `resources/plugin-runtime/`, but must not import `app/core`, `app/server`, or `app/plugin-api`. The packaging script rejects those imports before creating release archives.
+The native Windows supervisors are copied from `app/core/security/windows-job/` into `build/security/windows-job/` by the server build. Runtime lookup uses the compiled directory in release packages. C source, test fixtures, verification scripts, benchmarks, build tools and `build/tool-cache/` stay out of the package. The Windows startup and shutdown launchers need only `scripts/stop-pinory.ps1`; do not copy all of `scripts/`.
 
-`resources/browser` is a built-in lazy system plugin and must be included with `resources/`. Do not bundle Chrome or fingerprint-chromium with Pinory; the plugin detects an installed browser or downloads its pinned Windows x64/Linux x64 backend only after an explicitly confirmed plugin action. Docker must persist `PINORY_RUNTIME_DIR` (the release compose uses `/data/runtime`) separately from the project/user data tree.
+Packaged Apps, plugins and their shared runtime must not load excluded `app/` source files. Reusable extension helpers live in `resources/extension-runtime/`; Core may reuse them, but they must not load Core implementations. Host authorization, isolation, sessions and model orchestration stay in Core. App business code stays in its own package. Type-only references to host declarations are erased before execution and do not supply runtime implementations.
+
+Every server build runs `scripts/check-extension-boundaries.mjs`, which checks executable dependencies including transitive re-exports. Verify the actual release layout with `node tests/verification/verify-production-apps.mjs`: it starts the compiled server without an `app/` directory, initializes both Apps through MCP, reads their UI resources and exercises file preview/download and task storage. Docker runs the same verification against its final runtime filesystem before publishing the image.
+
+`resources/extensions/pinory-browser` is a built-in lazy system plugin and must be included with `resources/`. Do not bundle Chrome, managed Chromium, or fingerprint-chromium with Pinory. The plugin uses an installed Chrome/Chromium when available; ordinary `chrome` mode downloads Playwright Chromium to `PINORY_RUNTIME_DIR/browsers/chromium` on the first confirmed launch, while fingerprint-chromium downloads its pinned, SHA-256-verified Windows x64/Linux x64 build when explicitly requested. Docker must persist `PINORY_RUNTIME_DIR` (the release compose uses `/data/runtime`) separately from the project/user data tree.
 
 Do not exclude `resources/extensions/mempalace/vendor` from the Windows package when it is present, but treat it as MemPalace's Python package dependency area, not as a language runtime. Python itself belongs in `runtime/python` for portable starts, or comes from the system `PATH` when no bundled runtime is used. The plugin can still be overridden with `plugins.entries.mempalace.config.command`.
 
@@ -92,7 +103,7 @@ Do not exclude `resources/tools/` either. It carries the packaged `fd` and `rg` 
 `fd` and `rg` should not be downloaded on every package build. The packaging script uses this persistent build cache:
 
 ```text
-release/tool-cache/pi-coding-agent/win32/bin/
+build/tool-cache/pi-coding-agent/win32/bin/
 ```
 
 The first package build may populate that cache from a real system install, by using `pi-coding-agent`'s `ensureTool()`, or by falling back to GitHub release asset downloads when the GitHub API is rate-limited. Later builds copy the cached binaries into:
@@ -259,7 +270,7 @@ The script:
 - builds and exports the image inside WSL, so the tar does not consume F: drive space;
 - uploads to a `.new` path and verifies its byte size before loading it;
 - uses `sudo` only for Docker operations and the atomic image tar replacement;
-- verifies the running container and `/app/docs/README.md`;
+- verifies the running container, `/app/docs/README.md`, and `/api/health` before completing the update;
 - restores the previous image tag and container if the new container fails verification;
 - removes WSL credentials, temporary tar files, failed uploads, and the replaced Pinory image.
 
@@ -271,6 +282,67 @@ $env:PINORY_NAS_PASSWORD = "<password>"
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy-nas.ps1
 Remove-Item Env:PINORY_NAS_PASSWORD
 ```
+
+An existing SSH key can be used instead of a password. `SshIdentityFile` is a
+path inside the selected WSL distribution. Root SSH needs no `sudo`; other
+key-authenticated accounts must already have passwordless Docker deployment
+access through `sudo`:
+
+```powershell
+powershell -File scripts\deploy-nas.ps1 -NasUser root `
+  -NasEndpoint 100.87.243.39 -SshIdentityFile /root/.ssh/id_ed25519_1panel
+```
+
+### Explicit extension data migration
+
+When updating an installation that still has the former unprefixed extension
+data directories, add `-MigrateExtensionData`. This is a one-time, explicit
+maintenance operation; Pinory does not look up old directories at runtime.
+
+```powershell
+powershell -File scripts\deploy-nas.ps1 -NasUser root `
+  -NasEndpoint 100.87.243.39 -SshIdentityFile /root/.ssh/id_ed25519_1panel `
+  -MigrateExtensionData
+```
+
+The migration script is `scripts/migrate-nas-extension-data.py`. Its `plan`
+command is read-only. It reads registered projects from `userdata/projects.json`
+and maps their container `/data/...` paths to the NAS `userdata` volume. Projects
+outside that volume, linked data roots, duplicate identities, and conflicting
+destination directories are rejected for explicit resolution.
+
+After upload and image loading, deployment stops the containers, backs up all
+of `userdata`, and migrates the existing directories:
+
+| Former directory under `.pi/data/` | Current directory |
+| --- | --- |
+| `mempalace` | `plugin.mempalace` |
+| `pi-secrets-local` | `plugin.pi-secrets-local` |
+| `pi-browser-automation` / `pinory-browser` | `plugin.pinory-browser` |
+| `pi-channels` | `plugin.pi-channels` |
+| `pi-knowledge` | `plugin.pi-knowledge` |
+| `pi-tasks` / `pinory-tasks` | `app.pinory-tasks` |
+| `weidian-price-update` | `skill.weidian-price-update` |
+| `workflow-inputs` | `plugin.pinory-browser/workflow-inputs` |
+
+The script also moves task enable/config entries from `plugins.entries.pi-tasks`
+to `apps.entries.pinory-tasks`, renames browser entries to
+`plugins.entries.pinory-browser`, and updates affected configuration and installed
+Skill path references. Unrelated settings and business workflow definitions stay
+intact. Credentials are never decrypted or printed. Unmodified data files,
+including browser Profiles, are verified with SHA-256 checksums before startup.
+
+Backups remain under `<NasDeployDir>/backups/extension-data-<timestamp>-<id>/`:
+`userdata.tar` contains the original volume, `migration.json` records the changes,
+and `image-tag` names the retained Docker image. A failed deployment stops the
+new container, restores the original userdata and image, then starts the previous
+version. It preserves failed-version data as `failed-userdata` in the backup.
+
+For an intentional later rollback, stop the compose services first, run the
+saved script's `rollback` command with `--deploy-dir` and `--backup-dir`, restore
+the saved image tag to the image configured in compose, then run
+`docker compose up -d`. Rollback replaces the active userdata with the backup;
+changes made after the update remain in `failed-userdata` for separate recovery.
 
 Useful overrides:
 

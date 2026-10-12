@@ -1,12 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
+import { extensionDataPath } from "../../../resources/extension-runtime/extension-data.ts";
 
 test("core Worker replays an isolated local workflow and resumes manual handoff without duplicate steps", { skip: process.env.PINORY_BROWSER_E2E !== "1", timeout: 180000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-browser-e2e-")), saved: any[] = [];
+  const dataRoot = extensionDataPath(root, "pinory-browser");
   const previousHome = process.env.PINORY_HOME;
   process.env.PINORY_HOME = join(root, "home");
   const { browserCall, browserMcpConnection, browserPanelCall, stopBrowserServices } = await import("./service.ts");
@@ -14,6 +17,8 @@ test("core Worker replays an isolated local workflow and resumes manual handoff 
   const { listMcpRuntimes } = await import("../mcp-runtime-registry.ts");
   const { getSecurityRuntime } = await import("../security/runtime.ts");
   const { withSecurityContext } = await import("../security/context.ts");
+  const { browserRoot } = await import("./plan.ts");
+  const { handleBrowserPanelRequest } = await import(pathToFileURL(join(browserRoot, "lib", "browser-panel.mjs")).href);
   const server = createServer(async (req, res) => {
     if (req.url === "/save" && req.method === "POST") {
       let data = ""; for await (const chunk of req) data += chunk; saved.push(JSON.parse(data)); res.end("{}"); return;
@@ -34,6 +39,12 @@ test("core Worker replays an isolated local workflow and resumes manual handoff 
     const connection = browserMcpConnection(root); await connection.connect(); assert.equal((await connection.listTools()).length, 58); await connection.close();
     assert.equal(listMcpRuntimes({ cwd: root }).filter(r => r.pluginId === "pinory-browser").length, 1);
     const view = await browserPanelCall(root, "fixture-viewer", "bootstrap"); assert.ok(view.view.image.startsWith("data:image/jpeg"));
+    // Core returns images inline. The extension panel's file response must use its own private data root too.
+    const media = await handleBrowserPanelRequest({ projectDir: root, sessionId: "media-fixture", action: "bootstrap" });
+    const mediaDir = join(dataRoot, "ui-panels", "browser", "media-fixture");
+    assert.ok(existsSync(join(mediaDir, media.view.mediaPath)));
+    await handleBrowserPanelRequest({ projectDir: root, sessionId: "media-fixture", action: "close_panel" });
+    assert.equal(existsSync(join(root, ".pi", "data", "pinory-browser")), false);
     await new Promise(r => setTimeout(r, 1600));
     await browserPanelCall(root, "fixture-viewer", "take_control");
     const denied = await browserCall(root, "browser_state", { session: "local-fixture" }); assert.equal(denied.isError, true);
@@ -46,10 +57,10 @@ test("core Worker replays an isolated local workflow and resumes manual handoff 
     const run = await call("workflow_replay", { session: "local-fixture", name: "local-fixture", parameters: { value: "local-fixture-value" }, confirmSensitive: true });
     assert.equal(run.status, "completed");
     assert.deepEqual(saved, [{ value: "local-fixture-value" }]);
-    const disk = JSON.parse(readFileSync(join(root, ".pi/data/pinory-browser/workflow-runs", `${run.runId}.json`), "utf8"));
+    const disk = JSON.parse(readFileSync(join(dataRoot, "workflow-runs", `${run.runId}.json`), "utf8"));
     assert.equal(disk.status, "completed");
     await call("browser_stop", { session: "local-fixture", confirm: true });
-    const registry = JSON.parse(readFileSync(join(root, ".pi/data/pinory-browser/runtimes.json"), "utf8")); assert.equal(Object.keys(registry.runtimes).length, 0);
+    const registry = JSON.parse(readFileSync(join(dataRoot, "runtimes.json"), "utf8")); assert.equal(Object.keys(registry.runtimes).length, 0);
     // Pause in the middle of an already-running workflow, then resume the same
     // run without repeating its first click. All writes remain local fixtures.
     await call("browser_launch", { session: "handoff", accountId: "default", headed: false, url: `${base}/fixture`, confirm: true });
@@ -57,7 +68,7 @@ test("core Worker replays an isolated local workflow and resumes manual handoff 
       { id: "before", type: "click", selector: "input" }, { id: "pause", type: "wait", milliseconds: 10000 }, { id: "after", type: "assertExists", selector: "input" }
     ] } });
     const original = call("workflow_replay", { session: "handoff", name: "handoff", confirmSensitive: true });
-    const runDir = join(root, ".pi/data/pinory-browser/workflow-runs"), deadline = Date.now() + 10000;
+    const runDir = join(dataRoot, "workflow-runs"), deadline = Date.now() + 10000;
     while (!readdirSync(runDir).filter(file => file.endsWith(".json")).some(file => {
       const record = JSON.parse(readFileSync(join(runDir, file), "utf8"));
       return record.workflow === "handoff" && record.status === "running" && record.completedSteps >= 1;
@@ -72,7 +83,7 @@ test("core Worker replays an isolated local workflow and resumes manual handoff 
     await browserPanelCall(root, "pause-viewer", "release_control");
     const resumed = await call("workflow_resume", { session: "handoff", runId: waiting.runId, action: "retry", confirm: true, confirmSensitive: true });
     assert.equal(resumed.runId, waiting.runId); assert.equal(resumed.status, "completed");
-    const resumedRecord = JSON.parse(readFileSync(join(root, ".pi/data/pinory-browser/workflow-runs", `${resumed.runId}.json`), "utf8"));
+    const resumedRecord = JSON.parse(readFileSync(join(dataRoot, "workflow-runs", `${resumed.runId}.json`), "utf8"));
     assert.equal(resumedRecord.steps.filter((s: any) => s.id === "before").length, 1);
     const broker = getSecurityRuntime(root).broker;
     const grant = broker.addGrant({ effect: "allow", scope: "project", capability: "browser.control", principalId: "*", projectId: root });

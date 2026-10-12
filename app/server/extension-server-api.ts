@@ -1,5 +1,3 @@
-import { statSync } from "node:fs";
-import { pathToFileURL } from "node:url";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { agentDir } from "../core/paths.ts";
 import { resolveExecutionContext } from "../core/execution-policy.ts";
@@ -7,22 +5,9 @@ import { readProjectRuntimeSettings } from "../core/project-settings.ts";
 import { resolveExtensionRuntimeEntry } from "../core/extension-assets.ts";
 import { currentSecurityContext, withSecurityContext, type SecurityExecutionContext } from "../core/security/context.ts";
 import type { DirectoryAccessScope, ExtensionDataScope } from "../shared/extension-scope.ts";
-import { createExtensionHostApi, type ExtensionServerApiHandler, type ExtensionServerApiRequest } from "../core/extension-host-api.ts";
+import { callExtensionModuleJson, forwardExtensionHttp, disposeExtensionModules } from "../core/extension-module-host.ts";
 import { discoverExtensionResources } from "../core/extension-discovery.ts";
 import type { JsonValue } from "../core/types.ts";
-import { isSameOrInsideDirectory } from "../core/path-utils.ts";
-
-type ExtensionServerApiModule = {
-  [name: string]: unknown;
-};
-
-type LoadedExtensionServerApiModule = {
-  entryPath: string;
-  modulePromise: Promise<ExtensionServerApiModule>;
-};
-
-const moduleCache = new Map<string, LoadedExtensionServerApiModule>();
-const moduleGenerations = new Map<string, number>();
 
 export async function callExtensionServerApi(options: {
   projectDir: string;
@@ -40,22 +25,10 @@ export async function callExtensionServerApi(options: {
   const execution = serverApiExecutionContext(options, binding, kind);
   return await withSecurityContext(execution, async () => {
     execution.signal?.throwIfAborted();
-    const moduleValue = await loadExtensionServerApiModule(binding.entryPath);
-    execution.signal?.throwIfAborted();
     options.validate?.();
-    const handler = moduleValue[binding.api.handler];
-    if (typeof handler !== "function") {
-      throw new Error(`${options.extensionId}.${options.apiId} handler export not found: ${binding.api.handler}`);
-    }
-    const hostApi = createExtensionHostApi({ extensionId: options.extensionId, cwd: options.projectDir, extensionKind: kind });
-    return await (handler as ExtensionServerApiHandler)({
-      body: options.body,
-      signal: options.signal,
-      context: {
-        projectDir: options.projectDir, agentDir, extensionId: options.extensionId,
-        apiId: options.apiId, extensionKind: kind, pinory: hostApi
-      }
-    });
+    return await callExtensionModuleJson({ projectDir: options.projectDir, extensionId: options.extensionId, extensionKind: kind,
+      packagePath: binding.packagePath, apiId: options.apiId, entry: binding.entryPath, handler: binding.api.handler,
+      mode: "json", context: execution }, options.body);
   });
 }
 
@@ -83,23 +56,9 @@ export async function callExtensionHttpApi(options: {
   const execution = serverApiExecutionContext(options, binding, kind);
   await withSecurityContext(execution, async () => {
     execution.signal?.throwIfAborted();
-    const moduleValue = await loadExtensionServerApiModule(binding.entryPath);
-    execution.signal?.throwIfAborted();
-    const handler = moduleValue[binding.api.handler];
-    if (typeof handler !== "function") throw new Error(`${options.extensionId}.${options.apiId} handler export not found: ${binding.api.handler}`);
-    const abort = () => options.response.destroy();
-    execution.signal?.addEventListener("abort", abort, { once: true });
-    options.response.once("close", () => execution.signal?.removeEventListener("abort", abort));
-    const hostApi = createExtensionHostApi({ extensionId: options.extensionId, cwd: options.projectDir, extensionKind: kind });
-    await (handler as (request: ExtensionServerApiRequest) => Promise<void> | void)({
-      body: {},
-      context: {
-        projectDir: options.projectDir, agentDir, extensionId: options.extensionId,
-        apiId: options.apiId, extensionKind: kind, pinory: hostApi,
-        request: options.request, response: options.response, url: options.url,
-        onResourcesChanged: options.onResourcesChanged
-      }
-    });
+    await forwardExtensionHttp({ projectDir: options.projectDir, extensionId: options.extensionId, extensionKind: kind,
+      packagePath: binding.packagePath, apiId: options.apiId, entry: binding.entryPath, handler: binding.api.handler,
+      mode: "http", context: execution, onResourcesChanged: options.onResourcesChanged }, options.request, options.response, options.url);
   });
 }
 
@@ -132,31 +91,11 @@ function findExtensionServerApi(projectDir: string, id: string, apiId: string, k
   const manifest = resource.manifest;
   const api = manifest.serverApis[apiId];
   if (!api) throw new Error('Extension server API not found: ' + kind + ':' + id + '.' + apiId);
-  return { api, extensionName: manifest.name, directoryAccess: manifest.directoryAccess, dataScopes: manifest.dataScopes, installationScope: resource.scope, entryPath: resolveExtensionRuntimeEntry(resource.path, api.entry).entryPath };
+  return { api, packagePath: resource.path, extensionName: manifest.name, directoryAccess: manifest.directoryAccess, dataScopes: manifest.dataScopes, installationScope: resource.scope, entryPath: resolveExtensionRuntimeEntry(resource.path, api.entry).entryPath };
 }
 
-function loadExtensionServerApiModule(entryPath: string): Promise<ExtensionServerApiModule> {
-  const cached = moduleCache.get(entryPath);
-  if (cached) return cached.modulePromise;
-  const moduleUrl = new URL(pathToFileURL(entryPath).href);
-  moduleUrl.searchParams.set("v", `${statSync(entryPath).mtimeMs}-${moduleGenerations.get(entryPath) ?? 0}`);
-  const modulePromise = import(moduleUrl.href)
-    .then((moduleValue) => moduleValue as ExtensionServerApiModule)
-    .catch((error: unknown) => {
-      moduleCache.delete(entryPath);
-      moduleGenerations.set(entryPath, (moduleGenerations.get(entryPath) ?? 0) + 1);
-      throw error;
-    });
-  moduleCache.set(entryPath, { entryPath, modulePromise });
-  return modulePromise;
-}
-
-export function invalidateExtensionServerApiModules(extensionPath: string): void {
-  for (const [entryPath] of moduleCache) {
-    if (!isSameOrInsideDirectory(extensionPath, entryPath)) continue;
-    moduleCache.delete(entryPath);
-    moduleGenerations.set(entryPath, (moduleGenerations.get(entryPath) ?? 0) + 1);
-  }
+export async function invalidateExtensionServerApiModules(extensionPath: string): Promise<void> {
+  await disposeExtensionModules(extensionPath);
 }
 
 function assertHostExecution(runner: string | undefined): void {

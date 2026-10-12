@@ -37,6 +37,9 @@ type Origin = ExtensionOriginOptions & ExtensionAgentOrigin & { context: unknown
 type Work = ExtensionWork & { controller: AbortController; abort?: () => Promise<void>; emit: () => void };
 const works = new Map<string, Work>(), origins = new Map<string, Origin>(), activeSessions = new Set<string>();
 const active = (work: Work) => ["queued", "running", "cancelling"].includes(work.status);
+export function hasActiveExtensionWork(extensionId: string, extensionKind: "app" | "plugin", projectDir?: string): boolean {
+  return [...works.values()].some(work => active(work) && work.extensionId === extensionId && work.extensionKind === extensionKind && (!projectDir || pathKey(projectDir) === pathKey(work.projectDir)));
+}
 function snapshotOrigin(options: ExtensionOriginOptions): Origin {
   if ((options.sessionId !== undefined && (typeof options.sessionId !== "string" || !options.sessionId.trim())) ||
       (options.createSession !== undefined && typeof options.createSession !== "boolean")) throw new Error("Invalid Agent target");

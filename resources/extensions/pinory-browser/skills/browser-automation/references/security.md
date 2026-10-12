@@ -1,0 +1,29 @@
+# Browser Automation Security
+
+- Ask for confirmation before creating or deleting a browser identity.
+- Ask before login, form submission, upload, delete, publish, purchase, or payment actions.
+- Never place passwords, cookies, tokens, or authenticated proxy URLs in account records or workflows. Store repeat-use login values in a trusted Secret Provider and keep only the exact SecretRef in workflow parameters.
+- Strongly prefer provider-backed or environment-referenced sensitive input. Provider-backed input requires `sensitive=true`, `confirm=true`, the current Pinory `secret.use` policy, and a short-lived lease. The host supplies the runtime's Broker identity; consumers do not declare dependencies on a credential plugin or list credentials in their manifest. Each request still validates runtime, reference, selected field, and operation. Do not expose a tool that reads or returns the secret value to the model.
+- If the user explicitly insists on a literal sensitive value, require `allowPlaintext=true` and `confirm=true` for direct input, or `allowPlaintextSensitive=true` and `confirmSensitive=true` for a runtime workflow parameter. Warn that plugin persistence is redacted but the chat/MCP request path receives the literal.
+- Reuse a fixed authenticated Profile before requesting a credential. Resolve a login SecretRef only after confirming that the current page is the expected login form; release the lease after the one input action.
+- When a user names a local credential (for example, “微店登录”), call `local_credentials_get({ label: "微店登录" })` first; use `local_credentials_find` only for fuzzy discovery. The lookup returns a SecretRef, never a password. Omitted scope uses project -> global precedence. A locked lookup waits for the user's master password in the host dialog, then continues automatically; never ask for plaintext as a workaround. A fuzzy result can include unsearched locked layers; use exact-name lookup to resolve precedence. Never read/decrypt vault files. Accounts follow the same precedence; explicit scopes are strict, and Profile belongs to the matched scope.
+- Pinory distinguishes permission to use credentials from unlocking their Provider. If approval is required, its dialog can also unlock the necessary store. If permission already exists or the project is fully trusted, a locked Provider still shows an unlock-only dialog; unlocking never adds a permission grant. Wrong passwords leave the operation waiting for retry; cancellation or expiry stops it. The Provider owns password checking and store selection; Core does not contain local-vault logic.
+- Remembered `secret.use` approval covers the requesting owner's credential category across references, fields, operations and websites. Project approval survives later tasks; task approval ends with its task, and once approval covers only the individual request. This does not extend to another owner or project. The browser still reads and rechecks the active document/iframe origin before and during input. Each input has a fresh single-use nonce and short-lived lease. Workflow scopes close on completion, failure, cancellation, or handoff; a resumed run reuses only permissions that remain valid. Host task metadata stays outside model arguments.
+- For a login entry, use `phone: {secretRef: ref, field: "username"}` and `password: {secretRef: ref, field: "secret"}`. SecretRef contains only `source`, `provider`, and `id`; `field` must be beside `secretRef`, never inside it. `phone` and `password` are parameter names, not credential fields. Unknown fields are rejected before browser input; do not fall back to plaintext or default both fields to the password.
+- Authenticated HTTP(S) proxy URLs may exist only in an uppercase environment variable named by `proxyRef`. The runtime exposes only an ephemeral `127.0.0.1` gateway URL to Chrome and fails closed when the reference is missing or invalid.
+- `proxyServer` is credential-free. Authenticated SOCKS proxies are not supported by the local gateway.
+- Proxied launches disable QUIC and non-proxied WebRTC UDP, but this is not proof against DNS, WebRTC, IP, TLS, HTTP/2, or provider-specific leaks. Test the intended stable provider with a disposable Profile before attaching it to a real account.
+- Use one fixed Profile, fingerprint seed, and stable proxy for each logged-in account.
+- Empty or omitted `allowedDomains` means unrestricted. Sensitive accounts require a non-empty exact-host allowlist; subdomains are included, and wildcards, URLs, ports, or top-level suffixes are invalid.
+- Keep target domains within the user's authorized scope.
+- Treat screenshots, HAR files, recordings, and browser profiles as sensitive data.
+
+## Detection Testing
+
+- Never run fingerprint, bot-detection, API-hook, request-replay, or multi-backend comparison experiments in a real authenticated account Profile by default.
+- Merely loading an authenticated page can trigger device binding, risk scoring, forced verification, rate limits, or account suspension. Read-only navigation is not risk-free.
+- Use public detection sites, logged-out public pages, offline script analysis, or a dedicated disposable test account first.
+- Do not copy production cookies or tokens into a test Profile.
+- For an authenticated site that has no safe public path, prefer user-driven browsing in the account's existing stable Profile with passive network/script recording only. Do not inject hooks, change the fingerprint, replay requests, or switch browser backends.
+- Any experiment against an authenticated account requires the user to name the account and explicitly confirm the exact site, Profile, browser backend, and test actions after being warned about lockout or suspension risk.
+- Stop immediately on CAPTCHA, device verification, login challenge, unusual security notice, rate limit, or session invalidation. Do not retry automatically.

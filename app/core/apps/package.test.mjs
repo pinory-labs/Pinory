@@ -121,21 +121,51 @@ test("both real App packages discover and execute independently in global and pr
     assert.equal((await rpc({ action: "read-config" })).tasks.find(item => item.id === todo.id).kind, "todo");
     const rejected = await client.callTool({name:"tasks.manage",arguments:{action:"not-an-action"}}); assert.equal(rejected.isError,true);
     const due = await rpc({action:"create-task",draft:{title:"Due "+scope,mode:"agent",prompt:"Stub",scheduleKind:"once",onceAt:"2020-01-01T00:00:00Z",delivery:"headless"}});
+    const dueTask = due.tasks.find(item => item.title === "Due " + scope);
+    assert.ok(dueTask);
     const registry = globalThis.__pinoryExtensionHostApi;
-    let command;
+    let agentRequest;
+    let executionRequest;
     globalThis.__pinoryExtensionHostApi = { get(options) {
       const api = registry.get(options);
-      return { ...api, security: { ...api.security, enforceExecution: async () => {}, runCommand: async request => {
-        command = request; return { code: 0, signal: null, stdout: "Stub complete", stderr: "", timedOut: false };
-      } } };
+      return {
+        ...api,
+        security: {
+          ...api.security,
+          enforceExecution: async request => { executionRequest = request; }
+        },
+        agent: {
+          ...api.agent,
+          start: async request => {
+            agentRequest = request;
+            const work = {
+              id: "packaged-work",
+              projectDir: project,
+              extensionId: "pinory-tasks",
+              extensionKind: "app",
+              sessionId: request.sessionId,
+              status: "completed",
+              context: {},
+              result: { content: [{ type: "text", text: "Stub complete" }] }
+            };
+            request.onUpdate?.(work);
+            return work;
+          }
+        }
+      };
     } };
     try {
       await runtime[service.start]({ cwd: project });
       const deadline = Date.now() + 5000;
-      while (!command) { assert.ok(Date.now() < deadline, "Packaged scheduler did not run"); await delay(10); }
-      assert.equal(command.arguments[0], join(packages.get("pinory-tasks"), "node_modules/@earendil-works/pi-coding-agent/dist/cli.js"));
+      while (!agentRequest) { assert.ok(Date.now() < deadline, "Packaged scheduler did not run"); await delay(10); }
+      assert.equal(agentRequest.createSession, true);
+      assert.match(agentRequest.sessionId, new RegExp(`^pi-tasks-.*-${dueTask.id}$`));
+      assert.match(agentRequest.text, /Stub/);
+      assert.equal(executionRequest.capability, "background-task");
+      assert.equal(executionRequest.resourceKind, "task");
+      assert.equal(executionRequest.taskId, dueTask.id);
     } finally { await runtime[service.stop]({ cwd: project }); globalThis.__pinoryExtensionHostApi = registry; }
-    await rpc({action:"delete-task",taskId:due.tasks.find(item=>item.title==="Due "+scope).id}); await client.close();
+    await rpc({action:"delete-task",taskId:dueTask.id}); await client.close();
   }
 });
 test("the documented example packages, serves standard MCP resources and preserves data on uninstall", async () => {

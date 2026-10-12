@@ -1,0 +1,103 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
+import { createNetworkMcpClient } from "./mcp-network-client.ts";
+
+async function fixture(options: { resources?: boolean; subscribe?: boolean; brokenTools?: boolean } = {}) {
+  const methods: string[] = [];
+  const handler = createMcpHandler(() => {
+    const server = new McpServer({ name: "capability-fixture", version: "1.0.0" }, {
+      supportedProtocolVersions: ["2026-07-28"],
+      capabilities: options.subscribe ? { resources: { subscribe: true } } : {},
+    });
+    if (options.resources) server.registerResource("data", "fixture://data", { mimeType: "text/plain" }, uri => ({
+      contents: [{ uri: uri.href, mimeType: "text/plain", text: "Readable without subscriptions" }],
+    }));
+    if (options.brokenTools) server.registerTool("broken", { inputSchema: {} }, () => { throw new Error("Advertised tool failed"); });
+    return server;
+  }, { legacy: "reject", keepAliveMs: 0 });
+  const connection = await createNetworkMcpClient({ transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://fixture/mcp" }, async (input, init) => {
+    const request = new Request(input, init);
+    if (request.method === "POST") {
+      const message = await request.clone().json() as { method: string };
+      methods.push(message.method);
+      if (options.brokenTools && message.method === "tools/list") return new Response(JSON.stringify({
+        jsonrpc: "2.0", id: (await request.clone().json()).id, error: { code: -32601, message: "Declared tools/list is broken" },
+      }), { headers: { "content-type": "application/json" } });
+    }
+    return handler.fetch(request);
+  });
+  await connection.connect();
+  return { connection, methods };
+}
+
+test("modern MCP discovery skips absent optional capabilities without breaking the connection", async () => {
+  const { connection, methods } = await fixture();
+  try {
+    assert.deepEqual(await connection.listTools(), []);
+    assert.deepEqual(await connection.listResources!(), { resources: [] });
+    await (await connection.listen!(["fixture://data"]))();
+    assert.deepEqual(methods, ["server/discover"]);
+  } finally { await connection.close(); }
+});
+
+test("resource discovery cancellation reaches the transport without replaying the request", async () => {
+  let enter!: () => void;
+  const entered = new Promise<void>(resolve => { enter = resolve; });
+  let transportCancelled = false, calls = 0;
+  const handler = createMcpHandler(() => {
+    const server = new McpServer({ name: "cancel-fixture", version: "1" }, { supportedProtocolVersions: ["2026-07-28"] });
+    server.registerResource("data", "fixture://data", {}, uri => ({ contents: [{ uri: uri.href, text: "data" }] }));
+    return server;
+  }, { legacy: "reject", keepAliveMs: 0 });
+  const connection = await createNetworkMcpClient({ transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://fixture/mcp" }, async (input, init) => {
+    const request = new Request(input, init);
+    if (request.method === "POST" && (await request.clone().json()).method === "resources/list") {
+      calls++; enter();
+      return new Promise<Response>((_, reject) => {
+        const abort = () => { transportCancelled = true; reject(request.signal.reason); };
+        if (request.signal.aborted) abort(); else request.signal.addEventListener("abort", abort, { once: true });
+      });
+    }
+    return handler.fetch(request);
+  });
+  try {
+    await connection.connect();
+    const controller = new AbortController();
+    const pending = connection.listResources!({ signal: controller.signal });
+    await entered; controller.abort();
+    await assert.rejects(pending);
+    assert.equal(transportCancelled, true);
+    assert.equal(calls, 1);
+  } finally { await connection.close(); }
+});
+
+test("modern MCP resources remain readable when subscription capability is absent", async () => {
+  const { connection, methods } = await fixture({ resources: true });
+  try {
+    assert.deepEqual(await connection.listTools(), []);
+    assert.equal((await connection.listResources!()).resources[0]?.uri, "fixture://data");
+    const [content] = (await connection.readResource!({ uri: "fixture://data" })).contents;
+    assert.ok(content && "text" in content);
+    assert.equal(content.text, "Readable without subscriptions");
+    await (await connection.listen!(["fixture://data"]))();
+    assert.equal(methods.includes("subscriptions/listen"), false);
+  } finally { await connection.close(); }
+});
+
+test("modern MCP opens and closes resource subscriptions when declared", async () => {
+  const { connection, methods } = await fixture({ resources: true, subscribe: true });
+  try {
+    const stop = await connection.listen!(["fixture://data"]);
+    assert.equal(methods.includes("subscriptions/listen"), true);
+    await stop();
+  } finally { await connection.close(); }
+});
+
+test("modern MCP does not hide failures of advertised interfaces", async () => {
+  const { connection, methods } = await fixture({ brokenTools: true });
+  try {
+    await assert.rejects(connection.listTools(), /Declared tools\/list is broken/);
+    assert.equal(methods.filter(method => method === "tools/list").length, 1);
+  } finally { await connection.close(); }
+});

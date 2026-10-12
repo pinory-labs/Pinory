@@ -15,7 +15,7 @@ Pinory 的知识库是系统插件 `pi-knowledge`。插件未启用时不会加�
 插件数据写入：
 
 ```text
-<project>\.pi\data\pi-knowledge
+<project>\.pi\data\plugin.pi-knowledge
 ```
 
 这里保存索引、片段、运行记录等缓存。源文件仍然是唯一可信数据，索引可以删除后重建。

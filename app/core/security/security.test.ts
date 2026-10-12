@@ -12,6 +12,8 @@ import { createJsonGrantStore } from "./store.ts";
 import { RunnerPiStdioTransport } from "./stdio-transport.ts";
 import { createJsonlAuditSink } from "./audit.ts";
 import { principalFingerprint, resourceFingerprint } from "./resources.ts";
+import { createPinoryEnvironment } from "../runtime-env.ts";
+import { runtimeGitDir } from "../paths.ts";
 
 function request(overrides: Partial<Parameters<CapabilityBroker["authorize"]>[0]> = {}) {
   return {
@@ -86,6 +88,27 @@ test("runner can execute an explicitly granted command", async () => {
     assert.deepEqual(JSON.parse(result.stdout), { managed: "1", backend: "restricted-local", required: "1" });
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Windows shell runner uses bundled GNU tools with a native parent PATH", {
+  skip: process.platform !== "win32" || !existsSync(join(runtimeGitDir, "bin", "bash.exe"))
+}, async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-bash-runner-"));
+  try {
+    const principal = createSystemPrincipal({ projectId: root, projectPath: root, sessionId: "bash-test", chain: [{ kind: "user", id: "bash-user" }] });
+    const broker = new CapabilityBroker({ policy: createDefaultSecurityPolicy([root]) });
+    broker.addGrant({ scope: "session", effect: "allow", capability: "process.shell", principalId: "bash-user", sessionId: "bash-test" });
+    const result = await new ExecutionRunner(broker).run({
+      executable: "find . -maxdepth 0; printf 'a\\nb\\n' | sort -r; command -v bash",
+      shell: true, cwd: root, principal,
+      env: createPinoryEnvironment() as Record<string, string>,
+      constraints: { roots: [root], timeoutMs: 15000 }
+    });
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(result.stdout.trim().split(/\r?\n/), [".", "b", "a", "/usr/bin/bash"]);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 

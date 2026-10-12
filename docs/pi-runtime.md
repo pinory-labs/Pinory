@@ -33,7 +33,6 @@ Pinory 直接复用 `@earendil-works/pi-coding-agent`、`pi-ai`、`pi-mcp`、`pi
 | Virtual models / classifier | `pinory.modelRouting` 可注册规则型 Virtual Model；默认关闭且零额外请求。Classifier 只有配置 `enabled: true` 才在虚拟模型路由中调用，每轮会增加一次分类请求，默认不启用 |
 | 缓存预热 | 宿主固定 `off`；保留普通 Provider 缓存利用 |
 | 独立 pi-mcp | 延迟连接仍由宿主管理；新版协议通过官方 SDK2 的隔离适配，详情见 `mcp.md` |
-| pi-durable | 无收费隔离恢复验证；不导入默认聊天路径、不迁移现有 JSONL |
 
 ## 新版入口取舍
 

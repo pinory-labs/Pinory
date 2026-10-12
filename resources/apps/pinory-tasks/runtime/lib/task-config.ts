@@ -7,11 +7,11 @@ import {
   type TaskExecutionMode, type TaskLoopPolicy, type Schedule, type TaskConditions,
 } from "./task-domain.ts";
 import { taskSettingsPath, writeTaskSettings } from "./task-settings.ts";
-import { channelDataPath } from "../../../../plugin-runtime/channel-data.ts";
+import { channelDataPath } from "../../../../extension-runtime/channel-data.ts";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { getPinoryHostApi, type ChannelNotificationTarget } from "../../../../plugin-runtime/pinory-host.ts";
+import { getPinoryHostApi, type ChannelNotificationTarget } from "../../../../extension-runtime/pinory-host.ts";
 
 type LoopControlAction = "pause" | "resume" | "cancel";
 

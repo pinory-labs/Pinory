@@ -31,8 +31,8 @@ export default defineConfig({
       let timer: ReturnType<typeof setTimeout> | undefined;
       let building = Promise.resolve();
       const appsRoot = normalizeWatchPath(resolve("resources/apps"));
-      const sdkRoot = normalizeWatchPath(resolve("resources/app-runtime"));
-      server.watcher.add([resolve("resources/apps"), resolve("resources/app-runtime")]);
+      const sdkRoot = normalizeWatchPath(resolve("resources/extension-runtime"));
+      server.watcher.add([resolve("resources/apps"), resolve("resources/extension-runtime")]);
       server.watcher.on("change", path => {
         const file = normalizeWatchPath(path);
         if ((file.startsWith(appsRoot + "/") && file.includes("/ui/") && !file.includes("/dist/")) || file.startsWith(sdkRoot + "/")) {

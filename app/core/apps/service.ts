@@ -7,35 +7,46 @@ import { createExtensionAuthorizer } from "../extension-authorization.ts";
 import { releaseExtensionViewOrigins } from "../extension-ai.ts";
 import { agentDir } from "../paths.ts";
 import type { AppConnection, AppDefinition, AppHostEvent } from "../../shared/apps.ts";
+import { pathKey } from "../path-utils.ts";
+import { beginExtensionDiagnostic, extensionDiagnostics, extensionRevision } from "../extension-diagnostics.ts";
+import { extensionModuleStatus } from "../extension-module-host.ts";
+import { reloadManagedExtension } from "../extension-lifecycle-coordinator.ts";
+import { hasActiveExtensionWork } from "../extension-ai.ts";
 export class AppUnavailable extends Error {}
 type Connection = {
   id: string; token: string; instanceId: string; projectDir: string; projectId: string; key: string; packageId: string;
   installedPath: string; definitionHash: string; controller: AbortController; expiresAt: number;
   listeners: Set<(event: AppHostEvent) => void>; uiTools: Record<string, unknown>[]; context: Record<string, unknown>;
   calls: Map<string, { resolve: (result: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>;
+  activeRequests: number;
+  revision: string;
 };
 const connections = new Map<string, Connection>();
 const runtimes = new Map<string, { owners: Set<string>; start: Promise<HostMcpConnection>; stops: (() => void)[]; listen?: () => Promise<void> }>();
 let expiryTimer: ReturnType<typeof setInterval> | undefined;
+const idleGraceMs = 90_000;
+// An attached event stream or running request owns the view. Timer delays must
+// not invalidate live views; the grace period applies only after detachment.
+const expired = (view: Connection) => !view.listeners.size && !view.activeRequests && view.expiresAt <= Date.now();
 const binding = (definition: AppDefinition) => { const { config: _, ...value } = definition; return JSON.stringify(value); };
 export function openAppConnection(projectDir: string, projectId: string, key: string): AppConnection {
   if (connections.size >= 256) throw new Error("Too many App views");
   const { definition, resource } = resolveApp(projectDir, key);
   const id = randomUUID(), token = randomBytes(32).toString("base64url");
   connections.set(token, { id, token, instanceId: id, projectDir, projectId, key, packageId: definition.packageId,
-    installedPath: resource.path, definitionHash: binding(definition), controller: new AbortController(), expiresAt: Date.now() + 90_000,
-    listeners: new Set(), uiTools: [], context: {}, calls: new Map() });
-  if (!expiryTimer) { expiryTimer = setInterval(() => { for (const item of connections.values()) if (item.expiresAt <= Date.now()) closeAppConnection(item.token); }, 30_000); expiryTimer.unref(); }
+    installedPath: resource.path, definitionHash: binding(definition), controller: new AbortController(), expiresAt: Date.now() + idleGraceMs,
+    listeners: new Set(), uiTools: [], context: {}, calls: new Map(), activeRequests: 0, revision: extensionRevision(resource.path) });
+  if (!expiryTimer) { expiryTimer = setInterval(() => { for (const item of connections.values()) if (expired(item)) closeAppConnection(item.token); }, 30_000); expiryTimer.unref(); }
   return { token, instanceId: id, definition, sourceUrl: `/api/apps/view/${id}/?projectId=${encodeURIComponent(projectId)}` };
 }
 export function getAppConnection(token: string): Connection {
   const connection = connections.get(token);
-  if (!connection || connection.expiresAt <= Date.now()) { closeAppConnection(token); throw new AppUnavailable("应用连接已失效，请重新打开"); }
+  if (!connection || expired(connection)) { closeAppConnection(token); throw new AppUnavailable("应用连接已失效，请重新打开"); }
   try {
     const current = resolveApp(connection.projectDir, connection.key);
     if (current.resource.path !== connection.installedPath || binding(current.definition) !== connection.definitionHash) throw new Error("changed");
   } catch { closeAppConnection(token); throw new AppUnavailable("应用已更新或停用，请重新打开"); }
-  connection.expiresAt = Date.now() + 90_000;
+  connection.expiresAt = Date.now() + idleGraceMs;
   return connection;
 }
 export function getAppConnectionById(id: string): Connection {
@@ -60,16 +71,49 @@ export function closeAppConnection(token: string): void {
 export function invalidateAppConnections(packageId?: string, projectDir?: string, appKey?: string) {
   for (const connection of connections.values()) if ((!packageId || packageId === connection.packageId) && (!projectDir || projectDir === connection.projectDir) && (!appKey || appKey === connection.key)) closeAppConnection(connection.token);
 }
+export function assertAppPackageReloadable(packagePath: string): void {
+  for (const view of connections.values()) if (pathKey(view.installedPath) === pathKey(packagePath)) {
+    if ((view.context.structuredContent as Record<string, unknown> | undefined)?.dirty) throw new Error("应用有未保存的修改，请先保存或放弃修改");
+    if (view.activeRequests || view.calls.size) throw new Error("应用正在执行操作，请等待完成后重载");
+  }
+}
+export function beginAppOperation(token: string) {
+  const view = getAppConnection(token); view.activeRequests++;
+  const done = beginExtensionDiagnostic(view.projectDir, view.installedPath, "mcp", view.revision, view.id);
+  let finished = false;
+  return (status: "succeeded" | "failed" | "cancelled") => { if (!finished) { finished = true; view.activeRequests--; view.expiresAt = Date.now() + idleGraceMs; done(status); } };
+}
+export function appDiagnostics(projectDir: string, instanceId: string) {
+  const view = getAppConnectionById(instanceId); if (pathKey(view.projectDir) !== pathKey(projectDir)) throw new AppUnavailable("App view belongs to another project");
+  return { packageId: view.packageId, packageVersion: appView(instanceId).definition.packageVersion, instanceId,
+    revision: extensionRevision(view.installedPath), uiRevision: view.revision, runtimes: extensionModuleStatus(view.installedPath).instances,
+    records: extensionDiagnostics(projectDir, view.installedPath) };
+}
+export async function reloadAppInstance(projectDir: string, instanceId: string, discardDirty = false) {
+  const view = getAppConnectionById(instanceId); if (pathKey(view.projectDir) !== pathKey(projectDir)) throw new AppUnavailable("App view belongs to another project");
+  const current = appView(instanceId);
+  const previousContext = view.context;
+  if (discardDirty) view.context = { ...view.context, structuredContent: { ...(view.context.structuredContent as Record<string, unknown>), dirty: false } };
+  const done = beginExtensionDiagnostic(projectDir, view.installedPath, "reload", extensionRevision(view.installedPath), view.id);
+  try {
+    assertAppPackageReloadable(view.installedPath);
+    if (hasActiveExtensionWork(view.packageId, "app", current.resource.scope === "project" ? projectDir : undefined)) throw new Error("应用发起的 Agent 工作尚未结束");
+    await reloadManagedExtension({ projectDir, scope: current.resource.scope === "project" ? "project" : "global", extensionId: view.packageId, extensionKind: "app", extensionPath: view.installedPath });
+    done("succeeded"); return { status: "reloaded", packageId: view.packageId };
+  } catch (error) { view.context = previousContext; done("failed"); throw error; }
+}
 export function subscribeApp(token: string, listener: (event: AppHostEvent) => void) {
   const connection = getAppConnection(token); connection.listeners.add(listener);
-  return () => { connection.listeners.delete(listener); };
+  return () => {
+    if (connection.listeners.delete(listener) && !connection.listeners.size) connection.expiresAt = Date.now() + idleGraceMs;
+  };
 }
 export function disconnectAppUi(token: string): void {
-  const view = connections.get(token); if (!view) return;
+  const view = connections.get(token); if (!view || view.listeners.size) return;
   view.uiTools = [];
   for (const call of [...view.calls.values()]) call.reject(new AppUnavailable("App UI disconnected; operation was not replayed"));
 }
-export async function appMcp(token: string): Promise<HostMcpConnection> {
+export async function appMcp(token: string, signal?: AbortSignal): Promise<HostMcpConnection> {
   const connection = getAppConnection(token), { definition, resource } = appView(connection.id);
   const configured = resource.manifest.mcp!.servers[definition.server]!;
   const config = { ...configured, ...(configured.entry ? { entry: resolveExtensionRuntimeEntry(resource.path, configured.entry).entryPath } : {}),
@@ -95,7 +139,16 @@ export async function appMcp(token: string): Promise<HostMcpConnection> {
     runtimes.set(id, slot); runtime = slot;
   }
   runtime.owners.add(token);
-  const client = await runtime.start; getAppConnection(token); return client;
+  const client = await waitForAppRuntime(runtime.start, signal); getAppConnection(token); return client;
+}
+function waitForAppRuntime<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
 }
 export function listAppViews(projectDir: string) {
   return [...connections.values()].filter(view => view.projectDir === projectDir).flatMap(view => {

@@ -1,0 +1,30 @@
+{
+  "id": "pinory-browser",
+  "name": "Pinory Browser",
+  "description": "Browser automation tools and the browser-automation Skill.",
+  "version": "0.22.4",
+  "lifecycle": "lazy",
+  "directoryAccess": "unrestricted",
+  "dataScopes": ["project", "global", "system"],
+  "skills": ["./skills"],
+  "mcp": {
+    "servers": {
+      "browser": {
+        "transport": "stdio",
+        "command": "node",
+        "args": ["./mcp/server.mjs"],
+        "cwd": ".",
+        "toolLoading": "deferred",
+        "requestTimeoutMs": 120000,
+        "connectionTimeoutMs": 30000,
+        "idleTimeoutMs": 120000,
+        "toolTimeouts": {
+          "workflow_replay": 3660000,
+          "workflow_resume": 3660000,
+          "fingerprint_seed_search": 600000,
+          "canvas_consistency_probe": 600000
+        }
+      }
+    }
+  }
+}

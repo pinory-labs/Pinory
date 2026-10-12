@@ -1,4 +1,4 @@
-import { computed, onScopeDispose, ref, watch, type Ref } from "vue";
+import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from "vue";
 import type { AppNavigation, AppWorkspaceTab } from "../../shared/apps";
 import type { AppConnection, AppDefinition } from "./types";
 
@@ -25,6 +25,10 @@ export function useAppWorkspace(options: {
   }
   const appDirty = ref<Record<string, boolean>>({});
   const closeConfirmAppKey = ref("");
+  const appConfirmAction = ref<"close" | "refresh" | "reload">("close");
+  const appBusy = ref(false);
+  const appDetails = shallowRef<Record<string, unknown> | null>(null);
+  const localErrors = new Map<string, string>();
   const pinnedAppKeys = ref(new Set<string>());
   const appOrderKeys = ref<string[]>([]);
   const openingApps = new Map<string, Promise<void>>();
@@ -36,6 +40,7 @@ export function useAppWorkspace(options: {
   projectRevision++;
   for (const tab of [...appTabs.value]) void closeApp(tab.definition.key, true);
   closeConfirmAppKey.value = "";
+  appDetails.value = null;
   apps.value = [];
   void loadApps(projectId);
   }, { flush: "sync" });
@@ -88,7 +93,7 @@ export function useAppWorkspace(options: {
     const request = ++appCatalogRequest;
     if (!projectId) { apps.value = []; return; }
     try {
-      const response = await fetch(`/api/apps/catalog?projectId=${encodeURIComponent(projectId)}`);
+      const response = await fetch(`/api/apps/catalog?projectId=${encodeURIComponent(projectId)}`, { signal: AbortSignal.timeout(30_000) });
       const data = await response.json() as { apps?: AppDefinition[]; error?: string };
       if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
       if (disposed || projectId !== activeProjectId.value || request !== appCatalogRequest) return;
@@ -100,7 +105,7 @@ export function useAppWorkspace(options: {
         if (current && current.enabled && current.available && current.key === tab.definition.key) {
           tab.definition = current;
         } else if (!current || !current.enabled || !current.available || JSON.stringify(current) !== JSON.stringify(tab.definition)) {
-          void closeApp(tab.definition.key, true);
+          tab.unavailable = true;
         }
       }
     } catch (error) {
@@ -124,7 +129,7 @@ export function useAppWorkspace(options: {
     if (pending) return pending;
     const opening = (async () => { try {
       const response = await fetch("/api/apps/open", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId, key: app.key }) });
+        body: JSON.stringify({ projectId, key: app.key }), signal: AbortSignal.timeout(30_000) });
       const data = await response.json() as AppConnection & { error?: string };
       if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
       if (disposed || projectId !== activeProjectId.value || revision !== projectRevision) {
@@ -141,14 +146,15 @@ export function useAppWorkspace(options: {
     return opening;
   }
   async function releaseAppConnection(connection: AppConnection) {
-    await fetch("/api/apps/close", { method: "POST", headers: { "Content-Type": "application/json", "x-pinory-app-connection": connection.token }, body: "{}", keepalive: true }).catch(() => {});
+    await fetch("/api/apps/close", { method: "POST", headers: { "Content-Type": "application/json", "x-pinory-app-connection": connection.token }, body: "{}", keepalive: true, signal: AbortSignal.timeout(10_000) }).catch(() => {});
   }
   async function closeApp(key: string, discard = false) {
     const tab = appTabs.value.find((item) => item.definition.key === key);
     if (!tab) return;
-    if (appDirty.value[tab.id] && !discard) { closeConfirmAppKey.value = key; return; }
+    if (appDirty.value[tab.id] && !discard) { appConfirmAction.value = "close"; closeConfirmAppKey.value = key; return; }
     if (closeConfirmAppKey.value === key) closeConfirmAppKey.value = "";
     delete appDirty.value[tab.id];
+    localErrors.delete(tab.id);
     const index = appTabs.value.findIndex((item) => item.definition.key === key);
     if (index < 0) return;
     const next = appTabs.value.filter((item) => item.definition.key !== key);
@@ -159,9 +165,75 @@ export function useAppWorkspace(options: {
   }
   function handleAppInvalidated(connection: AppConnection, message: string) {
     if (!appConnections.value.some(item => item.token === connection.token)) return;
-    appError.value = message;
-    void closeApp(connection.definition.key, true);
+    const tab = appTabs.value.find(item => item.connection?.token === connection.token);
+    if (tab) {
+      tab.unavailable = true;
+      if (tab.transition) return;
+      appError.value = message; localErrors.set(tab.id, message);
+    }
   }
+
+  async function requestConnection(projectId: string, key: string): Promise<AppConnection> {
+    const response = await fetch("/api/apps/open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId, key }), signal: AbortSignal.timeout(30_000) });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
+    return data;
+  }
+  async function appRequest(connection: AppConnection, route: string, body: unknown = {}) {
+    const response = await fetch(`/api/apps/${route}`, { method: "POST", headers: { "Content-Type": "application/json", "x-pinory-app-connection": connection.token }, body: JSON.stringify(body), signal: AbortSignal.timeout(route === "reload" ? 120_000 : 30_000) });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
+    return data;
+  }
+  async function changeAppView(action: "refresh" | "reload", discard = false) {
+    const tab = activeAppTab.value;
+    if (!tab || appBusy.value) return;
+    if (appDirty.value[tab.id] && !discard) { appConfirmAction.value = action; closeConfirmAppKey.value = tab.definition.key; return; }
+    closeConfirmAppKey.value = "";
+    const revision = projectRevision, projectId = activeProjectId.value, previous = tab.connection;
+    const current = () => !disposed && revision === projectRevision && appTabs.value.some(item => item.id === tab.id);
+    let temporary: AppConnection | undefined, replacement: AppConnection | undefined;
+    appBusy.value = true; appError.value = "";
+    tab.operationError = undefined; tab.transition = action;
+    try {
+      if (action === "reload") {
+        const connection = !tab.unavailable && previous ? previous : (temporary = await requestConnection(projectId, tab.definition.key));
+        if (!current()) return;
+        await appRequest(connection, "reload", { discardDirty: discard });
+      }
+      if (!current()) return;
+      replacement = await requestConnection(projectId, tab.definition.key);
+      if (!current()) return;
+      tab.connection = replacement; tab.definition = replacement.definition; tab.unavailable = false;
+      delete appDirty.value[tab.id]; localErrors.delete(tab.id);
+      replacement = undefined;
+      if (previous) await releaseAppConnection(previous);
+    } catch (error) {
+      if (current()) { appError.value = error instanceof Error ? error.message : String(error); tab.operationError = appError.value; localErrors.set(tab.id, appError.value); }
+    } finally {
+      if (temporary) await releaseAppConnection(temporary);
+      if (replacement) await releaseAppConnection(replacement);
+      tab.transition = undefined;
+      appBusy.value = false;
+    }
+  }
+  async function confirmAppAction() {
+    const key = closeConfirmAppKey.value, action = appConfirmAction.value;
+    if (action === "close") await closeApp(key, true);
+    else { activeAppKey.value = key; await changeAppView(action, true); }
+  }
+  async function showAppDetails(message?: string, key = activeAppKey.value) {
+    const tab = appTabs.value.find(item => item.definition.key === key); if (!tab) return;
+    if (message) localErrors.set(tab.id, message);
+    const details: Record<string, unknown> = { packageId: tab.definition.packageId, packageVersion: tab.definition.packageVersion, error: localErrors.get(tab.id) };
+    appDetails.value = details;
+    try {
+      if (!tab.connection || tab.unavailable) throw new Error("连接已失效，刷新界面后可查看运行记录");
+      const data = await appRequest(tab.connection, "diagnostics");
+      if (appDetails.value === details) appDetails.value = { ...details, ...data };
+    } catch (error) { if (appDetails.value === details) appDetails.value = { ...details, detailError: error instanceof Error ? error.message : String(error) }; }
+  }
+  function showAppErrorDetails() { appDetails.value = { error: appError.value }; }
 
   async function navigateApp(app: AppDefinition, navigation?: AppNavigation) {
     const revision = projectRevision;
@@ -170,5 +242,5 @@ export function useAppWorkspace(options: {
     const tab = appTabs.value.find(item => item.definition.key === app.key);
     if (tab) tab.navigation = { ...navigation, revision: (tab.navigation?.revision ?? 0) + 1 };
   }
-  return { navigateApp, apps, appTabs, appConnections, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, availableApps, pinnedAppKeys, pinnedApps, togglePinnedApp, appIsPinned, reorderApps, loadApps, openApp, closeApp, handleAppInvalidated };
+  return { navigateApp, apps, appTabs, appConnections, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedAppKeys, pinnedApps, togglePinnedApp, appIsPinned, reorderApps, loadApps, openApp, closeApp, handleAppInvalidated };
 }

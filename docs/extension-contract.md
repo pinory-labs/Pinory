@@ -4,6 +4,8 @@
 
 ## Core 与扩展的边界
 
+公共运行库的源码放在 `resources/extension-runtime/`，只包含可随扩展运行的共享实现；Core 可复用它，但运行库不能反向加载 `app/` 源码。这是源码位置，不是安装后扩展的固定导入地址。项目/全局包直接使用官方 SDK，或将所需共享 helper 纳入自己的发布成品；不得导入宿主源码的相对路径或开发机器绝对路径。宿主能力由运行上下文注入，包资产用 `packageDir` 定位。授权、隔离、会话与模型编排属于 Core，文件预览、下载和任务调度属于各自 App。发布包不包含 `app/` 源码，因此构建检查传递运行依赖，并在没有源码的环境里验证 App 的 MCP 初始化与业务调用。
+
 | 归属 | 职责 |
 | --- | --- |
 | Core | 项目与会话、模型运行、扩展发现与加载、工具分发、认证与授权、隔离执行、通用传输、生命周期 |
@@ -16,7 +18,7 @@ App 自己读写文件、生成下载流和实现预览。宿主提供连接与�
 
 扩展合同先定义发现、注册、执行、生命周期和业务归属，权限作为这些执行入口的策略接入。扩展可以使用普通 Node 能力实现业务，不要求每次内部文件或网络操作都先调用宿主授权 API。使用 Pinory 托管的命令、MCP、浏览器等能力时，由对应宿主入口检查该能力；注册给 Agent 的工具可以通过 Pi 的 `tool_call` hooks 接入调用策略。API 传输与操作审批是两个职责。
 
-受控能力共用 [统一权限系统](security.md#来源目标能力与边界)：记住权限按真实来源、能力类别和授权范围匹配，不绑定业务文本、目标扩展、网站或工具参数。宿主启动扩展服务与扩展自身业务分别归属各自来源。完全信任模式省去操作审批，目录、隔离、启用状态、身份与凭据声明仍然有效；不得在包内增加另一套审批或来源豁免。
+受控能力共用 [统一权限系统](security.md#来源目标能力与边界)：记住权限按真实来源、能力类别和授权范围匹配，不绑定业务文本、目标扩展、网站或工具参数。宿主启动扩展服务与扩展自身业务分别归属各自来源。完全信任模式省去操作审批，目录、隔离、启用状态、运行身份与保险库锁定仍然有效；扩展 manifest 不需要声明自己可以使用哪些凭据或其它扩展。不得在包内增加另一套审批或来源豁免。
 
 ## 安装、配置与身份
 
@@ -27,6 +29,8 @@ App 自己读写文件、生成下载流和实现预览。宿主提供连接与�
 | 项目 | `<project>/.pi/apps/<id>/app.json` | `<project>/.pi/extensions/<id>/plugin.json` |
 
 `resources` 是 Pinory 安装资源目录。运行时数据目录可由部署环境指定，上表 `userdata` 表示默认位置。
+
+同一个扩展发布包可以安装到任一合法层，安装层不改变代码、包内导入路径或构建产物；宿主按实际安装位置注入包目录、项目目录和可用数据目录。数据层声明仍需符合安装层上限，不能通过移动安装包获取超出上限的数据层。
 
 选择键是 `(kind, id)`，同类资源按 **项目 > 全局 > 系统** 选择一个安装。高层包停用或无效时仍遮蔽低层包，不能悄悄加载另一版本。插件支持 Pi 原生独立 `.ts/.js` 入口；App 需要声明 HTML 视图清单。同名 App 与插件可以同时存在，不共享配置、私有数据或后台服务实例。
 
@@ -41,7 +45,7 @@ App 配置在 `apps.entries.<id>`，插件在 `plugins.entries.<id>`。两者共
 | 代码安装层 | 从哪里发现代码、选哪份安装、可声明的数据层上限 | 不代表可以访问整个磁盘 |
 | `dataScopes` | 私有数据在哪些层存放 | 不限制全部业务文件只能放在数据目录 |
 | `directoryAccess` | 受控操作的工作目录范围 | 不改变数据层上限 |
-| 项目权限与隔离 | 收窄最终执行范围，决定是否需审批 | 批准不能扩大硬边界 |
+| 项目权限与隔离 | 收窄业务目录，挂载自有数据，决定是否需审批 | 批准不能扩大业务目录硬边界 |
 
 私有数据直接放在 `.pi/data/` 下：
 
@@ -53,6 +57,8 @@ resources/.pi/data/app.<id>/       resources/.pi/data/plugin.<id>/
 
 项目安装最多声明 `project`；全局安装可声明 `project/global`；系统安装可声明 `project/global/system`。系统数据只读。默认声明为 `["project"]`。全局记忆插件可同时存放项目记忆和全局记忆；项目记忆插件没有全局私有数据层。
 
+宿主统一分配数据路径：原生扩展读取 `pinory.data`，受管 MCP 读取注入的目录变量，服务和设置面板读取相同的序列化上下文。包不必自己拼接规则路径。默认写入优先项目、其次全局；系统层不成为写入默认值。合法声明的自有数据在项目限制和隔离下仍可用，隔离执行时显式挂载；准备或挂载失败就报错，不跨层改写，详见 [数据作用域](plugin-data-scopes.md)。
+
 `directoryAccess` 默认 `unrestricted`，清单不额外限制一般工作目录；`project` 收窄到当前项目；`data` 收窄到当前扩展在合法 `dataScopes` 下的私有数据根。一般工作目录最终边界是：
 
 ```text
@@ -62,7 +68,7 @@ directoryAccess 解析得到的目录根
   ∩ 实际隔离环境的目录根
 ```
 
-只有 `directoryAccess: "data"` 才把合法数据根用作一般工作目录边界。数据层与任意文件访问是两个维度，不能直接写成 `任意工作目录 ∩ dataScopes`。设置“仅当前项目”或严格隔离后，全局数据未被允许挂载时不可访问；声明全局数据不能突破隔离。
+`directoryAccess: "data"` 不授予业务目录，仅保留本扩展的合法数据层；其他声明同样保留自有数据。自有配置和数据的文件读写无需逐次审批，命令、网络和秘密使用仍独立授权。自动分配只覆盖本扩展目录；访问项目 `.pi` 或其他扩展目录按普通目录权限处理，不能冒充自有数据自动放行。数据层与一般文件访问是两个维度，不能写成 `任意工作目录 ∩ dataScopes`。
 
 聊天输入框的文件引用与文件 App 当前浏览目录只是操作目标，不增加权限。用户只需理解项目访问范围和操作确认，开发者负责声明所需范围。细节见 [目录权限](directory-access.md)、[数据作用域](plugin-data-scopes.md) 和 [安全与隔离](security.md)。
 
@@ -86,28 +92,30 @@ flowchart TD
   K --> L[关闭连接、停止服务、撤销运行资源并刷新注册]
 ```
 
-运行入口沿用 Pi 的 `DefaultResourceLoader` 和 `additionalExtensionPaths`，导出原生 Pi `ExtensionAPI` 工厂，通过 `pi.registerTool`、`pi.registerCommand`、`pi.on` 注册能力。不会把同一个 factory 再当作另一套 UI `register/activate` 协议执行。Hermes 的工具由插件注册并实现、宿主管理执行的职责划分可以参考；Pinory 实际运行协议仍是 Pi。
+运行入口沿用 Pi 的 `DefaultResourceLoader` 和 `additionalExtensionPaths`，导出原生 Pi `ExtensionAPI` 工厂，通过 `pi.registerTool`、`pi.registerCommand`、`pi.on` 注册能力。不会把同一个 factory 再当作另一套 UI `register/activate` 协议执行。工具由扩展注册并实现、宿主管理执行；Pinory 实际运行协议仍是 Pi。
 
 两种资源都使用顶层 `runtimeEntries`、`projectServices`、`serverApis`；App 额外声明 `apps`。不支持另一套嵌套 `runtime` 字段。工具随已启用扩展自动进入可用能力，不另设工具预设。
 
 插件的 `configPanel`、静态辅助 `uiPanels` 和通道声明也适用于 App，按资源类型与包 ID 隔开。MCP 的启动与后续工具调用都保留扩展身份、父调用链和连接授权约束，停用后不能继续通过旧 Host API 发起调用。
 
-业务 API 可用 JSON 或 HTTP。App 的标准 MCP 工具、资源及 HTTP URL 都绑定连接的包和项目，界面不能通过参数切到另一 App 或项目。每次请求检查连接、启用状态、声明的入口并传播调用上下文，不再次申请 `app.load/plugin.load`。HTTP 是通用传输，下载、媒体与预览逻辑由扩展实现。包内 MCP handler 使用标准 Web Request/Response，不增加文件或任务专用 API。当前宿主进程业务 API 与包内 MCP handler 不支持严格隔离，宿主在导入模块前明确拒绝；需要严格隔离的 MCP 使用受管 stdio，项目服务可走受管 Worker。设置面板 RPC 使用受管进程，启动检查 `process.exec`，不把设置请求当作重新加载扩展。
+业务 API 可用 JSON 或 HTTP。App 的标准 MCP 工具、资源及 HTTP URL 都绑定连接的包和项目，界面不能通过参数切到另一 App 或项目。每次请求检查连接、启用状态、声明的入口并传播调用上下文，不再次申请 `app.load/plugin.load`。HTTP 是通用传输，下载、媒体与预览逻辑由扩展实现。包内 MCP handler 使用标准 Web Request/Response，不增加文件或任务专用 API。可信包的业务 API、包内 MCP handler 与项目服务共用可销毁的 Worker 模块图；该 Worker 不是安全隔离。业务 API 与包内 MCP handler 不支持严格隔离，宿主在导入模块前明确拒绝；需要严格隔离的 MCP 使用受管 stdio，项目服务使用受管执行环境。设置面板 RPC 使用受管进程，启动检查 `process.exec`，不把设置请求当作重新加载扩展。
 
 共享 Host SDK 的 `ai.generate` 提供独立模型推理，`agent.start/read/cancel` 提供完整项目 Agent 工作。异步业务用 `agent.capture/release` 保存和释放原会话的回报地址，`agent.start({originId, text})` 提交固定来源的结果。两者都提供给 App 和插件；复用实际扩展身份、模型配置和已有执行策略。UI 通过标准 MCP Apps 消息提交工作、更新上下文或调用工具；[会话归属与回报合同](apps.md#pinory-宿主补充约定) 说明立即发送和异步回报的区别。Core 只处理通用路由与运行，业务流程由包实现。
 
 关闭标签只结束该 UI 连接；项目后台服务随启用与配置生命周期运行。停用或卸载回收连接、服务、模块缓存和工具注册。卸载代码默认保留业务数据；删除业务数据是另一项明确操作。
 
-服务的 stop 回调完成表示该服务拥有的活动工作已结束：先停止接收新工作，取消并等待任务、子进程和连接，再返回。宿主协调生命周期，不替扩展处理业务。缓存清理只针对扩展拥有的数据，不能删除共享临时目录或其他所有者的文件。数据规则见 [数据作用域](plugin-data-scopes.md)；源码到独立安装成品的构建流程见 [App 开发与接入](apps.md#配置服务与发布)。
+手动刷新界面只替换视图连接；整包重载则停止旧服务与连接，销毁包括静态、动态依赖在内的模块图，再刷新工具与服务。有未保存草稿、活动请求或 Agent 工作时拒绝整包重载，不自动重放业务写入。详细操作与诊断规则见 [开发、重载与诊断](apps.md#开发重载与诊断)。
+
+服务的 stop 回调完成表示该服务拥有的活动工作已结束：先停止接收新工作，取消并等待任务、子进程和连接，再返回。宿主协调生命周期，不替扩展处理业务。缓存清理只针对扩展拥有的数据，不能删除共享临时目录或其他所有者的文件。数据规则见 [数据作用域](plugin-data-scopes.md)；源码到独立安装成品的构建流程见 [App 开发与接入](apps.md#服务与发布)。
 
 ## 开发入口
 
 - [App 开发与接入](apps.md)：清单、MCP Apps、配置面板与业务 API 示例。
 - [插件管理](plugin-management.md)：安装、配置与生命周期。
 - [Pi 运行时](pi-runtime.md)：原生工具和事件接入。
-- `resources/plugin-runtime/pinory-host.ts`：共用 Node SDK。
-- `resources/app-runtime/client.ts`：官方 MCP Apps 浏览器 SDK 的薄封装。
-- `resources/app-runtime/server.ts`：官方 MCP Server 的可选包内 helper。
+- `resources/extension-runtime/pinory-host.ts`：共用 Node SDK。
+- `resources/extension-runtime/app-client.ts`：官方 MCP Apps 浏览器 SDK 的薄封装。
+- `resources/extension-runtime/app-server.ts`：官方 MCP Server 的可选包内 helper。
 - [可安装笔记示例](examples/notes-app/README.md)：独立 App 的完整源码。
 
 新增扩展先遵循这些规则。规则不足时修改通用契约和验证，不在 Core 添加包 ID、业务类型或内置 App 专属分支。

@@ -11,7 +11,7 @@ import {
   type ChannelNotificationTarget,
   type ChannelNotifyResult,
   type ChannelSlashCommand
-} from "../../plugin-runtime/pinory-host.ts";
+} from "../../extension-runtime/pinory-host.ts";
 import {
   hasFeishuCredentials,
   hasFeishuWebhookCredentials,

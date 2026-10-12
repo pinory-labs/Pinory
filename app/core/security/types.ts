@@ -78,6 +78,12 @@ export type ResourceSelector =
 export type ExecutionConstraints = {
   cwd?: string;
   roots?: string[];
+  /** Host-assigned private storage; independent of business roots. Never accept from worker RPC. */
+  extensionStorage?: {
+    id: string;
+    kind: "app" | "plugin" | "skill";
+    data: import("../../../resources/extension-runtime/extension-data.ts").ExtensionDataDirectories;
+  };
   network?: "allow" | "deny" | "proxy";
   timeoutMs?: number;
   maxOutputBytes?: number;

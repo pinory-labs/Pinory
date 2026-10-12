@@ -13,6 +13,8 @@ import { browserCall, revokeBrowserPlugin, authorizeBrowser } from "./service.ts
 import { withSecurityContext } from "../security/context.ts";
 import { getSecurityRuntime } from "../security/runtime.ts";
 import { writeProjectRuntimeSettings } from "../project-settings.ts";
+import { extensionDataPath } from "../../../resources/extension-runtime/extension-data.ts";
+import { RunnerUnavailableError } from "../security/runner.ts";
 
 test("browser authorization inherits the parent timeout and resource limits", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-browser-limits-"));
@@ -26,13 +28,19 @@ test("browser authorization inherits the parent timeout and resource limits", as
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("core browser tools have independent discovery and complete schemas", async () => {
+test("browser plugin tools have ordinary MCP discovery and complete schemas", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-browser-contract-"));
   try {
     const agent = join(root, "agent"); mkdirSync(agent);
+    mkdirSync(join(root, ".pi"), { recursive: true });
+    writeFileSync(join(root, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: { "pinory-browser": { enabled: true } } } }), "utf8");
     const plans = await collectMcpServerPlans({ cwd: root, agentDir: agent, settingsManager: SettingsManager.create(root, agent, { projectTrusted: true }) });
-    const browser = plans.filter(p => p.coreService === "browser"); assert.equal(browser.length, 1);
-    assert.equal(browser[0]!.toolPrefix, "mcp__pinory_browser__browser__");
+    const browser = plans.filter(p => p.extensionKind === "plugin" && p.pluginId === "pinory-browser" && p.serverName === "browser"); assert.equal(browser.length, 1);
+    assert.equal(browser[0]!.toolPrefix, "mcp__plugin__pinory_browser__browser__");
+    // Credential access is inherited from the current Agent execution
+    // context.  The browser plugin does not need a manifest declaration to
+    // receive a broker identity; `secret.use` remains the authorization gate.
+    assert.equal(browser[0]!.secrets, undefined);
     const tools = coreBrowserTools();
     assert.equal(tools.length, 58);
     assert.equal(new Set(tools.map(tool => tool.name)).size, tools.length);
@@ -128,6 +136,28 @@ test("verified Skill provenance does not mutate its parent context", async () =>
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("workflow resume reads the unified plugin data directory and never falls back to the old directory", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-browser-resume-path-"));
+  try {
+    const skill = join(root, ".pi/skills/sample/references"); mkdirSync(skill, { recursive: true });
+    writeFileSync(join(skill, "workflow.json"), JSON.stringify({ version: 1, name: "sample", steps: [] }));
+    writeProjectRuntimeSettings(root, { approvalMode: "off" });
+    const paths = await import(pathToFileURL(join(browserRoot, "lib/paths.mjs")).href);
+    const workflow = await import(pathToFileURL(join(browserRoot, "lib/workflow.mjs")).href);
+    const inspected = paths.withBrowserContext({ projectDir: root }, () => workflow.inspectWorkflowSkill({ skill: "sample", skillScope: "project" }));
+    const runId = "a".repeat(32), run = { runId, session: "sample", source: { skill: "sample", skillScope: "project", workflowHash: inspected.workflowHash } };
+    const runDir = join(extensionDataPath(root, "pinory-browser"), "workflow-runs"); mkdirSync(runDir, { recursive: true });
+    const runFile = join(runDir, `${runId}.json`); writeFileSync(runFile, JSON.stringify(run));
+    const authorization = await authorizeBrowser(root, "workflow_resume", { runId });
+    assert.equal(authorization.request.principal.chain.at(-1)?.kind, "skill");
+    assert.equal(authorization.request.principal.chain.at(-1)?.fingerprint, inspected.workflowHash);
+    rmSync(runFile);
+    const oldRunDir = join(root, ".pi", "data", "pinory-browser", "workflow-runs"); mkdirSync(oldRunDir, { recursive: true });
+    writeFileSync(join(oldRunDir, `${runId}.json`), JSON.stringify(run));
+    await assert.rejects(authorizeBrowser(root, "workflow_resume", { runId }), { code: "ENOENT" });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("browser operations obey their own denied capability before starting a Worker", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-browser-deny-"));
   try {
@@ -137,10 +167,14 @@ test("browser operations obey their own denied capability before starting a Work
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("strict global accounts fail before Worker creation instead of aliasing a project Profile", async () => {
+test("global accounts reach the configured isolation backend without a separate scope prohibition", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-browser-global-"));
   try {
+    mkdirSync(join(root, ".pi"));
+    writeFileSync(join(root, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: { "pinory-browser": { enabled: true } } } }));
     writeProjectRuntimeSettings(root, { executionProfile: "isolated-strict", approvalMode: "off" });
-    await assert.rejects(browserCall(root, "account_list", { accountScope: "global" }), /全局 Profile/);
+    await assert.rejects(withSecurityContext({ projectDir: root, constraints: { runner: "windows-sandbox" } },
+      () => browserCall(root, "account_list", { accountScope: "global" })),
+      (error: unknown) => error instanceof RunnerUnavailableError && error.backend === "windows-sandbox");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -19,5 +19,5 @@
 
 - 类型检查：`node node_modules/vue-tsc/bin/vue-tsc.js --noEmit`。
 - 应用状态回归：`node --test app/ui/app/app-workspace.test.ts`。
-- 页面交互与布局：服务运行后执行 `node scripts/verify-workspace-layout.mjs`。可用 `PINORY_VERIFY_ORIGIN` 指定地址；默认验证桌面、390px、320px 和明暗主题，报告在忽略提交的 `reports/workspace-layout/`。
-- 权限交互：`node scripts/verify-security-settings.mjs`；模型设置：构建后执行 `node scripts/verify-model-settings.mjs`。这些脚本使用拦截请求或独立数据目录，避免改动使用者的会话和配置。
+- 页面交互与布局：服务运行后执行 `node tests/verification/verify-workspace-layout.mjs`。可用 `PINORY_VERIFY_ORIGIN` 指定地址；默认验证桌面、390px、320px 和明暗主题，报告在忽略提交的 `reports/workspace-layout/`。
+- 权限交互：`node tests/verification/verify-security-settings.mjs`；模型设置：构建后执行 `node tests/verification/verify-model-settings.mjs`。这些脚本使用拦截请求或独立数据目录，避免改动使用者的会话和配置。

@@ -1,4 +1,4 @@
-<!-- Adapted from Hermes screen-pane.tsx + screen-install.tsx, commit 79af3f6c, MIT. See resources/browser-display/LICENSE.hermes-bots. -->
+<!-- Pinory Browser Display panel. -->
 <script setup lang="ts">
 import { computed, ref, onMounted, onBeforeUnmount } from "vue";
 import { browserRequest, browserTool, screenWsUrl } from "../app/browser-display";
@@ -44,7 +44,7 @@ async function attach(ticket?: string) {
   streamConnecting = true;
   try {
   ticket ??= (await browserRequest(props.projectId, "ticket", viewer.value)).ticket;
-  // noVNC is loaded only while watching a Linux visible session. Hermes keeps the task viewport fixed.
+  // noVNC is loaded only while watching a Linux visible session. The task viewport stays fixed.
   // @ts-ignore noVNC publishes ES modules without TypeScript declarations.
   const { default: RFB } = await import("@novnc/novnc"); if (disposed) return;
   const seq = ++streamGeneration, ws = new WebSocket(screenWsUrl(ticket!)); ws.binaryType = "arraybuffer";

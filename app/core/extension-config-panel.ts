@@ -1,35 +1,56 @@
 import { authorizeExecutionAsync, evaluateExecutionRequest, ExecutionPolicyError } from "./execution-policy.ts";
-import { extensionDataPath, ensureExtensionDataDirectory } from "../../resources/plugin-runtime/extension-data.ts";
-import { ExecutionRunner } from "./security/runner.ts";
+import { extensionDataEnvironment, mapExtensionDataDirectories, prepareExtensionDataDirectories, requireExtensionDataDirectory, resolveExtensionDataDirectories } from "../../resources/extension-runtime/extension-data.ts";
+import { dirname } from "node:path";
+import { planExtensionDataAccess } from "./extension-data-context.ts";
+import { agentDir, resourcesDir } from "./paths.ts";
+import { ExecutionRunner, resolveBackend } from "./security/runner.ts";
+import { planExtensionCodeMounts } from "./security/worker-client.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
 import { createPinoryEnvironment } from "./runtime-env.ts";
 import type { ExtensionConfigPanel } from "../shared/extension-config.ts";
 
 /** Shared execution plumbing; the caller supplies the actual extension identity. */
 export async function runExtensionConfigPanelProcess(options: {
-  projectDir: string; entryPath: string; input: Record<string, unknown>; panel: ExtensionConfigPanel;
+  projectDir: string; entryPath: string; packageDir?: string; input: Record<string, unknown>; panel: ExtensionConfigPanel;
   kind: "app" | "plugin"; id?: string; directoryAccess?: "data" | "project" | "unrestricted";
   dataScopes?: ("project" | "global" | "system")[]; installationScope?: "system" | "global" | "project";
 }): Promise<string> {
   const { projectDir, entryPath, panel } = options;
   if (!options.id) throw new Error("Configuration panel requires an extension identity");
-  const dataDir = extensionDataPath(projectDir, options.id, options.kind);
+  const dataOptions = { projectDir, id: options.id, kind: options.kind, agentDir, resourcesDir, dataScopes: options.dataScopes,
+    installationScope: options.installationScope };
+  const dataDir = requireExtensionDataDirectory(resolveExtensionDataDirectories(dataOptions));
   const dataRequest = { projectDir, capability: "file-write" as const, source: "rpc" as const, resource: dataDir,
     directoryAccess: "data" as const, extensionKind: options.kind, extensionId: options.id,
     extensionDataScopes: options.dataScopes, extensionInstallationScope: options.installationScope };
   const dataDecision = evaluateExecutionRequest(dataRequest);
   if (dataDecision.effect === "deny") throw new ExecutionPolicyError(dataDecision, dataRequest);
-  const constraints = { cwd: dataDir, timeoutMs: panel.timeoutMs ?? 120_000, maxOutputBytes: 2 * 1024 * 1024 };
+  let env = createPinoryEnvironment({ FORCE_COLOR: "0", PINORY_PROJECT_DIR: projectDir,
+    ...extensionDataEnvironment(options.id, options.kind, resolveExtensionDataDirectories(dataOptions)) }) as Record<string, string>;
+  const constraints = { cwd: dataDir, timeoutMs: panel.timeoutMs ?? 120_000, maxOutputBytes: 2 * 1024 * 1024, allowedEnvironment: Object.keys(env) };
   const authorization = await authorizeExecutionAsync({ projectDir, capability: "command-execute", source: options.kind,
     operation: `${options.kind}.config-panel.rpc`, resourceKind: "command", command: process.execPath, background: false,
     extensionKind: options.kind, extensionId: options.id, directoryAccess: options.directoryAccess,
     extensionDataScopes: options.dataScopes, extensionInstallationScope: options.installationScope,
     chain: [{ kind: "project", id: projectDir }, { kind: options.kind, id: options.id }],
     constraints });
-  ensureExtensionDataDirectory(projectDir, options.id, options.kind);
-  const result = await new ExecutionRunner(getSecurityRuntime(projectDir).broker).run({ executable: process.execPath,
-    arguments: ["--experimental-strip-types", entryPath], cwd: dataDir,
-    env: createPinoryEnvironment({ FORCE_COLOR: "0" }) as Record<string, string>, stdin: `${JSON.stringify({ ...options.input, dataDir })}\n`, authorization,
+  const backend = resolveBackend(authorization.result.snapshot.effectiveConstraints.runner ?? "restricted-local", authorization.result.snapshot.effectiveConstraints, dataDir);
+  const virtual = backend === "container" || backend === "linux-sandbox";
+  const mounts = planExtensionCodeMounts(options.packageDir ?? dirname(entryPath), backend);
+  const assignedData = prepareExtensionDataDirectories(dataOptions);
+  const access = planExtensionDataAccess(assignedData, backend);
+  mounts.push(...access.readOnlyMounts);
+  const pathMounts = [{ source: dataDir, target: "/workspace" }, ...mounts, ...access.writableMounts];
+  const data = access.data;
+  const workerPath = (value: string) => virtual ? mapExtensionDataDirectories({ project: value }, pathMounts).project : value;
+  env = { ...env, PINORY_PROJECT_DIR: workerPath(projectDir) ?? "", ...extensionDataEnvironment(options.id, options.kind, data) };
+  const input: Record<string, unknown> = { ...options.input, projectDir: workerPath(projectDir), dataDir: requireExtensionDataDirectory(data), data };
+  for (const key of ["pluginDir", "appDir", "extensionDir", "agentDir"]) {
+    if (typeof input[key] === "string") input[key] = workerPath(input[key]);
+  }
+  const result = await new ExecutionRunner(getSecurityRuntime(projectDir).broker).run({ executable: backend === "container" ? "node" : process.execPath,
+    arguments: ["--experimental-strip-types", workerPath(entryPath)!], cwd: dataDir, readOnlyMounts: mounts, writableMounts: access.writableMounts,
+    env, stdin: `${JSON.stringify(input)}\n`, authorization,
     constraints: { ...authorization.result.snapshot.effectiveConstraints, ...constraints } });
   if (result.timedOut) throw new Error("配置面板 RPC 超时");
   if (result.code !== 0) throw new Error((result.stderr || result.stdout).slice(-1000) || `配置面板 RPC 退出：${result.code}`);

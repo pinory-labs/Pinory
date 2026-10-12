@@ -9,6 +9,7 @@ import { createDefaultSecurityPolicy } from "./policy.ts";
 import { clearSecurityRuntime, getSecurityRuntime } from "./runtime.ts";
 import { createRunnerNetworkMcpConnection } from "../mcp-network-worker.ts";
 import { createExtensionServiceWorker } from "../../server/extension-service-worker.ts";
+import { extensionDataPath } from "../../../resources/extension-runtime/extension-data.ts";
 // @ts-expect-error The network fixture is plain Node JavaScript.
 import { respond } from "../test-fixtures/mcp-server.mjs";
 
@@ -78,7 +79,7 @@ for (const protocolVersion of [undefined, "2026-07-28", "2024-11-05"] as const) 
   });
 }
 
-test("plugin service imports in a Runner worker and its host API binds project and backend", async () => {
+for (const directoryAccess of ["project", "data"] as const) test(`plugin service binds project, backend and ${directoryAccess} directory access in its worker`, async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-plugin-worker-"));
   const pluginPath = join(root, ".pi", "extensions", "fixture-plugin");
   mkdirSync(pluginPath, { recursive: true });
@@ -86,6 +87,7 @@ test("plugin service imports in a Runner worker and its host API binds project a
   writeFileSync(join(pluginPath, "plugin.json"), JSON.stringify({
     id: "fixture-plugin",
     name: "Fixture plugin",
+    directoryAccess,
     projectServices: { service: { entry: "plugin.mjs", start: "start", stop: "stop" } }
   }));
   writeFileSync(join(root, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: { "fixture-plugin": { enabled: true } } } }));
@@ -93,6 +95,8 @@ test("plugin service imports in a Runner worker and its host API binds project a
     globalThis.__pinoryFixturePluginImported = true;
     console.log('plugin console output must not corrupt RPC');
     export async function start({pinory,cwd}) {
+      writeFileSync(join(pinory.data.default,'service.txt'),cwd);
+      await pinory.security.enforceExecution({capability:'file-write',resourceKind:'path',resource:join(pinory.data.default,'state.json')});
       for (const capability of ['app-run','browser-control']) await pinory.security.enforceExecution({capability,resourceKind:'generic',resource:'fixture'});
       let unknownRejected = false; try { await pinory.security.enforceExecution({capability:'unknown-fixture'}); } catch { unknownRejected=true; }
       const result = await pinory.security.runCommand({executable:process.execPath,arguments:['-e','process.stdout.write("command-value")'],capability:'file-read',constraints:{runner:'local'}});
@@ -100,9 +104,9 @@ test("plugin service imports in a Runner worker and its host API binds project a
       const origin = await pinory.agent.capture({sessionId:'origin-a',context:{draft:'worker'}});
       await pinory.agent.release(origin.id);
       let originReleased = false; try { await pinory.agent.start({originId:origin.id,text:'must not run'}); } catch { originReleased=true; }
-      writeFileSync(join(cwd,'started.json'),JSON.stringify({pid:process.pid,result,rejected,unknownRejected,origin,originReleased}));
+      writeFileSync(join(pinory.data.default,'started.json'),JSON.stringify({pid:process.pid,processCwd:process.cwd(),result,rejected,unknownRejected,origin,originReleased,data:pinory.data}));
     }
-    export function stop({cwd}) {writeFileSync(join(cwd,'stopped'),'yes');}`);
+    export function stop({pinory}) {writeFileSync(join(pinory.data.default,'stopped'),'yes');}`);
   const runtime = getSecurityRuntime(root);
   const authorization = fixtureAuthorization(root, "plugin.load", runtime.broker);
   runtime.broker.addGrant({ scope: "session", effect: "allow", principalId: "fixture-plugin", sessionId: "worker-session", capability: "process.exec" });
@@ -113,11 +117,16 @@ test("plugin service imports in a Runner worker and its host API binds project a
   try {
     service = await createExtensionServiceWorker({ projectDir: root, pluginId: "fixture-plugin", serviceId: "service", pluginPath,
       entryPath, startName: "start", stopName: "stop", authorization });
-    await service.start(); const value = JSON.parse(readFileSync(join(root, "started.json"), "utf8"));
+    const dataDir = extensionDataPath(root, "fixture-plugin");
+    await service.start(); const value = JSON.parse(readFileSync(join(dataDir, "started.json"), "utf8"));
     assert.notEqual(value.pid, process.pid); assert.equal((globalThis as any).__pinoryFixturePluginImported, undefined);
     assert.equal(value.result.stdout, "command-value"); assert.equal(value.result.backend, "restricted-local"); assert.equal(value.rejected, true);
     assert.equal(value.unknownRejected, true);
     assert.equal(value.origin.sessionId, "origin-a"); assert.equal(value.originReleased, true);
-    await service.stop("shutdown"); assert.equal(readFileSync(join(root, "stopped"), "utf8"), "yes"); service = undefined;
+    assert.equal(value.processCwd, directoryAccess === "data" ? dataDir : root);
+    assert.equal(runtime.approvals.list().length, 0);
+    assert.deepEqual(value.data, { project: dataDir, default: dataDir });
+    assert.equal(readFileSync(join(dataDir, "service.txt"), "utf8"), root);
+    await service.stop("shutdown"); assert.equal(readFileSync(join(dataDir, "stopped"), "utf8"), "yes"); service = undefined;
   } finally { await service?.stop("shutdown").catch(() => {}); clearSecurityRuntime(root); rmSync(root, { recursive: true, force: true }); }
 });

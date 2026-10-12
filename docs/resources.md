@@ -38,16 +38,16 @@ resources/.pi/data/<kind>.<id>          系统扩展只读数据（kind 为 app�
 ```
 
 项目扩展只拥有项目数据；全局扩展可声明项目和全局数据；系统扩展可声明项目、全局和系统数据。
-清单声明受安装范围封顶，运行时隔离再继续收窄。详见 [`plugin-data-scopes.md`](plugin-data-scopes.md)。
+未声明 `dataScopes` 时默认只有项目层，全局安装不会自动共享全局数据。清单声明受安装范围封顶；合法自有数据在项目限制和隔离下仍可用，隔离执行显式挂载，失败则报错。默认写入目录先在声明中选择项目层，其次全局层；写入失败不跨层回退。系统层始终只读。详见 [扩展数据规则](plugin-data-scopes.md)。
 
 `pinory-browser` 的 fingerprint-chromium 安装在
 `${PINORY_RUNTIME_DIR}/browsers/fingerprint-chromium`（未设置时为安装目录的 `runtime/browsers/fingerprint-chromium`），整个 Pinory 安装只下载一次。当前正式支持 Windows x64 和 Linux x64；账号和 Profile 默认写入当前项目；
-只有调用方显式传入 `accountScope: "global"` 时才读取或修改全局账号和 Profile。同名账号不合并、不覆盖、
-不自动 fallback，因此裸 `default` 始终表示当前项目的 `project:default`。
+未指定作用域的账号读取按项目、全局顺序查找，并保留命中层；显式 `accountScope` 只查指定层。
+新建账号默认写项目层，只有明确选择全局才新建全局账号；同名账号不合并、不覆盖，写入失败不跨层回退。
 
-Workflow、运行记录、任务、截图、下载、控制状态和运行锁都属于当前项目。MCP 宿主必须注入
-`PINORY_RUNTIME_DIR`、`PINORY_AGENT_DIR` 和 `PINORY_PROJECT_DIR`，插件不得根据自身位于
-`resources/extensions` 的安装路径推测任何可写目录。
+普通 `chrome` 模式优先使用账号明确指定的 `browserPath`，其次使用系统已经安装的 Chrome/Chromium；两者都不存在时，首次确认 `browser_launch` 会自动下载 Playwright 提供的 Chromium 到 `${PINORY_RUNTIME_DIR}/browsers/chromium`，后续启动复用该目录。下载组件属于安装级运行时，不写入项目或插件数据目录；Docker 或隔离运行时由 Core 注入独立的 `PINORY_RUNTIME_DIR`，因此浏览器会下载到该运行时的 `browsers` 目录。
+
+Workflow、运行记录、任务、截图、下载、控制状态和运行锁都属于当前项目。原生扩展使用 `pinory.data`，受管 MCP 使用宿主注入的目录环境变量和同一份共享 SDK；浏览器运行组件另外通过 `PINORY_RUNTIME_DIR` 定位。不可用的数据层不提供路径，插件不得根据代码安装位置重新计算可写目录。
 
 ## Skills
 

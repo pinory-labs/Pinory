@@ -25,6 +25,8 @@ export type PluginTransactionResult = {
   targetPath: string;
   replaced: boolean;
   removed?: boolean;
+  removedPaths?: string[];
+  retainedBackupPaths?: string[];
   rolledBack: boolean;
   phases: PluginTransactionPhase[];
 };
@@ -56,13 +58,23 @@ export function replacePathTransaction(options: ReplacePathTransactionOptions): 
   return enqueueTransaction(options.targetPath, () => runReplacePathTransaction(options));
 }
 
-export function removePathTransaction(options: {
+type RemovePathTransactionOptions = {
   targetPath: string;
+  additionalPaths?: string[];
+  validate?: () => void | Promise<void>;
   stopResources?: () => void | Promise<void>;
   refresh?: () => void | Promise<void>;
+  stopBeforeRollback?: () => void | Promise<void>;
   restoreAfterRollback?: () => void | Promise<void>;
-}): Promise<PluginTransactionResult> {
-  return enqueueTransaction(options.targetPath, () => runRemovePathTransaction(options));
+};
+
+export function removePathTransaction(options: RemovePathTransactionOptions): Promise<PluginTransactionResult> {
+  const paths = [...new Map([options.targetPath, ...options.additionalPaths ?? []].map(path => [pathKey(path), path])).values()];
+  const keys = [...paths].sort((a, b) => pathKey(a).localeCompare(pathKey(b)));
+  const lock = (index: number): Promise<PluginTransactionResult> => index === keys.length
+    ? runRemovePathTransaction({ ...options, additionalPaths: paths.filter(path => pathKey(path) !== pathKey(options.targetPath)) })
+    : enqueueTransaction(keys[index]!, () => lock(index + 1));
+  return lock(0);
 }
 
 function enqueueTransaction<T>(targetPath: string, run: () => Promise<T>): Promise<T> {
@@ -77,46 +89,54 @@ function enqueueTransaction<T>(targetPath: string, run: () => Promise<T>): Promi
   return operation;
 }
 
-async function runRemovePathTransaction(options: {
-  targetPath: string;
-  stopResources?: () => void | Promise<void>;
-  refresh?: () => void | Promise<void>;
-  restoreAfterRollback?: () => void | Promise<void>;
-}): Promise<PluginTransactionResult> {
+async function runRemovePathTransaction(options: RemovePathTransactionOptions): Promise<PluginTransactionResult> {
   const targetPath = options.targetPath;
-  const backupPath = join(dirname(targetPath), `.${basename(targetPath)}.backup-${randomUUID()}`);
   const result: PluginTransactionResult = { targetPath, replaced: false, removed: false, rolledBack: false, phases: [] };
-  let backupCreated = false;
+  const backups: { path: string; backup: string }[] = [];
+  let stopAttempted = false, refreshAttempted = false;
   try {
     if (!existsSync(targetPath)) throw new Error("Target does not exist");
+    await options.validate?.();
     complete(result, "preflight");
     complete(result, "stage", "skipped");
     complete(result, "validate", "skipped");
-    if (options.stopResources) await options.stopResources();
+    if (options.stopResources) { stopAttempted = true; await options.stopResources(); }
     complete(result, "stop_resources", options.stopResources ? "completed" : "skipped");
     if (options.stopResources) await yieldForReleasedHandles();
-    await renameTransactionPath(targetPath, backupPath);
-    backupCreated = true;
+    await options.validate?.();
+    for (const path of [targetPath, ...options.additionalPaths ?? []]) {
+      if (!existsSync(path) && path !== targetPath) continue;
+      const backup = join(dirname(path), `.${basename(path)}.backup-${randomUUID()}`);
+      await renameTransactionPath(path, backup);
+      backups.push({ path, backup });
+    }
     result.removed = true;
+    result.removedPaths = backups.map(item => item.path);
     complete(result, "backup");
     complete(result, "activate", "skipped");
-    if (options.refresh) await options.refresh();
+    if (options.refresh) { refreshAttempted = true; await options.refresh(); }
     complete(result, "refresh", options.refresh ? "completed" : "skipped");
-    try {
-      rmSync(backupPath, { recursive: true, force: true });
-      backupCreated = false;
-      complete(result, "cleanup");
-    } catch (cleanupError) {
-      result.phases.push({ name: "cleanup", status: "failed", error: formatError(cleanupError) });
+    const cleanupErrors: string[] = [];
+    for (const { backup } of backups) {
+      try { rmSync(backup, { recursive: true, force: true }); }
+      catch (error) { cleanupErrors.push(`${backup}: ${formatError(error)}`); }
     }
+    result.retainedBackupPaths = backups.filter(item => existsSync(item.backup)).map(item => item.backup);
+    if (cleanupErrors.length) result.phases.push({ name: "cleanup", status: "failed", error: cleanupErrors.join("; ") });
+    else complete(result, "cleanup");
     return result;
   } catch (error) {
     failCurrentPhase(result, error);
-    if (backupCreated && existsSync(backupPath)) {
+    if (backups.length || stopAttempted) {
       try {
-        await renameTransactionPath(backupPath, targetPath);
-        result.rolledBack = true;
+        if (refreshAttempted) await options.stopBeforeRollback?.();
+        for (const { path, backup } of [...backups].reverse()) {
+          if (existsSync(path)) rmSync(path, { recursive: true, force: true });
+          await renameTransactionPath(backup, path);
+        }
+        result.rolledBack = backups.length > 0;
         result.removed = false;
+        result.removedPaths = [];
         if (options.restoreAfterRollback) await options.restoreAfterRollback();
         complete(result, "rollback");
       } catch (rollbackError) {
@@ -125,6 +145,7 @@ async function runRemovePathTransaction(options: {
     } else {
       complete(result, "rollback", "skipped");
     }
+    result.retainedBackupPaths = backups.filter(item => existsSync(item.backup)).map(item => item.backup);
     throw new PluginTransactionError(formatError(error), result);
   }
 }

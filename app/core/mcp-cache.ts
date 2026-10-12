@@ -6,8 +6,8 @@ import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { agentDir, cacheDir, runtimeDir } from "./paths.ts";
 import { writeJsonAtomic } from "./json-file.ts";
 import { registerMcpRuntime, waitForMcpProcessExit } from "./mcp-runtime-registry.ts";
-import { collectSensitiveValues } from "./mcp-security.ts";
-import type { McpServerPlan } from "./mcp-plan.ts";
+import { collectSensitiveValues, redactMcpText } from "./mcp-security.ts";
+import type { McpRuntimePlan, McpServerPlan } from "./mcp-plan.ts";
 import { pathKey } from "./path-utils.ts";
 import { createMcpAuthorizer } from "./mcp-authorization.ts";
 import { createMcpWorkerEnvironment } from "./mcp-worker-env.ts";
@@ -33,6 +33,7 @@ type CachedMcpTools = {
 };
 
 export type McpToolCacheRefreshResult = {
+  extensionKind: "app" | "plugin";
   pluginId: string;
   serverName: string;
   success: boolean;
@@ -65,6 +66,7 @@ export async function refreshMcpToolCaches(plans: McpServerPlan[], options?: { f
   for (const plan of plans) {
     if (!options?.force && shouldSkipMcpToolRefresh(plan)) {
       results.push({
+        extensionKind: plan.extensionKind ?? "plugin",
         pluginId: plan.pluginId,
         serverName: plan.serverName,
         success: true,
@@ -79,18 +81,27 @@ export async function refreshMcpToolCaches(plans: McpServerPlan[], options?: { f
   return results;
 }
 
-export async function ensureMcpToolMetadata(plans: McpServerPlan[]): Promise<McpToolCacheRefreshResult[]> {
+export async function prepareMcpToolMetadata(plans: McpServerPlan[]): Promise<Pick<McpRuntimePlan, "servers" | "diagnostics">> {
   const pending = plans.filter((plan) => plan.config.tools === undefined && readCachedMcpTools(plan) === undefined);
-  if (pending.length === 0) return [];
-
   const results = await refreshMcpToolCaches(pending);
-  const failed = results.filter((result) => !result.success);
-  if (failed.length > 0) {
-    throw new Error(failed
-      .map((result) => `${result.pluginId}/${result.serverName}: ${result.error ?? "MCP tools/list failed"}`)
-      .join("; "));
+  const key = (value: { extensionKind?: "app" | "plugin"; pluginId: string; serverName: string }) =>
+    JSON.stringify([value.extensionKind ?? "plugin", value.pluginId, value.serverName]);
+  const failures = new Map(results.filter(result => !result.success).map(result => [key(result), result]));
+  const servers: McpRuntimePlan["servers"] = [];
+  const diagnostics: McpRuntimePlan["diagnostics"] = [];
+  for (const plan of plans) {
+    const failure = failures.get(key(plan));
+    const tools = plan.config.tools ?? readCachedMcpTools(plan);
+    if (failure || tools === undefined) {
+      diagnostics.push({
+        extensionKind: plan.extensionKind ?? "plugin", pluginId: plan.pluginId, serverName: plan.serverName,
+        error: failure?.error ?? "MCP tools/list did not provide tool metadata"
+      });
+    } else {
+      servers.push({ ...plan, config: { ...plan.config, tools } });
+    }
   }
-  return results;
+  return { servers, diagnostics };
 }
 
 function shouldSkipMcpToolRefresh(plan: McpServerPlan): boolean {
@@ -99,11 +110,6 @@ function shouldSkipMcpToolRefresh(plan: McpServerPlan): boolean {
 
 async function refreshMcpToolCache(plan: McpServerPlan): Promise<McpToolCacheRefreshResult> {
   const cacheFile = mcpToolCacheFileForPlan(plan);
-  if (plan.coreService === "browser") {
-    const { coreBrowserTools } = await import("./browser/plan.ts");
-    writeMcpToolCache(plan, coreBrowserTools());
-    return { pluginId: plan.pluginId, serverName: plan.serverName, success: true, toolCount: coreBrowserTools().length, cacheFile };
-  }
   let connection: HostMcpConnection | undefined;
   let runtime: ReturnType<typeof registerMcpRuntime> | undefined;
   let closePromise: Promise<void> | undefined;
@@ -120,13 +126,12 @@ async function refreshMcpToolCache(plan: McpServerPlan): Promise<McpToolCacheRef
   let result: McpToolCacheRefreshResult;
   try {
     const workerEnv = createMcpWorkerEnvironment(plan.config.env, {
-      PINORY_AGENT_DIR: agentDir,
+      PINORY_AGENT_DIR: plan.agentDir ?? agentDir,
       PINORY_PROJECT_DIR: plan.projectPath,
       PINORY_RUNTIME_DIR: runtimeDir
     });
     const executionConstraints = {
-      cwd: plan.config.cwd ?? plan.projectPath,
-      roots: [plan.projectPath, ...(plan.config.cwd ? [plan.config.cwd] : [])],
+      cwd: plan.config.cwd ?? (plan.extensionKind ? undefined : plan.projectPath),
       network: plan.config.transport === "stdio" ? "deny" as const : "allow" as const,
       timeoutMs: plan.config.connectionTimeoutMs ?? defaultConnectionTimeoutMs,
       maxOutputBytes: 4 * 1024 * 1024,
@@ -144,7 +149,7 @@ async function refreshMcpToolCache(plan: McpServerPlan): Promise<McpToolCacheRef
       command: plan.config.transport === "stdio" ? plan.config.command : undefined,
       constraints: executionConstraints
     });
-    connection = await createMcpConnection(plan.config, workerEnv, { extensionKind: plan.extensionKind, extensionId: plan.pluginId, projectDir: plan.projectPath, authorization, constraints: executionConstraints, authorize });
+    connection = await createMcpConnection(plan.config, workerEnv, { agentDir: plan.agentDir, extensionKind: plan.extensionKind, extensionId: plan.pluginId, projectDir: plan.projectPath, authorization, constraints: executionConstraints, authorize });
     const configSensitiveValues = [
       ...collectSensitiveValues(plan.config.env, undefined),
       ...collectSensitiveValues(plan.config.headers, undefined)
@@ -170,6 +175,7 @@ async function refreshMcpToolCache(plan: McpServerPlan): Promise<McpToolCacheRef
     const tools = listed.map(toUiMcpToolConfig);
     writeMcpToolCache(plan, tools);
     result = {
+      extensionKind: plan.extensionKind ?? "plugin",
       pluginId: plan.pluginId,
       serverName: plan.serverName,
       success: true,
@@ -204,13 +210,17 @@ function mcpRefreshFailure(
   staleTools: UiMcpToolConfig[] | undefined
 ): McpToolCacheRefreshResult {
   return {
+    extensionKind: plan.extensionKind ?? "plugin",
     pluginId: plan.pluginId,
     serverName: plan.serverName,
     success: false,
     stale: staleTools !== undefined,
     toolCount: staleTools?.length ?? 0,
     cacheFile,
-    error: formatError(error)
+    error: redactMcpText(formatError(error), [
+      ...collectSensitiveValues(plan.config.env, undefined),
+      ...collectSensitiveValues(plan.config.headers, undefined)
+    ])
   };
 }
 

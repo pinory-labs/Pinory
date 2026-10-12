@@ -1,22 +1,41 @@
 import { Writable } from "node:stream";
+import { workerData } from "node:worker_threads";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { WorkerRpc } from "./worker-rpc.ts";
 import { createNetworkMcpClient } from "../mcp-network-client.ts";
 import { createWorkerExtensionApi } from "./extension-worker-api.ts";
 import type { HostMcpConnection } from "../mcp-client.ts";
+import { createExtensionModuleRuntime } from "./extension-module-runtime.ts";
+import { createMessagePortStreams } from "./worker-message-transport.ts";
 
 if (process.env.PINORY_RUNNER_MANAGED !== "1") throw new Error("Security worker must be launched by ExecutionRunner");
 // Preserve a protocol-only writer before plugin console/stdout output is redirected.
+// Local module workers use a MessagePort so idle stdio streams cannot keep the
+// host process alive. Managed runner workers retain the stdio protocol.
+const messageTransport = workerData?.transport === "message" ? createMessagePortStreams(workerData.port, true) : undefined;
 const protocolWrite = process.stdout.write.bind(process.stdout);
-const output = new Writable({ write(chunk, _encoding, done) { protocolWrite(chunk, done); } });
-process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
+const output = messageTransport?.output ?? new Writable({ write(chunk, _encoding, done) { protocolWrite(chunk, done); } });
+if (!messageTransport) process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
+else {
+  // These logs were previously drained without forwarding. Discard them in the
+  // worker instead, so stdio does not allocate buffered data or referenced ports.
+  // Never copy arbitrary package output (which can contain secrets) to diagnostics.
+  const discard = ((_chunk: unknown, encoding?: unknown, callback?: () => void) => {
+    const done = typeof encoding === "function" ? encoding as () => void : callback;
+    if (done) queueMicrotask(done);
+    return true;
+  }) as typeof process.stdout.write;
+  process.stdout.write = discard;
+  process.stderr.write = discard;
+}
 let network: HostMcpConnection | undefined;
 const subscriptions = new Map<string, () => Promise<void>>();
 let plugin: ReturnType<typeof createWorkerExtensionApi> | undefined;
 let moduleValue: Record<string, unknown> | undefined;
 let pluginContext: any;
-const rpc = new WorkerRpc(process.stdin, output, async (method, { value, signal }) => {
+let moduleRuntime: ReturnType<typeof createExtensionModuleRuntime> | undefined;
+const rpc = new WorkerRpc(messageTransport?.input ?? process.stdin, output, async (method, { value, signal }) => {
   if (method === "network.init") {
     if (network || plugin) throw new Error("Worker already initialized");
     if (value.config.transport === "stdio") throw new Error("Network worker only supports HTTP/SSE");
@@ -26,7 +45,7 @@ const rpc = new WorkerRpc(process.stdin, output, async (method, { value, signal 
   }
   if (method === "network.connect") { if (!network) throw new Error("Worker not initialized"); await network.connect(); return; }
   if (method === "network.listTools") { if (!network) throw new Error("Worker not initialized"); return await network.listTools({ ...value?.options, signal }); }
-  if (method === "network.listResources") { if (!network?.listResources) throw new Error("MCP resources unavailable"); return network.listResources(); }
+  if (method === "network.listResources") { if (!network?.listResources) throw new Error("MCP resources unavailable"); return network.listResources({ ...value.options, signal }); }
   if (method === "network.readResource") { if (!network?.readResource) throw new Error("MCP resources unavailable"); return network.readResource(value.params, { ...value.options, signal }); }
   if (method === "network.listen") { if (!network?.listen || subscriptions.size >= 32) throw new Error("MCP subscription unavailable"); subscriptions.set(value.id, await network.listen(value.uris)); return; }
   if (method === "network.unlisten") { await subscriptions.get(value.id)?.(); subscriptions.delete(value.id); return; }
@@ -44,9 +63,18 @@ const rpc = new WorkerRpc(process.stdin, output, async (method, { value, signal 
     } };
     globalThis.__pinoryExtensionHostApi = registry;
     // This import is reached only after the Runner boundary has been established.
+    if (value.localModule) {
+      moduleRuntime = createExtensionModuleRuntime(rpc, value, plugin.api);
+      return await moduleRuntime.start();
+    }
     moduleValue = await import(pathToFileURL(value.entryPath).href); return;
   }
+  if (method === "extension.prepare") { if (!moduleRuntime) throw new Error("Module worker not initialized"); await moduleRuntime.prepare(value.id, value.operation, signal); return; }
+  if (method === "extension.forget") { await moduleRuntime?.forget(value.id); return; }
+  if (method === "extension.service.start") { if (!moduleRuntime) throw new Error("Module worker not initialized"); await moduleRuntime.startService(value); return; }
+  if (method === "extension.service.stop") { await moduleRuntime?.stopService(value.id, value.reason); return; }
   if (method === "extension.start" || method === "extension.stop") {
+    if (moduleRuntime && method === "extension.stop") { await moduleRuntime.stop(); await plugin?.stop(); return; }
     if (!plugin || !moduleValue) throw new Error("Plugin worker not initialized");
     const name = method === "extension.start" ? pluginContext.startName : pluginContext.stopName;
     const fn = name ? moduleValue[name] : undefined;

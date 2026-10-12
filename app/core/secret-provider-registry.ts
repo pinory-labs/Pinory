@@ -1,4 +1,5 @@
-import { extensionDataPath } from "../../resources/plugin-runtime/extension-data.ts";
+import { requireExtensionDataDirectory, type ExtensionDataDirectories } from "../../resources/extension-runtime/extension-data.ts";
+import { createExtensionDataDirectories } from "./extension-data-context.ts";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, resolve } from "node:path";
@@ -8,6 +9,7 @@ import { discoverExtensionResources, extensionConfigState, type ExtensionResourc
 import { isSameOrInsideDirectory } from "./path-utils.ts";
 import type { JsonValue, UiPluginSecretProvider } from "./types.ts";
 import { readSecretField, type SecretRef, type SecretResolveOptions } from "./secret-ref.ts";
+import type { SecretUnlockStatus, SecretUnlockTarget } from "./secret-unlock.ts";
 
 export type SecretProviderStatus = {
   provider: string;
@@ -24,13 +26,17 @@ export type SecretProvider = {
   manage?: (method: string, payload: Record<string, JsonValue>) => Promise<JsonValue>;
   dispose?: () => void | Promise<void>;
   approvalStatus?: (secretRef: SecretRef) => Promise<{ requiresUnlock: boolean; label?: string }>;
+  unlockStatus?: (target: SecretUnlockTarget) => Promise<SecretUnlockStatus>;
+  unlock?: (target: SecretUnlockTarget, password: string) => Promise<void>;
 };
 
 export type SecretProviderFactory = (options: {
   projectDir: string;
   pluginId: string;
   dataDir: string;
+  data: ExtensionDataDirectories;
   config: Record<string, JsonValue>;
+  onInvalidate: () => void;
 }) => SecretProvider | Promise<SecretProvider>;
 
 type ProviderBinding = {
@@ -50,7 +56,9 @@ type ProviderModule = Record<string, unknown>;
  */
 export class SecretProviderRegistry {
   private readonly moduleCache = new Map<string, Promise<ProviderModule>>();
-  private readonly providerCache = new Map<string, { pluginId: string; extensionKind: "app" | "plugin"; provider: Promise<SecretProvider> }>();
+  private readonly providerCache = new Map<string, { pluginId: string; extensionKind: "app" | "plugin"; providerName: string; provider: Promise<SecretProvider> }>();
+  private readonly onInvalidate?: (providerName: string) => void;
+  constructor(onInvalidate?: (providerName: string) => void) { this.onInvalidate = onInvalidate; }
 
   async resolve(projectDir: string, secretRef: SecretRef, options: SecretResolveOptions = {}): Promise<string> {
     const field = options.field ?? "secret";
@@ -115,31 +123,50 @@ export class SecretProviderRegistry {
 
   async approvalStatus(projectDir: string, secretRef: SecretRef): Promise<{ requiresUnlock: boolean; label?: string }> {
     const provider = await this.createProvider(this.findBinding(projectDir, secretRef.provider));
-    if (!provider.approvalStatus) return { requiresUnlock: false };
+    if (!provider.unlockStatus && !provider.approvalStatus) return { requiresUnlock: false };
     try {
-      const status = await provider.approvalStatus(secretRef);
+      const status = provider.unlockStatus ? await provider.unlockStatus({ secretRef }) : await provider.approvalStatus!(secretRef);
       return { requiresUnlock: status.requiresUnlock === true, ...(status.label ? { label: status.label } : {}) };
     } catch {
       throw new Error("Secret provider approval status is unavailable");
     }
   }
 
-  async unlockForApproval(projectDir: string, secretRef: SecretRef, password: string): Promise<void> {
-    const result = await this.manage(projectDir, secretRef.provider, "unlock", { password });
-    if (!result || typeof result !== "object" || Array.isArray(result) || result.ok !== true) {
-      throw new Error("保险库解锁失败，请检查主密码。");
+  async unlockStatus(projectDir: string, providerName: string, target: SecretUnlockTarget): Promise<SecretUnlockStatus> {
+    const provider = await this.createProvider(this.findBinding(projectDir, providerName));
+    if (!provider.unlockStatus) {
+      if (target.secretRef && provider.approvalStatus) return this.approvalStatus(projectDir, target.secretRef);
+      return { requiresUnlock: false };
     }
-    if ((await this.approvalStatus(projectDir, secretRef)).requiresUnlock) throw new Error("保险库仍处于锁定状态。");
+    const status = await provider.unlockStatus(target);
+    if (status.scope && !/^[a-z][a-z0-9-]{0,63}$/.test(status.scope)) throw new Error("Invalid Provider unlock scope");
+    return { requiresUnlock: status.requiresUnlock === true, scope: status.scope, label: safeStatusMessage(status.label) };
+  }
+
+  async unlock(projectDir: string, providerName: string, target: SecretUnlockTarget, password: string): Promise<void> {
+    const provider = await this.createProvider(this.findBinding(projectDir, providerName));
+    if (!provider.unlock) throw new Error("Provider does not support interactive unlocking");
+    try { await provider.unlock(target, password); }
+    catch { throw new Error("保险库解锁失败，请检查主密码。"); }
+    if ((await this.unlockStatus(projectDir, providerName, target)).requiresUnlock) throw new Error("保险库仍处于锁定状态。");
+  }
+
+  async unlockForApproval(projectDir: string, secretRef: SecretRef, password: string): Promise<void> {
+    const status = await this.unlockStatus(projectDir, secretRef.provider, { secretRef });
+    await this.unlock(projectDir, secretRef.provider, status.scope ? { scope: status.scope } : { secretRef }, password);
   }
 
   async invalidate(pluginId?: string, extensionKind?: "app" | "plugin"): Promise<void> {
     const providers: Promise<SecretProvider>[] = [];
+    const names = new Set<string>();
     for (const [key, cached] of this.providerCache) {
       if (pluginId && cached.pluginId !== pluginId) continue;
       if (extensionKind && cached.extensionKind !== extensionKind) continue;
       this.providerCache.delete(key);
+      names.add(cached.providerName);
       providers.push(cached.provider);
     }
+    for (const name of names) this.onInvalidate?.(name);
     const settled = await Promise.allSettled(providers);
     await Promise.allSettled(settled
       .filter((result): result is PromiseFulfilledResult<SecretProvider> => result.status === "fulfilled")
@@ -169,11 +196,14 @@ export class SecretProviderRegistry {
   private async createProvider(binding: ProviderBinding): Promise<SecretProvider> {
     const entryPath = resolveProviderEntry(binding.pluginPath, binding.provider.entry);
     if (!entryPath || !existsSync(entryPath)) throw new Error("Secret provider entry is unavailable");
-    const cacheKey = providerCacheKey(binding, entryPath);
+    // Recheck the current boundary before reusing a provider created under an earlier policy.
+    const data = createExtensionDataDirectories({ projectDir: binding.projectDir, extensionId: binding.pluginId, extensionKind: binding.extensionKind });
+    requireExtensionDataDirectory(data);
+    const cacheKey = providerCacheKey(binding, entryPath, data);
     const cached = this.providerCache.get(cacheKey);
     if (cached) return cached.provider;
-    const provider = this.instantiateProvider(binding, entryPath);
-    this.providerCache.set(cacheKey, { pluginId: binding.pluginId, extensionKind: binding.extensionKind, provider });
+    const provider = this.instantiateProvider(binding, entryPath, data);
+    this.providerCache.set(cacheKey, { pluginId: binding.pluginId, extensionKind: binding.extensionKind, providerName: binding.provider.provider, provider });
     try {
       return await provider;
     } catch (error) {
@@ -182,15 +212,17 @@ export class SecretProviderRegistry {
     }
   }
 
-  private async instantiateProvider(binding: ProviderBinding, entryPath: string): Promise<SecretProvider> {
+  private async instantiateProvider(binding: ProviderBinding, entryPath: string, data: ExtensionDataDirectories): Promise<SecretProvider> {
     const moduleValue = await this.loadModule(entryPath);
     const factory = moduleValue[binding.provider.factory];
     if (typeof factory !== "function") throw new Error("Secret provider factory is unavailable");
     const provider = await (factory as SecretProviderFactory)({
       projectDir: binding.projectDir,
       pluginId: binding.pluginId,
-      dataDir: extensionDataPath(dirname(agentDir), binding.pluginId, binding.extensionKind),
-      config: binding.config
+      dataDir: requireExtensionDataDirectory(data),
+      data,
+      config: binding.config,
+      onInvalidate: () => this.onInvalidate?.(binding.provider.provider)
     });
     if (!provider || typeof provider.resolve !== "function" || typeof provider.status !== "function") {
       throw new Error("Secret provider has an invalid contract");
@@ -210,8 +242,8 @@ export class SecretProviderRegistry {
   }
 }
 
-function providerCacheKey(binding: ProviderBinding, entryPath: string): string {
-  const configHash = createHash("sha256").update(JSON.stringify(binding.config)).digest("hex").slice(0, 24);
+function providerCacheKey(binding: ProviderBinding, entryPath: string, data: ExtensionDataDirectories): string {
+  const configHash = createHash("sha256").update(JSON.stringify({ config: binding.config, data })).digest("hex").slice(0, 24);
   return `${binding.projectDir}:${binding.extensionKind}:${binding.pluginId}:${entryPath}:${statSync(entryPath).mtimeMs}:${configHash}`;
 }
 

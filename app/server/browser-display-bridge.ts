@@ -1,4 +1,4 @@
-/** Hermes hermes_cli/web_routers/display.py port: sibling WS, same origin, single-use ticket, bounded relay. */
+/** Pinory Browser Display WebSocket relay with same-origin tickets and bounded frames. */
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
@@ -25,7 +25,7 @@ export function upgradeBrowserDisplay(request: IncomingMessage, socket: Duplex, 
       });
       ws.on("error", () => ws.close());
       ws.on("close", () => { unregister(); browserStreams.close(viewer.projectDir, id); clearInterval(leasePoll); });
-      // On eviction refresh a ticket and reconnect as watcher (Hermes Screen behavior).
+      // On eviction refresh a ticket and reconnect as a watcher.
       let wasHolder = false;
       const leasePoll = setInterval(() => {
         sending = sending.then(async () => {

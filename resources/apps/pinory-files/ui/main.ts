@@ -1,11 +1,11 @@
 import { createApp, h, reactive, ref, nextTick } from "vue";
-import { createAppClient } from "../../../app-runtime/client.ts";
+import { createAppClient } from "../../../extension-runtime/app-client.ts";
 import { installFilesClient } from "./client.ts";
 import Files from "./Files.vue";
 import "./styles.css";
 const view = ref<InstanceType<typeof Files> | null>(null);
 const state = reactive({ ready: false, dark: false, active: true, refresh: 0, projectId: "", projectPath: "", navigation: undefined as { path: string; type: "file" | "folder"; revision: number } | undefined, image: "", config: {} as Record<string, unknown> });
-const apply = (context: import("../../../app-runtime/client.ts").AppHostContext, theme: string) => {
+const apply = (context: import("../../../extension-runtime/app-client.ts").AppHostContext, theme: string) => {
   state.config = context.config; state.projectId = context.project.id; state.projectPath = context.project.path;
   state.navigation = context.navigation as typeof state.navigation; state.dark = theme === "dark"; state.active = context.active; state.ready = true;
   state.refresh = context.refreshKey ?? state.refresh;

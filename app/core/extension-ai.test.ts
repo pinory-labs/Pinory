@@ -10,7 +10,7 @@ const { startExtensionWork, readExtensionWork, cancelExtensionWork, captureExten
 const { withSecurityContext } = await import("./security/context.ts");
 const { getRpcSession, startRpcSession, destroyAllRpcSessions } = await import("./rpc-manager.ts");
 const { resolveSessionPath } = await import("./session-reader.ts");
-const { createAgentProvider } = await import("../../scripts/fixtures/agent-provider.ts");
+const { createAgentProvider } = await import("../../tests/fixtures/agent-provider.ts");
 after(async () => { await destroyAllRpcSessions(); rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
 const owner = { projectDir: root, extensionKind: "app" as const, extensionId: "fixture", instanceId: "view-a" };
 async function settled(projectDir: string, id: string) {

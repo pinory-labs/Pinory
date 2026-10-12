@@ -1,7 +1,7 @@
 import { APP_ID, MIN_TICK_INTERVAL_MS, dataDir, readTaskSettings, type TaskConditions, type TaskSettings } from "./task-settings.ts";
 export { APP_ID, MIN_TICK_INTERVAL_MS, dataDir } from "./task-settings.ts";
 export type { TaskConditions, TaskSettings } from "./task-settings.ts";
-import { getPinoryHostApi, type ChannelNotificationTarget } from "../../../../plugin-runtime/pinory-host.ts";
+import { getPinoryHostApi, type ChannelNotificationTarget } from "../../../../extension-runtime/pinory-host.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
