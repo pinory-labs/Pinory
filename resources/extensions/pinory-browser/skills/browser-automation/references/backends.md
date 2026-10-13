@@ -4,7 +4,13 @@
 
 Windows x64 and Linux x64 are the supported fingerprint-chromium release platforms. The installer selects the matching fixed binary and verifies its SHA-256 before extraction. The Windows Canvas evidence remains platform-specific; Linux support uses the same CDP control plane and `--fingerprint-platform=linux`.
 
-Ordinary Chrome on macOS remains experimental. Linux/Docker uses installed Chromium/Chrome when available; when none is installed, `browser_launch` downloads the Playwright Chromium build into the Core-provided runtime `browsers/chromium` directory and reuses it. When no display service exists, omit `headed` to use headless mode. Explicit `headed: true` requires `DISPLAY` or `WAYLAND_DISPLAY`. fingerprint-chromium is rejected outside Windows x64 and Linux x64.
+Ordinary Chrome on macOS remains experimental. Linux/Docker uses installed Chromium/Chrome when available; when none is installed, `browser_launch` downloads the Playwright Chromium build into the Core-provided runtime `browsers/chromium` directory and reuses it. When no display service exists, omit `headed` to use headless mode. On Linux/Docker, explicit `headed: true` starts a session-specific virtual desktop through Pinory Browser Display for viewing and manual takeover in the right panel; it does not require an existing `DISPLAY` or `WAYLAND_DISPLAY`. fingerprint-chromium is rejected outside Windows x64 and Linux x64.
+
+## Interaction and Window Modes
+
+`browser_launch` accepts an optional `interactionMode`: an explicit `humanized` or `direct` overrides the saved account setting for this browser session only. When omitted, the saved account mode applies; without an account setting, it defaults to `humanized`. Launching does not change the saved account setting. Disposable sessions also default to `humanized`.
+
+`headed` is independent of `interactionMode`: humanized input works in either headed or headless sessions. `headed: false` always selects headless; when omitted, Windows defaults to headed and other platforms follow the display environment.
 
 ## chrome
 

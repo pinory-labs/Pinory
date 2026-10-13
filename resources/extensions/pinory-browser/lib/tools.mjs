@@ -185,8 +185,8 @@ export const tools = [
       accountScope: accountScopeProperty,
       mode: { type: "string", enum: ["chrome", "fingerprint"] },
       url: { type: "string" },
-      headed: { type: "boolean", description: "是否使用有头模式；省略时 Windows 默认有头，Linux/Docker 按显示环境自动选择。" },
-      interactionMode: { type: "string", enum: ["humanized", "direct"] },
+      headed: { type: "boolean", description: "是否使用有头模式；省略时 Windows 默认有头，Linux/Docker 按显示环境自动选择。Linux/Docker 显式设为 true 时启动会话独立的虚拟桌面，可通过右侧浏览器面板查看和接管。" },
+      interactionMode: { type: "string", enum: ["humanized", "direct"], description: "可省略：沿用账号保存的交互模式，没有账号设置时默认 humanized。显式指定只覆盖本次浏览器会话，不修改账号设置；与有头/无头模式相互独立。" },
       viewport: viewportProperty,
       confirm: confirmProperty
     }, ["session", "confirm"])
@@ -207,8 +207,8 @@ export const tools = [
       disableSpoofing: { type: "array", uniqueItems: true, items: { type: "string", enum: ["font", "audio", "canvas", "clientrects", "gpu"] } },
       allowedDomains: { type: "array", minItems: 1, uniqueItems: true, items: { type: "string" }, description: "Required exact-host allowlist for this disposable session." },
       url: { type: "string" },
-      headed: { type: "boolean", description: "是否使用有头模式；省略时 Windows 默认有头，Linux/Docker 按显示环境自动选择。" },
-      interactionMode: { type: "string", enum: ["humanized", "direct"] },
+      headed: { type: "boolean", description: "是否使用有头模式；省略时 Windows 默认有头，Linux/Docker 按显示环境自动选择。Linux/Docker 显式设为 true 时启动会话独立的虚拟桌面，可通过右侧浏览器面板查看和接管。" },
+      interactionMode: { type: "string", enum: ["humanized", "direct"], description: "可省略，默认 humanized；与有头/无头模式相互独立。" },
       viewport: viewportProperty,
       confirm: confirmProperty
     }, ["session", "mode", "allowedDomains", "confirm"])

@@ -11,7 +11,7 @@ process.env.PINORY_PROJECT_DIR = root;
 const { BrowserManager, discoverChrome } = await import(`../../resources/extensions/pinory-browser/lib/browser-manager.mjs?chrome=${Date.now()}`);
 const { probeIdentity } = await import(`../../resources/extensions/pinory-browser/lib/identity.mjs?chrome=${Date.now()}`);
 const { state, click, scroll, typeText, uploadFile, selectOptionSelector, setCheckedSelector } = await import(`../../resources/extensions/pinory-browser/lib/interactions.mjs?chrome=${Date.now()}`);
-const { normalizeAccount, saveAccount } = await import(`../../resources/extensions/pinory-browser/lib/storage.mjs?chrome=${Date.now()}`);
+const { getAccount, normalizeAccount, saveAccount } = await import(`../../resources/extensions/pinory-browser/lib/storage.mjs?chrome=${Date.now()}`);
 const { replayWorkflow, resumeWorkflow, startRecording, stopRecording, workflowSave } = await import(`../../resources/extensions/pinory-browser/lib/workflow.mjs?chrome=${Date.now()}`);
 
 test.after(async () => {
@@ -532,6 +532,59 @@ test("managed Chrome can expose state and perform indexed actions", { timeout: 1
     try { await manager.stop("disposable"); } catch { /* Best effort. */ }
     try { await secondManager.stop("shared-b"); } catch { /* Best effort. */ }
     server.close();
+  }
+});
+
+test("browser launch interaction mode overrides account defaults and controls actual typing", { timeout: 90000, skip: !discoverChrome() }, async (t) => {
+  const { callTool, manager } = await import("../../resources/extensions/pinory-browser/lib/tools.mjs");
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    response.end(`<!doctype html><title>Interaction Mode Test</title><input id="mode-input">
+      <script>
+        window.keydowns = [];
+        document.querySelector('#mode-input').addEventListener('keydown', event => window.keydowns.push(event.key));
+      </script>`);
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  saveAccount({ accountId: "mode-direct", mode: "chrome", interactionMode: "direct" });
+  saveAccount({ accountId: "mode-humanized", mode: "chrome", interactionMode: "humanized" });
+  t.after(async () => {
+    if (manager.sessions.has("mode-test")) await manager.stop("mode-test");
+    await new Promise(resolve => server.close(resolve));
+  });
+
+  const cases = [
+    { name: "humanized overrides a direct account", args: { accountId: "mode-direct", interactionMode: "humanized" }, expected: "humanized" },
+    { name: "direct overrides a humanized account", args: { accountId: "mode-humanized", interactionMode: "direct" }, expected: "direct" },
+    { name: "omitted mode inherits a direct account", args: { accountId: "mode-direct" }, expected: "direct" },
+    { name: "omitted mode inherits a humanized account", args: { accountId: "mode-humanized" }, expected: "humanized" },
+    { name: "no account defaults to humanized", args: { mode: "chrome" }, expected: "humanized" }
+  ];
+  for (const { name, args, expected } of cases) {
+    await t.test(name, async () => {
+      try {
+        const launched = await callTool("browser_launch", { session: "mode-test", url, headed: false, confirm: true, ...args });
+        assert.equal(launched.interactionMode, expected);
+        await state(manager, "mode-test", 20);
+        const runtime = manager.get("mode-test");
+        const ref = [...runtime.refs.entries()].find(([, item]) => item.selector === "#mode-input")?.[0];
+        assert.ok(ref);
+        const typed = await callTool("browser_type", { session: "mode-test", ref, text: "Mode", clear: false, typingStyle: "precise" });
+        assert.equal(typed.interactionMode, expected);
+        const observed = await runtime.connection.send("Runtime.evaluate", {
+          expression: "({ value: document.querySelector('#mode-input').value, keydowns: window.keydowns })",
+          returnByValue: true
+        });
+        assert.equal(observed.result.value.value, "Mode");
+        assert.deepEqual(observed.result.value.keydowns, expected === "humanized" ? ["M", "o", "d", "e"] : []);
+        if (args.accountId) {
+          assert.equal(getAccount(args.accountId).interactionMode, args.accountId === "mode-direct" ? "direct" : "humanized");
+        }
+      } finally {
+        if (manager.sessions.has("mode-test")) await manager.stop("mode-test");
+      }
+    });
   }
 });
 

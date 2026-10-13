@@ -44,6 +44,7 @@ test("launch viewport overrides the account default for one browser session", ()
     headed: true
   });
   assert.ok(args.includes("--window-size=1600,900"));
+  assert.equal(args.includes("--headless=new"), false);
   assert.equal(args.includes("--start-maximized"), false);
 });
 

@@ -28,6 +28,12 @@ Core 固定提供两个 Provider：
 
 这些字段不能被 Core 的通用平台合同扩展成一套账号设置。Core 接收的 Profile 只有插件拥有的 `id` 和 `scope`，因此卸载插件不会损坏 Core；卸载插件也不会自动删除它的数据。
 
+## 交互模式与窗口模式
+
+`browser_launch` 的 `interactionMode` 可以省略。优先级为本次显式参数 → 账号保存的交互模式 → 默认 `humanized`（模拟人工）。显式指定 `humanized` 或 `direct` 只覆盖本次浏览器会话，不修改账号设置；例如账号保存了 `direct`，本次传 `humanized` 仍会使用模拟人工。`browser_disposable_launch` 无持久账号，省略时默认模拟人工。
+
+`headed` 与交互模式相互独立，无头浏览器也支持模拟人工。`headed=false` 使用无头模式；省略时 Windows 默认有头，其它平台按显示环境选择。Linux/Docker 显式传 `headed=true` 时，显示服务为会话启动独立的虚拟桌面，用户可在右侧浏览器面板查看和接管，无需已有物理屏幕或 `DISPLAY`。
+
 ## 调用流程
 
 1. Pinory 按普通插件规则发现 `resources/extensions/pinory-browser`、全局 `.pi/extensions` 或项目 `.pi/extensions` 中的插件。

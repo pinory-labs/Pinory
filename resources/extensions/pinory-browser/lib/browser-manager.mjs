@@ -138,7 +138,7 @@ export class BrowserManager {
     }
     const needsDesktop = process.platform === "linux" && headed === true;
     const resolvedHeaded = needsDesktop ? true : resolveHeaded(headed);
-    const selectedInteractionMode = interactionMode === "direct" ? "direct" : account?.interactionMode ?? "humanized";
+    const selectedInteractionMode = interactionMode ?? account?.interactionMode ?? "humanized";
     const selectedViewport = normalizeViewport(viewport ?? account?.viewport);
     validateBrowserUrl(url, account);
     const configuredBrowserPath = account?.browserPath;
