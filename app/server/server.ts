@@ -98,7 +98,6 @@ import { disposeExtensionModules } from "../core/extension-module-host.ts";
 import { callExtensionServerApi, invalidateExtensionServerApiModules } from "./extension-server-api.ts";
 import { createMessagePage, normalizeSessionPathMessages } from "./session-message-projection.ts";
 import { findEnabledExtensionUiPanel, resolveExtensionUiPanelMedia } from "../core/extension-ui-panels.ts";
-import { readCompactionSettingsSummary, updateCompactionSettings } from "../core/compaction-settings.ts";
 import { resolveExtensionPanelAsset } from "../core/extension-assets.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
 import { isAppViewPath, requiresApiAuthentication } from "./api-auth-policy.ts";
@@ -1042,51 +1041,6 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   if (pathname === "/api/config-summary" && request.method === "GET") {
     const project = findProjectOrDefault(url.searchParams.get("projectId"));
     sendJson(response, 200, readConfigSummary(project?.path ?? appHomeDir));
-    return;
-  }
-
-  if (pathname === "/api/compaction-settings" && request.method === "PATCH") {
-    const body = await readJsonBody(request);
-    const project = findProjectOrDefault(readOptionalString(body, "projectId"));
-    if (!project) {
-      sendJson(response, 404, { error: "Project not found" });
-      return;
-    }
-    const scope = readOptionalString(body, "scope") ?? "project";
-    if (scope !== "global" && scope !== "project") {
-      sendJson(response, 400, { error: "scope must be global or project" });
-      return;
-    }
-    const numericKeys = [
-      "reserveTokens", "keepRecentTokens", "absoluteTokenLimit",
-      "failureCooldownMs", "maxConsecutiveFailures", "maxConsecutiveInvalid"
-    ];
-    for (const key of numericKeys) {
-      const value = readOptionalNumber(body, key);
-      if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
-        sendJson(response, 400, { error: `${key} must be a non-negative integer` });
-        return;
-      }
-    }
-    const enabled = body.enabled;
-    if (enabled !== undefined && typeof enabled !== "boolean") {
-      sendJson(response, 400, { error: "enabled must be boolean" });
-      return;
-    }
-    const summary = updateCompactionSettings({
-      cwd: project.path,
-      agentDir,
-      scope,
-      enabled,
-      reserveTokens: readOptionalNumber(body, "reserveTokens"),
-      keepRecentTokens: readOptionalNumber(body, "keepRecentTokens"),
-      absoluteTokenLimit: readOptionalNumber(body, "absoluteTokenLimit"),
-      failureCooldownMs: readOptionalNumber(body, "failureCooldownMs"),
-      maxConsecutiveFailures: readOptionalNumber(body, "maxConsecutiveFailures"),
-      maxConsecutiveInvalid: readOptionalNumber(body, "maxConsecutiveInvalid")
-    });
-    await invalidateRpcSessions();
-    sendJson(response, 200, { compaction: summary });
     return;
   }
 
@@ -3065,8 +3019,7 @@ function readConfigSummary(projectDir: string): UiConfigSummary {
     modelsPath: globalModelsFile,
     hasGlobalSettings: existsSync(globalSettingsFile),
     hasProjectSettings: existsSync(projectSettingsPath),
-    hasModels: existsSync(globalModelsFile),
-    compaction: readCompactionSettingsSummary(projectDir, agentDir)
+    hasModels: existsSync(globalModelsFile)
   };
 }
 

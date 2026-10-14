@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import { SettingsManager, type AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { MediaTaskRegistry } from "./media-task-registry.ts";
 import { AgentSessionWrapper, destroyAllRpcSessions, estimateToolSchemaTokens, invalidateRpcSessions, invalidateRpcSessionsForCwd } from "./rpc-manager.ts";
 import type { AgentSessionLike, ModelLike } from "./pi-types.ts";
@@ -94,6 +94,41 @@ test("navigates to an edit target before applying the prompt model", async () =>
     "model:gpt-5.6-sol",
     "prompt:gpt-5.6-sol"
   ]);
+});
+
+test("prompting ignores a legacy Pinory compaction limit and leaves automatic compaction to Pi", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-rpc-compaction-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, ".pi"));
+  writeFileSync(join(root, ".pi", "settings.json"), JSON.stringify({ pinory: { compaction: { absoluteTokenLimit: 1 } } }));
+  const calls: string[] = [];
+  const inner = {
+    sessionId: "native-compaction-session",
+    sessionFile: "",
+    isStreaming: false,
+    isCompacting: false,
+    autoCompactionEnabled: true,
+    thinkingLevel: "off",
+    model: createModel("chat"),
+    sessionManager: { getCwd: () => root },
+    settingsManager: SettingsManager.inMemory(),
+    getContextUsage: () => ({ tokens: 50_000, contextWindow: 128_000, percent: 39 }),
+    messages: [],
+    extensionRunner: { hasHandlers() { return false; } },
+    async compact() { calls.push("compact"); },
+    async prompt() { calls.push("prompt"); },
+    setThinkingLevel() {},
+    dispose() {}
+  } as unknown as AgentSessionLike;
+  const session = new AgentSessionWrapper(inner);
+  try {
+    await session.send({ type: "prompt", message: "Continue the conversation" });
+    assert.deepEqual(calls, ["prompt"]);
+    await session.send({ type: "compact" });
+    assert.deepEqual(calls, ["prompt", "compact"]);
+  } finally {
+    await session.destroy();
+  }
 });
 
 test("returns the actual leaf selected by user-message navigation", async () => {

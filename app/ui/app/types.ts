@@ -312,24 +312,6 @@ export type ConfigSummary = {
   hasGlobalSettings: boolean;
   hasProjectSettings: boolean;
   hasModels: boolean;
-  compaction: {
-    pi: { enabled: boolean; reserveTokens: number; keepRecentTokens: number };
-    pinory: {
-      absoluteTokenLimit: number;
-      failureCooldownMs: number;
-      maxConsecutiveFailures: number;
-      maxConsecutiveInvalid: number;
-    };
-    effective: {
-      enabled: boolean;
-      reserveTokens: number;
-      keepRecentTokens: number;
-      absoluteTokenLimit: number;
-      failureCooldownMs: number;
-      maxConsecutiveFailures: number;
-      maxConsecutiveInvalid: number;
-    };
-  };
 };
 
 export type PromptFile = {
@@ -493,7 +475,6 @@ export type AgentState = {
     enabled: boolean;
     reserveTokens: number;
     keepRecentTokens: number;
-    absoluteTokenLimit: number;
     actualTriggerTokens?: number | null;
     contextWindow?: number | null;
     failureCooldownMs: number;

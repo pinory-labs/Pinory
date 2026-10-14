@@ -39,7 +39,7 @@ import { createPinoryBashOperations } from "./security/pi-bash.ts";
 import { pathKey } from "./path-utils.ts";
 import { isValidExtensionIdentity } from "../../resources/extension-runtime/extension-data.ts";
 import { piCompactionDefaults, readPinoryCompactionSettings, resolveCompactionSettings } from "./compaction-settings.ts";
-import { canRunAbsoluteCompaction, getCompactionRuntimeState } from "./pi-extensions/compaction/index.ts";
+import { getCompactionRuntimeState } from "./pi-extensions/compaction/index.ts";
 import type { JsonValue, RpcCommand } from "./types.ts";
 import type { AgentSessionLike } from "./pi-types.ts";
 
@@ -245,7 +245,6 @@ export class AgentSessionWrapper {
         await this.applyPromptModelSelection(typedCommand);
         this.clampCurrentThinkingLevel();
         this.prunePromptHistoryImages(true);
-        await this.compactAtAbsoluteTokenLimit();
         const promptMessage = this.prepareCapabilityPrompt(typedCommand);
         this.queueClientMessage(typedCommand);
         const options: Parameters<AgentSessionLike["prompt"]>[1] = {};
@@ -421,21 +420,6 @@ export class AgentSessionWrapper {
       case "set_session_name":
         this.inner.setSessionName(typedCommand.name);
         return null;
-    }
-  }
-
-  private async compactAtAbsoluteTokenLimit(): Promise<void> {
-    if (!this.inner.autoCompactionEnabled || this.inner.isStreaming || this.inner.isCompacting) return;
-    if (typeof this.inner.getContextUsage !== "function" || !this.inner.sessionManager || !this.inner.settingsManager) return;
-    const contextUsage = this.inner.getContextUsage();
-    const settings = resolveCompactionSettings(this.inner.settingsManager, this.inner.sessionManager.getCwd(), agentDir, this.inner.model);
-    if (!settings.absoluteTokenLimit || contextUsage?.tokens === null || contextUsage?.tokens === undefined) return;
-    if (contextUsage.tokens < settings.absoluteTokenLimit) return;
-    if (!canRunAbsoluteCompaction(this.sessionId, this.inner.sessionManager.getCwd())) return;
-    try {
-      await this.inner.compact();
-    } catch {
-      // Pi emits session_compact_failed; leave the prompt available after a transient failure.
     }
   }
 
@@ -739,7 +723,6 @@ function getSessionState(session: AgentSession): JsonValue {
       enabled: compaction.enabled,
       reserveTokens: compaction.reserveTokens,
       keepRecentTokens: compaction.keepRecentTokens,
-      absoluteTokenLimit: compaction.absoluteTokenLimit,
       actualTriggerTokens: contextUsage ? Math.max(0, contextUsage.contextWindow - compaction.reserveTokens) : null,
       contextWindow: contextUsage?.contextWindow ?? null,
       failureCooldownMs: compaction.failureCooldownMs,

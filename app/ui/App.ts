@@ -426,13 +426,6 @@ export default defineComponent({
     const directoryRestriction = ref<DirectoryRestrictionMode>("unrestricted");
     const executionProfile = ref<ConfigSummary["executionProfile"]>("trusted-local");
     const approvalMode = ref<ConfigSummary["approvalMode"]>("smart");
-    const compactionEnabled = ref(true);
-    const compactionReserveTokens = ref(16_384);
-    const compactionKeepRecentTokens = ref(20_000);
-    const compactionAbsoluteTokenLimit = ref(0);
-    const compactionFailureCooldownMs = ref(30_000);
-    const compactionMaxConsecutiveFailures = ref(2);
-    const compactionMaxConsecutiveInvalid = ref(2);
     const isSavingExecutionPolicy = ref(false);
     const executionPolicyDirty = ref(false);
     let executionPolicyRevision = 0;
@@ -441,7 +434,6 @@ export default defineComponent({
       executionPolicyRevision++;
     }, { flush: "sync" });
     const activeDialog = ref<DialogKey>(null);
-    const activeSettingsSection = ref<"permissions" | "compaction">("permissions");
     const settingsNav = ref<HTMLDetailsElement | null>(null);
     const isProjectMenuOpen = ref(false);
     const isCustomProjectOpen = ref(false);
@@ -3426,13 +3418,6 @@ export default defineComponent({
         executionProfile.value = data.executionProfile;
         approvalMode.value = data.approvalMode;
       }
-      compactionEnabled.value = data.compaction?.effective.enabled ?? true;
-      compactionReserveTokens.value = data.compaction?.effective.reserveTokens ?? 16_384;
-      compactionKeepRecentTokens.value = data.compaction?.effective.keepRecentTokens ?? 20_000;
-      compactionAbsoluteTokenLimit.value = data.compaction?.effective.absoluteTokenLimit ?? 0;
-      compactionFailureCooldownMs.value = data.compaction?.effective.failureCooldownMs ?? 30_000;
-      compactionMaxConsecutiveFailures.value = data.compaction?.effective.maxConsecutiveFailures ?? 2;
-      compactionMaxConsecutiveInvalid.value = data.compaction?.effective.maxConsecutiveInvalid ?? 2;
     }
 
     async function loadPromptFiles() {
@@ -5072,8 +5057,7 @@ export default defineComponent({
       }
     }
 
-    function openSettings(section: "permissions" | "compaction" = "permissions") {
-      activeSettingsSection.value = section;
+    function openSettings() {
       executionPolicyDirty.value = false; executionPolicyRevision++;
       if (settingsNav.value) settingsNav.value.open = false;
       openDialog("settings");
@@ -6409,38 +6393,6 @@ export default defineComponent({
         notice.value = "当前项目的访问范围和 AI 操作权限已保存。";
       } catch (error) {
         if (projectId === activeProjectId.value) notice.value = `AI 操作权限保存失败：${error instanceof Error ? error.message : String(error)}`;
-      } finally {
-        isSavingExecutionPolicy.value = false;
-      }
-    }
-
-    async function saveCompactionSettings() {
-      if (!activeProjectId.value || isSavingExecutionPolicy.value) return;
-      const projectId = activeProjectId.value;
-      isSavingExecutionPolicy.value = true;
-      try {
-        const compactionResponse = await fetch("/api/compaction-settings", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            projectId,
-            scope: "project",
-            enabled: compactionEnabled.value,
-            reserveTokens: compactionReserveTokens.value,
-            keepRecentTokens: compactionKeepRecentTokens.value,
-            absoluteTokenLimit: compactionAbsoluteTokenLimit.value,
-            failureCooldownMs: compactionFailureCooldownMs.value,
-            maxConsecutiveFailures: compactionMaxConsecutiveFailures.value,
-            maxConsecutiveInvalid: compactionMaxConsecutiveInvalid.value
-          })
-        });
-        if (!compactionResponse.ok) {
-          const compactionError = await compactionResponse.json().catch(() => ({})) as { error?: string };
-          throw new Error(compactionError.error ?? `HTTP ${compactionResponse.status}`);
-        }
-        if (projectId === activeProjectId.value) notice.value = "当前项目的上下文总结设置已保存。";
-      } catch (error) {
-        if (projectId === activeProjectId.value) notice.value = `上下文总结设置保存失败：${error instanceof Error ? error.message : String(error)}`;
       } finally {
         isSavingExecutionPolicy.value = false;
       }
@@ -7815,14 +7767,6 @@ export default defineComponent({
       directoryRestriction,
       executionProfile,
       approvalMode,
-      compactionEnabled,
-      compactionReserveTokens,
-      compactionKeepRecentTokens,
-      compactionAbsoluteTokenLimit,
-      compactionFailureCooldownMs,
-      compactionMaxConsecutiveFailures,
-      compactionMaxConsecutiveInvalid,
-      agentState,
       directoryRestrictionOptions,
       isSavingExecutionPolicy,
       testingModelKey,
@@ -7870,8 +7814,6 @@ export default defineComponent({
       openCustomProject,
       openDialog,
       openSettings,
-      activeSettingsSection,
-      saveCompactionSettings,
       settingsNav,
       securityPendingCount,
       securitySessions: sessions,

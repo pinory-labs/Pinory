@@ -75,12 +75,6 @@ export function getCompactionRuntimeState(sessionId: string): RuntimeState {
   return { ...getRuntimeState(sessionId) };
 }
 
-export function canRunAbsoluteCompaction(sessionId: string, cwd: string): boolean {
-  const config = readPinoryCompactionSettings(cwd, agentDir);
-  const state = getRuntimeState(sessionId);
-  return !shouldPause(config, state);
-}
-
 function shouldPause(config: PinoryCompactionSettings, state: RuntimeState): boolean {
   if (state.paused) return true;
   if (state.lastFailureAt === null) return false;

@@ -288,7 +288,6 @@
               <summary role="button" aria-label="设置">设置 <em v-if="securityPendingCount" class="sidebar-footer-badge">{{ securityPendingCount }}</em></summary>
               <nav aria-label="设置分类">
                 <button type="button" @click="openSettings()">权限 <em v-if="securityPendingCount" class="sidebar-footer-badge">{{ securityPendingCount }}</em></button>
-                <button type="button" @click="openSettings('compaction')">上下文总结</button>
                 <HomeScreenGuide @open="settingsNav && (settingsNav.open = false)" />
               </nav>
             </details>
@@ -1142,7 +1141,7 @@
       <DialogFrame
         v-if="activeDialog" :key="activeDialog"
         :inert="uninstallRequest !== null || pendingModelNavigation !== null"
-        :title="activeDialog === 'modelManager' ? '模型' : activeDialog === 'skillManager' ? '扩展' : activeDialog === 'settings' ? (activeSettingsSection === 'compaction' ? '上下文总结' : 'AI 操作权限') : activeDialog === 'fork' ? '从当前消息分叉' : activeDialog === 'newSession' ? '新建空白会话' : '总结会话'"
+        :title="activeDialog === 'modelManager' ? '模型' : activeDialog === 'skillManager' ? '扩展' : activeDialog === 'settings' ? 'AI 操作权限' : activeDialog === 'fork' ? '从当前消息分叉' : activeDialog === 'newSession' ? '新建空白会话' : '总结会话'"
         :subtitle="activeDialog === 'settings' || activeDialog === 'skillManager' ? activeProject.name : activeDialog === 'modelManager' ? '管理供应商、模型与默认设置' : undefined"
         :settings="['modelManager', 'skillManager', 'settings'].includes(activeDialog)"
         :wide="activeDialog === 'modelManager' || activeDialog === 'skillManager'"
@@ -1503,10 +1502,11 @@
                           <label class="field-line">上下文窗口
                             <input v-model.number="selectedModelDraft.contextWindow" type="number" min="1" step="1" :placeholder="selectedModelDraft.catalog?.contextWindow ? '自动 · ' + selectedModelDraft.catalog.contextWindow : '自动 · 资料未知'" />
                           </label>
-                          <label class="field-line">最大输出 tokens
+                          <label class="field-line">单次回复输出上限（token）
                             <input v-model.number="selectedModelDraft.maxTokens" type="number" min="1" step="1" :placeholder="selectedModelDraft.catalog?.maxTokens ? '自动 · ' + selectedModelDraft.catalog.maxTokens : '自动 · 资料未知'" />
                           </label>
                         </div>
+                        <p class="settings-note">上下文窗口决定自动总结时机：快满时，Pi 会自动总结，无需另设阈值。单次回复输出上限控制一次回复的长度。这两项留空时使用模型资料中的默认值。</p>
                         <p v-if="selectedModelCapabilityState.reasoning === null || selectedModelCapabilityState.vision === null" class="settings-note">缺少能力资料时使用保守默认；可获取模型目录或手动指定。</p>
                         <p v-if="selectedModelDraft.reasoning" class="settings-note">思考等级：{{ selectedModelThinkingSummary }}。在聊天输入框中选择；请求参数自动适配接口。</p>
                         <details class="capability-advanced-panel">
@@ -2057,7 +2057,7 @@
             <template v-else-if="activeDialog === 'settings'">
               <div class="manager-layout settings-manager permissions-manager">
                 <section class="manager-detail settings-detail">
-                  <div v-if="activeSettingsSection === 'permissions'" class="settings-section permission-settings-section">
+                  <div class="settings-section permission-settings-section">
                     <p class="permissions-project">当前项目 <strong>{{ activeProject.name }}</strong></p>
                     <p class="permission-settings-intro">这里的设置只回答“AI 最多能访问哪里、哪些操作需要确认”。当前项目只是默认工作位置；文件 App 正在浏览的目录、App/插件/Skill 的私有数据目录，以及某一次操作的确认，都不会改变这里的安全边界。</p>
                     <label class="field-line wide-field">
@@ -2092,48 +2092,6 @@
                     <SecurityRunnerSettings :execution-profile="executionProfile" />
                     <SecurityApprovalPanel :active-session-id="activeSessionId" :sessions="securitySessions" :plugins="securityPlugins" />
                   </div>
-                    <div v-else class="settings-section compaction-settings-section">
-                      <p class="permissions-project">当前项目 <strong>{{ activeProject.name }}</strong></p>
-                      <p class="settings-note">默认沿用 Pi 的自动总结规则：上下文快满时总结，并保留最近的对话。一般保持下面的默认值即可；手动总结始终可用。</p>
-                      <label class="check-line compact-check">
-                        <input v-model="compactionEnabled" type="checkbox" />
-                        <span>启用自动总结</span>
-                      </label>
-                      <label class="field-line wide-field">
-                        预留空间（token）
-                        <input v-model.number="compactionReserveTokens" aria-label="预留空间（token）" type="number" min="0" step="1" />
-                      </label>
-                      <p class="settings-note">默认 16,384。达到“模型上下文窗口 − 预留空间”时开始总结，给下一次回复留出余量。这不限制单条回复的长度。</p>
-                      <label class="field-line wide-field">
-                        最近对话保留量（token）
-                        <input v-model.number="compactionKeepRecentTokens" aria-label="最近对话保留量（token）" type="number" min="0" step="1" />
-                      </label>
-                      <label class="field-line wide-field">
-                        提前总结上限（token）
-                        <input v-model.number="compactionAbsoluteTokenLimit" aria-label="提前总结上限（token）" type="number" min="0" step="1" placeholder="0 = 关闭" />
-                      </label>
-                      <p class="settings-note">默认 0，关闭额外上限。如果设置了上限，达到它或 Pi 原生触发线时就会总结，以先到的为准。</p>
-                      <p class="settings-note" v-if="agentState?.compaction">
-                        当前触发线：{{ agentState.compaction.actualTriggerTokens ?? '未知' }}；上下文：{{ agentState.compaction.contextWindow ?? '未知' }}；
-                        <span v-if="agentState.compaction.autoPaused">自动总结已暂时暂停（连续失败或无效总结）</span>
-                        <span v-else>自动总结正常</span>
-                      </p>
-                      <details class="settings-advanced">
-                        <summary>总结失败时的处理</summary>
-                        <label class="field-line wide-field">
-                          失败冷却（毫秒）
-                          <input v-model.number="compactionFailureCooldownMs" type="number" min="0" step="1000" />
-                        </label>
-                        <label class="field-line wide-field">
-                          连续失败几次后暂停
-                          <input v-model.number="compactionMaxConsecutiveFailures" type="number" min="1" step="1" />
-                        </label>
-                        <label class="field-line wide-field">
-                          连续无效总结几次后暂停
-                          <input v-model.number="compactionMaxConsecutiveInvalid" type="number" min="1" step="1" />
-                        </label>
-                      </details>
-                    </div>
                 </section>
               </div>
             </template>
@@ -2164,7 +2122,7 @@
           <template #footer>
             <template v-if="activeDialog === 'settings'">
               <button type="button" @click="closeDialog">关闭</button>
-              <button class="primary dialog-save-button" type="button" :disabled="isSavingExecutionPolicy" @click="activeSettingsSection === 'compaction' ? void saveCompactionSettings() : void saveExecutionPolicySettings()">{{ isSavingExecutionPolicy ? '保存中' : activeSettingsSection === 'compaction' ? '保存总结设置' : '保存权限设置' }}</button>
+              <button class="primary dialog-save-button" type="button" :disabled="isSavingExecutionPolicy" @click="void saveExecutionPolicySettings()">{{ isSavingExecutionPolicy ? '保存中' : '保存权限设置' }}</button>
             </template>
             <template v-else-if="activeDialog === 'modelManager'">
               <span v-if="modelSaveStatus" class="dialog-status" :class="{ error: modelSaveStatus.includes('失败') }">{{ modelSaveStatus }}</span>
