@@ -169,6 +169,43 @@ test('refreshing metadata does not resurrect removed models from previous adapte
   assert.equal(runtime.getModel('fixture', 'new')?.id, 'new');
 });
 
+test('automatic custom proxy models retain Pi reasoning levels in actual requests', async () => {
+  writeFileSync(modelsFile, JSON.stringify({ providers: { proxy: {
+    api: 'openai-completions', baseUrl: 'https://automatic-proxy.example/v1', apiKey: 'fixture-key',
+    models: [{ id: 'gpt-6.1-sol' }, { id: 'openai/gpt-6.1-sol', api: 'openai-responses' }, { id: 'grok-4.7' }]
+  } }, pinory: { providerProfiles: { proxy: 'custom' } } }));
+  const before = readFileSync(modelsFile, 'utf8');
+  const runtime = await ModelRuntime.create({ authPath: join(home, '.pi', 'auth.json'), modelsPath: modelsFile, allowModelNetwork: false });
+  await installConfiguredChatAdapters(runtime);
+  assert.equal(runtime.getError(), undefined);
+  const gpt = runtime.getModel('proxy', 'gpt-6.1-sol')!;
+  const prefixed = runtime.getModel('proxy', 'openai/gpt-6.1-sol')!;
+  const grok = runtime.getModel('proxy', 'grok-4.7')!;
+  assert.equal(gpt.reasoning, true);
+  assert.deepEqual(gpt.thinkingLevelMap, { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' });
+  assert.equal(prefixed.reasoning, true);
+  assert.equal(prefixed.thinkingLevelMap?.max, 'max');
+  assert.equal(grok.reasoning, true);
+  assert.equal(grok.thinkingLevelMap?.max, null);
+  const requests: { url: string; body: Record<string, unknown> }[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    requests.push({ url: request.url, body: await request.json() });
+    return Response.json({ error: { message: 'fixture rejection' } }, { status: 400 });
+  };
+  try {
+    const context = { messages: [{ role: 'user' as const, content: 'hello', timestamp: Date.now() }] };
+    await runtime.completeSimple(gpt, context, { reasoning: 'high', maxTokens: 32 });
+    await runtime.completeSimple(prefixed, context, { reasoning: 'max', maxTokens: 32 });
+  } finally { globalThis.fetch = originalFetch; }
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0]!.body.reasoning_effort, 'high');
+  assert.equal(requests[1]!.url, 'https://automatic-proxy.example/v1/responses');
+  assert.equal((requests[1]!.body.reasoning as Record<string, unknown>).effort, 'max');
+  assert.equal(readFileSync(modelsFile, 'utf8'), before);
+});
+
 test('chat settings save and adapter refresh preserve native image and classifier registrations', async () => {
   const others = [
     { id: 'paint', type: 'image', api: 'openrouter-images', input: ['text'], output: ['image'] },

@@ -3,6 +3,7 @@ export type ChatModelMetadata = {
   reasoning?: boolean | null;
   vision?: boolean | null;
   efforts?: string[];
+  thinkingLevelMap?: Record<string, string | null>;
   mandatoryReasoning?: boolean;
   contextWindow?: number;
   maxTokens?: number;
@@ -18,12 +19,15 @@ export function parseChatModelMetadata(value: unknown): ChatModelMetadata {
   const parameters = strings(item.supported_parameters);
   const modalities = strings(architecture.input_modalities) ?? strings(item.input_modalities);
   const capabilities = object(item.capabilities);
+  const efforts = strings(reasoning.supported_efforts)?.filter(v => ['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(v));
   const metadata: ChatModelMetadata = {
-    reasoning: parameters ? parameters.includes('reasoning') || parameters.includes('reasoning_effort')
-      : typeof capabilities.reasoning === 'boolean' ? capabilities.reasoning : null,
+    reasoning: typeof item.reasoning === 'boolean' ? item.reasoning
+      : typeof capabilities.reasoning === 'boolean' ? capabilities.reasoning
+      : efforts?.length || reasoning.mandatory === true ? true
+      : parameters ? parameters.includes('reasoning') || parameters.includes('reasoning_effort') : null,
     vision: modalities ? modalities.includes('image') : typeof capabilities.vision === 'boolean' ? capabilities.vision : null,
-    efforts: strings(reasoning.supported_efforts)?.filter(v => ['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(v)),
-    mandatoryReasoning: reasoning.mandatory === true,
+    efforts,
+    mandatoryReasoning: typeof reasoning.mandatory === 'boolean' ? reasoning.mandatory : undefined,
     contextWindow: positive(item.context_length) ?? positive(item.inputTokenLimit),
     maxTokens: positive(limits.max_completion_tokens) ?? positive(item.outputTokenLimit)
   };
@@ -48,6 +52,7 @@ export function metadataThinkingMap(metadata?: ChatModelMetadata): Record<string
   if (!metadata || metadata.reasoning == null) return undefined;
   const levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
   if (metadata.reasoning === false) return Object.fromEntries(levels.map(level => [level, level === 'off' ? 'off' : null]));
+  if (metadata.thinkingLevelMap) return { ...metadata.thinkingLevelMap };
   if (!metadata.efforts?.length) return metadata.mandatoryReasoning ? { off: null } : undefined;
   return Object.fromEntries(levels.map(level => [level, level === 'off'
     ? metadata.mandatoryReasoning ? null : metadata.efforts!.includes('none') ? 'none' : metadata.efforts!.includes('off') ? 'off' : null

@@ -10,7 +10,9 @@ process.env.PINORY_HOME = home;
 process.env.PINORY_CACHE_DIR = join(home, '.pi', 'cache');
 const { fetchChatModelCatalog } = await import('./provider-model-catalog.ts');
 const { readCachedModelCatalog, cacheModelCatalog } = await import('./model-catalog-cache.ts');
+const { readChatModelMetadata, resolveChatModelMetadata } = await import('./chat-model-metadata.ts');
 const { readModelsConfig, saveProviderConfig, saveDefaultChatModel, deleteProviderConfig } = await import('./model-config.ts');
+const { chatProtocolDefaults } = await import('../shared/chat-protocol-defaults.ts');
 after(() => { assert.equal(dirname(home), resolve(tmpdir())); rmSync(home, { recursive: true, force: true }); });
 
 test('catalog capabilities distinguish unknown, explicit negatives and mandatory reasoning', () => {
@@ -24,6 +26,57 @@ test('catalog capabilities distinguish unknown, explicit negatives and mandatory
   assert.equal(resolveCapability('auto', null), null);
   assert.equal(resolveCapability('supported', false), true);
   assert.equal(resolveCapability('unsupported', true), false);
+  assert.equal(parseChatModelMetadata({ reasoning: true }).reasoning, true);
+  assert.equal(parseChatModelMetadata({ reasoning: false }).reasoning, false);
+  assert.equal(parseChatModelMetadata({ reasoning: { supported_efforts: ['low', 'high'] } }).reasoning, true);
+  assert.equal(parseChatModelMetadata({ reasoning: { mandatory: true } }).reasoning, true);
+  assert.equal(parseChatModelMetadata({ id: 'unknown' }).mandatoryReasoning, undefined);
+});
+
+test('automatic proxy capabilities reuse Pi models and exact thinking levels without fetching', () => {
+  const connection = { profile: 'custom', baseUrl: 'https://proxy.example/v1', api: 'openai-completions' };
+  for (const id of ['gpt-6.1-sol', 'openai/gpt-6.1-sol']) {
+    const catalog = readChatModelMetadata(connection, id, 'key');
+    assert.equal(catalog?.reasoning, true);
+    assert.equal(catalog?.source, 'builtin');
+    const { thinkingLevelMap } = chatProtocolDefaults(connection, { id, reasoning: true, reasoningMode: 'auto', catalog });
+    assert.deepEqual(thinkingLevelMap, { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' });
+  }
+  assert.equal(readChatModelMetadata(connection, 'unknown', 'key'), undefined);
+  assert.equal(readChatModelMetadata(connection, 'gpt-6.1-sol-custom', 'key'), undefined);
+  const grok = readChatModelMetadata(connection, 'grok-4.7', 'key');
+  assert.equal(grok?.reasoning, true);
+  assert.equal(grok?.thinkingLevelMap?.xhigh, 'xhigh');
+  assert.equal(grok?.thinkingLevelMap?.max, null);
+  const codex = readChatModelMetadata({ ...connection, profile: 'openai' }, 'openai-codex/gpt-6.1-sol', 'key');
+  assert.equal(codex?.thinkingLevelMap?.minimal, 'low');
+  const qwenConnection = { ...connection, profile: 'dashscope' };
+  const qwen = readChatModelMetadata(qwenConnection, 'qwen/qwen3-32b', 'key');
+  assert.equal(qwen?.reasoning, true);
+  const qwenMap = chatProtocolDefaults(qwenConnection, { id: 'qwen/qwen3-32b', reasoning: true, catalog: qwen }).thinkingLevelMap;
+  assert.equal(qwenMap.medium, 'medium');
+  assert.equal(qwenMap.high, null);
+});
+
+test('server capabilities and effort lists override built-in metadata', () => {
+  const connection = { baseUrl: 'https://proxy.example/v1', api: 'openai-completions' };
+  const resolve = (metadata: Parameters<typeof resolveChatModelMetadata>[2]) => resolveChatModelMetadata(connection, 'gpt-6.1-sol', metadata);
+  assert.equal(resolve({ reasoning: null, vision: null })?.reasoning, true);
+  const optional = resolve(parseChatModelMetadata({ reasoning: { supported_efforts: ['none', 'high'] } }));
+  assert.deepEqual(metadataThinkingMap(optional), { off: 'none', minimal: null, low: null, medium: null, high: 'high', xhigh: null, max: null });
+  const mandatory = resolveChatModelMetadata(connection, 'gpt-6-sol', parseChatModelMetadata({ reasoning: { mandatory: true } }));
+  assert.equal(metadataThinkingMap(mandatory)?.off, null);
+  assert.equal(metadataThinkingMap(resolve({ mandatoryReasoning: false }))?.off, 'none');
+  const disabled = resolve({ reasoning: false });
+  assert.equal(disabled?.reasoning, false);
+  assert.equal(disabled?.efforts, undefined);
+  assert.equal(metadataThinkingMap(disabled)?.high, null);
+  const manual = chatProtocolDefaults(connection, { id: 'gpt-6.1-sol', reasoning: true, reasoningMode: 'supported', catalog: disabled, thinkingLevelMap: { max: 'custom-max' } });
+  assert.equal(manual.thinkingLevelMap.high, 'high');
+  assert.equal(manual.thinkingLevelMap.max, 'custom-max');
+  const enabled = resolveChatModelMetadata(connection, 'gpt-4.1', { reasoning: true });
+  assert.equal(enabled?.reasoning, true);
+  assert.equal(chatProtocolDefaults(connection, { id: 'gpt-4.1', reasoning: true, catalog: enabled }).thinkingLevelMap.high, 'high');
 });
 
 test('catalog metadata persists without additional network reads and remains isolated by account and URL', async () => {
@@ -123,4 +176,45 @@ test('removing the selected model or supplier clears the global chat default', (
   saveDefaultChatModel(provider.name, provider.models[0]!.id);
   deleteProviderConfig(provider.name);
   assert.equal(readModelsConfig().defaultChatModel, null);
+});
+
+test('ID-only server catalogs preserve automatic capabilities after saving and reloading', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ data: [{ id: 'gpt-6.1-sol' }, { id: 'openai/gpt-6.1-sol' }] });
+  try {
+    const baseUrl = 'https://sparse.example/v1';
+    const result = await fetchChatModelCatalog(baseUrl, 'fixture-key', 'openai-completions');
+    assert.equal(result.chatModelMetadata!['gpt-6.1-sol']!.reasoning, true);
+    writeFileSync(join(home, '.pi', 'models.json'), JSON.stringify({ providers: { sparse: { baseUrl, apiKey: 'fixture-key', api: 'openai-completions', models: result.models.map(id => ({ id })) } }, pinory: { providerProfiles: { sparse: 'custom' } } }));
+    const provider = readModelsConfig().providers[0]!;
+    assert.ok(provider.models.every(model => model.reasoningMode === 'auto' && model.reasoning));
+    saveProviderConfig(provider);
+    const reloaded = readModelsConfig().providers[0]!;
+    assert.ok(reloaded.models.every(model => model.reasoningMode === 'auto' && model.reasoning));
+    assert.equal(chatProtocolDefaults(reloaded, reloaded.models[0]!).thinkingLevelMap.max, 'max');
+    const disabled = saveProviderConfig({ ...reloaded, models: reloaded.models.map(model => ({ ...model, reasoningMode: 'unsupported' })) }).providers[0]!;
+    assert.ok(disabled.models.every(model => !model.reasoning));
+    const restored = saveProviderConfig({ ...disabled, models: disabled.models.map(model => ({ ...model, reasoningMode: 'auto' })) }).providers[0]!;
+    assert.ok(restored.models.every(model => model.reasoning));
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('legacy sparse caches also recover automatic capabilities while offline', async () => {
+  const baseUrl = 'https://legacy-cache.example/v1';
+  cacheModelCatalog(baseUrl, 'fixture-key', 'openai-completions', {
+    models: ['gpt-6.1-sol'], catalogSource: 'live', fetchedAt: new Date().toISOString(),
+    chatModelMetadata: { 'gpt-6.1-sol': { reasoning: null, vision: null, mandatoryReasoning: false } }
+  });
+  const connection = { baseUrl, api: 'openai-completions' };
+  const stored = readChatModelMetadata(connection, 'gpt-6.1-sol', 'fixture-key');
+  assert.equal(stored?.reasoning, true);
+  assert.equal(metadataThinkingMap(stored)?.off, null);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('offline fixture'); };
+  try {
+    const result = await fetchChatModelCatalog(baseUrl, 'fixture-key', connection.api);
+    assert.equal(result.catalogSource, 'cache');
+    assert.equal(result.chatModelMetadata!['gpt-6.1-sol']!.reasoning, true);
+    assert.equal(metadataThinkingMap(result.chatModelMetadata!['gpt-6.1-sol'])?.off, null);
+  } finally { globalThis.fetch = originalFetch; }
 });

@@ -3,6 +3,7 @@ import { openRouterImageCatalog, openRouterVideoCatalog } from "../shared/provid
 import type { MediaModelCapabilities } from "../shared/media-capabilities.ts";
 import { parseChatModelMetadata, type ChatModelMetadata } from "../shared/chat-model-capabilities.ts";
 import { cacheModelCatalog, readCachedModelCatalog, type ModelCatalog } from './model-catalog-cache.ts';
+import { resolveChatModelMetadata } from './chat-model-metadata.ts';
 
 export type ProviderModelCatalog = ModelCatalog & { modelCapabilities: Record<string, MediaModelCapabilities> };
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -53,13 +54,14 @@ export async function fetchChatModelCatalog(baseUrl: string, apiKey: string, api
         const rawId = typeof item === 'string' ? item : entry.id ?? entry.name;
         if (typeof rawId !== 'string' || !rawId.trim()) continue;
         const id = rawId.replace(/^models\//, '');
-        metadata[id] = { ...parseChatModelMetadata(entry), source: 'live' };
+        metadata[id] = resolveChatModelMetadata({ baseUrl, api }, id, { ...parseChatModelMetadata(entry), source: 'live' })!;
       }
     } catch (error) { firstFailure ||= error instanceof Error ? error.message : String(error); }
   }
   if (!returned) {
     const cached = readCachedModelCatalog(baseUrl, apiKey, api, true);
-    if (cached) return { ...cached, warning: `获取模型失败：${firstFailure}` };
+    if (cached) return { ...cached, chatModelMetadata: Object.fromEntries(cached.models.map(id => [id,
+      resolveChatModelMetadata({ baseUrl, api }, id, { ...cached.chatModelMetadata?.[id], source: 'cache' })!])), warning: `获取模型失败：${firstFailure}` };
     throw new Error(`拉取模型失败：${firstFailure}`);
   }
   const catalog: ModelCatalog = { models: Object.keys(metadata).sort((a, b) => a.localeCompare(b)), chatModelMetadata: metadata,

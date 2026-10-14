@@ -26,7 +26,8 @@ const upstream = createHttpServer(async (request, response) => {
     response.statusCode = catalogAvailable ? 200 : 503;
     response.end(JSON.stringify(catalogAvailable ? { data: [
       { id: 'fixture-reasoner', supported_parameters: ['reasoning'], reasoning: { mandatory: true, supported_efforts: ['low', 'high'] }, architecture: { input_modalities: ['text', 'image'] }, context_length: 64000, top_provider: { max_completion_tokens: 4000 } },
-      { id: 'fixture-chat-extra', supported_parameters: [], architecture: { input_modalities: ['text'] } }
+      { id: 'fixture-chat-extra', supported_parameters: [], architecture: { input_modalities: ['text'] } },
+      { id: 'gpt-6.1-sol' }
     ] } : { error: { message: 'fixture catalog unavailable' } }));
     return;
   }
@@ -46,7 +47,7 @@ try {
   mkdirSync(join(root, '.pi'));
   const modelsFile = join(root, '.pi', 'models.json');
   writeFileSync(modelsFile, JSON.stringify({ providers: {
-    fixture: { name: '工作账号', api: 'openai-completions', baseUrl: upstreamOrigin + '/v1', apiKey: 'fixture-key', models: [{ id: 'fixture-reasoner' }] },
+    fixture: { name: '工作账号', api: 'openai-completions', baseUrl: upstreamOrigin + '/v1', apiKey: 'fixture-key', models: [{ id: 'fixture-reasoner' }, { id: 'gpt-6.1-sol' }] },
     other: { name: '备用账号', api: 'openai-completions', baseUrl: upstreamOrigin + '/v1', apiKey: 'other-fixture-key', models: [{ id: 'plain-chat' }] }
   }, pinory: { providerProfiles: { fixture: 'custom', other: 'custom' }, capabilityModels: {
     imageGeneration: { defaultModel: 'fixture/fixture-image', models: [{ id: 'fixture-image', name: '图片模型', provider: 'fixture', api: 'openai-images', protocolMode: 'auto', defaults: { size: '1024x1024', quality: 'low' } }] },
@@ -142,6 +143,21 @@ try {
   await supplier().click();
   await displayName().fill('工作账号');
   await save('provider');
+  const assertAutomaticGpt = async () => {
+    await modelNode('gpt-6.1-sol').click();
+    const ability = manager.getByLabel('思考能力', { exact: true });
+    assert.equal(await ability.inputValue(), 'auto');
+    assert.match(await ability.innerText(), /自动 · 支持/);
+    await manager.getByText('思考等级：低 / 中 / 高 / 极高 / 最高。在聊天输入框中选择；请求参数自动适配接口。', { exact: true }).waitFor();
+    const chatModels = await (await page.request.get(origin + '/api/models')).json();
+    assert.deepEqual(chatModels.thinkingLevels['fixture:gpt-6.1-sol'], ['low', 'medium', 'high', 'xhigh', 'max']);
+  };
+  await assertAutomaticGpt();
+  await manager.getByLabel('思考能力', { exact: true }).selectOption('unsupported');
+  assert.equal(await manager.getByText(/^思考等级：/).count(), 0);
+  await manager.getByLabel('思考能力', { exact: true }).selectOption('auto');
+  await assertAutomaticGpt();
+  await supplier().click();
   assert.equal(await modelNode('图片模型').count(), 1);
   assert.equal(await modelNode('语音模型').count(), 1);
   assert.equal(await manager.getByLabel('认证覆盖', { exact: true }).inputValue(), 'false');
@@ -152,7 +168,8 @@ try {
   await manager.getByRole('button', { name: '选择筛选结果', exact: true }).click();
   await manager.getByRole('button', { name: '添加所选模型', exact: true }).click();
   await save('provider');
-  assert.equal(JSON.parse(readFileSync(modelsFile, 'utf8')).providers.fixture.models.length, 2);
+  assert.equal(JSON.parse(readFileSync(modelsFile, 'utf8')).providers.fixture.models.length, 3);
+  await assertAutomaticGpt();
   await modelNode('fixture-reasoner').click();
   await page.waitForFunction(() => document.querySelector('.model-section input')?.value === 'fixture-reasoner');
   assert.equal(await manager.getByLabel('思考能力', { exact: true }).inputValue(), 'auto');
@@ -205,6 +222,8 @@ try {
   await page.reload();
   await page.locator('.sidebar-footer').getByRole('button', { name: '模型', exact: true }).click();
   await supplier().click();
+  await assertAutomaticGpt();
+  await supplier().click();
   catalogAvailable = false;
   await manager.getByRole('button', { name: '拉取模型', exact: true }).click();
   await manager.getByText('缓存目录', { exact: false }).waitFor();
@@ -249,7 +268,7 @@ try {
   await manager.getByLabel('单次回复输出上限（token）', { exact: true }).waitFor();
   await manager.getByText('上下文窗口决定自动总结时机：快满时，Pi 会自动总结，无需另设阈值。单次回复输出上限控制一次回复的长度。这两项留空时使用模型资料中的默认值。', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
-  console.log('PASS: clean navigation; dirty supplier/model navigation with save, discard, cancel and save failure; unified supplier tree, metadata and catalogs, model tests, defaults, cached fallback, narrow layout, model-based compaction settings without a separate form; no page errors.');
+  console.log('PASS: automatic proxy reasoning before fetch and after ID-only catalogs, save and reload; manual disable/automatic restore; clean and dirty navigation; model tests, defaults, cached fallback, narrow layout, model-based compaction settings; no page errors.');
 } catch (error) {
   if (page) console.error((await page.locator('.model-settings-dialog').innerText().catch(() => '')).slice(0, 4000));
   throw error;
