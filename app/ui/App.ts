@@ -1016,6 +1016,14 @@ export default defineComponent({
     });
     const isChatModelConfigDirty = computed(() => providerDraftFingerprint() !== providerDraftBaseline.value);
     const isCapabilityModelConfigDirty = computed(() => capabilityDraftFingerprint() !== capabilityDraftBaseline.value);
+    const modelSaveFeedback = computed(() => {
+      const dirty = isChatModelConfigDirty.value || isCapabilityModelConfigDirty.value;
+      if (dirty && !isSavingModelProvider.value && !isSavingCapabilityModels.value && !isDeletingModelProvider.value
+        && (!modelSaveStatus.value || modelSaveStatus.value.includes("已保存"))) {
+        return "有未保存的修改，点击“保存设置”后生效。关闭会放弃未保存的修改。";
+      }
+      return modelSaveStatus.value;
+    });
     const selectedProviderDisplayName = computed(() => providerDisplayNameDraft.value || providerNameDraft.value || "新供应商");
     const oauthProfileProviderIds: Record<string, string> = {
       openai: "openai",
@@ -3609,6 +3617,26 @@ export default defineComponent({
       providerDraftBaseline.value = providerDraftFingerprint();
     }
 
+    function resetModelSettingsDrafts() {
+      const config = modelsConfig.value;
+      const provider = config?.providers.find((item) => item.name === selectedProviderName.value) ?? config?.providers[0];
+      const modelIndex = selectedModelIndex.value;
+      if (provider) {
+        selectProviderConfig(provider);
+        if (modelIndex !== null && modelIndex < modelDrafts.value.length) selectedModelIndex.value = modelIndex;
+      } else {
+        resetProviderDraft();
+      }
+      syncCapabilityModelDrafts(config ?? {
+        path: "", exists: false, providers: [], capabilityModels: createEmptyCapabilityGroups(),
+        projectDisabledCapabilityTools: [...defaultDisabledCapabilityTools]
+      });
+      capabilityFetchedModelIds.value = {};
+      capabilityFetchedCatalogs.value = {};
+      capabilityCatalogStatus.value = {};
+      activeCapabilityPickerKey.value = "";
+    }
+
     async function loadRuntimeState(options: {
       updateSystemPrompt?: boolean;
       preserveTransientState?: boolean;
@@ -5064,6 +5092,11 @@ export default defineComponent({
     }
 
     function openDialog(dialog: Exclude<DialogKey, null>) {
+      if (activeDialog.value === "modelManager" && dialog !== "modelManager") {
+        closeDialog();
+        if (activeDialog.value === "modelManager") return;
+      }
+      if (dialog === "modelManager" && activeDialog.value !== "modelManager") resetModelSettingsDrafts();
       closeSidebarDrawer();
       activeDialog.value = dialog;
       if (dialog === "fork") {
@@ -5089,7 +5122,11 @@ export default defineComponent({
     }
 
     function closeDialog() {
-      if (isSavingModelProvider.value && activeDialog.value === "modelManager") return;
+      if (activeDialog.value === "modelManager") {
+        if (isSavingModelProvider.value || isSavingCapabilityModels.value || isDeletingModelProvider.value) return;
+        modelsConfigLoadSeq += 1;
+        resetModelSettingsDrafts();
+      }
       pendingModelNavigation.value = null;
       if (activeDialog.value === "skillManager") {
         resetExtensionDrafts();
@@ -7687,6 +7724,7 @@ export default defineComponent({
       modelSetupHint,
       modelDrafts,
       modelSaveStatus,
+      modelSaveFeedback,
       pendingModelNavigation,
       cancelModelProviderNavigation,
       confirmModelProviderNavigation,

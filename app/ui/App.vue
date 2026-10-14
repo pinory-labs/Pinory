@@ -2125,7 +2125,7 @@
               <button class="primary dialog-save-button" type="button" :disabled="isSavingExecutionPolicy" @click="void saveExecutionPolicySettings()">{{ isSavingExecutionPolicy ? '保存中' : '保存权限设置' }}</button>
             </template>
             <template v-else-if="activeDialog === 'modelManager'">
-              <span v-if="modelSaveStatus" class="dialog-status" :class="{ error: modelSaveStatus.includes('失败') }">{{ modelSaveStatus }}</span>
+              <span v-if="modelSaveFeedback" class="dialog-status" :class="{ error: modelSaveFeedback.includes('失败') }">{{ modelSaveFeedback }}</span>
               <button type="button" :disabled="isDeletingModelProvider" @click="closeDialog">关闭</button>
               <button
                 class="primary dialog-save-button"
