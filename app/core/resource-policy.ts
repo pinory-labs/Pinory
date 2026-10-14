@@ -85,6 +85,7 @@ export async function createPinoryResourceOptions(options: {
   const extensionFactories: NonNullable<ResourceLoaderOptions["extensionFactories"]> = [
     { name: "pinory-app-interaction", factory: (await import("./pi-extensions/app-interaction/index.ts")).default },
     { name: "pinory-context-errors", factory: (await import("./pi-extensions/context-errors/index.ts")).default },
+    { name: "pinory-compaction", factory: (await import("./pi-extensions/compaction/index.ts")).default },
     { name: "pinory-media-references", factory: (await import("./pi-extensions/media-references/index.ts")).default },
     { name: "pinory-turn-plan", factory: (await import("./pi-extensions/turn-plan/index.ts")).default }
   ];

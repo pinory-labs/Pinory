@@ -49,6 +49,21 @@ test("apps, plugins and Skills preserve all data by default for both installatio
   } finally { f.close(); }
 });
 
+test("uninstalls a Skill whose identity contains Chinese characters", async () => {
+  const f = fixture();
+  try {
+    const id = "淘宝零食店利润统计";
+    const path = f.install(f.project, "skill", id);
+    const skillData = f.data(f.project, "skill", id);
+    const plan = planExtensionUninstall(f.context("skill", path));
+    assert.equal(plan.resourceId, id);
+    assert.equal(plan.name, id);
+    await f.remove("skill", path);
+    assert.equal(existsSync(path), false);
+    assert.ok(existsSync(join(skillData, "record")));
+  } finally { f.close(); }
+});
+
 test("global uninstall lists every registered project's data and deletes only selected directories of its kind", async () => {
   const f = fixture();
   try {

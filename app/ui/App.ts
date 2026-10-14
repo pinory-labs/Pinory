@@ -3,7 +3,9 @@ import { useAppWorkspace } from "./app/app-workspace";
 import ExtensionConfigForm from "./components/ExtensionConfigForm.vue";
 import HorizontalToolStrip from "./components/HorizontalToolStrip.vue";
 import AppsLauncher from "./components/AppsLauncher.vue";
+import StandaloneBottomBar from "./components/StandaloneBottomBar.vue";
 import DialogFrame from "./components/DialogFrame.vue";
+import HomeScreenGuide from "./components/HomeScreenGuide.vue";
 import AppActionsMenu from "./components/AppActionsMenu.vue";
 import AppDetailsDialog from "./components/AppDetailsDialog.vue";
 import ExtensionUninstallDialog from "./components/ExtensionUninstallDialog.vue";
@@ -318,7 +320,7 @@ const thinkingLevelDescriptions: Record<string, string> = {
 
 export default defineComponent({
   name: "App",
-  components: { ExtensionConfigForm, HorizontalToolStrip, AppsLauncher, DialogFrame, AppActionsMenu, AppDetailsDialog, ExtensionUninstallDialog, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings },
+  components: { ExtensionConfigForm, HorizontalToolStrip, AppsLauncher, StandaloneBottomBar, DialogFrame, HomeScreenGuide, AppActionsMenu, AppDetailsDialog, ExtensionUninstallDialog, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings },
   setup() {
     const activeProjectId = ref("");
     const projectRequests = useProjectRequests(activeProjectId);
@@ -424,6 +426,13 @@ export default defineComponent({
     const directoryRestriction = ref<DirectoryRestrictionMode>("unrestricted");
     const executionProfile = ref<ConfigSummary["executionProfile"]>("trusted-local");
     const approvalMode = ref<ConfigSummary["approvalMode"]>("smart");
+    const compactionEnabled = ref(true);
+    const compactionReserveTokens = ref(16_384);
+    const compactionKeepRecentTokens = ref(20_000);
+    const compactionAbsoluteTokenLimit = ref(0);
+    const compactionFailureCooldownMs = ref(30_000);
+    const compactionMaxConsecutiveFailures = ref(2);
+    const compactionMaxConsecutiveInvalid = ref(2);
     const isSavingExecutionPolicy = ref(false);
     const executionPolicyDirty = ref(false);
     let executionPolicyRevision = 0;
@@ -432,6 +441,7 @@ export default defineComponent({
       executionPolicyRevision++;
     }, { flush: "sync" });
     const activeDialog = ref<DialogKey>(null);
+    const activeSettingsSection = ref<"permissions" | "compaction">("permissions");
     const settingsNav = ref<HTMLDetailsElement | null>(null);
     const isProjectMenuOpen = ref(false);
     const isCustomProjectOpen = ref(false);
@@ -481,6 +491,7 @@ export default defineComponent({
     const testingModelKey = ref("");
     const modelTestResult = ref<{ ok: boolean; message: string; latencyMs?: number; status?: number } | null>(null);
     const modelSaveStatus = ref("");
+    const pendingModelNavigation = ref<(() => void) | null>(null);
     const modelAuthOperation = ref<ModelAuthOperation | null>(null);
     const modelAuthPromptValue = ref("");
     const modelAuthBusy = ref(false);
@@ -501,6 +512,18 @@ export default defineComponent({
     const refreshFilesDone = ref(false);
     const mobileLayoutMediaQuery = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 980px)") : null;
     const isMobileLayout = ref(mobileLayoutMediaQuery?.matches ?? window.innerWidth <= 980);
+    const standaloneMediaQuery = typeof window.matchMedia === "function" ? window.matchMedia("(display-mode: standalone)") : null;
+    const isStandaloneMode = ref(readStandaloneMode());
+    const isStandaloneNavigationVisible = computed(() => isStandaloneMode.value && Boolean(authStatus.value)
+      && !isAuthChecking.value && (!authRequired.value || authAuthenticated.value));
+
+    function readStandaloneMode() {
+      return (navigator as Navigator & { standalone?: boolean }).standalone === true || standaloneMediaQuery?.matches === true;
+    }
+
+    function handleStandaloneModeChange() {
+      isStandaloneMode.value = readStandaloneMode();
+    }
     const isSidebarVisible = ref(true);
     const isSidebarDrawerOpen = ref(false);
     const isRightPanelVisible = ref(false);
@@ -1125,9 +1148,7 @@ export default defineComponent({
       for (const model of modelDrafts.value) updateAutomaticModelCapabilities(model);
     }, { deep: true });
     function openModelDefaults() { showModelDefaults.value = true; modelSaveStatus.value = ''; }
-    function selectProviderCapability(item: ChatProviderTreeItem, kind: ModelCapabilityKind, index: number) {
-      if (item.key !== activeChatProviderKey.value && isChatModelConfigDirty.value) { modelSaveStatus.value = '当前供应商有未保存改动，请先保存再切换。'; return; }
-      selectChatProviderTreeItem(item);
+    function selectProviderCapability(kind: ModelCapabilityKind, index: number) {
       selectCapabilityModel(kind, index);
     }
     function addProviderCapability(kind: ModelCapabilityKind) {
@@ -1558,25 +1579,46 @@ export default defineComponent({
     }
 
     function selectChatProviderTreeItem(item: ChatProviderTreeItem) {
-      openChatModelManager();
-      if (item.provider) {
-        if (isChatModelConfigDirty.value && item.provider.name !== selectedProviderName.value) {
-          modelSaveStatus.value = "当前供应商有未保存改动，请先保存再切换。";
-          return;
-        }
-        selectProviderConfig(item.provider);
-      } else {
+      if (item.key === activeChatProviderKey.value) {
+        openChatModelManager();
         selectProviderSettings();
+        return;
       }
+      requestModelProviderNavigation(() => {
+        const provider = modelsConfig.value?.providers.find(provider => provider.name === item.key);
+        if (!provider) return;
+        selectProviderConfig(provider);
+        openChatModelManager();
+      });
     }
 
     function startNewProviderDraft() {
-      openChatModelManager();
+      requestModelProviderNavigation(() => {
+        resetProviderDraft();
+        openChatModelManager();
+      });
+    }
+
+    function requestModelProviderNavigation(action: () => void) {
+      if (isSavingModelProvider.value || isDeletingModelProvider.value || isSavingCapabilityModels.value) return;
       if (isChatModelConfigDirty.value) {
-        modelSaveStatus.value = "当前供应商有未保存改动，请先保存再新建。";
+        modelSaveStatus.value = "";
+        pendingModelNavigation.value = action;
         return;
       }
-      resetProviderDraft();
+      action();
+    }
+
+    function cancelModelProviderNavigation() {
+      if (!isSavingModelProvider.value) pendingModelNavigation.value = null;
+    }
+
+    async function confirmModelProviderNavigation(save: boolean) {
+      const action = pendingModelNavigation.value;
+      if (!action || isSavingModelProvider.value) return;
+      if (save && !await saveModelProvider()) return;
+      pendingModelNavigation.value = null;
+      action();
     }
 
     function openCapabilityModelManager(kind: ModelCapabilityKind = activeCapabilityKind.value ?? "imageGeneration") {
@@ -1587,13 +1629,18 @@ export default defineComponent({
 
     function selectCapabilityModel(kind: ModelCapabilityKind, index: number) {
       const target = capabilityProviderOptions.value.find(provider => provider.name === capabilityModelDrafts.value[kind].models[index]?.provider);
-      if (target && target.name !== selectedProviderName.value) {
-        if (isChatModelConfigDirty.value) { modelSaveStatus.value = '当前供应商有未保存改动，请先保存再切换。'; return; }
-        selectProviderConfig(target);
-      }
-      showModelDefaults.value = false;
-      activeModelManagerTab.value = kind;
-      selectedCapabilityModelIndex.value = index;
+      const select = () => {
+        if (target && target.name !== selectedProviderName.value) {
+          const provider = modelsConfig.value?.providers.find(provider => provider.name === target.name);
+          if (!provider) return;
+          selectProviderConfig(provider);
+        }
+        showModelDefaults.value = false;
+        activeModelManagerTab.value = kind;
+        selectedCapabilityModelIndex.value = index;
+      };
+      if (target && target.name !== selectedProviderName.value) requestModelProviderNavigation(select);
+      else select();
     }
 
     function syncSelectedCapabilityModelIndex() {
@@ -3379,6 +3426,13 @@ export default defineComponent({
         executionProfile.value = data.executionProfile;
         approvalMode.value = data.approvalMode;
       }
+      compactionEnabled.value = data.compaction?.effective.enabled ?? true;
+      compactionReserveTokens.value = data.compaction?.effective.reserveTokens ?? 16_384;
+      compactionKeepRecentTokens.value = data.compaction?.effective.keepRecentTokens ?? 20_000;
+      compactionAbsoluteTokenLimit.value = data.compaction?.effective.absoluteTokenLimit ?? 0;
+      compactionFailureCooldownMs.value = data.compaction?.effective.failureCooldownMs ?? 30_000;
+      compactionMaxConsecutiveFailures.value = data.compaction?.effective.maxConsecutiveFailures ?? 2;
+      compactionMaxConsecutiveInvalid.value = data.compaction?.effective.maxConsecutiveInvalid ?? 2;
     }
 
     async function loadPromptFiles() {
@@ -4566,8 +4620,9 @@ export default defineComponent({
       }
     }
 
-    async function saveModelProvider() {
-      if (isSavingModelProvider.value || isDeletingModelProvider.value || !isChatModelConfigDirty.value) return;
+    async function saveModelProvider(): Promise<boolean> {
+      if (isSavingModelProvider.value || isDeletingModelProvider.value) return false;
+      if (!isChatModelConfigDirty.value) return true;
       isSavingModelProvider.value = true;
       const originalProviderName = selectedProviderName.value;
       const preserveCapabilityDrafts = isCapabilityModelConfigDirty.value;
@@ -4618,10 +4673,12 @@ export default defineComponent({
           notice.value = `模型配置已保存，但状态刷新失败：${message}。手动刷新即可。`;
           modelSaveStatus.value = `已保存，状态刷新失败：${message}`;
         }
+        return true;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         notice.value = `保存模型失败：${message}`;
         modelSaveStatus.value = `保存失败：${message}`;
+        return false;
       } finally {
         isSavingModelProvider.value = false;
       }
@@ -4901,6 +4958,16 @@ export default defineComponent({
       }
     }
 
+    function openStandaloneSidebar() {
+      toggleSidebar();
+    }
+
+    function openStandaloneChat() {
+      if (!activeAppTab.value) return;
+      if (isChatDrawerOpen.value) closeRightPanel();
+      else selectRightPanelTab("chat");
+    }
+
     function closeRightPanel() {
       closeChatDrawer();
       if (isRightPanelVisible.value) {
@@ -5005,7 +5072,8 @@ export default defineComponent({
       }
     }
 
-    function openSettings() {
+    function openSettings(section: "permissions" | "compaction" = "permissions") {
+      activeSettingsSection.value = section;
       executionPolicyDirty.value = false; executionPolicyRevision++;
       if (settingsNav.value) settingsNav.value.open = false;
       openDialog("settings");
@@ -5037,6 +5105,8 @@ export default defineComponent({
     }
 
     function closeDialog() {
+      if (isSavingModelProvider.value && activeDialog.value === "modelManager") return;
+      pendingModelNavigation.value = null;
       if (activeDialog.value === "skillManager") {
         resetExtensionDrafts();
         resetResourceImportPreview();
@@ -6344,6 +6414,38 @@ export default defineComponent({
       }
     }
 
+    async function saveCompactionSettings() {
+      if (!activeProjectId.value || isSavingExecutionPolicy.value) return;
+      const projectId = activeProjectId.value;
+      isSavingExecutionPolicy.value = true;
+      try {
+        const compactionResponse = await fetch("/api/compaction-settings", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            projectId,
+            scope: "project",
+            enabled: compactionEnabled.value,
+            reserveTokens: compactionReserveTokens.value,
+            keepRecentTokens: compactionKeepRecentTokens.value,
+            absoluteTokenLimit: compactionAbsoluteTokenLimit.value,
+            failureCooldownMs: compactionFailureCooldownMs.value,
+            maxConsecutiveFailures: compactionMaxConsecutiveFailures.value,
+            maxConsecutiveInvalid: compactionMaxConsecutiveInvalid.value
+          })
+        });
+        if (!compactionResponse.ok) {
+          const compactionError = await compactionResponse.json().catch(() => ({})) as { error?: string };
+          throw new Error(compactionError.error ?? `HTTP ${compactionResponse.status}`);
+        }
+        if (projectId === activeProjectId.value) notice.value = "当前项目的上下文总结设置已保存。";
+      } catch (error) {
+        if (projectId === activeProjectId.value) notice.value = `上下文总结设置保存失败：${error instanceof Error ? error.message : String(error)}`;
+      } finally {
+        isSavingExecutionPolicy.value = false;
+      }
+    }
+
     function markExecutionPolicyDirty() { executionPolicyDirty.value = true; executionPolicyRevision++; }
 
     async function toggleSkillModelInvocation(skill: SkillItem) {
@@ -7383,6 +7485,7 @@ export default defineComponent({
     if (mobileLayoutMediaQuery) {
       mobileLayoutMediaQuery.addEventListener("change", handleMobileLayoutChange);
     }
+    standaloneMediaQuery?.addEventListener("change", handleStandaloneModeChange);
     window.addEventListener("message", handleExtensionConfigPanelMessage);
     window.addEventListener("keydown", handleImageViewerKeydown);
     window.addEventListener("resize", handleImageViewerResize);
@@ -7398,6 +7501,7 @@ export default defineComponent({
       if (mobileLayoutMediaQuery) {
         mobileLayoutMediaQuery.removeEventListener("change", handleMobileLayoutChange);
       }
+      standaloneMediaQuery?.removeEventListener("change", handleStandaloneModeChange);
       window.removeEventListener("message", handleExtensionConfigPanelMessage);
       window.removeEventListener("keydown", handleImageViewerKeydown);
       window.removeEventListener("resize", handleImageViewerResize);
@@ -7572,6 +7676,7 @@ export default defineComponent({
       isRightPanelBackdropVisible,
       isSidebarBackdropVisible,
       isMobileLayout,
+      isStandaloneNavigationVisible,
       isComposerPopoverOpen,
       composerPopoverAnchor,
       isSidebarOpen,
@@ -7630,6 +7735,9 @@ export default defineComponent({
       modelSetupHint,
       modelDrafts,
       modelSaveStatus,
+      pendingModelNavigation,
+      cancelModelProviderNavigation,
+      confirmModelProviderNavigation,
       selectedProviderAuth,
       modelAuthProviderId,
       modelAuthOperation,
@@ -7707,6 +7815,14 @@ export default defineComponent({
       directoryRestriction,
       executionProfile,
       approvalMode,
+      compactionEnabled,
+      compactionReserveTokens,
+      compactionKeepRecentTokens,
+      compactionAbsoluteTokenLimit,
+      compactionFailureCooldownMs,
+      compactionMaxConsecutiveFailures,
+      compactionMaxConsecutiveInvalid,
+      agentState,
       directoryRestrictionOptions,
       isSavingExecutionPolicy,
       testingModelKey,
@@ -7754,6 +7870,8 @@ export default defineComponent({
       openCustomProject,
       openDialog,
       openSettings,
+      activeSettingsSection,
+      saveCompactionSettings,
       settingsNav,
       securityPendingCount,
       securitySessions: sessions,
@@ -7852,6 +7970,8 @@ export default defineComponent({
       toggleRightPanel,
       selectRightPanelTab,
       toggleSidebar,
+      openStandaloneSidebar,
+      openStandaloneChat,
       toggleTheme,
       toggleTopPanel,
       openMessageImage,

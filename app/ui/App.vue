@@ -1,5 +1,5 @@
 <template>
-    <div class="app-shell" :class="{ dark: isDarkMode }" @pointerdown.capture="handlePointerDown">
+    <div class="app-shell" :class="{ dark: isDarkMode, 'web-app-mode': isStandaloneNavigationVisible }" @pointerdown.capture="handlePointerDown">
       <SecretApprovalDialog
         v-if="secretApprovalRequest && (!authRequired || authAuthenticated)"
         :key="secretApprovalRequest.id"
@@ -288,6 +288,8 @@
               <summary role="button" aria-label="设置">设置 <em v-if="securityPendingCount" class="sidebar-footer-badge">{{ securityPendingCount }}</em></summary>
               <nav aria-label="设置分类">
                 <button type="button" @click="openSettings()">权限 <em v-if="securityPendingCount" class="sidebar-footer-badge">{{ securityPendingCount }}</em></button>
+                <button type="button" @click="openSettings('compaction')">上下文总结</button>
+                <HomeScreenGuide @open="settingsNav && (settingsNav.open = false)" />
               </nav>
             </details>
             <button type="button" @click="openDialog('modelManager')">模型</button>
@@ -1115,6 +1117,22 @@
         </aside>
       </main>
 
+      <StandaloneBottomBar
+        v-if="isStandaloneNavigationVisible"
+        :apps="pinnedApps"
+        :active-key="activeAppKey"
+        :sidebar-open="isSidebarOpen"
+        :dark="isDarkMode"
+        :show-close="Boolean(activeAppTab)"
+        :show-chat="Boolean(activeAppTab)"
+        :chat-open="isChatDrawerOpen"
+        @open-sidebar="openStandaloneSidebar"
+        @open-app="void openApp($event)"
+        @close-app="void closeApp(activeAppKey)"
+        @toggle-theme="toggleTheme"
+        @open-chat="openStandaloneChat"
+      />
+
       <DialogFrame v-if="closeConfirmAppKey" title="应用有未保存的修改" @close="closeConfirmAppKey = ''">
         可以返回应用保存，或放弃修改并{{ appConfirmAction === 'close' ? '关闭标签' : appConfirmAction === 'refresh' ? '刷新界面' : '重载应用' }}。
         <template #footer><button type="button" @click="closeConfirmAppKey = ''">返回应用</button><button type="button" class="manager-danger" :disabled="appBusy" @click="void confirmAppAction()">放弃并{{ appConfirmAction === 'close' ? '关闭' : appConfirmAction === 'refresh' ? '刷新' : '重载' }}</button></template>
@@ -1123,8 +1141,8 @@
 
       <DialogFrame
         v-if="activeDialog" :key="activeDialog"
-        :inert="uninstallRequest !== null"
-        :title="activeDialog === 'modelManager' ? '模型' : activeDialog === 'skillManager' ? '扩展' : activeDialog === 'settings' ? 'AI 操作权限' : activeDialog === 'fork' ? '从当前消息分叉' : activeDialog === 'newSession' ? '新建空白会话' : '总结会话'"
+        :inert="uninstallRequest !== null || pendingModelNavigation !== null"
+        :title="activeDialog === 'modelManager' ? '模型' : activeDialog === 'skillManager' ? '扩展' : activeDialog === 'settings' ? (activeSettingsSection === 'compaction' ? '上下文总结' : 'AI 操作权限') : activeDialog === 'fork' ? '从当前消息分叉' : activeDialog === 'newSession' ? '新建空白会话' : '总结会话'"
         :subtitle="activeDialog === 'settings' || activeDialog === 'skillManager' ? activeProject.name : activeDialog === 'modelManager' ? '管理供应商、模型与默认设置' : undefined"
         :settings="['modelManager', 'skillManager', 'settings'].includes(activeDialog)"
         :wide="activeDialog === 'modelManager' || activeDialog === 'skillManager'"
@@ -1132,7 +1150,7 @@
         @close="closeDialog"
       >
             <template v-if="activeDialog === 'modelManager'">
-              <div class="manager-layout model-manager" :inert="isDeletingModelProvider">
+              <div class="manager-layout model-manager" :inert="isDeletingModelProvider || isSavingModelProvider || isSavingCapabilityModels">
                 <aside class="manager-list model-manager-sidebar">
                   <div class="manager-section-titlebar model-section-titlebar">
                     <strong>供应商与模型</strong>
@@ -1163,7 +1181,7 @@
                         <template v-for="node in providerCapabilityNodes(providerItem.key)" :key="node.kind + ':' + node.index">
                           <button v-if="matchesModelFilter(node.kind, node.model.id, node.model.name, providerItem.label)" class="manager-list-item child model-node capability-model-node tree-child-node"
                             :class="{ active: !showModelDefaults && activeCapabilityKind === node.kind && selectedCapabilityModelIndex === node.index }"
-                            type="button" @click="selectProviderCapability(providerItem, node.kind, node.index)">
+                            type="button" @click="selectProviderCapability(node.kind, node.index)">
                             <span class="model-kind-badge">{{ node.label }}</span><strong>{{ capabilityModelTitle(node.model) }}</strong>
                           </button>
                         </template>
@@ -2039,7 +2057,7 @@
             <template v-else-if="activeDialog === 'settings'">
               <div class="manager-layout settings-manager permissions-manager">
                 <section class="manager-detail settings-detail">
-                  <div class="settings-section permission-settings-section">
+                  <div v-if="activeSettingsSection === 'permissions'" class="settings-section permission-settings-section">
                     <p class="permissions-project">当前项目 <strong>{{ activeProject.name }}</strong></p>
                     <p class="permission-settings-intro">这里的设置只回答“AI 最多能访问哪里、哪些操作需要确认”。当前项目只是默认工作位置；文件 App 正在浏览的目录、App/插件/Skill 的私有数据目录，以及某一次操作的确认，都不会改变这里的安全边界。</p>
                     <label class="field-line wide-field">
@@ -2074,6 +2092,48 @@
                     <SecurityRunnerSettings :execution-profile="executionProfile" />
                     <SecurityApprovalPanel :active-session-id="activeSessionId" :sessions="securitySessions" :plugins="securityPlugins" />
                   </div>
+                    <div v-else class="settings-section compaction-settings-section">
+                      <p class="permissions-project">当前项目 <strong>{{ activeProject.name }}</strong></p>
+                      <p class="settings-note">默认沿用 Pi 的自动总结规则：上下文快满时总结，并保留最近的对话。一般保持下面的默认值即可；手动总结始终可用。</p>
+                      <label class="check-line compact-check">
+                        <input v-model="compactionEnabled" type="checkbox" />
+                        <span>启用自动总结</span>
+                      </label>
+                      <label class="field-line wide-field">
+                        预留空间（token）
+                        <input v-model.number="compactionReserveTokens" aria-label="预留空间（token）" type="number" min="0" step="1" />
+                      </label>
+                      <p class="settings-note">默认 16,384。达到“模型上下文窗口 − 预留空间”时开始总结，给下一次回复留出余量。这不限制单条回复的长度。</p>
+                      <label class="field-line wide-field">
+                        最近对话保留量（token）
+                        <input v-model.number="compactionKeepRecentTokens" aria-label="最近对话保留量（token）" type="number" min="0" step="1" />
+                      </label>
+                      <label class="field-line wide-field">
+                        提前总结上限（token）
+                        <input v-model.number="compactionAbsoluteTokenLimit" aria-label="提前总结上限（token）" type="number" min="0" step="1" placeholder="0 = 关闭" />
+                      </label>
+                      <p class="settings-note">默认 0，关闭额外上限。如果设置了上限，达到它或 Pi 原生触发线时就会总结，以先到的为准。</p>
+                      <p class="settings-note" v-if="agentState?.compaction">
+                        当前触发线：{{ agentState.compaction.actualTriggerTokens ?? '未知' }}；上下文：{{ agentState.compaction.contextWindow ?? '未知' }}；
+                        <span v-if="agentState.compaction.autoPaused">自动总结已暂时暂停（连续失败或无效总结）</span>
+                        <span v-else>自动总结正常</span>
+                      </p>
+                      <details class="settings-advanced">
+                        <summary>总结失败时的处理</summary>
+                        <label class="field-line wide-field">
+                          失败冷却（毫秒）
+                          <input v-model.number="compactionFailureCooldownMs" type="number" min="0" step="1000" />
+                        </label>
+                        <label class="field-line wide-field">
+                          连续失败几次后暂停
+                          <input v-model.number="compactionMaxConsecutiveFailures" type="number" min="1" step="1" />
+                        </label>
+                        <label class="field-line wide-field">
+                          连续无效总结几次后暂停
+                          <input v-model.number="compactionMaxConsecutiveInvalid" type="number" min="1" step="1" />
+                        </label>
+                      </details>
+                    </div>
                 </section>
               </div>
             </template>
@@ -2104,7 +2164,7 @@
           <template #footer>
             <template v-if="activeDialog === 'settings'">
               <button type="button" @click="closeDialog">关闭</button>
-              <button class="primary dialog-save-button" type="button" :disabled="isSavingExecutionPolicy" @click="void saveExecutionPolicySettings()">{{ isSavingExecutionPolicy ? '保存中' : '保存权限设置' }}</button>
+              <button class="primary dialog-save-button" type="button" :disabled="isSavingExecutionPolicy" @click="activeSettingsSection === 'compaction' ? void saveCompactionSettings() : void saveExecutionPolicySettings()">{{ isSavingExecutionPolicy ? '保存中' : activeSettingsSection === 'compaction' ? '保存总结设置' : '保存权限设置' }}</button>
             </template>
             <template v-else-if="activeDialog === 'modelManager'">
               <span v-if="modelSaveStatus" class="dialog-status" :class="{ error: modelSaveStatus.includes('失败') }">{{ modelSaveStatus }}</span>
@@ -2139,6 +2199,15 @@
               <button v-else class="primary" type="button" @click="closeDialog">确认</button>
             </template>
           </template>
+      </DialogFrame>
+      <DialogFrame v-if="pendingModelNavigation" title="有未保存的模型修改" panel-class="model-navigation-confirm-dialog" @close="cancelModelProviderNavigation">
+        <p>当前供应商或聊天模型有修改。保存或放弃这些修改后，就可以继续切换或新增供应商。</p>
+        <p v-if="modelSaveStatus.includes('保存失败')" class="dialog-status error" role="alert">{{ modelSaveStatus }}</p>
+        <template #footer>
+          <button type="button" :disabled="isSavingModelProvider" @click="cancelModelProviderNavigation">继续编辑</button>
+          <button type="button" :disabled="isSavingModelProvider" @click="void confirmModelProviderNavigation(false)">放弃修改并继续</button>
+          <button class="primary" type="button" :disabled="isSavingModelProvider" @click="void confirmModelProviderNavigation(true)">{{ isSavingModelProvider ? '保存中' : '保存并继续' }}</button>
+        </template>
       </DialogFrame>
       <ExtensionUninstallDialog v-if="uninstallRequest" :request="uninstallRequest" @close="uninstallRequest = null" @completed="handleUninstallCompleted" />
       <ComposerPopover

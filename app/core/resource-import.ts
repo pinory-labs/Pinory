@@ -5,6 +5,7 @@ import { agentDir } from "./paths.ts";
 import { readAppManifest } from "./apps/manifest.ts";
 import { readPluginManifest } from "./plugin-manifest.ts";
 import { extensionDataScopeError } from "./extension-installations.ts";
+import { isValidExtensionIdentity } from "../../resources/extension-runtime/extension-data.ts";
 
 export type ResourceImportKind = "app" | "plugin" | "skill";
 export type ResourceImportScope = "global" | "project";
@@ -207,6 +208,7 @@ function previewSkillImport(
   }
 
   const skillName = sanitizePathSegment(readSkillName(skillFile) || basename(skillRoot));
+  if (!isValidExtensionIdentity(skillName, "skill")) throw new Error("Skill 名称包含不支持的字符");
   const targetSkillsRoot = join(targetRoot, "skills");
   const targetPath = assertTargetPath(join(targetSkillsRoot, skillName), targetSkillsRoot);
   const warnings = isLikelyOpenClawWorkspaceSkill(skillRoot)

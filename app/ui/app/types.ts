@@ -312,6 +312,24 @@ export type ConfigSummary = {
   hasGlobalSettings: boolean;
   hasProjectSettings: boolean;
   hasModels: boolean;
+  compaction: {
+    pi: { enabled: boolean; reserveTokens: number; keepRecentTokens: number };
+    pinory: {
+      absoluteTokenLimit: number;
+      failureCooldownMs: number;
+      maxConsecutiveFailures: number;
+      maxConsecutiveInvalid: number;
+    };
+    effective: {
+      enabled: boolean;
+      reserveTokens: number;
+      keepRecentTokens: number;
+      absoluteTokenLimit: number;
+      failureCooldownMs: number;
+      maxConsecutiveFailures: number;
+      maxConsecutiveInvalid: number;
+    };
+  };
 };
 
 export type PromptFile = {
@@ -471,6 +489,24 @@ export type AgentState = {
   sessionName?: string;
   systemPrompt?: string;
   autoCompactionEnabled: boolean;
+  compaction?: {
+    enabled: boolean;
+    reserveTokens: number;
+    keepRecentTokens: number;
+    absoluteTokenLimit: number;
+    actualTriggerTokens?: number | null;
+    contextWindow?: number | null;
+    failureCooldownMs: number;
+    maxConsecutiveFailures: number;
+    maxConsecutiveInvalid: number;
+    consecutiveFailures: number;
+    consecutiveInvalid: number;
+    autoPaused: boolean;
+    lastAttemptAt?: number | null;
+    lastSuccessAt?: number | null;
+    lastFailureAt?: number | null;
+    lastReason?: string | null;
+  };
   messageCount: number;
   internalMessageCount?: number;
   pendingMessageCount: number;

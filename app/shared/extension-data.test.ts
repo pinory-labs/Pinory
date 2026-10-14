@@ -10,7 +10,11 @@ test("private data is flat, type-separated, and App instances are within their p
   assert.equal(extensionDataPath(owner, "sample:editor", "app"), join(owner, ".pi", "data", "app.sample", "editor"));
   assert.notEqual(extensionDataPath(owner, "a:b"), extensionDataPath(owner, "a_b"));
   assert.notEqual(extensionDataPath(owner, "sample", "skill"), extensionDataPath(owner, "sample"));
+  assert.match(extensionDataPath(owner, "淘宝零食店利润统计", "skill"), /skill\.%E6%B7%98%E5%AE%9D/);
   for (const id of ["", "../escape", "sample:..", "sample:", "sample:/escape"]) {
     assert.throws(() => extensionDataPath(owner, id, "app"));
+  }
+  for (const id of ["", "../escape", "淘宝/零食", "淘宝\\零食", "淘宝零食 ", "淘宝零食."]) {
+    assert.throws(() => extensionDataPath(owner, id, "skill"));
   }
 });

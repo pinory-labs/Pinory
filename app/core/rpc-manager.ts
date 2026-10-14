@@ -37,6 +37,9 @@ import type { UiModelCapabilityKind } from './model-config.ts';
 import { deferredMcpToolNames } from "./mcp-plan.ts";
 import { createPinoryBashOperations } from "./security/pi-bash.ts";
 import { pathKey } from "./path-utils.ts";
+import { isValidExtensionIdentity } from "../../resources/extension-runtime/extension-data.ts";
+import { piCompactionDefaults, readPinoryCompactionSettings, resolveCompactionSettings } from "./compaction-settings.ts";
+import { canRunAbsoluteCompaction, getCompactionRuntimeState } from "./pi-extensions/compaction/index.ts";
 import type { JsonValue, RpcCommand } from "./types.ts";
 import type { AgentSessionLike } from "./pi-types.ts";
 
@@ -242,6 +245,7 @@ export class AgentSessionWrapper {
         await this.applyPromptModelSelection(typedCommand);
         this.clampCurrentThinkingLevel();
         this.prunePromptHistoryImages(true);
+        await this.compactAtAbsoluteTokenLimit();
         const promptMessage = this.prepareCapabilityPrompt(typedCommand);
         this.queueClientMessage(typedCommand);
         const options: Parameters<AgentSessionLike["prompt"]>[1] = {};
@@ -420,6 +424,21 @@ export class AgentSessionWrapper {
     }
   }
 
+  private async compactAtAbsoluteTokenLimit(): Promise<void> {
+    if (!this.inner.autoCompactionEnabled || this.inner.isStreaming || this.inner.isCompacting) return;
+    if (typeof this.inner.getContextUsage !== "function" || !this.inner.sessionManager || !this.inner.settingsManager) return;
+    const contextUsage = this.inner.getContextUsage();
+    const settings = resolveCompactionSettings(this.inner.settingsManager, this.inner.sessionManager.getCwd(), agentDir, this.inner.model);
+    if (!settings.absoluteTokenLimit || contextUsage?.tokens === null || contextUsage?.tokens === undefined) return;
+    if (contextUsage.tokens < settings.absoluteTokenLimit) return;
+    if (!canRunAbsoluteCompaction(this.sessionId, this.inner.sessionManager.getCwd())) return;
+    try {
+      await this.inner.compact();
+    } catch {
+      // Pi emits session_compact_failed; leave the prompt available after a transient failure.
+    }
+  }
+
   destroy(): Promise<void> {
     if (this.destroyPromise) return this.destroyPromise;
     this._alive = false;
@@ -466,7 +485,7 @@ export class AgentSessionWrapper {
     if (skillNames.length === 0) return command.message;
     const skillsByName = new Map(this.inner.resourceLoader.getSkills().skills.map((skill) => [skill.name, skill]));
     const skillBlocks = skillNames.map((skillName) => {
-      if (!/^[a-zA-Z0-9._-]+$/.test(skillName)) throw new Error("Invalid Skill name");
+      if (!isValidExtensionIdentity(skillName, "skill")) throw new Error("Invalid Skill name");
       const skill = skillsByName.get(skillName);
       if (!skill) throw new Error(`Skill is unavailable in this session: ${skillName}`);
       const body = stripFrontmatter(readFileSync(skill.filePath, "utf8")).trim();
@@ -698,6 +717,12 @@ function preparePinoryEnvironment(cwd: string): void {
 function getSessionState(session: AgentSession): JsonValue {
   const sessionStats = session.getSessionStats();
   const contextUsage = sessionStats.contextUsage;
+  const sessionManager = session.sessionManager;
+  const cwd = sessionManager?.getCwd?.() ?? process.cwd();
+  const compaction = session.settingsManager
+    ? resolveCompactionSettings(session.settingsManager, cwd, agentDir, session.model)
+    : { ...piCompactionDefaults, ...readPinoryCompactionSettings(cwd, agentDir) };
+  const compactionRuntime = getCompactionRuntimeState(session.sessionId);
   return {
     model: cloneToJsonValue(session.model),
     thinkingLevel: session.thinkingLevel,
@@ -710,6 +735,24 @@ function getSessionState(session: AgentSession): JsonValue {
     sessionName: session.sessionName ?? "",
     systemPrompt: session.systemPrompt ?? "",
     autoCompactionEnabled: session.autoCompactionEnabled,
+    compaction: {
+      enabled: compaction.enabled,
+      reserveTokens: compaction.reserveTokens,
+      keepRecentTokens: compaction.keepRecentTokens,
+      absoluteTokenLimit: compaction.absoluteTokenLimit,
+      actualTriggerTokens: contextUsage ? Math.max(0, contextUsage.contextWindow - compaction.reserveTokens) : null,
+      contextWindow: contextUsage?.contextWindow ?? null,
+      failureCooldownMs: compaction.failureCooldownMs,
+      maxConsecutiveFailures: compaction.maxConsecutiveFailures,
+      maxConsecutiveInvalid: compaction.maxConsecutiveInvalid,
+      consecutiveFailures: compactionRuntime.consecutiveFailures,
+      consecutiveInvalid: compactionRuntime.consecutiveInvalid,
+      autoPaused: compactionRuntime.paused,
+      lastAttemptAt: compactionRuntime.lastAttemptAt,
+      lastSuccessAt: compactionRuntime.lastSuccessAt,
+      lastFailureAt: compactionRuntime.lastFailureAt,
+      lastReason: compactionRuntime.lastReason
+    },
     autoRetryEnabled: session.autoRetryEnabled,
     messageCount: session.messages.length,
     internalMessageCount: session.messages.reduce((count, message) => count + Number(message.role === "system"), 0),

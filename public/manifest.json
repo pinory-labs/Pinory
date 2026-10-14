@@ -1,0 +1,17 @@
+{
+  "id": "/",
+  "name": "Pinory｜元栖",
+  "short_name": "Pinory",
+  "description": "应用与智能，共栖一处。",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display_override": ["standalone"],
+  "display": "standalone",
+  "background_color": "#eef2f7",
+  "theme_color": "#f7f8fa",
+  "icons": [
+    { "src": "/icons/pinory-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/icons/pinory-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

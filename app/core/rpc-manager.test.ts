@@ -263,7 +263,7 @@ test("activates explicit capabilities and expands multiple Skills immediately be
   let activeTools = ["read"];
   const root = mkdtempSync(join(tmpdir(), "pinory-rpc-skills-"));
   const sampleSkill = createTestSkill(root, "sample-skill", "Sample instructions");
-  const auditSkill = createTestSkill(root, "audit-skill", "Audit instructions");
+  const auditSkill = createTestSkill(root, "淘宝零食店利润统计", "Audit instructions");
   const inner = {
     sessionId: "capability-session",
     sessionFile: "",
@@ -308,17 +308,17 @@ test("activates explicit capabilities and expands multiple Skills immediately be
           toolNames: ["mcp__sample__main__lookup"]
         },
         {
-          id: "skill:audit",
+          id: "skill:taobao-profit",
           kind: "skill",
-          label: "Audit",
-          skillName: "audit-skill",
+          label: "淘宝零食店利润统计",
+          skillName: "淘宝零食店利润统计",
           toolNames: ["mcp__sample__main__lookup"]
         }
       ]
     });
     assert.deepEqual(calls, [
       "tools:read,mcp__sample__main__lookup",
-      `prompt:<skill name="sample-skill" location="${sampleSkill.filePath}">\nReferences are relative to ${sampleSkill.baseDir}.\n\nSample instructions\n</skill>\n\n<skill name="audit-skill" location="${auditSkill.filePath}">\nReferences are relative to ${auditSkill.baseDir}.\n\nAudit instructions\n</skill>\n\ndo the task`
+      `prompt:<skill name="sample-skill" location="${sampleSkill.filePath}">\nReferences are relative to ${sampleSkill.baseDir}.\n\nSample instructions\n</skill>\n\n<skill name="淘宝零食店利润统计" location="${auditSkill.filePath}">\nReferences are relative to ${auditSkill.baseDir}.\n\nAudit instructions\n</skill>\n\ndo the task`
     ]);
   } finally {
     await session.destroy();

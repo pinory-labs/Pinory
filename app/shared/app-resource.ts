@@ -19,10 +19,21 @@ export function renderAppResource(html: string, baseUrl: string, metadata: { csp
   const frames = ["blob:", ...origins(metadata.csp?.frameDomains)].join(" ");
   const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
   const policy = `default-src 'none'; script-src 'nonce-${nonce}' ${resources}; style-src 'unsafe-inline' ${resources}; img-src data: blob: ${resources} ${business}; media-src blob: ${resources} ${business}; font-src ${resources}; connect-src ${connects}; frame-src ${frames}; object-src 'none'; base-uri ${base.origin} ${origins(metadata.csp?.baseUriDomains).join(" ")}; form-action 'none'`;
-  const prefix = `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(policy)}"><base href="${escapeAttribute(base.href)}">`;
+  const prefix = `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(policy)}"><meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"><base href="${escapeAttribute(base.href)}">`;
+  // Mobile Safari and Chrome zoom a focused form control when its computed
+  // font is below 16px. App resources have their own styles, so this guard is
+  // injected after the resource head and uses a high-specificity important
+  // rule. It prevents focus zoom while leaving image zoom gestures available.
+  const mobileInputZoomGuard = `<style id="pinory-mobile-input-zoom-guard">@media (max-width: 980px) and (pointer: coarse), (max-width: 980px) and (hover: none) { html body :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) { font-size: 16px !important; -webkit-text-size-adjust: 100%; } }</style>`;
   // Host-selected asset base and policy must precede package markup. Nonces
   // allow bundled inline modules without opening arbitrary inline execution.
-  const content = html.replace(/<base\b[^>]*>/gi, "").replace(/<script\b([^>]*)>/gi, (_, attrs: string) => `<script${attrs.replace(/\snonce\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")} nonce="${nonce}">`);
-  if (/<head(?:\s[^>]*)?>/i.test(content)) return content.replace(/<head(?:\s[^>]*)?>/i, head => `${head}${prefix}`);
-  return `<!doctype html><html><head>${prefix}</head><body>${content}</body></html>`;
+  const content = html
+    .replace(/<meta\b(?=[^>]*\bname\s*=\s*(?:"viewport"|'viewport'|viewport))[^>]*>/gi, "")
+    .replace(/<base\b[^>]*>/gi, "")
+    .replace(/<script\b([^>]*)>/gi, (_, attrs: string) => `<script${attrs.replace(/\snonce\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")} nonce="${nonce}">`);
+  if (/<head(?:\s[^>]*)?>/i.test(content)) {
+    const withPrefix = content.replace(/<head(?:\s[^>]*)?>/i, head => `${head}${prefix}`);
+    return withPrefix.replace(/<\/head>/i, `${mobileInputZoomGuard}</head>`);
+  }
+  return `<!doctype html><html><head>${prefix}${mobileInputZoomGuard}</head><body>${content}</body></html>`;
 }

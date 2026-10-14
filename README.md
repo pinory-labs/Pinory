@@ -42,6 +42,8 @@ userdata\logs\server-current.err.log
 http://<本机IP>:30142
 ```
 
+iPhone / iPad 可用 Safari 打开地址，通过「分享 → 添加到主屏幕」添加 Pinory 图标；Android 可用 Chrome 菜单中的「添加到主屏幕」或「安装应用」添加。以后点图标即可在独立窗口中使用，无需开发者账号。页面内「设置 → 添加到主屏幕」提供操作说明，详见 [iPhone / iPad 主屏幕应用](docs/iphone.md) 和 [Android 主屏幕应用](docs/android.md)。
+
 开发时也可以分开启动：
 
 ```cmd

@@ -1,4 +1,9 @@
 :root {
+  --ui-safe-top: env(safe-area-inset-top, 0px);
+  --ui-safe-right: env(safe-area-inset-right, 0px);
+  --ui-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --ui-safe-left: env(safe-area-inset-left, 0px);
+  --ui-viewport-height: calc(100dvh - var(--ui-safe-top) - var(--ui-safe-bottom));
   --ui-text: #1f2937;
   --ui-text-muted: #64748b;
   --ui-surface: #ffffff;
@@ -83,6 +88,7 @@ body {
   margin: 0;
   min-width: 320px;
   min-height: 100vh;
+  min-height: 100dvh;
   background: #eef2f7;
   font-size: 14px;
 }
@@ -128,6 +134,9 @@ button > svg {
   display: grid;
   grid-template-rows: 1fr;
   height: 100vh;
+  height: 100dvh;
+  /* Paint panels to the bottom edge; their controls reserve the home-indicator inset. */
+  padding: var(--ui-safe-top) var(--ui-safe-right) 0 var(--ui-safe-left);
   color: #1a1a1a;
   background: #eef2f7;
 }
@@ -138,10 +147,11 @@ button > svg {
 }
 
 .auth-screen {
-  min-height: 100vh;
+  min-height: 100%;
+  overflow-y: auto;
   display: grid;
   place-items: center;
-  padding: 24px;
+  padding: 24px 24px max(24px, var(--ui-safe-bottom));
   background: #eef2f7;
 }
 
@@ -1074,7 +1084,7 @@ button > svg {
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
-  padding: 12px 10px 10px;
+  padding: 12px 10px max(10px, var(--ui-safe-bottom));
   background: #eef2f6;
   border-right: 1px solid var(--ui-border);
   box-shadow: none;
@@ -2096,6 +2106,7 @@ button > svg {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  padding-bottom: var(--ui-safe-bottom);
   background: #f8fafc;
 }
 
@@ -2248,7 +2259,7 @@ button > svg {
   grid-template-rows: 36px auto 1fr auto;
   min-width: 0;
   min-height: 0;
-  padding: 0 18px 12px;
+  padding: 0 18px max(12px, var(--ui-safe-bottom));
   background: #fbfcfe;
 }
 
@@ -5177,6 +5188,7 @@ textarea {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  padding-bottom: var(--ui-safe-bottom);
   background: #fbfcfe;
   border-left: 1px solid var(--ui-border);
   box-shadow: -1px 0 0 rgba(255, 255, 255, 0.72) inset;
@@ -6222,7 +6234,7 @@ textarea {
 
   .sidebar {
     position: fixed;
-    inset: 0 auto 0 0;
+    inset: var(--ui-safe-top) auto 0 var(--ui-safe-left);
     z-index: 90;
     width: min(86vw, 320px);
     max-width: calc(100vw - 20px);
@@ -6271,7 +6283,7 @@ textarea {
   .chat-panel {
     width: 100%;
     min-width: 0;
-    padding: 10px;
+    padding: 10px 10px max(10px, var(--ui-safe-bottom));
   }
 
   .chat-topbar {
@@ -7004,14 +7016,14 @@ textarea {
   inset: 0;
   display: grid;
   place-items: center;
-  padding: 20px;
+  padding: calc(20px + var(--ui-safe-top)) calc(20px + var(--ui-safe-right)) calc(20px + var(--ui-safe-bottom)) calc(20px + var(--ui-safe-left));
   background: rgba(18, 27, 38, 0.26);
   z-index: 20;
 }
 
 .dialog {
   width: min(580px, 100%);
-  max-height: min(720px, calc(100dvh - 40px));
+  max-height: min(720px, calc(var(--ui-viewport-height) - 40px));
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   color: var(--ui-text);
@@ -7023,8 +7035,8 @@ textarea {
 }
 
 .dialog.dialog-wide { width: min(1080px, 100%); }
-.settings-dialog { height: min(760px, calc(100dvh - 40px)); max-height: min(760px, calc(100dvh - 40px)); }
-.settings-dialog:not(.dialog-wide) { height: auto; max-height: min(620px, calc(100dvh - 40px)); }
+.settings-dialog { height: min(760px, calc(var(--ui-viewport-height) - 40px)); max-height: min(760px, calc(var(--ui-viewport-height) - 40px)); }
+.settings-dialog:not(.dialog-wide) { height: auto; max-height: min(620px, calc(var(--ui-viewport-height) - 40px)); }
 .settings-dialog > .dialog-body { padding: 0; gap: 0; }
 .settings-dialog .manager-layout { border: 0; border-radius: 0; }
 .settings-dialog .manager-list { padding: 12px; background: var(--ui-surface-soft); }
@@ -7091,8 +7103,8 @@ textarea {
   .model-catalog-toolbar { flex-wrap: wrap; }
 }
 @media (max-width: 600px) {
-  .settings-dialog { height: calc(100dvh - 24px); max-height: calc(100dvh - 24px); }
-  .settings-dialog:not(.dialog-wide) { height: auto; max-height: calc(100dvh - 24px); }
+  .settings-dialog { height: calc(var(--ui-viewport-height) - 24px); max-height: calc(var(--ui-viewport-height) - 24px); }
+  .settings-dialog:not(.dialog-wide) { height: auto; max-height: calc(var(--ui-viewport-height) - 24px); }
   .settings-dialog .manager-detail { padding: 14px; }
   .settings-dialog .manager-layout:not(.permissions-manager) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(120px, 28%) minmax(0, 1fr); }
   .settings-dialog .manager-list { border-right: 0; border-bottom: 1px solid var(--ui-border); }
@@ -8949,12 +8961,12 @@ textarea {
   }
 
   .auth-screen {
-    padding: 16px;
+    padding: 16px 16px max(16px, var(--ui-safe-bottom));
   }
 
   .chat-panel {
     grid-template-rows: 40px auto minmax(0, 1fr) auto;
-    padding: 8px;
+    padding: 8px 8px max(8px, var(--ui-safe-bottom));
   }
 
   .chat-topbar {
@@ -9014,10 +9026,6 @@ textarea {
     max-width: 100%;
   }
 
-  .composer-shell {
-    padding-bottom: max(0px, env(safe-area-inset-bottom));
-  }
-
   .composer {
     border-radius: 8px;
   }
@@ -9067,11 +9075,11 @@ textarea {
     max-width: calc(100vw - 12px);
   }
 
-  .dialog-backdrop { padding: 12px; }
+  .dialog-backdrop { padding: calc(12px + var(--ui-safe-top)) calc(12px + var(--ui-safe-right)) calc(12px + var(--ui-safe-bottom)) calc(12px + var(--ui-safe-left)); }
   .dialog > header, .dialog > footer { padding: 12px 14px; }
   .dialog {
     width: 100%;
-    max-height: calc(100dvh - 24px);
+    max-height: calc(var(--ui-viewport-height) - 24px);
     border-radius: var(--ui-radius-panel);
   }
 
@@ -9106,7 +9114,7 @@ textarea {
     display: grid;
     width: min(94vw, 420px);
     max-width: calc(100vw - 12px);
-    padding: 0 12px 10px;
+    padding: 0 12px max(10px, var(--ui-safe-bottom));
     border-left: 1px solid var(--ui-border);
     box-shadow: -16px 0 40px rgba(17, 24, 39, 0.2);
   }
@@ -9262,7 +9270,7 @@ textarea {
 .workspace.sidebar-hidden.app-open .right-panel { grid-column: 3; }
 .workspace.app-open .right-panel-resizer { grid-column: 4; grid-row: 1; }
 .workspace.sidebar-hidden.app-open .right-panel-resizer { grid-column: 2; }
-.workspace.app-open .chat-panel { container-type: inline-size; container-name: app-chat; grid-template-rows: auto auto auto minmax(0, 1fr) auto; padding: 0 10px 10px; }
+.workspace.app-open .chat-panel { container-type: inline-size; container-name: app-chat; grid-template-rows: auto auto auto minmax(0, 1fr) auto; padding: 0 10px max(10px, var(--ui-safe-bottom)); }
 .workspace.app-open .chat-panel > .right-panel-tabs { grid-row: 1; margin: 0 -10px; }
 .workspace.app-open .chat-topbar { grid-row: 2; margin: 0 -10px; }
 .topbar-session-inline { display: flex; align-items: center; }
@@ -9274,11 +9282,127 @@ textarea {
 .workspace.app-open .chat-panel.app-chat-drawer,
 .workspace.app-open .right-panel.app-aux-drawer {
   position: fixed; inset: 0 0 0 auto; z-index: 100; width: min(94vw, 480px); max-width: calc(100vw - 12px);
-  height: 100dvh; border-left: 1px solid var(--ui-border); box-shadow: -16px 0 40px rgba(17, 24, 39, 0.2);
+  top: var(--ui-safe-top); right: var(--ui-safe-right); bottom: 0;
+  height: calc(100dvh - var(--ui-safe-top)); border-left: 1px solid var(--ui-border); box-shadow: -16px 0 40px rgba(17, 24, 39, 0.2);
 }
 .workspace.app-open.app-drawer-mode .chat-drawer-backdrop,
 .workspace.app-open.app-drawer-mode .right-panel-backdrop { display: block; position: fixed; inset: 0; z-index: 90; background: rgba(15, 23, 42, 0.25); }
 .workspace.app-open ~ .dialog-backdrop { z-index: 110; }
+
+/* The standalone navigation row owns the home-indicator inset. */
+.app-shell.web-app-mode {
+  --ui-bottom-bar-height: calc(64px + var(--ui-safe-bottom));
+  grid-template-rows: minmax(0, 1fr) auto;
+  height: 100vh;
+  min-height: 100vh;
+}
+
+@supports (height: 100lvh) {
+  .app-shell.web-app-mode {
+    height: 100lvh;
+    min-height: 100lvh;
+  }
+}
+
+.standalone-bottom-bar {
+  position: relative;
+  z-index: 105;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--ui-bottom-bar-height);
+  min-width: 0;
+  /* The shell already reserves the left/right safe areas. */
+  margin: 0 calc(0px - var(--ui-safe-right)) 0 calc(0px - var(--ui-safe-left));
+  padding: 5px calc(8px + var(--ui-safe-right)) calc(6px + var(--ui-safe-bottom)) calc(8px + var(--ui-safe-left));
+  border-top: 1px solid var(--ui-border);
+  background: var(--ui-surface);
+}
+
+.standalone-bottom-apps {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 52px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  touch-action: pan-x;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.standalone-bottom-apps::-webkit-scrollbar { display: none; }
+
+.standalone-bottom-bar .standalone-bottom-item {
+  display: flex;
+  flex: 0 0 52px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 52px;
+  height: 52px;
+  padding: 3px;
+  border-radius: 10px;
+  color: var(--ui-text-muted);
+  background: transparent;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.standalone-bottom-bar .standalone-bottom-item > svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.standalone-bottom-item > span:not(.app-icon) {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.standalone-bottom-bar .standalone-bottom-item.active {
+  color: var(--ui-accent-text);
+  background: var(--ui-accent-soft);
+}
+
+.standalone-bottom-item:focus-visible,
+.standalone-bottom-apps:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -2px; }
+.standalone-bottom-empty { padding: 0 8px; color: var(--ui-text-muted); font-size: 12px; white-space: nowrap; }
+
+.app-shell.web-app-mode .workspace .chat-panel { padding-bottom: 0; }
+.app-shell.web-app-mode .app-workspace-panel { padding-bottom: 0; }
+.app-shell.web-app-mode .sidebar { padding-bottom: 10px; }
+.app-shell.web-app-mode .app-workspace-panel { grid-template-rows: minmax(0, 1fr); }
+.app-shell.web-app-mode .app-workspace-tabs { display: none; }
+.app-shell.web-app-mode .workspace-app-view { grid-row: 1; }
+
+.app-shell.web-app-mode .workspace.app-open .chat-panel.app-chat-drawer,
+.app-shell.web-app-mode .workspace.app-open .right-panel.app-aux-drawer {
+  bottom: var(--ui-bottom-bar-height);
+  height: calc(100lvh - var(--ui-safe-top) - var(--ui-bottom-bar-height));
+}
+
+.app-shell.web-app-mode > .dialog-backdrop { z-index: 110; }
+
+@media (max-width: 980px) {
+  .app-shell.web-app-mode .sidebar,
+  .app-shell.web-app-mode .right-panel {
+    bottom: var(--ui-bottom-bar-height);
+    height: calc(100lvh - var(--ui-safe-top) - var(--ui-bottom-bar-height));
+  }
+}
+
 .extension-category-tabs { display: flex; gap: 8px; margin-bottom: 10px; }
 .extension-category-tabs button, .extension-app-actions button { padding: 7px 12px; border-radius: 6px; background: #eef2f7; color: #475569; }
 .extension-category-tabs .active { background: var(--ui-accent-soft); color: var(--ui-accent-strong); }
@@ -9307,6 +9431,20 @@ textarea {
 @media (max-width: 720px) {
   .workspace { --workspace-toolbar-height: 40px; }
   .composer-model-chip { max-width: 150px; }
+}
+
+@media (max-width: 980px) {
+  .right-panel {
+    top: var(--ui-safe-top);
+    right: var(--ui-safe-right);
+    bottom: 0;
+    height: calc(100dvh - var(--ui-safe-top));
+  }
+}
+
+@media (max-width: 980px) and (pointer: coarse), (max-width: 980px) and (hover: none) {
+  /* Mobile browsers zoom focused controls below 16px. Keep the shell at its normal scale. */
+  input:not([type="checkbox"]):not([type="radio"]), select, textarea { font-size: 16px !important; }
 }
 
 /* App tab close controls. */

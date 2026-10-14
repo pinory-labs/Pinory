@@ -13,6 +13,8 @@ This directory contains the public product and extension contracts. Implementati
 | Effective directory boundary and isolation | [directory-access.md](directory-access.md) and [security.md](security.md) |
 | Pi runtime, tools and extension lifecycle | [pi-runtime.md](pi-runtime.md) and [capability-loading.md](capability-loading.md) |
 | Startup and local runtime | [startup-runtime.md](startup-runtime.md) |
+| iPhone / iPad Home Screen app | [iphone.md](iphone.md) |
+| Android Home Screen app | [android.md](android.md) |
 | Projects, sessions, chat flow and models | [projects.md](projects.md), [sessions.md](sessions.md), [chat-flow.md](chat-flow.md), [models.md](models.md) |
 | Skills, prompts, themes and MCP | [resources.md](resources.md), [prompts.md](prompts.md), [mcp.md](mcp.md) |
 | Tasks and memory apps | [tasks.md](tasks.md), [memory.md](memory.md) |

@@ -94,8 +94,21 @@ export function extensionDataEnvironment(id: string, kind: ExtensionKind, data: 
 }
 
 /** One directory immediately under .pi/data; kinds cannot share private data. */
+export function isValidExtensionIdentity(id: string, kind: ExtensionKind): boolean {
+  if (kind === "skill") {
+    // Skill names are user-facing and may be written in Chinese or another
+    // Unicode script. Keep filesystem separators, controls, Windows-invalid
+    // characters, and markup delimiters out because the identity is also
+    // used in generated prompts.
+    return /^[\p{L}\p{N}][^\u0000-\u001f\u007f<>:"/\\|?*&]{0,127}$/u.test(id)
+      && !/[. ]$/u.test(id)
+      && id !== "." && id !== "..";
+  }
+  return /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(id);
+}
+
 export function extensionDataSegments(id: string, kind: ExtensionKind): string[] {
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(id)) throw new Error(`Invalid extension identity: ${id}`);
+  if (!isValidExtensionIdentity(id, kind)) throw new Error(`Invalid extension identity: ${id}`);
   const parts = kind === "app" ? id.split(":") : [id];
   if (parts.some(part => !part || part === "." || part === "..")) throw new Error(`Invalid extension identity: ${id}`);
   return [`${kind}.${encodeURIComponent(parts[0]!)}`, ...parts.slice(1)];

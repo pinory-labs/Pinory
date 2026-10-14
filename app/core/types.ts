@@ -341,6 +341,24 @@ export type UiConfigSummary = {
   hasGlobalSettings: boolean;
   hasProjectSettings: boolean;
   hasModels: boolean;
+  compaction: {
+    pi: { enabled: boolean; reserveTokens: number; keepRecentTokens: number };
+    pinory: {
+      absoluteTokenLimit: number;
+      failureCooldownMs: number;
+      maxConsecutiveFailures: number;
+      maxConsecutiveInvalid: number;
+    };
+    effective: {
+      enabled: boolean;
+      reserveTokens: number;
+      keepRecentTokens: number;
+      absoluteTokenLimit: number;
+      failureCooldownMs: number;
+      maxConsecutiveFailures: number;
+      maxConsecutiveInvalid: number;
+    };
+  };
 };
 
 export type UiPromptFile = {
