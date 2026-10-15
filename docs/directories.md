@@ -21,7 +21,7 @@ Pinory 将安装文件、便携运行环境和用户状态分开。这里的“�
   start.cmd
 ```
 
-正常运行不向安装目录写入状态、日志、临时脚本、截图或扩展依赖。`runtime` 是唯一受管运行组件的可变例外；源码修改、宿主依赖安装、构建和发布是明确的开发/维护动作。自动诊断与验证输出写入 `PINORY_HOME/reports`，临时工作目录放在 `PINORY_HOME/runtime-home/Temp`。不使用根目录 `.tmp-*`、`.codex-*` 或独立 `experiments` 堆放运行产物。
+正常运行不向安装目录写入状态、日志、临时脚本、截图或扩展依赖。`runtime` 是唯一受管运行组件的可变例外；源码修改、宿主依赖安装、构建和发布是明确的开发/维护动作。诊断与验证报告、截图默认写入 `PINORY_HOME/runtime-home/Temp/pinory-verification-<随机值>`，验证进程结束时删除，包括检查失败的情况。需要保留时由维护人员通过脚本的输出路径参数明确指定位置；不是正式用户数据，也不由程序启动创建 `PINORY_HOME/reports`。其他临时工作目录同样放在 `PINORY_HOME/runtime-home/Temp`。不使用根目录 `.tmp-*`、`.codex-*` 或独立 `experiments` 堆放运行产物。
 
 Core 单元测试可与源码同目录，其余测试按 `tests/apps`、`tests/browser`、`tests/extensions` 等模块组织。发布包只携带运行所需文件，不携带测试、基准、报告和原生源码。Windows 发布保留启动器实际使用的 `start-pinory.ps1`、`launch-pinory.mjs`、`stop-pinory.ps1`，就绪检查使用 `build/server/readiness-check.js`；完整清单见 [发布规则](release-packaging.md)。
 
@@ -37,7 +37,7 @@ Windows 进程隔离组件源码属于 `app/core/security/windows-job`，构建�
     settings.json              全局配置及 pinory 命名空间设置
     models.json, auth.json     模型配置和凭据
     sessions/                  全局会话资产
-    sessions-trash/            删除会话时移入的原始记录；目前需手动恢复
+    sessions-trash/            已删除会话暂存 7 天；目前需手动恢复
     skills/, prompts/          用户全局资源
     extensions/, apps/         全局插件与 App 安装包
     data/<kind>.<id>/          扩展自身的数据
@@ -46,21 +46,21 @@ Windows 进程隔离组件源码属于 `app/core/security/windows-job`，构建�
   default/                     默认用户工作项目
   projects.json               注册项目列表
   logs/                       启动与服务日志
-  reports/                    运行验证/诊断脚本生成的结果、日志及截图
   runtime-home/               第三方进程主目录、配置和临时目录
 ```
 
 `.pi` 本身就是全局配置目录，不再套 `.pi/agent`。`.pi/extensions` 与 `.pi/apps` 是有效安装位置；`.pi/cache`、`.pi/pinory` 与 `.pi/sessions-trash` 各有职责，不能因名称陌生而清空。
 
-`sessions-trash` 在删除会话时创建，保存的是移走的原始会话文件，不是另一份聊天副本。目前没有回收站列表、恢复按钮或恢复 API；需要恢复时应停服后按原会话文件名移回 `sessions`。删除时已调整的分支父子关系不会因此自动还原，不能将它描述为完整的会话回收站功能。
+`sessions-trash` 在删除会话时创建，保存的是移走的原始会话文件，不是另一份聊天副本。移入暂存时将文件修改时间更新为当前时间；每次成功删除会话后，按文件修改时间顺便清理存放超过 7 天的会话文件，不另建删除时间记录，不设后台定时任务。移动不会重置原文件的创建时间，因此不能直接以创建时间判断暂存时长。没有新的删除操作时，过期记录留到下次删除时清理。清理只检查普通 `.jsonl` 文件，不递归进入子目录或跟随链接；清理失败记录日志，不把已经完成的会话删除报告为失败。目前没有回收站列表、恢复按钮或恢复 API；需要恢复时应停服后按原会话文件名移回 `sessions`。删除时已调整的分支父子关系不会因此自动还原，不能将它描述为完整的会话回收站功能。
 
 `backups` 不是当前程序自动创建或写入的标准目录，也没有定时全量用户数据备份功能。手动备份可自行选择位置。NAS 发布在扩展数据迁移前会写入 `<NasDeployDir>/backups/extension-data-<timestamp>-<id>`，这是 NAS 部署目录下的发布回滚备份，不是用户数据根目录下的 `backups`，详见 [发布规则](release-packaging.md)。
 
-`.pi/pinory` 可以理解为 Pinory 自己的工作记录：记住的权限审批、操作记录、生成图片/视频的任务进度，以及哪些后台进程由它启动。它混合了持久记录与运行状态，不是可整体删除的缓存。`reports` 则是检查程序时留下的结果，如测试是否通过、错误说明和界面截图；普通聊天不会为每条消息生成报告，删除已不需要的报告不影响会话和扩展业务数据。
+`.pi/pinory` 可以理解为 Pinory 自己的工作记录：记住的权限审批、操作记录、生成图片/视频的任务进度，以及哪些后台进程由它启动。它混合了持久记录与运行状态，不是可整体删除的缓存。安装目录根部的 `reports` 只保留明确要求交付的设计与审查报告，不用于堆放自动验证产物，也不随正式程序发布。
 
 | 路径 | 内容与保留要求 |
 | --- | --- |
-| `.pi/settings.json`、`models.json`、`auth.json`、`sessions`、`sessions-trash` | 持久用户资产，应备份 |
+| `.pi/settings.json`、`models.json`、`auth.json`、`sessions` | 持久用户资产，应备份 |
+| `.pi/sessions-trash` | 防误删暂存；移入时刷新文件时间，每次成功删除会话后清理存放超过 7 天的记录 |
 | `.pi/data` | 扩展数据库、账号/Profile、附件及其私有依赖；按扩展卸载选项清理 |
 | `.pi/cache/mcp-tools` | MCP 工具 schema 缓存 |
 | `.pi/cache/model-catalog-cache.json` | 供应商目录缓存，不是模型配置 |

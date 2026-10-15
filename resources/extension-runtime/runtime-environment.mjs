@@ -9,7 +9,7 @@ export function resolveRuntimeLayout(installationRoot, env = process.env) {
   return { root, home, agent, runtime: resolve(root, env.PINORY_RUNTIME_DIR || "runtime"),
     runtimeHome: resolve(root, env.PINORY_RUNTIME_HOME || join(home, "runtime-home")),
     cache: resolve(root, env.PINORY_CACHE_DIR || join(agent, "cache")),
-    state: join(agent, "pinory"), logs: join(home, "logs"), reports: join(home, "reports") };
+    state: join(agent, "pinory"), logs: join(home, "logs") };
 }
 
 const key = entry => process.platform === "win32" ? resolve(entry.replace(/^"(.*)"$/, "$1")).toLowerCase() : entry;
@@ -56,6 +56,6 @@ export function runtimeEnvironment(layout, env = process.env) {
 
 export function ensureRuntimeLayout(layout) {
   for (const directory of [layout.agent, join(layout.agent, "sessions"), layout.cache, layout.state,
-    layout.logs, layout.reports, join(layout.runtimeHome, "Temp"),
+    layout.logs, join(layout.runtimeHome, "Temp"),
     ...(process.platform === "win32" ? [join(layout.runtimeHome, "AppData", "Local"), join(layout.runtimeHome, "AppData", "Roaming")] : [])]) mkdirSync(directory, { recursive: true });
 }

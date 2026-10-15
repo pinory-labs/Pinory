@@ -26,7 +26,6 @@ export const agentDir = join(appHomeDir, ".pi");
 export const hostStateDir = join(agentDir, "pinory");
 export const cacheDir = layout.cache;
 export const logsDir = layout.logs;
-export const reportsDir = layout.reports;
 export const tempDir = join(runtimeHomeDir, "Temp");
 export const defaultProjectDir = join(appHomeDir, "default");
 export const projectsFile = join(appHomeDir, "projects.json");

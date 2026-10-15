@@ -44,7 +44,7 @@ export async function prepareExtensionCommand(options: {
   const mappedData = data.default ? map(data.default, commandMounts) : undefined;
   const workHome = mappedData ? `${mappedData}/dependencies/home` : "/tmp/pinory-preparation";
   const mappedLayout = virtual ? { ...layout, root: "/pinory", runtime: "/pinory/runtime", home: workHome, agent: `${workHome}/.pi`,
-    runtimeHome: workHome, cache: `${workHome}/cache`, state: `${workHome}/.pi/pinory`, logs: `${workHome}/logs`, reports: `${workHome}/reports` } : layout;
+    runtimeHome: workHome, cache: `${workHome}/cache`, state: `${workHome}/.pi/pinory`, logs: `${workHome}/logs` } : layout;
   const workerEnv = virtual ? runtimeEnvironment(mappedLayout, { ...Object.fromEntries(Object.entries(env).map(([key, value]) => [key, mapValue(value)])), PATH: "/usr/local/bin:/usr/bin:/bin" }) as Record<string, string> : env;
   // Native backends use the same environment and mounts, without requiring an interpreter.
   if (!options.environment && !/^(?:node|python|python3)(?:\.exe)?$/.test(options.command)) {

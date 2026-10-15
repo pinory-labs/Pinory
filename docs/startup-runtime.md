@@ -94,7 +94,7 @@ core 还会补 Pinory 自己必须的通用环境变量，例如 `PI_CODING_AGEN
 
 便携子进程的用户主目录统一为 `userdata\runtime-home`，Docker 中对应 `/data/runtime-home`。这里承载 `HOME`、`USERPROFILE`、Windows `AppData`、XDG 配置/数据、`TEMP/TMP` 和已安装全局 npm 工具；工具可能保存证书等配置，不能把整个主目录当可删除缓存。
 
-应用缓存统一为 `PINORY_CACHE_DIR`，默认 `PINORY_HOME/.pi/cache`。MCP 工具清单、模型目录、XDG 缓存与 npm/pnpm/pip/Corepack 下载缓存共用这个根目录。启动直接使用当前布局，不自动扫描旧安装或迁移旧目录。历史数据整理属于停服后的显式维护动作。新的临时工作和诊断报告分别写入 `PINORY_HOME/runtime-home/Temp` 与 `PINORY_HOME/reports`，不污染安装根目录。
+应用缓存统一为 `PINORY_CACHE_DIR`，默认 `PINORY_HOME/.pi/cache`。MCP 工具清单、模型目录、XDG 缓存与 npm/pnpm/pip/Corepack 下载缓存共用这个根目录。启动直接使用当前布局，不自动扫描旧安装或迁移旧目录。历史数据整理属于停服后的显式维护动作。新的临时工作和诊断报告写入 `PINORY_HOME/runtime-home/Temp`，验证进程结束时删除；需要保留时由调用者显式指定输出路径。
 
 ## 启动预热
 

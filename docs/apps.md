@@ -296,7 +296,7 @@ App 内部设置管理用户在业务界面维护的状态，例如具体计划�
 4. 验证 Agent 与界面调用同一业务实现；如支持 Agent 回报，切换、新建会话后结果仍回到原会话。写入验证使用测试数据，涉及真实交易时另行确认。
 5. 验证停用、卸载和数据保留，以及包声明的安装层、数据层和隔离限制。卸载不应破坏 Core 或其他扩展。
 
-`Version negotiation probe failed` 是连接初始化失败的阶段标签，不一定是协议版本错误；后面的模块、权限或网络错误才是排查依据。正式文档说明公共合同；开发验证记录留在 `reports`。
+`Version negotiation probe failed` 是连接初始化失败的阶段标签，不一定是协议版本错误；后面的模块、权限或网络错误才是排查依据。正式文档说明公共合同；开发验证产物默认在临时目录中生成并在验证结束时删除，需要留存时明确指定输出位置。
 
 扩展 MCP 初始化或工具清单刷新失败时，宿主报告具体服务与错误，该服务的工具暂不注册；其它扩展和普通聊天继续可用。不会伪造成功或改用低层同 ID 包。修复安装包后可刷新清单，后续会话加载也会重试未取得清单的服务。
 
@@ -323,7 +323,7 @@ App 应通过 MCP Apps `ui/update-model-context` 的 `structuredContent.dirty` �
 源码工作区提供通用验证入口：
 
 ```text
-node tests/verification/verify-installed-app.mjs --url http://127.0.0.1:30142 --project <项目ID> --key <包ID:视图ID> --scenario <场景JSON> --output reports/app-verification
+node tests/verification/verify-installed-app.mjs --url http://127.0.0.1:30142 --project <项目ID> --key <包ID:视图ID> --scenario <场景JSON>
 ```
 
 它复用生产 AppHost 与真实 iframe，等待 MCP Apps 握手完成，再执行点击、输入和断言。支持 `click`、`fill`、`select`、`check`、`visible`、`hidden`、`text`、`value`、`count`；每个目标使用 `role` + `name`、`text` 或 `css` 三者之一，必要时指定从零开始的 `index`。例如笔记 App 的测试场景：
@@ -339,4 +339,4 @@ node tests/verification/verify-installed-app.mjs --url http://127.0.0.1:30142 --
 }
 ```
 
-选择器应匹配被测 App 的真实界面。需认证时在环境变量 `PINORY_VERIFY_COOKIE` 或 `PINORY_VERIFY_BEARER` 提供登录凭据；可选 `--session` 指定测试会话。报告记录步骤、页面错误类型、失败请求的状态与路径、元数据诊断和截图，不记录请求正文。截图仍可能包含界面内容，应只对独立测试数据运行；涉及 Agent 的点击可能实际启动模型。无场景时只验证挂载，不能当作业务功能通过。业务验证至少覆盖一次创建与删除的确认流程，不需要在正式窗口添加测试工具栏。
+选择器应匹配被测 App 的真实界面。需认证时在环境变量 `PINORY_VERIFY_COOKIE` 或 `PINORY_VERIFY_BEARER` 提供登录凭据；可选 `--session` 指定测试会话。报告记录步骤、页面错误类型、失败请求的状态与路径、元数据诊断和截图，不记录请求正文。默认输出到用户数据根目录的 `runtime-home/Temp/pinory-verification-<随机值>`，进程结束时删除；需要保存报告和截图时，显式传入 `--output <保存目录>`。截图仍可能包含界面内容，应只对独立测试数据运行；涉及 Agent 的点击可能实际启动模型。无场景时只验证挂载，不能当作业务功能通过。业务验证至少覆盖一次创建与删除的确认流程，不需要在正式窗口添加测试工具栏。

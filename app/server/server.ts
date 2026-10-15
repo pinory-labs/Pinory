@@ -17,7 +17,7 @@ import { currentSecurityContext } from "../core/security/context.ts";
 import { upgradeBrowserDisplay } from "./browser-display-bridge.ts";
 import { revokeBrowserPlugin, stopBrowserServices } from "../core/browser/service.ts";
 import { createHmac, randomUUID } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, normalize, resolve } from "node:path";
 import type { SessionEntry, Skill } from "@earendil-works/pi-coding-agent";
@@ -72,6 +72,7 @@ import { readAppAuthSettings, verifyAppPassword, verifyAuthToken, type AppAuthSe
 import { isSameOrInsideDirectory, normalizePathInput, pathKey } from "../core/path-utils.ts";
 import { createPinoryEnvironment, ensurePinoryRuntimeDirs } from "../core/runtime-env.ts";
 import { getSessionReplayEvents, onSequencedSessionEvent, type SequencedSessionEvent } from "../core/session-events.ts";
+import { pruneSessionTrash } from "../core/session-trash.ts";
 import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiMessagePage, UiProject, UiPromptFile, UiResourceItem, UiSkillItem } from "../core/types.ts";
 import { projectSessionTreeForTransport } from "../core/history-images.ts";
 import {
@@ -2288,10 +2289,17 @@ async function deleteSessionFile(sessionId: string, filePath: string): Promise<s
   await (await getLoadedRpcSession(sessionId))?.destroy();
 
   mkdirSync(sessionTrashDir, { recursive: true });
-  const targetPath = join(sessionTrashDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${basename(resolvedSession)}`);
+  const archivedAt = new Date();
+  const archiveName = basename(resolvedSession);
+  const extension = extname(archiveName);
+  const stem = extension ? archiveName.slice(0, -extension.length) : archiveName;
+  let targetPath = join(sessionTrashDir, archiveName);
+  if (existsSync(targetPath)) targetPath = join(sessionTrashDir, `${stem}-${randomUUID()}${extension}`);
+  utimesSync(resolvedSession, archivedAt, archivedAt);
   renameSync(resolvedSession, targetPath);
   await invalidateSessionPathCache(sessionId);
   await invalidateSessionPathCache(basename(resolvedSession, ".jsonl"));
+  pruneSessionTrash(sessionTrashDir);
   return targetPath;
 }
 

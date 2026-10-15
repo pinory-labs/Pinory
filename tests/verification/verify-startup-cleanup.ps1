@@ -1,4 +1,4 @@
-param([string]$ReportPath = 'reports/startup-cleanup-verification.json')
+param([string]$ReportPath = '')
 
 $ErrorActionPreference = 'Stop'
 $workspaceRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
@@ -95,8 +95,19 @@ $report = [ordered]@{
   stopFailurePropagated = $true
   cases = @($normal, $failure)
 }
-$absoluteReport = [System.IO.Path]::GetFullPath((Join-Path $workspaceRoot $ReportPath))
+$temporaryReport = [string]::IsNullOrWhiteSpace($ReportPath)
+if ($temporaryReport) {
+  $runtimeHome = if ([string]::IsNullOrWhiteSpace($env:PINORY_RUNTIME_HOME)) {
+    Join-Path $workspaceRoot 'userdata\runtime-home'
+  } else {
+    [System.IO.Path]::GetFullPath($env:PINORY_RUNTIME_HOME)
+  }
+  $absoluteReport = Join-Path $runtimeHome 'Temp\pinory-verification-startup-cleanup.json'
+} else {
+  $absoluteReport = [System.IO.Path]::GetFullPath((Join-Path $workspaceRoot $ReportPath))
+}
 New-Item -ItemType Directory -Path (Split-Path -Parent $absoluteReport) -Force | Out-Null
 $json = $report | ConvertTo-Json -Depth 5
 Set-Content -LiteralPath $absoluteReport -Value $json -Encoding UTF8
 Write-Output $json
+if ($temporaryReport) { Remove-Item -LiteralPath $absoluteReport -Force -ErrorAction SilentlyContinue }
