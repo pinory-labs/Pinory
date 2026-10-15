@@ -13,6 +13,6 @@ npm run build
 
 原生版本在开发机器执行 `node build.mjs --native`。可以用 `PINORY_GO` 指定编译器，或用 `GOOS`、`GOARCH` 交叉编译；生成的 `bin/worker-<platform>-<arch>` 随包发布。使用者不需要 Go。只在包中确实存在目标平台二进制时，将应用配置 `backend` 设置为 `native`。
 
-发布时用 Pinory 的 `scripts/package-app.mjs <本包目录> <新输出目录> --with-dependencies`，或自行打包等价的独立产物。`app.json.files` 显式携带 Python 和原生业务资产；示例源码、构建工具与编译器无需出现在安装包中。三种安装层使用同一份产物，路径均由宿主上下文提供。
+发布时用 Pinory 的 `scripts/package-app.mjs <本包目录> <新输出目录> --with-dependencies`，或自行打包等价的独立产物。`app.json.files` 显式携带 Python 和原生业务资产；示例源码、构建工具与编译器无需出现在安装包中。这个示例仅声明项目数据和项目业务实例，因此同一份产物可以分别安装到系统、全局或项目目录，路径均由宿主上下文提供。项目安装只在当前项目可见，也不能使用全局或系统数据层；其它包的合法安装层还取决于各自的清单声明。
 
 这个示例不增加常用应用，不调用模型，不保存业务数据。生产业务应自行实现事务、并发、错误处理和平台支持；隔离场景优先直接受管 stdio，包内 handler 按统一规则拒绝强制隔离运行。
