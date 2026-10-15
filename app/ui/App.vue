@@ -898,6 +898,7 @@
                   ref="draftInput"
                   v-model="draft"
                   rows="1"
+                  enterkeyhint="enter"
                   placeholder="输入你的问题或任务..."
                   @compositionend="handleDraftCompositionEnd"
                   @compositionstart="handleDraftCompositionStart"

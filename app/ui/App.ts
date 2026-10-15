@@ -7035,6 +7035,9 @@ export default defineComponent({
       if (event.ctrlKey || event.altKey || event.metaKey) return;
       if (event.isComposing || isDraftComposing.value || event.keyCode === 229) return;
       if (Date.now() - lastDraftCompositionEndAt.value < 80) return;
+      // Touch keyboards need an ordinary Return key. A narrow desktop window
+      // still keeps Enter-to-send, so use the primary pointer, not layout width.
+      if (window.matchMedia?.("(pointer: coarse)").matches) return;
       event.preventDefault();
       if (isStreaming.value) {
         void sendSteer();

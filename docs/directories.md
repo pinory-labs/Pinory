@@ -37,21 +37,26 @@ Windows 进程隔离组件源码属于 `app/core/security/windows-job`，构建�
     settings.json              全局配置及 pinory 命名空间设置
     models.json, auth.json     模型配置和凭据
     sessions/                  全局会话资产
-    sessions-trash/            可恢复的已删除会话
+    sessions-trash/            删除会话时移入的原始记录；目前需手动恢复
     skills/, prompts/          用户全局资源
     extensions/, apps/         全局插件与 App 安装包
     data/<kind>.<id>/          扩展自身的数据
     cache/                     可重建缓存
-    pinory/                    宿主内部运行状态
+    pinory/                    权限记录、媒体任务进度和后台进程记录等
   default/                     默认用户工作项目
   projects.json               注册项目列表
   logs/                       启动与服务日志
-  reports/                    自动验证、诊断及截图
-  backups/                    明确保留的用户备份
+  reports/                    运行验证/诊断脚本生成的结果、日志及截图
   runtime-home/               第三方进程主目录、配置和临时目录
 ```
 
 `.pi` 本身就是全局配置目录，不再套 `.pi/agent`。`.pi/extensions` 与 `.pi/apps` 是有效安装位置；`.pi/cache`、`.pi/pinory` 与 `.pi/sessions-trash` 各有职责，不能因名称陌生而清空。
+
+`sessions-trash` 在删除会话时创建，保存的是移走的原始会话文件，不是另一份聊天副本。目前没有回收站列表、恢复按钮或恢复 API；需要恢复时应停服后按原会话文件名移回 `sessions`。删除时已调整的分支父子关系不会因此自动还原，不能将它描述为完整的会话回收站功能。
+
+`backups` 不是当前程序自动创建或写入的标准目录，也没有定时全量用户数据备份功能。手动备份可自行选择位置。NAS 发布在扩展数据迁移前会写入 `<NasDeployDir>/backups/extension-data-<timestamp>-<id>`，这是 NAS 部署目录下的发布回滚备份，不是用户数据根目录下的 `backups`，详见 [发布规则](release-packaging.md)。
+
+`.pi/pinory` 可以理解为 Pinory 自己的工作记录：记住的权限审批、操作记录、生成图片/视频的任务进度，以及哪些后台进程由它启动。它混合了持久记录与运行状态，不是可整体删除的缓存。`reports` 则是检查程序时留下的结果，如测试是否通过、错误说明和界面截图；普通聊天不会为每条消息生成报告，删除已不需要的报告不影响会话和扩展业务数据。
 
 | 路径 | 内容与保留要求 |
 | --- | --- |
