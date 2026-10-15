@@ -50,7 +50,7 @@ export async function executeWorkflow(manager, workflow, { session, parameters =
     targetHandleScopes: new Map(),
     confirmSensitive,
     resolveSecret,
-    deadline: Date.now() + clamp(totalTimeoutMs, 1000, 3600000),
+    clock: { deadline: Date.now() + clamp(totalTimeoutMs, 1000, 3600000) },
     transitions: 0,
     maxTransitions: Math.max(100, countSteps(workflow.steps) * 20),
     skipPaths,
@@ -331,7 +331,12 @@ async function executeLeafWithPolicy(context, step, run, path, items) {
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     const attemptStarted = Date.now();
     try {
-      const result = await withTimeout(executeLeaf(context, step, items), timeoutMs, `${step.id} timed out after ${timeoutMs}ms`);
+      const result = await withTimeout(({ signal, pause }) => executeLeaf({ ...context, signal,
+        pauseExecution() {
+          const started = Date.now(), resume = pause();
+          return () => { context.clock.deadline += Date.now() - started; resume(); };
+        }
+      }, step, items), timeoutMs, `${step.id} timed out after ${timeoutMs}ms`, context.signal);
       record.attempts.push({ attempt, status: "completed", durationMs: Date.now() - attemptStarted });
       record.status = "completed";
       record.endedAt = new Date().toISOString();
@@ -352,6 +357,7 @@ async function executeLeafWithPolicy(context, step, run, path, items) {
       }
       persistRun(run, context);
       if (challenge) throw error;
+      checkRunBounds(context);
       if (attempt < attempts) await sleep(clamp(step.retryDelayMs ?? 250, 0, 60000));
     }
   }
@@ -365,6 +371,7 @@ async function executeLeafWithPolicy(context, step, run, path, items) {
 }
 
 async function executeLeaf(context, step, items) {
+  checkRunBounds(context);
   const { manager, session } = context;
   if (step.frame !== undefined) await manager.switchFrameLocator(session, step.frame);
   if (step.type === "open") return await manager.open(session, String(resolveValue(step.url, context, items)), Boolean(step.newTab));
@@ -380,7 +387,9 @@ async function executeLeaf(context, step, items) {
     if (step.sensitive && isSecretBinding(value)) {
       if (!context.resolveSecret) throw new Error("Secret Broker is unavailable for this workflow runtime");
       origin = await readSecretOrigin(manager, session);
-      lease = await context.resolveSecret(value.secretRef, "browser_type", { field: value.field, origin });
+      const resume = context.pauseExecution();
+      try { lease = await context.resolveSecret(value.secretRef, "browser_type", { field: value.field, origin, signal: context.signal }); }
+      finally { resume(); }
       value = lease.value;
     }
     try {
@@ -964,7 +973,7 @@ function checkRunBounds(context) {
     error.code = "WORKFLOW_CANCELLED";
     throw error;
   }
-  if (Date.now() > context.deadline) throw new Error("workflow total timeout exceeded");
+  if (Date.now() > context.clock.deadline) throw new Error("workflow total timeout exceeded");
   if (context.transitions > context.maxTransitions) throw new Error("workflow transition limit exceeded");
 }
 
@@ -977,12 +986,26 @@ function defaultTimeout({ type, sensitive = false, milliseconds }) {
   return 10000;
 }
 
-function withTimeout(promise, timeoutMs, message) {
-  let timer;
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), timeoutMs); })
-  ]).finally(() => clearTimeout(timer));
+function withTimeout(run, timeoutMs, message, signal) {
+  const controller = new AbortController();
+  const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+  let timer, started, remaining = timeoutMs, ended = false, abort;
+  const schedule = () => { started = performance.now(); timer = setTimeout(() => controller.abort(new Error(message)), Math.max(0, remaining)); };
+  const pause = () => {
+    clearTimeout(timer); remaining -= performance.now() - started;
+    let resumed = false;
+    return () => { if (!resumed && !ended) { resumed = true; schedule(); } };
+  };
+  const cancelled = new Promise((_, reject) => {
+    abort = () => reject(signal?.aborted
+      ? Object.assign(new Error("workflow execution was cancelled"), { code: "WORKFLOW_CANCELLED" })
+      : combined.reason instanceof Error ? combined.reason : new Error(message));
+    combined.addEventListener("abort", abort, { once: true });
+    if (combined.aborted) abort();
+  });
+  schedule();
+  return Promise.race([Promise.resolve().then(() => { combined.throwIfAborted(); return run({ signal: combined, pause }); }), cancelled])
+    .finally(() => { ended = true; clearTimeout(timer); combined.removeEventListener("abort", abort); });
 }
 
 function summarizeResult(step, result) {

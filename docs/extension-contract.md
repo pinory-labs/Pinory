@@ -102,6 +102,33 @@ flowchart TD
 
 共享 Host SDK 的 `ai.generate` 提供独立模型推理，`agent.start/read/cancel` 提供完整项目 Agent 工作。异步业务用 `agent.capture/release` 保存和释放原会话的回报地址，`agent.start({originId, text})` 提交固定来源的结果。两者都提供给 App 和插件；复用实际扩展身份、模型配置和已有执行策略。UI 通过标准 MCP Apps 消息提交工作、更新上下文或调用工具；[会话归属与回报合同](apps.md#pinory-宿主补充约定) 说明立即发送和异步回报的区别。Core 只处理通用路由与运行，业务流程由包实现。
 
+## 等待用户与私密输入
+
+App 和插件共用 `host.interaction.request()`。它只负责收集输入和等待响应，不定义保险库、登录或其他业务。原生工具、包内 handler 和受管 Worker 均通过已注入的 Host API 调用；独立安装包不得为此导入宿主源码。
+
+```ts
+const values = await host.interaction.request({
+  title: "输入本次操作的密码",
+  message: "仅用于本次操作，不保存。",
+  fields: [{ id: "password", label: "密码", type: "password", required: true }],
+  timeoutMs: null,
+  signal
+});
+try {
+  await performLocalAction(values.password);
+} finally {
+  values.password = "";
+}
+```
+
+`fields` 支持 1–16 个字段，`type` 为 `text` 或 `password`，默认 `text`；`required` 默认 `true`，`maxLength` 默认 4096，最大 131072。字段 ID 在同一请求内唯一。输入通过已认证、禁止缓存的提交接口只交给发起请求的扩展；待处理列表只包含表单说明，不含答案。扩展负责使用和清除结果，不得把秘密写进工具结果、日志、聊天、模型提示或持久数据。
+
+调用必须 `await`：响应前当前工具保持 pending，不向 Agent 提交虚假的完成结果，也不自动运行依赖它的后续操作。`timeoutMs` 省略为 **30 秒**，正整数为指定毫秒数，`null` 为等待到响应或取消。这个参数控制人工响应期限；人工等待不消耗宿主管理的工具、MCP 和 Codemode 执行预算。扩展自己设置的内部计时器需遵循相同原则，不能让外层仍在等人、内部已经超时。等待只影响对应调用和会话，其他会话继续工作。
+
+请求继承当前项目、扩展、会话和取消信号；显式 `sessionId` 不能切换到另一会话。停止会话、取消调用、停用或卸载扩展会取消请求；拒绝、取消或到期以错误结束当前调用。不限时不代表忽略这些取消事件，也不跨宿主重启恢复。权限审批和 Provider 解锁复用同一等待机制；解锁的具体实现仍属于 Provider，见 [凭据协议](secrets.md)。
+
+## 停用与重载
+
 关闭标签只结束该 UI 连接；项目后台服务随启用与配置生命周期运行。停用或卸载回收连接、服务、模块缓存和工具注册。卸载代码默认保留业务数据；删除业务数据是另一项明确操作。
 
 手动刷新界面只替换视图连接；整包重载则停止旧服务与连接，销毁包括静态、动态依赖在内的模块图，再刷新工具与服务。有未保存草稿、活动请求或 Agent 工作时拒绝整包重载，不自动重放业务写入。详细操作与诊断规则见 [开发、重载与诊断](apps.md#开发重载与诊断)。

@@ -1,7 +1,9 @@
 import { StringDecoder } from "node:string_decoder";
+import { AsyncResource } from "node:async_hooks";
 import type { Readable, Writable } from "node:stream";
+import { activeTimer, beginUserWait, observeUserWait } from "../user-wait.ts";
 
-type Pending = { resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; abort?: () => void };
+type Pending = { resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof activeTimer>; waiting: (value: boolean) => void; abort?: () => void };
 export type RpcHandler = (method: string, params: any) => unknown | Promise<unknown>;
 
 /** Bounded, bidirectional RPC. No reflective access to the host API. */
@@ -24,25 +26,32 @@ export class WorkerRpc {
     input.resume();
   }
 
-  call<T = any>(method: string, params?: unknown, options?: { timeoutMs?: number; signal?: AbortSignal }): Promise<T> {
+  call<T = any>(method: string, params?: unknown, options?: { timeoutMs?: number | null; signal?: AbortSignal }): Promise<T> {
     if (this.closed) return Promise.reject(new Error("Worker RPC is closed"));
     if (options?.signal?.aborted) return Promise.reject(new Error("Worker request aborted"));
     if (this.pending.size >= 128) return Promise.reject(new Error("Worker RPC has too many pending requests"));
     const id = ++this.sequence;
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
+      let endWait: (() => void) | undefined;
+      const waiting = AsyncResource.bind((value: boolean) => {
+        if (value && !endWait) endWait = beginUserWait();
+        else if (!value) { endWait?.(); endWait = undefined; }
+        timer.waiting(value);
+      });
+      const timer = activeTimer(() => {
         this.pending.delete(id); removeAbort(); reject(new Error(`Worker request timed out: ${method}`));
         void this.send({ kind: "cancel", id }).catch(() => {});
-      }, options?.timeoutMs ?? 120_000);
+      }, options?.timeoutMs === null ? null : options?.timeoutMs ?? 120_000);
       const onAbort = () => {
-        clearTimeout(timer); this.pending.delete(id); removeAbort(); reject(new Error("Worker request aborted"));
+        timer.dispose(); this.pending.delete(id); removeAbort(); reject(new Error("Worker request aborted"));
         void this.send({ kind: "cancel", id }).catch(() => {});
       };
-      const removeAbort = () => options?.signal?.removeEventListener("abort", onAbort);
-      this.pending.set(id, { resolve, reject, timer, abort: removeAbort });
+      const removeAbort = () => { waiting(false); options?.signal?.removeEventListener("abort", onAbort); };
+      this.pending.set(id, { resolve, reject, timer, waiting, abort: removeAbort });
       options?.signal?.addEventListener("abort", onAbort, { once: true });
+      if (options?.signal?.aborted) { onAbort(); return; }
       void this.send({ kind: "request", id, method, params }).catch(error => {
-        clearTimeout(timer); this.pending.delete(id); removeAbort(); reject(error);
+        timer.dispose(); this.pending.delete(id); removeAbort(); reject(error);
       });
     });
   }
@@ -51,10 +60,11 @@ export class WorkerRpc {
   signalFor(id: number): AbortSignal | undefined { return this.active.get(id)?.signal; }
   private async receive(frame: any): Promise<void> {
     if (!frame || !Number.isSafeInteger(frame.id) || frame.id <= 0) throw new Error("Invalid worker RPC frame");
+    if (frame.kind === "waiting") { this.pending.get(frame.id)?.waiting(frame.waiting === true); return; }
     if (frame.kind === "response") {
       const pending = this.pending.get(frame.id);
       if (!pending) return;
-      this.pending.delete(frame.id); clearTimeout(pending.timer); pending.abort?.();
+      this.pending.delete(frame.id); pending.timer.dispose(); pending.abort?.();
       if (frame.error) {
         const error = new Error(String(frame.error.message).slice(0, 4096));
         error.name = String(frame.error.name ?? "Error");
@@ -67,7 +77,8 @@ export class WorkerRpc {
     if (frame.kind !== "request" || typeof frame.method !== "string" || this.active.size >= 128) throw new Error("Invalid worker RPC request");
     const controller = new AbortController(); this.active.set(frame.id, controller);
     try {
-      const value = await this.handler(frame.method, { value: frame.params, signal: controller.signal });
+      const value = await observeUserWait(waiting => { void this.send({ kind: "waiting", id: frame.id, waiting }).catch(() => {}); },
+        () => this.handler(frame.method, { value: frame.params, signal: controller.signal }));
       await this.send({ kind: "response", id: frame.id, value });
     } catch (error) {
       const failure = error as Error & { code?: unknown };
@@ -99,7 +110,7 @@ export class WorkerRpc {
     if (this.closed) return; this.closed = true;
     this.input.off("data", this.onData); this.input.off("end", this.onEnd); this.input.off("error", this.onError);
     // Retain the output error listener until the owning process tears down the pipe.
-    for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.abort?.(); pending.reject(error); }
+    for (const pending of this.pending.values()) { pending.timer.dispose(); pending.abort?.(); pending.reject(error); }
     this.pending.clear(); for (const controller of this.active.values()) controller.abort(); this.active.clear();
     this.onclose?.(error);
   }

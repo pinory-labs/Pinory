@@ -56,6 +56,8 @@ import { listProjects } from "./project-store.ts";
 import { randomUUID } from "node:crypto";
 import { prepareExtensionCommand } from "./extension-environment.ts";
 import { readRuntimeEnvironment } from "./plugin-manifest.ts";
+import { userInputs } from "./user-input.ts";
+import type { UserInputSpec } from "../shared/user-input.ts";
 
 export type SecurityCommandRequest = {
   executable: string;
@@ -141,7 +143,8 @@ export type PinoryHostApi = {
     }) => Promise<HostMcpConnection>;
   };
   browser: { call: (name: string, args?: Record<string, unknown>, options?: { signal?: AbortSignal; sessionId?: string; taskId?: string }) => Promise<import("@modelcontextprotocol/sdk/types.js").CallToolResult> };
-  secrets: { unlock: (options: { provider: string; scope: string; sessionId?: string; signal?: AbortSignal }) => Promise<void> };
+  interaction: { request: (options: UserInputSpec & { sessionId?: string; signal?: AbortSignal }) => Promise<Record<string, string>> };
+  secrets: { unlock: (options: { provider: string; scope: string; sessionId?: string; signal?: AbortSignal; timeoutMs?: number | null }) => Promise<void> };
   channel: {
     dataDir: (cwd: string, pluginId: string, channelId: string) => string;
     readNotificationTarget: (dir: string) => ChannelNotificationTarget | null;
@@ -234,6 +237,14 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
     extensionKind,
     cwd,
     get data() { return createExtensionDataDirectories({ projectDir: cwd, extensionId: options.extensionId, extensionKind }); },
+    interaction: { request: async value => {
+      available();
+      const project = listProjects().find(item => pathKey(item.path) === pathKey(cwd));
+      if (!project) throw new Error("Input request project is unavailable");
+      const context = currentSecurityContext();
+      if (value.sessionId && context?.sessionId && value.sessionId !== context.sessionId) throw new Error("Input request belongs to another session");
+      return userInputs.request({ projectId: project.id, projectDir: cwd, extensionId: options.extensionId, extensionKind, sessionId: context?.sessionId ?? value.sessionId }, value, { signal: value.signal ?? context?.signal });
+    } },
     secrets: { unlock: async value => {
       available();
       if (!/^[a-z][a-z0-9-]{0,63}$/.test(value.scope)) throw new Error("Invalid Secret Provider unlock scope");
@@ -242,8 +253,9 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
       const project = listProjects().find(item => pathKey(item.path) === pathKey(cwd));
       if (!project) throw new Error("Secret unlock project is unavailable");
       const context = currentSecurityContext();
+      if (value.sessionId && context?.sessionId && value.sessionId !== context.sessionId) throw new Error("Secret unlock belongs to another session");
       await secretUnlocks().wait({ key: randomUUID(), projectId: project.id, projectPath: cwd, pluginId: options.extensionId,
-        sessionId: value.sessionId ?? context?.sessionId, provider: value.provider, target: { scope: value.scope } }, value.signal ?? context?.signal);
+        sessionId: value.sessionId ?? context?.sessionId, provider: value.provider, target: { scope: value.scope }, timeoutMs: value.timeoutMs }, value.signal ?? context?.signal);
     } },
     ai: { generate: async value => {
       available();

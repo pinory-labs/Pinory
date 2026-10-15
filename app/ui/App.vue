@@ -1,5 +1,6 @@
 <template>
     <div class="app-shell" :class="{ dark: isDarkMode, 'web-app-mode': isStandaloneNavigationVisible }" @pointerdown.capture="handlePointerDown">
+      <UserInputDialog :project-id="activeProjectId" :enabled="!isAuthChecking && (!authRequired || authAuthenticated)" :blocked="Boolean(secretApprovalRequest)" />
       <SecretApprovalDialog
         v-if="secretApprovalRequest && (!authRequired || authAuthenticated)"
         :key="secretApprovalRequest.id"

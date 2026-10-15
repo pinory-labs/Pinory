@@ -161,11 +161,12 @@ export async function createExtensionServiceWorker(options: {
           onText: value.streamId ? text => { void worker.rpc.call("ai.text", { id: value.streamId, text }).catch(() => {}); } : undefined }));
         case "browser.call": return await withSecurityContext({ ...currentSecurityContext()!, signal }, () => host.browser.call(value.name, value.args, { ...value.options, signal }));
         case "secrets.unlock": return await host.secrets.unlock({ ...value, signal });
+        case "interaction.request": return await host.interaction.request({ ...value, signal });
         case "security.enforceExecution": {
           if (!value || !isExecutionCapability(value.capability)) throw new Error("Unknown worker capability");
           await authorize({ capability: value.capability, operation: value.operation,
             resource: value.resourceKind === "path" || !value.resourceKind ? value.resource ? hostPath(value.resource) : undefined : value.resource,
-            resourceKind: value.resourceKind, command: value.command, networkHost: value.networkHost, usesSecret: value.usesSecret, constraints: value.constraints }, signal); return;
+            resourceKind: value.resourceKind, command: value.command, networkHost: value.networkHost, usesSecret: value.usesSecret, constraints: value.constraints, waitTimeoutMs: value.waitTimeoutMs }, signal); return;
         }
         case "security.runCommand": return await command(value, signal, false);
         case "security.startCommand": {

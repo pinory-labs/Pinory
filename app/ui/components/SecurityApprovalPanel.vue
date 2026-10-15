@@ -22,7 +22,7 @@
         </select>
       </div>
       <article :key="selected.id" class="security-approval-card">
-        <div class="security-approval-title"><strong>{{ actionLabel(selected.request) }}</strong><time :datetime="selected.expiresAt">{{ expiryLabel(selected.expiresAt) }}</time></div>
+        <div class="security-approval-title"><strong>{{ actionLabel(selected.request) }}</strong><time :datetime="selected.expiresAt || undefined">{{ expiryLabel(selected.expiresAt) }}</time></div>
         <dl class="security-approval-meta">
           <div><dt>来源</dt><dd>{{ sourceLabel(selected.request) }}</dd></div>
           <div v-if="selected.request.resource"><dt>目标</dt><dd class="security-resource">{{ resourceLabel(selected.request.resource) }}</dd></div>
@@ -133,7 +133,8 @@ function resourceLabel(resource: Resource) {
   }
 }
 function grantScopeLabel(scope: string) { return scopes.find(item => item.value === scope)?.label ?? ({ installation: "本机", permanent: "永久" }[scope] ?? scope); }
-function expiryLabel(value: string) {
+function expiryLabel(value: string | null) {
+  if (!value) return "等待确认 · 不限时";
   const seconds = Math.ceil((Date.parse(value) - Date.now()) / 1000);
   return seconds <= 0 ? "已过期" : seconds + " 秒后过期";
 }

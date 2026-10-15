@@ -9,6 +9,10 @@ import { createAgentSessionFromServices, createAgentSessionServices, ModelRuntim
 import { governedCodemodeExtension, projectCodemodeEvent } from "./governed-codemode.ts";
 import directoryGuard from "./pi-extensions/directory-guard/index.ts";
 import { writeProjectRuntimeSettings } from "./project-settings.ts";
+import { UserInputRequests } from "./user-input.ts";
+import { ApprovalQueue } from "./security/approval.ts";
+import { CapabilityBroker, createSystemPrincipal } from "./security/broker.ts";
+import { createDefaultSecurityPolicy } from "./security/policy.ts";
 
 test("native Codemode worker preserves nested guards, bounded execution, redaction and branch storage", async () => {
   const home = mkdtempSync(join(tmpdir(), "pinory-codemode-"));
@@ -24,7 +28,11 @@ test("native Codemode worker preserves nested guards, bounded execution, redacti
   const services = await createAgentSessionServices({ cwd, agentDir, modelRuntime: runtime, settingsManager,
     resourceLoaderOptions: { noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
       extensionFactories: [governedCodemodeExtension, directoryGuard] } });
-  let active = 0, peak = 0;
+  let active = 0, peak = 0, mutations = 0;
+  const inputs = new UserInputRequests();
+  const approvals = new ApprovalQueue(new CapabilityBroker({ policy: createDefaultSecurityPolicy([cwd]) }));
+  let inputStarted: (() => void) | undefined;
+  let approvalStarted: (() => void) | undefined;
   const sessionManager = SessionManager.create(cwd, join(home, "sessions"));
   const { session } = await createAgentSessionFromServices({ services, model: faux.getModel(), sessionManager,
     customTools: [
@@ -33,7 +41,26 @@ test("native Codemode worker preserves nested guards, bounded execution, redacti
       { name: "fixture_failure", label: "Failure", description: "Failure", exposure: "deferred", parameters: Type.Object({}), outputSchema: Type.Object({ value: Type.String() }),
         async execute() { return { content: [{ type: "text", text: "business failure" }], structuredContent: { value: "must not resolve" }, details: {}, isError: true }; } },
       { name: "fixture_mutate", label: "Mutation", description: "Mutation", exposure: "deferred", parameters: Type.Object({}),
-        async execute() { active++; peak = Math.max(peak, active); await new Promise(resolve => setTimeout(resolve, 20)); active--; return { content: [{ type: "text", text: "done" }], details: {} }; } }
+        async execute() { mutations++; active++; peak = Math.max(peak, active); await new Promise(resolve => setTimeout(resolve, 20)); active--; return { content: [{ type: "text", text: "done" }], details: {} }; } },
+      { name: "fixture_input", label: "Private input", description: "Wait for user", exposure: "deferred", parameters: Type.Object({}),
+        async execute(_id, _args, signal) {
+          const waiting = inputs.request({ projectId: "fixture", projectDir: cwd, extensionId: "fixture", extensionKind: "plugin", sessionId: sessionManager.getSessionId() },
+            { title: "Private input", fields: [{ id: "password", label: "Password", type: "password" }], timeoutMs: null }, { signal });
+          inputStarted?.();
+          const values = await waiting;
+          values.password = "";
+          return { content: [{ type: "text", text: "received" }], details: {} };
+        } },
+      { name: "fixture_approval", label: "Approval", description: "Wait for approval", exposure: "deferred", parameters: Type.Object({}),
+        async execute(_id, _args, signal) {
+          const waiting = approvals.request({ capability: "process.exec", operation: "execute",
+            principal: createSystemPrincipal({ projectId: "fixture", projectPath: cwd, sessionId: sessionManager.getSessionId() }),
+            resource: { kind: "command", executable: "fixture", arguments: [], cwd } }, null, signal);
+          approvalStarted?.();
+          const result = await waiting;
+          assert.equal(result.effect, "allow");
+          return { content: [{ type: "text", text: "approved" }], details: {} };
+        } }
     ] });
   const events: AgentSessionEvent[] = [];
   session.subscribe(event => events.push(projectCodemodeEvent(event)));
@@ -92,5 +119,41 @@ test("native Codemode worker preserves nested guards, bounded execution, redacti
     assert.ok(!history.includes(secret), history);
     assert.ok(!JSON.stringify(events).includes(secret), JSON.stringify(events.filter(event => JSON.stringify(event).includes(secret))));
     assert.ok(!readFileSync(sessionManager.getSessionFile()!, "utf8").includes(secret));
-  } finally { await session.dispose(); rmSync(home, { recursive: true, force: true }); }
+    const started = new Promise<void>(resolve => { inputStarted = resolve; });
+    const previousCalls = faux.state.callCount, previousMutations = mutations;
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("codemode", { code: '// @options: {"timeout_ms":1000}\ntext(await tools.fixture_input({})); text(await tools.fixture_mutate({}));' })),
+      fauxAssistantMessage("resumed after private input")
+    ]);
+    const prompt = session.prompt("wait for user before proceeding");
+    await started;
+    await new Promise(resolve => setTimeout(resolve, 1200));
+    assert.equal(faux.state.callCount, previousCalls + 1, "Agent must not make the next model request before input");
+    assert.equal(mutations, previousMutations, "the next nested tool must not run before input");
+    const request = inputs.list("fixture")[0]!;
+    assert.ok(request, "the input survives beyond the script execution budget");
+    inputs.submit("fixture", request.id, { password: "private-input-value" });
+    await prompt;
+    assert.equal(faux.state.callCount, previousCalls + 2);
+    assert.equal(mutations, previousMutations + 1);
+    assert.ok(!JSON.stringify(sessionManager.getBranch()).includes("private-input-value"));
+    const approvalReady = new Promise<void>(resolve => { approvalStarted = resolve; });
+    const callsBeforeApproval = faux.state.callCount, mutationsBeforeApproval = mutations;
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("codemode", { code: '// @options: {"timeout_ms":1000}\ntext(await tools.fixture_approval({})); text(await tools.fixture_mutate({}));' })),
+      fauxAssistantMessage("resumed after approval")
+    ]);
+    const approvalPrompt = session.prompt("wait for permission before proceeding");
+    await approvalReady;
+    await new Promise(resolve => setTimeout(resolve, 1200));
+    assert.equal(faux.state.callCount, callsBeforeApproval + 1);
+    assert.equal(mutations, mutationsBeforeApproval);
+    const approval = approvals.list()[0]!;
+    assert.ok(approval, "approval must survive the execution budget");
+    assert.equal(approval.expiresAt, null);
+    approvals.approve(approval.id);
+    await approvalPrompt;
+    assert.equal(faux.state.callCount, callsBeforeApproval + 2);
+    assert.equal(mutations, mutationsBeforeApproval + 1);
+  } finally { inputs.cancelWhere(() => true); approvals.cancelWhere(() => true); await session.dispose(); rmSync(home, { recursive: true, force: true }); }
 });

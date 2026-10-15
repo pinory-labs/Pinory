@@ -1,7 +1,9 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { AsyncResource } from "node:async_hooks";
 import { registerMcpRuntimeSensitiveValues, removeMcpRuntimeSensitiveValues } from "./mcp-runtime-registry.ts";
 import type { GrantScope, PermissionEffect, PrincipalRef } from "./security/types.ts";
 import { createMemorySecretAuthorization } from "./security/secret-authorization.ts";
+import { beginUserWait, DEFAULT_USER_WAIT_MS, userWaitDeadline, userWaitTimeout } from "./user-wait.ts";
 import {
   readSecretAction,
   readSecretField,
@@ -31,7 +33,8 @@ export type SecretBrokerPendingRequest = {
   origin?: string;
   approvalFields: SecretField[];
   createdAt: string;
-  expiresAt: string;
+  expiresAt: string | null;
+  timeoutMs?: number | null;
 };
 
 export type SecretBrokerLease = {
@@ -55,6 +58,7 @@ type PendingSecretRequest = SecretBrokerPendingRequest & {
   nonce: string;
   confirmed: boolean;
   approvalScope?: GrantScope;
+  cleanup: () => void;
 };
 
 export type SecretAuthorization = {
@@ -90,7 +94,7 @@ type SecretReadiness = {
   cancel: (requestId: string) => void;
 };
 
-const defaultPendingRequestTtlMs = 2 * 60_000;
+const defaultPendingRequestTtlMs = DEFAULT_USER_WAIT_MS;
 const defaultSecretLeaseTtlMs = 60_000;
 const noncePattern = /^[A-Za-z0-9_-]{16,256}$/;
 const taskIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
@@ -98,6 +102,7 @@ const taskMaxLifetimeMs = 4 * 60 * 60_000;
 
 export class SecretBroker {
   private readonly runtimes = new Map<string, SecretBrokerRuntime>();
+  private readonly runtimeWaits = new Map<string, (cancel: () => void) => () => void>();
   private readonly pending = new Map<string, PendingSecretRequest>();
   private readonly usedNonces = new Map<string, Set<string>>();
   private readonly leases = new Map<string, SecretLease>();
@@ -129,6 +134,8 @@ export class SecretBroker {
     this.revokeRuntime(options.runtimeId);
     const token = randomBytes(32).toString("base64url");
     this.runtimes.set(options.runtimeId, { ...options, token });
+    // Requests arrive over HTTP, outside the invoking tool's async context.
+    this.runtimeWaits.set(options.runtimeId, AsyncResource.bind((cancel: () => void) => beginUserWait({ projectDir: options.projectPath, sessionId: options.sessionId }, cancel)));
     return token;
   }
 
@@ -141,6 +148,7 @@ export class SecretBroker {
       if (JSON.parse(key)[0] === runtimeId) this.closedTasks.delete(key);
     }
     this.runtimes.delete(runtimeId);
+    this.runtimeWaits.delete(runtimeId);
     this.usedNonces.delete(runtimeId);
     for (const [id, request] of this.pending) {
       if (request.runtimeId === runtimeId) this.removePending(id);
@@ -229,6 +237,7 @@ export class SecretBroker {
     runtimeNonces.add(request.nonce);
     this.usedNonces.set(runtime.runtimeId, runtimeNonces);
     const now = Date.now();
+    const timeoutMs = userWaitTimeout(request.timeoutMs === undefined ? this.pendingRequestTtlMs : request.timeoutMs);
     const pending: PendingSecretRequest = {
       id: randomUUID(),
       projectId: runtime.projectId,
@@ -244,11 +253,15 @@ export class SecretBroker {
       approvalFields: [request.field],
       confirmed: false,
       createdAt: new Date(now).toISOString(),
-      expiresAt: new Date(now + this.pendingRequestTtlMs).toISOString()
+      expiresAt: timeoutMs === null ? null : new Date(now + timeoutMs).toISOString(), timeoutMs,
+      cleanup: () => {}
     };
     const effect = this.authorization.evaluate(runtime, pending);
     if (effect === "deny") throw new SecretBrokerError(403, "Credential use is denied by the current permission mode");
     pending.confirmed = effect === "allow";
+    const deadline = userWaitDeadline(timeoutMs, () => this.removePending(pending.id));
+    const endWait = this.runtimeWaits.get(runtime.runtimeId)!(() => this.removePending(pending.id));
+    pending.cleanup = () => { deadline.dispose(); endWait(); };
     this.pending.set(pending.id, pending);
     return toPendingSnapshot(pending);
   }
@@ -361,6 +374,7 @@ export class SecretBroker {
   }
 
   private removePending(id: string): void {
+    this.pending.get(id)?.cleanup();
     this.pending.delete(id);
     this.readiness?.cancel(id);
   }
@@ -420,7 +434,7 @@ export class SecretBroker {
       if (expiresAt <= now) this.closedTasks.delete(key);
     }
     for (const [id, request] of this.pending) {
-      if (Date.parse(request.expiresAt) <= now) this.removePending(id);
+      if (request.expiresAt && Date.parse(request.expiresAt) <= now) this.removePending(id);
     }
     for (const lease of this.leases.values()) {
       if (Date.parse(lease.expiresAt) <= now) this.releaseLease(lease);
@@ -461,6 +475,7 @@ function readBrokerRequest(value: unknown): {
   nonce: string;
   taskId?: string;
   origin?: string;
+  timeoutMs?: number | null;
 } {
   if (!isRecord(value)) throw new SecretBrokerError(400, "Invalid secret broker request");
   const projectId = readNonEmptyString(value.projectId);
@@ -478,7 +493,8 @@ function readBrokerRequest(value: unknown): {
   if ((value.taskId !== undefined && !taskId) || (value.origin !== undefined && !origin) || (taskId && action === "browser_type" && !origin)) {
     throw new SecretBrokerError(400, "Invalid secret task or website origin");
   }
-  return { projectId, pluginId, runtimeId, secretRef, field, action, nonce, taskId, origin };
+  if (value.timeoutMs !== undefined) userWaitTimeout(value.timeoutMs as number | null);
+  return { projectId, pluginId, runtimeId, secretRef, field, action, nonce, taskId, origin, timeoutMs: value.timeoutMs as number | null | undefined };
 }
 
 function readTaskId(value: unknown): string | undefined {
@@ -526,7 +542,7 @@ function readNonce(value: unknown): string | undefined {
 }
 
 function toPendingSnapshot(request: PendingSecretRequest): SecretBrokerPendingRequest {
-  const { nonce: _nonce, confirmed: _confirmed, ...snapshot } = request;
+  const { nonce: _nonce, confirmed: _confirmed, cleanup: _cleanup, approvalScope: _approvalScope, ...snapshot } = request;
   return snapshot;
 }
 

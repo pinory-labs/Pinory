@@ -18,6 +18,7 @@ import { extensionDataEnvironment, mapExtensionDataDirectories } from "../../res
 import { createExtensionAuthorizer } from "./extension-authorization.ts";
 import { agentDir } from "./paths.ts";
 import { prepareExtensionCommand } from "./extension-environment.ts";
+import { ExecutionTimeoutError, withExecutionDeadline } from "./user-wait.ts";
 
 export type McpCallOptions = {
   timeout?: number;
@@ -59,6 +60,15 @@ export type McpExecutionOptions = {
 
 /** Construction does not start a worker; the coordinator owns connect and shutdown. */
 export async function createMcpConnection(config: UiMcpServerConfig, extraEnv?: Record<string, string>, execution?: McpExecutionOptions): Promise<HostMcpConnection> {
+  const connection = await createRawMcpConnection(config, extraEnv, execution);
+  const call = connection.callTool.bind(connection);
+  connection.callTool = (params, options) => withExecutionDeadline(options?.maxTotalTimeout ?? options?.timeout ?? config.requestTimeoutMs ?? 60_000,
+    options?.signal ?? currentSecurityContext()?.signal,
+    signal => call(params, { ...options, signal, timeout: 2_147_483_647, maxTotalTimeout: 2_147_483_647 }));
+  return connection;
+}
+
+async function createRawMcpConnection(config: UiMcpServerConfig, extraEnv?: Record<string, string>, execution?: McpExecutionOptions): Promise<HostMcpConnection> {
   if (execution?.extensionKind === "app") assertAppMcpConfig(config);
   if (config.entry) {
     assertAppMcpConfig(config);
@@ -253,7 +263,7 @@ function requireCompleteResult(result: unknown): CallToolResult {
 }
 
 export function isMcpTimeout(error: unknown): boolean {
-  return error instanceof Error && (error.name === "McpTimeoutError" || ("code" in error && (error.code === -32001 || error.code === "REQUEST_TIMEOUT")));
+  return error instanceof ExecutionTimeoutError || error instanceof Error && (error.name === "McpTimeoutError" || ("code" in error && (error.code === -32001 || error.code === "REQUEST_TIMEOUT")));
 }
 
 export function isMcpConnectionClosed(error: unknown): boolean {

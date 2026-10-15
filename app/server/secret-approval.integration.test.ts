@@ -21,18 +21,34 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
   const child = spawn(process.execPath, ["--experimental-strip-types", "--input-type=module", "--eval", `
     await import(${JSON.stringify(new URL("./server.ts", import.meta.url).href)});
     const { secretBroker } = await import(${JSON.stringify(new URL("../core/secret-broker.ts", import.meta.url).href)});
-    const { listProjects } = await import(${JSON.stringify(new URL("../core/project-store.ts", import.meta.url).href)});
+    const { listProjects, addProject } = await import(${JSON.stringify(new URL("../core/project-store.ts", import.meta.url).href)});
+    const { userInputs } = await import(${JSON.stringify(new URL("../core/user-input.ts", import.meta.url).href)});
+    const { mkdirSync } = await import("node:fs");
     const project = listProjects()[0];
+    mkdirSync(project.path + "/other", { recursive: true });
+    const other = addProject(project.path + "/other", "Other project");
     const token = secretBroker().registerRuntime({ projectId: project.id, projectPath: project.path,
       pluginId: "pinory-browser", runtimeId: "test-runtime",
       permissions: [{ provider: "local", actions: ["browser_type", "api_auth"] }] });
-    process.send({ projectId: project.id, projectPath: project.path, token });
+    process.on("message", message => {
+      if (message.kind !== "input") return;
+      const result = userInputs.request({ projectId: project.id, projectDir: project.path, extensionId: "input-fixture", extensionKind: "plugin", sessionId: "input-session" }, {
+        title: "验证本地输入", fields: [{ id: "secret", label: "本次密码", type: "password" }], timeoutMs: message.timeoutMs
+      });
+      process.send({ kind: "input-started", id: userInputs.list(project.id).at(-1).id });
+      void result.then(values => {
+        const correct = values.secret === "private-input-fixture";
+        values.secret = "";
+        process.send({ kind: "input-ended", accepted: true, correct });
+      }, () => process.send({ kind: "input-ended", accepted: false }));
+    });
+    process.send({ projectId: project.id, projectPath: project.path, otherProjectId: other.id, token });
   `], { env: { ...process.env, PINORY_HOME: root, PINORY_PORT: String(port), PINORY_HOST: "127.0.0.1", PINORY_SECRET_BROKER_URL: `http://127.0.0.1:${port}` }, stdio: ["ignore", "pipe", "pipe", "ipc"] });
   let log = "";
   child.stdout!.on("data", (chunk) => { log += String(chunk); });
   child.stderr!.on("data", (chunk) => { log += String(chunk); });
   const ready = await Promise.race([
-    once(child, "message").then(([message]) => message as { projectId: string; projectPath: string; token: string }),
+    once(child, "message").then(([message]) => message as { projectId: string; projectPath: string; otherProjectId: string; token: string }),
     once(child, "exit").then(() => { throw new Error("Isolated test server failed to start"); }),
     new Promise<never>((_, reject) => { const timer = setTimeout(() => reject(new Error("Isolated test server startup timed out")), 15_000); timer.unref(); })
   ]).catch(async (error) => {
@@ -47,11 +63,32 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
     ...(body === undefined ? {} : { body: JSON.stringify(body) })
   });
   const manage = (method: string, payload = {}) => api("/api/secrets/provider/manage", { projectId: ready.projectId, provider: "local", method, payload });
+  const input = async (timeoutMs: number | null = null) => {
+    const started = once(child, "message");
+    child.send({ kind: "input", timeoutMs });
+    const [message] = await started;
+    assert.equal(message.kind, "input-started");
+    return message.id as string;
+  };
   let nonce = 0;
   let browser: import("playwright").Browser | undefined;
   let page: import("playwright").Page | undefined;
   const pageErrors: string[] = [];
   try {
+    const inputId = await input();
+    const inputList = await api(`/api/interactions/pending?projectId=${ready.projectId}`);
+    assert.match(inputList.headers.get("cache-control") ?? "", /no-store/);
+    assert.equal((await inputList.json()).requests.length, 1);
+    assert.equal((await (await api(`/api/interactions/pending?projectId=${ready.otherProjectId}`)).json()).requests.length, 0);
+    assert.equal((await api(`/api/interactions/pending/${inputId}/submit`, { projectId: ready.otherProjectId, values: { secret: "private-input-fixture" } })).status, 410);
+    const invalidInput = await api(`/api/interactions/pending/${inputId}/submit`, { projectId: ready.projectId, values: { secret: 42 } });
+    assert.equal(invalidInput.status, 400);
+    const inputCompleted = once(child, "message");
+    const submitted = await api(`/api/interactions/pending/${inputId}/submit`, { projectId: ready.projectId, values: { secret: "private-input-fixture" } });
+    assert.equal(submitted.status, 200);
+    assert.equal((await submitted.text()).includes("private-input-fixture"), false);
+    assert.deepEqual((await inputCompleted)[0], { kind: "input-ended", accepted: true, correct: true });
+    assert.equal((await api(`/api/interactions/pending/${inputId}/submit`, { projectId: ready.projectId, values: { secret: "late" } })).status, 410);
     assert.equal((await manage("create", { password: "test master password" })).status, 200);
     const added = await (await manage("add", { label: "Test service", username: "test-user", secret: "test-private-value" })).json();
     const secretRef = added.entry.secretRef;
@@ -94,9 +131,10 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
     // Opt-in real UI checks use the built app and an entirely temporary vault.
     if (process.env.PINORY_BROWSER_TESTS === "1") {
       const { chromium } = await import("playwright");
-      browser = await chromium.launch({ headless: true });
+      browser = await chromium.launch({ headless: true, executablePath: process.env.PINORY_BROWSER_TEST_EXECUTABLE });
       page = await browser.newPage();
       page.on("pageerror", (error) => pageErrors.push(error.message));
+      await page.addInitScript(projectId => localStorage.setItem("pinory.activeProjectId", projectId), ready.projectId);
       await page.goto(base);
       // The registered runtime is sufficient; no plugin-list consumer is needed to show approval.
       const uiTask = (await (await api("/api/_secret-broker/task/start", { runtimeId: "test-runtime" }, true)).json()).task;
@@ -231,8 +269,44 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
     assert.equal((await api("/api/_secret-broker/request", { projectId: ready.projectId, pluginId: "pinory-browser", runtimeId: "test-runtime", secretRef, action: "api_auth", taskId: nextTask.id, nonce: `off_mode_nonce_${++nonce}_123456789` }, true)).status, 403);
     assert.equal((await (await api(`/api/secrets/pending?projectId=${ready.projectId}`)).json()).requests.length, 0);
     await api("/api/_secret-broker/task/end", { runtimeId: "test-runtime", taskId: nextTask.id }, true);
+    if (page) {
+      const form = page.getByRole("dialog", { name: "验证本地输入" });
+      for (const width of [320, 390, 1280]) {
+        await page.setViewportSize({ width, height: 850 });
+        await input();
+        await form.waitFor({ state: "visible" });
+        const field = form.getByLabel("本次密码");
+        await field.fill("private-input-fixture");
+        const size = await form.evaluate(element => ({ width: element.clientWidth, scrollWidth: element.scrollWidth }));
+        assert.ok(size.scrollWidth <= size.width + 1, `Private input overflows at ${width}px`);
+        for (const element of await form.locator("button, input").all()) {
+          const box = await element.boundingBox();
+          assert.ok(box && box.x >= 0 && box.x + box.width <= width);
+        }
+        if (process.env.PINORY_PERMISSION_SCREENSHOT_DIR) await page.screenshot({ path: join(process.env.PINORY_PERMISSION_SCREENSHOT_DIR, `private-input-${width}.png`) });
+        const completed = once(child, "message");
+        await form.getByRole("button", { name: "继续", exact: true }).click();
+        await form.waitFor({ state: "hidden" });
+        assert.equal((await completed)[0].correct, true);
+      }
+      await input();
+      await form.waitFor({ state: "visible" });
+      assert.equal(await form.getByLabel("本次密码").inputValue(), "");
+      await form.getByLabel("本次密码").fill("discard-on-cancel");
+      const cancelled = once(child, "message");
+      await form.getByRole("button", { name: "取消", exact: true }).click();
+      await form.waitFor({ state: "hidden" });
+      assert.equal((await cancelled)[0].accepted, false);
+      const expiring = await input(2500);
+      const expired = once(child, "message");
+      await form.waitFor({ state: "visible" });
+      assert.equal(await form.getByLabel("本次密码").inputValue(), "");
+      await form.waitFor({ state: "hidden" });
+      assert.equal((await expired)[0].accepted, false);
+      assert.equal((await api(`/api/interactions/pending/${expiring}/submit`, { projectId: ready.projectId, values: { secret: "late" } })).status, 410);
+    }
     assert.deepEqual(pageErrors, []);
-    for (const sensitive of ["test master password", "test-user", "test-private-value", "incorrect password"]) assert.equal(log.includes(sensitive), false);
+    for (const sensitive of ["test master password", "test-user", "test-private-value", "incorrect password", "private-input-fixture", "discard-on-cancel"]) assert.equal(log.includes(sensitive), false);
   } catch (error) {
     if (page && process.env.PINORY_PERMISSION_SCREENSHOT_DIR) {
       await page.screenshot({ path: join(process.env.PINORY_PERMISSION_SCREENSHOT_DIR, "permission-failure.png") });

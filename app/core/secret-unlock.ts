@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { SecretRef } from "./secret-ref.ts";
+import { beginUserWait, DEFAULT_USER_WAIT_MS, userWaitDeadline } from "./user-wait.ts";
 
 export type SecretUnlockTarget = { scope?: string; secretRef?: SecretRef };
 export type SecretUnlockStatus = { requiresUnlock: boolean; scope?: string; label?: string };
@@ -13,7 +14,7 @@ export type SecretUnlockRequest = {
   scope?: string;
   label?: string;
   createdAt: string;
-  expiresAt: string;
+  expiresAt: string | null;
 };
 type UnlockOptions = {
   key: string;
@@ -23,6 +24,7 @@ type UnlockOptions = {
   sessionId?: string;
   provider: string;
   target: SecretUnlockTarget;
+  timeoutMs?: number | null;
 };
 type Outcome = "unlocked" | "cancelled" | "expired";
 type Entry = {
@@ -32,7 +34,8 @@ type Entry = {
   outcome?: Outcome;
   completion: Promise<Outcome>;
   finish: (outcome: Outcome) => void;
-  timer: ReturnType<typeof setTimeout>;
+  timer: { dispose: () => void };
+  endWait: () => void;
 };
 type UnlockProvider = {
   unlockStatus(projectPath: string, provider: string, target: SecretUnlockTarget): Promise<SecretUnlockStatus>;
@@ -45,7 +48,7 @@ export class SecretUnlockRequests {
   private readonly probes = new Set<{ options: UnlockOptions; cancelled: boolean }>();
   private readonly providers: UnlockProvider;
   private readonly ttlMs: number;
-  constructor(providers: UnlockProvider, ttlMs = 120_000) { this.providers = providers; this.ttlMs = ttlMs; }
+  constructor(providers: UnlockProvider, ttlMs = DEFAULT_USER_WAIT_MS) { this.providers = providers; this.ttlMs = ttlMs; }
 
   async ensure(options: UnlockOptions): Promise<boolean> {
     const previous = this.entries.get(options.key);
@@ -71,16 +74,17 @@ export class SecretUnlockRequests {
     const request: SecretUnlockRequest = {
       kind: "unlock", id: randomUUID(), projectId: options.projectId, pluginId: options.pluginId,
       sessionId: options.sessionId, provider: options.provider, scope: status.scope, label: status.label,
-      createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + this.ttlMs).toISOString()
+      createdAt: new Date().toISOString(), expiresAt: null
     };
     let finish!: (outcome: Outcome) => void;
     const completion = new Promise<Outcome>(resolve => { finish = resolve; });
-    const timer = setTimeout(() => {
+    const timer = userWaitDeadline(options.timeoutMs === undefined ? this.ttlMs : options.timeoutMs, () => {
       const entry = this.entries.get(options.key);
       if (entry?.request.id !== request.id) return;
       this.finish(entry, "expired");
-    }, this.ttlMs);
-    this.entries.set(options.key, { request, options, target, completion, finish, timer });
+    });
+    request.expiresAt = timer.expiresAt;
+    this.entries.set(options.key, { request, options, target, completion, finish, timer, endWait: beginUserWait({ projectDir: options.projectPath, sessionId: options.sessionId }, () => this.cancel(options.key)) });
     return false;
   }
 
@@ -129,7 +133,7 @@ export class SecretUnlockRequests {
     const entry = this.entries.get(key);
     if (!entry) return;
     this.finish(entry, "cancelled");
-    clearTimeout(entry.timer);
+    entry.timer.dispose();
     this.entries.delete(key);
   }
   cancelProvider(provider?: string): void {
@@ -147,12 +151,14 @@ export class SecretUnlockRequests {
   }
   private finish(entry: Entry, outcome: Outcome): void {
     if (entry.outcome) return;
-    clearTimeout(entry.timer);
+    entry.timer.dispose();
+    entry.endWait();
     entry.outcome = outcome;
     entry.finish(outcome);
     // Polling must see cancellation rather than silently recreating the dialog.
-    entry.timer = setTimeout(() => this.cancel(entry.options.key), this.ttlMs);
-    entry.timer.unref();
+    const timer = setTimeout(() => this.cancel(entry.options.key), this.ttlMs);
+    timer.unref();
+    entry.timer = { dispose: () => clearTimeout(timer) };
   }
 }
 

@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import { collectSensitiveValues, redactMcpText, redactMcpValue } from "./mcp-security.ts";
 import { enforceExecutionAsync } from "./execution-policy.ts";
+import { ExecutionTimeoutError, withExecutionDeadline } from "./user-wait.ts";
+import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
 
 const maxTimeoutMs = 60_000;
 const maxOutputTokens = 4_000;
@@ -97,21 +99,25 @@ export const governedCodemodeExtension: ExtensionFactory = (pi) => {
           signal
         });
         const code = `// @options: ${JSON.stringify({
-          timeout_ms: Math.min(parsed.options.timeoutMs ?? maxTimeoutMs, maxTimeoutMs),
+          timeout_ms: 2_147_483_647,
           max_output_tokens: Math.min(parsed.options.maxOutputTokens ?? maxOutputTokens, maxOutputTokens)
         })}\n${parsed.code}`;
         let queue = Promise.resolve();
         const secrets = new Set<string>();
         // Pi freezes tool contexts; shadow the method on a child instead of proxying a frozen property.
+        const executionContext = { ...currentSecurityContext(), projectDir: ctx.cwd, sessionId: ctx.sessionManager.getSessionId() };
+        let executionSignal = signal;
         const governedContext = Object.create(ctx, { executeTool: { value: (...args: Parameters<typeof ctx.executeTool>) => {
             const schema = ctx.tools.find(tool => tool.name === args[0])?.parameters;
             collectSensitiveValues(args[1], schema).forEach(value => secrets.add(value));
-            const run = queue.then(async () => {
-              if (signal?.aborted || args[2]?.signal?.aborted) throw new DOMException("Codemode cancelled", "AbortError");
-              const outcome = await ctx.executeTool(...args);
+            const run = queue.then(() => withSecurityContext({ ...executionContext, signal: executionSignal }, async () => {
+              executionSignal?.throwIfAborted();
+              args[2]?.signal?.throwIfAborted();
+              const nestedSignal = args[2]?.signal && executionSignal ? AbortSignal.any([args[2].signal, executionSignal]) : executionSignal ?? args[2]?.signal;
+              const outcome = await ctx.executeTool(args[0], args[1], { ...args[2], signal: nestedSignal });
               // Native codemode prefers structured results; failures must still reject in the script.
               return outcome.isError ? { ...outcome, result: { ...outcome.result, structuredContent: undefined } } : outcome;
-            });
+            }));
             queue = run.then(() => undefined, () => undefined);
             return run;
           } } });
@@ -125,8 +131,14 @@ export const governedCodemodeExtension: ExtensionFactory = (pi) => {
         });
         let result: Awaited<ReturnType<typeof tool.execute>>;
         try {
-          result = await invocationSecrets.run(secrets, () => tool.execute(id, { ...input, code }, signal,
-            onUpdate ? update => onUpdate(sanitize(update)) : undefined, governedContext));
+          result = await withSecurityContext(executionContext, () => withExecutionDeadline(Math.min(parsed.options.timeoutMs ?? maxTimeoutMs, maxTimeoutMs), signal, async activeSignal => {
+            executionSignal = activeSignal;
+            return invocationSecrets.run(secrets, () => tool.execute(id, { ...input, code }, activeSignal,
+              onUpdate ? update => onUpdate(sanitize(update)) : undefined, governedContext));
+          }));
+        } catch (error) {
+          if (!(error instanceof ExecutionTimeoutError) && !signal?.aborted) throw error;
+          result = { content: [{ type: "text", text: error instanceof ExecutionTimeoutError ? error.message : "Execution aborted" }], details: {}, isError: true };
         } finally {
           completedSecrets.set(id, secrets);
           if (completedSecrets.size > 64) completedSecrets.delete(completedSecrets.keys().next().value!);

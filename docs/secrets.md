@@ -42,7 +42,7 @@ unlock(target: UnlockTarget, password: string): Promise<void>;
 
 `scope` 是 Provider 自己定义的存储标识（小写字母开头，可含数字和连字符，最多 64 字符），不是权限授权范围。查询工具可指定所需存储；Broker 根据 `secretRef` 查询状态，由 Provider 决定需要解锁哪一层。Core 不判断保险库路径、层级或密码算法，不识别具体插件 ID。`unlock` 校验失败应抛错；成功后宿主复查锁定状态。主密码只交给 Provider，不回传给工具调用者。
 
-Provider 自身的原生工具可以调用 `getPinoryHostApi(id, cwd).secrets.unlock({ provider, scope, signal })` 等待用户解锁，再继续查询。宿主核对调用扩展拥有该 Provider。取消工具调用、停用提供方或卸载请求扩展会结束等待。无交互锁的 Provider 不需要这些方法。可选 `approvalStatus(secretRef)` 仅用于提供审批状态；实现 `unlockStatus` 时，审批与解锁统一使用该方法。
+Provider 自身的原生工具可以调用 `getPinoryHostApi(id, cwd).secrets.unlock({ provider, scope, signal, timeoutMs })` 等待用户解锁，再继续查询。宿主核对调用扩展拥有该 Provider。`timeoutMs` 省略为 30 秒，正整数指定毫秒数，`null` 表示等到解锁或取消；必须 `await`，等待期间不返回临时失败让 Agent 提前继续。取消工具调用、停止会话、停用提供方或卸载请求扩展会结束等待。无交互锁的 Provider 不需要这些方法。可选 `approvalStatus(secretRef)` 仅用于提供审批状态；实现 `unlockStatus` 时，审批与解锁统一使用该方法。
 
 Factory 还接收 `onInvalidate()`：Provider 在锁定、改变密钥、替换或删除凭据等使既有交付失效的操作成功后调用它。宿主撤销该 Provider 的待处理请求、解锁等待和 lease，保留类别授权。管理方法名和数据变化的含义由 Provider 定义，Core 不通过方法名猜测它们；停用或重载 Provider 时 Registry 同样发送失效通知。
 
@@ -108,7 +108,7 @@ MCP worker 发起 request（runtime token + 一次性 nonce）
 -> 待确认记录和值离开内存，不写入会话或配置
 ```
 
-worker 私有接口只接受 TCP 连接的真实 remote address 为 `127.0.0.1` 或 `::1` 的请求，不信任 `X-Forwarded-For`。runtime token 只存在于内存和对应 worker 环境；worker 停止、崩溃、空闲关闭或插件更新时立即撤销。nonce 只能使用一次，确认请求默认两分钟过期，consume 只能成功一次。
+worker 私有接口只接受 TCP 连接的真实 remote address 为 `127.0.0.1` 或 `::1` 的请求，不信任 `X-Forwarded-For`。runtime token 只存在于内存和对应 worker 环境；worker 停止、崩溃、空闲关闭或插件更新时立即撤销。nonce 只能使用一次，确认请求默认 30 秒过期，consume 只能成功一次。`request.timeoutMs` 可指定正整数毫秒数或 `null`（等待到响应或取消）；它同时约束这次请求的审批和解锁，消费者轮询期限应与之保持一致。人工响应期限独立于执行预算；等待期间宿主管理的执行计时暂停，响应后恢复，不让 Agent 提前继续。取消、拒绝和到期则结束本次调用，其他会话不受影响。
 
 worker 使用宿主注入的 `PINORY_SECRET_BROKER_URL`、`PINORY_SECRET_BROKER_RUNTIME_ID`、`PINORY_SECRET_BROKER_TOKEN`、`PINORY_SECRET_BROKER_PROJECT_ID` 和 `PINORY_SECRET_BROKER_PLUGIN_ID`。私有端点为 `/api/_secret-broker/request`、`/consume`、`/release`、`/task/start` 和 `/task/end`。`task/start` 接收 `{ runtimeId, parentTaskId? }` 并返回 `{ task: { id } }`；`task/end` 接收 `{ runtimeId, taskId }`，同时撤销子任务、待确认请求和 lease。`request` 可携带 `taskId` 和 `origin`；有任务标识的 `browser_type` 必须携带规范化的 HTTP(S) origin。`consume` 返回 `{ value, leaseId, expiresAt }`，调用方必须在动作完成或失败后的 `finally` 中用 `leaseId` 调用 `release`。未批准或正在等待解锁返回 409，可有限轮询；解锁后继续消费原请求和 nonce。拒绝、过期、任务结束或已经消费返回 404/410，立即停止等待。当前模式或授权明确拒绝时返回 403；Provider 无法查询状态或解析时返回 503，不能把解析失败当作秘密交付成功。
 
@@ -241,6 +241,23 @@ services:
 Docker Secret 名称只接受字母、数字、点、下划线和连字符。Provider 校验规范化路径、realpath、目录边界、普通文件类型和 128 KiB 大小上限，拒绝路径穿越、目录、越界符号链接、空文件和超大文件。读取结果只去掉一个结尾换行。
 
 Docker Secret 引用同样经过 Broker 身份、可选声明的收窄范围与统一操作授权检查；消费者不必在 manifest 列出引用，挂载文件不会直接传给普通 MCP worker。
+
+## 临时本地凭据
+
+在扩展设置的本地凭据插件中开启“允许临时凭据”（`temporaryCredentialsEnabled`，默认关闭）。它是该插件的附加能力，不需要创建或解锁持久保险库。Core 只提供通用 [输入与等待](extension-contract.md#等待用户与私密输入)，不判断本地凭据的格式或保存方式。
+
+Agent 调用：
+
+```json
+{
+  "tool": "local_credentials_temporary",
+  "arguments": { "label": "本次登录", "mode": "account-password", "timeoutMs": null }
+}
+```
+
+`mode` 默认为 `account-password`（账号和密码），也可为 `password`（单密码）。`timeoutMs` 省略为 30 秒，可指定毫秒数或 `null`。用户在本地弹窗填写，输入值不进入聊天或模型；工具保持等待，成功后仅返回 `local://temporary/<id>` 的 SecretRef、名称、字段列表和到期时间。后续动作仍按标准 SecretRef、Broker 和使用权限消费，临时凭据不绕过操作审批。
+
+每个字段只能成功解析一次：账号使用 `field:"username"`，密码使用 `field:"secret"`，字段选择放在 SecretRef 外部。消费后清除对应 Buffer，最后一个字段消费后删除整条记录；未消费字段最多在内存保留 5 分钟。操作失败需要重试时重新请求输入，不恢复已经消费的字段。原会话运行实例关闭、停用或重载插件、重启进程会清除临时凭据；它不落盘、不加入持久库，也不能由其他项目消费。JavaScript 字符串不能保证立即从物理内存擦除，扩展不得额外保存或记录输入值。
 
 ## 安全边界
 

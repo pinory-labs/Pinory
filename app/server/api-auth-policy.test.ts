@@ -14,6 +14,9 @@ test("all plugin panel and binary media routes remain behind API authentication"
     "/api/review/turn-diff",
     "/api/review/action",
     "/api/secrets/provider/manage",
+    "/api/interactions/pending",
+    "/api/interactions/pending/request-id/submit",
+    "/api/interactions/pending/request-id/cancel",
     "/api/extensions/ui-runtime/project/session/plugin/panel/route"
   ]) {
     assert.equal(requiresApiAuthentication(pathname), true, pathname);

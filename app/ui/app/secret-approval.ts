@@ -10,7 +10,7 @@ type PendingSecretUseRequest = {
   taskLabel?: string;
   origin?: string;
   approvalFields: Array<"secret" | "username">;
-  expiresAt: string;
+  expiresAt: string | null;
 };
 type PendingSecretUnlockRequest = {
   kind: "unlock";
@@ -21,7 +21,7 @@ type PendingSecretUnlockRequest = {
   provider: string;
   scope?: string;
   label?: string;
-  expiresAt: string;
+  expiresAt: string | null;
 };
 export type PendingSecretRequest = PendingSecretUseRequest | PendingSecretUnlockRequest;
 

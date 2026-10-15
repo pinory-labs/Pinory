@@ -553,6 +553,46 @@ test("workflow resolves username and secret fields from one SecretRef only for s
   assert.equal(failedPersisted.includes("private-password"), false);
   failInputValue = "";
 
+  // Human response time must not consume either step or workflow execution time.
+  const waitingName = "Credential Human Wait";
+  workflowApi.workflowSave({ workflow: { version: 1, name: waitingName, parameters: {
+    password: { type: "string", required: true, sensitive: true }
+  }, steps: [
+    { id: "password", type: "type", locator: "#password", value: { $param: "password" }, sensitive: true, timeoutMs: 1500 },
+    { id: "after-input", type: "type", locator: "#after", value: "continued" }
+  ] } });
+  const waitingRun = await workflowApi.replayWorkflow(manager, {
+    session: "credential-fields", name: waitingName, totalTimeoutMs: 2500,
+    parameters: { password: { secretRef: reference } }, confirmSensitive: true,
+    async resolveSecret() {
+      await new Promise(resolve => setTimeout(resolve, 2700));
+      return { value: "private-wait-value", async release() {} };
+    }
+  });
+  assert.equal(waitingRun.status, "completed");
+  assert.ok(commands.some(entry => entry.method === "Input.insertText" && entry.params.text === "continued"));
+
+  // A resolver finishing after cancellation must never type a late secret.
+  const cancelledInput = new AbortController();
+  let releaseLate = false, finishResolve;
+  const entered = new Promise(resolve => { finishResolve = resolve; });
+  const cancelledRun = workflowApi.replayWorkflow(manager, {
+    session: "credential-fields", name: waitingName,
+    parameters: { password: { secretRef: reference } }, confirmSensitive: true, signal: cancelledInput.signal,
+    async resolveSecret() {
+      finishResolve();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      return { value: "late-private-value", async release() { releaseLate = true; } };
+    }
+  });
+  const cancelledCheck = assert.rejects(cancelledRun, /cancelled/);
+  await entered;
+  cancelledInput.abort();
+  await cancelledCheck;
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.equal(releaseLate, true);
+  assert.ok(!commands.some(entry => entry.method === "Input.insertText" && entry.params.text === "late-private-value"));
+
   for (const terminal of ["origin-change", "cancel"]) {
     let released = false;
     let ended = false;

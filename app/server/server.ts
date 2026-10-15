@@ -107,6 +107,8 @@ import { applyGitReviewAction, readGitReviewDiff, readGitReviewSummary, type Git
 import { emptyTurnReview, readLatestTurnReview, readLatestTurnReviewDiff } from "../core/turn-review.ts";
 import { SecretBroker, SecretBrokerError, configureSecretBroker, secretBroker } from "../core/secret-broker.ts";
 import { SecretUnlockRequests, SecretUnlockError, configureSecretUnlocks, secretUnlocks } from "../core/secret-unlock.ts";
+import { userInputs } from "../core/user-input.ts";
+import { UserWaitError } from "../core/user-wait.ts";
 import { SecretProviderRegistry } from "../core/secret-provider-registry.ts";
 import { collectCapabilityCatalog, publicCapability, type CapabilityCatalogEntry } from "../core/capability-catalog.ts";
 import { readWebAccessSettings } from "../core/web-settings.ts";
@@ -177,7 +179,7 @@ configureSecretBroker(new SecretBroker((projectPath, secretRef, options) => secr
   async ensure(runtime, pending) {
     try {
       return await secretUnlocks().ensure({ key: pending.id, projectId: runtime.projectId, projectPath: runtime.projectPath,
-        pluginId: runtime.pluginId, sessionId: runtime.sessionId, provider: pending.secretRef.provider, target: { secretRef: pending.secretRef } });
+        pluginId: runtime.pluginId, sessionId: runtime.sessionId, provider: pending.secretRef.provider, target: { secretRef: pending.secretRef }, timeoutMs: pending.timeoutMs });
     } catch (error) {
       if (error instanceof SecretUnlockError) throw new SecretBrokerError(410, error.message);
       throw new SecretBrokerError(503, "Secret Provider unlock status is unavailable");
@@ -204,7 +206,7 @@ const server = createServer(async (request, response) => {
       return;
     }
     if (error instanceof HttpError) {
-      sendJson(response, error.statusCode, { error: error.message }, request.url?.startsWith("/api/secrets/") ? noStoreHeaders() : {});
+      sendJson(response, error.statusCode, { error: error.message }, /^\/api\/(secrets|interactions)\//.test(request.url ?? "") ? noStoreHeaders() : {});
       return;
     }
     if (error instanceof PluginTransactionError) {
@@ -213,7 +215,7 @@ const server = createServer(async (request, response) => {
     }
     sendJson(response, 500, {
       error: error instanceof Error ? error.message : String(error)
-    }, request.url?.startsWith("/api/secrets/") ? noStoreHeaders() : {});
+    }, /^\/api\/(secrets|interactions)\//.test(request.url ?? "") ? noStoreHeaders() : {});
   }
 });
 
@@ -393,6 +395,27 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       sendJson(response, 200, result, noStoreHeaders());
     } catch {
       sendJson(response, 400, { error: "Secret provider request failed" }, noStoreHeaders());
+    }
+    return;
+  }
+
+  if (pathname === "/api/interactions/pending" && request.method === "GET") {
+    const project = findProjectOrDefault(url.searchParams.get("projectId"));
+    sendJson(response, project ? 200 : 404, project ? { requests: userInputs.list(project.id) } : { error: "Project not found" }, noStoreHeaders());
+    return;
+  }
+  const inputMatch = pathname.match(/^\/api\/interactions\/pending\/([^/]+)\/(submit|cancel)$/);
+  if (inputMatch && request.method === "POST") {
+    const body = await readJsonBody(request);
+    const project = findProject(readString(body, "projectId"));
+    if (!project) { sendJson(response, 404, { error: "Project not found" }, noStoreHeaders()); return; }
+    try {
+      const id = decodeURIComponent(inputMatch[1]!);
+      if (inputMatch[2] === "submit") userInputs.submit(project.id, id, body.values);
+      else userInputs.deny(project.id, id);
+      sendJson(response, 200, { success: true }, noStoreHeaders());
+    } catch (error) {
+      sendJson(response, error instanceof UserWaitError ? 410 : 400, { error: error instanceof UserWaitError ? error.message : "请检查必填项和输入长度。" }, noStoreHeaders());
     }
     return;
   }
@@ -3138,6 +3161,7 @@ async function stopExtensionResourcesForMutation(
   await Promise.all(projects.map((project) => stopProjectExtensionServices(project.path, pluginId, extensionKind, "reload")));
   await invalidateExtensionServerApiModules(pluginPath);
   secretUnlocks().cancelRequester(pluginId);
+  userInputs.cancelWhere(request => request.extensionId === pluginId && request.extensionKind === extensionKind && projects.some(project => project.id === request.projectId));
   await secretProviderRegistry.invalidate(pluginId, extensionKind);
   await Promise.all(projects.map(project => invalidateRpcSessionsForProject(project.path)));
 }
@@ -3430,6 +3454,7 @@ function readPiPackageVersion(): string | undefined {
 
 async function shutdown(): Promise<void> {
   secretUnlocks().cancelProvider();
+  userInputs.cancelWhere(() => true);
   await stopBrowserServices();
   await stopAllProjectPluginServices(listProjects(), "shutdown");
   await disposeExtensionModules();

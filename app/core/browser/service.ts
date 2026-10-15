@@ -4,6 +4,7 @@ import { join, posix, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { agentDir, resourcesDir, runtimeDir } from "../paths.ts";
 import { pathKey } from "../path-utils.ts";
+import { activeTimer, observeUserWait } from "../user-wait.ts";
 import { authorizeExecutionAsync } from "../execution-policy.ts";
 import { currentSecurityContext, withSecurityContext } from "../security/context.ts";
 import { getSecurityRuntime } from "../security/runtime.ts";
@@ -23,7 +24,7 @@ import type { PrincipalRef } from "../security/types.ts";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
 export type BrowserCaller = { sessionId?: string; taskId?: string; extensionId?: string; extensionKind?: "app" | "plugin"; chain?: PrincipalRef[] };
-type Pending = { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout; cleanup: () => void; progress?: McpCallOptions["onprogress"] };
+type Pending = { resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof activeTimer>; cleanup: () => void; progress?: McpCallOptions["onprogress"] };
 // Bundled extension and server entrypoints must share ownership as well as source builds.
 const shared = globalThis as typeof globalThis & { __pinoryBrowserWorkers?: Map<string, BrowserWorker>; __pinoryBrowserCalls?: Map<string, Set<AbortController>>; __pinoryBrowserRevocations?: Set<(projectDir: string) => void>; __pinoryBrowserReceipts?: Map<AbortController, AuthorizedExecution>; __pinoryBrowserBrokers?: WeakSet<object> };
 const workers = shared.__pinoryBrowserWorkers ??= new Map();
@@ -122,7 +123,7 @@ class BrowserWorker {
         if (message.method === "pinory/display.data") { this.streams.get(message.params.id)?.(message.params.closed ? null : Buffer.from(message.params.data, "base64")); return; }
         if (message.method === "notifications/progress") { this.pending.get(Number(message.params.progressToken))?.progress?.(message.params); return; }
         const pending = this.pending.get(Number(message.id)); if (!pending) return;
-        this.pending.delete(Number(message.id)); clearTimeout(pending.timer); pending.cleanup();
+        this.pending.delete(Number(message.id)); pending.timer.dispose(); pending.cleanup();
         if (message.error) pending.reject(new Error(message.error.message)); else pending.resolve(message.result);
       } catch { /* Malformed worker output is never a host command. */ }
     });
@@ -130,7 +131,7 @@ class BrowserWorker {
     managed.child.stderr.on("data", () => {});
     managed.child.once("exit", () => {
       if (this.managed === managed) this.managed = undefined;
-      for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.cleanup(); pending.reject(new Error("浏览器服务已断开；任务未自动重试")); }
+      for (const pending of this.pending.values()) { pending.timer.dispose(); pending.cleanup(); pending.reject(new Error("浏览器服务已断开；任务未自动重试")); }
       this.pending.clear(); for (const cb of this.streams.values()) cb(null); this.streams.clear();
       void managed.cleanup();
       void this.registration?.unregister("crashed", "Browser Worker exited");
@@ -145,9 +146,9 @@ class BrowserWorker {
     return new Promise((resolveValue, reject) => {
       const cancel = () => {
         this.write({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } });
-        const pending = this.pending.get(id); this.pending.delete(id); clearTimeout(pending?.timer); pending?.cleanup(); reject(new Error("浏览器操作已取消；未自动重试"));
+        const pending = this.pending.get(id); this.pending.delete(id); pending?.timer.dispose(); pending?.cleanup(); reject(new Error("浏览器操作已取消；未自动重试"));
       };
-      const timer = setTimeout(cancel, options.maxTotalTimeout ?? options.timeout ?? 120000);
+      const timer = activeTimer(cancel, options.maxTotalTimeout ?? options.timeout ?? 120000);
       options.signal?.addEventListener("abort", cancel, { once: true });
       this.pending.set(id, { resolve: resolveValue, reject, timer, progress: options.onprogress,
         cleanup: () => options.signal?.removeEventListener("abort", cancel) });
@@ -226,6 +227,10 @@ export async function authorizeBrowser(projectDir: string, operation: string, ar
 }
 
 export async function browserCall(projectDir: string, name: string, args: Record<string, unknown> = {}, caller: BrowserCaller = {}, options: McpCallOptions = {}): Promise<CallToolResult> {
+  return observeUserWait(() => {}, () => callBrowser(projectDir, name, args, caller, options));
+}
+
+async function callBrowser(projectDir: string, name: string, args: Record<string, unknown>, caller: BrowserCaller, options: McpCallOptions): Promise<CallToolResult> {
   if (!coreBrowserTools().some(t => t.name === name)) throw new Error(`未知浏览器工具：${name}`);
   const controller = new AbortController(); const key = `${pathKey(projectDir)}\0${caller.extensionKind ?? "plugin"}\0${caller.extensionId ?? ""}`;
   const active = pluginCalls.get(key) ?? new Set<AbortController>(); active.add(controller); pluginCalls.set(key, active);
@@ -256,8 +261,9 @@ export async function browserCall(projectDir: string, name: string, args: Record
         PINORY_SECRET_BROKER_PROJECT_ID: projectId, PINORY_SECRET_BROKER_PLUGIN_ID: caller.extensionId ?? "pinory-browser" };
     }
     const callTimeout = options.maxTotalTimeout ?? options.timeout ?? (/^workflow_(replay|resume)$/.test(name) ? 3660000 : /probe|seed_search/.test(name) ? 600000 : 120000);
-    return await w.request("pinory/tool.call", { name, arguments: args, _meta: { pinorySecretTaskId: caller.taskId, pinorySecretEnv: secretEnv } },
-      { ...options, signal, maxTotalTimeout: Math.min(callTimeout, authorization.result.snapshot.effectiveConstraints.timeoutMs ?? callTimeout) });
+    return await withSecurityContext({ ...currentSecurityContext(), projectDir, sessionId: caller.sessionId ?? currentSecurityContext()?.sessionId }, () =>
+      w.request("pinory/tool.call", { name, arguments: args, _meta: { pinorySecretTaskId: caller.taskId, pinorySecretEnv: secretEnv } },
+        { ...options, signal, maxTotalTimeout: Math.min(callTimeout, authorization.result.snapshot.effectiveConstraints.timeoutMs ?? callTimeout) }));
   } finally { receipts.delete(controller); if (secretRegistered) secretBroker().revokeRuntime(secretRuntime); active.delete(controller); if (!active.size) pluginCalls.delete(key); worker(projectDir).scheduleIdle(); }
 }
 export function browserMcpConnection(projectDir: string, caller: BrowserCaller = {}): HostMcpConnection {

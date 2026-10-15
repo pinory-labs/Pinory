@@ -4,6 +4,7 @@ import { redactSecurityResource, redactSecurityText } from "./audit.ts";
 import type { AuthorizationResult, CapabilityRequest, GrantScope, SecurityGrant } from "./types.ts";
 import { permissionOwner, principalFingerprint, resourceFingerprint } from "./resources.ts";
 import { permissionCategory } from "../../shared/permission-categories.ts";
+import { beginUserWait, DEFAULT_USER_WAIT_MS, userWaitDeadline, userWaitTimeout } from "../user-wait.ts";
 
 export function createApprovalGrant(request: CapabilityRequest, scope: GrantScope, reason = "用户批准"): Omit<SecurityGrant, "id" | "createdAt"> {
   if ((scope === "session" && !request.principal.sessionId)
@@ -30,11 +31,11 @@ export type ApprovalRequest = {
   id: string;
   request: CapabilityRequest;
   createdAt: string;
-  expiresAt: string;
+  expiresAt: string | null;
   decisionReason: string;
   resolve: (result: AuthorizationResult) => void;
   reject: (error: Error) => void;
-  timer: NodeJS.Timeout;
+  timer: { dispose: () => void };
   abortCleanup?: () => void;
 };
 
@@ -43,7 +44,7 @@ export class ApprovalQueue {
   private readonly broker: CapabilityBroker;
   private readonly defaultTimeoutMs: number;
 
-  constructor(broker: CapabilityBroker, defaultTimeoutMs = 60_000) {
+  constructor(broker: CapabilityBroker, defaultTimeoutMs = DEFAULT_USER_WAIT_MS) {
     this.broker = broker;
     this.defaultTimeoutMs = defaultTimeoutMs;
   }
@@ -55,7 +56,7 @@ export class ApprovalQueue {
     }));
   }
 
-  request(request: CapabilityRequest, timeoutMs = this.defaultTimeoutMs, signal?: AbortSignal, promptAllowed = true): Promise<AuthorizationResult> {
+  request(request: CapabilityRequest, timeoutMs: number | null = this.defaultTimeoutMs, signal?: AbortSignal, promptAllowed = true): Promise<AuthorizationResult> {
     const initial = this.broker.authorize(request);
     if (initial.effect !== "ask") return Promise.resolve(initial);
     if (!promptAllowed) {
@@ -67,11 +68,12 @@ export class ApprovalQueue {
       return Promise.resolve({ ...initial, effect: "deny", reason });
     }
     if (signal?.aborted) return Promise.reject(new Error("权限审批已取消"));
+    userWaitTimeout(timeoutMs);
     const id = randomUUID();
     const createdAt = new Date().toISOString();
-    const expiresAt = new Date(Date.now() + timeoutMs).toISOString();
     return new Promise<AuthorizationResult>((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const endWait = beginUserWait({ projectDir: request.principal.projectPath ?? request.principal.projectId ?? "", sessionId: request.principal.sessionId }, () => abortHandler());
+      const timer = userWaitDeadline(timeoutMs, () => {
         const pending = this.pending.get(id);
         if (!pending) return;
         this.pending.delete(id);
@@ -87,12 +89,12 @@ export class ApprovalQueue {
           reason: "权限审批超时"
         });
         pending.reject(new Error("权限审批超时"));
-      }, timeoutMs);
+      });
       const abortHandler = () => {
         const pending = this.pending.get(id);
         if (!pending) return;
         this.pending.delete(id);
-        clearTimeout(pending.timer);
+        pending.timer.dispose();
         pending.abortCleanup?.();
         this.broker.record({
           type: "cancelled",
@@ -108,9 +110,10 @@ export class ApprovalQueue {
       };
       if (signal) signal.addEventListener("abort", abortHandler, { once: true });
       this.pending.set(id, {
-        id, request, createdAt, expiresAt, decisionReason: initial.reason, timer, resolve, reject,
-        abortCleanup: signal ? () => signal.removeEventListener("abort", abortHandler) : undefined
+        id, request, createdAt, expiresAt: timer.expiresAt, decisionReason: initial.reason, timer, resolve, reject,
+        abortCleanup: () => { endWait(); signal?.removeEventListener("abort", abortHandler); }
       });
+      if (signal?.aborted) abortHandler();
     });
   }
 
@@ -156,7 +159,7 @@ export class ApprovalQueue {
   private take(id: string): ApprovalRequest {
     const pending = this.pending.get(id);
     if (!pending) throw new Error("审批请求不存在或已过期");
-    clearTimeout(pending.timer);
+    pending.timer.dispose();
     pending.abortCleanup?.();
     this.pending.delete(id);
     return pending;

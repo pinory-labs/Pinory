@@ -29,6 +29,7 @@ import { cacheSessionPath } from "./session-reader.ts";
 import { resolveSessionEntryPath } from "./session-path.ts";
 import { hasActiveMediaTaskForSession } from "./media-task-registry.ts";
 import { notifySessionRuntimeEvent } from "./session-events.ts";
+import { cancelUserWaits } from "./user-wait.ts";
 import { installModelStreamGuard } from "./model-stream-guard.ts";
 import { installConfiguredChatAdapters, refreshConfiguredChatAdapters } from "./chat-provider-adapters.ts";
 import { registerConfiguredVirtualModels } from "./model-routing.ts";
@@ -294,6 +295,7 @@ export class AgentSessionWrapper {
         }
         return null;
       case "abort":
+        cancelUserWaits({ sessionId: this.sessionId });
         await this.inner.abort();
         return null;
       case "get_state":
@@ -426,6 +428,7 @@ export class AgentSessionWrapper {
 
   destroy(): Promise<void> {
     if (this.destroyPromise) return this.destroyPromise;
+    cancelUserWaits({ sessionId: this.sessionId });
     this._alive = false;
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.unsubscribe?.();

@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes, randomUUID, scrypt } fro
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { extensionDataSearchScopes, type ExtensionDataDirectories, type ExtensionDataScope } from "../../extension-runtime/extension-data.ts";
+import { clearTemporaryCredentials, consumeTemporaryField, temporaryCredentialLabel } from "./temporary.ts";
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 type SecretRef = { source: "provider"; provider: string; id: string };
@@ -12,6 +13,7 @@ type ProviderOptions = {
   data?: ExtensionDataDirectories;
   dataDir?: string;
   onInvalidate?: () => void;
+  config?: Record<string, JsonValue>;
 };
 
 type VaultEntry = {
@@ -54,6 +56,11 @@ const unlockedKeys = state.__pinoryLocalVaultKeys ??= new Map<string, Buffer>();
 
 export function createLocalSecretProvider(options: ProviderOptions) {
   const data: ExtensionDataDirectories = options.data ?? (options.dataDir ? { project: resolve(options.dataDir), default: resolve(options.dataDir) } : {});
+  const temporaryOwner = resolve(data.project ?? data.default ?? options.dataDir ?? ".");
+  const temporaryLabel = (id: string) => {
+    if (options.config?.temporaryCredentialsEnabled !== true) throw new LocalVaultError("TEMPORARY_CREDENTIALS_DISABLED");
+    return temporaryCredentialLabel(temporaryOwner, id);
+  };
   const dockerSecretsDir = resolve(process.env.PINORY_DOCKER_SECRETS_DIR ?? "/run/secrets");
   const scopes = (selector?: ExtensionDataScope | "default") => extensionDataSearchScopes(data, selector);
   const directoryFor = (scope: ExtensionDataScope) => data[scope];
@@ -108,6 +115,7 @@ export function createLocalSecretProvider(options: ProviderOptions) {
     if (!target.secretRef) throw new LocalVaultError("INVALID_INPUT");
     const ref = parseLocalRef(target.secretRef);
     if (ref.kind === "docker") return { requiresUnlock: false };
+    if (ref.kind === "temporary") return { requiresUnlock: false, label: temporaryLabel(ref.id) };
     try {
       const result = locateEntry(ref.id);
       return { requiresUnlock: false, label: result.entry.label };
@@ -130,6 +138,7 @@ export function createLocalSecretProvider(options: ProviderOptions) {
     async approvalStatus(secretRef: SecretRef) {
       const target = parseLocalRef(secretRef);
       if (target.kind === "docker") return { requiresUnlock: false };
+      if (target.kind === "temporary") return { requiresUnlock: false, label: temporaryLabel(target.id) };
       try {
         const result = locateEntry(target.id);
         return { requiresUnlock: false, label: result.entry.label };
@@ -141,13 +150,13 @@ export function createLocalSecretProvider(options: ProviderOptions) {
     async status() {
       const state = status();
       return {
-        available: state.unlocked || state.dockerSecretsAvailable,
+        available: state.unlocked || state.dockerSecretsAvailable || options.config?.temporaryCredentialsEnabled === true,
         checkedAt: new Date().toISOString(),
         message: state.unlocked
           ? "Ready"
           : state.dockerSecretsAvailable
             ? "Docker secrets ready"
-            : state.initialized
+            : options.config?.temporaryCredentialsEnabled === true ? "Temporary credentials ready" : state.initialized
               ? "Locked"
               : "Not configured"
       };
@@ -157,6 +166,7 @@ export function createLocalSecretProvider(options: ProviderOptions) {
       const target = parseLocalRef(secretRef);
       const field = options.field ?? "secret";
       if (field !== "secret" && field !== "username") throw new LocalVaultError("INVALID_FIELD");
+      if (target.kind === "temporary") { temporaryLabel(target.id); return consumeTemporaryField(temporaryOwner, target.id, field); }
       if (target.kind === "docker") {
         if (field !== "secret") throw new LocalVaultError("FIELD_NOT_SUPPORTED");
         return readDockerSecret(dockerSecretsDir, target.name);
@@ -368,6 +378,7 @@ export function createLocalSecretProvider(options: ProviderOptions) {
     },
 
     dispose() {
+      clearTemporaryCredentials(temporaryOwner);
       for (const scope of scopes()) lockVault(vaultFor(scope)!.dataDir);
     }
   };
@@ -396,12 +407,14 @@ function aggregateStatus(layers: ReturnType<typeof readVaultStatus>[], dockerSec
   return { initialized, unlocked, dockerSecretsAvailable };
 }
 
-function parseLocalRef(secretRef: SecretRef): { kind: "vault"; id: string } | { kind: "docker"; name: string } {
+function parseLocalRef(secretRef: SecretRef): { kind: "vault" | "temporary"; id: string } | { kind: "docker"; name: string } {
   if (secretRef?.source !== "provider" || secretRef.provider !== "local" || typeof secretRef.id !== "string") {
     throw new LocalVaultError("INVALID_REFERENCE");
   }
   const vaultMatch = /^local:\/\/vault\/([^/?#]+)$/.exec(secretRef.id);
   if (vaultMatch && vaultIdPattern.test(vaultMatch[1]!)) return { kind: "vault", id: vaultMatch[1]! };
+  const temporaryMatch = /^local:\/\/temporary\/([^/?#]+)$/.exec(secretRef.id);
+  if (temporaryMatch && vaultIdPattern.test(temporaryMatch[1]!)) return { kind: "temporary", id: temporaryMatch[1]! };
   const dockerMatch = /^local:\/\/docker\/([^/?#]+)$/.exec(secretRef.id);
   if (dockerMatch && dockerSecretNamePattern.test(dockerMatch[1]!)) return { kind: "docker", name: dockerMatch[1]! };
   throw new LocalVaultError("INVALID_REFERENCE");

@@ -8,7 +8,7 @@ const brokerEnvironmentNames = {
   pluginId: "PINORY_SECRET_BROKER_PLUGIN_ID"
 };
 const providerPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-const defaultApprovalTimeoutMs = 110_000;
+const defaultApprovalTimeoutMs = 30_000;
 const consumePollMs = 400;
 const secretFields = new Set(["secret", "username"]);
 let hostTransport;
@@ -78,12 +78,12 @@ export async function acquireSecretLease(secretRefInput, action, options = {}) {
     field,
     ...(options.taskId ? { taskId: options.taskId } : {}),
     ...(options.origin ? { origin: options.origin } : {}),
-    nonce
+    nonce, timeoutMs: options.timeoutMs === null ? null : options.timeoutMs ?? defaultApprovalTimeoutMs
   }, options.signal);
   const requestId = String(request?.request?.id ?? "");
   if (!requestId) throw new Error("Secret Broker did not create an approval request");
   options.reportProgress?.({ progress: 0, total: 1, message: "Waiting for SecretRef approval in PiAgentUI" });
-  const deadline = Date.now() + Number(options.timeoutMs ?? defaultApprovalTimeoutMs);
+  const deadline = options.timeoutMs === null ? Infinity : Date.now() + Number(options.timeoutMs ?? defaultApprovalTimeoutMs);
   while (Date.now() < deadline) {
     assertNotAborted(options.signal);
     const response = await brokerFetch(broker, "/api/_secret-broker/consume", {

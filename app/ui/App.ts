@@ -76,6 +76,7 @@ import WorkspaceAppView from "./components/WorkspaceAppView.vue";
 import WorkspaceIcon from "./components/WorkspaceIcon.vue";
 import AppIcon from "./components/AppIcon.vue";
 import SecretApprovalDialog from "./components/SecretApprovalDialog.vue";
+import UserInputDialog from "./components/UserInputDialog.vue";
 import SecurityApprovalPanel from "./components/SecurityApprovalPanel.vue";
 import { securityApprovalsKey, useSecurityApprovals } from "./app/security-approvals";
 import RightPanelTabs from "./components/RightPanelTabs.vue";
@@ -320,7 +321,7 @@ const thinkingLevelDescriptions: Record<string, string> = {
 
 export default defineComponent({
   name: "App",
-  components: { ExtensionConfigForm, HorizontalToolStrip, AppsLauncher, StandaloneBottomBar, DialogFrame, HomeScreenGuide, AppActionsMenu, AppDetailsDialog, ExtensionUninstallDialog, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings },
+  components: { UserInputDialog, ExtensionConfigForm, HorizontalToolStrip, AppsLauncher, StandaloneBottomBar, DialogFrame, HomeScreenGuide, AppActionsMenu, AppDetailsDialog, ExtensionUninstallDialog, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings },
   setup() {
     const activeProjectId = ref("");
     const projectRequests = useProjectRequests(activeProjectId);
@@ -7426,7 +7427,7 @@ export default defineComponent({
 
     async function pollSecretConfirmations() {
       secretConfirmationTimer = null;
-      if (secretApprovalRequest.value && Date.parse(secretApprovalRequest.value.expiresAt) <= Date.now()) clearSecretApproval();
+      if (secretApprovalRequest.value?.expiresAt && Date.parse(secretApprovalRequest.value.expiresAt) <= Date.now()) clearSecretApproval();
       const projectId = activeProjectId.value;
       // Pending requests are authoritative; Apps and host services need not appear in the plugin list.
       if (secretConfirmationPollBusy || secretApprovalBusy.value || document.visibilityState !== "visible" || !projectId || (authRequired.value && !authAuthenticated.value)) {

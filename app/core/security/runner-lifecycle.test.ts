@@ -10,6 +10,7 @@ import { startWindowsJob } from "./windows-job.ts";
 import { spawn } from "node:child_process";
 import { createDefaultSecurityPolicy } from "./policy.ts";
 import type { SecurityAuditEvent } from "./types.ts";
+import { beginUserWait } from "../user-wait.ts";
 
 function setup() {
   const root = mkdtempSync(join(tmpdir(), "pinory-runner-lifecycle-"));
@@ -62,6 +63,31 @@ test("timeout returns a completed failure and releases the process controller", 
     assert.equal(failed?.errorCode, "TIMEOUT");
     assert.equal(failed?.pid, started.pid);
   } finally { await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
+});
+
+test("command execution budget pauses during its session's human input wait", async () => {
+  const { root, runner, principal } = setup();
+  // Interpreter startup can exceed the short execution budget on a busy host.
+  // Start the human wait first and measure the response from the ready frame.
+  const endWait = beginUserWait({ projectDir: root, sessionId: principal.sessionId });
+  let response: NodeJS.Timeout | undefined;
+  try {
+    const result = await runner.run({ executable: process.execPath, cwd: root, principal, constraints: { timeoutMs: 1000 },
+      signal: AbortSignal.timeout(15_000),
+      arguments: ["-e", "process.stdout.write('ready');setTimeout(()=>process.stdout.write('done'),2200)"],
+      onData: () => {
+        if (response) return;
+        response = setTimeout(endWait, 2000);
+      }
+    });
+    assert.equal(result.timedOut, false, JSON.stringify(result));
+    assert.equal(result.code, 0);
+    assert.equal(result.stdout, "readydone");
+    assert.ok(result.durationMs >= 2000);
+  } finally {
+    clearTimeout(response); endWait();
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
 });
 
 test("Windows Job memory enforcement prevents a target from writing its marker", { skip: process.platform !== "win32" }, async () => {

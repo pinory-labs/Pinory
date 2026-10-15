@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { WorkerRpc } from "./worker-rpc.ts";
+import { beginUserWait } from "../user-wait.ts";
 
 test("worker cancellation aborts the remote operation and the channel stays usable", async () => {
   const toHost = new PassThrough(); const toWorker = new PassThrough();
@@ -24,4 +25,24 @@ test("oversized worker input is rejected before host capabilities run", async ()
     input.write("x".repeat(2048)); assert.match((await closed).message, /limit/); assert.equal(calls, 0);
     await assert.rejects(host.call("anything"), /closed/);
   } finally { host.close(); input.destroy(); output.destroy(); }
+});
+
+test("waiting propagates through nested worker calls without spending either execution budget", async () => {
+  const a = new PassThrough(), b = new PassThrough(), c = new PassThrough(), d = new PassThrough();
+  let answer!: () => void;
+  const leaf = new WorkerRpc(c, d, async (method) => {
+    if (method === "echo") return "ready";
+    const end = beginUserWait();
+    try { await new Promise<void>(resolve => { answer = resolve; }); return "answered"; }
+    finally { end(); }
+  });
+  const downstream = new WorkerRpc(d, c, () => null);
+  const middle = new WorkerRpc(a, b, async (_method, { signal }) => downstream.call("input", {}, { timeoutMs: 150, signal }));
+  const client = new WorkerRpc(b, a, () => null);
+  try {
+    const call = client.call("operation", {}, { timeoutMs: 150 });
+    await new Promise(resolve => setTimeout(resolve, 250));
+    answer(); assert.equal(await call, "answered");
+    assert.equal(await downstream.call("echo", {}, { timeoutMs: 150 }), "ready");
+  } finally { client.close(); middle.close(); downstream.close(); leaf.close(); for (const stream of [a, b, c, d]) stream.destroy(); }
 });

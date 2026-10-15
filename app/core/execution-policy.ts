@@ -39,6 +39,8 @@ export type ExecutionRequest = {
   parentRequestId?: string;
   chain?: import("./security/types.ts").PrincipalRef[];
   signal?: AbortSignal;
+  /** Human response deadline, independent of operation execution time. null waits until cancelled. */
+  waitTimeoutMs?: number | null;
   constraints?: ExecutionConstraints;
   /** Declared boundary of the calling App/plugin/Skill. Omitted means unrestricted. */
   directoryAccess?: DirectoryAccessScope;
@@ -158,7 +160,7 @@ export async function authorizeExecutionAsync(request: ExecutionRequest): Promis
     chain: request.chain,
     signal: request.signal,
     constraints: request.constraints
-  }, () => runtime.approvals.request(capabilityRequest, undefined, request.signal, settings.approvalMode !== "off"));
+  }, () => runtime.approvals.request(capabilityRequest, request.waitTimeoutMs, request.signal, settings.approvalMode !== "off"));
   const decision: ExecutionDecision = { effect: result.effect, reason: result.reason };
   recordExecutionAudit({ request, decision });
   if (result.effect !== "allow") throw new ExecutionPolicyError(decision, request);

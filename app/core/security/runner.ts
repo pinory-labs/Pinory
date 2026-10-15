@@ -8,6 +8,7 @@ import { startWindowsJob, hasBundledWindowsJob } from "./windows-job.ts";
 import { effectiveRunnerConfig } from "./runner-config.ts";
 import { getPinoryShellConfig } from "./shell-config.ts";
 import { canAccessExecutionDirectory, extensionStorageAccess, planExtensionDataAccess } from "./directory-access.ts";
+import { activeTimer } from "../user-wait.ts";
 
 export type RunnerBackend =
   | "local"
@@ -110,13 +111,15 @@ export class ExecutionRunner {
 
   async run(request: CommandExecutionRequest): Promise<CommandExecutionResult> {
     const managed = await this.start(request);
+    const principal = request.authorization?.request.principal ?? request.principal;
     return await collectProcess(managed.child, {
       requestId: managed.requestId,
       backend: managed.backend,
       startedAt: managed.startedAt,
       timeoutMs: request.authorization?.result.snapshot.effectiveConstraints.timeoutMs ?? request.constraints?.timeoutMs ?? 300_000,
       maxOutputBytes: request.authorization?.result.snapshot.effectiveConstraints.maxOutputBytes ?? request.constraints?.maxOutputBytes ?? 4 * 1024 * 1024,
-      cleanup: managed.cleanup
+      cleanup: managed.cleanup,
+      identity: principal ? { projectDir: principal.projectPath ?? principal.projectId ?? request.cwd ?? "", sessionId: principal.sessionId } : undefined
     }, (result) => {
       const principal = request.authorization?.request.principal ?? request.principal ?? createSystemPrincipal({ requestId: managed.requestId });
       const capability = request.authorization?.request ?? {
@@ -592,7 +595,7 @@ function observeProcess(child: ChildProcess): void {
 
 function collectProcess(
   child: ChildProcess,
-  options: { requestId: string; backend: RunnerBackend; startedAt: number; timeoutMs: number; maxOutputBytes: number; cleanup: () => Promise<void>; signal?: AbortSignal },
+  options: { requestId: string; backend: RunnerBackend; startedAt: number; timeoutMs: number; maxOutputBytes: number; cleanup: () => Promise<void>; signal?: AbortSignal; identity?: { projectDir: string; sessionId?: string } },
   onComplete: (result: CommandExecutionResult) => void,
   signal?: AbortSignal,
   onData?: (data: Buffer) => void
@@ -615,22 +618,22 @@ function collectProcess(
     };
     child.stdout?.on("data", (chunk) => append("stdout", chunk));
     child.stderr?.on("data", (chunk) => append("stderr", chunk));
-    const timeout = setTimeout(() => {
+    const timeout = activeTimer(() => {
       timedOut = true;
       terminateProcessTree(child);
-    }, options.timeoutMs);
+    }, options.timeoutMs, options.identity);
     const onAbort = () => { terminateProcessTree(child); };
     const abortSignal = signal ?? options.signal;
     if (abortSignal?.aborted) onAbort();
     else abortSignal?.addEventListener("abort", onAbort, { once: true });
     child.once("error", async (error) => {
-      clearTimeout(timeout);
+      timeout.dispose();
       abortSignal?.removeEventListener("abort", onAbort);
       try { await options.cleanup(); } catch { /* preserve the process error */ }
       rejectPromise(error);
     });
     const onClose = async (code: number | null, signal: NodeJS.Signals | null) => {
-      clearTimeout(timeout);
+      timeout.dispose();
       abortSignal?.removeEventListener("abort", onAbort);
       try {
         await options.cleanup();
@@ -654,7 +657,7 @@ function collectProcess(
     child.once("close", onClose);
     child.stdout?.resume();
     const state = processStates.get(child);
-    if (state?.error) { clearTimeout(timeout); rejectPromise(state.error); }
+    if (state?.error) { timeout.dispose(); rejectPromise(state.error); }
     else if (state?.closed) setImmediate(() => { void onClose(...state.closed!); });
   });
 }

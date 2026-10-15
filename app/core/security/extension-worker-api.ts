@@ -106,7 +106,7 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: 
       read: requestId => remote("agent.read", { requestId }), cancel: requestId => remote("agent.cancel", { requestId })
     },
     security: {
-      enforceExecution: (request: unknown) => remote("security.enforceExecution", request),
+      enforceExecution: request => rpc.call("security.enforceExecution", { ...request, signal: undefined }, { signal: request.signal, timeoutMs: null }),
       runCommand: (request: unknown) => remote("security.runCommand", request),
       async startCommand(request: unknown) {
         const id = randomUUID(); const stdout = new PassThrough(); const stderr = new PassThrough(); handles.set(id, { stdout, stderr });
@@ -137,7 +137,8 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: 
       }
     },
     channel,
-    secrets: { unlock: options => rpc.call("secrets.unlock", { ...options, signal: undefined }, { signal: options.signal, timeoutMs: 125_000 }) },
+    interaction: { request: options => rpc.call("interaction.request", { ...options, signal: undefined }, { signal: options.signal, timeoutMs: null }) },
+    secrets: { unlock: options => rpc.call("secrets.unlock", { ...options, signal: undefined }, { signal: options.signal, timeoutMs: null }) },
     browser: { call: (name, args, options) => rpc.call("browser.call", { name, args, options: options ? { ...options, signal: undefined } : undefined }, { signal: options?.signal }) },
     extensions: {
       discoverResources: options => context.localModule ? discoverExtensionResources(options) : [context.resource],
