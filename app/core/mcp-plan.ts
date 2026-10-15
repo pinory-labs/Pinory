@@ -118,6 +118,13 @@ function resolveMcpServerConfig(config: UiMcpServerConfig, pluginPath: string): 
   if (config.transport !== "stdio") return config;
   return {
     ...config,
+    // Resolve package file arguments without turning the read-only package into
+    // the worker's writable cwd. Data-only extensions run in their own storage.
+    args: config.args?.map(argument => {
+      if (argument.startsWith("-") || isAbsoluteLike(argument)) return argument;
+      const path = resolveRelativePath(argument, config.cwd ? resolveRelativePath(config.cwd, pluginPath) : pluginPath);
+      return existsSync(path) ? path : argument;
+    }),
     cwd: config.cwd ? resolveRelativePath(config.cwd, pluginPath) : undefined
   };
 }

@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { verificationTemp as tmpdir } from "./context.mjs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 const root = mkdtempSync(join(tmpdir(), "pinory-linux-screen-")); mkdirSync(join(root, "agent"));

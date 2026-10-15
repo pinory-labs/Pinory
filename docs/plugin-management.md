@@ -66,6 +66,8 @@
 
 `skills` 使用包内相对 Skill 目录。启用后参与统一资源发现；Skill 的详细 API 和示例应放在同目录 `references/`，入口保持简短。工具由已加载扩展和 MCP 自动提供，用户无需额外配置工具预设。MCP 的声明、缓存和连接方式见 [mcp.md](mcp.md)。Agent 工具、命令和事件注册使用 [pi-runtime.md](pi-runtime.md) 的运行时合同。
 
+插件与 App 共用 [多语言运行环境](runtime-environments.md)：解释器优先选择安装级便携环境，缺少时选择系统或校验下载；锁文件依赖准备到该扩展自己的 `.pi/data/plugin.<id>/dependencies`，不借用其他插件的 venv 或宿主 `node_modules`。内置新版浏览器与记忆服务的协议适配也属于各自包。插件可继续连接旧 MCP，新增服务优先真实支持新版，不能修改旧握手日期冒充新版。
+
 宿主业务 API 使用顶层 `serverApis`，后台项目服务使用顶层 `projectServices`，Pi 原生入口使用 `runtimeEntries`。两类扩展共用处理器签名和服务生命周期，参见 [后端 API 与项目服务](apps.md#后端-api-与项目服务)。Server API 的 `context.extensionKind` 区分 `"plugin"` 和 `"app"`，`context.extensionId` 表示包 ID。
 
 Node 宿主 SDK 的源码位于 `resources/extension-runtime/pinory-host.ts`，该路径不是扩展安装后的导入入口。使用宿主能力时，处理器和项目服务优先使用注入的 `pinory`；其他运行入口可将 helper 纳入本包构建后使用 `getPinoryHostApi(pluginId, cwd)`。同一个发布包可安装到不同作用域，不能通过相对路径跨出安装包寻找宿主源码。插件业务可以直接使用普通 Node 能力，不必将内部文件操作改成宿主 API。需要 Pinory 托管执行、授权或生命周期的进程、命令和 MCP 使用对应 SDK；这些入口按实际能力检查权限。JSON/HTTP 业务请求不重复申请插件加载权限。扩展停止时释放自己创建的计时器、连接和进程，项目移除、扩展停用、重载及 Pinory 退出由宿主协调生命周期。

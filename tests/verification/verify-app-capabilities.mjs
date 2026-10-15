@@ -1,7 +1,7 @@
 // Production AppHost and backend router, with real SDK Apps declaring different capabilities.
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { verificationTemp as tmpdir } from "./context.mjs";
 import { join, resolve } from "node:path";
 import { createServer } from "node:http";
 import { build as buildUi } from "esbuild";

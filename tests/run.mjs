@@ -1,6 +1,6 @@
 import { readdirSync, mkdtempSync, rmSync } from "node:fs";
 import { resolve, join } from "node:path";
-import { tmpdir } from "node:os";
+import { verificationTemp, isolatedEnvironment } from "./verification/context.mjs";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 
@@ -17,10 +17,10 @@ function collect(directory) {
 for (const directory of ["app", "tests"]) collect(resolve(root, directory));
 files.sort();
 console.log(`Running ${files.length} test files`);
-const testData = mkdtempSync(join(tmpdir(), "pinory-test-data-"));
+const testData = mkdtempSync(join(verificationTemp(), "pinory-test-data-"));
 const child = spawn(process.execPath, ["--test", "--test-concurrency=4", ...files], {
   cwd: root, stdio: "inherit",
-  env: { ...process.env, PINORY_HOME: join(testData, "home"), PINORY_RUNTIME_HOME: join(testData, "runtime-home"), PINORY_CACHE_DIR: join(testData, "cache") }
+  env: isolatedEnvironment(testData)
 });
 child.on("error", error => { console.error(error); process.exitCode = 1; });
 child.on("close", code => {

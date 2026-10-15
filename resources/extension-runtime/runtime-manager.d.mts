@@ -1,0 +1,12 @@
+import type { RuntimeLayout } from "./runtime-environment.mjs";
+export type RuntimeEnvironmentDeclaration = { language: "node" | "python"; version?: string; executable?: string; dependencies?: { lockFile: string } };
+export type RuntimeCommandResult = { code: number | null; stdout: string; stderr: string };
+export type RuntimeExecutor = (executable: string, args: string[], options?: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number }) => Promise<RuntimeCommandResult>;
+export const runtimeVersions: { node: string; python: string };
+export function resolveSearchRuntime(options: { tool: "rg" | "fd"; layout: RuntimeLayout; env?: NodeJS.ProcessEnv; run?: RuntimeExecutor; download?: typeof fetch }): Promise<string>;
+export function executeProcess(executable: string, args: string[], options?: Parameters<RuntimeExecutor>[2]): Promise<RuntimeCommandResult>;
+export function versionMatches(actual: string, requirement?: string): boolean;
+export function packagePath(root: string, entry: string): string;
+export function withRuntimeLock<T>(target: string, action: () => Promise<T>): Promise<T>;
+export function resolveLanguageRuntime(options: { language: "node" | "python"; version?: string; executable?: string; layout: RuntimeLayout; env?: NodeJS.ProcessEnv; run?: RuntimeExecutor; download?: typeof fetch }): Promise<{ executable: string; version: string; source: string }>;
+export function prepareExtensionEnvironment(options: { environment?: RuntimeEnvironmentDeclaration; command: string; args?: string[]; packageRoot: string; dataRoot?: string; layout: RuntimeLayout; env?: Record<string, string>; run?: RuntimeExecutor; download?: typeof fetch }): Promise<{ executable: string; args: string[]; cwd: string; env: Record<string, string> }>;

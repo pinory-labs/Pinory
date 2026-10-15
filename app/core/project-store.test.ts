@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { deleteProjectData, normalizeRpcMessages, readSessionFileInfo } from "./project-store.ts";
 import type { JsonValue } from "./types.ts";
+import { appHomeDir } from "./paths.ts";
 
 test("keeps Pi prompt and tool updates in raw context but out of chat projection", () => {
   const raw: JsonValue = {
@@ -59,7 +60,8 @@ test("preserves only the safe Responses text phase for UI grouping", () => {
 });
 
 test("complete project deletion removes the project directory itself", () => {
-  const testRoot = mkdtempSync(join(tmpdir(), "pinory-project-delete-"));
+  mkdirSync(appHomeDir, { recursive: true });
+  const testRoot = mkdtempSync(join(appHomeDir, "pinory-project-delete-"));
   const projectDir = join(testRoot, "project");
   mkdirSync(join(projectDir, "nested"), { recursive: true });
   writeFileSync(join(projectDir, "nested", "data.txt"), "data");

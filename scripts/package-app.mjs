@@ -1,10 +1,10 @@
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { builtinModules, createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build as bundle } from "esbuild";
 import { build as buildUi, resolveConfig } from "vite";
+import { ensureRuntimeLayout, resolveRuntimeLayout } from "../resources/extension-runtime/runtime-environment.mjs";
 
 const builtins = new Set(builtinModules.flatMap(name => [name, `node:${name}`]));
 
@@ -24,9 +24,10 @@ export async function packageApp(sourceDirectory, outputDirectory, { withDepende
   if (inside(source, physicalOutput) || inside(physicalOutput, source)) throw new Error("App source and output must not overlap");
   if (existsSync(output) && (lstatSync(output).isSymbolicLink() || !lstatSync(output).isDirectory() || readdirSync(output).length)) throw new Error("App output must be a new or empty directory");
   const manifest = JSON.parse(readFileSync(join(source, "app.json"), "utf8"));
-  const packageJson = JSON.parse(readFileSync(join(source, "package.json"), "utf8"));
-  if (packageJson.type !== "module") throw new Error("App package.json must declare type: module");
-  const uiStage = mkdtempSync(join(tmpdir(), "pinory-app-ui-"));
+  const packageJson = existsSync(join(source, "package.json")) ? JSON.parse(readFileSync(join(source, "package.json"), "utf8")) : {};
+  const layout = resolveRuntimeLayout(resolve(import.meta.dirname, ".."));
+  ensureRuntimeLayout(layout);
+  const uiStage = mkdtempSync(join(layout.runtimeHome, "Temp", "app-build-"));
   let uiOutput;
   try {
   const localPath = entry => {
@@ -59,6 +60,7 @@ export async function packageApp(sourceDirectory, outputDirectory, { withDepende
 
   const entries = new Map();
   const rewriteRuntime = entry => {
+    if (!/\.(?:[cm]?[jt]s)$/.test(entry)) throw new Error("JavaScript host entries require a JS/TS module; non-JavaScript backends use MCP stdio command");
     const path = localPath(entry);
     if (!entries.has(path)) entries.set(path, `entry-${entries.size}`);
     return `./runtime-dist/${entries.get(path)}.mjs`;
@@ -91,11 +93,32 @@ export async function packageApp(sourceDirectory, outputDirectory, { withDepende
   }
   for (const entry of manifest.skills ?? []) assetRoots.set(localPath(entry), relative(source, resolve(source, entry)));
   for (const [directory, destination] of assetRoots) cpSync(directory, join(output, destination), { recursive: true, dereference: true,
-    filter: path => !["node_modules", ".git", ".pi", "runtime-dist"].includes(basename(path)) });
+    filter: path => {
+      if (!inside(directory, realpathSync(path))) throw new Error("App asset escapes its declared directory: " + path);
+      return !["node_modules", ".git", ".pi", "runtime-dist"].includes(basename(path));
+    } });
+  // Non-JavaScript servers, native platform binaries, locks and dynamic assets are explicit.
+  // This is distribution metadata only; Core does not interpret backend languages or file globs.
+  if (manifest.files !== undefined && (!Array.isArray(manifest.files) || manifest.files.some(entry => typeof entry !== "string"))) throw new Error("App files must be an array of package-relative paths");
+  for (const entry of manifest.files ?? []) {
+    const path = localPath(entry);
+    const destination = relative(source, resolve(source, entry));
+    if (!destination || destination.split(sep).some(part => [".git", ".pi", "node_modules"].includes(part))) throw new Error("Invalid distributed App file: " + entry);
+    cpSync(path, join(output, destination), { recursive: true, dereference: true, filter: candidate => {
+      const physical = realpathSync(candidate);
+      if (!inside(source, physical)) throw new Error("Distributed App file escapes package: " + candidate);
+      return ![".git", ".pi", "__pycache__"].includes(basename(candidate)) && !/\.py[co]$/.test(candidate);
+    } });
+  }
+  for (const server of Object.values(manifest.mcp?.servers ?? {})) {
+    if (server.transport !== "stdio") continue;
+    const required = [server.command?.startsWith(".") ? server.command : undefined, server.environment?.dependencies?.lockFile,
+      ...(["node", "node.exe", "python", "python3", "python.exe"].includes(server.command) ? (server.args ?? []).filter(arg => arg.startsWith(".") && !arg.startsWith("..")) : [])].filter(Boolean);
+    for (const entry of required) if (!existsSync(resolve(output, entry))) throw new Error("App stdio resource is missing from output; include it in files: " + entry);
+  }
   writeFileSync(join(output, "app.json"), JSON.stringify(manifest, null, 2) + "\n");
-  writeFileSync(join(output, "package.json"), JSON.stringify({ name: packageJson.name, version: packageJson.version,
-    type: "module", dependencies: packageJson.dependencies ?? {}, optionalDependencies: packageJson.optionalDependencies ?? {},
-    peerDependencies: packageJson.peerDependencies, peerDependenciesMeta: packageJson.peerDependenciesMeta }, null, 2) + "\n");
+  if (entries.size || Object.keys(packageJson).length) writeFileSync(join(output, "package.json"), JSON.stringify({ ...packageJson,
+    ...(entries.size ? { type: "module" } : {}) }, null, 2) + "\n");
   if (withDependencies) copyDependencies(source, output, packageJson);
   return output;
   } finally { rmSync(uiStage, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }

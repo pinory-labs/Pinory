@@ -1,0 +1,16 @@
+{
+  "id": "pinory-polyglot-example", "name": "多语言示例", "version": "1.0.0",
+  "directoryAccess": "data", "dataScopes": ["project"], "runtimeEntries": [],
+  "files": ["./worker.py", "./bin"],
+  "mcp": { "servers": { "main": {
+    "transport": "streamable-http", "protocolVersion": "2026-07-28",
+    "entry": "./runtime.mjs", "handler": "handleMcp"
+  } } },
+  "apps": [{ "id": "calculate", "label": "多语言示例", "icon": "document",
+    "entry": "./ui/index.html", "instanceScope": "project", "server": "main",
+    "resourceUri": "ui://pinory-polyglot-example/main.html" }],
+  "configSchema": { "type": "object", "properties": {
+    "backend": { "type": "string", "enum": ["python", "native"], "default": "python" }
+  }, "additionalProperties": false },
+  "uiHints": { "backend": { "label": "业务后端" } }
+}

@@ -5,6 +5,7 @@ services:
       context: .
       args:
         NODE_IMAGE: ${PINORY_DOCKER_NODE_IMAGE:-docker.m.daocloud.io/node:22-bookworm-slim}
+        PYTHON_IMAGE: ${PINORY_DOCKER_PYTHON_IMAGE:-python:3.12-slim-bookworm}
         DEBIAN_MIRROR: ${PINORY_DOCKER_DEBIAN_MIRROR:-http://mirrors.tuna.tsinghua.edu.cn/debian}
         DEBIAN_SECURITY_MIRROR: ${PINORY_DOCKER_DEBIAN_SECURITY_MIRROR:-http://mirrors.tuna.tsinghua.edu.cn/debian-security}
         PIP_INDEX_URL: ${PINORY_DOCKER_PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
@@ -12,8 +13,11 @@ services:
       - "30143:30143"
     volumes:
       - ./docker-data/userdata:/data
+      - pinory-runtime:/app/runtime
     environment:
       PINORY_HOME: /data
-      PINORY_RUNTIME_DIR: /data/runtime
+      PINORY_RUNTIME_DIR: /app/runtime
       PINORY_HOST: 0.0.0.0
       PINORY_PORT: "30143"
+volumes:
+  pinory-runtime:

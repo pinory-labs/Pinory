@@ -2,6 +2,8 @@
 
 Pinory 把 MCP 作为插件和 App 的共用能力处理。两者使用相同的 `mcp.servers` 声明、工具发现、连接管理和权限流程。
 
+stdio 的 `environment` 声明管理 Node/Python 版本及锁文件私有依赖；解释器和环境准备由共享机制处理，详见 [多语言运行环境](runtime-environments.md)。原生可执行服务不需要该声明，远端服务自行管理环境。语言、SDK 包版本与 MCP 协议版本是不同概念。
+
 App 仅接受核心协议 **2026-07-28**，必须声明版本和 stdio/Streamable HTTP 传输，实际握手也固定该版本；拒绝旧版本、旧 HTTP+SSE 和降级。下文涉及旧协议的支持仅适用于插件。App 的标准 UI 交互、资源以及完整示例见 [apps.md](apps.md)。
 
 ## 加载原则

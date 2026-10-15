@@ -1,0 +1,93 @@
+# 多语言与扩展运行环境
+
+Pinory 将语言解释器、扩展依赖和用户数据分开管理。App 与插件共用这套机制，安装在系统、全局或项目层时不改变代码和导入路径。界面仍是浏览器可运行的 HTML/CSS/JavaScript；后端可使用满足 MCP 合同的任意语言，或由协议适配层调用其它语言的业务程序。
+
+## 目录职责
+
+| 内容 | 默认位置 | 所有者 |
+| --- | --- | --- |
+| 便携 Node、Python、Git 和浏览器可执行文件 | `<installation>/runtime` | 整个安装共享 |
+| 宿主自身的 Node 依赖 | `<installation>/node_modules` | Pinory 构建/发布 |
+| 包内代码、UI、预先打包的依赖 | 扩展安装包 | 扩展作者 |
+| 自动准备的扩展私有依赖 | `<extensionData>/dependencies/<language>/<hash>` | 单个扩展及数据层 |
+| 下载缓存 | `PINORY_HOME/.pi/cache` | 用户，可重建 |
+| 第三方 HOME/AppData/配置/临时文件 | `PINORY_HOME/runtime-home` | 用户 |
+
+`PINORY_HOME` 可指向安装目录之外。运行期间，除明确管理的 `runtime` 外，安装目录的源码、资源和文档保持只读；构建、安装宿主依赖和发布属于开发/维护动作。第三方配置、证书及已安装工具不是缓存，不能把整个 `runtime-home` 清空。
+
+## 解释器选择
+
+受管 Node/Python 命令按以下顺序查找，并实际执行版本检查：
+
+1. 扩展显式指定的兼容 `environment.executable`。
+2. 安装级 `runtime` 中兼容的便携解释器。
+3. 系统 `PATH` 中兼容的解释器。
+4. 下载固定版本，校验 SHA-256 后安装进 `runtime`。
+
+显式路径无效时报错，不悄悄换解释器。没有兼容解释器且固定下载版本不满足声明时也报错，应提供兼容发行版或调整要求。当前自动发行版为 Node `22.21.1`、Python `3.12.15`；Python 使用完整的 python-build-standalone（发布批次 `20261013`），支持 venv/pip，不使用 Windows embeddable 裁剪版。下载使用锁和临时目录，验证成功后才提交安装；离线或不可写时报告失败原因。
+
+支持 `runtime/node`、`runtime/python` 的直接布局，以及 `runtime/<language>/<version>-<platform>-<arch>` 的版本布局。支持平台以发行版实际资产为准，不支持的平台不猜测下载地址。Git 沿用便携优先、系统回退，不自动安装 Git。
+
+Go/Rust/C/C++ 编译器属于开发工具；发布目标平台可执行文件后，用户不需要编译器。其它解释器可通过 `command` 指定，不代表宿主支持它的自动下载。
+
+宿主、Agent、受管扩展和启动器使用同一个布局解析器。不会把 MemPalace 或其它扩展的 vendor 环境放进公共 PATH。Windows Git Bash 的 GNU 工具只在 Bash 环境中生效，不覆盖公共 PowerShell/System32 命令。
+
+## MCP stdio 声明
+
+Python 后端示例（其 SDK 必须真实支持声明的协议）：
+
+```json
+{
+  "transport": "stdio",
+  "protocolVersion": "2026-07-28",
+  "command": "python",
+  "args": ["./server.py"],
+  "environment": {
+    "language": "python",
+    "version": "~3.12",
+    "dependencies": {"lockFile": "./requirements.lock"}
+  }
+}
+```
+
+Node 服务使用 `command: "node"`、`language: "node"`，依赖锁为包内 `package-lock.json`。相对入口按包目录解析。`version` 支持单一版本、`=`、`>=`、`^` 或 `~` 前缀，不支持组合范围。不声明 `environment` 的简单 `node`、`python`、`python3` 命令也使用统一解释器选择；自动准备私有依赖需要显式声明。
+
+原生程序声明 `command: "./bin/server-win32-x64.exe"`，省略 `environment`。扩展自己选择平台入口，不使用开发机绝对路径。远端 HTTP MCP 的运行环境由服务部署方管理。
+
+## 私有依赖
+
+Node 根据 lockfile、包内容和解释器生成依赖标识，在自己的数据目录准备包副本，运行 `npm ci --omit=dev --ignore-scripts`。入口从该副本执行，使 ESM 正确解析私有 `node_modules`。不修改原安装包、不使用 `NODE_PATH`，不借用宿主或其它扩展的依赖。需要 native addon 或安装脚本的包应预构建并随包发布。
+
+Python 在自己的数据目录建立 venv，以 `pip --require-hashes` 安装锁文件。所有依赖，包括间接依赖，需固定版本并带发行文件的真实 SHA-256 哈希。准备结果含完成标记，中断安装不会被当作可用环境。锁文件和资源必须位于包内，越界路径或指向包外的符号链接会被拒绝。
+
+升级后内容变化使用新依赖目录；旧目录不在执行期间自动删除。卸载保留数据时保留依赖，选择删除相应数据层时一并删除；下载缓存可独立清理。默认项目数据意味着全局安装包也可为各项目建立独立环境；跨项目共享自己的依赖需具备并选择全局数据层，见 [数据作用域](plugin-data-scopes.md)。
+
+预先打包的 `node_modules`、vendor、平台二进制仍然支持，它们属于扩展。Node handler 使用随包携带的依赖，不能在宿主根目录执行安装来解决某个扩展的依赖。
+
+## 包内 handler 调用其它语言
+
+可信 Node handler 可以直接使用 Node API，也可通过通用 Host SDK 使用受管环境：
+
+```js
+import {join} from "node:path";
+const result = await context.pinory.security.runCommand({
+  executable: "python",
+  arguments: [join(context.packageDir, "worker.py"), JSON.stringify(input)],
+  cwd: context.pinory.data.default,
+  environment: {language: "python", version: "~3.12"},
+  reason: "Run the package business worker",
+  constraints: {timeoutMs: 15000, maxOutputBytes: 65536}
+});
+if (result.code !== 0 || result.timedOut) throw new Error(result.stderr);
+const value = JSON.parse(result.stdout);
+```
+
+该入口与插件共用，不是 App 特例，也不要求所有进程必须使用它。输入输出和业务错误由包处理。受管执行和隔离边界见 [安全规则](security.md)。
+
+准备与实际执行使用同一授权和 Runner。强制隔离时包和通用运行组件只读挂载，自有数据按合法数据层挂载；只有宿主准备阶段可以写共享运行时。失败不退回宿主执行，不通过换目录规避隔离。下载、依赖安装仍受执行环境网络与目录限制。
+
+## 协议与语言
+
+App 当前只接受真实协商成功的 MCP `2026-07-28`；SDK 包版本号不是协议日期。插件保留旧协议接入，新服务优先新版。禁止替换旧协议响应日期冒充支持。某语言 SDK 尚未支持新版时，使用真正支持新版的薄适配层调用业务程序。
+
+内置浏览器使用新版 Node MCP 入口；MemPalace 的新版适配由插件所有，Core 不为它改写协议或业务数据。[多语言 App 示例](examples/polyglot-app/README.md) 展示官方 MCP/UI SDK、Python worker 和可选 Go 二进制；示例不自动安装为系统 App。

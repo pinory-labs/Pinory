@@ -1,6 +1,7 @@
+import { verificationReport } from "./context.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { verificationTemp as tmpdir } from "./context.mjs";
 import { join, resolve, relative } from "node:path";
 import { createServer, request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
@@ -35,7 +36,7 @@ for (const step of scenario.steps) {
   if (step.action === 'count') assert.ok(Number.isInteger(step.value) && step.value >= 0, 'Count requires a nonnegative integer');
 }
 const directory = mkdtempSync(join(tmpdir(), 'pinory-installed-app-'));
-const output = resolve(flags.get('--output') ?? 'reports/app-verification'); mkdirSync(output, { recursive: true });
+const output = resolve(flags.get('--output') ?? verificationReport('app-verification')); mkdirSync(output, { recursive: true });
 const auth = {
   ...(process.env.PINORY_VERIFY_COOKIE ? { cookie: process.env.PINORY_VERIFY_COOKIE } : {}),
   ...(process.env.PINORY_VERIFY_BEARER ? { authorization: `Bearer ${process.env.PINORY_VERIFY_BEARER}` } : {})

@@ -20,6 +20,8 @@ import { isExecutionCapability } from "../shared/execution-capabilities.ts";
 import { agentDir } from "./paths.ts";
 import { createExtensionDataDirectories, planExtensionDataAccess } from "./extension-data-context.ts";
 import { canAccessExecutionDirectory } from "./security/directory-access.ts";
+import { prepareExtensionCommand } from "./extension-environment.ts";
+import { readRuntimeEnvironment } from "./plugin-manifest.ts";
 
 export type ExtensionServiceWorker = { rpc: import("./security/worker-rpc.ts").WorkerRpc; url?: string; pid: number | undefined; start: () => Promise<void>; stop: (reason: "reload" | "shutdown") => Promise<void> };
 
@@ -109,11 +111,28 @@ export async function createExtensionServiceWorker(options: {
     }
     // Backend, roots, source and identity are host-owned, never worker-selected.
     const effective = { ...effectiveConstraints, cwd,
-      timeoutMs: bounded(request.timeoutMs, effectiveConstraints.timeoutMs, 300_000),
-      maxOutputBytes: bounded(request.maxOutputBytes, effectiveConstraints.maxOutputBytes, 4 * 1024 * 1024) };
-    const launch = { executable: request.executable, arguments: request.arguments, cwd,
-      env: request.env, stdin: request.stdin, signal: AbortSignal.any([signal, controller.signal]),
-      authorization: { ...permitted, result: { ...permitted.result, snapshot: { ...permitted.result.snapshot, effectiveConstraints: effective } } }, constraints: effective };
+      timeoutMs: bounded(request.timeoutMs ?? request.constraints?.timeoutMs, effectiveConstraints.timeoutMs, 300_000),
+      maxOutputBytes: bounded(request.maxOutputBytes ?? request.constraints?.maxOutputBytes, effectiveConstraints.maxOutputBytes, 4 * 1024 * 1024) };
+    let commandAuthorization = { ...permitted, result: { ...permitted.result, snapshot: { ...permitted.result.snapshot, effectiveConstraints: effective } } };
+    // Translate worker-visible code/data paths before the shared runtime planner
+    // maps them into the command's own backend. Mounts and identity remain host-owned.
+    const commandPath = (value: string) => {
+      if (options.localModule) return value;
+      const mount = [...plan.mounts, ...access.readOnlyMounts, ...access.writableMounts]
+        .sort((a, b) => b.target.length - a.target.length)
+        .find(item => value === item.target || value.startsWith(`${item.target}/`));
+      return mount ? resolve(mount.source, value.slice(mount.target.length + 1)) : value;
+    };
+    const commandSignal = AbortSignal.any([signal, controller.signal]);
+    const prepared = await prepareExtensionCommand({ projectDir, extensionId: pluginId, extensionKind,
+      command: commandPath(request.executable), args: request.arguments?.map(commandPath), cwd, env: request.env,
+      environment: request.environment ? readRuntimeEnvironment(request.environment) : undefined,
+      authorization: commandAuthorization, signal: commandSignal });
+    const launchConstraints = { ...effective, allowedEnvironment: Object.keys(prepared.env) };
+    commandAuthorization = { ...commandAuthorization, result: { ...commandAuthorization.result, snapshot: { ...commandAuthorization.result.snapshot, effectiveConstraints: launchConstraints } } };
+    const launch = { executable: prepared.executable, arguments: prepared.args, cwd: prepared.cwd ?? cwd,
+      env: prepared.env, readOnlyMounts: prepared.readOnlyMounts, stdin: request.stdin, signal: commandSignal,
+      authorization: commandAuthorization, constraints: launchConstraints };
     const runner = new ExecutionRunner(getSecurityRuntime(projectDir).broker);
     return start ? await runner.start(launch) : await runner.run(launch);
   };

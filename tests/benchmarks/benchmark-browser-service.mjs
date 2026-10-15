@@ -2,7 +2,7 @@
 import { createServer } from "node:http";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { verificationTemp as tmpdir } from "../verification/context.mjs";
 import { join } from "node:path";
 import { browserCall, browserPanelCall, stopBrowserServices } from "../../app/core/browser/service.ts";
 import { coreBrowserTools } from "../../app/core/browser/plan.ts";

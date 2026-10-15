@@ -1,3 +1,4 @@
+import { verificationReport } from "./context.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -6,7 +7,7 @@ import { chromium } from "playwright";
 
 const sessionId = process.argv[2];
 assert.ok(sessionId, "Pass an existing session ID for read-only layout verification.");
-const reportPath = resolve(process.argv[3] ?? "reports/chat-layout-verification.json");
+const reportPath = resolve(process.argv[3] ?? verificationReport('chat-layout-verification.json'));
 const origin = process.env.PINORY_VERIFY_ORIGIN ?? "http://127.0.0.1:30142";
 const backendUrl = new URL(origin);
 backendUrl.port = "30143";

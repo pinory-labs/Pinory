@@ -13,6 +13,7 @@ await build({
     "server/server": "app/server/server.ts",
     "server/channel-worker": "app/core/channel/worker.ts",
     "server/security-worker": "app/core/security/worker-entry.ts",
+    "server/readiness-check": "scripts/wait-pinory-server.mjs",
     "pi-extensions/context-errors/index": "app/core/pi-extensions/context-errors/index.ts",
     "pi-extensions/directory-guard/index": "app/core/pi-extensions/directory-guard/index.ts",
     "pi-extensions/mcp-bridge/index": "app/core/pi-extensions/mcp-bridge/index.ts",

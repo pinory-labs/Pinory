@@ -1,0 +1,18 @@
+# Python / 原生后端示例
+
+这个包的业务计算分别使用 Python 和编译后的 Go 程序。UI 与 MCP 协议使用官方 SDK；包自己选择一个薄 Node 协议适配层，不是 Core 强制要求。若目标语言的 MCP SDK 已真实支持 `2026-07-28`，可以直接声明 stdio 服务，完全去掉 Node 后端适配层，见 [运行环境](../../runtime-environments.md)。不能把旧 SDK 的版本字符串改成新版冒充支持。
+
+将本目录复制到 Pinory 仓库外，安装本包声明的依赖并构建：
+
+```sh
+npm install
+npm run build
+```
+
+默认 Python 后端无需 Go。Pinory 选择兼容的便携 Python、系统 Python，或校验后下载到安装级 `runtime/python`。示例仅用 Python 标准库。需要第三方依赖时声明包内哈希锁文件；宿主将依赖安装到该扩展自己的数据目录。
+
+原生版本在开发机器执行 `node build.mjs --native`。可以用 `PINORY_GO` 指定编译器，或用 `GOOS`、`GOARCH` 交叉编译；生成的 `bin/worker-<platform>-<arch>` 随包发布。使用者不需要 Go。只在包中确实存在目标平台二进制时，将应用配置 `backend` 设置为 `native`。
+
+发布时用 Pinory 的 `scripts/package-app.mjs <本包目录> <新输出目录> --with-dependencies`，或自行打包等价的独立产物。`app.json.files` 显式携带 Python 和原生业务资产；示例源码、构建工具与编译器无需出现在安装包中。三种安装层使用同一份产物，路径均由宿主上下文提供。
+
+这个示例不增加常用应用，不调用模型，不保存业务数据。生产业务应自行实现事务、并发、错误处理和平台支持；隔离场景优先直接受管 stdio，包内 handler 按统一规则拒绝强制隔离运行。

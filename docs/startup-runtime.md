@@ -1,6 +1,6 @@
 # 启动和运行时
 
-Pinory 的绿色运行时由启动脚本处理，不由 core 决定。
+Pinory 启动器、Core、Agent 与受管扩展共用运行环境解析规则。便携环境优先，系统环境回退，缺少兼容 Node/Python 时支持校验后自动下载；完整声明见 [多语言运行环境](runtime-environments.md)。
 
 ## 一键启动
 
@@ -47,11 +47,13 @@ http://127.0.0.1:30142
 当前启动日志写入：
 
 ```text
-userdata\logs\server-current.out.log
-userdata\logs\server-current.err.log
+<PINORY_HOME>\logs\server-current.out.log
+<PINORY_HOME>\logs\server-current.err.log
 ```
 
 ## 开发启动
+
+源码目录的 `start.cmd` 使用开发启动流程，发布包同名入口运行编译后的服务。`scripts/start-pinory.ps1` 先选择兼容 Node，必要时下载校验过的固定发行版，再由 `scripts/launch-pinory.mjs` 使用共享布局设置环境。启动前可设置 `PINORY_HOME`（默认 `userdata`）、`PINORY_RUNTIME_DIR`（默认 `runtime`）与 `PINORY_NODE`（显式解释器）；相对覆盖路径按安装目录解析。全局数据可以放在安装目录之外。
 
 ```cmd
 set PATH=%CD%\runtime\node;%PATH%
@@ -81,18 +83,18 @@ corepack pnpm run dev
 runtime\node
 runtime\git
 runtime\python
-resources\tools\win32
+resources\tools\win32\bin
 ```
 
 `runtime\python` 必须是完整 Python 运行时布局，至少包含 `python.exe`、`Lib\site-packages` 和 `pip`。当它存在时，`runtime\python` 与 `runtime\python\Scripts` 会放到 PATH 前面，并设置 `PYTHONNOUSERSITE=1`，保证 Agent 命令里的 `python` / `pip` 使用同一套便携运行时，不读取用户目录的 Python 包。
 
 core 会对后端、Agent、channel 和插件子进程统一补齐实际存在的便携 runtime 路径，并放在继承的系统 PATH 前面。因此即使后端不是由 `start.cmd` 启动，Agent 的 bash 也不会误选 Windows 的 WSL `bash.exe`。目录不存在时不加入 PATH，继续使用系统或镜像环境。
 
-core 还会补 Pinory 自己必须的通用环境变量，例如 `PI_CODING_AGENT_DIR`、`PI_CODING_AGENT_SESSION_DIR`、`PI_PACKAGE_DIR` 和 `PINORY_RESOURCES_DIR`。MemPalace、fd、rg 等可执行文件继续来自插件 vendor、`resources/tools`、系统 PATH 或 Docker 镜像。
+core 还会补 Pinory 自己必须的通用环境变量，例如 `PI_CODING_AGENT_DIR`、`PI_CODING_AGENT_SESSION_DIR`、`PI_PACKAGE_DIR` 和 `PINORY_RESOURCES_DIR`。fd/rg 使用随包工具、便携 `runtime/tools` 或系统 PATH；缺少时通过受管准备下载。`PI_OFFLINE=1` 禁止上游另行生成 `.pi/bin`。MemPalace 的 vendor 属于它的包依赖，不能提供公共 Python 或公共 PATH。
 
 便携子进程的用户主目录统一为 `userdata\runtime-home`，Docker 中对应 `/data/runtime-home`。这里承载 `HOME`、`USERPROFILE`、Windows `AppData`、XDG 配置/数据、`TEMP/TMP` 和已安装全局 npm 工具；工具可能保存证书等配置，不能把整个主目录当可删除缓存。
 
-应用缓存统一为 `PINORY_CACHE_DIR`，默认 `PINORY_HOME/.pi/cache`。MCP 工具清单、模型目录、XDG 缓存与 npm/pnpm/pip/Corepack 下载缓存共用这个根目录。首次启动只迁移旧 `.pinory` / `.pinory` 和指定旧缓存位置，不扫描整个用户数据、不连接 MCP 或调用模型。迁移必须在旧服务停止后执行；目录占用、符号链接或重叠等错误会明确停止启动。Windows 启动器先清理旧服务并检查端口，再启动迁移；需要自定义缓存盘时可设置 `PINORY_CACHE_DIR`。
+应用缓存统一为 `PINORY_CACHE_DIR`，默认 `PINORY_HOME/.pi/cache`。MCP 工具清单、模型目录、XDG 缓存与 npm/pnpm/pip/Corepack 下载缓存共用这个根目录。启动直接使用当前布局，不自动扫描旧安装或迁移旧目录。历史数据整理属于停服后的显式维护动作。新的临时工作和诊断报告分别写入 `PINORY_HOME/runtime-home/Temp` 与 `PINORY_HOME/reports`，不污染安装根目录。
 
 ## 启动预热
 
@@ -156,7 +158,7 @@ runtime\git
 
 `scripts` 目录只放 Pinory 自己的启动、安装、诊断和维护脚本。
 
-脚本默认只读写当前 Pinory 目录下的文件。导入旧数据必须做成显式导入脚本，不要在启动时自动扫描旧安装。
+脚本按配置后的安装、runtime 与用户数据目录处理各自职责。导入旧数据必须做成显式维护动作，不要在启动时自动扫描旧安装。
 
 ## 端口冲突
 

@@ -1,254 +1,118 @@
 # 目录规范
 
-Pinory 的目录原则是：程序、内置资源、用户数据、绿色运行时分离。升级程序时不覆盖用户数据。
+Pinory 将安装文件、便携运行环境和用户状态分开。这里的“安装目录”是整个 Pinory 程序目录；用户正在处理的项目是独立的工作目录，不能混为一谈。
 
-## 总体结构
+## 安装目录
 
 ```text
-F:\PiAgentUI
-  app\                         Pinory 程序代码
-    core\                      后台运行核心
-      pi-extensions\           注入 PiAgent 会话的内部扩展
-      security\windows-job\    Windows 进程隔离的 C 源码与原生程序
-    ui\                        前端界面
-    server\                    HTTP API 适配层
-  resources\                   Pinory 内置默认资源
-    prompts\
-    skills\
-    extensions\
-    apps\
-    extension-runtime\         App 与插件共用的 Host SDK
-    themes\
-  docs\                        Pinory 文档
-  scripts\                     启动、构建、打包、维护脚本
-  tests\                       扩展测试、独立验证、基准测量与测试夹具
-  build\                       后端构建产物，含原生程序
-  dist\                        前端构建产物
-  release\                     发布暂存与压缩包，仅打包时生成
-  node_modules\                程序主体依赖（pnpm hoisted 布局）
-  runtime\                     绿色运行环境
-  userdata\                    用户数据总入口
+<installation>/
+  app/                         Core、HTTP 服务、UI 源码
+  resources/                   内置扩展、提示词、主题与共享运行组件
+  docs/                        正式产品与扩展开发文档
+  scripts/                     启动、构建、打包、维护入口
+  tests/                       验证、基准与测试夹具
+  node_modules/                宿主依赖，由 pnpm-lock.yaml 管理
+  runtime/                     整个安装共享的便携可执行环境
+  build/                       后端构建产物
+  dist/                        前端构建产物
+  release/                     发布暂存，仅维护时生成
+  reports/                     人工要求保留的设计与审查报告
+  userdata/                    默认用户数据根目录，可改到其他位置
   start.cmd
 ```
 
-Docker / Linux 生产部署中的对应结构：
+正常运行不向安装目录写入状态、日志、临时脚本、截图或扩展依赖。`runtime` 是唯一受管运行组件的可变例外；源码修改、宿主依赖安装、构建和发布是明确的开发/维护动作。自动诊断与验证输出写入 `PINORY_HOME/reports`，临时工作目录放在 `PINORY_HOME/runtime-home/Temp`。不使用根目录 `.tmp-*`、`.codex-*` 或独立 `experiments` 堆放运行产物。
+
+Core 单元测试可与源码同目录，其余测试按 `tests/apps`、`tests/browser`、`tests/extensions` 等模块组织。发布包只携带运行所需文件，不携带测试、基准、报告和原生源码。Windows 发布保留启动器实际使用的 `start-pinory.ps1`、`launch-pinory.mjs`、`stop-pinory.ps1`，就绪检查使用 `build/server/readiness-check.js`；完整清单见 [发布规则](release-packaging.md)。
+
+Windows 进程隔离组件源码属于 `app/core/security/windows-job`，构建产物属于 `build/security/windows-job`。不另设根目录 `native`。
+
+## 用户数据根目录
+
+`PINORY_HOME` 指向用户数据根目录，默认 `<installation>/userdata`，可以是任何获准访问的外部目录。配置、会话、缓存、扩展数据和运行记录都以它为准，不从安装目录或当前工作目录猜测另一份全局数据。
 
 ```text
-/app                          Pinory 程序、resources、dist、node_modules
-/data                         用户数据总入口，对应 PINORY_HOME
+<PINORY_HOME>/
+  .pi/
+    settings.json              全局配置及 pinory 命名空间设置
+    models.json, auth.json     模型配置和凭据
+    sessions/                  全局会话资产
+    sessions-trash/            可恢复的已删除会话
+    skills/, prompts/          用户全局资源
+    extensions/, apps/         全局插件与 App 安装包
+    data/<kind>.<id>/          扩展自身的数据
+    cache/                     可重建缓存
+    pinory/                    宿主内部运行状态
+  default/                     默认用户工作项目
+  projects.json               注册项目列表
+  logs/                       启动与服务日志
+  reports/                    自动验证、诊断及截图
+  backups/                    明确保留的用户备份
+  runtime-home/               第三方进程主目录、配置和临时目录
 ```
 
-Windows 便携包可以带 `runtime`；Linux/Docker 默认使用系统或镜像中的 Node/Git/Python。
+`.pi` 本身就是全局配置目录，不再套 `.pi/agent`。`.pi/extensions` 与 `.pi/apps` 是有效安装位置；`.pi/cache`、`.pi/pinory` 与 `.pi/sessions-trash` 各有职责，不能因名称陌生而清空。
 
-## 开发与发布边界
-
-`scripts` 保留可复用的启动、构建和维护入口。自动测试入口为 `tests/run.mjs`，通过 `pnpm test` 执行；扩展测试按 `tests/apps`、`tests/browser`、`tests/extensions` 等所属模块组织，Core 单元测试与源码放在一起。独立环境或页面验证在 `tests/verification`，性能测量在 `tests/benchmarks`，共享夹具在 `tests/fixtures`。
-
-临时排查脚本使用忽略提交的 `.tmp-*`，输出使用 `reports`，完成后删除；不维护永久的 `experiments` 目录。发布清单只包含运行必需项，Windows 包的 `scripts` 仅保留 `stop-pinory.ps1`，不包含测试、验证、基准、夹具和原生 C 源码。
-
-Windows 原生组件属于 Core 的进程隔离实现：开发时从 `app/core/security/windows-job/win32-<架构>/supervisor.exe` 加载，后端构建复制到 `build/security/windows-job/win32-<架构>/supervisor.exe`，发布时从构建目录加载。源码和构建脚本随代码仓库保存，不单独占用根目录，也不依赖发布包里的源码路径。
-
-## userdata
-
-`userdata` 是用户资产根目录，备份和迁移时优先保留。
-
-```text
-userdata\
-  .pi\                        用户全局配置、模型、会话
-    extensions\               全局插件
-    apps\                     全局 App
-    data\                     按扩展身份分开的全局私有数据
-    cache\                    应用统一缓存（MCP 清单、模型目录、npm/pnpm/pip/Corepack、XDG）
-    pinory\                   运行计划、worker 归属记录和迁移冲突归档
-  default\                    默认项目工作目录
-  projects.json               Pinory 项目助手列表
-  logs\                       日志
-  backups\                    应用生成的项目/会话备份
-  runtime-home\               子进程主目录、工具配置、已安装工具和临时文件
-```
-
-`userdata\.pi` 是用户全局配置/数据目录，不是某个名叫 `agent` 的项目助手目录。
-
-Pinory 将 Pi 和宿主作为同一个应用管理：全局配置与持久资产放在 `.pi`，应用可控的缓存统一放在 `.pi/cache`，内部运行记录放在 `.pi/pinory`。不再使用同级 `.pinory` / `.pinory` 目录，也不在 `runtime-home/tool-cache` 维护第二份缓存。Pi 原生的会话、Skills 和插件目录契约保留。主要职责是：
-
-| 目录/文件 | 内容与保留要求 |
+| 路径 | 内容与保留要求 |
 | --- | --- |
-| `.pi/settings.json` | Pi 全局配置与 `pinory` 命名空间下的宿主配置；Web 入口规则只有这一处来源。 |
-| `.pi/models.json`、`.pi/auth.json`、`.pi/sessions` | 模型、凭据、会话等持久资产，应备份。 |
-| `.pi/skills`、`.pi/prompts`、`.pi/extensions`、`.pi/apps`、`.pi/data` | 用户全局资源与扩展数据，应备份。 |
-| `.pi/cache/mcp-tools` | MCP 工具 schema 缓存，用于不连接 server 的工具目录加载。 |
-| `.pi/cache/model-catalog-cache.json` | 供应商模型目录缓存，按接口、地址和账号隔离；不是用户的模型配置。 |
-| `.pi/cache/xdg` | 遵循 XDG 的工具/模型缓存，与 MCP 缓存共用一个根目录。 |
-| `.pi/cache/{corepack,npm-cache,pnpm-store,pip-cache}` | 包管理器下载缓存，所有组件与子进程使用同一环境变量来源。 |
-| `.pi/pinory/mcp-plans` | 按项目生成的 MCP 运行计划。 |
-| `.pi/pinory` 下的 worker 归属记录 | 异常退出后识别应用启动的孤立 worker，进程存活期间不得直接清空。 |
-| `logs` | 启动器和服务的诊断输出，独立于会话和用户项目。 |
-| `backups` | 应用保留的项目/会话备份；不能仅因名称像旧数据就删除。 |
-| `runtime-home` | 子进程 HOME、工具配置和临时文件；`npm-global` 是已安装工具，不属于下载缓存。 |
+| `.pi/settings.json`、`models.json`、`auth.json`、`sessions`、`sessions-trash` | 持久用户资产，应备份 |
+| `.pi/data` | 扩展数据库、账号/Profile、附件及其私有依赖；按扩展卸载选项清理 |
+| `.pi/cache/mcp-tools` | MCP 工具 schema 缓存 |
+| `.pi/cache/model-catalog-cache.json` | 供应商目录缓存，不是模型配置 |
+| `.pi/cache/{npm-cache,pnpm-store,pip-cache,corepack,xdg}` | 下载与第三方缓存 |
+| `.pi/pinory/mcp-plans`、worker ownership | 运行计划、异常退出恢复信息；活跃进程拥有的记录不能清理 |
+| `.pi/pinory/media-tasks.json` 与 `.bak` | 媒体任务账本及有效快照，是持久状态，不是缓存 |
+| `runtime-home` | HOME、USERPROFILE、AppData、XDG 配置/数据、证书、已安装 npm 工具及 Temp |
 
-本机 `pi-20260714`、`pi-20260717`、`pi-cwd-20260613` 是 `projects.json` 中登记的活动项目工作目录，含附件、知识和生成结果，不能把它们当作旧版 Pi 安装目录清理。项目可以位于任意用户选择的路径；默认项目仍位于 `default`。
+媒体账本保存任务 ID、请求哈希、状态、模型、时间、会话 anchor 和结果位置，用于服务重启后的恢复与防止重复收费；不保存提示词、API Key 或图像内容。已结束记录按 14 天和 200 条双重上限清理，主文件损坏时可从快照恢复。来源 URL 可能含签名，按用户数据保护。
 
-启动直接使用当前目录布局，不执行旧状态或缓存目录迁移。
+`runtime-home` 不能整体视为缓存。证书、第三方配置与 `npm-global` 中的已安装工具需要保留。下载缓存通过统一环境变量指向 `.pi/cache`；不遵守环境变量的第三方工具需按自身接口处理。`PINORY_CACHE_DIR`、`PINORY_RUNTIME_HOME` 可显式覆盖对应位置。启动不自动扫描旧安装，不保留旧布局回退；历史数据调整属于停服后的明确维护操作。
 
-`PINORY_CACHE_DIR` 可覆盖统一缓存根目录，默认值为 `PINORY_HOME/.pi/cache`。工具环境变量和 MCP 缓存读取使用同一个值。第三方工具不遵守缓存环境变量而自行写入 HOME 的文件，需要按该工具的接口处理，不能把整个 HOME 当缓存搬走。
+## 用户工作项目
 
-当前仍有其它历史布局：媒体任务账本在 `.pi/runtime`，项目列表在 userdata 根目录，`logs` 中留有早期截图和历史命名，另有需要单独审查来源的 `.pi/agent`。新的诊断截图和验证报告应写入 `reports`，不要继续混入 `logs`。本轮不移动项目或修改项目标识、会话索引和绝对路径引用。
-
-`userdata\.pi\settings.json` 的 `pinory.web` 统一管理开发入口与生产后端允许/拒绝的主机名，具体字段见 `startup-runtime.md`。入口配置属于用户数据，升级程序不覆盖；不用编辑 `vite.config.ts`。
-
-`userdata\.pi\runtime\media-tasks.json` 是图片和视频后台任务的小型状态账本，`media-tasks.json.bak` 是上一版有效快照。账本保存任务 ID、请求哈希、状态、时间、模型标识、会话分支 anchor 和结果路径；生成结果还可包含来源 URL、已知到期时间和内容哈希，用于后续引用相同图片。这些来源元数据不写入聊天消息，不保存提示词、API Key、参考图内容或 Base64；来源 URL 可能带上游签名参数，应与其它 userdata 一样仅留在本地。已结束记录按 14 天和 200 条双重上限清理。主账本不完整时从快照恢复；两者都不可写时拒绝启动新的收费媒体任务。它是持久状态而非缓存，必须在服务重启后用于报告“上游状态未知”和阻止误判，不能随着缓存清理删除。
-
-`userdata\runtime-home` 承载子进程的 `HOME`、`USERPROFILE`、`AppData`、XDG 配置/数据、已安装全局 npm 工具和临时目录。XDG 缓存与 npm/pnpm/pip/Corepack 下载缓存已通过环境变量指向 `.pi/cache`。本机这里还存在代理工具证书等配置，不能声称整个 `runtime-home` 都可随意删除。清理空间时先停服务，按目录职责清理缓存或 `Temp`，保留工具配置、证书和已安装工具。
-
-## 项目目录
-
-项目边界由 cwd 决定。项目级配置放在当前项目的 `.pi` 目录：
+项目由用户选择的 cwd 决定，可以在用户数据根目录内，也可以在其他获准路径。`projects.json` 中注册的工作项目不是旧安装，不可按目录名称删除。
 
 ```text
-<cwd>\.pi
+<project>/.pi/
   settings.json
-  AGENTS.md
-  SYSTEM.md
-  APPEND_SYSTEM.md
-  skills\
-  prompts\
-  extensions\
-  apps\
-  data\
+  AGENTS.md, SYSTEM.md, APPEND_SYSTEM.md
+  skills/, prompts/
+  extensions/, apps/
+  data/<kind>.<id>/
+  tmp/                         该项目的受管临时资产
 ```
 
-扩展私有数据放在 `.pi/data/<kind>.<id>/`，例如 `plugin.pinory-browser`、`app.pinory-files`。未声明 `dataScopes` 的包默认使用当前项目层；全局安装不代表数据自动跨项目共享。项目包最多使用项目层，全局包可声明项目与全局层，系统包还可声明只读系统层。目录由宿主统一分配，原生包使用 `pinory.data`，受管 MCP 使用注入的目录变量。项目目录限制与隔离不移除合法声明的自有数据层；隔离执行显式挂载，失败时拒绝启动，不跨层改写。完整规则见 [扩展数据作用域](plugin-data-scopes.md)。
+扩展数据使用 `plugin.<id>` 或 `app.<id>`，例如 `.pi/data/plugin.pinory-browser`。未声明 `dataScopes` 默认项目层；项目包不能取得全局数据层，全局包可声明项目/全局，系统包还可声明只读系统层。安装层与数据层是不同概念。自有合法数据层在目录限制及隔离下仍按统一规则挂载，失败拒绝运行。详细规则见 [扩展数据作用域](plugin-data-scopes.md)。
 
-普通项目资源放在项目根目录下，不写入 `.pi`。聊天输入框上传的附件默认保存到：
+普通业务文档与生成结果放在用户项目目录。聊天上传默认放 `<project>/Attachments`；压缩引用图及大 MCP 结果属于项目 `.pi/tmp`，由各自保留规则清理。项目规则写在 `.pi/AGENTS.md`，Pinory 忽略项目根目录同名文件。
+
+文件 App 对 `.pi` 的管理遵循普通目录权限，没有专用只读例外。逐层目录读取、分页与显式搜索不扫描整棵树，也不自动加入模型上下文。一般目录、其他扩展数据仍受实际授权约束；自有数据便利不意味着获得整个 `.pi`。
+
+## 内置资源与运行组件
 
 ```text
-<cwd>\Attachments
+resources/prompts             内置默认提示词
+resources/skills              内置独立 Skill
+resources/extensions          内置系统插件
+resources/apps                内置系统 App
+resources/extension-runtime   App/插件共用的可构建 SDK 与运行组件
+resources/.pi/data            随包分发的只读系统扩展数据
+resources/themes              内置主题
+resources/tools/<platform>/bin  随包工具
 ```
 
-项目内已有大图被引用且需要压缩时，Web 会把压缩副本放到 `<cwd>\.pi\tmp`。这是系统临时目录，服务端会自动清理 7 天前的旧文件；普通文档、图片、生成结果仍不应主动写入 `.pi`。
+资源层只代表可用，启用状态由配置决定。`app/core/pi-extensions` 是宿主向 Pi 注入的内部桥接，不是用户安装目录。App 与插件安装包不能通过相对导入寻找宿主源码，发布包在系统、全局、项目三层使用同样的代码。
 
-项目根目录 `AGENTS.md` 在 Pinory 中忽略。项目规则写入 `<cwd>\.pi\AGENTS.md`。
-文件上传到用户选择且获准访问的目录。文件 App 管理 `<cwd>\.pi` 与管理其他项目目录使用同一文件操作和权限规则，可按授权新建、上传、编辑、移动或删除；没有 `.pi` 专用只读限制。上传或文件操作完成后，Web 只刷新已经显示的目录，不建立 watcher 或扫描整棵项目树。
+便携解释器和浏览器统一放在安装级 `runtime`（可用 `PINORY_RUNTIME_DIR` 覆盖）。支持直接布局 `runtime/node`、`runtime/python`、`runtime/git` 及语言版本子目录；先选兼容便携解释器，再选系统，最后按固定版本和校验下载。完整流程与私有依赖规则见 [多语言运行环境](runtime-environments.md)。`.pi/runtime` 不承载解释器或扩展共享依赖，`.pi/bin` 不作为上游自动下载工具目录。
 
-左侧工作目录和完整文件都使用逐层目录 API。深层目录在用户展开或进入时读取，大目录按页加载；文件名称搜索也是显式触发的有界扫描。这些界面数据不会自动加入聊天历史或模型上下文。
+`.pi/npm` 和 `.pi/git` 若由 Pi 的资源包管理产生，属于资源来源缓存，不能与解释器混淆。Node 依赖通过包自身发行或扩展私有数据目录准备，不在多个扩展间共享一个环境。
 
-## resources
+Core 浏览器 Provider、连接器与显示面板属于 `app/core/browser`，操作工具、Workflow、账号/Profile 和内置 Skill 属于 `pinory-browser` 插件。浏览器可执行组件位于 `runtime/browsers`，Profile 位于对应项目/全局插件数据。扩展执行时只读挂载共享运行组件、可写挂载自有数据；负责下载浏览器的 Core 受管进程需要可写 runtime 挂载，不复制浏览器到项目数据。容器/bubblewrap 中路径由 Runner 映射，macOS sandbox 保持宿主路径。见 [浏览器规则](browser.md)。
 
-`resources` 只放 Pinory 内置资源，不放用户数据。
+Docker 将程序放 `/app`，用户数据放 `/data`，受管组件放独立持久卷 `/app/runtime`。同样使用便携优先、系统回退策略，详见 [Docker 部署](docker.md)。
 
-```text
-resources\prompts             内置默认提示词
-resources\skills              内置默认 skills
-resources\extensions          内置系统插件
-resources\apps                内置系统 App
-resources\extension-runtime   App 与插件共用的 Host SDK
-resources\.pi\data            随程序发布的扩展只读系统数据
-resources\themes              内置主题
-```
+## 保留与清理
 
-下载后由整个安装共享、且可重新生成的组件不属于 `resources`，统一放在 `runtime`。例如内置浏览器服务使用：
+源码、资源、正式文档、脚本、测试与锁文件纳入 Git；用户数据、runtime、node_modules、构建/发布产物与自动报告不提交。明确要求交付的设计报告可单独提交。
 
-```text
-runtime\browsers\fingerprint-chromium
-```
-
-浏览器账号、Cookie 和 Profile 是用户数据，不是程序资源。默认保存在 `<cwd>\.pi\data\plugin.pinory-browser`；
-只有显式选择全局作用域的数据才保存在 `userdata\.pi\data\plugin.pinory-browser`。
-
-内置系统插件放在 `resources\extensions` 只代表“可用”，不代表自动加载。`app\core\pi-extensions` 是 Pinory core 自己注入 PiAgent 会话的内部桥接扩展，不给用户安装插件使用。
-
-## runtime
-
-`runtime` 是绿色运行工具层。
-
-```text
-runtime\node
-runtime\git
-runtime\python
-```
-
-这里的 `git` 是 Git Bash / Git 工具层；`node` 是 Node.js runtime。它们不是 package 存储目录。
-`python` 必须是带 `Lib\site-packages` 和 `pip` 的完整运行时，不使用只含 `_pth` 的 embeddable 裁剪版；便携启动时 `python` 与 `pip` 都应解析到 `runtime\python`。
-
-## package 与 runtime 的区别
-
-package 存储：
-
-```text
-userdata\.pi\npm
-userdata\.pi\git
-<cwd>\.pi\npm
-<cwd>\.pi\git
-```
-
-runtime：
-
-```text
-runtime\node
-runtime\git
-runtime\python
-```
-
-一句话：`.pi\npm` / `.pi\git` 是可加载资源包来源缓存，`runtime` 是运行工具。
-
-core 会把实际存在的便携 Node、Python 和 `git\cmd` 目录放到继承的 PATH 前面，使后端、Agent、channel 和插件子进程使用同一套运行环境；目录不存在时继续使用部署环境提供的工具。Windows 公共 PATH 不加入 `git\bin` 和 `git\usr\bin`，并移除继承的同安装目录条目，避免 MSYS 命令覆盖 System32 的原生命令。
-
-Windows 的 Pinory Bash 工具根据当前安装根目录定位 `runtime\git\bin\bash.exe`，启动时才解析出可执行路径，不在配置中保存固定盘符或安装位置。Git Bash 在自己的进程环境中提供 GNU 工具；PowerShell 和 Windows 命令使用公共环境。导入的 `.sh` 技能应通过 Bash 工具执行。移动整个 Pinory 目录后无需修改 Bash 路径；不带便携 Git 的部署继续使用系统解释器。Linux/Docker 的系统工具选择保持原有规则。
-
-## Git 边界
-
-纳入 Git：
-
-```text
-app\
-resources\
-scripts\
-tests\
-docs\
-package.json
-pnpm-lock.yaml
-.npmrc
-vite.config.ts
-tsconfig.json
-README.md
-start.cmd
-```
-
-不纳入 Git：
-
-```text
-node_modules\
-runtime\
-userdata\
-dist\
-build\
-release\
-reports\
-.vite\
-*.log
-```
-
-Docker 部署时 `/data` 是容器数据卷，也属于用户数据，不纳入程序 Git。
-
-## 删除规范
-
-删除用户数据前先改名，不直接删除：
-
-```text
-xxx -> xxx.old-YYYYMMDD
-```
-
-尤其不要直接删除：
-
-```text
-userdata\.pi\sessions
-userdata\.pi\models.json
-userdata\.pi\settings.json
-userdata\.pi\data
-<cwd>\.pi\settings.json
-<cwd>\.pi\data
-```
-
-功能模型配置只读取当前结构，不执行旧字段迁移或创建自动备份。可选参数偏好可在功能模型设置页编辑和清空，保存在 `models.json` 的功能模型 `defaults` 中；设置页保存其它字段时会保留它们。页面控件位于 `app/ui/components/CapabilityParameterSettings.vue`，共用读取、校验和合并规则位于 `app/shared/capability-request-defaults.ts`。配置规则见 [models.md](models.md#参数设置)。
-
-Core 浏览器 Provider、会话和右侧显示平台位于 `app/core/browser`；浏览器自动化插件位于 `resources/extensions/pinory-browser`，Display 相关的宿主适配仍由 Core 提供。插件的工具、账号/Profile、Workflow 和 `browser-automation` Skill 都属于插件目录，插件通过普通 MCP 接入。浏览器程序与运行时缓存由 Core 放在 `runtime/browsers` 或指定运行时目录；账号/Profile 按插件的数据作用域保存到项目或全局 `.pi/data/plugin.pinory-browser`。严格容器/bubblewrap 将项目映射到 `/workspace`，源码以只读 `/pinory/resources` 挂载，可变浏览器 runtime 写入 `/workspace/.pi/data/plugin.pinory-browser/browser-runtime`；macOS sandbox 保留宿主路径，不能误用容器挂载路径。参见 [browser.md](browser.md)。
+先识别写入者和数据职责，再清理。活跃会话、项目、凭据、扩展数据、备份与运行 ownership 不得因“旧”或“临时”字样直接删除。删除已确认废弃的测试产物、缓存或空目录要核对绝对路径；用户资产迁移需校验冲突和内容，不添加永久兼容目录。移动用户数据根目录时须一起处理 `projects.json` 的真实工作路径，不擅自更改项目标识或会话引用。

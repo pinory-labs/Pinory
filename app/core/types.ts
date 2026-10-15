@@ -254,6 +254,7 @@ export type UiMcpServerConfig = {
   handler?: string;
   protocolVersion?: "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25" | "2026-07-28";
   command?: string;
+  environment?: import("../../resources/extension-runtime/runtime-manager.mjs").RuntimeEnvironmentDeclaration;
   args?: string[];
   env?: Record<string, string>;
   cwd?: string;

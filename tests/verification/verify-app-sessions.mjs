@@ -1,7 +1,8 @@
+import { verificationReport } from "./context.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { verificationTemp as tmpdir } from "./context.mjs";
 import { join, resolve } from "node:path";
 import { createServer as createSocket } from "node:net";
 import { build } from "esbuild";
@@ -10,7 +11,7 @@ import { createAgentProvider } from "../fixtures/agent-provider.ts";
 
 // Real compiled Core, production Vue shell/AppHost and shared App SDK; only model responses are scripted.
 const workspace = resolve(import.meta.dirname, "../.."), root = mkdtempSync(join(tmpdir(), "pinory-app-sessions-"));
-const home = join(root, "home"), project = join(root, "project"), reportDir = join(workspace, "reports/app-session-verification");
+const home = join(root, "home"), project = join(root, "project"), reportDir = verificationReport('app-session-verification');
 mkdirSync(home); mkdirSync(project); mkdirSync(reportDir, { recursive: true });
 const packageDir = join(project, ".pi/apps/session-fixture"); mkdirSync(join(packageDir, "ui"), { recursive: true });
 symlinkSync(join(workspace, "node_modules"), join(packageDir, "node_modules"), "junction");

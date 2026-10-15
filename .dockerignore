@@ -6,6 +6,8 @@ release
 dist
 build
 .vite
+reports
+.codex-*
 reference
 resources/extensions/mempalace/vendor
 *.log

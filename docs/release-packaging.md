@@ -67,6 +67,8 @@ node_modules/
 resources/
 resources/tools/
 scripts/stop-pinory.ps1
+scripts/start-pinory.ps1
+scripts/launch-pinory.mjs
 package.json
 pnpm-lock.yaml
 .npmrc
@@ -88,13 +90,13 @@ reference/
 real userdata/
 ```
 
-The native Windows supervisors are copied from `app/core/security/windows-job/` into `build/security/windows-job/` by the server build. Runtime lookup uses the compiled directory in release packages. C source, test fixtures, verification scripts, benchmarks, build tools and `build/tool-cache/` stay out of the package. The Windows startup and shutdown launchers need only `scripts/stop-pinory.ps1`; do not copy all of `scripts/`.
+The native Windows supervisors are copied from `app/core/security/windows-job/` into `build/security/windows-job/` by the server build. Runtime lookup uses the compiled directory in release packages. C source, test fixtures, verification scripts, benchmarks, build tools and `build/tool-cache/` stay out of the package. Copy only the three launcher scripts listed above, not all of `scripts/`. The release health check uses the bundled `build/server/readiness-check.js`, which does not import excluded Core source. The launcher selects a compatible portable Node, then system Node, then downloads and verifies the fixed distribution into installation-level `runtime`. `PINORY_HOME` can be outside the installation; launching must not generate state elsewhere in the source tree.
 
 Packaged Apps, plugins and their shared runtime must not load excluded `app/` source files. Reusable extension helpers live in `resources/extension-runtime/`; Core may reuse them, but they must not load Core implementations. Host authorization, isolation, sessions and model orchestration stay in Core. App business code stays in its own package. Type-only references to host declarations are erased before execution and do not supply runtime implementations.
 
 Every server build runs `scripts/check-extension-boundaries.mjs`, which checks executable dependencies including transitive re-exports. Verify the actual release layout with `node tests/verification/verify-production-apps.mjs`: it starts the compiled server without an `app/` directory, initializes both Apps through MCP, reads their UI resources and exercises file preview/download and task storage. Docker runs the same verification against its final runtime filesystem before publishing the image.
 
-`resources/extensions/pinory-browser` is a built-in lazy system plugin and must be included with `resources/`. Do not bundle Chrome, managed Chromium, or fingerprint-chromium with Pinory. The plugin uses an installed Chrome/Chromium when available; ordinary `chrome` mode downloads Playwright Chromium to `PINORY_RUNTIME_DIR/browsers/chromium` on the first confirmed launch, while fingerprint-chromium downloads its pinned, SHA-256-verified Windows x64/Linux x64 build when explicitly requested. Docker must persist `PINORY_RUNTIME_DIR` (the release compose uses `/data/runtime`) separately from the project/user data tree.
+`resources/extensions/pinory-browser` is a built-in lazy system plugin and must be included with `resources/`. Do not bundle Chrome, managed Chromium, or fingerprint-chromium with Pinory. The plugin uses an installed Chrome/Chromium when available; ordinary `chrome` mode downloads Playwright Chromium to `PINORY_RUNTIME_DIR/browsers/chromium` on the first confirmed launch, while fingerprint-chromium downloads its pinned, SHA-256-verified Windows x64/Linux x64 build when explicitly requested. Docker persists `PINORY_RUNTIME_DIR` in a separate named volume at `/app/runtime`, outside `/data`.
 
 Do not exclude `resources/extensions/mempalace/vendor` from the Windows package when it is present, but treat it as MemPalace's Python package dependency area, not as a language runtime. Python itself belongs in `runtime/python` for portable starts, or comes from the system `PATH` when no bundled runtime is used. The plugin can still be overridden with `plugins.entries.mempalace.config.command`.
 

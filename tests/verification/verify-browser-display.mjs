@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { verificationTemp as tmpdir } from "./context.mjs";
 import { join } from "node:path";
 import WebSocket from "ws";
 const home = mkdtempSync(join(tmpdir(), "pinory-display-ws-"));

@@ -24,6 +24,7 @@ import "./extension-host-api.ts";
 import { createPinoryResourceOptions } from "./resource-policy.ts";
 import { projectCodemodeEvent } from "./governed-codemode.ts";
 import { applyPinoryEnvironment } from "./runtime-env.ts";
+import { createManagedSearchTools } from "./search-runtime.ts";
 import { cacheSessionPath } from "./session-reader.ts";
 import { resolveSessionEntryPath } from "./session-path.ts";
 import { hasActiveMediaTaskForSession } from "./media-task-registry.ts";
@@ -663,6 +664,7 @@ export async function startRpcSession(
       sessionManager,
       ...(initialTools !== undefined ? { tools: initialTools } : {}),
       customTools: [
+        ...createManagedSearchTools(cwd),
         createBashToolDefinition(cwd, { operations: bashOperations }),
         createPowerShellToolDefinition(cwd, { operations: powershellOperations })
       ] as any

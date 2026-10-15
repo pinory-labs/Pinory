@@ -25,7 +25,9 @@ App 自己声明并携带代码、构建后的 UI、资产和运行依赖。推�
 }
 ```
 
-安装到哪个作用域不改变依赖规则。后端运行依赖必须随包携带，或由该包自己的安装流程安装；不能依赖 Node 恰好从 Pinory 父目录找到 `node_modules`。前端 SDK、框架和样式构建为包内浏览器资产。运行时使用注入的 `context.packageDir` 定位包资产，使用 `context.pinory.data` 读取分配的数据目录，不从入口文件层数推导宿主或项目目录。
+安装到哪个作用域不改变依赖规则。后端运行依赖必须随包携带，或声明锁文件由统一环境机制准备到该扩展的私有数据；不能依赖 Node 恰好从 Pinory 父目录找到 `node_modules`。前端 SDK、框架和样式构建为包内浏览器资产。运行时使用注入的 `context.packageDir` 定位包资产，使用 `context.pinory.data` 读取分配的数据目录，不从入口文件层数推导宿主或项目目录。
+
+后端语言不限定 JavaScript。直接 stdio 服务只要真实支持 MCP `2026-07-28`，可使用任意语言；包也可选择新版协议薄适配层调用 Python 或原生业务程序。Node/Python 的便携优先、系统回退、自动下载、`environment` 声明及私有依赖合同见 [多语言运行环境](runtime-environments.md)。完整的 [Python/原生示例](examples/polyglot-app/README.md) 可独立复制、构建和发布，不自动增加常用应用。
 
 `resources/extension-runtime/` 是 Pinory 源码树中的共享 SDK 实现位置，不是已发布的 npm 包，也不是 App 安装后的导入路径。使用这些可选 helper 时，发布构建须将所需实现打入安装包。内置 App 的源码构建可引用仓库共享实现，但成品与其它 App 遵守同一规则：不能保留指向宿主源码树的导入。宿主能力优先使用注入的 `context.pinory`，无需导入宿主源码。宿主不改写错误导入、不另设 App 专用运行库、不为某个包补路径别名。
 
@@ -280,7 +282,7 @@ App 内部设置管理用户在业务界面维护的状态，例如具体计划�
 .\runtime\node\node.exe scripts/package-app.mjs C:/work/my-notes C:/work/my-notes-package --with-dependencies
 ```
 
-打包器收集清单声明的 HTML 资产目录、Skill、原生运行入口、项目服务、业务 API 和包内 MCP handler，打包相对源码依赖。外部 npm 运行依赖必须声明在本包 `package.json`；`--with-dependencies` 携带这些依赖。它不是任意文件复制器：动态读取的模板、Python 程序、原生库等非 JS 运行资产应由包的发布流程显式携带，并使用 `packageDir` 定位。不能假设打包器自动发现字符串路径。
+打包器收集清单声明的 HTML 资产目录、Skill、原生运行入口、项目服务、业务 API 和包内 MCP handler，打包相对源码依赖。外部 npm 运行依赖必须声明在本包 `package.json`；`--with-dependencies` 携带这些依赖。动态读取的模板、Python 程序、原生库等非 JS 运行资产用清单 `files` 声明包内相对文件或目录，或由等价发布流程显式携带，并使用 `packageDir` 定位。`files` 拒绝包外路径；它不自动发现代码中的字符串路径。
 
 ## 安装后的验证
 

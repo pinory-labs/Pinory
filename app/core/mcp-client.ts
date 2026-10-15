@@ -17,6 +17,7 @@ import { createExtensionDataDirectories, planExtensionDataAccess } from "./exten
 import { extensionDataEnvironment, mapExtensionDataDirectories } from "../../resources/extension-runtime/extension-data.ts";
 import { createExtensionAuthorizer } from "./extension-authorization.ts";
 import { agentDir } from "./paths.ts";
+import { prepareExtensionCommand } from "./extension-environment.ts";
 
 export type McpCallOptions = {
   timeout?: number;
@@ -219,14 +220,19 @@ async function createRunnerStdioOptions(
     // handshake work, so prepare it before connectionTimeoutMs starts.
     await prepareWindowsJob();
   }
+  const prepared = await prepareExtensionCommand({ projectDir, extensionId: execution?.extensionId, extensionKind: execution?.extensionKind,
+    agentDir: execution?.agentDir, command: config.command!, args: config.args, cwd: config.cwd,
+    env, environment: config.environment, authorization });
+  effectiveConstraints = { ...effectiveConstraints, allowedEnvironment: [...new Set([...(effectiveConstraints.allowedEnvironment ?? []), ...Object.keys(prepared.env ?? {})])] };
+  authorization = { ...authorization, result: { ...authorization.result, snapshot: { ...authorization.result.snapshot, effectiveConstraints } } };
   return {
     broker: getSecurityRuntime(projectDir).broker,
     projectDir,
-    command: config.command!,
-    args: config.args,
-    cwd: config.cwd ?? effectiveConstraints.cwd ?? projectDir,
-    env,
-    readOnlyMounts: dataAccess?.readOnlyMounts,
+    command: prepared.executable,
+    args: prepared.args,
+    cwd: prepared.cwd ?? effectiveConstraints.cwd ?? projectDir,
+    env: prepared.env,
+    readOnlyMounts: [...(dataAccess?.readOnlyMounts ?? []), ...prepared.readOnlyMounts],
     writableMounts: dataAccess?.writableMounts,
     authorization,
     constraints: effectiveConstraints,

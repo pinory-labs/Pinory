@@ -1,3 +1,4 @@
+import { verificationTemp, verificationReport } from "../verification/context.mjs";
 import { performance } from "node:perf_hooks";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -6,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 // Run with node --expose-gc --experimental-strip-types. No provider requests.
 const workspace = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const temporary = mkdtempSync(join(workspace, ".tmp-security-benchmark-"));
+const temporary = mkdtempSync(join(verificationTemp(), "security-benchmark-"));
 process.env.PINORY_HOME = join(temporary, "host");
 const projectDir = join(temporary, "project");
 mkdirSync(projectDir);
@@ -121,13 +122,12 @@ try {
       } else report.runner.tenConcurrentProcesses = { unavailable: true };
     } finally { await Promise.all(parallel.map(item => item.terminate())); }
   }
-  const output = resolve(workspace, process.argv[2] ?? "reports/security-performance.json");
-  if (dirname(output) !== join(workspace, "reports")) throw new Error("Write benchmark output directly under reports/");
+  const output = resolve(process.argv[2] ?? verificationReport("security-performance.json"));
   writeFileSync(output, JSON.stringify(report, null, 2) + "\n");
   console.log(JSON.stringify(report, null, 2));
 } finally {
   clearSecurityRuntime();
   // Delete only the exact directory created by this script within this workspace.
-  if (dirname(resolve(temporary)) !== workspace || !temporary.startsWith(join(workspace, ".tmp-security-benchmark-"))) throw new Error("Invalid benchmark cleanup path");
+  if (dirname(resolve(temporary)) !== verificationTemp() || !temporary.startsWith(join(verificationTemp(), "security-benchmark-"))) throw new Error("Invalid benchmark cleanup path");
   rmSync(temporary, { recursive: true, force: true });
 }

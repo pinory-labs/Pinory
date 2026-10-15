@@ -1,6 +1,7 @@
+import { verificationReport } from "./context.mjs";
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync, existsSync } from 'node:fs';
-import {tmpdir} from 'node:os';
+import { verificationTemp as tmpdir } from "./context.mjs";
 import {join,resolve,relative} from 'node:path';
 import {spawn} from 'node:child_process';
 import {createServer as socketServer} from 'node:net';
@@ -9,7 +10,7 @@ import {build} from 'vite';
 import vue from '@vitejs/plugin-vue';
 import {chromium} from 'playwright';
 const workspace=resolve(import.meta.dirname,'../..');
-const reportDir=join(workspace,'reports','app-interaction-verification');mkdirSync(reportDir,{recursive:true});
+const reportDir=verificationReport('app-interaction-verification');mkdirSync(reportDir,{recursive:true});
 const directory=mkdtempSync(join(tmpdir(),'pinory-production-apps-'));
 process.once('exit',()=>{rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});});
 process.env.PINORY_HOME=join(directory,'home');process.env.PINORY_CACHE_DIR=join(directory,'cache');mkdirSync(process.env.PINORY_HOME);

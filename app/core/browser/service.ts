@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { agentDir, resourcesDir, runtimeDir } from "../paths.ts";
@@ -70,29 +70,41 @@ class BrowserWorker {
     const browserDataRoot = requireExtensionDataDirectory(data, "project");
     const workerJoin = mapped ? posix.join : join;
     const workerAgentDir = sandboxed
-      ? workerJoin(browserDataRoot, "browser-runtime", "agent", ".pi")
+      ? workerJoin(browserDataRoot, "worker-home", ".pi")
       : agentDir;
+    mkdirSync(runtimeDir, { recursive: true });
     const env = createMcpWorkerEnvironment(undefined, {
       PINORY_PROJECT_DIR: projectPath,
       PINORY_AGENT_DIR: workerAgentDir,
-      PINORY_RUNTIME_DIR: sandboxed ? workerJoin(browserDataRoot, "browser-runtime") : runtimeDir,
+      PINORY_RUNTIME_DIR: mapped ? "/pinory/runtime" : runtimeDir,
       ...extensionDataEnvironment("pinory-browser", "plugin", data),
       PINORY_BROWSER_GLOBAL_ACCOUNTS: data.global ? "1" : "0",
       ...(sandboxed ? { PINORY_BROWSER_GLOBAL_SKILLS_DIR: mapped ? "/pinory/global-skills" : join(agentDir, "skills") } : {}),
       PINORY_REQUIRE_RUNNER: "1", PINORY_RUNNER_MANAGED: "1", PINORY_BROWSER_CORE_SERVICE: "1",
       PINORY_SECRET_BROKER_TRANSPORT: "stdio"
     });
-    if (sandboxed) { env.TEMP = "/tmp"; env.TMP = "/tmp"; env.HOME = "/tmp"; }
+    if (sandboxed) {
+      const workerHome = workerJoin(browserDataRoot, "worker-home");
+      const workerTemp = workerJoin(workerHome, "Temp");
+      mkdirSync(join(allocated.project!, "worker-home", "Temp"), { recursive: true });
+      Object.assign(env, { HOME: workerHome, USERPROFILE: workerHome, TEMP: workerTemp, TMP: workerTemp, TMPDIR: workerTemp,
+        PINORY_HOME: workerHome, PINORY_RUNTIME_HOME: workerHome,
+        PINORY_CACHE_DIR: workerJoin(workerHome, "cache"), XDG_CACHE_HOME: workerJoin(workerHome, "cache", "xdg"),
+        XDG_CONFIG_HOME: workerJoin(workerHome, ".config"), XDG_DATA_HOME: workerJoin(workerHome, ".local", "share"),
+        PI_CODING_AGENT_DIR: workerAgentDir, PI_CODING_AGENT_SESSION_DIR: workerJoin(workerAgentDir, "sessions"),
+        PINORY_RESOURCES_DIR: mapped ? "/pinory/resources" : resourcesDir });
+      if (mapped) env.PATH = "/usr/local/bin:/usr/bin:/bin";
+    }
     this.managed = await new ExecutionRunner(getSecurityRuntime(this.projectDir).broker).start({
       executable: mapped ? "node" : process.execPath,
-      arguments: [mapped ? "/pinory/resources/extensions/pinory-browser/mcp/server.mjs" : join(browserRoot, "mcp", "server.mjs")],
+      arguments: [mapped ? "/pinory/resources/extensions/pinory-browser/mcp/worker.mjs" : join(browserRoot, "mcp", "worker.mjs")],
       cwd: this.projectDir, env,
       // This is the receipt for the concrete browser operation, not a second MCP approval.
       authorization: { ...authorization, result: { ...authorization.result, snapshot: { ...authorization.result.snapshot,
         effectiveConstraints: { ...constraints, runner: backend, allowedEnvironment: Object.keys(env) } } } },
-      readOnlyMounts: sandboxed ? [{ source: resourcesDir, target: "/pinory/resources" }, ...access.readOnlyMounts,
-        ...(existsSync(join(agentDir, "skills")) ? [{ source: join(agentDir, "skills"), target: "/pinory/global-skills" }] : [])] : undefined,
-      writableMounts: sandboxed ? access.writableMounts : undefined
+      readOnlyMounts: sandboxed ? [{ source: resourcesDir, target: mapped ? "/pinory/resources" : resourcesDir }, ...access.readOnlyMounts,
+        ...(existsSync(join(agentDir, "skills")) ? [{ source: join(agentDir, "skills"), target: mapped ? "/pinory/global-skills" : join(agentDir, "skills") }] : [])] : undefined,
+      writableMounts: sandboxed ? [...access.writableMounts, { source: runtimeDir, target: mapped ? "/pinory/runtime" : runtimeDir }] : undefined
     });
     this.settingsFingerprint = fingerprint;
     const managed = this.managed;
@@ -123,7 +135,7 @@ class BrowserWorker {
       void managed.cleanup();
       void this.registration?.unregister("crashed", "Browser Worker exited");
     });
-    await this.request("initialize", {}, { timeout: 30000 });
+    await this.request("pinory/ready", {}, { timeout: 30000 });
   }
   request(method: string, params: Record<string, unknown>, options: McpCallOptions = {}): Promise<any> {
     if (!this.managed) return Promise.reject(new Error("浏览器服务未启动"));
@@ -244,7 +256,7 @@ export async function browserCall(projectDir: string, name: string, args: Record
         PINORY_SECRET_BROKER_PROJECT_ID: projectId, PINORY_SECRET_BROKER_PLUGIN_ID: caller.extensionId ?? "pinory-browser" };
     }
     const callTimeout = options.maxTotalTimeout ?? options.timeout ?? (/^workflow_(replay|resume)$/.test(name) ? 3660000 : /probe|seed_search/.test(name) ? 600000 : 120000);
-    return await w.request("tools/call", { name, arguments: args, _meta: { pinorySecretTaskId: caller.taskId, pinorySecretEnv: secretEnv } },
+    return await w.request("pinory/tool.call", { name, arguments: args, _meta: { pinorySecretTaskId: caller.taskId, pinorySecretEnv: secretEnv } },
       { ...options, signal, maxTotalTimeout: Math.min(callTimeout, authorization.result.snapshot.effectiveConstraints.timeoutMs ?? callTimeout) });
   } finally { receipts.delete(controller); if (secretRegistered) secretBroker().revokeRuntime(secretRuntime); active.delete(controller); if (!active.size) pluginCalls.delete(key); worker(projectDir).scheduleIdle(); }
 }

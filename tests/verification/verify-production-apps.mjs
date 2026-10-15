@@ -1,9 +1,10 @@
+import { verificationReport } from "./context.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
+import { verificationTemp as tmpdir } from "./context.mjs";
 import { basename, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -52,6 +53,13 @@ try {
     assert.ok(child.exitCode === null && Date.now() < deadline, output || "Server did not become healthy");
     await delay(50);
   }
+  // The shipped launcher must work without the source files excluded from releases.
+  const readiness = spawn(process.execPath, [join(runtime, "build/server/readiness-check.js"), origin + "/api/health", "5000"], {
+    cwd: runtime, env: { ...process.env, PINORY_HOME: home }, windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+  let readinessError = "";
+  readiness.stderr.on("data", chunk => { readinessError += chunk; });
+  const [readinessCode] = await once(readiness, "exit");
+  assert.equal(readinessCode, 0, readinessError || "Packaged readiness check failed");
   const projects = await (await fetch(origin + "/api/projects")).json();
   const project = projects.projects.find(item => item.path === projectDir);
   assert.ok(project, JSON.stringify(projects));
@@ -110,7 +118,7 @@ try {
     ] }));
     const verifier = spawn(process.execPath, [resolve(import.meta.dirname, "verify-installed-app.mjs"), "--url", origin,
       "--project", project.id, "--key", "pinory-tasks:tasks", "--scenario", scenarioFile,
-      "--output", resolve(import.meta.dirname, "../../reports/app-runtime-ui-verification")], { stdio: "inherit", windowsHide: true });
+      "--output", verificationReport('app-runtime-ui-verification')], { stdio: "inherit", windowsHide: true });
     const [code] = await once(verifier, "exit"); assert.equal(code, 0, "Installed App UI scenario failed");
   }
 } catch (error) {

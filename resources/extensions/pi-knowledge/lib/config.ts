@@ -1,5 +1,4 @@
 import { existsSync, readFileSync } from "node:fs";
-import os from "node:os";
 import { join, resolve } from "node:path";
 import { pluginId, projectKnowledgeDataDir, projectKnowledgeIndexDir } from "./paths.ts";
 import type { JsonObject, KnowledgeConfig, LoadedKnowledgeConfig } from "./types.ts";
@@ -46,8 +45,9 @@ export function loadConfig(projectDir: string, agentDirOverride?: string): Loade
 export function configuredAgentDir(): string {
   const envAgentDir = process.env.PI_CODING_AGENT_DIR?.trim();
   if (envAgentDir) return resolve(envAgentDir);
-  const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
-  return join(home, ".pi", "agent");
+  const home = process.env.PINORY_HOME?.trim();
+  if (home) return join(resolve(home), ".pi");
+  throw new Error("Pinory extension context is missing PI_CODING_AGENT_DIR/PINORY_HOME");
 }
 
 export function resolveSourceDir(projectDir: string, value: string): string {

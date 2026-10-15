@@ -1,14 +1,15 @@
+import { verificationReport } from "./context.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { get, request } from "node:http";
 import { createServer as createSocket } from "node:net";
-import { tmpdir } from "node:os";
+import { verificationTemp as tmpdir } from "./context.mjs";
 import { dirname, join, resolve } from "node:path";
 import { createServer, preview } from "vite";
 
-const reportPath = resolve(process.argv[2] ?? "reports/web-access-verification.json");
+const reportPath = resolve(process.argv[2] ?? verificationReport('web-access-verification.json'));
 const home = mkdtempSync(join(tmpdir(), "pinory-web-access-"));
 mkdirSync(join(home, ".pi"));
 const writeSettings = () => writeFileSync(join(home, ".pi", "settings.json"), JSON.stringify({ pinory: { web: {

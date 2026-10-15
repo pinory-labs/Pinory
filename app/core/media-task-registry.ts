@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { agentDir } from "./paths.ts";
+import { hostStateDir } from "./paths.ts";
 import { readMediaUsage, type MediaUsage } from "./media-usage.ts";
 
 export type MediaTaskKind = "image" | "video";
@@ -96,7 +96,7 @@ type MediaTaskRegistryOptions = {
 };
 
 const mediaTaskCustomType = "pinory.media-task";
-const defaultMediaTaskStoreFile = join(agentDir, "runtime", "media-tasks.json");
+const defaultMediaTaskStoreFile = join(hostStateDir, "media-tasks.json");
 const defaultRetentionMs = 14 * 24 * 60 * 60_000;
 const defaultMaxRecords = 200;
 const maxPersistedErrorLength = 4_000;

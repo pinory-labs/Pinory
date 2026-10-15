@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../resources/extensions/pinory-browser");
@@ -16,33 +16,19 @@ test("MCP server initializes and lists browser tools", async () => {
   const skillDirectory = join(root, "userdata", ".pi", "skills", "inspect-mcp", "references");
   mkdirSync(skillDirectory, { recursive: true });
   writeFileSync(join(skillDirectory, "workflow.json"), JSON.stringify({ version: 1, name: "MCP Inspect", parameters: {}, steps: [], outputs: {} }));
-  const child = spawn(process.execPath, [resolve(pluginRoot, "mcp/server.mjs")], {
-    cwd: pluginRoot,
-    env: { ...process.env, PINORY_AGENT_DIR: join(root, "userdata", ".pi"), PINORY_PROJECT_DIR: root },
-    stdio: ["pipe", "pipe", "pipe"]
-  });
-  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-  const responses = [];
-  lines.on("line", (line) => responses.push(JSON.parse(line)));
-  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} })}\n`);
-  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })}\n`);
-  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "browser_environment", arguments: {} } })}\n`);
-  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "account_list", arguments: {} } })}\n`);
-  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "browser_state", arguments: { session: "missing" } } })}\n`);
-  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "workflow_skill_inspect", arguments: { skill: "inspect-mcp" } } })}\n`);
-  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "workflow_replay", arguments: { session: "unused", skill: "inspect-mcp", workflowHash: "0".repeat(64) } } })}\n`);
-  const deadline = Date.now() + 10000;
-  while (responses.length < 7 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
-  child.kill();
-
-  const byId = new Map(responses.map((response) => [response.id, response]));
-  const initialized = byId.get(1).result;
-  const listed = byId.get(2).result;
-  const environment = byId.get(3).result;
-  const accounts = byId.get(4).result;
-  const missingState = byId.get(5).result;
-  const inspected = byId.get(6).result;
-  const mismatch = byId.get(7).result;
+  const client = new Client({ name: "browser-test", version: "1.0.0" }, { versionNegotiation: { mode: { pin: "2026-07-28" } } });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve(pluginRoot, "mcp/server.mjs")], cwd: pluginRoot,
+    env: { ...process.env, PINORY_AGENT_DIR: join(root, "userdata", ".pi"), PINORY_PROJECT_DIR: root } });
+  test.after(() => client.close());
+  await client.connect(transport);
+  const initialized = { serverInfo: client.getServerVersion() };
+  const listed = await client.listTools();
+  const call = (name, args = {}) => client.callTool({ name, arguments: args });
+  const environment = await call("browser_environment");
+  const accounts = await call("account_list");
+  const missingState = await call("browser_state", { session: "missing" });
+  const inspected = await call("workflow_skill_inspect", { skill: "inspect-mcp" });
+  const mismatch = await call("workflow_replay", { session: "unused", skill: "inspect-mcp", workflowHash: "0".repeat(64) });
 
   assert.equal(initialized.serverInfo.name, "pinory-browser");
   assert.equal(initialized.serverInfo.version, "0.22.4");

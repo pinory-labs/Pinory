@@ -255,7 +255,8 @@ export class BrowserManager {
         runtime.connection?.close();
         await closeBrowser(runtime.cdpUrl);
         await waitForBrowserClosed(runtime.cdpUrl, 3000);
-        this.cleanupRuntime(runtime);
+        if (child && child.exitCode === null) await terminateWithinRunner(child);
+        await this.cleanupRuntime(runtime);
       } else {
         proxyGateway?.close();
         profileLock.release();
@@ -707,7 +708,7 @@ export class BrowserManager {
         await waitForProcessExit(runtime.pid, 5000);
       }
     } finally {
-      this.cleanupRuntime(runtime);
+      if (!await this.cleanupRuntime(runtime)) throw new Error(`browser process is still exiting; Profile remains locked: ${session}`);
     }
     return { stopped: true, session };
   }
@@ -755,7 +756,7 @@ export class BrowserManager {
       }
       if (runtime.healthFailures >= 2) {
         await sleep(2500);
-        this.cleanupRuntime(runtime);
+        await this.cleanupRuntime(runtime);
       }
     }, 1000);
     runtime.healthTimer.unref?.();
@@ -768,7 +769,7 @@ export class BrowserManager {
       if (runtime.connection === connection) runtime.connection = null;
     } catch {
       await sleep(2500);
-      this.cleanupRuntime(runtime);
+      await this.cleanupRuntime(runtime);
     }
   }
 
@@ -785,12 +786,25 @@ export class BrowserManager {
       return;
     } catch {
       runtime.connection?.close();
-      this.cleanupRuntime(runtime);
+      await this.cleanupRuntime(runtime);
     }
   }
 
-  cleanupRuntime(runtime) {
-    if (runtime.cleaned) return;
+  async cleanupRuntime(runtime) {
+    if (runtime.cleaned) return true;
+    if (runtime.cleanupPromise) return runtime.cleanupPromise;
+    runtime.cleanupPromise = this.finishCleanup(runtime);
+    try { return await runtime.cleanupPromise; }
+    finally { runtime.cleanupPromise = null; }
+  }
+
+  async finishCleanup(runtime) {
+    // CDP can disappear while Chromium still owns its Profile lock. Keep both
+    // the session and our ownership lock until the actual browser process exits.
+    if (runtime.mode !== "attached") {
+      await waitForProcessExit(runtime.pid, 10000);
+      if (isProcessAlive(Number(runtime.pid))) return false;
+    }
     runtime.cleaned = true;
     if (this.sessions.get(runtime.session) === runtime) this.sessions.delete(runtime.session);
     clearControlState(runtime.session);
@@ -810,6 +824,7 @@ export class BrowserManager {
     if (runtime.disposable && runtime.profileDir && !isProcessAlive(Number(runtime.pid))) {
       try { rmSync(runtime.profileDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 }); } catch { /* Retry on the next stale-runtime prune. */ }
     }
+    return true;
   }
 
   trace(session, clear = false) {

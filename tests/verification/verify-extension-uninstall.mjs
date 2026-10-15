@@ -1,6 +1,7 @@
+import { verificationReport } from "./context.mjs";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { verificationTemp as tmpdir } from "./context.mjs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vue from "@vitejs/plugin-vue";
@@ -10,7 +11,7 @@ import { chromium } from "playwright";
 // Exercise the real dialog with mocked HTTP responses, never an installed extension.
 const repo = fileURLToPath(new URL("../../", import.meta.url));
 const fixtureRoot = mkdtempSync(join(tmpdir(), "pinory-uninstall-ui-"));
-const reportRoot = resolve(repo, "reports");
+const reportRoot = verificationReport();
 mkdirSync(reportRoot, { recursive: true });
 const sourceUrl = path => `/@fs/${join(repo, path).replaceAll("\\", "/")}`;
 writeFileSync(join(fixtureRoot, "index.html"), '<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="app"></div><script type="module" src="/main.js"></script></body></html>');

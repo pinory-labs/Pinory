@@ -519,6 +519,7 @@ function readMcpServerConfig(raw: SettingsRecord, kind: "app" | "plugin"): UiMcp
       transport,
       protocolVersion: protocolVersion as UiMcpServerConfig["protocolVersion"],
       command,
+      environment: readRuntimeEnvironment(raw.environment),
       args: readStringArray(raw.args),
       env: readStringRecord(raw.env),
       cwd: readNonEmptyString(raw.cwd) ?? readNonEmptyString(raw.workingDirectory),
@@ -548,6 +549,23 @@ function readMcpServerConfig(raw: SettingsRecord, kind: "app" | "plugin"): UiMcp
     tools: readMcpTools(raw.tools),
     toolLoading: readMcpToolLoading(raw.toolLoading)
   };
+}
+
+export function readRuntimeEnvironment(raw: unknown): UiMcpServerConfig["environment"] {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("environment must be an object");
+  const value = raw as Record<string, unknown>;
+  if (Object.keys(value).some(key => !["language", "version", "executable", "dependencies"].includes(key))) throw new Error("Unknown environment declaration field");
+  if (value.language !== "node" && value.language !== "python") throw new Error("environment.language must be node or python; native binaries use command directly");
+  if (value.version !== undefined && (typeof value.version !== "string" || !/^(?:>=|\^|~|=)?\d+(?:\.\d+){0,2}$/.test(value.version))) throw new Error("Invalid environment.version");
+  if (value.executable !== undefined && (typeof value.executable !== "string" || !value.executable.trim())) throw new Error("Invalid environment.executable");
+  let dependencies: { lockFile: string } | undefined;
+  if (value.dependencies !== undefined) {
+    const dependency = value.dependencies as Record<string, unknown>;
+    if (!dependency || typeof dependency !== "object" || Object.keys(dependency).some(key => key !== "lockFile") || typeof dependency.lockFile !== "string" || !dependency.lockFile || /^(?:[a-z]:|[\\/])/i.test(dependency.lockFile) || dependency.lockFile.split(/[\\/]/).includes("..")) throw new Error("environment.dependencies.lockFile must be a package-relative lock file");
+    dependencies = { lockFile: dependency.lockFile };
+  }
+  return { language: value.language, version: value.version as string | undefined, executable: value.executable as string | undefined, dependencies };
 }
 
 function readMcpToolLoading(value: unknown): UiMcpServerConfig["toolLoading"] {

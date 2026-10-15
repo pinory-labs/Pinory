@@ -31,8 +31,8 @@ test("an idle local module worker does not prevent its host from exiting", async
 function fixture(name: string, kind: "app" | "plugin") {
   const projectDir = join(root, name), packagePath = join(projectDir, ".pi", kind === "app" ? "apps" : "extensions", "fixture");
   mkdirSync(packagePath, { recursive: true });
-  writeProjectRuntimeSettings(projectDir, { approvalMode: "trusted" });
   if (kind === "plugin") writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: { fixture: { enabled: true } } } }));
+  writeProjectRuntimeSettings(projectDir, { approvalMode: "trusted" });
   writeFileSync(join(packagePath, "ui.html"), "<html>Fixture</html>");
   writeFileSync(join(packagePath, `${kind}.json`), JSON.stringify({ id: "fixture", name: "Fixture",
     ...(kind === "app" ? { mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://127.0.0.1:1/mcp" } } }, apps: [{ id: "main", label: "Fixture", entry: "ui.html", server: "main", resourceUri: "ui://fixture/main.html", instanceScope: "project" }] } : {}) }));
@@ -48,6 +48,23 @@ async function waitUntil(check: () => Promise<boolean>) {
 }
 
 for (const kind of ["app", "plugin"] as const) {
+  test(`${kind}: module commands prepare a managed language runtime and preserve explicit environment`, async () => {
+    const f = fixture(kind + "-language", kind);
+    writeFileSync(join(f.packagePath, "worker.py"), "import json, os, sys\nprint(json.dumps({'version': list(sys.version_info[:2]), 'value': os.environ.get('FIXTURE_EXPLICIT_VALUE')}))");
+    writeFileSync(f.entry, `import {join} from 'node:path';
+      export async function read({context:{pinory}}) {
+        return await pinory.security.runCommand({executable:'python',
+          arguments:[join(${JSON.stringify(f.packagePath)},'worker.py')],
+          environment:{language:'python',version:'3.12'},
+          env:{FIXTURE_EXPLICIT_VALUE:'module-worker-value'},
+          constraints:{timeoutMs:15000,maxOutputBytes:65536}});
+      }`);
+    const result = await f.call();
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { version: [3, 12], value: "module-worker-value" });
+    await disposeExtensionModules(f.packagePath);
+  });
+
   test(`${kind}: services and handlers share state, full reload replaces static and dynamic dependencies`, async () => {
     const f = fixture(kind + "-reload", kind);
     writeFileSync(join(f.packagePath, "static.mjs"), "export const version='old-static';");

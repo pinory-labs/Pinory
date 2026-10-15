@@ -1,3 +1,4 @@
+import { verificationReport } from "./context.mjs";
 import assert from 'node:assert/strict';
 import { existsSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -92,7 +93,7 @@ try {
     await chat.getByLabel('选择待确认操作').selectOption('command');
     await chat.getByText('node --version', { exact: true }).waitFor();
     const suffix = width + '-' + theme;
-    const expandedShot = resolve('reports/security-chat-expanded-' + suffix + '.png');
+    const expandedShot = verificationReport('security-chat-expanded-' + suffix + '.png');
     await page.screenshot({ path: expandedShot, fullPage: true });
     await chat.getByRole('button', { name: '允许', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('.chat-approvals .security-count')?.textContent?.trim() === '2');
@@ -100,7 +101,7 @@ try {
     assert.equal(await chat.locator('.security-approval-card').count(), 1);
     assert.equal(counts.grants, 0, 'Chat must not fetch hidden grants');
     await chat.getByRole('button', { name: '收起', exact: true }).click();
-    const chatShot = resolve('reports/security-chat-' + suffix + '.png');
+    const chatShot = verificationReport('security-chat-' + suffix + '.png');
     await page.screenshot({ path: chatShot, fullPage: true });
     await chat.getByRole('button', { name: '查看', exact: true }).click();
     await chat.getByRole('button', { name: '允许', exact: true }).click();
@@ -122,7 +123,7 @@ try {
     await mode.selectOption('smart');
     assert.match(await settings.locator('.approval-mode-description').innerText(), /启动直接通过/);
     const layout = await bounds(page.locator('.permission-settings-dialog'));
-    const settingsShot = resolve('reports/security-settings-' + suffix + '.png');
+    const settingsShot = verificationReport('security-settings-' + suffix + '.png');
     await page.screenshot({ path: settingsShot, fullPage: true });
     assert.ok(layout.width <= 580 && layout.left >= -1 && layout.right <= width + 1);
     const maxDialogHeight = width <= 600 ? height - 24 : Math.min(620, height - 40);
@@ -177,6 +178,6 @@ try {
   assert.deepEqual(report.errors, []); report.passed = true;
 } finally {
   await browser.close();
-  writeFileSync(resolve('reports/security-settings-verification.json'), JSON.stringify(report, null, 2) + '\n');
+  writeFileSync(verificationReport('security-settings-verification.json'), JSON.stringify(report, null, 2) + '\n');
 }
 console.log(JSON.stringify(report, null, 2));

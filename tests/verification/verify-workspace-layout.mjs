@@ -1,3 +1,4 @@
+import { verificationReport } from "./context.mjs";
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -8,7 +9,7 @@ const origin = process.env.PINORY_VERIFY_ORIGIN ?? 'http://127.0.0.1:30142';
 const report = { origin, mutatesRealSettings: false, errors: [], viewports: [], passed: false };
 const executablePath = process.env.PINORY_CHROME_PATH ?? ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].find(existsSync);
 const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
-const reportDir = resolve('reports/workspace-layout');
+const reportDir = verificationReport('workspace-layout');
 mkdirSync(reportDir, { recursive: true });
 const box = locator => locator.evaluate(element => {
   const r = element.getBoundingClientRect(), css = getComputedStyle(element);

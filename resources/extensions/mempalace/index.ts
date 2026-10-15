@@ -1,3 +1,4 @@
+import { createManagedMemoryConnection } from "./managed-memory-mcp.ts";
 import { requireExtensionDataDirectory } from "../../extension-runtime/extension-data.ts";
 import { getExtensionDataDirectories } from "../../extension-runtime/extension-context.ts";
 import { randomUUID } from "node:crypto";
@@ -434,6 +435,7 @@ async function runMemPalace(config: LoadedConfig, args: string[], timeoutMs = co
 	const result = await api.security.runCommand({
 		projectDir: config.projectDir,
 		executable: commandSpec.command,
+    environment: isPythonCommand(commandSpec.command) ? { language: "python", version: "3.12" } : undefined,
 		arguments: [...commandSpec.argsPrefix, ...args],
 		cwd: config.projectDir,
 		env: mempalaceEnv(runtimeHome, runtimeCache, config),
@@ -462,6 +464,7 @@ function mcpServiceSignature(config: LoadedConfig, palace: string): string {
 	return JSON.stringify({
 		command: commandSpec.command,
 		argsPrefix: commandSpec.argsPrefix,
+		adapter: isPythonCommand(commandSpec.command) ? "modern-python-worker" : "external-mcp",
 		backend: config.backend,
 		embedding: config.embedding,
 		palace: path.resolve(palace),
@@ -499,28 +502,28 @@ async function createMcpWorker(config: LoadedConfig, palace: string): Promise<Me
 	if (config.backend) args.push("--backend", config.backend);
 	const commandSpec = mempalaceMcpCommandSpec(config.command);
 	const api = getPinoryHostApi(PLUGIN_NAME, config.projectDir);
-	const connection = await api.security.connectMcp({
-		transport: "stdio",
-		command: commandSpec.command,
-		args: [...commandSpec.argsPrefix, ...args],
-		cwd: config.projectDir,
-		env: mempalaceEnv(runtimeHome, runtimeCache, config),
-		connectionTimeoutMs: config.timeoutMs,
-		requestTimeoutMs: config.timeoutMs
-	}, { projectDir: config.projectDir });
-	await connection.connect();
+	const connection = isPythonCommand(commandSpec.command)
+    ? await createManagedMemoryConnection(await api.security.startCommand({
+        projectDir: config.projectDir, executable: commandSpec.command,
+        arguments: [path.join(extensionDir(), "launcher.py"), "worker", ...args],
+        cwd: config.projectDir, env: mempalaceEnv(runtimeHome, runtimeCache, config),
+        environment: { language: "python", version: "3.12" },
+        operation: "mempalace.worker", background: true,
+      }), config.timeoutMs)
+    : await api.security.connectMcp({
+        transport: "stdio", command: commandSpec.command, args: [...commandSpec.argsPrefix, ...args], cwd: config.projectDir,
+        env: mempalaceEnv(runtimeHome, runtimeCache, config), connectionTimeoutMs: config.timeoutMs, requestTimeoutMs: config.timeoutMs,
+      }, { projectDir: config.projectDir });
+  await connection.connect();
 	let closed = false;
 	return {
 		status: `MemPalace MCP: ${slashPath(palace)}`,
 		async search(query, results, timeoutMs) {
 			const timeout = clampPositiveInt(timeoutMs, DEFAULT_PLUGIN_SETTINGS.timeoutMs, 500, 120000);
 			const response = await connection.callTool({
-				name: "mempalace_search",
-				arguments: {
-					query,
-					limit: clampPositiveInt(results, 3, 1, 10),
-				},
-			}, { timeout });
+        name: "mempalace_search", arguments: { query, limit: clampPositiveInt(results, 3, 1, 10) },
+      }, { timeout });
+			if (response.isError) throw new Error(mcpToolText(response));
 			return formatMcpSearchPayload(mcpToolText(response));
 		},
 		async stop() {

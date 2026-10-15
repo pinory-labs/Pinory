@@ -54,9 +54,12 @@ import type { ExtensionDataDirectories } from "../../resources/extension-runtime
 import { secretUnlocks } from "./secret-unlock.ts";
 import { listProjects } from "./project-store.ts";
 import { randomUUID } from "node:crypto";
+import { prepareExtensionCommand } from "./extension-environment.ts";
+import { readRuntimeEnvironment } from "./plugin-manifest.ts";
 
 export type SecurityCommandRequest = {
   executable: string;
+  environment?: UiMcpServerConfig["environment"];
   arguments?: string[];
   cwd?: string;
   env?: Record<string, string>;
@@ -270,7 +273,7 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
       enforceExecution: async (request) => { await authorizeExtensionExecution({ ...request, projectDir: request.projectDir ?? cwd }); },
       runCommand: async (request) => {
         const projectDir = request.projectDir ?? cwd;
-        const authorization = await authorizeExtensionExecution({
+        let authorization = await authorizeExtensionExecution({
           projectDir,
           capability: request.capability ?? "command-execute",
           source: extensionKind,
@@ -291,11 +294,17 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
           }
         });
         createExtensionDataDirectories({ projectDir, extensionId: options.extensionId, extensionKind });
+        const prepared = await prepareExtensionCommand({ projectDir, extensionId: options.extensionId, extensionKind,
+          command: request.executable, args: request.arguments, cwd: request.cwd, env: request.env,
+          environment: request.environment ? readRuntimeEnvironment(request.environment) : undefined, authorization, signal: request.signal });
+        if (prepared) authorization = { ...authorization, result: { ...authorization.result, snapshot: { ...authorization.result.snapshot,
+          effectiveConstraints: { ...authorization.result.snapshot.effectiveConstraints, allowedEnvironment: Object.keys(prepared.env ?? {}) } } } };
         return await new ExecutionRunner(getSecurityRuntime(projectDir).broker).run({
-          executable: request.executable,
-          arguments: request.arguments,
-          cwd: request.cwd ?? authorization.result.snapshot.effectiveConstraints.cwd ?? projectDir,
-          env: request.env,
+          executable: prepared?.executable ?? request.executable,
+          arguments: prepared?.args ?? request.arguments,
+          cwd: prepared?.cwd ?? request.cwd ?? authorization.result.snapshot.effectiveConstraints.cwd ?? projectDir,
+          env: prepared?.env ?? request.env,
+          readOnlyMounts: prepared?.readOnlyMounts,
           stdin: request.stdin,
           signal: request.signal,
           authorization,
@@ -311,7 +320,7 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
           cwd: request.cwd ?? request.constraints?.cwd,
           roots: request.constraints?.roots
         };
-        const authorization = await authorizeExtensionExecution({
+        let authorization = await authorizeExtensionExecution({
           projectDir,
           capability: request.capability ?? "command-execute",
           source: extensionKind,
@@ -326,11 +335,17 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
           constraints
         });
         createExtensionDataDirectories({ projectDir, extensionId: options.extensionId, extensionKind });
+        const prepared = await prepareExtensionCommand({ projectDir, extensionId: options.extensionId, extensionKind,
+          command: request.executable, args: request.arguments, cwd: request.cwd, env: request.env,
+          environment: request.environment ? readRuntimeEnvironment(request.environment) : undefined, authorization, signal: request.signal });
+        if (prepared) authorization = { ...authorization, result: { ...authorization.result, snapshot: { ...authorization.result.snapshot,
+          effectiveConstraints: { ...authorization.result.snapshot.effectiveConstraints, allowedEnvironment: Object.keys(prepared.env ?? {}) } } } };
         const managed = await new ExecutionRunner(getSecurityRuntime(projectDir).broker).start({
-          executable: request.executable,
-          arguments: request.arguments,
-          cwd: request.cwd ?? authorization.result.snapshot.effectiveConstraints.cwd ?? projectDir,
-          env: request.env,
+          executable: prepared?.executable ?? request.executable,
+          arguments: prepared?.args ?? request.arguments,
+          cwd: prepared?.cwd ?? request.cwd ?? authorization.result.snapshot.effectiveConstraints.cwd ?? projectDir,
+          env: prepared?.env ?? request.env,
+          readOnlyMounts: prepared?.readOnlyMounts,
           stdin: request.stdin,
           signal: request.signal,
           authorization,

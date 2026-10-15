@@ -1,9 +1,11 @@
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveRuntimeLayout } from "../../resources/extension-runtime/runtime-environment.mjs";
 
 const currentFile = fileURLToPath(import.meta.url);
 
 export const projectRoot = resolve(dirname(currentFile), "../..");
+const layout = resolveRuntimeLayout(projectRoot);
 export const appDir = join(projectRoot, "app");
 export const buildDir = join(projectRoot, "build");
 const runningCompiledServer = !relative(buildDir, currentFile).startsWith("..") && relative(buildDir, currentFile) !== currentFile;
@@ -17,13 +19,15 @@ export const resourcePromptsDir = join(resourcesDir, "prompts");
 export const resourceExtensionsDir = join(resourcesDir, "extensions");
 export const resourceAppsDir = join(resourcesDir, "apps");
 export const resourceThemesDir = join(resourcesDir, "themes");
-export const userdataDir = join(projectRoot, "userdata");
-export const appHomeDir = resolve(process.env.PINORY_HOME ?? userdataDir);
-export const runtimeHomeDir = resolve(process.env.PINORY_RUNTIME_HOME ?? join(appHomeDir, "runtime-home"));
-export const runtimeDir = resolve(process.env.PINORY_RUNTIME_DIR ?? join(projectRoot, "runtime"));
+export const appHomeDir = layout.home;
+export const runtimeHomeDir = layout.runtimeHome;
+export const runtimeDir = layout.runtime;
 export const agentDir = join(appHomeDir, ".pi");
 export const hostStateDir = join(agentDir, "pinory");
-export const cacheDir = resolve(process.env.PINORY_CACHE_DIR ?? join(agentDir, "cache"));
+export const cacheDir = layout.cache;
+export const logsDir = layout.logs;
+export const reportsDir = layout.reports;
+export const tempDir = join(runtimeHomeDir, "Temp");
 export const defaultProjectDir = join(appHomeDir, "default");
 export const projectsFile = join(appHomeDir, "projects.json");
 export const uploadsDir = join(appHomeDir, "uploads");
@@ -35,7 +39,7 @@ export const globalSystemPromptFile = join(agentDir, "SYSTEM.md");
 export const globalAppendSystemPromptFile = join(agentDir, "APPEND_SYSTEM.md");
 export const runtimeNodeDir = join(runtimeDir, "node");
 export const runtimeGitDir = join(runtimeDir, "git");
-export const nodeExe = join(runtimeNodeDir, "node.exe");
+export const nodeExe = process.execPath;
 export const piPackageDir = join(projectRoot, "node_modules", "@earendil-works", "pi-coding-agent");
 export const piCli = join(piPackageDir, "dist", "cli.js");
 

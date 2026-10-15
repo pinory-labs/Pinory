@@ -16,7 +16,8 @@ function buildPaths(projectRoot, agentRoot) {
   const data = getExtensionDataDirectories(pluginId, projectRoot, "plugin", { agentDir: agentRoot, dataScopes: manifest.dataScopes, installationScope: "system" });
   const globalDataRoot = data.global;
   const projectDataRoot = requireExtensionDataDirectory(data, "project");
-  const runtimeRoot = resolve(process.env.PINORY_RUNTIME_DIR ?? join(requireExtensionDataDirectory(data), "browser-runtime"));
+  if (!process.env.PINORY_RUNTIME_DIR) throw new Error("PINORY_RUNTIME_DIR is required: browser programs belong to the installation runtime, not extension data");
+  const runtimeRoot = resolve(process.env.PINORY_RUNTIME_DIR);
   const globalPath = (...parts) => globalDataRoot ? join(globalDataRoot, ...parts) : undefined;
   return {
     pluginRoot,

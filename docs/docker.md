@@ -55,7 +55,7 @@ $env:PINORY_WSL_EXE = "C:\Program Files\WSL\wsl.exe"
 ```text
 /app   应用内容（build/dist/resources/node_modules/scripts）
 /data  用户数据，对应 PINORY_HOME
-/data/runtime  安装级、可重新下载的运行组件，对应 PINORY_RUNTIME_DIR
+/app/runtime  安装级、可重新下载的运行组件，对应 PINORY_RUNTIME_DIR，独立命名卷
 ```
 
 源码根目录的 `docker-compose.yml` 是开发/验证用配置，默认将宿主机 `./docker-data/userdata` 映射到容器 `/data`。不要把 Windows 本机运行用的 `./userdata` 挂进 Linux/WSL/Docker 运行态，否则 Linux 会把 Windows 路径当作普通字符串规范化，污染 `projects.json`。
@@ -64,7 +64,7 @@ $env:PINORY_WSL_EXE = "C:\Program Files\WSL\wsl.exe"
 
 ## Linux 系统运行
 
-Linux 或服务器环境建议使用系统 Node/Git/Python：
+Linux 或服务器环境使用与 Windows 相同的便携优先、系统回退规则。以下命令示例假设系统 Node 可用：
 
 ```bash
 corepack enable
@@ -93,9 +93,9 @@ PI_OFFLINE
 PI_SKIP_VERSION_CHECK
 ```
 
-core 只把实际存在的 `runtime/node`、`runtime/git`、`runtime/python` 放到 `PATH` 前面。Linux/Docker 镜像不携带这些便携目录，因此仍由系统环境或镜像提供 Node、Git 和 Python。
+Core 将实际存在的便携环境放到 PATH 前面；镜像中系统 Node/Python 在没有兼容便携环境时使用。受管扩展可声明版本及私有依赖，规则见 [多语言运行环境](runtime-environments.md)。Compose 的 `pinory-runtime` 命名卷独立持久化 `/app/runtime`；`/data` 专门保存用户配置、数据、缓存与日志。卸载/迁移时分别处理两者。
 
-内置浏览器在 Linux x64/Docker 中使用 fingerprint-chromium 时，首次确认安装会将校验后的固定版本写入 `/data/runtime/browsers/fingerprint-chromium`。严格 Runner 则使用当前项目可写数据目录中的 runtime。没有显示服务时省略 `headed` 保持无头；显式 `headed=true` 按 Pinory Browser Display 启动会话独立的 TigerVNC/Xfce，无需物理屏幕。容器内受 Runner 管理的 Chromium 使用 `--no-sandbox`，执行边界由外层容器提供；不能由此宣称 Chromium 自身 sandbox 已启用。
+内置浏览器在 Linux x64/Docker 中使用 fingerprint-chromium 时，首次确认安装会将校验后的固定版本写入 `/app/runtime/browsers/fingerprint-chromium`。严格 Runner 只读挂载安装级运行组件，Profile 使用可写的扩展数据层，不在项目中另建 runtime。没有显示服务时省略 `headed` 保持无头；显式 `headed=true` 按 Pinory Browser Display 启动会话独立的 TigerVNC/Xfce，无需物理屏幕。容器内受 Runner 管理的 Chromium 使用 `--no-sandbox`，执行边界由外层容器提供；不能由此宣称 Chromium 自身 sandbox 已启用。
 
 浏览器启动前会验证继承临时目录创建的 `0700` 测试目录没有 group/other 权限位。NAS 挂载或 ACL 将权限扩展为 `0705` 时，仅 Chromium 子进程的 `TMPDIR`、`TEMP`、`TMP` 自动切换到 `/tmp/pinory-browser-<uid>`；Pinory、Agent、Skill 和其他插件仍使用 `/data/runtime-home/Temp`。可通过 `PINORY_BROWSER_TMP_DIR` 指定其他浏览器专用目录，但目录无法保持严格权限时启动会明确失败。Profile 不会移到 `/tmp`。
 
@@ -109,6 +109,6 @@ Docker 镜像会直接安装 `fd` 和 `ripgrep`，保证 Pinory 的基础搜索�
 
 ## MemPalace
 
-Docker 镜像会把 `mempalace` 安装到系统 Python 环境。MemPalace 插件在 Linux/Docker 下默认执行 `python3 resources/extensions/mempalace/launcher.py cli`，不需要 core 写死命令路径。
+Docker 镜像把 `mempalace` 及其 Python 依赖安装到 `resources/extensions/mempalace/vendor/Lib/site-packages`，不会向系统 Python 环境注入某插件的业务库。插件启动器选择受管 Python，再加载自己的 vendor 依赖；新版 MCP 薄适配也属于插件，Core 不改写它的协议。
 
-Windows normal release 可以随内置 MemPalace 插件携带 `resources/extensions/mempalace/vendor` 作为插件依赖，但 Python 解释器属于 `runtime/python` 或系统 PATH。Docker 镜像不使用这份 vendor，而是在镜像内安装 `mempalace` 并走 PATH。需要覆盖时，在插件配置 `plugins.entries.mempalace.config.command` 里指定可执行文件。
+Windows normal release 同样可携带 MemPalace 的 vendor 包依赖，但解释器属于 `runtime/python` 或系统 PATH。两平台遵循相同的环境与依赖边界。需要覆盖命令时，在插件配置 `plugins.entries.mempalace.config.command` 指定可执行文件。

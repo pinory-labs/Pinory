@@ -97,8 +97,9 @@ test("concurrent project contexts persist independently and rebuild global paths
 test("standalone paths use explicit user roots instead of the package source location", () => {
   const root = mkdtempSync(join(tmpdir(), "pi-browser-standalone-"));
   try {
-    const env = { ...process.env, PINORY_HOME: root };
-    for (const key of ["PINORY_AGENT_DIR", "PINORY_PROJECT_DIR", "PINORY_RUNTIME_DIR"]) delete env[key];
+    const runtimeDir = join(root, "portable");
+    const env = { ...process.env, PINORY_HOME: root, PINORY_RUNTIME_DIR: runtimeDir };
+    for (const key of ["PINORY_AGENT_DIR", "PINORY_PROJECT_DIR"]) delete env[key];
     const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
       import { paths } from ${JSON.stringify(new URL("../../resources/extensions/pinory-browser/lib/paths.mjs", import.meta.url).href)};
       process.stdout.write(JSON.stringify(paths));
@@ -108,9 +109,20 @@ test("standalone paths use explicit user roots instead of the package source loc
     assert.equal(result.agentRoot, join(root, ".pi"));
     assert.equal(result.dataRoot, extensionDataPath(root, "pinory-browser"));
     assert.equal(result.globalDataRoot, result.dataRoot);
-    assert.equal(result.runtimeRoot, join(result.globalDataRoot, "browser-runtime"));
+    assert.equal(result.runtimeRoot, runtimeDir);
     assert.deepEqual(readdirSync(root), []);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("standalone browser refuses to invent a runtime in extension data", () => {
+  const env = { ...process.env };
+  delete env.PINORY_RUNTIME_DIR;
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { paths } from ${JSON.stringify(new URL("../../resources/extensions/pinory-browser/lib/paths.mjs", import.meta.url).href)};
+    process.stdout.write(paths.runtimeRoot);
+  `], { encoding: "utf8", env });
+  assert.notEqual(child.status, 0);
+  assert.match(child.stderr, /PINORY_RUNTIME_DIR is required/);
 });
 
 test("injected data context preserves unavailable global data and rejects another project or identity", () => {

@@ -1,11 +1,12 @@
+import { verificationReport } from "./context.mjs";
 // Real Vue component QA with local fixtures only; never touches business accounts.
 import { chromium } from "playwright";
-import { writeFileSync, rmSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
-const root = resolve(import.meta.dirname, "../.."), fixture = join(root, ".tmp-browser-panel-qa.html");
-const output = process.env.PINORY_BROWSER_QA_DIR ?? join(root, "reports/browser-panel-qa"); mkdirSync(output, { recursive: true });
-writeFileSync(fixture, '<html><body style="margin:0"><div id="app"></div><script type="module">import {createApp} from "vue";import Panel from "/app/ui/components/BrowserPanel.vue";import "/app/ui/styles.css";createApp(Panel,{projectId:"fixture"}).mount("#app");</script><style>html,body,#app{height:100%;--bg:#fff;--panel-bg:#fff;--text-primary:#172033;--border-color:#d1d5db;--input-bg:#f8fafc}</style></body></html>');
+const root = resolve(import.meta.dirname, "../..");
+const output = process.env.PINORY_BROWSER_QA_DIR ?? verificationReport('browser-panel-qa'); mkdirSync(output, { recursive: true });
+const fixtureHtml = '<html><body style="margin:0"><div id="app"></div><script type="module">import {createApp} from "vue";import Panel from "/app/ui/components/BrowserPanel.vue";import "/app/ui/styles.css";createApp(Panel,{projectId:"fixture"}).mount("#app");</script><style>html,body,#app{height:100%;--bg:#fff;--panel-bg:#fff;--text-primary:#172033;--border-color:#d1d5db;--input-bg:#f8fafc}</style></body></html>';
 const browser = await chromium.launch({ executablePath: process.env.PINORY_BROWSER_QA_EXECUTABLE ?? join(root, "runtime/browsers/fingerprint-chromium/chrome.exe"), headless: true });
 let saves = 0, held = false, epoch = 0, screenshot = "", typed = [], selectedMode = "fingerprint";
 try {
@@ -27,7 +28,8 @@ try {
     } else result = state();
     await route.fulfill({ json: result });
   });
-  await page.goto("http://127.0.0.1:30142/.tmp-browser-panel-qa.html");
+  await page.route("**/__browser-panel-qa.html", route => route.fulfill({ contentType: "text/html", body: fixtureHtml }));
+  await page.goto("http://127.0.0.1:30142/__browser-panel-qa.html");
   await page.getByText("正在观看 · Agent 可以继续").waitFor();
   await page.getByRole("button", { name: "接管", exact: true }).click();
   await page.getByText("你正在操作 · Agent 已暂停").waitFor();
@@ -46,4 +48,4 @@ try {
     await page.screenshot({ path: join(output, `${name}.png`) });
   }
   console.log("PASS: real Vue panel, watch/takeover/handback, batched keyboard, Chrome choice preserving account fields, narrow/light/dark without horizontal overflow");
-} finally { await browser.close(); rmSync(fixture, { force: true }); }
+} finally { await browser.close(); }

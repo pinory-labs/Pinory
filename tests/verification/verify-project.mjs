@@ -1,10 +1,11 @@
+import { verificationReport } from "./context.mjs";
 import { spawn } from "node:child_process";
 import { mkdirSync, createWriteStream, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
-const reportDir = resolve(root, process.argv[2] ?? "reports/project-verification");
+const reportDir = resolve(process.argv[2] ?? verificationReport('project-verification'));
 mkdirSync(reportDir, { recursive: true });
 const summary = { completedAt: "", passed: false, checks: [], tests: {} };
 for (const [name, args] of [

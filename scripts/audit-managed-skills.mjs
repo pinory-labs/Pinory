@@ -1,26 +1,41 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
+import { resolveRuntimeLayout } from "../resources/extension-runtime/runtime-environment.mjs";
 
 const root = resolve(import.meta.dirname, "..");
-const scopes = [join(root, "resources", "skills"), join(root, "userdata", ".pi", "skills")];
-const plugins = [];
-for (const base of [join(root, "resources", "extensions"), join(root, "userdata", ".pi", "extensions")]) addPlugins(base);
-for (const entry of readdirSync(join(root, "userdata"), { withFileTypes: true })) {
-  if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith(".")) continue;
-  const pi = join(root, "userdata", entry.name, ".pi");
-  if (existsSync(join(pi, "skills"))) scopes.push(join(pi, "skills"));
-  addPlugins(join(pi, "extensions"));
+const { home, agent } = resolveRuntimeLayout(root);
+const scopes = [join(root, "resources", "skills"), join(agent, "skills")];
+const plugins = [], apps = [];
+function addExtensionsAt(base) {
+  addExtensions(join(base, "extensions"), "plugin");
+  addExtensions(join(base, "apps"), "app");
 }
-function addPlugins(base) {
+addExtensionsAt(join(root, "resources"));
+addExtensionsAt(agent);
+const projects = new Set(existsSync(home) ? readdirSync(home, { withFileTypes: true })
+  .filter(entry => entry.isDirectory() && !entry.isSymbolicLink() && !entry.name.startsWith("."))
+  .map(entry => join(home, entry.name)) : []);
+const registry = join(home, "projects.json");
+if (existsSync(registry)) {
+  for (const project of JSON.parse(readFileSync(registry, "utf8").replace(/^\uFEFF/, "")).projects ?? []) {
+    if (typeof project.path === "string") projects.add(resolve(project.path));
+  }
+}
+for (const project of projects) {
+  const pi = join(project, ".pi");
+  if (existsSync(join(pi, "skills"))) scopes.push(join(pi, "skills"));
+  addExtensionsAt(pi);
+}
+function addExtensions(base, kind) {
   if (!existsSync(base)) return;
   for (const entry of readdirSync(base, { withFileTypes: true })) {
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
     const path = join(base, entry.name);
-    const file = join(path, "plugin.json");
+    const file = join(path, kind === "app" ? "app.json" : "plugin.json");
     if (!existsSync(file)) continue;
     const manifest = JSON.parse(readFileSync(file, "utf8"));
-    plugins.push({ id: manifest.id, path: relative(root, path), format: "plugin", skills: manifest.skills ?? [] });
+    (kind === "app" ? apps : plugins).push({ id: manifest.id, path: relative(root, path), format: kind, skills: manifest.skills ?? [] });
     for (const skill of manifest.skills ?? []) {
       const target = resolve(path, skill);
       if (target.startsWith(path + "/") || target.startsWith(path + "\\") || target === path) scopes.push(target);
@@ -43,7 +58,7 @@ for (const dir of new Set(scopes)) {
       openclawReferences: /openclaw/i.test(body) });
   }
 }
-const report = { piVersion: "1.0.0", generatedAt: new Date().toISOString(), plugins, skills, diagnostics };
+const report = { piVersion: "1.0.0", generatedAt: new Date().toISOString(), plugins, apps, skills, diagnostics };
 const output = process.argv[2];
 if (output) writeFileSync(resolve(output), JSON.stringify(report, null, 2) + "\n");
 console.log(JSON.stringify(report, null, 2));

@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createSocket } from "node:net";
-import { tmpdir } from "node:os";
+import { verificationTemp as tmpdir } from "./context.mjs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 // Exercise compiled extension entry points and the native worker without paid requests.
@@ -15,19 +15,6 @@ const runtimeHome = join(home, "runtime-home");
 const cache = join(home, ".pi", "cache");
 mkdirSync(join(home, ".pi"));
 mkdirSync(join(project, ".pi"), { recursive: true });
-const migrationFixtures = [
-  [".pinory/mcp-tools/fixture.json", ".pi/cache/mcp-tools/fixture.json", "schema-cache"],
-  [".pinory/mcp-plans/fixture.json", ".pi/pinory/mcp-plans/fixture.json", "runtime-plan"],
-  [".pi/model-catalog-cache.json", ".pi/cache/model-catalog-cache.json", "model-catalog"],
-  ["runtime-home/.cache/fixture", ".pi/cache/xdg/fixture", "xdg-cache"],
-  ["runtime-home/tool-cache/npm-cache/fixture", ".pi/cache/npm-cache/fixture", "npm-cache"],
-  ["runtime-home/tool-cache/npm-global/fixture", "runtime-home/npm-global/fixture", "installed-tool"],
-];
-for (const [source, , contents] of migrationFixtures) {
-  const file = join(home, source);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, contents);
-}
 const childConfig = join(runtimeHome, ".config", "fixture", "certificate.pem");
 mkdirSync(dirname(childConfig), { recursive: true });
 writeFileSync(childConfig, "persistent-child-config");
@@ -95,13 +82,6 @@ try {
     try { if ((await (await fetch(origin + "/api/health")).json()).ok) break; } catch {}
     assert.ok(Date.now() < deadline && child.exitCode === null, output);
     await new Promise(done => setTimeout(done, 50));
-  }
-  for (const [source, destination, contents] of migrationFixtures) {
-    assert.equal(existsSync(join(home, source)), false, source);
-    assert.equal(readFileSync(join(home, destination), "utf8"), contents, destination);
-  }
-  for (const legacy of [".pinory", "runtime-home/.cache", "runtime-home/tool-cache"]) {
-    assert.equal(existsSync(join(home, legacy)), false, legacy);
   }
   assert.equal(readFileSync(childConfig, "utf8"), "persistent-child-config");
   const post = async (path, body) => {

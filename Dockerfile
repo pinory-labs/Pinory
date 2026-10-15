@@ -1,4 +1,6 @@
 ARG NODE_IMAGE=docker.m.daocloud.io/node:22-bookworm-slim
+ARG PYTHON_IMAGE=python:3.12-slim-bookworm
+FROM ${PYTHON_IMAGE} AS python
 FROM ${NODE_IMAGE} AS deps
 WORKDIR /app
 COPY package.json pnpm-lock.yaml .npmrc ./
@@ -12,6 +14,7 @@ RUN pnpm run build
 
 FROM ${NODE_IMAGE} AS runtime
 WORKDIR /app
+COPY --from=python /usr/local /usr/local
 
 ARG DEBIAN_MIRROR=http://mirrors.tuna.tsinghua.edu.cn/debian
 ARG DEBIAN_SECURITY_MIRROR=http://mirrors.tuna.tsinghua.edu.cn/debian-security
@@ -25,21 +28,16 @@ RUN sed -i \
     && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update \
     && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ca-certificates git python3 python3-venv ripgrep fd-find tigervnc-standalone-server tigervnc-common xfwm4 xfce4-settings xfdesktop4 xfce4-panel dbus-x11 xauth x11-utils x11-xserver-utils x11-xkb-utils fonts-dejavu-core fonts-noto-cjk libnss3 libatk-bridge2.0-0 libgbm1 libasound2 \
     && ln -sf /usr/bin/fdfind /usr/local/bin/fd \
-    && python3 -m venv /opt/mempalace \
-    && /opt/mempalace/bin/pip install --no-cache-dir --timeout 30 --retries 3 --index-url "${PIP_INDEX_URL}" --upgrade pip \
-    && /opt/mempalace/bin/pip install --no-cache-dir --timeout 30 --retries 3 --index-url "${PIP_INDEX_URL}" mempalace \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
 ENV NODE_ENV=production \
     PINORY_HOME=/data \
-    PINORY_RUNTIME_DIR=/data/runtime \
+    PINORY_RUNTIME_DIR=/app/runtime \
     PINORY_HOST=0.0.0.0 \
     PINORY_PORT=30143 \
     PI_OFFLINE=1 \
     PI_SKIP_VERSION_CHECK=1
-
-ENV PATH="/opt/mempalace/bin:/usr/bin:${PATH}"
 
 COPY --from=build /app/build ./build
 COPY --from=build /app/resources ./resources
@@ -50,14 +48,18 @@ COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/README.md ./README.md
 COPY docker/entrypoint.sh /usr/local/bin/pinory-entrypoint
 
-RUN --mount=type=bind,from=build,source=/app/tests/verification/verify-production-apps.mjs,target=/tmp/verify-production-apps.mjs \
-    node /tmp/verify-production-apps.mjs --runtime-root /app
+# MemPalace dependencies belong to its package, never the public interpreter PATH.
+RUN python3 -m pip install --no-cache-dir --timeout 30 --retries 3 --index-url "${PIP_INDEX_URL}" \
+    --target /app/resources/extensions/mempalace/vendor/Lib/site-packages 'mempalace==3.4.0'
+
+RUN --mount=type=bind,from=build,source=/app/tests/verification,target=/app/tests/verification \
+    node /app/tests/verification/verify-production-apps.mjs --runtime-root /app
 
 RUN chmod +x /usr/local/bin/pinory-entrypoint \
     && groupadd --gid 65532 pinory \
     && useradd --uid 65532 --gid 65532 --home-dir /tmp --no-create-home pinory
 
-VOLUME ["/data"]
+VOLUME ["/data", "/app/runtime"]
 EXPOSE 30143
 ENTRYPOINT ["pinory-entrypoint"]
 
