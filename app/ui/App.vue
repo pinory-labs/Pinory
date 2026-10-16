@@ -1512,9 +1512,9 @@
                             <input v-model.number="selectedModelDraft.maxTokens" type="number" min="1" step="1" :placeholder="selectedModelDraft.catalog?.maxTokens ? '自动 · ' + selectedModelDraft.catalog.maxTokens : '自动 · 资料未知'" />
                           </label>
                         </div>
+                        <p v-if="selectedModelDraft.reasoning" class="settings-note">思考等级：{{ selectedModelThinkingSummary }}。在聊天输入框中选择；请求参数自动适配接口。</p>
                         <p class="settings-note">上下文窗口决定自动总结时机：快满时，Pi 会自动总结，无需另设阈值。单次回复输出上限控制一次回复的长度。这两项留空时使用模型资料中的默认值。</p>
                         <p v-if="selectedModelCapabilityState.reasoning === null || selectedModelCapabilityState.vision === null" class="settings-note">缺少能力资料时使用保守默认；可获取模型目录或手动指定。</p>
-                        <p v-if="selectedModelDraft.reasoning" class="settings-note">思考等级：{{ selectedModelThinkingSummary }}。在聊天输入框中选择；请求参数自动适配接口。</p>
                         <details class="capability-advanced-panel">
                           <summary>高级设置</summary>
                           <p class="settings-note">通常使用自动设置。特殊代理需要时可覆盖；已有手动配置会继续保留。</p>
@@ -1536,9 +1536,10 @@
                                   <option v-for="item in sessionAffinityOptions" :key="item.id || 'default'" :value="item.id">{{ item.label }}</option>
                                 </select>
                               </label>
-                              <label title="只对已确认支持提示词缓存的模型生效；默认只在当前会话内复用，减少重复输入。">
-                                <input v-model="selectedModelDraft.promptCacheKey" type="checkbox" /> 提示词缓存（推荐）
+                              <label title="只有确认模型支持 prompt_cache_key 时才勾选；未知或自定义服务保持关闭。">
+                                <input v-model="selectedModelDraft.promptCacheKey" type="checkbox" /> 发送提示词缓存键
                               </label>
+                              <p class="settings-note">已确认支持的模型默认勾选；未知或自定义服务默认关闭。开启后只在当前会话内复用缓存。</p>
                               <label v-if="selectedModelDraft.promptCacheKey" title="当前会话最稳妥；跨会话会复用相同的系统提示和工具前缀，只有确认没有用户或租户专属内容时才使用。">
                                 缓存使用范围
                                 <select v-model="selectedModelDraft.promptCacheKeyScope">
@@ -1554,7 +1555,7 @@
                                   <option value="long">长缓存（可能增加费用）</option>
                                 </select>
                               </label>
-                              <p class="settings-note">默认规则：确认支持的模型使用“仅当前会话”；不确定的自定义服务保持关闭。跨会话复用和长缓存不会自动开启。</p>
+                              <p class="settings-note">跨会话复用和长缓存不会自动开启；只有确认服务商支持并确认没有用户或租户专属内容时才手动开启。</p>
                               <label v-if="selectedModelUsesOpenAICompletions">
                                 输出长度字段
                                 <select v-model="selectedModelDraft.maxTokensField">
