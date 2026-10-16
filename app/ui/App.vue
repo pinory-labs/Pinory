@@ -1516,7 +1516,7 @@
                         <p v-if="selectedModelCapabilityState.reasoning === null || selectedModelCapabilityState.vision === null" class="settings-note">缺少能力资料时使用保守默认；可获取模型目录或手动指定。</p>
                         <p v-if="selectedModelDraft.reasoning" class="settings-note">思考等级：{{ selectedModelThinkingSummary }}。在聊天输入框中选择；请求参数自动适配接口。</p>
                         <details class="capability-advanced-panel">
-                          <summary>手动兼容覆盖</summary>
+                          <summary>高级设置</summary>
                           <p class="settings-note">通常使用自动设置。特殊代理需要时可覆盖；已有手动配置会继续保留。</p>
                           <div class="model-card-options model-compat-grid">
                             <label title="请求上游严格按工具 Schema 生成参数。默认关闭，不影响本地参数校验。">

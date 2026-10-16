@@ -374,7 +374,7 @@ strictTools
 
 ## 严格工具参数
 
-模型管理器“手动兼容覆盖”中的“严格工具参数（可选）”按实际 API 控制 Pi 的 strict 工具兼容字段：OpenAI/Google 写入 `compat.supportsStrictMode`，Anthropic 写入 `compat.supportsStrictTools`。默认关闭，因为接口兼容不代表代理会接受 JSON Schema strict 工具；只有模型和代理都经过验证后才启用。
+模型管理器“高级设置”中的“严格工具参数（可选）”按实际 API 控制 Pi 的 strict 工具兼容字段：OpenAI/Google 写入 `compat.supportsStrictMode`，Anthropic 写入 `compat.supportsStrictTools`。默认关闭，因为接口兼容不代表代理会接受 JSON Schema strict 工具；只有模型和代理都经过验证后才启用。
 
 启用后，Pinory 自有且 Schema 固定的 `turn_plan`、图片/视频/语音能力工具和延迟工具搜索使用 `strict: prefer`。支持约束采样的模型会约束工具参数，不支持时由 Pi 回退到普通工具调用。动态 MCP 工具保持上游 Schema 原样，不自动启用；Pinory 不使用 `strict: require` 或 Grammar。
 
@@ -388,7 +388,7 @@ strictTools
 
 鉴权、消息角色、输出长度字段、会话标识、思考参数格式由协议适配器自动处理，识别供应商类型和实际模型。MiniMax 的 Anthropic 接口自动发送 Bearer，原生 Anthropic 使用 x-api-key；Kimi Code 自动携带应用 User-Agent。国内 Chat Completions 使用对应的输出字段和思考格式。明确的模型或供应商兼容配置优先，自动默认仅在运行时组合，不写回旧文件。
 
-特殊代理的覆盖项集中放在“手动兼容覆盖”：供应商鉴权、供应商消息角色、模型消息角色、思考格式、会话标识、输出长度字段、严格工具参数和等级映射。供应商覆盖会影响其下全部模型；模型消息角色可再次覆盖供应商。角色选择“自动”会清除对应手动覆盖。旧客户端未提交角色选项时保留原配置。
+特殊代理的覆盖项集中放在“高级设置”：供应商鉴权、供应商消息角色、模型消息角色、思考格式、会话标识、提示词缓存、输出长度字段、严格工具参数和等级映射。供应商覆盖会影响其下全部模型；模型消息角色可再次覆盖供应商。角色选择“自动”会清除对应手动覆盖。旧客户端未提交角色选项时保留原配置。
 
 功能模型的技术兼容参数由协议适配器和内部能力描述管理，见上方“参数设置与配置迁移”。
 
