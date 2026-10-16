@@ -1539,6 +1539,13 @@
                               <label title="仅对确认支持 prompt_cache_key 的代理开启；开启后使用当前会话 ID 作为缓存键。">
                                 <input v-model="selectedModelDraft.promptCacheKey" type="checkbox" /> 发送提示词缓存键
                               </label>
+                              <label v-if="selectedModelDraft.promptCacheKey" title="稳定前缀模式只对系统提示和工具 schema 做哈希，不包含用户消息和工具结果，可在相同前缀的会话之间复用缓存。">
+                                缓存键作用域
+                                <select v-model="selectedModelDraft.promptCacheKeyScope">
+                                  <option value="session">当前会话</option>
+                                  <option value="prefix">稳定前缀</option>
+                                </select>
+                              </label>
                               <label>
                                 缓存保留
                                 <select v-model="selectedModelDraft.promptCacheRetention">

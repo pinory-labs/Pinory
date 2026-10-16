@@ -1462,6 +1462,7 @@ export default defineComponent({
         maxTokensField: model.maxTokensField ?? "",
         sessionAffinityFormat: model.sessionAffinityFormat ?? "",
         promptCacheKey: model.promptCacheKey ?? false,
+        promptCacheKeyScope: model.promptCacheKeyScope ?? "session",
         promptCacheRetention: model.promptCacheRetention ?? "",
         strictTools: model.strictTools ?? false,
         input: model.input && model.input.length > 0 ? [...model.input] : ["text"],
@@ -4619,6 +4620,7 @@ export default defineComponent({
             maxTokensField: model.maxTokensField,
             sessionAffinityFormat: model.sessionAffinityFormat,
             promptCacheKey: model.promptCacheKey,
+            promptCacheKeyScope: model.promptCacheKeyScope,
             promptCacheRetention: model.promptCacheRetention,
             testKind: modelTestKind.value
           })

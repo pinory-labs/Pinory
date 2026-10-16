@@ -3282,6 +3282,7 @@ function readModelConfigModels(body: Record<string, unknown>, key: string): UiMo
       maxTokensField: readMaxTokensField(record, "maxTokensField"),
       sessionAffinityFormat: readSessionAffinityFormat(record, "sessionAffinityFormat"),
       promptCacheKey: readOptionalBoolean(record, "promptCacheKey") ?? false,
+      promptCacheKeyScope: record.promptCacheKeyScope === "prefix" ? "prefix" : "session",
       promptCacheRetention: record.promptCacheRetention === "short" || record.promptCacheRetention === "long" ? record.promptCacheRetention : "",
       strictTools: readOptionalBoolean(record, "strictTools") ?? false,
       input: readStringArray(record, "input"),

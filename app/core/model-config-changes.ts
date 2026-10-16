@@ -9,7 +9,7 @@ function runtimeFields(provider: UiModelConfigProvider) {
       input: model.input, contextWindow: model.contextWindow ?? model.catalog?.contextWindow, maxTokens: model.maxTokens ?? model.catalog?.maxTokens,
       thinkingCompat: model.thinkingCompat, thinkingLevelMap: model.thinkingLevelMap, developerRoleMode: model.developerRoleMode,
       maxTokensField: model.maxTokensField, sessionAffinityFormat: model.sessionAffinityFormat,
-      promptCacheKey: model.promptCacheKey, promptCacheRetention: model.promptCacheRetention, strictTools: model.strictTools,
+      promptCacheKey: model.promptCacheKey, promptCacheKeyScope: model.promptCacheKeyScope, promptCacheRetention: model.promptCacheRetention, strictTools: model.strictTools,
       efforts: model.catalog?.efforts, mandatoryReasoning: model.catalog?.mandatoryReasoning
     })).sort((a, b) => a.id.localeCompare(b.id)) };
 }

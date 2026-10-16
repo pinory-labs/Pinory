@@ -1,4 +1,5 @@
-import type { Api, Model, StreamOptions, ModelsRequestTransforms } from '@earendil-works/pi-ai';
+import { createHash } from 'node:crypto';
+import type { Api, Context, Model, StreamOptions, ModelsRequestTransforms } from '@earendil-works/pi-ai';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { resolveChatRequestHeaders, chatProtocolDefaults, hasAutomaticChatHeaders } from '../shared/chat-protocol-defaults.ts';
 import { resolveModelConnection } from '../shared/model-connections.ts';
@@ -6,6 +7,41 @@ import { readModelsConfig, normalizeThinkingLevelMap, type UiModelConfigProvider
 
 const installed = new WeakMap<ModelRuntime, Map<string, UiModelConfigProvider>>();
 const ownedRegistrations = new WeakMap<ModelRuntime, Map<string, ReturnType<ModelRuntime['getRegisteredProviderConfig']>>>();
+
+type PromptCacheKeyScope = 'session' | 'prefix';
+
+function compareCanonicalStrings(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>)
+    .sort(([left], [right]) => compareCanonicalStrings(left, right))
+    .map(([key, item]) => [key, canonicalize(item)]));
+}
+
+function stablePrefixCacheKey(model: Model<Api>, context: Context | undefined): string | undefined {
+  if (!context) return undefined;
+  const systemPrompts: unknown[] = [];
+  if (typeof context.systemPrompt === 'string' && context.systemPrompt.trim()) systemPrompts.push(context.systemPrompt);
+  for (const message of context.messages ?? []) {
+    if (message.role === 'system') systemPrompts.push(message.content);
+  }
+  const tools = Array.isArray(context.tools)
+    ? [...context.tools].sort((left, right) => compareCanonicalStrings(left.name, right.name)).map(tool => canonicalize(tool))
+    : [];
+  if (systemPrompts.length === 0 && tools.length === 0) return undefined;
+  const material = canonicalize({
+    version: 1,
+    route: { api: model.api, baseUrl: model.baseUrl, id: model.id, provider: model.provider },
+    systemPrompts,
+    tools
+  });
+  const digest = createHash('sha256').update(JSON.stringify(material)).digest('hex');
+  return `pc_${digest.slice(0, 61)}`;
+}
 
 function installRequestPolicy(runtime: ModelRuntime, providers: Map<string, UiModelConfigProvider>) {
   // Extension stream callbacks only handle the supplier's default API. This public
@@ -25,30 +61,32 @@ function installRequestPolicy(runtime: ModelRuntime, providers: Map<string, UiMo
       }
     } as T;
   };
-  const preparePromptCache = <T extends (StreamOptions & ModelsRequestTransforms) | undefined>(model: Model<Api>, options: T): T => {
+  const preparePromptCache = <T extends (StreamOptions & ModelsRequestTransforms) | undefined>(model: Model<Api>, options: T, context?: Context): T => {
     const provider = providers.get(model.provider);
     if (!provider || runtime.getRegisteredProviderConfig(model.provider) !== ownedRegistrations.get(runtime)?.get(model.provider)) return options;
     const declaration = provider.models.find(item => item.id === model.id);
     const sessionId = options?.sessionId;
     const cacheRetention = options?.cacheRetention ?? (declaration?.promptCacheRetention || undefined);
     const cacheKeyConfigured = declaration?.promptCacheKey === true;
-    const hasConfiguredCachePolicy = declaration !== undefined && (cacheRetention !== undefined || sessionId !== undefined);
+    const cacheKeyScope: PromptCacheKeyScope = declaration?.promptCacheKeyScope === 'prefix' ? 'prefix' : 'session';
+    const hasConfiguredCachePolicy = declaration !== undefined && (cacheRetention !== undefined || sessionId !== undefined || cacheKeyConfigured);
     if (!cacheRetention && !(cacheKeyConfigured && sessionId) && !hasConfiguredCachePolicy) return options;
     const next = { ...(options ?? {}) } as StreamOptions & ModelsRequestTransforms;
     if (cacheRetention) next.cacheRetention = cacheRetention;
     const samplingParams = { ...(next.samplingParams ?? {}) };
     if (!Object.hasOwn(samplingParams, "prompt_cache_key")) {
-      samplingParams.prompt_cache_key = cacheKeyConfigured && sessionId && cacheRetention !== "none"
-        ? sessionId.slice(0, 64)
+      const generatedKey = cacheKeyConfigured && cacheRetention !== "none"
+        ? cacheKeyScope === 'prefix' ? stablePrefixCacheKey(model, context) : sessionId?.slice(0, 64)
         : undefined;
+      samplingParams.prompt_cache_key = generatedKey;
     }
     next.samplingParams = samplingParams;
     return next as T;
   };
   const simple = runtime.streamSimple.bind(runtime);
-  runtime.streamSimple = (model, context, options) => simple(model, context, preparePromptCache(model, prepareOptions(model, options)));
+  runtime.streamSimple = (model, context, options) => simple(model, context, preparePromptCache(model, prepareOptions(model, options), context));
   const stream = runtime.stream.bind(runtime);
-  runtime.stream = ((model, context, options) => stream(model, context, preparePromptCache(model, prepareOptions(model, options)))) as ModelRuntime['stream'];
+  runtime.stream = ((model, context, options) => stream(model, context, preparePromptCache(model, prepareOptions(model, options), context))) as ModelRuntime['stream'];
 }
 
 export async function installConfiguredChatAdapters(runtime: ModelRuntime): Promise<void> {

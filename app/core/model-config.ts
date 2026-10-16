@@ -61,6 +61,7 @@ type UiMaxTokensField = "" | "max_completion_tokens" | "max_tokens";
 
 type UiSessionAffinityFormat = "" | "openai" | "openai-nosession" | "openrouter";
 type UiPromptCacheRetention = "" | "short" | "long";
+export type UiPromptCacheKeyScope = "session" | "prefix";
 
 export type UiModelConfigModel = {
   id: string;
@@ -77,6 +78,7 @@ export type UiModelConfigModel = {
   maxTokensField: UiMaxTokensField;
   sessionAffinityFormat: UiSessionAffinityFormat;
   promptCacheKey: boolean;
+  promptCacheKeyScope: UiPromptCacheKeyScope;
   promptCacheRetention: UiPromptCacheRetention;
   strictTools: boolean;
   input: string[];
@@ -308,6 +310,7 @@ export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
       maxTokensField: normalizeMaxTokensField(model.maxTokensField),
       sessionAffinityFormat: normalizeSessionAffinityFormat(model.sessionAffinityFormat),
       promptCacheKey: model.promptCacheKey === true,
+      promptCacheKeyScope: normalizePromptCacheKeyScope(model.promptCacheKeyScope),
       promptCacheRetention: normalizePromptCacheRetention(model.promptCacheRetention),
       strictTools: model.strictTools === true,
       input: normalizeModelInput(model.input),
@@ -763,6 +766,7 @@ function toUiProvider(providerName: string, providerConfig: StoredProviderConfig
       maxTokensField: readMaxTokensField(model.compat),
       sessionAffinityFormat: readSessionAffinityFormat(model.compat),
       promptCacheKey: readPromptCacheKey(model.compat),
+      promptCacheKeyScope: readPromptCacheKeyScope(model.compat),
       promptCacheRetention: readPromptCacheRetention(model.compat),
       strictTools: resolveModelStrictToolSupport(model.api ?? providerConfig.api, model.compat, providerConfig.compat),
       input: vision ? ['text', 'image'] : ['text'],
@@ -1007,6 +1011,7 @@ function mergeStoredModel(existing: StoredModelConfig | undefined, input: UiMode
       input.maxTokensField,
       input.sessionAffinityFormat,
       input.promptCacheKey,
+      input.promptCacheKeyScope,
       input.promptCacheRetention,
       input.strictTools,
       api
@@ -1150,6 +1155,7 @@ function mergeModelCompat(
   maxTokensField: UiMaxTokensField,
   sessionAffinityFormat: UiSessionAffinityFormat,
   promptCacheKey: boolean,
+  promptCacheKeyScope: UiPromptCacheKeyScope,
   promptCacheRetention: UiPromptCacheRetention,
   strictTools: boolean,
   api: string
@@ -1182,6 +1188,8 @@ function mergeModelCompat(
   }
   if (promptCacheKey) base.supportsPromptCacheKey = true;
   else delete base.supportsPromptCacheKey;
+  if (promptCacheKeyScope === "prefix") base.promptCacheKeyScope = "prefix";
+  else delete base.promptCacheKeyScope;
   if (promptCacheRetention) base.promptCacheRetention = promptCacheRetention;
   else delete base.promptCacheRetention;
   delete base.supportsStrictMode;
@@ -1194,6 +1202,10 @@ function readPromptCacheKey(value: JsonValue | undefined): boolean {
   return isRecord(value) && value.supportsPromptCacheKey === true;
 }
 
+function readPromptCacheKeyScope(value: JsonValue | undefined): UiPromptCacheKeyScope {
+  return isRecord(value) && value.promptCacheKeyScope === "prefix" ? "prefix" : "session";
+}
+
 function readPromptCacheRetention(value: JsonValue | undefined): UiPromptCacheRetention {
   return isRecord(value) && (value.promptCacheRetention === "short" || value.promptCacheRetention === "long")
     ? value.promptCacheRetention : "";
@@ -1201,6 +1213,10 @@ function readPromptCacheRetention(value: JsonValue | undefined): UiPromptCacheRe
 
 function normalizePromptCacheRetention(value: unknown): UiPromptCacheRetention {
   return value === "short" || value === "long" ? value : "";
+}
+
+function normalizePromptCacheKeyScope(value: unknown): UiPromptCacheKeyScope {
+  return value === "prefix" ? "prefix" : "session";
 }
 
 function strictToolCompatKey(api: string | undefined): "supportsStrictMode" | "supportsStrictTools" {

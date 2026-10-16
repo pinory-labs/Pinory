@@ -371,6 +371,7 @@ export type ModelConfigModel = {
   maxTokensField: MaxTokensFieldMode;
   sessionAffinityFormat: SessionAffinityFormat;
   promptCacheKey: boolean;
+  promptCacheKeyScope: "session" | "prefix";
   promptCacheRetention: PromptCacheRetention;
   strictTools: boolean;
   input: string[];

@@ -213,6 +213,7 @@ test('prompt cache settings persist and obey overrides across custom OpenAI rout
       models: [
         { id: 'cache-short', compat: { supportsPromptCacheKey: true } },
         { id: 'cache-long', compat: { supportsPromptCacheKey: true, promptCacheRetention: 'long' } },
+        { id: 'cache-prefix', compat: { supportsPromptCacheKey: true, promptCacheKeyScope: 'prefix' } },
         { id: 'cache-disabled' }
       ]
     },
@@ -226,10 +227,12 @@ test('prompt cache settings persist and obey overrides across custom OpenAI rout
   const persisted = readModelsConfig().providers.find(item => item.name === 'proxy')!;
   assert.equal(persisted.models.find(model => model.id === 'cache-short')?.promptCacheKey, true);
   assert.equal(persisted.models.find(model => model.id === 'cache-long')?.promptCacheRetention, 'long');
+  assert.equal(persisted.models.find(model => model.id === 'cache-prefix')?.promptCacheKeyScope, 'prefix');
   const runtime = await ModelRuntime.create({ authPath: join(home, '.pi', 'auth.json'), modelsPath: modelsFile, allowModelNetwork: false });
   await installConfiguredChatAdapters(runtime);
   const short = runtime.getModel('proxy', 'cache-short')!;
   const long = runtime.getModel('proxy', 'cache-long')!;
+  const prefix = runtime.getModel('proxy', 'cache-prefix')!;
   const disabled = runtime.getModel('proxy', 'cache-disabled')!;
   const responseLong = runtime.getModel('responseProxy', 'cache-response-long')!;
   const requests: { url: string; body: Record<string, unknown> }[] = [];
@@ -249,8 +252,23 @@ test('prompt cache settings persist and obey overrides across custom OpenAI rout
     await runtime.completeSimple(short, context, { sessionId: 'x'.repeat(80), maxTokens: 8 }).catch(() => undefined);
     await runtime.completeSimple(disabled, context, { sessionId: 'disabled-by-default-session', maxTokens: 8 }).catch(() => undefined);
     await runtime.completeSimple(responseLong, context, { sessionId: 'response-cache-session', maxTokens: 8 }).catch(() => undefined);
+    const prefixContext = {
+      systemPrompt: 'Stable system prompt',
+      tools: [
+        { name: 'lookup', description: 'Look up a value', parameters: { type: 'object', properties: { value: { type: 'string' } } } },
+        { name: 'search', description: 'Search values', parameters: { properties: {}, type: 'object' } }
+      ],
+      messages: [{ role: 'user' as const, content: 'first request', timestamp: Date.now() }]
+    };
+    await runtime.completeSimple(prefix, prefixContext, { sessionId: 'prefix-session-a', maxTokens: 8 }).catch(() => undefined);
+    await runtime.completeSimple(prefix, {
+      ...prefixContext,
+      tools: [...prefixContext.tools].reverse().map(tool => ({ ...tool, parameters: { properties: tool.parameters.properties, type: tool.parameters.type } })),
+      messages: [{ role: 'user' as const, content: 'second request', timestamp: Date.now() }]
+    }, { sessionId: 'prefix-session-b', maxTokens: 8 }).catch(() => undefined);
+    await runtime.completeSimple(prefix, { ...prefixContext, systemPrompt: 'Changed system prompt' }, { sessionId: 'prefix-session-c', maxTokens: 8 }).catch(() => undefined);
   } finally { globalThis.fetch = originalFetch; }
-  assert.equal(requests.length, 8);
+  assert.equal(requests.length, 11);
   assert.equal(requests[0]!.body.prompt_cache_key, 'stable-cache-session');
   assert.equal(requests[0]!.body.prompt_cache_retention, undefined);
   assert.equal(requests[1]!.body.prompt_cache_key, 'stable-cache-session');
@@ -265,6 +283,9 @@ test('prompt cache settings persist and obey overrides across custom OpenAI rout
   assert.equal(requests[7]!.url, 'https://responses-cache-proxy.example/v1/responses');
   assert.equal(requests[7]!.body.prompt_cache_key, 'response-cache-session');
   assert.equal(requests[7]!.body.prompt_cache_retention, '24h');
+  assert.match(String(requests[8]!.body.prompt_cache_key), /^pc_[0-9a-f]{61}$/);
+  assert.equal(requests[8]!.body.prompt_cache_key, requests[9]!.body.prompt_cache_key, 'stable prefix keys ignore session and user messages');
+  assert.notEqual(requests[9]!.body.prompt_cache_key, requests[10]!.body.prompt_cache_key, 'system prompt changes invalidate prefix keys');
 });
 
 test('chat settings save and adapter refresh preserve native image and classifier registrations', async () => {
