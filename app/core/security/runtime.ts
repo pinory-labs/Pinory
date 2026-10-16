@@ -19,8 +19,10 @@ const runtimes = new Map<string, SecurityRuntime>();
 export function getSecurityRuntime(projectDir: string, settings?: ProjectRuntimeSettings): SecurityRuntime {
   const key = process.platform === "win32" ? projectDir.toLowerCase() : projectDir;
   const existing = runtimes.get(key);
-  const policy = createProjectSecurityPolicy(projectDir, settings ?? readProjectRuntimeSettings(projectDir));
+  const runtimeSettings = settings ?? readProjectRuntimeSettings(projectDir);
+  const policy = createProjectSecurityPolicy(projectDir, runtimeSettings);
   if (existing) {
+    existing.approvals.setDefaultTimeout(runtimeSettings.approvalTimeoutMs);
     if (JSON.stringify(existing.broker.getPolicy()) !== JSON.stringify(policy)) {
       existing.broker.setPolicy(policy);
       existing.approvals.recheck(policy.approvalMode !== "off");
@@ -34,7 +36,7 @@ export function getSecurityRuntime(projectDir: string, settings?: ProjectRuntime
     grantStore: createJsonGrantStore(join(securityDir, `${fingerprint}.grants.json`)),
     audit: createJsonlAuditSink(join(securityDir, `${fingerprint}.audit.jsonl`))
   });
-  const runtime = { broker, approvals: new ApprovalQueue(broker) };
+  const runtime = { broker, approvals: new ApprovalQueue(broker, runtimeSettings.approvalTimeoutMs) };
   runtimes.set(key, runtime);
   return runtime;
 }

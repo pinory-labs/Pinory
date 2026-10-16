@@ -42,11 +42,17 @@ export type ApprovalRequest = {
 export class ApprovalQueue {
   private readonly pending = new Map<string, ApprovalRequest>();
   private readonly broker: CapabilityBroker;
-  private readonly defaultTimeoutMs: number;
+  private defaultTimeoutMs: number;
 
   constructor(broker: CapabilityBroker, defaultTimeoutMs = DEFAULT_USER_WAIT_MS) {
     this.broker = broker;
     this.defaultTimeoutMs = defaultTimeoutMs;
+  }
+
+  setDefaultTimeout(timeoutMs: number): void {
+    const normalized = userWaitTimeout(timeoutMs);
+    if (normalized === null) throw new Error("Approval timeout must be finite");
+    this.defaultTimeoutMs = normalized;
   }
 
   list(): Array<Pick<ApprovalRequest, "id" | "request" | "createdAt" | "expiresAt" | "decisionReason">> {

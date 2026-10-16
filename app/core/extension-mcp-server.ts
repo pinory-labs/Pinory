@@ -1,7 +1,6 @@
 import { discoverExtensionResources } from "./extension-discovery.ts";
 import { agentDir } from "./paths.ts";
 import { resolveExtensionRuntimeEntry } from "./extension-assets.ts";
-import { readProjectRuntimeSettings } from "./project-settings.ts";
 import { fetchExtensionModule } from "./extension-module-host.ts";
 import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
 import { pathKey } from "./path-utils.ts";
@@ -19,8 +18,6 @@ export function extensionMcpFetch(config: UiMcpServerConfig, execution: McpExecu
     if (!declared) throw new Error("MCP module is not declared by its owning extension");
     const parent = currentSecurityContext(), constraints = execution.constraints ?? parent?.constraints;
     if (parent && pathKey(parent.projectDir) !== pathKey(projectDir)) throw new Error("MCP request belongs to another project");
-    const profile = readProjectRuntimeSettings(projectDir).executionProfile;
-    if (profile === "isolated-strict" || constraints?.runner && !["local", "restricted-local"].includes(constraints.runner)) throw new Error("Package MCP cannot run in the host when strict isolation is required; use a managed stdio server");
     const path = resolveExtensionRuntimeEntry(resource.path, declared.entry!).entryPath;
     const chain = [...(parent?.chain ?? []), { kind, id: resource.manifest.id }];
     const request = new Request(input instanceof Request ? input : String(input), init);
@@ -28,7 +25,8 @@ export function extensionMcpFetch(config: UiMcpServerConfig, execution: McpExecu
       sessionId: parent ? parent.sessionId : execution.sessionId, taskId: parent ? parent.taskId : execution.taskId,
       signal: parent?.signal ? AbortSignal.any([parent.signal, request.signal]) : request.signal }, () => fetchExtensionModule({
       projectDir, packagePath: resource.path, extensionId: resource.manifest.id, extensionKind: kind,
-      entry: path, handler: declared.handler!, mode: "mcp", context: currentSecurityContext()!
+      entry: path, handler: declared.handler!, mode: "mcp", context: currentSecurityContext()!,
+      boundary: { directoryAccess: resource.manifest.directoryAccess, dataScopes: resource.manifest.dataScopes }
     }, request));
   };
 }

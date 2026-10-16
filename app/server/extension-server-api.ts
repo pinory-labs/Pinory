@@ -28,7 +28,9 @@ export async function callExtensionServerApi(options: {
     options.validate?.();
     return await callExtensionModuleJson({ projectDir: options.projectDir, extensionId: options.extensionId, extensionKind: kind,
       packagePath: binding.packagePath, apiId: options.apiId, entry: binding.entryPath, handler: binding.api.handler,
-      mode: "json", context: execution }, options.body);
+      mode: "json", context: execution,
+      boundary: { directoryAccess: options.boundary?.directoryAccess ?? binding.directoryAccess,
+        dataScopes: options.boundary?.dataScopes ?? binding.dataScopes } }, options.body);
   });
 }
 
@@ -58,7 +60,9 @@ export async function callExtensionHttpApi(options: {
     execution.signal?.throwIfAborted();
     await forwardExtensionHttp({ projectDir: options.projectDir, extensionId: options.extensionId, extensionKind: kind,
       packagePath: binding.packagePath, apiId: options.apiId, entry: binding.entryPath, handler: binding.api.handler,
-      mode: "http", context: execution, onResourcesChanged: options.onResourcesChanged }, options.request, options.response, options.url);
+      mode: "http", context: execution, boundary: { directoryAccess: options.boundary?.directoryAccess ?? binding.directoryAccess,
+        dataScopes: options.boundary?.dataScopes ?? binding.dataScopes },
+      onResourcesChanged: options.onResourcesChanged }, options.request, options.response, options.url);
   });
 }
 
@@ -80,7 +84,6 @@ function serverApiExecutionContext(options: {
       extensionDataScopes: options.boundary?.dataScopes ?? binding.dataScopes,
       extensionInstallationScope: binding.installationScope, extensionId: options.extensionId, extensionKind: kind
     }, settings);
-    assertHostExecution(settings.executionProfile === "isolated-strict" ? "isolated-strict" : request.constraints?.runner);
     return { ...parent, projectDir: options.projectDir, chain: request.chain, constraints: request.constraints, signal: request.signal };
   });
 }
@@ -96,10 +99,4 @@ function findExtensionServerApi(projectDir: string, id: string, apiId: string, k
 
 export async function invalidateExtensionServerApiModules(extensionPath: string): Promise<void> {
   await disposeExtensionModules(extensionPath);
-}
-
-function assertHostExecution(runner: string | undefined): void {
-  if (runner && ["isolated-strict", "container", "linux-sandbox", "macos-sandbox", "windows-sandbox"].includes(runner)) {
-    throw new Error("Extension server API requires a host runtime; this project's isolation policy does not permit it");
-  }
 }

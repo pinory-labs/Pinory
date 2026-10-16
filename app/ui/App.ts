@@ -398,6 +398,8 @@ export default defineComponent({
     const secretApprovalStatus = ref<SecretApprovalStatus>({ requiresUnlock: false });
     const secretApprovalBusy = ref(false);
     const secretApprovalError = ref("");
+    const secretApprovalNotice = ref("");
+    let secretApprovalNoticeTimer: number | null = null;
     const secretApprovalPluginLabel = computed(() => resources.value.find((resource) => resource.pluginId === secretApprovalRequest.value?.pluginId)?.manifest?.name ?? secretApprovalRequest.value?.pluginId ?? "插件");
     const promptFiles = ref<PromptFile[]>([]);
     const configSummary = ref<ConfigSummary | null>(null);
@@ -427,6 +429,7 @@ export default defineComponent({
     const directoryRestriction = ref<DirectoryRestrictionMode>("unrestricted");
     const executionProfile = ref<ConfigSummary["executionProfile"]>("trusted-local");
     const approvalMode = ref<ConfigSummary["approvalMode"]>("smart");
+    const approvalTimeoutMs = ref<ConfigSummary["approvalTimeoutMs"]>(60_000);
     const isSavingExecutionPolicy = ref(false);
     const executionPolicyDirty = ref(false);
     let executionPolicyRevision = 0;
@@ -1408,7 +1411,7 @@ export default defineComponent({
       { label: "输出", value: formatStat(reportedSessionStats.value.tokens.output) },
       {
         label: "缓存命中率",
-        value: formatCacheHitRate(reportedSessionStats.value.tokens.input, reportedSessionStats.value.tokens.cacheRead)
+        value: formatCacheHitRate(reportedSessionStats.value.tokens.input, reportedSessionStats.value.tokens.cacheRead, reportedSessionStats.value.tokens.cacheWrite)
       },
       { label: "上下文", value: formatContextPercent(currentSessionContextPercent.value) }
     ]);
@@ -1458,6 +1461,8 @@ export default defineComponent({
         developerRoleMode: model.developerRoleMode ?? "inherit",
         maxTokensField: model.maxTokensField ?? "",
         sessionAffinityFormat: model.sessionAffinityFormat ?? "",
+        promptCacheKey: model.promptCacheKey ?? false,
+        promptCacheRetention: model.promptCacheRetention ?? "",
         strictTools: model.strictTools ?? false,
         input: model.input && model.input.length > 0 ? [...model.input] : ["text"],
         cost: {
@@ -3417,7 +3422,7 @@ export default defineComponent({
       const preservePolicy = executionPolicyDirty.value || policyRevision !== executionPolicyRevision;
       const previousPolicy = configSummary.value;
       configSummary.value = data;
-      if (preservePolicy && previousPolicy) configSummary.value = { ...data, directoryRestriction: previousPolicy.directoryRestriction, executionProfile: previousPolicy.executionProfile, approvalMode: previousPolicy.approvalMode };
+      if (preservePolicy && previousPolicy) configSummary.value = { ...data, directoryRestriction: previousPolicy.directoryRestriction, executionProfile: previousPolicy.executionProfile, approvalMode: previousPolicy.approvalMode, approvalTimeoutMs: previousPolicy.approvalTimeoutMs };
       if (preservePolicy && previousPolicy) {
         directoryRestriction.value = previousPolicy.directoryRestriction;
       } else {
@@ -3426,6 +3431,7 @@ export default defineComponent({
       if (!preservePolicy) {
         executionProfile.value = data.executionProfile;
         approvalMode.value = data.approvalMode;
+        approvalTimeoutMs.value = data.approvalTimeoutMs;
       }
     }
 
@@ -4612,6 +4618,8 @@ export default defineComponent({
             developerRoleMode: model.developerRoleMode === "inherit" ? providerDeveloperRoleMode.value : model.developerRoleMode,
             maxTokensField: model.maxTokensField,
             sessionAffinityFormat: model.sessionAffinityFormat,
+            promptCacheKey: model.promptCacheKey,
+            promptCacheRetention: model.promptCacheRetention,
             testKind: modelTestKind.value
           })
         });
@@ -5235,8 +5243,8 @@ export default defineComponent({
       return `${Math.round(value)}%`;
     }
 
-    function formatCacheHitRate(input: number, cacheRead: number) {
-      const totalInput = input + cacheRead;
+    function formatCacheHitRate(input: number, cacheRead: number, cacheWrite: number) {
+      const totalInput = input + cacheRead + cacheWrite;
       if (totalInput <= 0) return "0%";
       return `${Math.round((cacheRead / totalInput) * 100)}%`;
     }
@@ -6413,20 +6421,22 @@ export default defineComponent({
             projectId,
             directoryRestriction: directoryRestriction.value,
             executionProfile: executionProfile.value,
-            approvalMode: approvalMode.value
+            approvalMode: approvalMode.value,
+            approvalTimeoutMs: approvalTimeoutMs.value
           })
         });
         const data = (await response.json().catch(() => ({}))) as Partial<ConfigSummary> & { error?: string };
-        if (!response.ok || data.error || !data.directoryRestriction || !data.executionProfile || !data.approvalMode) {
+        if (!response.ok || data.error || !data.directoryRestriction || !data.executionProfile || !data.approvalMode || !data.approvalTimeoutMs) {
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
         if (projectId !== activeProjectId.value) return;
         executionPolicyRevision++; executionPolicyDirty.value = false;
         executionProfile.value = data.executionProfile;
         approvalMode.value = data.approvalMode;
+        approvalTimeoutMs.value = data.approvalTimeoutMs;
         directoryRestriction.value = data.directoryRestriction;
         if (configSummary.value) {
-          configSummary.value = { ...configSummary.value, directoryRestriction: data.directoryRestriction, executionProfile: data.executionProfile, approvalMode: data.approvalMode };
+          configSummary.value = { ...configSummary.value, directoryRestriction: data.directoryRestriction, executionProfile: data.executionProfile, approvalMode: data.approvalMode, approvalTimeoutMs: data.approvalTimeoutMs };
         }
         notice.value = "当前项目的访问范围和 AI 操作权限已保存。";
       } catch (error) {
@@ -7386,14 +7396,37 @@ export default defineComponent({
       secretConfirmationTimer = window.setTimeout(() => void pollSecretConfirmations(), delayMs);
     }
 
-    function clearSecretApproval() {
+    function showSecretApprovalExpiryNotice() {
+      secretApprovalNotice.value = "审批已过期，操作未执行。请重新发起。";
+      if (secretApprovalNoticeTimer !== null) window.clearTimeout(secretApprovalNoticeTimer);
+      secretApprovalNoticeTimer = window.setTimeout(() => {
+        secretApprovalNotice.value = "";
+        secretApprovalNoticeTimer = null;
+      }, 8_000);
+    }
+
+    function dismissSecretApprovalNotice() {
+      if (secretApprovalNoticeTimer !== null) window.clearTimeout(secretApprovalNoticeTimer);
+      secretApprovalNoticeTimer = null;
+      secretApprovalNotice.value = "";
+    }
+
+    function isSecretApprovalExpired(request: PendingSecretRequest | null | undefined) {
+      return Boolean(request?.expiresAt && Date.parse(request.expiresAt) <= Date.now());
+    }
+
+    function clearSecretApproval(expired = false) {
       secretApprovalRevision += 1;
       secretApprovalRequest.value = null;
       secretApprovalStatus.value = { requiresUnlock: false };
       secretApprovalError.value = "";
+      if (expired) showSecretApprovalExpiryNotice();
     }
 
-    watch([activeProjectId, authAuthenticated], clearSecretApproval, { flush: "sync" });
+    watch([activeProjectId, authAuthenticated], () => {
+      clearSecretApproval();
+      dismissSecretApprovalNotice();
+    }, { flush: "sync" });
 
     async function submitSecretApproval(approved: boolean, password = "", scope = "once") {
       const pending = secretApprovalRequest.value;
@@ -7408,7 +7441,8 @@ export default defineComponent({
           method: "POST", headers: { "Content-Type": "application/json" }, body
         });
         if (secretApprovalRequest.value?.id !== pending.id) return;
-        if (response.ok || response.status === 404 || response.status === 410) clearSecretApproval();
+        if (response.ok || response.status === 404) clearSecretApproval();
+        else if (response.status === 410) clearSecretApproval(isSecretApprovalExpired(pending));
         else {
           const payload = await response.json() as { error?: string };
           secretApprovalError.value = payload.error || "授权失败，请重试。";
@@ -7427,7 +7461,7 @@ export default defineComponent({
 
     async function pollSecretConfirmations() {
       secretConfirmationTimer = null;
-      if (secretApprovalRequest.value?.expiresAt && Date.parse(secretApprovalRequest.value.expiresAt) <= Date.now()) clearSecretApproval();
+      if (isSecretApprovalExpired(secretApprovalRequest.value)) clearSecretApproval(true);
       const projectId = activeProjectId.value;
       // Pending requests are authoritative; Apps and host services need not appear in the plugin list.
       if (secretConfirmationPollBusy || secretApprovalBusy.value || document.visibilityState !== "visible" || !projectId || (authRequired.value && !authAuthenticated.value)) {
@@ -7444,15 +7478,27 @@ export default defineComponent({
         if (projectId !== activeProjectId.value || approvalRevision !== secretApprovalRevision) return;
         const requests = payload.requests ?? [];
         const request = requests.find((item) => item.id === secretApprovalRequest.value?.id) ?? requests[0];
-        if (!request) { clearSecretApproval(); return; }
+        if (!request) {
+          clearSecretApproval(isSecretApprovalExpired(secretApprovalRequest.value));
+          return;
+        }
+        if (isSecretApprovalExpired(request)) {
+          clearSecretApproval(true);
+          return;
+        }
         const detail = await fetch(apiUrl(`/api/secrets/pending/${encodeURIComponent(request.id)}?projectId=${encodeURIComponent(projectId)}`), { cache: "no-store" });
         if (projectId !== activeProjectId.value || approvalRevision !== secretApprovalRevision || secretApprovalBusy.value) return;
         if (!detail.ok) {
-          if ([401, 404, 410].includes(detail.status)) clearSecretApproval();
+          if (detail.status === 401 || detail.status === 404) clearSecretApproval();
+          else if (detail.status === 410) clearSecretApproval(isSecretApprovalExpired(request) || isSecretApprovalExpired(secretApprovalRequest.value));
           return;
         }
         const state = await detail.json() as { request: PendingSecretRequest; providerStatus: SecretApprovalStatus };
         if (projectId !== activeProjectId.value || approvalRevision !== secretApprovalRevision || secretApprovalBusy.value) return;
+        if (isSecretApprovalExpired(state.request)) {
+          clearSecretApproval(true);
+          return;
+        }
         if (secretApprovalRequest.value?.id !== state.request.id) secretApprovalError.value = "";
         secretApprovalRequest.value = state.request;
         secretApprovalStatus.value = state.providerStatus;
@@ -7470,6 +7516,7 @@ export default defineComponent({
       computed(() => isStreaming.value));
     provide(securityApprovalsKey, securityQueue);
     const securityPendingCount = computed(() => securityQueue.approvals.value.length);
+    const securityApprovalNotice = computed(() => securityQueue.notice.value);
     const securityPlugins = computed(() => Object.fromEntries(resources.value.flatMap(resource => {
       const id = resource.pluginId || resource.manifest?.id;
       return id ? [[id, resource.manifest?.name || id]] : [];
@@ -7525,6 +7572,7 @@ export default defineComponent({
       if (secretConfirmationTimer !== null) {
         window.clearTimeout(secretConfirmationTimer);
       }
+      dismissSecretApprovalNotice();
       stopStreamStatsRefresh();
       cancelTurnPlanClear();
       stopColumnResize();
@@ -7538,7 +7586,10 @@ export default defineComponent({
       secretApprovalStatus,
       secretApprovalBusy,
       secretApprovalError,
+      secretApprovalNotice,
+      dismissSecretApprovalNotice,
       secretApprovalPluginLabel,
+      securityApprovalNotice,
       submitSecretApproval,
       approveSecret,
       activeDialog,
@@ -7809,8 +7860,10 @@ export default defineComponent({
       directoryRestriction,
       executionProfile,
       approvalMode,
+      approvalTimeoutMs,
       directoryRestrictionOptions,
       isSavingExecutionPolicy,
+      executionPolicyDirty,
       testingModelKey,
       tools,
       topbarStats,

@@ -795,13 +795,17 @@
               </div>
             </div>
             <div
-              v-if="securityPendingCount || turnPlan || isStreaming || activeBackgroundMediaTask"
+              v-if="securityPendingCount || securityApprovalNotice || secretApprovalNotice || turnPlan || isStreaming || activeBackgroundMediaTask"
               ref="composerStatusStack"
               class="composer-status-stack"
-              :class="{ muted: showJumpToBottom && !securityPendingCount, 'with-approvals': securityPendingCount > 0 }"
+              :class="{ muted: showJumpToBottom && !securityPendingCount && !secretApprovalNotice, 'with-approvals': securityPendingCount > 0 }"
               aria-live="polite"
             >
               <SecurityApprovalPanel pending-only :active-session-id="activeSessionId" :sessions="securitySessions" :plugins="securityPlugins" />
+              <section v-if="secretApprovalNotice" class="composer-approval-expired" role="status">
+                <span>{{ secretApprovalNotice }}</span>
+                <button type="button" class="security-text-button" aria-label="关闭审批提示" @click="dismissSecretApprovalNotice">关闭</button>
+              </section>
               <section v-if="turnPlan" class="composer-turn-plan" :class="{ expanded: isTurnPlanExpanded, finished: turnPlan.finished }">
                 <button
                   class="composer-turn-plan-summary"
@@ -1532,6 +1536,17 @@
                                   <option v-for="item in sessionAffinityOptions" :key="item.id || 'default'" :value="item.id">{{ item.label }}</option>
                                 </select>
                               </label>
+                              <label title="仅对确认支持 prompt_cache_key 的代理开启；开启后使用当前会话 ID 作为缓存键。">
+                                <input v-model="selectedModelDraft.promptCacheKey" type="checkbox" /> 发送提示词缓存键
+                              </label>
+                              <label>
+                                缓存保留
+                                <select v-model="selectedModelDraft.promptCacheRetention">
+                                  <option value="">默认（短缓存）</option>
+                                  <option value="short">短缓存</option>
+                                  <option value="long">长缓存（可能增加写入费用）</option>
+                                </select>
+                              </label>
                               <label v-if="selectedModelUsesOpenAICompletions">
                                 输出长度字段
                                 <select v-model="selectedModelDraft.maxTokensField">
@@ -2060,37 +2075,41 @@
               <div class="manager-layout settings-manager permissions-manager">
                 <section class="manager-detail settings-detail">
                   <div class="settings-section permission-settings-section">
-                    <p class="permissions-project">当前项目 <strong>{{ activeProject.name }}</strong></p>
-                    <p class="permission-settings-intro">这里的设置只回答“AI 最多能访问哪里、哪些操作需要确认”。当前项目只是默认工作位置；文件 App 正在浏览的目录、App/插件/Skill 的私有数据目录，以及某一次操作的确认，都不会改变这里的安全边界。</p>
-                    <label class="field-line wide-field">
-                      访问范围
-                      <select v-model="directoryRestriction" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty">
-                        <option v-for="option in directoryRestrictionOptions" :key="option.id" :value="option.id">{{ option.label }}</option>
-                      </select>
-                    </label>
-                    <p class="settings-note">选择“仅当前项目”后，宿主管理的文件和执行入口受项目目录限制，隔离环境还会继续收窄范围。可信 Node 扩展的直接系统调用需要操作系统隔离才能强制限制。扩展数据按安装层级存放在各自的 `.pi/data` 目录中。</p>
-                    <label class="field-line wide-field">
-                      运行位置
-                      <select v-model="executionProfile" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty">
-                        <option value="trusted-local">这台电脑（适合自己的项目）</option>
-                        <option value="isolated-strict">隔离环境（需要先配置）</option>
-                      </select>
-                    </label>
-                    <label class="field-line wide-field">
-                      哪些操作先问你
-                      <select v-model="approvalMode" aria-describedby="approval-mode-description" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty">
-                        <option value="smart">日常操作自动通过（推荐）</option>
-                        <option value="manual">修改文件、运行命令等先确认</option>
-                        <option value="off">不等待确认，缺少授权就停止</option>
-                        <option value="trusted">完全信任（无需任何审批）</option>
-                      </select>
-                    </label>
-                    <p id="approval-mode-description" class="approval-mode-description">
-                      <template v-if="approvalMode === 'smart'">普通文件读写、命令、外部工具和已启用插件的启动直接通过。后台执行、凭据使用等仍需单独授权；选择隔离环境也遵循这条规则。</template>
-                      <template v-else-if="approvalMode === 'manual'">读取文件无需确认；修改文件、运行命令、调用外部工具、启动扩展等先问你。记住的是此来源的能力类别，目标和参数变化不再询问。</template>
-                      <template v-else-if="approvalMode === 'trusted'">所有能力直接通过，包括后台执行、网络及凭据使用，无需审批。目录范围、隔离环境和凭据库解锁仍分别生效。</template>
-                      <template v-else>允许的操作直接执行；需要确认却没有授权的操作会停止，不弹出审批。适合无人值守任务。</template>
-                    </p>
+                    <div class="permission-header">
+                      <div>
+                        <p class="permissions-project">当前项目</p>
+                        <strong class="permission-project-name">{{ activeProject.name }}</strong>
+                      </div>
+                      <span class="permission-save-state" :class="{ dirty: executionPolicyDirty }">{{ executionPolicyDirty ? '有未保存修改' : '已保存' }}</span>
+                    </div>
+                    <p class="permission-settings-intro">这里分开设置三件事：能访问哪里、在哪里运行、哪些操作需要先问你。应用和扩展的私有数据各自保存。</p>
+                    <div class="permission-control-list">
+                      <section class="permission-control-row">
+                        <div class="permission-control-copy"><span class="permission-step">01</span><div><strong>访问范围</strong><p><template v-if="directoryRestriction === 'project'">文件和命令只能在当前项目目录内使用。</template><template v-else>不限制到当前项目；扩展自己的数据目录和隔离环境仍单独生效。</template></p></div></div>
+                        <label class="permission-control-input"><span class="sr-only">访问范围</span><select v-model="directoryRestriction" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty"><option v-for="option in directoryRestrictionOptions" :key="option.id" :value="option.id">{{ option.label }}</option></select></label>
+                      </section>
+                      <section class="permission-control-row">
+                        <div class="permission-control-copy"><span class="permission-step">02</span><div><strong>运行位置</strong><p><template v-if="executionProfile === 'isolated-strict'">应用、扩展和命令必须在隔离环境中运行；环境不可用时会停止。</template><template v-else>在这台电脑上运行，适合信任的项目；上面的权限设置仍然生效。</template></p></div></div>
+                        <label class="permission-control-input"><span class="sr-only">运行位置</span><select v-model="executionProfile" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty"><option value="trusted-local">这台电脑</option><option value="isolated-strict">严格隔离环境</option></select></label>
+                      </section>
+                      <section class="permission-control-row permission-control-row-approval">
+                        <div class="permission-control-copy"><span class="permission-step">03</span><div><strong>什么时候确认</strong><p id="approval-mode-description" class="approval-mode-description"><template v-if="approvalMode === 'smart'">普通文件读写、命令、外部工具和已启用扩展直接通过；后台任务、密码和密钥仍需单独授权。</template><template v-else-if="approvalMode === 'manual'">读取文件无需确认；修改文件、运行命令、调用外部工具和启动扩展等先问你。</template><template v-else-if="approvalMode === 'trusted'">需要确认的操作直接通过。文件范围、隔离环境和密码密钥库仍按各自设置生效。</template><template v-else>不弹出审批；没有授权的操作会停止，适合无人值守任务。</template></p></div></div>
+                        <label class="permission-control-input"><span class="sr-only">哪些操作先问你</span><select v-model="approvalMode" aria-describedby="approval-mode-description" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty"><option value="smart">日常操作自动通过（推荐）</option><option value="manual">涉及修改或外部操作时确认</option><option value="off">没有授权就停止</option><option value="trusted">完全信任，不确认</option></select></label>
+                      </section>
+                      <section class="permission-control-row">
+                        <div class="permission-control-copy"><span class="permission-step">04</span><div><strong>审批等待时间</strong><p>你未点击时，操作会在此时间后取消，不会自动执行。</p></div></div>
+                        <label class="permission-control-input"><span class="sr-only">审批等待时间</span><select v-model.number="approvalTimeoutMs" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty"><option :value="30_000">30 秒</option><option :value="60_000">1 分钟（推荐）</option><option :value="120_000">2 分钟</option><option :value="300_000">5 分钟</option></select></label>
+                      </section>
+                    </div>
+                    <div class="permission-boundary-panel">
+                      <div class="permission-boundary-heading"><strong>扩展运行位置</strong><span>按你对扩展的信任程度选择</span></div>
+                      <p class="permission-boundary-lead">完全信任的扩展可以直接在本机运行；不熟悉或不完全信任的扩展，建议放进隔离环境。</p>
+                      <div class="permission-boundary-grid">
+                        <div><span class="permission-boundary-label">本机运行</span><p>扩展直接在这台电脑上运行，适合你自己写的或完全信任的扩展。</p></div>
+                        <div><span class="permission-boundary-label">隔离环境</span><p>扩展在单独环境中运行，适合不熟悉或不完全信任的扩展；环境不可用时不会运行。</p></div>
+                        <div><span class="permission-boundary-label">确认操作</span><p>只决定什么时候先问你，不会改变访问范围，也不会自动打开账号、密码或密钥。</p></div>
+                      </div>
+                    </div>
                     <SecurityRunnerSettings :execution-profile="executionProfile" />
                     <SecurityApprovalPanel :active-session-id="activeSessionId" :sessions="securitySessions" :plugins="securityPlugins" />
                   </div>

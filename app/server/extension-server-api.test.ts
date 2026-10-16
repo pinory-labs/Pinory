@@ -9,6 +9,7 @@ const root = mkdtempSync(join(tmpdir(), "pinory-extension-dispatch-"));
 process.env.PINORY_HOME = join(root, "home");
 const { callExtensionServerApi, callExtensionHttpApi } = await import("./extension-server-api.ts");
 const { writeProjectRuntimeSettings } = await import("../core/project-settings.ts");
+const { getRunnerCapabilities } = await import("../core/security/runner.ts");
 const { withSecurityContext } = await import("../core/security/context.ts");
 const { getSecurityRuntime, clearSecurityRuntime } = await import("../core/security/runtime.ts");
 after(async () => { await (await import("../core/extension-module-host.ts")).disposeExtensionModules(); clearSecurityRuntime(); rmSync(root, { recursive: true, force: true }); });
@@ -22,15 +23,15 @@ function fixture(name: string, kind: "app" | "plugin", directoryAccess = "projec
     import {writeFileSync, createReadStream} from "node:fs";
     import {join} from "node:path";
     import {currentSecurityContext} from ${JSON.stringify(contextModule)};
-    writeFileSync(join(${JSON.stringify(projectDir)}, "module-loaded"), "loaded");
     const loadedChain = currentSecurityContext()?.chain;
     export function echo({body, context}) {
       if (body.write) writeFileSync(join(context.projectDir, context.extensionKind + ".txt"), body.value);
+      if (body.markLoaded) writeFileSync(join(context.projectDir, "module-loaded"), "loaded");
       const execution = currentSecurityContext();
       return {kind: context.extensionKind, id: context.extensionId, value: body.value ?? null,
         chain: execution.chain, loadedChain, roots: execution.constraints?.roots ?? null,
         storage: execution.constraints?.extensionStorage ?? null,
-        sessionId: execution.sessionId ?? null, taskId: execution.taskId ?? null, background: execution.background ?? false};
+        sessionId: execution.sessionId ?? null, taskId: execution.taskId ?? null, background: execution.background ?? false, processId: process.pid};
     }
     export async function managed({body, context}) {
       await context.pinory.security.enforceExecution({capability: "file-read", source: "system", resource: body.path,
@@ -120,17 +121,34 @@ for (const kind of ["app", "plugin"] as const) {
     assert.equal(getSecurityRuntime(projectDir).approvals.list().length, 0);
   });
 
-  test(`${kind} strict execution rejects JSON and HTTP before importing host code`, async t => {
+  test(`${kind} strict execution uses a managed Runner or fails closed before importing`, async t => {
     const { projectDir, call } = fixture(`${kind}-strict`, kind);
-    for (const runner of ["container", "linux-sandbox", "macos-sandbox", "windows-sandbox"] as const) {
-      await assert.rejects(withSecurityContext({ projectDir, constraints: { runner } }, () => call("echo")), /isolation policy/);
+    await assert.rejects(withSecurityContext({ projectDir, constraints: { runner: "windows-sandbox" } }, () => call("echo")), /isolation policy/);
+    writeProjectRuntimeSettings(projectDir, { executionProfile: "isolated-strict", approvalMode: "trusted" });
+    const strictAvailable = getRunnerCapabilities().some(item => item.backend === "isolated-strict" && item.available);
+    const strictCall = () => withSecurityContext({ projectDir, constraints: { runner: "restricted-local" } }, () => call("echo", { markLoaded: true }));
+    if (strictAvailable) {
+      const result = await strictCall() as Record<string, unknown>;
+      assert.notEqual(result.processId, process.pid, "strict extension code must run outside the host process");
+      assert.equal(readFileSync(join(projectDir, "module-loaded"), "utf8"), "loaded");
+    } else {
+      await assert.rejects(call("echo", { markLoaded: true }), /isolation policy/);
+      await assert.rejects(strictCall(), /isolation policy/);
+      assert.equal(existsSync(join(projectDir, "module-loaded")), false);
     }
-    writeProjectRuntimeSettings(projectDir, { executionProfile: "isolated-strict" });
-    await assert.rejects(call("echo"), /isolation policy/);
     const url = await httpServer(t, projectDir, kind);
-    const response = await fetch(url);
-    assert.equal(response.status, 400); assert.match(await response.text(), /isolation policy/);
-    assert.equal(existsSync(join(projectDir, "module-loaded")), false);
+    if (strictAvailable) {
+      const bytes = Buffer.from([0, 127, 255, 42]);
+      const uploaded = await fetch(url, { method: "POST", body: bytes, signal: AbortSignal.timeout(5000) });
+      assert.equal(uploaded.status, 200); assert.equal(await uploaded.text(), "saved");
+      const downloaded = await fetch(url, { signal: AbortSignal.timeout(5000) });
+      assert.equal(downloaded.status, 200);
+      assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), bytes);
+    } else {
+      const response = await fetch(url);
+      assert.equal(response.status, 400); assert.match(await response.text(), /isolation policy/);
+      assert.equal(existsSync(join(projectDir, "module-loaded")), false);
+    }
     assert.equal(getSecurityRuntime(projectDir).approvals.list().length, 0);
   });
 

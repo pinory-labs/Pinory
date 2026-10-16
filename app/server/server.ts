@@ -63,7 +63,7 @@ import {
 } from "../core/plugin-manifest.ts";
 import { discoverPluginResources } from "../core/plugin-discovery.ts";
 import type { McpServerPlan } from "../core/mcp-plan.ts";
-import { isApprovalMode, isDirectoryRestrictionMode, isExecutionProfile, readProjectRuntimeSettings, writeProjectRuntimeSettings } from "../core/project-settings.ts";
+import { isApprovalMode, isApprovalTimeoutMs, isDirectoryRestrictionMode, isExecutionProfile, readProjectRuntimeSettings, writeProjectRuntimeSettings } from "../core/project-settings.ts";
 import { applyResourceImport, previewResourceImport, type ResourceImportKind, type ResourceImportScope } from "../core/resource-import.ts";
 import { PluginTransactionError } from "../core/plugin-transaction.ts";
 import { setExtensionLifecycleCoordinator } from "../core/extension-lifecycle-coordinator.ts";
@@ -1090,7 +1090,12 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       sendJson(response, 400, { error: "approvalMode 必须是 smart、manual、off 或 trusted" });
       return;
     }
-    const settings = writeProjectRuntimeSettings(project.path, { directoryRestriction, executionProfile, approvalMode });
+    const approvalTimeoutMs = readOptionalNumber(body, "approvalTimeoutMs");
+    if (approvalTimeoutMs !== undefined && !isApprovalTimeoutMs(approvalTimeoutMs)) {
+      sendJson(response, 400, { error: "approvalTimeoutMs 必须是 10000 到 300000 之间的整数" });
+      return;
+    }
+    const settings = writeProjectRuntimeSettings(project.path, { directoryRestriction, executionProfile, approvalMode, approvalTimeoutMs });
     getSecurityRuntime(project.path, settings);
     await invalidateRpcSessions();
     sendJson(response, 200, settings);
@@ -3045,6 +3050,7 @@ function readConfigSummary(projectDir: string): UiConfigSummary {
     directoryRestriction: runtimeSettings.directoryRestriction,
     executionProfile: runtimeSettings.executionProfile,
     approvalMode: runtimeSettings.approvalMode,
+    approvalTimeoutMs: runtimeSettings.approvalTimeoutMs,
     globalSettingsPath: globalSettingsFile,
     projectSettingsPath,
     modelsPath: globalModelsFile,
@@ -3275,6 +3281,8 @@ function readModelConfigModels(body: Record<string, unknown>, key: string): UiMo
       developerRoleMode: readDeveloperRoleMode(record, "developerRoleMode"),
       maxTokensField: readMaxTokensField(record, "maxTokensField"),
       sessionAffinityFormat: readSessionAffinityFormat(record, "sessionAffinityFormat"),
+      promptCacheKey: readOptionalBoolean(record, "promptCacheKey") ?? false,
+      promptCacheRetention: record.promptCacheRetention === "short" || record.promptCacheRetention === "long" ? record.promptCacheRetention : "",
       strictTools: readOptionalBoolean(record, "strictTools") ?? false,
       input: readStringArray(record, "input"),
       cost: readModelTokenCost(record, "cost"),

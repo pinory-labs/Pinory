@@ -1,5 +1,5 @@
 <template>
-  <section v-if="!pendingOnly || approvals.length" class="security-approval-panel" :class="{ 'chat-approvals': pendingOnly, expanded }" aria-label="等待你确认">
+  <section v-if="!pendingOnly || approvals.length || notice" class="security-approval-panel" :class="{ 'chat-approvals': pendingOnly, expanded }" aria-label="等待你确认">
     <div v-if="approvals.length" class="approval-notice">
       <span class="approval-dot" aria-hidden="true"></span>
       <div class="approval-notice-text" role="status">
@@ -7,6 +7,10 @@
         <span :title="sourceLabel(selected!.request) + ' · ' + actionLabel(selected!.request)">{{ sourceLabel(selected!.request) }} · {{ actionLabel(selected!.request) }}</span>
       </div>
       <button type="button" class="security-text-button" :aria-expanded="expanded" @click="expanded = !expanded">{{ expanded ? '收起' : '查看' }}</button>
+    </div>
+    <div v-if="notice" class="approval-status approval-expired" role="status">
+      <span>{{ notice }}</span>
+      <button type="button" class="security-text-button" aria-label="关闭审批提示" @click="dismissNotice">关闭</button>
     </div>
     <div v-else-if="!pendingOnly" class="security-panel-head">
       <span class="security-muted">没有等待确认的操作</span>
@@ -48,9 +52,14 @@
         <section v-for="group in grantGroups" :key="group.key" class="security-grant-group">
           <div class="security-group-title"><strong>{{ group.label }}</strong><span>{{ ownerKindLabel(group.kind) }}<template v-if="group.label !== group.id && group.kind !== 'runtime'"> · {{ group.id }}</template></span></div>
           <div v-for="permission in group.permissions" :key="permission.key" class="security-grant-row">
-            <div><strong>{{ permission.label }}</strong><span>{{ [...new Set(permission.grants.map(grant => grantScopeLabel(grant.scope)))].join(' · ') }}</span>
-              <details v-if="permission.grants.some(grant => grant.sessionId || grant.taskId || grant.resourcePattern || grant.operation)"><summary>授权范围详情</summary><p v-for="grant in permission.grants" :key="grant.id">{{ grantScopeLabel(grant.scope) }}<template v-if="grant.sessionId"> · 对话 {{ sessions?.find(session => session.id === grant.sessionId)?.title || grant.sessionId }}</template><template v-if="grant.taskId"> · 任务 {{ grant.taskId }}</template><template v-if="grant.resourcePattern"> · 指定目标 {{ grant.resourcePattern }}</template><template v-if="grant.operation"> · {{ grant.operation }}</template></p></details>
-            </div>
+              <div><strong>{{ permission.label }}</strong><span>{{ [...new Set(permission.grants.map(grant => grantScopeLabel(grant.scope)))].join(' · ') }}</span>
+                <template v-if="permission.grants.some(grant => grant.sessionId || grant.taskId || grant.resourcePattern || grant.operation)">
+                  <button type="button" class="security-grant-scope-toggle" :aria-expanded="Boolean(expandedGrantDetails[permission.key])" @click="toggleGrantDetails(permission.key)">授权范围详情</button>
+                  <div v-if="expandedGrantDetails[permission.key]" class="security-grant-scope-detail">
+                    <p v-for="grant in permission.grants" :key="grant.id">{{ grantScopeLabel(grant.scope) }}<template v-if="grant.sessionId"> · 对话 {{ sessions?.find(session => session.id === grant.sessionId)?.title || grant.sessionId }}</template><template v-if="grant.taskId"> · 任务 {{ grant.taskId }}</template><template v-if="grant.resourcePattern"> · 指定目标 {{ grant.resourcePattern }}</template><template v-if="grant.operation"> · {{ grant.operation }}</template></p>
+                  </div>
+                </template>
+              </div>
             <button type="button" class="security-text-button approval-deny" :disabled="Boolean(busyId)" @click="void revoke(permission.grants.map(grant => grant.id))">撤销</button>
           </div>
         </section>
@@ -67,11 +76,15 @@ import { permissionCategory, permissionCategoryLabel, permissionOwnerFromChain }
 const props = defineProps<{ pendingOnly?: boolean; activeSessionId?: string; sessions?: Array<{ id: string; title: string }>; plugins?: Record<string, string> }>();
 const state = inject(securityApprovalsKey);
 if (!state) throw new Error("Security approvals require the App queue");
-const { approvals, grants, loading, busyId, error, refresh, decide, revoke } = state;
+const { approvals, grants, loading, busyId, error, notice, dismissNotice, refresh, decide, revoke } = state;
 const expanded = ref(false), selectedId = ref(""), approvalScope = ref<Scope["value"]>("once");
 const selected = computed(() => approvals.value.find(item => item.id === selectedId.value) ?? approvals.value[0]);
 const selectedIndex = computed(() => approvals.value.findIndex(item => item.id === selected.value?.id));
 const grantGroups = computed(() => groupPermissionGrants(grants.value));
+const expandedGrantDetails = ref<Record<string, boolean>>({});
+function toggleGrantDetails(key: string) {
+  expandedGrantDetails.value = { ...expandedGrantDetails.value, [key]: !expandedGrantDetails.value[key] };
+}
 watch(() => selected.value?.id, id => { selectedId.value = id ?? ""; approvalScope.value = "once"; if (!id) expanded.value = false; }, { immediate: true });
 const scopes: Scope[] = [
   { value: "once", label: "仅这一次", description: "只允许这次操作" },
@@ -149,6 +162,8 @@ function expiryLabel(value: string | null) {
 .approval-notice-text > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--approval-muted); }
 .security-count { font-size: 11px; color: var(--approval-muted); margin-left: 4px; font-variant-numeric: tabular-nums; }
 .security-panel-head { display: flex; align-items: center; justify-content: space-between; }
+.approval-status { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; border: 1px solid var(--approval-border); border-radius: 9px; background: #fff8e7; color: #805b18; }
+.approval-expired { border-color: #e7cf9a; }
 .security-text-button { padding: 4px 5px; border: 0; border-radius: 5px; background: transparent; color: #486eaa; font: inherit; cursor: pointer; flex-shrink: 0; }
 .security-text-button:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
 button:disabled, select:disabled { opacity: .55; cursor: wait; }
@@ -184,12 +199,17 @@ select { height: 30px; padding: 0 7px; border: 1px solid var(--approval-border);
 .security-grant-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px; border: 1px solid var(--approval-border); border-radius: 6px; }
 .security-grant-row > div { display: grid; gap: 3px; min-width: 0; }
 .security-grant-row span { overflow-wrap: anywhere; color: var(--approval-muted); }
+.security-grant-scope-toggle { width: fit-content; padding: 0; border: 0; background: transparent; color: var(--approval-muted); font: inherit; text-align: left; cursor: pointer; }
+.security-grant-scope-toggle:hover { color: inherit; text-decoration: underline; }
+.security-grant-scope-detail { display: grid; gap: 4px; margin-top: 4px; }
+.security-grant-scope-detail p { margin: 0; color: var(--approval-muted); line-height: 1.5; overflow-wrap: anywhere; }
 .security-muted { color: var(--approval-muted); }
 .security-error { margin: 0; color: #b74b47; }
 .chat-approvals { width: min(560px, 100%); justify-self: end; margin: 0; }
 .chat-approvals .approval-detail { width: min(560px, 100%); justify-self: end; max-height: min(30vh, 280px); overflow-y: auto; overscroll-behavior: contain; border-radius: 9px; background: var(--approval-surface); }
 :global(.app-shell.dark .security-approval-panel) { --approval-muted: #9aa8bb; --approval-border: #334155; --approval-surface: #182231; color: #d6dfec; }
 :global(.app-shell.dark .security-text-button) { color: #91b7f4; }
+:global(.app-shell.dark .approval-status) { background: #2b2618; border-color: #66552e; color: #e8c778; }
 :global(.app-shell.dark .approval-deny), :global(.app-shell.dark .security-error) { color: #f1a29b; }
 @media (max-width: 600px) { .approval-notice-text { display: grid; gap: 3px; } .approval-notice { padding: 7px 10px; } }
 </style>

@@ -98,7 +98,9 @@ flowchart TD
 
 插件的 `configPanel`、静态辅助 `uiPanels` 和通道声明也适用于 App，按资源类型与包 ID 隔开。MCP 的启动与后续工具调用都保留扩展身份、父调用链和连接授权约束，停用后不能继续通过旧 Host API 发起调用。
 
-业务 API 可用 JSON 或 HTTP。App 的标准 MCP 工具、资源及 HTTP URL 都绑定连接的包和项目，界面不能通过参数切到另一 App 或项目。每次请求检查连接、启用状态、声明的入口并传播调用上下文，不再次申请 `app.load/plugin.load`。HTTP 是通用传输，下载、媒体与预览逻辑由扩展实现。包内 MCP handler 使用标准 Web Request/Response，不增加文件或任务专用 API。可信包的业务 API、包内 MCP handler 与项目服务共用可销毁的 Worker 模块图；该 Worker 不是安全隔离。业务 API 与包内 MCP handler 不支持严格隔离，宿主在导入模块前明确拒绝；需要严格隔离的 MCP 使用受管 stdio，项目服务使用受管执行环境。设置面板 RPC 使用受管进程，启动检查 `process.exec`，不把设置请求当作重新加载扩展。
+业务 API 可用 JSON 或 HTTP。App 的标准 MCP 工具、资源及 HTTP URL 都绑定连接的包和项目，界面不能通过参数切到另一 App 或项目。每次请求检查连接、启用状态、声明的入口并传播调用上下文，不再次申请 `app.load/plugin.load`。HTTP 是通用传输，下载、媒体与预览逻辑由扩展实现。包内 MCP handler 使用标准 Web Request/Response，不增加文件或任务专用 API。
+
+可信本机配置（`trusted-local`）下，JSON、HTTP、包内 MCP handler 与项目服务共用可销毁的本地 Worker 模块图；这个 Worker 只负责模块生命周期，不是安全沙箱。`isolated-strict` 下，JSON、HTTP 和包内 MCP handler 都先完成运行授权，再由受管 Runner 启动 Worker；宿主在 Runner 成功建立并完成数据挂载前不会导入包代码。Runner 不可用、挂载失败或进程退出时直接失败，不回退到宿主进程。外部 stdio MCP 和项目服务沿用同一个受管执行流程。设置面板 RPC 也使用受管进程，启动检查 `process.exec`，不把设置请求当作重新加载扩展。安装包内随 Pinory 发布的系统入口是宿主信任代码；项目层和全局层入口在严格模式下不会进入 Core 的原生加载器。
 
 共享 Host SDK 的 `ai.generate` 提供独立模型推理，`agent.start/read/cancel` 提供完整项目 Agent 工作。异步业务用 `agent.capture/release` 保存和释放原会话的回报地址，`agent.start({originId, text})` 提交固定来源的结果。两者都提供给 App 和插件；复用实际扩展身份、模型配置和已有执行策略。UI 通过标准 MCP Apps 消息提交工作、更新上下文或调用工具；[会话归属与回报合同](apps.md#pinory-宿主补充约定) 说明立即发送和异步回报的区别。Core 只处理通用路由与运行，业务流程由包实现。
 

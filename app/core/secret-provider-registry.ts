@@ -51,7 +51,7 @@ type ProviderBinding = {
 type ProviderModule = Record<string, unknown>;
 
 /**
- * Resolves secret providers from enabled, trusted system plugins. Values never
+ * Resolves secret providers from enabled, trusted system-scope Apps/plugins. Values never
  * enter plugin configuration, session data, tool traces, or this registry cache.
  */
 export class SecretProviderRegistry {

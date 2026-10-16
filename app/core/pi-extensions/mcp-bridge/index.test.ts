@@ -229,8 +229,9 @@ test("deferred search activates native MCP tools without starting a worker", asy
     assert.match(JSON.stringify(recovered.messages), /mcp__demo__worker__quick/);
     assert.equal(JSON.stringify(missing), original);
     assert.equal(await emit(extension.handlers, "context", { messages: [missing, { role: "user", content: "next task" }] }, root), undefined);
-    const prompt = await emit(extension.handlers, "before_agent_start", { prompt: "next task" }, root) as { systemPrompt: string };
-    assert.equal(prompt.systemPrompt.includes("undefined"), false);
+    const promptEvent = { prompt: "next task", systemPromptOptions: { sections: {} as Record<string, string> } };
+    await emit(extension.handlers, "before_agent_start", promptEvent, root);
+    assert.equal(promptEvent.systemPromptOptions.sections.pinory_mcp?.includes("undefined"), false);
     await search.execute("search", { query: "quick", limit: 1 });
     await search.execute("search-secure", { query: "secure", limit: 1 });
     assert.equal(extension.activeTools().includes("mcp__demo__worker__quick"), true);

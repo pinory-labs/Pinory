@@ -37,6 +37,8 @@ export type ExecutionRequest = {
   sessionId?: string;
   taskId?: string;
   parentRequestId?: string;
+  /** Human-readable context shown when a host capability needs confirmation. */
+  summary?: string;
   chain?: import("./security/types.ts").PrincipalRef[];
   signal?: AbortSignal;
   /** Human response deadline, independent of operation execution time. null waits until cancelled. */
@@ -322,7 +324,8 @@ function toCapabilityRequest(request: ExecutionRequest, settings: ProjectRuntime
     parentRequestId: request.parentRequestId,
     source: request.source,
     approvalRequired: approvalRequiredForSettings(request, settings),
-    constraints: request.constraints
+    constraints: request.constraints,
+    summary: request.summary
   };
 }
 

@@ -25,10 +25,30 @@ function installRequestPolicy(runtime: ModelRuntime, providers: Map<string, UiMo
       }
     } as T;
   };
+  const preparePromptCache = <T extends (StreamOptions & ModelsRequestTransforms) | undefined>(model: Model<Api>, options: T): T => {
+    const provider = providers.get(model.provider);
+    if (!provider || runtime.getRegisteredProviderConfig(model.provider) !== ownedRegistrations.get(runtime)?.get(model.provider)) return options;
+    const declaration = provider.models.find(item => item.id === model.id);
+    const sessionId = options?.sessionId;
+    const cacheRetention = options?.cacheRetention ?? (declaration?.promptCacheRetention || undefined);
+    const cacheKeyConfigured = declaration?.promptCacheKey === true;
+    const hasConfiguredCachePolicy = declaration !== undefined && (cacheRetention !== undefined || sessionId !== undefined);
+    if (!cacheRetention && !(cacheKeyConfigured && sessionId) && !hasConfiguredCachePolicy) return options;
+    const next = { ...(options ?? {}) } as StreamOptions & ModelsRequestTransforms;
+    if (cacheRetention) next.cacheRetention = cacheRetention;
+    const samplingParams = { ...(next.samplingParams ?? {}) };
+    if (!Object.hasOwn(samplingParams, "prompt_cache_key")) {
+      samplingParams.prompt_cache_key = cacheKeyConfigured && sessionId && cacheRetention !== "none"
+        ? sessionId.slice(0, 64)
+        : undefined;
+    }
+    next.samplingParams = samplingParams;
+    return next as T;
+  };
   const simple = runtime.streamSimple.bind(runtime);
-  runtime.streamSimple = (model, context, options) => simple(model, context, prepareOptions(model, options));
+  runtime.streamSimple = (model, context, options) => simple(model, context, preparePromptCache(model, prepareOptions(model, options)));
   const stream = runtime.stream.bind(runtime);
-  runtime.stream = ((model, context, options) => stream(model, context, prepareOptions(model, options))) as ModelRuntime['stream'];
+  runtime.stream = ((model, context, options) => stream(model, context, preparePromptCache(model, prepareOptions(model, options)))) as ModelRuntime['stream'];
 }
 
 export async function installConfiguredChatAdapters(runtime: ModelRuntime): Promise<void> {
@@ -68,7 +88,11 @@ export async function installConfiguredChatAdapters(runtime: ModelRuntime): Prom
       const defaults = chatProtocolDefaults(connection, { ...effective,
         reasoningMode: Object.hasOwn(override, 'reasoning') ? effective.reasoning ? 'supported' : 'unsupported' : declaration?.reasoningMode,
         thinkingCompat: declaration?.thinkingCompat, thinkingLevelMap: { ...declaration?.thinkingLevelMap, ...manualMap }, catalog: declaration?.catalog });
-      return { ...effective, compat: { ...defaults.compat, ...model.compat } as Model<Api>['compat'], thinkingLevelMap: defaults.thinkingLevelMap };
+      const compat = { ...defaults.compat, ...model.compat } as Model<Api>['compat'];
+      if (declaration?.promptCacheRetention === 'long') {
+        (compat as Record<string, unknown>).supportsLongCacheRetention = true;
+      }
+      return { ...effective, compat, thinkingLevelMap: defaults.thinkingLevelMap };
     });
     if (models.length) {
       const otherModels = runtime.getAllModels(provider.name).filter(model => model.type === 'image' || model.type === 'classifier');

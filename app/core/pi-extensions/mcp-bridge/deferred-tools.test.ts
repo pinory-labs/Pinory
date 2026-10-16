@@ -246,8 +246,9 @@ for (const withHealthyServer of [false, true]) {
       assert.deepEqual(tools, withHealthyServer ? ["mcp__plugin__sample__main__healthy"] : []);
       assert.match(notifications[0]!, /app:sample\/main.*missing-module/);
       assert.doesNotMatch(notifications[0]!, /private-test-value/);
-      const prompt = handlers.get("before_agent_start")?.({ prompt: "hello", systemPrompt: "Original prompt" }, { cwd }).systemPrompt;
-      assert.match(prompt, /^Original prompt/);
+      const promptEvent = { prompt: "hello", systemPromptOptions: { sections: {} as Record<string, string> } };
+      handlers.get("before_agent_start")?.(promptEvent, { cwd });
+      const prompt = promptEvent.systemPromptOptions.sections.pinory_mcp ?? "";
       assert.match(prompt, /app:sample\/main.*missing-module/);
       assert.doesNotMatch(prompt, /private-test-value/);
       // Diagnostics must reset when the same session loads a repaired runtime plan.

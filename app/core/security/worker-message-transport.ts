@@ -10,7 +10,7 @@ import { Readable, Writable } from "node:stream";
  * alive forever. The wire format is unchanged: WorkerRpc still receives
  * newline-delimited UTF-8 frames.
  */
-export function createMessagePortStreams(port: MessagePort, keepAlive = false): { input: Readable; output: Writable } {
+export function createMessagePortStreams(port: MessagePort, keepAlive = false): { input: Readable; output: Writable; ref: () => void; unref: () => void } {
   const input = new Readable({ read() {} });
   const output = new Writable({
     write(chunk, _encoding, done) {
@@ -35,7 +35,9 @@ export function createMessagePortStreams(port: MessagePort, keepAlive = false): 
   port.start();
   // RPC request timers, service handles, or the host itself keep live work
   // referenced. An idle transport must not keep the process alive on its own.
-  if (!keepAlive) port.unref();
+  const ref = () => port.ref();
+  const unref = () => port.unref();
+  if (!keepAlive) unref();
   const close = () => {
     port.off("message", onMessage);
     port.off("close", onClose);
@@ -44,5 +46,5 @@ export function createMessagePortStreams(port: MessagePort, keepAlive = false): 
   };
   input.once("close", close);
   output.once("close", close);
-  return { input, output };
+  return { input, output, ref, unref };
 }

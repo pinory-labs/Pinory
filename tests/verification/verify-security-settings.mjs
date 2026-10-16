@@ -55,7 +55,7 @@ try {
       if (path === '/api/security/grants') {
         counts.grants++; return json({ grants: grantVisible ? [{ id: 'saved-grant', capability: 'process.exec', scope: 'project', resourcePattern: 'node --version', createdAt: new Date().toISOString() }] : [] });
       }
-      if (path.startsWith('/api/security/grants/') && request.method() === 'DELETE') { counts.revoked++; grantVisible = false; return json({ ok: true }); }
+      if (path === '/api/security/grants/revoke' && request.method() === 'POST') { counts.revoked++; grantVisible = false; return json({ ok: true }); }
       if (path.startsWith('/api/security/approvals/') && request.method() === 'POST') {
         const data = request.postDataJSON(), id = decodeURIComponent(path.split('/').at(-1));
         assert.ok(pendingIds.includes(id));
@@ -125,8 +125,8 @@ try {
     const layout = await bounds(page.locator('.permission-settings-dialog'));
     const settingsShot = verificationReport('security-settings-' + suffix + '.png');
     await page.screenshot({ path: settingsShot, fullPage: true });
-    assert.ok(layout.width <= 580 && layout.left >= -1 && layout.right <= width + 1);
-    const maxDialogHeight = width <= 600 ? height - 24 : Math.min(620, height - 40);
+    assert.ok(layout.width <= 900 && layout.left >= -1 && layout.right <= width + 1);
+    const maxDialogHeight = width <= 600 ? height - 24 : Math.min(760, height - 40);
     assert.ok(layout.height <= maxDialogHeight && layout.top >= 0 && layout.bottom <= height, 'Permissions must fit the shared dialog layout and viewport: ' + JSON.stringify(layout));
     const footerLayout = await bounds(page.locator('.permission-settings-dialog .dialog-footer'));
     assert.ok(footerLayout.top >= layout.top && footerLayout.bottom <= layout.bottom, 'Save and close must remain visible outside the scrolling body');

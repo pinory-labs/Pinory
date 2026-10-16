@@ -306,6 +306,7 @@ export type ConfigSummary = {
   directoryRestriction: DirectoryRestrictionMode;
   executionProfile: "trusted-local" | "isolated-strict";
   approvalMode: ApprovalMode;
+  approvalTimeoutMs: number;
   globalSettingsPath: string;
   projectSettingsPath: string;
   modelsPath: string;
@@ -344,6 +345,7 @@ export type ThinkingLevelMap = Partial<Record<ThinkingLevelId, string | null>>;
 export type ModelDeveloperRoleMode = "inherit" | "supported" | "unsupported";
 
 export type MaxTokensFieldMode = "" | "max_completion_tokens" | "max_tokens";
+export type PromptCacheRetention = "" | "short" | "long";
 
 export type SessionAffinityFormat = "" | "openai" | "openai-nosession" | "openrouter";
 
@@ -368,6 +370,8 @@ export type ModelConfigModel = {
   developerRoleMode: ModelDeveloperRoleMode;
   maxTokensField: MaxTokensFieldMode;
   sessionAffinityFormat: SessionAffinityFormat;
+  promptCacheKey: boolean;
+  promptCacheRetention: PromptCacheRetention;
   strictTools: boolean;
   input: string[];
   cost: ModelTokenCost;

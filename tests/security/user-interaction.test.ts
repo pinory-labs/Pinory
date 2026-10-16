@@ -32,7 +32,7 @@ test("input waits for its caller, discloses no answers in lists and rejects anot
 test("default, finite and unlimited human deadlines are independent of execution time", async t => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const inputs = new UserInputRequests();
-  assert.equal(userWaitTimeout(undefined), 30_000); assert.equal(userWaitTimeout(null), null);
+  assert.equal(userWaitTimeout(undefined), 60_000); assert.equal(userWaitTimeout(null), null);
   for (const invalid of [0, -1, NaN, Infinity, 0.5]) assert.throws(() => userWaitTimeout(invalid));
   const expired = inputs.request(owner, { ...form, timeoutMs: 50 });
   const rejection = assert.rejects(expired, /超时/);
@@ -45,7 +45,7 @@ test("default, finite and unlimited human deadlines are independent of execution
   assert.equal((await waiting).password, "answer");
   const defaults = inputs.request(owner, form);
   const defaultRejection = assert.rejects(defaults, /超时/);
-  t.mock.timers.tick(30_001); await defaultRejection;
+  t.mock.timers.tick(60_001); await defaultRejection;
 });
 
 test("abort and session shutdown cancel outstanding forms without affecting other sessions", async () => {

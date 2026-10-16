@@ -154,6 +154,7 @@ export default function pinoryMcpBridge(pi: ExtensionAPI) {
   let currentSessionId: string | undefined;
   let resultBudget: McpResultBudget = createMcpResultBudget();
   let secretTaskId: string | undefined;
+  let promptGuidanceInstalled = false;
 
   function endSecretTask() {
     if (secretTaskId) globalThis.__pinorySecretBroker?.revokeTask(secretTaskId);
@@ -177,6 +178,7 @@ export default function pinoryMcpBridge(pi: ExtensionAPI) {
     ownerId = `${instanceId}:${generation}`;
     currentCwd = ctx.cwd;
     currentSessionId = ctx.sessionManager?.getSessionId?.();
+    promptGuidanceInstalled = false;
     resultBudget = createMcpResultBudget(ctx.model?.contextWindow);
     cleanupMcpResultArtifacts(currentCwd);
     await releaseSharedMcpRuntimesForOwner(previousOwnerId);
@@ -235,13 +237,17 @@ export default function pinoryMcpBridge(pi: ExtensionAPI) {
   pi.on("before_agent_start", (event) => {
     activateReferencedDeferredTools(pi, toolCatalog, event.prompt);
     if (!toolCatalog.length && !unavailableServers.length) return;
+    if (promptGuidanceInstalled) return;
+    promptGuidanceInstalled = true;
     const discovery = registeredTools.has(deferredToolSearchName)
       ? "未提供的能力先用 pinory_search_tools 按本地工具名或能力搜索，再使用返回的准确全名调用。"
       : "请使用本轮工具列表中的准确名称。";
     const unavailable = unavailableServers.length
       ? `\n以下扩展服务初始化失败，其工具本轮不可用。涉及这些能力时说明错误，不声称已执行：\n${unavailableServers.map(item => `[${item.extensionKind}:${item.pluginId}/${item.serverName}] ${item.error}`).join("\n")}`
       : "";
-    return { systemPrompt: `${event.systemPrompt ?? ""}\n\n扩展工具以本轮工具列表为准。历史会话和 Skill 中的名称不能代替当前注册名；${discovery}Tool not found 表示该名称不可调用，不表示浏览器或 MCP 服务断开；不要反复调用同一失效名称。${unavailable}` };
+    const sections = event.systemPromptOptions?.sections;
+    if (!sections) return;
+    sections.pinory_mcp = `扩展工具以本轮工具列表为准。历史会话和 Skill 中的名称不能代替当前注册名；${discovery}Tool not found 表示该名称不可调用，不表示浏览器或 MCP 服务断开；不要反复调用同一失效名称。${unavailable}`;
   });
 
   pi.on("context", (event) => {
@@ -281,6 +287,7 @@ export default function pinoryMcpBridge(pi: ExtensionAPI) {
     toolCatalog = [];
     unavailableServers = [];
     resultBudget = createMcpResultBudget();
+    promptGuidanceInstalled = false;
   });
 
   pi.on("message_end", async (event) => {

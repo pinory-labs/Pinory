@@ -14,7 +14,8 @@ const baseSettings: ProjectRuntimeSettings = {
   disabledCapabilityTools: [],
   codemodeEnabled: false,
   executionProfile: "trusted-local",
-  approvalMode: "smart"
+  approvalMode: "smart",
+  approvalTimeoutMs: 60_000
 };
 
 test("caller roots cannot enlarge strict isolation and empty roots remain denied", () => {

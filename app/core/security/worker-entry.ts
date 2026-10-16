@@ -56,20 +56,23 @@ const rpc = new WorkerRpc(messageTransport?.input ?? process.stdin, output, asyn
   }
   if (method === "extension.init") {
     if (network || plugin) throw new Error("Worker already initialized");
-    plugin = createWorkerExtensionApi(rpc, value); pluginContext = value;
+    plugin = createWorkerExtensionApi(rpc, value.moduleRuntime ? { ...value, requestBound: true } : value); pluginContext = value;
     const registry = { get(options: { extensionId: string; cwd?: string; extensionKind?: string }) {
       if (options.extensionId !== value.pluginId || options.extensionKind && options.extensionKind !== value.extensionKind || options.cwd && resolve(options.cwd) !== resolve(value.projectDir)) throw new Error("Extension host API is bound to its worker principal");
       return plugin!.api;
     } };
     globalThis.__pinoryExtensionHostApi = registry;
     // This import is reached only after the Runner boundary has been established.
-    if (value.localModule) {
+    if (value.localModule || value.managedModule) {
       moduleRuntime = createExtensionModuleRuntime(rpc, value, plugin.api);
       return await moduleRuntime.start();
     }
     moduleValue = await import(pathToFileURL(value.entryPath).href); return;
   }
   if (method === "extension.prepare") { if (!moduleRuntime) throw new Error("Module worker not initialized"); await moduleRuntime.prepare(value.id, value.operation, signal); return; }
+  if (method === "extension.request") { if (!moduleRuntime) throw new Error("Module worker not initialized"); return await moduleRuntime.request(value.id, value.input, signal); }
+  if (method === "extension.response.pull") { if (!moduleRuntime) throw new Error("Module worker not initialized"); return await moduleRuntime.responseChunk(value.id); }
+  if (method === "extension.cancel") { await moduleRuntime?.cancel(value.id); return; }
   if (method === "extension.forget") { await moduleRuntime?.forget(value.id); return; }
   if (method === "extension.service.start") { if (!moduleRuntime) throw new Error("Module worker not initialized"); await moduleRuntime.startService(value); return; }
   if (method === "extension.service.stop") { await moduleRuntime?.stopService(value.id, value.reason); return; }

@@ -461,12 +461,13 @@ test("session and background tasks reject malformed provider tool streams before
 
 test("approval denial, timeout and scheduler stop cannot create chats or report successful delivery", { timeout: 30000 }, async t => {
   const { getSecurityRuntime, clearSecurityRuntime } = await import("../../../app/core/security/runtime.ts");
-  const { ApprovalQueue } = await import("../../../app/core/security/approval.ts");
+  const { writeProjectRuntimeSettings } = await import("../../../app/core/project-settings.ts");
   const { getRpcSession } = await import("../../../app/core/rpc-manager.ts");
   const { resolveSessionPath } = await import("../../../app/core/session-reader.ts");
   for (const mode of ["deny", "timeout", "stop"]) await t.test(mode, async () => {
-    const cwd = project(`approval-${mode}`), security = getSecurityRuntime(cwd);
-    security.approvals = new ApprovalQueue(security.broker, mode === "timeout" ? 500 : 5000);
+    const cwd = project(`approval-${mode}`);
+    if (mode === "timeout") writeProjectRuntimeSettings(cwd, { approvalTimeoutMs: 10_000 });
+    const security = getSecurityRuntime(cwd);
     const task = ui.createPiTask(cwd, { title: mode, mode: "agent", prompt: "Should not run", scheduleKind: "once", onceAt: "2020-01-01T00:00:00Z", delivery: "new-session" }).tasks.find(item => item.title === mode);
     try {
       await runtime.startPiTasksProject({ cwd });
@@ -474,7 +475,7 @@ test("approval denial, timeout and scheduler stop cannot create chats or report 
       assert.equal(ui.readPiTasksConfig(cwd).runs[0].status, "queued");
       if (mode === "deny") security.approvals.deny(security.approvals.list()[0].id, "Test denial");
       if (mode === "stop") await runtime.stopPiTasksProject({ cwd });
-      await waitForRun(cwd, run => run.status !== "queued");
+      await waitForRun(cwd, run => run.status !== "queued", mode === "timeout" ? 15_000 : 5000);
       const current = ui.readPiTasksConfig(cwd), run = current.runs[0];
       assert.equal(run.status, mode === "stop" ? "skipped" : "error", JSON.stringify(run));
       if (mode === "timeout") assert.match(run.message, /权限审批超时/);

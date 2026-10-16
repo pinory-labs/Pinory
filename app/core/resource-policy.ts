@@ -22,6 +22,7 @@ import { prepareMcpToolMetadata } from "./mcp-cache.ts";
 import { enabledCapabilityKinds } from "./model-config.ts";
 import { collectMcpServerPlans, defaultMcpPlanPath, writeMcpRuntimePlan } from "./mcp-plan.ts";
 import { buildDirectoryRestrictionPrompt, readProjectRuntimeSettings } from "./project-settings.ts";
+import { getSecurityRuntime } from "./security/runtime.ts";
 import { governedCodemodeExtension } from "./governed-codemode.ts";
 import { findProjectNameByPath } from "./project-store.ts";
 
@@ -127,8 +128,20 @@ async function collectEnabledExtensionPaths(
   agentDir: string,
   _settingsManager: SettingsManager
 ): Promise<string[]> {
-  return dedupePaths(discoverExtensionResources({ cwd, agentDir }).flatMap(resource =>
-    resource.manifest.runtimeEntries.map(entry => resolveExtensionRuntimeEntry(resource.path, entry).entryPath)));
+  const settings = readProjectRuntimeSettings(cwd);
+  const runner = getSecurityRuntime(cwd, settings).broker.getPolicy().runner?.defaultBackend;
+  const managedExecutionRequired = settings.executionProfile === "isolated-strict"
+    || Boolean(runner && !["local", "restricted-local"].includes(runner));
+  return dedupePaths(discoverExtensionResources({ cwd, agentDir }).flatMap(resource => {
+    // Project/global Pi extension factories execute inside the Core process.
+    // When an OS-managed backend is required they cannot be handed to Pi's in-process loader. System
+    // packages are installation-trusted; package handlers still use Runner.
+    if (managedExecutionRequired && resource.scope !== "system" && resource.manifest.runtimeEntries.length > 0) {
+      console.warn(`[Pinory] Skipping ${resource.scope} extension ${resource.kind}:${resource.manifest.id} runtimeEntries because an isolated Runner is required; use a package MCP/JSON/HTTP handler or trusted-local mode.`);
+      return [];
+    }
+    return resource.manifest.runtimeEntries.map(entry => resolveExtensionRuntimeEntry(resource.path, entry).entryPath);
+  }));
 }
 
 function buildSystemPrompt(cwd: string, agentDir: string): string | undefined {

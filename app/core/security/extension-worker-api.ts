@@ -19,9 +19,9 @@ import { AsyncResource } from "node:async_hooks";
 
 /** Files and callbacks stay in the worker. Only the enumerated asynchronous
  * operations cross the host RPC boundary. */
-export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: string; pluginId: string; pluginPath: string; resource: ExtensionResource; config: UiExtensionConfigState; data: ExtensionDataDirectories; localModule?: boolean; hostPaths?: PinoryHostApi["paths"] }) {
+export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: string; pluginId: string; pluginPath: string; resource: ExtensionResource; config: UiExtensionConfigState; data: ExtensionDataDirectories; localModule?: boolean; requestBound?: boolean; hostPaths?: PinoryHostApi["paths"] }) {
   const transport = rpc;
-  if (context.localModule) rpc = { call: (method: string, params: unknown, options: any) => transport.call(method,
+  if (context.requestBound) rpc = { call: (method: string, params: unknown, options: any) => transport.call(method,
     { callId: currentSecurityContext()?.extensionCallId, params }, options), close: (error: Error) => transport.close(error) } as WorkerRpc;
   const handles = new Map<string, { stdout: PassThrough; stderr: PassThrough }>();
   const inference = new Map<string, (text: string) => void>();

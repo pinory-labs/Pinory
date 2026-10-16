@@ -336,6 +336,7 @@ export type UiConfigSummary = {
   directoryRestriction: DirectoryRestrictionMode;
   executionProfile: "trusted-local" | "isolated-strict";
   approvalMode: ApprovalMode;
+  approvalTimeoutMs: number;
   globalSettingsPath: string;
   projectSettingsPath: string;
   modelsPath: string;

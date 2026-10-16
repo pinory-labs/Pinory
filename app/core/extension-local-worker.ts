@@ -12,14 +12,37 @@ export class LocalExtensionWorker {
   onclose?: () => void;
   private closing?: Promise<void>;
   private readonly worker: Worker;
+  private retainCount = 0;
+  private rpcActive = false;
+  private referenced = false;
+  private readonly transport: ReturnType<typeof createMessagePortStreams>;
   private constructor(worker: Worker, port: MessageChannel["port1"], handler: RpcHandler) {
     this.worker = worker;
-    const streams = createMessagePortStreams(port);
+    const streams = this.transport = createMessagePortStreams(port);
     this.rpc = new WorkerRpc(streams.input, streams.output, handler, 16 * 1024 * 1024);
+    this.rpc.onactivity = active => { this.rpcActive = active; this.syncReferences(); };
     this.rpc.onclose = () => { this.onclose?.(); void this.close(); };
     worker.once("error", error => this.rpc.close(error));
     worker.once("exit", () => this.rpc.close());
     worker.unref();
+  }
+  private syncReferences(): void {
+    const required = this.retainCount > 0 || this.rpcActive;
+    if (required === this.referenced) return;
+    this.referenced = required;
+    if (required) { this.worker.ref(); this.transport.ref(); }
+    else { this.worker.unref(); this.transport.unref(); }
+  }
+  retain(): () => void {
+    this.retainCount++;
+    this.syncReferences();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      if (this.retainCount > 0) this.retainCount--;
+      this.syncReferences();
+    };
   }
   static async start(handler: RpcHandler): Promise<LocalExtensionWorker> {
     const source = join(appDir, "core/security/worker-entry.ts");

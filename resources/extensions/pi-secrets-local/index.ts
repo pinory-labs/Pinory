@@ -5,7 +5,7 @@ import { createLocalSecretProvider } from "./provider.ts";
 import { getPinoryHostApi } from "../../extension-runtime/pinory-host.ts";
 import { createTemporaryCredential, discardTemporaryCredential } from "./temporary.ts";
 
-const waitTimeout = Type.Optional(Type.Union([Type.Integer({ minimum: 1, maximum: 2147483647 }), Type.Null()], { description: "等待用户输入的毫秒数，省略为30000，null为一直等待直到输入或取消。" }));
+const waitTimeout = Type.Optional(Type.Union([Type.Integer({ minimum: 1, maximum: 2147483647 }), Type.Null()], { description: "等待用户输入的毫秒数，省略为60000，null为一直等待直到输入或取消。" }));
 
 async function queryCredentials(cwd: string, method: "get" | "find", params: { label?: string; query?: string; scope?: "project" | "global"; timeoutMs?: number | null }, signal?: AbortSignal) {
   const provider = createLocalSecretProvider({ data: getExtensionDataDirectories("pi-secrets-local", cwd) });

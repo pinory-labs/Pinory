@@ -152,11 +152,11 @@ docker build -f docker/security-runner.Dockerfile -t pinory-security-runner:loca
 | `runner-config.ts` / `runner-probe.ts` / `SecurityRunnerSettings.vue` | 本机隔离配置持久化、部署覆盖、显式实际运行检测 |
 | `app/core/security/windows-job/supervisor.c` / `scripts/build-windows-job.mjs` | Windows 原生管理程序源码与跨架构构建 |
 
-文件工具由宿主执行路径检查与授权，并非把每次文件访问放进 OS 沙箱。严格 Runner 保护其启动的命令和工作进程，不应据此宣称所有同进程第三方插件都已成为不可逃逸沙箱。
+文件工具由宿主执行路径检查与授权，并非把每次文件访问放进 OS 沙箱。可信本机 Worker 只提供模块生命周期，不是 OS 沙箱；严格 Runner 保护其启动的扩展处理器、命令和工作进程，Runner 不可用时直接拒绝执行。严格项目不会把项目层或全局层的 `runtimeEntries` 重新加入宿主 Pi 进程；这类原生入口需要改为包内 MCP/JSON/HTTP，或在可信本机配置下运行。安装包内随 Pinory 发布、不可由项目或全局目录覆盖的系统入口属于宿主信任代码，仍按系统组件加载；它不改变第三方扩展的严格边界。
 
-已启用插件和 App 的 JSON/HTTP 业务请求检查身份、项目、可用性和执行环境，不重复申请 `plugin.load/app.load`。扩展在可信 Node 环境直接实现文件、网络等业务，不强制逐次调用授权 SDK；使用 Pinory 的受控命令、MCP 或浏览器能力时，对应入口检查实际操作。设置面板 RPC 启动受管进程时检查 `process.exec`。这些规则对所有扩展一致。
+已启用插件和 App 的 JSON/HTTP 业务请求检查身份、项目、可用性和执行环境，不重复申请 `plugin.load/app.load`。可信本机配置下，扩展在本地 Worker 直接实现文件、网络等业务，不强制逐次调用授权 SDK；使用 Pinory 的受控命令、MCP 或浏览器能力时，对应入口检查实际操作。严格隔离配置下，包内 JSON、HTTP、MCP handler 和项目服务先通过运行授权，再由受管 Runner 启动；Core 不先导入包代码，也不在 Runner 不可用时回退到宿主进程。设置面板 RPC 启动受管进程时检查 `process.exec`。这些规则对所有扩展一致。
 
-配置值：`pinory.executionProfile` 为 `trusted-local` / `isolated-strict`，`pinory.approvalMode` 为 `smart` / `manual` / `off` / `trusted`，位于项目 `.pi/settings.json`。`trusted-local` 是本机执行位置，只有 `approvalMode: "trusted"` 表示完全信任；两者不能混为一谈。
+配置值：`pinory.executionProfile` 为 `trusted-local` / `isolated-strict`，`pinory.approvalMode` 为 `smart` / `manual` / `off` / `trusted`，`pinory.approvalTimeoutMs` 为审批等待时间（界面提供 30 秒、1/2/5 分钟），位于项目 `.pi/settings.json`。`trusted-local` 是本机执行位置，只有 `approvalMode: "trusted"` 表示完全信任；两者不能混为一谈。审批超时只取消当前等待中的操作，不撤销已经保存的项目授权。
 
 接口：
 

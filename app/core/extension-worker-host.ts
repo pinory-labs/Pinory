@@ -23,12 +23,15 @@ import { canAccessExecutionDirectory } from "./security/directory-access.ts";
 import { prepareExtensionCommand } from "./extension-environment.ts";
 import { readRuntimeEnvironment } from "./plugin-manifest.ts";
 
-export type ExtensionServiceWorker = { rpc: import("./security/worker-rpc.ts").WorkerRpc; url?: string; pid: number | undefined; start: () => Promise<void>; stop: (reason: "reload" | "shutdown") => Promise<void> };
+export type ExtensionServiceWorker = { rpc: import("./security/worker-rpc.ts").WorkerRpc; url?: string; pid: number | undefined; retain?: () => () => void; start: () => Promise<void>; stop: (reason: "reload" | "shutdown") => Promise<void> };
 
 export async function createExtensionServiceWorker(options: {
   extensionKind?: ExtensionKind; projectDir: string; pluginId: string; serviceId: string; entryPath: string; pluginPath: string;
   startName: string; stopName?: string; authorization?: AuthorizedExecution;
-  localModule?: boolean; requestContext?: (id: string | undefined) => SecurityExecutionContext; onResourcesChanged?: (id: string) => Promise<void>;
+  localModule?: boolean; managedModule?: boolean; boundary?: { directoryAccess?: "data" | "project" | "unrestricted"; dataScopes?: Array<"project" | "global" | "system"> };
+  requestContext?: (id: string | undefined) => SecurityExecutionContext; onResourcesChanged?: (id: string) => Promise<void>;
+  requestBodyChunk?: (id: string | undefined) => Promise<{ data?: string; done: boolean }>;
+  cancelRequestBody?: (id: string | undefined) => Promise<void> | void;
   onRequestComplete?: (id: string, failed: boolean) => void; onClose?: () => void;
   retainContext?: (id: string, context: SecurityExecutionContext | undefined) => void;
 }): Promise<ExtensionServiceWorker> {
@@ -39,8 +42,10 @@ export async function createExtensionServiceWorker(options: {
   const pluginManifest = resource.manifest;
   const directoryAccess = pluginManifest.directoryAccess;
   const installationScope = resource.scope;
-  const constraints = resolveExecutionContext({ projectDir, directoryAccess, extensionId: pluginId, extensionKind,
-    extensionDataScopes: pluginManifest.dataScopes, extensionInstallationScope: installationScope,
+  const effectiveDirectoryAccess = options.boundary?.directoryAccess ?? directoryAccess;
+  const effectiveDataScopes = options.boundary?.dataScopes ?? pluginManifest.dataScopes;
+  const constraints = resolveExecutionContext({ projectDir, directoryAccess: effectiveDirectoryAccess, extensionId: pluginId, extensionKind,
+    extensionDataScopes: effectiveDataScopes, extensionInstallationScope: installationScope,
     constraints: { ...options.authorization?.result.snapshot.effectiveConstraints, cwd: undefined } }).constraints!;
   const principal = options.authorization?.request.principal ?? createSystemPrincipal({ projectId: projectDir, projectPath: projectDir });
   const chain = [...principal.chain, { kind: extensionKind, id: pluginId, label: pluginManifest.name }];
@@ -49,10 +54,16 @@ export async function createExtensionServiceWorker(options: {
     result: { ...options.authorization.result, snapshot: { ...options.authorization.result.snapshot,
       request: { ...options.authorization.result.snapshot.request, constraints, principal: { ...principal, chain } }, effectiveConstraints: constraints } }
   } : undefined;
-  if (!options.localModule && !authorization) throw new Error("A service worker requires lifecycle authorization");
-  const plan = options.localModule ? { executable: process.execPath, args: [], cwd: projectDir, mounts: [] as Array<{source:string;target:string}>,
+  const managedModule = options.managedModule === true;
+  if ((!options.localModule || managedModule) && !authorization) throw new Error("A managed extension worker requires lifecycle authorization");
+  const plan = options.localModule && !managedModule ? { executable: process.execPath, args: [], cwd: projectDir, mounts: [] as Array<{source:string;target:string}>,
     writableMounts: [] as Array<{source:string;target:string}>, projectDir, pluginPath: options.pluginPath } : planRunnerWorker(projectDir, authorization!, options.pluginPath);
-  const data = createExtensionDataDirectories({ projectDir, extensionId: pluginId, extensionKind });
+  const assignedData = createExtensionDataDirectories({ projectDir, extensionId: pluginId, extensionKind });
+  const data = Object.freeze({
+    ...Object.fromEntries((effectiveDataScopes ?? ["project"]).filter(scope => assignedData[scope]).map(scope => [scope, assignedData[scope]])),
+    ...((effectiveDataScopes ?? ["project"]).some(scope => scope !== "system" && assignedData[scope])
+      ? { default: assignedData[(effectiveDataScopes ?? ["project"]).find(scope => scope !== "system" && assignedData[scope])!] } : {})
+  }) as typeof assignedData;
   const access = planExtensionDataAccess(data, resolveBackend(constraints.runner ?? "restricted-local", constraints, plan.cwd));
   plan.mounts.push(...access.readOnlyMounts);
   plan.writableMounts = access.writableMounts;
@@ -82,8 +93,8 @@ export async function createExtensionServiceWorker(options: {
   };
   const authorize = (request: Omit<ExecutionRequest, "projectDir" | "source">, signal?: AbortSignal) => authorizeExecutionAsync({
     ...request, projectDir, source: extensionKind, background: currentSecurityContext()?.background ?? !options.localModule, chain: currentSecurityContext()?.chain ?? chain,
-    directoryAccess, extensionId: pluginId, extensionKind,
-    extensionDataScopes: pluginManifest.dataScopes, extensionInstallationScope: installationScope,
+    directoryAccess: effectiveDirectoryAccess, extensionId: pluginId, extensionKind,
+    extensionDataScopes: effectiveDataScopes, extensionInstallationScope: installationScope,
     sessionId: currentSecurityContext()?.sessionId ?? principal.sessionId, taskId: currentSecurityContext()?.taskId ?? principal.taskId,
     parentRequestId: principal.requestId,
     signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
@@ -139,9 +150,12 @@ export async function createExtensionServiceWorker(options: {
 
   try {
     const dispatch: import("./security/worker-rpc.ts").RpcHandler = async (method, { value: envelope, signal: rpcSignal }) => {
-      if (options.localModule && method === "module.complete") { options.onRequestComplete?.(envelope.id, envelope.failed); return; }
-      const value = options.localModule ? envelope?.params : envelope;
-      const context = options.localModule ? options.requestContext!(envelope?.callId) : { projectDir, chain, constraints, background: true };
+      if ((options.localModule || options.managedModule) && method === "module.complete") { options.onRequestComplete?.(envelope.id, envelope.failed); return; }
+      const localTransport = options.localModule || options.managedModule;
+      if (localTransport && method === "extension.request.pull") return await options.requestBodyChunk?.(envelope?.callId) ?? { done: true };
+      if (localTransport && method === "extension.request.cancel") { await options.cancelRequestBody?.(envelope?.callId); return; }
+      const value = localTransport ? envelope?.params : envelope;
+      const context = localTransport ? options.requestContext!(envelope?.callId) : { projectDir, chain, constraints, background: true };
       const signal = AbortSignal.any([rpcSignal, controller.signal, ...(context.signal ? [context.signal] : [])]);
       return await withSecurityContext({ ...context, signal }, async () => {
       if (controller.signal.aborted) throw new Error("Plugin worker is stopping");
@@ -258,21 +272,27 @@ export async function createExtensionServiceWorker(options: {
       }
       });
     };
-    worker = options.localModule ? await LocalExtensionWorker.start(dispatch) : await RunnerWorker.start(getSecurityRuntime(projectDir).broker, authorization!, plan, dispatch);
+    worker = options.localModule && !managedModule ? await LocalExtensionWorker.start(dispatch) : await RunnerWorker.start(getSecurityRuntime(projectDir).broker, authorization!, plan, dispatch);
     worker.onclose = () => { options.onClose?.(); void cleanup(); };
     const entryRelative = relative(options.pluginPath, options.entryPath);
     if (!isSameOrInsideDirectory(options.pluginPath, options.entryPath)) throw new Error("Plugin entry must remain inside its approved code directory");
-    const initialized = await worker.rpc.call("extension.init", {
-      projectDir: plan.projectDir, localModule: options.localModule, extensionKind, pluginId, serviceId, pluginPath: plan.pluginPath, data: workerData,
-      entryPath: plan.pluginPath !== options.pluginPath ? `${plan.pluginPath}/${entryRelative.replaceAll("\\", "/")}` : options.entryPath,
-      startName: options.startName, stopName: options.stopName
-      , resource: { ...resource, path: plan.pluginPath }, config: extensionConfigState(projectDir, agentDir, resource),
-      hostPaths: options.localModule ? host.paths : undefined
-    }, { timeoutMs: 15_000 });
+    const releaseStartup = options.localModule && !managedModule && worker instanceof LocalExtensionWorker ? worker.retain() : undefined;
+    let initialized: any;
+    try {
+      initialized = await worker.rpc.call("extension.init", {
+        projectDir: plan.projectDir, localModule: options.localModule, managedModule, moduleRuntime: options.localModule || managedModule,
+        extensionKind, pluginId, serviceId, pluginPath: plan.pluginPath, data: workerData,
+        entryPath: plan.pluginPath !== options.pluginPath ? `${plan.pluginPath}/${entryRelative.replaceAll("\\", "/")}` : options.entryPath,
+        startName: options.startName, stopName: options.stopName,
+        resource: { ...resource, path: plan.pluginPath }, config: extensionConfigState(projectDir, agentDir, resource),
+        hostPaths: options.localModule && !managedModule ? host.paths : undefined
+      }, { timeoutMs: 15_000 });
+    } finally { releaseStartup?.(); }
     return {
       rpc: worker.rpc,
       url: initialized?.url,
       get pid() { return worker.pid; },
+      retain: () => worker instanceof LocalExtensionWorker ? worker.retain() : () => {},
       start: () => worker.rpc.call("extension.start"),
       async stop(reason) {
         try { await worker.rpc.call("extension.stop", { reason }, { timeoutMs: 5000 }); }

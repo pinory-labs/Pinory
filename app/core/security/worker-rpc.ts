@@ -18,6 +18,9 @@ export class WorkerRpc {
   private readonly handler: RpcHandler;
   private readonly maxBytes: number;
   onclose?: (error: Error) => void;
+  onactivity?: (active: boolean) => void;
+
+  private notifyActivity(): void { this.onactivity?.(this.pending.size + this.active.size > 0); }
 
   constructor(input: Readable, output: Writable, handler: RpcHandler, maxBytes = 4 * 1024 * 1024) {
     this.input = input; this.output = output; this.handler = handler; this.maxBytes = maxBytes;
@@ -39,19 +42,20 @@ export class WorkerRpc {
         timer.waiting(value);
       });
       const timer = activeTimer(() => {
-        this.pending.delete(id); removeAbort(); reject(new Error(`Worker request timed out: ${method}`));
+        this.pending.delete(id); this.notifyActivity(); removeAbort(); reject(new Error(`Worker request timed out: ${method}`));
         void this.send({ kind: "cancel", id }).catch(() => {});
       }, options?.timeoutMs === null ? null : options?.timeoutMs ?? 120_000);
       const onAbort = () => {
-        timer.dispose(); this.pending.delete(id); removeAbort(); reject(new Error("Worker request aborted"));
+        timer.dispose(); this.pending.delete(id); this.notifyActivity(); removeAbort(); reject(new Error("Worker request aborted"));
         void this.send({ kind: "cancel", id }).catch(() => {});
       };
       const removeAbort = () => { waiting(false); options?.signal?.removeEventListener("abort", onAbort); };
       this.pending.set(id, { resolve, reject, timer, waiting, abort: removeAbort });
+      this.notifyActivity();
       options?.signal?.addEventListener("abort", onAbort, { once: true });
       if (options?.signal?.aborted) { onAbort(); return; }
       void this.send({ kind: "request", id, method, params }).catch(error => {
-        timer.dispose(); this.pending.delete(id); removeAbort(); reject(error);
+        timer.dispose(); this.pending.delete(id); this.notifyActivity(); removeAbort(); reject(error);
       });
     });
   }
@@ -65,6 +69,7 @@ export class WorkerRpc {
       const pending = this.pending.get(frame.id);
       if (!pending) return;
       this.pending.delete(frame.id); pending.timer.dispose(); pending.abort?.();
+      this.notifyActivity();
       if (frame.error) {
         const error = new Error(String(frame.error.message).slice(0, 4096));
         error.name = String(frame.error.name ?? "Error");
@@ -75,7 +80,7 @@ export class WorkerRpc {
     }
     if (frame.kind === "cancel") { this.active.get(frame.id)?.abort(); return; }
     if (frame.kind !== "request" || typeof frame.method !== "string" || this.active.size >= 128) throw new Error("Invalid worker RPC request");
-    const controller = new AbortController(); this.active.set(frame.id, controller);
+    const controller = new AbortController(); this.active.set(frame.id, controller); this.notifyActivity();
     try {
       const value = await observeUserWait(waiting => { void this.send({ kind: "waiting", id: frame.id, waiting }).catch(() => {}); },
         () => this.handler(frame.method, { value: frame.params, signal: controller.signal }));
@@ -83,7 +88,7 @@ export class WorkerRpc {
     } catch (error) {
       const failure = error as Error & { code?: unknown };
       await this.send({ kind: "response", id: frame.id, error: { name: failure?.name, message: failure?.message ?? "Worker operation failed", code: failure?.code } });
-    } finally { this.active.delete(frame.id); }
+    } finally { this.active.delete(frame.id); this.notifyActivity(); }
   }
 
   private readonly onData = (chunk: Buffer) => {
@@ -111,7 +116,7 @@ export class WorkerRpc {
     this.input.off("data", this.onData); this.input.off("end", this.onEnd); this.input.off("error", this.onError);
     // Retain the output error listener until the owning process tears down the pipe.
     for (const pending of this.pending.values()) { pending.timer.dispose(); pending.abort?.(); pending.reject(error); }
-    this.pending.clear(); for (const controller of this.active.values()) controller.abort(); this.active.clear();
+    this.pending.clear(); for (const controller of this.active.values()) controller.abort(); this.active.clear(); this.notifyActivity();
     this.onclose?.(error);
   }
 }

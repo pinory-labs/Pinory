@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { currentSecurityContext } from "./security/context.ts";
 import { pathKey } from "./path-utils.ts";
 
-export const DEFAULT_USER_WAIT_MS = 30_000;
+export const DEFAULT_USER_WAIT_MS = 60_000;
 export type UserWaitOptions = { timeoutMs?: number | null; signal?: AbortSignal };
 type Identity = { projectDir: string; sessionId?: string };
 type Observer = { count: number; changed: (waiting: boolean) => void; parent?: Observer };

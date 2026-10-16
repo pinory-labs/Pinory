@@ -16,7 +16,7 @@ Pinory 用 `SecretRef` 表示执行动作时临时取得的秘密。Skill、Work
 
 ## Provider Registry
 
-Secret Provider 由受信任的系统插件声明：
+Secret Provider 是通用扩展能力，由随 Pinory 发布的系统层 App 或插件声明；它不是某个凭据插件专用的 Core 分支：
 
 ```json
 {
@@ -28,7 +28,7 @@ Secret Provider 由受信任的系统插件声明：
 }
 ```
 
-Registry 只加载当前项目已启用的系统 Provider 插件。同一 provider 没有可用实现、存在多个实现、入口越过插件目录、管理方法无效或 Provider 返回空值时均 fail-closed。Provider 模块按需加载，不在应用启动时解锁保险库或扫描凭据。
+Registry 只加载当前项目已启用的系统层 Provider。系统包属于 Pinory 安装信任边界，Provider handler 在服务进程内按需加载；全局或项目目录安装的 App/插件代码不会被 Core 当作 Provider 导入，严格隔离也不会改变这条信任边界。同一 provider 没有可用实现、存在多个实现、入口越过扩展包目录、管理方法无效或 Provider 返回空值时均 fail-closed。不在应用启动时解锁保险库或扫描凭据。
 
 Provider factory 接收当前项目、插件 ID、有效非秘密配置、宿主分配的 `data` 分层目录及默认写入 `dataDir`。数据层由清单和安装层决定，项目目录限制或隔离不移除合法的自有数据层；缓存复用前重新检查启用状态与声明。管理接口是可选能力；秘密值不得通过管理接口返回。
 

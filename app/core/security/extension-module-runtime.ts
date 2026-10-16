@@ -1,5 +1,6 @@
 import { createServer, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { withSecurityContext, type SecurityExecutionContext } from "./context.ts";
 import type { PinoryHostApi } from "../extension-host-api.ts";
@@ -10,6 +11,15 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
   const modules = new Map<string, Promise<Record<string, unknown>>>();
   const services = new Map<string, { entry: string; stopName?: string; serviceId: string; context: SecurityExecutionContext; controller: AbortController; ready: Promise<void>; stopping?: Promise<void> }>();
   const pending = new Map<string, { mode: "mcp" | "json" | "http"; entry: string; handler: string; context: SecurityExecutionContext; apiId?: string; url?: string }>();
+  const activeRequests = new Map<string, AbortController>();
+  const responseReaders = new Map<string, { reader: ReadableStreamDefaultReader<Uint8Array>; pending: Buffer }>();
+  const packageEntry = (entry: string) => {
+    if (typeof base.pluginPath !== "string" || !base.pluginPath) throw new Error(`Extension module package path is unavailable: ${String(base.pluginPath)}`);
+    if (typeof entry !== "string" || !entry) throw new Error(`Extension module entry is unavailable: ${String(entry)}`);
+    const root = resolve(base.pluginPath), path = resolve(root, entry), child = relative(root, path);
+    if (!child || child === ".." || child.startsWith(`..${sep}`) || isAbsolute(child)) throw new Error("Extension module entry must stay inside its package");
+    return path;
+  };
   const load = (entry: string) => {
     let module = modules.get(entry);
     if (!module) { module = import(pathToFileURL(entry).href).catch(error => { modules.delete(entry); throw error; }); modules.set(entry, module); }
@@ -63,12 +73,61 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
     async start() { await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve)); return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}` }; },
     async prepare(id: string, operation: Parameters<typeof pending.set>[1], signal: AbortSignal) {
       if (pending.size >= 128) throw new Error("Too many extension requests");
+      const normalizedOperation = { ...operation, entry: packageEntry(operation.entry) };
       // Fail module/export resolution on the control channel, preserving the
       // cause before an MCP client reduces a failed probe to a generic HTTP 500.
-      const handler = await withSecurityContext({ ...operation.context, extensionCallId: id, signal }, async () => (await load(operation.entry))[operation.handler]);
+      const handler = await withSecurityContext({ ...operation.context, extensionCallId: id, signal }, async () => (await load(normalizedOperation.entry))[operation.handler]);
       signal.throwIfAborted();
       if (typeof handler !== "function") throw new Error(`Extension handler export not found: ${operation.handler}`);
-      pending.set(id, operation);
+      pending.set(id, normalizedOperation);
+    },
+    /** Dispatch a request inside the extension process and return its Web response over RPC. */
+    async request(id: string, input: { method: string; headers: Array<[string, string]>; hasBody?: boolean }, signal: AbortSignal) {
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      signal.addEventListener("abort", abort, { once: true });
+      activeRequests.set(id, controller);
+      try {
+        const body = input.hasBody ? new ReadableStream<Uint8Array>({
+          async pull(stream) {
+            try {
+              const chunk = await rpc.call<{ data?: string; done?: boolean }>("extension.request.pull", { callId: id, params: {} }, { signal: controller.signal, timeoutMs: null });
+              if (chunk.done) stream.close(); else stream.enqueue(Buffer.from(chunk.data ?? "", "base64"));
+            } catch (error) { stream.error(error); }
+          },
+          async cancel() { await rpc.call("extension.request.cancel", { callId: id, params: {} }, { timeoutMs: 5000 }).catch(() => {}); }
+        }) : undefined;
+        const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/${id}`, {
+          method: input.method,
+          headers: input.headers,
+          body,
+          ...(body ? { duplex: "half" } : {}),
+          signal: controller.signal
+        } as RequestInit);
+        const reader = response.body?.getReader();
+        if (!reader) { activeRequests.delete(id); return { status: response.status, statusText: response.statusText, headers: [...response.headers.entries()], empty: true }; }
+        responseReaders.set(id, { reader, pending: Buffer.alloc(0) });
+        return { status: response.status, statusText: response.statusText, headers: [...response.headers.entries()], empty: false };
+      } finally {
+        signal.removeEventListener("abort", abort);
+      }
+    },
+    async responseChunk(id: string) {
+      const stream = responseReaders.get(id);
+      if (!stream) return { done: true };
+      if (!stream.pending.length) {
+        const item = await stream.reader.read();
+        if (item.done) { responseReaders.delete(id); stream.reader.releaseLock(); activeRequests.delete(id); return { done: true }; }
+        stream.pending = Buffer.from(item.value);
+      }
+      const chunk = stream.pending.subarray(0, 48 * 1024);
+      stream.pending = stream.pending.subarray(chunk.length);
+      return { data: chunk.toString("base64"), done: false };
+    },
+    async cancel(id: string) {
+      activeRequests.get(id)?.abort();
+      const stream = responseReaders.get(id); responseReaders.delete(id); await stream?.reader.cancel().catch(() => {});
+      activeRequests.delete(id);
     },
     async forget(id: string) { if (pending.delete(id)) await rpc.call("module.complete", { id, failed: true }); },
     async startService(value: { id: string; entry: string; startName: string; stopName?: string; serviceId: string; context: SecurityExecutionContext }) {
@@ -77,7 +136,7 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
       const service = { ...value, controller, ready: Promise.resolve() };
       services.set(value.id, service);
       service.ready = withSecurityContext({ ...value.context, extensionCallId: value.id, signal: controller.signal }, async () => {
-          const fn = (await load(value.entry))[value.startName];
+          const fn = (await load(packageEntry(value.entry)))[value.startName];
           controller.signal.throwIfAborted();
           if (typeof fn !== "function") throw new Error(`Extension export not found: ${value.startName}`);
           await fn({ cwd: base.projectDir, projectDir: base.projectDir, extensionId: base.pluginId, extensionKind: base.extensionKind, serviceId: value.serviceId, pinory: api });
@@ -94,7 +153,7 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
         await service.ready.catch(() => {});
         await withSecurityContext({ ...service.context, extensionCallId: id }, async () => {
         if (!service.stopName) throw new Error("Project service has no stop handler");
-        const fn = (await load(service.entry))[service.stopName];
+        const fn = (await load(packageEntry(service.entry)))[service.stopName];
         if (typeof fn !== "function") throw new Error(`Extension stop export not found: ${service.stopName}`);
         await fn({ cwd: base.projectDir, projectDir: base.projectDir, extensionId: base.pluginId, extensionKind: base.extensionKind, serviceId: service.serviceId, reason, pinory: api });
         });
@@ -106,7 +165,8 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
     async stop() {
       for (const service of services.values()) service.controller.abort();
       await Promise.allSettled([...services.keys()].map(id => this.stopService(id, "reload")));
-      services.clear(); pending.clear(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
+      services.clear(); pending.clear(); for (const controller of activeRequests.values()) controller.abort(); activeRequests.clear(); for (const stream of responseReaders.values()) await stream.reader.cancel().catch(() => {}); responseReaders.clear();
+      server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
     }
   };
 }
