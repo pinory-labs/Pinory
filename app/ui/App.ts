@@ -430,6 +430,7 @@ export default defineComponent({
     const executionProfile = ref<ConfigSummary["executionProfile"]>("trusted-local");
     const approvalMode = ref<ConfigSummary["approvalMode"]>("smart");
     const approvalTimeoutMs = ref<ConfigSummary["approvalTimeoutMs"]>(60_000);
+    const compressOldToolResults = ref(false);
     const isSavingExecutionPolicy = ref(false);
     const executionPolicyDirty = ref(false);
     let executionPolicyRevision = 0;
@@ -3423,7 +3424,7 @@ export default defineComponent({
       const preservePolicy = executionPolicyDirty.value || policyRevision !== executionPolicyRevision;
       const previousPolicy = configSummary.value;
       configSummary.value = data;
-      if (preservePolicy && previousPolicy) configSummary.value = { ...data, directoryRestriction: previousPolicy.directoryRestriction, executionProfile: previousPolicy.executionProfile, approvalMode: previousPolicy.approvalMode, approvalTimeoutMs: previousPolicy.approvalTimeoutMs };
+      if (preservePolicy && previousPolicy) configSummary.value = { ...data, directoryRestriction: previousPolicy.directoryRestriction, executionProfile: previousPolicy.executionProfile, approvalMode: previousPolicy.approvalMode, approvalTimeoutMs: previousPolicy.approvalTimeoutMs, compressOldToolResults: previousPolicy.compressOldToolResults };
       if (preservePolicy && previousPolicy) {
         directoryRestriction.value = previousPolicy.directoryRestriction;
       } else {
@@ -3433,6 +3434,9 @@ export default defineComponent({
         executionProfile.value = data.executionProfile;
         approvalMode.value = data.approvalMode;
         approvalTimeoutMs.value = data.approvalTimeoutMs;
+        compressOldToolResults.value = data.compressOldToolResults;
+      } else if (previousPolicy) {
+        compressOldToolResults.value = previousPolicy.compressOldToolResults;
       }
     }
 
@@ -6424,11 +6428,12 @@ export default defineComponent({
             directoryRestriction: directoryRestriction.value,
             executionProfile: executionProfile.value,
             approvalMode: approvalMode.value,
-            approvalTimeoutMs: approvalTimeoutMs.value
+            approvalTimeoutMs: approvalTimeoutMs.value,
+            compressOldToolResults: compressOldToolResults.value
           })
         });
         const data = (await response.json().catch(() => ({}))) as Partial<ConfigSummary> & { error?: string };
-        if (!response.ok || data.error || !data.directoryRestriction || !data.executionProfile || !data.approvalMode || !data.approvalTimeoutMs) {
+        if (!response.ok || data.error || !data.directoryRestriction || !data.executionProfile || !data.approvalMode || !data.approvalTimeoutMs || typeof data.compressOldToolResults !== "boolean") {
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
         if (projectId !== activeProjectId.value) return;
@@ -6436,11 +6441,12 @@ export default defineComponent({
         executionProfile.value = data.executionProfile;
         approvalMode.value = data.approvalMode;
         approvalTimeoutMs.value = data.approvalTimeoutMs;
+        compressOldToolResults.value = data.compressOldToolResults;
         directoryRestriction.value = data.directoryRestriction;
         if (configSummary.value) {
-          configSummary.value = { ...configSummary.value, directoryRestriction: data.directoryRestriction, executionProfile: data.executionProfile, approvalMode: data.approvalMode, approvalTimeoutMs: data.approvalTimeoutMs };
+          configSummary.value = { ...configSummary.value, directoryRestriction: data.directoryRestriction, executionProfile: data.executionProfile, approvalMode: data.approvalMode, approvalTimeoutMs: data.approvalTimeoutMs, compressOldToolResults: data.compressOldToolResults };
         }
-        notice.value = "当前项目的访问范围和 AI 操作权限已保存。";
+        notice.value = "当前项目的设置已保存。";
       } catch (error) {
         if (projectId === activeProjectId.value) notice.value = `AI 操作权限保存失败：${error instanceof Error ? error.message : String(error)}`;
       } finally {
@@ -7863,6 +7869,7 @@ export default defineComponent({
       executionProfile,
       approvalMode,
       approvalTimeoutMs,
+      compressOldToolResults,
       directoryRestrictionOptions,
       isSavingExecutionPolicy,
       executionPolicyDirty,

@@ -307,6 +307,7 @@ export type ConfigSummary = {
   executionProfile: "trusted-local" | "isolated-strict";
   approvalMode: ApprovalMode;
   approvalTimeoutMs: number;
+  compressOldToolResults: boolean;
   globalSettingsPath: string;
   projectSettingsPath: string;
   modelsPath: string;

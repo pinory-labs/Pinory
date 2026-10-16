@@ -10,9 +10,12 @@ test("project approval timeout defaults to one minute and persists per project",
   t.after(() => rmSync(projectDir, { recursive: true, force: true }));
 
   assert.equal(readProjectRuntimeSettings(projectDir).approvalTimeoutMs, 60_000);
+  assert.equal(readProjectRuntimeSettings(projectDir).compressOldToolResults, false);
   const saved = writeProjectRuntimeSettings(projectDir, { approvalTimeoutMs: 120_000 });
   assert.equal(saved.approvalTimeoutMs, 120_000);
   assert.equal(readProjectRuntimeSettings(projectDir).approvalTimeoutMs, 120_000);
+  assert.equal(writeProjectRuntimeSettings(projectDir, { compressOldToolResults: true }).compressOldToolResults, true);
+  assert.equal(writeProjectRuntimeSettings(projectDir, { compressOldToolResults: false }).compressOldToolResults, false);
   assert.equal(JSON.parse(readFileSync(join(projectDir, ".pi", "settings.json"), "utf8")).pinory.approvalTimeoutMs, 120_000);
 });
 

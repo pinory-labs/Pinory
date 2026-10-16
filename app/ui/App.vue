@@ -1536,10 +1536,10 @@
                                   <option v-for="item in sessionAffinityOptions" :key="item.id || 'default'" :value="item.id">{{ item.label }}</option>
                                 </select>
                               </label>
-                              <label title="只有确认模型支持 prompt_cache_key 时才勾选；未知或自定义服务保持关闭。">
-                                <input v-model="selectedModelDraft.promptCacheKey" type="checkbox" /> 发送提示词缓存键
+                              <label title="只有确认模型服务支持时才发送会话缓存标识。">
+                                <input v-model="selectedModelDraft.promptCacheKey" type="checkbox" /> 发送会话缓存标识
                               </label>
-                              <p class="settings-note">已确认支持的模型默认勾选；未知或自定义服务默认关闭。开启后只在当前会话内复用缓存。</p>
+                              <p class="settings-note">此标识只帮助服务商识别同一会话的请求，不会开启或关闭服务商的自动缓存。未勾选时仍可能命中缓存；未知或自定义服务默认不发送。</p>
                               <label v-if="selectedModelDraft.promptCacheKey" title="当前会话最稳妥；跨会话会复用相同的系统提示和工具前缀，只有确认没有用户或租户专属内容时才使用。">
                                 缓存使用范围
                                 <select v-model="selectedModelDraft.promptCacheKeyScope">
@@ -2110,6 +2110,13 @@
                         <label class="permission-control-input"><span class="sr-only">审批等待时间</span><select v-model.number="approvalTimeoutMs" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty"><option :value="30_000">30 秒</option><option :value="60_000">1 分钟（推荐）</option><option :value="120_000">2 分钟</option><option :value="300_000">5 分钟</option></select></label>
                       </section>
                     </div>
+                    <details class="capability-advanced-panel context-advanced-panel">
+                      <summary>高级设置</summary>
+                      <label class="context-pruning-option">
+                        <input v-model="compressOldToolResults" type="checkbox" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty" />
+                        <span><strong>压缩较早的大型工具结果</strong><small>只处理有完整结果文件的成功结果；最近结果和原会话记录不变。模型需要细节时可按提示重新读取。此选项默认关闭。</small></span>
+                      </label>
+                    </details>
                     <div class="permission-boundary-panel">
                       <div class="permission-boundary-heading"><strong>扩展运行位置</strong><span>按你对扩展的信任程度选择</span></div>
                       <p class="permission-boundary-lead">完全信任的扩展可以直接在本机运行；不熟悉或不完全信任的扩展，建议放进隔离环境。</p>
@@ -2152,7 +2159,7 @@
           <template #footer>
             <template v-if="activeDialog === 'settings'">
               <button type="button" @click="closeDialog">关闭</button>
-              <button class="primary dialog-save-button" type="button" :disabled="isSavingExecutionPolicy" @click="void saveExecutionPolicySettings()">{{ isSavingExecutionPolicy ? '保存中' : '保存权限设置' }}</button>
+              <button class="primary dialog-save-button" type="button" :disabled="isSavingExecutionPolicy" @click="void saveExecutionPolicySettings()">{{ isSavingExecutionPolicy ? '保存中' : '保存设置' }}</button>
             </template>
             <template v-else-if="activeDialog === 'modelManager'">
               <span v-if="modelSaveFeedback" class="dialog-status" :class="{ error: modelSaveFeedback.includes('失败') }">{{ modelSaveFeedback }}</span>

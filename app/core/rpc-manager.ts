@@ -1,5 +1,6 @@
 ﻿import { basename, dirname, extname } from "node:path";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   createAgentSessionFromServices,
   createAgentSessionServices,
@@ -31,6 +32,7 @@ import { hasActiveMediaTaskForSession } from "./media-task-registry.ts";
 import { notifySessionRuntimeEvent } from "./session-events.ts";
 import { cancelUserWaits } from "./user-wait.ts";
 import { installModelStreamGuard } from "./model-stream-guard.ts";
+import { installLargeToolResultPruning } from "./context-pruning.ts";
 import { installConfiguredChatAdapters, refreshConfiguredChatAdapters } from "./chat-provider-adapters.ts";
 import { registerConfiguredVirtualModels } from "./model-routing.ts";
 import type { ModelConfigChange } from './model-config-changes.ts';
@@ -673,6 +675,11 @@ export async function startRpcSession(
       ] as any
     });
     const typedInner = inner as AgentSessionLike;
+    if (readProjectRuntimeSettings(cwd).compressOldToolResults) {
+      installLargeToolResultPruning(typedInner.agent, () => readProjectRuntimeSettings(cwd).compressOldToolResults, {
+        artifactIsAvailable: artifactPath => existsSync(resolve(cwd, artifactPath))
+      });
+    }
     installModelStreamGuard(typedInner);
     await typedInner.bindExtensions({});
 
