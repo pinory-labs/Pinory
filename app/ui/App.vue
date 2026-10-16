@@ -1536,24 +1536,25 @@
                                   <option v-for="item in sessionAffinityOptions" :key="item.id || 'default'" :value="item.id">{{ item.label }}</option>
                                 </select>
                               </label>
-                              <label title="仅对确认支持 prompt_cache_key 的代理开启；开启后使用当前会话 ID 作为缓存键。">
-                                <input v-model="selectedModelDraft.promptCacheKey" type="checkbox" /> 发送提示词缓存键
+                              <label title="只对已确认支持提示词缓存的模型生效；默认只在当前会话内复用，减少重复输入。">
+                                <input v-model="selectedModelDraft.promptCacheKey" type="checkbox" /> 提示词缓存（推荐）
                               </label>
-                              <label v-if="selectedModelDraft.promptCacheKey" title="稳定前缀模式只对系统提示和工具 schema 做哈希，不包含用户消息和工具结果，可在相同前缀的会话之间复用缓存。">
-                                缓存键作用域
+                              <label v-if="selectedModelDraft.promptCacheKey" title="当前会话最稳妥；跨会话会复用相同的系统提示和工具前缀，只有确认没有用户或租户专属内容时才使用。">
+                                缓存使用范围
                                 <select v-model="selectedModelDraft.promptCacheKeyScope">
-                                  <option value="session">当前会话</option>
-                                  <option value="prefix">稳定前缀</option>
+                                  <option value="session">仅当前会话（推荐）</option>
+                                  <option value="prefix">跨会话复用相同前缀</option>
                                 </select>
                               </label>
                               <label>
-                                缓存保留
+                                缓存保留时间
                                 <select v-model="selectedModelDraft.promptCacheRetention">
-                                  <option value="">默认（短缓存）</option>
-                                  <option value="short">短缓存</option>
-                                  <option value="long">长缓存（可能增加写入费用）</option>
+                                  <option value="">服务商默认（通常是短缓存）</option>
+                                  <option value="short">短缓存（推荐）</option>
+                                  <option value="long">长缓存（可能增加费用）</option>
                                 </select>
                               </label>
+                              <p class="settings-note">默认规则：确认支持的模型使用“仅当前会话”；不确定的自定义服务保持关闭。跨会话复用和长缓存不会自动开启。</p>
                               <label v-if="selectedModelUsesOpenAICompletions">
                                 输出长度字段
                                 <select v-model="selectedModelDraft.maxTokensField">

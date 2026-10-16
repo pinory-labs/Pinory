@@ -766,7 +766,7 @@ function toUiProvider(providerName: string, providerConfig: StoredProviderConfig
       maxTokensField: readMaxTokensField(model.compat),
       sessionAffinityFormat: readSessionAffinityFormat(model.compat),
       promptCacheKey: readPromptCacheKey(model.compat),
-      promptCacheKeyScope: readPromptCacheKeyScope(model.compat),
+      promptCacheKeyScope: readPromptCacheKey(model.compat) ? readPromptCacheKeyScope(model.compat) : "session",
       promptCacheRetention: readPromptCacheRetention(model.compat),
       strictTools: resolveModelStrictToolSupport(model.api ?? providerConfig.api, model.compat, providerConfig.compat),
       input: vision ? ['text', 'image'] : ['text'],
@@ -1188,7 +1188,7 @@ function mergeModelCompat(
   }
   if (promptCacheKey) base.supportsPromptCacheKey = true;
   else delete base.supportsPromptCacheKey;
-  if (promptCacheKeyScope === "prefix") base.promptCacheKeyScope = "prefix";
+  if (promptCacheKey && promptCacheKeyScope === "prefix") base.promptCacheKeyScope = "prefix";
   else delete base.promptCacheKeyScope;
   if (promptCacheRetention) base.promptCacheRetention = promptCacheRetention;
   else delete base.promptCacheRetention;

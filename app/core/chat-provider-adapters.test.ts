@@ -226,6 +226,7 @@ test('prompt cache settings persist and obey overrides across custom OpenAI rout
   saveProviderConfig({ ...provider, models: provider.models });
   const persisted = readModelsConfig().providers.find(item => item.name === 'proxy')!;
   assert.equal(persisted.models.find(model => model.id === 'cache-short')?.promptCacheKey, true);
+  assert.equal(persisted.models.find(model => model.id === 'cache-short')?.promptCacheKeyScope, 'session', 'supported models default to session-scoped keys');
   assert.equal(persisted.models.find(model => model.id === 'cache-long')?.promptCacheRetention, 'long');
   assert.equal(persisted.models.find(model => model.id === 'cache-prefix')?.promptCacheKeyScope, 'prefix');
   const runtime = await ModelRuntime.create({ authPath: join(home, '.pi', 'auth.json'), modelsPath: modelsFile, allowModelNetwork: false });
@@ -286,6 +287,21 @@ test('prompt cache settings persist and obey overrides across custom OpenAI rout
   assert.match(String(requests[8]!.body.prompt_cache_key), /^pc_[0-9a-f]{61}$/);
   assert.equal(requests[8]!.body.prompt_cache_key, requests[9]!.body.prompt_cache_key, 'stable prefix keys ignore session and user messages');
   assert.notEqual(requests[9]!.body.prompt_cache_key, requests[10]!.body.prompt_cache_key, 'system prompt changes invalidate prefix keys');
+});
+
+test('disabled prompt caching removes a stale cross-session scope', () => {
+  writeFileSync(modelsFile, JSON.stringify({ providers: {
+    fixture: { api: 'openai-completions', baseUrl: 'https://fixture.example/v1', apiKey: 'fixture-key', models: [
+      { id: 'cache', compat: { supportsPromptCacheKey: false, promptCacheKeyScope: 'prefix' } }
+    ] }
+  } }));
+  const provider = readModelsConfig().providers.find(item => item.name === 'fixture')!;
+  assert.equal(provider.models[0]!.promptCacheKey, false);
+  assert.equal(provider.models[0]!.promptCacheKeyScope, 'session', 'disabled cache keys are normalized to the safe scope');
+  saveProviderConfig({ ...provider, models: [{ ...provider.models[0]!, promptCacheKey: false, promptCacheKeyScope: 'prefix' }] });
+  const saved = JSON.parse(readFileSync(modelsFile, 'utf8')) as { providers: Record<string, { models: { compat?: Record<string, unknown> }[] }> };
+  assert.equal(saved.providers.fixture!.models[0]!.compat?.supportsPromptCacheKey, undefined);
+  assert.equal(saved.providers.fixture!.models[0]!.compat?.promptCacheKeyScope, undefined);
 });
 
 test('chat settings save and adapter refresh preserve native image and classifier registrations', async () => {
