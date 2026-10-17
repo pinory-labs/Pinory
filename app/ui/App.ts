@@ -64,6 +64,7 @@ import {
   selectRecentConversationTurns
 } from "./app/conversation-window";
 import { shouldExpandComposer } from "./app/composer-layout";
+import { assistantSpeechText as extractAssistantSpeechText } from "./app/speech-text";
 import { estimateTokenBreakdown } from "./app/token-breakdown";
 import {
   cloneComposerDraft,
@@ -79,6 +80,7 @@ import AppIcon from "./components/AppIcon.vue";
 import SecretApprovalDialog from "./components/SecretApprovalDialog.vue";
 import UserInputDialog from "./components/UserInputDialog.vue";
 import SecurityApprovalPanel from "./components/SecurityApprovalPanel.vue";
+import VoiceControls from "./components/VoiceControls.vue";
 import { securityApprovalsKey, useSecurityApprovals } from "./app/security-approvals";
 import RightPanelTabs from "./components/RightPanelTabs.vue";
 import type { PendingSecretRequest, SecretApprovalStatus } from "./app/secret-approval";
@@ -115,6 +117,12 @@ type BranchTreeRow = {
   parentLines: boolean[];
   isActive: boolean;
   isOnPath: boolean;
+};
+
+type VoiceControlsHandle = {
+  speak: (text: string, key?: string) => Promise<boolean>;
+  stopSpeech: () => void;
+  activeSpeechKey: string;
 };
 
 type ProjectDeleteMode = "keepData" | "deleteData";
@@ -322,7 +330,7 @@ const thinkingLevelDescriptions: Record<string, string> = {
 
 export default defineComponent({
   name: "App",
-  components: { UserInputDialog, ExtensionConfigForm, HorizontalToolStrip, AppsLauncher, StandaloneBottomBar, DialogFrame, HomeScreenGuide, AppActionsMenu, AppDetailsDialog, ExtensionUninstallDialog, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings },
+  components: { UserInputDialog, ExtensionConfigForm, HorizontalToolStrip, AppsLauncher, StandaloneBottomBar, DialogFrame, HomeScreenGuide, AppActionsMenu, AppDetailsDialog, ExtensionUninstallDialog, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings, VoiceControls },
   setup() {
     const activeProjectId = ref("");
     const projectRequests = useProjectRequests(activeProjectId);
@@ -609,6 +617,7 @@ export default defineComponent({
       showJumpToBottom
     } = useConversationScroll(messageList, messageContent);
     const draftInput = ref<HTMLTextAreaElement | null>(null);
+    const voiceController = ref<VoiceControlsHandle | null>(null);
     const composerForm = ref<HTMLFormElement | null>(null);
     const composerStatusStack = ref<HTMLElement | null>(null);
     const composerStatusHeight = ref(0);
@@ -668,6 +677,22 @@ export default defineComponent({
     ];
 
     const activeProject = computed(() => projects.value.find((project) => project.id === activeProjectId.value) ?? projects.value[0] ?? fallbackProject);
+    const speechInputAvailable = computed(() => Boolean(modelsConfig.value?.capabilityModels.speechToText.models.some(model => model.id.trim())));
+    const speechOutputAvailable = computed(() => Boolean(modelsConfig.value?.capabilityModels.textToSpeech.models.some(model => model.id.trim())));
+    const canAutoVoiceSend = computed(() => Boolean(activeProjectId.value)
+      && Boolean(sendModel.value.provider && sendModel.value.modelId)
+      && !draft.value.trim()
+      && attachments.value.length === 0
+      && selectedCapabilities.value.length === 0);
+    const latestAssistantSpeech = computed(() => {
+      for (let index = visibleMessages.value.length - 1; index >= 0; index -= 1) {
+        const message = visibleMessages.value[index];
+        if (!message || message.role !== "assistant" || !isAssistantTurnFinal(message)) continue;
+        return { id: message.id, text: assistantSpeechText(message) };
+      }
+      return { id: "", text: "" };
+    });
+    const activeSpeechKey = computed(() => voiceController.value?.activeSpeechKey ?? "");
     const selectedSkill = computed(() => skills.value.find((skill) => skill.filePath === selectedSkillPath.value) ?? skills.value[0] ?? null);
     const extensionResources = computed(() => resources.value.filter((resource) => resource.type === "extension"));
     const hasExtensionDraftChanges = computed(() =>
@@ -5591,6 +5616,43 @@ export default defineComponent({
       return usage ? `本轮累计 ${formatUsage(usage)}` : "";
     }
 
+    function assistantSpeechText(message: ChatMessage): string {
+      return extractAssistantSpeechText(assistantOrderedBlocks(message), message.text);
+    }
+
+    function toggleMessageSpeech(message: ChatMessage) {
+      if (activeSpeechKey.value === message.id) {
+        voiceController.value?.stopSpeech();
+        return;
+      }
+      const text = assistantSpeechText(message);
+      if (text) void voiceController.value?.speak(text, message.id);
+    }
+
+    function handleVoiceTranscript(text: string, mode: "draft" | "send") {
+      if (mode === "draft") {
+        const current = draft.value.trim();
+        draft.value = current ? `${current}\n${text}` : text;
+        handleDraftInput();
+        return;
+      }
+      if (!canAutoVoiceSend.value) {
+        const current = draft.value.trim();
+        draft.value = current ? `${current}\n${text}` : text;
+        handleDraftInput();
+        notice.value = "语音识别结果已放入输入框；请检查后手动发送。";
+        return;
+      }
+      draft.value = text;
+      handleDraftInput();
+      void submitPrompt();
+    }
+
+    function openVoiceModelSettings(kind: "speechToText" | "textToSpeech") {
+      openDialog("modelManager");
+      void nextTick(() => openCapabilityModelManager(kind));
+    }
+
     function isToolMessageError(message: ChatMessage) {
       if (message.status === "failed") return true;
       if (typeof message.isError === "boolean") return message.isError;
@@ -7708,6 +7770,12 @@ export default defineComponent({
       deletingSessionId,
       activeSessionId,
       draft,
+      voiceController,
+      speechInputAvailable,
+      speechOutputAvailable,
+      canAutoVoiceSend,
+      latestAssistantSpeech,
+      activeSpeechKey,
       draftInput,
       composerForm,
       composerStatusStack,
@@ -7768,6 +7836,10 @@ export default defineComponent({
       isThinkingDropdownOpen,
       isStreaming,
       isStoppingGeneration,
+      assistantSpeechText,
+      toggleMessageSpeech,
+      handleVoiceTranscript,
+      openVoiceModelSettings,
       isActiveUserMessage,
       isCollapsibleUserMessage,
       isUserMessageExpanded,

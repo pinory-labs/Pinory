@@ -411,11 +411,11 @@ function readEnabledCapabilityKinds(): Set<ExecutableCapabilityKind> {
   return new Set(raw.split(",").filter((item): item is ExecutableCapabilityKind => allowed.has(item as ExecutableCapabilityKind)));
 }
 
-function resolveCapabilityModel(kind: ExecutableCapabilityKind, requested: string, cwd: string): ResolvedCapabilityModel {
+function resolveCapabilityModel(kind: ExecutableCapabilityKind, requested: string, cwd: string, requireProjectToolEnabled = true): ResolvedCapabilityModel {
   const config = readModelsConfig();
   const group = config.capabilityModels[kind];
   const projectSettings = readProjectRuntimeSettings(cwd);
-  if (!isCapabilityToolEnabledInProject(projectSettings, kind)) {
+  if (requireProjectToolEnabled && !isCapabilityToolEnabledInProject(projectSettings, kind)) {
     throw new Error(`${capabilityKindLabel(kind)} built-in tool is disabled for this project`);
   }
   const enabledModels = group.models.filter((model) => model.id.trim());
@@ -437,6 +437,12 @@ function resolveCapabilityModel(kind: ExecutableCapabilityKind, requested: strin
     apiKey: resolveSecret(connection.apiKey),
     timeoutMs: resolveCapabilityTimeoutMs(kind, model.timeoutMs)
   };
+}
+
+/** Resolve the configured speech model for an explicit user action in the chat UI.
+ * This is separate from whether the Agent may invoke the matching built-in tool. */
+export function resolveSpeechCapabilityModel(kind: "textToSpeech" | "speechToText", cwd: string): ResolvedCapabilityModel {
+  return resolveCapabilityModel(kind, "", cwd, false);
 }
 
 export function resolveCapabilityTimeoutMs(

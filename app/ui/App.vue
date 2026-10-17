@@ -754,6 +754,20 @@
                 <div v-if="message.role === 'system' || shouldShowAssistantFooter(message)" class="assistant-footer">
                   <span v-if="message.role === 'system'">{{ systemMetaLabel(message) }}</span>
                   <span v-else-if="assistantTurnUsageLabel(message)">{{ assistantTurnUsageLabel(message) }}</span>
+                  <button
+                    v-if="message.role === 'assistant' && speechOutputAvailable && assistantSpeechText(message)"
+                    class="message-speech-button"
+                    type="button"
+                    :class="{ speaking: activeSpeechKey === message.id }"
+                    :aria-label="activeSpeechKey === message.id ? '停止朗读' : '朗读回复'"
+                    :aria-pressed="activeSpeechKey === message.id"
+                    :title="activeSpeechKey === message.id ? '停止朗读' : '朗读回复'"
+                    @click="toggleMessageSpeech(message)"
+                  >
+                    <svg v-if="activeSpeechKey === message.id" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"></rect></svg>
+                    <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h4l5 4V6l-5 4H4z"></path><path d="M16 9a5 5 0 0 1 0 6M18.5 6.5a9 9 0 0 1 0 11"></path></svg>
+                    <span>{{ activeSpeechKey === message.id ? '停止' : '朗读' }}</span>
+                  </button>
                   <button type="button" :class="{ copied: copiedMessageId === message.id }" :title="copiedMessageId === message.id ? '已复制' : '复制消息'" @click="void copyMessage(message)">
                     <svg v-if="copiedMessageId === message.id" viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M20 6 9 17l-5-5"></path>
@@ -913,6 +927,19 @@
                 ></textarea>
               </div>
               <div class="composer-submit-column">
+                <VoiceControls
+                  ref="voiceController"
+                  :project-id="activeProjectId"
+                  :session-id="activeSessionId"
+                  :speech-input-available="speechInputAvailable"
+                  :speech-output-available="speechOutputAvailable"
+                  :can-auto-send="canAutoVoiceSend"
+                  :is-streaming="isStreaming"
+                  :latest-reply-id="latestAssistantSpeech.id"
+                  :latest-reply-text="latestAssistantSpeech.text"
+                  @transcript="handleVoiceTranscript"
+                  @configure="openVoiceModelSettings"
+                />
                 <button v-if="isStreaming" class="stop-inline-button" type="button" title="停止生成" :disabled="isStoppingGeneration" @click="stopGeneration">
                   <svg viewBox="0 0 10 10" aria-hidden="true">
                     <rect x="1.5" y="1.5" width="7" height="7" rx="1.5"></rect>

@@ -155,6 +155,7 @@ speechToText
 - 直接聊天、代码、工具调用仍走当前聊天模型。
 - 知识库开启 `Embedding 模型` 后，发送消息时由知识库插件自动使用 Embedding 能力模型检索和注入上下文，用户不需要在对话里点选。
 - 当前项目启用 `图片生成`、`视频生成`、`文字转语音` 或 `语音转文字` 的内置工具后，Pinory 会在会话启动时挂载 `image_generate` / `video_generate` / `text_to_speech` / `speech_to_text` 工具，对话里也可以主动调用这些工具。内置工具默认关闭；没有配置对应能力模型时也不挂载对应工具。
+- 聊天输入框的语音输入、回复朗读和连续语音直接使用全局默认 `speechToText` / `textToSpeech` 模型，不要求打开同名 Agent 内置工具。语音输入结果先作为可编辑草稿；用户主动开启“语音对话”时，才会自动发送识别文本并朗读回复。它与模型快捷面板里的工具开关互相独立。
 - Pinory 使用自定义 `SYSTEM.md`，因此 PiAgent 默认的 `promptSnippet` 不会自动显示在系统提示词里。能力工具扩展会在每轮开始前，根据当前已加载且启用的能力工具追加一小段工具提示。
 - 内置能力工具把生成结果写入当前项目 `Attachments` 目录。请求格式由模型配置的 `api` 决定：`openai-images` 使用 JSON `/images/generations` 或 multipart `/images/edits`；`agnes-images` 的文字生成和参考图均走 JSON `/images/generations`。视频的兼容 JSON、OpenAI 文件上传和 Agnes 异步任务分别使用独立适配器，见下方协议表。
 - `inputImagePaths` 表示内容 / 风格参考图。视频可按协议提供 `firstFrameImagePath` 和 `lastFrameImagePath`，表示首帧和尾帧；参考图不能和首尾帧混用。工具 Schema 根据当前默认模型的协议和能力目录生成，执行时再次校验当前配置。超过模型图片数量限制会报错，不会静默丢弃图片。

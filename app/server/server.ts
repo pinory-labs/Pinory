@@ -9,6 +9,7 @@ import { chatProtocolDefaults } from "../shared/chat-protocol-defaults.ts";
 import { createServer, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { handleBrowserApi, invalidateBrowserViewers } from "./browser-api.ts";
 import { handleAttachmentApi } from "./attachment-api.ts";
+import { handleSpeechApi } from "./speech-api.ts";
 import { handleAppApi } from "./app-api.ts";
 import { handleResourceUninstallApi } from "./resource-uninstall-api.ts";
 import { invalidateAppConnections, assertAppPackageReloadable } from "../core/apps/service.ts";
@@ -558,6 +559,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   }
 
   if (await handleAttachmentApi({ request, response, url, findProject })) return;
+  if (await handleSpeechApi({ request, response, url, findProject })) return;
 
   if (pathname === "/api/project-files" && request.method === "GET") {
     sendJson(response, 200, { files: listProjectFiles(url.searchParams.get("projectId") ?? "") });

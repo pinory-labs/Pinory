@@ -4161,6 +4161,134 @@ button > svg {
   font-style: normal;
 }
 
+.assistant-footer .message-speech-button {
+  opacity: 0;
+}
+
+.assistant-footer .message-speech-button.speaking,
+.message:hover .assistant-footer .message-speech-button {
+  opacity: 1;
+}
+
+.assistant-footer .message-speech-button:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .assistant-footer .message-speech-button {
+    opacity: 1;
+  }
+}
+
+.message-speech-button.speaking {
+  color: var(--ui-accent);
+  background: color-mix(in srgb, var(--ui-accent) 12%, transparent);
+}
+
+.message-speech-button svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.voice-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.voice-control-button,
+.voice-mode-button {
+  position: relative;
+}
+
+.voice-control-button svg,
+.voice-mode-button svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.voice-control-button.recording,
+.voice-mode-button.enabled {
+  color: #b42318;
+  background: #fff1f0;
+}
+
+.voice-control-button.busy {
+  color: var(--ui-accent);
+  animation: voice-pulse 1.2s ease-in-out infinite;
+}
+
+.voice-status {
+  max-width: min(38vw, 250px);
+  overflow: hidden;
+  padding: 0 6px;
+  color: var(--ui-text-muted);
+  background: transparent;
+  border: 0;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.voice-status.active {
+  color: var(--ui-accent);
+}
+
+.voice-status.error {
+  color: #b42318;
+}
+
+.voice-audio-player {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: min(42vw, 260px);
+}
+
+.voice-audio-player audio {
+  width: min(220px, 36vw);
+  height: 28px;
+}
+
+.voice-audio-player button {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  color: var(--ui-text-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+}
+
+.voice-audio-player button:hover {
+  color: var(--ui-text);
+  background: var(--ui-hover);
+}
+
+@keyframes voice-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+.app-shell.dark .voice-control-button.recording,
+.app-shell.dark .voice-mode-button.enabled {
+  color: #ffb4ab;
+  background: rgba(180, 35, 24, 0.22);
+}
+
+.app-shell.dark .voice-status.error {
+  color: #ffb4ab;
+}
+
 pre {
   overflow: auto;
   margin: 10px 0;
@@ -6184,11 +6312,37 @@ textarea {
 
 .composer-submit-column {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   gap: 6px;
-  align-items: flex-end;
+  align-items: center;
   justify-content: flex-end;
   padding: 10px 10px 6px 0;
+}
+
+/* Hermes keeps voice beside the primary send action. Keep this area compact so
+   the composer input remains the dominant surface at narrow widths. */
+.composer-submit-column .voice-controls {
+  max-width: min(42vw, 220px);
+  justify-content: flex-end;
+}
+
+.composer-submit-column .voice-mode-button {
+  width: 30px;
+  padding-inline: 0;
+  justify-content: center;
+}
+
+.composer-submit-column .voice-mode-button span,
+.composer-submit-column .voice-control-button span {
+  display: none;
+}
+
+.composer-submit-column .voice-status {
+  max-width: 130px;
+}
+
+.composer-submit-column .voice-audio-player audio {
+  width: 120px;
 }
 
 .send-button {
@@ -9120,6 +9274,15 @@ textarea {
 
   .composer-submit-column {
     padding: 8px 8px 5px 0;
+  }
+
+  .composer-submit-column .voice-status,
+  .composer-submit-column .voice-audio-player {
+    display: none;
+  }
+
+  .composer-submit-column .voice-controls {
+    gap: 2px;
   }
 
   .send-button,
