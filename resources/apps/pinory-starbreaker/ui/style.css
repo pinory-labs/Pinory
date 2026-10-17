@@ -1,0 +1,99 @@
+* { box-sizing: border-box; }
+:root { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; color: #edf6fa; background: #0b1321; font-synthesis: none; }
+html, body, #app { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+button { font: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+button:disabled { cursor: default; opacity: .45; }
+button:focus-visible, canvas:focus-visible { outline: 2px solid #94efd2; outline-offset: 3px; }
+.game-shell { --game-safe-top: 0px; --game-safe-right: 0px; --game-safe-bottom: 0px; --game-safe-left: 0px; width: 100%; height: 100%; display: grid; grid-template: minmax(0, 1fr) 30px / minmax(160px, 230px) minmax(0, 720px); justify-content: center; gap: 12px 28px; padding: max(20px, var(--game-safe-top)) calc(20px + var(--game-safe-right)) calc(8px + var(--game-safe-bottom)) calc(20px + var(--game-safe-left)); background: radial-gradient(ellipse at 75% 8%, #1b334c80, transparent 65%), radial-gradient(ellipse at 0 90%, #29413e50, transparent 50%), #0b1321; }
+.game-shell.immersive { padding-top: calc(54px + var(--game-safe-top)); }
+.game-info { display: flex; flex-direction: column; justify-content: center; min-width: 0; gap: 24px; }
+.game-heading { display: flex; align-items: center; gap: 12px; }
+.game-emblem { color: #8ce8d0; width: 42px; height: 42px; flex-shrink: 0; }
+.game-emblem svg { width: 100%; fill: none; stroke: currentColor; stroke-width: 1.3; }
+.game-emblem svg circle:last-child { fill: currentColor; stroke: none; }
+.eyebrow { margin: 0 0 7px; color: #8ca6ba; font-size: 10px; letter-spacing: 2px; font-weight: 600; }
+h1 { margin: 0; font-size: 25px; font-weight: 600; letter-spacing: 2px; }
+.game-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 22px 16px; }
+.game-stats .stat-score { grid-column: 1 / -1; }
+.game-stats span { display: block; color: #8fa6b8; font-size: 11px; margin-bottom: 7px; letter-spacing: 1px; }
+.game-stats strong { display: block; font-size: 26px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.game-stats .stat-score strong { font-size: 44px; color: #99f1d7; letter-spacing: 3px; }
+.game-stats small { font-size: 13px; color: #8fa6b8; }
+.game-lives { display: flex !important; gap: 6px; height: 31px; align-items: center; }
+.game-lives i { width: 9px; height: 9px; border-radius: 50%; background: #96efd6; box-shadow: 0 0 10px #96efd633; }
+.game-lives i.empty { background: #324452; box-shadow: none; }
+.game-guide { display: flex; gap: 12px; align-items: stretch; }
+.guide-line { width: 2px; background: linear-gradient(#7de6c5, #7de6c500); }
+.game-guide p { margin: 0; font-size: 12px; line-height: 2; color: #a1b5c2; }
+.game-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.quiet-button { color: #cedee8; background: #d6eaff0a; border: 1px solid #b8d6ed24; border-radius: 10px; padding: 10px 16px; min-height: 40px; font-size: 13px; }
+.quiet-button:hover:enabled { background: #d6eaff15; border-color: #8ce8d077; }
+.game-best { margin: 0; font-size: 11px; color: #8099ab; }
+.game-best b { color: #a6c0ce; font-weight: 500; font-variant-numeric: tabular-nums; margin-left: 8px; }
+.game-arena { min-width: 0; min-height: 0; position: relative; overflow: hidden; border: 1px solid #a8c5df28; border-radius: 20px; background: radial-gradient(ellipse at 50% 20%, #162d43, #101d30 65%, #0f2230); box-shadow: 0 18px 64px #0004, inset 0 1px #e2f6ff0a; }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+.arena-label { pointer-events: none; position: absolute; top: 13px; left: 18px; right: 18px; display: flex; justify-content: space-between; font: 9px "Segoe UI", sans-serif; letter-spacing: 2px; color: #b3d2e24f; }
+.game-overlay { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; background: #09172566; }
+.game-card { width: min(100%, 290px); padding: 24px; text-align: center; background: #102131e8; border: 1px solid #b9e7d72b; border-radius: 18px; box-shadow: 0 15px 50px #0004; backdrop-filter: blur(14px); }
+.game-card .eyebrow { color: #91e7cf; font-size: 9px; }
+.game-card h2 { margin: 9px 0 10px; font-size: 23px; font-weight: 600; }
+.game-card > p:not(.eyebrow) { color: #9fb8c7; font-size: 12px; line-height: 1.9; margin: 0 0 20px; }
+.primary-button { width: 100%; border: 1px solid #c2fff0; background: #97efd4; color: #10392f; border-radius: 10px; font-size: 14px; font-weight: 600; padding: 12px 18px; min-height: 44px; box-shadow: 0 4px 20px #7ee8c526; }
+.primary-button:hover:enabled { background: #b0f8e2; }
+.text-button { color: #adcbda; font-size: 12px; padding: 12px 10px 0; background: transparent; border: 0; }
+.game-card .game-footnote { margin: 15px 0 0 !important; color: #72909f !important; font-size: 10px !important; }
+.game-footer { grid-column: 1 / -1; display: flex; align-items: center; justify-content: flex-end; gap: 12px; color: #849eaf; font-size: 11px; letter-spacing: .5px; }
+.touch-hint { display: none; }
+.status-dot { width: 5px; height: 5px; border-radius: 50%; background: #8de7c8; box-shadow: 0 0 8px #8de7c850; }
+.status-dot.stopped { background: #658295; box-shadow: none; }
+.game-error { position: absolute; z-index: 4; left: 15px; right: 15px; bottom: calc(12px + var(--game-safe-bottom)); padding: 10px 14px; border: 1px solid #f0b18455; border-radius: 10px; background: #382d26; color: #ffcea8; font-size: 12px; }
+@media (pointer: coarse) { .touch-hint { display: inline; } .keyboard-hint { display: none; } }
+@media (max-width: 620px) and (min-height: 480px) {
+  .game-shell { grid-template: auto minmax(0, 1fr) 24px / minmax(0, 1fr); gap: 14px; padding: 16px calc(14px + var(--game-safe-right)) calc(6px + var(--game-safe-bottom)) calc(14px + var(--game-safe-left)); }
+  .game-shell.immersive { padding-top: calc(12px + var(--game-safe-top)); }
+  .game-info { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 14px 12px; }
+  .game-heading { grid-column: 1 / -1; min-height: 34px; }
+  .immersive .game-heading { padding-right: 110px; }
+  .game-emblem { width: 30px; height: 30px; }
+  h1 { font-size: 19px; letter-spacing: 1px; }
+  .game-heading .eyebrow { font-size: 8px; letter-spacing: 1px; margin-bottom: 3px; }
+  .game-stats { display: flex; gap: 22px; align-items: center; }
+  .game-stats span { font-size: 10px; margin-bottom: 3px; }
+  .game-stats strong, .game-stats .stat-score strong { font-size: 24px; letter-spacing: 1px; }
+  .game-stats small { font-size: 11px; }
+  .game-lives { height: 28px; gap: 5px; }
+  .game-lives i { width: 7px; height: 7px; }
+  .game-actions { gap: 5px; align-self: end; }
+  .quiet-button { padding: 7px 10px; min-height: 36px; font-size: 12px; }
+  .game-guide, .game-best { display: none; }
+  .game-arena { border-radius: 16px; }
+  .game-footer { grid-column: 1; justify-content: center; font-size: 10px; }
+}
+@media (max-height: 479px) {
+  .game-shell { grid-template: minmax(0, 1fr) / 150px minmax(0, 720px); gap: 14px; padding: 12px calc(14px + var(--game-safe-right)) calc(12px + var(--game-safe-bottom)) calc(14px + var(--game-safe-left)); }
+  .game-shell.immersive { padding-top: calc(49px + var(--game-safe-top)); }
+  .game-info { gap: 12px; }
+  .game-emblem { width: 27px; height: 27px; }
+  .game-heading { gap: 7px; }
+  h1 { font-size: 18px; }
+  .game-heading .eyebrow { font-size: 7px; letter-spacing: 1px; }
+  .game-stats { gap: 10px; }
+  .game-stats .stat-score strong { font-size: 29px; }
+  .game-stats strong { font-size: 20px; }
+  .game-stats span { margin-bottom: 3px; font-size: 10px; }
+  .game-lives { height: 25px; }
+  .game-guide, .game-footer, .game-best { display: none; }
+  .quiet-button { padding: 6px 10px; min-height: 36px; font-size: 12px; }
+  .game-card { padding: 14px 20px; }
+  .game-card h2 { font-size: 20px; margin: 5px 0; }
+  .game-card > p:not(.eyebrow) { margin-bottom: 10px; }
+  .game-card .game-footnote { display: none; }
+  .primary-button { padding: 9px 16px; }
+}
+@media (max-width: 360px) and (min-height: 480px) {
+  .game-stats { gap: 12px; }
+  .game-stats strong, .game-stats .stat-score strong { font-size: 20px; }
+  .quiet-button { padding-inline: 8px; }
+  .game-actions { gap: 4px; }
+  .game-info { column-gap: 8px; }
+}

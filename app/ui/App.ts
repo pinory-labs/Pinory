@@ -384,9 +384,12 @@ export default defineComponent({
     }
     function openImmersiveAppChat() { selectRightPanelTab("chat"); }
     function setImmersiveAppMenuOpen(open: boolean) { isImmersiveAppMenuOpen.value = open; }
-    const isImmersiveAppOverlayOpen = computed(() => Boolean(activeAppTab.value) && (isChatDrawerOpen.value || isRightPanelVisible.value));
+    const isImmersiveAppOverlayOpen = computed(() => Boolean(activeAppTab.value)
+      && (isChatDrawerOpen.value || isRightPanelVisible.value || Boolean(appDetails.value) || Boolean(closeConfirmAppKey.value)));
     function handleImmersiveAppBack(): boolean {
       if (!isImmersiveAppOverlayOpen.value) return false;
+      if (appDetails.value) { appDetails.value = null; return true; }
+      if (closeConfirmAppKey.value) { closeConfirmAppKey.value = ""; return true; }
       closeRightPanel();
       return true;
     }

@@ -103,7 +103,7 @@ function viewportContext() {
 }
 function lifecycleContext(): AppRuntimeLifecycleContext {
   const visible = typeof document === "undefined" || document.visibilityState !== "hidden";
-  const obscured = props.platform === "mobile" && props.overlayOpen === true;
+  const obscured = props.platform === "mobile" && (props.overlayOpen === true || props.menuOpen === true);
   return { active: props.active !== false, obscured, visible, browserFullscreen: document.fullscreenElement === hostSurface.value, viewport: viewportContext() };
 }
 let lifecycleReady = false;
@@ -253,7 +253,7 @@ async function mount() {
   if (!content) throw new Error("MCP App UI resource is not HTML");
   frame.value!.srcdoc = renderAppResource(content.text, new URL(props.connection.sourceUrl, location.origin).href, content._meta?.ui);
 }
-watch(() => [props.dark, props.active, props.overlayOpen, props.navigation, props.refreshKey, props.sessionId, props.sessionPending, props.platform, props.presentation, props.mobileImmersive], refreshHostContext, { deep: true });
+watch(() => [props.dark, props.active, props.overlayOpen, props.menuOpen, props.navigation, props.refreshKey, props.sessionId, props.sessionPending, props.platform, props.presentation, props.mobileImmersive], refreshHostContext, { deep: true });
 watch(() => props.unavailable, value => { if (value && !invalidated.value) invalidate("应用已停用或更新"); });
 watch(() => props.active, active => { if (!active) void exitBrowserFullscreen(); });
 onMounted(() => {
