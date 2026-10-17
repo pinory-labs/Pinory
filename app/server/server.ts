@@ -1095,12 +1095,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       sendJson(response, 400, { error: "approvalTimeoutMs 必须是 10000 到 300000 之间的整数" });
       return;
     }
-    if (body.compressOldToolResults !== undefined && typeof body.compressOldToolResults !== "boolean") {
-      sendJson(response, 400, { error: "compressOldToolResults 必须是布尔值" });
-      return;
-    }
-    const compressOldToolResults = body.compressOldToolResults as boolean | undefined;
-    const settings = writeProjectRuntimeSettings(project.path, { directoryRestriction, executionProfile, approvalMode, approvalTimeoutMs, compressOldToolResults });
+    const settings = writeProjectRuntimeSettings(project.path, { directoryRestriction, executionProfile, approvalMode, approvalTimeoutMs });
     getSecurityRuntime(project.path, settings);
     await invalidateRpcSessions();
     sendJson(response, 200, settings);
@@ -3056,7 +3051,6 @@ function readConfigSummary(projectDir: string): UiConfigSummary {
     executionProfile: runtimeSettings.executionProfile,
     approvalMode: runtimeSettings.approvalMode,
     approvalTimeoutMs: runtimeSettings.approvalTimeoutMs,
-    compressOldToolResults: runtimeSettings.compressOldToolResults,
     globalSettingsPath: globalSettingsFile,
     projectSettingsPath,
     modelsPath: globalModelsFile,

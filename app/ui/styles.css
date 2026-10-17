@@ -7458,12 +7458,7 @@ textarea {
 .permission-step { display: grid; place-items: center; width: 30px; height: 30px; border: 1px solid var(--ui-border); border-radius: 50%; color: var(--ui-text-muted); font-size: 10px; font-variant-numeric: tabular-nums; }
 .permission-control-input { min-width: 0; }
 .permission-control-input select { width: 100%; min-width: 0; height: 38px; padding: 0 11px; border: 1px solid var(--ui-border); border-radius: 7px; background: var(--ui-surface); color: var(--ui-text); font: inherit; }
-.context-advanced-panel { margin-top: 4px; padding: 12px; border: 1px solid var(--ui-border); border-radius: 8px; }
-.context-pruning-option { display: flex; align-items: flex-start; gap: 10px; color: var(--ui-text); cursor: pointer; }
-.context-pruning-option input { margin-top: 3px; }
-.context-pruning-option span { display: grid; gap: 4px; }
-.context-pruning-option strong { font-size: 12px; font-weight: 600; }
-.context-pruning-option small { color: var(--ui-text-muted); font-size: 11px; line-height: 1.55; }
+.context-pruning-button.enabled { color: var(--ui-accent-text); background: var(--ui-accent-soft); }
 .permission-boundary-panel { display: grid; gap: 11px; padding: 15px 0 2px; }
 .permission-boundary-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .permission-boundary-heading strong { color: var(--ui-text); font-size: 12px; font-weight: 600; }

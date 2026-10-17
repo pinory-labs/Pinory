@@ -3,6 +3,7 @@ import test from "node:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { SettingsManager, type AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { MediaTaskRegistry } from "./media-task-registry.ts";
 import { AgentSessionWrapper, destroyAllRpcSessions, estimateToolSchemaTokens, invalidateRpcSessions, invalidateRpcSessionsForCwd } from "./rpc-manager.ts";
@@ -126,6 +127,59 @@ test("prompting ignores a legacy Pinory compaction limit and leaves automatic co
     assert.deepEqual(calls, ["prompt"]);
     await session.send({ type: "compact" });
     assert.deepEqual(calls, ["prompt", "compact"]);
+  } finally {
+    await session.destroy();
+  }
+});
+
+test("session context-pruning choice updates the model-request projection without changing stored history", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-rpc-context-pruning-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const artifactPath = ".pi/tmp/mcp-results/mcp-result-00000000-0000-4000-8000-000000000001.json";
+  const artifactFile = join(root, artifactPath);
+  mkdirSync(join(root, ".pi", "tmp", "mcp-results"), { recursive: true });
+  writeFileSync(artifactFile, "{}");
+  const history = [
+    { role: "toolResult", toolCallId: "old", toolName: "search", content: [{ type: "text", text: "x".repeat(60_000) }], details: { mcpResultArtifactPath: artifactPath }, isError: false, timestamp: 1 },
+    { role: "toolResult", toolCallId: "recent-1", toolName: "read", content: [{ type: "text", text: "recent one" }], details: {}, isError: false, timestamp: 2 },
+    { role: "toolResult", toolCallId: "recent-2", toolName: "read", content: [{ type: "text", text: "recent two" }], details: {}, isError: false, timestamp: 3 },
+    { role: "user", content: "continue", timestamp: 4 }
+  ] as unknown as AgentMessage[];
+  const originalHistory = JSON.stringify(history);
+  const agent = { transformContext: async (messages: AgentMessage[]) => messages } as unknown as AgentSessionLike["agent"];
+  const inner = {
+    sessionId: "context-pruning-session",
+    sessionFile: "",
+    isStreaming: false,
+    isCompacting: false,
+    autoCompactionEnabled: true,
+    autoRetryEnabled: true,
+    thinkingLevel: "off",
+    model: createModel("chat"),
+    modelRuntime: { getModel() { return undefined; } },
+    sessionManager: { getCwd: () => root, getLeafId: () => null },
+    settingsManager: SettingsManager.inMemory(),
+    agent,
+    messages: history,
+    extensionRunner: { hasHandlers() { return false; } },
+    async prompt() {},
+    setThinkingLevel() {},
+    dispose() {}
+  } as unknown as AgentSessionLike;
+  const session = new AgentSessionWrapper(inner);
+  const transform = agent as unknown as { transformContext(messages: AgentMessage[]): Promise<AgentMessage[]> };
+
+  try {
+    await session.send({ type: "set_context_pruning", enabled: true });
+    const shortened = await transform.transformContext(history);
+    assert.notEqual(shortened, history);
+    assert.ok(JSON.stringify(shortened).length < originalHistory.length / 10);
+    assert.equal(JSON.stringify(history), originalHistory);
+
+    await session.send({ type: "set_context_pruning", enabled: false });
+    assert.equal(await transform.transformContext(history), history);
+    await session.send({ type: "set_context_pruning", enabled: true });
+    assert.notEqual(await transform.transformContext(history), history);
   } finally {
     await session.destroy();
   }

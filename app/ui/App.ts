@@ -43,6 +43,7 @@ import { splitExplicitThinkingBlocks } from "./app/thinking-blocks";
 import { messageCanProvideRecentMedia, recentMediaReferenceMaxItems, recentMediaReferenceMaxTurns } from "./app/recent-media";
 import { applyDocumentTheme, persistThemePreference, readThemePreference } from "./app/theme-preference";
 import { readLocalStorage } from "./app/local-storage";
+import { readSessionContextPruningPreference, writeSessionContextPruningPreference as persistSessionContextPruningPreference } from "./app/session-context-pruning";
 import { activeRightPanelTab, buildExtensionPanelUrl, collectRightExtensionPanels, type RightPanelTab, type RightExtensionPanel } from "./app/right-panel";
 import { buildAssistantTurnProcessLayout, displayToolActivityName, groupAssistantDisplayBlocks, shouldShowAssistantReplyDivider as shouldShowAssistantReplyDividerForItems, toolActivityStatus, type AssistantDisplayItem, type AssistantProcessViewEntry, type AssistantTurnProcessLayout, type ToolActivityItem, type ToolActivityState } from "./app/tool-activity";
 import {
@@ -3424,7 +3425,7 @@ export default defineComponent({
       const preservePolicy = executionPolicyDirty.value || policyRevision !== executionPolicyRevision;
       const previousPolicy = configSummary.value;
       configSummary.value = data;
-      if (preservePolicy && previousPolicy) configSummary.value = { ...data, directoryRestriction: previousPolicy.directoryRestriction, executionProfile: previousPolicy.executionProfile, approvalMode: previousPolicy.approvalMode, approvalTimeoutMs: previousPolicy.approvalTimeoutMs, compressOldToolResults: previousPolicy.compressOldToolResults };
+      if (preservePolicy && previousPolicy) configSummary.value = { ...data, directoryRestriction: previousPolicy.directoryRestriction, executionProfile: previousPolicy.executionProfile, approvalMode: previousPolicy.approvalMode, approvalTimeoutMs: previousPolicy.approvalTimeoutMs };
       if (preservePolicy && previousPolicy) {
         directoryRestriction.value = previousPolicy.directoryRestriction;
       } else {
@@ -3434,9 +3435,6 @@ export default defineComponent({
         executionProfile.value = data.executionProfile;
         approvalMode.value = data.approvalMode;
         approvalTimeoutMs.value = data.approvalTimeoutMs;
-        compressOldToolResults.value = data.compressOldToolResults;
-      } else if (previousPolicy) {
-        compressOldToolResults.value = previousPolicy.compressOldToolResults;
       }
     }
 
@@ -6428,12 +6426,11 @@ export default defineComponent({
             directoryRestriction: directoryRestriction.value,
             executionProfile: executionProfile.value,
             approvalMode: approvalMode.value,
-            approvalTimeoutMs: approvalTimeoutMs.value,
-            compressOldToolResults: compressOldToolResults.value
+            approvalTimeoutMs: approvalTimeoutMs.value
           })
         });
         const data = (await response.json().catch(() => ({}))) as Partial<ConfigSummary> & { error?: string };
-        if (!response.ok || data.error || !data.directoryRestriction || !data.executionProfile || !data.approvalMode || !data.approvalTimeoutMs || typeof data.compressOldToolResults !== "boolean") {
+        if (!response.ok || data.error || !data.directoryRestriction || !data.executionProfile || !data.approvalMode || !data.approvalTimeoutMs) {
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
         if (projectId !== activeProjectId.value) return;
@@ -6441,10 +6438,9 @@ export default defineComponent({
         executionProfile.value = data.executionProfile;
         approvalMode.value = data.approvalMode;
         approvalTimeoutMs.value = data.approvalTimeoutMs;
-        compressOldToolResults.value = data.compressOldToolResults;
         directoryRestriction.value = data.directoryRestriction;
         if (configSummary.value) {
-          configSummary.value = { ...configSummary.value, directoryRestriction: data.directoryRestriction, executionProfile: data.executionProfile, approvalMode: data.approvalMode, approvalTimeoutMs: data.approvalTimeoutMs, compressOldToolResults: data.compressOldToolResults };
+          configSummary.value = { ...configSummary.value, directoryRestriction: data.directoryRestriction, executionProfile: data.executionProfile, approvalMode: data.approvalMode, approvalTimeoutMs: data.approvalTimeoutMs };
         }
         notice.value = "当前项目的设置已保存。";
       } catch (error) {
@@ -6455,6 +6451,16 @@ export default defineComponent({
     }
 
     function markExecutionPolicyDirty() { executionPolicyDirty.value = true; executionPolicyRevision++; }
+
+    function toggleSessionContextPruning() {
+      compressOldToolResults.value = !compressOldToolResults.value;
+      writeSessionContextPruningPreference(activeSessionId.value, compressOldToolResults.value);
+      const sessionId = activeSessionId.value;
+      if (!sessionId || isBlankSession.value) return;
+      void sendAgentCommand(sessionId, { type: "set_context_pruning", enabled: compressOldToolResults.value }).catch(() => {
+        // The next prompt also carries this setting, so a temporarily inactive runtime can sync later.
+      });
+    }
 
     async function toggleSkillModelInvocation(skill: SkillItem) {
       if (!skillCanToggleModelInvocation(skill)) {
@@ -7090,9 +7096,10 @@ export default defineComponent({
       notice.value = formatPreparedPromptNotice(preparedMessage, "正在发送引导...");
       try {
         connectEvents(sid);
-        await sendAgentCommand(sid, wasStreaming
+        const command = wasStreaming
           ? attachPreparedImages({ type: "steer", message, ...clientIds }, preparedMessage)
-          : attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, streamingBehavior: "steer", ...clientIds }, preparedMessage), promptModel));
+          : attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, streamingBehavior: "steer", ...clientIds }, preparedMessage), promptModel);
+        await sendAgentCommand(sid, { ...command, compressOldToolResults: compressOldToolResults.value });
         markPendingMessageSent(pendingMessage.id, "已发送引导");
         notice.value = formatPreparedPromptNotice(preparedMessage, "已发送引导。");
       } catch (error) {
@@ -7128,9 +7135,10 @@ export default defineComponent({
       notice.value = formatPreparedPromptNotice(preparedMessage, "正在发送跟进...");
       try {
         connectEvents(sid);
-        await sendAgentCommand(sid, wasStreaming
+        const command = wasStreaming
           ? attachPreparedImages({ type: "follow_up", message, ...clientIds }, preparedMessage)
-          : attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, streamingBehavior: "followUp", ...clientIds }, preparedMessage), promptModel));
+          : attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, streamingBehavior: "followUp", ...clientIds }, preparedMessage), promptModel);
+        await sendAgentCommand(sid, { ...command, compressOldToolResults: compressOldToolResults.value });
         markPendingMessageSent(pendingMessage.id, "已排队");
         notice.value = formatPreparedPromptNotice(preparedMessage, "已发送跟进。");
       } catch (error) {
@@ -7240,6 +7248,7 @@ export default defineComponent({
       const promptTargetId = !isBlankSession.value ? editTargetId ?? activeLeafId.value : null;
       const existingSessionId = activeSessionId.value;
       let dispatchedSessionId = existingSessionId;
+      const compressForPrompt = compressOldToolResults.value;
       if (editTargetId && existingSessionId && !isBlankSession.value) {
         await loadContext(existingSessionId, editTargetId, { syncModelSelection: false });
         if (!isSubmissionCurrent()) return;
@@ -7272,6 +7281,7 @@ export default defineComponent({
           const body = (await response.json().catch(() => ({}))) as { sessionId?: string; sessionPath?: string; error?: string };
           if (!response.ok || body.error || !body.sessionId) throw new Error(body.error ?? `HTTP ${response.status}`);
           dispatchedSessionId = body.sessionId;
+          persistSessionContextPruningPreference(submissionProjectId, body.sessionId, compressForPrompt);
           const localSession: Session = {
             id: body.sessionId,
             projectId: submissionProjectId,
@@ -7294,12 +7304,12 @@ export default defineComponent({
             submissionSessionId = body.sessionId;
             connectEvents(body.sessionId);
           }
-          await sendAgentCommand(body.sessionId, attachPreparedCapabilities(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, ...clientIds }, preparedMessage), promptModel), preparedCapabilities));
+          await sendAgentCommand(body.sessionId, { ...attachPreparedCapabilities(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, ...clientIds }, preparedMessage), promptModel), preparedCapabilities), compressOldToolResults: compressForPrompt });
         } else {
           const sid = existingSessionId;
           if (!sid) throw new Error("No active session");
           if (isSubmissionCurrent()) connectEvents(sid);
-          await sendAgentCommand(sid, attachPreparedCapabilities(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, targetId: promptTargetId, ...clientIds }, preparedMessage), promptModel), preparedCapabilities));
+          await sendAgentCommand(sid, { ...attachPreparedCapabilities(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, targetId: promptTargetId, ...clientIds }, preparedMessage), promptModel), preparedCapabilities), compressOldToolResults: compressForPrompt });
           if (isSubmissionCurrent()) pendingEditTargetId.value = null;
         }
         if (isSubmissionCurrent()) notice.value = formatPreparedPromptNotice(preparedMessage, `已发送，模型：${promptModel.label || "未配置"}`);
@@ -7346,7 +7356,29 @@ export default defineComponent({
       clampSendThinkingLevel();
     });
 
+    function writeSessionContextPruningPreference(sessionId: string, enabled: boolean): void {
+      if (!sessionId || !activeProjectId.value) return;
+      persistSessionContextPruningPreference(activeProjectId.value, sessionId, enabled);
+    }
+
+    function loadSessionContextPruningPreference(projectId: string, sessionId: string): void {
+      if (!projectId || !sessionId) {
+        compressOldToolResults.value = false;
+        return;
+      }
+      compressOldToolResults.value = readSessionContextPruningPreference(projectId, sessionId);
+    }
+
+    watch([activeProjectId, activeSessionId], ([projectId, sessionId]) => {
+      loadSessionContextPruningPreference(projectId, sessionId);
+    }, { flush: "sync", immediate: true });
+
     watch(activeSessionId, (nextSessionId, previousSessionId) => {
+      if (nextSessionId && !isBlankSession.value) {
+        void sendAgentCommand(nextSessionId, { type: "set_context_pruning", enabled: compressOldToolResults.value }).catch(() => {
+          // Every prompt also carries this choice, allowing the runtime to resync when it is recreated.
+        });
+      }
       restoreDeferredDraft(nextSessionId, previousSessionId);
       if (nextSessionId !== previousSessionId && activeProjectId.value) void refreshGitReview();
       initialMessageScrollDone.value = false;
@@ -7898,6 +7930,7 @@ export default defineComponent({
       deleteModelProvider,
       saveCapabilityModels,
       saveExecutionPolicySettings,
+      toggleSessionContextPruning,
       setFetchedModelSelected,
       startDeleteProject,
       forkFromMessage,

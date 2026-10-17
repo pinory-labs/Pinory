@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { tmpdir } from "node:os";
@@ -10,13 +10,13 @@ test("project approval timeout defaults to one minute and persists per project",
   t.after(() => rmSync(projectDir, { recursive: true, force: true }));
 
   assert.equal(readProjectRuntimeSettings(projectDir).approvalTimeoutMs, 60_000);
-  assert.equal(readProjectRuntimeSettings(projectDir).compressOldToolResults, false);
   const saved = writeProjectRuntimeSettings(projectDir, { approvalTimeoutMs: 120_000 });
   assert.equal(saved.approvalTimeoutMs, 120_000);
   assert.equal(readProjectRuntimeSettings(projectDir).approvalTimeoutMs, 120_000);
-  assert.equal(writeProjectRuntimeSettings(projectDir, { compressOldToolResults: true }).compressOldToolResults, true);
-  assert.equal(writeProjectRuntimeSettings(projectDir, { compressOldToolResults: false }).compressOldToolResults, false);
   assert.equal(JSON.parse(readFileSync(join(projectDir, ".pi", "settings.json"), "utf8")).pinory.approvalTimeoutMs, 120_000);
+  writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ pinory: { approvalTimeoutMs: 120_000, compressOldToolResults: true } }));
+  writeProjectRuntimeSettings(projectDir, { approvalMode: "manual" });
+  assert.equal(JSON.parse(readFileSync(join(projectDir, ".pi", "settings.json"), "utf8")).pinory.compressOldToolResults, undefined);
 });
 
 test("project approval timeout rejects values outside the supported range", t => {

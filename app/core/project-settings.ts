@@ -14,7 +14,6 @@ export type ProjectRuntimeSettings = {
   executionProfile: "trusted-local" | "isolated-strict";
   approvalMode: ApprovalMode;
   approvalTimeoutMs: number;
-  compressOldToolResults: boolean;
 };
 
 export const MIN_APPROVAL_TIMEOUT_MS = 10_000;
@@ -42,8 +41,7 @@ export function readProjectRuntimeSettings(projectDir: string): ProjectRuntimeSe
     codemodeEnabled: appSettings.codemodeEnabled === true,
     executionProfile: readExecutionProfile(appSettings.executionProfile),
     approvalMode: readApprovalMode(appSettings.approvalMode),
-    approvalTimeoutMs: readApprovalTimeoutMs(appSettings.approvalTimeoutMs),
-    compressOldToolResults: appSettings.compressOldToolResults === true
+    approvalTimeoutMs: readApprovalTimeoutMs(appSettings.approvalTimeoutMs)
   };
 }
 
@@ -54,15 +52,12 @@ export function writeProjectRuntimeSettings(
   const filePath = projectSettingsPath(projectDir);
   const settings = readSettingsRecord(filePath);
   const appSettings = { ...readRecord(settings[namespaceKey]) };
+  // Older versions stored this preference at project scope; it now belongs to each chat session.
+  delete appSettings.compressOldToolResults;
   if (patch.codemodeEnabled !== undefined) appSettings.codemodeEnabled = patch.codemodeEnabled === true;
   if (patch.executionProfile !== undefined) appSettings.executionProfile = readExecutionProfile(patch.executionProfile);
   if (patch.approvalMode !== undefined) appSettings.approvalMode = readApprovalMode(patch.approvalMode);
   if (patch.approvalTimeoutMs !== undefined) appSettings.approvalTimeoutMs = readApprovalTimeoutMs(patch.approvalTimeoutMs);
-  if (patch.compressOldToolResults !== undefined) {
-    if (patch.compressOldToolResults) appSettings.compressOldToolResults = true;
-    else delete appSettings.compressOldToolResults;
-  }
-
   if (patch.directoryRestriction !== undefined) {
     const mode = readDirectoryRestrictionMode(patch.directoryRestriction);
     if (mode === "unrestricted") {

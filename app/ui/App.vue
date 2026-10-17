@@ -993,6 +993,27 @@
                   <span>功能模型</span>
                 </button>
                 <button
+                  class="composer-tool-button context-pruning-button"
+                  :class="{ enabled: compressOldToolResults }"
+                  type="button"
+                  :title="compressOldToolResults ? '已精简较早的大型工具结果；完整内容仍可按路径读取' : '精简较早的大型工具结果，节省上下文；完整内容仍可按路径读取'"
+                  aria-label="压缩旧结果"
+                  :aria-pressed="compressOldToolResults"
+                  @click="toggleSessionContextPruning"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M4 4l5 5"></path>
+                    <path d="M4 9h5V4"></path>
+                    <path d="m20 4-5 5"></path>
+                    <path d="M15 4v5h5"></path>
+                    <path d="m4 20 5-5"></path>
+                    <path d="M4 15h5v5"></path>
+                    <path d="m20 20-5-5"></path>
+                    <path d="M15 20v-5h5"></path>
+                  </svg>
+                  <span>压缩旧结果</span>
+                </button>
+                <button
                   class="composer-tool-button compact-button"
                   :class="{ compacting: isCompacting }"
                   type="button"
@@ -2110,13 +2131,6 @@
                         <label class="permission-control-input"><span class="sr-only">审批等待时间</span><select v-model.number="approvalTimeoutMs" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty"><option :value="30_000">30 秒</option><option :value="60_000">1 分钟（推荐）</option><option :value="120_000">2 分钟</option><option :value="300_000">5 分钟</option></select></label>
                       </section>
                     </div>
-                    <details class="capability-advanced-panel context-advanced-panel">
-                      <summary>高级设置</summary>
-                      <label class="context-pruning-option">
-                        <input v-model="compressOldToolResults" type="checkbox" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty" />
-                        <span><strong>压缩较早的大型工具结果</strong><small>只处理有完整结果文件的成功结果；最近结果和原会话记录不变。模型需要细节时可按提示重新读取。此选项默认关闭。</small></span>
-                      </label>
-                    </details>
                     <div class="permission-boundary-panel">
                       <div class="permission-boundary-heading"><strong>扩展运行位置</strong><span>按你对扩展的信任程度选择</span></div>
                       <p class="permission-boundary-lead">完全信任的扩展可以直接在本机运行；不熟悉或不完全信任的扩展，建议放进隔离环境。</p>

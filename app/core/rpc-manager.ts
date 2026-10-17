@@ -84,6 +84,7 @@ export class AgentSessionWrapper {
   private reloadPending = false;
   private modelConfigRefreshPending = false;
   private modelConfigRefreshPromise: Promise<void> | null = null;
+  private compressOldToolResults = false;
   private _alive = true;
   readonly inner: AgentSessionLike;
   private readonly bashOperations?: BashOperations;
@@ -91,6 +92,18 @@ export class AgentSessionWrapper {
   constructor(inner: AgentSessionLike, bashOperations?: BashOperations) {
     this.inner = inner;
     this.bashOperations = bashOperations;
+    if (inner.agent) {
+      installLargeToolResultPruning(inner.agent, () => this.compressOldToolResults, {
+        artifactIsAvailable: artifactPath => {
+          try {
+            const cwd = inner.sessionManager?.getCwd?.();
+            return typeof cwd === "string" && existsSync(resolve(cwd, artifactPath));
+          } catch {
+            return false;
+          }
+        }
+      });
+    }
   }
 
   get sessionId(): string {
@@ -245,6 +258,7 @@ export class AgentSessionWrapper {
     const typedCommand = command as CommandBody;
     switch (typedCommand.type) {
       case "prompt": {
+        if (typedCommand.compressOldToolResults !== undefined) this.compressOldToolResults = typedCommand.compressOldToolResults === true;
         await this.ensurePromptTarget(typedCommand.targetId);
         await this.applyPromptModelSelection(typedCommand);
         this.clampCurrentThinkingLevel();
@@ -275,6 +289,7 @@ export class AgentSessionWrapper {
         return null;
       }
       case "steer":
+        if (typedCommand.compressOldToolResults !== undefined) this.compressOldToolResults = typedCommand.compressOldToolResults === true;
         this.clampCurrentThinkingLevel();
         this.prunePromptHistoryImages();
         this.queueClientMessage(typedCommand);
@@ -286,6 +301,7 @@ export class AgentSessionWrapper {
         }
         return null;
       case "follow_up":
+        if (typedCommand.compressOldToolResults !== undefined) this.compressOldToolResults = typedCommand.compressOldToolResults === true;
         this.clampCurrentThinkingLevel();
         this.prunePromptHistoryImages();
         this.queueClientMessage(typedCommand);
@@ -295,6 +311,9 @@ export class AgentSessionWrapper {
           if (isNonEmptyString(typedCommand.clientMessageId)) this.removeQueuedClientMessage(typedCommand.clientMessageId);
           throw error;
         }
+        return null;
+      case "set_context_pruning":
+        this.compressOldToolResults = typedCommand.enabled === true;
         return null;
       case "abort":
         cancelUserWaits({ sessionId: this.sessionId });
@@ -675,11 +694,6 @@ export async function startRpcSession(
       ] as any
     });
     const typedInner = inner as AgentSessionLike;
-    if (readProjectRuntimeSettings(cwd).compressOldToolResults) {
-      installLargeToolResultPruning(typedInner.agent, () => readProjectRuntimeSettings(cwd).compressOldToolResults, {
-        artifactIsAvailable: artifactPath => existsSync(resolve(cwd, artifactPath))
-      });
-    }
     installModelStreamGuard(typedInner);
     await typedInner.bindExtensions({});
 
