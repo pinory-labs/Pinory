@@ -62,7 +62,15 @@ App 自己声明并携带代码、构建后的 UI、资产和运行依赖。推�
   "apps": [{
     "id": "notes", "label": "笔记", "icon": "document",
     "entry": "./ui/dist/index.html", "instanceScope": "project",
-    "server": "main", "resourceUri": "ui://my-notes/main.html"
+    "server": "main", "resourceUri": "ui://my-notes/main.html",
+    "runtime": {
+      "contractVersion": "1.0", "preferred": ["web"], "minimum": "web",
+      "requiredCapabilities": ["viewport", "pauseResume"]
+    },
+    "presentation": {
+      "mobile": "mobile-immersive", "preferredOrientation": "any",
+      "browserFullscreen": "optional"
+    }
   }],
   "configSchema": {"type": "object", "properties": {
     "compact": {"type": "boolean", "default": false}
@@ -76,6 +84,8 @@ App 自己声明并携带代码、构建后的 UI、资产和运行依赖。推�
 `instanceScope` 为 `project` 或 `global`，说明视图业务归属。全局业务实例要求包的安装层和数据声明支持全局；界面连接始终绑定打开时的项目，跨项目共享业务数据由 App 自己明确实现。视图的目录及数据声明可以收窄包声明，不能扩大。
 
 `adapterVersion`、`storageVersion`、`stateSchema`、`initialState`、`actions` 和旧 `capabilities` 字段已移除，出现时拒绝清单。宿主不要求业务采用统一 JSON 状态快照。业务数据、草稿存储、事务和版本冲突由 App 所有。
+
+`runtime` 是可选的 App 运行时合同。当前只支持 `contractVersion: "1.0"`、`minimum: "web"` 和 `preferred: ["web"]`；`requiredCapabilities` 目前可声明 `viewport` 与 `pauseResume`。未知字段、版本、平台或必需能力会报清晰的清单错误，不会静默降级。旧清单没有 `runtime` 和 `presentation` 时继续使用工作区视图；声明 `runtime` 但省略 `presentation` 时，手机默认使用沉浸视图、桌面仍使用工作区。是否进入手机沉浸视图由 App 开发者在 `presentation.mobile` 中明确决定：文件、任务等尚未为宿主胶囊和安全区适配的普通 App 应声明 `workspace`；只有完成适配的 App 才声明 `mobile-immersive`。声明 `presentation.mobile: "workspace"` 可让 App 在手机保留工作区；`preferredOrientation` 只通知当前方向偏好，不会锁定屏幕方向。
 
 ## MCP 接入版本
 
@@ -143,6 +153,29 @@ export async function handleMcp(request, context) {
 ## MCP Apps 界面
 
 使用官方 `@modelcontextprotocol/ext-apps` 的 `App`。Pinory 的可选薄封装源码是 `resources/extension-runtime/app-client.ts`，用于读取宿主上下文及通用宿主补充约定；独立 App 使用它时仍需纳入包内构建。它不实现第二套 UI 协议。
+
+`createAppClient` 保留官方 MCP Apps 协议，同时提供 `getContext()`、`onLifecycle()` 和 `requestDisplayMode()`。宿主上下文含当前平台、呈现模式、活跃/遮挡状态、视口尺寸、像素比、安全区域与运行时状态。生命周期事件包括 `ready`、`pause`、`resume`、`visibilitychange`、`resize`、`orientationchange`、`fullscreenchange`、`closeRequested`、`closed` 和 `error`；`pause` 带有 `inactive`、`covered` 或 `background` 原因。桌面并排显示的面板不会被当成遮挡。生命周期回调应尽快暂停动画、计时器或重型渲染，并在 `resume` 时读取最新上下文。
+
+```ts
+import { createAppClient } from "./app-client.js";
+
+const client = createAppClient({
+  name: "my-notes",
+  init(context) { render(context); },
+  changed(context) { render(context); },
+  lifecycle(event) {
+    if (event.type === "pause") stopAnimation();
+    if (event.type === "resume") startAnimation(client.getContext());
+  }
+});
+
+await client.ready;
+const context = client.getContext();
+// 仅手机清单允许时可在用户操作后申请沉浸模式；桌面始终返回 inline。
+// await client.requestDisplayMode("fullscreen");
+```
+
+也可在初始化后调用 `client.onLifecycle(listener)` 订阅并取得取消订阅函数；默认会补发已收到的 `ready` 事件。浏览器 Fullscreen API 与手机沉浸呈现是不同能力，只有用户从 Pinory 菜单主动选择且清单设为 `optional` 时才会请求浏览器全屏。`closed` 是宿主关闭流程中的尽力通知；App 不应依赖它完成必须持久化的写入。
 
 MCP 工具参数、结果和 UI 上下文使用 JSON 数据。薄封装在发送时生成 JSON 快照，支持 Vue 等框架的响应式表单；函数、循环引用和其它非 JSON 值不得作为消息数据传递。
 

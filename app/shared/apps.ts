@@ -1,10 +1,22 @@
 import type { DirectoryAccessScope, ExtensionDataScope, ExtensionInstallationScope } from "./extension-scope.ts";
 import type { ExtensionConfigDeclaration, ExtensionConfigState } from "./extension-config.ts";
 import type { UiExtensionManifest } from "../core/types.ts";
+export type AppPresentation = {
+  mobile?: "workspace" | "mobile-immersive";
+  preferredOrientation?: "any" | "portrait" | "landscape";
+  browserFullscreen?: "never" | "optional";
+};
+export type AppRuntimeCapability = "viewport" | "pauseResume";
+export type AppRuntimeDeclaration = {
+  contractVersion: "1.0";
+  preferred: "web"[];
+  minimum: "web";
+  requiredCapabilities: AppRuntimeCapability[];
+};
 export type AppDeclaration = {
   id: string; label: string; icon?: "app" | "folder" | "document" | "code" | "image" | "chart";
   entry: string; server: string; resourceUri: string; instanceScope: "project" | "global";
-  directoryAccess: DirectoryAccessScope; dataScopes?: ExtensionDataScope[];
+  directoryAccess: DirectoryAccessScope; dataScopes?: ExtensionDataScope[]; presentation?: AppPresentation; runtime?: AppRuntimeDeclaration;
 };
 export type AppManifest = Omit<UiExtensionManifest, "name" | "format"> & { name: string; format: "app"; apps: AppDeclaration[] };
 export type AppDefinition = AppDeclaration & ExtensionConfigDeclaration & {
@@ -14,7 +26,7 @@ export type AppDefinition = AppDeclaration & ExtensionConfigDeclaration & {
   globalConfigured: boolean; projectConfigured: boolean; available: boolean; error?: string;
 };
 export type AppNavigation = Record<string, unknown> & { revision?: number };
-export type AppWorkspaceTab = { id: string; definition: AppDefinition; connection?: AppConnection; navigation?: AppNavigation; unavailable?: boolean; operationError?: string; transition?: "refresh" | "reload" };
+export type AppWorkspaceTab = { id: string; definition: AppDefinition; connection?: AppConnection; navigation?: AppNavigation; mobileDisplayMode?: "inline" | "fullscreen"; unavailable?: boolean; operationError?: string; transition?: "refresh" | "reload" };
 export type AppConnection = { token: string; instanceId: string; definition: AppDefinition; sourceUrl: string };
 export type AppNotification = { method: string; params?: Record<string, unknown> };
 export type AppHostEvent = { type: "invalidated" } | { type: "notification"; notification: AppNotification }

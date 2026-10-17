@@ -49,7 +49,8 @@ try {
     symlinkSync(join(workspace, "node_modules"), join(directory, "node_modules"), "junction");
     writeFileSync(join(directory, "app.json"), JSON.stringify({ id, name: id,
       mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", entry: "runtime.mjs", handler: "handleMcp" } } },
-      apps: [{ id: "main", label: id, entry: "ui/index.html", instanceScope: "project", server: "main", resourceUri: `ui://${id}/main.html` }] }));
+      apps: [{ id: "main", label: id, entry: "ui/index.html", instanceScope: "project", server: "main", resourceUri: `ui://${id}/main.html`,
+        ...(mode === "no-tools" ? {} : { runtime: { contractVersion: "1.0", preferred: ["web"], minimum: "web", requiredCapabilities: ["viewport", "pauseResume"] } }) }] }));
     writeFileSync(join(directory, "ui/index.html"), `<html><head><script type="module" src="./client.js"></script></head><body data-mode="${mode}"></body></html>`);
     writeFileSync(join(directory, "ui/client.js"), ui.outputFiles[0].contents);
     writeFileSync(join(directory, "runtime.mjs"), `import {readFileSync} from 'node:fs'; import {join} from 'node:path';
@@ -77,17 +78,62 @@ export function handleMcp(request,context) {
 
   const plain = await open("no-tools");
   await frame("no-tools").getByText("Backend read: ok").waitFor();
+  assert.deepEqual(await frame("no-tools").locator("body").evaluate(() => window.capabilityApp.hostContext().availableDisplayModes), ["inline"]);
+  assert.equal(await frame("no-tools").locator("body").evaluate(() => window.capabilityApp.hostContext().displayMode), "inline");
+  assert.equal(await frame("no-tools").locator("body").evaluate(() => window.capabilityApp.hostContext().pinory.runtime), undefined, "legacy declarations keep the old runtime context");
   await waitFor(() => listAppViews(project).some(view => view.instanceId === plain.instanceId));
   await page.waitForTimeout(1200);
   assert.equal(await page.locator(".app-host-error").count(), 0);
   assert.deepEqual(listAppViews(project).find(view => view.instanceId === plain.instanceId).tools, []);
   assert.equal(attempts.get(plain.token), 1);
+  await page.evaluate(id => window.fixture.hide(id, true), plain.instanceId);
   console.log("PASS UI without tools connects and calls backend tools; resources do not require subscriptions");
 
   const tools = await open("tools");
   await frame("tools").getByText("Backend read: ok").waitFor();
+  await waitFor(async () => await frame("tools").locator("body").evaluate(() => window.capabilityApp.lifecycle().some(event => event.type === "ready")));
+  assert.equal(await frame("tools").locator("body").evaluate(() => window.capabilityApp.hostContext().pinory.runtime.adapter), "web");
   await waitFor(() => listAppViews(project).some(view => view.instanceId === tools.instanceId && view.tools.some(tool => tool.name === "read_view")));
   assert.equal((await callAppUi(project, tools.instanceId, "read_view", {})).structuredContent.called, "read_view");
+  await page.evaluate(id => window.fixture.setViewport(id, 390, 844), tools.instanceId);
+  await waitFor(async () => await frame("tools").locator("body").evaluate(() => window.capabilityApp.lifecycle().some(event => event.type === "orientationchange" && event.orientation === "portrait")));
+  await page.evaluate(id => window.fixture.setOverlay(id, true), tools.instanceId);
+  await page.waitForTimeout(80);
+  assert.equal(await frame("tools").locator("body").evaluate(() => window.capabilityApp.hostContext().pinory.obscured), false, "a desktop side panel is not reported as covering the App");
+  assert.equal(await frame("tools").locator("body").evaluate(() => window.capabilityApp.lifecycle().some(event => event.type === "pause")), false, "desktop side panels do not pause the App");
+  await page.evaluate(id => window.fixture.setOverlay(id, false), tools.instanceId);
+  const desktopDisplayMode = await frame("tools").locator("body").evaluate(async () => window.capabilityApp.requestDisplayMode("fullscreen"));
+  assert.equal(desktopDisplayMode.mode, "inline", "desktop never enters Pinory immersive presentation");
+  await page.evaluate(id => window.fixture.setPresentation(id, { platform: "mobile", presentation: { mobile: "mobile-immersive", browserFullscreen: "optional" } }), tools.instanceId);
+  await waitFor(async () => await frame("tools").locator("body").evaluate(() => window.capabilityApp.hostContext().platform) === "mobile");
+  assert.deepEqual(await frame("tools").locator("body").evaluate(() => window.capabilityApp.hostContext().availableDisplayModes), ["inline", "fullscreen"]);
+  await page.evaluate(id => window.fixture.setOverlay(id, true), tools.instanceId);
+  await waitFor(async () => await frame("tools").locator("body").evaluate(() => window.capabilityApp.lifecycle().some(event => event.type === "pause" && event.reason === "covered")));
+  await page.evaluate(id => window.fixture.setOverlay(id, false), tools.instanceId);
+  await waitFor(async () => await frame("tools").locator("body").evaluate(() => window.capabilityApp.lifecycle().some(event => event.type === "resume")));
+  const enteredImmersive = await frame("tools").locator("body").evaluate(async () => window.capabilityApp.requestDisplayMode("fullscreen"));
+  assert.equal(enteredImmersive.mode, "fullscreen");
+  await page.locator(".mobile-app-host-controls").waitFor();
+  assert.equal(await page.locator(".mobile-app-host-capsule button").count(), 2, "the immersive capsule has only more and close controls");
+  await page.getByRole("button", { name: "更多选项" }).click();
+  await page.getByRole("menuitem", { name: "浏览器全屏" }).click();
+  await waitFor(async () => await page.evaluate(() => Boolean(document.fullscreenElement)));
+  await waitFor(async () => await frame("tools").locator("body").evaluate(() => window.capabilityApp.lifecycle().some(event => event.type === "fullscreenchange" && event.active)));
+  assert.equal(await page.evaluate(() => document.fullscreenElement?.classList.contains("mobile-app-immersive")), true, "the browser fullscreen target retains host controls");
+  await page.getByRole("button", { name: "更多选项" }).click();
+  await page.getByRole("menuitem", { name: "退出浏览器全屏" }).click();
+  await waitFor(async () => await page.evaluate(() => !document.fullscreenElement));
+  await waitFor(async () => await frame("tools").locator("body").evaluate(() => window.capabilityApp.lifecycle().some(event => event.type === "fullscreenchange" && !event.active)));
+  await page.getByRole("button", { name: "更多选项" }).click();
+  await page.getByRole("menuitem", { name: "打开聊天 / Agent" }).click();
+  assert.equal(await page.evaluate(id => window.fixture.state.views.find(view => view.connection.instanceId === id).chatCount, tools.instanceId), 1);
+  assert.equal(await frame("tools").locator("body").evaluate(() => window.capabilityApp.hostContext().displayMode), "fullscreen", "opening a host panel does not reset the App instance");
+  await page.getByRole("button", { name: "更多选项" }).click();
+  await page.getByRole("menuitem", { name: "返回工作区" }).click();
+  await waitFor(async () => await frame("tools").locator("body").evaluate(() => window.capabilityApp.hostContext().displayMode) === "inline");
+  assert.equal(await page.locator(".mobile-app-host-controls").count(), 0);
+  const reenteredImmersive = await frame("tools").locator("body").evaluate(async () => window.capabilityApp.requestDisplayMode("fullscreen"));
+  assert.equal(reenteredImmersive.mode, "fullscreen");
   await frame("tools").locator("body").evaluate(() => window.capabilityApp.changeTools());
   await waitFor(() => listAppViews(project).some(view => view.instanceId === tools.instanceId && view.tools.some(tool => tool.name === "updated_view")));
   assert.equal((await callAppUi(project, tools.instanceId, "updated_view", {})).structuredContent.called, "updated_view");
@@ -116,6 +162,13 @@ export function handleMcp(request,context) {
   await page.getByText("应用连接已失效，页面内容已保留").waitFor();
   assert.equal(await frame("tools").locator("body").innerText(), before);
   console.log("PASS Invalidated connections preserve the rendered iframe instead of discarding page state");
+  await page.getByRole("button", { name: "关闭应用" }).click();
+  await waitFor(() => page.evaluate(id => window.fixture.lifecycleEvents(id).some(event => event.type === "closeRequested" && event.reason === "user"), tools.instanceId));
+  assert.equal(await page.evaluate(id => window.fixture.state.views.find(view => view.connection.instanceId === id).closeCount, tools.instanceId), 1);
+  await waitFor(() => page.evaluate(id => window.fixture.lifecycleEvents(id).some(event => event.type === "closed"), tools.instanceId));
+  const closeEvents = await page.evaluate(id => window.fixture.lifecycleEvents(id).filter(event => event.type === "closeRequested"), tools.instanceId);
+  assert.deepEqual(closeEvents.map(event => event.reason), ["user"], "an explicit close is not reported a second time as teardown");
+  console.log("PASS User close performs teardown and emits each lifecycle event once");
 } finally {
   await browser?.close(); invalidateAppConnections(); server.closeAllConnections();
   await disposeExtensionModules();

@@ -1,28 +1,152 @@
 <template>
-  <section class="app-host" :class="{ dark }">
+  <section ref="hostSurface" class="app-host" :class="{ dark, 'mobile-app-immersive': showMobileControls }">
     <span v-if="transition" class="app-host-status" role="status">{{ transition === 'reload' ? '正在重载应用…' : '正在刷新界面…' }}</span>
     <span v-else-if="error || operationError" class="app-host-error" role="status">{{ operationError ? '应用操作失败' : invalidated ? '应用连接已失效，页面内容已保留' : reconnecting ? '正在恢复应用连接…' : '应用操作失败' }} <button type="button" @click="emit('details', operationError || error)">查看详情</button></span>
+    <MobileAppHostControls v-if="showMobileControls" :menu-open="menuOpen" :browser-fullscreen-available="browserFullscreenAvailable" :browser-fullscreen-active="browserFullscreenActive" :busy="transition !== undefined" @menu-open="emit('menuOpen', $event)" @workspace="returnToWorkspace" @chat="openChat" @details="openDetails" @reload="reloadApp" @browser-fullscreen="void toggleBrowserFullscreen()" @close="void closeAppFromHost()" />
+    <span v-if="fullscreenError" class="mobile-app-fullscreen-error" role="status">{{ fullscreenError }}</span>
     <iframe ref="frame" class="app-host-frame" :title="connection.definition.label" sandbox="allow-scripts allow-forms allow-downloads" referrerpolicy="no-referrer"></iframe>
   </section>
 </template>
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge";
-import type { AppConnection, AppHostEvent } from "../../shared/apps";
+import type { AppConnection, AppHostEvent, AppPresentation, AppRuntimeDeclaration } from "../../shared/apps";
 import { renderAppResource } from "../../shared/app-resource";
-const props = defineProps<{ connection: AppConnection; projectId: string; projectPath: string; sessionId?: string; sessionPending?: boolean; navigation?: Record<string, unknown>; dark?: boolean; active?: boolean; refreshKey?: number; unavailable?: boolean; operationError?: string; transition?: "refresh" | "reload" }>();
-const emit = defineEmits<{ ready: []; close: []; compose: [text: string]; dirty: [value: boolean]; invalidated: [message: string]; details: [message: string]; agentWork: [work: Record<string, unknown>] }>();
-const frame = ref<HTMLIFrameElement | null>(null), error = ref("");
+import { createAppRuntimeLifecycle, type AppRuntimeLifecycleContext, type AppRuntimeLifecycleEvent, type AppRuntimePauseReason } from "../../../resources/extension-runtime/app-runtime-lifecycle";
+import MobileAppHostControls from "./MobileAppHostControls.vue";
+const props = defineProps<{ connection: AppConnection; projectId: string; projectPath: string; sessionId?: string; sessionPending?: boolean; navigation?: Record<string, unknown>; dark?: boolean; active?: boolean; refreshKey?: number; unavailable?: boolean; operationError?: string; transition?: "refresh" | "reload"; platform?: "desktop" | "mobile"; presentation?: AppPresentation; runtime?: AppRuntimeDeclaration; mobileImmersive?: boolean; overlayOpen?: boolean; menuOpen?: boolean; dirty?: boolean; requestDisplayMode?: (mode: "inline" | "fullscreen") => Promise<"inline" | "fullscreen"> }>();
+const emit = defineEmits<{ ready: []; close: []; compose: [text: string]; dirty: [value: boolean]; invalidated: [message: string]; details: [message?: string]; agentWork: [work: Record<string, unknown>]; chat: []; reload: []; menuOpen: [value: boolean] }>();
+const frame = ref<HTMLIFrameElement | null>(null), hostSurface = ref<HTMLElement | null>(null), error = ref("");
 const invalidated = ref(false), reconnecting = ref(false);
-function invalidate(message: string) { invalidated.value = true; error.value = message; controller.abort(); emit("invalidated", message); }
+const browserFullscreenActive = ref(false), fullscreenError = ref("");
+const runtimeState = ref<"starting" | "running" | "paused" | "closing" | "closed" | "failed">("starting");
+const runtimePauseReason = ref<AppRuntimePauseReason | undefined>();
+const showMobileControls = computed(() => props.platform === "mobile" && props.mobileImmersive === true && props.presentation?.mobile === "mobile-immersive" && props.active !== false);
+const browserFullscreenAvailable = computed(() => showMobileControls.value && props.presentation?.browserFullscreen === "optional" && document.fullscreenEnabled === true && typeof hostSurface.value?.requestFullscreen === "function");
+function invalidate(message: string) { invalidated.value = true; error.value = message; runtimeState.value = "failed"; runtimeLifecycle.fail(message); controller.abort(); emit("invalidated", message); }
 const controller = new AbortController();
 let bridge: AppBridge | undefined, mounted = true;
+let removeHostListeners: (() => void) | undefined;
+const runtimeLifecycle = createAppRuntimeLifecycle();
+let closeRequestedSent = false;
+let runtimeTeardown: Promise<void> | undefined;
+function onFullscreenChange() {
+  browserFullscreenActive.value = document.fullscreenElement === hostSurface.value;
+  refreshHostContext();
+}
+async function exitBrowserFullscreen() {
+  if (document.fullscreenElement === hostSurface.value) {
+    try { await document.exitFullscreen(); }
+    catch { fullscreenError.value = "无法退出浏览器全屏，请使用浏览器的退出全屏操作。"; }
+  }
+}
+async function returnToWorkspace() {
+  await exitBrowserFullscreen();
+  await props.requestDisplayMode?.("inline");
+}
+async function openChat() { await exitBrowserFullscreen(); emit("chat"); }
+async function openDetails() { await exitBrowserFullscreen(); emit("details"); }
+async function reloadApp() { await exitBrowserFullscreen(); emit("reload"); }
+async function requestClose(reason: "user" | "app") {
+  if (!props.runtime || closeRequestedSent) return;
+  closeRequestedSent = true;
+  await runtimeLifecycle.hostEvent({ type: "closeRequested", reason });
+}
+async function closeAppFromHost() {
+  await exitBrowserFullscreen();
+  if (!props.dirty) await requestClose("user");
+  // Let the workspace own dirty-state confirmation. Clean Apps can be torn
+  // down immediately; dirty Apps wait for the workspace confirmation.
+  emit("close");
+  if (!props.dirty) await teardownRuntime();
+}
+function teardownRuntime() {
+  if (!bridge) return Promise.resolve();
+  if (runtimeTeardown) return runtimeTeardown;
+  runtimeTeardown = (async () => {
+    if (props.runtime) {
+      runtimeState.value = "closing";
+      runtimePauseReason.value = undefined;
+      refreshHostContext();
+      if (!closeRequestedSent) {
+        closeRequestedSent = true;
+        await runtimeLifecycle.hostEvent({ type: "closeRequested", reason: "teardown" });
+      }
+    }
+    await bridge!.teardownResource({}, { timeout: 1000 }).catch(() => {});
+    if (props.runtime) { runtimeState.value = "closed"; await runtimeLifecycle.finish(); }
+  })();
+  return runtimeTeardown;
+}
+async function toggleBrowserFullscreen() {
+  if (!browserFullscreenAvailable.value || !hostSurface.value) return;
+  fullscreenError.value = "";
+  try {
+    if (document.fullscreenElement === hostSurface.value) await document.exitFullscreen();
+    else await hostSurface.value.requestFullscreen();
+  } catch {
+    fullscreenError.value = "浏览器未允许全屏，应用仍可继续使用。";
+  }
+}
 const json = (value: unknown) => JSON.parse(JSON.stringify(value));
-const hostContext = () => ({ theme: props.dark ? "dark" as const : "light" as const, displayMode: "fullscreen" as const, availableDisplayModes: ["fullscreen" as const], locale: "zh-CN",
+function readInset(name: string) {
+  const value = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name));
+  return Number.isFinite(value) ? value : 0;
+}
+function viewportContext() {
+  const rect = frame.value?.getBoundingClientRect();
+  const width = Math.max(0, Math.round(rect?.width ?? window.innerWidth));
+  const height = Math.max(0, Math.round(rect?.height ?? window.innerHeight));
+  return { width, height, devicePixelRatio: window.devicePixelRatio || 1,
+    orientation: width >= height ? "landscape" as const : "portrait" as const,
+    safeArea: { top: readInset("--ui-safe-top"), right: readInset("--ui-safe-right"), bottom: readInset("--ui-safe-bottom"), left: readInset("--ui-safe-left") } };
+}
+function lifecycleContext(): AppRuntimeLifecycleContext {
+  const visible = typeof document === "undefined" || document.visibilityState !== "hidden";
+  const obscured = props.platform === "mobile" && props.overlayOpen === true;
+  return { active: props.active !== false, obscured, visible, browserFullscreen: document.fullscreenElement === hostSurface.value, viewport: viewportContext() };
+}
+let lifecycleReady = false;
+async function notifyLifecycle(event: AppRuntimeLifecycleEvent) {
+  if (!props.runtime || !bridge || !lifecycleReady) return;
+  try { await bridge.notification({ method: "pinory/notifications/lifecycle", params: event } as any); }
+  catch (caught) { error.value = caught instanceof Error ? caught.message : String(caught); }
+}
+const lifecycleTypes: AppRuntimeLifecycleEvent["type"][] = ["ready", "pause", "resume", "visibilitychange", "resize", "orientationchange", "fullscreenchange", "closeRequested", "closed", "error"];
+for (const type of lifecycleTypes) runtimeLifecycle.on(type, event => notifyLifecycle(event));
+function pauseReasonFor(context: AppRuntimeLifecycleContext): AppRuntimePauseReason | undefined {
+  if (context.visible === false) return "background";
+  if (context.active === false) return "inactive";
+  if (context.obscured === true) return "covered";
+  return undefined;
+}
+function syncLifecycle() {
+  if (runtimeState.value === "closing" || runtimeState.value === "closed" || runtimeState.value === "failed") return;
+  const next = lifecycleContext();
+  const nextReason = pauseReasonFor(next);
+  if (nextReason) { runtimeState.value = "paused"; runtimePauseReason.value = nextReason; }
+  else { runtimeState.value = "running"; runtimePauseReason.value = undefined; }
+}
+const hostContext = () => {
+  const immersive = props.platform === "mobile" && props.active !== false && props.mobileImmersive === true && props.presentation?.mobile === "mobile-immersive";
+  const displayMode = immersive ? "fullscreen" as const : "inline" as const;
+  const availableDisplayModes = props.platform === "mobile" && props.presentation?.mobile === "mobile-immersive" ? ["inline", "fullscreen"] as ("inline" | "fullscreen")[] : ["inline"] as ("inline" | "fullscreen")[];
+  const context = lifecycleContext();
+  const insets = context.viewport?.safeArea;
+  const safeAreaInsets = insets ? { top: insets.top ?? 0, right: insets.right ?? 0, bottom: insets.bottom ?? 0, left: insets.left ?? 0 } : undefined;
+  return ({ theme: props.dark ? "dark" as const : "light" as const, platform: props.platform === "mobile" ? "mobile" as const : "desktop" as const, displayMode, availableDisplayModes, locale: "zh-CN", safeAreaInsets,
   "pinory": json({ project: { id: props.projectId, path: props.projectPath }, packageId: props.connection.definition.packageId, instanceId: props.connection.instanceId,
     sessionId: props.sessionId, sessionPending: props.sessionPending === true,
-    config: props.connection.definition.config.effective, active: props.active !== false, navigation: props.navigation, refreshKey: props.refreshKey,
+    config: props.connection.definition.config.effective, active: props.active !== false, obscured: context.obscured, visible: context.visible, navigation: props.navigation, refreshKey: props.refreshKey,
+    presentation: immersive ? "mobile-immersive" : "workspace", browserFullscreen: context.browserFullscreen, viewport: context.viewport,
+    ...(props.runtime ? { runtime: { contractVersion: props.runtime.contractVersion, adapter: "web", capabilities: ["viewport", "pauseResume"], state: runtimeState.value, ...(runtimePauseReason.value ? { pauseReason: runtimePauseReason.value } : {}) } } : {}),
     httpBaseUrl: new URL("_api/", location.origin + props.connection.sourceUrl).href }) });
+};
+function refreshHostContext() {
+  syncLifecycle();
+  if (bridge) bridge.setHostContext(hostContext());
+  if (lifecycleReady) runtimeLifecycle.update(lifecycleContext());
+}
 async function api(route: string, body: unknown = {}, signal?: AbortSignal) {
   const response = await fetch(`/api/apps/${route}`, { method: "POST", headers: { "Content-Type": "application/json", "x-pinory-app-connection": props.connection.token }, body: JSON.stringify(body), signal: AbortSignal.any([controller.signal, signal ?? AbortSignal.timeout(120_000)]) });
   const value = await response.json();
@@ -74,7 +198,15 @@ async function mount() {
   bridge = new AppBridge(null, { name: "Pinory", version: "0.1.0" }, { serverTools: {}, serverResources: {}, message: { text: {}, resourceLink: {} }, updateModelContext: { text: {}, structuredContent: {} } }, { hostContext: hostContext() });
   bridge.oncalltool = async (params, extra) => {
     if (params.name === "pinory.view.compose") { if (typeof params.arguments?.text !== "string") throw new Error("Invalid compose text"); emit("compose", params.arguments.text); return {content: []}; }
-    if (params.name === "pinory.view.close") { emit("close"); return { content: [] }; }
+    if (params.name === "pinory.view.close") {
+      await exitBrowserFullscreen();
+      if (!props.dirty) await requestClose("app");
+      // The host may need to show the existing unsaved-changes confirmation;
+      // teardown must wait until the workspace removes this App tab.
+      emit("close");
+      if (!props.dirty) await teardownRuntime();
+      return { content: [] };
+    }
     if (params.name === "pinory.agent.capture") {
       const origin = await api("agent", { capture: true, sessionId: props.sessionId || undefined, createSession: props.sessionPending === true || !props.sessionId, context: params.arguments?.context }, extra.mcpReq.signal);
       return { content: [], structuredContent: origin };
@@ -99,9 +231,18 @@ async function mount() {
 
     const work = await api("agent", { text, sessionId: props.sessionId || undefined, createSession: props.sessionPending === true || !props.sessionId }, extra.mcpReq.signal); return { _meta: { "pinory/requestId": work.id, "pinory/sessionId": work.sessionId } };
   };
-  bridge.onerror = caught => { error.value = caught.message; };
+  bridge.onerror = caught => { error.value = caught.message; runtimeState.value = "failed"; runtimeLifecycle.fail(caught); };
+  bridge.onrequestdisplaymode = async ({ mode }) => {
+    const supportsImmersive = props.platform === "mobile" && props.presentation?.mobile === "mobile-immersive";
+    const available = mode === "inline" || (mode === "fullscreen" && supportsImmersive);
+    if (available && props.requestDisplayMode) return { mode: await props.requestDisplayMode(mode as "inline" | "fullscreen") };
+    return { mode: hostContext().displayMode };
+  };
   bridge.setNotificationHandler("notifications/tools/list_changed", () => { void publishTools().catch(caught => { error.value = String(caught); }); });
   bridge.oninitialized = () => {
+    lifecycleReady = props.runtime !== undefined;
+    refreshHostContext();
+    if (lifecycleReady) runtimeLifecycle.ready(lifecycleContext());
     emit("ready");
     void bridge!.sendToolInput({ arguments: {} }).catch(caught => { error.value = String(caught); });
     void watchEvents();
@@ -112,8 +253,22 @@ async function mount() {
   if (!content) throw new Error("MCP App UI resource is not HTML");
   frame.value!.srcdoc = renderAppResource(content.text, new URL(props.connection.sourceUrl, location.origin).href, content._meta?.ui);
 }
-watch(() => [props.dark, props.active, props.navigation, props.refreshKey, props.sessionId, props.sessionPending], () => bridge?.setHostContext(hostContext()), { deep: true });
+watch(() => [props.dark, props.active, props.overlayOpen, props.navigation, props.refreshKey, props.sessionId, props.sessionPending, props.platform, props.presentation, props.mobileImmersive], refreshHostContext, { deep: true });
 watch(() => props.unavailable, value => { if (value && !invalidated.value) invalidate("应用已停用或更新"); });
-onMounted(() => { void mount().catch(caught => { error.value = caught instanceof Error ? caught.message : String(caught); }); });
-onBeforeUnmount(() => { mounted = false; controller.abort(); void bridge?.teardownResource({}, { timeout: 1000 }).catch(() => {}).finally(() => bridge?.close()); });
+watch(() => props.active, active => { if (!active) void exitBrowserFullscreen(); });
+onMounted(() => {
+  const update = () => refreshHostContext();
+  window.addEventListener("resize", update);
+  window.addEventListener("orientationchange", update);
+  document.addEventListener("visibilitychange", update);
+  document.addEventListener("fullscreenchange", onFullscreenChange);
+  const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(update);
+  if (hostSurface.value) observer?.observe(hostSurface.value);
+  removeHostListeners = () => { observer?.disconnect(); window.removeEventListener("resize", update); window.removeEventListener("orientationchange", update); document.removeEventListener("visibilitychange", update); document.removeEventListener("fullscreenchange", onFullscreenChange); };
+  void mount().catch(caught => { error.value = caught instanceof Error ? caught.message : String(caught); });
+});
+onBeforeUnmount(() => {
+  mounted = false; removeHostListeners?.(); removeHostListeners = undefined; void exitBrowserFullscreen(); controller.abort();
+  if (bridge) void teardownRuntime().then(() => bridge?.close());
+});
 </script>

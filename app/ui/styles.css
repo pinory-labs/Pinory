@@ -2230,6 +2230,121 @@ button > svg {
   background: #ffffff;
 }
 
+.mobile-app-host-controls {
+  position: absolute;
+  z-index: 8;
+  top: calc(8px + var(--ui-safe-top));
+  right: calc(10px + var(--ui-safe-right));
+  display: flex;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+
+.mobile-app-host-capsule {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 4px;
+  color: #1f2937;
+  background: rgba(255, 255, 255, 0.68);
+  border: 1px solid rgba(148, 163, 184, 0.58);
+  border-radius: 18px;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.14);
+  pointer-events: auto;
+  backdrop-filter: blur(12px);
+}
+
+.mobile-app-host-capsule button {
+  display: grid;
+  width: 30px;
+  height: 28px;
+  place-items: center;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 14px;
+}
+
+.mobile-app-host-capsule button:hover,
+.mobile-app-host-capsule button:focus-visible {
+  background: rgba(226, 232, 240, 0.9);
+  outline: none;
+}
+
+.mobile-app-host-capsule svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.mobile-app-host-more svg { fill: currentColor; stroke: none; }
+.mobile-app-host-close:hover { color: #b91c1c; }
+.mobile-app-host-divider { width: 1px; height: 18px; background: rgba(148, 163, 184, 0.62); }
+
+.mobile-app-host-menu {
+  position: absolute;
+  top: 42px;
+  right: 0;
+  display: grid;
+  width: max-content;
+  min-width: 166px;
+  padding: 5px;
+  color: var(--ui-text);
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.2);
+  pointer-events: auto;
+}
+
+.mobile-app-host-menu button {
+  min-height: 34px;
+  padding: 0 11px;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  font-size: 12px;
+  text-align: left;
+}
+
+.mobile-app-host-menu button:hover,
+.mobile-app-host-menu button:focus-visible { background: var(--ui-accent-soft); outline: none; }
+.mobile-app-host-menu button:disabled { color: var(--ui-text-muted); cursor: wait; }
+.mobile-app-fullscreen-error { position: absolute; z-index: 9; top: calc(50px + var(--ui-safe-top)); right: calc(10px + var(--ui-safe-right)); max-width: min(280px, calc(100% - 20px)); padding: 7px 10px; color: #92400e; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 7px; font-size: 12px; }
+
+.app-shell.mobile-app-immersive,
+.app-shell.web-app-mode.mobile-app-immersive { grid-template-rows: minmax(0, 1fr); }
+.app-shell.mobile-app-immersive > .standalone-bottom-bar { display: none; }
+.workspace.mobile-app-immersive { grid-template-columns: minmax(0, 1fr) !important; }
+.workspace.mobile-app-immersive > .sidebar,
+.workspace.mobile-app-immersive > .sidebar-resizer,
+.workspace.mobile-app-immersive > .chat-panel:not(.app-chat-drawer),
+.workspace.mobile-app-immersive > .right-panel:not(.app-aux-drawer),
+.workspace.mobile-app-immersive > .right-panel-resizer,
+.workspace.mobile-app-immersive > .sidebar-backdrop { display: none !important; }
+.workspace.mobile-app-immersive .app-workspace-panel { position: fixed; z-index: 120; inset: 0; display: grid; grid-template-rows: minmax(0, 1fr); width: 100vw; height: 100vh; height: 100svh; height: 100dvh; grid-column: 1 !important; grid-row: 1 !important; overflow: hidden; padding: 0; }
+.workspace.mobile-app-immersive .app-workspace-tabs { display: none; }
+.workspace.mobile-app-immersive .workspace-app-view { grid-row: 1; }
+.app-host.mobile-app-immersive { position: relative; }
+.app-shell.dark .mobile-app-host-capsule { color: #e5e7eb; background: rgba(24, 34, 49, 0.72); border-color: rgba(100, 116, 139, 0.64); }
+.app-shell.dark .mobile-app-host-divider { background: #475569; }
+.app-shell.dark .mobile-app-host-menu { background: #182231; border-color: #334155; }
+.app-host.mobile-app-immersive:fullscreen { width: 100vw; height: 100vh; height: 100dvh; background: #fff; }
+.app-shell.dark .app-host.mobile-app-immersive:fullscreen { background: #121923; }
+.workspace.mobile-app-immersive .chat-panel.app-chat-drawer,
+.workspace.mobile-app-immersive .right-panel.app-aux-drawer { position: fixed; z-index: 140; inset: 0; width: 100vw; max-width: none; height: 100vh; height: 100svh; height: 100dvh; padding: var(--ui-safe-top) 12px max(12px, var(--ui-safe-bottom)); border: 0; box-shadow: 0 0 0 100vmax rgba(15, 23, 42, 0.32); }
+.workspace.mobile-app-immersive .chat-panel.app-chat-drawer { grid-template-rows: auto auto auto minmax(0, 1fr) auto; }
+.workspace.mobile-app-immersive .chat-panel.app-chat-drawer .chat-topbar { margin: 0 -12px; padding-inline: 12px; }
+.workspace.mobile-app-immersive .chat-drawer-backdrop,
+.workspace.mobile-app-immersive .right-panel-backdrop { position: fixed; z-index: 130; inset: 0; display: block !important; background: rgba(15, 23, 42, 0.3); }
+.app-shell.mobile-app-immersive > .dialog-backdrop { z-index: 160; }
+
 .workspace.app-open .app-workspace-panel {
   grid-column: 3;
   grid-row: 1;

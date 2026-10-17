@@ -1,5 +1,5 @@
 <template>
-    <div class="app-shell" :class="{ dark: isDarkMode, 'web-app-mode': isStandaloneNavigationVisible }" @pointerdown.capture="handlePointerDown">
+    <div class="app-shell" :class="{ dark: isDarkMode, 'web-app-mode': isStandaloneNavigationVisible, 'mobile-app-immersive': isMobileAppImmersive }" @pointerdown.capture="handlePointerDown">
       <UserInputDialog :project-id="activeProjectId" :enabled="!isAuthChecking && (!authRequired || authAuthenticated)" :blocked="Boolean(secretApprovalRequest)" />
       <SecretApprovalDialog
         v-if="secretApprovalRequest && (!authRequired || authAuthenticated)"
@@ -49,7 +49,7 @@
           <button class="primary" type="submit" :disabled="isLoggingIn">{{ isLoggingIn ? '登录中' : '登录' }}</button>
         </form>
       </section>
-      <main v-else class="workspace" :class="{ 'sidebar-hidden': !isSidebarOpen, 'right-panel-hidden': !isRightPanelVisible, 'app-open': Boolean(activeAppTab), 'app-drawer-mode': Boolean(activeAppTab) && isAppDrawerMode, 'chat-drawer-open': isChatDrawerOpen }" :style="workspaceStyle">
+      <main v-else class="workspace" :class="{ 'sidebar-hidden': !isSidebarOpen, 'right-panel-hidden': !isRightPanelVisible, 'app-open': Boolean(activeAppTab), 'app-drawer-mode': Boolean(activeAppTab) && isAppDrawerMode, 'chat-drawer-open': isChatDrawerOpen, 'mobile-app-immersive': isMobileAppImmersive }" :style="workspaceStyle">
         <button
           v-if="isSidebarBackdropVisible"
           class="sidebar-backdrop"
@@ -1095,6 +1095,12 @@
             :active="tab.definition.key === activeAppKey"
             :session-id="activeSessionId" :session-pending="isBlankSession" :project-id="activeProjectId" :project-path="activeProject.path" :refresh-key="fileTreeRefreshKey"
             :dark="isDarkMode"
+            :dirty="Boolean(appDirty[tab.id])"
+            :mobile="isMobilePlatform"
+            :mobile-immersive="tab.mobileDisplayMode === 'fullscreen'"
+            :overlay-open="isImmersiveAppOverlayOpen"
+            :menu-open="isImmersiveAppMenuOpen"
+            :request-display-mode="(mode: 'inline' | 'fullscreen') => handleAppDisplayModeRequest(tab.definition.key, mode)"
             @close="void closeApp(tab.definition.key)"
 
             @dirty="appDirty[tab.id] = $event"
@@ -1102,6 +1108,9 @@
             @details="void showAppDetails($event, tab.definition.key)"
             @compose="composeFromApp"
             @agent-work="void handleAppAgentWork($event)"
+            @chat="openImmersiveAppChat"
+            @reload="void changeAppView('reload')"
+            @menu-open="setImmersiveAppMenuOpen"
           />
         </section>
 

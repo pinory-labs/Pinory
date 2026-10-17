@@ -1,6 +1,6 @@
 import { lstatSync, readFileSync, existsSync, realpathSync } from "node:fs";
 import { join, relative, isAbsolute } from "node:path";
-import type { AppDeclaration, AppManifest } from "../../shared/apps.ts";
+import type { AppDeclaration, AppManifest, AppRuntimeCapability } from "../../shared/apps.ts";
 import { readConfigHints, readConfigPanel } from "../extension-settings.ts";
 import { parseExtensionManifest } from "../plugin-manifest.ts";
 import { resolveExtensionPanelEntry, resolveExtensionRuntimeEntry } from "../extension-assets.ts";
@@ -33,10 +33,40 @@ export function readAppDeclarations(value: unknown): AppManifest["apps"] {
     if (item.instanceScope !== "project" && item.instanceScope !== "global") throw new Error(`App ${id}: invalid instanceScope`);
     if (item.directoryAccess !== undefined && !isDirectoryAccessScope(item.directoryAccess)) throw new Error(`App ${id}: invalid directoryAccess`);
     if (item.dataScopes !== undefined && (!Array.isArray(item.dataScopes) || item.dataScopes.some(scope => !["project", "global", "system"].includes(scope as string)))) throw new Error(`App ${id}: invalid dataScopes`);
+    let runtime: AppDeclaration["runtime"];
+    if (item.runtime !== undefined) {
+      if (!item.runtime || typeof item.runtime !== "object" || Array.isArray(item.runtime)) throw new Error(`App ${id}: invalid runtime contract`);
+      const value = item.runtime as Record<string, unknown>;
+      for (const key of Object.keys(value)) if (!["contractVersion", "preferred", "minimum", "requiredCapabilities"].includes(key)) throw new Error(`App ${id}: unknown runtime option ${key}`);
+      if (value.contractVersion !== "1.0") throw new Error(`App ${id}: unsupported runtime contractVersion`);
+      const preferred = value.preferred ?? ["web"];
+      if (!Array.isArray(preferred) || preferred.length === 0 || preferred.some(platform => platform !== "web") || new Set(preferred).size !== preferred.length) throw new Error(`App ${id}: invalid preferred runtime`);
+      const minimum = value.minimum ?? "web";
+      if (minimum !== "web") throw new Error(`App ${id}: unsupported minimum runtime`);
+      const knownCapabilities = ["viewport", "pauseResume"];
+      const requiredCapabilities = value.requiredCapabilities ?? [];
+      if (!Array.isArray(requiredCapabilities) || requiredCapabilities.some(capability => !knownCapabilities.includes(capability as string))
+        || new Set(requiredCapabilities).size !== requiredCapabilities.length) throw new Error(`App ${id}: invalid required runtime capabilities`);
+      runtime = { contractVersion: "1.0", preferred: [...preferred] as "web"[], minimum: "web", requiredCapabilities: [...requiredCapabilities] as AppRuntimeCapability[] };
+    }
+    let presentation: AppDeclaration["presentation"];
+    if (item.presentation !== undefined) {
+      if (!item.presentation || typeof item.presentation !== "object" || Array.isArray(item.presentation)) throw new Error(`App ${id}: invalid presentation`);
+      const value = item.presentation as Record<string, unknown>;
+      for (const key of Object.keys(value)) if (!["mobile", "preferredOrientation", "browserFullscreen"].includes(key)) throw new Error(`App ${id}: unknown presentation option ${key}`);
+      if (value.mobile !== undefined && !["workspace", "mobile-immersive"].includes(value.mobile as string)) throw new Error(`App ${id}: invalid mobile presentation`);
+      if (value.preferredOrientation !== undefined && !["any", "portrait", "landscape"].includes(value.preferredOrientation as string)) throw new Error(`App ${id}: invalid preferred orientation`);
+      if (value.browserFullscreen !== undefined && !["never", "optional"].includes(value.browserFullscreen as string)) throw new Error(`App ${id}: invalid browser fullscreen option`);
+      presentation = {
+        mobile: (value.mobile ?? "mobile-immersive") as NonNullable<AppDeclaration["presentation"]>["mobile"],
+        preferredOrientation: value.preferredOrientation as NonNullable<AppDeclaration["presentation"]>["preferredOrientation"] | undefined,
+        browserFullscreen: value.browserFullscreen as NonNullable<AppDeclaration["presentation"]>["browserFullscreen"] | undefined
+      };
+    } else if (runtime) presentation = { mobile: "mobile-immersive" };
     return { id, label: item.label.trim(), icon: item.icon as AppDeclaration["icon"], entry: item.entry as string,
       server: item.server, resourceUri: item.resourceUri, instanceScope: item.instanceScope,
       directoryAccess: (item.directoryAccess as AppDeclaration["directoryAccess"] | undefined) ?? defaultDirectoryAccessScope,
-      dataScopes: normalizeExtensionDataScopes(item.dataScopes) };
+      dataScopes: normalizeExtensionDataScopes(item.dataScopes), presentation, runtime };
   });
 }
 

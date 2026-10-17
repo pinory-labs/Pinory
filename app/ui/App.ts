@@ -1,5 +1,6 @@
 import { useProjectRequests } from "./app/project-requests";
 import { useAppWorkspace } from "./app/app-workspace";
+import { createMobileAppNavigation } from "./app/mobile-app-navigation";
 import ExtensionConfigForm from "./components/ExtensionConfigForm.vue";
 import HorizontalToolStrip from "./components/HorizontalToolStrip.vue";
 import AppsLauncher from "./components/AppsLauncher.vue";
@@ -347,7 +348,13 @@ export default defineComponent({
 
     const isChatDrawerOpen = ref(false);
     const workspaceWidth = ref(window.innerWidth);
-    const { apps, appTabs, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedApps, pinnedAppKeys, reorderApps, togglePinnedApp, appIsPinned, loadApps, openApp, closeApp,  handleAppInvalidated } = useAppWorkspace({
+    const isMobilePlatform = ref((() => {
+      const navigatorWithHints = navigator as Navigator & { userAgentData?: { mobile?: boolean } };
+      if (typeof navigatorWithHints.userAgentData?.mobile === "boolean") return navigatorWithHints.userAgentData.mobile;
+      return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
+        || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    })());
+    const { apps, appTabs, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedApps, pinnedAppKeys, reorderApps, togglePinnedApp, appIsPinned, loadApps, openApp, closeApp, setMobileDisplayMode, handleAppInvalidated } = useAppWorkspace({
       projectId: activeProjectId,
       onCatalogLoaded: () => resetAppDrafts(),
       onActivate: () => {
@@ -357,6 +364,51 @@ export default defineComponent({
         if (isMobileLayout.value) closeSidebarDrawer();
       },
       onEmpty: () => { isChatDrawerOpen.value = false; if (rightPanelTab.value === "chat") isRightPanelVisible.value = false; },
+    });
+    const activeAppDisplayMode = computed(() => {
+      const tab = activeAppTab.value;
+      if (!isMobilePlatform.value || !tab) return "inline" as const;
+      return tab.mobileDisplayMode ?? (tab.definition.presentation?.mobile === "mobile-immersive" ? "fullscreen" as const : "inline" as const);
+    });
+    const isMobileAppImmersive = computed(() => isMobilePlatform.value && activeAppDisplayMode.value === "fullscreen"
+      && activeAppTab.value?.definition.presentation?.mobile === "mobile-immersive");
+    const isImmersiveAppMenuOpen = ref(false);
+    async function handleAppDisplayModeRequest(key: string, mode: "inline" | "fullscreen") {
+      if (activeAppTab.value?.definition.key !== key) return "inline" as const;
+      if (mode === "fullscreen" && (!isMobilePlatform.value || activeAppTab.value.definition.presentation?.mobile !== "mobile-immersive")) return "inline" as const;
+      if (mode === "inline" && document.fullscreenElement instanceof HTMLElement
+        && document.fullscreenElement.classList.contains("mobile-app-immersive")) {
+        try { await document.exitFullscreen(); } catch { /* Keep the current presentation if the browser refuses to exit. */ return "fullscreen" as const; }
+      }
+      return setMobileDisplayMode(key, mode);
+    }
+    function openImmersiveAppChat() { selectRightPanelTab("chat"); }
+    function setImmersiveAppMenuOpen(open: boolean) { isImmersiveAppMenuOpen.value = open; }
+    const isImmersiveAppOverlayOpen = computed(() => Boolean(activeAppTab.value) && (isChatDrawerOpen.value || isRightPanelVisible.value));
+    function handleImmersiveAppBack(): boolean {
+      if (!isImmersiveAppOverlayOpen.value) return false;
+      closeRightPanel();
+      return true;
+    }
+    const mobileAppNavigation = createMobileAppNavigation({
+      history: window.history,
+      current: () => ({
+        immersive: isMobileAppImmersive.value,
+        appKey: activeAppTab.value?.id,
+        menuOpen: isImmersiveAppMenuOpen.value,
+        overlayOpen: isImmersiveAppOverlayOpen.value,
+        browserFullscreen: document.fullscreenElement instanceof HTMLElement && document.fullscreenElement.classList.contains("mobile-app-immersive"),
+      }),
+      closeMenu: () => { isImmersiveAppMenuOpen.value = false; },
+      closeOverlay: handleImmersiveAppBack,
+      exitBrowserFullscreen: async () => { try { await document.exitFullscreen(); } catch { /* Continue Pinory back navigation if the browser refuses to exit. */ } },
+      returnToWorkspace: () => { const key = activeAppTab.value?.definition.key; if (key) void handleAppDisplayModeRequest(key, "inline"); },
+    });
+    watch([isMobileAppImmersive, activeAppKey], () => mobileAppNavigation.sync(), { flush: "post" });
+    onMounted(() => window.addEventListener("popstate", mobileAppNavigation.handlePopState));
+    onBeforeUnmount(() => {
+      window.removeEventListener("popstate", mobileAppNavigation.handlePopState);
+      mobileAppNavigation.dispose();
     });
     const projectFiles = ref<ProjectFile[]>([]);
     const gitReviewSummary = ref<GitReviewSummary | null>(null);
@@ -1341,7 +1393,7 @@ export default defineComponent({
     const sidebarToggleTitle = computed(() => (isSidebarOpen.value ? "隐藏侧边栏" : "显示侧边栏"));
     const rightPanelToggleTitle = computed(() => ((isRightPanelVisible.value || (activeAppTab.value && isChatDrawerOpen.value)) ? "隐藏右侧栏" : "显示右侧栏"));
     const themeToggleTitle = computed(() => (isDarkMode.value ? "切换浅色模式" : "切换深色模式"));
-    const isAppDrawerMode = computed(() => isMobileLayout.value
+    const isAppDrawerMode = computed(() => isMobileLayout.value || (isMobilePlatform.value && isMobileAppImmersive.value)
       || workspaceWidth.value - (isSidebarVisible.value ? sidebarWidth.value + 6 : 0) - rightPanelWidth.value - 6 < 400);
     const selectedApp = computed(() => apps.value.find(item => item.key === selectedAppKey.value) ?? apps.value[0] ?? null);
 
@@ -7684,6 +7736,7 @@ export default defineComponent({
       uninstallApp, appDraft, appProjectEnabled, toggleAppEnabled, appConfigScope, appAdvancedOpen, visibleAppFields, selectedAppFields, hiddenAppFieldCount, hasAppDraftChanges, appSaveStatus, appConfigPanelUrl, updateAppConfigFieldValue, saveAppChanges,
       extensionTab, selectedApp, selectExtensionTab, selectApp, appAvailabilityBusy,
       appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, isAppDrawerMode,
+      isMobileAppImmersive, handleAppDisplayModeRequest, openImmersiveAppChat, isImmersiveAppMenuOpen, setImmersiveAppMenuOpen, isImmersiveAppOverlayOpen, handleImmersiveAppBack,
       secretApprovalRequest,
       secretApprovalStatus,
       secretApprovalBusy,
@@ -7828,6 +7881,7 @@ export default defineComponent({
       isRightPanelBackdropVisible,
       isSidebarBackdropVisible,
       isMobileLayout,
+      isMobilePlatform,
       isStandaloneNavigationVisible,
       isComposerPopoverOpen,
       composerPopoverAnchor,

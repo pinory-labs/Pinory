@@ -1,13 +1,13 @@
 <template>
   <div class="workspace-app-view">
-  <AppHost v-if="tab.connection" :key="tab.connection.token" :connection="tab.connection" :dark="dark" :active="active" :refresh-key="refreshKey" :unavailable="tab.unavailable" :operation-error="tab.operationError" :transition="tab.transition"
+  <AppHost v-if="tab.connection" :key="tab.connection.token" :connection="tab.connection" :dark="dark" :active="active" :refresh-key="refreshKey" :unavailable="tab.unavailable" :operation-error="tab.operationError" :transition="tab.transition" :platform="mobile ? 'mobile' : 'desktop'" :presentation="tab.definition.presentation" :runtime="tab.definition.runtime" :mobile-immersive="mobileImmersive" :overlay-open="overlayOpen" :menu-open="menuOpen" :dirty="dirty" :request-display-mode="requestDisplayMode"
     :session-id="sessionId" :session-pending="sessionPending" :project-id="projectId" :project-path="projectPath" :navigation="tab.navigation"
-    @close="emit('close')" @compose="emit('compose', $event)" @dirty="emit('dirty', $event)" @invalidated="emit('invalidated', $event)" @details="emit('details', $event)" @agent-work="emit('agentWork', $event)" />
+    @close="emit('close')" @compose="emit('compose', $event)" @dirty="emit('dirty', $event)" @invalidated="emit('invalidated', $event)" @details="emit('details', $event)" @agent-work="emit('agentWork', $event)" @chat="emit('chat')" @reload="emit('reload')" @menu-open="emit('menuOpen', $event)" />
   </div>
 </template>
 <script setup lang="ts">
 import type { AppWorkspaceTab } from "../../shared/apps";
 import AppHost from "./AppHost.vue";
-defineProps<{ tab: AppWorkspaceTab; sessionId?: string; sessionPending?: boolean; projectId: string; projectPath: string; refreshKey: number; dark: boolean; active: boolean }>();
-const emit = defineEmits<{ close: []; compose: [text: string]; dirty: [value: boolean]; invalidated: [message: string]; details: [message: string]; agentWork: [work: Record<string, unknown>] }>();
+defineProps<{ tab: AppWorkspaceTab; sessionId?: string; sessionPending?: boolean; projectId: string; projectPath: string; refreshKey: number; dark: boolean; active: boolean; mobile: boolean; mobileImmersive: boolean; overlayOpen: boolean; menuOpen: boolean; dirty: boolean; requestDisplayMode: (mode: "inline" | "fullscreen") => Promise<"inline" | "fullscreen"> }>();
+const emit = defineEmits<{ close: []; compose: [text: string]; dirty: [value: boolean]; invalidated: [message: string]; details: [message?: string]; agentWork: [work: Record<string, unknown>]; chat: []; reload: []; menuOpen: [value: boolean] }>();
 </script>

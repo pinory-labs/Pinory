@@ -27,6 +27,43 @@ test("Apps reject old and unspecified MCP versions and old UI contracts; plugins
   writeFileSync(join(path, "app.json"), JSON.stringify({ ...raw, apps: [{ ...raw.apps[0], adapterVersion: 1 }] }));
   assert.throws(() => readAppManifest(path), /obsolete field/);
 });
+test("App presentation opts into mobile immersion while legacy declarations stay in the workspace", () => {
+  const legacy = install("legacy-presentation");
+  assert.equal(readAppManifest(legacy.path).apps[0]!.presentation, undefined);
+
+  const declaration = { id: "main", label: "mobile", entry: "ui.html", instanceScope: "project", server: "main", resourceUri: "ui://mobile-presentation/main.html",
+    presentation: { mobile: "mobile-immersive", preferredOrientation: "portrait", browserFullscreen: "optional" } };
+  const mobile = install("mobile-presentation", { apps: [declaration] });
+  assert.deepEqual(readAppManifest(mobile.path).apps[0]!.presentation, declaration.presentation);
+
+  const defaults = install("presentation-defaults", { apps: [{ ...declaration, id: "main", resourceUri: "ui://presentation-defaults/main.html", presentation: { browserFullscreen: "optional" } }] });
+  assert.deepEqual(readAppManifest(defaults.path).apps[0]!.presentation, { mobile: "mobile-immersive", preferredOrientation: undefined, browserFullscreen: "optional" });
+
+  for (const presentation of [null, [], { mobile: "fullscreen" }, { preferredOrientation: "sideways" }, { browserFullscreen: "required" }, { unknown: true }]) {
+    const invalid = install("invalid-presentation", { apps: [{ ...declaration, presentation }] });
+    assert.throws(() => readAppManifest(invalid.path), /presentation|orientation|fullscreen/);
+  }
+});
+test("versioned Web runtime contracts default mobile presentation while validating every runtime field", () => {
+  const runtime = { contractVersion: "1.0", preferred: ["web"], minimum: "web", requiredCapabilities: ["viewport", "pauseResume"] };
+  const legacy = install("legacy-runtime");
+  assert.equal(readAppManifest(legacy.path).apps[0]!.runtime, undefined);
+  assert.equal(readAppManifest(legacy.path).apps[0]!.presentation, undefined);
+
+  const declaration = { id: "main", label: "runtime", entry: "ui.html", instanceScope: "project", server: "main", resourceUri: "ui://runtime-default/main.html", runtime };
+  const versioned = install("runtime-default", { apps: [declaration] });
+  assert.deepEqual(readAppManifest(versioned.path).apps[0]!.runtime, runtime);
+  assert.deepEqual(readAppManifest(versioned.path).apps[0]!.presentation, { mobile: "mobile-immersive" });
+
+  const explicit = install("runtime-workspace", { apps: [{ ...declaration, resourceUri: "ui://runtime-workspace/main.html", presentation: { mobile: "workspace" } }] });
+  assert.deepEqual(readAppManifest(explicit.path).apps[0]!.presentation, { mobile: "workspace", preferredOrientation: undefined, browserFullscreen: undefined });
+
+  for (const invalidRuntime of [null, [], { contractVersion: "2.0" }, { contractVersion: "1.0", preferred: ["native"] },
+    { contractVersion: "1.0", minimum: "native" }, { contractVersion: "1.0", requiredCapabilities: ["camera"] }, { contractVersion: "1.0", unexpected: true }]) {
+    const invalid = install("invalid-runtime", { apps: [{ ...declaration, resourceUri: "ui://invalid-runtime/main.html", runtime: invalidRuntime }] });
+    assert.throws(() => readAppManifest(invalid.path), /runtime/);
+  }
+});
 test("every declared App MCP server is validated and UI-only tool metadata stays hidden from the model", () => {
   for (const invalid of [{}, { transport: "invalid" }, { transport: "stdio", protocolVersion: "2026-07-28" }, null]) {
     const {path} = install("invalid-extra", {mcp: {servers: {main: {transport:"streamable-http",protocolVersion:"2026-07-28",url:"http://localhost/mcp"}, extra: invalid}}});

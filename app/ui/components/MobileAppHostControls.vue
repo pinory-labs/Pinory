@@ -1,0 +1,45 @@
+<template>
+  <div ref="root" class="mobile-app-host-controls" @pointerdown.stop>
+    <div class="mobile-app-host-capsule" role="group" aria-label="应用操作">
+      <button class="mobile-app-host-more" type="button" aria-label="更多选项" title="更多选项" :aria-expanded="menuOpen" @click="toggleMenu">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.5" /><circle cx="12" cy="12" r="1.5" /><circle cx="19" cy="12" r="1.5" /></svg>
+      </button>
+      <span class="mobile-app-host-divider" aria-hidden="true"></span>
+      <button class="mobile-app-host-close" type="button" aria-label="关闭应用" title="关闭应用" @click="emit('close')">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+      </button>
+    </div>
+    <div v-if="menuOpen" class="mobile-app-host-menu" role="menu" aria-label="Pinory 应用菜单">
+      <button type="button" role="menuitem" @click="run('workspace')">返回工作区</button>
+      <button type="button" role="menuitem" @click="run('chat')">打开聊天 / Agent</button>
+      <button type="button" role="menuitem" @click="run('details')">应用信息</button>
+      <button v-if="browserFullscreenAvailable" type="button" role="menuitem" @click="run('browser-fullscreen')">{{ browserFullscreenActive ? '退出浏览器全屏' : '浏览器全屏' }}</button>
+      <button type="button" role="menuitem" :disabled="busy" @click="run('reload')">重新载入</button>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref } from "vue";
+
+const props = defineProps<{ browserFullscreenAvailable: boolean; browserFullscreenActive: boolean; busy: boolean; menuOpen: boolean }>();
+const emit = defineEmits<{ workspace: []; chat: []; details: []; reload: []; browserFullscreen: []; close: []; menuOpen: [value: boolean] }>();
+const root = ref<HTMLElement | null>(null);
+function run(action: "workspace" | "chat" | "details" | "reload" | "browser-fullscreen") {
+  emit("menuOpen", false);
+  if (action === "workspace") emit("workspace");
+  else if (action === "chat") emit("chat");
+  else if (action === "details") emit("details");
+  else if (action === "reload") emit("reload");
+  else emit("browserFullscreen");
+}
+function toggleMenu() { emit("menuOpen", !props.menuOpen); }
+function closeOnOutside(event: PointerEvent) {
+  if (props.menuOpen && !root.value?.contains(event.target as Node)) emit("menuOpen", false);
+}
+function closeOnEscape(event: KeyboardEvent) {
+  if (event.key === "Escape" && props.menuOpen) { event.stopPropagation(); emit("menuOpen", false); }
+}
+onMounted(() => { document.addEventListener("pointerdown", closeOnOutside); document.addEventListener("keydown", closeOnEscape); });
+onBeforeUnmount(() => { document.removeEventListener("pointerdown", closeOnOutside); document.removeEventListener("keydown", closeOnEscape); });
+</script>

@@ -135,7 +135,8 @@ export function useAppWorkspace(options: {
       if (disposed || projectId !== activeProjectId.value || revision !== projectRevision) {
         await releaseAppConnection(data); return;
       }
-      appTabs.value = [...appTabs.value, { id: data.token, definition: data.definition, connection: data }];
+      appTabs.value = [...appTabs.value, { id: data.token, definition: data.definition, connection: data,
+        mobileDisplayMode: data.definition.presentation?.mobile === "mobile-immersive" ? "fullscreen" : "inline" }];
       activeAppKey.value = app.key;
       options.onActivate();
     } catch (error) {
@@ -162,6 +163,13 @@ export function useAppWorkspace(options: {
     if (activeAppKey.value === key) activeAppKey.value = next[Math.min(index, next.length - 1)]?.definition.key ?? "";
     if (!next.length) options.onEmpty();
     if (tab.connection) await releaseAppConnection(tab.connection);
+  }
+  function setMobileDisplayMode(key: string, mode: "inline" | "fullscreen"): "inline" | "fullscreen" {
+    const tab = appTabs.value.find(item => item.definition.key === key);
+    if (!tab) return "inline";
+    if (mode === "fullscreen" && tab.definition.presentation?.mobile !== "mobile-immersive") return "inline";
+    tab.mobileDisplayMode = mode;
+    return mode;
   }
   function handleAppInvalidated(connection: AppConnection, message: string) {
     if (!appConnections.value.some(item => item.token === connection.token)) return;
@@ -242,5 +250,5 @@ export function useAppWorkspace(options: {
     const tab = appTabs.value.find(item => item.definition.key === app.key);
     if (tab) tab.navigation = { ...navigation, revision: (tab.navigation?.revision ?? 0) + 1 };
   }
-  return { navigateApp, apps, appTabs, appConnections, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedAppKeys, pinnedApps, togglePinnedApp, appIsPinned, reorderApps, loadApps, openApp, closeApp, handleAppInvalidated };
+  return { navigateApp, apps, appTabs, appConnections, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedAppKeys, pinnedApps, togglePinnedApp, appIsPinned, reorderApps, loadApps, openApp, closeApp, setMobileDisplayMode, handleAppInvalidated };
 }
