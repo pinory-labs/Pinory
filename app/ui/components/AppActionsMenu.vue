@@ -6,7 +6,7 @@
     <div v-if="open" ref="menu" class="app-actions-popup" :class="{ dark }" role="menu" :style="position" @keydown="keydown">
       <button role="menuitem" type="button" :disabled="busy" @click="choose('refresh')">刷新界面</button>
       <button role="menuitem" type="button" :disabled="busy" @click="choose('reload')">重载应用</button>
-      <button role="menuitem" type="button" @click="choose('details')">查看详情</button>
+      <button role="menuitem" type="button" @click="choose('details')">应用信息</button>
     </div>
   </Teleport>
 </template>

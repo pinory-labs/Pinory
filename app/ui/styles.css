@@ -2233,7 +2233,7 @@ button > svg {
 .mobile-app-host-controls {
   position: absolute;
   z-index: 8;
-  top: calc(8px + var(--ui-safe-top));
+  top: calc(12px + var(--ui-safe-top));
   right: calc(10px + var(--ui-safe-right));
   display: flex;
   justify-content: flex-end;
@@ -2243,21 +2243,23 @@ button > svg {
 .mobile-app-host-capsule {
   display: inline-flex;
   align-items: center;
-  height: 34px;
-  padding: 0 4px;
-  color: #1f2937;
-  background: rgba(255, 255, 255, 0.68);
-  border: 1px solid rgba(148, 163, 184, 0.58);
-  border-radius: 18px;
-  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.14);
+  height: 30px;
+  padding: 0 2px;
+  color: rgba(255, 255, 255, 0.94);
+  background: rgba(20, 24, 30, 0.48);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 16px;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08);
   pointer-events: auto;
-  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
 }
 
 .mobile-app-host-capsule button {
+  position: relative;
   display: grid;
-  width: 30px;
-  height: 28px;
+  width: 36px;
+  height: 26px;
   place-items: center;
   padding: 0;
   color: inherit;
@@ -2266,15 +2268,14 @@ button > svg {
   border-radius: 14px;
 }
 
-.mobile-app-host-capsule button:hover,
-.mobile-app-host-capsule button:focus-visible {
-  background: rgba(226, 232, 240, 0.9);
-  outline: none;
-}
+/* Keep a generous touch target around the quiet visual capsule. */
+.mobile-app-host-capsule button::before { content: ""; position: absolute; inset: -9px 0; }
+.mobile-app-host-capsule button:hover { background: rgba(255, 255, 255, 0.12); }
+.mobile-app-host-capsule button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 
 .mobile-app-host-capsule svg {
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
   fill: none;
   stroke: currentColor;
   stroke-linecap: round;
@@ -2283,8 +2284,7 @@ button > svg {
 }
 
 .mobile-app-host-more svg { fill: currentColor; stroke: none; }
-.mobile-app-host-close:hover { color: #b91c1c; }
-.mobile-app-host-divider { width: 1px; height: 18px; background: rgba(148, 163, 184, 0.62); }
+.mobile-app-host-divider { width: 1px; height: 14px; background: rgba(255, 255, 255, 0.22); }
 
 .mobile-app-host-menu {
   position: absolute;
@@ -2319,8 +2319,28 @@ button > svg {
 .mobile-app-fullscreen-error { position: absolute; z-index: 9; top: calc(50px + var(--ui-safe-top)); right: calc(10px + var(--ui-safe-right)); max-width: min(280px, calc(100% - 20px)); padding: 7px 10px; color: #92400e; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 7px; font-size: 12px; }
 
 .app-host.mobile-app-immersive { position: relative; }
-.app-shell.dark .mobile-app-host-capsule { color: #e5e7eb; background: rgba(24, 34, 49, 0.72); border-color: rgba(100, 116, 139, 0.64); }
-.app-shell.dark .mobile-app-host-divider { background: #475569; }
+.mobile-app-enter-immersive {
+  position: absolute;
+  z-index: 2;
+  top: calc(10px + var(--ui-safe-top));
+  right: calc(10px + var(--ui-safe-right));
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  padding: 0;
+  color: var(--ui-text-muted);
+  background: color-mix(in srgb, var(--ui-surface) 78%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ui-border) 78%, transparent);
+  border-radius: 9px;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
+  opacity: .72;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.mobile-app-enter-immersive:hover,
+.mobile-app-enter-immersive:focus-visible { color: var(--ui-text); opacity: 1; outline: 2px solid var(--ui-accent); outline-offset: 2px; }
+.mobile-app-enter-immersive svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7; }
 .app-shell.dark .mobile-app-host-menu { background: #182231; border-color: #334155; }
 .app-host.mobile-app-immersive:fullscreen { width: 100vw; height: 100vh; height: 100dvh; background: #fff; }
 .app-shell.dark .app-host.mobile-app-immersive:fullscreen { background: #121923; }

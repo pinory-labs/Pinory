@@ -233,7 +233,13 @@ export function useAppWorkspace(options: {
   async function showAppDetails(message?: string, key = activeAppKey.value) {
     const tab = appTabs.value.find(item => item.definition.key === key); if (!tab) return;
     if (message) localErrors.set(tab.id, message);
-    const details: Record<string, unknown> = { packageId: tab.definition.packageId, packageVersion: tab.definition.packageVersion, error: localErrors.get(tab.id) };
+    const details: Record<string, unknown> = {
+      label: tab.definition.label, description: tab.definition.description,
+      packageId: tab.definition.packageId, packageVersion: tab.definition.packageVersion,
+      status: tab.transition ? (tab.transition === "reload" ? "正在重新载入" : "正在刷新界面")
+        : tab.unavailable ? "需要重新连接" : tab.operationError ? "操作未完成" : "运行中",
+      unavailable: tab.unavailable, error: localErrors.get(tab.id),
+    };
     appDetails.value = details;
     try {
       if (!tab.connection || tab.unavailable) throw new Error("连接已失效，刷新界面后可查看运行记录");

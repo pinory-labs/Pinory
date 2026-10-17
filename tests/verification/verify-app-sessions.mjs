@@ -87,9 +87,13 @@ try {
   const menu = page.getByRole("button", { name: "应用操作", exact: true });
   assert.equal(await menu.count(), 1);
   await menu.click();
-  assert.deepEqual(await page.getByRole("menuitem").allTextContents(), ["刷新界面", "重载应用", "查看详情"]);
-  await page.getByRole("menuitem", { name: "查看详情" }).click();
-  await page.getByRole("dialog", { name: "应用详情" }).waitFor();
+  assert.deepEqual(await page.getByRole("menuitem").allTextContents(), ["刷新界面", "重载应用", "应用信息"]);
+  await page.getByRole("menuitem", { name: "应用信息" }).click();
+  const detailsDialog = page.getByRole("dialog", { name: "应用信息" });
+  await detailsDialog.waitFor();
+  const detailsText = await detailsDialog.innerText();
+  assert.match(detailsText, /版本/);
+  for (const technicalLabel of ["诊断信息", "运行实例", "操作记录", "原始错误详情", "修订号"]) assert.doesNotMatch(detailsText, new RegExp(technicalLabel));
   await page.getByRole("dialog").press("Escape");
   await menu.click(); await page.getByRole("menu").press("Escape");
   assert.equal(await page.getByRole("menu").count(), 0);

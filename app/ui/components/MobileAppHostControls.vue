@@ -6,7 +6,7 @@
       </button>
       <span class="mobile-app-host-divider" aria-hidden="true"></span>
       <button class="mobile-app-host-close" type="button" aria-label="关闭应用" title="关闭应用" @click="emit('close')">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.5" /><circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none" /></svg>
       </button>
     </div>
     <div v-if="menuOpen" class="mobile-app-host-menu" role="menu" aria-label="Pinory 应用菜单">

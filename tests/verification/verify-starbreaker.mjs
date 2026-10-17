@@ -20,6 +20,7 @@ writeFileSync(join(home, "projects.json"), JSON.stringify({ projects: [{ id: "ga
 const socket = createServer(); await new Promise(done => socket.listen(0, "127.0.0.1", done));
 const port = socket.address().port; await new Promise(done => socket.close(done));
 const origin = `http://127.0.0.1:${port}`, checks = [], errors = [], failedResponses = [], external = [];
+let expectedEventStreamClosure = false;
 let output = "", browser, page, child;
 const wait = async (predicate, detail) => {
   const until = Date.now() + 25000;
@@ -71,7 +72,12 @@ async function openGame(context) {
   page = await context.newPage(); page.setDefaultTimeout(20000);
   await page.addInitScript(() => { if (window === window.top) localStorage.setItem("pinory.activeProjectId", "game-test"); });
   page.on("pageerror", error => errors.push(error.message));
-  page.on("response", response => { if (response.status() >= 400) failedResponses.push({ path: new URL(response.url()).pathname, status: response.status() }); });
+  page.on("response", response => {
+    if (response.status() >= 400) {
+      const path = new URL(response.url()).pathname;
+      failedResponses.push({ path, status: response.status(), expected: path === "/api/apps/events" && response.status() === 410 && expectedEventStreamClosure });
+    }
+  });
   page.on("request", request => { if (!request.url().startsWith(origin) && !request.url().startsWith("data:")) external.push(request.url()); });
   await page.goto(origin); await page.locator(".workspace").waitFor();
   if (!await page.getByRole("button", { name: "全部", exact: true }).isVisible()) await page.getByRole("button", { name: "显示侧边栏", exact: true }).click();
@@ -132,7 +138,7 @@ try {
   await wait(async () => await page.locator(".mobile-app-host-controls").count() === 0, "return to workspace");
   assert.equal(await (await page.locator('iframe[title="星环弹球"]').elementHandle()).contentFrame(), originalFrame);
   assert.ok(Number(await textScore()) >= 10);
-  await game().getByRole("button", { name: "全屏", exact: true }).click();
+  await page.getByRole("button", { name: "进入全屏", exact: true }).click();
   await page.locator(".mobile-app-host-controls").waitFor();
   assert.equal(await (await page.locator('iframe[title="星环弹球"]').elementHandle()).contentFrame(), originalFrame);
   await menu("浏览器全屏");
@@ -140,11 +146,11 @@ try {
   assert.ok(await page.evaluate(() => document.fullscreenElement.classList.contains("mobile-app-immersive")));
   await menu("返回工作区");
   await wait(() => page.evaluate(() => !document.fullscreenElement), "fullscreen exit to workspace");
-  await game().getByRole("button", { name: "全屏", exact: true }).click();
+  await page.getByRole("button", { name: "进入全屏", exact: true }).click();
   await menu("应用信息");
-  await page.getByRole("dialog", { name: "应用详情" }).waitFor();
+  await page.getByRole("dialog", { name: "应用信息" }).waitFor();
   await wait(async () => await shell().getAttribute("data-paused") === "true", "details pause game");
-  await page.getByRole("dialog", { name: "应用详情" }).getByRole("button", { name: "关闭", exact: true }).first().click();
+  await page.getByRole("dialog", { name: "应用信息" }).getByRole("button", { name: "关闭", exact: true }).first().click();
   await menu("打开聊天 / Agent");
   await page.locator(".app-chat-drawer").waitFor();
   assert.equal(await shell().getAttribute("data-paused"), "true");
@@ -198,7 +204,7 @@ try {
   await page.locator(".app-aux-drawer").getByRole("button", { name: "隐藏右侧栏", exact: true }).click();
   await menu("返回工作区");
   assert.equal(await page.locator(".standalone-bottom-bar").isVisible(), true);
-  await game().getByRole("button", { name: "全屏", exact: true }).click();
+  await page.getByRole("button", { name: "进入全屏", exact: true }).click();
   await game().getByRole("button", { name: "开始游戏", exact: true }).click();
   await wait(async () => Number(await textScore()) >= 10, "installed game scores");
   const reloadFrame = await (await page.locator('iframe[title="星环弹球"]').elementHandle()).contentFrame();
@@ -207,17 +213,21 @@ try {
   assert.equal(await (await page.locator('iframe[title="星环弹球"]').elementHandle()).contentFrame(), reloadFrame);
   assert.ok(Number(await textScore()) >= 10);
   await menu("重新载入");
+  expectedEventStreamClosure = true;
   const [reloadResponse] = await Promise.all([
     page.waitForResponse(response => new URL(response.url()).pathname === "/api/apps/reload"),
     page.getByRole("dialog", { name: "应用有未保存的修改", exact: true }).getByRole("button", { name: "放弃并重载", exact: true }).click()
   ]);
   assert.equal(reloadResponse.status(), 200, await reloadResponse.text());
   await wait(async () => await shell().getAttribute("data-connected") === "true" && await textScore() === "0000", "confirmed reload resets game");
+  expectedEventStreamClosure = false;
   assert.notEqual(await (await page.locator('iframe[title="星环弹球"]').elementHandle()).contentFrame(), reloadFrame);
   await game().getByRole("button", { name: "开始游戏", exact: true }).click();
   await wait(async () => Number(await textScore()) >= 10, "reloaded game is playable");
   check("Installed mobile layout keeps host overlays above the game; reload cancellation preserves progress; confirmed reload starts a playable new game");
-  assert.deepEqual(errors, []); assert.deepEqual(failedResponses, []); assert.deepEqual(external, []);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(failedResponses.filter(response => !response.expected), []);
+  assert.deepEqual(external, []);
   writeFileSync(join(reportDir, "result.json"), JSON.stringify({ passed: true, checks, errors, failedResponses, external }, null, 2));
 } catch (error) {
   await page?.screenshot({ path: join(reportDir, "failure.png") }).catch(() => {});

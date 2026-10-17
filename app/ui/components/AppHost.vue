@@ -2,6 +2,9 @@
   <section ref="hostSurface" class="app-host" :class="{ dark, 'mobile-app-immersive': showMobileControls }">
     <span v-if="transition" class="app-host-status" role="status">{{ transition === 'reload' ? '正在重载应用…' : '正在刷新界面…' }}</span>
     <span v-else-if="error || operationError" class="app-host-error" role="status">{{ operationError ? '应用操作失败' : invalidated ? '应用连接已失效，页面内容已保留' : reconnecting ? '正在恢复应用连接…' : '应用操作失败' }} <button type="button" @click="emit('details', operationError || error)">查看详情</button></span>
+    <button v-if="showImmersiveEntry" class="mobile-app-enter-immersive" type="button" aria-label="进入全屏" title="进入全屏" @click="void enterImmersive()">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4M16 4h4v4M8 20H4v-4M20 16v4h-4" /></svg>
+    </button>
     <MobileAppHostControls v-if="showMobileControls" :menu-open="menuOpen" :browser-fullscreen-available="browserFullscreenAvailable" :browser-fullscreen-active="browserFullscreenActive" :busy="transition !== undefined" @menu-open="emit('menuOpen', $event)" @workspace="returnToWorkspace" @chat="openChat" @details="openDetails" @reload="reloadApp" @browser-fullscreen="void toggleBrowserFullscreen()" @close="void closeAppFromHost()" />
     <span v-if="fullscreenError" class="mobile-app-fullscreen-error" role="status">{{ fullscreenError }}</span>
     <iframe ref="frame" class="app-host-frame" :title="connection.definition.label" sandbox="allow-scripts allow-forms allow-downloads" referrerpolicy="no-referrer"></iframe>
@@ -22,8 +25,14 @@ const browserFullscreenActive = ref(false), fullscreenError = ref("");
 const runtimeState = ref<"starting" | "running" | "paused" | "closing" | "closed" | "failed">("starting");
 const runtimePauseReason = ref<AppRuntimePauseReason | undefined>();
 const showMobileControls = computed(() => props.platform === "mobile" && props.mobileImmersive === true && props.presentation?.mobile === "mobile-immersive" && props.active !== false);
+const showImmersiveEntry = computed(() => props.platform === "mobile" && props.mobileImmersive !== true && props.presentation?.mobile === "mobile-immersive" && props.active !== false && props.unavailable !== true && Boolean(props.requestDisplayMode));
 const browserFullscreenAvailable = computed(() => showMobileControls.value && props.presentation?.browserFullscreen === "optional" && document.fullscreenEnabled === true && typeof hostSurface.value?.requestFullscreen === "function");
-function invalidate(message: string) { invalidated.value = true; error.value = message; runtimeState.value = "failed"; runtimeLifecycle.fail(message); controller.abort(); emit("invalidated", message); }
+function invalidate(message: string) {
+  // Reload replaces this connection by design. The old stream may report
+  // invalidation while the transition is visible; that is expected work.
+  if (props.transition) return;
+  invalidated.value = true; error.value = message; runtimeState.value = "failed"; runtimeLifecycle.fail(message); controller.abort(); emit("invalidated", message);
+}
 const controller = new AbortController();
 let bridge: AppBridge | undefined, mounted = true;
 let removeHostListeners: (() => void) | undefined;
@@ -88,6 +97,7 @@ async function toggleBrowserFullscreen() {
     fullscreenError.value = "浏览器未允许全屏，应用仍可继续使用。";
   }
 }
+async function enterImmersive() { await props.requestDisplayMode?.("fullscreen"); }
 const json = (value: unknown) => JSON.parse(JSON.stringify(value));
 function readInset(name: string) {
   const value = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name));
@@ -169,11 +179,15 @@ async function consume(event: AppHostEvent) {
 }
 async function watchEvents() {
   let retry = 500;
-  while (mounted && !invalidated.value) {
+  let expectedInvalidation = false;
+  while (mounted && !invalidated.value && !expectedInvalidation) {
     const stream = new AbortController();
     try {
       const response = await fetch("/api/apps/events", { headers: { "x-pinory-app-connection": props.connection.token }, signal: AbortSignal.any([controller.signal, stream.signal]) });
-      if (response.status === 410) { invalidate("应用连接已失效"); return; }
+      if (response.status === 410) {
+        if (props.transition) return;
+        invalidate("应用连接已失效"); return;
+      }
       if (!response.ok || !response.body) throw new Error("App event stream unavailable");
       await publishTools();
       const resources = await api("mcp", { method: "resources/list", params: {} });
@@ -182,14 +196,21 @@ async function watchEvents() {
       const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = "";
       for (;;) { const chunk = await reader.read(); if (chunk.done) throw new Error("App stream disconnected"); buffer += decoder.decode(chunk.value, { stream: true });
         const messages = buffer.split("\n\n"); buffer = messages.pop() ?? "";
-        for (const message of messages) { const line = message.split("\n").find(item => item.startsWith("data: ")); if (line) void consume(JSON.parse(line.slice(6))).catch(caught => { error.value = String(caught); }); }
+        for (const message of messages) {
+          const line = message.split("\n").find(item => item.startsWith("data: "));
+          if (!line) continue;
+          const event = JSON.parse(line.slice(6)) as AppHostEvent;
+          if (event.type === "invalidated" && props.transition) expectedInvalidation = true;
+          void consume(event).catch(caught => { error.value = String(caught); });
+        }
       }
     } catch (caught) {
-      if (!mounted || controller.signal.aborted) return;
+      if (!mounted || controller.signal.aborted || expectedInvalidation || props.transition) return;
       reconnecting.value = true; error.value = caught instanceof Error ? caught.message : String(caught);
     } finally {
       stream.abort();
     }
+    if (expectedInvalidation || props.transition) return;
     await new Promise<void>(resolve => { const done = () => { clearTimeout(timer); controller.signal.removeEventListener("abort", done); resolve(); }; const timer = setTimeout(done, retry); controller.signal.addEventListener("abort", done, { once: true }); });
     retry = Math.min(retry * 2, 8000);
   }
@@ -254,7 +275,7 @@ async function mount() {
   frame.value!.srcdoc = renderAppResource(content.text, new URL(props.connection.sourceUrl, location.origin).href, content._meta?.ui);
 }
 watch(() => [props.dark, props.active, props.overlayOpen, props.menuOpen, props.navigation, props.refreshKey, props.sessionId, props.sessionPending, props.platform, props.presentation, props.mobileImmersive], refreshHostContext, { deep: true });
-watch(() => props.unavailable, value => { if (value && !invalidated.value) invalidate("应用已停用或更新"); });
+watch(() => props.unavailable, value => { if (value && !invalidated.value && !props.transition) invalidate("应用已停用或更新"); });
 watch(() => props.active, active => { if (!active) void exitBrowserFullscreen(); });
 onMounted(() => {
   const update = () => refreshHostContext();
