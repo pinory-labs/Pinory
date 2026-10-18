@@ -1,6 +1,4 @@
 ARG NODE_IMAGE=docker.m.daocloud.io/node:22-bookworm-slim
-ARG PYTHON_IMAGE=python:3.12-slim-bookworm
-FROM ${PYTHON_IMAGE} AS python
 FROM ${NODE_IMAGE} AS deps
 WORKDIR /app
 COPY package.json pnpm-lock.yaml .npmrc ./
@@ -14,7 +12,6 @@ RUN pnpm run build
 
 FROM ${NODE_IMAGE} AS runtime
 WORKDIR /app
-COPY --from=python /usr/local /usr/local
 
 ARG PINORY_GIT_COMMIT=unknown
 
@@ -31,7 +28,7 @@ RUN sed -i \
       -e "s#http://deb.debian.org/debian#${DEBIAN_MIRROR}#g" \
       /etc/apt/sources.list.d/debian.sources \
     && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update \
-    && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ca-certificates git python3 python3-venv ripgrep fd-find tigervnc-standalone-server tigervnc-common xfwm4 xfce4-settings xfdesktop4 xfce4-panel dbus-x11 xauth x11-utils x11-xserver-utils x11-xkb-utils fonts-dejavu-core fonts-noto-cjk libnss3 libatk-bridge2.0-0 libgbm1 libasound2 \
+    && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ca-certificates git python3 python3-pip python3-venv ripgrep fd-find tigervnc-standalone-server tigervnc-common xfwm4 xfce4-settings xfdesktop4 xfce4-panel dbus-x11 xauth x11-utils x11-xserver-utils x11-xkb-utils fonts-dejavu-core fonts-noto-cjk libnss3 libatk-bridge2.0-0 libgbm1 libasound2 \
     && ln -sf /usr/bin/fdfind /usr/local/bin/fd \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
@@ -55,7 +52,7 @@ COPY docker/entrypoint.sh /usr/local/bin/pinory-entrypoint
 
 # MemPalace dependencies belong to its package, never the public interpreter PATH.
 RUN python3 -m pip install --no-cache-dir --timeout 30 --retries 3 --index-url "${PIP_INDEX_URL}" \
-    --target /app/resources/extensions/mempalace/vendor/Lib/site-packages 'mempalace==3.4.0'
+    --break-system-packages --target /app/resources/extensions/mempalace/vendor/Lib/site-packages 'mempalace==3.4.0'
 
 RUN --mount=type=bind,from=build,source=/app/tests/verification,target=/app/tests/verification \
     node /app/tests/verification/verify-production-apps.mjs --runtime-root /app
