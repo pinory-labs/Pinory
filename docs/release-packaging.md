@@ -257,13 +257,18 @@ If plain `npm` or `node` fails with `Access is denied`, check whether it resolve
 
 ## NAS Update
 
-For routine NAS updates, use the dedicated deployment script instead of manually
+For routine NAS updates, use the fixed Pinory NAS entry point instead of manually
 creating and extracting the Docker release zip:
 
 ```powershell
-$env:PINORY_WSL_EXE = "C:\Program Files\WSL\wsl.exe"
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy-nas.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-nas.ps1
 ```
+
+`update-nas.ps1` uses `fnos`, `liuxuan`, and the existing deployment directory by
+default. It only replaces the image and restarts the Pinory container; it does
+not pass `-MigrateExtensionData` and does not create user-data or image backup
+archives. The lower-level `deploy-nas.ps1` remains available for explicit
+maintenance and diagnostics.
 
 The script:
 
@@ -288,7 +293,7 @@ only for the current process:
 
 ```powershell
 $env:PINORY_NAS_PASSWORD = "<password>"
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy-nas.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-nas.ps1
 Remove-Item Env:PINORY_NAS_PASSWORD
 ```
 
@@ -358,13 +363,13 @@ Useful overrides:
 ```powershell
 # Verify route, SSH, deploy directory, compose image, container/image IDs, and health.
 # This does not build, upload, load, or restart anything.
-powershell -File scripts\deploy-nas.ps1 -PreflightOnly
+powershell -File scripts\update-nas.ps1 -PreflightOnly
 
 # Use an explicit endpoint and an already-built pinory:<version> image.
-powershell -File scripts\deploy-nas.ps1 -NasEndpoint 192.168.1.37 -SkipBuild
+powershell -File scripts\update-nas.ps1 -NasEndpoint 192.168.1.37 -SkipBuild
 
 # Also remove all untagged Docker images on the NAS.
-powershell -File scripts\deploy-nas.ps1 -PruneDanglingImages
+powershell -File scripts\update-nas.ps1 -PruneDanglingImages
 ```
 
 Run `-PreflightOnly` first after the NAS task has finished. It reports the
