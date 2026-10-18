@@ -55,6 +55,7 @@ try {
         if (request.method() === 'POST') {
           const type = request.postDataJSON().type;
           if (type === 'get_tools') return json({ success: true, data: { tools: [] } });
+          if (type === 'set_context_pruning') return json({ success: true, data: {} });
           assert.equal(type, 'abort'); aborts++; streaming = false;
           return json({ success: true, data: {} });
         }
@@ -231,6 +232,28 @@ try {
     const activeRow = await row.boundingBox();
     await page.mouse.click(activeRow.x + 1, activeRow.y + activeRow.height / 2);
     assert.equal(opens, 1, 'The active marker must not intercept row clicks or open a duplicate App');
+    if (width > 980) {
+      const resizer = page.locator('.sidebar-resizer');
+      const frame = page.locator('.app-host-frame');
+      await frame.waitFor({ state: 'visible' });
+      const handle = await resizer.boundingBox(), frameBounds = await frame.boundingBox();
+      assert.ok(handle && frameBounds, 'The desktop sidebar divider and App frame must be visible');
+      const previousWidth = Number(await page.evaluate(() => localStorage.getItem('pinory.sidebarWidth')));
+      const startX = handle.x + handle.width / 2, y = handle.y + handle.height / 2;
+      const releaseX = frameBounds.x + frameBounds.width * .7;
+      await page.mouse.move(startX, y);
+      await page.mouse.down();
+      assert.equal(await page.evaluate(() => document.body.classList.contains('is-resizing-columns')), true, 'Pressing the sidebar divider must start resizing');
+      await page.mouse.move(releaseX, y, { steps: 8 });
+      const movedWidth = Number(await page.evaluate(() => localStorage.getItem('pinory.sidebarWidth')));
+      const resizingBeforeRelease = await page.evaluate(() => document.body.classList.contains('is-resizing-columns'));
+      await page.mouse.up();
+      const resizedWidth = Number(await page.evaluate(() => localStorage.getItem('pinory.sidebarWidth')));
+      assert.notEqual(resizedWidth, previousWidth, 'Dragging across the App frame must resize the sidebar: ' + JSON.stringify({ previousWidth, movedWidth, resizedWidth, resizingBeforeRelease, startX, releaseX, handle, frameBounds }));
+      assert.equal(await page.evaluate(() => document.body.classList.contains('is-resizing-columns')), false, 'Releasing over the App frame must end resizing');
+      await page.mouse.move(releaseX + 30, y);
+      assert.equal(Number(await page.evaluate(() => localStorage.getItem('pinory.sidebarWidth'))), resizedWidth, 'The sidebar width must stop changing after release');
+    }
     if (width < 600) assert.equal(await launcher.isVisible(), false, 'Clicking an active row edge must activate its App and close the mobile sidebar');
     if (!await stop.isVisible()) await page.locator('.app-workspace-tabs .right-panel-toggle').click();
     await stop.waitFor();

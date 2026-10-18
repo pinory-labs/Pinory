@@ -624,6 +624,8 @@ export default defineComponent({
     const sidebarWidth = ref(readStoredNumber("pinory.sidebarWidth", 260));
     const rightPanelWidth = ref(readStoredNumber("pinory.rightPanelWidth", 320));
     const activeColumnResize = ref<"sidebar" | "right" | null>(null);
+    let activeColumnResizePointerId: number | null = null;
+    let activeColumnResizeElement: HTMLElement | null = null;
     const isDarkMode = ref(readThemePreference() === "dark");
     const activeTopPanel = ref<TopPanelKey | null>(null);
     const isModelDropdownOpen = ref(false);
@@ -4596,14 +4598,23 @@ export default defineComponent({
     }
 
     function startColumnResize(kind: "sidebar" | "right", event: PointerEvent) {
+      if (activeColumnResize.value !== null) stopColumnResize();
       event.preventDefault();
       activeColumnResize.value = kind;
+      activeColumnResizePointerId = event.pointerId;
+      activeColumnResizeElement = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+      activeColumnResizeElement?.setPointerCapture?.(event.pointerId);
       window.addEventListener("pointermove", handleColumnResize);
-      window.addEventListener("pointerup", stopColumnResize, { once: true });
+      window.addEventListener("pointerup", stopColumnResize);
+      window.addEventListener("pointercancel", stopColumnResize);
+      window.addEventListener("blur", cancelColumnResize);
+      document.addEventListener("visibilitychange", cancelColumnResize);
+      activeColumnResizeElement?.addEventListener("lostpointercapture", cancelColumnResize);
       document.body.classList.add("is-resizing-columns");
     }
 
     function handleColumnResize(event: PointerEvent) {
+      if (activeColumnResizePointerId !== null && event.pointerId !== activeColumnResizePointerId) return;
       const workspace = document.querySelector<HTMLElement>(".workspace");
       if (!workspace || activeColumnResize.value === null) return;
 
@@ -4618,10 +4629,25 @@ export default defineComponent({
       window.localStorage.setItem("pinory.rightPanelWidth", String(rightPanelWidth.value));
     }
 
-    function stopColumnResize() {
+    function stopColumnResize(event?: PointerEvent) {
+      if (event && activeColumnResizePointerId !== null && event.pointerId !== activeColumnResizePointerId) return;
       activeColumnResize.value = null;
       window.removeEventListener("pointermove", handleColumnResize);
+      window.removeEventListener("pointerup", stopColumnResize);
+      window.removeEventListener("pointercancel", stopColumnResize);
+      window.removeEventListener("blur", cancelColumnResize);
+      document.removeEventListener("visibilitychange", cancelColumnResize);
+      activeColumnResizeElement?.removeEventListener("lostpointercapture", cancelColumnResize);
+      if (activeColumnResizeElement && activeColumnResizePointerId !== null && activeColumnResizeElement.hasPointerCapture?.(activeColumnResizePointerId)) {
+        activeColumnResizeElement.releasePointerCapture(activeColumnResizePointerId);
+      }
+      activeColumnResizeElement = null;
+      activeColumnResizePointerId = null;
       document.body.classList.remove("is-resizing-columns");
+    }
+
+    function cancelColumnResize() {
+      stopColumnResize();
     }
 
     async function applyRenameProject() {
