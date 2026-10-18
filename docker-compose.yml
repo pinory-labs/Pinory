@@ -9,6 +9,7 @@ services:
         DEBIAN_MIRROR: ${PINORY_DOCKER_DEBIAN_MIRROR:-http://mirrors.tuna.tsinghua.edu.cn/debian}
         DEBIAN_SECURITY_MIRROR: ${PINORY_DOCKER_DEBIAN_SECURITY_MIRROR:-http://mirrors.tuna.tsinghua.edu.cn/debian-security}
         PIP_INDEX_URL: ${PINORY_DOCKER_PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
+        PINORY_GIT_COMMIT: ${PINORY_GIT_COMMIT:-unknown}
     ports:
       - "30143:30143"
     volumes:

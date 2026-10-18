@@ -270,11 +270,18 @@ The script:
 - prefers a reachable private address resolved from `fnos.local`;
 - falls back to a reachable Tailscale address resolved from `fnos`;
 - builds and exports the image inside WSL, so the tar does not consume F: drive space;
-- uploads to a `.new` path and verifies its byte size before loading it;
+- requires a clean Git worktree and records the exact source commit in the image;
+- uploads to a `.new` path and verifies both its byte size and SHA-256 before loading it;
 - uses `sudo` only for Docker operations and the atomic image tar replacement;
-- verifies the running container, `/app/docs/README.md`, and `/api/health` before completing the update;
+- verifies the loaded image ID, changed container ID, source commit label, running container, `/app/docs/README.md`, and `/api/health` before completing the update;
 - restores the previous image tag and container if the new container fails verification;
 - removes WSL credentials, temporary tar files, failed uploads, and the replaced Pinory image.
+
+The script refuses a no-op deployment when the NAS already has the same image ID.
+This catches the case where a tag or compose command appears to update while the
+running container still uses the previous build. The final output includes the
+old and new image/container IDs, source commit, and tar SHA-256 so the update can
+be checked from the command output.
 
 The NAS password is requested interactively. For unattended local runs, set it
 only for the current process:
@@ -349,7 +356,8 @@ changes made after the update remain in `failed-userdata` for separate recovery.
 Useful overrides:
 
 ```powershell
-# Verify route, SSH, deploy directory, and sudo without building or uploading.
+# Verify route, SSH, deploy directory, compose image, container/image IDs, and health.
+# This does not build, upload, load, or restart anything.
 powershell -File scripts\deploy-nas.ps1 -PreflightOnly
 
 # Use an explicit endpoint and an already-built pinory:<version> image.
@@ -358,6 +366,14 @@ powershell -File scripts\deploy-nas.ps1 -NasEndpoint 192.168.1.37 -SkipBuild
 # Also remove all untagged Docker images on the NAS.
 powershell -File scripts\deploy-nas.ps1 -PruneDanglingImages
 ```
+
+Run `-PreflightOnly` first after the NAS task has finished. It reports the
+current container state and health, but it cannot infer whether a user's
+long-running job is semantically safe to interrupt; deployment should only be
+started after that task is confirmed idle. The normal update command is the same
+command without `-PreflightOnly`. Do not add `-MigrateExtensionData` unless a
+separate data-directory migration has been explicitly requested; routine updates
+leave user data untouched.
 
 `fnos` can resolve differently between Windows and WSL when Tailscale or a VPN
 is active. The script resolves candidates on Windows, probes SSH, prefers LAN,

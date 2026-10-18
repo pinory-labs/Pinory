@@ -16,6 +16,11 @@ FROM ${NODE_IMAGE} AS runtime
 WORKDIR /app
 COPY --from=python /usr/local /usr/local
 
+ARG PINORY_GIT_COMMIT=unknown
+
+LABEL org.opencontainers.image.revision="${PINORY_GIT_COMMIT}" \
+      io.pinory.source-commit="${PINORY_GIT_COMMIT}"
+
 ARG DEBIAN_MIRROR=http://mirrors.tuna.tsinghua.edu.cn/debian
 ARG DEBIAN_SECURITY_MIRROR=http://mirrors.tuna.tsinghua.edu.cn/debian-security
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
