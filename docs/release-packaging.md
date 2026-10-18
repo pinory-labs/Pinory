@@ -301,6 +301,10 @@ The fixed NAS updater uses the `pinory` service and container name. On the forme
 single-service `piagentui` installation, it renames those two compose entries
 while replacing the image. The NAS hostname (`fnos`), deployment directory,
 image tag, environment file, and volume mappings retain their existing values.
+For an older image without a runtime mount, the new image may add its dedicated
+`/app/runtime` volume. All existing mounts, including their paths, write access,
+and propagation, must still match exactly; `/data` is never moved. Compose retains
+the runtime volume when recreating the same service on later updates.
 The previous container stays stopped until the new container passes validation;
 on failure the updater restores the previous compose configuration and image.
 
