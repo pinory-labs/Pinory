@@ -1,4 +1,4 @@
-ARG NODE_IMAGE=docker.m.daocloud.io/node:22-bookworm-slim
+ARG NODE_IMAGE=docker.m.daocloud.io/library/node:22-bookworm-slim
 FROM ${NODE_IMAGE} AS deps
 WORKDIR /app
 COPY package.json pnpm-lock.yaml .npmrc ./
