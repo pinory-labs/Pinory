@@ -113,7 +113,35 @@ export function sendHtml(response: ServerResponse, statusCode: number, data: str
 }
 
 export function contentType(filePath: string): string {
-  switch (extname(filePath)) {
+  switch (extname(filePath).toLowerCase()) {
+    case ".txt":
+    case ".log":
+      return "text/plain; charset=utf-8";
+    case ".md":
+      return "text/markdown; charset=utf-8";
+    case ".csv":
+      return "text/csv; charset=utf-8";
+    case ".pdf":
+      return "application/pdf";
+    case ".docx":
+      return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    case ".xlsx":
+      return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    case ".pptx":
+      return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+    case ".zip":
+      return "application/zip";
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg";
+    case ".gif":
+      return "image/gif";
+    case ".webp":
+      return "image/webp";
+    case ".mp3":
+      return "audio/mpeg";
+    case ".mp4":
+      return "video/mp4";
     case ".html":
       return "text/html; charset=utf-8";
     case ".js":

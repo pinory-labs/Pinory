@@ -7,6 +7,15 @@
                 </span>
                 <span class="preview-meta">{{ meta }}</span>
                 <div class="preview-actions" role="group" aria-label="文件预览操作">
+                <button class="preview-action" type="button" title="分享文件" aria-label="分享文件"
+                  :disabled="sharing || saving || (editing && draft !== (preview.content ?? ''))" @click="emit('share')">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="18" cy="5" r="3"></circle>
+                    <circle cx="6" cy="12" r="3"></circle>
+                    <circle cx="18" cy="19" r="3"></circle>
+                    <path d="m8.6 13.5 6.8 4m0-11-6.8 4"></path>
+                  </svg>
+                </button>
                 <a class="preview-action" :href="downloadUrl" :download="preview.name" title="下载文件">
                   <svg viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -98,8 +107,8 @@ import { computed } from "vue";
 import MarkdownIt from "markdown-it";
 import type { FilePreview } from "./types";
 import { fileImagePreviewMaxBytes, fileImagePreviewMaxPixels, fileImagePreviewMaxSide } from "../shared/file-preview-policy";
-const props = withDefaults(defineProps<{ preview: FilePreview; draft: string; editing: boolean; saving: boolean; mode: "preview" | "source"; wrap: boolean; sourceUrl: string; downloadUrl: string; active?: boolean }>(), { active: true });
-const emit = defineEmits<{ "update:draft": [value: string]; "update:mode": [value: "preview" | "source"]; "update:wrap": [value: boolean]; edit: []; save: []; cancel: []; close: []; image: [] }>();
+const props = withDefaults(defineProps<{ preview: FilePreview; draft: string; editing: boolean; saving: boolean; sharing?: boolean; mode: "preview" | "source"; wrap: boolean; sourceUrl: string; downloadUrl: string; active?: boolean }>(), { active: true });
+const emit = defineEmits<{ "update:draft": [value: string]; "update:mode": [value: "preview" | "source"]; "update:wrap": [value: boolean]; edit: []; save: []; cancel: []; close: []; image: []; share: [] }>();
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true });
 const isMarkdown = computed(() => props.preview.kind === "text" && props.preview.language === "markdown");
 const isHtml = computed(() => props.preview.kind === "text" && props.preview.language === "html");

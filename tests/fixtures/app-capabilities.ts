@@ -3,7 +3,17 @@ import { createAppClient, type AppHostContext, type AppRuntimeLifecycleEvent } f
 const mode = document.body.dataset.mode;
 let currentContext: AppHostContext | undefined;
 const lifecycle: AppRuntimeLifecycleEvent[] = [];
-const client = createAppClient({ name: "capability-fixture", uiTools: mode !== "no-tools", init: context => { currentContext = context; }, changed: context => { currentContext = context; }, lifecycle: async event => { lifecycle.push(event); window.parent.postMessage({ source: "capability-fixture-lifecycle", instanceId: currentContext?.instanceId, event }, "*"); if (event.type === "closeRequested") await new Promise(resolve => setTimeout(resolve, 30)); } });
+const received: { name: string; type: string; size: number; text: string }[] = [];
+let rejectFile = false;
+let holdFile = false, importingFile = false;
+const client = createAppClient({ name: "capability-fixture", uiTools: mode !== "no-tools", init: context => { currentContext = context; }, changed: context => { currentContext = context; }, onFile: mode === "broken" ? undefined : async file => {
+  if (rejectFile) throw new Error("文件导入被拒绝");
+  importingFile = true;
+  try {
+    while (holdFile) await new Promise(resolve => setTimeout(resolve, 20));
+  received.push({ name: file.name, type: file.type, size: file.size, text: await file.text() });
+  } finally { importingFile = false; }
+}, lifecycle: async event => { lifecycle.push(event); window.parent.postMessage({ source: "capability-fixture-lifecycle", instanceId: currentContext?.instanceId, event }, "*"); if (event.type === "closeRequested") await new Promise(resolve => setTimeout(resolve, 30)); } });
 const app = client.app;
 let lists = 0;
 let toolName = "read_view";
@@ -23,6 +33,18 @@ document.body.append("Backend read: " + String(result?.status));
   lists: () => lists,
   hostContext: () => ({ ...app.getHostContext(), pinory: currentContext }),
   lifecycle: () => lifecycle,
+  received: () => received,
+  rejectFile: (value: boolean) => { rejectFile = value; },
+  holdFile: (value: boolean) => { holdFile = value; },
+  importingFile: () => importingFile,
+  fileShareApi: () => ({ shareFile: typeof client.shareFile, openFileInApp: typeof (client as any).openFileInApp,
+    getFileHandoffTargets: typeof (client as any).getFileHandoffTargets }),
   async requestDisplayMode(mode: "inline" | "fullscreen") { return client.requestDisplayMode(mode); },
+  async shareFixtureFile() {
+    return client.shareFile({ origin: "project", path: "share.txt", name: "share.txt", mimeType: "text/plain" });
+  },
+  async shareBrowserFile(timeout?: number) {
+    return client.shareFile(new File(["browser file contents"], "picked.txt", { type: "text/plain" }), { timeout });
+  },
   async changeTools() { toolName = "updated_view"; await app.sendToolListChanged(); },
 };

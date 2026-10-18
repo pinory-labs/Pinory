@@ -4,8 +4,8 @@
       :initial-path="navigation?.path" :initial-type="navigation?.type" :navigation-key="navigation?.revision" :default-show-hidden="config.showHiddenFiles === true"
       @close="emit('close')" @preview="requestPreview" @reference="emit('reference', $event)" @changed="filesChanged" @dirty="workspaceDirty = $event" />
     <FilePreviewPanel v-if="preview" :preview="preview" v-model:draft="draft" v-model:mode="mode" v-model:wrap="wrap"
-      :editing="editing" :saving="saving" :source-url="sourceUrl" :download-url="downloadUrl" :active="active"
-      @edit="editing = true; mode = 'source'" @cancel="cancelEdit" @save="save" @close="requestClosePreview" @image="openImage" />
+      :editing="editing" :saving="saving" :sharing="sharing" :source-url="sourceUrl" :download-url="downloadUrl" :active="active"
+      @edit="editing = true; mode = 'source'" @cancel="cancelEdit" @save="save" @close="requestClosePreview" @image="openImage" @share="void shareCurrentFile()" />
     <div v-if="preview" class="files-ai-actions">
       <button type="button" :disabled="aiPending" @click="askAnalysis">分析此文件</button>
       <button v-if="preview.kind === 'text'" type="button" :disabled="aiPending" @click="polish">{{ aiPending ? '正在润色…' : '润色' }}</button>
@@ -41,6 +41,7 @@ const previewPath = ref("");
 const draft = ref("");
 const editing = ref(false);
 const saving = ref(false);
+const sharing = ref(false);
 const workspaceDirty = ref(false);
 const mode = ref<"preview" | "source">("source");
 const wrap = ref(props.config.previewWrap !== false);
@@ -54,6 +55,7 @@ const controller = new AbortController();
 let requestRevision = 0;
 let alive = true;
 let previewRefreshPending = false;
+let receivingFile = false;
 const dirty = computed(() => saving.value || (editing.value && draft.value !== (preview.value?.content ?? "")));
 watch(() => dirty.value || workspaceDirty.value, value => emit("dirty", value), { immediate: true, flush: "sync" });
 const downloadUrl = computed(() => fileUrl("download", { path: previewPath.value }));
@@ -119,11 +121,49 @@ function openImage() {
   if (!preview.value) return;
   emit("image", { src: sourceUrl.value, downloadUrl: downloadUrl.value, name: preview.value.name, path: previewPath.value, mimeType: preview.value.mime, size: preview.value.size });
 }
+async function shareCurrentFile() {
+  const file = preview.value;
+  if (!file || saving.value || dirty.value || sharing.value) return;
+  sharing.value = true;
+  status.value = "";
+  try {
+    await filesClient().shareFile({ origin: "project", path: previewPath.value, name: file.name, mimeType: file.mime, size: file.size });
+    failed.value = false;
+  } catch (caught) {
+    status.value = `分享文件失败：${caught instanceof Error ? caught.message : String(caught)}`; failed.value = true;
+  } finally { sharing.value = false; }
+}
+async function receiveFile(file: File) {
+  if (dirty.value || workspaceDirty.value || saving.value || aiPending.value) throw new Error("文件应用有未完成的编辑，请保存后重试");
+  receivingFile = true;
+  // Resource notifications from the upload must not restore the previous file
+  // over the incoming file's preview. Invalidate reads already in flight too.
+  requestRevision++;
+  try {
+    const response = await fetch(fileUrl("upload", { name: file.name, mimeType: file.type || "application/octet-stream" }), {
+      method: "POST", headers: { "Content-Type": file.type || "application/octet-stream" }, body: file, signal: controller.signal
+    });
+    const result = await response.json();
+    if (!response.ok || result.error) throw new Error(result.error || "接收文件失败");
+    failed.value = false;
+    // A user may start editing while upload is in flight. Save the incoming copy
+    // without navigating away from that work.
+    if (!dirty.value && !workspaceDirty.value && !saving.value && !aiPending.value) {
+      await loadPreview({ path: result.relativePath, name: result.name, type: "file", depth: 0, canDelete: true });
+    }
+    filesChanged();
+    if (!failed.value) status.value = `已接收并保存到 ${result.relativePath}`;
+  } finally {
+    receivingFile = false;
+    if (previewRefreshPending) void refreshPreview();
+  }
+}
 watch(() => props.navigation?.revision, () => {
   const entry = props.navigation;
   if (entry?.type === "file") requestPreview({ path: entry.path, type: entry.type, name: entry.path.split(/[\\/]/).pop() ?? entry.path, depth: 0, canDelete: false });
 }, { immediate: true });
 async function refreshPreview() {
+  if (receivingFile) { previewRefreshPending = true; return; }
   if (!preview.value || dirty.value) return;
   previewRefreshPending = false;
   // Background file refreshes must not erase a running operation or its result.
@@ -177,6 +217,6 @@ function workChanged(work: Record<string, unknown>) {
   else if (work.status === "cancelled") status.value = "分析已取消。";
 }
 async function refresh() { await Promise.all([workspace.value?.refresh(), refreshPreview()]); return { status: "applied", ...readContext() }; }
-defineExpose({ navigate, readContext, workChanged, refresh });
+defineExpose({ navigate, readContext, workChanged, refresh, receiveFile });
 onBeforeUnmount(() => { alive = false; controller.abort(); });
 </script>

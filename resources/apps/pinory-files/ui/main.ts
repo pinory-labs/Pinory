@@ -10,7 +10,11 @@ const apply = (context: import("../../../extension-runtime/app-client.ts").AppHo
   state.navigation = context.navigation as typeof state.navigation; state.dark = theme === "dark"; state.active = context.active; state.ready = true;
   state.refresh = context.refreshKey ?? state.refresh;
 };
-const client = createAppClient({ name: "pinory-files", init: apply, changed: apply, resourcesChanged: () => { state.refresh++; }, workChanged: work => view.value?.workChanged(work) });
+const client = createAppClient({ name: "pinory-files", init: apply, changed: apply, onFile: async file => {
+  await nextTick();
+  if (!view.value) throw new Error("文件应用尚未就绪");
+  await view.value.receiveFile(file);
+}, resourcesChanged: () => { state.refresh++; }, workChanged: work => view.value?.workChanged(work) });
 installFilesClient(client);
 client.setTools([
   { name: "navigate", description: "Open a file or folder in this Files view; returns after navigation applies", inputSchema: { type: "object", properties: { path: { type: "string" }, type: { enum: ["file", "folder"] } }, required: ["path", "type"] }, async execute(args) { await nextTick(); if (!view.value) throw new Error("Files view unavailable"); return view.value.navigate(args); } },

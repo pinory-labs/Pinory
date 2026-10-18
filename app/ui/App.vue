@@ -1108,6 +1108,9 @@
             @details="void showAppDetails($event, tab.definition.key)"
             @compose="composeFromApp"
             @agent-work="void handleAppAgentWork($event)"
+            :open-file-handoff="openAppFileHandoff"
+            @share-file="enqueueAppShare($event)"
+            @share-file-cancel="cancelAppShareRequest($event)"
             @chat="openImmersiveAppChat"
             @reload="void changeAppView('reload')"
             @menu-open="setImmersiveAppMenuOpen"
@@ -1200,6 +1203,7 @@
         <template #footer><button type="button" @click="closeConfirmAppKey = ''">返回应用</button><button type="button" class="manager-danger" :disabled="appBusy" @click="void confirmAppAction()">放弃并{{ appConfirmAction === 'close' ? '关闭' : appConfirmAction === 'refresh' ? '刷新' : '重载' }}</button></template>
       </DialogFrame>
       <AppDetailsDialog v-if="appDetails" :details="appDetails" @close="appDetails = null" />
+      <AppShareSheet v-if="activeAppSharePrompt" :prompt="activeAppSharePrompt" @select="selectAppShareTarget" @close="closeAppShare" />
 
       <DialogFrame
         v-if="activeDialog" :key="activeDialog"

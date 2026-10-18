@@ -1153,7 +1153,7 @@
 
 /* App tab close controls. */
 .files-ai-actions { display: flex; gap: 6px; padding: 6px 10px; flex-wrap: wrap; }
-.files-ai-actions button { font: inherit; font-size: 12px; padding: 3px 8px; border: 1px solid #aab3c3; background: transparent; color: inherit; border-radius: 5px; cursor: pointer; }
+.files-ai-actions button { box-sizing: border-box; width: 92px; height: 32px; padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; white-space: nowrap; font: inherit; font-size: 12px; line-height: 1; border: 1px solid #aab3c3; background: transparent; color: inherit; border-radius: 5px; cursor: pointer; }
 .files-ai-candidate { white-space: pre-wrap; max-height: 200px; overflow: auto; padding: 10px; margin: 0 10px; border: 1px solid #aab3c3; }
 
 

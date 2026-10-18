@@ -70,3 +70,37 @@ test("switching immersive Apps reuses one back entry and explicit workspace exit
   assert.equal(history.index, 0);
   assert.equal(state.immersive, false);
 });
+
+test("explicit workspace exit consumes the synthetic entry without traversing history", () => {
+  const { history, state, navigation } = setup();
+  state.immersive = true; state.appKey = "files"; navigation.sync();
+  assert.equal(history.entries.length, 2);
+
+  navigation.leaveToWorkspace();
+  state.immersive = false;
+  navigation.sync();
+
+  assert.equal(history.entries.length, 2);
+  assert.equal(history.index, 1);
+  assert.equal((history.state as Record<string, unknown>).__pinoryMobileImmersive, undefined);
+});
+
+test("refresh clears a stale immersive history marker without traversing browser history", () => {
+  const history = new FakeHistory();
+  history.entries[0]!.state = { __pinoryMobileImmersive: "files", route: "workspace" };
+  const state: MobileAppNavigationState = { immersive: false, menuOpen: false, overlayOpen: false, browserFullscreen: false };
+  const navigation = createMobileAppNavigation({
+    history: history as unknown as History,
+    current: () => state,
+    closeMenu: () => {},
+    closeOverlay: () => false,
+    exitBrowserFullscreen: async () => {},
+    returnToWorkspace: () => {},
+  });
+
+  assert.deepEqual(history.state, { route: "workspace" });
+  assert.equal(history.entries.length, 1);
+  assert.equal(history.index, 0);
+  navigation.dispose();
+  assert.equal(history.index, 0);
+});

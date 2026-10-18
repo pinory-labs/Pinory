@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createServer } from "node:net";
-import { chromium, devices } from "playwright";
+import { chromium, devices, webkit } from "playwright";
 import { isolatedEnvironment, verificationTemp, verificationReport } from "./context.mjs";
 
 const workspace = resolve(import.meta.dirname, "../..");
@@ -21,7 +21,10 @@ const socket = createServer(); await new Promise(done => socket.listen(0, "127.0
 const port = socket.address().port; await new Promise(done => socket.close(done));
 const origin = `http://127.0.0.1:${port}`, checks = [], errors = [], failedResponses = [], external = [];
 let expectedEventStreamClosure = false;
-let output = "", browser, page, child;
+let output = "", browser, safariBrowser, page, child;
+const frameEvents = [];
+const frameIds = new WeakMap();
+let nextFrameId = 1;
 const wait = async (predicate, detail) => {
   const until = Date.now() + 25000;
   while (!await predicate()) { assert.ok(Date.now() < until, `Timeout: ${detail}\n${output.slice(-2000)}`); await new Promise(done => setTimeout(done, 60)); }
@@ -30,6 +33,47 @@ const check = name => { checks.push(name); console.log("PASS", name); };
 const game = () => page.frameLocator('iframe[title="星环弹球"]');
 const shell = () => game().locator(".game-shell");
 const frozenCanvas = () => game().locator("canvas").evaluate(canvas => canvas.toDataURL());
+const canvasPixels = async () => {
+  const frame = page.frames().find(item => item.parentFrame() === page.mainFrame());
+  const parentState = await page.evaluate(() => {
+    const host = document.querySelector(".app-host");
+    const iframe = host?.querySelector("iframe");
+    return { hostCount: document.querySelectorAll(".app-host").length, iframeCount: document.querySelectorAll(".app-host iframe").length,
+      src: iframe?.getAttribute("src"), srcdocLength: iframe?.getAttribute("srcdoc")?.length ?? 0,
+      title: iframe?.title, hostClass: host?.className, error: host?.querySelector(".app-host-error, .app-host-status")?.textContent?.trim(),
+      domEvents: window.__pinoryDomEvents?.slice(-40) };
+  }).catch(error => ({ error: String(error) }));
+  if (!frame || frame.isDetached()) return { readyState: "frame-missing", width: 0, height: 0, paintedSamples: 0, parentState, frameEvents: [...frameEvents] };
+  const state = await frame.evaluate(() => {
+    const canvas = document.querySelector("canvas");
+    const rect = canvas?.getBoundingClientRect();
+    const context = canvas?.getContext("2d");
+    let paintedSamples = 0, colorSamples = 0;
+    if (canvas && context && canvas.width && canvas.height) {
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      for (let index = 0; index < pixels.length; index += 32) {
+        if (pixels[index + 3] > 0) paintedSamples++;
+        const maximum = Math.max(pixels[index], pixels[index + 1], pixels[index + 2]);
+        const minimum = Math.min(pixels[index], pixels[index + 1], pixels[index + 2]);
+        if (pixels[index + 3] > 0 && maximum - minimum > 24) colorSamples++;
+      }
+    }
+    return {
+      url: location.href,
+      readyState: document.readyState,
+      title: document.title,
+      bodyText: document.body?.innerText.slice(0, 300),
+      canvasCount: document.querySelectorAll("canvas").length,
+      width: canvas?.width ?? 0,
+      height: canvas?.height ?? 0,
+      cssWidth: rect?.width ?? 0,
+      cssHeight: rect?.height ?? 0,
+      paintedSamples,
+      colorSamples,
+    };
+  }).catch(error => ({ error: String(error), url: frame.url(), detached: frame.isDetached() }));
+  return { ...state, parentState, frameEvents: [...frameEvents], frames: page.frames().map(item => ({ id: frameIds.get(item), main: item === page.mainFrame(), url: item.url(), detached: item.isDetached() })) };
+};
 const textScore = () => game().getByTestId("score").innerText();
 const progress = () => shell().evaluate(e => ({ phase: e.dataset.phase, paused: e.dataset.paused, score: e.querySelector('[data-testid="score"]').textContent, lives: e.querySelector(".game-lives").getAttribute("aria-label") }));
 const paddlePosition = () => game().locator("canvas").evaluate(canvas => {
@@ -68,9 +112,55 @@ async function assertLayout(label) {
   }
   await page.screenshot({ path: join(reportDir, `${label}.png`) });
 }
-async function openGame(context) {
+async function openGame(context, { standalone = false } = {}) {
   page = await context.newPage(); page.setDefaultTimeout(20000);
-  await page.addInitScript(() => { if (window === window.top) localStorage.setItem("pinory.activeProjectId", "game-test"); });
+  frameEvents.length = 0;
+  const trackFrame = (type, frame) => {
+    if (!frameIds.has(frame)) frameIds.set(frame, nextFrameId++);
+    frameEvents.push({ at: Date.now(), id: frameIds.get(frame), type, main: frame === page.mainFrame(), url: frame.url(), parentUrl: frame.parentFrame()?.url() });
+  };
+  page.on("frameattached", frame => trackFrame("attached", frame));
+  page.on("framenavigated", frame => trackFrame("navigated", frame));
+  page.on("framedetached", frame => trackFrame("detached", frame));
+  await page.addInitScript(isStandalone => {
+    if (window !== window.top) return;
+    localStorage.setItem("pinory.activeProjectId", "game-test");
+    if (isStandalone) Object.defineProperty(navigator, "standalone", { configurable: true, get: () => true });
+    const events = [];
+    Object.defineProperty(window, "__pinoryDomEvents", { value: events });
+    const record = (type, target) => {
+      if (!(target instanceof HTMLIFrameElement) && !target.matches(".app-host, .workspace")) return;
+      const iframe = target instanceof HTMLIFrameElement ? target : target.querySelector("iframe");
+      events.push({ at: performance.now(), type, target: target.tagName, className: target.className,
+        src: iframe?.getAttribute("src"), srcdocLength: iframe?.getAttribute("srcdoc")?.length ?? 0 });
+    };
+    const watchFrame = iframe => {
+      iframe.addEventListener("load", () => record("frame-load", iframe));
+      iframe.addEventListener("error", () => record("frame-error", iframe));
+    };
+    const observe = () => {
+      if (!document.documentElement) return;
+      for (const iframe of document.querySelectorAll("iframe")) watchFrame(iframe);
+      new MutationObserver(mutations => {
+        for (const mutation of mutations) {
+          if (mutation.type === "attributes") record(`attribute:${mutation.attributeName}`, mutation.target);
+          else for (const node of [...mutation.addedNodes, ...mutation.removedNodes]) {
+            if (node instanceof Element) {
+              if (node.matches("iframe, .app-host, .workspace")) {
+                if (node instanceof HTMLIFrameElement && node.isConnected) watchFrame(node);
+                record(node.isConnected ? "added" : "removed", node);
+              }
+              for (const child of node.querySelectorAll("iframe, .app-host, .workspace")) record(child.isConnected ? "added" : "removed", child);
+            }
+          }
+        }
+      }).observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "src", "srcdoc", "sandbox"] });
+    };
+    if (document.documentElement) observe(); else document.addEventListener("DOMContentLoaded", observe, { once: true });
+    window.addEventListener("load", event => {
+      if (event.target instanceof HTMLIFrameElement) record("load", event.target);
+    }, true);
+  }, standalone);
   page.on("pageerror", error => errors.push(error.message));
   page.on("response", response => {
     if (response.status() >= 400) {
@@ -79,7 +169,8 @@ async function openGame(context) {
     }
   });
   page.on("request", request => { if (!request.url().startsWith(origin) && !request.url().startsWith("data:")) external.push(request.url()); });
-  await page.goto(origin); await page.locator(".workspace").waitFor();
+  await page.goto(origin);
+  await page.locator(".workspace").waitFor();
   if (!await page.getByRole("button", { name: "全部", exact: true }).isVisible()) await page.getByRole("button", { name: "显示侧边栏", exact: true }).click();
   await page.getByRole("button", { name: "全部", exact: true }).click();
   await page.getByRole("button", { name: "打开 星环弹球", exact: true }).click();
@@ -119,7 +210,9 @@ try {
   await desktop.close();
 
   const mobile = await browser.newContext({ ...devices["Pixel 7"], viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
-  await openGame(mobile);
+  await openGame(mobile, { standalone: true });
+  await page.locator(".standalone-bottom-bar").waitFor({ state: "attached" });
+  assert.equal(await page.locator(".app-shell").evaluate(element => element.classList.contains("web-app-mode")), true);
   await page.locator(".mobile-app-host-controls").waitFor();
   await page.evaluate(() => {
     for (const [side, value] of Object.entries({ top: 47, bottom: 34, left: 0, right: 0 })) document.documentElement.style.setProperty(`--ui-safe-${side}`, `${value}px`);
@@ -127,14 +220,32 @@ try {
   });
   await wait(async () => await shell().evaluate(e => getComputedStyle(e).getPropertyValue("--game-safe-top").trim()) === "47px", "safe area propagation");
   assert.equal(await page.locator(".mobile-app-host-capsule button").count(), 2);
+  const capsuleStyle = await page.locator(".mobile-app-host-capsule").evaluate(e => ({ border: getComputedStyle(e).borderWidth, blur: getComputedStyle(e).backdropFilter, background: getComputedStyle(e).backgroundColor }));
+  assert.equal(capsuleStyle.border, "0px"); assert.match(capsuleStyle.blur, /blur/); assert.match(capsuleStyle.background, /0\.68\)/);
+  const workspaceButton = await page.getByRole("button", { name: "返回工作区", exact: true }).boundingBox();
+  await page.getByRole("button", { name: "返回工作区", exact: true }).click();
+  await page.getByRole("button", { name: "进入全屏", exact: true }).waitFor();
+  const immersiveEntry = await page.getByRole("button", { name: "进入全屏", exact: true }).boundingBox();
+  assert.deepEqual({ x: immersiveEntry.x, y: immersiveEntry.y, width: immersiveEntry.width, height: immersiveEntry.height }, { x: workspaceButton.x, y: workspaceButton.y, width: workspaceButton.width, height: workspaceButton.height });
+  await page.getByRole("button", { name: "进入全屏", exact: true }).click();
   await assertLayout("mobile-portrait");
   await game().getByRole("button", { name: "开始游戏", exact: true }).click();
   await wait(async () => Number(await textScore()) >= 10, "mobile real gameplay");
   const originalFrame = await (await page.locator('iframe[title="星环弹球"]').elementHandle()).contentFrame();
   await page.getByRole("button", { name: "更多选项", exact: true }).click();
+  const frameBounds = await page.locator('iframe[title="星环弹球"]').boundingBox();
+  const outsidePoint = { x: frameBounds.x + frameBounds.width / 2, y: frameBounds.y + frameBounds.height / 2 };
+  const outsideHitsDismissLayer = await page.evaluate(point => document.elementFromPoint(point.x, point.y)?.classList.contains("mobile-app-host-dismiss"), outsidePoint);
+  assert.equal(outsideHitsDismissLayer, true, "the dismiss layer must cover the embedded app");
+  await page.mouse.click(outsidePoint.x, outsidePoint.y);
+  await wait(async () => await page.getByRole("menu").count() === 0, "menu closes when tapping outside controls");
+  await page.getByRole("button", { name: "更多选项", exact: true }).click();
+  await page.locator('iframe[title="星环弹球"]').evaluate(frame => frame.focus());
+  await wait(async () => await page.getByRole("menu").count() === 0, "menu closes when focus leaves controls");
+  await page.getByRole("button", { name: "更多选项", exact: true }).click();
   await wait(async () => await shell().getAttribute("data-paused") === "true", "host menu pauses game");
   const menuFrozen = await frozenCanvas(); await page.waitForTimeout(200); assert.equal(await frozenCanvas(), menuFrozen);
-  await page.getByRole("menuitem", { name: "返回工作区", exact: true }).click();
+  await page.getByRole("button", { name: "返回工作区", exact: true }).click();
   await wait(async () => await page.locator(".mobile-app-host-controls").count() === 0, "return to workspace");
   assert.equal(await (await page.locator('iframe[title="星环弹球"]').elementHandle()).contentFrame(), originalFrame);
   assert.ok(Number(await textScore()) >= 10);
@@ -144,7 +255,7 @@ try {
   await menu("浏览器全屏");
   await wait(() => page.evaluate(() => Boolean(document.fullscreenElement)), "browser fullscreen");
   assert.ok(await page.evaluate(() => document.fullscreenElement.classList.contains("mobile-app-immersive")));
-  await menu("返回工作区");
+  await page.getByRole("button", { name: "返回工作区", exact: true }).click();
   await wait(() => page.evaluate(() => !document.fullscreenElement), "fullscreen exit to workspace");
   await page.getByRole("button", { name: "进入全屏", exact: true }).click();
   await menu("应用信息");
@@ -178,19 +289,64 @@ try {
   await page.waitForTimeout(200); assert.equal(await frozenCanvas(), touchPixels);
   check("Landscape and 320 px phone fit safe areas without resetting score; real touch drag and pause work");
 
-  const beforeClose = await progress(); assert.equal(beforeClose.paused, "true");
-  await page.getByRole("button", { name: "关闭应用", exact: true }).click();
+  const currentProgress = await progress();
+  if (currentProgress.phase === "playing" && currentProgress.paused !== "true") {
+    await game().getByRole("button", { name: "暂停", exact: true }).click();
+    await wait(async () => await shell().getAttribute("data-paused") === "true", "pause before close check");
+  }
+  const beforeClose = await progress();
+  await menu("关闭应用");
   await page.getByRole("dialog", { name: "应用有未保存的修改", exact: true }).getByRole("button", { name: "返回应用", exact: true }).click();
   await page.waitForTimeout(200); assert.deepEqual(await progress(), beforeClose, "cancelling close keeps the paused game and remaining lives");
   assert.equal(await page.locator('iframe[title="星环弹球"]').count(), 1);
   assert.equal(await (await page.locator('iframe[title="星环弹球"]').elementHandle()).contentFrame(), originalFrame);
-  await game().getByRole("button", { name: "继续游戏", exact: true }).click();
-  await game().getByRole("button", { name: "暂停", exact: true }).click();
-  await page.getByRole("button", { name: "关闭应用", exact: true }).click();
+  await menu("关闭应用");
   await page.getByRole("dialog", { name: "应用有未保存的修改", exact: true }).getByRole("button", { name: "放弃并关闭", exact: true }).click();
   await wait(() => page.locator('iframe[title="星环弹球"]').count().then(n => n === 0), "confirmed close");
   check("Closing an active game asks for confirmation; cancel preserves playability; confirm closes");
   await mobile.close();
+
+  safariBrowser = await webkit.launch({ headless: true });
+  const safari = await safariBrowser.newContext({ ...devices["iPhone 13"], viewport: { width: 390, height: 844 } });
+  await openGame(safari, { standalone: true });
+  assert.equal(await page.locator(".mobile-app-host-controls").count(), 1, "the mobile game starts immersive");
+  let pixels = await canvasPixels();
+  assert.ok(pixels.width > 0 && pixels.height > 0 && pixels.colorSamples > 100, `WebKit initial canvas is blank: ${JSON.stringify(pixels)}`);
+  expectedEventStreamClosure = true;
+  await page.reload();
+  await page.locator(".workspace").waitFor();
+  if (!await page.getByRole("button", { name: "全部", exact: true }).isVisible()) await page.getByRole("button", { name: "显示侧边栏", exact: true }).click();
+  await page.getByRole("button", { name: "全部", exact: true }).click();
+  await page.getByRole("button", { name: "打开 星环弹球", exact: true }).click();
+  await wait(async () => await shell().getAttribute("data-connected") === "true", "WebKit app after page refresh");
+  expectedEventStreamClosure = false;
+  await page.locator(".mobile-app-host-controls").waitFor();
+  await page.screenshot({ path: join(reportDir, "webkit-refreshed-fullscreen.png") });
+  pixels = await canvasPixels();
+  assert.ok(pixels.width > 0 && pixels.height > 0 && pixels.colorSamples > 100, `WebKit refreshed fullscreen canvas is blank: ${JSON.stringify(pixels)}`);
+  await page.getByRole("button", { name: "返回工作区", exact: true }).click({ noWaitAfter: true });
+  await wait(async () => await page.locator(".mobile-app-host-controls").count() === 0, "WebKit refreshed return to workspace");
+  await page.waitForTimeout(100);
+  pixels = await canvasPixels();
+  await page.screenshot({ path: join(reportDir, "webkit-refreshed-workspace.png") });
+  const hostAfterReturn = await page.evaluate(() => {
+    const frame = document.querySelector(".app-host-frame");
+    const enter = document.querySelector(".mobile-app-enter-immersive");
+    return { frame: frame && { width: frame.getBoundingClientRect().width, height: frame.getBoundingClientRect().height, display: getComputedStyle(frame).display, transform: getComputedStyle(frame).transform }, enterButton: Boolean(enter) };
+  });
+  assert.equal(hostAfterReturn.enterButton, true, `WebKit fullscreen entry button missing after return: ${JSON.stringify(hostAfterReturn)}`);
+  assert.equal(pixels.url, "about:srcdoc", `WebKit App document was reset after workspace return: ${JSON.stringify(pixels)}`);
+  assert.ok(pixels.canvasCount > 0 && pixels.colorSamples > 100, `WebKit refreshed workspace canvas is blank: ${JSON.stringify(pixels)}`);
+  await page.evaluate(() => document.querySelector(".mobile-app-enter-immersive")?.click());
+  await page.waitForFunction(() => Boolean(document.querySelector(".mobile-app-host-controls")));
+  await page.waitForTimeout(100);
+  pixels = await canvasPixels();
+  assert.ok(pixels.url === "about:srcdoc" && pixels.canvasCount > 0 && pixels.colorSamples > 100, `WebKit canvas was not retained after re-entering fullscreen: ${JSON.stringify(pixels)}`);
+  await page.screenshot({ path: join(reportDir, "webkit-refreshed-fullscreen-again.png") });
+  check("WebKit page refresh followed by the first workspace/fullscreen round trip retains painted game pixels");
+  await safari.close();
+  await safariBrowser.close();
+  safariBrowser = undefined;
 
   const installed = await browser.newContext({ ...devices["iPhone 13"], viewport: { width: 390, height: 844 } });
   await installed.addInitScript(() => { Object.defineProperty(navigator, "standalone", { get: () => true }); });
@@ -202,7 +358,7 @@ try {
   assert.equal(chat.width, 390); assert.equal(chat.height, 844);
   await page.locator(".app-chat-drawer").getByRole("button", { name: "审核", exact: true }).click();
   await page.locator(".app-aux-drawer").getByRole("button", { name: "隐藏右侧栏", exact: true }).click();
-  await menu("返回工作区");
+  await page.getByRole("button", { name: "返回工作区", exact: true }).click();
   assert.equal(await page.locator(".standalone-bottom-bar").isVisible(), true);
   await page.getByRole("button", { name: "进入全屏", exact: true }).click();
   await game().getByRole("button", { name: "开始游戏", exact: true }).click();
@@ -235,6 +391,7 @@ try {
   throw error;
 } finally {
   await browser?.close();
+  await safariBrowser?.close();
   if (child && child.exitCode === null) { const exit = once(child, "exit"); child.kill(); await exit; }
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

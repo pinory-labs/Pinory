@@ -31,7 +31,7 @@ export function useAppWorkspace(options: {
   const localErrors = new Map<string, string>();
   const pinnedAppKeys = ref(new Set<string>());
   const appOrderKeys = ref<string[]>([]);
-  const openingApps = new Map<string, Promise<void>>();
+  const openingApps = new Map<string, Promise<boolean>>();
   let projectRevision = 0;
   let appCatalogRequest = 0;
 
@@ -114,34 +114,40 @@ export function useAppWorkspace(options: {
       appError.value = error instanceof Error ? error.message : String(error);
     }
   }
-  async function openApp(app: AppDefinition) {
-    if (disposed || !app.available || !app.enabled || !activeProjectId.value) return;
+  async function openApp(app: AppDefinition): Promise<boolean> {
+    if (disposed || !app.available || !app.enabled || !activeProjectId.value) return false;
     appError.value = "";
     const existing = appTabs.value.find((item) => item.definition.key === app.key);
     if (existing) {
+      if (existing.unavailable || !existing.connection || existing.transition) {
+        appError.value = "应用尚未就绪，请重载后再试";
+        return false;
+      }
       activeAppKey.value = app.key; options.onActivate();
-      return;
+      return true;
     }
     const projectId = activeProjectId.value;
     const revision = projectRevision;
     const pendingKey = `${revision}:${app.key}`;
     const pending = openingApps.get(pendingKey);
     if (pending) return pending;
-    const opening = (async () => { try {
+    const opening = (async (): Promise<boolean> => { try {
       const response = await fetch("/api/apps/open", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ projectId, key: app.key }), signal: AbortSignal.timeout(30_000) });
       const data = await response.json() as AppConnection & { error?: string };
       if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
       if (disposed || projectId !== activeProjectId.value || revision !== projectRevision) {
-        await releaseAppConnection(data); return;
+        await releaseAppConnection(data); return false;
       }
       appTabs.value = [...appTabs.value, { id: data.token, definition: data.definition, connection: data,
         mobileDisplayMode: data.definition.presentation?.mobile === "mobile-immersive" ? "fullscreen" : "inline" }];
       activeAppKey.value = app.key;
       options.onActivate();
+      return true;
     } catch (error) {
-      if (disposed || projectId !== activeProjectId.value || revision !== projectRevision) return;
+      if (disposed || projectId !== activeProjectId.value || revision !== projectRevision) return false;
       appError.value = error instanceof Error ? error.message : String(error);
+      return false;
     } finally { openingApps.delete(pendingKey); } })();
     openingApps.set(pendingKey, opening);
     return opening;
@@ -153,6 +159,7 @@ export function useAppWorkspace(options: {
     const tab = appTabs.value.find((item) => item.definition.key === key);
     if (!tab) return;
     if (appDirty.value[tab.id] && !discard) { appConfirmAction.value = "close"; closeConfirmAppKey.value = key; return; }
+    for (const delivery of [...(tab.fileDeliveries ?? [])]) delivery.complete(new Error("目标应用已关闭，文件未交付"));
     if (closeConfirmAppKey.value === key) closeConfirmAppKey.value = "";
     delete appDirty.value[tab.id];
     localErrors.delete(tab.id);
@@ -176,6 +183,7 @@ export function useAppWorkspace(options: {
     const tab = appTabs.value.find(item => item.connection?.token === connection.token);
     if (tab) {
       tab.unavailable = true;
+      for (const delivery of [...(tab.fileDeliveries ?? [])]) delivery.complete(new Error("目标应用连接已失效，文件接收结果尚未确认"));
       if (tab.transition) return;
       appError.value = message; localErrors.set(tab.id, message);
     }
@@ -202,6 +210,7 @@ export function useAppWorkspace(options: {
     const current = () => !disposed && revision === projectRevision && appTabs.value.some(item => item.id === tab.id);
     let temporary: AppConnection | undefined, replacement: AppConnection | undefined;
     appBusy.value = true; appError.value = "";
+    for (const delivery of [...(tab.fileDeliveries ?? [])]) delivery.complete(new Error("目标应用正在重载，文件接收结果尚未确认"));
     tab.operationError = undefined; tab.transition = action;
     try {
       if (action === "reload") {
@@ -249,12 +258,37 @@ export function useAppWorkspace(options: {
   }
   function showAppErrorDetails() { appDetails.value = { error: appError.value }; }
 
+  async function deliverFile(app: AppDefinition, handoffId: string, signal: AbortSignal) {
+    const revision = projectRevision;
+    signal.throwIfAborted();
+    if (!await openApp(app) || revision !== projectRevision) throw new Error(appError.value || "无法打开目标应用");
+    signal.throwIfAborted();
+    const tab = appTabs.value.find(item => item.definition.key === app.key);
+    if (!tab?.connection || tab.unavailable) throw new Error("目标应用不可用");
+    await new Promise<void>((resolve, reject) => {
+      const controller = new AbortController();
+      let settled = false;
+      const delivery = { handoffId, signal: controller.signal, complete(error?: Error) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal.removeEventListener("abort", abort);
+        tab.fileDeliveries = tab.fileDeliveries?.filter(item => item.handoffId !== handoffId);
+        if (error) { controller.abort(error); reject(error); } else resolve();
+      } };
+      const abort = () => delivery.complete(new Error("文件分享已取消，接收结果尚未确认"));
+      const timer = setTimeout(() => delivery.complete(new Error("目标应用接收超时，请重试")), 60_000);
+      signal.addEventListener("abort", abort, { once: true });
+      tab.fileDeliveries = [...(tab.fileDeliveries ?? []), delivery];
+    });
+  }
   async function navigateApp(app: AppDefinition, navigation?: AppNavigation) {
     const revision = projectRevision;
-    await openApp(app);
-    if (disposed || revision !== projectRevision || !navigation) return;
+    if (!await openApp(app) || disposed || revision !== projectRevision || !navigation) return false;
     const tab = appTabs.value.find(item => item.definition.key === app.key);
-    if (tab) tab.navigation = { ...navigation, revision: (tab.navigation?.revision ?? 0) + 1 };
+    if (!tab) return false;
+    tab.navigation = { ...navigation, revision: (tab.navigation?.revision ?? 0) + 1 };
+    return true;
   }
-  return { navigateApp, apps, appTabs, appConnections, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedAppKeys, pinnedApps, togglePinnedApp, appIsPinned, reorderApps, loadApps, openApp, closeApp, setMobileDisplayMode, handleAppInvalidated };
+  return { deliverFile, navigateApp, apps, appTabs, appConnections, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedAppKeys, pinnedApps, togglePinnedApp, appIsPinned, reorderApps, loadApps, openApp, closeApp, setMobileDisplayMode, handleAppInvalidated };
 }

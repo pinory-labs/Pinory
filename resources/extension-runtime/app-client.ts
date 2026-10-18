@@ -13,7 +13,51 @@ export type AppHostContext = {
 };
 export type { AppRuntimeLifecycleEvent, AppRuntimePauseReason };
 export type AgentReceipt = { _meta?: Record<string, unknown> };
+type FileHandoffFile = { name: string; mimeType?: string; size?: number };
+export type ProjectFileHandoff = FileHandoffFile & { origin: "project"; path: string };
+export type ProjectFileReference = { path: string; name?: string; mimeType?: string; size?: number };
+export type OutsideFileHandoff = FileHandoffFile & { origin: "outside"; content: Blob | ArrayBuffer | Uint8Array };
+export type AppShareFileInput = File | ProjectFileReference | ProjectFileHandoff | OutsideFileHandoff;
+export type FileHandoffContent = { name: string; mimeType: string; size: number; contentBase64: string };
+export type AppShareFileResult = { cancelled: true } | { cancelled: false; targetKey: string; name: string; mimeType: string; size: number };
 export type UiTool = { name: string; description: string; inputSchema: { type: "object"; properties?: Record<string, import("../../app/core/types.ts").JsonValue>; required?: string[] }; execute: (args: Record<string, unknown>, options: { signal: AbortSignal }) => unknown | Promise<unknown> };
+const fileHandoffMaxBytes = 15 * 1024 * 1024;
+async function encodeFileContent(content: OutsideFileHandoff["content"]): Promise<string> {
+  const size = content instanceof Blob ? content.size : content.byteLength;
+  if (size > fileHandoffMaxBytes) throw new Error("File exceeds the 15 MB limit");
+  const bytes = content instanceof Blob ? new Uint8Array(await content.arrayBuffer())
+    : content instanceof ArrayBuffer ? new Uint8Array(content) : content;
+  if (bytes.length > fileHandoffMaxBytes) throw new Error("File exceeds the 15 MB limit");
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + 0x8000, bytes.length)));
+  }
+  return btoa(binary);
+}
+function isBrowserFile(value: unknown): value is File {
+  return typeof File !== "undefined" && value instanceof File;
+}
+function projectFileName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
+}
+async function serializeHandoffFile(file: AppShareFileInput): Promise<Record<string, unknown>> {
+  if (isBrowserFile(file)) {
+    return { origin: "outside", name: file.name, mimeType: file.type, size: file.size,
+      contentBase64: await encodeFileContent(file) };
+  }
+  if ("origin" in file && file.origin === "outside") {
+    const { content, ...metadata } = file;
+    return { ...metadata, contentBase64: await encodeFileContent(content) };
+  }
+  if ("origin" in file && file.origin === "project") return file;
+  return { origin: "project", ...file, name: file.name ?? projectFileName(file.path) };
+}
+function decodeHandoffFile(file: FileHandoffContent): File {
+  const binary = atob(file.contentBase64);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return new File([bytes], file.name, { type: file.mimeType });
+}
 // MCP payloads are JSON. Snapshot them before crossing the iframe boundary,
 // including nested reactive objects supplied by an App's UI framework.
 const json = <T>(value: T): T => JSON.parse(JSON.stringify(value));
@@ -31,7 +75,7 @@ const hostLifecycleEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("closed") }).passthrough(),
   z.object({ type: z.literal("error"), error: z.string() }).passthrough(),
 ]);
-export function createAppClient(options: { name: string; uiTools?: boolean; init: (context: AppHostContext, theme: string) => void; changed?: (context: AppHostContext, theme: string) => void; lifecycle?: (event: AppRuntimeLifecycleEvent) => void | Promise<void>; resourcesChanged?: () => void; workChanged?: (work: Record<string, unknown>) => void }) {
+export function createAppClient(options: { name: string; uiTools?: boolean; init: (context: AppHostContext, theme: string) => void; changed?: (context: AppHostContext, theme: string) => void; onFile?: (file: File) => void | Promise<void>; lifecycle?: (event: AppRuntimeLifecycleEvent) => void | Promise<void>; resourcesChanged?: () => void; workChanged?: (work: Record<string, unknown>) => void }) {
   const app = new App({ name: options.name, version: "1.0.0" }, options.uiTools === false ? {} : { tools: {} }, { autoResize: false });
   let context: AppHostContext | undefined, tools: UiTool[] = [], modelContext: Record<string, unknown> = {}, disposed = false, closeRequested = false, closed = false;
   const lifecycleListeners = new Set<(event: AppRuntimeLifecycleEvent) => void | Promise<void>>();
@@ -57,6 +101,29 @@ export function createAppClient(options: { name: string; uiTools?: boolean; init
     await Promise.all(pending);
   };
   const lifetime = new AbortController();
+  let receiving = Promise.resolve();
+  const receivedFiles = new Map<string, Promise<Record<string, never>>>();
+  // The host waits for importDocument to finish, including on an already-open App.
+  // Keep imports sequential so simultaneous shares cannot overwrite one another.
+  app.setRequestHandler("pinory/file-receive", { params: z.object({ handoffId: z.string() }) }, async ({ handoffId }, extra) => {
+    if (!options.onFile) throw new Error("此应用暂不支持接收文件，请选择其它应用");
+    const existing = receivedFiles.get(handoffId);
+    if (existing) return existing;
+    const pending = receiving.then(async () => {
+      await ready;
+      const file = decodeHandoffFile(await receiveFileHandoff(handoffId, { signal: extra.mcpReq.signal }));
+      extra.mcpReq.signal.throwIfAborted();
+      await options.onFile!(file);
+      return {};
+    });
+    receiving = pending.then(() => {}, () => {});
+    receivedFiles.set(handoffId, pending);
+    void pending.then(() => {
+      // Retain only acknowledgments, never file bytes, for duplicate requests.
+      if (receivedFiles.size > 64) receivedFiles.delete(receivedFiles.keys().next().value!);
+    }, () => { receivedFiles.delete(handoffId); });
+    return pending;
+  });
   if (options.uiTools !== false) {
     app.onlisttools = async () => ({ tools: tools.map(({ execute: _, ...tool }) => json(tool)) });
     app.oncalltool = async (params, extra) => {
@@ -85,6 +152,11 @@ export function createAppClient(options: { name: string; uiTools?: boolean; init
       const result = await app.callServerTool({ name, arguments: snapshot }, requestOptions);
       if (result.isError) throw new AppCallError("REMOTE_ERROR", result.content.filter(item => item.type === "text").map(item => item.text).join("\n"));
       return result.structuredContent as T;
+    }, options, lifetime.signal);
+  }
+  async function receiveFileHandoff(handoffId: string, options?: AppCallOptions): Promise<FileHandoffContent> {
+    return runAppCall(ready, async request => {
+      return (await call<{ file: FileHandoffContent }>("pinory.fileHandoff.receive", { handoffId }, request)).file;
     }, options, lifetime.signal);
   }
   return {
@@ -122,6 +194,13 @@ export function createAppClient(options: { name: string; uiTools?: boolean; init
     },
     async readWork(requestId: string) { return call("pinory.agent.read", { requestId }); },
     async cancelWork(requestId: string) { return call("pinory.agent.cancel", { requestId }); },
+    async shareFile(file: AppShareFileInput, options?: AppCallOptions) {
+      return runAppCall(ready, async request => {
+        const payload = await serializeHandoffFile(file);
+        request.signal.throwIfAborted();
+        return call<AppShareFileResult>("pinory.fileHandoff.share", { file: payload }, request);
+      }, options, lifetime.signal);
+    },
     async close(options?: AppCallOptions) { return runAppCall(ready, request => app.callServerTool({ name: "pinory.view.close", arguments: {} }, request), options, lifetime.signal); },
     dispose() { if (disposed) return; disposed = true; lifetime.abort(); void dispatchLifecycle({ type: "closed" }); void app.close(); }
   };

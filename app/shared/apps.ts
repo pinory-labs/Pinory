@@ -15,7 +15,7 @@ export type AppRuntimeDeclaration = {
 };
 export type AppDeclaration = {
   id: string; label: string; icon?: "app" | "folder" | "document" | "code" | "image" | "chart";
-  entry: string; server: string; resourceUri: string; instanceScope: "project" | "global";
+  entry: string; server: string; resourceUri: string; instanceScope: "project" | "global"; acceptsFiles?: boolean;
   directoryAccess: DirectoryAccessScope; dataScopes?: ExtensionDataScope[]; presentation?: AppPresentation; runtime?: AppRuntimeDeclaration;
 };
 export type AppManifest = Omit<UiExtensionManifest, "name" | "format"> & { name: string; format: "app"; apps: AppDeclaration[] };
@@ -26,9 +26,19 @@ export type AppDefinition = AppDeclaration & ExtensionConfigDeclaration & {
   globalConfigured: boolean; projectConfigured: boolean; available: boolean; error?: string;
 };
 export type AppNavigation = Record<string, unknown> & { revision?: number };
-export type AppWorkspaceTab = { id: string; definition: AppDefinition; connection?: AppConnection; navigation?: AppNavigation; mobileDisplayMode?: "inline" | "fullscreen"; unavailable?: boolean; operationError?: string; transition?: "refresh" | "reload" };
+export type AppFileDelivery = { handoffId: string; signal: AbortSignal; complete: (error?: Error) => void };
+export type AppWorkspaceTab = { id: string; definition: AppDefinition; connection?: AppConnection; navigation?: AppNavigation; fileDeliveries?: AppFileDelivery[]; mobileDisplayMode?: "inline" | "fullscreen"; unavailable?: boolean; operationError?: string; transition?: "refresh" | "reload" };
 export type AppConnection = { token: string; instanceId: string; definition: AppDefinition; sourceUrl: string };
 export type AppNotification = { method: string; params?: Record<string, unknown> };
 export type AppHostEvent = { type: "invalidated" } | { type: "notification"; notification: AppNotification }
   | { type: "ui-call"; requestId: string; name: string; arguments: Record<string, unknown> }
   | { type: "agent-work"; work: Record<string, unknown> };
+export type AppFileHandoffOpen = { targetKey: string; handoffId: string };
+export type AppShareTarget = Pick<AppDefinition, "key" | "label" | "icon">;
+export type AppSharePrompt = {
+  requestId: string;
+  sourceKey: string;
+  file: { name: string; mimeType: string; size?: number };
+  targets: AppShareTarget[];
+  resolve: (targetKey: string | null) => void;
+};

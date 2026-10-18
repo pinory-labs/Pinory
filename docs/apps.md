@@ -177,6 +177,42 @@ const context = client.getContext();
 
 也可在初始化后调用 `client.onLifecycle(listener)` 订阅并取得取消订阅函数；默认会补发已收到的 `ready` 事件。浏览器 Fullscreen API 与手机沉浸呈现是不同能力，只有用户从 Pinory 菜单主动选择且清单设为 `optional` 时才会请求浏览器全屏。`closed` 是宿主关闭流程中的尽力通知；App 不应依赖它完成必须持久化的写入。
 
+### 通用文件分享
+
+任意 App 都可以调用 `client.shareFile()` 打开宿主统一的“分享文件”面板，让用户选择目标 App；文件 App 和其它 App 使用同一入口。接收端在对应的 `app.json` App 声明中设置 `"acceptsFiles": true`，不需要声明文件类型，再用 `onFile` 处理浏览器 `File`；首次打开和已经打开时均会收到：
+
+```ts
+// app.json
+{ "apps": [{ "id": "notes", "acceptsFiles": true }] }
+
+// ui/main.ts
+const client = createAppClient({
+  name: "my-notes",
+  init: render,
+  onFile: async file => {
+    await importDocument(file);
+  }
+});
+```
+
+```ts
+// File input, drop zone, or another browser File source
+const result = await client.shareFile(file);
+if (result.cancelled) return;
+```
+
+项目内文件可以只传相对路径；文件名会从路径中取得：
+
+```ts
+await client.shareFile({ path: selected.relativePath });
+```
+
+若需要指定文件名或 MIME 类型，也可传 `{ path, name, mimeType }`。读取项目相对路径要求来源 App 具有项目目录权限；`data` 范围的 App 也可以分享用户选择或自己生成的浏览器 `File`，这不涉及宿主项目外目录访问。
+
+`shareFile()` 在目标 `onFile` 完成后返回成功；取消选择返回 `{ cancelled: true }`，打开失败、不支持接收或导入失败会抛出错误。接收端应等待导入或保存完成后再结束 `onFile`，并在无法处理时抛出用户能看懂的错误。SDK 顺序交付文件，避免并发导入互相覆盖。调用可传 `{ signal, timeout }`；取消或超时无法撤销目标已经完成的保存。
+
+每次分享最多 15 MB，临时内容最长保留 5 分钟，交付结束后释放。目标只得到当前文件的内容、名称和类型，不会获得宿主路径或其它文件的访问权。内置文件 App 将收到的文件保存为项目 `Attachments` 中的副本，重名时自动更名，不覆盖原文件；存在未完成的编辑时会拒绝接收。
+
 MCP 工具参数、结果和 UI 上下文使用 JSON 数据。薄封装在发送时生成 JSON 快照，支持 Vue 等框架的响应式表单；函数、循环引用和其它非 JSON 值不得作为消息数据传递。
 
 ```ts

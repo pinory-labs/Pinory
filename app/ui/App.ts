@@ -9,12 +9,14 @@ import DialogFrame from "./components/DialogFrame.vue";
 import HomeScreenGuide from "./components/HomeScreenGuide.vue";
 import AppActionsMenu from "./components/AppActionsMenu.vue";
 import AppDetailsDialog from "./components/AppDetailsDialog.vue";
+import AppShareSheet from "./components/AppShareSheet.vue";
 import ExtensionUninstallDialog from "./components/ExtensionUninstallDialog.vue";
 import type { ExtensionUninstallRequest } from "../shared/extension-uninstall";
 import ComposerPopover from "./components/ComposerPopover.vue";
 import { flattenConfigFields as flattenPluginSchemaFields, configFieldText as pluginConfigFieldTextValue, splitModelPatterns as splitPluginModelPatterns, type ExtensionConfigField as PluginSchemaField } from "./app/extension-config";
 import type { ExtensionConfigDeclaration } from "../shared/extension-config";
-import { computed, defineAsyncComponent, defineComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
+import { computed, defineAsyncComponent, defineComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
+import type { AppSharePrompt } from "../shared/apps";
 import { thinkingLevels } from "./app/constants";
 import {
   activeMediaTasks,
@@ -331,7 +333,7 @@ const thinkingLevelDescriptions: Record<string, string> = {
 
 export default defineComponent({
   name: "App",
-  components: { UserInputDialog, ExtensionConfigForm, HorizontalToolStrip, AppsLauncher, StandaloneBottomBar, DialogFrame, HomeScreenGuide, AppActionsMenu, AppDetailsDialog, ExtensionUninstallDialog, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings, VoiceControls },
+  components: { UserInputDialog, ExtensionConfigForm, HorizontalToolStrip, AppsLauncher, StandaloneBottomBar, DialogFrame, HomeScreenGuide, AppActionsMenu, AppDetailsDialog, AppShareSheet, ExtensionUninstallDialog, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings, VoiceControls },
   setup() {
     const activeProjectId = ref("");
     const projectRequests = useProjectRequests(activeProjectId);
@@ -354,7 +356,7 @@ export default defineComponent({
       return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
         || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
     })());
-    const { apps, appTabs, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedApps, pinnedAppKeys, reorderApps, togglePinnedApp, appIsPinned, loadApps, openApp, closeApp, setMobileDisplayMode, handleAppInvalidated } = useAppWorkspace({
+    const { apps, appTabs, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedApps, pinnedAppKeys, reorderApps, togglePinnedApp, appIsPinned, loadApps, openApp, deliverFile, closeApp, setMobileDisplayMode, handleAppInvalidated } = useAppWorkspace({
       projectId: activeProjectId,
       onCatalogLoaded: () => resetAppDrafts(),
       onActivate: () => {
@@ -365,6 +367,35 @@ export default defineComponent({
       },
       onEmpty: () => { isChatDrawerOpen.value = false; if (rightPanelTab.value === "chat") isRightPanelVisible.value = false; },
     });
+    const appShareRequests = shallowRef<AppSharePrompt[]>([]);
+    const activeAppSharePrompt = computed(() => appShareRequests.value[0] ?? null);
+    watch(activeProjectId, () => {
+      for (const request of appShareRequests.value) request.resolve(null);
+      appShareRequests.value = [];
+    }, { flush: "sync" });
+    function settleAppShareRequest(requestId: string, targetKey: string | null) {
+      const index = appShareRequests.value.findIndex(request => request.requestId === requestId);
+      if (index < 0) return;
+      const request = appShareRequests.value[index]!;
+      appShareRequests.value = appShareRequests.value.filter((_, itemIndex) => itemIndex !== index);
+      request.resolve(targetKey);
+    }
+    function enqueueAppShare(prompt: AppSharePrompt) {
+      if (appShareRequests.value.some(request => request.requestId === prompt.requestId)) {
+        prompt.resolve(null);
+        return;
+      }
+      appShareRequests.value = [...appShareRequests.value, prompt];
+    }
+    function selectAppShareTarget(targetKey: string) {
+      const prompt = activeAppSharePrompt.value;
+      if (prompt?.targets.some(target => target.key === targetKey)) settleAppShareRequest(prompt.requestId, targetKey);
+    }
+    function closeAppShare() {
+      const prompt = activeAppSharePrompt.value;
+      if (prompt) settleAppShareRequest(prompt.requestId, null);
+    }
+    function cancelAppShareRequest(requestId: string) { settleAppShareRequest(requestId, null); }
     const activeAppDisplayMode = computed(() => {
       const tab = activeAppTab.value;
       if (!isMobilePlatform.value || !tab) return "inline" as const;
@@ -380,6 +411,7 @@ export default defineComponent({
         && document.fullscreenElement.classList.contains("mobile-app-immersive")) {
         try { await document.exitFullscreen(); } catch { /* Keep the current presentation if the browser refuses to exit. */ return "fullscreen" as const; }
       }
+      if (mode === "inline") mobileAppNavigation.leaveToWorkspace();
       return setMobileDisplayMode(key, mode);
     }
     function openImmersiveAppChat() { selectRightPanelTab("chat"); }
@@ -5671,6 +5703,12 @@ export default defineComponent({
       return usage ? `本轮累计 ${formatUsage(usage)}` : "";
     }
 
+    async function openAppFileHandoff(value: { targetKey: string; handoffId: string }, signal: AbortSignal) {
+      const target = apps.value.find(app => app.key === value.targetKey);
+      if (!target?.enabled || !target.available) throw new Error("目标应用不可用，请选择其它应用");
+      await deliverFile(target, value.handoffId, signal);
+    }
+
     function assistantSpeechText(message: ChatMessage): string {
       return extractAssistantSpeechText(assistantOrderedBlocks(message), message.text);
     }
@@ -7695,6 +7733,8 @@ export default defineComponent({
     scheduleSecretConfirmationPolling();
     void initializeApp();
     onBeforeUnmount(() => {
+      for (const request of appShareRequests.value) request.resolve(null);
+      appShareRequests.value = [];
       if (mobileLayoutMediaQuery) {
         mobileLayoutMediaQuery.removeEventListener("change", handleMobileLayoutChange);
       }
@@ -7789,6 +7829,12 @@ export default defineComponent({
       togglePinnedApp,
       appIsPinned,
       openApp,
+      openAppFileHandoff,
+      activeAppSharePrompt,
+      enqueueAppShare,
+      cancelAppShareRequest,
+      selectAppShareTarget,
+      closeAppShare,
       closeApp,
 
       handleAppInvalidated,

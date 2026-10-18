@@ -5,6 +5,7 @@
     <button v-if="showImmersiveEntry" class="mobile-app-enter-immersive" type="button" aria-label="进入全屏" title="进入全屏" @click="void enterImmersive()">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4M16 4h4v4M8 20H4v-4M20 16v4h-4" /></svg>
     </button>
+    <div v-if="showMobileControls && menuOpen" class="mobile-app-host-dismiss" aria-hidden="true" @pointerdown.stop="emit('menuOpen', false)"></div>
     <MobileAppHostControls v-if="showMobileControls" :menu-open="menuOpen" :browser-fullscreen-available="browserFullscreenAvailable" :browser-fullscreen-active="browserFullscreenActive" :busy="transition !== undefined" @menu-open="emit('menuOpen', $event)" @workspace="returnToWorkspace" @chat="openChat" @details="openDetails" @reload="reloadApp" @browser-fullscreen="void toggleBrowserFullscreen()" @close="void closeAppFromHost()" />
     <span v-if="fullscreenError" class="mobile-app-fullscreen-error" role="status">{{ fullscreenError }}</span>
     <iframe ref="frame" class="app-host-frame" :title="connection.definition.label" sandbox="allow-scripts allow-forms allow-downloads" referrerpolicy="no-referrer"></iframe>
@@ -13,12 +14,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge";
-import type { AppConnection, AppHostEvent, AppPresentation, AppRuntimeDeclaration } from "../../shared/apps";
+import { z } from "zod/v4";
+import type { AppConnection, AppHostEvent, AppPresentation, AppRuntimeDeclaration, AppSharePrompt, AppFileDelivery, AppFileHandoffOpen } from "../../shared/apps";
 import { renderAppResource } from "../../shared/app-resource";
 import { createAppRuntimeLifecycle, type AppRuntimeLifecycleContext, type AppRuntimeLifecycleEvent, type AppRuntimePauseReason } from "../../../resources/extension-runtime/app-runtime-lifecycle";
 import MobileAppHostControls from "./MobileAppHostControls.vue";
-const props = defineProps<{ connection: AppConnection; projectId: string; projectPath: string; sessionId?: string; sessionPending?: boolean; navigation?: Record<string, unknown>; dark?: boolean; active?: boolean; refreshKey?: number; unavailable?: boolean; operationError?: string; transition?: "refresh" | "reload"; platform?: "desktop" | "mobile"; presentation?: AppPresentation; runtime?: AppRuntimeDeclaration; mobileImmersive?: boolean; overlayOpen?: boolean; menuOpen?: boolean; dirty?: boolean; requestDisplayMode?: (mode: "inline" | "fullscreen") => Promise<"inline" | "fullscreen"> }>();
-const emit = defineEmits<{ ready: []; close: []; compose: [text: string]; dirty: [value: boolean]; invalidated: [message: string]; details: [message?: string]; agentWork: [work: Record<string, unknown>]; chat: []; reload: []; menuOpen: [value: boolean] }>();
+const props = defineProps<{ connection: AppConnection; projectId: string; projectPath: string; sessionId?: string; sessionPending?: boolean; navigation?: Record<string, unknown>; dark?: boolean; active?: boolean; refreshKey?: number; unavailable?: boolean; operationError?: string; transition?: "refresh" | "reload"; platform?: "desktop" | "mobile"; presentation?: AppPresentation; runtime?: AppRuntimeDeclaration; mobileImmersive?: boolean; overlayOpen?: boolean; menuOpen?: boolean; dirty?: boolean; fileDeliveries?: AppFileDelivery[]; openFileHandoff?: (value: AppFileHandoffOpen, signal: AbortSignal) => Promise<void>; requestDisplayMode?: (mode: "inline" | "fullscreen") => Promise<"inline" | "fullscreen"> }>();
+const emit = defineEmits<{ ready: []; close: []; compose: [text: string]; dirty: [value: boolean]; invalidated: [message: string]; details: [message?: string]; agentWork: [work: Record<string, unknown>]; shareFile: [prompt: AppSharePrompt]; shareFileCancel: [requestId: string]; chat: []; reload: []; menuOpen: [value: boolean] }>();
 const frame = ref<HTMLIFrameElement | null>(null), hostSurface = ref<HTMLElement | null>(null), error = ref("");
 const invalidated = ref(false), reconnecting = ref(false);
 const browserFullscreenActive = ref(false), fullscreenError = ref("");
@@ -167,6 +169,43 @@ async function publishTools() {
   const tools = bridge!.getAppCapabilities()?.tools ? (await bridge!.listTools({})).tools : [];
   await api("ui", { tools });
 }
+async function openSharedFile(body: Record<string, unknown>, signal: AbortSignal) {
+  if (!props.openFileHandoff) throw new Error("宿主暂不支持打开分享文件");
+  await exitBrowserFullscreen();
+  const result = await api("file-handoff", body, signal);
+  try {
+    await props.openFileHandoff(result, signal);
+    return result;
+  } finally {
+    // Use an independent request: the source may have been cancelled or closed.
+    void fetch("/api/apps/file-handoff", { method: "POST", headers: { "Content-Type": "application/json", "x-pinory-app-connection": props.connection.token },
+      body: JSON.stringify({ action: "release", handoffId: result.handoffId }), signal: AbortSignal.timeout(10_000) }).catch(() => {});
+  }
+}
+const fileBridgeReady = ref(false);
+const fileBridgeError = ref<Error>();
+const scheduledFiles = new Set<string>();
+let fileDeliveryQueue = Promise.resolve();
+watch(() => [fileBridgeReady.value, props.fileDeliveries] as const, () => {
+  if (fileBridgeError.value) {
+    for (const delivery of [...(props.fileDeliveries ?? [])]) delivery.complete(fileBridgeError.value);
+    return;
+  }
+  if (!fileBridgeReady.value || !bridge) return;
+  for (const delivery of props.fileDeliveries ?? []) {
+    if (scheduledFiles.has(delivery.handoffId)) continue;
+    scheduledFiles.add(delivery.handoffId);
+    fileDeliveryQueue = fileDeliveryQueue.then(async () => {
+      if (!props.fileDeliveries?.includes(delivery)) return;
+      try {
+        await bridge!.request({ method: "pinory/file-receive", params: { handoffId: delivery.handoffId } }, z.object({}), { signal: AbortSignal.any([controller.signal, delivery.signal]), timeout: 60_000 });
+        delivery.complete();
+      } catch (error) {
+        delivery.complete(new Error((error as { code?: number })?.code === -32601 ? "此应用暂不支持接收文件，请选择其它应用" : error instanceof Error ? error.message : String(error)));
+      }
+    }).finally(() => scheduledFiles.delete(delivery.handoffId));
+  }
+}, { immediate: true });
 async function consume(event: AppHostEvent) {
   if (!bridge) return;
   if (event.type === "invalidated") { invalidate("应用已停用或更新"); return; }
@@ -232,6 +271,57 @@ async function mount() {
       const origin = await api("agent", { capture: true, sessionId: props.sessionId || undefined, createSession: props.sessionPending === true || !props.sessionId, context: params.arguments?.context }, extra.mcpReq.signal);
       return { content: [], structuredContent: origin };
     }
+    if (params.name === "pinory.fileHandoff.share") {
+      const raw = params.arguments?.file;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid file share request");
+      const file = raw as Record<string, unknown>;
+      const origin = file.origin;
+      if ((origin !== "project" && origin !== "outside") || typeof file.name !== "string"
+        || file.mimeType !== undefined && typeof file.mimeType !== "string") throw new Error("Invalid file share request");
+      if (origin === "project" && typeof file.path !== "string" || origin === "outside" && typeof file.contentBase64 !== "string") {
+        throw new Error("Invalid file share contents");
+      }
+      await exitBrowserFullscreen();
+      const signal = AbortSignal.any([controller.signal, extra.mcpReq.signal]);
+      const targetsResult = await api("file-handoff", { action: "targets", origin }, signal);
+      const requestId = crypto.randomUUID();
+      const promptFile = {
+        name: file.name,
+        mimeType: typeof file.mimeType === "string" ? file.mimeType : "application/octet-stream",
+        ...(typeof file.size === "number" && Number.isFinite(file.size) && file.size >= 0 ? { size: file.size } : {})
+      };
+      const targetKey = await new Promise<string | null>(resolve => {
+        let settled = false;
+        const finish = (value: string | null) => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener("abort", onAbort);
+          resolve(value);
+        };
+        const onAbort = () => {
+          emit("shareFileCancel", requestId);
+          finish(null);
+        };
+        if (signal.aborted) { onAbort(); return; }
+        signal.addEventListener("abort", onAbort, { once: true });
+        emit("shareFile", { requestId, sourceKey: props.connection.definition.key, file: promptFile,
+          targets: targetsResult.targets, resolve: finish });
+      });
+      if (!targetKey) return { content: [], structuredContent: { cancelled: true } };
+      const handoff = {
+        action: "open", origin, name: file.name,
+        ...(file.mimeType === undefined ? {} : { mimeType: file.mimeType }),
+        ...(origin === "project" ? { path: file.path } : { contentBase64: file.contentBase64 }),
+        targetKey
+      };
+      const result = await openSharedFile(handoff, signal);
+      return { content: [], structuredContent: { cancelled: false, targetKey: result.targetKey,
+        name: result.name, mimeType: result.mimeType, size: result.size } };
+    }
+    if (params.name === "pinory.fileHandoff.receive") {
+      const result = await api("file-handoff", { action: "receive", ...params.arguments }, extra.mcpReq.signal);
+      return { content: [], structuredContent: result };
+    }
     if (params.name === "pinory.agent.release" || params.name === "pinory.agent.reply") {
       if (typeof params.arguments?.originId !== "string") throw new Error("Missing Agent origin");
       const work = await api("agent", { originId: params.arguments.originId, ...(params.name === "pinory.agent.release" ? { release: true } : { text: params.arguments.text }) }, extra.mcpReq.signal);
@@ -261,6 +351,7 @@ async function mount() {
   };
   bridge.setNotificationHandler("notifications/tools/list_changed", () => { void publishTools().catch(caught => { error.value = String(caught); }); });
   bridge.oninitialized = () => {
+    fileBridgeReady.value = true;
     lifecycleReady = props.runtime !== undefined;
     refreshHostContext();
     if (lifecycleReady) runtimeLifecycle.ready(lifecycleContext());
@@ -286,9 +377,14 @@ onMounted(() => {
   const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(update);
   if (hostSurface.value) observer?.observe(hostSurface.value);
   removeHostListeners = () => { observer?.disconnect(); window.removeEventListener("resize", update); window.removeEventListener("orientationchange", update); document.removeEventListener("visibilitychange", update); document.removeEventListener("fullscreenchange", onFullscreenChange); };
-  void mount().catch(caught => { error.value = caught instanceof Error ? caught.message : String(caught); });
+  void mount().catch(caught => {
+    error.value = caught instanceof Error ? caught.message : String(caught);
+    fileBridgeError.value = new Error(`目标应用打开失败：${error.value}`);
+    for (const delivery of [...(props.fileDeliveries ?? [])]) delivery.complete(fileBridgeError.value);
+  });
 });
 onBeforeUnmount(() => {
+  for (const delivery of [...(props.fileDeliveries ?? [])]) delivery.complete(new Error("目标应用已关闭，文件未交付"));
   mounted = false; removeHostListeners?.(); removeHostListeners = undefined; void exitBrowserFullscreen(); controller.abort();
   if (bridge) void teardownRuntime().then(() => bridge?.close());
 });

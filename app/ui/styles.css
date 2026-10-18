@@ -2241,18 +2241,20 @@ button > svg {
 }
 
 .mobile-app-host-capsule {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   height: 30px;
   padding: 0 2px;
-  color: rgba(255, 255, 255, 0.94);
-  background: rgba(20, 24, 30, 0.48);
-  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: rgba(255, 255, 255, 0.98);
+  background: rgba(20, 24, 30, 0.68);
+  border: 0;
   border-radius: 16px;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
   pointer-events: auto;
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
 }
 
 .mobile-app-host-capsule button {
@@ -2266,28 +2268,31 @@ button > svg {
   background: transparent;
   border: 0;
   border-radius: 14px;
+  transition: none;
 }
 
 /* Keep a generous touch target around the quiet visual capsule. */
 .mobile-app-host-capsule button::before { content: ""; position: absolute; inset: -9px 0; }
-.mobile-app-host-capsule button:hover { background: rgba(255, 255, 255, 0.12); }
-.mobile-app-host-capsule button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.mobile-app-host-capsule button:hover,
+.mobile-app-host-capsule button:active,
+.mobile-app-host-capsule button:focus-visible { background: transparent; outline: none; transform: none; }
 
 .mobile-app-host-capsule svg {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   fill: none;
   stroke: currentColor;
   stroke-linecap: round;
   stroke-linejoin: round;
-  stroke-width: 1.8;
+  stroke-width: 2.2;
 }
 
-.mobile-app-host-more svg { fill: currentColor; stroke: none; }
-.mobile-app-host-divider { width: 1px; height: 14px; background: rgba(255, 255, 255, 0.22); }
+.mobile-app-host-more svg { fill: currentColor; stroke: none; width: 20px; height: 20px; }
+.mobile-app-host-divider { width: 1px; height: 15px; background: rgba(255, 255, 255, 0.34); }
 
 .mobile-app-host-menu {
   position: absolute;
+  z-index: 1;
   top: 42px;
   right: 0;
   display: grid;
@@ -2299,6 +2304,13 @@ button > svg {
   border: 1px solid var(--ui-border);
   border-radius: 10px;
   box-shadow: 0 14px 34px rgba(15, 23, 42, 0.2);
+  pointer-events: auto;
+}
+
+.mobile-app-host-dismiss {
+  position: absolute;
+  z-index: 7;
+  inset: 0;
   pointer-events: auto;
 }
 
@@ -2320,30 +2332,79 @@ button > svg {
 
 .app-host.mobile-app-immersive { position: relative; }
 .mobile-app-enter-immersive {
-  position: absolute;
-  z-index: 2;
-  top: calc(10px + var(--ui-safe-top));
-  right: calc(10px + var(--ui-safe-right));
+  position: fixed;
+  z-index: 121;
+  top: calc(14px + var(--ui-safe-top));
+  right: calc(12px + var(--ui-safe-right));
   display: grid;
-  width: 30px;
-  height: 30px;
+  width: 36px;
+  height: 26px;
   place-items: center;
   padding: 0;
-  color: var(--ui-text-muted);
-  background: color-mix(in srgb, var(--ui-surface) 78%, transparent);
-  border: 1px solid color-mix(in srgb, var(--ui-border) 78%, transparent);
-  border-radius: 9px;
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
-  opacity: .72;
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
+  color: rgba(255, 255, 255, 0.98);
+  background: rgba(20, 24, 30, 0.68);
+  border: 0;
+  border-radius: 16px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
+  opacity: 1;
+  transition: none;
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
 }
 .mobile-app-enter-immersive:hover,
-.mobile-app-enter-immersive:focus-visible { color: var(--ui-text); opacity: 1; outline: 2px solid var(--ui-accent); outline-offset: 2px; }
-.mobile-app-enter-immersive svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7; }
+.mobile-app-enter-immersive:active,
+.mobile-app-enter-immersive:focus-visible { color: rgba(255, 255, 255, 0.98); background: rgba(20, 24, 30, 0.68); opacity: 1; outline: none; transform: none; }
+.mobile-app-enter-immersive svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 2.2; }
 .app-shell.dark .mobile-app-host-menu { background: #182231; border-color: #334155; }
 .app-host.mobile-app-immersive:fullscreen { width: 100vw; height: 100vh; height: 100dvh; background: #fff; }
 .app-shell.dark .app-host.mobile-app-immersive:fullscreen { background: #121923; }
+
+.app-share-dialog { width: min(520px, calc(100vw - 32px)); }
+.app-share-targets {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(82px, 1fr));
+  gap: 6px;
+  max-height: min(52vh, 420px);
+  overflow: auto;
+  padding: 2px;
+}
+.app-share-target {
+  display: grid;
+  min-width: 0;
+  min-height: 90px;
+  grid-template-rows: 52px minmax(16px, auto);
+  justify-items: center;
+  align-content: start;
+  gap: 7px;
+  padding: 9px 5px;
+  color: var(--ui-text);
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  font: inherit;
+  cursor: pointer;
+}
+.app-share-target:hover,
+.app-share-target:focus-visible { background: var(--ui-hover); outline: none; }
+.app-share-target .app-icon {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  place-items: center;
+  color: var(--ui-accent);
+  background: color-mix(in srgb, var(--ui-accent) 12%, var(--ui-surface));
+  border-radius: 12px;
+}
+.app-share-target .app-icon svg { width: 25px; height: 25px; }
+.app-share-target > span:last-child {
+  width: 100%;
+  overflow-wrap: anywhere;
+  color: var(--ui-text);
+  font-size: 12px;
+  line-height: 1.3;
+  text-align: center;
+}
+.app-share-empty { margin: 8px 0; color: var(--ui-text-muted); text-align: center; }
 
 .workspace.app-open .app-workspace-panel {
   grid-column: 3;
@@ -9757,16 +9818,16 @@ textarea {
 
 /* Immersive presentation overrides the ordinary drawer and standalone layouts. */
 .app-shell.mobile-app-immersive,
-.app-shell.web-app-mode.mobile-app-immersive { grid-template-rows: minmax(0, 1fr); }
+.app-shell.web-app-mode.mobile-app-immersive { grid-template-rows: minmax(0, 1fr); padding: 0; }
 .app-shell.mobile-app-immersive > .standalone-bottom-bar { display: none; }
-.workspace.mobile-app-immersive { grid-template-columns: minmax(0, 1fr) !important; }
+.workspace.mobile-app-immersive { grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: minmax(0, 1fr); }
 .workspace.mobile-app-immersive > .sidebar,
 .workspace.mobile-app-immersive > .sidebar-resizer,
 .workspace.mobile-app-immersive > .chat-panel:not(.app-chat-drawer),
 .workspace.mobile-app-immersive > .right-panel:not(.app-aux-drawer),
 .workspace.mobile-app-immersive > .right-panel-resizer,
 .workspace.mobile-app-immersive > .sidebar-backdrop { display: none !important; }
-.workspace.mobile-app-immersive .app-workspace-panel { position: fixed; z-index: 120; inset: 0; display: grid; grid-template-rows: minmax(0, 1fr); width: 100vw; height: 100vh; height: 100svh; height: 100dvh; grid-column: 1 !important; grid-row: 1 !important; overflow: hidden; padding: 0; }
+.workspace.mobile-app-immersive .app-workspace-panel { display: grid; grid-template-rows: minmax(0, 1fr); min-width: 0; min-height: 0; grid-column: 1 !important; grid-row: 1 !important; overflow: hidden; padding: 0; }
 .workspace.mobile-app-immersive .app-workspace-tabs { display: none; }
 .workspace.mobile-app-immersive .workspace-app-view { grid-row: 1; }
 .app-shell.mobile-app-immersive .workspace.mobile-app-immersive .chat-panel.app-chat-drawer,

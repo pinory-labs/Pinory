@@ -11,6 +11,7 @@ import { startExtensionWork, readExtensionWork, cancelExtensionWork, captureExte
 import { callExtensionServerApi, callExtensionHttpApi } from "./extension-server-api.ts";
 import { appVisibleMcpTool } from "../shared/mcp-policy.ts";
 import { appDiagnostics, reloadAppInstance, beginAppOperation } from "../core/apps/service.ts";
+import { consumeFileHandoff, createFileHandoff, fileHandoffTargets, openFileHandoff, releaseFileHandoff } from "../core/apps/file-handoffs.ts";
 
 export type AppPackageChange = { projectDir: string; packageId: string; path: string; scope: "project" | "global" };
 
@@ -162,6 +163,33 @@ export async function handleAppApi(options: {
     }
     else if (url.pathname === "/api/apps/diagnostics") { const connection = getAppConnection(token); json(200, appDiagnostics(connection.projectDir, connection.id)); }
     else if (url.pathname === "/api/apps/reload") { const connection = getAppConnection(token); json(200, await reloadAppInstance(connection.projectDir, connection.id, body.discardDirty === true)); }
+    else if (url.pathname === "/api/apps/file-handoff") {
+      const connection = getAppConnection(token);
+      const source = appView(connection.id).definition;
+      const origin = body.origin;
+      if (body.action === "targets") {
+        if (origin !== "project" && origin !== "outside") throw new Error("Invalid file origin");
+        json(200, { targets: fileHandoffTargets({ projectDir: connection.projectDir, source, origin }) });
+      } else if (body.action === "open") {
+        if (origin !== "project" && origin !== "outside") throw new Error("Invalid file origin");
+        if (typeof body.targetKey !== "string" || typeof body.name !== "string"
+          || body.mimeType !== undefined && typeof body.mimeType !== "string"
+          || body.path !== undefined && typeof body.path !== "string"
+          || body.contentBase64 !== undefined && typeof body.contentBase64 !== "string") throw new Error("Invalid file handoff request");
+        const created = createFileHandoff({ projectDir: connection.projectDir, source, sourceInstanceId: connection.instanceId,
+          targetKey: body.targetKey, origin, name: body.name, mimeType: body.mimeType as string | undefined,
+          path: body.path as string | undefined, contentBase64: body.contentBase64 as string | undefined });
+        const opened = openFileHandoff(created.id, connection.instanceId, connection.projectDir);
+        json(200, { targetKey: opened.targetKey, handoffId: opened.handoffId, name: created.name, mimeType: created.mimeType, size: created.size });
+      } else if (body.action === "release") {
+        if (typeof body.handoffId !== "string") throw new Error("Missing file handoff");
+        releaseFileHandoff(body.handoffId, connection.instanceId, connection.projectDir);
+        json(200, {});
+      } else if (body.action === "receive") {
+        if (typeof body.handoffId !== "string") throw new Error("Missing file handoff");
+        json(200, { file: consumeFileHandoff(body.handoffId, source, connection.projectDir) });
+      } else throw new Error("Unsupported file handoff operation");
+    }
     else if (url.pathname === "/api/apps/mcp") {
       const done = beginAppOperation(token);
       const cancellation = new AbortController(); response.once("close", () => cancellation.abort());

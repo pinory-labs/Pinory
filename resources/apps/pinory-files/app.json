@@ -46,6 +46,7 @@
       "icon": "folder",
       "entry": "./ui/dist/index.html",
       "instanceScope": "project",
+      "acceptsFiles": true,
       "directoryAccess": "project",
       "dataScopes": [
         "project"

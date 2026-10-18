@@ -26,6 +26,16 @@ export function createMobileAppNavigation(options: {
       : {};
   }
 
+  // A refresh keeps the synthetic fullscreen entry but resets this controller's
+  // in-memory state. Make the refreshed document the new history baseline.
+  try {
+    const state = readHistoryState();
+    if (state[stateKey] !== undefined) {
+      delete state[stateKey];
+      options.history.replaceState(state, "", typeof location === "undefined" ? "" : location.href);
+    }
+  } catch { /* Embedded webviews may block History API updates. */ }
+
   function pushEntry(appKey: string | undefined) {
     if (!appKey) return;
     try {
@@ -55,6 +65,22 @@ export function createMobileAppNavigation(options: {
       backPending = true;
       options.history.back();
     }
+  }
+
+  // Explicitly leaving an immersive App should consume the synthetic history
+  // marker in place. Calling history.back() here can make WebKit restore the
+  // same document entry and reset sandboxed srcdoc iframes to about:blank.
+  // Browser back still uses the normal popstate path below.
+  function leaveToWorkspace() {
+    active = false;
+    backPending = false;
+    try {
+      const state = readHistoryState();
+      if (state[stateKey] !== undefined) {
+        delete state[stateKey];
+        options.history.replaceState(state, "", typeof location === "undefined" ? "" : location.href);
+      }
+    } catch { /* Embedded webviews may block History API updates. */ }
   }
 
   function handlePopState() {
@@ -89,5 +115,5 @@ export function createMobileAppNavigation(options: {
     if (readHistoryState()[stateKey] !== undefined) options.history.back();
   }
 
-  return { sync, handlePopState, dispose };
+  return { sync, leaveToWorkspace, handlePopState, dispose };
 }

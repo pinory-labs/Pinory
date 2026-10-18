@@ -28,6 +28,7 @@ export function readAppDeclarations(value: unknown): AppManifest["apps"] {
     if (typeof item.server !== "string" || !item.server.trim() || typeof item.resourceUri !== "string" || !item.resourceUri.startsWith("ui://")) throw new Error(`App ${id}: MCP server and ui:// resourceUri are required`);
     if (typeof item.label !== "string" || !item.label.trim() || item.label.length > 120) throw new Error(`App ${id}: label is required`);
     if (item.icon !== undefined && (typeof item.icon !== "string" || !["app", "folder", "document", "code", "image", "chart"].includes(item.icon))) throw new Error(`App ${id}: invalid icon`);
+    if (item.acceptsFiles !== undefined && typeof item.acceptsFiles !== "boolean") throw new Error(`App ${id}: acceptsFiles must be a boolean`);
     if ((typeof item.entry !== "string" || !/^(?:\.\/)?[a-zA-Z0-9_./-]+\.html?$/.test(item.entry)
       || item.entry.split("/").includes("..") || item.entry.startsWith("/"))) throw new Error(`App ${id}: invalid HTML entry`);
     if (item.instanceScope !== "project" && item.instanceScope !== "global") throw new Error(`App ${id}: invalid instanceScope`);
@@ -64,7 +65,7 @@ export function readAppDeclarations(value: unknown): AppManifest["apps"] {
       };
     } else if (runtime) presentation = { mobile: "mobile-immersive" };
     return { id, label: item.label.trim(), icon: item.icon as AppDeclaration["icon"], entry: item.entry as string,
-      server: item.server, resourceUri: item.resourceUri, instanceScope: item.instanceScope,
+      server: item.server, resourceUri: item.resourceUri, instanceScope: item.instanceScope, acceptsFiles: item.acceptsFiles === true,
       directoryAccess: (item.directoryAccess as AppDeclaration["directoryAccess"] | undefined) ?? defaultDirectoryAccessScope,
       dataScopes: normalizeExtensionDataScopes(item.dataScopes), presentation, runtime };
   });
