@@ -264,8 +264,11 @@ creating and extracting the Docker release zip:
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-nas.ps1
 ```
 
-`update-nas.ps1` uses `fnos`, `liuxuan`, and the existing deployment directory by
-default. It only replaces the image and restarts the Pinory container; it does
+`update-nas.ps1` uses `fnos`, `liuxuan`, and the existing deployment directory
+`/vol2/1000/docker/PiAgentUI-docker-v0.1.0` by default. The service and container
+are named `pinory`; the existing image tag is read from NAS compose (currently
+`piagentui:0.1.0`). It replaces the image, recreates only the Pinory service, and
+cleans unused Pinory images after verification. It does
 not pass `-MigrateExtensionData` and does not create user-data or image backup
 archives. The lower-level `deploy-nas.ps1` remains available for explicit
 maintenance and diagnostics.
@@ -276,11 +279,12 @@ The script:
 - falls back to a reachable Tailscale address resolved from `fnos`;
 - builds and exports the image inside WSL, so the tar does not consume F: drive space;
 - requires a clean Git worktree and records the exact source commit in the image;
-- uploads to a `.new` path and verifies both its byte size and SHA-256 before loading it;
+- retries failed uploads up to three times, writes to a `.new` path, and verifies both its byte size and SHA-256 before loading it;
 - uses `sudo` only for Docker operations and the atomic image tar replacement;
-- verifies the loaded image ID, changed container ID, source commit label, running container, `/app/docs/README.md`, and `/api/health` before completing the update;
+- forces recreation with `--no-build --pull never --force-recreate --no-deps`, so deployment cannot silently fetch another image or restart other services;
+- verifies the saved image config digest, loaded image ID, changed container ID, source commit label, existing mounts, running container, `/app/docs/README.md`, internal `/api/health`, and served frontend asset hashes;
 - restores the previous image tag and container if the new container fails verification;
-- removes WSL credentials, temporary tar files, failed uploads, and the replaced Pinory image.
+- removes WSL credentials, temporary tar files and failed uploads, then cleans only unused Pinory images.
 
 The script refuses a no-op deployment when the NAS already has the same image ID.
 This catches the case where a tag or compose command appears to update while the
@@ -314,6 +318,66 @@ SHA-256, the image config ID from the save manifest (compatible with classic and
 containerd image stores), source revision, recreated container, volume mappings,
 health endpoint, and served frontend assets. The source revision label is applied
 after stable OS dependencies so a new revision does not reinstall them.
+
+### Old image cleanup
+
+Cleanup runs only after the replacement container passes verification. It uses
+`scripts/cleanup-nas-images.sh` and never removes containers, volumes, build cache,
+user files, or unrelated services' images. It does not run `docker system prune`,
+`docker image prune`, `docker volume prune`, or `docker compose down -v`.
+
+Images must have a Pinory entrypoint and either a Pinory repository tag or the
+`io.pinory.source-commit` label. This also identifies untagged images left by
+failed deployments. Cleanup preserves the configured image, images referenced
+by any running or stopped container, images with unrelated tags, and explicit
+`pinory:nas-rollback-*` migration images. It never uses forced image deletion.
+Unknown images are left untouched.
+
+To inspect or clean old Pinory images without rebuilding or restarting:
+
+```powershell
+# Read-only preview: prints candidates and reasons for keeping protected images.
+powershell -File scripts\update-nas.ps1 -PreviewCleanup
+
+# Delete eligible old images; keep the running container and all volumes.
+powershell -File scripts\update-nas.ps1 -CleanupOnly
+```
+
+The summary reports candidate, removed, and failed image counts. Image sizes
+include shared layers and must not be added together as reclaimed disk space.
+A cleanup failure after successful deployment prints a warning and does not
+roll back the verified container. Retry with `-CleanupOnly`; redeployment is
+unnecessary. The former `-PruneDanglingImages` option remains accepted for
+compatibility, but cleanup is now automatic and always limited to Pinory.
+
+### Runtime volume
+
+The image already contains Linux Node, Python and fixed application dependencies.
+`/app/runtime` stores additional managed interpreters and tools prepared at runtime;
+it is not a copy of the Windows `runtime` directory and does not replace the
+image's base environment. Keeping it in a volume avoids downloading these tools
+again on each container replacement. For example, a Python 3.12 requirement can
+prepare a managed interpreter when the image's Debian Python is 3.11.
+
+Fresh compose installations use the named `pinory-runtime` volume. Older NAS
+compose files without an explicit mapping receive an anonymous volume from the
+image's `VOLUME` declaration. Routine updates retain the existing volume and
+verify its source; do not use `--renew-anon-volumes` or remove it during image
+cleanup. `/data` holds user data, including extension dependencies and third-party
+configuration, and is independently preserved. See
+[runtime environments](runtime-environments.md#docker-运行环境).
+
+### Deployment diagnostics
+
+| Symptom | Action |
+| --- | --- |
+| WSL launcher fails or resolves to a broken system launcher | Use `C:\Program Files\WSL\wsl.exe`, the updater's default, or set `PINORY_WSL_EXE` to a working launcher. |
+| Export or credentials disappear between WSL calls | Use the updater's WSL keepalive process; do not split export and upload into unrelated manual invocations. |
+| Upload fails | The updater retries the staging file three times; size and SHA-256 checks must pass before loading. Fix connectivity before retrying if all attempts fail. |
+| Local and NAS Docker image IDs differ | Containerd may report an index ID while classic Docker reports the config ID. The updater verifies the config digest from the save manifest and the source revision rather than assuming both daemon IDs must match. |
+| Mount validation rejects an update | Compare the reported sources, destinations, access and propagation. Only an older installation's first `/app/runtime` volume may be added; existing data and runtime mounts cannot be replaced. |
+| Update command finishes but the UI seems unchanged | Check the final source revision, changed container ID, image ID and frontend hash results. Identical running images are rejected as a no-op. Refresh the browser after these checks pass. |
+| Public `/api/health` returns 401 | Authentication is expected on external requests. The updater checks health through container loopback; do not disable authentication to make an unauthenticated external probe pass. |
 
 An existing SSH key can be used instead of a password. `SshIdentityFile` is a
 path inside the selected WSL distribution. Root SSH needs no `sudo`; other
@@ -383,11 +447,11 @@ Useful overrides:
 # This does not build, upload, load, or restart anything.
 powershell -File scripts\update-nas.ps1 -PreflightOnly
 
-# Use an explicit endpoint and an already-built pinory:<version> image.
+# Use an explicit endpoint and an already-built image with the NAS compose tag.
 powershell -File scripts\update-nas.ps1 -NasEndpoint 192.168.1.37 -SkipBuild
 
-# Also remove all untagged Docker images on the NAS.
-powershell -File scripts\update-nas.ps1 -PruneDanglingImages
+# Clean old Pinory images without interrupting the running service.
+powershell -File scripts\update-nas.ps1 -CleanupOnly
 ```
 
 Run `-PreflightOnly` first after the NAS task has finished. It reports the
@@ -397,6 +461,11 @@ started after that task is confirmed idle. The normal update command is the same
 command without `-PreflightOnly`. Do not add `-MigrateExtensionData` unless a
 separate data-directory migration has been explicitly requested; routine updates
 leave user data untouched.
+
+`-PreflightOnly`, `-PreviewCleanup`, and `-CleanupOnly` are mutually exclusive and
+do not require a clean source worktree, build an image, upload an archive, load an
+image, or restart a container. Actual updates, including `-SkipBuild`, require a
+clean worktree and an image revision matching the checked-out commit.
 
 `fnos` can resolve differently between Windows and WSL when Tailscale or a VPN
 is active. The script resolves candidates on Windows, probes SSH, prefers LAN,
@@ -429,7 +498,7 @@ Then load and restart the compose project on the NAS:
 ```bash
 cd /vol2/1000/docker/Pinory-docker-v<version>
 docker load -i pinory-v<version>.tar
-docker compose up -d
+docker compose up -d --no-build --pull never --force-recreate --no-deps pinory
 ```
 
 After restart, verify:
