@@ -21,10 +21,17 @@ type Connection = {
   activeRequests: number;
   revision: string;
 };
+export type AppAssetCapability = {
+  token: string; projectDir: string; projectId: string; key: string; packageId: string;
+  installedPath: string; entry: string; definitionHash: string; revision: string; lastUsedAt: number;
+};
 const connections = new Map<string, Connection>();
+const assetCapabilities = new Map<string, AppAssetCapability>();
+const assetRevisionCache = new Map<string, { revision: string; checkedAt: number }>();
 const runtimes = new Map<string, { owners: Set<string>; start: Promise<HostMcpConnection>; stops: (() => void)[]; listen?: () => Promise<void> }>();
 let expiryTimer: ReturnType<typeof setInterval> | undefined;
 const idleGraceMs = 90_000;
+const assetRevisionCacheMs = 250;
 // An attached event stream or running request owns the view. Timer delays must
 // not invalidate live views; the grace period applies only after detachment.
 const expired = (view: Connection) => !view.listeners.size && !view.activeRequests && view.expiresAt <= Date.now();
@@ -33,11 +40,54 @@ export function openAppConnection(projectDir: string, projectId: string, key: st
   if (connections.size >= 256) throw new Error("Too many App views");
   const { definition, resource } = resolveApp(projectDir, key);
   const id = randomUUID(), token = randomBytes(32).toString("base64url");
+  const revision = extensionRevision(resource.path);
+  assetRevisionCache.set(pathKey(resource.path), { revision, checkedAt: Date.now() });
+  const definitionHash = binding(definition);
+  const asset = getOrCreateAssetCapability({ projectDir, projectId, key, packageId: definition.packageId, entry: definition.entry,
+    installedPath: resource.path, definitionHash, revision });
   connections.set(token, { id, token, instanceId: id, projectDir, projectId, key, packageId: definition.packageId,
-    installedPath: resource.path, definitionHash: binding(definition), controller: new AbortController(), expiresAt: Date.now() + idleGraceMs,
-    listeners: new Set(), uiTools: [], context: {}, calls: new Map(), activeRequests: 0, revision: extensionRevision(resource.path) });
+    installedPath: resource.path, definitionHash, controller: new AbortController(), expiresAt: Date.now() + idleGraceMs,
+    listeners: new Set(), uiTools: [], context: {}, calls: new Map(), activeRequests: 0, revision });
   if (!expiryTimer) { expiryTimer = setInterval(() => { for (const item of connections.values()) if (expired(item)) closeAppConnection(item.token); }, 30_000); expiryTimer.unref(); }
-  return { token, instanceId: id, definition, sourceUrl: `/api/apps/view/${id}/?projectId=${encodeURIComponent(projectId)}` };
+  return { token, instanceId: id, definition, sourceUrl: `/api/apps/view/${id}/?projectId=${encodeURIComponent(projectId)}`,
+    assetUrl: `/api/apps/assets/${asset.token}/` };
+}
+
+function getOrCreateAssetCapability(input: Omit<AppAssetCapability, "token" | "lastUsedAt">): AppAssetCapability {
+  for (const capability of assetCapabilities.values()) {
+    if (capability.projectDir === input.projectDir && capability.projectId === input.projectId && capability.key === input.key
+      && capability.installedPath === input.installedPath && capability.definitionHash === input.definitionHash && capability.revision === input.revision) {
+      capability.lastUsedAt = Date.now();
+      return capability;
+    }
+  }
+  if (assetCapabilities.size >= 512) {
+    const oldest = [...assetCapabilities.values()].sort((a, b) => a.lastUsedAt - b.lastUsedAt)[0];
+    if (oldest) assetCapabilities.delete(oldest.token);
+  }
+  const capability = { ...input, token: randomBytes(32).toString("base64url"), lastUsedAt: Date.now() };
+  assetCapabilities.set(capability.token, capability);
+  return capability;
+}
+
+export function getAppAssetCapability(token: string): AppAssetCapability {
+  const capability = assetCapabilities.get(token);
+  if (!capability) throw new AppUnavailable("App asset capability unavailable");
+  capability.lastUsedAt = Date.now();
+  try {
+    const cacheKey = pathKey(capability.installedPath), cached = assetRevisionCache.get(cacheKey), now = Date.now();
+    const revision = cached && now - cached.checkedAt < assetRevisionCacheMs ? cached.revision : extensionRevision(capability.installedPath);
+    // Cache reads must not extend the validation window: a steady stream of
+    // asset requests still needs to notice package changes.
+    if (!cached || now - cached.checkedAt >= assetRevisionCacheMs)
+      assetRevisionCache.set(cacheKey, { revision, checkedAt: now });
+    if (revision === capability.revision) return capability;
+  } catch {
+    assetCapabilities.delete(token);
+    throw new AppUnavailable("App assets changed or unavailable");
+  }
+  assetCapabilities.delete(token);
+  throw new AppUnavailable("App assets changed or unavailable");
 }
 export function getAppConnection(token: string): Connection {
   const connection = connections.get(token);
@@ -70,6 +120,11 @@ export function closeAppConnection(token: string): void {
 }
 export function invalidateAppConnections(packageId?: string, projectDir?: string, appKey?: string) {
   for (const connection of connections.values()) if ((!packageId || packageId === connection.packageId) && (!projectDir || projectDir === connection.projectDir) && (!appKey || appKey === connection.key)) closeAppConnection(connection.token);
+  for (const [token, capability] of assetCapabilities) if ((!packageId || packageId === capability.packageId)
+    && (!projectDir || projectDir === capability.projectDir) && (!appKey || appKey === capability.key)) {
+    assetCapabilities.delete(token);
+    assetRevisionCache.delete(pathKey(capability.installedPath));
+  }
 }
 export function assertAppPackageReloadable(packagePath: string): void {
   for (const view of connections.values()) if (pathKey(view.installedPath) === pathKey(packagePath)) {

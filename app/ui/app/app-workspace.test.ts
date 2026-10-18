@@ -4,6 +4,60 @@ import { effectScope, ref } from "vue";
 import { useAppWorkspace } from "./app-workspace.ts";
 import type { AppConnection, AppDefinition } from "./types.ts";
 
+test("concurrent catalog loads share one request, while later loads refresh the catalog", async t => {
+  let respond!: (response: Response) => void, requests = 0;
+  t.mock.method(globalThis, "fetch", () => {
+    requests++;
+    return new Promise<Response>(resolve => { respond = resolve; });
+  });
+  const scope = effectScope();
+  const workspace = scope.run(() => useAppWorkspace({ projectId: ref("one"), onActivate() {}, onEmpty() {} }))!;
+  try {
+    const first = workspace.loadApps(), duplicate = workspace.loadApps();
+    assert.equal(requests, 1);
+    respond(Response.json({ apps: [{ key: "first" }] }));
+    await Promise.all([first, duplicate]);
+    assert.equal(workspace.apps.value[0]!.key, "first");
+    const refresh = workspace.loadApps();
+    assert.equal(requests, 2);
+    respond(Response.json({ apps: [{ key: "updated" }] }));
+    await refresh;
+    assert.equal(workspace.apps.value[0]!.key, "updated");
+  } finally { scope.stop(); }
+});
+
+for (const returnToFirst of [false, true]) {
+  test(`catalog responses stay with their project after switching${returnToFirst ? " back" : ""}`, async t => {
+    const pending = new Map<string, Array<(response: Response) => void>>();
+    let requests = 0;
+    t.mock.method(globalThis, "fetch", (url: string | URL | Request) => {
+      requests++;
+      const project = new URL(String(url), "http://localhost").searchParams.get("projectId")!;
+      return new Promise<Response>(resolve => pending.set(project, [...(pending.get(project) ?? []), resolve]));
+    });
+    const projectId = ref("one"), scope = effectScope();
+    const workspace = scope.run(() => useAppWorkspace({ projectId, onActivate() {}, onEmpty() {} }))!;
+    try {
+      const first = workspace.loadApps();
+      projectId.value = "two";
+      const second = workspace.loadApps();
+      if (returnToFirst) projectId.value = "one";
+      assert.equal(requests, returnToFirst ? 3 : 2);
+      pending.get("two")![0]!(Response.json({ apps: [{ key: "two" }] }));
+      await second;
+      assert.deepEqual(workspace.apps.value.map(app => app.key), returnToFirst ? [] : ["two"]);
+      pending.get("one")![0]!(Response.json({ apps: [{ key: "stale-one" }] }));
+      await first;
+      if (returnToFirst) {
+        assert.deepEqual(workspace.apps.value.map(app => app.key), []);
+        pending.get("one")![1]!(Response.json({ apps: [{ key: "one" }] }));
+        await workspace.loadApps();
+      }
+      assert.deepEqual(workspace.apps.value.map(app => app.key), [returnToFirst ? "one" : "two"]);
+    } finally { scope.stop(); }
+  });
+}
+
 test("refresh confirms drafts, preserves the tab and replaces only its connection", async (t) => {
   const app = { key: "fixture:editor", enabled: true, available: true, renderer: "iframe" } as unknown as AppDefinition;
   const routes: string[] = []; let opened = 0, fail = false;

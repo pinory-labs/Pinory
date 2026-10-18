@@ -59,7 +59,7 @@ try {
       if (path === '/api/agent/' + sessionId) return json({ running: false, state: { isStreaming: false, isCompacting: false, thinkingLevel: 'off', steeringMode: 'one-at-a-time', followUpMode: 'one-at-a-time', sessionId, messageCount: 1, pendingMessageCount: 0 } });
       if (path === '/api/apps/open') {
         openedKey = request.postDataJSON().key;
-        return json({ token: 'standalone-token', instanceId: 'standalone-instance', definition: apps.find(app => app.key === openedKey), sourceUrl: '/standalone-fixture/' });
+        return json({ token: 'standalone-token', instanceId: 'standalone-instance', definition: apps.find(app => app.key === openedKey), sourceUrl: '/standalone-fixture/', assetUrl: '/standalone-fixture/' });
       }
       if (path === '/api/apps/mcp') return json({ contents: [{ uri: 'ui://fixture', mimeType: 'text/html;profile=mcp-app', text: '<!doctype html><html lang="zh-CN"><body style="font-family:system-ui;padding:24px"><h2>应用导航检查</h2></body></html>' }] });
       if (path === '/api/apps/close' || path === '/api/active-project') return json({ ok: true });

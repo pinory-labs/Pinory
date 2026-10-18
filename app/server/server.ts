@@ -102,7 +102,7 @@ import { createMessagePage, normalizeSessionPathMessages } from "./session-messa
 import { findEnabledExtensionUiPanel, resolveExtensionUiPanelMedia } from "../core/extension-ui-panels.ts";
 import { resolveExtensionPanelAsset } from "../core/extension-assets.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
-import { isAppViewPath, requiresApiAuthentication } from "./api-auth-policy.ts";
+import { isAppSandboxPath, requiresApiAuthentication } from "./api-auth-policy.ts";
 import { clearAuthCookie, createAuthCookie, readAuthCookie } from "./auth-cookie.ts";
 import { applyGitReviewAction, readGitReviewDiff, readGitReviewSummary, type GitReviewAction } from "../core/git-review.ts";
 import { emptyTurnReview, readLatestTurnReview, readLatestTurnReviewDiff } from "../core/turn-review.ts";
@@ -322,7 +322,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   if (rejectDisallowedWebHost(request, response, webAccess)) return;
 
   // Opaque App frames can load their assets, but cannot call host APIs directly.
-  if (request.headers.origin === "null" && pathname.startsWith("/api/") && !isAppViewPath(pathname)) {
+  if (request.headers.origin === "null" && pathname.startsWith("/api/") && !isAppSandboxPath(pathname)) {
     sendJson(response, 403, { error: "App frames must use the host adapter" }); return;
   }
 

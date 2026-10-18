@@ -6,7 +6,7 @@ import { resolveExtensionPanelEntry, resolveExtensionRuntimeEntry } from "../cor
 import { runExtensionConfigPanelProcess } from "../core/extension-config-panel.ts";
 import { agentDir } from "../core/paths.ts";
 import { isSettingsRecord } from "../core/extension-settings.ts";
-import { AppUnavailable, appMcp, notifyApp, appView, closeAppConnection, disconnectAppUi, getAppConnection, getAppConnectionById, invalidateAppConnections, openAppConnection, subscribeApp } from "../core/apps/service.ts";
+import { AppUnavailable, appMcp, notifyApp, appView, closeAppConnection, disconnectAppUi, getAppAssetCapability, getAppConnection, getAppConnectionById, invalidateAppConnections, openAppConnection, subscribeApp } from "../core/apps/service.ts";
 import { startExtensionWork, readExtensionWork, cancelExtensionWork, captureExtensionOrigin, releaseExtensionOrigin } from "../core/extension-ai.ts";
 import { callExtensionServerApi, callExtensionHttpApi } from "./extension-server-api.ts";
 import { appVisibleMcpTool } from "../shared/mcp-policy.ts";
@@ -38,6 +38,20 @@ export async function handleAppApi(options: {
         boundary: definition,
         onResourcesChanged: () => options.onResourcesChanged?.({ id: connection.projectId, path: connection.projectDir }) ?? Promise.resolve() });
       return true;
+    }
+    const cachedAsset = url.pathname.match(/^\/api\/apps\/assets\/([A-Za-z0-9_-]{32,64})\/(.*)$/);
+    if (cachedAsset && request.method === "GET") {
+      const capability = getAppAssetCapability(cachedAsset[1]!);
+      const asset = decodeURIComponent(cachedAsset[2]!);
+      if (asset && (asset.split(/[\\/]/).includes("..") || asset.startsWith("/") || asset.includes("\\"))) throw new Error("Invalid App asset path");
+      const { entryPath } = resolveExtensionPanelEntry(capability.installedPath, capability.entry);
+      const file = asset ? resolveExtensionPanelAsset(capability.installedPath, capability.entry, asset)
+        : { filePath: entryPath, contentType: "text/html; charset=utf-8" };
+      const cacheControl = asset && !/\.html?$/i.test(asset) ? "public, max-age=31536000, immutable" : "no-store";
+      response.writeHead(200, { "Content-Type": file.contentType, "Cache-Control": cacheControl, "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer", "Access-Control-Allow-Origin": "*",
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms allow-downloads" });
+      response.end(readFileSync(file.filePath)); return true;
     }
     const view = url.pathname.match(/^\/api\/apps\/view\/([a-zA-Z0-9-]+)\/(.*)$/);
     if (view && request.method === "GET") {

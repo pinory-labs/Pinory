@@ -363,7 +363,8 @@ async function mount() {
   const resource = await api("mcp", { method: "resources/read", params: { uri: props.connection.definition.resourceUri } });
   const content = resource.contents.find((item: any) => item.mimeType === "text/html;profile=mcp-app" && typeof item.text === "string");
   if (!content) throw new Error("MCP App UI resource is not HTML");
-  frame.value!.srcdoc = renderAppResource(content.text, new URL(props.connection.sourceUrl, location.origin).href, content._meta?.ui);
+  frame.value!.srcdoc = renderAppResource(content.text, new URL(props.connection.assetUrl, location.origin).href, content._meta?.ui,
+    new URL(props.connection.sourceUrl, location.origin).href);
 }
 watch(() => [props.dark, props.active, props.overlayOpen, props.menuOpen, props.navigation, props.refreshKey, props.sessionId, props.sessionPending, props.platform, props.presentation, props.mobileImmersive], refreshHostContext, { deep: true });
 watch(() => props.unavailable, value => { if (value && !invalidated.value && !props.transition) invalidate("应用已停用或更新"); });

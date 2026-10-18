@@ -2273,10 +2273,15 @@ export default defineComponent({
         sessions.value = bootstrapMatchesProject ? data.sessions : [];
         projectFiles.value = bootstrapMatchesProject ? data.files : [];
         activeSessionId.value = bootstrapMatchesProject ? data.sessions[0]?.id ?? "" : "";
-        await loadApps(initialProjectId);
         applyMessagePage({ messages: [], total: 0, limit: 0, hasMoreBefore: false });
         if (bootstrapMatchesProject) void refreshGitReview(initialProjectId);
-        await loadInitialProjectDetails(initialProjectId, bootstrapMatchesProject);
+        // The App catalog and the active session both read project-scoped data
+        // but do not depend on one another. Start them together so the first
+        // workspace can become interactive without waiting for two round trips.
+        await Promise.all([
+          loadApps(initialProjectId),
+          loadInitialProjectDetails(initialProjectId, bootstrapMatchesProject)
+        ]);
         enterBlankSessionIfEmptyProject();
         notice.value = data.health.ok
           ? `已连接 PiAgent ${data.health.piVersion ?? ""}，数据目录：${data.health.agentDir}`

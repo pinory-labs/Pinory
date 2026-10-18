@@ -10,12 +10,13 @@ function origins(value: unknown): string[] {
   });
 }
 /** Render resource metadata in the sandboxed document, including srcdoc views. */
-export function renderAppResource(html: string, baseUrl: string, metadata: { csp?: ResourceCsp } = {}): string {
+export function renderAppResource(html: string, baseUrl: string, metadata: { csp?: ResourceCsp } = {}, apiBaseUrl = baseUrl): string {
   const base = new URL(baseUrl); base.search = ""; base.hash = "";
-  if (!["http:", "https:"].includes(base.protocol)) throw new Error("Invalid App asset base");
-  const directory = new URL(".", base).href, business = new URL("_api/", directory).href;
+  const apiBase = new URL(apiBaseUrl); apiBase.search = ""; apiBase.hash = "";
+  if (!["http:", "https:"].includes(base.protocol) || !["http:", "https:"].includes(apiBase.protocol)) throw new Error("Invalid App asset base");
+  const directory = new URL(".", base).href, business = new URL("_api/", new URL(".", apiBase).href).href;
   const resources = [directory, ...origins(metadata.csp?.resourceDomains)].join(" ");
-  const connects = [business, ...origins(metadata.csp?.connectDomains)].join(" ");
+  const connects = [directory, business, ...origins(metadata.csp?.connectDomains)].join(" ");
   const frames = ["blob:", ...origins(metadata.csp?.frameDomains)].join(" ");
   const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
   const policy = `default-src 'none'; script-src 'nonce-${nonce}' ${resources}; style-src 'unsafe-inline' ${resources}; img-src data: blob: ${resources} ${business}; media-src blob: ${resources} ${business}; font-src ${resources}; connect-src ${connects}; frame-src ${frames}; object-src 'none'; base-uri ${base.origin} ${origins(metadata.csp?.baseUriDomains).join(" ")}; form-action 'none'`;

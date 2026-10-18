@@ -63,7 +63,7 @@ try {
       if (path === '/api/apps/open') {
         const key = request.postDataJSON().key, definition = apps.find(app => app.key === key);
         assert.ok(definition); opens++;
-        return json({ token: 'layout-token', instanceId: 'layout-instance', definition, sourceUrl: '/layout-fixture/' });
+        return json({ token: 'layout-token', instanceId: 'layout-instance', definition, sourceUrl: '/layout-fixture/', assetUrl: '/layout-fixture/' });
       }
       if (path === '/api/apps/mcp') return json({ contents: [{ uri: 'ui://fixture', mimeType: 'text/html;profile=mcp-app', text: '<!doctype html><html lang="zh-CN"><body style="font-family:system-ui;padding:24px"><h2>应用布局验证</h2><p>此页面只用于验证宿主布局。</p></body></html>' }] });
       if (path === '/api/apps/close' || path === '/api/active-project') return json({ ok: true });

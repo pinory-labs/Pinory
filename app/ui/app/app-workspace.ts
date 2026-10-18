@@ -32,8 +32,9 @@ export function useAppWorkspace(options: {
   const pinnedAppKeys = ref(new Set<string>());
   const appOrderKeys = ref<string[]>([]);
   const openingApps = new Map<string, Promise<boolean>>();
+  const appCatalogInFlight = new Map<string, { revision: number; promise: Promise<void> }>();
+  const appCatalogRequest = new Map<string, number>();
   let projectRevision = 0;
-  let appCatalogRequest = 0;
 
   const activeAppTab = computed(() => appTabs.value.find(tab => tab.definition.key === activeAppKey.value) ?? null);
   watch(activeProjectId, projectId => {
@@ -89,30 +90,40 @@ export function useAppWorkspace(options: {
     savePinnedAppKeys(keys);
   }
   function appIsPinned(app: AppDefinition) { return pinnedAppKeys.value.has(app.key); }
-  async function loadApps(projectId = activeProjectId.value) {
-    const request = ++appCatalogRequest;
-    if (!projectId) { apps.value = []; return; }
-    try {
-      const response = await fetch(`/api/apps/catalog?projectId=${encodeURIComponent(projectId)}`, { signal: AbortSignal.timeout(30_000) });
-      const data = await response.json() as { apps?: AppDefinition[]; error?: string };
-      if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
-      if (disposed || projectId !== activeProjectId.value || request !== appCatalogRequest) return;
-      apps.value = data.apps ?? [];
-      options.onCatalogLoaded?.();
-      appError.value = "";
-      for (const tab of appTabs.value) {
-        const current = apps.value.find((item) => item.key === tab.definition.key);
-        if (current && current.enabled && current.available && current.key === tab.definition.key) {
-          tab.definition = current;
-        } else if (!current || !current.enabled || !current.available || JSON.stringify(current) !== JSON.stringify(tab.definition)) {
-          tab.unavailable = true;
+  function loadApps(projectId = activeProjectId.value): Promise<void> {
+    if (!projectId) { apps.value = []; return Promise.resolve(); }
+    const existing = appCatalogInFlight.get(projectId);
+    if (existing?.revision === projectRevision) return existing.promise;
+    const request = (appCatalogRequest.get(projectId) ?? 0) + 1;
+    appCatalogRequest.set(projectId, request);
+    const loading = (async () => {
+      try {
+        const response = await fetch(`/api/apps/catalog?projectId=${encodeURIComponent(projectId)}`, { signal: AbortSignal.timeout(30_000) });
+        const data = await response.json() as { apps?: AppDefinition[]; error?: string };
+        if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
+        if (disposed || projectId !== activeProjectId.value || request !== appCatalogRequest.get(projectId)) return;
+        apps.value = data.apps ?? [];
+        options.onCatalogLoaded?.();
+        appError.value = "";
+        for (const tab of appTabs.value) {
+          const current = apps.value.find((item) => item.key === tab.definition.key);
+          if (current && current.enabled && current.available && current.key === tab.definition.key) {
+            tab.definition = current;
+          } else if (!current || !current.enabled || !current.available || JSON.stringify(current) !== JSON.stringify(tab.definition)) {
+            tab.unavailable = true;
+          }
         }
+      } catch (error) {
+        if (disposed || projectId !== activeProjectId.value || request !== appCatalogRequest.get(projectId)) return;
+        apps.value = [];
+        appError.value = error instanceof Error ? error.message : String(error);
       }
-    } catch (error) {
-      if (disposed || projectId !== activeProjectId.value || request !== appCatalogRequest) return;
-      apps.value = [];
-      appError.value = error instanceof Error ? error.message : String(error);
-    }
+    })();
+    appCatalogInFlight.set(projectId, { revision: projectRevision, promise: loading });
+    void loading.finally(() => {
+      if (appCatalogInFlight.get(projectId)?.promise === loading) appCatalogInFlight.delete(projectId);
+    });
+    return loading;
   }
   async function openApp(app: AppDefinition): Promise<boolean> {
     if (disposed || !app.available || !app.enabled || !activeProjectId.value) return false;

@@ -9,7 +9,7 @@ const root = mkdtempSync(join(tmpdir(), "pinory-app-rpc-"));
 process.env.PINORY_HOME = join(root, "home");
 mkdirSync(process.env.PINORY_HOME, { recursive: true });
 const { handleAppApi } = await import("./app-api.ts");
-const { openAppConnection, closeAppConnection, getAppConnection, invalidateAppConnections } = await import("../core/apps/service.ts");
+const { openAppConnection, closeAppConnection, getAppConnection, getAppAssetCapability, invalidateAppConnections } = await import("../core/apps/service.ts");
 const { setAppAvailable } = await import("../core/apps/registry.ts");
 const { writeProjectRuntimeSettings } = await import("../core/project-settings.ts");
 const { getSecurityRuntime, clearSecurityRuntime } = await import("../core/security/runtime.ts");
@@ -61,6 +61,59 @@ test("App RPC binds identity and project to the connection and rejects undeclare
   const expired = openAppConnection(directory, "p", "rpc-fixture:main");
   getAppConnection(expired.token).expiresAt = Date.now() - 1;
   assert.equal((await post(expired.token, { apiId: "echo", body: {} })).status, 410);
+});
+
+test("App static assets reuse a revision capability and advertise immutable caching", async t => {
+  const directory = project("asset-cache"); install(directory);
+  writeFileSync(join(directory, ".pi/apps/rpc-fixture/ui/app.js"), "export const fixture = true;");
+  const server = createServer((request, response) => { void handleAppApi({ request, response,
+    url: new URL(request.url!, "http://localhost"), findProject: id => id === "p" ? { id, path: directory } : undefined,
+    readBody: async () => ({}) }); });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => { invalidateAppConnections(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const first = openAppConnection(directory, "p", "rpc-fixture:main");
+  const second = openAppConnection(directory, "p", "rpc-fixture:main");
+  assert.equal(first.assetUrl, second.assetUrl);
+  const assetPath = `${new URL(first.assetUrl, origin).pathname}app.js`;
+  const response = await fetch(`${origin}${assetPath}`);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "public, max-age=31536000, immutable");
+  assert.equal(await response.text(), "export const fixture = true;");
+  const html = await fetch(new URL(first.assetUrl, origin));
+  assert.equal(html.status, 200);
+  assert.equal(html.headers.get("cache-control"), "no-store");
+  closeAppConnection(first.token); closeAppConnection(second.token);
+  const reopened = openAppConnection(directory, "p", "rpc-fixture:main");
+  assert.equal(reopened.assetUrl, first.assetUrl, "Closing the view must preserve its static cache");
+  writeFileSync(join(directory, ".pi/apps/rpc-fixture/ui/app.js"), "export const fixture = false;");
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const stale = await fetch(`${origin}${assetPath}`);
+  assert.equal(stale.status, 410);
+  const updated = openAppConnection(directory, "p", "rpc-fixture:main");
+  assert.notEqual(updated.assetUrl, first.assetUrl);
+  const fresh = await fetch(new URL(`${updated.assetUrl}app.js`, origin));
+  assert.equal(await fresh.text(), "export const fixture = false;");
+  invalidateAppConnections("rpc-fixture", directory);
+  assert.equal((await fetch(new URL(`${updated.assetUrl}app.js`, origin))).status, 410);
+});
+
+test("frequent App asset reads do not postpone package revision validation", t => {
+  const directory = project("asset-validation"); install(directory);
+  const file = join(directory, ".pi/apps/rpc-fixture/ui/app.js");
+  writeFileSync(file, "initial");
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  t.after(() => invalidateAppConnections());
+  const opened = openAppConnection(directory, "p", "rpc-fixture:main");
+  const token = opened.assetUrl.split("/")[4]!;
+  for (let index = 0; index < 3; index++) {
+    now += 80;
+    assert.ok(getAppAssetCapability(token));
+  }
+  writeFileSync(file, "updated contents");
+  now += 80;
+  assert.throws(() => getAppAssetCapability(token), /changed or unavailable/);
 });
 
 // This starts a real extension Worker; concurrent package builds in the full
