@@ -639,6 +639,7 @@ export default defineComponent({
     const isSavingCapabilityModels = ref(false);
     const composerPopoverAnchor = ref<HTMLElement | null>(null);
     const isStreaming = ref(false);
+    const isSubmittingPrompt = ref(false);
     const isStoppingGeneration = ref(false);
     const expandedCompletedProcessTurns = ref<Record<string, boolean>>({});
     const completedTurnDurations = ref<Record<string, number>>({});
@@ -2280,15 +2281,23 @@ export default defineComponent({
         notice.value = data.health.ok
           ? `已连接 PiAgent ${data.health.piVersion ?? ""}，数据目录：${data.health.agentDir}`
           : `PiAgent 状态：${data.health.status}`;
-        await Promise.all([loadModels(), loadModelsConfig()]);
-        await Promise.all([
-          loadRuntimeState(),
-          loadResources(),
-          loadSkills(),
-          loadConfigSummary(),
-          loadPromptFiles()
-        ]);
-        await loadTools();
+        // Models and runtime state are needed to send the first prompt. The
+        // extension catalogs and prompt library are read-only side-panel data;
+        // load them after the first screen is available so startup is not
+        // blocked by scanning every installed App/Skill.
+        await Promise.all([loadModels(), loadModelsConfig(), loadRuntimeState()]);
+        window.setTimeout(() => {
+          void Promise.all([
+            loadResources(),
+            loadSkills(),
+            loadConfigSummary(),
+            loadPromptFiles(),
+            loadTools()
+          ]).catch(() => {
+            // Catalog refresh errors are shown when the relevant panel opens;
+            // they must not delay the initial workspace.
+          });
+        }, 0);
       } catch (error) {
         notice.value = `初始化失败：${error instanceof Error ? error.message : String(error)}`;
       }
@@ -3840,6 +3849,7 @@ export default defineComponent({
       agentPhase.value = null;
       endStreamingDisplay();
       settleGenerationStop();
+      isSubmittingPrompt.value = false;
       isStreaming.value = false;
       isCompacting.value = false;
       isLoadingEarlierMessages.value = false;
@@ -4171,7 +4181,7 @@ export default defineComponent({
           viewRevision
         });
         if (!isCurrentRuntimeView(sessionId, viewRevision)) return;
-        if (isSettledMessagePageReady(page, minimumMessageCount, expectedPersistedUserClientIds)) {
+        if (isSettledMessagePageReady(page, minimumMessageCount, expectedPersistedUserClientIds, fallbackMessages)) {
           applyMessagePage(page, "replace", true);
           clearResolvedPendingMessages();
           return;
@@ -5049,30 +5059,54 @@ export default defineComponent({
         deletingSessionId.value = null;
         return;
       }
-      const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionPath: session.path })
-      });
-      if (!response.ok) {
-        const data = (await response.json()) as { error?: string };
-        notice.value = `删除会话失败：${data.error ?? `HTTP ${response.status}`}`;
-        return;
-      }
-      sessions.value = sessions.value.filter((item) => item.id !== sessionId);
+      const projectId = activeProjectId.value;
+      const previousSessions = [...sessions.value];
+      const previousActiveSessionId = activeSessionId.value;
+      const nextSessions = sessions.value.filter((item) => item.id !== sessionId);
+
+      // Remove it from the visible list before waiting on disk cleanup. This
+      // keeps the sidebar and active view responsive even when the trash
+      // directory contains many old archives.
+      sessions.value = nextSessions;
       deletingSessionId.value = null;
       if (activeSessionId.value === sessionId) {
-        activeSessionId.value = visibleSessions.value[0]?.id ?? sessions.value[0]?.id ?? "";
+        activeSessionId.value = nextSessions[0]?.id ?? "";
         const nextSession = sessions.value.find((item) => item.id === activeSessionId.value);
         if (nextSession) {
-          await loadMessages(nextSession);
+          messages.value = [];
+          resetMessageWindow();
+          void loadMessages(nextSession).catch((error) => {
+            if (activeSessionId.value === nextSession.id) notice.value = `加载会话失败：${error instanceof Error ? error.message : String(error)}`;
+          });
         } else {
           messages.value = [];
           resetMessageWindow();
         }
       }
-      await loadProjectSessions(activeProjectId.value, false);
-      notice.value = "会话已删除。";
+      notice.value = "正在删除会话…";
+
+      try {
+        const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionPath: session.path })
+        });
+        if (!response.ok) {
+          const data = (await response.json().catch(() => ({}))) as { error?: string };
+          throw new Error(data.error ?? `HTTP ${response.status}`);
+        }
+        notice.value = "会话已删除。";
+      } catch (error) {
+        if (activeProjectId.value === projectId) {
+          sessions.value = previousSessions;
+          if (previousActiveSessionId && activeSessionId.value !== previousActiveSessionId) {
+            activeSessionId.value = previousActiveSessionId;
+            const previousSession = previousSessions.find((item) => item.id === previousActiveSessionId);
+            if (previousSession) void loadMessages(previousSession).catch(() => undefined);
+          }
+        }
+        notice.value = `删除会话失败：${error instanceof Error ? error.message : String(error)}`;
+      }
     }
 
     function toggleSidebar() {
@@ -7372,6 +7406,7 @@ export default defineComponent({
         await sendSteer();
         return;
       }
+      if (isSubmittingPrompt.value) return;
       const rawMessage = buildPromptMessage();
       if (!rawMessage && selectedCapabilities.value.length === 0) return;
       const submittedDraft = captureComposerDraft();
@@ -7382,31 +7417,56 @@ export default defineComponent({
         && activeProjectId.value === submissionProjectId;
       cancelBackgroundMessageLoad();
       if (!ensureModelReady()) return;
+      isSubmittingPrompt.value = true;
+      notice.value = "正在准备发送…";
       const promptModel = snapshotPromptModelSelection(sendModel.value);
       closeComposerPopovers();
       const pendingAttachments = submittedDraft.attachments;
-      const preparedMessage: PreparedPromptMessage = rawMessage
-        ? await preparePromptMessageForSend(rawMessage, promptModel)
-        : { message: "", images: [], optimizedCount: 0, skippedCount: 0, recentMediaCount: 0 };
-      if (!isSubmissionCurrent()) return;
+      let preparedMessage: PreparedPromptMessage;
+      try {
+        preparedMessage = rawMessage
+          ? await preparePromptMessageForSend(rawMessage, promptModel)
+          : { message: "", images: [], optimizedCount: 0, skippedCount: 0, recentMediaCount: 0 };
+      } catch (error) {
+        isSubmittingPrompt.value = false;
+        if (isSubmissionCurrent()) notice.value = `发送准备失败：${error instanceof Error ? error.message : String(error)}`;
+        return;
+      }
+      if (!isSubmissionCurrent()) {
+        isSubmittingPrompt.value = false;
+        return;
+      }
       const message = preparedMessage.message;
       let preparedCapabilities: PreparedCapability[];
       try {
         preparedCapabilities = await prepareCapabilitiesForSend(submittedDraft);
       } catch (error) {
+        isSubmittingPrompt.value = false;
         if (isSubmissionCurrent()) notice.value = `能力准备失败：${error instanceof Error ? error.message : String(error)}`;
         return;
       }
-      if (!isSubmissionCurrent()) return;
+      if (!isSubmissionCurrent()) {
+        isSubmittingPrompt.value = false;
+        return;
+      }
       const clientIds = createClientTurnIds();
       const editTargetId = pendingEditTargetId.value;
       const promptTargetId = !isBlankSession.value ? editTargetId ?? activeLeafId.value : null;
       const existingSessionId = activeSessionId.value;
       let dispatchedSessionId = existingSessionId;
       const compressForPrompt = compressOldToolResults.value;
-      if (editTargetId && existingSessionId && !isBlankSession.value) {
-        await loadContext(existingSessionId, editTargetId, { syncModelSelection: false });
-        if (!isSubmissionCurrent()) return;
+      if (editTargetId && existingSessionId && !isBlankSession.value && activeLeafId.value !== editTargetId) {
+        try {
+          await loadContext(existingSessionId, editTargetId, { syncModelSelection: false });
+        } catch (error) {
+          isSubmittingPrompt.value = false;
+          if (isSubmissionCurrent()) notice.value = `上下文准备失败：${error instanceof Error ? error.message : String(error)}`;
+          return;
+        }
+        if (!isSubmissionCurrent()) {
+          isSubmittingPrompt.value = false;
+          return;
+        }
       }
       const localDisplayMessage = submittedDraft.capabilities.length > 0
         ? `${submittedDraft.capabilities.map((item) => `${capabilityDisplayPrefix(item.kind)} · ${item.label}`).join(" + ")}${rawMessage ? `\n\n${rawMessage}` : ""}`
@@ -7468,7 +7528,9 @@ export default defineComponent({
           if (isSubmissionCurrent()) pendingEditTargetId.value = null;
         }
         if (isSubmissionCurrent()) notice.value = formatPreparedPromptNotice(preparedMessage, `已发送，模型：${promptModel.label || "未配置"}`);
+        isSubmittingPrompt.value = false;
       } catch (error) {
+        isSubmittingPrompt.value = false;
         if (!isSubmissionCurrent()) {
           restoreRejectedDraft(dispatchedSessionId, submittedDraft);
           return;
@@ -7938,6 +8000,7 @@ export default defineComponent({
       isSidebarVisible,
       isThinkingDropdownOpen,
       isStreaming,
+      isSubmittingPrompt,
       isStoppingGeneration,
       assistantSpeechText,
       toggleMessageSpeech,

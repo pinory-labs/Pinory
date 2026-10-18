@@ -809,7 +809,7 @@
               </div>
             </div>
             <div
-              v-if="securityPendingCount || securityApprovalNotice || secretApprovalNotice || turnPlan || isStreaming || activeBackgroundMediaTask"
+              v-if="securityPendingCount || securityApprovalNotice || secretApprovalNotice || turnPlan || isSubmittingPrompt || isStreaming || activeBackgroundMediaTask"
               ref="composerStatusStack"
               class="composer-status-stack"
               :class="{ muted: showJumpToBottom && !securityPendingCount && !secretApprovalNotice, 'with-approvals': securityPendingCount > 0 }"
@@ -854,6 +854,11 @@
                 <span class="composer-live-spinner" aria-hidden="true"></span>
                 <strong>{{ activeBackgroundMediaTaskLabel }}</strong>
                 <span>完成后自动继续</span>
+              </div>
+              <div v-if="isSubmittingPrompt" class="composer-live-status composer-submit-status" role="status">
+                <span class="composer-live-spinner" aria-hidden="true"></span>
+                <strong>正在准备发送</strong>
+                <span>正在整理消息和会话上下文</span>
               </div>
               <div v-if="isStreaming" class="composer-live-status">
                 <span class="composer-live-spinner" aria-hidden="true"></span>
@@ -946,7 +951,9 @@
                   </svg>
                   <span>{{ isStoppingGeneration ? '停止中' : '停止' }}</span>
                 </button>
-                <button v-else class="send-button" type="submit">发送</button>
+                <button v-else class="send-button" type="submit" :disabled="isSubmittingPrompt">
+                  {{ isSubmittingPrompt ? '准备中' : '发送' }}
+                </button>
               </div>
             </div>
             <div class="composer-footer">

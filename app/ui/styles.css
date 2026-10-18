@@ -6534,6 +6534,16 @@ textarea {
   border-color: var(--ui-accent-strong);
 }
 
+.send-button:disabled {
+  opacity: .72;
+  cursor: wait;
+}
+
+.send-button:disabled:hover {
+  background: var(--ui-accent);
+  border-color: var(--ui-accent);
+}
+
 .stop-inline-button {
   display: inline-flex;
   align-items: center;

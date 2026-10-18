@@ -38,14 +38,34 @@ export function unpersistedUserClientMessageIds(messages: readonly ChatMessage[]
 
 export function hasPersistedUserClientMessageIds(
   messages: readonly ChatMessage[],
-  expectedClientMessageIds: readonly string[]
+  expectedClientMessageIds: readonly string[],
+  expectedMessages: readonly ChatMessage[] = []
 ): boolean {
   if (expectedClientMessageIds.length === 0) return true;
   const remaining = new Set(expectedClientMessageIds);
+  const persistedUsers = messages.filter((message) => persistedUserEntryId(message));
   for (const message of messages) {
     if (!persistedUserEntryId(message)) continue;
     const clientMessageId = message.clientMessageId?.trim() ?? "";
     if (clientMessageId) remaining.delete(clientMessageId);
+  }
+  // Some session readers have already persisted the user entry but omit the
+  // client correlation field. Match those entries by the exact submitted
+  // text, while requiring a real entry id and using each entry only once.
+  if (remaining.size > 0 && expectedMessages.length > 0) {
+    const used = new Set<string>();
+    for (const expected of expectedMessages) {
+      const clientMessageId = expected.clientMessageId?.trim() ?? "";
+      if (!clientMessageId || !remaining.has(clientMessageId) || expected.role !== "user") continue;
+      const candidate = persistedUsers.find((message) =>
+        !used.has(message.id)
+        && message.clientMessageId?.trim() !== clientMessageId
+        && message.text === expected.text
+      );
+      if (!candidate) continue;
+      used.add(candidate.id);
+      remaining.delete(clientMessageId);
+    }
   }
   return remaining.size === 0;
 }
@@ -53,11 +73,12 @@ export function hasPersistedUserClientMessageIds(
 export function isSettledMessagePageReady(
   page: MessagePage | null,
   minimumTotal: number,
-  expectedClientMessageIds: readonly string[]
+  expectedClientMessageIds: readonly string[],
+  expectedMessages: readonly ChatMessage[] = []
 ): page is MessagePage {
   return page !== null
     && page.total >= minimumTotal
-    && hasPersistedUserClientMessageIds(page.messages, expectedClientMessageIds);
+    && hasPersistedUserClientMessageIds(page.messages, expectedClientMessageIds, expectedMessages);
 }
 
 export function buildConversationTurnProjection(

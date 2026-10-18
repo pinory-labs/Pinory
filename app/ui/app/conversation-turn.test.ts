@@ -64,6 +64,18 @@ test("accepts a settled paginated page only after the current user turn is persi
   assert.equal(isSettledMessagePageReady(completePage, 121, ["client-current"]), true);
 });
 
+test("accepts a persisted user entry when the reader omitted its client id", () => {
+  const localMessage = message("local-user-1", "user", { clientMessageId: "client-current", text: "hello" });
+  const page = {
+    messages: [message("user-current", "user", { entryId: "entry-user-current", text: "hello" })],
+    total: 1,
+    limit: 100,
+    hasMoreBefore: false
+  };
+
+  assert.equal(isSettledMessagePageReady(page, 1, ["client-current"], [localMessage]), true);
+});
+
 test("projects one assistant header and footer across a tool loop", () => {
   const messages = [
     message("u1", "user"),

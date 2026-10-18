@@ -2329,7 +2329,16 @@ async function deleteSessionFile(sessionId: string, filePath: string): Promise<s
   renameSync(resolvedSession, targetPath);
   await invalidateSessionPathCache(sessionId);
   await invalidateSessionPathCache(basename(resolvedSession, ".jsonl"));
-  pruneSessionTrash(sessionTrashDir);
+  // Retention cleanup can scan and unlink many archives. Keep the delete
+  // response focused on moving the requested session; cleanup runs after the
+  // current event loop turn and never changes the result of this request.
+  setTimeout(() => {
+    try {
+      pruneSessionTrash(sessionTrashDir);
+    } catch (error) {
+      console.warn("Could not prune session trash in background:", error);
+    }
+  }, 0);
   return targetPath;
 }
 
@@ -2378,9 +2387,11 @@ function serveStatic(pathname: string, response: ServerResponse): void {
 
   try {
     const data = readFileSync(filePath);
+    const isVersionedAsset = normalized.startsWith("assets/")
+      && /-[A-Za-z0-9]{6,}\.[^/]+$/.test(normalized);
     response.writeHead(200, {
       "Content-Type": contentType(filePath),
-      "Cache-Control": "no-cache"
+      "Cache-Control": isVersionedAsset ? "public, max-age=31536000, immutable" : "no-cache"
     });
     response.end(data);
   } catch {
