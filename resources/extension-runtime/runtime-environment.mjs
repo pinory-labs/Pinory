@@ -80,7 +80,10 @@ function ensureRuntimeCommands(layout) {
     }
     if (executable && process.platform !== "win32") chmodSync(target, 0o755);
   };
-  const source = dirname(fileURLToPath(import.meta.url));
+  // Bundling moves import.meta.url into build/server. Release resources keep
+  // their stable installation path; an isolated SDK worker uses its own mount.
+  const resources = join(layout.root, "resources", "extension-runtime");
+  const source = existsSync(join(resources, "runtime-command.mjs")) ? resources : dirname(fileURLToPath(import.meta.url));
   for (const name of ["runtime-command.mjs", "runtime-manager.mjs"]) update(name, readFileSync(join(source, name), "utf8"));
   for (const name of ["python", "python3", "pip", "pip3"]) {
     update(name, `#!/bin/sh\nexec node "$(dirname "$0")/runtime-command.mjs" ${name} "$@"\n`, true);
