@@ -95,6 +95,8 @@ PI_SKIP_VERSION_CHECK
 
 镜像以 Node.js 为基础，不直接安装系统 Python。启动时将镜像的 Node 注册到共享 `runtime`；Python 在业务首次需要时校验下载，Agent、App 和插件复用同一套兼容解释器。扩展依赖仍私有隔离，规则见 [多语言运行环境](runtime-environments.md)。同级的 `runtime` 和 `userdata` 分别保存运行组件与用户数据，更新镜像保留两者。
 
+远程桌面只提取 Debian 包中的 `xfsettingsd` 守护进程及默认配置，保留许可证并检查动态库，不安装会间接引入系统 Python 的邮件辅助工具。构建会检查镜像中没有 `/usr/bin/python3`。
+
 内置浏览器在 Linux x64/Docker 中使用 fingerprint-chromium 时，首次确认安装会将校验后的固定版本写入 `/app/runtime/browsers/fingerprint-chromium`。严格 Runner 只读挂载安装级运行组件，Profile 使用可写的扩展数据层，不在项目中另建 runtime。没有显示服务时省略 `headed` 保持无头；显式 `headed=true` 按 Pinory Browser Display 启动会话独立的 TigerVNC/Xfce，无需物理屏幕。容器内受 Runner 管理的 Chromium 使用 `--no-sandbox`，执行边界由外层容器提供；不能由此宣称 Chromium 自身 sandbox 已启用。
 
 浏览器启动前会验证继承临时目录创建的 `0700` 测试目录没有 group/other 权限位。NAS 挂载或 ACL 将权限扩展为 `0705` 时，仅 Chromium 子进程的 `TMPDIR`、`TEMP`、`TMP` 自动切换到 `/tmp/pinory-browser-<uid>`；Pinory、Agent、Skill 和其他插件仍使用 `/data/runtime-home/Temp`。可通过 `PINORY_BROWSER_TMP_DIR` 指定其他浏览器专用目录，但目录无法保持严格权限时启动会明确失败。Profile 不会移到 `/tmp`。
