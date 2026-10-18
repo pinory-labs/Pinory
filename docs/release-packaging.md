@@ -297,6 +297,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-nas.ps1
 Remove-Item Env:PINORY_NAS_PASSWORD
 ```
 
+The fixed NAS updater uses the `pinory` service and container name. On the former
+single-service `piagentui` installation, it renames those two compose entries
+while replacing the image. The NAS hostname (`fnos`), deployment directory,
+image tag, environment file, and volume mappings retain their existing values.
+The previous container stays stopped until the new container passes validation;
+on failure the updater restores the previous compose configuration and image.
+
+The updater keeps WSL running throughout the operation so its temporary export
+and credentials survive between commands. It verifies the uploaded archive's
+SHA-256, the image config ID from the save manifest (compatible with classic and
+containerd image stores), source revision, recreated container, volume mappings,
+health endpoint, and served frontend assets. The source revision label is applied
+after stable OS dependencies so a new revision does not reinstall them.
+
 An existing SSH key can be used instead of a password. `SshIdentityFile` is a
 path inside the selected WSL distribution. Root SSH needs no `sudo`; other
 key-authenticated accounts must already have passwordless Docker deployment
