@@ -27,7 +27,7 @@ App 自己声明并携带代码、构建后的 UI、资产和运行依赖。推�
 
 安装到哪个作用域不改变依赖规则。后端运行依赖必须随包携带，或声明锁文件由统一环境机制准备到该扩展的私有数据；不能依赖 Node 恰好从 Pinory 父目录找到 `node_modules`。前端 SDK、框架和样式构建为包内浏览器资产。运行时使用注入的 `context.packageDir` 定位包资产，使用 `context.pinory.data` 读取分配的数据目录，不从入口文件层数推导宿主或项目目录。
 
-后端语言不限定 JavaScript。直接 stdio 服务只要真实支持 MCP `2026-07-28`，可使用任意语言；包也可选择新版协议薄适配层调用 Python 或原生业务程序。Node/Python 的便携优先、系统回退、自动下载、`environment` 声明及私有依赖合同见 [多语言运行环境](runtime-environments.md)。完整的 [Python/原生示例](examples/polyglot-app/README.md) 可独立复制、构建和发布，不自动增加常用应用。
+后端语言不限定 JavaScript。直接 stdio 服务只要真实支持 MCP `2026-07-28`，可使用任意语言；包也可选择新版协议薄适配层调用 Python 或原生业务程序。Node/Python 的共享运行时、自动下载、`environment` 声明及私有依赖合同见 [多语言运行环境](runtime-environments.md)。完整的 [Python/原生示例](examples/polyglot-app/README.md) 可独立复制、构建和发布，不自动增加常用应用。
 
 `resources/extension-runtime/` 是 Pinory 源码树中的共享 SDK 实现位置，不是已发布的 npm 包，也不是 App 安装后的导入路径。使用这些可选 helper 时，发布构建须将所需实现打入安装包。内置 App 的源码构建可引用仓库共享实现，但成品与其它 App 遵守同一规则：不能保留指向宿主源码树的导入。宿主能力优先使用注入的 `context.pinory`，无需导入宿主源码。宿主不改写错误导入、不另设 App 专用运行库、不为某个包补路径别名。
 

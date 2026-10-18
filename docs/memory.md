@@ -18,7 +18,7 @@ resources\extensions\mempalace
 resources\extensions\mempalace\vendor
 ```
 
-Python 解释器不属于 MemPalace 插件目录。便携启动时由 `runtime\python` 提供；没有便携 runtime 时使用系统 PATH 里的 Python。MemPalace 插件通过自己的 launcher 加载 `vendor\Lib\site-packages` 里的包依赖。
+Python 解释器不属于 MemPalace 插件目录。插件、App 和 Agent 统一使用 `runtime\python`，没有兼容版本时由受管机制校验下载。MemPalace 插件通过自己的 launcher 加载 `vendor\Lib\site-packages` 里的包依赖。
 
 ## 数据目录
 

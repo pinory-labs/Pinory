@@ -6,6 +6,7 @@ import {
 import { authorizeExecutionAsync } from "../execution-policy.ts";
 import { getSecurityRuntime } from "./runtime.ts";
 import { ExecutionRunner } from "./runner.ts";
+import { createPinoryEnvironment } from "../runtime-env.ts";
 
 export type PinoryShellKind = "bash" | "powershell";
 
@@ -50,9 +51,7 @@ export function createPinoryBashOperations(options: {
           ...request,
           principal: authorization.request.principal,
           authorization,
-          env: execution.env
-            ? Object.fromEntries(Object.entries(execution.env).filter((entry): entry is [string, string] => entry[1] !== undefined))
-            : undefined,
+          env: Object.fromEntries(Object.entries(createPinoryEnvironment(execution.env)).filter((entry): entry is [string, string] => entry[1] !== undefined)),
           signal: controller.signal,
           onData: execution.onData
         });
@@ -84,5 +83,5 @@ function powershellRequest(command: string, cwd: string) {
       shell: false as const
     };
   }
-  return { executable: "sh", arguments: ["-lc", command], cwd, shell: false as const };
+  return { executable: "sh", arguments: ["-c", command], cwd, shell: false as const };
 }

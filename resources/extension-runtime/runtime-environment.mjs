@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
-import { delimiter, join, resolve } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 // Shared by launchers, Core, maintenance and tests. No dependency on Core or cwd.
 export function resolveRuntimeLayout(installationRoot, env = process.env) {
@@ -36,7 +37,10 @@ export function runtimeEnvironment(layout, env = process.env) {
   const entries = [join(runtime, "tools", "bin"), join(root, "resources", "tools", process.platform, "bin"),
     ...(win ? [join(git, "cmd")] : [join(git, "bin")]),
     join(runtime, "python"), join(runtime, "python", win ? "Scripts" : "bin"),
-    join(runtime, "node"), ...(win ? [] : [join(runtime, "node", "bin")]), ...managed("python"), ...managed("node")].filter(existsSync);
+    join(runtime, "node"), ...(win ? [] : [join(runtime, "node", "bin")]), ...managed("python"), ...managed("node"),
+    join(runtime, "commands"),
+    // Additional manually supplied tools (for example Go) share the runtime root.
+    ...(existsSync(runtime) ? readdirSync(runtime).filter(name => !["tools", "git", "node", "python", "commands"].includes(name)).map(name => join(runtime, name, "bin")) : [])].filter(entry => entry === join(runtime, "commands") || existsSync(entry));
   return { ...env, PINORY_HOME: home, PINORY_RUNTIME_DIR: runtime, PINORY_RUNTIME_HOME: runtimeHome,
     PINORY_CACHE_DIR: cache, PINORY_RESOURCES_DIR: join(root, "resources"),
     PI_CODING_AGENT_DIR: agent, PI_CODING_AGENT_SESSION_DIR: join(agent, "sessions"),
@@ -58,4 +62,28 @@ export function ensureRuntimeLayout(layout) {
   for (const directory of [layout.agent, join(layout.agent, "sessions"), layout.cache, layout.state,
     layout.logs, join(layout.runtimeHome, "Temp"),
     ...(process.platform === "win32" ? [join(layout.runtimeHome, "AppData", "Local"), join(layout.runtimeHome, "AppData", "Roaming")] : [])]) mkdirSync(directory, { recursive: true });
+  ensureRuntimeCommands(layout);
+}
+
+// Shell commands and extensions use the same lazy, verified Python resolver.
+// Keep the dispatcher self-contained so read-only runtime mounts also work in
+// an execution sandbox. Missing runtimes there fail without escaping to host.
+function ensureRuntimeCommands(layout) {
+  const directory = join(layout.runtime, "commands");
+  mkdirSync(directory, { recursive: true });
+  const update = (name, content, executable = false) => {
+    const target = join(directory, name);
+    if (!existsSync(target) || readFileSync(target, "utf8") !== content) {
+      const stage = `${target}.${process.pid}.new`;
+      writeFileSync(stage, content);
+      renameSync(stage, target);
+    }
+    if (executable && process.platform !== "win32") chmodSync(target, 0o755);
+  };
+  const source = dirname(fileURLToPath(import.meta.url));
+  for (const name of ["runtime-command.mjs", "runtime-manager.mjs"]) update(name, readFileSync(join(source, name), "utf8"));
+  for (const name of ["python", "python3", "pip", "pip3"]) {
+    update(name, `#!/bin/sh\nexec node "$(dirname "$0")/runtime-command.mjs" ${name} "$@"\n`, true);
+    if (process.platform === "win32") update(`${name}.cmd`, `@echo off\r\n"${process.execPath}" "%~dp0runtime-command.mjs" ${name} %*\r\nexit /b %errorlevel%\r\n`);
+  }
 }

@@ -13,11 +13,9 @@ services:
       - "30143:30143"
     volumes:
       - ./docker-data/userdata:/data
-      - pinory-runtime:/app/runtime
+      - ./docker-data/runtime:/app/runtime
     environment:
       PINORY_HOME: /data
       PINORY_RUNTIME_DIR: /app/runtime
       PINORY_HOST: 0.0.0.0
       PINORY_PORT: "30143"
-volumes:
-  pinory-runtime:

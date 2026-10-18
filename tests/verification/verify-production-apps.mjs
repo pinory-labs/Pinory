@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { verificationTemp as tmpdir } from "./context.mjs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 // Use an isolated release layout locally, or the final image filesystem during Docker build.
@@ -13,6 +13,11 @@ const temporary = mkdtempSync(join(tmpdir(), "pinory-production-apps-"));
 const argument = process.argv.indexOf("--runtime-root");
 const runtime = argument < 0 ? join(temporary, "release") : resolve(process.argv[argument + 1]);
 const home = join(temporary, "home"), projectDir = join(home, "project");
+// A Node-only release must not borrow a system interpreter or download one
+// while opening its first App. Register the bootstrap distribution explicitly.
+mkdirSync(join(temporary, "runtime"));
+symlinkSync(process.platform === "win32" ? dirname(process.execPath) : dirname(dirname(process.execPath)),
+  join(temporary, "runtime", "node"), process.platform === "win32" ? "junction" : "dir");
 let child, output = "";
 const verifyUi = process.argv.includes("--verify-ui");
 try {

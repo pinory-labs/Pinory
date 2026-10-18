@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import { verificationTemp, isolatedEnvironment } from "../verification/context.mjs";
-import { resolveRuntimeLayout, runtimeEnvironment } from "../../resources/extension-runtime/runtime-environment.mjs";
+import { ensureRuntimeLayout, resolveRuntimeLayout, runtimeEnvironment } from "../../resources/extension-runtime/runtime-environment.mjs";
 import { executeProcess, prepareExtensionEnvironment, resolveLanguageRuntime, withRuntimeLock } from "../../resources/extension-runtime/runtime-manager.mjs";
 
 const temporary = mkdtempSync(join(verificationTemp(), "extension-environments-"));
@@ -32,8 +32,32 @@ test("portable selection validates execution/version; an invalid explicit execut
   const portable = await resolveLanguageRuntime({ language: "node", version: ">=22.21.1", layout, env });
   assert.equal(portable.source, "portable");
   await assert.rejects(resolveLanguageRuntime({ language: "node", executable: join(temporary, "missing.exe"), layout, env }), /Configured node executable/);
-  const system = await resolveLanguageRuntime({ language: "node", version: ">=22.21.1", layout: { ...layout, runtime: join(temporary, "empty-runtime") }, env: { ...env, PATH: resolve(process.execPath, "..") } });
-  assert.equal(system.source, "system");
+  await assert.rejects(resolveLanguageRuntime({ language: "node", version: ">=22.21.1", layout: { ...layout, runtime: join(temporary, "empty-runtime") },
+    env: { ...env, PATH: resolve(process.execPath, "..") }, download: async () => { throw new Error("Managed download required"); } }), /Managed download required/);
+});
+
+test("Agent shell Python and App/plugin preparation execute the same shared interpreter and preserve stdin and exit status", async () => {
+  const layout = resolveRuntimeLayout(installation, { PINORY_HOME: join(temporary, "shell-home"), PINORY_RUNTIME_DIR: join(temporary, "shared-runtime") });
+  mkdirSync(layout.runtime, { recursive: true });
+  const original = resolveRuntimeLayout(installation);
+  for (const language of ["python", "node"]) symlinkSync(join(original.runtime, language), join(layout.runtime, language), "junction");
+  ensureRuntimeLayout(layout);
+  const env = runtimeEnvironment(layout, process.env);
+  const prepared = await prepareExtensionEnvironment({ command: "python3", args: [], packageRoot: temporary, layout, env });
+  const shell = process.platform === "win32" ? process.env.ComSpec : "/bin/sh";
+  const script = join(temporary, "shared worker.py");
+  writeFileSync(script, "import sys;print(sys.executable);print(sys.stdin.read());sys.exit(7)");
+  const { spawnSync } = await import("node:child_process");
+  const run = spawnSync(shell, process.platform === "win32" ? ["/d", "/c", `python3 "${script}"`] : ["-c", `python3 '${script}'`], {
+    env, input: "shared runtime input", encoding: "utf8", timeout: 30000, windowsHide: true, windowsVerbatimArguments: true
+  });
+  assert.equal(run.status, 7, run.stderr);
+  const [interpreter, input] = run.stdout.trim().split(/\r?\n/);
+  assert.equal(realpathSync(interpreter), realpathSync(prepared.executable));
+  assert.equal(input, "shared runtime input");
+  const pip = spawnSync(shell, process.platform === "win32" ? ["/d", "/c", "pip3 --version"] : ["-c", "pip3 --version"], { env, encoding: "utf8", timeout: 30000, windowsHide: true });
+  assert.equal(pip.status, 0, pip.stderr);
+  assert.match(pip.stdout, /python 3\.12/);
 });
 
 test("checksum failure leaves no managed interpreter, lock, or staging directory", async () => {

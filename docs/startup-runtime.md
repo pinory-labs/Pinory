@@ -1,6 +1,6 @@
 # 启动和运行时
 
-Pinory 启动器、Core、Agent 与受管扩展共用运行环境解析规则。便携环境优先，系统环境回退，缺少兼容 Node/Python 时支持校验后自动下载；完整声明见 [多语言运行环境](runtime-environments.md)。
+Pinory 启动器、Core、Agent 与受管扩展共用 `runtime` 中的运行环境。Node 是宿主基础；Python 按需准备，缺少兼容版本时校验后自动下载，不自动借用系统解释器；完整声明见 [多语言运行环境](runtime-environments.md)。
 
 ## 一键启动
 
@@ -88,7 +88,7 @@ resources\tools\win32\bin
 
 `runtime\python` 必须是完整 Python 运行时布局，至少包含 `python.exe`、`Lib\site-packages` 和 `pip`。当它存在时，`runtime\python` 与 `runtime\python\Scripts` 会放到 PATH 前面，并设置 `PYTHONNOUSERSITE=1`，保证 Agent 命令里的 `python` / `pip` 使用同一套便携运行时，不读取用户目录的 Python 包。
 
-core 会对后端、Agent、channel 和插件子进程统一补齐实际存在的便携 runtime 路径，并放在继承的系统 PATH 前面。因此即使后端不是由 `start.cmd` 启动，Agent 的 bash 也不会误选 Windows 的 WSL `bash.exe`。目录不存在时不加入 PATH，继续使用系统或镜像环境。
+core 会对后端、Agent、channel 和插件子进程统一补齐实际存在的 runtime 路径，并放在继承的系统 PATH 前面。因此即使后端不是由 `start.cmd` 启动，Agent 的 bash 也不会误选 Windows 的 WSL `bash.exe`。`runtime/commands` 提供 Python/pip 的按需入口，首次需要时才下载共享 Python。Git 和普通系统工具仍可使用原 PATH。
 
 core 还会补 Pinory 自己必须的通用环境变量，例如 `PI_CODING_AGENT_DIR`、`PI_CODING_AGENT_SESSION_DIR`、`PI_PACKAGE_DIR` 和 `PINORY_RESOURCES_DIR`。fd/rg 使用随包工具、便携 `runtime/tools` 或系统 PATH；缺少时通过受管准备下载。`PI_OFFLINE=1` 禁止上游另行生成 `.pi/bin`。MemPalace 的 vendor 属于它的包依赖，不能提供公共 Python 或公共 PATH。
 

@@ -89,11 +89,6 @@ export async function resolveLanguageRuntime({ language, version, executable, la
     if (item.endsWith(`-${process.platform}-${process.arch}`)) portableCandidates.push(join(directory, item, win ? `${name}.exe` : `bin/${name === "python" ? "python3" : name}`));
   }
   for (const candidate of portableCandidates) if (existsSync(candidate)) { const result = await probe(candidate); if (result) return { ...result, source: "portable" }; }
-  // Resolve actual PATH files. A plugin's venv never becomes the host Python.
-  for (const entry of (env.PATH ?? env.Path ?? "").split(delimiter).filter(value => value.trim())) for (const binary of language === "python" ? (win ? ["python.exe", "python3.exe"] : ["python3", "python"]) : [win ? "node.exe" : "node"]) {
-    const candidate = join(entry.replace(/^"(.*)"$/, "$1"), binary);
-    if (existsSync(candidate) && !candidate.startsWith(directory + sep)) { const result = await probe(candidate); if (result) return { ...result, source: "system" }; }
-  }
   const installVersion = runtimeVersions[language];
   if (!versionMatches(installVersion, version)) throw new Error(`No compatible ${language} found; automatic distribution is ${installVersion}, requested ${version}. Supply an explicit executable.`);
   const managed = join(directory, `${installVersion}-${process.platform}-${process.arch}`);

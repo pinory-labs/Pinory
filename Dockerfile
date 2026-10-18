@@ -10,12 +10,17 @@ COPY . .
 RUN pnpm run check
 RUN pnpm run build
 
+# Python is a build tool for this optional plugin, not a Pinory dependency.
+# Use the same managed ABI as at runtime; only plugin packages enter the image.
+FROM build AS plugin-dependencies
+ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+RUN node docker/build-plugin-dependencies.mjs
+
 FROM ${NODE_IMAGE} AS runtime
 WORKDIR /app
 
 ARG DEBIAN_MIRROR=http://mirrors.tuna.tsinghua.edu.cn/debian
 ARG DEBIAN_SECURITY_MIRROR=http://mirrors.tuna.tsinghua.edu.cn/debian-security
-ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 
 # Keep mutable runtime ENV values below this stable dependency layer.
 RUN sed -i \
@@ -23,7 +28,7 @@ RUN sed -i \
       -e "s#http://deb.debian.org/debian#${DEBIAN_MIRROR}#g" \
       /etc/apt/sources.list.d/debian.sources \
     && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update \
-    && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ca-certificates git python3 python3-pip python3-venv ripgrep fd-find tigervnc-standalone-server tigervnc-common xfwm4 xfce4-settings xfdesktop4 xfce4-panel dbus-x11 xauth x11-utils x11-xserver-utils x11-xkb-utils fonts-dejavu-core fonts-noto-cjk libnss3 libatk-bridge2.0-0 libgbm1 libasound2 \
+    && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ca-certificates git ripgrep fd-find tigervnc-standalone-server tigervnc-common xfwm4 xfce4-settings xfdesktop4 xfce4-panel dbus-x11 xauth x11-utils x11-xserver-utils x11-xkb-utils fonts-dejavu-core fonts-noto-cjk libnss3 libatk-bridge2.0-0 libgbm1 libasound2 \
     && ln -sf /usr/bin/fdfind /usr/local/bin/fd \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
@@ -45,9 +50,7 @@ COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/README.md ./README.md
 COPY docker/entrypoint.sh /usr/local/bin/pinory-entrypoint
 
-# MemPalace dependencies belong to its package, never the public interpreter PATH.
-RUN python3 -m pip install --no-cache-dir --timeout 30 --retries 3 --index-url "${PIP_INDEX_URL}" \
-    --break-system-packages --target /app/resources/extensions/mempalace/vendor/Lib/site-packages 'mempalace==3.4.0'
+COPY --from=plugin-dependencies /tmp/pinory-plugin-vendor ./resources/extensions/mempalace/vendor
 
 RUN --mount=type=bind,from=build,source=/app/tests/verification,target=/app/tests/verification \
     node /app/tests/verification/verify-production-apps.mjs --runtime-root /app
@@ -56,7 +59,7 @@ RUN chmod +x /usr/local/bin/pinory-entrypoint \
     && groupadd --gid 65532 pinory \
     && useradd --uid 65532 --gid 65532 --home-dir /tmp --no-create-home pinory
 
-VOLUME ["/data", "/app/runtime"]
+VOLUME ["/data"]
 EXPOSE 30143
 ARG PINORY_GIT_COMMIT=unknown
 LABEL org.opencontainers.image.revision="${PINORY_GIT_COMMIT}" \

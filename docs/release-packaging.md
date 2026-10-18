@@ -90,15 +90,15 @@ reference/
 real userdata/
 ```
 
-The native Windows supervisors are copied from `app/core/security/windows-job/` into `build/security/windows-job/` by the server build. Runtime lookup uses the compiled directory in release packages. C source, test fixtures, verification scripts, benchmarks, build tools and `build/tool-cache/` stay out of the package. Copy only the three launcher scripts listed above, not all of `scripts/`. The release health check uses the bundled `build/server/readiness-check.js`, which does not import excluded Core source. The launcher selects a compatible portable Node, then system Node, then downloads and verifies the fixed distribution into installation-level `runtime`. `PINORY_HOME` can be outside the installation; launching must not generate state elsewhere in the source tree.
+The native Windows supervisors are copied from `app/core/security/windows-job/` into `build/security/windows-job/` by the server build. Runtime lookup uses the compiled directory in release packages. C source, test fixtures, verification scripts, benchmarks, build tools and `build/tool-cache/` stay out of the package. Copy only the three launcher scripts listed above, not all of `scripts/`. The release health check uses the bundled `build/server/readiness-check.js`, which does not import excluded Core source. The launcher uses an explicit `PINORY_NODE` override or compatible Node in installation-level `runtime`, otherwise downloads and verifies the fixed distribution there. `PINORY_HOME` can be outside the installation; launching must not generate state elsewhere in the source tree.
 
 Packaged Apps, plugins and their shared runtime must not load excluded `app/` source files. Reusable extension helpers live in `resources/extension-runtime/`; Core may reuse them, but they must not load Core implementations. Host authorization, isolation, sessions and model orchestration stay in Core. App business code stays in its own package. Type-only references to host declarations are erased before execution and do not supply runtime implementations.
 
 Every server build runs `scripts/check-extension-boundaries.mjs`, which checks executable dependencies including transitive re-exports. Verify the actual release layout with `node tests/verification/verify-production-apps.mjs`: it starts the compiled server without an `app/` directory, initializes both Apps through MCP, reads their UI resources and exercises file preview/download and task storage. Docker runs the same verification against its final runtime filesystem before publishing the image.
 
-`resources/extensions/pinory-browser` is a built-in lazy system plugin and must be included with `resources/`. Do not bundle Chrome, managed Chromium, or fingerprint-chromium with Pinory. The plugin uses an installed Chrome/Chromium when available; ordinary `chrome` mode downloads Playwright Chromium to `PINORY_RUNTIME_DIR/browsers/chromium` on the first confirmed launch, while fingerprint-chromium downloads its pinned, SHA-256-verified Windows x64/Linux x64 build when explicitly requested. Docker persists `PINORY_RUNTIME_DIR` in a separate named volume at `/app/runtime`, outside `/data`.
+`resources/extensions/pinory-browser` is a built-in lazy system plugin and must be included with `resources/`. Do not bundle Chrome, managed Chromium, or fingerprint-chromium with Pinory. The plugin uses an installed Chrome/Chromium when available; ordinary `chrome` mode downloads Playwright Chromium to `PINORY_RUNTIME_DIR/browsers/chromium` on the first confirmed launch, while fingerprint-chromium downloads its pinned, SHA-256-verified Windows x64/Linux x64 build when explicitly requested. Docker binds a `runtime` directory beside `userdata` to `/app/runtime`, outside `/data`.
 
-Do not exclude `resources/extensions/mempalace/vendor` from the Windows package when it is present, but treat it as MemPalace's Python package dependency area, not as a language runtime. Python itself belongs in `runtime/python` for portable starts, or comes from the system `PATH` when no bundled runtime is used. The plugin can still be overridden with `plugins.entries.mempalace.config.command`.
+Do not exclude `resources/extensions/mempalace/vendor` from the Windows package when it is present, but treat it as MemPalace's Python package dependency area, not as a language runtime. Python itself belongs in shared `runtime/python` and is downloaded with verification when first needed. The plugin can still be overridden with `plugins.entries.mempalace.config.command`.
 
 Do not exclude `resources/tools/` either. It carries the packaged `fd` and `rg` binaries used by the app runtime.
 
@@ -265,9 +265,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-nas.ps1
 ```
 
 `update-nas.ps1` uses `fnos`, `liuxuan`, and the existing deployment directory
-`/vol2/1000/docker/PiAgentUI-docker-v0.1.0` by default. The service and container
-are named `pinory`; the existing image tag is read from NAS compose (currently
-`piagentui:0.1.0`). It replaces the image, recreates only the Pinory service, and
+`/vol2/1000/docker/pinory` by default. The service and container
+are named `pinory`; the image is `pinory:<package version>`.
+It replaces the image, recreates only the Pinory service, and
 cleans unused Pinory images after verification. It does
 not pass `-MigrateExtensionData` and does not create user-data or image backup
 archives. The lower-level `deploy-nas.ps1` remains available for explicit
@@ -277,19 +277,21 @@ The script:
 
 - prefers a reachable private address resolved from `fnos.local`;
 - falls back to a reachable Tailscale address resolved from `fnos`;
-- builds and exports the image inside WSL, so the tar does not consume F: drive space;
+- archives the committed source, uploads it and verifies SHA-256 before building;
+- permanently saves each source snapshot with its timestamp, commit and checksum in `/vol1/1000/code/pinory` (overridable with `NasSourceBackupDir`);
+- builds on the NAS from that verified snapshot, avoiding large local Docker exports and WSL disk requirements;
 - requires a clean Git worktree and records the exact source commit in the image;
-- retries failed uploads up to three times, writes to a `.new` path, and verifies both its byte size and SHA-256 before loading it;
-- uses `sudo` only for Docker operations and the atomic image tar replacement;
+- for the optional local-build path, retries image uploads up to three times and verifies their byte size, SHA-256 and saved config digest before loading;
+- uses `sudo` for Docker, source-backup storage and the deployment transaction;
 - forces recreation with `--no-build --pull never --force-recreate --no-deps`, so deployment cannot silently fetch another image or restart other services;
-- verifies the saved image config digest, loaded image ID, changed container ID, source commit label, existing mounts, running container, `/app/docs/README.md`, internal `/api/health`, and served frontend asset hashes;
+- verifies the built/loaded image ID, changed container ID, source commit label, existing mounts, running container, `/app/docs/README.md`, internal `/api/health`, and served frontend asset hashes;
 - restores the previous image tag and container if the new container fails verification;
 - removes WSL credentials, temporary tar files and failed uploads, then cleans only unused Pinory images.
 
 The script refuses a no-op deployment when the NAS already has the same image ID.
 This catches the case where a tag or compose command appears to update while the
 running container still uses the previous build. The final output includes the
-old and new image/container IDs, source commit, and tar SHA-256 so the update can
+old and new image/container IDs, source commit, and artifact SHA-256 so the update can
 be checked from the command output.
 
 The NAS password is requested interactively. For unattended local runs, set it
@@ -301,16 +303,30 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-nas.ps1
 Remove-Item Env:PINORY_NAS_PASSWORD
 ```
 
-The fixed NAS updater uses the `pinory` service and container name. On the former
-single-service `piagentui` installation, it renames those two compose entries
-while replacing the image. The NAS hostname (`fnos`), deployment directory,
-image tag, environment file, and volume mappings retain their existing values.
-For an older image without a runtime mount, the new image may add its dedicated
-`/app/runtime` volume. All existing mounts, including their paths, write access,
-and propagation, must still match exactly; `/data` is never moved. Compose retains
-the runtime volume when recreating the same service on later updates.
-The previous container stays stopped until the new container passes validation;
-on failure the updater restores the previous compose configuration and image.
+The fixed NAS updater uses the `pinory` service, container and image names. It
+preserves the environment file, interpolation, resources, networks, ports and
+all non-runtime mounts, including write access and propagation. Runtime tools
+from a historical named/anonymous volume are copied after stopping Pinory,
+compared with the original, then mounted from `./runtime`. A nonempty conflicting
+destination is rejected. The original runtime remains available for rollback;
+only its unreferenced volume is removed after success. Userdata is not copied,
+rewritten or cleaned by this migration.
+
+The one-time `scripts/rename-nas-directory.sh` moves the historical
+`/vol2/1000/docker/PiAgentUI-docker-v0.1.0` directory to the current path. Run it
+as root on the NAS before the first update using the new path. It stops only
+Pinory, preserves the compose project and exact runtime volume, renames the
+directory on the same filesystem, recreates Pinory, verifies all mounts and
+the unchanged userdata directory inode, and restores the old path if validation
+fails. It refuses to merge into an existing destination.
+
+Source snapshots contain Git-tracked source, scripts and lockfiles, without
+userdata, runtime, node_modules or Git history. Each `.tar.gz` has a `.sha256`
+and a `.txt` with commit and UTC timestamp; extract it to recover that build's
+source. Snapshots remain even when a build fails. No automatic retention cleanup
+deletes them. `SkipBuild` reuses a previously built image without making a new
+source snapshot. For a local WSL build with the same NAS source-backup policy,
+call `deploy-nas.ps1` without `BuildOnNas`; the routine updater uses NAS builds.
 
 The updater keeps WSL running throughout the operation so its temporary export
 and credentials survive between commands. It verifies the uploaded archive's
@@ -350,22 +366,19 @@ roll back the verified container. Retry with `-CleanupOnly`; redeployment is
 unnecessary. The former `-PruneDanglingImages` option remains accepted for
 compatibility, but cleanup is now automatic and always limited to Pinory.
 
-### Runtime volume
+### Shared runtime directory
 
-The image already contains Linux Node, Python and fixed application dependencies.
-`/app/runtime` stores additional managed interpreters and tools prepared at runtime;
-it is not a copy of the Windows `runtime` directory and does not replace the
-image's base environment. Keeping it in a volume avoids downloading these tools
-again on each container replacement. For example, a Python 3.12 requirement can
-prepare a managed interpreter when the image's Debian Python is 3.11.
+The image provides Linux Node and fixed application dependencies. It registers
+its Node distribution in `/app/runtime` on startup; Python is an optional managed
+component installed there only when needed. A build-stage Python packages the
+MemPalace dependencies but is not copied into the final image.
 
-Fresh compose installations use the named `pinory-runtime` volume. Older NAS
-compose files without an explicit mapping receive an anonymous volume from the
-image's `VOLUME` declaration. Routine updates retain the existing volume and
-verify its source; do not use `--renew-anon-volumes` or remove it during image
-cleanup. `/data` holds user data, including extension dependencies and third-party
-configuration, and is independently preserved. See
-[runtime environments](runtime-environments.md#docker-运行环境).
+Compose binds `./runtime` beside `./userdata` to `/app/runtime`. The updater
+migrates historical runtime volumes into that directory, verifying the copy
+before switching mounts and removing only the migrated, unreferenced volume
+after success. Runtime tools survive image replacement. `/data` independently
+holds user data, extension dependencies and third-party configuration. See
+[runtime environments](runtime-environments.md).
 
 ### Deployment diagnostics
 
@@ -375,7 +388,7 @@ configuration, and is independently preserved. See
 | Export or credentials disappear between WSL calls | Use the updater's WSL keepalive process; do not split export and upload into unrelated manual invocations. |
 | Upload fails | The updater retries the staging file three times; size and SHA-256 checks must pass before loading. Fix connectivity before retrying if all attempts fail. |
 | Local and NAS Docker image IDs differ | Containerd may report an index ID while classic Docker reports the config ID. The updater verifies the config digest from the save manifest and the source revision rather than assuming both daemon IDs must match. |
-| Mount validation rejects an update | Compare the reported sources, destinations, access and propagation. Only an older installation's first `/app/runtime` volume may be added; existing data and runtime mounts cannot be replaced. |
+| Mount validation rejects an update | Compare the reported sources, destinations, access and propagation. The runtime may migrate to a verified sibling directory; userdata and all other mounts must retain their settings. |
 | Update command finishes but the UI seems unchanged | Check the final source revision, changed container ID, image ID and frontend hash results. Identical running images are rejected as a no-op. Refresh the browser after these checks pass. |
 | Public `/api/health` returns 401 | Authentication is expected on external requests. The updater checks health through container loopback; do not disable authentication to make an unauthenticated external probe pass. |
 
@@ -476,13 +489,14 @@ and passes the selected IP to WSL explicitly.
 For the Feiniu NAS deployment at:
 
 ```text
-/vol2/1000/docker/Pinory-docker-v<version>/
+/vol2/1000/docker/pinory/
 ```
 
 Preserve these files and directories unless the user explicitly asks to reset the install:
 
 ```text
 userdata/
+runtime/
 .env
 docker-compose.yml
 ```
@@ -496,7 +510,7 @@ pinory-v<version>.tar
 Then load and restart the compose project on the NAS:
 
 ```bash
-cd /vol2/1000/docker/Pinory-docker-v<version>
+cd /vol2/1000/docker/pinory
 docker load -i pinory-v<version>.tar
 docker compose up -d --no-build --pull never --force-recreate --no-deps pinory
 ```

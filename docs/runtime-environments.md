@@ -17,13 +17,13 @@ Pinory 将语言解释器、扩展依赖和用户数据分开管理。App 与插
 
 ## Docker 运行环境
 
-Docker 镜像已经包含 Linux Node、Python、Git 和固定应用依赖；Windows 安装目录中的 `runtime` 不会被直接复制进 Linux 镜像。受管环境仍按下文的统一顺序选择兼容解释器。
+Pinory 的基础是 Node.js。Docker 镜像携带 Linux Node、Git、必要系统库和随包依赖，不将 Python 作为宿主基础环境；Windows 的 `runtime` 不会被复制进 Linux 镜像。启动时将镜像提供的 Node 注册到 `/app/runtime/node/<version>-linux-<arch>`，宿主、Agent、插件和 App 通过共享目录使用它。
 
-`/app/runtime` 是运行期间追加的共享工具目录，例如补充镜像中没有的解释器版本、浏览器或工具。默认使用独立卷保存，更新容器时复用，避免重新下载。当前基于 Debian bookworm 的镜像包含 Python 3.11；需要 Python 3.12 的扩展会在这里准备受管版本，而非覆盖系统 Python。扩展自己的依赖和配置仍分别位于 `/data` 中的数据目录和 `runtime-home`，不混入共享解释器目录。
+Python 是可选运行组件。首次调用 Python 的 Agent 命令、插件或 App 会准备经过校验的共享 Python；已有兼容版本直接复用。Node 业务不触发 Python 下载。MemPalace 的 Python 包由构建阶段打包，构建使用的 Python 本体不进入最终镜像；启动 MemPalace 时使用共享 Python。
 
-固定版本的环境完全可以在构建时预置进镜像，适合希望首次启动即可离线运行的部署。卷的作用是持久化后续追加内容，并非 Docker 必须把环境放在镜像外。预置位置不能被已有卷遮蔽；直接把新版文件放进 `/app/runtime`，不会更新已经挂载在该位置的旧卷。
+`/app/runtime` 挂载宿主机上与 `userdata` 同级的 `runtime` 目录，保存后续安装的解释器、浏览器和工具。更新镜像保留这些组件，避免重复下载；`userdata` 仍挂载到 `/data`。扩展私有依赖、配置和用户数据继续放在各自的数据目录，不混入共享解释器目录。
 
-新安装的 compose 使用 `pinory-runtime` 命名卷；历史安装可能是镜像自动创建的匿名卷。更新应保留原卷并核对挂载来源，清理旧镜像不应删除运行环境卷或 `/data`。操作入口见 [NAS 更新](release-packaging.md#nas-update)。
+历史命名卷或匿名卷由 NAS 更新脚本在停机后复制、核验到同级 `runtime`，新容器通过健康和挂载检查后才清理原来不再被引用的运行环境卷。失败时恢复原卷。操作入口见 [NAS 更新](release-packaging.md#nas-update)。
 
 ## 解释器选择
 
@@ -31,14 +31,13 @@ Docker 镜像已经包含 Linux Node、Python、Git 和固定应用依赖；Wind
 
 1. 扩展显式指定的兼容 `environment.executable`。
 2. 安装级 `runtime` 中兼容的便携解释器。
-3. 系统 `PATH` 中兼容的解释器。
-4. 下载固定版本，校验 SHA-256 后安装进 `runtime`。
+3. 下载固定版本，校验 SHA-256 后安装进 `runtime`。
 
 显式路径无效时报错，不悄悄换解释器。没有兼容解释器且固定下载版本不满足声明时也报错，应提供兼容发行版或调整要求。当前自动发行版为 Node `22.21.1`、Python `3.12.15`；Python 使用完整的 python-build-standalone（发布批次 `20261013`），支持 venv/pip，不使用 Windows embeddable 裁剪版。下载使用锁和临时目录，验证成功后才提交安装；离线或不可写时报告失败原因。
 
 支持 `runtime/node`、`runtime/python` 的直接布局，以及 `runtime/<language>/<version>-<platform>-<arch>` 的版本布局。支持平台以发行版实际资产为准，不支持的平台不猜测下载地址。Git 沿用便携优先、系统回退，不自动安装 Git。
 
-Go/Rust/C/C++ 编译器属于开发工具；发布目标平台可执行文件后，用户不需要编译器。其它解释器可通过 `command` 指定，不代表宿主支持它的自动下载。
+Agent 的 `python`、`python3`、`pip`、`pip3` 通过 `runtime/commands` 的按需入口使用共享 Python，不自动借用系统 Python。只有显式配置的解释器路径会覆盖默认规则。其它手动安装的工具可放入 `runtime/<tool>/bin` 并自动加入公共 PATH；Go/Rust/C/C++ 编译器目前不自动下载。发布目标平台可执行文件后，用户不需要编译器。
 
 宿主、Agent、受管扩展和启动器使用同一个布局解析器。不会把 MemPalace 或其它扩展的 vendor 环境放进公共 PATH。Windows Git Bash 的 GNU 工具只在 Bash 环境中生效，不覆盖公共 PowerShell/System32 命令。
 

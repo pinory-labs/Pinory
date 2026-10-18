@@ -12,4 +12,5 @@ if [ "$#" -gt 0 ]; then
   exec "$@"
 fi
 mkdir -p "$PINORY_HOME"
-exec node /app/build/server/server.js
+node_runtime=$(node /app/resources/extension-runtime/bootstrap-node.mjs)
+exec "$node_runtime" /app/build/server/server.js

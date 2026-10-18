@@ -28,7 +28,7 @@
     },
     "command": {
       "label": "MemPalace 命令",
-      "help": "mempalace 运行命令或路径。默认使用启动器 runtime 或系统 PATH 里的 python/python3，并通过插件 vendor 提供 MemPalace 依赖；需要覆盖时只改插件配置里的 command 字段。"
+      "help": "MemPalace 运行命令或路径。默认使用 Pinory 共享的 Python，需要时自动准备；插件自带所需依赖。通常无需修改，只有使用自定义程序时才填写。"
     },
     "backend": {
       "label": "后端",

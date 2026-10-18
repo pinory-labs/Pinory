@@ -25,10 +25,6 @@ if (!$nodeCommand) {
   if (Test-Node $portable) { $nodeCommand = $portable }
 }
 if (!$nodeCommand) {
-  $systemNode = Get-Command node.exe -ErrorAction SilentlyContinue
-  if ($systemNode -and (Test-Node $systemNode.Source)) { $nodeCommand = $systemNode.Source }
-}
-if (!$nodeCommand) {
   # This is the only bootstrap that cannot use JavaScript: Node is not installed yet.
   $version = '22.21.1'
   $architecture = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }

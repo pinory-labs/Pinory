@@ -55,16 +55,16 @@ $env:PINORY_WSL_EXE = "C:\Program Files\WSL\wsl.exe"
 ```text
 /app   应用内容（build/dist/resources/node_modules/scripts）
 /data  用户数据，对应 PINORY_HOME
-/app/runtime  安装级、可重新下载的运行组件，对应 PINORY_RUNTIME_DIR，独立命名卷
+/app/runtime  共享运行组件，对应 PINORY_RUNTIME_DIR，挂载与 userdata 同级的 runtime 目录
 ```
 
 源码根目录的 `docker-compose.yml` 是开发/验证用配置，默认将宿主机 `./docker-data/userdata` 映射到容器 `/data`。不要把 Windows 本机运行用的 `./userdata` 挂进 Linux/WSL/Docker 运行态，否则 Linux 会把 Windows 路径当作普通字符串规范化，污染 `projects.json`。
 
-发布包里的 `docker-compose.yml` 是安装用配置，仍然将解压目录下的 `./userdata` 映射到容器 `/data`。迁移 Docker 安装时优先备份发布包解压目录里的 `userdata`。
+发布包里的 `docker-compose.yml` 将解压目录下的 `./userdata` 映射到 `/data`，将同级 `./runtime` 映射到 `/app/runtime`。源码配置对应 `./docker-data/userdata` 和 `./docker-data/runtime`。
 
 ## Linux 系统运行
 
-Linux 或服务器环境使用与 Windows 相同的便携优先、系统回退规则。以下命令示例假设系统 Node 可用：
+Linux 或服务器环境与 Windows 共用运行环境规则。直接从源码启动时，需要预先提供用于启动的 Node；以下命令假设已将它加入 PATH：
 
 ```bash
 corepack enable
@@ -93,7 +93,7 @@ PI_OFFLINE
 PI_SKIP_VERSION_CHECK
 ```
 
-Core 将实际存在的便携环境放到 PATH 前面；镜像中系统 Node/Python 在没有兼容便携环境时使用。受管扩展可声明版本及私有依赖，规则见 [多语言运行环境](runtime-environments.md)。Compose 的 `pinory-runtime` 命名卷独立持久化 `/app/runtime`；`/data` 专门保存用户配置、数据、缓存与日志。卸载/迁移时分别处理两者。
+镜像以 Node.js 为基础，不直接安装系统 Python。启动时将镜像的 Node 注册到共享 `runtime`；Python 在业务首次需要时校验下载，Agent、App 和插件复用同一套兼容解释器。扩展依赖仍私有隔离，规则见 [多语言运行环境](runtime-environments.md)。同级的 `runtime` 和 `userdata` 分别保存运行组件与用户数据，更新镜像保留两者。
 
 内置浏览器在 Linux x64/Docker 中使用 fingerprint-chromium 时，首次确认安装会将校验后的固定版本写入 `/app/runtime/browsers/fingerprint-chromium`。严格 Runner 只读挂载安装级运行组件，Profile 使用可写的扩展数据层，不在项目中另建 runtime。没有显示服务时省略 `headed` 保持无头；显式 `headed=true` 按 Pinory Browser Display 启动会话独立的 TigerVNC/Xfce，无需物理屏幕。容器内受 Runner 管理的 Chromium 使用 `--no-sandbox`，执行边界由外层容器提供；不能由此宣称 Chromium 自身 sandbox 已启用。
 
@@ -111,4 +111,4 @@ Docker 镜像会直接安装 `fd` 和 `ripgrep`，保证 Pinory 的基础搜索�
 
 Docker 镜像把 `mempalace` 及其 Python 依赖安装到 `resources/extensions/mempalace/vendor/Lib/site-packages`，不会向系统 Python 环境注入某插件的业务库。插件启动器选择受管 Python，再加载自己的 vendor 依赖；新版 MCP 薄适配也属于插件，Core 不改写它的协议。
 
-Windows normal release 同样可携带 MemPalace 的 vendor 包依赖，但解释器属于 `runtime/python` 或系统 PATH。两平台遵循相同的环境与依赖边界。需要覆盖命令时，在插件配置 `plugins.entries.mempalace.config.command` 指定可执行文件。
+Windows normal release 同样可携带 MemPalace 的 vendor 包依赖，解释器统一来自共享 `runtime/python`。Docker 构建阶段用受管 Python 3.12 打包插件依赖，仅依赖进入最终镜像。需要覆盖命令时，在插件配置 `plugins.entries.mempalace.config.command` 指定可执行文件。

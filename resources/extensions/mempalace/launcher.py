@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run MemPalace with plugin-owned package dependencies.
 
-Python itself is supplied by PiAgentUI runtime/python or by the host system.
+Python itself is supplied by the shared Pinory runtime/python.
 This launcher only adds the MemPalace plugin's vendor site-packages directory.
 """
 
