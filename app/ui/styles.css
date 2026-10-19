@@ -6538,7 +6538,7 @@ textarea {
   padding: 10px 10px 6px 0;
 }
 
-/* Hermes keeps voice beside the primary send action. Keep this area compact so
+/* Keep voice beside the primary send action. Keep this area compact so
    the composer input remains the dominant surface at narrow widths. */
 .composer-submit-column .voice-controls {
   max-width: min(42vw, 220px);

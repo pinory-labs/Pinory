@@ -1,3 +1,4 @@
+import { forgetOutbound } from "./outbound-snapshot.ts";
 ﻿import { basename, dirname, extname } from "node:path";
 import { readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -492,6 +493,7 @@ export class AgentSessionWrapper {
       }
     } finally {
       try {
+        forgetOutbound(this.sessionId);
         this.inner.dispose();
       } finally {
         this.onDestroyCallback?.();

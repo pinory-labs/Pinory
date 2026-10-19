@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>记忆管理</title>
+  <script>
+    document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') === 'dark' ? 'dark' : 'light';
+  </script>
+  <style>
+    :root {
+      color-scheme: light;
+      font: 12px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+      color: #4b5563;
+      background: transparent;
+      --muted: #8b96a5;
+      --line: #e3eaf3;
+      --surface: #fff;
+      --subtle: #f8fafc;
+      --accent: #4b5563;
+      --button-text: #fff;
+      --tint: #edf1ff;
+      --error: #b42318;
+      --success: #36715b;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      color: #e1e5ee;
+      --muted: #a2aab9;
+      --line: #3a414f;
+      --surface: #252b35;
+      --subtle: #202630;
+      --accent: #a2b4ff;
+      --button-text: #18213c;
+      --tint: #303d60;
+      --error: #ffb4ab;
+      --success: #89c5ab;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html, body { height: 100%; }
+    body { margin: 0; }
+    main { display: flex; flex-direction: column; gap: 8px; height: 100%; padding: 8px; }
+    main > :not(#pane-facts) { flex-shrink: 0; }
+    h1, h2, h3, p { margin: 0; }
+    h2, h3 { font-size: 12px; font-weight: 500; }
+    small, .hint, .meta { color: var(--muted); font-size: 11px; line-height: 1.4; }
+    .hint { margin-top: 4px; }
+    .toolbar, .row, .actions, .card-head { display: flex; align-items: center; gap: 8px; }
+    .card-head { justify-content: space-between; }
+    .toolbar { flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 8px; gap: 6px; }
+    .toolbar .actions { margin-left: auto; gap: 6px; }
+    button, input, select, textarea { font: inherit; }
+    button, input, select, textarea {
+      color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 7px;
+    }
+    button { min-height: 30px; padding: 5px 11px; cursor: pointer; white-space: nowrap; transition: background .15s, border-color .15s; }
+    button:hover:not(:disabled) { border-color: var(--accent); }
+    button:disabled { cursor: default; opacity: .5; }
+    button.primary { color: var(--button-text); background: var(--accent); border-color: transparent; font-weight: 500; }
+    button.primary:hover:not(:disabled) { filter: brightness(1.08); }
+    button.primary:disabled { color: var(--muted); background: var(--subtle); border-color: var(--line); opacity: 1; }
+    button.quiet { background: transparent; border-color: transparent; color: var(--muted); padding-inline: 6px; }
+    button.icon { width: 30px; padding: 6px; display: grid; place-items: center; }
+    button.icon svg { width: 14px; height: 14px; }
+    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible {
+      outline: 2px solid var(--accent); outline-offset: 2px;
+    }
+    input:not([type="checkbox"]), select { min-height: 32px; padding: 4px 8px; min-width: 0; }
+    input[type="number"] { width: 78px; }
+    input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: 0 0 auto; accent-color: var(--accent); }
+    textarea { display: block; width: 100%; min-height: 112px; padding: 10px 11px; resize: vertical; line-height: 1.7; }
+    nav { display: flex; gap: 4px; }
+    nav button { border: 0; background: transparent; color: var(--muted); padding: 6px 10px; }
+    nav button[aria-selected="true"] { background: var(--tint); color: var(--accent); font-weight: 600; }
+    .badge { display: inline-block; margin-left: 4px; padding: 0 6px; border-radius: 10px; background: var(--tint); color: var(--accent); font-size: 11px; }
+    .stack { display: grid; gap: 9px; }
+    .card { padding: 8px 0; min-width: 0; }
+    .card + .card { border-top: 1px solid var(--line); }
+    summary { cursor: pointer; font-weight: 500; }
+    details[open] > summary { margin-bottom: 9px; }
+    .note { color: var(--muted); font-size: 11px; }
+    .notice { color: var(--success); font-size: 11px; overflow-wrap: anywhere; }
+    .notice.error { color: var(--error); }
+    #pane-facts { flex: 1; min-height: 142px; }
+    #facts, .fact { height: 100%; }
+    .fact { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .fact h2 { font-weight: 500; }
+    .fact textarea { flex: 1; min-height: 76px; padding: 6px 8px; resize: none; border: 0; border-radius: 0; background: transparent; }
+    .fact textarea:focus-visible { outline: none; box-shadow: inset 2px 0 var(--accent); }
+    .fact textarea[aria-invalid="true"] { box-shadow: inset 2px 0 var(--error); }
+    .fact-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 30px; }
+    .fact-footer .actions { flex-shrink: 0; gap: 6px; }
+    .count { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .empty { padding: 16px 0; color: var(--muted); }
+    .content { margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .excerpt { padding: 9px 11px; background: var(--subtle); border-radius: 6px; }
+    .record + .record { margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
+    .record details { margin-top: 8px; color: var(--muted); font-size: 12px; }
+    pre { margin: 6px 0 0; max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+    #searchForm { display: flex; gap: 8px; margin: 12px 0; }
+    #query { flex: 1; width: 0; }
+    @media (max-width: 460px) {
+      nav { gap: 2px; }
+      nav button { padding: 6px 7px; font-size: 12px; }
+      .toolbar .actions > button:not(.icon) { padding-inline: 8px; }
+      .fact-footer { gap: 4px; }
+      .fact-footer .actions { gap: 4px; }
+      .fact-footer button { padding-inline: 9px; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <div class="toolbar">
+  <nav role="tablist" aria-label="记忆管理">
+    <button id="tab-facts" type="button" role="tab" aria-controls="pane-facts" aria-selected="true" data-tab="facts">已记住</button>
+    <button id="tab-pending" type="button" role="tab" aria-controls="pane-pending" aria-selected="false" tabindex="-1" data-tab="pending">待确认<span id="pendingCount" class="badge" hidden></span></button>
+    <button id="tab-history" type="button" role="tab" aria-controls="pane-history" aria-selected="false" tabindex="-1" data-tab="history">历史与记录</button>
+  </nav>
+    <div class="actions"><button id="refresh" class="icon" type="button" aria-label="刷新" title="刷新，保留未保存的编辑"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5"/><path d="M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 18 17"/></svg></button><button id="review" type="button" title="整理当前项目的近期对话">整理一次</button></div>
+  </div>
+  <p id="status" class="notice" role="status" hidden></p>
+  <section id="pane-facts" class="stack" role="tabpanel" aria-labelledby="tab-facts">
+    <div id="facts" class="stack"></div>
+  </section>
+  <section id="pane-pending" class="stack" role="tabpanel" aria-labelledby="tab-pending" hidden>
+    <p id="pendingScope" class="note"></p>
+    <p class="note">请核对对话依据，选择「同意修改」后才会应用。</p>
+    <div id="pending" class="stack"></div>
+  </section>
+  <section id="pane-history" class="stack" role="tabpanel" aria-labelledby="tab-history" hidden>
+    <p class="note">以下内容均来自当前项目，不随上方范围切换。</p>
+    <div class="card">
+      <h2>当前项目的对话</h2><p class="hint">输入关键词找回聊天内容，不会调用模型。</p>
+      <form id="searchForm"><input id="query" type="search" placeholder="输入关键词，例如：部署方式" maxlength="500" aria-label="搜索过去的对话" required><button id="search" type="submit">搜索</button></form>
+      <div id="results" class="stack"><p class="note">搜索结果会显示在这里。</p></div>
+    </div>
+    <div class="card"><h2>当前项目的整理记录</h2><p class="hint">查看进度、失败原因，或停止正在进行的整理。</p><p id="serviceStatus" class="notice error" role="alert" hidden></p><div id="jobs" style="margin-top:12px"></div></div>
+  </section>
+</main>
+<script type="module">
+const $ = id => document.getElementById(id);
+const params = new URLSearchParams(location.search), projectId = params.get('projectId');
+const selectedScope = params.get('scope') === 'global' ? 'global' : 'project';
+const scopeNames = { global: '全局记忆', project: '当前项目记忆' };
+const drafts = new Map();
+const draftKey = `pinory-memory:${projectId}:${selectedScope}`;
+try { const draft = JSON.parse(sessionStorage.getItem(draftKey) || 'null'); if (draft) drafts.set(selectedScope, draft); } catch { /* Draft persistence is optional. */ }
+function rememberDraft() {
+  try { const draft = drafts.get(selectedScope); if (draft) sessionStorage.setItem(draftKey, JSON.stringify(draft)); else sessionStorage.removeItem(draftKey); } catch { /* Restricted storage must not block editing. */ }
+}
+let data, busy = false, savingMemory = false, refreshSequence = 0, syncEditor = () => {};
+$('pendingScope').textContent = selectedScope === 'global'
+  ? '当前项目提出、准备写入全局记忆的建议，不汇总其他项目。'
+  : '当前项目的记忆与技能建议。';
+
+async function api(action, body = {}) {
+  const response = await fetch('/api/plugin-api', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ projectId, pluginId: 'pinory-memory', apiId: 'memory', action, scope: selectedScope, ...body }),
+    signal: AbortSignal.timeout(15000)
+  });
+  const result = await response.json();
+  if (!response.ok) throw Error(result.error || '操作失败，请稍后再试');
+  return result;
+}
+let noticeTimer;
+function notice(message = '', error = false) {
+  clearTimeout(noticeTimer);
+  $('status').textContent = message;
+  $('status').hidden = !message;
+  $('status').classList.toggle('error', error);
+  if (message && !error) noticeTimer = setTimeout(() => { $('status').hidden = true; }, 3000);
+}
+function syncActions() {
+  for (const id of ['refresh', 'review', 'search']) $(id).disabled = busy;
+  syncEditor();
+}
+async function perform(work, message = '') {
+  if (busy) return;
+  busy = true; syncActions();
+  try { await work(); notice(message); }
+  catch (error) { notice(error.message || '操作失败，请稍后再试', true); }
+  finally { busy = false; syncActions(); }
+}
+function node(tag, text = '', className = '') {
+  const element = document.createElement(tag);
+  element.textContent = text; element.className = className;
+  return element;
+}
+function button(title, work, message, primary = false) {
+  const element = node('button', title, primary ? 'primary' : '');
+  element.type = 'button'; element.onclick = () => perform(work, message);
+  return element;
+}
+function details(parent, title, text) {
+  const element = node('details');
+  element.append(node('summary', title), node('pre', text)); parent.append(element);
+}
+function activateTab(name, focus = false) {
+  for (const tab of document.querySelectorAll('[role="tab"]')) {
+    const selected = tab.dataset.tab === name;
+    tab.setAttribute('aria-selected', String(selected)); tab.tabIndex = selected ? 0 : -1;
+    $(tab.getAttribute('aria-controls')).hidden = !selected;
+    if (selected && focus) tab.focus();
+  }
+}
+const tabs = [...document.querySelectorAll('[role="tab"]')];
+tabs.forEach((tab, index) => {
+  tab.onclick = () => activateTab(tab.dataset.tab);
+  tab.onkeydown = event => {
+    const next = { ArrowRight: (index + 1) % tabs.length, ArrowLeft: (index + tabs.length - 1) % tabs.length, Home: 0, End: tabs.length - 1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault(); activateTab(tabs[next].dataset.tab, true);
+  };
+});
+function renderFacts(next) {
+  const explanations = {
+    global: '各项目共用的环境信息。',
+    project: '只用于当前项目的事实和长期决定。'
+  };
+  $('facts').replaceChildren();
+  for (const [scope, value] of Object.entries(next.facts)) {
+    if (scope !== selectedScope) continue;
+    const draft = drafts.get(scope), revision = draft?.revision ?? value.revision;
+    const card = node('div', '', 'fact'); card.dataset.scope = scope;
+    const title = node('h2', scopeNames[scope]); title.title = explanations[scope];
+    const count = node('span', '', 'count'); count.title = '每份最多 1100 字符，满了请合并重复或过时内容';
+    count.setAttribute('aria-live', 'polite');
+    const edit = node('textarea'); edit.value = draft?.content ?? value.content;
+    edit.setAttribute('aria-label', scopeNames[scope]);
+    edit.placeholder = scope === 'global' ? '例如：共用工具的位置、各项目通用的环境信息…' : '例如：项目的部署方式、已确认的技术约定…';
+    const footer = node('div', '', 'fact-footer'), actions = node('div', '', 'actions');
+    const save = button('保存记忆', async () => {
+      savingMemory = true; syncActions();
+      try {
+        await api('save', { scope, content: edit.value, revision }); drafts.delete(scope); rememberDraft();
+        await refresh(true);
+      } finally { savingMemory = false; syncActions(); }
+    }, '记忆已保存', true);
+    const undo = button('撤销编辑', async () => { drafts.delete(scope); rememberDraft(); renderFacts(data); }, '已恢复为已保存的内容');
+    undo.className = 'quiet';
+    function syncDraft() {
+      const length = [...edit.value.trim()].length, overLimit = length > value.limit, dirty = edit.value !== value.content;
+      count.textContent = `${length} / ${value.limit} 字${overLimit ? ' · 已超限' : ''}`;
+      count.style.color = overLimit ? 'var(--error)' : '';
+      edit.setAttribute('aria-invalid', String(overLimit)); edit.disabled = busy;
+      save.textContent = savingMemory ? '保存中…' : '保存记忆';
+      save.disabled = busy || !dirty || overLimit;
+      undo.hidden = !dirty; undo.disabled = busy;
+    }
+    edit.oninput = () => {
+      if (edit.value === value.content) drafts.delete(scope); else drafts.set(scope, { content: edit.value, revision });
+      rememberDraft(); syncDraft();
+    };
+    if (value.overLimit) title.title += ' 文件已超限，请精简；助手只读取容量范围内的完整条目。';
+    actions.append(undo, save); footer.append(count, actions); card.append(title, edit, footer); $('facts').append(card);
+    syncEditor = syncDraft;
+    syncDraft();
+  }
+}
+function renderPending(next) {
+  const items = next.learning.pending.filter(item => item.status === 'pending' && (item.kind === 'skill' ? selectedScope === 'project' : item.scope === selectedScope));
+  $('pendingCount').textContent = items.length; $('pendingCount').hidden = !items.length;
+  $('pending').replaceChildren();
+  if (!items.length) $('pending').append(node('p', '暂时没有需要确认的修改。', 'empty'));
+  for (const item of items) {
+    const card = node('div', '', 'card');
+    const action = item.kind === 'skill' ? '生成或修改技能' : ({ add: '新增记忆', replace: '修改记忆', remove: '删除记忆', batch: '合并整理记忆' })[item.action] || '修改记忆';
+    card.append(node('h2', `${action} · ${scopeNames[item.scope] || item.target || '项目技能'}`), node('p', item.reason, 'hint'));
+    if (item.target) { card.append(node('p', item.kind === 'skill' ? '技能名称' : '原内容', 'hint'), node('p', item.target, 'content excerpt')); }
+    if (item.action === 'batch') {
+      for (const operation of item.operations || []) {
+        card.append(node('p', ({ add: '新增', replace: '替换', remove: '删除' })[operation.action], 'hint'));
+        if (operation.target) card.append(node('p', operation.target, 'content excerpt'));
+        if (operation.action !== 'remove') card.append(node('p', operation.content || '', 'content excerpt'));
+      }
+    } else if (item.action !== 'remove') card.append(node('p', '建议内容', 'hint'), node('p', item.content, 'content excerpt'));
+    card.append(node('p', '对话依据', 'hint'), node('p', item.evidence, 'content'));
+    details(card, '查看来源', item.source);
+    const actions = node('div', '', 'actions'); actions.style.marginTop = '12px';
+    for (const approve of [true, false]) actions.append(button(approve ? '同意修改' : '不采用', async () => {
+      await api('decide', { id: item.id, approve }); await refresh();
+    }, approve ? '已应用修改' : '已忽略这条建议', approve));
+    card.append(actions); $('pending').append(card);
+  }
+}
+function renderJobs(jobs) {
+  const reasons = { auto: '聊天后自动整理', manual: '手动整理', dream: '空闲时整理' };
+  const statuses = { queued: '等待整理', running: '正在整理', succeeded: '已完成', failed: '未完成', cancelled: '已停止', interrupted: '已中断' };
+  $('jobs').replaceChildren();
+  if (!jobs.length) $('jobs').append(node('p', '还没有整理记录。可以点击上方「整理一次」。', 'empty'));
+  for (const job of jobs.slice(-8).reverse()) {
+    const record = node('div', '', 'record'), head = node('div', '', 'card-head');
+    head.append(node('strong', reasons[job.reason] || '记忆整理'), node('span', statuses[job.status] || '状态未知', 'meta'));
+    record.append(head, node('p', new Date(job.created).toLocaleString(), 'meta'));
+    if (job.error) record.append(node('p', job.error, 'content'));
+    if (job.usage) {
+      const usage = job.usage, fields = [['输入', usage.input], ['输出', usage.output], ['复用已读内容', usage.cacheRead]];
+      const summary = fields.filter(([, value]) => Number.isFinite(value)).map(([label, value]) => `${label} ${value.toLocaleString()}`).join(' · ');
+      if (summary) record.append(node('p', `用量：${summary}（模型计费单位）`, 'hint'));
+      details(record, '查看用量明细', JSON.stringify(usage, null, 2));
+    }
+    if (['queued', 'running'].includes(job.status)) record.append(button('停止整理', async () => { await api('cancel', { id: job.id }); await refresh(); }, '已停止整理'));
+    $('jobs').append(record);
+  }
+}
+async function refresh(force = false) {
+  const sequence = ++refreshSequence, next = await api('status');
+  if (sequence !== refreshSequence) return;
+  if (force || JSON.stringify(next.facts) !== JSON.stringify(data?.facts)) renderFacts(next);
+  if (force || JSON.stringify(next.learning.pending) !== JSON.stringify(data?.learning.pending)) renderPending(next);
+  if (force || JSON.stringify(next.learning.jobs) !== JSON.stringify(data?.learning.jobs)) renderJobs(next.learning.jobs);
+  const error = next.service?.error;
+  $('serviceStatus').textContent = error ? `最近一次后台检查异常${next.service.at ? '（' + new Date(next.service.at).toLocaleString() + '）' : ''}：${error}` : '';
+  $('serviceStatus').hidden = !error;
+  data = next; syncActions();
+}
+$('refresh').onclick = () => perform(() => refresh(), '已刷新，未保存的编辑已保留');
+$('review').onclick = () => perform(async () => {
+  const key = [...crypto.getRandomValues(new Uint8Array(16))].map(value => value.toString(16).padStart(2, '0')).join('');
+  await api('review', { key }); await refresh();
+}, '已加入整理队列，可在「历史与记录」查看进度');
+$('searchForm').onsubmit = event => {
+  event.preventDefault();
+  return perform(async () => {
+    const query = $('query').value.trim(); if (!query) throw Error('请先输入要查找的关键词');
+    const results = await api('search', { query }); $('results').replaceChildren();
+    if (!results.length) $('results').append(node('p', '没有找到相关对话，试试其他关键词。', 'empty'));
+    for (const item of results) {
+      const result = node('div', '', 'record');
+      result.append(node('strong', ({ user: '你说', assistant: '助手回复', toolResult: '操作结果' })[item.role] || '对话内容'), node('p', item.content, 'content'));
+      if (item.truncated) result.append(node('p', '这里只显示相关片段。', 'hint'));
+      details(result, '查看来源', `${item.source}\n第 ${item.line} 行 · 对话 ${item.session}`);
+      $('results').append(result);
+    }
+  });
+};
+await perform(() => refresh());
+const timer = setInterval(() => { if (!document.hidden && !busy) refresh().catch(error => notice(error.message, true)); }, 5000);
+addEventListener('pagehide', () => { clearInterval(timer); });
+</script>
+</body>
+</html>

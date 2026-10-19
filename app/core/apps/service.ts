@@ -12,6 +12,7 @@ import { beginExtensionDiagnostic, extensionDiagnostics, extensionRevision } fro
 import { extensionModuleStatus } from "../extension-module-host.ts";
 import { reloadManagedExtension } from "../extension-lifecycle-coordinator.ts";
 import { hasActiveExtensionWork } from "../extension-ai.ts";
+import { currentSecurityContext, withSecurityContext, type SecurityExecutionContext } from "../security/context.ts";
 export class AppUnavailable extends Error {}
 type Connection = {
   id: string; token: string; instanceId: string; projectDir: string; projectId: string; key: string; packageId: string;
@@ -20,6 +21,8 @@ type Connection = {
   calls: Map<string, { resolve: (result: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>;
   activeRequests: number;
   revision: string;
+  mcpContext?: SecurityExecutionContext;
+  maintaining?: boolean;
 };
 export type AppAssetCapability = {
   token: string; projectDir: string; projectId: string; key: string; packageId: string;
@@ -28,7 +31,8 @@ export type AppAssetCapability = {
 const connections = new Map<string, Connection>();
 const assetCapabilities = new Map<string, AppAssetCapability>();
 const assetRevisionCache = new Map<string, { revision: string; checkedAt: number }>();
-const runtimes = new Map<string, { owners: Set<string>; start: Promise<HostMcpConnection>; stops: (() => void)[]; listen?: () => Promise<void> }>();
+type AppRuntime = { owners: Set<string>; controller: AbortController; start: Promise<HostMcpConnection>; stops: (() => void)[]; listen?: () => Promise<void>; checkedAt: number; probe?: Promise<void> };
+const runtimes = new Map<string, AppRuntime>();
 let expiryTimer: ReturnType<typeof setInterval> | undefined;
 const idleGraceMs = 90_000;
 const assetRevisionCacheMs = 250;
@@ -48,7 +52,12 @@ export function openAppConnection(projectDir: string, projectId: string, key: st
   connections.set(token, { id, token, instanceId: id, projectDir, projectId, key, packageId: definition.packageId,
     installedPath: resource.path, definitionHash, controller: new AbortController(), expiresAt: Date.now() + idleGraceMs,
     listeners: new Set(), uiTools: [], context: {}, calls: new Map(), activeRequests: 0, revision });
-  if (!expiryTimer) { expiryTimer = setInterval(() => { for (const item of connections.values()) if (expired(item)) closeAppConnection(item.token); }, 30_000); expiryTimer.unref(); }
+  if (!expiryTimer) { expiryTimer = setInterval(() => {
+    for (const item of connections.values()) {
+      if (expired(item)) closeAppConnection(item.token);
+      else if (item.listeners.size && item.mcpContext && !item.maintaining && !item.activeRequests) void maintainAppMcp(item);
+    }
+  }, 30_000); expiryTimer.unref(); }
   return { token, instanceId: id, definition, sourceUrl: `/api/apps/view/${id}/?projectId=${encodeURIComponent(projectId)}`,
     assetUrl: `/api/apps/assets/${asset.token}/` };
 }
@@ -113,7 +122,7 @@ export function closeAppConnection(token: string): void {
   for (const call of connection.calls.values()) { clearTimeout(call.timer); call.reject(new AppUnavailable("App view closed")); }
   connection.calls.clear(); notifyApp(connection, { type: "invalidated" }); connection.listeners.clear();
   for (const [id, runtime] of runtimes) if (runtime.owners.delete(token) && !runtime.owners.size) {
-    runtimes.delete(id); for (const stop of runtime.stops) stop();
+    runtimes.delete(id); runtime.controller.abort(); for (const stop of runtime.stops) stop();
     void runtime.start.then(async client => { await runtime.listen?.(); await client.close(); }).catch(() => {});
   }
   if (!connections.size && expiryTimer) { clearInterval(expiryTimer); expiryTimer = undefined; }
@@ -168,8 +177,9 @@ export function disconnectAppUi(token: string): void {
   view.uiTools = [];
   for (const call of [...view.calls.values()]) call.reject(new AppUnavailable("App UI disconnected; operation was not replayed"));
 }
-export async function appMcp(token: string, signal?: AbortSignal): Promise<HostMcpConnection> {
+export async function appMcp(token: string, signal?: AbortSignal, check = true): Promise<HostMcpConnection> {
   const connection = getAppConnection(token), { definition, resource } = appView(connection.id);
+  connection.mcpContext = { ...currentSecurityContext(), projectDir: connection.projectDir, signal: connection.controller.signal };
   const configured = resource.manifest.mcp!.servers[definition.server]!;
   const config = { ...configured, ...(configured.entry ? { entry: resolveExtensionRuntimeEntry(resource.path, configured.entry).entryPath } : {}),
     ...(configured.cwd ? { cwd: resolve(resource.path, configured.cwd) } : {}) };
@@ -177,24 +187,65 @@ export async function appMcp(token: string, signal?: AbortSignal): Promise<HostM
   let runtime = runtimes.get(id);
   if (!runtime) {
     const owners = new Set([token]), stops: (() => void)[] = [];
-    const slot = { owners, stops, start: Promise.resolve(undefined as unknown as HostMcpConnection), listen: undefined as (() => Promise<void>) | undefined };
-    slot.start = (async () => {
+    const slot: AppRuntime = { owners, stops, controller: new AbortController(), start: Promise.resolve(undefined as unknown as HostMcpConnection), checkedAt: 0 };
+    runtimes.set(id, slot);
+    slot.start = withSecurityContext({ ...connection.mcpContext, signal: slot.controller.signal }, async () => {
       const client = await createMcpConnection(config, undefined, { projectDir: connection.projectDir, extensionKind: "app", extensionId: connection.packageId,
         authorize: createExtensionAuthorizer({ cwd: connection.projectDir, agentDir, extensionKind: "app", extensionId: connection.packageId }) });
       try {
+        client.onclose = () => { if (runtimes.get(id) === slot) runtimes.delete(id); slot.controller.abort(); for (const stop of stops) stop(); void slot.listen?.().catch(() => {}); };
         await client.connect();
         stops.push(client.onNotification!(notification => { for (const owner of owners) { const view = connections.get(owner); if (view) notifyApp(view, { type: "notification", notification }); } }));
         const resources = await client.listResources!();
         const uris = resources.resources.filter(item => !item.uri.startsWith("ui://")).map(item => item.uri);
         if (uris.length) slot.listen = await client.listen!(uris);
-        client.onclose = () => { if (runtimes.get(id) === slot) runtimes.delete(id); for (const stop of stops) stop(); };
+        slot.controller.signal.throwIfAborted();
+        slot.checkedAt = Date.now();
         return client;
-      } catch (error) { await client.close(); if (runtimes.get(id) === slot) runtimes.delete(id); throw error; }
-    })();
-    runtimes.set(id, slot); runtime = slot;
+      } catch (error) { if (runtimes.get(id) === slot) runtimes.delete(id); slot.controller.abort(); await client.close(); throw error; }
+    });
+    runtime = slot;
   }
   runtime.owners.add(token);
-  const client = await waitForAppRuntime(runtime.start, signal); getAppConnection(token); return client;
+  const client = await waitForAppRuntime(runtime.start, signal); getAppConnection(token);
+  if (check && Date.now() - runtime.checkedAt >= 15_000) {
+    try { await waitForAppRuntime(probeAppRuntime(runtime), signal); }
+    catch (error) {
+      signal?.throwIfAborted();
+      // Only discovery is retried, before any business operation has been sent.
+      return appMcp(token, signal, false);
+    }
+  }
+  return client;
+}
+async function probeAppRuntime(slot: AppRuntime): Promise<void> {
+  return slot.probe ??= (async () => {
+    const client = await slot.start;
+    const signal = AbortSignal.any([slot.controller.signal, AbortSignal.timeout(10_000)]);
+    try {
+      if (client.ping) await client.ping({ signal, timeout: 10_000 });
+      else await client.listTools({ signal, timeout: 10_000 });
+      slot.checkedAt = Date.now();
+    } catch (error) {
+      for (const [id, current] of runtimes) if (current === slot) runtimes.delete(id);
+      slot.controller.abort(); for (const stop of slot.stops) stop();
+      await slot.listen?.().catch(() => {}); await client.close().catch(() => {});
+      throw error;
+    }
+  })().finally(() => { slot.probe = undefined; });
+}
+/** Read-only liveness probe. Tool calls are never replayed after an uncertain outcome. */
+async function maintainAppMcp(view: Connection): Promise<void> {
+  view.maintaining = true;
+  try {
+    await withSecurityContext(view.mcpContext!, async () => {
+      const signal = AbortSignal.any([view.controller.signal, AbortSignal.timeout(10_000)]);
+      await appMcp(view.token, signal, false);
+      const slot = [...runtimes.values()].find(item => item.owners.has(view.token));
+      if (slot && Date.now() - slot.checkedAt >= 15_000 && ![...slot.owners].some(owner => connections.get(owner)?.activeRequests)) await probeAppRuntime(slot);
+    });
+  } catch { /* The next probe or user operation establishes a fresh connection. */ }
+  finally { view.maintaining = false; }
 }
 function waitForAppRuntime<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise;

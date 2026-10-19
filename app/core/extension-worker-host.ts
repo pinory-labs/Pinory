@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { isSameOrInsideDirectory, pathKey } from "./path-utils.ts";
-import { authorizeExecutionAsync, resolveExecutionContext, type ExecutionRequest } from "./execution-policy.ts";
+import { resolveExecutionContext, type ExecutionRequest } from "./execution-policy.ts";
+import { createExtensionAuthorizer } from "./extension-authorization.ts";
 import { createExtensionHostApi } from "./extension-host-api.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
 import { ExecutionRunner, resolveBackend, type AuthorizedExecution, type ManagedExecutionProcess } from "./security/runner.ts";
@@ -91,7 +92,8 @@ export async function createExtensionServiceWorker(options: {
     if (value !== undefined && (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0)) throw new Error("Invalid worker limit");
     return Math.min(typeof value === "number" ? value : fallback, limit ?? fallback);
   };
-  const authorize = (request: Omit<ExecutionRequest, "projectDir" | "source">, signal?: AbortSignal) => authorizeExecutionAsync({
+  const authorizeExtension = createExtensionAuthorizer({ cwd: projectDir, agentDir, extensionId: pluginId, extensionKind, expectedPath: options.pluginPath });
+  const authorize = (request: Omit<ExecutionRequest, "projectDir" | "source">, signal?: AbortSignal) => authorizeExtension({
     ...request, projectDir, source: extensionKind, background: currentSecurityContext()?.background ?? !options.localModule, chain: currentSecurityContext()?.chain ?? chain,
     directoryAccess: effectiveDirectoryAccess, extensionId: pluginId, extensionKind,
     extensionDataScopes: effectiveDataScopes, extensionInstallationScope: installationScope,
@@ -176,6 +178,8 @@ export async function createExtensionServiceWorker(options: {
           onUpdate: value.subscriptionId ? work => { void worker.rpc.call("agent.update", { id: value.subscriptionId, work }).catch(() => {}); } : undefined }));
         case "agent.read": return await host.agent.read(value.requestId);
         case "agent.cancel": return await host.agent.cancel(value.requestId);
+        case "ai.capture": return await host.ai.capture(value);
+        case "ai.fork": return await withSecurityContext({ ...currentSecurityContext()!, signal }, () => host.ai.fork({ ...value, signal }));
         case "ai.generate": return await withSecurityContext({ ...currentSecurityContext()!, signal }, () => host.ai.generate({ ...value, signal,
           onText: value.streamId ? text => { void worker.rpc.call("ai.text", { id: value.streamId, text }).catch(() => {}); } : undefined }));
         case "browser.call": return await withSecurityContext({ ...currentSecurityContext()!, signal }, () => host.browser.call(value.name, value.args, { ...value.options, signal }));

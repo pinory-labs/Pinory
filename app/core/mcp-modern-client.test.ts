@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
 import { createNetworkMcpClient } from "./mcp-network-client.ts";
+import { modernMcpConnection } from "./mcp-modern-client.ts";
+import { setImmediate as nextTurn } from "node:timers/promises";
 
 async function fixture(options: { resources?: boolean; subscribe?: boolean; brokenTools?: boolean } = {}) {
   const methods: string[] = [];
@@ -100,4 +102,21 @@ test("modern MCP does not hide failures of advertised interfaces", async () => {
     await assert.rejects(connection.listTools(), /Declared tools\/list is broken/);
     assert.equal(methods.filter(method => method === "tools/list").length, 1);
   } finally { await connection.close(); }
+});
+
+test("modern subscriptions renew remote closure and stop retrying when the owner closes", async t => {
+  let remoteClose!: (cause: string) => void, opens = 0, closes = 0;
+  const client = {
+    setNotificationHandler() {}, getServerCapabilities: () => ({ resources: { subscribe: true } }),
+    async listen() { opens++; return { closed: new Promise<string>(resolve => { remoteClose = resolve; }), close: async () => { closes++; remoteClose("local"); } }; },
+    async close() {}
+  };
+  const connection = modernMcpConnection(client as any, { close: async () => {} } as any);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const stop = await connection.listen!(["fixture://data"]);
+  remoteClose("remote"); await nextTurn();
+  t.mock.timers.tick(1000); await nextTurn(); assert.equal(opens, 2);
+  remoteClose("remote"); await nextTurn(); await stop();
+  t.mock.timers.tick(30000); await nextTurn(); assert.equal(opens, 2); assert.equal(closes, 1);
+  await connection.close();
 });

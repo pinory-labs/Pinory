@@ -1,0 +1,39 @@
+{
+  "id": "pinory-memory", "name": "记忆", "version": "1.0.0",
+  "description": "记住有用的信息，减少重复交代。",
+  "lifecycle": "project", "directoryAccess": "unrestricted", "dataScopes": ["project", "global"],
+  "runtimeEntries": ["./index.ts"],
+  "contracts": { "tools": ["memory", "session_search"] },
+  "projectServices": { "learning": { "entry": "./service.ts", "start": "startMemory", "stop": "stopMemory" } },
+  "serverApis": { "memory": { "entry": "./service.ts", "handler": "handleMemory" } },
+  "configPanel": { "entry": "./panel/index.html", "height": 240 },
+  "uiHints": {
+    "autoLearn": { "label": "自动记住有用信息", "help": "聊到一定轮数后整理环境信息和项目事实；不学习个人背景和偏好。会额外使用模型额度，每日有用量上限。" },
+    "everyRounds": { "label": "每聊多少轮整理一次", "help": "你发出一次消息算一轮。可设 5～100 轮，建议保持 10 轮；关闭自动记忆后不生效。" },
+    "dream": { "label": "空闲时整理记忆（梦境）", "help": "暂停聊天后检查近期对话。需要 Pinory 正在运行，关闭期间不会补跑。" },
+    "intervalMinutes": { "label": "两次空闲整理至少间隔（分钟）", "help": "默认 1440 分钟，即每天一次；可设 15 分钟到 7 天。关闭梦境后不生效。" },
+    "idleMinutes": { "label": "停止聊天多久后开始整理（分钟）", "help": "默认 5 分钟，可设 1～120 分钟。关闭梦境后不生效。" },
+    "mode": { "label": "整理方式", "help": "推荐接着原对话整理，通常更容易复用已读内容；无法接续或对话过长时，自动改读聊天摘录。", "advanced": true, "enumLabels": { "snapshot": "优先接着原对话整理（推荐）", "excerpt": "只阅读聊天摘录" } },
+    "review.model.primary": { "label": "阅读聊天摘录时使用的模型", "help": "从已配置的模型中选择，留空使用默认模型。只用于阅读摘录；接着原对话整理时沿用原对话的模型。", "advanced": true }
+  },
+  "configSchema": {
+    "type": "object", "additionalProperties": false,
+    "properties": {
+      "autoLearn": { "type": "boolean", "default": true },
+      "everyRounds": { "type": "integer", "minimum": 5, "maximum": 100, "default": 10 },
+      "dream": { "type": "boolean", "default": false },
+      "intervalMinutes": { "type": "integer", "minimum": 15, "maximum": 10080, "default": 1440 },
+      "idleMinutes": { "type": "integer", "minimum": 1, "maximum": 120, "default": 5 },
+      "mode": { "type": "string", "enum": ["snapshot", "excerpt"], "default": "snapshot" },
+      "review": {
+        "type": "object", "additionalProperties": false,
+        "properties": {
+          "model": {
+            "type": "object", "additionalProperties": false,
+            "properties": { "primary": { "type": "string", "pattern": "^(?:[^/\\s]+/\\S+)?$", "default": "" } }
+          }
+        }
+      }
+    }
+  }
+}

@@ -419,9 +419,6 @@ function runId(taskId: string): string {
 
 function taskMessage(task: Task): string {
 	const lines = [`计划任务：${task.title}`];
-	if (task.kind === "dream" && task.dreamModes) {
-		lines.push(`dream 模式：整理记忆=${task.dreamModes.govern ? "开" : "关"}，挖掘信息=${task.dreamModes.discover ? "开" : "关"}`);
-	}
 	lines.push("", task.prompt);
 	return lines.join("\n");
 }

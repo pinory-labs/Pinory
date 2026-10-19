@@ -6,6 +6,7 @@ import { agentDir, resourcesDir, runtimeDir } from "../paths.ts";
 import { pathKey } from "../path-utils.ts";
 import { activeTimer, observeUserWait } from "../user-wait.ts";
 import { authorizeExecutionAsync } from "../execution-policy.ts";
+import { createExtensionAuthorizer } from "../extension-authorization.ts";
 import { currentSecurityContext, withSecurityContext } from "../security/context.ts";
 import { getSecurityRuntime } from "../security/runtime.ts";
 import { ExecutionRunner, resolveBackend, type AuthorizedExecution, type ManagedExecutionProcess } from "../security/runner.ts";
@@ -218,7 +219,8 @@ export async function authorizeBrowser(projectDir: string, operation: string, ar
     try { origin = new URL(args.url).origin; } catch { throw new Error("浏览器地址必须是完整有效的 URL"); }
   }
   const envKeys = Object.keys(createMcpWorkerEnvironment());
-  return await withSecurityContext({ ...currentSecurityContext(), projectDir, chain }, () => authorizeExecutionAsync({ projectDir, capability: "browser-control", source: caller.extensionId ? caller.extensionKind ?? "plugin" : "pi",
+  const authorize = caller.extensionId ? createExtensionAuthorizer({ cwd: projectDir, agentDir, extensionId: caller.extensionId, extensionKind: caller.extensionKind ?? "plugin" }) : authorizeExecutionAsync;
+  return await withSecurityContext({ ...currentSecurityContext(), projectDir, chain }, () => authorize({ projectDir, capability: "browser-control", source: caller.extensionId ? caller.extensionKind ?? "plugin" : "pi",
     operation, resourceKind: "browser", resource: `${scopedArgs.accountScope ?? "project"}/${scopedArgs.accountId ?? args.session ?? "default"}${origin ? `@${origin}` : ""}`,
     sessionId: caller.sessionId, taskId: caller.taskId, chain, signal,
     constraints: { cwd: projectDir, roots: currentSecurityContext()?.constraints?.roots ?? (readProjectRuntimeSettings(projectDir).executionProfile === "isolated-strict" ? [projectDir] : [projectDir, agentDir, runtimeDir]), network: "allow", allowedEnvironment: envKeys,

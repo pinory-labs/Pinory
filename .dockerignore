@@ -1,4 +1,5 @@
 node_modules
+resources/extensions/mempalace
 /runtime
 userdata
 docker-data
@@ -9,7 +10,6 @@ build
 reports
 .codex-*
 reference
-resources/extensions/mempalace/vendor
 *.log
 *.tmp
 .git

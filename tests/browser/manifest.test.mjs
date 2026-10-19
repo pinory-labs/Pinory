@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 
 const pluginRoot = new URL("../../resources/extensions/pinory-browser/", import.meta.url);
-const skillRoot = new URL("skills/browser-automation/", pluginRoot);
+const skillRoot = new URL("skills/pinory-browser/", pluginRoot);
 
-test("browser-automation is owned by the pinory-browser plugin", () => {
+test("pinory-browser Skill is owned by the plugin with the same id", () => {
   const manifest = JSON.parse(readFileSync(new URL("plugin.json", pluginRoot), "utf8"));
   assert.deepEqual(manifest.skills, ["./skills"]);
-  assert.equal(readFileSync(new URL("SKILL.md", skillRoot), "utf8").match(/^name: (.+)$/m)?.[1], "browser-automation");
+  assert.equal(readFileSync(new URL("SKILL.md", skillRoot), "utf8").match(/^name: (.+)$/m)?.[1], manifest.id);
+  assert.equal(existsSync(new URL("skills/browser-automation/SKILL.md", pluginRoot)), false);
   assert.equal(existsSync(new URL("../../resources/skills/browser-automation/", import.meta.url)), false);
 });
 

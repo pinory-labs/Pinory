@@ -19,7 +19,7 @@ test("external userdata owns generated state and public PATH excludes private ex
   assert.equal(env.PIP_CACHE_DIR, join(layout.cache, "pip-cache"));
   assert.equal(layout.runtime, join(installation, "runtime"));
   assert.equal(env.PI_OFFLINE, "1");
-  assert.ok(!env.PATH.includes("mempalace"));
+  assert.ok(!env.PATH.includes("resources/extensions"));
   assert.ok(!env.PATH.split(delimiter).includes(join(layout.agent, "bin")));
 });
 

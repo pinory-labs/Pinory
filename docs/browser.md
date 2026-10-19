@@ -7,7 +7,7 @@ Pinory 的浏览器由两层组成：Core 提供通用的 Browser Platform，`pi
 | 层 | 负责 | 不负责 |
 | --- | --- | --- |
 | Core Browser Platform | Chrome 与 Fingerprint Chromium Provider；浏览器运行时、可执行文件、完整性校验、启动/连接/停止、会话所有权、CDP 连接、显示租约和右侧浏览器面板 | 账号业务、指纹策略、站点 Workflow、浏览器操作工具、录制与回放规则 |
-| `pinory-browser` 插件 | 通过普通插件 MCP 暴露浏览器工具和 `browser-automation` Skill；选择 Provider；保存账号、Profile、seed、代理、时区、伪装开关和站点范围；实现页面操作、下载上传、Workflow、录制与回放 | 自己安装或维护 Core 的浏览器运行时；绕过 Core 的会话和显示边界 |
+| `pinory-browser` 插件 | 通过普通插件 MCP 暴露浏览器工具和同名 `pinory-browser` Skill；选择 Provider；保存账号、Profile、seed、代理、时区、伪装开关和站点范围；实现页面操作、下载上传、Workflow、录制与回放 | 自己安装或维护 Core 的浏览器运行时；绕过 Core 的会话和显示边界 |
 | App | 在插件能力之上提供 UI 和交互 | 不能把浏览器业务规则重新写进 Core |
 
 Core 的 Provider 是运行时能力，不等于插件的配置模型。Core 可以知道一个 Provider 是否支持 Chromium、是否支持附加 CDP，以及如何启动它；Core 不应该知道 `fingerprintSeed`、Canvas 策略或某个账号的站点规则。插件把这些配置保存在自己的数据作用域中，并以不透明的 Profile 引用请求一个浏览器会话。
@@ -84,5 +84,5 @@ Core 根据插件清单和安装层分配数据目录，原生入口使用 `pino
 | Core 显示与连接平台 | `app/core/browser/`、`app/server/browser-display-bridge.ts` |
 | 浏览器插件 manifest 与 MCP server | `resources/extensions/pinory-browser/plugin.json`、`resources/extensions/pinory-browser/mcp/server.mjs` |
 | 插件浏览器工具、账号和 Workflow | `resources/extensions/pinory-browser/lib/` |
-| 浏览器 Skill | `resources/extensions/pinory-browser/skills/browser-automation/` |
+| 浏览器 Skill | `resources/extensions/pinory-browser/skills/pinory-browser/` |
 | Core 右侧面板 | `app/ui/components/BrowserPanel.vue`、`app/ui/app/browser-display.ts` |

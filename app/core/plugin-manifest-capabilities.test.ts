@@ -68,13 +68,7 @@ test("rejects manifest Skill paths outside the plugin root", () => {
 test("bundled direct-tool plugins publish static tool contracts", () => {
   const expected = new Map<string, string[]>([
     ["pi-knowledge", ["knowledge_search"]],
-    ["mempalace", [
-      "mempalace_remember",
-      "mempalace_search",
-      "mempalace_list",
-      "mempalace_delete",
-      "mempalace_maintain"
-    ]]
+    ["pinory-memory", ["memory", "session_search"]]
   ]);
 
   for (const [pluginId, tools] of expected) {

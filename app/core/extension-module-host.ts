@@ -10,6 +10,7 @@ import { beginExtensionDiagnostic, extensionRevision } from "./extension-diagnos
 import type { SecurityExecutionContext } from "./security/context.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
 import { authorizeExecutionAsync } from "./execution-policy.ts";
+import { builtinChain, isBundledInstallation, markBuiltin } from "./builtin-trust.ts";
 import { getRunnerCapabilities, resolveBackend, RunnerUnavailableError, type RunnerBackend } from "./security/runner.ts";
 import { discoverExtensionResources } from "./extension-discovery.ts";
 import { agentDir } from "./paths.ts";
@@ -92,7 +93,7 @@ async function authorizeManagedModule(operation: ModuleOperation): Promise<impor
   if (chain.at(-1)?.kind !== operation.extensionKind || chain.at(-1)?.id !== operation.extensionId) {
     chain.push({ kind: operation.extensionKind, id: operation.extensionId, label: resource.manifest.name });
   }
-  return await authorizeExecutionAsync({
+  const request: Parameters<typeof authorizeExecutionAsync>[0] = {
     projectDir: operation.projectDir,
     capability: operation.extensionKind === "app" ? "app-run" : "plugin-run",
     source: "system",
@@ -113,7 +114,10 @@ async function authorizeManagedModule(operation: ModuleOperation): Promise<impor
     extensionInstallationScope: resource.scope,
     extensionAgentDir: agentDir,
     constraints: { ...(operation.context.constraints ?? {}), cwd: operation.context.constraints?.cwd ?? operation.projectDir }
-  });
+  };
+  const trusted = resource.scope === "system" && isBundledInstallation(resource.kind, resource.manifest.id, resource.path)
+    && builtinChain(chain, (kind, id) => discoverExtensionResources({ cwd: operation.projectDir, agentDir, kind, tolerateInvalid: true }).find(item => item.manifest.id === id)?.path);
+  return await authorizeExecutionAsync(trusted ? markBuiltin(request) : request);
 }
 
 function runtime(operation: ModuleOperation): Slot {

@@ -4,6 +4,7 @@ import { pathInside, permissionOwner, principalFingerprint, resourceFingerprint 
 import { permissionCategory } from "../../shared/permission-categories.ts";
 import { redactSecurityResource, redactSecurityText } from "./audit.ts";
 import { extensionStorageAccess } from "./directory-access.ts";
+import { isBuiltin } from "../builtin-trust.ts";
 import type {
   AuthorizationResult,
   Capability,
@@ -91,6 +92,9 @@ export function evaluateCapabilityRequest(
   } else if (pathResource && policy.projectRoots?.length
     && !policy.projectRoots.some((root) => pathInside(root, pathResource.path, request.principal.projectPath))) {
     reason = "资源路径超出项目授权根目录";
+  } else if (isBuiltin(request)) {
+    effect = "allow";
+    reason = "宿主验证的内置功能";
   } else if (policy.approvalMode === "trusted") {
     effect = "allow";
     reason = "完全信任模式";

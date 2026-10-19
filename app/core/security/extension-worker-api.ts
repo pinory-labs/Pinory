@@ -102,7 +102,7 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: 
       stopService: value => background.stopBackgroundService(ownService(value)),
       stopServices: value => background.stopBackgroundServices(ownService(value ?? {}))
     },
-    ai: { async generate(options) {
+    ai: { capture: options => rpc.call("ai.capture", options), fork: options => rpc.call("ai.fork", { ...options, signal: undefined }, { signal: options.signal }), async generate(options) {
       const id = randomUUID(); if (options.onText) inference.set(id, AsyncResource.bind(options.onText));
       try { return await rpc.call("ai.generate", { ...options, signal: undefined, onText: undefined, streamId: options.onText ? id : undefined }, { signal: options.signal }); }
       finally { inference.delete(id); }

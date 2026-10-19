@@ -35,10 +35,6 @@
                       <strong>心跳</strong>
                       <span>{{ taskStatusLabel(heartbeatTask) }}</span>
                     </button>
-                   <button class="manager-list-item" :class="{ active: selectedPlanTaskId === 'dream' }" type="button" @click="selectedPlanTaskId = 'dream'">
-                     <strong>梦境</strong>
-                     <span>{{ taskStatusLabel(dreamTask) }}</span>
-                   </button>
 
                   </div>
                 </aside>
@@ -92,77 +88,6 @@
                           </div>
                         </div>
                         <p v-if="heartbeatTask?.lastError" class="settings-note error">{{ heartbeatTask.lastError }}</p>
-                      </div>
-                    </template>
-
-                    <template v-else-if="selectedPlanTaskId === 'dream'">
-                      <div class="settings-section">
-                        <div class="settings-section-head">
-                          <strong>梦境</strong>
-                          <span>{{ taskScheduleLabel(dreamTask) }}</span>
-                        </div>
-                        <label class="check-line compact-check">
-                          <input v-model="planForm.dream.enabled" type="checkbox" />
-                          <span>启用梦境任务</span>
-                        </label>
-                        <div class="settings-grid">
-                          <div class="list-row"><strong>状态</strong><span>{{ taskStatusLabel(dreamTask) }}</span></div>
-                          <div class="list-row"><strong>上次运行</strong><span>{{ dreamTask?.lastRunAt ? dreamTask.lastRunAt : '暂无' }}</span></div>
-                          <div class="list-row"><strong>下次运行</strong><span>{{ dreamTask?.nextRunAt ? dreamTask.nextRunAt : '暂无' }}</span></div>
-                          <div class="list-row"><strong>失败次数</strong><span>{{ dreamTask?.failureCount ?? 0 }}</span></div>
-                        </div>
-                        <div class="settings-grid compact-fields">
-                          <label class="field-line">
-                            周期（分钟）
-                            <input :value="planMinutes('dream', 'intervalMs')" type="number" min="1" step="1" @input="setPlanMinutes('dream', 'intervalMs', $event)" />
-                          </label>
-                          <label class="field-line">
-                            首次延迟（分钟）
-                            <input :value="planMinutes('dream', 'firstDelayMs')" type="number" min="0" step="1" @input="setPlanMinutes('dream', 'firstDelayMs', $event)" />
-                          </label>
-                          <label class="field-line">
-                            失败提醒阈值
-                            <input v-model.number="planForm.dream.maxFailures" type="number" min="0" max="100" step="1" />
-                          </label>
-                        </div>
-                        <div class="plan-mode-row">
-                          <label class="check-line compact-check">
-                            <input v-model="planForm.dream.govern" type="checkbox" />
-                            <span>整理记忆</span>
-                          </label>
-                          <label class="check-line compact-check">
-                            <input v-model="planForm.dream.discover" type="checkbox" />
-                            <span>挖掘信息</span>
-                          </label>
-                        </div>
-                        <div class="plan-advanced-prompt">
-                          <div class="plan-advanced-prompt-head">
-                            <span>
-                              <strong>梦境提示词</strong>
-                              <em>影响长期记忆写入、合并和删除，默认使用内置稳定提示词。</em>
-                            </span>
-                            <span class="plan-advanced-prompt-actions">
-                              <button type="button" @click="isDreamPromptEditorOpen = !isDreamPromptEditorOpen">
-                                {{ isDreamPromptEditorOpen ? '收起' : '高级编辑' }}
-                              </button>
-                              <button type="button" :disabled="isSavingPlan" @click="void resetDreamPrompt()">恢复默认</button>
-                            </span>
-                          </div>
-                          <label v-if="isDreamPromptEditorOpen" class="field-line wide-field">
-                            <textarea v-model="planForm.dream.prompt" class="plan-prompt-textarea" rows="10"></textarea>
-                          </label>
-                        </div>
-                            <p class="settings-note">不编辑提示词则使用内置默认。</p>
-                        <TaskConditionsEditor v-model="planForm.dream.conditions" />
-                        <div v-if="planRunsForTask('dream').length > 0" class="plan-run-list compact-list">
-                          <div v-for="run in planRunsForTask('dream').slice(0, 5)" :key="run.runId" class="plan-run-row compact" :class="runStatusClass(run)">
-                            <span class="plan-run-status" :class="runStatusClass(run)">{{ runStatusLabel(run) }}</span>
-                            <strong>{{ runTimeLabel(run) }}</strong>
-                            <em>{{ runTriggerLabel(run) }} · {{ runDeliveryLabel(run) }} · {{ runDurationLabel(run) }}</em>
-                            <p>{{ runMessagePreview(run) || '无输出' }}</p>
-                          </div>
-                        </div>
-                        <p v-if="dreamTask?.lastError" class="settings-note error">{{ dreamTask.lastError }}</p>
                       </div>
                     </template>
 
@@ -379,10 +304,10 @@ const manager = useTaskManager({ panelVisible: active, callApi: body => {
   }
   return client.call(body.action === "read-config" ? "tasks.read" : "tasks.manage", body);
 } });
-const { tasksConfig, selectedPlanTaskId, newTaskText, taskDraft, taskMutationId, loopRunMutationId, editingTaskId, taskTitleDraft, deletingTaskId, planForm, isLoadingPlan, isSavingPlan, planError, planSaveStatus, isDreamPromptEditorOpen, taskChannelOptions, heartbeatTask, dreamTask, openUserTasks, completedUserTasks, openTaskItems, recurringUserTasks, visibleUserTasks, isTaskDraftVisible, selectedUserTaskPanelTitle, selectedUserTaskPanelCount, isUserTaskPanel, planMinutes, setPlanMinutes, taskStatusLabel, taskScheduleLabel, taskTimelineLabel, taskDraftSourceLabel, taskDraftEveryMinutes, setTaskDraftEveryMinutes, taskDraftOnceLocalValue, setTaskDraftOnceAt, setTaskDraftScheduleKind, setTaskDraftPreset, setTaskDraftCronExpr, setTaskDraftCronTz, normalizeTaskDraftSchedule, taskBadgeLabels, taskBadgeClass, hasActiveTaskRun, isExecutableTask, planRunsForTask, runStatusLabel, runTriggerLabel, runDeliveryLabel, runStatusClass, runTimeLabel, runDurationLabel, runMessagePreview, loopRunSummary, loopEventStatusLabel, loopEventPreview, isLoopRunExpanded, toggleLoopRunExpanded, canPauseLoopRun, canResumeLoopRun, canCancelLoopRun, loadTasksConfig, controlLoopRun, saveTasksConfig, resetDreamPrompt, createUserTask, createTaskDraftFromTask, confirmTaskDraft, cancelTaskDraft, setUserTaskCompletedFromEvent, startTaskTitleEdit, cancelTaskTitleEdit, saveTaskTitleEdit, startDeleteUserTask, cancelDeleteUserTask, confirmDeleteUserTask, taskSchedulePresetOptions } = manager;
+const { tasksConfig, selectedPlanTaskId, newTaskText, taskDraft, taskMutationId, loopRunMutationId, editingTaskId, taskTitleDraft, deletingTaskId, planForm, isLoadingPlan, isSavingPlan, planError, planSaveStatus, taskChannelOptions, heartbeatTask, openUserTasks, completedUserTasks, openTaskItems, recurringUserTasks, visibleUserTasks, isTaskDraftVisible, selectedUserTaskPanelTitle, selectedUserTaskPanelCount, isUserTaskPanel, planMinutes, setPlanMinutes, taskStatusLabel, taskScheduleLabel, taskTimelineLabel, taskDraftSourceLabel, taskDraftEveryMinutes, setTaskDraftEveryMinutes, taskDraftOnceLocalValue, setTaskDraftOnceAt, setTaskDraftScheduleKind, setTaskDraftPreset, setTaskDraftCronExpr, setTaskDraftCronTz, normalizeTaskDraftSchedule, taskBadgeLabels, taskBadgeClass, hasActiveTaskRun, isExecutableTask, planRunsForTask, runStatusLabel, runTriggerLabel, runDeliveryLabel, runStatusClass, runTimeLabel, runDurationLabel, runMessagePreview, loopRunSummary, loopEventStatusLabel, loopEventPreview, isLoopRunExpanded, toggleLoopRunExpanded, canPauseLoopRun, canResumeLoopRun, canCancelLoopRun, loadTasksConfig, controlLoopRun, saveTasksConfig, createUserTask, createTaskDraftFromTask, confirmTaskDraft, cancelTaskDraft, setUserTaskCompletedFromEvent, startTaskTitleEdit, cancelTaskTitleEdit, saveTaskTitleEdit, startDeleteUserTask, cancelDeleteUserTask, confirmDeleteUserTask, taskSchedulePresetOptions } = manager;
 client.setTools([
  {name: "select_task", description: "Select a task or scheduler panel in this view", inputSchema: {type: "object", properties: {id: {type: "string"}}, required: ["id"]}, async execute(args) {
-   if (typeof args.id !== "string" || !tasksConfig.value?.tasks.some(task => task.id === args.id)) throw new Error("Task unavailable"); if (args.id === "heartbeat" || args.id === "dream") selectedPlanTaskId.value = args.id; else { selectedPlanTaskId.value = "custom"; await nextTick(); const node = document.querySelector('[data-task-id="' + CSS.escape(args.id) + '"]'); if (!node) throw new Error("Task row unavailable"); node.scrollIntoView({block: "nearest"}); node.classList.add("agent-selected"); } return {status: "applied", id: args.id};
+   if (typeof args.id !== "string" || !tasksConfig.value?.tasks.some(task => task.id === args.id)) throw new Error("Task unavailable"); if (args.id === "heartbeat") selectedPlanTaskId.value = args.id; else { selectedPlanTaskId.value = "custom"; await nextTick(); const node = document.querySelector('[data-task-id="' + CSS.escape(args.id) + '"]'); if (!node) throw new Error("Task row unavailable"); node.scrollIntoView({block: "nearest"}); node.classList.add("agent-selected"); } return {status: "applied", id: args.id};
  }},
  {name: "read_view_context", description: "Read selected task and unsaved form state", inputSchema: {type: "object"}, execute() {return {selectedTask: selectedPlanTaskId.value, dirty: manager.hasUnsavedChanges.value, draft: taskDraft.value};}},
  {name: "refresh", description: "Read current task data without discarding unsaved forms", inputSchema: {type: "object"}, async execute() {await loadTasksConfig({silent: true}); return {status: "applied"};}}

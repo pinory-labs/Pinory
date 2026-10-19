@@ -1,7 +1,7 @@
 import type { TaskConditions } from "../runtime/lib/task-domain";
 export type { TaskConditions };
 
-export type TaskKind = "heartbeat" | "dream" | "agent" | "reminder" | "todo";
+export type TaskKind = "heartbeat" | "agent" | "reminder" | "todo";
 export type TaskRunStatus = "queued" | "success" | "skipped" | "error" | "dry-run";
 export type TaskScheduleKind = "none" | "once" | "interval" | "preset" | "cron";
 export type TaskDelivery = "headless" | "current-session" | "new-session" | "channel" | "none";
@@ -47,8 +47,6 @@ export type TaskItem = {
   conditions: TaskConditions;
   prompt: string;
   completed: boolean;
-  govern?: boolean;
-  discover?: boolean;
   lastRunAt: string;
   nextRunAt: string;
   lastStatus: string;

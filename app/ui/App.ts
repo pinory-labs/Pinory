@@ -7014,6 +7014,7 @@ export default defineComponent({
       const params = new URLSearchParams({
         projectId: activeProjectId.value,
         path: resource.path,
+        scope: extensionConfigScopeFor(resource),
         theme: isDarkMode.value ? "dark" : "light"
       });
       return `/api/extensions/config-panel?${params.toString()}`;

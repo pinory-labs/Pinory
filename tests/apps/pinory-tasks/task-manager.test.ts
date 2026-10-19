@@ -10,12 +10,12 @@ function config(tickIntervalMs = 60000): TasksConfig {
     channels: [], tasks: [], runs: [] };
 }
 
-function task(id: "heartbeat" | "dream", conditions: TaskConditions): TaskItem {
+function task(id: "heartbeat", conditions: TaskConditions): TaskItem {
   return { id, title: id, kind: id, builtIn: true, enabled: false, createdAt: "", completedAt: "",
     intervalMs: 60000, firstDelayMs: 60000, onceAt: "", scheduleKind: "interval", schedulePreset: "",
     scheduleCronExpr: "", scheduleCronTz: "", delivery: "headless", channelTarget: "", channelTargetLabel: "",
     executionMode: "single", loopMaxSteps: 1, loopMaxMinutes: 1, maxFailures: 3, prompt: "prompt",
-    conditions, completed: false, govern: true, discover: false, lastRunAt: "", nextRunAt: "", lastStatus: "",
+    conditions, completed: false, lastRunAt: "", nextRunAt: "", lastStatus: "",
     lastError: "", failureCount: 0, triggerCount: 0 };
 }
 
@@ -36,8 +36,7 @@ test("accepted or approval-blocked runs never display successful delivery", () =
 
 test("App condition edits preserve other settings, avoid mutating loaded data, and reject invalid times", async () => {
   const scope = effectScope(), requests: Record<string, unknown>[] = [];
-  const latest = { ...config(), tasks: [task("heartbeat", { daysOfWeek: [1], timeWindows: [{ start: "22:00", end: "06:00" }] }),
-    task("dream", { requireFiles: ["memory.md"], retryAfterMs: 90000 })] };
+  const latest = { ...config(), tasks: [task("heartbeat", { daysOfWeek: [1], timeWindows: [{ start: "22:00", end: "06:00" }] })] };
   const manager = scope.run(() => useTaskManager({ panelVisible: ref(false), callApi: async <T>(body: Record<string, unknown>) => {
     requests.push(body); return latest as T;
   } }))!;
@@ -53,8 +52,7 @@ test("App condition edits preserve other settings, avoid mutating loaded data, a
       assert.equal(key in saved, false);
     }
     assert.deepEqual((saved.heartbeat as { conditions: TaskConditions }).conditions.daysOfWeek, [1, 3]);
-    assert.deepEqual((saved.dream as { conditions: TaskConditions }).conditions, latest.tasks[1]!.conditions);
-    assert.equal((saved.dream as { prompt?: string }).prompt, undefined);
+    assert.equal(saved.dream, undefined);
     manager.planForm.value.heartbeat.conditions.timeWindows = [{ start: "", end: "06:00" }];
     const count = requests.length;
     await manager.saveTasksConfig();
@@ -92,7 +90,7 @@ test("task reads ignore older responses, mutations supersede reads, and disposal
 test("refresh preserves dirty forms, updates clean forms, and saves through the App API", async () => {
   const scope = effectScope();
   const requests: Record<string, unknown>[] = [];
-  let latest = { ...config(), tasks: [task("heartbeat", {}), task("dream", {})] };
+  let latest = { ...config(), tasks: [task("heartbeat", {})] };
   const manager = scope.run(() => useTaskManager({ panelVisible: ref(false), callApi: async <T>(body: Record<string, unknown>) => {
     requests.push(body); return latest as T;
   } }))!;

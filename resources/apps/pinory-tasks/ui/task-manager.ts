@@ -1,6 +1,6 @@
 import { computed, ref, onScopeDispose, type Ref } from "vue";
 import type { TasksConfig, TaskDraft, TaskRun, TaskItem, TaskScheduleKind, TaskDelivery, LoopControlAction, LoopEvent, TaskConditions } from "./types";
-type PlanTaskId = "heartbeat" | "dream";
+type PlanTaskId = "heartbeat";
 type UserTaskPanelId = "custom" | "open" | "completed" | "recurring";
 type PlanPanelId = PlanTaskId | UserTaskPanelId;
 type TaskDraftMode = TaskDraft["mode"];
@@ -15,20 +15,8 @@ type PlanForm = {
     conditions: TaskConditions;
     prompt: string;
   };
-  dream: {
-    enabled: boolean;
-    intervalMs: number;
-    firstDelayMs: number;
-    maxFailures: number;
-    conditions: TaskConditions;
-    govern: boolean;
-    discover: boolean;
-    prompt: string;
-  };
 };
-type PlanSavePayload = Omit<PlanForm, "dream"> & {
-  dream: Omit<PlanForm["dream"], "prompt"> & { prompt?: string };
-};
+type PlanSavePayload = PlanForm;
 
 
 const taskSchedulePresetOptions = [
@@ -77,14 +65,12 @@ export function useTaskManager(options: {
   const isSavingPlan = ref(false);
   const planError = ref("");
   const planSaveStatus = ref("");
-  const isDreamPromptEditorOpen = ref(false);
 
   const taskChannelOptions = computed(() => tasksConfig.value?.channels ?? []);
   const savedForm = ref("");
   const hasUnsavedChanges = computed(() => !!newTaskText.value.trim() || !!taskDraft.value || !!editingTaskId.value || (Boolean(savedForm.value) && JSON.stringify(planForm.value) !== savedForm.value));
 
   const heartbeatTask = computed(() => tasksConfig.value?.tasks.find((task) => task.id === "heartbeat") ?? null);
-  const dreamTask = computed(() => tasksConfig.value?.tasks.find((task) => task.id === "dream") ?? null);
   const customPlanTasks = computed(() => tasksConfig.value?.tasks.filter((task) => !task.builtIn) ?? []);
   const unfinishedUserTasks = computed(() => customPlanTasks.value.filter((task) => !task.completed));
   const openUserTasks = computed(() => unfinishedUserTasks.value);
@@ -135,23 +121,12 @@ export function useTaskManager(options: {
         maxFailures: 3,
         conditions: {},
         prompt: ""
-      },
-      dream: {
-        enabled: false,
-        intervalMs: 24 * 60 * 60000,
-        firstDelayMs: 24 * 60 * 60000,
-        maxFailures: 3,
-        conditions: {},
-        govern: true,
-        discover: false,
-        prompt: ""
       }
     };
   }
 
   function createPlanForm(config: TasksConfig): PlanForm {
     const heartbeat = config.tasks.find((task) => task.id === "heartbeat");
-    const dream = config.tasks.find((task) => task.id === "dream");
     const fallback = createDefaultPlanForm();
     return {
       heartbeat: {
@@ -161,16 +136,6 @@ export function useTaskManager(options: {
         maxFailures: heartbeat?.maxFailures ?? fallback.heartbeat.maxFailures,
         conditions: copyConditions(heartbeat?.conditions ?? {}),
         prompt: heartbeat?.prompt ?? fallback.heartbeat.prompt
-      },
-      dream: {
-        enabled: dream?.enabled ?? fallback.dream.enabled,
-        intervalMs: dream?.intervalMs ?? fallback.dream.intervalMs,
-        firstDelayMs: dream?.firstDelayMs ?? fallback.dream.firstDelayMs,
-        maxFailures: dream?.maxFailures ?? fallback.dream.maxFailures,
-        conditions: copyConditions(dream?.conditions ?? {}),
-        govern: dream?.govern ?? fallback.dream.govern,
-        discover: dream?.discover ?? fallback.dream.discover,
-        prompt: dream?.prompt ?? fallback.dream.prompt
       }
     };
   }
@@ -185,22 +150,12 @@ export function useTaskManager(options: {
         maxFailures: clampIntegerInput(form.heartbeat.maxFailures, 0, 100),
         conditions: checkedConditions(form.heartbeat.conditions),
         prompt: form.heartbeat.prompt.trim()
-      },
-      dream: {
-        enabled: form.dream.enabled,
-        intervalMs: clampDurationMs(form.dream.intervalMs, 5000, 365 * 24 * 60 * minute),
-        firstDelayMs: clampDurationMs(form.dream.firstDelayMs, 0, 365 * 24 * 60 * minute),
-        maxFailures: clampIntegerInput(form.dream.maxFailures, 0, 100),
-        conditions: checkedConditions(form.dream.conditions),
-        govern: form.dream.govern,
-        discover: form.dream.discover,
-        prompt: form.dream.prompt.trim()
       }
     };
   }
 
   function planMinutes(taskId: PlanTaskId, field: "intervalMs" | "firstDelayMs"): number {
-    const source = taskId === "heartbeat" ? planForm.value.heartbeat : planForm.value.dream;
+    const source = planForm.value[taskId];
     return Math.round(source[field] / 60000);
   }
 
@@ -208,11 +163,7 @@ export function useTaskManager(options: {
     const input = event.target as HTMLInputElement | null;
     const minutes = input ? Number(input.value) : NaN;
     const value = Number.isFinite(minutes) ? Math.max(0, Math.floor(minutes)) * 60000 : 0;
-    if (taskId === "heartbeat") {
-      planForm.value.heartbeat[field] = value;
-    } else {
-      planForm.value.dream[field] = value;
-    }
+    planForm.value[taskId][field] = value;
   }
 
   function taskStatusLabel(task: TaskItem | null) {
@@ -540,7 +491,7 @@ export function useTaskManager(options: {
       }
       planError.value = "";
       if (
-        (selectedPlanTaskId.value === "heartbeat" || selectedPlanTaskId.value === "dream") &&
+        selectedPlanTaskId.value === "heartbeat" &&
         !data.tasks.some((task) => task.id === selectedPlanTaskId.value)
       ) {
         selectedPlanTaskId.value = "heartbeat";
@@ -595,8 +546,7 @@ export function useTaskManager(options: {
     const operation = beginOperation();
     try {
       const normalized = normalizePlanForm(planForm.value);
-      const payload: PlanSavePayload = { ...normalized, dream: { ...normalized.dream } };
-      if (!isDreamPromptEditorOpen.value) delete payload.dream.prompt;
+      const payload: PlanSavePayload = normalized;
       const data = await options.callApi<TasksConfig>({
         action: "write-settings",
         ...payload
@@ -610,35 +560,6 @@ export function useTaskManager(options: {
       if (!operation.current()) return;
       planError.value = error instanceof Error ? error.message : String(error);
       planSaveStatus.value = "保存失败";
-    } finally {
-      if (operation.current()) {
-        isSavingPlan.value = false;
-
-      }
-    }
-  }
-
-  async function resetDreamPrompt() {
-    if (!canMutate()) return;
-    isSavingPlan.value = true;
-    planError.value = "";
-    planSaveStatus.value = "";
-    const operation = beginOperation();
-    try {
-      const data = await options.callApi<TasksConfig>({
-        action: "write-settings",
-        dream: { resetPrompt: true }
-      });
-      if (!operation.current()) return;
-      tasksConfig.value = data;
-      planForm.value = createPlanForm(data); savedForm.value = JSON.stringify(planForm.value);
-      isDreamPromptEditorOpen.value = false;
-      if (!operation.current()) return;
-      planSaveStatus.value = "梦境提示词已恢复默认";
-    } catch (error) {
-      if (!operation.current()) return;
-      planError.value = error instanceof Error ? error.message : String(error);
-      planSaveStatus.value = "恢复失败";
     } finally {
       if (operation.current()) {
         isSavingPlan.value = false;
@@ -948,7 +869,7 @@ export function useTaskManager(options: {
   }
 
 
-  return { tasksConfig, selectedPlanTaskId, newTaskText, taskDraft, taskDraftTargetId, taskMutationId, loopRunMutationId, editingTaskId, taskTitleDraft, deletingTaskId, planForm, isLoadingPlan, isSavingPlan, planError, planSaveStatus, isDreamPromptEditorOpen, hasUnsavedChanges, taskChannelOptions, heartbeatTask, dreamTask, customPlanTasks, openUserTasks, completedUserTasks, openTaskItems, recurringUserTasks, visibleUserTasks, isTaskDraftVisible, selectedUserTaskPanelTitle, selectedUserTaskPanelCount, isUserTaskPanel, planRunStats, hasActiveLoopRun, planMinutes, setPlanMinutes, taskStatusLabel, taskScheduleLabel, taskTimelineLabel, taskDraftModeLabel, taskDraftScheduleLabel, taskDraftSourceLabel, taskDraftEveryMinutes, setTaskDraftEveryMinutes, taskDraftOnceLocalValue, setTaskDraftOnceAt, setTaskDraftScheduleKind, setTaskDraftPreset, setTaskDraftCronExpr, setTaskDraftCronTz, normalizeTaskDraftSchedule, taskBadgeLabels, taskBadgeClass, hasActiveTaskRun, isExecutableTask, planRunsForTask, runStatusLabel, runTriggerLabel, runDeliveryLabel, runStatusClass, runTimeLabel, runDurationLabel, runMessagePreview, loopRunSummary, loopEventStatusLabel, loopEventPreview, isLoopRunExpanded, toggleLoopRunExpanded, canPauseLoopRun, canResumeLoopRun, canCancelLoopRun, loadTasksConfig, controlLoopRun, saveTasksConfig, resetDreamPrompt, createUserTask, createTaskDraftFromTask, confirmTaskDraft, cancelTaskDraft, setUserTaskCompleted, setUserTaskCompletedFromEvent, startTaskTitleEdit, cancelTaskTitleEdit, saveTaskTitleEdit, startDeleteUserTask, cancelDeleteUserTask, confirmDeleteUserTask, taskSchedulePresetOptions };
+  return { tasksConfig, selectedPlanTaskId, newTaskText, taskDraft, taskDraftTargetId, taskMutationId, loopRunMutationId, editingTaskId, taskTitleDraft, deletingTaskId, planForm, isLoadingPlan, isSavingPlan, planError, planSaveStatus, hasUnsavedChanges, taskChannelOptions, heartbeatTask, customPlanTasks, openUserTasks, completedUserTasks, openTaskItems, recurringUserTasks, visibleUserTasks, isTaskDraftVisible, selectedUserTaskPanelTitle, selectedUserTaskPanelCount, isUserTaskPanel, planRunStats, hasActiveLoopRun, planMinutes, setPlanMinutes, taskStatusLabel, taskScheduleLabel, taskTimelineLabel, taskDraftModeLabel, taskDraftScheduleLabel, taskDraftSourceLabel, taskDraftEveryMinutes, setTaskDraftEveryMinutes, taskDraftOnceLocalValue, setTaskDraftOnceAt, setTaskDraftScheduleKind, setTaskDraftPreset, setTaskDraftCronExpr, setTaskDraftCronTz, normalizeTaskDraftSchedule, taskBadgeLabels, taskBadgeClass, hasActiveTaskRun, isExecutableTask, planRunsForTask, runStatusLabel, runTriggerLabel, runDeliveryLabel, runStatusClass, runTimeLabel, runDurationLabel, runMessagePreview, loopRunSummary, loopEventStatusLabel, loopEventPreview, isLoopRunExpanded, toggleLoopRunExpanded, canPauseLoopRun, canResumeLoopRun, canCancelLoopRun, loadTasksConfig, controlLoopRun, saveTasksConfig, createUserTask, createTaskDraftFromTask, confirmTaskDraft, cancelTaskDraft, setUserTaskCompleted, setUserTaskCompletedFromEvent, startTaskTitleEdit, cancelTaskTitleEdit, saveTaskTitleEdit, startDeleteUserTask, cancelDeleteUserTask, confirmDeleteUserTask, taskSchedulePresetOptions };
 }
 function formatDurationLabel(ms: number): string {
   const minutes = Math.round(ms / 60000);

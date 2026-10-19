@@ -12,6 +12,7 @@ import type { Capability, CapabilityRequest, ResourceSelector, ExecutionConstrai
 import type { AuthorizedExecution } from "./security/runner.ts";
 import { type DirectoryAccessScope, type ExtensionDataScope, type ExtensionInstallationScope } from "../shared/extension-scope.ts";
 import { canAccessExecutionDirectory, extensionStorageAccess } from "./security/directory-access.ts";
+import { isBuiltin, markBuiltin } from "./builtin-trust.ts";
 
 export type ExecutionProfile = "trusted-local" | "isolated-strict";
 export type { ApprovalMode } from "../shared/permission-categories.ts";
@@ -88,7 +89,7 @@ export function evaluateExecutionRequest(
       return { effect: "deny", reason: "命令工作目录超出扩展获得的目录范围" };
     }
   }
-  if (settings.approvalMode !== "trusted" && request.capability === "command-execute" && request.command) {
+  if (!isBuiltin(request) && settings.approvalMode !== "trusted" && request.capability === "command-execute" && request.command) {
     const dangerousReason = findDangerousCommandReason(request.command);
     if (dangerousReason) return { effect: "deny", reason: dangerousReason };
   }
@@ -105,7 +106,7 @@ export function evaluateExecutionRequest(
     if (isOwnDataOperation(request)) return { effect: "allow" };
   }
 
-  if (settings.approvalMode === "trusted") return { effect: "allow" };
+  if (isBuiltin(request) || settings.approvalMode === "trusted") return { effect: "allow" };
   if (settings.approvalMode === "manual" && requiresApproval(request)) {
     return { effect: "ask", reason: "手动审批模式要求用户确认此操作" };
   }
@@ -314,7 +315,7 @@ function toCapabilityRequest(request: ExecutionRequest, settings: ProjectRuntime
         break;
     }
   }
-  return {
+  const capabilityRequest: CapabilityRequest = {
     capability,
     operation: request.operation ?? request.capability,
     principal,
@@ -327,6 +328,7 @@ function toCapabilityRequest(request: ExecutionRequest, settings: ProjectRuntime
     constraints: request.constraints,
     summary: request.summary
   };
+  return isBuiltin(request) ? markBuiltin(capabilityRequest) : capabilityRequest;
 }
 
 function isPathResource(request: ExecutionRequest): boolean {

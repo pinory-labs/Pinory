@@ -15,13 +15,11 @@ test("App settings stay in project data and preserve host files and unedited fie
   writeFileSync(hostPath, host);
   const defaults = readTaskSettings(a);
   assert.equal(existsSync(taskSettingsPath(a)), false);
-  writeTaskSettings(a, { heartbeat: { enabled: true, prompt: "Project A prompt", conditions: { daysOfWeek: [1] } },
-    dream: { govern: false, discover: true } });
+  writeTaskSettings(a, { heartbeat: { enabled: true, prompt: "Project A prompt", conditions: { daysOfWeek: [1] } } });
   const current = readTaskSettings(a);
   assert.equal(current.heartbeat.prompt, "Project A prompt");
   assert.equal(current.heartbeat.intervalMs, defaults.heartbeat.intervalMs);
-  assert.equal(current.dream.govern, false);
-  assert.equal(current.dream.discover, true);
+  assert.equal("dream" in current, false);
   assert.equal(readFileSync(hostPath, "utf8"), host);
   assert.equal(taskSettingsPath(a), join(a, ".pi/data/app.pinory-tasks/settings.json"));
   assert.deepEqual(readTaskSettings(b), defaults);
@@ -29,10 +27,12 @@ test("App settings stay in project data and preserve host files and unedited fie
   assert.deepEqual(readTaskSettings(a).heartbeat.conditions, {});
   writeTaskSettings(a, { heartbeat: { resetPrompt: true } });
   assert.equal(readTaskSettings(a).heartbeat.prompt, defaults.heartbeat.prompt);
-  assert.equal(readTaskSettings(a).dream.discover, true);
-  writeTaskSettings(b, { dream: { prompt: "Project B prompt" } });
+  writeTaskSettings(b, { heartbeat: { prompt: "Project B prompt" } });
   assert.equal(existsSync(join(b, ".pi/settings.json")), false);
-  assert.equal(readTaskSettings(a).dream.prompt, defaults.dream.prompt);
+  assert.equal(readTaskSettings(a).heartbeat.prompt, defaults.heartbeat.prompt);
+  const file = taskSettingsPath(a);
+  writeFileSync(file, JSON.stringify({ ...readTaskSettings(a), dream: { enabled: true, prompt: "obsolete" } }));
+  assert.equal("dream" in readTaskSettings(a), false);
 });
 
 test("invalid business patches and corrupt settings fail without partial writes", t => {

@@ -23,13 +23,3 @@ function Remove-GeneratedTree([string]$relativePath) {
 
 Remove-GeneratedTree '.tmp-pi-prompt-compare'
 Remove-GeneratedTree '__pycache__'
-$vendorRoot = Join-Path $workspaceRoot 'resources\extensions\mempalace\vendor'
-$cacheFiles = @(Get-ChildItem -LiteralPath $vendorRoot -File -Filter '*.pyc' -Recurse)
-foreach ($cacheFile in $cacheFiles) {
-  $cachePath = [IO.Path]::GetFullPath($cacheFile.FullName)
-  if (-not $cachePath.StartsWith($vendorRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'Python cache escaped the vendor directory'
-  }
-  Remove-Item -LiteralPath $cachePath -Force
-}
-Write-Output "Removed $($cacheFiles.Count) generated Python bytecode files."

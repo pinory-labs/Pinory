@@ -12,6 +12,7 @@ export function modernMcpClient(timeoutMs = 15_000): Client {
 export function modernMcpConnection(client: Client, transport: Transport): HostMcpConnection {
   const definitions = new Map<string, import("@modelcontextprotocol/client").Tool>();
   const listeners = new Set<(notification: { method: string; params?: Record<string, unknown> }) => void>();
+  const subscriptions = new Set<() => Promise<void>>();
   for (const method of ["notifications/resources/updated", "notifications/resources/list_changed", "notifications/tools/list_changed"] as const) {
     client.setNotificationHandler(method, notification => {
       for (const listener of listeners) listener(notification as { method: string; params?: Record<string, unknown> });
@@ -20,6 +21,8 @@ export function modernMcpConnection(client: Client, transport: Transport): HostM
   const connection: HostMcpConnection = {
     backend: "sdk2", get pid() { return "pid" in transport ? (transport as { pid?: number }).pid : undefined; },
     async connect() { await client.connect(transport); },
+    // The modern wire protocol replaces legacy ping with server discovery.
+    async ping(options) { return client.discover(options); },
     async listTools(options) {
       const capabilities = client.getServerCapabilities();
       if (capabilities && !capabilities.tools) { definitions.clear(); return []; }
@@ -41,10 +44,24 @@ export function modernMcpConnection(client: Client, transport: Transport): HostM
     async listen(uris) {
       const capabilities = client.getServerCapabilities();
       if (capabilities && !capabilities.resources?.subscribe) return async () => {};
-      const subscription = await client.listen({ resourceSubscriptions: uris }); return () => subscription.close();
+      const controller = new AbortController();
+      let subscription: Awaited<ReturnType<Client["listen"]>> | undefined, retry: ReturnType<typeof setTimeout> | undefined, delay = 1000;
+      const stop = async () => { controller.abort(); clearTimeout(retry); subscriptions.delete(stop); await subscription?.close(); };
+      const open = async () => {
+        if (controller.signal.aborted) return;
+        try {
+          subscription = await client.listen({ resourceSubscriptions: uris }, { signal: controller.signal, timeout: 10_000 });
+          delay = 1000;
+          void subscription.closed.then(cause => { if (cause === "remote") schedule(); });
+        } catch { schedule(); }
+      };
+      const schedule = () => { if (!controller.signal.aborted) { retry = setTimeout(() => { void open(); }, delay); retry.unref(); delay = Math.min(30_000, delay * 2); } };
+      subscriptions.add(stop);
+      await open();
+      return stop;
     },
     onNotification(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    async close() { listeners.clear(); try { await client.close(); } finally { await transport.close(); } },
+    async close() { listeners.clear(); await Promise.allSettled([...subscriptions].map(stop => stop())); try { await client.close(); } finally { await transport.close(); } },
   };
   client.onclose = () => connection.onclose?.(); client.onerror = error => connection.onerror?.(error);
   return connection;

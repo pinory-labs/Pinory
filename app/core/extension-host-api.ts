@@ -119,7 +119,11 @@ export type PinoryHostApi = {
     read: (requestId: string) => Promise<import("./extension-ai.ts").ExtensionWork>;
     cancel: (requestId: string) => Promise<import("./extension-ai.ts").ExtensionWork>;
   };
-  ai: { generate: (options: import("./extension-ai.ts").ExtensionInferenceOptions) => Promise<{ text: string; model: { provider: string; id: string }; usage: unknown }> };
+  ai: {
+    capture: (options: { sessionId: string; enabled: boolean }) => Promise<void>;
+    generate: (options: import("./extension-ai.ts").ExtensionInferenceOptions) => Promise<{ text: string; model: { provider: string; id: string }; usage: unknown }>;
+    fork: (options: import("./outbound-snapshot.ts").SnapshotInferenceOptions) => Promise<{ text: string; model: { provider: string; id: string }; usage: unknown; estimatedInputTokens: number; sessionId: string }>;
+  };
   version: 1;
   extensionId: string;
   extensionKind: ExtensionKind;
@@ -284,10 +288,22 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
       await secretUnlocks().wait({ key: randomUUID(), projectId: project.id, projectPath: cwd, pluginId: options.extensionId,
         sessionId: value.sessionId ?? context?.sessionId, provider: value.provider, target: { scope: value.scope }, timeoutMs: value.timeoutMs }, value.signal ?? context?.signal);
     } },
-    ai: { generate: async value => {
+    ai: { capture: async value => {
+      available();
+      const { enableSnapshotCapture } = await import("./outbound-snapshot.ts");
+      const { getRpcSession } = await import("./rpc-manager.ts");
+      const session = getRpcSession(value.sessionId);
+      if (!session || pathKey(session.inner.sessionManager.getCwd()) !== pathKey(cwd)) throw new Error("Session unavailable in this project");
+      enableSnapshotCapture(cwd, value.sessionId, value.enabled);
+    }, generate: async value => {
       available();
       const { generateExtensionText } = await import("./extension-ai.ts");
       return generateExtensionText(cwd, value, async url => { await authorizeExtensionExecution({ projectDir: cwd, source: extensionKind, capability: "network-access", operation: "ai.generate", resourceKind: "network", resource: url, networkHost: url, signal: value.signal }); });
+    }, fork: async value => {
+      available();
+      const { inferFromSnapshot } = await import("./outbound-snapshot.ts");
+      return inferFromSnapshot(cwd, value, async url => { await authorizeExtensionExecution({ projectDir: cwd, source: extensionKind,
+        capability: "network-access", operation: "ai.fork", resourceKind: "network", resource: url, networkHost: url, signal: value.signal }); });
     } },
     agent: {
       capture: async (value = {}) => { available(); return (await import("./extension-ai.ts")).captureExtensionOrigin({ ...value, projectDir: cwd, extensionId: options.extensionId, extensionKind }); },

@@ -9,13 +9,30 @@ import {
 } from "@earendil-works/pi-ai";
 import type { AgentSessionLike } from "./pi-types.ts";
 import { recordNormalizedToolCalls, recordProviderStreamEvent } from "./model-stream-diagnostics.ts";
+import { captureOutbound, wantsSnapshot, registerForegroundSession, preemptBackground } from "./outbound-snapshot.ts";
 
 type AgentStreamFn = AgentSessionLike["agent"]["streamFunction"];
 
 export const incompleteResponsesStreamError = "Upstream Responses stream ended without response.completed";
 
 export function installModelStreamGuard(session: AgentSessionLike): void {
-  session.agent.streamFunction = createModelStreamGuard(session.agent.streamFunction);
+  registerForegroundSession(session.sessionId, session.sessionManager.getCwd(), () => session.isStreaming || session.isCompacting);
+  const stream = createModelStreamGuard(session.agent.streamFunction);
+  session.agent.streamFunction = async (model, context, options) => {
+    registerForegroundSession(session.sessionId, session.sessionManager.getCwd(), () => session.isStreaming || session.isCompacting);
+    preemptBackground(session.sessionId);
+    if (!wantsSnapshot(session.sessionManager.getCwd(), session.sessionId)) return stream(model, context, options);
+    const finish = captureOutbound(session.sessionId, { projectDir: session.sessionManager.getCwd(), model,
+      context: { ...context, messages: projectToolTranscript(context.messages) }, options, stream,
+      busy: () => session.isStreaming || session.isCompacting });
+    const upstream = await stream(model, context, options);
+    const result = createAssistantMessageEventStream();
+    void (async () => {
+      try { for await (const event of upstream) { if (event.type === "done") finish(event.message); result.push(event); } }
+      catch (error) { result.push(createTerminalError(createEmptyMessage(model), options?.signal, String(error))); }
+    })();
+    return result;
+  };
 }
 
 export function createModelStreamGuard(streamFn: AgentStreamFn): AgentStreamFn {

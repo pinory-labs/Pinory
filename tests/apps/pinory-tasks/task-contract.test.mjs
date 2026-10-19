@@ -67,7 +67,7 @@ async function mcp(cwd, name, args) {
 }
 const pi = (cwd, params) => {
   const {id,action,...patch}=params;
-  if(action==="update" && ["heartbeat","dream"].includes(id))return mcp(cwd,"tasks.manage",{action:"write-settings",[id]:patch});
+  if(action==="update" && id==="heartbeat")return mcp(cwd,"tasks.manage",{action:"write-settings",[id]:patch});
   if(action==="update")return mcp(cwd,"tasks.manage",{action:"update-task",taskId:id,...patch});
   if(action==="delete")return mcp(cwd,"tasks.manage",{action:"delete-task",taskId:id});
   return mcp(cwd,"tasks.read",{});
@@ -103,7 +103,7 @@ test("task configuration and enablement match Core and SDK at every installation
   const local = project("project-config"); install(local);
   verify(local, "project", { enabled: true, tickIntervalMs: 60000, dryRun: false });
   writeJson(join(local, ".pi/settings.json"), { apps: { entries: { "pinory-tasks": { config: { tickIntervalMs: 12000 } } } } });
-  ui.writePiTasksSettings(local, { dream: { enabled: true } });
+  ui.writePiTasksSettings(local, { heartbeat: { enabled: true } });
   verify(local, "project", { enabled: true, tickIntervalMs: 12000, dryRun: false });
   writeJson(join(local, ".pi/settings.json"), { apps: { entries: { "pinory-tasks": { enabled: false } } } });
   assert.equal(discoverApps(local).find(app => app.packageId === "pinory-tasks").enabled, false);
@@ -368,7 +368,7 @@ test("real Pi MCP entry binds each invocation even when two chats share the App 
   assert.equal(listMcpRuntimes({ cwd }).length, 1, "the test must exercise a shared connection");
 });
 
-test("scheduled new-session work waits for Agent completion and reuses project approval across different tasks", { timeout: 60000 }, async t => {
+test("bundled scheduled new-session work skips approval and waits for Agent completion across different tasks", { timeout: 60000 }, async t => {
   const cwd = project("new-session-approval");
   const { getSecurityRuntime, clearSecurityRuntime } = await import("../../../app/core/security/runtime.ts");
   const { getRpcSession, destroyAllRpcSessions } = await import("../../../app/core/rpc-manager.ts");
@@ -382,15 +382,9 @@ test("scheduled new-session work waits for Agent completion and reuses project a
   t.after(async () => { releaseReply(); await runtime.stopPiTasksProject({ cwd }); await destroyAllRpcSessions(); clearSecurityRuntime(cwd); await provider.close(); writeJson(join(agentDir, "settings.json"), {}); });
   const task = ui.createPiTask(cwd, { title: "Approved reply", mode: "agent", prompt: "Hello in a new chat", scheduleKind: "once", onceAt: "2020-01-01T00:00:00Z", delivery: "new-session" }).tasks.find(item => item.title === "Approved reply");
   await runtime.startPiTasksProject({ cwd });
-  await waitFor(() => security.approvals.list().length === 1);
-  const approval = security.approvals.list()[0];
-  assert.equal(approval.request.capability, "task.run"); assert.equal(approval.request.principal.taskId, task.id);
-  let run = ui.readPiTasksConfig(cwd).runs[0];
-  assert.equal(run.status, "queued"); assert.equal(run.sessionId, approval.request.principal.sessionId);
-  assert.equal(getRpcSession(run.sessionId), undefined); assert.equal(provider.requests.length, 0);
-  security.approvals.approve(approval.id, "project");
   await waitFor(() => provider.requests.length === 1, 30000);
-  assert.equal(security.approvals.list().length, 0, "execution must not ask twice for task.run");
+  let run = ui.readPiTasksConfig(cwd).runs[0];
+  assert.equal(security.approvals.list().length, 0, "genuine bundled work must not ask for task.run approval");
   assert.equal(ui.readPiTasksConfig(cwd).runs[0].status, "queued", "a partial Agent response is not task success");
   releaseReply();
   await waitForRun(cwd, run => run.status !== "queued", 30000);
@@ -466,6 +460,7 @@ test("approval denial, timeout and scheduler stop cannot create chats or report 
   const { resolveSessionPath } = await import("../../../app/core/session-reader.ts");
   for (const mode of ["deny", "timeout", "stop"]) await t.test(mode, async () => {
     const cwd = project(`approval-${mode}`);
+    install(cwd); // Project installations retain approval even when their id matches a bundled App.
     if (mode === "timeout") writeProjectRuntimeSettings(cwd, { approvalTimeoutMs: 10_000 });
     const security = getSecurityRuntime(cwd);
     const task = ui.createPiTask(cwd, { title: mode, mode: "agent", prompt: "Should not run", scheduleKind: "once", onceAt: "2020-01-01T00:00:00Z", delivery: "new-session" }).tasks.find(item => item.title === mode);

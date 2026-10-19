@@ -1,7 +1,7 @@
 {
   "id": "pinory-tasks",
   "name": "任务",
-  "description": "项目任务、定时任务、心跳和梦境执行",
+  "description": "项目任务、定时任务和心跳执行",
   "version": "1.0.0",
   "lifecycle": "project",
   "directoryAccess": "unrestricted",

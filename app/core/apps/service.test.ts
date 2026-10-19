@@ -3,12 +3,17 @@ import test, { after } from "node:test";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { createServer } from "node:http";
+import { Readable } from "node:stream";
+import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
+import { writeProjectRuntimeSettings } from "../project-settings.ts";
 const directory = mkdtempSync(join(tmpdir(), "pinory-app-contract-"));
 const { readAppManifest } = await import("./manifest.ts");
 const { parseExtensionManifest } = await import("../plugin-manifest.ts");
 const { createMcpConnection } = await import("../mcp-client.ts");
 const { modelVisibleMcpTool } = await import("../../shared/mcp-policy.ts");
-const { openAppConnection, closeAppConnection, getAppConnection, listAppViews, callAppUi, subscribeApp, disconnectAppUi, beginAppOperation, invalidateAppConnections } = await import("./service.ts");
+const { appMcp, openAppConnection, closeAppConnection, getAppConnection, listAppViews, callAppUi, subscribeApp, disconnectAppUi, beginAppOperation, invalidateAppConnections } = await import("./service.ts");
 after(() => { invalidateAppConnections(); rmSync(directory, { recursive: true, force: true }); });
 function install(id: string, patch: Record<string, unknown> = {}) {
   const path = join(directory, ".pi/apps", id); mkdirSync(path, { recursive: true }); writeFileSync(join(path, "ui.html"), "<html></html>");
@@ -155,4 +160,78 @@ test("a live lease does not bypass package changes or explicit invalidation", ()
     assert.throws(() => getAppConnection(opened.token), /更新或停用/);
     assert.deepEqual(events, ["invalidated"]);
   } finally { stop(); closeAppConnection(opened.token); }
+});
+
+test("open Apps share a runtime independent of HTTP requests, probe idle connections and reconnect before operations", { timeout: 120000 }, async t => {
+  writeProjectRuntimeSettings(directory, { approvalMode: "trusted" });
+  const methods: string[] = [];
+  let failProbe = false, failTool = false;
+  const handler = createMcpHandler(() => {
+    const server = new McpServer({ name: "app-lifetime", version: "1" }, { supportedProtocolVersions: ["2026-07-28"] });
+    server.registerTool("write-once", { inputSchema: {} }, () => ({ content: [{ type: "text" as const, text: "saved" }] }));
+    return server;
+  }, { legacy: "reject", keepAliveMs: 0 });
+  // Use real HTTP: the SDK captures its default fetch when the module loads.
+  const endpoint = createServer(async (incoming, outgoing) => {
+    try {
+      const chunks: Buffer[] = []; for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
+      const body = Buffer.concat(chunks), message = body.length ? JSON.parse(body.toString()) : {};
+      if (message.method) methods.push(message.method);
+      if ((message.method === "server/discover" && failProbe) || (message.method === "tools/call" && failTool)) {
+        failProbe = false; outgoing.writeHead(503); outgoing.end("connection lost after idle"); return;
+      }
+      const headers = new Headers(); for (const [name, value] of Object.entries(incoming.headers)) if (value) headers.set(name, String(value));
+      const request = new Request(`http://localhost${incoming.url}`, { method: incoming.method, headers, ...(body.length ? { body } : {}) });
+      const response = await handler.fetch(request);
+      outgoing.writeHead(response.status, Object.fromEntries(response.headers)); outgoing.flushHeaders();
+      if (response.body) { const stream = Readable.fromWeb(response.body as any); outgoing.on("close", () => stream.destroy()); stream.pipe(outgoing); }
+      else outgoing.end();
+    } catch (error) { outgoing.writeHead(500); outgoing.end(String(error)); }
+  });
+  await new Promise<void>(resolve => endpoint.listen(0, "127.0.0.1", resolve));
+  t.after(() => { endpoint.closeAllConnections(); endpoint.close(); });
+  const address = endpoint.address(); assert.ok(address && typeof address === "object");
+  install("runtime-lease", { mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: `http://127.0.0.1:${address.port}/mcp` } } } });
+  const first = openAppConnection(directory, "p", "runtime-lease:main"), second = openAppConnection(directory, "p", "runtime-lease:main");
+  const detach = subscribeApp(second.token, () => {});
+  t.after(() => { detach(); closeAppConnection(first.token); closeAppConnection(second.token); });
+  const request = new AbortController();
+  const client = await appMcp(first.token, request.signal);
+  request.abort(); // Completing/aborting this request must not own the runtime lifetime.
+  const initialRequests = methods.length;
+  assert.equal(methods.filter(method => method === "server/discover").length, 1);
+  assert.equal(await appMcp(second.token), client);
+  assert.equal(methods.length, initialRequests, "another view reuses the connection without a new handshake");
+  closeAppConnection(first.token);
+  assert.equal((await (await appMcp(second.token)).callTool({ name: "write-once" })).isError, undefined);
+  const now = Date.now(); t.mock.method(Date, "now", () => now + 16000);
+  failProbe = true;
+  const recovered = await appMcp(second.token);
+  assert.notEqual(recovered, client);
+  assert.equal(methods.filter(method => method === "server/discover").length, 3, "one failed probe and one replacement handshake");
+  assert.equal(methods.filter(method => method === "tools/call").length, 1, "recovery must not replay a business operation");
+  const recoveredRequests = methods.length;
+  failTool = true;
+  await assert.rejects(recovered.callTool({ name: "write-once" }), /connection lost/);
+  assert.equal(methods.filter(method => method === "tools/call").length, 2);
+  assert.equal(methods.length, recoveredRequests + 1, "failed writes are reported without reconnection or replay");
+  failTool = false;
+  // Timer maintenance uses one read-only probe for the shared runtime.
+  t.mock.method(Date, "now", () => now + 32000);
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  // Existing timers are real; a second view starts a fresh mocked maintenance timer.
+  closeAppConnection(second.token);
+  const third = openAppConnection(directory, "p", "runtime-lease:main"), stop = subscribeApp(third.token, () => {});
+  t.after(() => { stop(); closeAppConnection(third.token); });
+  const live = await appMcp(third.token);
+  const discoveries = methods.filter(method => method === "server/discover").length;
+  t.mock.method(Date, "now", () => now + 64000);
+  t.mock.timers.tick(30000);
+  for (let i = 0; i < 100 && methods.filter(method => method === "server/discover").length === discoveries; i++) await nextTurn();
+  assert.equal(methods.filter(method => method === "server/discover").length, discoveries + 1);
+  assert.equal(await appMcp(third.token), live);
+  let closed = false; live.onclose = () => { closed = true; };
+  closeAppConnection(third.token);
+  for (let i = 0; i < 100 && !closed; i++) await nextTurn();
+  assert.equal(closed, true, "closing the last view closes its runtime");
 });

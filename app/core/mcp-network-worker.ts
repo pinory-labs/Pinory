@@ -31,6 +31,10 @@ export function createRunnerNetworkMcpConnection(config: UiMcpServerConfig, proj
         await worker.rpc.call("network.connect", undefined, { timeoutMs: config.connectionTimeoutMs ?? 15_000 });
       })().catch(async error => { await worker?.close(); closed = true; connection.onerror?.(error); throw error; }));
     },
+    async ping(options) {
+      if (!worker || closed) throw new Error("MCP network worker is not connected");
+      return worker.rpc.call("network.ping", { options: wireOptions(options) }, { signal: options?.signal, timeoutMs: options?.timeout });
+    },
     async listTools(options) {
       if (!worker || closed) throw new Error("MCP network worker is not connected");
       return await worker.rpc.call("network.listTools", { options: wireOptions(options) }, { signal: options?.signal, timeoutMs: options?.maxTotalTimeout ?? options?.timeout });

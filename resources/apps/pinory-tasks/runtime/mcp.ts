@@ -4,7 +4,7 @@ import { z } from "zod/v4";
 import { createAppServer, appResult, type AppMcpContext } from "../../../extension-runtime/app-server.ts";
 import { handleTaskServerApi } from "./lib/server-api.ts";
 import { dataDir } from "./lib/task-domain.ts";
-import { heartbeatSettingsPatchSchema, dreamSettingsPatchSchema } from "./lib/task-settings.ts";
+import { heartbeatSettingsPatchSchema } from "./lib/task-settings.ts";
 const servers = new Map<string, ReturnType<typeof createAppServer>>();
 const draftSchema = z.object({ title: z.string(), mode: z.enum(["todo", "reminder", "agent"]), prompt: z.string().optional(),
   scheduleKind: z.enum(["none", "once", "interval", "preset", "cron"]), onceAt: z.string().optional(), everyMs: z.number().nullable().optional(), firstDelayMs: z.number().nullable().optional(),
@@ -21,12 +21,12 @@ export async function handleMcp(request: Request, context: AppMcpContext): Promi
       stateUri: "tasks://project/state", readState: () => call({ action: "read-config" }), watchPaths: [dataDir(context.projectDir), join(context.projectDir, ".pi/settings.json")],
       configure(mcp, changed) {
         const ui = { ui: { resourceUri } };
-        mcp.registerTool("tasks.read", { description: "Read tasks, schedules, heartbeat, dream and recent runs in this project", inputSchema: z.object({}), _meta: ui, annotations: { readOnlyHint: true } }, async () => appResult(await call({ action: "read-config" })));
-        mcp.registerTool("tasks.manage", { description: "Create/edit/delete a task, generate a draft, change App-owned heartbeat/dream settings or execute/control a run. create-todo/create-draft need text; create-task needs draft; update-task/delete-task/run-task need taskId; run-control needs runId and actionValue. current-session binds the initiating session when saved, keeps that address on edits and executes without an open UI; UI supplies sessionTarget, Agent calls inherit their initiating session. new-session creates a real Pinory conversation per run and records its sessionId. Saving a task does not mean it has executed or been delivered; queued means execution or approval is pending. A run-task response waits for execution to finish; inspect run.status and run.message for errors, skips and approval failures. Never silently change delivery or write task storage to work around an error. Heartbeat/dream edits use write-settings with heartbeat/dream. Host service configuration is managed in extension settings.",
+        mcp.registerTool("tasks.read", { description: "Read tasks, schedules, heartbeat and recent runs in this project", inputSchema: z.object({}), _meta: ui, annotations: { readOnlyHint: true } }, async () => appResult(await call({ action: "read-config" })));
+        mcp.registerTool("tasks.manage", { description: "Create/edit/delete a task, generate a draft, change App-owned heartbeat settings or execute/control a run. create-todo/create-draft need text; create-task needs draft; update-task/delete-task/run-task need taskId; run-control needs runId and actionValue. current-session binds the initiating session when saved, keeps that address on edits and executes without an open UI; UI supplies sessionTarget, Agent calls inherit their initiating session. new-session creates a real Pinory conversation per run and records its sessionId. Saving a task does not mean it has executed or been delivered; queued means execution or approval is pending. A run-task response waits for execution to finish; inspect run.status and run.message for errors, skips and approval failures. Never silently change delivery or write task storage to work around an error. Heartbeat edits use write-settings with heartbeat. Host service configuration is managed in extension settings.",
           inputSchema: z.object({ action: z.enum(["write-settings", "create-draft", "create-todo", "create-task", "update-task", "delete-task", "run-control", "run-task"]),
             text: z.string().optional(), draft: draftSchema.optional(), taskId: z.string().optional(), title: z.string().optional(), completed: z.boolean().optional(), enabled: z.boolean().optional(),
             sessionTarget: z.object({ sessionId: z.string().min(1), createSession: z.boolean() }).optional(),
-            heartbeat: heartbeatSettingsPatchSchema.optional(), dream: dreamSettingsPatchSchema.optional(), runId: z.string().optional(), actionValue: z.enum(["pause", "resume", "cancel"]).optional()
+            heartbeat: heartbeatSettingsPatchSchema.optional(), runId: z.string().optional(), actionValue: z.enum(["pause", "resume", "cancel"]).optional()
           }).passthrough(), _meta: ui }, async (args, extra) => {
           const result = await call(args, extra.mcpReq.signal); if (args.action !== "create-draft") changed(); return appResult(result);
         });

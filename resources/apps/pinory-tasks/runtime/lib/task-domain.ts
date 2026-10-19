@@ -5,13 +5,13 @@ import { getPinoryHostApi, type ChannelNotificationTarget } from "../../../../ex
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-export const BUILTIN_TASK_IDS = new Set(["heartbeat", "dream"]);
+export const BUILTIN_TASK_IDS = new Set(["heartbeat"]);
 export const DEFAULT_LOOP_MAX_STEPS = 5;
 export const DEFAULT_LOOP_MAX_MINUTES = 15;
 const DEFAULT_TICK_INTERVAL_MS = 60_000;
 
 export type JsonObject = Record<string, unknown>;
-export type TaskKind = "heartbeat" | "dream" | "agent" | "reminder" | "todo";
+export type TaskKind = "heartbeat" | "agent" | "reminder" | "todo";
 export type ScheduleKind = "interval" | "once" | "preset" | "cron";
 export type SchedulePreset = "every-morning" | "every-evening" | "hourly" | "weekdays" | "weekly" | "monthly";
 export type TaskDelivery = "current-session" | "headless" | "new-session" | "channel" | "none";
@@ -57,10 +57,6 @@ export type Task = {
 	createdAt?: string;
 	completedAt?: string;
 	deleteAfterRun?: boolean;
-	dreamModes?: {
-		govern: boolean;
-		discover: boolean;
-	};
 };
 
 export type TaskServiceConfig = {
@@ -165,6 +161,7 @@ export function normalizeCustomTask(raw: unknown): Task | null {
 	if (!isObject(raw)) return null;
 	const id = safeId(typeof raw.id === "string" ? raw.id : "");
 	if (!id || BUILTIN_TASK_IDS.has(id)) return null;
+	if (raw.kind === "dream" || raw.id === "dream") return null;
 	const kind: TaskKind = raw.kind === "todo" ? "todo" : raw.kind === "reminder" ? "reminder" : "agent";
 	const prompt = stringValue(raw.prompt, "");
 	if (kind === "agent" && !prompt) return null;
@@ -392,32 +389,12 @@ export function builtInTasks(config: TaskConfig): Task[] {
 			maxFailures: config.heartbeat.maxFailures,
 			conditions: config.heartbeat.conditions,
 		},
-		{
-			id: "dream",
-			title: "PiAgent Dream Tick",
-			kind: "dream",
-			enabled: config.dream.enabled,
-			builtIn: true,
-			completed: false,
-			prompt: config.dream.prompt,
-			schedule: { kind: "interval", everyMs: config.dream.intervalMs, firstDelayMs: config.dream.firstDelayMs },
-			delivery: "headless",
-			channelTarget: "",
-			executionMode: "single",
-			loop: normalizeLoopPolicy(undefined),
-			maxFailures: config.dream.maxFailures,
-			conditions: config.dream.conditions,
-			dreamModes: {
-				govern: config.dream.govern,
-				discover: config.dream.discover,
-			},
-		},
 	];
 }
 
 export function deleteStoredTask(projectDir: string, id: string): void {
   const taskId = safeId(id);
-  if (BUILTIN_TASK_IDS.has(taskId)) throw new Error("heartbeat/dream cannot be deleted");
+  if (BUILTIN_TASK_IDS.has(taskId)) throw new Error("heartbeat cannot be deleted");
   const tasks = readCustomTasks(projectDir);
   if (!tasks.some(task => task.id === taskId)) throw new Error("Task not found: " + id);
   writeCustomTasks(projectDir, tasks.filter(task => task.id !== taskId));

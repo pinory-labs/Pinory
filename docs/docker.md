@@ -109,8 +109,8 @@ PI_SKIP_VERSION_CHECK
 
 Docker 镜像会直接安装 `fd` 和 `ripgrep`，保证 Pinory 的基础搜索能力可用，不依赖启动时联网下载。
 
-## MemPalace
+## 记忆插件
 
-Docker 镜像把 `mempalace` 及其 Python 依赖安装到 `resources/extensions/mempalace/vendor/Lib/site-packages`，不会向系统 Python 环境注入某插件的业务库。插件启动器选择受管 Python，再加载自己的 vendor 依赖；新版 MCP 薄适配也属于插件，Core 不改写它的协议。
+Docker 镜像内置 `pinory-memory`，使用共享 Node、Markdown 事实文件和 SQLite 历史索引，无需 Python、独立 MCP 或任务 App。
 
-Windows normal release 同样可携带 MemPalace 的 vendor 包依赖，解释器统一来自共享 `runtime/python`。Docker 构建阶段用受管 Python 3.12 打包插件依赖，仅依赖进入最终镜像。需要覆盖命令时，在插件配置 `plugins.entries.mempalace.config.command` 指定可执行文件。
+Windows 包采用相同插件。设置、梦境整理和待确认变更都在插件设置面板管理；项目服务停止时暂停调度。详见[长期记忆](memory.md)。

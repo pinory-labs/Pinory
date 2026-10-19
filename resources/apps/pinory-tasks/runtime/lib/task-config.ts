@@ -89,8 +89,6 @@ export type UiTaskItem = {
   conditions: TaskConditions;
   prompt: string;
   completed: boolean;
-  govern?: boolean;
-  discover?: boolean;
   lastRunAt: string;
   nextRunAt: string;
   lastStatus: string;
@@ -140,7 +138,7 @@ export function readPiTasksConfig(projectDir: string): UiTasksConfig {
   const config = loadTaskConfig(normalizedProjectDir);
   const state = loadState(normalizedProjectDir);
   const tasks = [...builtInTasks(config), ...readCustomTasks(normalizedProjectDir)]
-    .map(task => toUiTask(task, state[task.id], task.dreamModes ?? {}));
+    .map(task => toUiTask(task, state[task.id]));
 
   return {
     channels: availableChannels(normalizedProjectDir),
@@ -159,7 +157,7 @@ export function readPiTasksConfig(projectDir: string): UiTasksConfig {
 
 export function writePiTasksSettings(projectDir: string, input: unknown): UiTasksConfig {
   const patch = writeTaskSettings(projectDir, input);
-  for (const id of ["heartbeat", "dream"] as const) {
+  for (const id of ["heartbeat"] as const) {
     const change = patch[id];
     if (change && ["enabled", "intervalMs", "firstDelayMs", "conditions"].some(key => key in change)) resetTaskSchedule(projectDir, id);
   }
@@ -344,7 +342,7 @@ export function controlPiTaskRun(projectDir: string, runId: string, action: unkn
   return readPiTasksConfig(normalizedProjectDir);
 }
 
-function toUiTask(task: CustomTask, state: TaskState | undefined, extra: Pick<UiTaskItem, "govern" | "discover"> = {}): UiTaskItem {
+function toUiTask(task: CustomTask, state: TaskState | undefined): UiTaskItem {
   const schedule: Partial<Schedule> = task.schedule ?? {};
   const isOnce = schedule.kind === "once";
   const scheduleKind = task.schedule?.kind ?? "none";
@@ -380,7 +378,6 @@ function toUiTask(task: CustomTask, state: TaskState | undefined, extra: Pick<Ui
     lastError: state?.lastError ?? "",
     failureCount: state?.failureCount ?? 0,
     triggerCount: state?.triggerCount ?? 0,
-    ...extra
   };
 }
 
@@ -512,7 +509,7 @@ function normalizeRunStatus(value: string): TaskRunStatus {
 }
 
 function normalizeTaskKind(value: unknown): TaskKind {
-  if (value === "heartbeat" || value === "dream" || value === "agent" || value === "reminder" || value === "todo") return value;
+  if (value === "heartbeat" || value === "agent" || value === "reminder" || value === "todo") return value;
   return "agent";
 }
 

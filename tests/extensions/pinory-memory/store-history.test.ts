@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mkdtemp, mkdir, writeFile, appendFile, rm, readFile, readdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { facts, limits, promptFacts, revision, writeFact } from "../../../resources/extensions/pinory-memory/store.ts";
+import { indexHistory, searchHistory } from "../../../resources/extensions/pinory-memory/history.ts";
+
+test("facts enforce scope, exact edits, capacity, revisions and concurrent writers", async t => {
+  const base = await mkdtemp(join(tmpdir(), "pinory-memory-store-"));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const data = { project: join(base, "project"), global: join(base, "global") };
+  const saved = await writeFact(data, "global", { action: "add", content: "Shared environment uses containers" });
+  assert.equal((await facts(data)).global.revision, saved.revision);
+  assert.equal((await facts(data)).project.content, "");
+  assert.equal((await writeFact(data, "global", { action: "add", content: "Shared environment uses containers" })).changed, false);
+  await assert.rejects(writeFact(data, "global", { action: "set", content: "x", expectedRevision: revision("") }), /变化/);
+  await assert.rejects(writeFact(data, "user" as any, { action: "set", content: "x" }), /scope/);
+  await assert.rejects(writeFact(data, "project", { action: "add", content: "x".repeat(limits.project + 1) }), /容量/);
+  await assert.rejects(writeFact(data, "invalid" as any, { action: "set", content: "x" }), /scope/);
+  await assert.rejects(writeFact(data, "global", { action: "set", content: "sk-" + "a".repeat(30) }), /凭据/);
+  const concurrent = await Promise.allSettled(["first", "second"].map(content => writeFact(data, "project", { action: "set", content, expectedRevision: revision("") })));
+  assert.equal(concurrent.filter(item => item.status === "fulfilled").length, 1);
+  await writeFact(data, "global", { action: "set", content: "alpha alpha" });
+  await assert.rejects(writeFact(data, "global", { action: "remove", target: "alpha" }), /唯一/);
+  await writeFact(data, "global", { action: "replace", target: "alpha alpha", content: "beta" });
+  await writeFact(data, "global", { action: "remove", target: "beta" });
+  assert.equal((await facts(data)).global.content, "");
+  await assert.rejects(writeFact(data, "project", { action: "set", content: "cancelled", signal: AbortSignal.abort() }));
+  assert.notEqual((await facts(data)).project.content, "cancelled\n");
+});
+
+test("atomic cleanup checks final size, rolls back failures and archives replaced knowledge", async t => {
+  const base = await mkdtemp(join(tmpdir(), "pinory-memory-batch-"));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const data = { global: join(base, "global"), project: join(base, "project") };
+  const original = "- " + "旧".repeat(limits.project - 2);
+  const first = await writeFact(data, "project", { action: "set", content: original });
+  // The first operation exceeds the cap; only the complete transaction must fit.
+  const saved = await writeFact(data, "project", { action: "batch", expectedRevision: first.revision, operations: [
+    { action: "add", content: "新的部署事实" }, { action: "replace", target: original, content: "- 已合并的部署事实" }
+  ] });
+  assert.match(saved.content, /新的部署事实/);
+  assert.match(saved.content, /已合并/);
+  const archives = await readdir(join(data.project, "archive"));
+  assert.equal(archives.length, 1);
+  assert.equal(await readFile(join(data.project, "archive", archives[0]!), "utf8"), first.content);
+  await assert.rejects(writeFact(data, "project", { action: "batch", operations: [
+    { action: "remove", target: "- 已合并的部署事实" }, { action: "replace", target: "missing", content: "bad" }
+  ] }), /唯一/);
+  await assert.rejects(writeFact(data, "project", { action: "batch", operations: [{ action: "add", content: "满".repeat(1101) }] }), /容量/);
+  assert.equal((await facts(data)).project.content, saved.content);
+  assert.equal((await readdir(join(data.project, "archive"))).length, 1);
+  const unicode = "😀".repeat(limits.global);
+  await writeFact(data, "global", { action: "set", content: unicode });
+  assert.equal((await facts(data)).global.used, limits.global);
+});
+
+test("prompt reads ignore legacy profiles and cap external files without changing their contents", async t => {
+  const base = await mkdtemp(join(tmpdir(), "pinory-memory-bounds-"));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const data = { global: join(base, "global"), project: join(base, "project") };
+  await mkdir(data.global); await mkdir(data.project);
+  await writeFile(join(data.global, "USER.md"), "legacy profile must never be injected");
+  const oversized = "- 完整的环境事实\n" + "大".repeat(100_000) + "\n- hidden end";
+  await writeFile(join(data.global, "MEMORY.md"), oversized);
+  await writeFact(data, "project", { action: "set", content: "- 项目事实" });
+  const prompt = await promptFacts(data);
+  assert.deepEqual(Object.keys(prompt), ["global", "project"]);
+  assert.equal(prompt.global.content, "- 完整的环境事实");
+  assert.equal(prompt.global.truncated, true);
+  assert.equal(prompt.project.truncated, false);
+  assert.ok([...prompt.global.content].length <= limits.global);
+  assert.doesNotMatch(JSON.stringify(prompt), /legacy profile|hidden end/);
+  assert.equal((await facts(data)).global.overLimit, true);
+  assert.equal(await readFile(join(data.global, "MEMORY.md"), "utf8"), oversized);
+  await writeFile(join(data.global, "MEMORY.md"), "长".repeat(100_000));
+  assert.equal((await promptFacts(data)).global.content, "");
+});
+
+const message = (content: string) => JSON.stringify({ type: "message", message: { role: "user", content } });
+test("history indexes Chinese, late text and complete appended lines with source isolation", async t => {
+  const base = await mkdtemp(join(tmpdir(), "pinory-memory-history-"));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const sessions = join(base, "sessions"), dir = join(base, "index"), project = join(base, "project");
+  await mkdir(sessions);
+  const file = join(sessions, "one.jsonl"), other = join(sessions, "other.jsonl");
+  const header = JSON.stringify({ type: "session", cwd: project, id: "one" }) + "\n";
+  const first = message("word ".repeat(200) + "记忆整理只属于插件");
+  await writeFile(file, header + first + "\n" + message("unfinishedneedle"));
+  await writeFile(other, JSON.stringify({ type: "session", cwd: join(base, "other"), id: "other" }) + "\n" + message("privateword") + "\n");
+  assert.equal(await indexHistory(dir, sessions, project), 1);
+  const chinese = await searchHistory(dir, "记忆整理");
+  assert.equal(chinese[0]?.session, "one"); assert.equal(chinese[0]?.line, 2);
+  assert.match(chinese[0]!.content, /记忆整理/);
+  assert.equal((await searchHistory(dir, "梦")).length, 0);
+  assert.equal((await searchHistory(dir, "忆")).length, 1);
+  assert.equal((await searchHistory(dir, "unfinishedneedle")).length, 0);
+  assert.equal((await searchHistory(dir, "privateword")).length, 0);
+  await appendFile(file, "\n" + message("appendneedle") + "\n");
+  assert.equal(await indexHistory(dir, sessions, project), 2);
+  assert.equal((await searchHistory(dir, "unfinishedneedle"))[0]?.line, 3);
+  assert.equal((await searchHistory(dir, "appendneedle"))[0]?.line, 4);
+  assert.equal(await indexHistory(dir, sessions, project), 0);
+  await writeFile(file, header + message("rewrittenneedle") + "\n");
+  await indexHistory(dir, sessions, project);
+  assert.equal((await searchHistory(dir, "appendneedle")).length, 0);
+  assert.equal((await searchHistory(dir, "rewrittenneedle")).length, 1);
+  await assert.rejects(indexHistory(dir, sessions, project, AbortSignal.abort()));
+  assert.equal((await searchHistory(dir, "rewrittenneedle")).length, 1);
+  await rm(file); await indexHistory(dir, sessions, project);
+  assert.equal((await searchHistory(dir, "rewrittenneedle")).length, 0);
+});

@@ -31,6 +31,7 @@ export type HostMcpConnection = {
   backend: "pi" | "sdk2" | "legacy-sse";
   readonly pid: number | undefined;
   connect: () => Promise<void>;
+  ping?: (options?: McpCallOptions) => Promise<unknown>;
   listTools: (options?: McpCallOptions) => Promise<Tool[]>;
   callTool: (params: { name: string; arguments?: Record<string, unknown>; _meta?: Record<string, unknown> }, options?: McpCallOptions) => Promise<CallToolResult>;
   close: () => Promise<void>;

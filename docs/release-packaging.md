@@ -98,7 +98,7 @@ Every server build runs `scripts/check-extension-boundaries.mjs`, which checks e
 
 `resources/extensions/pinory-browser` is a built-in lazy system plugin and must be included with `resources/`. Do not bundle Chrome, managed Chromium, or fingerprint-chromium with Pinory. On every platform, ordinary `chrome` mode selects an explicit browser path first, then existing Chromium in `PINORY_RUNTIME_DIR/browsers/chromium`, then system Chrome/Chromium; if none is installed, the first confirmed launch downloads Playwright Chromium into that runtime directory. An explicit CDP URL uses `browser_connect` directly. fingerprint-chromium downloads its pinned, SHA-256-verified Windows x64/Linux x64 build when explicitly requested. Docker binds a `runtime` directory beside `userdata` to `/app/runtime`, outside `/data`.
 
-Do not exclude `resources/extensions/mempalace/vendor` from the Windows package when it is present, but treat it as MemPalace's Python package dependency area, not as a language runtime. Python itself belongs in shared `runtime/python` and is downloaded with verification when first needed. The plugin can still be overridden with `plugins.entries.mempalace.config.command`.
+Bundle `resources/extensions/pinory-memory`. It uses shared Node and requires neither Python nor a separate MCP connection. Exclude the retired `resources/extensions/mempalace` directory from new release packages.
 
 Do not exclude `resources/tools/` either. It carries the packaged `fd` and `rg` binaries used by the app runtime.
 
@@ -370,8 +370,8 @@ compatibility, but cleanup is now automatic and always limited to Pinory.
 
 The image provides Linux Node and fixed application dependencies. It registers
 its Node distribution in `/app/runtime` on startup; Python is an optional managed
-component installed there only when needed. A build-stage Python packages the
-MemPalace dependencies but is not copied into the final image.
+component installed there only when needed. The bundled memory plugin requires
+no Python dependencies.
 
 Compose binds `./runtime` beside `./userdata` to `/app/runtime`. The updater
 migrates historical runtime volumes into that directory, verifying the copy

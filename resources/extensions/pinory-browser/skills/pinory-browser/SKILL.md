@@ -1,9 +1,9 @@
 ---
-name: browser-automation
+name: pinory-browser
 description: Control rendered web pages with fixed browser identities, humanized CDP input, deterministic Unified Workflows, and manual challenge handoff.
 ---
 
-# Browser Automation
+# Pinory Browser
 
 Discover required tools with `pinory_search_tools` when available; use exact current qualified names, never names copied from chat history. `Tool ... not found` means an unavailable name, not a disconnected browser/MCP service. Do not skip deferred tools.
 

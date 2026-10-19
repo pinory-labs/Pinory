@@ -12,8 +12,14 @@ import { reserveAppAgentSession, markAppAgentSessionInitialized, appAgentSession
 import { listProjects } from "./project-store.ts";
 import { listPlatformActivity, updatePlatformActivity } from "./platform-activity.ts";
 
-export type ExtensionInferenceOptions = { prompt: string; systemPrompt?: string; provider?: string; modelId?: string; maxTokens?: number; signal?: AbortSignal; onText?: (text: string) => void };
-export async function generateExtensionText(projectDir: string, options: ExtensionInferenceOptions, authorizeNetwork?: (url: string) => Promise<void>) {
+export type ExtensionInferenceOptions = { prompt: string; systemPrompt?: string; provider?: string; modelId?: string; maxTokens?: number; yieldToSession?: string; signal?: AbortSignal; onText?: (text: string) => void };
+export async function generateExtensionText(projectDir: string, options: ExtensionInferenceOptions, authorizeNetwork?: (url: string) => Promise<void>): Promise<{ text: string; model: { provider: string; id: string }; usage: unknown }> {
+  if (options.yieldToSession) {
+    const { withBackgroundInference } = await import("./outbound-snapshot.ts");
+    return withBackgroundInference(projectDir, options.yieldToSession, options.signal, signal => generateExtensionText(projectDir, { ...options, yieldToSession: undefined, signal }, authorizeNetwork));
+  }
+  let started = false;
+  try {
   options.signal?.throwIfAborted();
   if (typeof options.prompt !== "string" || !options.prompt.trim() || options.prompt.length > 100_000) throw new Error("Invalid inference prompt");
   if (Boolean(options.provider) !== Boolean(options.modelId)) throw new Error("provider and modelId must be selected together");
@@ -25,11 +31,14 @@ export async function generateExtensionText(projectDir: string, options: Extensi
   const model = provider && modelId ? available.find(item => item.provider === provider && item.id === modelId) : available[0];
   if (!model) throw new Error("没有可用模型");
   await authorizeNetwork?.(model.baseUrl);
+  options.signal?.throwIfAborted();
+  started = true;
   const stream = runtime.streamSimple(model, { systemPrompt: options.systemPrompt, messages: [{ role: "user", content: options.prompt, timestamp: Date.now() }] }, { maxTokens: options.maxTokens ?? 1200, signal: options.signal });
   for await (const event of stream) if (event.type === "text_delta") options.onText?.(event.delta);
   const result = await stream.result();
   if (result.stopReason === "error" || result.stopReason === "aborted") throw new Error(result.errorMessage ?? result.stopReason);
   return { text: result.content.filter(item => item.type === "text").map(item => item.text).join(""), model: { provider: model.provider, id: model.id }, usage: result.usage };
+  } catch (error) { if (!started) throw new Error(`[INFERENCE_NOT_STARTED] ${String(error)}`); throw error; }
 }
 
 export type ExtensionWorkOwner = { projectDir: string; extensionId: string; extensionKind: "app" | "plugin"; instanceId?: string };

@@ -44,6 +44,7 @@ const rpc = new WorkerRpc(messageTransport?.input ?? process.stdin, output, asyn
     return { backend: network.backend };
   }
   if (method === "network.connect") { if (!network) throw new Error("Worker not initialized"); await network.connect(); return; }
+  if (method === "network.ping") { if (!network?.ping) throw new Error("MCP ping unavailable"); return network.ping({ ...value?.options, signal }); }
   if (method === "network.listTools") { if (!network) throw new Error("Worker not initialized"); return await network.listTools({ ...value?.options, signal }); }
   if (method === "network.listResources") { if (!network?.listResources) throw new Error("MCP resources unavailable"); return network.listResources({ ...value.options, signal }); }
   if (method === "network.readResource") { if (!network?.readResource) throw new Error("MCP resources unavailable"); return network.readResource(value.params, { ...value.options, signal }); }

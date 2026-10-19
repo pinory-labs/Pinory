@@ -10,14 +10,6 @@ COPY . .
 RUN pnpm run check
 RUN pnpm run build
 
-# Python is a build tool for this optional plugin, not a Pinory dependency.
-# Use the same managed ABI as at runtime; only plugin packages enter the image.
-FROM deps AS plugin-dependencies
-ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
-COPY resources/extension-runtime/runtime-manager.mjs ./resources/extension-runtime/runtime-manager.mjs
-COPY docker/build-plugin-dependencies.mjs ./docker/build-plugin-dependencies.mjs
-RUN node docker/build-plugin-dependencies.mjs
-
 FROM ${NODE_IMAGE} AS runtime
 WORKDIR /app
 
@@ -62,8 +54,6 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/README.md ./README.md
 COPY docker/entrypoint.sh /usr/local/bin/pinory-entrypoint
-
-COPY --from=plugin-dependencies /tmp/pinory-plugin-vendor ./resources/extensions/mempalace/vendor
 
 RUN --mount=type=bind,from=build,source=/app/tests/verification,target=/app/tests/verification \
     node /app/tests/verification/verify-production-apps.mjs --runtime-root /app

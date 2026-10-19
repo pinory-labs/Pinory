@@ -8,25 +8,25 @@ import { channelDataPath } from "../../../resources/extension-runtime/channel-da
 import { extensionDataPath } from "../../../resources/extension-runtime/extension-data.ts";
 import { createPiTask, readPiTasksConfig, writePiTasksSettings } from "../../../resources/apps/pinory-tasks/runtime/lib/task-config.ts";
 
-test("heartbeat and dream conditions can be read, edited and cleared in the App", () => {
+test("heartbeat conditions can be edited; obsolete dream jobs cannot execute", () => {
   const projectDir = mkdtempSync(join(tmpdir(), "pinory-task-conditions-"));
   try {
     mkdirSync(join(projectDir, ".pi"));
     writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ apps: { entries: { "pinory-tasks": { enabled: true } } } }));
     const heartbeat = { onlyWhenIdle: true, daysOfWeek: [1, 3], timeWindows: [{ start: "22:00", end: "06:00" }],
       requireFiles: ["README.md"], skipIfFilesExist: [".pi/paused"], requireEnv: ["READY"], skipIfEnv: ["PAUSED"], retryAfterMs: 90000 };
-    const dream = { daysOfWeek: [0], retryAfterMs: 300000 };
-    writePiTasksSettings(projectDir, { heartbeat: { conditions: heartbeat }, dream: { conditions: dream } });
+    writePiTasksSettings(projectDir, { heartbeat: { conditions: heartbeat } });
     let config = readPiTasksConfig(projectDir);
     assert.deepEqual(config.tasks.find(task => task.id === "heartbeat")?.conditions, heartbeat);
-    assert.equal(config.tasks.find(task => task.id === "dream")?.conditions.daysOfWeek?.[0], 0);
+    assert.equal(config.tasks.some(task => task.id === "dream"), false);
+    assert.throws(() => writePiTasksSettings(projectDir, { dream: { enabled: true } }));
     writePiTasksSettings(projectDir, { heartbeat: { intervalMs: 60000 } });
     config = readPiTasksConfig(projectDir);
     assert.deepEqual(config.tasks.find(task => task.id === "heartbeat")?.conditions, heartbeat);
     writePiTasksSettings(projectDir, { heartbeat: { conditions: {} } });
     config = readPiTasksConfig(projectDir);
     assert.equal(config.tasks.find(task => task.id === "heartbeat")?.conditions.daysOfWeek, undefined);
-    assert.equal(config.tasks.find(task => task.id === "dream")?.conditions.daysOfWeek?.[0], 0);
+    assert.equal(config.tasks.some(task => task.id === "dream"), false);
   } finally { rmSync(projectDir, { recursive: true, force: true }); }
 });
 

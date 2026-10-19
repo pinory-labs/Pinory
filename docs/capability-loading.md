@@ -110,7 +110,7 @@ Pinory 从 `plugin.json` 读取 `contracts`、`toolMetadata` 和 `activation`，
     {
       "id": "browser-automation",
       "label": "浏览器自动化",
-      "skills": ["browser-automation"],
+      "skills": ["pinory-browser"],
       "mcpServers": ["browser"],
       "tools": ["navigate", "capture"]
     }
