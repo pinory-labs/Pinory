@@ -12,6 +12,8 @@ export type SecurityExecutionContext = {
   constraints?: ExecutionConstraints;
   /** Host-issued identity for the active package request, never an authority supplied by an App. */
   extensionCallId?: string;
+  /** Host-owned, request-local ceiling, including nested tool calls. */
+  agentToolNames?: readonly string[];
 };
 const executionContext = new AsyncLocalStorage<SecurityExecutionContext>();
 export function currentSecurityContext(): SecurityExecutionContext | undefined { return executionContext.getStore(); }

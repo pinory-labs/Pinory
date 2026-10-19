@@ -65,3 +65,13 @@ test("copies model input capabilities into the send snapshot", () => {
   assert.equal(snapshot.modelId, "gpt-5.6-sol");
   assert.deepEqual(snapshot.input, ["text", "image"]);
 });
+
+test("sends an explicit thinking choice with the prompt and leaves auto to the session", () => {
+  const model = { id: "proxy:gpt-6.1-sol", label: "GPT-6.1 Sol", provider: "proxy", modelId: "gpt-6.1-sol", input: ["text"] };
+  const command = { type: "prompt", message: "hello" };
+  for (const level of ["off", "xhigh", "max"] as const) {
+    assert.equal(attachPromptModelSelection(command, model, level).promptThinkingLevel, level);
+  }
+  assert.equal(Object.hasOwn(attachPromptModelSelection(command, model, "auto"), "promptThinkingLevel"), false);
+  assert.equal(Object.hasOwn(attachPromptModelSelection(command, model), "promptThinkingLevel"), false);
+});

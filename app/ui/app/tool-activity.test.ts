@@ -1,7 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assistantFinalReplyIndex, buildAssistantTurnProcessLayout, displayToolActivityName, groupAssistantDisplayBlocks, shouldBoundToolActivities, shouldShowAssistantReplyDivider, toolActivityStatus } from "./tool-activity.ts";
+import { assistantFinalReplyIndex, buildAssistantTurnProcessLayout, displayToolActivityName, groupAssistantDisplayBlocks, shouldBoundToolActivities, shouldShowAssistantReplyDivider, toolActivityPreview, toolActivityStatus } from "./tool-activity.ts";
 import type { ChatMessageBlock } from "./types.ts";
+
+test("extracts readable previews from structured tool arguments during execution", () => {
+  assert.equal(toolActivityPreview({ arguments: { command: "git status" } }), "git status");
+  assert.equal(toolActivityPreview({ command: { text: "ls -la" } }), "ls -la");
+  assert.equal(toolActivityPreview({ files: [{ path: "app/main.ts" }, { path: "app/styles.css" }] }), "app/main.ts; app/styles.css");
+  assert.equal(toolActivityPreview({ code: "const x = 1;\n return x;" }), "const x = 1; return x;");
+  assert.equal(toolActivityPreview({ command: null, query: "search terms" }), "search terms");
+});
+
+test("keeps incomplete tool previews empty and bounds long arguments", () => {
+  for (const input of [undefined, null, {}, { command: {} }, { count: 12, enabled: true }]) {
+    assert.equal(toolActivityPreview(input), "");
+  }
+  assert.equal(toolActivityPreview({ command: "x".repeat(150) }), `${"x".repeat(120)}...`);
+});
 
 test("groups an alternating thinking and tool run into one chronological process", () => {
   const blocks: ChatMessageBlock[] = [

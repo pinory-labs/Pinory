@@ -16,7 +16,7 @@ Core 的 Provider 是运行时能力，不等于插件的配置模型。Core 可
 
 Core 固定提供两个 Provider：
 
-- `chrome`：使用用户配置或系统发现的 Chrome/Chromium。
+- `chrome`：所有平台均优先使用明确指定的浏览器路径，其次使用 runtime 中已有的 Chromium，最后使用系统 Chrome/Chromium；均不存在时自动下载到 runtime。明确指定 CDP URL 时通过 `browser_connect` 直接连接。
 - `fingerprint`：使用 Pinory 管理的 Fingerprint Chromium 运行时。运行时下载、版本固定、SHA-256 校验和进程生命周期由 Core 负责。
 
 插件决定业务上使用哪个 Provider，并管理自己的身份配置：

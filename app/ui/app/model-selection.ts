@@ -1,3 +1,5 @@
+import type { ThinkingLevelId } from "./types.ts";
+
 export type ComposerModelSelection = {
   activeModelId: string;
   sendModelId: string;
@@ -34,11 +36,13 @@ export function snapshotPromptModelSelection(model: PromptModelSelection): Promp
 
 export function attachPromptModelSelection<T extends Record<string, unknown>>(
   command: T,
-  model: PromptModelSelection
-): T & { promptProvider: string; promptModelId: string } {
+  model: PromptModelSelection,
+  thinkingLevel?: ThinkingLevelId | "auto"
+): T & { promptProvider: string; promptModelId: string; promptThinkingLevel?: ThinkingLevelId } {
   return {
     ...command,
     promptProvider: model.provider,
-    promptModelId: model.modelId
+    promptModelId: model.modelId,
+    ...(thinkingLevel !== undefined && thinkingLevel !== "auto" ? { promptThinkingLevel: thinkingLevel } : {})
   };
 }

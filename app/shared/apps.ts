@@ -2,6 +2,7 @@ import type { DirectoryAccessScope, ExtensionDataScope, ExtensionInstallationSco
 import type { ExtensionConfigDeclaration, ExtensionConfigState } from "./extension-config.ts";
 import type { UiExtensionManifest } from "../core/types.ts";
 export type AppPresentation = {
+  layout?: "safe" | "immersive";
   mobile?: "workspace" | "mobile-immersive";
   preferredOrientation?: "any" | "portrait" | "landscape";
   browserFullscreen?: "never" | "optional";
@@ -14,6 +15,11 @@ export type AppRuntimeDeclaration = {
   requiredCapabilities: AppRuntimeCapability[];
 };
 export type AppDeclaration = {
+  /** Omit for existing MCP Apps. Page mode needs no MCP server. */
+  connection?: "mcp" | "page";
+  /** Relative to the HTML entry directory. */
+  iconAsset?: string;
+  hostCapabilities?: { required?: import("../../resources/extension-runtime/platform-contract.ts").PlatformCapability[]; optional?: import("../../resources/extension-runtime/platform-contract.ts").PlatformCapability[] };
   id: string; label: string; icon?: "app" | "folder" | "document" | "code" | "image" | "chart";
   entry: string; server: string; resourceUri: string; instanceScope: "project" | "global"; acceptsFiles?: boolean;
   directoryAccess: DirectoryAccessScope; dataScopes?: ExtensionDataScope[]; presentation?: AppPresentation; runtime?: AppRuntimeDeclaration;

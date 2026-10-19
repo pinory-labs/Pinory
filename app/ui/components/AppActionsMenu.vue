@@ -7,13 +7,17 @@
       <button role="menuitem" type="button" :disabled="busy" @click="choose('refresh')">刷新界面</button>
       <button role="menuitem" type="button" :disabled="busy" @click="choose('reload')">重载应用</button>
       <button role="menuitem" type="button" @click="choose('details')">应用信息</button>
+      <button role="menuitem" type="button" @click="choose('back')">应用内返回</button>
+      <button role="menuitem" type="button" @click="choose('share')">分享应用链接</button>
+      <button role="menuitem" type="button" @click="choose('install')">添加到主屏幕</button>
     </div>
   </Teleport>
 </template>
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref } from "vue";
 defineProps<{ busy: boolean; dark: boolean }>();
-const emit = defineEmits<{ action: [action: "refresh" | "reload" | "details"] }>();
+type MenuAction = "refresh" | "reload" | "details" | "share" | "install" | "back";
+const emit = defineEmits<{ action: [action: MenuAction] }>();
 const trigger = ref<HTMLElement>(), menu = ref<HTMLElement>(), open = ref(false), position = ref({ left: "0px", top: "0px" });
 function close() { open.value = false; document.removeEventListener("pointerdown", outside); window.removeEventListener("resize", close); window.removeEventListener("scroll", close, true); }
 function outside(event: PointerEvent) { if (!trigger.value?.contains(event.target as Node) && !menu.value?.contains(event.target as Node)) close(); }
@@ -25,7 +29,7 @@ async function toggle() {
   window.addEventListener("scroll", close, true);
   await nextTick(); menu.value?.querySelector<HTMLElement>("button:not(:disabled)")?.focus();
 }
-function choose(action: "refresh" | "reload" | "details") { close(); trigger.value?.focus(); emit("action", action); }
+function choose(action: MenuAction) { close(); trigger.value?.focus(); emit("action", action); }
 function keydown(event: KeyboardEvent) {
   if (event.key === "Escape" || event.key === "Tab") { close(); trigger.value?.focus(); if (event.key === "Escape") event.preventDefault(); }
   if (!["ArrowDown", "ArrowUp"].includes(event.key)) return;

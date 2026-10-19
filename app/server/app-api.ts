@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { handlePlatformApi } from "./platform-api.ts";
 import { readFileSync } from "node:fs";
 import { resolveExtensionPanelAsset } from "../core/extension-assets.ts";
 import { discoverApps, setAppAvailable, findAppPackage, prepareAppSettings, applyAppSettings, type AppSettingsPatch } from "../core/apps/registry.ts";
@@ -25,6 +26,7 @@ export async function handleAppApi(options: {
 }): Promise<boolean> {
   const { request, response, url } = options;
   if (!url.pathname.startsWith("/api/apps/")) return false;
+  if (await handlePlatformApi(options)) return true;
   const json = (status: number, value: unknown) => { response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }); response.end(JSON.stringify(value)); };
   try {
     const http = url.pathname.match(/^\/api\/apps\/view\/([^/]+)\/_api\/([^/]+)$/);
@@ -242,8 +244,10 @@ export async function handleAppApi(options: {
     } else if (url.pathname === "/api/apps/agent") {
       const connection = getAppConnection(token);
       const owner = { projectDir: connection.projectDir, extensionKind: "app" as const, extensionId: connection.packageId, instanceId: connection.id };
+      const agentOptions = { session: body.session as import("../../resources/extension-runtime/agent-contract.ts").AgentSessionTarget | undefined,
+        output: body.output as "full" | "text" | "final" | undefined, tools: body.tools as false | string[] | undefined };
       if (body.capture === true) {
-        json(200, captureExtensionOrigin({ ...owner, sessionId: body.sessionId as string | undefined, createSession: body.createSession as boolean | undefined, context: body.context ?? connection.context }));
+        json(200, captureExtensionOrigin({ ...owner, ...agentOptions, sessionId: body.sessionId as string | undefined, createSession: body.createSession as boolean | undefined, context: body.context === undefined ? connection.context : body.context }));
       } else if (body.release === true) {
         if (typeof body.originId !== "string") throw new Error("Missing Agent origin");
         releaseExtensionOrigin(owner, body.originId); json(200, {ok: true});
@@ -254,8 +258,8 @@ export async function handleAppApi(options: {
       } else {
         if (typeof body.text !== "string" || !body.text.trim() || body.text.length > 100_000 || body.sessionId !== undefined && typeof body.sessionId !== "string") throw new Error("Invalid Agent message");
         if (body.originId !== undefined && body.context !== undefined) throw new Error("A captured Agent origin cannot be retargeted");
-        json(202, startExtensionWork({ ...owner, originId: body.originId as string | undefined, sessionId: body.sessionId as string | undefined,
-          createSession: body.createSession as boolean | undefined, text: body.text, context: body.originId === undefined ? connection.context : undefined }, work => notifyApp(connection, {type: "agent-work", work})));
+        json(202, startExtensionWork({ ...owner, ...agentOptions, originId: body.originId as string | undefined, sessionId: body.sessionId as string | undefined,
+          createSession: body.createSession as boolean | undefined, text: body.text, context: body.originId === undefined ? (body.context === undefined ? connection.context : body.context) : undefined }, work => notifyApp(connection, {type: "agent-work", work})));
       }
     } else json(404, { error: "Unknown App route" });
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeMediaTasks, applyMessagePageToList, latestActiveMediaTask, mergeToolResultMediaBlocks, normalizeRuntimeMessageRole, preserveMessageDisplayIds, shouldParseMessageTextMedia } from "./message-flow.ts";
+import { activeMediaTasks, appendRuntimeMessageToList, applyMessagePageToList, latestActiveMediaTask, mergeToolResultMediaBlocks, normalizeRuntimeMessageRole, preserveMessageDisplayIds, shouldParseMessageTextMedia } from "./message-flow.ts";
+import { isSettledMessagePageReady, persistedUserEntryId, unpersistedUserClientMessageIds } from "./conversation-turn.ts";
 import type { ChatMessage, ChatMessageBlock } from "./types.ts";
 
 const message = (id: string, role: ChatMessage["role"], extra: Partial<ChatMessage> = {}): ChatMessage => ({
@@ -8,6 +9,33 @@ const message = (id: string, role: ChatMessage["role"], extra: Partial<ChatMessa
   role,
   text: "",
   ...extra
+});
+
+test("an immediate stop reconciles the saved user entry without counting empty abort events", () => {
+  let live = [message("local-user-1", "user", { text: "stop immediately", clientMessageId: "client-1" })];
+  live = appendRuntimeMessageToList(live, message("message-end", "assistant", { stopReason: "aborted" }));
+  live = appendRuntimeMessageToList(live, message("agent-end", "assistant", { errorMessage: "Request was aborted." }));
+  const page = {
+    messages: [message("saved-user", "user", { entryId: "entry-user", text: "stop immediately", clientMessageId: "client-1" })],
+    total: 1, limit: 100, hasMoreBefore: false
+  };
+
+  assert.equal(isSettledMessagePageReady(page, live.length, unpersistedUserClientMessageIds(live), live), true);
+  const reconciled = applyMessagePageToList(live, page, "replace", true);
+  assert.equal(reconciled.length, 1);
+  assert.equal(reconciled[0].id, "local-user-1");
+  assert.equal(persistedUserEntryId(reconciled[0]), "entry-user");
+});
+
+test("stopping preserves partial replies, thinking, tool calls, media and real errors", () => {
+  const replies = [
+    message("partial", "assistant", { stopReason: "aborted", text: "Partial reply" }),
+    message("thinking", "assistant", { stopReason: "aborted", blocks: [{ type: "thinking", thinking: "Working" }] }),
+    message("tool", "assistant", { stopReason: "aborted", blocks: [{ type: "toolCall", toolCallId: "call", toolName: "read", input: {} }] }),
+    message("image", "assistant", { stopReason: "aborted", blocks: [{ type: "image", data: "image", mimeType: "image/png" }] }),
+    message("error", "assistant", { stopReason: "error", errorMessage: "Connection failed" })
+  ];
+  assert.deepEqual(replies.reduce(appendRuntimeMessageToList, [] as ChatMessage[]), replies);
 });
 
 test("projects media from paired tool results into the assistant flow", () => {

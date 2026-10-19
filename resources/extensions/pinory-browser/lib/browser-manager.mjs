@@ -73,8 +73,9 @@ export class BrowserManager {
   }
 
   environment() {
-    const chromePath = discoverChrome();
     const managedChromiumPath = discoverManagedChromium();
+    const systemChromePath = discoverSystemChrome();
+    const chromePath = managedChromiumPath || systemChromePath;
     const fingerprintPath = discoverFingerprint();
     const fingerprintSupport = fingerprintBuild();
     const defaultAccount = findAccount("default");
@@ -94,7 +95,10 @@ export class BrowserManager {
           reason: fingerprintSupport ? undefined : "The pinned fingerprint-chromium build supports Windows x64 and Linux x64 only."
         }
       },
-      chrome: chromePath ? { available: true, path: chromePath } : { available: false },
+      chrome: chromePath
+        ? { available: true, path: chromePath, source: managedChromiumPath ? "runtime" : "system" }
+        : { available: false },
+      systemChrome: systemChromePath ? { available: true, path: systemChromePath } : { available: false },
       managedChromium: managedChromiumPath
         ? { available: true, path: managedChromiumPath }
         : { available: false, expectedPath: paths.chromiumDir },
@@ -1114,6 +1118,10 @@ function formatError(error) {
 }
 
 export function discoverChrome() {
+  return discoverManagedChromium() || discoverSystemChrome();
+}
+
+export function discoverSystemChrome() {
   const candidates = process.platform === "win32"
     ? [
         process.env.PROGRAMW6432 && join(process.env.PROGRAMW6432, "Google", "Chrome", "Application", "chrome.exe"),

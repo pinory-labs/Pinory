@@ -6,20 +6,25 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4M16 4h4v4M8 20H4v-4M20 16v4h-4" /></svg>
     </button>
     <div v-if="showMobileControls && menuOpen" class="mobile-app-host-dismiss" aria-hidden="true" @pointerdown.stop="emit('menuOpen', false)"></div>
-    <MobileAppHostControls v-if="showMobileControls" :menu-open="menuOpen" :browser-fullscreen-available="browserFullscreenAvailable" :browser-fullscreen-active="browserFullscreenActive" :busy="transition !== undefined" @menu-open="emit('menuOpen', $event)" @workspace="returnToWorkspace" @chat="openChat" @details="openDetails" @reload="reloadApp" @browser-fullscreen="void toggleBrowserFullscreen()" @close="void closeAppFromHost()" />
+    <MobileAppHostControls v-if="showMobileControls" :menu-open="menuOpen" :browser-fullscreen-available="browserFullscreenAvailable" :browser-fullscreen-active="browserFullscreenActive" :busy="transition !== undefined" @menu-open="emit('menuOpen', $event)" @back="void requestAppBack(connection.token)" @share="void showLaunch('share')" @install="void showLaunch('install')" @workspace="returnToWorkspace" @chat="openChat" @details="openDetails" @reload="reloadApp" @browser-fullscreen="void toggleBrowserFullscreen()" @close="void closeAppFromHost()" />
     <span v-if="fullscreenError" class="mobile-app-fullscreen-error" role="status">{{ fullscreenError }}</span>
-    <iframe ref="frame" class="app-host-frame" :title="connection.definition.label" sandbox="allow-scripts allow-forms allow-downloads" referrerpolicy="no-referrer"></iframe>
+    <iframe ref="frame" class="app-host-frame" :style="frameStyle" :title="connection.definition.label" sandbox="allow-scripts allow-forms allow-downloads" referrerpolicy="no-referrer"></iframe>
+    <AppFileDialog :request="fileRequest" :api="fileApi" />
   </section>
 </template>
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { z } from "zod/v4";
 import type { AppConnection, AppHostEvent, AppPresentation, AppRuntimeDeclaration, AppSharePrompt, AppFileDelivery, AppFileHandoffOpen } from "../../shared/apps";
 import { renderAppResource } from "../../shared/app-resource";
 import { createAppRuntimeLifecycle, type AppRuntimeLifecycleContext, type AppRuntimeLifecycleEvent, type AppRuntimePauseReason } from "../../../resources/extension-runtime/app-runtime-lifecycle";
 import MobileAppHostControls from "./MobileAppHostControls.vue";
-const props = defineProps<{ connection: AppConnection; projectId: string; projectPath: string; sessionId?: string; sessionPending?: boolean; navigation?: Record<string, unknown>; dark?: boolean; active?: boolean; refreshKey?: number; unavailable?: boolean; operationError?: string; transition?: "refresh" | "reload"; platform?: "desktop" | "mobile"; presentation?: AppPresentation; runtime?: AppRuntimeDeclaration; mobileImmersive?: boolean; overlayOpen?: boolean; menuOpen?: boolean; dirty?: boolean; fileDeliveries?: AppFileDelivery[]; openFileHandoff?: (value: AppFileHandoffOpen, signal: AbortSignal) => Promise<void>; requestDisplayMode?: (mode: "inline" | "fullscreen") => Promise<"inline" | "fullscreen"> }>();
+import AppFileDialog, { type FileDialogRequest } from "./AppFileDialog.vue";
+import { measureAppLayout } from "../../shared/app-layout";
+import { browserCapabilities, registerAppBack, requestAppBack, appBackStates, launchDialog } from "../app/app-platform";
+import type { AppOpenTarget, PlatformCapabilities, PlatformFile } from "../../../resources/extension-runtime/platform-contract";
+const props = defineProps<{ connection: AppConnection; projectId: string; projectPath: string; sessionId?: string; sessionPending?: boolean; navigation?: Record<string, unknown>; dark?: boolean; active?: boolean; refreshKey?: number; unavailable?: boolean; operationError?: string; transition?: "refresh" | "reload"; platform?: "desktop" | "mobile"; presentation?: AppPresentation; runtime?: AppRuntimeDeclaration; mobileImmersive?: boolean; overlayOpen?: boolean; menuOpen?: boolean; dirty?: boolean; fileDeliveries?: AppFileDelivery[]; openTarget?: (target: AppOpenTarget) => Promise<void>; openAgent?: (sessionId?: string) => Promise<void>; openFileHandoff?: (value: AppFileHandoffOpen, signal: AbortSignal) => Promise<void>; requestDisplayMode?: (mode: "inline" | "fullscreen") => Promise<"inline" | "fullscreen"> }>();
 const emit = defineEmits<{ ready: []; close: []; compose: [text: string]; dirty: [value: boolean]; invalidated: [message: string]; details: [message?: string]; agentWork: [work: Record<string, unknown>]; shareFile: [prompt: AppSharePrompt]; shareFileCancel: [requestId: string]; chat: []; reload: []; menuOpen: [value: boolean] }>();
 const frame = ref<HTMLIFrameElement | null>(null), hostSurface = ref<HTMLElement | null>(null), error = ref("");
 const invalidated = ref(false), reconnecting = ref(false);
@@ -36,6 +41,35 @@ function invalidate(message: string) {
   invalidated.value = true; error.value = message; runtimeState.value = "failed"; runtimeLifecycle.fail(message); controller.abort(); emit("invalidated", message);
 }
 const controller = new AbortController();
+const capabilities = ref<PlatformCapabilities>();
+const frameStyle = ref<Record<string, string>>({});
+const fileRequest = shallowRef<FileDialogRequest>();
+let fileSignal: AbortSignal | undefined;
+const fileApi = (body: Record<string, unknown>) => api("platform", { action: "files", ...body }, fileSignal);
+async function chooseFile(mode: "open" | "save", args: Record<string, unknown>, signal: AbortSignal) {
+  if (fileRequest.value) throw new Error("请先完成当前文件操作");
+  await exitBrowserFullscreen();
+  signal.throwIfAborted();
+  return new Promise<unknown>(resolve => {
+    const finish = (value: unknown) => {
+      signal.removeEventListener("abort", abort); fileRequest.value = undefined; fileSignal = undefined;
+      resolve(mode === "open" && (value as {status?: string})?.status === "cancelled" ? { cancelled: true } : value);
+    };
+    const abort = () => finish({status: "cancelled"});
+    fileSignal = signal;
+    fileRequest.value = { mode, file: args.file as PlatformFile | undefined, accept: typeof args.accept === "string" ? args.accept : undefined, resolve: finish };
+    signal.addEventListener("abort", abort, { once: true });
+  });
+}
+const removeBackHandler = registerAppBack(props.connection.token, async () => {
+  if (!bridge || !mounted) return false;
+  return (await bridge.request({ method: "pinory/navigation-back", params: {} }, z.object({handled: z.boolean()}), {timeout: 5000})).handled;
+});
+async function showLaunch(action: "share" | "install") {
+  const launch = await api("platform", {action: "launch"});
+  launchDialog.value = {launch, action};
+  return launch;
+}
 let bridge: AppBridge | undefined, mounted = true;
 let removeHostListeners: (() => void) | undefined;
 const runtimeLifecycle = createAppRuntimeLifecycle();
@@ -107,11 +141,25 @@ function readInset(name: string) {
 }
 function viewportContext() {
   const rect = frame.value?.getBoundingClientRect();
-  const width = Math.max(0, Math.round(rect?.width ?? window.innerWidth));
-  const height = Math.max(0, Math.round(rect?.height ?? window.innerHeight));
-  return { width, height, devicePixelRatio: window.devicePixelRatio || 1,
-    orientation: width >= height ? "landscape" as const : "portrait" as const,
-    safeArea: { top: readInset("--ui-safe-top"), right: readInset("--ui-safe-right"), bottom: readInset("--ui-safe-bottom"), left: readInset("--ui-safe-left") } };
+  const capsule = showMobileControls.value ? hostSurface.value?.querySelector(".mobile-app-host-capsule")?.getBoundingClientRect() : undefined;
+  const visible = window.visualViewport;
+  return measureAppLayout({ frame: { x: rect?.x ?? 0, y: rect?.y ?? 0, width: rect?.width ?? window.innerWidth, height: rect?.height ?? window.innerHeight },
+    window: {width: window.innerWidth, height: window.innerHeight},
+    safeArea: {top: readInset("--ui-safe-top"), right: readInset("--ui-safe-right"), bottom: readInset("--ui-safe-bottom"), left: readInset("--ui-safe-left")},
+    capsule: capsule ? { x: capsule.x, y: capsule.y - 9, width: capsule.width, height: capsule.height + 18 } : undefined,
+    visible: visible ? { x: visible.offsetLeft, y: visible.offsetTop, width: visible.width, height: visible.height } : undefined,
+    dpr: window.devicePixelRatio, mode: props.presentation?.layout === "immersive" ? "immersive" : "safe" });
+}
+function updateSafeFrame() {
+  const surface = hostSurface.value?.getBoundingClientRect();
+  if (!surface) return;
+  if (props.presentation?.layout === "immersive") { frameStyle.value = {}; return; }
+  const capsule = showMobileControls.value ? hostSurface.value?.querySelector(".mobile-app-host-capsule")?.getBoundingClientRect() : undefined;
+  const left = Math.max(0, readInset("--ui-safe-left") - surface.x);
+  const right = Math.max(0, surface.right - window.innerWidth + readInset("--ui-safe-right"));
+  const top = Math.max(0, readInset("--ui-safe-top") - surface.y, capsule ? capsule.bottom + 9 - surface.y : 0);
+  const bottom = Math.max(0, surface.bottom - window.innerHeight + readInset("--ui-safe-bottom"));
+  frameStyle.value = { position: "absolute", left: `${left}px`, top: `${top}px`, width: `calc(100% - ${left+right}px)`, height: `calc(100% - ${top+bottom}px)` };
 }
 function lifecycleContext(): AppRuntimeLifecycleContext {
   const visible = typeof document === "undefined" || document.visibilityState !== "hidden";
@@ -150,7 +198,7 @@ const hostContext = () => {
   "pinory": json({ project: { id: props.projectId, path: props.projectPath }, packageId: props.connection.definition.packageId, instanceId: props.connection.instanceId,
     sessionId: props.sessionId, sessionPending: props.sessionPending === true,
     config: props.connection.definition.config.effective, active: props.active !== false, obscured: context.obscured, visible: context.visible, navigation: props.navigation, refreshKey: props.refreshKey,
-    presentation: immersive ? "mobile-immersive" : "workspace", browserFullscreen: context.browserFullscreen, viewport: context.viewport,
+    presentation: immersive ? "mobile-immersive" : "workspace", browserFullscreen: context.browserFullscreen, viewport: context.viewport, capabilities: capabilities.value,
     ...(props.runtime ? { runtime: { contractVersion: props.runtime.contractVersion, adapter: "web", capabilities: ["viewport", "pauseResume"], state: runtimeState.value, ...(runtimePauseReason.value ? { pauseReason: runtimePauseReason.value } : {}) } } : {}),
     httpBaseUrl: new URL("_api/", location.origin + props.connection.sourceUrl).href }) });
 };
@@ -217,6 +265,8 @@ async function consume(event: AppHostEvent) {
   }
 }
 async function watchEvents() {
+  if (eventStreamStarted) return;
+  eventStreamStarted = true;
   let retry = 500;
   let expectedInvalidation = false;
   while (mounted && !invalidated.value && !expectedInvalidation) {
@@ -229,7 +279,7 @@ async function watchEvents() {
       }
       if (!response.ok || !response.body) throw new Error("App event stream unavailable");
       await publishTools();
-      const resources = await api("mcp", { method: "resources/list", params: {} });
+      const resources = props.connection.definition.connection === "page" ? { resources: [] } : await api("mcp", { method: "resources/list", params: {} });
       for (const resource of resources.resources) if (!resource.uri.startsWith("ui://")) await consume({ type: "notification", notification: { method: "notifications/resources/updated", params: { uri: resource.uri } } });
       error.value = ""; reconnecting.value = false; retry = 500;
       const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = "";
@@ -254,9 +304,24 @@ async function watchEvents() {
     retry = Math.min(retry * 2, 8000);
   }
 }
+let eventStreamStarted = false;
 async function mount() {
+  capabilities.value = browserCapabilities(await api("platform", {action: "capabilities"}));
+  for (const name of props.connection.definition.hostCapabilities?.required ?? []) {
+    if (!capabilities.value.capabilities[name].available) throw new Error(`此应用需要 ${name}：${capabilities.value.capabilities[name].reason ?? "当前不可用"}`);
+  }
   bridge = new AppBridge(null, { name: "Pinory", version: "0.1.0" }, { serverTools: {}, serverResources: {}, message: { text: {}, resourceLink: {} }, updateModelContext: { text: {}, structuredContent: {} } }, { hostContext: hostContext() });
   bridge.oncalltool = async (params, extra) => {
+    const args = params.arguments ?? {}, signal = AbortSignal.any([controller.signal, extra.mcpReq.signal]);
+    const result = (value: any) => ({content: [], structuredContent: value});
+    if (params.name === "pinory.platform.capabilities") return result(browserCapabilities(await api("platform", {action:"capabilities"}, signal)));
+    if (params.name === "pinory.navigation.backState") { appBackStates.value[props.connection.token] = args.canGoBack === true; return result({}); }
+    if (params.name === "pinory.navigation.open") { if (!props.openTarget) throw new Error("此界面不能打开其它应用"); await props.openTarget(args as AppOpenTarget); return result({}); }
+    if (params.name === "pinory.navigation.agent") { if (!props.openAgent) throw new Error("此界面不能打开 Agent"); await exitBrowserFullscreen(); await props.openAgent(typeof args.sessionId === "string" ? args.sessionId : undefined); return result({}); }
+    if (params.name.startsWith("pinory.launch.")) return result(params.name === "pinory.launch.get" ? await api("platform", {action:"launch"}, signal) : await showLaunch(params.name === "pinory.launch.install" ? "install" : "share"));
+    if (params.name === "pinory.files.open" || params.name === "pinory.files.save") return result(await chooseFile(params.name.endsWith("open") ? "open" : "save", args, signal));
+    if (params.name === "pinory.files.read") return result(await api("platform", {action:"files",operation:"read",path:args.path}, signal));
+    if (["pinory.activity.update", "pinory.activity.list", "pinory.activity.read", "pinory.activity.cancel"].includes(params.name)) return result(await api("platform", {...args, action:params.name.slice(7)}, signal));
     if (params.name === "pinory.view.compose") { if (typeof params.arguments?.text !== "string") throw new Error("Invalid compose text"); emit("compose", params.arguments.text); return {content: []}; }
     if (params.name === "pinory.view.close") {
       await exitBrowserFullscreen();
@@ -267,8 +332,15 @@ async function mount() {
       if (!props.dirty) await teardownRuntime();
       return { content: [] };
     }
-    if (params.name === "pinory.agent.capture") {
-      const origin = await api("agent", { capture: true, sessionId: props.sessionId || undefined, createSession: props.sessionPending === true || !props.sessionId, context: params.arguments?.context }, extra.mcpReq.signal);
+    if (params.name === "pinory.agent.start" || params.name === "pinory.agent.capture") {
+      const args = params.arguments ?? {};
+      const target = args.session as { mode?: string } | undefined;
+      if (target?.mode === "current" && !props.sessionId) throw new Error("请先选择目标对话");
+      const legacyCapture = params.name === "pinory.agent.capture" && target === undefined;
+      const destination = target?.mode === "current" || legacyCapture
+        ? { sessionId: props.sessionId || undefined, createSession: props.sessionPending === true || (legacyCapture && !props.sessionId) }
+        : { session: target ?? { mode: "app", key: "default" } };
+      const origin = await api("agent", { ...args, session: undefined, ...destination, capture: params.name === "pinory.agent.capture" }, extra.mcpReq.signal);
       return { content: [], structuredContent: origin };
     }
     if (params.name === "pinory.fileHandoff.share") {
@@ -360,24 +432,32 @@ async function mount() {
     void watchEvents();
   };
   await bridge.connect(new PostMessageTransport(frame.value!.contentWindow!, frame.value!.contentWindow!));
-  const resource = await api("mcp", { method: "resources/read", params: { uri: props.connection.definition.resourceUri } });
+  const resource = props.connection.definition.connection === "page"
+    ? { contents: [{ mimeType: "text/html;profile=mcp-app", text: (await api("platform", {action:"page"})).html }] }
+    : await api("mcp", { method: "resources/read", params: { uri: props.connection.definition.resourceUri } });
   const content = resource.contents.find((item: any) => item.mimeType === "text/html;profile=mcp-app" && typeof item.text === "string");
   if (!content) throw new Error("MCP App UI resource is not HTML");
   frame.value!.srcdoc = renderAppResource(content.text, new URL(props.connection.assetUrl, location.origin).href, content._meta?.ui,
     new URL(props.connection.sourceUrl, location.origin).href);
+  if (props.connection.definition.connection === "page") { emit("ready"); void watchEvents(); }
 }
 watch(() => [props.dark, props.active, props.overlayOpen, props.menuOpen, props.navigation, props.refreshKey, props.sessionId, props.sessionPending, props.platform, props.presentation, props.mobileImmersive], refreshHostContext, { deep: true });
 watch(() => props.unavailable, value => { if (value && !invalidated.value && !props.transition) invalidate("应用已停用或更新"); });
 watch(() => props.active, active => { if (!active) void exitBrowserFullscreen(); });
+watch(() => [showMobileControls.value, props.presentation?.layout], () => { void nextTick(() => { updateSafeFrame(); void nextTick(refreshHostContext); }); });
 onMounted(() => {
-  const update = () => refreshHostContext();
+  const update = () => { updateSafeFrame(); void nextTick(refreshHostContext); };
+  update();
   window.addEventListener("resize", update);
   window.addEventListener("orientationchange", update);
+  window.visualViewport?.addEventListener("resize", update);
+  window.visualViewport?.addEventListener("scroll", update);
   document.addEventListener("visibilitychange", update);
   document.addEventListener("fullscreenchange", onFullscreenChange);
   const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(update);
   if (hostSurface.value) observer?.observe(hostSurface.value);
-  removeHostListeners = () => { observer?.disconnect(); window.removeEventListener("resize", update); window.removeEventListener("orientationchange", update); document.removeEventListener("visibilitychange", update); document.removeEventListener("fullscreenchange", onFullscreenChange); };
+  if (frame.value) observer?.observe(frame.value);
+  removeHostListeners = () => { observer?.disconnect(); window.removeEventListener("resize", update); window.removeEventListener("orientationchange", update); window.visualViewport?.removeEventListener("resize", update); window.visualViewport?.removeEventListener("scroll", update); document.removeEventListener("visibilitychange", update); document.removeEventListener("fullscreenchange", onFullscreenChange); };
   void mount().catch(caught => {
     error.value = caught instanceof Error ? caught.message : String(caught);
     fileBridgeError.value = new Error(`目标应用打开失败：${error.value}`);
@@ -385,6 +465,7 @@ onMounted(() => {
   });
 });
 onBeforeUnmount(() => {
+  removeBackHandler();
   for (const delivery of [...(props.fileDeliveries ?? [])]) delivery.complete(new Error("目标应用已关闭，文件未交付"));
   mounted = false; removeHostListeners?.(); removeHostListeners = undefined; void exitBrowserFullscreen(); controller.abort();
   if (bridge) void teardownRuntime().then(() => bridge?.close());

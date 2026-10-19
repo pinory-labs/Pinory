@@ -1,4 +1,6 @@
 /** Shared extension SDK: App and plugin runtimes use the same host registry. */
+export type * from "./platform-contract.ts";
+export type { AgentRequestOptions, AgentSessionTarget, AgentWork, AgentToolCall, AgentWorkProgress } from "./agent-contract.ts";
 export type {
   PinoryHostApi, ExtensionProjectServiceStartRequest, ExtensionProjectServiceStopRequest,
   ExtensionServerApiRequest, SecurityCommandRequest, SecurityCommandResult, SecurityCommandHandle

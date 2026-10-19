@@ -1,0 +1,81 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { after } from "node:test";
+import { uploadPreparedAttachment } from "../ui/app/attachment-upload.ts";
+// @ts-expect-error Verification helpers also run without a TypeScript loader.
+import { isolatedEnvironment } from "../../tests/verification/context.mjs";
+
+const root = mkdtempSync(join(tmpdir(), "pinory-attachment-api-"));
+Object.assign(process.env, isolatedEnvironment(root));
+const directory = join(root, "project");
+mkdirSync(directory);
+const { handleAttachmentApi } = await import("./attachment-api.ts");
+const { HttpError, sendJson } = await import("./http.ts");
+const { clearSecurityRuntime } = await import("../core/security/runtime.ts");
+after(() => { clearSecurityRuntime(); rmSync(root, { recursive: true, force: true }); });
+
+async function serve(t: test.TestContext) {
+  const server = createServer((request, response) => {
+    void handleAttachmentApi({ request, response,
+      url: new URL(request.url!, "http://localhost"),
+      findProject: id => id === "p" ? { id, path: directory } : undefined
+    }).catch(error => sendJson(response, error instanceof HttpError ? error.statusCode : 500, { error: String(error) }));
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+  return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+}
+
+test("the composer uploads images and files through the attachment endpoint", async t => {
+  const origin = await serve(t);
+  for (const [name, mimeType, content] of [
+    ["参考图 #1&2.png", "image/png", Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aO1sAAAAASUVORK5CYII=", "base64")],
+    ["notes.txt", "text/plain", Buffer.from("附件内容")],
+    ["settings.json", "application/json", Buffer.from('{"answer":42}')],
+    ["unfinished.json", "application/json", Buffer.from('{"unfinished":')],
+    ["archive.bin", "application/octet-stream", Buffer.from([0, 255, 42, 13, 10])]
+  ] as const) {
+    const response = await uploadPreparedAttachment(`${origin}/api/attachments?operation=upload`, {
+      name, mimeType, content: new Blob([content], { type: mimeType }), optimized: false
+    }, "p");
+    assert.equal(response.status, 200, await response.clone().text());
+    const uploaded = await response.json();
+    assert.equal(uploaded.name, name);
+    assert.equal(uploaded.mimeType, mimeType);
+    assert.equal(uploaded.relativePath, `Attachments/${name}`);
+    assert.deepEqual(readFileSync(uploaded.path), content);
+    const downloaded = await fetch(`${origin}/api/attachments?operation=download&projectId=p&path=${encodeURIComponent(uploaded.relativePath)}`);
+    assert.equal(downloaded.status, 200);
+    assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), content);
+  }
+});
+
+test("temporary image uploads retain their operation and type", async t => {
+  const origin = await serve(t);
+  const response = await uploadPreparedAttachment(`${origin}/api/attachments?operation=upload-temp`, {
+    name: "optimized.webp", mimeType: "image/webp", content: new Blob(["optimized image"]), optimized: true
+  }, "p");
+  assert.equal(response.status, 200, await response.clone().text());
+  const uploaded = await response.json();
+  assert.equal(uploaded.relativePath, ".pi/tmp/optimized.webp");
+  assert.equal(uploaded.mimeType, "image/webp");
+  assert.equal(readFileSync(uploaded.path, "utf8"), "optimized image");
+});
+
+test("legacy JSON attachment requests remain supported", async t => {
+  const origin = await serve(t);
+  const response = await fetch(`${origin}/api/attachments?operation=upload`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ projectId: "p", name: "legacy.txt", mimeType: "text/plain", contentBase64: Buffer.from("legacy content").toString("base64") })
+  });
+  assert.equal(response.status, 200, await response.clone().text());
+  const uploaded = await response.json();
+  assert.equal(uploaded.mimeType, "text/plain");
+  assert.equal(readFileSync(uploaded.path, "utf8"), "legacy content");
+});

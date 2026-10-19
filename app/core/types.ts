@@ -7,7 +7,7 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | { [key:
 export type DirectoryRestrictionMode = "unrestricted" | "project";
 
 export type RpcCommand =
-  | { id?: string; type: "prompt"; message: string; images?: UiImageContent[]; streamingBehavior?: "steer" | "followUp"; targetId?: string | null; clientTurnId?: string; clientMessageId?: string; promptProvider?: string; promptModelId?: string; capabilities?: UiPreparedCapability[]; compressOldToolResults?: boolean }
+  | { id?: string; type: "prompt"; message: string; images?: UiImageContent[]; streamingBehavior?: "steer" | "followUp"; targetId?: string | null; clientTurnId?: string; clientMessageId?: string; promptProvider?: string; promptModelId?: string; promptThinkingLevel?: string; capabilities?: UiPreparedCapability[]; compressOldToolResults?: boolean }
   | { id?: string; type: "steer"; message: string; images?: UiImageContent[]; clientTurnId?: string; clientMessageId?: string; compressOldToolResults?: boolean }
   | { id?: string; type: "follow_up"; message: string; images?: UiImageContent[]; clientTurnId?: string; clientMessageId?: string; compressOldToolResults?: boolean }
   | { id?: string; type: "set_context_pruning"; enabled: boolean }

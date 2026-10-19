@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
@@ -132,6 +132,57 @@ test("prompting ignores a legacy Pinory compaction limit and leaves automatic co
   }
 });
 
+test("acknowledges a slow prompt only after its user message ends, before generation finishes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const deferred = () => {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => { resolve = done; });
+    return { promise, resolve };
+  };
+  const preparing = deferred(), prepared = deferred(), commit = deferred(), generating = deferred();
+  let emit: ((event: AgentSessionEvent) => void) | undefined;
+  let acknowledged = false;
+  const user = { role: "user", content: [{ type: "text", text: "stop immediately" }] };
+  const inner = {
+    sessionId: "slow-prompt-session", sessionFile: "", isStreaming: false, isCompacting: false,
+    thinkingLevel: "off", model: undefined, agent: {}, messages: [],
+    sessionManager: { getLeafId() { return "leaf"; } },
+    extensionRunner: { hasHandlers() { return false; } },
+    async prompt() {
+      preparing.resolve();
+      await prepared.promise;
+      emit?.({ type: "message_start", message: user } as unknown as AgentSessionEvent);
+      await commit.promise;
+      emit?.({ type: "message_end", message: user } as unknown as AgentSessionEvent);
+      await generating.promise;
+    },
+    subscribe(listener: (event: AgentSessionEvent) => void) { emit = listener; return () => { emit = undefined; }; },
+    dispose() {}
+  } as unknown as AgentSessionLike;
+  const session = new AgentSessionWrapper(inner);
+  session.start();
+  const sending = session.send({ type: "prompt", message: "stop immediately", clientTurnId: "turn", clientMessageId: "user" })
+    .then(() => { acknowledged = true; });
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+  try {
+    await preparing.promise;
+    t.mock.timers.tick(2000);
+    await flush();
+    assert.equal(acknowledged, false, "A preparation timeout cannot acknowledge an unsaved message");
+    prepared.resolve();
+    await flush();
+    assert.equal(acknowledged, false, "message_start cannot acknowledge an unsaved message");
+    commit.resolve();
+    await sending;
+    assert.equal(acknowledged, true, "The saved user message can now be stopped and edited");
+    assert.equal((user as Record<string, unknown>).clientMessageId, "user");
+  } finally {
+    prepared.resolve(); commit.resolve(); generating.resolve();
+    await sending;
+    await session.destroy();
+  }
+});
+
 test("session context-pruning choice updates the model-request projection without changing stored history", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "pinory-rpc-context-pruning-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -146,6 +197,7 @@ test("session context-pruning choice updates the model-request projection withou
     { role: "user", content: "continue", timestamp: 4 }
   ] as unknown as AgentMessage[];
   const originalHistory = JSON.stringify(history);
+  const reported: unknown[] = [];
   const agent = { transformContext: async (messages: AgentMessage[]) => messages } as unknown as AgentSessionLike["agent"];
   const inner = {
     sessionId: "context-pruning-session",
@@ -167,6 +219,7 @@ test("session context-pruning choice updates the model-request projection withou
     dispose() {}
   } as unknown as AgentSessionLike;
   const session = new AgentSessionWrapper(inner);
+  session.onEvent(event => { if (event.type === "context_pruning") reported.push(event.stats); });
   const transform = agent as unknown as { transformContext(messages: AgentMessage[]): Promise<AgentMessage[]> };
 
   try {
@@ -175,8 +228,18 @@ test("session context-pruning choice updates the model-request projection withou
     assert.notEqual(shortened, history);
     assert.ok(JSON.stringify(shortened).length < originalHistory.length / 10);
     assert.equal(JSON.stringify(history), originalHistory);
+    assert.equal((reported.at(-1) as { changedResults: number }).changedResults, 1);
+
+    // A missing saved MCP result can still use the full text retained in history.
+    rmSync(artifactFile);
+    const fallback = await transform.transformContext(history);
+    const text = fallback[0]?.role === "toolResult" && fallback[0].content[0]?.type === "text" ? fallback[0].content[0].text : "";
+    const savedPath = text.match(/\.pi\/tmp\/tool-results\/tool-result-[0-9a-f]{64}\.txt/)?.[0];
+    assert.ok(savedPath);
+    assert.equal(readFileSync(join(root, savedPath), "utf8"), "x".repeat(60_000));
 
     await session.send({ type: "set_context_pruning", enabled: false });
+    assert.equal(reported.at(-1), null);
     assert.equal(await transform.transformContext(history), history);
     await session.send({ type: "set_context_pruning", enabled: true });
     assert.notEqual(await transform.transformContext(history), history);

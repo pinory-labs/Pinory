@@ -1,5 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
+import type { ContextPruningStats } from "../shared/context-pruning.ts";
 
 /** Large historical tool output can be shortened only when the full result is reloadable. */
 export const DEFAULT_MIN_TOOL_RESULT_CHARS = 12_000;
@@ -10,14 +11,12 @@ export type HistoricalToolResultPruneOptions = {
   minChars?: number;
   recentToolResultsToKeep?: number;
   excerptChars?: number;
-  artifactIsAvailable?: (path: string) => boolean;
+  artifactIsAvailable?: (path: string) => boolean | Promise<boolean>;
+  archiveResult?: (text: string) => string | undefined | Promise<string | undefined>;
+  onPruned?: (stats: HistoricalToolResultPruneStats | null) => void;
 };
 
-export type HistoricalToolResultPruneStats = {
-  changedResults: number;
-  originalTextChars: number;
-  projectedTextChars: number;
-};
+export type HistoricalToolResultPruneStats = ContextPruningStats;
 
 type ContextTransformAgent = {
   transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
@@ -32,13 +31,19 @@ export function installLargeToolResultPruning(
   const previous = agent.transformContext;
   agent.transformContext = async (messages, signal) => {
     let transformed = messages;
+    let stats: HistoricalToolResultPruneStats | null = null;
     try {
       transformed = await previous?.(messages, signal) ?? messages;
       if (!enabled()) return transformed;
-      return pruneLargeHistoricalToolResults(transformed, options).messages;
+      const result = await pruneLargeHistoricalToolResults(transformed, options);
+      stats = result.stats;
+      return result.messages;
     } catch {
       // Pi's transform contract requires a safe fallback rather than a failed request.
       return transformed;
+    } finally {
+      // Reporting must not alter the model request if a subscriber fails.
+      try { options.onPruned?.(stats); } catch { /* best effort */ }
     }
   };
 }
@@ -47,10 +52,10 @@ export function installLargeToolResultPruning(
  * Create a request-only projection. Session history is never mutated. Recent outputs,
  * failed outputs, and outputs without a reloadable artifact reference are left intact.
  */
-export function pruneLargeHistoricalToolResults(
+export async function pruneLargeHistoricalToolResults(
   messages: AgentMessage[],
   options: HistoricalToolResultPruneOptions = {}
-): { messages: AgentMessage[]; stats: HistoricalToolResultPruneStats } {
+): Promise<{ messages: AgentMessage[]; stats: HistoricalToolResultPruneStats }> {
   const minChars = positiveInteger(options.minChars, DEFAULT_MIN_TOOL_RESULT_CHARS);
   const recentToKeep = nonNegativeInteger(options.recentToolResultsToKeep, DEFAULT_RECENT_TOOL_RESULTS_TO_KEEP);
   const excerptChars = Math.max(2, positiveInteger(options.excerptChars, DEFAULT_TOOL_RESULT_EXCERPT_CHARS));
@@ -69,16 +74,27 @@ export function pruneLargeHistoricalToolResults(
     if (protectedRecent.has(index)) continue;
     const message = messages[index];
     if (!message || message.role !== "toolResult" || message.isError) continue;
-    const artifactPath = reloadableArtifactPath(message.details);
-    if (!artifactPath || options.artifactIsAvailable && !options.artifactIsAvailable(artifactPath)) continue;
     const text = message.content.filter(block => block.type === "text").map(block => block.text).join("\n");
     if (text.length < minChars) continue;
+    let artifactPath: string | undefined;
+    try {
+      artifactPath = reloadableArtifactPath(message.details);
+      if (artifactPath && options.artifactIsAvailable && !await options.artifactIsAvailable(artifactPath)) artifactPath = undefined;
+      // Ordinary reads, commands, and scripts have no MCP artifact. Save the exact
+      // historical text rather than rereading a source file that may have changed.
+      artifactPath ??= await options.archiveResult?.(text);
+    } catch {
+      // An unavailable archive must not discard this result or prevent other pruning.
+      continue;
+    }
+    if (!artifactPath) continue;
 
     const excerpt = headTailExcerpt(text, excerptChars);
     const replacement = [
-      `[较早的工具结果已压缩；完整结果位于 ${artifactPath}，需要细节时可重新读取。原结果约 ${text.length} 字符。]`,
+      `[较早的工具结果已压缩；省略的原文可从 ${artifactPath} 分段读取。原文约 ${text.length} 字符。]`,
       excerpt
     ].filter(Boolean).join("\n\n");
+    if (replacement.length >= text.length) continue;
     const content: ToolResultMessage["content"] = message.content.filter(block => block.type !== "text");
     content.unshift({ type: "text", text: replacement });
     if (!projected) projected = [...messages];

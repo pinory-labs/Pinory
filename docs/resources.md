@@ -45,7 +45,7 @@ resources/.pi/data/<kind>.<id>          系统扩展只读数据（kind 为 app�
 未指定作用域的账号读取按项目、全局顺序查找，并保留命中层；显式 `accountScope` 只查指定层。
 新建账号默认写项目层，只有明确选择全局才新建全局账号；同名账号不合并、不覆盖，写入失败不跨层回退。
 
-普通 `chrome` 模式优先使用账号明确指定的 `browserPath`，其次使用系统已经安装的 Chrome/Chromium；两者都不存在时，首次确认 `browser_launch` 会自动下载 Playwright 提供的 Chromium 到 `${PINORY_RUNTIME_DIR}/browsers/chromium`，后续启动复用该目录。下载组件属于安装级运行时，不写入项目或插件数据目录；Docker 或隔离运行时由 Core 注入独立的 `PINORY_RUNTIME_DIR`，因此浏览器会下载到该运行时的 `browsers` 目录。
+所有平台的普通 `chrome` 模式均按以下顺序选择：账号明确指定的 `browserPath` → `${PINORY_RUNTIME_DIR}/browsers/chromium` 中已有的 Chromium → 系统已经安装的 Chrome/Chromium。三者都不存在时，首次确认 `browser_launch` 会自动下载 Playwright 提供的 Chromium 到该 runtime 目录，后续启动优先复用。明确指定的路径无效时报错，不静默回退；明确指定 CDP URL 时使用 `browser_connect(cdpUrl)` 直接连接已有浏览器。下载组件属于安装级运行时，不写入项目或插件数据目录；Docker 或隔离运行时由 Core 注入独立的 `PINORY_RUNTIME_DIR`，因此浏览器会下载到该运行时的 `browsers` 目录。
 
 Workflow、运行记录、任务、截图、下载、控制状态和运行锁都属于当前项目。原生扩展使用 `pinory.data`，受管 MCP 使用宿主注入的目录环境变量和同一份共享 SDK；浏览器运行组件另外通过 `PINORY_RUNTIME_DIR` 定位。不可用的数据层不提供路径，插件不得根据代码安装位置重新计算可写目录。
 

@@ -1,5 +1,5 @@
 import type { AgentSession, AgentSessionEvent, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
-import type { Model } from "@earendil-works/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 
 export interface ContextUsage {
   percent: number | null;
@@ -7,7 +7,7 @@ export interface ContextUsage {
   tokens: number | null;
 }
 
-export type ModelLike = Model<string>;
+export type ModelLike = Model<Api>;
 
 export interface ToolInfo {
   name: string;
@@ -51,8 +51,8 @@ export type AgentSessionLike = AgentSession & {
   compact(customInstructions?: string): Promise<unknown>;
   setAutoCompactionEnabled(enabled: boolean): void;
   setAutoRetryEnabled(enabled: boolean): void;
-  steer(text: string, images?: Array<{ type: "image"; data: string; mimeType: string }>): Promise<void>;
-  followUp(text: string, images?: Array<{ type: "image"; data: string; mimeType: string }>): Promise<void>;
+  steer(text: string, images?: Array<{ type: "image"; data: string; mimeType: string }>): ReturnType<AgentSession["steer"]>;
+  followUp(text: string, images?: Array<{ type: "image"; data: string; mimeType: string }>): ReturnType<AgentSession["followUp"]>;
   getAllTools(): ToolInfo[];
   getActiveToolNames(): string[];
   setActiveToolsByName(names: string[]): void;

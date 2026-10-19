@@ -51,7 +51,7 @@ export async function handleAttachmentApi(options: {
     for (let suffix = 1; existsSync(join(directory, fileName)); suffix++) fileName = `${suffix}-${name}`;
     const file = join(directory, fileName); writeFileSync(file, data, { flag: "wx" });
     sendJson(response, 200, { name: fileName, path: file, relativePath: relative(root, file).replaceAll("\\", "/"),
-      mimeType: body?.mimeType ?? request.headers["content-type"] ?? contentType(file) }); return true;
+      mimeType: body?.mimeType ?? url.searchParams.get("mimeType") ?? request.headers["content-type"] ?? contentType(file) }); return true;
   }
   throw new HttpError(405, "Attachment operation unavailable");
 }

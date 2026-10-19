@@ -25,6 +25,7 @@ import { buildDirectoryRestrictionPrompt, readProjectRuntimeSettings } from "./p
 import { getSecurityRuntime } from "./security/runtime.ts";
 import { governedCodemodeExtension } from "./governed-codemode.ts";
 import { findProjectNameByPath } from "./project-store.ts";
+import { agentToolPolicy } from "./agent-tool-policy.ts";
 
 type ResourceLoaderOptions = NonNullable<CreateAgentSessionServicesOptions["resourceLoaderOptions"]>;
 type AgentsFilesOverride = NonNullable<ResourceLoaderOptions["agentsFilesOverride"]>;
@@ -55,7 +56,7 @@ export async function createPinoryResourceOptions(options: {
   if (options.noTools) return {
     noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
     systemPromptOverride: () => "", appendSystemPromptOverride: () => [], agentsFilesOverride: createAgentsFilesOverride(),
-    extensionFactories: [(pi) => { pi.on("before_agent_start", event => { event.systemPromptOptions.forceSystemPrompt = ""; }); }]
+    extensionFactories: [agentToolPolicy, (pi) => { pi.on("before_agent_start", event => { event.systemPromptOptions.forceSystemPrompt = ""; }); }]
   };
 
   const resourceSettings = readResourceSettings();
@@ -84,6 +85,7 @@ export async function createPinoryResourceOptions(options: {
   const appendSystemPrompt = buildAppendSystemPrompt(options.cwd, options.agentDir);
   // Host-owned factories share native modules and avoid Jiti's cold loader cost.
   const extensionFactories: NonNullable<ResourceLoaderOptions["extensionFactories"]> = [
+    { name: "pinory-agent-tool-policy", factory: agentToolPolicy },
     { name: "pinory-app-interaction", factory: (await import("./pi-extensions/app-interaction/index.ts")).default },
     { name: "pinory-context-errors", factory: (await import("./pi-extensions/context-errors/index.ts")).default },
     { name: "pinory-compaction", factory: (await import("./pi-extensions/compaction/index.ts")).default },

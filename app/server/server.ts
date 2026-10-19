@@ -11,6 +11,8 @@ import { handleBrowserApi, invalidateBrowserViewers } from "./browser-api.ts";
 import { handleAttachmentApi } from "./attachment-api.ts";
 import { handleSpeechApi } from "./speech-api.ts";
 import { handleAppApi } from "./app-api.ts";
+import { handleLaunchMetadata } from "./platform-api.ts";
+import { readAppLaunch } from "../core/apps/launch.ts";
 import { handleResourceUninstallApi } from "./resource-uninstall-api.ts";
 import { invalidateAppConnections, assertAppPackageReloadable } from "../core/apps/service.ts";
 import { hasActiveExtensionWork } from "../core/extension-ai.ts";
@@ -320,6 +322,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   }
 
   if (rejectDisallowedWebHost(request, response, webAccess)) return;
+  if (handleLaunchMetadata({ request, response, url, findProject: id => listProjects().find(project => project.id === id) })) return;
 
   // Opaque App frames can load their assets, but cannot call host APIs directly.
   if (request.headers.origin === "null" && pathname.startsWith("/api/") && !isAppSandboxPath(pathname)) {
@@ -2378,7 +2381,8 @@ function reparentDirectChildSessions(deletedSessionPath: string, nextParentSessi
 }
 
 function serveStatic(pathname: string, response: ServerResponse): void {
-  const normalized = normalize(pathname === "/" ? "/index.html" : pathname).replace(/^([/\\])+/, "");
+  const launchMatch = pathname.match(/^\/launch\/([a-f0-9]{32})\/$/);
+  const normalized = normalize(pathname === "/" || launchMatch ? "/index.html" : pathname).replace(/^([/\\])+/, "");
   const filePath = join(projectRoot, "dist", normalized);
   if (!filePath.startsWith(join(projectRoot, "dist"))) {
     sendJson(response, 403, { error: "Forbidden" });
@@ -2386,7 +2390,14 @@ function serveStatic(pathname: string, response: ServerResponse): void {
   }
 
   try {
-    const data = readFileSync(filePath);
+    let data = readFileSync(filePath);
+    if (launchMatch) {
+      const launch = readAppLaunch(launchMatch[1]!);
+      const escape = (value: string) => value.replace(/[&<>"']/g, char => ({"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"}[char]!));
+      data = Buffer.from(data.toString("utf8").replace(/href="\/manifest.json"/g, `href="${launch.url}manifest.webmanifest"`)
+        .replace(/<title>.*?<\/title>/s, () => `<title>${escape(launch.name)}</title>`)
+        .replace(/(<link[^>]+rel="apple-touch-icon"[^>]+href=")[^"]+/, `$1${launch.url}icon`));
+    }
     const isVersionedAsset = normalized.startsWith("assets/")
       && /-[A-Za-z0-9]{6,}\.[^/]+$/.test(normalized);
     response.writeHead(200, {

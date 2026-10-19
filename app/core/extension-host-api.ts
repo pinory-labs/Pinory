@@ -58,6 +58,9 @@ import { prepareExtensionCommand } from "./extension-environment.ts";
 import { readRuntimeEnvironment } from "./plugin-manifest.ts";
 import { userInputs } from "./user-input.ts";
 import type { UserInputSpec } from "../shared/user-input.ts";
+import { platformCapabilities } from "./platform-capabilities.ts";
+import { updatePlatformActivity, listPlatformActivity, markPlatformActivityRead, cancelPlatformActivity } from "./platform-activity.ts";
+import type { ActivityInput, ActivityItem, PlatformCapabilities, PlatformOwner } from "../../resources/extension-runtime/platform-contract.ts";
 
 export type SecurityCommandRequest = {
   executable: string;
@@ -102,10 +105,17 @@ export type SecurityCommandHandle = {
 import { replaceManagedResource, type ManagedResourceReplaceOptions, type ManagedResourceReplaceResult } from "./extension-lifecycle-coordinator.ts";
 
 export type PinoryHostApi = {
+  capabilities: () => Promise<PlatformCapabilities>;
+  activity: {
+    update: (item: ActivityInput, options?: {onCancel?: () => void | Promise<void>}) => Promise<ActivityItem>;
+    list: () => Promise<ActivityItem[]>;
+    markRead: (key: string) => Promise<ActivityItem>;
+    cancel: (key: string) => Promise<void>;
+  };
   agent: {
-    capture: (options?: { sessionId?: string; createSession?: boolean; context?: unknown }) => Promise<import("./extension-ai.ts").ExtensionAgentOrigin>;
+    capture: (options?: import("../../resources/extension-runtime/agent-contract.ts").AgentRequestOptions & { sessionId?: string; createSession?: boolean }) => Promise<import("./extension-ai.ts").ExtensionAgentOrigin>;
     release: (originId: string) => Promise<void>;
-    start: (options: { text: string; sessionId?: string; createSession?: boolean; originId?: string; context?: unknown; onUpdate?: (work: import("./extension-ai.ts").ExtensionWork) => void }) => Promise<import("./extension-ai.ts").ExtensionWork>;
+    start: (options: import("../../resources/extension-runtime/agent-contract.ts").AgentRequestOptions & { text: string; sessionId?: string; createSession?: boolean; originId?: string; onUpdate?: (work: import("./extension-ai.ts").ExtensionWork) => void }) => Promise<import("./extension-ai.ts").ExtensionWork>;
     read: (requestId: string) => Promise<import("./extension-ai.ts").ExtensionWork>;
     cancel: (requestId: string) => Promise<import("./extension-ai.ts").ExtensionWork>;
   };
@@ -231,7 +241,24 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
     if (!resource || resource.error) throw new Error("Extension unavailable");
   };
   const ownWork = async (id: string) => { available(); const work = (await import("./extension-ai.ts")).readExtensionWork(cwd, id); if (work.extensionId !== options.extensionId || work.extensionKind !== extensionKind) throw new Error("Agent work belongs to another extension"); return work; };
+  const activityOwner = (): PlatformOwner => {
+    available();
+    const project = listProjects().find(item => pathKey(item.path) === pathKey(cwd));
+    if (!project) throw new Error("工作所属项目已不存在");
+    return {projectId:project.id,packageId:options.extensionId,kind:extensionKind};
+  };
   const api: PinoryHostApi = {
+    capabilities: async () => { available(); return platformCapabilities(); },
+    activity: {
+      update: async (item, controls) => {
+        const owner = activityOwner();
+        if (item.agentWorkId) await ownWork(item.agentWorkId);
+        return updatePlatformActivity(owner, item, controls?.onCancel);
+      },
+      list: async () => { const owner = activityOwner(); return listPlatformActivity([owner.projectId]).filter(item => item.packageId === owner.packageId && item.kind === owner.kind); },
+      markRead: async key => markPlatformActivityRead(key, activityOwner()),
+      cancel: async key => cancelPlatformActivity(key, activityOwner()),
+    },
     version: 1,
     extensionId: options.extensionId,
     extensionKind,
@@ -265,7 +292,7 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
     agent: {
       capture: async (value = {}) => { available(); return (await import("./extension-ai.ts")).captureExtensionOrigin({ ...value, projectDir: cwd, extensionId: options.extensionId, extensionKind }); },
       release: async id => { available(); (await import("./extension-ai.ts")).releaseExtensionOrigin({ projectDir: cwd, extensionId: options.extensionId, extensionKind }, id); },
-      start: async value => { available(); const { startExtensionWork } = await import("./extension-ai.ts"); return startExtensionWork({ projectDir: cwd, extensionId: options.extensionId, extensionKind, text: value.text, sessionId: value.sessionId, createSession: value.createSession, originId: value.originId, context: value.context }, value.onUpdate); },
+      start: async value => { available(); const { startExtensionWork } = await import("./extension-ai.ts"); return startExtensionWork({ projectDir: cwd, extensionId: options.extensionId, extensionKind, text: value.text, sessionId: value.sessionId, createSession: value.createSession, originId: value.originId, context: value.context, session: value.session, output: value.output, tools: value.tools }, value.onUpdate); },
       read: ownWork,
       cancel: async id => { await ownWork(id); return (await import("./extension-ai.ts")).cancelExtensionWork(cwd, id); }
     },

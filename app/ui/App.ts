@@ -1,4 +1,7 @@
 import { useProjectRequests } from "./app/project-requests";
+import PlatformCenter from "./components/PlatformCenter.vue";
+import { currentLaunchId, launchDialog, requestAppBack } from "./app/app-platform";
+import type { AppOpenTarget, AppLaunch, ActivityItem } from "../../resources/extension-runtime/platform-contract";
 import { useAppWorkspace } from "./app/app-workspace";
 import { createMobileAppNavigation } from "./app/mobile-app-navigation";
 import ExtensionConfigForm from "./components/ExtensionConfigForm.vue";
@@ -46,9 +49,11 @@ import { splitExplicitThinkingBlocks } from "./app/thinking-blocks";
 import { messageCanProvideRecentMedia, recentMediaReferenceMaxItems, recentMediaReferenceMaxTurns } from "./app/recent-media";
 import { applyDocumentTheme, persistThemePreference, readThemePreference } from "./app/theme-preference";
 import { readLocalStorage } from "./app/local-storage";
-import { readSessionContextPruningPreference, writeSessionContextPruningPreference as persistSessionContextPruningPreference } from "./app/session-context-pruning";
+import { contextPruningTitle, readContextPruningStats, readSessionContextPruningPreference, writeSessionContextPruningPreference as persistSessionContextPruningPreference } from "./app/session-context-pruning";
+import type { ContextPruningStats } from "../shared/context-pruning";
 import { activeRightPanelTab, buildExtensionPanelUrl, collectRightExtensionPanels, type RightPanelTab, type RightExtensionPanel } from "./app/right-panel";
-import { buildAssistantTurnProcessLayout, displayToolActivityName, groupAssistantDisplayBlocks, shouldShowAssistantReplyDivider as shouldShowAssistantReplyDividerForItems, toolActivityStatus, type AssistantDisplayItem, type AssistantProcessViewEntry, type AssistantTurnProcessLayout, type ToolActivityItem, type ToolActivityState } from "./app/tool-activity";
+import { buildAssistantTurnProcessLayout, displayToolActivityName, groupAssistantDisplayBlocks, shouldShowAssistantReplyDivider as shouldShowAssistantReplyDividerForItems, toolActivityPreview, toolActivityStatus, type AssistantDisplayItem, type AssistantProcessViewEntry, type AssistantTurnProcessLayout, type ToolActivityItem, type ToolActivityState } from "./app/tool-activity";
+import { uploadPreparedAttachment, type PreparedAttachmentUpload } from "./app/attachment-upload";
 import {
   buildAssistantRenderProjection,
   buildConversationTurnProjection,
@@ -192,6 +197,7 @@ type AgentPhase =
 type TurnPlanView = TurnPlanState & { finished: boolean };
 type RuntimeEventPayload = {
   type?: string;
+  stats?: unknown;
   sessionId?: unknown;
   reason?: unknown;
   changedAt?: unknown;
@@ -333,7 +339,7 @@ const thinkingLevelDescriptions: Record<string, string> = {
 
 export default defineComponent({
   name: "App",
-  components: { UserInputDialog, ExtensionConfigForm, HorizontalToolStrip, AppsLauncher, StandaloneBottomBar, DialogFrame, HomeScreenGuide, AppActionsMenu, AppDetailsDialog, AppShareSheet, ExtensionUninstallDialog, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings, VoiceControls },
+  components: { PlatformCenter, UserInputDialog, ExtensionConfigForm, HorizontalToolStrip, AppsLauncher, StandaloneBottomBar, DialogFrame, HomeScreenGuide, AppActionsMenu, AppDetailsDialog, AppShareSheet, ExtensionUninstallDialog, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings, VoiceControls },
   setup() {
     const activeProjectId = ref("");
     const projectRequests = useProjectRequests(activeProjectId);
@@ -356,7 +362,7 @@ export default defineComponent({
       return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
         || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
     })());
-    const { apps, appTabs, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedApps, pinnedAppKeys, reorderApps, togglePinnedApp, appIsPinned, loadApps, openApp, deliverFile, closeApp, setMobileDisplayMode, handleAppInvalidated } = useAppWorkspace({
+    const { apps, appTabs, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, navigateApp, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedApps, pinnedAppKeys, reorderApps, togglePinnedApp, appIsPinned, loadApps, openApp, deliverFile, closeApp, setMobileDisplayMode, handleAppInvalidated } = useAppWorkspace({
       projectId: activeProjectId,
       onCatalogLoaded: () => resetAppDrafts(),
       onActivate: () => {
@@ -404,6 +410,54 @@ export default defineComponent({
     const isMobileAppImmersive = computed(() => isMobilePlatform.value && activeAppDisplayMode.value === "fullscreen"
       && activeAppTab.value?.definition.presentation?.mobile === "mobile-immersive");
     const isImmersiveAppMenuOpen = ref(false);
+    async function openPlatformApp(target: AppOpenTarget) {
+      if (!target || typeof target.packageId !== "string" || typeof target.viewId !== "string"
+        || target.data !== undefined && (!target.data || typeof target.data !== "object" || Array.isArray(target.data)
+        || new TextEncoder().encode(JSON.stringify(target.data)).length > 8192)) throw new Error("应用打开参数不正确");
+      const projectId = target.projectId ?? activeProjectId.value;
+      if (!projects.value.some(project => project.id === projectId)) throw new Error("目标项目已不存在");
+      if (projectId !== activeProjectId.value) {
+        if (Object.values(appDirty.value).some(Boolean) && !window.confirm("切换项目会关闭当前应用，确定继续吗？")) throw new Error("已取消切换项目");
+        await selectProject(projectId);
+        await loadApps(projectId);
+      }
+      const app = apps.value.find(item => item.packageId === target.packageId && item.id === target.viewId);
+      if (!app || app.available === false) throw new Error("此应用已移除、停用或不可用");
+      if (!await navigateApp(app, target.data ?? {})) throw new Error("未能打开目标应用");
+    }
+    async function openPlatformAgent(sessionId?: string) {
+      if (sessionId) {
+        await loadProjectSessions(activeProjectId.value, false);
+        if (!sessions.value.some(session => session.id === sessionId)) throw new Error("目标对话不存在或不属于此项目");
+        await selectSession(sessionId);
+      }
+      openImmersiveAppChat();
+    }
+    async function openPlatformActivity(item: ActivityItem) {
+      try {
+        if (item.projectId !== activeProjectId.value) await selectProject(item.projectId);
+        if (item.kind === "app") {
+          await loadApps(item.projectId);
+          const app = apps.value.find(app => app.packageId === item.packageId && (!item.target?.viewId || app.id === item.target.viewId));
+          if (!app) throw new Error("来源应用已不可用");
+          await openPlatformApp({projectId:item.projectId, packageId:item.packageId, viewId:app.id, data:item.target?.data});
+        }
+        if (item.target?.sessionId) await openPlatformAgent(item.target.sessionId);
+      } catch (error) { notice.value = error instanceof Error ? error.message : String(error); }
+    }
+    async function platformMenuAction(action: "refresh"|"reload"|"details"|"share"|"install"|"back") {
+      try {
+        if (action === "details") { await showAppDetails(); return; }
+        if (action === "back") { await requestAppBack(activeAppTab.value?.connection?.token); return; }
+        if (action === "refresh" || action === "reload") { await changeAppView(action); return; }
+        const token = activeAppTab.value?.connection?.token;
+        if (!token) throw new Error("请先打开应用");
+        const response = await fetch("/api/apps/platform", {method:"POST", headers:{"Content-Type":"application/json", "x-pinory-app-connection":token}, body:JSON.stringify({action:"launch"})});
+        const launch = await response.json();
+        if (!response.ok) throw new Error(launch.error);
+        launchDialog.value = {launch, action};
+      } catch (error) { notice.value = error instanceof Error ? error.message : String(error); }
+    }
     async function handleAppDisplayModeRequest(key: string, mode: "inline" | "fullscreen") {
       if (activeAppTab.value?.definition.key !== key) return "inline" as const;
       if (mode === "fullscreen" && (!isMobilePlatform.value || activeAppTab.value.definition.presentation?.mobile !== "mobile-immersive")) return "inline" as const;
@@ -436,6 +490,7 @@ export default defineComponent({
       }),
       closeMenu: () => { isImmersiveAppMenuOpen.value = false; },
       closeOverlay: handleImmersiveAppBack,
+      appBack: () => requestAppBack(activeAppTab.value?.connection?.token),
       exitBrowserFullscreen: async () => { try { await document.exitFullscreen(); } catch { /* Continue Pinory back navigation if the browser refuses to exit. */ } },
       returnToWorkspace: () => { const key = activeAppTab.value?.definition.key; if (key) void handleAppDisplayModeRequest(key, "inline"); },
     });
@@ -527,6 +582,8 @@ export default defineComponent({
     const approvalMode = ref<ConfigSummary["approvalMode"]>("smart");
     const approvalTimeoutMs = ref<ConfigSummary["approvalTimeoutMs"]>(60_000);
     const compressOldToolResults = ref(false);
+    const contextPruningStats = ref<ContextPruningStats | null>(null);
+    const contextPruningTooltip = computed(() => contextPruningTitle(compressOldToolResults.value, contextPruningStats.value));
     const isSavingExecutionPolicy = ref(false);
     const executionPolicyDirty = ref(false);
     let executionPolicyRevision = 0;
@@ -695,6 +752,7 @@ export default defineComponent({
     const refreshTimer = ref<number | null>(null);
     let stopGenerationTimer: number | null = null;
     let stopGenerationRevision = 0;
+    let pendingPromptSubmission: { promise: Promise<boolean>; viewRevision: number } | null = null;
     const messageList = ref<HTMLElement | null>(null);
     const messageContent = ref<HTMLElement | null>(null);
     const initialMessageScrollDone = ref(false);
@@ -2268,7 +2326,15 @@ export default defineComponent({
         const data = (await response.json()) as BootstrapData;
         agentHealth.value = data.health;
         projects.value = data.projects;
-        const initialProjectId = resolveInitialProjectId(data.projects);
+        let intendedLaunch: AppLaunch | undefined;
+        const launchId = currentLaunchId();
+        if (launchId) {
+          const target = await fetch(`/api/apps/launch-resolve?id=${encodeURIComponent(launchId)}`);
+          const value = await target.json();
+          if (!target.ok) throw new Error(value.error ?? "此应用已移除或停用");
+          intendedLaunch = value;
+        }
+        const initialProjectId = intendedLaunch?.projectId ?? resolveInitialProjectId(data.projects);
         activeProjectId.value = initialProjectId;
         storeActiveProjectId(initialProjectId);
         const bootstrapMatchesProject = Boolean(initialProjectId && initialProjectId === data.projects[0]?.id);
@@ -2285,6 +2351,7 @@ export default defineComponent({
           loadInitialProjectDetails(initialProjectId, bootstrapMatchesProject)
         ]);
         enterBlankSessionIfEmptyProject();
+        if (intendedLaunch) await openPlatformApp(intendedLaunch);
         notice.value = data.health.ok
           ? `已连接 PiAgent ${data.health.piVersion ?? ""}，数据目录：${data.health.agentDir}`
           : `PiAgent 状态：${data.health.status}`;
@@ -3183,9 +3250,7 @@ export default defineComponent({
     function toolCallPreview(block: ToolCallMessageBlock) {
       const result = toolResultForCall(block.toolCallId);
       if (isActiveMediaTaskResult(result)) return "完成后自动继续";
-      const input = redactMcpValue(block.input) as Record<string, unknown>;
-      const preview = pickToolPreviewValue(input);
-      return preview ? trimToolPreview(preview, 120) : "";
+      return toolActivityPreview(redactMcpValue(block.input));
     }
 
     function toolCallStatus(block: ToolCallMessageBlock) {
@@ -3408,19 +3473,6 @@ export default defineComponent({
       } catch {
         return "{}";
       }
-    }
-
-    function pickToolPreviewValue(input: Record<string, unknown>) {
-      for (const key of ["command", "path", "file_path", "pattern", "query", "prompt", "text"]) {
-        if (key in input) return String(input[key]);
-      }
-      const firstKey = Object.keys(input)[0];
-      return firstKey ? String(input[firstKey]) : "";
-    }
-
-    function trimToolPreview(value: string, maxLength: number) {
-      const normalized = value.replace(/\s+/g, " ").trim();
-      return normalized.length > maxLength ? `${normalized.slice(0, maxLength)}...` : normalized;
     }
 
     function limitToolPanelText(value: string) {
@@ -3810,6 +3862,7 @@ export default defineComponent({
       }
       const data = agent.state;
       agentState.value = data;
+      contextPruningStats.value = compressOldToolResults.value ? readContextPruningStats(data.contextPruning) : null;
       sessionStats.value = data.sessionStats ?? null;
       if (options.updateSystemPrompt) {
         systemPrompt.value = typeof data.systemPrompt === "string" ? data.systemPrompt : null;
@@ -3837,6 +3890,7 @@ export default defineComponent({
     }
 
     function resetRuntimeView(): void {
+      contextPruningStats.value = null;
       runtimeViewRevision += 1;
       stopGenerationRevision += 1;
       contextLoadRevision += 1;
@@ -3953,6 +4007,9 @@ export default defineComponent({
       if (!shouldProcessSessionEvent(sessionId, data)) return;
 
       switch (data.type) {
+        case "context_pruning":
+          contextPruningStats.value = compressOldToolResults.value ? readContextPruningStats(data.stats) : null;
+          break;
         case "session_file_changed":
           if (data.sessionId !== activeSessionId.value) break;
           if (isStreaming.value) {
@@ -3963,7 +4020,6 @@ export default defineComponent({
           break;
         case "agent_start":
           lifecycleKeyBySession.set(sessionId, `${sessionId}:${typeof data.eventSeq === "number" ? data.eventSeq : Date.now()}`);
-          settleGenerationStop();
           resetTurnPlanDisplay();
           startStreamingDisplay();
           agentPhase.value = { kind: "waiting_model" };
@@ -6674,6 +6730,7 @@ export default defineComponent({
 
     function toggleSessionContextPruning() {
       compressOldToolResults.value = !compressOldToolResults.value;
+      contextPruningStats.value = null;
       writeSessionContextPruningPreference(activeSessionId.value, compressOldToolResults.value);
       const sessionId = activeSessionId.value;
       if (!sessionId || isBlankSession.value) return;
@@ -7306,6 +7363,7 @@ export default defineComponent({
       const wasStreaming = isStreaming.value;
       if (!wasStreaming && !ensureModelReady()) return;
       const promptModel = snapshotPromptModelSelection(wasStreaming ? activeModel.value : sendModel.value);
+      const promptThinkingLevel = sendThinkingLevel.value;
       const preparedMessage = await preparePromptMessageForSend(rawMessage, promptModel);
       const message = preparedMessage.message;
       const clientIds = createClientTurnIds();
@@ -7318,7 +7376,7 @@ export default defineComponent({
         connectEvents(sid);
         const command = wasStreaming
           ? attachPreparedImages({ type: "steer", message, ...clientIds }, preparedMessage)
-          : attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, streamingBehavior: "steer", ...clientIds }, preparedMessage), promptModel);
+          : attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, streamingBehavior: "steer", ...clientIds }, preparedMessage), promptModel, promptThinkingLevel);
         await sendAgentCommand(sid, { ...command, compressOldToolResults: compressOldToolResults.value });
         markPendingMessageSent(pendingMessage.id, "已发送引导");
         notice.value = formatPreparedPromptNotice(preparedMessage, "已发送引导。");
@@ -7345,6 +7403,7 @@ export default defineComponent({
       const wasStreaming = isStreaming.value;
       if (!wasStreaming && !ensureModelReady()) return;
       const promptModel = snapshotPromptModelSelection(wasStreaming ? activeModel.value : sendModel.value);
+      const promptThinkingLevel = sendThinkingLevel.value;
       const preparedMessage = await preparePromptMessageForSend(rawMessage, promptModel);
       const message = preparedMessage.message;
       const clientIds = createClientTurnIds();
@@ -7357,7 +7416,7 @@ export default defineComponent({
         connectEvents(sid);
         const command = wasStreaming
           ? attachPreparedImages({ type: "follow_up", message, ...clientIds }, preparedMessage)
-          : attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, streamingBehavior: "followUp", ...clientIds }, preparedMessage), promptModel);
+          : attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, streamingBehavior: "followUp", ...clientIds }, preparedMessage), promptModel, promptThinkingLevel);
         await sendAgentCommand(sid, { ...command, compressOldToolResults: compressOldToolResults.value });
         markPendingMessageSent(pendingMessage.id, "已排队");
         notice.value = formatPreparedPromptNotice(preparedMessage, "已发送跟进。");
@@ -7410,13 +7469,22 @@ export default defineComponent({
     }
 
     async function stopGeneration() {
-      const sid = activeSessionId.value;
-      if (!sid || isStoppingGeneration.value) return;
+      if (!activeSessionId.value || isStoppingGeneration.value) return;
       const revision = ++stopGenerationRevision;
       const viewRevision = runtimeViewRevision;
+      const submission = pendingPromptSubmission?.viewRevision === viewRevision ? pendingPromptSubmission.promise : null;
       isStoppingGeneration.value = true;
       notice.value = "正在停止生成...";
       try {
+        // The stop button is shown while a new session or prompt is still being
+        // submitted. Abort only after that prompt has reached the session.
+        const submitted = submission ? await submission : true;
+        if (revision !== stopGenerationRevision || viewRevision !== runtimeViewRevision || !isStoppingGeneration.value) return;
+        if (!submitted) {
+          settleGenerationStop();
+          return;
+        }
+        const sid = activeSessionId.value;
         await sendAgentCommand(sid, { type: "abort" });
         if (
           revision !== stopGenerationRevision
@@ -7451,6 +7519,7 @@ export default defineComponent({
       isSubmittingPrompt.value = true;
       notice.value = "正在准备发送…";
       const promptModel = snapshotPromptModelSelection(sendModel.value);
+      const promptThinkingLevel = sendThinkingLevel.value;
       closeComposerPopovers();
       const pendingAttachments = submittedDraft.attachments;
       let preparedMessage: PreparedPromptMessage;
@@ -7503,6 +7572,10 @@ export default defineComponent({
         ? `${submittedDraft.capabilities.map((item) => `${capabilityDisplayPrefix(item.kind)} · ${item.label}`).join(" + ")}${rawMessage ? `\n\n${rawMessage}` : ""}`
         : rawMessage;
       const localUserMessage = createLocalUserMessage(localDisplayMessage, pendingAttachments, clientIds);
+      let finishSubmission!: (submitted: boolean) => void;
+      const submission = new Promise<boolean>((resolve) => { finishSubmission = resolve; });
+      pendingPromptSubmission = { promise: submission, viewRevision: submissionViewRevision };
+      let submitted = false;
       appendRuntimeMessage(localUserMessage);
       clearSubmittedComposerDraft(submittedDraft);
       startStreamingDisplay();
@@ -7521,7 +7594,7 @@ export default defineComponent({
               sessionId: clientSessionId,
               provider: promptModel.provider,
               modelId: promptModel.modelId,
-              ...(sendThinkingLevel.value !== "auto" ? { thinkingLevel: sendThinkingLevel.value } : {})
+              ...(promptThinkingLevel !== "auto" ? { thinkingLevel: promptThinkingLevel } : {})
             })
           });
           const body = (await response.json().catch(() => ({}))) as { sessionId?: string; sessionPath?: string; error?: string };
@@ -7550,15 +7623,16 @@ export default defineComponent({
             submissionSessionId = body.sessionId;
             connectEvents(body.sessionId);
           }
-          await sendAgentCommand(body.sessionId, { ...attachPreparedCapabilities(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, ...clientIds }, preparedMessage), promptModel), preparedCapabilities), compressOldToolResults: compressForPrompt });
+          await sendAgentCommand(body.sessionId, { ...attachPreparedCapabilities(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, ...clientIds }, preparedMessage), promptModel, promptThinkingLevel), preparedCapabilities), compressOldToolResults: compressForPrompt });
         } else {
           const sid = existingSessionId;
           if (!sid) throw new Error("No active session");
           if (isSubmissionCurrent()) connectEvents(sid);
-          await sendAgentCommand(sid, { ...attachPreparedCapabilities(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, targetId: promptTargetId, ...clientIds }, preparedMessage), promptModel), preparedCapabilities), compressOldToolResults: compressForPrompt });
+          await sendAgentCommand(sid, { ...attachPreparedCapabilities(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, targetId: promptTargetId, ...clientIds }, preparedMessage), promptModel, promptThinkingLevel), preparedCapabilities), compressOldToolResults: compressForPrompt });
           if (isSubmissionCurrent()) pendingEditTargetId.value = null;
         }
-        if (isSubmissionCurrent()) notice.value = formatPreparedPromptNotice(preparedMessage, `已发送，模型：${promptModel.label || "未配置"}`);
+        submitted = true;
+        if (isSubmissionCurrent() && !isStoppingGeneration.value) notice.value = formatPreparedPromptNotice(preparedMessage, `已发送，模型：${promptModel.label || "未配置"}`);
         isSubmittingPrompt.value = false;
       } catch (error) {
         isSubmittingPrompt.value = false;
@@ -7573,6 +7647,9 @@ export default defineComponent({
         failLocalMessage(localUserMessage.id, errorMessage);
         restoreRejectedDraft(dispatchedSessionId, submittedDraft);
         notice.value = `发送失败：${errorMessage}`;
+      } finally {
+        finishSubmission(submitted);
+        if (pendingPromptSubmission?.promise === submission) pendingPromptSubmission = null;
       }
     }
     function ensureModelReady() {
@@ -7610,6 +7687,7 @@ export default defineComponent({
     }
 
     function loadSessionContextPruningPreference(projectId: string, sessionId: string): void {
+      contextPruningStats.value = null;
       if (!projectId || !sessionId) {
         compressOldToolResults.value = false;
         return;
@@ -7871,7 +7949,7 @@ export default defineComponent({
     return {
       uninstallApp, appDraft, appProjectEnabled, toggleAppEnabled, appConfigScope, appAdvancedOpen, visibleAppFields, selectedAppFields, hiddenAppFieldCount, hasAppDraftChanges, appSaveStatus, appConfigPanelUrl, updateAppConfigFieldValue, saveAppChanges,
       extensionTab, selectedApp, selectExtensionTab, selectApp, appAvailabilityBusy,
-      appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, isAppDrawerMode,
+      appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, navigateApp, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, isAppDrawerMode,
       isMobileAppImmersive, handleAppDisplayModeRequest, openImmersiveAppChat, isImmersiveAppMenuOpen, setImmersiveAppMenuOpen, isImmersiveAppOverlayOpen, handleImmersiveAppBack,
       secretApprovalRequest,
       secretApprovalStatus,
@@ -7931,6 +8009,7 @@ export default defineComponent({
       closeApp,
 
       handleAppInvalidated,
+      openPlatformApp, openPlatformAgent, openPlatformActivity, platformMenuAction,
       handleAppAgentWork,
       closeChatDrawer,
       addManualModel,
@@ -8171,6 +8250,7 @@ export default defineComponent({
       approvalMode,
       approvalTimeoutMs,
       compressOldToolResults,
+      contextPruningTooltip,
       directoryRestrictionOptions,
       isSavingExecutionPolicy,
       executionPolicyDirty,
@@ -9364,26 +9444,6 @@ function readFileAsBase64(file: File): Promise<string> {
     });
     reader.addEventListener("error", () => reject(reader.error ?? new Error("文件读取失败")));
     reader.readAsDataURL(file);
-  });
-}
-
-type PreparedAttachmentUpload = {
-  name: string;
-  mimeType: string;
-  content: Blob;
-  optimized: boolean;
-};
-
-async function uploadPreparedAttachment(endpoint: string, prepared: PreparedAttachmentUpload, projectId: string): Promise<Response> {
-  const params = new URLSearchParams({
-    projectId,
-    name: prepared.name,
-    mimeType: prepared.mimeType
-  });
-  return fetch(`${endpoint}?${params.toString()}`, {
-    method: "POST",
-    headers: { "Content-Type": prepared.mimeType },
-    body: prepared.content
   });
 }
 

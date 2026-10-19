@@ -364,7 +364,7 @@
   },
   {
     "name": "browser_launch",
-    "description": "Launch a managed browser session. The optional viewport overrides the saved account default only until this browser session stops. With no accountId or mode, use the fixed project default fingerprint identity. The pinned fingerprint browser is downloaded and SHA-256 verified into the installation runtime on first confirmed use. For mode=chrome, Pinory uses the configured browserPath or a system Chrome/Chromium; if neither exists, it downloads a fixed Playwright Chromium into runtime/browsers/chromium and reuses it for later sessions.",
+    "description": "Launch a managed browser session. The optional viewport overrides the saved account default only until this browser session stops. With no accountId or mode, use the fixed project default fingerprint identity. The pinned fingerprint browser is downloaded and SHA-256 verified into the installation runtime on first confirmed use. On every platform, mode=chrome uses the configured browserPath first, then Chromium in runtime/browsers/chromium, then system Chrome/Chromium. If none is installed, it downloads a fixed Playwright Chromium into runtime/browsers/chromium and reuses it for later sessions. Use browser_connect with an explicit cdpUrl to attach to an existing browser instead of launching one.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,

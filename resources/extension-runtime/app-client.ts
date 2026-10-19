@@ -2,12 +2,19 @@ import { App } from "@modelcontextprotocol/ext-apps";
 import { z } from "zod/v4";
 import { runAppCall, AppCallError, type AppCallOptions } from "./app-operation.ts";
 import type { AppRuntimeLifecycleEvent, AppRuntimePauseReason } from "./app-runtime-lifecycle.ts";
+import type { AgentRequestOptions, AgentWork } from "./agent-contract.ts";
+import type { AppLayout, PlatformCapabilities, AppOpenTarget, AppLaunch, FileSelection, FileSaveResult, PlatformFile, ActivityInput, ActivityItem } from "./platform-contract.ts";
+import { applyAppLayout } from "./app-layout.ts";
+export { applyAppLayout } from "./app-layout.ts";
+export type * from "./platform-contract.ts";
+export type { AgentRequestOptions, AgentSessionTarget, AgentWork, AgentToolCall, AgentWorkProgress } from "./agent-contract.ts";
 export { AppCallError, type AppCallOptions, type AppCallState } from "./app-operation.ts";
 export type AppHostContext = {
   project: { id: string; path: string }; packageId: string; instanceId: string; sessionId?: string; sessionPending?: boolean;
   config: Record<string, unknown>; platform?: "desktop" | "mobile"; presentation?: "workspace" | "mobile-immersive";
   active: boolean; obscured?: boolean; visible?: boolean; browserFullscreen?: boolean;
-  viewport?: { width: number; height: number; devicePixelRatio: number; orientation: "portrait" | "landscape"; safeArea: { top: number; right: number; bottom: number; left: number } };
+  viewport?: AppLayout;
+  capabilities?: PlatformCapabilities;
   runtime?: { contractVersion: "1.0"; adapter: "web"; capabilities: ("viewport" | "pauseResume")[]; state: "starting" | "running" | "paused" | "closing" | "closed" | "failed"; pauseReason?: AppRuntimePauseReason };
   navigation?: Record<string, unknown>; refreshKey?: number; httpBaseUrl: string;
 };
@@ -75,7 +82,7 @@ const hostLifecycleEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("closed") }).passthrough(),
   z.object({ type: z.literal("error"), error: z.string() }).passthrough(),
 ]);
-export function createAppClient(options: { name: string; uiTools?: boolean; init: (context: AppHostContext, theme: string) => void; changed?: (context: AppHostContext, theme: string) => void; onFile?: (file: File) => void | Promise<void>; lifecycle?: (event: AppRuntimeLifecycleEvent) => void | Promise<void>; resourcesChanged?: () => void; workChanged?: (work: Record<string, unknown>) => void }) {
+export function createAppClient(options: { name: string; uiTools?: boolean; layoutCss?: boolean; init: (context: AppHostContext, theme: string) => void; changed?: (context: AppHostContext, theme: string) => void; onFile?: (file: File) => void | Promise<void>; lifecycle?: (event: AppRuntimeLifecycleEvent) => void | Promise<void>; resourcesChanged?: () => void; workChanged?: (work: AgentWork) => void }) {
   const app = new App({ name: options.name, version: "1.0.0" }, options.uiTools === false ? {} : { tools: {} }, { autoResize: false });
   let context: AppHostContext | undefined, tools: UiTool[] = [], modelContext: Record<string, unknown> = {}, disposed = false, closeRequested = false, closed = false;
   const lifecycleListeners = new Set<(event: AppRuntimeLifecycleEvent) => void | Promise<void>>();
@@ -101,6 +108,16 @@ export function createAppClient(options: { name: string; uiTools?: boolean; init
     await Promise.all(pending);
   };
   const lifetime = new AbortController();
+  const workListeners = new Set<(work: AgentWork) => void>();
+  let backHandler: (() => boolean | Promise<boolean>) | undefined;
+  app.setRequestHandler("pinory/navigation-back", { params: z.object({}) }, async () => ({ handled: await backHandler?.() === true }));
+  const updateContext = () => {
+    const host = app.getHostContext();
+    if (!host) return;
+    context = host.pinory as unknown as AppHostContext;
+    if (options.layoutCss !== false && context.viewport) applyAppLayout(context.viewport);
+    return host;
+  };
   let receiving = Promise.resolve();
   const receivedFiles = new Map<string, Promise<Record<string, never>>>();
   // The host waits for importDocument to finish, including on an already-open App.
@@ -132,17 +149,22 @@ export function createAppClient(options: { name: string; uiTools?: boolean; init
       catch (error) { return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] }; }
     };
   }
-  app.onhostcontextchanged = () => { const host = app.getHostContext(); if (!host) return; context = host.pinory as unknown as AppHostContext; options.changed?.(context, host.theme ?? "light"); };
+  app.onhostcontextchanged = () => { const host = updateContext(); if (host && context) options.changed?.(context, host.theme ?? "light"); };
   app.setNotificationHandler("notifications/resources/updated", () => options.resourcesChanged?.());
-  app.setNotificationHandler("pinory/notifications/agent-work", { params: z.record(z.string(), z.unknown()) }, params => options.workChanged?.(params));
+  app.setNotificationHandler("pinory/notifications/agent-work", { params: z.record(z.string(), z.unknown()) }, params => {
+    const work = params as AgentWork;
+    for (const listener of [options.workChanged, ...workListeners]) {
+      try { listener?.(work); } catch (error) { console.error("App work listener failed", error); }
+    }
+  });
   app.setNotificationHandler("pinory/notifications/lifecycle", { params: hostLifecycleEventSchema }, event => dispatchLifecycle(event as AppRuntimeLifecycleEvent));
   app.onteardown = async () => {
     if (context?.runtime && !closeRequested) await dispatchLifecycle({ type: "closeRequested", reason: "teardown" });
     disposed = true; lifetime.abort(); return {};
   };
   const ready = app.connect().then(() => {
-    const host = app.getHostContext()!; context = host.pinory as unknown as AppHostContext;
-    options.init(context, host.theme ?? "light");
+    const host = updateContext()!;
+    options.init(context!, host.theme ?? "light");
   }).catch(error => { void dispatchLifecycle({ type: "error", error: error instanceof Error ? error.message : String(error) }); throw error; });
   void ready.catch(() => {});
   async function call<T>(name: string, args: Record<string, unknown> = {}, options?: AppCallOptions): Promise<T> {
@@ -158,6 +180,27 @@ export function createAppClient(options: { name: string; uiTools?: boolean; init
     return runAppCall(ready, async request => {
       return (await call<{ file: FileHandoffContent }>("pinory.fileHandoff.receive", { handoffId }, request)).file;
     }, options, lifetime.signal);
+  }
+  async function readWork(requestId: string, options?: AppCallOptions) { return call<AgentWork>("pinory.agent.read", { requestId }, options); }
+  function subscribeWork(requestId: string, listener: (work: AgentWork) => void, onError?: (error: unknown) => void) {
+    let sequence = -1, active = true, polling = false;
+    const accept = (work: AgentWork) => {
+      if (!active || work.id !== requestId || work.sequence <= sequence) return;
+      sequence = work.sequence; listener(work);
+    };
+    const refresh = async () => {
+      if (polling || !active || disposed) return;
+      polling = true;
+      try { accept(await readWork(requestId)); } catch (error) { if (active) onError?.(error); }
+      finally { polling = false; }
+    };
+    workListeners.add(accept);
+    void refresh();
+    // Read-only recovery covers reconnects and a missed final event. Never replay start/reply.
+    const timer = setInterval(() => { void refresh(); }, 2500);
+    const stop = () => { active = false; clearInterval(timer); workListeners.delete(accept); lifetime.signal.removeEventListener("abort", stop); };
+    lifetime.signal.addEventListener("abort", stop, { once: true });
+    return stop;
   }
   return {
     app, ready, call,
@@ -179,9 +222,12 @@ export function createAppClient(options: { name: string; uiTools?: boolean; init
     async dirty(value: boolean, options?: AppCallOptions) { modelContext.dirty = value; const snapshot = json(modelContext); return runAppCall(ready, request => app.updateModelContext({ structuredContent: snapshot }, request), options, lifetime.signal); },
     async compose(text: string, options?: AppCallOptions) { return runAppCall(ready, request => app.callServerTool({ name: "pinory.view.compose", arguments: {text} }, request), options, lifetime.signal); },
     async ask(text: string, options?: AppCallOptions) { return await runAppCall(ready, request => app.sendMessage({ role: "user", content: [{ type: "text", text }] }, request), options, lifetime.signal) as AgentReceipt; },
-    async captureAgent(contextSnapshot: Record<string, unknown> = modelContext) {
+    async startAgent(text: string, options: AgentRequestOptions = {}, callOptions?: AppCallOptions): Promise<AgentWork> {
+      return call<AgentWork>("pinory.agent.start", { ...options, session: options.session ?? { mode: "app", key: "default" }, text }, callOptions);
+    },
+    async captureAgent(contextSnapshot: Record<string, unknown> = modelContext, options: Omit<AgentRequestOptions, "context"> = {}) {
       const snapshot = json(contextSnapshot);
-      const origin = await call<{ id: string; sessionId: string }>("pinory.agent.capture", { context: snapshot });
+      const origin = await call<{ id: string; sessionId: string }>("pinory.agent.capture", { ...options, context: snapshot });
       let consumed = false;
       return { ...origin,
         async reply(text: string): Promise<AgentReceipt> {
@@ -192,8 +238,35 @@ export function createAppClient(options: { name: string; uiTools?: boolean; init
         async release() { if (!consumed) { await call("pinory.agent.release", { originId: origin.id }); consumed = true; } }
       };
     },
-    async readWork(requestId: string) { return call("pinory.agent.read", { requestId }); },
-    async cancelWork(requestId: string) { return call("pinory.agent.cancel", { requestId }); },
+    readWork, subscribeWork,
+    async waitWork(requestId: string, options: AppCallOptions = {}): Promise<AgentWork> {
+      return runAppCall(ready, request => new Promise<AgentWork>((resolve, reject) => {
+        let stop = () => {};
+        const finish = (work?: AgentWork, error?: unknown) => { stop(); request.signal.removeEventListener("abort", aborted); if (work) resolve(work); else reject(error); };
+        const aborted = () => finish(undefined, request.signal.reason);
+        request.signal.addEventListener("abort", aborted, { once: true });
+        stop = subscribeWork(requestId, work => { if (["completed", "failed", "cancelled"].includes(work.status)) finish(work); }, error => finish(undefined, error));
+        if (request.signal.aborted) aborted();
+      }), options, lifetime.signal);
+    },
+    async capabilities(options?: AppCallOptions) { return call<PlatformCapabilities>("pinory.platform.capabilities", {}, options); },
+    async openApp(target: AppOpenTarget, options?: AppCallOptions) { return call("pinory.navigation.open", target, options); },
+    async openAgent(sessionId?: string, options?: AppCallOptions) { return call("pinory.navigation.agent", { sessionId }, options); },
+    async setBackHandler(handler?: () => boolean | Promise<boolean>, options?: AppCallOptions) {
+      backHandler = handler;
+      return call("pinory.navigation.backState", { canGoBack: Boolean(handler) }, options);
+    },
+    async launch(options?: AppCallOptions) { return call<AppLaunch>("pinory.launch.get", {}, options); },
+    async shareApp(options?: AppCallOptions) { return call<AppLaunch>("pinory.launch.share", {}, options); },
+    async installApp(options?: AppCallOptions) { return call<AppLaunch>("pinory.launch.install", {}, options); },
+    async openFile(accept?: string, options?: AppCallOptions) { return call<FileSelection>("pinory.files.open", { accept }, options); },
+    async readFile(path: string, options?: AppCallOptions) { return (await call<{ file: PlatformFile }>("pinory.files.read", { path }, options)).file; },
+    async saveFile(file: PlatformFile, options?: AppCallOptions) { return call<FileSaveResult>("pinory.files.save", { file }, options); },
+    async updateActivity(item: ActivityInput, options?: AppCallOptions) { return call<ActivityItem>("pinory.activity.update", { item }, options); },
+    async listActivity(options?: AppCallOptions) { return (await call<{ items: ActivityItem[] }>("pinory.activity.list", {}, options)).items; },
+    async markActivityRead(key: string, options?: AppCallOptions) { return call<ActivityItem>("pinory.activity.read", { key }, options); },
+    async cancelActivity(key: string, options?: AppCallOptions) { return call("pinory.activity.cancel", { key }, options); },
+    async cancelWork(requestId: string, options?: AppCallOptions) { return call<AgentWork>("pinory.agent.cancel", { requestId }, options); },
     async shareFile(file: AppShareFileInput, options?: AppCallOptions) {
       return runAppCall(ready, async request => {
         const payload = await serializeHandoffFile(file);

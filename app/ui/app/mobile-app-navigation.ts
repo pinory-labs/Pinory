@@ -13,12 +13,14 @@ export function createMobileAppNavigation(options: {
   current: () => MobileAppNavigationState;
   closeMenu: () => void;
   closeOverlay: () => boolean;
+  appBack?: () => Promise<boolean>;
   exitBrowserFullscreen: () => Promise<void>;
   returnToWorkspace: () => void;
 }) {
   const stateKey = "__pinoryMobileImmersive";
   let active = false;
   let backPending = false;
+  let appBackPending = false;
 
   function readHistoryState(): Record<string, unknown> {
     return options.history.state && typeof options.history.state === "object"
@@ -92,6 +94,7 @@ export function createMobileAppNavigation(options: {
       return true;
     }
     if (!active || !current.immersive) return false;
+    if (appBackPending) return true;
     active = false;
     if (current.menuOpen) {
       options.closeMenu();
@@ -102,11 +105,17 @@ export function createMobileAppNavigation(options: {
       pushEntry(current.appKey);
       return true;
     }
+    const leave = () => {
     if (current.browserFullscreen) {
       void options.exitBrowserFullscreen().finally(() => pushEntry(options.current().appKey));
-      return true;
+      return;
     }
     options.returnToWorkspace();
+    };
+    if (options.appBack) {
+      appBackPending = true;
+      void options.appBack().then(handled => { if (handled) pushEntry(options.current().appKey); else leave(); }, () => pushEntry(options.current().appKey)).finally(() => {appBackPending = false;});
+    } else leave();
     return true;
   }
 

@@ -1,4 +1,5 @@
 import { isActiveMediaTaskSummary, type MediaTaskSummary } from "../../shared/media-task-summary.ts";
+import { isAbortMessage } from "../../shared/abort-message.ts";
 import type { ChatMessage, ChatMessageBlock, MessagePage } from "./types";
 
 export type ClientTurnIds = {
@@ -94,9 +95,19 @@ export function upsertMessageById(messages: ChatMessage[], message: ChatMessage)
 }
 
 export function appendRuntimeMessageToList(messages: ChatMessage[], message: ChatMessage): ChatMessage[] {
+  // History omits empty assistant replies, including an immediate abort. Keep
+  // the live count aligned so the saved user entry can replace its local copy.
+  if (!shouldKeepRuntimeMessage(message)) return messages;
   const index = messages.findIndex((item) => messageIdentityMatches(item, message));
   if (index < 0) return [...messages, message];
   return messages.map((item) => (messageIdentityMatches(item, message) ? reconcileRuntimeMessage(item, message) : item));
+}
+
+function shouldKeepRuntimeMessage(message: ChatMessage): boolean {
+  if (message.role !== "assistant") return true;
+  if (!isAbortMessage(message.stopReason, message.errorMessage) && (message.stopReason === "error" || message.errorMessage)) return true;
+  return message.text.trim().length > 0
+    || (message.blocks ?? []).some((block) => block.type !== "text");
 }
 
 export function messageKey(message: ChatMessage): string {

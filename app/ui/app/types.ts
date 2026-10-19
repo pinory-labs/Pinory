@@ -461,6 +461,7 @@ export type ModelsConfigResponse = {
 };
 
 export type AgentState = {
+  contextPruning?: import("../../shared/context-pruning").ContextPruningStats | null;
   model?: {
     id?: string;
     provider?: string;

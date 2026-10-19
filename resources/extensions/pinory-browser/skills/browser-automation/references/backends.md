@@ -4,7 +4,7 @@
 
 Windows x64 and Linux x64 are the supported fingerprint-chromium release platforms. The installer selects the matching fixed binary and verifies its SHA-256 before extraction. The Windows Canvas evidence remains platform-specific; Linux support uses the same CDP control plane and `--fingerprint-platform=linux`.
 
-Ordinary Chrome on macOS remains experimental. Linux/Docker uses installed Chromium/Chrome when available; when none is installed, `browser_launch` downloads the Playwright Chromium build into the Core-provided runtime `browsers/chromium` directory and reuses it. When no display service exists, omit `headed` to use headless mode. On Linux/Docker, explicit `headed: true` starts a session-specific virtual desktop through Pinory Browser Display for viewing and manual takeover in the right panel; it does not require an existing `DISPLAY` or `WAYLAND_DISPLAY`. fingerprint-chromium is rejected outside Windows x64 and Linux x64.
+Ordinary Chrome on macOS remains experimental. On every platform, `browser_launch` in `chrome` mode selects an explicit account `browserPath` first, then Chromium already in the Core-provided runtime `browsers/chromium` directory, then system Chrome/Chromium. If none is installed, it downloads the Playwright Chromium build into that runtime directory and reuses it. An invalid explicit path fails without fallback. When no display service exists, omit `headed` to use headless mode. On Linux/Docker, explicit `headed: true` starts a session-specific virtual desktop through Pinory Browser Display for viewing and manual takeover in the right panel; it does not require an existing `DISPLAY` or `WAYLAND_DISPLAY`. fingerprint-chromium is rejected outside Windows x64 and Linux x64.
 
 ## Interaction and Window Modes
 
@@ -14,7 +14,7 @@ Ordinary Chrome on macOS remains experimental. Linux/Docker uses installed Chrom
 
 ## chrome
 
-Use installed Google Chrome for ordinary tasks and existing trusted environments. Managed sessions use an isolated plugin profile. To control an already running Chrome, it must expose a CDP endpoint and be attached with `browser_connect`.
+Use `chrome` mode for ordinary tasks, preferring the managed runtime browser before system Chrome. Managed sessions use an isolated plugin profile. An explicitly supplied CDP URL takes precedence: use `browser_connect(cdpUrl)` to attach to that running browser without launching another one. The `url` in `browser_launch` is the page to open, not a browser connection address.
 
 ## fingerprint
 

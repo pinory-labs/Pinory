@@ -26,6 +26,7 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: 
   const handles = new Map<string, { stdout: PassThrough; stderr: PassThrough }>();
   const inference = new Map<string, (text: string) => void>();
   const agentUpdates = new Map<string, (work: import("../extension-ai.ts").ExtensionWork) => void>();
+  const activityCancels = new Map<string, () => void | Promise<void>>();
   const mcpEvents = new Map<string, Set<(notification: { method: string; params?: Record<string, unknown> }) => void>>();
   const mcpProgress = new Map<string, (progress: import("@modelcontextprotocol/sdk/types.js").Progress) => void>();
   let notify: ((request: any) => unknown | Promise<unknown>) | undefined;
@@ -67,6 +68,16 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: 
     parseSlashCommand: parseChannelSlashCommand
   };
   const api: PinoryHostApi = {
+    capabilities: () => remote("platform.capabilities"),
+    activity: {
+      async update(item, options) {
+        const id = item.agentWorkId ? `agent:${item.agentWorkId}` : item.id;
+        if (options?.onCancel) activityCancels.set(id, AsyncResource.bind(options.onCancel));
+        if (item.status !== "running") activityCancels.delete(id);
+        return remote("activity.update", {item, cancellationId:activityCancels.has(id)?id:undefined});
+      },
+      list: () => remote("activity.list"), markRead: key => remote("activity.read", {key}), cancel: key => remote("activity.cancel", {key}),
+    },
     data: Object.freeze(context.data),
     version: 1, extensionId: context.pluginId, extensionKind: context.resource.kind, cwd: context.projectDir, agentDir: context.hostPaths?.agentDir ?? join(context.projectDir, ".pi"),
     paths: context.hostPaths ?? { agentDir: join(context.projectDir, ".pi"), globalModelsFile: join(context.projectDir, ".pi", "models.json"), resourceExtensionsDir: resolve(context.pluginPath, "..") },
@@ -177,6 +188,7 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: 
   return {
     api,
     async handle(method: string, value: any) {
+      if (method === "activity.stop") { const callback = activityCancels.get(value.id); if (!callback) throw new Error("此工作已不能停止"); await callback(); return; }
       if (method === "ai.text") { inference.get(value.id)?.(value.text); return; }
       if (method === "agent.update") { agentUpdates.get(value.id)?.(value.work); if (["failed", "completed", "cancelled"].includes(value.work.status)) agentUpdates.delete(value.id); return; }
       if (method === "mcp.notification") { for (const listener of mcpEvents.get(value.id) ?? []) listener(value.notification); return; }

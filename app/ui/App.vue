@@ -1,6 +1,7 @@
 <template>
     <div class="app-shell" :class="{ dark: isDarkMode, 'web-app-mode': isStandaloneNavigationVisible, 'mobile-app-immersive': isMobileAppImmersive }" @pointerdown.capture="handlePointerDown">
       <UserInputDialog :project-id="activeProjectId" :enabled="!isAuthChecking && (!authRequired || authAuthenticated)" :blocked="Boolean(secretApprovalRequest)" />
+      <PlatformCenter v-if="!isAuthChecking && (!authRequired || authAuthenticated)" :active-package-id="activeAppTab?.definition.packageId" :project-id="activeProjectId" :dark="isDarkMode" @open="void openPlatformActivity($event)" />
       <SecretApprovalDialog
         v-if="secretApprovalRequest && (!authRequired || authAuthenticated)"
         :key="secretApprovalRequest.id"
@@ -1030,7 +1031,7 @@
                   class="composer-tool-button context-pruning-button"
                   :class="{ enabled: compressOldToolResults }"
                   type="button"
-                  :title="compressOldToolResults ? '已精简较早的大型工具结果；完整内容仍可按路径读取' : '精简较早的大型工具结果，节省上下文；完整内容仍可按路径读取'"
+                  :title="contextPruningTooltip"
                   aria-label="压缩旧结果"
                   :aria-pressed="compressOldToolResults"
                   @click="toggleSessionContextPruning"
@@ -1086,7 +1087,7 @@
                 </button>
               </div>
             </div>
-            <AppActionsMenu :busy="appBusy" :dark="isDarkMode" @action="$event === 'details' ? void showAppDetails() : void changeAppView($event)" />
+            <AppActionsMenu :busy="appBusy" :dark="isDarkMode" @action="void platformMenuAction($event)" />
             <button type="button" class="app-nav-action topbar-icon-button" :class="{ active: isDarkMode }" :aria-label="themeToggleTitle" :title="themeToggleTitle" :aria-pressed="isDarkMode" @click="toggleTheme">
               <WorkspaceIcon kind="theme" :dark="isDarkMode" />
             </button>
@@ -1116,6 +1117,7 @@
             @compose="composeFromApp"
             @agent-work="void handleAppAgentWork($event)"
             :open-file-handoff="openAppFileHandoff"
+            :open-target="openPlatformApp" :open-agent="openPlatformAgent"
             @share-file="enqueueAppShare($event)"
             @share-file-cancel="cancelAppShareRequest($event)"
             @chat="openImmersiveAppChat"

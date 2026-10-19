@@ -6,6 +6,8 @@ import { parseExtensionManifest } from "../plugin-manifest.ts";
 import { resolveExtensionPanelEntry, resolveExtensionRuntimeEntry } from "../extension-assets.ts";
 import { defaultDirectoryAccessScope, isDirectoryAccessScope, normalizeExtensionDataScopes } from "../../shared/extension-scope.ts";
 import { checkAppSchema } from "./validation.ts";
+import { PLATFORM_CAPABILITIES } from "../../../resources/extension-runtime/platform-contract.ts";
+import { resolveExtensionPanelAsset } from "../extension-assets.ts";
 
 export function appSegment(value: unknown): string {
   if (typeof value !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(value)
@@ -25,7 +27,17 @@ export function readAppDeclarations(value: unknown): AppManifest["apps"] {
     if (seen.has(id)) throw new Error(`Duplicate App: ${id}`);
     seen.add(id);
     for (const field of ["adapterVersion", "storageVersion", "stateSchema", "initialState", "actions", "capabilities"]) if (item[field] !== undefined) throw new Error(`App ${id}: obsolete field ${field}; use MCP Apps`);
-    if (typeof item.server !== "string" || !item.server.trim() || typeof item.resourceUri !== "string" || !item.resourceUri.startsWith("ui://")) throw new Error(`App ${id}: MCP server and ui:// resourceUri are required`);
+    if (item.connection !== undefined && !["mcp", "page"].includes(String(item.connection))) throw new Error(`App ${id}: invalid connection`);
+    if (item.connection !== "page" && (typeof item.server !== "string" || !item.server.trim() || typeof item.resourceUri !== "string" || !item.resourceUri.startsWith("ui://"))) throw new Error(`App ${id}: MCP server and ui:// resourceUri are required`);
+    if (item.connection === "page" && (item.server !== undefined || item.resourceUri !== undefined)) throw new Error(`App ${id}: page does not use an MCP resource`);
+    if (item.iconAsset !== undefined && (typeof item.iconAsset !== "string" || !/^[\w./-]+\.(png|webp|svg)$/i.test(item.iconAsset) || item.iconAsset.startsWith("/") || item.iconAsset.split("/").includes(".."))) throw new Error(`App ${id}: invalid iconAsset`);
+    let hostCapabilities: AppDeclaration["hostCapabilities"];
+    if (item.hostCapabilities !== undefined) {
+      const declaration = item.hostCapabilities as Record<string, unknown>;
+      if (!declaration || typeof declaration !== "object" || Array.isArray(declaration) || Object.keys(declaration).some(key => !["required", "optional"].includes(key))) throw new Error(`App ${id}: invalid hostCapabilities`);
+      for (const key of ["required", "optional"]) if (declaration[key] !== undefined && (!Array.isArray(declaration[key]) || (declaration[key] as unknown[]).some(name => !PLATFORM_CAPABILITIES.includes(name as any)))) throw new Error(`App ${id}: unsupported ${key} host capability`);
+      hostCapabilities = declaration as AppDeclaration["hostCapabilities"];
+    }
     if (typeof item.label !== "string" || !item.label.trim() || item.label.length > 120) throw new Error(`App ${id}: label is required`);
     if (item.icon !== undefined && (typeof item.icon !== "string" || !["app", "folder", "document", "code", "image", "chart"].includes(item.icon))) throw new Error(`App ${id}: invalid icon`);
     if (item.acceptsFiles !== undefined && typeof item.acceptsFiles !== "boolean") throw new Error(`App ${id}: acceptsFiles must be a boolean`);
@@ -54,18 +66,21 @@ export function readAppDeclarations(value: unknown): AppManifest["apps"] {
     if (item.presentation !== undefined) {
       if (!item.presentation || typeof item.presentation !== "object" || Array.isArray(item.presentation)) throw new Error(`App ${id}: invalid presentation`);
       const value = item.presentation as Record<string, unknown>;
-      for (const key of Object.keys(value)) if (!["mobile", "preferredOrientation", "browserFullscreen"].includes(key)) throw new Error(`App ${id}: unknown presentation option ${key}`);
+      for (const key of Object.keys(value)) if (!["layout", "mobile", "preferredOrientation", "browserFullscreen"].includes(key)) throw new Error(`App ${id}: unknown presentation option ${key}`);
+      if (value.layout !== undefined && value.layout !== "safe" && value.layout !== "immersive") throw new Error(`App ${id}: invalid layout`);
       if (value.mobile !== undefined && !["workspace", "mobile-immersive"].includes(value.mobile as string)) throw new Error(`App ${id}: invalid mobile presentation`);
       if (value.preferredOrientation !== undefined && !["any", "portrait", "landscape"].includes(value.preferredOrientation as string)) throw new Error(`App ${id}: invalid preferred orientation`);
       if (value.browserFullscreen !== undefined && !["never", "optional"].includes(value.browserFullscreen as string)) throw new Error(`App ${id}: invalid browser fullscreen option`);
       presentation = {
+        ...(value.layout !== undefined ? { layout: value.layout } : {}),
         mobile: (value.mobile ?? "mobile-immersive") as NonNullable<AppDeclaration["presentation"]>["mobile"],
         preferredOrientation: value.preferredOrientation as NonNullable<AppDeclaration["presentation"]>["preferredOrientation"] | undefined,
         browserFullscreen: value.browserFullscreen as NonNullable<AppDeclaration["presentation"]>["browserFullscreen"] | undefined
       };
     } else if (runtime) presentation = { mobile: "mobile-immersive" };
     return { id, label: item.label.trim(), icon: item.icon as AppDeclaration["icon"], entry: item.entry as string,
-      server: item.server, resourceUri: item.resourceUri, instanceScope: item.instanceScope, acceptsFiles: item.acceptsFiles === true,
+      connection: item.connection as AppDeclaration["connection"], iconAsset: item.iconAsset as string | undefined, hostCapabilities,
+      server: typeof item.server === "string" ? item.server : "", resourceUri: typeof item.resourceUri === "string" ? item.resourceUri : "", instanceScope: item.instanceScope, acceptsFiles: item.acceptsFiles === true,
       directoryAccess: (item.directoryAccess as AppDeclaration["directoryAccess"] | undefined) ?? defaultDirectoryAccessScope,
       dataScopes: normalizeExtensionDataScopes(item.dataScopes), presentation, runtime };
   });
@@ -98,7 +113,7 @@ export function readAppManifest(directory: string): AppManifest {
   }
   checkAppSchema(raw.configSchema);
   const shared = parseExtensionManifest(raw, directory, "app");
-  for (const view of apps) if (!shared.mcp?.servers[view.server]) throw new Error('App MCP server not declared: ' + view.server);
+  for (const view of apps) if (view.connection !== "page" && !shared.mcp?.servers[view.server]) throw new Error('App MCP server not declared: ' + view.server);
   for (const server of Object.values(shared.mcp?.servers ?? {})) if (server.entry) resolveExtensionRuntimeEntry(directory, server.entry);
   for (const entry of [...shared.runtimeEntries, ...Object.values(shared.projectServices).map(item => item.entry), ...Object.values(shared.serverApis).map(item => item.entry)]) resolveExtensionRuntimeEntry(directory, entry);
   const configPanel = readConfigPanel(raw.configPanel);
@@ -106,7 +121,7 @@ export function readAppManifest(directory: string): AppManifest {
     resolveExtensionPanelEntry(directory, configPanel.entry);
     if (configPanel.rpcEntry) resolveExtensionRuntimeEntry(directory, configPanel.rpcEntry);
   }
-  for (const app of apps) resolveExtensionPanelEntry(directory, app.entry);
+  for (const app of apps) { resolveExtensionPanelEntry(directory, app.entry); if (app.iconAsset) resolveExtensionPanelAsset(directory, app.entry, app.iconAsset); }
   return { ...shared, format: "app", id, name: typeof raw.name === "string" ? raw.name : id, description: typeof raw.description === "string" ? raw.description : undefined,
     version: typeof raw.version === "string" ? raw.version : undefined, apps, skills, directoryAccess, dataScopes, configSchema: raw.configSchema, uiHints: readConfigHints(raw.uiHints), configPanel };
 }

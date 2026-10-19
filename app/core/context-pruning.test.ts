@@ -9,7 +9,7 @@ import {
   pruneLargeHistoricalToolResults
 } from "./context-pruning.ts";
 
-test("compresses only old, large, successful tool results with a reloadable artifact", () => {
+test("compresses only old, large, successful tool results with a reloadable artifact", async () => {
   const history = [
     toolResult("old-a", "x".repeat(60_000), { mcpResultArtifactPath: ".pi/tmp/mcp-results/mcp-result-00000000-0000-4000-8000-000000000001.json" }),
     toolResult("old-b", "y".repeat(60_000), { mcpResultArtifactPath: ".pi/tmp/mcp-results/mcp-result-00000000-0000-4000-8000-000000000002.json" }),
@@ -18,7 +18,7 @@ test("compresses only old, large, successful tool results with a reloadable arti
     { role: "user", content: "continue", timestamp: 10 }
   ] as AgentMessage[];
   const before = JSON.stringify(history);
-  const result = pruneLargeHistoricalToolResults(history);
+  const result = await pruneLargeHistoricalToolResults(history);
 
   assert.equal(JSON.stringify(history), before, "stored history must not be mutated");
   assert.equal(result.stats.changedResults, 2);
@@ -35,31 +35,94 @@ test("compresses only old, large, successful tool results with a reloadable arti
   assert.ok(estimatedBefore - estimatedAfter > 25_000, "test fixture should demonstrate substantial estimated input-token reduction");
 });
 
-test("leaves recent, short, failed, and non-reloadable results unchanged", () => {
+test("leaves recent, short, failed, and non-reloadable results unchanged", async () => {
   const history = [
     toolResult("failed", "x".repeat(20_000), { mcpResultArtifactPath: ".pi/tmp/mcp-results/mcp-result-00000000-0000-4000-8000-000000000001.json" }, true),
     toolResult("not-saved", "x".repeat(20_000), {}),
     toolResult("short", "x".repeat(100), { mcpResultArtifactPath: ".pi/tmp/mcp-results/mcp-result-00000000-0000-4000-8000-000000000002.json" }),
     { role: "user", content: "continue", timestamp: 10 }
   ] as AgentMessage[];
-  assert.equal(pruneLargeHistoricalToolResults(history).messages, history);
+  assert.equal((await pruneLargeHistoricalToolResults(history)).messages, history);
 });
 
-test("does not compress results from the current turn", () => {
+test("does not compress results from the current turn", async () => {
   const history = [
     { role: "user", content: "current request", timestamp: 1 },
     toolResult("current", "x".repeat(60_000), { mcpResultArtifactPath: ".pi/tmp/mcp-results/mcp-result-00000000-0000-4000-8000-000000000001.json" })
   ] as AgentMessage[];
-  assert.equal(pruneLargeHistoricalToolResults(history).messages, history);
+  assert.equal((await pruneLargeHistoricalToolResults(history)).messages, history);
 });
 
-test("a zero recent-result allowance leaves no historical results protected", () => {
+test("a zero recent-result allowance leaves no historical results protected", async () => {
   const history = [
     toolResult("old", "x".repeat(60_000), { mcpResultArtifactPath: ".pi/tmp/mcp-results/mcp-result-00000000-0000-4000-8000-000000000001.json" }),
     { role: "user", content: "continue", timestamp: 2 }
   ] as AgentMessage[];
-  const result = pruneLargeHistoricalToolResults(history, { recentToolResultsToKeep: 0 });
+  const result = await pruneLargeHistoricalToolResults(history, { recentToolResultsToKeep: 0 });
   assert.equal(result.stats.changedResults, 1);
+});
+
+test("archives ordinary results and missing MCP artifacts, preserving Unicode and non-text blocks", async () => {
+  const text = "中文😀结果\n".repeat(2500);
+  const image = { type: "image", data: "fixture", mimeType: "image/png" } as const;
+  const messages = [
+    toolResult("read", text, {}),
+    toolResult("powershell", text, { fullOutputPath: "untrusted-metadata-path" }),
+    toolResult("codemode", text, { calls: [] }),
+    toolResult("mcp-medium", text, {}),
+    toolResult("mcp-missing", text, { mcpResultArtifactPath: ".pi/tmp/mcp-results/mcp-result-00000000-0000-4000-8000-000000000001.json" }),
+    toolResult("error", text, {}, true),
+    toolResult("short", "small", {}),
+    toolResult("recent-1", text, {}), toolResult("recent-2", text, {}),
+    { role: "user", content: "next", timestamp: 2 },
+    toolResult("current", text, {})
+  ] as AgentMessage[];
+  if (messages[0].role !== "toolResult") assert.fail();
+  messages[0].content.push(image);
+  const before = JSON.stringify(messages);
+  const archived: string[] = [];
+  const result = await pruneLargeHistoricalToolResults(messages, {
+    artifactIsAvailable: async () => false,
+    archiveResult: async text => { archived.push(text); return ".pi/tmp/tool-results/fixture.txt"; }
+  });
+  assert.equal(result.stats.changedResults, 5);
+  assert.deepEqual(archived, Array(5).fill(text));
+  assert.equal(JSON.stringify(messages), before);
+  const first = result.messages[0];
+  if (first.role !== "toolResult") assert.fail();
+  assert.equal(first.content[1], image);
+  assert.match(first.content[0].type === "text" ? first.content[0].text : "", /fixture\.txt/);
+  assert.doesNotMatch(first.content[0].type === "text" ? first.content[0].text : "", /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  for (let index = 5; index < messages.length; index++) assert.equal(result.messages[index], messages[index]);
+});
+
+test("an archive failure retains that result and still compresses other eligible results", async () => {
+  const history = [toolResult("unwritable", "x".repeat(20_000), {}), toolResult("ok", "y".repeat(20_000), {}),
+    { role: "user", content: "next", timestamp: 2 }] as AgentMessage[];
+  const result = await pruneLargeHistoricalToolResults(history, { recentToolResultsToKeep: 0,
+    archiveResult: async text => { if (text.startsWith("x")) throw new Error("disk unavailable"); return "saved.txt"; }
+  });
+  assert.equal(result.messages[0], history[0]);
+  assert.notEqual(result.messages[1], history[1]);
+  assert.equal(result.stats.changedResults, 1);
+});
+
+test("reports actual projection statistics, clears disabled state, and tolerates reporting failures", async () => {
+  let enabled = true;
+  const reports: unknown[] = [];
+  const agent = { transformContext: async (messages: AgentMessage[]) => messages };
+  installLargeToolResultPruning(agent, () => enabled, { recentToolResultsToKeep: 0,
+    archiveResult: async () => "saved.txt", onPruned: stats => { reports.push(stats); throw new Error("subscriber failed"); }
+  });
+  const history = [toolResult("old", "x".repeat(20_000), {}), { role: "user", content: "next", timestamp: 2 }] as AgentMessage[];
+  assert.notEqual(await agent.transformContext(history), history);
+  assert.equal((reports[0] as { changedResults: number }).changedResults, 1);
+  enabled = false;
+  assert.equal(await agent.transformContext(history), history);
+  assert.equal(reports[1], null);
+  enabled = true;
+  await agent.transformContext([]);
+  assert.deepEqual(reports[2], { changedResults: 0, originalTextChars: 0, projectedTextChars: 0 });
 });
 
 test("installs dynamically enabled request projection and falls back safely", async () => {

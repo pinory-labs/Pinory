@@ -58,6 +58,29 @@ export type ToolActivityItem = {
   expanded: boolean;
 };
 
+export function toolActivityPreview(input: unknown, maxLength = 120): string {
+  const text = previewValue(input, 0).replace(/\s+/g, " ").trim();
+  return text.length > maxLength ? `${text.slice(0, maxLength)}...` : text;
+}
+
+function previewValue(value: unknown, depth: number): string {
+  if (typeof value === "string") return value.trim();
+  if (depth > 4 || value === null || typeof value !== "object") return "";
+  if (Array.isArray(value)) {
+    return value.map((item) => previewValue(item, depth + 1)).filter(Boolean).join("; ");
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of ["command", "path", "file_path", "pattern", "query", "prompt", "text", "code", "url"]) {
+    const text = previewValue(record[key], depth + 1);
+    if (text) return text;
+  }
+  for (const item of Object.values(record)) {
+    const text = previewValue(item, depth + 1);
+    if (text) return text;
+  }
+  return "";
+}
+
 export type AssistantTurnDisplayEntry = {
   messageId: string;
   items: readonly AssistantDisplayItem[];

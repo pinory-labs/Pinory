@@ -160,6 +160,11 @@ export async function createExtensionServiceWorker(options: {
       return await withSecurityContext({ ...context, signal }, async () => {
       if (controller.signal.aborted) throw new Error("Plugin worker is stopping");
       switch (method) {
+        case "platform.capabilities": return await host.capabilities();
+        case "activity.update": return await host.activity.update(value.item, value.cancellationId ? {onCancel: async () => { await worker.rpc.call("activity.stop", {id:value.cancellationId}); }} : undefined);
+        case "activity.list": return await host.activity.list();
+        case "activity.read": return await host.activity.markRead(value.key);
+        case "activity.cancel": return await host.activity.cancel(value.key);
         case "background.retain": {
           if (typeof value?.id !== "string" || value.id.length > 80) throw new Error("Invalid service context");
           options.retainContext?.(value.id, { ...context, background: true, signal: controller.signal }); return;

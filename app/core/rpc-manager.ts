@@ -1,5 +1,6 @@
 ﻿import { basename, dirname, extname } from "node:path";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
   createAgentSessionFromServices,
@@ -32,7 +33,8 @@ import { hasActiveMediaTaskForSession } from "./media-task-registry.ts";
 import { notifySessionRuntimeEvent } from "./session-events.ts";
 import { cancelUserWaits } from "./user-wait.ts";
 import { installModelStreamGuard } from "./model-stream-guard.ts";
-import { installLargeToolResultPruning } from "./context-pruning.ts";
+import { installLargeToolResultPruning, type HistoricalToolResultPruneStats } from "./context-pruning.ts";
+import { archiveHistoricalToolText } from "./context-pruning-artifacts.ts";
 import { installConfiguredChatAdapters, refreshConfiguredChatAdapters } from "./chat-provider-adapters.ts";
 import { registerConfiguredVirtualModels } from "./model-routing.ts";
 import type { ModelConfigChange } from './model-config-changes.ts';
@@ -56,9 +58,9 @@ type PendingClientMessage = {
   skillNames: string[];
 };
 const maxPendingClientMessages = 20;
-const promptCommitAckTimeoutMs = 1200;
 type StartRpcSessionOptions = {
   newSessionId?: string;
+  temporary?: boolean;
 };
 
 export interface AgentEvent {
@@ -85,6 +87,7 @@ export class AgentSessionWrapper {
   private modelConfigRefreshPending = false;
   private modelConfigRefreshPromise: Promise<void> | null = null;
   private compressOldToolResults = false;
+  private contextPruningStats: HistoricalToolResultPruneStats | null = null;
   private _alive = true;
   readonly inner: AgentSessionLike;
   private readonly bashOperations?: BashOperations;
@@ -94,14 +97,19 @@ export class AgentSessionWrapper {
     this.bashOperations = bashOperations;
     if (inner.agent) {
       installLargeToolResultPruning(inner.agent, () => this.compressOldToolResults, {
-        artifactIsAvailable: artifactPath => {
+        artifactIsAvailable: async artifactPath => {
           try {
             const cwd = inner.sessionManager?.getCwd?.();
-            return typeof cwd === "string" && existsSync(resolve(cwd, artifactPath));
+            return typeof cwd === "string" && (await stat(resolve(cwd, artifactPath))).isFile();
           } catch {
             return false;
           }
-        }
+        },
+        archiveResult: async text => {
+          const cwd = inner.sessionManager?.getCwd?.();
+          return typeof cwd === "string" ? archiveHistoricalToolText(cwd, text) : undefined;
+        },
+        onPruned: stats => this.reportContextPruning(stats)
       });
     }
   }
@@ -156,8 +164,7 @@ export class AgentSessionWrapper {
     this.unsubscribe = this.inner.subscribe((event) => {
       const normalized = this.annotateClientIdsForEvent(projectCodemodeEvent(event) as AgentEvent);
       this.resetIdleTimer();
-      notifySessionRuntimeEvent({ sessionId: this.sessionId, event: normalized });
-      for (const listener of this.listeners) listener(normalized);
+      this.emitEvent(normalized);
     });
     this.resetIdleTimer();
   }
@@ -181,6 +188,22 @@ export class AgentSessionWrapper {
       const index = this.listeners.indexOf(listener);
       if (index !== -1) this.listeners.splice(index, 1);
     };
+  }
+
+  private emitEvent(event: AgentEvent): void {
+    notifySessionRuntimeEvent({ sessionId: this.sessionId, event });
+    for (const listener of this.listeners) listener(event);
+  }
+
+  private reportContextPruning(stats: HistoricalToolResultPruneStats | null): void {
+    this.contextPruningStats = stats;
+    this.emitEvent({ type: "context_pruning", stats });
+  }
+
+  private setContextPruning(enabled: boolean): void {
+    if (this.compressOldToolResults === enabled) return;
+    this.compressOldToolResults = enabled;
+    this.reportContextPruning(null);
   }
 
   onDestroy(callback: () => void): void {
@@ -258,9 +281,11 @@ export class AgentSessionWrapper {
     const typedCommand = command as CommandBody;
     switch (typedCommand.type) {
       case "prompt": {
-        if (typedCommand.compressOldToolResults !== undefined) this.compressOldToolResults = typedCommand.compressOldToolResults === true;
+        const thinkingLevel = typedCommand.promptThinkingLevel === undefined ? undefined : readThinkingLevel(typedCommand.promptThinkingLevel);
+        if (typedCommand.compressOldToolResults !== undefined) this.setContextPruning(typedCommand.compressOldToolResults === true);
         await this.ensurePromptTarget(typedCommand.targetId);
         await this.applyPromptModelSelection(typedCommand);
+        if (thinkingLevel !== undefined) this.setThinkingLevel(thinkingLevel);
         this.clampCurrentThinkingLevel();
         this.prunePromptHistoryImages(true);
         const promptMessage = this.prepareCapabilityPrompt(typedCommand);
@@ -273,6 +298,7 @@ export class AgentSessionWrapper {
           options.streamingBehavior = typedCommand.streamingBehavior;
         }
         const clientMessageId = typedCommand.clientMessageId;
+        const commit = this.waitForClientMessageCommit(typedCommand);
         const promptPromise = this.inner.prompt(promptMessage, options).catch((error: unknown) => {
           if (isNonEmptyString(clientMessageId)) this.removeQueuedClientMessage(clientMessageId);
           // A provider or transport failure can leave the underlying AgentSession
@@ -282,14 +308,15 @@ export class AgentSessionWrapper {
           throw error;
         });
         void promptPromise.catch(() => undefined);
-        await Promise.race([
-          this.waitForClientMessageCommit(typedCommand),
-          promptPromise
-        ]);
+        try {
+          await Promise.race([commit.promise, promptPromise]);
+        } finally {
+          commit.dispose();
+        }
         return null;
       }
       case "steer":
-        if (typedCommand.compressOldToolResults !== undefined) this.compressOldToolResults = typedCommand.compressOldToolResults === true;
+        if (typedCommand.compressOldToolResults !== undefined) this.setContextPruning(typedCommand.compressOldToolResults === true);
         this.clampCurrentThinkingLevel();
         this.prunePromptHistoryImages();
         this.queueClientMessage(typedCommand);
@@ -301,7 +328,7 @@ export class AgentSessionWrapper {
         }
         return null;
       case "follow_up":
-        if (typedCommand.compressOldToolResults !== undefined) this.compressOldToolResults = typedCommand.compressOldToolResults === true;
+        if (typedCommand.compressOldToolResults !== undefined) this.setContextPruning(typedCommand.compressOldToolResults === true);
         this.clampCurrentThinkingLevel();
         this.prunePromptHistoryImages();
         this.queueClientMessage(typedCommand);
@@ -313,14 +340,14 @@ export class AgentSessionWrapper {
         }
         return null;
       case "set_context_pruning":
-        this.compressOldToolResults = typedCommand.enabled === true;
+        this.setContextPruning(typedCommand.enabled === true);
         return null;
       case "abort":
         cancelUserWaits({ sessionId: this.sessionId });
         await this.inner.abort();
         return null;
       case "get_state":
-        return getSessionState(this.inner);
+        return getSessionState(this.inner, this.contextPruningStats);
       case "set_model": {
         const model = this.inner.modelRuntime.getModel(typedCommand.provider, typedCommand.modelId);
         if (!model) throw new Error(`Model not found: ${typedCommand.provider}/${typedCommand.modelId}`);
@@ -396,6 +423,7 @@ export class AgentSessionWrapper {
       }
       case "navigate_tree": {
         const result = await this.inner.navigateTree(typedCommand.targetId, {});
+        if (!result.cancelled) this.reportContextPruning(null);
         return cloneToJsonValue({
           ...result,
           leafId: this.inner.sessionManager.getLeafId()
@@ -523,28 +551,22 @@ export class AgentSessionWrapper {
     if (!provider || !modelId) throw new Error("promptProvider and promptModelId must be provided together");
     const model = this.inner.modelRuntime.getModel(provider, modelId);
     if (!model) throw new Error(`Model not found: ${provider}/${modelId}`);
+    // Pi reapplies thinking defaults on setModel, even for the current model.
+    if (this.inner.model?.provider === provider && this.inner.model.id === modelId) return;
     await this.inner.setModel(model);
   }
 
-  private waitForClientMessageCommit(command: PromptCommand): Promise<void> {
-    if (!isNonEmptyString(command.message)) return Promise.resolve();
+  private waitForClientMessageCommit(command: PromptCommand): { promise: Promise<void>; dispose: () => void } {
     const clientMessageId = isNonEmptyString(command.clientMessageId) ? command.clientMessageId : "";
     const normalizedText = normalizeClientMessageText(command.message);
-    return new Promise((resolve) => {
-      let settled = false;
-      let unsubscribe: (() => void) | null = null;
-      const timer = setTimeout(finish, promptCommitAckTimeoutMs);
-      function finish(): void {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        unsubscribe?.();
-        resolve();
-      }
+    let unsubscribe = () => {};
+    const promise = new Promise<void>((resolve) => {
       unsubscribe = this.onEvent((event) => {
-        if (eventHasCommittedClientMessage(event, clientMessageId, normalizedText)) finish();
+        // message_start precedes persistence; a slow preflight is not an ack.
+        if (event.type === "message_end" && eventHasCommittedClientMessage(event, clientMessageId, normalizedText)) resolve();
       });
     });
+    return { promise, dispose: () => unsubscribe() };
   }
 
   private clampThinkingLevel(level: ThinkingLevel): ThinkingLevel {
@@ -643,8 +665,9 @@ export async function startRpcSession(
   options: StartRpcSessionOptions = {}
 ): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
   preparePinoryEnvironment(cwd);
-  const registry = getRegistry();
-  const locks = getLocks();
+  if (options.temporary && sessionFile) throw new Error("Temporary Agent cannot open saved history");
+  const registry = options.temporary ? new Map<string, AgentSessionWrapper>() : getRegistry();
+  const locks = options.temporary ? new Map<string, Promise<{ session: AgentSessionWrapper; realSessionId: string }>>() : getLocks();
 
   const existing = registry.get(sessionId);
   if (existing?.isAlive()) return { session: existing, realSessionId: sessionId };
@@ -670,7 +693,7 @@ export async function startRpcSession(
     });
     await installConfiguredChatAdapters(services.modelRuntime);
     registerConfiguredVirtualModels(services.modelRuntime, cwd);
-    const sessionManager = sessionFile
+    const sessionManager = options.temporary ? SessionManager.inMemory(cwd, { id: sessionId }) : sessionFile
       ? SessionManager.open(sessionFile, sessionDir)
       : SessionManager.create(cwd, sessionDir, options.newSessionId ? { id: options.newSessionId } : undefined);
     if (sessionFile) {
@@ -707,16 +730,16 @@ export async function startRpcSession(
 
     const realSessionId = inner.sessionId;
     const realSessionFile = inner.sessionFile;
-    if (realSessionFile) cacheSessionPath(realSessionId, realSessionFile);
+    if (realSessionFile && !options.temporary) cacheSessionPath(realSessionId, realSessionFile);
 
     wrapper.onDestroy(() => registry.delete(realSessionId));
     registry.set(realSessionId, wrapper);
     if (sessionId !== realSessionId) registry.delete(sessionId);
 
     return { session: wrapper, realSessionId };
-  })().finally(() => { locks.delete(sessionId); globalThis.__piStartProjects?.delete(sessionId); });
+  })().finally(() => { locks.delete(sessionId); if (!options.temporary) globalThis.__piStartProjects?.delete(sessionId); });
 
-  (globalThis.__piStartProjects ??= new Map()).set(sessionId, pathKey(cwd));
+  if (!options.temporary) (globalThis.__piStartProjects ??= new Map()).set(sessionId, pathKey(cwd));
   locks.set(sessionId, starting);
   return starting;
 }
@@ -724,7 +747,7 @@ export async function startRpcSession(
 function preparePinoryEnvironment(cwd: string): void {
   applyPinoryEnvironment(cwd);
 }
-function getSessionState(session: AgentSession): JsonValue {
+function getSessionState(session: AgentSession, contextPruning: HistoricalToolResultPruneStats | null = null): JsonValue {
   const sessionStats = session.getSessionStats();
   const contextUsage = sessionStats.contextUsage;
   const sessionManager = session.sessionManager;
@@ -736,6 +759,7 @@ function getSessionState(session: AgentSession): JsonValue {
   return {
     model: cloneToJsonValue(session.model),
     thinkingLevel: session.thinkingLevel,
+    contextPruning,
     isStreaming: session.isStreaming,
     isCompacting: session.isCompacting,
     steeringMode: session.steeringMode,

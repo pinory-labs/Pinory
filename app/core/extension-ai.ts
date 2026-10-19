@@ -7,6 +7,10 @@ import { registerConfiguredVirtualModels } from "./model-routing.ts";
 import { pathKey } from "./path-utils.ts";
 import { currentSecurityContext } from "./security/context.ts";
 import { readSettingsRecord } from "./extension-settings.ts";
+import type { AgentRequestOptions, AgentSessionTarget, AgentWork } from "../../resources/extension-runtime/agent-contract.ts";
+import { reserveAppAgentSession, markAppAgentSessionInitialized, appAgentSessionInitialized, type AppSessionBinding } from "./extension-agent-sessions.ts";
+import { listProjects } from "./project-store.ts";
+import { listPlatformActivity, updatePlatformActivity } from "./platform-activity.ts";
 
 export type ExtensionInferenceOptions = { prompt: string; systemPrompt?: string; provider?: string; modelId?: string; maxTokens?: number; signal?: AbortSignal; onText?: (text: string) => void };
 export async function generateExtensionText(projectDir: string, options: ExtensionInferenceOptions, authorizeNetwork?: (url: string) => Promise<void>) {
@@ -29,11 +33,11 @@ export async function generateExtensionText(projectDir: string, options: Extensi
 }
 
 export type ExtensionWorkOwner = { projectDir: string; extensionId: string; extensionKind: "app" | "plugin"; instanceId?: string };
-export type ExtensionOriginOptions = ExtensionWorkOwner & { sessionId?: string; createSession?: boolean; context?: unknown };
+export type ExtensionOriginOptions = ExtensionWorkOwner & AgentRequestOptions & { sessionId?: string; createSession?: boolean };
 export type ExtensionAgentOrigin = { id: string; sessionId: string };
 export type ExtensionWorkOptions = ExtensionOriginOptions & { originId?: string; text: string };
-export type ExtensionWork = ExtensionWorkOwner & { id: string; originId?: string; sessionId: string; status: "queued" | "running" | "cancelling" | "cancelled" | "completed" | "failed"; context: unknown; result?: unknown; error?: string; progress?: { event: string; text?: string } };
-type Origin = ExtensionOriginOptions & ExtensionAgentOrigin & { context: unknown; parent: ReturnType<typeof currentSecurityContext> };
+export type ExtensionWork = ExtensionWorkOwner & AgentWork;
+type Origin = ExtensionOriginOptions & ExtensionAgentOrigin & { context: unknown; parent: ReturnType<typeof currentSecurityContext>; binding?: AppSessionBinding };
 type Work = ExtensionWork & { controller: AbortController; abort?: () => Promise<void>; emit: () => void };
 const works = new Map<string, Work>(), origins = new Map<string, Origin>(), activeSessions = new Set<string>();
 const active = (work: Work) => ["queued", "running", "cancelling"].includes(work.status);
@@ -43,19 +47,33 @@ export function hasActiveExtensionWork(extensionId: string, extensionKind: "app"
 function snapshotOrigin(options: ExtensionOriginOptions): Origin {
   if ((options.sessionId !== undefined && (typeof options.sessionId !== "string" || !options.sessionId.trim())) ||
       (options.createSession !== undefined && typeof options.createSession !== "boolean")) throw new Error("Invalid Agent target");
+  if (options.output !== undefined && !["full", "text", "final"].includes(options.output)) throw new Error("Invalid Agent output");
+  if (options.tools !== undefined && options.tools !== false && (!Array.isArray(options.tools) || options.tools.length > 256 || options.tools.some(name => typeof name !== "string" || !name.trim() || name.length > 256))) throw new Error("Invalid Agent tools");
+  const target = options.session;
+  if (target !== undefined) {
+    if (!target || typeof target !== "object" || !["app", "existing", "current", "temporary"].includes(target.mode) || options.sessionId !== undefined || options.createSession !== undefined) throw new Error("Invalid Agent target");
+    const fields = target.mode === "app" ? ["mode", "key", "title"] : target.mode === "existing" ? ["mode", "id"] : ["mode"];
+    if (Object.keys(target).some(key => !fields.includes(key))) throw new Error("Invalid Agent target");
+    if (target.mode === "app" && (typeof target.key !== "string" || !target.key.trim() || target.key.length > 200 || (target.title !== undefined && (typeof target.title !== "string" || !target.title.trim() || target.title.length > 120)))) throw new Error("Invalid Agent conversation key or title");
+    if (target.mode === "existing" && (typeof target.id !== "string" || !target.id.trim() || target.id.length > 256)) throw new Error("Invalid Agent target");
+  }
   const parent = currentSecurityContext();
   const inheritedSession = parent && pathKey(parent.projectDir) === pathKey(options.projectDir) ? parent.sessionId : undefined;
+  if (target?.mode === "current" && !inheritedSession) throw new Error("没有可用的目标会话");
   if (!options.sessionId && !inheritedSession && options.createSession === false) throw new Error("没有可用的目标会话");
-  const sessionId = options.sessionId || (options.createSession === true ? undefined : inheritedSession) || randomUUID();
   let context: unknown;
   try {
     const encoded = JSON.stringify(options.context ?? {});
     if (!encoded || encoded.length > 256_000) throw new Error();
     context = JSON.parse(encoded);
   } catch { throw new Error("Invalid Agent context"); }
+  const binding = target?.mode === "app" ? reserveAppAgentSession(options, target.key) : undefined;
+  const sessionId = binding?.sessionId ?? (target?.mode === "existing" ? target.id : target?.mode === "temporary" ? randomUUID() : target?.mode === "current" ? inheritedSession! : options.sessionId || (options.createSession === true ? undefined : inheritedSession) || randomUUID());
+  const createSession = target ? target.mode === "temporary" || (target.mode === "app" && !binding!.initialized) : options.createSession ?? !(options.sessionId || inheritedSession);
   const { projectDir, extensionId, extensionKind, instanceId } = options;
-  return { projectDir, extensionId, extensionKind, instanceId, id: randomUUID(), sessionId, createSession: options.createSession ?? !(options.sessionId || inheritedSession), context,
-    parent: parent ? { ...parent, chain: parent.chain?.map(item => ({ ...item })), constraints: parent.constraints ? structuredClone(parent.constraints) : undefined } : undefined };
+  return { projectDir, extensionId, extensionKind, instanceId, id: randomUUID(), sessionId, createSession, binding, session: target ? structuredClone(target) : undefined,
+    output: options.output ?? "full", tools: options.tools === false ? false : options.tools?.slice(), context,
+    parent: parent ? { ...parent, agentToolNames: parent.agentToolNames?.slice(), chain: parent.chain?.map(item => ({ ...item })), constraints: parent.constraints ? structuredClone(parent.constraints) : undefined } : undefined };
 }
 function ownOrigin(owner: ExtensionWorkOwner, id: string): Origin {
   const origin = origins.get(id);
@@ -75,6 +93,7 @@ export function releaseExtensionViewOrigins(instanceId: string): void {
   for (const [id, origin] of origins) if (origin.instanceId === instanceId) origins.delete(id);
 }
 export function readExtensionWork(projectDir: string, id: string): ExtensionWork {
+  for (const [key, work] of works) if (work.expiresAt && work.expiresAt <= Date.now() && !active(work)) works.delete(key);
   const work = works.get(id); if (!work || pathKey(work.projectDir) !== pathKey(projectDir)) throw new Error("Agent work unavailable");
   const { controller: _, abort: __, emit: ___, ...value } = work; return structuredClone(value);
 }
@@ -88,39 +107,89 @@ export async function cancelExtensionWork(projectDir: string, id: string) {
 }
 export function startExtensionWork(options: ExtensionWorkOptions, notify: (work: ExtensionWork) => void = () => {}) {
   if (typeof options.text !== "string" || !options.text.trim() || options.text.length > 100_000) throw new Error("Invalid Agent request");
-  if (options.originId !== undefined && (typeof options.originId !== "string" || !options.originId.trim() || options.sessionId !== undefined || options.createSession !== undefined || options.context !== undefined)) throw new Error("A captured Agent origin cannot be retargeted");
+  if (options.originId !== undefined && (typeof options.originId !== "string" || !options.originId.trim() || [options.sessionId, options.createSession, options.context, options.session, options.output, options.tools].some(value => value !== undefined))) throw new Error("A captured Agent origin cannot be retargeted");
   if (works.size >= 256) { for (const [id, work] of works) if (!active(work)) works.delete(id); }
   if (works.size >= 256) throw new Error("Too many active Agent requests");
   const origin = options.originId ? ownOrigin(options, options.originId) : snapshotOrigin(options);
   const { projectDir, extensionId, extensionKind, instanceId, sessionId: requested, context, parent } = origin;
   const text = options.text, id = randomUUID();
-  const work: Work = { projectDir, extensionId, extensionKind, instanceId, sessionId: requested, originId: options.originId, id, status: "queued", context, controller: new AbortController(), emit: () => {} };
+  const temporary = origin.session?.mode === "temporary";
+  const work: Work = { projectDir, extensionId, extensionKind, instanceId, sessionId: temporary ? undefined : requested, temporary, output: origin.output!, text: "", sequence: 0, originId: options.originId, id, status: "queued", context, controller: new AbortController(), emit: () => {} };
   works.set(id, work);
   if (options.originId) origins.delete(options.originId);
-  const emit = () => { try { notify(readExtensionWork(projectDir, id)); } catch { /* A detached UI does not stop accepted work. */ } }; work.emit = emit;
+  let activityStatus = "";
+  const emit = () => {
+    work.sequence++;
+    if (activityStatus !== work.status) {
+      activityStatus = work.status;
+      const project = listProjects().find(item => pathKey(item.path) === pathKey(projectDir));
+      if (project) {
+        try {
+          const previous = listPlatformActivity([project.id]).find(item => item.agentWorkId === id && item.packageId === extensionId && item.kind === extensionKind);
+          const status = work.status === "completed" || work.status === "failed" || work.status === "cancelled" ? work.status : "running";
+          updatePlatformActivity({projectId:project.id,packageId:extensionId,kind:extensionKind}, {
+            ...previous, id:`agent:${id}`, agentWorkId:id, title:previous?.title ?? text.slice(0,100), status,
+            unread:status === "running" ? previous?.unread : true, target:previous?.target ?? (work.sessionId ? {sessionId:work.sessionId} : undefined),
+          }, status === "running" ? async () => { await cancelExtensionWork(projectDir,id); } : undefined);
+        } catch (error) { console.error("Unable to update Agent activity", error); }
+      }
+    }
+    try { notify(readExtensionWork(projectDir, id)); } catch { /* A detached UI does not stop accepted work. */ }
+  }; work.emit = emit;
   void (async () => {
     const { startRpcSession, getRpcSession } = await import("./rpc-manager.ts");
     const { resolveSessionPath } = await import("./session-reader.ts");
     if (activeSessions.has(requested)) throw new Error("该会话已有 App 工作正在执行");
     activeSessions.add(requested);
     let unsubscribe: (() => void) | undefined;
+    let session: Awaited<ReturnType<typeof startRpcSession>>["session"] | undefined;
+    let originalTools: string[] | undefined;
     try {
       work.controller.signal.throwIfAborted();
-      const live = getRpcSession(requested), file = await resolveSessionPath(requested);
+      const live = temporary ? undefined : getRpcSession(requested), file = temporary ? null : await resolveSessionPath(requested);
+      if (origin.binding && !file && !live?.isAlive() && appAgentSessionInitialized(origin.binding)) throw new Error("应用对话已删除，请使用新的业务会话标识");
       if (!file && !live?.isAlive() && !origin.createSession) throw new Error("目标会话不存在");
       if ((file && pathKey(SessionManager.open(file).getCwd()) !== pathKey(projectDir)) ||
           (live?.isAlive() && pathKey(live.inner.sessionManager.getCwd()) !== pathKey(projectDir))) throw new Error("目标会话属于其它项目");
       work.controller.signal.throwIfAborted();
-      const { session, realSessionId } = await startRpcSession(requested, file ?? "", projectDir, undefined, { newSessionId: requested });
+      const started = await startRpcSession(requested, file ?? "", projectDir, temporary && origin.tools === false ? [] : undefined, { newSessionId: requested, temporary });
+      session = started.session;
+      const { realSessionId } = started;
       if (realSessionId !== requested) throw new Error("Agent session identity changed");
       if (pathKey(session.inner.sessionManager.getCwd()) !== pathKey(projectDir)) throw new Error("目标会话属于其它项目");
       if (session.inner.isStreaming || session.inner.isCompacting) throw new Error("会话正在执行，请等待完成后再发起 App 工作");
       work.controller.signal.throwIfAborted();
-      work.sessionId = realSessionId; work.status = "running"; work.abort = () => session.inner.abort();
+      originalTools = session.inner.getActiveToolNames();
+      const requestedTools = origin.tools === false ? [] : origin.tools;
+      if (requestedTools?.some(name => !originalTools!.includes(name))) throw new Error("请求包含此会话未启用的工具");
+      const toolCeiling = requestedTools === undefined ? parent?.agentToolNames : requestedTools.filter(name => !parent?.agentToolNames || parent.agentToolNames.includes(name));
+      if (toolCeiling) session.inner.setActiveToolsByName(originalTools.filter(name => toolCeiling.includes(name)));
+      work.status = "running"; work.abort = () => session!.inner.abort();
+      if (origin.binding && !session.inner.sessionManager.getEntries().some(entry => entry.type === "custom" && entry.customType === "pinory.app-session")) {
+        session.inner.sessionManager.appendCustomEntry("pinory.app-session", { extensionId, extensionKind, key: (origin.session as Extract<AgentSessionTarget, { mode: "app" }>).key });
+        session.inner.sessionManager.appendSessionInfo((origin.session as Extract<AgentSessionTarget, { mode: "app" }>).title ?? `${extensionId} · ${(origin.session as Extract<AgentSessionTarget, { mode: "app" }>).key}`);
+      }
       const firstMessage = session.inner.messages.length;
+      let messageId = "";
       unsubscribe = session.inner.subscribe(event => {
-        if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") work.progress = { event: "text", text: event.assistantMessageEvent.delta };
-        else if (["tool_execution_start", "tool_execution_end", "agent_end"].includes(event.type)) work.progress = { event: event.type };
+        if (work.output === "final") return;
+        if (event.type === "message_start" && event.message.role === "assistant") {
+          messageId = randomUUID(); work.text = ""; work.progress = { event: "message_start", messageId };
+        } else if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
+          work.text += event.assistantMessageEvent.delta;
+          work.progress = { event: "text", text: event.assistantMessageEvent.delta, messageId };
+        } else if (work.output === "full" && (event.type === "tool_execution_start" || event.type === "tool_execution_update" || event.type === "tool_execution_end")) {
+          const result = event.type === "tool_execution_end" ? boundedSnapshot(event.result) : event.type === "tool_execution_update" ? boundedSnapshot(event.partialResult) : undefined;
+          work.progress = { event: event.type, toolCallId: event.toolCallId, toolName: event.toolName, parentToolCallId: event.parentToolCallId,
+            ...(event.type === "tool_execution_start" ? { arguments: boundedSnapshot(event.args) } : { result }), ...(event.type === "tool_execution_end" ? { isError: event.isError } : {}) };
+          const calls = work.toolCalls ??= [];
+          let call = calls.find(item => item.id === event.toolCallId);
+          if (!call) { call = { id: event.toolCallId, name: event.toolName, parentToolCallId: event.parentToolCallId, status: "running" }; calls.push(call); }
+          if (calls.length > 64) calls.shift();
+          if (event.type === "tool_execution_start") call.arguments = work.progress.arguments;
+          else call.result = result;
+          if (event.type === "tool_execution_end") call.status = event.isError ? "failed" : "completed";
+        }
         else return;
         emit();
       });
@@ -129,14 +198,33 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
       const encodedContext = JSON.stringify(work.context);
       const prompt = encodedContext === "{}" || encodedContext === "[]" || encodedContext === '""' || encodedContext === "null"
         ? text : `${text}\n\n[扩展上下文]\n${encodedContext}`;
-      await withSecurityContext({ ...parent, projectDir, sessionId: realSessionId, chain: [...(parent?.chain ?? []).filter(item => !(item.kind === extensionKind && item.id === extensionId)), { kind: "session", id: realSessionId }, { kind: extensionKind, id: extensionId }], parentRequestId: id, signal: work.controller.signal },
-        () => session.inner.prompt(prompt, { source: "extension", expandPromptTemplates: false }));
+      await withSecurityContext({ ...parent, projectDir, sessionId: realSessionId, agentToolNames: toolCeiling, chain: [...(parent?.chain ?? []).filter(item => !(item.kind === extensionKind && item.id === extensionId)), { kind: "session", id: realSessionId }, { kind: extensionKind, id: extensionId }], parentRequestId: id, signal: work.controller.signal },
+        () => session!.inner.prompt(prompt, { source: "extension", expandPromptTemplates: false }));
       const result = session.inner.messages.slice(firstMessage).filter(message => message.role === "assistant").at(-1);
-      work.result = result;
+      work.text = result?.content.filter(item => item.type === "text").map(item => item.text).join("") ?? "";
+      work.result = work.output === "full" && result ? { ...result, content: result.content.filter(item => item.type !== "thinking") } : { text: work.text };
+      work.progress = { event: "result", text: work.text };
       if (work.controller.signal.aborted || result?.stopReason === "aborted") work.status = "cancelled";
       else if (!result || result.stopReason === "error") throw new Error(result?.errorMessage ?? "Agent returned no assistant result");
       else work.status = "completed";
-    } finally { unsubscribe?.(); activeSessions.delete(requested); work.abort = undefined; }
-  })().catch(error => { work.status = work.controller.signal.aborted ? "cancelled" : "failed"; if (work.status === "failed") work.error = error instanceof Error ? error.message : String(error); }).finally(emit);
+    } finally {
+      unsubscribe?.();
+      try {
+        if (session && origin.binding && session.inner.sessionManager.isPersisted() && session.inner.sessionFile) {
+          const { existsSync } = await import("node:fs");
+          if (existsSync(session.inner.sessionFile)) markAppAgentSessionInitialized(origin.binding);
+        }
+      } finally {
+        try { if (session && originalTools) session.inner.setActiveToolsByName(originalTools); }
+        finally { try { if (temporary) await session?.destroy(); } finally { activeSessions.delete(requested); work.abort = undefined; } }
+      }
+    }
+  })().catch(error => { work.status = work.controller.signal.aborted ? "cancelled" : "failed"; if (work.status === "failed") work.error = error instanceof Error ? error.message : String(error); }).finally(() => { if (temporary) work.expiresAt = Date.now() + 15 * 60_000; emit(); });
   return readExtensionWork(projectDir, id);
+}
+
+function boundedSnapshot(value: unknown): unknown {
+  if (value === undefined) return undefined;
+  try { const text = JSON.stringify(value); return text.length <= 16_384 ? JSON.parse(text) : { truncated: true, preview: text.slice(0, 16_384) }; }
+  catch { return { truncated: true }; }
 }
