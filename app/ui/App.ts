@@ -1,4 +1,5 @@
 import { useProjectRequests } from "./app/project-requests";
+import { aggregateCacheStatus, cacheStatus, formatCacheRate } from "../shared/cache-usage";
 import PlatformCenter from "./components/PlatformCenter.vue";
 import { currentLaunchId, launchDialog, requestAppBack } from "./app/app-platform";
 import type { AppOpenTarget, AppLaunch, ActivityItem } from "../../resources/extension-runtime/platform-contract";
@@ -445,10 +446,9 @@ export default defineComponent({
         if (item.target?.sessionId) await openPlatformAgent(item.target.sessionId);
       } catch (error) { notice.value = error instanceof Error ? error.message : String(error); }
     }
-    async function platformMenuAction(action: "refresh"|"reload"|"details"|"share"|"install"|"back") {
+    async function platformMenuAction(action: "refresh"|"reload"|"details"|"install") {
       try {
         if (action === "details") { await showAppDetails(); return; }
-        if (action === "back") { await requestAppBack(activeAppTab.value?.connection?.token); return; }
         if (action === "refresh" || action === "reload") { await changeAppView(action); return; }
         const token = activeAppTab.value?.connection?.token;
         if (!token) throw new Error("请先打开应用");
@@ -966,6 +966,7 @@ export default defineComponent({
       return "";
     });
     const currentSessionStats = computed<SessionStats>(() => {
+      const usages: ChatMessageUsage[] = [];
       const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
       let cost = 0;
       let assistantMessages = 0;
@@ -979,6 +980,7 @@ export default defineComponent({
           }
           const usage = message.usage;
           if (usage) {
+            usages.push(usage);
             tokens.input += usage.input ?? 0;
             tokens.output += usage.output ?? 0;
             tokens.cacheRead += usage.cacheRead ?? 0;
@@ -999,6 +1001,7 @@ export default defineComponent({
         toolCalls,
         toolResults,
         tokens,
+        cacheStatus: aggregateCacheStatus(usages),
         cost,
         contextUsage: agentState.value?.contextUsage
           ? {
@@ -1586,7 +1589,7 @@ export default defineComponent({
       { label: "输出", value: formatStat(reportedSessionStats.value.tokens.output) },
       {
         label: "缓存命中率",
-        value: formatCacheHitRate(reportedSessionStats.value.tokens.input, reportedSessionStats.value.tokens.cacheRead, reportedSessionStats.value.tokens.cacheWrite)
+        value: formatCacheRate({ ...reportedSessionStats.value.tokens, cacheStatus: reportedSessionStats.value.cacheStatus })
       },
       { label: "上下文", value: formatContextPercent(currentSessionContextPercent.value) }
     ]);
@@ -1636,9 +1639,6 @@ export default defineComponent({
         developerRoleMode: model.developerRoleMode ?? "inherit",
         maxTokensField: model.maxTokensField ?? "",
         sessionAffinityFormat: model.sessionAffinityFormat ?? "",
-        promptCacheKey: model.promptCacheKey ?? false,
-        promptCacheKeyScope: model.promptCacheKeyScope ?? "session",
-        promptCacheRetention: model.promptCacheRetention ?? "",
         strictTools: model.strictTools ?? false,
         input: model.input && model.input.length > 0 ? [...model.input] : ["text"],
         cost: {
@@ -4830,9 +4830,6 @@ export default defineComponent({
             developerRoleMode: model.developerRoleMode === "inherit" ? providerDeveloperRoleMode.value : model.developerRoleMode,
             maxTokensField: model.maxTokensField,
             sessionAffinityFormat: model.sessionAffinityFormat,
-            promptCacheKey: model.promptCacheKey,
-            promptCacheKeyScope: model.promptCacheKeyScope,
-            promptCacheRetention: model.promptCacheRetention,
             testKind: modelTestKind.value
           })
         });
@@ -5480,12 +5477,6 @@ export default defineComponent({
       return `${Math.round(value)}%`;
     }
 
-    function formatCacheHitRate(input: number, cacheRead: number, cacheWrite: number) {
-      const totalInput = input + cacheRead + cacheWrite;
-      if (totalInput <= 0) return "0%";
-      return `${Math.round((cacheRead / totalInput) * 100)}%`;
-    }
-
     async function cloneSession() {
       notice.value = "正在克隆当前会话...";
       try {
@@ -5933,6 +5924,7 @@ export default defineComponent({
       if (usage.output > 0) parts.push(`输出 ${formatStat(usage.output)}`);
       if (usage.cacheRead > 0) parts.push(`缓存读 ${formatStat(usage.cacheRead)}`);
       if (usage.cacheWrite > 0) parts.push(`缓存写 ${formatStat(usage.cacheWrite)}`);
+      if (cacheStatus(usage) !== "reported") parts.push(cacheStatus(usage) === "partial" ? "部分缓存统计缺失" : "未提供缓存统计");
       return parts.join(" · ");
     }
 
@@ -9002,6 +8994,7 @@ function readMessageUsage(value: unknown): ChatMessageUsage | undefined {
     output,
     cacheRead,
     cacheWrite,
+    cacheStatus: cacheStatus(value),
     ...(costTotal > 0 ? { cost: { total: costTotal } } : {})
   };
 }

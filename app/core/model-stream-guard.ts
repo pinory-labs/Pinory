@@ -8,6 +8,7 @@ import {
   type SimpleStreamOptions
 } from "@earendil-works/pi-ai";
 import type { AgentSessionLike } from "./pi-types.ts";
+import { providerReportsCache, type CacheStatus } from "../shared/cache-usage.ts";
 import { recordNormalizedToolCalls, recordProviderStreamEvent } from "./model-stream-diagnostics.ts";
 import { captureOutbound, wantsSnapshot, registerForegroundSession, preemptBackground } from "./outbound-snapshot.ts";
 
@@ -38,9 +39,11 @@ export function installModelStreamGuard(session: AgentSessionLike): void {
 export function createModelStreamGuard(streamFn: AgentStreamFn): AgentStreamFn {
   return async (model, context, options) => {
     const messages = projectToolTranscript(context.messages);
+    let cacheReported = false;
     const diagnosticsOptions = {
       ...options,
       onProviderStreamEvent: async (event: unknown, eventModel: Model<string>) => {
+        cacheReported ||= providerReportsCache(event);
         recordProviderStreamEvent(eventModel, options?.sessionId, event);
         await options?.onProviderStreamEvent?.(event, eventModel);
       }
@@ -54,7 +57,7 @@ export function createModelStreamGuard(streamFn: AgentStreamFn): AgentStreamFn {
     } : diagnosticsOptions);
 
     const guarded = createAssistantMessageEventStream();
-    void forwardModelEvents(upstream, guarded, model, options);
+    void forwardModelEvents(upstream, guarded, model, options, () => cacheReported);
     return guarded;
   };
 }
@@ -151,13 +154,19 @@ async function forwardModelEvents(
   upstream: AsyncIterable<AssistantMessageEvent>,
   guarded: AssistantMessageEventStream,
   model: Model<string>,
-  options?: SimpleStreamOptions
+  options?: SimpleStreamOptions,
+  cacheReported: () => boolean = () => false
 ): Promise<void> {
   let lastMessage: AssistantMessage | undefined;
 
   try {
     for await (const event of upstream) {
       lastMessage = messageFromEvent(event) ?? lastMessage;
+      if (lastMessage) {
+        const usage = lastMessage.usage as AssistantMessage["usage"] & { cacheStatus?: CacheStatus };
+        // Persist alongside usage in Pi's transcript, including explicit zero reports.
+        usage.cacheStatus = cacheReported() || usage.cacheRead > 0 || usage.cacheWrite > 0 ? "reported" : "unknown";
+      }
 
       if (event.type === "done") {
         recordNormalizedToolCalls(model, options?.sessionId, event.message);

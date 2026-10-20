@@ -1,7 +1,7 @@
 import type { AppLayout, PlatformInsets, PlatformRect } from "../../resources/extension-runtime/platform-contract.ts";
 const clamp = (n: number, max: number) => Math.max(0, Math.min(max, n));
 function intersect(a: PlatformRect, b: PlatformRect): PlatformRect {
-  const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y);
+  const x = Math.min(a.x + a.width, Math.max(a.x, b.x)), y = Math.min(a.y + a.height, Math.max(a.y, b.y));
   return { x, y, width: Math.max(0, Math.min(a.x + a.width, b.x + b.width) - x), height: Math.max(0, Math.min(a.y + a.height, b.y + b.height) - y) };
 }
 export function measureAppLayout(input: { frame: PlatformRect; window: { width: number; height: number }; safeArea: PlatformInsets; capsule?: PlatformRect; visible?: PlatformRect; dpr?: number; mode: "safe" | "immersive" }): AppLayout {
@@ -13,8 +13,8 @@ export function measureAppLayout(input: { frame: PlatformRect; window: { width: 
   const visibleRect = intersect(bounds, local(input.visible ?? { x: 0, y: 0, ...input.window }));
   let capsule = input.capsule ? intersect(bounds, local(input.capsule)) : null;
   if (capsule && (!capsule.width || !capsule.height)) capsule = null;
-  const top = Math.max(safeArea.top, capsule ? capsule.y + capsule.height : 0, visibleRect.y);
-  const left = Math.max(safeArea.left, visibleRect.x);
+  const top = clamp(Math.max(safeArea.top, capsule ? capsule.y + capsule.height : 0, visibleRect.y), h);
+  const left = clamp(Math.max(safeArea.left, visibleRect.x), w);
   const right = Math.min(w - safeArea.right, visibleRect.x + visibleRect.width);
   const bottom = Math.min(h - safeArea.bottom, visibleRect.y + visibleRect.height);
   const keyboardHeight = Math.max(0, h - visibleRect.y - visibleRect.height);

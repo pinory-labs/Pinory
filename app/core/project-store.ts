@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { cacheStatus } from "../shared/cache-usage.ts";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from "node:fs";
 import { writeJsonAtomic } from "./json-file.ts";
 import { basename, join, parse, resolve } from "node:path";
@@ -906,6 +907,7 @@ function readUsage(value: unknown): UiMessage["usage"] | undefined {
     output,
     cacheRead,
     cacheWrite,
+    cacheStatus: cacheStatus(record),
     ...(cost > 0 ? { cost: { total: cost } } : {})
   };
 }

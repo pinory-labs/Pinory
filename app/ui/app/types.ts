@@ -345,7 +345,6 @@ export type ThinkingLevelMap = Partial<Record<ThinkingLevelId, string | null>>;
 export type ModelDeveloperRoleMode = "inherit" | "supported" | "unsupported";
 
 export type MaxTokensFieldMode = "" | "max_completion_tokens" | "max_tokens";
-export type PromptCacheRetention = "" | "short" | "long";
 
 export type SessionAffinityFormat = "" | "openai" | "openai-nosession" | "openrouter";
 
@@ -370,9 +369,6 @@ export type ModelConfigModel = {
   developerRoleMode: ModelDeveloperRoleMode;
   maxTokensField: MaxTokensFieldMode;
   sessionAffinityFormat: SessionAffinityFormat;
-  promptCacheKey: boolean;
-  promptCacheKeyScope: "session" | "prefix";
-  promptCacheRetention: PromptCacheRetention;
   strictTools: boolean;
   input: string[];
   cost: ModelTokenCost;
@@ -507,6 +503,7 @@ export type AgentState = {
 };
 
 export type SessionStats = {
+  cacheStatus?: import("../../shared/cache-usage").CacheStatus;
   sessionFile?: string;
   sessionId: string;
   totalMessages: number;
@@ -629,6 +626,7 @@ export type ChatMessageBlock =
   | ChatToolCallContent;
 
 export type ChatMessageUsage = {
+  cacheStatus?: import("../../shared/cache-usage").CacheStatus;
   input: number;
   output: number;
   cacheRead: number;

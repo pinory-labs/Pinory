@@ -6,7 +6,7 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4M16 4h4v4M8 20H4v-4M20 16v4h-4" /></svg>
     </button>
     <div v-if="showMobileControls && menuOpen" class="mobile-app-host-dismiss" aria-hidden="true" @pointerdown.stop="emit('menuOpen', false)"></div>
-    <MobileAppHostControls v-if="showMobileControls" :menu-open="menuOpen" :browser-fullscreen-available="browserFullscreenAvailable" :browser-fullscreen-active="browserFullscreenActive" :busy="transition !== undefined" @menu-open="emit('menuOpen', $event)" @back="void requestAppBack(connection.token)" @share="void showLaunch('share')" @install="void showLaunch('install')" @workspace="returnToWorkspace" @chat="openChat" @details="openDetails" @reload="reloadApp" @browser-fullscreen="void toggleBrowserFullscreen()" @close="void closeAppFromHost()" />
+    <MobileAppHostControls v-if="showMobileControls" :menu-open="menuOpen" :browser-fullscreen-available="browserFullscreenAvailable" :browser-fullscreen-active="browserFullscreenActive" :busy="transition !== undefined" @menu-open="emit('menuOpen', $event)" @workspace="returnToWorkspace" @chat="openChat" @details="openDetails" @reload="reloadApp" @install="void showLaunch('install')" @browser-fullscreen="void toggleBrowserFullscreen()" @close="void closeAppFromHost()" />
     <span v-if="fullscreenError" class="mobile-app-fullscreen-error" role="status">{{ fullscreenError }}</span>
     <iframe ref="frame" class="app-host-frame" :style="frameStyle" :title="connection.definition.label" sandbox="allow-scripts allow-forms allow-downloads" referrerpolicy="no-referrer"></iframe>
     <AppFileDialog :request="fileRequest" :api="fileApi" />
@@ -22,7 +22,7 @@ import { createAppRuntimeLifecycle, type AppRuntimeLifecycleContext, type AppRun
 import MobileAppHostControls from "./MobileAppHostControls.vue";
 import AppFileDialog, { type FileDialogRequest } from "./AppFileDialog.vue";
 import { measureAppLayout } from "../../shared/app-layout";
-import { browserCapabilities, registerAppBack, requestAppBack, appBackStates, launchDialog } from "../app/app-platform";
+import { browserCapabilities, registerAppBack, appBackStates, launchDialog } from "../app/app-platform";
 import type { AppOpenTarget, PlatformCapabilities, PlatformFile } from "../../../resources/extension-runtime/platform-contract";
 const props = defineProps<{ connection: AppConnection; projectId: string; projectPath: string; sessionId?: string; sessionPending?: boolean; navigation?: Record<string, unknown>; dark?: boolean; active?: boolean; refreshKey?: number; unavailable?: boolean; operationError?: string; transition?: "refresh" | "reload"; platform?: "desktop" | "mobile"; presentation?: AppPresentation; runtime?: AppRuntimeDeclaration; mobileImmersive?: boolean; overlayOpen?: boolean; menuOpen?: boolean; dirty?: boolean; fileDeliveries?: AppFileDelivery[]; openTarget?: (target: AppOpenTarget) => Promise<void>; openAgent?: (sessionId?: string) => Promise<void>; openFileHandoff?: (value: AppFileHandoffOpen, signal: AbortSignal) => Promise<void>; requestDisplayMode?: (mode: "inline" | "fullscreen") => Promise<"inline" | "fullscreen"> }>();
 const emit = defineEmits<{ ready: []; close: []; compose: [text: string]; dirty: [value: boolean]; invalidated: [message: string]; details: [message?: string]; agentWork: [work: Record<string, unknown>]; shareFile: [prompt: AppSharePrompt]; shareFileCancel: [requestId: string]; chat: []; reload: []; menuOpen: [value: boolean] }>();
@@ -148,18 +148,18 @@ function viewportContext() {
     safeArea: {top: readInset("--ui-safe-top"), right: readInset("--ui-safe-right"), bottom: readInset("--ui-safe-bottom"), left: readInset("--ui-safe-left")},
     capsule: capsule ? { x: capsule.x, y: capsule.y - 9, width: capsule.width, height: capsule.height + 18 } : undefined,
     visible: visible ? { x: visible.offsetLeft, y: visible.offsetTop, width: visible.width, height: visible.height } : undefined,
-    dpr: window.devicePixelRatio, mode: props.presentation?.layout === "immersive" ? "immersive" : "safe" });
+    dpr: window.devicePixelRatio, mode: props.presentation?.layout === "safe" ? "safe" : "immersive" });
 }
 function updateSafeFrame() {
   const surface = hostSurface.value?.getBoundingClientRect();
   if (!surface) return;
-  if (props.presentation?.layout === "immersive") { frameStyle.value = {}; return; }
+  if (props.presentation?.layout !== "safe") { frameStyle.value = {}; return; }
   const capsule = showMobileControls.value ? hostSurface.value?.querySelector(".mobile-app-host-capsule")?.getBoundingClientRect() : undefined;
-  const left = Math.max(0, readInset("--ui-safe-left") - surface.x);
-  const right = Math.max(0, surface.right - window.innerWidth + readInset("--ui-safe-right"));
-  const top = Math.max(0, readInset("--ui-safe-top") - surface.y, capsule ? capsule.bottom + 9 - surface.y : 0);
-  const bottom = Math.max(0, surface.bottom - window.innerHeight + readInset("--ui-safe-bottom"));
-  frameStyle.value = { position: "absolute", left: `${left}px`, top: `${top}px`, width: `calc(100% - ${left+right}px)`, height: `calc(100% - ${top+bottom}px)` };
+  const left = Math.min(surface.width, Math.max(0, readInset("--ui-safe-left") - surface.x));
+  const right = Math.min(surface.width - left, Math.max(0, surface.right - window.innerWidth + readInset("--ui-safe-right")));
+  const top = Math.min(surface.height, Math.max(0, readInset("--ui-safe-top") - surface.y, capsule ? capsule.bottom + 9 - surface.y : 0));
+  const bottom = Math.min(surface.height - top, Math.max(0, surface.bottom - window.innerHeight + readInset("--ui-safe-bottom")));
+  frameStyle.value = { left: `${left}px`, top: `${top}px`, width: `calc(100% - ${left+right}px)`, height: `calc(100% - ${top+bottom}px)` };
 }
 function lifecycleContext(): AppRuntimeLifecycleContext {
   const visible = typeof document === "undefined" || document.visibilityState !== "hidden";

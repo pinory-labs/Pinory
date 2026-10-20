@@ -424,6 +424,7 @@ export type UiMessageBlock =
   | UiToolCallContent;
 
 export type UiMessageUsage = {
+  cacheStatus?: import("../shared/cache-usage.ts").CacheStatus;
   input: number;
   output: number;
   cacheRead: number;

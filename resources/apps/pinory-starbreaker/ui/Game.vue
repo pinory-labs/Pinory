@@ -84,9 +84,13 @@ function setHostPause(value: boolean, reason = "") {
 function hostContext(context: AppHostContext) {
   immersive.value = context.presentation === "mobile-immersive";
   mobile.value = client.app.getHostContext()?.platform === "mobile";
-  // Workspace chrome already consumes the safe area. Only the immersive surface uses all insets.
-  const area = immersive.value ? context.viewport?.safeArea : undefined;
-  safeStyle.value = Object.fromEntries(["top", "right", "bottom", "left"].map(side => [`--game-safe-${side}`, `${Math.max(0, area?.[side as keyof typeof area] ?? 0)}px`]));
+  // Measurements are local to the iframe, including when it returns to the workspace.
+  const layout = context.viewport, area = layout?.safeArea;
+  safeStyle.value = {
+    ...Object.fromEntries(["top", "right", "bottom", "left"].map(side => [`--game-safe-${side}`, `${Math.max(0, area?.[side as keyof typeof area] ?? 0)}px`])),
+    "--game-content-top": `${Math.max(0, layout?.usableRect.y ?? 0)}px`,
+    "--game-heading-right": `${layout?.capsule ? Math.max(0, layout.width - layout.capsule.x - (area?.right ?? 0)) : 0}px`,
+  };
   const inactive = context.active === false || context.visible === false || context.obscured === true || context.runtime?.state === "paused" || context.runtime?.state === "failed";
   setHostPause(inactive, context.runtime?.state === "failed" ? "应用连接中断，重新载入后再试。" : "切换页面或打开菜单时会暂停。" );
 }

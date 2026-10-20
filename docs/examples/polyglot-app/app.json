@@ -8,7 +8,7 @@
   } } },
   "apps": [{ "id": "calculate", "label": "多语言示例", "icon": "document",
     "entry": "./ui/index.html", "instanceScope": "project", "server": "main",
-    "resourceUri": "ui://pinory-polyglot-example/main.html" }],
+    "resourceUri": "ui://pinory-polyglot-example/main.html", "presentation": { "mobile": "workspace", "layout": "safe" } }],
   "configSchema": { "type": "object", "properties": {
     "backend": { "type": "string", "enum": ["python", "native"], "default": "python" }
   }, "additionalProperties": false },

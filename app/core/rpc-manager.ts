@@ -1,4 +1,5 @@
 import { forgetOutbound } from "./outbound-snapshot.ts";
+import { sessionCacheStatus } from "../shared/cache-usage.ts";
 ﻿import { basename, dirname, extname } from "node:path";
 import { readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -393,7 +394,7 @@ export class AgentSessionWrapper {
         this.inner.abortBash();
         return null;
       case "get_session_stats":
-        return normalizeSessionStats(this.inner.getSessionStats());
+        return normalizeSessionStats(this.inner.getSessionStats(), this.inner);
       case "export_html":
         return { path: await this.inner.exportToHtml(typedCommand.outputPath) };
       case "fork": {
@@ -792,7 +793,7 @@ function getSessionState(session: AgentSession, contextPruning: HistoricalToolRe
     messageCount: session.messages.length,
     internalMessageCount: session.messages.reduce((count, message) => count + Number(message.role === "system"), 0),
     pendingMessageCount: session.pendingMessageCount,
-    sessionStats: normalizeSessionStats(sessionStats),
+    sessionStats: normalizeSessionStats(sessionStats, session),
     contextUsage: contextUsage
       ? {
           percent: contextUsage.percent,
@@ -817,10 +818,11 @@ function getBranchMessages(session: AgentSession): JsonValue {
   });
 }
 
-function normalizeSessionStats(stats: ReturnType<AgentSession["getSessionStats"]>): JsonValue {
+function normalizeSessionStats(stats: ReturnType<AgentSession["getSessionStats"]>, session: AgentSession): JsonValue {
   const contextUsage = stats.contextUsage;
   return {
     ...cloneJsonRecord(stats),
+    cacheStatus: sessionCacheStatus(session.sessionManager.getEntries()),
     contextUsage: contextUsage
       ? {
           ...cloneJsonRecord(contextUsage),

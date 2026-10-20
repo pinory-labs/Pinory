@@ -70,6 +70,7 @@ App 自己声明并携带代码、构建后的 UI、资产和运行依赖。推�
       "requiredCapabilities": ["viewport", "pauseResume"]
     },
     "presentation": {
+      "layout": "safe",
       "mobile": "mobile-immersive", "preferredOrientation": "any",
       "browserFullscreen": "optional"
     }
@@ -88,6 +89,8 @@ App 自己声明并携带代码、构建后的 UI、资产和运行依赖。推�
 `adapterVersion`、`storageVersion`、`stateSchema`、`initialState`、`actions` 和旧 `capabilities` 字段已移除，出现时拒绝清单。宿主不要求业务采用统一 JSON 状态快照。业务数据、草稿存储、事务和版本冲突由 App 所有。
 
 `runtime` 是可选的 App 运行时合同。当前只支持 `contractVersion: "1.0"`、`minimum: "web"` 和 `preferred: ["web"]`；`requiredCapabilities` 目前可声明 `viewport` 与 `pauseResume`。未知字段、版本、平台或必需能力会报清晰的清单错误，不会静默降级。旧清单没有 `runtime` 和 `presentation` 时继续使用工作区视图；声明 `runtime` 但省略 `presentation` 时，手机默认使用沉浸视图、桌面仍使用工作区。是否进入手机沉浸视图由 App 开发者在 `presentation.mobile` 中明确决定：文件、任务等尚未为宿主胶囊和安全区适配的普通 App 应声明 `workspace`；只有完成适配的 App 才声明 `mobile-immersive`。声明 `presentation.mobile: "workspace"` 可让 App 在手机保留工作区；`preferredOrientation` 只通知当前方向偏好，不会锁定屏幕方向。
+
+`presentation.layout` 决定页面如何占用宿主区域，和 `presentation.mobile` 的工作区/手机沉浸切换是两个独立选项。省略时为 `immersive`：iframe 占满宿主区域，胶囊悬浮在内容上方，应用根据 `viewport.safeArea`、`viewport.capsule` 和 `viewport.usableRect` 排布内容，避免按钮被遮挡。普通表单页面可以显式声明 `"layout": "safe"`：宿主将 iframe 放在安全区及胶囊下方，页面无需重复留白。完整接入方式见[布局与手机安全区](app-platform.md#布局与手机安全区)；内置星环弹球采用铺满布局，笔记和多语言示例显式采用安全布局。
 
 ## MCP 接入版本
 

@@ -206,102 +206,64 @@ test('automatic custom proxy models retain Pi reasoning levels in actual request
   assert.equal(readFileSync(modelsFile, 'utf8'), before);
 });
 
-test('prompt cache settings persist and obey overrides across custom OpenAI routes', async () => {
+test('cache request serialization matches native Pi defaults and explicit overrides', async () => {
   writeFileSync(modelsFile, JSON.stringify({ providers: {
-    proxy: {
-      api: 'openai-completions', baseUrl: 'https://cache-proxy.example/v1', apiKey: 'fixture-key',
-      models: [
-        { id: 'cache-short', compat: { supportsPromptCacheKey: true } },
-        { id: 'cache-long', compat: { supportsPromptCacheKey: true, promptCacheRetention: 'long' } },
-        { id: 'cache-prefix', compat: { supportsPromptCacheKey: true, promptCacheKeyScope: 'prefix' } },
-        { id: 'cache-disabled' }
-      ]
-    },
-    responseProxy: {
-      api: 'openai-responses', baseUrl: 'https://responses-cache-proxy.example/v1', apiKey: 'fixture-key',
-      models: [{ id: 'cache-response-long', compat: { supportsPromptCacheKey: true, promptCacheRetention: 'long' } }]
-    }
+    proxy: { api: 'openai-completions', baseUrl: 'https://cache-proxy.example/v1', apiKey: 'fixture-key',
+      models: [{ id: 'cache', compat: { supportsLongCacheRetention: true } }] },
+    responseProxy: { api: 'openai-responses', baseUrl: 'https://responses-cache-proxy.example/v1', apiKey: 'fixture-key',
+      models: [{ id: 'cache' }, { id: 'no-long', compat: { supportsLongCacheRetention: false } }] }
   }, pinory: { providerProfiles: { proxy: 'custom', responseProxy: 'custom' } } }));
-  const provider = readModelsConfig().providers.find(item => item.name === 'proxy')!;
-  saveProviderConfig({ ...provider, models: provider.models });
-  const persisted = readModelsConfig().providers.find(item => item.name === 'proxy')!;
-  assert.equal(persisted.models.find(model => model.id === 'cache-short')?.promptCacheKey, true);
-  assert.equal(persisted.models.find(model => model.id === 'cache-short')?.promptCacheKeyScope, 'session', 'supported models default to session-scoped keys');
-  assert.equal(persisted.models.find(model => model.id === 'cache-long')?.promptCacheRetention, 'long');
-  assert.equal(persisted.models.find(model => model.id === 'cache-prefix')?.promptCacheKeyScope, 'prefix');
   const runtime = await ModelRuntime.create({ authPath: join(home, '.pi', 'auth.json'), modelsPath: modelsFile, allowModelNetwork: false });
-  await installConfiguredChatAdapters(runtime);
-  const short = runtime.getModel('proxy', 'cache-short')!;
-  const long = runtime.getModel('proxy', 'cache-long')!;
-  const prefix = runtime.getModel('proxy', 'cache-prefix')!;
-  const disabled = runtime.getModel('proxy', 'cache-disabled')!;
-  const responseLong = runtime.getModel('responseProxy', 'cache-response-long')!;
-  const requests: { url: string; body: Record<string, unknown> }[] = [];
+  const requests: Record<string, unknown>[] = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
-    const request = new Request(input, init);
-    requests.push({ url: request.url, body: await request.json() as Record<string, unknown> });
+    requests.push(await new Request(input, init).json());
     return Response.json({ error: { message: 'fixture rejection' } }, { status: 400 });
   };
+  const cases = [
+    ['proxy', 'cache', {}],
+    ['proxy', 'cache', { cacheRetention: 'long' }],
+    ['responseProxy', 'cache', {}],
+    ['responseProxy', 'cache', { cacheRetention: 'none' }],
+    ['responseProxy', 'cache', { samplingParams: { prompt_cache_key: 'explicit-key' } }],
+    ['responseProxy', 'cache', { cacheRetention: 'long' }],
+    ['responseProxy', 'no-long', { cacheRetention: 'long' }]
+  ] as const;
   try {
-    const context = { messages: [{ role: 'user' as const, content: 'hello', timestamp: Date.now() }] };
-    await runtime.completeSimple(short, context, { sessionId: 'stable-cache-session', maxTokens: 8 }).catch(() => undefined);
-    await runtime.completeSimple(long, context, { sessionId: 'stable-cache-session', maxTokens: 8 }).catch(() => undefined);
-    await runtime.completeSimple(long, context, { sessionId: 'disabled-cache-session', cacheRetention: 'none', maxTokens: 8 }).catch(() => undefined);
-    await runtime.completeSimple(long, context, { sessionId: 'request-override-session', cacheRetention: 'short', maxTokens: 8 }).catch(() => undefined);
-    await runtime.completeSimple(long, context, { sessionId: 'provider-session', samplingParams: { prompt_cache_key: 'request-key' }, maxTokens: 8 }).catch(() => undefined);
-    await runtime.completeSimple(short, context, { sessionId: 'x'.repeat(80), maxTokens: 8 }).catch(() => undefined);
-    await runtime.completeSimple(disabled, context, { sessionId: 'disabled-by-default-session', maxTokens: 8 }).catch(() => undefined);
-    await runtime.completeSimple(responseLong, context, { sessionId: 'response-cache-session', maxTokens: 8 }).catch(() => undefined);
-    const prefixContext = {
-      systemPrompt: 'Stable system prompt',
-      tools: [
-        { name: 'lookup', description: 'Look up a value', parameters: { type: 'object', properties: { value: { type: 'string' } } } },
-        { name: 'search', description: 'Search values', parameters: { properties: {}, type: 'object' } }
-      ],
-      messages: [{ role: 'user' as const, content: 'first request', timestamp: Date.now() }]
-    };
-    await runtime.completeSimple(prefix, prefixContext, { sessionId: 'prefix-session-a', maxTokens: 8 }).catch(() => undefined);
-    await runtime.completeSimple(prefix, {
-      ...prefixContext,
-      tools: [...prefixContext.tools].reverse().map(tool => ({ ...tool, parameters: { properties: tool.parameters.properties, type: tool.parameters.type } })),
-      messages: [{ role: 'user' as const, content: 'second request', timestamp: Date.now() }]
-    }, { sessionId: 'prefix-session-b', maxTokens: 8 }).catch(() => undefined);
-    await runtime.completeSimple(prefix, { ...prefixContext, systemPrompt: 'Changed system prompt' }, { sessionId: 'prefix-session-c', maxTokens: 8 }).catch(() => undefined);
+    for (let pass = 0; pass < 2; pass++) {
+      if (pass) await installConfiguredChatAdapters(runtime);
+      for (const [provider, id, options] of cases) {
+        await runtime.completeSimple(runtime.getModel(provider, id)!, {
+          messages: [{ role: 'user', content: 'hello', timestamp: 1 }]
+        }, { sessionId: 'stable-session', maxTokens: 8, ...options }).catch(() => undefined);
+      }
+    }
   } finally { globalThis.fetch = originalFetch; }
-  assert.equal(requests.length, 11);
-  assert.equal(requests[0]!.body.prompt_cache_key, 'stable-cache-session');
-  assert.equal(requests[0]!.body.prompt_cache_retention, undefined);
-  assert.equal(requests[1]!.body.prompt_cache_key, 'stable-cache-session');
-  assert.equal(requests[1]!.body.prompt_cache_retention, '24h');
-  assert.equal(requests[2]!.body.prompt_cache_key, undefined, 'none disables the configured cache key');
-  assert.equal(requests[2]!.body.prompt_cache_retention, undefined);
-  assert.equal(requests[3]!.body.prompt_cache_key, 'request-override-session');
-  assert.equal(requests[3]!.body.prompt_cache_retention, undefined, 'request retention overrides the model default');
-  assert.equal(requests[4]!.body.prompt_cache_key, 'request-key', 'explicit request parameters take priority');
-  assert.equal(requests[5]!.body.prompt_cache_key, 'x'.repeat(64), 'provider cache keys obey the 64-character limit');
-  assert.equal(requests[6]!.body.prompt_cache_key, undefined, 'cache keys remain disabled by default');
-  assert.equal(requests[7]!.url, 'https://responses-cache-proxy.example/v1/responses');
-  assert.equal(requests[7]!.body.prompt_cache_key, 'response-cache-session');
-  assert.equal(requests[7]!.body.prompt_cache_retention, '24h');
-  assert.match(String(requests[8]!.body.prompt_cache_key), /^pc_[0-9a-f]{61}$/);
-  assert.equal(requests[8]!.body.prompt_cache_key, requests[9]!.body.prompt_cache_key, 'stable prefix keys ignore session and user messages');
-  assert.notEqual(requests[9]!.body.prompt_cache_key, requests[10]!.body.prompt_cache_key, 'system prompt changes invalidate prefix keys');
+  assert.equal(requests.length, cases.length * 2);
+  const cacheFields = (body: Record<string, unknown>) => ({ key: body.prompt_cache_key, retention: body.prompt_cache_retention, options: body.prompt_cache_options });
+  for (let i = 0; i < cases.length; i++) assert.deepEqual(cacheFields(requests[i + cases.length]!), cacheFields(requests[i]!), JSON.stringify(cases[i]));
+  assert.equal(requests[0]!.prompt_cache_key, undefined, 'third-party Completions default is Pi-owned');
+  assert.equal(requests[2]!.prompt_cache_key, 'stable-session', 'Responses uses Pi session key without a UI switch');
+  assert.equal(requests[3]!.prompt_cache_key, undefined);
+  assert.equal(requests[4]!.prompt_cache_key, 'explicit-key');
+  assert.equal(requests[5]!.prompt_cache_retention, '24h');
+  assert.equal(requests[6]!.prompt_cache_retention, undefined, 'native unsupported-long declaration is preserved');
 });
 
-test('disabled prompt caching removes a stale cross-session scope', () => {
+test('model save removes retired Pinory cache fields and preserves native compatibility', () => {
   writeFileSync(modelsFile, JSON.stringify({ providers: {
     fixture: { api: 'openai-completions', baseUrl: 'https://fixture.example/v1', apiKey: 'fixture-key', models: [
-      { id: 'cache', compat: { supportsPromptCacheKey: false, promptCacheKeyScope: 'prefix' } }
+      { id: 'cache', compat: { supportsPromptCacheKey: false, promptCacheKeyScope: 'prefix', promptCacheRetention: 'long', supportsLongCacheRetention: false, strictTools: false } }
     ] }
   } }));
   const provider = readModelsConfig().providers.find(item => item.name === 'fixture')!;
-  assert.equal(provider.models[0]!.promptCacheKey, false);
-  assert.equal(provider.models[0]!.promptCacheKeyScope, 'session', 'disabled cache keys are normalized to the safe scope');
-  saveProviderConfig({ ...provider, models: [{ ...provider.models[0]!, promptCacheKey: false, promptCacheKeyScope: 'prefix' }] });
-  const saved = JSON.parse(readFileSync(modelsFile, 'utf8')) as { providers: Record<string, { models: { compat?: Record<string, unknown> }[] }> };
-  assert.equal(saved.providers.fixture!.models[0]!.compat?.supportsPromptCacheKey, undefined);
-  assert.equal(saved.providers.fixture!.models[0]!.compat?.promptCacheKeyScope, undefined);
+  saveProviderConfig({ ...provider, models: provider.models });
+  const saved = JSON.parse(readFileSync(modelsFile, 'utf8')).providers.fixture.models[0];
+  assert.equal(saved.compat?.supportsPromptCacheKey, undefined);
+  assert.equal(saved.compat?.promptCacheKeyScope, undefined);
+  assert.equal(saved.compat?.promptCacheRetention, undefined);
+  assert.equal(saved.compat?.supportsLongCacheRetention, false);
+  assert.equal(saved.compat?.strictTools, false);
 });
 
 test('chat settings save and adapter refresh preserve native image and classifier registrations', async () => {

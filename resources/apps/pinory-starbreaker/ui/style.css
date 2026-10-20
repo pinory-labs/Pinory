@@ -5,7 +5,7 @@ button { font: inherit; cursor: pointer; -webkit-tap-highlight-color: transparen
 button:disabled { cursor: default; opacity: .45; }
 button:focus-visible, canvas:focus-visible { outline: 2px solid #94efd2; outline-offset: 3px; }
 .game-shell { --game-safe-top: 0px; --game-safe-right: 0px; --game-safe-bottom: 0px; --game-safe-left: 0px; width: 100%; height: 100%; display: grid; grid-template: minmax(0, 1fr) 30px / minmax(160px, 230px) minmax(0, 720px); justify-content: center; gap: 12px 28px; padding: max(20px, var(--game-safe-top)) calc(20px + var(--game-safe-right)) calc(8px + var(--game-safe-bottom)) calc(20px + var(--game-safe-left)); background: radial-gradient(ellipse at 75% 8%, #1b334c80, transparent 65%), radial-gradient(ellipse at 0 90%, #29413e50, transparent 50%), #0b1321; }
-.game-shell.immersive { padding-top: calc(54px + var(--game-safe-top)); }
+.game-shell.immersive { padding-top: max(calc(20px + var(--game-safe-top)), var(--game-content-top, 0px)); }
 .game-info { display: flex; flex-direction: column; justify-content: center; min-width: 0; gap: 24px; }
 .game-heading { display: flex; align-items: center; gap: 12px; }
 .game-emblem { color: #8ce8d0; width: 42px; height: 42px; flex-shrink: 0; }
@@ -53,7 +53,7 @@ canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block
   .game-shell.immersive { padding-top: calc(12px + var(--game-safe-top)); }
   .game-info { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 14px 12px; }
   .game-heading { grid-column: 1 / -1; min-height: 34px; }
-  .immersive .game-heading { padding-right: 110px; }
+  .immersive .game-heading { padding-right: var(--game-heading-right, 0px); }
   .game-emblem { width: 30px; height: 30px; }
   h1 { font-size: 19px; letter-spacing: 1px; }
   .game-heading .eyebrow { font-size: 8px; letter-spacing: 1px; margin-bottom: 3px; }
@@ -71,7 +71,7 @@ canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block
 }
 @media (max-height: 479px) {
   .game-shell { grid-template: minmax(0, 1fr) / 150px minmax(0, 720px); gap: 14px; padding: 12px calc(14px + var(--game-safe-right)) calc(12px + var(--game-safe-bottom)) calc(14px + var(--game-safe-left)); }
-  .game-shell.immersive { padding-top: calc(49px + var(--game-safe-top)); }
+  .game-shell.immersive { padding-top: max(calc(12px + var(--game-safe-top)), var(--game-content-top, 0px)); }
   .game-info { gap: 12px; }
   .game-emblem { width: 27px; height: 27px; }
   .game-heading { gap: 7px; }

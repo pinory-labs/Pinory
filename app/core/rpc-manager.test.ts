@@ -870,6 +870,11 @@ test("returns canonical Pi session stats with context aliases", async () => {
     autoRetryEnabled: true,
     pendingMessageCount: 0,
     model: undefined,
+    sessionManager: {
+      getEntries() {
+        return [{ type: "usage", usage: { input: 100, output: 20, cacheRead: 80, cacheWrite: 0, cacheStatus: "reported" } }];
+      }
+    },
     messages: [
       { role: "system", content: "", sections: { preamble: "internal prompt" }, toolsAdded: [{ name: "read" }] },
       { role: "user", content: "question" },
@@ -902,6 +907,8 @@ test("returns canonical Pi session stats with context aliases", async () => {
     assert.equal(inner.messages.length, 4);
     const stats = state.sessionStats as Record<string, unknown>;
     assert.equal(stats.totalMessages, 12);
+    assert.equal(stats.cacheStatus, "reported");
+    assert.equal((await session.send({ type: "get_session_stats" }) as Record<string, unknown>).cacheStatus, "reported");
     assert.deepEqual(stats.contextUsage, {
       tokens: 150,
       contextWindow: 1000,

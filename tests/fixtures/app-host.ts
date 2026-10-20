@@ -4,9 +4,6 @@ import AppShareSheet from "../../app/ui/components/AppShareSheet.vue";
 import { useAppWorkspace } from "../../app/ui/app/app-workspace.ts";
 import type { AppSharePrompt } from "../../app/shared/apps.ts";
 import "../../app/ui/styles.css";
-const testStyle = document.createElement("style");
-testStyle.textContent = ".app-host{position:relative;display:grid;grid-template-rows:minmax(0,1fr);width:100%;height:100%;min-width:0;min-height:0}.app-host-frame{width:100%;height:100%;min-width:0;min-height:0;border:0}.mobile-app-host-controls,.mobile-app-fullscreen-error{position:absolute}";
-document.head.append(testStyle);
 const state = reactive({ views: [] as any[], sessionId: "", theme: false, projectPath: "" });
 const prompts = ref<AppSharePrompt[]>([]);
 const projectId = ref("test");
@@ -30,6 +27,7 @@ const app = createApp({ setup() {
     }
   }, { flush: "sync" });
   return () => h("div", [...state.views.map(view => h("div", { key: view.connection.instanceId, style: { width: `min(${view.width ?? 850}px, 100%)`, height: `${view.height ?? 700}px`, display: view.hidden ? "none" : "block" } }, [h(AppHost, {
+  style: { width: "100%", height: "100%" },
   connection: view.connection, projectId: view.projectId, projectPath: view.projectPath, sessionId: state.sessionId, navigation: view.navigation,
   active: view.active !== false && !view.hidden, dark: state.theme, platform: view.platform ?? "desktop", presentation: view.presentation, runtime: view.connection.definition.runtime,
   mobileImmersive: view.mobileImmersive === true, overlayOpen: view.overlayOpen === true, menuOpen: view.menuOpen === true,

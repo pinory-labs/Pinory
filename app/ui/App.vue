@@ -1,7 +1,7 @@
 <template>
     <div class="app-shell" :class="{ dark: isDarkMode, 'web-app-mode': isStandaloneNavigationVisible, 'mobile-app-immersive': isMobileAppImmersive }" @pointerdown.capture="handlePointerDown">
       <UserInputDialog :project-id="activeProjectId" :enabled="!isAuthChecking && (!authRequired || authAuthenticated)" :blocked="Boolean(secretApprovalRequest)" />
-      <PlatformCenter v-if="!isAuthChecking && (!authRequired || authAuthenticated)" :active-package-id="activeAppTab?.definition.packageId" :project-id="activeProjectId" :dark="isDarkMode" @open="void openPlatformActivity($event)" />
+      <PlatformCenter v-if="!isAuthChecking && (!authRequired || authAuthenticated)" :dark="isDarkMode" />
       <SecretApprovalDialog
         v-if="secretApprovalRequest && (!authRequired || authAuthenticated)"
         :key="secretApprovalRequest.id"
@@ -1606,26 +1606,6 @@
                                   <option v-for="item in sessionAffinityOptions" :key="item.id || 'default'" :value="item.id">{{ item.label }}</option>
                                 </select>
                               </label>
-                              <label title="只有确认模型服务支持时才发送会话缓存标识。">
-                                <input v-model="selectedModelDraft.promptCacheKey" type="checkbox" /> 发送会话缓存标识
-                              </label>
-                              <p class="settings-note">此标识只帮助服务商识别同一会话的请求，不会开启或关闭服务商的自动缓存。未勾选时仍可能命中缓存；未知或自定义服务默认不发送。</p>
-                              <label v-if="selectedModelDraft.promptCacheKey" title="当前会话最稳妥；跨会话会复用相同的系统提示和工具前缀，只有确认没有用户或租户专属内容时才使用。">
-                                缓存使用范围
-                                <select v-model="selectedModelDraft.promptCacheKeyScope">
-                                  <option value="session">仅当前会话（推荐）</option>
-                                  <option value="prefix">跨会话复用相同前缀</option>
-                                </select>
-                              </label>
-                              <label>
-                                缓存保留时间
-                                <select v-model="selectedModelDraft.promptCacheRetention">
-                                  <option value="">服务商默认（通常是短缓存）</option>
-                                  <option value="short">短缓存（推荐）</option>
-                                  <option value="long">长缓存（可能增加费用）</option>
-                                </select>
-                              </label>
-                              <p class="settings-note">跨会话复用和长缓存不会自动开启；只有确认服务商支持并确认没有用户或租户专属内容时才手动开启。</p>
                               <label v-if="selectedModelUsesOpenAICompletions">
                                 输出长度字段
                                 <select v-model="selectedModelDraft.maxTokensField">

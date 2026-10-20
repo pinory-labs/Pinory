@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { cacheStatus } from "../shared/cache-usage.ts";
+import { normalizeRpcMessages } from "./project-store.ts";
 import {
   createAssistantMessageEventStream,
   type AssistantMessage,
@@ -18,6 +24,31 @@ import { Agent } from "@earendil-works/pi-agent-core";
 import { streamSimple as streamOpenAICompletions } from "@earendil-works/pi-ai/api/openai-completions";
 
 const context = normalizeContext({ messages: [] });
+
+test("raw usage provenance survives guard, Pi JSONL persistence and UI message normalization", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "pinory-cache-provenance-"));
+  try {
+    for (const reported of [false, true]) {
+      const raw = Object.freeze({ response: { usage: reported ? { input_tokens_details: { cached_tokens: 0 } } : { input_tokens: 10 } } });
+      let forwarded = 0;
+      const guarded = createModelStreamGuard(async (model, _context, options) => {
+        await options?.onProviderStreamEvent?.(raw, model);
+        return createEventStream([{ type: "done", reason: "stop", message: createMessage({ content: [{ type: "text", text: "hello" }], totalTokens: 10 }) }]);
+      });
+      const message = await (await guarded(responsesModel(), context, { onProviderStreamEvent: event => { assert.equal(event, raw); forwarded++; } })).result();
+      assert.equal(forwarded, 1);
+      assert.equal(cacheStatus(message.usage), reported ? "reported" : "unknown");
+      const session = SessionManager.create(directory, directory);
+      session.appendMessage({ role: "user", content: "hello", timestamp: 1 });
+      session.appendMessage(message);
+      const file = session.getSessionFile()!;
+      assert.ok(readFileSync(file, "utf8").includes(`"cacheStatus":"${reported ? "reported" : "unknown"}"`));
+      const restored = SessionManager.open(file).getBranch().find(entry => entry.type === "message" && entry.message.role === "assistant");
+      assert.ok(restored?.type === "message");
+      assert.equal(normalizeRpcMessages({ messages: [JSON.parse(JSON.stringify(restored.message))] })[0]?.usage?.cacheStatus, reported ? "reported" : "unknown");
+    }
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
 
 test("passes through a normal Responses completion", async () => {
   const message = createMessage({ content: [], totalTokens: 12 });

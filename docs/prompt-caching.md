@@ -1,13 +1,20 @@
-# Prompt cache keys
+# Prompt caching
 
-Pinory can optionally send a `prompt_cache_key` with chat requests. In the model editor, this is the advanced **Send session cache identifier** setting. It is a provider hint for associating requests; it does not turn the provider's prompt cache on or off. Leaving it unchecked does not prevent automatic cache hits when the provider supports them.
+Pinory follows Pi's native caching behavior. There are no separate model-editor switches for cache identifiers, identifier scope, or retention. Users do not need to determine whether a provider supports `prompt_cache_key`.
 
-The setting defaults on only for models explicitly marked as supporting prompt cache keys. Unknown or custom services do not receive a key by default. Provider caching rules and cache-hit reporting still apply, so sending a key does not guarantee a cache hit. Cross-session prefix reuse and long retention remain opt-in because they can share cached prefixes between sessions or affect provider charges.
+Pi chooses request fields according to the protocol, endpoint, compatibility settings, session ID, and its retention defaults. Responses normally includes a session cache key; third-party Completions does not always include one. Providers may cache automatically without a key. Sending a key does not guarantee a hit, and requesting no client cache hints does not universally disable automatic server caching.
 
-Use **Only this session** when the provider should associate cache requests with one conversation. The generated key is the session ID truncated to the provider's 64-character limit.
+Pinory preserves Pi's native compatibility settings, including `supportsLongCacheRetention`, and the existing advanced request parameters. Explicit parameters follow Pi's precedence. Retired Pinory cache settings no longer affect requests and are removed when saving model configuration.
 
-Use **Stable prefix** when several sessions use the same provider, model, system prompt, and tool schemas. Pinory hashes only the provider route, model ID, system prompt, and canonically sorted tool schemas. User messages, tool results, and API keys are excluded, so the same prefix can reuse a provider-side cache across sessions. The key has the form `pc_` followed by a SHA-256 digest.
+Cache statistics come from provider usage responses, not latency estimates. Pinory records whether the upstream supplied cache statistics alongside each assistant usage record in the session transcript:
 
-Cross-session prefix reuse is appropriate for a shared, static agent setup. Keep it disabled when the system prompt or tool schema contains per-user or per-tenant data, when sessions must be isolated, or when the provider does not document cross-request prompt caching. Dynamic dates, random IDs, and other changing values in the system prompt intentionally produce a new key.
+- An explicit cached-token count of zero is a reported zero, displayed as `0%` when there are input tokens.
+- Missing cache fields display **未提供统计**. A normalized zero alone is not evidence of a cache miss.
+- A session or turn with both reported and missing statistics displays **部分统计缺失**, without presenting an exact overall rate.
+- Older positive cache counts remain usable evidence; older zeros without provenance remain unknown. No input tokens displays `—`.
 
-The model setting is persisted as `compat.promptCacheKeyScope`. Older model configurations omit this field and continue to use the session scope. An explicit request-level `samplingParams.prompt_cache_key` takes precedence over the generated key; `cacheRetention: "none"` suppresses automatic key generation. Actual cache reads are reported by the provider as usage data and may vary by request.
+Session coverage includes the same entries as Pi's billing totals: assistant and tool-result usage, separate usage entries, compactions, branch summaries, and history outside the current branch. Message pagination does not redefine those totals.
+
+When statistics are complete, the token-weighted hit rate is `cacheRead / (input + cacheRead + cacheWrite)`. Provider omissions can also make total token and cost reports incomplete; Pinory does not invent missing usage or infer charges.
+
+Cache reuse still depends on the provider and a stable request prefix. Changing tool definitions or earlier instructions can reduce reuse. Stable serialized requests can also show different hit rates when an upstream gateway routes to different cache backends; client-side measurements alone cannot establish the gateway's routing behavior.

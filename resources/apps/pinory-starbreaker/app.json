@@ -31,6 +31,7 @@
       "requiredCapabilities": ["viewport", "pauseResume"]
     },
     "presentation": {
+      "layout": "immersive",
       "mobile": "mobile-immersive",
       "preferredOrientation": "any",
       "browserFullscreen": "optional"

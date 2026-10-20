@@ -73,8 +73,9 @@ export function handleMcp(request,context) {
 }`);
   }
   await new Promise(done => server.listen(0, "127.0.0.1", done)); origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch({ headless: true });
-  const page = await browser.newPage(); page.on("pageerror", error => errors.push(error.message));
+  browser = await chromium.launch({ headless: true, ...(process.env.PINORY_BROWSER_QA_EXECUTABLE ? { executablePath: process.env.PINORY_BROWSER_QA_EXECUTABLE } : {}) });
+  // This fixture stacks up to three App surfaces; each must fit the host viewport.
+  const page = await browser.newPage({ viewport: { width: 1280, height: 2800 } }); page.on("pageerror", error => errors.push(error.message));
   await page.goto(origin); await page.waitForFunction(() => window.fixture);
   const open = mode => page.evaluate(([project, mode]) => window.fixture.open("test", `capability-${mode}:main`, project), [project, mode]);
   const frame = mode => page.frameLocator(`iframe[title="capability-${mode}"]`);
@@ -232,7 +233,29 @@ export function handleMcp(request,context) {
   const enteredImmersive = await frame("tools").locator("body").evaluate(async () => window.capabilityApp.requestDisplayMode("fullscreen"));
   assert.equal(enteredImmersive.mode, "fullscreen");
   await page.locator(".mobile-app-host-controls").waitFor();
-  assert.equal(await page.locator(".mobile-app-host-capsule button").count(), 2, "the immersive capsule has more and workspace controls");
+  assert.equal(await page.locator(".mobile-app-host-capsule button").count(), 2, "the immersive capsule has more and close controls");
+  const layoutSnapshot = () => page.locator('iframe[title="capability-tools"]').evaluate(iframe => {
+    const host = iframe.closest(".app-host").getBoundingClientRect(), frame = iframe.getBoundingClientRect();
+    return { x: frame.x - host.x, y: frame.y - host.y, width: frame.width, height: frame.height, hostWidth: host.width, hostHeight: host.height };
+  });
+  const full = await layoutSnapshot();
+  assert.deepEqual(full, { x: 0, y: 0, width: full.hostWidth, height: full.hostHeight, hostWidth: full.hostWidth, hostHeight: full.hostHeight }, "omitting layout fills the host with floating controls using production CSS");
+  await page.evaluate(id => window.fixture.setPresentation(id, { presentation: { mobile: "mobile-immersive", layout: "safe", browserFullscreen: "optional" } }), tools.instanceId);
+  await waitFor(async () => (await layoutSnapshot()).y > 0);
+  await waitFor(async () => await frame("tools").locator("body").evaluate(() => {
+    const v = window.capabilityApp.hostContext().pinory.viewport;
+    return v.mode === "safe" && v.capsule === null && Math.abs(v.height - innerHeight) < 1 && v.safeArea.top === 0;
+  }));
+  const safe = await layoutSnapshot();
+  assert.equal(safe.y + safe.height, safe.hostHeight, "safe layout only reserves measured top occlusion");
+  await page.evaluate(id => window.fixture.setPresentation(id, { presentation: { mobile: "mobile-immersive", browserFullscreen: "optional" } }), tools.instanceId);
+  await waitFor(async () => (await layoutSnapshot()).y === 0);
+  assert.deepEqual(await layoutSnapshot(), full, "returning to default restores the full frame without accumulated padding");
+  await waitFor(async () => await frame("tools").locator("body").evaluate(() => {
+    const v = window.capabilityApp.hostContext().pinory.viewport;
+    return v.mode === "immersive" && v.capsule !== null && Math.abs(v.height - innerHeight) < 1;
+  }));
+  console.log("PASS Generic default/safe layouts fill or inset the actual iframe; floating capsule and local coordinates stay consistent");
   await page.getByRole("button", { name: "更多选项" }).click();
   await page.getByRole("menuitem", { name: "浏览器全屏" }).click();
   await waitFor(async () => await page.evaluate(() => Boolean(document.fullscreenElement)));
@@ -247,7 +270,7 @@ export function handleMcp(request,context) {
   assert.equal(await page.evaluate(id => window.fixture.state.views.find(view => view.connection.instanceId === id).chatCount, tools.instanceId), 1);
   assert.equal(await frame("tools").locator("body").evaluate(() => window.capabilityApp.hostContext().displayMode), "fullscreen", "opening a host panel does not reset the App instance");
   await page.getByRole("button", { name: "更多选项" }).click();
-  await page.getByRole("button", { name: "返回工作区" }).click();
+  await page.getByRole("menuitem", { name: "返回工作区" }).click();
   await waitFor(async () => await frame("tools").locator("body").evaluate(() => window.capabilityApp.hostContext().displayMode) === "inline");
   assert.equal(await page.locator(".mobile-app-host-controls").count(), 0);
   const reenteredImmersive = await frame("tools").locator("body").evaluate(async () => window.capabilityApp.requestDisplayMode("fullscreen"));
@@ -282,8 +305,10 @@ export function handleMcp(request,context) {
   console.log("PASS Invalidated connections preserve the rendered iframe instead of discarding page state");
   await page.getByRole("button", { name: "更多选项" }).click();
   const menuItems = await page.getByRole("menuitem").allTextContents();
-  assert.equal(menuItems.at(-1), "关闭应用", "close is the final menu action");
-  await page.getByRole("menuitem", { name: "关闭应用" }).click();
+  assert.equal(menuItems.at(-1), "返回工作区", "return to workspace is the final menu action");
+  assert.equal(menuItems.includes("关闭应用"), false, "close is a capsule action, not a menu item");
+  assert.equal(menuItems.includes("应用内返回"), false, "the unresponsive in-app back action is removed");
+  await page.getByRole("button", { name: "关闭应用", exact: true }).click();
   await waitFor(() => page.evaluate(id => window.fixture.lifecycleEvents(id).some(event => event.type === "closeRequested" && event.reason === "user"), tools.instanceId));
   assert.equal(await page.evaluate(id => window.fixture.state.views.find(view => view.connection.instanceId === id).closeCount, tools.instanceId), 1);
   await waitFor(() => page.evaluate(id => window.fixture.lifecycleEvents(id).some(event => event.type === "closed"), tools.instanceId));

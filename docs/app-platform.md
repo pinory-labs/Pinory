@@ -17,9 +17,35 @@
 
 ### 布局与手机安全区
 
-`createAppClient()` 的页面上下文提供 `viewport`：包括可用尺寸、安全区、灵动岛等胶囊位置、键盘遮挡区域和当前显示模式。`applyAppLayout(viewport)` 可将尺寸、安全区和可用区域写成页面 CSS 变量；需要避开胶囊时，按 `viewport.capsule` 的位置布局。CSS 变量已包含宿主测量的安全区，使用这些变量时不要再叠加浏览器的 `env(safe-area-inset-*)`。页面尺寸会随窗口、手机方向和键盘变化，应在初始化和尺寸变化时使用最新数据，不要写死顶部高度。
+`createAppClient()` 的页面上下文提供 `viewport`：包括 iframe 内部尺寸、安全区、宿主操作胶囊的位置、键盘遮挡区域和当前布局模式。所有坐标均相对于 iframe。SDK 默认在初始化和上下文更新时调用 `applyAppLayout(viewport)`，将尺寸、安全区和可用区域写成 `--pinory-safe-top/right/bottom/left`、`--pinory-usable-x/y/width/height/right/bottom` 等 CSS 变量；设置 `layoutCss: false` 可关闭自动写入。CSS 变量已包含宿主测量的安全区，使用这些变量时不要再叠加浏览器的 `env(safe-area-inset-*)`。
 
-App 是否进入手机沉浸视图由清单的 `presentation.mobile` 决定。需要自己处理手机布局和安全区的 App 才应选择 `mobile-immersive`。生命周期事件可用于在页面被遮挡或切到后台时暂停动画和计时器，恢复时重新读取最新布局。
+清单中的 `presentation.layout` 决定内容是否延伸到安全区和胶囊背后：
+
+| 值 | 宿主行为 | 页面职责 |
+| --- | --- | --- |
+| `immersive`（默认） | iframe 铺满宿主区域，胶囊悬浮在页面上方 | 背景铺满；内容根据 `safeArea`、`capsule`、`usableRect` 避让 |
+| `safe`（显式选择） | 将 iframe 缩入安全区和胶囊下方 | 在 iframe 内正常排版，不再手动预留一排胶囊高度 |
+
+例如，游戏在清单中声明 `"presentation": { "mobile": "mobile-immersive", "layout": "immersive" }`。下面的页面背景会铺满，内容整体放入测量得到的可用区域；若希望标题和胶囊同行，可按 `viewport.capsule` 单独为标题右侧留出空间。`capsule` 已包含触摸避让范围，不要再写死胶囊高度。
+
+```css
+html, body, #app { width: 100%; height: 100%; margin: 0; }
+.app-surface { position: relative; width: 100%; height: 100%; background: #0b1321; }
+.app-content {
+  position: absolute;
+  left: var(--pinory-usable-x, 0px);
+  top: var(--pinory-usable-y, 0px);
+  width: var(--pinory-usable-width, 100%);
+  height: var(--pinory-usable-height, 100%);
+  overflow: auto;
+}
+```
+
+页面尺寸会随窗口、手机方向和键盘变化，始终使用最新布局。使用原始 MCP Apps SDK 的页面可以从 `app.getHostContext().pinory.viewport` 获取相同数据，但需要自行应用布局更新。
+
+安全布局中的尺寸和安全区均以缩小后的 iframe 为准，已经由宿主避开的部分不会再次计入安全区。胶囊不在 iframe 内时，`capsule` 为 `null`。默认铺满布局不为胶囊创建额外一行；`usableRect` 是整块内容避让胶囊的保守区域，标题与胶囊同行时应单独使用 `capsule` 的位置避让。
+
+App 是否进入手机沉浸视图由清单的 `presentation.mobile` 决定：`workspace` 保留工作区，`mobile-immersive` 隐藏工作区导航并显示宿主胶囊。它不决定 iframe 是否铺满；铺满与安全布局仍由 `presentation.layout` 单独控制。生命周期事件可用于在页面被遮挡或切到后台时暂停动画和计时器，恢复时重新读取最新布局。
 
 ### 打开、分享和安装
 
@@ -44,7 +70,7 @@ App 是否进入手机沉浸视图由清单的 `presentation.mobile` 决定。�
 
 普通工作记录可提供 `target`，用于重新打开相关 App 页面或会话。Agent 请求关联的记录会跟随 Agent 工作状态更新。App 间取消按钮主要用于宿主能直接取消的 Agent 工作；插件后台可在 `activity.update(item, { onCancel })` 注册自己的停止操作。
 
-提醒会显示在 Pinory 的“工作与提醒”中，并汇总未读数。用户开启且浏览器支持时，已安装的 Web App 还可以显示桌面图标角标。当前提醒在 Pinory 运行时更新，不是系统推送；关闭或挂起页面后，角标不会在后台继续同步。
+提醒会显示在 Pinory 的“工作与提醒”中，并汇总未读数。浏览器支持时，宿主默认同步已安装 Web App 的桌面图标角标，不要求先开启通知权限。当前提醒在 Pinory 运行时更新，不是系统推送；关闭或挂起页面后，角标不会在后台继续同步。
 
 ### App 内 Agent 对话
 

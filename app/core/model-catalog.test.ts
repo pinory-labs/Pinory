@@ -96,7 +96,7 @@ test('catalog metadata persists without additional network reads and remains iso
     assert.equal(readCachedModelCatalog('https://different.example/v1', 'key-a', 'openai-completions'), undefined);
     const provider = saveProviderConfig({ name: 'catalog', baseUrl: 'https://catalog.example/v1', apiKey: 'key-a', api: 'openai-completions',
       models: [{ id: 'catalog-model', name: '', api: '', baseUrl: '', reasoning: false, reasoningMode: 'auto', visionMode: 'auto', thinkingCompat: '', thinkingLevelMap: {},
-        developerRoleMode: 'inherit', maxTokensField: '', sessionAffinityFormat: '', promptCacheKey: false, promptCacheKeyScope: 'session', promptCacheRetention: '', strictTools: false, input: ['text'], contextWindow: null, maxTokens: null,
+        developerRoleMode: 'inherit', maxTokensField: '', sessionAffinityFormat: '', strictTools: false, input: ['text'], contextWindow: null, maxTokens: null,
         cost: { input: null, output: null, cacheRead: null, cacheWrite: null } }] }).providers[0]!;
     assert.equal(provider.models[0]!.reasoning, true);
     assert.deepEqual(provider.models[0]!.input, ['text', 'image']);

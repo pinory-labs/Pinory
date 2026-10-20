@@ -90,10 +90,15 @@ async function menu(action) {
   await page.getByRole("button", { name: "更多选项", exact: true }).click();
   await page.getByRole("menuitem", { name: action, exact: true }).click();
 }
+async function closeFromCapsule() {
+  await page.getByRole("button", { name: "关闭应用", exact: true }).click();
+}
 async function assertLayout(label) {
   const capsule = await page.locator(".mobile-app-host-capsule").boundingBox();
+  const frame = await page.locator('iframe[title="星环弹球"]').boundingBox();
   const bounds = await game().locator("canvas").boundingBox();
   const viewport = page.viewportSize();
+  assert.ok(Math.abs(frame.x) < 1 && Math.abs(frame.y) < 1 && Math.abs(frame.width - viewport.width) < 1 && Math.abs(frame.height - viewport.height) < 1, `${label}: immersive iframe must cover the viewport ${JSON.stringify(frame)}`);
   const sizes = await shell().evaluate(root => ({ width: innerWidth, height: innerHeight, scrollWidth: document.documentElement.scrollWidth, scrollHeight: document.documentElement.scrollHeight, rootWidth: root.getBoundingClientRect().width }));
   assert.ok(sizes.scrollWidth <= sizes.width + 1 && sizes.scrollHeight <= sizes.height + 1, JSON.stringify(sizes));
   assert.ok(bounds.width >= 150 && bounds.height >= 150, `${label}: arena too small`);
@@ -109,6 +114,10 @@ async function assertLayout(label) {
       const title = await game().getByRole("heading", { name: "星环弹球", exact: true }).boundingBox();
       assert.ok(title.x + title.width < capsule.x, `${label}: title overlaps capsule`);
     } else assert.ok(!overlaps, `${label}: controls overlap capsule`);
+  }
+  if (viewport.width <= 620 && viewport.height >= 480) {
+    const heading = await game().locator(".game-heading").boundingBox();
+    assert.ok(heading.y < capsule.y + capsule.height && heading.y + heading.height > capsule.y, `${label}: title and capsule share a row`);
   }
   await page.screenshot({ path: join(reportDir, `${label}.png`) });
 }
@@ -182,7 +191,7 @@ try {
   } });
   child.stdout.on("data", chunk => { output += chunk; }); child.stderr.on("data", chunk => { output += chunk; });
   await wait(async () => { try { return (await fetch(origin + "/api/health")).ok; } catch { return false; } }, "server health");
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch({ headless: true, ...(process.env.PINORY_BROWSER_QA_EXECUTABLE ? { executablePath: process.env.PINORY_BROWSER_QA_EXECUTABLE } : {}) });
   const desktop = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   await openGame(desktop);
   assert.equal(await page.locator(".mobile-app-host-controls").count(), 0);
@@ -222,11 +231,11 @@ try {
   assert.equal(await page.locator(".mobile-app-host-capsule button").count(), 2);
   const capsuleStyle = await page.locator(".mobile-app-host-capsule").evaluate(e => ({ border: getComputedStyle(e).borderWidth, blur: getComputedStyle(e).backdropFilter, background: getComputedStyle(e).backgroundColor }));
   assert.equal(capsuleStyle.border, "0px"); assert.match(capsuleStyle.blur, /blur/); assert.match(capsuleStyle.background, /0\.68\)/);
-  const workspaceButton = await page.getByRole("button", { name: "返回工作区", exact: true }).boundingBox();
-  await page.getByRole("button", { name: "返回工作区", exact: true }).click();
+  const capsuleButton = await page.getByRole("button", { name: "关闭应用", exact: true }).boundingBox();
+  await menu("返回工作区");
   await page.getByRole("button", { name: "进入全屏", exact: true }).waitFor();
   const immersiveEntry = await page.getByRole("button", { name: "进入全屏", exact: true }).boundingBox();
-  assert.deepEqual({ x: immersiveEntry.x, y: immersiveEntry.y, width: immersiveEntry.width, height: immersiveEntry.height }, { x: workspaceButton.x, y: workspaceButton.y, width: workspaceButton.width, height: workspaceButton.height });
+  assert.deepEqual({ x: immersiveEntry.x, y: immersiveEntry.y, width: immersiveEntry.width, height: immersiveEntry.height }, { x: capsuleButton.x, y: capsuleButton.y, width: capsuleButton.width, height: capsuleButton.height });
   await page.getByRole("button", { name: "进入全屏", exact: true }).click();
   await assertLayout("mobile-portrait");
   await game().getByRole("button", { name: "开始游戏", exact: true }).click();
@@ -245,7 +254,7 @@ try {
   await page.getByRole("button", { name: "更多选项", exact: true }).click();
   await wait(async () => await shell().getAttribute("data-paused") === "true", "host menu pauses game");
   const menuFrozen = await frozenCanvas(); await page.waitForTimeout(200); assert.equal(await frozenCanvas(), menuFrozen);
-  await page.getByRole("button", { name: "返回工作区", exact: true }).click();
+  await page.getByRole("menuitem", { name: "返回工作区", exact: true }).click();
   await wait(async () => await page.locator(".mobile-app-host-controls").count() === 0, "return to workspace");
   assert.equal(await (await page.locator('iframe[title="星环弹球"]').elementHandle()).contentFrame(), originalFrame);
   assert.ok(Number(await textScore()) >= 10);
@@ -255,7 +264,7 @@ try {
   await menu("浏览器全屏");
   await wait(() => page.evaluate(() => Boolean(document.fullscreenElement)), "browser fullscreen");
   assert.ok(await page.evaluate(() => document.fullscreenElement.classList.contains("mobile-app-immersive")));
-  await page.getByRole("button", { name: "返回工作区", exact: true }).click();
+  await menu("返回工作区");
   await wait(() => page.evaluate(() => !document.fullscreenElement), "fullscreen exit to workspace");
   await page.getByRole("button", { name: "进入全屏", exact: true }).click();
   await menu("应用信息");
@@ -295,12 +304,12 @@ try {
     await wait(async () => await shell().getAttribute("data-paused") === "true", "pause before close check");
   }
   const beforeClose = await progress();
-  await menu("关闭应用");
+  await closeFromCapsule();
   await page.getByRole("dialog", { name: "应用有未保存的修改", exact: true }).getByRole("button", { name: "返回应用", exact: true }).click();
   await page.waitForTimeout(200); assert.deepEqual(await progress(), beforeClose, "cancelling close keeps the paused game and remaining lives");
   assert.equal(await page.locator('iframe[title="星环弹球"]').count(), 1);
   assert.equal(await (await page.locator('iframe[title="星环弹球"]').elementHandle()).contentFrame(), originalFrame);
-  await menu("关闭应用");
+  await closeFromCapsule();
   await page.getByRole("dialog", { name: "应用有未保存的修改", exact: true }).getByRole("button", { name: "放弃并关闭", exact: true }).click();
   await wait(() => page.locator('iframe[title="星环弹球"]').count().then(n => n === 0), "confirmed close");
   check("Closing an active game asks for confirmation; cancel preserves playability; confirm closes");
@@ -324,7 +333,7 @@ try {
   await page.screenshot({ path: join(reportDir, "webkit-refreshed-fullscreen.png") });
   pixels = await canvasPixels();
   assert.ok(pixels.width > 0 && pixels.height > 0 && pixels.colorSamples > 100, `WebKit refreshed fullscreen canvas is blank: ${JSON.stringify(pixels)}`);
-  await page.getByRole("button", { name: "返回工作区", exact: true }).click({ noWaitAfter: true });
+  await menu("返回工作区");
   await wait(async () => await page.locator(".mobile-app-host-controls").count() === 0, "WebKit refreshed return to workspace");
   await page.waitForTimeout(100);
   pixels = await canvasPixels();
@@ -358,7 +367,7 @@ try {
   assert.equal(chat.width, 390); assert.equal(chat.height, 844);
   await page.locator(".app-chat-drawer").getByRole("button", { name: "审核", exact: true }).click();
   await page.locator(".app-aux-drawer").getByRole("button", { name: "隐藏右侧栏", exact: true }).click();
-  await page.getByRole("button", { name: "返回工作区", exact: true }).click();
+  await menu("返回工作区");
   assert.equal(await page.locator(".standalone-bottom-bar").isVisible(), true);
   await page.getByRole("button", { name: "进入全屏", exact: true }).click();
   await game().getByRole("button", { name: "开始游戏", exact: true }).click();

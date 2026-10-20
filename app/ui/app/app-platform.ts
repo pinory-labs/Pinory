@@ -15,17 +15,13 @@ export function currentLaunchId() { return location.pathname.match(/^\/launch\/(
 export function browserCapabilities(base: PlatformCapabilities): PlatformCapabilities {
   const result = structuredClone(base);
   const badgeSupported = "setAppBadge" in navigator;
-  const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
-  const permitted = !ios || typeof Notification !== "undefined" && Notification.permission === "granted";
-  result.capabilities.badge = { supported: badgeSupported, available: badgeSupported && permitted, reason: !badgeSupported ? "此浏览器不支持桌面角标" : !permitted ? "请先在提醒面板中开启桌面角标" : undefined };
+  result.capabilities.badge = { supported: badgeSupported, available: badgeSupported, reason: !badgeSupported ? "此浏览器不支持桌面角标" : undefined };
   result.capabilities.install = { supported: true, available: true, limits: { directPrompt: Boolean(installEvent && currentLaunchId()), requiresUserAction: true } };
   return result;
 }
 export async function updateBadge(count: number): Promise<BadgeResult> {
   const nav = navigator as Navigator & {setAppBadge?: (n:number) => Promise<void>; clearAppBadge?: () => Promise<void>};
   if (!nav.setAppBadge) return { status:"unsupported", reason:"此浏览器不支持桌面角标" };
-  const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
-  if (ios && (typeof Notification === "undefined" || Notification.permission !== "granted")) return {status:"not-enabled", reason:"尚未开启通知权限"};
   try { if (count) await nav.setAppBadge(count); else if (nav.clearAppBadge) await nav.clearAppBadge(); else await nav.setAppBadge(0); return {status:"updated"}; }
   catch (error) { return {status:"failed", reason: error instanceof Error ? error.message : String(error)}; }
 }

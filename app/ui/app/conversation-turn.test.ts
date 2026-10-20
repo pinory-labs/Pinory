@@ -115,7 +115,7 @@ test("aggregates model usage once for the whole turn", () => {
   ];
 
   const meta = buildConversationTurnProjection(messages).get("a2");
-  assert.deepEqual(meta?.usage, { input: 130, output: 30, cacheRead: 95, cacheWrite: 5 });
+  assert.deepEqual(meta?.usage, { input: 130, output: 30, cacheRead: 95, cacheWrite: 5, cacheStatus: "reported" });
   assert.equal(meta?.usageCalls, 2);
 });
 

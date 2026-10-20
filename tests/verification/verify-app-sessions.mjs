@@ -49,7 +49,7 @@ try {
   await wait(async () => { try { return (await fetch(origin + "/api/health")).ok; } catch { return false; } }, "server health");
   const registered = await post("/api/projects", { path: project, name: "App session regression" });
   const projectId = registered.project.id;
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch({ headless: true, ...(process.env.PINORY_BROWSER_QA_EXECUTABLE ? { executablePath: process.env.PINORY_BROWSER_QA_EXECUTABLE } : {}) });
   page = await browser.newPage({ viewport: { width: 1440, height: 1000 } }); page.setDefaultTimeout(20000);
   page.on("pageerror", error => errors.push(error.message));
   page.on("response", async response => {
@@ -87,7 +87,7 @@ try {
   const menu = page.getByRole("button", { name: "应用操作", exact: true });
   assert.equal(await menu.count(), 1);
   await menu.click();
-  assert.deepEqual(await page.getByRole("menuitem").allTextContents(), ["刷新界面", "重载应用", "应用信息"]);
+  assert.deepEqual(await page.getByRole("menuitem").allTextContents(), ["刷新界面", "重载应用", "应用信息", "添加到主屏幕"]);
   await page.getByRole("menuitem", { name: "应用信息" }).click();
   const detailsDialog = page.getByRole("dialog", { name: "应用信息" });
   await detailsDialog.waitFor();

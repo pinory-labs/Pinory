@@ -1,4 +1,5 @@
 import type { ChatMessage, ChatMessageBlock, ChatMessageUsage, MessagePage } from "./types";
+import { aggregateCacheStatus } from "../../shared/cache-usage.ts";
 
 export type ConversationTurnMeta = {
   key: string;
@@ -212,12 +213,14 @@ function aggregateUsage(messages: readonly ChatMessage[]): { value: ChatMessageU
   const seen = new Set<string>();
   let calls = 0;
   let cost = 0;
+  const usages: ChatMessageUsage[] = [];
 
   for (const message of messages) {
     if (!message.usage) continue;
     const identity = message.entryId || message.clientMessageId || message.id;
     if (seen.has(identity)) continue;
     seen.add(identity);
+    usages.push(message.usage);
     calls += 1;
     value.input += message.usage.input;
     value.output += message.usage.output;
@@ -227,6 +230,7 @@ function aggregateUsage(messages: readonly ChatMessage[]): { value: ChatMessageU
   }
 
   if (cost > 0) value.cost = { total: cost };
+  value.cacheStatus = aggregateCacheStatus(usages);
   return { value, calls };
 }
 
