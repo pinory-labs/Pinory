@@ -255,33 +255,71 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-release.ps1
 
 If plain `npm` or `node` fails with `Access is denied`, check whether it resolved to the Codex WindowsApps runtime instead of project Node.
 
-## NAS Update
+## Docker Image Build and NAS Update
 
-For routine NAS updates, use the fixed Pinory NAS entry point instead of manually
-creating and extracting the Docker release zip:
+Pinory has three separate steps. Build the image first, then update the NAS from
+the completed package. The build scripts only create a package; they do not
+restart the production container.
+
+### Recommended: build locally, then update the NAS
+
+The local build is the normal path. It uses the current committed Git revision,
+requires a clean worktree, and writes a package under `release/docker/`:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-nas.ps1
+$env:PINORY_WSL_EXE = "C:\Program Files\WSL\wsl.exe"
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-image.ps1 -PassThru
 ```
 
-`update-nas.ps1` uses `fnos`, `liuxuan`, and the existing deployment directory
-`/vol2/1000/docker/pinory` by default. The service and container
-are named `pinory`; the image is `pinory:<package version>`.
-It replaces the image, recreates only the Pinory service, and
-cleans unused Pinory images after verification. It does
-not pass `-MigrateExtensionData` and does not create user-data or image backup
-archives. The lower-level `deploy-nas.ps1` remains available for explicit
-maintenance and diagnostics.
+The command returns the package manifest path. Pass that manifest to the NAS
+updater:
 
-The script:
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-nas.ps1 `
+  -PackagePath "F:\Pinory\release\docker\<package>\manifest.json"
+```
+
+The package contains `image.tar.gz`, `source.tar.gz`, `manifest.json` and the
+build log. The source archive is the exact clean commit used for the image.
+Before replacing the running image, the updater copies that source archive and
+manifest to `/vol1/1000/code/pinory` by default. This is the NAS source backup;
+it is separate from user data and the runtime directory.
+
+### Alternative: build on the NAS data disk
+
+Use this when transferring a local image is inconvenient. The NAS builder uses
+`/vol2/1000/docker/pinory-build` by default, which must be on a data disk rather
+than the system disk. It builds in a private Docker daemon, applies no CPU or
+memory quota, and never changes the production Pinory container:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-image-nas.ps1 -PassThru
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-nas.ps1 `
+  -NasPackagePath "/vol2/1000/docker/pinory-build/packages/<package>"
+```
+
+Both build paths require a clean Git worktree and record the exact source commit
+in the image. Do not edit or rebuild from an uncommitted worktree.
+
+### What the NAS updater does
+
+`update-nas.ps1` uses `fnos` and the existing deployment directory
+`/vol2/1000/docker/pinory` by default. The service, container and image use the
+`pinory` name. It stages the package, backs up the committed source, loads the
+image, recreates only the Pinory service, and cleans unused Pinory images after
+verification. It does not migrate extension data unless
+`-MigrateExtensionData` is explicitly requested. The compatibility
+`deploy-nas.ps1` entry point forwards to this updater.
+
+The updater:
 
 - prefers a reachable private address resolved from `fnos.local`;
 - falls back to a reachable Tailscale address resolved from `fnos`;
-- archives the committed source, uploads it and verifies SHA-256 before building;
+- accepts a completed local package with `-PackagePath` or an existing NAS package with `-NasPackagePath`;
+- verifies package sizes, SHA-256 values, image metadata and the source commit before deployment;
 - permanently saves each source snapshot with its timestamp, commit and checksum in `/vol1/1000/code/pinory` (overridable with `NasSourceBackupDir`);
-- builds on the NAS from that verified snapshot, avoiding large local Docker exports and WSL disk requirements;
-- requires a clean Git worktree and records the exact source commit in the image;
-- for the optional local-build path, retries image uploads up to three times and verifies their byte size, SHA-256 and saved config digest before loading;
+- deploys only the exact committed source revision recorded in the package;
+- retries local package uploads up to three times and verifies their byte size and SHA-256 before loading;
 - uses `sudo` for Docker, source-backup storage and the deployment transaction;
 - forces recreation with `--no-build --pull never --force-recreate --no-deps`, so deployment cannot silently fetch another image or restart other services;
 - verifies the built/loaded image ID, changed container ID, source commit label, existing mounts, running container, `/app/docs/README.md`, internal `/api/health`, and served frontend asset hashes;
@@ -299,7 +337,8 @@ only for the current process:
 
 ```powershell
 $env:PINORY_NAS_PASSWORD = "<password>"
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-nas.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-nas.ps1 `
+  -PackagePath "F:\Pinory\release\docker\<package>\manifest.json"
 Remove-Item Env:PINORY_NAS_PASSWORD
 ```
 
@@ -321,19 +360,16 @@ the unchanged userdata directory inode, and restores the old path if validation
 fails. It refuses to merge into an existing destination.
 
 Source snapshots contain Git-tracked source, scripts and lockfiles, without
-userdata, runtime, node_modules or Git history. Each `.tar.gz` has a `.sha256`
-and a `.txt` with commit and UTC timestamp; extract it to recover that build's
-source. Snapshots remain even when a build fails. No automatic retention cleanup
-deletes them. `SkipBuild` reuses a previously built image without making a new
-source snapshot. For a local WSL build with the same NAS source-backup policy,
-call `deploy-nas.ps1` without `BuildOnNas`; the routine updater uses NAS builds.
+userdata, runtime, node_modules or Git history. Each package manifest records
+the commit, image identity and SHA-256 checksums. Snapshots remain even when a
+deployment fails; no automatic retention cleanup deletes them.
 
-The updater keeps WSL running throughout the operation so its temporary export
-and credentials survive between commands. It verifies the uploaded archive's
-SHA-256, the image config ID from the save manifest (compatible with classic and
-containerd image stores), source revision, recreated container, volume mappings,
-health endpoint, and served frontend assets. The source revision label is applied
-after stable OS dependencies so a new revision does not reinstall them.
+The local updater keeps WSL running throughout the operation so credentials and
+temporary staging files survive between commands. It verifies the image config
+ID from the save manifest (compatible with classic and containerd image stores),
+source revision, recreated container, volume mappings, health endpoint, and
+served frontend assets. The source revision label is applied after stable OS
+dependencies so a new revision does not reinstall them.
 
 ### Old image cleanup
 
@@ -460,8 +496,10 @@ Useful overrides:
 # This does not build, upload, load, or restart anything.
 powershell -File scripts\update-nas.ps1 -PreflightOnly
 
-# Use an explicit endpoint and an already-built image with the NAS compose tag.
-powershell -File scripts\update-nas.ps1 -NasEndpoint 192.168.1.37 -SkipBuild
+# Use an explicit endpoint with a completed local package.
+powershell -File scripts\update-nas.ps1 `
+  -NasEndpoint 192.168.1.37 `
+  -PackagePath "F:\Pinory\release\docker\<package>\manifest.json"
 
 # Clean old Pinory images without interrupting the running service.
 powershell -File scripts\update-nas.ps1 -CleanupOnly
@@ -477,8 +515,8 @@ leave user data untouched.
 
 `-PreflightOnly`, `-PreviewCleanup`, and `-CleanupOnly` are mutually exclusive and
 do not require a clean source worktree, build an image, upload an archive, load an
-image, or restart a container. Actual updates, including `-SkipBuild`, require a
-clean worktree and an image revision matching the checked-out commit.
+image, or restart a container. Actual updates require either `-PackagePath` or
+`-NasPackagePath`; the package revision must match its recorded source commit.
 
 `fnos` can resolve differently between Windows and WSL when Tailscale or a VPN
 is active. The script resolves candidates on Windows, probes SSH, prefers LAN,
@@ -501,17 +539,18 @@ runtime/
 docker-compose.yml
 ```
 
-To update the image, extract the Docker release zip locally and replace only:
+To update the image manually, copy a completed package to the NAS and replace
+only:
 
 ```text
-pinory-v<version>.tar
+image.tar.gz
 ```
 
 Then load and restart the compose project on the NAS:
 
 ```bash
 cd /vol2/1000/docker/pinory
-docker load -i pinory-v<version>.tar
+gzip -dc /path/to/image.tar.gz | docker load
 docker compose up -d --no-build --pull never --force-recreate --no-deps pinory
 ```
 
