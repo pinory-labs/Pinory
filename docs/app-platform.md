@@ -47,6 +47,14 @@ html, body, #app { width: 100%; height: 100%; margin: 0; }
 
 App 是否进入手机沉浸视图由清单的 `presentation.mobile` 决定：`workspace` 保留工作区，`mobile-immersive` 隐藏工作区导航并显示宿主胶囊。它不决定 iframe 是否铺满；铺满与安全布局仍由 `presentation.layout` 单独控制。生命周期事件可用于在页面被遮挡或切到后台时暂停动画和计时器，恢复时重新读取最新布局。
 
+### 滚动与触摸
+
+宿主在加载所有 App 页面时统一注入滚动边界样式，默认对文档及内部滚动容器设置 `overscroll-behavior: none`，禁止边界橡皮回弹和滚动接力（内部列表滚到底后继续带动外层页面）。这项默认规则不区分铺满与安全布局，不依赖 App SDK，也覆盖后续动态添加的容器；已有 App 无需重新打包。
+
+这项边界行为依赖浏览器支持 `overscroll-behavior`；不支持时，浏览器会忽略该属性，仍使用原生边界行为。
+
+页面、列表、横向区域和输入框仍可正常滚动。宿主不统一设置 `overflow: hidden`、`touch-action: none` 或拦截所有触摸移动事件。游戏画布等需要独占手势的区域由 App 自行处理，例如仅对画布设置 `touch-action: none`。确需改变内部容器的滚动接力方式时，App 可用自己的 CSS 显式覆盖该容器的 `overscroll-behavior` 默认值。
+
 ### 打开、分享和安装
 
 - `client.openApp({ packageId, viewId, data? })` 打开另一个 App。

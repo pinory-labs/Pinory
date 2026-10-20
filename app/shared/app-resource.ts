@@ -26,6 +26,11 @@ export function renderAppResource(html: string, baseUrl: string, metadata: { csp
   // injected after the resource head and uses a high-specificity important
   // rule. It prevents focus zoom while leaving image zoom gestures available.
   const mobileInputZoomGuard = `<style id="pinory-mobile-input-zoom-guard">@media (max-width: 980px) and (pointer: coarse), (max-width: 980px) and (hover: none) { html body :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) { font-size: 16px !important; -webkit-text-size-adjust: 100%; } }</style>`;
+  // Host styles cannot cross the sandbox. Apply the same boundary policy to
+  // each App's root and nested scrollers, including content added later.
+  // This leaves scrolling and touch gestures intact; explicitly authored App
+  // policies can override this zero-specificity default.
+  const scrollBoundary = `<style id="pinory-app-scroll-boundary">:where(*) { overscroll-behavior: none; }</style>`;
   // Host-selected asset base and policy must precede package markup. Nonces
   // allow bundled inline modules without opening arbitrary inline execution.
   const content = html
@@ -34,7 +39,7 @@ export function renderAppResource(html: string, baseUrl: string, metadata: { csp
     .replace(/<script\b([^>]*)>/gi, (_, attrs: string) => `<script${attrs.replace(/\snonce\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")} nonce="${nonce}">`);
   if (/<head(?:\s[^>]*)?>/i.test(content)) {
     const withPrefix = content.replace(/<head(?:\s[^>]*)?>/i, head => `${head}${prefix}`);
-    return withPrefix.replace(/<\/head>/i, `${mobileInputZoomGuard}</head>`);
+    return withPrefix.replace(/<\/head>/i, `${scrollBoundary}${mobileInputZoomGuard}</head>`);
   }
-  return `<!doctype html><html><head>${prefix}${mobileInputZoomGuard}</head><body>${content}</body></html>`;
+  return `<!doctype html><html><head>${prefix}${scrollBoundary}${mobileInputZoomGuard}</head><body>${content}</body></html>`;
 }
