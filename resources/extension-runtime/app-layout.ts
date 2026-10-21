@@ -1,5 +1,7 @@
 import type { AppLayout } from "./platform-contract.ts";
-/** Apply host measurements once; do not add env(safe-area-inset-*) again. */
+/** Apply host measurements once; do not add env(safe-area-inset-*) again.
+ * usableRect already accounts for clipping. Do not subtract keyboard.height
+ * from it, or subtract keyboard height from an already resized iframe. */
 export function applyAppLayout(layout: AppLayout, element: HTMLElement = document.documentElement) {
   const values = {
     width: layout.width, height: layout.height,

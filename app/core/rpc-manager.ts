@@ -9,6 +9,8 @@ import {
   createAgentSessionServices,
   createBashToolDefinition,
   createPowerShellToolDefinition,
+  createReadToolDefinition,
+  createLsToolDefinition,
   SessionManager,
   SettingsManager,
   stripFrontmatter,
@@ -16,7 +18,6 @@ import {
   type BashOperations
 } from "@earendil-works/pi-coding-agent";
 import { type ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { clampChatThinkingLevel } from "../shared/chat-protocol-defaults.ts";
 import {
   agentDir,
   sessionDir
@@ -35,10 +36,14 @@ import { hasActiveMediaTaskForSession } from "./media-task-registry.ts";
 import { notifySessionRuntimeEvent } from "./session-events.ts";
 import { cancelUserWaits } from "./user-wait.ts";
 import { installModelStreamGuard } from "./model-stream-guard.ts";
+import { installInputBudgetPolicy, getInputBudget } from "./input-budget.ts";
+import { compactionErrorMessage } from "../shared/compaction-errors.ts";
 import { installLargeToolResultPruning, type HistoricalToolResultPruneStats } from "./context-pruning.ts";
 import { archiveHistoricalToolText } from "./context-pruning-artifacts.ts";
 import { installConfiguredChatAdapters, refreshConfiguredChatAdapters } from "./chat-provider-adapters.ts";
 import { registerConfiguredVirtualModels } from "./model-routing.ts";
+import { sessionEditingState, setMessageBookmark } from "./session-editing.ts";
+import { notifySessionFileChanged } from "./session-events.ts";
 import type { ModelConfigChange } from './model-config-changes.ts';
 import { isCapabilityToolEnabledInProject, readProjectRuntimeSettings } from './project-settings.ts';
 import type { UiModelCapabilityKind } from './model-config.ts';
@@ -46,7 +51,7 @@ import { deferredMcpToolNames } from "./mcp-plan.ts";
 import { createPinoryBashOperations } from "./security/pi-bash.ts";
 import { pathKey } from "./path-utils.ts";
 import { isValidExtensionIdentity } from "../../resources/extension-runtime/extension-data.ts";
-import { piCompactionDefaults, readPinoryCompactionSettings, resolveCompactionSettings } from "./compaction-settings.ts";
+import { DEFAULT_COMPACTION_SETTINGS } from "@earendil-works/pi-coding-agent";
 import { getCompactionRuntimeState } from "./pi-extensions/compaction/index.ts";
 import type { JsonValue, RpcCommand } from "./types.ts";
 import type { AgentSessionLike } from "./pi-types.ts";
@@ -193,6 +198,9 @@ export class AgentSessionWrapper {
   }
 
   private emitEvent(event: AgentEvent): void {
+    if ((event.type === "compaction_end" || event.type === "auto_compaction_end") && typeof event.errorMessage === "string") {
+      event = { ...event, errorMessage: compactionErrorMessage(event.errorMessage) };
+    }
     notifySessionRuntimeEvent({ sessionId: this.sessionId, event });
     for (const listener of this.listeners) listener(event);
   }
@@ -288,7 +296,6 @@ export class AgentSessionWrapper {
         await this.ensurePromptTarget(typedCommand.targetId);
         await this.applyPromptModelSelection(typedCommand);
         if (thinkingLevel !== undefined) this.setThinkingLevel(thinkingLevel);
-        this.clampCurrentThinkingLevel();
         this.prunePromptHistoryImages(true);
         const promptMessage = this.prepareCapabilityPrompt(typedCommand);
         this.queueClientMessage(typedCommand);
@@ -319,7 +326,6 @@ export class AgentSessionWrapper {
       }
       case "steer":
         if (typedCommand.compressOldToolResults !== undefined) this.setContextPruning(typedCommand.compressOldToolResults === true);
-        this.clampCurrentThinkingLevel();
         this.prunePromptHistoryImages();
         this.queueClientMessage(typedCommand);
         try {
@@ -331,7 +337,6 @@ export class AgentSessionWrapper {
         return null;
       case "follow_up":
         if (typedCommand.compressOldToolResults !== undefined) this.setContextPruning(typedCommand.compressOldToolResults === true);
-        this.clampCurrentThinkingLevel();
         this.prunePromptHistoryImages();
         this.queueClientMessage(typedCommand);
         try {
@@ -354,7 +359,6 @@ export class AgentSessionWrapper {
         const model = this.inner.modelRuntime.getModel(typedCommand.provider, typedCommand.modelId);
         if (!model) throw new Error(`Model not found: ${typedCommand.provider}/${typedCommand.modelId}`);
         await this.inner.setModel(model);
-        this.clampCurrentThinkingLevel();
         return cloneToJsonValue(model);
       }
       case "cycle_model":
@@ -371,7 +375,8 @@ export class AgentSessionWrapper {
         this.inner.setFollowUpMode(typedCommand.mode);
         return null;
       case "compact":
-        return cloneToJsonValue(await this.inner.compact(typedCommand.customInstructions));
+        try { return cloneToJsonValue(await this.inner.compact(typedCommand.customInstructions)); }
+        catch (error) { throw new Error(compactionErrorMessage(error instanceof Error ? error.message : String(error)), { cause: error }); }
       case "abort_compaction":
         this.inner.abortCompaction();
         return null;
@@ -424,12 +429,22 @@ export class AgentSessionWrapper {
         return { cancelled: false, newSessionId };
       }
       case "navigate_tree": {
-        const result = await this.inner.navigateTree(typedCommand.targetId, {});
+        if (!this.inner.isIdle) throw new Error("请等待当前操作结束后再切换分支");
+        const result = await this.inner.navigateTree(typedCommand.targetId, { summarize: typedCommand.summarize === true, customInstructions: typedCommand.customInstructions });
         if (!result.cancelled) this.reportContextPruning(null);
         return cloneToJsonValue({
           ...result,
           leafId: this.inner.sessionManager.getLeafId()
         });
+      }
+      case "abort_branch_summary":
+        this.inner.abortBranchSummary();
+        return null;
+      case "set_message_bookmark": {
+        if (!this.inner.isIdle) throw new Error("请等待当前操作结束后再调整消息");
+        setMessageBookmark(this.inner.sessionManager, typedCommand.entryId, typedCommand.label);
+        notifySessionFileChanged({ sessionId: this.sessionId, reason: "file" });
+        return cloneToJsonValue({ ...sessionEditingState(this.inner.sessionManager), leafId: this.inner.sessionManager.getLeafId() });
       }
       case "clone": {
         const sessionManager = this.inner.sessionManager;
@@ -503,12 +518,7 @@ export class AgentSessionWrapper {
   }
 
   private setThinkingLevel(level: ThinkingLevel): void {
-    const clampedLevel = this.clampThinkingLevel(level);
-    this.inner.setThinkingLevel(clampedLevel);
-    const model = this.inner.model as { compat?: { thinkingFormat?: string } } | undefined;
-    if (clampedLevel === "xhigh" && model?.compat?.thinkingFormat === "deepseek" && this.inner.agent?.state) {
-      this.inner.agent.state.thinkingLevel = "xhigh";
-    }
+    this.inner.setThinkingLevel(level);
   }
 
   private prepareCapabilityPrompt(command: PromptCommand): string {
@@ -534,13 +544,6 @@ export class AgentSessionWrapper {
     return [...skillBlocks, command.message].filter(Boolean).join("\n\n");
   }
 
-  private clampCurrentThinkingLevel(): void {
-    const currentLevel = readThinkingLevel(this.inner.thinkingLevel);
-    const clampedLevel = this.clampThinkingLevel(currentLevel);
-    if (clampedLevel !== currentLevel) {
-      this.inner.setThinkingLevel(clampedLevel);
-    }
-  }
 
   private async ensurePromptTarget(targetId: string | null | undefined): Promise<void> {
     if (!targetId || this.inner.sessionManager.getLeafId() === targetId) return;
@@ -572,10 +575,6 @@ export class AgentSessionWrapper {
     return { promise, dispose: () => unsubscribe() };
   }
 
-  private clampThinkingLevel(level: ThinkingLevel): ThinkingLevel {
-    const model = this.inner.model;
-    return model ? (model.reasoning ? clampChatThinkingLevel(model.thinkingLevelMap, level) : "off") : level;
-  }
 }
 
 // ============================================================================
@@ -681,7 +680,12 @@ export async function startRpcSession(
   const starting = (async () => {
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: true });
     // Host background requests are opt-in; Pi 1.0 otherwise warms caches with model calls.
-    settingsManager.getCacheWarmingMode = () => "off";
+    const reloadSettings = settingsManager.reload.bind(settingsManager);
+    settingsManager.reload = async () => {
+      await reloadSettings();
+      settingsManager.applyOverrides({ cacheWarming: "off" });
+    };
+    settingsManager.applyOverrides({ cacheWarming: "off" });
     const resourceLoaderOptions = await createPinoryResourceOptions({
       cwd,
       agentDir,
@@ -714,6 +718,8 @@ export async function startRpcSession(
       sessionManager,
       ...(initialTools !== undefined ? { tools: initialTools } : {}),
       customTools: [
+        { ...createReadToolDefinition(cwd), executionMode: "parallel" },
+        { ...createLsToolDefinition(cwd), executionMode: "parallel" },
         ...createManagedSearchTools(cwd),
         createBashToolDefinition(cwd, { operations: bashOperations }),
         createPowerShellToolDefinition(cwd, { operations: powershellOperations })
@@ -721,6 +727,7 @@ export async function startRpcSession(
     });
     const typedInner = inner as AgentSessionLike;
     installModelStreamGuard(typedInner);
+    installInputBudgetPolicy(typedInner, services.modelRuntime);
     await typedInner.bindExtensions({});
 
     if (toolNames && toolNames.length > 0) {
@@ -753,14 +760,11 @@ function preparePinoryEnvironment(cwd: string): void {
 function getSessionState(session: AgentSession, contextPruning: HistoricalToolResultPruneStats | null = null): JsonValue {
   const sessionStats = session.getSessionStats();
   const contextUsage = sessionStats.contextUsage;
-  const sessionManager = session.sessionManager;
-  const cwd = sessionManager?.getCwd?.() ?? process.cwd();
-  const compaction = session.settingsManager
-    ? resolveCompactionSettings(session.settingsManager, cwd, agentDir, session.model)
-    : { ...piCompactionDefaults, ...readPinoryCompactionSettings(cwd, agentDir) };
+  const compaction = session.settingsManager?.getCompactionSettings(session.model) ?? DEFAULT_COMPACTION_SETTINGS;
   const compactionRuntime = getCompactionRuntimeState(session.sessionId);
   return {
     model: cloneToJsonValue(session.model),
+    routedModel: session.routedModel ? cloneToJsonValue(session.routedModel) : null,
     thinkingLevel: session.thinkingLevel,
     contextPruning,
     isStreaming: session.isStreaming,
@@ -776,11 +780,9 @@ function getSessionState(session: AgentSession, contextPruning: HistoricalToolRe
       enabled: compaction.enabled,
       reserveTokens: compaction.reserveTokens,
       keepRecentTokens: compaction.keepRecentTokens,
-      actualTriggerTokens: contextUsage ? Math.max(0, contextUsage.contextWindow - compaction.reserveTokens) : null,
+      physicalTriggerTokens: contextUsage ? Math.max(0, contextUsage.contextWindow - compaction.reserveTokens) : null,
+      inputTokenLimit: session.model ? getInputBudget(session.modelRuntime, session.model) ?? null : null,
       contextWindow: contextUsage?.contextWindow ?? null,
-      failureCooldownMs: compaction.failureCooldownMs,
-      maxConsecutiveFailures: compaction.maxConsecutiveFailures,
-      maxConsecutiveInvalid: compaction.maxConsecutiveInvalid,
       consecutiveFailures: compactionRuntime.consecutiveFailures,
       consecutiveInvalid: compactionRuntime.consecutiveInvalid,
       autoPaused: compactionRuntime.paused,

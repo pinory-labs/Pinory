@@ -1,6 +1,6 @@
 {
   "id": "pinory-polyglot-example", "name": "多语言示例", "version": "1.0.0",
-  "directoryAccess": "data", "dataScopes": ["project"], "runtimeEntries": [],
+  "dataScopes": ["project"], "runtimeEntries": [],
   "files": ["./worker.py", "./bin"],
   "mcp": { "servers": { "main": {
     "transport": "streamable-http", "protocolVersion": "2026-07-28",

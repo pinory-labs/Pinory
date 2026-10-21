@@ -22,6 +22,8 @@ import { createAppRuntimeLifecycle, type AppRuntimeLifecycleContext, type AppRun
 import MobileAppHostControls from "./MobileAppHostControls.vue";
 import AppFileDialog, { type FileDialogRequest } from "./AppFileDialog.vue";
 import { measureAppLayout } from "../../shared/app-layout";
+import { observeHostKeyboard, readHostKeyboardState } from "../app/keyboard-state";
+import { AppEventUnavailable, watchAppEventChannel } from "../app/app-events";
 import { browserCapabilities, registerAppBack, appBackStates, launchDialog } from "../app/app-platform";
 import type { AppOpenTarget, PlatformCapabilities, PlatformFile } from "../../../resources/extension-runtime/platform-contract";
 const props = defineProps<{ connection: AppConnection; projectId: string; projectPath: string; sessionId?: string; sessionPending?: boolean; navigation?: Record<string, unknown>; dark?: boolean; active?: boolean; refreshKey?: number; unavailable?: boolean; operationError?: string; transition?: "refresh" | "reload"; platform?: "desktop" | "mobile"; presentation?: AppPresentation; runtime?: AppRuntimeDeclaration; mobileImmersive?: boolean; overlayOpen?: boolean; menuOpen?: boolean; dirty?: boolean; fileDeliveries?: AppFileDelivery[]; openTarget?: (target: AppOpenTarget) => Promise<void>; openAgent?: (sessionId?: string) => Promise<void>; openFileHandoff?: (value: AppFileHandoffOpen, signal: AbortSignal) => Promise<void>; requestDisplayMode?: (mode: "inline" | "fullscreen") => Promise<"inline" | "fullscreen"> }>();
@@ -148,7 +150,7 @@ function viewportContext() {
     safeArea: {top: readInset("--ui-safe-top"), right: readInset("--ui-safe-right"), bottom: readInset("--ui-safe-bottom"), left: readInset("--ui-safe-left")},
     capsule: capsule ? { x: capsule.x, y: capsule.y - 9, width: capsule.width, height: capsule.height + 18 } : undefined,
     visible: visible ? { x: visible.offsetLeft, y: visible.offsetTop, width: visible.width, height: visible.height } : undefined,
-    dpr: window.devicePixelRatio, mode: props.presentation?.layout === "safe" ? "safe" : "immersive" });
+    keyboard: readHostKeyboardState(), dpr: window.devicePixelRatio, mode: props.presentation?.layout === "safe" ? "safe" : "immersive" });
 }
 function updateSafeFrame() {
   const surface = hostSurface.value?.getBoundingClientRect();
@@ -213,9 +215,10 @@ async function api(route: string, body: unknown = {}, signal?: AbortSignal) {
   if (!response.ok) { if (response.status === 410) invalidate(value.error); throw new Error(value.error ?? `HTTP ${response.status}`); }
   return value;
 }
-async function publishTools() {
-  const tools = bridge!.getAppCapabilities()?.tools ? (await bridge!.listTools({})).tools : [];
-  await api("ui", { tools });
+async function publishTools(signal?: AbortSignal) {
+  const tools = bridge!.getAppCapabilities()?.tools ? (await bridge!.listTools({}, { signal })).tools : [];
+  signal?.throwIfAborted();
+  await api("ui", { tools }, signal);
 }
 async function openSharedFile(body: Record<string, unknown>, signal: AbortSignal) {
   if (!props.openFileHandoff) throw new Error("宿主暂不支持打开分享文件");
@@ -272,29 +275,20 @@ async function watchEvents() {
   while (mounted && !invalidated.value && !expectedInvalidation) {
     const stream = new AbortController();
     try {
-      const response = await fetch("/api/apps/events", { headers: { "x-pinory-app-connection": props.connection.token }, signal: AbortSignal.any([controller.signal, stream.signal]) });
-      if (response.status === 410) {
-        if (props.transition) return;
-        invalidate("应用连接已失效"); return;
-      }
-      if (!response.ok || !response.body) throw new Error("App event stream unavailable");
-      await publishTools();
-      const resources = props.connection.definition.connection === "page" ? { resources: [] } : await api("mcp", { method: "resources/list", params: {} });
-      for (const resource of resources.resources) if (!resource.uri.startsWith("ui://")) await consume({ type: "notification", notification: { method: "notifications/resources/updated", params: { uri: resource.uri } } });
-      error.value = ""; reconnecting.value = false; retry = 500;
-      const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = "";
-      for (;;) { const chunk = await reader.read(); if (chunk.done) throw new Error("App stream disconnected"); buffer += decoder.decode(chunk.value, { stream: true });
-        const messages = buffer.split("\n\n"); buffer = messages.pop() ?? "";
-        for (const message of messages) {
-          const line = message.split("\n").find(item => item.startsWith("data: "));
-          if (!line) continue;
-          const event = JSON.parse(line.slice(6)) as AppHostEvent;
+      await watchAppEventChannel({ token: props.connection.token, signal: AbortSignal.any([controller.signal, stream.signal]),
+        connected: async signal => {
+          await publishTools(signal);
+          const resources = props.connection.definition.connection === "page" ? { resources: [] } : await api("mcp", { method: "resources/list", params: {} }, signal);
+          for (const resource of resources.resources) if (!resource.uri.startsWith("ui://")) await consume({ type: "notification", notification: { method: "notifications/resources/updated", params: { uri: resource.uri } } });
+          signal.throwIfAborted();
+          error.value = ""; reconnecting.value = false; retry = 500;
+        }, event: event => {
           if (event.type === "invalidated" && props.transition) expectedInvalidation = true;
           void consume(event).catch(caught => { error.value = String(caught); });
-        }
-      }
+        } });
     } catch (caught) {
       if (!mounted || controller.signal.aborted || expectedInvalidation || props.transition) return;
+      if (caught instanceof AppEventUnavailable) { invalidate(caught.message); return; }
       reconnecting.value = true; error.value = caught instanceof Error ? caught.message : String(caught);
     } finally {
       stream.abort();
@@ -447,17 +441,13 @@ watch(() => props.active, active => { if (!active) void exitBrowserFullscreen();
 watch(() => [showMobileControls.value, props.presentation?.layout], () => { void nextTick(() => { updateSafeFrame(); void nextTick(refreshHostContext); }); });
 onMounted(() => {
   const update = () => { updateSafeFrame(); void nextTick(refreshHostContext); };
+  const stopKeyboard = observeHostKeyboard(frame.value!, update);
   update();
-  window.addEventListener("resize", update);
-  window.addEventListener("orientationchange", update);
-  window.visualViewport?.addEventListener("resize", update);
-  window.visualViewport?.addEventListener("scroll", update);
-  document.addEventListener("visibilitychange", update);
   document.addEventListener("fullscreenchange", onFullscreenChange);
   const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(update);
   if (hostSurface.value) observer?.observe(hostSurface.value);
   if (frame.value) observer?.observe(frame.value);
-  removeHostListeners = () => { observer?.disconnect(); window.removeEventListener("resize", update); window.removeEventListener("orientationchange", update); window.visualViewport?.removeEventListener("resize", update); window.visualViewport?.removeEventListener("scroll", update); document.removeEventListener("visibilitychange", update); document.removeEventListener("fullscreenchange", onFullscreenChange); };
+  removeHostListeners = () => { stopKeyboard(); observer?.disconnect(); document.removeEventListener("fullscreenchange", onFullscreenChange); };
   void mount().catch(caught => {
     error.value = caught instanceof Error ? caught.message : String(caught);
     fileBridgeError.value = new Error(`目标应用打开失败：${error.value}`);

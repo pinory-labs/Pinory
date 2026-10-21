@@ -4,7 +4,7 @@ import type { AppDeclaration, AppManifest, AppRuntimeCapability } from "../../sh
 import { readConfigHints, readConfigPanel } from "../extension-settings.ts";
 import { parseExtensionManifest } from "../plugin-manifest.ts";
 import { resolveExtensionPanelEntry, resolveExtensionRuntimeEntry } from "../extension-assets.ts";
-import { defaultDirectoryAccessScope, isDirectoryAccessScope, normalizeExtensionDataScopes } from "../../shared/extension-scope.ts";
+import { normalizeExtensionDataScopes } from "../../shared/extension-scope.ts";
 import { checkAppSchema } from "./validation.ts";
 import { PLATFORM_CAPABILITIES } from "../../../resources/extension-runtime/platform-contract.ts";
 import { resolveExtensionPanelAsset } from "../extension-assets.ts";
@@ -44,7 +44,6 @@ export function readAppDeclarations(value: unknown): AppManifest["apps"] {
     if ((typeof item.entry !== "string" || !/^(?:\.\/)?[a-zA-Z0-9_./-]+\.html?$/.test(item.entry)
       || item.entry.split("/").includes("..") || item.entry.startsWith("/"))) throw new Error(`App ${id}: invalid HTML entry`);
     if (item.instanceScope !== "project" && item.instanceScope !== "global") throw new Error(`App ${id}: invalid instanceScope`);
-    if (item.directoryAccess !== undefined && !isDirectoryAccessScope(item.directoryAccess)) throw new Error(`App ${id}: invalid directoryAccess`);
     if (item.dataScopes !== undefined && (!Array.isArray(item.dataScopes) || item.dataScopes.some(scope => !["project", "global", "system"].includes(scope as string)))) throw new Error(`App ${id}: invalid dataScopes`);
     let runtime: AppDeclaration["runtime"];
     if (item.runtime !== undefined) {
@@ -81,7 +80,6 @@ export function readAppDeclarations(value: unknown): AppManifest["apps"] {
     return { id, label: item.label.trim(), icon: item.icon as AppDeclaration["icon"], entry: item.entry as string,
       connection: item.connection as AppDeclaration["connection"], iconAsset: item.iconAsset as string | undefined, hostCapabilities,
       server: typeof item.server === "string" ? item.server : "", resourceUri: typeof item.resourceUri === "string" ? item.resourceUri : "", instanceScope: item.instanceScope, acceptsFiles: item.acceptsFiles === true,
-      directoryAccess: (item.directoryAccess as AppDeclaration["directoryAccess"] | undefined) ?? defaultDirectoryAccessScope,
       dataScopes: normalizeExtensionDataScopes(item.dataScopes), presentation, runtime };
   });
 }
@@ -93,15 +91,11 @@ export function readAppManifest(directory: string): AppManifest {
   const raw = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid App manifest");
   const id = appSegment(raw.id);
-  if (raw.directoryAccess !== undefined && !isDirectoryAccessScope(raw.directoryAccess)) throw new Error("Invalid App package directoryAccess");
   if (raw.dataScopes !== undefined && (!Array.isArray(raw.dataScopes) || raw.dataScopes.some((scope: unknown) => !["project", "global", "system"].includes(String(scope))))) throw new Error("Invalid App package dataScopes");
-  const directoryAccess = raw.directoryAccess ?? defaultDirectoryAccessScope;
   const dataScopes = normalizeExtensionDataScopes(raw.dataScopes);
-  const declarations = Array.isArray(raw.apps) ? raw.apps.map((item: Record<string, unknown>) => ({ ...item, directoryAccess: item?.directoryAccess ?? directoryAccess, dataScopes: item?.dataScopes ?? dataScopes })) : raw.apps;
+  const declarations = Array.isArray(raw.apps) ? raw.apps.map((item: Record<string, unknown>) => ({ ...item, dataScopes: item?.dataScopes ?? dataScopes })) : raw.apps;
   const apps = readAppDeclarations(declarations);
-  const directoryOrder = ["data", "project", "unrestricted"];
-  if (apps.some(app => directoryOrder.indexOf(app.directoryAccess) > directoryOrder.indexOf(directoryAccess)
-    || app.dataScopes?.some(scope => !dataScopes.includes(scope)))) throw new Error("App views cannot expand package directory or data scopes");
+  if (apps.some(app => app.dataScopes?.some(scope => !dataScopes.includes(scope)))) throw new Error("App views cannot expand package data scopes");
   if (!apps.length) throw new Error("app.json must declare at least one App view");
   const skills = Array.isArray(raw.skills) ? raw.skills : [];
   if (skills.some((entry: unknown) => typeof entry !== "string" || entry.includes(":") || entry.startsWith("/") || entry.includes("\\") || entry.split("/").includes(".."))) throw new Error("Invalid App Skill path");
@@ -123,5 +117,5 @@ export function readAppManifest(directory: string): AppManifest {
   }
   for (const app of apps) { resolveExtensionPanelEntry(directory, app.entry); if (app.iconAsset) resolveExtensionPanelAsset(directory, app.entry, app.iconAsset); }
   return { ...shared, format: "app", id, name: typeof raw.name === "string" ? raw.name : id, description: typeof raw.description === "string" ? raw.description : undefined,
-    version: typeof raw.version === "string" ? raw.version : undefined, apps, skills, directoryAccess, dataScopes, configSchema: raw.configSchema, uiHints: readConfigHints(raw.uiHints), configPanel };
+    version: typeof raw.version === "string" ? raw.version : undefined, apps, skills, dataScopes, configSchema: raw.configSchema, uiHints: readConfigHints(raw.uiHints), configPanel };
 }

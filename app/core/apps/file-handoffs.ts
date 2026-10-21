@@ -5,6 +5,8 @@ import { discoverApps } from "./registry.ts";
 import type { AppDefinition } from "../../shared/apps.ts";
 import { isSameOrInsideDirectory } from "../path-utils.ts";
 import { contentType } from "../../../resources/extension-runtime/http.ts";
+import { createExtensionAuthorizer } from "../extension-authorization.ts";
+import { agentDir } from "../paths.ts";
 
 export const fileHandoffMaxBytes = 15 * 1024 * 1024;
 const fileHandoffTtlMs = 5 * 60_000;
@@ -33,15 +35,12 @@ export function fileHandoffTargets(options: {
   origin: "project" | "outside";
 }): FileHandoffTarget[] {
   cleanupExpired();
-  if (options.origin === "project" && options.source.directoryAccess === "data") {
-    throw new Error("此应用没有读取项目文件的权限");
-  }
   return discoverApps(options.projectDir).filter(target => target.enabled && target.available
     && target.acceptsFiles && target.key !== options.source.key)
     .map(({ key, label, icon }) => ({ key, label, icon }));
 }
 
-export function createFileHandoff(options: {
+export async function createFileHandoff(options: {
   projectDir: string;
   source: AppDefinition;
   sourceInstanceId: string;
@@ -51,13 +50,21 @@ export function createFileHandoff(options: {
   mimeType?: string;
   path?: string;
   contentBase64?: string;
-}): { id: string; name: string; mimeType: string; size: number; expiresAt: number } {
+  signal?: AbortSignal;
+}): Promise<{ id: string; name: string; mimeType: string; size: number; expiresAt: number }> {
   const name = normalizeName(options.name);
   const mimeType = normalizeMimeType(options.mimeType || contentType(options.path || name).split(";")[0]);
   const target = fileHandoffTargets(options).find(item => item.key === options.targetKey);
   if (!target) throw new Error("The selected App cannot open this file or lacks access permission");
+  const approvedPath = options.origin === "project" ? resolveProjectFilePath(options.projectDir, options.path) : undefined;
+  if (approvedPath) {
+    const authorize = createExtensionAuthorizer({ cwd: options.projectDir, agentDir, extensionKind: "app", extensionId: options.source.packageId });
+    await authorize({ projectDir: options.projectDir, source: "app", capability: "file-read", resourceKind: "path", resource: approvedPath,
+      operation: "app.fileHandoff.read", summary: `Share project file ${name} with another App`, signal: options.signal });
+  }
+  options.signal?.throwIfAborted();
   const bytes = options.origin === "project"
-    ? readProjectFile(options.projectDir, options.path)
+    ? readProjectFile(options.projectDir, options.path, approvedPath)
     : decodeOutsideFile(options.contentBase64);
   if (bytes.length > fileHandoffMaxBytes) throw new Error("The file exceeds the 15 MB handoff limit");
   cleanupExpired();
@@ -93,7 +100,7 @@ export function releaseFileHandoff(id: string, sourceInstanceId: string, project
   handoffs.delete(id);
 }
 
-function readProjectFile(projectDir: string, value?: string): Buffer {
+function resolveProjectFilePath(projectDir: string, value?: string): string {
   if (typeof value !== "string" || !value.trim() || isAbsolute(value) || value.split(/[\\/]/).some(part => part === "..")) {
     throw new Error("Invalid project file path");
   }
@@ -102,6 +109,12 @@ function readProjectFile(projectDir: string, value?: string): Buffer {
   if (!isSameOrInsideDirectory(root, actual)) throw new Error("Project file path escapes the project directory");
   const stats = statSync(actual);
   if (!stats.isFile() || stats.size > fileHandoffMaxBytes) throw new Error("Not a regular file or file exceeds 15 MB");
+  return actual;
+}
+
+function readProjectFile(projectDir: string, value: string | undefined, approvedPath?: string): Buffer {
+  const actual = resolveProjectFilePath(projectDir, value);
+  if (approvedPath && actual !== approvedPath) throw new Error("Project file changed while waiting for permission");
   return readFileSync(actual);
 }
 

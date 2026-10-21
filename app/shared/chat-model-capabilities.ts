@@ -7,7 +7,8 @@ export type ChatModelMetadata = {
   mandatoryReasoning?: boolean;
   contextWindow?: number;
   maxTokens?: number;
-  cost?: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  cost?: { input: number; output: number; cacheRead: number; cacheWrite: number;
+    tiers?: { inputTokensAbove: number; input: number; output: number; cacheRead: number; cacheWrite: number }[] };
   source?: 'live' | 'builtin' | 'cache';
 };
 const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};

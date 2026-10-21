@@ -3,7 +3,7 @@ import test, { after } from "node:test";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "node:http";
 import { Readable } from "node:stream";
 import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
@@ -162,6 +162,20 @@ test("a live lease does not bypass package changes or explicit invalidation", ()
   } finally { stop(); closeAppConnection(opened.token); }
 });
 
+test("saving an unchanged enabled state keeps a live App connection", async () => {
+  install("configured-lease");
+  const { writeAppSettings } = await import("./registry.ts");
+  const opened = openAppConnection(directory, "p", "configured-lease:main"), view = getAppConnection(opened.token);
+  const stop = subscribeApp(opened.token, () => {});
+  try {
+    assert.equal(opened.definition.projectConfigured, false);
+    writeAppSettings(directory, [{ packageId: "configured-lease", scope: "project", enabled: true }]);
+    assert.equal(getAppConnection(opened.token), view);
+    writeAppSettings(directory, [{ packageId: "configured-lease", scope: "project", enabled: false }]);
+    assert.throws(() => getAppConnection(opened.token), /更新或停用/);
+  } finally { stop(); closeAppConnection(opened.token); }
+});
+
 test("open Apps share a runtime independent of HTTP requests, probe idle connections and reconnect before operations", { timeout: 120000 }, async t => {
   writeProjectRuntimeSettings(directory, { approvalMode: "trusted" });
   const methods: string[] = [];
@@ -227,11 +241,11 @@ test("open Apps share a runtime independent of HTTP requests, probe idle connect
   const discoveries = methods.filter(method => method === "server/discover").length;
   t.mock.method(Date, "now", () => now + 64000);
   t.mock.timers.tick(30000);
-  for (let i = 0; i < 100 && methods.filter(method => method === "server/discover").length === discoveries; i++) await nextTurn();
+  for (let i = 0; i < 500 && methods.filter(method => method === "server/discover").length === discoveries; i++) await delay(10);
   assert.equal(methods.filter(method => method === "server/discover").length, discoveries + 1);
   assert.equal(await appMcp(third.token), live);
   let closed = false; live.onclose = () => { closed = true; };
   closeAppConnection(third.token);
-  for (let i = 0; i < 100 && !closed; i++) await nextTurn();
+  for (let i = 0; i < 500 && !closed; i++) await delay(10);
   assert.equal(closed, true, "closing the last view closes its runtime");
 });

@@ -1169,7 +1169,11 @@ export function isContainerRoot() {
 async function waitForCdpOrExit(cdpUrl, child, timeoutMs, getStderr) {
   let cleanup = () => {};
   const exited = new Promise((_, reject) => {
-    const onExit = (code, signal) => reject(new Error(startupFailureMessage(cdpUrl, code, signal, getStderr())));
+    const onExit = (code, signal) => {
+      // On Windows Chrome may exit successfully after handing off to its browser process.
+      if (process.platform === "win32" && code === 0 && !signal) return;
+      reject(new Error(startupFailureMessage(cdpUrl, code, signal, getStderr())));
+    };
     child.once("exit", onExit);
     cleanup = () => child.off("exit", onExit);
   });

@@ -271,6 +271,11 @@ $env:PINORY_WSL_EXE = "C:\Program Files\WSL\wsl.exe"
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-image.ps1 -PassThru
 ```
 
+Before building, the script directly deletes previous Pinory image archives and
+incomplete image exports from the selected output directory, then removes unused
+local Pinory Docker images. It does not back up or move old images elsewhere.
+Images used by existing local containers are kept.
+
 The command returns the package manifest path. Pass that manifest to the NAS
 updater:
 
@@ -310,6 +315,13 @@ image, recreates only the Pinory service, and cleans unused Pinory images after
 verification. It does not migrate extension data unless
 `-MigrateExtensionData` is explicitly requested. The compatibility
 `deploy-nas.ps1` entry point forwards to this updater.
+
+Routine updates replace the image and recreate Pinory using the existing
+user-data and runtime mounts. They do not back up old images or user data, or copy
+user data. Unused old Pinory images are deleted directly after the replacement
+passes verification. The clean source archive is still saved as described above;
+it contains neither images nor user data. Do not add `-MigrateExtensionData` to a
+routine update.
 
 The updater:
 

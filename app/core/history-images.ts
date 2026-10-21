@@ -71,12 +71,16 @@ export function stripImageDataForTransport(value: unknown): unknown {
 type SessionTreeLike = {
   entry: unknown;
   children: SessionTreeLike[];
+  label?: string;
+  labelTimestamp?: string;
 };
 
 type TransportSessionTreeNode = {
   entry: unknown;
   children: TransportSessionTreeNode[];
   skipped?: number;
+  label?: string;
+  labelTimestamp?: string;
 };
 
 export function projectSessionTreeForTransport(value: unknown): unknown {
@@ -111,7 +115,7 @@ function projectLinearSessionTreeNode(node: SessionTreeLike): {
 } {
   let source = node;
   let skipped = 0;
-  while (source.children.length === 1) {
+  while (!source.label && source.children.length === 1) {
     source = source.children[0];
     skipped += 1;
   }
@@ -120,6 +124,7 @@ function projectLinearSessionTreeNode(node: SessionTreeLike): {
     target: {
       entry: stripImageDataForTransport(source.entry),
       children: [],
+      ...(source.label ? { label: source.label, labelTimestamp: source.labelTimestamp } : {}),
       ...(skipped > 0 ? { skipped } : {})
     }
   };

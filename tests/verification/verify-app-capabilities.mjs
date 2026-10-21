@@ -18,24 +18,19 @@ process.env.PINORY_CACHE_DIR = join(root, "cache");
 mkdirSync(process.env.PINORY_HOME); mkdirSync(project);
 writeFileSync(join(project, "share.txt"), "share me");
 const { handleAppApi } = await import("../../app/server/app-api.ts");
+const { upgradeAppEvents } = await import("../../app/server/app-event-bridge.ts");
 const { readJsonBody } = await import("../../app/server/http.ts");
 const { discoverApps } = await import("../../app/core/apps/registry.ts");
 const { installExtensionHostApi } = await import("../../app/core/extension-host-api.ts");
 const { listAppViews, callAppUi, invalidateAppConnections } = await import("../../app/core/apps/service.ts");
 const { disposeExtensionModules } = await import("../../app/core/extension-module-host.ts");
 installExtensionHostApi();
-const streams = new Map(), attempts = new Map(), errors = [];
+const errors = [];
 let origin, browser;
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url, origin);
     response.setHeader("Access-Control-Allow-Origin", "*");
-    if (url.pathname === "/api/apps/events") {
-      const token = request.headers["x-pinory-app-connection"];
-      attempts.set(token, (attempts.get(token) ?? 0) + 1);
-      const active = streams.get(token) ?? new Set(); active.add(response); streams.set(token, active);
-      response.once("close", () => active.delete(response));
-    }
     if (await handleAppApi({ request, response, url, findProject: id => id === "test" ? { id, path: project } : undefined,
       readBody: readJsonBody })) return;
     if (url.pathname === "/") { response.writeHead(200, { "content-type": "text/html" }).end('<link rel="stylesheet" href="/host.css"><div id="root"></div><script type="module" src="/host.js"></script>'); return; }
@@ -44,6 +39,7 @@ const server = createServer(async (request, response) => {
     response.writeHead(200, { "content-type": "text/javascript" }).end(readFileSync(join(root, "host/host.js")));
   } catch (error) { response.writeHead(500).end(String(error)); }
 });
+server.on("upgrade", (request, socket, head) => { if (!upgradeAppEvents(request, socket, head)) socket.destroy(); });
 try {
   await buildAppUis();
   await buildHost({ configFile: false, plugins: [vue()], build: { outDir: join(root, "host"), emptyOutDir: true,
@@ -55,7 +51,7 @@ try {
     symlinkSync(join(workspace, "node_modules"), join(directory, "node_modules"), "junction");
     writeFileSync(join(directory, "app.json"), JSON.stringify({ id, name: id,
       mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", entry: "runtime.mjs", handler: "handleMcp" } } },
-      apps: [{ id: "main", label: id, entry: "ui/index.html", directoryAccess: mode === "no-tools" ? "data" : "project", instanceScope: "project", server: "main", resourceUri: `ui://${id}/main.html`,
+      apps: [{ id: "main", label: id, entry: "ui/index.html", instanceScope: "project", server: "main", resourceUri: `ui://${id}/main.html`,
         acceptsFiles: true,
         ...(mode === "no-tools" ? {} : { runtime: { contractVersion: "1.0", preferred: ["web"], minimum: "web", requiredCapabilities: ["viewport", "pauseResume"] } }) }] }));
     writeFileSync(join(directory, "ui/index.html"), `<html><head><script type="module" src="./client.js"></script></head><body data-mode="${mode}"></body></html>`);
@@ -76,6 +72,20 @@ export function handleMcp(request,context) {
   browser = await chromium.launch({ headless: true, ...(process.env.PINORY_BROWSER_QA_EXECUTABLE ? { executablePath: process.env.PINORY_BROWSER_QA_EXECUTABLE } : {}) });
   // This fixture stacks up to three App surfaces; each must fit the host viewport.
   const page = await browser.newPage({ viewport: { width: 1280, height: 2800 } }); page.on("pageerror", error => errors.push(error.message));
+  await page.addInitScript(() => {
+    window.appEventStreams = {};
+    const Native = window.WebSocket;
+    window.WebSocket = class extends Native {
+      send(data) {
+        if (this.url.endsWith("/api/apps/events/ws")) {
+          const { token } = JSON.parse(data);
+          (window.appEventStreams[token] ??= []).push(this);
+        }
+        return super.send(data);
+      }
+    };
+  });
+  const attempts = token => page.evaluate(token => window.appEventStreams[token]?.length ?? 0, token);
   await page.goto(origin); await page.waitForFunction(() => window.fixture);
   const open = mode => page.evaluate(([project, mode]) => window.fixture.open("test", `capability-${mode}:main`, project), [project, mode]);
   const frame = mode => page.frameLocator(`iframe[title="capability-${mode}"]`);
@@ -93,7 +103,7 @@ export function handleMcp(request,context) {
   await page.waitForTimeout(1200);
   assert.equal(await page.locator(".app-host-error").count(), 0);
   assert.deepEqual(listAppViews(project).find(view => view.instanceId === plain.instanceId).tools, []);
-  assert.equal(attempts.get(plain.token), 1);
+  assert.equal(await attempts(plain.token), 1);
   await page.evaluate(id => window.fixture.hide(id, true), plain.instanceId);
   console.log("PASS UI without tools connects and calls backend tools; resources do not require subscriptions");
 
@@ -197,7 +207,7 @@ export function handleMcp(request,context) {
   assert.equal(largeReceived.file.contentBase64, largeContent);
   await postHandoff(tools.token, { action: "release", handoffId: largeHandoff.handoffId });
   console.log("PASS 15 MB payload traverses the real HTTP route and JSON body parser without truncation");
-  // A data-only App uses the same universal share sheet for a browser File.
+  // Browser Files can be forwarded through the share sheet without reading project files.
   const forwarded = frame("no-tools").locator("body").evaluate(() => window.capabilityApp.shareBrowserFile());
   await page.getByRole("dialog", { name: "分享文件" }).getByRole("button", { name: "capability-tools", exact: true }).click();
   assert.equal((await forwarded).cancelled, false);
@@ -282,8 +292,8 @@ export function handleMcp(request,context) {
   console.log("PASS Declared UI tools are discovered, callable and refreshed after list changes");
 
   // A genuine disconnect must restore the declarations without replaying any UI action.
-  for (const stream of streams.get(tools.token)) stream.end();
-  await waitFor(() => attempts.get(tools.token) >= 2 && listAppViews(project).some(view => view.instanceId === tools.instanceId && view.tools.length === 1));
+  await page.evaluate(token => { for (const stream of window.appEventStreams[token]) stream.close(); }, tools.token);
+  await waitFor(async () => await attempts(tools.token) >= 2 && listAppViews(project).some(view => view.instanceId === tools.instanceId && view.tools.length === 1));
   assert.equal((await callAppUi(project, tools.instanceId, "updated_view", {})).structuredContent.called, "updated_view");
   console.log("PASS Event stream reconnect republishes UI capabilities");
 
@@ -293,8 +303,8 @@ export function handleMcp(request,context) {
   assert.ok(!(await page.locator(".app-host-error").innerText()).includes("Method not found"));
   await page.locator(".app-host-error").getByRole("button", { name: "查看详情" }).click();
   assert.match(await page.evaluate(id => window.fixture.state.views.find(view => view.connection.instanceId === id).details, broken.instanceId), /Method not found/);
-  await waitFor(() => attempts.get(broken.token) >= 2);
-  assert.ok(streams.get(broken.token).size <= 1, "Failed initialization leaked event streams");
+  await waitFor(async () => await attempts(broken.token) >= 2);
+  assert.ok(await page.evaluate(token => window.appEventStreams[token].filter(stream => stream.readyState < 2).length, broken.token) <= 1, "Failed initialization leaked event streams");
   assert.deepEqual(errors, []);
   console.log("PASS Advertised missing interfaces report errors and release failed event streams");
   await page.evaluate(id => window.fixture.close(id), broken.instanceId);

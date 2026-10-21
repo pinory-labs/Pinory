@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import type * as PiCodingAgentModule from "@earendil-works/pi-coding-agent";
 import { sessionDir } from "./paths.ts";
+import { pathInside } from "./security/resources.ts";
 
 declare global {
   var __piSessionPathCache: Map<string, string> | undefined;
@@ -38,18 +39,20 @@ export async function listAllSessions() {
 }
 
 export async function resolveSessionPath(sessionId: string): Promise<string | null> {
+  if (!sessionId || isAbsolute(sessionId) || /[\\/]/.test(sessionId) || sessionId === "." || sessionId === "..") return null;
   const cached = getPathCache().get(sessionId);
-  if (cached && existsSync(cached)) return cached;
+  if (cached && isSessionPath(cached) && existsSync(cached)) return cached;
 
   await listAllSessions();
   const scanned = getPathCache().get(sessionId);
-  if (scanned && existsSync(scanned)) return scanned;
+  if (scanned && isSessionPath(scanned) && existsSync(scanned)) return scanned;
 
   const fallback = join(sessionDir, sessionId.endsWith(".jsonl") ? sessionId : `${sessionId}.jsonl`);
-  return existsSync(fallback) ? fallback : null;
+  return isSessionPath(fallback) && existsSync(fallback) ? fallback : null;
 }
 
 export function cacheSessionPath(sessionId: string, filePath: string): void {
+  if (!isSessionPath(filePath)) throw new Error("Session path is outside the session directory");
   getPathCache().set(sessionId, filePath);
   getPathCache().set(basename(filePath, ".jsonl"), filePath);
 }
@@ -73,4 +76,8 @@ export async function buildSessionContext(entries: SessionEntry[], leafId?: stri
 export function getLeafId(entries: SessionEntry[]): string | null {
   if (entries.length === 0) return null;
   return entries[entries.length - 1]?.id ?? null;
+}
+
+function isSessionPath(filePath: string): boolean {
+  return filePath.toLowerCase().endsWith(".jsonl") && pathInside(sessionDir, filePath);
 }

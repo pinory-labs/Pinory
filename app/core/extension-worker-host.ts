@@ -29,7 +29,7 @@ export type ExtensionServiceWorker = { rpc: import("./security/worker-rpc.ts").W
 export async function createExtensionServiceWorker(options: {
   extensionKind?: ExtensionKind; projectDir: string; pluginId: string; serviceId: string; entryPath: string; pluginPath: string;
   startName: string; stopName?: string; authorization?: AuthorizedExecution;
-  localModule?: boolean; managedModule?: boolean; boundary?: { directoryAccess?: "data" | "project" | "unrestricted"; dataScopes?: Array<"project" | "global" | "system"> };
+  localModule?: boolean; managedModule?: boolean; boundary?: { dataScopes?: Array<"project" | "global" | "system"> };
   requestContext?: (id: string | undefined) => SecurityExecutionContext; onResourcesChanged?: (id: string) => Promise<void>;
   requestBodyChunk?: (id: string | undefined) => Promise<{ data?: string; done: boolean }>;
   cancelRequestBody?: (id: string | undefined) => Promise<void> | void;
@@ -41,11 +41,9 @@ export async function createExtensionServiceWorker(options: {
   const resource = discoverExtensionResources({ cwd: projectDir, agentDir, includeDisabled: true }).find(item => item.kind === extensionKind && pathKey(item.path) === pathKey(options.pluginPath));
   if (!resource?.enabled || resource.error) throw new Error("Extension service is unavailable");
   const pluginManifest = resource.manifest;
-  const directoryAccess = pluginManifest.directoryAccess;
   const installationScope = resource.scope;
-  const effectiveDirectoryAccess = options.boundary?.directoryAccess ?? directoryAccess;
   const effectiveDataScopes = options.boundary?.dataScopes ?? pluginManifest.dataScopes;
-  const constraints = resolveExecutionContext({ projectDir, directoryAccess: effectiveDirectoryAccess, extensionId: pluginId, extensionKind,
+  const constraints = resolveExecutionContext({ projectDir, extensionId: pluginId, extensionKind,
     extensionDataScopes: effectiveDataScopes, extensionInstallationScope: installationScope,
     constraints: { ...options.authorization?.result.snapshot.effectiveConstraints, cwd: undefined } }).constraints!;
   const principal = options.authorization?.request.principal ?? createSystemPrincipal({ projectId: projectDir, projectPath: projectDir });
@@ -95,7 +93,7 @@ export async function createExtensionServiceWorker(options: {
   const authorizeExtension = createExtensionAuthorizer({ cwd: projectDir, agentDir, extensionId: pluginId, extensionKind, expectedPath: options.pluginPath });
   const authorize = (request: Omit<ExecutionRequest, "projectDir" | "source">, signal?: AbortSignal) => authorizeExtension({
     ...request, projectDir, source: extensionKind, background: currentSecurityContext()?.background ?? !options.localModule, chain: currentSecurityContext()?.chain ?? chain,
-    directoryAccess: effectiveDirectoryAccess, extensionId: pluginId, extensionKind,
+    extensionId: pluginId, extensionKind,
     extensionDataScopes: effectiveDataScopes, extensionInstallationScope: installationScope,
     sessionId: currentSecurityContext()?.sessionId ?? principal.sessionId, taskId: currentSecurityContext()?.taskId ?? principal.taskId,
     parentRequestId: principal.requestId,

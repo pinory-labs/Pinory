@@ -373,6 +373,7 @@ export type ModelConfigModel = {
   input: string[];
   cost: ModelTokenCost;
   contextWindow: number | null;
+  inputTokenLimit?: number | null;
   maxTokens: number | null;
 };
 
@@ -448,6 +449,7 @@ export type CapabilityModelGroup = {
 export type ModelCapabilityGroups = Record<ModelCapabilityKind, CapabilityModelGroup>;
 
 export type ModelsConfigResponse = {
+  inputCounting?: Record<string, { source: "sdk" | "estimate"; note: string }>;
   defaultChatModel?: { provider: string; modelId: string } | null;
   path: string;
   exists: boolean;
@@ -457,6 +459,7 @@ export type ModelsConfigResponse = {
 };
 
 export type AgentState = {
+  routedModel?: { model: { id?: string; provider?: string; name?: string }; thinkingLevel?: string } | null;
   contextPruning?: import("../../shared/context-pruning").ContextPruningStats | null;
   model?: {
     id?: string;
@@ -477,11 +480,9 @@ export type AgentState = {
     enabled: boolean;
     reserveTokens: number;
     keepRecentTokens: number;
-    actualTriggerTokens?: number | null;
+    physicalTriggerTokens?: number | null;
+    inputTokenLimit?: number | null;
     contextWindow?: number | null;
-    failureCooldownMs: number;
-    maxConsecutiveFailures: number;
-    maxConsecutiveInvalid: number;
     consecutiveFailures: number;
     consecutiveInvalid: number;
     autoPaused: boolean;

@@ -1,4 +1,4 @@
-import type { ExtensionDataScope, ExtensionInstallationScope, DirectoryAccessScope } from "./extension-scope.ts";
+import type { ExtensionDataScope, ExtensionInstallationScope } from "./extension-scope.ts";
 
 export type ExtensionKind = "app" | "plugin";
 export type ExtensionPrincipal = { kind: ExtensionKind; id: string; label?: string };
@@ -19,7 +19,6 @@ export type ExtensionResourceDescriptor = {
   path: string;
   scope: ExtensionInstallationScope;
   enabled: boolean;
-  directoryAccess: DirectoryAccessScope;
   dataScopes: ExtensionDataScope[];
   runtime: ExtensionRuntimeManifest;
 };

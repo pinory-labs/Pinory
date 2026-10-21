@@ -79,7 +79,7 @@ for (const protocolVersion of [undefined, "2026-07-28", "2024-11-05"] as const) 
   });
 }
 
-for (const directoryAccess of ["project", "data"] as const) test(`plugin service binds project, backend and ${directoryAccess} directory access in its worker`, async () => {
+test("plugin service binds host project access and extension storage in its worker", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-plugin-worker-"));
   const pluginPath = join(root, ".pi", "extensions", "fixture-plugin");
   mkdirSync(pluginPath, { recursive: true });
@@ -87,7 +87,6 @@ for (const directoryAccess of ["project", "data"] as const) test(`plugin service
   writeFileSync(join(pluginPath, "plugin.json"), JSON.stringify({
     id: "fixture-plugin",
     name: "Fixture plugin",
-    directoryAccess,
     projectServices: { service: { entry: "plugin.mjs", start: "start", stop: "stop" } }
   }));
   writeFileSync(join(root, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: { "fixture-plugin": { enabled: true } } } }));
@@ -123,7 +122,7 @@ for (const directoryAccess of ["project", "data"] as const) test(`plugin service
     assert.equal(value.result.stdout, "command-value"); assert.equal(value.result.backend, "restricted-local"); assert.equal(value.rejected, true);
     assert.equal(value.unknownRejected, true);
     assert.equal(value.origin.sessionId, "origin-a"); assert.equal(value.originReleased, true);
-    assert.equal(value.processCwd, directoryAccess === "data" ? dataDir : root);
+    assert.equal(value.processCwd, root);
     assert.equal(runtime.approvals.list().length, 0);
     assert.deepEqual(value.data, { project: dataDir, default: dataDir });
     assert.equal(readFileSync(join(dataDir, "service.txt"), "utf8"), root);

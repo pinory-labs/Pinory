@@ -47,7 +47,6 @@
   "id": "my-plugin",
   "name": "示例插件",
   "version": "1.0.0",
-  "directoryAccess": "data",
   "dataScopes": ["project"],
   "configSchema": {
     "type": "object",
@@ -74,6 +73,6 @@ Node 宿主 SDK 的源码位于 `resources/extension-runtime/pinory-host.ts`，�
 
 ## 权限和数据
 
-安装层级决定可声明的数据上限，`directoryAccess` 默认 `unrestricted`，项目权限和隔离环境继续收窄。插件不能因已启用就绕过文件、执行、网络或凭据授权。宿主 Node 处理器是受信任代码；任意直接系统调用不会自动被操作系统隔离。
+安装层级决定可声明的数据上限；一般业务文件访问统一由宿主项目权限和隔离环境决定。插件不能因已启用就绕过文件、执行、网络或凭据授权。宿主 Node 处理器是受信任代码；任意直接系统调用不会自动被操作系统隔离。
 
-私有数据由宿主分配到 `.pi/data/plugin.<id>/`，不声明 `dataScopes` 时所有安装层都默认使用项目数据。全局插件可显式声明全局和项目数据；项目插件只能拥有项目数据；系统资源数据只读。原生入口使用 `pinory.data`，受管 MCP 使用注入的目录变量；合法自有数据在项目限制与隔离下仍可用，准备或挂载失败则报错，不跨层改写。自有数据文件读写无需逐次审批，命令、网络和秘密使用继续统一授权。使用方式和删除规则见 [plugin-data-scopes.md](plugin-data-scopes.md)，目录权限见 [directory-access.md](directory-access.md)，凭据见 [secrets.md](secrets.md)。
+私有数据由宿主分配到 `.pi/data/plugin.<id>/`，不声明 `dataScopes` 时所有安装层都默认使用项目数据。全局插件可显式声明全局和项目数据；项目插件只能拥有项目数据；系统资源数据只读。原生入口使用 `pinory.data`，受管 MCP 使用注入的目录变量；合法自有数据在项目限制与隔离下仍可用，准备或挂载失败则报错，不跨层改写。自有数据文件读写无需逐次审批，命令、网络和秘密使用继续统一授权。使用方式和删除规则见 [plugin-data-scopes.md](plugin-data-scopes.md)，宿主权限与隔离见 [security.md](security.md)，凭据见 [secrets.md](secrets.md)。

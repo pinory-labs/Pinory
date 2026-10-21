@@ -10,7 +10,7 @@ import { currentSecurityContext, withSecurityContext } from "./security/context.
 import { agentDir, resourcesDir } from "./paths.ts";
 import type { Capability, CapabilityRequest, ResourceSelector, ExecutionConstraints } from "./security/types.ts";
 import type { AuthorizedExecution } from "./security/runner.ts";
-import { type DirectoryAccessScope, type ExtensionDataScope, type ExtensionInstallationScope } from "../shared/extension-scope.ts";
+import { type ExtensionDataScope, type ExtensionInstallationScope } from "../shared/extension-scope.ts";
 import { canAccessExecutionDirectory, extensionStorageAccess } from "./security/directory-access.ts";
 import { isBuiltin, markBuiltin } from "./builtin-trust.ts";
 
@@ -45,8 +45,6 @@ export type ExecutionRequest = {
   /** Human response deadline, independent of operation execution time. null waits until cancelled. */
   waitTimeoutMs?: number | null;
   constraints?: ExecutionConstraints;
-  /** Declared boundary of the calling App/plugin/Skill. Omitted means unrestricted. */
-  directoryAccess?: DirectoryAccessScope;
   /** Stable package/App/Skill identity used to derive its private data root. */
   extensionId?: string;
   extensionKind?: "app" | "plugin" | "skill";
@@ -62,7 +60,7 @@ export type ExecutionDecision = { effect: "allow" | "deny" | "ask"; reason?: str
 
 type ExecutionContextRequest = Pick<ExecutionRequest,
   "projectDir" | "constraints" | "chain" | "background" | "parentRequestId" | "signal" |
-  "directoryAccess" | "extensionId" | "extensionKind" | "extensionDataScopes" | "extensionInstallationScope" | "extensionAgentDir" | "directoryRoot">;
+  "extensionId" | "extensionKind" | "extensionDataScopes" | "extensionInstallationScope" | "extensionAgentDir" | "directoryRoot">;
 
 export class ExecutionPolicyError extends Error {
   readonly decision: ExecutionDecision;
@@ -82,7 +80,7 @@ export function evaluateExecutionRequest(
   request: ExecutionRequest,
   settings: ProjectRuntimeSettings = readProjectRuntimeSettings(request.projectDir)
 ): ExecutionDecision {
-  request = applyDirectoryAccessBoundary(request, settings);
+  request = applyExtensionStorageBoundary(request, settings);
   if (request.resourceKind === "command" || request.command) {
     const cwd = request.constraints?.cwd ?? request.projectDir;
     if (!canAccessExecutionDirectory(request.constraints ?? {}, cwd, request.projectDir)) {
@@ -172,7 +170,7 @@ export async function authorizeExecutionAsync(request: ExecutionRequest): Promis
 
 /** Bind identity and constraints without requesting approval or granting a capability. */
 export function resolveExecutionContext<T extends ExecutionContextRequest>(request: T, settings = readProjectRuntimeSettings(request.projectDir)): T & ExecutionContextRequest {
-  return applyDirectoryAccessBoundary(bindExecutionContext(request), settings);
+  return applyExtensionStorageBoundary(bindExecutionContext(request), settings);
 }
 
 function bindExecutionContext<T extends ExecutionContextRequest>(request: T): T & ExecutionContextRequest {
@@ -202,10 +200,9 @@ function bindExecutionContext<T extends ExecutionContextRequest>(request: T): T 
 }
 
 /** Business roots are intersected; private storage is separately assigned by identity. */
-export function applyDirectoryAccessBoundary<T extends ExecutionContextRequest>(request: T, settings: ProjectRuntimeSettings): T & ExecutionContextRequest {
+export function applyExtensionStorageBoundary<T extends ExecutionContextRequest>(request: T, settings: ProjectRuntimeSettings): T & ExecutionContextRequest {
   const isolationRoots = intersectDirectoryRoots(request.constraints?.roots,
     settings.executionProfile === "isolated-strict" || settings.directoryRestriction === "project" ? [request.projectDir] : undefined);
-  const scope = request.directoryAccess ?? "unrestricted";
   const extensionId = request.extensionId ?? principalExtensionId(request);
   const principal = [...(request.chain ?? [])].reverse().find(item => ["app", "plugin", "skill"].includes(item.kind));
   const kind = request.extensionKind ?? (principal?.kind as ExecutionRequest["extensionKind"]) ?? "plugin";
@@ -217,15 +214,12 @@ export function applyDirectoryAccessBoundary<T extends ExecutionContextRequest>(
   // directoryRoot is host-owned. A caller may narrow its own data root (for
   // example an App instance directory), but can never point the request at a
   // sibling extension or an arbitrary filesystem location.
-  if (scope === "data" && suppliedRoot && !dataRoots.some(root => isSameOrInsideDirectory(root, suppliedRoot))) {
+  if (suppliedRoot && !dataRoots.some(root => isSameOrInsideDirectory(root, suppliedRoot))) {
     return { ...request, constraints: { ...request.constraints, roots: [], extensionStorage: undefined } };
   }
-  // A data-only declaration has no business roots. Its own storage stays usable
-  // even when a parent confines ordinary file operations to the project.
-  const declaredRoots = scope === "data" ? [] : scope === "project" ? [request.projectDir] : undefined;
-  const roots = intersectDirectoryRoots(declaredRoots, isolationRoots);
+  const roots = isolationRoots;
   const storageData = { ...data };
-  if (scope === "data" && suppliedRoot) {
+  if (suppliedRoot) {
     for (const layer of ["project", "global", "system", "default"] as const) {
       if (data[layer] && isSameOrInsideDirectory(data[layer], suppliedRoot)) storageData[layer] = suppliedRoot;
       else delete storageData[layer];
@@ -233,7 +227,6 @@ export function applyDirectoryAccessBoundary<T extends ExecutionContextRequest>(
   }
   // Always replace caller/parent storage, including on non-extension requests.
   return { ...request, constraints: { ...request.constraints, roots,
-    ...(scope === "data" && !request.constraints?.cwd ? { cwd: storageData.default ?? storageData.system } : {}),
     extensionStorage: extensionId ? { id: extensionId, kind, data: storageData } : undefined } };
 }
 

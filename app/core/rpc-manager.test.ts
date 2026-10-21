@@ -250,8 +250,10 @@ test("session context-pruning choice updates the model-request projection withou
 
 test("returns the actual leaf selected by user-message navigation", async () => {
   let leafId: string | null = "assistant-leaf";
+  let navigationOptions: unknown;
   const inner = {
     sessionId: "edit-session",
+    isIdle: true,
     sessionFile: "",
     isStreaming: false,
     isCompacting: false,
@@ -265,8 +267,9 @@ test("returns the actual leaf selected by user-message navigation", async () => 
     agent: {},
     messages: [],
     extensionRunner: { hasHandlers() { return false; } },
-    async navigateTree(targetId: string) {
+    async navigateTree(targetId: string, options: unknown) {
       assert.equal(targetId, "user-entry");
+      navigationOptions = options;
       leafId = null;
       return { cancelled: false, editorText: "first prompt" };
     },
@@ -277,12 +280,15 @@ test("returns the actual leaf selected by user-message navigation", async () => 
   const session = new AgentSessionWrapper(inner);
 
   try {
-    const result = await session.send({ type: "navigate_tree", targetId: "user-entry" }) as {
+    const result = await session.send({ type: "navigate_tree", targetId: "user-entry", summarize: true, customInstructions: "Keep the failed approach" }) as {
       cancelled?: boolean;
       editorText?: string;
       leafId?: string | null;
     };
     assert.deepEqual(result, { cancelled: false, editorText: "first prompt", leafId: null });
+    assert.deepEqual(navigationOptions, { summarize: true, customInstructions: "Keep the failed approach" });
+    Object.assign(inner, { isIdle: false });
+    await assert.rejects(session.send({ type: "navigate_tree", targetId: "user-entry" }), /等待/);
   } finally {
     await session.destroy();
   }

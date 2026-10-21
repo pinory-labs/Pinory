@@ -1,10 +1,4 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { agentDir } from "../../paths.ts";
-import {
-  pinoryCompactionDefaults,
-  readPinoryCompactionSettings,
-  type PinoryCompactionSettings
-} from "../../compaction-settings.ts";
 
 type RuntimeState = {
   consecutiveFailures: number;
@@ -14,6 +8,8 @@ type RuntimeState = {
   lastSuccessAt: number | null;
   lastFailureAt: number | null;
   lastReason: string | null;
+  retryAt: number;
+  model: string | null;
 };
 
 const runtimeStates = new Map<string, RuntimeState>();
@@ -26,10 +22,11 @@ export default function pinoryCompaction(pi: ExtensionAPI): void {
 
   pi.on("session_before_compact", (event, ctx) => {
     const sessionId = ctx.sessionManager.getSessionId();
-    const config = readPinoryCompactionSettings(ctx.cwd, agentDir);
     const state = getRuntimeState(sessionId);
+    const model = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null;
+    if (model !== state.model) Object.assign(state, createRuntimeState(), { model });
     state.lastReason = event.reason;
-    if (event.reason !== "manual" && shouldPause(config, state)) {
+    if (event.reason !== "manual" && Date.now() < state.retryAt) {
       return { cancel: true };
     }
     state.lastAttemptAt = Date.now();
@@ -48,8 +45,8 @@ export default function pinoryCompaction(pi: ExtensionAPI): void {
     state.lastFailureAt = null;
     state.consecutiveFailures = 0;
     state.consecutiveInvalid = invalid ? state.consecutiveInvalid + 1 : 0;
-    if (event.reason === "manual") state.paused = false;
-    else if (state.consecutiveInvalid >= readPinoryCompactionSettings(ctx.cwd, agentDir).maxConsecutiveInvalid) state.paused = true;
+    state.retryAt = invalid && event.reason !== "manual" ? Date.now() + retryDelay(state.consecutiveInvalid) : 0;
+    state.paused = Date.now() < state.retryAt;
   });
 
   pi.on("session_compact_failed", (event, ctx) => {
@@ -59,10 +56,11 @@ export default function pinoryCompaction(pi: ExtensionAPI): void {
     state.consecutiveInvalid = 0;
     if (event.reason !== "manual") {
       state.consecutiveFailures += 1;
-      const config = readPinoryCompactionSettings(ctx.cwd, agentDir);
-      if (state.consecutiveFailures >= config.maxConsecutiveFailures) state.paused = true;
+      state.retryAt = Date.now() + retryDelay(state.consecutiveFailures);
+      state.paused = true;
     } else {
       state.paused = false;
+      state.retryAt = 0;
     }
   });
 
@@ -72,13 +70,12 @@ export default function pinoryCompaction(pi: ExtensionAPI): void {
 }
 
 export function getCompactionRuntimeState(sessionId: string): RuntimeState {
-  return { ...getRuntimeState(sessionId) };
+  const state = getRuntimeState(sessionId);
+  return { ...state, paused: Date.now() < state.retryAt };
 }
 
-function shouldPause(config: PinoryCompactionSettings, state: RuntimeState): boolean {
-  if (state.paused) return true;
-  if (state.lastFailureAt === null) return false;
-  return Date.now() - state.lastFailureAt < config.failureCooldownMs;
+function retryDelay(failures: number): number {
+  return Math.min(120_000, 30_000 * 2 ** Math.min(2, Math.max(0, failures - 1)));
 }
 
 function getRuntimeState(sessionId: string): RuntimeState {
@@ -98,8 +95,8 @@ function createRuntimeState(): RuntimeState {
     lastAttemptAt: null,
     lastSuccessAt: null,
     lastFailureAt: null,
-    lastReason: null
+    lastReason: null,
+    retryAt: 0,
+    model: null
   };
 }
-
-export { pinoryCompactionDefaults };

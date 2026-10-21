@@ -45,6 +45,8 @@ html, body, #app { width: 100%; height: 100%; margin: 0; }
 
 安全布局中的尺寸和安全区均以缩小后的 iframe 为准，已经由宿主避开的部分不会再次计入安全区。胶囊不在 iframe 内时，`capsule` 为 `null`。默认铺满布局不为胶囊创建额外一行；`usableRect` 是整块内容避让胶囊的保守区域，标题与胶囊同行时应单独使用 `capsule` 的位置避让。
 
+`viewport.keyboard.visible` 表示宿主检测到的系统键盘状态，与 iframe 是否已经缩高无关；`keyboard.height` 只表示键盘继续遮挡当前 iframe 的高度。因此键盘打开但 iframe 已避开键盘时，会返回 `{ visible: true, height: 0 }`。`visibleRect` 是 iframe 内实际可见区域，`usableRect` 已计入安全区、胶囊和可见区域限制，页面不能再从中扣除键盘高度。宿主自动收集输入焦点和顶层视口变化；支持原生键盘几何事件的浏览器优先使用该事件，其他移动浏览器根据视口收缩判断，输入聚焦本身不会被当作键盘打开。
+
 App 是否进入手机沉浸视图由清单的 `presentation.mobile` 决定：`workspace` 保留工作区，`mobile-immersive` 隐藏工作区导航并显示宿主胶囊。它不决定 iframe 是否铺满；铺满与安全布局仍由 `presentation.layout` 单独控制。生命周期事件可用于在页面被遮挡或切到后台时暂停动画和计时器，恢复时重新读取最新布局。
 
 ### 滚动与触摸
@@ -67,7 +69,7 @@ App 是否进入手机沉浸视图由清单的 `presentation.mobile` 决定：`w
 ### 文件
 
 - `client.openFile(accept?)` 让用户选择文件。
-- `client.readFile(path)` 和 `client.saveFile(file)` 处理项目文件；项目访问能力受 App 声明的 `directoryAccess` 和当前项目范围限制。
+- `client.readFile(path)` 和 `client.saveFile(file)` 处理项目文件；是否允许读写由宿主权限设置决定，App 清单不再声明自己的目录权限。项目文件 API 仍只接受项目内路径，App 私有数据仍按 App 身份隔离。
 - `client.shareFile(file)` 打开统一的 App 间文件分享入口。接收方需在 App 清单中声明 `acceptsFiles: true`，并通过 `onFile` 接收。
 
 当前文件接口的单文件大小上限为 15 MB。用 `client.capabilities()` 检查 `files` 和 `fileSharing` 的可用状态及限制。它们不授予任意磁盘访问；文件管理、预览和业务格式仍由 App 自己处理。

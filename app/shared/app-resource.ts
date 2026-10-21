@@ -31,6 +31,25 @@ export function renderAppResource(html: string, baseUrl: string, metadata: { csp
   // This leaves scrolling and touch gestures intact; explicitly authored App
   // policies can override this zero-specificity default.
   const scrollBoundary = `<style id="pinory-app-scroll-boundary">:where(*) { overscroll-behavior: none; }</style>`;
+  // The sandbox prevents the host from inspecting activeElement. Report only
+  // text-input focus, never input values, through a host-owned bridge that also
+  // works with Apps built against older SDKs. The host validates event.source.
+  const inputFocus = `<script nonce="${nonce}">(() => {
+    let previous;
+    const report = () => {
+      let element = document.activeElement;
+      while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+      const focused = !!element && (element.isContentEditable ||
+        ((element.tagName === 'TEXTAREA' || (element.tagName === 'INPUT' &&
+          /^(text|search|email|url|tel|password|number)$/.test(element.type))) &&
+          !element.readOnly && !element.disabled && element.inputMode !== 'none'));
+      if (focused !== previous) { previous = focused; parent.postMessage({type:'pinory:input-focus', focused}, '*'); }
+    };
+    document.addEventListener('focusin', report, true);
+    document.addEventListener('focusout', () => setTimeout(report, 0), true);
+    addEventListener('pageshow', report);
+    report();
+  })();</script>`;
   // Host-selected asset base and policy must precede package markup. Nonces
   // allow bundled inline modules without opening arbitrary inline execution.
   const content = html
@@ -39,7 +58,7 @@ export function renderAppResource(html: string, baseUrl: string, metadata: { csp
     .replace(/<script\b([^>]*)>/gi, (_, attrs: string) => `<script${attrs.replace(/\snonce\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")} nonce="${nonce}">`);
   if (/<head(?:\s[^>]*)?>/i.test(content)) {
     const withPrefix = content.replace(/<head(?:\s[^>]*)?>/i, head => `${head}${prefix}`);
-    return withPrefix.replace(/<\/head>/i, `${scrollBoundary}${mobileInputZoomGuard}</head>`);
+    return withPrefix.replace(/<\/head>/i, `${scrollBoundary}${mobileInputZoomGuard}${inputFocus}</head>`);
   }
-  return `<!doctype html><html><head>${prefix}${scrollBoundary}${mobileInputZoomGuard}</head><body>${content}</body></html>`;
+  return `<!doctype html><html><head>${prefix}${scrollBoundary}${mobileInputZoomGuard}${inputFocus}</head><body>${content}</body></html>`;
 }

@@ -276,7 +276,7 @@
           </section>
           <AppsLauncher
             :apps="isAllAppsOpen ? availableApps : pinnedApps" :pinned-keys="pinnedAppKeys" :active-key="activeAppKey"
-            :view="appListView" :expanded="isAppsExpanded" :all="isAllAppsOpen" :error="appError"
+            :view="appListView" :expanded="isAppsExpanded" :all="isAllAppsOpen" :error="appCatalogError || appError" :catalog-error="Boolean(appCatalogError)"
             @open="void openApp($event)" @toggle-pin="togglePinnedApp" @reorder="reorderApps"
             @toggle-expanded="isAppsExpanded = !isAppsExpanded" @expand="isAppsExpanded = true"
             @toggle-view="toggleAppListView" @toggle-all="isAllAppsOpen = !isAllAppsOpen; isAppsExpanded = true"
@@ -340,14 +340,7 @@
 
             <div ref="topPanelTriggerGroup" class="topbar-session-tools">
               <span class="topbar-session-inline">
-              <button class="topbar-text-button" type="button" title="导出 HTML" aria-label="导出 HTML" :disabled="isBlankSession" @click="exportHtml">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M12 3v12"></path>
-                  <path d="m7 10 5 5 5-5"></path>
-                  <path d="M5 21h14"></path>
-                </svg>
-                <span>导出</span>
-              </button>
+              <SessionTransferMenu :blank="isBlankSession" :mobile="isMobileLayout" :dark="isDarkMode" @export="exportHtml" @import="importSession" />
               <button
                 class="topbar-text-button"
                 :class="{ active: activeTopPanel === 'branches' }"
@@ -426,12 +419,15 @@
 
           <div v-if="activeTopPanel" ref="topPanelPopover" class="topbar-popover">
             <template v-if="activeTopPanel === 'branches'">
+              <label><input v-model="carryBranchSummary" type="checkbox" :disabled="navigatingBranch" />携带离开分支的结论（会调用一次模型总结）</label>
+              <button v-if="navigatingBranch" type="button" @click="abortBranchSummary">取消切换</button>
               <div v-if="branchRows.length > 0" class="branch-tree-list">
                 <button
                   v-for="row in branchRows"
                   :key="row.id"
                   class="branch-tree-row"
                   :class="{ active: row.isActive, path: row.isOnPath }"
+                  :disabled="navigatingBranch || isStreaming"
                   type="button"
                   @click="void selectBranchLeaf(row.id)"
                 >
@@ -782,6 +778,7 @@
                   <em v-if="message.time">{{ message.time }}</em>
                 </div>
               </template>
+              <MessageHistoryActions v-if="canAdjustMessage(message)" :label="sessionEditing.labels[message.entryId!]" :disabled="isStreaming || navigatingBranch" :mobile="isMobileLayout" :dark="isDarkMode" @bookmark="adjustMessage(message, { label: $event })" />
             </article>
 
             </div>
@@ -1006,7 +1003,7 @@
                     <path d="M9 20v3"></path>
                     <path d="M15 20v3"></path>
                   </svg>
-                  <span>{{ sendModel.label || '未配置模型' }}</span>
+                  <span>{{ sendModel.label || '未配置模型' }}{{ routedModelLabel ? ` · 实际 ${routedModelLabel}` : '' }}</span>
                 </button>
                 <button class="composer-tool-button" type="button" title="切换思考等级" @click="toggleThinkingDropdown">
                   <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -1575,20 +1572,25 @@
                               <option value="unsupported">不支持</option>
                             </select>
                           </label>
-                          <label class="field-line">上下文窗口
-                            <input v-model.number="selectedModelDraft.contextWindow" type="number" min="1" step="1" :placeholder="selectedModelDraft.catalog?.contextWindow ? '自动 · ' + selectedModelDraft.catalog.contextWindow : '自动 · 资料未知'" />
+                          <label class="field-line">单次输入预算（token）
+                            <input v-model.number="selectedModelDraft.inputTokenLimit" type="number" min="1" step="1" placeholder="留空使用默认策略" />
                           </label>
                           <label class="field-line">单次回复输出上限（token）
                             <input v-model.number="selectedModelDraft.maxTokens" type="number" min="1" step="1" :placeholder="selectedModelDraft.catalog?.maxTokens ? '自动 · ' + selectedModelDraft.catalog.maxTokens : '自动 · 资料未知'" />
                           </label>
                         </div>
                         <p v-if="selectedModelDraft.reasoning" class="settings-note">思考等级：{{ selectedModelThinkingSummary }}。在聊天输入框中选择；请求参数自动适配接口。</p>
-                        <p class="settings-note">上下文窗口决定自动总结时机：快满时，Pi 会自动总结，无需另设阈值。单次回复输出上限控制一次回复的长度。这两项留空时使用模型资料中的默认值。</p>
+                        <p class="settings-note">输入预算包含系统提示、工具、历史、图片和缓存输入，也适用于总结请求。准确计数超过预算时会先缩减并重新检查。模型总容量还要留出回复空间。留空时使用默认总结策略，不额外计数。</p>
+                        <p class="settings-note">优先使用供应商 SDK 计数；接口不支持时自动使用默认估算并预留余量，无法精确保证价格档位。</p>
+                        <p v-if="selectedModelDraft.inputTokenLimit && selectedModelInputCounting" class="settings-note">当前计数：{{ selectedModelInputCounting.note }}</p>
                         <p v-if="selectedModelCapabilityState.reasoning === null || selectedModelCapabilityState.vision === null" class="settings-note">缺少能力资料时使用保守默认；可获取模型目录或手动指定。</p>
                         <details class="capability-advanced-panel">
                           <summary>高级设置</summary>
                           <p class="settings-note">通常使用自动设置。特殊代理需要时可覆盖；已有手动配置会继续保留。</p>
                           <div class="model-card-options model-compat-grid">
+                            <label class="field-line">模型总容量（token）
+                              <input v-model.number="selectedModelDraft.contextWindow" type="number" min="1" step="1" :placeholder="selectedModelDraft.catalog?.contextWindow ? '自动 · ' + selectedModelDraft.catalog.contextWindow : '自动 · 资料未知'" />
+                            </label>
                             <label title="请求上游严格按工具 Schema 生成参数。默认关闭，不影响本地参数校验。">
                               <input v-model="selectedModelDraft.strictTools" type="checkbox" /> 严格工具参数（可选）
                             </label>
@@ -1624,8 +1626,9 @@
                               </label>
                             </template>
                           </div>
-                          <div v-if="selectedModelDraft.reasoning" class="thinking-map-panel">
-                            <p class="settings-note">思考等级映射（可选）：默认由适配器匹配，只有特殊接口需要填写。</p>
+                          <details v-if="selectedModelDraft.reasoning" class="thinking-map-panel">
+                            <summary>高级选项：思考等级</summary>
+                            <p class="settings-note">通常不用修改，Pinory 会按模型资料自动匹配。</p>
                             <div class="thinking-map-grid">
                               <div v-for="level in thinkingLevels" :key="level.id" class="thinking-map-row">
                                 <span>{{ level.label }}</span>
@@ -1637,7 +1640,7 @@
                                 <input :disabled="thinkingLevelMode(selectedModelDraft, level.id) !== 'mapped'" :value="thinkingLevelValue(selectedModelDraft, level.id)" type="text" placeholder="例如 high / max" @input="handleThinkingLevelValueInput(selectedModelDraft, level.id, $event)" />
                               </div>
                             </div>
-                          </div>
+                          </details>
                         </details>
                         <details class="model-price-section">
                           <summary>价格（可选）</summary>
@@ -1821,7 +1824,7 @@
                     <button v-for="app in apps" :key="app.key" class="manager-list-item skill-list-item" :class="{ active: selectedApp?.key === app.key, muted: !app.enabled || !app.available }" type="button" @click="selectApp(app)">
                       <span class="skill-status-dot" :class="{ muted: !app.enabled || !app.available }"></span><strong>{{ app.label }}</strong>
                     </button>
-                    <div v-if="!apps.length" class="manager-empty">{{ appError || '没有扫描到应用。导入含 app.json 的应用包后即可使用。' }}</div>
+                    <div v-if="!apps.length" class="manager-empty">{{ appCatalogError || appError || '没有扫描到应用。导入含 app.json 的应用包后即可使用。' }}</div>
                   </template>
                   <template v-if="extensionTab === 'skills'">
                   <span class="manager-group-label">Skill</span>

@@ -38,7 +38,6 @@ export async function handlePlatformApi(options: Options) {
     const combined = AbortSignal.any([signal.signal, connection.controller.signal]);
     if (body.action === "capabilities") {
       const value = platformCapabilities(true);
-      value.capabilities.files.limits = {...value.capabilities.files.limits, projectAccess:definition.directoryAccess !== "data"};
       json(200, value);
     }
     else if (body.action === "launch") json(200, createAppLaunch(connection.projectId, connection.projectDir, connection.key));

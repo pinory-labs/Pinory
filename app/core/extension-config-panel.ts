@@ -12,7 +12,7 @@ import type { ExtensionConfigPanel } from "../shared/extension-config.ts";
 /** Shared execution plumbing; the caller supplies the actual extension identity. */
 export async function runExtensionConfigPanelProcess(options: {
   projectDir: string; entryPath: string; packageDir?: string; input: Record<string, unknown>; panel: ExtensionConfigPanel;
-  kind: "app" | "plugin"; id?: string; directoryAccess?: "data" | "project" | "unrestricted";
+  kind: "app" | "plugin"; id?: string;
   dataScopes?: ("project" | "global" | "system")[]; installationScope?: "system" | "global" | "project";
 }): Promise<string> {
   const { projectDir, entryPath, panel } = options;
@@ -21,7 +21,7 @@ export async function runExtensionConfigPanelProcess(options: {
     installationScope: options.installationScope };
   const dataDir = requireExtensionDataDirectory(resolveExtensionDataDirectories(dataOptions));
   const dataRequest = { projectDir, capability: "file-write" as const, source: "rpc" as const, resource: dataDir,
-    directoryAccess: "data" as const, extensionKind: options.kind, extensionId: options.id,
+    extensionKind: options.kind, extensionId: options.id,
     extensionDataScopes: options.dataScopes, extensionInstallationScope: options.installationScope };
   const dataDecision = evaluateExecutionRequest(dataRequest);
   if (dataDecision.effect === "deny") throw new ExecutionPolicyError(dataDecision, dataRequest);
@@ -30,7 +30,7 @@ export async function runExtensionConfigPanelProcess(options: {
   const constraints = { cwd: dataDir, timeoutMs: panel.timeoutMs ?? 120_000, maxOutputBytes: 2 * 1024 * 1024, allowedEnvironment: Object.keys(env) };
   const authorization = await authorizeExecutionAsync({ projectDir, capability: "command-execute", source: options.kind,
     operation: `${options.kind}.config-panel.rpc`, resourceKind: "command", command: process.execPath, background: false,
-    extensionKind: options.kind, extensionId: options.id, directoryAccess: options.directoryAccess,
+    extensionKind: options.kind, extensionId: options.id,
     extensionDataScopes: options.dataScopes, extensionInstallationScope: options.installationScope,
     chain: [{ kind: "project", id: projectDir }, { kind: options.kind, id: options.id }],
     constraints });

@@ -14,7 +14,7 @@ const { withSecurityContext } = await import("../core/security/context.ts");
 const { getSecurityRuntime, clearSecurityRuntime } = await import("../core/security/runtime.ts");
 after(async () => { await (await import("../core/extension-module-host.ts")).disposeExtensionModules(); clearSecurityRuntime(); rmSync(root, { recursive: true, force: true }); });
 
-function fixture(name: string, kind: "app" | "plugin", directoryAccess = "project") {
+function fixture(name: string, kind: "app" | "plugin") {
   const projectDir = join(root, name);
   const directory = join(projectDir, ".pi", kind === "app" ? "apps" : "extensions", "sample");
   mkdirSync(directory, { recursive: true });
@@ -52,7 +52,7 @@ function fixture(name: string, kind: "app" | "plugin", directoryAccess = "projec
     }
   `);
   writeFileSync(join(directory, "ui.html"), "<main>fixture</main>");
-  writeFileSync(join(directory, `${kind}.json`), JSON.stringify({ id: "sample", name: `Sample ${kind}`, directoryAccess,
+  writeFileSync(join(directory, `${kind}.json`), JSON.stringify({ id: "sample", name: `Sample ${kind}`,
     ...(kind === "app" ? { mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://localhost:1234/mcp" } } }, apps: [{ id: "main", label: "Sample", entry: "ui.html", server: "main", resourceUri: "ui://fixture/main.html",  instanceScope: "project" }] } : {}),
     serverApis: { echo: { entry: "api.mjs", handler: "echo" }, managed: { entry: "api.mjs", handler: "managed" },
       media: { entry: "api.mjs", handler: "media", transport: "http" } } }));
@@ -96,19 +96,21 @@ for (const kind of ["app", "plugin"] as const) {
   });
 
   test(`${kind} dispatch preserves parent identity, independent own storage and host capability boundaries`, async () => {
-    const { projectDir, call } = fixture(`${kind}-context`, kind, "data");
+    const { projectDir, call } = fixture(`${kind}-context`, kind);
     const dataRoot = join(projectDir, ".pi", "data", `${kind}.sample`);
     const chain = [{ kind: "session" as const, id: "original-session" }];
     await withSecurityContext({ projectDir, chain, sessionId: "original-session", taskId: "task-1", background: true,
       constraints: { roots: [projectDir] } }, async () => {
       const result = await call("echo") as Record<string, unknown>;
       assert.deepEqual(result.chain, [...chain, { kind, id: "sample", label: `Sample ${kind}` }]);
-      assert.deepEqual(result.roots, []);
+      assert.deepEqual(result.roots, [projectDir]);
       assert.deepEqual(result.storage, { kind, id: "sample", data: { project: dataRoot, default: dataRoot } });
       assert.equal(result.sessionId, "original-session"); assert.equal(result.taskId, "task-1");
       assert.equal(result.background, true);
       assert.deepEqual(await call("managed", { path: join(dataRoot, "own.txt") }), { ok: true });
-      await assert.rejects(call("managed", { path: join(projectDir, "outside-private-data.txt") }), /目录|roots|directory/);
+      const pending = call("managed", { path: join(projectDir, "outside-private-data.txt") });
+      assert.deepEqual(await pending, { ok: true });
+      assert.equal(getSecurityRuntime(projectDir).approvals.list().length, 0, "host policy allows reads within the project boundary");
     });
     await withSecurityContext({ projectDir, constraints: { roots: [] } }, async () => {
       const result = await call("echo") as Record<string, unknown>;

@@ -22,7 +22,7 @@ test("own storage remains usable under manual, background, project and parent re
     for (const extensionKind of ["app", "plugin"] as const) {
       const base = { projectDir, source: extensionKind, extensionKind, extensionId: "fixture",
         extensionDataScopes: ["project", "global", "system"] as ExecutionRequest["extensionDataScopes"],
-        extensionInstallationScope: "system" as const, extensionAgentDir: join(root, "userdata", ".pi"), directoryAccess: "data" as const };
+        extensionInstallationScope: "system" as const, extensionAgentDir: join(root, "userdata", ".pi") };
       for (const approvalMode of ["manual", "smart", "off", "trusted"] as const) {
         writeProjectRuntimeSettings(projectDir, { approvalMode, directoryRestriction: "project", executionProfile: "isolated-strict" });
         const context = resolveExecutionContext({ ...base, capability: "file-read" as const });
@@ -52,7 +52,7 @@ test("project file access can manage .pi and other extension data through reusab
   try {
     writeProjectRuntimeSettings(root, { approvalMode: "manual", directoryRestriction: "project" });
     const request = { projectDir: root, source: "app" as const, capability: "file-write" as const,
-      extensionKind: "app" as const, extensionId: "fixture-files", directoryAccess: "project" as const };
+      extensionKind: "app" as const, extensionId: "fixture-files" };
     const runtime = getSecurityRuntime(root);
     const first = authorizeExecutionAsync({ ...request, resource: join(root, ".pi", "settings.json") });
     assert.equal(runtime.approvals.list().length, 1);
@@ -102,10 +102,11 @@ test("linked children and replaced allocation roots cannot claim automatic data 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("data-only worker planning keeps project identity separate from mounted business directories", () => {
+test("strict worker planning mounts only host-approved project roots and owned data", () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-data-worker-plan-"));
   try {
-    const context = resolveExecutionContext({ projectDir: root, extensionId: "fixture", extensionKind: "plugin", directoryAccess: "data" }, readProjectRuntimeSettings(root));
+    writeProjectRuntimeSettings(root, { directoryRestriction: "project", executionProfile: "isolated-strict" });
+    const context = resolveExecutionContext({ projectDir: root, extensionId: "fixture", extensionKind: "plugin" }, readProjectRuntimeSettings(root));
     const constraints = { ...context.constraints!, runner: "container" as const };
     const request = { capability: "plugin.load" as const, operation: "service.start", constraints,
       principal: createSystemPrincipal({ projectPath: root, chain: [{ kind: "plugin", id: "fixture" }] }) };
@@ -116,8 +117,8 @@ test("data-only worker planning keeps project identity separate from mounted bus
       return;
     }
     const plan = planRunnerWorker(root, { request, result });
-    assert.equal(plan.cwd, context.constraints?.extensionStorage?.data.default);
-    assert.equal(plan.projectDir, "/pinory/project");
+    assert.equal(plan.cwd, root);
+    assert.equal(plan.projectDir, "/workspace");
     assert.equal(plan.mounts.some(mount => mount.source === root), false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

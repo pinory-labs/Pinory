@@ -3,7 +3,6 @@
   "name": "星环弹球",
   "description": "离线弹球小游戏。手机全屏、电脑窗口，支持触摸与键盘，返回工作区保留当前一局。",
   "version": "1.0.0",
-  "directoryAccess": "project",
   "dataScopes": ["project"],
   "runtimeEntries": [],
   "mcp": {

@@ -1,7 +1,7 @@
 import { readSettingsRecord } from "./extension-settings.ts";
 import { join } from "node:path";
 import type { Message, ModelThinkingLevel } from "@earendil-works/pi-ai";
-import type { ModelRuntime, VirtualModelDefinition } from "@earendil-works/pi-coding-agent";
+import { estimateTokens, type ModelRuntime, type VirtualModelDefinition } from "@earendil-works/pi-coding-agent";
 import { agentDir } from "./paths.ts";
 
 export type ModelRouteRule = {
@@ -9,6 +9,7 @@ export type ModelRouteRule = {
   provider: string;
   modelId: string;
   thinkingLevel?: ModelThinkingLevel;
+  minTokens?: number;
 };
 
 export type VirtualModelConfig = {
@@ -59,7 +60,8 @@ export function readModelRoutingConfig(projectDir?: string): ModelRoutingConfig 
     const rules: ModelRouteRule[] = [];
     if (Array.isArray(v.rules)) for (const rule of v.rules) {
       const r = object(rule), t = validTarget(r);
-      if (t && ["has_image", "thinking_high", "long_context", "has_tools"].includes(String(r.when))) rules.push({ when: r.when as ModelRouteRule["when"], ...t });
+      if (t && ["has_image", "thinking_high", "long_context", "has_tools"].includes(String(r.when))) rules.push({ when: r.when as ModelRouteRule["when"], ...t,
+        ...(Number.isSafeInteger(r.minTokens) && Number(r.minTokens) > 0 ? { minTokens: Number(r.minTokens) } : {}) });
     }
     virtualModels.push({ provider: v.provider, id: v.id, name: v.name, default: target, rules,
       ...(Array.isArray(v.thinkingLevels) ? { thinkingLevels: v.thinkingLevels.filter((x): x is ModelThinkingLevel => typeof x === "string") } : {}),
@@ -78,7 +80,9 @@ export function readModelRoutingConfig(projectDir?: string): ModelRoutingConfig 
 }
 
 function hasImage(messages: readonly Message[]): boolean { return messages.some(message => Array.isArray(message.content) && message.content.some((part: any) => part?.type === "image")); }
-function hasTools(messages: readonly Message[]): boolean { return messages.some(message => Array.isArray((message as any).content) && (message as any).role === "tool"); }
+function hasTools(messages: readonly Message[]): boolean {
+  return messages.some(message => message.role === "toolResult" || message.role === "assistant" && message.content.some(part => part.type === "toolCall"));
+}
 
 export function registerConfiguredVirtualModels(runtime: ModelRuntime, projectDir: string): number {
   const config = readModelRoutingConfig(projectDir);
@@ -86,23 +90,41 @@ export function registerConfiguredVirtualModels(runtime: ModelRuntime, projectDi
   let count = 0;
   for (const definition of config.virtualModels ?? []) {
     const route: VirtualModelDefinition["route"] = async request => {
+      request.signal?.throwIfAborted();
+      // Stay on the same physical model throughout a tool chain, retry or direct summary.
+      const prior = request.failed ?? request.previous;
+      const state = object(request.state), saved = validTarget(state.target);
+      if (request.reason !== "user") {
+        const model = prior?.model ?? (saved ? runtime.getModel(saved.provider, saved.modelId) : undefined);
+        if (model && model.api !== "pi-virtual") return { model, thinkingLevel: prior?.thinkingLevel ?? saved?.thinkingLevel ?? request.thinkingLevel, state: request.state };
+      }
       let target = definition.default;
+      let ruleMatched = false;
       for (const rule of definition.rules ?? []) {
-        const matches = rule.when === "has_image" ? hasImage(request.messages) : rule.when === "has_tools" ? hasTools(request.messages) : rule.when === "thinking_high" ? ["high", "xhigh", "max", "ultra"].includes(request.thinkingLevel) : request.messages.length > 12;
-        if (matches) { target = rule; break; }
+        const matches = rule.when === "has_image" ? hasImage(request.messages) : rule.when === "has_tools" ? hasTools(request.messages) : rule.when === "thinking_high" ? ["high", "xhigh", "max", "ultra"].includes(request.thinkingLevel) : request.messages.reduce((sum, message) => sum + estimateTokens(message), 0) >= (rule.minTokens ?? 32768);
+        if (matches) { target = rule; ruleMatched = true; break; }
       }
       const classifier = config.classifier;
-      if (classifier?.enabled === true && classifier.trueTarget && classifier.falseTarget) {
+      let classifierUsage = object(state.classifierUsage);
+      if (!ruleMatched && request.reason === "user" && classifier?.enabled === true && classifier.trueTarget && classifier.falseTarget) {
         const classifierModel = runtime.getModelOfType("classifier", classifier.provider, classifier.modelId);
         if (classifierModel) {
           const lastUser = request.messages.filter(m => m.role === "user").slice(-1)[0];
-          const result = await runtime.classify(classifierModel, { state: { text: JSON.stringify(lastUser?.content ?? "") }, questions: { route: { type: "bool", instructions: classifier.question ?? "Choose the route for this request.", criteria: { true: "Use the true target.", false: "Use the false target." } } } });
-          target = result.answers.route?.type === "bool" && result.answers.route.probability >= 0.5 ? classifier.trueTarget : classifier.falseTarget;
+          const result = await runtime.classify(classifierModel, { state: { text: JSON.stringify(lastUser?.content ?? "") }, questions: { route: { type: "bool", instructions: classifier.question ?? "Choose the route for this request.", criteria: { true: "Use the true target.", false: "Use the false target." } } } }, { signal: request.signal });
+          request.signal?.throwIfAborted();
+          if (result.usage) classifierUsage = {
+            calls: Number(classifierUsage.calls ?? 0) + 1,
+            input: Number(classifierUsage.input ?? 0) + result.usage.input + result.usage.cacheRead + result.usage.cacheWrite,
+            output: Number(classifierUsage.output ?? 0) + result.usage.output,
+            cost: Number(classifierUsage.cost ?? 0) + result.usage.cost.total
+          };
+          if (result.stopReason === "stop" && result.answers.route?.type === "bool") target = result.answers.route.probability >= 0.5 ? classifier.trueTarget : classifier.falseTarget;
         }
       }
       const model = runtime.getModel(target.provider, target.modelId);
       if (!model) throw new Error(`Model routing target is unavailable: ${target.provider}/${target.modelId}`);
-      return { model, thinkingLevel: target.thinkingLevel ?? request.thinkingLevel };
+      return { model, thinkingLevel: target.thinkingLevel ?? request.thinkingLevel,
+        state: { target: { provider: model.provider, modelId: model.id, thinkingLevel: target.thinkingLevel ?? request.thinkingLevel }, classifierUsage } };
     };
     runtime.registerVirtualModel({ provider: definition.provider, id: definition.id, name: definition.name, route,
       ...(definition.thinkingLevels ? { thinkingLevels: definition.thinkingLevels } : {}), ...(definition.contextWindow ? { contextWindow: definition.contextWindow } : {}), ...(definition.maxTokens ? { maxTokens: definition.maxTokens } : {}), ...(definition.input ? { input: definition.input } : {}) });

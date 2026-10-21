@@ -49,12 +49,3 @@ export function resolveChatRequestHeaders(connection: ChatConnection, apiKey?: s
   }
   return headers;
 }
-
-export function clampChatThinkingLevel(map: ChatThinkingMap | undefined, requested: ChatThinkingLevel): ChatThinkingLevel {
-  const levels: ChatThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-  const available = levels.filter(level => map?.[level] !== null && (!['xhigh', 'max'].includes(level) || typeof map?.[level] === 'string'));
-  if (available.includes(requested)) return requested;
-  const floor = requested === 'off' ? 0 : 1;
-  for (let i = levels.indexOf(requested) - 1; i >= floor; i--) if (available.includes(levels[i]!)) return levels[i]!;
-  return available.find(level => requested === 'off' || level !== 'off') ?? 'off';
-}

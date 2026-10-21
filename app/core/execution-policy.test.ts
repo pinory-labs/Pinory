@@ -26,9 +26,9 @@ test("caller roots cannot enlarge strict isolation and empty roots remain denied
     assert.equal(evaluateExecutionRequest(request, { ...baseSettings, executionProfile: "isolated-strict" }).effect, "deny");
     assert.equal(evaluateExecutionRequest({ ...request, resource: join(projectDir, "inside.txt"), constraints: { roots: [] } }, baseSettings).effect, "deny");
     const strict = { ...baseSettings, executionProfile: "isolated-strict" as const };
-    const dataRequest = { ...request, directoryAccess: "data" as const, extensionId: "demo", constraints: undefined };
+    const dataRequest = { ...request, extensionId: "demo", constraints: undefined };
     assert.equal(evaluateExecutionRequest({ ...dataRequest, resource: join(extensionDataRoot(projectDir, "demo")!, "state.json") }, strict).effect, "allow");
-    assert.equal(evaluateExecutionRequest({ ...dataRequest, resource: join(projectDir, "sibling.txt") }, strict).effect, "deny");
+    assert.equal(evaluateExecutionRequest({ ...dataRequest, resource: join(projectDir, "sibling.txt") }, strict).effect, "allow");
   } finally { rmSync(projectDir, { recursive: true, force: true }); }
 });
 
@@ -58,21 +58,26 @@ test("project restriction applies to explicit resources", () => {
   });
 });
 
-test("extension data access is limited to its own private data directory", () => {
+test("extension file access follows the host project directory boundary", () => {
   const projectDir = mkdtempSync(join(tmpdir(), "pinory-data-scope-"));
   try {
     const privateFile = join(projectDir, ".pi", "data", "plugin.demo", "state.json");
     const siblingFile = join(projectDir, ".pi", "data", "plugin.other", "state.json");
     const privateDecision = evaluateExecutionRequest({
       projectDir, capability: "file-write", source: "plugin", resource: privateFile,
-      directoryAccess: "data", extensionId: "demo", extensionKind: "plugin"
-    }, baseSettings);
+      extensionId: "demo", extensionKind: "plugin"
+    }, { ...baseSettings, directoryRestriction: "project" });
     const siblingDecision = evaluateExecutionRequest({
       projectDir, capability: "file-write", source: "plugin", resource: siblingFile,
-      directoryAccess: "data", extensionId: "demo", extensionKind: "plugin"
-    }, baseSettings);
+      extensionId: "demo", extensionKind: "plugin"
+    }, { ...baseSettings, directoryRestriction: "project" });
+    const outsideDecision = evaluateExecutionRequest({
+      projectDir, capability: "file-write", source: "plugin", resource: join(dirname(projectDir), "pinory-data-scope-outside.txt"),
+      extensionId: "demo", extensionKind: "plugin"
+    }, { ...baseSettings, directoryRestriction: "project" });
     assert.equal(privateDecision.effect, "allow");
-    assert.equal(siblingDecision.effect, "deny");
+    assert.equal(siblingDecision.effect, "allow");
+    assert.equal(outsideDecision.effect, "deny");
   } finally { rmSync(projectDir, { recursive: true, force: true }); }
 });
 
@@ -82,11 +87,11 @@ test("a host supplied data root may only narrow the extension root", () => {
     const instanceRoot = join(projectDir, ".pi", "data", "app.pkg", "editor", "default");
     const allowed = evaluateExecutionRequest({
       projectDir, capability: "file-write", source: "plugin", resource: join(instanceRoot, "state.json"),
-      directoryAccess: "data", extensionId: "pkg:editor", extensionKind: "app", directoryRoot: instanceRoot
+      extensionId: "pkg:editor", extensionKind: "app", directoryRoot: instanceRoot
     }, baseSettings);
     const escaped = evaluateExecutionRequest({
       projectDir, capability: "file-write", source: "plugin", resource: join(projectDir, "outside.txt"),
-      directoryAccess: "data", extensionId: "pkg:editor", extensionKind: "app", directoryRoot: projectDir
+      extensionId: "pkg:editor", extensionKind: "app", directoryRoot: projectDir
     }, baseSettings);
     assert.equal(allowed.effect, "allow");
     assert.equal(escaped.effect, "deny");
@@ -100,11 +105,11 @@ test("declared extension roots are intersected with strict isolation roots", () 
     const outside = join(projectDir, "..", "outside.txt");
     const insideDecision = evaluateExecutionRequest({
       projectDir, capability: "file-read", source: "plugin", resource: inside,
-      directoryAccess: "unrestricted", extensionId: "demo", extensionKind: "plugin"
+      extensionId: "demo", extensionKind: "plugin"
     }, { ...baseSettings, executionProfile: "isolated-strict" });
     const outsideDecision = evaluateExecutionRequest({
       projectDir, capability: "file-read", source: "plugin", resource: outside,
-      directoryAccess: "unrestricted", extensionId: "demo", extensionKind: "plugin"
+      extensionId: "demo", extensionKind: "plugin"
     }, { ...baseSettings, executionProfile: "isolated-strict" });
     assert.equal(insideDecision.effect, "allow");
     assert.equal(outsideDecision.effect, "deny");
@@ -117,7 +122,7 @@ test("unrestricted extension access is not silently reduced to the project root"
     const outside = join(dirname(projectDir), "pinory-unrestricted-target.txt");
     const decision = evaluateExecutionRequest({
       projectDir, capability: "file-read", source: "plugin", resource: outside,
-      directoryAccess: "unrestricted", extensionId: "demo", extensionKind: "plugin"
+      extensionId: "demo", extensionKind: "plugin"
     }, baseSettings);
     assert.equal(decision.effect, "allow");
   } finally { rmSync(projectDir, { recursive: true, force: true }); }
@@ -129,7 +134,7 @@ test("system extension data stays read-only even when its general directory scop
     const systemFile = join(extensionDataRoot(resourcesDir, "demo", "plugin")!, "state.json");
     const decision = evaluateExecutionRequest({
       projectDir, capability: "file-write", source: "plugin", resource: systemFile,
-      directoryAccess: "unrestricted", extensionId: "demo", extensionKind: "plugin",
+      extensionId: "demo", extensionKind: "plugin",
       extensionInstallationScope: "system"
     }, baseSettings);
     assert.deepEqual(decision, { effect: "deny", reason: "System extension data is read-only" });
@@ -143,19 +148,19 @@ test("installation scope limits which named data layers an extension can use", (
     const globalRoot = extensionDataRoot(dirname(agentDir), "demo", "plugin")!;
     assert.throws(() => evaluateExecutionRequest({
       projectDir, capability: "file-read", source: "plugin", resource: join(globalRoot, "state.json"),
-      directoryAccess: "data", extensionId: "demo", extensionKind: "plugin", extensionDataScopes: ["global"], extensionInstallationScope: "project"
+      extensionId: "demo", extensionKind: "plugin", extensionDataScopes: ["global"], extensionInstallationScope: "project"
     }, baseSettings), /not available from a project installation/);
     const globalInstallProject = evaluateExecutionRequest({
       projectDir, capability: "file-read", source: "plugin", resource: join(projectRoot, "state.json"),
-      directoryAccess: "data", extensionId: "demo", extensionKind: "plugin", extensionDataScopes: ["project", "global"], extensionInstallationScope: "global"
+      extensionId: "demo", extensionKind: "plugin", extensionDataScopes: ["project", "global"], extensionInstallationScope: "global"
     }, baseSettings);
     const globalInstallGlobal = evaluateExecutionRequest({
       projectDir, capability: "file-write", source: "plugin", resource: join(globalRoot, "state.json"),
-      directoryAccess: "data", extensionId: "demo", extensionKind: "plugin", extensionDataScopes: ["project", "global"], extensionInstallationScope: "global"
+      extensionId: "demo", extensionKind: "plugin", extensionDataScopes: ["project", "global"], extensionInstallationScope: "global"
     }, baseSettings);
     const projectInstallProject = evaluateExecutionRequest({
       projectDir, capability: "file-read", source: "plugin", resource: join(projectRoot, "state.json"),
-      directoryAccess: "data", extensionId: "demo", extensionKind: "plugin", extensionDataScopes: ["project"], extensionInstallationScope: "project"
+      extensionId: "demo", extensionKind: "plugin", extensionDataScopes: ["project"], extensionInstallationScope: "project"
     }, baseSettings);
     const systemRoot = extensionDataRoot(resourcesDir, "demo", "plugin")!;
     assert.equal(globalInstallProject.effect, "allow");
@@ -163,7 +168,7 @@ test("installation scope limits which named data layers an extension can use", (
     assert.equal(projectInstallProject.effect, "allow");
     const systemWrite = evaluateExecutionRequest({
       projectDir, capability: "file-write", source: "plugin", resource: join(systemRoot, "state.json"),
-      directoryAccess: "data", extensionId: "demo", extensionKind: "plugin", extensionDataScopes: ["system"], extensionInstallationScope: "system"
+      extensionId: "demo", extensionKind: "plugin", extensionDataScopes: ["system"], extensionInstallationScope: "system"
     }, baseSettings);
     assert.equal(systemWrite.effect, "deny");
   } finally { rmSync(projectDir, { recursive: true, force: true }); }

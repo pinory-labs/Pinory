@@ -1,6 +1,6 @@
 import type { ApprovalMode } from "../shared/permission-categories.ts";
 import type { MediaTaskSummary } from "../shared/media-task-summary.ts";
-import type { DirectoryAccessScope, ExtensionDataScope, ExtensionInstallationScope } from "../shared/extension-scope.ts";
+import type { ExtensionDataScope, ExtensionInstallationScope } from "../shared/extension-scope.ts";
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
@@ -32,7 +32,9 @@ export type RpcCommand =
   | { id?: string; type: "export_html"; outputPath?: string }
   | { id?: string; type: "switch_session"; sessionPath: string }
   | { id?: string; type: "fork"; entryId: string }
-  | { id?: string; type: "navigate_tree"; targetId: string }
+  | { id?: string; type: "navigate_tree"; targetId: string; summarize?: boolean; customInstructions?: string }
+  | { id?: string; type: "abort_branch_summary" }
+  | { id?: string; type: "set_message_bookmark"; entryId: string; label: string }
   | { id?: string; type: "clone" }
   | { id?: string; type: "get_session_tree" }
   | { id?: string; type: "get_branch_messages" }
@@ -132,8 +134,6 @@ export type UiExtensionManifest = {
   format: "plugin" | "app" | "none";
   manifestPath?: string;
   skills: string[];
-  /** Filesystem boundary for plugin runtime and attached Skills. */
-  directoryAccess: DirectoryAccessScope;
   /** Named private data roots, filtered by installation scope at authorization time. */
   dataScopes: ExtensionDataScope[];
   installationScope?: ExtensionInstallationScope;

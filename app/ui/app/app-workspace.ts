@@ -13,6 +13,9 @@ export function useAppWorkspace(options: {
   const appConnections = computed(() => appTabs.value.flatMap(tab => tab.connection ? [tab.connection] : []));
   const activeAppKey = ref("");
   const appError = ref("");
+  const appCatalogError = ref("");
+  let catalogRetry: ReturnType<typeof setTimeout> | undefined;
+  let catalogRetryCount = 0;
   const isAppsExpanded = ref(true);
   const isAllAppsOpen = ref(false);
   const appListView = ref<"list" | "icons">((() => {
@@ -39,6 +42,7 @@ export function useAppWorkspace(options: {
   const activeAppTab = computed(() => appTabs.value.find(tab => tab.definition.key === activeAppKey.value) ?? null);
   watch(activeProjectId, projectId => {
   projectRevision++;
+  clearTimeout(catalogRetry); catalogRetryCount = 0; appCatalogError.value = ""; appError.value = "";
   for (const tab of [...appTabs.value]) void closeApp(tab.definition.key, true);
   closeConfirmAppKey.value = "";
   appDetails.value = null;
@@ -47,6 +51,7 @@ export function useAppWorkspace(options: {
   }, { flush: "sync" });
   onScopeDispose(() => {
   disposed = true;
+  clearTimeout(catalogRetry);
   projectRevision++;
   for (const tab of [...appTabs.value]) void closeApp(tab.definition.key, true);
   });
@@ -95,6 +100,7 @@ export function useAppWorkspace(options: {
     const existing = appCatalogInFlight.get(projectId);
     if (existing?.revision === projectRevision) return existing.promise;
     const request = (appCatalogRequest.get(projectId) ?? 0) + 1;
+    clearTimeout(catalogRetry);
     appCatalogRequest.set(projectId, request);
     const loading = (async () => {
       try {
@@ -104,7 +110,7 @@ export function useAppWorkspace(options: {
         if (disposed || projectId !== activeProjectId.value || request !== appCatalogRequest.get(projectId)) return;
         apps.value = data.apps ?? [];
         options.onCatalogLoaded?.();
-        appError.value = "";
+        appCatalogError.value = ""; catalogRetryCount = 0;
         for (const tab of appTabs.value) {
           const current = apps.value.find((item) => item.key === tab.definition.key);
           if (current && current.enabled && current.available && current.key === tab.definition.key) {
@@ -115,8 +121,14 @@ export function useAppWorkspace(options: {
         }
       } catch (error) {
         if (disposed || projectId !== activeProjectId.value || request !== appCatalogRequest.get(projectId)) return;
-        apps.value = [];
-        appError.value = error instanceof Error ? error.message : String(error);
+        // Keep the last successful catalog through a temporary network failure.
+        appCatalogError.value = error instanceof Error ? error.message : String(error);
+        if (catalogRetryCount < 3) {
+          const revision = projectRevision;
+          catalogRetry = setTimeout(() => {
+            if (!disposed && revision === projectRevision && projectId === activeProjectId.value) void loadApps(projectId);
+          }, 1000 * 2 ** catalogRetryCount++);
+        }
       }
     })();
     appCatalogInFlight.set(projectId, { revision: projectRevision, promise: loading });
@@ -196,7 +208,7 @@ export function useAppWorkspace(options: {
       tab.unavailable = true;
       for (const delivery of [...(tab.fileDeliveries ?? [])]) delivery.complete(new Error("目标应用连接已失效，文件接收结果尚未确认"));
       if (tab.transition) return;
-      appError.value = message; localErrors.set(tab.id, message);
+      localErrors.set(tab.id, message);
     }
   }
 
@@ -267,7 +279,7 @@ export function useAppWorkspace(options: {
       if (appDetails.value === details) appDetails.value = { ...details, ...data };
     } catch (error) { if (appDetails.value === details) appDetails.value = { ...details, detailError: error instanceof Error ? error.message : String(error) }; }
   }
-  function showAppErrorDetails() { appDetails.value = { error: appError.value }; }
+  function showAppErrorDetails() { appDetails.value = { error: appCatalogError.value || appError.value }; }
 
   async function deliverFile(app: AppDefinition, handoffId: string, signal: AbortSignal) {
     const revision = projectRevision;
@@ -301,5 +313,5 @@ export function useAppWorkspace(options: {
     tab.navigation = { ...navigation, revision: (tab.navigation?.revision ?? 0) + 1 };
     return true;
   }
-  return { deliverFile, navigateApp, apps, appTabs, appConnections, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedAppKeys, pinnedApps, togglePinnedApp, appIsPinned, reorderApps, loadApps, openApp, closeApp, setMobileDisplayMode, handleAppInvalidated };
+  return { deliverFile, navigateApp, apps, appTabs, appConnections, activeAppKey, activeAppTab, appError, appCatalogError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedAppKeys, pinnedApps, togglePinnedApp, appIsPinned, reorderApps, loadApps, openApp, closeApp, setMobileDisplayMode, handleAppInvalidated };
 }

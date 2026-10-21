@@ -5,7 +5,7 @@ export type AgentCommandSender = {
 };
 
 const sessionCommandQueues = new WeakMap<AgentCommandSender, Promise<void>>();
-const immediateCommandTypes = new Set(["abort", "abort_retry", "abort_compaction", "abort_bash"]);
+const immediateCommandTypes = new Set(["abort", "abort_retry", "abort_compaction", "abort_branch_summary", "abort_bash"]);
 
 export function dispatchAgentCommand(
   session: AgentCommandSender,

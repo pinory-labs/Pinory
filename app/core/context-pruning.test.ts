@@ -125,7 +125,7 @@ test("reports actual projection statistics, clears disabled state, and tolerates
   assert.deepEqual(reports[2], { changedResults: 0, originalTextChars: 0, projectedTextChars: 0 });
 });
 
-test("installs dynamically enabled request projection and falls back safely", async () => {
+test("installs dynamically enabled request projection", async () => {
   let enabled = false;
   const agent: { transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]> } = {
     transformContext: async messages => messages
@@ -141,6 +141,15 @@ test("installs dynamically enabled request projection and falls back safely", as
   const projected = await agent.transformContext!(history);
   assert.notEqual(projected, history);
   assert.equal(history[0]?.role, "toolResult");
+});
+
+test("a previous context transformer error is propagated instead of sending raw history", async () => {
+  const failure = new Error("previous transform failed");
+  const agent: { transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]> } = {
+    transformContext: async () => { throw failure; }
+  };
+  installLargeToolResultPruning(agent, () => false);
+  await assert.rejects(agent.transformContext!([]), error => error === failure);
 });
 
 test("Pi sends the shorter projection while retaining the full result in session history", async () => {

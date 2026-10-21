@@ -1,8 +1,9 @@
 import type { Api, Model, StreamOptions, ModelsRequestTransforms } from '@earendil-works/pi-ai';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { resolveChatRequestHeaders, chatProtocolDefaults, hasAutomaticChatHeaders } from '../shared/chat-protocol-defaults.ts';
+import { resolveChatRequestHeaders, chatProtocolDefaults, hasAutomaticChatHeaders, automaticChatHeaders } from '../shared/chat-protocol-defaults.ts';
 import { resolveModelConnection } from '../shared/model-connections.ts';
 import { readModelsConfig, normalizeThinkingLevelMap, type UiModelConfigProvider } from './model-config.ts';
+import { configureInputBudget } from './input-budget.ts';
 
 const installed = new WeakMap<ModelRuntime, Map<string, UiModelConfigProvider>>();
 const ownedRegistrations = new WeakMap<ModelRuntime, Map<string, ReturnType<ModelRuntime['getRegisteredProviderConfig']>>>();
@@ -19,8 +20,9 @@ function installRequestPolicy(runtime: ModelRuntime, providers: Map<string, UiMo
     return {
       ...options,
       transformHeaders: async (headers: Record<string, string | null>) => {
-        const auth = await runtime.getAuth(model, { apiKey: options?.apiKey, env: options?.env });
-        const merged = resolveChatRequestHeaders(connection, options?.apiKey ?? auth?.auth.apiKey, headers);
+        const authorization = Object.entries(headers).find(([name]) => name.toLowerCase() === 'authorization')?.[1];
+        const apiKey = options?.apiKey ?? authorization?.replace(/^Bearer /i, '');
+        const merged = resolveChatRequestHeaders(connection, apiKey, headers);
         return originalTransform ? originalTransform(merged) : merged;
       }
     } as T;
@@ -51,14 +53,18 @@ export async function installConfiguredChatAdapters(runtime: ModelRuntime): Prom
       const rawOverride = provider.modelOverrides?.[model.id];
       const override = rawOverride && typeof rawOverride === 'object' && !Array.isArray(rawOverride) ? rawOverride : {};
       const connection = resolveModelConnection(provider, model);
+      const inputBudget = declaration?.inputTokenLimit;
+      const physicalWindow = Object.hasOwn(override, 'contextWindow') ? model.contextWindow
+        : declaration?.contextWindow ?? declaration?.catalog?.contextWindow ?? model.contextWindow;
+      configureInputBudget(runtime, model, inputBudget ?? undefined, physicalWindow);
       const effective = { ...model, ...(declaration ? {
         reasoning: Object.hasOwn(override, 'reasoning') ? model.reasoning : declaration.reasoning,
         input: Object.hasOwn(override, 'input') ? model.input : declaration.input as ('text' | 'image')[],
-        contextWindow: Object.hasOwn(override, 'contextWindow') ? model.contextWindow : declaration.contextWindow ?? declaration.catalog?.contextWindow ?? model.contextWindow,
+        contextWindow: physicalWindow,
         maxTokens: Object.hasOwn(override, 'maxTokens') ? model.maxTokens : declaration.maxTokens ?? declaration.catalog?.maxTokens ?? model.maxTokens
       } : {}) };
       if (declaration?.catalog?.cost && !Object.hasOwn(override, 'cost')) {
-        effective.cost = { ...model.cost };
+        effective.cost = { ...declaration.catalog.cost, tiers: model.cost.tiers ?? declaration.catalog.cost.tiers };
         for (const key of ['input', 'output', 'cacheRead', 'cacheWrite'] as const) {
           effective.cost[key] = declaration.cost[key] ?? declaration.catalog.cost[key];
         }
@@ -73,7 +79,10 @@ export async function installConfiguredChatAdapters(runtime: ModelRuntime): Prom
     });
     if (models.length) {
       const otherModels = runtime.getAllModels(provider.name).filter(model => model.type === 'image' || model.type === 'classifier');
-      runtime.registerProvider(provider.name, { api: provider.api as Api, models: [...models, ...otherModels] });
+      // Native authHeader resolves the credential once and exposes the Bearer header
+      // to transforms, including when only one model uses the Anthropic protocol.
+      const bearerAuth = provider.models.some(model => automaticChatHeaders(resolveModelConnection(provider, model), 'probe').Authorization);
+      runtime.registerProvider(provider.name, { api: provider.api as Api, ...(bearerAuth ? { authHeader: true } : {}), models: [...models, ...otherModels] });
       ownedRegistrations.get(runtime)!.set(provider.name, runtime.getRegisteredProviderConfig(provider.name));
     }
   }

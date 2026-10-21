@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'nod
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { after, test } from 'node:test';
-import { chatProtocolDefaults, automaticChatHeaders, clampChatThinkingLevel } from '../shared/chat-protocol-defaults.ts';
+import { chatProtocolDefaults, automaticChatHeaders } from '../shared/chat-protocol-defaults.ts';
 
 const home = mkdtempSync(join(tmpdir(), 'pi-chat-adapters-'));
 process.env.PINORY_HOME = home;
@@ -12,6 +12,7 @@ const { installConfiguredChatAdapters, refreshConfiguredChatAdapters } = await i
 const { readModelsConfig, saveProviderConfig } = await import('./model-config.ts');
 const { ModelRuntime } = await import('@earendil-works/pi-coding-agent');
 const { createProvider, fauxProvider } = await import('@earendil-works/pi-ai');
+const { getInputBudget } = await import('./input-budget.ts');
 const modelsFile = join(home, '.pi', 'models.json');
 mkdirSync(dirname(modelsFile), { recursive: true });
 after(() => { assert.equal(dirname(home), resolve(tmpdir())); rmSync(home, { recursive: true, force: true }); });
@@ -33,7 +34,6 @@ test('automatic reasoning distinguishes toggles, effort vocabularies and manual 
   const manualFormat = chatProtocolDefaults({ profile: 'dashscope', api: 'openai-completions', baseUrl: 'http://localhost/proxy' }, { id: 'qwen3-plus', reasoning: true, thinkingCompat: 'openai' });
   assert.equal(manualFormat.compat.supportsReasoningEffort, true);
   assert.equal(manualFormat.thinkingLevelMap.high, 'high');
-  assert.equal(clampChatThinkingLevel({ off: 'off', minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: null, max: 'max' }, 'xhigh'), 'high');
 });
 
 test('authentication follows transport and provider without extra toggles', () => {
@@ -167,6 +167,34 @@ test('refreshing metadata does not resurrect removed models from previous adapte
   await refreshConfiguredChatAdapters(runtime);
   assert.equal(runtime.getModel('fixture', 'old'), undefined);
   assert.equal(runtime.getModel('fixture', 'new')?.id, 'new');
+});
+
+test('legacy input limits migrate separately from the native physical context window', async () => {
+  writeFileSync(modelsFile, JSON.stringify({ providers: { fixture: { api: 'openai-responses', baseUrl: 'https://fixture.invalid/v1', apiKey: 'fixture',
+    models: [{ id: 'gpt-5.4', contextWindow: 272000 }] } } }));
+  const provider = readModelsConfig().providers.find(p => p.name === 'fixture')!;
+  assert.equal(provider.models[0]!.inputTokenLimit, 272000);
+  assert.equal(provider.models[0]!.contextWindow, null);
+  provider.models[0]!.contextWindow = 900000;
+  saveProviderConfig(provider);
+  const saved = JSON.parse(readFileSync(modelsFile, 'utf8'));
+  assert.equal(saved.providers.fixture.models[0].contextWindow, 900000);
+  assert.equal(saved.pinory.chatModelPreferences.fixture['gpt-5.4'].inputTokenLimit, 272000);
+  const runtime = await ModelRuntime.create({ authPath: join(home, '.pi/auth.json'), modelsPath: modelsFile, allowModelNetwork: false });
+  await installConfiguredChatAdapters(runtime);
+  const adapted = runtime.getModel('fixture', 'gpt-5.4')!;
+  assert.equal(adapted.contextWindow, 900000);
+  assert.equal(getInputBudget(runtime, adapted), 272000);
+  const { getBuiltinModels } = await import('@earendil-works/pi-ai/providers/all');
+  const { calculateCost } = await import('@earendil-works/pi-ai/compat');
+  const native = getBuiltinModels('openai').find(m => m.id === 'gpt-5.4')!;
+  assert.deepEqual(adapted.cost.tiers, native.cost.tiers);
+  const usage = { input: 272001, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 272001, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+  assert.deepEqual(calculateCost(adapted, structuredClone(usage)), calculateCost(native, structuredClone(usage)));
+  provider.models[0]!.inputTokenLimit = null;
+  saveProviderConfig(provider);
+  await refreshConfiguredChatAdapters(runtime);
+  assert.equal(getInputBudget(runtime, adapted), undefined);
 });
 
 test('automatic custom proxy models retain Pi reasoning levels in actual requests', async () => {

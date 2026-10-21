@@ -4,6 +4,63 @@ import { effectScope, ref } from "vue";
 import { useAppWorkspace } from "./app-workspace.ts";
 import type { AppConnection, AppDefinition } from "./types.ts";
 
+test("catalog outages retain Apps, retry automatically, and keep view errors separate", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = { key: "fixture:main", enabled: true, available: true } as AppDefinition;
+  let unavailable = false, requests = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    requests++;
+    if (unavailable) throw new Error("temporary outage");
+    return Response.json({ apps: [app] });
+  });
+  const scope = effectScope();
+  const workspace = scope.run(() => useAppWorkspace({ projectId: ref("one"), onActivate() {}, onEmpty() {} }))!;
+  try {
+    await workspace.loadApps();
+    const connection = { token: "view", definition: app } as AppConnection;
+    workspace.appTabs.value.push({ id: "view", definition: app, connection });
+    workspace.handleAppInvalidated(connection, "one view disconnected");
+    assert.equal(workspace.appError.value, "");
+    assert.equal(workspace.appCatalogError.value, "");
+    assert.equal(workspace.appTabs.value[0]!.unavailable, true);
+    unavailable = true;
+    await workspace.loadApps();
+    assert.equal(workspace.availableApps.value[0]!.key, app.key);
+    assert.equal(workspace.appCatalogError.value, "temporary outage");
+    unavailable = false;
+    t.mock.timers.tick(1000);
+    await workspace.loadApps();
+    assert.equal(requests, 3);
+    assert.equal(workspace.appCatalogError.value, "");
+    assert.equal(workspace.appTabs.value[0]!.unavailable, true, "catalog refresh cannot revive an invalidated view");
+  } finally { scope.stop(); }
+});
+
+test("catalog retries stop after three attempts and are cancelled on project switches", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const requests: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string | URL | Request) => {
+    requests.push(String(url));
+    if (String(url).includes("projectId=one")) throw new Error("offline");
+    return Response.json({ apps: [] });
+  });
+  const projectId = ref("one"), scope = effectScope();
+  const workspace = scope.run(() => useAppWorkspace({ projectId, onActivate() {}, onEmpty() {} }))!;
+  try {
+    await workspace.loadApps();
+    for (const delay of [1000, 2000, 4000]) { t.mock.timers.tick(delay); await workspace.loadApps(); }
+    assert.equal(requests.length, 4);
+    t.mock.timers.tick(30_000);
+    assert.equal(requests.length, 4);
+    await workspace.loadApps();
+    projectId.value = "two";
+    await workspace.loadApps();
+    t.mock.timers.tick(30_000);
+    assert.equal(requests.filter(url => url.includes("projectId=one")).length, 5);
+    assert.equal(workspace.appCatalogError.value, "");
+  } finally { scope.stop(); }
+});
+
 test("concurrent catalog loads share one request, while later loads refresh the catalog", async t => {
   let respond!: (response: Response) => void, requests = 0;
   t.mock.method(globalThis, "fetch", () => {

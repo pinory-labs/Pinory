@@ -1,0 +1,223 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { streamSimple } from "@earendil-works/pi-ai/compat";
+import { createAssistantMessageEventStream, normalizeContext, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
+import { createInputBudgetStream, installInputBudgetPolicy } from "./input-budget.ts";
+import type { AgentSessionLike } from "./pi-types.ts";
+import { inputCountingStatuses } from "./input-counting-status.ts";
+
+const context = normalizeContext({ systemPrompt: "Keep this system instruction.", messages: [{ role: "user", content: "hello", timestamp: 1 }] });
+function model(api = "openai-responses"): Model<string> {
+  return { id: "fixture", provider: "budget-test", name: "Fixture", api, baseUrl: "https://counter.invalid/v1", reasoning: false,
+    input: ["text", "image"], contextWindow: 1_000_000, maxTokens: 8192, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+}
+async function mockNetwork<T>(counter: (body: Record<string, any>, url: string) => number | Response, run: (calls: Request[]) => Promise<T>): Promise<T> {
+  const original = globalThis.fetch;
+  const calls: Request[] = [];
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    calls.push(request);
+    const body = JSON.parse(await request.clone().text());
+    if (/input_tokens|count_tokens|countTokens/.test(request.url)) {
+      const count = counter(body, request.url);
+      return count instanceof Response ? count : Response.json(/countTokens/.test(request.url) ? { totalTokens: count } : { input_tokens: count });
+    }
+    // Reaching generation is the assertion of these tests; no real model runs.
+    return Response.json({ error: { message: "fixture generation end" } }, { status: 400 });
+  };
+  try { return await run(calls); } finally { globalThis.fetch = original; }
+}
+const generations = (calls: Request[]) => calls.filter(r => !/input_tokens|count_tokens|countTokens/.test(r.url));
+const options = { apiKey: "fixture-key", maxTokens: 1024, maxRetries: 0, sessionId: "stable-session" };
+
+test("a blank budget bypasses counting even when the model has a context window", async () => {
+  await mockNetwork(() => { assert.fail("no extra count for defaults"); }, async calls => {
+    const session = { agent: { streamFunction: streamSimple } } as unknown as AgentSessionLike;
+    installInputBudgetPolicy(session, {} as any);
+    await (await session.agent.streamFunction(model(), context, options)).result();
+    assert.equal(calls.length, 1);
+  });
+});
+
+test("cache retention none on an ordinary request does not suppress budget recovery", async () => {
+  let compacted = false;
+  await mockNetwork(() => compacted ? 1000 : 272001, async calls => {
+    const stream = createInputBudgetStream(streamSimple, { budget: () => ({ input: 272000, physical: 1_000_000 }),
+      compact: async () => { compacted = true; }, rebuild: () => normalizeContext({ messages: [{ role: 'user', content: 'After compaction', timestamp: 2 }] }) });
+    await (await stream(model(), context, { ...options, cacheRetention: "none" })).result();
+    assert.equal(compacted, true);
+    assert.equal(generations(calls).length, 1);
+  });
+});
+
+test("272000 is checked against supplier input including cache; 272001 compacts before any generation", async () => {
+  for (const tokens of [271999, 272000, 272001]) {
+    let compactions = 0;
+    let rebuilt = false;
+    await mockNetwork(() => rebuilt ? 1000 : tokens, async calls => {
+      const stream = createInputBudgetStream(streamSimple, { budget: () => ({ input: 272000, physical: 1_000_000 }),
+        compact: async () => { compactions++; if (tokens <= 272000) throw new Error("No older history"); rebuilt = true; },
+        rebuild: () => normalizeContext({ messages: [{ role: "user", content: "compacted", timestamp: 2 }] }) });
+      await (await stream(model(), context, options)).result();
+      assert.equal(compactions, tokens > 272000 ? 1 : 0);
+      assert.equal(generations(calls).length, 1);
+      if (tokens > 272000) {
+        const body = JSON.parse(await generations(calls)[0]!.clone().text());
+        assert.match(JSON.stringify(body.input), /compacted/);
+      }
+    });
+  }
+});
+
+test("failed, disabled or cancelled compaction cannot send an oversized generation", async () => {
+  for (const reason of ["总结失败", "自动总结已关闭", "Compaction cancelled"]) {
+    await mockNetwork(() => 272001, async calls => {
+      const stream = createInputBudgetStream(streamSimple, { budget: () => ({ input: 272000, physical: 1_000_000 }),
+        compact: async () => { throw new Error(reason); }, rebuild: () => context });
+      await assert.rejects(async () => stream(model(), context, options), new RegExp(reason));
+      assert.equal(generations(calls).length, 0);
+    });
+  }
+});
+
+test("summary requests also obey input and physical output budgets", async () => {
+  await mockNetwork(() => 272001, async calls => {
+    const stream = createInputBudgetStream(streamSimple, { budget: () => ({ input: 272000, physical: 1_000_000 }),
+      compact: async () => { assert.fail("recursive compaction"); }, rebuild: () => context });
+    await assert.rejects(async () => stream(model(), context, { ...options, requestPurpose: "summary" }), /INPUT_BUDGET_EXCEEDED/);
+    assert.equal(generations(calls).length, 0);
+  });
+  await mockNetwork(() => 19000, async calls => {
+    const stream = createInputBudgetStream(streamSimple, { budget: () => ({ input: 272000, physical: 20000 }),
+      compact: async () => { throw new Error("physical limit"); }, rebuild: () => context });
+    await assert.rejects(async () => stream(model(), context, { ...options, maxTokens: 2048 }), /physical limit/);
+    assert.equal(generations(calls).length, 0);
+  });
+});
+
+test("physical budget uses max_completion_tokens from the final request", async () => {
+  let compacted = false;
+  const assistant: AssistantMessage = { role: "assistant", api: "openai-responses", provider: "fixture", model: "fixture", content: [{ type: "text", text: "ok" }],
+    stopReason: "stop", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, timestamp: 1 };
+  const stream = createInputBudgetStream(async (requestModel, _context, requestOptions) => {
+    await requestOptions?.beforeRequest?.({ model: requestModel, payload: { max_completion_tokens: 512 }, countInputTokens: async () => 11_000 });
+    const result = createAssistantMessageEventStream();
+    result.push({ type: "start", partial: assistant });
+    result.push({ type: "done", reason: "stop", message: assistant });
+    result.end();
+    return result;
+  }, { budget: () => ({ input: 272_000, physical: 12_000 }), compact: async () => { compacted = true; }, rebuild: () => context });
+  await (await stream(model(), context, options)).result();
+  assert.equal(compacted, false, "11,000 input + 512 output fits a 12,000-token context");
+});
+
+test("OpenAI counts the transformed full payload with the generation client's headers, without changing cache keys", async () => {
+  await mockNetwork((body) => {
+    assert.match(JSON.stringify(body), /Extra instruction/);
+    assert.ok(body.input);
+    assert.equal(body.max_output_tokens, undefined);
+    assert.equal(body.prompt_cache_key, undefined);
+    return 1000;
+  }, async calls => {
+    const stream = createInputBudgetStream(streamSimple, { budget: () => ({ input: 272000, physical: 1_000_000 }), compact: async () => {}, rebuild: () => context });
+    const requestOptions = { ...options, headers: { "x-counter-test": "same" }, onPayload: (p: unknown) => ({ ...(p as object), instructions: "Extra instruction", prompt_cache_key: "unchanged-cache-key" }) };
+    await (await stream(model(), context, requestOptions)).result();
+    await (await stream(model(), context, requestOptions)).result();
+    assert.equal(calls.filter(r => /input_tokens/.test(r.url)).length, 1);
+    for (const request of calls) {
+      assert.equal(request.headers.get("authorization"), "Bearer fixture-key");
+      assert.equal(request.headers.get("x-counter-test"), "same");
+    }
+    for (const request of generations(calls)) assert.equal(JSON.parse(await request.clone().text()).prompt_cache_key, "unchanged-cache-key");
+  });
+});
+
+test("Claude uses its own SDK count endpoint with system and tools", async () => {
+  const claudeContext = normalizeContext({ systemPrompt: "System detail", tools: [{ name: "lookup", description: "look up", parameters: { type: "object", properties: {} } }],
+    messages: [{ role: "user", content: "hello", timestamp: 1 }] });
+  await mockNetwork(body => {
+    assert.ok(body.system);
+    assert.equal(body.tools[0].name, "lookup");
+    assert.equal(body.stream, undefined);
+    assert.equal(body.max_tokens, undefined);
+    return 1234;
+  }, async calls => {
+    const stream = createInputBudgetStream(streamSimple, { budget: () => ({ input: 272000, physical: 1_000_000 }), compact: async () => {}, rebuild: () => context });
+    await (await stream(model("anthropic-messages"), claudeContext, options)).result();
+    assert.ok(calls[0]!.url.includes("messages/count_tokens"));
+    assert.equal(calls[0]!.headers.get("x-api-key"), "fixture-key");
+    assert.equal(generations(calls).length, 1);
+  });
+});
+
+test("Gemini uses its SDK count endpoint when the full input can be represented", async () => {
+  const plain = normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] });
+  await mockNetwork(() => 100, async calls => {
+    const stream = createInputBudgetStream(streamSimple, { budget: () => ({ input: 272000, physical: 1_000_000 }), compact: async () => {}, rebuild: () => plain });
+    await (await stream(model("google-generative-ai"), plain, options)).result();
+    assert.ok(calls[0]!.url.includes("countTokens"));
+    assert.equal(generations(calls).length, 1);
+    assert.equal(inputCountingStatuses()["budget-test\0fixture"]?.source, "sdk");
+  });
+});
+
+test("Gemini system/tool inputs fall back when this SDK cannot count them completely", async () => {
+  await mockNetwork(() => { assert.fail("must not request an incomplete count"); }, async calls => {
+    const stream = createInputBudgetStream(streamSimple, { budget: () => ({ input: 272000, physical: 1_000_000 }), compact: async () => {}, rebuild: () => context });
+    await (await stream(model("google-generative-ai"), context, options)).result();
+    assert.equal(calls.length, 1);
+    assert.equal(inputCountingStatuses()["budget-test\0fixture"]?.source, "estimate");
+  });
+});
+
+test("unsupported counting falls back without a foreground error and is visible in settings", async () => {
+  await mockNetwork(() => Response.json({ error: { message: "not found" } }, { status: 404 }), async calls => {
+    const stream = createInputBudgetStream(streamSimple, { budget: () => ({ input: 272000, physical: 1_000_000 }), compact: async () => {}, rebuild: () => context });
+    await (await stream(model(), context, options)).result();
+    await (await stream(model(), context, options)).result();
+    assert.equal(calls.filter(r => /input_tokens/.test(r.url)).length, 1);
+    assert.equal(generations(calls).length, 2);
+    assert.equal(inputCountingStatuses()["budget-test\0fixture"]?.source, "estimate");
+  });
+});
+
+test("fallback uses Pi's image estimate instead of counting Base64 transport as text", async () => {
+  const imageContext = normalizeContext({ messages: [{ role: "user", content: [{ type: "image", mimeType: "image/png", data: "a".repeat(100000) }], timestamp: 1 }] });
+  for (const api of ["openai-responses", "anthropic-messages"]) {
+    await mockNetwork(() => Response.json({ error: { message: "not found" } }, { status: 404 }), async calls => {
+      const stream = createInputBudgetStream(streamSimple, { budget: () => ({ input: 10000, physical: 128000 }),
+        compact: async () => { assert.fail("image transport bytes are not text tokens"); }, rebuild: () => imageContext });
+      await (await stream(model(api), imageContext, options)).result();
+      assert.equal(generations(calls).length, 1);
+    });
+  }
+});
+
+test("chat completions use default estimation when the SDK has no count API", async () => {
+  await mockNetwork(() => { assert.fail("no invented count endpoint"); }, async calls => {
+    const stream = createInputBudgetStream(streamSimple, { budget: () => ({ input: 272000, physical: 1_000_000 }), compact: async () => {}, rebuild: () => context });
+    await (await stream(model("openai-completions"), context, options)).result();
+    assert.equal(calls.length, 1);
+    assert.equal(inputCountingStatuses()["budget-test\0fixture"]?.source, "estimate");
+  });
+});
+
+test("counting returns the stream before generation has completed", { timeout: 5000 }, async () => {
+  const upstream = createAssistantMessageEventStream();
+  const message: AssistantMessage = { role: "assistant", api: "openai-responses", provider: "fixture", model: "fixture", content: [{ type: "text", text: "first" }], stopReason: "stop",
+    usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, timestamp: 1 };
+  const stream = createInputBudgetStream(async (requestModel, _ctx, opts) => {
+    await opts?.beforeRequest?.({ model: requestModel, payload: { max_output_tokens: 100 }, countInputTokens: async () => 10 });
+    upstream.push({ type: "text_delta", contentIndex: 0, delta: "first", partial: message });
+    return upstream;
+  }, { budget: () => ({ input: 272000, physical: 1_000_000 }), compact: async () => {}, rebuild: () => context });
+  const result = await stream(model(), context, options);
+  let done = false;
+  void result.result().then(() => { done = true; });
+  const first = await result[Symbol.asyncIterator]().next();
+  assert.equal(first.value?.type, "text_delta");
+  assert.equal(done, false);
+  upstream.push({ type: "done", reason: "stop", message });
+  await result.result();
+});

@@ -139,13 +139,14 @@ const generationParameterGuidance = "Only pass generation options explicitly req
 
 const mediaTaskQuickResultWaitMs = 1_000;
 
-export default function pinoryModelCapabilities(pi: ExtensionAPI): void {
+export default function pinoryModelCapabilities(pi: ExtensionAPI, configuredKinds: readonly ExecutableCapabilityKind[] = []): void {
+  const enabledKinds = new Set(configuredKinds);
   const deliverPendingTasks = (_event: unknown, ctx: ExtensionContext) => {
     const sessionId = ctx.sessionManager.getSessionId();
     getMediaTaskRegistry().deliverPending(sessionId, (record) => deliverMediaTaskMessage(pi, ctx, record));
   };
   pi.on("session_start", (event, ctx) => {
-    if (readEnabledCapabilityKinds().has("imageGeneration")) {
+    if (enabledKinds.has("imageGeneration")) {
       const config = readModelsConfig();
       for (const model of config.capabilityModels.imageGeneration.models) {
         const provider = config.providers.find(item => item.name === model.provider);
@@ -160,7 +161,6 @@ export default function pinoryModelCapabilities(pi: ExtensionAPI): void {
   pi.on("session_tree", deliverPendingTasks);
   pi.on("agent_settled", deliverPendingTasks);
 
-  const enabledKinds = readEnabledCapabilityKinds();
   if (enabledKinds.has("imageGeneration")) pi.registerTool({
     name: "image_generate",
     label: "Image Generate",
@@ -399,16 +399,8 @@ export default function pinoryModelCapabilities(pi: ExtensionAPI): void {
       .filter(([toolName]) => activeTools.has(toolName))
       .map(([, guidance]) => `- ${guidance}`);
     if (lines.length === 0) return undefined;
-    return {
-      systemPrompt: `${event.systemPrompt}\n\nCapability tools:\n${lines.join("\n")}`
-    };
+    event.systemPromptOptions.sections.pinory_capabilities = `Capability tools:\n${lines.join("\n")}`;
   });
-}
-
-function readEnabledCapabilityKinds(): Set<ExecutableCapabilityKind> {
-  const raw = process.env.PINORY_MODEL_CAPABILITY_KINDS ?? "";
-  const allowed = new Set<ExecutableCapabilityKind>(["imageGeneration", "videoGeneration", "textToSpeech", "speechToText"]);
-  return new Set(raw.split(",").filter((item): item is ExecutableCapabilityKind => allowed.has(item as ExecutableCapabilityKind)));
 }
 
 function resolveCapabilityModel(kind: ExecutableCapabilityKind, requested: string, cwd: string, requireProjectToolEnabled = true): ResolvedCapabilityModel {

@@ -26,7 +26,7 @@ export function extensionMcpFetch(config: UiMcpServerConfig, execution: McpExecu
       signal: parent?.signal ? AbortSignal.any([parent.signal, request.signal]) : request.signal }, () => fetchExtensionModule({
       projectDir, packagePath: resource.path, extensionId: resource.manifest.id, extensionKind: kind,
       entry: path, handler: declared.handler!, mode: "mcp", context: currentSecurityContext()!,
-      boundary: { directoryAccess: resource.manifest.directoryAccess, dataScopes: resource.manifest.dataScopes }
+      boundary: { dataScopes: resource.manifest.dataScopes }
     }, request));
   };
 }

@@ -37,7 +37,7 @@ export async function handleAppApi(options: {
       await callExtensionHttpApi({ projectDir: connection.projectDir, extensionKind: "app", extensionId: connection.packageId,
         apiId: decodeURIComponent(http[2]!), request, response, url,
         signal: connection.controller.signal,
-        boundary: definition,
+        boundary: { dataScopes: definition.dataScopes },
         onResourcesChanged: () => options.onResourcesChanged?.({ id: connection.projectId, path: connection.projectDir }) ?? Promise.resolve() });
       return true;
     }
@@ -142,7 +142,7 @@ export async function handleAppApi(options: {
         if (scope === "global" && resource.scope === "project") throw new Error("项目应用只能使用项目设置");
         const { entryPath } = resolveExtensionRuntimeEntry(resource.path, panel.rpcEntry);
         const output = await runExtensionConfigPanelProcess({ projectDir: project.path, entryPath, packageDir: resource.path, panel, kind: "app", id: resource.manifest.id,
-          directoryAccess: resource.manifest.directoryAccess, dataScopes: resource.manifest.dataScopes, installationScope: resource.scope,
+          dataScopes: resource.manifest.dataScopes, installationScope: resource.scope,
           input: { method: body.method, payload: body.payload, scope, projectDir: project.path, appDir: resource.path, extensionDir: resource.path,
             agentDir: resource.scope === "project" ? undefined : agentDir,
             config: discoverApps(project.path).find(app => app.packageId === resource.manifest.id)?.config[scope === "global" ? "globalEffective" : "effective"] } });
@@ -172,7 +172,7 @@ export async function handleAppApi(options: {
       if (typeof body.apiId !== "string" || !isSettingsRecord(body.body)) throw new Error("Invalid App RPC request");
       const result = await callExtensionServerApi({ projectDir: connection.projectDir, extensionId: connection.packageId,
         extensionKind: "app", apiId: body.apiId, body: body.body, signal: connection.controller.signal,
-        boundary: appView(connection.id).definition,
+        boundary: { dataScopes: appView(connection.id).definition.dataScopes },
         validate: () => { getAppConnection(token); } });
       getAppConnection(token);
       json(200, { result });
@@ -192,9 +192,10 @@ export async function handleAppApi(options: {
           || body.mimeType !== undefined && typeof body.mimeType !== "string"
           || body.path !== undefined && typeof body.path !== "string"
           || body.contentBase64 !== undefined && typeof body.contentBase64 !== "string") throw new Error("Invalid file handoff request");
-        const created = createFileHandoff({ projectDir: connection.projectDir, source, sourceInstanceId: connection.instanceId,
+        const created = await createFileHandoff({ projectDir: connection.projectDir, source, sourceInstanceId: connection.instanceId,
           targetKey: body.targetKey, origin, name: body.name, mimeType: body.mimeType as string | undefined,
-          path: body.path as string | undefined, contentBase64: body.contentBase64 as string | undefined });
+          path: body.path as string | undefined, contentBase64: body.contentBase64 as string | undefined,
+          signal: connection.controller.signal });
         const opened = openFileHandoff(created.id, connection.instanceId, connection.projectDir);
         json(200, { targetKey: opened.targetKey, handoffId: opened.handoffId, name: created.name, mimeType: created.mimeType, size: created.size });
       } else if (body.action === "release") {

@@ -30,17 +30,13 @@ export function installLargeToolResultPruning(
 ): void {
   const previous = agent.transformContext;
   agent.transformContext = async (messages, signal) => {
-    let transformed = messages;
     let stats: HistoricalToolResultPruneStats | null = null;
     try {
-      transformed = await previous?.(messages, signal) ?? messages;
+      const transformed = await previous?.(messages, signal) ?? messages;
       if (!enabled()) return transformed;
       const result = await pruneLargeHistoricalToolResults(transformed, options);
       stats = result.stats;
       return result.messages;
-    } catch {
-      // Pi's transform contract requires a safe fallback rather than a failed request.
-      return transformed;
     } finally {
       // Reporting must not alter the model request if a subscriber fails.
       try { options.onPruned?.(stats); } catch { /* best effort */ }

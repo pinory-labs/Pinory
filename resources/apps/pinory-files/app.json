@@ -3,7 +3,6 @@
   "name": "文件",
   "version": "1.0.0",
   "description": "浏览、预览、编辑和管理项目文件。",
-  "directoryAccess": "project",
   "dataScopes": [
     "project"
   ],
@@ -47,7 +46,6 @@
       "entry": "./ui/dist/index.html",
       "instanceScope": "project",
       "acceptsFiles": true,
-      "directoryAccess": "project",
       "dataScopes": [
         "project"
       ],

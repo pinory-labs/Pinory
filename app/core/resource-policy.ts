@@ -10,7 +10,6 @@ import {
   docsReadmeFile,
   globalAppendSystemPromptFile,
   globalSystemPromptFile,
-  internalPiExtensionPath,
   projectRoot,
   resourcePromptsDir,
   resourceSettingsFile,
@@ -39,7 +38,6 @@ interface PinoryResourceSettings {
 const systemPromptNames = ["SYSTEM.md", "system.md"];
 const appendSystemPromptNames = ["APPEND_SYSTEM.md", "append_system.md"];
 const agentsFileNames = ["AGENTS.md", "agents.md"];
-const modelCapabilityExtensionDir = internalPiExtensionPath("model-capabilities");
 const identityStartMarker = "<!-- PINORY_ASSISTANT_IDENTITY_START -->";
 const identityEndMarker = "<!-- PINORY_ASSISTANT_IDENTITY_END -->";
 const windowsAbsolutePathPattern = /^[A-Za-z]:[\\/]/;
@@ -79,7 +77,6 @@ export async function createPinoryResourceOptions(options: {
   const { servers: mcpServerPlans, diagnostics } = await prepareMcpToolMetadata(await collectMcpServerPlans(options));
   const enabledModelCapabilityKinds = enabledCapabilityKinds(["imageGeneration", "videoGeneration", "textToSpeech", "speechToText"], options.cwd);
   process.env.PINORY_MCP_PLAN_DIR = defaultMcpPlanPath();
-  process.env.PINORY_MODEL_CAPABILITY_KINDS = enabledModelCapabilityKinds.join(",");
   writeMcpRuntimePlan(options.cwd, mcpServerPlans, diagnostics);
   const systemPrompt = buildSystemPrompt(options.cwd, options.agentDir);
   const appendSystemPrompt = buildAppendSystemPrompt(options.cwd, options.agentDir);
@@ -87,11 +84,14 @@ export async function createPinoryResourceOptions(options: {
   const extensionFactories: NonNullable<ResourceLoaderOptions["extensionFactories"]> = [
     { name: "pinory-agent-tool-policy", factory: agentToolPolicy },
     { name: "pinory-app-interaction", factory: (await import("./pi-extensions/app-interaction/index.ts")).default },
-    { name: "pinory-context-errors", factory: (await import("./pi-extensions/context-errors/index.ts")).default },
     { name: "pinory-compaction", factory: (await import("./pi-extensions/compaction/index.ts")).default },
     { name: "pinory-media-references", factory: (await import("./pi-extensions/media-references/index.ts")).default },
     { name: "pinory-turn-plan", factory: (await import("./pi-extensions/turn-plan/index.ts")).default }
   ];
+  if (enabledModelCapabilityKinds.length > 0) {
+    const { default: modelCapabilities } = await import("./pi-extensions/model-capabilities/index.ts");
+    extensionFactories.push({ name: "pinory-model-capabilities", factory: pi => modelCapabilities(pi, enabledModelCapabilityKinds) });
+  }
   if (mcpServerPlans.length || diagnostics.length) extensionFactories.push({
     name: "pinory-mcp-bridge", factory: (await import("./pi-extensions/mcp-bridge/index.ts")).default
   });
@@ -106,8 +106,7 @@ export async function createPinoryResourceOptions(options: {
     noExtensions: true,
     extensionFactories,
     additionalExtensionPaths: dedupePaths([
-      ...enabledExtensionPaths,
-      ...(enabledModelCapabilityKinds.length > 0 ? [modelCapabilityExtensionDir] : [])
+      ...enabledExtensionPaths
     ]),
     additionalSkillPaths,
     additionalPromptTemplatePaths: collectBuiltInResourcePaths(resourcePromptsDir, resourceSettings.prompts),

@@ -79,6 +79,7 @@ export type UiModelConfigModel = {
   input: string[];
   cost: UiModelCost;
   contextWindow: number | null;
+  inputTokenLimit?: number | null;
   maxTokens: number | null;
 };
 
@@ -166,7 +167,7 @@ type ModelsConfigFile = {
 
 type StoredPinoryConfig = {
   providerProfiles?: Record<string, string>;
-  chatModelPreferences?: Record<string, Record<string, { reasoningMode?: CapabilityMode; visionMode?: CapabilityMode }>>;
+  chatModelPreferences?: Record<string, Record<string, { reasoningMode?: CapabilityMode; visionMode?: CapabilityMode; inputTokenLimit?: number | null }>>;
   capabilityModels?: Partial<Record<UiModelCapabilityKind, StoredCapabilityModelGroup>>;
 };
 
@@ -271,7 +272,12 @@ export function hasEnabledCapabilityModels(kinds: UiModelCapabilityKind[] = [...
   return enabledCapabilityKinds(kinds, projectDir).length > 0;
 }
 
-export function enabledCapabilityKinds(kinds: UiModelCapabilityKind[] = [...capabilityKinds], projectDir?: string): UiModelCapabilityKind[] {
+export function enabledCapabilityKinds<Kind extends UiModelCapabilityKind>(kinds: readonly Kind[], projectDir?: string): Kind[];
+export function enabledCapabilityKinds(kinds?: readonly UiModelCapabilityKind[], projectDir?: string): UiModelCapabilityKind[];
+export function enabledCapabilityKinds(
+  kinds: readonly UiModelCapabilityKind[] = [...capabilityKinds],
+  projectDir?: string
+): UiModelCapabilityKind[] {
   try {
     const groups = readModelsConfig().capabilityModels;
     const projectSettings = projectDir ? readProjectRuntimeSettings(projectDir) : undefined;
@@ -308,6 +314,7 @@ export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
       input: normalizeModelInput(model.input),
       cost: model.cost,
       contextWindow: normalizeOptionalNumber(model.contextWindow),
+      inputTokenLimit: normalizeOptionalNumber(model.inputTokenLimit ?? null),
       maxTokens: normalizeOptionalNumber(model.maxTokens)
     }))
     .filter((model) => model.id);
@@ -350,6 +357,7 @@ export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
   if (originalName !== providerName) delete profiles[originalName];
   const preferences = { ...config.pinory?.chatModelPreferences };
   preferences[providerName] = Object.fromEntries(models.map(model => [model.id, {
+    inputTokenLimit: model.inputTokenLimit,
     ...(model.reasoningMode ? { reasoningMode: capabilityMode(model.reasoningMode) } : {}),
     ...(model.visionMode ? { visionMode: capabilityMode(model.visionMode) } : {})
   }]));
@@ -746,6 +754,8 @@ function toUiProvider(providerName: string, providerConfig: StoredProviderConfig
       const visionMode = preferences?.[model.id]?.visionMode ?? (model.input === undefined ? 'auto' : model.input.includes('image') ? 'supported' : 'unsupported');
       const reasoning = resolveCapability(reasoningMode, catalog?.reasoning) === true;
       const vision = resolveCapability(visionMode, catalog?.vision) === true;
+      const override = providerConfig.modelOverrides?.[model.id];
+      const legacyOverrideLimit = isRecord(override) ? readOptionalNumber(override.contextWindow) : undefined;
       return {
       id: model.id,
       name: model.name ?? "",
@@ -760,7 +770,12 @@ function toUiProvider(providerName: string, providerConfig: StoredProviderConfig
       strictTools: resolveModelStrictToolSupport(model.api ?? providerConfig.api, model.compat, providerConfig.compat),
       input: vision ? ['text', 'image'] : ['text'],
       cost: readUiModelCost(model.cost),
-      contextWindow: model.contextWindow ?? null,
+      // Older UI versions stored the input budget in Pi's physical window field.
+      // Read it as a budget until saved; an explicit null marks the new format.
+      inputTokenLimit: Object.hasOwn(preferences?.[model.id] ?? {}, 'inputTokenLimit')
+        ? preferences?.[model.id]?.inputTokenLimit ?? null
+        : legacyOverrideLimit ?? model.contextWindow ?? null,
+      contextWindow: Object.hasOwn(preferences?.[model.id] ?? {}, 'inputTokenLimit') ? model.contextWindow ?? null : null,
       maxTokens: model.maxTokens ?? null
     }; })
   };

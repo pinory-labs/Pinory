@@ -18,7 +18,7 @@ test("App and plugin configuration RPC share private cwd, JSON context and execu
     for (const kind of ["app", "plugin"] as const) {
       const dataDir = extensionDataPath(root, "fixture", kind);
       const result = JSON.parse(await runExtensionConfigPanelProcess({ projectDir: root, entryPath: source,
-        kind, id: "fixture", directoryAccess: "data", installationScope: "project", panel: { entry: "index.html", rpcEntry: "config.mjs" },
+        kind, id: "fixture", installationScope: "project", panel: { entry: "index.html", rpcEntry: "config.mjs" },
         input: { method: "settings", dataDir: "untrusted", data: { global: "untrusted" } } }));
       assert.deepEqual(result, { cwd: dataDir, dataDir, data: { project: dataDir, default: dataDir }, method: "settings",
         id: "fixture", kind, defaultDir: dataDir, global: "", system: "" });
@@ -67,7 +67,7 @@ test("global-only configuration panels retain their private working directory un
       writeProjectRuntimeSettings(root, {approvalMode:'off',directoryRestriction:'project'});
       for (const kind of ['app','plugin']) {
         const result = JSON.parse(await runExtensionConfigPanelProcess({projectDir:root,entryPath:${JSON.stringify(source)},kind,id:'fixture',
-          directoryAccess:'data',installationScope:'global',dataScopes:['global'],panel:{entry:'index.html',rpcEntry:'config.mjs'},input:{}}));
+          installationScope:'global',dataScopes:['global'],panel:{entry:'index.html',rpcEntry:'config.mjs'},input:{}}));
         const directory = join(process.env.PINORY_HOME,'.pi','data',kind+'.fixture');
         assert.deepEqual(result,{cwd:directory,data:{global:directory,default:directory},env:directory});
       }

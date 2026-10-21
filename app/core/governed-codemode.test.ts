@@ -28,7 +28,7 @@ test("native Codemode worker preserves nested guards, bounded execution, redacti
   const services = await createAgentSessionServices({ cwd, agentDir, modelRuntime: runtime, settingsManager,
     resourceLoaderOptions: { noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
       extensionFactories: [governedCodemodeExtension, directoryGuard] } });
-  let active = 0, peak = 0, mutations = 0;
+  let active = 0, peak = 0, mutations = 0, reads = 0, peakReads = 0;
   const inputs = new UserInputRequests();
   const approvals = new ApprovalQueue(new CapabilityBroker({ policy: createDefaultSecurityPolicy([cwd]) }));
   let inputStarted: (() => void) | undefined;
@@ -36,12 +36,14 @@ test("native Codemode worker preserves nested guards, bounded execution, redacti
   const sessionManager = SessionManager.create(cwd, join(home, "sessions"));
   const { session } = await createAgentSessionFromServices({ services, model: faux.getModel(), sessionManager,
     customTools: [
+      { name: "fixture_read", label: "Independent read", description: "Independent read", exposure: "deferred", executionMode: "parallel", parameters: Type.Object({}),
+        async execute() { assert.equal(active, 0); reads++; peakReads = Math.max(peakReads, reads); await new Promise(resolve => setTimeout(resolve, 25)); reads--; return { content: [{ type: "text", text: "read" }], details: {} }; } },
       { name: "fixture_echo", label: "Echo", description: "Echo", exposure: "deferred", parameters: Type.Object({ apiKey: Type.String() }),
         async execute(_id, args) { return { content: [{ type: "text", text: (args as { apiKey: string }).apiKey }], details: {} }; } },
       { name: "fixture_failure", label: "Failure", description: "Failure", exposure: "deferred", parameters: Type.Object({}), outputSchema: Type.Object({ value: Type.String() }),
         async execute() { return { content: [{ type: "text", text: "business failure" }], structuredContent: { value: "must not resolve" }, details: {}, isError: true }; } },
       { name: "fixture_mutate", label: "Mutation", description: "Mutation", exposure: "deferred", parameters: Type.Object({}),
-        async execute() { mutations++; active++; peak = Math.max(peak, active); await new Promise(resolve => setTimeout(resolve, 20)); active--; return { content: [{ type: "text", text: "done" }], details: {} }; } },
+        async execute() { assert.equal(reads, 0); mutations++; active++; peak = Math.max(peak, active); await new Promise(resolve => setTimeout(resolve, 20)); active--; return { content: [{ type: "text", text: "done" }], details: {} }; } },
       { name: "fixture_input", label: "Private input", description: "Wait for user", exposure: "deferred", parameters: Type.Object({}),
         async execute(_id, _args, signal) {
           const waiting = inputs.request({ projectId: "fixture", projectDir: cwd, extensionId: "fixture", extensionKind: "plugin", sessionId: sessionManager.getSessionId() },
@@ -96,6 +98,10 @@ test("native Codemode worker preserves nested guards, bounded execution, redacti
     assert.match(JSON.stringify(await execute('text(load("copy")); text(typeof models);')), /REDACTED[\s\S]*undefined/);
     const mutation = await execute("text(await Promise.all([tools.fixture_mutate({}),tools.fixture_mutate({})]));");
     assert.equal(mutation.isError, undefined); assert.equal(peak, 1);
+    const parallel = await execute("text(await Promise.all(Array.from({length:8},()=>tools.fixture_read({})))); text(await tools.fixture_mutate({}));");
+    assert.equal(parallel.isError, undefined); assert.equal(peakReads, 4);
+    const barriers = await execute("text(await Promise.all([tools.fixture_read({}), tools.fixture_mutate({}), tools.fixture_read({})]));");
+    assert.equal(barriers.isError, undefined); assert.equal(reads, 0); assert.equal(active, 0);
     assert.ok(!JSON.stringify(events).includes(secret));
     await assert.rejects(execute('store("large","x".repeat(140000));'), /small JSON/);
     await assert.rejects(execute('store("image",{type:"image",data:"abc",mimeType:"image/png"});'), /asset paths/);

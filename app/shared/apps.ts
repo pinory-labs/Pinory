@@ -1,4 +1,4 @@
-import type { DirectoryAccessScope, ExtensionDataScope, ExtensionInstallationScope } from "./extension-scope.ts";
+import type { ExtensionDataScope, ExtensionInstallationScope } from "./extension-scope.ts";
 import type { ExtensionConfigDeclaration, ExtensionConfigState } from "./extension-config.ts";
 import type { UiExtensionManifest } from "../core/types.ts";
 export type AppPresentation = {
@@ -22,9 +22,11 @@ export type AppDeclaration = {
   hostCapabilities?: { required?: import("../../resources/extension-runtime/platform-contract.ts").PlatformCapability[]; optional?: import("../../resources/extension-runtime/platform-contract.ts").PlatformCapability[] };
   id: string; label: string; icon?: "app" | "folder" | "document" | "code" | "image" | "chart";
   entry: string; server: string; resourceUri: string; instanceScope: "project" | "global"; acceptsFiles?: boolean;
-  directoryAccess: DirectoryAccessScope; dataScopes?: ExtensionDataScope[]; presentation?: AppPresentation; runtime?: AppRuntimeDeclaration;
+  dataScopes?: ExtensionDataScope[]; presentation?: AppPresentation; runtime?: AppRuntimeDeclaration;
 };
-export type AppManifest = Omit<UiExtensionManifest, "name" | "format"> & { name: string; format: "app"; apps: AppDeclaration[] };
+export type AppManifest = Omit<UiExtensionManifest, "name" | "format"> & {
+  name: string; format: "app"; apps: AppDeclaration[];
+};
 export type AppDefinition = AppDeclaration & ExtensionConfigDeclaration & {
   key: string; packageId: string; packageName: string; packageVersion?: string; description?: string;
   skills: string[]; config: ExtensionConfigState; uiPanels: UiExtensionManifest["uiPanels"];

@@ -44,12 +44,14 @@ test("keeps a session-local plan through low-level runs and clears it when the r
   assert.ok(tool);
   assert.equal(tool.promptGuidelines, undefined);
   assert.deepEqual(tool.constrainedSampling, { type: "json_schema", strict: "prefer" });
+  const sections: Record<string, string> = {};
   const prompt = await handlers.get("before_agent_start")?.[0]?.({
     type: "before_agent_start",
     systemPrompt: "base",
-    systemPromptOptions: { selectedTools: ["turn_plan"] }
+    systemPromptOptions: { selectedTools: ["turn_plan"], sections }
   }) as { systemPrompt?: string } | undefined;
-  assert.match(prompt?.systemPrompt ?? "", /^base\n\nUse `turn_plan` only when requested or work has 3\+ meaningful steps;/);
+  assert.equal(prompt, undefined);
+  assert.match(sections.pinory_turn_plan!, /^Use `turn_plan` only when requested or work has 3\+ meaningful steps;/);
   const updated = await tool.execute("plan-1", {
     items: [
       { id: "inspect", title: "Inspect", status: "in_progress" },

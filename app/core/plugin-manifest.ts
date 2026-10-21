@@ -21,7 +21,7 @@ import type {
 } from "./types.ts";
 import { readSecretAction, readSecretRef } from "./secret-ref.ts";
 import { configDefaults as readPluginConfigDefaults, diffConfig as diffJsonConfig, mergeConfig as deepMergeJson, readConfigHints as readUiHints, readConfigPanel as readPluginConfigPanel, readExtensionConfigState, setExtensionEntry, extensionEntry, readSettingsRecord } from "./extension-settings.ts";
-import { defaultDirectoryAccessScope, isDirectoryAccessScope, normalizeExtensionDataScopes } from "../shared/extension-scope.ts";
+import { normalizeExtensionDataScopes } from "../shared/extension-scope.ts";
 import { writeJsonAtomic } from "./json-file.ts";
 
 export { readSettingsRecord } from "./extension-settings.ts";
@@ -54,7 +54,6 @@ export function extensionPluginName(extensionPath: string): string {
 
 export function parseExtensionManifest(raw: SettingsRecord, rootPath: string, kind: "plugin" | "app"): UiExtensionManifest {
   if (raw.runtime !== undefined) throw new Error("Use top-level runtimeEntries, projectServices and serverApis");
-  if (raw.directoryAccess !== undefined && !isDirectoryAccessScope(raw.directoryAccess)) throw new Error("Invalid extension directoryAccess");
   if (raw.dataScopes !== undefined && (!Array.isArray(raw.dataScopes) || raw.dataScopes.some(scope => !["project", "global", "system"].includes(String(scope))))) throw new Error("Invalid extension dataScopes");
   if (raw.lifecycle !== undefined && !["static", "lazy", "project"].includes(String(raw.lifecycle))) throw new Error("Invalid extension lifecycle");
   const id = readNonEmptyString(raw.id) ?? basename(rootPath);
@@ -68,7 +67,6 @@ export function parseExtensionManifest(raw: SettingsRecord, rootPath: string, ki
       format: kind,
       manifestPath,
       skills: readStringArray(raw.skills),
-      directoryAccess: isDirectoryAccessScope(raw.directoryAccess) ? raw.directoryAccess : defaultDirectoryAccessScope,
       dataScopes: normalizeExtensionDataScopes(raw.dataScopes),
       // Pi packages without an explicit list use the native package entry.
       // Keeping this default in the shared manifest parser makes plugins and
@@ -113,7 +111,6 @@ export function readPluginManifest(extensionPath: string): UiExtensionManifest {
     lifecycle: "lazy",
     format: "none",
     skills: [],
-    directoryAccess: defaultDirectoryAccessScope,
     dataScopes: ["project"],
     runtimeEntries: directEntry ? [`./${basename(extensionPath)}`] : [],
     projectServices: {},

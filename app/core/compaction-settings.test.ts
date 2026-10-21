@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { DEFAULT_COMPACTION_SETTINGS, SettingsManager, shouldCompact } from "@earendil-works/pi-coding-agent";
-import { resolveCompactionSettings } from "./compaction-settings.ts";
 
 test("legacy Pinory token limits cannot change Pi's model-based compaction threshold", (t) => {
   const root = mkdtempSync(join(tmpdir(), "pinory-compaction-"));
@@ -21,12 +20,12 @@ test("legacy Pinory token limits cannot change Pi's model-based compaction thres
   writeFileSync(projectPath, projectJson);
 
   const manager = SettingsManager.create(project, agentDir, { projectTrusted: true });
-  const settings = resolveCompactionSettings(manager, project, agentDir);
+  const settings = manager.getCompactionSettings();
   assert.equal(settings.enabled, DEFAULT_COMPACTION_SETTINGS.enabled);
   assert.equal(settings.reserveTokens, DEFAULT_COMPACTION_SETTINGS.reserveTokens);
   assert.equal(settings.keepRecentTokens, DEFAULT_COMPACTION_SETTINGS.keepRecentTokens);
   assert.equal("absoluteTokenLimit" in settings, false);
-  assert.equal(settings.failureCooldownMs, 5000);
+  assert.equal("failureCooldownMs" in settings, false);
   assert.equal(shouldCompact(50_000, 128_000, settings), false);
   assert.equal(shouldCompact(112_000, 128_000, settings), true);
   assert.equal(shouldCompact(112_000, 256_000, settings), false);
@@ -48,8 +47,8 @@ test("native Pi settings and model overrides are resolved by Pi itself", (t) => 
   } }));
 
   const manager = SettingsManager.create(project, agentDir, { projectTrusted: true });
-  const settings = resolveCompactionSettings(manager, project, agentDir, { provider: "fixture", id: "chat" });
+  const settings = manager.getCompactionSettings({ provider: "fixture", id: "chat" });
   assert.equal(settings.reserveTokens, 4096);
   assert.equal(settings.keepRecentTokens, 12000);
-  assert.equal(resolveCompactionSettings(manager, project, agentDir).reserveTokens, 8192);
+  assert.equal(manager.getCompactionSettings().reserveTokens, 8192);
 });

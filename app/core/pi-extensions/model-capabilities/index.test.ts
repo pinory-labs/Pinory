@@ -33,7 +33,7 @@ import type { MediaTaskRecord, MediaTaskRegistry } from "../../media-task-regist
 
 type BeforeAgentStartHandler = (event: {
   systemPrompt: string;
-  systemPromptOptions: { selectedTools?: string[] };
+  systemPromptOptions: { selectedTools?: string[]; sections: Record<string, string> };
 }) => unknown | Promise<unknown>;
 
 type PromptTool = {
@@ -49,7 +49,6 @@ const onePixelPng = Buffer.from(
 );
 
 test("capability tools inject one compact active-tool prompt without duplicate metadata", async () => {
-  const previousKinds = process.env.PINORY_MODEL_CAPABILITY_KINDS;
   const handlers: BeforeAgentStartHandler[] = [];
   const eventNames: string[] = [];
   const tools: PromptTool[] = [];
@@ -63,9 +62,8 @@ test("capability tools inject one compact active-tool prompt without duplicate m
     }
   } as unknown as ExtensionAPI;
 
-  try {
-    process.env.PINORY_MODEL_CAPABILITY_KINDS = "imageGeneration,videoGeneration,textToSpeech,speechToText";
-    modelCapabilities(pi);
+  {
+    modelCapabilities(pi, ["imageGeneration", "videoGeneration", "textToSpeech", "speechToText"]);
 
     assert.deepEqual(tools.map((tool) => tool.name), ["image_generate", "video_generate", "text_to_speech", "speech_to_text"]);
     assert.deepEqual(eventNames, ["session_start", "session_tree", "agent_settled", "before_agent_start"]);
@@ -73,18 +71,30 @@ test("capability tools inject one compact active-tool prompt without duplicate m
     assert.equal(tools.every((tool) => JSON.stringify(tool.constrainedSampling) === JSON.stringify({ type: "json_schema", strict: "prefer" })), true);
     assert.equal(handlers.length, 1);
 
+    const sections: Record<string, string> = {};
     const result = await handlers[0]?.({
       systemPrompt: "base",
-      systemPromptOptions: { selectedTools: ["image_generate"] }
+      systemPromptOptions: { selectedTools: ["image_generate"], sections }
     }) as { systemPrompt?: string } | undefined;
     assert.equal(
-      result?.systemPrompt,
-      "base\n\nCapability tools:\n- Use `image_generate` to create or edit images; pass image-to-image references in `inputImagePaths`. A detached generation ends the current turn, then wakes the session once with its result so you can continue the original request. Never poll, cancel, or resubmit it unless the user explicitly asks in a later turn."
+      sections.pinory_capabilities,
+      "Capability tools:\n- Use `image_generate` to create or edit images; pass image-to-image references in `inputImagePaths`. A detached generation ends the current turn, then wakes the session once with its result so you can continue the original request. Never poll, cancel, or resubmit it unless the user explicitly asks in a later turn."
     );
-  } finally {
-    if (previousKinds === undefined) delete process.env.PINORY_MODEL_CAPABILITY_KINDS;
-    else process.env.PINORY_MODEL_CAPABILITY_KINDS = previousKinds;
+    assert.equal(result, undefined);
   }
+});
+
+test("each project factory keeps its own capability tool selection", () => {
+  const tools = () => {
+    const names: string[] = [];
+    modelCapabilities({ on() {}, registerTool(tool: { name: string }) { names.push(tool.name); } } as unknown as ExtensionAPI, ["imageGeneration"]);
+    return names;
+  };
+  const first = tools();
+  const second: string[] = [];
+  modelCapabilities({ on() {}, registerTool(tool: { name: string }) { second.push(tool.name); } } as unknown as ExtensionAPI, []);
+  assert.deepEqual(first, ["image_generate"]);
+  assert.deepEqual(second, []);
 });
 
 test("generation tool returns adaptation notes and actual parameters to the agent", async () => {
@@ -96,15 +106,13 @@ test("generation tool returns adaptation notes and actual parameters to the agen
   groups.imageGeneration = { defaultModel: "fixture/gpt-image-1", models: [createResolvedModel().model] };
   Object.assign(groups.imageGeneration.models[0]!, { id: "gpt-image-1", provider: "fixture", baseUrl: "https://fixture.example/v1", apiKey: "fixture-key" });
   saveCapabilityModelsConfig({ capabilityModels: groups });
-  const previousKinds = process.env.PINORY_MODEL_CAPABILITY_KINDS;
   type GenerationTool = { name: string; description: string; execute: (
     id: string, params: Record<string, unknown>, signal: undefined, update: undefined, ctx: ExtensionContext
   ) => Promise<{ content: { text: string }[]; details: { generationParameters?: unknown; parameterNotes?: string[] } }> };
   let tool: GenerationTool | undefined;
   const pi = { on() {}, registerTool(value: GenerationTool) { if (value.name === "image_generate") tool = value; } } as unknown as ExtensionAPI;
-  try {
-    process.env.PINORY_MODEL_CAPABILITY_KINDS = "imageGeneration";
-    modelCapabilities(pi);
+  {
+    modelCapabilities(pi, ["imageGeneration"]);
     assert.ok(tool);
     assert.match(tool.description, /preserving their requested values/);
     await withFetch(async (_input, init) => {
@@ -122,9 +130,6 @@ test("generation tool returns adaptation notes and actual parameters to the agen
       assert.ok(result.details.parameterNotes?.some(note => note.includes("format=GIF") && note.includes("已省略")));
       assert.match(result.content.map(item => item.text).join("\n"), /参数适配：[\s\S]*size=1920x1080 已适配为 1536x1024/);
     });
-  } finally {
-    if (previousKinds === undefined) delete process.env.PINORY_MODEL_CAPABILITY_KINDS;
-    else process.env.PINORY_MODEL_CAPABILITY_KINDS = previousKinds;
   }
 });
 
@@ -147,14 +152,13 @@ test("saved defaults reach outgoing requests, call overrides win, and clearing s
   saveCapabilityModelsConfig({ capabilityModels: groups });
   type Tool = { name: string; execute: (id: string, params: Record<string, unknown>, signal: undefined, update: undefined, ctx: ExtensionContext) => Promise<unknown> };
   const tools = new Map<string, Tool>();
-  const previousKinds = process.env.PINORY_MODEL_CAPABILITY_KINDS;
   const ctx = { cwd: projectDir, modelRegistry: new ModelRegistry(await ModelRuntime.create({ modelsPath: null, authPath: join(testHome, "auth.json"), refreshOnCreate: false })),
     sessionManager: { getSessionId: () => "defaults-session", getLeafId: () => null } } as unknown as ExtensionContext;
   const images: Record<string, unknown>[] = [], speech: Record<string, unknown>[] = [], transcripts: Record<string, unknown>[] = [];
   let video: Record<string, unknown> | undefined;
-  try {
-    process.env.PINORY_MODEL_CAPABILITY_KINDS = "imageGeneration,videoGeneration,textToSpeech,speechToText";
-    modelCapabilities({ on() {}, registerTool(tool: Tool) { tools.set(tool.name, tool); } } as unknown as ExtensionAPI);
+  {
+    modelCapabilities({ on() {}, registerTool(tool: Tool) { tools.set(tool.name, tool); } } as unknown as ExtensionAPI,
+      ["imageGeneration", "videoGeneration", "textToSpeech", "speechToText"]);
     const run = (name: string, params: Record<string, unknown>) => tools.get(name)!.execute("defaults-test", params, undefined, undefined, ctx);
     await withFetch(async (input, init) => {
       const url = String(input);
@@ -192,9 +196,6 @@ test("saved defaults reach outgoing requests, call overrides win, and clearing s
     assert.deepEqual(speech.map(body => [body.voice, body.response_format]), [["custom-voice", "wav"], ["another-voice", "mp3"]]);
     assert.deepEqual(transcripts, [{ language: "zh", prompt: "project terms" }, { language: "en", prompt: "other terms" }]);
     assert.deepEqual(video, { size: "720x1280", seconds: "8" });
-  } finally {
-    if (previousKinds === undefined) delete process.env.PINORY_MODEL_CAPABILITY_KINDS;
-    else process.env.PINORY_MODEL_CAPABILITY_KINDS = previousKinds;
   }
 });
 

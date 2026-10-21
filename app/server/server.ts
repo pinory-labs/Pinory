@@ -18,6 +18,7 @@ import { invalidateAppConnections, assertAppPackageReloadable } from "../core/ap
 import { hasActiveExtensionWork } from "../core/extension-ai.ts";
 import { currentSecurityContext } from "../core/security/context.ts";
 import { upgradeBrowserDisplay } from "./browser-display-bridge.ts";
+import { upgradeAppEvents } from "./app-event-bridge.ts";
 import { revokeBrowserPlugin, stopBrowserServices } from "../core/browser/service.ts";
 import { createHmac, randomUUID } from "node:crypto";
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
@@ -25,10 +26,12 @@ import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, normalize, resolve } from "node:path";
 import type { SessionEntry, Skill } from "@earendil-works/pi-coding-agent";
 import { dispatchAgentCommand } from "./agent-command.ts";
+import { sessionEditingState } from "../core/session-editing.ts";
 import { readCapabilityModelDetails } from "../shared/media-capabilities.ts";
 import { fetchProviderModelCatalog, saveDefaultChatModel } from "../core/model-config.ts";
 import { registerConfiguredVirtualModels } from "../core/model-routing.ts";
 import { assertCapabilityModelProtocols, deleteProviderConfig, normalizeDeveloperRoleMode, normalizeMaxTokensField, normalizeRuntimeModelInput, normalizeSessionAffinityFormat, normalizeThinkingCompatFormat, normalizeThinkingLevelMap, readModelsConfig, saveCapabilityModelsConfig, saveProviderConfig, testProviderModel, type UiCapabilityModelConfig, type UiModelCapabilityGroups, type UiModelCapabilityKind, type UiModelConfigModel, type UiModelsConfig } from "../core/model-config.ts";
+import { inputCountingStatuses } from "../core/input-counting-status.ts";
 import {
   agentDir,
   appHomeDir,
@@ -73,8 +76,9 @@ import { setExtensionLifecycleCoordinator } from "../core/extension-lifecycle-co
 import { cleanupOrphanedMcpWorkers, listMcpRuntimes, stopMcpRuntimes } from "../core/mcp-runtime-registry.ts";
 import { readAppAuthSettings, verifyAppPassword, verifyAuthToken, type AppAuthSettings } from "../core/auth-settings.ts";
 import { isSameOrInsideDirectory, normalizePathInput, pathKey } from "../core/path-utils.ts";
+import { pathInside } from "../core/security/resources.ts";
 import { createPinoryEnvironment, ensurePinoryRuntimeDirs } from "../core/runtime-env.ts";
-import { getSessionReplayEvents, onSequencedSessionEvent, type SequencedSessionEvent } from "../core/session-events.ts";
+import { getSessionReplayEvents, sessionEventCursor, onSequencedSessionEvent, type SequencedSessionEvent } from "../core/session-events.ts";
 import { pruneSessionTrash } from "../core/session-trash.ts";
 import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiMessagePage, UiProject, UiPromptFile, UiResourceItem, UiSkillItem } from "../core/types.ts";
 import { projectSessionTreeForTransport } from "../core/history-images.ts";
@@ -230,7 +234,7 @@ try {
 
 server.on("upgrade", (request, socket, head) => {
   rejectDisallowedWebUpgrade(request, socket, webAccess);
-  if (!socket.destroyed && !upgradeBrowserDisplay(request, socket, head)) socket.destroy();
+  if (!socket.destroyed && !upgradeAppEvents(request, socket, head) && !upgradeBrowserDisplay(request, socket, head)) socket.destroy();
 });
 server.listen(port, host, () => {
   console.log(`Pinory server listening on http://${host}:${port}`);
@@ -1132,6 +1136,20 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
 
+  if (pathname === "/api/sessions/import" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    const project = findProject(readString(body, "projectId"));
+    if (!project) throw new HttpError(404, "Project not found");
+    try {
+      const { importSessionJsonl } = await import("../core/session-transfer.ts");
+      const result = importSessionJsonl(readString(body, "content"), project.path, sessionDir);
+      const { cacheSessionPath } = await import("../core/session-reader.ts");
+      cacheSessionPath(result.sessionId, result.sessionFile);
+      sendJson(response, 200, { sessionId: result.sessionId });
+    } catch (error) { throw new HttpError(400, error instanceof Error ? error.message : "导入失败"); }
+    return;
+  }
+
   const sessionContextMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/context$/);
   if (sessionContextMatch && request.method === "GET") {
     await handleSessionContextRequest(url, response, decodeURIComponent(sessionContextMatch[1]));
@@ -1146,12 +1164,12 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   const sessionExportMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/export$/);
   if (sessionExportMatch && request.method === "GET") {
-    await handleSessionExport(response, decodeURIComponent(sessionExportMatch[1]));
+    await handleSessionExport(response, decodeURIComponent(sessionExportMatch[1]), url.searchParams.get("format") === "jsonl" ? "jsonl" : "html");
     return;
   }
 
   if (pathname === "/api/models" && request.method === "GET") {
-    sendJson(response, 200, await readAvailableModels());
+    sendJson(response, 200, await readAvailableModels(findProjectOrDefault(url.searchParams.get("projectId"))?.path));
     return;
   }
 
@@ -1163,10 +1181,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       const authByProvider = new Map(auth.providers.map((item) => [item.providerId, item]));
       sendJson(response, 200, {
         ...config,
+        inputCounting: inputCountingStatuses(),
         providers: config.providers.map((provider) => ({ ...provider, auth: authByProvider.get(provider.name) }))
       });
     } catch {
-      sendJson(response, 200, config);
+      sendJson(response, 200, { ...config, inputCounting: inputCountingStatuses() });
     }
     return;
   }
@@ -1785,7 +1804,7 @@ type ModelsResponse = {
   thinkingLevelMaps: Record<string, Record<string, string | null>>;
 };
 
-async function readAvailableModels(): Promise<ModelsResponse> {
+async function readAvailableModels(projectDir = appHomeDir): Promise<ModelsResponse> {
   const configuredModels = readConfiguredModels();
   if (configuredModels.modelList.length > 0) return configuredModels;
 
@@ -1803,7 +1822,7 @@ async function readAvailableModels(): Promise<ModelsResponse> {
       modelsPath: globalModelsFile,
       allowModelNetwork: false
     });
-    registerConfiguredVirtualModels(modelRuntime, appHomeDir);
+    registerConfiguredVirtualModels(modelRuntime, projectDir);
     const available = await modelRuntime.getAvailable();
 
     for (const model of available) {
@@ -1823,7 +1842,7 @@ async function readAvailableModels(): Promise<ModelsResponse> {
       }
     }
 
-    const settings = SettingsManager.create(listProjects()[0]?.path ?? appHomeDir, agentDir, { projectTrusted: true });
+    const settings = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
     const provider = settings.getDefaultProvider();
     const modelId = settings.getDefaultModel();
     if (provider) {
@@ -2056,6 +2075,7 @@ async function readSessionData(sessionId: string, filePath: string, includeState
     filePath,
     info: info as JsonValue,
     tree: projectSessionTreeForTransport(sessionManager.getTree()) as JsonValue,
+    editing: sessionEditingState(sessionManager),
     leafId,
     context,
     messagePage: contextData.messagePage,
@@ -2124,10 +2144,21 @@ function cloneJsonValue(value: unknown): JsonValue {
   return JSON.parse(JSON.stringify(value)) as JsonValue;
 }
 
-async function handleSessionExport(response: ServerResponse, sessionId: string): Promise<void> {
+async function handleSessionExport(response: ServerResponse, sessionId: string, format: "html" | "jsonl" = "html"): Promise<void> {
   const filePath = await resolveSessionPath(sessionId);
   if (!filePath) {
     sendJson(response, 404, { error: "Session not found" });
+    return;
+  }
+  if (format === "jsonl") {
+    const { SessionManager } = await loadPiCodingAgent();
+    const { exportSessionJsonl } = await import("../core/session-transfer.ts");
+    const outputPath = join(tmpdir(), `pinory-export-${randomUUID()}.jsonl`);
+    try {
+      exportSessionJsonl(SessionManager.open(filePath, sessionDir), outputPath);
+      response.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Content-Disposition": `attachment; filename="pi-session-${sessionId}.jsonl"`, "Cache-Control": "no-store" });
+      response.end(readFileSync(outputPath));
+    } finally { rmSync(outputPath, { force: true }); }
     return;
   }
   if (!existsSync(piCli)) {
@@ -2221,20 +2252,23 @@ async function handleAgentSessionEvents(sessionId: string, request: IncomingMess
   });
   response.flushHeaders();
   response.write("retry: 1000\n\n");
-  response.write(`data: ${JSON.stringify({ type: "connected", sessionId, agentLifecycleVersion: 2 })}\n\n`);
+  const cursor = sessionEventCursor(sessionId);
+  response.write(`data: ${JSON.stringify({ type: "connected", sessionId, agentLifecycleVersion: 2, ...cursor })}\n\n`);
 
   const unsubscribeEvents = onSequencedSessionEvent((event) => {
     if (event.sessionId !== sessionId) return;
     writeSequencedSessionEvent(response, event);
   });
   const eventUrl = new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`);
-  const afterSeq = readLastSessionEventSeq(request, eventUrl);
+  const requestedSeq = readLastSessionEventSeq(request, eventUrl);
+  const requestedStream = eventUrl.searchParams.get("stream");
+  const afterSeq = requestedSeq > cursor.latestEventSeq || requestedStream && requestedStream !== cursor.eventStreamId ? 0 : requestedSeq;
   for (const event of getSessionReplayEvents(sessionId, afterSeq, eventUrl.searchParams.get("replay") === "active")) {
-    writeSequencedSessionEvent(response, event);
+    writeSequencedSessionEvent(response, event, true);
   }
   const heartbeat = setInterval(() => {
-    response.write(":\n\n");
-  }, 30_000);
+    response.write(`data: ${JSON.stringify({ type: "heartbeat", sessionId })}\n\n`);
+  }, 10_000);
   let closed = false;
   const cleanup = () => {
     if (closed) return;
@@ -2243,12 +2277,12 @@ async function handleAgentSessionEvents(sessionId: string, request: IncomingMess
     unsubscribeEvents();
     response.end();
   };
-  request.on("close", cleanup);
+  response.on("close", cleanup);
 }
 
-function writeSequencedSessionEvent(response: ServerResponse, event: SequencedSessionEvent): void {
+function writeSequencedSessionEvent(response: ServerResponse, event: SequencedSessionEvent, replayed = false): void {
   response.write(`id: ${event.seq}\n`);
-  response.write(`data: ${JSON.stringify({ ...event.event, sessionId: event.sessionId, eventSeq: event.seq })}\n\n`);
+  response.write(`data: ${JSON.stringify({ ...event.event, sessionId: event.sessionId, eventSeq: event.seq, ...(replayed ? { replayed: true } : {}) })}\n\n`);
 }
 
 function readLastSessionEventSeq(request: IncomingMessage, url: URL): number {
@@ -2302,8 +2336,7 @@ function readSafeSessionPath(body: Record<string, unknown>): string | null {
   const value = readOptionalString(body, "sessionPath");
   if (!value) return null;
   const resolvedSession = resolve(value);
-  const resolvedSessionDir = resolve(sessionDir);
-  if (!isSameOrInsideDirectory(resolvedSessionDir, resolvedSession)) return null;
+  if (!pathInside(sessionDir, resolvedSession)) return null;
   return existsSync(resolvedSession) ? resolvedSession : null;
 }
 
@@ -2782,7 +2815,7 @@ async function runExtensionConfigPanelRpc(options: {
   }
 
   const output = await runExtensionConfigPanelProcess({ projectDir: options.projectDir, entryPath, packageDir: rootPath, panel, kind: "plugin",
-    id: manifest.id, directoryAccess: manifest.directoryAccess, dataScopes: manifest.dataScopes, installationScope: resource.scope,
+    id: manifest.id, dataScopes: manifest.dataScopes, installationScope: resource.scope,
     input: {
     method: options.method,
     projectDir: options.projectDir,
@@ -3309,6 +3342,7 @@ function readModelConfigModels(body: Record<string, unknown>, key: string): UiMo
       input: readStringArray(record, "input"),
       cost: readModelTokenCost(record, "cost"),
       contextWindow: readNullableNumber(record, "contextWindow"),
+      inputTokenLimit: readNullableNumber(record, "inputTokenLimit"),
       maxTokens: readNullableNumber(record, "maxTokens")
     };
   });

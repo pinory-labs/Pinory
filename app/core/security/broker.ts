@@ -58,16 +58,17 @@ export class CapabilityBroker {
       id: grant.id ?? randomUUID(),
       createdAt: grant.createdAt ?? new Date().toISOString()
     };
+    if (isPersistentGrant(stored)) this.persistGrants([...this.grants.values()].filter(item => item.id !== stored.id).concat(stored));
     this.grants.set(stored.id, stored);
-    if (isPersistentGrant(stored)) this.persistGrants();
     return structuredClone(stored);
   }
 
   revokeGrant(id: string, reason = "用户撤销授权"): boolean {
     const grant = this.grants.get(id);
     if (!grant || grant.revokedAt) return false;
-    grant.revokedAt = new Date().toISOString();
-    if (isPersistentGrant(grant)) this.persistGrants();
+    const revoked = { ...grant, revokedAt: new Date().toISOString() };
+    if (isPersistentGrant(grant)) this.persistGrants([...this.grants.values()].map(item => item.id === id ? revoked : item));
+    this.grants.set(id, revoked);
     this.record({
       type: "revoked",
       requestId: randomUUID(),
@@ -77,7 +78,7 @@ export class CapabilityBroker {
       reason,
       grantId: id
     });
-    for (const listener of this.revocationListeners) listener(structuredClone(grant));
+    for (const listener of this.revocationListeners) listener(structuredClone(revoked));
     return true;
   }
 
@@ -146,8 +147,8 @@ export class CapabilityBroker {
     return [...this.grants.values()].map((grant) => structuredClone(grant));
   }
 
-  private persistGrants(): void {
-    try { this.grantStore?.save(this.listGrants().filter(isPersistentGrant)); } catch { /* persistence must not break the request */ }
+  private persistGrants(grants: SecurityGrant[]): void {
+    this.grantStore?.save(grants.filter(isPersistentGrant).map(grant => structuredClone(grant)));
   }
 }
 

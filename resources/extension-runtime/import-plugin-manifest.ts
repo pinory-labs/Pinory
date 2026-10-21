@@ -1,7 +1,7 @@
 import type { JsonValue } from "./pinory-host.ts";
 
 const manifestFields = [
-  "description", "version", "lifecycle", "directoryAccess", "dataScopes", "projectServices", "serverApis",
+  "description", "version", "lifecycle", "dataScopes", "projectServices", "serverApis",
   "skills", "configPanel", "uiPanels", "configSchema", "uiHints", "secrets", "secretProvider", "mcp",
   "channels", "contracts", "toolMetadata", "activation", "capabilitySets",
 ] as const;

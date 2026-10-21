@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { planExtensionDataAccess } from "../../app/core/extension-data-context.ts";
-import { applyDirectoryAccessBoundary } from "../../app/core/execution-policy.ts";
+import { applyExtensionStorageBoundary } from "../../app/core/execution-policy.ts";
 import { readProjectRuntimeSettings } from "../../app/core/project-settings.ts";
 import { extensionDataEnvironment, extensionDataPath, mapExtensionDataDirectories, prepareExtensionDataDirectories,
   extensionDataSearchScopes, findExtensionDataRecord, requireExtensionDataDirectory, resolveExtensionDataDirectories } from "../../resources/extension-runtime/extension-data.ts";
@@ -62,7 +62,7 @@ test("declared storage is assigned independently of working-directory limits and
     const global = extensionDataPath(join(root, "userdata"), "fixture");
     assert.deepEqual(data, { project, global, system: extensionDataPath(options.resourcesDir, "fixture"), default: project });
     assert.ok(existsSync(global));
-    const context = applyDirectoryAccessBoundary({ projectDir: options.projectDir, extensionId: options.id, extensionKind: "plugin",
+    const context = applyExtensionStorageBoundary({ projectDir: options.projectDir, extensionId: options.id, extensionKind: "plugin",
       extensionDataScopes: ["project", "global"], extensionInstallationScope: "global", extensionAgentDir: options.agentDir,
       constraints: { roots: [] } }, { ...readProjectRuntimeSettings(options.projectDir), executionProfile: "isolated-strict" });
     assert.deepEqual(context.constraints?.roots, []);
@@ -131,9 +131,9 @@ test("worker plans mount only allocated extension data and keep system data read
     assert.deepEqual(plan.readOnlyMounts, [{ source: data.system, target: "/pinory/data/system" }]);
     assert.deepEqual(plan.writableMounts.map(mount => mount.source), [data.project, data.global]);
     assert.equal(plan.writableMounts.some(mount => mount.source === options.agentDir), false);
-    const context = applyDirectoryAccessBoundary({ projectDir: options.projectDir, directoryAccess: "data", extensionId: "fixture",
+    const context = applyExtensionStorageBoundary({ projectDir: options.projectDir, extensionId: "fixture",
       extensionKind: "plugin", extensionDataScopes: ["project", "global"], extensionInstallationScope: "global", extensionAgentDir: options.agentDir }, readProjectRuntimeSettings(options.projectDir));
-    assert.deepEqual(context.constraints?.roots, []);
+    assert.equal(context.constraints?.roots, undefined);
     assert.deepEqual(context.constraints?.extensionStorage?.data, { project: data.project, global: data.global, default: data.project });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

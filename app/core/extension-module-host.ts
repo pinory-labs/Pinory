@@ -23,7 +23,7 @@ type Slot = { id: string; path: string; projectDir: string; revision: string; ca
 const slots = new Map<string, Slot>();
 const locks = new Set<string>();
 const reloadContext = new AsyncLocalStorage<string>();
-export type ModuleOperation = { projectDir: string; packagePath: string; extensionId: string; extensionKind: ExtensionKind; entry: string; handler: string; mode: "mcp" | "json" | "http"; apiId?: string; context: SecurityExecutionContext; boundary?: { directoryAccess?: "data" | "project" | "unrestricted"; dataScopes?: Array<"project" | "global" | "system"> }; onResourcesChanged?: () => Promise<void> };
+export type ModuleOperation = { projectDir: string; packagePath: string; extensionId: string; extensionKind: ExtensionKind; entry: string; handler: string; mode: "mcp" | "json" | "http"; apiId?: string; context: SecurityExecutionContext; boundary?: { dataScopes?: Array<"project" | "global" | "system"> }; onResourcesChanged?: () => Promise<void> };
 
 function packageRelativeEntry(packagePath: string, entryPath: string): string {
   const root = resolve(packagePath), entry = resolve(entryPath), relativeEntry = relative(root, entry);
@@ -107,7 +107,6 @@ async function authorizeManagedModule(operation: ModuleOperation): Promise<impor
     sessionId: operation.context.sessionId,
     taskId: operation.context.taskId,
     parentRequestId: operation.context.parentRequestId,
-    directoryAccess: operation.boundary?.directoryAccess ?? resource.manifest.directoryAccess,
     extensionId: operation.extensionId,
     extensionKind: operation.extensionKind,
     extensionDataScopes: operation.boundary?.dataScopes ?? resource.manifest.dataScopes,
@@ -126,7 +125,7 @@ function runtime(operation: ModuleOperation): Slot {
   const managedModule = requiresManagedModule(operation);
   const key = JSON.stringify([pathKey(operation.projectDir), path, operation.extensionKind, managedModule,
     operation.context.constraints?.runner, operation.context.constraints?.cwd, operation.context.constraints?.roots,
-    operation.context.constraints?.network, operation.boundary?.directoryAccess, operation.boundary?.dataScopes]);
+    operation.context.constraints?.network, operation.boundary?.dataScopes]);
   const previous = slots.get(key); if (previous) return previous;
   const slot: Slot = { id: randomUUID(), path, projectDir: operation.projectDir, revision: extensionRevision(operation.packagePath), calls: new Map(), uploads: new Map(), services: new Map(), worker: Promise.resolve(undefined!) };
   slot.worker = (async () => {

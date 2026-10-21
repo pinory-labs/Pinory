@@ -8,7 +8,7 @@ export function getExtensionDataDirectories(id: string, projectDir = process.env
   const registry = globalThis.__pinoryExtensionHostApi;
   if (registry && kind !== "skill") return registry.get({ extensionId: id, cwd: projectDir, extensionKind: kind }).data;
   if (process.env.PINORY_EXTENSION_ID !== undefined) {
-    // A data-only config worker may have no mounted project root; its working directory is the only local context.
+    // A host-managed config worker may have no mounted project root; its working directory is the only local context.
     const injectedProject = process.env.PINORY_PROJECT_DIR || process.cwd();
     if (process.env.PINORY_EXTENSION_ID !== id || process.env.PINORY_EXTENSION_KIND !== kind
       || resolve(projectDir) !== resolve(injectedProject)) {

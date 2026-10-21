@@ -9,7 +9,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { AgentSessionLike } from "./pi-types.ts";
 import { providerReportsCache, type CacheStatus } from "../shared/cache-usage.ts";
-import { recordNormalizedToolCalls, recordProviderStreamEvent } from "./model-stream-diagnostics.ts";
+import { createRequestTimeline, recordNormalizedToolCalls, recordProviderStreamEvent } from "./model-stream-diagnostics.ts";
 import { captureOutbound, wantsSnapshot, registerForegroundSession, preemptBackground } from "./outbound-snapshot.ts";
 
 type AgentStreamFn = AgentSessionLike["agent"]["streamFunction"];
@@ -39,25 +39,33 @@ export function installModelStreamGuard(session: AgentSessionLike): void {
 export function createModelStreamGuard(streamFn: AgentStreamFn): AgentStreamFn {
   return async (model, context, options) => {
     const messages = projectToolTranscript(context.messages);
+    const timeline = createRequestTimeline(model, options?.sessionId);
     let cacheReported = false;
     const diagnosticsOptions = {
       ...options,
+      onPayload: async (payload: unknown, requestModel: Model<string>) => {
+        const transformed = await options?.onPayload?.(payload, requestModel);
+        timeline.payload();
+        const body = transformed === undefined ? payload : transformed;
+        return isResponsesApi(model.api) ? stripResponsesReasoningStatus(body) : body;
+      },
+      onResponse: async (response: Parameters<typeof timeline.response>[0], responseModel: Model<string>) => {
+        timeline.response(response);
+        await options?.onResponse?.(response, responseModel);
+      },
       onProviderStreamEvent: async (event: unknown, eventModel: Model<string>) => {
+        timeline.provider();
         cacheReported ||= providerReportsCache(event);
         recordProviderStreamEvent(eventModel, options?.sessionId, event);
         await options?.onProviderStreamEvent?.(event, eventModel);
       }
     };
-    const upstream = await streamFn(model, messages === context.messages ? context : { ...context, messages }, isResponsesApi(model.api) ? {
-      ...diagnosticsOptions,
-      onPayload: async (payload, requestModel) => {
-        const transformed = await options?.onPayload?.(payload, requestModel);
-        return stripResponsesReasoningStatus(transformed === undefined ? payload : transformed);
-      }
-    } : diagnosticsOptions);
+    let upstream;
+    try { upstream = await streamFn(model, messages === context.messages ? context : { ...context, messages }, diagnosticsOptions); }
+    catch (error) { timeline.finish("setup_error"); throw error; }
 
     const guarded = createAssistantMessageEventStream();
-    void forwardModelEvents(upstream, guarded, model, options, () => cacheReported);
+    void forwardModelEvents(upstream, guarded, model, options, () => cacheReported, timeline);
     return guarded;
   };
 }
@@ -155,7 +163,8 @@ async function forwardModelEvents(
   guarded: AssistantMessageEventStream,
   model: Model<string>,
   options?: SimpleStreamOptions,
-  cacheReported: () => boolean = () => false
+  cacheReported: () => boolean = () => false,
+  timeline?: ReturnType<typeof createRequestTimeline>
 ): Promise<void> {
   let lastMessage: AssistantMessage | undefined;
 
@@ -167,13 +176,12 @@ async function forwardModelEvents(
         // Persist alongside usage in Pi's transcript, including explicit zero reports.
         usage.cacheStatus = cacheReported() || usage.cacheRead > 0 || usage.cacheWrite > 0 ? "reported" : "unknown";
       }
+      timeline?.event(event);
 
       if (event.type === "done") {
         recordNormalizedToolCalls(model, options?.sessionId, event.message);
         const invalidCall = invalidToolCallsReason(event.message);
-        if (isResponsesApi(model.api) && isUnconfirmedCompletion(event)) {
-          guarded.push(createTerminalError(event.message, options?.signal));
-        } else if (invalidCall) {
+        if (invalidCall) {
           guarded.push({ type: "error", reason: "error", error: {
             ...event.message,
             content: event.message.content.filter(block => block.type !== "toolCall"),
@@ -202,6 +210,8 @@ async function forwardModelEvents(
       options?.signal,
       error instanceof Error ? error.message : String(error)
     ));
+  } finally {
+    timeline?.finish(options?.signal?.aborted ? "aborted" : "incomplete");
   }
 }
 
@@ -213,12 +223,6 @@ function isResponsesApi(api: string): boolean {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isUnconfirmedCompletion(event: Extract<AssistantMessageEvent, { type: "done" }>): boolean {
-  return event.reason === "stop"
-    && event.message.stopReason === "stop"
-    && event.message.usage.totalTokens === 0;
 }
 
 function messageFromEvent(event: AssistantMessageEvent): AssistantMessage | undefined {

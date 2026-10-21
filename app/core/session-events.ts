@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 export type SessionFileChangedEvent = {
   sessionId: string;
   reason: "channel" | "file";
@@ -25,6 +27,11 @@ const sequencedSessionEventListeners = new Set<SequencedSessionEventListener>();
 const sessionEventReplayLimit = 100;
 const nextSeqBySession = new Map<string, number>();
 const replayEventsBySession = new Map<string, SequencedSessionEvent[]>();
+const eventStreamId = randomUUID();
+
+export function sessionEventCursor(sessionId: string) {
+  return { eventStreamId, latestEventSeq: (nextSeqBySession.get(sessionId) ?? 1) - 1 };
+}
 
 export function notifySessionFileChanged(event: Omit<SessionFileChangedEvent, "changedAt">): void {
   const payload: SessionFileChangedEvent = {

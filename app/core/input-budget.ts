@@ -1,0 +1,156 @@
+import { createHash } from "node:crypto";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { normalizeContext } from "@earendil-works/pi-ai";
+import type { Model, Api } from "@earendil-works/pi-ai";
+import type { AgentSessionLike } from "./pi-types.ts";
+import { estimateContextTokens, estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
+import { recordInputCountingStatus } from "./input-counting-status.ts";
+
+type Budget = { input: number; physical: number };
+const policies = new WeakMap<ModelRuntime, Map<string, Budget>>();
+const supportedApis = new Set(["openai-responses", "anthropic-messages", "google-generative-ai"]);
+const keyFor = (model: Model<Api>) => `${model.provider}\0${model.id}`;
+
+/** The user limit is an input budget; the catalog window also includes the reply. */
+export function configureInputBudget(runtime: ModelRuntime, model: Model<Api>, input?: number, physical = model.contextWindow): void {
+  let values = policies.get(runtime);
+  if (!values) policies.set(runtime, values = new Map());
+  if (input && input > 0) values.set(keyFor(model), { input, physical });
+  else values.delete(keyFor(model));
+}
+
+export function getInputBudget(runtime: ModelRuntime, model: Model<Api>): number | undefined {
+  return policies.get(runtime)?.get(keyFor(model))?.input;
+}
+
+export class InputBudgetExceeded extends Error {
+  tokens: number;
+  limit: number;
+  constructor(tokens: number, limit: number) {
+    super(`INPUT_BUDGET_EXCEEDED: 输入 ${tokens} token，预算 ${limit} token；未发送生成请求。`);
+    this.tokens = tokens;
+    this.limit = limit;
+  }
+}
+
+type Stream = AgentSessionLike["agent"]["streamFunction"];
+type RequestCheck = NonNullable<NonNullable<Parameters<Stream>[2]>["beforeRequest"]>;
+
+/** Hashes only, no transcript cache. Repeated identical requests reuse their supplier count. */
+export function createCountCache() {
+  const counts = new Map<string, { tokens: number; expires: number }>();
+  const unavailable = new Map<string, { message: string; expires: number }>();
+  return async (request: Parameters<RequestCheck>[0]): Promise<number> => {
+    const endpoint = `${request.model.api}\0${request.model.baseUrl}\0${request.model.provider}\0${request.model.id}`;
+    const digest = createHash("sha256").update(endpoint).update(JSON.stringify(request.payload)).digest("hex");
+    const cached = counts.get(digest);
+    if (cached && cached.expires > Date.now()) return cached.tokens;
+    const blocked = unavailable.get(endpoint);
+    if (blocked && blocked.expires > Date.now()) throw new Error(blocked.message);
+    let tokens: number;
+    try {
+      tokens = await request.countInputTokens();
+      if (!Number.isSafeInteger(tokens) || tokens < 0) throw new Error("计数接口未返回有效的 token 总数");
+    } catch (error) {
+      const status = (error as { status?: number }).status;
+      // Do not retry unsupported endpoints on every tool continuation. Transient errors remain retryable.
+      const message = "当前地址暂不能提供完整输入计数，使用默认估算并预留余量；无法精确保证价格档位。";
+      if (status === 404 || status === 405 || status === 501) {
+        if (unavailable.size >= 8) unavailable.delete(unavailable.keys().next().value!);
+        unavailable.set(endpoint, { message, expires: Date.now() + 60_000 });
+      }
+      if ((error as Error).name === "AbortError") throw error;
+      throw new Error(message, { cause: error });
+    }
+    if (counts.size >= 8) counts.delete(counts.keys().next().value!);
+    counts.set(digest, { tokens, expires: Date.now() + 600_000 });
+    return tokens;
+  };
+}
+
+export function installInputBudgetPolicy(session: AgentSessionLike, runtime: ModelRuntime): void {
+  session.agent.streamFunction = createInputBudgetStream(session.agent.streamFunction, {
+    budget: model => policies.get(runtime)?.get(keyFor(model)),
+    compact: (signal, model) => session.compactForInputBudget(signal, model),
+    rebuild: async signal => {
+      let messages = session.agent.state.messages.slice();
+      if (session.agent.transformContext) messages = await session.agent.transformContext(messages, signal);
+      return normalizeContext({ messages: await session.agent.convertToLlm(messages) });
+    },
+  });
+}
+
+export function createInputBudgetStream(stream: Stream, policy: {
+  budget: (model: Model<Api>) => Budget | undefined;
+  compact: (signal: AbortSignal | undefined, model: Model<Api>) => Promise<void>;
+  rebuild: (signal?: AbortSignal) => Parameters<Stream>[1] | Promise<Parameters<Stream>[1]>;
+}): Stream {
+  const count = createCountCache();
+  return async (model, originalContext, options) => {
+    const budget = policy.budget(model);
+    if (!budget) return stream(model, originalContext, options);
+    let context = originalContext;
+    const summary = options?.requestPurpose === "summary";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      options?.signal?.throwIfAborted();
+      let issue: Error | undefined;
+      let checked = false;
+      let release!: () => void;
+      const ready = new Promise<void>(resolve => { release = resolve; });
+      const check: RequestCheck = async request => {
+        try {
+          await options?.beforeRequest?.(request);
+          let tokens: number;
+          let estimated = false;
+          try {
+            tokens = await count(request);
+            recordInputCountingStatus(model.provider, model.id, { source: "sdk", note: "使用供应商 SDK 计数，包含缓存输入。" });
+          } catch (error) {
+            options?.signal?.throwIfAborted();
+            estimated = true;
+            // Pi uses a fixed image estimate. Base64 transport bytes must not be counted as text tokens.
+            const textPayload = JSON.stringify(request.payload, function (key, value: unknown) {
+              if (typeof value !== "string") return value;
+              if (value.startsWith("data:") && value.includes(";base64,")) return "[image]";
+              if (key === "data" && this && (this.type === "base64" || typeof this.mimeType === "string")) return "[image]";
+              return value;
+            });
+            tokens = Math.max(estimateContextTokens(context).tokens, estimateTextTokens(textPayload));
+            recordInputCountingStatus(model.provider, model.id, { source: "estimate", note: "当前接口不提供完整计数，使用默认估算并预留余量；无法精确保证价格档位。" });
+          }
+          const payload = request.payload as Record<string, unknown>;
+          const config = payload.config as Record<string, unknown> | undefined;
+          const output = Number(payload.max_completion_tokens ?? payload.max_output_tokens ?? payload.max_tokens
+            ?? config?.maxCompletionTokens ?? config?.maxOutputTokens ?? config?.maxTokens ?? model.maxTokens ?? 0);
+          const safety = estimated ? Math.max(4096, Math.ceil(budget.input * 0.05)) : 0;
+          const limit = Math.min(budget.input, budget.physical > 0 ? budget.physical - output : budget.input) - safety;
+          // Check the final body, including system/tool declarations, images and cached input.
+          if (tokens > limit) throw new InputBudgetExceeded(tokens, limit);
+          checked = true;
+        } catch (error) { issue = error instanceof Error ? error : new Error(String(error)); throw error; }
+        finally { release(); }
+      };
+      const upstream = await stream(model, context, { ...options,
+        beforeRequest: check,
+        onPayload: async (payload, requestModel) => {
+          const transformed = await options?.onPayload?.(payload, requestModel);
+          const finalPayload = transformed === undefined ? payload : transformed;
+          if (!supportedApis.has(model.api)) await check({ model: requestModel, payload: finalPayload,
+            countInputTokens: async () => { throw Object.assign(new Error("SDK has no counting API"), { status: 501 }); } });
+          return finalPayload;
+        },
+      });
+      // Wait only for the count, never for the generated answer. Streaming starts immediately afterwards.
+      await Promise.race([ready, upstream.result().then(() => {})]);
+      if (!issue) {
+        if (!checked) return upstream; // Authentication/provider failure before request preparation.
+        return upstream;
+      }
+      await upstream.result();
+      if (!(issue instanceof InputBudgetExceeded) || summary || attempt > 0) throw issue;
+      await policy.compact(options?.signal, model);
+      context = await policy.rebuild(options?.signal);
+    }
+    throw new Error("输入预算检查未完成，未发送请求。");
+  };
+}

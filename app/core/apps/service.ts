@@ -39,7 +39,10 @@ const assetRevisionCacheMs = 250;
 // An attached event stream or running request owns the view. Timer delays must
 // not invalidate live views; the grace period applies only after detachment.
 const expired = (view: Connection) => !view.listeners.size && !view.activeRequests && view.expiresAt <= Date.now();
-const binding = (definition: AppDefinition) => { const { config: _, ...value } = definition; return JSON.stringify(value); };
+const binding = (definition: AppDefinition) => {
+  const { config: _, globalConfigured: _global, projectConfigured: _project, ...value } = definition;
+  return JSON.stringify(value);
+};
 export function openAppConnection(projectDir: string, projectId: string, key: string): AppConnection {
   if (connections.size >= 256) throw new Error("Too many App views");
   const { definition, resource } = resolveApp(projectDir, key);

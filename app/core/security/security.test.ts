@@ -525,6 +525,17 @@ test("grant store persists and restores grants", () => {
   }
 });
 
+test("failed grant revocation persistence leaves the live grant unchanged and reports failure", () => {
+  const grant = { id: "persistent-grant", scope: "project" as const, effect: "allow" as const,
+    capability: "fs.read" as const, principalId: "user-a", projectId: "project-a", createdAt: new Date(0).toISOString() };
+  const broker = new CapabilityBroker({ grants: [grant], grantStore: { load: () => [grant], save: () => { throw new Error("disk unavailable"); } } });
+  let notified = false;
+  broker.onGrantRevoked(() => { notified = true; });
+  assert.throws(() => broker.revokeGrant(grant.id), /disk unavailable/);
+  assert.equal(broker.listGrants()[0]?.revokedAt, undefined);
+  assert.equal(notified, false);
+});
+
 test("temporary approvals stay in memory while project grants survive restart", () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-temporary-grants-"));
   try {

@@ -32,7 +32,7 @@ export function discoverAppResources(projectDir: string, globalAgentDir = agentD
         const views: AppManifest["apps"] = [];
         for (const item of Array.isArray(raw.apps) && raw.apps.length ? raw.apps.slice(0, 32) : [{ id: "app", label: id }]) {
           try { views.push({ id: appSegment(item.id), label: typeof item.label === "string" ? item.label : id, entry: "", server: "", resourceUri: "",
-            instanceScope: "project", directoryAccess: "unrestricted", dataScopes: ["project"] }); } catch { /* Skip unroutable view IDs. */ }
+            instanceScope: "project", dataScopes: ["project"] }); } catch { /* Skip unroutable view IDs. */ }
         }
         resource = { path, scope, error: caught instanceof Error ? caught.message : String(caught),
           manifest: { ...parseExtensionManifest({ id }, path, "app"), format: "app", name: typeof raw.name === "string" ? raw.name : id, apps: views } };

@@ -9,7 +9,11 @@ export type PlatformInsets = { top: number; right: number; bottom: number; left:
 export type AppLayout = {
   width: number; height: number; devicePixelRatio: number; orientation: "portrait" | "landscape";
   safeArea: PlatformInsets; capsule: PlatformRect | null; usableRect: PlatformRect;
-  visibleRect: PlatformRect; keyboard: { visible: boolean; height: number }; mode: "safe" | "immersive";
+  visibleRect: PlatformRect;
+  /** Presence is independent of frame size. Height is overlap in this frame,
+   * not the system keyboard's total height; visible=true,height=0 is valid.
+   * visibleRect/usableRect already exclude clipping: do not subtract it again. */
+  keyboard: { visible: boolean; height: number }; mode: "safe" | "immersive";
 };
 export type AppOpenTarget = { projectId?: string; packageId: string; viewId: string; data?: Record<string, unknown> };
 export type ActivityTarget = { viewId?: string; data?: Record<string, unknown>; sessionId?: string };

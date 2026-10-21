@@ -1,6 +1,8 @@
 import { useProjectRequests } from "./app/project-requests";
 import { aggregateCacheStatus, cacheStatus, formatCacheRate } from "../shared/cache-usage";
 import PlatformCenter from "./components/PlatformCenter.vue";
+import MessageHistoryActions from "./components/MessageHistoryActions.vue";
+import SessionTransferMenu from "./components/SessionTransferMenu.vue";
 import { currentLaunchId, launchDialog, requestAppBack } from "./app/app-platform";
 import type { AppOpenTarget, AppLaunch, ActivityItem } from "../../resources/extension-runtime/platform-contract";
 import { useAppWorkspace } from "./app/app-workspace";
@@ -184,7 +186,8 @@ type SendThinkingLevelOption = {
   description: string;
 };
 type AgentPhase =
-  | { kind: "waiting_model" }
+  | { kind: "waiting_model"; stage?: string }
+  | { kind: "retrying"; attempt: number; maxAttempts: number; waitUntil: number }
   | { kind: "running_tools"; tools: Array<{
       id: string;
       name: string;
@@ -214,9 +217,15 @@ type RuntimeEventPayload = {
   aborted?: unknown;
   attempt?: unknown;
   maxAttempts?: unknown;
+  delayMs?: unknown;
+  stage?: unknown;
+  success?: unknown;
   source?: unknown;
   agentLifecycleVersion?: unknown;
   eventSeq?: unknown;
+  eventStreamId?: unknown;
+  latestEventSeq?: unknown;
+  replayed?: boolean;
 };
 type SessionModelContext = {
   provider?: string;
@@ -299,8 +308,9 @@ function apiUrl(path: string): string {
   return path;
 }
 
-function eventStreamUrl(sessionId: string, afterSeq = 0): string {
-  const params = afterSeq > 0 ? `?after=${encodeURIComponent(String(afterSeq))}` : "?replay=active";
+function eventStreamUrl(sessionId: string, afterSeq = 0, streamId?: string): string {
+  const params = (afterSeq > 0 ? `?after=${encodeURIComponent(String(afterSeq))}` : "?replay=active") +
+    (streamId ? `&stream=${encodeURIComponent(streamId)}` : "");
   const path = `/api/agent/${encodeURIComponent(sessionId)}/events${params}`;
   const { hostname, port, protocol } = window.location;
   if ((hostname === "127.0.0.1" || hostname === "localhost") && port && port !== "30143") {
@@ -340,7 +350,7 @@ const thinkingLevelDescriptions: Record<string, string> = {
 
 export default defineComponent({
   name: "App",
-  components: { PlatformCenter, UserInputDialog, ExtensionConfigForm, HorizontalToolStrip, AppsLauncher, StandaloneBottomBar, DialogFrame, HomeScreenGuide, AppActionsMenu, AppDetailsDialog, AppShareSheet, ExtensionUninstallDialog, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings, VoiceControls },
+  components: { MessageHistoryActions, SessionTransferMenu, PlatformCenter, UserInputDialog, ExtensionConfigForm, HorizontalToolStrip, AppsLauncher, StandaloneBottomBar, DialogFrame, HomeScreenGuide, AppActionsMenu, AppDetailsDialog, AppShareSheet, ExtensionUninstallDialog, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings, VoiceControls },
   setup() {
     const activeProjectId = ref("");
     const projectRequests = useProjectRequests(activeProjectId);
@@ -363,7 +373,7 @@ export default defineComponent({
       return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
         || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
     })());
-    const { apps, appTabs, activeAppKey, activeAppTab, appError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, navigateApp, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedApps, pinnedAppKeys, reorderApps, togglePinnedApp, appIsPinned, loadApps, openApp, deliverFile, closeApp, setMobileDisplayMode, handleAppInvalidated } = useAppWorkspace({
+    const { apps, appTabs, activeAppKey, activeAppTab, appError, appCatalogError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, navigateApp, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedApps, pinnedAppKeys, reorderApps, togglePinnedApp, appIsPinned, loadApps, openApp, deliverFile, closeApp, setMobileDisplayMode, handleAppInvalidated } = useAppWorkspace({
       projectId: activeProjectId,
       onCatalogLoaded: () => resetAppDrafts(),
       onActivate: () => {
@@ -559,6 +569,9 @@ export default defineComponent({
     const agentState = ref<AgentState | null>(null);
     const sessionStats = ref<SessionStats | null>(null);
     const sessionTree = ref<SessionTreeNode[]>([]);
+    const sessionEditing = ref<{ labels: Record<string, string> }>({ labels: {} });
+    const carryBranchSummary = ref(false);
+    const navigatingBranch = ref(false);
     const authStatus = ref<AuthStatus | null>(null);
     const isAuthChecking = ref(true);
     const isLoggingIn = ref(false);
@@ -732,6 +745,7 @@ export default defineComponent({
     let composerModelSelectionRevision = 0;
     let contextLoadRevision = 0;
     let modelsConfigLoadSeq = 0;
+    let compactionOperation: { sessionId: string; viewRevision: number; cancelled: boolean } | null = null;
     let gitReviewRequestSeq = 0;
     const imageViewer = ref<ImageViewerState | null>(null);
     const imageViewerViewport = ref<HTMLElement | null>(null);
@@ -745,6 +759,9 @@ export default defineComponent({
     const refreshFeedbackTimer = ref<number | null>(null);
     const eventSource = ref<EventSource | null>(null);
     const lastEventSeqBySession = new Map<string, number>();
+    const eventStreamIds = new Map<string, string>();
+    let lastEventReceivedAt = Date.now(), lastRuntimeProgressAt = Date.now();
+    let reconcilingEvents: string | null = null;
     const settledLifecycleSessions = new Set<string>();
     const lifecycleKeyBySession = new Map<string, string>();
     const finalizedLifecycleKeyBySession = new Map<string, string>();
@@ -879,19 +896,14 @@ export default defineComponent({
       return "Token 登录";
     });
     const activeBranchPathIds = computed(() => buildActivePath(sessionTree.value, activeLeafId.value));
-    const branchRootNode = computed(() => {
-      if (sessionTree.value.length === 0) return null;
-      return compressSessionTreeNode(sessionTree.value[0]).node;
-    });
 
     const branchRows = computed(() => {
-      const rootNode = branchRootNode.value;
-      if (!rootNode || !sessionTreeHasBranch(sessionTree.value)) return [];
-      return flattenBranchRows(rootNode.children, activeBranchPathIds.value);
+      if (!sessionTree.value.length) return [];
+      return flattenBranchRows(sessionTree.value, activeBranchPathIds.value);
     });
     const branchEmptyText = computed(() => {
       if (isBlankSession.value || !activeSessionId.value) return "没有活动会话";
-      if (!sessionTreeHasBranch(sessionTree.value) || branchRows.value.length === 0) return "当前会话没有分支";
+      if (branchRows.value.length === 0) return "当前会话没有分支或书签";
       return "";
     });
     const visibleSessions = computed(() => {
@@ -914,6 +926,11 @@ export default defineComponent({
     });
     const activeModel = computed(() => models.value.find((model) => model.id === activeModelId.value) ?? models.value[0] ?? fallbackModel);
     const sendModel = computed(() => models.value.find((model) => model.id === sendModelId.value) ?? models.value[0] ?? fallbackModel);
+    const routedModelLabel = computed(() => {
+      const routed = agentState.value?.routedModel?.model;
+      return routed?.id && agentState.value?.model?.id === sendModel.value.modelId
+        ? `${routed.provider ?? ''} / ${routed.name || routed.id}` : '';
+    });
     const pluginModelOptions = computed(() => createModelPatternOptions(models.value));
     const pluginCapabilityModelOptions = computed(() => createCapabilityModelPatternOptions(capabilityModelDrafts.value));
     const activeCapabilityKind = computed<ModelCapabilityKind | null>(() => showModelDefaults.value || activeModelManagerTab.value === "chat" ? null : activeModelManagerTab.value);
@@ -1108,7 +1125,7 @@ export default defineComponent({
     });
     const liveStreamStatusLabel = computed(() => {
       streamStatsUpdatedAt.value;
-      if (agentPhase.value?.kind === "running_tools") return phaseLabel(agentPhase.value).replace(/\.\.\.$/, "");
+      if (agentPhase.value?.kind === "running_tools" || agentPhase.value?.kind === "retrying") return phaseLabel(agentPhase.value).replace(/\.\.\.$/, "");
       const blocks = visibleStreamingMessage.value ? messageDisplayBlocks(visibleStreamingMessage.value) : [];
       const lastBlock = blocks.at(-1);
       if (lastBlock?.type === "thinking") return "思考中";
@@ -1146,6 +1163,7 @@ export default defineComponent({
       selectedModelIndex.value === null ? null : modelDrafts.value[selectedModelIndex.value] ?? null
     );
     const selectedModelEffectiveApi = computed(() => selectedModelDraft.value?.api || providerApiType.value);
+    const selectedModelInputCounting = computed(() => modelsConfig.value?.inputCounting?.[`${selectedProviderName.value}\0${selectedModelDraft.value?.id ?? ""}`]);
     const selectedModelConnection = computed(() => resolveModelConnection(currentProviderConnection(), selectedModelDraft.value ?? {}));
     const selectedModelCapabilityState = computed(() => ({
       reasoning: resolveCapability(selectedModelDraft.value?.reasoningMode, selectedModelDraft.value?.catalog?.reasoning),
@@ -1648,6 +1666,7 @@ export default defineComponent({
           cacheWrite: model.cost?.cacheWrite ?? null
         },
         contextWindow: model.contextWindow ?? null,
+        inputTokenLimit: model.inputTokenLimit ?? null,
         maxTokens: model.maxTokens ?? null
       };
     }
@@ -2536,6 +2555,7 @@ export default defineComponent({
       preserveDisplayIds?: boolean;
       deferApply?: boolean;
       viewRevision?: number;
+      signal?: AbortSignal;
     } = {}) {
       const requestViewRevision = options.viewRevision ?? runtimeViewRevision;
       const sessionId = session?.id ?? activeSessionId.value;
@@ -2548,7 +2568,7 @@ export default defineComponent({
       const requestProjectId = session?.projectId ?? activeProjectId.value;
       const requestModelSelectionRevision = composerModelSelectionRevision;
       const url = apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}`);
-      const response = await fetch(url);
+      const response = await fetch(url, { signal: options.signal });
       if (!response.ok) return null;
       const data = (await response.json()) as {
         leafId?: string | null;
@@ -2956,6 +2976,7 @@ export default defineComponent({
     function clearStreamingMessage() {
       cancelStreamingMessageFlush();
       pendingStreamingMessage.value = null;
+      streamingPlainText.value = "";
       streamDispatch({ type: "reset" });
     }
 
@@ -3197,6 +3218,11 @@ export default defineComponent({
     }
 
     function phaseLabel(phase: AgentPhase) {
+      if (phase?.kind === "retrying") {
+        streamStatsUpdatedAt.value;
+        const seconds = Math.max(0, Math.ceil((phase.waitUntil - Date.now()) / 1000));
+        return `服务暂时不可用，${seconds > 0 ? `${seconds} 秒后` : "正在"}重试（${phase.attempt}/${phase.maxAttempts}）`;
+      }
       if (phase?.kind === "running_tools") {
         streamStatsUpdatedAt.value;
         const active = phase.tools[phase.tools.length - 1];
@@ -3217,7 +3243,7 @@ export default defineComponent({
         if (names.length <= 3) return `正在运行 ${names.join("、")}...`;
         return `正在运行 ${names.slice(0, 2).join("、")} 等 ${names.length} 个工具...`;
       }
-      if (phase?.kind === "waiting_model") return "等待模型回答...";
+      if (phase?.kind === "waiting_model") return phase.stage === "response_headers" ? "已连接模型，等待内容..." : phase.stage === "provider_first_event" ? "模型已开始响应..." : "等待模型回答...";
       return "思考中...";
     }
 
@@ -3481,7 +3507,7 @@ export default defineComponent({
     }
 
     async function loadModels() {
-      const response = await fetch("/api/models");
+      const response = await fetch(`/api/models?projectId=${encodeURIComponent(activeProjectId.value)}`);
       if (!response.ok) return;
       const data = (await response.json()) as {
         modelList?: Array<{
@@ -3832,6 +3858,8 @@ export default defineComponent({
       preserveTransientState?: boolean;
       sessionId?: string;
       viewRevision?: number;
+      guard?: () => boolean;
+      deferStreamingState?: boolean;
     } = {}): Promise<AgentState | null> {
       const requestSessionId = options.sessionId ?? activeSessionId.value;
       const requestViewRevision = options.viewRevision ?? runtimeViewRevision;
@@ -3846,17 +3874,20 @@ export default defineComponent({
         return null;
       }
       const requestModelSelectionRevision = composerModelSelectionRevision;
-      const stateResponse = await fetch(apiUrl(`/api/agent/${encodeURIComponent(requestSessionId)}`));
-      if (!stateResponse.ok) return null;
+      const stateResponse = await fetch(apiUrl(`/api/agent/${encodeURIComponent(requestSessionId)}`), { signal: AbortSignal.timeout(15_000) });
+      if (!stateResponse.ok) {
+        if (options.deferStreamingState) throw new Error(`Runtime state unavailable: HTTP ${stateResponse.status}`);
+        return null;
+      }
       const agent = (await stateResponse.json()) as { running?: boolean; state?: AgentState; error?: string };
       if (!isCurrentRuntimeView(requestSessionId, requestViewRevision)) return null;
+      if (options.guard && !options.guard()) return null;
       if (!agent.running || !agent.state) {
-        if (!options.preserveTransientState) {
+        if (!options.preserveTransientState || options.deferStreamingState) {
           agentState.value = null;
           sessionStats.value = null;
           if (options.updateSystemPrompt) systemPrompt.value = null;
-          endStreamingDisplay();
-          isCompacting.value = false;
+          if (!options.deferStreamingState) { endStreamingDisplay(); isCompacting.value = false; }
         }
         return null;
       }
@@ -3868,8 +3899,10 @@ export default defineComponent({
         systemPrompt.value = typeof data.systemPrompt === "string" ? data.systemPrompt : null;
       }
       const preserveSendModel = isStreaming.value || data.isStreaming;
-      isStreaming.value = data.isStreaming;
-      isCompacting.value = data.isCompacting;
+      if (!options.deferStreamingState) {
+        isStreaming.value = data.isStreaming;
+        isCompacting.value = data.isCompacting;
+      }
       if (isThinkingLevelId(data.thinkingLevel)) {
         activeThinkingLevel.value = data.thinkingLevel;
       }
@@ -3890,6 +3923,9 @@ export default defineComponent({
     }
 
     function resetRuntimeView(): void {
+      compactionOperation = null;
+      clearCompactError();
+      setCompactStatus("", "success");
       contextPruningStats.value = null;
       runtimeViewRevision += 1;
       stopGenerationRevision += 1;
@@ -3906,6 +3942,8 @@ export default defineComponent({
       sessionTree.value = [];
       activeLeafId.value = null;
       pendingEditTargetId.value = null;
+      sessionEditing.value = { labels: {} };
+      carryBranchSummary.value = false;
       systemPrompt.value = null;
       agentPhase.value = null;
       endStreamingDisplay();
@@ -3953,9 +3991,10 @@ export default defineComponent({
       try {
         const response = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(sid)}`));
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = (await response.json()) as { tree?: SessionTreeNode[]; leafId?: string | null };
+        const data = (await response.json()) as { tree?: SessionTreeNode[]; leafId?: string | null; editing?: typeof sessionEditing.value };
         if (!isCurrentRuntimeView(sid, viewRevision)) return;
         sessionTree.value = data.tree ?? [];
+        sessionEditing.value = data.editing ?? { labels: {} };
         activeLeafId.value = typeof data.leafId === "string" ? data.leafId : null;
       } catch {
         if (!isCurrentRuntimeView(sid, viewRevision)) return;
@@ -3968,16 +4007,17 @@ export default defineComponent({
       if (!sessionId || sessionId !== activeSessionId.value || isBlankSession.value) return;
       const viewRevision = runtimeViewRevision;
       eventSource.value?.close();
-      const source = new EventSource(eventStreamUrl(sessionId, lastEventSeqBySession.get(sessionId) ?? 0));
+      const source = new EventSource(eventStreamUrl(sessionId, lastEventSeqBySession.get(sessionId) ?? 0, eventStreamIds.get(sessionId)));
       eventSource.value = source;
+      lastEventReceivedAt = Date.now();
       source.onopen = () => {
         if (eventSource.value !== source) return;
         if (activeSessionId.value !== sessionId) return;
-        if (isStreaming.value || isLoadingMessages.value) return;
-        void refreshActiveRuntime({ mergeMessages: true, sessionId, viewRevision });
+        lastEventReceivedAt = Date.now();
       };
       source.onmessage = (event) => {
         if (eventSource.value !== source || activeSessionId.value !== sessionId) return;
+        lastEventReceivedAt = Date.now();
         handlePiAgentEvent(event, sessionId, viewRevision);
       };
       source.addEventListener("error", () => {
@@ -3994,6 +4034,43 @@ export default defineComponent({
       });
     }
 
+    async function reconcileChatEvents(sessionId = activeSessionId.value, viewRevision = runtimeViewRevision) {
+      const key = `${viewRevision}:${sessionId}`;
+      if (reconcilingEvents === key || !sessionId || isBlankSession.value || isLoadingMessages.value) return;
+      reconcilingEvents = key;
+      try {
+        // The stream can open before the prompt POST finishes. Do not treat
+        // that earlier idle state as the completion of the pending turn.
+        if (pendingPromptSubmission?.viewRevision === viewRevision) await pendingPromptSubmission.promise;
+        if (!isCurrentRuntimeView(sessionId, viewRevision) || isSubmittingPrompt.value) return;
+        const cursor = lastEventSeqBySession.get(sessionId);
+        const streamId = eventStreamIds.get(sessionId);
+        const current = () => isCurrentRuntimeView(sessionId, viewRevision) && !isSubmittingPrompt.value && cursor === lastEventSeqBySession.get(sessionId) && streamId === eventStreamIds.get(sessionId);
+        const state = await loadRuntimeState({ sessionId, viewRevision, updateSystemPrompt: true, preserveTransientState: true, deferStreamingState: true, guard: current });
+        if (!current() || state?.isStreaming || state?.isCompacting) return;
+        const page = await loadMessages(sessions.value.find(session => session.id === sessionId), {
+          deferApply: true, viewRevision, guard: current, signal: AbortSignal.timeout(15_000)
+        });
+        if (!page || !current()) return;
+        applyMessagePage(page, "replace", true); clearResolvedPendingMessages();
+        agentPhase.value = null; isCompacting.value = false;
+        finishTurnPlanDisplay(); endStreamingDisplay(); settleGenerationStop();
+      } catch { /* A temporary outage is retried by the watchdog or reconnect. */ }
+      finally { if (reconcilingEvents === key) reconcilingEvents = null; }
+    }
+
+    function resumeChatEvents() {
+      if (document.visibilityState === "hidden" || !activeSessionId.value || isBlankSession.value) return;
+      if (!eventSource.value || eventSource.value.readyState === EventSource.CLOSED || Date.now() - lastEventReceivedAt > 25_000) connectEvents();
+      void reconcileChatEvents();
+    }
+    const chatEventWatchdog = window.setInterval(() => {
+      if ((isStreaming.value || isCompacting.value) && Date.now() - lastRuntimeProgressAt > 10_000) resumeChatEvents();
+    }, 5000);
+    window.addEventListener("online", resumeChatEvents);
+    window.addEventListener("pageshow", resumeChatEvents);
+    document.addEventListener("visibilitychange", resumeChatEvents);
+
     function handlePiAgentEvent(event: Event, sessionId = activeSessionId.value, viewRevision = runtimeViewRevision) {
       if (!sessionId || !isCurrentConversationView(sessionId, viewRevision)) return;
       const messageEvent = event as MessageEvent<string>;
@@ -4004,7 +4081,10 @@ export default defineComponent({
         return;
       }
       if (typeof data.sessionId === "string" && data.sessionId !== sessionId) return;
-      if (!shouldProcessSessionEvent(sessionId, data)) return;
+      const processEvent = shouldProcessSessionEvent(sessionId, data);
+      if (data.type === "connected") void reconcileChatEvents(sessionId, viewRevision);
+      if (!processEvent) return;
+      lastRuntimeProgressAt = Date.now();
 
       switch (data.type) {
         case "context_pruning":
@@ -4069,7 +4149,7 @@ export default defineComponent({
             : null;
           const msg = partial ?? data.message;
           if (!isRecord(msg) || msg.role === "user" || msg.role === "system") break;
-          if (readAssistantMessageDelta(assistantEvent) !== null && !hasActiveStructuredStreamingMessage()) {
+          if (!data.replayed && readAssistantMessageDelta(assistantEvent) !== null && !hasActiveStructuredStreamingMessage()) {
             const hasVisibleText = updateStreamingMessage(normalizeStreamingTextDeltaMessage(msg), assistantEvent);
             if (hasVisibleText) {
               agentPhase.value = null;
@@ -4078,7 +4158,8 @@ export default defineComponent({
           }
           const normalized = normalizeEventMessage(msg, "streaming-message", { cacheDisplayBlocks: false });
           if (normalized && normalized.role !== "user") {
-            const hasVisibleText = updateStreamingMessage(normalized, assistantEvent);
+            if (data.replayed) streamingPlainText.value = "";
+            const hasVisibleText = updateStreamingMessage(normalized, data.replayed ? undefined : assistantEvent);
             if (hasVisibleText) {
               agentPhase.value = null;
             }
@@ -4141,8 +4222,14 @@ export default defineComponent({
           break;
         }
         case "auto_retry_start":
+          agentPhase.value = { kind: "retrying", attempt: Number(data.attempt) || 1, maxAttempts: Number(data.maxAttempts) || 1,
+            waitUntil: Date.now() + Math.max(0, Number(data.delayMs) || 0) };
           break;
         case "auto_retry_end":
+          if (agentPhase.value?.kind === "retrying") agentPhase.value = data.success === true ? { kind: "waiting_model" } : null;
+          break;
+        case "model_request_stage":
+          if (agentPhase.value?.kind === "waiting_model" && typeof data.stage === "string") agentPhase.value = { kind: "waiting_model", stage: data.stage };
           break;
         case "compaction_start":
         case "auto_compaction_start":
@@ -4200,6 +4287,14 @@ export default defineComponent({
     function shouldProcessSessionEvent(sessionId: string, data: RuntimeEventPayload): boolean {
       if (!sessionId) return true;
       if (data.type === "connected") {
+        if (typeof data.eventStreamId === "string") {
+          const previous = eventStreamIds.get(sessionId);
+          if (previous && previous !== data.eventStreamId || typeof data.latestEventSeq === "number" && (lastEventSeqBySession.get(sessionId) ?? 0) > data.latestEventSeq) {
+            lastEventSeqBySession.set(sessionId, 0);
+            lifecycleKeyBySession.delete(sessionId); finalizedLifecycleKeyBySession.delete(sessionId);
+          }
+          eventStreamIds.set(sessionId, data.eventStreamId);
+        }
         if (!lastEventSeqBySession.has(sessionId)) lastEventSeqBySession.set(sessionId, 0);
         if (data.agentLifecycleVersion === 2) {
           settledLifecycleSessions.add(sessionId);
@@ -4208,6 +4303,7 @@ export default defineComponent({
         }
         return false;
       }
+      if (data.type === "heartbeat") return false;
       const seq = typeof data.eventSeq === "number" ? data.eventSeq : undefined;
       if (seq === undefined) return true;
       const lastSeq = lastEventSeqBySession.get(sessionId) ?? 0;
@@ -5307,22 +5403,22 @@ export default defineComponent({
       if (event.target instanceof Node && tokenDetails.value && !tokenDetails.value.contains(event.target)) tokenDetails.value.open = false;
     }
 
-    async function exportHtml() {
+    async function exportHtml(format: "html" | "jsonl" = "html") {
       activeTopPanel.value = null;
       if (isBlankSession.value) {
         notice.value = "空白草稿还没有可导出的会话。";
         return;
       }
-      notice.value = "正在导出 HTML...";
+      notice.value = `正在导出 ${format.toUpperCase()}...`;
       try {
-        const response = await fetch(`/api/sessions/${encodeURIComponent(activeSessionId.value)}/export`);
+        const response = await fetch(`/api/sessions/${encodeURIComponent(activeSessionId.value)}/export?format=${format}`);
         if (!response.ok) {
           const data = (await response.json()) as { error?: string };
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
         const blob = await response.blob();
         downloadBlob(blob, readDownloadFileName(response.headers.get("Content-Disposition")));
-        notice.value = "已导出 HTML。";
+        notice.value = `已导出 ${format.toUpperCase()}。`;
       } catch (error) {
         notice.value = `导出失败：${error instanceof Error ? error.message : String(error)}`;
       }
@@ -5505,37 +5601,57 @@ export default defineComponent({
         await abortCompaction();
         return;
       }
+      const sid = activeSessionId.value;
+      if (!sid) return;
+      const operation = { sessionId: sid, viewRevision: runtimeViewRevision, cancelled: false };
+      compactionOperation = operation;
+      const current = () => compactionOperation === operation && isCurrentRuntimeView(sid, operation.viewRevision);
       isCompacting.value = true;
       clearCompactError();
       setCompactStatus("正在总结...", "working");
       notice.value = "正在总结会话...";
       try {
-        const sid = activeSessionId.value;
-        if (!sid) throw new Error("No active session");
         await sendAgentCommand(sid, { type: "compact" });
+        if (!current() || operation.cancelled) return;
         closeDialog();
         await refreshActiveRuntime();
+        if (!current() || operation.cancelled) return;
         setCompactStatus("已总结", "success", true);
         notice.value = "已总结会话。";
       } catch (error) {
+        if (!current() || operation.cancelled) return;
         const message = error instanceof Error ? error.message : String(error);
+        if (/Compaction cancel|cancelled|AbortError/i.test(message)) {
+          setCompactStatus("已停止总结", "success", true);
+          notice.value = "已停止总结。";
+          return;
+        }
         showCompactError(message);
         setCompactStatus("总结失败", "error");
         notice.value = `总结失败：${message}`;
       } finally {
-        isCompacting.value = false;
+        if (current()) {
+          isCompacting.value = false;
+          compactionOperation = null;
+        }
       }
     }
 
     async function abortCompaction() {
+      const sid = activeSessionId.value;
+      const viewRevision = runtimeViewRevision;
+      const operation = compactionOperation;
+      if (!sid) return;
+      if (operation?.sessionId === sid) operation.cancelled = true;
       try {
-        const sid = activeSessionId.value;
-        if (!sid) throw new Error("No active session");
         await sendAgentCommand(sid, { type: "abort_compaction" });
+        if (!isCurrentRuntimeView(sid, viewRevision) || compactionOperation && compactionOperation !== operation) return;
         isCompacting.value = false;
         setCompactStatus("已停止总结", "success", true);
         notice.value = "已停止总结。";
       } catch (error) {
+        if (!isCurrentRuntimeView(sid, viewRevision)) return;
+        if (operation && compactionOperation === operation) operation.cancelled = false;
         const message = error instanceof Error ? error.message : String(error);
         showCompactError(message);
         setCompactStatus("停止总结失败", "error");
@@ -5564,10 +5680,6 @@ export default defineComponent({
         compactErrorTimer.value = null;
       }
       compactError.value = message;
-      compactErrorTimer.value = window.setTimeout(() => {
-        compactError.value = "";
-        compactErrorTimer.value = null;
-      }, 3000);
     }
 
     function clearCompactError() {
@@ -5712,16 +5824,17 @@ export default defineComponent({
     }
 
     async function selectBranchLeaf(leafId: string) {
+      if (navigatingBranch.value || isStreaming.value) return;
       if (leafId === activeLeafId.value) {
         activeTopPanel.value = null;
         return;
       }
       notice.value = "正在切换分支...";
+      navigatingBranch.value = true;
       try {
         const sid = activeSessionId.value;
         if (!sid) throw new Error("No active session");
-        activeLeafId.value = leafId;
-        const data = await sendAgentCommand<{ cancelled?: boolean }>(sid, { type: "navigate_tree", targetId: leafId });
+        const data = await sendAgentCommand<{ cancelled?: boolean; leafId?: string | null; editorText?: string }>(sid, { type: "navigate_tree", targetId: leafId, summarize: carryBranchSummary.value });
         if (data.cancelled) {
           notice.value = "分支切换已取消。";
           return;
@@ -5729,12 +5842,49 @@ export default defineComponent({
         activeTopPanel.value = null;
         pendingEditTargetId.value = null;
         pendingMessages.value = [];
-        await loadContext(sid, leafId);
+        activeLeafId.value = data.leafId !== undefined ? data.leafId : leafId;
+        if (data.editorText !== undefined) draft.value = stripPromptMetadataBlocks(data.editorText);
+        await loadContext(sid, activeLeafId.value);
         await loadSessionTree();
         notice.value = "已切换分支。";
       } catch (error) {
         notice.value = `切换分支失败：${error instanceof Error ? error.message : String(error)}`;
+      } finally {
+        navigatingBranch.value = false;
       }
+    }
+
+    async function abortBranchSummary() {
+      if (activeSessionId.value) await sendAgentCommand(activeSessionId.value, { type: "abort_branch_summary" });
+    }
+
+    function canAdjustMessage(message: ChatMessage) {
+      return !!message.entryId && !message.entryId.startsWith("pending-") && !isBlankSession.value && ["user", "assistant", "tool"].includes(message.role);
+    }
+
+    async function adjustMessage(message: ChatMessage, change: { label: string }) {
+      const sid = activeSessionId.value;
+      if (!sid || !canAdjustMessage(message) || isStreaming.value || navigatingBranch.value) return;
+      try {
+        await sendAgentCommand(sid, { type: "set_message_bookmark", entryId: message.entryId!, label: change.label });
+        await loadSessionTree();
+        notice.value = "书签已更新。";
+      } catch (error) { notice.value = error instanceof Error ? error.message : String(error); }
+    }
+
+    async function importSession(file: File) {
+      if (file.size > 8 * 1024 * 1024) { notice.value = "会话文件最多 8 MB。"; return; }
+      try {
+        const response = await fetch(apiUrl("/api/sessions/import"), { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectId: activeProjectId.value, content: await file.text() }) });
+        const data = await response.json() as { sessionId?: string; error?: string };
+        if (!response.ok || !data.sessionId) throw new Error(data.error ?? "导入失败");
+        const listed = await fetch(apiUrl(`/api/sessions?projectId=${encodeURIComponent(activeProjectId.value)}`));
+        if (!listed.ok) throw new Error("会话已导入，刷新列表后可见");
+        sessions.value = ((await listed.json()) as { sessions: Session[] }).sessions;
+        await selectSession(data.sessionId);
+        notice.value = "已导入为新会话。";
+      } catch (error) { notice.value = error instanceof Error ? error.message : String(error); }
     }
 
     function canForkFromMessage(message: ChatMessage) {
@@ -7909,6 +8059,10 @@ export default defineComponent({
       document.removeEventListener("pointerdown", handleTopPanelPointerDown);
       document.removeEventListener("focusin", handleTopPanelFocusIn);
       eventSource.value?.close();
+      window.clearInterval(chatEventWatchdog);
+      window.removeEventListener("online", resumeChatEvents);
+      window.removeEventListener("pageshow", resumeChatEvents);
+      document.removeEventListener("visibilitychange", resumeChatEvents);
       composerResizeObserver?.disconnect();
       composerStatusResizeObserver?.disconnect();
       clearStopGenerationTimer();
@@ -7987,6 +8141,7 @@ export default defineComponent({
       pinnedAppKeys,
       reorderApps,
       appError,
+      appCatalogError,
       isAppsExpanded,
       isAllAppsOpen,
       isChatDrawerOpen,
@@ -8098,6 +8253,7 @@ export default defineComponent({
       isMobilePlatform,
       isStandaloneNavigationVisible,
       isComposerPopoverOpen,
+      routedModelLabel,
       composerPopoverAnchor,
       isSidebarOpen,
       isSidebarVisible,
@@ -8176,7 +8332,7 @@ export default defineComponent({
       logoutModelOAuth,
       modelTestResult,
       extensionResources,
-      branchRows,
+      branchRows, sessionEditing, carryBranchSummary, navigatingBranch, abortBranchSummary, canAdjustMessage, adjustMessage, importSession,
       branchEmptyText,
       imageViewer,
       imageViewerViewport,
@@ -8200,6 +8356,7 @@ export default defineComponent({
       sendModelId,
       sendThinkingLevel,
       selectedModelDraft,
+      selectedModelInputCounting,
       selectedModelUsesOpenAICompat,
       selectedModelUsesOpenAICompletions,
       selectedModelThinkingSummary,
@@ -8512,22 +8669,11 @@ function buildActivePath(nodes: SessionTreeNode[], targetId: string | null): Set
 function compressSessionTreeNode(node: SessionTreeNode): { node: SessionTreeNode; skipped: number } {
   let current = node;
   let skipped = current.skipped ?? 0;
-  while (current.children.length === 1) {
+  while (!current.label && current.children.length === 1) {
     current = current.children[0];
     skipped += 1 + (current.skipped ?? 0);
   }
   return { node: current, skipped };
-}
-
-function sessionTreeHasBranch(nodes: SessionTreeNode[]): boolean {
-  const pending = [...nodes];
-  while (pending.length > 0) {
-    const node = pending.pop();
-    if (!node) break;
-    if (node.children.length > 1) return true;
-    pending.push(...node.children);
-  }
-  return false;
 }
 
 function flattenBranchRows(nodes: SessionTreeNode[], activePathIds: Set<string>): BranchTreeRow[] {
@@ -8544,7 +8690,7 @@ function flattenBranchRows(nodes: SessionTreeNode[], activePathIds: Set<string>)
     const representative = compressed.node;
     rows.push({
       id: representative.entry.id,
-      label: sessionTreeEntryLabel(representative.entry),
+      label: representative.label || sessionTreeEntryLabel(representative.entry),
       role: sessionTreeEntryRole(representative.entry),
       skipped: compressed.skipped,
       isLast: current.isLast,

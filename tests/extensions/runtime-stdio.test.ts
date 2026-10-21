@@ -11,7 +11,7 @@ import { clearSecurityRuntime } from "../../app/core/security/runtime.ts";
 import { verificationTemp } from "../verification/context.mjs";
 
 for (const kind of ["app", "plugin"] as const) {
-  test(`global ${kind} stdio resolves package entry and writes only its assigned data cwd`, async () => {
+  test(`global ${kind} stdio resolves package entry and uses the host project working directory`, async () => {
     const root = mkdtempSync(join(verificationTemp(), "pinory-stdio-environment-"));
     const agentDir = join(root, "userdata", ".pi"), project = join(root, "project");
     const pkg = join(agentDir, kind === "app" ? "apps" : "extensions", "stdio-fixture");
@@ -58,9 +58,9 @@ for (const kind of ["app", "plugin"] as const) {
       assert.equal((await client.listTools())[0]?.name, "inspect");
       const result = await client.callTool({ name: "inspect" });
       const data = join(project, ".pi", "data", `${kind}.stdio-fixture`);
-      const expected = { cwd: data, data, project, marker: "package-resource" };
+      const expected = { cwd: project, data, project, marker: "package-resource" };
       assert.deepEqual(result.structuredContent, expected);
-      assert.deepEqual(JSON.parse(readFileSync(join(data, "result.json"), "utf8")), expected);
+      assert.deepEqual(JSON.parse(readFileSync(join(expected.cwd, "result.json"), "utf8")), expected);
     } finally {
       await client?.close();
       clearSecurityRuntime(project);

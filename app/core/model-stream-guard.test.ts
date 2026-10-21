@@ -22,6 +22,47 @@ import {
 } from "./model-stream-guard.ts";
 import { Agent } from "@earendil-works/pi-agent-core";
 import { streamSimple as streamOpenAICompletions } from "@earendil-works/pi-ai/api/openai-completions";
+import { flushModelStreamDiagnostics } from "./model-stream-diagnostics.ts";
+import { onSessionRuntimeEvent } from "./session-events.ts";
+import { hostStateDir } from "./paths.ts";
+
+test("request diagnostics forward native callbacks and persist timing and usage without payload text", async () => {
+  const sessionId = `timeline-${crypto.randomUUID()}`;
+  const secret = `private-${crypto.randomUUID()}`, callbacks: string[] = [], stages: unknown[] = [];
+  const payload = { messages: [{ content: secret }] }, transformed = { ...payload, extra: true };
+  const response = { status: 200, headers: {} }, raw = { usage: { prompt_tokens_details: { cached_tokens: 5 } }, text: secret };
+  const message = createMessage({ content: [{ type: "text", text: secret }], totalTokens: 10 });
+  const unsubscribe = onSessionRuntimeEvent(event => { if (event.sessionId === sessionId) stages.push(event.event.stage); });
+  try {
+    const guarded = createModelStreamGuard(async (model, _context, options) => {
+      assert.equal(await options?.onPayload?.(payload, model), transformed);
+      await options?.onResponse?.(response, model);
+      await options?.onProviderStreamEvent?.(raw, model);
+      return createEventStream([
+        { type: "text_delta", contentIndex: 0, delta: secret, partial: message },
+        { type: "done", reason: "stop", message }
+      ]);
+    });
+    await (await guarded(completionsModel(), context, {
+      sessionId,
+      onPayload: value => { assert.equal(value, payload); callbacks.push("payload"); return transformed; },
+      onResponse: value => { assert.equal(value, response); callbacks.push("response"); },
+      onProviderStreamEvent: value => { assert.equal(value, raw); callbacks.push("provider"); }
+    })).result();
+    await flushModelStreamDiagnostics();
+    assert.deepEqual(callbacks, ["payload", "response", "provider"]);
+    assert.deepEqual(stages, ["payload_ready", "response_headers", "provider_first_event"]);
+    const records = readFileSync(join(hostStateDir, "diagnostics/model-stream.jsonl"), "utf8").trim().split("\n")
+      .map(line => JSON.parse(line)).filter(row => row.sessionId === sessionId);
+    assert.equal(records.length, 1);
+    const record = records[0];
+    assert.equal(record.type, "request_timeline"); assert.equal(record.status, 200);
+    assert.equal(record.providerEvents, 1); assert.equal(record.normalizedEvents, 2);
+    assert.equal(record.usage.input, 10); assert.equal(record.usage.cacheStatus, "reported");
+    assert.deepEqual(Object.keys(record.timing), ["payload_ready", "response_headers", "provider_first_event", "normalized_first_delta", "finished"]);
+    assert.equal(JSON.stringify(records).includes(secret), false);
+  } finally { unsubscribe(); }
+});
 
 const context = normalizeContext({ messages: [] });
 
@@ -71,24 +112,10 @@ test("allows a valid zero-content completion when usage confirms completion", as
   assert.equal(events.at(-1)?.type, "done");
 });
 
-test("turns a zero-usage Responses success after thinking into an error", async () => {
-  const message = createMessage({
-    content: [{ type: "thinking", thinking: "partial plan" }],
-    totalTokens: 0
-  });
-  const events = await collectGuardedEvents(responsesModel(), [
-    { type: "start", partial: message },
-    { type: "thinking_start", contentIndex: 0, partial: message },
-    { type: "thinking_delta", contentIndex: 0, delta: "partial plan", partial: message },
-    { type: "done", reason: "stop", message }
-  ]);
-
-  const terminal = events.at(-1) as Extract<AssistantMessageEvent, { type: "error" }>;
-  assert.equal(terminal.type, "error");
-  assert.equal(terminal.reason, "error");
-  assert.equal(terminal.error.stopReason, "error");
-  assert.equal(terminal.error.errorMessage, incompleteResponsesStreamError);
-  assert.deepEqual(terminal.error.content, message.content);
+test("preserves a completed response when the provider omits usage", async () => {
+  const message = createMessage({ content: [{ type: "text", text: "ok" }], totalTokens: 0 });
+  const events = await collectGuardedEvents(responsesModel(), [{ type: "done", reason: "stop", message }]);
+  assert.equal(events.at(-1)?.type, "done");
 });
 
 test("turns a Responses EOF without a terminal event into an error", async () => {

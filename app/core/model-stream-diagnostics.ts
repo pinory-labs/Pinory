@@ -1,4 +1,7 @@
-import { appendFileSync, mkdirSync, statSync } from "node:fs";
+import { appendFile, mkdir, stat } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import type { AssistantMessageEvent, Model, ProviderResponse } from "@earendil-works/pi-ai";
+import { notifySessionRuntimeEvent } from "./session-events.ts";
 import { join } from "node:path";
 import { hostStateDir } from "./paths.ts";
 
@@ -18,6 +21,44 @@ export type ProviderToolCallDiagnostic = {
 const diagnosticsDir = join(hostStateDir, "diagnostics");
 const diagnosticsFile = join(diagnosticsDir, "model-stream.jsonl");
 const maxDiagnosticsBytes = 5 * 1024 * 1024;
+let queue: string[] = [];
+let queuedBytes = 0;
+let timer: ReturnType<typeof setTimeout> | undefined;
+let writing = Promise.resolve();
+let flushing = false;
+
+/** One bounded record per request; no payload, credentials or generated text. */
+export function createRequestTimeline(model: Model<string>, sessionId?: string) {
+  const started = Date.now(), requestId = randomUUID();
+  const timing: Record<string, number> = {};
+  let providerEvents = 0, normalizedEvents = 0, status: number | undefined, finished = false;
+  const mark = (stage: string) => {
+    if (stage in timing) return;
+    timing[stage] = Date.now() - started;
+    if (sessionId && ["payload_ready", "response_headers", "provider_first_event"].includes(stage)) {
+      notifySessionRuntimeEvent({ sessionId, event: { type: "model_request_stage", requestId, stage, elapsedMs: timing[stage] } });
+    }
+  };
+  const finish = (outcome: string, usage?: { input: number; output: number; cacheRead: number; cacheWrite: number; cacheStatus?: string }) => {
+    if (finished) return;
+    finished = true; mark("finished");
+    recordModelStreamDiagnostic({ type: "request_timeline", requestId, sessionId,
+      model: { api: model.api, provider: model.provider, id: model.id }, timing, status, providerEvents, normalizedEvents, outcome,
+      ...(usage ? { usage: { input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, cacheStatus: usage.cacheStatus } } : {}) });
+  };
+  return {
+    payload: () => mark("payload_ready"),
+    response: (response: ProviderResponse) => { status = response.status; mark("response_headers"); },
+    provider: () => { providerEvents++; mark("provider_first_event"); },
+    event: (event: AssistantMessageEvent) => {
+      normalizedEvents++;
+      if (event.type === "text_delta" || event.type === "thinking_delta" || event.type === "toolcall_delta") mark("normalized_first_delta");
+      if (event.type === "done") finish(event.message.stopReason, event.message.usage);
+      if (event.type === "error") finish(event.error.stopReason, event.error.usage);
+    },
+    finish
+  };
+}
 
 export function summarizeProviderStreamEvent(event: unknown): {
   responseId?: string;
@@ -96,20 +137,34 @@ function summarizeToolCall(toolCall: Record<string, unknown>): ProviderToolCallD
 }
 
 function recordModelStreamDiagnostic(entry: Record<string, unknown>): void {
-  try {
-    mkdirSync(diagnosticsDir, { recursive: true });
+  if (queue.length >= 256 || queuedBytes >= 512 * 1024) return;
+  const line = `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`;
+  const bytes = Buffer.byteLength(line);
+  if (queuedBytes + bytes > 512 * 1024) return;
+  queue.push(line); queuedBytes += bytes;
+  if (!timer) { timer = setTimeout(() => { timer = undefined; void flushModelStreamDiagnostics(); }, 25); timer.unref(); }
+}
+
+export async function flushModelStreamDiagnostics(): Promise<void> {
+  if (flushing) { await writing; if (queue.length) await flushModelStreamDiagnostics(); return; }
+  if (timer) { clearTimeout(timer); timer = undefined; }
+  const batch = queue.join(""); queue = []; queuedBytes = 0;
+  flushing = true;
+  writing = writing.then(async () => {
+    if (!batch) return;
     try {
-      if (statSync(diagnosticsFile).size >= maxDiagnosticsBytes) return;
+      await mkdir(diagnosticsDir, { recursive: true });
+      const size = await stat(diagnosticsFile).then(info => info.size, () => 0);
+      if (size + Buffer.byteLength(batch) > maxDiagnosticsBytes) return;
+      await appendFile(diagnosticsFile, batch, { encoding: "utf8", mode: 0o600 });
     } catch {
-      // The file does not exist yet.
+      // Diagnostics must never turn a model request into an outage.
     }
-    appendFileSync(diagnosticsFile, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`, {
-      encoding: "utf8",
-      mode: 0o600
-    });
-  } catch {
-    // Diagnostics must never turn a model request into an outage.
-  }
+  }).finally(() => {
+    flushing = false;
+    if (queue.length && !timer) { timer = setTimeout(() => { timer = undefined; void flushModelStreamDiagnostics(); }, 25); timer.unref(); }
+  });
+  await writing;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

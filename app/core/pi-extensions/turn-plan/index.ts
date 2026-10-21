@@ -49,9 +49,7 @@ export default function pinoryTurnPlan(pi: ExtensionAPI): void {
 
   pi.on("before_agent_start", (event) => {
     if (!(event.systemPromptOptions.selectedTools ?? []).includes(turnPlanToolName)) return undefined;
-    return {
-      systemPrompt: `${event.systemPrompt}\n\nUse \`turn_plan\` only when requested or work has 3+ meaningful steps; keep 3-8 steps, at most one \`in_progress\`, update after meaningful progress, and never use it as persistent task storage.`
-    };
+    event.systemPromptOptions.sections.pinory_turn_plan = "Use `turn_plan` only when requested or work has 3+ meaningful steps; keep 3-8 steps, at most one `in_progress`, update after meaningful progress, and never use it as persistent task storage.";
   });
 
   pi.registerTool({

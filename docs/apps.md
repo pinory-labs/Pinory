@@ -43,7 +43,7 @@ App 自己声明并携带代码、构建后的 UI、资产和运行依赖。推�
 
 数据层上限同样由安装目录决定：系统安装可声明 `system/global/project`，全局安装可声明 `global/project`，项目安装只能声明 `project`。实际分配仍取决于 `dataScopes`，默认只有项目数据；系统数据只读。例如声明全局数据或全局业务实例的包不能原样安装到项目层，宿主会报告声明越界。
 
-项目包覆盖同 ID 的全局包，全局包覆盖系统包。高层包损坏时报告错误，不回退到低层包。私有数据根、安装层级和一般工作目录是独立维度，见 [数据作用域](plugin-data-scopes.md) 与 [目录权限](directory-access.md)。
+项目包覆盖同 ID 的全局包，全局包覆盖系统包。高层包损坏时报告错误，不回退到低层包。私有数据根、安装层级和一般工作目录是独立维度，见 [数据作用域](plugin-data-scopes.md) 与 [权限和执行隔离](security.md)。
 
 全局与项目应用在扩展详情中按包卸载，与插件和独立 Skill 共用卸载入口、停止资源和回滚规则。默认保留数据，也可在确认时逐项选择删除该包的全局/项目数据。系统应用只支持停用，详见 [卸载](plugin-management.md#卸载)。
 
@@ -52,7 +52,6 @@ App 自己声明并携带代码、构建后的 UI、资产和运行依赖。推�
   "id": "my-notes",
   "name": "笔记",
   "version": "1.0.0",
-  "directoryAccess": "project",
   "dataScopes": ["project"],
   "runtimeEntries": [],
   "mcp": {"servers": {"main": {
@@ -212,7 +211,7 @@ if (result.cancelled) return;
 await client.shareFile({ path: selected.relativePath });
 ```
 
-若需要指定文件名或 MIME 类型，也可传 `{ path, name, mimeType }`。读取项目相对路径要求来源 App 具有项目目录权限；`data` 范围的 App 也可以分享用户选择或自己生成的浏览器 `File`，这不涉及宿主项目外目录访问。
+若需要指定文件名或 MIME 类型，也可传 `{ path, name, mimeType }`。读取项目相对路径要求宿主已允许来源 App 访问该项目目录；即使没有项目文件访问权限，App 仍可以分享用户选择或自己生成的浏览器 `File`，这不涉及宿主项目外目录访问。
 
 `shareFile()` 在目标 `onFile` 完成后返回成功；取消选择返回 `{ cancelled: true }`，打开失败、不支持接收或导入失败会抛出错误。接收端应等待导入或保存完成后再结束 `onFile`，并在无法处理时抛出用户能看懂的错误。SDK 顺序交付文件，避免并发导入互相覆盖。调用可传 `{ signal, timeout }`；取消或超时无法撤销目标已经完成的保存。
 

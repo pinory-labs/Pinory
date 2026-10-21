@@ -4,7 +4,6 @@
   "description": "项目任务、定时任务和心跳执行",
   "version": "1.0.0",
   "lifecycle": "project",
-  "directoryAccess": "unrestricted",
   "dataScopes": [
     "project"
   ],

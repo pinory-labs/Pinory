@@ -78,7 +78,7 @@ test("serializes model selection and prompts for the same session", async () => 
   ]);
 });
 
-test("does not queue abort behind a pending prompt", async () => {
+test("does not queue abort or branch-summary cancellation behind a pending operation", async () => {
   const commands: string[] = [];
   let finishPrompt!: () => void;
   const promptPending = new Promise<void>((resolve) => {
@@ -95,8 +95,9 @@ test("does not queue abort behind a pending prompt", async () => {
   const prompt = dispatchAgentCommand(session, { type: "prompt", message: "long running" });
   await Promise.resolve();
   await dispatchAgentCommand(session, { type: "abort" });
+  await dispatchAgentCommand(session, { type: "abort_branch_summary" });
 
-  assert.deepEqual(commands, ["prompt", "abort"]);
+  assert.deepEqual(commands, ["prompt", "abort", "abort_branch_summary"]);
   finishPrompt();
   await prompt;
 });

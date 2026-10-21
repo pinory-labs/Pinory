@@ -21,7 +21,6 @@ export function projectFilePath(root: string, value: unknown, allowMissing = fal
   return target;
 }
 export async function appProjectFiles(input: { projectDir: string; definition: AppDefinition; action: unknown; path?: unknown; contentBase64?: unknown; expectedVersion?: unknown }, signal?: AbortSignal) {
-  if (input.definition.directoryAccess === "data") throw new Error("此应用只能访问自己的数据，不能访问项目文件");
   const isList = input.action === "list", write = input.action === "save";
   if (!isList && !write && input.action !== "read") throw new Error("不支持的文件操作");
   const path = isList && (input.path === undefined || input.path === "") ? realpathSync(input.projectDir) : projectFilePath(input.projectDir, input.path, write);
