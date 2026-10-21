@@ -1,5 +1,19 @@
 <template>
-  <button ref="anchor" class="topbar-text-button" type="button" @click="open = !open">导入 / 导出</button>
+  <button
+    ref="anchor"
+    class="topbar-text-button"
+    type="button"
+    title="导入 / 导出"
+    aria-label="导入 / 导出"
+    :aria-expanded="open"
+    @click="open = !open"
+  >
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M7 4v8m-3-4 3 4 3-4"></path>
+      <path d="M17 20v-8m-3 4 3-4 3 4"></path>
+    </svg>
+    <span>导入 / 导出</span>
+  </button>
   <ComposerPopover v-if="open" :anchor="anchor" :width="250" :mobile="mobile" :dark="dark" label="导入与导出会话" @close="close">
     <div class="session-transfer">
       <button :disabled="blank" type="button" @click="emit('export', 'html'); close()">导出 HTML · 阅读副本</button>
