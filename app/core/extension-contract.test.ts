@@ -26,7 +26,7 @@ test("same-ID App and plugin keep independent configuration, data and service in
       writeFileSync(join(dir, "ui.html"), "<html></html>");
     }
     writeFileSync(join(agent, "settings.json"), JSON.stringify({ plugins: { entries: { sample: { config: { value: "must-not-inherit" } } } } }));
-    writeFileSync(join(root, ".pi", "settings.json"), JSON.stringify({ apps: { entries: { sample: { enabled: true, config: { value: "app" } } } }, plugins: { entries: { sample: { enabled: true, config: { value: "plugin" } } } } }));
+    writeFileSync(join(root, ".pi", "settings.json"), JSON.stringify({ pinory: { directoryRestriction: "project" }, apps: { entries: { sample: { enabled: true, config: { value: "app" } } } }, plugins: { entries: { sample: { enabled: true, config: { value: "plugin" } } } } }));
     const resources = discoverExtensionResources({ cwd: root, agentDir: agent }).filter(r => r.manifest.id === "sample");
     assert.equal(resources.length, 2);
     for (const kind of ["app", "plugin"] as const) {

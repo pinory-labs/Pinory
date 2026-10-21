@@ -7,6 +7,7 @@ import { readSettingsRecord } from "../core/extension-settings.ts";
 import { writeJsonAtomic } from "../core/json-file.ts";
 import { chatProtocolDefaults } from "../shared/chat-protocol-defaults.ts";
 import { createServer, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
+import { gzipSync } from "node:zlib";
 import { handleBrowserApi, invalidateBrowserViewers } from "./browser-api.ts";
 import { handleAttachmentApi } from "./attachment-api.ts";
 import { handleSpeechApi } from "./speech-api.ts";
@@ -26,7 +27,6 @@ import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, normalize, resolve } from "node:path";
 import type { SessionEntry, Skill } from "@earendil-works/pi-coding-agent";
 import { dispatchAgentCommand } from "./agent-command.ts";
-import { sessionEditingState } from "../core/session-editing.ts";
 import { readCapabilityModelDetails } from "../shared/media-capabilities.ts";
 import { fetchProviderModelCatalog, saveDefaultChatModel } from "../core/model-config.ts";
 import { registerConfiguredVirtualModels } from "../core/model-routing.ts";
@@ -104,7 +104,8 @@ import {
 } from "./plugin-supervisor.ts";
 import { disposeExtensionModules } from "../core/extension-module-host.ts";
 import { callExtensionServerApi, invalidateExtensionServerApiModules } from "./extension-server-api.ts";
-import { createMessagePage, normalizeSessionPathMessages } from "./session-message-projection.ts";
+import { createMessagePage, prepareSessionPathMessageProjection, projectSessionPathMessagePage, type SessionPathMessageProjection } from "./session-message-projection.ts";
+import { SessionReadCache } from "./session-read-cache.ts";
 import { findEnabledExtensionUiPanel, resolveExtensionUiPanelMedia } from "../core/extension-ui-panels.ts";
 import { resolveExtensionPanelAsset } from "../core/extension-assets.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
@@ -134,10 +135,23 @@ const uiPanelSessionOwnershipCacheLimit = 512;
 const uiPanelSessionOwnershipCache = new Map<string, { projectPath: string; expiresAt: number }>();
 const defaultMessageLimit = 200;
 const maxMessageLimit = 1000;
+const sessionReadCache = new SessionReadCache<SessionReadCacheValue>(8, 64 * 1024 * 1024);
 const piPackageVersion = readPiPackageVersion();
 const runtimePreloadDelayMs = 1200;
 const projectPluginStartupDelayMs = 5000;
 let runtimePreloadScheduled = false;
+
+type SessionReadCacheValue =
+  | { kind: "tree"; leafId: string | null; tree: JsonValue }
+  | {
+      kind: "messages";
+      leafId: string | null;
+      tree: JsonValue;
+      header: { id: string; cwd: string; timestamp: string } | null;
+      sessionName: string;
+      contextSettings: { thinkingLevel: string; model: JsonValue | null };
+      pathProjection: SessionPathMessageProjection;
+    };
 
 type ModelAuthOperationState = {
   operationId: string;
@@ -689,12 +703,18 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       sendJson(response, 404, { error: "Project not found" });
       return;
     }
-    const preview = previewResourceImport({
-      kind: readResourceImportKind(body),
-      scope: readResourceImportScope(body),
-      sourcePath: readString(body, "sourcePath"),
-      projectDir: project.path
-    });
+    let preview: ReturnType<typeof previewResourceImport>;
+    try {
+      preview = previewResourceImport({
+        kind: readResourceImportKind(body),
+        scope: readResourceImportScope(body),
+        sourcePath: readString(body, "sourcePath"),
+        projectDir: project.path
+      });
+    } catch (error) {
+      sendJson(response, 400, { error: `导入包校验失败：${error instanceof Error ? error.message : String(error)}` });
+      return;
+    }
     sendJson(response, 200, {
       preview
     });
@@ -1152,7 +1172,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   const sessionContextMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/context$/);
   if (sessionContextMatch && request.method === "GET") {
-    await handleSessionContextRequest(url, response, decodeURIComponent(sessionContextMatch[1]));
+    await handleSessionContextRequest(request, url, response, decodeURIComponent(sessionContextMatch[1]));
     return;
   }
 
@@ -1463,7 +1483,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   }
 
   if (request.method === "GET") {
-    serveStatic(pathname, response);
+    serveStatic(request, pathname, response);
     return;
   }
 
@@ -1975,8 +1995,9 @@ async function handleSessionFileRequest(request: IncomingMessage, response: Serv
         sendJson(response, 404, { error: "Session not found" });
         return;
       }
-      const data = await readSessionData(sessionId, filePath, url?.searchParams.has("includeState") ?? false);
-      sendJson(response, 200, data);
+      const view = url?.searchParams.get("view");
+      const data = await readSessionData(sessionId, filePath, url?.searchParams.has("includeState") ?? false, view, url ? readIntegerQuery(url, "limit") : undefined);
+      sendJsonNegotiated(request, response, 200, data);
       return;
     }
 
@@ -1991,6 +2012,7 @@ async function handleSessionFileRequest(request: IncomingMessage, response: Serv
       const name = readString(body, "name").trim();
       const manager = SessionManager.open(filePath, sessionDir);
       manager.appendSessionInfo(name);
+      sessionReadCache.invalidate(filePath);
       const session = await getLoadedRpcSession(sessionId);
       session?.send({ type: "set_session_name", name }).catch(() => {});
       sendJson(response, 200, { ok: true });
@@ -1998,6 +2020,7 @@ async function handleSessionFileRequest(request: IncomingMessage, response: Serv
     }
 
     if (request.method === "DELETE") {
+      sessionReadCache.invalidate(filePath);
       const archivedPath = await deleteSessionFile(sessionId, filePath);
       sendJson(response, 200, { ok: true, archivedPath });
       return;
@@ -2014,53 +2037,63 @@ async function handleSessionFileRequest(request: IncomingMessage, response: Serv
   }
 }
 
-async function handleSessionContextRequest(url: URL, response: ServerResponse, sessionId: string): Promise<void> {
+async function handleSessionContextRequest(request: IncomingMessage, url: URL, response: ServerResponse, sessionId: string): Promise<void> {
   try {
     const leafId = url.searchParams.has("leafId") ? url.searchParams.get("leafId") : undefined;
     const cursor = url.searchParams.get("cursor") ?? undefined;
     const limit = readIntegerQuery(url, "limit");
-    sendJson(response, 200, await readSessionContextById(sessionId, leafId, cursor, limit));
+    const chatView = url.searchParams.get("view") === "chat";
+    const data = await readSessionContextById(sessionId, leafId, cursor, limit, !chatView);
+    if (chatView) {
+      delete data.context.messages;
+      delete data.context.entryIds;
+      delete data.entryIds;
+    }
+    sendJsonNegotiated(request, response, 200, data);
   } catch (error) {
     sendJson(response, 500, { error: error instanceof Error ? error.message : String(error) });
   }
 }
 
-async function readSessionContextById(sessionId: string, leafId: string | null | undefined, cursor: string | undefined, limit: number | undefined): Promise<{
+async function readSessionContextById(sessionId: string, leafId: string | null | undefined, cursor: string | undefined, limit: number | undefined, includeEntryIds = true): Promise<{
   context: Record<string, JsonValue>;
   messagePage: UiMessagePage;
   total: number;
   limit: number;
   hasMoreBefore: boolean;
   nextCursor?: string;
-  entryIds: string[];
+  entryIds?: string[];
 }> {
   const filePath = await resolveSessionPath(sessionId);
   if (!filePath) throw new Error("Session not found");
-  return readSessionContextData(filePath, leafId, cursor, limit);
+  return readSessionContextData(filePath, leafId, cursor, limit, includeEntryIds);
 }
 
-async function readSessionData(sessionId: string, filePath: string, includeState: boolean): Promise<Record<string, JsonValue>> {
-  const { SessionManager } = await loadPiCodingAgent();
-  const sessionManager = SessionManager.open(filePath, sessionDir);
-  const entries = sessionManager.getEntries();
-  const leafId = sessionManager.getLeafId() ?? entries[entries.length - 1]?.id ?? null;
-  const contextData = await readSessionContextData(filePath, leafId, undefined, defaultMessageLimit);
-  const context = isRecord(contextData.context) ? contextData.context : {};
-  const header = sessionManager.getHeader();
+async function readSessionData(sessionId: string, filePath: string, includeState: boolean, view?: string | null, limit = defaultMessageLimit): Promise<Record<string, JsonValue>> {
+  if (view === "tree") {
+    const treeSnapshot = await readSessionTreeSnapshot(filePath);
+    return { sessionId, tree: treeSnapshot.tree, leafId: treeSnapshot.leafId };
+  }
+  const projection = await readSessionProjection(filePath);
+  const leafId = projection.leafId;
+  const contextData = projectSessionContextData(projection, undefined, limit, view !== "chat");
+  const context: Record<string, JsonValue> = contextData.context;
+  const firstMessage = contextData.firstMessage;
+  if (view === "chat") {
+    delete context.messages;
+    delete context.entryIds;
+  }
   const stats = statSync(filePath);
-  const firstMessage = Array.isArray(context.messages)
-    ? context.messages.find((message) => isRecord(message) && message.role === "user")
-    : undefined;
-  const info = header
+  const info = projection.header
     ? {
         path: filePath,
-        id: header.id,
-        cwd: header.cwd ?? "",
-        name: sessionManager.getSessionName() ?? "",
-        created: header.timestamp,
+        id: projection.header.id,
+        cwd: projection.header.cwd,
+        name: projection.sessionName,
+        created: projection.header.timestamp,
         modified: stats.mtime.toISOString(),
-        messageCount: Array.isArray(context.messages) ? context.messages.length : 0,
-        firstMessage: firstMessage ? messageContentText((firstMessage as { content?: unknown }).content) || "(no messages)" : "(no messages)"
+        messageCount: contextData.total,
+        firstMessage: firstMessage || "(no messages)"
       }
     : null;
   const runningSession = await getLoadedRpcSession(sessionId);
@@ -2074,12 +2107,11 @@ async function readSessionData(sessionId: string, filePath: string, includeState
     sessionId,
     filePath,
     info: info as JsonValue,
-    tree: projectSessionTreeForTransport(sessionManager.getTree()) as JsonValue,
-    editing: sessionEditingState(sessionManager),
+    tree: projection.tree,
     leafId,
     context,
     messagePage: contextData.messagePage,
-    entryIds: contextData.entryIds
+    ...(view === "chat" ? {} : { entryIds: contextData.entryIds })
   };
   if (agentState !== undefined) {
     result.agentState = agentState as JsonValue;
@@ -2087,36 +2119,87 @@ async function readSessionData(sessionId: string, filePath: string, includeState
   return result;
 }
 
-async function readSessionContextData(filePath: string, leafId: string | null | undefined, cursor: string | undefined, limit: number | undefined): Promise<{
+async function readSessionContextData(filePath: string, leafId: string | null | undefined, cursor: string | undefined, limit: number | undefined, includeEntryIds = true): Promise<{
   context: Record<string, JsonValue>;
   messagePage: UiMessagePage;
   total: number;
   limit: number;
   hasMoreBefore: boolean;
   nextCursor?: string;
-  entryIds: string[];
+  entryIds?: string[];
+  firstMessage?: string;
 }> {
-  const { SessionManager } = await loadPiCodingAgent();
-  const sessionManager = SessionManager.open(filePath, sessionDir);
-  const entries = sessionManager.getEntries();
-  const context = await buildSessionContextFromEntries(entries, leafId);
-  const messages = normalizeSessionPathMessages(entries, leafId, context.messages);
-  const entryIds = messages.map((message) => message.entryId ?? message.id);
-  const messagePage = createMessagePage(messages, cursor, limit, maxMessageLimit);
+  const projection = await readSessionProjection(filePath, leafId);
+  return projectSessionContextData(projection, cursor, limit, includeEntryIds);
+}
+
+function projectSessionContextData(projection: Extract<SessionReadCacheValue, { kind: "messages" }>, cursor: string | undefined, limit: number | undefined, includeEntryIds = true) {
+  const projected = projectSessionPathMessagePage(projection.pathProjection, cursor, limit, maxMessageLimit, includeEntryIds);
+  const messagePage = projected.messagePage;
   const pageEntryIds = messagePage.messages.map((message) => message.entryId ?? message.id);
   return {
     context: {
       messages: messagePage.messages,
       entryIds: pageEntryIds,
-      thinkingLevel: context.thinkingLevel,
-      model: context.model ? cloneJsonValue(context.model) : null
+      thinkingLevel: projection.contextSettings.thinkingLevel,
+      model: projection.contextSettings.model ? cloneJsonValue(projection.contextSettings.model) : null
     },
     messagePage,
     total: messagePage.total,
     limit: messagePage.limit,
     hasMoreBefore: messagePage.hasMoreBefore,
     ...(messagePage.nextCursor ? { nextCursor: messagePage.nextCursor } : {}),
-    entryIds
+    ...(projected.entryIds ? { entryIds: projected.entryIds } : {}),
+    firstMessage: projected.firstMessage
+  };
+}
+
+async function readSessionProjection(filePath: string, leafId?: string | null): Promise<Extract<SessionReadCacheValue, { kind: "messages" }>> {
+  const variant = leafId === undefined ? "messages:default" : `messages:${leafId ?? "null"}`;
+  const value = await sessionReadCache.get(filePath, variant, () => createSessionProjection(filePath, leafId), (fileSize) => fileSize * 2);
+  if (value.kind !== "messages") throw new Error("Session message projection cache mismatch");
+  return value;
+}
+
+async function readSessionTreeSnapshot(filePath: string): Promise<Extract<SessionReadCacheValue, { kind: "tree" }>> {
+  const value = await sessionReadCache.get(filePath, "tree", async () => {
+    const { SessionManager } = await loadPiCodingAgent();
+    const manager = SessionManager.open(filePath, sessionDir);
+    const entries = manager.getEntries();
+    return {
+      kind: "tree" as const,
+      leafId: manager.getLeafId() ?? entries[entries.length - 1]?.id ?? null,
+      tree: projectSessionTreeForTransport(manager.getTree()) as JsonValue
+    };
+  }, 64 * 1024);
+  if (value.kind !== "tree") throw new Error("Session tree cache mismatch");
+  return value;
+}
+
+async function createSessionProjection(
+  filePath: string,
+  requestedLeafId?: string | null
+): Promise<Extract<SessionReadCacheValue, { kind: "messages" }>> {
+  const { SessionManager } = await loadPiCodingAgent();
+  const activeManager = SessionManager.open(filePath, sessionDir);
+  const entries = activeManager.getEntries();
+  const leafId = requestedLeafId === undefined
+    ? activeManager.getLeafId() ?? entries[entries.length - 1]?.id ?? null
+    : requestedLeafId;
+  const context = await buildSessionContextFromEntries(entries, leafId);
+  const pathProjection = prepareSessionPathMessageProjection(entries, leafId, context.messages);
+  const header = activeManager.getHeader();
+  return {
+    kind: "messages",
+    leafId,
+    tree: projectSessionTreeForTransport(activeManager.getTree()) as JsonValue,
+    header: header ? { id: header.id, cwd: header.cwd ?? "", timestamp: header.timestamp } : null,
+    sessionName: activeManager.getSessionName() ?? "",
+    contextSettings: {
+      thinkingLevel: context.thinkingLevel,
+      model: context.model ? cloneJsonValue(context.model) : null
+    },
+    pathProjection
   };
 }
 
@@ -2125,19 +2208,6 @@ async function buildSessionContextFromEntries(entries: SessionEntry[], leafId: s
   const byId = new Map<string, SessionEntry>();
   for (const entry of entries) byId.set(entry.id, entry);
   return buildSessionContext(entries, leafId, byId);
-}
-
-function messageContentText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .map((item) => {
-      if (typeof item === "string") return item;
-      if (isRecord(item) && typeof item.text === "string") return item.text;
-      return "";
-    })
-    .filter(Boolean)
-    .join(" ");
 }
 
 function cloneJsonValue(value: unknown): JsonValue {
@@ -2413,7 +2483,33 @@ function reparentDirectChildSessions(deletedSessionPath: string, nextParentSessi
   }
 }
 
-function serveStatic(pathname: string, response: ServerResponse): void {
+function acceptsGzip(request: IncomingMessage): boolean {
+  const value = request.headers["accept-encoding"];
+  const header = Array.isArray(value) ? value.join(",") : value ?? "";
+  if (!header) return false;
+  const gzip = header.match(/(?:^|,)\s*gzip\s*(?:;\s*q\s*=\s*([0-9.]+))?/i);
+  return Boolean(gzip && Number(gzip[1] ?? "1") > 0);
+}
+
+function sendJsonNegotiated(request: IncomingMessage, response: ServerResponse, statusCode: number, data: unknown, headers: OutgoingHttpHeaders = {}): void {
+  const body = Buffer.from(JSON.stringify(data), "utf8");
+  const baseHeaders: OutgoingHttpHeaders = {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "Vary": "Accept-Encoding",
+    ...headers
+  };
+  if (acceptsGzip(request) && body.length >= 1024) {
+    const compressed = gzipSync(body, { level: 6 });
+    response.writeHead(statusCode, { ...baseHeaders, "Content-Encoding": "gzip", "Content-Length": compressed.length });
+    response.end(compressed);
+    return;
+  }
+  response.writeHead(statusCode, { ...baseHeaders, "Content-Length": body.length });
+  response.end(body);
+}
+
+function serveStatic(request: IncomingMessage, pathname: string, response: ServerResponse): void {
   const launchMatch = pathname.match(/^\/launch\/([a-f0-9]{32})\/$/);
   const normalized = normalize(pathname === "/" || launchMatch ? "/index.html" : pathname).replace(/^([/\\])+/, "");
   const filePath = join(projectRoot, "dist", normalized);
@@ -2433,11 +2529,16 @@ function serveStatic(pathname: string, response: ServerResponse): void {
     }
     const isVersionedAsset = normalized.startsWith("assets/")
       && /-[A-Za-z0-9]{6,}\.[^/]+$/.test(normalized);
+    const type = contentType(filePath);
+    const compressible = /^(text\/|application\/(?:javascript|json|xml))/.test(type);
+    const compressed = compressible && acceptsGzip(request) && data.length >= 1024 ? gzipSync(data, { level: 6 }) : null;
     response.writeHead(200, {
-      "Content-Type": contentType(filePath),
-      "Cache-Control": isVersionedAsset ? "public, max-age=31536000, immutable" : "no-cache"
+      "Content-Type": type,
+      "Cache-Control": isVersionedAsset ? "public, max-age=31536000, immutable" : "no-cache",
+      "Vary": "Accept-Encoding",
+      ...(compressed ? { "Content-Encoding": "gzip", "Content-Length": compressed.length } : { "Content-Length": data.length })
     });
-    response.end(data);
+    response.end(compressed ?? data);
   } catch {
     sendJson(response, 404, { error: "Not found" });
   }

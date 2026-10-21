@@ -683,13 +683,11 @@ export type SessionTreeEntry = {
   tokensBefore?: number;
   modelId?: string;
   thinkingLevel?: string;
-  label?: string;
   customType?: string;
 };
 
 export type SessionTreeNode = {
   entry: SessionTreeEntry;
   children: SessionTreeNode[];
-  label?: string;
   skipped?: number;
 };

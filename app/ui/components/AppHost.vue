@@ -1,6 +1,7 @@
 <template>
   <section ref="hostSurface" class="app-host" :class="{ dark, 'mobile-app-immersive': showMobileControls }">
     <span v-if="transition" class="app-host-status" role="status">{{ transition === 'reload' ? '正在重载应用…' : '正在刷新界面…' }}</span>
+    <span v-else-if="runtimeState === 'starting'" class="app-host-status" role="status">正在加载应用…</span>
     <span v-else-if="error || operationError" class="app-host-error" role="status">{{ operationError ? '应用操作失败' : invalidated ? '应用连接已失效，页面内容已保留' : reconnecting ? '正在恢复应用连接…' : '应用操作失败' }} <button type="button" @click="emit('details', operationError || error)">查看详情</button></span>
     <button v-if="showImmersiveEntry" class="mobile-app-enter-immersive" type="button" aria-label="进入全屏" title="进入全屏" @click="void enterImmersive()">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4M16 4h4v4M8 20H4v-4M20 16v4h-4" /></svg>
@@ -278,8 +279,13 @@ async function watchEvents() {
       await watchAppEventChannel({ token: props.connection.token, signal: AbortSignal.any([controller.signal, stream.signal]),
         connected: async signal => {
           await publishTools(signal);
-          const resources = props.connection.definition.connection === "page" ? { resources: [] } : await api("mcp", { method: "resources/list", params: {} }, signal);
-          for (const resource of resources.resources) if (!resource.uri.startsWith("ui://")) await consume({ type: "notification", notification: { method: "notifications/resources/updated", params: { uri: resource.uri } } });
+          if (eventStreamConnected && props.connection.definition.connection !== "page") {
+            const resources = await api("mcp", { method: "resources/list", params: {} }, signal);
+            for (const resource of resources.resources) {
+              if (!resource.uri.startsWith("ui://")) await consume({ type: "notification", notification: { method: "notifications/resources/updated", params: { uri: resource.uri } } });
+            }
+          }
+          eventStreamConnected = true;
           signal.throwIfAborted();
           error.value = ""; reconnecting.value = false; retry = 500;
         }, event: event => {
@@ -299,6 +305,7 @@ async function watchEvents() {
   }
 }
 let eventStreamStarted = false;
+let eventStreamConnected = false;
 async function mount() {
   capabilities.value = browserCapabilities(await api("platform", {action: "capabilities"}));
   for (const name of props.connection.definition.hostCapabilities?.required ?? []) {

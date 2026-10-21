@@ -20,7 +20,7 @@
     <div v-if="expanded" class="apps-list" :class="['apps-view-' + view, { sorting, 'apps-show-all': all }]" :aria-label="view === 'list' ? '应用列表' : '应用图标'">
       <div v-for="(app, index) in apps" :key="app.key" class="app-list-row" :class="{ active: activeKey === app.key, dragging: draggedKey === app.key, 'drop-target': dropKey === app.key }"
         :draggable="sorting" @dragstart="startDrag($event, app.key)" @dragend="endDrag" @dragover="dragOver($event, app.key)" @drop="drop($event, app.key)">
-        <button type="button" class="app-list-item" :title="app.label" :aria-label="'打开 ' + app.label" :aria-current="activeKey === app.key ? 'page' : undefined" @click="emit('open', app)"
+        <button type="button" class="app-list-item" :class="{ opening: openingKey === app.key }" :title="app.label" :aria-label="openingKey === app.key ? '正在打开 ' + app.label : '打开 ' + app.label" :aria-current="activeKey === app.key ? 'page' : undefined" :aria-busy="openingKey === app.key" @click="emit('open', app)"
           @keydown.alt.up.prevent="move(index, -1)" @keydown.alt.down.prevent="move(index, 1)">
           <AppIcon :icon="app.icon" /><span class="app-list-copy"><span class="app-list-label">{{ app.label }}</span><span class="app-list-caption">{{ app.packageName === app.label ? app.packageId : app.packageName }}</span></span>
         </button>
@@ -40,7 +40,7 @@
 import { ref } from "vue";
 import AppIcon from "./AppIcon.vue";
 import type { AppDefinition } from "../app/types";
-const props = defineProps<{ apps: AppDefinition[]; pinnedKeys: Set<string>; activeKey: string; view: "list" | "icons"; expanded: boolean; all: boolean; error: string; catalogError?: boolean }>();
+const props = defineProps<{ apps: AppDefinition[]; pinnedKeys: Set<string>; activeKey: string; openingKey?: string; view: "list" | "icons"; expanded: boolean; all: boolean; error: string; catalogError?: boolean }>();
 const emit = defineEmits<{
   open: [app: AppDefinition]; 'toggle-pin': [app: AppDefinition]; reorder: [key: string, targetKey: string];
   'toggle-expanded': []; expand: []; 'toggle-view': []; 'toggle-all': []; details: [];

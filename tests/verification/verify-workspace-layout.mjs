@@ -233,6 +233,10 @@ try {
     await page.mouse.click(activeRow.x + 1, activeRow.y + activeRow.height / 2);
     assert.equal(opens, 1, 'The active marker must not intercept row clicks or open a duplicate App');
     if (width > 980) {
+      if (!await launcher.isVisible()) {
+        await page.locator('.app-workspace-tabs').getByRole('button', { name: '鏄剧ず渚ц竟鏍?', exact: true }).click();
+        await launcher.waitFor({ state: 'visible' });
+      }
       const resizer = page.locator('.sidebar-resizer');
       const frame = page.locator('.app-host-frame');
       await frame.waitFor({ state: 'visible' });

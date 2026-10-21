@@ -1,7 +1,7 @@
 import { useProjectRequests } from "./app/project-requests";
+import { resolveSessionComposerContext, type SessionComposerContext } from "./app/session-composer";
 import { aggregateCacheStatus, cacheStatus, formatCacheRate } from "../shared/cache-usage";
 import PlatformCenter from "./components/PlatformCenter.vue";
-import MessageHistoryActions from "./components/MessageHistoryActions.vue";
 import SessionTransferMenu from "./components/SessionTransferMenu.vue";
 import { currentLaunchId, launchDialog, requestAppBack } from "./app/app-platform";
 import type { AppOpenTarget, AppLaunch, ActivityItem } from "../../resources/extension-runtime/platform-contract";
@@ -22,6 +22,7 @@ import ComposerPopover from "./components/ComposerPopover.vue";
 import { flattenConfigFields as flattenPluginSchemaFields, configFieldText as pluginConfigFieldTextValue, splitModelPatterns as splitPluginModelPatterns, type ExtensionConfigField as PluginSchemaField } from "./app/extension-config";
 import type { ExtensionConfigDeclaration } from "../shared/extension-config";
 import { computed, defineAsyncComponent, defineComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
+import type { PropType } from "vue";
 import type { AppSharePrompt } from "../shared/apps";
 import { thinkingLevels } from "./app/constants";
 import {
@@ -227,11 +228,6 @@ type RuntimeEventPayload = {
   latestEventSeq?: unknown;
   replayed?: boolean;
 };
-type SessionModelContext = {
-  provider?: string;
-  id?: string;
-  modelId?: string;
-};
 type StreamingState = {
   isStreaming: boolean;
   streamingMessage: ChatMessage | null;
@@ -301,7 +297,8 @@ type ChatProviderTreeItem = {
   provider: ModelConfigProvider | null;
   models: ModelConfigModel[];
 };
-const messagePageSize = 200;
+const desktopMessagePageSize = 60;
+const mobileMessagePageSize = 30;
 const maxToolPanelTextLength = 64 * 1024;
 const activeProjectStorageKey = "pinory.activeProjectId";
 function apiUrl(path: string): string {
@@ -350,8 +347,11 @@ const thinkingLevelDescriptions: Record<string, string> = {
 
 export default defineComponent({
   name: "App",
-  components: { MessageHistoryActions, SessionTransferMenu, PlatformCenter, UserInputDialog, ExtensionConfigForm, HorizontalToolStrip, AppsLauncher, StandaloneBottomBar, DialogFrame, HomeScreenGuide, AppActionsMenu, AppDetailsDialog, AppShareSheet, ExtensionUninstallDialog, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings, VoiceControls },
-  setup() {
+  components: { SessionTransferMenu, PlatformCenter, UserInputDialog, ExtensionConfigForm, HorizontalToolStrip, AppsLauncher, StandaloneBottomBar, DialogFrame, HomeScreenGuide, AppActionsMenu, AppDetailsDialog, AppShareSheet, ExtensionUninstallDialog, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings, VoiceControls },
+  props: {
+    initialAuthStatus: { type: Object as PropType<AuthStatus>, default: null }
+  },
+  setup(props) {
     const activeProjectId = ref("");
     const projectRequests = useProjectRequests(activeProjectId);
     const projects = ref<Project[]>([]);
@@ -373,16 +373,41 @@ export default defineComponent({
       return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
         || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
     })());
-    const { apps, appTabs, activeAppKey, activeAppTab, appError, appCatalogError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, navigateApp, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedApps, pinnedAppKeys, reorderApps, togglePinnedApp, appIsPinned, loadApps, openApp, deliverFile, closeApp, setMobileDisplayMode, handleAppInvalidated } = useAppWorkspace({
+    const { apps, appTabs, activeAppKey, activeAppTab, appError, appCatalogError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, openingAppKey, appDetails, navigateApp, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedApps, pinnedAppKeys, reorderApps, togglePinnedApp, appIsPinned, loadApps, openApp, deliverFile, closeApp, setMobileDisplayMode, handleAppInvalidated } = useAppWorkspace({
       projectId: activeProjectId,
       onCatalogLoaded: () => resetAppDrafts(),
+      onOpenStarted: () => {
+        if (isMobileLayout.value) cancelBackgroundMessageLoad();
+      },
+      onOpenFailed: () => {
+        if (isMobileLayout.value && !activeAppTab.value && !messages.value.length && activeSessionId.value && !isBlankSession.value) {
+          loadMessagesInBackground(sessions.value.find(session => session.id === activeSessionId.value));
+        }
+      },
       onActivate: () => {
-        isChatDrawerOpen.value = !isAppDrawerMode.value;
+        // An open App owns the main workspace. Keep its chat companion in the
+        // right column on desktop, while mobile continues to use the App's
+        // own immersive navigation.
+        isChatDrawerOpen.value = !isMobileLayout.value;
         rightPanelTab.value = "chat";
         isRightPanelVisible.value = false;
         if (isMobileLayout.value) closeSidebarDrawer();
+        else {
+          isSidebarVisible.value = false;
+          isAllAppsOpen.value = true;
+          isAppsExpanded.value = true;
+        }
       },
-      onEmpty: () => { isChatDrawerOpen.value = false; if (rightPanelTab.value === "chat") isRightPanelVisible.value = false; },
+      onEmpty: () => {
+        isChatDrawerOpen.value = false;
+        isRightPanelVisible.value = false;
+        if (isMobileLayout.value) {
+          isSidebarDrawerOpen.value = false;
+          if (!messages.value.length && activeSessionId.value && !isBlankSession.value) {
+            loadMessagesInBackground(sessions.value.find(session => session.id === activeSessionId.value));
+          }
+        } else isSidebarVisible.value = true;
+      },
     });
     const appShareRequests = shallowRef<AppSharePrompt[]>([]);
     const activeAppSharePrompt = computed(() => appShareRequests.value[0] ?? null);
@@ -569,11 +594,10 @@ export default defineComponent({
     const agentState = ref<AgentState | null>(null);
     const sessionStats = ref<SessionStats | null>(null);
     const sessionTree = ref<SessionTreeNode[]>([]);
-    const sessionEditing = ref<{ labels: Record<string, string> }>({ labels: {} });
     const carryBranchSummary = ref(false);
     const navigatingBranch = ref(false);
-    const authStatus = ref<AuthStatus | null>(null);
-    const isAuthChecking = ref(true);
+    const authStatus = ref<AuthStatus | null>(props.initialAuthStatus);
+    const isAuthChecking = ref(!props.initialAuthStatus);
     const isLoggingIn = ref(false);
     const authToken = ref("");
     const authUsername = ref("");
@@ -590,6 +614,7 @@ export default defineComponent({
     const sendModelId = ref("");
     const activeThinkingLevel = ref<ThinkingLevelId>("off");
     const sendThinkingLevel = ref<SendThinkingLevelId>("auto");
+    let pendingSessionComposerContext: { sessionId: string; context: SessionComposerContext; selectionRevision: number } | null = null;
     const directoryRestriction = ref<DirectoryRestrictionMode>("unrestricted");
     const executionProfile = ref<ConfigSummary["executionProfile"]>("trusted-local");
     const approvalMode = ref<ConfigSummary["approvalMode"]>("smart");
@@ -675,6 +700,7 @@ export default defineComponent({
     const refreshFilesDone = ref(false);
     const mobileLayoutMediaQuery = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 980px)") : null;
     const isMobileLayout = ref(mobileLayoutMediaQuery?.matches ?? window.innerWidth <= 980);
+    const messagePageLimit = () => isMobileLayout.value ? mobileMessagePageSize : desktopMessagePageSize;
     const standaloneMediaQuery = typeof window.matchMedia === "function" ? window.matchMedia("(display-mode: standalone)") : null;
     const isStandaloneMode = ref(readStandaloneMode());
     const isStandaloneNavigationVisible = computed(() => isStandaloneMode.value && Boolean(authStatus.value)
@@ -742,6 +768,7 @@ export default defineComponent({
     const isLoadingMessages = ref(false);
     const isLoadingEarlierMessages = ref(false);
     let backgroundMessageLoadToken = 0;
+    let backgroundMessageLoadController: AbortController | null = null;
     let composerModelSelectionRevision = 0;
     let contextLoadRevision = 0;
     let modelsConfigLoadSeq = 0;
@@ -903,7 +930,7 @@ export default defineComponent({
     });
     const branchEmptyText = computed(() => {
       if (isBlankSession.value || !activeSessionId.value) return "没有活动会话";
-      if (branchRows.value.length === 0) return "当前会话没有分支或书签";
+      if (branchRows.value.length === 0) return "当前会话没有分支";
       return "";
     });
     const visibleSessions = computed(() => {
@@ -2226,7 +2253,9 @@ export default defineComponent({
     }
 
     async function initializeApp() {
-      const authenticated = await loadAuthStatus();
+      const authenticated = props.initialAuthStatus
+        ? !props.initialAuthStatus.required || props.initialAuthStatus.authenticated
+        : await loadAuthStatus();
       if (authenticated) {
         await loadBootstrap();
       }
@@ -2236,7 +2265,7 @@ export default defineComponent({
       isAuthChecking.value = true;
       authError.value = "";
       try {
-        const response = await fetch("/api/auth/status");
+        const response = await fetch("/api/auth/status", { signal: AbortSignal.timeout(15_000) });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = (await response.json()) as AuthStatus;
         authStatus.value = data;
@@ -2259,7 +2288,8 @@ export default defineComponent({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(authMode.value === "password"
             ? { username: authUsername.value.trim(), password: authPassword.value }
-            : { token: authToken.value.trim() })
+            : { token: authToken.value.trim() }),
+          signal: AbortSignal.timeout(15_000)
         });
         const data = (await response.json().catch(() => ({}))) as { error?: string };
         if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
@@ -2340,7 +2370,7 @@ export default defineComponent({
 
     async function loadBootstrap() {
       try {
-        const response = await fetch("/api/bootstrap");
+        const response = await fetch("/api/bootstrap", { signal: AbortSignal.timeout(30_000) });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = (await response.json()) as BootstrapData;
         agentHealth.value = data.health;
@@ -2361,14 +2391,12 @@ export default defineComponent({
         projectFiles.value = bootstrapMatchesProject ? data.files : [];
         activeSessionId.value = bootstrapMatchesProject ? data.sessions[0]?.id ?? "" : "";
         applyMessagePage({ messages: [], total: 0, limit: 0, hasMoreBefore: false });
-        if (bootstrapMatchesProject) void refreshGitReview(initialProjectId);
-        // The App catalog and the active session both read project-scoped data
-        // but do not depend on one another. Start them together so the first
-        // workspace can become interactive without waiting for two round trips.
-        await Promise.all([
-          loadApps(initialProjectId),
-          loadInitialProjectDetails(initialProjectId, bootstrapMatchesProject)
-        ]);
+        // The session is needed for the first screen. App discovery and Git
+        // review are side-panel data, so they must not hold that screen while
+        // a large project directory or repository is being scanned.
+        if (intendedLaunch) await loadApps(initialProjectId);
+        else void loadApps(initialProjectId);
+        await loadInitialProjectDetails(initialProjectId, bootstrapMatchesProject);
         enterBlankSessionIfEmptyProject();
         if (intendedLaunch) await openPlatformApp(intendedLaunch);
         notice.value = data.health.ok
@@ -2381,6 +2409,7 @@ export default defineComponent({
         await Promise.all([loadModels(), loadModelsConfig(), loadRuntimeState()]);
         window.setTimeout(() => {
           void Promise.all([
+            bootstrapMatchesProject ? refreshGitReview(initialProjectId) : Promise.resolve(),
             loadResources(),
             loadSkills(),
             loadConfigSummary(),
@@ -2567,13 +2596,13 @@ export default defineComponent({
       }
       const requestProjectId = session?.projectId ?? activeProjectId.value;
       const requestModelSelectionRevision = composerModelSelectionRevision;
-      const url = apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}`);
+      const url = apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}?view=chat&limit=${messagePageLimit()}`);
       const response = await fetch(url, { signal: options.signal });
       if (!response.ok) return null;
       const data = (await response.json()) as {
         leafId?: string | null;
         tree?: SessionTreeNode[];
-        context?: { model?: SessionModelContext | null };
+        context?: SessionComposerContext;
         messagePage?: MessagePage;
       };
       if (options.guard && !options.guard()) return null;
@@ -2585,7 +2614,8 @@ export default defineComponent({
       if (data.leafId !== undefined) activeLeafId.value = data.leafId;
       if (data.tree) sessionTree.value = data.tree;
       if (composerModelSelectionRevision === requestModelSelectionRevision) {
-        syncModelSelectionFromSessionContext(data.context?.model);
+        pendingSessionComposerContext = { sessionId, context: data.context ?? {}, selectionRevision: requestModelSelectionRevision };
+        syncModelSelectionFromSessionContext(data.context);
       }
       const page = data.messagePage ?? { messages: [], total: 0, limit: 0, hasMoreBefore: false };
       if (!options.deferApply) {
@@ -2595,26 +2625,36 @@ export default defineComponent({
       return page;
     }
 
-    function syncModelSelectionFromSessionContext(modelContext: SessionModelContext | null | undefined) {
-      const provider = typeof modelContext?.provider === "string" ? modelContext.provider : "";
-      const modelId = typeof modelContext?.id === "string"
-        ? modelContext.id
-        : typeof modelContext?.modelId === "string"
-          ? modelContext.modelId
-          : "";
-      if (!provider || !modelId) return;
-      const model = models.value.find((item) => item.provider === provider && item.modelId === modelId);
-      if (!model) return;
-      activeModelId.value = model.id;
-      sendModelId.value = model.id;
+    function syncModelSelectionFromSessionContext(context: SessionComposerContext | undefined) {
+      const resolved = resolveSessionComposerContext(models.value, context);
+      if (resolved.modelId) {
+        activeModelId.value = resolved.modelId;
+        sendModelId.value = resolved.modelId;
+      }
+      sendThinkingLevel.value = resolved.thinkingLevel;
+      if (resolved.thinkingLevel !== "auto") activeThinkingLevel.value = resolved.thinkingLevel;
+      if (models.value.length) {
+        clampActiveThinkingLevel();
+        clampSendThinkingLevel();
+      }
+    }
+
+    function restorePendingSessionComposerContext() {
+      const pending = pendingSessionComposerContext;
+      if (!pending || pending.sessionId !== activeSessionId.value || pending.selectionRevision !== composerModelSelectionRevision) return;
+      syncModelSelectionFromSessionContext(pending.context);
     }
 
     function loadMessagesInBackground(session?: Session) {
+      cancelBackgroundMessageLoad();
       const sessionId = session?.id ?? activeSessionId.value;
       if (!sessionId) return;
-      const loadToken = ++backgroundMessageLoadToken;
+      const loadToken = backgroundMessageLoadToken;
+      const controller = new AbortController();
+      backgroundMessageLoadController = controller;
       isLoadingMessages.value = true;
       void loadMessages(session, {
+        signal: controller.signal,
         guard: () =>
           backgroundMessageLoadToken === loadToken &&
           messages.value.length === 0 &&
@@ -2623,12 +2663,13 @@ export default defineComponent({
           !streamState.value.streamingMessage
       })
         .catch((error: unknown) => {
-          if (backgroundMessageLoadToken === loadToken && activeSessionId.value === sessionId) {
+          if (!controller.signal.aborted && backgroundMessageLoadToken === loadToken && activeSessionId.value === sessionId) {
             notice.value = `加载消息失败：${error instanceof Error ? error.message : String(error)}`;
           }
         })
         .finally(() => {
           if (backgroundMessageLoadToken === loadToken) {
+            backgroundMessageLoadController = null;
             isLoadingMessages.value = false;
           }
         });
@@ -2636,6 +2677,8 @@ export default defineComponent({
 
     function cancelBackgroundMessageLoad() {
       backgroundMessageLoadToken += 1;
+      backgroundMessageLoadController?.abort();
+      backgroundMessageLoadController = null;
       isLoadingMessages.value = false;
     }
 
@@ -2643,9 +2686,9 @@ export default defineComponent({
       const requestRevision = ++contextLoadRevision;
       const requestViewRevision = runtimeViewRevision;
       const requestModelSelectionRevision = composerModelSelectionRevision;
-      const response = await fetch(buildContextUrl(sessionId, leafId, undefined, messagePageSize));
+      const response = await fetch(buildContextUrl(sessionId, leafId, undefined, messagePageLimit()));
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = (await response.json()) as { context?: { model?: SessionModelContext | null }; messagePage?: MessagePage };
+      const data = (await response.json()) as { context?: SessionComposerContext; messagePage?: MessagePage };
       if (
         runtimeViewRevision !== requestViewRevision
         || activeSessionId.value !== sessionId
@@ -2653,7 +2696,8 @@ export default defineComponent({
       ) return;
       activeLeafId.value = leafId;
       if (options.syncModelSelection !== false && composerModelSelectionRevision === requestModelSelectionRevision) {
-        syncModelSelectionFromSessionContext(data.context?.model);
+        pendingSessionComposerContext = { sessionId, context: data.context ?? {}, selectionRevision: requestModelSelectionRevision };
+        syncModelSelectionFromSessionContext(data.context);
       }
       applyMessagePage(data.messagePage ?? { messages: [], total: 0, limit: 0, hasMoreBefore: false });
       clearResolvedPendingMessages();
@@ -2667,7 +2711,7 @@ export default defineComponent({
       try {
         const cursor = messageWindowCursor.value;
         if (!cursor) return;
-        const response = await fetch(buildContextUrl(requestSessionId, activeLeafId.value, cursor, messagePageSize));
+        const response = await fetch(buildContextUrl(requestSessionId, activeLeafId.value, cursor, messagePageLimit()));
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = (await response.json()) as { messagePage?: MessagePage };
         if (!isCurrentRuntimeView(requestSessionId, requestViewRevision)) return;
@@ -2739,6 +2783,7 @@ export default defineComponent({
     function buildContextUrl(sessionId: string | undefined, leafId: string | null | undefined, cursor: string | undefined, limit: number) {
       if (!sessionId) return apiUrl("/api/sessions//context");
       const params = new URLSearchParams({ limit: String(limit) });
+      params.set("view", "chat");
       if (leafId) params.set("leafId", leafId);
       if (cursor !== undefined) params.set("cursor", cursor);
       return apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/context?${params.toString()}`);
@@ -3555,6 +3600,7 @@ export default defineComponent({
       }
       clampActiveThinkingLevel();
       clampSendThinkingLevel();
+      restorePendingSessionComposerContext();
     }
 
     async function loadResources() {
@@ -3905,6 +3951,9 @@ export default defineComponent({
       }
       if (isThinkingLevelId(data.thinkingLevel)) {
         activeThinkingLevel.value = data.thinkingLevel;
+        if (composerModelSelectionRevision === requestModelSelectionRevision && !preserveSendModel) {
+          sendThinkingLevel.value = data.thinkingLevel;
+        }
       }
       if (data.model?.id) {
         const model = models.value.find((item) => item.provider === data.model?.provider && item.modelId === data.model?.id);
@@ -3942,7 +3991,6 @@ export default defineComponent({
       sessionTree.value = [];
       activeLeafId.value = null;
       pendingEditTargetId.value = null;
-      sessionEditing.value = { labels: {} };
       carryBranchSummary.value = false;
       systemPrompt.value = null;
       agentPhase.value = null;
@@ -3989,12 +4037,11 @@ export default defineComponent({
       }
 
       try {
-        const response = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(sid)}`));
+        const response = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(sid)}?view=tree`));
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = (await response.json()) as { tree?: SessionTreeNode[]; leafId?: string | null; editing?: typeof sessionEditing.value };
+        const data = (await response.json()) as { tree?: SessionTreeNode[]; leafId?: string | null };
         if (!isCurrentRuntimeView(sid, viewRevision)) return;
         sessionTree.value = data.tree ?? [];
-        sessionEditing.value = data.editing ?? { labels: {} };
         activeLeafId.value = typeof data.leafId === "string" ? data.leafId : null;
       } catch {
         if (!isCurrentRuntimeView(sid, viewRevision)) return;
@@ -4380,6 +4427,7 @@ export default defineComponent({
           pendingMessages.value.length === 0 &&
           !isStreaming.value &&
           !streamState.value.streamingMessage);
+      let sessionTreeLoaded = false;
       if (isBlankSession.value) {
         messages.value = [];
         resetMessageWindow();
@@ -4391,9 +4439,10 @@ export default defineComponent({
           viewRevision: requestViewRevision,
           guard: () => isCurrentRuntimeView(requestSessionId, requestViewRevision)
         });
+        sessionTreeLoaded = page !== null;
         if (!isCurrentRuntimeView(requestSessionId, requestViewRevision)) return null;
         if (options.deferMessageApply === true) {
-          await loadSessionTree(requestSessionId, requestViewRevision);
+          if (!sessionTreeLoaded) await loadSessionTree(requestSessionId, requestViewRevision);
           return page;
         }
       } else if (
@@ -4403,13 +4452,14 @@ export default defineComponent({
       ) {
         endStreamingDisplay();
         agentPhase.value = null;
-        await loadMessages(sessions.value.find((session) => session.id === requestSessionId), {
+        const page = await loadMessages(sessions.value.find((session) => session.id === requestSessionId), {
           viewRevision: requestViewRevision,
           guard: () => isCurrentRuntimeView(requestSessionId, requestViewRevision)
         });
+        sessionTreeLoaded = page !== null;
         if (!isCurrentRuntimeView(requestSessionId, requestViewRevision)) return null;
       }
-      await loadSessionTree(requestSessionId, requestViewRevision);
+      if (!sessionTreeLoaded) await loadSessionTree(requestSessionId, requestViewRevision);
       if (!isCurrentRuntimeView(requestSessionId, requestViewRevision)) return null;
       if (activeProjectId.value) {
         const response = await fetch(`/api/sessions?projectId=${encodeURIComponent(activeProjectId.value)}`);
@@ -4431,6 +4481,7 @@ export default defineComponent({
       isBlankSession.value = false;
       blankSessionId.value = "";
       activeSessionId.value = sessionId;
+      pendingSessionComposerContext = null;
       pendingEditTargetId.value = null;
       messages.value = [];
       resetMessageWindow();
@@ -4451,10 +4502,12 @@ export default defineComponent({
         (sessionFile ? sessions.value.find((session) => session.path?.toLowerCase() === sessionFile.toLowerCase()) : undefined);
       activeSessionId.value = targetSession?.id ?? sessionId;
       const resolvedSessionId = activeSessionId.value;
-      await loadMessages(targetSession, { viewRevision });
+      const page = await loadMessages(targetSession, { viewRevision });
       if (!isCurrentRuntimeView(resolvedSessionId, viewRevision)) return;
-      await loadSessionTree(resolvedSessionId, viewRevision);
-      if (!isCurrentRuntimeView(resolvedSessionId, viewRevision)) return;
+      if (!page) {
+        await loadSessionTree(resolvedSessionId, viewRevision);
+        if (!isCurrentRuntimeView(resolvedSessionId, viewRevision)) return;
+      }
       connectEvents(activeSessionId.value);
     }
 
@@ -5159,14 +5212,17 @@ export default defineComponent({
       const session = sessions.value.find((item) => item.id === sessionId);
       if (!session) return;
       const viewRevision = runtimeViewRevision;
-      await loadMessages(session, { viewRevision });
-      if (!isCurrentRuntimeView(sessionId, viewRevision)) return;
-      await loadRuntimeState({ sessionId, viewRevision });
-      if (!isCurrentRuntimeView(sessionId, viewRevision)) return;
-      await loadSessionTree(sessionId, viewRevision);
-      if (!isCurrentRuntimeView(sessionId, viewRevision)) return;
+      isLoadingMessages.value = true;
       connectEvents(sessionId);
-      notice.value = "已切换会话。";
+      try {
+        await loadMessages(session, { viewRevision });
+        if (!isCurrentRuntimeView(sessionId, viewRevision)) return;
+        await loadRuntimeState({ sessionId, viewRevision });
+        if (!isCurrentRuntimeView(sessionId, viewRevision)) return;
+        notice.value = "已切换会话。";
+      } finally {
+        if (isCurrentRuntimeView(sessionId, viewRevision)) isLoadingMessages.value = false;
+      }
     }
 
     function startRenameSession(session: Session) {
@@ -5716,6 +5772,7 @@ export default defineComponent({
     }
 
     async function applyThinkingInline(level: SendThinkingLevelId = sendThinkingLevel.value) {
+      ++composerModelSelectionRevision;
       sendThinkingLevel.value = level;
       if (level === "auto") {
         isThinkingDropdownOpen.value = false;
@@ -5856,20 +5913,6 @@ export default defineComponent({
 
     async function abortBranchSummary() {
       if (activeSessionId.value) await sendAgentCommand(activeSessionId.value, { type: "abort_branch_summary" });
-    }
-
-    function canAdjustMessage(message: ChatMessage) {
-      return !!message.entryId && !message.entryId.startsWith("pending-") && !isBlankSession.value && ["user", "assistant", "tool"].includes(message.role);
-    }
-
-    async function adjustMessage(message: ChatMessage, change: { label: string }) {
-      const sid = activeSessionId.value;
-      if (!sid || !canAdjustMessage(message) || isStreaming.value || navigatingBranch.value) return;
-      try {
-        await sendAgentCommand(sid, { type: "set_message_bookmark", entryId: message.entryId!, label: change.label });
-        await loadSessionTree();
-        notice.value = "书签已更新。";
-      } catch (error) { notice.value = error instanceof Error ? error.message : String(error); }
     }
 
     async function importSession(file: File) {
@@ -8096,7 +8139,7 @@ export default defineComponent({
     return {
       uninstallApp, appDraft, appProjectEnabled, toggleAppEnabled, appConfigScope, appAdvancedOpen, visibleAppFields, selectedAppFields, hiddenAppFieldCount, hasAppDraftChanges, appSaveStatus, appConfigPanelUrl, updateAppConfigFieldValue, saveAppChanges,
       extensionTab, selectedApp, selectExtensionTab, selectApp, appAvailabilityBusy,
-      appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, navigateApp, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, isAppDrawerMode,
+      appDirty, closeConfirmAppKey, appConfirmAction, appBusy, openingAppKey, appDetails, navigateApp, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, isAppDrawerMode,
       isMobileAppImmersive, handleAppDisplayModeRequest, openImmersiveAppChat, isImmersiveAppMenuOpen, setImmersiveAppMenuOpen, isImmersiveAppOverlayOpen, handleImmersiveAppBack,
       secretApprovalRequest,
       secretApprovalStatus,
@@ -8332,7 +8375,7 @@ export default defineComponent({
       logoutModelOAuth,
       modelTestResult,
       extensionResources,
-      branchRows, sessionEditing, carryBranchSummary, navigatingBranch, abortBranchSummary, canAdjustMessage, adjustMessage, importSession,
+      branchRows, carryBranchSummary, navigatingBranch, abortBranchSummary, importSession,
       branchEmptyText,
       imageViewer,
       imageViewerViewport,
@@ -8669,7 +8712,7 @@ function buildActivePath(nodes: SessionTreeNode[], targetId: string | null): Set
 function compressSessionTreeNode(node: SessionTreeNode): { node: SessionTreeNode; skipped: number } {
   let current = node;
   let skipped = current.skipped ?? 0;
-  while (!current.label && current.children.length === 1) {
+  while (current.children.length === 1) {
     current = current.children[0];
     skipped += 1 + (current.skipped ?? 0);
   }
@@ -8690,7 +8733,7 @@ function flattenBranchRows(nodes: SessionTreeNode[], activePathIds: Set<string>)
     const representative = compressed.node;
     rows.push({
       id: representative.entry.id,
-      label: representative.label || sessionTreeEntryLabel(representative.entry),
+      label: sessionTreeEntryLabel(representative.entry),
       role: sessionTreeEntryRole(representative.entry),
       skipped: compressed.skipped,
       isLast: current.isLast,
@@ -8715,7 +8758,6 @@ function sessionTreeEntryRole(entry: SessionTreeEntry): string | null {
 }
 
 function sessionTreeEntryLabel(entry: SessionTreeEntry): string {
-  if (entry.label) return trimBranchLabel(entry.label);
   if (entry.summary) return trimBranchLabel(entry.summary);
   if (entry.type === "message" && entry.message) {
     const text = sessionTreeMessageContentText(entry.message.content);

@@ -24,9 +24,9 @@ test("bundled provenance requires its installed path and rejects skill or third-
 test("genuine bundled operations skip manual approval, while shadows and inherited callers cannot borrow trust", async t => {
   const projectDir = mkdtempSync(join(tmpdir(), "pinory-builtin-trust-"));
   t.after(() => { clearSecurityRuntime(projectDir); rmSync(projectDir, { recursive: true, force: true }); });
-  writeProjectRuntimeSettings(projectDir, { approvalMode: "manual" });
   mkdirSync(join(projectDir, ".pi"), { recursive: true });
   writeFileSync(join(projectDir, ".pi/settings.json"), JSON.stringify({ plugins: { entries: { "pinory-memory": { enabled: true } } } }));
+  writeProjectRuntimeSettings(projectDir, { approvalMode: "manual", directoryRestriction: "project" });
   const runtime = getSecurityRuntime(projectDir);
   const request = { projectDir, source: "plugin" as const, capability: "network-access" as const, resourceKind: "network" as const, resource: "https://example.test", networkHost: "https://example.test" };
   const bound = () => createExtensionAuthorizer({ cwd: projectDir, agentDir, extensionId: "pinory-memory", extensionKind: "plugin" });
@@ -39,7 +39,7 @@ test("genuine bundled operations skip manual approval, while shadows and inherit
   writeFileSync(join(installation, "plugin.json"), JSON.stringify({ id: "pinory-memory" }));
   const shadow = bound()(markBuiltin(request)); const rejected = assert.rejects(shadow);
   assert.equal(runtime.approvals.list().length, 1); runtime.approvals.deny(runtime.approvals.list()[0]!.id); await rejected;
-  await assert.rejects(bound()({ ...request, capability: "file-write", resourceKind: "path", resource: join(projectDir, "outside.txt") }), /目录/);
+  await assert.rejects(bound()({ ...request, capability: "file-write", resourceKind: "path", resource: join(projectDir, "..", "outside.txt") }), /目录/);
 });
 
 test("builtin trust retains project and strict isolation boundaries", () => {

@@ -1,6 +1,14 @@
 import type { ProjectDirectoryPage, ProjectFile, ProjectSearchResult } from "./types";
 import { fileUrl } from "./client";
 
+const directoryRequests = new Map<string, Promise<ProjectDirectoryPage>>();
+const directoryCache = new Map<string, { expiresAt: number; value: ProjectDirectoryPage }>();
+const directoryCacheTtlMs = 750;
+
+export function invalidateDirectoryCache() {
+  directoryCache.clear();
+}
+
 export async function fetchProjectDirectory(options: {
   projectId: string;
   path?: string;
@@ -16,7 +24,21 @@ export async function fetchProjectDirectory(options: {
   if (options.cursor) params.set("cursor", options.cursor);
   if (options.showHidden) params.set("showHidden", "1");
   params.set("operation", "directory");
-  return requestJson<ProjectDirectoryPage>(fileUrl(params.get("operation" )!, Object.fromEntries(params)));
+  const url = fileUrl(params.get("operation" )!, Object.fromEntries(params));
+  const cached = directoryCache.get(url);
+  if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.value);
+  if (cached) directoryCache.delete(url);
+  const existing = directoryRequests.get(url);
+  if (existing) return existing;
+  const request = requestJson<ProjectDirectoryPage>(url);
+  directoryRequests.set(url, request);
+  void request.then(value => {
+    directoryCache.set(url, { expiresAt: Date.now() + directoryCacheTtlMs, value });
+    if (directoryRequests.get(url) === request) directoryRequests.delete(url);
+  }, () => {
+    if (directoryRequests.get(url) === request) directoryRequests.delete(url);
+  });
+  return request;
 }
 
 export async function searchProjectDirectory(options: {
@@ -46,6 +68,7 @@ export async function createProjectEntry(options: {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(options)
   });
+  invalidateDirectoryCache();
   return payload.entry;
 }
 
@@ -60,6 +83,7 @@ export async function moveProjectEntry(options: {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(options)
   });
+  invalidateDirectoryCache();
   return payload.entry;
 }
 
@@ -69,6 +93,7 @@ export async function deleteProjectEntry(projectId: string, path: string): Promi
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ projectId, path })
   });
+  invalidateDirectoryCache();
 }
 
 export async function deleteProjectEntries(projectId: string, paths: string[]): Promise<void> {
@@ -77,6 +102,7 @@ export async function deleteProjectEntries(projectId: string, paths: string[]): 
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ projectId, action: "delete", paths })
   });
+  invalidateDirectoryCache();
 }
 
 export async function moveProjectEntries(options: {
@@ -94,6 +120,7 @@ export async function moveProjectEntries(options: {
       targetDirectoryPath: options.targetDirectoryPath
     })
   });
+  invalidateDirectoryCache();
   return payload.entries;
 }
 
@@ -110,6 +137,7 @@ export async function uploadProjectFile(projectId: string, directory: string, fi
     headers: { "Content-Type": file.type || "application/octet-stream" },
     body: file
   });
+  invalidateDirectoryCache();
   return {
     name: payload.name,
     type: "file",

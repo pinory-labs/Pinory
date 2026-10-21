@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { handlePlatformApi } from "./platform-api.ts";
 import { readFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import { resolveExtensionPanelAsset } from "../core/extension-assets.ts";
 import { discoverApps, setAppAvailable, findAppPackage, prepareAppSettings, applyAppSettings, type AppSettingsPatch } from "../core/apps/registry.ts";
 import { resolveExtensionPanelEntry, resolveExtensionRuntimeEntry } from "../core/extension-assets.ts";
@@ -27,7 +28,27 @@ export async function handleAppApi(options: {
   const { request, response, url } = options;
   if (!url.pathname.startsWith("/api/apps/")) return false;
   if (await handlePlatformApi(options)) return true;
-  const json = (status: number, value: unknown) => { response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }); response.end(JSON.stringify(value)); };
+  const acceptsGzip = (() => {
+    const value = request.headers["accept-encoding"];
+    const header = Array.isArray(value) ? value.join(",") : value ?? "";
+    const match = header.match(/(?:^|,)\s*gzip\s*(?:;\s*q\s*=\s*([0-9.]+))?/i);
+    return Boolean(match && Number(match[1] ?? "1") > 0);
+  })();
+  const json = (status: number, value: unknown) => {
+    const body = Buffer.from(JSON.stringify(value), "utf8");
+    const compressed = acceptsGzip && body.length >= 1024 ? gzipSync(body, { level: 6 }) : undefined;
+    response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Vary": "Accept-Encoding",
+      ...(compressed ? { "Content-Encoding": "gzip", "Content-Length": compressed.length } : { "Content-Length": body.length }) });
+    response.end(compressed ?? body);
+  };
+  const sendAsset = (filePath: string, contentType: string, headers: Record<string, string>) => {
+    const body = readFileSync(filePath);
+    const compressible = /^(text\/|application\/(?:javascript|json|xml))/.test(contentType);
+    const compressed = compressible && acceptsGzip && body.length >= 1024 ? gzipSync(body, { level: 6 }) : undefined;
+    response.writeHead(200, { ...headers, "Content-Type": contentType, "Vary": "Accept-Encoding",
+      ...(compressed ? { "Content-Encoding": "gzip", "Content-Length": compressed.length } : { "Content-Length": body.length }) });
+    response.end(compressed ?? body);
+  };
   try {
     const http = url.pathname.match(/^\/api\/apps\/view\/([^/]+)\/_api\/([^/]+)$/);
     if (http) {
@@ -50,10 +71,10 @@ export async function handleAppApi(options: {
       const file = asset ? resolveExtensionPanelAsset(capability.installedPath, capability.entry, asset)
         : { filePath: entryPath, contentType: "text/html; charset=utf-8" };
       const cacheControl = asset && !/\.html?$/i.test(asset) ? "public, max-age=31536000, immutable" : "no-store";
-      response.writeHead(200, { "Content-Type": file.contentType, "Cache-Control": cacheControl, "X-Content-Type-Options": "nosniff",
+      const commonHeaders = { "Cache-Control": cacheControl, "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer", "Access-Control-Allow-Origin": "*",
-        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms allow-downloads" });
-      response.end(readFileSync(file.filePath)); return true;
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms allow-downloads" };
+      sendAsset(file.filePath, file.contentType, commonHeaders); return true;
     }
     const view = url.pathname.match(/^\/api\/apps\/view\/([a-zA-Z0-9-]+)\/(.*)$/);
     if (view && request.method === "GET") {
@@ -63,10 +84,10 @@ export async function handleAppApi(options: {
       if (asset && (asset.split(/[\\/]/).includes("..") || asset.startsWith("/") || asset.includes("\\"))) throw new Error("Invalid App asset path");
       const file = asset ? resolveExtensionPanelAsset(current.resource.path, current.definition.entry, asset)
         : { filePath: current.entryPath, contentType: "text/html; charset=utf-8" };
-      response.writeHead(200, { "Content-Type": file.contentType, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+      const commonHeaders = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer", "Access-Control-Allow-Origin": "*",
-        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms allow-downloads" });
-      response.end(readFileSync(file.filePath)); return true;
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms allow-downloads" };
+      sendAsset(file.filePath, file.contentType, commonHeaders); return true;
     }
     if (url.pathname === "/api/apps/catalog" && request.method === "GET") {
       const project = options.findProject(url.searchParams.get("projectId") ?? "");

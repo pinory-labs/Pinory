@@ -35,6 +35,7 @@ const { getSecurityRuntime } = await import("../../app/core/security/runtime.ts"
 getSecurityRuntime(project).broker.addGrant({ effect: "allow", scope: "project", projectId: project, principalId: "*", capability: "net.connect", resourceKind: "network", resourcePattern: "*", reason: "App session local provider fixture" });
 const socket = createSocket(); await new Promise(done => socket.listen(0, "127.0.0.1", done)); const port = socket.address().port; await new Promise(done => socket.close(done));
 const origin = `http://127.0.0.1:${port}`, checks = [], errors = [], failedRequests = [], initializedViews = new Set(), openedViews = new Map();
+let resourceListRequests = 0;
 let log = "", browser, page;
 const child = spawn(process.execPath, ["build/server/server.js"], { cwd: workspace, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env,
   PINORY_HOME: home, PINORY_CACHE_DIR: join(root, "cache"), PINORY_RUNTIME_HOME: join(root, "runtime-home"), PINORY_HOST: "127.0.0.1", PINORY_PORT: String(port), PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1" } });
@@ -52,18 +53,27 @@ try {
   browser = await chromium.launch({ headless: true, ...(process.env.PINORY_BROWSER_QA_EXECUTABLE ? { executablePath: process.env.PINORY_BROWSER_QA_EXECUTABLE } : {}) });
   page = await browser.newPage({ viewport: { width: 1440, height: 1000 } }); page.setDefaultTimeout(20000);
   page.on("pageerror", error => errors.push(error.message));
+  page.on("websocket", socket => {
+    if (new URL(socket.url()).pathname !== "/api/apps/events/ws") return;
+    let token;
+    socket.on("framesent", frame => {
+      try { token = JSON.parse(String(frame.payload)).token ?? token; } catch { /* Ignore non-JSON frames. */ }
+    });
+    socket.on("framereceived", frame => {
+      try {
+        if (JSON.parse(String(frame.payload)).type === "ready" && token) initializedViews.add(token);
+      } catch { /* Ignore non-JSON frames. */ }
+    });
+  });
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === "/api/apps/mcp" && request.postDataJSON()?.method === "resources/list") resourceListRequests++;
+  });
   page.on("response", async response => {
     const path = new URL(response.url()).pathname;
     const request = response.request();
     if (path === "/api/apps/open" && response.ok()) {
       const connection = await response.json();
       openedViews.set(connection.token, connection.instanceId);
-    }
-    if (path === "/api/apps/mcp" && response.ok() && request.postDataJSON()?.method === "resources/list") {
-      // SDK readiness precedes the host's event subscription/resource refresh.
-      // Wait for that finite request to finish before testing an idle reload.
-      await response.finished();
-      initializedViews.add(request.headers()["x-pinory-app-connection"]);
     }
     if (path.startsWith("/api/apps/") && response.status() >= 400) {
       const body = await response.json().catch(() => ({}));
@@ -79,11 +89,21 @@ try {
   await page.goto(origin); await page.locator(".new-button").click();
   await page.getByRole("button", { name: "全部", exact: true }).click();
   await page.getByRole("button", { name: "打开 会话测试", exact: true }).click();
+  const workspace = page.locator(".workspace");
+  await workspace.waitFor({ state: "visible" });
+  await wait(() => workspace.evaluate(element => element.classList.contains("sidebar-hidden") && element.classList.contains("chat-drawer-open")), "App opens with the left sidebar collapsed and chat on the right");
+  assert.equal(await page.locator(".chat-panel").isVisible(), true, "opening an App shows chat in the right column");
   let frame = await (await page.locator('.app-host-frame[title="会话测试"]').elementHandle()).contentFrame();
   await wait(() => frame.evaluate(() => Boolean(window.sessionApp)).catch(error => {
     if (error.message.includes("Execution context was destroyed")) return false;
     throw error;
   }), "App view initialized");
+  await wait(async () => {
+    const instanceId = await frame.evaluate(() => window.sessionApp.context().instanceId);
+    return [...openedViews].some(([token, id]) => id === instanceId && initializedViews.has(token));
+  }, "initial App event channel");
+  await page.waitForTimeout(500);
+  assert.equal(resourceListRequests, 0, "the first event connection does not trigger a redundant resource reload");
   const menu = page.getByRole("button", { name: "应用操作", exact: true });
   assert.equal(await menu.count(), 1);
   await menu.click();
@@ -126,6 +146,13 @@ try {
   }
   check("One compact App menu works on desktop/mobile; details and explicit refresh/reload use the production shell");
   const context = () => frame.evaluate(() => window.sessionApp.context());
+  async function createNewChat() {
+    const button = page.locator(".new-button");
+    if (!await button.isVisible()) {
+      await page.locator(".app-workspace-panel .app-nav-action").first().click();
+    }
+    await button.click();
+  }
   const work = id => frame.evaluate(id => window.sessionApp.read(id), id);
   const history = async id => (await post(`/api/agent/${id}`, { type: "get_messages" })).data.messages;
   async function completed(id) { await wait(async () => { const value = await work(id); assert.notEqual(value.status, "failed", value.error); return value.status === "completed"; }, "Agent completion"); }
@@ -137,7 +164,7 @@ try {
   check("App first message creates the exact blank chat and promotes the production UI");
 
   const captured = await frame.evaluate(() => window.sessionApp.begin({ draft: "draft-at-start" })); assert.equal(captured.sessionId, firstId);
-  await page.locator(".new-button").click();
+  await createNewChat();
   await wait(async () => (await context()).sessionPending && (await context()).sessionId !== firstId, "new chat B");
   const secondId = (await context()).sessionId;
   const delayed = await frame.evaluate(() => window.sessionApp.reply("delayed business result")); assert.equal(delayed._meta["pinory/sessionId"], firstId);
@@ -160,13 +187,16 @@ try {
   const opened = await post("/api/apps/open", { projectId, key: "session-fixture:main" });
   // Locate the actual existing connection through the view URL (newly opening does not replace it).
   const instanceId = (await context()).instanceId;
-  await page.locator(".new-button").click();
+  await createNewChat();
   await wait(async () => (await context()).sessionPending && (await context()).sessionId !== secondId, "new chat C");
   const thirdId = (await context()).sessionId;
   await page.getByRole("button", { name: "关闭 会话测试", exact: true }).click();
   releaseReply(); releaseReply = undefined;
   await wait(async () => !(await post(`/api/agent/${secondId}`, { type: "get_state" })).data.isStreaming, "closed-view Agent completion");
   assert.match(JSON.stringify(await history(secondId)), /hold-agent/);
+  await page.locator(".sidebar").waitFor({ state: "visible" });
+  await wait(() => workspace.evaluate(element => !element.classList.contains("app-open") && !element.classList.contains("sidebar-hidden") && element.classList.contains("right-panel-hidden")), "closing the last App restores the left sidebar and collapses the right sidebar");
+  assert.equal(await page.locator(".right-panel").isVisible(), false, "closing the last App collapses the right panel");
   assert.equal(await page.locator(".message-list article.message").count(), 0);
   assert.equal(await page.locator(".composer-body textarea").isVisible(), true);
   const rejected = await fetch(origin + `/api/apps/view/${instanceId}/_api/missing`); assert.equal(rejected.status, 410);

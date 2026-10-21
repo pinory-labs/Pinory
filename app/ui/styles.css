@@ -2061,6 +2061,9 @@ body.is-resizing-columns::after {
   font-size: 12px;
   cursor: pointer;
 }
+.app-list-item.opening { color: var(--ui-accent-text); background: var(--ui-accent-soft); cursor: wait; }
+.app-list-item.opening .app-icon { animation: app-opening-pulse 1s ease-in-out infinite; }
+@keyframes app-opening-pulse { 50% { opacity: .45; transform: scale(.94); } }
 
 .app-list-copy { display: grid; gap: 3px; min-width: 0; }
 .app-list-caption { overflow: hidden; color: #94a3b8; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }

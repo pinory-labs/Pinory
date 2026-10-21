@@ -98,3 +98,16 @@ test("preserves branch order and skipped counts while compacting session trees",
   assert.equal(projected[0]?.children[0]?.skipped, 1);
   assert.equal(projected[0]?.children[1]?.skipped, undefined);
 });
+
+test("does not expose legacy session bookmark labels in the branch tree", () => {
+  const projected = projectSessionTreeForTransport([{
+    label: "Old bookmark",
+    entry: { id: "root", label: "Old entry bookmark" },
+    children: [{ entry: { id: "leaf" }, children: [] }]
+  }]) as Array<{ label?: string; entry: Record<string, unknown>; children: unknown[] }>;
+
+  assert.equal(projected[0]?.label, undefined);
+  assert.equal(projected[0]?.entry.label, undefined);
+  assert.equal(JSON.stringify(projected).includes("Old bookmark"), false);
+  assert.equal(JSON.stringify(projected).includes("Old entry bookmark"), false);
+});

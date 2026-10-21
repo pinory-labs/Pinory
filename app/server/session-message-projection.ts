@@ -2,6 +2,7 @@ import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { mediaTaskCustomType } from "../core/media-task-registry.ts";
 import { normalizeRpcMessages } from "../core/project-store.ts";
 import { resolveSessionEntryPath } from "../core/session-path.ts";
+import { isAbortMessage } from "../shared/abort-message.ts";
 import type { JsonValue, UiMessage, UiMessagePage } from "../core/types.ts";
 import { compactSkillInvocationContent } from "../shared/skill-invocation.ts";
 
@@ -91,6 +92,175 @@ export function createMessagePage(messages: UiMessage[], requestedCursor: string
     hasMoreBefore: start > 0,
     ...(start > 0 && typeof firstSeq === "number" ? { nextCursor: String(firstSeq) } : {})
   };
+}
+
+export function normalizeSessionPathMessagePage(
+  entries: SessionEntry[],
+  leafId: string | null | undefined,
+  contextMessages: unknown[],
+  requestedCursor: string | undefined,
+  requestedLimit: number | undefined,
+  maxLimit: number,
+  includeEntryIds = false
+): { messagePage: UiMessagePage; entryIds?: string[]; firstMessage?: string } {
+  const projection = prepareSessionPathMessageProjection(entries, leafId, contextMessages);
+  return projectSessionPathMessagePage(projection, requestedCursor, requestedLimit, maxLimit, includeEntryIds);
+}
+
+export type SessionPathMessageCandidate = { entryId: string; timestamp: unknown; source?: unknown; converted?: UiMessage };
+
+export type SessionPathMessageProjection = {
+  candidates: SessionPathMessageCandidate[];
+  mediaPathByToolCallId: ReadonlyMap<string, string>;
+  firstMessage?: string;
+};
+
+export function prepareSessionPathMessageProjection(
+  entries: SessionEntry[],
+  leafId: string | null | undefined,
+  contextMessages: unknown[]
+): SessionPathMessageProjection {
+  const path = buildSessionPath(entries, leafId);
+  const mediaPathByToolCallId = collectReadMediaPaths(path);
+  const contextByEntryId = new Map<string, unknown>();
+  for (const message of contextMessages) {
+    const entryId = readContextMessageEntryId(message);
+    if (entryId) contextByEntryId.set(entryId, message);
+  }
+
+  const candidates: SessionPathMessageCandidate[] = [];
+  let firstUserSeen = false;
+  let firstMessage: string | undefined;
+  for (const entry of path) {
+    if (entry.type === "compaction") {
+      candidates.push({ entryId: entry.id, timestamp: entry.timestamp, converted: normalizeCompactionEntry(entry) });
+      continue;
+    }
+    if (entry.type === "custom_message" && entry.customType === mediaTaskCustomType && entry.display !== false) {
+      const converted = normalizeContextMessage({
+        role: "custom",
+        customType: entry.customType,
+        content: entry.content,
+        display: entry.display,
+        details: entry.details,
+        timestamp: Date.parse(entry.timestamp),
+        entryId: entry.id
+      }, entry.id);
+      if (converted) candidates.push({ entryId: entry.id, timestamp: entry.timestamp, converted });
+      continue;
+    }
+    if (entry.type !== "message" || entry.message.role === "system") continue;
+    const source = contextByEntryId.get(entry.id) ?? entry.message;
+    if (!isVisibleSessionMessage(source)) continue;
+    const candidate: SessionPathMessageCandidate = {
+      entryId: entry.id,
+      timestamp: entry.timestamp,
+      source: replacePersistedImageDataWithReferences(source, mediaPathByToolCallId)
+    };
+    if (!firstUserSeen && isRecord(source) && source.role === "user") {
+      firstUserSeen = true;
+      const normalized = normalizeSessionEntryMessage(candidate.source, entry.id, mediaPathByToolCallId);
+      const converted = normalized ? withEntryTimestamp(normalized, entry.timestamp) : null;
+      if (!converted) continue;
+      candidate.converted = converted;
+      firstMessage = firstUserMessageText([converted]);
+    }
+    candidates.push(candidate);
+  }
+
+  return { candidates, mediaPathByToolCallId, ...(firstMessage ? { firstMessage } : {}) };
+}
+
+export function projectSessionPathMessagePage(
+  projection: SessionPathMessageProjection,
+  requestedCursor: string | undefined,
+  requestedLimit: number | undefined,
+  maxLimit: number,
+  includeEntryIds = false
+): { messagePage: UiMessagePage; entryIds?: string[]; firstMessage?: string } {
+  const { candidates, mediaPathByToolCallId } = projection;
+  const total = candidates.length;
+  const limit = clampInteger(requestedLimit ?? total, 1, maxLimit);
+  const cursorSeq = readCursorSeq(requestedCursor);
+  const end = cursorSeq === undefined ? total : clampInteger(cursorSeq - 1, 0, total);
+  const start = Math.max(0, end - limit);
+  const pageMessages = candidates.slice(start, end).flatMap((candidate, index) => {
+    const message = candidate.converted ?? normalizeSessionEntryMessage(candidate.source, candidate.entryId, mediaPathByToolCallId);
+    if (!message) return [];
+    const timestamped = candidate.converted ? message : withEntryTimestamp(message, candidate.timestamp);
+    return [{ ...timestamped, seq: start + index + 1 }];
+  });
+  const firstSeq = pageMessages[0]?.seq;
+  const messagePage: UiMessagePage = {
+    messages: pageMessages,
+    total,
+    limit: pageMessages.length,
+    hasMoreBefore: start > 0,
+    ...(start > 0 && typeof firstSeq === "number" ? { nextCursor: String(firstSeq) } : {})
+  };
+
+  return {
+    messagePage,
+    ...(includeEntryIds ? { entryIds: candidates.map(candidate => sessionEntryId(candidate)) } : {}),
+    ...(projection.firstMessage ? { firstMessage: projection.firstMessage } : {})
+  };
+}
+
+function normalizeSessionEntryMessage(value: unknown, entryId: string, mediaPathByToolCallId: ReadonlyMap<string, string>): UiMessage | null {
+  return normalizeContextMessage(replacePersistedImageDataWithReferences(value, mediaPathByToolCallId), entryId);
+}
+
+function sessionEntryId(candidate: SessionPathMessageCandidate): string {
+  if (candidate.converted?.entryId) return candidate.converted.entryId;
+  if (isRecord(candidate.source)) {
+    const normalizedId = typeof candidate.source.id === "string" && !candidate.source.id.startsWith("rpc-")
+      ? candidate.source.id
+      : candidate.entryId;
+    const entryId = candidate.source.entryId;
+    return typeof entryId === "string" && entryId && !entryId.startsWith("rpc-") ? entryId : normalizedId;
+  }
+  return candidate.entryId;
+}
+
+function isVisibleSessionMessage(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (isCompactionSummary(value)) return true;
+  if (value.role === "user" || value.role === "toolResult") return true;
+  if (value.role !== "assistant" && !(value.role === "custom" && value.customType === mediaTaskCustomType && value.display !== false)) return false;
+  const stopReason = typeof value.stopReason === "string" ? value.stopReason : undefined;
+  const errorMessage = typeof value.errorMessage === "string" ? value.errorMessage : undefined;
+  if (!isAbortMessage(stopReason, errorMessage) && (stopReason === "error" || errorMessage)) return true;
+  return hasVisibleAssistantContent(value.content);
+}
+
+function hasVisibleAssistantContent(content: unknown): boolean {
+  if (typeof content === "string") return content.trim().length > 0;
+  if (!Array.isArray(content)) return false;
+  for (const part of content) {
+    if (typeof part === "string") {
+      if (part.trim()) return true;
+      continue;
+    }
+    if (!isRecord(part)) continue;
+    if (part.type === "toolCall") return true;
+    if (part.type === "image") {
+      if (isPersistedBase64Image(part)) return true;
+      continue;
+    }
+    const primary = part.type === "thinking" ? part.thinking : part.text;
+    const text = typeof primary === "string" ? primary
+      : typeof part.text === "string" ? part.text
+        : typeof part.content === "string" ? part.content
+          : "";
+    if (text.trim()) return true;
+  }
+  return false;
+}
+
+export function firstUserMessageText(messages: UiMessage[]): string | undefined {
+  const message = messages.find((item) => item.role === "user");
+  const text = message?.text?.trim();
+  return text || undefined;
 }
 
 function normalizeCompactionEntry(entry: SessionEntry): UiMessage {
@@ -216,6 +386,9 @@ function readTimestamp(value: unknown): Date | undefined {
   return date && !Number.isNaN(date.getTime()) ? date : undefined;
 }
 
+const todayTimeFormatter = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" });
+const historyTimeFormatter = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+
 function formatDisplayTime(date: Date): string {
   const now = new Date();
   const isToday =
@@ -223,17 +396,9 @@ function formatDisplayTime(date: Date): string {
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
   if (isToday) {
-    return new Intl.DateTimeFormat("zh-CN", {
-      hour: "2-digit",
-      minute: "2-digit"
-    }).format(date);
+    return todayTimeFormatter.format(date);
   }
-  return new Intl.DateTimeFormat("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit"
-  }).format(date);
+  return historyTimeFormatter.format(date);
 }
 
 function cloneJsonValue(value: unknown): JsonValue {

@@ -42,8 +42,6 @@ import { installLargeToolResultPruning, type HistoricalToolResultPruneStats } fr
 import { archiveHistoricalToolText } from "./context-pruning-artifacts.ts";
 import { installConfiguredChatAdapters, refreshConfiguredChatAdapters } from "./chat-provider-adapters.ts";
 import { registerConfiguredVirtualModels } from "./model-routing.ts";
-import { sessionEditingState, setMessageBookmark } from "./session-editing.ts";
-import { notifySessionFileChanged } from "./session-events.ts";
 import type { ModelConfigChange } from './model-config-changes.ts';
 import { isCapabilityToolEnabledInProject, readProjectRuntimeSettings } from './project-settings.ts';
 import type { UiModelCapabilityKind } from './model-config.ts';
@@ -440,12 +438,6 @@ export class AgentSessionWrapper {
       case "abort_branch_summary":
         this.inner.abortBranchSummary();
         return null;
-      case "set_message_bookmark": {
-        if (!this.inner.isIdle) throw new Error("请等待当前操作结束后再调整消息");
-        setMessageBookmark(this.inner.sessionManager, typedCommand.entryId, typedCommand.label);
-        notifySessionFileChanged({ sessionId: this.sessionId, reason: "file" });
-        return cloneToJsonValue({ ...sessionEditingState(this.inner.sessionManager), leafId: this.inner.sessionManager.getLeafId() });
-      }
       case "clone": {
         const sessionManager = this.inner.sessionManager;
         const currentSessionFile = this.inner.sessionFile;

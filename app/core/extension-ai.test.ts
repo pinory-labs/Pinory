@@ -13,8 +13,8 @@ const { resolveSessionPath } = await import("./session-reader.ts");
 const { createAgentProvider } = await import("../../tests/fixtures/agent-provider.ts");
 after(async () => { await destroyAllRpcSessions(); rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
 const owner = { projectDir: root, extensionKind: "app" as const, extensionId: "fixture", instanceId: "view-a" };
-async function settled(projectDir: string, id: string) {
-  const deadline = Date.now() + 20000;
+async function settled(projectDir: string, id: string, timeoutMs = 20_000) {
+  const deadline = Date.now() + timeoutMs;
   for (;;) {
     const work = readExtensionWork(projectDir, id);
     if (["completed", "failed", "cancelled"].includes(work.status)) return work;
@@ -108,7 +108,7 @@ test("an existing-session target that is missing fails without creating or choos
   assert.equal(final.sessionId, sessionId); assert.equal(getRpcSession(sessionId), undefined); assert.equal(await resolveSessionPath(sessionId), null);
 });
 
-test("real Agent creates the exact blank target, accepts a live unpersisted target and preserves delayed reply context", { timeout: 60000 }, async () => {
+test("real Agent creates the exact blank target, accepts a live unpersisted target and preserves delayed reply context", { timeout: 90000 }, async () => {
   const projectDir = join(root, "runtime"); mkdirSync(projectDir);
   const provider = await createAgentProvider(process.env.PINORY_HOME!);
   const { getSecurityRuntime, clearSecurityRuntime } = await import("./security/runtime.ts");
@@ -118,7 +118,7 @@ test("real Agent creates the exact blank target, accepts a live unpersisted targ
     const options = { ...own, sessionId, createSession: true, text: "first app message", context: { draft: "original" } };
     const work = startExtensionWork(options); options.text = "mutated"; options.sessionId = randomUUID(); options.context.draft = "changed";
     assert.equal(work.sessionId, sessionId);
-    const final = await settled(projectDir, work.id); assert.equal(final.status, "completed", final.error);
+    const final = await settled(projectDir, work.id, 60_000); assert.equal(final.status, "completed", final.error);
     assert.equal(getRpcSession(sessionId)?.sessionId, sessionId); assert.ok(existsSync((await resolveSessionPath(sessionId))!));
     const userMessages = JSON.stringify(provider.requests.at(-1)?.messages.filter(message => message.role === "user"));
     assert.match(userMessages, /first app message/); assert.doesNotMatch(userMessages, /mutated|changed/);

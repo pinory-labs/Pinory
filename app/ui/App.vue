@@ -275,7 +275,7 @@
 
           </section>
           <AppsLauncher
-            :apps="isAllAppsOpen ? availableApps : pinnedApps" :pinned-keys="pinnedAppKeys" :active-key="activeAppKey"
+            :apps="isAllAppsOpen ? availableApps : pinnedApps" :pinned-keys="pinnedAppKeys" :active-key="activeAppKey" :opening-key="openingAppKey"
             :view="appListView" :expanded="isAppsExpanded" :all="isAllAppsOpen" :error="appCatalogError || appError" :catalog-error="Boolean(appCatalogError)"
             @open="void openApp($event)" @toggle-pin="togglePinnedApp" @reorder="reorderApps"
             @toggle-expanded="isAppsExpanded = !isAppsExpanded" @expand="isAppsExpanded = true"
@@ -505,7 +505,7 @@
                   <template v-for="(block, index) in messageDisplayBlocks(message)" :key="block.type + '-' + index">
                     <p v-if="block.type === 'text'" class="message-text">{{ block.text }}</p>
                     <span v-else-if="block.type === 'image' && messageImageSrc(block, activeProjectId, activeProject.path)" class="message-media">
-                      <img class="message-image" :src="messageImageSrc(block, activeProjectId, activeProject.path)" alt="图片附件" />
+                      <img class="message-image" :src="messageImageSrc(block, activeProjectId, activeProject.path)" alt="图片附件" loading="lazy" decoding="async" />
                       <span class="message-media-actions">
                         <button class="message-media-action" type="button" title="查看大图" aria-label="查看大图" @click.stop="openMessageImage(block, activeProjectId, activeProject.path)">
                           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M21 16v5h-5M8 21H3v-5"></path></svg>
@@ -683,7 +683,7 @@
                         :class="{ 'assistant-process-commentary': item.block.phase === 'commentary' }"
                       >{{ item.block.text }}</p>
                       <span v-else-if="item.kind === 'block' && item.block.type === 'image' && messageImageSrc(item.block, activeProjectId, activeProject.path)" class="message-media">
-                        <img class="message-image" :src="messageImageSrc(item.block, activeProjectId, activeProject.path)" alt="图片附件" />
+                        <img class="message-image" :src="messageImageSrc(item.block, activeProjectId, activeProject.path)" alt="图片附件" loading="lazy" decoding="async" />
                         <span class="message-media-actions">
                           <button class="message-media-action" type="button" title="查看大图" aria-label="查看大图" @click.stop="openMessageImage(item.block, activeProjectId, activeProject.path)">
                             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M21 16v5h-5M8 21H3v-5"></path></svg>
@@ -778,7 +778,6 @@
                   <em v-if="message.time">{{ message.time }}</em>
                 </div>
               </template>
-              <MessageHistoryActions v-if="canAdjustMessage(message)" :label="sessionEditing.labels[message.entryId!]" :disabled="isStreaming || navigatingBranch" :mobile="isMobileLayout" :dark="isDarkMode" @bookmark="adjustMessage(message, { label: $event })" />
             </article>
 
             </div>
@@ -2395,3 +2394,5 @@ import App from "./App";
 
 export default App;
 </script>
+
+<style src="./styles.css"></style>

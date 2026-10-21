@@ -21,7 +21,11 @@ test("frozen injection keeps its prefix, bounds update messages and refreshes on
   await writeFact(data, "global", { action: "set", content: "- Shared environment fact" });
   await writeFact(data, "project", { action: "set", content: "- Original project fact" });
   await hooks.get("session_start")!({}, ctx);
-  const start = () => hooks.get("before_agent_start")!({ systemPrompt: "Original instructions from AGENTS.md" }, ctx);
+  const start = async () => {
+    const event = { systemPromptOptions: { sections: { host: "Original instructions from AGENTS.md" } } };
+    const result = await hooks.get("before_agent_start")!(event, ctx);
+    return { ...result, systemPrompt: Object.values(event.systemPromptOptions.sections).join("\n") };
+  };
   const first = await start();
   assert.match(first.systemPrompt, /AGENTS\.md rules always take priority/);
   assert.doesNotMatch(first.systemPrompt, /Unwanted personal profile/);

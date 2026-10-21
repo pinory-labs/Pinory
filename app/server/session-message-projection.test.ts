@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { normalizeSessionPathMessages, replacePersistedImageDataWithReferences } from "./session-message-projection.ts";
+import { createMessagePage, firstUserMessageText, normalizeSessionPathMessagePage, normalizeSessionPathMessages, replacePersistedImageDataWithReferences } from "./session-message-projection.ts";
 
 test("hides persisted Pi system updates while preserving branch order and compaction markers", () => {
   const timestamp = new Date().toISOString();
@@ -77,6 +77,80 @@ test("projects exact entry timestamps for refresh-safe turn duration", () => {
   const messages = normalizeSessionPathMessages(entries as unknown as SessionEntry[], "answer", []);
   assert.equal(messages[0]?.timestamp, startedAt);
   assert.equal(messages[1]?.timestamp, finishedAt);
+});
+
+test("keeps session metadata's first message when the chat page is truncated", () => {
+  const entries = [
+    sessionMessage("first-user", null, "user", "the original question"),
+    ...Array.from({ length: 31 }, (_, index) => sessionMessage(
+      `user-${index}`,
+      index === 0 ? "first-user" : `user-${index - 1}`,
+      "user",
+      `follow-up ${index}`
+    ))
+  ];
+  const messages = normalizeSessionPathMessages(entries as unknown as SessionEntry[], "user-30", []);
+  const page = createMessagePage(messages, undefined, 30, 1000);
+
+  assert.equal(page.messages.some((message) => message.text === "the original question"), false);
+  assert.equal(firstUserMessageText(messages), "the original question");
+});
+
+test("paged projection matches full projection across hidden messages, media, compaction, and branches", () => {
+  const timestamp = new Date().toISOString();
+  const entries = [
+    sessionMessage("user-1", null, "user", "original question"),
+    {
+      type: "message", id: "assistant-1", parentId: "user-1", timestamp,
+      message: { role: "assistant", content: [
+        { type: "thinking", thinking: "private reasoning" },
+        { type: "toolCall", id: "read-1", name: "read", arguments: { path: "Attachments/scan.png" } }
+      ], stopReason: "toolUse" }
+    },
+    {
+      type: "message", id: "tool-1", parentId: "assistant-1", timestamp,
+      message: { role: "toolResult", toolCallId: "read-1", content: [
+        { type: "text", text: "image result" },
+        { type: "image", data: "large-base64-image", mimeType: "image/png" }
+      ] }
+    },
+    {
+      type: "message", id: "hidden-image", parentId: "tool-1", timestamp,
+      message: { role: "assistant", content: [{ type: "image", data: "image-only" }] }
+    },
+    {
+      type: "message", id: "hidden-abort", parentId: "hidden-image", timestamp,
+      message: { role: "assistant", content: "", stopReason: "aborted" }
+    },
+    { type: "compaction", id: "summary", parentId: "hidden-abort", timestamp, summary: "private model summary", tokensBefore: 1200 },
+    sessionMessage("user-2", "summary", "user", "follow-up"),
+    {
+      type: "custom_message", id: "media-result", parentId: "user-2", timestamp,
+      customType: "pinory.media-task", content: "![result](<Attachments/result.png>)", display: true,
+      details: { mediaTask: true, taskId: "media-1", kind: "image", status: "succeeded", model: "provider/image", filePath: "Attachments/result.png" }
+    },
+    sessionMessage("assistant-2", "media-result", "assistant", "follow-up answer"),
+    sessionMessage("other-user", "assistant-1", "user", "other branch"),
+    sessionMessage("other-answer", "other-user", "assistant", "other branch answer")
+  ];
+  const contextMessages = entries.flatMap((entry) => {
+    if (entry.type !== "message") return [];
+    return [{ ...entry.message, id: entry.id, entryId: entry.id, timestamp: entry.timestamp }];
+  });
+  const sessionEntries = entries as unknown as SessionEntry[];
+
+  for (const [leafId, cursor, limit] of [
+    ["assistant-2", undefined, 3],
+    ["assistant-2", "seq:3", 3],
+    ["other-answer", undefined, 2]
+  ] as const) {
+    const fullMessages = normalizeSessionPathMessages(sessionEntries, leafId, contextMessages);
+    const expected = createMessagePage(fullMessages, cursor, limit, 1000);
+    const actual = normalizeSessionPathMessagePage(sessionEntries, leafId, contextMessages, cursor, limit, 1000, true);
+    assert.deepEqual(actual.messagePage, expected, `leaf ${leafId} cursor ${cursor ?? "latest"}`);
+    assert.deepEqual(actual.entryIds, fullMessages.map((message) => message.entryId ?? message.id));
+    assert.equal(actual.firstMessage, "original question");
+  }
 });
 
 test("projects media task completion entries without adding base64 to the session flow", () => {

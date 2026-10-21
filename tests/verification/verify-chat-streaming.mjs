@@ -152,21 +152,6 @@ try {
   }
   const capabilities = {};
   if (process.argv.includes("--capabilities") || process.argv.includes("--capabilities-only")) {
-    const actions = page.locator("article.assistant-message .history-actions > button").first();
-    await actions.click();
-    await page.getByLabel("书签名称").fill("Fixture decision");
-    await page.getByRole("button", { name: "保存书签", exact: true }).click();
-    await actions.filter({ hasText: "Fixture decision" }).waitFor();
-    capabilities.bookmark = true;
-    await actions.click();
-    await page.getByRole("button", { name: "后续不再发送此消息", exact: true }).click();
-    await page.locator("article.assistant-message .history-note").first().waitFor();
-    capabilities.omit = true;
-    await actions.click();
-    await page.getByRole("button", { name: "恢复发送原文", exact: true }).click();
-    await page.locator("article.assistant-message .history-note").waitFor({ state: "detached" });
-    capabilities.restore = true;
-
     await page.getByRole("button", { name: "导入 / 导出", exact: true }).click();
     const downloadPromise = page.waitForEvent("download");
     await page.getByRole("button", { name: "导出 JSONL · 当前分支", exact: true }).click();
@@ -174,7 +159,6 @@ try {
     await download.saveAs(exported);
     const text = readFileSync(exported, "utf8"), lines = text.trim().split("\n").map(line => JSON.parse(line));
     assert.equal(lines[0].type, "session");
-    assert.ok(lines.some(entry => entry.type === "label" && entry.label === "Fixture decision"));
     capabilities.jsonlExport = true;
     await page.getByRole("button", { name: "导入 / 导出", exact: true }).click();
     const importedResponse = page.waitForResponse(response => response.url() === origin + "/api/sessions/import" && response.request().method() === "POST");
@@ -183,7 +167,6 @@ try {
     assert.equal(imported.status(), 200, await imported.text());
     assert.notEqual((await imported.json()).sessionId, lines[0].id);
     await page.locator("article.assistant-message").filter({ hasText: `round-${roundCount}-first` }).waitFor();
-    await page.locator(".history-actions > button").filter({ hasText: "Fixture decision" }).waitFor();
     capabilities.jsonlImport = true;
 
     assert.equal(rounds.length, roundCount, "Session file operations must not invoke a model");

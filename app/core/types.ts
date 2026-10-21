@@ -34,7 +34,6 @@ export type RpcCommand =
   | { id?: string; type: "fork"; entryId: string }
   | { id?: string; type: "navigate_tree"; targetId: string; summarize?: boolean; customInstructions?: string }
   | { id?: string; type: "abort_branch_summary" }
-  | { id?: string; type: "set_message_bookmark"; entryId: string; label: string }
   | { id?: string; type: "clone" }
   | { id?: string; type: "get_session_tree" }
   | { id?: string; type: "get_branch_messages" }

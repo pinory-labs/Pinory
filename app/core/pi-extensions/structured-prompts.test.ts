@@ -10,7 +10,6 @@ import turnPlan from "./turn-plan/index.ts";
 test("all host prompt contributors preserve old messages as tools and memory change, including after compaction", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-structured-"));
   process.env.PINORY_HOME = root;
-  process.env.PINORY_MODEL_CAPABILITY_KINDS = "imageGeneration,textToSpeech";
   const { installExtensionHostApi } = await import("../extension-host-api.ts"); installExtensionHostApi();
   const { default: capabilities } = await import("./model-capabilities/index.ts");
   const { default: memory } = await import("../../../resources/extensions/pinory-memory/index.ts");
@@ -24,7 +23,7 @@ test("all host prompt contributors preserve old messages as tools and memory cha
   const settingsManager = SettingsManager.inMemory({ cacheWarming: "off", compaction: { enabled: false, keepRecentTokens: 1 } });
   const services = await createAgentSessionServices({ cwd, agentDir, modelRuntime: runtime, settingsManager,
     resourceLoaderOptions: { noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true,
-      extensionFactories: [turnPlan, capabilities, memory] } });
+      extensionFactories: [turnPlan, pi => capabilities(pi, ["imageGeneration", "textToSpeech"]), memory] } });
   const manager = SessionManager.create(cwd, join(agentDir, "sessions"));
   manager.appendMessage({ role: "user", content: "Seed test history.", timestamp: 1 });
   manager.appendMessage(fauxAssistantMessage("Seed acknowledged."));

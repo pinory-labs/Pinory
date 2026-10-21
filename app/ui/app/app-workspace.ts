@@ -4,7 +4,7 @@ import type { AppConnection, AppDefinition } from "./types";
 
 /** Own the App catalog, tabs and connection lifetimes independently of chat state. */
 export function useAppWorkspace(options: {
-  projectId: Ref<string>; onActivate: () => void; onEmpty: () => void; onCatalogLoaded?: () => void;
+  projectId: Ref<string>; onActivate: () => void; onEmpty: () => void; onOpenStarted?: () => void; onOpenFailed?: () => void; onCatalogLoaded?: () => void;
 }) {
   const activeProjectId = options.projectId;
   const apps = ref<AppDefinition[]>([]);
@@ -30,6 +30,7 @@ export function useAppWorkspace(options: {
   const closeConfirmAppKey = ref("");
   const appConfirmAction = ref<"close" | "refresh" | "reload">("close");
   const appBusy = ref(false);
+  const openingAppKey = ref("");
   const appDetails = shallowRef<Record<string, unknown> | null>(null);
   const localErrors = new Map<string, string>();
   const pinnedAppKeys = ref(new Set<string>());
@@ -154,6 +155,8 @@ export function useAppWorkspace(options: {
     const pendingKey = `${revision}:${app.key}`;
     const pending = openingApps.get(pendingKey);
     if (pending) return pending;
+    openingAppKey.value = app.key;
+    options.onOpenStarted?.();
     const opening = (async (): Promise<boolean> => { try {
       const response = await fetch("/api/apps/open", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ projectId, key: app.key }), signal: AbortSignal.timeout(30_000) });
@@ -170,8 +173,12 @@ export function useAppWorkspace(options: {
     } catch (error) {
       if (disposed || projectId !== activeProjectId.value || revision !== projectRevision) return false;
       appError.value = error instanceof Error ? error.message : String(error);
+      options.onOpenFailed?.();
       return false;
-    } finally { openingApps.delete(pendingKey); } })();
+    } finally {
+      openingApps.delete(pendingKey);
+      if (openingAppKey.value === app.key) openingAppKey.value = "";
+    } })();
     openingApps.set(pendingKey, opening);
     return opening;
   }
@@ -313,5 +320,5 @@ export function useAppWorkspace(options: {
     tab.navigation = { ...navigation, revision: (tab.navigation?.revision ?? 0) + 1 };
     return true;
   }
-  return { deliverFile, navigateApp, apps, appTabs, appConnections, activeAppKey, activeAppTab, appError, appCatalogError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, appDetails, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedAppKeys, pinnedApps, togglePinnedApp, appIsPinned, reorderApps, loadApps, openApp, closeApp, setMobileDisplayMode, handleAppInvalidated };
+  return { deliverFile, navigateApp, apps, appTabs, appConnections, activeAppKey, activeAppTab, appError, appCatalogError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, openingAppKey, appDetails, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedAppKeys, pinnedApps, togglePinnedApp, appIsPinned, reorderApps, loadApps, openApp, closeApp, setMobileDisplayMode, handleAppInvalidated };
 }
