@@ -1,0 +1,282 @@
+diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
+index 1da213f5..0032ee61 100644
+--- a/dist/core/agent-session.js
++++ b/dist/core/agent-session.js
+@@ -2108,7 +2108,24 @@ export class AgentSession {
+     async _runDefaultCompaction(preparation, model, customInstructions, signal, reason) {
+         // Resolve the request only when Pi summarizes itself: routing may call models or fail.
+         const request = await this._getSummarizationRequestAuth(model, signal);
+-        return compact(preparation, request.model, request.apiKey, request.headers, customInstructions, signal, request.thinkingLevel, this.agent.streamFunction, request.env, this.settingsManager.getRetrySettings(), this._summarizationRetryCallbacks({ source: "compaction", reason }), undefined);
++        return compact(preparation, request.model, request.apiKey, request.headers, customInstructions, signal, "low", this.agent.streamFunction, request.env, this.settingsManager.getRetrySettings(), this._summarizationRetryCallbacks({ source: "compaction", reason }), undefined);
++    }
++    /** Compact during request preparation without aborting the active agent turn. */
++    async compactForInputBudget(signal, model = this.model) {
++        signal?.throwIfAborted();
++        if (!this.settingsManager.getCompactionSettings(model).enabled)
++            throw new Error("Input budget exceeded; auto-compaction disabled");
++        const previousCompaction = getLatestCompactionEntry(this.sessionManager.getBranch())?.id;
++        const onAbort = () => this._autoCompactionAbortController?.abort();
++        signal?.addEventListener("abort", onAbort, { once: true });
++        try {
++            await this._runAutoCompaction("threshold", false, model);
++            signal?.throwIfAborted();
++            if (getLatestCompactionEntry(this.sessionManager.getBranch())?.id === previousCompaction)
++                throw new Error("Input budget exceeded; compaction did not complete");
++        } finally {
++            signal?.removeEventListener("abort", onAbort);
++        }
+     }
+     _clearManualCompactionState() {
+         this._compactionAbortController = undefined;
+@@ -2149,7 +2166,7 @@ export class AgentSession {
+                 if (lastEntry?.type === "compaction") {
+                     throw new Error("Already compacted");
+                 }
+-                throw new Error("Nothing to compact (session too small)");
++                throw new Error("Nothing to compact");
+             }
+             let extensionCompaction;
+             if (this._extensionRunner.hasHandlers("session_before_compact")) {
+@@ -2196,6 +2213,7 @@ export class AgentSession {
+             if (this._compactionAbortController.signal.aborted) {
+                 throw new Error("Compaction cancelled");
+             }
++            if (typeof summary !== "string" || !summary.trim()) throw new Error("Empty compaction summary; original context retained");
+             this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
+             const newEntries = this.sessionManager.getEntries();
+             this._refreshFinalizedContext();
+@@ -2420,8 +2438,7 @@ export class AgentSession {
+      * @param willRetry Whether to continue the interrupted turn after overflow compaction
+      * @returns Whether the post-run loop should call `agent.continue()`
+      */
+-    async _runAutoCompaction(reason, willRetry) {
+-        const model = this.model;
++    async _runAutoCompaction(reason, willRetry, model = this.model) {
+         const settings = this.settingsManager.getCompactionSettings(model);
+         let abortController;
+         let started = false;
+@@ -2485,6 +2502,7 @@ export class AgentSession {
+                 details = compactResult.details;
+             }
+             abortController.signal.throwIfAborted();
++            if (typeof summary !== "string" || !summary.trim()) throw new Error("Empty compaction summary; original context retained");
+             this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
+             const newEntries = this.sessionManager.getEntries();
+             this._refreshFinalizedContext();
+@@ -3533,4 +3551,4 @@ export class AgentSession {
+         return this._extensionRunner;
+     }
+ }
+-//# sourceMappingURL=agent-session.js.map
+\ No newline at end of file
++//# sourceMappingURL=agent-session.js.map
+diff --git a/dist/core/agent-session.d.ts b/dist/core/agent-session.d.ts
+index 0ff6862d..9c6f5a25 100644
+--- a/dist/core/agent-session.d.ts
++++ b/dist/core/agent-session.d.ts
+@@ -206,6 +206,8 @@ export interface SessionStats {
+     contextUsage?: ContextUsage;
+ }
+ export declare class AgentSession {
++    /** Compact a request's history without cancelling its active agent turn. Fails closed. */
++    compactForInputBudget(signal?: AbortSignal, model?: Model<any>): Promise<void>;
+     readonly agent: Agent;
+     readonly sessionManager: SessionManager;
+     readonly settingsManager: SettingsManager;
+@@ -884,4 +886,4 @@ export declare class AgentSession {
+     get extensionRunner(): ExtensionRunner;
+ }
+ export {};
+-//# sourceMappingURL=agent-session.d.ts.map
+\ No newline at end of file
++//# sourceMappingURL=agent-session.d.ts.map
+diff --git a/dist/core/compaction/utils.js b/dist/core/compaction/utils.js
+index 92ee18e6..f5e62006 100644
+--- a/dist/core/compaction/utils.js
++++ b/dist/core/compaction/utils.js
+@@ -114,7 +114,8 @@ export function serializeConversation(messages) {
+                     thinkingParts.push(block.thinking);
+                 }
+                 else if (block.type === "toolCall") {
+-                    const args = block.arguments;
++                    const args = block.arguments && typeof block.arguments === "object" && !Array.isArray(block.arguments)
++                        ? block.arguments : { invalidHistoricalArguments: block.arguments ?? "missing" };
+                     const argsStr = Object.entries(args)
+                         .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
+                         .join(", ");
+@@ -146,4 +147,4 @@ export function serializeConversation(messages) {
+ export const SUMMARIZATION_SYSTEM_PROMPT = `You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.
+ 
+ Do NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the structured summary.`;
+-//# sourceMappingURL=utils.js.map
+\ No newline at end of file
++//# sourceMappingURL=utils.js.map
+diff --git a/dist/core/compaction/compaction.js b/dist/core/compaction/compaction.js
+index e4992e8d..f2cd679d 100644
+--- a/dist/core/compaction/compaction.js
++++ b/dist/core/compaction/compaction.js
+@@ -452,18 +452,24 @@ ${UPDATE_SUMMARIZATION_INSTRUCTIONS}`;
+  * A length stop contains partial text and must not become a session checkpoint.
+  */
+ export function getSummarizationFailure(response, label) {
++    if (response.stopReason === "aborted" || response.stopReason === "pending") {
++        return `${label} cancelled or incomplete`;
++    }
+     if (response.stopReason === "error") {
+         return `${label} failed: ${response.errorMessage || "Unknown error"}`;
+     }
+     if (response.stopReason === "length") {
+         return `${label} failed: generation hit the token cap and the summary is incomplete`;
+     }
++    if (!contentText(response.content).trim()) {
++        return `${label} failed: empty summary; original context retained`;
++    }
+     return undefined;
+ }
+ function createSummarizationOptions(model, maxTokens, apiKey, headers, env, signal, thinkingLevel, sessionId) {
+     const options = { maxTokens, signal, apiKey, headers, env, sessionId };
+     if (model.reasoning && thinkingLevel && thinkingLevel !== "off") {
+-        options.reasoning = thinkingLevel;
++        options.reasoning = "low";
+     }
+     return options;
+ }
+@@ -480,6 +486,7 @@ export async function completeSummarization(model, context, options, streamFn, r
+     const requestOptions = {
+         ...options,
+         cacheRetention: "none",
++        requestPurpose: "summary",
+         sessionId: options.sessionId ?? uuidv7(),
+     };
+     const produce = async () => streamFn
+@@ -507,9 +514,77 @@ function buildSummarizationContext(promptText) {
+         ],
+     });
+ }
++function summaryPrompt(text, instructions, previousSummary) {
++    return `<conversation>\n${text}\n</conversation>\n\n`
++        + (previousSummary ? `<previous-summary>\n${previousSummary}\n</previous-summary>\n\n` : "") + instructions;
++}
++function recoverableSummaryFailure(response) {
++    return response.stopReason === "length" || /INPUT_BUDGET_EXCEEDED|context.{0,30}(length|window|limit|overflow)|maximum.{0,20}tokens|prompt.{0,20}too long|request too large/i.test(response.errorMessage ?? "");
++}
++async function summarizeNormally(text, instructions, previousSummary, model, options, streamFn, retry, callbacks) {
++    let response;
++    try {
++        response = await completeSummarization(model, buildSummarizationContext(summaryPrompt(text, instructions, previousSummary)), options, streamFn, retry, callbacks);
++    } catch (error) {
++        options.signal?.throwIfAborted();
++        response = { stopReason: "error", errorMessage: error instanceof Error ? error.message : String(error), content: [] };
++    }
++    if (recoverableSummaryFailure(response)) {
++        const recovered = await summarizeTextInChunks(text, instructions, previousSummary, model, options, streamFn, retry, callbacks);
++        return { ...recovered, usage: response.usage && recovered.usage ? combineUsage(response.usage, recovered.usage) : recovered.usage ?? response.usage };
++    }
++    const failure = getSummarizationFailure(response, "Summarization");
++    if (failure) throw new Error(failure);
++    if (response.content.some(block => block.type === "toolCall")) throw new Error("Summarization attempted to call a tool");
++    return { text: contentText(response.content).trim(), usage: response.usage };
++}
++/** Rolling, bounded summaries: no checkpoint is committed until every chunk succeeds. */
++async function summarizeTextInChunks(text, instructions, previousSummary, model, options, streamFn, retry, callbacks) {
++    const source = previousSummary ? `[Previous checkpoint]\n${previousSummary}\n\n[New conversation]\n${text}` : text;
++    const chunkChars = Math.max(512, Math.min(Math.ceil(source.length / 2), 1048576, Math.floor(model.contextWindow * 2)));
++    const chunks = [];
++    for (let offset = 0; offset < source.length; offset += chunkChars) chunks.push(source.slice(offset, offset + chunkChars));
++    if (!chunks.length) chunks.push("");
++    let summary = "";
++    let usage;
++    let calls = 0;
++    while (chunks.length) {
++        options.signal?.throwIfAborted();
++        if (++calls > 256) throw new Error("Summary requires too many chunks; original context retained");
++        const chunk = chunks.shift();
++        const prompt = `<conversation>\n${chunk}\n</conversation>\n\n`
++            + (summary ? `<previous-summary>\n${summary}\n</previous-summary>\n\n` : "")
++            + instructions + "\n\nUpdate the previous checkpoint with this chunk. Keep the complete checkpoint concise (aim for 800 words). Preserve unresolved requests, decisions, paths and exact errors. Do not continue the conversation.";
++        let response;
++        try {
++            response = await completeSummarization(model, buildSummarizationContext(prompt), options, streamFn, retry, callbacks);
++        } catch (error) {
++            response = { stopReason: "error", errorMessage: error instanceof Error ? error.message : String(error), content: [] };
++        }
++        if (response.usage) usage = usage ? combineUsage(usage, response.usage) : response.usage;
++        const overflow = /INPUT_BUDGET_EXCEEDED|context.{0,30}(length|window|limit|overflow)|maximum.{0,20}tokens|prompt.{0,20}too long|request too large/i.test(response.errorMessage ?? "");
++        if ((overflow || response.stopReason === "length") && chunk.length > 512) {
++            const middle = Math.floor(chunk.length / 2);
++            chunks.unshift(chunk.slice(0, middle), chunk.slice(middle));
++            continue;
++        }
++        if (response.stopReason === "length") {
++            const larger = Math.min(model.maxTokens, Math.floor(model.contextWindow / 3), options.maxTokens * 2);
++            if (larger > options.maxTokens) {
++                response = await completeSummarization(model, buildSummarizationContext(prompt), { ...options, maxTokens: larger }, streamFn, retry, callbacks);
++                if (response.usage) usage = usage ? combineUsage(usage, response.usage) : response.usage;
++            }
++        }
++        const finalFailure = getSummarizationFailure(response, "Summarization");
++        if (finalFailure) throw new Error(finalFailure);
++        if (response.content.some(block => block.type === "toolCall")) throw new Error("Summarization attempted to call a tool");
++        summary = contentText(response.content).trim();
++    }
++    return { text: summary, usage };
++}
+ /** Generate or update a conversation summary and return its provider usage. */
+ export async function generateSummaryWithUsage(currentMessages, model, reserveTokens, apiKey, headers, signal, customInstructions, previousSummary, thinkingLevel, streamFn, env, retry, callbacks, sessionId) {
+-    const maxTokens = Math.min(Math.floor(0.8 * reserveTokens), model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY);
++    const maxTokens = Math.max(1, Math.min(8192, Math.floor(0.5 * reserveTokens), Math.floor(model.contextWindow / 4), model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY));
+     // Use update prompt if we have a previous summary, otherwise initial prompt
+     let basePrompt = previousSummary ? UPDATE_SUMMARIZATION_PROMPT : SUMMARIZATION_PROMPT;
+     if (customInstructions) {
+@@ -519,23 +594,8 @@ export async function generateSummaryWithUsage(currentMessages, model, reserveTo
+     // Convert to LLM messages first (handles custom types like bashExecution, custom, etc.)
+     const llmMessages = convertToLlm(currentMessages);
+     const conversationText = serializeConversation(llmMessages);
+-    // Build the prompt with conversation wrapped in tags
+-    let promptText = `<conversation>\n${conversationText}\n</conversation>\n\n`;
+-    if (previousSummary) {
+-        promptText += `<previous-summary>\n${previousSummary}\n</previous-summary>\n\n`;
+-    }
+-    promptText += basePrompt;
+     const completionOptions = createSummarizationOptions(model, maxTokens, apiKey, headers, env, signal, thinkingLevel, sessionId);
+-    const response = await completeSummarization(model, buildSummarizationContext(promptText), completionOptions, streamFn, retry, callbacks);
+-    const failure = getSummarizationFailure(response, "Summarization");
+-    if (failure) {
+-        throw new Error(failure);
+-    }
+-    if (response.content.some((block) => block.type === "toolCall")) {
+-        throw new Error("Summarization attempted to call a tool");
+-    }
+-    const textContent = contentText(response.content);
+-    return { text: textContent, usage: response.usage };
++    return summarizeNormally(conversationText, basePrompt, previousSummary, model, completionOptions, streamFn, retry, callbacks);
+ }
+ function isProjectedTurnStart(entry) {
+     if (entry.sourceEntry.type === "compaction")
+@@ -724,21 +784,10 @@ export async function compact(preparation, model, apiKey, headers, customInstruc
+  * Generate a summary for a turn prefix (when splitting a turn).
+  */
+ async function generateTurnPrefixSummary(messages, model, reserveTokens, apiKey, headers, env, signal, thinkingLevel, streamFn, retry, callbacks, sessionId) {
+-    const maxTokens = Math.min(Math.floor(0.5 * reserveTokens), model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY); // Smaller budget for turn prefix
++    const maxTokens = Math.max(1, Math.min(8192, Math.floor(0.5 * reserveTokens), Math.floor(model.contextWindow / 4), model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY));
+     const llmMessages = convertToLlm(messages);
+     const conversationText = serializeConversation(llmMessages);
+-    const promptText = `# Conversation\n${conversationText}\n\n# Instructions\n${TURN_PREFIX_SUMMARIZATION_PROMPT}`;
+-    const response = await completeSummarization(model, buildSummarizationContext(promptText), createSummarizationOptions(model, maxTokens, apiKey, headers, env, signal, thinkingLevel, sessionId), streamFn, retry, callbacks);
+-    const failure = getSummarizationFailure(response, "Turn prefix summarization");
+-    if (failure) {
+-        throw new Error(failure);
+-    }
+-    if (response.content.some((block) => block.type === "toolCall")) {
+-        throw new Error("Turn prefix summarization attempted to call a tool");
+-    }
+-    return {
+-        text: contentText(response.content),
+-        usage: response.usage,
+-    };
++    return summarizeNormally(conversationText, TURN_PREFIX_SUMMARIZATION_PROMPT, undefined, model,
++        createSummarizationOptions(model, maxTokens, apiKey, headers, env, signal, thinkingLevel, sessionId), streamFn, retry, callbacks);
+ }
+-//# sourceMappingURL=compaction.js.map
+\ No newline at end of file
++//# sourceMappingURL=compaction.js.map
