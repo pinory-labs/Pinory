@@ -271,10 +271,11 @@ $env:PINORY_WSL_EXE = "C:\Program Files\WSL\wsl.exe"
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-image.ps1 -PassThru
 ```
 
-Before building, the script directly deletes previous Pinory image archives and
-incomplete image exports from the selected output directory, then removes unused
-local Pinory Docker images. It does not back up or move old images elsewhere.
-Images used by existing local containers are kept.
+Before building, the script directly deletes previous Pinory build package
+directories, including their images, source archives, manifests and logs, and
+incomplete build packages from the selected output directory. It then removes
+unused local Pinory Docker images. It does not back up or move old images
+elsewhere. Images used by existing local containers are kept.
 
 The command returns the package manifest path. Pass that manifest to the NAS
 updater:
