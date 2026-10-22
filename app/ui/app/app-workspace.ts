@@ -159,13 +159,13 @@ export function useAppWorkspace(options: {
     options.onOpenStarted?.();
     const opening = (async (): Promise<boolean> => { try {
       const response = await fetch("/api/apps/open", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId, key: app.key }), signal: AbortSignal.timeout(30_000) });
+        body: JSON.stringify({ projectId, key: app.key, includeStartup: true }), signal: AbortSignal.timeout(30_000) });
       const data = await response.json() as AppConnection & { error?: string };
       if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
       if (disposed || projectId !== activeProjectId.value || revision !== projectRevision) {
         await releaseAppConnection(data); return false;
       }
-      appTabs.value = [...appTabs.value, { id: data.token, definition: data.definition, connection: data,
+      appTabs.value = [...appTabs.value, { id: data.token, definition: data.definition, connection: data, viewRevision: 0,
         mobileDisplayMode: data.definition.presentation?.mobile === "mobile-immersive" ? "fullscreen" : "inline" }];
       activeAppKey.value = app.key;
       options.onActivate();
@@ -219,8 +219,22 @@ export function useAppWorkspace(options: {
     }
   }
 
+  function replaceAppConnection(previous: AppConnection, replacement: AppConnection): boolean {
+    const tab = appTabs.value.find(item => item.connection?.token === previous.token);
+    if (disposed || !tab || tab.transition || tab.definition.key !== replacement.definition.key) {
+      void releaseAppConnection(replacement);
+      return false;
+    }
+    tab.connection = replacement;
+    tab.definition = replacement.definition;
+    tab.unavailable = false;
+    localErrors.delete(tab.id);
+    void releaseAppConnection(previous);
+    return true;
+  }
+
   async function requestConnection(projectId: string, key: string): Promise<AppConnection> {
-    const response = await fetch("/api/apps/open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId, key }), signal: AbortSignal.timeout(30_000) });
+    const response = await fetch("/api/apps/open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId, key, includeStartup: true }), signal: AbortSignal.timeout(30_000) });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
     return data;
@@ -252,6 +266,7 @@ export function useAppWorkspace(options: {
       replacement = await requestConnection(projectId, tab.definition.key);
       if (!current()) return;
       tab.connection = replacement; tab.definition = replacement.definition; tab.unavailable = false;
+      tab.viewRevision = (tab.viewRevision ?? 0) + 1;
       delete appDirty.value[tab.id]; localErrors.delete(tab.id);
       replacement = undefined;
       if (previous) await releaseAppConnection(previous);
@@ -320,5 +335,5 @@ export function useAppWorkspace(options: {
     tab.navigation = { ...navigation, revision: (tab.navigation?.revision ?? 0) + 1 };
     return true;
   }
-  return { deliverFile, navigateApp, apps, appTabs, appConnections, activeAppKey, activeAppTab, appError, appCatalogError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, openingAppKey, appDetails, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedAppKeys, pinnedApps, togglePinnedApp, appIsPinned, reorderApps, loadApps, openApp, closeApp, setMobileDisplayMode, handleAppInvalidated };
+  return { deliverFile, navigateApp, apps, appTabs, appConnections, activeAppKey, activeAppTab, appError, appCatalogError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, openingAppKey, appDetails, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedAppKeys, pinnedApps, togglePinnedApp, appIsPinned, reorderApps, loadApps, openApp, closeApp, setMobileDisplayMode, handleAppInvalidated, replaceAppConnection };
 }

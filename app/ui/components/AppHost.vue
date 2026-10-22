@@ -2,14 +2,15 @@
   <section ref="hostSurface" class="app-host" :class="{ dark, 'mobile-app-immersive': showMobileControls }">
     <span v-if="transition" class="app-host-status" role="status">{{ transition === 'reload' ? '正在重载应用…' : '正在刷新界面…' }}</span>
     <span v-else-if="runtimeState === 'starting'" class="app-host-status" role="status">正在加载应用…</span>
-    <span v-else-if="error || operationError" class="app-host-error" role="status">{{ operationError ? '应用操作失败' : invalidated ? '应用连接已失效，页面内容已保留' : reconnecting ? '正在恢复应用连接…' : '应用操作失败' }} <button type="button" @click="emit('details', operationError || error)">查看详情</button></span>
+    <span v-else-if="reconnecting" class="app-host-status" role="status">正在恢复应用连接…</span>
+    <span v-else-if="error || operationError || interfaceError" class="app-host-error" role="status">{{ operationError ? '应用操作失败' : invalidated ? '应用需要重载，页面内容已保留' : interfaceError ? '应用部分功能不可用' : '应用操作失败' }} <button v-if="invalidated" type="button" @click="emit('reload')">重载应用</button><button type="button" @click="emit('details', operationError || error || interfaceError)">查看详情</button></span>
     <button v-if="showImmersiveEntry" class="mobile-app-enter-immersive" type="button" aria-label="进入全屏" title="进入全屏" @click="void enterImmersive()">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4M16 4h4v4M8 20H4v-4M20 16v4h-4" /></svg>
     </button>
     <div v-if="showMobileControls && menuOpen" class="mobile-app-host-dismiss" aria-hidden="true" @pointerdown.stop="emit('menuOpen', false)"></div>
     <MobileAppHostControls v-if="showMobileControls" :menu-open="menuOpen" :browser-fullscreen-available="browserFullscreenAvailable" :browser-fullscreen-active="browserFullscreenActive" :busy="transition !== undefined" @menu-open="emit('menuOpen', $event)" @workspace="returnToWorkspace" @chat="openChat" @details="openDetails" @reload="reloadApp" @install="void showLaunch('install')" @browser-fullscreen="void toggleBrowserFullscreen()" @close="void closeAppFromHost()" />
     <span v-if="fullscreenError" class="mobile-app-fullscreen-error" role="status">{{ fullscreenError }}</span>
-    <iframe ref="frame" class="app-host-frame" :style="frameStyle" :title="connection.definition.label" sandbox="allow-scripts allow-forms allow-downloads" referrerpolicy="no-referrer"></iframe>
+    <iframe ref="frame" class="app-host-frame" :style="frameStyle" :title="connection.definition.label" sandbox="allow-scripts allow-forms allow-downloads" referrerpolicy="no-referrer" @load="onFrameLoad"></iframe>
     <AppFileDialog :request="fileRequest" :api="fileApi" />
   </section>
 </template>
@@ -28,9 +29,11 @@ import { AppEventUnavailable, watchAppEventChannel } from "../app/app-events";
 import { browserCapabilities, registerAppBack, appBackStates, launchDialog } from "../app/app-platform";
 import type { AppOpenTarget, PlatformCapabilities, PlatformFile } from "../../../resources/extension-runtime/platform-contract";
 const props = defineProps<{ connection: AppConnection; projectId: string; projectPath: string; sessionId?: string; sessionPending?: boolean; navigation?: Record<string, unknown>; dark?: boolean; active?: boolean; refreshKey?: number; unavailable?: boolean; operationError?: string; transition?: "refresh" | "reload"; platform?: "desktop" | "mobile"; presentation?: AppPresentation; runtime?: AppRuntimeDeclaration; mobileImmersive?: boolean; overlayOpen?: boolean; menuOpen?: boolean; dirty?: boolean; fileDeliveries?: AppFileDelivery[]; openTarget?: (target: AppOpenTarget) => Promise<void>; openAgent?: (sessionId?: string) => Promise<void>; openFileHandoff?: (value: AppFileHandoffOpen, signal: AbortSignal) => Promise<void>; requestDisplayMode?: (mode: "inline" | "fullscreen") => Promise<"inline" | "fullscreen"> }>();
-const emit = defineEmits<{ ready: []; close: []; compose: [text: string]; dirty: [value: boolean]; invalidated: [message: string]; details: [message?: string]; agentWork: [work: Record<string, unknown>]; shareFile: [prompt: AppSharePrompt]; shareFileCancel: [requestId: string]; chat: []; reload: []; menuOpen: [value: boolean] }>();
+const emit = defineEmits<{ ready: []; close: []; compose: [text: string]; dirty: [value: boolean]; invalidated: [message: string]; connectionRecovered: [previous: AppConnection, replacement: AppConnection]; details: [message?: string]; agentWork: [work: Record<string, unknown>]; shareFile: [prompt: AppSharePrompt]; shareFileCancel: [requestId: string]; chat: []; reload: []; menuOpen: [value: boolean] }>();
 const frame = ref<HTMLIFrameElement | null>(null), hostSurface = ref<HTMLElement | null>(null), error = ref("");
+const connection = shallowRef(props.connection);
 const invalidated = ref(false), reconnecting = ref(false);
+const interfaceError = ref("");
 const browserFullscreenActive = ref(false), fullscreenError = ref("");
 const runtimeState = ref<"starting" | "running" | "paused" | "closing" | "closed" | "failed">("starting");
 const runtimePauseReason = ref<AppRuntimePauseReason | undefined>();
@@ -41,7 +44,7 @@ function invalidate(message: string) {
   // Reload replaces this connection by design. The old stream may report
   // invalidation while the transition is visible; that is expected work.
   if (props.transition) return;
-  invalidated.value = true; error.value = message; runtimeState.value = "failed"; runtimeLifecycle.fail(message); controller.abort(); emit("invalidated", message);
+  invalidated.value = true; reconnecting.value = false; error.value = message; runtimeState.value = "failed"; runtimeLifecycle.fail(message); controller.abort(); emit("invalidated", message);
 }
 const controller = new AbortController();
 const capabilities = ref<PlatformCapabilities>();
@@ -64,16 +67,63 @@ async function chooseFile(mode: "open" | "save", args: Record<string, unknown>, 
     signal.addEventListener("abort", abort, { once: true });
   });
 }
-const removeBackHandler = registerAppBack(props.connection.token, async () => {
-  if (!bridge || !mounted) return false;
-  return (await bridge.request({ method: "pinory/navigation-back", params: {} }, z.object({handled: z.boolean()}), {timeout: 5000})).handled;
-});
+let removeBackHandler: (() => void) | undefined;
 async function showLaunch(action: "share" | "install") {
   const launch = await api("platform", {action: "launch"});
   launchDialog.value = {launch, action};
   return launch;
 }
 let bridge: AppBridge | undefined, mounted = true;
+let eventStreamAbort: AbortController | undefined;
+let recoveryTask: Promise<boolean> | undefined;
+let frameHasContent = false, pageLoaded = false, uiInitialized = false, mcpRequested = false;
+function onFrameLoad() {
+  if (!frameHasContent) return;
+  pageLoaded = true;
+  preconnectWhenReady();
+}
+function preconnectWhenReady() {
+  if (!pageLoaded || !uiInitialized || mcpRequested || controller.signal.aborted
+    || connection.value.definition.uiSource !== "entry" || connection.value.definition.connection === "page") return;
+  // Both the iframe load and bridge handshake precede warmup. The server then
+  // yields to initial HTTP data; real MCP calls bypass this best-effort delay.
+  void api("mcp", { method: "ping", params: {}, preconnect: true }).catch(() => {});
+}
+let modelContext: Record<string, unknown> | undefined;
+let backToken: string | undefined;
+function waitForRetry(delay: number): Promise<void> {
+  return new Promise(resolve => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const done = () => {
+      clearTimeout(timer); controller.signal.removeEventListener("abort", done);
+      window.removeEventListener("online", wake); window.removeEventListener("pageshow", wake); document.removeEventListener("visibilitychange", wake);
+      resolve();
+    };
+    const wake = () => { if (document.visibilityState !== "hidden" && navigator.onLine !== false) done(); };
+    if (controller.signal.aborted) { done(); return; }
+    controller.signal.addEventListener("abort", done, { once: true });
+    window.addEventListener("online", wake); window.addEventListener("pageshow", wake); document.addEventListener("visibilitychange", wake);
+    if (document.visibilityState !== "hidden" && navigator.onLine !== false) timer = setTimeout(done, delay);
+  });
+}
+function bindBackHandler() {
+  const canGoBack = backToken ? appBackStates.value[backToken] : undefined;
+  removeBackHandler?.();
+  backToken = connection.value.token;
+  if (canGoBack !== undefined) appBackStates.value[backToken] = canGoBack;
+  removeBackHandler = registerAppBack(connection.value.token, async () => {
+    if (!bridge || !mounted) return false;
+    return (await bridge.request({ method: "pinory/navigation-back", params: {} }, z.object({handled: z.boolean()}), {timeout: 5000})).handled;
+  });
+}
+bindBackHandler();
+watch(() => props.connection.token, () => {
+  if (props.connection.token === connection.value.token) return;
+  connection.value = props.connection;
+  bindBackHandler();
+  eventStreamAbort?.abort();
+  refreshHostContext();
+});
 let removeHostListeners: (() => void) | undefined;
 const runtimeLifecycle = createAppRuntimeLifecycle();
 let closeRequestedSent = false;
@@ -198,39 +248,121 @@ const hostContext = () => {
   const insets = context.viewport?.safeArea;
   const safeAreaInsets = insets ? { top: insets.top ?? 0, right: insets.right ?? 0, bottom: insets.bottom ?? 0, left: insets.left ?? 0 } : undefined;
   return ({ theme: props.dark ? "dark" as const : "light" as const, platform: props.platform === "mobile" ? "mobile" as const : "desktop" as const, displayMode, availableDisplayModes, locale: "zh-CN", safeAreaInsets,
-  "pinory": json({ project: { id: props.projectId, path: props.projectPath }, packageId: props.connection.definition.packageId, instanceId: props.connection.instanceId,
+  "pinory": json({ project: { id: props.projectId, path: props.projectPath }, packageId: connection.value.definition.packageId, instanceId: connection.value.instanceId,
     sessionId: props.sessionId, sessionPending: props.sessionPending === true,
-    config: props.connection.definition.config.effective, active: props.active !== false, obscured: context.obscured, visible: context.visible, navigation: props.navigation, refreshKey: props.refreshKey,
+    config: connection.value.definition.config.effective, active: props.active !== false, obscured: context.obscured, visible: context.visible, navigation: props.navigation, refreshKey: props.refreshKey,
     presentation: immersive ? "mobile-immersive" : "workspace", browserFullscreen: context.browserFullscreen, viewport: context.viewport, capabilities: capabilities.value,
     ...(props.runtime ? { runtime: { contractVersion: props.runtime.contractVersion, adapter: "web", capabilities: ["viewport", "pauseResume"], state: runtimeState.value, ...(runtimePauseReason.value ? { pauseReason: runtimePauseReason.value } : {}) } } : {}),
-    httpBaseUrl: new URL("_api/", location.origin + props.connection.sourceUrl).href }) });
+    httpBaseUrl: new URL("_api/", location.origin + connection.value.sourceUrl).href }) });
 };
 function refreshHostContext() {
   syncLifecycle();
   if (bridge) bridge.setHostContext(hostContext());
   if (lifecycleReady) runtimeLifecycle.update(lifecycleContext());
 }
-async function api(route: string, body: unknown = {}, signal?: AbortSignal) {
-  const response = await fetch(`/api/apps/${route}`, { method: "POST", headers: { "Content-Type": "application/json", "x-pinory-app-connection": props.connection.token }, body: JSON.stringify(body), signal: AbortSignal.any([controller.signal, signal ?? AbortSignal.timeout(120_000)]) });
+async function api(route: string, body: unknown = {}, signal?: AbortSignal, retry = true): Promise<any> {
+  if (route === "mcp") mcpRequested = true;
+  const requestSignal = AbortSignal.any([controller.signal, signal ?? AbortSignal.timeout(120_000)]);
+  const waitForRecovery = async (task: Promise<boolean>) => {
+    requestSignal.throwIfAborted();
+    await new Promise<void>((resolve, reject) => {
+      const abort = () => reject(requestSignal.reason);
+      requestSignal.addEventListener("abort", abort, { once: true });
+      task.then(() => { requestSignal.removeEventListener("abort", abort); resolve(); }, error => { requestSignal.removeEventListener("abort", abort); reject(error); });
+    });
+    requestSignal.throwIfAborted();
+  };
+  if (recoveryTask) await waitForRecovery(recoveryTask);
+  requestSignal.throwIfAborted();
+  const token = connection.value.token;
+  const response = await fetch(`/api/apps/${route}`, { method: "POST", headers: { "Content-Type": "application/json", "x-pinory-app-connection": token }, body: JSON.stringify(body), signal: requestSignal });
   const value = await response.json();
-  if (!response.ok) { if (response.status === 410) invalidate(value.error); throw new Error(value.error ?? `HTTP ${response.status}`); }
+  if (!response.ok) {
+    if (response.status === 410 && retry) {
+      // Only an explicit rejection before dispatch is safe to retry. A failed
+      // write with an unknown outcome must never be sent twice.
+      if (token === connection.value.token) await waitForRecovery(recoverAppConnection(value.error));
+      if (token !== connection.value.token && value.code === "APP_CONNECTION_UNAVAILABLE") return api(route, body, requestSignal, false);
+    }
+    throw new Error(value.error ?? `HTTP ${response.status}`);
+  }
   return value;
 }
+function recoverAppConnection(reason?: string): Promise<boolean> {
+  if (recoveryTask) return recoveryTask;
+  if (!mounted || controller.signal.aborted || props.transition || invalidated.value) return Promise.resolve(false);
+  const previous = connection.value;
+  reconnecting.value = true;
+  error.value = reason ?? "";
+  recoveryTask = (async () => {
+    let retry = 500;
+    while (mounted && !controller.signal.aborted && !props.transition && !invalidated.value) {
+      try {
+        if (document.visibilityState === "hidden" || navigator.onLine === false) await waitForRetry(0);
+        if (!mounted || controller.signal.aborted || props.transition) return false;
+        const response = await fetch("/api/apps/open", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectId: props.projectId, key: previous.definition.key, resumeToken: previous.resumeToken }),
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]) });
+        const value = await response.json().catch(() => ({})) as AppConnection & { error?: string };
+        if (!response.ok) {
+          const message = value.error ?? `HTTP ${response.status}`;
+          if ([400, 404, 410].includes(response.status)) { invalidate(message); return false; }
+          throw new Error(message);
+        }
+        const replacement = value as AppConnection;
+        const release = () => { void fetch("/api/apps/close", { method: "POST", headers: { "Content-Type": "application/json", "x-pinory-app-connection": replacement.token }, body: "{}", keepalive: true, signal: AbortSignal.timeout(10_000) }).catch(() => {}); };
+        if (!mounted || controller.signal.aborted || props.transition || connection.value.token !== previous.token) { release(); return false; }
+        if (replacement.definition.key !== previous.definition.key ||
+          previous.revision !== undefined && replacement.revision !== previous.revision || replacement.sourceUrl !== previous.sourceUrl || replacement.assetUrl !== previous.assetUrl) {
+          release();
+          invalidate("应用已更新，请重载后继续");
+          return false;
+        }
+        connection.value = replacement;
+        bindBackHandler();
+        refreshHostContext();
+        eventStreamAbort?.abort();
+        error.value = "";
+        emit("connectionRecovered", previous, replacement);
+        return true;
+      } catch (caught) {
+        if (!mounted || controller.signal.aborted || props.transition || invalidated.value) return false;
+        error.value = caught instanceof Error ? caught.message : String(caught);
+        const jitter = 0.8 + Math.random() * 0.4;
+        await waitForRetry(Math.round(retry * jitter));
+        retry = Math.min(retry * 2, 15_000);
+      }
+    }
+    return false;
+  })().finally(() => { recoveryTask = undefined; });
+  return recoveryTask;
+}
 async function publishTools(signal?: AbortSignal) {
-  const tools = bridge!.getAppCapabilities()?.tools ? (await bridge!.listTools({}, { signal })).tools : [];
+  let tools: unknown[] = [];
+  try {
+    if (bridge!.getAppCapabilities()?.tools) tools = (await bridge!.listTools({}, { signal })).tools;
+    interfaceError.value = "";
+  } catch (caught) {
+    signal?.throwIfAborted();
+    if ((caught as { code?: number })?.code !== -32601) throw caught;
+    // A misdeclared UI interface is an App bug, not a network outage. Keep
+    // backend calls/notifications working and expose the specific diagnostic.
+    interfaceError.value = caught instanceof Error ? caught.message : String(caught);
+  }
   signal?.throwIfAborted();
-  await api("ui", { tools }, signal);
+  await api("ui", { tools, ...(modelContext ? { context: modelContext } : {}) }, signal);
 }
 async function openSharedFile(body: Record<string, unknown>, signal: AbortSignal) {
   if (!props.openFileHandoff) throw new Error("宿主暂不支持打开分享文件");
   await exitBrowserFullscreen();
   const result = await api("file-handoff", body, signal);
+  const token = connection.value.token;
   try {
     await props.openFileHandoff(result, signal);
     return result;
   } finally {
     // Use an independent request: the source may have been cancelled or closed.
-    void fetch("/api/apps/file-handoff", { method: "POST", headers: { "Content-Type": "application/json", "x-pinory-app-connection": props.connection.token },
+    void fetch("/api/apps/file-handoff", { method: "POST", headers: { "Content-Type": "application/json", "x-pinory-app-connection": token },
       body: JSON.stringify({ action: "release", handoffId: result.handoffId }), signal: AbortSignal.timeout(10_000) }).catch(() => {});
   }
 }
@@ -260,7 +392,10 @@ watch(() => [fileBridgeReady.value, props.fileDeliveries] as const, () => {
 }, { immediate: true });
 async function consume(event: AppHostEvent) {
   if (!bridge) return;
-  if (event.type === "invalidated") { invalidate("应用已停用或更新"); return; }
+  if (event.type === "invalidated") {
+    if (!props.transition) void recoverAppConnection("正在恢复应用连接…");
+    return;
+  }
   if (event.type === "notification") await bridge.notification(event.notification as any);
   if (event.type === "agent-work") { emit("agentWork", { ...event.work, projectId: props.projectId }); await bridge.notification({ method: "pinory/notifications/agent-work", params: event.work } as any); }
   if (event.type === "ui-call") {
@@ -275,48 +410,82 @@ async function watchEvents() {
   let expectedInvalidation = false;
   while (mounted && !invalidated.value && !expectedInvalidation) {
     const stream = new AbortController();
+    eventStreamAbort = stream;
+    const streamToken = connection.value.token;
+    let connectedAt: number | undefined;
     try {
-      await watchAppEventChannel({ token: props.connection.token, signal: AbortSignal.any([controller.signal, stream.signal]),
+      await watchAppEventChannel({ token: connection.value.token, signal: AbortSignal.any([controller.signal, stream.signal]),
         connected: async signal => {
           await publishTools(signal);
-          if (eventStreamConnected && props.connection.definition.connection !== "page") {
-            const resources = await api("mcp", { method: "resources/list", params: {} }, signal);
-            for (const resource of resources.resources) {
-              if (!resource.uri.startsWith("ui://")) await consume({ type: "notification", notification: { method: "notifications/resources/updated", params: { uri: resource.uri } } });
-            }
+          // Host/view connectivity and ordinary data requests are independent
+          // of the Agent's MCP transport, including while that transport retries.
+          if (eventStreamConnected || eventStreamNeedsRefresh) {
+            await bridge?.notification({ method: "pinory/notifications/data-changed", params: {} } as any);
           }
           eventStreamConnected = true;
+          eventStreamNeedsRefresh = false;
+          connectedAt = Date.now();
           signal.throwIfAborted();
-          error.value = ""; reconnecting.value = false; retry = 500;
+          error.value = ""; reconnecting.value = false;
         }, event: event => {
           if (event.type === "invalidated" && props.transition) expectedInvalidation = true;
           void consume(event).catch(caught => { error.value = String(caught); });
         } });
     } catch (caught) {
       if (!mounted || controller.signal.aborted || expectedInvalidation || props.transition) return;
-      if (caught instanceof AppEventUnavailable) { invalidate(caught.message); return; }
-      reconnecting.value = true; error.value = caught instanceof Error ? caught.message : String(caught);
+      eventStreamNeedsRefresh = true;
+      if (caught instanceof AppEventUnavailable) {
+        reconnecting.value = true;
+        await recoverAppConnection(caught.message);
+      } else {
+        reconnecting.value = true; error.value = caught instanceof Error ? caught.message : String(caught);
+      }
     } finally {
+      if (eventStreamAbort === stream) eventStreamAbort = undefined;
       stream.abort();
     }
-    if (expectedInvalidation || props.transition) return;
-    await new Promise<void>(resolve => { const done = () => { clearTimeout(timer); controller.signal.removeEventListener("abort", done); resolve(); }; const timer = setTimeout(done, retry); controller.signal.addEventListener("abort", done, { once: true }); });
-    retry = Math.min(retry * 2, 8000);
+    if (!mounted || controller.signal.aborted || invalidated.value || expectedInvalidation || props.transition) return;
+    if (connection.value.token !== streamToken) { retry = 500; continue; }
+    if (connectedAt !== undefined && Date.now() - connectedAt >= 30_000) retry = 500;
+    const jitter = 0.8 + Math.random() * 0.4;
+    await waitForRetry(Math.round(retry * jitter));
+    retry = Math.min(retry * 2, 15_000);
   }
 }
 let eventStreamStarted = false;
 let eventStreamConnected = false;
+let eventStreamNeedsRefresh = false;
 async function mount() {
-  capabilities.value = browserCapabilities(await api("platform", {action: "capabilities"}));
-  for (const name of props.connection.definition.hostCapabilities?.required ?? []) {
-    if (!capabilities.value.capabilities[name].available) throw new Error(`此应用需要 ${name}：${capabilities.value.capabilities[name].reason ?? "当前不可用"}`);
-  }
+  const startup = new AbortController();
+  const startupSignal = AbortSignal.any([controller.signal, startup.signal]);
+  // Workspace state is reactive; browser/bridge boundaries need plain JSON.
+  const initial = connection.value.startup ? json(connection.value.startup) as NonNullable<AppConnection["startup"]> : undefined;
+  // Startup inputs belong only to this mount, never to a reconnect or refresh.
+  delete connection.value.startup;
+  let resource: any;
+  try {
+    const ready = await Promise.all([
+      (initial ? Promise.resolve(initial.capabilities) : api("platform", {action: "capabilities"}, startupSignal)).then(value => {
+        const available = browserCapabilities(value);
+        for (const name of connection.value.definition.hostCapabilities?.required ?? []) {
+          if (!available.capabilities[name].available) throw new Error(`此应用需要 ${name}：${available.capabilities[name].reason ?? "当前不可用"}`);
+        }
+        return available;
+      }),
+      connection.value.definition.connection === "page" || connection.value.definition.uiSource === "entry"
+        ? (initial?.html !== undefined ? Promise.resolve({ html: initial.html }) : api("platform", {action: "page"}, startupSignal))
+          .then(value => ({ contents: [{ mimeType: "text/html;profile=mcp-app", text: value.html }] }))
+        : api("mcp", { method: "resources/read", params: { uri: connection.value.definition.resourceUri } }, startupSignal)
+    ]);
+    controller.signal.throwIfAborted();
+    capabilities.value = ready[0]; resource = ready[1];
+  } catch (error) { startup.abort(); throw error; }
   bridge = new AppBridge(null, { name: "Pinory", version: "0.1.0" }, { serverTools: {}, serverResources: {}, message: { text: {}, resourceLink: {} }, updateModelContext: { text: {}, structuredContent: {} } }, { hostContext: hostContext() });
   bridge.oncalltool = async (params, extra) => {
     const args = params.arguments ?? {}, signal = AbortSignal.any([controller.signal, extra.mcpReq.signal]);
     const result = (value: any) => ({content: [], structuredContent: value});
     if (params.name === "pinory.platform.capabilities") return result(browserCapabilities(await api("platform", {action:"capabilities"}, signal)));
-    if (params.name === "pinory.navigation.backState") { appBackStates.value[props.connection.token] = args.canGoBack === true; return result({}); }
+    if (params.name === "pinory.navigation.backState") { appBackStates.value[connection.value.token] = args.canGoBack === true; return result({}); }
     if (params.name === "pinory.navigation.open") { if (!props.openTarget) throw new Error("此界面不能打开其它应用"); await props.openTarget(args as AppOpenTarget); return result({}); }
     if (params.name === "pinory.navigation.agent") { if (!props.openAgent) throw new Error("此界面不能打开 Agent"); await exitBrowserFullscreen(); await props.openAgent(typeof args.sessionId === "string" ? args.sessionId : undefined); return result({}); }
     if (params.name.startsWith("pinory.launch.")) return result(params.name === "pinory.launch.get" ? await api("platform", {action:"launch"}, signal) : await showLaunch(params.name === "pinory.launch.install" ? "install" : "share"));
@@ -377,7 +546,7 @@ async function mount() {
         };
         if (signal.aborted) { onAbort(); return; }
         signal.addEventListener("abort", onAbort, { once: true });
-        emit("shareFile", { requestId, sourceKey: props.connection.definition.key, file: promptFile,
+        emit("shareFile", { requestId, sourceKey: connection.value.definition.key, file: promptFile,
           targets: targetsResult.targets, resolve: finish });
       });
       if (!targetKey) return { content: [], structuredContent: { cancelled: true } };
@@ -409,7 +578,7 @@ async function mount() {
   };
   bridge.onreadresource = (params, extra) => api("mcp", { method: "resources/read", params }, extra.mcpReq.signal);
   bridge.onlistresources = (params, extra) => api("mcp", { method: "resources/list", params }, extra.mcpReq.signal);
-  bridge.onupdatemodelcontext = async (params, extra) => { const data = params.structuredContent as Record<string, unknown> | undefined; emit("dirty", Boolean(data?.dirty)); await api("ui", { context: params }, extra.mcpReq.signal); return {}; };
+  bridge.onupdatemodelcontext = async (params, extra) => { modelContext = params; const data = params.structuredContent as Record<string, unknown> | undefined; emit("dirty", Boolean(data?.dirty)); await api("ui", { context: params }, extra.mcpReq.signal); return {}; };
   bridge.onmessage = async (params, extra) => {
     const text = params.content.map(item => item.type === "text" ? item.text : item.type === "resource_link" ? item.uri : "").filter(Boolean).join("\n");
 
@@ -424,6 +593,8 @@ async function mount() {
   };
   bridge.setNotificationHandler("notifications/tools/list_changed", () => { void publishTools().catch(caught => { error.value = String(caught); }); });
   bridge.oninitialized = () => {
+    uiInitialized = true;
+    preconnectWhenReady();
     fileBridgeReady.value = true;
     lifecycleReady = props.runtime !== undefined;
     refreshHostContext();
@@ -433,14 +604,13 @@ async function mount() {
     void watchEvents();
   };
   await bridge.connect(new PostMessageTransport(frame.value!.contentWindow!, frame.value!.contentWindow!));
-  const resource = props.connection.definition.connection === "page"
-    ? { contents: [{ mimeType: "text/html;profile=mcp-app", text: (await api("platform", {action:"page"})).html }] }
-    : await api("mcp", { method: "resources/read", params: { uri: props.connection.definition.resourceUri } });
+  controller.signal.throwIfAborted();
   const content = resource.contents.find((item: any) => item.mimeType === "text/html;profile=mcp-app" && typeof item.text === "string");
   if (!content) throw new Error("MCP App UI resource is not HTML");
-  frame.value!.srcdoc = renderAppResource(content.text, new URL(props.connection.assetUrl, location.origin).href, content._meta?.ui,
-    new URL(props.connection.sourceUrl, location.origin).href);
-  if (props.connection.definition.connection === "page") { emit("ready"); void watchEvents(); }
+  frameHasContent = true;
+  frame.value!.srcdoc = renderAppResource(content.text, new URL(connection.value.assetUrl, location.origin).href, content._meta?.ui,
+    new URL(connection.value.sourceUrl, location.origin).href);
+  if (connection.value.definition.connection === "page") { emit("ready"); void watchEvents(); }
 }
 watch(() => [props.dark, props.active, props.overlayOpen, props.menuOpen, props.navigation, props.refreshKey, props.sessionId, props.sessionPending, props.platform, props.presentation, props.mobileImmersive], refreshHostContext, { deep: true });
 watch(() => props.unavailable, value => { if (value && !invalidated.value && !props.transition) invalidate("应用已停用或更新"); });
@@ -451,18 +621,21 @@ onMounted(() => {
   const stopKeyboard = observeHostKeyboard(frame.value!, update);
   update();
   document.addEventListener("fullscreenchange", onFullscreenChange);
+  const resume = () => { if (document.visibilityState !== "hidden") eventStreamAbort?.abort(); };
+  document.addEventListener("visibilitychange", resume); window.addEventListener("online", resume); window.addEventListener("pageshow", resume);
   const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(update);
   if (hostSurface.value) observer?.observe(hostSurface.value);
   if (frame.value) observer?.observe(frame.value);
-  removeHostListeners = () => { stopKeyboard(); observer?.disconnect(); document.removeEventListener("fullscreenchange", onFullscreenChange); };
+  removeHostListeners = () => { stopKeyboard(); observer?.disconnect(); document.removeEventListener("fullscreenchange", onFullscreenChange); document.removeEventListener("visibilitychange", resume); window.removeEventListener("online", resume); window.removeEventListener("pageshow", resume); };
   void mount().catch(caught => {
+    if (!mounted || controller.signal.aborted) return;
     error.value = caught instanceof Error ? caught.message : String(caught);
     fileBridgeError.value = new Error(`目标应用打开失败：${error.value}`);
     for (const delivery of [...(props.fileDeliveries ?? [])]) delivery.complete(fileBridgeError.value);
   });
 });
 onBeforeUnmount(() => {
-  removeBackHandler();
+  removeBackHandler?.();
   for (const delivery of [...(props.fileDeliveries ?? [])]) delivery.complete(new Error("目标应用已关闭，文件未交付"));
   mounted = false; removeHostListeners?.(); removeHostListeners = undefined; void exitBrowserFullscreen(); controller.abort();
   if (bridge) void teardownRuntime().then(() => bridge?.close());

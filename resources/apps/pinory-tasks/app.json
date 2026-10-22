@@ -13,6 +13,7 @@
       "label": "任务",
       "icon": "app",
       "entry": "./ui/dist/index.html",
+      "uiSource": "entry",
       "instanceScope": "project",
       "server": "main",
       "resourceUri": "ui://pinory-tasks/main.html",
@@ -78,6 +79,7 @@
     }
   },
   "runtimeEntries": [],
+  "serverApis": { "tasks": { "entry": "./runtime/http.ts", "handler": "handleTasksHttp", "transport": "http" } },
   "mcp": {
     "servers": {
       "main": {

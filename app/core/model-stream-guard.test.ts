@@ -16,6 +16,7 @@ import {
 } from "@earendil-works/pi-ai";
 import {
   createModelStreamGuard,
+  emptyModelResponseError,
   incompleteResponsesStreamError,
   projectToolTranscript,
   stripResponsesReasoningStatus
@@ -25,6 +26,7 @@ import { streamSimple as streamOpenAICompletions } from "@earendil-works/pi-ai/a
 import { flushModelStreamDiagnostics } from "./model-stream-diagnostics.ts";
 import { onSessionRuntimeEvent } from "./session-events.ts";
 import { hostStateDir } from "./paths.ts";
+import { isRetryableAssistantError } from "@earendil-works/pi-ai/compat";
 
 test("request diagnostics forward native callbacks and persist timing and usage without payload text", async () => {
   const sessionId = `timeline-${crypto.randomUUID()}`;
@@ -157,12 +159,25 @@ test("preserves aborted streams", async () => {
 
 test("preserves normal non-Responses completions", async () => {
   const source = createEventStream([
-    { type: "done", reason: "stop", message: createMessage({ content: [], totalTokens: 0, api: "openai-completions" }) }
+    { type: "done", reason: "stop", message: createMessage({ content: [{ type: "text", text: "done" }], totalTokens: 0, api: "openai-completions" }) }
   ]);
   const guarded = createModelStreamGuard(async () => source);
   const result = await guarded(completionsModel(), context, {});
 
   assert.equal((await result.result()).stopReason, "stop");
+});
+
+test("empty zero-usage completions become visible errors recognized by Pi native retry", async () => {
+  for (const api of ["openai-responses", "openai-completions", "anthropic-messages", "google-generative-ai"]) {
+    for (const content of [[], [{ type: "text" as const, text: " \n" }]]) {
+      const message = createMessage({ content, totalTokens: 0, api });
+      const events = await collectGuardedEvents(createModel(api), [{ type: "done", reason: "stop", message }]);
+      const terminal = events.at(-1) as Extract<AssistantMessageEvent, { type: "error" }>;
+      assert.equal(terminal.type, "error");
+      assert.equal(terminal.error.errorMessage, emptyModelResponseError);
+      assert.equal(isRetryableAssistantError(terminal.error), true);
+    }
+  }
 });
 
 test("removes output-only status from replayed Responses reasoning items", () => {

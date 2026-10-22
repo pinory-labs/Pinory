@@ -24,7 +24,7 @@ import { canAccessExecutionDirectory } from "./security/directory-access.ts";
 import { prepareExtensionCommand } from "./extension-environment.ts";
 import { readRuntimeEnvironment } from "./plugin-manifest.ts";
 
-export type ExtensionServiceWorker = { rpc: import("./security/worker-rpc.ts").WorkerRpc; url?: string; pid: number | undefined; retain?: () => () => void; start: () => Promise<void>; stop: (reason: "reload" | "shutdown") => Promise<void> };
+export type ExtensionServiceWorker = { rpc: import("./security/worker-rpc.ts").WorkerRpc; pid: number | undefined; retain?: () => () => void; start: () => Promise<void>; stop: (reason: "reload" | "shutdown") => Promise<void> };
 
 export async function createExtensionServiceWorker(options: {
   extensionKind?: ExtensionKind; projectDir: string; pluginId: string; serviceId: string; entryPath: string; pluginPath: string;
@@ -38,7 +38,7 @@ export async function createExtensionServiceWorker(options: {
 }): Promise<ExtensionServiceWorker> {
   const { projectDir, pluginId, serviceId } = options;
   const extensionKind = options.extensionKind ?? "plugin";
-  const resource = discoverExtensionResources({ cwd: projectDir, agentDir, includeDisabled: true }).find(item => item.kind === extensionKind && pathKey(item.path) === pathKey(options.pluginPath));
+  const resource = discoverExtensionResources({ cwd: projectDir, agentDir, kind: extensionKind, includeDisabled: true }).find(item => pathKey(item.path) === pathKey(options.pluginPath));
   if (!resource?.enabled || resource.error) throw new Error("Extension service is unavailable");
   const pluginManifest = resource.manifest;
   const installationScope = resource.scope;
@@ -160,6 +160,7 @@ export async function createExtensionServiceWorker(options: {
       return await withSecurityContext({ ...context, signal }, async () => {
       if (controller.signal.aborted) throw new Error("Plugin worker is stopping");
       switch (method) {
+        case "extensions.notifyDataChanged": return await host.extensions.notifyDataChanged();
         case "platform.capabilities": return await host.capabilities();
         case "activity.update": return await host.activity.update(value.item, value.cancellationId ? {onCancel: async () => { await worker.rpc.call("activity.stop", {id:value.cancellationId}); }} : undefined);
         case "activity.list": return await host.activity.list();
@@ -284,9 +285,8 @@ export async function createExtensionServiceWorker(options: {
     const entryRelative = relative(options.pluginPath, options.entryPath);
     if (!isSameOrInsideDirectory(options.pluginPath, options.entryPath)) throw new Error("Plugin entry must remain inside its approved code directory");
     const releaseStartup = options.localModule && !managedModule && worker instanceof LocalExtensionWorker ? worker.retain() : undefined;
-    let initialized: any;
     try {
-      initialized = await worker.rpc.call("extension.init", {
+      await worker.rpc.call("extension.init", {
         projectDir: plan.projectDir, localModule: options.localModule, managedModule, moduleRuntime: options.localModule || managedModule,
         extensionKind, pluginId, serviceId, pluginPath: plan.pluginPath, data: workerData,
         entryPath: plan.pluginPath !== options.pluginPath ? `${plan.pluginPath}/${entryRelative.replaceAll("\\", "/")}` : options.entryPath,
@@ -297,7 +297,6 @@ export async function createExtensionServiceWorker(options: {
     } finally { releaseStartup?.(); }
     return {
       rpc: worker.rpc,
-      url: initialized?.url,
       get pid() { return worker.pid; },
       retain: () => worker instanceof LocalExtensionWorker ? worker.retain() : () => {},
       start: () => worker.rpc.call("extension.start"),

@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { appView, getAppConnection } from "../core/apps/service.ts";
+import { readFileSync } from "node:fs";
+import { AppUnavailable, getAppConnection } from "../core/apps/service.ts";
 import { createAppLaunch, resolveAppLaunch, appLaunchIcon } from "../core/apps/launch.ts";
 import { platformCapabilities } from "../core/platform-capabilities.ts";
 import { listPlatformActivity, updatePlatformActivity, markPlatformActivityRead, cancelPlatformActivity, setPlatformReminders, platformRemindersEnabled } from "../core/platform-activity.ts";
@@ -10,6 +11,7 @@ export async function handlePlatformApi(options: Options) {
   const {request, response, url} = options;
   if (!["/api/apps/platform", "/api/apps/activity", "/api/apps/launch-resolve"].includes(url.pathname)) return false;
   const json = (code: number, value: unknown) => { response.writeHead(code, {"Content-Type": "application/json; charset=utf-8", "Cache-Control":"no-store"}); response.end(JSON.stringify(value)); };
+  let admitted = false;
   try {
     if (request.method === "GET" && url.pathname === "/api/apps/launch-resolve") {
       const {launch} = resolveAppLaunch(url.searchParams.get("id") ?? "", options.findProject); json(200, launch); return true;
@@ -32,7 +34,8 @@ export async function handlePlatformApi(options: Options) {
     }
     const token = request.headers["x-pinory-app-connection"];
     const connection = getAppConnection(typeof token === "string" ? token : "");
-    const definition = appView(connection.id).definition;
+    admitted = true;
+    const definition = connection.view.definition;
     const owner: PlatformOwner = {projectId: connection.projectId, kind:"app", packageId: connection.packageId};
     const signal = new AbortController(); response.once("close", () => signal.abort());
     const combined = AbortSignal.any([signal.signal, connection.controller.signal]);
@@ -41,7 +44,7 @@ export async function handlePlatformApi(options: Options) {
       json(200, value);
     }
     else if (body.action === "launch") json(200, createAppLaunch(connection.projectId, connection.projectDir, connection.key));
-    else if (body.action === "page") { const view = appView(connection.id); const {readFileSync} = await import("node:fs"); if (definition.connection !== "page") throw new Error("不是普通页面"); json(200, {html: readFileSync(view.entryPath, "utf8")}); }
+    else if (body.action === "page") { if (definition.connection !== "page" && definition.uiSource !== "entry") throw new Error("应用界面需要从 MCP 资源读取"); json(200, {html: readFileSync(connection.view.entryPath, "utf8")}); }
     else if (body.action === "files") json(200, await appProjectFiles({projectDir: connection.projectDir, definition, action: body.operation, path:body.path, contentBase64:body.contentBase64, expectedVersion:body.expectedVersion}, combined));
     else if (body.action === "activity.update") {
       if (!body.item || typeof body.item !== "object") throw new Error("工作状态不正确");
@@ -55,7 +58,8 @@ export async function handlePlatformApi(options: Options) {
     else if (body.action === "activity.read") json(200, markPlatformActivityRead(String(body.key), owner));
     else if (body.action === "activity.cancel") { await cancelPlatformActivity(String(body.key),owner); json(200,{}); }
     else throw new Error("不支持的平台操作");
-  } catch (error) { json(400, {error: error instanceof Error ? error.message : String(error)}); }
+  } catch (error) { json(error instanceof AppUnavailable ? 410 : 400, {error: error instanceof Error ? error.message : String(error),
+    ...(error instanceof AppUnavailable && !admitted ? { code: "APP_CONNECTION_UNAVAILABLE" } : {}) }); }
   return true;
 }
 export function handleLaunchMetadata(options: Omit<Options, "readBody">) {

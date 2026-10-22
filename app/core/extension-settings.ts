@@ -57,13 +57,14 @@ export function diffConfig(base: Record<string, JsonValue>, target: Record<strin
   }
   return result;
 }
-export function readExtensionConfigState(projectDir: string, agentDir: string, namespace: ExtensionNamespace, id: string, schema?: unknown, projectOnly = false): ExtensionConfigState<JsonValue> {
+export function readExtensionConfigState(projectDir: string, agentDir: string, namespace: ExtensionNamespace, id: string, schema?: unknown, projectOnly = false,
+  documents?: { global: Record<string, unknown>; project: Record<string, unknown> }): ExtensionConfigState<JsonValue> {
   const globalSettingsPath = join(agentDir, "settings.json"), projectSettingsPath = join(projectDir, ".pi", "settings.json");
-  const config = (path: string) => {
-    const value = extensionEntry(readSettingsRecord(path), namespace, id).config;
+  const config = (path: string, document?: Record<string, unknown>) => {
+    const value = extensionEntry(document ?? readSettingsRecord(path), namespace, id).config;
     return isSettingsRecord(value) ? value as Record<string, JsonValue> : {};
   };
-  const system = configDefaults(schema), global = projectOnly ? {} : config(globalSettingsPath), project = config(projectSettingsPath);
+  const system = configDefaults(schema), global = projectOnly ? {} : config(globalSettingsPath, documents?.global), project = config(projectSettingsPath, documents?.project);
   const globalEffective = mergeConfig(system, global);
   return { system, global, project, globalEffective, effective: mergeConfig(globalEffective, project), globalSettingsPath, projectSettingsPath };
 }

@@ -72,7 +72,7 @@ try {
     response.writeHead(200, { 'content-type': file.endsWith('.css') ? 'text/css' : 'text/javascript' }).end(readFileSync(file));
   });
   await new Promise(done => server.listen(0, '127.0.0.1', done)); origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch({ headless: true }); page = await browser.newPage({ viewport });
+  browser = await chromium.launch({ headless: true, ...(process.env.PINORY_BROWSER_QA_EXECUTABLE ? { executablePath: process.env.PINORY_BROWSER_QA_EXECUTABLE } : {}) }); page = await browser.newPage({ viewport });
   page.on('pageerror', error => report.pageErrors.push({ type: error.name }));
   page.on('response', response => { if (response.status() >= 400) report.resourceFailures.push({ status: response.status(), route: new URL(response.url()).pathname }); });
   await page.goto(origin); await page.waitForFunction(() => window.fixture);

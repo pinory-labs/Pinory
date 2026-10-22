@@ -11,7 +11,7 @@ export async function createNetworkMcpClient(config: UiMcpServerConfig, customFe
     const { modernMcpClient, modernMcpConnection } = await import("./mcp-modern-client.ts");
     const transport = new StreamableHTTPClientTransport(new URL(config.url!), { fetch: customFetch, requestInit: { headers: config.headers },
       reconnectionOptions: { maxRetries: 0, maxReconnectionDelay: 0, initialReconnectionDelay: 0, reconnectionDelayGrowFactor: 1 } });
-    return modernMcpConnection(modernMcpClient(config.connectionTimeoutMs), transport);
+    return modernMcpConnection(await modernMcpClient(config.connectionTimeoutMs), transport);
   }
 
   if (config.transport !== "sse") {

@@ -10,6 +10,7 @@
     "label": "磁盘清理",
     "icon": "folder",
     "entry": "./ui/dist/index.html",
+    "uiSource": "entry",
     "instanceScope": "project",
     "server": "main",
     "resourceUri": "ui://pinory-disk-cleaner/main.html",
@@ -19,5 +20,6 @@
   "configSchema": { "type": "object", "additionalProperties": false, "properties": {} },
   "uiHints": {},
   "runtimeEntries": [],
+  "serverApis": { "cleaner": { "entry": "./runtime/http.ts", "handler": "handleCleanerHttp", "transport": "http" } },
   "mcp": { "servers": { "main": { "transport": "streamable-http", "protocolVersion": "2026-07-28", "entry": "./runtime/service.ts", "handler": "handleMcp" } } }
 }

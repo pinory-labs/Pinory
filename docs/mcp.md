@@ -124,13 +124,13 @@ Pinory 只读取标准 `mcp.servers` 结构：
 
 ## 客户端与协议
 
-MCP 的协议版本用日期表示，例如 `2026-07-28`；TypeScript SDK 的 `2.x` 是客户端库的版本号，两者不是同一编号。当前安装的官方 v2 客户端是 `@modelcontextprotocol/client` **2.3.0**，v1 兼容库是 `@modelcontextprotocol/sdk` **1.32.0**。接入 v2 客户端不代表宿主已经实现协议的全部交互。
+MCP 的协议版本用日期表示，例如 `2026-07-28`；TypeScript SDK 的 `2.x` 是客户端库的版本号，两者不是同一编号。当前安装的官方 v2 客户端是 `@modelcontextprotocol/client` **2.3.1**，v1 兼容库是 `@modelcontextprotocol/sdk` **1.32.0**。接入 v2 客户端不代表宿主已经实现协议的全部交互。
 
 默认 `stdio` 和 `streamable-http` 使用 Pi 1.0 的 `@earendil-works/pi-mcp` 独立客户端，由宿主 coordinator 管理懒连接、共享和回收。默认协议为 2025-11-25，不加载 Pi 会话启动时自动连接所有 server 的扩展。
 
 当前基础工具接入覆盖五个协议日期：`2024-11-05`、`2025-03-26`、`2025-06-18`、`2025-11-25` 和 `2026-07-28`。前四个使用 Pi 客户端协商，最后一个显式选择官方 SDK2 分支。这个范围不是对任意未来协议或每个版本所有可选功能的兼容承诺。
 
-需要新协议时，在插件 manifest 的 `mcp.servers.<server>` 中显式设置 `"protocolVersion": "2026-07-28"`，按需加载官方 `@modelcontextprotocol/client` 2.3.0。例如支持该协议的 HTTP server 可以声明：
+需要新协议时，在插件 manifest 的 `mcp.servers.<server>` 中显式设置 `"protocolVersion": "2026-07-28"`，按需加载官方 `@modelcontextprotocol/client` 2.3.1。例如支持该协议的 HTTP server 可以声明：
 
 ```json
 {

@@ -141,6 +141,32 @@ export function buildAssistantTurnProcessLayout(entries: readonly AssistantTurnD
   };
 }
 
+/** Select the whole final answer, rather than the first stored tool iteration. */
+export function assistantFinalReplyBlocks(items: readonly AssistantDisplayItem[]): ChatMessageBlock[] {
+  let lastProcessIndex = -1;
+  items.forEach((item, index) => {
+    if (isProcessItem(item)) lastProcessIndex = index;
+  });
+  const explicitFinalIndex = items.findIndex((item, index) => (
+    index > lastProcessIndex
+      && item.kind === "block"
+      && item.block.type === "text"
+      && item.block.phase === "final_answer"
+  ));
+  const startIndex = explicitFinalIndex >= 0 ? explicitFinalIndex : lastProcessIndex + 1;
+  const selected = items.slice(startIndex).flatMap((item) => {
+    if (item.kind !== "block") return [];
+    if (item.block.type === "text" && item.block.phase === "commentary") return [];
+    return [item.block];
+  });
+  if (selected.length > 0) return selected;
+  return items.flatMap((item) => item.kind === "block" ? [item.block] : []);
+}
+
+export function assistantConversationPartCount(items: readonly AssistantDisplayItem[]): number {
+  return Math.max(items.length, 1);
+}
+
 const unboundableToolNames = new Set([
   "ask_user",
   "ask_user_question",

@@ -196,7 +196,8 @@ export class ExecutionRunner {
         writableMounts: mergeMounts([...(request.writableMounts ?? []), ...data.writableMounts]) };
     }
     const env = buildEnvironment(request.env, constraints.allowedEnvironment, backend);
-    const command = prepareCommand(request, backend, cwd, constraints, requestId);
+    const command = await prepareCommand(request, backend, cwd, constraints, requestId);
+    request.signal?.throwIfAborted();
     const startedAt = Date.now();
     let child: ChildProcessWithoutNullStreams;
     let processPid: number | undefined;
@@ -351,15 +352,15 @@ function isSecretEnvironmentName(name: string): boolean {
   return /(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH)/i.test(name) || /PINORY.*BROKER/i.test(name);
 }
 
-function prepareCommand(
+async function prepareCommand(
   request: CommandExecutionRequest,
   backend: RunnerBackend,
   cwd: string | undefined,
   constraints: ExecutionConstraints,
   requestId: string
-): PreparedCommand {
+): Promise<PreparedCommand> {
   if (backend === "container") return prepareContainerCommand(request, cwd, constraints, requestId);
-  const command = request.shell ? prepareShellCommand(request) : {
+  const command = request.shell ? await prepareShellCommand(request) : {
     executable: request.executable,
     arguments: request.arguments ?? [],
     stdin: request.stdin
@@ -395,8 +396,8 @@ function prepareCommand(
   };
 }
 
-function prepareShellCommand(request: CommandExecutionRequest): Pick<PreparedCommand, "executable" | "arguments" | "stdin"> {
-  const config = getPinoryShellConfig();
+async function prepareShellCommand(request: CommandExecutionRequest): Promise<Pick<PreparedCommand, "executable" | "arguments" | "stdin">> {
+  const config = await getPinoryShellConfig();
   const commandText = [request.executable, ...(request.arguments ?? [])].join(" ");
   if (config.commandTransport === "stdin") {
     return { executable: config.shell, arguments: config.args, stdin: commandText };

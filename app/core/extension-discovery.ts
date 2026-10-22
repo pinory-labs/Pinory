@@ -1,8 +1,7 @@
-import { discoverPluginResources } from "./plugin-discovery.ts";
-import { readPluginManifest, parseExtensionManifest } from "./plugin-manifest.ts";
+import { discoverPluginResourcesWithManifests } from "./plugin-discovery.ts";
 import { discoverAppResources } from "./apps/registry.ts";
 import { extensionEntry, readExtensionConfigState, readSettingsRecord } from "./extension-settings.ts";
-import { join, basename, extname } from "node:path";
+import { join } from "node:path";
 import type { UiExtensionManifest } from "./types.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
 import type { ExtensionInstallationScope } from "../shared/extension-scope.ts";
@@ -11,15 +10,8 @@ export type ExtensionResource = { kind: ExtensionKind; path: string; scope: Exte
 
 export function discoverExtensionResources(options: { cwd: string; agentDir: string; kind?: ExtensionKind; includeDisabled?: boolean; tolerateInvalid?: boolean }): ExtensionResource[] {
   // Runtime lookups already know their kind; avoid loading unrelated package manifests.
-  const plugins = options.kind === "app" ? [] : discoverPluginResources(options).flatMap(resource => {
-    try { return [{ ...resource, kind: "plugin" as const, manifest: readPluginManifest(resource.path) }]; }
-    catch (error) {
-      if (!options.tolerateInvalid) throw error;
-      return [{ ...resource, kind: "plugin" as const, enabled: false,
-        error: resource.error ?? (error instanceof Error ? error.message : String(error)),
-        manifest: parseExtensionManifest({ id: basename(resource.path, extname(resource.path)) }, resource.path, "plugin") }];
-    }
-  });
+  const plugins = options.kind === "app" ? [] : discoverPluginResourcesWithManifests(options)
+    .map(resource => ({ ...resource, kind: "plugin" as const }));
   if (options.kind === "plugin") return plugins;
   const globalSettings = readSettingsRecord(join(options.agentDir, "settings.json"));
   const projectSettings = readSettingsRecord(join(options.cwd, ".pi", "settings.json"));

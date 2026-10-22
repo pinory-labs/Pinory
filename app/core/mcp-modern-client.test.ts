@@ -5,6 +5,24 @@ import { createNetworkMcpClient } from "./mcp-network-client.ts";
 import { modernMcpConnection } from "./mcp-modern-client.ts";
 import { setImmediate as nextTurn } from "node:timers/promises";
 
+for (const advertised of [undefined, ["2025-11-25"]]) {
+  test(`pinned App MCP rejects ${advertised ? "old discovery versions" : "legacy-only service"} without fallback or tool calls`, async () => {
+    const methods: string[] = [];
+    const connection = await createNetworkMcpClient({ transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://fixture/mcp", connectionTimeoutMs: 1000 }, async (input, init) => {
+      const request = new Request(input, init);
+      const message = await request.json() as { id: string; method: string };
+      methods.push(message.method);
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...(advertised
+        ? { result: { resultType: "complete", supportedVersions: advertised, capabilities: { tools: {} } } }
+        : { error: { code: -32601, message: "Legacy server has no server/discover" } }) }), { headers: { "content-type": "application/json" } });
+    });
+    try {
+      await assert.rejects(connection.connect(), /version|negotiat|legacy|discover/i);
+      assert.deepEqual(methods, ["server/discover"]);
+    } finally { await connection.close(); }
+  });
+}
+
 async function fixture(options: { resources?: boolean; subscribe?: boolean; brokenTools?: boolean } = {}) {
   const methods: string[] = [];
   const handler = createMcpHandler(() => {

@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { mkdirSync } from "node:fs";
 import { z } from "zod/v4";
 import { createAppServer, appResult, type AppMcpContext } from "../../../extension-runtime/app-server.ts";
+import { notifyAppDataChanged } from "../../../extension-runtime/app-data-changed.ts";
 import { handleTaskServerApi } from "./lib/server-api.ts";
 import { dataDir } from "./lib/task-domain.ts";
 import { heartbeatSettingsPatchSchema } from "./lib/task-settings.ts";
@@ -19,6 +20,7 @@ export async function handleMcp(request: Request, context: AppMcpContext): Promi
     const resourceUri = "ui://pinory-tasks/main.html";
     server = createAppServer({ name: "pinory-tasks", resourceUri, htmlPath: join(import.meta.dirname, "../ui/dist/index.html"),
       stateUri: "tasks://project/state", readState: () => call({ action: "read-config" }), watchPaths: [dataDir(context.projectDir), join(context.projectDir, ".pi/settings.json")],
+      notifyChanged: () => notifyAppDataChanged("pinory-tasks", context.projectDir),
       configure(mcp, changed) {
         const ui = { ui: { resourceUri } };
         mcp.registerTool("tasks.read", { description: "Read tasks, schedules, heartbeat and recent runs in this project", inputSchema: z.object({}), _meta: ui, annotations: { readOnlyHint: true } }, async () => appResult(await call({ action: "read-config" })));

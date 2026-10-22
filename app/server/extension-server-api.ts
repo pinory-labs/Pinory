@@ -86,7 +86,7 @@ function serverApiExecutionContext(options: {
 }
 
 function findExtensionServerApi(projectDir: string, id: string, apiId: string, kind: "app" | "plugin") {
-  const resource = discoverExtensionResources({ cwd: projectDir, agentDir, includeDisabled: true }).find(item => item.kind === kind && item.manifest.id === id);
+  const resource = discoverExtensionResources({ cwd: projectDir, agentDir, kind, includeDisabled: true }).find(item => item.manifest.id === id);
   if (!resource || !resource.enabled || resource.error) throw new Error("Extension unavailable" + ': ' + kind + ':' + id);
   const manifest = resource.manifest;
   const api = manifest.serverApis[apiId];

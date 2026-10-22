@@ -41,6 +41,9 @@ export function upgradeAppEvents(request: IncomingMessage, socket: Duplex, head:
         try {
           if (token) getAppConnection(token);
           alive = false; ws.ping();
+          // Browser JavaScript cannot observe WebSocket control pings. A small
+          // application heartbeat lets it detect a silently stalled proxy too.
+          if (token) send({ type: "heartbeat" });
         } catch { send({ type: "unavailable", message: "应用已更新或停用，请重新打开" }); ws.close(4004, "app-unavailable"); }
       }, 25_000);
       heartbeat.unref(); handshake.unref();

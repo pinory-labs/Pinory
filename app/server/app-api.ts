@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { handlePlatformApi } from "./platform-api.ts";
+import { platformCapabilities } from "../core/platform-capabilities.ts";
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { resolveExtensionPanelAsset } from "../core/extension-assets.ts";
@@ -8,11 +9,11 @@ import { resolveExtensionPanelEntry, resolveExtensionRuntimeEntry } from "../cor
 import { runExtensionConfigPanelProcess } from "../core/extension-config-panel.ts";
 import { agentDir } from "../core/paths.ts";
 import { isSettingsRecord } from "../core/extension-settings.ts";
-import { AppUnavailable, appMcp, notifyApp, appView, closeAppConnection, disconnectAppUi, getAppAssetCapability, getAppConnection, getAppConnectionById, invalidateAppConnections, openAppConnection, subscribeApp } from "../core/apps/service.ts";
+import { AppConnectionBusy, AppUnavailable, appMcp, notifyApp, appView, closeAppConnection, disconnectAppUi, getAppAssetCapability, getAppConnection, getAppConnectionById, invalidateAppConnections, openAppConnection, subscribeApp } from "../core/apps/service.ts";
 import { startExtensionWork, readExtensionWork, cancelExtensionWork, captureExtensionOrigin, releaseExtensionOrigin } from "../core/extension-ai.ts";
 import { callExtensionServerApi, callExtensionHttpApi } from "./extension-server-api.ts";
 import { appVisibleMcpTool } from "../shared/mcp-policy.ts";
-import { appDiagnostics, reloadAppInstance, beginAppOperation } from "../core/apps/service.ts";
+import { appDiagnostics, reloadAppInstance, beginAppOperation, waitForAppPreconnect } from "../core/apps/service.ts";
 import { consumeFileHandoff, createFileHandoff, fileHandoffTargets, openFileHandoff, releaseFileHandoff } from "../core/apps/file-handoffs.ts";
 
 export type AppPackageChange = { projectDir: string; packageId: string; path: string; scope: "project" | "global" };
@@ -49,17 +50,23 @@ export async function handleAppApi(options: {
       ...(compressed ? { "Content-Encoding": "gzip", "Content-Length": compressed.length } : { "Content-Length": body.length }) });
     response.end(compressed ?? body);
   };
+  let admitted = false;
   try {
     const http = url.pathname.match(/^\/api\/apps\/view\/([^/]+)\/_api\/([^/]+)$/);
     if (http) {
       response.setHeader("Access-Control-Allow-Origin", "*");
       const connection = getAppConnectionById(http[1]!);
-      const definition = appView(connection.id).definition;
-      await callExtensionHttpApi({ projectDir: connection.projectDir, extensionKind: "app", extensionId: connection.packageId,
-        apiId: decodeURIComponent(http[2]!), request, response, url,
-        signal: connection.controller.signal,
-        boundary: { dataScopes: definition.dataScopes },
-        onResourcesChanged: () => options.onResourcesChanged?.({ id: connection.projectId, path: connection.projectDir }) ?? Promise.resolve() });
+      const definition = connection.view.definition;
+      const done = beginAppOperation(connection.token, "http");
+      admitted = true;
+      try {
+        await callExtensionHttpApi({ projectDir: connection.projectDir, extensionKind: "app", extensionId: connection.packageId,
+          apiId: decodeURIComponent(http[2]!), request, response, url,
+          signal: connection.controller.signal,
+          boundary: { dataScopes: definition.dataScopes },
+          onResourcesChanged: () => options.onResourcesChanged?.({ id: connection.projectId, path: connection.projectDir }) ?? Promise.resolve() });
+        done(response.statusCode >= 400 ? "failed" : "succeeded");
+      } catch (error) { done(connection.controller.signal.aborted ? "cancelled" : "failed"); throw error; }
       return true;
     }
     const cachedAsset = url.pathname.match(/^\/api\/apps\/assets\/([A-Za-z0-9_-]{32,64})\/(.*)$/);
@@ -141,6 +148,10 @@ export async function handleAppApi(options: {
     }
     if (request.method !== "POST") { json(405, { error: "Method not allowed" }); return true; }
     const body = await options.readBody(request);
+    if (["/api/apps/rpc", "/api/apps/diagnostics", "/api/apps/reload", "/api/apps/file-handoff", "/api/apps/mcp", "/api/apps/ui", "/api/apps/agent"].includes(url.pathname)) {
+      getAppConnection(token);
+      admitted = true;
+    }
     if (url.pathname === "/api/apps/settings" || url.pathname === "/api/apps/config-panel/rpc") {
       const project = options.findProject(String(body.projectId ?? ""));
       if (!project) { json(404, { error: "Project not found" }); return true; }
@@ -174,7 +185,20 @@ export async function handleAppApi(options: {
     if (url.pathname === "/api/apps/open" || url.pathname === "/api/apps/availability") {
       const project = options.findProject(String(body.projectId ?? ""));
       if (!project) { json(404, { error: "Project not found" }); return true; }
-      if (url.pathname.endsWith("/open")) json(200, openAppConnection(project.path, project.id, String(body.key ?? "")));
+      if (url.pathname.endsWith("/open")) {
+        const opened = openAppConnection(project.path, project.id, String(body.key ?? ""), typeof body.resumeToken === "string" ? body.resumeToken : undefined);
+        try {
+          // The newly validated view can carry its startup inputs in this response.
+          // Dynamic resource HTML and its CSP metadata still come through MCP.
+          if (body.includeStartup === true && !body.resumeToken) {
+            const view = getAppConnection(opened.token).view;
+            opened.startup = { capabilities: platformCapabilities(true),
+              ...(view.definition.connection === "page" || view.definition.uiSource === "entry"
+                ? { html: readFileSync(view.entryPath, "utf8") } : {}) };
+          }
+          json(200, opened);
+        } catch (error) { closeAppConnection(opened.token); throw error; }
+      }
       else {
         if (typeof body.enabled !== "boolean" || !["project", "global"].includes(String(body.scope))) throw new Error("Invalid App availability settings");
         const packageId = discoverApps(project.path).find(app => app.key === body.key)?.packageId;
@@ -193,7 +217,7 @@ export async function handleAppApi(options: {
       if (typeof body.apiId !== "string" || !isSettingsRecord(body.body)) throw new Error("Invalid App RPC request");
       const result = await callExtensionServerApi({ projectDir: connection.projectDir, extensionId: connection.packageId,
         extensionKind: "app", apiId: body.apiId, body: body.body, signal: connection.controller.signal,
-        boundary: { dataScopes: appView(connection.id).definition.dataScopes },
+        boundary: { dataScopes: connection.view.definition.dataScopes },
         validate: () => { getAppConnection(token); } });
       getAppConnection(token);
       json(200, { result });
@@ -202,7 +226,7 @@ export async function handleAppApi(options: {
     else if (url.pathname === "/api/apps/reload") { const connection = getAppConnection(token); json(200, await reloadAppInstance(connection.projectDir, connection.id, body.discardDirty === true)); }
     else if (url.pathname === "/api/apps/file-handoff") {
       const connection = getAppConnection(token);
-      const source = appView(connection.id).definition;
+      const source = connection.view.definition;
       const origin = body.origin;
       if (body.action === "targets") {
         if (origin !== "project" && origin !== "outside") throw new Error("Invalid file origin");
@@ -229,8 +253,11 @@ export async function handleAppApi(options: {
       } else throw new Error("Unsupported file handoff operation");
     }
     else if (url.pathname === "/api/apps/mcp") {
-      const done = beginAppOperation(token);
       const cancellation = new AbortController(); response.once("close", () => cancellation.abort());
+      if (body.preconnect === true && body.method === "ping" && !await waitForAppPreconnect(token, cancellation.signal)) {
+        json(200, {}); return true;
+      }
+      const done = beginAppOperation(token);
       try {
       const connection = getAppConnection(token), client = await appMcp(token, cancellation.signal);
       const signal = AbortSignal.any([connection.controller.signal, cancellation.signal]);
@@ -241,11 +268,14 @@ export async function handleAppApi(options: {
       // The backend SDK allocates its own token on the shared connection. Route
       // progress back to the original token and view, never to other owners.
       const onprogress = progressToken === undefined ? undefined : (progress: import("@modelcontextprotocol/sdk/types.js").Progress) => notifyApp(connection, { type: "notification", notification: { method: "notifications/progress", params: { ...progress, progressToken } } });
-      const current = appView(connection.id), serverConfig = current.resource.manifest.mcp!.servers[current.definition.server]!;
+      const current = connection.view, serverConfig = current.resource.manifest.mcp!.servers[current.definition.server]!;
       const timeout = typeof params.name === "string" ? serverConfig.toolTimeouts?.[params.name] ?? serverConfig.requestTimeoutMs : undefined;
       if (body.method === "tools/call") { const tool = (await client.listTools({ signal, timeout: timeout ?? 120_000 })).find(tool => tool.name === params.name); if (!tool || !appVisibleMcpTool(tool)) throw new Error("MCP tool is unavailable to this App UI"); }
       const result = body.method === "tools/list" ? { tools: (await client.listTools({ signal })).filter(appVisibleMcpTool) }
         : body.method === "tools/call" && typeof params.name === "string" ? await client.callTool({ name: params.name, arguments: params.arguments as Record<string, unknown> | undefined }, {signal, onprogress, timeout: timeout ?? 120_000})
+        // appMcp has already initialized/probed this shared runtime. Readiness
+        // must not add another handshake for each view opening in parallel.
+        : body.method === "ping" ? {}
         : body.method === "resources/list" ? await client.listResources!({ signal })
         : body.method === "resources/read" && typeof params.uri === "string" ? await client.readResource!({uri: params.uri}, {signal})
         : undefined;
@@ -287,7 +317,8 @@ export async function handleAppApi(options: {
 
   } catch (error) {
     if (response.headersSent) response.end();
-    else json(error instanceof AppUnavailable ? 410 : 400, { error: error instanceof Error ? error.message : String(error) });
+    else json(error instanceof AppUnavailable ? 410 : error instanceof AppConnectionBusy ? 409 : 400, { error: error instanceof Error ? error.message : String(error),
+      ...(error instanceof AppUnavailable && !admitted ? { code: "APP_CONNECTION_UNAVAILABLE" } : {}) });
   }
   return true;
 }

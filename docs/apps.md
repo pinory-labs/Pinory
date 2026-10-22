@@ -20,7 +20,7 @@ App 自己声明并携带代码、构建后的 UI、资产和运行依赖。推�
   "version": "1.0.0",
   "type": "module",
   "dependencies": {
-    "@modelcontextprotocol/server": "2.3.0",
+    "@modelcontextprotocol/server": "2.3.1",
     "@modelcontextprotocol/ext-apps": "2.0.3",
     "zod": "4.3.6"
   }
@@ -83,6 +83,8 @@ App 自己声明并携带代码、构建后的 UI、资产和运行依赖。推�
 
 `entry` 是包内 HTML 的资产定位路径；界面内容通过 `server` 对应服务的标准 `resources/read` 获取，MIME 为 `text/html;profile=mcp-app`。`resourceUri` 必须是 `ui://` URI。工具用标准 `_meta.ui.resourceUri` 关联界面，`_meta.ui.visibility` 区分 `app` 与 `model` 可见性。
 
+若界面 HTML 完全由包内 `entry` 提供，且不依赖资源响应中的 `_meta.ui` 或动态 HTML，可在该视图声明 `"uiSource": "entry"`。宿主直接加载包内页面，在页面加载和 UI 握手后尝试一次后台 MCP 预连接，并优先让首批 HTTP 数据完成。界面及自身 HTTP 数据操作不等待 MCP；预连接失败不使页面失效，也不循环重连。连接可复用，连续空闲 5 分钟后回收（每 30 秒检查），最后一个视图关闭时立即释放。执行中的 MCP 调用不回收，空闲时间从调用结束开始计算；页面事件和普通 HTTP 业务读写不延长 MCP 空闲期限。后续实际需要 MCP 时重新连接，并在发送业务调用前检查旧连接；不定时探活，也不自动重放已发送的写入。后台仍应提供声明的 `ui://` 资源，供其它 MCP 客户端使用。省略 `uiSource` 或声明 `"resource"` 时，继续从标准资源接口加载 HTML 及安全元数据，这种动态入口需要等待 MCP 资源读取。`connection: "page"` 无 MCP 后台，只能使用 `entry`。工作台打开视图时可随连接一次获取宿主能力和包内 HTML，减少后续请求；未随连接提供的内容按原接口获取。无论使用哪种加载方式，必需能力检查通过后才执行页面脚本，刷新时重新读取，恢复连接时保留当前页面。
+
 `instanceScope` 为 `project` 或 `global`，说明视图业务归属。全局业务实例要求包的安装层和数据声明支持全局；界面连接始终绑定打开时的项目，跨项目共享业务数据由 App 自己明确实现。视图的目录及数据声明可以收窄包声明，不能扩大。
 
 `adapterVersion`、`storageVersion`、`stateSchema`、`initialState`、`actions` 和旧 `capabilities` 字段已移除，出现时拒绝清单。宿主不要求业务采用统一 JSON 状态快照。业务数据、草稿存储、事务和版本冲突由 App 所有。
@@ -93,7 +95,9 @@ App 自己声明并携带代码、构建后的 UI、资产和运行依赖。推�
 
 ## MCP 接入版本
 
-App 的 MCP 接入只接受核心协议 `2026-07-28`，传输为 stdio 或 Streamable HTTP。版本必须明确声明；旧 SSE、旧版本和协商降级均拒绝。清单与实际连接分别校验，声明新版不能让旧服务器通过。插件保留已有协议适配。MCP Apps 的 UI 协议是独立协议，由官方 SDK 协商，不按核心协议日期比较新旧。
+App 的 MCP 接入必须使用宿主当前要求的最新核心协议 `2026-07-28`，传输为 stdio 或 Streamable HTTP。版本必须明确声明；旧 SSE、旧版本和协商降级均拒绝。清单与实际连接分别校验，声明新版不能让旧服务器通过。插件没有必须使用新版的要求，保留已有协议适配。MCP Apps 的 UI 协议是独立协议，由官方 SDK 协商，不按核心协议日期比较新旧。
+
+协议日期与 SDK 包版本是两回事。当前官方 Node 客户端、服务端 SDK 均为 `2.3.1`；示例固定该版本以便复现。只升级 SDK、不正确实现上述协议，仍不能接入。这里的“最新”指宿主统一更新并验证的协议版本，不是运行时自动接受任意新日期或自动下载依赖。纯页面 App 使用 `connection: "page"`，无需为此增加 MCP 服务。
 
 宿主依据标准能力声明调用可选接口。后端未提供 `tools` 时视为没有 Agent 工具；提供资源但未声明 `resources.subscribe` 时仍可读取，只是不自动订阅变化。App 的 UI 入口必须能通过资源接口读取，其余业务工具和资源订阅按需提供，不要求为了连接成功实现无用的占位接口。后端能力和 UI 能力分别协商，不能互相推断；已声明的接口执行失败仍报告错误。
 
@@ -180,6 +184,36 @@ const context = client.getContext();
 ```
 
 也可在初始化后调用 `client.onLifecycle(listener)` 订阅并取得取消订阅函数；默认会补发已收到的 `ready` 事件。浏览器 Fullscreen API 与手机沉浸呈现是不同能力，只有用户从 Pinory 菜单主动选择且清单设为 `optional` 时才会请求浏览器全屏。`closed` 是宿主关闭流程中的尽力通知；App 不应依赖它完成必须持久化的写入。
+
+### 界面自身的数据操作
+
+界面读写自己的业务数据优先使用包声明的 HTTP `serverApis`，MCP 工具用于 Agent 调用和协作。两个入口复用 App 的业务函数与数据校验，避免实现两套存储逻辑。HTTP 仍经过宿主的权限检查和包运行环境，不会绕过权限系统。
+
+```json
+{ "serverApis": { "notes": { "entry": "./runtime/http.ts", "handler": "handleNotesHttp", "transport": "http" } } }
+```
+
+```ts
+// runtime/http.ts；将共享 SDK 文件纳入包内构建。
+import { serveAppApi } from "./app-http.ts";
+export async function handleNotesHttp(request) {
+  await serveAppApi(request, body => handleNotesBusiness(request.context, body));
+}
+
+// ui/main.ts
+const data = await client.request("notes", { action: "read" });
+await client.request("notes", { action: "save", text, expectedRevision });
+```
+
+`client.ready` 只等待界面与宿主初始化；`client.request` 随后直接访问 HTTP，不等待后台 MCP。可传入与 `client.call` 相同的超时、取消、状态与进度回调；有进度回调时，`serveAppApi` 使用 NDJSON 流返回进度和最终结果。取消或响应中断不会自动重放写入，App 应核对实际保存结果。文件下载、上传和媒体等接口可继续使用 `client.httpUrl()` 与原生 `fetch`。
+
+直接使用官方浏览器 SDK 时，`App.connect()` 只是 UI 与 Pinory 宿主的桥接握手，不是连接 App 的后台 MCP 服务。等待它完成后，从 `app.getHostContext().pinory.httpBaseUrl` 取得本包 HTTP 地址即可读取业务数据。不要把 UI 握手、业务 HTTP、Agent 的 MCP 服务连接当作同一个就绪条件。
+
+首屏先渲染界面，再读取必要业务数据。`uiSource: "entry"` 的静态 MCP App 在页面加载及 UI 握手完成后，宿主尝试一次后台 MCP 预连接，并让同项目、同包正在执行的 HTTP 数据请求优先完成；持续繁忙时可以跳过这次预连接。无 HTTP 请求的 App 也会尝试预连接。预连接失败不影响页面、HTTP 或草稿，不在后台无限重试。实际 MCP 操作立即连接或复用正在建立的连接，不等待这次预连接的排队；连续空闲 5 分钟后回收，之后按需重连。不要自行加心跳或等待 MCP 成功才初始化业务界面。`connection: "page"` 不启动 MCP；动态资源 UI 仍需先通过 MCP 获取 HTML，适用于确实需要后端动态生成界面的情况。普通打开、HTTP 读写和 MCP 握手本身都不会调用模型。
+
+`resourcesChanged` 回调同时接收 MCP 数据更新、业务更新及宿主恢复连接后的补读通知；回调应刷新业务数据并保留未提交草稿。业务写入后调用注入的 `context.pinory.extensions.notifyDataChanged()`，通知同项目、同 App 的所有打开视图；后台任务和 Agent 工具也使用这个入口，无需维持 MCP 订阅。通知只包含当前扩展身份，多次连续变化合并发送，不携带业务内容或启动模型。可选的包内 `notifyAppDataChanged(appId, projectDir)` helper 提供尽力通知，通知失败不改变已保存结果。全局业务跨项目共享时，包仍需自行实现对应的数据同步。
+
+`client.call` 仍支持调用 MCP 工具，但这种调用需要后台连接就绪，不适合作为普通界面读写的必经路径。页面事件连接用于通用 UI 交互和数据通知，独立于 MCP 的空闲回收；重连连接本身不会发起模型请求。
 
 ### 通用文件分享
 
@@ -383,7 +417,13 @@ Pinory 的主窗口始终以对话和应用使用为主，不提供常驻开发�
 
 App 应通过 MCP Apps `ui/update-model-context` 的 `structuredContent.dirty` 报告未保存修改。宿主不会在失效、更新或重载时默默关闭含草稿的界面，也不会自动重放进行中的调用。未保存时，刷新需要用户明确选择放弃；整包重载还要求其他视图没有未保存修改、包没有正在执行的请求。开发者修改源码后执行重载即可，不需要用 Proxy、随机查询参数或自行管理宿主模块缓存。
 
-包内 MCP、JSON、HTTP handler 和项目服务按“项目 + 安装包路径 + 扩展类型”共用一个可销毁的 Worker 与模块依赖图；插件和 App 使用同一机制。可信本机模式下它用于刷新模块，不是安全沙箱；严格隔离模式下同一模块图运行在受管 Runner 内，Runner 不可用就失败关闭。严格项目不会把第三方 `runtimeEntries` 直接加入宿主 Pi 进程；需要原生 Pi 扩展能力的包应改为声明 MCP、JSON 或 HTTP 入口，或在可信本机模式运行。宿主 SDK 调用保留每次请求的项目、会话、调用链和取消信号。业务事务、备份、幂等和审计仍由扩展实现。
+包内 MCP、JSON、HTTP handler 和项目服务在相同项目、安装包路径、扩展类型及执行约束内，共用一个可销毁的 Worker 与模块依赖图；插件和 App 使用同一机制。执行位置、工作目录、目录范围、网络策略或数据作用域不同，可以使用不同 Worker。不能依赖跨项目、跨执行边界的模块全局变量共享业务状态，应把需要持久保存或跨边界共享的数据写入自己的存储。
+
+可信本机模式使用宿主 Node 进程中的 Worker 线程，独立加载模块并保留缓存，不为每个请求另启动一个 Node 进程；它用于模块生命周期管理，不是安全沙箱。严格隔离模式下模块图运行在受管 Runner 内，Runner 不可用就失败关闭。严格项目不会把第三方 `runtimeEntries` 直接加入宿主 Pi 进程；需要原生 Pi 扩展能力的包应改为声明 MCP、JSON 或 HTTP 入口，或在可信本机模式运行。宿主 SDK 调用保留每次请求的项目、会话、调用链和取消信号。业务事务、备份、幂等和审计仍由扩展实现。
+
+宿主按需加载执行能力：网络 MCP Worker 不加载 App 发现和业务容器，纯项目服务不预先监听 HTTP 端口，首次业务请求才创建内部监听；重开页面和 MCP 空闲断开不清除包的模块缓存。扩展不需要为这些优化增加清单开关或创建自己的宿主 Worker。`runtimeEntries` 继续使用 Pi 原生加载流程，外部 stdio MCP 则运行自己声明的命令，两者不等同于包内 handler 的 Worker。
+
+包入口的顶层代码仍会在首次使用时执行。顶层只保留轻量声明；把索引构建、浏览器启动、数据库扫描及较重的可选 SDK 移到真正需要的函数，用动态导入和共享 Promise 复用初始化。初始化失败应清除可重试的 Promise，避免把失败永久缓存；有副作用的操作不得自动重放。项目服务 `start` 完成必要初始化即可返回，持续工作应异步执行，并在 `stop` 中取消和等待自己创建的工作。HTTP 和 MCP 入口复用业务层，避免一方导入另一方协议 SDK。宿主发布构建会保留 Worker 的按需加载边界；自定义 Pinory 发布流程必须携带完整 `build/server/`（包含同级 Worker 分块），不能只复制 `security-worker.js`。扩展自己的发布规则仍按[独立包与依赖](#独立包与依赖)执行。
 
 诊断只保留有界的操作记录：请求编号、阶段、结果类别、耗时、安装包修订、包版本和实例。不会记录工具参数、消息正文、返回内容、凭据或任意错误堆栈。用户详情和 Agent 的 `app_ui(action="diagnostics", instanceId=...)` 读取同一组记录。Agent 可用 `app_ui(action="reload", instanceId=...)` 重载空闲且无草稿的包；有草稿或运行中操作时返回明确拒绝，不能强制丢弃。
 

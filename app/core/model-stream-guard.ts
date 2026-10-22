@@ -15,6 +15,9 @@ import { captureOutbound, wantsSnapshot, registerForegroundSession, preemptBackg
 type AgentStreamFn = AgentSessionLike["agent"]["streamFunction"];
 
 export const incompleteResponsesStreamError = "Upstream Responses stream ended without response.completed";
+// Pi's native retry policy recognizes "ended without" as a transient stream
+// failure. Retry only the model continuation, never the completed tool batch.
+export const emptyModelResponseError = "Upstream model stream ended without content or usage; 上游返回空回复，未收到回答或工具调用。";
 
 export function installModelStreamGuard(session: AgentSessionLike): void {
   registerForegroundSession(session.sessionId, session.sessionManager.getCwd(), () => session.isStreaming || session.isCompacting);
@@ -176,24 +179,35 @@ async function forwardModelEvents(
         // Persist alongside usage in Pi's transcript, including explicit zero reports.
         usage.cacheStatus = cacheReported() || usage.cacheRead > 0 || usage.cacheWrite > 0 ? "reported" : "unknown";
       }
-      timeline?.event(event);
-
       if (event.type === "done") {
-        recordNormalizedToolCalls(model, options?.sessionId, event.message);
         const invalidCall = invalidToolCallsReason(event.message);
-        if (invalidCall) {
-          guarded.push({ type: "error", reason: "error", error: {
+        const emptyResponse = event.message.stopReason === "stop"
+          && !event.message.content.some(block => block.type === "toolCall"
+            || (block.type === "text" ? block.text.trim().length > 0 : block.thinking.trim().length > 0))
+          && [event.message.usage.input, event.message.usage.output, event.message.usage.cacheRead,
+            event.message.usage.cacheWrite, event.message.usage.totalTokens].every(value => !value);
+        if (invalidCall || emptyResponse) {
+          const error = {
             ...event.message,
-            content: event.message.content.filter(block => block.type !== "toolCall"),
-            stopReason: "error",
-            errorMessage: `模型返回了无效工具调用：${invalidCall}。本轮工具未执行，请重试或检查模型服务的流式工具响应。`
-          } });
+            stopReason: "error" as const,
+            errorMessage: invalidCall
+              ? `模型返回了无效工具调用：${invalidCall}。本轮工具未执行，请重试或检查模型服务的流式工具响应。`
+              : emptyModelResponseError
+          };
+          recordNormalizedToolCalls(model, options?.sessionId, error);
+          const terminal = { type: "error" as const, reason: "error" as const,
+            error: { ...error, content: error.content.filter(block => block.type !== "toolCall") } };
+          timeline?.event(terminal);
+          guarded.push(terminal);
         } else {
+          recordNormalizedToolCalls(model, options?.sessionId, event.message);
+          timeline?.event(event);
           guarded.push(event);
         }
         return;
       }
 
+      timeline?.event(event);
       if (event.type === "error") {
         recordNormalizedToolCalls(model, options?.sessionId, event.error);
         guarded.push(event);

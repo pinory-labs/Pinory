@@ -765,7 +765,7 @@
                     <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h4l5 4V6l-5 4H4z"></path><path d="M16 9a5 5 0 0 1 0 6M18.5 6.5a9 9 0 0 1 0 11"></path></svg>
                     <span>{{ activeSpeechKey === message.id ? '停止' : '朗读' }}</span>
                   </button>
-                  <button type="button" :class="{ copied: copiedMessageId === message.id }" :title="copiedMessageId === message.id ? '已复制' : '复制消息'" @click="void copyMessage(message)">
+                  <button type="button" :class="{ copied: copiedMessageId === message.id }" :title="copiedMessageId === message.id ? '已复制' : '复制最终回复'" @click="void copyMessage(message)">
                     <svg v-if="copiedMessageId === message.id" viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M20 6 9 17l-5-5"></path>
                     </svg>
@@ -1109,6 +1109,7 @@
 
             @dirty="appDirty[tab.id] = $event"
             @invalidated="tab.connection && handleAppInvalidated(tab.connection, $event)"
+            @connection-recovered="replaceAppConnection"
             @details="void showAppDetails($event, tab.definition.key)"
             @compose="composeFromApp"
             @agent-work="void handleAppAgentWork($event)"

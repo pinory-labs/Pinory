@@ -12,6 +12,8 @@ import { collectMcpServerPlans } from "./mcp-plan.ts";
 import { createMcpAuthorizer } from "./mcp-authorization.ts";
 import { mcpServerPlanFingerprint } from "./mcp-cache.ts";
 import { clearSecurityRuntime } from "./security/runtime.ts";
+import { createWorkerExtensionApi } from "./security/extension-worker-api.ts";
+import type { WorkerRpc } from "./security/worker-rpc.ts";
 
 test("same-ID App and plugin keep independent configuration, data and service instances", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-extension-contract-"));
@@ -53,6 +55,12 @@ test("same-ID App and plugin keep independent configuration, data and service in
     assert.equal(getBackgroundServiceHandle({ cwd: root, pluginId: "sample", extensionKind: "app", serviceId: "sync" }), undefined);
     assert.equal(getBackgroundServiceHandle({ cwd: root, pluginId: "sample", serviceId: "sync" }), handles.plugin);
     const app = createExtensionHostApi({ extensionId: "sample", extensionKind: "app", cwd: root });
+    const own = resources.find(r => r.kind === "app")!;
+    assert.ok(app.extensions.discoverResources({ cwd: root, agentDir: agent, kind: "app" }).every(item => item.kind === "app"));
+    const worker = createWorkerExtensionApi({ call() { throw new Error("Discovery must not request a host capability"); } } as unknown as WorkerRpc,
+      { projectDir: root, pluginId: "sample", pluginPath: own.path, resource: own, config: extensionConfigState(root, agent, own), data: {} });
+    assert.deepEqual(worker.api.extensions.discoverResources({ cwd: root, agentDir: agent, kind: "plugin" }), []);
+    assert.deepEqual(worker.api.extensions.discoverResources({ cwd: root, agentDir: agent, kind: "app" }), [own]);
     assert.equal(app.extensions.readManifest(resources.find(r => r.kind === "app")!.path).id, "sample");
     await assert.rejects(app.security.enforceExecution({ projectDir: join(root, "outside"), source: "plugin", capability: "file-read" }), /bound to its project/);
     assert.throws(() => createExtensionHostApi({ extensionId: "missing", cwd: root }), /Extension unavailable/);

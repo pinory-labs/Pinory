@@ -1,9 +1,10 @@
-import { Client, type Transport } from "@modelcontextprotocol/client";
+import type { Client, Transport } from "@modelcontextprotocol/client";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { HostMcpConnection } from "./mcp-client.ts";
 import { appMcpProtocolVersion } from "../shared/mcp-policy.ts";
 
-export function modernMcpClient(timeoutMs = 15_000): Client {
+export async function modernMcpClient(timeoutMs = 15_000): Promise<Client> {
+  const { Client } = await import("@modelcontextprotocol/client");
   return new Client({ name: "pinory", version: "0.1.0" }, { capabilities: {}, inputRequired: { autoFulfill: false },
     versionNegotiation: { mode: { pin: appMcpProtocolVersion }, probe: { timeoutMs, maxRetries: 0 } } });
 }

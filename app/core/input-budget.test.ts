@@ -69,6 +69,21 @@ test("272000 is checked against supplier input including cache; 272001 compacts 
   }
 });
 
+test("a retained oversized tail escalates once and rechecks before generation", async () => {
+  for (const recovered of [false, true]) {
+    const phases: boolean[] = [];
+    await mockNetwork(() => recovered && phases.length === 2 ? 1000 : 724983, async calls => {
+      const stream = createInputBudgetStream(streamSimple, { budget: () => ({ input: 272000, physical: 1_000_000 }),
+        compact: async (_signal, _model, summarizeAll) => { phases.push(summarizeAll ?? false); },
+        rebuild: () => normalizeContext({ messages: [{ role: "user", content: "checkpoint " + phases.length, timestamp: phases.length }] }) });
+      if (recovered) await (await stream(model(), context, options)).result();
+      else await assert.rejects(() => Promise.resolve(stream(model(), context, options)), /INPUT_BUDGET_EXCEEDED/);
+      assert.deepEqual(phases, [false, true]);
+      assert.equal(generations(calls).length, recovered ? 1 : 0);
+    });
+  }
+});
+
 test("failed, disabled or cancelled compaction cannot send an oversized generation", async () => {
   for (const reason of ["总结失败", "自动总结已关闭", "Compaction cancelled"]) {
     await mockNetwork(() => 272001, async calls => {
@@ -80,8 +95,14 @@ test("failed, disabled or cancelled compaction cannot send an oversized generati
   }
 });
 
-test("summary requests also obey input and physical output budgets", async () => {
-  await mockNetwork(() => 272001, async calls => {
+test("recovery and manual summaries bypass the chat price ceiling but respect physical limits", async () => {
+  await mockNetwork(() => 724983, async calls => {
+    const stream = createInputBudgetStream(streamSimple, { budget: () => ({ input: 272000, physical: 1_000_000 }),
+      compact: async () => { assert.fail("recursive compaction"); }, rebuild: () => context });
+    await (await stream(model(), context, { ...options, requestPurpose: "summary" })).result();
+    assert.equal(generations(calls).length, 1);
+  });
+  await mockNetwork(() => 1_000_001, async calls => {
     const stream = createInputBudgetStream(streamSimple, { budget: () => ({ input: 272000, physical: 1_000_000 }),
       compact: async () => { assert.fail("recursive compaction"); }, rebuild: () => context });
     await assert.rejects(async () => stream(model(), context, { ...options, requestPurpose: "summary" }), /INPUT_BUDGET_EXCEEDED/);

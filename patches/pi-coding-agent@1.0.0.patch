@@ -1,8 +1,8 @@
 diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
-index 1da213f5..0032ee61 100644
+index 1da213f5..e926f390 100644
 --- a/dist/core/agent-session.js
 +++ b/dist/core/agent-session.js
-@@ -2108,7 +2108,24 @@ export class AgentSession {
+@@ -2108,7 +2108,26 @@ export class AgentSession {
      async _runDefaultCompaction(preparation, model, customInstructions, signal, reason) {
          // Resolve the request only when Pi summarizes itself: routing may call models or fail.
          const request = await this._getSummarizationRequestAuth(model, signal);
@@ -10,7 +10,7 @@ index 1da213f5..0032ee61 100644
 +        return compact(preparation, request.model, request.apiKey, request.headers, customInstructions, signal, "low", this.agent.streamFunction, request.env, this.settingsManager.getRetrySettings(), this._summarizationRetryCallbacks({ source: "compaction", reason }), undefined);
 +    }
 +    /** Compact during request preparation without aborting the active agent turn. */
-+    async compactForInputBudget(signal, model = this.model) {
++    async compactForInputBudget(signal, model = this.model, summarizeAll = false) {
 +        signal?.throwIfAborted();
 +        if (!this.settingsManager.getCompactionSettings(model).enabled)
 +            throw new Error("Input budget exceeded; auto-compaction disabled");
@@ -18,7 +18,9 @@ index 1da213f5..0032ee61 100644
 +        const onAbort = () => this._autoCompactionAbortController?.abort();
 +        signal?.addEventListener("abort", onAbort, { once: true });
 +        try {
-+            await this._runAutoCompaction("threshold", false, model);
++            const settings = this.settingsManager.getCompactionSettings(model);
++            const wholeContext = summarizeAll || !prepareCompaction(this.sessionManager.getBranch(), settings);
++            await this._runAutoCompaction("threshold", false, model, wholeContext);
 +            signal?.throwIfAborted();
 +            if (getLatestCompactionEntry(this.sessionManager.getBranch())?.id === previousCompaction)
 +                throw new Error("Input budget exceeded; compaction did not complete");
@@ -28,7 +30,17 @@ index 1da213f5..0032ee61 100644
      }
      _clearManualCompactionState() {
          this._compactionAbortController = undefined;
-@@ -2149,7 +2166,7 @@ export class AgentSession {
+@@ -2142,14 +2161,16 @@ export class AgentSession {
+             }
+             const settings = this.settingsManager.getCompactionSettings(model);
+             const pathEntries = this.sessionManager.getBranch();
+-            const preparation = prepareCompaction(pathEntries, settings);
++            const preparation = prepareCompaction(pathEntries, settings)
++                ?? (pathEntries[pathEntries.length - 1]?.type !== "compaction"
++                    ? prepareCompaction(pathEntries, settings, true) : undefined);
+             if (!preparation) {
+                 // Check why we can't compact
+                 const lastEntry = pathEntries[pathEntries.length - 1];
                  if (lastEntry?.type === "compaction") {
                      throw new Error("Already compacted");
                  }
@@ -37,7 +49,7 @@ index 1da213f5..0032ee61 100644
              }
              let extensionCompaction;
              if (this._extensionRunner.hasHandlers("session_before_compact")) {
-@@ -2196,6 +2213,7 @@ export class AgentSession {
+@@ -2196,6 +2217,7 @@ export class AgentSession {
              if (this._compactionAbortController.signal.aborted) {
                  throw new Error("Compaction cancelled");
              }
@@ -45,17 +57,26 @@ index 1da213f5..0032ee61 100644
              this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
              const newEntries = this.sessionManager.getEntries();
              this._refreshFinalizedContext();
-@@ -2420,8 +2438,7 @@ export class AgentSession {
+@@ -2420,8 +2442,7 @@ export class AgentSession {
       * @param willRetry Whether to continue the interrupted turn after overflow compaction
       * @returns Whether the post-run loop should call `agent.continue()`
       */
 -    async _runAutoCompaction(reason, willRetry) {
 -        const model = this.model;
-+    async _runAutoCompaction(reason, willRetry, model = this.model) {
++    async _runAutoCompaction(reason, willRetry, model = this.model, summarizeAll = false) {
          const settings = this.settingsManager.getCompactionSettings(model);
          let abortController;
          let started = false;
-@@ -2485,6 +2502,7 @@ export class AgentSession {
+@@ -2432,7 +2453,7 @@ export class AgentSession {
+                 return false;
+             }
+             const pathEntries = this.sessionManager.getBranch();
+-            const preparation = prepareCompaction(pathEntries, settings);
++            const preparation = prepareCompaction(pathEntries, settings, summarizeAll);
+             if (!preparation) {
+                 return false;
+             }
+@@ -2485,6 +2506,7 @@ export class AgentSession {
                  details = compactResult.details;
              }
              abortController.signal.throwIfAborted();
@@ -63,7 +84,7 @@ index 1da213f5..0032ee61 100644
              this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
              const newEntries = this.sessionManager.getEntries();
              this._refreshFinalizedContext();
-@@ -3533,4 +3551,4 @@ export class AgentSession {
+@@ -3533,4 +3555,4 @@ export class AgentSession {
          return this._extensionRunner;
      }
  }
@@ -71,7 +92,7 @@ index 1da213f5..0032ee61 100644
 \ No newline at end of file
 +//# sourceMappingURL=agent-session.js.map
 diff --git a/dist/core/agent-session.d.ts b/dist/core/agent-session.d.ts
-index 0ff6862d..9c6f5a25 100644
+index 0ff6862d..afe39849 100644
 --- a/dist/core/agent-session.d.ts
 +++ b/dist/core/agent-session.d.ts
 @@ -206,6 +206,8 @@ export interface SessionStats {
@@ -79,7 +100,7 @@ index 0ff6862d..9c6f5a25 100644
  }
  export declare class AgentSession {
 +    /** Compact a request's history without cancelling its active agent turn. Fails closed. */
-+    compactForInputBudget(signal?: AbortSignal, model?: Model<any>): Promise<void>;
++    compactForInputBudget(signal?: AbortSignal, model?: Model<any>, summarizeAll?: boolean): Promise<void>;
      readonly agent: Agent;
      readonly sessionManager: SessionManager;
      readonly settingsManager: SettingsManager;
@@ -112,7 +133,7 @@ index 92ee18e6..f5e62006 100644
 \ No newline at end of file
 +//# sourceMappingURL=utils.js.map
 diff --git a/dist/core/compaction/compaction.js b/dist/core/compaction/compaction.js
-index e4992e8d..f2cd679d 100644
+index e4992e8d..2c214df8 100644
 --- a/dist/core/compaction/compaction.js
 +++ b/dist/core/compaction/compaction.js
 @@ -452,18 +452,24 @@ ${UPDATE_SUMMARIZATION_INSTRUCTIONS}`;
@@ -253,7 +274,52 @@ index e4992e8d..f2cd679d 100644
  }
  function isProjectedTurnStart(entry) {
      if (entry.sourceEntry.type === "compaction")
-@@ -724,21 +784,10 @@ export async function compact(preparation, model, apiKey, headers, customInstruc
+@@ -603,8 +663,8 @@ function findProjectedCutPoint(entries, startIndex, endIndex, keepRecentTokens)
+         isSplitTurn: !startsTurn && turnStartIndex !== -1,
+     };
+ }
+-export function prepareCompaction(pathEntries, settings) {
+-    if (pathEntries.length > 0 && pathEntries[pathEntries.length - 1].type === "compaction") {
++export function prepareCompaction(pathEntries, settings, summarizeAll = false) {
++    if (!summarizeAll && pathEntries.length > 0 && pathEntries[pathEntries.length - 1].type === "compaction") {
+         return undefined;
+     }
+     const projection = buildSessionProjection(pathEntries);
+@@ -622,11 +682,13 @@ export function prepareCompaction(pathEntries, settings) {
+     }
+     const boundaryEnd = projectedEntries.length;
+     const tokensBefore = estimateProjectedContextTokens(projection, pathEntries).tokens;
+-    const cutPoint = findProjectedCutPoint(projectedEntries, boundaryStart, boundaryEnd, settings.keepRecentTokens);
++    const cutPoint = summarizeAll
++        ? { firstKeptEntryIndex: boundaryEnd, isSplitTurn: false, turnStartIndex: -1 }
++        : findProjectedCutPoint(projectedEntries, boundaryStart, boundaryEnd, settings.keepRecentTokens);
+     const firstKeptEntry = projectedEntries[cutPoint.firstKeptEntryIndex]?.sourceEntry;
+-    if (!firstKeptEntry?.id)
++    if (!summarizeAll && !firstKeptEntry?.id)
+         return undefined;
+-    const firstKeptEntryId = firstKeptEntry.id;
++    const firstKeptEntryId = firstKeptEntry?.id;
+     const historyEnd = cutPoint.isSplitTurn ? cutPoint.turnStartIndex : cutPoint.firstKeptEntryIndex;
+     const messagesToSummarize = projectedEntries
+         .slice(boundaryStart, historyEnd)
+@@ -648,6 +710,7 @@ export function prepareCompaction(pathEntries, settings) {
+     }
+     return {
+         firstKeptEntryId,
++        summarizeAll,
+         messagesToSummarize,
+         turnPrefixMessages,
+         isSplitTurn: cutPoint.isSplitTurn,
+@@ -709,7 +772,7 @@ export async function compact(preparation, model, apiKey, headers, customInstruc
+     // Compute file lists and append to summary
+     const { readFiles, modifiedFiles } = computeFileLists(fileOps);
+     summary += formatFileOperations(readFiles, modifiedFiles);
+-    if (!firstKeptEntryId) {
++    if (!firstKeptEntryId && !preparation.summarizeAll) {
+         throw new Error("First kept entry has no UUID - session may need migration");
+     }
+     return {
+@@ -724,21 +787,10 @@ export async function compact(preparation, model, apiKey, headers, customInstruc
   * Generate a summary for a turn prefix (when splitting a turn).
   */
  async function generateTurnPrefixSummary(messages, model, reserveTokens, apiKey, headers, env, signal, thinkingLevel, streamFn, retry, callbacks, sessionId) {
@@ -280,3 +346,43 @@ index e4992e8d..f2cd679d 100644
 -//# sourceMappingURL=compaction.js.map
 \ No newline at end of file
 +//# sourceMappingURL=compaction.js.map
+diff --git a/dist/core/compaction/compaction.d.ts b/dist/core/compaction/compaction.d.ts
+index 04416da4..4794b194 100644
+--- a/dist/core/compaction/compaction.d.ts
++++ b/dist/core/compaction/compaction.d.ts
+@@ -17,7 +17,7 @@ export interface CompactionDetails {
+ /** Result from compact() - SessionManager adds uuid/parentUuid when saving */
+ export interface CompactionResult<T = unknown> {
+     summary: string;
+-    firstKeptEntryId: string;
++    firstKeptEntryId: string | undefined;
+     tokensBefore: number;
+     estimatedTokensAfter?: number;
+     /** Usage from the LLM call(s) that generated this summary, if available */
+@@ -117,7 +117,9 @@ export declare function generateSummaryWithUsage(currentMessages: AgentMessage[]
+ }>;
+ export interface CompactionPreparation {
+     /** UUID of first entry to keep */
+-    firstKeptEntryId: string;
++    firstKeptEntryId: string | undefined;
++    /** Emergency recovery may summarize the retained tail as well. */
++    summarizeAll?: boolean;
+     /** Messages that will be summarized and discarded */
+     messagesToSummarize: AgentMessage[];
+     /** Messages that will be turned into turn prefix summary (if splitting) */
+@@ -132,7 +134,7 @@ export interface CompactionPreparation {
+     /** Compaction settions from settings.jsonl	*/
+     settings: CompactionSettings;
+ }
+-export declare function prepareCompaction(pathEntries: SessionEntry[], settings: CompactionSettings): CompactionPreparation | undefined;
++export declare function prepareCompaction(pathEntries: SessionEntry[], settings: CompactionSettings, summarizeAll?: boolean): CompactionPreparation | undefined;
+ /**
+  * Generate summaries for compaction using prepared data.
+  * Returns CompactionResult - SessionManager adds uuid/parentUuid when saving.
+@@ -142,4 +144,4 @@ export declare function prepareCompaction(pathEntries: SessionEntry[], settings:
+  * @param sessionId - Optional routing session ID forwarded without enabling prompt caching
+  */
+ export declare function compact(preparation: CompactionPreparation, model: Model<any>, apiKey: string | undefined, headers?: Record<string, string>, customInstructions?: string, signal?: AbortSignal, thinkingLevel?: ThinkingLevel, streamFn?: StreamFn, env?: Record<string, string>, retry?: RetryPolicy, callbacks?: RetryCallbacks, sessionId?: string): Promise<CompactionResult>;
+-//# sourceMappingURL=compaction.d.ts.map
+\ No newline at end of file
++//# sourceMappingURL=compaction.d.ts.map

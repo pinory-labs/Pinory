@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assistantFinalReplyIndex, buildAssistantTurnProcessLayout, displayToolActivityName, groupAssistantDisplayBlocks, shouldBoundToolActivities, shouldShowAssistantReplyDivider, toolActivityPreview, toolActivityStatus } from "./tool-activity.ts";
+import { assistantConversationPartCount, assistantFinalReplyBlocks, assistantFinalReplyIndex, buildAssistantTurnProcessLayout, displayToolActivityName, groupAssistantDisplayBlocks, shouldBoundToolActivities, shouldShowAssistantReplyDivider, toolActivityPreview, toolActivityStatus } from "./tool-activity.ts";
 import type { ChatMessageBlock } from "./types.ts";
 
 test("extracts readable previews from structured tool arguments during execution", () => {
@@ -181,4 +181,60 @@ test("finds one process boundary across all assistant messages in a turn", () =>
   assert.deepEqual(layout.itemIndexesByMessageId.get("assistant-1"), [0, 1]);
   assert.deepEqual(layout.itemIndexesByMessageId.get("assistant-2"), [2, 3]);
   assert.deepEqual(layout.itemIndexesByMessageId.get("assistant-3"), [4, 5]);
+});
+
+test("copies the complete final answer across all visible blocks and excludes process details", () => {
+  const items = groupAssistantDisplayBlocks([
+    { type: "text", text: "Checking now", phase: "commentary" },
+    { type: "thinking", thinking: "private reasoning" },
+    { type: "toolCall", toolCallId: "call-1", toolName: "read", input: {} },
+    { type: "text", text: "Final answer, part one", phase: "final_answer" },
+    { type: "code", code: "const answer = 42;", language: "ts" },
+    { type: "text", text: "Final answer, part two" }
+  ]);
+
+  assert.deepEqual(assistantFinalReplyBlocks(items), [
+    { type: "text", text: "Final answer, part one", phase: "final_answer" },
+    { type: "code", code: "const answer = 42;", language: "ts" },
+    { type: "text", text: "Final answer, part two" }
+  ]);
+  assert.equal(assistantConversationPartCount(items), 5);
+});
+
+test("counts a folded run of many tool calls as one visible conversation part", () => {
+  const items = groupAssistantDisplayBlocks([
+    ...Array.from({ length: 50 }, (_, index) => ({
+      type: "toolCall" as const,
+      toolCallId: `call-${index}`,
+      toolName: "read",
+      input: { path: `file-${index}.ts` }
+    })),
+    { type: "text", text: "Done" }
+  ]);
+
+  assert.equal(items[0]?.kind, "processGroup");
+  assert.equal(assistantConversationPartCount(items), 2);
+});
+
+test("copies multiple ordinary answer paragraphs when no tool process exists", () => {
+  const items = groupAssistantDisplayBlocks([
+    { type: "text", text: "First paragraph" },
+    { type: "text", text: "Second paragraph" }
+  ]);
+
+  assert.deepEqual(assistantFinalReplyBlocks(items), [
+    { type: "text", text: "First paragraph" },
+    { type: "text", text: "Second paragraph" }
+  ]);
+});
+
+test("skips tagged progress text when the final answer has no explicit phase", () => {
+  const items = groupAssistantDisplayBlocks([
+    { type: "text", text: "Checking the result", phase: "commentary" },
+    { type: "text", text: "Here is the complete answer." }
+  ]);
+
+  assert.deepEqual(assistantFinalReplyBlocks(items), [
+    { type: "text", text: "Here is the complete answer." }
+  ]);
 });

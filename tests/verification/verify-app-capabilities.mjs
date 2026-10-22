@@ -299,18 +299,18 @@ export function handleMcp(request,context) {
 
   const broken = await open("broken");
   await frame("broken").getByText("Backend read: ok").waitFor();
-  await page.locator(".app-host-error").getByText(/正在恢复应用连接/).waitFor();
+  await page.locator(".app-host-error").getByText("应用部分功能不可用").waitFor();
   assert.ok(!(await page.locator(".app-host-error").innerText()).includes("Method not found"));
   await page.locator(".app-host-error").getByRole("button", { name: "查看详情" }).click();
   assert.match(await page.evaluate(id => window.fixture.state.views.find(view => view.connection.instanceId === id).details, broken.instanceId), /Method not found/);
-  await waitFor(async () => await attempts(broken.token) >= 2);
+  assert.equal(await attempts(broken.token), 1, "an undeclared UI method must not cause a reconnect loop");
   assert.ok(await page.evaluate(token => window.appEventStreams[token].filter(stream => stream.readyState < 2).length, broken.token) <= 1, "Failed initialization leaked event streams");
   assert.deepEqual(errors, []);
-  console.log("PASS Advertised missing interfaces report errors and release failed event streams");
+  console.log("PASS Advertised missing interfaces report errors while retaining one usable backend channel");
   await page.evaluate(id => window.fixture.close(id), broken.instanceId);
   const before = await frame("tools").locator("body").innerText();
   invalidateAppConnections("capability-tools");
-  await page.getByText("应用连接已失效，页面内容已保留").waitFor();
+  await page.getByText("应用需要重载，页面内容已保留").waitFor();
   assert.equal(await frame("tools").locator("body").innerText(), before);
   console.log("PASS Invalidated connections preserve the rendered iframe instead of discarding page state");
   await page.getByRole("button", { name: "更多选项" }).click();

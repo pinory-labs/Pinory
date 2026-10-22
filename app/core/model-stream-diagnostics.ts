@@ -1,8 +1,8 @@
-import { appendFile, mkdir, stat } from "node:fs/promises";
+import { appendFile, mkdir, rename, stat } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import type { AssistantMessageEvent, Model, ProviderResponse } from "@earendil-works/pi-ai";
 import { notifySessionRuntimeEvent } from "./session-events.ts";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { hostStateDir } from "./paths.ts";
 
 /**
@@ -64,8 +64,20 @@ export function summarizeProviderStreamEvent(event: unknown): {
   responseId?: string;
   finishReason?: string | null;
   toolCalls?: ProviderToolCallDiagnostic[];
+  eventType?: string;
+  responseStatus?: string;
+  outputTypes?: string[];
+  hasUsage?: boolean;
 } | undefined {
   if (!isRecord(event)) return undefined;
+  if (["response.completed", "response.incomplete", "response.failed"].includes(String(event.type))) {
+    const response = isRecord(event.response) ? event.response : {};
+    return { eventType: String(event.type),
+      ...(typeof response.status === "string" ? { responseStatus: response.status.slice(0, 64) } : {}),
+      outputTypes: Array.isArray(response.output)
+        ? response.output.filter(isRecord).map(item => String(item.type).slice(0, 64)).slice(0, 64) : [],
+      hasUsage: isRecord(response.usage) };
+  }
   const choices = Array.isArray(event.choices) ? event.choices : [];
   const choice = isRecord(choices[0]) ? choices[0] : undefined;
   const delta = choice && isRecord(choice.delta) ? choice.delta : undefined;
@@ -153,10 +165,7 @@ export async function flushModelStreamDiagnostics(): Promise<void> {
   writing = writing.then(async () => {
     if (!batch) return;
     try {
-      await mkdir(diagnosticsDir, { recursive: true });
-      const size = await stat(diagnosticsFile).then(info => info.size, () => 0);
-      if (size + Buffer.byteLength(batch) > maxDiagnosticsBytes) return;
-      await appendFile(diagnosticsFile, batch, { encoding: "utf8", mode: 0o600 });
+      await appendBoundedModelDiagnostics(diagnosticsFile, batch);
     } catch {
       // Diagnostics must never turn a model request into an outage.
     }
@@ -165,6 +174,16 @@ export async function flushModelStreamDiagnostics(): Promise<void> {
     if (queue.length && !timer) { timer = setTimeout(() => { timer = undefined; void flushModelStreamDiagnostics(); }, 25); timer.unref(); }
   });
   await writing;
+}
+
+/** Keep the current request records and one bounded previous file. */
+export async function appendBoundedModelDiagnostics(file: string, batch: string): Promise<void> {
+  await mkdir(dirname(file), { recursive: true });
+  const size = await stat(file).then(info => info.size, () => 0);
+  if (size > 0 && size + Buffer.byteLength(batch) > maxDiagnosticsBytes) {
+    await rename(file, `${file}.1`);
+  }
+  await appendFile(file, batch, { encoding: "utf8", mode: 0o600 });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

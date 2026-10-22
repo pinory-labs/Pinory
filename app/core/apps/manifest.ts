@@ -28,6 +28,8 @@ export function readAppDeclarations(value: unknown): AppManifest["apps"] {
     seen.add(id);
     for (const field of ["adapterVersion", "storageVersion", "stateSchema", "initialState", "actions", "capabilities"]) if (item[field] !== undefined) throw new Error(`App ${id}: obsolete field ${field}; use MCP Apps`);
     if (item.connection !== undefined && !["mcp", "page"].includes(String(item.connection))) throw new Error(`App ${id}: invalid connection`);
+    if (item.uiSource !== undefined && (typeof item.uiSource !== "string" || !["entry", "resource"].includes(item.uiSource))) throw new Error(`App ${id}: invalid uiSource`);
+    if (item.connection === "page" && item.uiSource === "resource") throw new Error(`App ${id}: page UI must use entry`);
     if (item.connection !== "page" && (typeof item.server !== "string" || !item.server.trim() || typeof item.resourceUri !== "string" || !item.resourceUri.startsWith("ui://"))) throw new Error(`App ${id}: MCP server and ui:// resourceUri are required`);
     if (item.connection === "page" && (item.server !== undefined || item.resourceUri !== undefined)) throw new Error(`App ${id}: page does not use an MCP resource`);
     if (item.iconAsset !== undefined && (typeof item.iconAsset !== "string" || !/^[\w./-]+\.(png|webp|svg)$/i.test(item.iconAsset) || item.iconAsset.startsWith("/") || item.iconAsset.split("/").includes(".."))) throw new Error(`App ${id}: invalid iconAsset`);
@@ -80,7 +82,7 @@ export function readAppDeclarations(value: unknown): AppManifest["apps"] {
       };
     } else if (runtime) presentation = { mobile: "mobile-immersive" };
     return { id, label: item.label.trim(), icon: item.icon as AppDeclaration["icon"], entry: item.entry as string,
-      connection: item.connection as AppDeclaration["connection"], iconAsset: item.iconAsset as string | undefined, hostCapabilities,
+      connection: item.connection as AppDeclaration["connection"], uiSource: item.uiSource as AppDeclaration["uiSource"], iconAsset: item.iconAsset as string | undefined, hostCapabilities,
       server: typeof item.server === "string" ? item.server : "", resourceUri: typeof item.resourceUri === "string" ? item.resourceUri : "", instanceScope: item.instanceScope, acceptsFiles: item.acceptsFiles === true,
       dataScopes: normalizeExtensionDataScopes(item.dataScopes), presentation, runtime };
   });

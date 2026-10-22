@@ -59,6 +59,7 @@ import { readRuntimeEnvironment } from "./plugin-manifest.ts";
 import { userInputs } from "./user-input.ts";
 import type { UserInputSpec } from "../shared/user-input.ts";
 import { platformCapabilities } from "./platform-capabilities.ts";
+import { notifyExtensionDataChanged } from "./extension-data-events.ts";
 import { updatePlatformActivity, listPlatformActivity, markPlatformActivityRead, cancelPlatformActivity } from "./platform-activity.ts";
 import type { ActivityInput, ActivityItem, PlatformCapabilities, PlatformOwner } from "../../resources/extension-runtime/platform-contract.ts";
 
@@ -178,7 +179,8 @@ export type PinoryHostApi = {
     parseSlashCommand: (text: string) => ChannelSlashCommand | null;
   };
   extensions: {
-    discoverResources: (options: { cwd: string; agentDir: string; includeDisabled?: boolean }) => ExtensionResource[];
+    notifyDataChanged: () => Promise<void>;
+    discoverResources: (options: { cwd: string; agentDir: string; kind?: ExtensionKind; includeDisabled?: boolean }) => ExtensionResource[];
     readManifest: (extensionPath: string, kind?: ExtensionKind) => UiExtensionManifest;
     readConfigState: (projectDir: string, extensionId: string, manifest?: UiExtensionManifest, kind?: ExtensionKind) => UiExtensionConfigState;
     replaceResource: (options: Omit<ManagedResourceReplaceOptions, "projectDir"> & { projectDir?: string }) => Promise<ManagedResourceReplaceResult>;
@@ -455,7 +457,8 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
       parseSlashCommand: parseChannelSlashCommand
     },
     extensions: {
-      discoverResources: ({ cwd: resourceCwd, agentDir: resourceAgentDir, includeDisabled }) => discoverExtensionResources({ cwd: resourceCwd, agentDir: resourceAgentDir, includeDisabled }),
+      async notifyDataChanged() { notifyExtensionDataChanged({ projectDir: cwd, extensionId: options.extensionId, extensionKind }); },
+      discoverResources: ({ cwd: resourceCwd, agentDir: resourceAgentDir, kind, includeDisabled }) => discoverExtensionResources({ cwd: resourceCwd, agentDir: resourceAgentDir, kind, includeDisabled }),
       readManifest: (extensionPath, kind = extensionKind) => {
         const item = discoverExtensionResources({ cwd, agentDir, kind, includeDisabled: true, tolerateInvalid: true }).find(resource => pathKey(resource.path) === pathKey(extensionPath));
         if (!item) throw new Error("Extension manifest not found");

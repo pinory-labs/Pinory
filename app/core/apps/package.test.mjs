@@ -176,16 +176,29 @@ test("the documented example packages, serves standard MCP resources and preserv
   await build({ entryPoints: [join(root, "docs/examples/notes-app/ui/client.mjs")], outfile: join(source, "ui/client.js"), bundle: true, format: "esm", platform: "browser" });
   const output = join(project, ".pi/apps", id); await packageApp(source, output, { withDependencies: true });
   const resource = discoverAppResources(project).find(item => item.manifest.id === id); assert.equal(resource.error, undefined);
+  const { fetchExtensionModule, disposeExtensionModules } = await import("../extension-module-host.ts");
+  const http = async body => {
+    const response = await fetchExtensionModule({ projectDir: project, packagePath: output, extensionId: id, extensionKind: "app",
+      entry: join(output, resource.manifest.serverApis.notes.entry), handler: "handleHttp", mode: "http", context: { projectDir: project } },
+    new Request("http://notes.invalid/", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
+    return { status: response.status, ...await response.json() };
+  };
+  assert.deepEqual((await http({ action: "read" })).result, { text: "", revision: "empty" });
+  const httpSaved = await http({ action: "save", text: "界面独立保存", expectedRevision: "empty" });
+  assert.equal(httpSaved.status, 200);
+  assert.equal((await http({ action: "save", text: 42, expectedRevision: httpSaved.result.revision })).status, 400);
   const { createMcpConnection } = await import("../mcp-client.ts");
   const config = resource.manifest.mcp.servers.main;
   const client = await createMcpConnection({ ...config, entry: resolve(output, config.entry) }, undefined, { projectDir: project, extensionKind: "app", extensionId: id });
   try {
     await client.connect(); await client.listTools();
+    assert.equal((await client.callTool({name:"notes.read",arguments:{}})).structuredContent.text,"界面独立保存");
     const resource = await client.readResource({uri: "ui://pinory-notes-example/notes.html"}); assert.match(resource.contents[0].text, /client.js/);
-    const saved = await client.callTool({name: "notes.save", arguments:{text:"Independent example",expectedRevision:"empty"}}); assert.equal(saved.isError, undefined);
+    const saved = await client.callTool({name: "notes.save", arguments:{text:"Independent example",expectedRevision:httpSaved.result.revision}}); assert.equal(saved.isError, undefined);
     const conflict = await client.callTool({name: "notes.save", arguments:{text:"Overwrite",expectedRevision:"empty"}}); assert.equal(conflict.isError, true);
     assert.equal((await client.callTool({name:"notes.read",arguments:{}})).structuredContent.text,"Independent example");
-  } finally { await client.close(); }
+    assert.equal((await http({action:"read"})).result.text,"Independent example");
+  } finally { await client.close(); await disposeExtensionModules(output); }
   const data = join(project, ".pi/data", `app.${id}`, "note.json");
   rmSync(output, { recursive: true, force: true });
   assert.equal(discoverApps(project).some(app => app.packageId === id), false); assert.equal(JSON.parse(readFileSync(data,"utf8")).text,"Independent example");

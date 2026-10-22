@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { z } from "zod/v4";
 import { createAppServer, appResult, type AppMcpContext } from "../../../extension-runtime/app-server.ts";
+import { notifyAppDataChanged } from "../../../extension-runtime/app-data-changed.ts";
 import { listProjectDirectory, searchProjectFiles, createProjectEntry, moveProjectEntry, deleteProjectEntry } from "./project-files.ts";
 import { readFilePreview, saveProjectTextFile } from "./file-api.ts";
 const servers = new Map<string, ReturnType<typeof createAppServer>>();
@@ -9,7 +10,7 @@ export async function handleMcp(request: Request, context: AppMcpContext): Promi
   if (!server) {
     const root = context.projectDir, resourceUri = "ui://pinory-files/main.html", ui = { ui: { resourceUri } };
     server = createAppServer({ name: "pinory-files", resourceUri, htmlPath: join(import.meta.dirname, "../ui/dist/index.html"), stateUri: "files://project/state",
-      readState: () => listProjectDirectory(root), watchPaths: [root], configure(mcp, changed) {
+      readState: () => listProjectDirectory(root), watchPaths: [root], notifyChanged: () => notifyAppDataChanged("pinory-files", context.projectDir), configure(mcp, changed) {
         mcp.registerTool("files.polish", { description: "Generate a text candidate using the configured model; does not modify files", inputSchema: z.object({ text: z.string().max(100000) }), _meta: { ui: { resourceUri, visibility: ["app"] } } }, async (args, extra) => {
           const progressToken = extra.mcpReq._meta?.progressToken;
           let text = "", progress = 0;

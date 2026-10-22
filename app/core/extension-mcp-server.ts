@@ -12,7 +12,7 @@ export function extensionMcpFetch(config: UiMcpServerConfig, execution: McpExecu
   const projectDir = execution.projectDir!;
   const kind = execution.extensionKind ?? "plugin";
   return async (input, init) => {
-    const resource = discoverExtensionResources({ cwd: projectDir, agentDir }).find(item => item.kind === kind && item.manifest.id === execution.extensionId);
+    const resource = discoverExtensionResources({ cwd: projectDir, agentDir, kind }).find(item => item.manifest.id === execution.extensionId);
     if (!resource || resource.error) throw new Error("MCP extension unavailable");
     const declared = Object.values(resource.manifest.mcp?.servers ?? {}).find(item => item.entry && item.handler === config.handler && resolveExtensionRuntimeEntry(resource.path, item.entry).entryPath === config.entry);
     if (!declared) throw new Error("MCP module is not declared by its owning extension");

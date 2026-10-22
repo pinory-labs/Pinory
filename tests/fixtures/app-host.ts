@@ -33,6 +33,7 @@ const app = createApp({ setup() {
   mobileImmersive: view.mobileImmersive === true, overlayOpen: view.overlayOpen === true, menuOpen: view.menuOpen === true,
   requestDisplayMode: async (mode: "inline" | "fullscreen") => { view.mobileImmersive = mode === "fullscreen"; return mode; },
   onReady: () => { view.ready = true; }, onDetails: (error?: string) => { view.details = error ?? ""; }, onInvalidated: (error: string) => { view.error = error; }, onCompose: (text: string) => { view.compose = text; }, onDirty: (dirty: boolean) => { view.dirty = dirty; },
+  onConnectionRecovered: (previous, replacement) => { if (workspace.replaceAppConnection(previous, replacement)) { view.connection = replacement; delete view.error; } },
   onChat: () => { view.chatCount = (view.chatCount ?? 0) + 1; }, onReload: () => { view.reloadCount = (view.reloadCount ?? 0) + 1; }, onClose: () => { view.closeCount = (view.closeCount ?? 0) + 1; }, onMenuOpen: (open: boolean) => { view.menuOpen = open; },
   fileDeliveries: view.tab.fileDeliveries,
   onShareFile: prompt => { view.sharePrompt = { file: prompt.file, targets: prompt.targets }; prompts.value.push(prompt); },

@@ -17,6 +17,8 @@ export type AppRuntimeDeclaration = {
 export type AppDeclaration = {
   /** Omit for existing MCP Apps. Page mode needs no MCP server. */
   connection?: "mcp" | "page";
+  /** Opt in only when entry is the complete static UI, without resource metadata. */
+  uiSource?: "entry" | "resource";
   /** Relative to the HTML entry directory. */
   iconAsset?: string;
   hostCapabilities?: { required?: import("../../resources/extension-runtime/platform-contract.ts").PlatformCapability[]; optional?: import("../../resources/extension-runtime/platform-contract.ts").PlatformCapability[] };
@@ -35,8 +37,9 @@ export type AppDefinition = AppDeclaration & ExtensionConfigDeclaration & {
 };
 export type AppNavigation = Record<string, unknown> & { revision?: number };
 export type AppFileDelivery = { handoffId: string; signal: AbortSignal; complete: (error?: Error) => void };
-export type AppWorkspaceTab = { id: string; definition: AppDefinition; connection?: AppConnection; navigation?: AppNavigation; fileDeliveries?: AppFileDelivery[]; mobileDisplayMode?: "inline" | "fullscreen"; unavailable?: boolean; operationError?: string; transition?: "refresh" | "reload" };
-export type AppConnection = { token: string; instanceId: string; definition: AppDefinition; sourceUrl: string; assetUrl: string };
+export type AppWorkspaceTab = { id: string; definition: AppDefinition; connection?: AppConnection; viewRevision?: number; navigation?: AppNavigation; fileDeliveries?: AppFileDelivery[]; mobileDisplayMode?: "inline" | "fullscreen"; unavailable?: boolean; operationError?: string; transition?: "refresh" | "reload" };
+export type AppConnection = { token: string; instanceId: string; revision?: string; resumeToken?: string; definition: AppDefinition; sourceUrl: string; assetUrl: string;
+  startup?: { capabilities: import("../../resources/extension-runtime/platform-contract.ts").PlatformCapabilities; html?: string } };
 export type AppNotification = { method: string; params?: Record<string, unknown> };
 export type AppHostEvent = { type: "invalidated" } | { type: "notification"; notification: AppNotification }
   | { type: "ui-call"; requestId: string; name: string; arguments: Record<string, unknown> }

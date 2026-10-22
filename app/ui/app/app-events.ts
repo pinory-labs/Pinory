@@ -12,9 +12,10 @@ export function watchAppEventChannel(options: {
     const ws = new WebSocket(url);
     const lifetime = new AbortController();
     let settled = false;
+    let heartbeat: ReturnType<typeof setTimeout> | undefined;
     const finish = (error?: Error) => {
       if (settled) return;
-      settled = true; lifetime.abort(); clearTimeout(handshake); options.signal.removeEventListener("abort", abort);
+      settled = true; lifetime.abort(); clearTimeout(handshake); clearTimeout(heartbeat); options.signal.removeEventListener("abort", abort);
       ws.close(); error ? reject(error) : resolve();
     };
     const abort = () => finish();
@@ -25,6 +26,9 @@ export function watchAppEventChannel(options: {
       if (settled) return;
       try {
         const value = JSON.parse(event.data);
+        clearTimeout(heartbeat);
+        heartbeat = setTimeout(() => finish(new Error("应用连接无响应，正在重试")), 70_000);
+        if (value.type === "heartbeat") return;
         if (value.type === "unavailable") { finish(new AppEventUnavailable(value.message)); return; }
         if (value.type === "ready") {
           clearTimeout(handshake);

@@ -1,4 +1,4 @@
-import { createServer, type ServerResponse } from "node:http";
+import { createServer, type Server, type RequestListener, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -13,6 +13,11 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
   const pending = new Map<string, { mode: "mcp" | "json" | "http"; entry: string; handler: string; context: SecurityExecutionContext; apiId?: string; url?: string }>();
   const activeRequests = new Map<string, AbortController>();
   const responseReaders = new Map<string, { reader: ReadableStreamDefaultReader<Uint8Array>; pending: Buffer }>();
+  let server: Server | undefined;
+  let listening: Promise<string> | undefined;
+  let stopped = false;
+  let stopping: Promise<void> | undefined;
+  const assertRunning = () => { if (stopped) throw new Error("Extension module runtime is stopping"); };
   const packageEntry = (entry: string) => {
     if (typeof base.pluginPath !== "string" || !base.pluginPath) throw new Error(`Extension module package path is unavailable: ${String(base.pluginPath)}`);
     if (typeof entry !== "string" || !entry) throw new Error(`Extension module entry is unavailable: ${String(entry)}`);
@@ -25,7 +30,7 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
     if (!module) { module = import(pathToFileURL(entry).href).catch(error => { modules.delete(entry); throw error; }); modules.set(entry, module); }
     return module;
   };
-  const server = createServer((request, response) => {
+  const handleRequest: RequestListener = (request, response) => {
     const id = request.url?.slice(1) ?? "", operation = pending.get(id);
     if (!operation) { response.writeHead(404).end(); return; }
     pending.delete(id);
@@ -68,10 +73,25 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
         await rpc.call("module.complete", { id, failed }).catch(() => {});
       }
     });
-  });
+  };
+  const ensureServer = (): Promise<string> => {
+    assertRunning();
+    if (!listening) {
+      const current = server = createServer(handleRequest);
+      listening = new Promise<string>((resolve, reject) => {
+        const failed = (error: Error) => { current.close(); reject(error); };
+        current.once("error", failed);
+        current.listen(0, "127.0.0.1", () => {
+          current.off("error", failed);
+          resolve(`http://127.0.0.1:${(current.address() as { port: number }).port}`);
+        });
+      }).catch(error => { listening = undefined; server = undefined; throw error; });
+    }
+    return listening;
+  };
   return {
-    async start() { await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve)); return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}` }; },
     async prepare(id: string, operation: Parameters<typeof pending.set>[1], signal: AbortSignal) {
+      assertRunning(); signal.throwIfAborted();
       if (pending.size >= 128) throw new Error("Too many extension requests");
       const normalizedOperation = { ...operation, entry: packageEntry(operation.entry) };
       // Fail module/export resolution on the control channel, preserving the
@@ -79,10 +99,13 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
       const handler = await withSecurityContext({ ...operation.context, extensionCallId: id, signal }, async () => (await load(normalizedOperation.entry))[operation.handler]);
       signal.throwIfAborted();
       if (typeof handler !== "function") throw new Error(`Extension handler export not found: ${operation.handler}`);
+      await ensureServer();
+      assertRunning(); signal.throwIfAborted();
       pending.set(id, normalizedOperation);
     },
     /** Dispatch a request inside the extension process and return its Web response over RPC. */
     async request(id: string, input: { method: string; headers: Array<[string, string]>; hasBody?: boolean }, signal: AbortSignal) {
+      assertRunning(); signal.throwIfAborted();
       const controller = new AbortController();
       const abort = () => controller.abort();
       signal.addEventListener("abort", abort, { once: true });
@@ -97,7 +120,7 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
           },
           async cancel() { await rpc.call("extension.request.cancel", { callId: id, params: {} }, { timeoutMs: 5000 }).catch(() => {}); }
         }) : undefined;
-        const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/${id}`, {
+        const response = await fetch(`${await ensureServer()}/${id}`, {
           method: input.method,
           headers: input.headers,
           body,
@@ -108,7 +131,8 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
         if (!reader) { activeRequests.delete(id); return { status: response.status, statusText: response.statusText, headers: [...response.headers.entries()], empty: true }; }
         responseReaders.set(id, { reader, pending: Buffer.alloc(0) });
         return { status: response.status, statusText: response.statusText, headers: [...response.headers.entries()], empty: false };
-      } finally {
+      } catch (error) { activeRequests.delete(id); throw error; }
+      finally {
         signal.removeEventListener("abort", abort);
       }
     },
@@ -131,6 +155,7 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
     },
     async forget(id: string) { if (pending.delete(id)) await rpc.call("module.complete", { id, failed: true }); },
     async startService(value: { id: string; entry: string; startName: string; stopName?: string; serviceId: string; context: SecurityExecutionContext }) {
+      assertRunning();
       if (services.has(value.id)) throw new Error("Service already started");
       const controller = new AbortController();
       const service = { ...value, controller, ready: Promise.resolve() };
@@ -162,11 +187,22 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
       try { await service.stopping; }
       catch (error) { service.stopping = undefined; throw error; }
     },
-    async stop() {
-      for (const service of services.values()) service.controller.abort();
-      await Promise.allSettled([...services.keys()].map(id => this.stopService(id, "reload")));
-      services.clear(); pending.clear(); for (const controller of activeRequests.values()) controller.abort(); activeRequests.clear(); for (const stream of responseReaders.values()) await stream.reader.cancel().catch(() => {}); responseReaders.clear();
-      server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
+    stop(): Promise<void> {
+      stopped = true;
+      return stopping ??= (async () => {
+        for (const service of services.values()) service.controller.abort();
+        await Promise.allSettled([...services.keys()].map(id => this.stopService(id, "reload")));
+        services.clear(); pending.clear();
+        for (const controller of activeRequests.values()) controller.abort();
+        activeRequests.clear();
+        for (const stream of responseReaders.values()) await stream.reader.cancel().catch(() => {});
+        responseReaders.clear();
+        await listening?.catch(() => {});
+        if (server) {
+          server.closeAllConnections();
+          await new Promise<void>(resolve => server!.close(() => resolve()));
+        }
+      })();
     }
   };
 }

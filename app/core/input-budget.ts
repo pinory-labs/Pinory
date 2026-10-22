@@ -71,7 +71,7 @@ export function createCountCache() {
 export function installInputBudgetPolicy(session: AgentSessionLike, runtime: ModelRuntime): void {
   session.agent.streamFunction = createInputBudgetStream(session.agent.streamFunction, {
     budget: model => policies.get(runtime)?.get(keyFor(model)),
-    compact: (signal, model) => session.compactForInputBudget(signal, model),
+    compact: (signal, model, summarizeAll) => session.compactForInputBudget(signal, model, summarizeAll),
     rebuild: async signal => {
       let messages = session.agent.state.messages.slice();
       if (session.agent.transformContext) messages = await session.agent.transformContext(messages, signal);
@@ -82,16 +82,20 @@ export function installInputBudgetPolicy(session: AgentSessionLike, runtime: Mod
 
 export function createInputBudgetStream(stream: Stream, policy: {
   budget: (model: Model<Api>) => Budget | undefined;
-  compact: (signal: AbortSignal | undefined, model: Model<Api>) => Promise<void>;
+  compact: (signal: AbortSignal | undefined, model: Model<Api>, summarizeAll?: boolean) => Promise<void>;
   rebuild: (signal?: AbortSignal) => Parameters<Stream>[1] | Promise<Parameters<Stream>[1]>;
 }): Stream {
   const count = createCountCache();
   return async (model, originalContext, options) => {
-    const budget = policy.budget(model);
+    const summary = options?.requestPurpose === "summary";
+    const configured = policy.budget(model);
+    // Recovery and manual summaries may pass the chat price ceiling. Only the
+    // supplier physical window can require their input to be split into chunks.
+    const physical = configured?.physical ?? model.contextWindow;
+    const budget = summary ? { input: physical, physical } : configured;
     if (!budget) return stream(model, originalContext, options);
     let context = originalContext;
-    const summary = options?.requestPurpose === "summary";
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 3; attempt++) {
       options?.signal?.throwIfAborted();
       let issue: Error | undefined;
       let checked = false;
@@ -147,8 +151,10 @@ export function createInputBudgetStream(stream: Stream, policy: {
         return upstream;
       }
       await upstream.result();
-      if (!(issue instanceof InputBudgetExceeded) || summary || attempt > 0) throw issue;
-      await policy.compact(options?.signal, model);
+      if (!(issue instanceof InputBudgetExceeded) || summary || attempt > 1) throw issue;
+      // A single newest message/tool batch can be larger than the retained tail.
+      // First use normal Pi compaction; only then allow a summary-only checkpoint.
+      await policy.compact(options?.signal, model, attempt > 0);
       context = await policy.rebuild(options?.signal);
     }
     throw new Error("输入预算检查未完成，未发送请求。");

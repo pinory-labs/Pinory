@@ -5,6 +5,7 @@ import type { AppRuntimeLifecycleEvent, AppRuntimePauseReason } from "./app-runt
 import type { AgentRequestOptions, AgentWork } from "./agent-contract.ts";
 import type { AppLayout, PlatformCapabilities, AppOpenTarget, AppLaunch, FileSelection, FileSaveResult, PlatformFile, ActivityInput, ActivityItem } from "./platform-contract.ts";
 import { applyAppLayout } from "./app-layout.ts";
+import { requestAppApi } from "./app-http-client.ts";
 export { applyAppLayout } from "./app-layout.ts";
 export type * from "./platform-contract.ts";
 export type { AgentRequestOptions, AgentSessionTarget, AgentWork, AgentToolCall, AgentWorkProgress } from "./agent-contract.ts";
@@ -151,6 +152,7 @@ export function createAppClient(options: { name: string; uiTools?: boolean; layo
   }
   app.onhostcontextchanged = () => { const host = updateContext(); if (host && context) options.changed?.(context, host.theme ?? "light"); };
   app.setNotificationHandler("notifications/resources/updated", () => options.resourcesChanged?.());
+  app.setNotificationHandler("pinory/notifications/data-changed", { params: z.object({}) }, () => options.resourcesChanged?.());
   app.setNotificationHandler("pinory/notifications/agent-work", { params: z.record(z.string(), z.unknown()) }, params => {
     const work = params as AgentWork;
     for (const listener of [options.workChanged, ...workListeners]) {
@@ -204,6 +206,13 @@ export function createAppClient(options: { name: string; uiTools?: boolean; layo
   }
   return {
     app, ready, call,
+    async request<T>(apiId: string, body: Record<string, unknown> = {}, options?: AppCallOptions): Promise<T> {
+      const snapshot = json(body);
+      return runAppCall(ready, request => {
+        if (disposed) throw new AppCallError("CLOSED", "应用已关闭");
+        return requestAppApi<T>(context!.httpBaseUrl + encodeURIComponent(apiId), snapshot, request);
+      }, options, lifetime.signal);
+    },
     getContext() { return context; },
     onLifecycle(listener: (event: AppRuntimeLifecycleEvent) => void | Promise<void>, replayReady = true) {
       lifecycleListeners.add(listener);

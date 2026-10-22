@@ -7,9 +7,11 @@ export function createAppServer(options: {
   name: string; resourceUri: string; htmlPath: string; stateUri: string;
   readState: () => unknown | Promise<unknown>; configure: (server: McpServer, changed: () => void) => void;
   watchPaths?: string[];
+  notifyChanged?: () => void;
 }) {
   let changeTimer: ReturnType<typeof setTimeout> | undefined;
   const changed = () => {
+    options.notifyChanged?.();
     if (changeTimer) return;
     changeTimer = setTimeout(() => { changeTimer = undefined; handler.notify.resourceUpdated(options.stateUri); }, 75);
     changeTimer.unref();

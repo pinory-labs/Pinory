@@ -1,5 +1,4 @@
 import { open } from "node:fs/promises";
-import { readImageMetadataFromHeader } from "rastermill";
 import { fileImagePreviewMaxBytes, fileImagePreviewMaxPixels, fileImagePreviewMaxSide, type FileImagePreviewMetadata } from "../shared/file-preview-policy.ts";
 
 // Header probing must never read the whole file or decode pixels.
@@ -15,6 +14,8 @@ export async function readFileImageMetadata(path: string, size: number): Promise
     try {
       const header = Buffer.alloc(Math.min(size, maxHeaderBytes));
       const { bytesRead } = await file.read(header, 0, header.length, 0);
+      // Directory listings and text tools do not need the image library.
+      const { readImageMetadataFromHeader } = await import("rastermill");
       dimensions = readImageMetadataFromHeader(header.subarray(0, bytesRead));
     } finally { await file.close(); }
     if (!dimensions) return { imagePreviewBlocked: true, message: "无法确认这张图片的尺寸，请下载后查看。" };

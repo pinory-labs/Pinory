@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
@@ -78,4 +78,29 @@ test("legacy JSON attachment requests remain supported", async t => {
   const uploaded = await response.json();
   assert.equal(uploaded.mimeType, "text/plain");
   assert.equal(readFileSync(uploaded.path, "utf8"), "legacy content");
+});
+
+test("inline video supports Safari byte requests and HEAD without downloading the whole file", async t => {
+  const origin = await serve(t);
+  const bytes = Buffer.from(Array.from({ length: 1000 }, (_, i) => i % 256));
+  writeFileSync(join(directory, "video.mp4"), bytes);
+  const url = origin + "/api/attachments?operation=download&projectId=p&path=video.mp4&inline=1";
+  for (const [range, start, end] of [["bytes=0-1", 0, 1], ["bytes=500-", 500, 999], ["bytes=-25", 975, 999], ["bytes=990-2000", 990, 999]] as const) {
+    const response = await fetch(url, { headers: { Range: range } });
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get("content-range"), "bytes " + start + "-" + end + "/1000");
+    assert.equal(response.headers.get("accept-ranges"), "bytes");
+    assert.equal(response.headers.get("content-type"), "video/mp4");
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes.subarray(start, end + 1));
+  }
+  const head = await fetch(url, { method: "HEAD" });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get("content-length"), "1000");
+  assert.equal((await head.arrayBuffer()).byteLength, 0);
+  for (const range of ["bytes=1000-", "bytes=50-40", "bytes=-0"]) {
+    const response = await fetch(url, { headers: { Range: range } });
+    assert.equal(response.status, 416);
+    assert.equal(response.headers.get("content-range"), "bytes */1000");
+    await response.arrayBuffer();
+  }
 });

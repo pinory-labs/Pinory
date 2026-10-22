@@ -1,4 +1,6 @@
 import { useProjectRequests } from "./app/project-requests";
+import { writeClipboardText } from "./app/clipboard";
+import { resolveMediaUrl, mediaProjectRelativePath } from "./app/media-url";
 import { resolveSessionComposerContext, type SessionComposerContext } from "./app/session-composer";
 import { aggregateCacheStatus, cacheStatus, formatCacheRate } from "../shared/cache-usage";
 import PlatformCenter from "./components/PlatformCenter.vue";
@@ -56,7 +58,7 @@ import { readLocalStorage } from "./app/local-storage";
 import { contextPruningTitle, readContextPruningStats, readSessionContextPruningPreference, writeSessionContextPruningPreference as persistSessionContextPruningPreference } from "./app/session-context-pruning";
 import type { ContextPruningStats } from "../shared/context-pruning";
 import { activeRightPanelTab, buildExtensionPanelUrl, collectRightExtensionPanels, type RightPanelTab, type RightExtensionPanel } from "./app/right-panel";
-import { buildAssistantTurnProcessLayout, displayToolActivityName, groupAssistantDisplayBlocks, shouldShowAssistantReplyDivider as shouldShowAssistantReplyDividerForItems, toolActivityPreview, toolActivityStatus, type AssistantDisplayItem, type AssistantProcessViewEntry, type AssistantTurnProcessLayout, type ToolActivityItem, type ToolActivityState } from "./app/tool-activity";
+import { assistantConversationPartCount, assistantFinalReplyBlocks, buildAssistantTurnProcessLayout, displayToolActivityName, groupAssistantDisplayBlocks, shouldShowAssistantReplyDivider as shouldShowAssistantReplyDividerForItems, toolActivityPreview, toolActivityStatus, type AssistantDisplayItem, type AssistantProcessViewEntry, type AssistantTurnProcessLayout, type ToolActivityItem, type ToolActivityState } from "./app/tool-activity";
 import { uploadPreparedAttachment, type PreparedAttachmentUpload } from "./app/attachment-upload";
 import {
   buildAssistantRenderProjection,
@@ -297,8 +299,8 @@ type ChatProviderTreeItem = {
   provider: ModelConfigProvider | null;
   models: ModelConfigModel[];
 };
-const desktopMessagePageSize = 60;
-const mobileMessagePageSize = 30;
+const desktopMessagePageSize = 120;
+const mobileMessagePageSize = 60;
 const maxToolPanelTextLength = 64 * 1024;
 const activeProjectStorageKey = "pinory.activeProjectId";
 function apiUrl(path: string): string {
@@ -373,7 +375,7 @@ export default defineComponent({
       return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
         || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
     })());
-    const { apps, appTabs, activeAppKey, activeAppTab, appError, appCatalogError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, openingAppKey, appDetails, navigateApp, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedApps, pinnedAppKeys, reorderApps, togglePinnedApp, appIsPinned, loadApps, openApp, deliverFile, closeApp, setMobileDisplayMode, handleAppInvalidated } = useAppWorkspace({
+    const { apps, appTabs, activeAppKey, activeAppTab, appError, appCatalogError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, openingAppKey, appDetails, navigateApp, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedApps, pinnedAppKeys, reorderApps, togglePinnedApp, appIsPinned, loadApps, openApp, deliverFile, closeApp, setMobileDisplayMode, handleAppInvalidated, replaceAppConnection } = useAppWorkspace({
       projectId: activeProjectId,
       onCatalogLoaded: () => resetAppDrafts(),
       onOpenStarted: () => {
@@ -1123,8 +1125,9 @@ export default defineComponent({
       conversationPartBudget.value,
       (message) => message.role === "user",
       (message) => {
+        if (message.role === "tool" || message.role === "system") return 1;
         if (message.role !== "assistant") return Math.max(messageDisplayBlocks(message).length, 1);
-        return Math.max(assistantRenderProjection.value.blocksByAssistantId.get(message.id)?.length ?? 0, 1);
+        return assistantConversationPartCount(assistantDisplayItems(message));
       }
     ));
     const renderedConversationMessages = computed(() => conversationWindow.value.items);
@@ -5804,7 +5807,16 @@ export default defineComponent({
 
     async function copyMessage(message: ChatMessage) {
       try {
-        await writeClipboardText(messageDisplayText(message));
+        const turnKey = conversationTurnMeta(message)?.key;
+        const turnAssistants = message.role === "assistant" && turnKey
+          ? displayedConversationMessages.value.filter((candidate) =>
+            candidate.role === "assistant" && conversationTurnMeta(candidate)?.key === turnKey)
+          : [message];
+        const text = message.role === "assistant"
+          ? blocksToMessageText(assistantFinalReplyBlocks(turnAssistants.flatMap(assistantDisplayItems)))
+            || message.errorMessage || message.error || ""
+          : messageDisplayText(message);
+        await writeClipboardText(text);
         copiedMessageId.value = message.id;
         if (copyFeedbackTimer.value !== null) {
           window.clearTimeout(copyFeedbackTimer.value);
@@ -6129,25 +6141,6 @@ export default defineComponent({
     function messageDisplayText(message: ChatMessage) {
       const text = blocksToMessageText(messageDisplayBlocks(message));
       return displayPromptFileBlocks(text || message.text || message.errorMessage || message.error || "");
-    }
-
-    async function writeClipboardText(text: string): Promise<void> {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-        return;
-      }
-      const textarea = document.createElement("textarea");
-      textarea.value = text;
-      textarea.setAttribute("readonly", "true");
-      textarea.style.position = "fixed";
-      textarea.style.left = "-9999px";
-      document.body.appendChild(textarea);
-      textarea.select();
-      try {
-        if (!document.execCommand("copy")) throw new Error("clipboard unavailable");
-      } finally {
-        textarea.remove();
-      }
     }
 
     function closeComposerPopovers() {
@@ -8200,6 +8193,7 @@ export default defineComponent({
       closeApp,
 
       handleAppInvalidated,
+      replaceAppConnection,
       openPlatformApp, openPlatformAgent, openPlatformActivity, platformMenuAction,
       handleAppAgentWork,
       closeChatDrawer,
@@ -9516,40 +9510,6 @@ function extractRecentMediaReferencesFromText(text: string): RecentMediaReferenc
     }
   }
   return refs;
-}
-
-function resolveMediaUrl(url: string, projectId?: string, projectPath?: string): string {
-  const value = url.trim();
-  if (!value) return "";
-  if (/^(?:https?:|data:|blob:)/i.test(value)) return value;
-  if (value.startsWith("/api/")) return value;
-
-  const relativePath = mediaProjectRelativePath(value, projectPath);
-  if (!relativePath || !projectId) return value.startsWith("/") ? value : "";
-  return `/api/attachments?operation=download&projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(relativePath)}&inline=1`;
-}
-
-function mediaProjectRelativePath(url: string, projectPath?: string): string {
-  let value = url.trim().replace(/\\/g, "/");
-  if (!value || value.startsWith("#") || (/^[a-z][a-z0-9+.-]*:/i.test(value) && !/^[a-z]:\//i.test(value))) return "";
-  try {
-    value = decodeURIComponent(value);
-  } catch {
-    // Keep the original value when it is not URL-encoded.
-  }
-
-  if (/^[a-z]:\//i.test(value) && projectPath) {
-    const normalizedProjectPath = projectPath.replace(/\\/g, "/").replace(/\/+$/u, "");
-    if (value.toLowerCase().startsWith(`${normalizedProjectPath.toLowerCase()}/`)) {
-      value = value.slice(normalizedProjectPath.length + 1);
-    } else {
-      return "";
-    }
-  }
-
-  value = value.replace(/^\.\/+/u, "").replace(/^\/+/u, "");
-  if (!value || value.split("/").some((part) => part === "..")) return "";
-  return value;
 }
 
 function basenameForDisplay(filePath: string): string {

@@ -22,9 +22,10 @@
     "@earendil-works/pi-coding-agent": "1.0.0",
     "@earendil-works/pi-mcp": "1.0.0",
     "@larksuiteoapi/node-sdk": "1.66.0",
-    "@modelcontextprotocol/client": "2.3.0",
+    "@modelcontextprotocol/client": "2.3.1",
     "@modelcontextprotocol/ext-apps": "2.0.3",
     "@modelcontextprotocol/sdk": "1.32.0",
+    "@modelcontextprotocol/server": "2.3.1",
     "@novnc/novnc": "1.7.0",
     "@types/node": "24.12.4",
     "@vitejs/plugin-vue": "6.0.1",
@@ -40,8 +41,7 @@
     "vue": "3.5.25",
     "vue-tsc": "3.1.8",
     "ws": "8.21.0",
-    "zod": "4.3.6",
-    "@modelcontextprotocol/server": "2.3.0"
+    "zod": "4.3.6"
   },
   "devDependencies": {
     "@types/markdown-it": "14.1.2",

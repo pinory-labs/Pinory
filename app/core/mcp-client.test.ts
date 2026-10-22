@@ -73,6 +73,24 @@ for (const protocolVersion of [undefined, "2024-11-05", "2025-03-26", "2025-06-1
   });
 }
 
+test("App stdio rejects a legacy-only service despite its modern manifest declaration", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-mcp-old-app-"));
+  const log = join(root, "methods.jsonl");
+  // This process really implements the old handshake, and would accept it if
+  // the host fell back after server/discover failed.
+  const source = `import {createInterface} from 'node:readline'; import {appendFileSync} from 'node:fs';
+    createInterface({input:process.stdin}).on('line', line => { const m=JSON.parse(line); appendFileSync(process.argv[1], m.method+'\\n'); if(m.id===undefined)return;
+      process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,...(m.method==='initialize'
+        ? {result:{protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'legacy',version:'1'}}}
+        : {error:{code:-32601,message:'Legacy service does not implement server/discover'}})})+'\\n'); });`;
+  const client = await createMcpConnection({ transport: "stdio", protocolVersion: "2026-07-28", command: process.execPath,
+    args: ["--input-type=module", "-e", source, log], connectionTimeoutMs: 1000 }, undefined, { extensionKind: "app", projectDir: root });
+  try {
+    await assert.rejects(client.connect(), /version|negotiat|legacy|discover/i);
+    assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["server/discover"]);
+  } finally { await client.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
 test("legacy HTTP+SSE connects to a 2024 server with separate receive and POST endpoints", async () => {
   let stream: ServerResponse | undefined;
   let calls = 0;

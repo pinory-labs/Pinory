@@ -49,12 +49,12 @@ function removeRoot(root: string) { if (roots.value.length > 1) roots.value = ro
 async function read() {
   const request = ++stateRequest; readingCount.value++; error.value = "";
   try {
-    const value = await client.call<any>("disk_cleaner.read"); if (request !== stateRequest) return;
+    const value = await client.request<any>("cleaner", { action: "read" }); if (request !== stateRequest) return;
     if (!value || !Array.isArray(value.rules) || !Array.isArray(value.plans)) throw new Error("磁盘清理服务返回的数据格式不兼容，请重新加载应用");
     rules.value = value.rules; if (!selectedRuleIds.value.length) selectedRuleIds.value = rules.value.filter((rule: Rule) => rule.enabled).map((rule: Rule) => rule.id);
     const latest = value.plans[0]; if (!latest) { plan.value = null; resetSelection(); return; }
     if (typeof latest.id !== "string") throw new Error("扫描计划数据无效，请重新加载应用");
-    const page = await client.call<any>("disk_cleaner.read", { planId: latest.id, offset: 0, limit: 200 }); if (!page?.plan || !Array.isArray(page.plan.findings)) throw new Error("扫描结果分页数据无效，请重新加载应用");
+    const page = await client.request<any>("cleaner", { action: "read", planId: latest.id, offset: 0, limit: 200 }); if (!page?.plan || !Array.isArray(page.plan.findings)) throw new Error("扫描结果分页数据无效，请重新加载应用");
     if (request === stateRequest) { if (plan.value?.id !== page.plan.id) { activeTab.value = "scan"; resetSelection(); } plan.value = page.plan; roots.value = page.plan.roots; }
   } catch (e) { if (request === stateRequest) error.value = e instanceof Error ? e.message : String(e); } finally { readingCount.value = Math.max(0, readingCount.value - 1); }
 }
@@ -62,8 +62,8 @@ async function scanNow() {
   if (scanning.value || cleaning.value) return;
   const request = ++stateRequest; scanning.value = true; error.value = ""; message.value = "";
   try {
-    const summary = await client.call<any>("disk_cleaner.scan", { roots: roots.value, ruleIds: selectedRuleIds.value }); if (!summary?.id) throw new Error("扫描服务未返回计划，请重新加载应用");
-    const page = await client.call<any>("disk_cleaner.read", { planId: summary.id, offset: 0, limit: 200 }); if (!page?.plan || !Array.isArray(page.plan.findings)) throw new Error("扫描结果分页数据无效，请重新加载应用");
+    const summary = await client.request<any>("cleaner", { action: "scan", roots: roots.value, ruleIds: selectedRuleIds.value }); if (!summary?.id) throw new Error("扫描服务未返回计划，请重新加载应用");
+    const page = await client.request<any>("cleaner", { action: "read", planId: summary.id, offset: 0, limit: 200 }); if (!page?.plan || !Array.isArray(page.plan.findings)) throw new Error("扫描结果分页数据无效，请重新加载应用");
     if (request === stateRequest) { plan.value = page.plan; resetSelection(); categoryFilter.value = "all"; activeTab.value = "scan"; }
   } catch (e) { error.value = e instanceof Error ? e.message : String(e); } finally { scanning.value = false; }
 }
@@ -71,7 +71,7 @@ async function loadMore() {
   if (!plan.value || plan.value.nextOffset === null || loadingMore.value || scanning.value || cleaning.value) return;
   const planId = plan.value.id, offset = plan.value.nextOffset; loadingMore.value = true; error.value = "";
   try {
-    const page = await client.call<any>("disk_cleaner.read", { planId, offset, limit: 200 }); if (!page?.plan || !Array.isArray(page.plan.findings)) throw new Error("扫描结果分页数据无效，请重新加载应用");
+    const page = await client.request<any>("cleaner", { action: "read", planId, offset, limit: 200 }); if (!page?.plan || !Array.isArray(page.plan.findings)) throw new Error("扫描结果分页数据无效，请重新加载应用");
     if (plan.value?.id === planId) {
       const findings = new Map(plan.value.findings.map(item => [item.id, item]));
       for (const item of page.plan.findings) findings.set(item.id, item);
@@ -91,12 +91,12 @@ async function cleanNow() {
   const planId = plan.value.id, selection = { selectionMode: selectionMode.value, findingIds: [...includedFindingIds.value], excludedFindingIds: [...excludedFindingIds.value] };
   cleaning.value = true; cleanProgress.value = { progress: 0, total: selectedCount.value, message: "正在准备清理" }; error.value = "";
   try {
-    const raw = await client.call<any>("disk_cleaner.clean", { planId, ...selection, confirmation: "确认清理" }, { onprogress: value => { cleanProgress.value = { progress: value.progress, total: value.total ?? cleanProgress.value.total, message: value.message ?? "正在清理" }; } });
+    const raw = await client.request<any>("cleaner", { action: "clean", planId, ...selection, confirmation: "确认清理" }, { onprogress: value => { cleanProgress.value = { progress: value.progress, total: value.total ?? cleanProgress.value.total, message: value.message ?? "正在清理" }; } });
     const result = unwrapToolValue(raw);
     if (!result || !Array.isArray(result.results)) throw new Error("清理服务返回的数据无效");
     let summary = result.plan;
     if (!summary) {
-      try { summary = (await client.call<any>("disk_cleaner.read", { planId, offset: 0, limit: 500 }))?.plan; } catch { /* The clean result is still usable without a refreshed summary. */ }
+      try { summary = (await client.request<any>("cleaner", { action: "read", planId, offset: 0, limit: 500 }))?.plan; } catch { /* The clean result is still usable without a refreshed summary. */ }
     }
     if (plan.value?.id === planId) plan.value = applyCleanStatuses(plan.value, result.results, summary);
     const failed = result.results.length - result.results.filter((item: { status: string }) => item.status === "已清理").length;
@@ -104,7 +104,7 @@ async function cleanNow() {
     setSelectionMode("none"); showCleanDialog.value = false;
   } catch (e) { error.value = e instanceof Error ? e.message : String(e); } finally { cleaning.value = false; cleanProgress.value = { progress: 0, total: 0, message: "" }; }
 }
-async function toggle(rule: Rule) { try { const result = await client.call<{ rules: Rule[] }>("disk_cleaner.toggle_rule", { id: rule.id, enabled: !rule.enabled }); rules.value = result.rules; selectedRuleIds.value = rules.value.filter(item => item.enabled).map(item => item.id); } catch (e) { error.value = e instanceof Error ? e.message : String(e); } }
+async function toggle(rule: Rule) { try { const result = await client.request<{ rules: Rule[] }>("cleaner", { action: "toggle_rule", id: rule.id, enabled: !rule.enabled }); rules.value = result.rules; selectedRuleIds.value = rules.value.filter(item => item.enabled).map(item => item.id); } catch (e) { error.value = e instanceof Error ? e.message : String(e); } }
 watch(() => props.refreshKey, () => { void read(); });
 void read();
 </script>

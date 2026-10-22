@@ -9,7 +9,7 @@ const root = mkdtempSync(join(tmpdir(), "pinory-app-rpc-"));
 process.env.PINORY_HOME = join(root, "home");
 mkdirSync(process.env.PINORY_HOME, { recursive: true });
 const { handleAppApi } = await import("./app-api.ts");
-const { openAppConnection, closeAppConnection, getAppConnection, getAppAssetCapability, invalidateAppConnections } = await import("../core/apps/service.ts");
+const { openAppConnection, closeAppConnection, getAppConnection, getAppAssetCapability, invalidateAppConnections, subscribeApp } = await import("../core/apps/service.ts");
 const { setAppAvailable } = await import("../core/apps/registry.ts");
 const { writeProjectRuntimeSettings } = await import("../core/project-settings.ts");
 const { getSecurityRuntime, clearSecurityRuntime } = await import("../core/security/runtime.ts");
@@ -60,7 +60,48 @@ test("App RPC binds identity and project to the connection and rejects undeclare
   setAppAvailable(directory, "rpc-fixture:main", true, "project");
   const expired = openAppConnection(directory, "p", "rpc-fixture:main");
   getAppConnection(expired.token).expiresAt = Date.now() - 1;
-  assert.equal((await post(expired.token, { apiId: "echo", body: {} })).status, 410);
+  const rejected = await post(expired.token, { apiId: "echo", body: {} });
+  assert.equal(rejected.status, 410);
+  assert.equal((await rejected.json()).code, "APP_CONNECTION_UNAVAILABLE");
+  const platform = await post(expired.token, { action: "capabilities" }, "platform");
+  assert.equal(platform.status, 410);
+  assert.equal((await platform.json()).code, "APP_CONNECTION_UNAVAILABLE");
+  const resume = await post("", { projectId: "p", key: "rpc-fixture:main", resumeToken: expired.resumeToken }, "open");
+  assert.equal(resume.status, 200);
+  const restored = await resume.json();
+  assert.equal(restored.instanceId, expired.instanceId);
+  assert.equal((await post(restored.token, { apiId: "echo", body: { resumed: true } })).status, 200);
+  closeAppConnection(restored.token);
+});
+
+test("static UI reads its own entry without starting MCP; dynamic resource metadata cannot be bypassed", async t => {
+  const directory = project("static-ui"); install(directory);
+  const file = join(directory, ".pi/apps/rpc-fixture/app.json");
+  const manifest = JSON.parse(readFileSync(file, "utf8"));
+  const post = await serve(t, directory);
+  let opened = openAppConnection(directory, "p", "rpc-fixture:main");
+  assert.equal((await post(opened.token, { action: "page" }, "platform")).status, 400);
+  const dynamic = await (await post("", { projectId: "p", key: "rpc-fixture:main", includeStartup: true }, "open")).json();
+  assert.equal(dynamic.startup.capabilities.capabilities.files.available, true);
+  assert.equal(dynamic.startup.html, undefined, "Dynamic HTML and resource metadata must still come from MCP");
+  closeAppConnection(dynamic.token);
+  closeAppConnection(opened.token);
+  manifest.apps[0].uiSource = "entry";
+  writeFileSync(file, JSON.stringify(manifest));
+  opened = openAppConnection(directory, "p", "rpc-fixture:main");
+  t.after(() => closeAppConnection(opened.token));
+  const html = await post(opened.token, { action: "page", entry: "../app.json" }, "platform");
+  assert.equal(html.status, 200);
+  assert.deepEqual(await html.json(), { html: "<main>fixture</main>" });
+  const bundled = await (await post("", { projectId: "p", key: "rpc-fixture:main", includeStartup: true, entry: "../app.json" }, "open")).json();
+  assert.equal(bundled.startup.html, "<main>fixture</main>");
+  closeAppConnection(bundled.token);
+  writeFileSync(join(directory, ".pi/apps/rpc-fixture/ui/index.html"), "<main>updated</main>");
+  const fresh = await (await post("", { projectId: "p", key: "rpc-fixture:main", includeStartup: true }, "open")).json();
+  assert.equal(fresh.startup.html, "<main>updated</main>", "Each open reads the current static entry");
+  closeAppConnection(fresh.token);
+  setAppAvailable(directory, "rpc-fixture:main", false, "project");
+  assert.equal((await post(opened.token, { action: "page" }, "platform")).status, 410);
 });
 
 test("App static assets reuse a revision capability and advertise immutable caching", async t => {
@@ -250,4 +291,64 @@ test("the task App owns its configuration and data, and settings writes preserve
   result = await call({ action: "delete-task", taskId: task.id });
   assert.equal(result.tasks.some((item: { id: string }) => item.id === task.id), false);
   closeAppConnection(opened.token);
+});
+
+test("Tasks HTTP reads and writes work before MCP starts and share data with Agent tools", async t => {
+  const directory = project("http-tasks");
+  writeProjectRuntimeSettings(directory, { approvalMode: "manual" });
+  const post = await serve(t, directory);
+  const opened = openAppConnection(directory, "p", "pinory-tasks:tasks");
+  const updates: unknown[] = [];
+  const stop = subscribeApp(opened.token, event => { if (event.type === "notification" && event.notification.method === "pinory/notifications/data-changed") updates.push(event); });
+  t.after(stop);
+  t.after(() => closeAppConnection(opened.token));
+  const call = async (body: unknown) => {
+    const response = await post(opened.token, body, `view/${opened.instanceId}/_api/tasks`);
+    const data = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(data)); return data.result;
+  };
+  await call({ action: "read-config" });
+  const created = await call({ action: "create-todo", text: "HTTP without MCP" });
+  const task = created.tasks.find((item: { title: string }) => item.title === "HTTP without MCP");
+  assert.ok(task);
+  await call({ action: "update-task", taskId: task.id, completed: true });
+  for (let attempt = 0; !updates.length && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(updates.length, "business updates reach the view without an MCP subscription");
+  assert.equal(getAppConnection(opened.token).mcpContext, undefined);
+  assert.equal(getAppConnection(opened.token).activeRequests, 0);
+  const response = await post(opened.token, { method: "tools/call", params: { name: "tasks.read", arguments: {} } }, "mcp");
+  const data = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(data));
+  assert.equal(data.structuredContent.tasks.find((item: { id: string }) => item.id === task.id).completed, true);
+  const deleted = await call({ action: "delete-task", taskId: task.id });
+  assert.equal(deleted.tasks.some((item: { id: string }) => item.id === task.id), false);
+  assert.equal(getSecurityRuntime(directory).approvals.list().length, 0);
+});
+
+test("Cleaner HTTP loads and edits rules without MCP and retains cleanup validation", async t => {
+  const directory = project("http-cleaner");
+  writeProjectRuntimeSettings(directory, { approvalMode: "manual" });
+  const post = await serve(t, directory);
+  const opened = openAppConnection(directory, "p", "pinory-disk-cleaner:disk-cleaner");
+  t.after(() => closeAppConnection(opened.token));
+  const call = (body: unknown) => post(opened.token, body, `view/${opened.instanceId}/_api/cleaner`);
+  const loaded = await call({ action: "read" });
+  assert.equal(loaded.status, 200);
+  const state = (await loaded.json()).result;
+  assert.ok(state.rules.length);
+  const rule = state.rules[0];
+  const changed = await call({ action: "toggle_rule", id: rule.id, enabled: !rule.enabled });
+  assert.equal(changed.status, 200);
+  assert.equal((await changed.json()).result.rules.find((item: { id: string }) => item.id === rule.id).enabled, !rule.enabled);
+  const rejected = await call({ action: "clean", planId: "invalid", selectionMode: "all", confirmation: "" });
+  assert.equal(rejected.status, 400);
+  assert.ok((await rejected.json()).error);
+  // Receiving response headers does not mean the worker/HTTP pipeline has
+  // finished releasing its operation lease.
+  for (let attempt = 0; getAppConnection(opened.token).activeRequests && attempt < 100; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(getAppConnection(opened.token).mcpContext, undefined);
+  assert.equal(getAppConnection(opened.token).activeRequests, 0);
+  assert.equal(getSecurityRuntime(directory).approvals.list().length, 0);
 });

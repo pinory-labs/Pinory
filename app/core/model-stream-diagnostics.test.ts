@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { summarizeProviderStreamEvent } from "./model-stream-diagnostics.ts";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { appendBoundedModelDiagnostics, summarizeProviderStreamEvent } from "./model-stream-diagnostics.ts";
 
 test("summarizes tool stream shape without retaining arguments", () => {
   const summary = summarizeProviderStreamEvent({
@@ -40,4 +43,32 @@ test("records missing identity in the summary instead of guessing it", () => {
   assert.equal(summary?.toolCalls?.[0]?.hasId, false);
   assert.equal(summary?.toolCalls?.[0]?.hasName, false);
   assert.equal(summary?.finishReason, "tool_calls");
+});
+
+test("records Responses terminal shape without response text or reasoning", () => {
+  const summary = summarizeProviderStreamEvent({ type: "response.completed", response: {
+    status: "completed", usage: { total_tokens: 10 }, output: [
+      { type: "message", content: [{ text: "private answer" }] },
+      { type: "reasoning", encrypted_content: "private signature" }
+    ]
+  } });
+  assert.deepEqual(summary, { eventType: "response.completed", responseStatus: "completed",
+    outputTypes: ["message", "reasoning"], hasUsage: true });
+  assert.deepEqual(summarizeProviderStreamEvent({ type: "response.completed", response: {} }),
+    { eventType: "response.completed", outputTypes: [], hasUsage: false });
+  assert.equal(JSON.stringify(summary).includes("private"), false);
+});
+
+test("full diagnostics rotate and continue recording instead of silently stopping", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pinory-diagnostics-"));
+  const file = join(directory, "model-stream.jsonl");
+  try {
+    const old = "x".repeat(5 * 1024 * 1024);
+    await writeFile(file, old);
+    await writeFile(`${file}.1`, "older");
+    await appendBoundedModelDiagnostics(file, "current\n");
+    await appendBoundedModelDiagnostics(file, "next\n");
+    assert.equal(await readFile(file, "utf8"), "current\nnext\n");
+    assert.equal(await readFile(`${file}.1`, "utf8"), old);
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });

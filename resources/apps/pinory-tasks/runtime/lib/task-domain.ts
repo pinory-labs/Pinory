@@ -4,6 +4,7 @@ export type { TaskConditions, TaskSettings } from "./task-settings.ts";
 import { getPinoryHostApi, type ChannelNotificationTarget } from "../../../../extension-runtime/pinory-host.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { notifyAppDataChanged } from "../../../../extension-runtime/app-data-changed.ts";
 
 export const BUILTIN_TASK_IDS = new Set(["heartbeat"]);
 export const DEFAULT_LOOP_MAX_STEPS = 5;
@@ -259,7 +260,7 @@ export function readJsonObject(file: string): JsonObject {
 
 export function loadTaskConfig(projectDir: string): TaskConfig {
   const api = getPinoryHostApi(APP_ID, projectDir, "app");
-  const resource = api.extensions.discoverResources({ cwd: projectDir, agentDir: api.paths.agentDir, includeDisabled: true })
+  const resource = api.extensions.discoverResources({ cwd: projectDir, agentDir: api.paths.agentDir, kind: "app", includeDisabled: true })
     .find(item => item.kind === "app" && item.manifest.id === APP_ID);
   if (!resource || resource.error) throw new Error("Tasks App is unavailable");
   const state = api.extensions.readConfigState(projectDir, APP_ID, resource.manifest, "app");
@@ -283,9 +284,10 @@ export function writeCustomTasks(projectDir: string, tasks: Task[]): void {
     if (!value) throw new Error("Invalid stored task: " + task.id);
     return value;
   });
-  if (!normalized.length) { rmSync(file, { force: true }); return; }
+  if (!normalized.length) { rmSync(file, { force: true }); notifyAppDataChanged(APP_ID, projectDir); return; }
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, JSON.stringify({ tasks: normalized }, null, 2) + "\n", "utf8");
+  notifyAppDataChanged(APP_ID, projectDir);
 }
 
 export function addStoredTask(projectDir: string, task: Task): Task {
@@ -320,6 +322,7 @@ export function resetTaskSchedule(projectDir: string, id: string): void {
   delete state.tasks[id].nextRunAt;
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, JSON.stringify(state, null, 2) + "\n", "utf8");
+  notifyAppDataChanged(APP_ID, projectDir);
 }
 
 function removeTaskRuns(projectDir: string, taskId: string): void {

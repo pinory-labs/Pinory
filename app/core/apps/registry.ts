@@ -43,15 +43,18 @@ export function discoverAppResources(projectDir: string, globalAgentDir = agentD
 }
 
 export function discoverApps(projectDir: string, globalAgentDir = agentDir): AppDefinition[] {
+  return appDefinitions(projectDir, globalAgentDir, discoverAppResources(projectDir, globalAgentDir));
+}
+function appDefinitions(projectDir: string, globalAgentDir: string, resources: AppResource[]): AppDefinition[] {
   const globalSettings = readSettingsRecord(join(globalAgentDir, "settings.json"));
   const projectSettings = readSettingsRecord(join(projectDir, ".pi", "settings.json"));
-  return discoverAppResources(projectDir, globalAgentDir).flatMap(resource => {
+  return resources.flatMap(resource => {
     const { manifest, scope } = resource;
     const global = scope === "project" ? {} : extensionEntry(globalSettings, "apps", manifest.id);
     const project = extensionEntry(projectSettings, "apps", manifest.id);
     const globalEnabled = typeof global.enabled === "boolean" ? global.enabled : true;
     const projectEnabled = typeof project.enabled === "boolean" ? project.enabled : globalEnabled;
-    const config = readExtensionConfigState(projectDir, globalAgentDir, "apps", manifest.id, manifest.configSchema, scope === "project");
+    const config = readExtensionConfigState(projectDir, globalAgentDir, "apps", manifest.id, manifest.configSchema, scope === "project", { global: globalSettings, project: projectSettings });
     return manifest.apps.map(declaration => {
       const error = resource.error ?? (declaration.instanceScope === "global" && (scope === "project" || !declaration.dataScopes?.includes("global"))
         ? "Global App instance storage requires global data scope and a system or global installation" : undefined);
@@ -70,9 +73,12 @@ export function findAppPackage(projectDir: string, packageId: string, globalAgen
   return resource;
 }
 export function resolveApp(projectDir: string, key: string, globalAgentDir = agentDir) {
-  const definition = discoverApps(projectDir, globalAgentDir).find(app => app.key === key);
+  // Keep discovery fresh (including broken higher-priority installations), but
+  // resolve the selected package from this one scan and read settings only once.
+  const resource = discoverAppResources(projectDir, globalAgentDir).find(item => item.manifest.apps.some(app => `${item.manifest.id}:${app.id}` === key));
+  if (!resource) throw new Error("应用已停用或未安装");
+  const definition = appDefinitions(projectDir, globalAgentDir, [resource]).find(app => app.key === key);
   if (!definition?.enabled || !definition.available) throw new Error(definition?.error ?? "应用已停用或未安装");
-  const resource = findAppPackage(projectDir, definition.packageId, globalAgentDir);
   return { definition, resource, ...resolveExtensionPanelEntry(resource.path, definition.entry) };
 }
 

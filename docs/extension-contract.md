@@ -98,9 +98,15 @@ flowchart TD
 
 业务 API 可用 JSON 或 HTTP。App 的标准 MCP 工具、资源及 HTTP URL 都绑定连接的包和项目，界面不能通过参数切到另一 App 或项目。每次请求检查连接、启用状态、声明的入口并传播调用上下文，不再次申请 `app.load/plugin.load`。HTTP 是通用传输，下载、媒体与预览逻辑由扩展实现。包内 MCP handler 使用标准 Web Request/Response，不增加文件或任务专用 API。
 
+App 自身数据读写使用业务 HTTP API，MCP 用于 Agent 协作。静态视图在页面加载和 UI 握手后尝试一次异步预连接，给首批 HTTP 数据让路；持续繁忙可跳过，主动 MCP 调用不等待预连接排队。MCP 连续空闲 5 分钟回收，实际调用时恢复；页面及数据操作不等待 MCP，预连接失败不使 UI 失效。业务、后台服务和 Agent 工具写入后可调用绑定自身身份的 `pinory.extensions.notifyDataChanged()`，由页面事件连接通知同项目、同 App 的视图，不依赖 MCP 订阅或保活。具体接口及执行中的调用保护见 [App 开发与接入](apps.md#界面自身的数据操作)。
+
 可信本机配置（`trusted-local`）下，JSON、HTTP、包内 MCP handler 与项目服务共用可销毁的本地 Worker 模块图；这个 Worker 只负责模块生命周期，不是安全沙箱。`isolated-strict` 下，JSON、HTTP 和包内 MCP handler 都先完成运行授权，再由受管 Runner 启动 Worker；宿主在 Runner 成功建立并完成数据挂载前不会导入包代码。Runner 不可用、挂载失败或进程退出时直接失败，不回退到宿主进程。外部 stdio MCP 和项目服务沿用同一个受管执行流程。设置面板 RPC 也使用受管进程，启动检查 `process.exec`，不把设置请求当作重新加载扩展。安装包内随 Pinory 发布的系统入口是宿主信任代码；项目层和全局层入口在严格模式下不会进入 Core 的原生加载器。
 
+Worker 只加载当前执行入口需要的能力，并在其生命周期内复用模块。纯项目服务不要求 HTTP 端口；首次 HTTP、JSON 或包内 MCP 请求才建立内部监听。模块共享仅限同项目、同安装包和相同执行约束，不跨权限边界合并。扩展顶层应保持轻量，可选重依赖在业务函数内加载；启动、取消、停止和重载仍使用原合同，无需新增清单字段。插件的 `runtimeEntries` 由 Pi 加载，外部 stdio MCP 使用独立命令，不因托管 Worker 优化而改变。详见 [开发、重载与诊断](apps.md#开发重载与诊断)。
+
 共享 Host SDK 的 `ai.generate` 提供独立模型推理，`agent.start/read/cancel` 提供完整项目 Agent 工作。异步业务用 `agent.capture/release` 保存和释放原会话的回报地址，`agent.start({originId, text})` 提交固定来源的结果。两者都提供给 App 和插件；复用实际扩展身份、模型配置和已有执行策略。UI 通过标准 MCP Apps 消息提交工作、更新上下文或调用工具；[会话归属与回报合同](apps.md#pinory-宿主补充约定) 说明立即发送和异步回报的区别。Core 只处理通用路由与运行，业务流程由包实现。
+
+`host.extensions.discoverResources({ cwd, agentDir, kind?, includeDisabled? })` 可通过 `kind: "app"` 或 `"plugin"` 只查询需要的资源类型；省略时查询两者。查询每次读取当前安装、清单和启用设置；这个筛选不授予权限，也不改变配置和数据边界。
 
 ## 等待用户与私密输入
 

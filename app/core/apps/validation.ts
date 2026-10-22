@@ -1,4 +1,10 @@
-import { Check, type XSchema } from "typebox/schema";
+import { createRequire } from "node:module";
+import type { XSchema } from "typebox/schema";
+
+// Manifest discovery only validates schema declarations. Load the value engine
+// on its first actual use, keeping this API synchronous (Node 22.21+ require ESM).
+const require = createRequire(import.meta.url);
+let check: typeof import("typebox/schema").Check | undefined;
 
 export const maxAppStateBytes = 2 * 1024 * 1024;
 
@@ -24,7 +30,10 @@ export function checkAppValue(value: unknown, schema?: unknown): string {
   inspect(value, 0);
   const text = JSON.stringify(value);
   if (Buffer.byteLength(text) > maxAppStateBytes) throw new Error("App 数据超过 2 MiB");
-  if (schema !== undefined && !Check(schema as XSchema, value)) throw new Error("App 数据不符合声明的结构");
+  if (schema !== undefined) {
+    check ??= (require("typebox/schema") as typeof import("typebox/schema")).Check;
+    if (!check(schema as XSchema, value)) throw new Error("App 数据不符合声明的结构");
+  }
   return text;
 }
 

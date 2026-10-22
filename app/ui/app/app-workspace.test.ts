@@ -115,6 +115,33 @@ for (const returnToFirst of [false, true]) {
   });
 }
 
+test("recovery replaces only the connection, preserves drafts and rejects stale replacements", async t => {
+  const app = { key: "fixture:editor", enabled: true, available: true } as AppDefinition;
+  const closed: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).endsWith("/open")) return Response.json({ token: "old", definition: app });
+    if (String(url).endsWith("/close")) closed.push((init?.headers as Record<string, string>)["x-pinory-app-connection"]!);
+    return Response.json({});
+  });
+  const scope = effectScope(), workspace = scope.run(() => useAppWorkspace({ projectId: ref("project"), onActivate() {}, onEmpty() {} }))!;
+  try {
+    await workspace.openApp(app);
+    const tab = workspace.appTabs.value[0]!, previous = tab.connection!;
+    workspace.appDirty.value[tab.id] = true;
+    tab.navigation = { draft: "keep me" };
+    const replacement = { ...previous, token: "replacement" };
+    assert.equal(workspace.replaceAppConnection(previous, replacement), true);
+    assert.equal(tab.id, "old"); assert.equal(tab.viewRevision, 0);
+    assert.equal(tab.connection!.token, "replacement");
+    assert.equal(workspace.appDirty.value[tab.id], true);
+    assert.equal(tab.navigation.draft, "keep me");
+    assert.equal(workspace.replaceAppConnection(previous, { ...replacement, token: "stale" }), false);
+    await workspace.closeApp(app.key, true);
+    assert.equal(workspace.replaceAppConnection(replacement, { ...replacement, token: "late" }), false);
+    assert.deepEqual(closed, ["old", "stale", "replacement", "late"]);
+  } finally { scope.stop(); }
+});
+
 test("refresh confirms drafts, preserves the tab and replaces only its connection", async (t) => {
   const app = { key: "fixture:editor", enabled: true, available: true, renderer: "iframe" } as unknown as AppDefinition;
   const routes: string[] = []; let opened = 0, fail = false;
@@ -132,6 +159,7 @@ test("refresh confirms drafts, preserves the tab and replaces only its connectio
     assert.equal(opened, 1); assert.equal(workspace.closeConfirmAppKey.value, app.key);
     await workspace.confirmAppAction();
     assert.equal(workspace.appTabs.value[0]!.id, id); assert.equal(tab.connection!.token, "view-2");
+    assert.equal(tab.viewRevision, 1, "manual refresh deliberately replaces the iframe");
     assert.equal(workspace.appDirty.value[id], undefined);
     assert.ok(!routes.some(route => route.endsWith("/reload")));
     workspace.appDirty.value[id] = true; fail = true;

@@ -170,7 +170,7 @@ async function createRawMcpConnection(config: UiMcpServerConfig, extraEnv?: Reco
 
   if (config.protocolVersion === "2026-07-28") {
     const transport = createRunnerSdkStdioTransport(stdioOptions);
-    const connection = modernMcpConnection(modernMcpClient(config.connectionTimeoutMs), transport);
+    const connection = modernMcpConnection(await modernMcpClient(config.connectionTimeoutMs), transport);
     const call = connection.callTool.bind(connection);
     connection.callTool = async (params, options) => { await authorizeToolCall(params.name, options); return call(params, options); };
     if ("stderr" in transport) transport.stderr?.on("data", (chunk: Buffer | string) => connection.onstderr?.(String(chunk)));

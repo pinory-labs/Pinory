@@ -12,7 +12,6 @@ await build({
   entryPoints: {
     "server/server": "app/server/server.ts",
     "server/channel-worker": "app/core/channel/worker.ts",
-    "server/security-worker": "app/core/security/worker-entry.ts",
     "server/readiness-check": "scripts/wait-pinory-server.mjs",
     "pi-extensions/directory-guard/index": "app/core/pi-extensions/directory-guard/index.ts",
     "pi-extensions/mcp-bridge/index": "app/core/pi-extensions/mcp-bridge/index.ts",
@@ -23,6 +22,23 @@ await build({
   },
   outdir: "build",
   bundle: true,
+  platform: "node",
+  target: "node22",
+  format: "esm",
+  packages: "external",
+  sourcemap: false,
+  logLevel: "info"
+});
+
+// Keep role imports lazy in releases as well as source runs. One split graph
+// shares request/security context across roles; independent bundles would not.
+// Sibling chunks preserve the import.meta.url-relative runtime root and mounts.
+await build({
+  entryPoints: { "security-worker": "app/core/security/worker-entry.ts" },
+  outdir: "build/server",
+  chunkNames: "worker-[name]-[hash]",
+  bundle: true,
+  splitting: true,
   platform: "node",
   target: "node22",
   format: "esm",

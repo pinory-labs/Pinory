@@ -13,7 +13,7 @@ const { readAppManifest } = await import("./manifest.ts");
 const { parseExtensionManifest } = await import("../plugin-manifest.ts");
 const { createMcpConnection } = await import("../mcp-client.ts");
 const { modelVisibleMcpTool } = await import("../../shared/mcp-policy.ts");
-const { appMcp, openAppConnection, closeAppConnection, getAppConnection, listAppViews, callAppUi, subscribeApp, disconnectAppUi, beginAppOperation, invalidateAppConnections } = await import("./service.ts");
+const { appMcp, openAppConnection, closeAppConnection, getAppConnection, listAppViews, callAppUi, subscribeApp, disconnectAppUi, beginAppOperation, invalidateAppConnections, waitForAppPreconnect } = await import("./service.ts");
 after(() => { invalidateAppConnections(); rmSync(directory, { recursive: true, force: true }); });
 function install(id: string, patch: Record<string, unknown> = {}) {
   const path = join(directory, ".pi/apps", id); mkdirSync(path, { recursive: true }); writeFileSync(join(path, "ui.html"), "<html></html>");
@@ -21,6 +21,24 @@ function install(id: string, patch: Record<string, unknown> = {}) {
     mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://localhost:1234/mcp" } } }, ...patch };
   writeFileSync(join(path, "app.json"), JSON.stringify(raw)); return { path, raw };
 }
+
+test("MCP preconnection yields to HTTP in all package views and stops waiting when closed", async () => {
+  install("startup-idle");
+  const a = openAppConnection(directory, "test", "startup-idle:main"), b = openAppConnection(directory, "test", "startup-idle:main");
+  const done = beginAppOperation(a.token, "http");
+  try {
+    let ready = false;
+    const pending = waitForAppPreconnect(b.token, new AbortController().signal).then(value => { ready = value; });
+    await delay(225); assert.equal(ready, false);
+    done("failed"); done("succeeded");
+    await pending; assert.equal(ready, true);
+    const controller = new AbortController();
+    const cancelled = waitForAppPreconnect(a.token, controller.signal); controller.abort();
+    await assert.rejects(cancelled, /abort/i);
+    const closed = waitForAppPreconnect(b.token, new AbortController().signal); closeAppConnection(b.token);
+    await assert.rejects(closed, /abort/i);
+  } finally { done("cancelled"); closeAppConnection(a.token); closeAppConnection(b.token); }
+});
 test("Apps reject old and unspecified MCP versions and old UI contracts; plugins retain version support", async () => {
   for (const protocolVersion of [undefined, "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]) {
     const { path, raw } = install("old", { mcp: { servers: { main: { transport: "streamable-http", protocolVersion, url: "http://localhost/mcp" } } } });
@@ -48,6 +66,21 @@ test("App presentation opts into mobile immersion while legacy declarations stay
     const invalid = install("invalid-presentation", { apps: [{ ...declaration, presentation }] });
     assert.throws(() => readAppManifest(invalid.path), /presentation|orientation|fullscreen/);
   }
+});
+
+test("static UI loading is explicit and cannot override resource-only or page contracts", () => {
+  const { path, raw } = install("ui-source");
+  assert.equal(readAppManifest(path).apps[0]!.uiSource, undefined);
+  for (const uiSource of ["entry", "resource"]) {
+    writeFileSync(join(path, "app.json"), JSON.stringify({ ...raw, apps: [{ ...raw.apps[0], uiSource }] }));
+    assert.equal(readAppManifest(path).apps[0]!.uiSource, uiSource);
+  }
+  for (const uiSource of [null, [], ["entry"], {}, "fast"]) {
+    writeFileSync(join(path, "app.json"), JSON.stringify({ ...raw, apps: [{ ...raw.apps[0], uiSource }] }));
+    assert.throws(() => readAppManifest(path), /uiSource/);
+  }
+  writeFileSync(join(path, "app.json"), JSON.stringify({ id: "ui-source", apps: [{ id: "main", label: "page", entry: "ui.html", instanceScope: "project", connection: "page", uiSource: "resource" }] }));
+  assert.throws(() => readAppManifest(path), /page UI/);
 });
 test("versioned Web runtime contracts default mobile presentation while validating every runtime field", () => {
   const runtime = { contractVersion: "1.0", preferred: ["web"], minimum: "web", requiredCapabilities: ["viewport", "pauseResume"] };
@@ -176,18 +209,52 @@ test("saving an unchanged enabled state keeps a live App connection", async () =
   } finally { stop(); closeAppConnection(opened.token); }
 });
 
-test("open Apps share a runtime independent of HTTP requests, probe idle connections and reconnect before operations", { timeout: 120000 }, async t => {
+test("an expired App restores its view identity without retaining runtime state or accepting a different package", () => {
+  const installed = install("resume-view");
+  install("other-view");
+  const first = openAppConnection(directory, "p", "resume-view:main");
+  getAppConnection(first.token).context = { structuredContent: { dirty: true, draft: "old server context" } };
+  getAppConnection(first.token).expiresAt = 0;
+  assert.throws(() => getAppConnection(first.token), /失效/);
+  const restored = openAppConnection(directory, "p", "resume-view:main", first.resumeToken);
+  try {
+    assert.notEqual(restored.token, first.token);
+    assert.equal(restored.instanceId, first.instanceId);
+    assert.equal(restored.sourceUrl, first.sourceUrl);
+    assert.equal(restored.assetUrl, first.assetUrl);
+    assert.deepEqual(getAppConnection(restored.token).context, {}, "context is republished by the existing UI, not retained after cleanup");
+    assert.throws(() => openAppConnection(directory, "other-project", "resume-view:main", first.resumeToken), /更新/);
+    assert.throws(() => openAppConnection(directory, "p", "other-view:main", first.resumeToken), /更新/);
+    assert.throws(() => openAppConnection(directory, "p", "resume-view:main", `x${first.resumeToken}`), /重启/);
+    const stop = subscribeApp(restored.token, () => {});
+    assert.throws(() => openAppConnection(directory, "p", "resume-view:main", first.resumeToken), /仍在使用/);
+    stop();
+    writeFileSync(join(installed.path, "ui.html"), "<main>changed package</main>");
+    assert.throws(() => openAppConnection(directory, "p", "resume-view:main", first.resumeToken), /更新/);
+  } finally { closeAppConnection(restored.token); }
+});
+
+test("Apps share MCP, avoid periodic keepalive, release it after five idle minutes and reconnect on demand", { timeout: 120000 }, async t => {
+  // Keep periodic maintenance deterministic while real HTTP runs below. A
+  // loaded test machine must not consume the injected failure in another probe.
+  t.mock.timers.enable({ apis: ["setInterval"] });
   writeProjectRuntimeSettings(directory, { approvalMode: "trusted" });
   const methods: string[] = [];
   let failProbe = false, failTool = false;
+  let toolGate: Promise<void> | undefined;
   const handler = createMcpHandler(() => {
-    const server = new McpServer({ name: "app-lifetime", version: "1" }, { supportedProtocolVersions: ["2026-07-28"] });
-    server.registerTool("write-once", { inputSchema: {} }, () => ({ content: [{ type: "text" as const, text: "saved" }] }));
+    const server = new McpServer({ name: "app-lifetime", version: "1" }, { supportedProtocolVersions: ["2026-07-28"], capabilities: { resources: { subscribe: true } } });
+    server.registerResource("state", "state://app-lifetime/data", { mimeType: "application/json" }, uri => ({ contents: [{ uri: uri.href, text: "{}" }] }));
+    server.registerTool("write-once", { inputSchema: {} }, async () => { await toolGate; return { content: [{ type: "text" as const, text: "saved" }] }; });
     return server;
   }, { legacy: "reject", keepAliveMs: 0 });
   // Use real HTTP: the SDK captures its default fetch when the module loads.
   const endpoint = createServer(async (incoming, outgoing) => {
     try {
+      // This fixture jumps Date.now to age the App runtime. Keep real HTTP
+      // sockets out of that simulated clock so Undici's idle pool cannot add
+      // an unrelated transport failure before the injected HTTP 503.
+      outgoing.setHeader("Connection", "close");
       const chunks: Buffer[] = []; for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
       const body = Buffer.concat(chunks), message = body.length ? JSON.parse(body.toString()) : {};
       if (message.method) methods.push(message.method);
@@ -219,6 +286,16 @@ test("open Apps share a runtime independent of HTTP requests, probe idle connect
   closeAppConnection(first.token);
   assert.equal((await (await appMcp(second.token)).callTool({ name: "write-once" })).isError, undefined);
   const now = Date.now(); t.mock.method(Date, "now", () => now + 16000);
+  const busy = openAppConnection(directory, "p", "runtime-lease:main");
+  await appMcp(busy.token, undefined, false);
+  const finish = beginAppOperation(busy.token);
+  const beforeBusyCheck = methods.length;
+  assert.equal(await appMcp(second.token), client);
+  assert.equal(methods.length, beforeBusyCheck, "an idle view cannot probe a shared runtime while another view is operating");
+  const another = beginAppOperation(busy.token);
+  assert.equal(await appMcp(busy.token), client);
+  assert.equal(methods.length, beforeBusyCheck, "parallel requests in one view also suppress the idle probe");
+  another("succeeded"); finish("succeeded"); closeAppConnection(busy.token);
   failProbe = true;
   const recovered = await appMcp(second.token);
   assert.notEqual(recovered, client);
@@ -230,22 +307,54 @@ test("open Apps share a runtime independent of HTTP requests, probe idle connect
   assert.equal(methods.filter(method => method === "tools/call").length, 2);
   assert.equal(methods.length, recoveredRequests + 1, "failed writes are reported without reconnection or replay");
   failTool = false;
-  // Timer maintenance uses one read-only probe for the shared runtime.
+  // View events and data updates do not keep MCP alive. A running tool does.
   t.mock.method(Date, "now", () => now + 32000);
-  t.mock.timers.enable({ apis: ["setInterval"] });
-  // Existing timers are real; a second view starts a fresh mocked maintenance timer.
+  // Start a fresh lease and advance the maintenance interval explicitly.
   closeAppConnection(second.token);
   const third = openAppConnection(directory, "p", "runtime-lease:main"), stop = subscribeApp(third.token, () => {});
   t.after(() => { stop(); closeAppConnection(third.token); });
   const live = await appMcp(third.token);
   const discoveries = methods.filter(method => method === "server/discover").length;
+  let closed = false; live.onclose = () => { closed = true; };
   t.mock.method(Date, "now", () => now + 64000);
   t.mock.timers.tick(30000);
-  for (let i = 0; i < 500 && methods.filter(method => method === "server/discover").length === discoveries; i++) await delay(10);
+  assert.equal(methods.filter(method => method === "server/discover").length, discoveries, "no periodic MCP probe");
+  let releaseTool!: () => void;
+  toolGate = new Promise<void>(resolve => { releaseTool = resolve; });
+  const running = live.callTool({ name: "write-once" });
+  t.mock.method(Date, "now", () => now + 400000); t.mock.timers.tick(30000);
+  assert.equal(closed, false, "a long-running tool is not reclaimed");
+  releaseTool(); await running; toolGate = undefined;
+  t.mock.method(Date, "now", () => now + 699999); t.mock.timers.tick(30000);
+  assert.equal(closed, false, "idle duration starts after the operation finishes");
+  t.mock.method(Date, "now", () => now + 700001); t.mock.timers.tick(30000);
+  for (let i = 0; i < 500 && !closed; i++) await delay(10);
+  assert.equal(closed, true, "idle MCP is closed even while the view remains attached");
+  assert.ok(getAppConnection(third.token));
+  assert.equal(methods.filter(method => method === "server/discover").length, discoveries, "idle cleanup does not reconnect");
+  const reopened = await appMcp(third.token);
+  assert.notEqual(reopened, live);
   assert.equal(methods.filter(method => method === "server/discover").length, discoveries + 1);
-  assert.equal(await appMcp(third.token), live);
-  let closed = false; live.onclose = () => { closed = true; };
+  assert.equal((await reopened.callTool({ name: "write-once" })).isError, undefined);
+  closed = false; reopened.onclose = () => { closed = true; };
   closeAppConnection(third.token);
   for (let i = 0; i < 500 && !closed; i++) await delay(10);
   assert.equal(closed, true, "closing the last view closes its runtime");
+});
+
+test("business update notifications work without MCP and stay within their project and App identity", async t => {
+  const { notifyExtensionDataChanged } = await import("../extension-data-events.ts");
+  install("notify-data"); install("notify-other");
+  const first = openAppConnection(directory, "p", "notify-data:main"), other = openAppConnection(directory, "p", "notify-other:main");
+  const received: unknown[] = [], wrong: unknown[] = [];
+  const stop = subscribeApp(first.token, event => received.push(event)), stopOther = subscribeApp(other.token, event => wrong.push(event));
+  t.after(() => { stop(); stopOther(); closeAppConnection(first.token); closeAppConnection(other.token); });
+  const input = { projectDir: directory, extensionId: "notify-data", extensionKind: "app" as const };
+  notifyExtensionDataChanged({ ...input, extensionKind: "plugin" });
+  notifyExtensionDataChanged({ ...input, projectDir: join(directory, "foreign") });
+  for (let index = 0; index < 3; index++) notifyExtensionDataChanged(input);
+  for (let index = 0; !received.length && index < 100; index++) await delay(10);
+  assert.equal(received.length, 1, "bursts are coalesced without an MCP subscription");
+  assert.equal(wrong.length, 0);
+  assert.equal(getAppConnection(first.token).mcpContext, undefined);
 });

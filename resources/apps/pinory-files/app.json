@@ -44,6 +44,7 @@
       "label": "文件",
       "icon": "folder",
       "entry": "./ui/dist/index.html",
+      "uiSource": "entry",
       "instanceScope": "project",
       "acceptsFiles": true,
       "dataScopes": [

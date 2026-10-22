@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { z } from "zod/v4";
 import { requireExtensionDataDirectory } from "../../../../extension-runtime/extension-data.ts";
 import { getExtensionDataDirectories } from "../../../../extension-runtime/extension-context.ts";
+import { notifyAppDataChanged } from "../../../../extension-runtime/app-data-changed.ts";
 
 export const APP_ID = "pinory-tasks";
 export const MIN_TICK_INTERVAL_MS = 5_000;
@@ -76,5 +77,6 @@ export function writeTaskSettings(projectDir: string, input: unknown): TaskSetti
     writeFileSync(stage, JSON.stringify(normalized, null, 2) + "\n", "utf8");
     renameSync(stage, file);
   } finally { rmSync(stage, { force: true }); }
+  notifyAppDataChanged(APP_ID, projectDir);
   return patch;
 }

@@ -10,15 +10,19 @@ const message = error => { status.textContent = String(error); };
 const renderWork = work => { status.textContent=`Agent: ${work.status}${work.error ? " — "+work.error : ""}`; };
 function renderHost() { const host=app.getHostContext(); document.body.classList.toggle("dark",host.theme==="dark"); draft.placeholder=host.pinory.config.placeholder; }
 async function call(name,args={}) { const result=await app.callServerTool({name,arguments:args}); if(result.isError)throw Error(result.content.filter(item=>item.type==="text").map(item=>item.text).join("\n"));return result.structuredContent; }
-async function refresh() { const wasDirty=dirty(), value=await call("notes.read"); if(wasDirty||dirty()||pending)return; saved=value;draft.value=value.text;await publish(); }
+async function request(action, values={}) {
+  const response=await fetch(new URL("notes", app.getHostContext().pinory.httpBaseUrl), {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action,...values})});
+  const payload=await response.json();if(!response.ok)throw Error(payload.error ?? `HTTP ${response.status}`);return payload.result;
+}
+async function refresh() { const wasDirty=dirty(), value=await request("read"); if(wasDirty||dirty()||pending)return; saved=value;draft.value=value.text;await publish(); }
 app.onlisttools = async () => ({ tools: [{ name: "read_view_context", description: "Read the visible note draft", inputSchema: { type: "object" } }] });
 app.oncalltool = async params => { if(params.name!=="read_view_context")throw Error("Unknown UI tool"); return {content:[{type:"text",text:JSON.stringify(context())}],structuredContent:context()}; };
 app.onhostcontextchanged = renderHost;
-app.setNotificationHandler("notifications/resources/updated",()=>{void refresh().catch(message);});
+app.setNotificationHandler("pinory/notifications/data-changed",{params:z.object({})},()=>{void refresh().catch(message);});
 app.setNotificationHandler("pinory/notifications/agent-work",{params:z.record(z.string(),z.unknown())},renderWork);
-await app.connect();renderHost();await refresh();
+await app.connect();renderHost();void refresh().catch(message);
 draft.addEventListener("input",()=>{void publish().catch(message);});
-document.querySelector("#save").onclick=async()=>{ if(pending)return;pending=true;const text=draft.value;try{saved=await call("notes.save",{text,expectedRevision:saved.revision});status.textContent="已保存";await publish();}catch(error){message(error);}finally{pending=false;} };
+document.querySelector("#save").onclick=async()=>{ if(pending)return;pending=true;const text=draft.value;try{saved=await request("save",{text,expectedRevision:saved.revision});status.textContent="已保存";await publish();}catch(error){message(error);}finally{pending=false;} };
 document.querySelector("#ask").onclick=async()=>{
   let origin, accepted;
   try {

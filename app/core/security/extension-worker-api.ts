@@ -152,10 +152,12 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: 
     secrets: { unlock: options => rpc.call("secrets.unlock", { ...options, signal: undefined }, { signal: options.signal, timeoutMs: null }) },
     browser: { call: (name, args, options) => rpc.call("browser.call", { name, args, options: options ? { ...options, signal: undefined } : undefined }, { signal: options?.signal }) },
     extensions: {
-      discoverResources: options => context.localModule ? discoverExtensionResources(options) : [context.resource],
+      notifyDataChanged: () => remote("extensions.notifyDataChanged"),
+      discoverResources: options => context.localModule ? discoverExtensionResources(options)
+        : options.kind && options.kind !== context.resource.kind ? [] : [context.resource],
       readManifest: (path, kind = context.resource.kind) => { if (context.localModule) return kind === "app" ? readAppManifest(path) : readPluginManifest(path); if (pathKey(path) !== pathKey(context.pluginPath) || kind !== context.resource.kind) throw new Error("Extension path is outside worker code"); return context.resource.manifest; },
       readConfigState: (cwd, id, _manifest, kind = context.resource.kind) => {
-        if (context.localModule) { const resource = discoverExtensionResources({ cwd, agentDir: context.hostPaths!.agentDir, includeDisabled: true }).find(item => item.kind === kind && item.manifest.id === id); if (!resource) throw new Error("Extension unavailable"); return extensionConfigState(cwd, context.hostPaths!.agentDir, resource); }
+        if (context.localModule) { const resource = discoverExtensionResources({ cwd, agentDir: context.hostPaths!.agentDir, kind, includeDisabled: true }).find(item => item.manifest.id === id); if (!resource) throw new Error("Extension unavailable"); return extensionConfigState(cwd, context.hostPaths!.agentDir, resource); }
         if (pathKey(cwd) !== pathKey(context.projectDir) || id !== context.pluginId || kind !== context.resource.kind) throw new Error("Extension configuration is outside worker identity"); return context.config;
       },
       async replaceResource(options: any) {

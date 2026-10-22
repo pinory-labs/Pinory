@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ModelRuntime, SessionManager, SettingsManager, createAgentSessionServices, createAgentSessionFromServices } from "@earendil-works/pi-coding-agent";
+import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
+import { emptyModelResponseError, installModelStreamGuard } from "./model-stream-guard.ts";
+import type { AgentSessionLike } from "./pi-types.ts";
+
+for (const recover of [true, false]) test(`empty reply after a tool ${recover ? "recovers" : "reports exhausted retries"} without repeating the tool`, async () => {
+  const originalFetch = globalThis.fetch;
+  const root = mkdtempSync(join(tmpdir(), "pinory-tool-continuation-"));
+  const cwd = join(root, "project"), agentDir = join(root, "agent"); mkdirSync(cwd); mkdirSync(agentDir);
+  const model: Model<"openai-responses"> = { id: "fixture", name: "Fixture", api: "openai-responses", provider: "fixture",
+    baseUrl: "https://fixture.invalid/v1", reasoning: false, input: ["text"], contextWindow: 128000, maxTokens: 1024,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+  const requests: { input: unknown[] }[] = [];
+  const tool = { type: "function_call", id: "fc_fixture", call_id: "call_fixture", name: "probe_tool", arguments: "{}", status: "completed" };
+  let executed = 0;
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    assert.equal(new URL(request.url).hostname, "fixture.invalid");
+    const body = await request.json(); requests.push(body);
+    const output = requests.length === 1 ? [tool] : requests.length === 3 && recover ? [{ type: "message", id: "msg_fixture", role: "assistant",
+      status: "completed", content: [{ type: "output_text", text: "Recovered", annotations: [] }] }] : [];
+    const events = [];
+    if (requests.length === 1) events.push({ type: "response.output_item.added", output_index: 0, item: { ...tool, arguments: "" } },
+      { type: "response.output_item.done", output_index: 0, item: tool });
+    else if (output.length) events.push({ type: "response.output_item.added", output_index: 0, item: { ...output[0], content: [] } },
+      { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "Recovered" });
+    events.push({ type: "response.completed", response: { id: "response_fixture", status: "completed", output,
+      usage: { input_tokens: output.length ? 100 : 0, output_tokens: output.length ? 10 : 0, total_tokens: output.length ? 110 : 0 } } });
+    return new Response(events.map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
+  };
+  const runtime = await ModelRuntime.create({ modelsPath: null, authPath: join(agentDir, "auth.json"), allowModelNetwork: false });
+  runtime.registerProvider("fixture", { api: model.api, apiKey: "fixture", baseUrl: model.baseUrl, models: [model] });
+  const settings = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 } });
+  settings.getCacheWarmingMode = () => "off";
+  const services = await createAgentSessionServices({ cwd, agentDir, modelRuntime: runtime, settingsManager: settings,
+    resourceLoaderOptions: { noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true } });
+  const manager = SessionManager.inMemory(cwd);
+  const { session } = await createAgentSessionFromServices({ services, sessionManager: manager, model: runtime.getModel("fixture", model.id), tools: ["probe_tool"],
+    customTools: [{ name: "probe_tool", label: "Probe", description: "Read a fixture", parameters: { type: "object", properties: {} },
+      execute: async () => { executed++; return { content: [{ type: "text" as const, text: "tool completed" }], details: {} }; } }] });
+  const events: string[] = []; session.subscribe(event => events.push(event.type));
+  try {
+    await session.bindExtensions({}); installModelStreamGuard(session as AgentSessionLike);
+    await session.prompt("Read the fixture and report the result");
+    assert.equal(requests.length, 3);
+    assert.equal(executed, 1);
+    assert.deepEqual(requests[2]!.input, requests[1]!.input, "retry preserves exactly the same tool continuation and cached prefix");
+    assert.equal(events.filter(type => type === "tool_execution_start").length, 1);
+    assert.equal(events.filter(type => type === "auto_retry_start").length, 1);
+    assert.equal(events.at(-1), "agent_settled");
+    assert.equal(session.isStreaming, false);
+    const final = session.messages.at(-1) as AssistantMessage;
+    assert.equal(final.stopReason, recover ? "stop" : "error");
+    if (!recover) assert.equal(final.errorMessage, emptyModelResponseError);
+    else assert.ok(final.content.some(block => block.type === "text" && block.text === "Recovered"));
+    assert.equal(manager.getEntries().filter(entry => entry.type === "message" && entry.message.role === "toolResult").length, 1);
+  } finally { globalThis.fetch = originalFetch; await session.dispose(); rmSync(root, { recursive: true, force: true }); }
+});

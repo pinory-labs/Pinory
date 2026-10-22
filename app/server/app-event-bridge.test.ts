@@ -41,7 +41,8 @@ test("App WebSockets validate origin and capability, hold the view lease, and ne
     assert.equal(first.value.type, "ready");
     assert.equal(view.listeners.size, 1);
     view.expiresAt = 0;
-    const ping = once(first.ws, "ping"); t.mock.timers.tick(25_000); await ping;
+    const ping = once(first.ws, "ping"), heartbeat = once(first.ws, "message"); t.mock.timers.tick(25_000); await ping;
+    assert.equal(JSON.parse(String((await heartbeat)[0])).type, "heartbeat");
     assert.equal(getAppConnection(opened.token), view, "attached idle Apps keep their lease");
     view.uiTools = [{ name: "write", inputSchema: { type: "object" } }];
     const received = once(first.ws, "message");

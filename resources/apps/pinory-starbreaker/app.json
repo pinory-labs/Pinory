@@ -20,6 +20,7 @@
     "label": "星环弹球",
     "icon": "app",
     "entry": "./ui/dist/index.html",
+    "uiSource": "entry",
     "instanceScope": "project",
     "server": "main",
     "resourceUri": "ui://pinory-starbreaker/main.html",

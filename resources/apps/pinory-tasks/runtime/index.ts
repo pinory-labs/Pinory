@@ -9,6 +9,7 @@ import {
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { notifyAppDataChanged } from "../../../extension-runtime/app-data-changed.ts";
 import path from "node:path";
 import { getPinoryHostApi, type ChannelNotifyResult } from "../../../extension-runtime/pinory-host.ts";
 import { runLoop, type LoopControlAction, type LoopEvent } from "./lib/loop.ts";
@@ -147,6 +148,7 @@ async function loadState(cwd: string): Promise<StateStore> {
 async function saveState(cwd: string, state: StateStore): Promise<void> {
 	await mkdir(dataDir(cwd), { recursive: true });
 	await replaceTaskFile(statePath(cwd), `${JSON.stringify(state, null, 2)}\n`);
+	notifyAppDataChanged(APP_ID, cwd);
 }
 
 async function replaceTaskFile(file: string, content: string): Promise<void> {
@@ -160,6 +162,7 @@ async function replaceTaskFile(file: string, content: string): Promise<void> {
 async function appendRun(cwd: string, record: RunRecord): Promise<void> {
 	await mkdir(dataDir(cwd), { recursive: true });
 	await appendFile(runsPath(cwd), `${JSON.stringify(record)}\n`, "utf8");
+	notifyAppDataChanged(APP_ID, cwd);
 }
 
 async function saveRunRecord(cwd: string, record: RunRecord): Promise<void> {
@@ -184,11 +187,13 @@ async function saveRunRecord(cwd: string, record: RunRecord): Promise<void> {
 	if (!replaced) next.push(JSON.stringify(record));
 	await mkdir(dataDir(cwd), { recursive: true });
 	await replaceTaskFile(filePath, `${next.slice(-MAX_RUN_LOG_ITEMS).join("\n")}\n`);
+	notifyAppDataChanged(APP_ID, cwd);
 }
 
 async function appendLoopEvent(cwd: string, event: LoopEvent): Promise<void> {
 	await mkdir(loopEventsDir(cwd), { recursive: true });
 	await appendFile(loopEventsPath(cwd, event.runId), `${JSON.stringify(event)}\n`, "utf8");
+	notifyAppDataChanged(APP_ID, cwd);
 }
 
 async function readLoopControl(cwd: string, runIdValue: string): Promise<LoopControlAction> {

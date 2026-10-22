@@ -32,7 +32,7 @@ test("relocated Pinory selects its bundled Bash from a different project cwd", {
       import { getPinoryShellConfig } from ${JSON.stringify(pathToFileURL(join(relocated, "app/core/security/shell-config.ts")).href)};
       const environment = createPinoryEnvironment();
       Object.assign(process.env, environment);
-      const config = getPinoryShellConfig();
+      const config = await getPinoryShellConfig();
       const result = spawnSync(config.shell, [...config.args, "find . -maxdepth 0; printf 'a\\nb\\n' | sort -r; command -v tar; command -v bash"],
         { env: environment, encoding: 'utf8', windowsHide: true, timeout: 10000 });
       console.log(JSON.stringify({ config, path: environment.PATH, status: result.status, stdout: result.stdout, stderr: result.stderr }));

@@ -73,6 +73,12 @@ Python 在自己的数据目录建立 venv，以 `pip --require-hashes` 安装�
 
 预先打包的 `node_modules`、vendor、平台二进制仍然支持，它们属于扩展。Node handler 使用随包携带的依赖，不能在宿主根目录执行安装来解决某个扩展的依赖。
 
+## 托管 Node 入口的加载
+
+App 和插件的包内 JSON/HTTP/MCP handler、项目服务由同一套扩展运行层托管。可信本机模式使用当前 Node 进程中的 Worker 线程；严格隔离使用受管 Runner。Worker 有自己的模块缓存和生命周期，但不是为每个业务请求安装或启动一套 Node 环境。相同项目、安装包和执行约束复用模块；不同执行边界不合并。纯后台项目服务不预先监听 HTTP 端口，业务请求到来时才初始化内部监听。
+
+宿主依入口按需加载能力；扩展也应把可选大型依赖和耗时初始化放到实际业务函数，缓存成功的初始化，失败时允许后续显式重试，并在停止时释放资源。Pi `runtimeEntries` 和外部 stdio MCP 各自保留原加载方式。Pinory 的发布包必须包含完整 `build/server/` 和同级 Worker 分块，隔离运行挂载整个运行目录；不能只复制 Worker 入口文件。具体合同见 [开发、重载与诊断](apps.md#开发重载与诊断)。
+
 ## 包内 handler 调用其它语言
 
 可信 Node handler 可以直接使用 Node API，也可通过通用 Host SDK 使用受管环境：

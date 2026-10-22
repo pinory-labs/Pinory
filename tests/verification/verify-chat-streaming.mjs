@@ -27,6 +27,7 @@ const upstream = createServer(async (request, response) => {
   chunk(`round-${round.number}-first`); await gate();
   if (round.number === 3) for (let i = 0; i < 140; i++) { chunk(`:${i}`); await new Promise(done => setTimeout(done, 2)); }
   else chunk("-middle");
+  if (process.argv.includes("--message-actions")) chunk("\n\n![test image](<Attachments/picture.png>)\n\n[test video](<Attachments/video.mp4>)");
   await gate(); chunk("-last"); chunk(null, "stop"); round.finished = true; response.end("data: [DONE]\n\n");
 });
 const pause = ms => new Promise(done => setTimeout(done, ms));
@@ -55,8 +56,14 @@ try {
     const value = await response.json(); assert.equal(response.status, 200, JSON.stringify(value)); return value;
   };
   const registered = await post("/api/projects", { path: project, name: "Streaming fixture" });
+  if (process.argv.includes("--message-actions")) {
+    mkdirSync(join(project, "Attachments"));
+    writeFileSync(join(project, "Attachments/picture.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aO1sAAAAASUVORK5CYII=", "base64"));
+    writeFileSync(join(project, "Attachments/video.mp4"), Buffer.alloc(1024));
+  }
   browser = await chromium.launch({ headless: true, executablePath: process.env.PINORY_CHROME_PATH || "C:/Program Files/Google/Chrome/Application/chrome.exe" });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } }); page.setDefaultTimeout(15000);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   const errors = []; page.on("pageerror", error => errors.push(error.message));
   await page.route("**/*", route => route.request().url().startsWith(origin) || route.request().url().startsWith("data:") ? route.continue() : route.abort());
   await page.addInitScript(({ origin, projectId }) => {
@@ -77,11 +84,13 @@ try {
     }).observe(document, { childList: true, subtree: true, characterData: true });
   }, { origin, projectId: registered.project.id });
   await page.goto(origin); await page.locator(".send-button").waitFor(); await page.locator(".new-button").click();
-  const roundCount = baseline ? 3 : process.argv.includes("--capabilities-only") ? 1 : 5;
+  const roundCount = baseline ? 3 : process.argv.includes("--capabilities-only") || process.argv.includes("--message-actions") ? 1 : 5;
   for (let number = 1; number <= roundCount; number++) {
     await page.locator(".composer-body textarea").fill(`stream timing round ${number}`);
     await page.locator(".send-button").click();
-    await page.locator(".streaming-message").filter({ hasText: `round-${number}-first` }).waitFor();
+    await page.locator(".streaming-message").filter({ hasText: `round-${number}-first` }).waitFor().catch(async error => {
+      throw new Error(JSON.stringify({ error: String(error), rounds: rounds.length, errors, server: output.slice(-2000), visible: (await page.locator("main").innerText()).slice(-3000) }));
+    });
     assert.equal(rounds[number - 1].finished, false, "first chunk must display while upstream remains unfinished");
     const times = await page.evaluate(number => ({
       event: window.streamFixture.events.find(item => item.type === "message_update" && item.text.includes(`round-${number}-first`))?.at,
@@ -117,7 +126,7 @@ try {
     while (!release || (number === 3 && round.chunks.length < 141)) await pause(10);
     const completionSentAt = Date.now();
     let recoveryFailures = 0;
-    const failedRequest = number === 4 ? /\/api\/sessions\/[^/?]+$/ : /\/api\/agent\/[^/?]+$/;
+    const failedRequest = url => (number === 4 ? /^\/api\/sessions\/[^/]+$/ : /^\/api\/agent\/[^/]+$/).test(url.pathname);
     const failRecoveryOnce = async route => {
       if (route.request().method() !== "GET" || recoveryFailures) return route.continue();
       recoveryFailures++;
@@ -151,6 +160,40 @@ try {
     await page.locator("article.assistant-message").filter({ hasText: `round-${number}-first` }).filter({ hasText: "-last" }).waitFor();
   }
   const capabilities = {};
+  if (process.argv.includes("--message-actions")) {
+    const message = page.locator("article.assistant-message").filter({ hasText: "round-1-first" });
+    // Make the Clipboard API reject: copying must still put text on the real clipboard.
+    await page.evaluate(() => {
+      window.originalClipboardWrite = navigator.clipboard.writeText.bind(navigator.clipboard);
+      navigator.clipboard.writeText = () => Promise.reject(new DOMException("fixture denial", "NotAllowedError"));
+    });
+    await message.locator('button[title="复制最终回复"]').click();
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    assert.ok(copied.includes("round-1-first-middle"), copied);
+    assert.ok(copied.includes("-last"), copied);
+    capabilities.messageClipboardFallback = true;
+    await page.evaluate(() => { navigator.clipboard.writeText = window.originalClipboardWrite; });
+    await page.waitForFunction(() => [...document.querySelectorAll("img.message-image")].some(img => img.complete && img.naturalWidth > 0)).catch(async error => {
+      throw new Error(JSON.stringify({ error: String(error), images: await page.locator("img.message-image").evaluateAll(images => images.map(img => ({ src: img.src, complete: img.complete, width: img.naturalWidth }))), message: await message.innerText() }));
+    });
+    const imageSrc = await message.locator("img.message-image").getAttribute("src");
+    assert.equal(new URL(imageSrc, origin).searchParams.get("path"), "Attachments/picture.png");
+    const videoSrc = await message.locator("video.message-video").getAttribute("src");
+    assert.equal(new URL(videoSrc, origin).searchParams.get("path"), "Attachments/video.mp4");
+    const video = await page.request.get(origin + videoSrc, { headers: { Range: "bytes=0-1" } });
+    assert.equal(video.status(), 206);
+    assert.equal((await video.body()).length, 2);
+    capabilities.imageDecoded = true;
+    capabilities.videoRange = true;
+    // Repeat the clipboard fallback in an iPhone-sized layout without Clipboard API.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => { Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined }); });
+    await message.locator('button[title="复制最终回复"]').click();
+    await message.getByRole("button", { name: "已复制", exact: true }).waitFor();
+    await page.evaluate(() => { delete navigator.clipboard; });
+    assert.ok((await page.evaluate(() => navigator.clipboard.readText())).includes("round-1-first-middle"));
+    capabilities.mobileClipboardFallback = true;
+  }
   if (process.argv.includes("--capabilities") || process.argv.includes("--capabilities-only")) {
     await page.getByRole("button", { name: "导入 / 导出", exact: true }).click();
     const downloadPromise = page.waitForEvent("download");

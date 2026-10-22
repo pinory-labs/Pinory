@@ -13,7 +13,7 @@ export async function handleAttachmentApi(options: {
   const { request, response, url } = options;
   if (url.pathname !== "/api/attachments") return false;
   const operation = url.searchParams.get("operation");
-  if (operation === "download" && request.method === "GET") {
+  if (operation === "download" && (request.method === "GET" || request.method === "HEAD")) {
     const project = options.findProject(url.searchParams.get("projectId") ?? "");
     if (!project) throw new HttpError(404, "Project not found");
     const root = realpathSync(project.path);
@@ -23,9 +23,17 @@ export async function handleAttachmentApi(options: {
     if (!isSameOrInsideDirectory(root, file) || !statSync(file).isFile()) throw new HttpError(403, "Attachment path is outside project");
     await enforceExecutionAsync({ projectDir: project.path, source: "system", capability: "file-read", operation: "attachment.download", resourceKind: "path", resource: file });
     const disposition = url.searchParams.get("inline") === "1" ? "inline" : "attachment";
-    response.writeHead(200, { "Content-Type": contentType(file), "Content-Length": statSync(file).size,
+    const size = statSync(file).size;
+    const range = request.method === "GET" && !request.headers["if-range"] ? readByteRange(request.headers.range, size) : undefined;
+    if (range === false) {
+      response.writeHead(416, { "Content-Range": "bytes */" + size, "Accept-Ranges": "bytes", "Content-Length": 0 });
+      response.end(); return true;
+    }
+    response.writeHead(range ? 206 : 200, { "Content-Type": contentType(file), "Content-Length": range ? range.end - range.start + 1 : size,
+      "Accept-Ranges": "bytes", ...(range ? { "Content-Range": "bytes " + range.start + "-" + range.end + "/" + size } : {}),
       "Content-Disposition": `${disposition}; filename*=UTF-8''${encodeURIComponent(basename(file))}`, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
-    const stream = createReadStream(file);
+    if (request.method === "HEAD") { response.end(); return true; }
+    const stream = createReadStream(file, range || undefined);
     response.on("close", () => stream.destroy());
     stream.on("error", error => response.destroy(error)); stream.pipe(response); return true;
   }
@@ -54,4 +62,14 @@ export async function handleAttachmentApi(options: {
       mimeType: body?.mimeType ?? url.searchParams.get("mimeType") ?? request.headers["content-type"] ?? contentType(file) }); return true;
   }
   throw new HttpError(405, "Attachment operation unavailable");
+}
+
+function readByteRange(value: string | undefined, size: number): { start: number; end: number } | false | undefined {
+  if (!value) return undefined;
+  const match = /^bytes=(\d*)-(\d*)$/.exec(value.trim());
+  if (!match || (!match[1] && !match[2]) || size === 0) return false;
+  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(size - 1, Number(match[2])) : size - 1;
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= size || end < start) return false;
+  return { start, end };
 }
