@@ -9,6 +9,7 @@ import { getExtensionDataDirectories } from "../../resources/extension-runtime/e
 import { extensionDataPath } from "../../resources/extension-runtime/extension-data.ts";
 import { writeProjectRuntimeSettings } from "../../app/core/project-settings.ts";
 import { clearSecurityRuntime } from "../../app/core/security/runtime.ts";
+import { agentDir, resourcesDir } from "../../app/core/paths.ts";
 
 function install(projectDir: string, kind: "app" | "plugin") {
   const dir = join(projectDir, ".pi", kind === "app" ? "apps" : "extensions", "fixture"); mkdirSync(dir, { recursive: true });
@@ -33,7 +34,8 @@ test("native host assigns data automatically, separates projects and kinds, and 
       for (const kind of ["app", "plugin"] as const) {
         const data = createExtensionHostApi({ cwd: projectDir, extensionId: "fixture", extensionKind: kind }).data;
         const expected = extensionDataPath(projectDir, "fixture", kind);
-        assert.deepEqual(data, { project: expected, default: expected });
+        assert.deepEqual(data, { project: expected, default: expected,
+          globalDefaults: extensionDataPath(join(agentDir, ".."), "fixture", kind), systemDefaults: extensionDataPath(resourcesDir, "fixture", kind) });
         assert.deepEqual(getExtensionDataDirectories("fixture", projectDir, kind), data);
         writeFileSync(join(data.default!, "native.txt"), `${projectDir}:${kind}`);
       }

@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join, posix, resolve } from "node:path";
 import { assertNoChallenge, focusPage, taskAwarePause, waitForPageSettled } from "./behavior.mjs";
 import { acquireDirectoryLock, adoptDirectoryLock, isProcessAlive } from "./file-lock.mjs";
-import { connectPage, evaluate, listPageTargets, waitForCdp } from "./cdp.mjs";
+import { CdpConnection, closePageTarget, connectPage, evaluate, listPageTargets, waitForCdp } from "./cdp.mjs";
 import { paths } from "./paths.mjs";
 import { discoverManagedChromium, installManagedChromium } from "./managed-chromium.mjs";
 import { fingerprintBuild, supportsFingerprintPlatform } from "./fingerprint-build.mjs";
@@ -606,7 +607,10 @@ export class BrowserManager {
     if (!closingTargetId) throw new Error("active page target is unavailable");
     const before = await listPageTargets(runtime.cdpUrl);
     if (before.length < 2) throw new Error("refusing to close the only page target");
-    await runtime.connection.send("Target.closeTarget", { targetId: closingTargetId });
+    await closePageTarget(runtime.cdpUrl, closingTargetId, {
+      beforeSend: runtime.connection.beforeSend,
+      afterSend: runtime.connection.afterSend
+    });
     const deadline = Date.now() + Math.max(100, Math.min(120000, Number(timeoutMs) || 10000));
     let remaining = [];
     while (Date.now() < deadline) {
@@ -712,7 +716,7 @@ export class BrowserManager {
         await waitForProcessExit(runtime.pid, 5000);
       }
     } finally {
-      if (!await this.cleanupRuntime(runtime)) throw new Error(`browser process is still exiting; Profile remains locked: ${session}`);
+      if (!await this.cleanupRuntime(runtime)) throw new Error(`browser process is still exiting; Profile remains locked: ${session}; ${JSON.stringify(runtime.cleanupBlocker ?? {})}`);
     }
     return { stopped: true, session };
   }
@@ -728,7 +732,8 @@ export class BrowserManager {
       }
       await this.stop(runtime.session, { force: true });
     }));
-    return { stopped: runtimes.length - preserved, preserved, failures: results.filter((result) => result.status === "rejected").length };
+    const failures = results.filter((result) => result.status === "rejected").length;
+    return { stopped: runtimes.length - preserved - failures, preserved, failures };
   }
 
   detachRuntime(runtime) {
@@ -746,21 +751,27 @@ export class BrowserManager {
   }
 
   startHealthMonitor(runtime) {
+    if (runtime.cleaned || runtime.healthTimer) return;
     runtime.healthFailures = 0;
     runtime.healthTimer = setInterval(async () => {
-      if (runtime.cleaned || runtime.stopping || runtime.healthChecking) return;
+      if (runtime.cleaned || runtime.healthChecking) return;
       runtime.healthChecking = true;
       try {
-        const response = await fetch(`${runtime.cdpUrl}/json/version`, { signal: AbortSignal.timeout(500) });
-        runtime.healthFailures = response.ok ? 0 : runtime.healthFailures + 1;
-      } catch {
-        runtime.healthFailures += 1;
+        // Stop can finish before Chromium releases its Profile. Continue cleanup
+        // checks without reconnecting or treating the stopping session as usable.
+        if (runtime.stopping) { await this.cleanupRuntime(runtime); return; }
+        try {
+          const response = await fetch(`${runtime.cdpUrl}/json/version`, { signal: AbortSignal.timeout(500) });
+          runtime.healthFailures = response.ok ? 0 : runtime.healthFailures + 1;
+        } catch { runtime.healthFailures += 1; }
+        if (runtime.healthFailures >= 2) {
+          await sleep(2500);
+          await this.cleanupRuntime(runtime);
+        }
+      } catch (error) {
+        runtime.cleanupBlocker = { phase: "cleanup", error: String(error) };
       } finally {
         runtime.healthChecking = false;
-      }
-      if (runtime.healthFailures >= 2) {
-        await sleep(2500);
-        await this.cleanupRuntime(runtime);
       }
     }, 1000);
     runtime.healthTimer.unref?.();
@@ -770,9 +781,12 @@ export class BrowserManager {
     if (runtime.stopping || runtime.cleaned || runtime.connection !== connection) return;
     try {
       await waitForCdp(runtime.cdpUrl, 1200);
-      if (runtime.connection === connection) runtime.connection = null;
+      // A caller may already have opened a fresh socket on this connection while
+      // the health probe was awaiting HTTP. Do not discard that live connection.
+      if (runtime.connection === connection && !connection.socket) runtime.connection = null;
     } catch {
       await sleep(2500);
+      if (runtime.stopping || runtime.cleaned || runtime.connection !== connection || connection.socket) return;
       await this.cleanupRuntime(runtime);
     }
   }
@@ -799,7 +813,11 @@ export class BrowserManager {
     if (runtime.cleanupPromise) return runtime.cleanupPromise;
     runtime.cleanupPromise = this.finishCleanup(runtime);
     try { return await runtime.cleanupPromise; }
-    finally { runtime.cleanupPromise = null; }
+    finally {
+      runtime.cleanupPromise = null;
+      // Failed startup may never have reached startHealthMonitor either.
+      if (!runtime.cleaned) this.startHealthMonitor(runtime);
+    }
   }
 
   async finishCleanup(runtime) {
@@ -807,7 +825,22 @@ export class BrowserManager {
     // the session and our ownership lock until the actual browser process exits.
     if (runtime.mode !== "attached") {
       await waitForProcessExit(runtime.pid, 10000);
-      if (isProcessAlive(Number(runtime.pid))) return false;
+      if (isProcessAlive(Number(runtime.pid))) { runtime.cleanupBlocker = { phase: "process-exit", pid: runtime.pid }; return false; }
+      // Windows can retain Chromium's exclusive lock after the main PID exits.
+      // Check the actual handle before releasing our Profile ownership lock.
+      if (process.platform === "win32" && runtime.profileDir && !await waitForProfileUnlock(runtime.profileDir, 5000,
+        error => { runtime.cleanupBlocker = { phase: "profile-unlock", code: error.code, path: error.path }; })) return false;
+      if (runtime.disposable && runtime.profileDir) {
+        const deadline = Date.now() + 5000;
+        for (;;) {
+          try { await rm(runtime.profileDir, { recursive: true, force: true }); break; }
+          catch (error) {
+            runtime.cleanupBlocker = { phase: "profile-remove", code: error.code, path: error.path };
+            if (Date.now() >= deadline) return false;
+            await sleep(100);
+          }
+        }
+      }
     }
     runtime.cleaned = true;
     if (this.sessions.get(runtime.session) === runtime) this.sessions.delete(runtime.session);
@@ -825,9 +858,6 @@ export class BrowserManager {
     runtime.proxyGateway = null;
     runtime.profileLock?.release();
     runtime.profileLock = null;
-    if (runtime.disposable && runtime.profileDir && !isProcessAlive(Number(runtime.pid))) {
-      try { rmSync(runtime.profileDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 }); } catch { /* Retry on the next stale-runtime prune. */ }
-    }
     return true;
   }
 
@@ -846,6 +876,21 @@ export class BrowserManager {
     runtime.trace.push(entry);
     if (runtime.trace.length > 500) runtime.trace.splice(0, runtime.trace.length - 500);
     if (runtime.recording) runtime.recording.actions.push(entry);
+  }
+}
+
+export async function waitForProfileUnlock(profileDir, timeoutMs = 5000, onError) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      const fd = openSync(join(profileDir, "lockfile"), "r+"); closeSync(fd);
+      return true;
+    } catch (error) {
+      if (error.code === "ENOENT") return true;
+      onError?.(error);
+      if (!["EBUSY", "EACCES", "EPERM"].includes(error.code) || Date.now() >= deadline) return false;
+      await sleep(100);
+    }
   }
 }
 
@@ -1266,49 +1311,25 @@ function normalizeCdpUrl(value) {
 
 async function browserProcessId(cdpUrl) {
   const version = await waitForCdp(cdpUrl, 2000);
-  const socket = new WebSocket(version.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("browser process query timed out")), 1500);
-    socket.addEventListener("open", () => { clearTimeout(timer); resolve(); }, { once: true });
-    socket.addEventListener("error", () => { clearTimeout(timer); reject(new Error("browser process query failed")); }, { once: true });
-  });
-  const result = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("browser process query timed out")), 1500);
-    socket.addEventListener("message", (event) => {
-      const message = JSON.parse(String(event.data));
-      if (message.id !== 1) return;
-      clearTimeout(timer);
-      if (message.error) reject(new Error(message.error.message || "browser process query failed"));
-      else resolve(message.result);
-    });
-    socket.send(JSON.stringify({ id: 1, method: "SystemInfo.getProcessInfo" }));
-  });
-  socket.close();
-  const processInfo = result?.processInfo?.find((item) => item.type === "browser");
-  return Number.isInteger(processInfo?.id) ? processInfo.id : null;
+  const connection = new CdpConnection(version.webSocketDebuggerUrl);
+  try {
+    await connection.connect(1500);
+    const result = await connection.send("SystemInfo.getProcessInfo", {}, 1500);
+    const processInfo = result?.processInfo?.find((item) => item.type === "browser");
+    return Number.isInteger(processInfo?.id) ? processInfo.id : null;
+  } finally { connection.close(); }
 }
 
 async function closeBrowser(cdpUrl) {
+  let connection;
   try {
     const version = await waitForCdp(cdpUrl, 1000);
-    const socket = new WebSocket(version.webSocketDebuggerUrl);
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("browser close connection timed out")), 1500);
-      socket.addEventListener("open", () => {
-        clearTimeout(timer);
-        resolve();
-      }, { once: true });
-      socket.addEventListener("error", () => {
-        clearTimeout(timer);
-        reject(new Error("browser close connection failed"));
-      }, { once: true });
-    });
-    socket.send(JSON.stringify({ id: 1, method: "Browser.close" }));
-    await sleep(300);
-    socket.close();
+    connection = new CdpConnection(version.webSocketDebuggerUrl);
+    await connection.connect(1500);
+    await connection.send("Browser.close", {}, 1500);
   } catch {
     // Browser may already be gone.
-  }
+  } finally { connection?.close(); }
 }
 
 function throwIfAborted(signal) {

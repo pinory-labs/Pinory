@@ -86,6 +86,9 @@ export type GitReviewSummary = {
 };
 
 export type ResourceItem = {
+  globalBackgroundEnabled?: boolean;
+  projectBackgroundEnabled?: boolean;
+  projectBackgroundConfigured?: boolean;
   name: string;
   scope: "builtin" | "global" | "project";
   type: "skill" | "prompt" | "extension";

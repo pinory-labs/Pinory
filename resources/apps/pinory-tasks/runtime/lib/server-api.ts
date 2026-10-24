@@ -9,11 +9,30 @@ import {
   updatePiTask,
   writePiTasksSettings
 } from "./task-config.ts";
-import { readCustomTasks } from "./task-domain.ts";
+import { readCustomTasks, dataDir } from "./task-domain.ts";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { createTaskDraft } from "./task-draft.ts";
-import { runPiTask } from "../index.ts";
+import { runPiTask, synchronizePiTasksSchedule } from "../index.ts";
 
 export async function handleTaskServerApi(request: ExtensionServerApiRequest): Promise<JsonValue> {
+  const result = await performTaskAction(request), action = readString(request.body, "action");
+  let warning = "";
+  if (["write-settings", "create-todo", "create-task", "update-task", "delete-task", "run-control", "run-task"].includes(action)) {
+    try { await synchronizePiTasksSchedule(request.context.projectDir); }
+    catch (error) {
+      warning = "数据已保存，后台尚未同步。";
+      try { await writeFile(join(dataDir(request.context.projectDir), "background-status.json"), JSON.stringify({ warning, error: String(error).slice(0, 2048), at: Date.now() })); }
+      catch (statusError) { console.warn("[Tasks] unable to store background synchronization status", statusError); }
+    }
+  } else if (action === "read-config") {
+    try { warning = JSON.parse(await readFile(join(dataDir(request.context.projectDir), "background-status.json"), "utf8")).warning ?? ""; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn("[Tasks] unable to read background synchronization status", error); }
+  }
+  return warning && result && typeof result === "object" && !Array.isArray(result) ? { ...result, backgroundWarning: warning } : result;
+}
+
+async function performTaskAction(request: ExtensionServerApiRequest): Promise<JsonValue> {
   const action = readString(request.body, "action");
   const projectDir = request.context.projectDir;
   switch (action) {

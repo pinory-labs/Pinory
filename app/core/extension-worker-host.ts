@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { retainExtensionReceiver } from "./extension-background.ts";
+import { releaseExtensionLock } from "./extension-resource-locks.ts";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { isSameOrInsideDirectory, pathKey } from "./path-utils.ts";
@@ -18,13 +20,15 @@ import { readProjectRuntimeSettings } from "./project-settings.ts";
 import { discoverExtensionResources, extensionConfigState } from "./extension-discovery.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
 import { isExecutionCapability } from "../shared/execution-capabilities.ts";
-import { agentDir } from "./paths.ts";
+import { agentDir, runtimeDir } from "./paths.ts";
+import { existsSync } from "node:fs";
 import { createExtensionDataDirectories, planExtensionDataAccess } from "./extension-data-context.ts";
 import { canAccessExecutionDirectory } from "./security/directory-access.ts";
 import { prepareExtensionCommand } from "./extension-environment.ts";
 import { readRuntimeEnvironment } from "./plugin-manifest.ts";
+import { withLifecycleDeadline } from "./extension-lifecycle-timeout.ts";
 
-export type ExtensionServiceWorker = { rpc: import("./security/worker-rpc.ts").WorkerRpc; pid: number | undefined; retain?: () => () => void; start: () => Promise<void>; stop: (reason: "reload" | "shutdown") => Promise<void> };
+export type ExtensionServiceWorker = { rpc: import("./security/worker-rpc.ts").WorkerRpc; pid: number | undefined; retain?: () => () => void; onclose?: () => void; start: () => Promise<{ idle?: boolean } | void>; stop: (reason: "reload" | "shutdown") => Promise<void> };
 
 export async function createExtensionServiceWorker(options: {
   extensionKind?: ExtensionKind; projectDir: string; pluginId: string; serviceId: string; entryPath: string; pluginPath: string;
@@ -33,8 +37,8 @@ export async function createExtensionServiceWorker(options: {
   requestContext?: (id: string | undefined) => SecurityExecutionContext; onResourcesChanged?: (id: string) => Promise<void>;
   requestBodyChunk?: (id: string | undefined) => Promise<{ data?: string; done: boolean }>;
   cancelRequestBody?: (id: string | undefined) => Promise<void> | void;
-  onRequestComplete?: (id: string, failed: boolean) => void; onClose?: () => void;
-  retainContext?: (id: string, context: SecurityExecutionContext | undefined) => void;
+  onRequestComplete?: (id: string, failed: boolean) => void; onRetiring?: () => void; onClose?: () => void;
+  retainContext?: (id: string, context: SecurityExecutionContext | undefined, kind?: "backend") => void;
 }): Promise<ExtensionServiceWorker> {
   const { projectDir, pluginId, serviceId } = options;
   const extensionKind = options.extensionKind ?? "plugin";
@@ -59,17 +63,24 @@ export async function createExtensionServiceWorker(options: {
     writableMounts: [] as Array<{source:string;target:string}>, projectDir, pluginPath: options.pluginPath } : planRunnerWorker(projectDir, authorization!, options.pluginPath);
   const assignedData = createExtensionDataDirectories({ projectDir, extensionId: pluginId, extensionKind });
   const data = Object.freeze({
+    ...(assignedData.globalDefaults ? { globalDefaults: assignedData.globalDefaults } : {}),
+    ...(assignedData.systemDefaults ? { systemDefaults: assignedData.systemDefaults } : {}),
     ...Object.fromEntries((effectiveDataScopes ?? ["project"]).filter(scope => assignedData[scope]).map(scope => [scope, assignedData[scope]])),
     ...((effectiveDataScopes ?? ["project"]).some(scope => scope !== "system" && assignedData[scope])
       ? { default: assignedData[(effectiveDataScopes ?? ["project"]).find(scope => scope !== "system" && assignedData[scope])!] } : {})
   }) as typeof assignedData;
   const access = planExtensionDataAccess(data, resolveBackend(constraints.runner ?? "restricted-local", constraints, plan.cwd));
   plan.mounts.push(...access.readOnlyMounts);
+  if (managedModule && existsSync(runtimeDir)) plan.mounts.push({ source: runtimeDir,
+    target: ["container", "linux-sandbox"].includes(resolveBackend(constraints.runner ?? "restricted-local", constraints, plan.cwd)) ? "/pinory/shared-runtime" : runtimeDir });
   plan.writableMounts = access.writableMounts;
   const workerData = access.data;
-  const host = createExtensionHostApi({ extensionId: pluginId, cwd: projectDir, extensionKind });
+  const baseHost = createExtensionHostApi({ extensionId: pluginId, cwd: projectDir, extensionKind });
   const children = new Map<string, ManagedExecutionProcess>();
   const connections = new Map<string, HostMcpConnection>();
+  const resourceOwners = new Map<string, string>();
+  const receiverLeases = new Set<string>();
+  const dataLeases = new Map<string, string | undefined>();
   const subscriptions = new Map<string, { owner: string; stop: () => Promise<void> }>();
   const controller = new AbortController();
   let unregister: (() => void) | undefined;
@@ -77,6 +88,12 @@ export async function createExtensionServiceWorker(options: {
   let cleanupPromise: Promise<void> | undefined;
 
   const hostPath = (path?: string): string => {
+    if (options.localModule && !managedModule) {
+      const context = currentSecurityContext();
+      const candidate = resolve(context?.constraints?.cwd ?? context?.projectDir ?? plan.cwd, path ?? ".");
+      if (!canAccessExecutionDirectory(context?.constraints ?? constraints, candidate)) throw new Error("Plugin worker path is outside its authorized directory roots");
+      return candidate;
+    }
     const mounts = [{ source: plan.cwd, target: "/workspace" }, ...access.readOnlyMounts, ...access.writableMounts];
     const mount = path && [...mounts].sort((a, b) => b.target.length - a.target.length)
       .find(item => path === item.target || path.startsWith(`${item.target}/`));
@@ -90,8 +107,10 @@ export async function createExtensionServiceWorker(options: {
     if (value !== undefined && (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0)) throw new Error("Invalid worker limit");
     return Math.min(typeof value === "number" ? value : fallback, limit ?? fallback);
   };
-  const authorizeExtension = createExtensionAuthorizer({ cwd: projectDir, agentDir, extensionId: pluginId, extensionKind, expectedPath: options.pluginPath });
-  const authorize = (request: Omit<ExecutionRequest, "projectDir" | "source">, signal?: AbortSignal) => authorizeExtension({
+  const authorize = (request: Omit<ExecutionRequest, "projectDir" | "source">, signal?: AbortSignal) => {
+    const projectDir = currentSecurityContext()?.projectDir ?? options.projectDir;
+    const authorizeExtension = createExtensionAuthorizer({ cwd: projectDir, agentDir, extensionId: pluginId, extensionKind, expectedPath: options.pluginPath });
+    return authorizeExtension({
     ...request, projectDir, source: extensionKind, background: currentSecurityContext()?.background ?? !options.localModule, chain: currentSecurityContext()?.chain ?? chain,
     extensionId: pluginId, extensionKind,
     extensionDataScopes: effectiveDataScopes, extensionInstallationScope: installationScope,
@@ -99,15 +118,21 @@ export async function createExtensionServiceWorker(options: {
     parentRequestId: principal.requestId,
     signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
     constraints: request.constraints
-  });
+  }); };
   const cleanup = () => cleanupPromise ??= (async () => {
     controller.abort(); unregister?.();
-    await Promise.allSettled([...children.values()].map(child => child.terminate())); children.clear();
-    await Promise.allSettled([...subscriptions.values()].map(item => item.stop())); subscriptions.clear();
-    await Promise.allSettled([...connections.values()].map(connection => connection.close())); connections.clear();
+    for (const key of receiverLeases) retainExtensionReceiver(key);
+    receiverLeases.clear(); resourceOwners.clear();
+    for (const lease of dataLeases.keys()) releaseExtensionLock(lease);
+    dataLeases.clear();
+    const pending = [...children.values()].map(child => child.terminate()); children.clear();
+    pending.push(...[...subscriptions.values()].map(item => item.stop())); subscriptions.clear();
+    pending.push(...[...connections.values()].map(connection => connection.close())); connections.clear();
+    await withLifecycleDeadline(Promise.allSettled(pending), 5000, "Extension resource cleanup");
   })();
 
   const command = async (request: any, signal: AbortSignal, start: boolean) => {
+    const projectDir = currentSecurityContext()?.projectDir ?? options.projectDir;
     if (!request || typeof request.executable !== "string" || !request.executable || !Array.isArray(request.arguments ?? [])
       || (request.arguments ?? []).some((value: unknown) => typeof value !== "string")) throw new Error("Invalid plugin command");
     if (request.env && (typeof request.env !== "object" || Object.values(request.env).some(value => typeof value !== "string"))) throw new Error("Invalid plugin environment");
@@ -150,27 +175,93 @@ export async function createExtensionServiceWorker(options: {
 
   try {
     const dispatch: import("./security/worker-rpc.ts").RpcHandler = async (method, { value: envelope, signal: rpcSignal }) => {
-      if ((options.localModule || options.managedModule) && method === "module.complete") { options.onRequestComplete?.(envelope.id, envelope.failed); return; }
+      if ((options.localModule || options.managedModule) && method === "module.complete") {
+        for (const [lease, callId] of dataLeases) if (callId === envelope.id) { releaseExtensionLock(lease); dataLeases.delete(lease); }
+        options.onRequestComplete?.(envelope.id, envelope.failed); return;
+      }
       const localTransport = options.localModule || options.managedModule;
       if (localTransport && method === "extension.request.pull") return await options.requestBodyChunk?.(envelope?.callId) ?? { done: true };
       if (localTransport && method === "extension.request.cancel") { await options.cancelRequestBody?.(envelope?.callId); return; }
       const value = localTransport ? envelope?.params : envelope;
-      const context = localTransport ? options.requestContext!(envelope?.callId) : { projectDir, chain, constraints, background: true };
+      const context = localTransport ? options.requestContext!(envelope?.callId) : { projectDir: options.projectDir, chain, constraints, background: true };
+      const projectDir = context.projectDir;
+      const host = pathKey(projectDir) === pathKey(options.projectDir) ? baseHost : createExtensionHostApi({ extensionId: pluginId, cwd: projectDir, extensionKind });
       const signal = AbortSignal.any([rpcSignal, controller.signal, ...(context.signal ? [context.signal] : [])]);
       return await withSecurityContext({ ...context, signal }, async () => {
       if (controller.signal.aborted) throw new Error("Plugin worker is stopping");
       switch (method) {
-        case "extensions.notifyDataChanged": return await host.extensions.notifyDataChanged();
+        case "locks.acquire": {
+          const lease = await host.locks.acquire(value.key, { signal, wait: value.wait });
+          try { if (localTransport) options.requestContext!(envelope?.callId); signal.throwIfAborted(); }
+          catch (error) { releaseExtensionLock(lease); throw error; }
+          dataLeases.set(lease, envelope?.callId); return lease;
+        }
+        case "locks.release": await host.locks.release(value.lease); dataLeases.delete(value.lease); return;
+        case "backend.crashed": {
+          if (!managedModule) throw new Error("Not a managed backend");
+          // Exclude this boundary before asynchronous teardown begins. Otherwise
+          // new requests can dispatch into the Runner while it is being closed.
+          options.onRetiring?.();
+          // A crashed launcher may leave descendants. Dispose its Runner/job,
+          // so the next request gets a clean process boundary as well as new code.
+          setImmediate(() => { void worker.close(); }); return;
+        }
+        case "backend.prepare": {
+          if (!managedModule || !authorization || typeof value?.apiId !== "string") throw new Error("Process backend requires managed execution");
+          const declaration = pluginManifest.serverApis[value.apiId]?.process;
+          if (!declaration) throw new Error("Undeclared process backend");
+          const contextId = "backend-" + randomUUID();
+          options.retainContext?.(contextId, { ...context, sessionId: undefined, taskId: undefined, extensionCallId: undefined,
+            parentRequestId: undefined, background: true, signal: controller.signal }, "backend");
+          let prepared: Awaited<ReturnType<typeof prepareExtensionCommand>>;
+          try { prepared = await prepareExtensionCommand({ projectDir, extensionId: pluginId, extensionKind,
+            command: declaration.command,
+            args: declaration.args, env: declaration.env, environment: declaration.environment,
+            cwd: constraints.cwd ?? projectDir, authorization, signal: controller.signal }); }
+          catch (error) { options.retainContext?.(contextId, undefined); throw error; }
+          // Backend contexts use the same project ownership check on release as
+          // receiver contexts, even though they do not hold a receiver lease.
+          resourceOwners.set(contextId, pathKey(projectDir));
+          const virtual = ["container", "linux-sandbox"].includes(resolveBackend(constraints.runner ?? "restricted-local", constraints, plan.cwd));
+          const translate = (path: string) => {
+            if (!virtual) return path;
+            for (const [source, target] of [["/pinory/package", plan.pluginPath!], ["/pinory/runtime", "/pinory/shared-runtime"]]) {
+              if (path === source || path.startsWith(source + "/")) return target + path.slice(source.length);
+            }
+            const mount = [...plan.mounts, ...(plan.writableMounts ?? [])].sort((a, b) => b.source.length - a.source.length)
+              .find(item => path === item.source || path.startsWith(item.source + "/") || path.startsWith(item.source + "\\"));
+            if (mount) return mount.target + path.slice(mount.source.length).replaceAll("\\", "/");
+            return path;
+          };
+          return { executable: translate(prepared.executable), args: prepared.args?.map(translate) ?? [],
+            cwd: declaration.environment?.language === "node" && declaration.environment.dependencies ? translate(prepared.cwd!) : plan.pluginPath, packageDir: plan.pluginPath,
+            env: Object.fromEntries(Object.entries(prepared.env).map(([key, entry]) => [key,
+              virtual && ["PATH", "NODE_PATH", "PYTHONPATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "CLASSPATH"].includes(key.toUpperCase())
+                ? entry.split(":").map(translate).join(":") : translate(entry)])),
+            contextId, readyTimeoutMs: declaration.readyTimeoutMs };
+        }
+        case "extensions.notifyDataChanged": return await host.extensions.notifyDataChanged(value as { sharedFiles?: boolean } | undefined);
         case "platform.capabilities": return await host.capabilities();
         case "activity.update": return await host.activity.update(value.item, value.cancellationId ? {onCancel: async () => { await worker.rpc.call("activity.stop", {id:value.cancellationId}); }} : undefined);
         case "activity.list": return await host.activity.list();
         case "activity.read": return await host.activity.markRead(value.key);
         case "activity.cancel": return await host.activity.cancel(value.key);
+        case "background.schedule": return await host.background.schedule(value);
+        case "background.cancel": return await host.background.cancel(value);
+        case "background.bindAccount": return await host.background.bindAccount(value);
+        case "background.unbindAccount": return await host.background.unbindAccount(value);
         case "background.retain": {
           if (typeof value?.id !== "string" || value.id.length > 80) throw new Error("Invalid service context");
+          const key = `${worker.pid}:${value.id}`;
+          receiverLeases.add(key); resourceOwners.set(value.id, pathKey(projectDir));
+          retainExtensionReceiver(key, { projectDir, extensionId: pluginId, extensionKind });
           options.retainContext?.(value.id, { ...context, background: true, signal: controller.signal }); return;
         }
-        case "background.release": options.retainContext?.(value.id, undefined); return;
+        case "background.release": {
+          if (resourceOwners.get(value.id) !== pathKey(projectDir)) throw new Error("Service belongs to another project");
+          const key = `${worker.pid}:${value.id}`; receiverLeases.delete(key); retainExtensionReceiver(key); resourceOwners.delete(value.id);
+          options.retainContext?.(value.id, undefined); return;
+        }
         case "agent.capture": return await withSecurityContext({ ...currentSecurityContext()!, signal }, () => host.agent.capture(value));
         case "agent.release": return await host.agent.release(value.originId);
         case "agent.start": return await withSecurityContext({ ...currentSecurityContext()!, signal }, () => host.agent.start({ ...value,
@@ -193,7 +284,15 @@ export async function createExtensionServiceWorker(options: {
         case "security.runCommand": return await command(value, signal, false);
         case "security.startCommand": {
           if (typeof value?.id !== "string" || value.id.length > 80 || children.has(value.id) || children.size >= 32) throw new Error("Invalid command handle");
-          const managed = await command(value.request, signal, true) as ManagedExecutionProcess; children.set(value.id, managed);
+          const managed = await command(value.request, signal, true) as ManagedExecutionProcess;
+          if (controller.signal.aborted || signal.aborted) { await managed.terminate(); throw new Error("Plugin worker stopped while starting command"); }
+          children.set(value.id, managed);
+          resourceOwners.set(value.id, pathKey(projectDir));
+          managed.child.once("close", () => {
+            // A forgotten handle must not retain completed processes forever;
+            // platform cleanup also reaps descendants after a launcher exits.
+            void managed.cleanup().then(() => { if (children.get(value.id) === managed) { children.delete(value.id); resourceOwners.delete(value.id); } }, () => {});
+          });
           for (const stream of ["stdout", "stderr"] as const) {
             void (async () => {
               for await (const chunk of managed.child[stream]) await worker.rpc.call("command.data", { id: value.id, stream, data: Buffer.from(chunk).toString("base64") });
@@ -203,13 +302,15 @@ export async function createExtensionServiceWorker(options: {
           return { pid: managed.child.pid };
         }
         case "security.stdin": {
+          if (resourceOwners.get(value?.id) !== pathKey(projectDir)) throw new Error("Command belongs to another project");
           const child = children.get(value?.id); if (!child || typeof value.data !== "string" || value.data.length > 256 * 1024) throw new Error("Invalid command input");
           await new Promise<void>((done, reject) => child.child.stdin.write(Buffer.from(value.data, "base64"), error => error ? reject(error) : done())); return;
         }
         case "security.terminate": case "security.cleanup": {
           const child = children.get(value?.id); if (!child) return;
+          if (resourceOwners.get(value.id) !== pathKey(projectDir)) throw new Error("Command belongs to another project");
           // A worker cannot release ownership while its child is still running.
-          await child.terminate(); children.delete(value.id); return;
+          await child.terminate(); children.delete(value.id); resourceOwners.delete(value.id); return;
         }
         case "security.connectMcp": {
           if (!value?.config || connections.size >= 16) throw new Error("Invalid MCP configuration");
@@ -220,22 +321,30 @@ export async function createExtensionServiceWorker(options: {
             constraints: { cwd: requestedCwd ?? currentSecurityContext()?.constraints?.cwd ?? projectDir } }, signal);
           const config = { ...value.config, cwd: requestedCwd ?? permitted.result.snapshot.effectiveConstraints.cwd ?? projectDir };
           const connection = await createMcpConnection(config, undefined, { extensionKind, extensionId: pluginId, projectDir, authorization: permitted, constraints: permitted.result.snapshot.effectiveConstraints });
+          if (controller.signal.aborted || signal.aborted) { await connection.close(); throw new Error("Plugin worker stopped while creating MCP connection"); }
           const id = randomUUID(); connections.set(id, connection);
+          resourceOwners.set(id, pathKey(projectDir));
           connection.onNotification?.(notification => { void worker.rpc.call("mcp.notification", { id, notification }).catch(() => {}); });
           return { id, backend: connection.backend };
         }
         case "mcp.connect": case "mcp.listTools": case "mcp.callTool": case "mcp.close": case "mcp.listResources": case "mcp.readResource": case "mcp.listen": case "mcp.unlisten": {
           const connection = connections.get(value?.id); if (!connection) throw new Error("Unknown MCP handle");
+          if (resourceOwners.get(value.id) !== pathKey(projectDir)) throw new Error("MCP connection belongs to another project");
           if (method === "mcp.connect") return await connection.connect();
           if (method === "mcp.listTools") return await connection.listTools({ ...value.options, signal });
           if (method === "mcp.listResources") { if (!connection.listResources) throw new Error("MCP resources unavailable"); return connection.listResources({ ...value.options, signal }); }
           if (method === "mcp.readResource") { if (!connection.readResource) throw new Error("MCP resources unavailable"); return connection.readResource(value.params, { ...value.options, signal }); }
-          if (method === "mcp.listen") { if (!connection.listen || subscriptions.size >= 32) throw new Error("MCP subscription unavailable"); subscriptions.set(value.subscriptionId, { owner: value.id, stop: await connection.listen(value.uris) }); return; }
+          if (method === "mcp.listen") {
+            if (!connection.listen || subscriptions.size >= 32) throw new Error("MCP subscription unavailable");
+            const stop = await connection.listen(value.uris);
+            if (controller.signal.aborted || signal.aborted || !connections.has(value.id)) { await stop(); throw new Error("Plugin worker stopped while subscribing"); }
+            subscriptions.set(value.subscriptionId, { owner: value.id, stop }); return;
+          }
           if (method === "mcp.unlisten") { const item = subscriptions.get(value.subscriptionId); if (!item || item.owner !== value.id) throw new Error("Unknown MCP subscription"); await item.stop(); subscriptions.delete(value.subscriptionId); return; }
           if (method === "mcp.callTool") return await withSecurityContext({ ...currentSecurityContext()!, signal }, () => connection.callTool(value.params, { ...value.options, signal,
             onprogress: value.progressId ? progress => { void worker.rpc.call("mcp.progress", { id: value.progressId, progress }).catch(() => {}); } : undefined }));
           for (const [key, item] of subscriptions) if (item.owner === value.id) { await item.stop(); subscriptions.delete(key); }
-          await connection.close(); connections.delete(value.id); return;
+          await connection.close(); connections.delete(value.id); resourceOwners.delete(value.id); return;
         }
         case "channel.registerNotifyHandler":
           unregister?.(); unregister = host.channel.registerNotifyHandler({ cwd: projectDir, pluginId,
@@ -281,7 +390,8 @@ export async function createExtensionServiceWorker(options: {
       });
     };
     worker = options.localModule && !managedModule ? await LocalExtensionWorker.start(dispatch) : await RunnerWorker.start(getSecurityRuntime(projectDir).broker, authorization!, plan, dispatch);
-    worker.onclose = () => { options.onClose?.(); void cleanup(); };
+    let serviceWorker: ExtensionServiceWorker | undefined;
+    worker.onclose = () => { options.onClose?.(); serviceWorker?.onclose?.(); void cleanup().catch(error => console.warn("[Pinory] extension cleanup failed", error)); };
     const entryRelative = relative(options.pluginPath, options.entryPath);
     if (!isSameOrInsideDirectory(options.pluginPath, options.entryPath)) throw new Error("Plugin entry must remain inside its approved code directory");
     const releaseStartup = options.localModule && !managedModule && worker instanceof LocalExtensionWorker ? worker.retain() : undefined;
@@ -292,18 +402,26 @@ export async function createExtensionServiceWorker(options: {
         entryPath: plan.pluginPath !== options.pluginPath ? `${plan.pluginPath}/${entryRelative.replaceAll("\\", "/")}` : options.entryPath,
         startName: options.startName, stopName: options.stopName,
         resource: { ...resource, path: plan.pluginPath }, config: extensionConfigState(projectDir, agentDir, resource),
-        hostPaths: options.localModule && !managedModule ? host.paths : undefined
+        hostPaths: options.localModule && !managedModule ? baseHost.paths : undefined
       }, { timeoutMs: 15_000 });
     } finally { releaseStartup?.(); }
-    return {
+    let stopping: Promise<void> | undefined;
+    return serviceWorker = {
       rpc: worker.rpc,
       get pid() { return worker.pid; },
       retain: () => worker instanceof LocalExtensionWorker ? worker.retain() : () => {},
       start: () => worker.rpc.call("extension.start"),
-      async stop(reason) {
-        try { await worker.rpc.call("extension.stop", { reason }, { timeoutMs: 5000 }); }
-        finally { await cleanup(); await worker.close(); }
+      stop(reason) {
+        return stopping ??= (async () => {
+          const release = worker instanceof LocalExtensionWorker ? worker.retain() : undefined;
+          try {
+            await withLifecycleDeadline(worker.rpc.call("extension.stop", { reason }, { timeoutMs: 5000 }), 5000, "Extension cooperative stop").catch(() => {});
+          } finally {
+            // Reap the execution boundary even if a protocol close/stop callback hangs.
+            try { await worker.close(); await cleanup(); } finally { release?.(); }
+          }
+        })();
       }
     };
-  } catch (error) { await cleanup(); await worker!?.close(); throw error; }
+  } catch (error) { try { await worker!?.close(); } finally { await cleanup().catch(() => {}); } throw error; }
 }

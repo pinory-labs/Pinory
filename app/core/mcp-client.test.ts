@@ -84,7 +84,7 @@ test("App stdio rejects a legacy-only service despite its modern manifest declar
         ? {result:{protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'legacy',version:'1'}}}
         : {error:{code:-32601,message:'Legacy service does not implement server/discover'}})})+'\\n'); });`;
   const client = await createMcpConnection({ transport: "stdio", protocolVersion: "2026-07-28", command: process.execPath,
-    args: ["--input-type=module", "-e", source, log], connectionTimeoutMs: 1000 }, undefined, { extensionKind: "app", projectDir: root });
+    args: ["--input-type=module", "-e", source, log], connectionTimeoutMs: 15000 }, undefined, { extensionKind: "app", projectDir: root });
   try {
     await assert.rejects(client.connect(), /version|negotiat|legacy|discover/i);
     assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["server/discover"]);

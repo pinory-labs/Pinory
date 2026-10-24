@@ -3,13 +3,16 @@ import { findProjectOrDefault } from "../core/project-store.ts";
 import { HttpError, readJsonBody, readRequiredQueryString, sendJson, sendText, sendHtml, contentType, readIntegerQuery, readString, readOptionalString, readBoolean, readOptionalBoolean, readStringArray } from "./http.ts";
 import { readLimitedText } from "../core/text-file.ts";
 import { runExtensionConfigPanelProcess } from "../core/extension-config-panel.ts";
-import { readSettingsRecord } from "../core/extension-settings.ts";
+import { readSettingsRecord, readExtensionBackgroundState, setExtensionEntry } from "../core/extension-settings.ts";
 import { writeJsonAtomic } from "../core/json-file.ts";
 import { chatProtocolDefaults } from "../shared/chat-protocol-defaults.ts";
 import { createServer, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { gzipSync } from "node:zlib";
 import { handleBrowserApi, invalidateBrowserViewers } from "./browser-api.ts";
 import { handleAttachmentApi } from "./attachment-api.ts";
+import { readFileAssociations, updateFileAssociations } from "../core/apps/file-associations.ts";
+import { appOpensFile } from "../shared/file-associations.ts";
+import { discoverApps } from "../core/apps/registry.ts";
 import { handleSpeechApi } from "./speech-api.ts";
 import { handleAppApi } from "./app-api.ts";
 import { handleLaunchMetadata } from "./platform-api.ts";
@@ -78,7 +81,7 @@ import { readAppAuthSettings, verifyAppPassword, verifyAuthToken, type AppAuthSe
 import { isSameOrInsideDirectory, normalizePathInput, pathKey } from "../core/path-utils.ts";
 import { pathInside } from "../core/security/resources.ts";
 import { createPinoryEnvironment, ensurePinoryRuntimeDirs } from "../core/runtime-env.ts";
-import { getSessionReplayEvents, sessionEventCursor, onSequencedSessionEvent, type SequencedSessionEvent } from "../core/session-events.ts";
+import { getSessionReplayEvents, sessionEventCursor, clearSessionReplayEvents, onSequencedSessionEvent, type SequencedSessionEvent } from "../core/session-events.ts";
 import { pruneSessionTrash } from "../core/session-trash.ts";
 import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiMessagePage, UiProject, UiPromptFile, UiResourceItem, UiSkillItem } from "../core/types.ts";
 import { projectSessionTreeForTransport } from "../core/history-images.ts";
@@ -103,7 +106,7 @@ import {
   stopProjectPluginServicesForProject
 } from "./plugin-supervisor.ts";
 import { disposeExtensionModules } from "../core/extension-module-host.ts";
-import { callExtensionServerApi, invalidateExtensionServerApiModules } from "./extension-server-api.ts";
+import { callExtensionServerApi, callExtensionHttpApi, invalidateExtensionServerApiModules } from "./extension-server-api.ts";
 import { createMessagePage, prepareSessionPathMessageProjection, projectSessionPathMessagePage, type SessionPathMessageProjection } from "./session-message-projection.ts";
 import { SessionReadCache } from "./session-read-cache.ts";
 import { findEnabledExtensionUiPanel, resolveExtensionUiPanelMedia } from "../core/extension-ui-panels.ts";
@@ -252,7 +255,10 @@ server.on("upgrade", (request, socket, head) => {
 });
 server.listen(port, host, () => {
   console.log(`Pinory server listening on http://${host}:${port}`);
-  scheduleStartupProjectPluginServices();
+  void (async () => {
+    await (await import("../core/extension-background.ts")).startExtensionBackground();
+    scheduleStartupProjectPluginServices();
+  })().catch(error => console.warn("Background scheduling unavailable", error));
 });
 
 process.on("SIGINT", () => void shutdown());
@@ -580,6 +586,21 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   }
 
   if (await handleAttachmentApi({ request, response, url, findProject })) return;
+  if (pathname === "/api/file-associations") {
+    if (request.method === "GET") {
+      const associations = readFileAssociations(), project = findProject(url.searchParams.get("projectId") ?? "");
+      const available = project ? discoverApps(project.path).filter(app => app.enabled && app.available) : [];
+      const candidates = Object.fromEntries(Object.keys(associations).map(type => {
+        const name = type.startsWith(".") ? "file" + type : type.startsWith("name:") ? type.slice(5) : "file";
+        const mimeType = type.includes("/") ? type : contentType(name).split(";")[0]!;
+        return [type, available.filter(app => appOpensFile(app, { name, mimeType, type: type === "inode/directory" ? "folder" : "file" })).map(app => app.key)];
+      }));
+      sendJson(response, 200, { associations, candidates });
+    }
+    else if (request.method === "PATCH") sendJson(response, 200, { associations: updateFileAssociations((await readJsonBody(request)).patch) });
+    else throw new HttpError(405, "Method not allowed");
+    return;
+  }
   if (await handleSpeechApi({ request, response, url, findProject })) return;
 
   if (pathname === "/api/project-files" && request.method === "GET") {
@@ -907,6 +928,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     }
     const extensionChanges = readExtensionChanges(body);
     const extensionConfigPatches = readExtensionConfigPatches(body);
+    const backgroundChanges = readExtensionBackgroundChanges(body);
     const shouldReload = readOptionalBoolean(body, "reload") === true;
     const changedPluginsByPath = new Map<string, { id: string; path: string; scope: ResourceImportScope }>();
     for (const mutation of [...extensionChanges, ...extensionConfigPatches]) {
@@ -937,6 +959,16 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
         targetScope: patch.targetScope,
         projectDir: project.path
       });
+    }
+    for (const change of backgroundChanges) {
+      assertExtensionScopeWritable(change.path, project.path, change.targetScope);
+      const manifest = readPluginManifest(change.path);
+      if (!Object.keys(manifest.projectServices).length) throw new Error("插件没有声明后台入口");
+      const file = join(change.targetScope === "global" ? agentDir : join(project.path, ".pi"), "settings.json");
+      const settings = readSettingsRecord(file);
+      setExtensionEntry(settings, "plugins", manifest.id, { backgroundEnabled: change.backgroundEnabled });
+      writeJsonAtomic(file, settings);
+      await refreshBackgroundSetting(project.path, change.targetScope, manifest.id, "plugin");
     }
     const mcpToolCache: Awaited<ReturnType<typeof refreshProjectMcpToolCaches>> = [];
     for (const plugin of changedPlugins) {
@@ -991,6 +1023,18 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const mcpToolCache = await forceRefreshProjectMcpToolCaches(project.path);
     await invalidateRpcSessions();
     sendJson(response, 200, { mcpToolCache, resources: await listResources(project.path) });
+    return;
+  }
+
+  const extensionHttp = pathname.match(/^\/api\/extensions\/http\/(app|plugin)\/([^/]+)\/([^/]+)\/([^/]+)(\/.*)?$/);
+  if (extensionHttp) {
+    const project = findProject(decodeURIComponent(extensionHttp[2]!));
+    if (!project) { sendJson(response, 404, { error: "Project not found" }); return; }
+    const controller = new AbortController();
+    response.once("close", () => { if (!response.writableFinished) controller.abort(); });
+    await callExtensionHttpApi({ projectDir: project.path, extensionKind: extensionHttp[1] as "app" | "plugin",
+      extensionId: decodeURIComponent(extensionHttp[3]!), apiId: decodeURIComponent(extensionHttp[4]!),
+      request, response, url, businessPath: extensionHttp[5] ?? "/", signal: controller.signal });
     return;
   }
 
@@ -1212,9 +1256,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (await handleAppApi({ request, response, url, findProject, readBody: readJsonBody,
     onAppStopping: async change => {
+      if (change.backgroundOnly) return;
       await stopExtensionResourcesForMutation(change.projectDir, change.scope, change.packageId, change.path, "app");
     },
     onAppsChanged: async change => {
+      if (change?.backgroundOnly) { await refreshBackgroundSetting(change.projectDir, change.scope, change.packageId, "app"); return; }
       if (change) await refreshExtensionAfterMutation(change.projectDir, change.scope, change.packageId, change.path, false, "app");
     },
     onResourcesChanged: async project => {
@@ -2323,7 +2369,6 @@ async function handleAgentSessionEvents(sessionId: string, request: IncomingMess
   response.flushHeaders();
   response.write("retry: 1000\n\n");
   const cursor = sessionEventCursor(sessionId);
-  response.write(`data: ${JSON.stringify({ type: "connected", sessionId, agentLifecycleVersion: 2, ...cursor })}\n\n`);
 
   const unsubscribeEvents = onSequencedSessionEvent((event) => {
     if (event.sessionId !== sessionId) return;
@@ -2332,7 +2377,9 @@ async function handleAgentSessionEvents(sessionId: string, request: IncomingMess
   const eventUrl = new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`);
   const requestedSeq = readLastSessionEventSeq(request, eventUrl);
   const requestedStream = eventUrl.searchParams.get("stream");
-  const afterSeq = requestedSeq > cursor.latestEventSeq || requestedStream && requestedStream !== cursor.eventStreamId ? 0 : requestedSeq;
+  const replayReset = requestedSeq > cursor.latestEventSeq || Boolean(requestedStream && requestedStream !== cursor.eventStreamId) || requestedSeq > 0 && requestedSeq < cursor.discardedThroughSeq;
+  const afterSeq = replayReset ? 0 : requestedSeq;
+  response.write(`data: ${JSON.stringify({ type: "connected", sessionId, ...cursor, replayReset })}\n\n`);
   for (const event of getSessionReplayEvents(sessionId, afterSeq, eventUrl.searchParams.get("replay") === "active")) {
     writeSequencedSessionEvent(response, event, true);
   }
@@ -2352,7 +2399,9 @@ async function handleAgentSessionEvents(sessionId: string, request: IncomingMess
 
 function writeSequencedSessionEvent(response: ServerResponse, event: SequencedSessionEvent, replayed = false): void {
   response.write(`id: ${event.seq}\n`);
-  response.write(`data: ${JSON.stringify({ ...event.event, sessionId: event.sessionId, eventSeq: event.seq, ...(replayed ? { replayed: true } : {}) })}\n\n`);
+  const json = event.serializedEvent ?? JSON.stringify(event.event);
+  const metadata = JSON.stringify({ sessionId: event.sessionId, eventSeq: event.seq, ...(replayed ? { replayed: true } : {}) });
+  response.write(`data: ${json.slice(0, -1)}${json.length > 2 ? "," : ""}${metadata.slice(1)}\n\n`);
 }
 
 function readLastSessionEventSeq(request: IncomingMessage, url: URL): number {
@@ -2423,6 +2472,7 @@ async function deleteSessionFile(sessionId: string, filePath: string): Promise<s
   const parentSessionPath = readParentSessionPath(resolvedSession);
   reparentDirectChildSessions(resolvedSession, parentSessionPath);
   await (await getLoadedRpcSession(sessionId))?.destroy();
+  clearSessionReplayEvents(sessionId);
 
   mkdirSync(sessionTrashDir, { recursive: true });
   const archivedAt = new Date();
@@ -2590,6 +2640,7 @@ function withExtensionEnableState(resource: UiResourceItem, projectDir: string, 
     projectEnabled: state.projectEnabled,
     globalConfigured: state.globalConfigured,
     projectConfigured: state.projectConfigured,
+    ...readExtensionBackgroundState(projectDir, agentDir, "plugins", pluginId),
     mcpWorkers: listMcpRuntimes({ cwd: projectDir, pluginId, pluginPath: resource.path }).map((worker) => ({
       serverName: worker.serverName,
       transport: worker.transport,
@@ -2967,6 +3018,21 @@ type ExtensionConfigPatch = {
   config: Record<string, JsonValue>;
   targetScope: "global" | "project";
 };
+
+function readExtensionBackgroundChanges(body: Record<string, unknown>) {
+  if (body.backgroundChanges === undefined) return [];
+  if (!Array.isArray(body.backgroundChanges) || body.backgroundChanges.length > 128) throw new Error("Invalid background changes");
+  return body.backgroundChanges.map(change => {
+    if (!isRecord(change)) throw new Error("Invalid background change");
+    return { path: readString(change, "path"), targetScope: readExtensionTargetScope(change), backgroundEnabled: readBoolean(change, "backgroundEnabled") };
+  });
+}
+
+async function refreshBackgroundSetting(projectDir: string, scope: "project" | "global", id: string, kind: "app" | "plugin") {
+  const projects = listProjects().filter(project => scope === "global" || pathKey(project.path) === pathKey(projectDir));
+  await Promise.all(projects.map(project => stopProjectExtensionServices(project.path, id, kind, "reload")));
+  await reconcileProjectPluginServices(projects, "reload");
+}
 
 function readExtensionChanges(body: Record<string, unknown>): ExtensionChange[] {
   const changes = body.changes;
@@ -3622,6 +3688,7 @@ async function shutdown(): Promise<void> {
   userInputs.cancelWhere(() => true);
   await stopBrowserServices();
   await stopAllProjectPluginServices(listProjects(), "shutdown");
+  await (await import("../core/extension-background.ts")).stopExtensionBackground();
   await disposeExtensionModules();
   await secretProviderRegistry.invalidate();
   await destroyAllRpcSessions();

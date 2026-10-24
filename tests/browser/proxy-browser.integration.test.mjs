@@ -5,6 +5,7 @@ import net from "node:net";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { stopRuntime } from './stop-runtime.mjs';
 
 const root = mkdtempSync(join(tmpdir(), "pi-browser-proxy-integration-"));
 process.env.PINORY_AGENT_DIR = join(root, "userdata", ".pi");
@@ -61,7 +62,7 @@ test("managed Chrome uses the credential gateway and closes it with the session"
     assert.equal(opened.title, "Proxy Gateway Integration");
     assert.ok(authenticatedRequests >= 1);
     const gatewayUrl = manager.sessions.get("proxy-integration").proxyGateway.url;
-    await manager.stop("proxy-integration");
+    await stopRuntime(manager, "proxy-integration");
     await assert.rejects(() => connectLocal(gatewayUrl));
   } finally {
     await manager.shutdown();

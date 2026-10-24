@@ -7,26 +7,24 @@ import { ensureKnowledgeDirectories, readKnowledgeStatus, runKnowledgeIndex } fr
 import { contextMessageType, pluginId } from "./lib/paths.ts";
 import { formatNumber } from "./lib/text.ts";
 import type { KnowledgeStatus, LoadedKnowledgeConfig } from "./lib/types.ts";
+import { getPinoryHostApi, type ExtensionServerApiRequest } from "../../extension-runtime/pinory-host.ts";
 
 const autoSearchCacheLimit = 64;
 const autoSearchCache = new Map<string, string>();
-const indexingByProject = new Map<string, Promise<void>>();
-const indexingTokens = new Map<string, symbol>();
 const backgroundIndexDelayMs = 1500;
 
-export async function startPiKnowledgeProject(request: { cwd: string }): Promise<void> {
-  const projectDir = request.cwd;
+export async function startPiKnowledgeProject(request: ExtensionServerApiRequest): Promise<void> {
+  const projectDir = request.context.projectDir;
   const config = loadConfig(projectDir);
   await ensureKnowledgeDirectories(config);
   if (config.autoIndex) {
-    scheduleBackgroundIndex(config);
+    await scheduleBackgroundIndex(config);
   }
 }
 
-export async function stopPiKnowledgeProject(request: { cwd: string; reason?: "reload" | "shutdown" }): Promise<void> {
-  const projectDir = request.cwd;
-  indexingByProject.delete(projectDir);
-  indexingTokens.delete(projectDir);
+export async function runScheduledKnowledgeIndex(request: ExtensionServerApiRequest): Promise<void> {
+  request.signal?.throwIfAborted();
+  await runKnowledgeIndex(loadConfig(request.context.projectDir), { signal: request.signal });
 }
 
 export default function piKnowledge(pi: ExtensionAPI): void {
@@ -120,7 +118,7 @@ export default function piKnowledge(pi: ExtensionAPI): void {
       `Project knowledge base: ${config.effectiveSourceDir}`,
       "Use `knowledge_search` when project notes, documents, requirements, procedures, or durable knowledge may matter; reveal retrieved context only when useful."
     ].join("\n");
-    return { systemPrompt: `${event.systemPrompt}\n\n${guidance}\n` };
+    event.systemPromptOptions.sections.pinory_knowledge = guidance;
   });
 
   pi.on("context", async (event, ctx) => {
@@ -151,36 +149,13 @@ async function ensureIndexReady(config: LoadedKnowledgeConfig): Promise<void> {
   await runKnowledgeIndex(config);
 }
 
-function scheduleBackgroundIndex(config: LoadedKnowledgeConfig, ctx?: ExtensionContext): void {
-  const old = indexingByProject.get(config.projectDir);
-  if (old) return;
-  const token = Symbol(config.projectDir);
-  indexingTokens.set(config.projectDir, token);
-  const task = delay(backgroundIndexDelayMs)
-    .then(() => {
-      if (indexingTokens.get(config.projectDir) !== token) return undefined;
-      return runKnowledgeIndex(config);
-    })
-    .then((status) => {
-      if (!status) return;
-      if (ctx) setStatus(ctx, status);
-    })
-    .catch((error: unknown) => {
-      const message = error instanceof Error ? error.message : String(error);
-      if (!ctx) {
-        console.warn(`[PiAgentUI] knowledge auto index failed: ${message}`);
-        return;
-      }
-      ctx.ui.setStatus(pluginId, "知识库：索引失败");
-      ctx.ui.notify(`知识库自动索引失败：${message}`, "warning");
-    })
-    .finally(() => {
-      if (indexingTokens.get(config.projectDir) === token) {
-        indexingTokens.delete(config.projectDir);
-        indexingByProject.delete(config.projectDir);
-      }
-    });
-  indexingByProject.set(config.projectDir, task);
+async function scheduleBackgroundIndex(config: LoadedKnowledgeConfig, ctx?: ExtensionContext): Promise<void> {
+  try {
+    await getPinoryHostApi(pluginId, config.projectDir).background.schedule({ serviceId: "indexer", planId: "index",
+      dueAt: Date.now() + backgroundIndexDelayMs, resourceKey: `index:${config.projectDir}` });
+  } catch (error) {
+    if (ctx) ctx.ui.notify(`知识库索引登记失败：${String(error)}`, "warning"); else throw error;
+  }
 }
 
 async function searchContextWithTimeout(config: LoadedKnowledgeConfig, query: string): Promise<string> {
@@ -200,12 +175,6 @@ function timeout(ms: number): Promise<string> {
   });
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolvePromise) => {
-    const timer = setTimeout(resolvePromise, ms);
-    timer.unref();
-  });
-}
 
 function setStatus(ctx: ExtensionContext, status: KnowledgeStatus): void {
   ctx.ui.setStatus(pluginId, `知识库：${formatNumber(status.documentCount)} 文档 / ${formatNumber(status.chunkCount)} 片段`);

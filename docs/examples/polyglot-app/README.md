@@ -1,5 +1,7 @@
 # Python / 原生后端示例
 
+新建常驻业务后端请优先使用[HTTP 进程示例](../http-process-app/README.md)，它无需应用作者编写 Node 适配层，UI 数据也不经过 MCP。本例保留为一次性子命令和自有 MCP 服务的演示。
+
 这个包的业务计算分别使用 Python 和编译后的 Go 程序。UI 与 MCP 协议使用官方 SDK；包自己选择一个薄 Node 协议适配层，不是 Core 强制要求。若目标语言的 MCP SDK 已真实支持 `2026-07-28`，可以直接声明 stdio 服务，完全去掉 Node 后端适配层，见 [运行环境](../../runtime-environments.md)。不能把旧 SDK 的版本字符串改成新版冒充支持。
 
 页面采用工作区和安全布局（`presentation.mobile: "workspace"`、`presentation.layout: "safe"`），不自行预留胶囊高度。需要背景铺满时，按[布局与手机安全区](../../app-platform.md#布局与手机安全区)同步调整清单与页面。

@@ -1,9 +1,13 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createReadStream, existsSync, lstatSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, relative, resolve } from "node:path";
-import { isSameOrInsideDirectory } from "../core/path-utils.ts";
+import { basename, join, relative } from "node:path";
 import { enforceExecutionAsync } from "../core/execution-policy.ts";
 import { HttpError, contentType, isJsonRequest, readBinaryBody, readJsonBody, readString, requestBodyMaxBytes, sendJson } from "./http.ts";
+import { createFileHandoff, releaseFileHandoff } from "../core/apps/file-handoffs.ts";
+import { serverFilePath, fileReference } from "../../resources/extension-runtime/server-files.ts";
+import { discoverApps } from "../core/apps/registry.ts";
+import { appOpensFile, fileAssociationType } from "../shared/file-associations.ts";
+import { readFileAssociations } from "../core/apps/file-associations.ts";
 
 /** Chat attachment transport remains usable when every App is uninstalled. */
 export async function handleAttachmentApi(options: {
@@ -13,14 +17,38 @@ export async function handleAttachmentApi(options: {
   const { request, response, url } = options;
   if (url.pathname !== "/api/attachments") return false;
   const operation = url.searchParams.get("operation");
+  if (operation === "inspect" && request.method === "GET" || (operation === "handoff" || operation === "release-handoff") && request.method === "POST") {
+    const body = request.method === "POST" ? await readJsonBody(request) : undefined;
+    const project = options.findProject(String(body?.projectId ?? url.searchParams.get("projectId") ?? ""));
+    if (!project) throw new HttpError(404, "项目不存在");
+    const sourceInstanceId = `workspace:${project.id}`;
+    if (operation === "release-handoff") {
+      releaseFileHandoff(readString(body!, "handoffId"), sourceInstanceId, project.path);
+      sendJson(response, 200, {}); return true;
+    }
+    const path = String(body?.path ?? url.searchParams.get("path") ?? "");
+    const root = realpathSync(project.path), actual = serverFilePath(root, path), stats = statSync(actual);
+    if (!stats.isFile() && !stats.isDirectory()) throw new HttpError(400, "这个路径不是普通文件或文件夹");
+    await enforceExecutionAsync({ projectDir: project.path, source: "system", capability: "file-read", operation: "file.inspect", resourceKind: "path", resource: actual });
+    const name = basename(actual), mimeType = contentType(actual).split(";")[0]!;
+    const relativePath = fileReference(root, actual);
+    if (operation === "handoff") {
+      const handoff = await createFileHandoff({ projectDir: project.path, sourceInstanceId, targetKey: readString(body!, "targetKey"), origin: "project", path: relativePath, name, mimeType });
+      sendJson(response, 200, handoff); return true;
+    }
+    const file = { name, mimeType, type: stats.isDirectory() ? "folder" as const : "file" as const };
+    const targets = discoverApps(project.path).filter(app => app.enabled && app.available && appOpensFile(app, file));
+    const associations = readFileAssociations();
+    const associationType = fileAssociationType(file, [...Object.keys(associations), ...targets.flatMap(app => app.fileTypes ?? [])]);
+    sendJson(response, 200, { path: relativePath, name, mimeType, size: stats.size, type: stats.isDirectory() ? "folder" : "file",
+      targets: targets.map(({ key, label, icon }) => ({ key, label, icon })), associationType, defaultKey: associations[associationType] }); return true;
+  }
   if (operation === "download" && (request.method === "GET" || request.method === "HEAD")) {
     const project = options.findProject(url.searchParams.get("projectId") ?? "");
     if (!project) throw new HttpError(404, "Project not found");
     const root = realpathSync(project.path);
-    const requested = resolve(root, url.searchParams.get("path") ?? "");
-    if (!isSameOrInsideDirectory(root, requested) || !existsSync(requested)) throw new HttpError(404, "Attachment not found");
-    const file = realpathSync(requested);
-    if (!isSameOrInsideDirectory(root, file) || !statSync(file).isFile()) throw new HttpError(403, "Attachment path is outside project");
+    const file = serverFilePath(root, url.searchParams.get("path") ?? "");
+    if (!statSync(file).isFile()) throw new HttpError(400, "请选择普通文件");
     await enforceExecutionAsync({ projectDir: project.path, source: "system", capability: "file-read", operation: "attachment.download", resourceKind: "path", resource: file });
     const disposition = url.searchParams.get("inline") === "1" ? "inline" : "attachment";
     const size = statSync(file).size;

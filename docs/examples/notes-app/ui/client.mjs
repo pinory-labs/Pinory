@@ -2,7 +2,7 @@ import { App } from "@modelcontextprotocol/ext-apps";
 import { z } from "zod/v4";
 const app = new App({ name: "pinory-notes-example", version: "1.0.0" }, { tools: {} }, { autoResize: false });
 const draft = document.querySelector("textarea"), status = document.querySelector('[role="status"]');
-let saved = { text: "", revision: "empty" }, pending = false;
+let saved = { text: "", revision: "empty" }, pending = false, draftVersion = 0;
 const dirty = () => draft.value !== saved.text;
 const context = () => ({ draft: draft.value, revision: saved.revision, dirty: dirty() });
 const publish = () => app.updateModelContext({ structuredContent: context() });
@@ -14,14 +14,49 @@ async function request(action, values={}) {
   const response=await fetch(new URL("notes", app.getHostContext().pinory.httpBaseUrl), {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action,...values})});
   const payload=await response.json();if(!response.ok)throw Error(payload.error ?? `HTTP ${response.status}`);return payload.result;
 }
-async function refresh() { const wasDirty=dirty(), value=await request("read"); if(wasDirty||dirty()||pending)return; saved=value;draft.value=value.text;await publish(); }
-app.onlisttools = async () => ({ tools: [{ name: "read_view_context", description: "Read the visible note draft", inputSchema: { type: "object" } }] });
-app.oncalltool = async params => { if(params.name!=="read_view_context")throw Error("Unknown UI tool"); return {content:[{type:"text",text:JSON.stringify(context())}],structuredContent:context()}; };
+async function refresh() {
+  const wasDirty = dirty(), version = draftVersion, value = await request("read");
+  if (wasDirty || dirty() || pending || version !== draftVersion) return;
+  saved = value; draft.value = value.text; await publish();
+}
+const setDraftInput = z.object({ text: z.string().max(100_000), expectedDraft: z.string().max(100_000) }).strict();
+app.onlisttools = async () => ({ tools: [
+  { name: "read_view_context", description: "Read the visible note draft", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
+  {
+    name: "set_draft", description: "Replace the visible draft only when expectedDraft matches. Does not save the note or start Agent work.",
+    inputSchema: { type: "object", properties: {
+      text: { type: "string", maxLength: 100_000, description: "New draft text" },
+      expectedDraft: { type: "string", maxLength: 100_000, description: "Current draft from read_view_context; prevents overwriting concurrent edits" },
+    }, required: ["text", "expectedDraft"], additionalProperties: false },
+  },
+] });
+app.oncalltool = async params => {
+  try {
+    let value;
+    if (params.name === "read_view_context") {
+      z.object({}).strict().parse(params.arguments ?? {});
+      value = context();
+    } else if (params.name === "set_draft") {
+      const { text, expectedDraft } = setDraftInput.parse(params.arguments ?? {});
+      if (pending) throw Error("A save is in progress; read the draft again after it finishes.");
+      if (draft.value !== expectedDraft) throw Error("Draft changed; read_view_context again before editing.");
+      draft.value = text; draftVersion += 1;
+      // The visible edit is already applied. A context notification failure must
+      // not report that the edit failed and encourage replaying it.
+      let contextPublished = true;
+      try { await publish(); } catch (error) { contextPublished = false; message(error); }
+      value = { ...context(), saved: false, contextPublished };
+    } else throw Error("Unknown UI tool");
+    return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
+  } catch (error) {
+    return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] };
+  }
+};
 app.onhostcontextchanged = renderHost;
 app.setNotificationHandler("pinory/notifications/data-changed",{params:z.object({})},()=>{void refresh().catch(message);});
 app.setNotificationHandler("pinory/notifications/agent-work",{params:z.record(z.string(),z.unknown())},renderWork);
 await app.connect();renderHost();void refresh().catch(message);
-draft.addEventListener("input",()=>{void publish().catch(message);});
+draft.addEventListener("input",()=>{draftVersion += 1;void publish().catch(message);});
 document.querySelector("#save").onclick=async()=>{ if(pending)return;pending=true;const text=draft.value;try{saved=await request("save",{text,expectedRevision:saved.revision});status.textContent="已保存";await publish();}catch(error){message(error);}finally{pending=false;} };
 document.querySelector("#ask").onclick=async()=>{
   let origin, accepted;

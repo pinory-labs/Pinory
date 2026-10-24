@@ -5,6 +5,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg>
       </button>
       <strong>文件</strong>
+      <button class="file-toolbar-button" type="button" title="输入服务器目录路径" @click="showPathInput = !showPathInput">路径</button>
       <button class="file-root-button" type="button" title="返回项目根目录" @click="void openDirectory('')">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 11 9-8 9 8"></path><path d="M5 10v10h14V10"></path><path d="M9 20v-6h6v6"></path></svg>
         <span>项目根目录</span>
@@ -16,6 +17,10 @@
         </template>
       </nav>
     </header>
+    <form v-if="showPathInput" class="file-path-form" @submit.prevent="void openDirectory(pathInput)">
+      <input v-model="pathInput" aria-label="服务器目录路径" placeholder="项目相对目录或服务器绝对目录" />
+      <button type="submit" :disabled="loading">前往</button>
+    </form>
 
     <div class="file-workspace-toolbar">
       <button class="file-toolbar-button" type="button" title="新建文件" aria-label="新建文件" @click="openOperation('new-file')">
@@ -174,6 +179,7 @@
 
 <script setup lang="ts">
 import { fileUrl } from "./client";
+import { resolveFileLink } from "../../../extension-runtime/file-links";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import {
   createProjectEntry,
@@ -211,6 +217,7 @@ const emit = defineEmits<{
 }>();
 
 const currentPath = ref("");
+const showPathInput = ref(false), pathInput = ref("");
 const page = ref<ProjectDirectoryPage | null>(null);
 const entries = ref<ProjectFile[]>([]);
 const nextCursor = ref<string>();
@@ -240,8 +247,9 @@ watch(dirty, value => emit("dirty", value), { immediate: true, flush: "sync" });
 
 const projectName = computed(() => props.projectPath.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "项目");
 const breadcrumbs = computed(() => {
-  const parts = normalizeProjectPath(currentPath.value).split("/").filter(Boolean);
-  return parts.map((name, index) => ({ name, path: parts.slice(0, index + 1).join("/") }));
+  const value = normalizeProjectPath(currentPath.value), prefix = /^(?:[a-z]:\/|\/\/[^/]+\/[^/]+\/?|\/)/i.exec(value)?.[0] ?? "";
+  const parts = value.slice(prefix.length).split("/").filter(Boolean);
+  return [...(prefix ? [{ name: prefix, path: prefix }] : []), ...parts.map((name, index) => ({ name, path: prefix + parts.slice(0, index + 1).join("/") }))];
 });
 const displayEntries = computed(() => searchResult.value?.entries ?? entries.value);
 const searchActive = computed(() => searchResult.value !== null);
@@ -295,6 +303,7 @@ async function openDirectory(path: string) {
     const result = await fetchProjectDirectory({ projectId, path, showHidden: showHidden.value, limit: 300 });
     if (requestId !== directoryRequestSeq || projectId !== props.projectId) return;
     currentPath.value = result.path;
+    pathInput.value = result.path;
     page.value = result;
     entries.value = result.entries;
     nextCursor.value = result.nextCursor;
@@ -307,7 +316,7 @@ async function openDirectory(path: string) {
     if (requestId === directoryRequestSeq) loading.value = false;
   }
 }
-defineExpose({ refresh: refreshAll, async navigate(path: string) { await openDirectory(path); if (error.value || currentPath.value !== normalizeProjectPath(path)) throw new Error(error.value || "Navigation not applied"); return { path: currentPath.value }; } });
+defineExpose({ refresh: refreshAll, async navigate(path: string) { const link = resolveFileLink(path || props.projectPath, props.projectPath); if (link.kind !== "file") throw new Error("目录路径无效"); await openDirectory(link.path); if (error.value || currentPath.value !== link.path) throw new Error(error.value || "Navigation not applied"); return { path: currentPath.value }; } });
 
 async function refreshAll() {
   treeRefreshKey.value += 1;
@@ -349,7 +358,7 @@ function selectEntry(entry: ProjectFile, event?: MouseEvent) {
   }
   selectedPath.value = entry.path;
   selectionAnchorPath.value = entry.path;
-  if (!modifier && !event?.shiftKey && entry.type !== "folder") emit("preview", entry);
+  if (event && !modifier && !event.shiftKey && entry.type !== "folder") emit("preview", entry);
 }
 
 function toggleEntrySelection(entry: ProjectFile) {
@@ -547,7 +556,7 @@ async function copyPath(absolute: boolean) {
   const selected = selectedEntry.value;
   if (!selected) return;
   const value = absolute
-    ? `${props.projectPath.replace(/[\\/]+$/, "")}/${selected.path}`.replace(/\\/g, "/")
+    ? (/^(?:[a-z]:[\\/]|[\\/])/i.test(selected.path) ? selected.path : `${props.projectPath.replace(/[\\/]+$/, "")}/${selected.path}`).replace(/\\/g, "/")
     : selected.path;
   await navigator.clipboard.writeText(value);
   status.value = absolute ? "已复制绝对路径。" : "已复制相对路径。";
@@ -558,7 +567,7 @@ function downloadUrl(entry: ProjectFile) {
 }
 
 async function navigateBack() {
-  if (currentPath.value) await openDirectory(projectParentPath(currentPath.value));
+  if (currentPath.value) { const parent = projectParentPath(currentPath.value); await openDirectory(parent === currentPath.value ? "" : parent); }
   else emit("close");
 }
 

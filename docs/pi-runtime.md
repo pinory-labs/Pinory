@@ -1,6 +1,6 @@
 # Pi 运行时契约
 
-Pinory 直接复用 `@earendil-works/pi-coding-agent`、`pi-ai`、`pi-mcp`、`pi-codemode` 1.0.0，TypeBox 为 1.3.27。版本在 `package.json` 与 `pnpm-lock.yaml` 精确锁定；配套包升级必须一起验证，运行时不保留旧 Pi API 分支。
+Pinory 直接复用 `@earendil-works/pi-coding-agent`、`pi-agent-core`、`pi-ai`、`pi-mcp`、`pi-codemode` 1.4.0，TypeBox 为 1.3.27。版本在 `package.json` 与 `pnpm-lock.yaml` 精确锁定；配套包升级必须一起验证，运行时不保留旧 Pi API 分支。
 
 `pi-coding-agent` 的发布包自带 `npm-shrinkwrap.json`；直接用 npm 安装可能形成包内副本。Pinory 使用 pnpm 10.32.1 与 `node-linker=hoisted`，让配套依赖共享锁定的物理包并保持 Windows 发布所需的平坦目录。不要手工删除依赖文件；安装和发布均以冻结的 pnpm 锁文件为准。
 
@@ -9,18 +9,19 @@ Pinory 直接复用 `@earendil-works/pi-coding-agent`、`pi-ai`、`pi-mcp`、`pi
 - 模型和认证统一通过异步 `ModelRuntime` 创建，继续读取 `.pi/auth.json` 和 `.pi/models.json`。不再直接创建或兼容旧 `AuthStorage` / `ModelRegistry.create()`。
 - 内置系统插件同样必须使用 `ModelRuntime`；导入契约测试会实际加载插件模块，防止主程序已升级而按需插件仍引用 Pi 已移除的命名导出。
 - 会话内模型查找统一使用 `AgentSession.modelRuntime.getModel(provider, modelId)`；新建会话、发送时绑定模型和显式切换模型共用当前会话的 `ModelRuntime`。
-- Pi 1.0 的 `TranscriptContext` 在 system message 中携带系统提示和工具声明。模型测试与 Responses guard 按原生结构读取，不重建旧式上下文。
+- `TranscriptContext` 在 system message 中携带系统提示和工具声明。模型测试与 Responses guard 按原生结构读取，不重建旧式上下文。
 - `message_update` 沿用 AgentSession SDK 的 `message` / `assistantMessageEvent`；CLI RPC 的字段精简不改变这里的 SDK 订阅。Codemode 脚本的敏感内容在 SSE 边界投影脱敏。
 - `cacheWarming` 固定关闭，防止空闲时新增模型请求。无工具模式同时关闭扩展、Skills 和上下文资源，不在后台注册脚本执行能力。
 - context-errors、media-references、turn-plan 和按需目录 guard 使用动态原生导入，作为具名 `extensionFactories` 交给 Pi，减少小型宿主扩展的 Jiti 冷加载成本。插件、MCP 和功能模型扩展继续按启用清单从路径加载；无工具模式在加载这些模块前返回。
 - 自定义 Responses 完整性校验包装 `agent.streamFunction`。显式上游错误和取消原样保留，缺失终止事件才转换为可重试错误。
 - `agent_end` 是一次低层模型运行结束，不是用户请求完成。前端、短期计划和临时媒体只在 `agent_settled` 后收尾，确保自动重试、自动总结和排队续跑期间状态连续。
+- App/插件发起的 Agent 工作直接读取 `agent_settled.aborted` 判断取消；工具完成使用原生可选 `durationMs`，不再重复计算最终耗时。前端运行中的计时用于实时展示。
 - 会话总结和分支摘要复用 Pi 的有限重试策略。界面消费总结重试事件，但最终状态只以 `compaction_end` 为准。
 - 顶部统计使用 Pi 的 `getSessionStats()`，覆盖完整会话以及总结、分支摘要用量；不会为统计额外调用模型。
 - 思考等级支持 `max`，模型管理界面保留 Pi 当前支持的 thinking format 和已有兼容字段。
 - OpenAI 兼容模型使用当前 `sessionAffinityFormat` 契约；模型管理器可选择 OpenAI、无 `session_id` 的 OpenAI 兼容模式或 OpenRouter，不保留旧 `sendSessionIdHeader` 字段。
 
-## 0.83.0 到 1.0.0 升级审计
+## 原生能力与宿主职责
 
 | Pi 变化 | Pinory 处理 |
 | --- | --- |
@@ -28,11 +29,23 @@ Pinory 直接复用 `@earendil-works/pi-coding-agent`、`pi-ai`、`pi-mcp`、`pi
 | 原生图片模型 | 使用 `ImageModel` / `generateImages`；现有协议注册为 Provider operation；宿主保留任务账本、去重、落盘和原会话续跑 |
 | chat / image / classifier 混合目录 | 保存聊天供应商不会覆盖非聊天目录；视频、音频和 Embedding 继续使用现有宿主执行器 |
 | 原生 PowerShell | 已加载扩展工具自动可用；目录 guard 与嵌套工具调用生效；默认 read/bash/edit/write 不变 |
-| exposure 与工具搜索 | 延迟 MCP 按原生 exposure 注册；英文复用 Pi BM25 / stemming，中文与准确名称保留宿主召回；保持旧历史工具名 |
+| exposure 与工具搜索 | 延迟 MCP 按原生 exposure 注册，声明 namespace、aliases 和 reachesTools；英文复用 Pi BM25 / stemming，中文与准确名称保留宿主召回 |
 | Codemode | 项目显式开启；复用 Pi 执行器、通过 `ctx.executeTool` 调用工具；原生裸模型访问关闭 |
 | Virtual models / classifier | `pinory.modelRouting` 可注册规则型 Virtual Model；默认关闭且零额外请求。Classifier 只有配置 `enabled: true` 才在虚拟模型路由中调用，每轮会增加一次分类请求，默认不启用 |
 | 缓存预热 | 宿主固定 `off`；保留普通 Provider 缓存利用 |
 | 独立 pi-mcp | 延迟连接仍由宿主管理；新版协议通过官方 SDK2 的隔离适配，详情见 `mcp.md` |
+
+扩展通过 `before_agent_start.systemPromptOptions.sections` 提供稳定的系统提示段落。事件按 `messageType` 区分：`user` 有 `prompt`；`custom` 有 `message`，不得读取不存在的 `prompt`。扩展触发轮次在工具执行后也必须保留这些段落。
+
+缓存路由、工具声明历史、模型切换和思考等级更新使用 Pi 原生实现，不另设缓存开关。`supportsMidConvoEffort` 等原生兼容元数据及用户显式配置在适配器注册后保留；不凭模型名给未知代理开启新请求格式。启动不联网刷新目录；手动获取官方 OpenRouter 模型时，用 Pi 的 Key 专属目录处理可用范围、区域窗口和价格，通用代理仍使用其 `/models`。
+
+正常总结使用 Pi 的序列化、生成、瞬时错误重试和提交流程，不发送旧思考全文，不设置固定 8192 输出上限，也不根据 `reserveTokens` 另造输出上限。宿主只保留最终请求计数、价格输入预算、已超限的分块恢复、空白或未完成总结保护。手动总结和恢复总结不受聊天价格预算阻断，但仍受模型物理上下文限制；物理窗口不会抬高用户设置的价格预算。
+
+两个 pnpm patch 仅补上 Pi 尚缺的供应商 SDK 最终请求计数入口、总结请求用途以及预算恢复与提交保护。修改补丁后必须同步锁文件并通过冻结安装验证，不直接编辑已安装包作为发布来源。
+
+Codemode 使用 Pi 的进程内共享 Worker 限流，默认最多两个，排队最长 60 秒且可取消；名额在 Worker 实际退出后释放。宿主包装只提供权限、脱敏、工具并发门禁和用户等待处理。App/插件的业务 Worker、子进程与后台调度由宿主管理，是不同的资源生命周期，不能由 Codemode 限流替代。
+
+工具最终参数校验、输出截断的调用与结果配对、空白工具结果规范化和普通瞬时错误重试使用 Pi。宿主流守卫继续覆盖空流、缺少结束事件、缺失或重复工具 ID、异常历史、缓存统计与诊断，不增加另一套重跑已完成工具的重试循环。
 
 ## 新版入口取舍
 

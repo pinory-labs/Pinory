@@ -7,6 +7,7 @@ import test, { after } from "node:test";
 
 const root = mkdtempSync(join(tmpdir(), "pinory-extension-dispatch-"));
 process.env.PINORY_HOME = join(root, "home");
+const { agentDir, resourcesDir } = await import("../core/paths.ts");
 const { callExtensionServerApi, callExtensionHttpApi } = await import("./extension-server-api.ts");
 const { writeProjectRuntimeSettings } = await import("../core/project-settings.ts");
 const { getRunnerCapabilities } = await import("../core/security/runner.ts");
@@ -104,7 +105,7 @@ for (const kind of ["app", "plugin"] as const) {
       const result = await call("echo") as Record<string, unknown>;
       assert.deepEqual(result.chain, [...chain, { kind, id: "sample", label: `Sample ${kind}` }]);
       assert.deepEqual(result.roots, [projectDir]);
-      assert.deepEqual(result.storage, { kind, id: "sample", data: { project: dataRoot, default: dataRoot } });
+      assert.deepEqual(result.storage, { kind, id: "sample", data: { project: dataRoot, default: dataRoot, globalDefaults: join(agentDir,"data",`${kind}.sample`), systemDefaults: join(resourcesDir,".pi/data",`${kind}.sample`) } });
       assert.equal(result.sessionId, "original-session"); assert.equal(result.taskId, "task-1");
       assert.equal(result.background, true);
       assert.deepEqual(await call("managed", { path: join(dataRoot, "own.txt") }), { ok: true });
@@ -115,7 +116,7 @@ for (const kind of ["app", "plugin"] as const) {
     await withSecurityContext({ projectDir, constraints: { roots: [] } }, async () => {
       const result = await call("echo") as Record<string, unknown>;
       assert.deepEqual(result.roots, []);
-      assert.deepEqual(result.storage, { kind, id: "sample", data: { project: dataRoot, default: dataRoot } });
+      assert.deepEqual(result.storage, { kind, id: "sample", data: { project: dataRoot, default: dataRoot, globalDefaults: join(agentDir,"data",`${kind}.sample`), systemDefaults: join(resourcesDir,".pi/data",`${kind}.sample`) } });
       assert.deepEqual(await call("managed", { path: join(dataRoot, "own.txt") }), { ok: true });
       await assert.rejects(call("managed", { path: join(dataRoot, "own.txt"), roots: [projectDir] }), /不能扩大/);
     });

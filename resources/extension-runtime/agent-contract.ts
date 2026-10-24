@@ -11,13 +11,19 @@ export type AgentRequestOptions = {
   tools?: false | string[];
   context?: unknown;
 };
+export type AgentStartOptions = AgentRequestOptions & {
+  text: string; sessionId?: string; createSession?: boolean; originId?: string;
+  /** Scheduled handlers only. Persist this logical step before accepting
+   * Agent work; reusing it cannot start the same step twice. */
+  background?: { stepId: string; state?: Record<string, unknown> };
+};
 export type AgentToolCall = {
   id: string; name: string; status: "running" | "completed" | "failed";
-  parentToolCallId?: string; arguments?: unknown; result?: unknown;
+  parentToolCallId?: string; arguments?: unknown; result?: unknown; durationMs?: number;
 };
 export type AgentWorkProgress = {
   event: string; text?: string; messageId?: string; toolCallId?: string; toolName?: string;
-  parentToolCallId?: string; arguments?: unknown; result?: unknown; isError?: boolean;
+  parentToolCallId?: string; arguments?: unknown; result?: unknown; isError?: boolean; durationMs?: number;
 };
 export type AgentWork = {
   id: string; originId?: string; sessionId?: string; temporary: boolean;

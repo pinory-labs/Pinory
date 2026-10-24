@@ -47,6 +47,7 @@
       "uiSource": "entry",
       "instanceScope": "project",
       "acceptsFiles": true,
+      "fileOpenMode": "reference",
       "dataScopes": [
         "project"
       ],
@@ -54,14 +55,69 @@
       "resourceUri": "ui://pinory-files/main.html",
       "runtime": {
         "contractVersion": "1.0",
-        "preferred": ["web"],
+        "preferred": [
+          "web"
+        ],
         "minimum": "web",
-        "requiredCapabilities": ["viewport", "pauseResume"]
+        "requiredCapabilities": [
+          "viewport",
+          "pauseResume"
+        ]
       },
       "presentation": {
         "mobile": "workspace",
         "browserFullscreen": "never"
-      }
+      },
+      "fileTypes": [
+        ".bash",
+        ".c",
+        ".cmd",
+        ".cpp",
+        ".cs",
+        ".css",
+        ".env",
+        ".go",
+        ".h",
+        ".hpp",
+        ".htm",
+        ".html",
+        ".java",
+        ".js",
+        ".json",
+        ".jsonl",
+        ".jsx",
+        ".kt",
+        ".less",
+        ".md",
+        ".mdx",
+        ".mjs",
+        ".ps1",
+        ".py",
+        ".pyi",
+        ".rb",
+        ".rs",
+        ".scss",
+        ".sh",
+        ".sql",
+        ".swift",
+        ".toml",
+        ".ts",
+        ".tsx",
+        ".txt",
+        ".xml",
+        ".yaml",
+        ".yml",
+        "name:dockerfile*",
+        "name:makefile",
+        "name:gnumakefile",
+        "name:.env*",
+        "image/*",
+        "video/*",
+        "audio/*",
+        "application/pdf",
+        ".docx",
+        "inode/directory"
+      ]
     }
   ],
   "mcp": {

@@ -220,7 +220,7 @@ export function applyExtensionStorageBoundary<T extends ExecutionContextRequest>
   const roots = isolationRoots;
   const storageData = { ...data };
   if (suppliedRoot) {
-    for (const layer of ["project", "global", "system", "default"] as const) {
+    for (const layer of ["project", "global", "system", "default", "globalDefaults", "systemDefaults"] as const) {
       if (data[layer] && isSameOrInsideDirectory(data[layer], suppliedRoot)) storageData[layer] = suppliedRoot;
       else delete storageData[layer];
     }

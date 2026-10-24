@@ -20,12 +20,16 @@ const { upgradeAppEvents } = await import("../../app/server/app-event-bridge.ts"
 const { readJsonBody } = await import("../../app/server/http.ts");
 const { getAppConnection, closeAppConnection, listAppViews, callAppUi, invalidateAppConnections } = await import("../../app/core/apps/service.ts");
 const { writeProjectRuntimeSettings } = await import("../../app/core/project-settings.ts");
-const { disposeExtensionModules } = await import("../../app/core/extension-module-host.ts");
+const { disposeExtensionModules, extensionModuleStatus } = await import("../../app/core/extension-module-host.ts");
 writeProjectRuntimeSettings(project, { approvalMode: "trusted" });
-let writes = 0, discoveries = 0, opens = 0, origin, browser, expireNext;
+let writes = 0, discoveries = 0, opens = 0, origin, browser, page, expireNext;
 const errors = [], checks = [], metrics = {};
 const quick = process.argv.includes("--quick");
 const staticUi = process.argv.includes("--static");
+const processBackend = process.argv.includes("--process");
+const businessPidFile = join(project, ".pi/data/app.recovery/business-pid.txt");
+const businessPid = () => Number(readFileSync(businessPidFile, "utf8"));
+const processAlive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const check = text => { checks.push(text); console.log("PASS", text); };
 const html = '<html><head><script type="module" src="./client.js"></script></head><body></body></html>';
 const handler = createMcpHandler(() => {
@@ -64,12 +68,21 @@ try {
   await buildUi({ entryPoints: [join(workspace, "tests/fixtures/app-recovery-client.ts")], outfile: join(packageDir, "client.js"), bundle: true, format: "esm", platform: "browser", target: "es2022", logLevel: "silent" });
   writeFileSync(join(packageDir, "index.html"), html);
   writeFileSync(join(packageDir, "api.mjs"), 'export function value({context}) { context.response.writeHead(200,{"content-type":"application/json"}); context.response.end(JSON.stringify({ok:true})); }');
+  if (processBackend) writeFileSync(join(packageDir, "business.mjs"), `import {createServer} from 'node:http';
+import {writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+writeFileSync(join(process.env.PINORY_DATA_DIR,'business-pid.txt'),String(process.pid));
+const server=createServer((req,res)=>res.writeHead(200,{'content-type':'application/json'}).end('{"ok":true}'));
+server.listen(0,'127.0.0.1',()=>console.log('PINORY_READY '+JSON.stringify({port:server.address().port})));
+`);
   await new Promise(done => server.listen(0, "127.0.0.1", done)); origin = `http://127.0.0.1:${server.address().port}`;
-  writeFileSync(join(packageDir, "app.json"), JSON.stringify({ id: "recovery", serverApis: { value: { entry: "api.mjs", handler: "value", transport: "http" } },
+  writeFileSync(join(packageDir, "app.json"), JSON.stringify({ id: "recovery", serverApis: { value: processBackend
+    ? { transport: "http", process: { command: process.execPath, args: ["./business.mjs"] } }
+    : { entry: "api.mjs", handler: "value", transport: "http" } },
     mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: origin + "/mcp" } } },
     apps: ["first", "second"].map(id => ({ id, label: id, entry: "index.html", ...(staticUi ? { uiSource: "entry" } : {}), instanceScope: "project", server: "main", resourceUri: "ui://recovery/main.html" })) }));
   browser = await chromium.launch({ headless: true, ...(process.env.PINORY_BROWSER_QA_EXECUTABLE ? { executablePath: process.env.PINORY_BROWSER_QA_EXECUTABLE } : {}) });
-  const context = await browser.newContext(), page = await context.newPage();
+  const context = await browser.newContext(); page = await context.newPage();
   page.on("pageerror", error => errors.push(error.message));
   await page.addInitScript(() => {
     window.sockets = [];
@@ -83,8 +96,13 @@ try {
   await wait(async () => frames().length === 2 && (await Promise.all(frames().map(frame => frame.locator("output").textContent().catch(() => "")))).every(text => text === "ready"), "both Apps initialized");
   const [a, b] = frames();
   const markers = await Promise.all([a, b].map(frame => frame.evaluate(() => window.recoveryClient.marker)));
-  assert.equal(discoveries, 1); check("Two Apps share one MCP handshake and runtime");
+  assert.equal(discoveries, staticUi ? 0 : 1);
+  if (staticUi) check("Two static Apps initialize and read HTTP data without connecting MCP");
   assert.deepEqual(await a.evaluate(() => window.recoveryClient.http()), { ok: true });
+  const originalBusinessPid = processBackend ? businessPid() : undefined;
+  const originalWorkerId = extensionModuleStatus(packageDir).instances[0]?.id;
+  assert.deepEqual(await Promise.all([a, b].map(frame => frame.evaluate(() => window.recoveryClient.read()))), [{ writes: 0 }, { writes: 0 }]);
+  assert.equal(discoveries, 1); check("First actual calls in two Apps share one MCP handshake and runtime");
   await a.evaluate(() => window.recoveryClient.draft("unsaved draft"));
   await wait(() => getAppConnection(first.token).context.structuredContent?.dirty === true, "draft publication");
   for (let i = 0; i < 3; i++) {
@@ -94,7 +112,25 @@ try {
   }
   assert.deepEqual(await Promise.all([a, b].map(frame => frame.evaluate(() => window.recoveryClient.marker))), markers);
   check("Three consecutive WebSocket interruptions preserve both iframes and their operations");
-  const idleStart = Date.now(), opensBeforeIdle = opens;
+  if (!quick) {
+    const opensBeforeQuiet = opens, discoveriesBeforeQuiet = discoveries;
+    console.log("WAITING 100 seconds with no input or business requests; real WebSocket ping/pong remains active");
+    await page.waitForTimeout(100000);
+    assert.equal(getAppConnection(first.token).controller.signal.aborted, false);
+    assert.equal(getAppConnection(second.token).controller.signal.aborted, false);
+    assert.equal(opens, opensBeforeQuiet);
+    assert.equal(discoveries, discoveriesBeforeQuiet);
+    assert.deepEqual(await Promise.all([a, b].map(frame => frame.evaluate(() => window.recoveryClient.marker))), markers);
+    assert.equal(await a.locator("input").inputValue(), "unsaved draft");
+    assert.deepEqual(await a.evaluate(() => window.recoveryClient.http()), { ok: true });
+    if (processBackend) {
+      assert.equal(businessPid(), originalBusinessPid);
+      assert.equal(extensionModuleStatus(packageDir).instances[0]?.id, originalWorkerId);
+      check("An untouched online page retains both its business PID and host Worker");
+    }
+    check("Untouched live Apps survive the real 90-second cleanup threshold with the same iframes and draft, without MCP keepalive");
+  }
+  const idleStart = Date.now(), opensBeforeIdle = opens, discoveriesBeforeIdle = discoveries;
   await context.setOffline(true);
   await page.evaluate(() => window.sockets.forEach(socket => socket.close()));
   if (quick) {
@@ -106,6 +142,13 @@ try {
   }
   assert.throws(() => getAppConnection(first.token), /失效/);
   assert.throws(() => getAppConnection(second.token), /失效/);
+  await wait(() => extensionModuleStatus(packageDir).instances.length === 0
+    && extensionModuleStatus(packageDir).retiring === 0
+    && (!processBackend || !processAlive(originalBusinessPid)), "offline business process and host Worker actually released");
+  metrics.workersAfterCleanup = extensionModuleStatus(packageDir).instances.length;
+  metrics.retiringWorkersAfterCleanup = extensionModuleStatus(packageDir).retiring;
+  if (processBackend) metrics.oldBusinessExited = !processAlive(originalBusinessPid);
+  check("Before reconnecting, the old host Worker has actually exited and no backend ownership remains");
   assert.equal(opens, opensBeforeIdle, "offline Apps do not poll the open endpoint");
   metrics.offlineMs = Date.now() - idleStart;
   const resumedAt = Date.now(); await context.setOffline(false);
@@ -123,10 +166,18 @@ try {
   assert.equal(getAppConnection(restored[0].connection.token).context.structuredContent.draft, "unsaved draft");
   assert.deepEqual(await a.evaluate(() => window.recoveryClient.http()), { ok: true });
   assert.deepEqual(await b.evaluate(() => window.recoveryClient.http()), { ok: true });
+  assert.notEqual(extensionModuleStatus(packageDir).instances[0]?.id, originalWorkerId);
+  if (processBackend) {
+    assert.notEqual(businessPid(), originalBusinessPid);
+    assert.ok(processAlive(businessPid()));
+    metrics.newBusinessStarted = true;
+    check("HTTP works through a new business PID and a new Worker after real cleanup; the iframe and draft are unchanged");
+  }
+  if (staticUi) { assert.equal(discoveries, discoveriesBeforeIdle); check("Restoring page connections, drafts and HTTP data does not reconnect MCP"); }
   assert.equal((await a.evaluate(() => window.recoveryClient.write())).writes, 1);
   assert.equal((await b.evaluate(() => window.recoveryClient.read())).writes, 1);
   assert.equal(await page.locator(".app-host-error").count(), 0);
-  check("After real idle cleanup both Apps recover without reload; draft, UI tools, HTTP and MCP writes work");
+  check("After lease cleanup both Apps recover without reload; draft, UI tools, HTTP and on-demand MCP writes work");
   expireNext = restored[0].connection.token;
   assert.equal((await a.evaluate(() => window.recoveryClient.write())).writes, 2);
   check("A write rejected before dispatch recovers and executes exactly once");
@@ -138,10 +189,15 @@ try {
   await page.evaluate(() => window.recoveryHost.close("recovery:second"));
   await wait(() => listAppViews(project).length === 0, "all views released");
   assert.deepEqual(errors, []); check("Closing all Apps releases all view leases without browser exceptions");
-  const report = { passed: true, quick, staticUi, checks, metrics, discoveries, opens, writes, errors };
-  const reportPath = join(workspace, `reports/app-recovery-${staticUi ? "static-" : ""}${quick ? "quick-" : ""}verification-2026-10-23.json`);
+  const report = { passed: true, quick, staticUi, processBackend, checks, metrics, discoveries, opens, writes, errors };
+  const reportPath = join(workspace, `reports/app-recovery-${processBackend ? "process-" : ""}${staticUi ? "static-" : ""}${quick ? "quick-" : ""}verification-2026-10-24.json`);
   writeFileSync(reportPath, JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report));
+} catch (error) {
+  const snapshot = await page?.evaluate(() => window.recoveryHost?.snapshot()).catch(() => undefined);
+  writeFileSync(join(workspace, `reports/app-recovery-${processBackend ? "process-" : ""}${staticUi ? "static-" : ""}${quick ? "quick-" : ""}failure-2026-10-24.json`),
+    JSON.stringify({ passed: false, error: String(error?.stack ?? error), checks, metrics, errors, snapshot, opens, discoveries }, null, 2));
+  throw error;
 } finally {
   invalidateAppConnections(); await browser?.close(); await disposeExtensionModules(); server.closeAllConnections(); await new Promise(done => server.close(done));
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

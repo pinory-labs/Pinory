@@ -2,10 +2,10 @@
   <section class="native-file-app" :class="{ 'has-preview': Boolean(preview) }" aria-label="文件应用">
     <FileWorkspace ref="workspace" :project-id="projectId" :project-path="projectPath" :refresh-key="localRefresh + refreshKey"
       :initial-path="navigation?.path" :initial-type="navigation?.type" :navigation-key="navigation?.revision" :default-show-hidden="config.showHiddenFiles === true"
-      @close="emit('close')" @preview="requestPreview" @reference="emit('reference', $event)" @changed="filesChanged" @dirty="workspaceDirty = $event" />
-    <FilePreviewPanel v-if="preview" :preview="preview" v-model:draft="draft" v-model:mode="mode" v-model:wrap="wrap"
+      @close="emit('close')" @preview="void requestOpen($event)" @reference="emit('reference', $event)" @changed="filesChanged" @dirty="workspaceDirty = $event" />
+    <FilePreviewPanel v-if="preview" :preview="preview" :project-path="projectPath" :location="previewLocation" v-model:draft="draft" v-model:mode="mode" v-model:wrap="wrap"
       :editing="editing" :saving="saving" :sharing="sharing" :source-url="sourceUrl" :download-url="downloadUrl" :active="active"
-      @edit="editing = true; mode = 'source'" @cancel="cancelEdit" @save="save" @close="requestClosePreview" @image="openImage" @share="void shareCurrentFile()" />
+      @edit="editing = true; mode = 'source'" @cancel="cancelEdit" @save="save" @save-as="void saveAs()" @open-with="void requestOpen({ path: previewPath, type: 'file', name: preview!.name, depth: 0, canDelete: false }, true)" @close="requestClosePreview" @image="openImage" @share="void shareCurrentFile()" @link="void openPreviewLink($event)" />
     <div v-if="preview" class="files-ai-actions">
       <button type="button" :disabled="aiPending" @click="askAnalysis">分析此文件</button>
       <button v-if="preview.kind === 'text'" type="button" :disabled="aiPending" @click="polish">{{ aiPending ? '正在润色…' : '润色' }}</button>
@@ -28,14 +28,17 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch, nextTick } from "vue";
 import { fileUrl, filesClient, type FilesClient } from "./client";
-type AppNavigation = { path: string; type: "file" | "folder"; revision: number };
+type AppNavigation = { path: string; type: "file" | "folder"; revision: number; fragment?: string; line?: number };
 import type { FilePreview, ProjectFile } from "./types";
 import FileWorkspace from "./FileWorkspace.vue";
 import FilePreviewPanel from "./FilePreviewPanel.vue";
+import { resolveFileLink } from "../../../extension-runtime/file-links";
 
 const props = withDefaults(defineProps<{ projectId: string; projectPath: string; refreshKey?: number; navigation?: AppNavigation; active?: boolean; config?: Record<string, unknown> }>(), { refreshKey: 0, active: true, config: () => ({}) });
 const emit = defineEmits<{ close: []; dirty: [value: boolean]; reference: [entry: ProjectFile]; changed: [reloaded: boolean]; image: [value: { src: string; downloadUrl: string; name: string; path: string; mimeType: string; size: number }] }>();
 const preview = ref<FilePreview | null>(null);
+type PreviewTarget = ProjectFile & { fragment?: string; line?: number };
+const previewLocation = ref<{ fragment?: string; line?: number }>({});
 const workspace = ref<InstanceType<typeof FileWorkspace> | null>(null);
 const previewPath = ref("");
 const draft = ref("");
@@ -50,7 +53,7 @@ const localRefresh = ref(0);
 const status = ref("");
 const failed = ref(false);
 const agentRequestId = ref("");
-const pending = ref<{ entry?: ProjectFile } | null>(null);
+const pending = ref<{ entry?: PreviewTarget; associated?: boolean } | null>(null);
 const controller = new AbortController();
 let requestRevision = 0;
 let alive = true;
@@ -61,11 +64,28 @@ watch(() => dirty.value || workspaceDirty.value, value => emit("dirty", value), 
 const downloadUrl = computed(() => fileUrl("download", { path: previewPath.value }));
 const sourceUrl = computed(() => preview.value?.contentBase64 ? `data:${preview.value.mime};base64,${preview.value.contentBase64}` : downloadUrl.value + "&inline=1");
 
-function requestPreview(entry: ProjectFile) {
+async function openPreviewLink(href: string) {
+  const link = resolveFileLink(href, props.projectPath, preview.value?.path);
+  if (link.kind === "invalid") { status.value = link.message; failed.value = true; return; }
+  if (link.kind === "external") {
+    try { await filesClient().openLink(link.url); } catch (error) { failed.value = true; status.value = String(error); }
+  } else if (link.kind === "file") await requestOpen({ path: link.path, name: link.path.split("/").pop()!, type: "file", depth: 0, canDelete: false, fragment: link.fragment, line: link.line });
+}
+
+let openingPath = "";
+async function requestOpen(entry: PreviewTarget, chooseApp = false) {
+  if (dirty.value || saving.value) { pending.value = { entry, associated: true }; return; }
+  if (openingPath === entry.path) return;
+  openingPath = entry.path;
+  try { await filesClient().openDocument(entry.path, { fragment: entry.fragment, line: entry.line, chooseApp }); }
+  catch (error) { failed.value = true; status.value = String(error); }
+  finally { if (openingPath === entry.path) openingPath = ""; }
+}
+function requestPreview(entry: PreviewTarget) {
   if (dirty.value || saving.value) { pending.value = { entry }; return; }
   void loadPreview(entry);
 }
-async function loadPreview(entry: ProjectFile, preserveStatus = false) {
+async function loadPreview(entry: PreviewTarget, preserveStatus = false) {
   const revision = ++requestRevision;
   const projectId = props.projectId;
   try {
@@ -78,7 +98,8 @@ async function loadPreview(entry: ProjectFile, preserveStatus = false) {
     if (dirty.value) { previewRefreshPending = true; return; }
     preview.value = result; previewPath.value = entry.path; draft.value = result.content ?? "";
     editing.value = false; wrap.value = props.config.previewWrap !== false;
-    mode.value = result.language === "markdown" || result.kind === "docx" ? "preview" : "source";
+    mode.value = !entry.line && (result.language === "markdown" || result.kind === "docx") ? "preview" : "source";
+    previewLocation.value = { fragment: entry.fragment, line: entry.line };
     if (!preserveStatus) { status.value = ""; failed.value = false; }
   } catch (caught) {
     if (!alive || revision !== requestRevision) return;
@@ -94,7 +115,7 @@ function cancelEdit() { if (saving.value) return; draft.value = preview.value?.c
 function discardAndContinue() {
   if (saving.value) return;
   const next = pending.value; pending.value = null; cancelEdit();
-  if (next?.entry) void loadPreview(next.entry); else closePreview();
+  if (next?.entry) { if (next.associated) void requestOpen(next.entry); else void loadPreview(next.entry); } else closePreview();
 }
 async function save() {
   if (!preview.value || saving.value) return;
@@ -115,6 +136,24 @@ async function save() {
   } catch (caught) {
     if (alive) { failed.value = true; status.value = `保存失败：${caught instanceof Error ? caught.message : String(caught)}`; }
   } finally { if (alive) saving.value = false; }
+}
+async function saveAs() {
+  const target = preview.value;
+  if (!target || target.kind !== "text" || target.truncated || saving.value) return;
+  const content = draft.value, bytes = new TextEncoder().encode(content);
+  saving.value = true;
+  try {
+    let binary = ""; for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    const result = await filesClient().saveFileAs({ name: target.name, size: bytes.length, mimeType: target.mime, contentBase64: btoa(binary) });
+    if (result.status !== "saved" || !alive) return;
+    const response = await fetch(fileUrl("preview", { path: result.path }), { signal: controller.signal });
+    const updated = await response.json();
+    if (!response.ok) throw new Error("文件已另存到 " + result.path + "，但读取新版本失败");
+    preview.value = updated; previewPath.value = result.path;
+    if (draft.value === content) { draft.value = updated.content ?? ""; editing.value = false; }
+    filesChanged(); failed.value = false; status.value = "已另存为 " + result.path;
+  } catch (error) { failed.value = true; status.value = String(error); }
+  finally { saving.value = false; }
 }
 function filesChanged(reloaded = false) { localRefresh.value++; emit("changed", reloaded); }
 function openImage() {
@@ -160,7 +199,7 @@ async function receiveFile(file: File) {
 }
 watch(() => props.navigation?.revision, () => {
   const entry = props.navigation;
-  if (entry?.type === "file") requestPreview({ path: entry.path, type: entry.type, name: entry.path.split(/[\\/]/).pop() ?? entry.path, depth: 0, canDelete: false });
+  if (entry?.type === "file") requestPreview({ path: entry.path, type: entry.type, name: entry.path.split(/[\\/]/).pop() ?? entry.path, depth: 0, canDelete: false, fragment: entry.fragment, line: entry.line });
 }, { immediate: true });
 async function refreshPreview() {
   if (receivingFile) { previewRefreshPending = true; return; }
@@ -206,7 +245,7 @@ async function applyCandidate() {
 async function navigate(args: Record<string, unknown>) {
   if (typeof args.path !== "string" || !["file", "folder"].includes(String(args.type))) throw new Error("Invalid navigation target");
   if (dirty.value || saving.value) throw new Error("当前文件有未保存内容，导航未应用");
-  if (args.type === "file") { await loadPreview({ path: args.path, type: "file", name: args.path.split('/').pop() ?? args.path, depth: 0, canDelete: false }); if (previewPath.value !== args.path || failed.value) throw new Error(status.value || "File unavailable"); }
+  if (args.type === "file") { await loadPreview({ path: args.path, type: "file", name: args.path.split('/').pop() ?? args.path, depth: 0, canDelete: false, fragment: typeof args.fragment === "string" ? args.fragment : undefined, line: typeof args.line === "number" ? args.line : undefined }); if (previewPath.value !== args.path || failed.value) throw new Error(status.value || "File unavailable"); }
   else { if (!workspace.value) throw new Error("Directory view unavailable"); await workspace.value.navigate(args.path); closePreview(); }
   await nextTick(); return { status: "applied", ...readContext() };
 }

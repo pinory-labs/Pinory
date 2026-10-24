@@ -1,0 +1,199 @@
+import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { existsSync } from "node:fs";
+import { agentDir, hostStateDir } from "./paths.ts";
+import { pathKey } from "./path-utils.ts";
+import { discoverExtensionResources } from "./extension-discovery.ts";
+import { readExtensionBackgroundState } from "./extension-settings.ts";
+import { extensionRevision } from "./extension-diagnostics.ts";
+import { ExtensionBackgroundScheduler } from "./extension-background-scheduler.ts";
+import { BackgroundStorage } from "./extension-background-storage.ts";
+import type { StoredBackgroundExecution, StoredBackgroundPlan } from "./extension-background-store.ts";
+import type { ExtensionKind } from "../shared/extension-runtime.ts";
+import type { BackgroundPlanInput, BackgroundPlanResult, BackgroundAccountInput, BackgroundAccountBinding } from "../../resources/extension-runtime/background-contract.ts";
+import type { ExtensionWork, ExtensionWorkOptions } from "./extension-ai.ts";
+import { BackgroundRegistrationRepairs } from "./extension-background-repairs.ts";
+
+type Owner = { projectDir: string; extensionId: string; extensionKind: ExtensionKind };
+let scheduler: ExtensionBackgroundScheduler | undefined;
+let hostStopping = false;
+const registrationRepairs = new BackgroundRegistrationRepairs(join(hostStateDir, "background-repairs"), enqueueExtensionRegistration);
+const receiverOwners = new Map<string, Owner>();
+type OwnerSelector = { projectDir: string; extensionId?: string; extensionKind?: ExtensionKind };
+const matchesOwner = (owner: Owner, selector: OwnerSelector) => pathKey(owner.projectDir) === pathKey(selector.projectDir)
+  && (!selector.extensionId || owner.extensionId === selector.extensionId) && (!selector.extensionKind || owner.extensionKind === selector.extensionKind);
+const registrations = new Set<{ owner: Owner; cancelled: boolean; done: Promise<void> }>();
+const removingOwners = new Set<OwnerSelector>();
+export function retainExtensionReceiver(key: string, owner?: Owner): void {
+  if (owner) receiverOwners.set(key, owner); else receiverOwners.delete(key);
+}
+const identifier = (value: unknown): string => { if (typeof value !== "string" || !value.length || value.length > 160 || /[\u0000-\u001f]/.test(value)) throw new Error("Invalid background identifier"); return value; };
+const planKey = (owner: Owner, serviceId: string, planId: string) => JSON.stringify([pathKey(owner.projectDir), owner.extensionKind, owner.extensionId, identifier(serviceId), identifier(planId)]);
+
+export function extensionBackgroundEnabled(owner: Owner): boolean {
+  const namespace = owner.extensionKind === "app" ? "apps" : "plugins";
+  return readExtensionBackgroundState(owner.projectDir, agentDir, namespace, owner.extensionId).projectBackgroundEnabled;
+}
+function resourceFor(owner: Owner) {
+  return discoverExtensionResources({ cwd: owner.projectDir, agentDir, kind: owner.extensionKind, includeDisabled: true }).find(resource => resource.manifest.id === owner.extensionId);
+}
+async function valid(plan: StoredBackgroundPlan): Promise<boolean> {
+  try {
+    if (plan.account && !await currentAccount(plan, plan.account)) return false;
+    const resource = resourceFor(plan);
+    return Boolean(resource?.enabled && !resource.error && extensionBackgroundEnabled(plan) && pathKey(resource.path) === pathKey(plan.packagePath)
+      && extensionRevision(resource.path) === plan.revision && resource.manifest.projectServices[plan.serviceId]?.mode === "scheduled");
+  } catch { return false; }
+}
+async function execute(work: StoredBackgroundExecution, signal: AbortSignal): Promise<BackgroundPlanResult> {
+  const resource = resourceFor(work)!, service = resource.manifest.projectServices[work.serviceId]!;
+  const { callExtensionModuleJson } = await import("./extension-module-host.ts");
+  return await callExtensionModuleJson({ ...work, entry: join(work.packagePath, service.entry), handler: work.registration ? service.start : service.run!, mode: "json", sharedBackground: true,
+    context: { projectDir: work.projectDir, background: true, signal, taskId: work.executionId } }, {
+    planId: work.planId, executionId: work.executionId, scheduledAt: work.scheduledAt, attempt: work.attempt, payload: work.payload,
+    ...(work.continuation ? { continuation: work.continuation } : {})
+  });
+}
+/** Enqueue preparation before running extension code. Failure remains durable
+ * and retries with bounded backoff, including across a host restart. */
+export async function requestExtensionRegistration(owner: Owner): Promise<void> {
+  try { await enqueueExtensionRegistration(owner); registrationRepairs.clear(owner); }
+  catch (error) { registrationRepairs.defer(owner, error); console.warn("[Pinory] registration queued in repair outbox", error); }
+}
+async function enqueueExtensionRegistration(owner: Owner): Promise<void> {
+  if ([...removingOwners].some(selector => matchesOwner(owner, selector))) return;
+  const operation = { owner, cancelled: false, done: Promise.resolve() };
+  registrations.add(operation);
+  operation.done = Promise.resolve().then(async () => {
+  if (!existsSync(owner.projectDir)) return;
+  const resource = resourceFor(owner);
+  if (!resource?.enabled || resource.error || !extensionBackgroundEnabled(owner)) return;
+  for (const [serviceId, service] of Object.entries(resource.manifest.projectServices)) {
+    if (service.mode !== "scheduled") continue;
+    const key = JSON.stringify(["registration", pathKey(owner.projectDir), owner.extensionKind, owner.extensionId, serviceId]);
+    const previous = await current().storage.call("get", key), revision = extensionRevision(resource.path);
+    if (operation.cancelled) return;
+    if (previous && previous.revision === revision && pathKey(previous.packagePath) === pathKey(resource.path)) continue;
+    await current().upsert({ ...owner, key, projectKey: pathKey(owner.projectDir), packagePath: resource.path, revision,
+      serviceId, planId: "registration", dueAt: Date.now(), payload: {}, retry: "safe", registration: true });
+  }
+  }).catch(error => { if (!operation.cancelled) throw error; }).finally(() => registrations.delete(operation));
+  await operation.done;
+}
+function current(): ExtensionBackgroundScheduler {
+  if (hostStopping) throw new Error("Background host is stopping");
+  if (!scheduler) scheduler = new ExtensionBackgroundScheduler(new BackgroundStorage(), execute, valid, undefined, {
+    read: async id => {
+      const receipt = await scheduler!.storage.call("receipt", id); if (!receipt) return;
+      try { return (await import("./extension-ai.ts")).readExtensionWork(receipt.projectKey, id); } catch { return receipt.work; }
+    },
+    cancel: async id => {
+      const receipt = await scheduler!.storage.call("receipt", id); if (!receipt) return;
+      const { cancelExtensionWork, readExtensionWork } = await import("./extension-ai.ts");
+      try {
+        // Cancellation acknowledgement can precede actual stream termination.
+        const deadline = Date.now() + 5000;
+        void cancelExtensionWork(receipt.projectKey, id).catch(error => console.warn("[Pinory] Agent cancellation failed", error));
+        let work = readExtensionWork(receipt.projectKey, id);
+        while (!["completed", "failed", "cancelled"].includes(work.status) && Date.now() < deadline) {
+          await delay(25); work = readExtensionWork(receipt.projectKey, id);
+        }
+        return work;
+      } catch { return receipt.work; }
+    }
+  });
+  return scheduler;
+}
+export async function readBackgroundAgentReceipt(owner: Owner, id: string): Promise<ExtensionWork | undefined> {
+  if (!scheduler) return;
+  const receipt = await scheduler.storage.call("receipt", id);
+  if (!receipt || receipt.projectKey !== pathKey(owner.projectDir) || receipt.extensionId !== owner.extensionId || receipt.extensionKind !== owner.extensionKind) return;
+  return { ...receipt.work, ...owner };
+}
+/** Persist acceptance before starting model work. A repeated logical step
+ * reads the same receipt, including after a crash, instead of resubmitting. */
+export async function startBackgroundAgent(owner: Owner, executionId: string, options: ExtensionWorkOptions,
+  notify?: (work: ExtensionWork) => void): Promise<ExtensionWork> {
+  const step = options.background!;
+  const stepId = identifier(step.stepId), fingerprint = createHash("sha256").update(JSON.stringify({
+    text: options.text, session: options.session, sessionId: options.sessionId, createSession: options.createSession,
+    tools: options.tools, context: options.context, output: options.output, state: step.state
+  })).digest("hex");
+  const { receipt, created } = await current().storage.call("reserveReceipt", { executionId, stepId, projectKey: pathKey(owner.projectDir),
+    extensionId: owner.extensionId, extensionKind: owner.extensionKind, fingerprint, state: step.state ?? {} });
+  if (!created) return { ...receipt.work, ...owner };
+  try {
+    const { startExtensionWork } = await import("./extension-ai.ts");
+    const work = startExtensionWork({ ...options, workId: receipt.id }, value => {
+      if (["completed", "failed", "cancelled"].includes(value.status)) {
+        void scheduler?.storage.call("updateReceipt", receipt.id, value).then(() => scheduler?.pulse()).catch(error => console.warn("[Pinory] Agent receipt persistence failed", error));
+      }
+      notify?.(value);
+    });
+    await current().storage.call("updateReceipt", receipt.id, work);
+    return work;
+  } catch (error) {
+    await current().storage.call("updateReceipt", receipt.id, { ...receipt.work, status: "failed", error: String(error) });
+    throw error;
+  }
+}
+export async function scheduleExtensionBackground(owner: Owner, input: BackgroundPlanInput): Promise<void> {
+  if ([...removingOwners].some(selector => matchesOwner(owner, selector))) throw new Error("Extension background execution is stopping");
+  const resource = resourceFor(owner), serviceId = identifier(input.serviceId), planId = identifier(input.planId);
+  if (!resource?.enabled || resource.error) throw new Error("Extension is disabled");
+  if (!extensionBackgroundEnabled(owner)) return;
+  if (input.account && !await currentAccount(owner, input.account)) throw new Error("Account binding expired or belongs to another project");
+  if ([...removingOwners].some(selector => matchesOwner(owner, selector))) throw new Error("Extension background execution is stopping");
+  if (resource.manifest.projectServices[serviceId]?.mode !== "scheduled") throw new Error("Background entry is not declared as scheduled");
+  const dueAt = input.dueAt ?? Date.now() + 5000;
+  if (!Number.isSafeInteger(dueAt) || dueAt < 0 || dueAt > Date.now() + 10 * 366 * 86400_000) throw new Error("Invalid background wake time");
+  try { await current().upsert({ ...owner, key: planKey(owner, serviceId, planId), projectKey: pathKey(owner.projectDir), packagePath: resource.path,
+    revision: extensionRevision(resource.path), serviceId, planId, dueAt, payload: input.payload ?? {}, retry: input.retry === "safe" ? "safe" : "never",
+    ...(input.account ? { account: input.account } : {}),
+    ...(input.resourceKey ? { resourceKey: JSON.stringify([pathKey(resource.path), identifier(input.resourceKey)]) } : {}) });
+  } catch (error) {
+    let repair = "repair pending";
+    await requestExtensionRegistration(owner).catch(repairError => { repair = "repair could not be saved"; console.warn("[Pinory] background repair could not be persisted", repairError); });
+    throw new Error(`Business data may be saved, but background scheduling is not synchronized; ${repair}`, { cause: error });
+  }
+}
+export async function cancelExtensionBackground(owner: Owner, input: { serviceId: string; planId: string }): Promise<void> {
+  try { if (scheduler) await scheduler.remove([planKey(owner, input.serviceId, input.planId)]); }
+  catch (error) { await requestExtensionRegistration(owner); throw error; }
+}
+export async function reconcileExtensionBackground(): Promise<void> { if (scheduler) await scheduler.reconcile(); }
+export async function removeExtensionBackground(owner: OwnerSelector): Promise<void> {
+  removingOwners.add(owner);
+  try {
+  const pending = [...registrations].filter(item => matchesOwner(item.owner, owner));
+  for (const item of pending) item.cancelled = true;
+  await Promise.allSettled(pending.map(item => item.done));
+  await registrationRepairs.forget(owner);
+  if (!scheduler) return;
+  const plans = await scheduler.storage.call("plans");
+  const keys = plans.filter(plan => pathKey(plan.projectDir) === pathKey(owner.projectDir)
+    && (!owner.extensionId || plan.extensionId === owner.extensionId) && (!owner.extensionKind || plan.extensionKind === owner.extensionKind)).map(plan => plan.key);
+  await scheduler.remove(keys); await scheduler.waitForRemoved(keys);
+  } finally { removingOwners.delete(owner); }
+}
+export async function startExtensionBackground(): Promise<void> { hostStopping = false; await current().start(); await registrationRepairs.start(); }
+export async function stopExtensionBackground(): Promise<void> { await registrationRepairs.stop(); hostStopping = true; const old = scheduler; await old?.stop(); if (scheduler === old) scheduler = undefined; }
+const accountKey = (owner: Owner, input: BackgroundAccountInput) => JSON.stringify([owner.extensionKind, owner.extensionId, identifier(input.namespace), identifier(input.accountId)]);
+async function currentAccount(owner: Owner, binding: BackgroundAccountBinding) {
+  if (pathKey(binding.projectDir) !== pathKey(owner.projectDir)) return false;
+  const stored = await current().storage.call("account", { key: accountKey(owner, binding), projectKey: pathKey(owner.projectDir) });
+  return stored?.generation === binding.generation;
+}
+export async function bindExtensionAccount(owner: Owner, input: BackgroundAccountInput): Promise<BackgroundAccountBinding> {
+  if (!resourceFor(owner)?.enabled || !extensionBackgroundEnabled(owner)) throw new Error("Extension background execution is disabled");
+  return await current().storage.call("bind", { ...input, key: accountKey(owner, input), projectKey: pathKey(owner.projectDir), projectDir: owner.projectDir });
+}
+export async function unbindExtensionAccount(owner: Owner, input: BackgroundAccountInput): Promise<void> {
+  // Callers must stop the receiver first. A bound account is not inherited config.
+  const { hasBackgroundService } = await import("./background-service-host.ts");
+  if (hasBackgroundService(owner.projectDir, owner.extensionId, owner.extensionKind) || [...receiverOwners.values()].some(item =>
+    pathKey(item.projectDir) === pathKey(owner.projectDir) && item.extensionId === owner.extensionId && item.extensionKind === owner.extensionKind)) throw new Error("Stop the account receiver before unbinding");
+  await current().storage.call("unbind", { key: accountKey(owner, input), projectKey: pathKey(owner.projectDir) });
+  await current().reconcile();
+}

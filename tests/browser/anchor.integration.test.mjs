@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { stopRuntime } from "./stop-runtime.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "pi-browser-anchor-probe-"));
 process.env.PINORY_AGENT_DIR = join(root, "userdata", ".pi");
@@ -276,8 +277,12 @@ test("Anchor probe audits main-first AND filtering and remains read-only", { tim
     const after = await manager.get("probe").connection.send("Runtime.evaluate", { expression: "document.body.dataset.touched || ''", returnByValue: true });
     assert.equal(after.result.value, before.result.value);
   } finally {
-    const shutdown = await manager.shutdown();
-    assert.equal(shutdown.failures, 0, "Test browser must stop before deleting its profile");
-    await new Promise(resolve => server.close(resolve));
+    try {
+      await Promise.all([...manager.sessions.keys()].map(session => stopRuntime(manager, session)));
+      assert.equal(manager.sessions.size, 0, "Test browser must stop before deleting its profile");
+    } finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
   }
 });

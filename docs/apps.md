@@ -29,7 +29,7 @@ App 自己声明并携带代码、构建后的 UI、资产和运行依赖。推�
 
 安装到哪个作用域不改变依赖规则。后端运行依赖必须随包携带，或声明锁文件由统一环境机制准备到该扩展的私有数据；不能依赖 Node 恰好从 Pinory 父目录找到 `node_modules`。前端 SDK、框架和样式构建为包内浏览器资产。运行时使用注入的 `context.packageDir` 定位包资产，使用 `context.pinory.data` 读取分配的数据目录，不从入口文件层数推导宿主或项目目录。
 
-后端语言不限定 JavaScript。直接 stdio 服务只要真实支持 MCP `2026-07-28`，可使用任意语言；包也可选择新版协议薄适配层调用 Python 或原生业务程序。Node/Python 的共享运行时、自动下载、`environment` 声明及私有依赖合同见 [多语言运行环境](runtime-environments.md)。完整的 [Python/原生示例](examples/polyglot-app/README.md) 可独立复制、构建和发布，不自动增加常用应用。
+后端语言不限定 JavaScript，也不限于某几种语言。跨语言常驻后端可声明通用 HTTP 业务进程：UI 直接访问业务 HTTP，Agent 通过宿主提供的官方 MCP 适配器调用同一接口，业务端通过 Host API 请求宿主能力。Node 既可保留模块 Worker，也可与其它语言一样运行独立进程；两者是同一架构的执行适配器，新增通用能力须同步维护，不能分成两套模型、权限或配置系统。已有 Node App 无需为此重写。完整合同与当前 HTTP 能力范围见[跨语言后端与 Host API](extension-backends.md)，环境/编译器、自动下载与私有依赖见[运行环境](runtime-environments.md)，可安装源码见[HTTP 进程示例](examples/http-process-app/README.md)。自行实现最新协议的 stdio/HTTP MCP 服务仍受支持。
 
 `resources/extension-runtime/` 是 Pinory 源码树中的共享 SDK 实现位置，不是已发布的 npm 包，也不是 App 安装后的导入路径。使用这些可选 helper 时，发布构建须将所需实现打入安装包。内置 App 的源码构建可引用仓库共享实现，但成品与其它 App 遵守同一规则：不能保留指向宿主源码树的导入。宿主能力优先使用注入的 `context.pinory`，无需导入宿主源码。宿主不改写错误导入、不另设 App 专用运行库、不为某个包补路径别名。
 
@@ -83,7 +83,7 @@ App 自己声明并携带代码、构建后的 UI、资产和运行依赖。推�
 
 `entry` 是包内 HTML 的资产定位路径；界面内容通过 `server` 对应服务的标准 `resources/read` 获取，MIME 为 `text/html;profile=mcp-app`。`resourceUri` 必须是 `ui://` URI。工具用标准 `_meta.ui.resourceUri` 关联界面，`_meta.ui.visibility` 区分 `app` 与 `model` 可见性。
 
-若界面 HTML 完全由包内 `entry` 提供，且不依赖资源响应中的 `_meta.ui` 或动态 HTML，可在该视图声明 `"uiSource": "entry"`。宿主直接加载包内页面，在页面加载和 UI 握手后尝试一次后台 MCP 预连接，并优先让首批 HTTP 数据完成。界面及自身 HTTP 数据操作不等待 MCP；预连接失败不使页面失效，也不循环重连。连接可复用，连续空闲 5 分钟后回收（每 30 秒检查），最后一个视图关闭时立即释放。执行中的 MCP 调用不回收，空闲时间从调用结束开始计算；页面事件和普通 HTTP 业务读写不延长 MCP 空闲期限。后续实际需要 MCP 时重新连接，并在发送业务调用前检查旧连接；不定时探活，也不自动重放已发送的写入。后台仍应提供声明的 `ui://` 资源，供其它 MCP 客户端使用。省略 `uiSource` 或声明 `"resource"` 时，继续从标准资源接口加载 HTML 及安全元数据，这种动态入口需要等待 MCP 资源读取。`connection: "page"` 无 MCP 后台，只能使用 `entry`。工作台打开视图时可随连接一次获取宿主能力和包内 HTML，减少后续请求；未随连接提供的内容按原接口获取。无论使用哪种加载方式，必需能力检查通过后才执行页面脚本，刷新时重新读取，恢复连接时保留当前页面。
+若界面 HTML 完全由包内 `entry` 提供，且不依赖资源响应中的 `_meta.ui` 或动态 HTML，可在该视图声明 `"uiSource": "entry"`。宿主直接加载包内页面；打开、页面就绪和自身 HTTP 数据操作均不触发后台 MCP 连接。实际调用 MCP 时才建立连接，失败只报告给本次调用，不使页面失效，也不循环重连。连接可复用，连续空闲 5 分钟后回收（每 30 秒检查），最后一个视图关闭时立即释放。执行中的 MCP 调用不回收，空闲时间从调用结束开始计算；页面事件和普通 HTTP 业务读写不延长 MCP 空闲期限。后续实际需要 MCP 时重新连接，并在发送业务调用前检查旧连接；不定时探活，也不自动重放已发送的写入。后台仍应提供声明的 `ui://` 资源，供其它 MCP 客户端使用。省略 `uiSource` 或声明 `"resource"` 时，继续从标准资源接口加载 HTML 及安全元数据，这种动态入口需要等待 MCP 资源读取。`connection: "page"` 无 MCP 后台，只能使用 `entry`。工作台打开视图时可随视图注册一次获取宿主能力和包内 HTML，减少后续请求；未随注册提供的内容按原接口获取。视图注册和 MCP Apps 页面消息桥不等于连接后台 MCP。无论使用哪种加载方式，必需能力检查通过后才执行页面脚本，刷新时重新读取，恢复连接时保留当前页面。
 
 `instanceScope` 为 `project` 或 `global`，说明视图业务归属。全局业务实例要求包的安装层和数据声明支持全局；界面连接始终绑定打开时的项目，跨项目共享业务数据由 App 自己明确实现。视图的目录及数据声明可以收窄包声明，不能扩大。
 
@@ -185,6 +185,31 @@ const context = client.getContext();
 
 也可在初始化后调用 `client.onLifecycle(listener)` 订阅并取得取消订阅函数；默认会补发已收到的 `ready` 事件。浏览器 Fullscreen API 与手机沉浸呈现是不同能力，只有用户从 Pinory 菜单主动选择且清单设为 `optional` 时才会请求浏览器全屏。`closed` 是宿主关闭流程中的尽力通知；App 不应依赖它完成必须持久化的写入。
 
+### 连接、就绪与工具发现
+
+App 的页面桥接、业务 HTTP 和后台 MCP 是不同通道。MCP Apps 扩展了 MCP 的界面交互；页面桥接与后台 MCP 分别握手、协商能力。不要把后台 MCP 是否在线当成页面 UI 工具是否可用的依据。计时调度等项目后台服务由宿主另外管理，生命周期见 [后端 API 与项目服务](#后端-api-与项目服务)。
+
+| 通道 | 用途与就绪条件 | 生命周期 |
+| --- | --- | --- |
+| MCP Apps 页面桥接 | 官方浏览器 SDK 的 `App.connect()` 与宿主完成 UI 握手；宿主通过页面声明的能力发现 UI 工具 | iframe 消息桥接使用 `postMessage`，页面存续期间保留，不为每次工具调用重新握手；关闭或刷新页面后重新建立 |
+| 业务 HTTP | UI 握手后从 `pinory.httpBaseUrl` 获取包内地址，按操作发起请求 | 不等待后台 MCP；HTTP 连接复用由浏览器与服务端管理 |
+| 后台 MCP | Agent 调用后台业务工具，或 UI 显式调用 `callServerTool` | 实际调用时连接，静态入口不预连接；视图使用的连接连续空闲 5 分钟回收，后续按需重连 |
+
+后台 MCP 的 Agent 工具连接另有空闲策略，见 [MCP 加载原则](mcp.md#加载原则)。UI 工具的名字和 schema 来自页面，不来自后台 MCP 的工具清单缓存。只做 UI 操作的工具不必调用后台 MCP；其内部可使用 HTTP 获取业务数据。
+
+Pinory 通过官方宿主 SDK 发现和执行页面工具：
+
+1. 页面在 `new App(info, {tools: {}}, options)` 中声明 UI `tools` 能力，在 `connect()` 前注册 `onlisttools` 和 `oncalltool`。
+2. UI 初始化后，宿主检查页面能力。只有声明了 `tools` 才通过桥接发送标准 `tools/list`；不声明表示没有 UI 工具，不扫描 DOM 或自动把按钮变成工具。
+3. 宿主将工具名称、描述、参数 schema 和上下文关联到当前项目的视图实例。Agent 通过 `app_ui({action: "list"})` 获取实例和工具，通过 `app_ui({action: "call", instanceId, tool, arguments})` 调用；宿主通过标准 `tools/call` 交给页面处理。
+4. 工具列表动态变化时，页面发送 `notifications/tools/list_changed`，宿主重新发现。工具处理器应校验参数、应用真实界面操作后返回回执；失败使用 `isError` 或协议错误，不能伪造成功。
+
+页面桥接和工具发现不会自行调用模型或执行列出的业务工具。UI 握手完成不等于工具已经发布给 Agent，刚打开时应先发现实例和工具再调用。Pinory 还维护用于 UI 调用路由、上下文和数据通知的事件通道，断线恢复时重新发布工具；它独立于后台 MCP 的空闲回收。正常打开和重开由宿主、SDK 自动接入，App 不需要自行实现心跳或连接重试循环。连接错误应显示并处理，不能承诺固定的就绪时间。
+
+隐藏视图或切换聊天保留页面实例；关闭撤销它的 UI 工具。重新打开创建新的 `instanceId` 并重新握手、发现工具，Agent 必须重新 `list`，不能复用关闭前的实例 ID。刷新也会重建页面桥接，应重新发现可用工具。连接恢复不代表草稿恢复；关闭后的草稿持久化由 App 自己实现，不能依赖消息桥接存储。
+
+`App`、UI 能力协商、`tools/list`、`tools/call` 和工具列表变更通知是标准协议机制；`app_ui` 是 Pinory 的 Agent 入口，`pinory.httpBaseUrl` 和事件路由是宿主补充约定。后台核心协议日期不代替 MCP Apps UI 协议版本。
+
 ### 界面自身的数据操作
 
 界面读写自己的业务数据优先使用包声明的 HTTP `serverApis`，MCP 工具用于 Agent 调用和协作。两个入口复用 App 的业务函数与数据校验，避免实现两套存储逻辑。HTTP 仍经过宿主的权限检查和包运行环境，不会绕过权限系统。
@@ -209,15 +234,15 @@ await client.request("notes", { action: "save", text, expectedRevision });
 
 直接使用官方浏览器 SDK 时，`App.connect()` 只是 UI 与 Pinory 宿主的桥接握手，不是连接 App 的后台 MCP 服务。等待它完成后，从 `app.getHostContext().pinory.httpBaseUrl` 取得本包 HTTP 地址即可读取业务数据。不要把 UI 握手、业务 HTTP、Agent 的 MCP 服务连接当作同一个就绪条件。
 
-首屏先渲染界面，再读取必要业务数据。`uiSource: "entry"` 的静态 MCP App 在页面加载及 UI 握手完成后，宿主尝试一次后台 MCP 预连接，并让同项目、同包正在执行的 HTTP 数据请求优先完成；持续繁忙时可以跳过这次预连接。无 HTTP 请求的 App 也会尝试预连接。预连接失败不影响页面、HTTP 或草稿，不在后台无限重试。实际 MCP 操作立即连接或复用正在建立的连接，不等待这次预连接的排队；连续空闲 5 分钟后回收，之后按需重连。不要自行加心跳或等待 MCP 成功才初始化业务界面。`connection: "page"` 不启动 MCP；动态资源 UI 仍需先通过 MCP 获取 HTML，适用于确实需要后端动态生成界面的情况。普通打开、HTTP 读写和 MCP 握手本身都不会调用模型。
+首屏先渲染界面，再读取必要业务数据。`uiSource: "entry"` 的静态 MCP App 打开后不预连接，页面加载、UI 握手、普通 HTTP 和空闲等待都不会启动后台 MCP。真正需要 Agent 协作或显式 MCP 操作时才连接；同包多视图的并发调用共享正在建立的连接，后续调用复用它。视图使用的连接连续空闲 5 分钟后回收，之后实际调用时重连；失败不自动重试，不影响页面、HTTP 或草稿。不要自行加心跳、启动时调用 MCP 探活，或等待 MCP 成功才初始化业务界面。`connection: "page"` 不启动 MCP；动态资源 UI 仍需先通过 MCP 获取 HTML，适用于确实需要后端动态生成界面的情况。普通打开、HTTP 读写和 MCP 握手本身都不会调用模型。
 
-`resourcesChanged` 回调同时接收 MCP 数据更新、业务更新及宿主恢复连接后的补读通知；回调应刷新业务数据并保留未提交草稿。业务写入后调用注入的 `context.pinory.extensions.notifyDataChanged()`，通知同项目、同 App 的所有打开视图；后台任务和 Agent 工具也使用这个入口，无需维持 MCP 订阅。通知只包含当前扩展身份，多次连续变化合并发送，不携带业务内容或启动模型。可选的包内 `notifyAppDataChanged(appId, projectDir)` helper 提供尽力通知，通知失败不改变已保存结果。全局业务跨项目共享时，包仍需自行实现对应的数据同步。
+`resourcesChanged` 回调同时接收 MCP 数据更新、业务更新及宿主恢复连接后的补读通知；回调应刷新业务数据并保留未提交草稿。业务写入后调用注入的 `context.pinory.extensions.notifyDataChanged()`，通知同项目、同 App 的所有打开视图；后台任务和 Agent 工具也使用这个入口，无需维持 MCP 订阅。修改共享服务器文件后可传 `{ sharedFiles: true }`，通知同项目其它打开的 App；重新读取仍需授权，不能覆盖未保存草稿。通知只包含当前扩展身份及变更标志，多次连续变化合并发送，不携带业务内容或启动模型。可选的包内 `notifyAppDataChanged(appId, projectDir, sharedFiles?)` helper 提供尽力通知，通知失败不改变已保存结果。全局业务跨项目共享时，包仍需自行实现对应的数据同步。
 
 `client.call` 仍支持调用 MCP 工具，但这种调用需要后台连接就绪，不适合作为普通界面读写的必经路径。页面事件连接用于通用 UI 交互和数据通知，独立于 MCP 的空闲回收；重连连接本身不会发起模型请求。
 
 ### 通用文件分享
 
-任意 App 都可以调用 `client.shareFile()` 打开宿主统一的“分享文件”面板，让用户选择目标 App；文件 App 和其它 App 使用同一入口。接收端在对应的 `app.json` App 声明中设置 `"acceptsFiles": true`，不需要声明文件类型，再用 `onFile` 处理浏览器 `File`；首次打开和已经打开时均会收到：
+任意 App 都可以调用 `client.shareFile()` 打开宿主统一的“发送副本”面板，让用户选择目标 App；文件 App 和其它 App 使用同一入口。接收端在对应的 `app.json` App 声明中设置 `"acceptsFiles": true`，不需要声明文件类型，再用 `onFile` 处理浏览器 `File`；首次打开和已经打开时均会收到：
 
 ```ts
 // app.json
@@ -251,6 +276,57 @@ await client.shareFile({ path: selected.relativePath });
 
 每次分享最多 15 MB，临时内容最长保留 5 分钟，交付结束后释放。目标只得到当前文件的内容、名称和类型，不会获得宿主路径或其它文件的访问权。内置文件 App 将收到的文件保存为项目 `Attachments` 中的副本，重名时自动更名，不覆盖原文件；存在未完成的编辑时会拒绝接收。
 
+`shareFile()` 面板标明发送副本，并提供下载；只有副本交付给目标 App 后，调用才返回接收成功，选择下载不会向 App 交付文件。服务器文件可传项目相对路径或绝对路径，来源 App 仍需通过宿主读取授权。
+
+### 原文件与默认打开方式
+
+“打开”与“发送副本”是两个动作。聊天、文件列表和 Markdown 链接打开服务器原件，调用 `client.openDocument(path, { fragment?, line?, chooseApp? })`；有有效关联直接打开，没有关联则选择支持格式的 App，可勾选以后默认使用。`chooseApp: true` 强制重新选择。选择器也提供下载。文件 App 没有特殊优先级，不会自动导入 Attachments。
+
+设置页可更改、取消关联，并由页面统一保存。关联存于全局 `settings.json` 的 `fileAssociations`，按扩展名、无扩展文件名或文件夹类型区分，值为稳定的 `packageId:viewId`。声明或已关联复合后缀时优先使用最长匹配，例如 `.tar.gz` 与 `.gz` 分开关联。卸载、禁用或不再支持格式时重新询问，不擅自删除原关联或选择另一个 App。
+
+原件查看器按视图声明支持格式，并实现完成回执：
+
+```ts
+// app.json 中对应 apps 项；不接收副本时无需 acceptsFiles
+{ id: "editor", fileOpenMode: "reference", fileTypes: [".md", ".txt", "image/*", "name:makefile", "inode/directory"] }
+
+const client = createAppClient({
+  name: "my-editor",
+  init: render,
+  onOpenDocument: async (document, signal) => {
+    // { path, type: "file" | "folder", fragment?, line? }
+    if (editor.dirty) throw new Error("请先保存当前草稿");
+    const file = await client.readFile(document.path, { signal });
+    signal.throwIfAborted();
+    editor.open(file, document);
+  }
+});
+
+const result = await client.saveFile(editor.file); // path + version，保存原件
+if (result.status === "saved") editor.file.version = result.version;
+const other = await client.saveFileAs(editor.file); // 明确另存，成功后绑定新 path / version
+```
+
+`fileTypes` 只声明处理能力，不是权限。支持小写扩展名（`.md`）、MIME 类型（`application/pdf`）、MIME 大类（`image/*`）、确切文件名（`name:makefile`）、文件名前缀（`name:dockerfile*`）及 `inode/directory`；不支持无条件的 `*`。未声明支持的格式不会进入原件打开列表。仅接收副本的 App 无需 `fileTypes`；`onOpenDocument` 与 `onFile` 独立，同时支持时分别实现。文件夹处理器应浏览目录，而非调用整文件读取接口。
+
+宿主先以来源 App 身份检查读取，再以所选目标身份检查读取，通过 MCP Apps 的本地 UI 桥 `pinory/document-open` 传引用，等待 `onOpenDocument` 成功才记录默认关联。UI 桥不要求后台 MCP Server 已连接，不调用 Agent。原件打开和副本交付顺序处理；关闭、拒绝、取消和超时会报告失败，不把“标签已出现”当作成功。取消不能撤销目标已经完成的修改。
+
+`path` 是当前服务器的项目相对路径或绝对路径。允许项目外访问时可操作服务器其他获准目录；项目范围和严格隔离仍限制每次读写，默认关联不授权。目录选择器及文件 App 的“路径”入口支持服务器绝对目录。整文件 SDK 读写和发送副本限制 15 MB；原件按引用打开不受此传输上限约束，App 自行限制预览大小。
+
+保存原件必须携带读取时的 `version`；`saveFile` 成功后更新版本。`saveFileAs` 总显示保存框，新位置存在文件时确认替换，取消不改变当前绑定。冲突、失败时保留草稿，不自动覆盖。文件 App 也使用版本校验、同目录暂存替换。浏览器上传的手机本地文件只能导入内容、下载或明确另存到服务器，不能承诺写回设备源文件。
+
+App 之间的 `shareFile()` 继续通过 `onFile` 交付内容，即使接收方声明 `reference` 也不改变分享副本的行为。这样，文件查看器既可以打开聊天中的项目原文件，也可以接收其它 App 生成的文件；需要接收分享的查看器仍应实现 `onFile`。
+
+文件链接以服务器项目路径为准，不以手机或电脑浏览器的系统为准。聊天支持显式 Markdown 链接、反引号内文件名及完整路径。内置文件 App 的 Markdown 预览将相对路径按当前文档目录解析，支持 Windows 盘符、Linux 绝对路径、`file://`、中文及 URL 编码、标题锚点和 `:行号` / `#L行号`；本地图片使用项目 HTTP 下载地址。网页链接通过 `client.openLink(url)` 请求宿主打开，浏览器拦截弹窗时提供可点击的打开入口。不能将服务器本地路径直接赋给浏览器 `location` 或 `window.open`。
+
+共享 `resolveFileLink` 只解析、不授权。链接可指向当前服务器项目外获准访问的实际文件；另一系统的盘符或 UNC 不伪映射为 Linux 路径。服务器不存在的路径明确报错。部署后仍需有效的文档链接，优先写相对路径。Markdown 文件链接使用 `client.openDocument`，本地图片仍经过 App 已授权的 HTTP 读取。
+
+### Agent 操作界面
+
+界面通过 HTTP 读写业务数据；需要 Agent 操作可见界面时，页面须声明 UI `tools` 能力，并实现工具列表和调用处理器。HTTP 数据接口、后台 MCP 工具、页面 UI 工具是独立能力；提供前两者不会自动提供后者。只读上下文也是 UI 工具，但不能代替修改界面的操作工具。
+
+以下片段展示 UI 工具声明和 HTTP 数据读取；可独立构建的[笔记示例](examples/notes-app/README.md)还提供 `set_draft`，通过预期草稿校验修改可见文本，返回结果而不保存文件。
+
 MCP 工具参数、结果和 UI 上下文使用 JSON 数据。薄封装在发送时生成 JSON 快照，支持 Vue 等框架的响应式表单；函数、循环引用和其它非 JSON 值不得作为消息数据传递。
 
 ```ts
@@ -276,14 +352,20 @@ async function call(name, args = {}) {
   return result.structuredContent;
 }
 async function refresh() {
-  const data = await call("notes.read");
-  renderDataWithoutReplacingDirtyDraft(data);
+  // 普通数据读取使用 HTTP；此处只演示读取，完整示例另有草稿保护。
+  const response = await fetch(new URL("notes", app.getHostContext().pinory.httpBaseUrl), {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({action: "read"})
+  });
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error ?? `HTTP ${response.status}`);
+  renderDataWithoutReplacingDirtyDraft(payload.result);
 }
 await app.connect();
 renderProject(app.getHostContext().pinory.project, app.getHostContext().theme);
 await refresh();
-// 点击普通按钮直接调用工具，不启动模型。
-// call("notes.save", {text, expectedRevision});
+// 普通保存按钮调用 HTTP 业务接口，不启动模型。
+// call() 留给显式后台 MCP 调用或 Pinory 宿主工具。
 // app.updateModelContext({structuredContent: {selection, draft, dirty}}); // 不启动 Agent
 // app.sendMessage({role: "user", content: [{type: "text", text: "分析当前选择"}]});
 // call("pinory.view.compose", {text: "@notes.md"}); // 只填写会话输入框
@@ -296,7 +378,19 @@ UI 工具是可选能力，与 App 后端提供的工具独立。只调用后端
 
 HTML 资源的 `_meta.ui.csp` 可声明 `resourceDomains`、`connectDomains`、`frameDomains`、`baseUriDomains`。宿主在 srcdoc 内应用 CSP，默认只允许当前视图资产、本包 HTTP 地址和 data/blob 媒体；额外来源必须声明，不能通过修改 HTML base 绕过。inline 模块由宿主 nonce 允许；不默认开放 unsafe-eval。
 
-UI 的业务工具与 Agent 工具调用相同业务函数。Core 不实现文件、任务或其它 App 的业务方法。`app_ui` 是 Pi 的通用视图发现和调用工具：`list` 返回当前项目的实例、工具 schema 和上下文，`call` 必须指定 `instanceId`、`tool`、`arguments`。该入口代理标准 UI 工具，不针对固定 App。
+UI 的持久化业务操作与后台 Agent 工具应复用业务函数；草稿、选择和当前购物车等页面状态操作由 UI 自己实现，不要求为它们增加后台 MCP 工具。Core 不实现文件、任务或其它 App 的业务方法。`app_ui` 是 Pi 的通用视图发现和调用工具：`list` 返回当前项目的实例、工具 schema 和上下文，`call` 必须指定 `instanceId`、`tool`、`arguments`。该入口代理标准 UI 工具，不针对固定 App。
+
+### UI 工具验收与排查
+
+需要 Agent 操作界面的 App，安装后还应单独验证 UI 工具，不能只验证后台 MCP 清单：
+
+- 打开视图，使用 `app_ui({action: "list"})`，确认当前实例的工具名称、schema 和上下文；按返回的 `instanceId` 调用一个安全的界面操作，检查可见变化与回执一致。
+- 同时验证普通 HTTP 数据操作和 UI 工具调用；让后台 MCP 不可用时，不依赖后台 MCP 的两者应继续工作。使用 `uiSource: "entry"` 避免取得页面 HTML 本身依赖后台 MCP。
+- 验证无效参数、未知工具、目标不存在、并发草稿冲突或正在保存时返回明确失败，不覆盖用户输入。对“只修改草稿”的工具确认未调用保存、支付或提交接口。
+- 工具改变待保存内容后，通过 `updateModelContext` 报告 `structuredContent.dirty`。界面已经修改后若通知失败，回执应说明实际结果，避免误报操作未发生而诱发重试。
+- 用无业务价值的测试草稿验证隐藏、关闭与重开：隐藏保留实例，关闭后旧实例不可调用，重开后重新发现；关闭前按宿主提示处理草稿。
+
+`list` 返回 `[]` 表示当前项目没有可发现的打开视图，应先检查打开状态、项目和 UI 连接；它不能证明后台 MCP 被停用。有实例但 `tools: []` 时，检查页面是否声明 `{tools: {}}`、是否注册处理器、工具列表是否为空、握手及发布是否成功，以及当前页面是否仍是旧构建。刷新后台 MCP 工具清单不能替代页面 UI 工具发现。源码修改后先构建，处理草稿后刷新界面，再次 `list`；涉及后台模块修改时按整包重载规则处理。
 
 ## Pinory 宿主补充约定
 
@@ -379,6 +473,53 @@ App 内部设置管理用户在业务界面维护的状态，例如具体计划�
 
 内部设置的数据层由 `dataScopes` 和包的业务设计决定，不自动继承宿主配置的全局、项目合并方式。全局安装的 App 可以声明项目和全局数据，但项目业务设置不因此变成所有项目共享。文件名和业务 schema 由 App 自行选择，宿主只提供通用数据目录、执行边界和生命周期。例如任务 App 只声明项目数据层，其内部设置存放在当前项目的 `.pi/data/app.pinory-tasks/settings.json`；这不是其它 App 必须采用的文件格式。
 
+## 后端 API 与项目服务
+
+本节同时适用于 App 的 `app.json` 和插件的 `plugin.json`。入口按职责选择：
+
+| 清单字段 | 用途 | 何时运行 |
+| --- | --- | --- |
+| `runtimeEntries` | 注册 Pi 工具、命令和会话事件 | 由 Pi 的会话扩展加载流程管理 |
+| `serverApis` | 界面及其它调用者的数据读写、上传下载等业务接口 | 收到业务请求时运行，不等待后台 MCP |
+| `projectServices` 配合 `lifecycle: "project"` | 计时调度、记忆整理等项目后台工作 | 宿主为有效启用的项目启动，不要求打开界面或聊天 |
+| `mcp.servers` | 向 Agent 提供业务工具和资源 | 按 [MCP 加载原则](mcp.md#加载原则) 建立连接；连接空闲回收不停止项目服务 |
+
+### 声明和启动
+
+Node 模块项目服务在清单顶层声明入口以及导出的启动、停止函数，例如：
+
+```json
+{
+  "id": "my-extension",
+  "lifecycle": "project",
+  "projectServices": {
+    "scheduler": {
+      "entry": "./runtime/scheduler.ts",
+      "start": "startScheduler",
+      "stop": "stopScheduler"
+    }
+  }
+}
+```
+
+`start` 接收当前项目的 `cwd`、`projectDir`、扩展身份、`serviceId` 和注入的 `pinory` Host SDK。完成必要初始化后返回，持续工作异步执行；不要让启动函数一直等待整个调度循环。`stop` 另收到停止原因 `reason`，应取消并等待本服务创建的工作结束。跨语言进程后端的已发布接口范围见 [Host API v1](extension-backends.md)，不能把 Node 模块回调当成已有的跨语言接口。
+
+Pinory 后端启动时，异步检查所有已登记项目，为安装有效、有效启用且声明上述项目服务的扩展安排启动，并按宿主权限与隔离策略执行。项目登记、启停、配置变更及重载会触发重新协调。后台启动不要求用户先进入项目、打开 App 或连接 MCP；保存启用设置成功也不代表服务已经完成初始化。未声明项目服务的扩展不会仅因全局启用而获得常驻后台调度。
+
+系统和全局安装使用全局启用设置作为各项目的默认值，项目可以覆盖；项目安装只使用本项目设置。例如全局启用任务 App 后，未单独停用它的已登记项目各自启动调度。服务实例按项目区分；数据是否共享另由 `dataScopes` 和业务设计决定，不能从全局安装或全局启用推断。任务 App 的任务列表仍按项目独立保存。
+
+### 与界面、MCP 和 Agent 的关系
+
+关闭 App 页面、切换项目或聊天、MCP 空闲断开，都不停止已启动的项目服务。计时器由服务自己运行，不靠界面心跳或 MCP 保活；也不要为了调度定时调用 MCP 探活。后台服务可直接使用注入的 `pinory.agent.start` 启动 Agent 工作，无需先连接 MCP。Agent 后续实际调用某个 MCP 工具时，再按需连接对应服务。
+
+计时检查、普通数据读写和 MCP 握手本身不产生模型 token 用量；调用 Agent 或模型后，才按实际模型请求产生用量。业务请求和后台服务可以复用同项目、同包、同执行约束下的模块，但不能依赖 MCP 连接长期存在来保存计划或状态。
+
+### 停止和资源回收
+
+停用扩展、移除项目、卸载、整包重载及 Pinory 退出会协调停止相关项目服务；重载后按新的有效配置重新启动。关闭最后一个页面时，有项目服务的模块继续承担后台工作；没有后台服务或其它活动工作的模块按 [生命周期与资源所有权](extension-backends.md#生命周期与资源所有权) 回收。
+
+服务的 `stop` 必须清理自己创建的计时器、订阅、数据库与文件句柄、网络连接及子进程，并等待运行中的工作结束。只释放自己持有的资源，不关闭用户或其它扩展共用的外部服务。计划和执行状态及时写入持久存储，不能只留在模块变量中。Pinory 后端未运行期间不会计时执行；重启后的过期任务补跑、跳过及去重策略由扩展实现。
+
 ## 服务与发布
 
 私有数据由宿主分配到 `.pi/data/app.<id>`，未声明时默认项目层；原生入口使用 `pinory.data`，受管进程使用同一目录上下文，不需要自己拼接路径。数据层上限、默认值、只读系统层与隔离规则见 [数据作用域](plugin-data-scopes.md)。业务文件可以位于声明的一般工作目录范围内。App 停用或移除应停止拥有的服务、子进程、监听器及连接；完成 stop 回调代表活动工作已回收，不能删除其它扩展或共享目录的数据。
@@ -413,7 +554,7 @@ Pinory 的主窗口始终以对话和应用使用为主，不提供常驻开发�
 
 刷新界面只重新建立当前视图，不停止项目后台服务。重载应用使用插件和 App 共用的整包重载流程：检查未保存修改和正在执行的请求，停止旧连接与包实例，清空其完整模块依赖图，更新工具清单和后台服务。菜单随后为当前视图建立新连接；其他已打开的视图保留原页面，明确提示连接失效，保存或处理草稿后再手动刷新。Agent 的重载动作不自动打开或刷新界面。全局或内置包的重载可能影响使用该包的其他项目。关闭视图不停止计划任务或项目服务。
 
-当前视图主动刷新或重载时显示进行中状态，关闭旧连接属于正常替换过程；替换失败才显示操作失败。事件通道连接期间或 MCP 请求执行期间，视图不会因空闲超时而失效。最后一个事件通道断开、请求完成后保留 90 秒重连窗口；超期清理仍保留前端页面供用户处理草稿。停用、卸载或包绑定改变会立即使连接失效，不受重连窗口影响。重连只恢复读取和通知，不重放写操作。
+当前视图主动刷新或重载时显示进行中状态，关闭旧连接属于正常替换过程；替换失败才显示操作失败。事件通道连接期间，视图不会因没有点击、输入或业务请求而失效。最后一个事件通道断开后保留 90 秒重连窗口；失联视图遗弃的请求不能无限延长回收期限，超期清理仍保留前端页面供用户处理草稿。停用、卸载或包绑定改变会立即使连接失效，不受重连窗口影响。重连恢复原页面的读取、通知和上下文，不重放写操作。
 
 App 应通过 MCP Apps `ui/update-model-context` 的 `structuredContent.dirty` 报告未保存修改。宿主不会在失效、更新或重载时默默关闭含草稿的界面，也不会自动重放进行中的调用。未保存时，刷新需要用户明确选择放弃；整包重载还要求其他视图没有未保存修改、包没有正在执行的请求。开发者修改源码后执行重载即可，不需要用 Proxy、随机查询参数或自行管理宿主模块缓存。
 
@@ -421,7 +562,7 @@ App 应通过 MCP Apps `ui/update-model-context` 的 `structuredContent.dirty` �
 
 可信本机模式使用宿主 Node 进程中的 Worker 线程，独立加载模块并保留缓存，不为每个请求另启动一个 Node 进程；它用于模块生命周期管理，不是安全沙箱。严格隔离模式下模块图运行在受管 Runner 内，Runner 不可用就失败关闭。严格项目不会把第三方 `runtimeEntries` 直接加入宿主 Pi 进程；需要原生 Pi 扩展能力的包应改为声明 MCP、JSON 或 HTTP 入口，或在可信本机模式运行。宿主 SDK 调用保留每次请求的项目、会话、调用链和取消信号。业务事务、备份、幂等和审计仍由扩展实现。
 
-宿主按需加载执行能力：网络 MCP Worker 不加载 App 发现和业务容器，纯项目服务不预先监听 HTTP 端口，首次业务请求才创建内部监听；重开页面和 MCP 空闲断开不清除包的模块缓存。扩展不需要为这些优化增加清单开关或创建自己的宿主 Worker。`runtimeEntries` 继续使用 Pi 原生加载流程，外部 stdio MCP 则运行自己声明的命令，两者不等同于包内 handler 的 Worker。
+宿主按需加载执行能力：网络 MCP Worker 不加载 App 发现和业务容器，纯项目服务不预先监听 HTTP 端口，首次业务请求才创建内部监听。页面、调用和持续服务分别持有运行环境；全部释放后，模块缓存最多短留 60 秒，空闲缓存最多保留八个。最后一个页面退出时主动请求尽快回收，真正运行的后台服务仍有独立所有者。重开页面可以复用尚存的模块；缓存已回收时正常重新加载。扩展不需要为这些优化增加清单开关或创建自己的宿主 Worker。`runtimeEntries` 继续使用 Pi 原生加载流程，外部 stdio MCP 则运行自己声明的命令，两者不等同于包内 handler 的 Worker。
 
 包入口的顶层代码仍会在首次使用时执行。顶层只保留轻量声明；把索引构建、浏览器启动、数据库扫描及较重的可选 SDK 移到真正需要的函数，用动态导入和共享 Promise 复用初始化。初始化失败应清除可重试的 Promise，避免把失败永久缓存；有副作用的操作不得自动重放。项目服务 `start` 完成必要初始化即可返回，持续工作应异步执行，并在 `stop` 中取消和等待自己创建的工作。HTTP 和 MCP 入口复用业务层，避免一方导入另一方协议 SDK。宿主发布构建会保留 Worker 的按需加载边界；自定义 Pinory 发布流程必须携带完整 `build/server/`（包含同级 Worker 分块），不能只复制 `security-worker.js`。扩展自己的发布规则仍按[独立包与依赖](#独立包与依赖)执行。
 
@@ -439,7 +580,9 @@ App 应通过 MCP Apps `ui/update-model-context` 的 `structuredContent.dirty` �
 node tests/verification/verify-installed-app.mjs --url http://127.0.0.1:30142 --project <项目ID> --key <包ID:视图ID> --scenario <场景JSON>
 ```
 
-它复用生产 AppHost 与真实 iframe，等待 MCP Apps 握手完成，再执行点击、输入和断言。支持 `click`、`fill`、`select`、`check`、`visible`、`hidden`、`text`、`value`、`count`；每个目标使用 `role` + `name`、`text` 或 `css` 三者之一，必要时指定从零开始的 `index`。例如笔记 App 的测试场景：
+修改宿主共享 App SDK 或系统 App 界面后，先执行 `node scripts/build-apps.mjs` 更新系统 App 成品；每个需要构建的系统 App 都应提供 `ui/vite.config.ts`，避免源码已更新而实际页面仍运行旧逻辑。`node tests/verification/verify-existing-app-business.mjs` 在临时项目中验证内置 App 的文件预览、任务增删、受限目录扫描和游戏操作，并检查这些普通功能不连接 MCP，显式 MCP 请求仍可接通。它使用真实页面和业务入口，不调用模型。
+
+`verify-installed-app.mjs` 复用生产 AppHost 与真实 iframe，等待 MCP Apps 握手完成，再执行点击、输入和断言。支持 `click`、`fill`、`select`、`check`、`visible`、`hidden`、`text`、`value`、`count`；每个目标使用 `role` + `name`、`text` 或 `css` 三者之一，必要时指定从零开始的 `index`。例如笔记 App 的测试场景：
 
 ```json
 {
@@ -453,3 +596,6 @@ node tests/verification/verify-installed-app.mjs --url http://127.0.0.1:30142 --
 ```
 
 选择器应匹配被测 App 的真实界面。需认证时在环境变量 `PINORY_VERIFY_COOKIE` 或 `PINORY_VERIFY_BEARER` 提供登录凭据；可选 `--session` 指定测试会话。报告记录步骤、页面错误类型、失败请求的状态与路径、元数据诊断和截图，不记录请求正文。默认输出到用户数据根目录的 `runtime-home/Temp/pinory-verification-<随机值>`，进程结束时删除；需要保存报告和截图时，显式传入 `--output <保存目录>`。截图仍可能包含界面内容，应只对独立测试数据运行；涉及 Agent 的点击可能实际启动模型。无场景时只验证挂载，不能当作业务功能通过。业务验证至少覆盖一次创建与删除的确认流程，不需要在正式窗口添加测试工具栏。
+
+
+App 和插件的定时工作、持续监听、项目身份及资源回收统一遵循[后台工作](extension-background.md)。页面保活与 MCP 协作连接分别管理。

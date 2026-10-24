@@ -1,12 +1,13 @@
 import { randomBytes } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { resolve } from "node:path";
+import { serverFilePath } from "../../../resources/extension-runtime/server-files.ts";
 import { discoverApps } from "./registry.ts";
 import type { AppDefinition } from "../../shared/apps.ts";
-import { isSameOrInsideDirectory } from "../path-utils.ts";
 import { contentType } from "../../../resources/extension-runtime/http.ts";
 import { createExtensionAuthorizer } from "../extension-authorization.ts";
 import { agentDir } from "../paths.ts";
+import { enforceExecutionAsync } from "../execution-policy.ts";
 
 export const fileHandoffMaxBytes = 15 * 1024 * 1024;
 const fileHandoffTtlMs = 5 * 60_000;
@@ -26,23 +27,23 @@ type FileHandoff = {
 
 const handoffs = new Map<string, FileHandoff>();
 
-export type FileHandoffTarget = Pick<AppDefinition, "key" | "label" | "icon">;
+export type FileHandoffTarget = Pick<AppDefinition, "key" | "label" | "icon" | "fileOpenMode">;
 export type FileHandoffContent = { name: string; mimeType: string; size: number; contentBase64: string };
 
 export function fileHandoffTargets(options: {
   projectDir: string;
-  source: AppDefinition;
+  source?: AppDefinition;
   origin: "project" | "outside";
 }): FileHandoffTarget[] {
   cleanupExpired();
   return discoverApps(options.projectDir).filter(target => target.enabled && target.available
-    && target.acceptsFiles && target.key !== options.source.key)
-    .map(({ key, label, icon }) => ({ key, label, icon }));
+    && target.acceptsFiles && target.key !== options.source?.key)
+    .map(({ key, label, icon, fileOpenMode }) => ({ key, label, icon, fileOpenMode }));
 }
 
 export async function createFileHandoff(options: {
   projectDir: string;
-  source: AppDefinition;
+  source?: AppDefinition;
   sourceInstanceId: string;
   targetKey: string;
   origin: "project" | "outside";
@@ -58,9 +59,12 @@ export async function createFileHandoff(options: {
   if (!target) throw new Error("The selected App cannot open this file or lacks access permission");
   const approvedPath = options.origin === "project" ? resolveProjectFilePath(options.projectDir, options.path) : undefined;
   if (approvedPath) {
-    const authorize = createExtensionAuthorizer({ cwd: options.projectDir, agentDir, extensionKind: "app", extensionId: options.source.packageId });
-    await authorize({ projectDir: options.projectDir, source: "app", capability: "file-read", resourceKind: "path", resource: approvedPath,
-      operation: "app.fileHandoff.read", summary: `Share project file ${name} with another App`, signal: options.signal });
+    const request = { projectDir: options.projectDir, capability: "file-read" as const, resourceKind: "path" as const, resource: approvedPath,
+      operation: "app.fileHandoff.read", summary: `Share project file ${name} with another App`, signal: options.signal };
+    if (options.source) {
+      const authorize = createExtensionAuthorizer({ cwd: options.projectDir, agentDir, extensionKind: "app", extensionId: options.source.packageId });
+      await authorize({ ...request, source: "app" });
+    } else await enforceExecutionAsync({ ...request, source: "system" });
   }
   options.signal?.throwIfAborted();
   const bytes = options.origin === "project"
@@ -101,12 +105,10 @@ export function releaseFileHandoff(id: string, sourceInstanceId: string, project
 }
 
 function resolveProjectFilePath(projectDir: string, value?: string): string {
-  if (typeof value !== "string" || !value.trim() || isAbsolute(value) || value.split(/[\\/]/).some(part => part === "..")) {
+  if (typeof value !== "string" || !value.trim()) {
     throw new Error("Invalid project file path");
   }
-  const root = realpathSync(projectDir);
-  const actual = realpathSync(resolve(root, value));
-  if (!isSameOrInsideDirectory(root, actual)) throw new Error("Project file path escapes the project directory");
+  const actual = serverFilePath(projectDir, value);
   const stats = statSync(actual);
   if (!stats.isFile() || stats.size > fileHandoffMaxBytes) throw new Error("Not a regular file or file exceeds 15 MB");
   return actual;

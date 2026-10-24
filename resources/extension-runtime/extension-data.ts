@@ -5,7 +5,8 @@ import { effectiveExtensionDataScopes, extensionDataScopeError, extensionDataSco
 export type { ExtensionDataScope } from "./extension-scopes.ts";
 
 export type ExtensionKind = "app" | "plugin" | "skill";
-export type ExtensionDataDirectories = Readonly<Partial<Record<ExtensionDataScope | "default", string>>>;
+type DataDirectoryKey = ExtensionDataScope | "default" | "globalDefaults" | "systemDefaults";
+export type ExtensionDataDirectories = Readonly<Partial<Record<DataDirectoryKey, string>>>;
 export type ExtensionDataScopeSelector = ExtensionDataScope | "default" | undefined;
 export type ExtensionDataOptions = {
   id: string; kind?: ExtensionKind; projectDir: string; agentDir?: string; resourcesDir?: string;
@@ -23,7 +24,7 @@ export function resolveExtensionDataDirectories(options: ExtensionDataOptions): 
   if (error) throw new Error(error);
   const scopes = effectiveExtensionDataScopes(options.dataScopes, options.installationScope);
   const owners = { project: options.projectDir, global: options.agentDir ? dirname(options.agentDir) : undefined, system: options.resourcesDir };
-  const result: Partial<Record<ExtensionDataScope | "default", string>> = {};
+  const result: Partial<Record<DataDirectoryKey, string>> = {};
   for (const scope of scopes) {
     const owner = owners[scope];
     if (!owner) continue;
@@ -32,6 +33,10 @@ export function resolveExtensionDataDirectories(options: ExtensionDataOptions): 
   }
   const defaultScope = scopes.find(scope => scope !== "system");
   if (defaultScope && result[defaultScope]) result.default = result[defaultScope];
+  // Installation/dataScopes determine allocated storage. Reading same-identity
+  // higher-layer defaults never grants permission to write those layers.
+  if (result.project && !result.global && owners.global) result.globalDefaults = extensionDataPath(owners.global, options.id, options.kind);
+  if ((result.project || result.global) && !result.system && owners.system) result.systemDefaults = extensionDataPath(owners.system, options.id, options.kind);
   return Object.freeze(result);
 }
 
@@ -45,7 +50,7 @@ export function prepareExtensionDataDirectories(options: ExtensionDataOptions): 
 
 /** Only mounted paths reach a worker. Use POSIX joining even when the host is Windows. */
 export function mapExtensionDataDirectories(data: ExtensionDataDirectories, mounts: readonly { source: string; target: string }[]): ExtensionDataDirectories {
-  const result: Partial<Record<ExtensionDataScope | "default", string>> = {};
+  const result: Partial<Record<DataDirectoryKey, string>> = {};
   for (const [scope, path] of Object.entries(data)) {
     const mount = [...mounts].sort((a, b) => b.source.length - a.source.length).find(item => inside(item.source, path));
     if (mount) result[scope as keyof typeof result] = posix.join(mount.target, relative(mount.source, path).replaceAll("\\", "/"));
@@ -71,14 +76,17 @@ export function extensionDataSearchScopes(data: ExtensionDataDirectories, select
     const scope = (Object.entries(data).find(([key, value]) => key !== "default" && value === data.default)?.[0]) as ExtensionDataScope | undefined;
     return scope ? [scope] : [];
   }
-  if (selector) return data[selector] ? [selector] : [];
-  return extensionDataScopeOrder.filter(scope => Boolean(data[scope]));
+  if (selector) return extensionDataReadDirectory(data, selector) ? [selector] : [];
+  return extensionDataScopeOrder.filter(scope => Boolean(extensionDataReadDirectory(data, scope)));
+}
+export function extensionDataReadDirectory(data: ExtensionDataDirectories, scope: ExtensionDataScope): string | undefined {
+  return data[scope] ?? (scope === "global" ? data.globalDefaults : scope === "system" ? data.systemDefaults : undefined);
 }
 
 /** Find a record across visible data layers while preserving the matched layer. */
 export function findExtensionDataRecord<T>(data: ExtensionDataDirectories, selector: ExtensionDataScopeSelector, read: (directory: string, scope: ExtensionDataScope) => T | null | undefined): { value: T; scope: ExtensionDataScope } | null {
   for (const scope of extensionDataSearchScopes(data, selector)) {
-    const directory = data[scope];
+    const directory = extensionDataReadDirectory(data, scope);
     if (!directory) continue;
     const value = read(directory, scope);
     if (value !== null && value !== undefined) return { value, scope };
@@ -90,7 +98,8 @@ export function findExtensionDataRecord<T>(data: ExtensionDataDirectories, selec
 export function extensionDataEnvironment(id: string, kind: ExtensionKind, data: ExtensionDataDirectories): Record<string, string> {
   return { PINORY_EXTENSION_ID: id, PINORY_EXTENSION_KIND: kind,
     PINORY_DATA_DIR: data.default ?? "", PINORY_PROJECT_DATA_DIR: data.project ?? "",
-    PINORY_GLOBAL_DATA_DIR: data.global ?? "", PINORY_SYSTEM_DATA_DIR: data.system ?? "" };
+    PINORY_GLOBAL_DATA_DIR: data.global ?? "", PINORY_SYSTEM_DATA_DIR: data.system ?? "",
+    PINORY_GLOBAL_DEFAULTS_DIR: data.globalDefaults ?? "", PINORY_SYSTEM_DEFAULTS_DIR: data.systemDefaults ?? "" };
 }
 
 /** One directory immediately under .pi/data; kinds cannot share private data. */

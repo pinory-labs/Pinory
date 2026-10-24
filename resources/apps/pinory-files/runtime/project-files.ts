@@ -3,15 +3,15 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
-  realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
   type Dirent
 } from "node:fs";
-import { basename, dirname, extname, normalize, relative, resolve } from "node:path";
+import { basename, dirname, extname, relative, resolve } from "node:path";
 import { isSameOrInsideDirectory, pathKey } from "../../../extension-runtime/path.ts";
+import { serverFilePath, fileReference } from "../../../extension-runtime/server-files.ts";
 import type { ProjectDirectoryPage as UiProjectDirectoryPage, ProjectFile as UiProjectFile, ProjectSearchResult as UiProjectSearchResult } from "../ui/types.ts";
 
 const defaultDirectoryPageSize = 200;
@@ -215,17 +215,11 @@ export function deleteProjectEntries(projectDir: string, relativePaths: string[]
 export function resolveExistingProjectPath(projectDir: string, relativePath: string): string {
   const target = resolveProjectPath(projectDir, relativePath);
   if (!existsSync(target)) throw new Error("Path does not exist");
-  const realRoot = realpathSync(projectDir);
-  const realTarget = realpathSync(target);
-  if (!isSameOrInsideDirectory(realRoot, realTarget)) throw new Error("Path escapes the project directory");
-  return target;
+  return serverFilePath(projectDir, relativePath);
 }
 
 export function resolveProjectPath(projectDir: string, relativePath: string): string {
-  const normalizedRelative = normalize(relativePath || ".").replace(/^([/\\])+/, "");
-  const target = resolve(projectDir, normalizedRelative);
-  assertLexicallyInsideProject(projectDir, target);
-  return target;
+  return serverFilePath(projectDir, relativePath || "", true);
 }
 
 /** Create each component only after its parent has been checked against the project root. */
@@ -302,13 +296,11 @@ function prepareProjectEntries(
 }
 
 function projectRelativePath(projectDir: string, path: string): string {
-  return relative(resolve(projectDir), resolve(path)).replace(/\\/g, "/");
+  return fileReference(resolve(projectDir), resolve(path));
 }
 
 function assertLexicallyInsideProject(projectDir: string, path: string): void {
-  if (!isSameOrInsideDirectory(resolve(projectDir), resolve(path))) {
-    throw new Error("Path escapes the project directory");
-  }
+  serverFilePath(projectDir, path, true);
 }
 
 function validateEntryName(value: string): string {

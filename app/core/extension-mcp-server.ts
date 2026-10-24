@@ -14,19 +14,27 @@ export function extensionMcpFetch(config: UiMcpServerConfig, execution: McpExecu
   return async (input, init) => {
     const resource = discoverExtensionResources({ cwd: projectDir, agentDir, kind }).find(item => item.manifest.id === execution.extensionId);
     if (!resource || resource.error) throw new Error("MCP extension unavailable");
-    const declared = Object.values(resource.manifest.mcp?.servers ?? {}).find(item => item.entry && item.handler === config.handler && resolveExtensionRuntimeEntry(resource.path, item.entry).entryPath === config.entry);
+    const declared = Object.values(resource.manifest.mcp?.servers ?? {}).find(item => config.adapter
+      ? item.adapter && JSON.stringify(item.adapter) === JSON.stringify(config.adapter)
+      : item.entry && item.handler === config.handler && resolveExtensionRuntimeEntry(resource.path, item.entry).entryPath === config.entry);
     if (!declared) throw new Error("MCP module is not declared by its owning extension");
     const parent = currentSecurityContext(), constraints = execution.constraints ?? parent?.constraints;
     if (parent && pathKey(parent.projectDir) !== pathKey(projectDir)) throw new Error("MCP request belongs to another project");
-    const path = resolveExtensionRuntimeEntry(resource.path, declared.entry!).entryPath;
+    const path = declared.entry ? resolveExtensionRuntimeEntry(resource.path, declared.entry).entryPath : undefined;
     const chain = [...(parent?.chain ?? []), { kind, id: resource.manifest.id }];
     const request = new Request(input instanceof Request ? input : String(input), init);
     return await withSecurityContext({ ...parent, projectDir, chain, constraints,
       sessionId: parent ? parent.sessionId : execution.sessionId, taskId: parent ? parent.taskId : execution.taskId,
-      signal: parent?.signal ? AbortSignal.any([parent.signal, request.signal]) : request.signal }, () => fetchExtensionModule({
+      signal: parent?.signal ? AbortSignal.any([parent.signal, request.signal]) : request.signal }, async () => {
+      if (declared.adapter) {
+        const { fetchBusinessMcpAdapter } = await import("./extension-mcp-adapter.ts");
+        return fetchBusinessMcpAdapter({ request, adapter: declared.adapter, resource, projectDir, kind });
+      }
+      return fetchExtensionModule({
       projectDir, packagePath: resource.path, extensionId: resource.manifest.id, extensionKind: kind,
-      entry: path, handler: declared.handler!, mode: "mcp", context: currentSecurityContext()!,
+      entry: path!, handler: declared.handler!, mode: "mcp", context: currentSecurityContext()!,
       boundary: { dataScopes: resource.manifest.dataScopes }
-    }, request));
+    }, request);
+    });
   };
 }

@@ -14,7 +14,7 @@ const client = createAppClient({ name: "pinory-files", init: apply, changed: app
   await nextTick();
   if (!view.value) throw new Error("文件应用尚未就绪");
   await view.value.receiveFile(file);
-}, resourcesChanged: () => { state.refresh++; }, workChanged: work => view.value?.workChanged(work) });
+}, onOpenDocument: async (document, signal) => { await nextTick(); signal.throwIfAborted(); if (!view.value) throw new Error("文件应用尚未就绪"); await view.value.navigate(document); }, resourcesChanged: () => { state.refresh++; }, workChanged: work => view.value?.workChanged(work) });
 installFilesClient(client);
 client.setTools([
   { name: "navigate", description: "Open a file or folder in this Files view; returns after navigation applies", inputSchema: { type: "object", properties: { path: { type: "string" }, type: { enum: ["file", "folder"] } }, required: ["path", "type"] }, async execute(args) { await nextTick(); if (!view.value) throw new Error("Files view unavailable"); return view.value.navigate(args); } },

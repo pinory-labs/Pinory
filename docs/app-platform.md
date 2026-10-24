@@ -2,6 +2,8 @@
 
 本文供 AI 编程助手实现 App 或插件功能时查找 Pinory 接口。
 
+其它语言后台使用[跨语言后端与 Host API v1](extension-backends.md)，无需把业务改写成 Node。HTTP 合同的机器描述见 [OpenAPI](schemas/host-api-v1.openapi.json)。前端 MCP Apps 协议保持相同；界面自己的数据读写走业务 HTTP，不先连接 MCP。
+
 先按功能选择入口：页面需要和 Pinory 界面配合时用 App 页面接口；Node 后台需要报告进度或请求 Agent 时用后台接口。找到候选接口后，再核对它是否满足需求，并用 `capabilities()` 检查当前运行位置是否可用及其限制；合适且可用时优先调用。没有合适接口的部分由 App 自行实现，不必为了接入接口而改变 App 的整体设计。页面和后台提供的接口不同，不要假定一边有的能力另一边也有。
 
 开发时按顺序查：先看本页的对应功能，再看 [App 清单与页面通信约定](apps.md)，最后查看接口定义和用法示例：页面接口定义在 `resources/extension-runtime/app-client.ts`，公共参数类型在 `resources/extension-runtime/platform-contract.ts` 和 `agent-contract.ts`；布局测量规则在 `app/shared/app-layout.ts`；后台接口定义在 `app/core/extension-host-api.ts`。使用 SDK 前确认这些实现已包含在 App 包中；不要直接引用宿主源码路径。
@@ -61,6 +63,7 @@ App 是否进入手机沉浸视图由清单的 `presentation.mobile` 决定：`w
 
 - `client.openApp({ packageId, viewId, data? })` 打开另一个 App。
 - `client.openAgent(sessionId?)` 打开基座 Agent，可指定会话。
+- `client.openLink(url)` 通过宿主打开 `http:`、`https:`、`mailto:` 或 `tel:` 外部链接；浏览器拦截自动打开时，宿主提供用户可点击的链接。项目文件路径不能传给这个接口。
 - `client.setBackHandler(...)` 告诉宿主当前页面是否能处理返回操作。
 - `client.shareApp()` 提供当前项目 App 的直达链接；`client.installApp()` 提供添加到主屏幕的入口；`client.launch()` 读取当前 App 的启动地址。
 
@@ -68,11 +71,15 @@ App 是否进入手机沉浸视图由清单的 `presentation.mobile` 决定：`w
 
 ### 文件
 
-- `client.openFile(accept?)` 让用户选择文件。
-- `client.readFile(path)` 和 `client.saveFile(file)` 处理项目文件；是否允许读写由宿主权限设置决定，App 清单不再声明自己的目录权限。项目文件 API 仍只接受项目内路径，App 私有数据仍按 App 身份隔离。
-- `client.shareFile(file)` 打开统一的 App 间文件分享入口。接收方需在 App 清单中声明 `acceptsFiles: true`，并通过 `onFile` 接收。
+- `client.openDocument(path, { fragment?, line?, chooseApp? })` 按宿主的默认打开方式打开服务器原文件；`chooseApp: true` 强制显示选择器。首次可选择“仅这次”或勾选以后默认使用；无支持的 App 时仍可下载。文件 App 与其他 App 使用相同规则，没有预置优先级。设置页可更改或取消关联，使用页面底部统一保存按钮。
+- `client.openFile(accept?)` 选择服务器原文件或从设备导入内容；服务器选择结果包含 `path` 和 `version`，设备导入结果没有原路径。
+- `client.readFile(path)` 读取原文件及版本；`client.saveFile(file)` 在存在 `path` 和 `version` 时直接保存原件，不再弹保存框。保存成功后用返回的 `version` 更新编辑状态。
+- `client.saveFileAs(file)` 明确选择新位置、确认替换已有文件；取消或保存失败保留 App 草稿。服务器文件可传项目相对路径或服务器绝对路径，读写由宿主以实际 App 身份授权。允许项目外访问时，App 可打开服务器其他获准访问的文件；默认关联不增加权限，也不恢复 App 自己的目录权限。
+- `client.shareFile(file)` 是明确的“发送副本”，不是打开原件。接收方声明 `acceptsFiles: true` 并通过 `onFile` 接收，导入数据库和修改副本由目标 App 自己决定。
 
-当前文件接口的单文件大小上限为 15 MB。用 `client.capabilities()` 检查 `files` 和 `fileSharing` 的可用状态及限制。它们不授予任意磁盘访问；文件管理、预览和业务格式仍由 App 自己处理。
+聊天、文件列表、Markdown 文档链接统一调用原文件打开流程。原件查看器声明 `fileOpenMode: "reference"` 和支持的 `fileTypes`，通过 `onOpenDocument` 打开文件并返回完成回执；完整合同见 [原文件与默认打开方式](apps.md#原文件与默认打开方式)。`onFile` 接收副本与这个接口相互独立。
+
+选择、整文件读写和发送副本的单文件上限为 15 MB；按路径打开原件只传引用，不把整个文件装进消息，具体预览限制由 App 决定。文件 App 文本预览限 256 KB，截断文件不能直接编辑。用 `client.capabilities()` 检查能力与限制。服务器原件可直接保存；Web 上传的手机本地文件只能导入内容、下载或明确另存到服务器，不能假装写回手机源文件。
 
 ### 工作进度与完成提醒
 
@@ -81,6 +88,10 @@ App 是否进入手机沉浸视图由清单的 `presentation.mobile` 决定：`w
 普通工作记录可提供 `target`，用于重新打开相关 App 页面或会话。Agent 请求关联的记录会跟随 Agent 工作状态更新。App 间取消按钮主要用于宿主能直接取消的 Agent 工作；插件后台可在 `activity.update(item, { onCancel })` 注册自己的停止操作。
 
 提醒会显示在 Pinory 的“工作与提醒”中，并汇总未读数。浏览器支持时，宿主默认同步已安装 Web App 的桌面图标角标，不要求先开启通知权限。当前提醒在 Pinory 运行时更新，不是系统推送；关闭或挂起页面后，角标不会在后台继续同步。
+
+### Agent 控制可见界面
+
+App 页面向 Agent 提供操作时，通过 MCP Apps UI 工具声明能力、提供列表和执行处理器；业务 HTTP 和后台 MCP 工具不能代替这一声明。连接、发现、关闭重开和排查规则见 [连接、就绪与工具发现](apps.md#连接就绪与工具发现)及 [Agent 操作界面](apps.md#agent-操作界面)。完整笔记示例提供读取上下文及“设置草稿但不保存”的操作。
 
 ### App 内 Agent 对话
 
@@ -123,7 +134,7 @@ await pinory.activity.update({
 
 App 和插件后台都可用 `activity.update/list/markRead/cancel`、`agent.capture/release/start/read/cancel` 和 `ai.generate`。调用按当前扩展身份和项目范围执行。不要为一个 App 或插件绕过共享接口、另建宿主专用分支。
 
-App 页面接口依赖已打开的 App 和浏览器，因此插件后台不能调用页面布局、页面跳转、文件选择或 PWA 安装接口。插件如果需要这些界面，应由它自己的界面负责；需要项目文件、命令、网络或其它受控操作时，仍按扩展自身的权限与目录声明处理。
+App 页面接口依赖已打开的 App 和浏览器，因此插件后台不能调用页面布局、页面跳转、文件选择或 PWA 安装接口。插件如果需要这些界面，应由它自己的界面负责；需要项目文件、命令、网络或其它受控操作时，由宿主按实际扩展身份及当前项目权限策略授权。
 
 ## 详细约定
 

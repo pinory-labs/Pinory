@@ -47,7 +47,7 @@ export async function prepareExtensionCommand(options: {
     runtimeHome: workHome, cache: `${workHome}/cache`, state: `${workHome}/.pi/pinory`, logs: `${workHome}/logs` } : layout;
   const workerEnv = virtual ? runtimeEnvironment(mappedLayout, { ...Object.fromEntries(Object.entries(env).map(([key, value]) => [key, mapValue(value)])), PATH: "/usr/local/bin:/usr/bin:/bin" }) as Record<string, string> : env;
   // Native backends use the same environment and mounts, without requiring an interpreter.
-  if (!options.environment && !/^(?:node|python|python3)(?:\.exe)?$/.test(options.command)) {
+  if (!options.environment && !/\{(?:platform|arch|exe)\}/.test(options.command) && !/^(?:node|python|python3|go|cargo|rustc|rustdoc)(?:\.exe)?$/.test(options.command)) {
     const executable = options.command.startsWith(".") ? packagePath(packageRoot, options.command) : options.command;
     return { executable: mapValue(executable), args, cwd, env: workerEnv, readOnlyMounts };
   }

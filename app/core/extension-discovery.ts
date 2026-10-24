@@ -16,7 +16,7 @@ export function discoverExtensionResources(options: { cwd: string; agentDir: str
   const globalSettings = readSettingsRecord(join(options.agentDir, "settings.json"));
   const projectSettings = readSettingsRecord(join(options.cwd, ".pi", "settings.json"));
   const apps = discoverAppResources(options.cwd, options.agentDir).map(resource => {
-    const global = resource.scope === "project" ? {} : extensionEntry(globalSettings, "apps", resource.manifest.id);
+    const global = extensionEntry(globalSettings, "apps", resource.manifest.id);
     const project = extensionEntry(projectSettings, "apps", resource.manifest.id);
     const enabled = !resource.error && (typeof project.enabled === "boolean" ? project.enabled : global.enabled !== false);
     return { ...resource, kind: "app" as const, enabled };
@@ -25,5 +25,5 @@ export function discoverExtensionResources(options: { cwd: string; agentDir: str
 }
 
 export function extensionConfigState(projectDir: string, agentDir: string, resource: ExtensionResource) {
-  return readExtensionConfigState(projectDir, agentDir, resource.kind === "app" ? "apps" : "plugins", resource.manifest.id, resource.manifest.configSchema, resource.scope === "project");
+  return readExtensionConfigState(projectDir, agentDir, resource.kind === "app" ? "apps" : "plugins", resource.manifest.id, resource.manifest.configSchema);
 }

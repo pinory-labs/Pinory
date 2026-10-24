@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { stopRuntime, waitForRuntimeCleanup } from "./stop-runtime.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "pi-browser-chrome-"));
 process.env.PINORY_AGENT_DIR = join(root, "userdata", ".pi");
@@ -454,7 +455,7 @@ test("managed Chrome can expose state and perform indexed actions", { timeout: 1
     assert.equal(inactiveCaptchaState.data.challenge, null);
     assert.match(inactiveCaptchaState.text, /验证码登录/);
 
-    await manager.stop("test");
+    await stopRuntime(manager, "test");
     await manager.launch({ session: "direct", mode: "chrome", url, headed: false, interactionMode: "direct" });
     const directState = await state(manager, "direct", 20);
     const directRuntime = manager.get("direct");
@@ -487,7 +488,7 @@ test("managed Chrome can expose state and perform indexed actions", { timeout: 1
     assert.equal(unifiedRun.completedSteps, 5);
     const unifiedClicked = await directRuntime.connection.send("Runtime.evaluate", { expression: "document.body.dataset.clicked", returnByValue: true });
     assert.equal(unifiedClicked.result.value, "yes");
-    await manager.stop("direct");
+    await stopRuntime(manager, "direct");
 
     saveAccount({ accountId: "shared-profile", mode: "chrome", profileName: "shared-profile" });
     await manager.launch({ session: "shared-a", accountId: "shared-profile", url, headed: false, interactionMode: "direct" });
@@ -495,15 +496,15 @@ test("managed Chrome can expose state and perform indexed actions", { timeout: 1
       () => secondManager.launch({ session: "shared-b", accountId: "shared-profile", url, headed: false, interactionMode: "direct" }),
       /Profile shared-profile is locked/
     );
-    await manager.stop("shared-a");
+    await stopRuntime(manager, "shared-a");
     await secondManager.launch({ session: "shared-b", accountId: "shared-profile", url, headed: false, interactionMode: "direct" });
     const crashedRuntime = secondManager.get("shared-b");
     await closeBrowserOutsideManager(crashedRuntime.cdpUrl);
-    await waitUntil(() => {
-      try { secondManager.get("shared-b"); return false; } catch { return true; }
-    }, 5000);
+    // External browser exit has the same bounded asynchronous Profile cleanup
+    // contract as Stop. Verify actual cleanup, not just the CDP socket closing.
+    await waitForRuntimeCleanup(secondManager, crashedRuntime);
     await manager.launch({ session: "shared-recovered", accountId: "shared-profile", url, headed: false, interactionMode: "direct" });
-    await manager.stop("shared-recovered");
+    await stopRuntime(manager, "shared-recovered");
 
     const disposableAccount = normalizeAccount({
       accountId: "disposable-test",
@@ -522,8 +523,9 @@ test("managed Chrome can expose state and perform indexed actions", { timeout: 1
     });
     const disposableProfile = manager.get("disposable").profileDir;
     assert.equal(existsSync(disposableProfile), true);
-    await manager.stop("disposable");
-    assert.equal(existsSync(disposableProfile), false);
+    await stopRuntime(manager, "disposable");
+    assert.equal(existsSync(disposableProfile), false, JSON.stringify({ profile: disposableProfile,
+      remaining: existsSync(disposableProfile) ? readdirSync(disposableProfile, { recursive: true }) : [] }));
   } finally {
     try { await manager.stop("test"); } catch { /* Best effort. */ }
     try { await manager.stop("direct"); } catch { /* Best effort. */ }
@@ -531,7 +533,8 @@ test("managed Chrome can expose state and perform indexed actions", { timeout: 1
     try { await manager.stop("shared-recovered"); } catch { /* Best effort. */ }
     try { await manager.stop("disposable"); } catch { /* Best effort. */ }
     try { await secondManager.stop("shared-b"); } catch { /* Best effort. */ }
-    server.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
   }
 });
 
@@ -550,8 +553,12 @@ test("browser launch interaction mode overrides account defaults and controls ac
   saveAccount({ accountId: "mode-direct", mode: "chrome", interactionMode: "direct" });
   saveAccount({ accountId: "mode-humanized", mode: "chrome", interactionMode: "humanized" });
   t.after(async () => {
-    if (manager.sessions.has("mode-test")) await manager.stop("mode-test");
-    await new Promise(resolve => server.close(resolve));
+    try {
+      if (manager.sessions.has("mode-test")) await stopRuntime(manager, "mode-test");
+    } finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
   });
 
   const cases = [
@@ -582,7 +589,7 @@ test("browser launch interaction mode overrides account defaults and controls ac
           assert.equal(getAccount(args.accountId).interactionMode, args.accountId === "mode-direct" ? "direct" : "humanized");
         }
       } finally {
-        if (manager.sessions.has("mode-test")) await manager.stop("mode-test");
+        if (manager.sessions.has("mode-test")) await stopRuntime(manager, "mode-test");
       }
     });
   }

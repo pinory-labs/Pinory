@@ -1,0 +1,9 @@
+{
+  "name": "pinory-http-process-example",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "files": ["app.json", "ui.html", "client.mjs", "backend.py", "bin"],
+  "scripts": { "build": "node build.mjs" },
+  "devDependencies": { "@modelcontextprotocol/ext-apps": "2.0.3", "esbuild": "0.27.3", "zod": "4.3.6" }
+}

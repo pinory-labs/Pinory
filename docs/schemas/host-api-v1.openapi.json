@@ -1,0 +1,523 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Pinory Extension Host API",
+    "version": "1.0.0",
+    "description": "Base URL and instance Bearer token are injected by the Runner. Method parameters share the Node Host API contract; see extension-backends.md."
+  },
+  "security": [
+    {
+      "instance": []
+    }
+  ],
+  "paths": {
+    "/v1/context": {
+      "get": {
+        "operationId": "readHostContext",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/context"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Host-bound identity and assigned data paths",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Context"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "description": "Invalid or revoked instance credential"
+          }
+        }
+      }
+    },
+    "/v1/call/{method}": {
+      "post": {
+        "operationId": "callHost",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/context"
+          },
+          {
+            "name": "method",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "platform.capabilities",
+                "config.read",
+                "data.changed",
+                "activity.update",
+                "activity.list",
+                "activity.read",
+                "activity.cancel",
+                "agent.capture",
+                "agent.release",
+                "agent.start",
+                "agent.read",
+                "agent.cancel",
+                "ai.capture",
+                "ai.generate",
+                "ai.fork",
+                "browser.call",
+                "interaction.request",
+                "secrets.unlock",
+                "command.run",
+                "command.start",
+                "command.write",
+                "command.stop",
+                "background.schedule",
+                "background.cancel",
+                "background.bindAccount",
+                "background.unbindAccount",
+                "locks.acquire",
+                "locks.release"
+              ]
+            }
+          },
+          {
+            "name": "Accept",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "application/json",
+                "text/event-stream"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Parameters",
+                "description": "Method parameters; AgentStart, BackgroundPlan, BackgroundCancel, BackgroundAccount, LockAcquire and LockRelease describe the respective operations. Host project identity is not caller-selected. BackgroundResult and BackgroundContinuation describe scheduled handler return/input values."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON result or SSE text/result/error events. Disconnecting an active request propagates cancellation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "result"
+                  ],
+                  "properties": {
+                    "result": {}
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "event: text\ndata: {\"text\":\"increment\"}\n\nevent: result\ndata: {\"text\":\"increment\"}\n\n"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "description": "Invalid or revoked instance credential"
+          }
+        }
+      }
+    },
+    "/v1/events": {
+      "get": {
+        "operationId": "subscribeHostEvents",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/context"
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE agent.update, activity.cancel, command.output, command.end and reset events. Event replay is bounded; reset requires re-reading state, never replaying a write.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "description": "Invalid or revoked instance credential"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "instance": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "PINORY_HOST_TOKEN, scoped to one managed backend instance"
+      }
+    },
+    "parameters": {
+      "context": {
+        "name": "X-Pinory-Context",
+        "in": "header",
+        "description": "Opaque identifier forwarded from the current business request; expires with it. Omission selects the instance background context.",
+        "schema": {
+          "type": "string"
+        }
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "Invalid parameters, expired request context or rejected Host operation",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": [
+                "error"
+              ],
+              "properties": {
+                "error": {
+                  "type": "object",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Context": {
+        "type": "object",
+        "required": [
+          "version",
+          "extensionId",
+          "extensionKind",
+          "projectDir",
+          "data"
+        ],
+        "properties": {
+          "version": {
+            "const": 1
+          },
+          "extensionId": {
+            "type": "string"
+          },
+          "extensionKind": {
+            "enum": [
+              "app",
+              "plugin"
+            ]
+          },
+          "projectDir": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "project": {
+                "type": "string"
+              },
+              "global": {
+                "type": "string"
+              },
+              "system": {
+                "type": "string"
+              },
+              "default": {
+                "type": "string"
+              },
+              "globalDefaults": {
+                "type": "string",
+                "description": "Host-assigned read-only defaults for this same extension identity; absent when unavailable."
+              },
+              "systemDefaults": {
+                "type": "string",
+                "description": "Host-assigned read-only defaults for this same extension identity; absent when unavailable."
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "Parameters": {
+        "type": "object",
+        "description": "Method-specific JSON parameters. Request body limit is 4 MiB; callbacks, signals and host identity cannot be serialized by callers.",
+        "additionalProperties": true,
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "projectDir"
+              ]
+            },
+            {
+              "required": [
+                "extensionId"
+              ]
+            },
+            {
+              "required": [
+                "extensionKind"
+              ]
+            },
+            {
+              "required": [
+                "principal"
+              ]
+            },
+            {
+              "required": [
+                "chain"
+              ]
+            },
+            {
+              "required": [
+                "callId"
+              ]
+            }
+          ]
+        }
+      },
+      "AgentStart": {
+        "type": "object",
+        "required": ["text"],
+        "properties": {
+          "text": { "type": "string" },
+          "sessionId": { "type": "string" },
+          "createSession": { "type": "boolean" },
+          "originId": { "type": "string" },
+          "session": {
+            "oneOf": [
+              { "type": "object", "required": ["mode", "key"], "properties": { "mode": { "const": "app" }, "key": { "type": "string" }, "title": { "type": "string" } }, "additionalProperties": false },
+              { "type": "object", "required": ["mode", "id"], "properties": { "mode": { "const": "existing" }, "id": { "type": "string" } }, "additionalProperties": false },
+              { "type": "object", "required": ["mode"], "properties": { "mode": { "enum": ["current", "temporary"] } }, "additionalProperties": false }
+            ]
+          },
+          "tools": { "oneOf": [{ "const": false }, { "type": "array", "items": { "type": "string" } }] },
+          "output": { "enum": ["full", "text", "final"] },
+          "context": {},
+          "background": {
+            "type": "object", "required": ["stepId"],
+            "properties": {
+              "stepId": { "type": "string", "minLength": 1, "maxLength": 160 },
+              "state": { "type": "object", "additionalProperties": true, "description": "Serializable business references, at most 16 KiB; no secrets or full messages." }
+            },
+            "additionalProperties": false,
+            "description": "Only a host-bound scheduled execution may accept a durable Agent step. Reusing its stepId returns the same accepted receipt; changing accepted inputs is rejected."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AgentReceipt": {
+        "type": "object", "required": ["id", "status", "text", "temporary", "output", "context", "sequence"],
+        "properties": {
+          "id": { "type": "string" }, "sessionId": { "type": "string" },
+          "status": { "enum": ["queued", "running", "cancelling", "cancelled", "completed", "failed"] },
+          "text": { "type": "string", "description": "Durable receipts retain at most 65536 characters. Use a persistent session when full conversation history is required; temporary sessions do not retain it." },
+          "temporary": { "type": "boolean" }, "output": { "enum": ["full", "text", "final"] },
+          "context": {}, "sequence": { "type": "integer" }, "result": {}, "error": { "type": "string" }
+        },
+        "additionalProperties": true
+      },
+      "BackgroundResult": {
+        "type": "object",
+        "properties": {
+          "nextRunAt": { "type": ["integer", "null"], "minimum": 0 },
+          "waitFor": {
+            "type": "object", "required": ["requestId"],
+            "properties": {
+              "requestId": { "type": "string" },
+              "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 86400000, "default": 1800000 }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false,
+        "description": "Return waitFor after agent.start with background to release the dispatch slot and allow Worker retirement. Completion resumes the same execution with BackgroundContinuation. A host restart interrupts unfinished local Agent streams without resubmitting them."
+      },
+      "BackgroundContinuation": {
+        "type": "object", "required": ["stepId", "state", "work"],
+        "properties": {
+          "stepId": { "type": "string" },
+          "state": { "type": "object", "additionalProperties": true },
+          "work": { "$ref": "#/components/schemas/AgentReceipt" }
+        },
+        "additionalProperties": false
+      },
+      "BackgroundAccount": {
+        "type": "object",
+        "required": [
+          "namespace",
+          "accountId"
+        ],
+        "properties": {
+          "namespace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "accountId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          }
+        },
+        "additionalProperties": false
+      },
+      "BackgroundBinding": {
+        "type": "object",
+        "required": [
+          "namespace",
+          "accountId",
+          "projectDir",
+          "generation"
+        ],
+        "properties": {
+          "namespace": {
+            "type": "string"
+          },
+          "accountId": {
+            "type": "string"
+          },
+          "projectDir": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "BackgroundPlan": {
+        "type": "object",
+        "required": [
+          "serviceId",
+          "planId"
+        ],
+        "properties": {
+          "serviceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "planId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "dueAt": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Unix milliseconds, omitted means one wake five seconds later."
+          },
+          "retry": {
+            "enum": [
+              "never",
+              "safe"
+            ],
+            "default": "never"
+          },
+          "resourceKey": {
+            "type": "string",
+            "maxLength": 160
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "account": {
+            "$ref": "#/components/schemas/BackgroundBinding"
+          }
+        },
+        "additionalProperties": false,
+        "description": "background.schedule parameters. 20 KiB serialized plan budget; no secrets or full messages."
+      },
+      "BackgroundCancel": {
+        "type": "object",
+        "required": [
+          "serviceId",
+          "planId"
+        ],
+        "properties": {
+          "serviceId": {
+            "type": "string"
+          },
+          "planId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "LockAcquire": {
+        "type": "object",
+        "required": [
+          "key"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "wait": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "LockRelease": {
+        "type": "object",
+        "required": [
+          "lease"
+        ],
+        "properties": {
+          "lease": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  }
+}

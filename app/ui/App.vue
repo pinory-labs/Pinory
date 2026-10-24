@@ -289,7 +289,7 @@
             <details ref="settingsNav" class="settings-nav" @keydown.esc="settingsNav && (settingsNav.open = false)">
               <summary role="button" aria-label="设置">设置 <em v-if="securityPendingCount" class="sidebar-footer-badge">{{ securityPendingCount }}</em></summary>
               <nav aria-label="设置分类">
-                <button type="button" @click="openSettings()">权限 <em v-if="securityPendingCount" class="sidebar-footer-badge">{{ securityPendingCount }}</em></button>
+                <button type="button" @click="openSettings()">权限与文件 <em v-if="securityPendingCount" class="sidebar-footer-badge">{{ securityPendingCount }}</em></button>
                 <HomeScreenGuide @open="settingsNav && (settingsNav.open = false)" />
               </nav>
             </details>
@@ -503,7 +503,7 @@
                 <div class="user-bubble">
                   <div class="user-bubble-content">
                   <template v-for="(block, index) in messageDisplayBlocks(message)" :key="block.type + '-' + index">
-                    <p v-if="block.type === 'text'" class="message-text">{{ block.text }}</p>
+                    <LinkedText v-if="block.type === 'text'" :text="block.text" @file="openChatFile" />
                     <span v-else-if="block.type === 'image' && messageImageSrc(block, activeProjectId, activeProject.path)" class="message-media">
                       <img class="message-image" :src="messageImageSrc(block, activeProjectId, activeProject.path)" alt="图片附件" loading="lazy" decoding="async" />
                       <span class="message-media-actions">
@@ -677,11 +677,12 @@
                         :entries="assistantProcessEntries(message, item)"
                         @toggle="toggleToolActivity"
                       />
-                      <p
+                      <LinkedText
                         v-else-if="item.kind === 'block' && item.block.type === 'text'"
-                        class="message-text"
+                        :text="item.block.text"
                         :class="{ 'assistant-process-commentary': item.block.phase === 'commentary' }"
-                      >{{ item.block.text }}</p>
+                        @file="openChatFile"
+                      />
                       <span v-else-if="item.kind === 'block' && item.block.type === 'image' && messageImageSrc(item.block, activeProjectId, activeProject.path)" class="message-media">
                         <img class="message-image" :src="messageImageSrc(item.block, activeProjectId, activeProject.path)" alt="图片附件" loading="lazy" decoding="async" />
                         <span class="message-media-actions">
@@ -1114,7 +1115,7 @@
             @compose="composeFromApp"
             @agent-work="void handleAppAgentWork($event)"
             :open-file-handoff="openAppFileHandoff"
-            :open-target="openPlatformApp" :open-agent="openPlatformAgent"
+            :open-document="openDocument" :open-target="openPlatformApp" :open-agent="openPlatformAgent"
             @share-file="enqueueAppShare($event)"
             @share-file-cancel="cancelAppShareRequest($event)"
             @chat="openImmersiveAppChat"
@@ -1210,11 +1211,15 @@
       </DialogFrame>
       <AppDetailsDialog v-if="appDetails" :details="appDetails" @close="appDetails = null" />
       <AppShareSheet v-if="activeAppSharePrompt" :prompt="activeAppSharePrompt" @select="selectAppShareTarget" @close="closeAppShare" />
+      <DialogFrame v-if="fileOpenError" title="文件操作未完成" @close="fileOpenError = ''; failedDocument = undefined">
+        <p role="alert">{{ fileOpenError }}</p>
+        <template #footer><button v-if="failedDocument" type="button" @click="void chooseDocumentApp()">选择其他应用</button><button type="button" @click="fileOpenError = ''; failedDocument = undefined">关闭</button></template>
+      </DialogFrame>
 
       <DialogFrame
         v-if="activeDialog" :key="activeDialog"
         :inert="uninstallRequest !== null || pendingModelNavigation !== null"
-        :title="activeDialog === 'modelManager' ? '模型' : activeDialog === 'skillManager' ? '扩展' : activeDialog === 'settings' ? 'AI 操作权限' : activeDialog === 'fork' ? '从当前消息分叉' : activeDialog === 'newSession' ? '新建空白会话' : '总结会话'"
+        :title="activeDialog === 'modelManager' ? '模型' : activeDialog === 'skillManager' ? '扩展' : activeDialog === 'settings' ? '设置' : activeDialog === 'fork' ? '从当前消息分叉' : activeDialog === 'newSession' ? '新建空白会话' : '总结会话'"
         :subtitle="activeDialog === 'settings' || activeDialog === 'skillManager' ? activeProject.name : activeDialog === 'modelManager' ? '管理供应商、模型与默认设置' : undefined"
         :settings="['modelManager', 'skillManager', 'settings'].includes(activeDialog)"
         :wide="activeDialog === 'modelManager' || activeDialog === 'skillManager'"
@@ -1877,8 +1882,8 @@
                         <span><strong>{{ selectedApp.label }}</strong><em>{{ { system: '内置', global: '全局安装', project: '项目安装' }[selectedApp.installationScope] }} · {{ selectedApp.packageId }} · {{ selectedApp.packageVersion || '未标记版本' }}</em></span>
                         <span class="extension-toggle-group">
                           <button v-if="selectedApp.installationScope !== 'system'" class="manager-danger" type="button" :disabled="appAvailabilityBusy" @click="void uninstallApp(selectedApp)">卸载</button>
-                          <button v-if="selectedApp.installationScope !== 'project'" class="skill-toggle labeled" :class="{ active: appDraft(selectedApp).globalEnabled }" type="button" :disabled="appAvailabilityBusy" @click="toggleAppEnabled(selectedApp, 'global')"><em>全局</em><span></span></button>
-                          <button class="skill-toggle labeled" :class="{ active: appProjectEnabled(selectedApp) }" type="button" :disabled="appAvailabilityBusy" @click="toggleAppEnabled(selectedApp, 'project')"><em>项目</em><span></span></button>
+                          <button class="skill-toggle labeled" :class="{ active: appSettingEnabled(selectedApp) }" type="button" :disabled="appAvailabilityBusy" @click="toggleAppEnabled(selectedApp, appConfigScope)"><em>{{ appConfigScope === 'global' ? '默认启用' : '启用' }}</em><span></span></button>
+                          <button v-if="selectedApp.hasBackgroundServices" class="skill-toggle labeled" :class="{ active: appBackgroundEnabled(selectedApp) }" type="button" :disabled="appAvailabilityBusy" title="允许定时工作或消息监听；关闭后仍可手动使用应用" @click="toggleAppBackground(selectedApp)"><em>{{ appConfigScope === 'global' ? '默认后台运行' : '后台运行' }}</em><span></span></button>
                         </span>
                       </div>
                       <div class="extension-summary">
@@ -1920,26 +1925,26 @@
                             @click="void uninstallExtensionResource(selectedExtension)"
                           >卸载</button>
                           <button
-                            v-if="extensionCanUseGlobalScope(selectedExtension)"
+                            v-if="extensionHasBackground(selectedExtension)"
                             class="skill-toggle labeled"
-                            :class="{ active: extensionGlobalEnabled(selectedExtension) }"
+                            :class="{ active: extensionBackgroundEnabled(selectedExtension) }"
                             type="button"
                             :disabled="isSavingExtensions"
-                            :title="extensionGlobalEnabled(selectedExtension) ? '关闭全局启用' : '打开全局启用'"
-                            @click="void toggleExtensionResource(selectedExtension, 'global')"
+                            title="允许定时工作或消息监听；关闭后仍可手动使用插件"
+                            @click="toggleExtensionBackground(selectedExtension)"
                           >
-                            <em>全局</em>
+                            <em>{{ extensionConfigScopeFor(selectedExtension) === 'global' ? '默认后台运行' : '后台运行' }}</em>
                             <span></span>
                           </button>
                           <button
                             class="skill-toggle labeled"
-                            :class="{ active: extensionProjectEnabled(selectedExtension) }"
+                            :class="{ active: extensionSettingEnabled(selectedExtension) }"
                             type="button"
                             :disabled="isSavingExtensions"
-                            :title="extensionProjectEnabled(selectedExtension) ? '关闭当前项目启用' : '打开当前项目启用'"
-                            @click="void toggleExtensionResource(selectedExtension, 'project')"
+                            :title="extensionConfigScopeFor(selectedExtension) === 'global' ? '修改全局默认值，项目自己的设置优先' : '仅影响当前项目'"
+                            @click="void toggleExtensionResource(selectedExtension, extensionConfigScopeFor(selectedExtension))"
                           >
-                            <em>项目</em>
+                            <em>{{ extensionConfigScopeFor(selectedExtension) === 'global' ? '默认启用' : '启用' }}</em>
                             <span></span>
                           </button>
                         </span>
@@ -2142,7 +2147,7 @@
                         <p class="permissions-project">当前项目</p>
                         <strong class="permission-project-name">{{ activeProject.name }}</strong>
                       </div>
-                      <span class="permission-save-state" :class="{ dirty: executionPolicyDirty }">{{ executionPolicyDirty ? '有未保存修改' : '已保存' }}</span>
+                      <span class="permission-save-state" :class="{ dirty: executionPolicyDirty || fileAssociationsDirty }">{{ executionPolicyDirty || fileAssociationsDirty ? '有未保存修改' : '已保存' }}</span>
                     </div>
                     <p class="permission-settings-intro">这里分开设置三件事：能访问哪里、在哪里运行、哪些操作需要先问你。应用和扩展的私有数据各自保存。</p>
                     <div class="permission-control-list">
@@ -2173,6 +2178,21 @@
                       </div>
                     </div>
                     <SecurityRunnerSettings :execution-profile="executionProfile" />
+                    <section class="file-association-settings">
+                      <strong>默认打开方式</strong>
+                      <p>适用于所有项目。这里只选择应用，访问文件仍按当前项目权限执行。</p>
+                      <p v-if="fileAssociationsError" role="alert">{{ fileAssociationsError }}</p>
+                      <p v-else-if="!fileAssociationsLoaded">正在读取…</p>
+                      <p v-else-if="!Object.keys(fileAssociations).length">尚未设置。打开文件时可选择应用，并勾选以后默认使用。</p>
+                      <div v-for="(key, type) in fileAssociations" :key="type" class="file-association-row">
+                        <code>{{ String(type).startsWith('name:') ? String(type).slice(5) : type === 'inode/directory' ? '文件夹' : type }}</code>
+                        <select v-model="fileAssociations[type]" :aria-label="String(type) + ' 的默认应用'" :disabled="isSavingExecutionPolicy">
+                          <option v-if="!associationApps(String(type)).some(app => app.key === key)" :value="key">{{ apps.find(app => app.key === key)?.label ?? key }}（当前不可用）</option>
+                          <option v-for="app in associationApps(String(type))" :key="app.key" :value="app.key">{{ app.label }}</option>
+                        </select>
+                        <button type="button" :disabled="isSavingExecutionPolicy" @click="removeFileAssociation(String(type))">取消关联</button>
+                      </div>
+                    </section>
                     <SecurityApprovalPanel :active-session-id="activeSessionId" :sessions="securitySessions" :plugins="securityPlugins" />
                   </div>
                 </section>

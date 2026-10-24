@@ -4,8 +4,8 @@ import { effectScope, ref } from "vue";
 import { useTaskManager } from "../../../resources/apps/pinory-tasks/ui/task-manager.ts";
 import type { TasksConfig, TaskConditions, TaskItem, TaskRun } from "../../../resources/apps/pinory-tasks/ui/types.ts";
 
-function config(tickIntervalMs = 60000): TasksConfig {
-  return { enabled: true, tickIntervalMs, maxDuePerTick: 1, displayTriggeredMessages: false,
+function config(maxDuePerTick = 1): TasksConfig {
+  return { enabled: true, maxDuePerTick, displayTriggeredMessages: false,
     dryRun: false, projectKey: "test", dataDir: "data", settingsPath: "data/settings.json",
     channels: [], tasks: [], runs: [] };
 }
@@ -48,7 +48,7 @@ test("App condition edits preserve other settings, avoid mutating loaded data, a
     await manager.saveTasksConfig();
     const saved = requests.at(-1)!;
     assert.equal(saved.action, "write-settings");
-    for (const key of ["tickIntervalMs", "maxDuePerTick", "displayTriggeredMessages", "dryRun"]) {
+    for (const key of ["maxDuePerTick", "displayTriggeredMessages", "dryRun"]) {
       assert.equal(key in saved, false);
     }
     assert.deepEqual((saved.heartbeat as { conditions: TaskConditions }).conditions.daysOfWeek, [1, 3]);
@@ -69,21 +69,21 @@ test("task reads ignore older responses, mutations supersede reads, and disposal
     callApi: <T>() => new Promise<T>((resolve, reject) => pending.push({ resolve: value => resolve(value as T), reject })) }))!;
   try {
     const old = manager.loadTasksConfig(), current = manager.loadTasksConfig();
-    pending[1]!.resolve(config(5000)); await current;
+    pending[1]!.resolve(config(5)); await current;
     pending[0]!.reject(new Error("old failure")); await old;
-    assert.equal(manager.tasksConfig.value?.tickIntervalMs, 5000);
+    assert.equal(manager.tasksConfig.value?.maxDuePerTick, 5);
     assert.equal(manager.planError.value, "");
     const refresh = manager.loadTasksConfig({ silent: true });
     manager.newTaskText.value = "task";
     const creation = manager.createUserTask();
-    pending[3]!.resolve(config(10000)); await creation;
-    pending[2]!.resolve(config(9999)); await refresh;
-    assert.equal(manager.tasksConfig.value?.tickIntervalMs, 10000);
+    pending[3]!.resolve(config(10)); await creation;
+    pending[2]!.resolve(config(9)); await refresh;
+    assert.equal(manager.tasksConfig.value?.maxDuePerTick, 10);
     assert.equal(manager.newTaskText.value, "");
     const disposed = manager.loadTasksConfig();
     scope.stop(); pending[4]!.reject(new Error("disposed failure")); await disposed;
     assert.equal(manager.planError.value, "");
-    assert.equal(manager.tasksConfig.value?.tickIntervalMs, 10000);
+    assert.equal(manager.tasksConfig.value?.maxDuePerTick, 10);
   } finally { scope.stop(); }
 });
 
@@ -97,18 +97,18 @@ test("refresh preserves dirty forms, updates clean forms, and saves through the 
   try {
     await manager.loadTasksConfig();
     assert.equal(manager.hasUnsavedChanges.value, false);
-    manager.planForm.value.heartbeat.intervalMs = 9999;
-    latest = { ...latest, tickIntervalMs: 5000 }; await manager.loadTasksConfig({ silent: true });
-    assert.equal(manager.planForm.value.heartbeat.intervalMs, 9999);
+    manager.planForm.value.heartbeat.intervalMs = 9;
+    latest = { ...latest, maxDuePerTick: 5 }; await manager.loadTasksConfig({ silent: true });
+    assert.equal(manager.planForm.value.heartbeat.intervalMs, 9);
     assert.equal(manager.hasUnsavedChanges.value, true);
     await manager.saveTasksConfig();
     assert.equal(requests.at(-1)?.action, "write-settings");
-    assert.equal(requests.at(-1)?.tickIntervalMs, undefined);
+    assert.equal(requests.at(-1)?.maxDuePerTick, undefined);
     assert.equal(manager.hasUnsavedChanges.value, false);
-    latest = { ...latest, tickIntervalMs: 10000 }; await manager.loadTasksConfig({ silent: true });
+    latest = { ...latest, maxDuePerTick: 10 }; await manager.loadTasksConfig({ silent: true });
     assert.equal(manager.planForm.value.heartbeat.intervalMs, 60000);
     assert.equal(manager.hasUnsavedChanges.value, false);
-    assert.equal(manager.tasksConfig.value?.tickIntervalMs, 10000);
+    assert.equal(manager.tasksConfig.value?.maxDuePerTick, 10);
     manager.newTaskText.value = "unfinished";
     assert.equal(manager.hasUnsavedChanges.value, true);
     latest = { ...config(), channels: [{ id: "test", label: "Test" }] };

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getSessionReplayEvents, notifySessionFileChanged, notifySessionRuntimeEvent } from "./session-events.ts";
+import { getSessionReplayEvents, notifySessionFileChanged, notifySessionRuntimeEvent, clearSessionReplayEvents, sessionEventCursor, sessionReplayCacheStatus, onSequencedSessionEvent } from "./session-events.ts";
 
 test("initial replay omits settled turns without altering raw replay", () => {
   const sessionId = "settled-replay";
@@ -25,8 +25,55 @@ test("reconnection from a known cursor keeps missed completion events", () => {
   for (const type of ["agent_start", "message_update", "message_end", "agent_end", "agent_settled"]) {
     notifySessionRuntimeEvent({ sessionId, event: { type } });
   }
-  assert.deepEqual(getSessionReplayEvents(sessionId, 2, true).map(event => event.event.type),
+  const cursor = getSessionReplayEvents(sessionId)[1]!.seq;
+  assert.deepEqual(getSessionReplayEvents(sessionId, cursor, true).map(event => event.event.type),
     ["message_end", "agent_end", "agent_settled"]);
+});
+
+test("large events have per-session and global byte budgets; oversized events still deliver live", () => {
+  const ids: string[] = [];
+  try {
+    for (let session = 0; session < 12; session++) {
+      const sessionId = `bounded-${session}`; ids.push(sessionId);
+      for (let i = 0; i < 12; i++) notifySessionRuntimeEvent({ sessionId, event: { type: "message_update", text: "x".repeat(512 * 1024) } });
+      const events = getSessionReplayEvents(sessionId);
+      assert.ok(events.length < 12);
+      assert.ok(events.reduce((sum, event) => sum + Buffer.byteLength(event.serializedEvent!), 0) <= 4 * 1024 * 1024);
+      assert.ok(sessionEventCursor(sessionId).discardedThroughSeq > 0);
+      assert.ok(sessionReplayCacheStatus().bytes <= 32 * 1024 * 1024);
+    }
+    const sessionId = ids[0]!;
+    let liveBytes = 0;
+    const stop = onSequencedSessionEvent(event => { if (event.sessionId === sessionId) liveBytes = event.serializedEvent!.length; });
+    try { notifySessionRuntimeEvent({ sessionId, event: { type: "tool_execution_end", text: "x".repeat(5 * 1024 * 1024) } }); }
+    finally { stop(); }
+    assert.ok(liveBytes > 5 * 1024 * 1024);
+    assert.equal(getSessionReplayEvents(sessionId).length, 0);
+  } finally { for (const id of ids) clearSessionReplayEvents(id); }
+});
+
+test("event snapshots cannot retain later SDK mutations; clearing replay does not reuse sequence numbers", () => {
+  const sessionId = "immutable-replay";
+  const event = { type: "message_update", message: { text: "original" } };
+  notifySessionRuntimeEvent({ sessionId, event });
+  const before = sessionEventCursor(sessionId).latestEventSeq;
+  event.message.text = "mutated".repeat(1000);
+  assert.equal((getSessionReplayEvents(sessionId)[0]!.event.message as any).text, "original");
+  clearSessionReplayEvents(sessionId);
+  assert.equal(getSessionReplayEvents(sessionId).length, 0);
+  assert.equal(sessionEventCursor(sessionId).latestEventSeq, 0);
+  notifySessionRuntimeEvent({ sessionId, event: { type: "message_end" } });
+  assert.ok(sessionEventCursor(sessionId).latestEventSeq > before);
+  clearSessionReplayEvents(sessionId);
+});
+
+test("idle replay expires and session identifiers have a global cap", context => {
+  context.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  for (let i = 0; i < 300; i++) notifySessionRuntimeEvent({ sessionId: `ttl-${i}`, event: { type: "small" } });
+  assert.ok(sessionReplayCacheStatus().sessions <= 256);
+  context.mock.timers.tick(10 * 60_000 + 1);
+  assert.deepEqual(sessionReplayCacheStatus().sessions, 0);
+  assert.equal(sessionReplayCacheStatus().bytes, 0);
 });
 
 test("initial replay retains external file changes after settlement", () => {

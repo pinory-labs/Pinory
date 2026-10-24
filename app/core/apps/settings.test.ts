@@ -70,14 +70,14 @@ test("App configuration follows defaults, global, project and writes only scope 
   assert.equal(settings(project).apps.entries.layers.config, undefined);
 });
 
-test("project Apps have only project configuration and attached Skills follow App enablement", () => {
+test("project Apps inherit global defaults but only write project configuration and attached Skills follow App enablement", () => {
   install(process.env.PINORY_HOME!, "project-only");
   writeAppSettings(project, [{ packageId: "project-only", scope: "global", config: { display: { compact: true, title: "Global" } } }]);
   const path = install(project, "project-only", { skills: ["skills/example"] });
   mkdirSync(join(path, "skills", "example"), { recursive: true });
   writeFileSync(join(path, "skills", "example", "SKILL.md"), '---\nname: example\ndescription: fixture\n---\n');
-  assert.deepEqual(definition("project-only").config.effective, { display: { compact: false, title: "Default" } });
-  assert.deepEqual(definition("project-only").config.global, {});
+  assert.deepEqual(definition("project-only").config.effective, { display: { compact: true, title: "Global" } });
+  assert.deepEqual(definition("project-only").config.global, { display: { compact: true, title: "Global" } });
   assert.throws(() => writeAppSettings(project, [{ packageId: "project-only", scope: "global", enabled: false }]), /项目/);
   assert.ok(appSkillPaths(project).includes(join(path, "skills", "example")));
   writeAppSettings(project, [{ packageId: "project-only", scope: "project", enabled: false }]);

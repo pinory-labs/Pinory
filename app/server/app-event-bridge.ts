@@ -36,8 +36,9 @@ export function upgradeAppEvents(request: IncomingMessage, socket: Duplex, head:
         }
       });
       ws.on("pong", () => { alive = true; });
+      const detach = () => { stop?.(); stop = undefined; if (token) disconnectAppUi(token); };
       const heartbeat = setInterval(() => {
-        if (!alive) { ws.terminate(); return; }
+        if (!alive) { detach(); ws.terminate(); return; }
         try {
           if (token) getAppConnection(token);
           alive = false; ws.ping();
@@ -49,8 +50,7 @@ export function upgradeAppEvents(request: IncomingMessage, socket: Duplex, head:
       heartbeat.unref(); handshake.unref();
       ws.on("error", () => ws.close());
       ws.once("close", () => {
-        clearTimeout(handshake); clearInterval(heartbeat); stop?.();
-        if (token) disconnectAppUi(token);
+        clearTimeout(handshake); clearInterval(heartbeat); detach();
       });
     });
   } catch { socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n"); }

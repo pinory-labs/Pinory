@@ -6,6 +6,7 @@ import test from "node:test";
 import { planExtensionDataAccess } from "../../app/core/extension-data-context.ts";
 import { applyExtensionStorageBoundary } from "../../app/core/execution-policy.ts";
 import { readProjectRuntimeSettings } from "../../app/core/project-settings.ts";
+import { resourcesDir as hostResourcesDir } from "../../app/core/paths.ts";
 import { extensionDataEnvironment, extensionDataPath, mapExtensionDataDirectories, prepareExtensionDataDirectories,
   extensionDataSearchScopes, findExtensionDataRecord, requireExtensionDataDirectory, resolveExtensionDataDirectories } from "../../resources/extension-runtime/extension-data.ts";
 
@@ -23,7 +24,9 @@ test("all installation layers default to project data; App, plugin and Skill hav
       for (const kind of ["app", "plugin", "skill"] as const) {
         const expected = extensionDataPath(options.projectDir, options.id, kind);
         const data = prepareExtensionDataDirectories({ ...options, kind, installationScope });
-        assert.deepEqual(data, { project: expected, default: expected });
+        assert.deepEqual(data, { project: expected, default: expected,
+          globalDefaults: extensionDataPath(join(root, "userdata"), options.id, kind),
+          systemDefaults: extensionDataPath(options.resourcesDir, options.id, kind) });
         assert.ok(Object.isFrozen(data));
         assert.ok(existsSync(expected));
       }
@@ -38,7 +41,8 @@ test("declarations choose project before global and never use system as a writab
   const { root, options } = fixture();
   try {
     const global = extensionDataPath(join(root, "userdata"), "fixture");
-    assert.deepEqual(prepareExtensionDataDirectories({ ...options, installationScope: "global", dataScopes: ["global"] }), { global, default: global });
+    assert.deepEqual(prepareExtensionDataDirectories({ ...options, installationScope: "global", dataScopes: ["global"] }),
+      { global, default: global, systemDefaults: extensionDataPath(options.resourcesDir, "fixture") });
     assert.deepEqual(resolveExtensionDataDirectories({ ...options, installationScope: "system", dataScopes: ["system", "global", "project"] }), {
       project: extensionDataPath(options.projectDir, "fixture"), global, system: extensionDataPath(options.resourcesDir, "fixture"),
       default: extensionDataPath(options.projectDir, "fixture")
@@ -66,7 +70,8 @@ test("declared storage is assigned independently of working-directory limits and
       extensionDataScopes: ["project", "global"], extensionInstallationScope: "global", extensionAgentDir: options.agentDir,
       constraints: { roots: [] } }, { ...readProjectRuntimeSettings(options.projectDir), executionProfile: "isolated-strict" });
     assert.deepEqual(context.constraints?.roots, []);
-    assert.deepEqual(context.constraints?.extensionStorage?.data, { project, global, default: project });
+    assert.deepEqual(context.constraints?.extensionStorage?.data, { project, global, default: project,
+      systemDefaults: extensionDataPath(hostResourcesDir, "fixture") });
     const plan = planExtensionDataAccess(context.constraints!.extensionStorage!.data, "container");
     assert.equal(plan.data.global, "/pinory/data/global");
     assert.ok(plan.writableMounts.some(mount => mount.source === global));
@@ -134,6 +139,7 @@ test("worker plans mount only allocated extension data and keep system data read
     const context = applyExtensionStorageBoundary({ projectDir: options.projectDir, extensionId: "fixture",
       extensionKind: "plugin", extensionDataScopes: ["project", "global"], extensionInstallationScope: "global", extensionAgentDir: options.agentDir }, readProjectRuntimeSettings(options.projectDir));
     assert.equal(context.constraints?.roots, undefined);
-    assert.deepEqual(context.constraints?.extensionStorage?.data, { project: data.project, global: data.global, default: data.project });
+    assert.deepEqual(context.constraints?.extensionStorage?.data, { project: data.project, global: data.global, default: data.project,
+      systemDefaults: extensionDataPath(hostResourcesDir, "fixture") });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

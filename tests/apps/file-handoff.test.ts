@@ -72,6 +72,13 @@ test("App file receiving declaration must be boolean", () => {
   }]), /acceptsFiles must be a boolean/);
 });
 
+test("reference file viewers opt in explicitly; invalid modes are rejected", () => {
+  const view = { id: "viewer", label: "Viewer", entry: "ui.html", connection: "page", instanceScope: "project", acceptsFiles: true };
+  assert.equal(readAppDeclarations([{ ...view, fileOpenMode: "reference" }])[0]!.fileOpenMode, "reference");
+  assert.throws(() => readAppDeclarations([{ ...view, fileOpenMode: "execute" }]), /fileOpenMode/);
+  assert.equal(readAppDeclarations([{ ...view, acceptsFiles: false, fileOpenMode: "reference", fileTypes: [".md"] }])[0]?.acceptsFiles, false);
+});
+
 test("Apps use host authorization for project file reads and can forward browser file bytes", async () => {
   const state = fixture();
   try {
@@ -152,21 +159,26 @@ test("15 MB files survive validation and malformed or oversized bytes are reject
   } finally { state.cleanup(); }
 });
 
-test("project handoff refuses paths outside the project and outside payloads require explicit bytes", async () => {
+test("outside server copies obey host scope, and device payloads require explicit bytes", async () => {
   const state = fixture();
+  const outsideDir = mkdtempSync(join(tmpdir(), "pinory-copy-outside-"));
+  const file = join(outsideDir, "outside.txt"); writeFileSync(file, "server original");
   try {
     const source = state.get("source-project"), target = state.get("target-project");
     await assert.rejects(createFileHandoff({ projectDir: state.projectDir, source, sourceInstanceId: "source-instance",
-      targetKey: target.key, origin: "project", path: "../outside.txt", name: "outside.txt", mimeType: "text/plain" }), /path/i);
+      targetKey: target.key, origin: "project", path: file, name: "outside.txt", mimeType: "text/plain" }), /超出|denied|权限|根目录/i);
     await assert.rejects(createFileHandoff({ projectDir: state.projectDir, source: state.get("source-wide"), sourceInstanceId: "source-instance",
       targetKey: state.get("target-wide").key, origin: "outside", name: "outside.txt", mimeType: "text/plain" }), /outside|permission/i);
 
     writeProjectRuntimeSettings(state.projectDir, { directoryRestriction: "unrestricted", executionProfile: "trusted-local" });
+    const serverCopy = await createFileHandoff({ projectDir: state.projectDir, source, sourceInstanceId: "source-instance", targetKey: target.key, origin: "project", path: file, name: "outside.txt" });
+    assert.equal(Buffer.from(consumeFileHandoff(serverCopy.id, target, state.projectDir).contentBase64, "base64").toString(), "server original");
+    releaseFileHandoff(serverCopy.id, "source-instance", state.projectDir);
     const outside = await createFileHandoff({ projectDir: state.projectDir, source: state.get("source-wide"), sourceInstanceId: "source-instance",
       targetKey: state.get("target-wide").key, origin: "outside", contentBase64: Buffer.from("picked bytes").toString("base64"),
       name: "outside.txt", mimeType: "text/plain" });
     const content = consumeFileHandoff(outside.id, state.get("target-wide"), state.projectDir);
     assert.equal(Buffer.from(content.contentBase64, "base64").toString(), "picked bytes");
     assert.equal("path" in content, false);
-  } finally { state.cleanup(); }
+  } finally { state.cleanup(); rmSync(outsideDir, { recursive: true, force: true }); }
 });

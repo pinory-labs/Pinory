@@ -82,9 +82,9 @@ export type TaskRun = {
 };
 
 export type TasksConfig = {
+  backgroundWarning?: string;
   channels: Array<{ id: string; label: string }>;
   enabled: boolean;
-  tickIntervalMs: number;
   maxDuePerTick: number;
   displayTriggeredMessages: boolean;
   dryRun: boolean;

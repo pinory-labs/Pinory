@@ -7,6 +7,8 @@ export type ExtensionServiceDeclaration = {
   start: string;
   stop?: string;
   network?: "allow" | "deny";
+  mode?: "continuous" | "scheduled";
+  run?: string;
 };
 export type ExtensionServerApiDeclaration = { entry: string; handler: string };
 export type ExtensionRuntimeManifest = {

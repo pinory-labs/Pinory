@@ -2,14 +2,15 @@
   <Teleport to="body"><div v-if="request" class="platform-shade" @keydown.esc.stop="finish({status:'cancelled'})" @click.self="finish({status:'cancelled'})">
     <section class="platform-file-dialog" role="dialog" aria-modal="true" :aria-label="request.mode === 'open' ? '打开文件' : '保存文件'">
       <header><strong>{{ request.mode === 'open' ? '打开文件' : '保存文件' }}</strong><button aria-label="关闭" :disabled="busy" @click="finish({status:'cancelled'})">×</button></header>
-      <p v-if="request.mode === 'open'">从本机导入，或选择此应用获准访问的项目文件。</p><p v-else>保存到项目，或下载到当前设备。每个文件最多 15 MB。</p>
+      <p v-if="request.mode === 'open'">选择服务器原文件，或从当前设备导入内容。设备导入的内容无法直接写回设备原文件。</p><p v-else>另存到服务器，或下载到当前设备。每个文件最多 15 MB。</p>
       <div class="platform-file-actions"><label v-if="request.mode === 'open'" class="platform-file-button">从本机选择<input type="file" :accept="request.accept" :disabled="busy" @change="importFile"></label><button v-else :disabled="busy" @click="download">下载到本机</button><button :disabled="busy" @click="void list('')">浏览项目文件</button></div>
-      <div v-if="listing" class="platform-file-list"><button v-if="folder" :disabled="busy" @click="void list(folder.split('/').slice(0,-1).join('/'))">← 上一级</button><small>{{ folder || '项目根目录' }}</small>
+      <form class="platform-file-actions" @submit.prevent="void list(directoryInput)"><input v-model="directoryInput" aria-label="服务器目录" placeholder="项目相对目录或服务器绝对目录"><button :disabled="busy">前往目录</button></form>
+      <div v-if="listing" class="platform-file-list"><button v-if="folder" :disabled="busy" @click="void list(parentPath(folder))">← 上一级</button><small>{{ folder || '项目根目录' }}</small>
         <button v-for="entry in entries" :key="entry.path" :disabled="busy" @click="entry.directory ? void list(entry.path) : select(entry.path)">{{ entry.directory ? '▸ ' : '' }}{{ entry.name }}</button><small v-if="truncated">文件较多，仅列出前 1000 项，请进入具体目录。</small>
       </div>
-      <label v-if="request.mode === 'save'">项目内的文件路径<input v-model="path" placeholder="例如 documents/note.txt" :disabled="busy"></label>
+      <label v-if="request.mode === 'save'">服务器文件路径<input v-model="path" placeholder="相对项目的路径，或服务器绝对路径" :disabled="busy"></label>
       <p v-if="error" class="platform-file-error" role="alert">{{ error }}</p>
-      <footer><button :disabled="busy" @click="finish({status:'cancelled'})">取消</button><button v-if="request.mode === 'save'" :disabled="busy || !path.trim()" @click="void save()">{{ busy ? '正在保存…' : '保存到项目' }}</button></footer>
+      <footer><button :disabled="busy" @click="finish({status:'cancelled'})">取消</button><button v-if="request.mode === 'save'" :disabled="busy || !path.trim()" @click="void save()">{{ busy ? '正在保存…' : '保存文件' }}</button></footer>
     </section>
   </div></Teleport>
 </template>
@@ -19,13 +20,15 @@ import type { PlatformFile } from "../../../resources/extension-runtime/platform
 export type FileDialogRequest = { mode:"open"|"save"; file?:PlatformFile; accept?:string; resolve:(value:unknown)=>void };
 const props = defineProps<{ request?: FileDialogRequest; api:(body:Record<string,unknown>)=>Promise<any> }>();
 const busy=ref(false), error=ref(''), path=ref(''), folder=ref(''), listing=ref(false), truncated=ref(false), entries=ref<{name:string;path:string;directory:boolean}[]>([]);
+const directoryInput=ref('');
+function parentPath(path:string) { const value=path.replace(/\\/g,'/'), prefix=/^(?:[a-z]:\/|\/\/[^/]+\/[^/]+\/?|\/)/i.exec(value)?.[0]??''; const parts=value.slice(prefix.length).split('/').filter(Boolean);parts.pop();return prefix+parts.join('/'); }
 watch(()=>props.request, value=>{path.value=value?.file?.path ?? value?.file?.name ?? '';error.value='';listing.value=false;});
 function finish(value:unknown) { if (busy.value) return; props.request?.resolve(value); }
 async function list(value:string) { busy.value=true;error.value='';try {const result=await props.api({operation:'list',path:value});entries.value=result.entries;truncated.value=result.truncated;folder.value=value;listing.value=true;}catch(e){error.value=String(e instanceof Error?e.message:e);}finally{busy.value=false;} }
 async function select(value:string) { if(props.request?.mode==='save'){path.value=value;return;}busy.value=true;error.value='';try{const result=await props.api({operation:'read',path:value});props.request?.resolve({cancelled:false,file:result.file});}catch(e){error.value=String(e instanceof Error?e.message:e);}finally{busy.value=false;} }
 async function importFile(event:Event) { const file=(event.target as HTMLInputElement).files?.[0];if(!file)return;busy.value=true;try{if(file.size>15*1024*1024)throw new Error('文件不能超过 15 MB');const bytes=new Uint8Array(await file.arrayBuffer());let binary='';for(let n=0;n<bytes.length;n+=0x8000)binary+=String.fromCharCode(...bytes.subarray(n,n+0x8000));props.request?.resolve({cancelled:false,file:{name:file.name,mimeType:file.type||'application/octet-stream',size:file.size,contentBase64:btoa(binary)}});}catch(e){error.value=String(e instanceof Error?e.message:e);}finally{busy.value=false;} }
 async function save() {const file=props.request?.file;if(!file)return;busy.value=true;error.value='';try{
-  let expectedVersion=file.path===path.value?file.version:undefined;
+  let expectedVersion:string|undefined;
   // A new destination must never overwrite silently. Existing files require a version and explicit confirmation.
   if(expectedVersion===undefined){let existing:PlatformFile|undefined;try{existing=(await props.api({operation:'read',path:path.value})).file;}catch{/* Exclusive creation below still rejects existing or inaccessible files. */}if(existing){if(!window.confirm('此文件已存在，要替换它吗？'))return;expectedVersion=existing.version;}}
   props.request?.resolve(await props.api({operation:'save',path:path.value,contentBase64:file.contentBase64,expectedVersion}));

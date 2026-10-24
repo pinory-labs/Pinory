@@ -18,6 +18,8 @@ import HomeScreenGuide from "./components/HomeScreenGuide.vue";
 import AppActionsMenu from "./components/AppActionsMenu.vue";
 import AppDetailsDialog from "./components/AppDetailsDialog.vue";
 import AppShareSheet from "./components/AppShareSheet.vue";
+import LinkedText from "./components/LinkedText.vue";
+import { resolveFileLink } from "../../resources/extension-runtime/file-links";
 import ExtensionUninstallDialog from "./components/ExtensionUninstallDialog.vue";
 import type { ExtensionUninstallRequest } from "../shared/extension-uninstall";
 import ComposerPopover from "./components/ComposerPopover.vue";
@@ -224,11 +226,11 @@ type RuntimeEventPayload = {
   stage?: unknown;
   success?: unknown;
   source?: unknown;
-  agentLifecycleVersion?: unknown;
   eventSeq?: unknown;
   eventStreamId?: unknown;
   latestEventSeq?: unknown;
   replayed?: boolean;
+  replayReset?: boolean;
 };
 type StreamingState = {
   isStreaming: boolean;
@@ -245,6 +247,8 @@ type NormalizeEventMessageOptions = {
 type ExtensionDraft = {
   globalEnabled: boolean;
   projectEnabled: boolean | null;
+  globalBackgroundEnabled: boolean;
+  projectBackgroundEnabled: boolean | null;
   globalConfig: Record<string, unknown>;
   projectConfig: Record<string, unknown>;
 };
@@ -349,7 +353,7 @@ const thinkingLevelDescriptions: Record<string, string> = {
 
 export default defineComponent({
   name: "App",
-  components: { SessionTransferMenu, PlatformCenter, UserInputDialog, ExtensionConfigForm, HorizontalToolStrip, AppsLauncher, StandaloneBottomBar, DialogFrame, HomeScreenGuide, AppActionsMenu, AppDetailsDialog, AppShareSheet, ExtensionUninstallDialog, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings, VoiceControls },
+  components: { SessionTransferMenu, PlatformCenter, UserInputDialog, ExtensionConfigForm, HorizontalToolStrip, AppsLauncher, StandaloneBottomBar, DialogFrame, HomeScreenGuide, AppActionsMenu, AppDetailsDialog, AppShareSheet, LinkedText, ExtensionUninstallDialog, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings, VoiceControls },
   props: {
     initialAuthStatus: { type: Object as PropType<AuthStatus>, default: null }
   },
@@ -412,6 +416,28 @@ export default defineComponent({
       },
     });
     const appShareRequests = shallowRef<AppSharePrompt[]>([]);
+    const fileAssociations = ref<Record<string, string>>({});
+    const savedFileAssociations = ref<Record<string, string>>({});
+    const fileAssociationsLoaded = ref(false);
+    const fileAssociationCandidates = ref<Record<string, string[]>>({});
+    const fileAssociationsError = ref("");
+    const fileAssociationsDirty = computed(() => JSON.stringify(fileAssociations.value) !== JSON.stringify(savedFileAssociations.value));
+    const fileOpenError = ref("");
+    const failedDocument = shallowRef<import("../shared/apps").AppDocumentOpen>();
+    async function loadFileAssociationSettings() {
+      fileAssociationsLoaded.value = false;
+      fileAssociationsError.value = "";
+      try {
+        const response = await fetch("/api/file-associations?" + new URLSearchParams({ projectId: activeProjectId.value }), { signal: AbortSignal.timeout(20_000) });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error ?? "无法读取默认打开方式");
+        fileAssociations.value = { ...data.associations }; savedFileAssociations.value = { ...data.associations }; fileAssociationCandidates.value = data.candidates ?? {}; fileAssociationsLoaded.value = true;
+      } catch (error) { fileAssociationsError.value = String(error); }
+    }
+    function removeFileAssociation(type: string) { delete fileAssociations.value[type]; }
+    function associationApps(type: string) {
+      return apps.value.filter(app => fileAssociationCandidates.value[type]?.includes(app.key));
+    }
     const activeAppSharePrompt = computed(() => appShareRequests.value[0] ?? null);
     watch(activeProjectId, () => {
       for (const request of appShareRequests.value) request.resolve(null);
@@ -431,15 +457,66 @@ export default defineComponent({
       }
       appShareRequests.value = [...appShareRequests.value, prompt];
     }
-    function selectAppShareTarget(targetKey: string) {
+    function selectAppShareTarget(targetKey: string, remember = false) {
       const prompt = activeAppSharePrompt.value;
-      if (prompt?.targets.some(target => target.key === targetKey)) settleAppShareRequest(prompt.requestId, targetKey);
+      if (prompt?.targets.some(target => target.key === targetKey)) { if (remember) prompt.onRemember?.(targetKey); settleAppShareRequest(prompt.requestId, targetKey); }
     }
     function closeAppShare() {
       const prompt = activeAppSharePrompt.value;
       if (prompt) settleAppShareRequest(prompt.requestId, null);
     }
     function cancelAppShareRequest(requestId: string) { settleAppShareRequest(requestId, null); }
+    async function openChatFile(href: string) {
+      const project = activeProject.value;
+      if (!project) return;
+      fileOpenError.value = ""; failedDocument.value = undefined;
+      const link = resolveFileLink(href, project.path);
+      if (link.kind !== "file") { if (link.kind === "invalid") fileOpenError.value = link.message; return; }
+      const projectId = project.id;
+      try {
+        const response = await fetch("/api/attachments?" + new URLSearchParams({ operation: "inspect", projectId, path: link.path }), { signal: AbortSignal.timeout(20_000) });
+        const file = await response.json();
+        if (!response.ok) throw new Error(file.error ?? "无法打开文件");
+        if (projectId === activeProjectId.value) await openDocument({ ...file, fragment: link.fragment, line: link.line });
+      } catch (error) { if (projectId === activeProjectId.value) fileOpenError.value = error instanceof Error ? error.message : String(error); }
+    }
+    async function openDocument(file: import("../shared/apps").AppDocumentOpen, signal = AbortSignal.timeout(120_000)) {
+      const projectId = activeProjectId.value;
+      if (!projectId) throw new Error("请先选择项目");
+      if (!apps.value.length) await loadApps(projectId);
+      signal.throwIfAborted();
+      let key = !file.chooseApp && file.targets.some(target => target.key === file.defaultKey) ? file.defaultKey : undefined;
+      let remember = false;
+      if (!key) {
+        const requestId = crypto.randomUUID();
+        const cancel = () => cancelAppShareRequest(requestId);
+        signal.addEventListener("abort", cancel, { once: true });
+        try {
+          key = await new Promise<string | null>(resolve => enqueueAppShare({ requestId, sourceKey: "workspace", title: "打开方式", remember: true,
+            file, targets: file.targets, onRemember: () => { remember = true; },
+            ...(file.type === "file" ? { downloadUrl: "/api/attachments?" + new URLSearchParams({ operation: "download", projectId, path: file.path }) } : {}), resolve })) ?? undefined;
+        } finally { signal.removeEventListener("abort", cancel); }
+      }
+      signal.throwIfAborted();
+      if (!key) return { cancelled: true };
+      if (projectId !== activeProjectId.value) throw new Error("项目已切换，打开已取消");
+      const target = apps.value.find(app => app.key === key && app.enabled && app.available);
+      if (!target) throw new Error("目标应用已不可用，请重新选择打开方式");
+      try { await deliverFile(target, "document:" + crypto.randomUUID(), signal, { path: file.path, type: file.type, fragment: file.fragment, line: file.line }); }
+      catch (error) { if (projectId === activeProjectId.value) { failedDocument.value = file; fileOpenError.value = error instanceof Error ? error.message : String(error); } throw error; }
+      if (remember && projectId === activeProjectId.value) {
+        try {
+          const response = await fetch("/api/file-associations", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ patch: { [file.associationType]: key } }) });
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.error ?? "保存失败");
+        } catch (error) { fileOpenError.value = "文件已打开，但默认打开方式保存失败：" + String(error); }
+      }
+      return { cancelled: false, targetKey: key };
+    }
+    async function chooseDocumentApp() {
+      const file = failedDocument.value; fileOpenError.value = ""; failedDocument.value = undefined;
+      if (file) try { await openDocument({ ...file, chooseApp: true }); } catch { /* Shown by openDocument. */ }
+    }
     const activeAppDisplayMode = computed(() => {
       const tab = activeAppTab.value;
       if (!isMobilePlatform.value || !tab) return "inline" as const;
@@ -791,7 +868,6 @@ export default defineComponent({
     const eventStreamIds = new Map<string, string>();
     let lastEventReceivedAt = Date.now(), lastRuntimeProgressAt = Date.now();
     let reconcilingEvents: string | null = null;
-    const settledLifecycleSessions = new Set<string>();
     const lifecycleKeyBySession = new Map<string, string>();
     const finalizedLifecycleKeyBySession = new Map<string, string>();
     let runtimeViewRevision = 0;
@@ -1556,6 +1632,7 @@ export default defineComponent({
     const hasAppDraftChanges = computed(() => appPanelNeedsReload.value || apps.value.some(app => appDraftChanged(app)));
     function appDraft(app: AppDefinition): ExtensionDraft {
       return appDrafts.value[app.packageId] ?? { globalEnabled: app.globalEnabled, projectEnabled: app.projectConfigured ? app.projectEnabled : null,
+        globalBackgroundEnabled: app.globalBackgroundEnabled ?? false, projectBackgroundEnabled: app.projectBackgroundConfigured ? app.projectBackgroundEnabled ?? false : null,
         globalConfig: cloneConfig(app.config.globalEffective), projectConfig: cloneConfig(app.config.effective) };
     }
     function resetAppDrafts() {
@@ -1566,9 +1643,17 @@ export default defineComponent({
     function appDraftChanged(app: AppDefinition) {
       const draft = appDrafts.value[app.packageId];
       return Boolean(draft && (draft.globalEnabled !== app.globalEnabled || draft.projectEnabled !== (app.projectConfigured ? app.projectEnabled : null)
+        || draft.globalBackgroundEnabled !== (app.globalBackgroundEnabled ?? false) || draft.projectBackgroundEnabled !== (app.projectBackgroundConfigured ? app.projectBackgroundEnabled ?? false : null)
         || !sameJsonObject(draft.globalConfig, app.config.globalEffective) || !sameJsonObject(draft.projectConfig, app.config.effective)));
     }
     function appProjectEnabled(app: AppDefinition) { const draft = appDraft(app); return draft.projectEnabled ?? draft.globalEnabled; }
+    function appSettingEnabled(app: AppDefinition) { return appConfigScope.value === "global" ? appDraft(app).globalEnabled : appProjectEnabled(app); }
+    function appBackgroundEnabled(app: AppDefinition) { const draft = appDraft(app); return appConfigScope.value === "global" ? draft.globalBackgroundEnabled : draft.projectBackgroundEnabled ?? draft.globalBackgroundEnabled; }
+    function toggleAppBackground(app: AppDefinition) {
+      const draft = appDraft(app), key = appConfigScope.value === "global" ? "globalBackgroundEnabled" : "projectBackgroundEnabled";
+      appDrafts.value = { ...appDrafts.value, [app.packageId]: { ...draft, [key]: !appBackgroundEnabled(app) } };
+      appSaveStatus.value = "待保存";
+    }
     function toggleAppEnabled(app: AppDefinition, scope: PluginConfigScope) {
       const draft = appDraft(app);
       appDrafts.value = { ...appDrafts.value, [app.packageId]: { ...draft, [scope === "global" ? "globalEnabled" : "projectEnabled"]:
@@ -1593,16 +1678,19 @@ export default defineComponent({
     async function saveAppChanges() {
       const projectId = activeProjectId.value;
       if (!projectId || appAvailabilityBusy.value) return;
-      const patches: { packageId: string; scope: PluginConfigScope; enabled?: boolean; config?: Record<string, unknown> }[] = [];
+      const patches: { packageId: string; scope: PluginConfigScope; enabled?: boolean; backgroundEnabled?: boolean; config?: Record<string, unknown> }[] = [];
       for (const app of [...new Map(apps.value.map(app => [app.packageId, app])).values()]) {
         const draft = appDraft(app);
         for (const scope of ["global", "project"] as const) {
           if (scope === "global" && app.installationScope === "project") continue;
           const enabled = scope === "global" ? draft.globalEnabled : draft.projectEnabled;
           const currentEnabled = scope === "global" ? app.globalEnabled : app.projectConfigured ? app.projectEnabled : null;
+          const backgroundEnabled = scope === "global" ? draft.globalBackgroundEnabled : draft.projectBackgroundEnabled;
+          const currentBackground = scope === "global" ? app.globalBackgroundEnabled ?? false : app.projectBackgroundConfigured ? app.projectBackgroundEnabled ?? false : null;
           const config = scope === "global" ? draft.globalConfig : draft.projectConfig;
           const currentConfig = scope === "global" ? app.config.globalEffective : app.config.effective;
-          if (enabled !== currentEnabled || !sameJsonObject(config, currentConfig)) patches.push({ packageId: app.packageId, scope,
+          if (enabled !== currentEnabled || backgroundEnabled !== currentBackground || !sameJsonObject(config, currentConfig)) patches.push({ packageId: app.packageId, scope,
+            ...(backgroundEnabled !== null && backgroundEnabled !== currentBackground ? { backgroundEnabled } : {}),
             ...(enabled !== null && enabled !== currentEnabled ? { enabled } : {}), ...(!sameJsonObject(config, currentConfig) ? { config } : {}) });
         }
       }
@@ -2394,35 +2482,23 @@ export default defineComponent({
         projectFiles.value = bootstrapMatchesProject ? data.files : [];
         activeSessionId.value = bootstrapMatchesProject ? data.sessions[0]?.id ?? "" : "";
         applyMessagePage({ messages: [], total: 0, limit: 0, hasMoreBefore: false });
-        // The session is needed for the first screen. App discovery and Git
-        // review are side-panel data, so they must not hold that screen while
-        // a large project directory or repository is being scanned.
-        if (intendedLaunch) await loadApps(initialProjectId);
-        else void loadApps(initialProjectId);
-        await loadInitialProjectDetails(initialProjectId, bootstrapMatchesProject);
+        const catalog = loadApps(initialProjectId);
+        // Menus and Apps do not depend on the selected conversation. Start
+        // their requests before reading history or preparing an Agent runtime.
+        const menus = Promise.allSettled([loadResources(), loadSkills(), loadConfigSummary(), loadPromptFiles()]);
+        const composer = Promise.allSettled([loadModels(), loadModelsConfig()]);
+        const details = loadInitialProjectDetails(initialProjectId, bootstrapMatchesProject);
+        if (intendedLaunch) { await catalog; await openPlatformApp(intendedLaunch); }
+        await details;
+        if (activeProjectId.value !== initialProjectId) return;
         enterBlankSessionIfEmptyProject();
-        if (intendedLaunch) await openPlatformApp(intendedLaunch);
         notice.value = data.health.ok
           ? `已连接 PiAgent ${data.health.piVersion ?? ""}，数据目录：${data.health.agentDir}`
           : `PiAgent 状态：${data.health.status}`;
-        // Models and runtime state are needed to send the first prompt. The
-        // extension catalogs and prompt library are read-only side-panel data;
-        // load them after the first screen is available so startup is not
-        // blocked by scanning every installed App/Skill.
-        await Promise.all([loadModels(), loadModelsConfig(), loadRuntimeState()]);
-        window.setTimeout(() => {
-          void Promise.all([
-            bootstrapMatchesProject ? refreshGitReview(initialProjectId) : Promise.resolve(),
-            loadResources(),
-            loadSkills(),
-            loadConfigSummary(),
-            loadPromptFiles(),
-            loadTools()
-          ]).catch(() => {
-            // Catalog refresh errors are shown when the relevant panel opens;
-            // they must not delay the initial workspace.
-          });
-        }, 0);
+        void menus;
+        void composer;
+        void loadRuntimeState().then(() => loadTools()).catch(() => {});
+        if (bootstrapMatchesProject) void refreshGitReview(initialProjectId);
       } catch (error) {
         notice.value = `初始化失败：${error instanceof Error ? error.message : String(error)}`;
       }
@@ -2431,7 +2507,7 @@ export default defineComponent({
     async function loadInitialProjectDetails(projectId: string, bootstrapMatchesProject: boolean) {
       if (!projectId) return;
       if (!bootstrapMatchesProject) {
-        await loadProjectDetails(projectId);
+        await loadProjectDetails(projectId, true);
         return;
       }
       if (!isBlankSession.value) {
@@ -2443,7 +2519,7 @@ export default defineComponent({
       }
     }
 
-    async function loadProjectDetails(projectId: string) {
+    async function loadProjectDetails(projectId: string, backgroundMessages = false) {
       if (!projectId) return;
       const requestViewRevision = runtimeViewRevision;
       void refreshGitReview(projectId);
@@ -2454,7 +2530,8 @@ export default defineComponent({
         enterBlankSession();
       }
       if (!isBlankSession.value) {
-        await loadMessages(targetSession, { viewRevision: requestViewRevision });
+        if (backgroundMessages) loadMessagesInBackground(targetSession);
+        else await loadMessages(targetSession, { viewRevision: requestViewRevision });
       }
       await filesPromise;
     }
@@ -2650,6 +2727,7 @@ export default defineComponent({
 
     function loadMessagesInBackground(session?: Session) {
       cancelBackgroundMessageLoad();
+      if (isMobileLayout.value && activeAppTab.value) return;
       const sessionId = session?.id ?? activeSessionId.value;
       if (!sessionId) return;
       const loadToken = backgroundMessageLoadToken;
@@ -4156,22 +4234,9 @@ export default defineComponent({
           break;
         case "agent_end": {
           appendLatestAgentEndMessage(data.messages);
-          if (settledLifecycleSessions.has(sessionId)) break;
-          const lifecycleKey = lifecycleKeyBySession.get(sessionId) ?? `${sessionId}:terminal`;
-          if (finalizedLifecycleKeyBySession.get(sessionId) === lifecycleKey) break;
-          finalizedLifecycleKeyBySession.set(sessionId, lifecycleKey);
-          const minimumMessageCount = Math.max(messageWindowTotal.value, messages.value.length);
-          const fallbackMessages = [...messages.value];
-          agentPhase.value = null;
-          finishTurnPlanDisplay();
-          endStreamingDisplay();
-          settleGenerationStop();
-          void refreshRuntimeAfterAgentEnd(minimumMessageCount, fallbackMessages, sessionId, runtimeViewRevision);
-          void refreshGitReview();
           break;
         }
         case "agent_settled": {
-          if (!settledLifecycleSessions.has(sessionId)) break;
           const lifecycleKey = lifecycleKeyBySession.get(sessionId) ?? `${sessionId}:terminal`;
           if (finalizedLifecycleKeyBySession.get(sessionId) === lifecycleKey) break;
           finalizedLifecycleKeyBySession.set(sessionId, lifecycleKey);
@@ -4339,18 +4404,13 @@ export default defineComponent({
       if (data.type === "connected") {
         if (typeof data.eventStreamId === "string") {
           const previous = eventStreamIds.get(sessionId);
-          if (previous && previous !== data.eventStreamId || typeof data.latestEventSeq === "number" && (lastEventSeqBySession.get(sessionId) ?? 0) > data.latestEventSeq) {
+          if (data.replayReset || previous && previous !== data.eventStreamId || typeof data.latestEventSeq === "number" && (lastEventSeqBySession.get(sessionId) ?? 0) > data.latestEventSeq) {
             lastEventSeqBySession.set(sessionId, 0);
             lifecycleKeyBySession.delete(sessionId); finalizedLifecycleKeyBySession.delete(sessionId);
           }
           eventStreamIds.set(sessionId, data.eventStreamId);
         }
         if (!lastEventSeqBySession.has(sessionId)) lastEventSeqBySession.set(sessionId, 0);
-        if (data.agentLifecycleVersion === 2) {
-          settledLifecycleSessions.add(sessionId);
-        } else {
-          settledLifecycleSessions.delete(sessionId);
-        }
         return false;
       }
       if (data.type === "heartbeat") return false;
@@ -5516,6 +5576,8 @@ export default defineComponent({
         });
       } else if (dialog === "settings") {
         void loadConfigSummary();
+        void loadApps();
+        void loadFileAssociationSettings();
       }
     }
 
@@ -6871,7 +6933,21 @@ export default defineComponent({
       if (!activeProjectId.value || isSavingExecutionPolicy.value) return;
       const projectId = activeProjectId.value;
       isSavingExecutionPolicy.value = true;
+      fileAssociationsError.value = "";
       try {
+        if (fileAssociationsLoaded.value) {
+          const patch: Record<string, string | null> = {};
+          for (const type of new Set([...Object.keys(savedFileAssociations.value), ...Object.keys(fileAssociations.value)])) {
+            if (savedFileAssociations.value[type] !== fileAssociations.value[type]) patch[type] = fileAssociations.value[type] ?? null;
+          }
+          if (Object.keys(patch).length) {
+            const saved = await fetch("/api/file-associations", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ patch }) });
+            const result = await saved.json();
+            if (!saved.ok) throw new Error(result.error ?? "默认打开方式保存失败");
+            savedFileAssociations.value = { ...result.associations }; fileAssociations.value = { ...result.associations };
+          }
+        }
+        if (!executionPolicyDirty.value) return;
         const response = await fetch("/api/project-runtime-settings", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
@@ -6898,7 +6974,7 @@ export default defineComponent({
         }
         notice.value = "当前项目的设置已保存。";
       } catch (error) {
-        if (projectId === activeProjectId.value) notice.value = `AI 操作权限保存失败：${error instanceof Error ? error.message : String(error)}`;
+        if (projectId === activeProjectId.value) fileAssociationsError.value = `设置保存失败：${error instanceof Error ? error.message : String(error)}`;
       } finally {
         isSavingExecutionPolicy.value = false;
       }
@@ -7113,6 +7189,8 @@ export default defineComponent({
         next[resource.path] = {
           globalEnabled: resource.globalEnabled ?? false,
           projectEnabled: resource.projectConfigured ? resource.projectEnabled ?? false : null,
+          globalBackgroundEnabled: resource.globalBackgroundEnabled ?? false,
+          projectBackgroundEnabled: resource.projectBackgroundConfigured ? resource.projectBackgroundEnabled ?? false : null,
           globalConfig: cloneConfig(resource.config?.globalEffective ?? resource.config?.global ?? {}),
           projectConfig: cloneConfig(resource.config?.effective ?? resource.config?.project ?? {})
         };
@@ -7129,6 +7207,8 @@ export default defineComponent({
       return extensionDrafts.value[resource.path] ?? {
         globalEnabled: resource.globalEnabled ?? false,
         projectEnabled: resource.projectConfigured ? resource.projectEnabled ?? false : null,
+        globalBackgroundEnabled: resource.globalBackgroundEnabled ?? false,
+        projectBackgroundEnabled: resource.projectBackgroundConfigured ? resource.projectBackgroundEnabled ?? false : null,
         globalConfig: cloneConfig(resource.config?.globalEffective ?? resource.config?.global ?? {}),
         projectConfig: cloneConfig(resource.config?.effective ?? resource.config?.project ?? {})
       };
@@ -7139,12 +7219,24 @@ export default defineComponent({
       const originalProjectEnabled = resource.projectConfigured ? resource.projectEnabled ?? false : null;
       return (extensionCanUseGlobalScope(resource) && draft.globalEnabled !== (resource.globalEnabled ?? false)) ||
         draft.projectEnabled !== originalProjectEnabled ||
+        draft.globalBackgroundEnabled !== (resource.globalBackgroundEnabled ?? false) ||
+        draft.projectBackgroundEnabled !== (resource.projectBackgroundConfigured ? resource.projectBackgroundEnabled ?? false : null) ||
         (extensionCanUseGlobalScope(resource) && !sameJsonObject(draft.globalConfig, resource.config?.globalEffective ?? resource.config?.global ?? {})) ||
         !sameJsonObject(draft.projectConfig, resource.config?.effective ?? resource.config?.project ?? {});
     }
 
     function extensionGlobalEnabled(resource: ResourceItem) {
       return extensionDraft(resource).globalEnabled;
+    }
+    function extensionHasBackground(resource: ResourceItem) { return Object.keys(resource.manifest?.projectServices ?? {}).length > 0; }
+    function extensionSettingEnabled(resource: ResourceItem) { return extensionConfigScopeFor(resource) === "global" ? extensionGlobalEnabled(resource) : extensionEffectiveEnabled(resource); }
+    function extensionBackgroundEnabled(resource: ResourceItem) {
+      const draft = extensionDraft(resource);
+      return extensionConfigScopeFor(resource) === "global" ? draft.globalBackgroundEnabled : draft.projectBackgroundEnabled ?? draft.globalBackgroundEnabled;
+    }
+    function toggleExtensionBackground(resource: ResourceItem) {
+      const draft = extensionDraft(resource), key = extensionConfigScopeFor(resource) === "global" ? "globalBackgroundEnabled" : "projectBackgroundEnabled";
+      extensionDrafts.value = { ...extensionDrafts.value, [resource.path]: { ...draft, [key]: !extensionBackgroundEnabled(resource) } };
     }
 
     function extensionProjectEnabled(resource: ResourceItem) {
@@ -7291,6 +7383,13 @@ export default defineComponent({
           }
           return result;
         });
+        const backgroundChanges = extensionResources.value.flatMap(resource => {
+          if (!extensionHasBackground(resource)) return [];
+          const draft = extensionDraft(resource), result: Array<{ path: string; targetScope: PluginConfigScope; backgroundEnabled: boolean }> = [];
+          if (extensionCanUseGlobalScope(resource) && draft.globalBackgroundEnabled !== (resource.globalBackgroundEnabled ?? false)) result.push({ path: resource.path, targetScope: "global", backgroundEnabled: draft.globalBackgroundEnabled });
+          if (draft.projectBackgroundEnabled !== null && draft.projectBackgroundEnabled !== (resource.projectBackgroundConfigured ? resource.projectBackgroundEnabled ?? false : null)) result.push({ path: resource.path, targetScope: "project", backgroundEnabled: draft.projectBackgroundEnabled });
+          return result;
+        });
         const response = await fetch("/api/extensions", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
@@ -7298,6 +7397,7 @@ export default defineComponent({
             projectId: activeProjectId.value,
             changes,
             configPatches,
+            backgroundChanges,
             reload: extensionPanelNeedsReload.value
           })
         });
@@ -8130,7 +8230,7 @@ export default defineComponent({
     });
 
     return {
-      uninstallApp, appDraft, appProjectEnabled, toggleAppEnabled, appConfigScope, appAdvancedOpen, visibleAppFields, selectedAppFields, hiddenAppFieldCount, hasAppDraftChanges, appSaveStatus, appConfigPanelUrl, updateAppConfigFieldValue, saveAppChanges,
+      uninstallApp, appDraft, appProjectEnabled, appSettingEnabled, appBackgroundEnabled, toggleAppBackground, toggleAppEnabled, appConfigScope, appAdvancedOpen, visibleAppFields, selectedAppFields, hiddenAppFieldCount, hasAppDraftChanges, appSaveStatus, appConfigPanelUrl, updateAppConfigFieldValue, saveAppChanges,
       extensionTab, selectedApp, selectExtensionTab, selectApp, appAvailabilityBusy,
       appDirty, closeConfirmAppKey, appConfirmAction, appBusy, openingAppKey, appDetails, navigateApp, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, isAppDrawerMode,
       isMobileAppImmersive, handleAppDisplayModeRequest, openImmersiveAppChat, isImmersiveAppMenuOpen, setImmersiveAppMenuOpen, isImmersiveAppOverlayOpen, handleImmersiveAppBack,
@@ -8186,6 +8286,10 @@ export default defineComponent({
       openApp,
       openAppFileHandoff,
       activeAppSharePrompt,
+      openChatFile,
+      fileAssociations, fileAssociationsLoaded, fileAssociationsError, fileAssociationsDirty, removeFileAssociation, associationApps,
+      fileOpenError, failedDocument, chooseDocumentApp,
+      openDocument,
       enqueueAppShare,
       cancelAppShareRequest,
       selectAppShareTarget,
@@ -8514,6 +8618,7 @@ export default defineComponent({
       previewResourceImport,
       applyResourceImport,
       toggleExtensionResource,
+      extensionHasBackground, extensionSettingEnabled, extensionBackgroundEnabled, toggleExtensionBackground,
       saveExtensionChanges,
       extensionGlobalEnabled,
       extensionProjectEnabled,

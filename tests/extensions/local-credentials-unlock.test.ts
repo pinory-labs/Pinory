@@ -86,6 +86,6 @@ test("native credential tools wait for the generic Provider dialog and unlock on
         assert.deepEqual(unlocks.listPending(project.id),[]);
       } finally { unlocks.cancelProvider(); await registry.invalidate(); }
     `], { encoding: "utf8", cwd: project, timeout: 30_000, env: { ...process.env, PINORY_HOME: join(root, "home"), PINORY_RUNTIME_HOME: join(root, "runtime"), PINORY_CACHE_DIR: join(root, "cache") } });
-    assert.equal(child.status, 0, child.stderr);
+    assert.equal(child.status, 0, JSON.stringify({ error: child.error?.message, signal: child.signal, stdout: child.stdout, stderr: child.stderr }));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

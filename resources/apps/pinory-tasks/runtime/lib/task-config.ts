@@ -100,7 +100,6 @@ export type UiTaskItem = {
 export type UiTasksConfig = {
   channels: Array<{ id: string; label: string }>;
   enabled: boolean;
-  tickIntervalMs: number;
   maxDuePerTick: number;
   displayTriggeredMessages: boolean;
   dryRun: boolean;
@@ -143,7 +142,6 @@ export function readPiTasksConfig(projectDir: string): UiTasksConfig {
   return {
     channels: availableChannels(normalizedProjectDir),
     enabled: config.enabled,
-    tickIntervalMs: config.tickIntervalMs,
     maxDuePerTick: config.maxDuePerTick,
     displayTriggeredMessages: config.displayTriggeredMessages,
     dryRun: config.dryRun,

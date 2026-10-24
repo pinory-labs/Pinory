@@ -303,7 +303,7 @@ export function useAppWorkspace(options: {
   }
   function showAppErrorDetails() { appDetails.value = { error: appCatalogError.value || appError.value }; }
 
-  async function deliverFile(app: AppDefinition, handoffId: string, signal: AbortSignal) {
+  async function deliverFile(app: AppDefinition, handoffId: string, signal: AbortSignal, document?: import("../../shared/apps.ts").AppFileDelivery["document"]) {
     const revision = projectRevision;
     signal.throwIfAborted();
     if (!await openApp(app) || revision !== projectRevision) throw new Error(appError.value || "无法打开目标应用");
@@ -313,7 +313,7 @@ export function useAppWorkspace(options: {
     await new Promise<void>((resolve, reject) => {
       const controller = new AbortController();
       let settled = false;
-      const delivery = { handoffId, signal: controller.signal, complete(error?: Error) {
+      const delivery = { handoffId, document, signal: controller.signal, complete(error?: Error) {
         if (settled) return;
         settled = true;
         clearTimeout(timer);

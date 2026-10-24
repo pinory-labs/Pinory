@@ -17,9 +17,9 @@ export function embedText(text: string): number[] {
   return normalizeVector(vector);
 }
 
-export async function embedTexts(config: LoadedKnowledgeConfig, texts: string[]): Promise<number[][]> {
+export async function embedTexts(config: LoadedKnowledgeConfig, texts: string[], signal?: AbortSignal): Promise<number[][]> {
   if (shouldUseModelEmbedding(config)) {
-    return embedTextsWithConfiguredModel(config, texts);
+    return embedTextsWithConfiguredModel(config, texts, signal);
   }
   return texts.map((text) => embedText(text));
 }

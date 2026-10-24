@@ -12,6 +12,7 @@ await build({
   entryPoints: {
     "server/server": "app/server/server.ts",
     "server/channel-worker": "app/core/channel/worker.ts",
+    "server/background-store": "app/core/extension-background-store-worker.ts",
     "server/readiness-check": "scripts/wait-pinory-server.mjs",
     "pi-extensions/directory-guard/index": "app/core/pi-extensions/directory-guard/index.ts",
     "pi-extensions/mcp-bridge/index": "app/core/pi-extensions/mcp-bridge/index.ts",

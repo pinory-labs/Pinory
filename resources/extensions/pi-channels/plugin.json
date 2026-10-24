@@ -6,9 +6,17 @@
   "lifecycle": "project",
   "projectServices": {
     "listener": {
+      "mode": "continuous",
       "entry": "./index.ts",
       "start": "startPiChannelsProject",
       "stop": "stopPiChannelsProject",
+      "network": "allow"
+    },
+    "inbound": {
+      "mode": "scheduled",
+      "entry": "./index.ts",
+      "start": "registerChannelInbox",
+      "run": "runChannelInbound",
       "network": "allow"
     }
   },

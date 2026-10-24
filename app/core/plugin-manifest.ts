@@ -2,7 +2,6 @@ import { assertAppMcpConfig } from "../shared/mcp-policy.ts";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { agentDir } from "./paths.ts";
-import { extensionInstallations } from "./extension-installations.ts";
 import { isSameOrInsideDirectory } from "./path-utils.ts";
 import type {
   JsonValue,
@@ -58,7 +57,7 @@ export function parseExtensionManifest(raw: SettingsRecord, rootPath: string, ki
   if (raw.lifecycle !== undefined && !["static", "lazy", "project"].includes(String(raw.lifecycle))) throw new Error("Invalid extension lifecycle");
   const id = readNonEmptyString(raw.id) ?? basename(rootPath);
   const manifestPath = join(rootPath, kind === "app" ? "app.json" : "plugin.json");
-  return {
+  const manifest: UiExtensionManifest = {
       id,
       name: readNonEmptyString(raw.name),
       description: readNonEmptyString(raw.description),
@@ -78,7 +77,7 @@ export function parseExtensionManifest(raw: SettingsRecord, rootPath: string, ki
           ? ["./index.ts"]
           : existsSync(join(rootPath, "index.js")) ? ["./index.js"] : [],
       projectServices: readProjectServices(raw.projectServices),
-      serverApis: readServerApis(raw.serverApis),
+      serverApis: readServerApis(raw.serverApis, kind),
       configPanel: readPluginConfigPanel(raw.configPanel),
       uiPanels: readPluginPanels(raw.uiPanels),
       secrets: readPluginSecrets(raw.secrets),
@@ -92,6 +91,10 @@ export function parseExtensionManifest(raw: SettingsRecord, rootPath: string, ki
       configSchema: toJsonValue(raw.configSchema),
       uiHints: readUiHints(raw.uiHints)
     };
+  for (const server of Object.values(manifest.mcp?.servers ?? {})) if (server.adapter && manifest.serverApis[server.adapter.api]?.transport !== "http") {
+    throw new Error("MCP adapter must reference a declared HTTP serverApi");
+  }
+  return manifest;
 }
 
 export function readPluginManifest(extensionPath: string): UiExtensionManifest {
@@ -230,7 +233,7 @@ function readPluginSecretProvider(value: unknown): UiPluginSecretProvider | unde
 }
 
 export function readPluginConfigState(projectDir: string, pluginId: string, manifest?: UiExtensionManifest, agentDirPath = agentDir): UiExtensionConfigState {
-  return readExtensionConfigState(projectDir, agentDirPath, "plugins", pluginId, manifest?.configSchema, hasProjectPlugin(projectDir, agentDirPath, pluginId));
+  return readExtensionConfigState(projectDir, agentDirPath, "plugins", pluginId, manifest?.configSchema);
 }
 
 export function setPluginEnabled(settings: SettingsRecord, pluginId: string, enabled: boolean): void {
@@ -248,7 +251,7 @@ export function isExtensionAllowedByPluginSettings(cwd: string, agentDirPath: st
 }
 
 export function readPluginEnableState(cwd: string, agentDirPath: string, pluginId: string): PluginEnableState {
-  const globalEnabled = hasProjectPlugin(cwd, agentDirPath, pluginId) ? undefined : readPluginEnabled(readSettingsRecord(join(agentDirPath, "settings.json")), pluginId);
+  const globalEnabled = readPluginEnabled(readSettingsRecord(join(agentDirPath, "settings.json")), pluginId);
   const projectEnabled = readPluginEnabled(readSettingsRecord(join(cwd, ".pi", "settings.json")), pluginId);
   const loadEnabled = projectEnabled !== undefined ? projectEnabled : globalEnabled === true;
   return {
@@ -258,13 +261,6 @@ export function readPluginEnableState(cwd: string, agentDirPath: string, pluginI
     globalConfigured: globalEnabled !== undefined,
     projectConfigured: projectEnabled !== undefined
   };
-}
-
-function hasProjectPlugin(cwd: string, agentDirPath: string, id: string): boolean {
-  return extensionInstallations(cwd, agentDirPath, "plugin").some(resource => {
-    if (resource.scope !== "project") return false;
-    try { return readPluginManifest(resource.path).id === id; } catch { return false; }
-  });
 }
 
 export function readPluginSkillPaths(extensionPath: string): string[] {
@@ -448,23 +444,39 @@ function readProjectServices(value: unknown): Record<string, UiExtensionProjectS
     if (!normalizedServiceId || !isRecord(rawService)) continue;
     const entry = readNonEmptyString(rawService.entry);
     const start = readNonEmptyString(rawService.start);
+    if (rawService.mode !== undefined && !["continuous", "scheduled"].includes(String(rawService.mode))) throw new Error("Invalid project service mode");
+    if (rawService.mode === "scheduled" && !readNonEmptyString(rawService.run)) throw new Error("Scheduled services require a run handler");
     if (!entry || !start) continue;
     result[normalizedServiceId] = {
       entry,
       start,
       stop: readNonEmptyString(rawService.stop),
+      ...(rawService.mode ? { mode: rawService.mode as "continuous" | "scheduled" } : {}),
+      ...(rawService.mode === "scheduled" ? { run: readNonEmptyString(rawService.run) } : {}),
       ...(rawService.network === "allow" || rawService.network === "deny" ? { network: rawService.network } : {})
     };
   }
   return result;
 }
 
-function readServerApis(value: unknown): Record<string, UiExtensionServerApi> {
+function readServerApis(value: unknown, kind: "app" | "plugin"): Record<string, UiExtensionServerApi> {
   if (!isRecord(value)) return {};
   const result: Record<string, UiExtensionServerApi> = {};
   for (const [apiId, rawApi] of Object.entries(value)) {
     const normalizedApiId = normalizeServiceId(apiId);
     if (!normalizedApiId || !isRecord(rawApi)) continue;
+    if (rawApi.process !== undefined) {
+      const item = rawApi.process;
+      if (!isRecord(item) || !readNonEmptyString(item.command) || rawApi.entry || rawApi.handler || rawApi.transport !== "http"
+        || Object.keys(item).some(key => !["command", "args", "env", "environment", "readyTimeoutMs"].includes(key))
+        || item.args !== undefined && (!Array.isArray(item.args) || item.args.some(arg => typeof arg !== "string"))
+        || item.env !== undefined && (!isRecord(item.env) || Object.values(item.env).some(value => typeof value !== "string"))
+        || item.readyTimeoutMs !== undefined && (!Number.isSafeInteger(item.readyTimeoutMs) || Number(item.readyTimeoutMs) < 100 || Number(item.readyTimeoutMs) > 300000)) throw new Error("Invalid HTTP process backend: " + apiId);
+      result[normalizedApiId] = { entry: kind === "app" ? "app.json" : "plugin.json", handler: "", transport: "http",
+        process: { command: String(item.command), args: readStringArray(item.args), env: readStringRecord(item.env),
+          environment: readRuntimeEnvironment(item.environment), readyTimeoutMs: item.readyTimeoutMs as number | undefined } };
+      continue;
+    }
     const entry = readNonEmptyString(rawApi.entry);
     const handler = readNonEmptyString(rawApi.handler);
     if (!entry || !handler) continue;
@@ -500,6 +512,21 @@ function readMcpServerConfig(raw: SettingsRecord, kind: "app" | "plugin"): UiMcp
   if (!transport) return undefined;
   const protocolVersion = readNonEmptyString(raw.protocolVersion);
   if (kind === "app") assertAppMcpConfig({ transport, protocolVersion });
+  if (raw.adapter !== undefined) {
+    const adapter = raw.adapter;
+    if (transport !== "streamable-http" || protocolVersion !== "2026-07-28" || raw.entry || raw.command || raw.url || !isRecord(adapter)
+      || !readNonEmptyString(adapter.api) || !Array.isArray(adapter.tools) || adapter.tools.length > 128
+      || Object.keys(adapter).some(key => !["api", "tools"].includes(key))) throw new Error("Invalid MCP business adapter");
+    const names = new Set<string>();
+    const tools = adapter.tools.map((tool: unknown) => {
+      if (!isRecord(tool) || !readNonEmptyString(tool.name) || names.has(String(tool.name)) || !isRecord(tool.inputSchema)
+        || typeof tool.path !== "string" || !/^\/(?!\/)/.test(tool.path) || /[?#\\\r\n]/.test(tool.path) || tool.path.split("/").includes("..")) throw new Error("Invalid MCP adapter tool");
+      names.add(String(tool.name));
+      return { ...readMcpTools([tool])![0]!, path: tool.path };
+    });
+    return { transport, protocolVersion, adapter: { api: String(adapter.api), tools }, tools, toolLoading: readMcpToolLoading(raw.toolLoading),
+      connectionTimeoutMs: readMcpTimeoutMs(raw.connectionTimeoutMs), requestTimeoutMs: readMcpTimeoutMs(raw.requestTimeoutMs) };
+  }
   if (raw.entry !== undefined) {
     if (transport !== "streamable-http" || protocolVersion !== "2026-07-28" || !readNonEmptyString(raw.entry) || !readNonEmptyString(raw.handler) || raw.url || raw.command) throw new Error("Package MCP handler requires 2026-07-28 Streamable HTTP, entry and handler");
     return { transport, protocolVersion: protocolVersion as UiMcpServerConfig["protocolVersion"], entry: String(raw.entry), handler: String(raw.handler),
@@ -552,17 +579,32 @@ export function readRuntimeEnvironment(raw: unknown): UiMcpServerConfig["environ
   if (raw === undefined) return undefined;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("environment must be an object");
   const value = raw as Record<string, unknown>;
-  if (Object.keys(value).some(key => !["language", "version", "executable", "dependencies"].includes(key))) throw new Error("Unknown environment declaration field");
-  if (value.language !== "node" && value.language !== "python") throw new Error("environment.language must be node or python; native binaries use command directly");
+  if (Object.keys(value).some(key => !["language", "version", "executable", "dependencies", "distribution", "probeArgs", "target"].includes(key))) throw new Error("Unknown environment declaration field");
+  if (typeof value.language !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(value.language)) throw new Error("Invalid environment.language identifier");
   if (value.version !== undefined && (typeof value.version !== "string" || !/^(?:>=|\^|~|=)?\d+(?:\.\d+){0,2}$/.test(value.version))) throw new Error("Invalid environment.version");
   if (value.executable !== undefined && (typeof value.executable !== "string" || !value.executable.trim())) throw new Error("Invalid environment.executable");
+  if (value.probeArgs !== undefined && (!Array.isArray(value.probeArgs) || value.probeArgs.length > 16 || value.probeArgs.some(item => typeof item !== "string"))) throw new Error("Invalid environment.probeArgs");
+  if (value.target !== undefined && (value.language !== "rust" || typeof value.target !== "string" || !/^[a-zA-Z0-9_.-]{1,100}$/.test(value.target))) throw new Error("environment.target currently requires a Rust target triple");
+  if (value.distribution !== undefined) {
+    const distribution = value.distribution;
+    if (!isRecord(distribution) || !/^\d+\.\d+\.\d+$/.test(String(distribution.version)) || !isRecord(distribution.platforms)
+      || Object.keys(distribution).some(key => !["version", "platforms"].includes(key))) throw new Error("Invalid environment.distribution");
+    for (const [platform, item] of Object.entries(distribution.platforms)) {
+      if (!/^(win32|linux|darwin)-(x64|arm64)$/.test(platform) || !isRecord(item) || typeof item.url !== "string" || !/^https:\/\//.test(item.url) || !/^[a-f0-9]{64}$/.test(String(item.sha256))
+        || typeof item.executable !== "string" || !item.executable || Object.keys(item).some(key => !["url", "sha256", "executable", "root"].includes(key))) throw new Error("Invalid environment distribution asset");
+      for (const path of [item.executable, item.root].filter(path => path !== undefined)) if (typeof path !== "string" || !path || /^(?:[a-z]:|[\\/])/i.test(path) || path.split(/[\\/]/).includes("..")) throw new Error("Distribution path escaped its archive");
+    }
+  }
   let dependencies: { lockFile: string } | undefined;
   if (value.dependencies !== undefined) {
+    if (!["node", "python"].includes(value.language)) throw new Error("environment.dependencies currently supports Node/Python only");
     const dependency = value.dependencies as Record<string, unknown>;
     if (!dependency || typeof dependency !== "object" || Object.keys(dependency).some(key => key !== "lockFile") || typeof dependency.lockFile !== "string" || !dependency.lockFile || /^(?:[a-z]:|[\\/])/i.test(dependency.lockFile) || dependency.lockFile.split(/[\\/]/).includes("..")) throw new Error("environment.dependencies.lockFile must be a package-relative lock file");
     dependencies = { lockFile: dependency.lockFile };
   }
-  return { language: value.language, version: value.version as string | undefined, executable: value.executable as string | undefined, dependencies };
+  return { language: value.language, version: value.version as string | undefined, executable: value.executable as string | undefined, dependencies,
+    distribution: value.distribution as import("../../resources/extension-runtime/runtime-manager.mjs").RuntimeDistribution | undefined,
+    probeArgs: value.probeArgs as string[] | undefined, target: value.target as string | undefined };
 }
 
 function readMcpToolLoading(value: unknown): UiMcpServerConfig["toolLoading"] {

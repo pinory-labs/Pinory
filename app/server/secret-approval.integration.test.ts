@@ -105,7 +105,9 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
     const path = `/api/secrets/pending/${username.request.id}`;
     const detail = await api(`${path}?projectId=${ready.projectId}`);
     assert.match(detail.headers.get("cache-control") ?? "", /no-store/);
-    assert.deepEqual((await detail.json()).providerStatus, { requiresUnlock: true, label: "项目凭据保险库" });
+    const detailValue = await detail.json();
+    assert.equal(detail.status, 200, JSON.stringify(detailValue));
+    assert.deepEqual(detailValue.providerStatus, { requiresUnlock: true, label: "项目凭据保险库" });
     for (const password of [undefined, "incorrect password"]) {
       assert.equal((await api(`${path}/confirm`, { projectId: ready.projectId, password })).status, 400);
       assert.equal((await (await api(`/api/secrets/pending?projectId=${ready.projectId}`)).json()).requests.length, 1);

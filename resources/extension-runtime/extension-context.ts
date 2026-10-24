@@ -16,7 +16,8 @@ export function getExtensionDataDirectories(id: string, projectDir = process.env
     }
     return Object.freeze(Object.fromEntries([
       ["default", process.env.PINORY_DATA_DIR], ["project", process.env.PINORY_PROJECT_DATA_DIR],
-      ["global", process.env.PINORY_GLOBAL_DATA_DIR], ["system", process.env.PINORY_SYSTEM_DATA_DIR]
+      ["global", process.env.PINORY_GLOBAL_DATA_DIR], ["system", process.env.PINORY_SYSTEM_DATA_DIR],
+      ["globalDefaults", process.env.PINORY_GLOBAL_DEFAULTS_DIR], ["systemDefaults", process.env.PINORY_SYSTEM_DEFAULTS_DIR]
     ].filter(([, value]) => Boolean(value))));
   }
   // Standalone tools/tests can explicitly supply their owner and declaration.

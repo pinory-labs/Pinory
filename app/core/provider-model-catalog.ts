@@ -4,6 +4,8 @@ import type { MediaModelCapabilities } from "../shared/media-capabilities.ts";
 import { parseChatModelMetadata, type ChatModelMetadata } from "../shared/chat-model-capabilities.ts";
 import { cacheModelCatalog, readCachedModelCatalog, type ModelCatalog } from './model-catalog-cache.ts';
 import { resolveChatModelMetadata } from './chat-model-metadata.ts';
+import { personalizeOpenRouterCatalog } from '@earendil-works/pi-ai/providers/openrouter';
+import { isModelType, type Model } from '@earendil-works/pi-ai';
 
 export type ProviderModelCatalog = ModelCatalog & { modelCapabilities: Record<string, MediaModelCapabilities> };
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -63,6 +65,31 @@ export async function fetchChatModelCatalog(baseUrl: string, apiKey: string, api
     if (cached) return { ...cached, chatModelMetadata: Object.fromEntries(cached.models.map(id => [id,
       resolveChatModelMetadata({ baseUrl, api }, id, { ...cached.chatModelMetadata?.[id], source: 'cache' })!])), warning: `获取模型失败：${firstFailure}` };
     throw new Error(`拉取模型失败：${firstFailure}`);
+  }
+  const hostname = new URL(root).hostname;
+  if (apiKey && (hostname === 'openrouter.ai' || hostname.endsWith('.openrouter.ai'))) {
+    try {
+      // Only manual catalog refreshes contact the key-specific endpoint. Let Pi
+      // apply availability, regional limits and prices; generic proxies keep /models.
+      const snapshot: Model<'openai-completions'>[] = Object.entries(metadata).map(([id, item]) => ({
+        id, name: id, provider: 'openrouter', api: 'openai-completions', baseUrl: root,
+        reasoning: item.reasoning ?? false, input: item.vision ? ['text', 'image'] : ['text'],
+        contextWindow: item.contextWindow ?? 0, maxTokens: item.maxTokens ?? 0,
+        cost: item.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+      }));
+      const personalized = await personalizeOpenRouterCatalog(snapshot, {
+        credential: { type: 'api_key', key: apiKey }, baseUrl: root,
+        allowNetwork: true, signal: AbortSignal.timeout(15000), publish: async () => false
+      });
+      const allowed = new Set(personalized.map(model => model.id));
+      for (const id of Object.keys(metadata)) if (!allowed.has(id)) delete metadata[id];
+      for (const model of personalized) {
+        if (!isModelType(model, 'chat')) continue;
+        metadata[model.id] = { ...metadata[model.id],
+          ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
+          ...(model.maxTokens ? { maxTokens: model.maxTokens } : {}), cost: model.cost };
+      }
+    } catch (error) { firstFailure ||= error instanceof Error ? error.message : String(error); }
   }
   const catalog: ModelCatalog = { models: Object.keys(metadata).sort((a, b) => a.localeCompare(b)), chatModelMetadata: metadata,
     catalogSource: 'live', fetchedAt: new Date().toISOString(), ...(firstFailure ? { warning: `部分目录未能获取：${firstFailure}` } : {}) };

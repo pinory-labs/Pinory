@@ -258,17 +258,15 @@ export class ExecutionRunner {
     // Windows consumes the ready frame and pauses the pipe. Give callers an
     // opportunity to attach their output listeners before resuming delivery.
     setImmediate(() => child.stdout.resume());
-    let cleaned = false;
-    const cleanup = async () => {
-      if (cleaned) return;
-      cleaned = true;
+    let cleaning: Promise<void> | undefined;
+    const cleanup = () => cleaning ??= (async () => {
       try {
         const control = await controlPromise;
         await control.cleanup();
       } catch (error) {
         if (child.exitCode === null && child.signalCode === null) throw error;
       }
-    };
+    })();
     return {
       child,
       processPid,

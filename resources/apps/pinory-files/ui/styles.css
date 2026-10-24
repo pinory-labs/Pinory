@@ -1333,3 +1333,6 @@
 /* App views share the existing chat and auxiliary panels. */
 
 /* App tab close controls. */
+.file-path-form { display: flex; gap: 8px; padding: 8px 12px; }
+.file-path-form input { flex: 1; min-width: 0; padding: 8px; color: inherit; background: transparent; border: 1px solid #dfe5ee; border-radius: 6px; }
+.app-shell.dark .file-path-form input { border-color: #263244; }

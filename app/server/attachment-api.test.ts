@@ -104,3 +104,40 @@ test("inline video supports Safari byte requests and HEAD without downloading th
     await response.arrayBuffer();
   }
 });
+
+test("file action metadata resolves project files and rejects missing/outside paths", async t => {
+  const origin = await serve(t);
+  mkdirSync(join(directory, "reports"), { recursive: true });
+  writeFileSync(join(directory, "reports/中文 #1.md"), "# File action test");
+  const info = await fetch(origin + "/api/attachments?operation=inspect&projectId=p&path=" + encodeURIComponent("reports/中文 #1.md"));
+  assert.equal(info.status, 200);
+  const value = await info.json();
+  assert.equal(value.path, "reports/中文 #1.md"); assert.equal(value.name, "中文 #1.md");
+  assert.ok(value.targets.some((target: { key: string }) => target.key === "pinory-files:files"));
+  assert.equal(value.associationType, ".md");
+  for (const path of ["../secret", "not-here.md", "F:/somewhere/file.md", "/etc/passwd"]) {
+    const response = await fetch(origin + "/api/attachments?operation=inspect&projectId=p&path=" + encodeURIComponent(path));
+    assert.ok(response.status >= 400, path);
+  }
+});
+
+test("workspace files can be handed to an App and released without a source App", async t => {
+  const origin = await serve(t);
+  writeFileSync(join(directory, "handoff.txt"), "workspace original");
+  const info = await (await fetch(origin + "/api/attachments?operation=inspect&projectId=p&path=handoff.txt")).json();
+  const targetKey = info.targets[0].key;
+  const created = await fetch(origin + "/api/attachments?operation=handoff", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ projectId: "p", path: "handoff.txt", targetKey }) });
+  assert.equal(created.status, 200);
+  const handoff = await created.json();
+  const { discoverApps } = await import("../core/apps/registry.ts");
+  const { consumeFileHandoff } = await import("../core/apps/file-handoffs.ts");
+  const target = discoverApps(directory).find(app => app.key === targetKey)!;
+  const content = consumeFileHandoff(handoff.id, target, directory);
+  assert.equal(Buffer.from(content.contentBase64, "base64").toString(), "workspace original");
+  const released = await fetch(origin + "/api/attachments?operation=release-handoff", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ projectId: "p", handoffId: handoff.id }) });
+  assert.equal(released.status, 200);
+  assert.throws(() => consumeFileHandoff(handoff.id, target, directory), /unavailable|expired/);
+  assert.equal(readFileSync(join(directory, "handoff.txt"), "utf8"), "workspace original");
+});

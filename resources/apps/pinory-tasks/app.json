@@ -19,9 +19,14 @@
       "resourceUri": "ui://pinory-tasks/main.html",
       "runtime": {
         "contractVersion": "1.0",
-        "preferred": ["web"],
+        "preferred": [
+          "web"
+        ],
         "minimum": "web",
-        "requiredCapabilities": ["viewport", "pauseResume"]
+        "requiredCapabilities": [
+          "viewport",
+          "pauseResume"
+        ]
       },
       "presentation": {
         "mobile": "workspace",
@@ -33,12 +38,6 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {
-      "tickIntervalMs": {
-        "type": "integer",
-        "minimum": 5000,
-        "maximum": 86400000,
-        "default": 60000
-      },
       "maxDuePerTick": {
         "type": "integer",
         "minimum": 1,
@@ -56,10 +55,6 @@
     }
   },
   "uiHints": {
-    "tickIntervalMs": {
-      "label": "调度检查间隔（毫秒）",
-      "advanced": true
-    },
     "maxDuePerTick": {
       "label": "每次最多触发任务数",
       "advanced": true
@@ -74,12 +69,19 @@
   "projectServices": {
     "scheduler": {
       "entry": "./runtime/index.ts",
+      "mode": "scheduled",
       "start": "startPiTasksProject",
-      "stop": "stopPiTasksProject"
+      "run": "runScheduledPiTasks"
     }
   },
   "runtimeEntries": [],
-  "serverApis": { "tasks": { "entry": "./runtime/http.ts", "handler": "handleTasksHttp", "transport": "http" } },
+  "serverApis": {
+    "tasks": {
+      "entry": "./runtime/http.ts",
+      "handler": "handleTasksHttp",
+      "transport": "http"
+    }
+  },
   "mcp": {
     "servers": {
       "main": {

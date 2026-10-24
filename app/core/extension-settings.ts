@@ -57,16 +57,34 @@ export function diffConfig(base: Record<string, JsonValue>, target: Record<strin
   }
   return result;
 }
-export function readExtensionConfigState(projectDir: string, agentDir: string, namespace: ExtensionNamespace, id: string, schema?: unknown, projectOnly = false,
+/** Retired keys in a closed schema must not poison the next settings save.
+ * Preserve the stored document; only expose the currently declared settings. */
+export function declaredConfig(value: Record<string, JsonValue>, schema: unknown): Record<string, JsonValue> {
+  if (!isSettingsRecord(schema)) return value;
+  const properties = isSettingsRecord(schema.properties) ? schema.properties : {};
+  return Object.fromEntries(Object.entries(value).filter(([key]) => safeKey(key)
+    && (schema.additionalProperties !== false || Object.hasOwn(properties, key))).map(([key, item]) =>
+    [key, isSettingsRecord(item) ? declaredConfig(item as Record<string, JsonValue>, properties[key]) : item]));
+}
+export function readExtensionConfigState(projectDir: string, agentDir: string, namespace: ExtensionNamespace, id: string, schema?: unknown,
   documents?: { global: Record<string, unknown>; project: Record<string, unknown> }): ExtensionConfigState<JsonValue> {
   const globalSettingsPath = join(agentDir, "settings.json"), projectSettingsPath = join(projectDir, ".pi", "settings.json");
   const config = (path: string, document?: Record<string, unknown>) => {
     const value = extensionEntry(document ?? readSettingsRecord(path), namespace, id).config;
-    return isSettingsRecord(value) ? value as Record<string, JsonValue> : {};
+    return isSettingsRecord(value) ? declaredConfig(value as Record<string, JsonValue>, schema) : {};
   };
-  const system = configDefaults(schema), global = projectOnly ? {} : config(globalSettingsPath, documents?.global), project = config(projectSettingsPath, documents?.project);
+  const system = configDefaults(schema), global = config(globalSettingsPath, documents?.global), project = config(projectSettingsPath, documents?.project);
   const globalEffective = mergeConfig(system, global);
   return { system, global, project, globalEffective, effective: mergeConfig(globalEffective, project), globalSettingsPath, projectSettingsPath };
+}
+export function readExtensionBackgroundState(projectDir: string, agentDir: string, namespace: ExtensionNamespace, id: string,
+  documents?: { global: SettingsRecord; project: SettingsRecord }) {
+  const global = extensionEntry(documents?.global ?? readSettingsRecord(join(agentDir, "settings.json")), namespace, id);
+  const project = extensionEntry(documents?.project ?? readSettingsRecord(join(projectDir, ".pi/settings.json")), namespace, id);
+  const globalBackgroundEnabled = global.backgroundEnabled === true;
+  return { globalBackgroundEnabled,
+    projectBackgroundEnabled: typeof project.backgroundEnabled === "boolean" ? project.backgroundEnabled : globalBackgroundEnabled,
+    projectBackgroundConfigured: typeof project.backgroundEnabled === "boolean" };
 }
 export function readConfigHints(value: unknown): Record<string, ExtensionConfigHint> {
   if (!isSettingsRecord(value)) return {};

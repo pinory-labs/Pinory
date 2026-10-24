@@ -16,6 +16,8 @@ process.env.PINORY_RUNTIME_HOME = join(sandbox, "runtime");
 process.env.PINORY_CACHE_DIR = join(sandbox, "cache");
 const { discoverAppResources, discoverApps } = await import("./registry.ts");
 const { createExtensionHostApi } = await import("../extension-host-api.ts");
+const nativeRegistry = globalThis.__pinoryExtensionHostApi;
+globalThis.__pinoryExtensionHostApi = { get(options) { const api=nativeRegistry.get(options); return {...api,background:{...api.background,schedule:async()=>{},cancel:async()=>{}}}; } };
 after(() => rmSync(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 const write = (file, content) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, content); };
 const json = (file, value) => write(file, JSON.stringify(value));
@@ -90,7 +92,7 @@ test("both real App packages discover and execute independently in global and pr
     const httpHandler = modules.get("pinory-files:" + fileApi.entry)[fileApi.handler];
     const server = createServer((request, response) => {
       void httpHandler({ body: {}, context: { projectDir: project, extensionKind: "app", extensionId: "pinory-files",
-        request, response, url: new URL(request.url, "http://127.0.0.1"), onResourcesChanged: async () => {} } })
+        pinory: createExtensionHostApi({cwd: project, extensionId: "pinory-files", extensionKind: "app"}), request, response, url: new URL(request.url, "http://127.0.0.1"), onResourcesChanged: async () => {} } })
         .catch(error => response.writeHead(500).end(String(error)));
     });
     server.listen(0, "127.0.0.1"); await once(server, "listening");
@@ -155,7 +157,7 @@ test("both real App packages discover and execute independently in global and pr
       };
     } };
     try {
-      await runtime[service.start]({ cwd: project });
+      await runtime[service.run]({ body:{},context:{projectDir:project,pinory:globalThis.__pinoryExtensionHostApi.get({cwd:project,extensionId:"pinory-tasks",extensionKind:"app"})} });
       const deadline = Date.now() + 5000;
       while (!agentRequest) { assert.ok(Date.now() < deadline, "Packaged scheduler did not run"); await delay(10); }
       assert.equal(agentRequest.createSession, true);
@@ -164,7 +166,7 @@ test("both real App packages discover and execute independently in global and pr
       assert.equal(executionRequest.capability, "background-task");
       assert.equal(executionRequest.resourceKind, "task");
       assert.equal(executionRequest.taskId, dueTask.id);
-    } finally { await runtime[service.stop]({ cwd: project }); globalThis.__pinoryExtensionHostApi = registry; }
+    } finally {  globalThis.__pinoryExtensionHostApi = registry; }
     await rpc({action:"delete-task",taskId:dueTask.id}); await client.close();
   }
 });

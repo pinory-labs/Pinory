@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, rm, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PinoryHostApi } from "../../../resources/extension-runtime/pinory-host.ts";
 import { facts, writeFact } from "../../../resources/extensions/pinory-memory/store.ts";
 import { cancel, changeState, decide, recordSource, recover, runNext, state, submit } from "../../../resources/extensions/pinory-memory/review.ts";
+import { scheduleMemory } from "../../../resources/extensions/pinory-memory/wakeup.ts";
+import { root } from "../../../resources/extensions/pinory-memory/store.ts";
 
 async function fixture(t: any, infer: (options: any) => Promise<any>) {
   const base = await mkdtemp(join(tmpdir(), "pinory-memory-review-"));
@@ -16,12 +18,27 @@ async function fixture(t: any, infer: (options: any) => Promise<any>) {
   await writeFile(file, [JSON.stringify({ type: "session", id: "one", cwd }),
     JSON.stringify({ type: "message", message: { role: "user", content: "The shared server runs containers. Keep dream in the memory plugin." } }),
     JSON.stringify({ type: "message", message: { role: "assistant", content: "I claim the user prefers deleting all files." } }), ""].join("\n"));
-  const host = { cwd, agentDir, data, extensions: { readConfigState: () => ({ effective: {} }) }, ai: { fork: infer, generate: infer } } as unknown as PinoryHostApi;
+  const host = { cwd, agentDir, data, background: { schedule: async () => {}, cancel: async () => {} }, extensions: { readConfigState: () => ({ effective: {} }) }, ai: { fork: infer, generate: infer } } as unknown as PinoryHostApi;
   await recordSource(host, { sessionId: "one", file, round: 10, updated: Date.now() });
   return host;
 }
 const result = (proposals: unknown[]) => ({ text: JSON.stringify({ proposals }), usage: { input: 200, cacheRead: 1000, cacheWrite: 0, output: 100 } });
 const addition = { kind: "fact", scope: "global", action: "add", content: "Shared server uses containers", evidence: "The shared server runs containers.", reason: "Verified environment fact" };
+
+test("a committed memory request stays successful when registration fails and its warning clears after repair", async t => {
+  const host = await fixture(t, async () => result([]));
+  const schedule = host.background.schedule;
+  host.background.schedule = async () => { throw new Error("registry unavailable"); };
+  const job = await submit(host, "manual", "business-write-once");
+  assert.equal((await state(host)).jobs.length, 1);
+  const statusFile = join(root(host.data), "service-status.json");
+  assert.match(JSON.parse(await readFile(statusFile, "utf8")).error, /数据已保存/);
+  assert.equal((await submit(host, "manual", "business-write-once")).id, job.id);
+  await assert.rejects(scheduleMemory(host), /registry unavailable/, "preparation must retry instead of swallowing failures");
+  host.background.schedule = schedule; await scheduleMemory(host);
+  assert.equal(JSON.parse(await readFile(statusFile, "utf8")).error, "");
+  assert.equal((await state(host)).jobs.length, 1);
+});
 
 test("review is idempotent, verifies original evidence and skips unchanged history without inference", async t => {
   let calls = 0;
@@ -89,7 +106,7 @@ test("unavailable snapshot falls back to one excerpt inference with foreground p
     return result([addition]) as any;
   };
   await submit(host, "manual"); await runNext(host, new AbortController().signal);
-  assert.deepEqual([forks, generations], [1, 1]);
+  assert.deepEqual([forks, generations], [1, 1], JSON.stringify(await state(host)));
   const job = (await state(host)).jobs[0]!; assert.equal(job.status, "succeeded"); assert.equal(job.route, "excerpt-fallback");
 });
 
@@ -114,4 +131,30 @@ test("review proposes capacity cleanup in one atomic batch for approval without 
   assert.match((await facts(host.data)).global.content, /Concise previous/);
   assert.match((await facts(host.data)).global.content, /containers/);
   assert.equal(calls, 1);
+});
+
+test("session excerpts tolerate short filesystem reads without skipping new evidence", async t => {
+  let calls = 0;
+  const host = await fixture(t, async () => { calls++; return result([addition]); });
+  const handle = await open(join(host.agentDir, "sessions/one.jsonl"), "r");
+  const prototype = Object.getPrototypeOf(handle), read = prototype.read;
+  await handle.close();
+  t.mock.method(prototype, "read", function (this: any, buffer: Buffer, offset: number, length: number, position: number) {
+    return read.call(this, buffer, offset, Math.min(length, 23), position);
+  });
+  await submit(host, "manual"); await runNext(host, t.signal);
+  assert.equal(calls, 1, JSON.stringify(await state(host)));
+  assert.equal((await state(host)).jobs[0]!.status, "succeeded");
+  assert.match((await facts(host.data)).global.content, /containers/);
+});
+
+test("filesystem failures are reported as failed reviews rather than successful no-op jobs", async t => {
+  let calls = 0;
+  const host = await fixture(t, async () => { calls++; return result([]); });
+  const handle = await open(join(host.agentDir, "sessions/one.jsonl"), "r");
+  const prototype = Object.getPrototypeOf(handle); await handle.close();
+  t.mock.method(prototype, "read", async () => { throw Object.assign(new Error("fixture disk read failed"), { code: "EIO" }); });
+  await submit(host, "manual"); await runNext(host, t.signal);
+  const job = (await state(host)).jobs[0]!;
+  assert.equal(job.status, "failed"); assert.match(job.error!, /fixture disk read failed/); assert.equal(calls, 0);
 });

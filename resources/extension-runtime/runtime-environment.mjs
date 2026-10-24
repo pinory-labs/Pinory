@@ -28,19 +28,12 @@ export function runtimeEnvironment(layout, env = process.env) {
   const git = join(runtime, "git");
   const msys = new Set([join(git, "bin"), join(git, "usr", "bin")].map(key));
   const inherited = (env.PATH ?? env.Path ?? "").split(delimiter).filter(value => value && (!win || !msys.has(key(value)))).join(delimiter);
-  const managed = language => {
-    const directory = join(runtime, language);
-    if (!existsSync(directory)) return [];
-    return readdirSync(directory).filter(name => name.endsWith(`-${process.platform}-${process.arch}`)).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
-      .flatMap(name => win ? [join(directory, name), ...(language === "python" ? [join(directory, name, "Scripts")] : [])] : [join(directory, name, "bin")]);
-  };
-  const entries = [join(runtime, "tools", "bin"), join(root, "resources", "tools", process.platform, "bin"),
+  const entries = [dirname(process.execPath), join(runtime, "tools", "bin"), join(root, "resources", "tools", process.platform, "bin"),
     ...(win ? [join(git, "cmd")] : [join(git, "bin")]),
     join(runtime, "python"), join(runtime, "python", win ? "Scripts" : "bin"),
-    join(runtime, "node"), ...(win ? [] : [join(runtime, "node", "bin")]), ...managed("python"), ...managed("node"),
-    join(runtime, "commands"),
-    // Additional manually supplied tools (for example Go) share the runtime root.
-    ...(existsSync(runtime) ? readdirSync(runtime).filter(name => !["tools", "git", "node", "python", "commands"].includes(name)).map(name => join(runtime, name, "bin")) : [])].filter(entry => entry === join(runtime, "commands") || existsSync(entry));
+    join(runtime, "node"), ...(win ? [] : [join(runtime, "node", "bin")]),
+    // Versioned environments are selected by the dispatcher per operation.
+    join(runtime, "commands")].filter(entry => entry === join(runtime, "commands") || existsSync(entry));
   return { ...env, PINORY_HOME: home, PINORY_RUNTIME_DIR: runtime, PINORY_RUNTIME_HOME: runtimeHome,
     PINORY_CACHE_DIR: cache, PINORY_RESOURCES_DIR: join(root, "resources"),
     PI_CODING_AGENT_DIR: agent, PI_CODING_AGENT_SESSION_DIR: join(agent, "sessions"),
@@ -84,8 +77,9 @@ function ensureRuntimeCommands(layout) {
   // their stable installation path; an isolated SDK worker uses its own mount.
   const resources = join(layout.root, "resources", "extension-runtime");
   const source = existsSync(join(resources, "runtime-command.mjs")) ? resources : dirname(fileURLToPath(import.meta.url));
-  for (const name of ["runtime-command.mjs", "runtime-manager.mjs"]) update(name, readFileSync(join(source, name), "utf8"));
-  for (const name of ["python", "python3", "pip", "pip3"]) {
+  for (const name of ["runtime-command.mjs", "runtime-manager.mjs", "toolchain-manager.mjs"]) update(name, readFileSync(join(source, name), "utf8"));
+  // The bootstrap node must remain the real executable, never a dispatcher calling itself.
+  for (const name of ["python", "python3", "pip", "pip3", "go", "cargo", "rustc", "rustdoc", "pinory-runtime"]) {
     update(name, `#!/bin/sh\nexec node "$(dirname "$0")/runtime-command.mjs" ${name} "$@"\n`, true);
     if (process.platform === "win32") update(`${name}.cmd`, `@echo off\r\n"${process.execPath}" "%~dp0runtime-command.mjs" ${name} %*\r\nexit /b %errorlevel%\r\n`);
   }

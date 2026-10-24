@@ -132,6 +132,12 @@ test("get_tools exposes deferred search and exact searches activate upgraded bro
     assert.equal(listed.tools.some((tool) => tool.name === "pinory_call_tool"), false);
 
     await handlers.get("before_agent_start")?.({
+      messageType: "custom", message: { customType: "fixture", content: "background wakeup" },
+      systemPromptOptions: { sections: {} }
+    }, { cwd });
+    assert.equal(active.includes("mcp__sample__main__browser_launch"), false, "custom turns must not read a missing user prompt");
+    await handlers.get("before_agent_start")?.({
+      messageType: "user",
       prompt: "<skill>Call browser_launch({ url: requestedUrl }).</skill>"
     }, { cwd });
     assert.equal(active.includes("mcp__sample__main__browser_launch"), true);

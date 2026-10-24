@@ -60,13 +60,13 @@ export async function packageApp(sourceDirectory, outputDirectory, { withDepende
 
   const entries = new Map();
   const rewriteRuntime = entry => {
-    if (!/\.(?:[cm]?[jt]s)$/.test(entry)) throw new Error("JavaScript host entries require a JS/TS module; non-JavaScript backends use MCP stdio command");
+    if (!/\.(?:[cm]?[jt]s)$/.test(entry)) throw new Error("JavaScript host entries require a JS/TS module; other backends use serverApis.process or MCP stdio command");
     const path = localPath(entry);
     if (!entries.has(path)) entries.set(path, `entry-${entries.size}`);
     return `./runtime-dist/${entries.get(path)}.mjs`;
   };
   manifest.runtimeEntries = (manifest.runtimeEntries ?? []).map(rewriteRuntime);
-  for (const item of [...Object.values(manifest.serverApis ?? {}), ...Object.values(manifest.projectServices ?? {})]) item.entry = rewriteRuntime(item.entry);
+  for (const item of [...Object.values(manifest.serverApis ?? {}), ...Object.values(manifest.projectServices ?? {})]) if (!item.process) item.entry = rewriteRuntime(item.entry);
   for (const server of Object.values(manifest.mcp?.servers ?? {})) if (server.entry) server.entry = rewriteRuntime(server.entry);
   if (manifest.configPanel?.rpcEntry) manifest.configPanel.rpcEntry = rewriteRuntime(manifest.configPanel.rpcEntry);
   if (entries.size) {
@@ -110,11 +110,11 @@ export async function packageApp(sourceDirectory, outputDirectory, { withDepende
       return ![".git", ".pi", "__pycache__"].includes(basename(candidate)) && !/\.py[co]$/.test(candidate);
     } });
   }
-  for (const server of Object.values(manifest.mcp?.servers ?? {})) {
-    if (server.transport !== "stdio") continue;
+  for (const server of [...Object.values(manifest.mcp?.servers ?? {}).filter(item => item.transport === "stdio"),
+    ...Object.values(manifest.serverApis ?? {}).filter(item => item.process).map(item => item.process)]) {
     const required = [server.command?.startsWith(".") ? server.command : undefined, server.environment?.dependencies?.lockFile,
       ...(["node", "node.exe", "python", "python3", "python.exe"].includes(server.command) ? (server.args ?? []).filter(arg => arg.startsWith(".") && !arg.startsWith("..")) : [])].filter(Boolean);
-    for (const entry of required) if (!existsSync(resolve(output, entry))) throw new Error("App stdio resource is missing from output; include it in files: " + entry);
+    for (const entry of required) if (!entry.includes("{platform}") && !entry.includes("{arch}") && !entry.includes("{exe}") && !existsSync(resolve(output, entry))) throw new Error("App backend resource is missing from output; include it in files: " + entry);
   }
   writeFileSync(join(output, "app.json"), JSON.stringify(manifest, null, 2) + "\n");
   if (entries.size || Object.keys(packageJson).length) writeFileSync(join(output, "package.json"), JSON.stringify({ ...packageJson,

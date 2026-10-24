@@ -1,8 +1,8 @@
 import { cosineSimilarity, embedTexts } from "./embeddings.ts";
 import type { ChunkRecord, LoadedKnowledgeConfig, VectorRecord } from "./types.ts";
 
-export async function createVectorRecords(chunks: ChunkRecord[], config: LoadedKnowledgeConfig): Promise<VectorRecord[]> {
-  const vectors = await embedTexts(config, chunks.map((chunk) => chunk.text));
+export async function createVectorRecords(chunks: ChunkRecord[], config: LoadedKnowledgeConfig, signal?: AbortSignal): Promise<VectorRecord[]> {
+  const vectors = await embedTexts(config, chunks.map((chunk) => chunk.text), signal);
   return chunks.map((chunk, index) => ({
     chunkId: chunk.id,
     vector: vectors[index] ?? []

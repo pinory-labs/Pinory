@@ -19,7 +19,8 @@ import { AsyncResource } from "node:async_hooks";
 
 /** Files and callbacks stay in the worker. Only the enumerated asynchronous
  * operations cross the host RPC boundary. */
-export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: string; pluginId: string; pluginPath: string; resource: ExtensionResource; config: UiExtensionConfigState; data: ExtensionDataDirectories; localModule?: boolean; requestBound?: boolean; hostPaths?: PinoryHostApi["paths"] }) {
+export type WorkerExtensionApiContext = { projectDir: string; pluginId: string; pluginPath: string; resource: ExtensionResource; config: UiExtensionConfigState; data: ExtensionDataDirectories; localModule?: boolean; requestBound?: boolean; scheduled?: boolean; hostPaths?: PinoryHostApi["paths"] };
+export function createWorkerExtensionApi(rpc: WorkerRpc, context: WorkerExtensionApiContext) {
   const transport = rpc;
   if (context.requestBound) rpc = { call: (method: string, params: unknown, options: any) => transport.call(method,
     { callId: currentSecurityContext()?.extensionCallId, params }, options), close: (error: Error) => transport.close(error) } as WorkerRpc;
@@ -79,10 +80,17 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: 
       list: () => remote("activity.list"), markRead: key => remote("activity.read", {key}), cancel: key => remote("activity.cancel", {key}),
     },
     data: Object.freeze(context.data),
+    locks: { acquire: (key, options) => rpc.call("locks.acquire", { key, wait: options?.wait }, { signal: options?.signal, timeoutMs: null }),
+      release: lease => remote("locks.release", { lease }) },
     version: 1, extensionId: context.pluginId, extensionKind: context.resource.kind, cwd: context.projectDir, agentDir: context.hostPaths?.agentDir ?? join(context.projectDir, ".pi"),
     paths: context.hostPaths ?? { agentDir: join(context.projectDir, ".pi"), globalModelsFile: join(context.projectDir, ".pi", "models.json"), resourceExtensionsDir: resolve(context.pluginPath, "..") },
     background: {
+      schedule: value => remote("background.schedule", value),
+      cancel: value => remote("background.cancel", value),
+      bindAccount: value => remote("background.bindAccount", value),
+      unbindAccount: value => remote("background.unbindAccount", value),
       async startService(value) {
+        if (context.scheduled) throw new Error("Scheduled handlers must declare a separate continuous service for receivers");
         if (!context.localModule) return background.startBackgroundService(ownService(value));
         const id = randomUUID(), parent = currentSecurityContext();
         await remote("background.retain", { id });
@@ -118,11 +126,11 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: 
     },
     security: {
       enforceExecution: request => rpc.call("security.enforceExecution", { ...request, signal: undefined }, { signal: request.signal, timeoutMs: null }),
-      runCommand: (request: unknown) => remote("security.runCommand", request),
-      async startCommand(request: unknown) {
+      runCommand: (request: any) => rpc.call("security.runCommand", { ...request, signal: undefined }, { signal: request.signal, timeoutMs: null }),
+      async startCommand(request: any) {
         const id = randomUUID(); const stdout = new PassThrough(); const stderr = new PassThrough(); handles.set(id, { stdout, stderr });
         try {
-          const info = await remote("security.startCommand", { id, request });
+          const info = await rpc.call("security.startCommand", { id, request: { ...request, signal: undefined } }, { signal: request.signal, timeoutMs: null });
           return { pid: info.pid, stdout, stderr,
             stdin: new Writable({ write(chunk, _encoding, done) { void remote("security.stdin", { id, data: Buffer.from(chunk).toString("base64") }).then(() => done(), done); } }),
             terminate: async () => { await remote("security.terminate", { id }); handles.delete(id); stdout.end(); stderr.end(); },
@@ -152,7 +160,7 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: 
     secrets: { unlock: options => rpc.call("secrets.unlock", { ...options, signal: undefined }, { signal: options.signal, timeoutMs: null }) },
     browser: { call: (name, args, options) => rpc.call("browser.call", { name, args, options: options ? { ...options, signal: undefined } : undefined }, { signal: options?.signal }) },
     extensions: {
-      notifyDataChanged: () => remote("extensions.notifyDataChanged"),
+      notifyDataChanged: options => remote("extensions.notifyDataChanged", options),
       discoverResources: options => context.localModule ? discoverExtensionResources(options)
         : options.kind && options.kind !== context.resource.kind ? [] : [context.resource],
       readManifest: (path, kind = context.resource.kind) => { if (context.localModule) return kind === "app" ? readAppManifest(path) : readPluginManifest(path); if (pathKey(path) !== pathKey(context.pluginPath) || kind !== context.resource.kind) throw new Error("Extension path is outside worker code"); return context.resource.manifest; },
@@ -189,6 +197,11 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: 
   };
   return {
     api,
+    accepts(method: string, value: any) {
+      return method === "activity.stop" ? activityCancels.has(value.id) : method === "ai.text" ? inference.has(value.id)
+        : method === "agent.update" ? agentUpdates.has(value.id) : method === "command.data" ? handles.has(value.id)
+          : method === "mcp.notification" ? mcpEvents.has(value.id) : method === "mcp.progress" && mcpProgress.has(value.id);
+    },
     async handle(method: string, value: any) {
       if (method === "activity.stop") { const callback = activityCancels.get(value.id); if (!callback) throw new Error("此工作已不能停止"); await callback(); return; }
       if (method === "ai.text") { inference.get(value.id)?.(value.text); return; }
@@ -199,7 +212,10 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: { projectDir: 
       if (method === "command.data") {
         const handle = handles.get(value.id); if (!handle) return;
         const stream = value.stream === "stdout" ? handle.stdout : handle.stderr;
-        if (value.end) stream.end(); else stream.write(Buffer.from(value.data, "base64")); return;
+        if (value.end) {
+          stream.end();
+          if (handle.stdout.writableEnded && handle.stderr.writableEnded) handles.delete(value.id);
+        } else stream.write(Buffer.from(value.data, "base64")); return;
       }
       throw new Error(`Worker method is unavailable: ${method}`);
     },

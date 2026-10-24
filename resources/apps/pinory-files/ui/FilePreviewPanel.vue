@@ -7,7 +7,9 @@
                 </span>
                 <span class="preview-meta">{{ meta }}</span>
                 <div class="preview-actions" role="group" aria-label="文件预览操作">
-                <button class="preview-action" type="button" title="分享文件" aria-label="分享文件"
+                <button type="button" title="选择其他应用打开原文件" :disabled="saving || (editing && draft !== (preview.content ?? ''))" @click="emit('openWith')">打开方式</button>
+                <button v-if="canEdit" type="button" title="另存为新文件" :disabled="saving" @click="emit('saveAs')">另存为</button>
+                <button class="preview-action" type="button" title="发送副本" aria-label="发送副本"
                   :disabled="sharing || saving || (editing && draft !== (preview.content ?? ''))" @click="emit('share')">
                   <svg viewBox="0 0 24 24" aria-hidden="true">
                     <circle cx="18" cy="5" r="3"></circle>
@@ -71,7 +73,7 @@
                 </button>
                 </div>
               </div>
-              <div class="right-panel-preview-content">
+              <div ref="previewContent" class="right-panel-preview-content">
                 <textarea
                   v-if="editing"
                   :value="draft" @input="emit('update:draft', ($event.target as HTMLTextAreaElement).value)"
@@ -79,7 +81,7 @@
                   :class="{ nowrap: !wrap }"
                   spellcheck="false"
                 ></textarea>
-                <div v-else-if="isMarkdown && mode === 'preview'" class="markdown-preview" v-html="markdown.render(preview.content ?? '')"></div>
+                <div v-else-if="isMarkdown && mode === 'preview'" class="markdown-preview" @click="clickMarkdown" v-html="markdownHtml"></div>
                 <iframe v-else-if="isHtml && mode === 'preview' && active" :srcdoc="preview.content" sandbox="allow-scripts" :title="preview.name"></iframe>
                 <div v-else-if="preview.kind === 'docx' && mode === 'preview'" class="docx-preview" v-html="preview.content || preview.message"></div>
                 <pre v-else-if="preview.kind === 'text'" :class="{ nowrap: !wrap }">{{ preview.content }}</pre>
@@ -103,13 +105,43 @@
             </div>
 </template>
 <script setup lang="ts">
-import { computed } from "vue";
-import MarkdownIt from "markdown-it";
+import { computed, nextTick, ref, watch } from "vue";
+import { renderFileMarkdown } from "../../../extension-runtime/file-markdown";
+import { resolveFileLink } from "../../../extension-runtime/file-links";
+import { fileUrl } from "./client";
 import type { FilePreview } from "./types";
 import { fileImagePreviewMaxBytes, fileImagePreviewMaxPixels, fileImagePreviewMaxSide } from "../shared/file-preview-policy";
-const props = withDefaults(defineProps<{ preview: FilePreview; draft: string; editing: boolean; saving: boolean; sharing?: boolean; mode: "preview" | "source"; wrap: boolean; sourceUrl: string; downloadUrl: string; active?: boolean }>(), { active: true });
-const emit = defineEmits<{ "update:draft": [value: string]; "update:mode": [value: "preview" | "source"]; "update:wrap": [value: boolean]; edit: []; save: []; cancel: []; close: []; image: []; share: [] }>();
-const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true });
+const props = withDefaults(defineProps<{ preview: FilePreview; projectPath: string; location?: { fragment?: string; line?: number }; draft: string; editing: boolean; saving: boolean; sharing?: boolean; mode: "preview" | "source"; wrap: boolean; sourceUrl: string; downloadUrl: string; active?: boolean }>(), { active: true });
+const emit = defineEmits<{ "update:draft": [value: string]; "update:mode": [value: "preview" | "source"]; "update:wrap": [value: boolean]; edit: []; save: []; saveAs: []; openWith: []; cancel: []; close: []; image: []; share: []; link: [href: string] }>();
+const markdownHtml = computed(() => renderFileMarkdown(props.preview.content ?? "", { projectPath: props.projectPath, documentPath: props.preview.path,
+  fileUrl: path => fileUrl("download", { path, inline: "1" }) }));
+const previewContent = ref<HTMLElement>();
+watch(() => [props.preview.path, props.location, props.mode, props.editing], async () => {
+  await nextTick();
+  const container = previewContent.value;
+  if (!container || props.editing) return;
+  if (props.location?.fragment && !props.location.line) {
+    [...container.querySelectorAll<HTMLElement>("[id]")].find(item => item.id === props.location?.fragment)?.scrollIntoView({ block: "start" });
+  } else if (props.location?.line && props.mode === "source") {
+    const text = container.querySelector("pre")?.firstChild;
+    if (!text || text.nodeType !== Node.TEXT_NODE) return;
+    const content = text.textContent ?? "";
+    let offset = 0, line = 1;
+    for (const match of content.matchAll(/\r?\n/g)) { if (line++ >= props.location.line) break; offset = match.index! + match[0].length; }
+    const range = document.createRange(); range.setStart(text, offset); range.setEnd(text, Math.min(offset + 1, content.length));
+    container.scrollTop += range.getBoundingClientRect().top - container.getBoundingClientRect().top - 8;
+  }
+}, { immediate: true, flush: "post" });
+function clickMarkdown(event: MouseEvent) {
+  const anchor = (event.target as Element)?.closest<HTMLAnchorElement>("a[data-file-link]");
+  if (!anchor) return;
+  event.preventDefault();
+  const href = anchor.dataset.fileLink!, link = resolveFileLink(href, props.projectPath, props.preview.path);
+  if (link.kind === "anchor") {
+    const container = event.currentTarget as HTMLElement;
+    [...container.querySelectorAll<HTMLElement>("[id]")].find(item => item.id === link.fragment)?.scrollIntoView({ block: "start" });
+  } else emit("link", href);
+}
 const isMarkdown = computed(() => props.preview.kind === "text" && props.preview.language === "markdown");
 const isHtml = computed(() => props.preview.kind === "text" && props.preview.language === "html");
 const canEdit = computed(() => props.preview.kind === "text" && !props.preview.truncated);

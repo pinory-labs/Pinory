@@ -24,6 +24,9 @@ export type AppDeclaration = {
   hostCapabilities?: { required?: import("../../resources/extension-runtime/platform-contract.ts").PlatformCapability[]; optional?: import("../../resources/extension-runtime/platform-contract.ts").PlatformCapability[] };
   id: string; label: string; icon?: "app" | "folder" | "document" | "code" | "image" | "chart";
   entry: string; server: string; resourceUri: string; instanceScope: "project" | "global"; acceptsFiles?: boolean;
+  /** Reference viewers navigate to an existing server path instead of importing a copy. */
+  fileOpenMode?: "copy" | "reference";
+  fileTypes?: string[];
   dataScopes?: ExtensionDataScope[]; presentation?: AppPresentation; runtime?: AppRuntimeDeclaration;
 };
 export type AppManifest = Omit<UiExtensionManifest, "name" | "format"> & {
@@ -34,9 +37,10 @@ export type AppDefinition = AppDeclaration & ExtensionConfigDeclaration & {
   skills: string[]; config: ExtensionConfigState; uiPanels: UiExtensionManifest["uiPanels"];
   installationScope: ExtensionInstallationScope; enabled: boolean; globalEnabled: boolean; projectEnabled: boolean;
   globalConfigured: boolean; projectConfigured: boolean; available: boolean; error?: string;
+  hasBackgroundServices?: boolean; globalBackgroundEnabled?: boolean; projectBackgroundEnabled?: boolean; projectBackgroundConfigured?: boolean;
 };
 export type AppNavigation = Record<string, unknown> & { revision?: number };
-export type AppFileDelivery = { handoffId: string; signal: AbortSignal; complete: (error?: Error) => void };
+export type AppFileDelivery = { handoffId: string; document?: { path: string; type: "file" | "folder"; fragment?: string; line?: number }; signal: AbortSignal; complete: (error?: Error) => void };
 export type AppWorkspaceTab = { id: string; definition: AppDefinition; connection?: AppConnection; viewRevision?: number; navigation?: AppNavigation; fileDeliveries?: AppFileDelivery[]; mobileDisplayMode?: "inline" | "fullscreen"; unavailable?: boolean; operationError?: string; transition?: "refresh" | "reload" };
 export type AppConnection = { token: string; instanceId: string; revision?: string; resumeToken?: string; definition: AppDefinition; sourceUrl: string; assetUrl: string;
   startup?: { capabilities: import("../../resources/extension-runtime/platform-contract.ts").PlatformCapabilities; html?: string } };
@@ -46,7 +50,13 @@ export type AppHostEvent = { type: "invalidated" } | { type: "notification"; not
   | { type: "agent-work"; work: Record<string, unknown> };
 export type AppFileHandoffOpen = { targetKey: string; handoffId: string };
 export type AppShareTarget = Pick<AppDefinition, "key" | "label" | "icon">;
+export type AppDocumentOpen = { path: string; name: string; mimeType: string; size: number; type: "file" | "folder"; associationType: string; defaultKey?: string; targets: AppShareTarget[]; fragment?: string; line?: number; chooseApp?: boolean };
 export type AppSharePrompt = {
+  title?: string;
+  downloadUrl?: string;
+  preview?: () => void;
+  remember?: boolean;
+  onRemember?: (targetKey: string) => void;
   requestId: string;
   sourceKey: string;
   file: { name: string; mimeType: string; size?: number };

@@ -16,11 +16,11 @@
     "test": "node ./tests/run.mjs"
   },
   "dependencies": {
-    "@earendil-works/pi-agent-core": "1.0.0",
-    "@earendil-works/pi-ai": "1.0.0",
-    "@earendil-works/pi-codemode": "1.0.0",
-    "@earendil-works/pi-coding-agent": "1.0.0",
-    "@earendil-works/pi-mcp": "1.0.0",
+    "@earendil-works/pi-agent-core": "1.4.0",
+    "@earendil-works/pi-ai": "1.4.0",
+    "@earendil-works/pi-codemode": "1.4.0",
+    "@earendil-works/pi-coding-agent": "1.4.0",
+    "@earendil-works/pi-mcp": "1.4.0",
     "@larksuiteoapi/node-sdk": "1.66.0",
     "@modelcontextprotocol/client": "2.3.1",
     "@modelcontextprotocol/ext-apps": "2.0.3",
@@ -51,8 +51,8 @@
   },
   "pnpm": {
     "patchedDependencies": {
-      "@earendil-works/pi-ai@1.0.0": "patches/pi-ai@1.0.0.patch",
-      "@earendil-works/pi-coding-agent@1.0.0": "patches/pi-coding-agent@1.0.0.patch"
+      "@earendil-works/pi-ai@1.4.0": "patches/pi-ai@1.4.0.patch",
+      "@earendil-works/pi-coding-agent@1.4.0": "patches/pi-coding-agent@1.4.0.patch"
     }
   }
 }

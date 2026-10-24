@@ -60,6 +60,10 @@ declare global {
 
 const stopReadyWaitMs = 3000;
 
+export function hasBackgroundService(cwd: string, pluginId: string, extensionKind: "app" | "plugin"): boolean {
+  return [...backgroundServiceRegistry().values()].some(entry => pathKey(entry.cwd) === pathKey(cwd) && entry.pluginId === pluginId && entry.extensionKind === extensionKind);
+}
+
 export async function startBackgroundService(options: BackgroundServiceStartOptions): Promise<BackgroundServiceStartResult> {
   const key = serviceKey(options.cwd, options.pluginId, options.serviceId, options.extensionKind);
   const registry = backgroundServiceRegistry();

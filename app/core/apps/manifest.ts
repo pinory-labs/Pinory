@@ -1,4 +1,5 @@
 import { lstatSync, readFileSync, existsSync, realpathSync } from "node:fs";
+import { validFileType } from "../../shared/file-associations.ts";
 import { join, relative, isAbsolute } from "node:path";
 import type { AppDeclaration, AppManifest, AppRuntimeCapability } from "../../shared/apps.ts";
 import { readConfigHints, readConfigPanel } from "../extension-settings.ts";
@@ -81,7 +82,13 @@ export function readAppDeclarations(value: unknown): AppManifest["apps"] {
         browserFullscreen: value.browserFullscreen as NonNullable<AppDeclaration["presentation"]>["browserFullscreen"] | undefined
       };
     } else if (runtime) presentation = { mobile: "mobile-immersive" };
+    if (item.fileOpenMode !== undefined && !["copy", "reference"].includes(String(item.fileOpenMode))) throw new Error(`App ${id}: invalid fileOpenMode`);
+    if (item.fileOpenMode === "copy" && item.acceptsFiles !== true) throw new Error(`App ${id}: copy mode requires acceptsFiles`);
+    if (item.fileTypes !== undefined && (!Array.isArray(item.fileTypes) || item.fileTypes.length > 200 || item.fileTypes.some(value => typeof value !== "string" || !validFileType(value)))) throw new Error(`App ${id}: invalid fileTypes`);
+    if (item.fileTypes !== undefined && item.fileOpenMode !== "reference") throw new Error(`App ${id}: fileTypes requires reference opening`);
     return { id, label: item.label.trim(), icon: item.icon as AppDeclaration["icon"], entry: item.entry as string,
+      fileTypes: item.fileTypes as string[] | undefined,
+      fileOpenMode: item.fileOpenMode as AppDeclaration["fileOpenMode"],
       connection: item.connection as AppDeclaration["connection"], uiSource: item.uiSource as AppDeclaration["uiSource"], iconAsset: item.iconAsset as string | undefined, hostCapabilities,
       server: typeof item.server === "string" ? item.server : "", resourceUri: typeof item.resourceUri === "string" ? item.resourceUri : "", instanceScope: item.instanceScope, acceptsFiles: item.acceptsFiles === true,
       dataScopes: normalizeExtensionDataScopes(item.dataScopes), presentation, runtime };

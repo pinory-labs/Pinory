@@ -13,7 +13,7 @@ const { readAppManifest } = await import("./manifest.ts");
 const { parseExtensionManifest } = await import("../plugin-manifest.ts");
 const { createMcpConnection } = await import("../mcp-client.ts");
 const { modelVisibleMcpTool } = await import("../../shared/mcp-policy.ts");
-const { appMcp, openAppConnection, closeAppConnection, getAppConnection, listAppViews, callAppUi, subscribeApp, disconnectAppUi, beginAppOperation, invalidateAppConnections, waitForAppPreconnect } = await import("./service.ts");
+const { appMcp, openAppConnection, closeAppConnection, getAppConnection, listAppViews, callAppUi, subscribeApp, disconnectAppUi, beginAppOperation, invalidateAppConnections } = await import("./service.ts");
 after(() => { invalidateAppConnections(); rmSync(directory, { recursive: true, force: true }); });
 function install(id: string, patch: Record<string, unknown> = {}) {
   const path = join(directory, ".pi/apps", id); mkdirSync(path, { recursive: true }); writeFileSync(join(path, "ui.html"), "<html></html>");
@@ -22,23 +22,6 @@ function install(id: string, patch: Record<string, unknown> = {}) {
   writeFileSync(join(path, "app.json"), JSON.stringify(raw)); return { path, raw };
 }
 
-test("MCP preconnection yields to HTTP in all package views and stops waiting when closed", async () => {
-  install("startup-idle");
-  const a = openAppConnection(directory, "test", "startup-idle:main"), b = openAppConnection(directory, "test", "startup-idle:main");
-  const done = beginAppOperation(a.token, "http");
-  try {
-    let ready = false;
-    const pending = waitForAppPreconnect(b.token, new AbortController().signal).then(value => { ready = value; });
-    await delay(225); assert.equal(ready, false);
-    done("failed"); done("succeeded");
-    await pending; assert.equal(ready, true);
-    const controller = new AbortController();
-    const cancelled = waitForAppPreconnect(a.token, controller.signal); controller.abort();
-    await assert.rejects(cancelled, /abort/i);
-    const closed = waitForAppPreconnect(b.token, new AbortController().signal); closeAppConnection(b.token);
-    await assert.rejects(closed, /abort/i);
-  } finally { done("cancelled"); closeAppConnection(a.token); closeAppConnection(b.token); }
-});
 test("Apps reject old and unspecified MCP versions and old UI contracts; plugins retain version support", async () => {
   for (const protocolVersion of [undefined, "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]) {
     const { path, raw } = install("old", { mcp: { servers: { main: { transport: "streamable-http", protocolVersion, url: "http://localhost/mcp" } } } });
@@ -160,6 +143,25 @@ test("long operations hold their view lease and release it after completion", ()
     view.expiresAt = 0;
     assert.throws(() => getAppConnection(opened.token), /失效/);
   } finally { finish("cancelled"); closeAppConnection(opened.token); }
+});
+
+test("a detached phone view expires even when its request never finishes; reconnect renews ownership", t => {
+  install("detached-operation");
+  t.mock.timers.enable({ apis: ["Date", "setInterval"] });
+  const opened = openAppConnection(directory, "p", "detached-operation:main"), view = getAppConnection(opened.token);
+  const finish = beginAppOperation(opened.token, "http");
+  let stop = subscribeApp(opened.token, () => {});
+  try {
+    stop(); t.mock.timers.tick(60_000);
+    // In-flight traffic cannot extend the lease of a client that has gone away.
+    assert.equal(getAppConnection(opened.token), view);
+    stop = subscribeApp(opened.token, () => {});
+    t.mock.timers.tick(120_000);
+    assert.equal(getAppConnection(opened.token), view);
+    stop(); t.mock.timers.tick(120_000);
+    assert.equal(view.controller.signal.aborted, true);
+    assert.throws(() => getAppConnection(opened.token), /失效/);
+  } finally { stop(); finish("cancelled"); closeAppConnection(opened.token); }
 });
 
 test("closing an old event stream cannot disconnect its replacement UI or pending receipt", async () => {
@@ -357,4 +359,8 @@ test("business update notifications work without MCP and stay within their proje
   assert.equal(received.length, 1, "bursts are coalesced without an MCP subscription");
   assert.equal(wrong.length, 0);
   assert.equal(getAppConnection(first.token).mcpContext, undefined);
+  notifyExtensionDataChanged({ ...input, sharedFiles: true });
+  for (let index = 0; !wrong.length && index < 100; index++) await delay(10);
+  assert.equal(wrong.length, 1, "shared file refreshes reach other Apps through the existing channel");
+  assert.equal(received.length, 2);
 });

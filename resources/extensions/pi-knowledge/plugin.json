@@ -10,8 +10,9 @@
   "projectServices": {
     "indexer": {
       "entry": "./index.ts",
+      "mode": "scheduled",
       "start": "startPiKnowledgeProject",
-      "stop": "stopPiKnowledgeProject"
+      "run": "runScheduledKnowledgeIndex"
     }
   },
   "configPanel": {

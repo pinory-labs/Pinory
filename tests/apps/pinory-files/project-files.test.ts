@@ -128,7 +128,7 @@ test("rejects batch operations that include the project root", () => {
   });
 });
 
-test("rejects traversal and links that escape the project", (context) => {
+test("parses outside-project paths for host authorization but rejects linked paths", (context) => {
   const parent = mkdtempSync(join(tmpdir(), "pinory-project-boundary-"));
   const root = join(parent, "project");
   const outside = join(parent, "outside");
@@ -136,8 +136,8 @@ test("rejects traversal and links that escape the project", (context) => {
   mkdirSync(outside);
   writeFileSync(join(outside, "secret.txt"), "secret");
   try {
-    assert.throws(() => resolveProjectPath(root, "../outside/secret.txt"), /escapes/);
-    assert.throws(() => listProjectDirectory(root, "../outside"), /escapes/);
+    assert.equal(resolveProjectPath(root, "../outside/secret.txt"), join(outside, "secret.txt"));
+    assert.equal(listProjectDirectory(root, "../outside").entries[0]?.name, "secret.txt");
     assert.throws(() => createProjectEntry(root, "", "../bad", "file"), /Invalid/);
 
     const link = join(root, "outside-link");
@@ -147,8 +147,8 @@ test("rejects traversal and links that escape the project", (context) => {
       context.diagnostic(`symlink boundary check skipped: ${error instanceof Error ? error.message : String(error)}`);
       return;
     }
-    assert.throws(() => resolveExistingProjectPath(root, "outside-link/secret.txt"), /escapes/);
-    assert.throws(() => listProjectDirectory(root, "outside-link"), /escapes/);
+    assert.throws(() => resolveExistingProjectPath(root, "outside-link/secret.txt"), /链接/);
+    assert.throws(() => listProjectDirectory(root, "outside-link"), /链接/);
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }

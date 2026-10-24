@@ -235,7 +235,7 @@ export default function pinoryMcpBridge(pi: ExtensionAPI) {
   });
 
   pi.on("before_agent_start", (event) => {
-    activateReferencedDeferredTools(pi, toolCatalog, event.prompt);
+    if (event.messageType === "user") activateReferencedDeferredTools(pi, toolCatalog, event.prompt);
     if (!toolCatalog.length && !unavailableServers.length) return;
     if (promptGuidanceInstalled) return;
     promptGuidanceInstalled = true;
@@ -351,6 +351,7 @@ function registerDeferredToolSearch(
       return (nativeTool: ToolDefinition) => target.registerTool({
         name: deferredToolSearchName,
         exposure: nativeTool.exposure,
+        reachesTools: () => "all",
         defaultActive: true,
         label: "搜索工具",
         description: `搜索当前会话的工具，包括原生插件、App、MCP 和已经启用的工具；未启用的匹配工具会被激活。指令或 Skill 提到准确工具名时，按该名称搜索；能力未知时按任务搜索。MCP 插件：${directory}`,
@@ -712,8 +713,10 @@ function registerMcpTool(
     label: tool.title ?? tool.name,
     description: tool.description ?? `MCP tool ${tool.name} from ${plan.serverName}`,
     exposure: plan.config.toolLoading === "deferred" ? "deferred" : "direct",
+    namespace: { name: plan.toolPrefix.replace(/__$/, ""), aliases: [plan.pluginId, plan.serverName, plan.pluginName],
+      description: `Tools from ${plan.pluginId} / ${plan.serverName}` },
     outputSchema: Unsafe({ type: "object", properties: { content: { type: "array", items: { type: "object" } },
-      structuredContent: { type: "object" }, isError: { type: "boolean" } }, required: ["content"], additionalProperties: true }),
+      structuredContent: {}, isError: { type: "boolean" } }, required: ["content"], additionalProperties: true }),
     parameters: Unsafe(normalizeInputSchema(tool.inputSchema)),
     prepareArguments(args) {
       return prepareMcpArguments(args, tool.inputSchema);

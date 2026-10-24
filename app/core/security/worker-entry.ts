@@ -1,5 +1,5 @@
 import { Writable } from "node:stream";
-import { workerData } from "node:worker_threads";
+import { workerData, parentPort } from "node:worker_threads";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { WorkerRpc } from "./worker-rpc.ts";
@@ -7,6 +7,7 @@ import type { createWorkerExtensionApi } from "./extension-worker-api.ts";
 import type { HostMcpConnection } from "../mcp-client.ts";
 import type { createExtensionModuleRuntime } from "./extension-module-runtime.ts";
 import { createMessagePortStreams } from "./worker-message-transport.ts";
+import { currentWorkerHostApi } from "./extension-worker-context.ts";
 
 if (process.env.PINORY_RUNNER_MANAGED !== "1") throw new Error("Security worker must be launched by ExecutionRunner");
 // Preserve a protocol-only writer before plugin console/stdout output is redirected.
@@ -31,6 +32,7 @@ else {
 let network: HostMcpConnection | undefined;
 const subscriptions = new Map<string, () => Promise<void>>();
 let plugin: ReturnType<typeof createWorkerExtensionApi> | undefined;
+const requestApis = new Map<string, ReturnType<typeof createWorkerExtensionApi>>();
 let moduleValue: Record<string, unknown> | undefined;
 let pluginContext: any;
 let moduleRuntime: ReturnType<typeof createExtensionModuleRuntime> | undefined;
@@ -88,13 +90,18 @@ const rpc = new WorkerRpc(messageTransport?.input ?? process.stdin, output, asyn
   }
   if (method === "extension.init") {
     return initialize(signal, async () => {
+      if (messageTransport && parentPort) {
+        const { trackExtensionChildProcesses } = await import("./extension-child-processes.ts");
+        trackExtensionChildProcesses(parentPort);
+      }
       const { createWorkerExtensionApi } = await import("./extension-worker-api.ts");
       signal.throwIfAborted();
       if (closing) throw new Error("Worker is stopping");
       plugin = createWorkerExtensionApi(rpc, value.moduleRuntime ? { ...value, requestBound: true } : value); pluginContext = value;
       const registry = { get(options: { extensionId: string; cwd?: string; extensionKind?: string }) {
-        if (options.extensionId !== value.pluginId || options.extensionKind && options.extensionKind !== value.extensionKind || options.cwd && resolve(options.cwd) !== resolve(value.projectDir)) throw new Error("Extension host API is bound to its worker principal");
-        return plugin!.api;
+        const api = currentWorkerHostApi() ?? plugin!.api;
+        if (options.extensionId !== api.extensionId || options.extensionKind && options.extensionKind !== api.extensionKind || options.cwd && resolve(options.cwd) !== resolve(api.cwd)) throw new Error("Extension host API is bound to its worker principal");
+        return api;
       } };
       globalThis.__pinoryExtensionHostApi = registry;
       // This import is reached only after the Runner boundary has been established.
@@ -102,7 +109,11 @@ const rpc = new WorkerRpc(messageTransport?.input ?? process.stdin, output, asyn
         const { createExtensionModuleRuntime } = await import("./extension-module-runtime.ts");
         signal.throwIfAborted();
         if (closing) throw new Error("Worker is stopping");
-        moduleRuntime = createExtensionModuleRuntime(rpc, value, plugin.api);
+        moduleRuntime = createExtensionModuleRuntime(rpc, value, plugin.api, (id, binding) => {
+          if (!binding) return plugin!.api;
+          const scoped = createWorkerExtensionApi(rpc, { ...binding, requestBound: true, localModule: true, scheduled: true });
+          requestApis.set(id, scoped); return scoped.api;
+        }, id => { requestApis.delete(id); });
         return;
       }
       moduleValue = await import(pathToFileURL(value.entryPath).href);
@@ -113,7 +124,8 @@ const rpc = new WorkerRpc(messageTransport?.input ?? process.stdin, output, asyn
   if (method === "extension.response.pull") { if (!moduleRuntime) throw new Error("Module worker not initialized"); return await moduleRuntime.responseChunk(value.id); }
   if (method === "extension.cancel") { await moduleRuntime?.cancel(value.id); return; }
   if (method === "extension.forget") { await moduleRuntime?.forget(value.id); return; }
-  if (method === "extension.service.start") { if (!moduleRuntime) throw new Error("Module worker not initialized"); await moduleRuntime.startService(value); return; }
+  if (method === "extension.releaseIdleBackends") { await moduleRuntime?.releaseIdleBackends(); return; }
+  if (method === "extension.service.start") { if (!moduleRuntime) throw new Error("Module worker not initialized"); return await moduleRuntime.startService(value); }
   if (method === "extension.service.stop") { await moduleRuntime?.stopService(value.id, value.reason); return; }
   if (method === "extension.start" || method === "extension.stop") {
     if (method === "extension.stop") { closing = true; await initializing?.catch(() => {}); }
@@ -123,11 +135,15 @@ const rpc = new WorkerRpc(messageTransport?.input ?? process.stdin, output, asyn
     const name = method === "extension.start" ? pluginContext.startName : pluginContext.stopName;
     const fn = name ? moduleValue[name] : undefined;
     if (typeof fn !== "function" && method === "extension.start") throw new Error(`Extension export not found: ${name}`);
-    if (typeof fn === "function") await fn({ cwd: pluginContext.projectDir, projectDir: pluginContext.projectDir, extensionId: pluginContext.pluginId, extensionKind: pluginContext.extensionKind, serviceId: pluginContext.serviceId,
-      reason: value?.reason, pinory: plugin.api });
-    if (method === "extension.stop") await stopResources(); return;
+    const result = typeof fn === "function" ? await fn({ cwd: pluginContext.projectDir, projectDir: pluginContext.projectDir, extensionId: pluginContext.pluginId, extensionKind: pluginContext.extensionKind, serviceId: pluginContext.serviceId,
+      reason: value?.reason, pinory: plugin.api }) : undefined;
+    if (method === "extension.stop") await stopResources(); return result?.idle === true ? { idle: true } : undefined;
   }
   if (method === "shutdown") return shutdown();
+  if (requestApis.size && ["ai.text", "agent.update", "command.data", "mcp.notification", "mcp.progress", "activity.stop"].includes(method)) {
+    for (const scoped of requestApis.values()) if (scoped.accepts(method, value)) await scoped.handle(method, value);
+    return;
+  }
   if (plugin) return await plugin.handle(method, value);
   throw new Error(`Worker method is unavailable: ${method}`);
 });

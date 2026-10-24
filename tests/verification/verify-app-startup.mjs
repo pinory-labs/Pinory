@@ -24,7 +24,7 @@ const { getAppConnection, listAppViews, invalidateAppConnections } = await impor
 const { writeProjectRuntimeSettings } = await import('../../app/core/project-settings.ts');
 const { platformCapabilities } = await import('../../app/core/platform-capabilities.ts');
 writeProjectRuntimeSettings(project, { approvalMode: 'trusted' });
-let origin, browser, page, gate, capabilityGate, denyCapabilities = false, capabilityRequests = 0, pageRequests = 0, failures = 0, discoveries = 0, resourceReads = 0;
+let origin, browser, page, gate, capabilityGate, denyCapabilities = false, capabilityRequests = 0, pageRequests = 0, mcpRequests = 0, failures = 0, discoveries = 0, resourceReads = 0;
 let legacyStartup = false;
 const checks = [], errors = [];
 const html = source => `<html><head><script type="module" src="./client.js"></script></head><body data-source="${source}"></body></html>`;
@@ -41,6 +41,7 @@ const handler = createMcpHandler(() => {
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url, origin);
+    if (url.pathname === '/api/apps/mcp') mcpRequests++;
     if (url.pathname === '/mcp') {
       const chunks = []; for await (const chunk of request) chunks.push(Buffer.from(chunk));
       const body = Buffer.concat(chunks), message = body.length ? JSON.parse(body) : {};
@@ -117,12 +118,16 @@ try {
   await open('first'); const a = await initialized('first');
   await a.evaluate(() => window.startupClient.draft('draft before backend ready'));
   await open('second'); const b = await initialized('second');
-  await wait(() => discoveries === 1, 'one shared pending handshake');
   await a.getByText('data-ready', { exact: true }).waitFor();
   await b.getByText('data-ready', { exact: true }).waitFor();
+  await page.waitForTimeout(1200);
   assert.equal(await page.locator('.app-host-error').count(), 0);
-  assert.equal(discoveries, 1, 'App data loads while its only shared MCP handshake is still blocked');
+  assert.equal(discoveries, 0, 'opening multiple views and reading HTTP data does not connect MCP');
+  assert.equal(mcpRequests, 0, 'UI readiness and HTTP data do not request MCP');
   assert.equal(resourceReads, 0);
+  const firstCall = b.evaluate(() => window.startupClient.agentRead());
+  void firstCall.catch(() => {});
+  await wait(() => discoveries === 1, 'first actual MCP call starts one handshake');
   await close('first');
   assert.equal(listAppViews(project).length, 1);
   release(); gate = undefined;
@@ -130,11 +135,11 @@ try {
   assert.equal(capabilityRequests, 0);
   assert.equal(pageRequests, 0);
   assert.equal(discoveries, 1);
-  assert.deepEqual(await b.evaluate(() => window.startupClient.agentRead()), { ok: true });
+  assert.deepEqual(await firstCall, { ok: true });
   assert.deepEqual(await b.evaluate(() => window.startupClient.agentRead()), { ok: true });
   assert.equal(discoveries, 1, 'Agent tool calls reuse the connected MCP runtime');
   assert.equal(await page.locator('.app-host-error').count(), 0);
-  check('App business data loads during a blocked MCP handshake; owners and later Agent calls share one connection');
+  check('Multiple App views and HTTP data make zero MCP requests; first explicit call connects and later calls reuse it');
   await close('second');
 
   const beforeBusiness = discoveries;
@@ -142,32 +147,39 @@ try {
   await open('first'); const busy = await initialized('first');
   await wait(() => existsSync(httpEntered), 'initial HTTP is running');
   await page.waitForTimeout(300);
-  assert.equal(discoveries, beforeBusiness, 'background MCP yields to initial HTTP');
+  assert.equal(discoveries, beforeBusiness, 'pending HTTP does not start MCP');
   assert.deepEqual(await busy.evaluate(() => window.startupClient.agentRead()), { ok: true });
-  assert.equal(discoveries, beforeBusiness + 1, 'explicit MCP does not wait for background preconnection or HTTP');
+  assert.equal(discoveries, beforeBusiness + 1, 'explicit MCP does not wait for HTTP');
   rmSync(httpGate); await busy.getByText('data-ready', { exact: true }).waitFor();
   await close('first');
-  check('Initial HTTP has priority over warmup while explicit MCP bypasses the startup queue');
+  check('An explicit MCP call connects on demand while HTTP is pending, without a startup queue');
 
   const beforeNoData = discoveries;
+  const beforeNoDataRequests = mcpRequests;
   await open('no-data'); const noData = await initialized('no-data');
-  await wait(() => discoveries === beforeNoData + 1, 'no-HTTP App preconnects after UI readiness');
+  await page.waitForTimeout(1200);
+  assert.equal(discoveries, beforeNoData, 'an idle App with no HTTP does not connect MCP');
+  assert.equal(mcpRequests, beforeNoDataRequests);
   assert.equal(await noData.locator('output').textContent(), 'ui-ready');
+  assert.deepEqual(await Promise.all([noData.evaluate(() => window.startupClient.agentRead()), noData.evaluate(() => window.startupClient.agentRead())]), [{ ok: true }, { ok: true }]);
+  assert.equal(discoveries, beforeNoData + 1, 'concurrent first calls share one handshake');
   await close('no-data');
-  check('An App with no HTTP data still receives one best-effort preconnection');
+  check('An idle App with no HTTP makes zero MCP requests; concurrent first calls share a single connection');
 
   const beforeCancel = discoveries;
   gate = new Promise(done => { release = done; });
   const abandoned = await open('first');
-  await initialized('first');
+  const abandonedFrame = await initialized('first');
+  const abandonedCall = abandonedFrame.evaluate(() => window.startupClient.agentRead()).catch(error => error);
   await wait(() => discoveries > beforeCancel, 'pending last-owner startup');
   await close('first');
   assert.throws(() => getAppConnection(abandoned.token), /失效/);
   release(); gate = undefined;
+  await abandonedCall;
   await page.waitForTimeout(250);
   assert.equal(listAppViews(project).length, 0);
   assert.equal(await page.locator('iframe').count(), 0);
-  check('Closing the final owner during MCP startup releases the view and cannot resurrect its UI');
+  check('Closing the final view during an on-demand handshake cancels it and cannot resurrect its UI');
 
   legacyStartup = true;
   let releaseCaps; capabilityGate = new Promise(done => { releaseCaps = done; });
@@ -211,17 +223,19 @@ try {
   await open('first'); const recovered = await initialized('first');
   const marker = await recovered.evaluate(() => window.startupClient.marker);
   await recovered.evaluate(() => window.startupClient.draft('preserve draft on backend failure'));
-  await wait(() => recovered.getByText('data-ready', { exact: true }).isVisible(), 'automatic backend recovery');
+  await recovered.getByText('data-ready', { exact: true }).waitFor();
   assert.equal(await page.locator('.app-host-error').count(), 0, 'MCP failures never mark the ordinary App disconnected');
-  await wait(() => discoveries === beforeFailure + 1, 'one best-effort background connection');
+  assert.equal(discoveries, beforeFailure, 'opening the UI never consumes an MCP connection attempt');
+  await assert.rejects(recovered.evaluate(() => window.startupClient.agentRead()), /HTTP 503/);
+  assert.equal(discoveries, beforeFailure + 1, 'only the actual call attempts the failed connection');
   await page.waitForTimeout(1200);
-  assert.equal(discoveries, beforeFailure + 1, 'a failed preconnection is not kept alive or retried in the background');
+  assert.equal(discoveries, beforeFailure + 1, 'a failed call is not retried in the background');
   assert.deepEqual(await recovered.evaluate(() => window.startupClient.agentRead()), { ok: true });
   assert.equal(discoveries, beforeFailure + 2, 'Agent collaboration reconnects when needed');
   await wait(async () => await page.locator('.app-host-error').count() === 0, 'connection warning clears');
   assert.equal(await recovered.evaluate(() => window.startupClient.marker), marker);
   assert.equal(await recovered.locator('input').inputValue(), 'preserve draft on backend failure');
-  check('A failed preconnection leaves the UI usable and reconnects on demand without losing its draft');
+  check('A failed on-demand connection leaves HTTP and drafts usable; the next explicit call retries without background reconnects');
 
   await open('dynamic'); const dynamic = await initialized('dynamic');
   await dynamic.getByText('data-ready', { exact: true }).waitFor();
@@ -244,10 +258,10 @@ try {
   assert.equal(listAppViews(project).length, 0);
   check('Package changes preserve the old draft and a fresh open loads the updated UI');
   assert.deepEqual(errors, []);
-  writeFileSync(join(workspace, 'reports/app-startup-stability-2026-10-23.json'), JSON.stringify({ passed: true, checks, errors, discoveries, resourceReads, root }, null, 2));
+  writeFileSync(join(workspace, 'reports/app-startup-stability-2026-10-24.json'), JSON.stringify({ passed: true, checks, errors, discoveries, mcpRequests, resourceReads, root }, null, 2));
 } catch (error) {
   const frames = page ? await Promise.all(page.frames().map(frame => frame.locator('body').innerText().catch(() => 'detached'))) : [];
-  writeFileSync(join(workspace, 'reports/app-startup-stability-failure-2026-10-23.json'), JSON.stringify({ checks, errors, discoveries, failures, resourceReads, frames, error: error.stack }, null, 2));
+  writeFileSync(join(workspace, 'reports/app-startup-stability-failure-2026-10-24.json'), JSON.stringify({ checks, errors, discoveries, failures, mcpRequests, resourceReads, frames, error: error.stack }, null, 2));
   throw error;
 } finally {
   invalidateAppConnections(); await browser?.close();

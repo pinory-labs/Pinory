@@ -24,13 +24,13 @@ App、插件和 Skill 共用私有数据目录规则。宿主根据扩展身份�
 | 全局 | `project`、`global` |
 | 系统 | `project`、`global`、`system` |
 
-越过安装上限的清单会被拒绝。项目包不能使用全局私有数据层；全局包可以同时拥有项目数据与全局数据；系统包也只有显式声明后才获得全局或系统数据层。`dataScopes: []` 表示不分配私有数据目录。
+越过安装上限的清单会被拒绝。以上声明决定分配与写入范围。项目包可以读取同身份的全局、系统默认设置，但不能写入上层；全局包可以同时拥有项目与全局可写数据。`dataScopes: []` 表示不分配私有数据目录，也不提供默认设置目录。
 
 `data.default` 选择声明中的项目层，其次全局层，与声明数组的顺序无关。系统层只读，不能成为默认写入目录。只声明 `["global"]` 的包以全局层作为默认目录；只声明 `["system"]` 的包没有默认写入目录。宿主准备可写目录时拒绝链接父目录，不创建或修改系统数据。
 
 ## 宿主分配与扩展使用
 
-原生 Pi 扩展、包内 MCP handler、业务 API 和项目服务使用共享 Host SDK 的 `pinory.data`。其中 `project`、`global`、`system`、`default` 都是可选路径：未声明的层不提供路径；系统数据不存在时，虚拟环境也不提供对应路径。合法声明的可写层由宿主准备并在隔离执行时挂载，挂载失败则拒绝启动。
+原生 Pi 扩展、包内 MCP handler、业务 API 和项目服务使用共享 Host SDK 的 `pinory.data`。`project`、`global`、`system`、`default` 都是可选路径；未分配的全局或系统层可通过 `globalDefaults`、`systemDefaults` 提供只读默认设置。只读路径不自动创建，在虚拟环境中只注入实际挂载的目录。合法声明的可写层由宿主准备，挂载失败则拒绝启动。
 
 ```ts
 import { join } from "node:path";
@@ -49,7 +49,9 @@ export function start({ pinory }) {
 
 共享 SDK 的 `extensionDataSearchScopes(data)` 按项目、全局、系统返回当前可见层；`findExtensionDataRecord(data, undefined, read)` 在前一层没有记录时继续查下一层，返回 `{ value, scope }`，保留命中层。显式传入 `project`、`global`、`system` 或 `default` 时只查指定层，不跨层回退。宿主分配路径，扩展负责自己的文件格式、业务查询与同名覆盖规则；目录存在不代表该层已有目标记录。
 
-读取回退不改变写入位置。新增记录使用明确指定层或 `data.default`；默认层未初始化、被锁定或不可用时报告问题，不能自动写入全局。按已有记录更新或删除时保留命中层，不能把全局记录意外复制或改写到项目。系统数据始终只读。
+读取回退不改变写入位置。新增及默认编辑使用当前项目或 `data.default`；只有用户明确选择编辑全局且分配了全局可写层时，才写入全局。继承的设置修改形成项目覆盖，删除覆盖后恢复继承；不能按读取命中位置静默改写上层。系统数据始终只读。数据库、消息队列、执行历史与游标不自动合并，业务记录是否支持覆盖由包定义。
+
+结构化设置使用 SDK `readLayeredExtensionSettings(data,"settings.json",{atomicPaths:["account"]})`，返回 `{value,sources}`。按字段应用系统、全局、项目值；`false`、`0`、空字符串与 `null` 都是明确值，数组整体覆盖。账号和凭据对象使用 `atomicPaths` 整体覆盖，禁止混合不同层的账号 ID 与密码。坏 JSON 或访问失败必须报告，只有文件不存在才视为未设置。`writeLayeredExtensionSettings` 写入显式可写层；省略的字段恢复继承。多个执行器写同一文件时使用 [宿主数据锁](extension-background.md#并发取消与恢复)。
 
 凭证等不能读取的层应明确返回锁定或不可用状态；扩展可以继续查找其他可读层，但不能把不完整查询报告成“所有层均无结果”。
 
@@ -66,10 +68,12 @@ export function start({ pinory }) {
 | `PINORY_PROJECT_DATA_DIR` | 项目数据目录 |
 | `PINORY_GLOBAL_DATA_DIR` | 全局数据目录 |
 | `PINORY_SYSTEM_DATA_DIR` | 系统只读数据目录 |
+| `PINORY_GLOBAL_DEFAULTS_DIR` | 同身份的全局只读默认设置目录 |
+| `PINORY_SYSTEM_DEFAULTS_DIR` | 同身份的系统只读默认设置目录 |
 
 未分配的目录变量为空字符串，不能据此重新计算宿主路径。容器等虚拟执行环境只注入实际挂载后的路径。项目服务得到序列化后的 `pinory.data`；设置面板 Node RPC 的 JSON 输入包含同一结构的 `data` 和默认 `dataDir`，当前工作目录为默认数据目录。设置面板也获得上述目录变量。普通 MCP 未指定 `cwd` 时使用项目目录；显式指定的 `cwd` 仍需符合宿主目录边界，不能因启动失败自动换到其他层。
 
-MCP、项目服务、配置面板和浏览器 worker 使用同一数据挂载规划：仅挂载本扩展已分配的项目/全局私有目录，系统数据以只读方式挂载；不能为了读取全局数据而挂载整个 `userdata/.pi`。不存在或未挂载的系统数据不注入容器路径。
+MCP、项目服务、配置面板和浏览器 worker 使用同一数据挂载规划：挂载本扩展已分配的项目/全局私有目录和同身份的只读默认设置目录；不能为了读取默认设置而挂载整个 `userdata/.pi`。不存在或未挂载的默认设置与系统数据不注入容器路径。
 
 独立运行、没有宿主上下文时，SDK 默认只解析当前项目数据路径；测试或独立工具可显式提供 owner、安装层与数据声明。这种解析不代表宿主授权，也不自动创建目录。共享低层 helper `extensionDataPath`、`ensureExtensionDataDirectory` 留给宿主分配、路径规划与明确的独立运行场景；正式接入的包优先使用已分配的目录。
 

@@ -12,7 +12,7 @@ process.env.PINORY_HOME = join(root, "home");
 const { createExtensionModuleService, callExtensionModuleJson, fetchExtensionModule, disposeExtensionModules, extensionModuleStatus, withExtensionReloadLock } = await import("./extension-module-host.ts");
 const { writeProjectRuntimeSettings } = await import("./project-settings.ts");
 const { clearSecurityRuntime } = await import("./security/runtime.ts");
-const { openAppConnection, getAppConnection, invalidateAppConnections, reloadAppInstance, beginAppOperation } = await import("./apps/service.ts");
+const { openAppConnection, closeAppConnection, getAppConnection, invalidateAppConnections, reloadAppInstance, beginAppOperation } = await import("./apps/service.ts");
 const { setExtensionLifecycleCoordinator } = await import("./extension-lifecycle-coordinator.ts");
 const { beginExtensionDiagnostic, extensionDiagnostics } = await import("./extension-diagnostics.ts");
 after(async () => { invalidateAppConnections(); await disposeExtensionModules(); clearSecurityRuntime(); rmSync(root, { recursive: true, force: true, maxRetries: 5 }); });
@@ -42,10 +42,54 @@ function fixture(name: string, kind: "app" | "plugin") {
   const service = () => createExtensionModuleService({ projectDir, packagePath, extensionId: "fixture", extensionKind: kind, entry, startName: "start", stopName: "stop", serviceId: "watch", context });
   return { projectDir, packagePath, entry, call, service };
 }
-async function waitUntil(check: () => Promise<boolean>) {
-  const deadline = Date.now() + 4000;
+async function waitUntil(check: () => Promise<boolean>, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
   while (!await check()) { assert.ok(Date.now() < deadline, "Runtime state did not settle"); await delay(15); }
 }
+
+test("an abandoned handler ignoring abort is terminated and the project can open a fresh runtime", { timeout: 30_000 }, async () => {
+  const f = fixture("abandoned-handler", "app"), entered = join(f.projectDir, "entered");
+  writeFileSync(f.entry, `import {writeFileSync} from 'node:fs';
+    export async function read({body}){if(body.hang){writeFileSync(${JSON.stringify(entered)},'yes');await new Promise(()=>{});}return {ok:true};}`);
+  const controller = new AbortController();
+  const opened = openAppConnection(f.projectDir, "a", "fixture:main");
+  const pending = callExtensionModuleJson({ projectDir: f.projectDir, packagePath: f.packagePath, extensionId: "fixture", extensionKind: "app",
+    entry: f.entry, handler: "read", mode: "json", context: { projectDir: f.projectDir, signal: controller.signal } }, { hang: true });
+  const rejected = assert.rejects(pending, /取消|aborted|closed/);
+  const { existsSync } = await import("node:fs");
+  await waitUntil(async () => existsSync(entered));
+  const old = extensionModuleStatus(f.packagePath).instances[0]!.id;
+  closeAppConnection(opened.token); controller.abort(); await rejected;
+  await waitUntil(async () => extensionModuleStatus(f.packagePath).instances.length === 0, 15_000);
+  assert.deepEqual(await f.call(), { ok: true });
+  assert.notEqual(extensionModuleStatus(f.packagePath).instances[0]!.id, old);
+  await disposeExtensionModules(f.packagePath);
+});
+
+test("scheduled work shares one global package graph while keeping concurrent project APIs and data isolated", async () => {
+  const a = join(root, "scheduled-a"), b = join(root, "scheduled-b");
+  const packagePath = join(root, "home/.pi/extensions/shared-background"), entry = join(packagePath, "main.mjs");
+  mkdirSync(packagePath, { recursive: true });
+  writeFileSync(join(packagePath, "plugin.json"), JSON.stringify({ id: "shared-background", configSchema: { type: "object", properties: { owner: { type: "string" } } } }));
+  for (const [projectDir, owner] of [[a, "a"], [b, "b"]]) {
+    mkdirSync(join(projectDir!, ".pi"), { recursive: true }); writeProjectRuntimeSettings(projectDir!, { approvalMode: "trusted" });
+    writeFileSync(join(projectDir!, ".pi/settings.json"), JSON.stringify({ plugins: { entries: { "shared-background": { enabled: true, config: { owner } } } } }));
+  }
+  writeFileSync(entry, `import {randomUUID} from 'node:crypto';import {mkdir,writeFile} from 'node:fs/promises';import {join} from 'node:path';
+    const graph=randomUUID();export async function read({body,context}){const host=context.pinory;
+    await new Promise(r=>setTimeout(r,body.wait));await mkdir(host.data.project,{recursive:true});
+    const config=await host.extensions.readConfigState(host.cwd,host.extensionId);
+    await writeFile(join(host.data.project,'owner.json'),JSON.stringify(config.effective));
+    return {graph,cwd:host.cwd,projectDir:context.projectDir,data:host.data.project,owner:config.effective.owner};}`);
+  const call = (projectDir: string, wait: number) => callExtensionModuleJson({ projectDir, packagePath, extensionId: "shared-background", extensionKind: "plugin",
+    entry, handler: "read", mode: "json", sharedBackground: true, context: { projectDir, background: true } }, { wait });
+  try {
+    const [one, two] = await Promise.all([call(a, 80), call(b, 5)]);
+    assert.equal(one.graph, two.graph); assert.equal(extensionModuleStatus(packagePath).instances.length, 1);
+    assert.equal(one.cwd, a); assert.equal(two.cwd, b); assert.equal(one.projectDir, a); assert.equal(two.projectDir, b);
+    assert.equal(one.owner, "a"); assert.equal(two.owner, "b"); assert.notEqual(one.data, two.data);
+  } finally { await disposeExtensionModules(packagePath); }
+});
 
 for (const kind of ["app", "plugin"] as const) {
   test(`${kind}: module commands prepare a managed language runtime and preserve explicit environment`, async () => {
@@ -157,4 +201,95 @@ test("diagnostics retain bounded metadata and return independent snapshots", () 
   const records = extensionDiagnostics(root, root); assert.equal(records.length, 60);
   assert.deepEqual(Object.keys(records[0]!).sort(), ["at", "durationMs", "id", "revision", "runtimeId", "stage", "status"].sort());
   records[0]!.status = "failed"; assert.equal(extensionDiagnostics(root, root)[0]!.status, "succeeded");
+});
+
+test("only the last view releases its project's module; another project's view stays usable", async () => {
+  const a = fixture("view-release-a", "app"), b = fixture("view-release-b", "app");
+  for (const f of [a, b]) writeFileSync(f.entry, "let calls=0;export function read(){return {calls:++calls};}");
+  const one = openAppConnection(a.projectDir, "a", "fixture:main"), two = openAppConnection(a.projectDir, "a", "fixture:main");
+  const other = openAppConnection(b.projectDir, "b", "fixture:main");
+  try {
+    await a.call(); await b.call();
+    closeAppConnection(one.token); await delay(30);
+    assert.equal((await a.call()).calls, 2);
+    assert.equal(extensionModuleStatus(a.packagePath).instances[0]!.views, 1);
+    closeAppConnection(two.token);
+    await waitUntil(async () => extensionModuleStatus(a.packagePath).instances.length === 0);
+    assert.equal((await b.call()).calls, 2);
+    assert.equal(extensionModuleStatus(b.packagePath).instances[0]!.views, 1);
+    // Reopen waits for old cleanup, then gets a fresh module graph.
+    const reopened = openAppConnection(a.projectDir, "a", "fixture:main");
+    try { assert.equal((await a.call()).calls, 1); } finally { closeAppConnection(reopened.token); }
+  } finally { closeAppConnection(one.token); closeAppConnection(two.token); closeAppConnection(other.token); await disposeExtensionModules(); }
+});
+
+test("closing a view waits for a running request and for its response body to drain", async () => {
+  const f = fixture("close-stream", "app");
+  writeFileSync(f.entry, `export function read(){return new Response(new ReadableStream({async start(c){c.enqueue(new TextEncoder().encode('first'));await new Promise(r=>setTimeout(r,100));c.enqueue(new TextEncoder().encode('last'));c.close();}}));}`);
+  const view = openAppConnection(f.projectDir, "a", "fixture:main");
+  const response = await fetchExtensionModule({ projectDir: f.projectDir, packagePath: f.packagePath, extensionId: "fixture", extensionKind: "app", entry: f.entry, handler: "read", mode: "mcp", context: { projectDir: f.projectDir } }, new Request("http://pinory.invalid/mcp"));
+  closeAppConnection(view.token);
+  await delay(150); // The handler has ended, but the consumer has not drained the body.
+  assert.equal(extensionModuleStatus(f.packagePath).instances.length, 1);
+  assert.equal(await response.text(), "firstlast");
+  await waitUntil(async () => extensionModuleStatus(f.packagePath).instances.length === 0);
+  await disposeExtensionModules(f.packagePath);
+});
+
+test("background services keep a closed App running only until their stop completes", async () => {
+  const f = fixture("close-service", "app");
+  writeFileSync(f.entry, "let active=false;export function start(){active=true;}export function stop(){active=false;}export function read(){return {active};}");
+  const view = openAppConnection(f.projectDir, "a", "fixture:main"), service = await f.service();
+  await service.start(); closeAppConnection(view.token); await delay(30);
+  assert.equal((await f.call()).active, true);
+  assert.equal(extensionModuleStatus(f.packagePath).instances[0]!.backgroundContexts, 1);
+  await service.stop("shutdown");
+  await waitUntil(async () => extensionModuleStatus(f.packagePath).instances.length === 0);
+  await disposeExtensionModules(f.packagePath);
+});
+
+test("tool-only plugin modules expire after a bounded idle period", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture("idle-plugin", "plugin");
+  writeFileSync(f.entry, "export function read(){return {ok:true};}");
+  try {
+    await f.call(); assert.equal(extensionModuleStatus(f.packagePath).instances.length, 1);
+    context.mock.timers.tick(60_001);
+    assert.equal(extensionModuleStatus(f.packagePath).instances.length, 0);
+  } finally { context.mock.timers.reset(); await disposeExtensionModules(f.packagePath); }
+});
+
+for (const crash of [false, true]) test(`direct Node child and grandchild are reaped on ${crash ? "worker crash" : "extension disposal"}`, async () => {
+  const f = fixture(`external-children-${crash}`, "plugin");
+  const entry = join(f.packagePath, "child.mjs");
+  writeFileSync(entry, `import {spawn} from 'node:child_process';const grandchild=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});console.log(JSON.stringify({pid:process.pid,grandchild:grandchild.pid}));setInterval(()=>{},1000);`);
+  writeFileSync(f.entry, `import {spawn} from 'node:child_process';import {once} from 'node:events';export async function read({body}){if(body.crash){setTimeout(()=>process.exit(2),30);return {};}const child=spawn(process.execPath,[${JSON.stringify(entry)}],{stdio:['ignore','pipe','ignore']});const [output]=await once(child.stdout,'data');child.stdout.resume();return JSON.parse(output.toString());}`);
+  const pids: number[] = [];
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  try {
+    const result = await f.call(); pids.push(result.pid, result.grandchild);
+    assert.ok(pids.every(alive));
+    // A deliberate crash may close the transport before its final body drains.
+    if (crash) await f.call({ crash: true }).catch(error => { assert.match(String(error), /Worker RPC.*closed|Worker disconnected/); });
+    else await disposeExtensionModules(f.packagePath);
+    await waitUntil(async () => pids.every(pid => !alive(pid)));
+    assert.equal(extensionModuleStatus(f.packagePath).instances.length, 0);
+  } finally { await disposeExtensionModules(f.packagePath); for (const pid of pids) if (alive(pid)) try { process.kill(pid); } catch {} }
+});
+
+test("extension disposal terminates Host-managed commands even when the plugin forgets its handle", async () => {
+  const f = fixture("managed-command-cleanup", "plugin");
+  writeFileSync(f.entry, `import {once} from 'node:events';export async function read({context:{pinory}}){const handle=await pinory.security.startCommand({executable:process.execPath,arguments:['-e','console.log(process.pid);setInterval(()=>{},1000)']});const [output]=await once(handle.stdout,'data');handle.stdout.resume();handle.stderr.resume();return {pid:Number(output.toString().trim())};}`);
+  const { pid } = await f.call();
+  assert.doesNotThrow(() => process.kill(pid, 0));
+  await disposeExtensionModules(f.packagePath);
+  await waitUntil(async () => { try { process.kill(pid, 0); return false; } catch { return true; } });
+});
+
+test("finished commands release forgotten registrations in a long-lived plugin service", async () => {
+  const f = fixture("finished-command-handles", "plugin");
+  writeFileSync(f.entry, `export function start(){}export function stop(){}export async function read({context:{pinory}}){let completed=0;for(let i=0;i<34;i++){const handle=await pinory.security.startCommand({executable:process.execPath,arguments:['-e','console.log("ok")']});handle.stderr.resume();for await(const chunk of handle.stdout){}completed++;}return {completed};}`);
+  const service = await f.service();
+  try { await service.start(); assert.equal((await f.call()).completed, 34); }
+  finally { await service.stop("shutdown"); await disposeExtensionModules(f.packagePath); }
 });

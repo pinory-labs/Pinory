@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { delimiter, join, resolve } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { verificationTemp, isolatedEnvironment } from "../verification/context.mjs";
 import { ensureRuntimeLayout, resolveRuntimeLayout, runtimeEnvironment } from "../../resources/extension-runtime/runtime-environment.mjs";
 import { executeProcess, prepareExtensionEnvironment, resolveLanguageRuntime, withRuntimeLock } from "../../resources/extension-runtime/runtime-manager.mjs";
@@ -21,6 +21,16 @@ test("external userdata owns generated state and public PATH excludes private ex
   assert.equal(env.PI_OFFLINE, "1");
   assert.ok(!env.PATH.includes("resources/extensions"));
   assert.ok(!env.PATH.split(delimiter).includes(join(layout.agent, "bin")));
+});
+
+test("runtime dispatch bootstraps with the current Node and never shadows it with a recursive shell shim", () => {
+  const layout = resolveRuntimeLayout(installation, { PINORY_HOME: join(temporary, "bootstrap-home"), PINORY_RUNTIME_DIR: join(temporary, "bootstrap-runtime") });
+  ensureRuntimeLayout(layout);
+  const env = runtimeEnvironment(layout, { PATH: "" });
+  assert.ok(env.PATH.split(delimiter).includes(dirname(process.execPath)));
+  assert.equal(existsSync(join(layout.runtime, "commands", "node")), false);
+  assert.equal(existsSync(join(layout.runtime, "commands", "node.cmd")), false);
+  assert.equal(existsSync(join(layout.runtime, "commands", "pinory-runtime")), true);
 });
 
 test("portable selection validates execution/version; an invalid explicit executable never silently falls back", async () => {
@@ -110,7 +120,8 @@ test("two Python extensions install hash-locked wheels into separate environment
   const layout = resolveRuntimeLayout(installation, env);
   const interpreter = (await resolveLanguageRuntime({ language: "python", version: "3.12", layout, env })).executable;
   for (const version of ["1.0.0", "2.0.0"]) {
-    const pkg = join(temporary, `python-package-${version}`), data = join(temporary, `python-data-${version}`);
+    const pkg = join(temporary, `python-package-${version}`), base = join(temporary, `python-data-${version}`);
+    const data = process.platform === "win32" ? join(base, "nested-" + "x".repeat(Math.max(1, 180 - base.length))) : base;
     mkdirSync(pkg);
     const wheel = join(pkg, `isolation_value-${version}-py3-none-any.whl`);
     const created = await executeProcess(interpreter, ["-c", `import sys,zipfile\np,v=sys.argv[1:]\nd='isolation_value-'+v+'.dist-info/'\nwith zipfile.ZipFile(p,'w') as z:\n z.writestr('isolation_value.py','value = '+repr(v))\n z.writestr(d+'METADATA','Metadata-Version: 2.1\\nName: isolation-value\\nVersion: '+v+'\\n')\n z.writestr(d+'WHEEL','Wheel-Version: 1.0\\nGenerator: fixture\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n')\n z.writestr(d+'RECORD','')`, wheel, version], { env });
@@ -121,7 +132,7 @@ test("two Python extensions install hash-locked wheels into separate environment
     const result = await executeProcess(prepared.executable, prepared.args, prepared);
     assert.equal(result.code, 0, result.stderr);
     assert.equal(result.stdout, version);
-    assert.ok(prepared.executable.startsWith(data));
+    assert.ok(realpathSync.native(prepared.executable).startsWith(realpathSync.native(data)));
     assert.ok(!readdirSync(pkg).includes("__pycache__"));
   }
 });

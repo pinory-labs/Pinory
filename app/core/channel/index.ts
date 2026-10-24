@@ -11,6 +11,7 @@ import { createPinoryEnvironment } from "../runtime-env.ts";
 import { authorizeExecutionAsync } from "../execution-policy.ts";
 import { getSecurityRuntime } from "../security/runtime.ts";
 import { ExecutionRunner, type AuthorizedExecution, type ManagedExecutionProcess } from "../security/runner.ts";
+import { currentSecurityContext } from "../security/context.ts";
 
 export type ChannelRunRecord = Record<string, unknown>;
 
@@ -141,6 +142,7 @@ type ChannelReplyWorker = {
   holdCount: number;
   closed: boolean;
   managed: ManagedExecutionProcess;
+  stopping?: Promise<void>;
 };
 
 type ChannelWorkerExecutable = {
@@ -152,6 +154,7 @@ declare global {
 }
 
 const channelReplyWorkers = new Map<string, ChannelReplyWorker>();
+const channelReplyWorkerStarts = new Map<string, Promise<ChannelReplyWorker>>();
 const channelReplyWorkerHoldReservations = new Map<string, number>();
 const channelReplyWorkerIdleMs = 300_000;
 const maxWorkerStderrLength = 4000;
@@ -293,9 +296,11 @@ export async function runChannelReply(options: ChannelTextReplyOptions): Promise
   const attempts = modelPatterns.length > 0 ? modelPatterns : [undefined];
   const errors: string[] = [];
   for (const modelPattern of attempts) {
+    currentSecurityContext()?.signal?.throwIfAborted();
     try {
       return await runChannelReplyAttempt(options, modelPattern);
     } catch (error) {
+      currentSecurityContext()?.signal?.throwIfAborted();
       const label = modelPattern ? `模型 ${modelPattern}` : "默认模型";
       errors.push(`${label}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -314,11 +319,13 @@ export async function runChannelCompact(options: ChannelControlOptions): Promise
   const attempts = modelPatterns.length > 0 ? modelPatterns : [undefined];
   const errors: string[] = [];
   for (const modelPattern of attempts) {
+    currentSecurityContext()?.signal?.throwIfAborted();
     try {
       const authorization = await ensureChannelReplyWorkerAuthorized(options);
       const worker = await getChannelReplyWorker(options, authorization);
       return (await sendChannelWorkerRequest(worker, "compact", options, modelPattern)).text;
     } catch (error) {
+      currentSecurityContext()?.signal?.throwIfAborted();
       const label = modelPattern ? `模型 ${modelPattern}` : "默认模型";
       errors.push(`${label}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -354,8 +361,17 @@ async function getChannelReplyWorker(options: ChannelReplyWorkerRetainOptions, a
     clearChannelReplyWorkerIdleTimer(existing);
     return existing;
   }
-
+  const starting = channelReplyWorkerStarts.get(key);
+  if (starting) return await starting;
   if (!authorization) throw new Error("channel worker authorization is missing");
+  const creation = createChannelReplyWorker(options, executable, authorization, key);
+  channelReplyWorkerStarts.set(key, creation);
+  try { return await creation; }
+  finally { if (channelReplyWorkerStarts.get(key) === creation) channelReplyWorkerStarts.delete(key); }
+}
+
+async function createChannelReplyWorker(options: ChannelReplyWorkerRetainOptions, executable: ChannelWorkerExecutable,
+  authorization: AuthorizedExecution, key: string): Promise<ChannelReplyWorker> {
   const managed = await awaitManagedChannelWorker(options, executable, authorization);
   const child = managed.child;
   const worker: ChannelReplyWorker = {
@@ -403,7 +419,8 @@ async function awaitManagedChannelWorker(
     cwd: options.cwd,
     env: channelWorkerEnv(options.workerEnv) as Record<string, string>,
     principal: authorization.request.principal,
-    authorization
+    authorization,
+    signal: currentSecurityContext()?.signal
   });
 }
 
@@ -468,7 +485,9 @@ function sendChannelWorkerRequest(
   options: ChannelTextReplyOptions | ChannelControlOptions,
   modelPattern: string | undefined
 ): Promise<ChannelReply> {
-  return new Promise((resolvePromise, rejectPromise) => {
+  const signal = currentSecurityContext()?.signal;
+  let abort: (() => void) | undefined;
+  return new Promise<ChannelReply>((resolvePromise, rejectPromise) => {
     if (worker.closed || worker.child.exitCode !== null || worker.child.stdin.destroyed) {
       rejectPromise(new Error("channel reply worker is closed"));
       return;
@@ -484,10 +503,16 @@ function sendChannelWorkerRequest(
     const id = `${Date.now().toString(36)}-${++worker.nextId}`;
     const timer = setTimeout(() => {
       worker.pending.delete(id);
-      rejectPromise(new Error("channel 回复超时"));
-      stopChannelReplyWorker(worker);
+      void stopChannelReplyWorker(worker).then(() => rejectPromise(new Error("channel 回复超时")), rejectPromise);
     }, options.timeoutMs);
     worker.pending.set(id, { resolve: resolvePromise, reject: rejectPromise, timer, sessionId });
+    abort = () => {
+      clearTimeout(timer); worker.pending.delete(id);
+      // Only acknowledge cancellation after this managed process has exited.
+      void stopChannelReplyWorker(worker).then(() => rejectPromise(signal?.reason ?? new Error("Channel work cancelled")), rejectPromise);
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) { abort(); return; }
 
     const payload = JSON.stringify({
       id,
@@ -506,7 +531,7 @@ function sendChannelWorkerRequest(
       rejectPromise(error);
       stopChannelReplyWorker(worker);
     }
-  });
+  }).finally(() => { if (abort) signal?.removeEventListener("abort", abort); });
 }
 
 function handleChannelWorkerStdout(worker: ChannelReplyWorker, chunk: string): void {
@@ -582,7 +607,7 @@ function closeChannelReplyWorker(worker: ChannelReplyWorker, error: Error): void
   if (worker.closed) return;
   worker.closed = true;
   clearChannelReplyWorkerIdleTimer(worker);
-  channelReplyWorkers.delete(worker.key);
+  if (channelReplyWorkers.get(worker.key) === worker) channelReplyWorkers.delete(worker.key);
   for (const pending of worker.pending.values()) {
     clearTimeout(pending.timer);
     pending.reject(error);
@@ -590,17 +615,19 @@ function closeChannelReplyWorker(worker: ChannelReplyWorker, error: Error): void
   worker.pending.clear();
 }
 
-function stopChannelReplyWorker(worker: ChannelReplyWorker): void {
-  if (worker.closed) return;
+function stopChannelReplyWorker(worker: ChannelReplyWorker): Promise<void> {
+  if (worker.closed) return worker.stopping ?? Promise.resolve();
   worker.closed = true;
   clearChannelReplyWorkerIdleTimer(worker);
-  channelReplyWorkers.delete(worker.key);
+  if (channelReplyWorkers.get(worker.key) === worker) channelReplyWorkers.delete(worker.key);
   for (const pending of worker.pending.values()) {
     clearTimeout(pending.timer);
     pending.reject(new Error("channel reply worker is closed"));
   }
   worker.pending.clear();
-  void worker.managed.terminate();
+  worker.stopping = worker.managed.terminate();
+  void worker.stopping.catch(error => console.warn("[Pinory] channel worker cleanup failed", error));
+  return worker.stopping;
 }
 
 function scheduleChannelReplyWorkerIdle(worker: ChannelReplyWorker): void {

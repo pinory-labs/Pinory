@@ -62,7 +62,10 @@ export function createLocalSecretProvider(options: ProviderOptions) {
     return temporaryCredentialLabel(temporaryOwner, id);
   };
   const dockerSecretsDir = resolve(process.env.PINORY_DOCKER_SECRETS_DIR ?? "/run/secrets");
-  const scopes = (selector?: ExtensionDataScope | "default") => extensionDataSearchScopes(data, selector);
+  // Vaults are business databases, not inherited settings. Only explicitly
+  // allocated vault layers participate; read-only defaults are never repaired,
+  // merged or used as an implicit credential store.
+  const scopes = (selector?: ExtensionDataScope | "default") => extensionDataSearchScopes(data, selector).filter(scope => Boolean(data[scope]));
   const directoryFor = (scope: ExtensionDataScope) => data[scope];
   const vaultFor = (scope: ExtensionDataScope) => {
     const directory = directoryFor(scope);
@@ -77,7 +80,7 @@ export function createLocalSecretProvider(options: ProviderOptions) {
   };
   const writableScope = (selector?: ExtensionDataScope | "default") => {
     const scope = scopes(selector ?? "default")[0];
-    if (!scope || scope === "system") throw new LocalVaultError("DATA_UNAVAILABLE");
+    if (!scope || scope === "system" || !data[scope]) throw new LocalVaultError("DATA_UNAVAILABLE");
     return scope;
   };
   const status = (selector?: ExtensionDataScope | "default") => {

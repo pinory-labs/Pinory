@@ -62,6 +62,7 @@ import { platformCapabilities } from "./platform-capabilities.ts";
 import { notifyExtensionDataChanged } from "./extension-data-events.ts";
 import { updatePlatformActivity, listPlatformActivity, markPlatformActivityRead, cancelPlatformActivity } from "./platform-activity.ts";
 import type { ActivityInput, ActivityItem, PlatformCapabilities, PlatformOwner } from "../../resources/extension-runtime/platform-contract.ts";
+import type { BackgroundPlanInput, BackgroundAccountInput, BackgroundAccountBinding } from "../../resources/extension-runtime/background-contract.ts";
 
 export type SecurityCommandRequest = {
   executable: string;
@@ -116,7 +117,7 @@ export type PinoryHostApi = {
   agent: {
     capture: (options?: import("../../resources/extension-runtime/agent-contract.ts").AgentRequestOptions & { sessionId?: string; createSession?: boolean }) => Promise<import("./extension-ai.ts").ExtensionAgentOrigin>;
     release: (originId: string) => Promise<void>;
-    start: (options: import("../../resources/extension-runtime/agent-contract.ts").AgentRequestOptions & { text: string; sessionId?: string; createSession?: boolean; originId?: string; onUpdate?: (work: import("./extension-ai.ts").ExtensionWork) => void }) => Promise<import("./extension-ai.ts").ExtensionWork>;
+    start: (options: import("../../resources/extension-runtime/agent-contract.ts").AgentStartOptions & { onUpdate?: (work: import("./extension-ai.ts").ExtensionWork) => void }) => Promise<import("./extension-ai.ts").ExtensionWork>;
     read: (requestId: string) => Promise<import("./extension-ai.ts").ExtensionWork>;
     cancel: (requestId: string) => Promise<import("./extension-ai.ts").ExtensionWork>;
   };
@@ -131,12 +132,17 @@ export type PinoryHostApi = {
   cwd: string;
   agentDir: string;
   readonly data: ExtensionDataDirectories;
+  locks: { acquire: (key: string, options?: { signal?: AbortSignal; wait?: boolean }) => Promise<string>; release: (lease: string) => Promise<void> };
   paths: {
     agentDir: string;
     globalModelsFile: string;
     resourceExtensionsDir: string;
   };
   background: {
+    schedule: (plan: BackgroundPlanInput) => Promise<void>;
+    cancel: (plan: { serviceId: string; planId: string }) => Promise<void>;
+    bindAccount: (account: BackgroundAccountInput) => Promise<BackgroundAccountBinding>;
+    unbindAccount: (account: BackgroundAccountInput) => Promise<void>;
     startService: (options: BackgroundServiceStartOptions) => Promise<BackgroundServiceStartResult>;
     getServiceHandle: <T extends BackgroundServiceHandle = BackgroundServiceHandle>(options: {
       cwd: string;
@@ -179,7 +185,7 @@ export type PinoryHostApi = {
     parseSlashCommand: (text: string) => ChannelSlashCommand | null;
   };
   extensions: {
-    notifyDataChanged: () => Promise<void>;
+    notifyDataChanged: (options?: { sharedFiles?: boolean }) => Promise<void>;
     discoverResources: (options: { cwd: string; agentDir: string; kind?: ExtensionKind; includeDisabled?: boolean }) => ExtensionResource[];
     readManifest: (extensionPath: string, kind?: ExtensionKind) => UiExtensionManifest;
     readConfigState: (projectDir: string, extensionId: string, manifest?: UiExtensionManifest, kind?: ExtensionKind) => UiExtensionConfigState;
@@ -246,7 +252,12 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
     const resource = discoverExtensionResources({ cwd, agentDir, kind: extensionKind }).find(item => item.manifest.id === options.extensionId);
     if (!resource || resource.error) throw new Error("Extension unavailable");
   };
-  const ownWork = async (id: string) => { available(); const work = (await import("./extension-ai.ts")).readExtensionWork(cwd, id); if (work.extensionId !== options.extensionId || work.extensionKind !== extensionKind) throw new Error("Agent work belongs to another extension"); return work; };
+  const ownWork = async (id: string) => {
+    available(); let work: import("./extension-ai.ts").ExtensionWork;
+    try { work = (await import("./extension-ai.ts")).readExtensionWork(cwd, id); }
+    catch (error) { const saved = await (await import("./extension-background.ts")).readBackgroundAgentReceipt({ projectDir: cwd, extensionId: options.extensionId, extensionKind }, id); if (!saved) throw error; work = saved; }
+    if (work.extensionId !== options.extensionId || work.extensionKind !== extensionKind) throw new Error("Agent work belongs to another extension"); return work;
+  };
   const activityOwner = (): PlatformOwner => {
     available();
     const project = listProjects().find(item => pathKey(item.path) === pathKey(cwd));
@@ -310,9 +321,19 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
     agent: {
       capture: async (value = {}) => { available(); return (await import("./extension-ai.ts")).captureExtensionOrigin({ ...value, projectDir: cwd, extensionId: options.extensionId, extensionKind }); },
       release: async id => { available(); (await import("./extension-ai.ts")).releaseExtensionOrigin({ projectDir: cwd, extensionId: options.extensionId, extensionKind }, id); },
-      start: async value => { available(); const { startExtensionWork } = await import("./extension-ai.ts"); return startExtensionWork({ projectDir: cwd, extensionId: options.extensionId, extensionKind, text: value.text, sessionId: value.sessionId, createSession: value.createSession, originId: value.originId, context: value.context, session: value.session, output: value.output, tools: value.tools }, value.onUpdate); },
+      start: async value => {
+        available(); const owner = { projectDir: cwd, extensionId: options.extensionId, extensionKind };
+        const request = { ...owner, text: value.text, sessionId: value.sessionId, createSession: value.createSession, originId: value.originId,
+          context: value.context, session: value.session, output: value.output, tools: value.tools, background: value.background };
+        if (value.background) {
+          const context = currentSecurityContext();
+          if (!context?.background || !context.taskId || pathKey(context.projectDir) !== pathKey(cwd)) throw new Error("Durable Agent steps require a scheduled execution");
+          return (await import("./extension-background.ts")).startBackgroundAgent(owner, context.taskId, request, value.onUpdate);
+        }
+        return (await import("./extension-ai.ts")).startExtensionWork(request, value.onUpdate);
+      },
       read: ownWork,
-      cancel: async id => { await ownWork(id); return (await import("./extension-ai.ts")).cancelExtensionWork(cwd, id); }
+      cancel: async id => { const work = await ownWork(id); return ["completed", "failed", "cancelled"].includes(work.status) ? work : (await import("./extension-ai.ts")).cancelExtensionWork(cwd, id); }
     },
     agentDir,
     paths: {
@@ -321,10 +342,20 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
       resourceExtensionsDir
     },
     background: {
+      schedule: async value => { available(); const { scheduleExtensionBackground } = await import("./extension-background.ts"); await scheduleExtensionBackground({ projectDir: cwd, extensionId: options.extensionId, extensionKind }, value); },
+      cancel: async value => { available(); const { cancelExtensionBackground } = await import("./extension-background.ts"); await cancelExtensionBackground({ projectDir: cwd, extensionId: options.extensionId, extensionKind }, value); },
+      bindAccount: async value => { available(); const { bindExtensionAccount } = await import("./extension-background.ts"); return bindExtensionAccount({ projectDir: cwd, extensionId: options.extensionId, extensionKind }, value); },
+      unbindAccount: async value => { available(); const { unbindExtensionAccount } = await import("./extension-background.ts"); await unbindExtensionAccount({ projectDir: cwd, extensionId: options.extensionId, extensionKind }, value); },
       startService: value => startBackgroundService({ ...value, cwd, pluginId: options.extensionId, extensionKind }),
       getServiceHandle: value => getBackgroundServiceHandle({ ...value, cwd, pluginId: options.extensionId, extensionKind }),
       stopServices: value => stopBackgroundServices({ ...value, cwd, pluginId: options.extensionId, extensionKind }),
       stopService: value => stopBackgroundService({ ...value, cwd, pluginId: options.extensionId, extensionKind })
+    },
+    locks: {
+      acquire: async (key, value) => { available(); const { acquireExtensionLock } = await import("./extension-resource-locks.ts");
+        return acquireExtensionLock(JSON.stringify([pathKey(cwd), extensionKind, options.extensionId]), key, value?.signal, value?.wait); },
+      release: async lease => { const { releaseExtensionLock } = await import("./extension-resource-locks.ts");
+        releaseExtensionLock(lease, JSON.stringify([pathKey(cwd), extensionKind, options.extensionId])); }
     },
     security: {
       enforceExecution: async (request) => { await authorizeExtensionExecution({ ...request, projectDir: request.projectDir ?? cwd }); },
@@ -457,7 +488,7 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
       parseSlashCommand: parseChannelSlashCommand
     },
     extensions: {
-      async notifyDataChanged() { notifyExtensionDataChanged({ projectDir: cwd, extensionId: options.extensionId, extensionKind }); },
+      async notifyDataChanged(change) { notifyExtensionDataChanged({ projectDir: cwd, extensionId: options.extensionId, extensionKind, sharedFiles: change?.sharedFiles === true }); },
       discoverResources: ({ cwd: resourceCwd, agentDir: resourceAgentDir, kind, includeDisabled }) => discoverExtensionResources({ cwd: resourceCwd, agentDir: resourceAgentDir, kind, includeDisabled }),
       readManifest: (extensionPath, kind = extensionKind) => {
         const item = discoverExtensionResources({ cwd, agentDir, kind, includeDisabled: true, tolerateInvalid: true }).find(resource => pathKey(resource.path) === pathKey(extensionPath));

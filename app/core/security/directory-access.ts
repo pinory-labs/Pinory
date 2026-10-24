@@ -9,7 +9,7 @@ import type { RunnerBackend } from "./runner.ts";
 export function extensionStorageAccess(constraints: ExecutionConstraints | undefined, path: string, base?: string): "read" | "write" | undefined {
   const data = constraints?.extensionStorage?.data;
   if (!data) return;
-  if (data.system && storageRootWithoutLinks(data.system) && pathInside(data.system, path, base)) return "read";
+  if ([data.system, data.globalDefaults, data.systemDefaults].some(root => root && storageRootWithoutLinks(root) && pathInside(root, path, base))) return "read";
   if ([data.project, data.global].some(root => root && storageRootWithoutLinks(root) && pathInside(root, path, base))) return "write";
 }
 
@@ -35,12 +35,13 @@ export function planExtensionDataAccess(data: ExtensionDataDirectories, backend:
   const virtual = backend === "container" || backend === "linux-sandbox";
   const readOnlyMounts: Array<{ source: string; target: string }> = [];
   const writableMounts: Array<{ source: string; target: string }> = [];
-  for (const scope of ["project", "global", "system"] as const) {
+  for (const scope of ["project", "global", "system", "globalDefaults", "systemDefaults"] as const) {
     const source = data[scope];
-    if (!source || scope === "system" && !existsSync(source)) continue;
+    const readOnly = scope === "system" || scope.endsWith("Defaults");
+    if (!source || readOnly && !existsSync(source)) continue;
     if (!storageRootWithoutLinks(source)) throw new Error(`Extension data root contains a link: ${source}`);
     const mount = { source, target: virtual ? `/pinory/data/${scope}` : source };
-    (scope === "system" ? readOnlyMounts : writableMounts).push(mount);
+    (readOnly ? readOnlyMounts : writableMounts).push(mount);
   }
   return { readOnlyMounts, writableMounts,
     data: virtual ? mapExtensionDataDirectories(data, [...readOnlyMounts, ...writableMounts]) : data };

@@ -19,7 +19,9 @@ App 仅接受核心协议 **2026-07-28**，必须声明版本和 stdio/Streamabl
 
 这条规则的目的，是避免 MCP 影响 Pinory 的启动速度、项目切换速度和普通聊天速度。
 
-App 打开视图时需要读取 UI 资源，因此建立由该项目、包和 server 的所有打开视图共享的 UI 连接；服务端声明 `resources.subscribe` 时才订阅业务资源。可读取资源不代表支持订阅。最后一个视图关闭后释放这条连接及订阅。Agent 工具连接仍遵循上面的按需流程，关闭视图不撤销业务工具或 App 的项目服务。
+项目后台服务由 `lifecycle: "project"` 和 `projectServices` 单独声明、由宿主启动和停止，不靠 MCP 连接保活。任务计时等工作在 MCP 未连接或空闲断开时仍可运行；后台需要启动 Agent 时可直接调用 Host SDK。全局启用与各项目服务的关系、停用时的资源清理见 [后端 API 与项目服务](apps.md#后端-api-与项目服务)。
+
+静态 `uiSource: "entry"` 直接加载包内页面，打开和页面就绪不建立后台 MCP 连接；实际协作或显式 MCP 调用时才连接。页面与宿主的 MCP Apps 消息桥接不等于后台 MCP 连接。动态 `uiSource: "resource"` 需要通过 MCP 读取 UI HTML 及元数据，因此打开时仍建立资源连接。视图使用的 MCP 连接由同项目、同包和同 server 的打开视图共享，连续空闲 5 分钟回收；服务端声明 `resources.subscribe` 时才订阅业务资源，可读取资源不代表支持订阅。最后一个视图关闭后释放这条连接及订阅。Agent 工具连接仍遵循上面的按需流程，关闭视图不撤销业务工具或 App 的项目服务。
 
 Pinory 销毁会话时会先发送 `session_shutdown`，再释放底层会话。这样 MCP bridge 不依赖前端切换状态，也不会在配置重载、删除会话或服务退出时继续占用已启动的 MCP 进程。`mcp.servers.<server>.idleTimeoutMs` 可覆盖默认空闲关闭时间。
 
@@ -42,7 +44,7 @@ Pinory 注册 MCP 工具需要知道工具名、描述和参数 schema。工具�
 
 第三方 MCP 不要求为了 Pinory 改 manifest。没有静态声明时，Pinory 通过刷新工具清单连接一次 MCP server，根据协商的工具能力调用 `tools/list`，再把结果写入缓存。
 
-新版 MCP 适配器遵循协商得到的能力声明：未声明 `tools` 或 `resources` 时，对应发现结果为空，不调用未提供的接口；未声明 `resources.subscribe` 时不发起订阅。空工具列表是有效结果，纯界面或资源型 App 无需提供占位工具。已声明能力对应的接口失败仍报告错误，不用空结果掩盖。UI 自身的工具能力由 MCP Apps 单独协商，不能从后端是否有工具推断。
+新版 MCP 适配器遵循协商得到的能力声明：未声明 `tools` 或 `resources` 时，对应发现结果为空，不调用未提供的接口；未声明 `resources.subscribe` 时不发起订阅。空工具列表是有效结果，纯界面或资源型 App 无需提供占位工具。已声明能力对应的接口失败仍报告错误，不用空结果掩盖。UI 自身的工具能力由 MCP Apps 单独协商，不能从后端是否有工具推断。页面在 UI 握手前声明 `tools` 能力和处理器，宿主通过页面桥接的 `tools/list` 发现，通过 `tools/call` 执行；它不读取这里的后台工具清单缓存。Agent 通过 Pinory 的 `app_ui` 入口发现当前项目的打开视图并调用。HTTP 业务接口不替代这项 UI 能力，后台 MCP 空闲断开也不撤销页面工具。完整说明见 [连接、就绪与工具发现](apps.md#连接就绪与工具发现)和 [UI 工具验收与排查](apps.md#ui-工具验收与排查)。
 
 ## 刷新规则
 
@@ -126,7 +128,7 @@ Pinory 只读取标准 `mcp.servers` 结构：
 
 MCP 的协议版本用日期表示，例如 `2026-07-28`；TypeScript SDK 的 `2.x` 是客户端库的版本号，两者不是同一编号。当前安装的官方 v2 客户端是 `@modelcontextprotocol/client` **2.3.1**，v1 兼容库是 `@modelcontextprotocol/sdk` **1.32.0**。接入 v2 客户端不代表宿主已经实现协议的全部交互。
 
-默认 `stdio` 和 `streamable-http` 使用 Pi 1.0 的 `@earendil-works/pi-mcp` 独立客户端，由宿主 coordinator 管理懒连接、共享和回收。默认协议为 2025-11-25，不加载 Pi 会话启动时自动连接所有 server 的扩展。
+默认 `stdio` 和 `streamable-http` 使用 Pi 1.4.0 的 `@earendil-works/pi-mcp` 独立客户端，由宿主 coordinator 管理懒连接、共享和回收。默认协议为 2025-11-25，不加载 Pi 会话启动时自动连接所有 server 的扩展。App 使用 2026-07-28 的官方 SDK2 路径；Pi 1.4.0 放宽 structuredContent 返回格式不等于支持该版本的完整协议协商。
 
 当前基础工具接入覆盖五个协议日期：`2024-11-05`、`2025-03-26`、`2025-06-18`、`2025-11-25` 和 `2026-07-28`。前四个使用 Pi 客户端协商，最后一个显式选择官方 SDK2 分支。这个范围不是对任意未来协议或每个版本所有可选功能的兼容承诺。
 
@@ -244,3 +246,6 @@ mcp__<kind>__<extension-id>__<server-name>__<tool-name>
 浏览器工具由普通 `pinory-browser` 插件通过 MCP server 发布，工具限定名为 `mcp__plugin__pinory_browser__browser__*`，按 manifest 的 `toolLoading` 策略按需发现。Core Browser Platform 只提供 Provider、会话、CDP 连接和显示租约，不把页面操作工具注册到 Core MCP plan。
 
 插件负责浏览器账号、Profile、指纹策略、页面操作和 Workflow；Core 负责浏览器运行时与会话边界。插件接入遵循与其它插件相同的 MCP、权限和生命周期规则。平台边界与 Provider/插件职责见 [browser.md](browser.md)，审批与执行位置见 [security.md](security.md)。
+
+
+App 和插件的定时工作、持续监听、项目身份及资源回收统一遵循[后台工作](extension-background.md)。页面保活与 MCP 协作连接分别管理。

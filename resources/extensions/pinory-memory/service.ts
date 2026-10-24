@@ -1,35 +1,28 @@
 import { join } from "node:path";
-import type { ExtensionProjectServiceStartRequest, ExtensionProjectServiceStopRequest, ExtensionServerApiRequest, JsonValue } from "../../extension-runtime/pinory-host.ts";
+import type { ExtensionServerApiRequest, JsonValue } from "../../extension-runtime/pinory-host.ts";
 import { facts, readJson, root, updateJson, writeFact, type FactScope } from "./store.ts";
 import { cancel, changeState, decide, recover, runNext, settings, state, submit } from "./review.ts";
 import { indexHistory, searchHistory } from "./history.ts";
+import { nextMemoryWake, scheduleMemory } from "./wakeup.ts";
 
-const services = new Map<string, { controller: AbortController; timer: ReturnType<typeof setInterval>; running?: Promise<void> }>();
-export async function startMemory(request: ExtensionProjectServiceStartRequest) {
-  const host = request.pinory; if (services.has(host.cwd)) return;
-  await recover(host);
-  const service = { controller: new AbortController(), timer: undefined as unknown as ReturnType<typeof setInterval>, running: undefined as Promise<void> | undefined };
-  const tick = () => {
-    if (service.running || service.controller.signal.aborted) return;
-    service.running = (async () => {
-      await recover(host);
-      const config = await settings(host), value = await state(host), now = Date.now();
-      const latest = value.sources.at(-1);
-      if (config.dream && latest && now - latest.updated >= config.idleMinutes * 60_000 && now - value.lastDream >= config.intervalMinutes * 60_000) {
-        await submit(host, "dream", `dream-${Math.floor(now / (config.intervalMinutes * 60_000))}`);
-        await changeState(host, value => ({ ...value, lastDream: now }));
-      }
-      await runNext(host, service.controller.signal);
-    })().catch(async error => {
-      // A malformed source must be visible without terminating the scheduler.
-      await updateJson(join(root(host.data), "service-status.json"), { error: "", at: 0 }, () => ({ error: String(error), at: Date.now() })).catch(() => {});
-    }).finally(() => { service.running = undefined; });
-  };
-  service.timer = setInterval(tick, 5000); service.timer.unref(); services.set(host.cwd, service); tick();
+export async function startMemory(request: ExtensionServerApiRequest) {
+  await recover(request.context.pinory); await scheduleMemory(request.context.pinory);
 }
-export async function stopMemory(request: ExtensionProjectServiceStopRequest) {
-  const service = services.get(request.cwd); if (!service) return;
-  services.delete(request.cwd); clearInterval(service.timer); service.controller.abort(new Error("记忆插件已停止")); await service.running;
+export async function runMemory(request: ExtensionServerApiRequest) {
+  const host = request.context.pinory;
+  try {
+    await recover(host);
+    const config = await settings(host), value = await state(host), now = Date.now(), latest = value.sources.at(-1);
+    if (config.dream && latest && latest.updated > value.lastDream && now - latest.updated >= config.idleMinutes * 60_000 && now - value.lastDream >= config.intervalMinutes * 60_000) {
+      await submit(host, "dream", `dream-${Math.floor(now / (config.intervalMinutes * 60_000))}`);
+      await changeState(host, value => ({ ...value, lastDream: now }));
+    }
+    await runNext(host, request.signal ?? new AbortController().signal);
+    return { nextRunAt: await nextMemoryWake(host) ?? null };
+  } catch (error) {
+    await updateJson(join(root(host.data), "service-status.json"), { error: "", at: 0 }, () => ({ error: String(error), at: Date.now() }));
+    throw error;
+  }
 }
 export async function handleMemory(request: ExtensionServerApiRequest): Promise<JsonValue> {
   const host = request.context.pinory, body = request.body;

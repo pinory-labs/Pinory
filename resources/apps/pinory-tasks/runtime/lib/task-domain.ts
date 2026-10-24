@@ -9,7 +9,6 @@ import { notifyAppDataChanged } from "../../../../extension-runtime/app-data-cha
 export const BUILTIN_TASK_IDS = new Set(["heartbeat"]);
 export const DEFAULT_LOOP_MAX_STEPS = 5;
 export const DEFAULT_LOOP_MAX_MINUTES = 15;
-const DEFAULT_TICK_INTERVAL_MS = 60_000;
 
 export type JsonObject = Record<string, unknown>;
 export type TaskKind = "heartbeat" | "agent" | "reminder" | "todo";
@@ -62,7 +61,6 @@ export type Task = {
 
 export type TaskServiceConfig = {
 	enabled: boolean;
-	tickIntervalMs: number;
 	maxDuePerTick: number;
 	displayTriggeredMessages: boolean;
 	dryRun: boolean;
@@ -71,7 +69,6 @@ export type TaskConfig = TaskServiceConfig & TaskSettings;
 
 const DEFAULT_SERVICE_CONFIG: TaskServiceConfig = {
 	enabled: true,
-	tickIntervalMs: DEFAULT_TICK_INTERVAL_MS,
 	maxDuePerTick: 1,
 	displayTriggeredMessages: true,
 	dryRun: false,
@@ -244,7 +241,6 @@ export function isObject(value: unknown): value is JsonObject {
 function normalizeServiceConfig(raw: JsonObject): TaskServiceConfig {
 	return {
 		enabled: DEFAULT_SERVICE_CONFIG.enabled,
-		tickIntervalMs: numberInRange(raw.tickIntervalMs, DEFAULT_SERVICE_CONFIG.tickIntervalMs, MIN_TICK_INTERVAL_MS, 24 * 60 * 60_000),
 		maxDuePerTick: numberInRange(raw.maxDuePerTick, DEFAULT_SERVICE_CONFIG.maxDuePerTick, 1, 20),
 		displayTriggeredMessages: boolValue(raw.displayTriggeredMessages, DEFAULT_SERVICE_CONFIG.displayTriggeredMessages),
 		dryRun: boolValue(raw.dryRun, DEFAULT_SERVICE_CONFIG.dryRun),

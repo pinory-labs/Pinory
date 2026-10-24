@@ -44,7 +44,7 @@ export async function generateExtensionText(projectDir: string, options: Extensi
 export type ExtensionWorkOwner = { projectDir: string; extensionId: string; extensionKind: "app" | "plugin"; instanceId?: string };
 export type ExtensionOriginOptions = ExtensionWorkOwner & AgentRequestOptions & { sessionId?: string; createSession?: boolean };
 export type ExtensionAgentOrigin = { id: string; sessionId: string };
-export type ExtensionWorkOptions = ExtensionOriginOptions & { originId?: string; text: string };
+export type ExtensionWorkOptions = ExtensionOriginOptions & import("../../resources/extension-runtime/agent-contract.ts").AgentStartOptions & { /** Host-reserved durable identity. */ workId?: string };
 export type ExtensionWork = ExtensionWorkOwner & AgentWork;
 type Origin = ExtensionOriginOptions & ExtensionAgentOrigin & { context: unknown; parent: ReturnType<typeof currentSecurityContext>; binding?: AppSessionBinding };
 type Work = ExtensionWork & { controller: AbortController; abort?: () => Promise<void>; emit: () => void };
@@ -121,7 +121,8 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
   if (works.size >= 256) throw new Error("Too many active Agent requests");
   const origin = options.originId ? ownOrigin(options, options.originId) : snapshotOrigin(options);
   const { projectDir, extensionId, extensionKind, instanceId, sessionId: requested, context, parent } = origin;
-  const text = options.text, id = randomUUID();
+  const text = options.text, id = options.workId ?? randomUUID();
+  if (works.has(id)) return readExtensionWork(projectDir, id);
   const temporary = origin.session?.mode === "temporary";
   const work: Work = { projectDir, extensionId, extensionKind, instanceId, sessionId: temporary ? undefined : requested, temporary, output: origin.output!, text: "", sequence: 0, originId: options.originId, id, status: "queued", context, controller: new AbortController(), emit: () => {} };
   works.set(id, work);
@@ -180,7 +181,12 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
       }
       const firstMessage = session.inner.messages.length;
       let messageId = "";
+      let aborted = false;
       unsubscribe = session.inner.subscribe(event => {
+        if (event.type === "agent_settled") {
+          aborted = event.aborted;
+          return;
+        }
         if (work.output === "final") return;
         if (event.type === "message_start" && event.message.role === "assistant") {
           messageId = randomUUID(); work.text = ""; work.progress = { event: "message_start", messageId };
@@ -190,14 +196,17 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
         } else if (work.output === "full" && (event.type === "tool_execution_start" || event.type === "tool_execution_update" || event.type === "tool_execution_end")) {
           const result = event.type === "tool_execution_end" ? boundedSnapshot(event.result) : event.type === "tool_execution_update" ? boundedSnapshot(event.partialResult) : undefined;
           work.progress = { event: event.type, toolCallId: event.toolCallId, toolName: event.toolName, parentToolCallId: event.parentToolCallId,
-            ...(event.type === "tool_execution_start" ? { arguments: boundedSnapshot(event.args) } : { result }), ...(event.type === "tool_execution_end" ? { isError: event.isError } : {}) };
+            ...(event.type === "tool_execution_start" ? { arguments: boundedSnapshot(event.args) } : { result }), ...(event.type === "tool_execution_end" ? { isError: event.isError, durationMs: event.durationMs } : {}) };
           const calls = work.toolCalls ??= [];
           let call = calls.find(item => item.id === event.toolCallId);
           if (!call) { call = { id: event.toolCallId, name: event.toolName, parentToolCallId: event.parentToolCallId, status: "running" }; calls.push(call); }
           if (calls.length > 64) calls.shift();
           if (event.type === "tool_execution_start") call.arguments = work.progress.arguments;
           else call.result = result;
-          if (event.type === "tool_execution_end") call.status = event.isError ? "failed" : "completed";
+          if (event.type === "tool_execution_end") {
+            call.status = event.isError ? "failed" : "completed";
+            call.durationMs = event.durationMs;
+          }
         }
         else return;
         emit();
@@ -213,7 +222,7 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
       work.text = result?.content.filter(item => item.type === "text").map(item => item.text).join("") ?? "";
       work.result = work.output === "full" && result ? { ...result, content: result.content.filter(item => item.type !== "thinking") } : { text: work.text };
       work.progress = { event: "result", text: work.text };
-      if (work.controller.signal.aborted || result?.stopReason === "aborted") work.status = "cancelled";
+      if (work.controller.signal.aborted || aborted) work.status = "cancelled";
       else if (!result || result.stopReason === "error") throw new Error(result?.errorMessage ?? "Agent returned no assistant result");
       else work.status = "completed";
     } finally {

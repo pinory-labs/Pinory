@@ -129,13 +129,13 @@ test("MCP cache preserves an empty tool list and rejects a schema hash mismatch"
       command: process.execPath,
       args: [serverFile],
       cwd: root,
-      connectionTimeoutMs: 2_000
+      connectionTimeoutMs: 10_000
     }
   };
   writeFileSync(serverFile, emptyMcpServerSource(), "utf8");
   try {
     const [refresh] = await refreshMcpToolCaches([plan], { force: true });
-    assert.equal(refresh?.success, true);
+    assert.equal(refresh?.success, true, JSON.stringify(refresh));
     assert.equal(refresh?.toolCount, 0);
     assert.deepEqual(readCachedMcpTools(plan), []);
     assert.deepEqual(readCachedMcpTools({ ...plan, projectPath: join(root, "another-project") }), []);

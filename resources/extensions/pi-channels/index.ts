@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync, readdirSync, unlinkSync, renameSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -7,6 +7,8 @@ import {
   getPinoryHostApi,
   type BackgroundServiceHandle,
   type BackgroundServiceStopReason,
+  type BackgroundAccountBinding,
+  type ExtensionServerApiRequest,
   type ChannelAttachment,
   type ChannelNotificationTarget,
   type ChannelNotifyResult,
@@ -29,7 +31,7 @@ import {
   type FeishuMessageEvent,
   type FeishuMessageResourceResult
 } from "./lib/feishu-api.ts";
-import { createFeishuWsMonitor, type FeishuWsMonitor } from "./lib/feishu-ws.ts";
+import type { FeishuWsMonitor } from "./lib/feishu-ws.ts";
 import {
   extractText,
   getUpdates,
@@ -72,12 +74,14 @@ type ChannelsConfig = {
 };
 
 type WechatMonitorState = {
+  binding: BackgroundAccountBinding;
   controller: AbortController;
   running: boolean;
   signature: string;
 };
 
 type FeishuMonitorState = {
+  binding: BackgroundAccountBinding;
   controller?: AbortController;
   server?: Server;
   ws?: FeishuWsMonitor;
@@ -94,6 +98,95 @@ const workerEnv = "PI_CHANNELS_WORKER";
 const genericWorkerEnv = "PINORY_CHANNEL_WORKER";
 const wechatMonitorRetryBaseMs = 1000;
 const wechatMonitorRetryMaxMs = 30000;
+type InboundWork = { channel: "wechat" | "feishu"; messageKey: string; account: BackgroundAccountBinding; message: WechatMessage | FeishuMessageEvent };
+const inboxDir = (cwd: string) => path.join(getPinoryHostApi(pluginId, cwd).data.default!, "inbox");
+const inboundId = (channel: string, key: string) => createHash("sha256").update(`${channel}:${key}`).digest("hex");
+async function registerInbound(cwd: string, id: string, work: InboundWork) {
+  await getPinoryHostApi(pluginId, cwd).background.schedule({ serviceId: "inbound", planId: id, dueAt: Date.now(),
+    payload: { id }, account: work.account, resourceKey: `inbound:${projectKey(cwd)}` });
+}
+export async function queueInbound(cwd: string, work: InboundWork): Promise<void> {
+  const dir = inboxDir(cwd), id = inboundId(work.channel, work.messageKey), file = path.join(dir, `${id}.json`);
+  mkdirSync(dir, { recursive: true });
+  const files = readdirSync(dir).filter(name => /^[a-f0-9]{64}\.json$/.test(name));
+  if (!existsSync(file) && (files.length >= 1000 || files.reduce((size, name) => size + statSync(path.join(dir, name)).size, 0) > 16 * 1024 * 1024)) throw new Error("Channel inbox is full");
+  const text = JSON.stringify(work); if (Buffer.byteLength(text) > 256 * 1024) throw new Error("Channel message is too large");
+  try { writeFileSync(file, text, { flag: "wx" }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+  await registerInbound(cwd, id, work);
+}
+export async function registerChannelInbox(request: ExtensionServerApiRequest): Promise<void> {
+  const cwd = request.context.projectDir, dir = inboxDir(cwd); if (!existsSync(dir)) return;
+  for (const file of readdirSync(dir).filter(name => /^[a-f0-9]{64}\.json$/.test(name))) {
+    try {
+      const work = JSON.parse(readFileSync(path.join(dir, file), "utf8")) as InboundWork;
+      if (!inboundAccountMatches(cwd, work)) { rejectInbound(dir, file); continue; }
+      await registerInbound(cwd, file.slice(0, -5), work);
+    }
+    catch (error) { channelApi(cwd).appendRun(dir, { status: "error", reason: "inbox-registration-failed", message: String(error) }); }
+  }
+}
+export async function runChannelInbound(request: ExtensionServerApiRequest) {
+  const cwd = request.context.projectDir, id = (request.body.payload as { id?: string })?.id;
+  if (!id || !/^[a-f0-9]{64}$/.test(id)) throw new Error("Invalid channel event");
+  const file = path.join(inboxDir(cwd), `${id}.json`);
+  if (!existsSync(file)) return;
+  const work = JSON.parse(readFileSync(file, "utf8")) as InboundWork;
+  request.signal?.throwIfAborted();
+  try {
+    const dir = work.channel === "wechat" ? wechatDataDir(cwd) : feishuDataDir(cwd);
+    if (!channelApi(cwd).claimMessage(dir, work.messageKey)) return;
+    const config = loadConfig(cwd);
+    if (work.channel === "wechat") {
+      const account = readAccount(dir);
+      if (!account || (account.rawAccountId || account.accountId) !== work.account.accountId) throw new Error("Wechat account has changed");
+      await handleWechatInboundMessage(cwd, account, config.wechat, work.message as WechatMessage, work.messageKey);
+    } else {
+      if (config.feishu.appId !== work.account.accountId) throw new Error("Feishu account has changed");
+      await handleFeishuInboundMessage(cwd, config.feishu, work.message as FeishuMessageEvent, work.messageKey);
+    }
+  } catch (error) {
+    channelApi(cwd).appendRun(inboxDir(cwd), { status: "error", reason: "inbound-failed", messageKey: work.messageKey, message: String(error) }); throw error;
+  } finally {
+      try { unlinkSync(file); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  }
+}
+function inboundAccountMatches(cwd: string, work: InboundWork) {
+  if (work.channel === "wechat") {
+    const account = readAccount(wechatDataDir(cwd));
+    return Boolean(account && (account.rawAccountId || account.accountId) === work.account?.accountId
+      && `wechat:${new URL(account.baseUrl).host}` === work.account.namespace);
+  }
+  const config = loadConfig(cwd).feishu;
+  return work.channel === "feishu" && config.appId === work.account?.accountId && `feishu:${new URL(config.baseUrl).host}` === work.account.namespace;
+}
+function rejectInbound(dir: string, file: string) {
+  // Keep a bounded local diagnostic sample, never resubmit another account's work.
+  const rejected = path.join(dir, "rejected"); mkdirSync(rejected, { recursive: true });
+  renameSync(path.join(dir, file), path.join(rejected, file));
+  const files = readdirSync(rejected).filter(name => /^[a-f0-9]{64}\.json$/.test(name)).sort((a,b)=>statSync(path.join(rejected,b)).mtimeMs-statSync(path.join(rejected,a)).mtimeMs);
+  let bytes = 0;
+  for (const [index, name] of files.entries()) { bytes += statSync(path.join(rejected,name)).size; if (index >= 100 || bytes > 1024*1024) unlinkSync(path.join(rejected,name)); }
+}
+const bindingFile = (cwd: string) => path.join(getPinoryHostApi(pluginId, cwd).data.default!, "receiver-bindings.json");
+function receiverBindings(cwd: string): BackgroundAccountBinding[] {
+  const file = bindingFile(cwd); return existsSync(file) ? JSON.parse(readFileSync(file,"utf8")) : [];
+}
+async function bindReceiver(cwd: string, namespace: string, accountId: string) {
+  const binding = await getPinoryHostApi(pluginId,cwd).background.bindAccount({namespace,accountId});
+  const values = receiverBindings(cwd).filter(item=>item.namespace!==namespace || item.accountId!==accountId);
+  values.push(binding); writeFileSync(bindingFile(cwd),JSON.stringify(values)); return binding;
+}
+async function releaseReplacedAccounts(cwd: string, config: ChannelsConfig) {
+  const account=readAccount(wechatDataDir(cwd));
+  const expected=[...(account?[{namespace:`wechat:${new URL(account.baseUrl).host}`,accountId:account.rawAccountId||account.accountId}]:[]),
+    ...(config.feishu.appId?[{namespace:`feishu:${new URL(config.feishu.baseUrl).host}`,accountId:config.feishu.appId}]:[])];
+  const kept: BackgroundAccountBinding[]=[];
+  for(const binding of receiverBindings(cwd)) {
+    if(expected.some(item=>item.namespace===binding.namespace&&item.accountId===binding.accountId)) kept.push(binding);
+    else await getPinoryHostApi(pluginId,cwd).background.unbindAccount(binding);
+  }
+  writeFileSync(bindingFile(cwd),JSON.stringify(kept));
+}
 
 const defaultChannelModelConfig: ChannelModelConfig = {
   primary: "",
@@ -164,14 +257,16 @@ export default function (pi: ExtensionAPI) {
   pi.on("before_agent_start", async (event) => {
     const context = channelApi(process.cwd()).getTurnContext();
     if (!context?.systemPrompt) return undefined;
-    return { systemPrompt: `${event.systemPrompt}\n\n${context.systemPrompt}` };
+    event.systemPromptOptions.sections.pinory_channel = context.systemPrompt;
   });
 }
 
-export async function startPiChannelsProject(request: { cwd: string }): Promise<string[]> {
+export async function startPiChannelsProject(request: { cwd: string }): Promise<string[] | { idle: true }> {
   const cwd = request.cwd;
   if (isChannelReplyWorker()) return ["channel: worker mode"];
   const config = loadConfig(cwd);
+  await releaseReplacedAccounts(cwd, config);
+  if (!(config.wechat.autoStart && readAccount(wechatDataDir(cwd))) && !(config.feishu.autoStart && hasFeishuCredentials(config.feishu))) return { idle: true };
   channelApi(cwd).registerNotifyHandler({
     cwd,
     pluginId,
@@ -201,20 +296,22 @@ export async function stopPiChannelsProject(
 
 async function startChannelBackgroundServices(cwd: string, config: ChannelsConfig): Promise<string[]> {
   const starts = [
+    ...(config.wechat.autoStart && readAccount(wechatDataDir(cwd)) ? [
     getPinoryHostApi(pluginId, cwd).background.startService({
       cwd,
       pluginId,
       serviceId: "wechat-listener",
       signature: wechatServiceSignature(cwd, config.wechat),
       start: () => startWechatBackgroundService(cwd, config.wechat)
-    }),
+    })] : []),
+    ...(config.feishu.autoStart && hasFeishuCredentials(config.feishu) ? [
     getPinoryHostApi(pluginId, cwd).background.startService({
       cwd,
       pluginId,
       serviceId: "feishu-listener",
       signature: feishuMonitorSignature(config.feishu),
       start: () => startFeishuBackgroundService(cwd, config.feishu)
-    })
+    })] : [])
   ];
   for (const start of starts) {
     void start.catch((error: unknown) => {
@@ -522,7 +619,9 @@ async function startWechatMonitor(
   if (existing) {
     await stopWechatMonitor(cwd);
   }
+  const binding = await bindReceiver(cwd, `wechat:${new URL(account.baseUrl).host}`, account.rawAccountId || account.accountId);
   const monitor: WechatMonitorState = {
+    binding,
     controller: new AbortController(),
     running: true,
     signature
@@ -598,23 +697,15 @@ async function monitorWechatProject(
       });
       if (response.get_updates_buf) {
         getUpdatesBuf = response.get_updates_buf;
-        saveGetUpdatesBuf(dir, getUpdatesBuf);
       }
       if ((response.ret !== undefined && response.ret !== 0) || (response.errcode !== undefined && response.errcode !== 0)) {
         throw new Error(response.errmsg || `wechat getUpdates failed: ${response.errcode ?? response.ret}`);
       }
       for (const message of response.msgs ?? []) {
         const key = wechatMessageKey(cwd, message);
-        if (!channelApi(cwd).claimMessage(dir, key)) continue;
-        void handleWechatInboundMessage(cwd, account, config, message, key).catch((error: unknown) => {
-          channelApi(cwd).appendRun(dir, {
-            status: "error",
-            reason: "handler-failed",
-            messageKey: key,
-            message: error instanceof Error ? error.message : String(error)
-          });
-        });
+        await queueInbound(cwd, { channel: "wechat", account: monitor.binding, messageKey: key, message });
       }
+      if (response.get_updates_buf) saveGetUpdatesBuf(dir, getUpdatesBuf);
     }
   } finally {
     await ignoreErrors(() => notifyStop(account));
@@ -950,13 +1041,18 @@ async function startFeishuWsMonitor(
   }
 
   const controller = new AbortController();
+  const binding = await bindReceiver(cwd, `feishu:${new URL(config.baseUrl).host}`, config.appId);
   const monitor: FeishuMonitorState = {
+    binding,
     controller,
     running: true,
     signature
   };
   registry.set(key, monitor);
   monitor.startTimer = setTimeout(() => {
+    if (registry.get(key) !== monitor || !monitor.running || controller.signal.aborted) return;
+    monitor.startTask = (async () => {
+    const { createFeishuWsMonitor } = await import("./lib/feishu-ws.ts");
     if (registry.get(key) !== monitor || !monitor.running || controller.signal.aborted) return;
     const ws = createFeishuWsMonitor({
       config,
@@ -977,15 +1073,13 @@ async function startFeishuWsMonitor(
         });
       },
       onMessage: async (event) => {
-        const dir = feishuDataDir(cwd);
         const messageKey = feishuMessageKey(cwd, event);
-        if (channelApi(cwd).claimMessage(dir, messageKey)) {
-          await handleFeishuInboundMessage(cwd, config, event, messageKey);
-        }
+        await queueInbound(cwd, { channel: "feishu", account: monitor.binding, messageKey, message: event });
       }
     });
     monitor.ws = ws;
-    monitor.startTask = ws.start().catch((error) => {
+    await ws.start();
+    })().catch((error) => {
       channelApi(cwd).appendRun(feishuDataDir(cwd), {
         status: "error",
         channel: feishuChannelId,
@@ -1013,6 +1107,7 @@ async function startFeishuWebhookMonitor(
     await stopFeishuMonitor(cwd);
   }
 
+  const binding = await bindReceiver(cwd, `feishu:${new URL(config.baseUrl).host}`, config.appId);
   const server = createServer((request, response) => {
     void handleFeishuHttpRequest(cwd, config, request, response).catch((error) => {
       channelApi(cwd).appendRun(feishuDataDir(cwd), {
@@ -1027,6 +1122,7 @@ async function startFeishuWebhookMonitor(
 
   await listen(server, config.callbackPort, config.callbackHost);
   const state: FeishuMonitorState = {
+    binding,
     server,
     running: true,
     signature
@@ -1083,19 +1179,10 @@ async function handleFeishuHttpRequest(
     return;
   }
 
-  const dir = feishuDataDir(cwd);
   const messageKey = feishuMessageKey(cwd, event);
-  if (channelApi(cwd).claimMessage(dir, messageKey)) {
-    void handleFeishuInboundMessage(cwd, config, event, messageKey).catch((error) => {
-      channelApi(cwd).appendRun(dir, {
-        status: "error",
-        channel: feishuChannelId,
-        reason: "reply-failed",
-        messageId: event.messageId,
-        message: error instanceof Error ? error.message : String(error)
-      });
-    });
-  }
+  const monitor = feishuMonitorRegistry().get(projectKey(cwd));
+  if (!monitor) { sendJson(response, 503, { code: 1, msg: "receiver stopped" }); return; }
+  await queueInbound(cwd, { channel: "feishu", account: monitor.binding, messageKey, message: event });
   sendJson(response, 200, { code: 0 });
 }
 
@@ -1546,20 +1633,22 @@ function splitList(value: string): string[] {
     .filter(Boolean);
 }
 
-function loadConfig(cwd: string): ChannelsConfig {
-  const globalSettings = readSettings(path.join(agentDir(), "settings.json"));
-  const projectSettings = readSettings(path.join(cwd, ".pi", "settings.json"));
+export function loadConfig(cwd: string): ChannelsConfig {
+  const state = getPinoryHostApi(pluginId, cwd).extensions.readConfigState(cwd, pluginId);
+  const credentialKeys = ["baseUrl", "accountsUrl", "appId", "appSecret", "verificationToken"] as const;
+  const credentials = [state.project, state.global, state.system]
+    .map(layer => isRecord(layer.feishu) ? layer.feishu : {})
+    .find(layer => credentialKeys.some(key => Object.hasOwn(layer, key))) ?? {};
+  const feishu = isRecord(state.effective.feishu) ? { ...state.effective.feishu } : {};
+  // Credentials identify one account. A partial project override must never pair
+  // that project's ID/secret with credentials inherited from a different account.
+  for (const key of credentialKeys) feishu[key] = credentials[key];
   return {
     wechat: normalizeWechatConfig({
       ...defaultWechatConfig,
-      ...channelConfig(globalSettings, wechatChannelId),
-      ...channelConfig(projectSettings, wechatChannelId)
+      ...(isRecord(state.effective.wechat) ? state.effective.wechat : {})
     }),
-    feishu: normalizeFeishuConfig({
-      ...defaultFeishuConfig,
-      ...channelConfig(globalSettings, feishuChannelId),
-      ...channelConfig(projectSettings, feishuChannelId)
-    }, defaultFeishuConfig)
+    feishu: normalizeFeishuConfig({ ...defaultFeishuConfig, ...feishu }, defaultFeishuConfig)
   };
 }
 
@@ -1601,14 +1690,6 @@ function normalizeGroupPolicy(value: unknown, fallback: GroupPolicy): GroupPolic
 function normalizeGroupSessionMode(value: unknown, fallback: GroupSessionMode): GroupSessionMode {
   if (value === "group" || value === "group-user") return value;
   return fallback;
-}
-
-function channelConfig(settings: JsonRecord, channelId: string): JsonRecord {
-  const plugins = isRecord(settings.plugins) ? settings.plugins : {};
-  const entries = isRecord(plugins.entries) ? plugins.entries : {};
-  const entry = isRecord(entries[pluginId]) ? entries[pluginId] : {};
-  const config = isRecord(entry.config) ? entry.config : {};
-  return isRecord(config[channelId]) ? config[channelId] : {};
 }
 
 function readSettings(filePath: string): JsonRecord {
@@ -1688,12 +1769,9 @@ function channelApi(cwd: string) {
   return getPinoryHostApi(pluginId, cwd).channel;
 }
 
-function agentDir(): string {
-  return process.env.PI_CODING_AGENT_DIR || path.join(process.env.HOME || process.cwd(), ".pi");
-}
-
 function projectKey(cwd: string): string {
-  return path.resolve(cwd).toLowerCase();
+  const resolved = path.resolve(cwd);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
 function listen(server: Server, port: number, host: string): Promise<void> {

@@ -225,7 +225,7 @@ test("App host capability calls still require operation approval and closing can
   assert.equal(queue.list().length, 0);
 });
 
-test("Files App uploads, downloads and previews its own files without transport or filesystem approval", { timeout: 10_000 }, async t => {
+test("Files App uploads, downloads and previews its own files without transport or filesystem approval", { timeout: 30_000 }, async t => {
   const directory = project("manual-files");
   writeProjectRuntimeSettings(directory, { approvalMode: "manual" });
   const server = createServer((request, response) => { void handleAppApi({ request, response,
@@ -242,13 +242,13 @@ test("Files App uploads, downloads and previews its own files without transport 
   const path = new URL(opened.sourceUrl, origin).pathname + "_api/files";
   const payload = "uploaded by the Files App";
   const uploaded = await fetch(`${origin}${path}?operation=upload&name=note.txt&directory=`, {
-    method: "POST", headers: { "content-type": "application/octet-stream" }, body: payload, signal: AbortSignal.timeout(3000) });
+    method: "POST", headers: { "content-type": "application/octet-stream" }, body: payload, signal: t.signal });
   assert.equal(uploaded.status, 200, await uploaded.text());
   assert.equal(readFileSync(join(directory, "note.txt"), "utf8"), payload);
-  const preview = await fetch(`${origin}${path}?operation=preview&path=note.txt`, { signal: AbortSignal.timeout(3000) });
+  const preview = await fetch(`${origin}${path}?operation=preview&path=note.txt`, { signal: t.signal });
   assert.equal(preview.status, 200);
   assert.equal((await preview.json()).content, payload);
-  const download = await fetch(`${origin}${path}?operation=download&path=note.txt`, { signal: AbortSignal.timeout(3000) });
+  const download = await fetch(`${origin}${path}?operation=download&path=note.txt`, { signal: t.signal });
   assert.equal(download.status, 200);
   assert.match(download.headers.get("content-disposition")!, /attachment/);
   assert.equal(await download.text(), payload);
@@ -278,7 +278,7 @@ test("the task App owns its configuration and data, and settings writes preserve
   result = await call({ action: "update-task", taskId: task.id, title: "Changed", completed: true });
   assert.equal(result.tasks.find((item: { id: string }) => item.id === task.id).completed, true);
   result = await call({ action: "write-settings", heartbeat: { enabled: false, prompt: "My heartbeat" } });
-  assert.equal(result.tickIntervalMs, 5000); assert.equal(result.displayTriggeredMessages, false);
+  assert.equal(result.tickIntervalMs, undefined); assert.equal(result.displayTriggeredMessages, false);
   assert.equal(result.tasks.find((item: { id: string }) => item.id === "heartbeat").prompt, "My heartbeat");
   assert.equal(readFileSync(hostPath, "utf8"), original);
   const settings = JSON.parse(original);

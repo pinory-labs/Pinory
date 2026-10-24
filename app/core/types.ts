@@ -107,6 +107,9 @@ export type UiResourceItem = {
   projectEnabled?: boolean;
   globalConfigured?: boolean;
   projectConfigured?: boolean;
+  globalBackgroundEnabled?: boolean;
+  projectBackgroundEnabled?: boolean;
+  projectBackgroundConfigured?: boolean;
   description?: string;
   pluginId?: string;
   manifest?: UiExtensionManifest;
@@ -200,12 +203,29 @@ export type UiExtensionProjectService = {
   start: string;
   stop?: string;
   network?: "allow" | "deny";
+  mode?: "continuous" | "scheduled";
+  run?: string;
 };
 
 export type UiExtensionServerApi = {
   entry: string;
   handler: string;
   transport?: "json" | "http";
+  process?: ExtensionBackendProcess;
+};
+
+/** Any language can serve this HTTP contract; language is an environment hint, not a permission. */
+export type ExtensionBackendProcess = {
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+  environment?: import("../../resources/extension-runtime/runtime-manager.mjs").RuntimeEnvironmentDeclaration;
+  readyTimeoutMs?: number;
+};
+
+export type ExtensionMcpAdapter = {
+  api: string;
+  tools: Array<UiMcpToolConfig & { path: string }>;
 };
 
 export type UiPluginChannel = {
@@ -252,6 +272,7 @@ export type UiMcpServerConfig = {
   /** Package-owned standard HTTP MCP handler (alternative to a network URL). */
   entry?: string;
   handler?: string;
+  adapter?: ExtensionMcpAdapter;
   protocolVersion?: "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25" | "2026-07-28";
   command?: string;
   environment?: import("../../resources/extension-runtime/runtime-manager.mjs").RuntimeEnvironmentDeclaration;

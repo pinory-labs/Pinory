@@ -14,7 +14,7 @@ test("Files uploads leave shared chat attachments intact and the unused temporar
   const old = new Date(Date.now() - 20 * 86400000); utimesSync(attachment, old, old);
   const server = createServer((request, response) => {
     void handleFileApi({ request, response, url: new URL(request.url!, "http://127.0.0.1"),
-      project: { id: "fixture", path: projectDir }, onProjectFilesChanged: async () => {} })
+      project: { id: "fixture", path: projectDir }, access: async () => {}, onProjectFilesChanged: async () => {} })
       .then(handled => { if (!handled) response.writeHead(404).end(); })
       .catch(error => response.writeHead(500).end(String(error)));
   });

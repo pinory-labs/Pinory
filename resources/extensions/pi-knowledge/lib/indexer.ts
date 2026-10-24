@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { getPinoryHostApi, withExtensionLock } from "../../../extension-runtime/pinory-host.ts";
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { chunkText } from "./chunker.ts";
@@ -56,7 +57,11 @@ export async function readKnowledgeStatus(config: LoadedKnowledgeConfig): Promis
   };
 }
 
-export async function runKnowledgeIndex(config: LoadedKnowledgeConfig, options: { force?: boolean } = {}): Promise<IndexRunResult> {
+export async function runKnowledgeIndex(config: LoadedKnowledgeConfig, options: { force?: boolean; signal?: AbortSignal } = {}): Promise<IndexRunResult> {
+  return withExtensionLock(getPinoryHostApi("pi-knowledge", config.projectDir), "knowledge-index", () => indexLocked(config, options), { signal: options.signal });
+}
+async function indexLocked(config: LoadedKnowledgeConfig, options: { force?: boolean; signal?: AbortSignal }): Promise<IndexRunResult> {
+  options.signal?.throwIfAborted();
   await ensureKnowledgeDirectories(config);
   const startedAt = new Date().toISOString();
   const sourceFiles = await scanSourceFiles(config.effectiveSourceDir, config);
@@ -67,6 +72,7 @@ export async function runKnowledgeIndex(config: LoadedKnowledgeConfig, options: 
   let skippedFiles = 0;
 
   for (const sourceFile of sourceFiles) {
+    options.signal?.throwIfAborted();
     const oldFile = previous?.manifest.files[sourceFile.relativePath];
     const oldRecord = oldFile ? previous.recordsByDocumentId.get(oldFile.documentId) : undefined;
     if (oldFile && oldRecord && oldFile.size === sourceFile.size && oldFile.mtimeMs === sourceFile.mtimeMs) {
@@ -74,7 +80,7 @@ export async function runKnowledgeIndex(config: LoadedKnowledgeConfig, options: 
       skippedFiles++;
       continue;
     }
-    const indexed = await indexSourceFile(sourceFile, config);
+    const indexed = await indexSourceFile(sourceFile, config, options.signal);
     if (indexed) {
       indexedFiles.push(indexed);
       changedFiles++;
@@ -92,6 +98,7 @@ export async function runKnowledgeIndex(config: LoadedKnowledgeConfig, options: 
   const vectors = indexedFiles.flatMap((file) => file.vectors);
   const keywordIndex = buildKeywordIndex(keywordChunks);
   const manifest = buildManifest(config.effectiveSourceDir, embeddingIndexKey(config), documents, chunks.length, startedAt);
+  options.signal?.throwIfAborted();
 
   await writeJsonl(documentsFile(config.projectDir), documents);
   await writeJsonl(chunksFile(config.projectDir), chunks);
@@ -169,7 +176,7 @@ async function readExistingIndex(projectDir: string, expectedEmbeddingKey: strin
   return { manifest, recordsByDocumentId };
 }
 
-async function indexSourceFile(file: SourceFile, config: LoadedKnowledgeConfig): Promise<IndexedFileRecord | undefined> {
+async function indexSourceFile(file: SourceFile, config: LoadedKnowledgeConfig, signal?: AbortSignal): Promise<IndexedFileRecord | undefined> {
   const parsed = await parseSourceFile(file);
   if (!parsed) return undefined;
   const documentId = `doc-${hashStable(file.relativePath)}`;
@@ -195,7 +202,7 @@ async function indexSourceFile(file: SourceFile, config: LoadedKnowledgeConfig):
     text,
     tokenCount: tokenize(text).length
   }));
-  const vectors = await createVectorRecords(chunks, config);
+  const vectors = await createVectorRecords(chunks, config, signal);
   return {
     document,
     chunks,

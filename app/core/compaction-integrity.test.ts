@@ -109,6 +109,20 @@ test("a normal summary uses one native prompt and an explicit request scope", as
   assert.equal(summary, "Complete checkpoint");
 });
 
+test("native summaries omit old thinking and do not impose a fixed output cap", async () => {
+  const capable = { ...model, contextWindow: 128000, maxTokens: 32768 };
+  await generateSummary([{ ...reply('Keep the actual answer'), content: [
+    { type: 'thinking', thinking: 'PRIVATE_OLD_THINKING_MUST_NOT_BE_SUMMARIZED' },
+    { type: 'text', text: 'Keep the actual answer' }
+  ] }], capable, 1024, 'fixture', undefined, undefined, undefined, undefined, 'high', async (_model, ctx, options) => {
+    assert.equal(options?.maxTokens, undefined);
+    assert.equal(options?.reasoning, 'low');
+    assert.doesNotMatch(JSON.stringify(ctx.messages), /PRIVATE_OLD_THINKING/);
+    assert.match(JSON.stringify(ctx.messages), /Keep the actual answer/);
+    return events(reply());
+  });
+});
+
 test("an output cap shrinks the chunk instead of repeating an identical request", async () => {
   const sizes: number[] = [];
   let first = true;

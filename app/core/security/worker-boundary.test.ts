@@ -9,6 +9,7 @@ import { createDefaultSecurityPolicy } from "./policy.ts";
 import { clearSecurityRuntime, getSecurityRuntime } from "./runtime.ts";
 import { createRunnerNetworkMcpConnection } from "../mcp-network-worker.ts";
 import { createExtensionServiceWorker } from "../../server/extension-service-worker.ts";
+import { agentDir, resourcesDir } from "../paths.ts";
 import { extensionDataPath } from "../../../resources/extension-runtime/extension-data.ts";
 // @ts-expect-error The network fixture is plain Node JavaScript.
 import { respond } from "../test-fixtures/mcp-server.mjs";
@@ -124,7 +125,7 @@ test("plugin service binds host project access and extension storage in its work
     assert.equal(value.origin.sessionId, "origin-a"); assert.equal(value.originReleased, true);
     assert.equal(value.processCwd, root);
     assert.equal(runtime.approvals.list().length, 0);
-    assert.deepEqual(value.data, { project: dataDir, default: dataDir });
+    assert.deepEqual(value.data, { project: dataDir, default: dataDir, globalDefaults: extensionDataPath(join(agentDir,".."),"fixture-plugin"), systemDefaults: extensionDataPath(resourcesDir,"fixture-plugin") });
     assert.equal(readFileSync(join(dataDir, "service.txt"), "utf8"), root);
     await service.stop("shutdown"); assert.equal(readFileSync(join(dataDir, "stopped"), "utf8"), "yes"); service = undefined;
   } finally { await service?.stop("shutdown").catch(() => {}); clearSecurityRuntime(root); rmSync(root, { recursive: true, force: true }); }

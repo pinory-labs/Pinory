@@ -14,5 +14,5 @@ await client.ready;
   async draft(value: string) { draft.value = value; await client.updateContext({ draft: value, dirty: true }); },
   async http() { const response = await fetch(client.httpUrl("value")); if (!response.ok) throw new Error(`HTTP ${response.status}`); return response.json(); }
 };
-await client.call("read");
+await (window as any).recoveryClient.http();
 document.querySelector("output")!.textContent = "ready";

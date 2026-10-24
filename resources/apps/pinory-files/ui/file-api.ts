@@ -149,17 +149,18 @@ export async function uploadProjectFile(projectId: string, directory: string, fi
 }
 
 export function projectParentPath(path: string): string {
-  const parts = normalizeProjectPath(path).split("/").filter(Boolean);
-  parts.pop();
-  return parts.join("/");
+  const normalized = normalizeProjectPath(path), prefix = /^(?:[a-z]:\/|\/\/[^/]+\/[^/]+\/?|\/)/i.exec(normalized)?.[0] ?? "";
+  const parts = normalized.slice(prefix.length).split("/").filter(Boolean); parts.pop();
+  return prefix + parts.join("/");
 }
 
 export function projectJoinPath(parent: string, name: string): string {
-  return [normalizeProjectPath(parent), name].filter(Boolean).join("/");
+  return normalizeProjectPath(parent).replace(/\/$/, "") + (parent ? "/" : "") + name;
 }
 
 export function normalizeProjectPath(path: string): string {
-  return path.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  const value = path.replace(/\\/g, "/");
+  return /^(?:\/|[a-z]:\/)$/i.test(value) ? value : value.replace(/\/+$/, "");
 }
 
 async function requestJson<T = Record<string, unknown>>(url: string, init?: RequestInit): Promise<T> {

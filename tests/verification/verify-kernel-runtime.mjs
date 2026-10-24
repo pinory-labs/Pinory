@@ -242,7 +242,7 @@ try {
   }
   const persisted = readFileSync(session.sessionPath, "utf8");
   assert.match(persisted, /nestedCalls/);
-  const report = { piVersion: "1.0.0", compiled: true, nativeWorker: true, powerShellExecuted: true,
+  const report = { piVersion: JSON.parse(readFileSync(new URL('../../node_modules/@earendil-works/pi-coding-agent/package.json', import.meta.url), 'utf8')).version, compiled: true, nativeWorker: true, powerShellExecuted: true,
     runtimeLayoutMigrated: true, childHomeConfigPreserved: true, installedGlobalToolsPreserved: true,
     directoryGuard: true, sdkMessageUpdate: true, nestedCallsPersisted: true, noToolsSuppressed: true,
     internalSystemMessagesPreserved: true, chatProjectionOmitsSystemMessages: true, piPromptAndToolsReadable: true,

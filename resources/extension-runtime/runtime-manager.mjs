@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, cpSync, realpathSync, readdirSync, statSync, chmodSync } from "node:fs";
-import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep, toNamespacedPath } from "node:path";
 import { spawn } from "node:child_process";
 
 export const runtimeVersions = { node: "22.21.1", python: "3.12.15" };
@@ -67,8 +67,11 @@ export async function withRuntimeLock(target, action) {
   try { return await promise; } finally { pending.delete(target); }
 }
 
-export async function resolveLanguageRuntime({ language, version, executable, layout, env = process.env, run = executeProcess, download = fetchDistribution }) {
-  if (!["node", "python"].includes(language)) throw new Error("Unsupported managed runtime: " + language);
+export async function resolveLanguageRuntime({ language, version, executable, distribution, probeArgs, target, layout, env = process.env, run = executeProcess, download = fetchDistribution }) {
+  if (!["node", "python"].includes(language) || distribution) {
+    const { resolveToolchain } = await import("./toolchain-manager.mjs");
+    return resolveToolchain({ language, version, executable, distribution, probeArgs, target, layout, env, run, download });
+  }
   const win = process.platform === "win32";
   const name = language === "node" ? "node" : "python";
   const probe = async candidate => {
@@ -143,11 +146,20 @@ async function runtimeAsset(language, version, download) {
 }
 
 export async function prepareExtensionEnvironment({ environment, command, args = [], packageRoot, dataRoot, layout, env = process.env, run = executeProcess, download = fetchDistribution }) {
-  const language = environment?.language ?? (/^(node|python|python3)(\.exe)?$/.test(command) ? (/^node/.test(command) ? "node" : "python") : undefined);
+  command = command.replaceAll("{platform}", process.platform).replaceAll("{arch}", process.arch).replaceAll("{exe}", process.platform === "win32" ? ".exe" : "");
+  const language = environment?.language ?? (/^(node|python|python3|go|cargo|rustc|rustdoc)(\.exe)?$/.test(command) ? (/^node/.test(command) ? "node" : /^python/.test(command) ? "python" : command.replace(/\.exe$/, "") === "go" ? "go" : "rust") : undefined);
   if (!language) return { executable: command.startsWith(".") ? packagePath(packageRoot, command) : command, args, cwd: packageRoot, env };
-  const explicit = environment?.executable ?? (!/^(node|python|python3)(\.exe)?$/.test(command) ? command : undefined);
+  const explicit = environment?.executable ?? (!/^(node|python|python3|go|cargo|rustc|rustdoc)(\.exe)?$/.test(command) && (!environment || command !== environment.language) ? command : undefined);
   const executable = explicit?.startsWith(".") ? packagePath(packageRoot, explicit) : explicit;
   const runtime = await resolveLanguageRuntime({ language, ...environment, executable, layout, env, run, download });
+  env = { ...env, ...runtime.env };
+  const selectedExecutable = runtime.tools?.[basename(command).replace(/\.exe$/, "")] ?? runtime.executable;
+  if (!["node", "python"].includes(language)) {
+    if (environment?.dependencies) throw new Error("Managed dependency locks apply to Node/Python; use the language's locked build workflow for other environments");
+    if (dataRoot) env = { ...env, ...(language === "go" ? { GOPATH: join(dataRoot, "build", "go"), GOCACHE: join(dataRoot, "build", "go-cache"), GOMODCACHE: join(dataRoot, "build", "go-mod") } : {}),
+      ...(language === "rust" ? { CARGO_HOME: join(dataRoot, "build", "cargo"), CARGO_TARGET_DIR: join(dataRoot, "build", "rust-target") } : {}) };
+    return { executable: selectedExecutable, args, cwd: packageRoot, env };
+  }
   const dependency = environment?.dependencies;
   if (!dependency) return { executable: runtime.executable, args, cwd: packageRoot, env };
   if (!dataRoot) throw new Error("Dependency preparation requires the extension's own data directory");
@@ -155,7 +167,10 @@ export async function prepareExtensionEnvironment({ environment, command, args =
   const digest = createHash("sha256").update(readFileSync(lock)).update(JSON.stringify({ executable: runtime.executable, version: runtime.version, platform: process.platform, arch: process.arch }));
   if (language === "node") hashPackage(packageRoot, digest);
   const hash = digest.digest("hex").slice(0, 24);
-  const target = join(dataRoot, "dependencies", language, hash);
+  const dependencyPath = join(dataRoot, "dependencies", language, hash);
+  // Python/pip creates deeply nested packages. Preserve the actual data
+  // directory while opting these Windows paths into extended-length APIs.
+  const target = process.platform === "win32" && language === "python" ? toNamespacedPath(dependencyPath) : dependencyPath;
   await withRuntimeLock(target, async () => {
     if (existsSync(join(target, ".ready"))) {
       const ready = JSON.parse(readFileSync(join(target, ".ready"), "utf8"));
@@ -166,10 +181,14 @@ export async function prepareExtensionEnvironment({ environment, command, args =
     mkdirSync(target, { recursive: true });
     try {
       if (language === "python") {
-        const created = await run(runtime.executable, ["-m", "venv", target], { env, timeoutMs: 120000 });
+        const created = await run(runtime.executable, ["-m", "venv", "--without-pip", target], { env, timeoutMs: 120000 });
         if (created.code !== 0) throw new Error("Cannot create extension Python environment: " + created.stderr);
         const interpreter = join(target, process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
-        const installed = await run(interpreter, ["-m", "pip", "install", "--require-hashes", "-r", lock], { env, cwd: packageRoot, timeoutMs: 300000 });
+        // Launch the selected venv explicitly so its Windows extended path is
+        // retained, and expose the real pip error instead of venv's wrapper.
+        const bootstrapped = await run(interpreter, ["-I", "-m", "ensurepip", "--upgrade", "--default-pip"], { env, cwd: target, timeoutMs: 120000 });
+        if (bootstrapped.code !== 0) throw new Error("Cannot initialize extension Python dependencies: " + bootstrapped.stderr);
+        const installed = await run(interpreter, ["-I", "-m", "pip", "install", "--require-hashes", "-r", lock], { env, cwd: packageRoot, timeoutMs: 300000 });
         if (installed.code !== 0) throw new Error("Extension dependency install failed: " + installed.stderr);
       } else {
         if (relative(packageRoot, lock) !== "package-lock.json") throw new Error("Managed Node dependencies require package-lock.json at the package root");

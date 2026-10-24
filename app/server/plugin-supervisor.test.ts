@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { assertProjectPluginServiceExecutionAllowed, reconcileProjectPluginServices, stopProjectPluginServicesForProject, stopProjectPluginServicesForPlugin, stopProjectExtensionServices } from "./plugin-supervisor.ts";
+import { assertProjectPluginServiceExecutionAllowed, reconcileProjectPluginServices, scheduleProjectEntryServices, stopProjectPluginServicesForProject, stopProjectPluginServicesForPlugin, stopProjectExtensionServices } from "./plugin-supervisor.ts";
 import { createExtensionHostApi } from "../core/extension-host-api.ts";
-import { disposeExtensionModules } from "../core/extension-module-host.ts";
+import { disposeExtensionModules, extensionModuleStatus } from "../core/extension-module-host.ts";
 import { discoverExtensionResources } from "../core/extension-discovery.ts";
 import { agentDir } from "../core/paths.ts";
 import { clearSecurityRuntime, getSecurityRuntime } from "../core/security/runtime.ts";
@@ -21,6 +21,63 @@ type TestProjectService = {
   stopping?: boolean;
   worker?: { rpc: never; pid: number; start: () => Promise<void>; stop: (reason: string) => Promise<void> };
 };
+
+test("a delayed project entry cannot start a receiver after that project was removed", { timeout: 15_000 }, async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "pinory-service-stale-entry-"));
+  const directory = join(cwd, ".pi/extensions/stale-entry"); mkdirSync(directory, { recursive: true });
+  writeFileSync(join(cwd, ".pi/settings.json"), JSON.stringify({ pinory: { approvalMode: "trusted" },
+    plugins: { entries: { "stale-entry": { enabled: true, backgroundEnabled: true } } } }));
+  writeFileSync(join(directory, "plugin.json"), JSON.stringify({ id: "stale-entry", lifecycle: "project",
+    projectServices: { receiver: { mode: "continuous", entry: "worker.mjs", start: "start", stop: "stop" } } }));
+  writeFileSync(join(directory, "worker.mjs"), `import {writeFileSync} from 'node:fs';import{join}from'node:path';
+    export function start({cwd}){writeFileSync(join(cwd,'started.txt'),'started');} export function stop(){}`);
+  try {
+    scheduleProjectEntryServices({ id: "stale-entry", name: "Fixture", path: cwd, summary: "Fixture" }, "startup");
+    await stopProjectPluginServicesForProject(cwd, "project-delete");
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    assert.equal(existsSync(join(cwd, "started.txt")), false);
+    assert.equal(extensionModuleStatus(directory).instances.length, 0);
+    assert.equal([...(globalThis.__pinoryProjectPluginServices?.values() ?? [])].some(service => service.cwd === resolve(cwd)), false);
+  } finally { await stopProjectPluginServicesForProject(cwd, "shutdown"); await disposeExtensionModules(directory); clearSecurityRuntime(cwd); rmSync(cwd, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
+test("an idle receiver releases its service ownership, stays stopped, and can be rechecked and disabled", { timeout: 30_000 }, async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "pinory-idle-receiver-"));
+  const directory = join(cwd, ".pi/extensions/fixture-idle"); mkdirSync(directory, { recursive: true });
+  const plugins: Record<string, { enabled: boolean; backgroundEnabled?: boolean }> = {}, apps: Record<string, { enabled: boolean }> = {};
+  for (const resource of discoverExtensionResources({ cwd, agentDir, includeDisabled: true, tolerateInvalid: true })) {
+    (resource.kind === "app" ? apps : plugins)[resource.manifest.id] = { enabled: false };
+  }
+  plugins["fixture-idle"] = { enabled: true, backgroundEnabled: true };
+  writeFileSync(join(cwd, ".pi/settings.json"), JSON.stringify({ pinory: { approvalMode: "trusted" }, plugins: { entries: plugins }, apps: { entries: apps } }));
+  writeFileSync(join(directory, "plugin.json"), JSON.stringify({ id: "fixture-idle", lifecycle: "project",
+    projectServices: { receiver: { mode: "continuous", entry: "worker.mjs", start: "start", stop: "stop" } } }));
+  writeFileSync(join(directory, "worker.mjs"), `import {appendFileSync} from 'node:fs';import {join} from 'node:path';
+    export function start({cwd}) { appendFileSync(join(cwd,'receiver.log'),'start\\n');return {idle:true}; }
+    export function stop({cwd}) { appendFileSync(join(cwd,'receiver.log'),'stop\\n'); }`);
+  const projects = [{ id: "idle", name: "Idle", path: cwd, summary: "Fixture" }];
+  const settle = async () => {
+    const services = [...(globalThis.__pinoryProjectPluginServices?.values() ?? [])].filter(service => service.cwd === resolve(cwd));
+    await Promise.all(services.map(service => service.startPromise));
+    return services;
+  };
+  try {
+    await reconcileProjectPluginServices(projects, "startup");
+    const [service] = await settle();
+    assert.equal(service?.idle, true); assert.equal(service?.worker, undefined);
+    assert.equal(extensionModuleStatus(directory).instances[0]?.backgroundContexts, 0);
+    assert.equal(readFileSync(join(cwd, "receiver.log"), "utf8"), "start\nstop\n");
+    await reconcileProjectPluginServices(projects, "startup"); await settle();
+    assert.equal(readFileSync(join(cwd, "receiver.log"), "utf8"), "start\nstop\n", "idle is not an exit to restart");
+    await reconcileProjectPluginServices(projects, "reload"); await settle();
+    assert.equal(readFileSync(join(cwd, "receiver.log"), "utf8"), "start\nstop\nstart\nstop\n");
+    await stopProjectPluginServicesForPlugin(cwd, "fixture-idle", "reload");
+    assert.equal([...(globalThis.__pinoryProjectPluginServices?.values() ?? [])].some(service => service.cwd === resolve(cwd)), false);
+  } finally {
+    await stopProjectPluginServicesForProject(cwd, "shutdown"); await disposeExtensionModules(directory);
+    clearSecurityRuntime(cwd); rmSync(cwd, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
 
 test("strict plugin shutdown keeps an uninterruptible project service tracked", async () => {
   const projectDir = mkdtempSync(join(tmpdir(), "pinory-plugin-supervisor-"));
@@ -107,15 +164,15 @@ test("one host extension permission starts different plugins and Apps without au
   };
   try {
     // Disable unrelated resources in this temporary project, including built-in services.
-    const plugins: Record<string, { enabled: boolean }> = {};
-    const apps: Record<string, { enabled: boolean }> = {};
+    const plugins: Record<string, { enabled: boolean; backgroundEnabled?: boolean }> = {};
+    const apps: Record<string, { enabled: boolean; backgroundEnabled?: boolean }> = {};
     for (const resource of discoverExtensionResources({ cwd, agentDir, includeDisabled: true, tolerateInvalid: true })) {
       (resource.kind === "app" ? apps : plugins)[resource.manifest.id] = { enabled: false };
     }
     for (const fixture of fixtures) {
       const directory = join(cwd, ".pi", fixture.kind === "app" ? "apps" : "extensions", fixture.id);
       mkdirSync(directory, { recursive: true });
-      (fixture.kind === "app" ? apps : plugins)[fixture.id] = { enabled: true };
+      (fixture.kind === "app" ? apps : plugins)[fixture.id] = { enabled: true, backgroundEnabled: true };
       writeFileSync(join(directory, `${fixture.kind}.json`), JSON.stringify({
         id: fixture.id, name: fixture.id, lifecycle: "project",
         projectServices: { worker: { entry: "worker.mjs", start: "start", stop: "stop" } },

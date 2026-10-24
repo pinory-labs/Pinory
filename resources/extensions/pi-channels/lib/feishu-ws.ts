@@ -42,11 +42,12 @@ export function createFeishuWsMonitor(params: FeishuWsMonitorParams): FeishuWsMo
     loggerLevel: Lark.LoggerLevel.error
   });
   dispatcher.register({
-    "im.message.receive_v1": (rawEvent: FeishuSdkMessageEvent) => {
+    "im.message.receive_v1": async (rawEvent: FeishuSdkMessageEvent) => {
       const event = normalizeSdkMessageEvent(rawEvent);
       if (!event) return;
-      void params.onMessage(event).catch((error) => {
+      await params.onMessage(event).catch((error) => {
         params.onError?.(error instanceof Error ? error : new Error(String(error)));
+        throw error;
       });
     }
   });

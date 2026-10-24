@@ -41,6 +41,7 @@ export async function callExtensionHttpApi(options: {
   request: IncomingMessage;
   response: ServerResponse;
   url: URL;
+  businessPath?: string;
   extensionKind?: "app" | "plugin";
   signal?: AbortSignal;
   onResourcesChanged?: () => Promise<void>;
@@ -59,8 +60,9 @@ export async function callExtensionHttpApi(options: {
     execution.signal?.throwIfAborted();
     await forwardExtensionHttp({ projectDir: options.projectDir, extensionId: options.extensionId, extensionKind: kind,
       packagePath: binding.packagePath, apiId: options.apiId, entry: binding.entryPath, handler: binding.api.handler,
-      mode: "http", context: execution, boundary: { dataScopes: options.boundary?.dataScopes ?? binding.dataScopes },
-      onResourcesChanged: options.onResourcesChanged }, options.request, options.response, options.url);
+      mode: "http", backend: Boolean(binding.api.process), context: execution, boundary: { dataScopes: options.boundary?.dataScopes ?? binding.dataScopes },
+      onResourcesChanged: options.onResourcesChanged }, options.request, options.response,
+      binding.api.process || options.businessPath && options.businessPath !== "/" ? new URL((options.businessPath ?? "/") + options.url.search, "http://pinory.business") : options.url);
   });
 }
 

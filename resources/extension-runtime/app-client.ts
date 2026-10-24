@@ -83,7 +83,7 @@ const hostLifecycleEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("closed") }).passthrough(),
   z.object({ type: z.literal("error"), error: z.string() }).passthrough(),
 ]);
-export function createAppClient(options: { name: string; uiTools?: boolean; layoutCss?: boolean; init: (context: AppHostContext, theme: string) => void; changed?: (context: AppHostContext, theme: string) => void; onFile?: (file: File) => void | Promise<void>; lifecycle?: (event: AppRuntimeLifecycleEvent) => void | Promise<void>; resourcesChanged?: () => void; workChanged?: (work: AgentWork) => void }) {
+export function createAppClient(options: { name: string; uiTools?: boolean; layoutCss?: boolean; init: (context: AppHostContext, theme: string) => void; changed?: (context: AppHostContext, theme: string) => void; onFile?: (file: File) => void | Promise<void>; onOpenDocument?: (document: { path: string; type: "file" | "folder"; fragment?: string; line?: number }, signal: AbortSignal) => void | Promise<void>; lifecycle?: (event: AppRuntimeLifecycleEvent) => void | Promise<void>; resourcesChanged?: () => void; workChanged?: (work: AgentWork) => void }) {
   const app = new App({ name: options.name, version: "1.0.0" }, options.uiTools === false ? {} : { tools: {} }, { autoResize: false });
   let context: AppHostContext | undefined, tools: UiTool[] = [], modelContext: Record<string, unknown> = {}, disposed = false, closeRequested = false, closed = false;
   const lifecycleListeners = new Set<(event: AppRuntimeLifecycleEvent) => void | Promise<void>>();
@@ -120,6 +120,12 @@ export function createAppClient(options: { name: string; uiTools?: boolean; layo
     return host;
   };
   let receiving = Promise.resolve();
+  app.setRequestHandler("pinory/document-open", { params: z.object({ path: z.string(), type: z.enum(["file", "folder"]), fragment: z.string().optional(), line: z.number().optional() }) }, async (document, extra) => {
+    if (!options.onOpenDocument) throw new Error("此应用没有接入原文件打开接口");
+    const pending = receiving.then(async () => { await ready; extra.mcpReq.signal.throwIfAborted(); await options.onOpenDocument!(document, extra.mcpReq.signal); return {}; });
+    receiving = pending.then(() => {}, () => {});
+    return pending;
+  });
   const receivedFiles = new Map<string, Promise<Record<string, never>>>();
   // The host waits for importDocument to finish, including on an already-open App.
   // Keep imports sequential so simultaneous shares cannot overwrite one another.
@@ -260,6 +266,13 @@ export function createAppClient(options: { name: string; uiTools?: boolean; layo
     },
     async capabilities(options?: AppCallOptions) { return call<PlatformCapabilities>("pinory.platform.capabilities", {}, options); },
     async openApp(target: AppOpenTarget, options?: AppCallOptions) { return call("pinory.navigation.open", target, options); },
+    async openLink(url: string, options?: AppCallOptions) {
+      return runAppCall(ready, async request => {
+        const result = await app.openLink({ url }, request);
+        if (result.isError) throw new Error("无法打开外部链接");
+        return result;
+      }, options, lifetime.signal);
+    },
     async openAgent(sessionId?: string, options?: AppCallOptions) { return call("pinory.navigation.agent", { sessionId }, options); },
     async setBackHandler(handler?: () => boolean | Promise<boolean>, options?: AppCallOptions) {
       backHandler = handler;
@@ -269,8 +282,10 @@ export function createAppClient(options: { name: string; uiTools?: boolean; layo
     async shareApp(options?: AppCallOptions) { return call<AppLaunch>("pinory.launch.share", {}, options); },
     async installApp(options?: AppCallOptions) { return call<AppLaunch>("pinory.launch.install", {}, options); },
     async openFile(accept?: string, options?: AppCallOptions) { return call<FileSelection>("pinory.files.open", { accept }, options); },
+    async openDocument(path: string, location: { fragment?: string; line?: number; chooseApp?: boolean } = {}, options?: AppCallOptions) { return call("pinory.files.openDocument", { path, ...location }, options); },
     async readFile(path: string, options?: AppCallOptions) { return (await call<{ file: PlatformFile }>("pinory.files.read", { path }, options)).file; },
     async saveFile(file: PlatformFile, options?: AppCallOptions) { return call<FileSaveResult>("pinory.files.save", { file }, options); },
+    async saveFileAs(file: PlatformFile, options?: AppCallOptions) { return call<FileSaveResult>("pinory.files.saveAs", { file }, options); },
     async updateActivity(item: ActivityInput, options?: AppCallOptions) { return call<ActivityItem>("pinory.activity.update", { item }, options); },
     async listActivity(options?: AppCallOptions) { return (await call<{ items: ActivityItem[] }>("pinory.activity.list", {}, options)).items; },
     async markActivityRead(key: string, options?: AppCallOptions) { return call<ActivityItem>("pinory.activity.read", { key }, options); },

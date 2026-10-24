@@ -102,6 +102,7 @@ export function clearControlState(session) {
 export function isAgentMutationMethod(method) {
   return method.startsWith("Input.") || [
     "DOM.setFileInputFiles",
+    "Target.closeTarget",
     "Page.bringToFront",
     "Page.handleJavaScriptDialog",
     "Page.navigate",

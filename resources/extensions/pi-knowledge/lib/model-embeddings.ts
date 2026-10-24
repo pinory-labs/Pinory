@@ -42,11 +42,12 @@ type EmbeddingEndpoint = {
   dimensions?: number;
 };
 
-export async function embedTextsWithConfiguredModel(config: LoadedKnowledgeConfig, texts: string[]): Promise<number[][]> {
+export async function embedTextsWithConfiguredModel(config: LoadedKnowledgeConfig, texts: string[], signal?: AbortSignal): Promise<number[][]> {
   const endpoint = await resolveEmbeddingEndpoint(config);
   const vectors: number[][] = [];
   for (let index = 0; index < texts.length; index += config.embeddingBatchSize) {
-    vectors.push(...await requestEmbeddingBatch(endpoint, texts.slice(index, index + config.embeddingBatchSize)));
+    signal?.throwIfAborted();
+    vectors.push(...await requestEmbeddingBatch(endpoint, texts.slice(index, index + config.embeddingBatchSize), signal));
   }
   return vectors;
 }
@@ -113,7 +114,7 @@ function resolveCapabilityEmbeddingEndpoint(
   };
 }
 
-async function requestEmbeddingBatch(endpoint: EmbeddingEndpoint, texts: string[]): Promise<number[][]> {
+async function requestEmbeddingBatch(endpoint: EmbeddingEndpoint, texts: string[], signal?: AbortSignal): Promise<number[][]> {
   const body: Record<string, unknown> = {
     model: endpoint.modelId,
     input: texts
@@ -121,6 +122,7 @@ async function requestEmbeddingBatch(endpoint: EmbeddingEndpoint, texts: string[
   if (endpoint.dimensions && endpoint.dimensions > 0) body.dimensions = endpoint.dimensions;
   const response = await fetch(`${endpoint.baseUrl}/embeddings`, {
     method: "POST",
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000),
     headers: {
       "Content-Type": "application/json",
       ...(endpoint.authHeader && endpoint.apiKey ? { Authorization: `Bearer ${endpoint.apiKey}` } : {}),

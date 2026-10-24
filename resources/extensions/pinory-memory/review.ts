@@ -4,6 +4,7 @@ import { mkdir, realpath, open, readdir, lstat } from "node:fs/promises";
 import { z } from "zod/v4";
 import type { PinoryHostApi } from "../../extension-runtime/pinory-host.ts";
 import { atomic, facts, locked, projectPathKey, promptFacts, readJson, revision, root, text, updateJson, writeFact, type FactOperation, type FactScope } from "./store.ts";
+import { scheduleMemory } from "./wakeup.ts";
 
 export const settingsSchema = z.object({
   autoLearn: z.boolean().default(true), everyRounds: z.number().int().min(5).max(100).default(10),
@@ -32,6 +33,7 @@ export const state = (host: PinoryHostApi) => readJson(stateFile(host), initial)
 export const changeState = (host: PinoryHostApi, change: (value: State) => State | Promise<State>) => updateJson(stateFile(host), initial, change);
 export async function recordSource(host: PinoryHostApi, source: Source) {
   await changeState(host, value => ({ ...value, sources: [...value.sources.filter(item => item.sessionId !== source.sessionId), source].slice(-40) }));
+  await scheduleMemory(host, false);
 }
 export async function submit(host: PinoryHostApi, reason: string, key: string = randomUUID()) {
   if (key.length > 200) throw new Error("Invalid idempotency key");
@@ -44,7 +46,7 @@ export async function submit(host: PinoryHostApi, reason: string, key: string = 
     job = { id: randomUUID(), key, reason, status: "queued", created: Date.now() };
     return { ...value, jobs: [...value.jobs.slice(-49), job] };
   });
-  return job;
+  await scheduleMemory(host, false); return job;
 }
 const proposalSchema = z.object({
   kind: z.enum(["fact", "skill"]), scope: z.enum(["global", "project"]).optional(),
@@ -76,19 +78,30 @@ async function projectSkills(cwd: string) {
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   return result;
 }
+class InvalidSessionSource extends Error {}
+async function readSlice(handle: Awaited<ReturnType<typeof open>>, start: number, length: number) {
+  const buffer = Buffer.alloc(length); let offset = 0;
+  while (offset < length) {
+    const { bytesRead } = await handle.read(buffer, offset, length - offset, start + offset);
+    if (!bytesRead) break;
+    offset += bytesRead;
+  }
+  return buffer.subarray(0, offset).toString("utf8");
+}
 async function sourceExcerpt(host: PinoryHostApi, source: Source) {
   const file = await realpath(source.file), sessions = await realpath(join(host.agentDir, "sessions"));
-  const rel = relative(sessions, file); if (isAbsolute(rel) || rel === ".." || rel.startsWith("..\\") || rel.startsWith("../")) throw new Error("会话来源超出历史目录");
+  const rel = relative(sessions, file); if (isAbsolute(rel) || rel === ".." || rel.startsWith("..\\") || rel.startsWith("../")) throw new InvalidSessionSource("会话来源超出历史目录");
   const handle = await open(file, "r"); let raw: string, header: any, firstLine = 1;
   try {
-    const info = await handle.stat(), head = Buffer.alloc(Math.min(info.size, 16_384)); await handle.read(head, 0, head.length, 0);
-    header = JSON.parse(head.toString("utf8").split("\n")[0]!);
-    const start = Math.max(0, info.size - 262_144), tail = Buffer.alloc(info.size - start); await handle.read(tail, 0, tail.length, start);
-    raw = tail.toString("utf8"); if (start) { raw = raw.slice(raw.indexOf("\n") + 1); firstLine = 0; }
+    const info = await handle.stat(), head = await readSlice(handle, 0, Math.min(info.size, 16_384));
+    try { header = JSON.parse(head.split("\n")[0]!); }
+    catch { throw new InvalidSessionSource("会话来源头部无效"); }
+    const start = Math.max(0, info.size - 262_144);
+    raw = await readSlice(handle, start, info.size - start); if (start) { raw = raw.slice(raw.indexOf("\n") + 1); firstLine = 0; }
     else raw = raw.slice(raw.indexOf("\n") + 1);
   } finally { await handle.close(); }
   const rows = raw.split("\n");
-  if (header.type !== "session" || projectPathKey(resolve(header.cwd)) !== projectPathKey(resolve(host.cwd)) || header.id !== source.sessionId) throw new Error("会话来源不匹配");
+  if (!header || header.type !== "session" || typeof header.cwd !== "string" || projectPathKey(resolve(header.cwd)) !== projectPathKey(resolve(host.cwd)) || header.id !== source.sessionId) throw new InvalidSessionSource("会话来源不匹配");
   const messages = rows.flatMap((row, index) => { try {
     const item = JSON.parse(row), msg = item.type === "message" ? item.message : null;
     if (!msg || !["user", "assistant", "toolResult"].includes(msg.role)) return [];
@@ -103,6 +116,7 @@ const runs = new Map<string, AbortController>();
 export async function cancel(host: PinoryHostApi, id: string) {
   runs.get(id)?.abort(new Error("用户取消"));
   await changeState(host, value => { const job = value.jobs.find(item => item.id === id); if (job && ["queued", "running"].includes(job.status)) { job.status = "cancelled"; job.finished = Date.now(); } return value; });
+  await scheduleMemory(host, false);
 }
 function alive(pid: number) { try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; } }
 export async function recover(host: PinoryHostApi) {
@@ -129,6 +143,7 @@ export async function runNext(host: PinoryHostApi, lifetime: AbortSignal) {
       } catch (error) {
         // Deleted or invalid historical sessions must not hide other usable evidence.
         if (signal.aborted) throw error;
+        if (!(error instanceof InvalidSessionSource) && !["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
       }
     }
     if (!source || !excerpt) { await finish(host, queued.id, "succeeded", { error: "没有新增会话内容，未调用模型" }); return; }

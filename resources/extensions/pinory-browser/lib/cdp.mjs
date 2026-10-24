@@ -6,6 +6,7 @@ export class CdpConnection {
     this.beforeSend = beforeSend;
     this.afterSend = afterSend;
     this.socket = null;
+    this.opening = null;
     this.nextId = 1;
     this.pending = new Map();
     this.listeners = new Map();
@@ -15,22 +16,52 @@ export class CdpConnection {
 
   async connect(timeoutMs = 10000) {
     if (this.socket?.readyState === WebSocket.OPEN) return this;
+    if (this.opening?.socket === this.socket) return await this.opening.promise;
     const socket = new WebSocket(this.wsUrl);
     this.socket = socket;
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("CDP connection timed out")), timeoutMs);
-      socket.addEventListener("open", () => {
+    const attempt = { socket, promise: null, cancel: null };
+    this.opening = attempt;
+    attempt.promise = new Promise((resolve, reject) => {
+      let settled = false;
+      const cleanupHandshake = () => {
         clearTimeout(timer);
-        resolve();
-      }, { once: true });
-      socket.addEventListener("error", () => {
-        clearTimeout(timer);
-        reject(new Error("CDP connection failed"));
-      }, { once: true });
+        socket.removeEventListener?.("open", onOpen);
+        socket.removeEventListener?.("error", onError);
+        if (this.opening === attempt) this.opening = null;
+      };
+      const fail = error => {
+        if (settled) return;
+        settled = true;
+        cleanupHandshake();
+        socket.removeEventListener?.("message", onMessage);
+        socket.removeEventListener?.("close", onClose);
+        this.#onClose(socket);
+        try { socket.close(); } catch { /* Best effort after a failed handshake. */ }
+        reject(error);
+      };
+      const onOpen = () => {
+        if (this.socket !== socket) { fail(new Error("CDP connection superseded")); return; }
+        if (settled) return;
+        settled = true;
+        cleanupHandshake();
+        resolve(this);
+      };
+      const onError = () => fail(new Error("CDP connection failed"));
+      const onMessage = event => this.#onMessage(String(event.data), socket);
+      const onClose = event => {
+        if (!settled) { fail(new Error("CDP connection closed during handshake")); return; }
+        socket.removeEventListener?.("message", onMessage);
+        socket.removeEventListener?.("close", onClose);
+        this.#onClose(socket, event);
+      };
+      const timer = setTimeout(() => fail(new Error("CDP connection timed out")), timeoutMs);
+      attempt.cancel = fail;
+      socket.addEventListener("message", onMessage);
+      socket.addEventListener("close", onClose);
+      socket.addEventListener("open", onOpen);
+      socket.addEventListener("error", onError);
     });
-    socket.addEventListener("message", (event) => this.#onMessage(String(event.data)));
-    socket.addEventListener("close", () => this.#onClose());
-    return this;
+    return await attempt.promise;
   }
 
   async send(method, params = {}, timeoutMs = 15000) {
@@ -40,6 +71,8 @@ export class CdpConnection {
   async sendTo(sessionId, method, params = {}, timeoutMs = 15000) {
     const receipt = await this.beforeSend?.({ sessionId, method, params });
     await this.connect();
+    const socket = this.socket;
+    if (!socket || socket.readyState !== WebSocket.OPEN) throw new Error(`CDP connection closed: ${method}`);
     const id = this.nextId++;
     const payload = JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) });
     const result = await new Promise((resolve, reject) => {
@@ -48,8 +81,9 @@ export class CdpConnection {
         const detail = method.startsWith("Input.") && typeof params?.type === "string" ? ` (${params.type})` : "";
         reject(new Error(`CDP command timed out: ${method}${detail}`));
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer, method });
-      this.socket.send(payload);
+      this.pending.set(id, { resolve, reject, timer, method, socket });
+      try { socket.send(payload); }
+      catch (error) { clearTimeout(timer); this.pending.delete(id); reject(error); }
     });
     await this.afterSend?.({ sessionId, method, receipt });
     return result;
@@ -59,11 +93,13 @@ export class CdpConnection {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         const items = this.listeners.get(method) ?? [];
-        this.listeners.set(method, items.filter((item) => item.resolve !== resolve));
+        const remaining = items.filter((item) => item.resolve !== resolve);
+        if (remaining.length) this.listeners.set(method, remaining);
+        else this.listeners.delete(method);
         reject(new Error(`CDP event timed out: ${method}`));
       }, timeoutMs);
       const items = this.listeners.get(method) ?? [];
-      items.push({ resolve, timer });
+      items.push({ resolve, reject, timer, socket: this.socket });
       this.listeners.set(method, items);
     });
   }
@@ -88,11 +124,11 @@ export class CdpConnection {
   }
 
   close() {
-    try {
-      this.socket?.close();
-    } catch {
-      // Best effort.
-    }
+    const socket = this.socket;
+    if (!socket) return;
+    if (this.opening?.socket === socket) { this.opening.cancel(new Error("CDP connection closed")); return; }
+    this.#onClose(socket);
+    try { socket.close(); } catch { /* Best effort. */ }
   }
 
   onClose(listener) {
@@ -100,7 +136,7 @@ export class CdpConnection {
     return () => this.closeListeners.delete(listener);
   }
 
-  #onMessage(raw) {
+  #onMessage(raw, socket) {
     let message;
     try {
       message = JSON.parse(raw);
@@ -109,33 +145,52 @@ export class CdpConnection {
     }
     if (message.id) {
       const pending = this.pending.get(message.id);
-      if (!pending) return;
+      if (!pending || pending.socket !== socket) return;
       clearTimeout(pending.timer);
       this.pending.delete(message.id);
       if (message.error) pending.reject(new Error(message.error.message ?? `CDP error: ${pending.method}`));
       else pending.resolve(message.result ?? {});
       return;
     }
-    if (message.method) {
+    if (message.method && this.socket === socket) {
       const params = message.params ?? {};
       const listeners = this.listeners.get(message.method) ?? [];
-      this.listeners.delete(message.method);
+      const remaining = [];
       for (const listener of listeners) {
+        if (listener.socket && listener.socket !== socket) { remaining.push(listener); continue; }
         clearTimeout(listener.timer);
         listener.resolve(params);
       }
+      if (remaining.length) this.listeners.set(message.method, remaining);
+      else this.listeners.delete(message.method);
       for (const listener of this.eventListeners.get(message.method) ?? []) {
         try { listener(params, message.sessionId); } catch { /* Listener isolation. */ }
       }
     }
   }
 
-  #onClose() {
-    for (const pending of this.pending.values()) {
+  #onClose(socket, event) {
+    const current = this.socket === socket;
+    if (current) this.socket = null;
+    for (const [id, pending] of this.pending) {
+      if (pending.socket !== socket) continue;
       clearTimeout(pending.timer);
-      pending.reject(new Error("CDP connection closed"));
+      const error = new Error(`CDP connection closed: ${pending.method}`);
+      Object.assign(error, { code: "CDP_CONNECTION_CLOSED", method: pending.method, closeCode: event?.code });
+      pending.reject(error);
+      this.pending.delete(id);
     }
-    this.pending.clear();
+    for (const [method, listeners] of this.listeners) {
+      const remaining = [];
+      for (const listener of listeners) {
+        if (listener.socket !== socket && !(current && !listener.socket)) { remaining.push(listener); continue; }
+        clearTimeout(listener.timer);
+        listener.reject(new Error(`CDP connection closed while waiting for ${method}`));
+      }
+      if (remaining.length) this.listeners.set(method, remaining);
+      else this.listeners.delete(method);
+    }
+    if (!current) return;
     for (const listener of this.closeListeners) {
       try { listener(); } catch { /* Listener isolation. */ }
     }
@@ -312,10 +367,28 @@ export async function connectPage(baseUrl, targetId, options = {}) {
       ?? targets.at(-1);
   if (!target) throw new Error("No page target is available");
   const connection = new CdpConnection(target.webSocketDebuggerUrl, options);
-  await connection.connect();
-  await connection.send("Runtime.enable");
-  await connection.send("Page.enable");
-  return { connection, target };
+  try {
+    await connection.connect();
+    await connection.send("Runtime.enable");
+    await connection.send("Page.enable");
+    return { connection, target };
+  } catch (error) {
+    connection.close();
+    throw error;
+  }
+}
+
+export async function closePageTarget(baseUrl, targetId, options = {}) {
+  const version = await fetchJson(`${baseUrl}/json/version`, 5000);
+  // Closing a target through its own socket races the command response against
+  // target destruction. The browser transport survives the page being closed.
+  const connection = new CdpConnection(version.webSocketDebuggerUrl, options);
+  try {
+    const result = await connection.send("Target.closeTarget", { targetId });
+    if (!result.success) throw new Error("browser refused to close the page target");
+  } finally {
+    connection.close();
+  }
 }
 
 export async function evaluate(connection, expression, { awaitPromise = true, returnByValue = true } = {}) {

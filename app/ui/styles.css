@@ -2404,6 +2404,10 @@ body.is-resizing-columns::after {
 .app-shell.dark .app-host.mobile-app-immersive:fullscreen { background: #121923; }
 
 .app-share-dialog { width: min(520px, calc(100vw - 32px)); }
+.file-sheet-actions { display: flex; gap: 8px; padding: 8px 0 16px; }
+.file-sheet-actions > * { flex: 1; padding: 11px 14px; border-radius: 10px; text-align: center; color: inherit; background: var(--ui-hover); border: 1px solid var(--ui-border); text-decoration: none; font: inherit; cursor: pointer; }
+.file-sheet-label { margin: 0 0 10px; opacity: .65; font-size: 12px; }
+.message-file-link { color: var(--ui-accent, #4777db); text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
 .app-share-targets {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(82px, 1fr));
@@ -9957,3 +9961,9 @@ textarea {
 .app-tab-close:hover { color: #b42318 !important; background: #fee4e2; }
 .app-shell.dark .app-tab-close { color: #94a3b8 !important; }
 .app-shell.dark .app-tab-close:hover { color: #fecaca !important; background: #44252b; }
+.file-association-settings { display: grid; gap: 12px; margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--ui-border); }
+.file-association-settings p { margin: 0; font-size: 13px; color: var(--ui-text-muted); line-height: 1.6; }
+.file-association-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.file-association-row code { min-width: 72px; }
+.file-association-row select { flex: 1; min-width: 120px; }
+.file-association-remember { display: flex; gap: 8px; align-items: center; font-size: 13px; padding-top: 14px; }

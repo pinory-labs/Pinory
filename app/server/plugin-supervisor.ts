@@ -5,12 +5,15 @@ import { agentDir } from "../core/paths.ts";
 import { authorizeExecutionAsync } from "../core/execution-policy.ts";
 import { readProjectRuntimeSettings } from "../core/project-settings.ts";
 import { RunnerUnavailableError } from "../core/security/runner.ts";
-import { discoverExtensionResources } from "../core/extension-discovery.ts";
+import { discoverExtensionResources, extensionConfigState } from "../core/extension-discovery.ts";
 import type { UiExtensionProjectService, UiProject } from "../core/types.ts";
 import { createExtensionServiceWorker, type ExtensionServiceWorker } from "./extension-service-worker.ts";
 import { getRunnerCapabilities } from "../core/security/runner.ts";
 import type { AuthorizedExecution } from "../core/security/runner.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
+import { pathKey } from "../core/path-utils.ts";
+import { extensionBackgroundEnabled, reconcileExtensionBackground, removeExtensionBackground, requestExtensionRegistration } from "../core/extension-background.ts";
+import { extensionRevision } from "../core/extension-diagnostics.ts";
 
 export type ProjectPluginServiceReason = "startup" | "reload" | "shutdown" | "project-delete";
 
@@ -27,6 +30,8 @@ type LoadedProjectService = {
   startPromise?: Promise<void>;
   stopName?: string;
   stopping?: boolean;
+  idle?: boolean;
+  fingerprint?: string;
 };
 
 declare global {
@@ -43,14 +48,22 @@ const projectServiceStartGapMs = 250;
 // start can hold one supervisor concurrency slot before other plugins proceed.
 const projectServiceStartSlotWaitMs = 5000;
 const projectServiceStopStartWaitMs = 3000;
+const scheduledInitializers = new Map<string, string>();
+const projectServiceEpochs = new Map<string, object>();
+function projectServiceEpoch(projectDir: string): object {
+  const key = pathKey(projectDir);
+  if (!projectServiceEpochs.has(key)) projectServiceEpochs.set(key, {});
+  return projectServiceEpochs.get(key)!;
+}
 
 export function scheduleProjectPluginServicesReconcile(
   projects: UiProject[],
   reason: ProjectPluginServiceReason
 ): void {
   const snapshot = projects.map((project) => ({ ...project }));
+  const epochs = snapshot.map(project => projectServiceEpoch(project.path));
   const timer = setTimeout(() => {
-    void reconcileProjectPluginServices(snapshot, reason).catch((error: unknown) => {
+    void reconcileProjectPluginServices(snapshot.filter((project, index) => projectServiceEpoch(project.path) === epochs[index]), reason).catch((error: unknown) => {
       console.warn(`[Pinory] project plugin supervisor failed: ${formatError(error)}`);
     });
   }, projectServiceScheduleDelay(reason));
@@ -59,7 +72,9 @@ export function scheduleProjectPluginServicesReconcile(
 
 export function scheduleProjectEntryServices(project: UiProject, reason: ProjectPluginServiceReason): void {
   const snapshot = { ...project };
+  const epoch = projectServiceEpoch(snapshot.path);
   const timer = setTimeout(() => {
+    if (projectServiceEpoch(snapshot.path) !== epoch) return;
     void reconcileProjectEntryServices(snapshot, reason).catch((error: unknown) => {
       console.warn(`[Pinory] project entry services failed: ${formatError(error)}`);
     });
@@ -71,7 +86,8 @@ export function reconcileProjectPluginServices(
   projects: UiProject[],
   reason: ProjectPluginServiceReason
 ): Promise<void> {
-  const next = reconcileQueue.catch(() => {}).then(() => runProjectPluginServicesReconcile(projects, reason));
+  const epochs = new Map(projects.map(project => [pathKey(project.path), projectServiceEpoch(project.path)]));
+  const next = reconcileQueue.catch(() => {}).then(() => runProjectPluginServicesReconcile(projects, reason, epochs));
   reconcileQueue = next.catch((error: unknown) => {
     console.warn(`[Pinory] project plugin supervisor failed: ${formatError(error)}`);
   });
@@ -82,7 +98,10 @@ export async function stopProjectPluginServicesForProject(
   projectDir: string,
   reason: ProjectPluginServiceReason
 ): Promise<void> {
+  projectServiceEpochs.set(pathKey(projectDir), {});
+  clearScheduledInitializers(projectDir);
   await stopLoadedProjectPlugins(projectDir, reason);
+  if (reason !== "shutdown") await removeExtensionBackground({ projectDir });
 }
 
 export async function stopProjectPluginServicesForPlugin(
@@ -94,14 +113,21 @@ export async function stopProjectPluginServicesForPlugin(
 }
 
 export async function stopProjectExtensionServices(projectDir: string, id: string, kind: ExtensionKind, reason: ProjectPluginServiceReason): Promise<void> {
+  clearScheduledInitializers(projectDir, id, kind);
   await stopExtensionProjectServices(projectDir, id, reason, true, kind);
+  if (reason !== "shutdown") await removeExtensionBackground({ projectDir, extensionId: id, extensionKind: kind });
+}
+
+function clearScheduledInitializers(projectDir: string, id?: string, kind?: ExtensionKind) {
+  for (const key of scheduledInitializers.keys()) if (key.startsWith(`${normalizedProjectKey(projectDir)}|`)
+    && (!id || key.startsWith(`${normalizedProjectKey(projectDir)}|${kind}|${id}|`))) scheduledInitializers.delete(key);
 }
 
 export async function stopAllProjectPluginServices(
   projects: UiProject[],
   reason: ProjectPluginServiceReason
 ): Promise<void> {
-  await Promise.allSettled(projects.map((project) => stopLoadedProjectPlugins(project.path, reason)));
+  await Promise.allSettled(projects.map((project) => stopProjectPluginServicesForProject(project.path, reason)));
 }
 
 async function reconcileProjectEntryServices(project: UiProject, reason: ProjectPluginServiceReason): Promise<void> {
@@ -110,19 +136,23 @@ async function reconcileProjectEntryServices(project: UiProject, reason: Project
 
 async function runProjectPluginServicesReconcile(
   projects: UiProject[],
-  reason: ProjectPluginServiceReason
+  reason: ProjectPluginServiceReason,
+  epochs: Map<string, object>
 ): Promise<void> {
   const seen = new Set<string>();
   for (const project of projects) {
     const projectDir = resolve(project.path);
-    const key = projectDir.toLowerCase();
+    const key = pathKey(projectDir);
+    if (projectServiceEpoch(projectDir) !== epochs.get(key)) continue;
     if (seen.has(key)) continue;
     seen.add(key);
     await reconcileProjectServices(projectDir, reason);
   }
+  await reconcileExtensionBackground();
 }
 
 async function reconcileProjectServices(projectDir: string, reason: ProjectPluginServiceReason): Promise<void> {
+  const epoch = projectServiceEpoch(projectDir);
   if (!existsSync(projectDir)) {
     await stopLoadedProjectPlugins(projectDir, reason);
     return;
@@ -130,16 +160,35 @@ async function reconcileProjectServices(projectDir: string, reason: ProjectPlugi
 
   const expected = new Set<string>();
   for (const resource of discoverExtensionResources({ cwd: projectDir, agentDir, includeDisabled: true })) {
+    if (projectServiceEpoch(projectDir) !== epoch) return;
     const manifest = resource.manifest;
-    if (!resource.enabled || resource.error || manifest.lifecycle !== "project") continue;
+    if (!resource.enabled || resource.error || manifest.lifecycle !== "project"
+      || !extensionBackgroundEnabled({ projectDir, extensionId: manifest.id, extensionKind: resource.kind })) continue;
     for (const [serviceId, service] of Object.entries(manifest.projectServices)) {
+      if (service.mode === "scheduled") {
+        const key = projectServiceKey(projectDir, manifest.id, serviceId, resource.kind);
+        const previous = projectServiceRegistry().get(key);
+        if (previous) await stopLoadedProjectService(previous, "reload");
+        const fingerprint = JSON.stringify([resource.path, extensionRevision(resource.path), extensionConfigState(projectDir, agentDir, resource).effective]);
+        expected.add(key);
+        if (scheduledInitializers.get(key) !== fingerprint) {
+          try {
+            await requestExtensionRegistration({ projectDir, extensionId: manifest.id, extensionKind: resource.kind });
+            if (projectServiceEpoch(projectDir) !== epoch) return;
+            scheduledInitializers.set(key, fingerprint);
+          } catch (error) { console.warn(`[Pinory] background registration failed: ${manifest.id}.${serviceId}`, error); }
+        }
+        continue;
+      }
       expected.add(projectServiceKey(projectDir, manifest.id, serviceId, resource.kind));
-      await startProjectService({ projectDir, extensionKind: resource.kind, pluginId: manifest.id, pluginName: manifest.name, pluginPath: resource.path, serviceId, service });
+      await startProjectService({ projectDir, extensionKind: resource.kind, pluginId: manifest.id, pluginName: manifest.name,
+        pluginPath: resource.path, serviceId, service, recheckIdle: reason === "reload" });
     }
   }
 
   const registry = projectServiceRegistry();
   const projectKey = normalizedProjectKey(projectDir);
+  for (const key of scheduledInitializers.keys()) if (key.startsWith(`${projectKey}|`) && !expected.has(key)) scheduledInitializers.delete(key);
   await Promise.allSettled(
     [...registry.values()]
       .filter((service) => normalizedProjectKey(service.cwd) === projectKey && !expected.has(serviceKey(service)))
@@ -155,11 +204,18 @@ async function startProjectService(options: {
   pluginPath: string;
   serviceId: string;
   service: UiExtensionProjectService;
+  recheckIdle?: boolean;
 }): Promise<void> {
   const key = projectServiceKey(options.projectDir, options.pluginId, options.serviceId, options.extensionKind);
   const registry = projectServiceRegistry();
   const existing = registry.get(key);
+  const resource = discoverExtensionResources({ cwd: options.projectDir, agentDir, kind: options.extensionKind })
+    .find(item => item.manifest.id === options.pluginId);
+  const fingerprint = JSON.stringify([options.pluginPath, extensionRevision(options.pluginPath),
+    resource && extensionConfigState(options.projectDir, agentDir, resource).effective]);
   if (existing) {
+    if (existing.idle && existing.fingerprint === fingerprint && !options.recheckIdle) return;
+    existing.idle = false; existing.fingerprint = fingerprint;
     existing.pluginName = options.pluginName;
     queueProjectServiceStart(existing, options.service.start, options.projectDir);
     return;
@@ -174,7 +230,8 @@ async function startProjectService(options: {
     entryPath: resolveProjectServiceEntry(options.pluginPath, options.service.entry),
     pluginPath: existsSync(options.pluginPath) && statSync(options.pluginPath).isDirectory() ? resolve(options.pluginPath) : dirname(resolve(options.pluginPath)),
     network: options.service.network,
-    stopName: options.service.stop
+    stopName: options.service.stop,
+    fingerprint
   };
   registry.set(key, loaded);
   queueProjectServiceStart(loaded, options.service.start, options.projectDir);
@@ -235,9 +292,18 @@ async function runProjectServiceStart(
       entryPath: service.entryPath, pluginPath: service.pluginPath ?? dirname(service.entryPath),
       startName, stopName: service.stopName, authorization
     });
+    observeWorkerExit(service, projectDir);
     if (projectServiceRegistry().get(serviceKey(service)) !== service || service.stopping) { await service.worker.stop("shutdown"); service.worker = undefined; return; }
-    try { await service.worker.start(); }
-    catch (error) { await service.worker.stop("shutdown"); service.worker = undefined; throw error; }
+    const worker = service.worker;
+    try {
+      const result = await worker.start();
+      if (result?.idle) {
+        service.worker = undefined;
+        service.idle = true;
+        await worker.stop("shutdown");
+      }
+    }
+    catch (error) { await worker.stop("shutdown"); service.worker = undefined; throw error; }
     return;
   }
   service.worker ??= await createExtensionModuleService({ projectDir, packagePath: service.pluginPath ?? dirname(service.entryPath),
@@ -245,13 +311,38 @@ async function runProjectServiceStart(
     startName, stopName: service.stopName, serviceId: service.serviceId,
     context: { projectDir, background: true, constraints: authorization.result.snapshot.effectiveConstraints,
       chain: [...authorization.request.principal.chain, { kind: service.extensionKind, id: service.pluginId, label: service.pluginName }] } });
+  observeWorkerExit(service, projectDir);
   if (projectServiceRegistry().get(serviceKey(service)) !== service || service.stopping) return;
-  try { await service.worker.start(); }
+  const worker = service.worker;
+  try {
+    const result = await worker.start();
+    if (result?.idle) {
+      service.worker = undefined;
+      service.idle = true;
+      await worker.stop("shutdown");
+    }
+  }
   catch (error) {
-    await service.worker.stop("shutdown");
-    service.worker = undefined;
+    await worker.stop("shutdown");
+    if (service.worker === worker) service.worker = undefined;
     throw error;
   }
+}
+
+function observeWorkerExit(service: LoadedProjectService, projectDir: string): void {
+  const worker = service.worker!;
+  worker.onclose = () => {
+    if (service.worker !== worker) return;
+    service.worker = undefined;
+    if (service.stopping || projectServiceRegistry().get(serviceKey(service)) !== service) return;
+    // Restart receivers, never replay foreground writes whose result is unknown.
+    const timer = setTimeout(() => {
+      if (!service.stopping && projectServiceRegistry().get(serviceKey(service)) === service && !service.worker) {
+        scheduleProjectEntryServices({ path: projectDir } as UiProject, "reload");
+      }
+    }, 1000);
+    timer.unref();
+  };
 }
 
 /** Preflight the strict backend before creating approvals. Actual plugin import
@@ -386,6 +477,10 @@ async function stopLoadedProjectService(
   service.stopping = true;
   try {
     const startStatus = await waitForProjectServiceBeforeStop(service);
+    if (service.idle && !service.worker) {
+      if (registry.get(key) === service) registry.delete(key);
+      return;
+    }
     if (service.worker) {
       try { await service.worker.stop(serviceStopReason(reason)); }
       catch (error) { service.stopping = false; if (failOnTimeout) throw error; console.warn(`[Pinory] project service stop failed: ${formatError(error)}`); return; }
@@ -442,7 +537,7 @@ function projectServiceKey(projectDir: string, pluginId: string, serviceId: stri
 }
 
 function normalizedProjectKey(projectDir: string): string {
-  return resolve(projectDir).toLowerCase();
+  return pathKey(projectDir);
 }
 
 function serviceStopReason(reason: ProjectPluginServiceReason): "reload" | "shutdown" {

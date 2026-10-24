@@ -71,7 +71,7 @@ export async function createMcpConnection(config: UiMcpServerConfig, extraEnv?: 
 
 async function createRawMcpConnection(config: UiMcpServerConfig, extraEnv?: Record<string, string>, execution?: McpExecutionOptions): Promise<HostMcpConnection> {
   if (execution?.extensionKind === "app") assertAppMcpConfig(config);
-  if (config.entry) {
+  if (config.entry || config.adapter) {
     assertAppMcpConfig(config);
     if (!execution?.extensionId || !execution.projectDir) throw new Error("Package MCP requires an owning extension and project");
     const { extensionMcpFetch } = await import("./extension-mcp-server.ts");

@@ -33,7 +33,7 @@ import { createManagedSearchTools } from "./search-runtime.ts";
 import { cacheSessionPath } from "./session-reader.ts";
 import { resolveSessionEntryPath } from "./session-path.ts";
 import { hasActiveMediaTaskForSession } from "./media-task-registry.ts";
-import { notifySessionRuntimeEvent } from "./session-events.ts";
+import { notifySessionRuntimeEvent, clearSessionReplayEvents } from "./session-events.ts";
 import { cancelUserWaits } from "./user-wait.ts";
 import { installModelStreamGuard } from "./model-stream-guard.ts";
 import { installInputBudgetPolicy, getInputBudget } from "./input-budget.ts";
@@ -502,6 +502,7 @@ export class AgentSessionWrapper {
     } finally {
       try {
         forgetOutbound(this.sessionId);
+        clearSessionReplayEvents(this.sessionId);
         this.inner.dispose();
       } finally {
         this.onDestroyCallback?.();
