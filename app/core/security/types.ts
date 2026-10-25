@@ -14,17 +14,15 @@ export type Capability =
   | "net.connect"
   | "net.listen"
   | "secret.use"
+  | "agent.collaborate"
   | "browser.control"
   | "mcp.connect"
   | "mcp.invoke"
   | "plugin.load"
   | "app.load"
-  | "extension.install"
   | "codemode.run"
-  | "task.schedule"
-  | "task.run"
-  | "system.modify"
-  | "device.access";
+  | "agent.invoke"
+  | "system.modify";
 
 export type PrincipalKind =
   | "user"
@@ -78,6 +76,8 @@ export type ResourceSelector =
 export type ExecutionConstraints = {
   cwd?: string;
   roots?: string[];
+  /** Host-issued task ceiling. It cannot be widened by nested tools. */
+  readOnly?: boolean;
   /** Host-assigned private storage; independent of business roots. Never accept from worker RPC. */
   extensionStorage?: {
     id: string;
@@ -128,6 +128,7 @@ export type SecurityPolicy = {
   defaults: Partial<Record<Capability, PermissionEffect>>;
   hardDeny: Array<Capability | `${string}.*` | "*">;
   rules: SecurityRule[];
+  sourcePermissions?: Record<string, Partial<Record<PermissionCategory, PermissionEffect>>>;
   projectRoots?: string[];
   runner?: {
     defaultBackend?: ExecutionConstraints["runner"];

@@ -15,6 +15,7 @@ import { callExtensionServerApi, callExtensionHttpApi } from "./extension-server
 import { appVisibleMcpTool } from "../shared/mcp-policy.ts";
 import { appDiagnostics, reloadAppInstance, beginAppOperation } from "../core/apps/service.ts";
 import { consumeFileHandoff, createFileHandoff, fileHandoffTargets, openFileHandoff, releaseFileHandoff } from "../core/apps/file-handoffs.ts";
+import { readAppLauncherPreferences, updateAppLauncherPreferences } from "../core/apps/launcher.ts";
 
 export type AppPackageChange = { projectDir: string; packageId: string; path: string; scope: "project" | "global"; backgroundOnly?: boolean };
 
@@ -99,7 +100,10 @@ export async function handleAppApi(options: {
     if (url.pathname === "/api/apps/catalog" && request.method === "GET") {
       const project = options.findProject(url.searchParams.get("projectId") ?? "");
       if (!project) { json(404, { error: "Project not found" }); return true; }
-      json(200, { apps: discoverApps(project.path) }); return true;
+      const apps = discoverApps(project.path);
+      try { json(200, { apps, launcher: readAppLauncherPreferences(project.path) }); }
+      catch (error) { json(200, { apps, launcherError: error instanceof Error ? error.message : String(error) }); }
+      return true;
     }
     if (url.pathname === "/api/apps/config-panel" && request.method === "GET") {
       const project = options.findProject(url.searchParams.get("projectId") ?? "");
@@ -148,6 +152,12 @@ export async function handleAppApi(options: {
     }
     if (request.method !== "POST") { json(405, { error: "Method not allowed" }); return true; }
     const body = await options.readBody(request);
+    if (url.pathname === "/api/apps/launcher") {
+      const project = options.findProject(String(body.projectId ?? ""));
+      if (!project) { json(404, { error: "Project not found" }); return true; }
+      json(200, { launcher: updateAppLauncherPreferences(project.path, body.changes) });
+      return true;
+    }
     if (["/api/apps/rpc", "/api/apps/diagnostics", "/api/apps/reload", "/api/apps/file-handoff", "/api/apps/mcp", "/api/apps/ui", "/api/apps/agent"].includes(url.pathname)) {
       getAppConnection(token);
       admitted = true;

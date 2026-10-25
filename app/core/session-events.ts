@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { AssistantStreamAccumulator, projectAssistantUpdate } from "../shared/assistant-stream.ts";
 
 export type SessionFileChangedEvent = {
   sessionId: string;
@@ -31,7 +32,8 @@ const replayTotalBytes = 32 * 1024 * 1024;
 const replayMaxSessions = 256;
 const replayIdleMs = 10 * 60_000;
 type CachedEvent = { seq: number; json: string; bytes: number; type: unknown };
-type Replay = { events: CachedEvent[]; bytes: number; latestSeq: number; discardedThroughSeq: number; touched: number };
+type Replay = { events: CachedEvent[]; bytes: number; latestSeq: number; discardedThroughSeq: number; touched: number;
+  checkpoint?: { seq: number; state: AssistantStreamAccumulator; bytes: number }; checkpointOverflow?: boolean };
 const replayBySession = new Map<string, Replay>();
 let sequence = 0, totalBytes = 0;
 let expiryTimer: ReturnType<typeof setInterval> | undefined;
@@ -106,7 +108,9 @@ export function onSequencedSessionEvent(listener: SequencedSessionEventListener)
 
 export function getSessionReplayEvents(sessionId: string, afterSeq = 0, activeOnly = false): SequencedSessionEvent[] {
   expireReplay();
-  const events = replayBySession.get(sessionId)?.events ?? [];
+  const replay = replayBySession.get(sessionId);
+  const events = replay?.events ?? [];
+  const fresh = afterSeq === 0 || afterSeq < (replay?.discardedThroughSeq ?? 0);
   if (activeOnly && afterSeq === 0) {
     // History supplies settled turns; replay only the unfinished turn on first load.
     for (let index = events.length - 1; index >= 0; index -= 1) {
@@ -116,15 +120,42 @@ export function getSessionReplayEvents(sessionId: string, afterSeq = 0, activeOn
       }
     }
   }
-  return events.filter(event => event.seq > afterSeq).map(event => ({ sessionId, seq: event.seq, event: JSON.parse(event.json), serializedEvent: event.json }));
+  const checkpoint = fresh ? replay?.checkpoint : undefined;
+  const result = events.filter(event => event.seq > afterSeq && (!checkpoint || event.type !== "message_update" || event.seq > checkpoint.seq))
+    .map(event => ({ sessionId, seq: event.seq, event: JSON.parse(event.json), serializedEvent: event.json }));
+  if (checkpoint) {
+    const event = { type: "message_update", message: structuredClone(checkpoint.state.apply(undefined)) };
+    result.push({ sessionId, seq: checkpoint.seq, event, serializedEvent: JSON.stringify(event) });
+    result.sort((a, b) => a.seq - b.seq);
+  }
+  return result;
 }
 
 function recordSequencedSessionEvent(sessionId: string, event: Record<string, unknown>): SequencedSessionEvent {
   expireReplay();
   const seq = ++sequence;
-  const json = JSON.stringify(event), bytes = Buffer.byteLength(json);
-  const sequenced: SequencedSessionEvent = { sessionId, seq, event, serializedEvent: json };
-  const replay = replayBySession.get(sessionId) ?? { events: [], bytes: 0, latestSeq: 0, discardedThroughSeq: 0, touched: 0 };
+  const transportEvent = projectAssistantUpdate(event);
+  const json = JSON.stringify(transportEvent), bytes = Buffer.byteLength(json);
+  const sequenced: SequencedSessionEvent = { sessionId, seq, event: transportEvent, serializedEvent: json };
+  const replay: Replay = replayBySession.get(sessionId) ?? { events: [], bytes: 0, latestSeq: 0, discardedThroughSeq: 0, touched: 0 };
+  if (event.type === "message_start" || event.type === "message_end" || event.type === "agent_settled") {
+    if (replay.checkpoint) { replay.bytes -= replay.checkpoint.bytes; totalBytes -= replay.checkpoint.bytes; }
+    replay.checkpoint = undefined; replay.checkpointOverflow = false;
+  }
+  if (transportEvent !== event) {
+    // Build recovery state from wire deltas, never retain mutable SDK object graphs.
+    // Count all delta bytes conservatively, including end events, in the replay budget.
+    if (!replay.checkpointOverflow) {
+      const checkpoint = replay.checkpoint ?? { seq, state: new AssistantStreamAccumulator(), bytes: 0 };
+      checkpoint.bytes += bytes; replay.bytes += bytes; totalBytes += bytes;
+      checkpoint.seq = seq; checkpoint.state.apply(transportEvent.assistantMessageEvent);
+      replay.checkpoint = checkpoint;
+      if (checkpoint.bytes > replaySessionBytes) {
+        replay.bytes -= checkpoint.bytes; totalBytes -= checkpoint.bytes;
+        replay.checkpoint = undefined; replay.checkpointOverflow = true;
+      }
+    }
+  }
   replay.latestSeq = seq; replay.touched = Date.now();
   // Store immutable wire data, not mutable SDK messages with hidden object graphs.
   if (bytes <= replaySessionBytes) {

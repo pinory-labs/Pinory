@@ -79,7 +79,7 @@ export class ExtensionBackgroundStore {
     }
     // A completed/interrupted event is history, not a permanent dormant plan.
     this.resumeWaiting(Date.now());
-    this.db.exec("DELETE FROM plans WHERE due IS NULL AND NOT EXISTS (SELECT 1 FROM executions WHERE executions.plan=plans.key AND executions.generation=plans.generation AND executions.state IN ('queued','running','waiting','cancelling'))");
+    this.db.exec("DELETE FROM plans WHERE due IS NULL AND NOT EXISTS (SELECT 1 FROM executions WHERE executions.plan=plans.key AND executions.generation=plans.generation AND executions.state IN ('queued','running','waiting','cancelling','needs_attention'))");
     this.prune();
   }
   private transaction<T>(run: () => T): T {
@@ -98,7 +98,7 @@ export class ExtensionBackgroundStore {
         .run(input.key, JSON.stringify(value), input.dueAt, generation);
       // A completed Agent still needs its original business record finalized.
       // Replacing the next schedule must not discard that pending result.
-      this.db.prepare("UPDATE executions SET state='cancelled',updated=? WHERE plan=? AND state='queued' AND json_type(value,'$.continuation') IS NULL").run(Date.now(), input.key);
+      this.db.prepare("UPDATE executions SET state='cancelled',updated=? WHERE plan=? AND state IN ('queued','needs_attention') AND json_type(value,'$.continuation') IS NULL").run(Date.now(), input.key);
       const pending = this.db.prepare("SELECT min(updated) AS due FROM executions WHERE plan=? AND state IN ('queued','waiting','cancelling')").get(input.key)?.due;
       return { ...value, indexDue: pending == null ? input.dueAt : input.dueAt == null ? Number(pending) : Math.min(input.dueAt, Number(pending)) };
     });
@@ -117,8 +117,8 @@ export class ExtensionBackgroundStore {
   enqueue(key: string, now: number): boolean {
     return this.transaction(() => {
       const plan = this.get(key); if (!plan || plan.dueAt === null || plan.dueAt > now) return false;
-      if (Number(this.db.prepare("SELECT count(*) AS n FROM executions WHERE state IN ('queued','running','waiting','cancelling')").get()!.n) >= 1000) return false;
-      if (this.db.prepare("SELECT 1 FROM executions WHERE plan=? AND state IN ('queued','running','waiting','cancelling')").get(key)) return false;
+      if (Number(this.db.prepare("SELECT count(*) AS n FROM executions WHERE state IN ('queued','running','waiting','cancelling','needs_attention')").get()!.n) >= 1000) return false;
+      if (this.db.prepare("SELECT 1 FROM executions WHERE plan=? AND state IN ('queued','running','waiting','cancelling','needs_attention')").get(key)) return false;
       this.db.prepare("INSERT OR IGNORE INTO executions(id,plan,generation,scheduled,state,value,updated) VALUES (?,?,?,?,'queued',?,?)")
         .run(randomUUID(), key, plan.generation, plan.dueAt, JSON.stringify(plan), now);
       this.db.prepare("UPDATE plans SET due=NULL WHERE key=?").run(key);
@@ -137,6 +137,7 @@ export class ExtensionBackgroundStore {
       const row = this.db.prepare("SELECT plan,generation,state,attempt FROM executions WHERE id=?").get(input.id);
       if (!row || row.state !== "running") return;
       const plan = this.get(String(row.plan));
+      if(input.status==="needs_attention") { this.db.prepare("UPDATE executions SET state='needs_attention',updated=?,error=? WHERE id=?").run(Date.now(),input.error?.slice(0,2048)??null,input.id);return; }
       if (input.status === "failed" && plan?.generation === row.generation && (plan.registration || plan.retry === "safe" && Number(row.attempt) < 2)) {
         this.db.prepare("UPDATE executions SET state='queued',attempt=attempt+1,updated=?,error=? WHERE id=?")
           .run(Date.now() + (plan.registration ? Math.min(300_000, 1000 * 2 ** Math.min(9, Number(row.attempt))) : Number(row.attempt) === 0 ? 1000 : 10_000), input.error?.slice(0, 2048) ?? null, input.id);
@@ -156,7 +157,7 @@ export class ExtensionBackgroundStore {
     this.transaction(() => { for (const key of keys) {
       for (const row of this.db.prepare("SELECT r.id FROM agent_receipts r JOIN executions e ON r.execution=e.id WHERE e.plan=? AND r.terminal=0").all(key)) receipts.push(String(row.id));
       this.db.prepare("DELETE FROM plans WHERE key=?").run(key);
-      this.db.prepare("UPDATE executions SET state='cancelled',updated=? WHERE plan=? AND state='queued'").run(Date.now(), key);
+      this.db.prepare("UPDATE executions SET state='cancelled',updated=? WHERE plan=? AND state IN ('queued','needs_attention')").run(Date.now(), key);
       this.db.prepare("UPDATE executions SET state='cancelling',updated=? WHERE plan=? AND state IN ('waiting','cancelling')").run(Date.now(), key);
     } });
     return receipts;
@@ -252,14 +253,16 @@ export class ExtensionBackgroundStore {
     return row ? { generation: Number(row.generation) } : undefined;
   }
   prune(): void {
-    this.db.prepare("DELETE FROM executions WHERE state NOT IN ('running','queued','waiting','cancelling') AND NOT EXISTS (SELECT 1 FROM agent_receipts WHERE execution=executions.id AND terminal=0) AND (updated<? OR id NOT IN (SELECT id FROM executions ORDER BY updated DESC LIMIT 2000))")
+    this.db.prepare("DELETE FROM executions WHERE state NOT IN ('running','queued','waiting','cancelling','needs_attention') AND NOT EXISTS (SELECT 1 FROM agent_receipts WHERE execution=executions.id AND terminal=0) AND (updated<? OR id NOT IN (SELECT id FROM executions ORDER BY updated DESC LIMIT 2000))")
       .run(Date.now() - 14 * 86400_000);
     this.db.exec(`DELETE FROM executions WHERE id IN (SELECT id FROM (
       SELECT id,sum(length(CAST(value AS BLOB))+coalesce(length(error),0)) OVER (ORDER BY updated DESC,id DESC) AS bytes
-      FROM executions WHERE state NOT IN ('running','queued','waiting','cancelling') AND NOT EXISTS (SELECT 1 FROM agent_receipts WHERE execution=executions.id AND terminal=0)) WHERE bytes>8388608)`);
+      FROM executions WHERE state NOT IN ('running','queued','waiting','cancelling','needs_attention') AND NOT EXISTS (SELECT 1 FROM agent_receipts WHERE execution=executions.id AND terminal=0)) WHERE bytes>8388608)`);
     this.db.exec("DELETE FROM agent_receipts WHERE terminal=1 AND execution NOT IN (SELECT id FROM executions)");
     this.db.exec("PRAGMA wal_checkpoint(PASSIVE)");
   }
   status() { return this.db.prepare("SELECT state,count(*) AS count FROM executions GROUP BY state").all(); }
+  attention(projectDir:string) {return this.db.prepare("SELECT id,value,error FROM executions WHERE state='needs_attention' ORDER BY updated LIMIT 1000").all().map(row=>({id:String(row.id),plan:JSON.parse(String(row.value)) as StoredBackgroundPlan,error:String(row.error??"")})).filter(row=>row.plan.projectDir===projectDir);}
+  retryAttention(projectDir:string,id?:string,safeOnly=true) {let count=0;for(const row of this.attention(projectDir)){if(id&&row.id!==id)continue;if(safeOnly&&!row.plan.registration&&row.plan.retry!=="safe")continue;if(this.get(row.plan.key)?.generation!==row.plan.generation)continue;count+=Number(this.db.prepare("UPDATE executions SET state='queued',updated=? WHERE id=? AND state='needs_attention'").run(Date.now(),row.id).changes);}return count;}
   close(): void { this.db.prepare("DELETE FROM owner WHERE id=1 AND pid=?").run(process.pid); this.db.close(); }
 }

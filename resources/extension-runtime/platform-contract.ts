@@ -29,4 +29,4 @@ export type PlatformFile = { name: string; mimeType: string; size: number; conte
 export type FileSelection = { cancelled: true } | { cancelled: false; file: PlatformFile };
 export type FileSaveResult = { status: "saved"; path: string; version: string } | { status: "cancelled" } | { status: "download-started"; name: string };
 export type BadgeResult = { status: "updated" | "unsupported" | "not-enabled" | "failed"; reason?: string };
-export type AppLaunch = { id: string; projectId: string; packageId: string; viewId: string; name: string; url: string };
+export type AppLaunch = { id: string; projectId: string; packageId: string; viewId: string; name: string; url: string; sessionId: string; sessionPending: boolean };

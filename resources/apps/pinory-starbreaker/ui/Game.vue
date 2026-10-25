@@ -58,7 +58,7 @@ const overlayTag = computed(() => phase.value === "won" ? "MISSION COMPLETE" : p
 const overlayTitle = computed(() => !connected.value ? "正在连接…" : hostPaused.value ? "游戏已暂停" : manualPaused.value ? "休息一下" : ({ ready: score.value ? "再来一球" : "出发，接住星光", playing: "休息一下", cleared: "星环已击碎", over: "这一局结束了", won: "五关全部完成！" })[phase.value]);
 const overlayText = computed(() => hostPaused.value ? pauseReason.value || "回到游戏后继续。" : manualPaused.value ? "进度已保留，准备好了再继续。" : ({ ready: "移动挡板接住弹球，清空所有星块。", playing: "进度已保留。", cleared: "奖励一次机会，前往下一个星环。", over: `获得 ${score.value} 分，再试一次？`, won: `获得 ${score.value} 分，来挑战更高纪录吧。` })[phase.value]);
 const playLabel = computed(() => !connected.value ? "连接中" : hostPaused.value ? "已暂停" : manualPaused.value ? "继续游戏" : phase.value === "cleared" ? "下一关" : phase.value === "over" || phase.value === "won" ? "再玩一次" : score.value ? "发球" : "开始游戏");
-let animation = 0, observer: ResizeObserver | undefined, lastTime = 0, dirty = false, pointer: number | undefined;
+let animation = 0, observer: ResizeObserver | undefined, lastTime = 0, pointer: number | undefined;
 let drawWidth = 0, drawHeight = 0, drawScale = 1, dpr = 1;
 const keys = new Set<string>();
 
@@ -66,11 +66,6 @@ function syncStats() {
   const s = game.state;
   phase.value = s.phase; score.value = s.score; best.value = s.best; level.value = s.level; lives.value = s.lives;
   remaining.value = s.bricks.filter(b => b.alive).length; totalBricks.value = s.bricks.length;
-  const nextDirty = s.phase === "playing" || s.score > 0 || s.lives < 3;
-  if (connected.value && dirty !== nextDirty) {
-    dirty = nextDirty;
-    void client.dirty(dirty).catch(reportError);
-  }
 }
 function reportError(caught: unknown) { error.value = caught instanceof Error ? caught.message : String(caught); }
 function setHostPause(value: boolean, reason = "") {
@@ -119,7 +114,8 @@ function togglePause() {
 }
 function askRestart() {
   if (hostPaused.value || !connected.value) return;
-  if (dirty) restartConfirm.value = true; else restart();
+  const s = game.state;
+  if (s.phase === "playing" || s.score > 0 || s.lives < 3) restartConfirm.value = true; else restart();
   keys.clear(); draw();
 }
 function restart() {

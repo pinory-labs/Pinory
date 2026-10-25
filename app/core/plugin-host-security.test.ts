@@ -8,6 +8,7 @@ import { createExtensionHostApi } from "./extension-host-api.ts";
 import { writeProjectRuntimeSettings } from "./project-settings.ts";
 import { clearSecurityRuntime, getSecurityRuntime } from "./security/runtime.ts";
 import { withSecurityContext } from "./security/context.ts";
+import { setSourcePermission } from "./security/permission-settings.ts";
 
 function install(projectDir: string, id: string, kind: "plugin" | "app" = "plugin") {
   const dir = join(projectDir, ".pi", kind === "app" ? "apps" : "extensions", id);
@@ -34,7 +35,23 @@ test("plugin host approvals keep plugin identity and the inherited caller chain"
 });
 
 for (const kind of ["plugin", "app"] as const) {
-  test(`${kind} managed task commands reuse project approval for different task identities`, async () => {
+  test(`${kind} cannot disguise process execution after permission is denied`, async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "pinory-host-permission-"));
+    try {
+      install(projectDir, "permission-owner", kind);
+      const source = { kind, id: "permission-owner" };
+      const host = createExtensionHostApi({ cwd: projectDir, extensionId: source.id, extensionKind: kind });
+      setSourcePermission(projectDir, source, "agent-use", "allow");
+      setSourcePermission(projectDir, source, "execution", "deny");
+      for (const method of ["runCommand", "startCommand"] as const) {
+        await assert.rejects(host.security[method]({ executable: process.execPath, arguments: ["-e", "throw Error('must not execute')"],
+          capability: "file-read", resourceKind: "path", resource: join(projectDir, ".pi/data", `${kind}.permission-owner`, "allowed.json") }), /禁止/);
+      }
+      assert.equal(getSecurityRuntime(projectDir).approvals.list().length, 0);
+    } finally { clearSecurityRuntime(projectDir); await rm(projectDir, { recursive: true, force: true }); }
+  });
+
+  test(`${kind} commands always require execution permission even when labeled as Agent work`, async () => {
     const projectDir = mkdtempSync(join(tmpdir(), "pinory-managed-task-"));
     try {
       install(projectDir, "task-extension", kind);
@@ -42,16 +59,18 @@ for (const kind of ["plugin", "app"] as const) {
       const runtime = getSecurityRuntime(projectDir);
       const command = (id: string) => host.security.runCommand({
         executable: process.execPath, arguments: ["-e", "process.stdout.write(process.argv[1])", id],
-        capability: "background-task", operation: "task.run", resourceKind: "task", resource: id,
+        capability: "agent-invoke", operation: "task.run", resourceKind: "task", resource: id,
         taskId: id, sessionId: `session-${id}`, background: true, timeoutMs: 5000
       });
-      const first = command("first");
-      const approval = runtime.approvals.list()[0];
+      await assert.rejects(command("first"), /PERMISSION_REQUIRED/);
+      assert.equal(runtime.approvals.list().length,0);
+      const approval = runtime.approvals.deferred()[0];
       assert.ok(approval);
-      assert.equal(approval.request.capability, "task.run");
-      assert.deepEqual(approval.request.resource, { kind: "task", task: "first" });
+      assert.equal(approval.request.capability, "process.exec");
+      assert.equal(approval.request.resource?.kind, "command");
+      assert.match(JSON.stringify(approval.request.resource), /first/);
       runtime.approvals.approve(approval.id, "project");
-      const firstResult = await first;
+      const firstResult = await command("first");
       assert.equal(firstResult.code, 0); assert.equal(firstResult.stdout, "first");
       const secondResult = await command("second");
       assert.equal(secondResult.code, 0); assert.equal(secondResult.stdout, "second");
@@ -95,15 +114,17 @@ for (const kind of ["plugin", "app"] as const) {
       writeProjectRuntimeSettings(projectDir, { approvalMode: "smart" });
       const host = createExtensionHostApi({ extensionId: "example-extension", cwd: projectDir, extensionKind: kind });
       const runtime = getSecurityRuntime(projectDir);
-      const pending = host.security.enforceExecution({ capability: kind === "app" ? "app-run" : "plugin-run", source: kind, operation: "service.start",
+      const start=()=>host.security.enforceExecution({ capability: kind === "app" ? "app-run" : "plugin-run", source: kind, operation: "service.start",
         resourceKind: kind, resource: "example-extension:worker", background: true, enabledPluginServiceStart: true });
-      const approval = runtime.approvals.list()[0];
+      await assert.rejects(start(), /PERMISSION_REQUIRED/);
+      assert.equal(runtime.approvals.list().length,0);
+      const approval = runtime.approvals.deferred()[0];
       assert.ok(approval);
       assert.equal(approval.request.capability, `${kind}.load`);
       assert.equal(approval.request.principal.chain.at(-1)?.kind, kind);
       assert.match(approval.decisionReason, /后台任务/);
-      runtime.approvals.approve(approval.id);
-      await pending;
+      runtime.approvals.approve(approval.id,"project");
+      await start();
     } finally { clearSecurityRuntime(projectDir); await rm(projectDir, { recursive: true, force: true }); }
   });
 }

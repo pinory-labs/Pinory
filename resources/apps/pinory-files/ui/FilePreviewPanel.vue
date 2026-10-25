@@ -7,24 +7,13 @@
                 </span>
                 <span class="preview-meta">{{ meta }}</span>
                 <div class="preview-actions" role="group" aria-label="文件预览操作">
-                <button type="button" title="选择其他应用打开原文件" :disabled="saving || (editing && draft !== (preview.content ?? ''))" @click="emit('openWith')">打开方式</button>
-                <button v-if="canEdit" type="button" title="另存为新文件" :disabled="saving" @click="emit('saveAs')">另存为</button>
-                <button class="preview-action" type="button" title="发送副本" aria-label="发送副本"
-                  :disabled="sharing || saving || (editing && draft !== (preview.content ?? ''))" @click="emit('share')">
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <circle cx="18" cy="5" r="3"></circle>
-                    <circle cx="6" cy="12" r="3"></circle>
-                    <circle cx="18" cy="19" r="3"></circle>
-                    <path d="m8.6 13.5 6.8 4m0-11-6.8 4"></path>
-                  </svg>
-                </button>
-                <a class="preview-action" :href="downloadUrl" :download="preview.name" title="下载文件">
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                    <path d="M7 10l5 5 5-5"></path>
-                    <path d="M12 15V3"></path>
-                  </svg>
-                </a>
+                <details ref="moreMenu" class="preview-more" @keydown.esc.stop.prevent="closeMenu(true)"><summary aria-label="更多文件操作" title="更多文件操作"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" /></svg></summary><div aria-label="文件操作" @click="menuAction">
+                  <button type="button" :disabled="saving || (editing && draft !== (preview.content ?? ''))" @click="emit('openWith')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3h7v7M21 3 10 14M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5" /></svg><span>打开方式</span></button>
+                  <button v-if="canEdit" type="button" :disabled="saving" @click="emit('saveAs')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12l4 4v12a2 2 0 0 1-2 2ZM7 3v6h10V3M7 21v-8h10v8" /></svg><span>另存为</span></button>
+                  <button type="button" :disabled="saving" @click="emit('shareOriginal')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 15 6-6M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0M16 8l1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" /></svg><span>在项目间共享原件</span></button>
+                  <button type="button" :disabled="sharing || saving || (editing && draft !== (preview.content ?? ''))" @click="emit('share')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-4 4 4-4 4 4M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" /></svg><span>发送副本</span></button>
+                  <a :href="downloadUrl" :download="preview.name"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 17v4h14v-4" /></svg><span>下载文件</span></a>
+                </div></details>
                 <template v-if="canEdit">
                   <button v-if="!editing" type="button" title="编辑文本" @click="emit('edit')">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -37,13 +26,8 @@
                       <path d="M20 6 9 17l-5-5"></path>
                     </svg>
                   </button>
-                  <button v-if="editing" type="button" title="取消编辑" :disabled="saving" @click="emit('cancel')">
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M18 6 6 18"></path>
-                      <path d="m6 6 12 12"></path>
-                    </svg>
-                  </button>
                 </template>
+                <button v-if="editing" type="button" title="取消编辑" :disabled="saving" @click="emit('cancel')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></button>
                 <button v-if="preview.kind === 'text' && !isMarkdown && !isHtml" type="button" :title="wrap ? '关闭自动换行' : '开启自动换行'" @click="emit('update:wrap', !wrap)">
                   <span>{{ wrap ? '换行' : '不换行' }}</span>
                 </button>
@@ -105,14 +89,20 @@
             </div>
 </template>
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, ref, watch, onMounted, onBeforeUnmount } from "vue";
 import { renderFileMarkdown } from "../../../extension-runtime/file-markdown";
 import { resolveFileLink } from "../../../extension-runtime/file-links";
 import { fileUrl } from "./client";
 import type { FilePreview } from "./types";
+const moreMenu=ref<HTMLDetailsElement>();
+function closeMenu(focus=false){if(!moreMenu.value?.open)return;moreMenu.value.open=false;if(focus)moreMenu.value.querySelector<HTMLElement>('summary')?.focus();}
+function menuAction(event:MouseEvent){const action=(event.target as Element).closest('button,a');if(action&&!action.matches(':disabled'))closeMenu();}
+function outsideMenu(event:PointerEvent){if(event.target instanceof Node&&!moreMenu.value?.contains(event.target))closeMenu();}
+onMounted(()=>document.addEventListener('pointerdown',outsideMenu));
+onBeforeUnmount(()=>document.removeEventListener('pointerdown',outsideMenu));
 import { fileImagePreviewMaxBytes, fileImagePreviewMaxPixels, fileImagePreviewMaxSide } from "../shared/file-preview-policy";
 const props = withDefaults(defineProps<{ preview: FilePreview; projectPath: string; location?: { fragment?: string; line?: number }; draft: string; editing: boolean; saving: boolean; sharing?: boolean; mode: "preview" | "source"; wrap: boolean; sourceUrl: string; downloadUrl: string; active?: boolean }>(), { active: true });
-const emit = defineEmits<{ "update:draft": [value: string]; "update:mode": [value: "preview" | "source"]; "update:wrap": [value: boolean]; edit: []; save: []; saveAs: []; openWith: []; cancel: []; close: []; image: []; share: []; link: [href: string] }>();
+const emit = defineEmits<{ "update:draft": [value: string]; "update:mode": [value: "preview" | "source"]; "update:wrap": [value: boolean]; edit: []; save: []; saveAs: []; openWith: []; shareOriginal: []; cancel: []; close: []; image: []; share: []; link: [href: string] }>();
 const markdownHtml = computed(() => renderFileMarkdown(props.preview.content ?? "", { projectPath: props.projectPath, documentPath: props.preview.path,
   fileUrl: path => fileUrl("download", { path, inline: "1" }) }));
 const previewContent = ref<HTMLElement>();
@@ -144,7 +134,7 @@ function clickMarkdown(event: MouseEvent) {
 }
 const isMarkdown = computed(() => props.preview.kind === "text" && props.preview.language === "markdown");
 const isHtml = computed(() => props.preview.kind === "text" && props.preview.language === "html");
-const canEdit = computed(() => props.preview.kind === "text" && !props.preview.truncated);
+const canEdit = computed(() => props.preview.kind === "text" && !props.preview.truncated && props.preview.canWrite !== false);
 const previewTooLarge = computed(() => {
   const { preview } = props;
   return preview.kind === "image" && (preview.imagePreviewBlocked || preview.size > fileImagePreviewMaxBytes
@@ -158,3 +148,9 @@ const meta = computed(() => {
     preview.kind === "text" ? `${(preview.content ?? "").split(/\r?\n/).length} 行` : "", size, preview.truncated ? "已截断" : ""].filter(Boolean).join(" · ");
 });
 </script>
+<style scoped>
+.preview-more{position:relative}.preview-more summary{cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:center;width:30px;height:30px;padding:0;border-radius:6px;color:var(--ui-text-muted)}.preview-more summary:hover,.preview-more[open] summary{background:var(--ui-hover);color:var(--ui-text)}.preview-more summary::-webkit-details-marker{display:none}.preview-more svg{width:16px;height:16px;flex:0 0 16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.preview-more>div{position:absolute;right:0;top:calc(100% + 6px);z-index:15;min-width:204px;display:grid;gap:2px;padding:5px;border:1px solid var(--ui-border);border-radius:10px;background:var(--ui-surface);box-shadow:0 8px 28px #0002}.preview-more>div button,.preview-more>div a{display:flex;align-items:center;justify-content:flex-start;gap:10px;box-sizing:border-box;width:100%;height:auto;min-height:36px;margin:0;border:0;font:inherit;font-size:13px;line-height:20px;text-align:left;white-space:nowrap;padding:8px 10px;color:var(--ui-text);background:transparent;text-decoration:none;border-radius:6px}.preview-more>div button:hover:not(:disabled),.preview-more>div a:hover{background:var(--ui-hover)}.preview-more>div button:disabled{opacity:.45;cursor:default}.preview-more summary:focus-visible,.preview-more>div :focus-visible{outline:2px solid var(--ui-accent);outline-offset:1px}.right-panel-preview-head{min-width:0}.preview-title{min-width:0}.preview-title em{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}@media(max-width:600px){.preview-meta{display:none}.preview-title em{max-width:200px}.preview-actions{gap:2px;flex-wrap:nowrap}}
+</style>
+<style scoped>
+@container file-preview (max-width: 520px) { .preview-more>div { left: 0; right: auto; max-width: calc(100cqw - 20px); } }
+</style>

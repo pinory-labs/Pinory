@@ -1,9 +1,11 @@
 import { onBeforeUnmount, onMounted, ref, watch, type InjectionKey, type Ref } from "vue";
+import { extensionPermission } from "../../shared/permission-settings";
+import { notifyPermissionChange } from "./permission-changes";
 
 export type Resource = { kind: string; [key: string]: unknown };
 export type Principal = { sessionId?: string; taskId?: string; projectId?: string; pluginId?: string; appId?: string; mcpServerId?: string; chain?: Array<{ label?: string; id: string; kind: string }> };
 export type RequestSummary = { capability: string; operation: string; resource?: Resource; principal: Principal; source?: string; reason?: string; summary?: string };
-export type Approval = { id: string; request: RequestSummary; createdAt: string; expiresAt: string | null; decisionReason?: string };
+export type Approval = { id: string; request: RequestSummary; createdAt: string; expiresAt: string | null; decisionReason?: string; deferred?: boolean };
 export type Grant = { id: string; capability: string; category?: string; owner?: { kind: string; id: string; label?: string }; effect?: "allow" | "deny"; scope: string; principalId?: string; sessionId?: string; taskId?: string; resourcePattern?: string; operation?: string; createdAt: string; expiresAt?: string; revokedAt?: string };
 export type Scope = { value: "once" | "session" | "task" | "project"; label: string; description: string };
 const APPROVAL_EXPIRY_NOTICE_MS = 8_000;
@@ -93,6 +95,7 @@ export function useSecurityApprovals(project: Ref<string>, enabled: Ref<boolean>
       revision++; version = revision; controller?.abort(); controller = undefined; queuedGrants = false;
       resolvedIds.add(id);
       approvals.value = approvals.value.filter(item => item.id !== id);
+      notifyPermissionChange(project.value);
       await refresh(grantView.value);
     } catch (cause) {
       if (version === revision) error.value = cause instanceof Error ? cause.message : String(cause);
@@ -100,7 +103,7 @@ export function useSecurityApprovals(project: Ref<string>, enabled: Ref<boolean>
   }
   async function decide(item: Approval, action: "approve" | "deny", scope?: Scope["value"]) {
     if (item.expiresAt && Date.parse(item.expiresAt) <= Date.now()) { await refresh(); return; }
-    await mutate(`/api/security/approvals/${encodeURIComponent(item.id)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId: project.value, action, scope }) }, item.id);
+    await mutate(`/api/security/approvals/${encodeURIComponent(item.id)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId: project.value, action, scope, remember: Boolean(extensionPermission(item.request)) }) }, item.id);
   }
   async function revoke(ids: string[]) {
     if (!ids.length) return;

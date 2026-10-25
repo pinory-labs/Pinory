@@ -7,6 +7,8 @@ import { SecretBroker } from "../secret-broker.ts";
 import { projectSecretAuthorization } from "./secret-authorization.ts";
 import { clearSecurityRuntime, getSecurityRuntime } from "./runtime.ts";
 import { writeProjectRuntimeSettings } from "../project-settings.ts";
+import { setSourcePermission } from "./permission-settings.ts";
+import { readSourcePermissions } from "./source-permissions.ts";
 
 test("credentials use the project grant ledger, real App identity and mode changes", async () => {
   const project = mkdtempSync(join(tmpdir(), "pinory-secret-policy-"));
@@ -55,4 +57,29 @@ test("revoking credential permission during resolution prevents delivery", async
     await assert.rejects(consuming, /no longer active/);
     broker.revokeRuntime("r");
   } finally { clearSecurityRuntime(project); rmSync(project, { recursive: true, force: true }); }
+});
+
+test('credential first-use switches share host preferences, preserve App identity and remember rejection',async()=>{
+  const project=mkdtempSync(join(tmpdir(),'pinory-secret-switch-'));
+  const broker=new SecretBroker(async()=> 'private-value',undefined,undefined,projectSecretAuthorization);
+  try{
+    writeProjectRuntimeSettings(project,{approvalMode:'manual'});
+    const source={kind:'app' as const,id:'demo'};
+    const token=broker.registerRuntime({projectId:'p',projectPath:project,pluginId:'transport',runtimeId:'r',chain:[source],permissions:[{provider:'local',actions:['api_auth']}]});
+    let nonce=0;
+    const create=()=>{const value='remembered_secret_nonce_'+ ++nonce;return {nonce:value,pending:broker.createPending(token,{projectId:'p',pluginId:'transport',runtimeId:'r',secretRef:{source:'provider',provider:'local',id:'ref'},action:'api_auth',nonce:value})};};
+    const first=create();assert.deepEqual(first.pending.permissionSource,source);
+    assert.throws(()=>broker.setPermission('other',first.pending.id,true),/not found/);
+    broker.setPermission('p',first.pending.id,true);
+    assert.equal(readSourcePermissions(project)['app:demo']?.credentials,'allow');
+    assert.equal(readSourcePermissions(project)['plugin:transport'],undefined);
+    assert.equal((await broker.consume(token,{runtimeId:'r',requestId:first.pending.id,nonce:first.nonce})).value,'private-value');
+    clearSecurityRuntime(project);
+    const next=create();assert.equal(broker.listPending('p').length,0);
+    assert.equal((await broker.consume(token,{runtimeId:'r',requestId:next.pending.id,nonce:next.nonce})).value,'private-value');
+    setSourcePermission(project,source,'credentials','ask');
+    const last=create();broker.setPermission('p',last.pending.id,false);
+    assert.equal(readSourcePermissions(project)['app:demo']?.credentials,'deny');
+    assert.throws(create,/denied/);
+  }finally{broker.revokeRuntime('r');clearSecurityRuntime(project);rmSync(project,{recursive:true,force:true});}
 });

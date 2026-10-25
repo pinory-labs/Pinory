@@ -1,10 +1,27 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, mkdir, writeFile, appendFile, rm, readFile, readdir } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, appendFile, rm, readFile, readdir, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { facts, limits, promptFacts, revision, writeFact } from "../../../resources/extensions/pinory-memory/store.ts";
+import { Worker } from "node:worker_threads";
+import { once } from "node:events";
+import { facts, limits, locked, promptFacts, revision, writeFact } from "../../../resources/extensions/pinory-memory/store.ts";
 import { indexHistory, searchHistory } from "../../../resources/extensions/pinory-memory/history.ts";
+
+test("terminating a memory worker releases its lock while the host PID stays alive", async t => {
+  const base = await mkdtemp(join(tmpdir(), "pinory-memory-worker-lock-"));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const file = join(base, "shared"), module = new URL("../../../resources/extensions/pinory-memory/store.ts", import.meta.url).href;
+  const worker = new Worker(`const {parentPort,workerData}=require('node:worker_threads');
+    import(workerData.module).then(({locked})=>locked(workerData.file,async()=>{
+      parentPort.postMessage('locked'); await new Promise(()=>{});
+    })); setInterval(()=>{},1000);`, { eval: true, workerData: { module, file } });
+  t.after(() => worker.terminate());
+  await once(worker, "message");
+  await assert.rejects(locked(file, async () => assert.fail("live owner must keep its lock"), AbortSignal.timeout(100)), /abort|timeout/i);
+  await worker.terminate();
+  assert.equal(await locked(file, async () => "recovered"), "recovered");
+});
 
 test("facts enforce scope, exact edits, capacity, revisions and concurrent writers", async t => {
   const base = await mkdtemp(join(tmpdir(), "pinory-memory-store-"));
@@ -78,6 +95,23 @@ test("prompt reads ignore legacy profiles and cap external files without changin
   assert.equal((await promptFacts(data)).global.content, "");
 });
 
+test("prompt and history reads complete short disk reads", async t => {
+  const base = await mkdtemp(join(tmpdir(), "pinory-memory-short-"));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const data = { global: join(base, "global"), project: join(base, "project") };
+  await writeFact(data, "project", { action: "set", content: "- 完整的项目部署信息，包含中文和结尾" });
+  const handle = await open(join(data.project, "MEMORY.md"), "r"), prototype = Object.getPrototypeOf(handle), read = prototype.read;
+  await handle.close();
+  t.mock.method(prototype, "read", function (this: any, buffer: Buffer, offset: number, length: number, position: number) {
+    return read.call(this, buffer, offset, Math.min(length, 3), position);
+  });
+  assert.equal((await promptFacts(data)).project.content, "- 完整的项目部署信息，包含中文和结尾");
+  const sessions = join(base, "sessions"); await mkdir(sessions);
+  await writeFile(join(sessions, "one.jsonl"), JSON.stringify({ type: "session", id: "short", cwd: base }) + "\n" + message("shortreadneedle") + "\n");
+  await indexHistory(data.project, sessions, base);
+  assert.equal((await searchHistory(data.project, "shortreadneedle"))[0]?.session, "short");
+});
+
 const message = (content: string) => JSON.stringify({ type: "message", message: { role: "user", content } });
 test("history indexes Chinese, late text and complete appended lines with source isolation", async t => {
   const base = await mkdtemp(join(tmpdir(), "pinory-memory-history-"));
@@ -89,6 +123,9 @@ test("history indexes Chinese, late text and complete appended lines with source
   const first = message("word ".repeat(200) + "记忆整理只属于插件");
   await writeFile(file, header + first + "\n" + message("unfinishedneedle"));
   await writeFile(other, JSON.stringify({ type: "session", cwd: join(base, "other"), id: "other" }) + "\n" + message("privateword") + "\n");
+  // An interrupted/corrupt session must not make every history search fail.
+  await writeFile(join(sessions, "null-header.jsonl"), "null\n" + message("corrupt-private") + "\n");
+  await writeFile(join(sessions, "bad-header.jsonl"), "{incomplete\n");
   assert.equal(await indexHistory(dir, sessions, project), 1);
   const chinese = await searchHistory(dir, "记忆整理");
   assert.equal(chinese[0]?.session, "one"); assert.equal(chinese[0]?.line, 2);

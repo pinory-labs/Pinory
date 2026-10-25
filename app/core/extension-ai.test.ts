@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
-import { mkdtempSync, mkdirSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,18 @@ const { withSecurityContext } = await import("./security/context.ts");
 const { getRpcSession, startRpcSession, destroyAllRpcSessions } = await import("./rpc-manager.ts");
 const { resolveSessionPath } = await import("./session-reader.ts");
 const { createAgentProvider } = await import("../../tests/fixtures/agent-provider.ts");
+const { setSourcePermission } = await import("./security/permission-settings.ts");
+
+function installFixture(projectDir: string) {
+  const dir = join(projectDir, ".pi/apps/fixture"); mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "app.json"), JSON.stringify({ id: "fixture", name: "Fixture",
+    mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://localhost/mcp" } } },
+    apps: [{ id: "main", label: "Fixture", entry: "ui.html", instanceScope: "project", server: "main", resourceUri: "ui://fixture/main.html" }] }));
+  writeFileSync(join(dir, "ui.html"), "<html></html>");
+  writeFileSync(join(projectDir, ".pi/settings.json"), JSON.stringify({ apps: { entries: { fixture: { enabled: true } } } }));
+  setSourcePermission(projectDir, { kind: "app", id: "fixture" }, "agent-use", "allow");
+}
+installFixture(root);
 after(async () => { await destroyAllRpcSessions(); rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
 const owner = { projectDir: root, extensionKind: "app" as const, extensionId: "fixture", instanceId: "view-a" };
 async function settled(projectDir: string, id: string, timeoutMs = 20_000) {
@@ -110,6 +122,7 @@ test("an existing-session target that is missing fails without creating or choos
 
 test("real Agent creates the exact blank target, accepts a live unpersisted target and preserves delayed reply context", { timeout: 90000 }, async () => {
   const projectDir = join(root, "runtime"); mkdirSync(projectDir);
+  installFixture(projectDir);
   const provider = await createAgentProvider(process.env.PINORY_HOME!);
   const { getSecurityRuntime, clearSecurityRuntime } = await import("./security/runtime.ts");
   getSecurityRuntime(projectDir).broker.addGrant({ effect: "allow", scope: "project", projectId: projectDir, principalId: "*", capability: "net.connect", resourceKind: "network", resourcePattern: "*" });
@@ -140,4 +153,42 @@ test("real Agent creates the exact blank target, accepts a live unpersisted targ
     const foreign = startExtensionWork({ ...owner, sessionId: blankId, text: "wrong project" });
     assert.match((await settled(root, foreign.id)).error!, /其它项目/);
   } finally { await destroyAllRpcSessions(); await provider.close(); clearSecurityRuntime(projectDir); }
+});
+
+test("Agent and model permission blocks all generation paths without changing allowed model input", { timeout: 60000 }, async () => {
+  const projectDir = join(root, "permission-project"); installFixture(projectDir);
+  const source = { kind: "app" as const, id: "fixture" }, own = { ...owner, projectDir };
+  const { createExtensionHostApi } = await import("./extension-host-api.ts");
+  const { getSecurityRuntime, clearSecurityRuntime } = await import("./security/runtime.ts");
+  const provider = await createAgentProvider(process.env.PINORY_HOME!);
+  const host = createExtensionHostApi({ cwd: projectDir, extensionId: source.id, extensionKind: source.kind });
+  const input = { prompt: "identical user input", systemPrompt: "stable system input", provider: "fixture", modelId: "fixture" };
+  try {
+    setSourcePermission(projectDir, source, "agent-use", "deny");
+    setSourcePermission(projectDir, source, "network", "allow");
+    const work = startExtensionWork({ ...own, text: "must not reach a model" });
+    assert.match((await settled(projectDir, work.id)).error!, /禁止/);
+    assert.equal(getRpcSession(work.sessionId!), undefined);
+    assert.equal(await resolveSessionPath(work.sessionId!), null);
+    await assert.rejects(host.ai.generate(input), /禁止/);
+    await assert.rejects(host.channel.runTextReply({ cwd: root, channelId: "test", participantId: "one", prompt: "blocked", timeoutMs: 1000 }), /禁止/);
+    assert.equal(provider.requests.length, 0, "denied work sends no model request and consumes no tokens");
+
+    setSourcePermission(projectDir, source, "agent-use", "allow");
+    setSourcePermission(projectDir, source, "network", "deny");
+    await host.ai.generate(input); await host.ai.generate(input);
+    assert.equal(provider.requests.length, 2);
+    assert.deepEqual(provider.requests[0].messages, provider.requests[1].messages, "permission checks do not alter the cacheable model input");
+    assert.deepEqual(provider.requests[0].messages.map(message => message.content), [input.systemPrompt, input.prompt]);
+    await assert.rejects(host.channel.sendNotification({ cwd: root, text: "blocked send" }), /禁止/);
+
+    setSourcePermission(projectDir, source, "agent-use", "ask");
+    const background = await withSecurityContext({ projectDir, background: true, taskId: "scheduled" }, () => host.agent.start({ text: "needs foreground authorization" }));
+    const failed = await settled(projectDir, background.id);
+    assert.match(failed.error!, /PERMISSION_REQUIRED/);
+    const runtime = getSecurityRuntime(projectDir);
+    assert.equal(runtime.approvals.list().length, 0);
+    assert.ok(runtime.approvals.deferred().some(row => row.request.capability === "agent.invoke"));
+    assert.equal(provider.requests.length, 2);
+  } finally { await provider.close(); clearSecurityRuntime(projectDir); }
 });

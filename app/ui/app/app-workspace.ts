@@ -1,10 +1,11 @@
 import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from "vue";
 import type { AppNavigation, AppWorkspaceTab } from "../../shared/apps";
 import type { AppConnection, AppDefinition } from "./types";
+import { applyAppLauncherChanges, defaultAppLauncherPreferences, type AppLauncherChange, type AppLauncherPreferences } from "../../shared/app-launcher.ts";
 
 /** Own the App catalog, tabs and connection lifetimes independently of chat state. */
 export function useAppWorkspace(options: {
-  projectId: Ref<string>; onActivate: () => void; onEmpty: () => void; onOpenStarted?: () => void; onOpenFailed?: () => void; onCatalogLoaded?: () => void;
+  projectId: Ref<string>; onActivate: () => void; onEmpty: () => void; onOpenStarted?: () => void; onOpenFailed?: () => void; onCatalogLoaded?: (previous: AppDefinition[]) => void;
 }) {
   const activeProjectId = options.projectId;
   const apps = ref<AppDefinition[]>([]);
@@ -14,17 +15,14 @@ export function useAppWorkspace(options: {
   const activeAppKey = ref("");
   const appError = ref("");
   const appCatalogError = ref("");
+  const appPreferencesError = ref("");
   let catalogRetry: ReturnType<typeof setTimeout> | undefined;
   let catalogRetryCount = 0;
   const isAppsExpanded = ref(true);
   const isAllAppsOpen = ref(false);
-  const appListView = ref<"list" | "icons">((() => {
-    try { return window.localStorage.getItem("pinory.apps.view") === "icons" ? "icons" : "list"; }
-    catch { return "list"; }
-  })());
+  const appListView = ref<"list" | "icons">("list");
   function toggleAppListView() {
-    appListView.value = appListView.value === "list" ? "icons" : "list";
-    try { window.localStorage.setItem("pinory.apps.view", appListView.value); } catch { /* Storage may be unavailable. */ }
+    return changeLauncher({ type: "view", view: appListView.value === "list" ? "icons" : "list" });
   }
   const appDirty = ref<Record<string, boolean>>({});
   const closeConfirmAppKey = ref("");
@@ -39,6 +37,55 @@ export function useAppWorkspace(options: {
   const appCatalogInFlight = new Map<string, { revision: number; promise: Promise<void> }>();
   const appCatalogRequest = new Map<string, number>();
   let projectRevision = 0;
+  type LauncherState = { value: AppLauncherPreferences; revision: number; pending: AppLauncherChange[]; saving?: Promise<void>; retry?: ReturnType<typeof setTimeout>; retries: number; error: string };
+  const launcherStates = new Map<string, LauncherState>();
+  function launcherState(projectId: string): LauncherState {
+    let state = launcherStates.get(projectId);
+    if (!state) { state = { value: defaultAppLauncherPreferences(), revision: 0, pending: [], retries: 0, error: "" }; launcherStates.set(projectId, state); }
+    return state;
+  }
+  function showLauncher(projectId: string, state: LauncherState) {
+    if (disposed || projectId !== activeProjectId.value) return;
+    pinnedAppKeys.value = new Set(state.value.pinnedKeys);
+    appOrderKeys.value = state.value.orderKeys;
+    appListView.value = state.value.view;
+    appPreferencesError.value = state.error;
+  }
+  function saveLauncher(projectId: string, state: LauncherState): Promise<void> {
+    if (state.saving) return state.saving;
+    clearTimeout(state.retry);
+    state.retry = undefined;
+    const saving = Promise.resolve().then(async () => {
+      try {
+        while (state.pending.length) {
+          const changes = state.pending.slice(0, 64), body = JSON.stringify({ projectId, changes });
+          const response = await fetch("/api/apps/launcher", { method: "POST", headers: { "Content-Type": "application/json" }, body,
+            keepalive: new TextEncoder().encode(body).length <= 60_000, signal: AbortSignal.timeout(10_000) });
+          const data = await response.json() as { launcher?: AppLauncherPreferences; error?: string };
+          if (!response.ok || !data.launcher) throw new Error(data.error ?? `HTTP ${response.status}`);
+          state.pending.splice(0, changes.length);
+          state.value = applyAppLauncherChanges(data.launcher, state.pending);
+          state.revision++; state.error = ""; state.retries = 0;
+          showLauncher(projectId, state);
+        }
+      } catch (error) {
+        state.error = `常用应用设置未保存：${error instanceof Error ? error.message : String(error)}`;
+        showLauncher(projectId, state);
+        if (!disposed && state.retries < 3) state.retry = setTimeout(() => { void saveLauncher(projectId, state); }, 1000 * 2 ** state.retries++);
+      } finally { state.saving = undefined; }
+    });
+    state.saving = saving;
+    return saving;
+  }
+  function changeLauncher(change: AppLauncherChange): Promise<void> {
+    const projectId = activeProjectId.value;
+    if (!projectId || disposed) return Promise.resolve();
+    const state = launcherState(projectId);
+    state.value = applyAppLauncherChanges(state.value, [change]);
+    state.pending.push(change); state.revision++; state.retries = 0;
+    showLauncher(projectId, state);
+    return saveLauncher(projectId, state);
+  }
 
   const activeAppTab = computed(() => appTabs.value.find(tab => tab.definition.key === activeAppKey.value) ?? null);
   watch(activeProjectId, projectId => {
@@ -53,19 +100,12 @@ export function useAppWorkspace(options: {
   onScopeDispose(() => {
   disposed = true;
   clearTimeout(catalogRetry);
+  for (const state of launcherStates.values()) clearTimeout(state.retry);
   projectRevision++;
   for (const tab of [...appTabs.value]) void closeApp(tab.definition.key, true);
   });
-  function readPreference(key: string): string[] {
-    if (typeof window === "undefined") return [];
-    try {
-      const raw: unknown = JSON.parse(window.localStorage.getItem(key) ?? "[]");
-      return Array.isArray(raw) ? [...new Set(raw.filter((item): item is string => typeof item === "string"))] : [];
-    } catch { return []; }
-  }
   watch(activeProjectId, projectId => {
-    pinnedAppKeys.value = new Set(readPreference(`pinory.pinnedApps.${projectId}`));
-    appOrderKeys.value = readPreference(`pinory.apps.order.${projectId}`);
+    showLauncher(projectId, launcherState(projectId));
   }, { immediate: true, flush: "sync" });
   const availableApps = computed(() => {
     const rank = new Map(appOrderKeys.value.map((key, index) => [key, index]));
@@ -73,11 +113,6 @@ export function useAppWorkspace(options: {
       .sort((a, b) => (rank.get(a.key) ?? rank.size) - (rank.get(b.key) ?? rank.size));
   });
   const pinnedApps = computed(() => availableApps.value.filter((item) => pinnedAppKeys.value.has(item.key)));
-  function savePinnedAppKeys(keys: Set<string>) {
-    if (!activeProjectId.value || typeof window === "undefined") return;
-    pinnedAppKeys.value = keys;
-    try { window.localStorage.setItem(`pinory.pinnedApps.${activeProjectId.value}`, JSON.stringify([...keys])); } catch { /* Preferences may be unavailable. */ }
-  }
   function reorderApps(key: string, targetKey: string) {
     const keys = availableApps.value.map(app => app.key);
     const source = keys.indexOf(key), target = keys.indexOf(targetKey);
@@ -87,13 +122,10 @@ export function useAppWorkspace(options: {
     const visible = new Set(keys);
     let next = 0;
     const ordered = [...new Set([...appOrderKeys.value, ...keys])].map(item => visible.has(item) ? keys[next++]! : item);
-    appOrderKeys.value = ordered;
-    try { window.localStorage.setItem(`pinory.apps.order.${activeProjectId.value}`, JSON.stringify(ordered)); } catch { /* Keep the order for this visit if storage is unavailable. */ }
+    return changeLauncher({ type: "order", keys: ordered });
   }
   function togglePinnedApp(app: AppDefinition) {
-    const keys = new Set(pinnedAppKeys.value);
-    if (keys.has(app.key)) keys.delete(app.key); else keys.add(app.key);
-    savePinnedAppKeys(keys);
+    return changeLauncher({ type: "pin", key: app.key, pinned: !pinnedAppKeys.value.has(app.key) });
   }
   function appIsPinned(app: AppDefinition) { return pinnedAppKeys.value.has(app.key); }
   function loadApps(projectId = activeProjectId.value): Promise<void> {
@@ -101,16 +133,26 @@ export function useAppWorkspace(options: {
     const existing = appCatalogInFlight.get(projectId);
     if (existing?.revision === projectRevision) return existing.promise;
     const request = (appCatalogRequest.get(projectId) ?? 0) + 1;
+    const preference = launcherState(projectId), preferenceRevision = preference.revision;
+    if (preference.pending.length && !preference.retry) void saveLauncher(projectId, preference);
     clearTimeout(catalogRetry);
     appCatalogRequest.set(projectId, request);
     const loading = (async () => {
       try {
         const response = await fetch(`/api/apps/catalog?projectId=${encodeURIComponent(projectId)}`, { signal: AbortSignal.timeout(30_000) });
-        const data = await response.json() as { apps?: AppDefinition[]; error?: string };
+        const data = await response.json() as { apps?: AppDefinition[]; launcher?: AppLauncherPreferences; launcherError?: string; error?: string };
         if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
         if (disposed || projectId !== activeProjectId.value || request !== appCatalogRequest.get(projectId)) return;
+        const previous = apps.value;
         apps.value = data.apps ?? [];
-        options.onCatalogLoaded?.();
+        if (data.launcher && !preference.pending.length && preference.revision === preferenceRevision) {
+          preference.value = data.launcher; preference.error = ""; preference.revision++;
+          showLauncher(projectId, preference);
+        } else if (data.launcherError && !preference.pending.length && preference.revision === preferenceRevision) {
+          preference.error = `常用应用设置读取失败：${data.launcherError}`;
+          showLauncher(projectId, preference);
+        }
+        options.onCatalogLoaded?.(previous);
         appCatalogError.value = ""; catalogRetryCount = 0;
         for (const tab of appTabs.value) {
           const current = apps.value.find((item) => item.key === tab.definition.key);
@@ -301,7 +343,7 @@ export function useAppWorkspace(options: {
       if (appDetails.value === details) appDetails.value = { ...details, ...data };
     } catch (error) { if (appDetails.value === details) appDetails.value = { ...details, detailError: error instanceof Error ? error.message : String(error) }; }
   }
-  function showAppErrorDetails() { appDetails.value = { error: appCatalogError.value || appError.value }; }
+  function showAppErrorDetails() { appDetails.value = { error: appCatalogError.value || appPreferencesError.value || appError.value }; }
 
   async function deliverFile(app: AppDefinition, handoffId: string, signal: AbortSignal, document?: import("../../shared/apps.ts").AppFileDelivery["document"]) {
     const revision = projectRevision;
@@ -335,5 +377,5 @@ export function useAppWorkspace(options: {
     tab.navigation = { ...navigation, revision: (tab.navigation?.revision ?? 0) + 1 };
     return true;
   }
-  return { deliverFile, navigateApp, apps, appTabs, appConnections, activeAppKey, activeAppTab, appError, appCatalogError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, openingAppKey, appDetails, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedAppKeys, pinnedApps, togglePinnedApp, appIsPinned, reorderApps, loadApps, openApp, closeApp, setMobileDisplayMode, handleAppInvalidated, replaceAppConnection };
+  return { deliverFile, navigateApp, apps, appTabs, appConnections, activeAppKey, activeAppTab, appError, appCatalogError, appPreferencesError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, openingAppKey, appDetails, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedAppKeys, pinnedApps, togglePinnedApp, appIsPinned, reorderApps, loadApps, openApp, closeApp, setMobileDisplayMode, handleAppInvalidated, replaceAppConnection };
 }

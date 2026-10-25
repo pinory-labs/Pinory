@@ -18,6 +18,7 @@ const { createExtensionAuthorizer } = await import("../../app/core/extension-aut
 const { createFileAccess, searchFilesAuthorized } = await import("../../resources/apps/pinory-files/runtime/file-access.ts");
 const { readFilePreview, saveProjectTextFile } = await import("../../resources/apps/pinory-files/runtime/file-api.ts");
 const { agentDir } = await import("../../app/core/paths.ts");
+const { createExtensionHostApi }=await import("../../app/core/extension-host-api.ts");
 after(() => { clearSecurityRuntime(); rmSync(root, { recursive: true, force: true }); });
 function fixture() {
   const project = mkdtempSync(join(root, "project-")), appDir = join(project, ".pi/apps/document-test");
@@ -57,12 +58,12 @@ test("third-party and built-in Apps obey project scope; unrestricted allows the 
   assert.ok("file" in opened && opened.file);
   assert.equal(opened.file.mimeType, "text/markdown");
   const saved = await appProjectFiles({ projectDir: project, definition, action: "save", path: outside, contentBase64: Buffer.from("changed original").toString("base64"), expectedVersion: opened.file.version });
-  assert.equal(saved.status, "saved"); assert.equal(readFileSync(outside, "utf8"), "changed original");
+  assert.ok("status" in saved && saved.status === "saved"); assert.equal(readFileSync(outside, "utf8"), "changed original");
   await assert.rejects(appProjectFiles({ projectDir: project, definition, action: "save", path: outside, contentBase64: "YWJj", expectedVersion: opened.file.version }), /已被修改/);
   assert.equal(readFileSync(outside, "utf8"), "changed original");
   assert.equal(readdirSync(project).includes("Attachments"), false);
   writeProjectRuntimeSettings(project, { directoryRestriction: "project" });
-  await assert.rejects(appProjectFiles({ projectDir: project, definition, action: "save", path: outside, contentBase64: "YWJj", expectedVersion: saved.version }), /超出|权限|denied|根目录/i);
+  await assert.rejects(appProjectFiles({ projectDir: project, definition, action: "save", path: outside, contentBase64: "YWJj", expectedVersion: "version" in saved ? saved.version : undefined }), /超出|权限|denied|根目录/i);
 });
 test("atomic saves reject stale versions and exclusive creation leaves both original and staged files intact on failure", () => {
   const file = join(root, "atomic.txt"), original = Buffer.from("first"); writeFileSync(file, original);
@@ -89,9 +90,10 @@ test("Files HTTP/MCP access adapter uses the host App identity and checks outsid
   writeProjectRuntimeSettings(project, { directoryRestriction: "unrestricted" });
   await access(outside, true);
   const preview = await readFilePreview(project, outside) as { revision: string };
-  assert.throws(() => saveProjectTextFile(project, outside, "bad"), /版本/);
-  saveProjectTextFile(project, outside, "saved", preview.revision);
-  assert.throws(() => saveProjectTextFile(project, outside, "stale", preview.revision), /已被修改/);
+  const files=createExtensionHostApi({cwd:project,extensionId:definition.packageId,extensionKind:"app"}).files;
+  await assert.rejects(saveProjectTextFile(project, outside, "bad",undefined,files), /版本/);
+  await saveProjectTextFile(project, outside, "saved", preview.revision,files);
+  await assert.rejects(saveProjectTextFile(project, outside, "stale", preview.revision,files), /已被修改/);
   assert.equal(readFileSync(outside, "utf8"), "saved");
   mkdirSync(join(project, "private")); writeFileSync(join(project, "private/secret.md"), "secret");
   writeFileSync(join(project, "public.md"), "public");

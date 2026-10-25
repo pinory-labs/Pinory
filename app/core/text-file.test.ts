@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { readTextPrefix } from "./text-file.ts";
+import { readTextPrefix } from "../../resources/extension-runtime/text.ts";
 
 test("text previews limit bytes and omit an incomplete UTF-8 character", () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-text-"));

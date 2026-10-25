@@ -53,6 +53,16 @@ test("MCP bridge streams progress, honors per-tool timeout, cancels, and redacts
     writeRuntimePlan(planDir, root, serverFile);
     mcpBridge(pi);
     await emit(handlers, "session_start", {}, root);
+    const guidance: string[] = [];
+    for (let round = 0; round < 4; round++) {
+      for (const handler of handlers.get("before_agent_start") ?? []) {
+        const event = { systemPromptOptions: { sections: {} as Record<string, string> } };
+        await handler(event, { cwd: root });
+        if (event.systemPromptOptions.sections.pinory_mcp) guidance.push(event.systemPromptOptions.sections.pinory_mcp);
+      }
+    }
+    assert.equal(guidance.length, 4, "provide the MCP section every turn so Pi can diff it");
+    assert.equal(new Set(guidance).size, 1);
 
     const quick = requireTool(tools, "mcp__demo__worker__quick");
     assert.equal(quick.promptSnippet, undefined);

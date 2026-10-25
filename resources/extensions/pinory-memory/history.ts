@@ -20,7 +20,9 @@ async function* files(dir: string): AsyncGenerator<string> {
 }
 const hash = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
 function dbAt(dir: string) {
-  const db = new DatabaseSync(join(dir, "history.sqlite")); db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000;");
+  const db = new DatabaseSync(join(dir, "history.sqlite"));
+  try {
+  db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000;");
   if ((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version !== 3) {
     db.exec("DROP TABLE IF EXISTS sources; DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS search; PRAGMA user_version=3;");
   }
@@ -28,12 +30,22 @@ function dbAt(dir: string) {
     CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, source TEXT, session TEXT, line INTEGER, role TEXT, content TEXT);
     CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(id UNINDEXED, tokens, tokenize='unicode61');`);
   return db;
+  } catch (error) { db.close(); throw error; }
 }
 type SourceRow = { size: number; offset: number; line: number; identity: string; mtime: number; head: string; tail: string };
 async function checkpoint(file: string, offset: number, tail: boolean) {
   const handle = await open(file, "r");
-  try { const bytes = Buffer.alloc(Math.min(offset, 4096)); const read = await handle.read(bytes, 0, bytes.length, tail ? Math.max(0, offset - bytes.length) : 0); return hash(bytes.subarray(0, read.bytesRead)); }
+  try { return hash(await readBytes(handle, tail ? Math.max(0, offset - 4096) : 0, Math.min(offset, 4096))); }
   finally { await handle.close(); }
+}
+async function readBytes(handle: Awaited<ReturnType<typeof open>>, start: number, length: number) {
+  const buffer = Buffer.alloc(length); let offset = 0;
+  while (offset < length) {
+    const { bytesRead } = await handle.read(buffer, offset, length - offset, start + offset);
+    if (!bytesRead) break;
+    offset += bytesRead;
+  }
+  return buffer.subarray(0, offset);
 }
 /** Byte offsets only commit complete lines; interrupted writes are retried next time. */
 export async function indexHistory(dir: string, sessions: string, projectDir: string, signal?: AbortSignal) {
@@ -47,9 +59,12 @@ export async function indexHistory(dir: string, sessions: string, projectDir: st
     try {
       for await (const file of files(sessions)) {
         signal?.throwIfAborted();
-        const handle = await open(file, "r"); let header: any;
-        try { const head = Buffer.alloc(16_384); const { bytesRead } = await handle.read(head, 0, head.length, 0); header = JSON.parse(head.subarray(0, bytesRead).toString("utf8").split("\n")[0]!); } catch { continue; } finally { await handle.close(); }
-        if (header.type !== "session" || typeof header.cwd !== "string" || projectPathKey(resolve(header.cwd)) !== projectPathKey(resolve(projectDir))) continue;
+        let handle, header: any;
+        try { handle = await open(file, "r"); header = JSON.parse((await readBytes(handle, 0, 16_384)).toString("utf8").split("\n")[0]!); } catch (error) {
+          if (error instanceof SyntaxError || ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
+          throw error;
+        } finally { await handle?.close(); }
+        if (!header || header.type !== "session" || typeof header.cwd !== "string" || projectPathKey(resolve(header.cwd)) !== projectPathKey(resolve(projectDir))) continue;
         seen.add(file); const info = await stat(file), identity = hash(JSON.stringify(header));
         const old = db.prepare("SELECT * FROM sources WHERE path=?").get(file) as SourceRow | undefined;
         if (old?.size === info.size && old.mtime === info.mtimeMs && old.identity === identity) continue;

@@ -1,7 +1,7 @@
 import { projectSecretAuthorization } from "../core/security/secret-authorization.ts";
 import { findProjectOrDefault } from "../core/project-store.ts";
 import { HttpError, readJsonBody, readRequiredQueryString, sendJson, sendText, sendHtml, contentType, readIntegerQuery, readString, readOptionalString, readBoolean, readOptionalBoolean, readStringArray } from "./http.ts";
-import { readLimitedText } from "../core/text-file.ts";
+import { PromptSettingsError, readPromptSettings, savePromptSettings } from "../core/prompt-settings.ts";
 import { runExtensionConfigPanelProcess } from "../core/extension-config-panel.ts";
 import { readSettingsRecord, readExtensionBackgroundState, setExtensionEntry } from "../core/extension-settings.ts";
 import { writeJsonAtomic } from "../core/json-file.ts";
@@ -16,16 +16,16 @@ import { discoverApps } from "../core/apps/registry.ts";
 import { handleSpeechApi } from "./speech-api.ts";
 import { handleAppApi } from "./app-api.ts";
 import { handleLaunchMetadata } from "./platform-api.ts";
-import { readAppLaunch } from "../core/apps/launch.ts";
+import { decorateAppLaunchHtml } from "../core/apps/launch.ts";
 import { handleResourceUninstallApi } from "./resource-uninstall-api.ts";
-import { invalidateAppConnections, assertAppPackageReloadable } from "../core/apps/service.ts";
+import { invalidateAppConnections, assertAppPackageReloadable, reloadAppConnections } from "../core/apps/service.ts";
 import { hasActiveExtensionWork } from "../core/extension-ai.ts";
 import { currentSecurityContext } from "../core/security/context.ts";
 import { upgradeBrowserDisplay } from "./browser-display-bridge.ts";
 import { upgradeAppEvents } from "./app-event-bridge.ts";
 import { revokeBrowserPlugin, stopBrowserServices } from "../core/browser/service.ts";
 import { createHmac, randomUUID } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, normalize, resolve } from "node:path";
 import type { SessionEntry, Skill } from "@earendil-works/pi-coding-agent";
@@ -35,6 +35,8 @@ import { fetchProviderModelCatalog, saveDefaultChatModel } from "../core/model-c
 import { registerConfiguredVirtualModels } from "../core/model-routing.ts";
 import { assertCapabilityModelProtocols, deleteProviderConfig, normalizeDeveloperRoleMode, normalizeMaxTokensField, normalizeRuntimeModelInput, normalizeSessionAffinityFormat, normalizeThinkingCompatFormat, normalizeThinkingLevelMap, readModelsConfig, saveCapabilityModelsConfig, saveProviderConfig, testProviderModel, type UiCapabilityModelConfig, type UiModelCapabilityGroups, type UiModelCapabilityKind, type UiModelConfigModel, type UiModelsConfig } from "../core/model-config.ts";
 import { inputCountingStatuses } from "../core/input-counting-status.ts";
+import { SseWriter } from "./sse-writer.ts";
+import { flushSecurityAuditLogs } from "../core/security/audit.ts";
 import {
   agentDir,
   appHomeDir,
@@ -47,8 +49,7 @@ import {
   resourceSkillsDir,
   piCli,
   piPackageDir,
-  sessionDir,
-  sessionTrashDir
+  sessionDir
 } from "../core/paths.ts";
 import {
   addProject,
@@ -81,8 +82,7 @@ import { readAppAuthSettings, verifyAppPassword, verifyAuthToken, type AppAuthSe
 import { isSameOrInsideDirectory, normalizePathInput, pathKey } from "../core/path-utils.ts";
 import { pathInside } from "../core/security/resources.ts";
 import { createPinoryEnvironment, ensurePinoryRuntimeDirs } from "../core/runtime-env.ts";
-import { getSessionReplayEvents, sessionEventCursor, clearSessionReplayEvents, onSequencedSessionEvent, type SequencedSessionEvent } from "../core/session-events.ts";
-import { pruneSessionTrash } from "../core/session-trash.ts";
+import { getSessionReplayEvents, sessionEventCursor, onSequencedSessionEvent, type SequencedSessionEvent } from "../core/session-events.ts";
 import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiMessagePage, UiProject, UiPromptFile, UiResourceItem, UiSkillItem } from "../core/types.ts";
 import { projectSessionTreeForTransport } from "../core/history-images.ts";
 import {
@@ -125,6 +125,7 @@ import { collectCapabilityCatalog, publicCapability, type CapabilityCatalogEntry
 import { readWebAccessSettings } from "../core/web-settings.ts";
 import { rejectDisallowedWebHost, rejectDisallowedWebUpgrade } from "./web-host-policy.ts";
 import { getSecurityRuntime } from "../core/security/runtime.ts";
+import { decideExtensionPermission } from "../core/security/permission-settings.ts";
 import { authorizeExecutionAsync } from "../core/execution-policy.ts";
 import { ExecutionRunner } from "../core/security/runner.ts";
 import { runnerConfigStore } from "../core/security/runner-config.ts";
@@ -186,7 +187,7 @@ setExtensionLifecycleCoordinator({
     const { hasBusyRpcSessions } = await loadRpcManager();
     if (hasBusyRpcSessions(projects.map(project => project.path), currentSecurityContext()?.sessionId)) throw new Error("相关项目有正在运行的对话或任务，请完成后重载");
   },
-  stop: (options) => stopExtensionResourcesForMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, options.extensionKind),
+  stop: (options) => stopExtensionResourcesForMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, options.extensionKind, options.reason),
   async refresh(options) {
     await refreshExtensionAfterMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, true, options.extensionKind);
   },
@@ -319,11 +320,6 @@ async function resolveSessionPath(sessionId: string): Promise<string | null> {
   return resolvePath(sessionId);
 }
 
-async function invalidateSessionPathCache(sessionId: string): Promise<void> {
-  const { invalidateSessionPathCache: invalidatePath } = await loadSessionReader();
-  invalidatePath(sessionId);
-}
-
 async function getLoadedRpcSession(sessionId: string) {
   const managerPromise = loadedRpcManager();
   if (!managerPromise) return undefined;
@@ -346,7 +342,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   }
 
   if (rejectDisallowedWebHost(request, response, webAccess)) return;
-  if (handleLaunchMetadata({ request, response, url, findProject: id => listProjects().find(project => project.id === id) })) return;
+  if (await handleLaunchMetadata({ request, response, url, findProject: id => listProjects().find(project => project.id === id) })) return;
 
   // Opaque App frames can load their assets, but cannot call host APIs directly.
   if (request.headers.origin === "null" && pathname.startsWith("/api/") && !isAppSandboxPath(pathname)) {
@@ -377,6 +373,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/health" && request.method === "GET") {
     sendJson(response, 200, await getHealth());
+    return;
+  }
+
+  if (["/api/workspace", "/api/workspace/tasks", "/api/workspace/browse"].includes(pathname)) {
+    await (await import("./workspace-api.ts")).handleWorkspaceApi(request, response, url);
     return;
   }
 
@@ -494,10 +495,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
           throw new HttpError(400, "保险库解锁失败，请检查主密码。");
         }
       }
-      sendJson(response, 200, { request: secretBroker().confirm(project.id, requestId, scope) }, noStoreHeaders());
+      sendJson(response, 200, { request: body.remember===true?secretBroker().setPermission(project.id,requestId,true):secretBroker().confirm(project.id, requestId, scope) }, noStoreHeaders());
       return;
     }
-    secretBroker().deny(project.id, requestId);
+    if(body.remember===true)secretBroker().setPermission(project.id,requestId,false);
+    else secretBroker().deny(project.id, requestId);
     sendJson(response, 200, { success: true }, noStoreHeaders());
     return;
   }
@@ -930,6 +932,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const extensionConfigPatches = readExtensionConfigPatches(body);
     const backgroundChanges = readExtensionBackgroundChanges(body);
     const shouldReload = readOptionalBoolean(body, "reload") === true;
+    const reloadPaths = readOptionalStringArray(body, "reloadPaths") ?? [];
+    for (const path of reloadPaths) assertExtensionScopeWritable(path, project.path, "project");
     const changedPluginsByPath = new Map<string, { id: string; path: string; scope: ResourceImportScope }>();
     for (const mutation of [...extensionChanges, ...extensionConfigPatches]) {
       const key = pathKey(mutation.path);
@@ -975,8 +979,9 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       mcpToolCache.push(...await refreshExtensionAfterMutation(project.path, plugin.scope, plugin.id, plugin.path));
     }
     if (changedPlugins.length === 0 && shouldReload) {
-      await invalidateRpcSessions();
-      await reconcileProjectPluginServices(listProjects(), "reload");
+      if (reloadPaths.length) mcpToolCache.push(...await refreshProjectMcpToolCaches(project.path, reloadPaths));
+      await invalidateRpcSessionsForProject(project.path);
+      await reconcileProjectPluginServices([project], "reload");
       scheduleProjectEntryServices(project, "reload");
     }
     sendJson(response, 200, { resources: await listResources(project.path), mcpToolCache, reloaded: shouldReload || changedPlugins.length > 0 });
@@ -1021,7 +1026,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       return;
     }
     const mcpToolCache = await forceRefreshProjectMcpToolCaches(project.path);
-    await invalidateRpcSessions();
+    await invalidateRpcSessionsForProject(project.path);
     sendJson(response, 200, { mcpToolCache, resources: await listResources(project.path) });
     return;
   }
@@ -1175,6 +1180,29 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
 
+  if (pathname === "/api/prompt-settings" && ["GET", "PATCH"].includes(request.method ?? "")) {
+    const body = request.method === "PATCH" ? await readJsonBody(request) : undefined;
+    const projectId = body ? readString(body, "projectId") : readRequiredQueryString(url, "projectId");
+    const project = findProject(projectId);
+    if (!project) throw new HttpError(404, "项目不存在。");
+    const directories = { builtin: resourcePromptsDir, global: agentDir, project: join(project.path, ".pi") };
+    try {
+      if (!body) sendJson(response, 200, { files: readPromptSettings(directories) });
+      else {
+        const result = savePromptSettings(directories, body.changes);
+        if (result.changed) {
+          if (result.globalChanged) await invalidateRpcSessions();
+          else await invalidateRpcSessionsForProject(project.path);
+        }
+        sendJson(response, 200, { files: result.files });
+      }
+    } catch (error) {
+      if (error instanceof PromptSettingsError) throw new HttpError(error.statusCode, error.message);
+      throw error;
+    }
+    return;
+  }
+
   if (pathname === "/api/prompt-files" && request.method === "GET") {
     const project = findProjectOrDefault(url.searchParams.get("projectId"));
     sendJson(response, 200, { files: project ? readPromptFiles(project.path) : [] });
@@ -1301,7 +1329,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const requestedProjectId = url.searchParams.get("projectId");
     const project = requestedProjectId ? findProject(requestedProjectId) : listProjects()[0];
     if (requestedProjectId && !project) { sendJson(response, 404, { error: "Project not found" }); return; }
-    sendJson(response, 200, { approvals: project ? getSecurityRuntime(project.path, readProjectRuntimeSettings(project.path)).approvals.list() : [] });
+    const queue=project?getSecurityRuntime(project.path,readProjectRuntimeSettings(project.path)).approvals:undefined;
+    sendJson(response, 200, { approvals: queue ? [...queue.list(),...queue.deferred()] : [] });
     return;
   }
 
@@ -1338,12 +1367,20 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const action = readOptionalString(body, "action") ?? "deny";
     const approvalId = decodeURIComponent(securityApprovalMatch[1]);
     try {
+      if(body.remember===true){
+        if(action!=="approve"&&action!=="deny")throw new Error('action 必须是 approve 或 deny');
+        decideExtensionPermission(project.path,approvalId,action==='approve');
+        invalidateBrowserViewers(project.path);
+        if(approvalId.startsWith('deferred-')&&action==='approve')await (await import('../core/extension-background.ts')).resumeExtensionPermissions(project.path);
+        sendJson(response,200,{success:true});return;
+      }
       if (action === "approve") {
         const scope = readOptionalString(body, "scope") ?? "once";
         if (scope !== "once" && scope !== "session" && scope !== "task" && scope !== "project") {
           sendJson(response, 400, { error: "无效的授权范围" }); return;
         }
         const result = runtime.approvals.approve(approvalId, scope);
+        if(approvalId.startsWith("deferred-")&&result.effect==="allow")await (await import("../core/extension-background.ts")).resumeExtensionPermissions(project.path);
         sendJson(response, 200, { result });
       } else if (action === "deny") {
         runtime.approvals.deny(approvalId);
@@ -2367,24 +2404,25 @@ async function handleAgentSessionEvents(sessionId: string, request: IncomingMess
     "X-Accel-Buffering": "no"
   });
   response.flushHeaders();
-  response.write("retry: 1000\n\n");
+  const writer = new SseWriter(response);
+  writer.send("retry: 1000\n\n");
   const cursor = sessionEventCursor(sessionId);
 
   const unsubscribeEvents = onSequencedSessionEvent((event) => {
     if (event.sessionId !== sessionId) return;
-    writeSequencedSessionEvent(response, event);
+    writeSequencedSessionEvent(writer, event);
   });
   const eventUrl = new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`);
   const requestedSeq = readLastSessionEventSeq(request, eventUrl);
   const requestedStream = eventUrl.searchParams.get("stream");
   const replayReset = requestedSeq > cursor.latestEventSeq || Boolean(requestedStream && requestedStream !== cursor.eventStreamId) || requestedSeq > 0 && requestedSeq < cursor.discardedThroughSeq;
   const afterSeq = replayReset ? 0 : requestedSeq;
-  response.write(`data: ${JSON.stringify({ type: "connected", sessionId, ...cursor, replayReset })}\n\n`);
+  writer.send(`data: ${JSON.stringify({ type: "connected", sessionId, ...cursor, replayReset })}\n\n`);
   for (const event of getSessionReplayEvents(sessionId, afterSeq, eventUrl.searchParams.get("replay") === "active")) {
-    writeSequencedSessionEvent(response, event, true);
+    writeSequencedSessionEvent(writer, event, true);
   }
   const heartbeat = setInterval(() => {
-    response.write(`data: ${JSON.stringify({ type: "heartbeat", sessionId })}\n\n`);
+    writer.send(`data: ${JSON.stringify({ type: "heartbeat", sessionId })}\n\n`);
   }, 10_000);
   let closed = false;
   const cleanup = () => {
@@ -2392,16 +2430,16 @@ async function handleAgentSessionEvents(sessionId: string, request: IncomingMess
     closed = true;
     clearInterval(heartbeat);
     unsubscribeEvents();
+    writer.dispose();
     response.end();
   };
   response.on("close", cleanup);
 }
 
-function writeSequencedSessionEvent(response: ServerResponse, event: SequencedSessionEvent, replayed = false): void {
-  response.write(`id: ${event.seq}\n`);
+function writeSequencedSessionEvent(writer: SseWriter, event: SequencedSessionEvent, replayed = false): void {
   const json = event.serializedEvent ?? JSON.stringify(event.event);
   const metadata = JSON.stringify({ sessionId: event.sessionId, eventSeq: event.seq, ...(replayed ? { replayed: true } : {}) });
-  response.write(`data: ${json.slice(0, -1)}${json.length > 2 ? "," : ""}${metadata.slice(1)}\n\n`);
+  writer.send(`id: ${event.seq}\ndata: ${json.slice(0, -1)}${json.length > 2 ? "," : ""}${metadata.slice(1)}\n\n`);
 }
 
 function readLastSessionEventSeq(request: IncomingMessage, url: URL): number {
@@ -2459,78 +2497,9 @@ function readSafeSessionPath(body: Record<string, unknown>): string | null {
   return existsSync(resolvedSession) ? resolvedSession : null;
 }
 
-async function deleteSessionFile(sessionId: string, filePath: string): Promise<string> {
-  const resolvedSession = resolve(filePath);
-  const resolvedSessionDir = resolve(sessionDir);
-  if (!isSameOrInsideDirectory(resolvedSessionDir, resolvedSession)) {
-    throw new Error("Invalid request");
-  }
-  if (!existsSync(resolvedSession)) {
-    throw new Error("Invalid request");
-  }
-
-  const parentSessionPath = readParentSessionPath(resolvedSession);
-  reparentDirectChildSessions(resolvedSession, parentSessionPath);
-  await (await getLoadedRpcSession(sessionId))?.destroy();
-  clearSessionReplayEvents(sessionId);
-
-  mkdirSync(sessionTrashDir, { recursive: true });
-  const archivedAt = new Date();
-  const archiveName = basename(resolvedSession);
-  const extension = extname(archiveName);
-  const stem = extension ? archiveName.slice(0, -extension.length) : archiveName;
-  let targetPath = join(sessionTrashDir, archiveName);
-  if (existsSync(targetPath)) targetPath = join(sessionTrashDir, `${stem}-${randomUUID()}${extension}`);
-  utimesSync(resolvedSession, archivedAt, archivedAt);
-  renameSync(resolvedSession, targetPath);
-  await invalidateSessionPathCache(sessionId);
-  await invalidateSessionPathCache(basename(resolvedSession, ".jsonl"));
-  // Retention cleanup can scan and unlink many archives. Keep the delete
-  // response focused on moving the requested session; cleanup runs after the
-  // current event loop turn and never changes the result of this request.
-  setTimeout(() => {
-    try {
-      pruneSessionTrash(sessionTrashDir);
-    } catch (error) {
-      console.warn("Could not prune session trash in background:", error);
-    }
-  }, 0);
-  return targetPath;
-}
-
-function readParentSessionPath(filePath: string): string | undefined {
-  try {
-    const firstLine = readFileSync(filePath, "utf8").split(/\r?\n/, 1)[0];
-    const header = JSON.parse(firstLine) as { type?: string; parentSession?: string };
-    return header.type === "session" && typeof header.parentSession === "string" ? header.parentSession : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function reparentDirectChildSessions(deletedSessionPath: string, nextParentSessionPath: string | undefined): void {
-  const normalizedDeletedPath = pathKey(deletedSessionPath);
-  for (const entry of readdirSync(sessionDir, { withFileTypes: true })) {
-    if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
-    const childPath = join(sessionDir, entry.name);
-    if (pathKey(childPath) === normalizedDeletedPath) continue;
-    try {
-      const lines = readFileSync(childPath, "utf8").split(/\r?\n/);
-      if (!lines[0]) continue;
-      const header = JSON.parse(lines[0]) as { type?: string; parentSession?: string };
-      if (header.type !== "session" || !header.parentSession) continue;
-      if (pathKey(header.parentSession) !== normalizedDeletedPath) continue;
-      if (nextParentSessionPath) {
-        header.parentSession = nextParentSessionPath;
-      } else {
-        delete header.parentSession;
-      }
-      lines[0] = JSON.stringify(header);
-      writeFileSync(childPath, lines.join("\n"), "utf8");
-    } catch {
-      continue;
-    }
-  }
+async function deleteSessionFile(sessionId:string,filePath:string):Promise<string> {
+  const {archiveSessionFile}=await import('../core/session-deletion.ts');
+  return archiveSessionFile(sessionId,filePath,async()=>{await (await getLoadedRpcSession(sessionId))?.destroy();});
 }
 
 function acceptsGzip(request: IncomingMessage): boolean {
@@ -2571,11 +2540,7 @@ function serveStatic(request: IncomingMessage, pathname: string, response: Serve
   try {
     let data = readFileSync(filePath);
     if (launchMatch) {
-      const launch = readAppLaunch(launchMatch[1]!);
-      const escape = (value: string) => value.replace(/[&<>"']/g, char => ({"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"}[char]!));
-      data = Buffer.from(data.toString("utf8").replace(/href="\/manifest.json"/g, `href="${launch.url}manifest.webmanifest"`)
-        .replace(/<title>.*?<\/title>/s, () => `<title>${escape(launch.name)}</title>`)
-        .replace(/(<link[^>]+rel="apple-touch-icon"[^>]+href=")[^"]+/, `$1${launch.url}icon`));
+      data = Buffer.from(decorateAppLaunchHtml(data.toString("utf8"), new URL(request.url ?? pathname, "http://localhost")));
     }
     const isVersionedAsset = normalized.startsWith("assets/")
       && /-[A-Za-z0-9]{6,}\.[^/]+$/.test(normalized);
@@ -3293,26 +3258,9 @@ function withProjectCapabilityModelSettings(config: UiModelsConfig, projectDir: 
 }
 
 function readPromptFiles(projectDir: string): UiPromptFile[] {
-  const candidates: Array<{ label: string; path: string; scope: UiPromptFile["scope"] }> = [
-    { label: "内置 AGENTS.md", path: join(resourcePromptsDir, "AGENTS.md"), scope: "builtin" },
-    { label: "内置 SYSTEM.md", path: join(resourcePromptsDir, "SYSTEM.md"), scope: "builtin" },
-    { label: "内置 APPEND_SYSTEM.md", path: join(resourcePromptsDir, "APPEND_SYSTEM.md"), scope: "builtin" },
-    { label: "全局 AGENTS.md", path: join(agentDir, "AGENTS.md"), scope: "global" },
-    { label: "全局 SYSTEM.md", path: join(agentDir, "SYSTEM.md"), scope: "global" },
-    { label: "全局 APPEND_SYSTEM.md", path: join(agentDir, "APPEND_SYSTEM.md"), scope: "global" },
-    { label: "项目 .pi/AGENTS.md", path: join(projectDir, ".pi", "AGENTS.md"), scope: "project" },
-    { label: "项目 .pi/SYSTEM.md", path: join(projectDir, ".pi", "SYSTEM.md"), scope: "project" },
-    { label: "项目 .pi/APPEND_SYSTEM.md", path: join(projectDir, ".pi", "APPEND_SYSTEM.md"), scope: "project" }
-  ];
-
-  return candidates.map((candidate) => {
-    const exists = existsSync(candidate.path);
-    return {
-      ...candidate,
-      exists,
-      content: exists ? readLimitedText(candidate.path, 256 * 1024) : ""
-    };
-  });
+  const labels = { builtin: "内置", global: "全局", project: "项目" };
+  return readPromptSettings({ builtin: resourcePromptsDir, global: agentDir, project: join(projectDir, ".pi") })
+    .map(file => ({ ...file, label: `${labels[file.scope]} ${basename(file.path)}` }));
 }
 
 async function refreshProjectMcpToolCaches(projectDir: string, extensionPaths?: string[], force = false) {
@@ -3378,10 +3326,14 @@ async function stopExtensionResourcesForMutation(
   scope: ResourceImportScope,
   pluginId: string,
   pluginPath: string,
-  extensionKind: "app" | "plugin" = "plugin"
+  extensionKind: "app" | "plugin" = "plugin",
+  reason?: "reload"
 ): Promise<void> {
-  if (extensionKind === "app") invalidateAppConnections(pluginId, scope === "global" ? undefined : projectDir);
-  const stoppedWorkers = await stopMcpRuntimes({ pluginId, pluginPath, extensionKind }, "extension-replace");
+  if (extensionKind === "app") {
+    if (reason === "reload") await reloadAppConnections(pluginPath);
+    else invalidateAppConnections(pluginId, scope === "global" ? undefined : projectDir);
+  }
+  const stoppedWorkers = await stopMcpRuntimes({ pluginId, pluginPath, extensionKind, cwd: scope === "project" ? projectDir : undefined }, "extension-replace");
   const failedWorkers = stoppedWorkers.filter((worker) => worker.status === "crashed");
   if (failedWorkers.length > 0) {
     throw new Error(`Failed to stop MCP workers: ${failedWorkers.map((worker) => `${worker.serverName}: ${worker.lastError ?? "unknown error"}`).join("; ")}`);
@@ -3389,10 +3341,10 @@ async function stopExtensionResourcesForMutation(
   const projects = scope === "global" ? listProjects() : listProjects().filter((project) => pathKey(project.path) === pathKey(projectDir));
   for (const project of projects) revokeBrowserPlugin(project.path, pluginId, extensionKind);
   await Promise.all(projects.map((project) => stopProjectExtensionServices(project.path, pluginId, extensionKind, "reload")));
-  await invalidateExtensionServerApiModules(pluginPath);
-  secretUnlocks().cancelRequester(pluginId);
+  await invalidateExtensionServerApiModules(pluginPath, scope === "project" ? projectDir : undefined);
+  secretUnlocks().cancelRequester(pluginId, scope === "project" ? projectDir : undefined);
   userInputs.cancelWhere(request => request.extensionId === pluginId && request.extensionKind === extensionKind && projects.some(project => project.id === request.projectId));
-  await secretProviderRegistry.invalidate(pluginId, extensionKind);
+  await secretProviderRegistry.invalidate(pluginId, extensionKind, scope === "project" ? projectDir : undefined);
   await Promise.all(projects.map(project => invalidateRpcSessionsForProject(project.path)));
 }
 
@@ -3404,7 +3356,7 @@ async function refreshExtensionAfterMutation(
   requireMcpSuccess = false,
   extensionKind: ExtensionKind = "plugin"
 ) {
-  await invalidateExtensionServerApiModules(pluginPath);
+  await invalidateExtensionServerApiModules(pluginPath, scope === "project" ? projectDir : undefined);
   const projects = scope === "global" ? listProjects() : listProjects().filter((project) => pathKey(project.path) === pathKey(projectDir));
   const cacheResults = (await Promise.all(projects.map((project) => refreshProjectMcpToolCaches(project.path, [pluginPath], true)))).flat();
   if (cacheResults.length === 0) {
@@ -3692,5 +3644,6 @@ async function shutdown(): Promise<void> {
   await disposeExtensionModules();
   await secretProviderRegistry.invalidate();
   await destroyAllRpcSessions();
+  await flushSecurityAuditLogs();
   server.close(() => process.exit(0));
 }

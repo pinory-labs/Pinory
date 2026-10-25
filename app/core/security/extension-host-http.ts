@@ -34,6 +34,11 @@ export function createExtensionHostHttp(options: {
   };
   const invoke = async (method: string, value: any, signal: AbortSignal, text: (value: string) => void) => {
     switch (method) {
+      case "files.request": return api.files.request(value);
+      case "collaboration.start": return api.collaboration.start(value);
+      case "collaboration.read": return api.collaboration.read(value.taskId);
+      case "collaboration.dispatch": return api.collaboration.dispatch(value.taskId,value.assignments);
+      case "collaboration.cancel": return api.collaboration.cancel(value.taskId,value.branchId);
       case "locks.acquire": return api.locks.acquire(value.key, { signal, wait: value.wait });
       case "locks.release": return api.locks.release(value.lease);
       case "platform.capabilities": return api.capabilities();

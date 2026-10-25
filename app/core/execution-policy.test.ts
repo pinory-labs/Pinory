@@ -54,7 +54,7 @@ test("project restriction applies to explicit resources", () => {
     resource: "../outside.txt"
   }, { ...baseSettings, directoryRestriction: "project" }), {
     effect: "deny",
-    reason: "资源路径超出当前项目目录"
+    reason: "资源路径超出当前项目及已加入共享的范围"
   });
 });
 
@@ -76,7 +76,7 @@ test("extension file access follows the host project directory boundary", () => 
       extensionId: "demo", extensionKind: "plugin"
     }, { ...baseSettings, directoryRestriction: "project" });
     assert.equal(privateDecision.effect, "allow");
-    assert.equal(siblingDecision.effect, "allow");
+    assert.equal(siblingDecision.effect, "deny");
     assert.equal(outsideDecision.effect, "deny");
   } finally { rmSync(projectDir, { recursive: true, force: true }); }
 });
@@ -191,7 +191,7 @@ test("no-prompt mode refuses an ungranted background operation without leaving i
     writeProjectRuntimeSettings(projectDir, { approvalMode: "off" });
     const runtime = getSecurityRuntime(projectDir);
     await assert.rejects(enforceExecutionAsync({ projectDir, capability: "command-execute", source: "task",
-      command: "node --version", background: true, taskId: "test-task" }), /不等待确认/);
+      command: "node --version", background: true, taskId: "test-task" }), /PERMISSION_REQUIRED/);
     assert.equal(runtime.approvals.list().length, 0);
     await enforceExecutionAsync({ projectDir, capability: "command-execute", source: "rpc", command: "node --version" });
   } finally {
@@ -206,7 +206,8 @@ test("no-prompt mode accepts a previously approved matching project operation", 
     command: "node --version", background: true, taskId: "test-task" };
   try {
     const runtime = getSecurityRuntime(projectDir);
-    const first = enforceExecutionAsync(request);
+    writeProjectRuntimeSettings(projectDir,{approvalMode:"manual"});
+    const first = enforceExecutionAsync({...request,background:false});
     runtime.approvals.approve(runtime.approvals.list()[0].id, "project");
     await first;
     writeProjectRuntimeSettings(projectDir, { approvalMode: "off" });
@@ -266,20 +267,13 @@ for (const kind of ["plugin", "app"] as const) {
       const runtime = getSecurityRuntime(projectDir);
       await authorizeExecutionAsync({ ...request, source: "system", chain: [{ kind: "runtime", id: "pinory-runtime" }], enabledPluginServiceStart: true });
       assert.equal(runtime.approvals.list().length, 0);
-      const ordinaryStart = authorizeExecutionAsync(request);
-      assert.equal(runtime.approvals.list().length, 1, "A worker-supplied service.start string cannot claim the exemption");
-      assert.match(runtime.approvals.list()[0].decisionReason, /后台任务/);
-      runtime.approvals.approve(runtime.approvals.list()[0].id);
-      await ordinaryStart;
-      const sideEffect = authorizeExecutionAsync({ ...request, enabledPluginServiceStart: true,
-        capability: "command-execute", command: "node --version" });
-      assert.equal(runtime.approvals.list().length, 1, "The lifecycle exemption cannot allow background commands");
-      runtime.approvals.approve(runtime.approvals.list()[0].id);
-      await sideEffect;
+      await assert.rejects(authorizeExecutionAsync(request),/PERMISSION_REQUIRED/);
+      assert.equal(runtime.approvals.list().length,0,"Background work must prepare permissions in the foreground");
+      await assert.rejects(authorizeExecutionAsync({...request,enabledPluginServiceStart:true,capability:"command-execute",command:"node --version"}),/PERMISSION_REQUIRED/);
       await assert.rejects(authorizeExecutionAsync({ ...request, enabledPluginServiceStart: true,
         capability: "command-execute", command: "sudo node --version" }), /sudo/);
       writeProjectRuntimeSettings(projectDir, { approvalMode: "manual" });
-      const manualStart = authorizeExecutionAsync({ ...request, enabledPluginServiceStart: true });
+      const manualStart = authorizeExecutionAsync({ ...request, background:false, enabledPluginServiceStart: true });
       const pending = runtime.approvals.list()[0];
       assert.ok(pending, "Manual mode must still confirm enabled extension startup");
       assert.equal(pending.request.capability, `${kind}.load`);
@@ -300,7 +294,7 @@ test("remembered App authorization covers different services and does not author
   try {
     writeProjectRuntimeSettings(projectDir, { approvalMode: "manual" });
     const runtime = getSecurityRuntime(projectDir);
-    const pending = authorizeExecutionAsync(request);
+    const pending = authorizeExecutionAsync({...request,background:false});
     runtime.approvals.approve(runtime.approvals.list()[0].id, "project");
     await pending;
     writeProjectRuntimeSettings(projectDir, { approvalMode: "off" });
@@ -308,7 +302,7 @@ test("remembered App authorization covers different services and does not author
     assert.equal(runtime.approvals.list().length, 0);
     await authorizeExecutionAsync({ ...request, resource: "demo:other" });
     await assert.rejects(authorizeExecutionAsync({ ...request, capability: "plugin-run", source: "plugin", resourceKind: "plugin",
-      chain: [{ kind: "plugin", id: "demo" }] }), /不等待确认/);
+      chain: [{ kind: "plugin", id: "demo" }] }), /PERMISSION_REQUIRED/);
   } finally { clearSecurityRuntime(projectDir); rmSync(projectDir, { recursive: true, force: true }); }
 });
 
@@ -362,7 +356,7 @@ test("switching project approval mode resumes pending work and preserves isolati
     assert.equal(runtime.approvals.list().length, 0);
     await authorizeExecutionAsync({ projectDir, capability: "network-access", source: "app", networkHost: "any.test", background: true });
     await authorizeExecutionAsync({ projectDir, capability: "command-execute", source: "rpc", command: "sudo node --version" });
-    await assert.rejects(authorizeExecutionAsync({ projectDir, capability: "file-write", source: "rpc", resource: join(projectDir, "..", "outside.txt") }), /目录/);
+    await assert.rejects(authorizeExecutionAsync({ projectDir, capability: "file-write", source: "rpc", resource: join(projectDir, "..", "outside.txt") }), /范围/);
     writeProjectRuntimeSettings(projectDir, { approvalMode: "manual" });
     const refused = authorizeExecutionAsync({ projectDir, capability: "file-write", source: "rpc", resource: "inside.txt" });
     writeProjectRuntimeSettings(projectDir, { approvalMode: "off" });

@@ -86,7 +86,7 @@ Core 根据插件清单和安装层分配数据目录，原生入口使用 `pino
 
 | 内容 | 位置 |
 | --- | --- |
-| Provider 和会话合同 | `app/core/browser/platform.ts` |
+| 浏览器会话与运行时合同 | app/core/browser/ 中实际使用的类型和实现；不另维护未接入的 Provider 接口 |
 | Core 显示与连接平台 | `app/core/browser/`、`app/server/browser-display-bridge.ts` |
 | 浏览器插件 manifest 与 MCP server | `resources/extensions/pinory-browser/plugin.json`、`resources/extensions/pinory-browser/mcp/server.mjs` |
 | 插件浏览器工具、账号和 Workflow | `resources/extensions/pinory-browser/lib/` |

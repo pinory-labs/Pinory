@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { readWebAccessSettings } from "./app/core/web-settings.ts";
 import { rejectDisallowedWebHost, rejectDisallowedWebUpgrade } from "./app/server/web-host-policy.ts";
 import { buildAppUis } from "./scripts/build-apps.mjs";
+import { decorateAppLaunchHtml } from "./app/core/apps/launch.ts";
 
 const runtimeDataPath = normalizeWatchPath(resolve(process.env.PINORY_HOME ?? "userdata"));
 const webAccess = readWebAccessSettings(resolve(runtimeDataPath, ".pi/settings.json"));
@@ -20,6 +21,9 @@ function isRuntimeDataPath(value: string): boolean {
 
 export default defineConfig({
   plugins: [vue(), {
+    name: "pinory-app-launch-metadata",
+    transformIndexHtml(html, context) { return decorateAppLaunchHtml(html, new URL(context.originalUrl ?? context.path, "http://localhost")); },
+  }, {
     name: "pinory-app-ui-builds",
     apply: "build",
     buildStart: buildAppUis,
@@ -76,6 +80,7 @@ export default defineConfig({
       ignored: isRuntimeDataPath
     },
     proxy: {
+      "^/launch/[a-f0-9]{32}/(?:manifest\\.webmanifest|icon(?:\\.png)?)(?:\\?|$)": { target: "http://127.0.0.1:30143" },
       "/api": {
         target: "http://127.0.0.1:30143",
         ws: true,

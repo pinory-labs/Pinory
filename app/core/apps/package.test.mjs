@@ -163,9 +163,7 @@ test("both real App packages discover and execute independently in global and pr
       assert.equal(agentRequest.createSession, true);
       assert.match(agentRequest.sessionId, new RegExp(`^pi-tasks-.*-${dueTask.id}$`));
       assert.match(agentRequest.text, /Stub/);
-      assert.equal(executionRequest.capability, "background-task");
-      assert.equal(executionRequest.resourceKind, "task");
-      assert.equal(executionRequest.taskId, dueTask.id);
+      assert.equal(executionRequest, undefined, "Agent authorization belongs to the host, not task business code");
     } finally {  globalThis.__pinoryExtensionHostApi = registry; }
     await rpc({action:"delete-task",taskId:dueTask.id}); await client.close();
   }

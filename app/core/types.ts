@@ -7,11 +7,12 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | { [key:
 export type DirectoryRestrictionMode = "unrestricted" | "project";
 
 export type RpcCommand =
-  | { id?: string; type: "prompt"; message: string; images?: UiImageContent[]; streamingBehavior?: "steer" | "followUp"; targetId?: string | null; clientTurnId?: string; clientMessageId?: string; promptProvider?: string; promptModelId?: string; promptThinkingLevel?: string; capabilities?: UiPreparedCapability[]; compressOldToolResults?: boolean }
+  | { id?: string; type: "prompt"; message: string; images?: UiImageContent[]; streamingBehavior?: "steer" | "followUp"; targetId?: string | null; clientTurnId?: string; clientMessageId?: string; promptProvider?: string; promptModelId?: string; promptThinkingLevel?: string; capabilities?: UiPreparedCapability[]; compressOldToolResults?: boolean; collaboration?: import("../shared/collaboration.ts").CollaborationSelection }
   | { id?: string; type: "steer"; message: string; images?: UiImageContent[]; clientTurnId?: string; clientMessageId?: string; compressOldToolResults?: boolean }
   | { id?: string; type: "follow_up"; message: string; images?: UiImageContent[]; clientTurnId?: string; clientMessageId?: string; compressOldToolResults?: boolean }
   | { id?: string; type: "set_context_pruning"; enabled: boolean }
   | { id?: string; type: "abort" }
+  | { id?: string; type: "clear_session_context" }
   | { id?: string; type: "new_session"; parentSession?: string }
   | { id?: string; type: "get_state" }
   | { id?: string; type: "get_available_models" }

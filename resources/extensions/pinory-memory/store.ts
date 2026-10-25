@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { ExtensionDataDirectories } from "../../extension-runtime/extension-data.ts";
 
 export const limits = { global: 1100, project: 1100 } as const;
@@ -24,27 +25,25 @@ export async function atomic(file: string, content: string) {
   try { await (await open(temp, "wx")).close(); await import("node:fs/promises").then(fs => fs.writeFile(temp, content, "utf8")); await rename(temp, file); }
   finally { await rm(temp, { force: true }); }
 }
-/** File locks serialize native hooks, management workers and other project windows. */
+/** SQLite owns the OS lock, so terminating a Worker releases it as well as
+ * exiting a process. A PID file cannot distinguish threads in the host. */
 export async function locked<T>(file: string, work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   await mkdir(dirname(file), { recursive: true });
-  const lock = file + ".lock"; const start = Date.now();
-  for (;;) {
-    signal?.throwIfAborted();
-    try {
-      const fd = await open(lock, "wx"); await fd.writeFile(JSON.stringify({ pid: process.pid, created: Date.now() })); await fd.close(); break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      // A live process always retains its lock, even if a model operation is slow.
-      try {
-        const owner = JSON.parse(await readFile(lock, "utf8"));
-        try { process.kill(owner.pid, 0); }
-        catch (failure) { if ((failure as NodeJS.ErrnoException).code === "ESRCH") { await rm(lock, { force: true }); continue; } }
-      } catch { const info = await stat(lock).catch(() => undefined); if (!info) continue; if (Date.now() - info.mtimeMs > 120_000) { await rm(lock, { force: true }); continue; } }
-      if (Date.now() - start > 5000) throw new Error("记忆正在被另一操作修改，请稍后重试");
-      await new Promise(resolve => setTimeout(resolve, 25));
+  const db = new DatabaseSync(file + ".lock.sqlite"), start = Date.now();
+  try {
+    db.exec("PRAGMA busy_timeout=0");
+    for (;;) {
+      signal?.throwIfAborted();
+      try { db.exec("BEGIN EXCLUSIVE"); break; }
+      catch (error) {
+        if ((error as { errcode?: number }).errcode !== 5) throw error;
+        if (Date.now() - start > 5000) throw new Error("记忆正在被另一操作修改，请稍后重试");
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
     }
-  }
-  try { return await work(); } finally { await rm(lock, { force: true }); }
+    signal?.throwIfAborted();
+    return await work();
+  } finally { db.close(); }
 }
 export async function facts(data: ExtensionDataDirectories) {
   return Object.fromEntries(await Promise.all((Object.keys(limits) as FactScope[]).map(async scope => {
@@ -58,7 +57,13 @@ export async function promptFacts(data: ExtensionDataDirectories) {
     let handle;
     try {
       handle = await open(factPath(data, scope), "r");
-      const buffer = Buffer.alloc((limits[scope] + 2) * 4), { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      const buffer = Buffer.alloc((limits[scope] + 2) * 4);
+      let bytesRead = 0;
+      while (bytesRead < buffer.length) {
+        const part = await handle.read(buffer, bytesRead, buffer.length - bytesRead, bytesRead);
+        if (!part.bytesRead) break;
+        bytesRead += part.bytesRead;
+      }
       const source = buffer.subarray(0, bytesRead).toString("utf8"), points = [...source.trim()];
       const truncated = points.length > limits[scope] || (await handle.stat()).size > bytesRead;
       let content = points.slice(0, limits[scope]).join("");

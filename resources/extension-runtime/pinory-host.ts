@@ -18,7 +18,6 @@ export type {
 } from "../../app/core/channel/index.ts";
 export type { PluginResource } from "../../app/core/plugin-discovery.ts";
 export type { PluginTransactionPhase } from "../../app/core/plugin-transaction.ts";
-export type { ManagedResourceReplaceResult } from "../../app/core/extension-lifecycle-coordinator.ts";
 import type { PinoryHostApi } from "../../app/core/extension-host-api.ts";
 
 export function getPinoryHostApi(extensionId: string, cwd?: string, extensionKind: "app" | "plugin" = "plugin"): PinoryHostApi {

@@ -14,6 +14,7 @@ export type ProjectFile = {
 
 export type ProjectDirectoryPage = {
   path: string;
+  canWrite?: boolean;
   entries: ProjectFile[];
   nextCursor?: string;
 };
@@ -25,6 +26,7 @@ export type ProjectSearchResult = {
 };
 
 export type FilePreview = {
+  canWrite?: boolean;
   revision?: string;
   kind: "text" | "image" | "video" | "audio" | "pdf" | "docx" | "binary";
   path: string;

@@ -5,18 +5,19 @@ import { agentDir, globalModelsFile } from "./paths.ts";
 import { installConfiguredChatAdapters } from "./chat-provider-adapters.ts";
 import { registerConfiguredVirtualModels } from "./model-routing.ts";
 import { pathKey } from "./path-utils.ts";
-import { currentSecurityContext } from "./security/context.ts";
+import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
 import { readSettingsRecord } from "./extension-settings.ts";
 import type { AgentRequestOptions, AgentSessionTarget, AgentWork } from "../../resources/extension-runtime/agent-contract.ts";
 import { reserveAppAgentSession, markAppAgentSessionInitialized, appAgentSessionInitialized, type AppSessionBinding } from "./extension-agent-sessions.ts";
 import { listProjects } from "./project-store.ts";
 import { listPlatformActivity, updatePlatformActivity } from "./platform-activity.ts";
+import { createExtensionAuthorizer } from "./extension-authorization.ts";
 
 export type ExtensionInferenceOptions = { prompt: string; systemPrompt?: string; provider?: string; modelId?: string; maxTokens?: number; yieldToSession?: string; signal?: AbortSignal; onText?: (text: string) => void };
-export async function generateExtensionText(projectDir: string, options: ExtensionInferenceOptions, authorizeNetwork?: (url: string) => Promise<void>): Promise<{ text: string; model: { provider: string; id: string }; usage: unknown }> {
+export async function generateExtensionText(projectDir: string, options: ExtensionInferenceOptions, authorizeModel?: (url: string) => Promise<void>): Promise<{ text: string; model: { provider: string; id: string }; usage: unknown }> {
   if (options.yieldToSession) {
     const { withBackgroundInference } = await import("./outbound-snapshot.ts");
-    return withBackgroundInference(projectDir, options.yieldToSession, options.signal, signal => generateExtensionText(projectDir, { ...options, yieldToSession: undefined, signal }, authorizeNetwork));
+    return withBackgroundInference(projectDir, options.yieldToSession, options.signal, signal => generateExtensionText(projectDir, { ...options, yieldToSession: undefined, signal }, authorizeModel));
   }
   let started = false;
   try {
@@ -30,7 +31,7 @@ export async function generateExtensionText(projectDir: string, options: Extensi
   const provider = options.provider ?? settings.defaultProvider, modelId = options.modelId ?? settings.defaultModel;
   const model = provider && modelId ? available.find(item => item.provider === provider && item.id === modelId) : available[0];
   if (!model) throw new Error("没有可用模型");
-  await authorizeNetwork?.(model.baseUrl);
+  await authorizeModel?.(model.baseUrl);
   options.signal?.throwIfAborted();
   started = true;
   const stream = runtime.streamSimple(model, { systemPrompt: options.systemPrompt, messages: [{ role: "user", content: options.prompt, timestamp: Date.now() }] }, { maxTokens: options.maxTokens ?? 1200, signal: options.signal });
@@ -147,6 +148,16 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
     try { notify(readExtensionWork(projectDir, id)); } catch { /* A detached UI does not stop accepted work. */ }
   }; work.emit = emit;
   void (async () => {
+    work.controller.signal.throwIfAborted();
+    await withSecurityContext({ ...currentSecurityContext(), projectDir, signal: work.controller.signal }, () => createExtensionAuthorizer({ cwd: projectDir, agentDir, extensionId, extensionKind })({
+      projectDir, source: extensionKind, capability: "agent-invoke", operation: "agent.start",
+      resourceKind: "generic", resource: extensionId, sessionId: requested,
+      signal: work.controller.signal
+    }));
+    work.controller.signal.throwIfAborted();
+    const { agentWorkLimits } = await import("./agent-work-limits.ts");
+    const releaseSlot = await agentWorkLimits.acquire(projectDir, work.controller.signal);
+    try {
     const { startRpcSession, getRpcSession } = await import("./rpc-manager.ts");
     const { resolveSessionPath } = await import("./session-reader.ts");
     if (activeSessions.has(requested)) throw new Error("该会话已有 App 工作正在执行");
@@ -212,7 +223,6 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
         emit();
       });
       emit();
-      const { withSecurityContext } = await import("./security/context.ts");
       const encodedContext = JSON.stringify(work.context);
       const prompt = encodedContext === "{}" || encodedContext === "[]" || encodedContext === '""' || encodedContext === "null"
         ? text : `${text}\n\n[扩展上下文]\n${encodedContext}`;
@@ -237,6 +247,7 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
         finally { try { if (temporary) await session?.destroy(); } finally { activeSessions.delete(requested); work.abort = undefined; } }
       }
     }
+    } finally { releaseSlot(); }
   })().catch(error => { work.status = work.controller.signal.aborted ? "cancelled" : "failed"; if (work.status === "failed") work.error = error instanceof Error ? error.message : String(error); }).finally(() => { if (temporary) work.expiresAt = Date.now() + 15 * 60_000; emit(); });
   return readExtensionWork(projectDir, id);
 }

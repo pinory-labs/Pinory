@@ -14,6 +14,7 @@ test("cancelling channel work waits for the managed child to exit and never star
   const cwd = mkdtempSync(join(tmpdir(), "pinory-channel-cancel-")), marker = join(cwd, "started.json");
   writeProjectRuntimeSettings(cwd, { approvalMode: "trusted" });
   const controller = new AbortController();
+  let completion: Promise<PromiseSettledResult<void>[]> | undefined;
   let starts = 0;
   const original = ExecutionRunner.prototype.start;
   t.mock.method(ExecutionRunner.prototype, "start", async function (this: ExecutionRunner, request: Parameters<typeof original>[0]) {
@@ -21,7 +22,8 @@ test("cancelling channel work waits for the managed child to exit and never star
     // Keep real authorization, Runner and process cleanup. Replace only the
     // model worker's business code so this test cannot send paid requests.
     const source = `require('readline').createInterface({input:process.stdin}).on('line',()=>{
-      require('fs').writeFileSync(${JSON.stringify(marker)},JSON.stringify({pid:process.pid}));
+      const marker=${JSON.stringify(marker)},fs=require('fs');
+      fs.writeFileSync(marker+'.tmp',JSON.stringify({pid:process.pid}));fs.renameSync(marker+'.tmp',marker);
     });setInterval(()=>{},1000);`;
     return original.call(this, { ...request, arguments: ["-e", source] });
   });
@@ -32,16 +34,18 @@ test("cancelling channel work waits for the managed child to exit and never star
     }));
     const rejected = assert.rejects(run(), /fixture cancellation/);
     const concurrentRejected = assert.rejects(run(), /fixture cancellation/);
+    completion = Promise.allSettled([rejected, concurrentRejected]);
     const deadline = Date.now() + 10_000;
     while (!existsSync(marker)) { assert.ok(Date.now() < deadline, "child must receive the real request"); await delay(10); }
     const { pid } = JSON.parse(readFileSync(marker, "utf8"));
     controller.abort(new Error("fixture cancellation"));
-    await rejected;
-    await concurrentRejected;
+    for (const result of await completion) if (result.status === "rejected") throw result.reason;
     assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
     assert.equal(starts, 1);
   } finally {
-    controller.abort(); shutdownChannelReplyWorkers(cwd); clearSecurityRuntime(cwd);
+    controller.abort(new Error("fixture cancellation"));
+    await completion;
+    shutdownChannelReplyWorkers(cwd); clearSecurityRuntime(cwd);
     rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

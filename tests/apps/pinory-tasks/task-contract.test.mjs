@@ -12,6 +12,7 @@ process.env.PINORY_CACHE_DIR = join(sandbox, "cache");
 const { createExtensionHostApi } = await import("../../../app/core/extension-host-api.ts");
 const { discoverApps } = await import("../../../app/core/apps/registry.ts");
 const { extensionDataPath } = await import("../../../resources/extension-runtime/extension-data.ts");
+const { withSecurityContext } = await import("../../../app/core/security/context.ts");
 const ui = await import("../../../resources/apps/pinory-tasks/runtime/lib/task-config.ts");
 const runtime = await import("../../../resources/apps/pinory-tasks/runtime/index.ts");
 const { runLoop } = await import("../../../resources/apps/pinory-tasks/runtime/lib/loop.ts");
@@ -29,7 +30,7 @@ const wakes=new Map();
 const failedSchedules=new Set();
 globalThis.__pinoryExtensionHostApi={get(options){const api=nativeRegistry.get(options);return {...api,background:{...api.background,schedule:async plan=>{if(failedSchedules.has(options.cwd))throw Error('registry unavailable');wakes.set(options.cwd,plan)},cancel:async()=>{if(failedSchedules.has(options.cwd))throw Error('registry unavailable');wakes.delete(options.cwd)}}};}};
 const work=new Map();
-async function startWork(cwd,signal){if(work.has(cwd))return;const controller=new AbortController();const pinory=globalThis.__pinoryExtensionHostApi.get({cwd,extensionId:'pinory-tasks',extensionKind:'app'});const entry={controller};work.set(cwd,entry);entry.done=runtime.runScheduledPiTasks({body:{},context:{projectDir:cwd,pinory},signal:signal?AbortSignal.any([controller.signal,signal]):controller.signal});entry.done.catch(()=>{});}
+async function startWork(cwd,signal){if(work.has(cwd))return;const controller=new AbortController();const pinory=globalThis.__pinoryExtensionHostApi.get({cwd,extensionId:'pinory-tasks',extensionKind:'app'});const entry={controller};work.set(cwd,entry);entry.done=withSecurityContext({projectDir:cwd,background:true,taskId:'contract-scheduled'},()=>runtime.runScheduledPiTasks({body:{},context:{projectDir:cwd,pinory},signal:signal?AbortSignal.any([controller.signal,signal]):controller.signal}));entry.done.catch(()=>{});}
 async function stopWork(cwd){const entry=work.get(cwd);if(!entry)return;entry.controller.abort();try{await entry.done;}finally{work.delete(cwd);}}
 after(async () => {await (await import("../../../app/core/extension-background.ts")).stopExtensionBackground();await (await import("../../../app/core/extension-module-host.ts")).disposeExtensionModules();rmSync(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });});
 
@@ -476,7 +477,7 @@ test("session and background tasks reject malformed provider tool streams before
   });
 });
 
-test("approval denial, timeout and scheduler stop cannot create chats or report successful delivery", { timeout: 90000 }, async t => {
+test("missing background permission is durable without prompts or expiry and never creates a chat", { timeout: 90000 }, async t => {
   const { getSecurityRuntime, clearSecurityRuntime } = await import("../../../app/core/security/runtime.ts");
   const { writeProjectRuntimeSettings } = await import("../../../app/core/project-settings.ts");
   const { getRpcSession } = await import("../../../app/core/rpc-manager.ts");
@@ -491,15 +492,16 @@ test("approval denial, timeout and scheduler stop cannot create chats or report 
     const task = ui.createPiTask(cwd, { title: mode, mode: "agent", prompt: "Should not run", scheduleKind: "once", onceAt: "2020-01-01T00:00:00Z", delivery: "new-session" }).tasks.find(item => item.title === mode);
     try {
       await startWork(cwd);
-      await waitFor(() => security.approvals.list().length === 1);
-      assert.equal(ui.readPiTasksConfig(cwd).runs[0].status, "queued");
-      if (mode === "deny") security.approvals.deny(security.approvals.list()[0].id, "Test denial");
+      await waitFor(() => security.approvals.deferred().length === 1);
+      assert.equal(security.approvals.list().length,0);
+      const pending=security.approvals.deferred()[0];
+      assert.equal(pending.expiresAt,null);
+      if (mode === "deny") security.approvals.deny(pending.id, "Test denial");
       if (mode === "stop") await stopWork(cwd);
       await waitForRun(cwd, run => run.status !== "queued", 15000);
       const current = ui.readPiTasksConfig(cwd), run = current.runs[0];
-      assert.equal(run.status, mode === "stop" ? "skipped" : "error", JSON.stringify(run));
-      if (mode === "timeout") assert.match(run.message, /权限审批超时/);
-      if (mode === "deny") assert.match(run.message, /Test denial/);
+      assert.equal(run.status, "error", JSON.stringify(run));
+      assert.match(run.message, /PERMISSION_REQUIRED/);
       assert.equal(getRpcSession(run.sessionId), undefined); assert.equal(await resolveSessionPath(run.sessionId), null);
       assert.ok(current.tasks.some(item => item.id === task.id)); assert.equal(security.approvals.list().length, 0);
     } finally { await stopWork(cwd); clearSecurityRuntime(cwd); }

@@ -14,6 +14,8 @@ export type SecurityExecutionContext = {
   extensionCallId?: string;
   /** Host-owned, request-local ceiling, including nested tool calls. */
   agentToolNames?: readonly string[];
+  collaborationTaskId?: string;
+  collaborationBranchId?: string;
 };
 const executionContext = new AsyncLocalStorage<SecurityExecutionContext>();
 export function currentSecurityContext(): SecurityExecutionContext | undefined { return executionContext.getStore(); }

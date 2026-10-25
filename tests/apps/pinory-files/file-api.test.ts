@@ -6,6 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { handleFileApi } from "../../../resources/apps/pinory-files/runtime/file-api.ts";
+import { workspaceFiles } from "../../../app/core/workspace-files.ts";
+import { workspaceAccess } from "../../../app/core/workspace-access.ts";
+import { enforceExecutionAsync } from "../../../app/core/execution-policy.ts";
+import { createFileAccess } from "../../../resources/apps/pinory-files/runtime/file-access.ts";
 
 test("Files uploads leave shared chat attachments intact and the unused temporary upload route is absent", async () => {
   const projectDir = mkdtempSync(join(tmpdir(), "pinory-upload-ownership-"));
@@ -14,7 +18,7 @@ test("Files uploads leave shared chat attachments intact and the unused temporar
   const old = new Date(Date.now() - 20 * 86400000); utimesSync(attachment, old, old);
   const server = createServer((request, response) => {
     void handleFileApi({ request, response, url: new URL(request.url!, "http://127.0.0.1"),
-      project: { id: "fixture", path: projectDir }, access: async () => {}, onProjectFilesChanged: async () => {} })
+      project: { id: "fixture", path: projectDir }, files:{request:input=>workspaceFiles(projectDir,input)}, access: async () => {}, onProjectFilesChanged: async () => {} })
       .then(handled => { if (!handled) response.writeHead(404).end(); })
       .catch(error => response.writeHead(500).end(String(error)));
   });
@@ -34,4 +38,26 @@ test("Files uploads leave shared chat attachments intact and the unused temporar
     server.closeAllConnections(); await new Promise<void>(done => server.close(() => done()));
     rmSync(projectDir, { recursive: true, force: true });
   }
+});
+
+test("Files HTTP shows effective shared permissions, preserves originals and rejects stale writes", async()=>{
+  const root=mkdtempSync(join(tmpdir(),"pinory-files-sharing-")),projectDir=join(root,"project"),shared=join(root,"shared");
+  mkdirSync(projectDir);mkdirSync(shared);mkdirSync(join(projectDir,".pi"));writeFileSync(join(shared,"quote.md"),"base\n");
+  const resource=workspaceAccess.save({name:"quote",path:shared,participants:[{projectId:"fixture",projectPath:projectDir,access:"read"}]});
+  const identity={source:"app" as const,extensionId:"pinory-files",extensionKind:"app" as const};
+  const access=createFileAccess(projectDir,request=>enforceExecutionAsync({...request,...identity,projectDir}));
+  const server=createServer((request,response)=>{void handleFileApi({request,response,url:new URL(request.url!,"http://localhost"),project:{id:"fixture",path:projectDir},access,files:{request:input=>workspaceFiles(projectDir,input,undefined,identity)},onProjectFilesChanged:async()=>{}}).catch(e=>response.writeHead(400).end(JSON.stringify({error:String(e)})));});
+  server.listen(0,"127.0.0.1");await once(server,"listening");const origin=`http://127.0.0.1:${(server.address() as {port:number}).port}`;
+  const read=(operation:string,path:string)=>fetch(`${origin}/?operation=${operation}&path=${encodeURIComponent(path)}`);
+  const save=(expectedRevision:string,content:string)=>fetch(origin+'/?operation=text',{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({path:join(shared,"quote.md"),expectedRevision,content})});
+  try {
+    const project=await(await read("directory","")).json();assert.ok(!project.entries.some((e:any)=>e.name===".pi"));
+    let directory=await(await read("directory",shared)).json();assert.equal(directory.canWrite,false);assert.equal(directory.entries[0].canWrite,false);assert.equal(directory.entries[0].canDelete,false);
+    const preview=await(await read("preview",join(shared,"quote.md"))).json();assert.equal(preview.canWrite,false);
+    assert.equal((await save(preview.revision,"denied")).status,400);assert.equal(readFileSync(join(shared,"quote.md"),"utf8"),"base\n");
+    const edit=workspaceAccess.save({...resource,participants:[{projectId:"fixture",projectPath:projectDir,access:"edit"}]});
+    directory=await(await read("directory",shared)).json();assert.equal(directory.entries[0].canWrite,true);
+    assert.equal((await save(preview.revision,"updated\n")).status,200);assert.equal((await save(preview.revision,"stale\n")).status,400);assert.equal(readFileSync(join(shared,"quote.md"),"utf8"),"updated\n");
+    workspaceAccess.remove(edit.id,edit.revision);assert.equal((await read("preview",join(shared,"quote.md"))).status,400);
+  }finally{server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));rmSync(root,{recursive:true,force:true});}
 });

@@ -2,10 +2,10 @@
   <section class="native-file-app" :class="{ 'has-preview': Boolean(preview) }" aria-label="文件应用">
     <FileWorkspace ref="workspace" :project-id="projectId" :project-path="projectPath" :refresh-key="localRefresh + refreshKey"
       :initial-path="navigation?.path" :initial-type="navigation?.type" :navigation-key="navigation?.revision" :default-show-hidden="config.showHiddenFiles === true"
-      @close="emit('close')" @preview="void requestOpen($event)" @reference="emit('reference', $event)" @changed="filesChanged" @dirty="workspaceDirty = $event" />
+      @close="emit('close')" @preview="requestPreview($event)" @open="void requestOpen($event)" @reference="emit('reference', $event)" @changed="filesChanged" @dirty="workspaceDirty = $event" />
     <FilePreviewPanel v-if="preview" :preview="preview" :project-path="projectPath" :location="previewLocation" v-model:draft="draft" v-model:mode="mode" v-model:wrap="wrap"
       :editing="editing" :saving="saving" :sharing="sharing" :source-url="sourceUrl" :download-url="downloadUrl" :active="active"
-      @edit="editing = true; mode = 'source'" @cancel="cancelEdit" @save="save" @save-as="void saveAs()" @open-with="void requestOpen({ path: previewPath, type: 'file', name: preview!.name, depth: 0, canDelete: false }, true)" @close="requestClosePreview" @image="openImage" @share="void shareCurrentFile()" @link="void openPreviewLink($event)" />
+      @edit="editing = true; mode = 'source'" @cancel="cancelEdit" @save="save" @save-as="void saveAs()" @share-original="void filesClient().manageSharedFiles(preview!.path).then(()=>workspace?.refresh()).catch(e=>{failed=true;status=String(e)})" @open-with="void requestOpen({ path: previewPath, type: 'file', name: preview!.name, depth: 0, canDelete: false }, true)" @close="requestClosePreview" @image="openImage" @share="void shareCurrentFile()" @link="void openPreviewLink($event)" />
     <div v-if="preview" class="files-ai-actions">
       <button type="button" :disabled="aiPending" @click="askAnalysis">分析此文件</button>
       <button v-if="preview.kind === 'text'" type="button" :disabled="aiPending" @click="polish">{{ aiPending ? '正在润色…' : '润色' }}</button>
@@ -33,6 +33,7 @@ import type { FilePreview, ProjectFile } from "./types";
 import FileWorkspace from "./FileWorkspace.vue";
 import FilePreviewPanel from "./FilePreviewPanel.vue";
 import { resolveFileLink } from "../../../extension-runtime/file-links";
+import {mergeText} from "../../../extension-runtime/text-merge";
 
 const props = withDefaults(defineProps<{ projectId: string; projectPath: string; refreshKey?: number; navigation?: AppNavigation; active?: boolean; config?: Record<string, unknown> }>(), { refreshKey: 0, active: true, config: () => ({}) });
 const emit = defineEmits<{ close: []; dirty: [value: boolean]; reference: [entry: ProjectFile]; changed: [reloaded: boolean]; image: [value: { src: string; downloadUrl: string; name: string; path: string; mimeType: string; size: number }] }>();
@@ -52,9 +53,13 @@ watch(() => props.config.previewWrap, value => { wrap.value = value !== false; }
 const localRefresh = ref(0);
 const status = ref("");
 const failed = ref(false);
+let versionTimer:ReturnType<typeof setTimeout>|undefined;
+async function checkVersion(){try{if(alive&&props.active&&!document.hidden&&preview.value&&!saving.value){const path=previewPath.value;const response=await fetch(fileUrl('revision',{path}),{signal:controller.signal}),result=await response.json();if(!alive||previewPath.value!==path||!preview.value)return;if(!response.ok){preview.value.canWrite=false;status.value=`原件暂不可访问：${result.error??response.status}。已有草稿已保留。`;failed.value=true;return;}preview.value.canWrite=result.canWrite!==false;if(result.revision!==preview.value.revision){if(dirty.value){if(!previewRefreshPending){previewRefreshPending=true;if(!failed.value)status.value="原件已更新；你的修改已保留，保存时会检查并尝试合并。";}}else await refreshPreview();}}}catch{/* Retry on the next visible interval; never discard a draft. */}finally{if(alive)versionTimer=setTimeout(checkVersion,5000);}}
+versionTimer=setTimeout(checkVersion,5000);
 const agentRequestId = ref("");
 const pending = ref<{ entry?: PreviewTarget; associated?: boolean } | null>(null);
 const controller = new AbortController();
+let previewController:AbortController|undefined;
 let requestRevision = 0;
 let alive = true;
 let previewRefreshPending = false;
@@ -86,10 +91,11 @@ function requestPreview(entry: PreviewTarget) {
   void loadPreview(entry);
 }
 async function loadPreview(entry: PreviewTarget, preserveStatus = false) {
+  previewController?.abort();previewController=new AbortController();
   const revision = ++requestRevision;
   const projectId = props.projectId;
   try {
-    const response = await fetch(fileUrl("preview", { path: entry.path }), { signal: controller.signal });
+    const response = await fetch(fileUrl("preview", { path: entry.path }), { signal: AbortSignal.any([controller.signal,previewController.signal]) });
     const result = await response.json() as FilePreview & { error?: string };
     if (!alive || revision !== requestRevision || projectId !== props.projectId) return;
     if (!response.ok || result.error) throw new Error(result.error ?? `HTTP ${response.status}`);
@@ -110,7 +116,7 @@ function requestClosePreview() {
   if (dirty.value || saving.value) { pending.value = {}; return; }
   closePreview();
 }
-function closePreview() { requestRevision++; preview.value = null; editing.value = false; draft.value = ""; status.value = ""; }
+function closePreview() { requestRevision++;previewController?.abort(); preview.value = null; editing.value = false; draft.value = ""; status.value = ""; }
 function cancelEdit() { if (saving.value) return; draft.value = preview.value?.content ?? ""; editing.value = false; }
 function discardAndContinue() {
   if (saving.value) return;
@@ -122,15 +128,20 @@ async function save() {
   const target = preview.value, path = previewPath.value, content = draft.value, projectId = props.projectId;
   saving.value = true; status.value = "";
   try {
-    const response = await fetch(fileUrl("text"), { method: "PATCH", headers: { "Content-Type": "application/json" },
+    let response = await fetch(fileUrl("text"), { method: "PATCH", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ projectId, path, content, expectedRevision: target.revision }), signal: controller.signal });
-    const result = await response.json() as { preview?: FilePreview; reloaded?: boolean; error?: string };
+    let result = await response.json() as { preview?: FilePreview; reloaded?: boolean; error?: string };
+    let mergedContent=content;
+    if(!response.ok&&result.error?.includes('已被修改')&&target.kind==='text'){
+      const latestResponse=await fetch(fileUrl('preview',{path}),{signal:controller.signal}),latest=await latestResponse.json() as FilePreview;
+      if(latestResponse.ok&&latest.kind==='text'&&!latest.truncated){const merged=mergeText(target.content??'',content,latest.content??'');if(merged!==undefined){mergedContent=merged;response=await fetch(fileUrl('text'),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({projectId,path,content:merged,expectedRevision:latest.revision}),signal:controller.signal});result=await response.json();}}
+    }
     if (!alive || props.projectId !== projectId) return;
     if (!response.ok || !result.preview || result.error) throw new Error(result.error ?? `HTTP ${response.status}`);
     if (preview.value === target) {
       preview.value = result.preview;
       // Preserve edits made while the request was in flight.
-      if (draft.value === content) { draft.value = result.preview.content ?? ""; editing.value = false; }
+      if (draft.value === content) { draft.value = result.preview.content ?? mergedContent; editing.value = false; }
     }
     filesChanged(Boolean(result.reloaded)); failed.value = false; status.value = `已保存 ${result.preview.name}。`;
   } catch (caught) {
@@ -257,5 +268,5 @@ function workChanged(work: Record<string, unknown>) {
 }
 async function refresh() { await Promise.all([workspace.value?.refresh(), refreshPreview()]); return { status: "applied", ...readContext() }; }
 defineExpose({ navigate, readContext, workChanged, refresh, receiveFile });
-onBeforeUnmount(() => { alive = false; controller.abort(); });
+onBeforeUnmount(() => { alive = false;clearTimeout(versionTimer); controller.abort(); });
 </script>

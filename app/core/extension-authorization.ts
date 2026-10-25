@@ -1,4 +1,5 @@
-import { discoverExtensionResources } from "./extension-discovery.ts";
+import { extensionUnavailableError } from "./extension-discovery.ts";
+import { indexedExtensionResources } from "./extension-index.ts";
 import { pathKey } from "./path-utils.ts";
 import { authorizeExecutionAsync, type ExecutionRequest } from "./execution-policy.ts";
 import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
@@ -9,10 +10,9 @@ import { builtinChain, isBundledInstallation, markBuiltin, unmarkBuiltin } from 
 export function createExtensionAuthorizer(options: {
   cwd: string; agentDir: string; extensionId: string; extensionKind: ExtensionKind; expectedPath?: string;
 }) {
-  const discover = () => discoverExtensionResources({ cwd: options.cwd, agentDir: options.agentDir, kind: options.extensionKind, includeDisabled: true, tolerateInvalid: true })
-    .find(item => item.kind === options.extensionKind && item.manifest.id === options.extensionId);
+  const discover = () => indexedExtensionResources(options.cwd, options.agentDir, options.extensionKind).get(options.extensionId);
   const resource = discover();
-  if (!resource?.enabled || resource.error) throw new Error(`Extension unavailable: ${options.extensionKind}:${options.extensionId}`);
+  if (!resource?.enabled || resource.error) throw extensionUnavailableError(options.extensionKind, options.extensionId, resource);
   if (options.expectedPath && pathKey(resource.path) !== pathKey(options.expectedPath)) throw new Error("Extension stopped or replaced");
   return (request: ExecutionRequest) => {
     if (pathKey(request.projectDir) !== pathKey(options.cwd)) throw new Error("Extension host API is bound to its project");
@@ -27,8 +27,11 @@ export function createExtensionAuthorizer(options: {
       extensionId: options.extensionId, extensionKind: options.extensionKind,
       extensionDataScopes: (current.manifest.dataScopes ?? ["project"]).filter(scope => !request.extensionDataScopes || request.extensionDataScopes.includes(scope)), extensionInstallationScope: current.scope, extensionAgentDir: options.agentDir };
     if (current.scope === "system" && isBundledInstallation(current.kind, current.manifest.id, current.path)
-      && builtinChain(chain, (kind, id) => discoverExtensionResources({ cwd: options.cwd, agentDir: options.agentDir, kind, tolerateInvalid: true })
-        .find(item => item.manifest.id === id)?.path)) attributed = markBuiltin(attributed);
+      && builtinChain(chain, (kind, id) => {
+        const item = kind === options.extensionKind && id === options.extensionId ? current
+          : indexedExtensionResources(options.cwd, options.agentDir, kind).get(id);
+        return item?.enabled && !item.error ? item.path : undefined;
+      })) attributed = markBuiltin(attributed);
     return parent ? withSecurityContext({ ...parent, chain }, () => authorizeExecutionAsync(attributed)) : authorizeExecutionAsync(attributed);
   };
 }

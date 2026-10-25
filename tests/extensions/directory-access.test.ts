@@ -47,21 +47,17 @@ test("own storage remains usable under manual, background, project and parent re
   } finally { clearSecurityRuntime(projectDir); rmSync(root, { recursive: true, force: true }); }
 });
 
-test("project file access can manage .pi and other extension data through reusable ordinary approval", async () => {
+test("ordinary project file approval never opens host state or another extension's data", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-other-storage-"));
   try {
     writeProjectRuntimeSettings(root, { approvalMode: "manual", directoryRestriction: "project" });
     const request = { projectDir: root, source: "app" as const, capability: "file-write" as const,
       extensionKind: "app" as const, extensionId: "fixture-files" };
     const runtime = getSecurityRuntime(root);
-    const first = authorizeExecutionAsync({ ...request, resource: join(root, ".pi", "settings.json") });
-    assert.equal(runtime.approvals.list().length, 1);
-    assert.equal(runtime.approvals.list()[0].request.capability, "fs.write");
-    runtime.approvals.approve(runtime.approvals.list()[0].id, "project");
-    await first;
+    await assert.rejects(authorizeExecutionAsync({ ...request, resource: join(root, ".pi", "settings.json") }),/私有|授权/);
+    assert.equal(runtime.approvals.list().length, 0);
     for (const target of ["plugin.other", "app.other"]) {
-      const receipt = await authorizeExecutionAsync({ ...request, resource: join(root, ".pi", "data", target, "state.json") });
-      assert.equal(receipt.result.effect, "allow");
+      await assert.rejects(authorizeExecutionAsync({ ...request, resource: join(root, ".pi", "data", target, "state.json") }),/私有/);
       assert.equal(runtime.approvals.list().length, 0);
     }
     await assert.rejects(authorizeExecutionAsync({ ...request, resource: join(root, "..", "outside.txt") }), /资源路径/);

@@ -169,18 +169,12 @@ Pinory 不再通过 `settings.extensions` 或 `resources\settings.json` 的 `ext
 
 ## 插件 Manifest
 
-插件根目录可以放：
-
-```text
-plugin.json
-openclaw.plugin.json
-```
+运行时只读取插件根目录的 `plugin.json`。导入来源还可识别 `openclaw.plugin.json`，转换后仍按 Pinory 清单加载，不能直接加载上游运行时。
 
 当前内置且声明 Skill 的系统插件包括：
 
 ```text
 pinory-browser  浏览器控制与 Workflow；MCP worker 首次调用时才启动
-pi-plugin-manager     插件、普通 Skill 与 OpenClaw 商店资源管理
 ```
 
 Pinory 读取其中的：
@@ -205,11 +199,16 @@ uiHints
 
 资源管理入口支持本地导入：
 
+在“扩展”的应用或插件分类中选择对应的导入入口。Skill 的“添加 Skill”提供“在线搜索”和“本地导入”两种方式。选择安装到“当前项目”或“全局”，填写运行 Pinory 的设备上已解压的目录或受支持的文件路径，点击“检查并预览”，核对后确认导入。手机远程访问时，填写的仍是服务器上的路径。
+
 ```text
+App -> userdata\.pi\apps 或 <cwd>\.pi\apps
 插件 -> userdata\.pi\extensions 或 <cwd>\.pi\extensions
 Skill -> userdata\.pi\skills 或 <cwd>\.pi\skills
 ```
 
 OpenClaw 来源只作为导入来源。导入后必须落到 Pinory 目录规则，不作为运行时额外扫描路径。
+
+Agent 可直接获取和准备安装包，再使用通用导入流程；安装不依赖专用插件。导入接口、启用及运行中覆盖的规则见 [Agent 安装资源](plugin-management.md#agent-安装资源)。
 
 导入、启停或修改资源，以及修改模型和运行配置时，需要让已有 Agent 会话重新加载运行时。空闲会话可以立即销毁并按需重建；正在生成、执行工具或总结的会话只能标记为待刷新，不能中断当前轮次。忙碌会话在本轮完成后继续保留稳定结果，并在下一次 Agent 命令前重建，新资源从该命令开始生效。

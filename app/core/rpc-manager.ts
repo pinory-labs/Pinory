@@ -1,7 +1,8 @@
 import { forgetOutbound } from "./outbound-snapshot.ts";
 import { sessionCacheStatus } from "../shared/cache-usage.ts";
 ﻿import { basename, dirname, extname } from "node:path";
-import { readFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
@@ -22,8 +23,7 @@ import {
   agentDir,
   sessionDir
 } from "./paths.ts";
-import { assertCommandAllowedByDirectoryRestriction } from "./directory-guard.ts";
-import { projectSessionTreeForTransport, pruneHistoryImageBlocks } from "./history-images.ts";
+import { projectSessionTreeForTransport } from "./history-images.ts";
 import { extensionPluginName, readPluginEnableState } from "./plugin-manifest.ts";
 import "./extension-host-api.ts";
 import { createPinoryResourceOptions } from "./resource-policy.ts";
@@ -165,7 +165,6 @@ export class AgentSessionWrapper {
   }
 
   start(): void {
-    pruneHistoryImageBlocks(this.inner.messages, { pruneAllImages: true });
     this.unsubscribe = this.inner.subscribe((event) => {
       const normalized = this.annotateClientIdsForEvent(projectCodemodeEvent(event) as AgentEvent);
       this.resetIdleTimer();
@@ -216,10 +215,6 @@ export class AgentSessionWrapper {
 
   onDestroy(callback: () => void): void {
     this.onDestroyCallback = callback;
-  }
-
-  private prunePromptHistoryImages(pruneAllImages = false): void {
-    pruneHistoryImageBlocks(this.inner.messages, { pruneAllImages });
   }
 
   private queueClientMessage(command: CommandBody): void {
@@ -294,8 +289,18 @@ export class AgentSessionWrapper {
         await this.ensurePromptTarget(typedCommand.targetId);
         await this.applyPromptModelSelection(typedCommand);
         if (thinkingLevel !== undefined) this.setThinkingLevel(thinkingLevel);
-        this.prunePromptHistoryImages(true);
-        const promptMessage = this.prepareCapabilityPrompt(typedCommand);
+        let promptMessage = this.prepareCapabilityPrompt(typedCommand);
+        let finishCollaboration: ((failed?:boolean)=>void)|undefined;
+        if (typedCommand.collaboration) {
+          if (this.inner.isStreaming) throw new Error("请在当前回答结束后发送新的协作任务");
+          const { collaborationManager } = await import("./collaboration.ts");
+          const { listProjects } = await import("./project-store.ts");
+          const project = listProjects().find(p=>pathKey(p.path)===pathKey(this.inner.sessionManager.getCwd()));
+          if (!project) throw new Error("协作来源项目不存在");
+          const task = collaborationManager.create({projectId:project.id,sessionId:this.sessionId,source:{kind:"agent",id:"project-agent"}},typedCommand.collaboration,typedCommand.clientMessageId??"",typedCommand.message,true);
+          finishCollaboration=failed=>collaborationManager.finishPreparing(task.id,failed);
+          promptMessage += `\n\n<pinory_collaboration>\n${JSON.stringify({taskId:task.id,members:task.members})}\n你负责协调。用 collaborate.dispatch 安排分工；需要衔接的工作用 dependsOn，独立工作才并行。共同文件先在你有权访问的位置创建，再通过 assignments.files 交付给参与 Agent，宿主分享同一原件，无需用户先手动分享；不能只写同名相对路径让各项目分别建文件。只传必要资料，结果集中汇总。同一合作里的补充工作复用工作会话；新合作另建任务。\n</pinory_collaboration>`;
+        }
         this.queueClientMessage(typedCommand);
         const options: Parameters<AgentSessionLike["prompt"]>[1] = {};
         if (typedCommand.images && typedCommand.images.length > 0) {
@@ -306,14 +311,17 @@ export class AgentSessionWrapper {
         }
         const clientMessageId = typedCommand.clientMessageId;
         const commit = this.waitForClientMessageCommit(typedCommand);
+        let collaborationFailed=false;
         const promptPromise = this.inner.prompt(promptMessage, options).catch((error: unknown) => {
+          collaborationFailed=true;
+          finishCollaboration?.(true);finishCollaboration=undefined;
           if (isNonEmptyString(clientMessageId)) this.removeQueuedClientMessage(clientMessageId);
           // A provider or transport failure can leave the underlying AgentSession
           // with stale runtime state. Recreate it on the next command while keeping
           // the persisted session ID and history intact.
           this.reloadPending = true;
           throw error;
-        });
+        }).finally(()=>{finishCollaboration?.(collaborationFailed);void import("./collaboration.ts").then(({collaborationManager})=>collaborationManager.finishSessionPreparing(this.inner.sessionManager.getCwd(),this.sessionId,collaborationFailed)).catch(()=>{});});
         void promptPromise.catch(() => undefined);
         try {
           await Promise.race([commit.promise, promptPromise]);
@@ -324,7 +332,6 @@ export class AgentSessionWrapper {
       }
       case "steer":
         if (typedCommand.compressOldToolResults !== undefined) this.setContextPruning(typedCommand.compressOldToolResults === true);
-        this.prunePromptHistoryImages();
         this.queueClientMessage(typedCommand);
         try {
           await this.inner.steer(typedCommand.message, typedCommand.images ?? []);
@@ -335,7 +342,6 @@ export class AgentSessionWrapper {
         return null;
       case "follow_up":
         if (typedCommand.compressOldToolResults !== undefined) this.setContextPruning(typedCommand.compressOldToolResults === true);
-        this.prunePromptHistoryImages();
         this.queueClientMessage(typedCommand);
         try {
           await this.inner.followUp(typedCommand.message, typedCommand.images ?? []);
@@ -353,6 +359,41 @@ export class AgentSessionWrapper {
         return null;
       case "get_state":
         return getSessionState(this.inner, this.contextPruningStats);
+      case "clear_session_context": {
+        if (!this.inner.isIdle) throw new Error("请等待当前操作结束后再清空会话");
+        const manager = this.inner.sessionManager;
+        const blank = SessionManager.inMemory(manager.getCwd());
+        blank.newSession({ id: this.sessionId });
+        if (this.inner.model) blank.appendModelChange(this.inner.model.provider, this.inner.model.id);
+        blank.appendThinkingLevelChange(this.inner.thinkingLevel);
+        const name = manager.getSessionName();
+        if (name) blank.appendSessionInfo(name);
+        const file = manager.getSessionFile();
+        if (file && manager.isPersisted()) {
+          const { parentSession: _parent, ...header } = manager.getHeader() ?? blank.getHeader()!;
+          const temporary = `${file}.${randomUUID()}.tmp`;
+          try {
+            writeFileSync(temporary, [header, ...blank.getEntries()].map(entry => JSON.stringify(entry)).join("\n") + "\n", { encoding: "utf8", flag: "wx", mode: 0o600 });
+            renameSync(temporary, file);
+          } finally { rmSync(temporary, { force: true }); }
+          manager.setSessionFile(file);
+        } else {
+          manager.newSession({ id: this.sessionId });
+          if (this.inner.model) manager.appendModelChange(this.inner.model.provider, this.inner.model.id);
+          manager.appendThinkingLevelChange(this.inner.thinkingLevel);
+          if (name) manager.appendSessionInfo(name);
+        }
+        this.inner.clearQueue();
+        this.pendingClientMessages = [];
+        this.inner.agent.reset();
+        forgetOutbound(this.sessionId);
+        clearSessionReplayEvents(this.sessionId);
+        // Recreate extension state from the empty file before the next command.
+        this.reloadPending = true;
+        this.reportContextPruning(null);
+        this.emitEvent({ type: "session_file_changed", sessionId: this.sessionId, cleared: true });
+        return { sessionId: this.sessionId };
+      }
       case "set_model": {
         const model = this.inner.modelRuntime.getModel(typedCommand.provider, typedCommand.modelId);
         if (!model) throw new Error(`Model not found: ${typedCommand.provider}/${typedCommand.modelId}`);
@@ -388,7 +429,6 @@ export class AgentSessionWrapper {
         this.inner.abortRetry();
         return null;
       case "bash":
-        assertCommandAllowedByDirectoryRestriction(this.inner.sessionManager.getCwd(), typedCommand.command);
         return cloneToJsonValue(await this.inner.executeBash(typedCommand.command, undefined, {
           excludeFromContext: typedCommand.excludeFromContext,
           ...(this.bashOperations ? { operations: this.bashOperations } : {})
@@ -665,7 +705,12 @@ export async function startRpcSession(
   const locks = options.temporary ? new Map<string, Promise<{ session: AgentSessionWrapper; realSessionId: string }>>() : getLocks();
 
   const existing = registry.get(sessionId);
-  if (existing?.isAlive()) return { session: existing, realSessionId: sessionId };
+  if (existing?.isAlive()) {
+    if (!existing.shouldReloadBeforeCommand()) return { session: existing, realSessionId: sessionId };
+    // App and background callers enter here without passing through the HTTP
+    // command route. They must honor the same pending session reset.
+    await existing.destroy();
+  }
 
   const inflight = locks.get(sessionId);
   if (inflight) return inflight;
@@ -704,8 +749,9 @@ export async function startRpcSession(
     }
 
     const initialTools = toolNames?.length === 0 ? [] : undefined;
-    const bashOperations = createPinoryBashOperations({ projectDir: cwd, sessionId: sessionManager.getSessionId(), source: "pi", shell: "bash" });
-    const powershellOperations = createPinoryBashOperations({ projectDir: cwd, sessionId: sessionManager.getSessionId(), source: "pi", shell: "powershell" });
+    const skillFiles = () => services.resourceLoader.getSkills().skills.map(skill => skill.filePath);
+    const bashOperations = createPinoryBashOperations({ projectDir: cwd, agentDir, sessionId: sessionManager.getSessionId(), source: "pi", shell: "bash", skillFiles });
+    const powershellOperations = createPinoryBashOperations({ projectDir: cwd, agentDir, sessionId: sessionManager.getSessionId(), source: "pi", shell: "powershell", skillFiles });
     const { session: inner } = await createAgentSessionFromServices({
       services,
       sessionManager,
@@ -713,7 +759,7 @@ export async function startRpcSession(
       customTools: [
         { ...createReadToolDefinition(cwd), executionMode: "parallel" },
         { ...createLsToolDefinition(cwd), executionMode: "parallel" },
-        ...createManagedSearchTools(cwd),
+        ...createManagedSearchTools(cwd, { agentDir, skillFiles }),
         createBashToolDefinition(cwd, { operations: bashOperations }),
         createPowerShellToolDefinition(cwd, { operations: powershellOperations })
       ] as any
@@ -727,7 +773,7 @@ export async function startRpcSession(
       inner.setActiveToolsByName(withLoadedExtensionTools(typedInner, toolNames));
     }
 
-    const rpcBashOperations = createPinoryBashOperations({ projectDir: cwd, sessionId: sessionManager.getSessionId(), source: "rpc", shell: "bash" });
+    const rpcBashOperations = createPinoryBashOperations({ projectDir: cwd, agentDir, sessionId: sessionManager.getSessionId(), source: "rpc", shell: "bash", skillFiles });
     const wrapper = new AgentSessionWrapper(typedInner, rpcBashOperations);
     wrapper.start();
 
@@ -965,7 +1011,7 @@ function messageTextFromRecord(record: Record<string, unknown>): string {
 }
 
 function normalizeClientMessageText(text: string): string {
-  return text.trim().replace(/\r\n/g, "\n");
+  return text.replace(/<pinory_collaboration>[\s\S]*?<\/pinory_collaboration>/g, "").trim().replace(/\r\n/g, "\n");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

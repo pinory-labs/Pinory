@@ -60,11 +60,7 @@ export function writeProjectRuntimeSettings(
   if (patch.approvalTimeoutMs !== undefined) appSettings.approvalTimeoutMs = readApprovalTimeoutMs(patch.approvalTimeoutMs);
   if (patch.directoryRestriction !== undefined) {
     const mode = readDirectoryRestrictionMode(patch.directoryRestriction);
-    if (mode === "unrestricted") {
-      delete appSettings.directoryRestriction;
-    } else {
-      appSettings.directoryRestriction = mode;
-    }
+    appSettings.directoryRestriction = mode;
   }
 
   if (patch.disabledCapabilityTools !== undefined) {
@@ -87,10 +83,11 @@ export function buildDirectoryRestrictionPrompt(projectDir: string): string | un
   const settings = readProjectRuntimeSettings(projectDir);
   if (settings.directoryRestriction !== "project") return undefined;
   return [
-    "目录操作边界：本项目启用了“本 agent 的项目目录”限制。",
+    "文件访问范围：当前项目和已加入的共享文件。",
     `项目目录：${projectDir}`,
-    "除非用户明确调整目录限制，否则文件读取、写入、删除、移动、编辑、脚本和命令执行都只应作用于这个项目目录及其子目录。",
-    "如果任务需要访问项目目录外的路径，先说明被目录限制阻止，并请用户调整目录限制。"
+    "Pinory 使用文档、规则文件和已启用 Skill 的说明与程序资源可读取；这不扩大业务文件的访问范围。",
+    "使用宿主 workspace 工具查询已加入的共享位置。共享不开放其他项目的相邻目录或私有数据。",
+    "文件操作必须遵守宿主实时校验的范围和只读用途。范围以外的访问需要用户在权限与文件中调整，模型不能自行授权。"
   ].join("\n");
 }
 
@@ -99,7 +96,7 @@ export function isDirectoryRestrictionMode(value: unknown): value is DirectoryRe
 }
 
 function readDirectoryRestrictionMode(value: unknown): DirectoryRestrictionMode {
-  return isDirectoryRestrictionMode(value) ? value : "unrestricted";
+  return isDirectoryRestrictionMode(value) ? value : "project";
 }
 
 function readExecutionProfile(value: unknown): ProjectRuntimeSettings["executionProfile"] {

@@ -1,5 +1,5 @@
 <template>
-    <div class="app-shell" :class="{ dark: isDarkMode, 'web-app-mode': isStandaloneNavigationVisible, 'mobile-app-immersive': isMobileAppImmersive }" @pointerdown.capture="handlePointerDown">
+    <div class="app-shell" :class="{ dark: isDarkMode, 'web-app-mode': isStandaloneNavigationVisible, 'mobile-app-immersive': isMobileAppImmersive, 'exclusive-app-mode': isExclusiveApp }" @pointerdown.capture="handlePointerDown">
       <UserInputDialog :project-id="activeProjectId" :enabled="!isAuthChecking && (!authRequired || authAuthenticated)" :blocked="Boolean(secretApprovalRequest)" />
       <PlatformCenter v-if="!isAuthChecking && (!authRequired || authAuthenticated)" :dark="isDarkMode" />
       <SecretApprovalDialog
@@ -276,7 +276,7 @@
           </section>
           <AppsLauncher
             :apps="isAllAppsOpen ? availableApps : pinnedApps" :pinned-keys="pinnedAppKeys" :active-key="activeAppKey" :opening-key="openingAppKey"
-            :view="appListView" :expanded="isAppsExpanded" :all="isAllAppsOpen" :error="appCatalogError || appError" :catalog-error="Boolean(appCatalogError)"
+            :view="appListView" :expanded="isAppsExpanded" :all="isAllAppsOpen" :error="appCatalogError || appPreferencesError || appError" :catalog-error="Boolean(appCatalogError)" :preferences-error="Boolean(appPreferencesError)"
             @open="void openApp($event)" @toggle-pin="togglePinnedApp" @reorder="reorderApps"
             @toggle-expanded="isAppsExpanded = !isAppsExpanded" @expand="isAppsExpanded = true"
             @toggle-view="toggleAppListView" @toggle-all="isAllAppsOpen = !isAllAppsOpen; isAppsExpanded = true"
@@ -289,7 +289,7 @@
             <details ref="settingsNav" class="settings-nav" @keydown.esc="settingsNav && (settingsNav.open = false)">
               <summary role="button" aria-label="设置">设置 <em v-if="securityPendingCount" class="sidebar-footer-badge">{{ securityPendingCount }}</em></summary>
               <nav aria-label="设置分类">
-                <button type="button" @click="openSettings()">权限与文件 <em v-if="securityPendingCount" class="sidebar-footer-badge">{{ securityPendingCount }}</em></button>
+                <button type="button" @click="openSettings()">通用与权限 <em v-if="securityPendingCount" class="sidebar-footer-badge">{{ securityPendingCount }}</em></button>
                 <HomeScreenGuide @open="settingsNav && (settingsNav.open = false)" />
               </nav>
             </details>
@@ -307,12 +307,13 @@
         ></div>
 
         <section
-          v-show="!activeAppTab || (rightPanelTab === 'chat' && isChatDrawerOpen)"
+          v-show="(!isExclusiveApp && !activeAppTab) || (activeAppTab && (!isExclusiveApp || exclusiveAgentPanel) && rightPanelTab === 'chat' && isChatDrawerOpen)"
           class="chat-panel"
           :class="{ 'blank-session-start': isBlankSessionStart, 'app-chat-drawer': activeAppTab && isAppDrawerMode }"
           :style="{ '--composer-status-clearance': composerStatusClearance }"
         >
-          <RightPanelTabs v-if="activeAppTab" :active-tab="rightPanelTab" :show-chat="true" :panels="rightExtensionPanels" @select="selectRightPanelTab" @close="closeRightPanel" />
+          <div v-if="activeAppTab && isExclusiveApp" class="exclusive-agent-header"><strong>Agent 对话</strong><button type="button" class="topbar-icon-button" aria-label="关闭对话" @click="closeRightPanel">×</button></div>
+          <RightPanelTabs v-else-if="activeAppTab" :active-tab="rightPanelTab" :show-chat="true" :panels="rightExtensionPanels" @select="selectRightPanelTab" @close="closeRightPanel" />
           <div class="chat-topbar">
             <button
               v-show="!activeAppTab"
@@ -341,6 +342,7 @@
             <div ref="topPanelTriggerGroup" class="topbar-session-tools">
               <span class="topbar-session-inline">
               <SessionTransferMenu :blank="isBlankSession" :mobile="isMobileLayout" :dark="isDarkMode" @export="exportHtml" @import="importSession" />
+              <button ref="collaborationTrigger" class="topbar-text-button" type="button" title="Agent 合作" :aria-label="collaborationPending ? `Agent 合作，${collaborationPending} 项未完成` : 'Agent 合作'" @click="collaborationView='tasks'"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8" r="3"/><circle cx="17" cy="9" r="2"/><path d="M2 21v-3a6 6 0 0 1 12 0v3m3-6a4 4 0 0 1 5 4v2"/></svg><span>合作</span><small v-if="collaborationPending" class="collaboration-pending-count">{{ collaborationPending }}</small></button>
               <button
                 class="topbar-text-button"
                 :class="{ active: activeTopPanel === 'branches' }"
@@ -458,6 +460,7 @@
             </template>
           </div>
 
+          <CollaborationCenter :project-id="activeProjectId" :session-id="activeSessionId" :view="collaborationView" :selection="selectedCollaboration" :anchor="collaborationTrigger" :agent-running="isStreaming || isSubmittingPrompt" @view="collaborationView=$event" @selection="selectedCollaboration=$event" @pending="collaborationPending=$event" @origin="openCollaborationOrigin" @app-origin="openCollaborationApp" @continue="continueCollaboration" @deleted="cooperationDeleted" />
           <div ref="messageList" class="message-list" :class="{ 'reading-history': showJumpToBottom }">
             <div ref="messageContent" class="message-list-content">
             <div v-if="hasEarlierConversationMessages" class="message-history-gate">
@@ -905,6 +908,7 @@
                     <button type="button" title="移除所选能力" aria-label="移除所选能力" @click="removeSelectedCapability(capability.id)">×</button>
                   </span>
                 </div>
+                <div v-if="selectedCollaboration" class="composer-capability-strip"><span class="composer-capability-chip"><button class="composer-collaboration-label" type="button" @click="collaborationView='select'">合作 · {{ selectedCollaboration.projects.slice(0,2).map(p=>projects.find(project=>project.id===p.projectId)?.name??'项目').join('、') }}{{ selectedCollaboration.projects.length>2?` +${selectedCollaboration.projects.length-2}`:'' }}</button><button type="button" title="移除本条消息的合作" @click="selectedCollaboration=null">×</button></span></div>
                 <div v-if="attachments.length > 0" class="attachment-strip">
                   <span v-for="attachment in attachments" :key="attachment.id" class="attachment-chip">
                     <img v-if="attachment.mimeType.startsWith('image/')" :src="attachmentImageSrc(attachment)" alt="" />
@@ -971,22 +975,7 @@
                     <path d="M14 2v6h6"></path>
                   </svg>
                 </button>
-                <button
-                  v-if="gitReviewChangeCount > 0"
-                  class="composer-review-chip"
-                  type="button"
-                  title="查看工作区改动"
-                  @click="selectRightPanelTab('review')"
-                >
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <circle cx="6" cy="5" r="2"></circle>
-                    <circle cx="6" cy="19" r="2"></circle>
-                    <circle cx="18" cy="12" r="2"></circle>
-                    <path d="M6 7v10M8 5h3a7 7 0 0 1 7 7"></path>
-                  </svg>
-                  <span>{{ gitReviewChangeCount }} 个改动</span>
-                  <em>+{{ gitReviewAdditions }} -{{ gitReviewDeletions }}</em>
-                </button>
+                <button class="composer-tool-button" type="button" title="添加合作" aria-label="添加合作" @click="collaborationView='select'"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M2 21v-3a6 6 0 0 1 12 0v3m4-13v8m-4-4h8"/></svg><span>添加合作</span></button>
                 <button class="composer-tool-button composer-capability-button" type="button" title="选择 Skill 或能力" @click="toggleCapabilityPicker">
                   <svg viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M4 5h16v14H4z"></path>
@@ -1046,6 +1035,22 @@
                   <span>压缩旧结果</span>
                 </button>
                 <button
+                  v-if="gitReviewChangeCount > 0"
+                  class="composer-review-chip"
+                  type="button"
+                  title="查看工作区改动"
+                  @click="selectRightPanelTab('review')"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="6" cy="5" r="2"></circle>
+                    <circle cx="6" cy="19" r="2"></circle>
+                    <circle cx="18" cy="12" r="2"></circle>
+                    <path d="M6 7v10M8 5h3a7 7 0 0 1 7 7"></path>
+                  </svg>
+                  <span>{{ gitReviewChangeCount }} 个改动</span>
+                  <em>+{{ gitReviewAdditions }} -{{ gitReviewDeletions }}</em>
+                </button>
+                <button
                   class="composer-tool-button compact-button"
                   :class="{ compacting: isCompacting }"
                   type="button"
@@ -1072,7 +1077,7 @@
         </section>
 
         <section v-if="activeAppTab" class="app-workspace-panel" aria-label="应用工作区">
-          <nav class="app-workspace-tabs" aria-label="打开的应用">
+          <nav v-if="!isExclusiveApp" class="app-workspace-tabs" aria-label="打开的应用">
             <button type="button" class="app-nav-action topbar-icon-button" :class="{ active: !isSidebarOpen }" :aria-label="sidebarToggleTitle" :title="sidebarToggleTitle" @click="toggleSidebar">
               <WorkspaceIcon kind="left-panel" />
             </button>
@@ -1102,7 +1107,8 @@
             :dark="isDarkMode"
             :dirty="Boolean(appDirty[tab.id])"
             :mobile="isMobilePlatform"
-            :mobile-immersive="tab.mobileDisplayMode === 'fullscreen'"
+            :exclusive="isExclusiveApp" :agent-panel="!isExclusiveApp || exclusiveAgentPanel"
+            :mobile-immersive="isExclusiveApp || tab.mobileDisplayMode === 'fullscreen'"
             :overlay-open="isImmersiveAppOverlayOpen"
             :menu-open="isImmersiveAppMenuOpen"
             :request-display-mode="(mode: 'inline' | 'fullscreen') => handleAppDisplayModeRequest(tab.definition.key, mode)"
@@ -1120,10 +1126,16 @@
             @share-file-cancel="cancelAppShareRequest($event)"
             @chat="openImmersiveAppChat"
             @reload="void changeAppView('reload')"
+            @refresh="void changeAppView('refresh')"
+            @clear-session="clearAppSessionConfirm = true"
             @menu-open="setImmersiveAppMenuOpen"
           />
         </section>
 
+        <section v-if="isExclusiveApp && !activeAppTab" class="exclusive-app-start" role="status">
+          <p>{{ appLaunchError || (appLaunchLoading ? '正在打开应用…' : '应用暂时不可用') }}</p>
+          <button v-if="!appLaunchLoading" type="button" @click="void loadBootstrap()">重新打开</button>
+        </section>
         <div
           v-if="!isMobileLayout && (activeAppTab ? !isAppDrawerMode && (isChatDrawerOpen || isRightPanelVisible) : isRightPanelVisible)"
           class="column-resizer right-panel-resizer"
@@ -1209,6 +1221,10 @@
         可以返回应用保存，或放弃修改并{{ appConfirmAction === 'close' ? '关闭标签' : appConfirmAction === 'refresh' ? '刷新界面' : '重载应用' }}。
         <template #footer><button type="button" @click="closeConfirmAppKey = ''">返回应用</button><button type="button" class="manager-danger" :disabled="appBusy" @click="void confirmAppAction()">放弃并{{ appConfirmAction === 'close' ? '关闭' : appConfirmAction === 'refresh' ? '刷新' : '重载' }}</button></template>
       </DialogFrame>
+      <DialogFrame v-if="clearAppSessionConfirm" title="清空当前会话？" @close="clearAppSessionConfirm = false">
+        将永久删除当前会话的全部消息和历史分支，继续使用这条空会话。应用数据不会删除。
+        <template #footer><button type="button" @click="clearAppSessionConfirm = false">取消</button><button type="button" class="manager-danger" :disabled="clearingAppSession || isStreaming || isSubmittingPrompt" @click="void clearAppSession()">{{ clearingAppSession ? '正在清空…' : '清空会话' }}</button></template>
+      </DialogFrame>
       <AppDetailsDialog v-if="appDetails" :details="appDetails" @close="appDetails = null" />
       <AppShareSheet v-if="activeAppSharePrompt" :prompt="activeAppSharePrompt" @select="selectAppShareTarget" @close="closeAppShare" />
       <DialogFrame v-if="fileOpenError" title="文件操作未完成" @close="fileOpenError = ''; failedDocument = undefined">
@@ -1223,7 +1239,7 @@
         :subtitle="activeDialog === 'settings' || activeDialog === 'skillManager' ? activeProject.name : activeDialog === 'modelManager' ? '管理供应商、模型与默认设置' : undefined"
         :settings="['modelManager', 'skillManager', 'settings'].includes(activeDialog)"
         :wide="activeDialog === 'modelManager' || activeDialog === 'skillManager'"
-        :panel-class="activeDialog === 'modelManager' ? 'model-settings-dialog' : activeDialog === 'skillManager' ? 'extension-settings-dialog' : activeDialog === 'settings' ? 'permission-settings-dialog' : undefined"
+        :panel-class="activeDialog === 'modelManager' ? 'model-settings-dialog' : activeDialog === 'skillManager' ? 'extension-settings-dialog' : activeDialog === 'settings' ? (settingsTab === 'general' ? 'permission-settings-dialog general-settings-dialog' : 'permission-settings-dialog') : undefined"
         @close="closeDialog"
       >
             <template v-if="activeDialog === 'modelManager'">
@@ -1823,7 +1839,7 @@
                 <button type="button" :class="{ active: extensionTab === 'plugins' }" @click="selectExtensionTab('plugins')">插件</button>
                 <button type="button" :class="{ active: extensionTab === 'skills' }" @click="selectExtensionTab('skills')">Skill</button>
               </nav>
-              <div class="manager-layout skill-manager">
+              <div class="manager-layout skill-manager" :class="{ 'resource-import-active': skillAddMode }">
                 <aside class="manager-list">
                   <template v-if="extensionTab === 'apps'">
                     <button v-for="app in apps" :key="app.key" class="manager-list-item skill-list-item" :class="{ active: selectedApp?.key === app.key, muted: !app.enabled || !app.available }" type="button" @click="selectApp(app)">
@@ -1882,13 +1898,18 @@
                         <span><strong>{{ selectedApp.label }}</strong><em>{{ { system: '内置', global: '全局安装', project: '项目安装' }[selectedApp.installationScope] }} · {{ selectedApp.packageId }} · {{ selectedApp.packageVersion || '未标记版本' }}</em></span>
                         <span class="extension-toggle-group">
                           <button v-if="selectedApp.installationScope !== 'system'" class="manager-danger" type="button" :disabled="appAvailabilityBusy" @click="void uninstallApp(selectedApp)">卸载</button>
-                          <button class="skill-toggle labeled" :class="{ active: appSettingEnabled(selectedApp) }" type="button" :disabled="appAvailabilityBusy" @click="toggleAppEnabled(selectedApp, appConfigScope)"><em>{{ appConfigScope === 'global' ? '默认启用' : '启用' }}</em><span></span></button>
-                          <button v-if="selectedApp.hasBackgroundServices" class="skill-toggle labeled" :class="{ active: appBackgroundEnabled(selectedApp) }" type="button" :disabled="appAvailabilityBusy" title="允许定时工作或消息监听；关闭后仍可手动使用应用" @click="toggleAppBackground(selectedApp)"><em>{{ appConfigScope === 'global' ? '默认后台运行' : '后台运行' }}</em><span></span></button>
+                          <button v-if="selectedApp.hasBackgroundServices" class="skill-toggle labeled" :class="{ active: appBackgroundEnabled(selectedApp) }" type="button" :disabled="appAvailabilityBusy" title="允许当前项目定时工作或消息监听；关闭后仍可手动使用应用" @click="toggleAppBackground(selectedApp)"><em>后台运行</em><span></span></button>
+                          <button class="skill-toggle labeled" :class="{ active: appSettingEnabled(selectedApp) }" type="button" :disabled="appAvailabilityBusy" title="仅影响当前项目" @click="toggleAppEnabled(selectedApp)"><em>启用</em><span></span></button>
                         </span>
                       </div>
+                      <nav class="extension-detail-tabs" role="tablist" aria-label="应用设置页面" @keydown="handleSettingsTabsKeydown">
+                        <button id="app-detail-tab-settings" type="button" role="tab" aria-controls="app-detail-panel-settings" :aria-selected="extensionDetailTab === 'settings'" :tabindex="extensionDetailTab === 'settings' ? 0 : -1" @click="extensionDetailTab = 'settings'">设置</button>
+                        <button id="app-detail-tab-permissions" type="button" role="tab" aria-controls="app-detail-panel-permissions" :aria-selected="extensionDetailTab === 'permissions'" :tabindex="extensionDetailTab === 'permissions' ? 0 : -1" @click="extensionDetailTab = 'permissions'">权限</button>
+                      </nav>
+                      <section v-show="extensionDetailTab === 'settings'" id="app-detail-panel-settings" class="extension-settings-panel" role="tabpanel" aria-labelledby="app-detail-tab-settings">
                       <div class="extension-summary">
                         <p v-if="selectedApp.description">{{ selectedApp.description }}</p>
-                        <div class="list-row"><strong>配置位置</strong><span>{{ appConfigScope === 'global' && selectedApp.installationScope !== 'project' ? '~/.pi/settings.json' : '.pi/settings.json' }} · apps.entries.{{ selectedApp.packageId }}.config</span></div>
+                        <div class="list-row"><strong>配置位置</strong><span>.pi/settings.json · apps.entries.{{ selectedApp.packageId }}.config</span></div>
                         <div v-if="selectedApp.skills.length" class="list-row"><strong>附带 Skill</strong><span>{{ selectedApp.skills.join('、') }}</span></div>
                         <div class="list-row"><strong>应用数据</strong><span>{{ selectedApp.instanceScope === 'global' ? '全局共享' : '当前项目' }}</span></div>
                         <div class="list-row"><strong>状态</strong><span>{{ selectedApp.error || (selectedApp.enabled ? '可用' : '已关闭') }}</span></div>
@@ -1898,13 +1919,17 @@
                         <button type="button" @click="togglePinnedApp(selectedApp)">{{ appIsPinned(selectedApp) ? '取消固定' : '固定到常用' }}</button>
                       </div>
                       <div class="extension-config-head">
-                        <span><strong>应用配置</strong><em>{{ appConfigScope === 'global' && selectedApp.installationScope !== 'project' ? '全局生效值，保存时只写全局差异' : '当前项目生效值，保存时只写项目差异' }}</em></span>
-                        <span v-if="selectedApp.installationScope !== 'project'" class="skill-scope-tabs"><button type="button" :class="{ active: appConfigScope === 'project' }" @click="appConfigScope = 'project'">项目</button><button type="button" :class="{ active: appConfigScope === 'global' }" @click="appConfigScope = 'global'">全局</button></span>
+                        <span><strong>应用配置</strong><em>当前项目的有效配置；按系统、全局、项目依次覆盖，保存时只写项目差异</em></span>
                         <button v-if="hiddenAppFieldCount" class="manager-add compact-add extension-advanced-toggle" type="button" @click="appAdvancedOpen = !appAdvancedOpen">{{ appAdvancedOpen ? '收起高级配置' : '显示高级配置' }}</button>
                       </div>
-                      <div v-if="selectedApp.configPanel" class="extension-panel-host"><iframe class="extension-config-panel-frame" :src="appConfigPanelUrl(selectedApp)" :style="{ height: `${selectedApp.configPanel.height || 640}px` }" title="应用配置面板" sandbox="allow-scripts allow-forms allow-same-origin allow-modals" allow="clipboard-write"></iframe></div>
+                      <div v-if="selectedApp.configPanel && selectedApp.enabled" class="extension-panel-host"><iframe class="extension-config-panel-frame" :src="appConfigPanelUrl(selectedApp)" :style="{ height: `${selectedApp.configPanel.height || 640}px` }" title="应用配置面板" sandbox="allow-scripts allow-forms allow-same-origin allow-modals" allow="clipboard-write"></iframe></div>
+                      <p v-else-if="selectedApp.configPanel && !selectedApp.enabled" class="manager-empty detail">启用并保存后可使用应用面板。</p>
                       <ExtensionConfigForm v-if="selectedAppFields.length" :key="selectedApp.packageId" :fields="visibleAppFields" :model-options="pluginModelOptionsForField" @update="updateAppConfigFieldValue" />
                       <div v-else-if="!selectedApp.configPanel" class="manager-empty detail">这个应用没有声明可配置项。</div>
+                      </section>
+                      <section v-if="extensionDetailTab === 'permissions'" id="app-detail-panel-permissions" role="tabpanel" aria-labelledby="app-detail-tab-permissions">
+                        <WorkspaceAccessPanel :project-id="activeProjectId" :source-only="{kind:'app',id:selectedApp.packageId}" />
+                      </section>
                     </div>
                     <div v-else class="manager-empty detail">导入应用包以添加应用。</div>
                   </template>
@@ -1930,10 +1955,10 @@
                             :class="{ active: extensionBackgroundEnabled(selectedExtension) }"
                             type="button"
                             :disabled="isSavingExtensions"
-                            title="允许定时工作或消息监听；关闭后仍可手动使用插件"
+                            title="允许当前项目定时工作或消息监听；关闭后仍可手动使用插件"
                             @click="toggleExtensionBackground(selectedExtension)"
                           >
-                            <em>{{ extensionConfigScopeFor(selectedExtension) === 'global' ? '默认后台运行' : '后台运行' }}</em>
+                            <em>后台运行</em>
                             <span></span>
                           </button>
                           <button
@@ -1941,17 +1966,22 @@
                             :class="{ active: extensionSettingEnabled(selectedExtension) }"
                             type="button"
                             :disabled="isSavingExtensions"
-                            :title="extensionConfigScopeFor(selectedExtension) === 'global' ? '修改全局默认值，项目自己的设置优先' : '仅影响当前项目'"
-                            @click="void toggleExtensionResource(selectedExtension, extensionConfigScopeFor(selectedExtension))"
+                            title="仅影响当前项目"
+                            @click="void toggleExtensionResource(selectedExtension)"
                           >
-                            <em>{{ extensionConfigScopeFor(selectedExtension) === 'global' ? '默认启用' : '启用' }}</em>
+                            <em>启用</em>
                             <span></span>
                           </button>
                         </span>
                       </div>
+                      <nav class="extension-detail-tabs" role="tablist" aria-label="插件设置页面" @keydown="handleSettingsTabsKeydown">
+                        <button id="plugin-detail-tab-settings" type="button" role="tab" aria-controls="plugin-detail-panel-settings" :aria-selected="extensionDetailTab === 'settings'" :tabindex="extensionDetailTab === 'settings' ? 0 : -1" @click="extensionDetailTab = 'settings'">设置</button>
+                        <button id="plugin-detail-tab-permissions" type="button" role="tab" aria-controls="plugin-detail-panel-permissions" :aria-selected="extensionDetailTab === 'permissions'" :tabindex="extensionDetailTab === 'permissions' ? 0 : -1" @click="extensionDetailTab = 'permissions'">权限</button>
+                      </nav>
+                      <section v-show="extensionDetailTab === 'settings'" id="plugin-detail-panel-settings" class="extension-settings-panel" role="tabpanel" aria-labelledby="plugin-detail-tab-settings">
                       <div class="extension-summary">
                         <p v-if="selectedExtension.description">{{ selectedExtension.description }}</p>
-                        <div class="list-row"><strong>配置位置</strong><span>{{ extensionConfigScopeFor(selectedExtension) === 'project' ? '.pi/settings.json' : '~/.pi/settings.json' }} · plugins.entries.{{ selectedExtension.pluginId || selectedExtension.manifest?.id }}.config</span></div>
+                        <div class="list-row"><strong>配置位置</strong><span>.pi/settings.json · plugins.entries.{{ selectedExtension.pluginId || selectedExtension.manifest?.id }}.config</span></div>
                         <div v-if="selectedExtension.manifest?.skills?.length" class="list-row"><strong>附带 Skill</strong><span>{{ selectedExtension.manifest.skills.join('、') }}</span></div>
                       </div>
                       <div v-if="selectedExtension.manifest?.mcp?.servers" class="extension-mcp-list">
@@ -1977,17 +2007,13 @@
                       <div class="extension-config-head">
                         <span>
                           <strong>插件配置</strong>
-                          <em>{{ extensionConfigScopeFor(selectedExtension) === 'project' ? '当前项目生效值，保存时只写项目差异' : '全局生效值，保存时只写全局差异' }}</em>
-                        </span>
-                        <span v-if="extensionCanUseGlobalScope(selectedExtension)" class="skill-scope-tabs">
-                          <button type="button" :class="{ active: extensionConfigScope === 'project' }" @click="extensionConfigScope = 'project'">项目</button>
-                          <button type="button" :class="{ active: extensionConfigScope === 'global' }" @click="extensionConfigScope = 'global'">全局</button>
+                          <em>当前项目的有效配置；按系统、全局、项目依次覆盖，保存时只写项目差异</em>
                         </span>
                         <button v-if="hiddenExtensionFieldCount > 0" class="manager-add compact-add extension-advanced-toggle" type="button" @click="extensionAdvancedOpen = !extensionAdvancedOpen">
                           {{ extensionAdvancedOpen ? '收起高级配置' : '显示高级配置' }}
                         </button>
                       </div>
-                      <div v-if="selectedExtension.manifest?.configPanel" class="extension-panel-host">
+                      <div v-if="selectedExtension.manifest?.configPanel && selectedExtension.enabled" class="extension-panel-host">
                         <iframe
                           class="extension-config-panel-frame"
                           :src="extensionConfigPanelUrl(selectedExtension)"
@@ -1997,8 +2023,14 @@
                           allow="clipboard-write"
                         ></iframe>
                       </div>
+                      <p v-else-if="selectedExtension.manifest?.configPanel && !selectedExtension.enabled" class="manager-empty detail">启用并保存后可使用插件面板。</p>
                       <ExtensionConfigForm v-if="selectedExtensionHasConfig" :key="selectedExtension.path" :fields="visibleExtensionFields" :model-options="pluginModelOptionsForField" @update="updateExtensionConfigFieldValue" />
-                      <div v-else class="manager-empty detail">这个插件没有声明可配置项。</div>
+                      <div v-else-if="!selectedExtension.manifest?.configPanel" class="manager-empty detail">这个插件没有声明可配置项。</div>
+                      </section>
+                      <section v-if="extensionDetailTab === 'permissions'" id="plugin-detail-panel-permissions" role="tabpanel" aria-labelledby="plugin-detail-tab-permissions">
+                        <WorkspaceAccessPanel v-if="selectedExtension.pluginId || selectedExtension.manifest?.id" :project-id="activeProjectId" :source-only="{kind:'plugin',id:selectedExtension.pluginId || selectedExtension.manifest?.id || ''}" />
+                        <p v-else class="manager-empty detail">此扩展没有独立的应用或插件身份，操作沿用 Agent 权限。</p>
+                      </section>
                     </div>
                     <div v-else class="manager-empty detail">没有扫描到插件。</div>
                   </template>
@@ -2006,82 +2038,88 @@
                     <div class="manager-title skill-detail-title">
                       <span>
                         <strong>{{ extensionTab === 'skills' ? '添加 Skill' : extensionTab === 'apps' ? '导入应用包' : '导入插件包' }}</strong>
-                        <em>{{ activeProject.path }}</em>
                       </span>
                     </div>
-                    <div v-if="extensionTab === 'skills'" class="skill-search-row">
-                      <input
-                        v-model="skillSearchQuery"
-                        type="text"
-                        placeholder="搜索 skills.sh，例如 react / test / deploy"
-                        @keydown.enter="searchSkills"
-                      />
-                      <button type="button" :disabled="isSearchingSkills || !skillSearchQuery.trim()" @click="void searchSkills()">
-                        {{ isSearchingSkills ? '搜索中' : '搜索' }}
-                      </button>
-                    </div>
-                    <div v-if="extensionTab === 'skills'" class="skill-scope-tabs">
-                      <button type="button" :class="{ active: skillInstallScope === 'global' }" @click="skillInstallScope = 'global'">全局</button>
-                      <button type="button" :class="{ active: skillInstallScope === 'project' }" @click="skillInstallScope = 'project'">项目</button>
-                    </div>
-                    <div v-if="extensionTab === 'skills' && skillSearchError" class="manager-empty error">{{ skillSearchError }}</div>
-                    <div v-if="extensionTab === 'skills' && skillSearchResults.length > 0" class="skill-search-results">
-                      <div v-for="result in skillSearchResults" :key="result.package" class="skill-search-result">
-                        <span>
-                          <strong>{{ result.package.split('@').pop() }}</strong>
-                          <em>{{ result.package }}</em>
-                        </span>
-                        <small>{{ result.installs }}</small>
-                        <button
-                          type="button"
-                          :disabled="!!installingSkillPackage"
-                          @click="void installSkillPackage(result)"
-                        >
-                          {{ installingSkillPackage === result.package ? '安装中' : '安装' }}
-                        </button>
+                    <nav v-if="extensionTab === 'skills'" class="extension-detail-tabs" role="tablist" aria-label="添加 Skill 方式" @keydown="handleSettingsTabsKeydown">
+                      <button id="skill-add-tab-search" type="button" role="tab" aria-controls="skill-add-panel-search" :aria-selected="skillAddSource === 'search'" :tabindex="skillAddSource === 'search' ? 0 : -1" @click="skillAddSource = 'search'">在线搜索</button>
+                      <button id="skill-add-tab-local" type="button" role="tab" aria-controls="skill-add-panel-local" :aria-selected="skillAddSource === 'local'" :tabindex="skillAddSource === 'local' ? 0 : -1" @click="skillAddSource = 'local'">本地导入</button>
+                    </nav>
+                    <section v-if="extensionTab === 'skills' && skillAddSource === 'search'" id="skill-add-panel-search" class="skill-discovery-panel" role="tabpanel" aria-labelledby="skill-add-tab-search">
+                      <div class="resource-import-field">
+                        <span id="skill-search-scope-label" class="resource-import-label">安装位置</span>
+                        <div class="skill-scope-tabs" role="group" aria-labelledby="skill-search-scope-label">
+                          <button type="button" :class="{ active: skillInstallScope === 'project' }" :aria-pressed="skillInstallScope === 'project'" @click="skillInstallScope = 'project'">当前项目</button>
+                          <button type="button" :class="{ active: skillInstallScope === 'global' }" :aria-pressed="skillInstallScope === 'global'" @click="skillInstallScope = 'global'">全局</button>
+                        </div>
                       </div>
-                    </div>
-                    <div v-else-if="extensionTab === 'skills' && !skillSearchError" class="manager-empty detail">搜索并安装 Skill。安装动作会调用 skills 工具，不会写进 Pinory 自己的依赖。</div>
-                    <div class="resource-import-panel">
-                      <div class="extension-config-head">
-                        <span>
-                          <strong>本地导入</strong>
-                          <em>OpenClaw 来源会迁移到 Pinory 目录规则，不会运行时扫描原路径。</em>
-                        </span>
+                      <div class="resource-import-field">
+                        <label for="skill-add-search" class="resource-import-label">搜索 Skill</label>
+                        <div class="skill-search-row">
+                          <input
+                            id="skill-add-search"
+                            v-model="skillSearchQuery"
+                            type="text"
+                            placeholder="例如 react、测试、部署"
+                            @keydown.enter="searchSkills"
+                          />
+                          <button type="button" :disabled="isSearchingSkills || !skillSearchQuery.trim()" @click="void searchSkills()">
+                            {{ isSearchingSkills ? '搜索中' : '搜索' }}
+                          </button>
+                        </div>
+                        <p class="resource-import-hint">从 skills.sh 搜索并安装。</p>
                       </div>
-                      <div class="resource-import-controls">
-                        <span class="skill-scope-tabs">
-                          <button type="button" :class="{ active: resourceImportKind === 'skill' }" @click="setResourceImportKind('skill')">Skill</button>
-                          <button type="button" :class="{ active: resourceImportKind === 'app' }" @click="setResourceImportKind('app')">应用包</button>
-                          <button type="button" :class="{ active: resourceImportKind === 'plugin' }" @click="setResourceImportKind('plugin')">插件包</button>
-                        </span>
-                        <span class="skill-scope-tabs">
-                          <button type="button" :class="{ active: resourceImportScope === 'project' }" @click="setResourceImportScope('project')">项目</button>
-                          <button type="button" :class="{ active: resourceImportScope === 'global' }" @click="setResourceImportScope('global')">全局</button>
-                        </span>
+                      <div v-if="skillSearchError" class="manager-empty error">{{ skillSearchError }}</div>
+                      <div v-if="skillSearchResults.length > 0" class="skill-search-results">
+                        <div v-for="result in skillSearchResults" :key="result.package" class="skill-search-result">
+                          <span>
+                            <strong>{{ result.package.split('@').pop() }}</strong>
+                            <em>{{ result.package }}</em>
+                          </span>
+                          <small>{{ result.installs }}</small>
+                          <button
+                            type="button"
+                            :disabled="!!installingSkillPackage"
+                            @click="void installSkillPackage(result)"
+                          >
+                            {{ installingSkillPackage === result.package ? '安装中' : '安装' }}
+                          </button>
+                        </div>
                       </div>
-                      <div class="skill-search-row resource-import-row">
-                        <input
-                          v-model="resourceImportPath"
-                          type="text"
-                          :placeholder="resourceImportKind === 'app' ? '包含 app.json 的应用目录' : resourceImportKind === 'plugin' ? '插件目录、plugin.json 所在目录，或单个 .ts/.js 文件' : 'SKILL.md 文件或包含 SKILL.md 的目录'"
-                          @input="resourceImportPreview = null; resourceImportError = ''"
-                          @keydown.enter="previewResourceImport"
-                        />
-                        <button type="button" :disabled="isPreviewingResourceImport || !resourceImportPath.trim()" @click="void previewResourceImport()">
-                          {{ isPreviewingResourceImport ? '预检中' : '预检' }}
-                        </button>
+                    </section>
+                    <section v-if="extensionTab !== 'skills' || skillAddSource === 'local'" :id="extensionTab === 'skills' ? 'skill-add-panel-local' : undefined" class="resource-import-panel" :role="extensionTab === 'skills' ? 'tabpanel' : undefined" :aria-labelledby="extensionTab === 'skills' ? 'skill-add-tab-local' : undefined">
+                      <div class="resource-import-field">
+                        <span id="resource-import-scope-label" class="resource-import-label">安装位置</span>
+                        <div class="skill-scope-tabs" role="group" aria-labelledby="resource-import-scope-label">
+                          <button type="button" :class="{ active: resourceImportScope === 'project' }" :aria-pressed="resourceImportScope === 'project'" @click="setResourceImportScope('project')">当前项目</button>
+                          <button type="button" :class="{ active: resourceImportScope === 'global' }" :aria-pressed="resourceImportScope === 'global'" @click="setResourceImportScope('global')">全局</button>
+                        </div>
+                      </div>
+                      <div class="resource-import-field">
+                        <label for="resource-import-path" class="resource-import-label">来源路径</label>
+                        <div class="skill-search-row resource-import-row">
+                          <input
+                            id="resource-import-path"
+                            v-model="resourceImportPath"
+                            type="text"
+                            placeholder="填写文件或文件夹的完整路径"
+                            aria-describedby="resource-import-path-hint"
+                            spellcheck="false"
+                            @input="resourceImportPreview = null; resourceImportError = ''"
+                            @keydown.enter="previewResourceImport"
+                          />
+                          <button type="button" :disabled="isPreviewingResourceImport || !resourceImportPath.trim()" @click="void previewResourceImport()">
+                            {{ isPreviewingResourceImport ? '检查中…' : '检查并预览' }}
+                          </button>
+                        </div>
+                        <p id="resource-import-path-hint" class="resource-import-hint">{{ resourceImportKind === 'app' ? '应用目录内需有 app.json。' : resourceImportKind === 'plugin' ? '支持插件目录或单个 .ts / .js 文件。' : '支持 SKILL.md 文件或所在目录。' }}使用运行 Pinory 的电脑上的路径。</p>
                       </div>
                       <div v-if="resourceImportError" class="manager-empty error">{{ resourceImportError }}</div>
                       <div v-if="resourceImportPreview" class="resource-import-preview">
                         <div class="list-row"><strong>名称</strong><span>{{ resourceImportPreview.name }}</span></div>
                         <div class="list-row"><strong>来源</strong><span>{{ resourceImportPreview.manifestFormat === 'openclaw' ? 'OpenClaw manifest' : resourceImportPreview.kind === 'plugin' ? 'plugin.json' : resourceImportPreview.kind === 'app' ? 'app.json' : 'SKILL.md' }}</span></div>
-                        <div class="list-row"><strong>目标</strong><span>{{ resourceImportPreview.targetLabel }}</span></div>
+                        <div class="list-row"><strong>安装到</strong><span>{{ resourceImportPreview.targetLabel }}</span></div>
                         <div v-if="resourceImportPreview.skills.length" class="list-row"><strong>附带 Skill</strong><span>{{ resourceImportPreview.skills.join('、') }}</span></div>
                         <div class="resource-import-actions">
-                          <span>
-                            <small v-for="action in resourceImportPreview.actions" :key="action">{{ action }}</small>
-                          </span>
                           <label v-if="resourceImportPreview.exists" class="check-line compact-check">
                             <input v-model="resourceImportOverwrite" type="checkbox" />
                             <span>覆盖已存在目标</span>
@@ -2097,7 +2135,7 @@
                         </div>
                         <p v-for="warning in resourceImportPreview.warnings" :key="warning" class="settings-note">{{ warning }}</p>
                       </div>
-                    </div>
+                    </section>
                   </template>
                   <template v-else-if="selectedSkill">
                     <div class="manager-title skill-detail-title">
@@ -2139,8 +2177,31 @@
               </div>
             </template>
             <template v-else-if="activeDialog === 'settings'">
+              <nav class="extension-category-tabs settings-tabs" role="tablist" aria-label="设置页面" @keydown="handleSettingsTabsKeydown">
+                <button id="settings-tab-general" type="button" role="tab" aria-label="通用" aria-controls="settings-panel-general" :aria-selected="settingsTab === 'general'" :tabindex="settingsTab === 'general' ? 0 : -1" :class="{ active: settingsTab === 'general' }" @click="settingsTab = 'general'">通用<span v-if="fileAssociationsDirty || promptSettingsDirty" class="settings-tab-dot" aria-label="有未保存修改"></span></button>
+                <button id="settings-tab-permissions" type="button" role="tab" aria-label="权限" aria-controls="settings-panel-permissions" :aria-selected="settingsTab === 'permissions'" :tabindex="settingsTab === 'permissions' ? 0 : -1" :class="{ active: settingsTab === 'permissions' }" @click="settingsTab = 'permissions'">权限<span v-if="executionPolicyDirty" class="settings-tab-dot" aria-label="有未保存修改"></span><em v-if="securityPendingCount" class="sidebar-footer-badge">{{ securityPendingCount }}</em></button>
+              </nav>
               <div class="manager-layout settings-manager permissions-manager">
                 <section class="manager-detail settings-detail">
+                  <p v-if="fileAssociationsError" class="settings-save-error" role="alert">{{ fileAssociationsError }}</p>
+                  <div v-if="settingsTab === 'general'" id="settings-panel-general" class="settings-section general-settings-panel" role="tabpanel" aria-labelledby="settings-tab-general">
+                    <PromptSettings :state="promptSettingsState" :dirty="promptSettingsDirty" :busy="isSavingExecutionPolicy" @reload="void reloadPromptSettings()" />
+                    <section class="file-association-settings">
+                      <strong>默认打开方式</strong>
+                      <p>适用于所有项目。打开文件时选择应用，可勾选以后默认使用。</p>
+                      <p v-if="!fileAssociationsLoaded">正在读取…</p>
+                      <p v-else-if="!Object.keys(fileAssociations).length">尚未设置默认应用。</p>
+                      <div v-for="(key, type) in fileAssociations" :key="type" class="file-association-row">
+                        <code>{{ String(type).startsWith('name:') ? String(type).slice(5) : type === 'inode/directory' ? '文件夹' : type }}</code>
+                        <select v-model="fileAssociations[type]" :aria-label="String(type) + ' 的默认应用'" :disabled="isSavingExecutionPolicy">
+                          <option v-if="!associationApps(String(type)).some(app => app.key === key)" :value="key">{{ apps.find(app => app.key === key)?.label ?? key }}（当前不可用）</option>
+                          <option v-for="app in associationApps(String(type))" :key="app.key" :value="app.key">{{ app.label }}</option>
+                        </select>
+                        <button type="button" :disabled="isSavingExecutionPolicy" @click="removeFileAssociation(String(type))">取消关联</button>
+                      </div>
+                    </section>
+                  </div>
+                  <div v-else id="settings-panel-permissions" role="tabpanel" aria-labelledby="settings-tab-permissions">
                   <div class="settings-section permission-settings-section">
                     <div class="permission-header">
                       <div>
@@ -2152,11 +2213,11 @@
                     <p class="permission-settings-intro">这里分开设置三件事：能访问哪里、在哪里运行、哪些操作需要先问你。应用和扩展的私有数据各自保存。</p>
                     <div class="permission-control-list">
                       <section class="permission-control-row">
-                        <div class="permission-control-copy"><span class="permission-step">01</span><div><strong>访问范围</strong><p><template v-if="directoryRestriction === 'project'">文件和命令只能在当前项目目录内使用。</template><template v-else>不限制到当前项目；扩展自己的数据目录和隔离环境仍单独生效。</template></p></div></div>
+                        <div class="permission-control-copy"><span class="permission-step">01</span><div><strong>访问范围</strong><p><template v-if="directoryRestriction === 'project'">当前项目和已加入的共享文件。跟随 Agent 的应用、插件使用相同范围。</template><template v-else>允许服务器项目外的业务文件；跟随 Agent 的应用、插件也会使用这个范围。自有数据、凭据和隔离限制仍然有效。</template></p></div></div>
                         <label class="permission-control-input"><span class="sr-only">访问范围</span><select v-model="directoryRestriction" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty"><option v-for="option in directoryRestrictionOptions" :key="option.id" :value="option.id">{{ option.label }}</option></select></label>
                       </section>
                       <section class="permission-control-row">
-                        <div class="permission-control-copy"><span class="permission-step">02</span><div><strong>运行位置</strong><p><template v-if="executionProfile === 'isolated-strict'">应用、扩展和命令必须在隔离环境中运行；环境不可用时会停止。</template><template v-else>在这台电脑上运行，适合信任的项目；上面的权限设置仍然生效。</template></p></div></div>
+                        <div class="permission-control-copy"><span class="permission-step">02</span><div><strong>运行位置</strong><p><template v-if="executionProfile === 'isolated-strict'">应用、扩展和命令必须在隔离环境中运行；环境不可用时会停止。</template><template v-else>直接在这台电脑上运行，没有隔离保护；不熟悉的扩展建议使用严格隔离环境。</template></p></div></div>
                         <label class="permission-control-input"><span class="sr-only">运行位置</span><select v-model="executionProfile" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty"><option value="trusted-local">这台电脑</option><option value="isolated-strict">严格隔离环境</option></select></label>
                       </section>
                       <section class="permission-control-row permission-control-row-approval">
@@ -2168,32 +2229,10 @@
                         <label class="permission-control-input"><span class="sr-only">审批等待时间</span><select v-model.number="approvalTimeoutMs" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty"><option :value="30_000">30 秒</option><option :value="60_000">1 分钟（推荐）</option><option :value="120_000">2 分钟</option><option :value="300_000">5 分钟</option></select></label>
                       </section>
                     </div>
-                    <div class="permission-boundary-panel">
-                      <div class="permission-boundary-heading"><strong>扩展运行位置</strong><span>按你对扩展的信任程度选择</span></div>
-                      <p class="permission-boundary-lead">完全信任的扩展可以直接在本机运行；不熟悉或不完全信任的扩展，建议放进隔离环境。</p>
-                      <div class="permission-boundary-grid">
-                        <div><span class="permission-boundary-label">本机运行</span><p>扩展直接在这台电脑上运行，适合你自己写的或完全信任的扩展。</p></div>
-                        <div><span class="permission-boundary-label">隔离环境</span><p>扩展在单独环境中运行，适合不熟悉或不完全信任的扩展；环境不可用时不会运行。</p></div>
-                        <div><span class="permission-boundary-label">确认操作</span><p>只决定什么时候先问你，不会改变访问范围，也不会自动打开账号、密码或密钥。</p></div>
-                      </div>
-                    </div>
                     <SecurityRunnerSettings :execution-profile="executionProfile" />
-                    <section class="file-association-settings">
-                      <strong>默认打开方式</strong>
-                      <p>适用于所有项目。这里只选择应用，访问文件仍按当前项目权限执行。</p>
-                      <p v-if="fileAssociationsError" role="alert">{{ fileAssociationsError }}</p>
-                      <p v-else-if="!fileAssociationsLoaded">正在读取…</p>
-                      <p v-else-if="!Object.keys(fileAssociations).length">尚未设置。打开文件时可选择应用，并勾选以后默认使用。</p>
-                      <div v-for="(key, type) in fileAssociations" :key="type" class="file-association-row">
-                        <code>{{ String(type).startsWith('name:') ? String(type).slice(5) : type === 'inode/directory' ? '文件夹' : type }}</code>
-                        <select v-model="fileAssociations[type]" :aria-label="String(type) + ' 的默认应用'" :disabled="isSavingExecutionPolicy">
-                          <option v-if="!associationApps(String(type)).some(app => app.key === key)" :value="key">{{ apps.find(app => app.key === key)?.label ?? key }}（当前不可用）</option>
-                          <option v-for="app in associationApps(String(type))" :key="app.key" :value="app.key">{{ app.label }}</option>
-                        </select>
-                        <button type="button" :disabled="isSavingExecutionPolicy" @click="removeFileAssociation(String(type))">取消关联</button>
-                      </div>
-                    </section>
+                    <WorkspaceAccessPanel :project-id="activeProjectId" />
                     <SecurityApprovalPanel :active-session-id="activeSessionId" :sessions="securitySessions" :plugins="securityPlugins" />
+                  </div>
                   </div>
                 </section>
               </div>
@@ -2224,8 +2263,8 @@
             </template>
           <template #footer>
             <template v-if="activeDialog === 'settings'">
-              <button type="button" @click="closeDialog">关闭</button>
-              <button class="primary dialog-save-button" type="button" :disabled="isSavingExecutionPolicy" @click="void saveExecutionPolicySettings()">{{ isSavingExecutionPolicy ? '保存中' : '保存设置' }}</button>
+              <button type="button" :disabled="isSavingExecutionPolicy" @click="closeDialog">关闭</button>
+              <button class="primary dialog-save-button" type="button" :disabled="isSavingExecutionPolicy || promptSettingsState.loading" @click="void saveExecutionPolicySettings()">{{ isSavingExecutionPolicy ? '保存中' : '保存设置' }}</button>
             </template>
             <template v-else-if="activeDialog === 'modelManager'">
               <span v-if="modelSaveFeedback" class="dialog-status" :class="{ error: modelSaveFeedback.includes('失败') }">{{ modelSaveFeedback }}</span>

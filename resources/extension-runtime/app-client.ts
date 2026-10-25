@@ -16,6 +16,8 @@ export type AppHostContext = {
   active: boolean; obscured?: boolean; visible?: boolean; browserFullscreen?: boolean;
   viewport?: AppLayout;
   capabilities?: PlatformCapabilities;
+  /** Dedicated launch: the host fixes the current conversation for foreground Agent work. */
+  exclusive?: { agentPanel: boolean };
   runtime?: { contractVersion: "1.0"; adapter: "web"; capabilities: ("viewport" | "pauseResume")[]; state: "starting" | "running" | "paused" | "closing" | "closed" | "failed"; pauseReason?: AppRuntimePauseReason };
   navigation?: Record<string, unknown>; refreshKey?: number; httpBaseUrl: string;
 };
@@ -282,6 +284,13 @@ export function createAppClient(options: { name: string; uiTools?: boolean; layo
     async shareApp(options?: AppCallOptions) { return call<AppLaunch>("pinory.launch.share", {}, options); },
     async installApp(options?: AppCallOptions) { return call<AppLaunch>("pinory.launch.install", {}, options); },
     async openFile(accept?: string, options?: AppCallOptions) { return call<FileSelection>("pinory.files.open", { accept }, options); },
+    async fileLocations(options?:AppCallOptions){return call<{locations:Array<{id:string;name:string;path:string;type:string;access:string}>}>("pinory.files.locations",{},options);},
+    async selectCollaboration(options?:AppCallOptions){return call<{cancelled?:boolean;grantId?:string;selection?:import("./collaboration-contract.ts").CollaborationSelection}>("pinory.collaboration.select",{},{timeout:900_000,...options});},
+    async manageSharedFiles(path?:string,options?:AppCallOptions){return call("pinory.files.manageShared",{path},{timeout:900_000,...options});},
+    async startCollaboration(input:{messageId:string;instruction:string;projects:import("./collaboration-contract.ts").CollaborationSelection["projects"];grantId?:string},options?:AppCallOptions){return call<import("./collaboration-contract.ts").CollaborationTask>("pinory.collaboration.start",input,options);},
+    async readCollaboration(taskId:string,options?:AppCallOptions){return call<import("./collaboration-contract.ts").CollaborationTask>("pinory.collaboration.read",{taskId},options);},
+    async dispatchCollaboration(taskId:string,assignments:Array<{key:string;projectId:string;instruction:string;dependsOn?:string[];continueBranchId?:string;files?:string[]}>,options?:AppCallOptions){return call("pinory.collaboration.dispatch",{taskId,assignments},options);},
+    async cancelCollaboration(taskId:string,branchId?:string,options?:AppCallOptions){return call("pinory.collaboration.cancel",{taskId,branchId},options);},
     async openDocument(path: string, location: { fragment?: string; line?: number; chooseApp?: boolean } = {}, options?: AppCallOptions) { return call("pinory.files.openDocument", { path, ...location }, options); },
     async readFile(path: string, options?: AppCallOptions) { return (await call<{ file: PlatformFile }>("pinory.files.read", { path }, options)).file; },
     async saveFile(file: PlatformFile, options?: AppCallOptions) { return call<FileSaveResult>("pinory.files.save", { file }, options); },

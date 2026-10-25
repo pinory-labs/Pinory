@@ -1,14 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { fileReference, replaceFileAtomic } from "../../../extension-runtime/server-files.ts";
+import { fileReference } from "../../../extension-runtime/server-files.ts";
 import { searchFilesAuthorized, type FileAccess } from "./file-access.ts";
 import { readTextPrefix } from "../../../extension-runtime/text.ts";
-import { ensureProjectDirectory } from "./project-files.ts";
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
-import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, createReadStream, existsSync, openSync, readSync, statSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { normalizeRelativePathForCompare } from "../../../extension-runtime/path.ts";
-import { assertProjectPathWritable, createProjectEntry, deleteProjectEntry, deleteProjectEntries, listProjectDirectory, moveProjectEntry, moveProjectEntries, resolveExistingProjectPath } from "./project-files.ts";
-import type { JsonValue } from "../../../extension-runtime/pinory-host.ts";
+import { assertProjectPathWritable, listProjectDirectory, projectFileFromPath, resolveExistingProjectPath } from "./project-files.ts";
+import type { JsonValue, PinoryHostApi } from "../../../extension-runtime/pinory-host.ts";
 
 type UiProject = { id: string; path: string };
 import { estimateBase64DecodedBytes } from "../../../extension-runtime/media.ts";
@@ -20,6 +19,7 @@ export async function handleFileApi(options: {
   request: IncomingMessage; response: ServerResponse; url: URL;
   project: UiProject;
   access: FileAccess;
+  files: PinoryHostApi["files"];
   onFilesChanged?: () => void;
   onProjectFilesChanged: (project: UiProject) => Promise<void>;
 }): Promise<boolean> {
@@ -27,6 +27,19 @@ export async function handleFileApi(options: {
   const operation = url.searchParams.get("operation");
   const project = options.project;
   const access = options.access;
+  const files=options.files;
+  async function capabilities<T extends {path:string}>(entries:T[]) {
+    const result=await files.request({action:"inspect",paths:entries.map(e=>e.path)}) as {entries:Array<{path:string;canRead:boolean;canWrite:boolean;canDelete:boolean}>};
+    const grants=new Map(result.entries.map(e=>[e.path,e]));
+    return entries.filter(e=>grants.get(e.path)?.canRead).map(e=>({...e,canWrite:grants.get(e.path)!.canWrite,canDelete:grants.get(e.path)!.canDelete}));
+  }
+  async function preview(path:string) {
+    const result=await readFilePreview(project.path,path) as Record<string,JsonValue>;
+    const [grant]=await capabilities([{path}]);
+    return {...result,canWrite:grant?.canWrite===true};
+  }
+  if(operation==="locations"&&request.method==="GET"){sendJson(response,200,await files.request({action:"locations"}));return true;}
+  if(operation==="revision"&&request.method==="GET"){const path=url.searchParams.get('path')??'';await access(path);const file=resolveExistingProjectPath(project.path,path),stat=statSync(file);const revision=isTextPreviewPath(file)?readTextPrefix(file,textPreviewMaxBytes,true).version:`${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;const [grant]=await capabilities([{path}]);sendJson(response,200,{revision,canWrite:grant?.canWrite===true});return true;}
   async function notifyChanges(project: UiProject, paths: string[]): Promise<boolean> {
     options.onFilesChanged?.();
     const reloaded = paths.some(shouldReloadAfterProjectTextFileSave);
@@ -36,11 +49,13 @@ export async function handleFileApi(options: {
   if (operation === "directory" && request.method === "GET") {
     try {
       await access(url.searchParams.get("path") ?? "");
-      sendJson(response, 200, listProjectDirectory(project.path, url.searchParams.get("path") ?? "", {
+      const page=listProjectDirectory(project.path, url.searchParams.get("path") ?? "", {
         cursor: readIntegerQuery(url, "cursor"),
         limit: readIntegerQuery(url, "limit"),
         showHidden: url.searchParams.get("showHidden") === "1"
-      }));
+      });
+      const grants=await capabilities([{path:page.path},...page.entries]);
+      sendJson(response,200,{...page,canWrite:grants.find(e=>e.path===page.path)?.canWrite===true,entries:grants.filter(e=>e.path!==page.path)});
     } catch (error) {
       sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
     }
@@ -49,11 +64,12 @@ export async function handleFileApi(options: {
 
   if (operation === "search" && request.method === "GET") {
     try {
-      sendJson(response, 200, await searchFilesAuthorized(project.path, url.searchParams.get("query") ?? "", {
+      const result=await searchFilesAuthorized(project.path, url.searchParams.get("query") ?? "", {
         path: url.searchParams.get("path") ?? "",
         limit: readIntegerQuery(url, "limit"),
         showHidden: url.searchParams.get("showHidden") === "1"
-      }, access));
+      }, access);
+      sendJson(response,200,{...result,entries:await capabilities(result.entries)});
     } catch (error) {
       sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
     }
@@ -68,8 +84,10 @@ export async function handleFileApi(options: {
       return true;
     }
     try {
-      await access(join(readOptionalString(body, "parentPath") ?? "", readString(body, "name")), true);
-      const entry = createProjectEntry(project.path, readOptionalString(body, "parentPath") ?? "", readString(body, "name"), type);
+      const name=readString(body,"name");if(!name.trim()||/[\\/\x00-\x1f<>:"|?*]/.test(name)||[".",".."].includes(name))throw new Error("文件名称无效");
+      const path=join(readOptionalString(body,"parentPath")??"",name);
+      await files.request(type==="folder"?{action:"mkdir",path}:{action:"commit",path,text:""});
+      const entry = projectFileFromPath(project.path,resolveExistingProjectPath(project.path,path));
       sendJson(response, 200, { entry, reloaded: await notifyChanges(project, [entry.path]) });
     } catch (error) {
       sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
@@ -81,14 +99,9 @@ export async function handleFileApi(options: {
     const body = await readJsonBody(request);
     try {
       const sourcePath = readString(body, "sourcePath");
-      await access(sourcePath, true, true);
-      await access(join(readOptionalString(body, "targetDirectoryPath") ?? "", readOptionalString(body, "name") ?? basename(sourcePath)), true);
-      const entry = moveProjectEntry(
-          project.path,
-          sourcePath,
-          readOptionalString(body, "targetDirectoryPath") ?? "",
-          readOptionalString(body, "name")
-        );
+      const destination=readOptionalString(body,"targetDirectoryPath")??"",name=readOptionalString(body,"name");
+      await files.request({action:"move",path:sourcePath,destination,name});
+      const entry=projectFileFromPath(project.path,resolveExistingProjectPath(project.path,join(destination,name??basename(sourcePath))));
       sendJson(response, 200, { entry, reloaded: await notifyChanges(project, [sourcePath, entry.path]) });
     } catch (error) {
       sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
@@ -101,15 +114,13 @@ export async function handleFileApi(options: {
     try {
       const action = readString(body, "action");
       const paths = readStringArray(body, "paths");
-      for (const path of paths) {
-        await access(path, true, true);
-        if (action === "move") await access(join(readOptionalString(body, "targetDirectoryPath") ?? "", basename(path)), true);
-      }
       if (action === "delete") {
-        const deleted = deleteProjectEntries(project.path, paths);
-        sendJson(response, 200, { action, paths: deleted, reloaded: await notifyChanges(project, paths) });
+        await files.request({action:"delete",paths});
+        sendJson(response, 200, { action, paths, reloaded: await notifyChanges(project, paths) });
       } else if (action === "move") {
-        const entries = moveProjectEntries(project.path, paths, readOptionalString(body, "targetDirectoryPath") ?? "");
+        const destination=readOptionalString(body,"targetDirectoryPath")??"";
+        await files.request({action:"move",paths,destination});
+        const entries=paths.map(path=>projectFileFromPath(project.path,resolveExistingProjectPath(project.path,join(destination,basename(path)))));
         sendJson(response, 200, { action, entries, reloaded: await notifyChanges(project, [...paths, ...entries.map(entry => entry.path)]) });
       } else {
         sendJson(response, 400, { error: "Invalid project batch action" });
@@ -122,7 +133,7 @@ export async function handleFileApi(options: {
 
   if (operation === "preview" && request.method === "GET") {
     await access(url.searchParams.get("path") ?? "");
-    sendJson(response, 200, await readFilePreview(project.path, url.searchParams.get("path") ?? ""));
+    sendJson(response, 200, await preview(url.searchParams.get("path") ?? ""));
     return true;
   }
 
@@ -140,8 +151,7 @@ export async function handleFileApi(options: {
   if (operation === "delete" && request.method === "POST") {
     const body = await readJsonBody(request);
     try {
-      await access(readString(body, "path"), true, true);
-      deleteProjectEntry(project.path, readString(body, "path"));
+      await files.request({action:"delete",path:readString(body,"path")});
       await notifyChanges(project, [readString(body, "path")]);
     } catch (error) {
       sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
@@ -156,8 +166,7 @@ export async function handleFileApi(options: {
     const relativePath = readString(body, "path");
     const shouldReload = shouldReloadAfterProjectTextFileSave(relativePath);
     try {
-      await access(relativePath, true);
-      saveProjectTextFile(project.path, relativePath, readString(body, "content"), readOptionalString(body, "expectedRevision"));
+      await saveProjectTextFile(project.path, relativePath, readString(body, "content"), readOptionalString(body, "expectedRevision"),files);
     } catch (error) {
       sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
       return true;
@@ -168,14 +177,14 @@ export async function handleFileApi(options: {
     options.onFilesChanged?.();
     sendJson(response, 200, {
       success: true,
-      preview: await readFilePreview(project.path, relativePath),
+      preview: await preview(relativePath),
       reloaded: shouldReload
     });
     return true;
   }
 
   if (operation === "upload" && request.method === "POST") {
-    await handleUploadRequest(request, response, url, project, options.onProjectFilesChanged, access);
+    await handleUploadRequest(request, response, url, project, files, options.onProjectFilesChanged);
     options.onFilesChanged?.();
     return true;
   }
@@ -190,23 +199,18 @@ type UploadRequestPayload = {
   data: Buffer;
 };
 
-async function handleUploadRequest(request: IncomingMessage, response: ServerResponse, url: URL, project: UiProject, onProjectFilesChanged?: (project: UiProject) => Promise<void>, access: FileAccess = async () => {}): Promise<void> {
+async function handleUploadRequest(request: IncomingMessage, response: ServerResponse, url: URL, project: UiProject, files:PinoryHostApi["files"],onProjectFilesChanged?: (project: UiProject) => Promise<void>): Promise<void> {
   const payload = await readUploadRequestPayload(request, url);
 
   const name = sanitizeUploadName(payload.name);
   const mimeType = payload.mimeType ?? contentType(name);
-  await access(payload.directory ?? "Attachments", true);
-  const uploadDir = payload.directory !== undefined
-    ? resolveExistingProjectPath(project.path, payload.directory)
-    : ensureProjectDirectory(project.path, "Attachments");
-  if (payload.directory === undefined) mkdirSync(uploadDir, { recursive: true });
+  if(payload.directory===undefined&&!existsSync(join(project.path,"Attachments")))await files.request({action:"mkdir",path:"Attachments"});
+  const uploadDir=resolveExistingProjectPath(project.path,payload.directory??"Attachments");
   if (!statSync(uploadDir).isDirectory()) throw new Error("Upload target is not a directory");
   assertProjectPathWritable(project.path, uploadDir);
-  mkdirSync(uploadDir, { recursive: true });
   const fileName = getAvailableUploadName(uploadDir, name);
   const filePath = join(uploadDir, fileName);
-  await access(filePath, true);
-  writeFileSync(filePath, payload.data, { flag: "wx" });
+  await files.request({action:"commit",path:filePath,contentBase64:payload.data.toString("base64")});
   const relativePath = fileReference(project.path, filePath);
   const reloaded = shouldReloadAfterProjectTextFileSave(relativePath);
   if (reloaded) await onProjectFilesChanged?.(project);
@@ -507,7 +511,7 @@ function isTextPreviewPath(filePath: string): boolean {
   return Boolean(previewLanguages[ext]) || base === "dockerfile" || base.startsWith("dockerfile.") || base === "makefile" || base === "gnumakefile" || base === ".env" || base.startsWith(".env.");
 }
 
-export function saveProjectTextFile(projectDir: string, relativePath: string, content: string, expectedRevision?: string): void {
+export async function saveProjectTextFile(projectDir: string, relativePath: string, content: string, expectedRevision: string|undefined,files:PinoryHostApi["files"]): Promise<void> {
   const filePath = resolveProjectFilePath(projectDir, relativePath);
   assertProjectPathWritable(projectDir, filePath);
   if (!existsSync(filePath)) {
@@ -524,7 +528,7 @@ export function saveProjectTextFile(projectDir: string, relativePath: string, co
   }
   const bytes = Buffer.from(content, "utf8");
   if (bytes.length > textPreviewMaxBytes) throw new Error("编辑内容超过 256 KB，请使用支持更大文件的编辑器；当前草稿已保留");
-  replaceFileAtomic(filePath, bytes, expectedRevision);
+  await files.request({action:"commit",path:filePath,text:content,expectedVersion:expectedRevision});
 }
 
 function shouldReloadAfterProjectTextFileSave(relativePath: string): boolean {

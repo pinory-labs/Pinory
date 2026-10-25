@@ -14,7 +14,7 @@ import { builtinChain, isBundledInstallation, markBuiltin } from "./builtin-trus
 import { getRunnerCapabilities, resolveBackend, RunnerUnavailableError, type RunnerBackend } from "./security/runner.ts";
 import { discoverExtensionResources, extensionConfigState } from "./extension-discovery.ts";
 import { createExtensionDataDirectories } from "./extension-data-context.ts";
-import { agentDir, globalModelsFile, resourceExtensionsDir } from "./paths.ts";
+import { agentDir, globalModelsFile } from "./paths.ts";
 import { readProjectRuntimeSettings } from "./project-settings.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
 import { withLifecycleDeadline } from "./extension-lifecycle-timeout.ts";
@@ -28,7 +28,7 @@ const moduleOwners = new Map<string, number>();
 const stopping = new Map<Slot, Promise<void>>();
 const moduleIdleMs = 60_000;
 const maxIdleModules = 8;
-const locks = new Set<string>();
+const locks = new Map<string, Promise<void>>();
 const reloadContext = new AsyncLocalStorage<string>();
 export type ModuleOperation = { projectDir: string; packagePath: string; extensionId: string; extensionKind: ExtensionKind; entry: string; handler: string; mode: "mcp" | "json" | "http"; apiId?: string; backend?: boolean; sharedBackground?: boolean; context: SecurityExecutionContext; boundary?: { dataScopes?: Array<"project" | "global" | "system"> }; onResourcesChanged?: () => Promise<void> };
 
@@ -257,6 +257,10 @@ function runtime(operation: ModuleOperation): Slot {
 async function prepare(operation: ModuleOperation, url: string, streaming: boolean) {
   operation.context.signal?.throwIfAborted();
   await waitForRetirement(operation.projectDir, operation.packagePath);
+  // Wait before dispatch, so a peer view can keep operating through a package
+  // restart without retrying a write whose result might already be committed.
+  while (locks.has(pathKey(operation.packagePath)) && reloadContext.getStore() !== pathKey(operation.packagePath))
+    await waitForExtensionReload(operation.packagePath, operation.context.signal);
   operation.context.signal?.throwIfAborted();
   const slot = runtime(operation);
   const resource = discoverExtensionResources({cwd:operation.projectDir,agentDir,kind:operation.extensionKind}).find(item=>item.manifest.id===operation.extensionId);
@@ -283,7 +287,7 @@ async function prepare(operation: ModuleOperation, url: string, streaming: boole
     const resource = slot.sharedBackground ? discoverExtensionResources({ cwd: operation.projectDir, agentDir, kind: operation.extensionKind }).find(item => pathKey(item.path) === pathKey(operation.packagePath)) : undefined;
     const binding = resource ? { projectDir: operation.projectDir, pluginId: operation.extensionId, pluginPath: operation.packagePath, resource,
       config: extensionConfigState(operation.projectDir, agentDir, resource), data: createExtensionDataDirectories({ ...operation }),
-      hostPaths: { agentDir, globalModelsFile, resourceExtensionsDir } } : undefined;
+      hostPaths: { agentDir, globalModelsFile } } : undefined;
     await worker.rpc.call("extension.prepare", { id, operation: { mode: operation.mode, entry: packageRelativeEntry(operation.packagePath, operation.entry), handler: operation.handler, apiId: operation.apiId, backend: operation.backend, context, url, binding } }, { signal: operation.context.signal, timeoutMs: operation.backend ? null : undefined });
     return { slot, worker, id, completed };
   } catch (error) { void cancelOperation(slot, id); throw error; }
@@ -400,20 +404,40 @@ export async function callExtensionModuleJson(operation: ModuleOperation, body: 
 
 export function extensionModuleStatus(packagePath: string) {
   const selected = [...slots.values()].filter(slot => slot.path === pathKey(packagePath));
-  return { busy: selected.some(slot => [...slot.calls.values()].some(call => !call.streaming)),
+  return { busy: selected.some(slot => slot.preparing > 0 || [...slot.calls.values()].some(call => !call.streaming)),
     retiring: [...stopping.keys()].filter(slot => slot.path === pathKey(packagePath)).length,
     instances: selected.map(slot => ({ id: slot.id, revision: slot.revision,
     active: [...slot.calls.values()].filter(call => !call.streaming).length, streaming: [...slot.calls.values()].filter(call => call.streaming).length,
     backgroundContexts: slot.services.size, views: owners(slot), preparing: slot.preparing, idleSince: slot.idleSince })) };
 }
+/** Pause before dispatch; callers do not replay operations after a restart. */
+export async function waitForExtensionReload(packagePath: string, signal?: AbortSignal): Promise<void> {
+  const key = pathKey(packagePath);
+  if (reloadContext.getStore() === key) return;
+  while (locks.has(key)) {
+    signal?.throwIfAborted();
+    const pending = locks.get(key)!;
+    if (!signal) { await pending; continue; }
+    await new Promise<void>((resolve, reject) => {
+      const abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+      pending.then(resolve).finally(() => signal.removeEventListener("abort", abort));
+    });
+  }
+  signal?.throwIfAborted();
+}
 /** Atomically exclude new operations while the shared lifecycle coordinator restarts a package. */
 export async function withExtensionReloadLock<T>(packagePath: string, reload: () => Promise<T>): Promise<T> {
   const key = pathKey(packagePath); if (locks.has(key)) throw new Error("扩展正在重载");
-  locks.add(key);
+  let release!: () => void;
+  locks.set(key, new Promise<void>(resolve => { release = resolve; }));
   try { if (extensionModuleStatus(packagePath).busy) throw new Error("扩展有正在执行的请求，请完成后再重载"); return await reloadContext.run(key, reload); }
-  finally { locks.delete(key); }
+  finally { locks.delete(key); release(); }
 }
-export async function disposeExtensionModules(packagePath?: string): Promise<void> {
-  const selected = [...slots.entries()].filter(([, slot]) => !packagePath || slot.path === pathKey(packagePath));
-  await Promise.all([...selected.map(([, slot]) => retire(slot)), ...[...stopping].filter(([slot]) => !packagePath || slot.path === pathKey(packagePath)).map(([, task]) => task)]);
+export async function disposeExtensionModules(packagePath?: string, projectDir?: string): Promise<void> {
+  // Shared scheduled workers are released through their project service leases.
+  const matches = (slot: Slot) => (!packagePath || slot.path === pathKey(packagePath))
+    && (!projectDir || !slot.sharedBackground && pathKey(slot.projectDir) === pathKey(projectDir));
+  const selected = [...slots.entries()].filter(([, slot]) => matches(slot));
+  await Promise.all([...selected.map(([, slot]) => retire(slot)), ...[...stopping].filter(([slot]) => matches(slot)).map(([, task]) => task)]);
 }

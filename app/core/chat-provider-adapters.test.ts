@@ -169,12 +169,13 @@ test('refreshing metadata does not resurrect removed models from previous adapte
   assert.equal(runtime.getModel('fixture', 'new')?.id, 'new');
 });
 
-test('legacy input limits migrate separately from the native physical context window', async () => {
+test('native physical windows never implicitly enable an input budget', async () => {
   writeFileSync(modelsFile, JSON.stringify({ providers: { fixture: { api: 'openai-responses', baseUrl: 'https://fixture.invalid/v1', apiKey: 'fixture',
     models: [{ id: 'gpt-5.4', contextWindow: 272000 }] } } }));
   const provider = readModelsConfig().providers.find(p => p.name === 'fixture')!;
-  assert.equal(provider.models[0]!.inputTokenLimit, 272000);
-  assert.equal(provider.models[0]!.contextWindow, null);
+  assert.equal(provider.models[0]!.inputTokenLimit, null);
+  assert.equal(provider.models[0]!.contextWindow, 272000);
+  provider.models[0]!.inputTokenLimit = 272000;
   provider.models[0]!.contextWindow = 900000;
   saveProviderConfig(provider);
   const saved = JSON.parse(readFileSync(modelsFile, 'utf8'));

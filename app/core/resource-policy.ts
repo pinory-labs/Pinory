@@ -25,6 +25,8 @@ import { getSecurityRuntime } from "./security/runtime.ts";
 import { governedCodemodeExtension } from "./governed-codemode.ts";
 import { findProjectNameByPath } from "./project-store.ts";
 import { agentToolPolicy } from "./agent-tool-policy.ts";
+import { promptFileNames } from "../shared/prompt-settings.ts";
+import { pathKey } from "./path-utils.ts";
 
 type ResourceLoaderOptions = NonNullable<CreateAgentSessionServicesOptions["resourceLoaderOptions"]>;
 type AgentsFilesOverride = NonNullable<ResourceLoaderOptions["agentsFilesOverride"]>;
@@ -35,11 +37,9 @@ interface PinoryResourceSettings {
   themes?: string[];
 }
 
-const systemPromptNames = ["SYSTEM.md", "system.md"];
-const appendSystemPromptNames = ["APPEND_SYSTEM.md", "append_system.md"];
-const agentsFileNames = ["AGENTS.md", "agents.md"];
-const identityStartMarker = "<!-- PINORY_ASSISTANT_IDENTITY_START -->";
-const identityEndMarker = "<!-- PINORY_ASSISTANT_IDENTITY_END -->";
+const systemPromptNames = promptFileNames.system;
+const appendSystemPromptNames = promptFileNames.append;
+const agentsFileNames = promptFileNames.agents;
 const windowsAbsolutePathPattern = /^[A-Za-z]:[\\/]/;
 
 export async function createPinoryResourceOptions(options: {
@@ -83,6 +83,7 @@ export async function createPinoryResourceOptions(options: {
   // Host-owned factories share native modules and avoid Jiti's cold loader cost.
   const extensionFactories: NonNullable<ResourceLoaderOptions["extensionFactories"]> = [
     { name: "pinory-agent-tool-policy", factory: agentToolPolicy },
+    { name: "pinory-collaboration", factory: (await import("./pi-extensions/collaboration/index.ts")).default },
     { name: "pinory-app-interaction", factory: (await import("./pi-extensions/app-interaction/index.ts")).default },
     { name: "pinory-compaction", factory: (await import("./pi-extensions/compaction/index.ts")).default },
     { name: "pinory-media-references", factory: (await import("./pi-extensions/media-references/index.ts")).default },
@@ -97,8 +98,9 @@ export async function createPinoryResourceOptions(options: {
   });
   // This factory also carries the execution policy for unrestricted projects;
   // the directory-specific checks remain conditional inside the extension.
+  const { default: directoryGuard } = await import("./pi-extensions/directory-guard/index.ts");
   extensionFactories.push({
-    name: "pinory-directory-guard", factory: (await import("./pi-extensions/directory-guard/index.ts")).default
+    name: "pinory-directory-guard", factory: pi => directoryGuard(pi, { agentDir: options.agentDir })
   });
   if (readProjectRuntimeSettings(options.cwd).codemodeEnabled) extensionFactories.push(governedCodemodeExtension);
 
@@ -146,11 +148,11 @@ async function collectEnabledExtensionPaths(
 }
 
 function buildSystemPrompt(cwd: string, agentDir: string): string | undefined {
-  return joinPromptSections(readPromptSections([
-    findExistingFile(resourcePromptsDir, systemPromptNames),
+  return readPromptSections([
+    findExistingFile(join(cwd, ".pi"), systemPromptNames),
     findExistingFile(agentDir, systemPromptNames) ?? globalSystemPromptFile,
-    findExistingFile(join(cwd, ".pi"), systemPromptNames)
-  ]));
+    findExistingFile(resourcePromptsDir, systemPromptNames)
+  ])[0];
 }
 
 function buildAppendSystemPrompt(cwd: string, agentDir: string): string[] {
@@ -158,7 +160,7 @@ function buildAppendSystemPrompt(cwd: string, agentDir: string): string[] {
     findExistingFile(resourcePromptsDir, appendSystemPromptNames),
     findExistingFile(agentDir, appendSystemPromptNames) ?? globalAppendSystemPromptFile,
     findExistingFile(join(cwd, ".pi"), appendSystemPromptNames)
-  ]).map(stripLegacyIdentityBlock).filter((section) => section.trim().length > 0);
+  ]).filter((section) => section.trim().length > 0);
   const docsReadmePrompt = buildDocsReadmePrompt();
   const agentSections = buildAgentsPromptSections(cwd, agentDir);
   const assistantIdentity = buildAssistantIdentity(cwd);
@@ -181,11 +183,11 @@ function buildAgentsPromptSections(cwd: string, agentDir: string): string[] {
   const configuredSections = readPromptSections([
     findExistingFile(agentDir, agentsFileNames),
     findExistingFile(join(cwd, ".pi"), agentsFileNames)
-  ]).map(stripLegacyIdentityBlock).filter((section) => section.trim().length > 0);
+  ]).filter((section) => section.trim().length > 0);
   if (configuredSections.length > 0) return configuredSections;
   return readPromptSections([
     findExistingFile(resourcePromptsDir, agentsFileNames)
-  ]).map(stripLegacyIdentityBlock).filter((section) => section.trim().length > 0);
+  ]).filter((section) => section.trim().length > 0);
 }
 
 function buildAssistantIdentity(cwd: string): string | undefined {
@@ -245,7 +247,7 @@ function readStringArray(record: Record<string, unknown>, key: string): string[]
   return value.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
 }
 
-function findExistingFile(dir: string, names: string[]): string | undefined {
+function findExistingFile(dir: string, names: readonly string[]): string | undefined {
   for (const name of names) {
     const filePath = join(dir, name);
     if (existsSync(filePath)) return filePath;
@@ -268,11 +270,6 @@ function readPromptSections(files: Array<string | undefined>): string[] {
   return sections;
 }
 
-function joinPromptSections(sections: string[]): string | undefined {
-  if (sections.length === 0) return undefined;
-  return sections.join("\n\n");
-}
-
 function readTextFile(filePath: string): string | undefined {
   try {
     if (!existsSync(filePath)) return undefined;
@@ -283,20 +280,11 @@ function readTextFile(filePath: string): string | undefined {
   }
 }
 
-function stripLegacyIdentityBlock(content: string): string {
-  const markerPattern = new RegExp(`${escapeRegExp(identityStartMarker)}[\\s\\S]*?${escapeRegExp(identityEndMarker)}`, "g");
-  return content.replace(markerPattern, "").trim();
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function dedupePaths(paths: string[]): string[] {
   const result: string[] = [];
   const seen = new Set<string>();
   for (const path of paths) {
-    const key = resolveResourcePath(path, projectRoot).toLowerCase();
+    const key = pathKey(resolveResourcePath(path, projectRoot));
     if (seen.has(key)) continue;
     seen.add(key);
     result.push(path);

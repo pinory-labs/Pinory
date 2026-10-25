@@ -45,7 +45,7 @@ export function listProjectDirectory(
   const offset = clampInteger(options.cursor, 0, Number.MAX_SAFE_INTEGER, 0);
   const limit = clampInteger(options.limit, 1, maximumDirectoryPageSize, defaultDirectoryPageSize);
   const entries = readdirSync(directory, { withFileTypes: true })
-    .filter((entry) => showHidden || !isHiddenEntry(entry.name) || (normalizedPath === "" && entry.name === ".pi"))
+    .filter((entry) => !entry.isSymbolicLink() && ![".pi", ".git"].includes(entry.name.toLowerCase()) && (showHidden || !isHiddenEntry(entry.name)))
     .sort(compareDirectoryEntries);
   const page = entries.slice(offset, offset + limit).map((entry) => projectFileFromEntry(projectDir, directory, entry));
   const nextOffset = offset + page.length;
@@ -265,7 +265,7 @@ function projectFileFromEntry(projectDir: string, directory: string, entry: Dire
   };
 }
 
-function projectFileFromPath(projectDir: string, path: string): UiProjectFile {
+export function projectFileFromPath(projectDir: string, path: string): UiProjectFile {
   const parent = dirname(path);
   const entry = readdirSync(parent, { withFileTypes: true }).find((candidate) => candidate.name === basename(path));
   if (!entry) throw new Error("Path does not exist");

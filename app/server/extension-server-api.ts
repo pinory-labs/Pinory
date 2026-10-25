@@ -6,7 +6,7 @@ import { resolveExtensionRuntimeEntry } from "../core/extension-assets.ts";
 import { currentSecurityContext, withSecurityContext, type SecurityExecutionContext } from "../core/security/context.ts";
 import type { ExtensionDataScope } from "../shared/extension-scope.ts";
 import { callExtensionModuleJson, forwardExtensionHttp, disposeExtensionModules } from "../core/extension-module-host.ts";
-import { discoverExtensionResources } from "../core/extension-discovery.ts";
+import { discoverExtensionResources, extensionUnavailableError } from "../core/extension-discovery.ts";
 import type { JsonValue } from "../core/types.ts";
 
 export async function callExtensionServerApi(options: {
@@ -88,14 +88,14 @@ function serverApiExecutionContext(options: {
 }
 
 function findExtensionServerApi(projectDir: string, id: string, apiId: string, kind: "app" | "plugin") {
-  const resource = discoverExtensionResources({ cwd: projectDir, agentDir, kind, includeDisabled: true }).find(item => item.manifest.id === id);
-  if (!resource || !resource.enabled || resource.error) throw new Error("Extension unavailable" + ': ' + kind + ':' + id);
+  const resource = discoverExtensionResources({ cwd: projectDir, agentDir, kind, includeDisabled: true, tolerateInvalid: true }).find(item => item.manifest.id === id);
+  if (!resource || !resource.enabled || resource.error) throw extensionUnavailableError(kind, id, resource);
   const manifest = resource.manifest;
   const api = manifest.serverApis[apiId];
   if (!api) throw new Error('Extension server API not found: ' + kind + ':' + id + '.' + apiId);
   return { api, packagePath: resource.path, extensionName: manifest.name, dataScopes: manifest.dataScopes, installationScope: resource.scope, entryPath: resolveExtensionRuntimeEntry(resource.path, api.entry).entryPath };
 }
 
-export async function invalidateExtensionServerApiModules(extensionPath: string): Promise<void> {
-  await disposeExtensionModules(extensionPath);
+export async function invalidateExtensionServerApiModules(extensionPath: string, projectDir?: string): Promise<void> {
+  await disposeExtensionModules(extensionPath, projectDir);
 }

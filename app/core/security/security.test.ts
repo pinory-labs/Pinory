@@ -10,7 +10,7 @@ import { createDefaultSecurityPolicy, evaluateCapabilityRequest, mergeConstraint
 import { ExecutionRunner, RunnerUnavailableError, getRunnerCapabilities } from "./runner.ts";
 import { createJsonGrantStore } from "./store.ts";
 import { RunnerPiStdioTransport } from "./stdio-transport.ts";
-import { createJsonlAuditSink } from "./audit.ts";
+import { createJsonlAuditSink, flushSecurityAuditLogs } from "./audit.ts";
 import { principalFingerprint, resourceFingerprint } from "./resources.ts";
 import { createPinoryEnvironment } from "../runtime-env.ts";
 import { runtimeGitDir } from "../paths.ts";
@@ -237,8 +237,8 @@ test("approval queue converts a user approval into a scoped grant", async () => 
 
 function taskRequest(taskId: string, kind: "app" | "plugin" = "app") {
   return request({
-    capability: "task.run",
-    operation: "task.run",
+    capability: "agent.invoke",
+    operation: "agent.start",
     source: kind,
     resource: { kind: "task", task: taskId },
     principal: createSystemPrincipal({
@@ -251,18 +251,19 @@ function taskRequest(taskId: string, kind: "app" | "plugin" = "app") {
 }
 
 for (const kind of ["app", "plugin"] as const) {
-  for (const capability of ["task.run", "task.schedule"] as const) {
-    test(`${kind} project ${capability} approval covers new tasks and survives restart`, async () => {
+  for (const operation of ["agent.start", "ai.generate"] as const) {
+    const capability = "agent.invoke" as const;
+    test(`${kind} project ${operation} approval covers new tasks and survives restart`, async () => {
       const root = mkdtempSync(join(tmpdir(), "pinory-task-grant-"));
       try {
         const store = createJsonGrantStore(join(root, "grants.json"));
         const broker = new CapabilityBroker({ grantStore: store });
         const queue = new ApprovalQueue(broker, 5000);
-        const first = { ...taskRequest("first", kind), capability, operation: capability };
+        const first = { ...taskRequest("first", kind), capability, operation };
         const pending = queue.request(first);
         queue.approve(queue.list()[0].id, "project");
         assert.equal((await pending).effect, "allow");
-        assert.equal(broker.listGrants()[0].category, "tasks");
+        assert.equal(broker.listGrants()[0].category, "agent-use");
         assert.equal(broker.listGrants()[0].owner?.id, "scheduler");
         const second = { ...taskRequest("second", kind), capability, operation: capability, summary: "A different task prompt",
           principal: { ...taskRequest("second", kind).principal, sessionId: "session-b",
@@ -298,7 +299,7 @@ test("remembered approval binds the owner, category and project rather than tran
   for (const changed of [
     { ...second, source: "plugin" },
     { ...second, principal: { ...second.principal, chain: [{ kind: "app" as const, id: "scheduler", version: "2" }] } },
-    { ...second, capability: "task.schedule" as const, operation: "task.schedule" },
+    { ...second, operation: "ai.generate" },
     { ...second, constraints: { ...second.constraints, runner: "isolated-strict" as const } }
   ]) {
     const result = broker.authorize(changed);
@@ -307,7 +308,7 @@ test("remembered approval binds the owner, category and project rather than tran
   }
   assert.equal(broker.authorize({ ...second, capability: "net.connect", resource: { kind: "network", host: "example.test" } }).effect, "ask");
   const denied = broker.getPolicy();
-  denied.hardDeny.push("task.run");
+  denied.hardDeny.push("agent.invoke");
   broker.setPolicy(denied);
   assert.equal(broker.authorize(second).effect, "deny");
 });
@@ -407,7 +408,7 @@ test("complete trust bypasses all approval policies but preserves execution boun
     policy.rules = [{ id: "blocked", effect: "deny", capability }];
     broker.setPolicy(policy);
     const result = broker.authorize(req);
-    assert.equal(result.effect, "allow", capability);
+    assert.equal(result.effect, policy.hardDeny?.includes(capability) ? "deny" : "allow", capability);
     assert.equal(result.snapshot.effectiveConstraints.runner, "isolated-strict");
     assert.equal(result.snapshot.effectiveConstraints.network, "deny");
   }
@@ -554,15 +555,17 @@ test("temporary approvals stay in memory while project grants survive restart", 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("audit sink recovers after its directory is removed", () => {
+test("audit sink recovers after its directory is removed", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-audit-recovery-"));
   const directory = join(root, "logs");
   const file = join(directory, "audit.jsonl");
   try {
     const broker = new CapabilityBroker({ audit: createJsonlAuditSink(file) });
     broker.authorize(request());
+    await flushSecurityAuditLogs();
     rmSync(directory, { recursive: true, force: true });
     broker.authorize(request());
+    await flushSecurityAuditLogs();
     assert.equal(readFileSync(file, "utf8").trim().split("\n").length, 2);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

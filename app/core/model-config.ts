@@ -754,8 +754,6 @@ function toUiProvider(providerName: string, providerConfig: StoredProviderConfig
       const visionMode = preferences?.[model.id]?.visionMode ?? (model.input === undefined ? 'auto' : model.input.includes('image') ? 'supported' : 'unsupported');
       const reasoning = resolveCapability(reasoningMode, catalog?.reasoning) === true;
       const vision = resolveCapability(visionMode, catalog?.vision) === true;
-      const override = providerConfig.modelOverrides?.[model.id];
-      const legacyOverrideLimit = isRecord(override) ? readOptionalNumber(override.contextWindow) : undefined;
       return {
       id: model.id,
       name: model.name ?? "",
@@ -770,12 +768,8 @@ function toUiProvider(providerName: string, providerConfig: StoredProviderConfig
       strictTools: resolveModelStrictToolSupport(model.api ?? providerConfig.api, model.compat, providerConfig.compat),
       input: vision ? ['text', 'image'] : ['text'],
       cost: readUiModelCost(model.cost),
-      // Older UI versions stored the input budget in Pi's physical window field.
-      // Read it as a budget until saved; an explicit null marks the new format.
-      inputTokenLimit: Object.hasOwn(preferences?.[model.id] ?? {}, 'inputTokenLimit')
-        ? preferences?.[model.id]?.inputTokenLimit ?? null
-        : legacyOverrideLimit ?? model.contextWindow ?? null,
-      contextWindow: Object.hasOwn(preferences?.[model.id] ?? {}, 'inputTokenLimit') ? model.contextWindow ?? null : null,
+      inputTokenLimit: preferences?.[model.id]?.inputTokenLimit ?? null,
+      contextWindow: model.contextWindow ?? null,
       maxTokens: model.maxTokens ?? null
     }; })
   };

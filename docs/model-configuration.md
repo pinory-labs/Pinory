@@ -41,3 +41,9 @@
 `POST /api/models-config/fetch` 返回 `models`、可选能力资料、`catalogSource`、`fetchedAt` 和可选 `warning`。`POST /api/models-config/test` 接收 `testKind: "generation" | "tools"`，默认文字测试，返回测试类型和时间。
 
 隔离浏览器检查使用 `tests/verification/verify-model-settings.mjs`，先构建前后端再运行。上游为 localhost 模拟服务，浏览器禁止访问其它地址，可通过 `PINORY_CHROME_PATH` 指定 Chrome，通过 `PINORY_SCREENSHOT_DIR` 输出截图。
+
+## 输入预算与物理窗口
+
+聊天模型的 contextWindow 始终表示模型物理上下文窗口，包含输入和输出。用户输入上限独立保存在 pinory.chatModelPreferences[provider][model].inputTokenLimit；留空不会因为模型有物理窗口而自动开启预算。导入原生 Pi 模型配置遵守相同口径。
+
+设置输入上限后，支持的供应商计数接口在每个不同请求生成前统计完整输入；完全相同的请求短期复用计数。接口临时失败时短暂退避，使用默认估算和预留，计数来源在模型设置中显示。退避结束后由下一次真实请求尝试恢复，不在后台请求模型。接口不可用时，估算不能承诺绝不跨计费档位。用户取消不进入故障退避。

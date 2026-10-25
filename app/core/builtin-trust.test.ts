@@ -39,7 +39,7 @@ test("genuine bundled operations skip manual approval, while shadows and inherit
   writeFileSync(join(installation, "plugin.json"), JSON.stringify({ id: "pinory-memory" }));
   const shadow = bound()(markBuiltin(request)); const rejected = assert.rejects(shadow);
   assert.equal(runtime.approvals.list().length, 1); runtime.approvals.deny(runtime.approvals.list()[0]!.id); await rejected;
-  await assert.rejects(bound()({ ...request, capability: "file-write", resourceKind: "path", resource: join(projectDir, "..", "outside.txt") }), /目录/);
+  await assert.rejects(bound()({ ...request, capability: "file-write", resourceKind: "path", resource: join(projectDir, "..", "outside.txt") }), /范围/);
 });
 
 test("builtin trust retains project and strict isolation boundaries", () => {

@@ -1,9 +1,8 @@
 <template>
   <div ref="strip" class="horizontal-tool-strip" role="group" :aria-label="label">
     <button
-      v-if="overflowing"
+      v-if="overflowing && canScrollLeft"
       class="tool-strip-arrow"
-      :class="{ hidden: !canScrollLeft }"
       type="button"
       aria-label="向左滚动工具栏"
       title="向左滚动"
@@ -16,9 +15,8 @@
       <div ref="content" class="tool-strip-content"><slot /></div>
     </div>
     <button
-      v-if="overflowing"
+      v-if="overflowing && canScrollRight"
       class="tool-strip-arrow"
-      :class="{ hidden: !canScrollRight }"
       type="button"
       aria-label="向右滚动工具栏"
       title="向右滚动"
@@ -83,7 +81,6 @@ onBeforeUnmount(() => observer?.disconnect());
 .tool-strip-content { display: flex; align-items: center; gap: 4px; width: max-content; }
 .tool-strip-content :deep(> *) { flex: 0 0 auto; }
 .tool-strip-arrow { display: flex; flex: 0 0 18px; align-items: center; justify-content: center; width: 18px; height: 28px; padding: 0; border-radius: 4px; color: var(--ui-text-muted); background: transparent; }
-.tool-strip-arrow.hidden { visibility: hidden; }
 .tool-strip-arrow:hover { color: var(--ui-text); background: var(--ui-hover); }
 .tool-strip-arrow:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -2px; }
 .tool-strip-arrow svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }

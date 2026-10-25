@@ -8,6 +8,13 @@ import type { ExtensionInstallationScope } from "../shared/extension-scope.ts";
 
 export type ExtensionResource = { kind: ExtensionKind; path: string; scope: ExtensionInstallationScope; enabled: boolean; manifest: UiExtensionManifest; error?: string };
 
+/** Keep discovery failures actionable instead of collapsing missing, invalid
+ * and disabled installations into the same opaque transport error. */
+export function extensionUnavailableError(kind: ExtensionKind, id: string, resource?: ExtensionResource): Error {
+  const reason = !resource ? "未找到扩展安装" : resource.error ? `安装无效：${resource.error}` : "当前项目未启用，请在扩展设置中启用并保存";
+  return new Error(`Extension unavailable: ${kind}:${id}；${reason}${resource ? `（${resource.path}）` : ""}`);
+}
+
 export function discoverExtensionResources(options: { cwd: string; agentDir: string; kind?: ExtensionKind; includeDisabled?: boolean; tolerateInvalid?: boolean }): ExtensionResource[] {
   // Runtime lookups already know their kind; avoid loading unrelated package manifests.
   const plugins = options.kind === "app" ? [] : discoverPluginResourcesWithManifests(options)

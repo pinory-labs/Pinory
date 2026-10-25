@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import directoryGuard from "./index.ts";
@@ -15,7 +16,6 @@ test("manual file approval works even when project directory restriction is disa
     writeProjectRuntimeSettings(root, { approvalMode: "manual", directoryRestriction: "unrestricted" });
     directoryGuard({ on(type: string, handler: (event: unknown, ctx: unknown) => unknown) { handlers.set(type, handler); } } as unknown as ExtensionAPI);
     const ctx = { cwd: root, sessionManager: { getSessionId: () => "file-approval-session" } };
-    await handlers.get("session_start")!({}, ctx);
     const runtime = getSecurityRuntime(root);
     const pending = handlers.get("tool_call")!({ type: "tool_call", toolName: "write", toolCallId: "write-fixture",
       input: { path: "example.txt", content: "hello" } }, ctx);
@@ -34,4 +34,19 @@ test("manual file approval works even when project directory restriction is disa
     clearSecurityRuntime(root);
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("native path expansion is checked against the actual file for all file tools", async t => {
+  const home = mkdtempSync(join(tmpdir(), "pinory-native-paths-")), cwd = join(home, "project");
+  t.after(() => { clearSecurityRuntime(cwd); rmSync(home, { recursive: true, force: true }); });
+  writeProjectRuntimeSettings(cwd, { directoryRestriction: "project" });
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => any>();
+  directoryGuard({ on(type: string, handler: (event: unknown, ctx: unknown) => any) { handlers.set(type, handler); } } as unknown as ExtensionAPI);
+  const ctx = { cwd, sessionManager: { getSessionId: () => "native-paths", getBranch: () => [] } };
+  for (const toolName of ["read", "write", "edit", "grep", "find", "ls"])
+    for (const path of ["@" + join(home, "outside.txt"), pathToFileURL(join(home, "outside.txt")).href, "~/pinory-outside-file.txt"]) {
+      const result = await handlers.get("tool_call")!({ type: "tool_call", toolName, toolCallId: toolName, input: { path } }, ctx);
+      assert.equal(result?.block, true, `${toolName}: ${path}`);
+      assert.match(result.reason, /文件范围|项目/);
+    }
 });

@@ -14,6 +14,7 @@ This directory contains the public product and extension contracts. Implementati
 | Plugin installation, enablement, configuration and lifecycle | [plugin-management.md](plugin-management.md) |
 | Extension data layers and private data paths | [plugin-data-scopes.md](plugin-data-scopes.md) |
 | Permissions, directory boundary and isolation | [security.md](security.md) |
+| Shared originals, project Agent collaboration and costs | [collaboration.md](collaboration.md) |
 | Pi runtime, tools and extension lifecycle | [pi-runtime.md](pi-runtime.md) and [capability-loading.md](capability-loading.md) |
 | Startup and local runtime | [startup-runtime.md](startup-runtime.md) |
 | Installation/data directories, portable languages and private dependencies | [directories.md](directories.md) and [runtime-environments.md](runtime-environments.md) |

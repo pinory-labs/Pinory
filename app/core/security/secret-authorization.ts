@@ -4,6 +4,8 @@ import { getSecurityRuntime } from "./runtime.ts";
 import { readProjectRuntimeSettings } from "../project-settings.ts";
 import type { SecretAuthorization, SecretBrokerPendingRequest, SecretBrokerRuntime } from "../secret-broker.ts";
 import type { CapabilityRequest } from "./types.ts";
+import { extensionPermission } from "../../shared/permission-settings.ts";
+import { setPermissionSetting } from "./permission-settings.ts";
 
 function requestFor(runtime: SecretBrokerRuntime, pending: SecretBrokerPendingRequest): CapabilityRequest {
   return {
@@ -57,7 +59,7 @@ export function createMemorySecretAuthorization(): SecretAuthorization {
 }
 
 /** Production credentials share the project's capability broker and saved grants. */
-export const projectSecretAuthorization = createSecretAuthorization(runtime => {
+export const projectSecretAuthorization: SecretAuthorization = {...createSecretAuthorization(runtime => {
   const settings = readProjectRuntimeSettings(runtime.projectPath);
   const security = getSecurityRuntime(runtime.projectPath, settings);
   return {
@@ -65,4 +67,8 @@ export const projectSecretAuthorization = createSecretAuthorization(runtime => {
     recheck: () => security.approvals.recheck(settings.approvalMode !== "off"),
     promptAllowed: settings.approvalMode !== "off"
   };
-});
+}),setPermission(runtime,pending,allowed){
+  const permission=extensionPermission(requestFor(runtime,pending));
+  if(!permission)throw new Error('此请求不支持应用权限开关');
+  setPermissionSetting(runtime.projectPath,permission.source,permission.setting,allowed);
+}};

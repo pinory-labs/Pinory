@@ -11,7 +11,7 @@
           <dt>允许字段</dt><dd>{{ useRequest.approvalFields.includes('username') && useRequest.approvalFields.includes('secret') ? '账号和秘密值' : useRequest.field === 'username' ? '账号' : '秘密值' }}</dd>
         </dl>
         <p v-if="unlockRequest" id="secret-approval-scope" class="secret-approval-hint">解锁后自动继续当前操作。主密码不会发送给 Agent；解锁不会新增任何权限授权。</p>
-        <p v-else id="secret-approval-scope" class="secret-approval-hint">{{ scope === 'once' ? '仅允许本次凭据请求。' : '记住此来源的凭据使用权限，换凭据、网站或操作无需再次审批。' }} 凭据库解锁、运行身份和声明范围仍生效。</p>
+        <p v-else id="secret-approval-scope" class="secret-approval-hint">{{ useRequest?.permissionSource ? '记住当前项目的凭据使用权限，可在权限页或应用设置中修改。' : scope === 'once' ? '仅允许本次凭据请求。' : '记住此来源的凭据使用权限，换凭据、网站或操作无需再次审批。' }} 凭据库解锁、运行身份和声明范围仍生效。</p>
         <label v-if="status.requiresUnlock" class="secret-approval-password">
           保险库主密码
           <input ref="passwordInput" v-model="password" type="password" autocomplete="off" required :disabled="busy" />
@@ -19,12 +19,12 @@
         </label>
         <p v-if="error" role="alert" class="secret-approval-error">{{ error }}</p>
         <div class="secret-approval-actions">
-          <select v-if="useRequest" v-model="scope" aria-label="凭据授权范围" :disabled="busy">
+          <select v-if="useRequest&&!useRequest.permissionSource" v-model="scope" aria-label="凭据授权范围" :disabled="busy">
             <option value="once">仅这一次</option>
             <option v-if="useRequest.taskId" value="task">这个任务记住</option>
             <option value="project">这个项目记住</option>
           </select>
-          <button ref="denyButton" type="button" :disabled="busy" @click="emit('deny')">{{ unlockRequest ? '取消' : '拒绝' }}</button>
+          <button ref="denyButton" type="button" :disabled="busy" @click="emit('deny')">{{ unlockRequest ? '取消' : useRequest?.permissionSource ? '不允许' : '拒绝' }}</button>
           <button type="submit" :disabled="busy" class="primary">{{ busy ? '处理中…' : unlockRequest ? '解锁并继续' : status.requiresUnlock ? '解锁并允许' : '允许' }}</button>
         </div>
       </form>

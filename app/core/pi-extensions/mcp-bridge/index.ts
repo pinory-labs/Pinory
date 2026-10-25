@@ -154,7 +154,6 @@ export default function pinoryMcpBridge(pi: ExtensionAPI) {
   let currentSessionId: string | undefined;
   let resultBudget: McpResultBudget = createMcpResultBudget();
   let secretTaskId: string | undefined;
-  let promptGuidanceInstalled = false;
 
   function endSecretTask() {
     if (secretTaskId) globalThis.__pinorySecretBroker?.revokeTask(secretTaskId);
@@ -178,7 +177,6 @@ export default function pinoryMcpBridge(pi: ExtensionAPI) {
     ownerId = `${instanceId}:${generation}`;
     currentCwd = ctx.cwd;
     currentSessionId = ctx.sessionManager?.getSessionId?.();
-    promptGuidanceInstalled = false;
     resultBudget = createMcpResultBudget(ctx.model?.contextWindow);
     cleanupMcpResultArtifacts(currentCwd);
     await releaseSharedMcpRuntimesForOwner(previousOwnerId);
@@ -237,8 +235,8 @@ export default function pinoryMcpBridge(pi: ExtensionAPI) {
   pi.on("before_agent_start", (event) => {
     if (event.messageType === "user") activateReferencedDeferredTools(pi, toolCatalog, event.prompt);
     if (!toolCatalog.length && !unavailableServers.length) return;
-    if (promptGuidanceInstalled) return;
-    promptGuidanceInstalled = true;
+    // Pi diffs each round against the base options. Omission removes a section;
+    // provide the stable value every round and let Pi deduplicate it.
     const discovery = registeredTools.has(deferredToolSearchName)
       ? "未提供的能力先用 pinory_search_tools 按本地工具名或能力搜索，再使用返回的准确全名调用。"
       : "请使用本轮工具列表中的准确名称。";
@@ -287,7 +285,6 @@ export default function pinoryMcpBridge(pi: ExtensionAPI) {
     toolCatalog = [];
     unavailableServers = [];
     resultBudget = createMcpResultBudget();
-    promptGuidanceInstalled = false;
   });
 
   pi.on("message_end", async (event) => {

@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { retainExtensionReceiver } from "./extension-background.ts";
 import { releaseExtensionLock } from "./extension-resource-locks.ts";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { relative, resolve } from "node:path";
 import { isSameOrInsideDirectory, pathKey } from "./path-utils.ts";
 import { resolveExecutionContext, type ExecutionRequest } from "./execution-policy.ts";
 import { createExtensionAuthorizer } from "./extension-authorization.ts";
@@ -15,8 +14,6 @@ import { LocalExtensionWorker } from "./extension-local-worker.ts";
 import type { HostMcpConnection } from "./mcp-client.ts";
 import { createMcpConnection } from "./mcp-client.ts";
 import { createSystemPrincipal } from "./security/broker.ts";
-import { replaceManagedResource } from "./extension-lifecycle-coordinator.ts";
-import { readProjectRuntimeSettings } from "./project-settings.ts";
 import { discoverExtensionResources, extensionConfigState } from "./extension-discovery.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
 import { isExecutionCapability } from "../shared/execution-capabilities.ts";
@@ -107,9 +104,16 @@ export async function createExtensionServiceWorker(options: {
     if (value !== undefined && (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0)) throw new Error("Invalid worker limit");
     return Math.min(typeof value === "number" ? value : fallback, limit ?? fallback);
   };
+  const authorizers = new Map<string, ReturnType<typeof createExtensionAuthorizer>>();
   const authorize = (request: Omit<ExecutionRequest, "projectDir" | "source">, signal?: AbortSignal) => {
     const projectDir = currentSecurityContext()?.projectDir ?? options.projectDir;
-    const authorizeExtension = createExtensionAuthorizer({ cwd: projectDir, agentDir, extensionId: pluginId, extensionKind, expectedPath: options.pluginPath });
+    const key = pathKey(projectDir);
+    let authorizeExtension = authorizers.get(key);
+    if (!authorizeExtension) {
+      authorizeExtension = createExtensionAuthorizer({ cwd: projectDir, agentDir, extensionId: pluginId, extensionKind, expectedPath: options.pluginPath });
+      authorizers.set(key, authorizeExtension);
+      if (authorizers.size > 64) authorizers.delete(authorizers.keys().next().value!);
+    }
     return authorizeExtension({
     ...request, projectDir, source: extensionKind, background: currentSecurityContext()?.background ?? !options.localModule, chain: currentSecurityContext()?.chain ?? chain,
     extensionId: pluginId, extensionKind,
@@ -190,6 +194,11 @@ export async function createExtensionServiceWorker(options: {
       return await withSecurityContext({ ...context, signal }, async () => {
       if (controller.signal.aborted) throw new Error("Plugin worker is stopping");
       switch (method) {
+        case "files.request": return host.files.request(value);
+        case "collaboration.start": return host.collaboration.start(value);
+        case "collaboration.read": return host.collaboration.read(value.taskId);
+        case "collaboration.dispatch": return host.collaboration.dispatch(value.taskId,value.assignments);
+        case "collaboration.cancel": return host.collaboration.cancel(value.taskId,value.branchId);
         case "locks.acquire": {
           const lease = await host.locks.acquire(value.key, { signal, wait: value.wait });
           try { if (localTransport) options.requestContext!(envelope?.callId); signal.throwIfAborted(); }
@@ -351,39 +360,12 @@ export async function createExtensionServiceWorker(options: {
             handler: request => worker.rpc.call("extension.notify", { ...request, cwd: plan.projectDir }) }); return;
         case "channel.unregisterNotifyHandler": unregister?.(); unregister = undefined; return;
         case "channel.sendNotification":
-          await authorize({ capability: "network-access", operation: method, resourceKind: "generic", resource: pluginId }, signal);
           return await host.channel.sendNotification({ ...value, cwd: projectDir });
         case "channel.runTextReply": case "channel.runReply": case "channel.runCompact": case "channel.resetSession": {
-          await authorize({ capability: "background-task", operation: method, resourceKind: "task", resource: `${pluginId}:${serviceId}` }, signal);
           const fn = host.channel[method.slice("channel.".length) as "runReply"];
           return await withSecurityContext({ ...currentSecurityContext()!, signal }, () => fn({ ...value, cwd: projectDir }));
         }
         case "channel.shutdownReplyWorkers": host.channel.shutdownReplyWorkers(projectDir); return;
-        case "extensions.replaceResource": {
-          if (options.localModule && typeof value?.stage === "string") {
-            const stagingRoot = join(data.project!, "worker-staging");
-            if (!isSameOrInsideDirectory(stagingRoot, value.stage)) throw new Error("Invalid staged resource path");
-            const { cpSync } = await import("node:fs");
-            return await host.extensions.replaceResource({ ...value, writeStage: target => cpSync(value.stage, target, { recursive: true }) });
-          }
-          if (!value || value.scope !== "project" || !["app", "plugin", "skill"].includes(value.kind) || !Array.isArray(value.files)
-            || value.files.length > 2000 || value.resourceId === pluginId && value.kind === extensionKind) throw new Error("Invalid worker resource transaction");
-          const files = new Map<string, Buffer>(); let bytes = 0;
-          for (const file of value.files) {
-            if (typeof file.path !== "string" || typeof file.data !== "string" || file.path.split(/[\\/]/).some((part: string) => !part || part === "." || part === ".." || /[<>:"|?*\x00-\x1f]/.test(part))) throw new Error("Invalid staged file path");
-            const data = Buffer.from(file.data, "base64"); bytes += data.length;
-            if (bytes > 2 * 1024 * 1024 || files.has(file.path)) throw new Error("Staged resource exceeds transfer limit or duplicates a path");
-            files.set(file.path, data);
-          }
-          const permitted = await getSecurityRuntime(projectDir).approvals.request({
-            capability: "extension.install", operation: "worker.resource.replace", resource: { kind: "generic", value: `${value.kind}:${value.resourceId}` },
-            principal: createSystemPrincipal({ projectId: projectDir, projectPath: projectDir, chain }),
-            source: extensionKind, parentRequestId: principal.requestId, constraints, approvalRequired: true
-          }, undefined, AbortSignal.any([signal, controller.signal]), readProjectRuntimeSettings(projectDir).approvalMode !== "off");
-          if (permitted.effect !== "allow") throw new Error("Worker resource replacement was denied");
-          return await replaceManagedResource({ projectDir, kind: value.kind, scope: "project", resourceId: value.resourceId, overwrite: value.overwrite === true,
-            writeStage(stagePath) { for (const [name, data] of files) { const file = join(stagePath, name); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, data); } } });
-        }
         case "resources.changed": return await options.onResourcesChanged?.(envelope?.callId);
         default: throw new Error(`Host operation is not exposed to extension workers: ${method}`);
       }

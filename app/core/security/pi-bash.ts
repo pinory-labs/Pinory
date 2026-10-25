@@ -7,6 +7,9 @@ import { authorizeExecutionAsync } from "../execution-policy.ts";
 import { getSecurityRuntime } from "./runtime.ts";
 import { ExecutionRunner } from "./runner.ts";
 import { createPinoryEnvironment } from "../runtime-env.ts";
+import { agentResourceMount, agentResources, findAgentResource } from "../agent-resources.ts";
+import { agentCommandResourcePaths } from "../command-paths.ts";
+import { assertCommandInsideProjectDirectory, isDirectoryRestrictionEnabled } from "../directory-guard.ts";
 
 export type PinoryShellKind = "bash" | "powershell";
 
@@ -15,17 +18,25 @@ export function createPinoryBashOperations(options: {
   sessionId?: string;
   source: "pi" | "rpc";
   shell?: PinoryShellKind;
+  agentDir?: string;
+  skillFiles?: () => readonly string[];
 }): BashOperations {
   const shell = options.shell ?? "bash";
   return {
     exec: async (command, cwd, execution) => {
+      const resources = agentResources(options.skillFiles?.() ?? [], { agentDir: options.agentDir, projectDir: options.projectDir });
+      if (isDirectoryRestrictionEnabled(options.projectDir)) assertCommandInsideProjectDirectory(options.projectDir, command, resources);
+      const mounts = [...new Map(agentCommandResourcePaths(command, cwd, resources).map(({ path }) => {
+        const resource = findAgentResource(resources, path, cwd)!;
+        return [resource.path, agentResourceMount(resource)] as const;
+      })).values()];
       const authorization = await authorizeExecutionAsync({
         projectDir: options.projectDir,
         capability: "command-execute",
         source: options.source,
         operation: shell,
-          command,
-          sessionId: options.sessionId,
+        command,
+        sessionId: options.sessionId,
         signal: execution.signal
       });
       const runner = new ExecutionRunner(getSecurityRuntime(options.projectDir).broker);
@@ -49,6 +60,8 @@ export function createPinoryBashOperations(options: {
           : { executable: command, cwd, shell: true as const };
         const result = await runner.run({
           ...request,
+          readOnlyMounts: mounts,
+          mapReadOnlyPaths: true,
           principal: authorization.request.principal,
           authorization,
           env: Object.fromEntries(Object.entries(createPinoryEnvironment(execution.env)).filter((entry): entry is [string, string] => entry[1] !== undefined)),

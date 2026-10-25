@@ -7,7 +7,7 @@ import type { PrincipalRef } from "./security/types.ts";
 // Host-only provenance. JSON/Worker callers cannot manufacture this symbol.
 const provenance = Symbol("bundled-operation");
 const shipped = {
-  plugin: new Set(["pi-channels", "pi-knowledge", "pi-plugin-manager", "pi-secrets-local", "pinory-browser", "pinory-memory"]),
+  plugin: new Set(["pi-channels", "pi-knowledge", "pi-secrets-local", "pinory-browser", "pinory-memory"]),
   app: new Set(["pinory-files", "pinory-starbreaker", "pinory-tasks"])
 };
 export function isBundledInstallation(kind: string, id: string, path: string): boolean {

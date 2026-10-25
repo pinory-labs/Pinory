@@ -1,21 +1,19 @@
 <template>
-  <section class="file-workspace" @dragover.prevent @drop.prevent="void handleDrop($event)">
+  <section ref="workspaceElement" class="file-workspace" :class="{ 'navigation-open': navigationOpen }" @dragover.prevent @drop.prevent="void handleDrop($event)">
     <header class="file-workspace-topbar">
-      <button class="file-toolbar-button" type="button" :title="currentPath ? '返回上一级目录' : '关闭文件'" :aria-label="currentPath ? '返回上一级目录' : '关闭文件'" @click="void navigateBack()">
+      <button ref="navigationTrigger" class="file-toolbar-button file-navigation-toggle" type="button" title="浏览位置与文件夹" aria-label="浏览位置与文件夹" :aria-expanded="navigationOpen" aria-controls="file-location-navigation" @click="navigationOpen = !navigationOpen">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M9 4v16"></path></svg>
+      </button>
+      <button class="file-toolbar-button" type="button" title="返回上一级" aria-label="返回上一级" :disabled="!canGoBack || loading" @click="void navigateBack()">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg>
       </button>
-      <strong>文件</strong>
-      <button class="file-toolbar-button" type="button" title="输入服务器目录路径" @click="showPathInput = !showPathInput">路径</button>
-      <button class="file-root-button" type="button" title="返回项目根目录" @click="void openDirectory('')">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 11 9-8 9 8"></path><path d="M5 10v10h14V10"></path><path d="M9 20v-6h6v6"></path></svg>
-        <span>项目根目录</span>
-      </button>
-      <nav class="file-breadcrumbs" aria-label="当前目录">
-        <button type="button" @click="void openDirectory('')">{{ projectName }}</button>
-        <template v-for="crumb in breadcrumbs" :key="crumb.path">
-          <span>/</span><button type="button" @click="void openDirectory(crumb.path)">{{ crumb.name }}</button>
+      <nav ref="breadcrumbsElement" class="file-breadcrumbs" aria-label="当前目录">
+        <button v-if="activeLocation" type="button" :aria-current="atLocationRoot ? 'location' : undefined" :title="activeLocation.path" @click="void openDirectory(activeRoot)">{{ locationName }}</button>
+        <template v-for="(crumb, index) in breadcrumbs" :key="crumb.path">
+          <span v-if="activeLocation || index > 0" aria-hidden="true">/</span><button type="button" :aria-current="absolutePath(crumb.path) === absolutePath(currentPath) ? 'location' : undefined" :title="crumb.path" @click="void openDirectory(crumb.path)">{{ crumb.name }}</button>
         </template>
       </nav>
+      <button class="file-toolbar-button" type="button" title="输入服务器目录路径" :aria-expanded="showPathInput" @click="showPathInput = !showPathInput">路径</button>
     </header>
     <form v-if="showPathInput" class="file-path-form" @submit.prevent="void openDirectory(pathInput)">
       <input v-model="pathInput" aria-label="服务器目录路径" placeholder="项目相对目录或服务器绝对目录" />
@@ -23,13 +21,13 @@
     </form>
 
     <div class="file-workspace-toolbar">
-      <button class="file-toolbar-button" type="button" title="新建文件" aria-label="新建文件" @click="openOperation('new-file')">
+      <button class="file-toolbar-button" type="button" title="新建文件" aria-label="新建文件" :disabled="page?.canWrite === false" @click="openOperation('new-file')">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6V3Z"></path><path d="M14 3v5h5M12 11v6M9 14h6"></path></svg>
       </button>
-      <button class="file-toolbar-button" type="button" title="新建文件夹" aria-label="新建文件夹" @click="openOperation('new-folder')">
+      <button class="file-toolbar-button" type="button" title="新建文件夹" aria-label="新建文件夹" :disabled="page?.canWrite === false" @click="openOperation('new-folder')">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h4l2 2h7A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5v-9Z"></path><path d="M12 10v6M9 13h6"></path></svg>
       </button>
-      <button class="file-toolbar-button" type="button" title="上传到当前目录" aria-label="上传到当前目录" :disabled="uploading" @click="uploadInput?.click()">
+      <button class="file-toolbar-button" type="button" title="上传到当前目录" aria-label="上传到当前目录" :disabled="uploading || page?.canWrite === false" @click="uploadInput?.click()">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m-5 5 5-5 5 5"></path><path d="M5 20h14"></path></svg>
       </button>
       <input ref="uploadInput" class="file-workspace-input" type="file" multiple @change="void handleUploadInput($event)" />
@@ -75,15 +73,24 @@
     </div>
 
     <div class="file-workspace-body">
-      <aside class="file-folder-pane">
-        <ProjectDirectoryTree
-          :project-id="projectId"
-          :refresh-key="treeRefreshKey"
-          :show-hidden="showHidden"
-          :selected-path="currentPath"
-          folders-only
-          @activate="void openDirectory($event.path)"
-        />
+      <button v-if="navigationOpen" class="file-navigation-backdrop" type="button" tabindex="-1" aria-label="收起位置导航" @click="closeNavigation()"></button>
+      <aside id="file-location-navigation" ref="navigationElement" class="file-folder-pane" :role="compactNavigation && navigationOpen ? 'dialog' : undefined" :aria-modal="compactNavigation && navigationOpen ? true : undefined" aria-label="位置与文件夹" @keydown="handleNavigationKeydown">
+        <header class="file-navigation-heading"><strong>位置</strong><button class="file-toolbar-button file-navigation-close" type="button" aria-label="收起位置导航" @click="closeNavigation()">×</button></header>
+        <nav class="file-location-links" aria-label="文件位置">
+          <section v-for="location in locations" :key="location.id" class="file-location-group">
+            <button class="file-location-button" :class="{ active: activeLocation?.id === location.id }" type="button" :title="location.path" :aria-current="activeLocation?.id === location.id && atLocationRoot ? 'location' : undefined" @click="void openLocation(location)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path v-if="location.type === 'folder'" d="M3 7.5A2.5 2.5 0 0 1 5.5 5h4l2 2h7A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5v-9Z"></path><path v-else d="M6 3h8l4 4v14H6V3Zm8 0v5h5"></path></svg>
+              <span>{{ location.name }}</span><small v-if="location.access === 'read'">只读</small>
+            </button>
+            <ProjectDirectoryTree v-if="activeLocation?.id === location.id" :root-path="activeRoot" :project-id="projectId" :refresh-key="treeRefreshKey" :show-hidden="showHidden" :selected-path="currentPath" folders-only @activate="void navigateFromSidebar($event.path)" />
+          </section>
+          <section v-if="!activeLocation && page" class="file-location-group">
+            <strong class="file-navigation-caption">当前服务器目录</strong>
+            <ProjectDirectoryTree :root-path="currentPath" :project-id="projectId" :refresh-key="treeRefreshKey" :show-hidden="showHidden" :selected-path="currentPath" folders-only @activate="void navigateFromSidebar($event.path)" />
+          </section>
+        </nav>
+        <details v-if="recentPaths.length" class="file-recent-locations"><summary>最近访问</summary><button v-for="recent in recentPaths" :key="recent" type="button" :title="absolutePath(recent)" @click="void navigateFromSidebar(recent)">{{ recent.split(/[\\/]/).pop() || projectName }}</button></details>
+        <button class="file-manage-locations" type="button" @click="void manageLocations()">管理共享位置…</button>
       </aside>
 
       <section class="file-list-pane">
@@ -151,7 +158,9 @@
         </label>
         <template v-else>
           <div class="file-operation-destination">{{ operation.destination || projectName }}</div>
+          <select v-model="operationRoot" aria-label="移动到哪个位置" @change="operation && (operation.destination=operationRoot)"><option v-for="location in locations.filter(l=>l.type==='folder'&&l.access==='edit')" :key="location.id" :value="location.path">{{ location.name }}</option></select>
           <ProjectDirectoryTree
+            :root-path="operationRoot"
             :project-id="projectId"
             :refresh-key="treeRefreshKey"
             :show-hidden="showHidden"
@@ -178,9 +187,9 @@
 </template>
 
 <script setup lang="ts">
-import { fileUrl } from "./client";
+import { fileUrl,filesClient } from "./client";
 import { resolveFileLink } from "../../../extension-runtime/file-links";
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import {
   createProjectEntry,
   deleteProjectEntries,
@@ -211,6 +220,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   close: [];
   preview: [entry: ProjectFile];
+  open: [entry: ProjectFile];
   reference: [entry: ProjectFile];
   changed: [];
   dirty: [value: boolean];
@@ -218,6 +228,49 @@ const emit = defineEmits<{
 
 const currentPath = ref("");
 const showPathInput = ref(false), pathInput = ref("");
+type Location={id:string;name:string;path:string;type:string;access:string};
+const locations=ref<Location[]>([]),recentPaths=ref<string[]>([]),operationRoot=ref("");
+const workspaceElement = ref<HTMLElement>(), navigationElement = ref<HTMLElement>(), navigationTrigger = ref<HTMLButtonElement>();
+const breadcrumbsElement = ref<HTMLElement>();
+const navigationOpen = ref(false), compactNavigation = ref(false);
+let navigationObserver: ResizeObserver | undefined;
+function absolutePath(value:string){const path=normalizeProjectPath(value);return /^(?:[a-z]:\/|\/)/i.test(path)?path:normalizeProjectPath(props.projectPath).replace(/\/$/,"")+(path?"/"+path:"");}
+const activeLocation=computed(()=>locations.value.filter(l=>l.type==='folder'&&(absolutePath(currentPath.value)===normalizeProjectPath(l.path)||absolutePath(currentPath.value).startsWith(normalizeProjectPath(l.path).replace(/\/$/,"")+"/"))).sort((a,b)=>b.path.length-a.path.length)[0]);
+const activeRoot=computed(()=>activeLocation.value?.id==='project'?"":activeLocation.value?.path??"");
+const locationName=computed(()=>activeLocation.value?.name??"服务器位置");
+const atLocationRoot = computed(() => Boolean(activeLocation.value && absolutePath(currentPath.value) === normalizeProjectPath(activeLocation.value.path)));
+const canGoBack = computed(() => !atLocationRoot.value && Boolean(currentPath.value) && projectParentPath(currentPath.value) !== currentPath.value);
+const navigationStorage=()=>`pinory.files.locations:${props.projectId}`;
+async function loadLocations() {
+  const project = props.projectId;
+  try {
+    const result = await filesClient().fileLocations();
+    if (project === props.projectId) locations.value = result.locations.filter(location => !location.id.startsWith("data-"));
+  } catch (cause) { error.value = String(cause); }
+}
+async function openLocation(location:Location){closeNavigation();if(location.type==='file'){emit('open',{path:location.path,name:location.name,type:'file',depth:0,canDelete:false});return;}await openDirectory(location.id==='project'?"":location.path);}
+async function manageLocations(){closeNavigation();try{await filesClient().manageSharedFiles();await loadLocations();}catch(cause){error.value=String(cause);}}
+async function navigateFromSidebar(path: string) { closeNavigation(); await openDirectory(path); }
+function closeNavigation() {
+  if (!navigationOpen.value) return;
+  navigationOpen.value = false;
+  void nextTick(() => navigationTrigger.value?.getClientRects().length && navigationTrigger.value.focus());
+}
+watch(navigationOpen, async open => {
+  if (!open) return;
+  await nextTick();
+  if (navigationOpen.value && compactNavigation.value) (navigationElement.value?.querySelector<HTMLElement>('.file-location-button.active') ?? navigationElement.value?.querySelector<HTMLElement>('.file-navigation-close'))?.focus();
+});
+watch(currentPath, async () => { await nextTick(); if (breadcrumbsElement.value) breadcrumbsElement.value.scrollLeft = breadcrumbsElement.value.scrollWidth; });
+function handleNavigationKeydown(event: KeyboardEvent) {
+  if (!compactNavigation.value || !navigationOpen.value) return;
+  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeNavigation(); }
+  if (event.key !== 'Tab') return;
+  const controls = [...navigationElement.value!.querySelectorAll<HTMLElement>('button:not(:disabled), summary, input, select, [tabindex="0"]')].filter(el => el.getClientRects().length);
+  const first = controls[0], last = controls[controls.length - 1];
+  if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+}
 const page = ref<ProjectDirectoryPage | null>(null);
 const entries = ref<ProjectFile[]>([]);
 const nextCursor = ref<string>();
@@ -247,6 +300,8 @@ watch(dirty, value => emit("dirty", value), { immediate: true, flush: "sync" });
 
 const projectName = computed(() => props.projectPath.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "项目");
 const breadcrumbs = computed(() => {
+  const absolute=absolutePath(currentPath.value),root=activeLocation.value?normalizeProjectPath(activeLocation.value.path).replace(/\/$/,""):"";
+  if(root&&(absolute===root||absolute.startsWith(root+"/"))){const parts=absolute.slice(root.length).split('/').filter(Boolean);return parts.map((name,index)=>({name,path:root+'/'+parts.slice(0,index+1).join('/')}));}
   const value = normalizeProjectPath(currentPath.value), prefix = /^(?:[a-z]:\/|\/\/[^/]+\/[^/]+\/?|\/)/i.exec(value)?.[0] ?? "";
   const parts = value.slice(prefix.length).split("/").filter(Boolean);
   return [...(prefix ? [{ name: prefix, path: prefix }] : []), ...parts.map((name, index) => ({ name, path: prefix + parts.slice(0, index + 1).join("/") }))];
@@ -264,7 +319,35 @@ const operationTitle = computed(() => ({
   move: "移动到"
 })[operation.value?.kind ?? "new-file"]);
 
-onMounted(() => void openInitialEntry());
+onMounted(() => {
+  navigationObserver = new ResizeObserver(([entry]) => {
+    compactNavigation.value = entry.contentRect.width <= 600;
+    if (!compactNavigation.value) navigationOpen.value = false;
+  });
+  if (workspaceElement.value) navigationObserver.observe(workspaceElement.value);
+  void restoreLocation();
+});
+async function restoreLocation() {
+  const project = props.projectId;
+  await loadLocations();
+  if (project !== props.projectId) return;
+  try {
+    const saved = JSON.parse(localStorage.getItem(navigationStorage()) ?? "[]");
+    recentPaths.value = Array.isArray(saved) ? saved.filter(p => typeof p === "string").slice(0, 8) : [];
+  } catch { recentPaths.value = []; }
+  if (props.initialPath) { await openInitialEntry(); return; }
+  const fallback = locations.value.find(location => location.id === "project")?.path ?? locations.value.find(location => location.type === "folder")?.path;
+  const recent = recentPaths.value[0];
+  if (recent === undefined && fallback === undefined) {
+    error.value ||= "没有可浏览的位置，请在权限设置中开启文件访问。";
+    return;
+  }
+  await openDirectory(recent ?? fallback!);
+  if (error.value && recent !== undefined) {
+    recentPaths.value = recentPaths.value.filter(path => path !== recent);
+    if (fallback !== undefined) await openDirectory(fallback);
+  }
+}
 watch(() => props.projectId, () => void reset());
 watch(() => props.refreshKey, () => void refreshAll());
 watch(() => props.navigationKey, () => void openInitialEntry());
@@ -283,12 +366,13 @@ async function openInitialEntry() {
 }
 
 async function reset() {
+  navigationOpen.value = false;
   currentPath.value = "";
   selectedPath.value = "";
   clearSelection();
   searchQuery.value = "";
   searchResult.value = null;
-  await openInitialEntry();
+  await restoreLocation();
 }
 
 async function openDirectory(path: string) {
@@ -307,6 +391,7 @@ async function openDirectory(path: string) {
     page.value = result;
     entries.value = result.entries;
     nextCursor.value = result.nextCursor;
+    recentPaths.value=[result.path,...recentPaths.value.filter(p=>p!==result.path)].slice(0,8);try{localStorage.setItem(navigationStorage(),JSON.stringify(recentPaths.value));}catch{/* Navigation history is optional, never an access grant. */}
     selectedPath.value = "";
     clearSelection();
   } catch (cause) {
@@ -316,6 +401,7 @@ async function openDirectory(path: string) {
     if (requestId === directoryRequestSeq) loading.value = false;
   }
 }
+onBeforeUnmount(()=>{directoryRequestSeq++;searchRequestSeq++;navigationObserver?.disconnect();});
 defineExpose({ refresh: refreshAll, async navigate(path: string) { const link = resolveFileLink(path || props.projectPath, props.projectPath); if (link.kind !== "file") throw new Error("目录路径无效"); await openDirectory(link.path); if (error.value || currentPath.value !== link.path) throw new Error(error.value || "Navigation not applied"); return { path: currentPath.value }; } });
 
 async function refreshAll() {
@@ -341,7 +427,10 @@ async function loadMore() {
   nextCursor.value = result.nextCursor;
 }
 
+let previewTimer:ReturnType<typeof setTimeout>|undefined;
+onBeforeUnmount(()=>clearTimeout(previewTimer));
 function selectEntry(entry: ProjectFile, event?: MouseEvent) {
+  clearTimeout(previewTimer);
   const modifier = Boolean(event?.ctrlKey || event?.metaKey);
   const visibleEntries = displayEntries.value;
   const clickedIndex = visibleEntries.findIndex((item) => item.path === entry.path);
@@ -358,7 +447,10 @@ function selectEntry(entry: ProjectFile, event?: MouseEvent) {
   }
   selectedPath.value = entry.path;
   selectionAnchorPath.value = entry.path;
-  if (event && !modifier && !event.shiftKey && entry.type !== "folder") emit("preview", entry);
+  if (event && !modifier && !event.shiftKey) {
+    if (window.matchMedia('(hover: none)').matches) void openEntry(entry);
+    else if (entry.type !== 'folder') previewTimer=setTimeout(()=>emit('preview',entry),220);
+  }
 }
 
 function toggleEntrySelection(entry: ProjectFile) {
@@ -387,8 +479,9 @@ function clearSelection() {
 }
 
 async function openEntry(entry: ProjectFile) {
+  clearTimeout(previewTimer);
   if (entry.type === "folder") await openDirectory(entry.path);
-  else emit("preview", entry);
+  else emit("open", entry);
 }
 
 async function runSearch() {
@@ -567,8 +660,7 @@ function downloadUrl(entry: ProjectFile) {
 }
 
 async function navigateBack() {
-  if (currentPath.value) { const parent = projectParentPath(currentPath.value); await openDirectory(parent === currentPath.value ? "" : parent); }
-  else emit("close");
+  if (canGoBack.value) await openDirectory(projectParentPath(currentPath.value));
 }
 
 function isImageEntry(entry: ProjectFile) {

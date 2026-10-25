@@ -78,7 +78,7 @@ test("native Codemode worker preserves nested guards, bounded execution, redacti
     const execute = (code: string, signal?: AbortSignal, onUpdate?: (value: unknown) => void) => tool.execute("parent", { code }, signal, onUpdate);
     const blocked = await execute(`text(await tools.read({path:${JSON.stringify(join(home, "outside.txt"))}}));`);
     assert.equal(blocked.isError, true);
-    assert.match(JSON.stringify(blocked), /项目目录/);
+    assert.match(JSON.stringify(blocked), /当前项目/);
     const shellBlocked = await execute(`text(await tools.powershell({command:${JSON.stringify(`Get-Content '${join(home, "outside.txt")}'`)}}));`);
     assert.equal(shellBlocked.isError, true);
     assert.match(JSON.stringify(shellBlocked), /项目目录/);

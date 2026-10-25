@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { writeProjectRuntimeSettings } from "./project-settings.ts";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import {
   invalidateMcpToolCaches,
@@ -180,6 +181,10 @@ test("new sessions refresh deferred MCP schemas after a globally enabled plugin 
   try {
     mkdirSync(plugin, { recursive: true });
     mkdirSync(project, { recursive: true });
+    // This fixture explicitly starts its server in the global installation,
+    // outside the project's business scope. Cache invalidation is tested here;
+    // narrow-directory rejection has separate coverage.
+    writeProjectRuntimeSettings(project, { directoryRestriction: "unrestricted" });
     writeFileSync(join(agentDir, "settings.json"), JSON.stringify({
       plugins: { entries: { [pluginId]: { enabled: true } } }
     }), "utf8");
@@ -193,7 +198,7 @@ test("new sessions refresh deferred MCP schemas after a globally enabled plugin 
     assert.ok(oldPlan);
     assert.equal(oldPlan.config.tools, undefined);
     const [oldRefresh] = await refreshMcpToolCaches([oldPlan], { force: true });
-    assert.equal(oldRefresh?.success, true);
+    assert.equal(oldRefresh?.success, true, JSON.stringify(oldRefresh));
     assert.equal(existsSync(oldRefresh!.cacheFile), true);
 
     writeManifest("0.22.0");

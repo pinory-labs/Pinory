@@ -45,8 +45,6 @@ export async function runSessionTask(api: PinoryHostApi, task: Task, text: strin
   }, 1000) : undefined;
   stop.addEventListener("abort", cancel, { once: true });
   try {
-    await api.security.enforceExecution({ capability: "background-task", source: "task", operation: "task.run",
-      resourceKind: "task", resource: task.id, taskId: task.id, sessionId: target.sessionId, background: true, signal: stop });
     stop.throwIfAborted();
     const accepted = await api.agent.start({ sessionId: target.sessionId, createSession: target.createSession,
       text, onUpdate: update });

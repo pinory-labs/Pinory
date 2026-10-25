@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { applyResourceImport, previewResourceImport } from "./resource-import.ts";
+
+for (const kind of ["plugin", "app"] as const) {
+  test(`${kind} imports retain validation, lifecycle and rollback without an installer extension`, async t => {
+    const root = mkdtempSync(join(tmpdir(), "pinory-resource-import-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const projectDir = join(root, "project"), sourcePath = join(root, "source");
+    mkdirSync(projectDir); mkdirSync(sourcePath);
+    const events: string[] = [];
+    let failRefresh = false;
+    const install = async (version: number, dataScopes = ["project"]) => {
+      writeFileSync(join(sourcePath, `${kind}.json`), JSON.stringify({ id: "sample", version: String(version), dataScopes,
+        ...(kind === "app" ? { mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://localhost/mcp" } } }, apps: [{ id: "main", label: "Sample", entry: "ui.html", instanceScope: "project", server: "main", resourceUri: "ui://fixture/main.html" }] } : {}) }));
+      writeFileSync(join(sourcePath, "ui.html"), "<html></html>");
+      return applyResourceImport({ projectDir, kind, scope: "project", sourcePath, overwrite: true,
+        stopResources: async item => { events.push(`stop:${item.kind}`); },
+        refresh: async item => { events.push(`refresh:${item.kind}`); if (failRefresh) throw new Error("refresh failed"); },
+        restoreAfterRollback: async item => { events.push(`restore:${item.kind}`); }
+      });
+    };
+    const installed = await install(1);
+    assert.ok(existsSync(installed.preview.targetPath));
+    assert.equal(installed.preview.targetPath, join(projectDir, ".pi", kind === "app" ? "apps" : "extensions", "sample"));
+    const eventsBeforeValidation = events.length;
+    await assert.rejects(install(2, ["global"]), /data scope/);
+    assert.equal(events.length, eventsBeforeValidation);
+    failRefresh = true;
+    await assert.rejects(install(2), /refresh failed/);
+    assert.equal(JSON.parse(readFileSync(join(installed.preview.targetPath, `${kind}.json`), "utf8")).version, "1");
+    assert.deepEqual(events, [`stop:${kind}`, `refresh:${kind}`, `stop:${kind}`, `refresh:${kind}`, `restore:${kind}`]);
+  });
+}
+
+test("Skill imports preserve references and scripts and require explicit overwrite", async t => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-skill-import-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const projectDir = join(root, "project"), sourcePath = join(root, "source");
+  mkdirSync(projectDir); mkdirSync(join(sourcePath, "references"), { recursive: true }); mkdirSync(join(sourcePath, "scripts"));
+  writeFileSync(join(sourcePath, "SKILL.md"), "---\nname: sample-skill\ndescription: Example\n---\nRead references/guide.md\n");
+  writeFileSync(join(sourcePath, "references", "guide.md"), "full guide");
+  writeFileSync(join(sourcePath, "scripts", "run.mjs"), "console.log('sample');");
+  const options = { projectDir, kind: "skill" as const, scope: "project" as const, sourcePath, overwrite: false };
+  const preview = previewResourceImport(options);
+  assert.equal(preview.exists, false);
+  const installed = await applyResourceImport(options);
+  assert.equal(readFileSync(join(installed.preview.targetPath, "references", "guide.md"), "utf8"), "full guide");
+  assert.equal(readFileSync(join(installed.preview.targetPath, "scripts", "run.mjs"), "utf8"), "console.log('sample');");
+  await assert.rejects(applyResourceImport(options), /目标已存在/);
+});
+
+test("upstream static manifest conversion remains part of ordinary import", async t => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-manifest-import-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const projectDir = join(root, "project"), sourcePath = join(root, "source");
+  mkdirSync(projectDir); mkdirSync(sourcePath);
+  writeFileSync(join(sourcePath, "openclaw.plugin.json"), JSON.stringify({ id: "sample", name: "Sample", dataScopes: ["project"], runtimeEntries: ["index.ts"] }));
+  writeFileSync(join(sourcePath, "index.ts"), "throw new Error('import must not execute package code');");
+  const options = { projectDir, kind: "plugin" as const, scope: "project" as const, sourcePath, overwrite: false };
+  assert.equal(previewResourceImport(options).openClawMigration, true);
+  const installed = await applyResourceImport(options);
+  const manifest = JSON.parse(readFileSync(join(installed.preview.targetPath, "plugin.json"), "utf8"));
+  assert.equal(manifest.id, "sample");
+  assert.deepEqual(manifest.runtimeEntries, ["index.ts"]);
+  assert.equal(existsSync(join(installed.preview.targetPath, "openclaw.plugin.json")), false);
+});

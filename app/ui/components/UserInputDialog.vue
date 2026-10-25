@@ -1,6 +1,7 @@
 <template>
   <Teleport to="body">
-    <DialogFrame v-if="pending && enabled && !blocked" :key="pending.id" :title="pending.title" :subtitle="pending.extensionId" panel-class="user-input-dialog" @close="submit(false)">
+    <CollaborationCenter v-if="pending?.collaboration && enabled && !blocked" :key="pending.id" selector-only :project-id="pending.projectId" :session-id="pending.sessionId??''" view="select" :selection="pending.collaboration" @selection="selection=>{if(selection){values.selection=JSON.stringify(selection);void submit(true)}}" @view="value=>{if(!value&&!busy)void submit(false)}" />
+    <DialogFrame v-else-if="pending && enabled && !blocked" :key="pending.id" :title="pending.title" :subtitle="pending.extensionId" panel-class="user-input-dialog" @close="submit(false)">
       <form id="extension-user-input" autocomplete="off" @submit.prevent="submit(true)">
         <p v-if="pending.message">{{ pending.message }}</p>
         <p class="input-hint">当前操作正在等待你填写。输入内容仅交给发起请求的扩展，不会作为聊天消息发送。</p>
@@ -20,6 +21,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import DialogFrame from "./DialogFrame.vue";
+import CollaborationCenter from "./CollaborationCenter.vue";
 import type { PendingUserInput } from "../../shared/user-input";
 const props = defineProps<{ projectId: string; enabled: boolean; blocked?: boolean }>();
 const pending = ref<PendingUserInput | null>(null), values = ref<Record<string, string>>(Object.create(null)), busy = ref(false), error = ref("");

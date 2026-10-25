@@ -9,6 +9,7 @@ export async function handleFilesHttp(request: ExtensionServerApiRequest): Promi
   if (!incoming || !response || !url) throw new Error("Files App HTTP context is unavailable");
   const handled = await handleFileApi({ request: incoming, response, url, project: { id: projectDir, path: projectDir },
     access: createFileAccess(projectDir, pinory.security.enforceExecution),
+    files: pinory.files,
     onFilesChanged: () => notifyAppDataChanged("pinory-files", projectDir, true),
     onProjectFilesChanged: async () => { notifyAppDataChanged("pinory-files", projectDir); await onResourcesChanged?.(); } });
   if (!handled) throw new Error("Unknown Files App operation");

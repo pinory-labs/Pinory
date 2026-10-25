@@ -1,10 +1,11 @@
 import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { pathInside, permissionOwner, principalFingerprint, resourceFingerprint } from "./resources.ts";
-import { permissionCategory } from "../../shared/permission-categories.ts";
+import { permissionCategory, permissionSourceKey } from "../../shared/permission-categories.ts";
 import { redactSecurityResource, redactSecurityText } from "./audit.ts";
 import { extensionStorageAccess } from "./directory-access.ts";
 import { isBuiltin } from "../builtin-trust.ts";
+import { agentResourceReadPath } from "../agent-resources.ts";
 import type {
   AuthorizationResult,
   Capability,
@@ -27,17 +28,15 @@ const defaultEffects: Record<Capability, PermissionEffect> = {
   "net.connect": "ask",
   "net.listen": "deny",
   "secret.use": "ask",
+  "agent.collaborate": "ask",
   "browser.control": "ask",
   "mcp.connect": "ask",
   "mcp.invoke": "ask",
   "plugin.load": "ask",
   "app.load": "ask",
-  "extension.install": "ask",
   "codemode.run": "ask",
-  "task.schedule": "ask",
-  "task.run": "ask",
-  "system.modify": "deny",
-  "device.access": "ask"
+  "agent.invoke": "ask",
+  "system.modify": "deny"
 };
 
 export function createDefaultSecurityPolicy(projectRoots: string[] = []): SecurityPolicy {
@@ -78,28 +77,38 @@ export function evaluateCapabilityRequest(
   let reason = "Pinory 安全策略默认拒绝此能力";
   const rules = policy.rules.filter((rule) => matchesRule(rule, request, now));
   const applicableGrants = grants.filter((grant) => matchesGrant(grant, request, now));
+  const category=permissionCategory(request.capability);
+  const preference=category?policy.sourcePermissions?.[permissionSourceKey(permissionOwner(request))]?.[category]:undefined;
   const pathResource = request.resource?.kind === "path" ? request.resource : undefined;
   const storageAccess = pathResource && ["fs.read", "fs.write"].includes(request.capability)
     ? extensionStorageAccess(request.constraints, pathResource.path, request.principal.projectPath) : undefined;
   for (const rule of rules) matchedRuleIds.push(rule.id);
   for (const grant of applicableGrants) matchedRuleIds.push(grant.id);
 
-  if (storageAccess === "read" && request.capability === "fs.write") {
+  if (request.constraints?.readOnly && request.capability !== "fs.read") {
+    reason = "本次任务仅允许读取资料";
+  } else if (pathResource && request.constraints?.roots && !storageAccess && !request.constraints.roots.some(root => pathInside(root, pathResource.path, request.principal.projectPath))) {
+    reason = "资源路径超出本次调用的文件范围";
+  } else if (matchesAnyCapability(policy.hardDeny, request.capability)) {
+    reason = "此能力属于安装级硬性禁止项";
+  } else if (storageAccess === "read" && request.capability === "fs.write") {
     reason = "System extension data is read-only";
   } else if (storageAccess) {
     effect = "allow";
     reason = "扩展自有数据目录";
-  } else if (pathResource && policy.projectRoots?.length
+  } else if (pathResource && !agentResourceReadPath(request) && policy.projectRoots?.length
     && !policy.projectRoots.some((root) => pathInside(root, pathResource.path, request.principal.projectPath))) {
     reason = "资源路径超出项目授权根目录";
+  } else if (preference) {
+    const dangerous=request.resource?.kind==="command"?findDangerousCommandReason([request.resource.executable,...(request.resource.arguments??[])].join(" ")):undefined;
+    const decision=dangerous?{effect:"deny" as const,reason:dangerous}:resolveDecision(policy,rules,applicableGrants,request,preference);
+    effect=decision.effect;reason=decision.reason;
   } else if (isBuiltin(request)) {
     effect = "allow";
     reason = "宿主验证的内置功能";
   } else if (policy.approvalMode === "trusted") {
     effect = "allow";
     reason = "完全信任模式";
-  } else if (matchesAnyCapability(policy.hardDeny, request.capability)) {
-    reason = "此能力属于安装级硬性禁止项";
   } else if (request.resource?.kind === "command") {
     const command = [request.resource.executable, ...(request.resource.arguments ?? [])].join(" ");
     const dangerousReason = findDangerousCommandReason(command);
@@ -138,13 +147,16 @@ function resolveDecision(
   rules: SecurityRule[],
   grants: SecurityGrant[],
   request: CapabilityRequest,
+  preference?: PermissionEffect,
 ): { effect: PermissionEffect; reason: string } {
   const denyRule = rules.find((rule) => rule.effect === "deny");
   if (denyRule) return { effect: "deny", reason: denyRule.reason ?? `策略规则：${denyRule.id}` };
   const denyGrant = grants.find((grant) => grant.effect === "deny");
   if (denyGrant) return { effect: "deny", reason: denyGrant.reason ?? `授权拒绝：${denyGrant.id}` };
+  if (preference === "deny") return {effect:"deny",reason:"此来源已被禁止使用这项能力"};
   const allowGrant = grants.find((grant) => grant.effect === "allow");
   if (allowGrant) return { effect: "allow", reason: allowGrant.reason ?? `授权：${allowGrant.id}` };
+  if (preference) return {effect:preference,reason:"此来源的操作权限设置"};
   const askRule = rules.find((rule) => rule.effect === "ask");
   if (askRule) return { effect: "ask", reason: askRule.reason ?? `策略规则：${askRule.id}` };
   if (request.approvalRequired) return { effect: "ask", reason: request.reason ?? "此操作需要用户审批" };
@@ -162,7 +174,7 @@ export function mergeConstraints(policy: SecurityPolicy, request: CapabilityRequ
     // A caller-supplied local/cgroup/namespace backend cannot weaken a strict policy.
     constraints.runner = "isolated-strict";
   }
-  if (policy.projectRoots?.length) {
+  if (policy.projectRoots?.length && !agentResourceReadPath(request)) {
     const projectRoots = policy.projectRoots;
     constraints.roots = constraints.roots === undefined ? [...projectRoots]
       : [...new Set(constraints.roots.flatMap(root => projectRoots.flatMap(projectRoot => {

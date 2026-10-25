@@ -56,7 +56,7 @@ type ProviderModule = Record<string, unknown>;
  */
 export class SecretProviderRegistry {
   private readonly moduleCache = new Map<string, Promise<ProviderModule>>();
-  private readonly providerCache = new Map<string, { pluginId: string; extensionKind: "app" | "plugin"; providerName: string; provider: Promise<SecretProvider> }>();
+  private readonly providerCache = new Map<string, { projectDir: string; pluginId: string; extensionKind: "app" | "plugin"; providerName: string; provider: Promise<SecretProvider> }>();
   private readonly onInvalidate?: (providerName: string) => void;
   constructor(onInvalidate?: (providerName: string) => void) { this.onInvalidate = onInvalidate; }
 
@@ -156,12 +156,13 @@ export class SecretProviderRegistry {
     await this.unlock(projectDir, secretRef.provider, status.scope ? { scope: status.scope } : { secretRef }, password);
   }
 
-  async invalidate(pluginId?: string, extensionKind?: "app" | "plugin"): Promise<void> {
+  async invalidate(pluginId?: string, extensionKind?: "app" | "plugin", projectDir?: string): Promise<void> {
     const providers: Promise<SecretProvider>[] = [];
     const names = new Set<string>();
     for (const [key, cached] of this.providerCache) {
       if (pluginId && cached.pluginId !== pluginId) continue;
       if (extensionKind && cached.extensionKind !== extensionKind) continue;
+      if (projectDir && cached.projectDir !== projectDir) continue;
       this.providerCache.delete(key);
       names.add(cached.providerName);
       providers.push(cached.provider);
@@ -203,7 +204,7 @@ export class SecretProviderRegistry {
     const cached = this.providerCache.get(cacheKey);
     if (cached) return cached.provider;
     const provider = this.instantiateProvider(binding, entryPath, data);
-    this.providerCache.set(cacheKey, { pluginId: binding.pluginId, extensionKind: binding.extensionKind, providerName: binding.provider.provider, provider });
+    this.providerCache.set(cacheKey, { projectDir: binding.projectDir, pluginId: binding.pluginId, extensionKind: binding.extensionKind, providerName: binding.provider.provider, provider });
     try {
       return await provider;
     } catch (error) {

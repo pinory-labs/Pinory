@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { AssistantStreamAccumulator } from "../shared/assistant-stream.ts";
 import { getSessionReplayEvents, notifySessionFileChanged, notifySessionRuntimeEvent, clearSessionReplayEvents, sessionEventCursor, sessionReplayCacheStatus, onSequencedSessionEvent } from "./session-events.ts";
 
 test("initial replay omits settled turns without altering raw replay", () => {
@@ -81,4 +82,30 @@ test("initial replay retains external file changes after settlement", () => {
   notifySessionRuntimeEvent({ sessionId, event: { type: "agent_settled" } });
   notifySessionFileChanged({ sessionId, reason: "channel" });
   assert.deepEqual(getSessionReplayEvents(sessionId, 0, true).map(event => event.event.type), ["session_file_changed"]);
+});
+
+test("long live streams stay linear; fresh replay and cursor replay reconstruct without duplication", () => {
+  const sessionId = "delta-recovery", ui = new AssistantStreamAccumulator();
+  let wireBytes = 0, cursor = 0, text = "";
+  const stop = onSequencedSessionEvent(item => {
+    if (item.sessionId !== sessionId) return;
+    wireBytes += Buffer.byteLength(item.serializedEvent!);
+    ui.apply(item.event.assistantMessageEvent);
+  });
+  try {
+    for (let i = 0; i < 1000; i++) {
+      const delta = "x".repeat(100); text += delta;
+      notifySessionRuntimeEvent({ sessionId, event: { type: "message_update", message: { content: text },
+        assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta, partial: { role: "assistant", content: [{ type: "text", text }] } } } });
+      if (i === 949) cursor = sessionEventCursor(sessionId).latestEventSeq;
+    }
+    assert.ok(wireBytes < 400_000, `wire bytes: ${wireBytes}`);
+    assert.equal((ui.apply(undefined).content as any[])[0].text, text);
+    const fresh = getSessionReplayEvents(sessionId);
+    assert.equal(fresh.length, 1); assert.equal((fresh[0]!.event.message as any).content[0].text, text);
+    const reconnect = new AssistantStreamAccumulator(); reconnect.reset({ role: "assistant", content: [{ type: "text", text: text.slice(0, 95000) }] });
+    for (const event of getSessionReplayEvents(sessionId, cursor)) reconnect.apply(event.event.assistantMessageEvent);
+    assert.equal((reconnect.apply(undefined).content as any[])[0].text, text);
+    assert.ok(sessionReplayCacheStatus().bytes < 1024 * 1024);
+  } finally { stop(); clearSessionReplayEvents(sessionId); }
 });

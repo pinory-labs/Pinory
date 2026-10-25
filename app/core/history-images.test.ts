@@ -1,31 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { projectSessionTreeForTransport, pruneHistoryImageBlocks, stripImageDataForTransport } from "./history-images.ts";
-
-test("prunes every persisted image before a new user prompt", () => {
-  const messages = [
-    { role: "user", content: [{ type: "text", text: "first" }, { type: "image", data: "AAAA", mimeType: "image/png" }] },
-    { role: "assistant", content: [{ type: "text", text: "done" }] },
-    { role: "toolResult", content: [{ type: "image", data: "BBBB", mimeType: "image/png" }] }
-  ];
-
-  const result = pruneHistoryImageBlocks(messages, { pruneAllImages: true });
-
-  assert.equal(result.prunedBlocks, 2);
-  assert.equal(JSON.stringify(messages).includes('"type":"image"'), false);
-});
-
-test("keeps current-turn images for steer and follow-up pruning", () => {
-  const messages = [
-    { role: "user", content: [{ type: "image", data: "AAAA", mimeType: "image/png" }] },
-    { role: "assistant", content: [{ type: "text", text: "working" }] }
-  ];
-
-  const result = pruneHistoryImageBlocks(messages);
-
-  assert.equal(result.prunedBlocks, 0);
-  assert.equal((messages[0]?.content[0] as { type?: string }).type, "image");
-});
+import { projectSessionTreeForTransport, stripImageDataForTransport } from "./history-images.ts";
 
 test("removes image payloads from nested session trees", () => {
   const tree = [{ children: [{ entry: { message: { content: [{ type: "image", data: "payload", mimeType: "image/png" }] } } }] }];

@@ -70,12 +70,13 @@ const props = withDefaults(defineProps<{
   foldersOnly?: boolean;
   compact?: boolean;
   selectedPath?: string;
+  rootPath?: string;
 }>(), {
   refreshKey: 0,
   showHidden: false,
   foldersOnly: false,
   compact: false,
-  selectedPath: ""
+  selectedPath: "", rootPath:""
 });
 
 const emit = defineEmits<{
@@ -92,7 +93,8 @@ const loadingRoot = ref(false);
 const rootError = ref("");
 let treeRequestSeq = 0;
 
-const rows = computed(() => flattenRows("", 0));
+const rows = computed(() => flattenRows(props.rootPath, 0));
+watch(()=>props.rootPath,()=>void reset());
 
 onMounted(async () => {
   await refresh();
@@ -119,9 +121,9 @@ async function refresh() {
   loadingRoot.value = true;
   rootError.value = "";
   try {
-    const page = await fetchPage("", undefined, projectId);
+    const page = await fetchPage(props.rootPath, undefined, projectId);
     if (requestId !== treeRequestSeq || projectId !== props.projectId) return;
-    pages.value = { "": page };
+    pages.value = { [props.rootPath]: page };
   } catch (error) {
     if (requestId !== treeRequestSeq || projectId !== props.projectId) return;
     rootError.value = error instanceof Error ? error.message : String(error);
@@ -139,13 +141,13 @@ async function refreshLoaded() {
     try {
       return [path, await fetchPage(path, undefined, projectId)] as const;
     } catch (error) {
-      if (path === "") rootError.value = error instanceof Error ? error.message : String(error);
+      if (path === props.rootPath) rootError.value = error instanceof Error ? error.message : String(error);
       return null;
     }
   }));
   if (requestId !== treeRequestSeq || projectId !== props.projectId) return;
   const available = refreshed.filter((item): item is NonNullable<typeof item> => item !== null);
-  if (available.some(([path]) => path === "")) rootError.value = "";
+  if (available.some(([path]) => path === props.rootPath)) rootError.value = "";
   pages.value = Object.fromEntries(available);
 }
 
@@ -212,14 +214,15 @@ async function loadMore(path: string) {
 async function revealSelectedPath() {
   if (!props.foldersOnly) return;
   const selectedPath = normalizeProjectPath(props.selectedPath);
-  if (!selectedPath || !pages.value[""]) return;
+  if (!selectedPath || !pages.value[props.rootPath]) return;
   const requestId = ++treeRequestSeq;
   const projectId = props.projectId;
   const nextPages = { ...pages.value };
   const nextExpanded = new Set(expanded.value);
-  let parentPath = "";
+  let parentPath = normalizeProjectPath(props.rootPath);
 
-  for (const part of selectedPath.split("/").filter(Boolean)) {
+  const relative=parentPath&&selectedPath.startsWith(parentPath+"/")?selectedPath.slice(parentPath.length+1):parentPath?"":selectedPath;
+  for (const part of relative.split("/").filter(Boolean)) {
     const childPath = [parentPath, part].filter(Boolean).join("/");
     const parentPage = nextPages[parentPath];
     const child = parentPage?.entries.find((entry) => entry.path === childPath && entry.type === "folder");

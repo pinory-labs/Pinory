@@ -8,6 +8,7 @@ import { facts, writeFact } from "../../../resources/extensions/pinory-memory/st
 import { cancel, changeState, decide, recordSource, recover, runNext, state, submit } from "../../../resources/extensions/pinory-memory/review.ts";
 import { scheduleMemory } from "../../../resources/extensions/pinory-memory/wakeup.ts";
 import { root } from "../../../resources/extensions/pinory-memory/store.ts";
+import { runMemory } from "../../../resources/extensions/pinory-memory/service.ts";
 
 async function fixture(t: any, infer: (options: any) => Promise<any>) {
   const base = await mkdtemp(join(tmpdir(), "pinory-memory-review-"));
@@ -24,6 +25,14 @@ async function fixture(t: any, infer: (options: any) => Promise<any>) {
 }
 const result = (proposals: unknown[]) => ({ text: JSON.stringify({ proposals }), usage: { input: 200, cacheRead: 1000, cacheWrite: 0, output: 100 } });
 const addition = { kind: "fact", scope: "global", action: "add", content: "Shared server uses containers", evidence: "The shared server runs containers.", reason: "Verified environment fact" };
+
+test("a successful background check clears an earlier service failure", async t => {
+  const host = await fixture(t, async () => result([]));
+  const file = join(root(host.data), "service-status.json");
+  await writeFile(file, JSON.stringify({ error: "previous check failed", at: 1 }));
+  await runMemory({ context: { pinory: host }, signal: t.signal } as any);
+  assert.equal(JSON.parse(await readFile(file, "utf8")).error, "");
+});
 
 test("a committed memory request stays successful when registration fails and its warning clears after repair", async t => {
   const host = await fixture(t, async () => result([]));

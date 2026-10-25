@@ -1,37 +1,24 @@
-# PiAgentUI Core
+# Pinory Core
 
-`app\core` 是 PiAgentUI 后台运行核心。这里不放 HTTP 路由、DOM、Web UI 状态，也不直接绑定未来的 TUI、飞书、微信等入口。
+app/core 提供项目、会话和扩展运行能力，不处理 HTTP 路由或页面状态。Web 适配层位于 app/server，界面位于 app/ui，扩展业务位于 resources/apps 和 resources/extensions。
 
-## 职责
+| 模块 | 职责 |
+| --- | --- |
+| paths.ts、project-store.ts、session-metadata.ts | 运行目录、项目、历史分页、可重建的会话列表索引 |
+| rpc-manager.ts、session-events.ts | Pi 会话生命周期、命令、流式事件和有界断线回放 |
+| resource-policy.ts、prompt-settings.ts | 规则、Skill 和扩展的分层资源合成 |
+| agent-resources.ts、command-paths.ts、search-runtime.ts | 使用资料的只读授权、Shell 路径识别和原生递归搜索的逐文件过滤 |
+| extension-*.ts | 扩展发现、按文件修订的解析索引、授权、业务运行环境、后台登记及释放 |
+| apps/ | App 清单、页面和业务连接、文件打开、安装及独占入口 |
+| model-config.ts、chat-provider-adapters.ts、input-budget.ts | 供应商配置、Pi 模型接入、完整输入预算和计数故障退避 |
+| mcp-*.ts、pi-extensions/ | MCP 协议、工具缓存，以及宿主和 Pi 的内部桥接 |
+| security/、workspace-*.ts、collaboration*.ts | 主体归属、权限、凭据边界、共享文件及 Agent 合作 |
+| channel/、browser/ | 消息通道与浏览器连接、显示和资源生命周期 |
 
-```text
-paths.ts             程序、resources、userdata、runtime 路径
-project-store.ts     项目、会话列表、消息分页、文件树
-rpc-manager.ts       会话运行、流式事件、分叉、总结、停止
-resource-policy.ts   内置、全局、项目资源合成
-plugin-*.ts          插件发现、manifest、启用和配置
-mcp-*.ts             MCP 声明、工具缓存、运行计划
-channel\             channel 共享运行能力：数据目录、会话空间、去重、运行记录、后台回复
-pi-extensions\       core 注入 PiAgent 会话的内部扩展
-model-config.ts      模型供应商配置读写、拉取、测试
-task-*.ts            任务配置、事项、AI 草稿
-session-reader.ts    会话文件定位和上下文读取
-types.ts             core 和适配层共享的数据结构
-```
+会话、工具循环、总结、模型流和工具搜索优先复用 Pi。不要另写 Agent 循环，也不要跨并发会话共享绑定了会话回调的整个 Pi services。扩展索引只缓存解析结果，每次授权仍检查当前启用状态和权限。
 
-## 边界
+任务和记忆业务属于扩展，Core 提供通用后台调度、数据层和 Agent 调用。项目配置刷新只影响所属项目；全局安装或公共源码变更才扩大失效范围。独立 Worker 和动态模块有专门入口，不能仅因静态 import 图不可达而删除。
 
-- `app\core` 提供可复用能力。
-- `app\server` 把 HTTP 请求映射到 core。
-- 未来 `app\tui` 也应调用 core。
-- channel 的公共运行能力放在 `app\core\channel`；微信、飞书等平台 API 仍放在系统插件里。
-- `resources` 是 core 的内置资源库，随程序发布，但不存用户数据。
-- `pi-extensions` 是 core 和 PiAgent 会话之间的内部桥接，不是用户插件目录。
+历史原文、模型上下文和界面传输各有边界：图片由 media-references 统一转换为稳定引用并有界恢复；history-images 只负责界面传输。session-events 向浏览器发增量，提供断线恢复状态，不改模型输入。
 
-新增功能时，先判断它是运行能力还是接口适配：
-
-```text
-运行能力 -> app\core
-HTTP 路由和请求响应 -> app\server
-Web 页面和交互状态 -> app\ui
-```
+正式接口和开发规范以 [文档入口](../../docs/README.md) 为准，调查和开发记录放 reports。

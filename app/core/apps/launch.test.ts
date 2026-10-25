@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createServer } from "node:http";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createAppLaunch, decorateAppLaunchHtml, readAppLaunch } from "./launch.ts";
+import { renderAppLaunchIcon } from "./launch-icon.ts";
+import { appLaunchUrl, readAppLaunchOptions } from "../../shared/app-launch.ts";
+import { handleLaunchMetadata } from "../../server/platform-api.ts";
+
+test("App shortcuts keep independent conversations, mode and PNG metadata before login", async t => {
+  const project = mkdtempSync(join(tmpdir(), "pinory-launch-"));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const dir = join(project, ".pi/apps/test-launch"); mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "index.html"), "<h1>Test</h1>");
+  writeFileSync(join(dir, "app.json"), JSON.stringify({ id: "test-launch", name: "Test", apps: [{ id: "main", label: "Notes & files", icon: "folder", connection: "page", entry: "index.html", instanceScope: "project" }] }));
+  const one = createAppLaunch("test", project, "test-launch:main", { sessionId: "chat-a", sessionPending: true });
+  const two = createAppLaunch("test", project, "test-launch:main", { sessionId: "chat-b", sessionPending: true });
+  assert.notEqual(one.id, two.id);
+  assert.equal(readAppLaunch(one.id).sessionId, "chat-a");
+  assert.equal(createAppLaunch("test", project, "test-launch:main").sessionId, createAppLaunch("test", project, "test-launch:main").sessionId);
+  const url = appLaunchUrl(one.url, { exclusive: true, agentPanel: true });
+  assert.deepEqual(readAppLaunchOptions(new URL(url, "http://localhost")), { exclusive: true, agentPanel: true });
+  assert.equal(readAppLaunchOptions(new URL("http://localhost/?exclusive=1")).exclusive, false);
+  const html = decorateAppLaunchHtml(readFileSync("index.html", "utf8"), new URL(url, "http://localhost"));
+  assert.match(html, /apple-mobile-web-app-title" content="Notes &amp; files"/);
+  assert.ok(html.includes(`${one.url}manifest.webmanifest?exclusive=1&amp;agent=1`));
+  assert.ok(html.includes(`${one.url}icon.png`));
+  const server = createServer((request, response) => { void handleLaunchMetadata({ request, response, url: new URL(request.url!, "http://localhost"), findProject: id => id === "test" ? { id, path: project } : undefined }).then(handled => { if (!handled) response.writeHead(404).end(); }); });
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  t.after(() => new Promise<void>(done => server.close(() => done())));
+  const origin = `http://127.0.0.1:${(server.address() as {port:number}).port}`;
+  const manifest = await (await fetch(origin + one.url + "manifest.webmanifest?exclusive=1&agent=1")).json();
+  assert.equal(manifest.start_url, url); assert.equal(manifest.scope, one.url);
+  const icon = await fetch(origin + manifest.icons[0].src);
+  assert.equal(icon.headers.get("content-type"), "image/png");
+  const png = Buffer.from(await icon.arrayBuffer());
+  assert.deepEqual([...png.subarray(0, 8)], [137,80,78,71,13,10,26,10]);
+  assert.equal(png.readUInt32BE(16), 512);
+});
+
+test("SVG icons render locally; unsafe resource references and extreme dimensions fail", async () => {
+  const data = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="red"/></svg>');
+  const png = await renderAppLaunchIcon("app", { data, contentType: "image/svg+xml" });
+  assert.equal(png.readUInt32BE(16), 512);
+  const rectangle = await renderAppLaunchIcon("app", { data: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="1200"><rect width="2400" height="1200" fill="red"/></svg>'), contentType: "image/svg+xml" });
+  assert.equal(rectangle.readUInt32BE(16), 512);
+  assert.equal(rectangle.readUInt32BE(20), 512);
+  await assert.rejects(renderAppLaunchIcon("app", { data: Buffer.from('<svg><image href="file:///secret.png"/></svg>'), contentType: "image/svg+xml" }), /外部资源/);
+  await assert.rejects(renderAppLaunchIcon("app", { data: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="999999"/>'), contentType: "image/svg+xml" }), /比例/);
+});

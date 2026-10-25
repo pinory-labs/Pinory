@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { cacheStatus } from "../shared/cache-usage.ts";
+import { forgetSessionMetadata, sessionListMetadata } from "./session-metadata.ts";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from "node:fs";
 import { writeJsonAtomic } from "./json-file.ts";
 import { basename, join, parse, resolve } from "node:path";
@@ -185,7 +186,7 @@ export function listSessions(projectId: string): UiSession[] {
   const records = sessionFiles
     .map((filePath) => ({
       filePath,
-      sessionInfo: readSessionFileInfo(filePath),
+      sessionInfo: sessionListMetadata(filePath, () => readSessionFileInfo(filePath, false), () => sessionsCache.clear()),
       stats: statSync(filePath)
     }))
     .filter((record) => sessionBelongsToProject(record.sessionInfo, projectPath))
@@ -360,6 +361,7 @@ function deleteProjectSessions(projectPath: string): void {
     if (sessionBelongsToProject(readSessionFileInfo(filePath), targetProjectPathKey)) {
       rmSync(filePath, { force: true });
       sessionInfoLineCache.delete(filePath);
+      void forgetSessionMetadata(filePath).catch(error => console.warn("Could not remove session metadata", error));
     }
   }
 }
@@ -418,8 +420,8 @@ function sessionBelongsToProject(sessionInfo: SessionFileInfo, projectPath: stri
   return pathKey(sessionInfo.cwd) === projectPath;
 }
 
-export function readSessionFileInfo(filePath: string): SessionFileInfo {
-  const lines = readSessionInfoLines(filePath);
+export function readSessionFileInfo(filePath: string, exactName = true): SessionFileInfo {
+  const lines = readSessionInfoLines(filePath, exactName);
   let id: string | undefined;
   let name: string | undefined;
   let cwd: string | undefined;
@@ -460,7 +462,7 @@ export function readSessionFileInfo(filePath: string): SessionFileInfo {
   return { id, name, cwd, firstMessage, parentSessionPath };
 }
 
-function readSessionInfoLines(filePath: string): string[] {
+function readSessionInfoLines(filePath: string, exactName: boolean): string[] {
   const stats = statSync(filePath);
   const readLimit = sessionInfoPrefixBytes + sessionInfoTailBytes;
   if (stats.size <= readLimit) {
@@ -471,7 +473,7 @@ function readSessionInfoLines(filePath: string): string[] {
   const tailOffset = Math.max(0, stats.size - sessionInfoTailBytes);
   const tail = readFileChunk(filePath, tailOffset, sessionInfoTailBytes);
   const lines = `${prefix}\n${tail}`.split(/\r?\n/).filter(Boolean);
-  const latestSessionInfoLine = readLatestSessionInfoLine(filePath, stats.size, stats.mtimeMs);
+  const latestSessionInfoLine = exactName ? readLatestSessionInfoLine(filePath, stats.size, stats.mtimeMs) : undefined;
   if (latestSessionInfoLine) lines.push(latestSessionInfoLine);
   return lines;
 }

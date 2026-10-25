@@ -8,10 +8,12 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4M16 4h4v4M8 20H4v-4M20 16v4h-4" /></svg>
     </button>
     <div v-if="showMobileControls && menuOpen" class="mobile-app-host-dismiss" aria-hidden="true" @pointerdown.stop="emit('menuOpen', false)"></div>
-    <MobileAppHostControls v-if="showMobileControls" :menu-open="menuOpen" :browser-fullscreen-available="browserFullscreenAvailable" :browser-fullscreen-active="browserFullscreenActive" :busy="transition !== undefined" @menu-open="emit('menuOpen', $event)" @workspace="returnToWorkspace" @chat="openChat" @details="openDetails" @reload="reloadApp" @install="void showLaunch('install')" @browser-fullscreen="void toggleBrowserFullscreen()" @close="void closeAppFromHost()" />
+    <MobileAppHostControls v-if="showMobileControls" :exclusive="exclusive" :agent-panel="agentPanel" :menu-open="menuOpen" :browser-fullscreen-available="browserFullscreenAvailable" :browser-fullscreen-active="browserFullscreenActive" :busy="transition !== undefined" @menu-open="emit('menuOpen', $event)" @workspace="returnToWorkspace" @chat="openChat" @details="openDetails" @reload="reloadApp" @refresh="emit('refresh')" @clear-session="emit('clearSession')" @install="void showLaunch('install')" @browser-fullscreen="void toggleBrowserFullscreen()" @close="void closeAppFromHost()" />
     <span v-if="fullscreenError" class="mobile-app-fullscreen-error" role="status">{{ fullscreenError }}</span>
     <iframe ref="frame" class="app-host-frame" :style="frameStyle" :title="connection.definition.label" sandbox="allow-scripts allow-forms allow-downloads" referrerpolicy="no-referrer"></iframe>
     <AppFileDialog :request="fileRequest" :api="fileApi" />
+    <DialogFrame v-if="sharedFilePanel" title="共享文件与文件夹" subtitle="把服务器原件加入参与项目；不是发送副本。" @close="finishSharedFiles"><WorkspaceAccessPanel :project-id="projectId" shares-only :initial-path="sharedFilePanel.path" /><template #footer><button type="button" @click="finishSharedFiles">完成</button></template></DialogFrame>
+    <CollaborationCenter selector-only :project-id="projectId" :session-id="sessionId??''" :view="collaborationDialog?'select':null" :selection="null" @view="value=>{if(!value)cancelCollaborationSelection()}" @selection="acceptCollaborationSelection" />
     <DialogFrame v-if="externalLink" title="打开外部链接" :subtitle="externalLink" @close="externalLink = ''">
       <p>浏览器阻止了自动打开，请点击下面的链接继续。</p>
       <a :href="externalLink" target="_blank" rel="noopener noreferrer" @click="externalLink = ''">打开链接</a>
@@ -28,23 +30,36 @@ import { createAppRuntimeLifecycle, type AppRuntimeLifecycleContext, type AppRun
 import MobileAppHostControls from "./MobileAppHostControls.vue";
 import AppFileDialog, { type FileDialogRequest } from "./AppFileDialog.vue";
 import DialogFrame from "./DialogFrame.vue";
+import CollaborationCenter from "./CollaborationCenter.vue";
+import WorkspaceAccessPanel from "./WorkspaceAccessPanel.vue";
+import type { CollaborationSelection } from "../../shared/collaboration";
 import { measureAppLayout } from "../../shared/app-layout";
 import { observeHostKeyboard, readHostKeyboardState } from "../app/keyboard-state";
 import { AppEventUnavailable, watchAppEventChannel } from "../app/app-events";
 import { browserCapabilities, registerAppBack, appBackStates, launchDialog } from "../app/app-platform";
 import type { AppOpenTarget, PlatformCapabilities, PlatformFile } from "../../../resources/extension-runtime/platform-contract";
-const props = defineProps<{ connection: AppConnection; projectId: string; projectPath: string; sessionId?: string; sessionPending?: boolean; navigation?: Record<string, unknown>; dark?: boolean; active?: boolean; refreshKey?: number; unavailable?: boolean; operationError?: string; transition?: "refresh" | "reload"; platform?: "desktop" | "mobile"; presentation?: AppPresentation; runtime?: AppRuntimeDeclaration; mobileImmersive?: boolean; overlayOpen?: boolean; menuOpen?: boolean; dirty?: boolean; fileDeliveries?: AppFileDelivery[]; openDocument?: (file: import("../../shared/apps").AppDocumentOpen, signal: AbortSignal) => Promise<unknown>; openTarget?: (target: AppOpenTarget) => Promise<void>; openAgent?: (sessionId?: string) => Promise<void>; openFileHandoff?: (value: AppFileHandoffOpen, signal: AbortSignal) => Promise<void>; requestDisplayMode?: (mode: "inline" | "fullscreen") => Promise<"inline" | "fullscreen"> }>();
-const emit = defineEmits<{ ready: []; close: []; compose: [text: string]; dirty: [value: boolean]; invalidated: [message: string]; connectionRecovered: [previous: AppConnection, replacement: AppConnection]; details: [message?: string]; agentWork: [work: Record<string, unknown>]; shareFile: [prompt: AppSharePrompt]; shareFileCancel: [requestId: string]; chat: []; reload: []; menuOpen: [value: boolean] }>();
+const props = defineProps<{ connection: AppConnection; exclusive?: boolean; agentPanel?: boolean; projectId: string; projectPath: string; sessionId?: string; sessionPending?: boolean; navigation?: Record<string, unknown>; dark?: boolean; active?: boolean; refreshKey?: number; unavailable?: boolean; operationError?: string; transition?: "refresh" | "reload"; platform?: "desktop" | "mobile"; presentation?: AppPresentation; runtime?: AppRuntimeDeclaration; mobileImmersive?: boolean; overlayOpen?: boolean; menuOpen?: boolean; dirty?: boolean; fileDeliveries?: AppFileDelivery[]; openDocument?: (file: import("../../shared/apps").AppDocumentOpen, signal: AbortSignal) => Promise<unknown>; openTarget?: (target: AppOpenTarget) => Promise<void>; openAgent?: (sessionId?: string) => Promise<void>; openFileHandoff?: (value: AppFileHandoffOpen, signal: AbortSignal) => Promise<void>; requestDisplayMode?: (mode: "inline" | "fullscreen") => Promise<"inline" | "fullscreen"> }>();
+const emit = defineEmits<{ ready: []; close: []; compose: [text: string]; dirty: [value: boolean]; invalidated: [message: string]; connectionRecovered: [previous: AppConnection, replacement: AppConnection]; details: [message?: string]; agentWork: [work: Record<string, unknown>]; shareFile: [prompt: AppSharePrompt]; shareFileCancel: [requestId: string]; chat: []; reload: []; refresh: []; clearSession: []; menuOpen: [value: boolean] }>();
 const frame = ref<HTMLIFrameElement | null>(null), hostSurface = ref<HTMLElement | null>(null), error = ref("");
 const connection = shallowRef(props.connection);
+const collaborationDialog=ref(false);
+const sharedFilePanel=shallowRef<{path?:string;resolve:(value:unknown)=>void;signal:AbortSignal;abort:()=>void}>();
+function finishSharedFiles(){const pending=sharedFilePanel.value;sharedFilePanel.value=undefined;if(pending){pending.signal.removeEventListener('abort',pending.abort);pending.resolve({status:'closed'});}}
+function manageSharedFiles(path:string|undefined,signal:AbortSignal){if(sharedFilePanel.value)throw new Error("请先完成共享设置");signal.throwIfAborted();return new Promise(resolve=>{sharedFilePanel.value={path,resolve,signal,abort:finishSharedFiles};signal.addEventListener('abort',finishSharedFiles,{once:true});});}
+onBeforeUnmount(finishSharedFiles);
+let collaborationChoice: {resolve:(value:unknown)=>void;reject:(error:unknown)=>void;signal:AbortSignal;abort:()=>void}|undefined;
+function cancelCollaborationSelection(){const pending=collaborationChoice;collaborationChoice=undefined;collaborationDialog.value=false;if(pending){pending.signal.removeEventListener("abort",pending.abort);pending.resolve({cancelled:true});}}
+async function acceptCollaborationSelection(selection:CollaborationSelection|null){const pending=collaborationChoice;if(!pending||!selection)return;collaborationChoice=undefined;collaborationDialog.value=false;pending.signal.removeEventListener("abort",pending.abort);try{const response=await fetch('/api/workspace',{method:'POST',headers:{'Content-Type':'application/json'},signal:pending.signal,body:JSON.stringify({action:'collaborationGrant',projectId:props.projectId,source:{kind:'app',id:connection.value.definition.packageId},selection})});const body=await response.json();if(!response.ok||body.error)throw new Error(body.error??"协作确认失败");pending.resolve({...body,selection});}catch(error){pending.reject(error);}}
+function chooseCollaboration(signal:AbortSignal){if(collaborationChoice)throw new Error("请先完成当前协作选择");signal.throwIfAborted();collaborationDialog.value=true;return new Promise<unknown>((resolve,reject)=>{const abort=()=>{collaborationChoice=undefined;collaborationDialog.value=false;reject(signal.reason);};collaborationChoice={resolve,reject,signal,abort};signal.addEventListener('abort',abort,{once:true});});}
+onBeforeUnmount(cancelCollaborationSelection);
 const invalidated = ref(false), reconnecting = ref(false);
 const interfaceError = ref("");
 const externalLink = ref("");
 const browserFullscreenActive = ref(false), fullscreenError = ref("");
 const runtimeState = ref<"starting" | "running" | "paused" | "closing" | "closed" | "failed">("starting");
 const runtimePauseReason = ref<AppRuntimePauseReason | undefined>();
-const showMobileControls = computed(() => props.platform === "mobile" && props.mobileImmersive === true && props.presentation?.mobile === "mobile-immersive" && props.active !== false);
-const showImmersiveEntry = computed(() => props.platform === "mobile" && props.mobileImmersive !== true && props.presentation?.mobile === "mobile-immersive" && props.active !== false && props.unavailable !== true && Boolean(props.requestDisplayMode));
+const showMobileControls = computed(() => props.active !== false && (props.exclusive === true || props.platform === "mobile" && props.mobileImmersive === true && props.presentation?.mobile === "mobile-immersive"));
+const showImmersiveEntry = computed(() => !props.exclusive && props.platform === "mobile" && props.mobileImmersive !== true && props.presentation?.mobile === "mobile-immersive" && props.active !== false && props.unavailable !== true && Boolean(props.requestDisplayMode));
 const browserFullscreenAvailable = computed(() => showMobileControls.value && props.presentation?.browserFullscreen === "optional" && document.fullscreenEnabled === true && typeof hostSurface.value?.requestFullscreen === "function");
 function invalidate(message: string) {
   // Reload replaces this connection by design. The old stream may report
@@ -75,7 +90,7 @@ async function chooseFile(mode: "open" | "save", args: Record<string, unknown>, 
 }
 let removeBackHandler: (() => void) | undefined;
 async function showLaunch(action: "share" | "install") {
-  const launch = await api("platform", {action: "launch"});
+  const launch = await api("platform", {action: "launch", sessionId:props.sessionId || undefined, sessionPending:props.sessionPending === true});
   launchDialog.value = {launch, action};
   return launch;
 }
@@ -144,6 +159,7 @@ async function requestClose(reason: "user" | "app") {
   await runtimeLifecycle.hostEvent({ type: "closeRequested", reason });
 }
 async function closeAppFromHost() {
+  if (props.exclusive) return;
   await exitBrowserFullscreen();
   if (!props.dirty) await requestClose("user");
   // Let the workspace own dirty-state confirmation. Clean Apps can be torn
@@ -234,15 +250,15 @@ function syncLifecycle() {
   else { runtimeState.value = "running"; runtimePauseReason.value = undefined; }
 }
 const hostContext = () => {
-  const immersive = props.platform === "mobile" && props.active !== false && props.mobileImmersive === true && props.presentation?.mobile === "mobile-immersive";
+  const immersive = props.platform === "mobile" && props.active !== false && props.mobileImmersive === true && (props.exclusive === true || props.presentation?.mobile === "mobile-immersive");
   const displayMode = immersive ? "fullscreen" as const : "inline" as const;
-  const availableDisplayModes = props.platform === "mobile" && props.presentation?.mobile === "mobile-immersive" ? ["inline", "fullscreen"] as ("inline" | "fullscreen")[] : ["inline"] as ("inline" | "fullscreen")[];
+  const availableDisplayModes = props.exclusive && props.platform === "mobile" ? ["fullscreen"] as ("inline" | "fullscreen")[] : props.platform === "mobile" && props.presentation?.mobile === "mobile-immersive" ? ["inline", "fullscreen"] as ("inline" | "fullscreen")[] : ["inline"] as ("inline" | "fullscreen")[];
   const context = lifecycleContext();
   const insets = context.viewport?.safeArea;
   const safeAreaInsets = insets ? { top: insets.top ?? 0, right: insets.right ?? 0, bottom: insets.bottom ?? 0, left: insets.left ?? 0 } : undefined;
   return ({ theme: props.dark ? "dark" as const : "light" as const, platform: props.platform === "mobile" ? "mobile" as const : "desktop" as const, displayMode, availableDisplayModes, locale: "zh-CN", safeAreaInsets,
   "pinory": json({ project: { id: props.projectId, path: props.projectPath }, packageId: connection.value.definition.packageId, instanceId: connection.value.instanceId,
-    sessionId: props.sessionId, sessionPending: props.sessionPending === true,
+    sessionId: props.sessionId, sessionPending: props.sessionPending === true, ...(props.exclusive ? { exclusive: { agentPanel: props.agentPanel !== false } } : {}),
     config: connection.value.definition.config.effective, active: props.active !== false, obscured: context.obscured, visible: context.visible, navigation: props.navigation, refreshKey: props.refreshKey,
     presentation: immersive ? "mobile-immersive" : "workspace", browserFullscreen: context.browserFullscreen, viewport: context.viewport, capabilities: capabilities.value,
     ...(props.runtime ? { runtime: { contractVersion: props.runtime.contractVersion, adapter: "web", capabilities: ["viewport", "pauseResume"], state: runtimeState.value, ...(runtimePauseReason.value ? { pauseReason: runtimePauseReason.value } : {}) } } : {}),
@@ -482,7 +498,7 @@ async function mount() {
     if (params.name === "pinory.navigation.backState") { appBackStates.value[connection.value.token] = args.canGoBack === true; return result({}); }
     if (params.name === "pinory.navigation.open") { if (!props.openTarget) throw new Error("此界面不能打开其它应用"); await props.openTarget(args as AppOpenTarget); return result({}); }
     if (params.name === "pinory.navigation.agent") { if (!props.openAgent) throw new Error("此界面不能打开 Agent"); await exitBrowserFullscreen(); await props.openAgent(typeof args.sessionId === "string" ? args.sessionId : undefined); return result({}); }
-    if (params.name.startsWith("pinory.launch.")) return result(params.name === "pinory.launch.get" ? await api("platform", {action:"launch"}, signal) : await showLaunch(params.name === "pinory.launch.install" ? "install" : "share"));
+    if (params.name.startsWith("pinory.launch.")) return result(params.name === "pinory.launch.get" ? await api("platform", {action:"launch",sessionId:props.sessionId || undefined,sessionPending:props.sessionPending===true}, signal) : await showLaunch(params.name === "pinory.launch.install" ? "install" : "share"));
     if (params.name === "pinory.files.openDocument") {
       if (!props.openDocument) throw new Error("此界面不能打开文件");
       const file = await api("platform", { action: "files", operation: "inspect", path: args.path }, signal);
@@ -495,9 +511,14 @@ async function mount() {
     }
     if (["pinory.files.open", "pinory.files.save", "pinory.files.saveAs"].includes(params.name)) return result(await chooseFile(params.name === "pinory.files.open" ? "open" : "save", args, signal));
     if (params.name === "pinory.files.read") return result(await api("platform", {action:"files",operation:"read",path:args.path}, signal));
+    if (params.name === "pinory.files.locations") return result(await api("platform", {action:"files",operation:"locations"}, signal));
+    if (params.name === "pinory.files.manageShared") {const path=typeof args.path==='string'?args.path:undefined;if(path)await api("platform",{action:"files",operation:"inspect",path},signal);return result(await manageSharedFiles(path,signal));}
+    if (params.name === "pinory.collaboration.select") return result(await chooseCollaboration(signal));
+    if (["pinory.collaboration.start","pinory.collaboration.read","pinory.collaboration.dispatch","pinory.collaboration.cancel"].includes(params.name))return result(await api("platform",{...args,action:params.name.slice(7)},signal));
     if (["pinory.activity.update", "pinory.activity.list", "pinory.activity.read", "pinory.activity.cancel"].includes(params.name)) return result(await api("platform", {...args, action:params.name.slice(7)}, signal));
     if (params.name === "pinory.view.compose") { if (typeof params.arguments?.text !== "string") throw new Error("Invalid compose text"); emit("compose", params.arguments.text); return {content: []}; }
     if (params.name === "pinory.view.close") {
+      if (props.exclusive) throw new Error("独占模式中不能关闭当前应用");
       await exitBrowserFullscreen();
       if (!props.dirty) await requestClose("app");
       // The host may need to show the existing unsaved-changes confirmation;
@@ -511,7 +532,7 @@ async function mount() {
       const target = args.session as { mode?: string } | undefined;
       if (target?.mode === "current" && !props.sessionId) throw new Error("请先选择目标对话");
       const legacyCapture = params.name === "pinory.agent.capture" && target === undefined;
-      const destination = target?.mode === "current" || legacyCapture
+      const destination = typeof args.originId === "string" ? {} : props.exclusive || target?.mode === "current" || legacyCapture
         ? { sessionId: props.sessionId || undefined, createSession: props.sessionPending === true || (legacyCapture && !props.sessionId) }
         : { session: target ?? { mode: "app", key: "default" } };
       const origin = await api("agent", { ...args, session: undefined, ...destination, capture: params.name === "pinory.agent.capture" }, extra.mcpReq.signal);

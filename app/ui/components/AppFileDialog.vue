@@ -4,7 +4,8 @@
       <header><strong>{{ request.mode === 'open' ? '打开文件' : '保存文件' }}</strong><button aria-label="关闭" :disabled="busy" @click="finish({status:'cancelled'})">×</button></header>
       <p v-if="request.mode === 'open'">选择服务器原文件，或从当前设备导入内容。设备导入的内容无法直接写回设备原文件。</p><p v-else>另存到服务器，或下载到当前设备。每个文件最多 15 MB。</p>
       <div class="platform-file-actions"><label v-if="request.mode === 'open'" class="platform-file-button">从本机选择<input type="file" :accept="request.accept" :disabled="busy" @change="importFile"></label><button v-else :disabled="busy" @click="download">下载到本机</button><button :disabled="busy" @click="void list('')">浏览项目文件</button></div>
-      <form class="platform-file-actions" @submit.prevent="void list(directoryInput)"><input v-model="directoryInput" aria-label="服务器目录" placeholder="项目相对目录或服务器绝对目录"><button :disabled="busy">前往目录</button></form>
+      <div class="platform-file-actions"><button v-for="location in locations" :key="location.id" :disabled="busy" @click="location.type==='folder'?void list(location.path):void select(location.path)">{{ location.name }}</button></div>
+      <details><summary>前往服务器路径</summary><form class="platform-file-actions" @submit.prevent="void list(directoryInput)"><input v-model="directoryInput" aria-label="服务器目录" placeholder="项目相对目录或服务器绝对目录"><button :disabled="busy">前往目录</button></form></details>
       <div v-if="listing" class="platform-file-list"><button v-if="folder" :disabled="busy" @click="void list(parentPath(folder))">← 上一级</button><small>{{ folder || '项目根目录' }}</small>
         <button v-for="entry in entries" :key="entry.path" :disabled="busy" @click="entry.directory ? void list(entry.path) : select(entry.path)">{{ entry.directory ? '▸ ' : '' }}{{ entry.name }}</button><small v-if="truncated">文件较多，仅列出前 1000 项，请进入具体目录。</small>
       </div>
@@ -21,8 +22,10 @@ export type FileDialogRequest = { mode:"open"|"save"; file?:PlatformFile; accept
 const props = defineProps<{ request?: FileDialogRequest; api:(body:Record<string,unknown>)=>Promise<any> }>();
 const busy=ref(false), error=ref(''), path=ref(''), folder=ref(''), listing=ref(false), truncated=ref(false), entries=ref<{name:string;path:string;directory:boolean}[]>([]);
 const directoryInput=ref('');
+const locations=ref<Array<{id:string;name:string;path:string;type:string}>>([]);
+let revision=0;
 function parentPath(path:string) { const value=path.replace(/\\/g,'/'), prefix=/^(?:[a-z]:\/|\/\/[^/]+\/[^/]+\/?|\/)/i.exec(value)?.[0]??''; const parts=value.slice(prefix.length).split('/').filter(Boolean);parts.pop();return prefix+parts.join('/'); }
-watch(()=>props.request, value=>{path.value=value?.file?.path ?? value?.file?.name ?? '';error.value='';listing.value=false;});
+watch(()=>props.request, value=>{const version=++revision;path.value=value?.file?.path ?? value?.file?.name ?? '';error.value='';listing.value=false;locations.value=[];if(value)void props.api({operation:'locations'}).then(result=>{if(version===revision)locations.value=result.locations;}).catch(e=>{if(version===revision)error.value=String(e);});});
 function finish(value:unknown) { if (busy.value) return; props.request?.resolve(value); }
 async function list(value:string) { busy.value=true;error.value='';try {const result=await props.api({operation:'list',path:value});entries.value=result.entries;truncated.value=result.truncated;folder.value=value;listing.value=true;}catch(e){error.value=String(e instanceof Error?e.message:e);}finally{busy.value=false;} }
 async function select(value:string) { if(props.request?.mode==='save'){path.value=value;return;}busy.value=true;error.value='';try{const result=await props.api({operation:'read',path:value});props.request?.resolve({cancelled:false,file:result.file});}catch(e){error.value=String(e instanceof Error?e.message:e);}finally{busy.value=false;} }

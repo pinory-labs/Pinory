@@ -104,6 +104,11 @@ test("every published HTTP method uses the bound Worker API rather than a second
   // identity, arguments and results must survive HTTP serialization unchanged.
   const cases: Array<[string, object, () => unknown]> = [
     ["platform.capabilities", {}, () => api.capabilities()],
+    ["files.request", {action:"inspect",paths:["quote.md"]}, () => api.files.request({action:"inspect",paths:["quote.md"]})],
+    ["collaboration.start", {messageId:"one",instruction:"Check quote",projects:[{projectId:"other",purpose:"read"}]}, () => api.collaboration.start({messageId:"one",instruction:"Check quote",projects:[{projectId:"other",purpose:"read"}]})],
+    ["collaboration.read", {taskId:"task-one"}, () => api.collaboration.read("task-one")],
+    ["collaboration.dispatch", {taskId:"task-one",assignments:[{key:"check",projectId:"other",instruction:"Read quote"}]}, () => api.collaboration.dispatch("task-one",[{key:"check",projectId:"other",instruction:"Read quote"}])],
+    ["collaboration.cancel", {taskId:"task-one",branchId:"branch-one"}, () => api.collaboration.cancel("task-one","branch-one")],
     ["config.read", {}, () => api.extensions.readConfigState(api.cwd, api.extensionId, undefined, api.extensionKind)],
     ["data.changed", { sharedFiles: true }, () => api.extensions.notifyDataChanged({ sharedFiles: true })],
     ["background.schedule", { serviceId: "tick", planId: "once", dueAt: 12345 },

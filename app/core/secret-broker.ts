@@ -3,6 +3,7 @@ import { AsyncResource } from "node:async_hooks";
 import { registerMcpRuntimeSensitiveValues, removeMcpRuntimeSensitiveValues } from "./mcp-runtime-registry.ts";
 import type { GrantScope, PermissionEffect, PrincipalRef } from "./security/types.ts";
 import { createMemorySecretAuthorization } from "./security/secret-authorization.ts";
+import { extensionPermission } from "../shared/permission-settings.ts";
 import { beginUserWait, DEFAULT_USER_WAIT_MS, userWaitDeadline, userWaitTimeout } from "./user-wait.ts";
 import {
   readSecretAction,
@@ -32,6 +33,7 @@ export type SecretBrokerPendingRequest = {
   taskLabel?: string;
   origin?: string;
   approvalFields: SecretField[];
+  permissionSource?: {kind:'app'|'plugin';id:string};
   createdAt: string;
   expiresAt: string | null;
   timeoutMs?: number | null;
@@ -64,6 +66,7 @@ type PendingSecretRequest = SecretBrokerPendingRequest & {
 export type SecretAuthorization = {
   evaluate(runtime: SecretBrokerRuntime, request: SecretBrokerPendingRequest): PermissionEffect;
   approve(runtime: SecretBrokerRuntime, request: SecretBrokerPendingRequest, scope: GrantScope): void;
+  setPermission?(runtime: SecretBrokerRuntime, request: SecretBrokerPendingRequest, allowed: boolean): void;
 };
 
 type SecretLease = {
@@ -251,6 +254,7 @@ export class SecretBroker {
       taskLabel: task?.label,
       origin: request.origin,
       approvalFields: [request.field],
+      permissionSource: extensionPermission({capability:'secret.use',principal:{chain:runtime.chain??[{kind:'plugin',id:runtime.pluginId}]}})?.source,
       confirmed: false,
       createdAt: new Date(now).toISOString(),
       expiresAt: timeoutMs === null ? null : new Date(now + timeoutMs).toISOString(), timeoutMs,
@@ -296,6 +300,19 @@ export class SecretBroker {
   deny(projectId: string, requestId: string): void {
     this.readPendingForProject(projectId, requestId);
     this.removePending(requestId);
+  }
+
+  /** Foreground host permission decision, using the registered runtime's identity. */
+  setPermission(projectId:string,requestId:string,allowed:boolean): SecretBrokerPendingRequest {
+    const request=this.readPendingForProject(projectId,requestId),runtime=this.runtimes.get(request.runtimeId);
+    if(!runtime)throw new SecretBrokerError(401,'Secret runtime is unavailable');
+    if(!this.authorization.setPermission)throw new SecretBrokerError(400,'Persistent permission settings are unavailable');
+    this.authorization.setPermission(runtime,request,allowed);
+    if(allowed){
+      if(this.authorization.evaluate(runtime,request)!=='allow')throw new SecretBrokerError(403,'Credential use is denied by the current permission mode');
+      request.approvalScope='project';request.confirmed=true;
+    }else this.removePending(requestId);
+    return toPendingSnapshot(request);
   }
 
   async consume(token: string, input: unknown): Promise<SecretBrokerLease> {

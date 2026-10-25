@@ -38,7 +38,7 @@ import {
 } from "./channel/index.ts";
 import { getChannelTurnContext } from "./channel/context.ts";
 import { isSameOrInsideDirectory, pathKey } from "./path-utils.ts";
-import { agentDir, globalModelsFile, resourceExtensionsDir } from "./paths.ts";
+import { agentDir, globalModelsFile } from "./paths.ts";
 import { discoverExtensionResources, extensionConfigState, type ExtensionResource } from "./extension-discovery.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
 import type { JsonValue, UiMcpServerConfig, UiExtensionConfigState, UiExtensionManifest } from "./types.ts";
@@ -104,9 +104,15 @@ export type SecurityCommandHandle = {
   terminate: () => Promise<void>;
   cleanup: () => Promise<void>;
 };
-import { replaceManagedResource, type ManagedResourceReplaceOptions, type ManagedResourceReplaceResult } from "./extension-lifecycle-coordinator.ts";
 
 export type PinoryHostApi = {
+  files: { request: (input: import("./workspace-files.ts").WorkspaceFileRequest) => Promise<unknown> };
+  collaboration: {
+    start: (input: { messageId: string; instruction: string; projects: import("../shared/collaboration.ts").CollaborationSelection["projects"]; grantId?: string }) => Promise<import("../shared/collaboration.ts").CollaborationTask>;
+    read: (taskId: string) => Promise<import("../shared/collaboration.ts").CollaborationTask>;
+    dispatch: (taskId: string, assignments: Array<{ key: string; projectId: string; instruction: string; dependsOn?: string[]; continueBranchId?: string; files?: string[] }>) => Promise<unknown>;
+    cancel: (taskId: string, branchId?: string) => Promise<import("../shared/collaboration.ts").CollaborationTask>;
+  };
   capabilities: () => Promise<PlatformCapabilities>;
   activity: {
     update: (item: ActivityInput, options?: {onCancel?: () => void | Promise<void>}) => Promise<ActivityItem>;
@@ -136,7 +142,6 @@ export type PinoryHostApi = {
   paths: {
     agentDir: string;
     globalModelsFile: string;
-    resourceExtensionsDir: string;
   };
   background: {
     schedule: (plan: BackgroundPlanInput) => Promise<void>;
@@ -189,7 +194,6 @@ export type PinoryHostApi = {
     discoverResources: (options: { cwd: string; agentDir: string; kind?: ExtensionKind; includeDisabled?: boolean }) => ExtensionResource[];
     readManifest: (extensionPath: string, kind?: ExtensionKind) => UiExtensionManifest;
     readConfigState: (projectDir: string, extensionId: string, manifest?: UiExtensionManifest, kind?: ExtensionKind) => UiExtensionConfigState;
-    replaceResource: (options: Omit<ManagedResourceReplaceOptions, "projectDir"> & { projectDir?: string }) => Promise<ManagedResourceReplaceResult>;
   };
   path: {
     key: (pathValue: string) => string;
@@ -264,7 +268,28 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
     if (!project) throw new Error("工作所属项目已不存在");
     return {projectId:project.id,packageId:options.extensionId,kind:extensionKind};
   };
+  async function ownCollaboration() {
+    available();const owner=activityOwner();
+    const resource=discoverExtensionResources({cwd,agentDir,kind:extensionKind}).find(r=>r.manifest.id===options.extensionId)!;
+    return {manager:(await import("./collaboration.ts")).collaborationManager,caller:{projectId:owner.projectId,sessionId:`extension:${options.extensionId}`,source:{kind:extensionKind as "app"|"plugin",id:options.extensionId},installation:resource.path}};
+  }
+  function assertBackgroundTaskContext(task: import("../shared/collaboration.ts").CollaborationTask) {
+    if(!currentSecurityContext()?.background)return;
+    // A foreground task cannot be silently moved to a background execution.
+    if(!task.background)throw new Error("这是前台创建的合作任务；后台计划应使用自己的参与者创建任务");
+  }
   const api: PinoryHostApi = {
+    files: { request: async input => {
+      void api.data;
+      available();const resource=discoverExtensionResources({cwd,agentDir,kind:extensionKind}).find(r=>r.manifest.id===options.extensionId)!;
+      return (await import("./workspace-files.ts")).workspaceFiles(cwd,input,authorizeExtensionExecution,{source:extensionKind,extensionId:options.extensionId,extensionKind,extensionAgentDir:agentDir,extensionInstallationScope:resource.scope,extensionDataScopes:resource.manifest.dataScopes??["project"],chain:[...(currentSecurityContext()?.chain??[{kind:"project" as const,id:cwd}]),{kind:extensionKind,id:options.extensionId}]});
+    } },
+    collaboration: {
+      start: async input => {const {manager,caller}=await ownCollaboration();const task=input.grantId?manager.createPrepared(caller,input.grantId,input.messageId,input.instruction):manager.create(caller,{projects:input.projects},input.messageId,input.instruction);assertBackgroundTaskContext(task);return task;},
+      read: async id => {const {manager,caller}=await ownCollaboration();const task=manager.read(id);manager.assertCaller(task,caller);return task;},
+      dispatch: async (id,assignments) => {const {manager,caller}=await ownCollaboration();const task=manager.read(id);manager.assertCaller(task,caller);assertBackgroundTaskContext(task);return manager.dispatch(id,caller,assignments,currentSecurityContext()?.signal);},
+      cancel: async (id,branchId) => {const {manager,caller}=await ownCollaboration();manager.assertCaller(manager.read(id),caller);return manager.cancel(id,branchId);}
+    },
     capabilities: async () => { available(); return platformCapabilities(); },
     activity: {
       update: async (item, controls) => {
@@ -311,12 +336,12 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
     }, generate: async value => {
       available();
       const { generateExtensionText } = await import("./extension-ai.ts");
-      return generateExtensionText(cwd, value, async url => { await authorizeExtensionExecution({ projectDir: cwd, source: extensionKind, capability: "network-access", operation: "ai.generate", resourceKind: "network", resource: url, networkHost: url, signal: value.signal }); });
+      return generateExtensionText(cwd, value, async url => { await authorizeExtensionExecution({ projectDir: cwd, source: extensionKind, capability: "agent-invoke", operation: "ai.generate", resourceKind: "network", resource: url, networkHost: url, signal: value.signal }); });
     }, fork: async value => {
       available();
       const { inferFromSnapshot } = await import("./outbound-snapshot.ts");
       return inferFromSnapshot(cwd, value, async url => { await authorizeExtensionExecution({ projectDir: cwd, source: extensionKind,
-        capability: "network-access", operation: "ai.fork", resourceKind: "network", resource: url, networkHost: url, signal: value.signal }); });
+        capability: "agent-invoke", operation: "ai.fork", resourceKind: "network", resource: url, networkHost: url, signal: value.signal }); });
     } },
     agent: {
       capture: async (value = {}) => { available(); return (await import("./extension-ai.ts")).captureExtensionOrigin({ ...value, projectDir: cwd, extensionId: options.extensionId, extensionKind }); },
@@ -338,8 +363,7 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
     agentDir,
     paths: {
       agentDir,
-      globalModelsFile,
-      resourceExtensionsDir
+      globalModelsFile
     },
     background: {
       schedule: async value => { available(); const { scheduleExtensionBackground } = await import("./extension-background.ts"); await scheduleExtensionBackground({ projectDir: cwd, extensionId: options.extensionId, extensionKind }, value); },
@@ -363,12 +387,11 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
         const projectDir = request.projectDir ?? cwd;
         let authorization = await authorizeExtensionExecution({
           projectDir,
-          capability: request.capability ?? "command-execute",
+          capability: "command-execute",
           source: extensionKind,
           operation: request.operation ?? "plugin.command",
-          resourceKind: request.resourceKind ?? "command",
-          resource: request.resource ?? request.executable,
-          command: request.resource ?? request.executable,
+          resourceKind: "command",
+          command: [request.executable, ...(request.arguments ?? []).map(value => JSON.stringify(value))].join(" "),
           background: request.background,
           sessionId: request.sessionId,
           taskId: request.taskId,
@@ -410,12 +433,11 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
         };
         let authorization = await authorizeExtensionExecution({
           projectDir,
-          capability: request.capability ?? "command-execute",
+          capability: "command-execute",
           source: extensionKind,
           operation: request.operation ?? "plugin.command.start",
-          resourceKind: request.resourceKind ?? "command",
-          resource: request.resource ?? request.executable,
-          command: request.resource ?? request.executable,
+          resourceKind: "command",
+          command: [request.executable, ...(request.arguments ?? []).map(value => JSON.stringify(value))].join(" "),
           background: request.background,
           sessionId: request.sessionId,
           taskId: request.taskId,
@@ -478,11 +500,26 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
       appendRun: appendChannelRun,
       registerNotifyHandler: value => registerChannelNotifyHandler({ ...value, cwd, pluginId: options.extensionId, extensionKind }),
       unregisterNotifyHandler: value => unregisterChannelNotifyHandler({ ...value, cwd, pluginId: options.extensionId, extensionKind }),
-      sendNotification: sendChannelNotification,
-      runTextReply: runChannelTextReply,
-      runReply: runChannelReply,
-      runCompact: runChannelCompact,
-      resetSession: resetChannelSession,
+      sendNotification: async value => {
+        await authorizeExtensionExecution({ projectDir: cwd, source: extensionKind, capability: "network-access", operation: "channel.sendNotification", resourceKind: "generic", resource: options.extensionId });
+        return sendChannelNotification({ ...value, cwd });
+      },
+      runTextReply: async value => {
+        await authorizeExtensionExecution({ projectDir: cwd, source: extensionKind, capability: "agent-invoke", operation: "channel.runTextReply", resourceKind: "generic", resource: options.extensionId });
+        return runChannelTextReply({ ...value, cwd });
+      },
+      runReply: async value => {
+        await authorizeExtensionExecution({ projectDir: cwd, source: extensionKind, capability: "agent-invoke", operation: "channel.runReply", resourceKind: "generic", resource: options.extensionId });
+        return runChannelReply({ ...value, cwd });
+      },
+      runCompact: async value => {
+        await authorizeExtensionExecution({ projectDir: cwd, source: extensionKind, capability: "agent-invoke", operation: "channel.runCompact", resourceKind: "generic", resource: options.extensionId });
+        return runChannelCompact({ ...value, cwd });
+      },
+      resetSession: async value => {
+        await authorizeExtensionExecution({ projectDir: cwd, source: extensionKind, capability: "agent-invoke", operation: "channel.resetSession", resourceKind: "generic", resource: options.extensionId });
+        return resetChannelSession({ ...value, cwd });
+      },
       shutdownReplyWorkers: shutdownChannelReplyWorkers,
       getTurnContext: getChannelTurnContext,
       parseSlashCommand: parseChannelSlashCommand
@@ -499,11 +536,7 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
         const target = discoverExtensionResources({ cwd: projectDir, agentDir, kind, includeDisabled: true }).find(item => item.manifest.id === extensionId);
         if (!target || target.error) throw new Error("Extension configuration unavailable");
         return extensionConfigState(projectDir, agentDir, target);
-      },
-      replaceResource: (replaceOptions) => replaceManagedResource({
-        ...replaceOptions,
-        projectDir: replaceOptions.projectDir ?? cwd
-      })
+      }
     },
     path: {
       key: pathKey,

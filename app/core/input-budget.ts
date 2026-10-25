@@ -37,33 +37,35 @@ type Stream = AgentSessionLike["agent"]["streamFunction"];
 type RequestCheck = NonNullable<NonNullable<Parameters<Stream>[2]>["beforeRequest"]>;
 
 /** Hashes only, no transcript cache. Repeated identical requests reuse their supplier count. */
-export function createCountCache() {
+export function createCountCache(now: () => number = Date.now) {
   const counts = new Map<string, { tokens: number; expires: number }>();
-  const unavailable = new Map<string, { message: string; expires: number }>();
+  const unavailable = new Map<string, { message: string; expires: number; failures: number }>();
   return async (request: Parameters<RequestCheck>[0]): Promise<number> => {
     const endpoint = `${request.model.api}\0${request.model.baseUrl}\0${request.model.provider}\0${request.model.id}`;
+    const blocked = unavailable.get(endpoint);
+    if (blocked && blocked.expires > now()) throw new Error(blocked.message);
     const digest = createHash("sha256").update(endpoint).update(JSON.stringify(request.payload)).digest("hex");
     const cached = counts.get(digest);
-    if (cached && cached.expires > Date.now()) return cached.tokens;
-    const blocked = unavailable.get(endpoint);
-    if (blocked && blocked.expires > Date.now()) throw new Error(blocked.message);
+    if (cached && cached.expires > now()) return cached.tokens;
     let tokens: number;
     try {
       tokens = await request.countInputTokens();
       if (!Number.isSafeInteger(tokens) || tokens < 0) throw new Error("计数接口未返回有效的 token 总数");
     } catch (error) {
       const status = (error as { status?: number }).status;
-      // Do not retry unsupported endpoints on every tool continuation. Transient errors remain retryable.
-      const message = "当前地址暂不能提供完整输入计数，使用默认估算并预留余量；无法精确保证价格档位。";
-      if (status === 404 || status === 405 || status === 501) {
-        if (unavailable.size >= 8) unavailable.delete(unavailable.keys().next().value!);
-        unavailable.set(endpoint, { message, expires: Date.now() + 60_000 });
-      }
       if ((error as Error).name === "AbortError") throw error;
+      // One probe after the cooldown; never add a background model request.
+      // A failed counter must not stall every subsequent tool continuation.
+      const message = "当前地址暂不能提供完整输入计数，使用默认估算并预留余量；无法精确保证价格档位。";
+      const failures = Math.min(4, (blocked?.failures ?? 0) + 1);
+      const delay = [401, 403, 404, 405, 501].includes(status ?? 0) ? 60_000 : Math.min(30_000, 5_000 * 2 ** (failures - 1));
+      if (!unavailable.has(endpoint) && unavailable.size >= 8) unavailable.delete(unavailable.keys().next().value!);
+      unavailable.set(endpoint, { message, expires: now() + delay, failures });
       throw new Error(message, { cause: error });
     }
     if (counts.size >= 8) counts.delete(counts.keys().next().value!);
-    counts.set(digest, { tokens, expires: Date.now() + 600_000 });
+    unavailable.delete(endpoint);
+    counts.set(digest, { tokens, expires: now() + 600_000 });
     return tokens;
   };
 }

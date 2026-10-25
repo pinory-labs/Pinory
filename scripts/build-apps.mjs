@@ -1,24 +1,77 @@
-import { readdirSync, existsSync } from "node:fs";
+import { readdirSync, existsSync, statSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
+
+function listFiles(directory, ignoredDirectories = new Set()) {
+  if (!existsSync(directory)) return [];
+  const files = [];
+  const visit = current => {
+    for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.isSymbolicLink()) continue;
+      const path = join(current, entry.name);
+      if (entry.isDirectory()) {
+        if (!ignoredDirectories.has(entry.name)) visit(path);
+      }
+      else if (entry.isFile()) files.push(path);
+    }
+  };
+  visit(directory);
+  return files;
+}
+
+function latestModification(files) {
+  return files.reduce((latest, file) => {
+    try { return Math.max(latest, statSync(file).mtimeMs); } catch { return latest; }
+  }, 0);
+}
+
+function sourceLatestModification(appRoot) {
+  return latestModification([
+    ...listFiles(join(appRoot, "ui"), new Set(["dist"])),
+    ...listFiles(join(root, "resources/extension-runtime")),
+    join(appRoot, "package.json"),
+    join(root, "package.json"),
+    join(root, "pnpm-lock.yaml"),
+  ]);
+}
+
+function hasCurrentBuild(appRoot) {
+  const outputFile = join(appRoot, "ui/dist/index.html");
+  try {
+    return statSync(outputFile).mtimeMs >= sourceLatestModification(appRoot);
+  } catch {
+    return false;
+  }
+}
+
 // Only shipped sources are built by Pinory. Installed Apps ship their own assets.
 export async function buildAppUis() {
   const nodeEnv = process.env.NODE_ENV;
+  let built = 0;
+  let skipped = 0;
   try {
     const appsRoot = join(root, "resources/apps");
     for (const entry of readdirSync(appsRoot, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
       const configFile = join(appsRoot, entry.name, "ui/vite.config.ts");
-      if (existsSync(configFile)) await build({ configFile });
+      if (!existsSync(configFile)) continue;
+      const appRoot = join(appsRoot, entry.name);
+      if (process.env.PINORY_FORCE_APP_UI_BUILD !== "1" && hasCurrentBuild(appRoot)) {
+        skipped++;
+        continue;
+      }
+      await build({ configFile });
+      built++;
     }
   } finally {
     // Vite sets NODE_ENV when building; preserve the surrounding dev server.
     if (nodeEnv === undefined) delete process.env.NODE_ENV;
     else process.env.NODE_ENV = nodeEnv;
   }
+  if (built || skipped) console.log(`[pinory] App UI builds: ${built} built, ${skipped} unchanged.`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await buildAppUis();

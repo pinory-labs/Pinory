@@ -102,6 +102,7 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
       return { request, consume: () => api("/api/_secret-broker/consume", { runtimeId: "test-runtime", requestId: request.id, nonce: requestNonce }, true) };
     };
     const username = await create("username");
+    const setSourceChoice=(choice:string)=>api('/api/workspace',{projectId:ready.projectId,action:'permission',source:{kind:'plugin',id:'pinory-browser'},category:'credentials',choice});
     const path = `/api/secrets/pending/${username.request.id}`;
     const detail = await api(`${path}?projectId=${ready.projectId}`);
     assert.match(detail.headers.get("cache-control") ?? "", /no-store/);
@@ -143,6 +144,7 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
       const uiPending = await create("secret", "api_auth", uiTask.id);
       const dialog = page.getByRole("dialog", { name: "使用凭据" });
       await dialog.waitFor({ state: "visible", timeout: 20_000 });
+      assert.equal(await dialog.getByLabel('凭据授权范围').count(),0,'App/plugin permissions use a single remembered switch');
       assert.equal(await dialog.getByText("目标网站", { exact: true }).count(), 0);
       for (const width of [320, 390, 1280]) {
         await page.setViewportSize({ width, height: 850 });
@@ -164,6 +166,7 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
       assert.equal((await uiPending.consume()).status, 200);
       await api("/api/_secret-broker/task/end", { runtimeId: "test-runtime", taskId: uiTask.id }, true);
       const unlockedTask = (await (await api("/api/_secret-broker/task/start", { runtimeId: "test-runtime" }, true)).json()).task;
+      await setSourceChoice('ask');
       const denied = await create("secret", "api_auth", unlockedTask.id);
       await dialog.waitFor({ state: "visible" });
       assert.equal(await dialog.getByLabel("保险库主密码").count(), 0);
@@ -183,15 +186,17 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
         await route.fulfill({ response: snapshot });
       }, { times: 1 });
       await detailStarted;
-      await dialog.getByRole("button", { name: "拒绝" }).click();
+      await dialog.getByRole("button", { name: "不允许" }).click();
       await dialog.waitFor({ state: "hidden" });
       assert.equal((await denied.consume()).status, 404);
       releaseDetail();
       await assert.rejects(dialog.waitFor({ state: "visible", timeout: 1000 }), /Timeout/);
+      await setSourceChoice('ask');
       await create("secret", "api_auth", unlockedTask.id);
       await dialog.waitFor({ state: "visible" });
       await api("/api/_secret-broker/task/end", { runtimeId: "test-runtime", taskId: unlockedTask.id }, true);
       await dialog.waitFor({ state: "hidden" });
+      await setSourceChoice('default');
     }
 
     // Scope validation happens before unlocking, and project grants outlive a business task.
@@ -220,13 +225,14 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
 
     if (page) {
       await page.getByRole("button", { name: "设置", exact: true }).click();
-      await page.getByRole("button", { name: "权限", exact: true }).click();
-      const permissions = page.getByRole("dialog", { name: "AI 操作权限" });
+      await page.getByRole("navigation",{name:'设置分类'}).getByRole("button", { name: /通用与权限/ }).click();
+      await page.getByRole("tab", { name: /^权限/ }).click();
+      const permissions = page.getByRole("dialog", { name: "设置",exact:true });
       await permissions.waitFor({ state: "visible" });
       await permissions.locator(".security-grants > summary").click();
       const group = permissions.locator(".security-grant-group").filter({ hasText: "pinory-browser" });
       await group.waitFor();
-      const rows = group.locator(".security-grant-row").filter({ hasText: "使用凭据" });
+      const rows = group.locator(".security-grant-row").filter({ hasText: "使用受保护的凭据" });
       assert.equal(await rows.count(), 1, "Credential task and project grants must be combined into one row");
       for (const width of [320, 390, 1280]) {
         await page.setViewportSize({ width, height: 850 });
@@ -237,7 +243,7 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
         assert.ok(box && box.x >= 0 && box.x + box.width <= width);
         if (process.env.PINORY_PERMISSION_SCREENSHOT_DIR) await page.screenshot({ path: join(process.env.PINORY_PERMISSION_SCREENSHOT_DIR, `permission-groups-${width}.png`) });
       }
-      assert.equal(await permissions.getByLabel("哪些操作先问你").locator('option[value="trusted"]').innerText(), "完全信任（无需任何审批）");
+      assert.equal(await permissions.getByLabel("哪些操作先问你").locator('option[value="trusted"]').innerText(), "完全信任，不确认");
       await rows.getByRole("button", { name: "撤销" }).click();
       await group.waitFor({ state: "hidden" });
       await permissions.getByRole("button", { name: "关闭", exact: true }).first().click();
@@ -271,6 +277,18 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
     assert.equal((await api("/api/_secret-broker/request", { projectId: ready.projectId, pluginId: "pinory-browser", runtimeId: "test-runtime", secretRef, action: "api_auth", taskId: nextTask.id, nonce: `off_mode_nonce_${++nonce}_123456789` }, true)).status, 403);
     assert.equal((await (await api(`/api/secrets/pending?projectId=${ready.projectId}`)).json()).requests.length, 0);
     await api("/api/_secret-broker/task/end", { runtimeId: "test-runtime", taskId: nextTask.id }, true);
+    await setMode('manual');
+    const remembered=await create('secret','api_auth',null);
+    const rememberPath=`/api/secrets/pending/${remembered.request.id}`;
+    assert.equal((await api(rememberPath+'/confirm',{projectId:ready.projectId,remember:true,password:'test master password'})).status,200);
+    assert.equal((await remembered.consume()).status,200);
+    const permissions=await(await api('/api/workspace?projectId='+ready.projectId)).json();
+    assert.equal(permissions.sources.find((s:any)=>s.source.kind==='plugin'&&s.source.id==='pinory-browser').permissions.find((p:any)=>p.category==='credentials').allowed,true);
+    await setSourceChoice('ask');
+    const rejected=await create('secret','api_auth',null);
+    assert.equal((await api(`/api/secrets/pending/${rejected.request.id}/deny`,{projectId:ready.projectId,remember:true})).status,200);
+    assert.equal((await api('/api/_secret-broker/request',{projectId:ready.projectId,pluginId:'pinory-browser',runtimeId:'test-runtime',secretRef,action:'api_auth',nonce:`denied_mode_nonce_${++nonce}_123456789`},true)).status,403);
+    await setSourceChoice('default');
     if (page) {
       const form = page.getByRole("dialog", { name: "验证本地输入" });
       for (const width of [320, 390, 1280]) {

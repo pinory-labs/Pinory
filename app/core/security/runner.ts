@@ -9,6 +9,7 @@ import { effectiveRunnerConfig } from "./runner-config.ts";
 import { getPinoryShellConfig } from "./shell-config.ts";
 import { canAccessExecutionDirectory, extensionStorageAccess, planExtensionDataAccess } from "./directory-access.ts";
 import { activeTimer } from "../user-wait.ts";
+import { mapCommandResourcePaths } from "../command-paths.ts";
 
 export type RunnerBackend =
   | "local"
@@ -45,6 +46,8 @@ export type CommandExecutionRequest = {
   onData?: (data: Buffer) => void;
   /** Host-selected runtime/plugin code. Never accept mounts from worker RPC. */
   readOnlyMounts?: Array<{ source: string; target: string }>;
+  /** Host-selected program paths translated only inside a virtual filesystem. */
+  mapReadOnlyPaths?: boolean;
   /** Host-selected writable data mounts. Never accept mounts from worker RPC. */
   writableMounts?: Array<{ source: string; target: string }>;
 };
@@ -357,6 +360,11 @@ async function prepareCommand(
   constraints: ExecutionConstraints,
   requestId: string
 ): Promise<PreparedCommand> {
+  if (request.mapReadOnlyPaths && (backend === "container" || backend === "linux-sandbox")) {
+    const mounts = request.readOnlyMounts ?? [];
+    request = { ...request, executable: request.shell ? mapCommandResourcePaths(request.executable, mounts) : request.executable,
+      arguments: request.arguments?.map(argument => mapCommandResourcePaths(argument, mounts)) };
+  }
   if (backend === "container") return prepareContainerCommand(request, cwd, constraints, requestId);
   const command = request.shell ? await prepareShellCommand(request) : {
     executable: request.executable,

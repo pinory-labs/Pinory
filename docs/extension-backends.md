@@ -141,6 +141,10 @@ const result = await response.json();
 | `platform.capabilities` | `{}`，读取平台能力 |
 | `config.read` | `{}`，读取本扩展配置状态 |
 | `data.changed` | `{sharedFiles?:boolean}`，通知自身数据变化 |
+| `files.request` | `{action,path?,paths?,destination?,name?,text?,contentBase64?,expectedVersion?}`；原件位置、版本读写及移动/删除，见 SDK `workspace-contract.ts` |
+| `collaboration.start` | `{messageId,instruction,projects,grantId?}`；复用宿主已批准连接，不可自行授权 |
+| `collaboration.read/cancel` | `{taskId,branchId?}`；读取或停止本来源任务，不调用模型 |
+| `collaboration.dispatch` | `{taskId,assignments}`；稳定 key、依赖与续接，见 [Agent 合作](collaboration.md) |
 | `activity.update` | `{item, cancellationId?}`；取消时推送 `activity.cancel` 的 `{id}` |
 | `activity.list/read/cancel` | `{}` 或 `{key}`，只操作本扩展活动 |
 | `agent.capture/release` | 来源选项或 `{originId}` |

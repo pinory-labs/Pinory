@@ -1,7 +1,7 @@
 import { requireExtensionDataDirectory } from "../../../resources/extension-runtime/extension-data.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFileSync, closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import * as background from "../background-service-host.ts";
 import { isSameOrInsideDirectory, pathKey } from "../path-utils.ts";
@@ -80,10 +80,12 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: WorkerExtensio
       list: () => remote("activity.list"), markRead: key => remote("activity.read", {key}), cancel: key => remote("activity.cancel", {key}),
     },
     data: Object.freeze(context.data),
+    files: {request: input=>remote("files.request",input)},
+    collaboration: {start:input=>remote("collaboration.start",input),read:taskId=>remote("collaboration.read",{taskId}),dispatch:(taskId,assignments)=>remote("collaboration.dispatch",{taskId,assignments}),cancel:(taskId,branchId)=>remote("collaboration.cancel",{taskId,branchId})},
     locks: { acquire: (key, options) => rpc.call("locks.acquire", { key, wait: options?.wait }, { signal: options?.signal, timeoutMs: null }),
       release: lease => remote("locks.release", { lease }) },
     version: 1, extensionId: context.pluginId, extensionKind: context.resource.kind, cwd: context.projectDir, agentDir: context.hostPaths?.agentDir ?? join(context.projectDir, ".pi"),
-    paths: context.hostPaths ?? { agentDir: join(context.projectDir, ".pi"), globalModelsFile: join(context.projectDir, ".pi", "models.json"), resourceExtensionsDir: resolve(context.pluginPath, "..") },
+    paths: context.hostPaths ?? { agentDir: join(context.projectDir, ".pi"), globalModelsFile: join(context.projectDir, ".pi", "models.json") },
     background: {
       schedule: value => remote("background.schedule", value),
       cancel: value => remote("background.cancel", value),
@@ -167,30 +169,6 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: WorkerExtensio
       readConfigState: (cwd, id, _manifest, kind = context.resource.kind) => {
         if (context.localModule) { const resource = discoverExtensionResources({ cwd, agentDir: context.hostPaths!.agentDir, kind, includeDisabled: true }).find(item => item.manifest.id === id); if (!resource) throw new Error("Extension unavailable"); return extensionConfigState(cwd, context.hostPaths!.agentDir, resource); }
         if (pathKey(cwd) !== pathKey(context.projectDir) || id !== context.pluginId || kind !== context.resource.kind) throw new Error("Extension configuration is outside worker identity"); return context.config;
-      },
-      async replaceResource(options: any) {
-        if ((!context.localModule && options.scope !== "project") || typeof options.writeStage !== "function") throw new Error("Invalid resource staging callback");
-        const stagingRoot = join(requireExtensionDataDirectory(context.data), "worker-staging"); mkdirSync(stagingRoot, { recursive: true });
-        const stage = mkdtempSync(join(stagingRoot, "resource-"));
-        try {
-          await options.writeStage(stage);
-          if (context.localModule) return await remote("extensions.replaceResource", { ...options, writeStage: undefined, stage });
-          const files: Array<{ path: string; data: string }> = []; let bytes = 0;
-          const collect = (directory: string, prefix: string) => {
-            for (const name of readdirSync(directory)) {
-              const file = join(directory, name); const info = lstatSync(file);
-              if (info.isSymbolicLink()) throw new Error("Worker staged resources cannot contain symbolic links");
-              const path = prefix ? `${prefix}/${name}` : name;
-              if (info.isDirectory()) collect(file, path);
-              else if (info.isFile()) {
-                bytes += info.size; if (bytes > 2 * 1024 * 1024 || files.length >= 2000) throw new Error("Worker staged resource exceeds transfer limit");
-                files.push({ path, data: readFileSync(file).toString("base64") });
-              } else throw new Error("Worker staged resources must be regular files");
-            }
-          };
-          collect(stage, "");
-          return await remote("extensions.replaceResource", { kind: options.kind, scope: "project", resourceId: options.resourceId, overwrite: options.overwrite, files });
-        } finally { rmSync(stage, { recursive: true, force: true }); }
       }
     },
     path: { key: pathKey, isSameOrInsideDirectory }

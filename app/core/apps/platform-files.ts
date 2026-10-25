@@ -9,16 +9,19 @@ import { createExtensionAuthorizer } from "../extension-authorization.ts";
 import { agentDir } from "../paths.ts";
 import type { AppDefinition } from "../../shared/apps.ts";
 import type { PlatformFile } from "../../../resources/extension-runtime/platform-contract.ts";
-import { serverFilePath, fileReference, fileVersion, replaceFileAtomic } from "../../../resources/extension-runtime/server-files.ts";
+import { serverFilePath, fileReference, fileVersion } from "../../../resources/extension-runtime/server-files.ts";
+import { createExtensionHostApi } from "../extension-host-api.ts";
 export { serverFilePath as projectFilePath } from "../../../resources/extension-runtime/server-files.ts";
 const maxBytes = 15 * 1024 * 1024;
 export async function appProjectFiles(input: { projectDir: string; definition: AppDefinition; action: unknown; path?: unknown; contentBase64?: unknown; expectedVersion?: unknown }, signal?: AbortSignal) {
+  const hostFiles = () => createExtensionHostApi({cwd:input.projectDir,extensionKind:"app",extensionId:input.definition.packageId}).files;
+  if(input.action==="locations")return await hostFiles().request({action:"locations"}) as {locations: Array<{id:string;name:string;path:string;type:string;access:string}>};
   const isList = input.action === "list", write = input.action === "save";
   if (!isList && !write && input.action !== "read" && input.action !== "inspect") throw new Error("不支持的文件操作");
   const requested = input.path ?? (isList ? "" : undefined);
   const path = serverFilePath(input.projectDir, requested, write);
   const authorize = createExtensionAuthorizer({ cwd: input.projectDir, agentDir, extensionKind: "app", extensionId: input.definition.packageId });
-  await authorize({ projectDir: input.projectDir, source: "app", capability: write ? "file-write" : "file-read", resourceKind: "path", resource: path, operation: "app.files." + input.action, signal });
+  if (!write) await authorize({ projectDir: input.projectDir, source: "app", capability: "file-read", resourceKind: "path", resource: path, operation: "app.files." + input.action, signal });
   signal?.throwIfAborted();
   if (serverFilePath(input.projectDir, requested, write) !== path) throw new Error("文件位置已变化，请重试");
   if (input.action === "inspect") {
@@ -32,14 +35,15 @@ export async function appProjectFiles(input: { projectDir: string; definition: A
       targets: targets.map(({ key, label, icon }) => ({ key, label, icon })) };
   }
   if (isList) {
-    const entries = readdirSync(path, { withFileTypes: true }).filter(entry => !entry.isSymbolicLink()).sort((a,b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
+    const entries = readdirSync(path, { withFileTypes: true }).filter(entry => !entry.isSymbolicLink() && ![".pi", ".git"].includes(entry.name.toLowerCase())).sort((a,b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
     return { path: fileReference(input.projectDir, path), entries: entries.slice(0, 1000).map(entry => ({ name: entry.name, directory: entry.isDirectory(), path: fileReference(input.projectDir, join(path, entry.name)) })), truncated: entries.length > 1000 };
   }
   if (write) {
     if (typeof input.contentBase64 !== "string" || input.contentBase64.length > Math.ceil(maxBytes / 3) * 4 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(input.contentBase64)) throw new Error("文件内容无效或超过 15 MB");
     if (input.expectedVersion !== undefined && typeof input.expectedVersion !== "string") throw new Error("覆盖文件需要打开时的版本");
     const bytes = Buffer.from(input.contentBase64, "base64");
-    replaceFileAtomic(path, bytes, input.expectedVersion as string | undefined);
+    const {withSecurityContext,currentSecurityContext}=await import("../security/context.ts");
+    await withSecurityContext({...currentSecurityContext(),projectDir:input.projectDir,signal},()=>hostFiles().request({action:"commit",path,contentBase64:input.contentBase64 as string,expectedVersion:input.expectedVersion as string|undefined}));
     notifyExtensionDataChanged({ projectDir: input.projectDir, extensionId: input.definition.packageId, extensionKind: "app", sharedFiles: true });
     return { status: "saved", path: fileReference(input.projectDir, path), version: fileVersion(bytes) };
   }

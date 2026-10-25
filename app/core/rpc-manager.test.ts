@@ -3,11 +3,50 @@ import test from "node:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { SettingsManager, type AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import { Agent, type AgentMessage } from "@earendil-works/pi-agent-core";
+import { SessionManager, SettingsManager, type AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { MediaTaskRegistry } from "./media-task-registry.ts";
-import { AgentSessionWrapper, destroyAllRpcSessions, estimateToolSchemaTokens, invalidateRpcSessions, invalidateRpcSessionsForCwd } from "./rpc-manager.ts";
+import { AgentSessionWrapper, destroyAllRpcSessions, estimateToolSchemaTokens, invalidateRpcSessions, invalidateRpcSessionsForCwd, startRpcSession } from "./rpc-manager.ts";
 import type { AgentSessionLike, ModelLike } from "./pi-types.ts";
+
+test("clearing a conversation permanently removes all branches while preserving its identity and settings", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pinory-clear-context-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const manager = SessionManager.create(dir, dir);
+  manager.appendSessionInfo("App conversation");
+  manager.appendModelChange("test", "test-model");
+  manager.appendThinkingLevelChange("high");
+  const user = { role: "user" as const, content: "old context", timestamp: Date.now() };
+  manager.appendMessage(user);
+  manager.appendMessage({ role: "assistant", content: [{ type: "text", text: "old answer" }], api: "openai-completions", provider: "test", model: "test", usage: { input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0} }, stopReason: "stop", timestamp: Date.now() });
+  manager.resetLeaf();
+  manager.appendMessage({ ...user, content: "another old branch" });
+  const agent = new Agent({ streamFn: () => { throw new Error("Clearing must never call a model"); } }); agent.state.messages = [user];
+  const inner = { sessionId: manager.getSessionId(), sessionFile: manager.getSessionFile(), sessionManager: manager, agent, isIdle: true,
+    model: { provider: "test", id: "test-model" }, thinkingLevel: "high",
+    extensionRunner: { hasHandlers: () => false },
+    clearQueue: () => { agent.clearSteeringQueue(); agent.clearFollowUpQueue(); }, dispose() {} } as unknown as AgentSessionLike;
+  const wrapped = new AgentSessionWrapper(inner), id = wrapped.sessionId;
+  const events: unknown[] = []; wrapped.onEvent(event => events.push(event));
+  try {
+    await wrapped.send({ type: "clear_session_context" });
+    assert.equal(wrapped.sessionId, id);
+    assert.deepEqual(agent.state.messages, []);
+    const reopened = SessionManager.open(manager.getSessionFile()!, dir);
+    assert.equal(reopened.getSessionId(), id);
+    assert.deepEqual(reopened.buildSessionContext().messages, []);
+    assert.equal(reopened.getEntries().some(entry => entry.type === "message"), false);
+    assert.equal(reopened.getSessionName(), "App conversation");
+    assert.equal(reopened.buildSessionContext().thinkingLevel, "high");
+    assert.deepEqual(reopened.buildSessionContext().model, { provider: "test", modelId: "test-model" });
+    assert.equal(readFileSync(manager.getSessionFile()!, "utf8").includes("old"), false);
+    manager.appendMessage({ ...user, content: "new conversation" });
+    assert.equal(SessionManager.open(manager.getSessionFile()!, dir).buildSessionContext().messages.length, 1);
+    assert.ok(events.some(event => (event as {type:string}).type === "session_file_changed"));
+    Object.defineProperty(inner, "isIdle", { value: false });
+    await assert.rejects(wrapped.send({ type: "clear_session_context" }), /等待/);
+  } finally { await wrapped.destroy(); }
+});
 
 test("estimates tool schema tokens without exposing the schema", () => {
   const small = estimateToolSchemaTokens({ name: "read", description: "Read a file", parameters: { type: "object" } });
@@ -130,6 +169,20 @@ test("prompting ignores a legacy Pinory compaction limit and leaves automatic co
   } finally {
     await session.destroy();
   }
+});
+
+test("App callers cannot reuse a runtime awaiting reset and join an existing replacement start", async () => {
+  const registry = globalThis.__piSessions, locks = globalThis.__piStartLocks;
+  let destroyed = false;
+  const stale = { isAlive: () => true, shouldReloadBeforeCommand: () => true, destroy: async () => { destroyed = true; } } as unknown as AgentSessionWrapper;
+  const fresh = {} as AgentSessionWrapper;
+  globalThis.__piSessions = new Map([["cleared-app-session", stale]]);
+  globalThis.__piStartLocks = new Map([["cleared-app-session", Promise.resolve({ session: fresh, realSessionId: "cleared-app-session" })]]);
+  try {
+    const resumed = await startRpcSession("cleared-app-session", "", process.cwd());
+    assert.equal(destroyed, true);
+    assert.equal(resumed.session, fresh);
+  } finally { globalThis.__piSessions = registry; globalThis.__piStartLocks = locks; }
 });
 
 test("acknowledges a slow prompt only after its user message ends, before generation finishes", async (t) => {

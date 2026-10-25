@@ -187,12 +187,13 @@ test("one host extension permission starts different plugins and Apps without au
     writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ pinory: { approvalMode: "manual" }, plugins: { entries: plugins }, apps: { entries: apps } }));
     const runtime = getSecurityRuntime(cwd);
     await reconcileProjectPluginServices([{ id: "fixture", name: "Fixture", path: cwd, summary: "Test project" }], "reload");
-    const services = [...(globalThis.__pinoryProjectPluginServices?.values() ?? [])].filter(service => service.cwd === resolve(cwd));
-    assert.equal(services.length, 3);
-    await waitUntil(() => runtime.approvals.list().length > 0);
-    const first = runtime.approvals.list()[0];
+    await waitUntil(() => runtime.approvals.deferred().length > 0);
+    assert.equal(runtime.approvals.list().length, 0);
+    const first = runtime.approvals.deferred()[0];
     assert.equal(first.request.principal.chain.at(-1)?.kind, "runtime");
     runtime.approvals.approve(first.id, "project");
+    await reconcileProjectPluginServices([{ id: "fixture", name: "Fixture", path: cwd, summary: "Test project" }], "reload");
+    const services = [...(globalThis.__pinoryProjectPluginServices?.values() ?? [])].filter(service => service.cwd === resolve(cwd));
     await waitUntil(() => fixtures.every(fixture => existsSync(join(cwd, `${fixture.id}.started`))));
     await Promise.all(services.map(service => service.startPromise));
     assert.equal(runtime.approvals.list().length, 0);
@@ -205,13 +206,11 @@ test("one host extension permission starts different plugins and Apps without au
     const host = createExtensionHostApi({ extensionId: "fixture-app", extensionKind: "app", cwd });
     const business = host.security.enforceExecution({ capability: "app-run", source: "system", enabledPluginServiceStart: true,
       operation: "service.start", resourceKind: "app", resource: "another-target", background: true, signal: controller.signal });
-    const stopped = assert.rejects(business, /取消/);
-    await waitUntil(() => runtime.approvals.list().length > 0);
-    const ownRequest = runtime.approvals.list()[0].request;
+    await assert.rejects(business, /PERMISSION_REQUIRED/);
+    assert.equal(runtime.approvals.list().length, 0);
+    const ownRequest = runtime.approvals.deferred().find(item=>item.request.principal.chain.at(-1)?.kind === "app")!.request;
     assert.equal(ownRequest.principal.chain.at(-1)?.kind, "app");
     assert.equal(ownRequest.principal.chain.at(-1)?.id, "fixture-app");
-    controller.abort();
-    await stopped;
   } finally {
     controller.abort();
     getSecurityRuntime(cwd).approvals.cancelWhere(() => true);

@@ -211,11 +211,12 @@ try {
   await game().getByRole("button", { name: "继续游戏", exact: true }).click();
   const afterCancel = await frozenCanvas(); await page.waitForTimeout(80); assert.notEqual(await frozenCanvas(), afterCancel, "cancel restart does not strand the animation");
   check("Desktop opens in the workspace; real collisions score; pause, keyboard and cancelled restart work");
-  await page.getByRole("button", { name: "关闭 星环弹球", exact: true }).click();
   await Promise.all([
     page.waitForResponse(response => new URL(response.url()).pathname === "/api/apps/close"),
-    page.getByRole("dialog", { name: "应用有未保存的修改", exact: true }).getByRole("button", { name: "放弃并关闭", exact: true }).click()
+    page.getByRole("button", { name: "关闭 星环弹球", exact: true }).click()
   ]);
+  await wait(() => page.locator('iframe[title="星环弹球"]').count().then(n => n === 0), "desktop game closes directly");
+  assert.equal(await page.getByRole("dialog", { name: "应用有未保存的修改", exact: true }).count(), 0);
   await desktop.close();
 
   const mobile = await browser.newContext({ ...devices["Pixel 7"], viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
@@ -303,16 +304,10 @@ try {
     await game().getByRole("button", { name: "暂停", exact: true }).click();
     await wait(async () => await shell().getAttribute("data-paused") === "true", "pause before close check");
   }
-  const beforeClose = await progress();
   await closeFromCapsule();
-  await page.getByRole("dialog", { name: "应用有未保存的修改", exact: true }).getByRole("button", { name: "返回应用", exact: true }).click();
-  await page.waitForTimeout(200); assert.deepEqual(await progress(), beforeClose, "cancelling close keeps the paused game and remaining lives");
-  assert.equal(await page.locator('iframe[title="星环弹球"]').count(), 1);
-  assert.equal(await (await page.locator('iframe[title="星环弹球"]').elementHandle()).contentFrame(), originalFrame);
-  await closeFromCapsule();
-  await page.getByRole("dialog", { name: "应用有未保存的修改", exact: true }).getByRole("button", { name: "放弃并关闭", exact: true }).click();
-  await wait(() => page.locator('iframe[title="星环弹球"]').count().then(n => n === 0), "confirmed close");
-  check("Closing an active game asks for confirmation; cancel preserves playability; confirm closes");
+  await wait(() => page.locator('iframe[title="星环弹球"]').count().then(n => n === 0), "capsule closes the game directly");
+  assert.equal(await page.getByRole("dialog", { name: "应用有未保存的修改", exact: true }).count(), 0);
+  check("Closing a game with progress never asks to save unsaved changes");
   await mobile.close();
 
   safariBrowser = await webkit.launch({ headless: true });
@@ -373,23 +368,19 @@ try {
   await game().getByRole("button", { name: "开始游戏", exact: true }).click();
   await wait(async () => Number(await textScore()) >= 10, "installed game scores");
   const reloadFrame = await (await page.locator('iframe[title="星环弹球"]').elementHandle()).contentFrame();
-  await menu("重新载入");
-  await page.getByRole("dialog", { name: "应用有未保存的修改", exact: true }).getByRole("button", { name: "返回应用", exact: true }).click();
-  assert.equal(await (await page.locator('iframe[title="星环弹球"]').elementHandle()).contentFrame(), reloadFrame);
-  assert.ok(Number(await textScore()) >= 10);
-  await menu("重新载入");
   expectedEventStreamClosure = true;
   const [reloadResponse] = await Promise.all([
     page.waitForResponse(response => new URL(response.url()).pathname === "/api/apps/reload"),
-    page.getByRole("dialog", { name: "应用有未保存的修改", exact: true }).getByRole("button", { name: "放弃并重载", exact: true }).click()
+    menu("重新载入")
   ]);
   assert.equal(reloadResponse.status(), 200, await reloadResponse.text());
-  await wait(async () => await shell().getAttribute("data-connected") === "true" && await textScore() === "0000", "confirmed reload resets game");
+  await wait(async () => await shell().getAttribute("data-connected") === "true" && await textScore() === "0000", "reload resets game directly");
+  assert.equal(await page.getByRole("dialog", { name: "应用有未保存的修改", exact: true }).count(), 0);
   expectedEventStreamClosure = false;
   assert.notEqual(await (await page.locator('iframe[title="星环弹球"]').elementHandle()).contentFrame(), reloadFrame);
   await game().getByRole("button", { name: "开始游戏", exact: true }).click();
   await wait(async () => Number(await textScore()) >= 10, "reloaded game is playable");
-  check("Installed mobile layout keeps host overlays above the game; reload cancellation preserves progress; confirmed reload starts a playable new game");
+  check("Installed mobile layout keeps host overlays above the game; reload starts a playable new game without an unsaved-changes prompt");
   assert.deepEqual(errors, []);
   assert.deepEqual(failedResponses.filter(response => !response.expected), []);
   assert.deepEqual(external, []);

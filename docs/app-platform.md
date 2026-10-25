@@ -15,6 +15,8 @@
 
 两种入口按工作位置提供不同能力，并非每个接口在两边都有对应版本。先查看能力是否受支持、当前是否可用和具体限制：App 页面调用 `client.capabilities()`，Node 后台调用 `context.pinory.capabilities()`。`supported` 表示宿主认识这项能力，`available` 表示当前运行位置可以使用；不可用时可查看 `reason`，有数量或大小限制时查看 `limits`。
 
+用户授权由宿主管理：权限页按类别列出使用它的 App / 插件，扩展详情列出该来源的权限，两边修改同一份开关并即时生效。宿主按真实能力请求记录权限，无需在包清单中另填权限列表。需要确认时前台询问“允许 / 不允许”并在当前项目记住；后台缺权暂停并等待前台处理。App 不应自行维护第二套系统授权弹窗。文件范围关闭时只使用自有数据，开启时跟随当前 Agent 的范围；账号登录、保险库管理等业务设置仍由对应插件负责。详见[安全](security.md#按来源设置操作权限)。
+
 ## App 页面能力
 
 ### 布局与手机安全区
@@ -65,14 +67,25 @@ App 是否进入手机沉浸视图由清单的 `presentation.mobile` 决定：`w
 - `client.openAgent(sessionId?)` 打开基座 Agent，可指定会话。
 - `client.openLink(url)` 通过宿主打开 `http:`、`https:`、`mailto:` 或 `tel:` 外部链接；浏览器拦截自动打开时，宿主提供用户可点击的链接。项目文件路径不能传给这个接口。
 - `client.setBackHandler(...)` 告诉宿主当前页面是否能处理返回操作。
-- `client.shareApp()` 提供当前项目 App 的直达链接；`client.installApp()` 提供添加到主屏幕的入口；`client.launch()` 读取当前 App 的启动地址。
+- `client.shareApp()` 提供当前项目、App 和会话的直达链接；`client.installApp()` 提供添加到主屏幕的入口；`client.launch()` 读取当前 App 的启动地址。无当前会话时，入口使用此项目中 App 的 `default` 会话，首次真正发送消息才创建 Agent 运行时。多个会话的入口互不覆盖。
 
 安装和分享由浏览器及设备支持情况决定。iPhone 和 iPad 通常需要在 Safari 中通过“添加到主屏幕”安装；宿主不会绕过系统流程自动安装。
 
+安装面板可选择“独占模式”和“提供右栏 Agent 对话”。独占入口为 `/launch/<id>/?exclusive=1`；增加 `agent=1` 允许打开宿主对话栏。去掉这两个参数仍按普通工作区打开。主屏幕 manifest 的启动地址保留这些选项，项目、App、会话绑定保存在宿主；登录前后、刷新和再次启动均使用同一入口。入口不包含密码、Token 或登录凭据，正常认证和权限检查仍然有效。
+
+独占模式在桌面隐藏左栏、应用标签栏及顶栏；手机让任何 App 铺满页面，不要求 App 声明游戏全屏。只保留“…”菜单：可选的对话、清空会话、刷新界面、重载应用、应用信息、添加到主屏幕。菜单不提供返回工作区或关闭应用。清空会话会永久删除绑定会话的全部消息、摘要和历史分支，保留同一会话编号、名称、模型与思考等级，不删除业务数据，也不调用模型。执行中的会话不能清空。隐藏右栏不影响 App 内的 Agent 通话，清空会话仍适用于这些通话。
+
+刷新界面只重新创建当前页面；重载应用还会重启共享业务后台。App 安装内容未变化时，重载必须保留其它设备的页面连接、资源地址与页面内容，后台请求在重启完成后再派发，不重放已发送的写操作。安装内容变化、停用或卸载仍会使旧页面失效，不能把旧页面静默连接到不兼容的新版本。未保存修改和执行中的操作仍须通过重载检查。
+
+App 通过 `client.getContext()?.exclusive`（或初始化/布局回调中的同名字段）识别独占入口；`agentPanel: false` 表示宿主对话栏不提供，App 应自行实现 Agent 输入和结果展示。前台 `client.agent.start/capture` 的目标固定到入口会话，包括默认 `app` 目标；已有捕获来源沿用原来的会话身份。使用 `httpBaseUrl` 的业务请求不需要 MCP，独占模式不改变这一点。独占入口不允许用 `openApp` 跳到其它项目或 App，请向用户提供普通工作区入口处理这类导航。
+
+主屏幕图标优先使用 `iconAsset`，没有时使用声明的 `icon` 图案。宿主统一输出 PNG，包含 Safari 的 `apple-touch-icon` 和 manifest 图标；专用 HTML/manifest 在登录前即可读取，业务内容仍需登录。PNG/WebP/SVG 自定义图标应为不超过 2 MB 的独立资源，SVG 不得引用外部文件或网址。开发服务器和生产服务器使用相同的入口页面信息。
+
 ### 文件
 
-- `client.openDocument(path, { fragment?, line?, chooseApp? })` 按宿主的默认打开方式打开服务器原文件；`chooseApp: true` 强制显示选择器。首次可选择“仅这次”或勾选以后默认使用；无支持的 App 时仍可下载。文件 App 与其他 App 使用相同规则，没有预置优先级。设置页可更改或取消关联，使用页面底部统一保存按钮。
+- `client.openDocument(path, { fragment?, line?, chooseApp? })` 按宿主的默认打开方式打开服务器原文件；`chooseApp: true` 强制显示选择器。首次可选择“仅这次”或勾选以后默认使用；无支持的 App 时仍可下载。文件 App 与其他 App 使用相同规则，没有预置优先级。设置的“通用”标签可更改或取消关联，使用页面底部统一保存按钮；文件访问授权在独立的“权限”标签管理。
 - `client.openFile(accept?)` 选择服务器原文件或从设备导入内容；服务器选择结果包含 `path` 和 `version`，设备导入结果没有原路径。
+- `client.fileLocations()` 读取当前来源可用的项目、自有数据和共享位置；`client.manageSharedFiles(path?)` 打开宿主共享管理界面。普通位置选择不授权，只有宿主共享管理会建立或更改参与关系。后台通过 `context.pinory.files.request()` 使用同一套有效范围、版本读写和短锁；具体操作见[共享文件与Agent 合作](collaboration.md)。
 - `client.readFile(path)` 读取原文件及版本；`client.saveFile(file)` 在存在 `path` 和 `version` 时直接保存原件，不再弹保存框。保存成功后用返回的 `version` 更新编辑状态。
 - `client.saveFileAs(file)` 明确选择新位置、确认替换已有文件；取消或保存失败保留 App 草稿。服务器文件可传项目相对路径或服务器绝对路径，读写由宿主以实际 App 身份授权。允许项目外访问时，App 可打开服务器其他获准访问的文件；默认关联不增加权限，也不恢复 App 自己的目录权限。
 - `client.shareFile(file)` 是明确的“发送副本”，不是打开原件。接收方声明 `acceptsFiles: true` 并通过 `onFile` 接收，导入数据库和修改副本由目标 App 自己决定。
@@ -92,6 +105,10 @@ App 是否进入手机沉浸视图由清单的 `presentation.mobile` 决定：`w
 ### Agent 控制可见界面
 
 App 页面向 Agent 提供操作时，通过 MCP Apps UI 工具声明能力、提供列表和执行处理器；业务 HTTP 和后台 MCP 工具不能代替这一声明。连接、发现、关闭重开和排查规则见 [连接、就绪与工具发现](apps.md#连接就绪与工具发现)及 [Agent 操作界面](apps.md#agent-操作界面)。完整笔记示例提供读取上下文及“设置草稿但不保存”的操作。
+
+### Agent 合作
+
+`client.selectCollaboration()` 打开宿主选择器，只准备一次授权，不调用模型。业务提交时将返回的 `grantId` 交给 `client.startCollaboration()`，再使用 `dispatchCollaboration()` 安排分工；`readCollaboration()`、`cancelCollaboration()` 查询和停止原任务。后台及其他语言使用相同的 Host API 协作合同，不自行切换全局工作目录或使用目标项目凭据。只读与允许处理的实际工具边界、幂等消息、续接会话及预算见[共享文件与Agent 合作](collaboration.md)。
 
 ### App 内 Agent 对话
 

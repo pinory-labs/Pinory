@@ -82,8 +82,9 @@
     .note { color: var(--muted); font-size: 11px; }
     .notice { color: var(--success); font-size: 11px; overflow-wrap: anywhere; }
     .notice.error { color: var(--error); }
-    #pane-facts { flex: 1; min-height: 142px; }
-    #facts, .fact { height: 100%; }
+    #pane-facts { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+    #facts { flex: 1; min-height: 0; }
+    .fact { height: 100%; }
     .fact { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
     .fact h2 { font-weight: 500; }
     .fact textarea { flex: 1; min-height: 76px; padding: 6px 8px; resize: none; border: 0; border-radius: 0; background: transparent; }
@@ -118,10 +119,11 @@
     <button id="tab-pending" type="button" role="tab" aria-controls="pane-pending" aria-selected="false" tabindex="-1" data-tab="pending">待确认<span id="pendingCount" class="badge" hidden></span></button>
     <button id="tab-history" type="button" role="tab" aria-controls="pane-history" aria-selected="false" tabindex="-1" data-tab="history">历史与记录</button>
   </nav>
-    <div class="actions"><button id="refresh" class="icon" type="button" aria-label="刷新" title="刷新，保留未保存的编辑"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5"/><path d="M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 18 17"/></svg></button><button id="review" type="button" title="整理当前项目的近期对话">整理一次</button></div>
+    <div class="actions"><button id="refresh" class="icon" type="button" aria-label="刷新" title="刷新，保留未保存的编辑"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5"/><path d="M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 18 17"/></svg></button><button id="review" type="button" title="提交当前项目的后台整理；需先开启上方的后台运行并保存">整理一次</button></div>
   </div>
   <p id="status" class="notice" role="status" hidden></p>
   <section id="pane-facts" class="stack" role="tabpanel" aria-labelledby="tab-facts">
+    <label class="row note">记忆内容<select id="memoryScope" aria-label="记忆内容范围"><option value="project">当前项目</option><option value="global">跨项目共享</option></select></label>
     <div id="facts" class="stack"></div>
   </section>
   <section id="pane-pending" class="stack" role="tabpanel" aria-labelledby="tab-pending" hidden>
@@ -130,7 +132,7 @@
     <div id="pending" class="stack"></div>
   </section>
   <section id="pane-history" class="stack" role="tabpanel" aria-labelledby="tab-history" hidden>
-    <p class="note">以下内容均来自当前项目，不随上方范围切换。</p>
+    <p class="note">以下内容均来自当前项目；共享记忆的整理建议也在其来源项目记录。</p>
     <div class="card">
       <h2>当前项目的对话</h2><p class="hint">输入关键词找回聊天内容，不会调用模型。</p>
       <form id="searchForm"><input id="query" type="search" placeholder="输入关键词，例如：部署方式" maxlength="500" aria-label="搜索过去的对话" required><button id="search" type="submit">搜索</button></form>
@@ -142,18 +144,21 @@
 <script type="module">
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search), projectId = params.get('projectId');
-const selectedScope = params.get('scope') === 'global' ? 'global' : 'project';
-const scopeNames = { global: '全局记忆', project: '当前项目记忆' };
+let selectedScope = 'project';
+const scopeNames = { global: '跨项目共享记忆', project: '当前项目记忆' };
 const drafts = new Map();
-const draftKey = `pinory-memory:${projectId}:${selectedScope}`;
-try { const draft = JSON.parse(sessionStorage.getItem(draftKey) || 'null'); if (draft) drafts.set(selectedScope, draft); } catch { /* Draft persistence is optional. */ }
-function rememberDraft() {
-  try { const draft = drafts.get(selectedScope); if (draft) sessionStorage.setItem(draftKey, JSON.stringify(draft)); else sessionStorage.removeItem(draftKey); } catch { /* Restricted storage must not block editing. */ }
+const draftKey = scope => `pinory-memory:${projectId}:${scope}`;
+for (const scope of Object.keys(scopeNames)) {
+  try { const draft = JSON.parse(sessionStorage.getItem(draftKey(scope)) || 'null'); if (draft) drafts.set(scope, draft); } catch { /* Draft persistence is optional. */ }
 }
-let data, busy = false, savingMemory = false, refreshSequence = 0, syncEditor = () => {};
-$('pendingScope').textContent = selectedScope === 'global'
-  ? '当前项目提出、准备写入全局记忆的建议，不汇总其他项目。'
-  : '当前项目的记忆与技能建议。';
+function rememberDraft() {
+  for (const scope of Object.keys(scopeNames)) {
+    try { const draft = drafts.get(scope); if (draft) sessionStorage.setItem(draftKey(scope), JSON.stringify(draft)); else sessionStorage.removeItem(draftKey(scope)); } catch { /* Restricted storage must not block editing. */ }
+  }
+}
+let data, busy = false, savingMemory = false, refreshSequence = 0, refreshFailed = false, syncEditor = () => {};
+$('pendingScope').textContent = '当前项目提出的全部记忆与技能建议；每条建议标明写入位置。';
+$('memoryScope').onchange = () => { selectedScope = $('memoryScope').value; if (data) renderFacts(data); };
 
 async function api(action, body = {}) {
   const response = await fetch('/api/plugin-api', {
@@ -174,7 +179,7 @@ function notice(message = '', error = false) {
   if (message && !error) noticeTimer = setTimeout(() => { $('status').hidden = true; }, 3000);
 }
 function syncActions() {
-  for (const id of ['refresh', 'review', 'search']) $(id).disabled = busy;
+  for (const id of ['refresh', 'review', 'search', 'memoryScope']) $(id).disabled = busy;
   syncEditor();
 }
 async function perform(work, message = '') {
@@ -261,7 +266,7 @@ function renderFacts(next) {
   }
 }
 function renderPending(next) {
-  const items = next.learning.pending.filter(item => item.status === 'pending' && (item.kind === 'skill' ? selectedScope === 'project' : item.scope === selectedScope));
+  const items = next.learning.pending.filter(item => item.status === 'pending');
   $('pendingCount').textContent = items.length; $('pendingCount').hidden = !items.length;
   $('pending').replaceChildren();
   if (!items.length) $('pending').append(node('p', '暂时没有需要确认的修改。', 'empty'));
@@ -307,7 +312,10 @@ function renderJobs(jobs) {
   }
 }
 async function refresh(force = false) {
-  const sequence = ++refreshSequence, next = await api('status');
+  const sequence = ++refreshSequence;
+  let next;
+  try { next = await api('status'); }
+  catch (error) { if (sequence === refreshSequence) refreshFailed = true; throw error; }
   if (sequence !== refreshSequence) return;
   if (force || JSON.stringify(next.facts) !== JSON.stringify(data?.facts)) renderFacts(next);
   if (force || JSON.stringify(next.learning.pending) !== JSON.stringify(data?.learning.pending)) renderPending(next);
@@ -316,6 +324,7 @@ async function refresh(force = false) {
   $('serviceStatus').textContent = error ? `最近一次后台检查异常${next.service.at ? '（' + new Date(next.service.at).toLocaleString() + '）' : ''}：${error}` : '';
   $('serviceStatus').hidden = !error;
   data = next; syncActions();
+  if (refreshFailed) { refreshFailed = false; notice(); }
 }
 $('refresh').onclick = () => perform(() => refresh(), '已刷新，未保存的编辑已保留');
 $('review').onclick = () => perform(async () => {

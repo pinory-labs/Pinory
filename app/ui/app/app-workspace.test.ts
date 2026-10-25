@@ -1,8 +1,26 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { effectScope, ref } from "vue";
 import { useAppWorkspace } from "./app-workspace.ts";
 import type { AppConnection, AppDefinition } from "./types.ts";
+import { applyAppLauncherChanges, defaultAppLauncherPreferences, type AppLauncherChange, type AppLauncherPreferences } from "../../shared/app-launcher.ts";
+
+function launcherServer(t: TestContext, catalog: AppDefinition[]) {
+  const saved = new Map<string, AppLauncherPreferences>();
+  const writes: Array<{ projectId: string; changes: AppLauncherChange[] }> = [];
+  t.mock.method(globalThis, "fetch", async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url) === "/api/apps/launcher") {
+      const body = JSON.parse(String(init?.body)) as { projectId: string; changes: AppLauncherChange[] };
+      writes.push(body);
+      const launcher = applyAppLauncherChanges(saved.get(body.projectId) ?? defaultAppLauncherPreferences(), body.changes);
+      saved.set(body.projectId, launcher);
+      return Response.json({ launcher });
+    }
+    const projectId = new URL(String(url), "http://localhost").searchParams.get("projectId")!;
+    return Response.json({ apps: catalog, launcher: saved.get(projectId) ?? defaultAppLauncherPreferences() });
+  });
+  return { saved, writes };
+}
 
 test("catalog outages retain Apps, retry automatically, and keep view errors separate", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -230,32 +248,33 @@ for (const disposal of ["switch", "dispose", "close"] as const) {
 }
 
 test("App ordering survives reload, pinning, temporary disablement and project switches", async (t) => {
-  const storage = new Map<string, string>();
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage: {
-    getItem: (key: string) => storage.get(key) ?? null,
-    setItem: (key: string, value: string) => storage.set(key, value)
+    getItem() { throw new Error("Browser storage is unavailable"); },
+    setItem() { throw new Error("Browser storage is unavailable"); }
   } } });
   t.after(() => { if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow); else Reflect.deleteProperty(globalThis, "window"); });
   const catalog = ["files", "tasks", "notes"].map(key => ({ key, enabled: true, available: true }) as AppDefinition);
-  t.mock.method(globalThis, "fetch", async () => Response.json({ apps: catalog }));
+  const server = launcherServer(t, catalog);
   const projectId = ref("one"), scope = effectScope();
   const workspace = scope.run(() => useAppWorkspace({ projectId, onActivate() {}, onEmpty() {} }))!;
   const order = () => workspace.availableApps.value.map(app => app.key);
   try {
     await workspace.loadApps();
-    workspace.reorderApps("notes", "files");
+    await workspace.reorderApps("notes", "files");
     assert.deepEqual(order(), ["notes", "files", "tasks"]);
-    workspace.togglePinnedApp(catalog[0]!); workspace.togglePinnedApp(catalog[2]!);
+    await Promise.all([workspace.togglePinnedApp(catalog[0]!), workspace.togglePinnedApp(catalog[2]!)]);
+    await workspace.toggleAppListView();
     assert.deepEqual(workspace.pinnedApps.value.map(app => app.key), ["notes", "files"]);
     catalog[0]!.enabled = false; await workspace.loadApps();
-    workspace.reorderApps("tasks", "notes");
+    await workspace.reorderApps("tasks", "notes");
     assert.deepEqual(order(), ["tasks", "notes"]);
     catalog[0]!.enabled = true; await workspace.loadApps();
     assert.deepEqual(order(), ["tasks", "files", "notes"]);
     projectId.value = "two"; await workspace.loadApps();
     assert.deepEqual(order(), ["files", "tasks", "notes"]);
     assert.equal(workspace.pinnedApps.value.length, 0);
+    assert.equal(workspace.appListView.value, "list");
     projectId.value = "one"; await workspace.loadApps();
     assert.deepEqual(order(), ["tasks", "files", "notes"]);
     const restoredScope = effectScope();
@@ -264,8 +283,77 @@ test("App ordering survives reload, pinning, temporary disablement and project s
       await restored.loadApps();
       assert.deepEqual(restored.availableApps.value.map(app => app.key), order());
       assert.deepEqual(restored.pinnedApps.value.map(app => app.key), ["files", "notes"]);
+      assert.equal(restored.appListView.value, "icons");
+      assert.equal(restored.appPreferencesError.value, "");
+      assert.ok(server.writes.every(write => write.projectId === "one"));
     } finally { restoredScope.stop(); }
   } finally { scope.stop(); }
+});
+
+test("queued launcher edits stay with their source project through delayed saves", async t => {
+  const catalog = ["files", "notes"].map(key => ({ key, enabled: true, available: true }) as AppDefinition);
+  const saved = new Map<string, AppLauncherPreferences>();
+  let release!: () => void, started!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; }), saving = new Promise<void>(resolve => { started = resolve; });
+  const projects: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url) === "/api/apps/launcher") {
+      const body = JSON.parse(String(init?.body)) as {projectId: string; changes: AppLauncherChange[]}; projects.push(body.projectId);
+      if (projects.length === 1) { started(); await waiting; }
+      const launcher = applyAppLauncherChanges(saved.get(body.projectId) ?? defaultAppLauncherPreferences(), body.changes);saved.set(body.projectId, launcher);
+      return Response.json({launcher});
+    }
+    const project = new URL(String(url), "http://localhost").searchParams.get("projectId")!;
+    return Response.json({apps: catalog, launcher: saved.get(project) ?? defaultAppLauncherPreferences()});
+  });
+  const projectId = ref("one"), scope = effectScope(), workspace = scope.run(() => useAppWorkspace({projectId, onActivate(){}, onEmpty(){}}))!;
+  try {
+    await workspace.loadApps();
+    const first = workspace.togglePinnedApp(catalog[0]!); await saving;
+    const second = workspace.togglePinnedApp(catalog[1]!);
+    projectId.value = "two"; await workspace.loadApps();
+    release(); await Promise.all([first, second]);
+    assert.deepEqual(projects, ["one", "one"]);assert.equal(workspace.pinnedApps.value.length, 0);
+    projectId.value = "one"; await workspace.loadApps();assert.deepEqual([...workspace.pinnedAppKeys.value], ["files", "notes"]);
+  } finally { release(); scope.stop(); }
+});
+
+test("launcher save failures remain visible and retry without losing optimistic edits", async t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const app = {key:"files", enabled:true, available:true} as AppDefinition;
+  let offline = true, saved = defaultAppLauncherPreferences(), writes = 0;
+  t.mock.method(globalThis, "fetch", async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url) === "/api/apps/launcher") {
+      writes++;
+      if (offline) return Response.json({error:"offline"}, {status:503});
+      saved = applyAppLauncherChanges(saved, JSON.parse(String(init?.body)).changes);return Response.json({launcher:saved});
+    }
+    return Response.json({apps:[app], launcher:saved});
+  });
+  const scope=effectScope(), workspace=scope.run(()=>useAppWorkspace({projectId:ref("one"),onActivate(){},onEmpty(){}}))!;
+  try {
+    await workspace.loadApps();await workspace.togglePinnedApp(app);
+    assert.match(workspace.appPreferencesError.value,/未保存.*offline/);assert.equal(workspace.appIsPinned(app),true);
+    await workspace.loadApps();assert.equal(workspace.appIsPinned(app),true);
+    offline=false;t.mock.timers.tick(1000);await new Promise<void>(resolve=>setImmediate(resolve));
+    assert.equal(workspace.appPreferencesError.value,"");assert.deepEqual(saved.pinnedKeys,["files"]);assert.ok(writes>=2);
+  } finally {scope.stop();}
+});
+
+test("a stale catalog response cannot undo a launcher edit already saved to the project", async t => {
+  const app={key:"files",enabled:true,available:true} as AppDefinition;
+  let reads=0, release!:(response:Response)=>void, saved=defaultAppLauncherPreferences();
+  t.mock.method(globalThis,"fetch",async(url:string|URL|Request,init?:RequestInit)=>{
+    if(String(url)==="/api/apps/launcher"){saved=applyAppLauncherChanges(saved,JSON.parse(String(init?.body)).changes);return Response.json({launcher:saved});}
+    if(++reads===2)return new Promise<Response>(resolve=>{release=resolve;});
+    return Response.json({apps:[app],launcher:saved});
+  });
+  const scope=effectScope(),workspace=scope.run(()=>useAppWorkspace({projectId:ref("one"),onActivate(){},onEmpty(){}}))!;
+  try{
+    await workspace.loadApps();const loading=workspace.loadApps();await workspace.togglePinnedApp(app);
+    release(Response.json({apps:[app],launcher:defaultAppLauncherPreferences()}));await loading;
+    assert.equal(workspace.appIsPinned(app),true);assert.deepEqual(saved.pinnedKeys,["files"]);
+  }finally{scope.stop();}
 });
 
 test("late App opens release their connection after project switches and scope disposal", async (t) => {

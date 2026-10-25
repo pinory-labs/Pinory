@@ -1,5 +1,5 @@
 import { assertAppMcpConfig } from "../shared/mcp-policy.ts";
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { agentDir } from "./paths.ts";
 import { isSameOrInsideDirectory } from "./path-utils.ts";
@@ -21,7 +21,7 @@ import type {
 import { readSecretAction, readSecretRef } from "./secret-ref.ts";
 import { configDefaults as readPluginConfigDefaults, diffConfig as diffJsonConfig, mergeConfig as deepMergeJson, readConfigHints as readUiHints, readConfigPanel as readPluginConfigPanel, readExtensionConfigState, setExtensionEntry, extensionEntry, readSettingsRecord } from "./extension-settings.ts";
 import { normalizeExtensionDataScopes } from "../shared/extension-scope.ts";
-import { writeJsonAtomic } from "./json-file.ts";
+import { readJsonFile, writeJsonAtomic } from "./json-file.ts";
 
 export { readSettingsRecord } from "./extension-settings.ts";
 
@@ -377,16 +377,9 @@ function readStringListRecord(value: unknown): Record<string, string[]> | undefi
 }
 
 function readJsonObject(filePath: string): SettingsRecord {
-  try {
-    const parsed = JSON.parse(stripBom(readFileSync(filePath, "utf8"))) as unknown;
-    return isRecord(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function stripBom(content: string): string {
-  return content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
+  const parsed = readJsonFile(filePath);
+  if (!isRecord(parsed)) throw new Error(`Invalid plugin manifest: ${filePath}`);
+  return parsed;
 }
 
 function readMcpManifest(value: unknown, kind: "app" | "plugin"): { servers: Record<string, UiMcpServerConfig> } | undefined {

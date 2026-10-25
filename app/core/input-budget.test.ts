@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { streamSimple } from "@earendil-works/pi-ai/compat";
 import { createAssistantMessageEventStream, normalizeContext, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
-import { createInputBudgetStream, installInputBudgetPolicy } from "./input-budget.ts";
+import { createCountCache, createInputBudgetStream, installInputBudgetPolicy } from "./input-budget.ts";
 import type { AgentSessionLike } from "./pi-types.ts";
 import { inputCountingStatuses } from "./input-counting-status.ts";
 
@@ -29,6 +29,23 @@ async function mockNetwork<T>(counter: (body: Record<string, any>, url: string) 
 }
 const generations = (calls: Request[]) => calls.filter(r => !/input_tokens|count_tokens|countTokens/.test(r.url));
 const options = { apiKey: "fixture-key", maxTokens: 1024, maxRetries: 0, sessionId: "stable-session" };
+
+test("temporary counting failures back off, recover, and stay isolated by endpoint", async () => {
+  let now = 0, calls = 0, failed = true;
+  const count = createCountCache(() => now);
+  const request = (id = "first") => ({ model: { ...model(), id }, payload: { value: now }, countInputTokens: async () => {
+    calls++; if (failed) throw Object.assign(new Error("timeout"), { status: 500 }); return 123;
+  } });
+  await assert.rejects(count(request()));
+  await assert.rejects(count(request())); assert.equal(calls, 1);
+  failed = false;
+  assert.equal(await count(request("other")), 123); assert.equal(calls, 2);
+  now = 5001; assert.equal(await count(request()), 123); assert.equal(calls, 3);
+  assert.equal(await count(request()), 123); assert.equal(calls, 3);
+  const abort = () => ({ ...request("cancelled"), countInputTokens: async () => { calls++; throw new DOMException("cancelled", "AbortError"); } });
+  await assert.rejects(count(abort()), { name: "AbortError" });
+  await assert.rejects(count(abort()), { name: "AbortError" }); assert.equal(calls, 5);
+});
 
 test("a blank budget bypasses counting even when the model has a context window", async () => {
   await mockNetwork(() => { assert.fail("no extra count for defaults"); }, async calls => {

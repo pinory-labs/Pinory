@@ -6,6 +6,9 @@ import { platformCapabilities } from "../core/platform-capabilities.ts";
 import { listPlatformActivity, updatePlatformActivity, markPlatformActivityRead, cancelPlatformActivity, setPlatformReminders, platformRemindersEnabled } from "../core/platform-activity.ts";
 import { appProjectFiles } from "../core/apps/platform-files.ts";
 import type { ActivityInput, PlatformOwner } from "../../resources/extension-runtime/platform-contract.ts";
+import { withSecurityContext } from "../core/security/context.ts";
+import { appLaunchUrl, readAppLaunchOptions } from "../shared/app-launch.ts";
+import { renderAppLaunchIcon } from "../core/apps/launch-icon.ts";
 type Options = { request: IncomingMessage; response: ServerResponse; url: URL; findProject: (id: string) => {id: string; path: string} | undefined; readBody: (req: IncomingMessage) => Promise<Record<string, unknown>> };
 export async function handlePlatformApi(options: Options) {
   const {request, response, url} = options;
@@ -43,9 +46,29 @@ export async function handlePlatformApi(options: Options) {
       const value = platformCapabilities(true);
       json(200, value);
     }
-    else if (body.action === "launch") json(200, createAppLaunch(connection.projectId, connection.projectDir, connection.key));
+    else if (body.action === "launch") {
+      let target: {sessionId: string; sessionPending: boolean} | undefined;
+      if (body.sessionId !== undefined) {
+        if (typeof body.sessionId !== "string" || !/^[\w-]{1,128}$/.test(body.sessionId)) throw new Error("应用会话无效");
+        const { listAllSessions } = await import("../core/session-reader.ts");
+        const { pathKey } = await import("../core/path-utils.ts");
+        const session = (await listAllSessions()).find(item => item.id === body.sessionId);
+        if (session ? pathKey(session.cwd) !== pathKey(connection.projectDir) : body.sessionPending !== true) throw new Error("目标会话不存在或不属于此项目");
+        target = { sessionId: body.sessionId, sessionPending: !session };
+      }
+      json(200, createAppLaunch(connection.projectId, connection.projectDir, connection.key, target));
+    }
     else if (body.action === "page") { if (definition.connection !== "page" && definition.uiSource !== "entry") throw new Error("应用界面需要从 MCP 资源读取"); json(200, {html: readFileSync(connection.view.entryPath, "utf8")}); }
     else if (body.action === "files") json(200, await appProjectFiles({projectDir: connection.projectDir, definition, action: body.operation, path:body.path, contentBase64:body.contentBase64, expectedVersion:body.expectedVersion}, combined));
+    else if (typeof body.action==="string" && body.action.startsWith("collaboration.")) {
+      const host=(await import("../core/extension-host-api.ts")).createExtensionHostApi({extensionId:connection.packageId,extensionKind:"app",cwd:connection.projectDir});
+      const value=body as any;
+      if(body.action==="collaboration.start")json(200,await withSecurityContext({projectDir:connection.projectDir,signal:combined},()=>host.collaboration.start(value)));
+      else if(body.action==="collaboration.read")json(200,await host.collaboration.read(String(value.taskId)));
+      else if(body.action==="collaboration.dispatch")json(200,await withSecurityContext({projectDir:connection.projectDir,signal:combined},()=>host.collaboration.dispatch(String(value.taskId),value.assignments)));
+      else if(body.action==="collaboration.cancel")json(200,await host.collaboration.cancel(String(value.taskId),value.branchId));
+      else throw new Error("不支持的协作操作");
+    }
     else if (body.action === "activity.update") {
       if (!body.item || typeof body.item !== "object") throw new Error("工作状态不正确");
       if ((body.item as ActivityInput).agentWorkId) {
@@ -62,21 +85,20 @@ export async function handlePlatformApi(options: Options) {
     ...(error instanceof AppUnavailable && !admitted ? { code: "APP_CONNECTION_UNAVAILABLE" } : {}) }); }
   return true;
 }
-export function handleLaunchMetadata(options: Omit<Options, "readBody">) {
-  const match = options.url.pathname.match(/^\/launch\/([a-f0-9]{32})\/(manifest.webmanifest|icon)$/);
+export async function handleLaunchMetadata(options: Omit<Options, "readBody">) {
+  const match = options.url.pathname.match(/^\/launch\/([a-f0-9]{32})\/(manifest.webmanifest|icon(?:\.png)?)$/);
   if (!match) return false;
   const {response} = options;
   try {
     const {launch, definition} = resolveAppLaunch(match[1]!, options.findProject);
-    if (match[2] === "icon") {
-      const icon = appLaunchIcon(launch.id, options.findProject);
-      if (icon) { response.writeHead(200, {"Content-Type":icon.contentType, "Cache-Control":"no-cache", "X-Content-Type-Options":"nosniff", "Content-Security-Policy":"default-src 'none'; sandbox"}); response.end(icon.data); }
-      else { response.writeHead(302, {Location:"/icons/pinory-512.png"}); response.end(); }
+    if (match[2] !== "manifest.webmanifest") {
+      const icon = await renderAppLaunchIcon(definition.icon, appLaunchIcon(launch.id, options.findProject));
+      response.writeHead(200, {"Content-Type":"image/png", "Cache-Control":"no-cache", "X-Content-Type-Options":"nosniff"}); response.end(icon);
     } else {
-      const icons = definition.iconAsset ? [{src:`${launch.url}icon`, sizes: "any", purpose:"any"}]
-        : [192,512].map(size => ({src:`/icons/pinory-${size}.png`, sizes:`${size}x${size}`, type:"image/png", purpose:"any maskable"}));
+      const start = appLaunchUrl(launch.url, readAppLaunchOptions(new URL(launch.url + options.url.search, options.url.origin)));
+      const icons = [{src:`${launch.url}icon.png`, sizes: "512x512", type: "image/png", purpose:"any"}];
       response.writeHead(200, {"Content-Type":"application/manifest+json", "Cache-Control":"no-cache"});
-      response.end(JSON.stringify({id:launch.url, start_url:launch.url, scope:launch.url, name:launch.name, short_name:launch.name, display:"standalone", background_color:"#eef2f7", theme_color:"#f7f8fa", icons}));
+      response.end(JSON.stringify({id:start, start_url:start, scope:launch.url, name:launch.name, short_name:launch.name, display:"standalone", background_color:"#eef2f7", theme_color:"#f7f8fa", icons}));
     }
   } catch (error) { response.writeHead(404, {"Content-Type":"text/plain; charset=utf-8"}); response.end(error instanceof Error ? error.message : String(error)); }
   return true;

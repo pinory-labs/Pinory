@@ -140,9 +140,9 @@ export class SecretUnlockRequests {
     for (const probe of this.probes) if (!provider || probe.options.provider === provider) probe.cancelled = true;
     for (const [key, entry] of this.entries) if (!provider || entry.options.provider === provider) this.cancel(key);
   }
-  cancelRequester(pluginId: string): void {
-    for (const probe of this.probes) if (probe.options.pluginId === pluginId) probe.cancelled = true;
-    for (const [key, entry] of this.entries) if (entry.options.pluginId === pluginId) this.cancel(key);
+  cancelRequester(pluginId: string, projectPath?: string): void {
+    for (const probe of this.probes) if (probe.options.pluginId === pluginId && (!projectPath || probe.options.projectPath === projectPath)) probe.cancelled = true;
+    for (const [key, entry] of this.entries) if (entry.options.pluginId === pluginId && (!projectPath || entry.options.projectPath === projectPath)) this.cancel(key);
   }
   private read(projectId: string, id: string): Entry {
     const entry = [...this.entries.values()].find(item => item.request.projectId === projectId && item.request.id === id);

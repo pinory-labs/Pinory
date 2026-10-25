@@ -760,8 +760,6 @@ async function runDurableScheduledTasks(request: ExtensionServerApiRequest): Pro
         ? begun.task.sessionTarget?.sessionId : taskSessionId(cwd, begun.task, begun.record.runId, false);
       try {
         if (!sessionId) throw new Error("会话任务缺少目标会话，请重新确认任务设置");
-        await host.security.enforceExecution({ capability: "background-task", source: "task", operation: "task.run", resourceKind: "task",
-          resource: task.id, taskId: task.id, sessionId, background: true, signal: request.signal });
         const work = await host.agent.start({ sessionId, createSession: begun.task.delivery === "current-session" ? begun.task.sessionTarget?.createSession : true,
           text: begun.task.delivery === "current-session" || begun.task.delivery === "new-session" ? taskMessage(begun.task) : taskWorkerPrompt(begun.task),
           background: { stepId: `task:${task.id}`, state: { taskId: task.id, runId: begun.record.runId } } });

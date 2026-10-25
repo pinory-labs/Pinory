@@ -31,7 +31,7 @@
         <button v-else type="button" class="app-list-state" :class="{ pinned: pinnedKeys.has(app.key) }" :aria-label="(pinnedKeys.has(app.key) ? '取消固定 ' : '固定 ') + app.label" :aria-pressed="pinnedKeys.has(app.key)" :title="pinnedKeys.has(app.key) ? '取消固定' : '固定到常用'" @click="emit('toggle-pin', app)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 3 6 0-1 6 4 4H6l4-4-1-6Zm3 10v8"/></svg></button>
       </div>
       <div v-if="!apps.length" class="apps-empty"><AppIcon/><strong>{{ all ? '暂无可用应用' : '还没有常用应用' }}</strong><span>{{ all ? '在扩展中添加或启用应用' : '点击「全部」选择要固定的应用' }}</span></div>
-      <span v-if="error" class="apps-error" role="status">{{ catalogError ? '应用列表暂时无法更新' : '应用未能打开' }} <button type="button" @click="emit('details')">查看详情</button></span>
+      <span v-if="error" class="apps-error" role="status">{{ catalogError ? '应用列表暂时无法更新' : preferencesError ? '常用应用设置暂时无法同步' : '应用未能打开' }} <button type="button" @click="emit('details')">查看详情</button></span>
     </div>
   </section>
 </template>
@@ -40,7 +40,7 @@
 import { ref } from "vue";
 import AppIcon from "./AppIcon.vue";
 import type { AppDefinition } from "../app/types";
-const props = defineProps<{ apps: AppDefinition[]; pinnedKeys: Set<string>; activeKey: string; openingKey?: string; view: "list" | "icons"; expanded: boolean; all: boolean; error: string; catalogError?: boolean }>();
+const props = defineProps<{ apps: AppDefinition[]; pinnedKeys: Set<string>; activeKey: string; openingKey?: string; view: "list" | "icons"; expanded: boolean; all: boolean; error: string; catalogError?: boolean; preferencesError?: boolean }>();
 const emit = defineEmits<{
   open: [app: AppDefinition]; 'toggle-pin': [app: AppDefinition]; reorder: [key: string, targetKey: string];
   'toggle-expanded': []; expand: []; 'toggle-view': []; 'toggle-all': []; details: [];

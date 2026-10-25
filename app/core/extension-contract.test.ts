@@ -47,7 +47,7 @@ test("same-ID App and plugin keep independent configuration, data and service in
       const authorize = createMcpAuthorizer(plan, root);
       const allowed = await authorize({ projectDir: root, capability: "file-read", source: "mcp", resource: join(root, "inside.txt") });
       assert.equal(allowed.request.principal.chain.at(-1)?.kind, plan.extensionKind);
-      await assert.rejects(async () => authorize({ projectDir: root, capability: "file-read", source: "mcp", resource: join(root, "..", "outside.txt") }), /目录|directory|roots/);
+      await assert.rejects(async () => authorize({ projectDir: root, capability: "file-read", source: "mcp", resource: join(root, "..", "outside.txt") }), /范围|directory|roots/);
     }
     const handles = { app: { stop() {} }, plugin: { stop() {} } };
     for (const kind of ["app", "plugin"] as const) await startBackgroundService({ cwd: root, pluginId: "sample", extensionKind: kind, serviceId: "sync", signature: "same", start: () => handles[kind] });

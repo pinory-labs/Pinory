@@ -27,7 +27,6 @@ const { writeProjectRuntimeSettings } = await import("../../app/core/project-set
 writeProjectRuntimeSettings(project, { approvalMode: "trusted", directoryRestriction: "project" });
 const filename = "transport-preview.txt", text = "Existing App HTTP preview 中文";
 writeFileSync(join(project, filename), text);
-const scanRoot = join(project, "scan-fixture"); mkdirSync(scanRoot); writeFileSync(join(scanRoot, "sample.tmp"), "temporary fixture");
 let origin, browser, page, mcpRequests = 0;
 const checks = [], errors = [], businessRequests = [], cashierRequests = [];
 const check = name => { checks.push(name); console.log("PASS", name); };
@@ -100,15 +99,6 @@ try {
   assert.equal(mcpRequests, 0); check("Tasks creates and deletes a persisted todo through HTTP without MCP");
   await close("pinory-tasks:tasks");
 
-  const cleaner = await open("pinory-disk-cleaner:disk-cleaner", "磁盘清理");
-  await cleaner.frame.getByRole("button", { name: "刷新", exact: true }).waitFor();
-  const plan = await uiTool(cleaner.connection, "scan", { roots: [scanRoot] }); assert.ok(plan.id);
-  const state = await uiTool(cleaner.connection, "read", { planId: plan.id });
-  assert.deepEqual(state.plan.roots, [scanRoot]); assert.equal(state.plan.totalFindings, 1);
-  assert.equal(readFileSync(join(scanRoot, "sample.tmp"), "utf8"), "temporary fixture");
-  assert.equal(mcpRequests, 0); check("Cleaner scans only the temporary fixture through HTTP; no MCP or file deletion");
-  await close("pinory-disk-cleaner:disk-cleaner");
-
   const game = await open("pinory-starbreaker:game", "星环弹球");
   await game.frame.getByRole("button", { name: "开始游戏", exact: true }).click();
   await game.frame.waitForFunction(() => document.querySelector(".game-shell")?.dataset.phase === "playing");
@@ -129,15 +119,15 @@ try {
     check("Installed cashier UI queries and builds a cart over HTTP with a simulated database; no checkout or MCP");
     await close("zaoan-cashier:cashier");
   }
-  for (const key of ["pinory-files:files", "pinory-tasks:tasks", "pinory-disk-cleaner:disk-cleaner", "pinory-starbreaker:game"]) {
+  for (const key of ["pinory-files:files", "pinory-tasks:tasks", "pinory-starbreaker:game"]) {
     const connection = await page.evaluate(key => window.recoveryHost.open(key), key);
     const response = await fetch(origin + "/api/apps/mcp", { method: "POST", headers: { "content-type": "application/json", "x-pinory-app-connection": connection.token },
       body: JSON.stringify({ method: "tools/list", params: {} }), signal: AbortSignal.timeout(15000) });
     assert.equal(response.status, 200); assert.ok(Array.isArray((await response.json()).tools));
     await close(key);
   }
-  assert.equal(mcpRequests, 4); assert.deepEqual(errors, []);
-  check("All four bundled Apps establish their current-protocol MCP connection only after an explicit request");
+  assert.equal(mcpRequests, 3); assert.deepEqual(errors, []);
+  check("All three bundled Apps establish their current-protocol MCP connection only after an explicit request");
   const report = { passed: true, checks, businessRequests, cashierRequests, mcpRequests, errors };
   const output = process.argv.indexOf("--output");
   writeFileSync(output < 0 ? verificationReport("existing-apps.json") : resolve(process.argv[output + 1]), JSON.stringify(report, null, 2) + "\n");

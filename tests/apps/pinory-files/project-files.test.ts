@@ -18,10 +18,10 @@ import {
 
 test("enumerates deeply nested project directories on demand", () => {
   withProject((root) => {
-    const parts = [".pi", "skills", "weidian-price-update", "vendor", "win32-x64", "drivers", "native", "release"];
+    const parts = [".assets", "skills", "weidian-price-update", "vendor", "win32-x64", "drivers", "native", "release"];
     const deepDirectory = join(root, ...parts);
     mkdirSync(deepDirectory, { recursive: true });
-    writeFileSync(join(root, ".pi", "skills", "weidian-price-update", "vendor", "win32-x64", "pyodbc.pyd"), "binary");
+    writeFileSync(join(root, ".assets", "skills", "weidian-price-update", "vendor", "win32-x64", "pyodbc.pyd"), "binary");
     writeFileSync(join(deepDirectory, "adapter.pyd"), "binary");
 
     let currentPath = "";
@@ -31,7 +31,7 @@ test("enumerates deeply nested project directories on demand", () => {
       currentPath = [currentPath, part].filter(Boolean).join("/");
     }
 
-    const vendorPage = listProjectDirectory(root, ".pi/skills/weidian-price-update/vendor/win32-x64");
+    const vendorPage = listProjectDirectory(root, ".assets/skills/weidian-price-update/vendor/win32-x64");
     assert.equal(vendorPage.entries.some((entry) => entry.name === "pyodbc.pyd"), true);
     assert.equal(vendorPage.entries.every((entry) => entry.canWrite && entry.canDelete), true);
   });
@@ -47,17 +47,18 @@ test("paginates large directories and filters hidden entries", () => {
 
     const first = listProjectDirectory(root, "", { limit: 200 });
     assert.equal(first.entries.length, 200);
-    assert.equal(first.entries.some((entry) => entry.name === ".pi"), true);
+    assert.equal(first.entries.some((entry) => entry.name === ".pi"), false);
     assert.equal(first.entries.some((entry) => entry.name === ".hidden.txt"), false);
     assert.equal(first.nextCursor, "200");
 
     const second = listProjectDirectory(root, "", { cursor: Number(first.nextCursor), limit: 200 });
     const third = listProjectDirectory(root, "", { cursor: Number(second.nextCursor), limit: 200 });
-    assert.equal(first.entries.length + second.entries.length + third.entries.length, 526);
+    assert.equal(first.entries.length + second.entries.length + third.entries.length, 525);
     assert.equal(third.nextCursor, undefined);
 
     const visibleHidden = listProjectDirectory(root, "", { limit: 500, showHidden: true });
     assert.equal(visibleHidden.entries.some((entry) => entry.name === ".hidden.txt"), true);
+    assert.equal(visibleHidden.entries.some((entry) => entry.name === ".pi"), false);
 
     const search = searchProjectFiles(root, "page-");
     assert.equal(search.entries.length, 200);

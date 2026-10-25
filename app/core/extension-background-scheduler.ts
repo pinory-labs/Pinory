@@ -149,7 +149,8 @@ export class ExtensionBackgroundScheduler {
             return;
           }
           // A failed operation can already have external effects; no implicit retry.
-          await this.storage.call("finish", { id: work.executionId, status: controller.signal.aborted ? "cancelled" : "failed", error: error instanceof Error ? error.message : String(error) });
+          const message=error instanceof Error?error.message:String(error);
+          await this.storage.call("finish", { id: work.executionId, status: controller.signal.aborted ? "cancelled" : message.includes("PERMISSION_REQUIRED:")?"needs_attention":"failed", error: message });
         }
       }).catch(error => console.warn("[Pinory] background completion failed", error)).finally(async () => {
         clearTimeout(deadline);

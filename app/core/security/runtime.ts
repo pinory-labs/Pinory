@@ -8,6 +8,9 @@ import { createDefaultSecurityPolicy } from "./policy.ts";
 import { createJsonGrantStore } from "./store.ts";
 import type { ProjectRuntimeSettings } from "../project-settings.ts";
 import { readProjectRuntimeSettings } from "../project-settings.ts";
+import { projectBusinessRoots } from "../workspace-access.ts";
+import { readSourcePermissions } from "./source-permissions.ts";
+import { recordPermissionUsage } from "./permission-usage.ts";
 
 export type SecurityRuntime = {
   broker: CapabilityBroker;
@@ -31,19 +34,21 @@ export function getSecurityRuntime(projectDir: string, settings?: ProjectRuntime
   }
   const fingerprint = createHash("sha256").update(projectDir).digest("hex").slice(0, 24);
   const securityDir = join(hostStateDir, "security", "projects");
+  const audit=createJsonlAuditSink(join(securityDir, `${fingerprint}.audit.jsonl`));
   const broker = new CapabilityBroker({
     policy,
     grantStore: createJsonGrantStore(join(securityDir, `${fingerprint}.grants.json`)),
-    audit: createJsonlAuditSink(join(securityDir, `${fingerprint}.audit.jsonl`))
+    audit: event => { audit(event);recordPermissionUsage(projectDir,event); }
   });
-  const runtime = { broker, approvals: new ApprovalQueue(broker, runtimeSettings.approvalTimeoutMs) };
+  const runtime = { broker, approvals: new ApprovalQueue(broker, runtimeSettings.approvalTimeoutMs, join(securityDir, `${fingerprint}.deferred.json`)) };
   runtimes.set(key, runtime);
   return runtime;
 }
 
 export function createProjectSecurityPolicy(projectDir: string, settings: ProjectRuntimeSettings) {
-  const policy = createDefaultSecurityPolicy(settings.directoryRestriction === "project" || settings.executionProfile === "isolated-strict" ? [projectDir] : []);
+  const policy = createDefaultSecurityPolicy(settings.directoryRestriction === "project" || settings.executionProfile === "isolated-strict" ? projectBusinessRoots(projectDir) : []);
   policy.approvalMode = settings.approvalMode;
+  policy.sourcePermissions = readSourcePermissions(projectDir);
   for (const capability of ["process.exec", "fs.write", "mcp.connect", "mcp.invoke", "plugin.load", "app.load", "browser.control", "codemode.run"] as const) {
     policy.defaults[capability] = settings.approvalMode === "manual" ? "ask" : "allow";
   }

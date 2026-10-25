@@ -9,7 +9,7 @@ import { agentDir } from "../paths.ts";
 import type { AppConnection, AppDefinition, AppHostEvent } from "../../shared/apps.ts";
 import { pathKey } from "../path-utils.ts";
 import { beginExtensionDiagnostic, extensionDiagnostics, extensionRevision } from "../extension-diagnostics.ts";
-import { extensionModuleStatus, retainExtensionModules } from "../extension-module-host.ts";
+import { extensionModuleStatus, retainExtensionModules, waitForExtensionReload } from "../extension-module-host.ts";
 import { reloadManagedExtension } from "../extension-lifecycle-coordinator.ts";
 import { hasActiveExtensionWork } from "../extension-ai.ts";
 import { currentSecurityContext, withSecurityContext, type SecurityExecutionContext } from "../security/context.ts";
@@ -175,10 +175,10 @@ export function closeAppConnection(token: string): void {
   }
   if (!connections.size && expiryTimer) { clearInterval(expiryTimer); expiryTimer = undefined; }
 }
-function releaseAppRuntime(id: string, runtime: AppRuntime): void {
-  if (runtimes.get(id) !== runtime) return;
+function releaseAppRuntime(id: string, runtime: AppRuntime): Promise<void> {
+  if (runtimes.get(id) !== runtime) return Promise.resolve();
   runtimes.delete(id); runtime.controller.abort(); for (const stop of runtime.stops) stop();
-  void runtime.start.then(async client => { await runtime.listen?.(); await client.close(); }).catch(() => {});
+  return runtime.start.then(async client => { await runtime.listen?.(); await client.close(); }).catch(() => {});
 }
 
 /** A subscription or view heartbeat is not MCP business activity. */
@@ -202,6 +202,24 @@ export function invalidateAppConnections(packageId?: string, projectDir?: string
     assetCapabilities.delete(token);
     assetRevisionCache.delete(pathKey(capability.installedPath));
   }
+}
+/** Restart business transports without revoking unchanged pages on other devices. */
+export async function reloadAppConnections(packagePath: string): Promise<void> {
+  const path = pathKey(packagePath), revision = extensionRevision(packagePath);
+  const closing: Promise<void>[] = [];
+  for (const [id, runtime] of runtimes) if ([...runtime.owners].some(token => {
+    const view = connections.get(token);
+    return view && pathKey(view.installedPath) === path;
+  })) closing.push(releaseAppRuntime(id, runtime));
+  for (const view of connections.values()) if (pathKey(view.installedPath) === path) {
+    try {
+      getAppConnection(view.token);
+      if (view.revision !== revision) closeAppConnection(view.token);
+    } catch { closeAppConnection(view.token); }
+  }
+  for (const [token, asset] of assetCapabilities) if (pathKey(asset.installedPath) === path && asset.revision !== revision) assetCapabilities.delete(token);
+  assetRevisionCache.set(path, { revision, checkedAt: Date.now() });
+  await Promise.all(closing);
 }
 export function assertAppPackageReloadable(packagePath: string): void {
   for (const view of connections.values()) if (pathKey(view.installedPath) === pathKey(packagePath)) {
@@ -231,6 +249,8 @@ export async function reloadAppInstance(projectDir: string, instanceId: string, 
     assertAppPackageReloadable(view.installedPath);
     if (hasActiveExtensionWork(view.packageId, "app", current.resource.scope === "project" ? projectDir : undefined)) throw new Error("应用发起的 Agent 工作尚未结束");
     await reloadManagedExtension({ projectDir, scope: current.resource.scope === "project" ? "project" : "global", extensionId: view.packageId, extensionKind: "app", extensionPath: view.installedPath });
+    for (const peer of connections.values()) if (pathKey(peer.installedPath) === pathKey(view.installedPath))
+      notifyApp(peer, { type: "notification", notification: { method: "pinory/notifications/data-changed", params: {} } });
     done("succeeded"); return { status: "reloaded", packageId: view.packageId };
   } catch (error) { view.context = previousContext; done("failed"); throw error; }
 }
@@ -248,6 +268,7 @@ export function disconnectAppUi(token: string): void {
   for (const call of [...view.calls.values()]) call.reject(new AppUnavailable("App UI disconnected; operation was not replayed"));
 }
 export async function appMcp(token: string, signal?: AbortSignal, check = true): Promise<HostMcpConnection> {
+  await waitForExtensionReload(getAppConnection(token).installedPath, signal);
   const connection = getAppConnection(token), { definition, resource } = connection.view;
   connection.mcpContext = { ...currentSecurityContext(), projectDir: connection.projectDir, signal: connection.controller.signal };
   const configured = resource.manifest.mcp!.servers[definition.server]!;

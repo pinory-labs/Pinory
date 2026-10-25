@@ -138,7 +138,7 @@ test("worker plans mount only allocated extension data and keep system data read
     assert.equal(plan.writableMounts.some(mount => mount.source === options.agentDir), false);
     const context = applyExtensionStorageBoundary({ projectDir: options.projectDir, extensionId: "fixture",
       extensionKind: "plugin", extensionDataScopes: ["project", "global"], extensionInstallationScope: "global", extensionAgentDir: options.agentDir }, readProjectRuntimeSettings(options.projectDir));
-    assert.equal(context.constraints?.roots, undefined);
+    assert.deepEqual(context.constraints?.roots, [options.projectDir]);
     assert.deepEqual(context.constraints?.extensionStorage?.data, { project: data.project, global: data.global, default: data.project,
       systemDefaults: extensionDataPath(hostResourcesDir, "fixture") });
   } finally { rmSync(root, { recursive: true, force: true }); }

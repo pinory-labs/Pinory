@@ -72,7 +72,9 @@ export async function handleAttachmentApi(options: {
     const root = realpathSync(project.path);
     const segments = operation === "upload-temp" ? [".pi", "tmp"] : ["Attachments"];
     const directory = join(root, ...segments);
-    await enforceExecutionAsync({ projectDir: project.path, source: "system", capability: "file-write", operation: `attachment.${operation}`, resourceKind: "path", resource: directory });
+    // The authenticated upload authorizes adding content to this project. The
+    // temporary destination is host-owned, not a caller-selected private path.
+    await enforceExecutionAsync({ projectDir: project.path, source: "system", capability: "file-write", operation: `attachment.${operation}`, resourceKind: "path", resource: operation === "upload-temp" ? root : directory });
     let current = root;
     for (const segment of segments) {
       current = join(current, segment);

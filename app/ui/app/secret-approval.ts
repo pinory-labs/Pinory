@@ -10,6 +10,7 @@ type PendingSecretUseRequest = {
   taskLabel?: string;
   origin?: string;
   approvalFields: Array<"secret" | "username">;
+  permissionSource?: {kind:'app'|'plugin';id:string};
   expiresAt: string | null;
 };
 type PendingSecretUnlockRequest = {

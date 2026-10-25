@@ -18,7 +18,11 @@ export async function runMemory(request: ExtensionServerApiRequest) {
       await changeState(host, value => ({ ...value, lastDream: now }));
     }
     await runNext(host, request.signal ?? new AbortController().signal);
-    return { nextRunAt: await nextMemoryWake(host) ?? null };
+    const nextRunAt = await nextMemoryWake(host) ?? null;
+    const statusFile = join(root(host.data), "service-status.json");
+    const previous = await readJson(statusFile, { error: "", at: 0 });
+    if (previous.error) await updateJson(statusFile, previous, () => ({ error: "", at: Date.now() }));
+    return { nextRunAt };
   } catch (error) {
     await updateJson(join(root(host.data), "service-status.json"), { error: "", at: 0 }, () => ({ error: String(error), at: Date.now() }));
     throw error;

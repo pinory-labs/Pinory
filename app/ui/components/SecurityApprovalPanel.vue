@@ -12,7 +12,7 @@
       <span>{{ notice }}</span>
       <button type="button" class="security-text-button" aria-label="关闭审批提示" @click="dismissNotice">关闭</button>
     </div>
-    <div v-else-if="!pendingOnly" class="security-panel-head">
+    <div v-else-if="!pendingOnly && !approvals.length" class="security-panel-head">
       <span class="security-muted">没有等待确认的操作</span>
       <button type="button" class="security-text-button" :disabled="loading" @click="void refresh(true)">{{ loading ? '刷新中…' : '刷新' }}</button>
     </div>
@@ -35,13 +35,14 @@
         </dl>
         <details v-if="selected.request.summary" class="approval-operation"><summary>操作详情</summary><p>{{ selected.request.summary }}</p></details>
         <div class="security-approval-actions">
-          <select v-model="approvalScope" aria-label="允许范围" :disabled="Boolean(busyId)">
+          <select v-if="!extensionPermission(selected.request)" v-model="approvalScope" aria-label="允许范围" :disabled="Boolean(busyId)">
             <option v-for="scope in scopes.filter(scope => scopeAvailable(selected!, scope.value))" :key="scope.value" :value="scope.value">{{ scope.label }}</option>
           </select>
           <button type="button" class="approval-allow" :disabled="Boolean(busyId)" @click="void decide(selected, 'approve', approvalScope)">{{ busyId === selected.id ? '处理中…' : '允许' }}</button>
-          <button type="button" class="security-text-button approval-deny" :disabled="Boolean(busyId)" @click="void decide(selected, 'deny')">拒绝</button>
+          <button type="button" class="security-text-button approval-deny" :disabled="Boolean(busyId)" @click="void decide(selected, 'deny')">{{ extensionPermission(selected.request) ? '不允许' : '拒绝' }}</button>
         </div>
-        <p v-if="approvalScope !== 'once'" class="scope-note">{{ scopeDescription(selected, approvalScope) }}</p>
+        <p v-if="extensionPermission(selected.request)" class="scope-note">记住此应用或插件在当前项目的这项权限，可在权限页或其设置中修改。</p>
+        <p v-else-if="approvalScope !== 'once'" class="scope-note">{{ scopeDescription(selected, approvalScope) }}</p>
       </article>
     </div>
 
@@ -73,6 +74,7 @@ import { computed, inject, ref, watch } from "vue";
 import { securityApprovalsKey, type Approval, type RequestSummary, type Resource, type Scope } from "../app/security-approvals";
 import { groupPermissionGrants } from "../app/permission-groups";
 import { permissionCategory, permissionCategoryLabel, permissionOwnerFromChain } from "../../shared/permission-categories.ts";
+import { extensionPermission } from "../../shared/permission-settings";
 const props = defineProps<{ pendingOnly?: boolean; activeSessionId?: string; sessions?: Array<{ id: string; title: string }>; plugins?: Record<string, string> }>();
 const state = inject(securityApprovalsKey);
 if (!state) throw new Error("Security approvals require the App queue");
@@ -85,7 +87,7 @@ const expandedGrantDetails = ref<Record<string, boolean>>({});
 function toggleGrantDetails(key: string) {
   expandedGrantDetails.value = { ...expandedGrantDetails.value, [key]: !expandedGrantDetails.value[key] };
 }
-watch(() => selected.value?.id, id => { selectedId.value = id ?? ""; approvalScope.value = "once"; if (!id) expanded.value = false; }, { immediate: true });
+watch(() => selected.value?.id, id => { selectedId.value = id ?? ""; approvalScope.value = selected.value?.deferred ? (selected.value.request.principal.taskId ? "task" : "project") : "once"; if (!id) expanded.value = false; }, { immediate: true });
 const scopes: Scope[] = [
   { value: "once", label: "仅这一次", description: "只允许这次操作" },
   { value: "session", label: "这段对话记住", description: "这段对话内，此来源的同类能力不再询问；重启后失效。" },
@@ -126,6 +128,7 @@ function ownershipLabel(request: RequestSummary) {
   return id ? id === props.activeSessionId ? "这段对话" : '其他对话 · ' + (props.sessions?.find(item => item.id === id)?.title || id) : "后台运行";
 }
 function scopeAvailable(item: Approval, scope: Scope["value"]) {
+  if(item.deferred&&["once","session"].includes(scope))return false;
   if (scope === "session") return Boolean(item.request.principal.sessionId);
   if (scope === "task") return Boolean(item.request.principal.taskId);
   if (scope === "project") return Boolean(item.request.principal.projectId);

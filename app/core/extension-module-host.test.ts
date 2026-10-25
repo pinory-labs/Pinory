@@ -12,7 +12,7 @@ process.env.PINORY_HOME = join(root, "home");
 const { createExtensionModuleService, callExtensionModuleJson, fetchExtensionModule, disposeExtensionModules, extensionModuleStatus, withExtensionReloadLock } = await import("./extension-module-host.ts");
 const { writeProjectRuntimeSettings } = await import("./project-settings.ts");
 const { clearSecurityRuntime } = await import("./security/runtime.ts");
-const { openAppConnection, closeAppConnection, getAppConnection, invalidateAppConnections, reloadAppInstance, beginAppOperation } = await import("./apps/service.ts");
+const { openAppConnection, closeAppConnection, getAppConnection, getAppAssetCapability, invalidateAppConnections, reloadAppConnections, reloadAppInstance, beginAppOperation, subscribeApp } = await import("./apps/service.ts");
 const { setExtensionLifecycleCoordinator } = await import("./extension-lifecycle-coordinator.ts");
 const { beginExtensionDiagnostic, extensionDiagnostics } = await import("./extension-diagnostics.ts");
 after(async () => { invalidateAppConnections(); await disposeExtensionModules(); clearSecurityRuntime(); rmSync(root, { recursive: true, force: true, maxRetries: 5 }); });
@@ -92,6 +92,27 @@ test("scheduled work shares one global package graph while keeping concurrent pr
 });
 
 for (const kind of ["app", "plugin"] as const) {
+  test(`${kind}: project-scoped disposal preserves another project's worker for a shared installation`, async () => {
+    const a = fixture(kind + "-scope-a", kind), b = fixture(kind + "-scope-b", kind);
+    const packagePath = join(root, "home/.pi", kind === "app" ? "apps" : "extensions", "fixture");
+    mkdirSync(packagePath, { recursive: true });
+    const { copyFileSync } = await import("node:fs");
+    copyFileSync(join(a.packagePath, `${kind}.json`), join(packagePath, `${kind}.json`));
+    copyFileSync(join(a.packagePath, "ui.html"), join(packagePath, "ui.html"));
+    rmSync(a.packagePath, { recursive: true }); rmSync(b.packagePath, { recursive: true });
+    const entry = join(packagePath, "runtime.mjs");
+    writeFileSync(entry, `import {randomUUID} from 'node:crypto';const graph=randomUUID();export function read(){return {graph};}`);
+    const call = (projectDir: string) => callExtensionModuleJson({ projectDir, packagePath, extensionId: "fixture", extensionKind: kind,
+      entry, handler: "read", mode: "json", context: { projectDir } }, {}) as Promise<any>;
+    try {
+      const first = await call(a.projectDir), other = await call(b.projectDir);
+      assert.notEqual(first.graph, other.graph);
+      await disposeExtensionModules(packagePath, a.projectDir);
+      assert.equal((await call(b.projectDir)).graph, other.graph);
+      assert.notEqual((await call(a.projectDir)).graph, first.graph);
+    } finally { await disposeExtensionModules(packagePath); rmSync(packagePath, { recursive: true, force: true }); }
+  });
+
   test(`${kind}: module commands prepare a managed language runtime and preserve explicit environment`, async () => {
     const f = fixture(kind + "-language", kind);
     writeFileSync(join(f.packagePath, "worker.py"), "import json, os, sys\nprint(json.dumps({'version': list(sys.version_info[:2]), 'value': os.environ.get('FIXTURE_EXPLICIT_VALUE')}))");
@@ -146,10 +167,10 @@ test("stop waits for late startup, then removes the service exactly once", async
   await disposeExtensionModules(f.packagePath);
 });
 
-test("reload lock refuses active writes and excludes new requests while reloading", async () => {
+test("reload refuses active writes; new requests wait before dispatch and cancelled requests never run", async () => {
   const f = fixture("busy", "plugin"), gate = join(f.projectDir, "gate");
   writeFileSync(f.entry, `import {existsSync,writeFileSync} from 'node:fs';
-    export async function read({body}){if(body.wait){writeFileSync(${JSON.stringify(join(f.projectDir, "entered"))},'yes');while(!existsSync(${JSON.stringify(gate)}))await new Promise(r=>setTimeout(r,10));}return {ok:true};}`);
+    let writes=0;export async function read({body}){if(body.wait){writeFileSync(${JSON.stringify(join(f.projectDir, "entered"))},'yes');while(!existsSync(${JSON.stringify(gate)}))await new Promise(r=>setTimeout(r,10));}if(body.write)writes++;return {ok:true,writes};}`);
   const request = f.call({ wait: true });
   await waitUntil(async () => extensionModuleStatus(f.packagePath).busy);
   await assert.rejects(withExtensionReloadLock(f.packagePath, async () => {}), /正在执行/);
@@ -157,8 +178,49 @@ test("reload lock refuses active writes and excludes new requests while reloadin
   assert.equal(extensionModuleStatus(f.packagePath).busy, false, "A completed response must acknowledge handler completion before the next reload");
   let release!: () => void;
   const locked = withExtensionReloadLock(f.packagePath, () => new Promise<void>(resolve => { release = resolve; }));
-  await assert.rejects(f.call(), /正在重载/); release(); await locked;
+  let settled = false;
+  const waiting = f.call({ write: true }).then(result => { settled = true; return result; });
+  const controller = new AbortController();
+  const cancelled = callExtensionModuleJson({ projectDir: f.projectDir, packagePath: f.packagePath, extensionId: "fixture", extensionKind: "plugin",
+    entry: f.entry, handler: "read", mode: "json", context: { projectDir: f.projectDir, signal: controller.signal } }, { write: true });
+  const rejected = assert.rejects(cancelled, /cancelled before dispatch/);
+  await delay(25); assert.equal(settled, false); assert.equal(extensionModuleStatus(f.packagePath).busy, false);
+  controller.abort(new Error("cancelled before dispatch")); await rejected;
+  release(); await locked;
+  assert.deepEqual(await waiting, { ok: true, writes: 1 });
   await disposeExtensionModules(f.packagePath);
+});
+
+test("unchanged package reload preserves peer views and assets while restarting their shared business worker", async () => {
+  const f = fixture("peer-reload", "app");
+  writeFileSync(f.entry, "let calls=0;export function read(){return {calls:++calls};}");
+  setExtensionLifecycleCoordinator({
+    async assertReloadable() {},
+    async stop(options) { assert.equal(options.reason, "reload"); await reloadAppConnections(options.extensionPath); await disposeExtensionModules(options.extensionPath); },
+    async refresh() {}, async restore() {},
+  });
+  const phone = openAppConnection(f.projectDir, "test", "fixture:main"), pc = openAppConnection(f.projectDir, "test", "fixture:main");
+  const events: unknown[] = [], stop = subscribeApp(pc.token, event => events.push(event));
+  try {
+    assert.deepEqual(await f.call(), { calls: 1 });
+    const oldWorker = extensionModuleStatus(f.packagePath).instances[0]!.id;
+    await reloadAppInstance(f.projectDir, phone.instanceId);
+    assert.equal(getAppConnection(pc.token).id, pc.instanceId);
+    assert.equal(getAppAssetCapability(pc.assetUrl.split("/").at(-2)!).revision, pc.revision);
+    assert.deepEqual(events, [{ type: "notification", notification: { method: "pinory/notifications/data-changed", params: {} } }]);
+    assert.deepEqual(await f.call(), { calls: 1 });
+    assert.notEqual(extensionModuleStatus(f.packagePath).instances[0]!.id, oldWorker);
+    assert.equal(extensionModuleStatus(f.packagePath).instances[0]!.views, 2);
+    await reloadAppInstance(f.projectDir, pc.instanceId);
+    assert.equal(getAppConnection(phone.token).id, phone.instanceId);
+    assert.deepEqual(await f.call(), { calls: 1 });
+    // Actual package changes must still revoke stale pages and assets.
+    writeFileSync(f.entry, "export function read(){return {version:'changed'};}");
+    await reloadAppInstance(f.projectDir, phone.instanceId);
+    assert.throws(() => getAppConnection(pc.token), /失效/);
+    assert.throws(() => getAppAssetCapability(pc.assetUrl.split("/").at(-2)!), /unavailable/);
+    assert.deepEqual(events.filter((event: any) => event.type === "invalidated"), [{ type: "invalidated" }]);
+  } finally { stop(); closeAppConnection(phone.token); closeAppConnection(pc.token); await disposeExtensionModules(f.packagePath); }
 });
 
 test("MCP subscription POST streams allow reload while ordinary requests retain the lock", async () => {

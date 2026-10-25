@@ -32,9 +32,18 @@ function install(directory: string) {
       await context.pinory.security.enforceExecution({capability: "file-write", source: "plugin", resource: context.projectDir});
       return {ok: true};
     }
+    export async function http({context}) {
+      const {request, response} = context;
+      const chunks = []; for await (const chunk of request) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      if (body.action !== "echo") {
+        response.writeHead(400, {"content-type":"application/json"}).end(JSON.stringify({error:"Unknown fixture operation"})); return;
+      }
+      response.writeHead(200, {"content-type":"application/json"}).end(JSON.stringify({result:{value:body.value, project:context.projectDir}}));
+    }
   `);
   writeFileSync(join(app, "app.json"), JSON.stringify({ id: "rpc-fixture", mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://localhost:1234/mcp" } } }, apps: [{ id: "main", label: "Fixture", entry: "ui/index.html", server: "main", resourceUri: "ui://fixture/main.html", instanceScope: "project" }],
-    serverApis: { echo: { entry: "api.mjs", handler: "echo" }, managed: { entry: "api.mjs", handler: "managed" } } }));
+    serverApis: { echo: { entry: "api.mjs", handler: "echo" }, managed: { entry: "api.mjs", handler: "managed" }, http: { entry: "api.mjs", handler: "http", transport: "http" } } }));
 }
 async function serve(t: test.TestContext, directory: string) {
   const server = createServer((request, response) => { void handleAppApi({ request, response,
@@ -325,22 +334,17 @@ test("Tasks HTTP reads and writes work before MCP starts and share data with Age
   assert.equal(getSecurityRuntime(directory).approvals.list().length, 0);
 });
 
-test("Cleaner HTTP loads and edits rules without MCP and retains cleanup validation", async t => {
-  const directory = project("http-cleaner");
+test("Installed App HTTP works without MCP and releases the operation lease after success or rejection", async t => {
+  const directory = project("http-fixture"); install(directory);
   writeProjectRuntimeSettings(directory, { approvalMode: "manual" });
   const post = await serve(t, directory);
-  const opened = openAppConnection(directory, "p", "pinory-disk-cleaner:disk-cleaner");
+  const opened = openAppConnection(directory, "p", "rpc-fixture:main");
   t.after(() => closeAppConnection(opened.token));
-  const call = (body: unknown) => post(opened.token, body, `view/${opened.instanceId}/_api/cleaner`);
-  const loaded = await call({ action: "read" });
+  const call = (body: unknown) => post(opened.token, body, `view/${opened.instanceId}/_api/http`);
+  const loaded = await call({ action: "echo", value: "without MCP" });
   assert.equal(loaded.status, 200);
-  const state = (await loaded.json()).result;
-  assert.ok(state.rules.length);
-  const rule = state.rules[0];
-  const changed = await call({ action: "toggle_rule", id: rule.id, enabled: !rule.enabled });
-  assert.equal(changed.status, 200);
-  assert.equal((await changed.json()).result.rules.find((item: { id: string }) => item.id === rule.id).enabled, !rule.enabled);
-  const rejected = await call({ action: "clean", planId: "invalid", selectionMode: "all", confirmation: "" });
+  assert.deepEqual((await loaded.json()).result, { value: "without MCP", project: directory });
+  const rejected = await call({ action: "invalid" });
   assert.equal(rejected.status, 400);
   assert.ok((await rejected.json()).error);
   // Receiving response headers does not mean the worker/HTTP pipeline has

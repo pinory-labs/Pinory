@@ -1,13 +1,19 @@
 import { useProjectRequests } from "./app/project-requests";
+import { usePromptSettings } from "./app/prompt-settings";
 import { writeClipboardText } from "./app/clipboard";
 import { resolveMediaUrl, mediaProjectRelativePath } from "./app/media-url";
 import { resolveSessionComposerContext, type SessionComposerContext } from "./app/session-composer";
 import { aggregateCacheStatus, cacheStatus, formatCacheRate } from "../shared/cache-usage";
 import PlatformCenter from "./components/PlatformCenter.vue";
 import SessionTransferMenu from "./components/SessionTransferMenu.vue";
+import CollaborationCenter from "./components/CollaborationCenter.vue";
+import WorkspaceAccessPanel from "./components/WorkspaceAccessPanel.vue";
+import type { CollaborationSelection } from "../shared/collaboration";
 import { currentLaunchId, launchDialog, requestAppBack } from "./app/app-platform";
+import { readAppLaunchOptions } from "../shared/app-launch";
 import type { AppOpenTarget, AppLaunch, ActivityItem } from "../../resources/extension-runtime/platform-contract";
 import { useAppWorkspace } from "./app/app-workspace";
+import { refreshExtensionDrafts, type ExtensionDraft } from "./app/extension-drafts";
 import { createMobileAppNavigation } from "./app/mobile-app-navigation";
 import ExtensionConfigForm from "./components/ExtensionConfigForm.vue";
 import HorizontalToolStrip from "./components/HorizontalToolStrip.vue";
@@ -29,6 +35,7 @@ import { computed, defineAsyncComponent, defineComponent, nextTick, onBeforeUnmo
 import type { PropType } from "vue";
 import type { AppSharePrompt } from "../shared/apps";
 import { thinkingLevels } from "./app/constants";
+import { AssistantStreamAccumulator } from "../shared/assistant-stream.ts";
 import {
   activeMediaTasks,
   appendRuntimeMessageToList,
@@ -98,6 +105,7 @@ import UserInputDialog from "./components/UserInputDialog.vue";
 import SecurityApprovalPanel from "./components/SecurityApprovalPanel.vue";
 import VoiceControls from "./components/VoiceControls.vue";
 import { securityApprovalsKey, useSecurityApprovals } from "./app/security-approvals";
+import { notifyPermissionChange } from "./app/permission-changes";
 import RightPanelTabs from "./components/RightPanelTabs.vue";
 import type { PendingSecretRequest, SecretApprovalStatus } from "./app/secret-approval";
 import { isAbortMessage } from "../shared/abort-message";
@@ -121,6 +129,7 @@ import type { AgentHealth, AgentState, AppDefinition, Attachment, BootstrapData,
 const BrowserPanel = defineAsyncComponent(() => import("./components/BrowserPanel.vue"));
 const ReviewPanel = defineAsyncComponent(() => import("./components/ReviewPanel.vue"));
 const SecurityRunnerSettings = defineAsyncComponent(() => import("./components/SecurityRunnerSettings.vue"));
+const PromptSettings = defineAsyncComponent(() => import("./components/PromptSettings.vue"));
 const CapabilityParameterSettings = defineAsyncComponent(() => import("./components/CapabilityParameterSettings.vue"));
 const maxComposerCapabilities = 8;
 
@@ -205,6 +214,8 @@ type AgentPhase =
   | null;
 type TurnPlanView = TurnPlanState & { finished: boolean };
 type RuntimeEventPayload = {
+  assistantDelta?: boolean;
+  cleared?: boolean;
   type?: string;
   stats?: unknown;
   sessionId?: unknown;
@@ -244,15 +255,6 @@ type StreamAction =
 type NormalizeEventMessageOptions = {
   cacheDisplayBlocks?: boolean;
 };
-type ExtensionDraft = {
-  globalEnabled: boolean;
-  projectEnabled: boolean | null;
-  globalBackgroundEnabled: boolean;
-  projectBackgroundEnabled: boolean | null;
-  globalConfig: Record<string, unknown>;
-  projectConfig: Record<string, unknown>;
-};
-type PluginConfigScope = "global" | "project";
 type PluginConfigGroup = {
   id: string;
   label: string;
@@ -337,7 +339,7 @@ async function sendAgentCommand<T = unknown>(sessionId: string, command: Record<
 
 const directoryRestrictionOptions: Array<{ id: DirectoryRestrictionMode; label: string; description: string }> = [
   { id: "unrestricted", label: "项目外可访问", description: "不额外收窄项目的文件访问范围" },
-  { id: "project", label: "仅当前项目", description: "限制在当前项目目录及其子目录内" }
+  { id: "project", label: "项目及共享", description: "当前项目和已加入的共享文件" }
 ];
 
 const thinkingLevelDescriptions: Record<string, string> = {
@@ -353,7 +355,7 @@ const thinkingLevelDescriptions: Record<string, string> = {
 
 export default defineComponent({
   name: "App",
-  components: { SessionTransferMenu, PlatformCenter, UserInputDialog, ExtensionConfigForm, HorizontalToolStrip, AppsLauncher, StandaloneBottomBar, DialogFrame, HomeScreenGuide, AppActionsMenu, AppDetailsDialog, AppShareSheet, LinkedText, ExtensionUninstallDialog, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings, VoiceControls },
+  components: { PromptSettings, CollaborationCenter, WorkspaceAccessPanel, SessionTransferMenu, PlatformCenter, UserInputDialog, ExtensionConfigForm, HorizontalToolStrip, AppsLauncher, StandaloneBottomBar, DialogFrame, HomeScreenGuide, AppActionsMenu, AppDetailsDialog, AppShareSheet, LinkedText, ExtensionUninstallDialog, ComposerPopover, AssistantProcessGroup, AppIcon, WorkspaceAppView, WorkspaceIcon, RightPanelTabs, ReviewPanel, BrowserPanel, ToolActivityGroup, SecretApprovalDialog, SecurityApprovalPanel, SecurityRunnerSettings, CapabilityParameterSettings, VoiceControls },
   props: {
     initialAuthStatus: { type: Object as PropType<AuthStatus>, default: null }
   },
@@ -364,14 +366,21 @@ export default defineComponent({
     const sessions = ref<Session[]>([]);
     const extensionTab = ref<"apps" | "plugins" | "skills">("apps");
     const selectedAppKey = ref("");
+    const extensionDetailTab = ref<"settings" | "permissions">("settings");
     const appAvailabilityBusy = ref(false);
     const appDrafts = ref<Record<string, ExtensionDraft>>({});
-    const appConfigScope = ref<PluginConfigScope>("project");
     const appAdvancedOpen = ref(false);
     const appPanelNeedsReload = ref(false);
     const appSaveStatus = ref("");
 
     const isChatDrawerOpen = ref(false);
+    const launchOptions = readAppLaunchOptions(new URL(location.href));
+    const isExclusiveApp = launchOptions.exclusive;
+    const exclusiveAgentPanel = launchOptions.agentPanel;
+    const intendedAppLaunch = ref<AppLaunch>();
+    const appLaunchLoading = ref(Boolean(currentLaunchId()));
+    const appLaunchError = ref("");
+    const clearAppSessionConfirm = ref(false), clearingAppSession = ref(false);
     const workspaceWidth = ref(window.innerWidth);
     const isMobilePlatform = ref((() => {
       const navigatorWithHints = navigator as Navigator & { userAgentData?: { mobile?: boolean } };
@@ -379,9 +388,15 @@ export default defineComponent({
       return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
         || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
     })());
-    const { apps, appTabs, activeAppKey, activeAppTab, appError, appCatalogError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, openingAppKey, appDetails, navigateApp, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedApps, pinnedAppKeys, reorderApps, togglePinnedApp, appIsPinned, loadApps, openApp, deliverFile, closeApp, setMobileDisplayMode, handleAppInvalidated, replaceAppConnection } = useAppWorkspace({
+    const { apps, appTabs, activeAppKey, activeAppTab, appError, appCatalogError, appPreferencesError, isAppsExpanded, isAllAppsOpen, appListView, toggleAppListView, appDirty, closeConfirmAppKey, appConfirmAction, appBusy, openingAppKey, appDetails, navigateApp, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, availableApps, pinnedApps, pinnedAppKeys, reorderApps, togglePinnedApp, appIsPinned, loadApps, openApp, deliverFile, closeApp, setMobileDisplayMode, handleAppInvalidated, replaceAppConnection } = useAppWorkspace({
       projectId: activeProjectId,
-      onCatalogLoaded: () => resetAppDrafts(),
+      onCatalogLoaded: previous => {
+        appDrafts.value = refreshExtensionDrafts(
+          Object.fromEntries(previous.map(app => [app.packageId, initialAppDraft(app)])),
+          Object.fromEntries(apps.value.map(app => [app.packageId, initialAppDraft(app)])),
+          appDrafts.value
+        );
+      },
       onOpenStarted: () => {
         if (isMobileLayout.value) cancelBackgroundMessageLoad();
       },
@@ -394,7 +409,7 @@ export default defineComponent({
         // An open App owns the main workspace. Keep its chat companion in the
         // right column on desktop, while mobile continues to use the App's
         // own immersive navigation.
-        isChatDrawerOpen.value = !isMobileLayout.value;
+        isChatDrawerOpen.value = !isMobileLayout.value && (!isExclusiveApp || exclusiveAgentPanel);
         rightPanelTab.value = "chat";
         isRightPanelVisible.value = false;
         if (isMobileLayout.value) closeSidebarDrawer();
@@ -502,6 +517,7 @@ export default defineComponent({
       if (projectId !== activeProjectId.value) throw new Error("项目已切换，打开已取消");
       const target = apps.value.find(app => app.key === key && app.enabled && app.available);
       if (!target) throw new Error("目标应用已不可用，请重新选择打开方式");
+      if (isExclusiveApp && target.key !== activeAppTab.value?.definition.key) throw new Error("请在普通工作区中使用其它应用打开文件。");
       try { await deliverFile(target, "document:" + crypto.randomUUID(), signal, { path: file.path, type: file.type, fragment: file.fragment, line: file.line }); }
       catch (error) { if (projectId === activeProjectId.value) { failedDocument.value = file; fileOpenError.value = error instanceof Error ? error.message : String(error); } throw error; }
       if (remember && projectId === activeProjectId.value) {
@@ -520,12 +536,15 @@ export default defineComponent({
     const activeAppDisplayMode = computed(() => {
       const tab = activeAppTab.value;
       if (!isMobilePlatform.value || !tab) return "inline" as const;
+      if (isExclusiveApp) return "fullscreen" as const;
       return tab.mobileDisplayMode ?? (tab.definition.presentation?.mobile === "mobile-immersive" ? "fullscreen" as const : "inline" as const);
     });
     const isMobileAppImmersive = computed(() => isMobilePlatform.value && activeAppDisplayMode.value === "fullscreen"
-      && activeAppTab.value?.definition.presentation?.mobile === "mobile-immersive");
+      && (isExclusiveApp || activeAppTab.value?.definition.presentation?.mobile === "mobile-immersive"));
     const isImmersiveAppMenuOpen = ref(false);
     async function openPlatformApp(target: AppOpenTarget) {
+      const locked = intendedAppLaunch.value;
+      if (isExclusiveApp && locked && (target.projectId && target.projectId !== locked.projectId || target.packageId !== locked.packageId || target.viewId !== locked.viewId)) throw new Error("请在普通工作区打开其它应用");
       if (!target || typeof target.packageId !== "string" || typeof target.viewId !== "string"
         || target.data !== undefined && (!target.data || typeof target.data !== "object" || Array.isArray(target.data)
         || new TextEncoder().encode(JSON.stringify(target.data)).length > 8192)) throw new Error("应用打开参数不正确");
@@ -541,6 +560,8 @@ export default defineComponent({
       if (!await navigateApp(app, target.data ?? {})) throw new Error("未能打开目标应用");
     }
     async function openPlatformAgent(sessionId?: string) {
+      if (isExclusiveApp && !exclusiveAgentPanel) throw new Error("此入口未开启右栏对话，请使用应用内的 Agent 功能");
+      if (isExclusiveApp && sessionId && sessionId !== activeSessionId.value) throw new Error("独占模式使用此入口绑定的会话");
       if (sessionId) {
         await loadProjectSessions(activeProjectId.value, false);
         if (!sessions.value.some(session => session.id === sessionId)) throw new Error("目标对话不存在或不属于此项目");
@@ -566,7 +587,7 @@ export default defineComponent({
         if (action === "refresh" || action === "reload") { await changeAppView(action); return; }
         const token = activeAppTab.value?.connection?.token;
         if (!token) throw new Error("请先打开应用");
-        const response = await fetch("/api/apps/platform", {method:"POST", headers:{"Content-Type":"application/json", "x-pinory-app-connection":token}, body:JSON.stringify({action:"launch"})});
+        const response = await fetch("/api/apps/platform", {method:"POST", headers:{"Content-Type":"application/json", "x-pinory-app-connection":token}, body:JSON.stringify({action:"launch", sessionId:activeSessionId.value || undefined, sessionPending:isBlankSession.value})});
         const launch = await response.json();
         if (!response.ok) throw new Error(launch.error);
         launchDialog.value = {launch, action};
@@ -574,6 +595,7 @@ export default defineComponent({
     }
     async function handleAppDisplayModeRequest(key: string, mode: "inline" | "fullscreen") {
       if (activeAppTab.value?.definition.key !== key) return "inline" as const;
+      if (isExclusiveApp && isMobilePlatform.value) return "fullscreen" as const;
       if (mode === "fullscreen" && (!isMobilePlatform.value || activeAppTab.value.definition.presentation?.mobile !== "mobile-immersive")) return "inline" as const;
       if (mode === "inline" && document.fullscreenElement instanceof HTMLElement
         && document.fullscreenElement.classList.contains("mobile-app-immersive")) {
@@ -582,7 +604,23 @@ export default defineComponent({
       if (mode === "inline") mobileAppNavigation.leaveToWorkspace();
       return setMobileDisplayMode(key, mode);
     }
-    function openImmersiveAppChat() { selectRightPanelTab("chat"); }
+    function openImmersiveAppChat() { if (!isExclusiveApp || exclusiveAgentPanel) selectRightPanelTab("chat"); }
+    async function clearAppSession() {
+      if (clearingAppSession.value || isStreaming.value || isSubmittingPrompt.value) return;
+      clearingAppSession.value = true;
+      try {
+        if (!isBlankSession.value && activeSessionId.value) {
+          await sendAgentCommand(activeSessionId.value, { type: "clear_session_context" });
+          resetRuntimeView();
+          messages.value = []; resetMessageWindow(); pendingMessages.value = [];
+          sessionTree.value = []; activeLeafId.value = null;
+          connectEvents(activeSessionId.value);
+        }
+        clearAppSessionConfirm.value = false;
+        notice.value = "已清空当前会话。";
+      } catch (error) { notice.value = error instanceof Error ? error.message : String(error); }
+      finally { clearingAppSession.value = false; }
+    }
     function setImmersiveAppMenuOpen(open: boolean) { isImmersiveAppMenuOpen.value = open; }
     const isImmersiveAppOverlayOpen = computed(() => Boolean(activeAppTab.value)
       && (isChatDrawerOpen.value || isRightPanelVisible.value || Boolean(appDetails.value) || Boolean(closeConfirmAppKey.value)));
@@ -596,7 +634,7 @@ export default defineComponent({
     const mobileAppNavigation = createMobileAppNavigation({
       history: window.history,
       current: () => ({
-        immersive: isMobileAppImmersive.value,
+        immersive: !isExclusiveApp && isMobileAppImmersive.value,
         appKey: activeAppTab.value?.id,
         menuOpen: isImmersiveAppMenuOpen.value,
         overlayOpen: isImmersiveAppOverlayOpen.value,
@@ -631,6 +669,7 @@ export default defineComponent({
     const skillTogglePath = ref("");
     const skillError = ref("");
     const skillAddMode = ref(false);
+    const skillAddSource = ref<"search" | "local">("search");
     const skillPluginMode = ref(false);
     const skillInstallScope = ref<"global" | "project">("global");
     const skillSearchQuery = ref("");
@@ -652,10 +691,20 @@ export default defineComponent({
     const isSavingExtensions = ref(false);
     const extensionSaveStatus = ref("");
     const extensionPanelNeedsReload = ref(false);
+    const extensionPanelReloadPaths = new Set<string>();
     const selectedExtensionPath = ref("");
-    const extensionConfigScope = ref<PluginConfigScope>("project");
     const extensionConfigGroupId = ref("");
     const extensionAdvancedOpen = ref(false);
+    watch(activeProjectId, () => {
+      appDrafts.value = {};
+      extensionDrafts.value = {};
+      resources.value = [];
+      appPanelNeedsReload.value = false;
+      extensionPanelNeedsReload.value = false;
+      extensionPanelReloadPaths.clear();
+      appSaveStatus.value = "";
+      extensionSaveStatus.value = "";
+    }, { flush: "sync" });
     let secretConfirmationTimer: number | null = null;
     let secretConfirmationPollBusy = false;
     let secretApprovalRevision = 0;
@@ -709,6 +758,16 @@ export default defineComponent({
       executionPolicyRevision++;
     }, { flush: "sync" });
     const activeDialog = ref<DialogKey>(null);
+    const settingsTab = ref<"general" | "permissions">("general");
+    const promptSettings = usePromptSettings();
+    const promptSettingsState = promptSettings.state;
+    const promptSettingsDirty = promptSettings.dirty;
+    function reloadPromptSettings() { return promptSettings.load(activeProjectId.value); }
+    watch(activeProjectId, () => {
+      promptSettings.reset();
+      if (activeDialog.value === "settings") void reloadPromptSettings();
+    }, { flush: "sync" });
+    onBeforeUnmount(promptSettings.reset);
     const settingsNav = ref<HTMLDetailsElement | null>(null);
     const isProjectMenuOpen = ref(false);
     const isCustomProjectOpen = ref(false);
@@ -782,7 +841,7 @@ export default defineComponent({
     const messagePageLimit = () => isMobileLayout.value ? mobileMessagePageSize : desktopMessagePageSize;
     const standaloneMediaQuery = typeof window.matchMedia === "function" ? window.matchMedia("(display-mode: standalone)") : null;
     const isStandaloneMode = ref(readStandaloneMode());
-    const isStandaloneNavigationVisible = computed(() => isStandaloneMode.value && Boolean(authStatus.value)
+    const isStandaloneNavigationVisible = computed(() => !isExclusiveApp && isStandaloneMode.value && Boolean(authStatus.value)
       && !isAuthChecking.value && (!authRequired.value || authAuthenticated.value));
 
     function readStandaloneMode() {
@@ -831,6 +890,7 @@ export default defineComponent({
     const streamLastSampleChars = ref(0);
     const streamSpeedTps = ref<number | null>(null);
     const streamingPlainText = ref("");
+    const assistantStream = new AssistantStreamAccumulator();
     const agentPhase = ref<AgentPhase>(null);
     const turnPlan = ref<TurnPlanView | null>(null);
     const isTurnPlanExpanded = ref(false);
@@ -913,6 +973,35 @@ export default defineComponent({
     const customProjectMode = ref<"default" | "custom" | null>(null);
     const isCreatingDefaultProject = ref(false);
     const draft = ref("");
+    const selectedCollaboration = ref<CollaborationSelection|null>(null);
+    const collaborationView = ref<"select"|"tasks"|null>(null);
+    const collaborationPending = ref(0);
+    const collaborationTrigger = ref<HTMLButtonElement | null>(null);
+    const sessionComposerDrafts = new Map<string,ComposerDraftSnapshot>();
+    watch(()=>`${activeProjectId.value}:${activeSessionId.value||"draft"}`,(key,previous)=>{
+      if(previous) {const snapshot=captureComposerDraft(false);if(hasComposerDraft(snapshot))sessionComposerDrafts.set(previous,snapshot);else sessionComposerDrafts.delete(previous);}
+      let next=sessionComposerDrafts.get(key)??{text:"",attachments:[],editTargetId:null,capabilities:[]};
+      const rejected=deferredComposerDrafts.get(activeSessionId.value);if(rejected){next=mergeRejectedComposerDraft(rejected,next);deferredComposerDrafts.delete(activeSessionId.value);}
+      applyComposerDraft(next);
+      while(sessionComposerDrafts.size>64)sessionComposerDrafts.delete(sessionComposerDrafts.keys().next().value!);
+      collaborationView.value=null;
+      void nextTick(resizeDraftInput);
+    });
+    async function openCollaborationOrigin(projectId:string,sessionId:string){
+      if(activeProjectId.value!==projectId)await selectProject(projectId);
+      if(activeProjectId.value===projectId)await selectSession(sessionId);
+    }
+    async function continueCollaboration(projectId:string,sessionId:string,taskId:string){await openCollaborationOrigin(projectId,sessionId);await nextTick();if(activeProjectId.value===projectId&&activeSessionId.value===sessionId)composeFromApp(`请检查协作 ${taskId} 的未完成项，核对已有操作后继续安排；不要重复已完成的步骤。`);}
+    function cooperationDeleted(sessionIds:string[]){const removed=new Set(sessionIds);sessions.value=sessions.value.filter(s=>!removed.has(s.id));}
+    async function openCollaborationApp(projectId:string,packageId:string){
+      if(activeProjectId.value!==projectId)await selectProject(projectId);
+      if(activeProjectId.value!==projectId)return;
+      await loadApps(projectId);
+      if(activeProjectId.value!==projectId)return;
+      const key=appTabs.value.find(tab=>tab.definition.packageId===packageId)?.definition.key;
+      const app=apps.value.find(app=>app.packageId===packageId&&(!key||app.key===key));
+      if(app)await openApp(app);else notice.value='来源应用已不可用，请在扩展设置中查看。';
+    }
     const deferredComposerDrafts = new Map<string, ComposerDraftSnapshot>();
     const isDraftComposing = ref(false);
     const lastDraftCompositionEndAt = ref(0);
@@ -953,7 +1042,8 @@ export default defineComponent({
       && Boolean(sendModel.value.provider && sendModel.value.modelId)
       && !draft.value.trim()
       && attachments.value.length === 0
-      && selectedCapabilities.value.length === 0);
+      && selectedCapabilities.value.length === 0
+      && !selectedCollaboration.value?.projects.length);
     const latestAssistantSpeech = computed(() => {
       for (let index = visibleMessages.value.length - 1; index >= 0; index -= 1) {
         const message = visibleMessages.value[index];
@@ -972,9 +1062,7 @@ export default defineComponent({
     const selectedExtensionDraft = computed(() => selectedExtension.value ? extensionDraft(selectedExtension.value) : null);
     const selectedExtensionConfig = computed(() => {
       const draft = selectedExtensionDraft.value;
-      const resource = selectedExtension.value;
-      if (!draft || !resource) return {};
-      return extensionConfigScopeFor(resource) === "global" ? draft.globalConfig : draft.projectConfig;
+      return draft?.config ?? {};
     });
     const selectedExtensionFields = computed(() => selectedExtension.value ? pluginSchemaFields(selectedExtension.value, selectedExtensionConfig.value) : []);
     const extensionConfigGroups = computed(() => selectedExtension.value ? pluginConfigGroups(selectedExtension.value, selectedExtensionFields.value) : []);
@@ -1563,8 +1651,8 @@ export default defineComponent({
       if (viewer.size !== null) parts.push(formatBytes(viewer.size));
       return parts.join(" · ");
     });
-    const isSidebarOpen = computed(() => isMobileLayout.value ? isSidebarDrawerOpen.value : isSidebarVisible.value);
-    const isSidebarBackdropVisible = computed(() => isMobileLayout.value && isSidebarDrawerOpen.value);
+    const isSidebarOpen = computed(() => !isExclusiveApp && (isMobileLayout.value ? isSidebarDrawerOpen.value : isSidebarVisible.value));
+    const isSidebarBackdropVisible = computed(() => !isExclusiveApp && isMobileLayout.value && isSidebarDrawerOpen.value);
     const isRightPanelBackdropVisible = computed(() => (isMobileLayout.value || (activeAppTab.value && isAppDrawerMode.value)) && isRightPanelVisible.value);
     const isComposerPopoverOpen = computed(() =>
         isModelDropdownOpen.value ||
@@ -1623,17 +1711,19 @@ export default defineComponent({
     const selectedAppConfig = computed(() => {
       const app = selectedApp.value;
       if (!app) return {};
-      const draft = appDraft(app);
-      return appConfigScope.value === "global" && app.installationScope !== "project" ? draft.globalConfig : draft.projectConfig;
+      return appDraft(app).config;
     });
     const selectedAppFields = computed(() => selectedApp.value ? pluginSchemaFields({ manifest: selectedApp.value }, selectedAppConfig.value) : []);
     const visibleAppFields = computed(() => selectedAppFields.value.filter(field => appAdvancedOpen.value || !field.advanced));
     const hiddenAppFieldCount = computed(() => selectedAppFields.value.filter(field => field.advanced).length);
     const hasAppDraftChanges = computed(() => appPanelNeedsReload.value || apps.value.some(app => appDraftChanged(app)));
+    function initialAppDraft(app: AppDefinition): ExtensionDraft {
+      return { enabled: app.enabled,
+        backgroundEnabled: app.projectBackgroundConfigured ? app.projectBackgroundEnabled ?? false : app.globalBackgroundEnabled ?? false,
+        config: cloneConfig(app.config.effective) };
+    }
     function appDraft(app: AppDefinition): ExtensionDraft {
-      return appDrafts.value[app.packageId] ?? { globalEnabled: app.globalEnabled, projectEnabled: app.projectConfigured ? app.projectEnabled : null,
-        globalBackgroundEnabled: app.globalBackgroundEnabled ?? false, projectBackgroundEnabled: app.projectBackgroundConfigured ? app.projectBackgroundEnabled ?? false : null,
-        globalConfig: cloneConfig(app.config.globalEffective), projectConfig: cloneConfig(app.config.effective) };
+      return appDrafts.value[app.packageId] ?? initialAppDraft(app);
     }
     function resetAppDrafts() {
       appDrafts.value = {};
@@ -1642,29 +1732,27 @@ export default defineComponent({
     }
     function appDraftChanged(app: AppDefinition) {
       const draft = appDrafts.value[app.packageId];
-      return Boolean(draft && (draft.globalEnabled !== app.globalEnabled || draft.projectEnabled !== (app.projectConfigured ? app.projectEnabled : null)
-        || draft.globalBackgroundEnabled !== (app.globalBackgroundEnabled ?? false) || draft.projectBackgroundEnabled !== (app.projectBackgroundConfigured ? app.projectBackgroundEnabled ?? false : null)
-        || !sameJsonObject(draft.globalConfig, app.config.globalEffective) || !sameJsonObject(draft.projectConfig, app.config.effective)));
+      return Boolean(draft && (draft.enabled !== app.enabled
+        || draft.backgroundEnabled !== (app.projectBackgroundConfigured ? app.projectBackgroundEnabled ?? false : app.globalBackgroundEnabled ?? false)
+        || !sameJsonObject(draft.config, app.config.effective)));
     }
-    function appProjectEnabled(app: AppDefinition) { const draft = appDraft(app); return draft.projectEnabled ?? draft.globalEnabled; }
-    function appSettingEnabled(app: AppDefinition) { return appConfigScope.value === "global" ? appDraft(app).globalEnabled : appProjectEnabled(app); }
-    function appBackgroundEnabled(app: AppDefinition) { const draft = appDraft(app); return appConfigScope.value === "global" ? draft.globalBackgroundEnabled : draft.projectBackgroundEnabled ?? draft.globalBackgroundEnabled; }
+    function appSettingEnabled(app: AppDefinition) { return appDraft(app).enabled; }
+    function appBackgroundEnabled(app: AppDefinition) { return appDraft(app).backgroundEnabled; }
     function toggleAppBackground(app: AppDefinition) {
-      const draft = appDraft(app), key = appConfigScope.value === "global" ? "globalBackgroundEnabled" : "projectBackgroundEnabled";
-      appDrafts.value = { ...appDrafts.value, [app.packageId]: { ...draft, [key]: !appBackgroundEnabled(app) } };
+      const draft = appDraft(app);
+      appDrafts.value = { ...appDrafts.value, [app.packageId]: { ...draft, backgroundEnabled: !draft.backgroundEnabled } };
       appSaveStatus.value = "待保存";
     }
-    function toggleAppEnabled(app: AppDefinition, scope: PluginConfigScope) {
+    function toggleAppEnabled(app: AppDefinition) {
       const draft = appDraft(app);
-      appDrafts.value = { ...appDrafts.value, [app.packageId]: { ...draft, [scope === "global" ? "globalEnabled" : "projectEnabled"]:
-        scope === "global" ? !draft.globalEnabled : !appProjectEnabled(app) } };
+      appDrafts.value = { ...appDrafts.value, [app.packageId]: { ...draft, enabled: !draft.enabled } };
       appSaveStatus.value = "待保存并重载";
     }
     function updateAppConfigFieldValue(field: PluginSchemaField, value: unknown) {
       const app = selectedApp.value;
       if (!app) return;
-      const draft = appDraft(app), key = appConfigScope.value === "global" && app.installationScope !== "project" ? "globalConfig" : "projectConfig";
-      appDrafts.value = { ...appDrafts.value, [app.packageId]: { ...draft, [key]: setNestedConfigValue(draft[key], field.path, value) } };
+      const draft = appDraft(app);
+      appDrafts.value = { ...appDrafts.value, [app.packageId]: { ...draft, config: setNestedConfigValue(draft.config, field.path, value) } };
       appSaveStatus.value = "待保存并重载";
     }
     function uninstallApp(app: AppDefinition) {
@@ -1673,26 +1761,19 @@ export default defineComponent({
       uninstallRequest.value = { projectId, kind: "app", packageId: app.packageId, name: app.packageName };
     }
     function appConfigPanelUrl(app: AppDefinition) {
-      return `/api/apps/config-panel?${new URLSearchParams({ projectId: activeProjectId.value, packageId: app.packageId, scope: appConfigScope.value })}`;
+      return `/api/apps/config-panel?${new URLSearchParams({ projectId: activeProjectId.value, packageId: app.packageId, scope: "project" })}`;
     }
     async function saveAppChanges() {
       const projectId = activeProjectId.value;
       if (!projectId || appAvailabilityBusy.value) return;
-      const patches: { packageId: string; scope: PluginConfigScope; enabled?: boolean; backgroundEnabled?: boolean; config?: Record<string, unknown> }[] = [];
+      const patches: { packageId: string; scope: "project"; enabled?: boolean; backgroundEnabled?: boolean; config?: Record<string, unknown> }[] = [];
       for (const app of [...new Map(apps.value.map(app => [app.packageId, app])).values()]) {
         const draft = appDraft(app);
-        for (const scope of ["global", "project"] as const) {
-          if (scope === "global" && app.installationScope === "project") continue;
-          const enabled = scope === "global" ? draft.globalEnabled : draft.projectEnabled;
-          const currentEnabled = scope === "global" ? app.globalEnabled : app.projectConfigured ? app.projectEnabled : null;
-          const backgroundEnabled = scope === "global" ? draft.globalBackgroundEnabled : draft.projectBackgroundEnabled;
-          const currentBackground = scope === "global" ? app.globalBackgroundEnabled ?? false : app.projectBackgroundConfigured ? app.projectBackgroundEnabled ?? false : null;
-          const config = scope === "global" ? draft.globalConfig : draft.projectConfig;
-          const currentConfig = scope === "global" ? app.config.globalEffective : app.config.effective;
-          if (enabled !== currentEnabled || backgroundEnabled !== currentBackground || !sameJsonObject(config, currentConfig)) patches.push({ packageId: app.packageId, scope,
-            ...(backgroundEnabled !== null && backgroundEnabled !== currentBackground ? { backgroundEnabled } : {}),
-            ...(enabled !== null && enabled !== currentEnabled ? { enabled } : {}), ...(!sameJsonObject(config, currentConfig) ? { config } : {}) });
-        }
+        const currentBackground = app.projectBackgroundConfigured ? app.projectBackgroundEnabled ?? false : app.globalBackgroundEnabled ?? false;
+        if (appDraftChanged(app)) patches.push({ packageId: app.packageId, scope: "project",
+          ...(draft.backgroundEnabled !== currentBackground ? { backgroundEnabled: draft.backgroundEnabled } : {}),
+          ...(draft.enabled !== app.enabled ? { enabled: draft.enabled } : {}),
+          ...(!sameJsonObject(draft.config, app.config.effective) ? { config: draft.config } : {}) });
       }
       appAvailabilityBusy.value = true;
       try {
@@ -1700,20 +1781,24 @@ export default defineComponent({
         const data = await response.json() as { error?: string };
         if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
         if (projectId !== activeProjectId.value) return;
-        await loadApps(projectId); await loadSkills();
+        await loadApps(projectId);
+        if (projectId !== activeProjectId.value) return;
+        resetAppDrafts();
+        await loadSkills();
         appSaveStatus.value = "已保存并重载";
       } catch (error) { if (projectId === activeProjectId.value) appSaveStatus.value = `保存失败：${error instanceof Error ? error.message : String(error)}`; }
       finally { appAvailabilityBusy.value = false; }
     }
     function selectExtensionTab(tab: "apps" | "plugins" | "skills") {
       extensionTab.value = tab;
+      extensionDetailTab.value = "settings";
       skillAddMode.value = false;
       skillPluginMode.value = tab === "plugins";
     }
     function selectApp(app: AppDefinition) {
       selectedAppKey.value = app.key;
+      extensionDetailTab.value = "settings";
       appAdvancedOpen.value = false;
-      if (app.installationScope === "project") appConfigScope.value = "project";
       skillAddMode.value = false;
     }
     function closeChatDrawer() {
@@ -2460,6 +2545,8 @@ export default defineComponent({
     }
 
     async function loadBootstrap() {
+      appLaunchError.value = "";
+      appLaunchLoading.value = Boolean(currentLaunchId());
       try {
         const response = await fetch("/api/bootstrap", { signal: AbortSignal.timeout(30_000) });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -2473,6 +2560,7 @@ export default defineComponent({
           const value = await target.json();
           if (!target.ok) throw new Error(value.error ?? "此应用已移除或停用");
           intendedLaunch = value;
+          intendedAppLaunch.value = value;
         }
         const initialProjectId = intendedLaunch?.projectId ?? resolveInitialProjectId(data.projects);
         activeProjectId.value = initialProjectId;
@@ -2480,16 +2568,26 @@ export default defineComponent({
         const bootstrapMatchesProject = Boolean(initialProjectId && initialProjectId === data.projects[0]?.id);
         sessions.value = bootstrapMatchesProject ? data.sessions : [];
         projectFiles.value = bootstrapMatchesProject ? data.files : [];
-        activeSessionId.value = bootstrapMatchesProject ? data.sessions[0]?.id ?? "" : "";
+        activeSessionId.value = intendedLaunch?.sessionId ?? (bootstrapMatchesProject ? data.sessions[0]?.id ?? "" : "");
         applyMessagePage({ messages: [], total: 0, limit: 0, hasMoreBefore: false });
         const catalog = loadApps(initialProjectId);
         // Menus and Apps do not depend on the selected conversation. Start
         // their requests before reading history or preparing an Agent runtime.
         const menus = Promise.allSettled([loadResources(), loadSkills(), loadConfigSummary(), loadPromptFiles()]);
         const composer = Promise.allSettled([loadModels(), loadModelsConfig()]);
-        const details = loadInitialProjectDetails(initialProjectId, bootstrapMatchesProject);
-        if (intendedLaunch) { await catalog; await openPlatformApp(intendedLaunch); }
-        await details;
+        if (intendedLaunch) {
+          if (!bootstrapMatchesProject) {
+            const response = await fetch(`/api/sessions?projectId=${encodeURIComponent(initialProjectId)}`);
+            const value = await response.json(); if (!response.ok) throw new Error(value.error ?? "无法读取应用会话");
+            sessions.value = value.sessions;
+          }
+          const selected = sessions.value.find(session => session.id === intendedLaunch!.sessionId);
+          if (!selected && !intendedLaunch.sessionPending) throw new Error("此入口绑定的会话已不存在，请重新生成应用入口");
+          isBlankSession.value = !selected;
+          blankSessionId.value = selected ? "" : intendedLaunch.sessionId;
+          if (selected) { loadMessagesInBackground(selected); connectEvents(selected.id); }
+          await catalog; await openPlatformApp(intendedLaunch);
+        } else await loadInitialProjectDetails(initialProjectId, bootstrapMatchesProject);
         if (activeProjectId.value !== initialProjectId) return;
         enterBlankSessionIfEmptyProject();
         notice.value = data.health.ok
@@ -2501,7 +2599,8 @@ export default defineComponent({
         if (bootstrapMatchesProject) void refreshGitReview(initialProjectId);
       } catch (error) {
         notice.value = `初始化失败：${error instanceof Error ? error.message : String(error)}`;
-      }
+        if (currentLaunchId()) appLaunchError.value = notice.value;
+      } finally { appLaunchLoading.value = false; }
     }
 
     async function loadInitialProjectDetails(projectId: string, bootstrapMatchesProject: boolean) {
@@ -3103,6 +3202,7 @@ export default defineComponent({
       cancelStreamingMessageFlush();
       pendingStreamingMessage.value = null;
       streamingPlainText.value = "";
+      assistantStream.reset();
       streamDispatch({ type: "reset" });
     }
 
@@ -3694,8 +3794,10 @@ export default defineComponent({
       if (!request.current()) return;
       void loadApps(projectId);
       invalidateCapabilityCatalogCache();
+      const previous = Object.fromEntries(extensionResources.value.map(resource => [resource.path, initialExtensionDraft(resource)]));
       resources.value = data.resources ?? [];
-      resetExtensionDrafts();
+      extensionDrafts.value = refreshExtensionDrafts(previous,
+        Object.fromEntries(extensionResources.value.map(resource => [resource.path, initialExtensionDraft(resource)])), extensionDrafts.value);
       if (extensionResources.value.length === 0) {
         selectedExtensionPath.value = "";
       } else if (!extensionResources.value.some((resource) => resource.path === selectedExtensionPath.value)) {
@@ -4220,6 +4322,12 @@ export default defineComponent({
           break;
         case "session_file_changed":
           if (data.sessionId !== activeSessionId.value) break;
+          if (data.cleared === true) {
+            resetRuntimeView();
+            messages.value = []; resetMessageWindow(); pendingMessages.value = [];
+            connectEvents(sessionId);
+            break;
+          }
           if (isStreaming.value) {
             break;
           } else {
@@ -4251,6 +4359,7 @@ export default defineComponent({
           break;
         }
         case "message_start":
+          if (isRecord(data.message) && data.message.role === "assistant") assistantStream.reset(data.message);
           if (isMediaTaskCustomMessage(data.message)) break;
           if (isRecord(data.message) && data.message.role === "system") break;
           if (isRecord(data.message) && data.message.role !== "user") {
@@ -4262,7 +4371,8 @@ export default defineComponent({
           const partial = isRecord(assistantEvent) && isRecord(assistantEvent.partial)
             ? assistantEvent.partial
             : null;
-          const msg = partial ?? data.message;
+          const msg = data.assistantDelta ? assistantStream.apply(assistantEvent) : partial ?? data.message;
+          if (!data.assistantDelta && isRecord(msg) && msg.role === "assistant") assistantStream.reset(msg);
           if (!isRecord(msg) || msg.role === "user" || msg.role === "system") break;
           if (!data.replayed && readAssistantMessageDelta(assistantEvent) !== null && !hasActiveStructuredStreamingMessage()) {
             const hasVisibleText = updateStreamingMessage(normalizeStreamingTextDeltaMessage(msg), assistantEvent);
@@ -5259,6 +5369,7 @@ export default defineComponent({
     }
 
     async function selectSession(sessionId: string) {
+      if (isExclusiveApp && intendedAppLaunch.value && sessionId !== intendedAppLaunch.value.sessionId) { notice.value = "独占模式使用此入口绑定的会话。"; return; }
       closeMobileDrawers();
       cancelBackgroundMessageLoad();
       resetRuntimeView();
@@ -5543,10 +5654,20 @@ export default defineComponent({
       }
     }
 
-    function openSettings() {
+    function openSettings(tab: "general" | "permissions" = "general") {
       executionPolicyDirty.value = false; executionPolicyRevision++;
+      settingsTab.value = tab;
       if (settingsNav.value) settingsNav.value.open = false;
       openDialog("settings");
+    }
+
+    function handleSettingsTabsKeydown(event: KeyboardEvent) {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const tabs = [...(event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+      const current = tabs.findIndex(tab => tab.getAttribute("aria-selected") === "true");
+      const index = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (current + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length;
+      tabs[index]?.click(); tabs[index]?.focus();
     }
 
     function openDialog(dialog: Exclude<DialogKey, null>) {
@@ -5560,6 +5681,7 @@ export default defineComponent({
       if (dialog === "fork") {
         void loadForkMessages();
       } else if (dialog === "skillManager") {
+        extensionDetailTab.value = "settings";
         void loadApps();
         void loadResources();
         void loadSkills();
@@ -5575,6 +5697,7 @@ export default defineComponent({
           }
         });
       } else if (dialog === "settings") {
+        void reloadPromptSettings();
         void loadConfigSummary();
         void loadApps();
         void loadFileAssociationSettings();
@@ -5582,6 +5705,10 @@ export default defineComponent({
     }
 
     function closeDialog() {
+      if (activeDialog.value === "settings") {
+        if (isSavingExecutionPolicy.value) return;
+        promptSettings.reset();
+      }
       if (activeDialog.value === "modelManager") {
         if (isSavingModelProvider.value || isSavingCapabilityModels.value || isDeletingModelProvider.value) return;
         modelsConfigLoadSeq += 1;
@@ -5589,6 +5716,7 @@ export default defineComponent({
       }
       pendingModelNavigation.value = null;
       if (activeDialog.value === "skillManager") {
+        resetAppDrafts();
         resetExtensionDrafts();
         resetResourceImportPreview();
       }
@@ -6085,6 +6213,7 @@ export default defineComponent({
     async function openAppFileHandoff(value: { targetKey: string; handoffId: string }, signal: AbortSignal) {
       const target = apps.value.find(app => app.key === value.targetKey);
       if (!target?.enabled || !target.available) throw new Error("目标应用不可用，请选择其它应用");
+      if (isExclusiveApp && target.key !== activeAppTab.value?.definition.key) throw new Error("请在普通工作区中向其它应用分享文件。");
       await deliverFile(target, value.handoffId, signal);
     }
 
@@ -6456,12 +6585,13 @@ export default defineComponent({
       return draft.value;
     }
 
-    function captureComposerDraft(): ComposerDraftSnapshot {
+    function captureComposerDraft(readInput=true): ComposerDraftSnapshot {
       return {
-        text: readDraftValue(),
+        text: readInput?readDraftValue():draft.value,
         attachments: attachments.value.map((attachment) => ({ ...attachment })),
         editTargetId: pendingEditTargetId.value,
-        capabilities: selectedCapabilities.value.map((capability) => ({ ...capability, toolSets: [...capability.toolSets] }))
+        capabilities: selectedCapabilities.value.map((capability) => ({ ...capability, toolSets: [...capability.toolSets] })),
+        ...(selectedCollaboration.value?{collaboration:{projects:selectedCollaboration.value.projects.map(p=>({...p}))}}:{})
       };
     }
 
@@ -6471,6 +6601,7 @@ export default defineComponent({
       attachments.value = next.attachments;
       pendingEditTargetId.value = next.editTargetId;
       selectedCapabilities.value = next.capabilities;
+      selectedCollaboration.value = next.collaboration??null;
     }
 
     function restoreRejectedDraft(sessionId: string, rejected: ComposerDraftSnapshot) {
@@ -6481,16 +6612,6 @@ export default defineComponent({
       applyComposerDraft(mergeRejectedComposerDraft(rejected, captureComposerDraft()));
     }
 
-    function restoreDeferredDraft(nextSessionId: string, previousSessionId: string) {
-      const deferred = deferredComposerDrafts.get(nextSessionId);
-      if (!deferred) return;
-      const current = captureComposerDraft();
-      if (previousSessionId && hasComposerDraft(current)) {
-        deferredComposerDrafts.set(previousSessionId, cloneComposerDraft(current));
-      }
-      deferredComposerDrafts.delete(nextSessionId);
-      applyComposerDraft(deferred);
-    }
 
     function clearSubmittedComposerDraft(submitted: ComposerDraftSnapshot) {
       const currentText = readDraftValue();
@@ -6503,6 +6624,7 @@ export default defineComponent({
       attachments.value = attachments.value.filter((attachment) => !submittedAttachmentIds.has(attachment.id));
       const submittedCapabilityIds = new Set(submitted.capabilities.map((item) => item.id));
       selectedCapabilities.value = selectedCapabilities.value.filter((item) => !submittedCapabilityIds.has(item.id));
+      if(JSON.stringify(selectedCollaboration.value)===JSON.stringify(submitted.collaboration??null))selectedCollaboration.value=null;
     }
 
     function buildPromptMessage() {
@@ -6935,6 +7057,12 @@ export default defineComponent({
       isSavingExecutionPolicy.value = true;
       fileAssociationsError.value = "";
       try {
+        const promptsChanged = await promptSettings.save(projectId);
+        if (projectId !== activeProjectId.value) return;
+        if (promptsChanged) {
+          systemPrompt.value = null;
+          void loadPromptFiles();
+        }
         if (fileAssociationsLoaded.value) {
           const patch: Record<string, string | null> = {};
           for (const type of new Set([...Object.keys(savedFileAssociations.value), ...Object.keys(fileAssociations.value)])) {
@@ -6947,7 +7075,10 @@ export default defineComponent({
             savedFileAssociations.value = { ...result.associations }; fileAssociations.value = { ...result.associations };
           }
         }
-        if (!executionPolicyDirty.value) return;
+        if (!executionPolicyDirty.value) {
+          notice.value = promptsChanged ? "设置已保存，规则将在下一轮回答生效。" : "设置已保存。";
+          return;
+        }
         const response = await fetch("/api/project-runtime-settings", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
@@ -7175,7 +7306,7 @@ export default defineComponent({
         resourceImportPath.value = "";
         resourceImportOverwrite.value = false;
         await Promise.all([loadSkills(), loadResources(), loadTools(), loadRuntimeState()]);
-        notice.value = `已导入${data.preview.kind === "plugin" ? "插件" : "Skill"}：${data.preview.name}`;
+        notice.value = `已导入${data.preview.kind === "app" ? "应用" : data.preview.kind === "plugin" ? "插件" : "Skill"}：${data.preview.name}`;
       } catch (error) {
         resourceImportError.value = error instanceof Error ? error.message : String(error);
       } finally {
@@ -7186,94 +7317,58 @@ export default defineComponent({
     function resetExtensionDrafts() {
       const next: Record<string, ExtensionDraft> = {};
       for (const resource of extensionResources.value) {
-        next[resource.path] = {
-          globalEnabled: resource.globalEnabled ?? false,
-          projectEnabled: resource.projectConfigured ? resource.projectEnabled ?? false : null,
-          globalBackgroundEnabled: resource.globalBackgroundEnabled ?? false,
-          projectBackgroundEnabled: resource.projectBackgroundConfigured ? resource.projectBackgroundEnabled ?? false : null,
-          globalConfig: cloneConfig(resource.config?.globalEffective ?? resource.config?.global ?? {}),
-          projectConfig: cloneConfig(resource.config?.effective ?? resource.config?.project ?? {})
-        };
+        next[resource.path] = initialExtensionDraft(resource);
       }
       extensionDrafts.value = next;
       if (!selectedExtensionPath.value && extensionResources.value.length > 0) {
         selectedExtensionPath.value = extensionResources.value[0].path;
       }
       extensionPanelNeedsReload.value = false;
+      extensionPanelReloadPaths.clear();
       extensionSaveStatus.value = "";
     }
 
+    function initialExtensionDraft(resource: ResourceItem): ExtensionDraft {
+      return { enabled: resource.enabled,
+        backgroundEnabled: resource.projectBackgroundConfigured ? resource.projectBackgroundEnabled ?? false : resource.globalBackgroundEnabled ?? false,
+        config: cloneConfig(resource.config?.effective ?? {}) };
+    }
+
     function extensionDraft(resource: ResourceItem): ExtensionDraft {
-      return extensionDrafts.value[resource.path] ?? {
-        globalEnabled: resource.globalEnabled ?? false,
-        projectEnabled: resource.projectConfigured ? resource.projectEnabled ?? false : null,
-        globalBackgroundEnabled: resource.globalBackgroundEnabled ?? false,
-        projectBackgroundEnabled: resource.projectBackgroundConfigured ? resource.projectBackgroundEnabled ?? false : null,
-        globalConfig: cloneConfig(resource.config?.globalEffective ?? resource.config?.global ?? {}),
-        projectConfig: cloneConfig(resource.config?.effective ?? resource.config?.project ?? {})
-      };
+      return extensionDrafts.value[resource.path] ?? initialExtensionDraft(resource);
     }
 
     function extensionDraftChanged(resource: ResourceItem) {
       const draft = extensionDraft(resource);
-      const originalProjectEnabled = resource.projectConfigured ? resource.projectEnabled ?? false : null;
-      return (extensionCanUseGlobalScope(resource) && draft.globalEnabled !== (resource.globalEnabled ?? false)) ||
-        draft.projectEnabled !== originalProjectEnabled ||
-        draft.globalBackgroundEnabled !== (resource.globalBackgroundEnabled ?? false) ||
-        draft.projectBackgroundEnabled !== (resource.projectBackgroundConfigured ? resource.projectBackgroundEnabled ?? false : null) ||
-        (extensionCanUseGlobalScope(resource) && !sameJsonObject(draft.globalConfig, resource.config?.globalEffective ?? resource.config?.global ?? {})) ||
-        !sameJsonObject(draft.projectConfig, resource.config?.effective ?? resource.config?.project ?? {});
+      const original = initialExtensionDraft(resource);
+      return draft.enabled !== original.enabled || draft.backgroundEnabled !== original.backgroundEnabled || !sameJsonObject(draft.config, original.config);
     }
 
-    function extensionGlobalEnabled(resource: ResourceItem) {
-      return extensionDraft(resource).globalEnabled;
-    }
     function extensionHasBackground(resource: ResourceItem) { return Object.keys(resource.manifest?.projectServices ?? {}).length > 0; }
-    function extensionSettingEnabled(resource: ResourceItem) { return extensionConfigScopeFor(resource) === "global" ? extensionGlobalEnabled(resource) : extensionEffectiveEnabled(resource); }
+    function extensionSettingEnabled(resource: ResourceItem) { return extensionDraft(resource).enabled; }
     function extensionBackgroundEnabled(resource: ResourceItem) {
-      const draft = extensionDraft(resource);
-      return extensionConfigScopeFor(resource) === "global" ? draft.globalBackgroundEnabled : draft.projectBackgroundEnabled ?? draft.globalBackgroundEnabled;
+      return extensionDraft(resource).backgroundEnabled;
     }
     function toggleExtensionBackground(resource: ResourceItem) {
-      const draft = extensionDraft(resource), key = extensionConfigScopeFor(resource) === "global" ? "globalBackgroundEnabled" : "projectBackgroundEnabled";
-      extensionDrafts.value = { ...extensionDrafts.value, [resource.path]: { ...draft, [key]: !extensionBackgroundEnabled(resource) } };
-    }
-
-    function extensionProjectEnabled(resource: ResourceItem) {
-      return extensionEffectiveEnabled(resource);
-    }
-
-    function extensionEffectiveEnabled(resource: ResourceItem) {
       const draft = extensionDraft(resource);
-      return draft.projectEnabled ?? draft.globalEnabled;
+      extensionDrafts.value = { ...extensionDrafts.value, [resource.path]: { ...draft, backgroundEnabled: !draft.backgroundEnabled } };
     }
 
-    function toggleExtensionResource(resource: ResourceItem, targetScope: "global" | "project") {
+    function toggleExtensionResource(resource: ResourceItem) {
       extensionError.value = "";
       extensionSaveStatus.value = "";
-      if (targetScope === "global" && !extensionCanUseGlobalScope(resource)) {
-        extensionError.value = "项目插件只能在当前项目启用。";
-        return;
-      }
       const draft = extensionDraft(resource);
-      const nextProjectEnabled = draft.projectEnabled === null ? !draft.globalEnabled : !draft.projectEnabled;
       extensionDrafts.value = {
         ...extensionDrafts.value,
-        [resource.path]: {
-          ...draft,
-          [targetScope === "global" ? "globalEnabled" : "projectEnabled"]:
-            targetScope === "global" ? !draft.globalEnabled : nextProjectEnabled
-        }
+        [resource.path]: { ...draft, enabled: !draft.enabled }
       };
     }
 
     function selectExtensionResource(resource: ResourceItem) {
       selectedExtensionPath.value = resource.path;
+      extensionDetailTab.value = "settings";
       extensionConfigGroupId.value = "";
       extensionAdvancedOpen.value = false;
-      if (!extensionCanUseGlobalScope(resource)) {
-        extensionConfigScope.value = "project";
-      }
       skillPluginMode.value = true;
       skillAddMode.value = false;
       selectedSkillPath.value = "";
@@ -7284,7 +7379,7 @@ export default defineComponent({
       const params = new URLSearchParams({
         projectId: activeProjectId.value,
         path: resource.path,
-        scope: extensionConfigScopeFor(resource),
+        scope: "project",
         theme: isDarkMode.value ? "dark" : "light"
       });
       return `/api/extensions/config-panel?${params.toString()}`;
@@ -7300,14 +7395,12 @@ export default defineComponent({
       const resource = selectedExtension.value;
       if (!resource) return;
       const draft = extensionDraft(resource);
-      const scope = extensionConfigScopeFor(resource);
-      const targetConfig = scope === "global" ? draft.globalConfig : draft.projectConfig;
-      const nextConfig = setNestedConfigValue(targetConfig, field.path, value);
+      const nextConfig = setNestedConfigValue(draft.config, field.path, value);
       extensionDrafts.value = {
         ...extensionDrafts.value,
         [resource.path]: {
           ...draft,
-          [scope === "global" ? "globalConfig" : "projectConfig"]: nextConfig
+          config: nextConfig
         }
       };
     }
@@ -7341,6 +7434,7 @@ export default defineComponent({
         const resource = selectedExtension.value;
         if (!resource || data.path !== resource.path) return;
         extensionPanelNeedsReload.value = true;
+        extensionPanelReloadPaths.add(resource.path);
         extensionSaveStatus.value = "待保存并重载";
         return;
       }
@@ -7362,33 +7456,16 @@ export default defineComponent({
       try {
         const changes = extensionResources.value.flatMap((resource) => {
           const draft = extensionDraft(resource);
-          const result: Array<{ path: string; enabled: boolean; targetScope: "global" | "project" }> = [];
-          if (extensionCanUseGlobalScope(resource) && draft.globalEnabled !== (resource.globalEnabled ?? false)) {
-            result.push({ path: resource.path, enabled: draft.globalEnabled, targetScope: "global" });
-          }
-          const originalProjectEnabled = resource.projectConfigured ? resource.projectEnabled ?? false : null;
-          if (draft.projectEnabled !== null && draft.projectEnabled !== originalProjectEnabled) {
-            result.push({ path: resource.path, enabled: draft.projectEnabled, targetScope: "project" });
-          }
-          return result;
+          return draft.enabled !== resource.enabled ? [{ path: resource.path, enabled: draft.enabled, targetScope: "project" }] : [];
         });
         const configPatches = extensionResources.value.flatMap((resource) => {
           const draft = extensionDraft(resource);
-          const result: Array<{ path: string; config: Record<string, unknown>; targetScope: "global" | "project" }> = [];
-          if (extensionCanUseGlobalScope(resource) && !sameJsonObject(draft.globalConfig, resource.config?.globalEffective ?? resource.config?.global ?? {})) {
-            result.push({ path: resource.path, config: draft.globalConfig, targetScope: "global" });
-          }
-          if (!sameJsonObject(draft.projectConfig, resource.config?.effective ?? resource.config?.project ?? {})) {
-            result.push({ path: resource.path, config: draft.projectConfig, targetScope: "project" });
-          }
-          return result;
+          return !sameJsonObject(draft.config, resource.config?.effective ?? {}) ? [{ path: resource.path, config: draft.config, targetScope: "project" }] : [];
         });
         const backgroundChanges = extensionResources.value.flatMap(resource => {
           if (!extensionHasBackground(resource)) return [];
-          const draft = extensionDraft(resource), result: Array<{ path: string; targetScope: PluginConfigScope; backgroundEnabled: boolean }> = [];
-          if (extensionCanUseGlobalScope(resource) && draft.globalBackgroundEnabled !== (resource.globalBackgroundEnabled ?? false)) result.push({ path: resource.path, targetScope: "global", backgroundEnabled: draft.globalBackgroundEnabled });
-          if (draft.projectBackgroundEnabled !== null && draft.projectBackgroundEnabled !== (resource.projectBackgroundConfigured ? resource.projectBackgroundEnabled ?? false : null)) result.push({ path: resource.path, targetScope: "project", backgroundEnabled: draft.projectBackgroundEnabled });
-          return result;
+          const draft = extensionDraft(resource);
+          return draft.backgroundEnabled !== initialExtensionDraft(resource).backgroundEnabled ? [{ path: resource.path, targetScope: "project", backgroundEnabled: draft.backgroundEnabled }] : [];
         });
         const response = await fetch("/api/extensions", {
           method: "PATCH",
@@ -7398,7 +7475,8 @@ export default defineComponent({
             changes,
             configPatches,
             backgroundChanges,
-            reload: extensionPanelNeedsReload.value
+            reload: extensionPanelNeedsReload.value,
+            reloadPaths: [...extensionPanelReloadPaths]
           })
         });
         if (!response.ok) {
@@ -7458,14 +7536,6 @@ export default defineComponent({
       if (resource.extensionLevel === "project") return "项目插件";
       if (resource.extensionLevel === "global") return "全局插件";
       return "系统插件";
-    }
-
-    function extensionCanUseGlobalScope(resource: ResourceItem) {
-      return resource.canEnableGlobally !== false;
-    }
-
-    function extensionConfigScopeFor(resource: ResourceItem): PluginConfigScope {
-      return extensionCanUseGlobalScope(resource) ? extensionConfigScope.value : "project";
     }
 
 
@@ -7628,6 +7698,7 @@ export default defineComponent({
     }
 
     async function sendSteer() {
+      if(selectedCollaboration.value){notice.value="请在当前回答结束后发送新的协作任务。";return;}
       if (selectedCapabilities.value.length > 0) {
         notice.value = "当前回复完成后再使用所选 Skill 或能力。";
         return;
@@ -7668,6 +7739,7 @@ export default defineComponent({
     }
 
     async function sendFollowUp() {
+      if(selectedCollaboration.value){notice.value="请在当前回答结束后发送新的协作任务。";return;}
       if (selectedCapabilities.value.length > 0) {
         notice.value = "当前回复完成后再使用所选 Skill 或能力。";
         return;
@@ -7902,12 +7974,12 @@ export default defineComponent({
             submissionSessionId = body.sessionId;
             connectEvents(body.sessionId);
           }
-          await sendAgentCommand(body.sessionId, { ...attachPreparedCapabilities(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, ...clientIds }, preparedMessage), promptModel, promptThinkingLevel), preparedCapabilities), compressOldToolResults: compressForPrompt });
+          await sendAgentCommand(body.sessionId, { ...attachPreparedCapabilities(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, ...clientIds }, preparedMessage), promptModel, promptThinkingLevel), preparedCapabilities), compressOldToolResults: compressForPrompt, ...(submittedDraft.collaboration?{collaboration:submittedDraft.collaboration}:{}) });
         } else {
           const sid = existingSessionId;
           if (!sid) throw new Error("No active session");
           if (isSubmissionCurrent()) connectEvents(sid);
-          await sendAgentCommand(sid, { ...attachPreparedCapabilities(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, targetId: promptTargetId, ...clientIds }, preparedMessage), promptModel, promptThinkingLevel), preparedCapabilities), compressOldToolResults: compressForPrompt });
+          await sendAgentCommand(sid, { ...attachPreparedCapabilities(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, targetId: promptTargetId, ...clientIds }, preparedMessage), promptModel, promptThinkingLevel), preparedCapabilities), compressOldToolResults: compressForPrompt, ...(submittedDraft.collaboration?{collaboration:submittedDraft.collaboration}:{}) });
           if (isSubmissionCurrent()) pendingEditTargetId.value = null;
         }
         submitted = true;
@@ -7984,7 +8056,6 @@ export default defineComponent({
           // Every prompt also carries this choice, allowing the runtime to resync when it is recreated.
         });
       }
-      restoreDeferredDraft(nextSessionId, previousSessionId);
       if (nextSessionId !== previousSessionId && activeProjectId.value) void refreshGitReview();
       initialMessageScrollDone.value = false;
       expandedToolMessageId.value = null;
@@ -8080,13 +8151,13 @@ export default defineComponent({
       secretApprovalRevision += 1;
       secretApprovalError.value = "";
       try {
-        const body = JSON.stringify({ projectId: pending.projectId, ...(pending.kind === "use" ? { scope } : {}), ...(approved && password ? { password } : {}) });
+        const body = JSON.stringify({ projectId: pending.projectId, ...(pending.kind === "use" ? { scope, remember:Boolean(pending.permissionSource) } : {}), ...(approved && password ? { password } : {}) });
         password = "";
         const response = await fetch(apiUrl(`/api/secrets/pending/${encodeURIComponent(pending.id)}/${approved ? "confirm" : "deny"}`), {
           method: "POST", headers: { "Content-Type": "application/json" }, body
         });
         if (secretApprovalRequest.value?.id !== pending.id) return;
-        if (response.ok || response.status === 404) clearSecretApproval();
+        if (response.ok || response.status === 404) {clearSecretApproval();if(response.ok)notifyPermissionChange(pending.projectId);}
         else if (response.status === 410) clearSecretApproval(isSecretApprovalExpired(pending));
         else {
           const payload = await response.json() as { error?: string };
@@ -8157,7 +8228,7 @@ export default defineComponent({
 
     const securityQueue = useSecurityApprovals(activeProjectId,
       computed(() => !isAuthChecking.value && (!authRequired.value || authAuthenticated.value)),
-      computed(() => activeDialog.value === "settings"),
+      computed(() => activeDialog.value === "settings" && settingsTab.value === "permissions"),
       computed(() => isStreaming.value));
     provide(securityApprovalsKey, securityQueue);
     const securityPendingCount = computed(() => securityQueue.approvals.value.length);
@@ -8230,9 +8301,11 @@ export default defineComponent({
     });
 
     return {
-      uninstallApp, appDraft, appProjectEnabled, appSettingEnabled, appBackgroundEnabled, toggleAppBackground, toggleAppEnabled, appConfigScope, appAdvancedOpen, visibleAppFields, selectedAppFields, hiddenAppFieldCount, hasAppDraftChanges, appSaveStatus, appConfigPanelUrl, updateAppConfigFieldValue, saveAppChanges,
-      extensionTab, selectedApp, selectExtensionTab, selectApp, appAvailabilityBusy,
+      selectedCollaboration, collaborationView, collaborationPending, collaborationTrigger, openCollaborationOrigin,openCollaborationApp,continueCollaboration,cooperationDeleted,
+      uninstallApp, appDraft, appSettingEnabled, appBackgroundEnabled, toggleAppBackground, toggleAppEnabled, appAdvancedOpen, visibleAppFields, selectedAppFields, hiddenAppFieldCount, hasAppDraftChanges, appSaveStatus, appConfigPanelUrl, updateAppConfigFieldValue, saveAppChanges,
+      extensionTab, extensionDetailTab, selectedApp, selectExtensionTab, selectApp, appAvailabilityBusy,
       appDirty, closeConfirmAppKey, appConfirmAction, appBusy, openingAppKey, appDetails, navigateApp, changeAppView, confirmAppAction, showAppDetails, showAppErrorDetails, isAppDrawerMode,
+      isExclusiveApp, exclusiveAgentPanel, appLaunchLoading, appLaunchError, clearAppSessionConfirm, clearingAppSession, clearAppSession, loadBootstrap,
       isMobileAppImmersive, handleAppDisplayModeRequest, openImmersiveAppChat, isImmersiveAppMenuOpen, setImmersiveAppMenuOpen, isImmersiveAppOverlayOpen, handleImmersiveAppBack,
       secretApprovalRequest,
       secretApprovalStatus,
@@ -8278,6 +8351,7 @@ export default defineComponent({
       reorderApps,
       appError,
       appCatalogError,
+      appPreferencesError,
       isAppsExpanded,
       isAllAppsOpen,
       isChatDrawerOpen,
@@ -8288,6 +8362,7 @@ export default defineComponent({
       activeAppSharePrompt,
       openChatFile,
       fileAssociations, fileAssociationsLoaded, fileAssociationsError, fileAssociationsDirty, removeFileAssociation, associationApps,
+      promptSettingsState, promptSettingsDirty, reloadPromptSettings,
       fileOpenError, failedDocument, chooseDocumentApp,
       openDocument,
       enqueueAppShare,
@@ -8520,6 +8595,7 @@ export default defineComponent({
       skillCanToggleModelInvocation,
       skillToggleTitle,
       skillAddMode,
+      skillAddSource,
       skillInstallScope,
       skillSearchQuery,
       skillSearchResults,
@@ -8545,6 +8621,8 @@ export default defineComponent({
       directoryRestrictionOptions,
       isSavingExecutionPolicy,
       executionPolicyDirty,
+      settingsTab,
+      handleSettingsTabsKeydown,
       testingModelKey,
       tools,
       topbarStats,
@@ -8620,22 +8698,17 @@ export default defineComponent({
       toggleExtensionResource,
       extensionHasBackground, extensionSettingEnabled, extensionBackgroundEnabled, toggleExtensionBackground,
       saveExtensionChanges,
-      extensionGlobalEnabled,
-      extensionProjectEnabled,
       hasExtensionDraftChanges,
       isSavingExtensions,
       extensionError,
       extensionSaveStatus,
       selectedExtension,
       selectedExtensionPath,
-      extensionConfigScope,
       extensionAdvancedOpen,
       visibleExtensionFields,
       hiddenExtensionFieldCount,
       selectedExtensionHasConfig,
       extensionLevelLabel,
-      extensionCanUseGlobalScope,
-      extensionConfigScopeFor,
       mcpServerSummary,
       mcpServerRuntimeLabel,
       mcpServerRuntimeTitle,

@@ -4,7 +4,7 @@ import { isSameOrInsideDirectory } from "./path-utils.ts";
 import { recordExecutionAudit } from "./execution-audit.ts";
 import { readProjectRuntimeSettings, type ProjectRuntimeSettings } from "./project-settings.ts";
 import { createSystemPrincipal } from "./security/broker.ts";
-import { findDangerousCommandReason as findSecurityDangerousCommandReason } from "./security/policy.ts";
+import { evaluateCapabilityRequest, findDangerousCommandReason as findSecurityDangerousCommandReason } from "./security/policy.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
 import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
 import { agentDir, resourcesDir } from "./paths.ts";
@@ -13,6 +13,10 @@ import type { AuthorizedExecution } from "./security/runner.ts";
 import { type ExtensionDataScope, type ExtensionInstallationScope } from "../shared/extension-scope.ts";
 import { canAccessExecutionDirectory, extensionStorageAccess } from "./security/directory-access.ts";
 import { isBuiltin, markBuiltin } from "./builtin-trust.ts";
+import { projectBusinessRoots, workspaceAccess } from "./workspace-access.ts";
+import { pathInside } from "./security/resources.ts";
+import { checkCollaborationContext } from "./collaboration-context.ts";
+import { agentResourceReadPath, copyAgentResourceRead } from "./agent-resources.ts";
 
 export type ExecutionProfile = "trusted-local" | "isolated-strict";
 export type { ApprovalMode } from "../shared/permission-categories.ts";
@@ -80,7 +84,11 @@ export function evaluateExecutionRequest(
   request: ExecutionRequest,
   settings: ProjectRuntimeSettings = readProjectRuntimeSettings(request.projectDir)
 ): ExecutionDecision {
+  checkCollaborationContext(currentSecurityContext());
   request = applyExtensionStorageBoundary(request, settings);
+  if (request.constraints?.readOnly && !["file-read"].includes(request.capability)) {
+    return { effect: "deny", reason: "本次协作只允许读取资料，不能修改、执行代码或调用未经验证的工具" };
+  }
   if (request.resourceKind === "command" || request.command) {
     const cwd = request.constraints?.cwd ?? request.projectDir;
     if (!canAccessExecutionDirectory(request.constraints ?? {}, cwd, request.projectDir)) {
@@ -98,10 +106,13 @@ export function evaluateExecutionRequest(
     if (request.capability === "file-write" && systemRoot && isSameOrInsideDirectory(systemRoot, resolved)) {
       return { effect: "deny", reason: "System extension data is read-only" };
     }
-    if (!canAccessExecutionDirectory(request.constraints ?? {}, resolved)) {
-      return { effect: "deny", reason: "资源路径超出当前项目目录" };
-    }
     if (isOwnDataOperation(request)) return { effect: "allow" };
+    if (!agentResourceReadPath(request) && (pathInside(agentDir, resolved) || isPrivateProjectPath(request.projectDir, resolved))) return { effect: "deny", reason: "宿主状态、授权、凭据及扩展私有数据不能作为普通业务文件访问" };
+    if (!canAccessExecutionDirectory(request.constraints ?? {}, resolved)) {
+      return { effect: "deny", reason: "资源路径超出当前项目及已加入共享的范围" };
+    }
+    if (settings.directoryRestriction === "project" && request.capability === "file-write" && !pathInside(request.projectDir, resolved)
+      && workspaceAccess.sharedAccess(request.projectDir, resolved) !== "write") return { effect: "deny", reason: "这个共享只允许查看，不能修改原件" };
   }
 
   if (isBuiltin(request) || settings.approvalMode === "trusted") return { effect: "allow" };
@@ -132,6 +143,19 @@ export function enforceExecution(request: ExecutionRequest): void {
   if (decision.effect !== "allow") throw new ExecutionPolicyError(decision, request);
 }
 
+/** Filter recursive search results without prompting, consuming grants or writing per-line audit events. */
+export function previewExecution(request: ExecutionRequest): ExecutionDecision {
+  const settings = readProjectRuntimeSettings(request.projectDir);
+  request = resolveExecutionContext(request, settings);
+  const decision = evaluateExecutionRequest(request, settings);
+  if (decision.effect === "deny") return decision;
+  const broker = getSecurityRuntime(request.projectDir, settings).broker;
+  const result = evaluateCapabilityRequest(toCapabilityRequest(request, settings, decision.reason), {
+    policy: broker.getPolicy(), grants: broker.listGrants()
+  });
+  return { effect: result.effect, reason: result.reason };
+}
+
 export async function enforceExecutionAsync(request: ExecutionRequest): Promise<void> {
   await authorizeExecutionAsync(request);
 }
@@ -153,6 +177,7 @@ export async function authorizeExecutionAsync(request: ExecutionRequest): Promis
 
   const capabilityRequest = toCapabilityRequest(request, settings, projectDecision.reason);
   const result = await withSecurityContext({
+    ...currentSecurityContext(),
     projectDir: request.projectDir,
     sessionId: request.sessionId,
     taskId: request.taskId,
@@ -161,7 +186,7 @@ export async function authorizeExecutionAsync(request: ExecutionRequest): Promis
     chain: request.chain,
     signal: request.signal,
     constraints: request.constraints
-  }, () => runtime.approvals.request(capabilityRequest, request.waitTimeoutMs, request.signal, settings.approvalMode !== "off"));
+  }, () => runtime.approvals.request(capabilityRequest, request.waitTimeoutMs, request.signal, settings.approvalMode !== "off" && !request.background));
   const decision: ExecutionDecision = { effect: result.effect, reason: result.reason };
   recordExecutionAudit({ request, decision });
   if (result.effect !== "allow") throw new ExecutionPolicyError(decision, request);
@@ -186,6 +211,7 @@ function bindExecutionContext<T extends ExecutionContextRequest>(request: T): T 
     if (inherited.roots && roots?.some(root => !inherited.roots!.some(parentRoot => isSameOrInsideDirectory(parentRoot, root)))) throw new Error("子请求不能扩大授权根目录");
     constraints = { ...inherited, ...desired, cwd: desired.cwd,
       runner: inherited.runner ?? desired.runner,
+      readOnly: inherited.readOnly || desired.readOnly,
       roots,
       network: inherited.network === "deny" ? "deny" : inherited.network === "proxy" ? "proxy" : desired.network ?? inherited.network,
       timeoutMs: minimum(inherited.timeoutMs, desired.timeoutMs), maxOutputBytes: minimum(inherited.maxOutputBytes, desired.maxOutputBytes),
@@ -202,7 +228,7 @@ function bindExecutionContext<T extends ExecutionContextRequest>(request: T): T 
 /** Business roots are intersected; private storage is separately assigned by identity. */
 export function applyExtensionStorageBoundary<T extends ExecutionContextRequest>(request: T, settings: ProjectRuntimeSettings): T & ExecutionContextRequest {
   const isolationRoots = intersectDirectoryRoots(request.constraints?.roots,
-    settings.executionProfile === "isolated-strict" || settings.directoryRestriction === "project" ? [request.projectDir] : undefined);
+    settings.executionProfile === "isolated-strict" || settings.directoryRestriction === "project" ? projectBusinessRoots(request.projectDir) : undefined);
   const extensionId = request.extensionId ?? principalExtensionId(request);
   const principal = [...(request.chain ?? [])].reverse().find(item => ["app", "plugin", "skill"].includes(item.kind));
   const kind = request.extensionKind ?? (principal?.kind as ExecutionRequest["extensionKind"]) ?? "plugin";
@@ -217,7 +243,10 @@ export function applyExtensionStorageBoundary<T extends ExecutionContextRequest>
   if (suppliedRoot && !dataRoots.some(root => isSameOrInsideDirectory(root, suppliedRoot))) {
     return { ...request, constraints: { ...request.constraints, roots: [], extensionStorage: undefined } };
   }
-  const roots = isolationRoots;
+  const ownOnly = (request.chain ?? []).some(p => (p.kind === "app" || p.kind === "plugin") && workspaceAccess.fileMode(request.projectDir, { kind: p.kind, id: p.id }) === "own")
+    || (kind === "app" || kind === "plugin") && Boolean(extensionId) && workspaceAccess.fileMode(request.projectDir, { kind, id: extensionId! }) === "own";
+  const resourceReadPath = agentResourceReadPath(request);
+  const roots = resourceReadPath ? [resourceReadPath] : ownOnly ? [] : isolationRoots;
   const storageData = { ...data };
   if (suppliedRoot) {
     for (const layer of ["project", "global", "system", "default", "globalDefaults", "systemDefaults"] as const) {
@@ -225,9 +254,17 @@ export function applyExtensionStorageBoundary<T extends ExecutionContextRequest>
       else delete storageData[layer];
     }
   }
+  if(ownOnly&&(request.chain??[]).some(p=>(p.kind==='app'||p.kind==='plugin')&&workspaceAccess.fileMode(request.projectDir,{kind:p.kind,id:p.id})==='own'&&(p.id!==extensionId||p.kind!==kind)))for(const layer of Object.keys(storageData))delete storageData[layer as keyof typeof storageData];
   // Always replace caller/parent storage, including on non-extension requests.
-  return { ...request, constraints: { ...request.constraints, roots,
+  return { ...request, constraints: { ...request.constraints, roots, ...(resourceReadPath ? { readOnly: true } : {}),
     extensionStorage: extensionId ? { id: extensionId, kind, data: storageData } : undefined } };
+}
+
+function isPrivateProjectPath(projectDir: string, path: string): boolean {
+  const privateRoot = resolve(projectDir, ".pi");
+  if (!pathInside(privateRoot, path)) return path.split(/[\\/]/).some(part=>part.toLowerCase()===".pi");
+  const relative = path.slice(privateRoot.length).replaceAll("\\", "/").replace(/^\//, "").toLowerCase();
+  return !["agents.md", "skills", "prompts"].some(allowed => relative === allowed || relative.startsWith(allowed + "/"));
 }
 
 export function extensionDataRoot(projectDir: string, extensionId?: string, kind: ExecutionRequest["extensionKind"] = "plugin"): string | undefined {
@@ -321,7 +358,8 @@ function toCapabilityRequest(request: ExecutionRequest, settings: ProjectRuntime
     constraints: request.constraints,
     summary: request.summary
   };
-  return isBuiltin(request) ? markBuiltin(capabilityRequest) : capabilityRequest;
+  const withResourceRead = copyAgentResourceRead(request, capabilityRequest);
+  return isBuiltin(request) ? markBuiltin(withResourceRead) : withResourceRead;
 }
 
 function isPathResource(request: ExecutionRequest): boolean {
@@ -343,6 +381,10 @@ function isOwnDataOperation(request: ExecutionRequest): boolean {
 
 function requiresBackgroundApproval(request: ExecutionRequest): boolean {
   if (!request.background || !requiresApproval(request)) return false;
+  const context=currentSecurityContext();
+  // This identity has just passed the live task guard. Explicit edit purpose
+  // prepares ordinary file writes; code execution and external sends remain separate.
+  if(context?.collaborationTaskId && context.collaborationBranchId && !request.constraints?.readOnly && request.capability==="file-write")return false;
   const enabledServiceStart = request.enabledPluginServiceStart === true && !request.usesSecret
     && request.source === "system"
     && ((request.capability === "plugin-run" && request.resourceKind === "plugin")
@@ -363,7 +405,7 @@ function mapCapability(capability: ExecutionCapability): Capability {
     case "plugin-run": return "plugin.load";
     case "app-run": return "app.load";
     case "credential-use": return "secret.use";
-    case "background-task": return "task.run";
+    case "agent-invoke": return "agent.invoke";
     case "codemode": return "codemode.run";
     case "process-management": return "process.spawn";
   }
@@ -375,5 +417,5 @@ function requiresApproval(request: ExecutionRequest): boolean {
     || request.capability === "network-access" || request.capability === "mcp-start" || request.capability === "mcp-invoke"
     || request.capability === "plugin-run" || request.capability === "app-run" || request.capability === "credential-use"
     || request.capability === "codemode" || request.capability === "process-management"
-    || request.capability === "background-task";
+    || request.capability === "agent-invoke";
 }

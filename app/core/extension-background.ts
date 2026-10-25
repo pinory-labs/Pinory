@@ -163,6 +163,8 @@ export async function cancelExtensionBackground(owner: Owner, input: { serviceId
   catch (error) { await requestExtensionRegistration(owner); throw error; }
 }
 export async function reconcileExtensionBackground(): Promise<void> { if (scheduler) await scheduler.reconcile(); }
+export async function extensionBackgroundAttention(projectDir:string) {return scheduler?await scheduler.storage.call("attention",projectDir):[];}
+export async function resumeExtensionPermissions(projectDir:string,id?:string,safeOnly=true) {if(!scheduler)return;await scheduler.storage.call("retryAttention",projectDir,id,safeOnly);await scheduler.pulse();}
 export async function removeExtensionBackground(owner: OwnerSelector): Promise<void> {
   removingOwners.add(owner);
   try {
