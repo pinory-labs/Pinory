@@ -23,7 +23,7 @@ Pinory 的基础是 Node.js。Docker 镜像携带 Linux Node、Git、必要系�
 
 `/app/runtime` 挂载宿主机上与 `userdata` 同级的 `runtime` 目录，保存后续安装的解释器、浏览器和工具。更新镜像保留这些组件，避免重复下载；`userdata` 仍挂载到 `/data`。扩展私有依赖、配置和用户数据继续放在各自的数据目录，不混入共享解释器目录。
 
-历史命名卷或匿名卷由 NAS 更新脚本在停机后复制、核验到同级 `runtime`，新容器通过健康和挂载检查后才清理原来不再被引用的运行环境卷。失败时恢复原卷。操作入口见 [NAS 更新](release-packaging.md#nas-update)。
+更新镜像应保留上述两个持久目录，不将 Windows 运行环境覆盖进 Linux runtime。数据挂载与启动命令见[Docker 部署](docker.md)。
 
 ## 解释器选择
 
@@ -107,7 +107,7 @@ Windows 的 Python 私有环境使用扩展长度路径，数据仍在原分配�
 
 Worker 是 Node 模块的可选执行优化；独立进程是各语言共用的另一种执行适配方式。两者共用宿主能力和授权，不各自维护模型、会话、配置或权限实现。保留 Worker 的理由、HTTP 能力范围及同步维护规则见[后端合同](extension-backends.md#一套能力两种执行方式)。现有模块入口无需迁移为进程入口。
 
-App 和插件的包内 JSON/HTTP/MCP handler、项目服务由同一套扩展运行层托管。可信本机模式使用当前 Node 进程中的 Worker 线程；严格隔离使用受管 Runner。Worker 有自己的模块缓存和生命周期，但不是为每个业务请求安装或启动一套 Node 环境。相同项目、安装包和执行约束复用模块；不同执行边界不合并。纯后台项目服务不预先监听 HTTP 端口，业务请求到来时才初始化内部监听。
+App 和插件的包内 JSON/HTTP/MCP handler、项目服务由同一套扩展运行层托管。可信本机模式使用当前 Node 进程中的 Worker 线程；严格隔离使用受管 Runner。Worker 有自己的模块缓存和生命周期，但不是为每个业务请求安装或启动一套 Node 环境。相同项目、安装包和执行约束复用模块；不同执行边界不合并。模块函数形式的纯后台服务不预先监听 HTTP 端口；`projectServices.api` 使用已有业务 HTTP 适配器，后台回调到来时准备后端。
 
 宿主依入口按需加载能力；扩展也应把可选大型依赖和耗时初始化放到实际业务函数，缓存成功的初始化，失败时允许后续显式重试，并在停止时释放资源。Pi `runtimeEntries` 和外部 stdio MCP 各自保留原加载方式。Pinory 的发布包必须包含完整 `build/server/` 和同级 Worker 分块，隔离运行挂载整个运行目录；不能只复制 Worker 入口文件。具体合同见 [开发、重载与诊断](apps.md#开发重载与诊断)。
 
@@ -137,6 +137,6 @@ const value = JSON.parse(result.stdout);
 
 App 当前只接受真实协商成功的 MCP `2026-07-28`；SDK 包版本号不是协议日期。插件保留旧协议接入，新服务优先新版。禁止替换旧协议响应日期冒充支持。某语言 SDK 尚未支持新版时，使用真正支持新版的薄适配层调用业务程序。
 
-推荐使用[HTTP 进程 App 示例](examples/http-process-app/README.md)：UI 与 MCP 共用 Python 或编译后的 Go 业务进程，MCP 由通用官方适配器提供，Host API 不限定后端语言。旧[子命令示例](examples/polyglot-app/README.md) 仅演示一次性业务程序，不作为常驻业务后端的推荐模板。
+推荐使用[HTTP 进程 App 示例](examples/http-process-app/README.md)：UI 与 MCP 共用 Python 或编译后的 Go 业务进程，MCP 由通用官方适配器提供，Host API 不限定后端语言。[一次性子命令示例](examples/polyglot-app/README.md) 仅演示一次性业务程序，不作为常驻业务后端的推荐模板。
 
 后台登记和数据锁同样通过 Host API v1 提供，不要求业务语言直接连接调度数据库。当前 scheduled 清单入口使用 Node 导出，其他语言由包内薄适配入口调用统一受管后端；等待期不需要维持该业务进程。持续监听、项目身份、取消和退出合同见[后台工作](extension-background.md)。

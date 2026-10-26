@@ -100,7 +100,7 @@ test("a normal summary uses one native prompt and an explicit request scope", as
   const summary = await generateSummary([{ role: "user", content: "Keep original fact", timestamp: 1 }], model, 1024, "fixture", undefined, undefined,
     undefined, "Prior fact", "off", async (_model, ctx, options) => {
       calls++;
-      assert.equal(options?.requestPurpose, "summary");
+      assert.equal((options as { requestPurpose?: string })?.requestPurpose, "summary");
       assert.match(JSON.stringify(ctx.messages), /<previous-summary>/);
       assert.doesNotMatch(JSON.stringify(ctx.messages), /Update the previous checkpoint with this chunk/);
       return events(reply());

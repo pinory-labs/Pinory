@@ -23,6 +23,7 @@ import { hasActiveExtensionWork } from "../core/extension-ai.ts";
 import { currentSecurityContext } from "../core/security/context.ts";
 import { upgradeBrowserDisplay } from "./browser-display-bridge.ts";
 import { upgradeAppEvents } from "./app-event-bridge.ts";
+import { upgradeExtensionBusiness } from "./extension-websocket-bridge.ts";
 import { revokeBrowserPlugin, stopBrowserServices } from "../core/browser/service.ts";
 import { createHmac, randomUUID } from "node:crypto";
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -252,7 +253,11 @@ try {
 
 server.on("upgrade", (request, socket, head) => {
   rejectDisallowedWebUpgrade(request, socket, webAccess);
-  if (!socket.destroyed && !upgradeAppEvents(request, socket, head) && !upgradeBrowserDisplay(request, socket, head)) socket.destroy();
+  if (!socket.destroyed && !upgradeAppEvents(request, socket, head) && !upgradeBrowserDisplay(request, socket, head)
+    && !upgradeExtensionBusiness(request, socket, head, { findProject, authenticated: request => {
+      const settings = readAppAuthSettings();
+      return settings.mode === "none" || isLocalRequest(request) || isAuthCookieValid(request, settings);
+    } })) socket.destroy();
 });
 server.listen(port, host, () => {
   console.log(`Pinory server listening on http://${host}:${port}`);

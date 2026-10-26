@@ -5,6 +5,7 @@ import { createAssistantMessageEventStream, normalizeContext, type AssistantMess
 import { createCountCache, createInputBudgetStream, installInputBudgetPolicy } from "./input-budget.ts";
 import type { AgentSessionLike } from "./pi-types.ts";
 import { inputCountingStatuses } from "./input-counting-status.ts";
+import { sdkHttpCount } from "./provider-input-count.ts";
 
 const context = normalizeContext({ systemPrompt: "Keep this system instruction.", messages: [{ role: "user", content: "hello", timestamp: 1 }] });
 function model(api = "openai-responses"): Model<string> {
@@ -134,20 +135,24 @@ test("recovery and manual summaries bypass the chat price ceiling but respect ph
 });
 
 test("physical budget uses max_completion_tokens from the final request", async () => {
-  let compacted = false;
-  const assistant: AssistantMessage = { role: "assistant", api: "openai-responses", provider: "fixture", model: "fixture", content: [{ type: "text", text: "ok" }],
-    stopReason: "stop", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, timestamp: 1 };
-  const stream = createInputBudgetStream(async (requestModel, _context, requestOptions) => {
-    await requestOptions?.beforeRequest?.({ model: requestModel, payload: { max_completion_tokens: 512 }, countInputTokens: async () => 11_000 });
-    const result = createAssistantMessageEventStream();
-    result.push({ type: "start", partial: assistant });
-    result.push({ type: "done", reason: "stop", message: assistant });
-    result.end();
-    return result;
-  }, { budget: () => ({ input: 272_000, physical: 12_000 }), compact: async () => { compacted = true; }, rebuild: () => context });
-  await (await stream(model(), context, options)).result();
-  assert.equal(compacted, false, "11,000 input + 512 output fits a 12,000-token context");
+  await mockNetwork(() => 11000, async () => {
+    let compacted = false;
+    const assistant: AssistantMessage = { role: "assistant", api: "openai-responses", provider: "fixture", model: "fixture", content: [{ type: "text", text: "ok" }],
+      stopReason: "stop", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, timestamp: 1 };
+    const stream = createInputBudgetStream(async (requestModel, _context, requestOptions) => {
+      await requestOptions?.onPayload?.({ model: requestModel.id, input: [], max_completion_tokens: 512 }, requestModel);
+      await requestOptions?.fetch?.("https://fixture.invalid/v1/responses", { method: "POST", headers: { authorization: "Bearer fixture-key", "content-type": "application/json" },
+        body: JSON.stringify({ model: requestModel.id, input: [], max_completion_tokens: 512 }) });
+      const result = createAssistantMessageEventStream();
+      result.push({ type: "start", partial: assistant });
+      result.push({ type: "done", reason: "stop", message: assistant });
+      result.end();
+      return result;
+    }, { budget: () => ({ input: 272_000, physical: 12_000 }), compact: async () => { compacted = true; }, rebuild: () => context });
+    await (await stream(model(), context, options)).result();
+    assert.equal(compacted, false, "11,000 input + 512 output fits a 12,000-token context");
+  });
 });
 
 test("OpenAI counts the transformed full payload with the generation client's headers, without changing cache keys", async () => {
@@ -171,6 +176,29 @@ test("OpenAI counts the transformed full payload with the generation client's he
   });
 });
 
+test("four consecutive turns preserve vanilla Pi generation bytes and cache routing", async () => {
+  await mockNetwork(() => 1000, async calls => {
+    const guarded = createInputBudgetStream(streamSimple, { budget: () => ({ input: 272000, physical: 1_000_000 }),
+      compact: async () => { assert.fail("these inputs fit"); }, rebuild: () => context });
+    for (const stream of [streamSimple, guarded]) {
+      for (let turn = 1; turn <= 4; turn++) {
+        const transcript = normalizeContext({ systemPrompt: "Stable system instruction ".repeat(100),
+          messages: Array.from({ length: turn }, (_, index) => ({ role: "user" as const, content: `Question ${index}`, timestamp: index + 1 })) });
+        await (await stream(model(), transcript, options)).result();
+      }
+    }
+    const requests = generations(calls);
+    assert.equal(requests.length, 8);
+    assert.equal(calls.length - requests.length, 4, "only the four distinct counts are added");
+    for (let turn = 0; turn < 4; turn++) {
+      assert.equal(requests[turn + 4]!.url, requests[turn]!.url);
+      assert.equal(await requests[turn + 4]!.clone().text(), await requests[turn]!.clone().text());
+      for (const header of ["authorization", "session_id", "x-session-id", "x-client-request-id"])
+        assert.equal(requests[turn + 4]!.headers.get(header), requests[turn]!.headers.get(header));
+    }
+  });
+});
+
 test("Claude uses its own SDK count endpoint with system and tools", async () => {
   const claudeContext = normalizeContext({ systemPrompt: "System detail", tools: [{ name: "lookup", description: "look up", parameters: { type: "object", properties: {} } }],
     messages: [{ role: "user", content: "hello", timestamp: 1 }] });
@@ -182,11 +210,32 @@ test("Claude uses its own SDK count endpoint with system and tools", async () =>
     return 1234;
   }, async calls => {
     const stream = createInputBudgetStream(streamSimple, { budget: () => ({ input: 272000, physical: 1_000_000 }), compact: async () => {}, rebuild: () => context });
-    await (await stream(model("anthropic-messages"), claudeContext, options)).result();
+    await (await stream(model("anthropic-messages"), claudeContext, {
+      ...options, headers: { "anthropic-beta": "fixture-feature-2026-10-26" }
+    })).result();
     assert.ok(calls[0]!.url.includes("messages/count_tokens"));
     assert.equal(calls[0]!.headers.get("x-api-key"), "fixture-key");
+    assert.equal(new URL(calls[0]!.url).pathname, new URL(generations(calls)[0]!.url).pathname + "/count_tokens");
+    assert.ok(calls[0]!.headers.get("anthropic-beta")?.split(",").includes("fixture-feature-2026-10-26"));
     assert.equal(generations(calls).length, 1);
   });
+});
+
+test("SDK counters preserve proxy prefixes, query routing and header-owned auth", async () => {
+  for (const api of ["openai-responses", "anthropic-messages"]) {
+    await mockNetwork(() => 123, async calls => {
+      const path = api === "openai-responses" ? "/proxy/v1/responses" : "/proxy/v1/messages";
+      const body = { model: "fixture", input: [], messages: [] };
+      const request = new Request(`https://counter.invalid${path}?route=fixture`, { method: "POST", body: JSON.stringify(body),
+        headers: { authorization: "Bearer fixture-header-token", "content-type": "application/json", "content-length": "999999" } });
+      assert.equal(await sdkHttpCount(request, body, model(api), globalThis.fetch), 123);
+      assert.equal(calls.length, 1);
+      assert.equal(new URL(calls[0]!.url).pathname, path + (api === "openai-responses" ? "/input_tokens" : "/count_tokens"));
+      assert.equal(new URL(calls[0]!.url).searchParams.get("route"), "fixture");
+      assert.equal(calls[0]!.headers.get("authorization"), "Bearer fixture-header-token");
+      assert.notEqual(calls[0]!.headers.get("content-length"), "999999");
+    });
+  }
 });
 
 test("Gemini uses its SDK count endpoint when the full input can be represented", async () => {
@@ -242,20 +291,24 @@ test("chat completions use default estimation when the SDK has no count API", as
 });
 
 test("counting returns the stream before generation has completed", { timeout: 5000 }, async () => {
-  const upstream = createAssistantMessageEventStream();
-  const message: AssistantMessage = { role: "assistant", api: "openai-responses", provider: "fixture", model: "fixture", content: [{ type: "text", text: "first" }], stopReason: "stop",
-    usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, timestamp: 1 };
-  const stream = createInputBudgetStream(async (requestModel, _ctx, opts) => {
-    await opts?.beforeRequest?.({ model: requestModel, payload: { max_output_tokens: 100 }, countInputTokens: async () => 10 });
-    upstream.push({ type: "text_delta", contentIndex: 0, delta: "first", partial: message });
-    return upstream;
-  }, { budget: () => ({ input: 272000, physical: 1_000_000 }), compact: async () => {}, rebuild: () => context });
-  const result = await stream(model(), context, options);
-  let done = false;
-  void result.result().then(() => { done = true; });
-  const first = await result[Symbol.asyncIterator]().next();
-  assert.equal(first.value?.type, "text_delta");
-  assert.equal(done, false);
-  upstream.push({ type: "done", reason: "stop", message });
-  await result.result();
+  await mockNetwork(() => 10, async () => {
+    const upstream = createAssistantMessageEventStream();
+    const message: AssistantMessage = { role: "assistant", api: "openai-responses", provider: "fixture", model: "fixture", content: [{ type: "text", text: "first" }], stopReason: "stop",
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, timestamp: 1 };
+    const stream = createInputBudgetStream(async (requestModel, _ctx, opts) => {
+      await opts?.onPayload?.({ model: requestModel.id, input: [], max_output_tokens: 100 }, requestModel);
+      await opts?.fetch?.("https://fixture.invalid/v1/responses", { method: "POST", headers: { authorization: "Bearer fixture-key", "content-type": "application/json" },
+        body: JSON.stringify({ model: requestModel.id, input: [], max_output_tokens: 100 }) });
+      upstream.push({ type: "text_delta", contentIndex: 0, delta: "first", partial: message });
+      return upstream;
+    }, { budget: () => ({ input: 272000, physical: 1_000_000 }), compact: async () => {}, rebuild: () => context });
+    const result = await stream(model(), context, options);
+    let done = false;
+    void result.result().then(() => { done = true; });
+    const first = await result[Symbol.asyncIterator]().next();
+    assert.equal(first.value?.type, "text_delta");
+    assert.equal(done, false);
+    upstream.push({ type: "done", reason: "stop", message });
+    await result.result();
+  });
 });

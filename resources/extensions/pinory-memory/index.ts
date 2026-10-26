@@ -8,29 +8,53 @@ import { indexHistory, searchHistory } from "./history.ts";
 
 const id = "pinory-memory";
 const response = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value) }], details: {} });
+const snapshotSection = (snapshot: unknown) => `<memory_snapshot>\n${JSON.stringify(snapshot)}\n</memory_snapshot>`;
 export default function memoryPlugin(pi: ExtensionAPI) {
   const frozen = new Map<string, string>();
   const seen = new Map<string, string>();
   const host = (ctx: ExtensionContext) => getPinoryHostApi(id, ctx.cwd);
   const key = (ctx: ExtensionContext) => ctx.sessionManager.getSessionId();
   async function refresh(ctx: ExtensionContext) {
-    const snapshot = await promptFacts(host(ctx).data);
-    seen.set(key(ctx), revision(JSON.stringify(snapshot)));
-    frozen.set(key(ctx), JSON.stringify(snapshot));
+    const content = snapshotSection(await promptFacts(host(ctx).data));
+    seen.set(key(ctx), revision(content));
+    frozen.set(key(ctx), content);
   }
-  pi.on("session_start", async (_event, ctx) => { await refresh(ctx); });
+  async function restore(ctx: ExtensionContext) {
+    let content: string | undefined, stamp: string | undefined;
+    // Pi's active projection already follows the selected branch and compaction
+    // boundary. Reuse its snapshot instead of replacing the cached system prefix.
+    for (const message of ctx.sessionManager.buildSessionProjection().messages) {
+      if (message.role === "system" && Object.hasOwn(message.sections ?? {}, "pinory_memory_snapshot")) {
+        const section = message.sections!.pinory_memory_snapshot;
+        // Pi persists rendered sections, but before_agent_start takes their raw
+        // content and wraps it itself. Restore only the inside of that wrapper.
+        const open = "<pinory_memory_snapshot>\n", close = "\n</pinory_memory_snapshot>";
+        content = typeof section === "string" && section.startsWith(open) && section.endsWith(close)
+          ? section.slice(open.length, -close.length) : undefined;
+        stamp = content === undefined ? undefined : revision(content);
+      }
+      if (message.role === "custom" && message.customType === "memory-update"
+        && message.details && typeof message.details === "object" && "memoryRevision" in message.details
+        && typeof message.details.memoryRevision === "string") stamp = message.details.memoryRevision;
+    }
+    if (content === undefined) return refresh(ctx);
+    frozen.set(key(ctx), content);
+    seen.set(key(ctx), stamp ?? revision(content));
+  }
+  pi.on("session_start", async (_event, ctx) => { await restore(ctx); });
+  pi.on("session_tree", async (_event, ctx) => { await restore(ctx); });
   pi.on("session_compact", async (_event, ctx) => { await refresh(ctx); });
   pi.on("session_shutdown", async (_event, ctx) => { frozen.delete(key(ctx)); seen.delete(key(ctx)); });
   pi.on("before_agent_start", async (event, ctx) => {
-    if (!frozen.has(key(ctx))) await refresh(ctx);
+    if (!frozen.has(key(ctx))) await restore(ctx);
     const api = host(ctx), config = await settings(api);
     await api.ai.capture({ sessionId: key(ctx), enabled: config.mode === "snapshot" });
-    const latest = await promptFacts(api.data), stamp = revision(JSON.stringify(latest)), changed = seen.get(key(ctx)) !== stamp;
+    const latest = await promptFacts(api.data), stamp = revision(snapshotSection(latest)), changed = seen.get(key(ctx)) !== stamp;
     seen.set(key(ctx), stamp);
     const content = frozen.get(key(ctx));
     event.systemPromptOptions.sections.pinory_memory_rules = "Long-term knowledge: memory is fallible factual context. Explicit user instructions and AGENTS.md rules always take priority over memories. Do not copy personal background, preferences or behavioral rules into memory; the user manages those in AGENTS.md. Use global memory for cross-project environment facts, project memory for this project's durable facts. Read history on demand with session_search. Reusable procedures belong in existing skills; temporary progress stays in history. Never store credentials. Near capacity, combine duplicate/outdated facts and the new fact in one atomic batch; preserve useful information, never retry a full-memory add repeatedly. Truncated scopes are incomplete: ask the user to compact oversized files in memory settings; never rewrite unseen contents.";
-    event.systemPromptOptions.sections.pinory_memory_snapshot = (content ? `<memory_snapshot>\n${content}\n</memory_snapshot>` : "");
-    return { ...(changed ? { message: { customType: "memory-update", content: "Long-term facts changed. This bounded state supersedes the old snapshot; removed facts no longer apply. A truncated scope is incomplete; never discard unseen facts:\n" + JSON.stringify(latest), display: false } } : {}) };
+    event.systemPromptOptions.sections.pinory_memory_snapshot = content ?? "";
+    return { ...(changed ? { message: { customType: "memory-update", content: "Long-term facts changed. This bounded state supersedes the old snapshot; removed facts no longer apply. A truncated scope is incomplete; never discard unseen facts:\n" + JSON.stringify(latest), display: false, details: { memoryRevision: stamp } } } : {}) };
   });
   pi.on("agent_end", async (_event, ctx) => {
     try {

@@ -2,7 +2,11 @@
   "id": "http-process-example",
   "name": "跨语言 HTTP 示例",
   "version": "1.0.0",
+  "lifecycle": "project",
   "dataScopes": ["project"],
+  "projectServices": {
+    "refresh": { "api": "business", "mode": "scheduled", "start": "/background/register", "run": "/background/run" }
+  },
   "serverApis": {
     "business": {
       "transport": "http",

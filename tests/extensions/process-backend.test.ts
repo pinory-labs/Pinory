@@ -33,6 +33,31 @@ function fixture(name: string) {
   return { projectDir, packagePath, manifest, fetch };
 }
 
+async function verifyBackground(f: ReturnType<typeof fixture>) {
+  const bg = await import("../../app/core/extension-background.ts");
+  const supervisor = await import("../../app/server/plugin-supervisor.ts");
+  const file = join(f.projectDir, ".pi/settings.json"), settings = JSON.parse(readFileSync(file, "utf8"));
+  settings.apps = { entries: { "http-process-example": { enabled: true, backgroundEnabled: true } } };
+  writeFileSync(file, JSON.stringify(settings));
+  const projects = [{ id: "fixture", path: f.projectDir }] as any;
+  try {
+    await bg.startExtensionBackground(); await supervisor.reconcileProjectPluginServices(projects, "reload");
+    const result = join(f.projectDir, ".pi/data/app.http-process-example/latest-run.json");
+    const until = Date.now() + 20000;
+    while (!existsSync(result)) { assert.ok(Date.now() < until, "HTTP scheduled callback did not run"); await delay(25); }
+    const record = JSON.parse(readFileSync(result, "utf8"));
+    assert.equal(typeof record.executionId, "string"); assert.ok(record.updatedAt > 0);
+  } finally {
+    await supervisor.stopAllProjectPluginServices(projects, "shutdown");
+    await bg.removeExtensionBackground({ projectDir: f.projectDir }); await bg.stopExtensionBackground();
+  }
+}
+
+test("Python: the published example registers and runs background work without a Node callback", { timeout: 40000 }, async () => {
+  const f = fixture("python-background");
+  try { await verifyBackground(f); } finally { await disposeExtensionModules(f.packagePath); }
+});
+
 test("Python: official MCP metadata does not start business; HTTP, Host API and MCP share one process", async () => {
   const f = fixture("python"), starts = join(f.projectDir, ".pi/data/app.http-process-example/starts.txt");
   const client = await createMcpConnection(f.manifest.mcp!.servers.main!, undefined, { projectDir: f.projectDir, extensionId: f.manifest.id, extensionKind: "app" });
@@ -171,6 +196,7 @@ test("Go: compiled native backend uses the same HTTP and Host API without Node s
   try {
     assert.deepEqual(await (await f.fetch("/calculate", { quantity: 5, unitPriceCents: 20 })).json(), { totalCents: 100 });
     assert.equal((await (await f.fetch("/host")).json()).extensionId, "http-process-example");
+    await verifyBackground(f);
   } finally { await disposeExtensionModules(f.packagePath); }
 });
 

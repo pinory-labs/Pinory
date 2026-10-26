@@ -26,21 +26,3 @@ export interface PromptSettingsChange {
   content: string;
   revision: string;
 }
-
-/** File rules only; runtime identity, permissions and tool metadata are added by the host. */
-export function promptRuleSections(files: readonly PromptSettingsFile[], kind: PromptKind): string[] {
-  if (kind === "system") {
-    for (const scope of ["project", "global", "builtin"] as const) {
-      const content = files.find(file => file.kind === kind && file.scope === scope)?.content.trim();
-      if (content) return [content];
-    }
-    return [];
-  }
-  const scopes: PromptScope[] = kind === "agents" ? ["global", "project"] : ["builtin", "global", "project"];
-  const contents = (selection: PromptScope[]) => selection.map(scope => {
-    const content = files.find(file => file.kind === kind && file.scope === scope)?.content ?? "";
-    return content.trim();
-  }).filter(Boolean);
-  const sections = contents(scopes);
-  return [...new Set(kind === "agents" && !sections.length ? contents(["builtin"]) : sections)];
-}

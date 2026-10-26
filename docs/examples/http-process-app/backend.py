@@ -13,6 +13,17 @@ counter = data / "starts.txt"
 counter.write_text(str(int(counter.read_text()) + 1 if counter.exists() else 1))
 
 
+def call_host(method, value, context=None):
+    headers = {"Authorization": "Bearer " + os.environ["PINORY_HOST_TOKEN"],
+               "Content-Type": "application/json"}
+    if context:
+        headers["X-Pinory-Context"] = context
+    request = urllib.request.Request(os.environ["PINORY_HOST_URL"] + "/v1/call/" + method,
+                                     data=json.dumps(value).encode(), headers=headers)
+    with urllib.request.urlopen(request, timeout=15) as response:
+        return json.load(response)["result"]
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
@@ -76,6 +87,16 @@ class Handler(BaseHTTPRequestHandler):
         value = json.loads(body or b"{}")
         if self.path == "/calculate":
             self.reply({"totalCents": value["quantity"] * value["unitPriceCents"]})
+        elif self.path == "/background/register":
+            call_host("background.schedule", {"serviceId": "refresh", "planId": "sample",
+                      "dueAt": int(time.time() * 1000), "payload": {}},
+                      self.headers.get("X-Pinory-Context"))
+            self.reply({})
+        elif self.path == "/background/run":
+            # The host wakes this callback; no polling thread stays resident.
+            (data / "latest-run.json").write_text(json.dumps({"executionId": value["executionId"],
+                                                        "updatedAt": int(time.time() * 1000)}))
+            self.reply({"nextRunAt": int(time.time() * 1000) + 300_000})
         else:
             self.reply({"error": "Not found"}, 404)
 

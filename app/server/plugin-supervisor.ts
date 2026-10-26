@@ -32,6 +32,7 @@ type LoadedProjectService = {
   stopping?: boolean;
   idle?: boolean;
   fingerprint?: string;
+  http?: { apiId: string; handler: string; backend: boolean };
 };
 
 declare global {
@@ -182,7 +183,8 @@ async function reconcileProjectServices(projectDir: string, reason: ProjectPlugi
       }
       expected.add(projectServiceKey(projectDir, manifest.id, serviceId, resource.kind));
       await startProjectService({ projectDir, extensionKind: resource.kind, pluginId: manifest.id, pluginName: manifest.name,
-        pluginPath: resource.path, serviceId, service, recheckIdle: reason === "reload" });
+        pluginPath: resource.path, serviceId, service, recheckIdle: reason === "reload",
+        http: service.api ? { apiId: service.api, handler: manifest.serverApis[service.api]!.handler, backend: Boolean(manifest.serverApis[service.api]!.process) } : undefined });
     }
   }
 
@@ -205,6 +207,7 @@ async function startProjectService(options: {
   serviceId: string;
   service: UiExtensionProjectService;
   recheckIdle?: boolean;
+  http?: LoadedProjectService["http"];
 }): Promise<void> {
   const key = projectServiceKey(options.projectDir, options.pluginId, options.serviceId, options.extensionKind);
   const registry = projectServiceRegistry();
@@ -231,7 +234,8 @@ async function startProjectService(options: {
     pluginPath: existsSync(options.pluginPath) && statSync(options.pluginPath).isDirectory() ? resolve(options.pluginPath) : dirname(resolve(options.pluginPath)),
     network: options.service.network,
     stopName: options.service.stop,
-    fingerprint
+    fingerprint,
+    http: options.http
   };
   registry.set(key, loaded);
   queueProjectServiceStart(loaded, options.service.start, options.projectDir);
@@ -286,7 +290,7 @@ async function runProjectServiceStart(
   assertProjectPluginServiceExecutionAllowed(projectDir, service.pluginId, service.serviceId);
   const authorization = await authorizeProjectServiceStart(service.pluginId, service.serviceId, projectDir, service.network, service.pluginName, service.extensionKind);
   const backend = authorization.result.snapshot.effectiveConstraints.runner;
-  if (backend && backend !== "local" && backend !== "restricted-local") {
+  if (!service.http && backend && backend !== "local" && backend !== "restricted-local") {
     service.worker ??= await createExtensionServiceWorker({ extensionKind: service.extensionKind,
       projectDir, pluginId: service.pluginId, serviceId: service.serviceId,
       entryPath: service.entryPath, pluginPath: service.pluginPath ?? dirname(service.entryPath),
@@ -309,6 +313,7 @@ async function runProjectServiceStart(
   service.worker ??= await createExtensionModuleService({ projectDir, packagePath: service.pluginPath ?? dirname(service.entryPath),
     extensionId: service.pluginId, extensionKind: service.extensionKind, entry: service.entryPath,
     startName, stopName: service.stopName, serviceId: service.serviceId,
+    http: service.http,
     context: { projectDir, background: true, constraints: authorization.result.snapshot.effectiveConstraints,
       chain: [...authorization.request.principal.chain, { kind: service.extensionKind, id: service.pluginId, label: service.pluginName }] } });
   observeWorkerExit(service, projectDir);

@@ -127,6 +127,9 @@ const rpc = new WorkerRpc(messageTransport?.input ?? process.stdin, output, asyn
   if (method === "extension.releaseIdleBackends") { await moduleRuntime?.releaseIdleBackends(); return; }
   if (method === "extension.service.start") { if (!moduleRuntime) throw new Error("Module worker not initialized"); return await moduleRuntime.startService(value); }
   if (method === "extension.service.stop") { await moduleRuntime?.stopService(value.id, value.reason); return; }
+  if (method === "extension.socket.open") { if (!moduleRuntime) throw new Error("Module worker not initialized"); return await moduleRuntime.openSocket(value.id, value.headers, signal); }
+  if (method === "extension.socket.read") { if (!moduleRuntime) throw new Error("Module worker not initialized"); return await moduleRuntime.socketRead(value.id); }
+  if (method === "extension.socket.write") { if (!moduleRuntime) throw new Error("Module worker not initialized"); return await moduleRuntime.socketWrite(value.id, value.data); }
   if (method === "extension.start" || method === "extension.stop") {
     if (method === "extension.stop") { closing = true; await initializing?.catch(() => {}); }
     else if (closing) throw new Error("Worker is stopping");

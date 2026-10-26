@@ -53,6 +53,16 @@ test("generic packaging supports root HTML, Node builtins, import-only dependenc
   await assert.rejects(packageApp(source, join(source, "build")), /overlap/);
 });
 
+test("HTTP process services retain API references when packaged without Node service entries", async () => {
+  const source = join(sandbox, "http-source"), output = join(sandbox, "http-built");
+  cpSync(join(root, "docs/examples/http-process-app"), source, { recursive: true });
+  await packageApp(source, output, { skipUiBuild: true });
+  const manifest = JSON.parse(readFileSync(join(output, "app.json"), "utf8"));
+  assert.deepEqual(manifest.projectServices.refresh, { api: "business", mode: "scheduled", start: "/background/register", run: "/background/run" });
+  assert.ok(existsSync(join(output, "backend.py")));
+  assert.equal(existsSync(join(output, "runtime-dist")), false);
+});
+
 test("both real App packages discover and execute independently in global and project installations", async () => {
   const project = join(sandbox, "project"); mkdirSync(project);
   const packages = new Map();

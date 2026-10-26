@@ -1,41 +1,54 @@
-# Pinory documentation
+# Pinory 文档
 
-This directory contains the public product and extension contracts. Implementation notes, measurements, and unfinished design work belong in `reports/`.
+这里说明产品用法和 App、插件的公开接入约定。开发计划、审计过程与实测记录放在 `reports/`，不作为接入规范。
 
-## Start here
+## 使用 Pinory
 
-| Topic | Document |
+| 要做什么 | 阅读 |
 | --- | --- |
-| App and plugin contract, scopes, Pi integration, UI and lifecycle | [extension-contract.md](extension-contract.md) |
-| App installation, manifest, UI bridge, settings and backend APIs | [apps.md](apps.md) |
-| Language-neutral managed HTTP backends, Host API v1 and generic MCP adapter | [extension-backends.md](extension-backends.md) |
-| Agent control of App UI: connections, discovery and checks | [apps.md — UI connections](apps.md#连接就绪与工具发现), [UI tools](apps.md#agent-操作界面) and [verification](apps.md#ui-工具验收与排查) |
-| App page and backend host APIs: layout, navigation, files, reminders and Agent | [app-platform.md](app-platform.md) |
-| Plugin installation, enablement, configuration and lifecycle | [plugin-management.md](plugin-management.md) |
-| Extension data layers and private data paths | [plugin-data-scopes.md](plugin-data-scopes.md) |
-| Permissions, directory boundary and isolation | [security.md](security.md) |
-| Shared originals, project Agent collaboration and costs | [collaboration.md](collaboration.md) |
-| Pi runtime, tools and extension lifecycle | [pi-runtime.md](pi-runtime.md) and [capability-loading.md](capability-loading.md) |
-| Startup and local runtime | [startup-runtime.md](startup-runtime.md) |
-| Installation/data directories, portable languages and private dependencies | [directories.md](directories.md) and [runtime-environments.md](runtime-environments.md) |
-| iPhone / iPad Home Screen app | [iphone.md](iphone.md) |
-| Android Home Screen app | [android.md](android.md) |
-| Projects, sessions, chat flow and models | [projects.md](projects.md), [sessions.md](sessions.md), [chat-flow.md](chat-flow.md), [models.md](models.md) |
-| Skills, prompts, themes and MCP | [resources.md](resources.md), [prompts.md](prompts.md), [mcp.md](mcp.md) |
-| Tasks and memory apps | [tasks.md](tasks.md), [memory.md](memory.md) |
+| 安装、启动与部署 | [项目说明](../README.md)、[启动与运行](startup-runtime.md)、[Docker](docker.md) |
+| 在手机主屏幕使用 | [iPhone / iPad](iphone.md)、[Android](android.md) |
+| 管理项目与文件入口 | [项目](projects.md) |
+| 聊天、附件、历史与总结 | [聊天流程](chat-flow.md)、[会话](sessions.md) |
+| 配置模型与输入预算 | [模型配置](model-configuration.md)、[模型与媒体接口参考](models.md) |
+| 理解 Token 和缓存 | [提示词缓存](prompt-caching.md)、[模型配置](model-configuration.md) |
+| 配置角色、规则和 Skill | [提示词](prompts.md)、[资源](resources.md)、[能力加载](capability-loading.md) |
+| 安装和使用扩展 | [插件管理](plugin-management.md)、[App](apps.md) |
+| 设置权限与保护凭据 | [安全](security.md)、[凭据](secrets.md) |
+| 共享原文件与多个 Agent 合作 | [共享与合作](collaboration.md) |
+| 使用任务、记忆和知识库 | [任务](tasks.md)、[记忆](memory.md)、[知识库](knowledge.md) |
+| 使用浏览器自动化 | [浏览器](browser.md) |
 
-## Extension reading order
+## 开发 App 或插件
 
-1. Read [extension-contract.md](extension-contract.md) for the shared architecture.
-2. Read [apps.md](apps.md) or [plugin-management.md](plugin-management.md) for the resource kind you are building.
-   For App work, also read [app-platform.md](app-platform.md) before choosing whether to implement a host feature yourself.
-   If the Agent must operate the visible UI, also read [UI connections and discovery](apps.md#连接就绪与工具发现) and [UI tool verification](apps.md#ui-工具验收与排查). HTTP business APIs and backend MCP tools do not automatically expose page tools; UI operations require the page to declare the tools capability and implement tool discovery and call handlers.
-   For a new App, start from the [standalone notes example](examples/notes-app/README.md). Follow the [package dependency rules](apps.md#独立包与依赖) and [installed-package verification](apps.md#安装后的验证). The same release package can be installed separately at scopes allowed by its manifest without changing imports. Each installation's visibility and data scope limits follow its actual directory; a project installation stays local to that project. Packages must carry their dependencies and must not import host source files.
-3. Read [plugin-data-scopes.md](plugin-data-scopes.md) and [security.md](security.md) before implementing file, network, or process operations.
-   For language selection and dependency preparation, read [runtime-environments.md](runtime-environments.md) and the [Python/native App example](examples/polyglot-app/README.md).
-4. Read [pi-runtime.md](pi-runtime.md) and [capability-loading.md](capability-loading.md) for Pi tool registration and loading behavior.
+按下面顺序阅读，避免把业务数据、Agent 工具连接与后台工作混在一起：
 
-The public contract must describe observable behavior and supported integration points. Do not use it to document temporary migration shims or internal experiments.
+1. [扩展总约定](extension-contract.md)：安装层级、项目身份、依赖与生命周期。
+2. [App 接入](apps.md)或[插件接入](plugin-management.md)，以及[通用接口](app-platform.md)和[配置表单与自定义面板](configuration-panels.md)。App 自身的数据操作走业务 HTTP；需要 Agent 调用时才建立 MCP；页面与宿主通过 UI 桥交互。
+3. [数据作用域](plugin-data-scopes.md)、[安全](security.md)、[后台工作](extension-background.md)：分层数据、授权、定时执行、持续监听和资源回收。
+4. [跨语言后端与 Host API](extension-backends.md)、[运行环境](runtime-environments.md)、[MCP](mcp.md)。接入 Pi 原生扩展和工具时再读 [Pi 运行时](pi-runtime.md)与[能力加载](capability-loading.md)。
 
+业务 HTTP 和后台 MCP 不会自动暴露页面操作。Agent 要操作可见界面，还需实现 [UI 工具声明、发现和调用](apps.md#agent-操作界面)，并完成 [UI 工具验收](apps.md#ui-工具验收与排查)。
 
-App 和插件的定时工作、持续监听、项目身份及资源回收统一遵循[后台工作](extension-background.md)。页面保活与 MCP 协作连接分别管理。
+发布包必须独立携带依赖，不能导入宿主源码。同一个包按清单允许的范围安装，无需修改导入路径；项目安装只对该项目可见。发布前按[安装后的验证](apps.md#安装后的验证)检查实际安装包。
+
+| 示例 | 适用场景 |
+| --- | --- |
+| [便笺 App](examples/notes-app/README.md) | Node 后端、业务 HTTP、页面工具与文件接收 |
+| [HTTP 进程 App](examples/http-process-app/README.md) | 独立业务进程、通用 MCP 适配器和 Host API |
+| [跨语言 App](examples/polyglot-app/README.md) | Python、原生可执行文件与运行环境准备 |
+| [定时插件](examples/scheduled-plugin/README.md) | 宿主登记计划、按时唤醒和回收 |
+| [定时 Agent 插件](examples/scheduled-agent-plugin/README.md) | 用项目身份发起 Agent 工作 |
+
+[Host API v1 OpenAPI](schemas/host-api-v1.openapi.json)是业务后端反向调用宿主的机器可读接口，不是 Pinory 全部管理 HTTP API 的清单。
+
+## 维护实现
+
+| 范围 | 阅读 |
+| --- | --- |
+| 安装目录、数据目录和运行环境 | [目录](directories.md)、[运行环境](runtime-environments.md)、[启动](startup-runtime.md) |
+| Pi 原生能力与宿主责任 | [Pi 运行时](pi-runtime.md)、[外部资源接入边界](compatibility.md) |
+| 模型选择、路由和媒体能力 | [模型路由](model-routing.md)、[模型与媒体接口参考](models.md) |
+| 消息事件与上下文 | [聊天流程](chat-flow.md)、[会话](sessions.md)、[提示词缓存](prompt-caching.md) |
+
+修改接口时同步更新对应规范、示例和 OpenAPI。运行 `node scripts/check-docs.mjs` 可检查本地文档链接、JSON 示例和 Host API 方法清单；行为正确性仍需相应测试。

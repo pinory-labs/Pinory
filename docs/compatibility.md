@@ -1,141 +1,35 @@
-# 行为差异
+# 外部资源接入与 Pi 行为边界
 
-本文档记录 Pinory 对底层默认行为做过包装、限制或改造的地方。用户使用时以 Pinory 行为为准。
+Pinory 复用 Pi 的会话、工具执行、资源加载和模型适配，同时管理 Web、扩展启停、项目权限和后台工作。这里列出接入外部资源时需要注意的边界；具体接口以各主题规范为准。
 
-## 插件加载
+## 外部插件与 Skill
 
-底层默认行为可能会扫描 extensions 目录并加载插件。
+运行时读取 `plugin.json`，不直接执行其它产品的插件清单。导入 OpenClaw 资源时可将 `openclaw.plugin.json` 转为 Pinory 清单，复制完整包目录，并转换支持的静态字段：身份、说明、版本、`skills`、`configSchema`、`uiHints`、`mcp.servers` 与 `contracts`。
 
-Pinory 行为：
+这不是 OpenClaw 运行时兼容：入口、Provider 自动注册、install/onboarding/doctor、channel runtime 和 hook relay 不会因此运行。`contracts` 是静态能力资料，不会自动创建模型执行器；模型仍由 Pinory 模型设置管理。运行入口需按 [Pi 扩展接口](pi-runtime.md)或[MCP](mcp.md)接入。
 
-```text
-目录存在不等于加载
-启用清单存在才加载
-```
+普通 Skill 从系统资源、全局 `.pi/skills` 与项目 `.pi/skills` 加载；外部 workspace 的根 `skills` 目录需在导入时放到规范目录，不增加另一条运行时扫描路径。插件附带 Skill 由清单 `skills` 声明，插件启用后参与发现。完整规则见[资源](resources.md)与[插件管理](plugin-management.md)。
 
-目的：禁用插件时不 import、不进内存、不注册工具。
+## 安装不等于启用
 
-## 插件配置 Manifest
+目录存在只表示已安装，启用清单决定是否进入当前项目运行环境。停用时不导入入口、不启动 MCP、不注册该扩展工具。配置按系统默认、全局默认、项目覆盖读取，设置页只编辑当前项目差异；后台另需开启后台运行。安装位置不自动扩大数据或权限，见[扩展总约定](extension-contract.md)、[数据层](plugin-data-scopes.md)和[后台工作](extension-background.md)。
 
-Pinory 运行时只读取 `plugin.json`。OpenClaw 包须先经安装或导入转换，不能以 `openclaw.plugin.json` 直接进入运行时。
+原生 Pi 的 `settings.extensions` 不作为 Pinory 受管插件的启停入口。插件使用 `plugins.entries.<id>`，App 使用 `apps.entries.<id>`，不把内置安装路径写入用户配置来代替身份。
 
-兼容范围：
+## MCP 与工具发现
 
-```text
-id/name/description/version
-skills
-configSchema
-uiHints
-mcp.servers
-contracts
-```
+宿主管理懒连接、工具清单缓存、权限、所有权与回收，不加载会在会话启动时连接全部 server 的另一套管理器。静态声明或有效缓存可直接注册工具；缺少 schema 时定向发现，执行时按需连接。App 的协议要求和插件可接入版本不同，完整规则及工具限定名见 [MCP](mcp.md)，不要从旧对话中的名称推断当前工具。
 
-普通 Skill 和插件附带 Skill 是两条通道：
+## 项目规则与会话
 
-- 普通 Skill 只按 Pinory 目录规则加载：`resources\skills`、`userdata\.pi\skills`、`<cwd>\.pi\skills`。
-- 插件附带 Skill 由 manifest 的 `skills` 字段声明，插件启用后才进入运行环境。
+Pinory 使用系统规则、全局 `.pi` 和项目 `.pi` 的规则文件；不自动扫描项目根 `AGENTS.md`。`AGENTS.md` 规则合并、`SYSTEM.md` 替换与 `APPEND_SYSTEM.md` 追加的精确语义见[提示词](prompts.md)。项目助手名称从项目记录注入，无需写进规则文件。
 
-OpenClaw 常见的 `<workspace>\skills` 不作为 Pinory 运行时扫描目录。需要兼容时，只能在安装或导入阶段迁移到 `<cwd>\.pi\skills`，不能让运行时直接扫描项目根目录的 `skills`。
+用户数据根为 `PINORY_HOME`，默认安装目录下 `userdata`，可以显式改到其它位置；全局配置根为其 `.pi`。不从当前工作目录猜另一份全局数据，详见[目录](directories.md)。
 
-当前导入工具支持把 OpenClaw 插件目录和 OpenClaw workspace Skill 目录迁移到 Pinory 目录规则：
+Web、渠道和后台 Agent 使用同一项目会话核心、模型适配和权限。渠道回调必须绑定原项目，不读取 Web 当前项目或模型选择。渠道协议、登录、收发消息属于对应插件，宿主不提供通用 OpenClaw channel runtime。会话树、总结标记和外部追加同步见[会话](sessions.md)。
 
-```text
-openclaw.plugin.json -> plugin.json
-<workspace>\skills\<skill-name> -> <cwd>\.pi\skills\<skill-name>
-```
+## 宿主接口与浏览器
 
-迁移时会复制完整目录。插件附带 Skill 仍由 manifest 的 `skills` 字段声明，普通 Skill 仍只按 Pinory 的 Skill 目录加载。
+受管入口使用注入的 `pinory`；独立包需要 helper 时把公开 SDK 纳入自身构建，不能跨安装目录导入宿主源码。配置面板、辅助面板和主 App UI 的上下文不同，见[配置面板](configuration-panels.md)与[通用接口](app-platform.md)。环境变量使用 `PINORY_*`，宿主配置使用 `pinory` 命名空间，认证 Cookie 为 `pinory_auth`。
 
-OpenClaw manifest 的 `contracts` 会迁移为 Pinory `plugin.json.contracts`。这只是静态能力声明，例如 `embeddingProviders`、`imageGenerationProviders`、`videoGenerationProviders`、`textToSpeechProviders`、`speechToTextProviders`，便于插件管理和后续工具选择；不会自动运行 OpenClaw provider runtime。
-
-不兼容范围：
-
-```text
-OpenClaw runtime entrypoint
-OpenClaw provider runtime 自动注册
-OpenClaw install/onboarding/doctor 机制
-OpenClaw channel MCP
-OpenClaw hook relay
-```
-
-Pinory 的模型供应商统一走模型设置和 `models.json`；插件使用 Pi 原生 `ExtensionAPI` hook，宿主不提供通用 OpenClaw hook relay。静态 `plugin.json.runtimeEntries` 可声明 Pinory 插件入口，读取清单不执行入口代码。
-
-## Channel
-
-当前方向：Web 前端独立于 core，通过 HTTP/API 接入 core。channel 是项目级外部消息入口能力，例如微信、飞书、HTTP webhook。
-
-Pinory 不提供完整 OpenClaw channel runtime，也不做通用 hook relay。channel 平台逻辑由 `pi-channels` 这类插件实现；内部只保留项目会话回复和任务通知需要的共享桥。channel 回复必须走对应项目的会话运行路径，提示词、Skill、插件、MCP、目录限制和 Web 项目会话一致，不能依赖 Web 当前选中的项目。更细边界见 `plugin-management.md`。
-
-配置保存路径采用 OpenClaw 风格：
-
-```text
-plugins.entries.<plugin-id>.enabled
-plugins.entries.<plugin-id>.config
-```
-
-Pinory 管理的系统、全局、项目插件只使用 `plugins.entries` 保存启用状态和配置。`settings.extensions` 不再作为插件加载入口；系统插件来自 `resources\extensions`，不会以绝对路径写入用户或项目 `settings.json`。
-
-现有 `plugins.entries` 契约继续保留。配置值按 Pinory 的三层差异语义保存：系统默认来自 manifest，全局和项目只保存覆盖差异。
-
-MCP 采用 OpenClaw 风格的 `mcp.servers` 声明，但运行时由 Pinory 接管。停用插件时不启动进程、不连接 HTTP/SSE、不列工具、不注册工具。启用插件并重载会话后，只根据缓存注册工具；真正调用 MCP 工具时才连接 MCP server。连接默认空闲 3 分钟关闭，会话销毁或重载时立即关闭。当前支持 `stdio`、`sse`、`streamable-http`，工具名格式为 `mcp__<plugin-id>__<server-name>__<tool-name>`。
-
-## AGENTS.md
-
-底层默认行为可能读取项目根目录 `AGENTS.md` 并包装成项目上下文。
-
-Pinory 行为：
-
-```text
-忽略项目根 AGENTS.md
-读取 userdata\.pi\AGENTS.md
-读取 <cwd>\.pi\AGENTS.md
-作为普通追加提示注入
-```
-
-目的：减少冗长包装，保持提示词清爽。
-
-## 项目助手名称
-
-Pinory 不把项目助手名称写入规则文件。
-
-运行时单独追加：
-
-```text
-你的名字是：<项目助手名>。
-```
-
-目的：改名只改 Pinory 项目列表，不污染项目规则。
-
-## 数据目录
-
-Pinory 便携版把用户全局数据固定到：
-
-```text
-userdata\.pi
-```
-
-目的：程序可迁移，用户数据集中备份。
-
-## 会话总结标记
-
-Pinory 从原始 session entry 生成总结标记。
-
-标记显示在对应 compaction entry 的时间线位置，不在底部额外显示。
-
-## 运行通道
-
-Pinory 只保留一套当前会话运行通道，不保留隐藏全局 client。
-
-目的：避免消息流、分叉、总结、模型切换走不同实现导致行为不一致。
-
-## 宿主接入
-
-环境变量使用 `PINORY_*`，宿主配置使用 `pinory` 命名空间，认证 Cookie 使用 `pinory_auth`。
-插件使用注入的 `pinory` 接入唯一宿主契约；需要独立入口 helper 时，将 `resources/extension-runtime/pinory-host.ts` 的实现纳入本包构建，不能在安装后跨目录导入宿主源码。配置面板上下文使用 `__PINORY_PANEL_CONTEXT__`。
-应用和插件的声明、设置及生命周期分别管理，共用基础设施。启动和配置读取不执行历史品牌或旧配置格式迁移。
-
-## 浏览器核心升级契约
-
-保留 58 个 schema、旧限定名、账号/Profile、参数集、32 位十六进制 runId 和原 `distributionResults`/finish-order 结果契约。微店业务 workflow 和脚本不改；只修复已审阅的登录 workflow hash 引用。Windows 原无头后端继续使用，Linux 显式有头会话按 Pinory Browser Display 使用 Xvnc/noVNC；不能把打开面板当作切换执行模式，也不能用另一份 Profile 伪装接管。
-
-fingerprint-chromium 固定为官方 150.0.7871.186，下载校验对应平台 SHA-256；Chrome 仍可配置。升级在没有活动浏览器使用安装目录时激活并保留旧程序；回退不删除 Profile，不重新执行已写入订单。实际平台验证与限制见 `reports/browser-core-service-implementation-2026-10-06.md` 和 [browser.md](browser.md)。
+浏览器工具与 Workflow 属于浏览器插件，运行时、会话与显示租约属于宿主平台。Host API 调用门面与插件 MCP 使用同一执行边界；接口、Profile 所有权和资源清理以[浏览器规范](browser.md)为准，不在此维护特定站点工作流或历史升级清单。

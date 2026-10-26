@@ -1,11 +1,12 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Duplex } from "node:stream";
 import { agentDir } from "../core/paths.ts";
 import { resolveExecutionContext } from "../core/execution-policy.ts";
 import { readProjectRuntimeSettings } from "../core/project-settings.ts";
 import { resolveExtensionRuntimeEntry } from "../core/extension-assets.ts";
 import { currentSecurityContext, withSecurityContext, type SecurityExecutionContext } from "../core/security/context.ts";
 import type { ExtensionDataScope } from "../shared/extension-scope.ts";
-import { callExtensionModuleJson, forwardExtensionHttp, disposeExtensionModules } from "../core/extension-module-host.ts";
+import { callExtensionModuleJson, forwardExtensionHttp, forwardExtensionWebSocket, disposeExtensionModules } from "../core/extension-module-host.ts";
 import { discoverExtensionResources, extensionUnavailableError } from "../core/extension-discovery.ts";
 import type { JsonValue } from "../core/types.ts";
 
@@ -67,6 +68,21 @@ export async function callExtensionHttpApi(options: {
 }
 
 /** Identity/constraint propagation is separate from authorizing a host capability. */
+export async function callExtensionWebSocketApi(options: {
+  projectDir: string; extensionId: string; apiId: string; extensionKind: "app" | "plugin";
+  request: IncomingMessage; socket: Duplex; head: Buffer; businessPath: string; url: URL; signal?: AbortSignal;
+  boundary?: { dataScopes?: ExtensionDataScope[] };
+}): Promise<void> {
+  const binding = findExtensionServerApi(options.projectDir, options.extensionId, options.apiId, options.extensionKind);
+  if (binding.api.transport !== "http" || !binding.api.process && !binding.api.websocket) throw new Error("Business API has no WebSocket entry");
+  const execution = serverApiExecutionContext(options, binding, options.extensionKind);
+  await withSecurityContext(execution, () => forwardExtensionWebSocket({ projectDir: options.projectDir, extensionId: options.extensionId,
+    extensionKind: options.extensionKind, packagePath: binding.packagePath, entry: binding.entryPath, handler: binding.api.websocket ?? "",
+    apiId: options.apiId, mode: "websocket", backend: Boolean(binding.api.process), context: execution,
+    boundary: { dataScopes: options.boundary?.dataScopes ?? binding.dataScopes } }, options.request, options.socket, options.head,
+    new URL(options.businessPath + options.url.search, "http://pinory.business")));
+}
+
 function serverApiExecutionContext(options: {
   projectDir: string; extensionId: string; signal?: AbortSignal;
   boundary?: { dataScopes?: ExtensionDataScope[] };

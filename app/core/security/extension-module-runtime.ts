@@ -1,22 +1,27 @@
-import { createServer, type Server, type RequestListener, type ServerResponse } from "node:http";
+import { createServer, type Server, type RequestListener, type ServerResponse, type IncomingHttpHeaders } from "node:http";
 import { Readable } from "node:stream";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { AsyncResource } from "node:async_hooks";
 import { withSecurityContext, type SecurityExecutionContext } from "./context.ts";
 import type { PinoryHostApi } from "../extension-host-api.ts";
 import type { WorkerRpc } from "./worker-rpc.ts";
 import type { createExtensionProcessRuntime } from "./extension-process-runtime.ts";
 import type { WorkerExtensionApiContext } from "./extension-worker-api.ts";
 import { withWorkerHostApi } from "./extension-worker-context.ts";
+import { openBusinessSocket, socketChunks } from "./extension-socket.ts";
+import { readServiceResponse } from "./extension-service-response.ts";
 
 /** Native HTTP objects and Web streams stay in the disposable package worker. */
 export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir: string; pluginPath: string; pluginId: string; extensionKind: string }, api: PinoryHostApi,
   apiForRequest: (id: string, binding?: WorkerExtensionApiContext) => PinoryHostApi = () => api, releaseApi: (id: string) => void = () => {}) {
   const modules = new Map<string, Promise<Record<string, unknown>>>();
-  const services = new Map<string, { entry: string; stopName?: string; serviceId: string; context: SecurityExecutionContext; controller: AbortController; ready: Promise<void>; stopping?: Promise<void> }>();
-  const pending = new Map<string, { mode: "mcp" | "json" | "http"; entry: string; handler: string; context: SecurityExecutionContext; apiId?: string; backend?: boolean; url?: string; binding?: WorkerExtensionApiContext; api?: PinoryHostApi }>();
+  type HttpService = { apiId: string; handler: string; backend: boolean };
+  const services = new Map<string, { entry: string; stopName?: string; serviceId: string; context: SecurityExecutionContext; controller: AbortController; ready: Promise<void>; stopping?: Promise<void>; http?: HttpService; releaseBackend?: () => void }>();
+  const pending = new Map<string, { mode: "mcp" | "json" | "http" | "websocket"; entry: string; handler: string; context: SecurityExecutionContext; apiId?: string; backend?: boolean; url?: string; binding?: WorkerExtensionApiContext; api?: PinoryHostApi }>();
   let backends: ReturnType<typeof createExtensionProcessRuntime> | undefined;
   const activeRequests = new Map<string, AbortController>();
+  const sockets = new Map<string, ReturnType<typeof socketChunks>>();
   const responseReaders = new Map<string, { reader: ReadableStreamDefaultReader<Uint8Array>; pending: Buffer }>();
   let server: Server | undefined;
   let listening: Promise<string> | undefined;
@@ -34,6 +39,10 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
     let module = modules.get(entry);
     if (!module) { module = import(pathToFileURL(entry).href).catch(error => { modules.delete(entry); throw error; }); modules.set(entry, module); }
     return module;
+  };
+  const ensureBackends = async () => {
+    if (!backends) { const { createExtensionProcessRuntime } = await import("./extension-process-runtime.ts"); backends ??= createExtensionProcessRuntime(rpc, api); }
+    return backends;
   };
   const handleRequest: RequestListener = (request, response) => {
     const id = request.url?.slice(1) ?? "", operation = pending.get(id);
@@ -91,6 +100,26 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
     assertRunning();
     if (!listening) {
       const current = server = createServer(handleRequest);
+      current.on("upgrade", (request, socket, head) => {
+        const id = request.url?.slice(1) ?? "", operation = pending.get(id);
+        if (!operation || operation.mode !== "websocket") { socket.destroy(); return; }
+        pending.delete(id);
+        const cancellation = activeRequests.get(id)!;
+        const abort = () => socket.destroy(); cancellation.signal.addEventListener("abort", abort, { once: true });
+        socket.once("close", () => cancellation.signal.removeEventListener("abort", abort));
+        const scopedApi = operation.api!;
+        void withWorkerHostApi(scopedApi, () => withSecurityContext({ ...operation.context, extensionCallId: id, signal: cancellation.signal }, async () => {
+          // EventEmitter listeners do not capture AsyncLocalStorage on registration.
+          // Bind this socket's dispatch so later protocol callbacks keep its owner.
+          socket.emit = AsyncResource.bind(socket.emit);
+          const handler = (await load(operation.entry))[operation.handler];
+          if (typeof handler !== "function") throw new Error("WebSocket handler export not found");
+          const url = new URL(operation.url!); request.url = url.pathname + url.search;
+          await handler({ body: {}, signal: cancellation.signal, context: { projectDir: operation.context.projectDir, packageDir: base.pluginPath,
+            extensionId: base.pluginId, extensionKind: base.extensionKind, agentDir: scopedApi.agentDir,
+            apiId: operation.apiId, pinory: scopedApi, request, socket, head, url } });
+        })).catch(() => socket.destroy());
+      });
       listening = new Promise<string>((resolve, reject) => {
         const failed = (error: Error) => { current.close(); reject(error); };
         current.once("error", failed);
@@ -114,8 +143,7 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
       // cause before an MCP client reduces a failed probe to a generic HTTP 500.
       const handler = await withWorkerHostApi(scopedApi, () => withSecurityContext({ ...operation.context, extensionCallId: id, signal }, async () => {
         if (operation.backend) {
-          if (!backends) { const { createExtensionProcessRuntime } = await import("./extension-process-runtime.ts"); backends ??= createExtensionProcessRuntime(rpc, api); }
-          await backends.prepare(operation.apiId!); return () => {};
+          await (await ensureBackends()).prepare(operation.apiId!); return () => {};
         }
         return (await load(normalizedOperation.entry))[operation.handler];
       }));
@@ -126,6 +154,36 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
       pending.set(id, normalizedOperation);
       } catch (error) { releaseApi(id); await rpc.call("module.complete", { id, failed: true }).catch(() => {}); throw error; }
     },
+    async openSocket(id: string, headers: IncomingHttpHeaders, signal: AbortSignal) {
+      assertRunning(); signal.throwIfAborted();
+      const operation = pending.get(id);
+      if (!operation || operation.mode !== "websocket") throw new Error("WebSocket request is unavailable");
+      const controller = new AbortController(); activeRequests.set(id, controller);
+      const abort = () => controller.abort(); signal.addEventListener("abort", abort, { once: true });
+      if (signal.aborted) abort();
+      let finished = false;
+      const finish = () => {
+        if (finished) return; finished = true; controller.abort(); activeRequests.delete(id); pending.delete(id);
+        signal.removeEventListener("abort", abort); releaseApi(id);
+        void rpc.call("module.complete", { id, failed: false }).catch(() => {});
+      };
+      try {
+        const opened = await withWorkerHostApi(operation.api!, () => withSecurityContext({ ...operation.context, extensionCallId: id, signal: controller.signal }, async () => {
+          if (operation.backend) {
+            pending.delete(id);
+            const url = new URL(operation.url!);
+            return await (await ensureBackends()).openSocket(operation.apiId!, url.pathname + url.search, headers, controller.signal);
+          }
+          return await openBusinessSocket(await ensureServer(), "/" + id, headers, controller.signal);
+        }));
+        if (controller.signal.aborted || stopped) { opened.socket.destroy(); throw new Error("WebSocket request cancelled"); }
+        sockets.set(id, socketChunks(opened.socket, opened.head));
+        opened.socket.once("close", finish);
+        return { headers: opened.headers };
+      } catch (error) { finish(); throw error; }
+    },
+    async socketRead(id: string) { const chunk = await sockets.get(id)?.read() ?? { done: true }; if (chunk.done) sockets.delete(id); return chunk; },
+    async socketWrite(id: string, data: string) { const stream = sockets.get(id); if (!stream) throw new Error("Business socket closed"); await stream.write(data); },
     /** Dispatch a request inside the extension process and return its Web response over RPC. */
     async request(id: string, input: { method: string; headers: Array<[string, string]>; hasBody?: boolean }, signal: AbortSignal) {
       assertRunning(); signal.throwIfAborted();
@@ -175,18 +233,25 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
     },
     async cancel(id: string) {
       activeRequests.get(id)?.abort();
+      sockets.get(id)?.close();
+      sockets.delete(id);
       const stream = responseReaders.get(id); responseReaders.delete(id); await stream?.reader.cancel().catch(() => {});
       activeRequests.delete(id);
     },
     async forget(id: string) { if (pending.delete(id)) { releaseApi(id); await rpc.call("module.complete", { id, failed: true }); } },
-    async startService(value: { id: string; entry: string; startName: string; stopName?: string; serviceId: string; context: SecurityExecutionContext }) {
+    async startService(value: { id: string; entry: string; startName: string; stopName?: string; serviceId: string; context: SecurityExecutionContext; http?: HttpService }) {
       assertRunning();
       if (services.has(value.id)) throw new Error("Service already started");
       const controller = new AbortController();
-      const service = { ...value, controller, ready: Promise.resolve() };
+      const service: NonNullable<ReturnType<typeof services.get>> = { ...value, controller, ready: Promise.resolve() };
       let idle = false;
       services.set(value.id, service);
       service.ready = withSecurityContext({ ...value.context, extensionCallId: value.id, signal: controller.signal }, async () => {
+          if (value.http) {
+            if (value.http.backend) service.releaseBackend = await (await ensureBackends()).retain(value.http.apiId);
+            const result = await this.invokeService(value, value.startName, { serviceId: value.serviceId }, controller.signal);
+            idle = result.idle === true; return;
+          }
           const fn = (await load(packageEntry(value.entry)))[value.startName];
           controller.signal.throwIfAborted();
           if (typeof fn !== "function") throw new Error(`Extension export not found: ${value.startName}`);
@@ -197,6 +262,16 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
       catch (error) { controller.abort(); throw error; }
       return idle ? { idle: true } : undefined;
     },
+    async invokeService(service: { id: string; entry: string; context: SecurityExecutionContext; http?: HttpService }, path: string, body: unknown, signal: AbortSignal) {
+      if (service.http!.backend) return await (await ensureBackends()).invoke(service.http!.apiId, path, body, signal);
+      const url = new URL(path, "http://pinory.business");
+      pending.set(service.id, { mode: "http", entry: packageEntry(service.entry), handler: service.http!.handler,
+        context: service.context, apiId: service.http!.apiId, url: url.href, api });
+      // Existing listeners remain usable by stop handlers during runtime shutdown.
+      try { return await readServiceResponse(await fetch(`${await (listening ?? ensureServer())}/${service.id}`, { method: "POST",
+        headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal, redirect: "manual" })); }
+      finally { pending.delete(service.id); }
+    },
     async stopService(id: string, reason: string) {
       const service = services.get(id); if (!service) return;
       // Abort startup work immediately, then wait for it to settle before stopping.
@@ -206,6 +281,11 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
         await service.ready.catch(() => {});
         await withSecurityContext({ ...service.context, extensionCallId: id }, async () => {
         if (!service.stopName) throw new Error("Project service has no stop handler");
+        if (service.http) {
+          try { await this.invokeService({ ...service, id }, service.stopName, { serviceId: service.serviceId, reason }, new AbortController().signal); }
+          finally { service.releaseBackend?.(); }
+          return;
+        }
         const fn = (await load(packageEntry(service.entry)))[service.stopName];
         if (typeof fn !== "function") throw new Error(`Extension stop export not found: ${service.stopName}`);
         await fn({ cwd: base.projectDir, projectDir: base.projectDir, extensionId: base.pluginId, extensionKind: base.extensionKind, serviceId: service.serviceId, reason, pinory: api });
@@ -221,9 +301,10 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
         for (const service of services.values()) service.controller.abort();
         await Promise.allSettled([...services.keys()].map(id => this.stopService(id, "reload")));
         services.clear(); pending.clear();
-        await backends?.stop();
         for (const controller of activeRequests.values()) controller.abort();
+        for (const stream of sockets.values()) stream.close(); sockets.clear();
         activeRequests.clear();
+        await backends?.stop();
         for (const stream of responseReaders.values()) await stream.reader.cancel().catch(() => {});
         responseReaders.clear();
         await listening?.catch(() => {});

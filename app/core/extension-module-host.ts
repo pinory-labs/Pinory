@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { type IncomingMessage, type ServerResponse } from "node:http";
+import type { Duplex } from "node:stream";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -30,7 +31,7 @@ const moduleIdleMs = 60_000;
 const maxIdleModules = 8;
 const locks = new Map<string, Promise<void>>();
 const reloadContext = new AsyncLocalStorage<string>();
-export type ModuleOperation = { projectDir: string; packagePath: string; extensionId: string; extensionKind: ExtensionKind; entry: string; handler: string; mode: "mcp" | "json" | "http"; apiId?: string; backend?: boolean; sharedBackground?: boolean; context: SecurityExecutionContext; boundary?: { dataScopes?: Array<"project" | "global" | "system"> }; onResourcesChanged?: () => Promise<void> };
+export type ModuleOperation = { projectDir: string; packagePath: string; extensionId: string; extensionKind: ExtensionKind; entry: string; handler: string; mode: "mcp" | "json" | "http" | "websocket"; apiId?: string; backend?: boolean; sharedBackground?: boolean; context: SecurityExecutionContext; boundary?: { dataScopes?: Array<"project" | "global" | "system"> }; onResourcesChanged?: () => Promise<void> };
 
 const ownerKey = (projectDir: string, path: string) => JSON.stringify([pathKey(projectDir), pathKey(path)]);
 const owners = (slot: Slot) => slot.sharedBackground ? 0 : moduleOwners.get(ownerKey(slot.projectDir, slot.path)) ?? 0;
@@ -298,9 +299,10 @@ async function prepare(operation: ModuleOperation, url: string, streaming: boole
 export async function createExtensionModuleService(options: {
   projectDir: string; packagePath: string; extensionId: string; extensionKind: ExtensionKind;
   entry: string; startName: string; stopName?: string; serviceId: string; context: SecurityExecutionContext;
+  http?: { apiId: string; handler: string; backend: boolean };
 }): Promise<ExtensionServiceWorker> {
   await waitForRetirement(options.projectDir, options.packagePath);
-  const slot = runtime({ ...options, handler: "", mode: "json" });
+  const slot = runtime({ ...options, handler: options.http?.handler ?? "", mode: options.http ? "http" : "json", backend: options.http?.backend });
   slot.preparing++;
   let worker: ExtensionServiceWorker;
   try { worker = await slot.worker; } finally { slot.preparing--; scheduleIdle(slot); }
@@ -317,7 +319,7 @@ export async function createExtensionModuleService(options: {
       if (!started) {
         releaseWorker = worker.retain?.();
         started = worker.rpc.call("extension.service.start", { entry: packageRelativeEntry(options.packagePath, options.entry), startName: options.startName,
-          stopName: options.stopName, serviceId: options.serviceId, context, id }).catch(error => { slot.services.delete(id); releaseWorker?.(); releaseWorker = undefined; scheduleIdle(slot); throw error; });
+          stopName: options.stopName, serviceId: options.serviceId, context, id, http: options.http }).catch(error => { slot.services.delete(id); releaseWorker?.(); releaseWorker = undefined; scheduleIdle(slot); throw error; });
       }
       return await started as { idle?: boolean } | undefined;
     },
@@ -394,6 +396,40 @@ export async function forwardExtensionHttp(operation: ModuleOperation, request: 
   } catch (error) {
     if (response.headersSent && !response.destroyed) response.destroy(error instanceof Error ? error : undefined);
     throw error;
+  }
+}
+
+/** A bounded byte tunnel keeps private ports inside the selected Runner. */
+export async function forwardExtensionWebSocket(operation: ModuleOperation, request: IncomingMessage, socket: Duplex, head: Buffer, url: URL): Promise<void> {
+  const controller = new AbortController();
+  const closed = () => controller.abort(); socket.once("close", closed); socket.on("error", closed);
+  const signal = operation.context.signal ? AbortSignal.any([controller.signal, operation.context.signal]) : controller.signal;
+  const abort = () => socket.destroy(); signal.addEventListener("abort", abort, { once: true });
+  let prepared: Awaited<ReturnType<typeof prepare>> | undefined;
+  try {
+    prepared = await prepare({ ...operation, context: { ...operation.context, signal } }, url.href, true);
+    const { slot, worker, id } = prepared;
+    slot.responses.add(id); clearIdle(slot);
+    const result = await worker.rpc.call<{ headers: Record<string, string | string[] | undefined> }>("extension.socket.open", { id, headers: request.headers }, { signal, timeoutMs: 20_000 });
+    signal.throwIfAborted();
+    const headers = Object.entries(result.headers).filter(([name, value]) => value !== undefined
+      && ["upgrade", "connection", "sec-websocket-accept", "sec-websocket-protocol", "sec-websocket-extensions"].includes(name.toLowerCase()));
+    socket.write("HTTP/1.1 101 Switching Protocols\r\n" + headers.flatMap(([name, value]) => (Array.isArray(value) ? value : [value]).map(item => `${name}: ${item}\r\n`)).join("") + "\r\n");
+    const { socketChunks } = await import("./security/extension-socket.ts");
+    const stream = socketChunks(socket, head);
+    const upstream = (async () => {
+      for (;;) { const chunk = await stream.read(); if (chunk.done) break;
+        await worker.rpc.call("extension.socket.write", { id, data: chunk.data }, { signal, timeoutMs: null }); }
+    })();
+    const downstream = (async () => {
+      for (;;) { const chunk = await worker.rpc.call<{ data?: string; done?: boolean }>("extension.socket.read", { id }, { signal, timeoutMs: null });
+        if (chunk.done) break; await stream.write(chunk.data!); }
+    })();
+    try { await Promise.race([upstream, downstream]); }
+    finally { controller.abort(); socket.destroy(); await Promise.allSettled([upstream, downstream]); }
+  } finally {
+    controller.abort(); signal.removeEventListener("abort", abort); socket.off("close", closed); socket.off("error", closed); socket.destroy();
+    if (prepared) { await cancelOperation(prepared.slot, prepared.id); responseFinished(prepared.slot, prepared.id); }
   }
 }
 

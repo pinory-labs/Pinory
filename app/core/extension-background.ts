@@ -48,12 +48,22 @@ async function valid(plan: StoredBackgroundPlan): Promise<boolean> {
 }
 async function execute(work: StoredBackgroundExecution, signal: AbortSignal): Promise<BackgroundPlanResult> {
   const resource = resourceFor(work)!, service = resource.manifest.projectServices[work.serviceId]!;
-  const { callExtensionModuleJson } = await import("./extension-module-host.ts");
-  return await callExtensionModuleJson({ ...work, entry: join(work.packagePath, service.entry), handler: work.registration ? service.start : service.run!, mode: "json", sharedBackground: true,
-    context: { projectDir: work.projectDir, background: true, signal, taskId: work.executionId } }, {
+  const { callExtensionModuleJson, fetchExtensionModule } = await import("./extension-module-host.ts");
+  const body = {
     planId: work.planId, executionId: work.executionId, scheduledAt: work.scheduledAt, attempt: work.attempt, payload: work.payload,
     ...(work.continuation ? { continuation: work.continuation } : {})
-  });
+  };
+  const context = { projectDir: work.projectDir, background: true, signal, taskId: work.executionId };
+  if (service.api) {
+    const api = resource.manifest.serverApis[service.api]!;
+    const response = await fetchExtensionModule({ ...work, entry: join(work.packagePath, api.entry), handler: api.handler, apiId: service.api,
+      mode: "http", backend: Boolean(api.process), context }, new Request(new URL(work.registration ? service.start : service.run!, "http://pinory.business"),
+        { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal }));
+    const { readServiceResponse } = await import("./security/extension-service-response.ts");
+    return await readServiceResponse(response);
+  }
+  return await callExtensionModuleJson({ ...work, entry: join(work.packagePath, service.entry), handler: work.registration ? service.start : service.run!,
+    mode: "json", sharedBackground: true, context }, body);
 }
 /** Enqueue preparation before running extension code. Failure remains durable
  * and retries with bounded backoff, including across a host restart. */

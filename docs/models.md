@@ -1,6 +1,6 @@
-# 模型配置
+# 模型与媒体接口参考
 
-模型配置面向 Pinory 用户，不要求用户理解底层 provider 细节。
+日常添加供应商、选择模型、设置输入预算与测试连接，请先读[模型配置](model-configuration.md)。本文说明配置文件、请求兼容字段、媒体协议和执行边界。
 
 ## 配置文件
 
@@ -41,25 +41,9 @@ feishu.model.fallbacks
 
 ## 供应商和模型
 
-模型设置界面按供应商分组。
+供应商、模型草稿、目录勾选及保存行为统一见[模型配置](model-configuration.md)。取消拉取目录中的勾选不会删除已保存模型；名称和价格修改不重建全部会话，连接或运行能力改变只更新受影响会话。输入价格预算独立于物理上下文窗口。
 
-- 点击供应商：编辑供应商配置。
-- 点击模型：编辑单个模型配置。
-- 聊天模型的“上下文窗口”决定自动总结时机，接近容量时由 Pi 自动总结，无需单独设置总结阈值。“单次回复输出上限”控制一次回复的长度；两项留空时使用模型资料中的默认值。
-- 同一供应商内切换模型或返回供应商详情时，保留草稿。新增或切换供应商遇到未保存的聊天模型/供应商修改时，会弹出“保存并继续 / 放弃修改并继续 / 继续编辑”；保存失败会保留草稿并停留在当前供应商。
-- 设置页中的修改只有点击“保存设置”并成功后才生效。关闭设置（包括关闭按钮、Esc 和点击遮罩）会放弃未保存的供应商、聊天模型、功能模型、默认模型及工具开关修改；再次打开显示已保存的配置。保存后再次修改会显示未保存提示。
-- 删除供应商：在供应商详情页点击“删除供应商”，确认后立即删除该供应商及其下全部聊天模型配置（包括模型覆盖配置），并重载会话；当前供应商的未保存改动会丢弃，不需要再点保存。
-- 拉取模型：从供应商接口读取模型列表。
-- 思考能力选择“自动”时，优先使用服务器声明，缺失的资料由 Pi 内置模型目录补齐；自定义供应商和带供应商前缀的模型 ID 也会匹配。思考等级沿用模型实际支持的等级，手动能力和等级覆盖仍优先。
-- 保存并重载：写入配置并销毁当前运行 session，下次按新配置启动。
-
-聊天输入框和插件配置里的模型选择项，模型名右侧优先显示供应商 `displayName`；未配置时才显示 Provider ID。
-
-拉取模型后，结果应该显示在供应商页面下方供勾选。已存在于左侧模型列表的模型默认勾选；取消勾选并保存后才移除。
-
-手动添加且拉取不到的模型不强制显示在拉取结果里。
-
-删除后左侧自动选中剩余供应商；删除最后一个供应商后显示空白的新供应商表单。聊天输入框会刷新可用模型，原选择已不可用时改用剩余可用模型；没有可用模型时需要重新配置。功能模型独立保存在 `pinory.capabilityModels`，不属于供应商下的聊天模型，删除聊天供应商不会删除功能模型定义。
+聊天输入框和插件配置中的模型选择优先显示供应商显示名称，未配置时显示 Provider ID。
 
 ## 能力模型
 
@@ -68,7 +52,7 @@ Pinory 把模型分成两类：
 - 聊天模型：写入 `providers`，由 PiAgent 会话直接使用。
 - 能力模型：写入 `pinory.capabilityModels`，供知识库、图片生成、视频生成、文字转语音、语音转文字或插件工具选择。
 
-图片执行复用 Pi 1.0 的原生 `ImageModel` / `generateImages`，现有协议通过 Provider 图片 operation 接入，媒体任务账本、默认模型选择、收费提交去重、取消和产物保存由宿主管理。Pi 的原生模型类别为 chat/image/classifier；视频、TTS、STT 和 Embedding 继续使用宿主已有执行器，不伪装为 Pi 模型类别。Classifier 是可显式调用的运行能力，默认聊天不会先发一次分类请求。保存聊天供应商会保留原生图片和 classifier 目录。
+图片执行复用 Pi 的原生 `ImageModel` / `generateImages`，现有协议通过 Provider 图片 operation 接入，媒体任务账本、默认模型选择、收费提交去重、取消和产物保存由宿主管理。Pi 的原生模型类别为 chat/image/classifier；视频、TTS、STT 和 Embedding 继续使用宿主已有执行器，不伪装为 Pi 模型类别。Classifier 是可显式调用的运行能力，默认聊天不会先发一次分类请求。保存聊天供应商会保留原生图片和 classifier 目录。
 
 能力模型当前分组：
 
@@ -80,7 +64,7 @@ textToSpeech
 speechToText
 ```
 
-能力模型不写入 PiAgent 的 `providers.models`，避免底层聊天模型注册表解析到不支持的生成、语音或向量模型。模型定义和 API Key 保存在全局 `models.json`，它们是静态配置，不按项目启用或停用。项目只保存 `图片生成`、`视频生成`、`文字转语音`、`语音转文字` 这几类内置工具是否注入会话，位置在该项目的 `.pi/settings.json`，默认不注入。模型设置界面左栏按 `聊天模型` / `功能模型` 两段折叠展示：聊天模型列供应商和聊天模型；功能模型列 `图片生成`、`视频生成`、`文字转语音`、`语音转文字`、`Embedding` 以及各自模型。聊天模型保存会重载会话核心；能力模型保存只更新全局模型定义和当前项目的内置工具类别开关。
+能力模型不写入 Pi 聊天模型列表，避免聊天注册表解析到生成、语音或向量模型。定义和密钥保存在全局 `models.json`，项目只保存相应内置工具是否注入会话，默认不注入。设置页按供应商统一管理聊天和功能模型，失去供应商引用或使用独立连接的功能模型仍可单独编辑。运行配置变化只刷新受影响的会话和工具，资料变化不触发无关重载。
 
 示例：
 
@@ -174,7 +158,7 @@ speechToText
 - 只有旧的 `openai-video-async` 兼容 JSON 协议使用“自动端点”：优先尝试 `/videos`，在明确的 404、405 或 501 时回退 `/videos/generations`，并查询常见任务端点。OpenAI Videos 和 Agnes 使用固定创建、查询及下载路径。查询遇到已失败 / 已取消状态或不可重试的 HTTP 错误时立即报告；排队中的预览 URL 不会被保存成最终视频。查询中的临时网络错误、429 或 5xx 仅重查同一任务，不重新提交生成。
 - 文字转语音在本次调用或模型 `defaults` 指定音频格式时发送 `response_format`，不支持的格式会报错；声音按本次调用、已保存音色、协议必需的 `alloy` 顺序选择。语音转文字默认不额外发送 `response_format`，语言和词汇提示由本次工具调用或模型 `defaults` 提供。旧接口需要的格式参数只作为内部协议兼容信息保留，不再提供表单开关。
 - Embedding 默认只发送 `model` 和 `input`；只有显式配置了 `dimensions` 时才会附加该参数。
-- MemPalace 长期记忆插件当前不使用这里的 Embedding 能力模型；它使用 MemPalace 自己的本地 ONNX embedding 配置，见 `memory.md`。
+- 记忆插件使用 Markdown 长期事实与全文检索，不使用 Embedding 能力模型，见[记忆](memory.md)。知识库可独立使用 Embedding。
 - Skill 只描述“生成图片”“生成视频”“转写音频”“朗读这段文字”这类自然意图，不写死底层 API。
 
 能力模型执行层分三层：
@@ -323,9 +307,9 @@ FAL API 地址填 `https://queue.fal.run`，Krea 为 `https://api.krea.ai`，Ele
 Agnes 接入以官方文档为准：
 
 - [Agnes Image 2.5 Flash](https://wiki.agnes-ai.com/en/docs/agnes-image-25-flash)：参考图放在 `extra_body.image`，明确支持公开 URL 和 Data URI。返回格式使用 `extra_body.response_format`；顶层 `response_format` 会在本地拒绝，避免发送无效请求。
-- [Agnes Video 2.5](https://wiki.agnes-ai.com/en/docs/agnes-video-25) 和 [Video 2.5 Flash](https://wiki.agnes-ai.com/en/docs/agnes-video-25-flash)：媒体 URL 必须被服务公开访问且保持到任务结束。文档未承诺视频 Data URI 支持，默认使用 URL；已确认支持 Base64 的自定义接口可由开发者维护内部传输声明。此前两次 Flash Data URI 实测均在创建阶段返回 `503 video_queue_full`，尚不能据此认定它接受或拒绝 Base64。
+- [Agnes Video 2.5](https://wiki.agnes-ai.com/en/docs/agnes-video-25) 和 [Video 2.5 Flash](https://wiki.agnes-ai.com/en/docs/agnes-video-25-flash)：媒体 URL 必须被服务公开访问且保持到任务结束。文档未承诺视频 Data URI 支持，默认使用 URL；已确认支持 Base64 的自定义接口可由开发者维护内部传输声明。接口返回队列错误不能证明其接受或拒绝某种图片编码；未明确支持时不把 Data URI 当作已支持能力。
 - Flash 与普通视频共用 `agnes-video-async`，精确模型目录声明差异：Flash 只支持 `720P`、最多 5 张图片；普通版本支持 `720P` / `1080P` / `1K` / `2K`、最多 8 张图片。时长为 4–12 秒。本次调用和模型偏好均未指定的视频规格不发送；显式要求 Flash 输出 1080P 会按能力声明适配为 720P 并返回说明。当前工具不提供 Agnes 音频 / 视频参考参数。
-- 截至 2026-09-30，[官方价格表](https://wiki.agnes-ai.com/en/docs/pricing)标注 `agnes-image-2.5-flash` 当前免费、`agnes-video-2.5-flash` 限时免费，`agnes-video-2.5` 收费。价格与账户权益以平台最新公告和账单为准，免费状态不会写入核心路由逻辑。
+- 价格与免费额度以[官方价格表](https://wiki.agnes-ai.com/en/docs/pricing)、账号权益和实际账单为准，促销状态不写入路由或默认计费逻辑。
 
 测试使用隔离的临时用户目录和本地 HTTP 服务验证 multipart 的 Content-Type、模型字段和文件字节，以及 JSON 字段、创建 / 查询 / 下载流程、来源 URL 的持久化与失效。它能证明本地请求符合协议，不能代替每个供应商的实际上游验收；不为验证自动重复提交生成。
 
@@ -343,7 +327,7 @@ Agnes 接入以官方文档为准：
 
 ## 常用字段
 
-供应商字段：
+`models.json` 中的供应商常用字段：
 
 ```text
 name
@@ -352,24 +336,26 @@ baseUrl
 api
 apiKey
 authHeader
-supportsDeveloperRole
+compat
 models
 ```
 
-模型字段：
+聊天模型常用字段：
 
 ```text
 id
 name
 reasoning
-thinkingCompat
 thinkingLevelMap
 input
 contextWindow
 maxTokens
-maxTokensField
-strictTools
+cost
+headers
+compat
 ```
+
+消息角色、思考请求格式、会话标识、输出字段和严格工具兼容项保存在 `compat` 中，如 `supportsDeveloperRole`、`thinkingFormat`、`sessionAffinityFormat`、`maxTokensField`、`supportsStrictMode` / `supportsStrictTools`。设置 HTTP API 中的 `thinkingCompat`、`strictTools` 等是表单字段，由保存接口转换，不能照搬成模型顶层字段。输入价格预算保存在全局 `models.json` 的 `pinory.chatModelPreferences`，见[模型配置](model-configuration.md)。
 
 `input` 用来声明模型实际支持的输入类型。普通文本模型只写 `text`；只有确认 provider 和上游模型都支持图片时才加入 `image`。OpenAI 兼容接口不等于一定支持图片，如果上游返回 `unknown variant image_url` 或类似错误，应取消该模型的“支持图像输入”。
 
@@ -389,9 +375,9 @@ strictTools
 
 鉴权、消息角色、输出长度字段、会话标识、思考参数格式由协议适配器自动处理，识别供应商类型和实际模型。MiniMax 的 Anthropic 接口自动发送 Bearer，原生 Anthropic 使用 x-api-key；Kimi Code 自动携带应用 User-Agent。国内 Chat Completions 使用对应的输出字段和思考格式。明确的模型或供应商兼容配置优先，自动默认仅在运行时组合，不写回旧文件。
 
-特殊代理的覆盖项集中放在“高级设置”：供应商鉴权、供应商消息角色、模型消息角色、思考格式、会话标识、提示词缓存、输出长度字段、严格工具参数和等级映射。供应商覆盖会影响其下全部模型；模型消息角色可再次覆盖供应商。角色选择“自动”会清除对应手动覆盖。旧客户端未提交角色选项时保留原配置。
+特殊代理的覆盖项集中放在“高级设置”：供应商鉴权、供应商消息角色、模型消息角色、思考格式、会话标识、输出长度字段、严格工具参数和等级映射。供应商覆盖会影响其下模型，模型消息角色可再次覆盖。角色选择“自动”清除手动覆盖；缓存使用 Pi 默认行为，见[提示词缓存](prompt-caching.md)。
 
-功能模型的技术兼容参数由协议适配器和内部能力描述管理，见上方“参数设置与配置迁移”。
+功能模型的技术兼容参数由协议适配器和内部能力描述管理，见[参数设置](#参数设置)。
 
 ## 思考等级
 
@@ -482,7 +468,7 @@ UI 默认选择“自动（按接口和模型）”。特殊代理可手动选�
 
 如果删除或重命名模型，旧模型对应的隐藏字段自然随模型项删除；这是可接受的。
 
-模型管理器只在草稿发生变化时允许保存，并在保存期间阻止重复提交。未修改配置不会触发 session 失效或运行时重载。拉取模型后，如果勾选结果没有变化，保持现有模型顺序；取消已存在模型或勾选新模型时才形成配置变化。
+模型管理器只在草稿变化时保存，并在提交期间阻止重复提交。无变化不触发会话失效或运行时重载。拉取目录只用于添加和查看候选模型，删除已保存模型需执行明确的删除操作。
 
 模型级兼容控件按模型覆盖后的实际 API 显示：会话标识和旧接口兼容仅用于 OpenAI Chat Completions / Responses；思考兼容和输出 Token 字段仅用于 Chat Completions。切换 API 时隐藏的已有兼容值仍会保留，避免来回切换时丢失手工配置。
 
@@ -499,7 +485,7 @@ UI 默认选择“自动（按接口和模型）”。特殊代理可手动选�
 
 测试请求最多等待 30 秒，直接显示上游状态和错误。测试通过不等于长聊天一定稳定，长聊天还受流式、工具调用、上下文、思考格式影响。
 
-原生多模态字段核对来源：[百炼 Qwen 图片 API](https://www.alibabacloud.com/help/en/model-studio/qwen-image-api)、[百炼视频 API](https://www.alibabacloud.com/help/en/model-studio/text-to-video-api-reference)、[智谱 API 文档](https://docs.bigmodel.cn/llms.txt)。Responses 图片工具请求以项目已安装的 OpenAI SDK 类型声明核对；本次官方 OpenAI 文档页面请求返回 403，未以网页抓取作为当前版本证明。原生接口均使用本地 HTTP fixture 验证请求和响应契约，未发送真实付费生成请求。
+原生多模态接口参考：[百炼 Qwen 图片 API](https://www.alibabacloud.com/help/en/model-studio/qwen-image-api)、[百炼视频 API](https://www.alibabacloud.com/help/en/model-studio/text-to-video-api-reference)、[智谱 API 文档](https://docs.bigmodel.cn/llms.txt)。协议适配以已实现的执行器及对应供应商接口为准；本地请求测试不能证明账号有权调用模型或上游长期可用。
 
 ## 工具调用错误与会话恢复
 

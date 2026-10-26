@@ -4,6 +4,8 @@
 
 App、插件和 Skill 共用宿主的项目路径边界；扩展清单不再自设一般目录权限。本页同时说明路径边界、运行位置和操作确认。
 
+「运行位置」是当前项目的统一设置：Agent 执行的命令、App 和插件跟随同一个本机或隔离选择，不要求每个 App 再选一次。各来源的文件范围和能力授权仍分别检查。Pinory 自身的控制与界面不随该选择搬进容器；安装包内的宿主信任组件继续遵循下文的系统入口规则。
+
 跨语言业务进程与 Node 后台共用这些规则。进程必须在选择的 Runner 内启动；反向 Host API 使用实例专用凭据和宿主签发的请求上下文，不能用请求参数冒充项目、扩展或调用链。隔离和当前权限不能因更换语言而降级，详见[后端执行合同](extension-backends.md)。
 
 ## 先这样用
@@ -59,7 +61,7 @@ App、插件和 Skill 共用宿主的项目路径边界；扩展清单不再自�
 
 项目 Agent 提供“项目及共享”和“允许项目外访问”。前者包括当前项目及明确加入的共享原件；后者增加其他服务器业务路径，都不自动开放宿主状态、授权库、凭据及其他扩展私有数据。App/插件由用户选择“仅自有数据”或“跟随项目 Agent”，操作时计算最新范围。位置、默认打开方式和 Agent 合作权限不扩大文件授权。详见 [共享原件与 Agent 合作](collaboration.md)。
 
-扩展清单不声明一般业务目录权限。旧包残留的 `directoryAccess` 字段会被忽略；App、插件和 Skill 的项目文件操作都按宿主的访问范围和操作确认处理。扩展私有数据目录由宿主按身份和 `dataScopes` 分配，具体路径、数据层和隔离挂载见 [扩展数据作用域](plugin-data-scopes.md)。
+扩展清单不声明一般业务目录权限。App、插件和 Skill 的项目文件操作都按宿主访问范围和操作确认处理。扩展私有目录由宿主按身份和 `dataScopes` 分配，路径、数据层与隔离挂载见[扩展数据作用域](plugin-data-scopes.md)。
 
 已启用的同进程 Node 扩展可以直接调用文件、网络和子进程 API，宿主的路径检查不会拦截任意直接系统调用。需要强制约束整个扩展时，必须使用隔离 Runner；`isolated-strict` 会在启动前显式挂载宿主批准的项目工作区和扩展私有数据，无法完成挂载就拒绝执行，不回退到本机。
 
@@ -207,11 +209,11 @@ Windows x64/ARM64 分发 WinAPI 原生 supervisor，运行前校验 SHA-256。�
 
 构建命令：`node scripts/build-windows-job.mjs <Zig 0.15.2 路径>`，同时生成两个架构的程序和 `windows-job-artifacts.ts` 中的哈希；修改 C 源码后必须重新构建。执行 `node tests/verification/verify-windows-job.mjs` 校验源码、程序哈希及 PE 架构；加 `--compiled` 校验后端构建复制的程序。最终用户不需要安装编译器。发布包只带 `build/security/windows-job/` 中的原生程序，源码和构建脚本留在代码仓库。
 
-容器成本取决于 Docker/Podman daemon、虚拟机和任务；Windows 应用当前 PATH 中缺少容器程序。浏览器升级另通过 WSL Docker 验证了 Linux 容器与实际画面，该测试不代表 Windows Runner 可直接调用 WSL。测量范围见 `reports/browser-core-service-implementation-2026-10-06.md`。原生管理程序的实测对照见 `reports/security-performance-optimized-2026-10-06.json`。
+容器成本取决于 Docker/Podman 服务、虚拟机和实际任务。应以部署机器可用的 Runner 为准，不能因为浏览器在 WSL 或容器中运行成功，就认定宿主的所有执行入口都具备该隔离能力。
 
-同步审计仍可能受磁盘、杀毒扫描或大量工具调用影响。当前避免重复创建日志目录、重复构建读取用策略及临时授权落盘，但保留实时安全检查。审计轮转、授权索引可以继续优化；异步写日志需先解决退出丢失、顺序和背压，不能直接把安全判断缓存起来。
+安全判断每次执行前重新进行，不缓存授权结论。日志采用有界串行异步写入，避免同步磁盘写入拖慢高频工具调用；轮转、背压和退出刷新见[审计记录](#审计记录的写入和保留)。
 
-测量脚本：`node --expose-gc --experimental-strip-types tests/benchmarks/benchmark-security-permissions.mjs`。数据和解释见本轮性能报告；结果仅代表该机器与该样本，不是完整应用内存或跨平台吞吐率承诺。
+维护者可用 `node --expose-gc --experimental-strip-types tests/benchmarks/benchmark-security-permissions.mjs` 测量权限开销；局部基准不能代表整个应用的内存或所有平台吞吐率。
 
 扩展后台工作每次派发都使用登记项目的身份、有效开关和权限；全局安装不授予跨项目权限。账号绑定只确定消息归属，不代替目录、网络或模型授权。共享执行器只用于边界兼容的包，严格隔离不因共享而放宽。取消后等待实际执行边界退出再释放数据锁，详见[后台工作](extension-background.md)。
 

@@ -4,7 +4,7 @@ Pinory 是一个轻量图形界面和后端适配层，自带用户数据目录�
 
 由 Pi 出发，让应用与智能能力共同栖居的本地运行空间。应用与智能，共栖一处。
 
-当前内核为 Pi 1.4.0。Pinory Runtime｜元栖运行时提供宿主能力，Pinory Studio｜元栖工作台沿用现有 Web 工作界面；Pinory SDK｜元栖开发套件保留为后续接口方向。升级详情见 [Pi 运行时契约](docs/pi-runtime.md)。
+当前内核为 Pi 1.4.0。Pinory Runtime｜元栖运行时提供宿主能力，Pinory Studio｜元栖工作台沿用现有 Web 工作界面；Pinory SDK｜元栖开发套件提供可纳入独立包构建的扩展 SDK，跨语言后端通过版本化 Host API 接入。升级详情见 [Pi 运行时契约](docs/pi-runtime.md)。
 
 ## 目录
 
@@ -76,9 +76,7 @@ userdata\.pi\web-auth.json
 
 Pinory 的使用和开发规则从这里进入：
 
-```text
-docs\README.md
-```
+[公开文档入口](docs/README.md)
 
 核心规则：
 
@@ -95,5 +93,5 @@ resources < userdata\.pi < 当前项目\.pi
 - 真实 RPC 聊天、引导、停止、总结、分叉、克隆、导出 HTML。
 - 模型选择、思考等级、模型 provider/models 配置保存和重载。
 - Skill/Prompt/Extension 资源扫描。
-- 文件/图片附件上传，工作目录文件引用和右侧预览。
+- 文件/图片附件上传、工作目录文件引用，按默认打开方式交给文件 App 或其它查看器。
 - 自动总结、自动重试动作、引导/跟进队列模式。

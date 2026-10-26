@@ -2217,7 +2217,7 @@
                         <label class="permission-control-input"><span class="sr-only">访问范围</span><select v-model="directoryRestriction" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty"><option v-for="option in directoryRestrictionOptions" :key="option.id" :value="option.id">{{ option.label }}</option></select></label>
                       </section>
                       <section class="permission-control-row">
-                        <div class="permission-control-copy"><span class="permission-step">02</span><div><strong>运行位置</strong><p><template v-if="executionProfile === 'isolated-strict'">应用、扩展和命令必须在隔离环境中运行；环境不可用时会停止。</template><template v-else>直接在这台电脑上运行，没有隔离保护；不熟悉的扩展建议使用严格隔离环境。</template></p></div></div>
+                        <div class="permission-control-copy"><span class="permission-step">02</span><div><strong>运行位置</strong><p><template v-if="executionProfile === 'isolated-strict'">本项目的 Agent 命令、App 和插件统一在隔离环境中运行；环境不可用时停止执行。</template><template v-else>本项目的 Agent 命令、App 和插件统一在这台电脑上运行；第三方代码可直接使用本机资源，不受隔离保护。</template></p></div></div>
                         <label class="permission-control-input"><span class="sr-only">运行位置</span><select v-model="executionProfile" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty"><option value="trusted-local">这台电脑</option><option value="isolated-strict">严格隔离环境</option></select></label>
                       </section>
                       <section class="permission-control-row permission-control-row-approval">

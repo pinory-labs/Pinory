@@ -66,7 +66,7 @@ export async function packageApp(sourceDirectory, outputDirectory, { withDepende
     return `./runtime-dist/${entries.get(path)}.mjs`;
   };
   manifest.runtimeEntries = (manifest.runtimeEntries ?? []).map(rewriteRuntime);
-  for (const item of [...Object.values(manifest.serverApis ?? {}), ...Object.values(manifest.projectServices ?? {})]) if (!item.process) item.entry = rewriteRuntime(item.entry);
+  for (const item of [...Object.values(manifest.serverApis ?? {}), ...Object.values(manifest.projectServices ?? {})]) if (!item.process && !item.api) item.entry = rewriteRuntime(item.entry);
   for (const server of Object.values(manifest.mcp?.servers ?? {})) if (server.entry) server.entry = rewriteRuntime(server.entry);
   if (manifest.configPanel?.rpcEntry) manifest.configPanel.rpcEntry = rewriteRuntime(manifest.configPanel.rpcEntry);
   if (entries.size) {

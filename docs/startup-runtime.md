@@ -77,20 +77,11 @@ corepack pnpm run dev
 
 ## 运行时边界
 
-如果使用便携版，`start.cmd` 会把这些目录放进当前进程环境：
+启动器与 Core 使用同一运行环境解析器；运行时选择与私有依赖的完整规则见[多语言运行环境](runtime-environments.md)。Node 是宿主基础，Python 与其它工具按业务需要准备，不因启动 Pinory 就全部下载。
 
-```text
-runtime\node
-runtime\git
-runtime\python
-resources\tools\win32\bin
-```
+`runtime/commands` 为 Agent 的 Python/pip、Go、Rust 等命令提供按需入口。只把选中的解释器和工具目录加入本次环境，不把所有版本或扩展私有环境加入公共 PATH。Git 和普通系统工具可使用系统 PATH；Windows Bash 的 GNU 工具只进入 Bash 环境，不覆盖 PowerShell/System32。
 
-`runtime\python` 必须是完整 Python 运行时布局，至少包含 `python.exe`、`Lib\site-packages` 和 `pip`。当它存在时，`runtime\python` 与 `runtime\python\Scripts` 会放到 PATH 前面，并设置 `PYTHONNOUSERSITE=1`，保证 Agent 命令里的 `python` / `pip` 使用同一套便携运行时，不读取用户目录的 Python 包。
-
-core 会对后端、Agent、channel 和插件子进程统一补齐实际存在的 runtime 路径，并放在继承的系统 PATH 前面。因此即使后端不是由 `start.cmd` 启动，Agent 的 bash 也不会误选 Windows 的 WSL `bash.exe`。`runtime/commands` 提供 Python/pip 的按需入口，首次需要时才下载共享 Python。Git 和普通系统工具仍可使用原 PATH。
-
-core 还会补 Pinory 自己必须的通用环境变量，例如 `PI_CODING_AGENT_DIR`、`PI_CODING_AGENT_SESSION_DIR`、`PI_PACKAGE_DIR` 和 `PINORY_RESOURCES_DIR`。fd/rg 使用随包工具、便携 `runtime/tools` 或系统 PATH；缺少时通过受管准备下载。`PI_OFFLINE=1` 禁止上游另行生成 `.pi/bin`。MemPalace 的 vendor 属于它的包依赖，不能提供公共 Python 或公共 PATH。
+Core 为后端、Agent、渠道和受管扩展补齐通用变量，如 `PI_CODING_AGENT_DIR`、`PI_CODING_AGENT_SESSION_DIR`、`PI_PACKAGE_DIR` 与 `PINORY_RESOURCES_DIR`。fd/rg 使用随包工具、便携 `runtime/tools` 或系统 PATH，缺少时受管下载。`PI_OFFLINE=1` 禁止上游另行生成 `.pi/bin`。扩展自己的依赖只属于本包，不能充当宿主公共解释器或公共 PATH。
 
 便携子进程的用户主目录统一为 `userdata\runtime-home`，Docker 中对应 `/data/runtime-home`。这里承载 `HOME`、`USERPROFILE`、Windows `AppData`、XDG 配置/数据、`TEMP/TMP` 和已安装全局 npm 工具；工具可能保存证书等配置，不能把整个主目录当可删除缓存。
 
@@ -126,7 +117,7 @@ RPC 会话管理
 
 第 1 层不等 PiAgent 包导入，保证 Web 可以先打开。第 2 层是会话运行基础，项目级插件服务只等这一层完成后再排队启动，避免插件后台服务和 PiAgent 基础包同时抢启动资源。第 3 层不阻塞项目插件服务；如果用户先发送消息，会话路径会直接按需加载并复用同一份 Promise。
 
-项目级插件服务的导入和 start 走后台队列。队列只等待短时间来避免启动风暴；插件自己的长期监听、MCP worker 预热、知识库索引必须在插件内部异步启动，并且 stop/reload 时可取消。禁用的插件不进入队列、不 import、不连接外部服务。
+项目后台准备进入有界队列，避免启动风暴。scheduled 的 start 只核对业务数据并登记下次唤醒，不启动长期计时器或预热 MCP；continuous 才启动真正的持续接收器。索引等重工作按计划执行，支持取消和停止。未启用或未开启后台的扩展不进入该队列。完整规则见[后台工作](extension-background.md)。
 
 App 与插件的通用扩展 Worker 按执行入口加载：基础通信启动后，网络 MCP、扩展 Host API 和业务容器在对应入口使用时加载。发布构建保留这些边界，分块位于 `build/server/` 同一目录，发布和隔离挂载必须携带整个目录。纯项目服务不预先建立内部 HTTP 监听，首次业务请求才建立；多个并发请求共用初始化。相同项目、包及执行约束复用模块图，停止和整包重载统一释放，不跨项目或执行边界合并 Worker。Pi 原生扩展和外部 stdio MCP 保留各自加载方式。
 

@@ -15,26 +15,9 @@
             <span>{{ promptLabels[kind] }}</span><span class="prompt-row-meta">{{ fileStatus(kind) }}<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5" /></svg></span>
           </button>
           <div v-if="state.expanded === kind && activeFile" :id="`${sectionId}-${kind}-panel`" class="prompt-panel" role="region" :aria-labelledby="`${sectionId}-${kind}-toggle`">
-            <p v-if="descriptions[kind]" class="prompt-note">{{ descriptions[kind] }}</p>
-            <textarea v-model="activeFile.content" :aria-label="promptLabels[kind]" :disabled="busy" rows="9" :placeholder="placeholders[kind]" spellcheck="false" />
-            <p class="prompt-note">{{ state.scope === 'project' ? '留空使用全局规则；全局也留空时使用系统默认。' : '留空使用系统默认。' }}</p>
-            <details class="prompt-file-info">
-              <summary>文件位置</summary>
-              <code>{{ activeFile.path }}</code>
-            </details>
-          </div>
-        </div>
-        <div class="prompt-item">
-          <button :id="`${sectionId}-preview-toggle`" type="button" class="prompt-row" aria-label="规则预览" :aria-expanded="state.expanded === 'preview'" :aria-controls="`${sectionId}-preview-panel`" @click="toggle('preview')">
-            <span>规则预览</span><span class="prompt-row-meta">只读<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5" /></svg></span>
-          </button>
-          <div v-if="state.expanded === 'preview'" :id="`${sectionId}-preview-panel`" class="prompt-panel" role="region" :aria-labelledby="`${sectionId}-preview-toggle`">
-            <span v-if="dirty" class="prompt-note">包含未保存修改</span>
-            <div class="prompt-preview-controls">
-              <label><span class="sr-only">预览哪份规则</span><select v-model="state.previewKind" aria-label="预览哪份规则"><option v-for="kind in promptKinds" :key="kind" :value="kind">{{ promptLabels[kind] }}</option></select></label>
-              <label><span class="sr-only">预览来源</span><select v-model="state.previewSource" aria-label="预览来源"><option value="merged">生效规则</option><option value="builtin">系统默认</option></select></label>
-            </div>
-            <pre class="prompt-preview-content" aria-label="规则预览内容" tabindex="0">{{ previewText || '未设置' }}</pre>
+            <textarea :key="`${state.scope}-${kind}`" v-model="editorContent" :aria-label="promptLabels[kind]" :disabled="busy" rows="9" :placeholder="placeholders[kind]" spellcheck="false" />
+            <p class="prompt-note">{{ state.scope === 'project' ? '修改后保存到当前项目；清空使用全局规则，全局也留空时使用系统默认。' : '修改后保存到全局；清空使用系统默认。' }}</p>
+            <p class="prompt-file-info">文件位置：<code>{{ activeFile.path }}</code></p>
           </div>
         </div>
       </div>
@@ -45,33 +28,30 @@
 
 <script setup lang="ts">
 import { computed, useId } from "vue";
-import { promptKinds, promptLabels, promptRuleSections, type PromptKind } from "../../shared/prompt-settings";
-import { promptDraftChanged, type usePromptSettings } from "../app/prompt-settings";
+import { promptKinds, promptLabels, type PromptKind } from "../../shared/prompt-settings";
+import { editPromptDraft, inheritedPromptFile, promptEditorContent, promptDraftChanged, type usePromptSettings } from "../app/prompt-settings";
 const props = defineProps<{ state: ReturnType<typeof usePromptSettings>["state"]; dirty: boolean; busy: boolean }>();
 defineEmits<{ reload: [] }>();
 const sectionId = useId();
-const descriptions: Partial<Record<PromptKind, string>> = {
-  system: "填写后替换默认的基础系统规则，通常无需修改。",
-  append: "追加其它系统要求，通常无需修改。"
-};
 const placeholders: Record<PromptKind, string> = {
   agents: "例如：你是电商运营助手。请称呼我为……",
   system: "填写完整的基础系统规则",
   append: "填写额外的系统要求"
 };
 const activeFile = computed(() => props.state.files.find(file => file.scope === props.state.scope && file.kind === props.state.expanded));
-const previewText = computed(() => props.state.previewSource === "builtin"
-  ? props.state.files.find(file => file.scope === "builtin" && file.kind === props.state.previewKind)?.content ?? ""
-  : promptRuleSections(props.state.files.filter(file => props.state.scope === "project" || file.scope !== "project"), props.state.previewKind).join("\n\n"));
+const editorContent = computed({
+  get: () => activeFile.value ? promptEditorContent(props.state.files, activeFile.value) : "",
+  set: content => { if (activeFile.value) editPromptDraft(props.state.files, activeFile.value, content); }
+});
 function fileStatus(kind: PromptKind) {
   const file = props.state.files.find(file => file.scope === props.state.scope && file.kind === kind);
   if (!file) return "";
-  if (promptDraftChanged(file)) return "有修改";
-  if (file.content.trim()) return "已设置";
-  if (kind === "append") return "未添加";
-  return props.state.scope === "project" && props.state.files.some(file => file.scope === "global" && file.kind === kind && file.content.trim()) ? "继承全局" : "系统默认";
+  if (promptDraftChanged(file)) return file.content.trim() ? "未保存" : "保存后继承";
+  if (file.content.trim()) return props.state.scope === "project" ? "当前项目" : "全局";
+  const inherited = inheritedPromptFile(props.state.files, file);
+  return inherited?.scope === "global" ? "继承全局" : inherited ? "继承系统默认" : "未设置";
 }
-function toggle(section: PromptKind | "preview") {
+function toggle(section: PromptKind) {
   props.state.expanded = props.state.expanded === section ? null : section;
 }
 </script>
@@ -93,11 +73,8 @@ select { max-width: 100%; height: 32px; padding: 0 9px; border: 1px solid var(--
 .prompt-panel { display: grid; gap: 12px; padding: 0 0 16px; min-width: 0; }
 textarea { box-sizing: border-box; width: 100%; height: 240px; min-height: 150px; resize: vertical; padding: 12px; border: 1px solid var(--ui-border); border-radius: 7px; color: var(--ui-text); background: var(--ui-surface); font: inherit; font-size: 13px; line-height: 1.7; }
 textarea:focus-visible, select:focus-visible, .prompt-row:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 1px; }
-.prompt-file-info { min-width: 0; }
-.prompt-file-info > summary { width: fit-content; color: var(--ui-text-muted); font-size: 12px; cursor: pointer; }
-.prompt-file-info > code { display: block; margin-top: 8px; color: var(--ui-text-muted); overflow-wrap: anywhere; font: inherit; font-size: 11px; line-height: 1.6; }
-.prompt-preview-controls { display: flex; flex-wrap: wrap; gap: 10px; }
-.prompt-preview-content { margin: 0; padding: 14px; border-radius: 7px; min-height: 180px; max-height: 340px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; line-height: 1.7; color: var(--ui-text); background: var(--ui-surface-soft); }
+.prompt-file-info { min-width: 0; margin: 0; color: var(--ui-text-muted); overflow-wrap: anywhere; font-size: 11px; line-height: 1.6; }
+.prompt-file-info > code { font: inherit; user-select: text; }
 .prompt-error { color: var(--ui-danger); font-size: 12px; }
 .prompt-feedback { margin: 0; color: var(--ui-accent-text); font-size: 12px; line-height: 1.6; }
 @media (max-width: 600px) { .prompt-settings { gap: 14px; } textarea { height: 210px; font-size: 16px; } .prompt-row { min-height: 52px; } }

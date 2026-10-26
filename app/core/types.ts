@@ -201,6 +201,8 @@ export type UiPluginLifecycle = "static" | "lazy" | "project";
 
 export type UiExtensionProjectService = {
   entry: string;
+  /** Reference to a declared HTTP business backend; start/run/stop are paths. */
+  api?: string;
   start: string;
   stop?: string;
   network?: "allow" | "deny";
@@ -213,6 +215,8 @@ export type UiExtensionServerApi = {
   handler: string;
   transport?: "json" | "http";
   process?: ExtensionBackendProcess;
+  /** Node export accepting an HTTP upgrade. Process backends handle upgrades themselves. */
+  websocket?: string;
 };
 
 /** Any language can serve this HTTP contract; language is an environment hint, not a permission. */

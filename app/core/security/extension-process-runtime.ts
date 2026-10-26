@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { once } from "node:events";
 import { StringDecoder } from "node:string_decoder";
@@ -9,10 +9,12 @@ import type { PinoryHostApi } from "../extension-host-api.ts";
 import type { WorkerRpc } from "./worker-rpc.ts";
 import { currentSecurityContext, withSecurityContext, type SecurityExecutionContext } from "./context.ts";
 import { createExtensionHostHttp } from "./extension-host-http.ts";
+import { openBusinessSocket } from "./extension-socket.ts";
+import { readServiceResponse } from "./extension-service-response.ts";
 
 /** Lives inside the chosen Runner. Business and Host HTTP loopback never cross its boundary. */
 export function createExtensionProcessRuntime(rpc: WorkerRpc, api: PinoryHostApi) {
-  type Instance = { child: ChildProcessWithoutNullStreams; origin: string; contexts: Map<string, SecurityExecutionContext>; touch: () => void; stop: () => Promise<void>; busy: () => boolean };
+  type Instance = { child: ChildProcessWithoutNullStreams; origin: string; contexts: Map<string, SecurityExecutionContext>; pins: Set<string>; touch: () => void; stop: () => Promise<void>; busy: () => boolean };
   const instances = new Map<string, Promise<Instance>>();
   const retiring = new Map<string, Promise<void>>();
   let stopped = false;
@@ -27,10 +29,11 @@ export function createExtensionProcessRuntime(rpc: WorkerRpc, api: PinoryHostApi
     const lifetime = new AbortController();
     const background: SecurityExecutionContext = { projectDir: api.cwd, extensionCallId: plan.contextId, background: true, signal: lifetime.signal };
     const contexts = new Map<string, SecurityExecutionContext>();
+    const pins = new Set<string>();
     const token = randomUUID();
     let idle: ReturnType<typeof setTimeout> | undefined;
     const touch = () => { clearTimeout(idle); if (lifetime.signal.aborted) return; idle = setTimeout(() => {
-      if (contexts.size || gateway.busy()) { touch(); return; }
+      if (contexts.size || pins.size || gateway.busy()) { touch(); return; }
       void retire(apiId, stop).catch(() => {});
     }, 5 * 60 * 1000); idle.unref(); };
     const gateway = createExtensionHostHttp({ api, token, onActivity: touch, context(key) {
@@ -100,7 +103,7 @@ export function createExtensionProcessRuntime(rpc: WorkerRpc, api: PinoryHostApi
         void stop();
       });
       touch();
-      return { child: childProcess, origin, contexts, touch, stop, busy: () => contexts.size > 0 || gateway.busy() };
+      return { child: childProcess, origin, contexts, pins, touch, stop, busy: () => contexts.size > 0 || pins.size > 0 || gateway.busy() };
     } catch (error) { await stop(); throw error; }
   };
   const ensure = async (apiId: string) => {
@@ -116,6 +119,29 @@ export function createExtensionProcessRuntime(rpc: WorkerRpc, api: PinoryHostApi
   };
   return {
     prepare: async (apiId: string) => { await ensure(apiId); },
+    async retain(apiId: string) {
+      const instance = await ensure(apiId), id = randomUUID(); instance.pins.add(id);
+      return () => { instance.pins.delete(id); instance.touch(); };
+    },
+    async invoke(apiId: string, path: string, body: unknown, signal: AbortSignal) {
+      const instance = await ensure(apiId), id = randomUUID();
+      instance.contexts.set(id, { ...currentSecurityContext()!, signal });
+      try {
+        const url = new URL(path, instance.origin);
+        if (url.origin !== instance.origin) throw new Error("Invalid service URL");
+        return await readServiceResponse(await fetch(url, { method: "POST", body: JSON.stringify(body),
+          headers: { "content-type": "application/json", "x-pinory-context": id }, signal, redirect: "manual" }));
+      } finally { instance.contexts.delete(id); instance.touch(); }
+    },
+    async openSocket(apiId: string, path: string, headers: IncomingHttpHeaders, signal: AbortSignal) {
+      const instance = await ensure(apiId), id = randomUUID();
+      instance.contexts.set(id, { ...currentSecurityContext()!, signal });
+      try {
+        const opened = await openBusinessSocket(instance.origin, path, headers, signal, id);
+        opened.socket.once("close", () => { instance.contexts.delete(id); instance.touch(); });
+        return opened;
+      } catch (error) { instance.contexts.delete(id); instance.touch(); throw error; }
+    },
     async releaseIdle() {
       for (const [apiId, promise] of instances) {
         const instance = await promise.catch(() => undefined);

@@ -52,7 +52,11 @@ export async function handleAppApi(options: {
     response.end(compressed ?? body);
   };
   let admitted = false;
+  // Safari does not consistently include ws/wss in connect-src 'self'. Keep
+  // socket access on this exact public host, including reverse-proxy HTTPS.
   try {
+    const publicHost = new URL(`http://${request.headers.host ?? "localhost"}`).host;
+    const connectSources = `'self' ws://${publicHost} wss://${publicHost}`;
     const http = url.pathname.match(/^\/api\/apps\/view\/([^/]+)\/_api\/([^/]+)(\/.*)?$/);
     if (http) {
       response.setHeader("Access-Control-Allow-Origin", "*");
@@ -81,7 +85,7 @@ export async function handleAppApi(options: {
       const cacheControl = asset && !/\.html?$/i.test(asset) ? "public, max-age=31536000, immutable" : "no-store";
       const commonHeaders = { "Cache-Control": cacheControl, "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer", "Access-Control-Allow-Origin": "*",
-        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms allow-downloads" };
+        "Content-Security-Policy": `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; font-src 'self'; connect-src ${connectSources}; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms allow-downloads` };
       sendAsset(file.filePath, file.contentType, commonHeaders); return true;
     }
     const view = url.pathname.match(/^\/api\/apps\/view\/([a-zA-Z0-9-]+)\/(.*)$/);
@@ -94,7 +98,7 @@ export async function handleAppApi(options: {
         : { filePath: current.entryPath, contentType: "text/html; charset=utf-8" };
       const commonHeaders = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer", "Access-Control-Allow-Origin": "*",
-        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms allow-downloads" };
+        "Content-Security-Policy": `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; font-src 'self'; connect-src ${connectSources}; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms allow-downloads` };
       sendAsset(file.filePath, file.contentType, commonHeaders); return true;
     }
     if (url.pathname === "/api/apps/catalog" && request.method === "GET") {

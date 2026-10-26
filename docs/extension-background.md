@@ -152,8 +152,32 @@ const binding = await pinory.background.bindAccount({
 
 ## 其它语言与第三方扩展
 
-Host API v1 提供 `background.schedule/cancel/bindAccount/unbindAccount`、`locks.acquire/release`，与 Node API 使用同一身份和登记表；HTTP 连接不是后台保活条件。定时执行的清单入口目前仍为 Node 导出；非 Node 业务可以通过包内薄适配入口调用统一受管业务后端，不能在 Core 增加按包 ID 分支。宿主协议见 [业务后端](extension-backends.md) 与 [OpenAPI](schemas/host-api-v1.openapi.json)。
+Host API v1 提供 `background.schedule/cancel/bindAccount/unbindAccount`、`locks.acquire/release`，与 Node API 使用同一身份和登记表；HTTP 连接不是后台保活条件。
+
+任何语言的 HTTP 业务后端均可直接接收后台调用，无需 Node 转接模块：
+
+```json
+{
+  "lifecycle": "project",
+  "projectServices": {
+    "reminders": {
+      "api": "business", "mode": "scheduled",
+      "start": "/background/register", "run": "/background/run"
+    },
+    "messages": {
+      "api": "business", "mode": "continuous",
+      "start": "/background/start", "stop": "/background/stop"
+    }
+  }
+}
+```
+
+`api` 引用同一清单内 `transport:"http"` 的 `serverApis`；不能同时填写 `entry`。`start/run/stop` 为包内 HTTP 路径，不接受 URL、查询串或上级路径。宿主向相应路径发送 JSON POST。scheduled 的登记正文与执行正文使用上文相同字段，响应直接返回 `{nextRunAt}` 或 `{waitFor}`，不加 `result` 包装。空响应等同 `{}`，响应上限 64 KiB，非成功状态和无效 JSON 视为执行失败；不会自动重放未知结果。
+
+continuous 的启动正文为 `{serviceId}`，停止正文为 `{serviceId,reason}`。启动应在监听就绪后返回，可返回 `{idle:true}` 表示没有监听源；停止应等待自己的连接和订阅释放后返回。持续服务持有后台执行租约，不会因为五分钟没有业务请求而被空闲回收。停用、配置重载、后台关闭和宿主退出仍由统一生命周期清理；`stop` 超时的后端会被强制回收。Node HTTP handler 与进程后端使用相同声明，Node 模块导出方式也继续使用同一调度器。
+
+调用携带宿主签发的 `X-Pinory-Context`，后端调用 Host API 时原样传递，保留项目、执行 ID、取消状态和 Agent 接续身份；不能把该头保存到下一次工作。异步消息接收使用实例绑定的后台身份。不同有效安全边界的实例不会强行合并；相同边界的 HTTP、后台与 MCP 业务可复用进程。宿主协议见 [业务后端](extension-backends.md) 与 [OpenAPI](schemas/host-api-v1.openapi.json)。
 
 Pi 原生扩展和普通第三方 MCP 仍遵循自身协议；宿主不会拦截任意第三方计时器并虚构其调度语义。使用统一登记、账号绑定和清理保证的扩展，需要按本合同接入。以上管理本身不调用模型，不连接 MCP，不把后台状态写入聊天提示词。
 
-可直接复制的完整示例见 [scheduled-plugin](examples/scheduled-plugin/README.md)。
+可直接复制的完整示例见 [scheduled-plugin](examples/scheduled-plugin/README.md)（Node 模块）及 [HTTP 进程 App](examples/http-process-app/README.md)（Python / Go）。

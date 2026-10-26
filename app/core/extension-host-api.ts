@@ -226,6 +226,8 @@ export type ExtensionServerApiRequest = {
     pinory: PinoryHostApi;
     request?: import("node:http").IncomingMessage;
     response?: import("node:http").ServerResponse;
+    socket?: import("node:stream").Duplex;
+    head?: Buffer;
     url?: URL;
     onResourcesChanged?: () => Promise<void>;
   };

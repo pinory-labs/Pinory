@@ -1,0 +1,73 @@
+# 配置表单与自定义面板
+
+App 与插件共用配置字段和表单规则。优先使用宿主表单；只有记忆内容、运行记录等业务界面无法用普通字段表达时，才增加自定义面板。主工作区 App 页面、配置面板和扩展辅助面板是不同入口，不能混用上下文与协议。
+
+## 普通配置
+
+清单中的 `configSchema` 定义结构、默认值和校验，`uiHints` 控制展示。宿主负责收集草稿、校验和页面底部的统一保存，扩展不再添加第二份同名设置或保存按钮。
+
+```json
+{
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "model": { "type": "string", "default": "" },
+      "timeoutMs": { "type": "integer", "minimum": 1000, "default": 30000 }
+    }
+  },
+  "uiHints": {
+    "model": { "label": "使用的模型", "modelKind": "chat" },
+    "timeoutMs": { "label": "等待时间（毫秒）", "advanced": true }
+  }
+}
+```
+
+`uiHints` 支持 `label`、`help`、`placeholder`、`sensitive`、`advanced`、`multiline`、`enumLabels`、`itemEnumLabels` 和 `modelKind`。`modelKind` 从已配置模型中选取，支持 `chat`、`embedding`、`imageGeneration`、`videoGeneration`、`textToSpeech`、`speechToText`。
+
+扩展管理页编辑当前项目的有效配置，按清单默认值、全局默认值、项目覆盖读取；保存只写当前项目差异。安装在全局不等于正在编辑全局配置。目录与数据层见[扩展数据作用域](plugin-data-scopes.md)。
+
+## 自定义业务面板
+
+```json
+{
+  "configPanel": {
+    "entry": "./settings/index.html",
+    "rpcEntry": "./settings/rpc.ts",
+    "height": 480,
+    "timeoutMs": 120000
+  }
+}
+```
+
+`entry` 是包内 HTML；`rpcEntry` 可省略，声明后提供面板自己的业务读写。`height` 为展示高度，`timeoutMs` 为 RPC 执行上限。停用扩展时不加载业务面板，普通表单仍可编辑。
+
+当前自定义面板**没有接入宿主统一保存的草稿提交协议**。面板若编辑业务内容，需提供自己的保存操作；页面底部按钮只保存普通配置。不要让两个按钮保存同一份设置，也不要把写入成功通知当成草稿提交。布局沿用宿主的字号、间距和主题，避免重复标题、大片固定留白和层层嵌套边框。
+
+## 页面上下文和 RPC
+
+| 入口 | 上下文 | 请求 |
+| --- | --- | --- |
+| 插件配置面板 | URL 查询参数 `projectId`、`path`、`scope`、`theme`；不注入全局上下文或相对资源基址 | `POST /api/extensions/config-panel/rpc`，JSON 为 `{ projectId, path, method, payload }` |
+| App 配置面板 | `window.__PINORY_CONFIG_CONTEXT__`：`kind`、`projectId`、`packageId`、`scope`、`rpcUrl`、`settingsUrl`；宿主注入相对资源基址 | `POST /api/apps/config-panel/rpc`，JSON 为 `{ projectId, packageId, scope, method, payload }` |
+
+管理页传入 `scope=project`。插件 HTML 应内联或打包所需静态资源，不能假定 `./style.css` 会从包目录自动提供。App 面板可通过注入的 `<base>` 加载包内相对资源。`window.__PINORY_PANEL_CONTEXT__` 属于辅助 `uiPanels`，不属于配置面板；配置面板也不使用主工作区 MCP Apps 握手。
+
+RPC 运行在受管的一次性 Node 进程中，从 stdin 读取一行 JSON，向 stdout 输出一份 JSON；日志写 stderr，不能混入响应。空输出按 `{ "status": "success" }` 处理。退出失败、非法 JSON 或超时会返回错误。
+
+宿主传入 `method`、`payload`、当前 `projectDir`、扩展目录以及 `dataDir`、`data`。插件目录字段为 `pluginDir`；App 为 `appDir`、`extensionDir`，另收到 `scope` 与该范围有效的 `config`。插件 RPC 不自动收到 `scope` 或 `config`，需要的业务选择应在 `payload` 中明确表达。可用时还会提供 `agentDir`，不要假定每种安装都有它。
+
+工作目录是宿主分配的可写私有数据目录，必须有可用的数据层；隔离运行时路径会映射。进程执行、挂载和数据访问遵循[统一权限](security.md)。独立发布包必须携带依赖，不导入宿主源码。
+
+## 保存后的通知
+
+业务保存完成后，只有改变运行配置、确实需要重载时，才通知父页面：
+
+```js
+// 插件：path 使用面板 URL 中宿主提供的扩展路径。
+parent.postMessage({ type: "pinory:extension-config-dirty", path }, location.origin);
+
+// App：packageId 使用宿主提供的包 ID。
+parent.postMessage({ type: "pinory:app-config-dirty", packageId }, location.origin);
+```
+
+这些消息只标记需要重载，不收集表单、不替面板保存数据。普通业务数据变化使用 Host API 的数据变更通知更新界面，不应为了刷新列表反复重载整个扩展。后台与资源回收见[后台工作](extension-background.md)。

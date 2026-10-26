@@ -1,12 +1,12 @@
 # Linux 和 Docker 部署
 
-Pinory 核心仍以 `@earendil-works/pi-coding-agent` 为基础。这里讨论的是部署层，不是把核心能力下掉。
+本页说明 Linux 与容器部署、数据挂载、运行环境和执行边界。源码启动流程见[启动与运行](startup-runtime.md)。
 
 ## Docker 镜像源
 
 默认镜像在 `docker-compose.yml` 内为：
 
-- `docker.m.daocloud.io/node:22-bookworm-slim`
+- `docker.m.daocloud.io/library/node:22-bookworm-slim`
 
 启动：
 
@@ -27,12 +27,11 @@ $env:PINORY_DOCKER_NODE_IMAGE = "node:22-bookworm-slim"
 docker compose up --build
 ```
 
-镜像内的 Debian 和 Python 依赖默认使用清华镜像，并为 `apt`、`pip` 设置有限重试和连接超时，避免构建长期卡在下载阶段。需要覆盖时设置：
+镜像的 Debian 软件包默认使用清华镜像，apt 下载设置有限重试和超时。镜像不安装 Python，也不在构建时运行 pip；可选语言环境和扩展私有依赖按[运行环境规则](runtime-environments.md)准备。覆盖 Debian 镜像源：
 
 ```powershell
 $env:PINORY_DOCKER_DEBIAN_MIRROR = "http://deb.debian.org/debian"
 $env:PINORY_DOCKER_DEBIAN_SECURITY_MIRROR = "http://deb.debian.org/debian-security"
-$env:PINORY_DOCKER_PIP_INDEX_URL = "https://pypi.org/simple"
 docker compose up --build
 ```
 
@@ -41,7 +40,7 @@ docker compose up --build
 如果出现 `permission denied while trying to connect to the docker API`，说明当前 WSL 用户不在 docker 组。可先用 root 验证：
 
 ```bash
-wsl -d Ubuntu -u root -e sh -lc "cd /mnt/f/PiAgentUI && docker compose up --build"
+wsl -d Ubuntu -u root -e sh -lc "cd /mnt/f/Pinory && docker compose up --build"
 ```
 
 打包脚本只在显式设置 `PINORY_WSL_EXE` 时使用 WSL。不要让脚本自动猜测系统里的 WSL 入口：

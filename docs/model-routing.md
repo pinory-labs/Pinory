@@ -1,6 +1,6 @@
 # 模型路由
 
-Pinory 使用 Pi 1.0 的 `ModelRuntime.registerVirtualModel()` 提供可选的 Auto 模型。配置位于 `userdata/.pi/settings.json`，项目级配置位于 `<project>/.pi/settings.json`，两者都使用 `pinory.modelRouting`。
+Pinory 使用 Pi 的 `ModelRuntime.registerVirtualModel()` 提供可选的 Auto 模型。配置位于 `userdata/.pi/settings.json`，项目级配置位于 `<project>/.pi/settings.json`，两者都使用 `pinory.modelRouting`。
 
 ```json
 {

@@ -109,13 +109,13 @@ resources/tools/<platform>/bin  随包工具
 
 资源层只代表可用，启用状态由配置决定。`app/core/pi-extensions` 是宿主向 Pi 注入的内部桥接，不是用户安装目录。App 与插件安装包不能通过相对导入寻找宿主源码，发布包在系统、全局、项目三层使用同样的代码。
 
-便携解释器和浏览器统一放在安装级 `runtime`（可用 `PINORY_RUNTIME_DIR` 覆盖）。支持直接布局 `runtime/node`、`runtime/python`、`runtime/git` 及语言版本子目录；先选兼容便携解释器，再选系统，最后按固定版本和校验下载。完整流程与私有依赖规则见 [多语言运行环境](runtime-environments.md)。`.pi/runtime` 不承载解释器或扩展共享依赖，`.pi/bin` 不作为上游自动下载工具目录。
+便携解释器和浏览器统一放在安装级 `runtime`（可用 `PINORY_RUNTIME_DIR` 覆盖）。支持直接布局与语言版本子目录。Node/Python 优先显式指定的兼容解释器，其次 runtime 中兼容版本，最后校验固定版本后下载，不自动回退系统解释器。Git 可使用便携版或系统版。完整流程与私有依赖见[运行环境](runtime-environments.md)。`.pi/runtime` 不承载解释器，`.pi/bin` 不作为上游自动下载目录。
 
 `.pi/npm` 和 `.pi/git` 若由 Pi 的资源包管理产生，属于资源来源缓存，不能与解释器混淆。Node 依赖通过包自身发行或扩展私有数据目录准备，不在多个扩展间共享一个环境。
 
 Core 浏览器 Provider、连接器与显示面板属于 `app/core/browser`，操作工具、Workflow、账号/Profile 和内置 Skill 属于 `pinory-browser` 插件。浏览器可执行组件位于 `runtime/browsers`，Profile 位于对应项目/全局插件数据。扩展执行时只读挂载共享运行组件、可写挂载自有数据；负责下载浏览器的 Core 受管进程需要可写 runtime 挂载，不复制浏览器到项目数据。容器/bubblewrap 中路径由 Runner 映射，macOS sandbox 保持宿主路径。见 [浏览器规则](browser.md)。
 
-Docker 将程序放 `/app`，用户数据放 `/data`，受管组件放独立持久卷 `/app/runtime`。同样使用便携优先、系统回退策略，详见 [Docker 部署](docker.md)。
+Docker 将程序放 `/app`，用户数据放 `/data`，`/app/runtime` 持久挂载到宿主机运行环境目录。镜像的 Node 注册到共享 runtime；其它环境按需准备，Windows runtime 不可用于 Linux 容器。详见[Docker 部署](docker.md)和[运行环境](runtime-environments.md)。
 
 ## 保留与清理
 

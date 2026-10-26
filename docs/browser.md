@@ -42,7 +42,7 @@ Core 固定提供两个 Provider：
 4. Core 校验 Provider、会话 ID、Profile 作用域、URL、viewport 和安全边界，启动或连接浏览器并返回 CDP/显示连接信息。
 5. 后续页面操作、下载上传和 Workflow 仍由插件执行。Core 只维护会话、连接、显示租约和资源生命周期。
 
-Core 不提供 `pinory.browser.call()` 这样的 Pinory 专用业务入口，也不把 58 个浏览器操作工具注册到 Core MCP plan。浏览器工具的 schema、超时和 Skill 由插件 manifest 与 MCP server 提供。
+Host SDK 提供 `pinory.browser.call(name, args, options)`，HTTP Host API 提供同名 `browser.call`，按绑定的项目和来源身份转发到浏览器执行层。这是宿主调用门面；浏览器工具 schema、超时、Skill 与 Workflow 实现仍由插件提供，不把整组页面工具注册到 Core MCP plan。
 
 Agent 必须使用本轮工具列表中的完整名称；启用工具搜索时，可以用 `pinory_search_tools` 发现后再调用。历史记录中的工具名不代表当前仍已注册，`Tool … not found` 也不能单独证明 MCP 连接中断。宿主提供当前名称的发现提示，不注册旧名称别名。
 

@@ -57,6 +57,7 @@ export function parseExtensionManifest(raw: SettingsRecord, rootPath: string, ki
   if (raw.lifecycle !== undefined && !["static", "lazy", "project"].includes(String(raw.lifecycle))) throw new Error("Invalid extension lifecycle");
   const id = readNonEmptyString(raw.id) ?? basename(rootPath);
   const manifestPath = join(rootPath, kind === "app" ? "app.json" : "plugin.json");
+  const serverApis = readServerApis(raw.serverApis, kind);
   const manifest: UiExtensionManifest = {
       id,
       name: readNonEmptyString(raw.name),
@@ -76,8 +77,8 @@ export function parseExtensionManifest(raw: SettingsRecord, rootPath: string, ki
         : existsSync(join(rootPath, "index.ts"))
           ? ["./index.ts"]
           : existsSync(join(rootPath, "index.js")) ? ["./index.js"] : [],
-      projectServices: readProjectServices(raw.projectServices),
-      serverApis: readServerApis(raw.serverApis, kind),
+      projectServices: readProjectServices(raw.projectServices, serverApis),
+      serverApis,
       configPanel: readPluginConfigPanel(raw.configPanel),
       uiPanels: readPluginPanels(raw.uiPanels),
       secrets: readPluginSecrets(raw.secrets),
@@ -429,19 +430,29 @@ function readPluginLifecycle(value: unknown): UiPluginLifecycle {
   return "lazy";
 }
 
-function readProjectServices(value: unknown): Record<string, UiExtensionProjectService> {
+function readProjectServices(value: unknown, apis: Record<string, UiExtensionServerApi>): Record<string, UiExtensionProjectService> {
   if (!isRecord(value)) return {};
   const result: Record<string, UiExtensionProjectService> = {};
   for (const [serviceId, rawService] of Object.entries(value)) {
     const normalizedServiceId = normalizeServiceId(serviceId);
     if (!normalizedServiceId || !isRecord(rawService)) continue;
-    const entry = readNonEmptyString(rawService.entry);
+    const api = readNonEmptyString(rawService.api);
+    if (rawService.api !== undefined && !api) throw new Error("Project service API must be a nonempty identifier");
+    if (api && (rawService.entry !== undefined || apis[api]?.transport !== "http")) throw new Error("Project service must reference a declared HTTP serverApi");
+    if (api) for (const name of ["start", "run", "stop"] as const) {
+      const path = rawService[name];
+      if (path !== undefined && (typeof path !== "string" || !/^\/(?!\/)[a-zA-Z0-9/_-]*$/.test(path))) throw new Error("Invalid project service HTTP path: " + name);
+    }
+    if (api && rawService.mode !== "scheduled" && !readNonEmptyString(rawService.stop)) throw new Error("Continuous HTTP services require a stop path");
+    const entry = api ? apis[api]!.entry : readNonEmptyString(rawService.entry);
     const start = readNonEmptyString(rawService.start);
     if (rawService.mode !== undefined && !["continuous", "scheduled"].includes(String(rawService.mode))) throw new Error("Invalid project service mode");
     if (rawService.mode === "scheduled" && !readNonEmptyString(rawService.run)) throw new Error("Scheduled services require a run handler");
+    if (api && !start) throw new Error("HTTP services require a start path");
     if (!entry || !start) continue;
     result[normalizedServiceId] = {
       entry,
+      ...(api ? { api } : {}),
       start,
       stop: readNonEmptyString(rawService.stop),
       ...(rawService.mode ? { mode: rawService.mode as "continuous" | "scheduled" } : {}),
@@ -460,7 +471,7 @@ function readServerApis(value: unknown, kind: "app" | "plugin"): Record<string, 
     if (!normalizedApiId || !isRecord(rawApi)) continue;
     if (rawApi.process !== undefined) {
       const item = rawApi.process;
-      if (!isRecord(item) || !readNonEmptyString(item.command) || rawApi.entry || rawApi.handler || rawApi.transport !== "http"
+      if (!isRecord(item) || !readNonEmptyString(item.command) || rawApi.entry || rawApi.handler || rawApi.websocket !== undefined || rawApi.transport !== "http"
         || Object.keys(item).some(key => !["command", "args", "env", "environment", "readyTimeoutMs"].includes(key))
         || item.args !== undefined && (!Array.isArray(item.args) || item.args.some(arg => typeof arg !== "string"))
         || item.env !== undefined && (!isRecord(item.env) || Object.values(item.env).some(value => typeof value !== "string"))
@@ -473,7 +484,9 @@ function readServerApis(value: unknown, kind: "app" | "plugin"): Record<string, 
     const entry = readNonEmptyString(rawApi.entry);
     const handler = readNonEmptyString(rawApi.handler);
     if (!entry || !handler) continue;
-    result[normalizedApiId] = { entry, handler, transport: rawApi.transport === "http" ? "http" : "json" };
+    if (rawApi.websocket !== undefined && (rawApi.transport !== "http" || !readNonEmptyString(rawApi.websocket))) throw new Error("WebSocket export requires an HTTP serverApi");
+    result[normalizedApiId] = { entry, handler, transport: rawApi.transport === "http" ? "http" : "json",
+      ...(rawApi.websocket ? { websocket: String(rawApi.websocket) } : {}) };
   }
   return result;
 }

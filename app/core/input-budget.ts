@@ -5,10 +5,11 @@ import type { Model, Api } from "@earendil-works/pi-ai";
 import type { AgentSessionLike } from "./pi-types.ts";
 import { estimateContextTokens, estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { recordInputCountingStatus } from "./input-counting-status.ts";
+import { sdkHttpCount, sdkGoogleCount, type InputCountRequest } from "./provider-input-count.ts";
 
 type Budget = { input: number; physical: number };
 const policies = new WeakMap<ModelRuntime, Map<string, Budget>>();
-const supportedApis = new Set(["openai-responses", "anthropic-messages", "google-generative-ai"]);
+const httpCountApis = new Set(["openai-responses", "anthropic-messages"]);
 const keyFor = (model: Model<Api>) => `${model.provider}\0${model.id}`;
 
 /** The user limit is an input budget; the catalog window also includes the reply. */
@@ -34,7 +35,8 @@ export class InputBudgetExceeded extends Error {
 }
 
 type Stream = AgentSessionLike["agent"]["streamFunction"];
-type RequestCheck = NonNullable<NonNullable<Parameters<Stream>[2]>["beforeRequest"]>;
+type BudgetStream = (model: Parameters<Stream>[0], context: Parameters<Stream>[1], options?: Parameters<Stream>[2] & { requestPurpose?: "summary" }) => ReturnType<Stream>;
+type RequestCheck = (request: InputCountRequest) => Promise<void>;
 
 /** Hashes only, no transcript cache. Repeated identical requests reuse their supplier count. */
 export function createCountCache(now: () => number = Date.now) {
@@ -73,6 +75,7 @@ export function createCountCache(now: () => number = Date.now) {
 export function installInputBudgetPolicy(session: AgentSessionLike, runtime: ModelRuntime): void {
   session.agent.streamFunction = createInputBudgetStream(session.agent.streamFunction, {
     budget: model => policies.get(runtime)?.get(keyFor(model)),
+    auth: (model, signal) => runtime.getAuth(model, { signal }),
     compact: (signal, model, summarizeAll) => session.compactForInputBudget(signal, model, summarizeAll),
     rebuild: async signal => {
       let messages = session.agent.state.messages.slice();
@@ -84,9 +87,10 @@ export function installInputBudgetPolicy(session: AgentSessionLike, runtime: Mod
 
 export function createInputBudgetStream(stream: Stream, policy: {
   budget: (model: Model<Api>) => Budget | undefined;
+  auth?: (model: Model<Api>, signal?: AbortSignal) => ReturnType<ModelRuntime["getAuth"]>;
   compact: (signal: AbortSignal | undefined, model: Model<Api>, summarizeAll?: boolean) => Promise<void>;
   rebuild: (signal?: AbortSignal) => Parameters<Stream>[1] | Promise<Parameters<Stream>[1]>;
-}): Stream {
+}): BudgetStream {
   const count = createCountCache();
   return async (model, originalContext, options) => {
     const summary = options?.requestPurpose === "summary";
@@ -105,7 +109,6 @@ export function createInputBudgetStream(stream: Stream, policy: {
       const ready = new Promise<void>(resolve => { release = resolve; });
       const check: RequestCheck = async request => {
         try {
-          await options?.beforeRequest?.(request);
           let tokens: number;
           let estimated = false;
           try {
@@ -136,13 +139,32 @@ export function createInputBudgetStream(stream: Stream, policy: {
         } catch (error) { issue = error instanceof Error ? error : new Error(String(error)); throw error; }
         finally { release(); }
       };
+      const fetch = options?.fetch ?? globalThis.fetch;
+      let requestModel = model;
       const upstream = await stream(model, context, { ...options,
-        beforeRequest: check,
-        onPayload: async (payload, requestModel) => {
+        ...(httpCountApis.has(model.api) ? { fetch: async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+          const request = new Request(input, init);
+          const url = new URL(request.url);
+          if (request.method === "POST" && /\/(responses|messages)\/?$/.test(url.pathname)) {
+            const payload = JSON.parse(await request.clone().text());
+            await check({ model: requestModel, payload, countInputTokens: () => sdkHttpCount(request, payload, requestModel, fetch) });
+          }
+          return fetch(input, init);
+        } } : {}),
+        onPayload: async (payload, payloadModel) => {
+          requestModel = payloadModel;
           const transformed = await options?.onPayload?.(payload, requestModel);
           const finalPayload = transformed === undefined ? payload : transformed;
-          if (!supportedApis.has(model.api)) await check({ model: requestModel, payload: finalPayload,
-            countInputTokens: async () => { throw Object.assign(new Error("SDK has no counting API"), { status: 501 }); } });
+          if (!httpCountApis.has(requestModel.api)) await check({ model: requestModel, payload: finalPayload,
+            countInputTokens: async () => {
+              if (requestModel.api === "google-generative-ai") {
+                const resolved = !options?.apiKey ? await policy.auth?.(requestModel, options?.signal) : undefined;
+                return sdkGoogleCount(requestModel, finalPayload as Record<string, unknown>, { ...options,
+                  apiKey: options?.apiKey ?? resolved?.auth.apiKey,
+                  headers: { ...resolved?.auth.headers, ...options?.headers } });
+              }
+              throw Object.assign(new Error("SDK has no counting API"), { status: 501 });
+            } });
           return finalPayload;
         },
       });

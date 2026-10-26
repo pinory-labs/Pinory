@@ -1,20 +1,34 @@
-# Prompt caching
+# 提示词缓存
 
-Pinory follows Pi's native caching behavior. There are no separate model-editor switches for cache identifiers, identifier scope, or retention. Users do not need to determine whether a provider supports `prompt_cache_key`.
+Pinory 使用 Pi 原生缓存行为，不提供额外的缓存键、范围或保留时间开关。用户无需判断供应商是否支持 `prompt_cache_key`。
 
-Pi chooses request fields according to the protocol, endpoint, compatibility settings, session ID, and its retention defaults. Responses normally includes a session cache key; third-party Completions does not always include one. Providers may cache automatically without a key. Sending a key does not guarantee a hit, and requesting no client cache hints does not universally disable automatic server caching.
+Pi 根据协议、地址、兼容设置、会话 ID 和保留策略选择请求字段。Responses 通常携带会话缓存键，第三方 Chat Completions 不一定携带；供应商也可能在没有缓存键时自动缓存。发送 key 不保证命中，不发送客户端缓存提示也不一定关闭服务端自动缓存。
 
-Pinory preserves Pi's native compatibility settings, including `supportsLongCacheRetention`, and the existing advanced request parameters. Explicit parameters follow Pi's precedence. Retired Pinory cache settings no longer affect requests and are removed when saving model configuration.
+Pi 原生兼容参数（如 `supportsLongCacheRetention`）与用户明确配置的高级请求参数继续按 Pi 的优先级处理。不要再维护另一套同义开关；模型保存不写入已移除的 Pinory 缓存控制字段。
 
-Cache statistics come from provider usage responses, not latency estimates. Pinory records whether the upstream supplied cache statistics alongside each assistant usage record in the session transcript:
+## 如何看命中率
 
-- An explicit cached-token count of zero is a reported zero, displayed as `0%` when there are input tokens.
-- Missing cache fields display **未提供统计**. A normalized zero alone is not evidence of a cache miss.
-- A session or turn with both reported and missing statistics displays **部分统计缺失**, without presenting an exact overall rate.
-- Older positive cache counts remain usable evidence; older zeros without provenance remain unknown. No input tokens displays `—`.
+统计来自供应商返回的用量，不根据响应速度猜测。宿主随助手用量记录保存“上游是否提供缓存统计”：
 
-Session coverage includes the same entries as Pi's billing totals: assistant and tool-result usage, separate usage entries, compactions, branch summaries, and history outside the current branch. Message pagination does not redefine those totals.
+- 明确返回缓存输入为零，且有输入 Token 时显示 `0%`。
+- 缺少缓存字段显示“未提供统计”，归一化后的零不等于已确认未命中。
+- 一个会话或轮次中同时存在已提供和缺失的统计，显示“部分统计缺失”，不声称得到精确整体命中率。
+- 没有输入时显示 `—`。已有记录中的正缓存数仍可作为证据；没有来源标记的零不能认定为未命中。
 
-When statistics are complete, the token-weighted hit rate is `cacheRead / (input + cacheRead + cacheWrite)`. Provider omissions can also make total token and cost reports incomplete; Pinory does not invent missing usage or infer charges.
+会话合计与 Pi 的累计用量口径一致，包括助手与工具结果用量、独立用量记录、总结、分支摘要和当前分支以外的历史；前端分页不会改变累计值。
 
-Cache reuse still depends on the provider and a stable request prefix. Changing tool definitions or earlier instructions can reduce reuse. Stable serialized requests can also show different hit rates when an upstream gateway routes to different cache backends; client-side measurements alone cannot establish the gateway's routing behavior.
+统计完整时，按 Token 加权计算：
+
+```text
+缓存命中率 = cacheRead / (input + cacheRead + cacheWrite)
+```
+
+这里 `input` 表示 Pi 归一化后的未缓存输入，不应再把已包含缓存的供应商原始总输入重复相加。不能简单平均每轮百分比。上游漏报也可能使总 Token 和费用不完整，宿主不补造使用量或账单。
+
+## 什么会影响缓存
+
+缓存依赖供应商实现和稳定的请求前缀。修改早期规则、模型、工具定义，或开启“压缩旧结果”后改变历史输入，都可能降低复用。界面折叠过程、分页和打开普通 App 本身不修改模型上下文。
+
+记忆插件在恢复会话时沿用该分支原有的事实快照；新增或修改的事实通过后续消息补充，避免重写原有系统前缀。新会话与上下文总结后会刷新快照，详见[记忆](memory.md)。
+
+即使请求序列化内容相同，上游缓存节点、路由或保存期限不同也可能得到不同结果；仅凭客户端测量不能确定供应商内部原因。检查时应保留每轮完整用量和计数来源，并比较相同输入、相近间隔和相同供应商下的多轮结果。

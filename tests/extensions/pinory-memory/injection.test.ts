@@ -15,7 +15,7 @@ test("frozen injection keeps its prefix, bounds update messages and refreshes on
   globalThis.__pinoryExtensionHostApi = { get: () => host } as any;
   const hooks = new Map<string, Function>(), tools = new Map<string, any>();
   memoryPlugin({ on: (event: string, callback: Function) => hooks.set(event, callback), registerTool: (tool: any) => tools.set(tool.name, tool), registerCommand: () => {} } as any);
-  const ctx = { cwd: base, sessionManager: { getSessionId: () => "one" } } as any;
+  const ctx = { cwd: base, sessionManager: { getSessionId: () => "one", buildSessionProjection: () => ({ messages: [] }) } } as any;
   await mkdir(data.global, { recursive: true });
   await writeFile(join(data.global, "USER.md"), "Unwanted personal profile");
   await writeFact(data, "global", { action: "set", content: "- Shared environment fact" });
@@ -53,4 +53,59 @@ test("frozen injection keeps its prefix, bounds update messages and refreshes on
   assert.equal(parsed.global.truncated, true);
   assert.equal(parsed.global.overLimit, true);
   assert.doesNotMatch(JSON.stringify(tools.get("memory").parameters), /"const":"user"/);
+});
+
+test("resume and branch changes restore the injected snapshot and only append unseen memory updates", async t => {
+  const base = await mkdtemp(join(tmpdir(), "pinory-memory-resume-"));
+  const previous = globalThis.__pinoryExtensionHostApi;
+  t.after(async () => { globalThis.__pinoryExtensionHostApi = previous; await rm(base, { recursive: true, force: true }); });
+  const data = { global: join(base, "global"), project: join(base, "project") };
+  globalThis.__pinoryExtensionHostApi = { get: () => ({ data, ai: { capture: async () => {} }, extensions: { readConfigState: () => ({ effective: {} }) } }) } as any;
+  let messages: any[] = [];
+  const ctx = { cwd: base, sessionManager: { getSessionId: () => "one", buildSessionProjection: () => ({ messages }) } } as any;
+  const load = () => {
+    const hooks = new Map<string, Function>();
+    memoryPlugin({ on: (event: string, callback: Function) => hooks.set(event, callback), registerTool: () => {}, registerCommand: () => {} } as any);
+    return hooks;
+  };
+  const start = async (hooks: Map<string, Function>) => {
+    const event = { systemPromptOptions: { sections: {} as Record<string, string> } };
+    const result = await hooks.get("before_agent_start")!(event, ctx);
+    return { sections: event.systemPromptOptions.sections, message: result.message };
+  };
+  await writeFact(data, "project", { action: "set", content: "Original fact" });
+  let hooks = load(); await hooks.get("session_start")!({}, ctx);
+  const first = await start(hooks);
+  messages.push({ role: "system", content: "", sections: Object.fromEntries(
+    Object.entries(first.sections).map(([name, content]) => [name, `<${name}>\n${content}\n</${name}>`])
+  ) });
+  await writeFact(data, "project", { action: "set", content: "Updated fact" });
+  const update = await start(hooks);
+  messages.push({ role: "custom", ...update.message });
+  const updatedBranch = messages.slice();
+  await hooks.get("session_shutdown")!({}, ctx);
+  hooks = load(); await hooks.get("session_start")!({}, ctx);
+  const resumed = await start(hooks);
+  assert.deepEqual(resumed.sections, first.sections, "reload must not rewrite the original system snapshot");
+  assert.equal(resumed.message, undefined, "an update already in the active branch must not be injected again");
+
+  messages = messages.slice(0, 1);
+  await hooks.get("session_tree")!({}, ctx);
+  const branch = await start(hooks);
+  assert.deepEqual(branch.sections, first.sections);
+  assert.match(branch.message.content, /Updated fact/, "a branch without the update must receive current facts");
+  messages = updatedBranch;
+  await hooks.get("session_tree")!({}, ctx);
+  assert.equal((await start(hooks)).message, undefined);
+
+  await writeFact(data, "project", { action: "set", content: "Changed while closed" });
+  hooks = load(); await hooks.get("session_start")!({}, ctx);
+  const closed = await start(hooks);
+  assert.deepEqual(closed.sections, first.sections);
+  assert.match(closed.message.content, /Changed while closed/);
+  assert.equal((await start(hooks)).message, undefined);
+  await hooks.get("session_compact")!({}, ctx);
+  const compacted = await start(hooks);
+  assert.match(compacted.sections.pinory_memory_snapshot!, /Changed while closed/);
+  assert.equal(compacted.message, undefined);
 });

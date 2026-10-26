@@ -56,3 +56,21 @@ test("stop during the first listener startup closes it and rejects the pending r
     assert.equal(server!.listening, false);
   } finally { await runtime.stop(); rmSync(root, { recursive: true, force: true }); }
 });
+
+test("runtime shutdown invokes HTTP service stop before closing its listener", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-http-shutdown-"));
+  writeFileSync(join(root, "http.mjs"), `import {writeFileSync} from 'node:fs';
+    export function http({context:{request,response}}) {
+      if(request.url==='/stop')writeFileSync(${JSON.stringify(join(root,"stopped"))},'yes');
+      request.resume();response.end('{}');
+    }`);
+  const runtime = createExtensionModuleRuntime({ call: async () => {} } as unknown as WorkerRpc,
+    { projectDir: root, pluginPath: root, pluginId: "fixture", extensionKind: "app" }, {} as PinoryHostApi);
+  try {
+    await runtime.startService({ id: "service", entry: "http.mjs", startName: "/start", stopName: "/stop", serviceId: "receiver",
+      context: { projectDir: root }, http: { apiId: "business", handler: "http", backend: false } });
+    await runtime.stop();
+    const { readFileSync } = await import("node:fs");
+    assert.equal(readFileSync(join(root,"stopped"),"utf8"),"yes");
+  } finally { await runtime.stop(); rmSync(root, { recursive: true, force: true }); }
+});

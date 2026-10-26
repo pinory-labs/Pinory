@@ -10,7 +10,7 @@
 | Agent → 标准 MCP → 显式业务工具 | Agent 调用业务功能 | 需要，按需连接 |
 | 后端 → Host API → 宿主能力 | Agent、模型、活动、用户输入等 | 不需要应用自己连接 MCP |
 
-普通业务操作不隐式调用模型。打开静态界面、发现 MCP 工具也不启动业务进程。按请求运行的业务后端在第一次业务请求时启动；同项目、同安装包和相同有效执行约束下，HTTP 与 MCP 工具复用业务实例。权限边界不同的请求不会借用更宽权限的进程。Node 模块另可声明由宿主启动的项目后台服务，不等待首个业务请求或 MCP 连接；声明条件和启停规则见 [后端 API 与项目服务](apps.md#后端-api-与项目服务)，当前 HTTP Host API v1 不提供该 Node 模块回调接口。
+普通业务操作不隐式调用模型。打开静态界面、发现 MCP 工具也不启动业务进程。按请求运行的业务后端在第一次业务请求时启动；同项目、同安装包和相同有效执行约束下，HTTP 与 MCP 工具复用业务实例。权限边界不同的请求不会借用更宽权限的进程。所有 HTTP 后端也可通过 `projectServices.api` 声明由宿主发起的后台登记、执行与启停，不等待界面或 MCP，详见[后台工作](extension-background.md#其它语言与第三方扩展)。
 
 ## 一套能力，两种执行方式
 
@@ -25,7 +25,7 @@ Node 的 `entry/handler` 与通用 `process` 是同一扩展架构的两种执�
 - 宿主能力由 `PinoryHostApi` 及宿主已有实现定义。Worker API 负责转发；HTTP Host API 调用这份已绑定的 API，只转换 JSON、信号、回调、事件和命令句柄，不另写模型选择、Agent 调度、权限、配置或数据业务逻辑。
 - UI 使用业务 HTTP，Agent 使用显式 MCP 工具；这条分工不因后端执行方式变化。
 
-Host API v1 是已发布的跨语言能力集合，不代表已经包含所有 Node 辅助接口。本页方法表才是当前 HTTP 能力范围。Node 的本地路径/文件函数可以由其它语言标准库替代；后台回调、通道注册、扩展安装和嵌套 MCP 连接等 Node 接口当前没有对应的公共 HTTP 合同，不能假定可远程调用。需要新增通用能力时，应扩展这一套合同，使用标识和事件表达跨进程状态。
+Host API v1 是已发布的跨语言能力集合，不代表包含所有 Node 辅助接口。本页方法表是当前 HTTP 能力范围。计划登记、账号绑定和数据锁可通过 HTTP 使用；项目服务通过 `projectServices.api` 接收宿主回调。通道注册、扩展安装和嵌套 MCP 连接没有对应的公共 HTTP 合同，不能假定可远程调用。Node 本地路径/文件辅助函数可由其它语言标准库替代。新增通用能力应扩展同一合同，用标识和事件表达跨进程状态。
 
 维护规则：新增或修改通用能力，先修改共享类型与宿主实现，再检查 Worker 转发、HTTP 映射、OpenAPI、示例和两种执行方式的回归测试。公共能力应同步更新两种接入方式；仅用于本地模块的辅助函数须明确说明范围。不得为某一种语言复制权限、模型、会话或配置系统。`extension-host-http.test.ts` 对已发布方法验证相同的绑定 API、调用上下文、结果与事件；后端生命周期和 Runner 边界继续由共用运行层测试覆盖。
 
@@ -113,6 +113,33 @@ const result = await response.json();
 
 后端返回指向自身的 `Location`（包括 `/path` 或自身 loopback 绝对地址）时，宿主转换为当前 API 内的相对路径，保留查询参数与片段；浏览器不会被导向内部端口。指向其它源的跳转仍遵循浏览器和应用 CSP 规则。
 
+### 业务 WebSocket
+
+HTTP 进程后端可以在同一个端口接收 WebSocket Upgrade；前端仍用当前视图的业务地址：
+
+```js
+const url = new URL(context.pinory.httpBaseUrl + "business/events");
+url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+const socket = new WebSocket(url, "my-app-v1");
+```
+
+Node 模块在对应 `serverApis` 中声明 `websocket:"upgradeBusiness"`，该导出接收 `{signal,context:{request,socket,head,url,pinory}}`；例如调用包内 `WebSocketServer.handleUpgrade(request,socket,head,...)`，协议和消息处理归包负责。进程后端直接实现自己的 Upgrade，不填写 Node 导出。普通 HTTP handler 保持原样。
+
+```js
+import { WebSocketServer } from "ws";
+const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
+export function upgradeBusiness({ context: { request, socket, head } }) {
+  sockets.handleUpgrade(request, socket, head, client => {
+    client.on("error", () => client.terminate());
+    client.on("message", (data, isBinary) => client.send(data, { binary: isBinary }));
+  });
+}
+```
+
+宿主沿用当前页面身份、启用状态、数据范围和执行环境，在 Runner 内连接已声明后端，不接受任意目标 URL。App 的不透明 iframe 使用有效的页面地址；普通扩展面板路由必须通过宿主登录和同源检查。浏览器 Cookie、Authorization 以及伪造的 `X-Pinory-Context` 不会交给业务端；进程后端收到的是宿主重新签发的上下文。
+
+通道转发文本、二进制、子协议和控制帧，按有界数据块传输并执行背压，不缓存完整消息；消息大小与业务协议校验由后端负责。连接存活期间保留执行资源；页面失效、停用、重载、取消或进程退出会断开并释放。连接不保活 MCP，也不因打开静态页面而提前建立。后端或网络失效后由前端重建连接并重新同步状态，不自动重放写入消息。反向代理需转发 WebSocket Upgrade；业务地址使用当前公开地址，不暴露内部端口。
+
 ## Host API
 
 机器描述见 [Host API v1 OpenAPI](schemas/host-api-v1.openapi.json)。
@@ -142,11 +169,15 @@ const result = await response.json();
 | `config.read` | `{}`，读取本扩展配置状态 |
 | `data.changed` | `{sharedFiles?:boolean}`，通知自身数据变化 |
 | `files.request` | `{action,path?,paths?,destination?,name?,text?,contentBase64?,expectedVersion?}`；原件位置、版本读写及移动/删除，见 SDK `workspace-contract.ts` |
-| `collaboration.start` | `{messageId,instruction,projects,grantId?}`；复用宿主已批准连接，不可自行授权 |
+| `collaboration.start` | `{messageId,instruction,projects,grantId?}`；检查来源的 Agent 合作权限与共享原件范围，不维护 Agent 连接名单，不能自行授权 |
 | `collaboration.read/cancel` | `{taskId,branchId?}`；读取或停止本来源任务，不调用模型 |
 | `collaboration.dispatch` | `{taskId,assignments}`；稳定 key、依赖与续接，见 [Agent 合作](collaboration.md) |
 | `activity.update` | `{item, cancellationId?}`；取消时推送 `activity.cancel` 的 `{id}` |
-| `activity.list/read/cancel` | `{}` 或 `{key}`，只操作本扩展活动 |
+| `activity.list` | `{}`，列出本扩展活动 |
+| `activity.read/cancel` | `{key}`；标记已读或取消本扩展活动，read 不表示读取活动正文 |
+| `background.schedule/cancel` | 计划登记对象或 `{serviceId,planId}`；更新或取消本项目计划，见[后台工作](extension-background.md) |
+| `background.bindAccount/unbindAccount` | `{namespace,accountId}`；绑定或解除本扩展账号的项目归属 |
+| `locks.acquire/release` | `{key,wait?}` 获取锁，`{lease}` 释放；锁绑定项目与扩展，须在 finally 释放 |
 | `agent.capture/release` | 来源选项或 `{originId}` |
 | `agent.start` | `{text,sessionId?,createSession?,originId?,context?,session?,output?,tools?,background?}`；更新推送为 Agent 工作对象。scheduled 执行可传 `background:{stepId,state?}` 获得持久、去重的接受回执，再返回 `waitFor`；普通页面请求不能使用此选项 |
 | `agent.read/cancel` | `{requestId}`；只允许操作自身工作 |
@@ -184,7 +215,7 @@ HTTP 单次 JSON 输入上限 4 MiB，事件与消费者缓冲有界。内部 Wo
 
 前端协议不随后端语言变化。重型 Web 游戏在浏览器内处理绘图、逐帧计算、音频和输入；可使用可用的 JS/WASM/Worker/WebGL/WebGPU，静态资源走 HTTP 缓存。不要逐帧调用 Host API 或 MCP。跨源隔离与 SharedArrayBuffer 不能假定可用，须按浏览器和 iframe 策略单独验证。
 
-当前业务进程通道支持 HTTP 请求及流式响应，不代理 WebSocket Upgrade；有多人实时通信需求的游戏不能假定已经具备业务 WebSocket 通道。
+多人实时通信可使用上述业务 WebSocket；服务端负责身份之外的业务校验、消息上限与状态同步。浏览器断线后应重连并读取权威状态，不自动重发购买、提交等结果不明的写操作。
 
 当前展示目标仍只有 Web。后端程序采用原生语言不等于宿主支持原生窗口。以后若增加本机原生窗口或远程游戏串流，需要独立的展示、输入、音频、GPU、会话生命周期合同；手机不能直接看到服务器的原生窗口。目前不接受虚假的 native 展示声明。
 

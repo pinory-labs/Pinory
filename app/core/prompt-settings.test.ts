@@ -6,7 +6,7 @@ import test from "node:test";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { createPinoryResourceOptions } from "./resource-policy.ts";
 import { readPromptSettings, savePromptSettings, type PromptDirectories } from "./prompt-settings.ts";
-import { promptFileNames, promptKinds, promptRuleSections, type PromptKind, type WritablePromptScope } from "../shared/prompt-settings.ts";
+import { promptFileNames, promptKinds, type PromptKind, type WritablePromptScope } from "../shared/prompt-settings.ts";
 import { resourcePromptsDir } from "./paths.ts";
 
 function fixture() {
@@ -30,11 +30,11 @@ test("blank saves remove each file and reveal global then builtin rules without 
     for (const kind of promptKinds) {
       savePromptSettings(directories, [change(directories, kind, "project", " \n\t")]);
       assert.equal(existsSync(join(directories.project, promptFileNames[kind][0]!)), false);
-      assert.deepEqual(promptRuleSections(readPromptSettings(directories), kind), kind === "append" ? [`builtin-${kind}`, `global-${kind}`] : [`global-${kind}`]);
+      assert.equal(readPromptSettings(directories).find(file => file.kind === kind && file.scope === "global")?.content, `global-${kind}`);
       const globalReset = savePromptSettings(directories, [change(directories, kind, "global", "")]);
       assert.equal(globalReset.globalChanged, true);
       assert.equal(existsSync(join(directories.global, promptFileNames[kind][0]!)), false);
-      assert.deepEqual(promptRuleSections(globalReset.files, kind), [`builtin-${kind}`]);
+      assert.equal(globalReset.files.find(file => file.kind === kind && file.scope === "builtin")?.content, `builtin-${kind}`);
     }
     assert.equal(readFileSync(join(directories.project, "settings.json"), "utf8"), '{"untouched":true}');
   } finally { cleanup(); }
@@ -82,8 +82,8 @@ test("unchanged saves do not rewrite files or request an Agent configuration rel
   } finally { cleanup(); }
 });
 
-test("empty defaults do not create directories and file preview follows runtime deduplication", () => {
-  const { directories, cleanup } = fixture();
+test("empty saves do not create directories and runtime deduplicates identical rules", async () => {
+  const { root, directories, cleanup } = fixture();
   try {
     rmSync(directories.project, { recursive: true });
     assert.equal(savePromptSettings(directories, [change(directories, "agents", "project", "")]).changed, false);
@@ -92,9 +92,13 @@ test("empty defaults do not create directories and file preview follows runtime 
     writeFileSync(join(directories.global, "AGENTS.md"), "same rule");
     mkdirSync(directories.project);
     writeFileSync(join(directories.project, "AGENTS.md"), "same rule");
-    assert.deepEqual(promptRuleSections(readPromptSettings(directories), "agents"), ["same rule"]);
     writeFileSync(join(directories.project, "APPEND_SYSTEM.md"), "extra");
-    assert.deepEqual(promptRuleSections(readPromptSettings(directories), "append"), ["extra"]);
+    writeFileSync(join(directories.global, "APPEND_SYSTEM.md"), "extra");
+    const cwd = join(root, "project");
+    const settingsManager = SettingsManager.create(cwd, directories.global, { projectTrusted: true });
+    const options = await createPinoryResourceOptions({ cwd, agentDir: directories.global, settingsManager });
+    assert.equal(options.appendSystemPrompt?.filter(section => section === "same rule").length, 1);
+    assert.equal(options.appendSystemPrompt?.filter(section => section === "extra").length, 1);
   } finally { cleanup(); }
 });
 
@@ -123,7 +127,7 @@ test("deleting project and global AGENTS changes the actual runtime prompt and p
   } finally { cleanup(); }
 });
 
-test("SYSTEM selects one layer in runtime and preview, falls back for whitespace and keeps APPEND additive", async () => {
+test("SYSTEM selects one layer, falls back for whitespace and keeps APPEND additive", async () => {
   const { root, directories, cleanup } = fixture();
   try {
     const cwd = join(root, "project");
@@ -135,10 +139,8 @@ test("SYSTEM selects one layer in runtime and preview, falls back for whitespace
     writeFileSync(join(directories.project, "APPEND_SYSTEM.md"), "PROJECT_APPEND_UNIQUE");
     const settingsManager = SettingsManager.create(cwd, directories.global, { projectTrusted: true });
     const load = () => createPinoryResourceOptions({ cwd, agentDir: directories.global, settingsManager });
-    const preview = () => promptRuleSections(readPromptSettings(directories), "system").join("\n\n");
     const project = await load(), repeat = await load();
     assert.equal(project.systemPrompt, "PROJECT_SYSTEM_UNIQUE");
-    assert.equal(preview(), project.systemPrompt);
     assert.equal(repeat.systemPrompt, project.systemPrompt);
     assert.deepEqual(repeat.appendSystemPrompt, project.appendSystemPrompt);
     assert.ok(project.appendSystemPrompt?.includes("GLOBAL_APPEND_UNIQUE"));
@@ -146,12 +148,10 @@ test("SYSTEM selects one layer in runtime and preview, falls back for whitespace
     savePromptSettings(directories, [change(directories, "system", "project", "")]);
     const global = await load();
     assert.equal(global.systemPrompt, "GLOBAL_SYSTEM_UNIQUE");
-    assert.equal(preview(), global.systemPrompt);
     writeFileSync(join(directories.project, "SYSTEM.md"), " \n\t");
     writeFileSync(join(directories.global, "SYSTEM.md"), " \n\t");
     const defaults = await load();
     assert.equal(defaults.systemPrompt, builtin);
-    assert.equal(preview(), defaults.systemPrompt);
     assert.deepEqual(defaults.appendSystemPrompt, project.appendSystemPrompt);
   } finally { cleanup(); }
 });

@@ -14,6 +14,12 @@ UI 按“计算”直接向 `business/calculate` 发 HTTP 请求。Agent 调用 
 
 `/state`、`/stream`、`/crash` 用于验证进程复用、真实流式响应、故障恢复；生产包应删除这些诊断路由。业务服务器必须支持 chunked 请求体及有界输入。
 
+## 后台回调
+
+本包声明了 `projectServices.refresh.api:"business"`。启用“后台运行”后，宿主 POST `/background/register`；后端通过 Host API 登记一次工作。到期后宿主 POST `/background/run`，示例写入当前项目数据目录的 `latest-run.json`，返回五分钟后的 `nextRunAt`。Python 和 Go 成品使用同一声明，没有 Node 后台转接代码，也没有常驻轮询线程。不启用后台运行时，前台计算仍可使用。
+
+后台回调中的 `X-Pinory-Context` 在调用 Host API 时原样传递。停止后台会取消本项目计划；数据目录和调度身份不会随安装在全局或系统层而变成其它项目的身份。完整调度及 Agent 接续规则见[后台工作](../../extension-background.md)。
+
 ## 改用 Go 成品
 
 开发时使用统一 Go 工具链执行 `go build -o bin/backend-win32-x64.exe backend.go`，或设置 Go 的目标平台生成相应产物。使用 Rust、Java、.NET 或其它语言时，实现同一 HTTP/就绪合同即可，宿主没有四种语言的限制。
