@@ -1,4 +1,3 @@
-import type * as MammothModule from "mammoth";
 import type * as PiAiModule from "@earendil-works/pi-ai";
 import type * as PiCodingAgentModule from "@earendil-works/pi-coding-agent";
 import type * as McpCacheModule from "../core/mcp-cache.ts";
@@ -7,7 +6,6 @@ import type * as ResourcePolicyModule from "../core/resource-policy.ts";
 import type * as RpcManagerModule from "../core/rpc-manager.ts";
 import type * as SessionReaderModule from "../core/session-reader.ts";
 
-let mammothPromise: Promise<typeof MammothModule> | undefined;
 let piAiPromise: Promise<typeof PiAiModule> | undefined;
 let piCodingAgentPromise: Promise<typeof PiCodingAgentModule> | undefined;
 let mcpCachePromise: Promise<typeof McpCacheModule> | undefined;
@@ -18,16 +16,6 @@ let sessionReaderPromise: Promise<typeof SessionReaderModule> | undefined;
 let preloadFoundationPromise: Promise<void> | undefined;
 let preloadRuntimePromise: Promise<void> | undefined;
 const preloadGapMs = 700;
-
-export function loadMammoth(): Promise<typeof MammothModule> {
-  if (!mammothPromise) {
-    mammothPromise = import("mammoth").catch((error: unknown) => {
-      mammothPromise = undefined;
-      throw error;
-    });
-  }
-  return mammothPromise;
-}
 
 export function loadPiAi(): Promise<typeof PiAiModule> {
   if (!piAiPromise) {

@@ -4,7 +4,7 @@ Pinory 是一个轻量图形界面和后端适配层，自带用户数据目录�
 
 由 Pi 出发，让应用与智能能力共同栖居的本地运行空间。应用与智能，共栖一处。
 
-当前内核为 Pi 1.0.0。Pinory Runtime｜元栖运行时提供宿主能力，Pinory Studio｜元栖工作台沿用现有 Web 工作界面；Pinory SDK｜元栖开发套件保留为后续接口方向。升级详情见 [Pi 运行时契约](docs/pi-runtime.md)。
+当前内核为 Pi 1.4.0。Pinory Runtime｜元栖运行时提供宿主能力，Pinory Studio｜元栖工作台沿用现有 Web 工作界面；Pinory SDK｜元栖开发套件保留为后续接口方向。升级详情见 [Pi 运行时契约](docs/pi-runtime.md)。
 
 ## 目录
 
@@ -13,6 +13,7 @@ app\          Pinory 程序代码
 resources\    Pinory 内置 prompt / skill / extension / theme 默认资源
 docs\         Pinory 文档
 node_modules\ 程序主体依赖，pnpm hoisted 布局，未纳入 Git
+patches\      pnpm 依赖补丁源码，随 Git 保存，安装时应用到 node_modules
 runtime\      绿色运行时，未纳入 Git
 userdata\     用户配置、会话、插件数据，未纳入 Git
 ```

@@ -11,6 +11,9 @@ COPY . .
 RUN pnpm run check
 RUN pnpm run build
 
+FROM deps AS production-deps
+RUN pnpm prune --prod --ignore-scripts
+
 FROM ${NODE_IMAGE} AS runtime
 WORKDIR /app
 
@@ -51,7 +54,7 @@ COPY --from=build /app/build ./build
 COPY --from=build /app/resources ./resources
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/docs ./docs
-COPY --from=build /app/node_modules ./node_modules
+COPY --from=production-deps /app/node_modules ./node_modules
 COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/README.md ./README.md
 COPY docker/entrypoint.sh /usr/local/bin/pinory-entrypoint

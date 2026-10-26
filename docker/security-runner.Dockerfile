@@ -5,7 +5,8 @@ FROM node:24-bookworm-slim
 WORKDIR /pinory
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 chromium tigervnc-standalone-server tigervnc-common xfwm4 xfce4-settings xfdesktop4 xfce4-panel dbus-x11 xauth x11-utils x11-xserver-utils x11-xkb-utils fonts-dejavu-core fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/*
-COPY package.json pnpm-lock.yaml ./
+COPY package.json pnpm-lock.yaml .npmrc ./
+COPY patches ./patches
 RUN corepack enable && corepack prepare pnpm@10.32.1 --activate \
     && pnpm install --prod --frozen-lockfile --ignore-scripts \
     && mkdir -p /workspace /pinory/runtime \

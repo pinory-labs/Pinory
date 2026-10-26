@@ -13,6 +13,10 @@ if ($expectedParent -ne $resolvedRoot -or [System.IO.Path]::GetFileName($nodeMod
 }
 
 $dependencyNode = Join-Path $resolvedRoot "runtime/node/node.exe"
+& $dependencyNode (Join-Path $resolvedRoot "scripts/check-dependencies.mjs") $resolvedRoot --inputs-only
+if ($LASTEXITCODE -ne 0) {
+  throw "Dependency source files are incomplete or out of date. Existing node_modules has been preserved."
+}
 & $dependencyNode (Join-Path $resolvedRoot "scripts/check-dependencies.mjs") $resolvedRoot
 if ($LASTEXITCODE -eq 0) {
   exit 0

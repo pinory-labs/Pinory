@@ -12,6 +12,7 @@ Pinory 将安装文件、便携运行环境和用户状态分开。这里的“�
   scripts/                     启动、构建、打包、维护入口
   tests/                       验证、基准与测试夹具
   node_modules/                宿主依赖，由 pnpm-lock.yaml 管理
+  patches/                     依赖补丁源码，由 package.json 与锁文件引用，安装时应用
   runtime/                     整个安装共享的便携可执行环境
   build/                       后端构建产物
   dist/                        前端构建产物
