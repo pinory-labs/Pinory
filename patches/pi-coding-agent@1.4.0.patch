@@ -331,3 +331,52 @@ index ff5292a..c37ec3c 100644
                      const argsStr = Object.entries(args)
                          .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
                          .join(", ");
+diff --git a/dist/index.js b/dist/index.js
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1,3 +1,4 @@
++export { resolveToCwd, resolveReadPathAsync } from "./core/tools/path-utils.js";
+ // Core session management
+ export { parseArgs } from "./cli/args.js";
+ // Config paths
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -1,3 +1,4 @@
++export { resolveToCwd, resolveReadPathAsync } from "./core/tools/path-utils.js";
+ export { type Args, parseArgs } from "./cli/args.ts";
+ export { CONFIG_DIR_NAME, getAgentDir, getDocsPath, getExamplesPath, getPackageDir, getReadmePath, VERSION, } from "./config.ts";
+ export { AgentSession, type AgentSessionConfig, type AgentSessionEvent, type AgentSessionEventListener, type ModelCycleResult, type ParsedSkillBlock, type PromptOptions, parseSkillBlock, type SessionStats, } from "./core/agent-session.ts";
+diff --git a/dist/core/tools/grep.js b/dist/core/tools/grep.js
+--- a/dist/core/tools/grep.js
++++ b/dist/core/tools/grep.js
+@@ -163,8 +163,16 @@
+                                 return;
+                             }
+                             if (event.type === "match") {
++                                const filePath = event.data?.path?.text;
++                                try {
++                                    if (!filePath || (options?.filterPath && !options.filterPath(filePath)))
++                                        return;
++                                } catch (error) {
++                                    stopChild();
++                                    settle(() => reject(error));
++                                    return;
++                                }
+                                 matchCount++;
+-                                const filePath = event.data?.path?.text;
+                                 const lineNumber = event.data?.line_number;
+                                 const lineText = event.data?.lines?.text;
+                                 if (filePath && typeof lineNumber === "number")
+diff --git a/dist/core/tools/grep.d.ts b/dist/core/tools/grep.d.ts
+--- a/dist/core/tools/grep.d.ts
++++ b/dist/core/tools/grep.d.ts
+@@ -32,6 +32,8 @@
+     readFile: (absolutePath: string) => Promise<string> | string;
+ }
+ export interface GrepToolOptions {
++    /** Host filter before matching content enters results or consumes the match limit. */
++    filterPath?: (absolutePath: string) => boolean;
+     /** Custom operations for grep. Default: local filesystem plus ripgrep */
+     operations?: GrepOperations;
+ }
